@@ -163,6 +163,21 @@ test.describe('voice recall', () => {
     );
   });
 
+  test('verified answer then access changed: source text and caption are withdrawn', async ({
+    page,
+  }) => {
+    const hub = await installMockHub(page);
+    await openVoice(page, hub);
+    sendAnswer(hub);
+    await expect(block(page)).toContainText('Designer · Alpha');
+    hub.send(answerSource('access_changed'));
+    await expect(block(page)).toContainText('That source is no longer available to you.');
+    await expect(page.getByText(ANSWER)).toHaveCount(0);
+    await expect(page.getByText('Designer · Alpha')).toHaveCount(0);
+    await expect(page.getByText('by three')).toHaveCount(0);
+    await expect(page.locator('[data-ask-update]')).toHaveCount(0);
+  });
+
   test('timeout and fallback states keep the answer text and offer Ask', async ({ page }) => {
     const hub = await installMockHub(page);
     await openVoice(page, hub);

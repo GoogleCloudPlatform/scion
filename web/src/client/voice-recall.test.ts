@@ -25,7 +25,11 @@ import {
   type AnswerSourceMessage,
 } from './voice-protocol.js';
 import type { VoiceAudioEngine } from './voice-audio.js';
-import { CHECKING_DEBOUNCE_MS, VoiceController } from './voice-controller.js';
+import {
+  ASK_PENDING_TIMEOUT_MS,
+  CHECKING_DEBOUNCE_MS,
+  VoiceController,
+} from './voice-controller.js';
 import { formatSourceTime } from './voice-time.js';
 
 const EXAMPLES = join(__dirname, '../../../pkg/voiceproto/examples');
@@ -292,6 +296,63 @@ describe('VoiceController recall behaviour', () => {
     expect(c.getState().askUpdates.a1).toEqual({ status: 'requested', messageId: 'm9' });
     c.askForUpdate('a1');
     expect(s.actions().filter((a) => a.action === 'ask_update')).toHaveLength(1);
+  });
+
+  it('an unrelated denied receipt never re-enables a pending ask', async () => {
+    const c = harness();
+    const s = await connect(c);
+    c.askForUpdate('a1');
+    s.receive({ v: 1, type: 'tool.result', epoch: 1, request_id: 'r7', outcome: 'denied' });
+    expect(c.getState().askUpdates.a1?.status).toBe('pending');
+    c.askForUpdate('a1');
+    expect(s.actions().filter((a) => a.action === 'ask_update')).toHaveLength(1);
+    s.receive({
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'r8',
+      outcome: 'accepted',
+      message_id: 'm8',
+    });
+    expect(c.getState().askUpdates.a1).toEqual({ status: 'requested', messageId: 'm8' });
+  });
+
+  it('a pending ask with no receipt becomes unknown and is never resent', async () => {
+    const c = harness();
+    const s = await connect(c);
+    c.askForUpdate('a1');
+    vi.advanceTimersByTime(ASK_PENDING_TIMEOUT_MS + 1);
+    expect(c.getState().askUpdates.a1?.status).toBe('unknown');
+    c.askForUpdate('a1');
+    expect(s.actions().filter((a) => a.action === 'ask_update')).toHaveLength(1);
+    c.askForUpdate('a2');
+    expect(s.actions().filter((a) => a.action === 'ask_update')).toHaveLength(2);
+  });
+
+  it('access_changed after verified withdraws the source details', async () => {
+    const c = harness();
+    const s = await connect(c);
+    s.receive(
+      answer('verified', {
+        sources: [
+          {
+            ref: 's1',
+            kind: 'reply',
+            label: 'Designer · Alpha',
+            recorded_at: '2026-12-22T22:10:00Z',
+          },
+        ],
+        ask_update: { action_id: 'a1', label: 'Designer · Alpha' },
+      })
+    );
+    s.receive(answer('access_changed'));
+    const item = turn(c);
+    expect(item?.kind === 'standalone_turn' && item.answer?.message.state).toBe('access_changed');
+    expect(item?.kind === 'standalone_turn' && item.answer?.message.sources).toBeUndefined();
+    expect(item?.kind === 'standalone_turn' && item.answer?.message.ask_update).toBeUndefined();
+    s.receive(answer('verified', { sources: [] }));
+    const again = turn(c);
+    expect(again?.kind === 'standalone_turn' && again.answer?.message.state).toBe('access_changed');
   });
 
   it('does not send when the recall subprotocol is not negotiated', async () => {

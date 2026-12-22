@@ -217,6 +217,8 @@ const MAX_CAPTIONS = 30;
 const MAX_ANSWER_SOURCES = 30;
 /** A read faster than this never shows "Checking the Hub". */
 export const CHECKING_DEBOUNCE_MS = 300;
+/** A pending ask with no receipt this long becomes unknown (disabled, never resent). */
+export const ASK_PENDING_TIMEOUT_MS = 15_000;
 export const FOCUS_UNAVAILABLE_NOTICE = 'That conversation is no longer available.';
 const MAX_RECEIPTS = 30;
 const MAX_PLAYBACK_MESSAGE_IDS = 100;
@@ -271,6 +273,7 @@ export class VoiceController {
   private focusedMessageId: string | null = null;
   private focusNotice: string | null = null;
   private askUpdates: Record<string, VoiceAskUpdateRecord> = {};
+  private askTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   // Capture tracking
   private captureToken = 0;
@@ -477,30 +480,55 @@ export class VoiceController {
       ...this.askUpdates,
       [actionId]: { status: sent ? 'pending' : 'failed' },
     };
+    if (sent) {
+      this.askTimers.set(
+        actionId,
+        setTimeout(() => {
+          this.askTimers.delete(actionId);
+          if (this.askUpdates[actionId]?.status !== 'pending') return;
+          this.askUpdates = { ...this.askUpdates, [actionId]: { status: 'unknown' } };
+          this.notify();
+        }, ASK_PENDING_TIMEOUT_MS)
+      );
+    }
     this.notify();
   }
 
-  /** Settles the single pending ask from the next dispatch receipt (W1 correlation). */
+  /**
+   * Settles the single pending ask from the next accepted dispatch receipt (W1
+   * correlation; the wire has no action_id echo). Any other receipt is
+   * unrelated evidence and never re-enables the button: the ask stays pending
+   * until it is accepted or times out to "unknown", both of which refuse a resend.
+   */
   private settlePendingAsk(receipt: ToolResultMessage): void {
+    if (receipt.outcome !== 'accepted') return;
     const pending = Object.entries(this.askUpdates).find(([, a]) => a.status === 'pending');
     if (!pending) return;
     const [actionId] = pending;
+    const timer = this.askTimers.get(actionId);
+    if (timer) clearTimeout(timer);
+    this.askTimers.delete(actionId);
     this.askUpdates = {
       ...this.askUpdates,
-      [actionId]:
-        receipt.outcome === 'accepted'
-          ? {
-              status: 'requested',
-              ...(receipt.message_id ? { messageId: receipt.message_id } : {}),
-            }
-          : { status: 'failed' },
+      [actionId]: {
+        status: 'requested',
+        ...(receipt.message_id ? { messageId: receipt.message_id } : {}),
+      },
     };
   }
 
   private handleAnswerSource(msg: AnswerSourceMessage): void {
     const existing = this.answerSources[msg.utterance_id];
     // A terminal state is final per utterance; a late checking or repeat is stale.
-    if (existing && existing.message.state !== 'checking') return;
+    // The one exception is access_changed, which fails closed: it replaces an
+    // earlier terminal state so stale source details and answer text are withdrawn.
+    if (
+      existing &&
+      existing.message.state !== 'checking' &&
+      !(msg.state === 'access_changed' && existing.message.state !== 'access_changed')
+    ) {
+      return;
+    }
     if (existing && msg.state === 'checking') return;
     const prevTimer = this.checkingTimers.get(msg.utterance_id);
     if (prevTimer) {
@@ -548,6 +576,8 @@ export class VoiceController {
     this.focusedMessageId = null;
     this.focusNotice = null;
     this.askUpdates = {};
+    for (const t of this.askTimers.values()) clearTimeout(t);
+    this.askTimers.clear();
   }
 
   subscribe(listener: VoiceControllerListener): () => void {
