@@ -178,7 +178,8 @@ export function hydrateVoicePreferences(
     ? raw.voiceHotwordPhrases.filter((p): p is string => typeof p === 'string')
     : [];
   setVoicePreferences({ mode, hotwordPhrases });
-  setVoiceTurnDetection(raw?.voiceTurnDetection === 'auto' ? 'auto' : 'manual');
+  // setVoiceTurnDetection maps anything but 'auto' to 'manual'.
+  setVoiceTurnDetection(raw?.voiceTurnDetection as VoiceTurnDetection);
 }
 
 let turnDetection: VoiceTurnDetection = 'manual';
