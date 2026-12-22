@@ -171,7 +171,6 @@ const USED_ICONS = [
   'key',
   'layers',
   'keyboard',
-  'layout-three-columns',
   'lightbulb',
   'lightning-charge',
   'link',

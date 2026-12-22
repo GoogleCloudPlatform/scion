@@ -306,7 +306,7 @@ async function createComponent(
 }
 
 function setPhaseFilter(el: TestEl, phase: string): void {
-  internals(el).setPhaseChipInQuery(phase);
+  internals(el).setChipsInQuery([['phase', phase]]);
 }
 
 function labelInput(el: TestEl): { value: string; dispatchEvent(e: Event): boolean } | null {
@@ -359,7 +359,7 @@ function viewToggle(el: TestEl): HTMLElement | null {
 
 interface Internals {
   toggleSort(field: string): void;
-  setPhaseChipInQuery(phase: string): void;
+  setChipsInQuery(updates: ReadonlyArray<[string, string]>): void;
   handleFilterInput(e: CustomEvent): void;
   handleFilterCommit(e: CustomEvent): void;
   filterQueryText: string;
@@ -5268,19 +5268,23 @@ describe('project-detail — agent list window', () => {
       expect(root.querySelector('[data-action="delete"]')).toBeNull();
     });
 
-    it('a persisted stopping filter is restored (review nit 6)', async () => {
+    it('a persisted removed stopping filter falls back to All (ptone/scion#12509)', async () => {
       const projectId = 'p2-filter-persisted';
       localStorage.setItem(`scion-filter-project-agents-phase-${projectId}`, 'stopping');
       const agents = [makeAgent(0, { projectId, phase: 'stopping' }), makeAgent(1, { projectId })];
       const { el } = await mountProject(projectId, agents, 'grid');
       await vi.waitFor(() =>
-        expect(internals(el).agentWindow.items.map((a) => a.id)).toEqual(['a-0'])
+        expect(
+          internals(el)
+            .agentWindow.items.map((a) => a.id)
+            .sort()
+        ).toEqual(['a-0', 'a-1'])
       );
       const active = el.shadowRoot?.querySelector('.filter-bar button.active');
-      expect(active?.textContent?.trim()).toBe('Stopping');
+      expect(active?.textContent?.trim()).toBe('All');
     });
 
-    it('the stopping filter shows stopping agents, and live deltas move agents in and out', async () => {
+    it('the stopping text filter shows stopping agents, and live deltas move agents in and out', async () => {
       const projectId = 'p2-filter';
       const agents = [
         makeAgent(0, { projectId, phase: 'stopping' }),
@@ -5292,11 +5296,21 @@ describe('project-detail — agent list window', () => {
         internals(el)
           .agentWindow.items.map((a) => a.id)
           .sort();
-      const button = [...(el.shadowRoot?.querySelectorAll('.filter-bar button') ?? [])].find(
-        (b) => b.textContent?.trim() === 'Stopping'
-      ) as HTMLElement | undefined;
-      expect(button).toBeDefined();
-      button!.click();
+      const box = el.shadowRoot!.querySelector('scion-filter-box')!;
+      box.dispatchEvent(
+        new CustomEvent('filter-commit', {
+          detail: {
+            value: 'phase:stopping',
+            query: {
+              mode: 'structured',
+              terms: [{ key: 'phase', values: ['stopping'], negate: false }],
+            },
+            serverQ: 'phase:stopping',
+          },
+          bubbles: true,
+          composed: true,
+        })
+      );
       await el.updateComplete;
       expect(new URLSearchParams(window.location.search).get('q')).toBe('phase:stopping');
       await vi.waitFor(() => expect(shown()).toEqual(['a-0']));

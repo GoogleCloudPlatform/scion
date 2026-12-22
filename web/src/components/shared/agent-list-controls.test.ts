@@ -316,6 +316,8 @@ describe('AgentListControls.renderActions', () => {
     await host.updateComplete;
     expect(root.querySelector('.agent-menu')).not.toBeNull();
 
+    root.querySelector('.agent-options')!.dispatchEvent(new CustomEvent('sl-show'));
+    await host.updateComplete;
     const menu = root.querySelector('.agent-options sl-menu')!;
     menu.dispatchEvent(
       new CustomEvent('sl-select', {

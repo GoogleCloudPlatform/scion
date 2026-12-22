@@ -149,7 +149,6 @@ test.describe('app-shell routes fit a phone', () => {
   test('every agent status filter is on screen', async ({ page }) => {
     await openChatRail(page, listMocks);
     await page.goto('/agents', { waitUntil: 'domcontentloaded' });
-    // Waiting filters activity independently of the lifecycle phase.
     const filters = page.locator('.filter-bar');
     const waiting = filters.getByRole('button', { name: 'Waiting', exact: true });
     await expect(waiting).toBeVisible();
@@ -179,14 +178,7 @@ test.describe('app-shell routes fit a phone', () => {
       };
     });
     expect(state.scrolls, 'nothing hidden behind a sideways scroll').toBe(false);
-    expect(state.buttons.map((b) => b.label)).toEqual([
-      'All',
-      'Running',
-      'Stopping',
-      'Stopped',
-      'Suspended',
-      'Error',
-    ]);
+    expect(state.buttons.map((b) => b.label)).toEqual(['All', 'Running', 'Suspended', 'Waiting']);
     for (const b of state.buttons) {
       expect(b.right, `${b.label} inside the group`).toBeLessThanOrEqual(state.box.right + 0.5);
       expect(b.bottom, `${b.label} inside the group`).toBeLessThanOrEqual(state.box.bottom + 0.5);
