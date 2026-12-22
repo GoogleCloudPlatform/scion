@@ -35,6 +35,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	hubdelegate "github.com/GoogleCloudPlatform/scion/pkg/hub/delegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
@@ -1460,4 +1461,244 @@ func TestIntegration_GeminiAndOpenAI_SameNameReportersAndDelayedReply(t *testing
 	assert.Equal(t, trOA.Recipient, trGem.Recipient, "Gemini and OpenAI must resolve to the exact same recipient")
 	assert.Equal(t, trOA.Project, trGem.Project, "Gemini and OpenAI must resolve to the exact same project")
 	_ = projAlpha
+}
+
+// TestIntegration_OperatorSelection_BrowserProtocolParityAndProviderSwitchEviction
+// proves that a single Hub Handler wired to live operator VoiceSettings drives
+// BOTH "gemini" and "openai" selections through the exact same browser protocol,
+// evicts active WebSocket sessions on provider switch, and fails closed when
+// OpenAI's isolated credential is missing (never falling back to Gemini).
+func TestIntegration_OperatorSelection_BrowserProtocolParityAndProviderSwitchEviction(t *testing.T) {
+	t.Setenv("SCION_HUB_VOICE_PROVIDER", "")
+	t.Setenv(gemini.DefaultCredentialEnvVar, "")
+	t.Setenv(openai.DefaultCredentialEnvVar, "")
+
+	mockGemini := newMockGeminiServer(t)
+	mockOpenAI := newMockOpenAIServer(t)
+	hub := newIntegratedHubDeps(t)
+
+	aliceID := uuid.NewString()
+	_, _, agBuild := seedIntEntity(t, hub.st, aliceID, "alpha", "build-alpha")
+	hub.setAllowed(aliceID, agBuild.ID, true)
+
+	pcmTurn := []byte{0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x09, 0x0a}
+	mockGemini.registerPCMRoute(pcmTurn, mockRoute{targetHint: agBuild.Slug, projectHint: "alpha", body: "status check"})
+	mockOpenAI.registerPCMRoute(pcmTurn, mockOpenAIRoute{targetHint: agBuild.Slug, projectHint: "alpha", body: "status check"})
+
+	var cfgMu sync.Mutex
+	adminDeps := &fakeAdminDeps{
+		hasOps: true,
+		rev:    1,
+		stored: opsettings.VoiceSettings{
+			Provider:          opsettings.VoiceProviderGemini,
+			GeminiModel:       "gemini-4-live",
+			CredentialVersion: 1,
+		},
+		systemSecrets: map[string]string{
+			opsettings.VoiceProviderGemini: "AIzaSyParityGeminiKey_0001",
+			opsettings.VoiceProviderOpenAI: "sk-proj-ParityOpenAIKey_0001",
+		},
+	}
+
+	var handler *Handler
+	// Wrap OnConfigChanged so AdminSettingsHandler evicts live WS sessions on the shared Handler.
+	hDeps := &evictingAdminDeps{
+		fakeAdminDeps: adminDeps,
+		mu:            &cfgMu,
+		onEvict: func(wsCode int, errCode, errMsg string) {
+			if handler != nil {
+				handler.CloseAndEvictAll(wsCode, errCode, errMsg)
+			}
+		},
+	}
+	adminHandler := NewAdminSettingsHandler(hDeps)
+
+	cfg := DefaultConfig()
+	cfg.MaxProviderTurnsPerMinute = 120
+	cfg.MaxProviderTurnsBurst = 30
+	cfg.ProviderConfig = func() ProviderSelectionConfig {
+		cfgMu.Lock()
+		stored := adminDeps.stored
+		gemKey := adminDeps.systemSecrets[opsettings.VoiceProviderGemini]
+		oaKey := adminDeps.systemSecrets[opsettings.VoiceProviderOpenAI]
+		cfgMu.Unlock()
+
+		snap := ResolveEffectiveVoiceSnapshot(
+			context.Background(),
+			stored,
+			func(_ context.Context, p string) bool {
+				switch p {
+				case opsettings.VoiceProviderGemini:
+					return gemKey != ""
+				case opsettings.VoiceProviderOpenAI:
+					return oaKey != ""
+				default:
+					return false
+				}
+			},
+			nil,
+		)
+		switch snap.EffectiveProvider {
+		case ProviderModeGemini:
+			gcfg := GeminiProviderConfig{
+				EndpointURL:             mockGemini.wsURL(),
+				Model:                   snap.EffectiveGeminiModel,
+				VoiceName:               snap.EffectiveGeminiVoice,
+				AllowInsecureLoopbackWS: true,
+			}
+			if snap.GeminiCredentialSource == "system_secret" {
+				gcfg.CredentialLookup = gemini.StaticCredentialLookup(gemKey)
+			}
+			return ProviderSelectionConfig{Mode: ProviderModeGemini, Gemini: gcfg}
+		case ProviderModeOpenAI:
+			ocfg := OpenAIProviderConfig{
+				EndpointURL:             mockOpenAI.wsURL(),
+				Model:                   snap.EffectiveOpenAIModel,
+				VoiceName:               snap.EffectiveOpenAIVoice,
+				AllowInsecureLoopbackWS: true,
+			}
+			if snap.OpenAICredentialSource == "system_secret" {
+				ocfg.CredentialLookup = openai.StaticCredentialLookup(oaKey)
+			}
+			return ProviderSelectionConfig{Mode: ProviderModeOpenAI, OpenAI: ocfg}
+		default:
+			return ProviderSelectionConfig{Mode: ProviderModeUnconfigured}
+		}
+	}
+
+	handler = NewHandler(hub, cfg)
+	wsSrv := httptest.NewServer(handler)
+	defer wsSrv.Close()
+
+	// 1. Operator selected "gemini": browser WS completes a full turn through Gemini.
+	gemConn, gemReady := dialVoiceWS(t, wsSrv.URL, aliceID)
+	defer func() { _ = gemConn.Close() }()
+	sendPCMUtterance(t, gemConn, gemReady.Epoch, "u_parity_gem", 1, pcmTurn, voiceproto.InputDispositionCommit)
+	pbEndGem, msgsGem, framesGem := readUntilGeneratedPlaybackEnd(t, gemConn, 3*time.Second)
+	assert.Equal(t, voiceproto.PlaybackEndGenerated, pbEndGem.Reason)
+	assert.Greater(t, framesGem, 0)
+	var trGem voiceproto.ToolResultMessage
+	for _, m := range msgsGem {
+		if tr, ok := m.(voiceproto.ToolResultMessage); ok {
+			trGem = tr
+		}
+	}
+	assert.Equal(t, voiceproto.ToolOutcomeAccepted, trGem.Outcome)
+	assert.Equal(t, agBuild.Slug, trGem.Recipient)
+
+	// 2. Operator switches to "openai" via PUT /api/v1/admin/voice -> active Gemini WS is evicted.
+	putReq := httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"provider":"openai","openai_model":"gpt-realtime-2.1","expected_revision":1}`))
+	putRec := httptest.NewRecorder()
+	adminHandler.ServeHTTP(putRec, putReq)
+	require.Equal(t, http.StatusOK, putRec.Code, putRec.Body.String())
+
+	_ = gemConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	sawEvictErr := false
+	for {
+		mt, raw, err := gemConn.ReadMessage()
+		if err != nil {
+			sawEvictErr = true
+			break
+		}
+		if mt == websocket.TextMessage {
+			if m, uerr := voiceproto.UnmarshalMessage(raw); uerr == nil {
+				if se, ok := m.(voiceproto.SessionErrorMessage); ok && se.Code == voiceproto.ErrCodeProviderError {
+					sawEvictErr = true
+				}
+			}
+		}
+	}
+	assert.True(t, sawEvictErr, "active Gemini session must be evicted on provider switch to OpenAI")
+
+	// 3. Same Hub Handler + same browser protocol now drives OpenAI with identical user-visible result.
+	oaConn, oaReady := dialVoiceWS(t, wsSrv.URL, aliceID)
+	defer func() { _ = oaConn.Close() }()
+	sendPCMUtterance(t, oaConn, oaReady.Epoch, "u_parity_oa", 1, pcmTurn, voiceproto.InputDispositionCommit)
+	pbEndOA, msgsOA, framesOA := readUntilGeneratedPlaybackEnd(t, oaConn, 3*time.Second)
+	assert.Equal(t, voiceproto.PlaybackEndGenerated, pbEndOA.Reason)
+	assert.Greater(t, framesOA, 0)
+	var trOA voiceproto.ToolResultMessage
+	for _, m := range msgsOA {
+		if tr, ok := m.(voiceproto.ToolResultMessage); ok {
+			trOA = tr
+		}
+	}
+	assert.Equal(t, voiceproto.ToolOutcomeAccepted, trOA.Outcome)
+	assert.Equal(t, trGem.Recipient, trOA.Recipient)
+	assert.Equal(t, trGem.Project, trOA.Project)
+
+	// 4. Clearing OpenAI's isolated key (while Gemini key remains set) evicts OpenAI session and fails closed.
+	clearReq := httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"clear_openai_api_key":true,"confirm_secret_change":true,"expected_revision":2}`))
+	clearRec := httptest.NewRecorder()
+	adminHandler.ServeHTTP(clearRec, clearReq)
+	require.Equal(t, http.StatusOK, clearRec.Code, clearRec.Body.String())
+
+	// Next browser WS must fail closed with provider_error (never falling back to Gemini).
+	wsURL := "ws" + strings.TrimPrefix(wsSrv.URL, "http") + "/api/v1/voice/ws"
+	hdr := http.Header{
+		"Authorization": {"Bearer " + aliceID},
+	}
+	dialer := websocket.Dialer{Subprotocols: []string{SubprotocolV1}}
+	failConn, _, err := dialer.Dial(wsURL, hdr)
+	require.NoError(t, err)
+	defer func() { _ = failConn.Close() }()
+	helloBytes, err := voiceproto.MarshalMessage(voiceproto.SessionHelloMessage{
+		V:          voiceproto.ProtocolVersion,
+		Type:       voiceproto.TypeSessionHello,
+		ClientKind: voiceproto.ClientKindWeb,
+		Audio:      voiceproto.DefaultAudioFormat(),
+	})
+	require.NoError(t, err)
+	require.NoError(t, failConn.WriteMessage(websocket.TextMessage, helloBytes))
+	_ = failConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, raw, err := failConn.ReadMessage()
+	require.NoError(t, err)
+	decoded, err := voiceproto.UnmarshalMessage(raw)
+	require.NoError(t, err)
+	se, ok := decoded.(voiceproto.SessionErrorMessage)
+	require.True(t, ok, "expected SessionErrorMessage when OpenAI key is missing, got %T", decoded)
+	assert.Equal(t, voiceproto.ErrCodeProviderError, se.Code)
+}
+
+type evictingAdminDeps struct {
+	*fakeAdminDeps
+	mu      *sync.Mutex
+	onEvict func(wsCode int, errCode, errMsg string)
+}
+
+func (e *evictingAdminDeps) ReadStoredSettings() (opsettings.VoiceSettings, int64, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.fakeAdminDeps.ReadStoredSettings()
+}
+
+func (e *evictingAdminDeps) UpdateStoredSettings(ctx context.Context, settings opsettings.VoiceSettings, expectedRev int64) (int64, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.fakeAdminDeps.UpdateStoredSettings(ctx, settings, expectedRev)
+}
+
+func (e *evictingAdminDeps) HasVoiceSystemSecret(ctx context.Context, provider string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.fakeAdminDeps.HasVoiceSystemSecret(ctx, provider)
+}
+
+func (e *evictingAdminDeps) SetVoiceSystemSecret(ctx context.Context, provider, value string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.fakeAdminDeps.SetVoiceSystemSecret(ctx, provider, value)
+}
+
+func (e *evictingAdminDeps) DeleteVoiceSystemSecret(ctx context.Context, provider string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.fakeAdminDeps.DeleteVoiceSystemSecret(ctx, provider)
+}
+
+func (e *evictingAdminDeps) OnConfigChanged(wsCode int, errCode, errMsg string) {
+	e.fakeAdminDeps.OnConfigChanged(wsCode, errCode, errMsg)
+	if e.onEvict != nil {
+		e.onEvict(wsCode, errCode, errMsg)
+	}
 }

@@ -215,6 +215,26 @@ func NewSimulatorCatalogProvider() *StaticCatalogProvider {
 	}
 }
 
+// NewOpenAICatalogProvider returns the static curated OpenAI Realtime preset
+// voice catalog without making any upstream network call.
+func NewOpenAICatalogProvider() *StaticCatalogProvider {
+	return &StaticCatalogProvider{
+		Version: "openai-realtime-v1",
+		DefaultVoices: []PresetVoice{
+			{ID: "alloy", DisplayName: "Alloy", Description: "Neutral and balanced OpenAI Realtime voice"},
+			{ID: "ash", DisplayName: "Ash", Description: "Clear and steady OpenAI Realtime voice"},
+			{ID: "ballad", DisplayName: "Ballad", Description: "Warm and expressive OpenAI Realtime voice"},
+			{ID: "coral", DisplayName: "Coral", Description: "Bright and conversational OpenAI Realtime voice"},
+			{ID: "echo", DisplayName: "Echo", Description: "Smooth and resonant OpenAI Realtime voice"},
+			{ID: "sage", DisplayName: "Sage", Description: "Calm and measured OpenAI Realtime voice"},
+			{ID: "shimmer", DisplayName: "Shimmer", Description: "Crisp and upbeat OpenAI Realtime voice"},
+			{ID: "verse", DisplayName: "Verse", Description: "Versatile and dynamic OpenAI Realtime voice"},
+			{ID: "marin", DisplayName: "Marin", Description: "Natural and articulate OpenAI Realtime voice"},
+			{ID: "cedar", DisplayName: "Cedar", Description: "Grounded and natural OpenAI Realtime voice"},
+		},
+	}
+}
+
 // VoiceCatalogConfig configures a Hub-wide bounded VoiceCatalog.
 type VoiceCatalogConfig struct {
 	Fetchers                map[ProviderMode]CatalogFetcher
@@ -350,7 +370,7 @@ func NewVoiceCatalog(cfg VoiceCatalogConfig) *VoiceCatalog {
 		idleTTL = DefaultCatalogCallerIdleTTL
 	}
 
-	fetchers := make(map[ProviderMode]CatalogFetcher, len(cfg.Fetchers)+1)
+	fetchers := make(map[ProviderMode]CatalogFetcher, len(cfg.Fetchers)+2)
 	for k, v := range cfg.Fetchers {
 		if v != nil {
 			fetchers[k] = v
@@ -358,6 +378,9 @@ func NewVoiceCatalog(cfg VoiceCatalogConfig) *VoiceCatalog {
 	}
 	if _, ok := fetchers[ProviderModeSimulator]; !ok {
 		fetchers[ProviderModeSimulator] = NewSimulatorCatalogProvider()
+	}
+	if _, ok := fetchers[ProviderModeOpenAI]; !ok {
+		fetchers[ProviderModeOpenAI] = NewOpenAICatalogProvider()
 	}
 
 	now := clock()
@@ -610,7 +633,7 @@ func (c *VoiceCatalog) fetchOrServe(
 				return fetchOutcome{voices: cachedVoices, fetchedAt: fetchedAt}, nil
 			}
 		}
-		if provider != ProviderModeSimulator && !c.hubFetchBucket.Allow(fetchNow) {
+		if provider != ProviderModeSimulator && provider != ProviderModeOpenAI && !c.hubFetchBucket.Allow(fetchNow) {
 			c.mu.Unlock()
 			return fetchOutcome{err: ErrCatalogRateLimited}, nil
 		}

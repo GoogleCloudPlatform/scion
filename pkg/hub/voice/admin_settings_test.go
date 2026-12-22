@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
 )
 
 type fakeAdminDeps struct {
@@ -37,6 +38,7 @@ type fakeAdminDeps struct {
 	hasOps         bool
 	hasRef         bool
 	systemSecret   string
+	systemSecrets  map[string]string
 	setSecretErr   error
 	delSecretErr   error
 	setSecretCalls int
@@ -72,25 +74,43 @@ func (f *fakeAdminDeps) UpdateStoredSettings(_ context.Context, settings opsetti
 	return f.rev, nil
 }
 
-func (f *fakeAdminDeps) HasVoiceSystemSecret(_ context.Context, _ string) bool {
-	return f.systemSecret != ""
+func (f *fakeAdminDeps) HasVoiceSystemSecret(_ context.Context, provider string) bool {
+	if f.systemSecrets != nil {
+		return f.systemSecrets[provider] != ""
+	}
+	if provider == opsettings.VoiceProviderGemini {
+		return f.systemSecret != ""
+	}
+	return false
 }
 
-func (f *fakeAdminDeps) SetVoiceSystemSecret(_ context.Context, _, value string) error {
+func (f *fakeAdminDeps) SetVoiceSystemSecret(_ context.Context, provider, value string) error {
 	f.setSecretCalls++
 	if f.setSecretErr != nil {
 		return f.setSecretErr
 	}
-	f.systemSecret = value
+	if f.systemSecrets != nil {
+		f.systemSecrets[provider] = value
+		return nil
+	}
+	if provider == opsettings.VoiceProviderGemini {
+		f.systemSecret = value
+	}
 	return nil
 }
 
-func (f *fakeAdminDeps) DeleteVoiceSystemSecret(_ context.Context, _ string) error {
+func (f *fakeAdminDeps) DeleteVoiceSystemSecret(_ context.Context, provider string) error {
 	f.delSecretCalls++
 	if f.delSecretErr != nil {
 		return f.delSecretErr
 	}
-	f.systemSecret = ""
+	if f.systemSecrets != nil {
+		delete(f.systemSecrets, provider)
+		return nil
+	}
+	if provider == opsettings.VoiceProviderGemini {
+		f.systemSecret = ""
+	}
 	return nil
 }
 
@@ -541,5 +561,258 @@ func TestSessionRegistry_CloseAndEvictAll(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("expected closeCh to be closed")
+	}
+}
+
+func TestResolveEffectiveVoiceSnapshot_OpenAIAndIsolation(t *testing.T) {
+	t.Setenv("SCION_HUB_VOICE_PROVIDER", "")
+	t.Setenv("SCION_HUB_VOICE_GEMINI_MODEL", "")
+	t.Setenv("SCION_HUB_VOICE_GEMINI_ENDPOINT", "")
+	t.Setenv(gemini.DefaultCredentialEnvVar, "")
+	t.Setenv("SCION_HUB_VOICE_OPENAI_MODEL", "")
+	t.Setenv("SCION_HUB_VOICE_OPENAI_ENDPOINT", "")
+	t.Setenv(openai.DefaultCredentialEnvVar, "")
+
+	// 1. Defaults fail closed for both providers; OpenAI uses canonical defaults.
+	snap := ResolveEffectiveVoiceSnapshot(context.Background(), opsettings.DefaultVoiceSettings(), nil, nil)
+	if snap.EffectiveProvider != ProviderModeUnconfigured || snap.ProviderSource != "default" {
+		t.Fatalf("unset provider = (%q, %q), want unconfigured/default", snap.EffectiveProvider, snap.ProviderSource)
+	}
+	if snap.EffectiveOpenAIModel != openai.DefaultModel || snap.OpenAIModelSource != "default" {
+		t.Fatalf("unset openai model = (%q, %q)", snap.EffectiveOpenAIModel, snap.OpenAIModelSource)
+	}
+	if snap.EffectiveOpenAIEndpoint != openai.DefaultEndpointURL || snap.OpenAIEndpointSource != "default" {
+		t.Fatalf("unset openai endpoint = (%q, %q)", snap.EffectiveOpenAIEndpoint, snap.OpenAIEndpointSource)
+	}
+	if snap.EffectiveOpenAIVoice != "" || snap.OpenAIVoiceSource != "default" {
+		t.Fatalf("unset openai voice = (%q, %q)", snap.EffectiveOpenAIVoice, snap.OpenAIVoiceSource)
+	}
+	if snap.OpenAICredentialConfigured || snap.OpenAICredentialStatus != "missing" || snap.OpenAICredentialSource != "unconfigured" {
+		t.Fatalf("unset openai cred = %+v", snap)
+	}
+
+	// 2. Unknown SCION_HUB_VOICE_PROVIDER fails closed to unconfigured.
+	t.Setenv("SCION_HUB_VOICE_PROVIDER", "unknown-vendor")
+	snap = ResolveEffectiveVoiceSnapshot(context.Background(), opsettings.DefaultVoiceSettings(), nil, nil)
+	if snap.EffectiveProvider != ProviderModeUnconfigured || snap.ProviderSource != "default" {
+		t.Fatalf("unknown env provider = (%q, %q), want unconfigured/default", snap.EffectiveProvider, snap.ProviderSource)
+	}
+
+	// 3. Strict isolation: Gemini env/ref/system secret NEVER satisfies OpenAI.
+	t.Setenv("SCION_HUB_VOICE_PROVIDER", "openai")
+	t.Setenv(gemini.DefaultCredentialEnvVar, "gemini-env-only")
+	dbGeminiRef := opsettings.VoiceSettings{GeminiCredentialRef: "HUB_GEMINI_KEY"}
+	snap = ResolveEffectiveVoiceSnapshot(
+		context.Background(),
+		dbGeminiRef,
+		func(_ context.Context, p string) bool { return p == opsettings.VoiceProviderGemini },
+		func(_ context.Context, name string) bool { return name == "HUB_GEMINI_KEY" },
+	)
+	if snap.EffectiveProvider != ProviderModeOpenAI || snap.ProviderSource != "environment" {
+		t.Fatalf("openai env provider = (%q, %q)", snap.EffectiveProvider, snap.ProviderSource)
+	}
+	if snap.OpenAICredentialConfigured || snap.OpenAICredentialStatus != "missing" || snap.OpenAICredentialSource != "unconfigured" {
+		t.Fatalf("Gemini credentials must NEVER satisfy OpenAI: %+v", snap)
+	}
+	if !snap.CredentialConfigured || snap.GeminiCredentialSource != "system_secret" {
+		t.Fatalf("Gemini credential status should remain configured: %+v", snap)
+	}
+
+	// 4. Strict isolation reverse: OpenAI env/system secret NEVER satisfies Gemini.
+	t.Setenv(gemini.DefaultCredentialEnvVar, "")
+	t.Setenv("SCION_HUB_VOICE_OPENAI_MODEL", "gpt-realtime-env")
+	t.Setenv("SCION_HUB_VOICE_OPENAI_ENDPOINT", "wss://api.openai.com/v1/realtime?custom=1")
+	t.Setenv(openai.DefaultCredentialEnvVar, "sk-proj-env-only")
+	snap = ResolveEffectiveVoiceSnapshot(
+		context.Background(),
+		opsettings.DefaultVoiceSettings(),
+		func(_ context.Context, p string) bool { return p == opsettings.VoiceProviderOpenAI },
+		nil,
+	)
+	if !snap.OpenAISystemSecretConfigured || !snap.OpenAICredentialConfigured || snap.OpenAICredentialSource != "system_secret" || snap.OpenAICredentialStatus != "configured" {
+		t.Fatalf("OpenAI system secret should override env: %+v", snap)
+	}
+	if snap.EffectiveOpenAIModel != "gpt-realtime-env" || snap.OpenAIModelSource != "environment" {
+		t.Fatalf("OpenAI env model = (%q, %q)", snap.EffectiveOpenAIModel, snap.OpenAIModelSource)
+	}
+	if snap.EffectiveOpenAIEndpoint != "wss://api.openai.com/v1/realtime?custom=1" || snap.OpenAIEndpointSource != "environment" {
+		t.Fatalf("OpenAI env endpoint = (%q, %q)", snap.EffectiveOpenAIEndpoint, snap.OpenAIEndpointSource)
+	}
+	if snap.CredentialConfigured || snap.GeminiCredentialSource != "unconfigured" {
+		t.Fatalf("OpenAI credentials must NEVER satisfy Gemini: %+v", snap)
+	}
+
+	// 5. DB overrides env for provider, openai_model, openai_voice, and CredentialConfigRevision uses OpenAI source.
+	dbOpenAI := opsettings.VoiceSettings{
+		Provider:          opsettings.VoiceProviderOpenAI,
+		OpenAIModel:       "gpt-realtime-db",
+		OpenAIVoice:       "coral",
+		CredentialVersion: 2,
+	}
+	snap = ResolveEffectiveVoiceSnapshot(context.Background(), dbOpenAI, nil, nil)
+	if snap.EffectiveProvider != ProviderModeOpenAI || snap.ProviderSource != "database" {
+		t.Fatalf("db provider = (%q, %q)", snap.EffectiveProvider, snap.ProviderSource)
+	}
+	if snap.EffectiveOpenAIModel != "gpt-realtime-db" || snap.OpenAIModelSource != "database" {
+		t.Fatalf("db openai model = (%q, %q)", snap.EffectiveOpenAIModel, snap.OpenAIModelSource)
+	}
+	if snap.EffectiveOpenAIVoice != "coral" || snap.OpenAIVoiceSource != "database" {
+		t.Fatalf("db openai voice = (%q, %q)", snap.EffectiveOpenAIVoice, snap.OpenAIVoiceSource)
+	}
+	if snap.OpenAICredentialSource != "environment" || !snap.OpenAICredentialConfigured {
+		t.Fatalf("openai env cred fallback = %+v", snap)
+	}
+	if got := CredentialConfigRevision(snap, 5); got != "rev-5:environment:cv-2" {
+		t.Fatalf("CredentialConfigRevision(openai) = %q, want rev-5:environment:cv-2", got)
+	}
+}
+
+func TestAdminSettingsHandler_OpenAILifecycleIsolationAndEviction(t *testing.T) {
+	t.Setenv(gemini.DefaultCredentialEnvVar, "")
+	t.Setenv(openai.DefaultCredentialEnvVar, "")
+
+	deps := &fakeAdminDeps{
+		hasOps: true,
+		rev:    1,
+		systemSecrets: map[string]string{
+			opsettings.VoiceProviderGemini: "AIzaSyExistingGeminiKey_0001",
+		},
+		stored: opsettings.VoiceSettings{
+			Provider:          opsettings.VoiceProviderGemini,
+			GeminiModel:       "gemini-4-live",
+			CredentialVersion: 1,
+		},
+	}
+	h := NewAdminSettingsHandler(deps)
+
+	// Reject mutating both Gemini and OpenAI keys in the same PUT.
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"gemini_api_key":"AIza1","openai_api_key":"sk-proj-1","confirm_secret_change":true,"expected_revision":1}`))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("dual key mutation status = %d, want 400", rr.Code)
+	}
+
+	// Reject set + clear openai_api_key in same PUT.
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"openai_api_key":"sk-proj-1","clear_openai_api_key":true,"expected_revision":1}`))
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("set+clear openai status = %d, want 400", rr.Code)
+	}
+
+	// Reject invalid OpenAI secret with control chars without echoing it.
+	const badOA = "sk-proj-bad\r\nX-Injected:1"
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"openai_api_key":"sk-proj-bad\r\nX-Injected:1","expected_revision":1}`))
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("invalid openai secret status = %d, want 400", rr.Code)
+	}
+	if strings.Contains(rr.Body.String(), "sk-proj-bad") || strings.Contains(rr.Body.String(), badOA) {
+		t.Fatalf("error response leaked submitted OpenAI secret: %s", rr.Body.String())
+	}
+
+	// 1. Switch provider to openai + set openai_api_key (first-time set needs no confirmation) -> evicts sessions, keeps Gemini key isolated.
+	const oaKey1 = "sk-proj-offline-openai-secret-0001"
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"provider":"openai","openai_model":"gpt-realtime-2.1","openai_voice":"coral","openai_api_key":"`+oaKey1+`","expected_revision":1}`))
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("set openai status = %d, want 200 (body: %s)", rr.Code, rr.Body.String())
+	}
+	if strings.Contains(rr.Body.String(), oaKey1) || strings.Contains(rr.Body.String(), "AIzaSyExistingGeminiKey") {
+		t.Fatalf("response leaked raw secret: %s", rr.Body.String())
+	}
+	var resp AdminVoiceResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp.EffectiveProvider != "openai" || resp.EffectiveOpenAIModel != "gpt-realtime-2.1" || resp.EffectiveOpenAIVoice != "coral" {
+		t.Fatalf("unexpected openai fields: %+v", resp)
+	}
+	if !resp.OpenAISystemSecretConfigured || !resp.OpenAICredentialConfigured || resp.OpenAICredentialSource != "system_secret" || resp.OpenAICredentialStatus != "configured" {
+		t.Fatalf("unexpected openai credential metadata: %+v", resp)
+	}
+	if !resp.SystemSecretConfigured || deps.systemSecrets[opsettings.VoiceProviderGemini] != "AIzaSyExistingGeminiKey_0001" {
+		t.Fatalf("Gemini key must remain intact and isolated")
+	}
+	if deps.systemSecrets[opsettings.VoiceProviderOpenAI] != oaKey1 {
+		t.Fatalf("OpenAI secret not stored under openai provider key")
+	}
+	if deps.configChanged != 1 {
+		t.Fatalf("provider+key switch must trigger OnConfigChanged once, got %d", deps.configChanged)
+	}
+	if len(deps.auditCalls) != 1 || strings.Contains(deps.auditCalls[0].after, oaKey1) || !strings.Contains(deps.auditCalls[0].after, `openai_credential_source="system_secret"`) {
+		t.Fatalf("unexpected audit call: %+v", deps.auditCalls)
+	}
+
+	// 2. Voice-only openai_voice update (and null clear) does NOT trigger eviction.
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"openai_voice":"sage","expected_revision":2}`))
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK || deps.stored.OpenAIVoice != "sage" || deps.configChanged != 1 {
+		t.Fatalf("voice-only update should not evict: status=%d voice=%q configChanged=%d", rr.Code, deps.stored.OpenAIVoice, deps.configChanged)
+	}
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"openai_voice":null,"expected_revision":3}`))
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK || deps.stored.OpenAIVoice != "" || deps.configChanged != 1 {
+		t.Fatalf("voice-only clear should not evict: status=%d voice=%q configChanged=%d", rr.Code, deps.stored.OpenAIVoice, deps.configChanged)
+	}
+
+	// 3. Replace openai_api_key without confirmation is rejected (400 confirmation_required).
+	const oaKey2 = "sk-proj-offline-openai-secret-0002"
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"openai_api_key":"`+oaKey2+`","expected_revision":4}`))
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "confirmation_required") {
+		t.Fatalf("replace without confirm: status=%d body=%s", rr.Code, rr.Body.String())
+	}
+
+	// 4. Secret backend error on OpenAI key rolls back DB and leaks nothing.
+	deps.setSecretErr = errors.New("vault exploded with " + oaKey2)
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"openai_api_key":"`+oaKey2+`","confirm_secret_change":true,"expected_revision":4}`))
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusInternalServerError || strings.Contains(rr.Body.String(), oaKey2) || strings.Contains(rr.Body.String(), "exploded") {
+		t.Fatalf("secret error handling failed: status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if deps.systemSecrets[opsettings.VoiceProviderOpenAI] != oaKey1 || deps.stored.CredentialVersion != 2 {
+		t.Fatalf("rollback failed: key=%q cv=%d", deps.systemSecrets[opsettings.VoiceProviderOpenAI], deps.stored.CredentialVersion)
+	}
+	deps.setSecretErr = nil
+
+	// 5. Confirmed replace succeeds and triggers OnConfigChanged.
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"openai_api_key":"`+oaKey2+`","confirm_secret_change":true,"expected_revision":6}`))
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK || deps.systemSecrets[opsettings.VoiceProviderOpenAI] != oaKey2 || deps.configChanged != 2 {
+		t.Fatalf("confirmed replace failed: status=%d key=%q configChanged=%d", rr.Code, deps.systemSecrets[opsettings.VoiceProviderOpenAI], deps.configChanged)
+	}
+
+	// 6. Confirmed clear removes ONLY OpenAI secret, leaving Gemini secret untouched.
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/admin/voice", bytes.NewBufferString(`{"clear_openai_api_key":true,"confirm_secret_change":true,"expected_revision":7}`))
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK || deps.systemSecrets[opsettings.VoiceProviderOpenAI] != "" || deps.systemSecrets[opsettings.VoiceProviderGemini] != "AIzaSyExistingGeminiKey_0001" {
+		t.Fatalf("confirmed clear failed: status=%d secrets=%+v", rr.Code, deps.systemSecrets)
+	}
+	if deps.configChanged != 3 {
+		t.Fatalf("clear must trigger OnConfigChanged, got %d", deps.configChanged)
+	}
+
+	// 7. DELETE resets provider/openai_model/openai_voice while preserving system secrets.
+	req = httptest.NewRequest(http.MethodDelete, "/api/v1/admin/voice", bytes.NewBufferString(`{"expected_revision":8}`))
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("DELETE status = %d, want 200", rr.Code)
+	}
+	if deps.stored.Provider != "" || deps.stored.OpenAIModel != "" || deps.stored.OpenAIVoice != "" {
+		t.Fatalf("DELETE did not reset OpenAI fields: %+v", deps.stored)
+	}
+	if deps.systemSecrets[opsettings.VoiceProviderGemini] != "AIzaSyExistingGeminiKey_0001" {
+		t.Fatalf("DELETE must preserve existing system secrets")
 	}
 }

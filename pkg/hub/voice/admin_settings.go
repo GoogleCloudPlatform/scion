@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
 	"github.com/gorilla/websocket"
 )
 
@@ -90,36 +91,68 @@ type AdminSettingsDeps interface {
 type EffectiveVoiceSnapshot struct {
 	Stored opsettings.VoiceSettings
 
-	EffectiveProvider        ProviderMode
-	ProviderSource           string // "database" | "environment" | "default"
-	EffectiveGeminiModel     string
-	GeminiModelSource        string // "database" | "environment" | "default"
-	EffectiveGeminiVoice     string
-	GeminiVoiceSource        string // "database" | "default"
-	EffectiveGeminiEndpoint  string
-	GeminiEndpointSource     string // "environment" | "default"
-	EffectiveCredentialRef   string
-	GeminiCredentialSource   string // "system_secret" | "hub_secret" | "environment" | "unconfigured"
-	CredentialStatus         string // "configured" | "missing"
-	CredentialConfigured     bool
-	SystemSecretConfigured   bool
-	CustomEndpointOpOnly     bool
-	EnvOverrideActive        bool
-	RestartRequiredForEnvVar bool
+	EffectiveProvider            ProviderMode
+	ProviderSource               string // "database" | "environment" | "default"
+	EffectiveGeminiModel         string
+	GeminiModelSource            string // "database" | "environment" | "default"
+	EffectiveGeminiVoice         string
+	GeminiVoiceSource            string // "database" | "default"
+	EffectiveGeminiEndpoint      string
+	GeminiEndpointSource         string // "environment" | "default"
+	EffectiveCredentialRef       string
+	GeminiCredentialSource       string // "system_secret" | "hub_secret" | "environment" | "unconfigured"
+	CredentialStatus             string // "configured" | "missing"
+	CredentialConfigured         bool
+	SystemSecretConfigured       bool
+	EffectiveOpenAIModel         string
+	OpenAIModelSource            string // "database" | "environment" | "default"
+	EffectiveOpenAIVoice         string
+	OpenAIVoiceSource            string // "database" | "default"
+	EffectiveOpenAIEndpoint      string
+	OpenAIEndpointSource         string // "environment" | "default"
+	OpenAICredentialSource       string // "system_secret" | "environment" | "unconfigured"
+	OpenAICredentialStatus       string // "configured" | "missing"
+	OpenAICredentialConfigured   bool
+	OpenAISystemSecretConfigured bool
+	CustomEndpointOpOnly         bool
+	EnvOverrideActive            bool
+	RestartRequiredForEnvVar     bool
+}
+
+// EffectiveModelFor returns the effective model for the given provider.
+func (s EffectiveVoiceSnapshot) EffectiveModelFor(provider ProviderMode) string {
+	if provider == ProviderModeOpenAI {
+		return s.EffectiveOpenAIModel
+	}
+	return s.EffectiveGeminiModel
+}
+
+// EffectiveVoiceFor returns the Hub-level effective preset voice for the given provider.
+func (s EffectiveVoiceSnapshot) EffectiveVoiceFor(provider ProviderMode) string {
+	if provider == ProviderModeOpenAI {
+		return s.EffectiveOpenAIVoice
+	}
+	return s.EffectiveGeminiVoice
 }
 
 // CredentialConfigRevision returns a deterministic, non-secret revision token
 // identifying the active voice provider credential configuration for cache
 // keying (provider, model, credential_config_revision).
 func CredentialConfigRevision(snap EffectiveVoiceSnapshot, sectionRev int64) string {
+	if snap.EffectiveProvider == ProviderModeOpenAI {
+		return fmt.Sprintf("rev-%d:%s:cv-%d", sectionRev, snap.OpenAICredentialSource, snap.Stored.CredentialVersion)
+	}
 	return fmt.Sprintf("rev-%d:%s:cv-%d", sectionRev, snap.GeminiCredentialSource, snap.Stored.CredentialVersion)
 }
 
 // ResolveEffectiveVoiceSnapshot computes the effective Hub Voice provider
 // configuration from DB-backed VoiceSettings, system-owned secret presence,
 // legacy Hub secret references, and deploy-time environment variables.
-// Precedence for credentials: dedicated system-owned Hub secret -> legacy Hub
-// secret ref -> deploy-time GEMINI_API_KEY env var -> unconfigured (fail closed).
+// Precedence for Gemini credentials: dedicated system-owned Hub secret -> legacy
+// Hub secret ref -> deploy-time GEMINI_API_KEY env var -> unconfigured.
+// Precedence for OpenAI credentials (strictly isolated from Gemini): dedicated
+// system-owned Hub secret (voice.provider.openai.api_key) -> deploy-time
+// OPENAI_API_KEY env var -> unconfigured (fail closed).
 func ResolveEffectiveVoiceSnapshot(
 	ctx context.Context,
 	stored opsettings.VoiceSettings,
@@ -136,6 +169,9 @@ func ResolveEffectiveVoiceSnapshot(
 	envModel := strings.TrimSpace(os.Getenv("SCION_HUB_VOICE_GEMINI_MODEL"))
 	envEndpoint := strings.TrimSpace(os.Getenv("SCION_HUB_VOICE_GEMINI_ENDPOINT"))
 	envHasKey := strings.TrimSpace(os.Getenv(gemini.DefaultCredentialEnvVar)) != ""
+	envOpenAIModel := strings.TrimSpace(os.Getenv("SCION_HUB_VOICE_OPENAI_MODEL"))
+	envOpenAIEndpoint := strings.TrimSpace(os.Getenv("SCION_HUB_VOICE_OPENAI_ENDPOINT"))
+	envHasOpenAIKey := strings.TrimSpace(os.Getenv(openai.DefaultCredentialEnvVar)) != ""
 
 	// Provider precedence: database -> environment -> default (unconfigured).
 	switch {
@@ -144,6 +180,10 @@ func ResolveEffectiveVoiceSnapshot(
 		snap.ProviderSource = "database"
 	case envProvider == string(ProviderModeGemini):
 		snap.EffectiveProvider = ProviderModeGemini
+		snap.ProviderSource = "environment"
+		snap.EnvOverrideActive = true
+	case envProvider == string(ProviderModeOpenAI):
+		snap.EffectiveProvider = ProviderModeOpenAI
 		snap.ProviderSource = "environment"
 		snap.EnvOverrideActive = true
 	case envProvider == string(ProviderModeSimulator):
@@ -155,7 +195,7 @@ func ResolveEffectiveVoiceSnapshot(
 		snap.ProviderSource = "default"
 	}
 
-	// Model precedence: database -> environment -> canonical default.
+	// Gemini model precedence: database -> environment -> canonical default.
 	switch {
 	case stored.GeminiModel != "":
 		snap.EffectiveGeminiModel = stored.GeminiModel
@@ -169,7 +209,7 @@ func ResolveEffectiveVoiceSnapshot(
 		snap.GeminiModelSource = "default"
 	}
 
-	// Default preset voice precedence: database -> provider default ("").
+	// Gemini default preset voice precedence: database -> provider default ("").
 	if stored.GeminiVoice != "" {
 		snap.EffectiveGeminiVoice = stored.GeminiVoice
 		snap.GeminiVoiceSource = "database"
@@ -178,7 +218,7 @@ func ResolveEffectiveVoiceSnapshot(
 		snap.GeminiVoiceSource = "default"
 	}
 
-	// Endpoint precedence: deploy-time operator env -> canonical default.
+	// Gemini endpoint precedence: deploy-time operator env -> canonical default.
 	// Custom endpoint URLs are never API-writable.
 	if envEndpoint != "" {
 		snap.EffectiveGeminiEndpoint = envEndpoint
@@ -189,7 +229,7 @@ func ResolveEffectiveVoiceSnapshot(
 		snap.GeminiEndpointSource = "default"
 	}
 
-	// Credential precedence: dedicated system-owned Hub secret -> legacy Hub
+	// Gemini credential precedence: dedicated system-owned Hub secret -> legacy Hub
 	// secret ref -> fixed deploy-time GEMINI_API_KEY env var -> unconfigured.
 	systemConfigured := hasSystemSecret != nil && hasSystemSecret(ctx, opsettings.VoiceProviderGemini)
 	switch {
@@ -222,37 +262,105 @@ func ResolveEffectiveVoiceSnapshot(
 		snap.CredentialStatus = "missing"
 	}
 
+	// OpenAI model precedence: database -> environment -> canonical default.
+	switch {
+	case stored.OpenAIModel != "":
+		snap.EffectiveOpenAIModel = stored.OpenAIModel
+		snap.OpenAIModelSource = "database"
+	case envOpenAIModel != "":
+		snap.EffectiveOpenAIModel = envOpenAIModel
+		snap.OpenAIModelSource = "environment"
+		snap.EnvOverrideActive = true
+	default:
+		snap.EffectiveOpenAIModel = openai.DefaultModel
+		snap.OpenAIModelSource = "default"
+	}
+
+	// OpenAI default preset voice precedence: database -> provider default ("").
+	if stored.OpenAIVoice != "" {
+		snap.EffectiveOpenAIVoice = stored.OpenAIVoice
+		snap.OpenAIVoiceSource = "database"
+	} else {
+		snap.EffectiveOpenAIVoice = ""
+		snap.OpenAIVoiceSource = "default"
+	}
+
+	// OpenAI endpoint precedence: deploy-time operator env -> canonical default.
+	// Custom endpoint URLs are never API-writable.
+	if envOpenAIEndpoint != "" {
+		snap.EffectiveOpenAIEndpoint = envOpenAIEndpoint
+		snap.OpenAIEndpointSource = "environment"
+		snap.EnvOverrideActive = true
+	} else {
+		snap.EffectiveOpenAIEndpoint = openai.DefaultEndpointURL
+		snap.OpenAIEndpointSource = "default"
+	}
+
+	// OpenAI credential precedence (strictly isolated from Gemini):
+	// dedicated system-owned Hub secret -> deploy-time OPENAI_API_KEY env -> unconfigured.
+	openaiSystemConfigured := hasSystemSecret != nil && hasSystemSecret(ctx, opsettings.VoiceProviderOpenAI)
+	switch {
+	case openaiSystemConfigured:
+		snap.OpenAISystemSecretConfigured = true
+		snap.OpenAICredentialSource = "system_secret"
+		snap.OpenAICredentialConfigured = true
+		snap.OpenAICredentialStatus = "configured"
+	case envHasOpenAIKey:
+		snap.OpenAICredentialSource = "environment"
+		snap.OpenAICredentialConfigured = true
+		snap.OpenAICredentialStatus = "configured"
+		snap.EnvOverrideActive = true
+	default:
+		snap.OpenAICredentialSource = "unconfigured"
+		snap.OpenAICredentialConfigured = false
+		snap.OpenAICredentialStatus = "missing"
+	}
+
 	return snap
 }
 
 // AdminVoiceResponse is the JSON payload returned by GET/PUT/DELETE /api/v1/admin/voice.
 // It exposes only non-secret configuration metadata and credential status/source.
 type AdminVoiceResponse struct {
-	Provider                   string   `json:"provider"`
-	EffectiveProvider          string   `json:"effective_provider"`
-	ProviderSource             string   `json:"provider_source"`
-	GeminiModel                string   `json:"gemini_model"`
-	EffectiveGeminiModel       string   `json:"effective_gemini_model"`
-	GeminiModelSource          string   `json:"gemini_model_source"`
-	DefaultGeminiModel         string   `json:"default_gemini_model"`
-	GeminiVoice                string   `json:"gemini_voice"`
-	EffectiveGeminiVoice       string   `json:"effective_gemini_voice"`
-	GeminiVoiceSource          string   `json:"gemini_voice_source"`
-	EffectiveGeminiEndpoint    string   `json:"effective_gemini_endpoint"`
-	GeminiEndpointSource       string   `json:"gemini_endpoint_source"`
-	DefaultGeminiEndpoint      string   `json:"default_gemini_endpoint"`
-	CustomEndpointOperatorOnly bool     `json:"custom_endpoint_operator_only"`
-	CredentialStatus           string   `json:"credential_status"`
-	CredentialConfigured       bool     `json:"credential_configured"`
-	SystemSecretConfigured     bool     `json:"system_secret_configured"`
-	GeminiCredentialSource     string   `json:"gemini_credential_source"`
-	GeminiCredentialRef        string   `json:"gemini_credential_ref"`
-	EffectiveCredentialRef     string   `json:"effective_gemini_credential_ref"`
-	CredentialConfigRevision   string   `json:"credential_config_revision"`
-	ExperimentEnabled          bool     `json:"experiment_enabled"`
-	Revision                   int64    `json:"revision"`
-	RestartRequired            bool     `json:"restart_required"`
-	StartupOnlyNotes           []string `json:"startup_only_notes"`
+	Provider                     string   `json:"provider"`
+	EffectiveProvider            string   `json:"effective_provider"`
+	ProviderSource               string   `json:"provider_source"`
+	GeminiModel                  string   `json:"gemini_model"`
+	EffectiveGeminiModel         string   `json:"effective_gemini_model"`
+	GeminiModelSource            string   `json:"gemini_model_source"`
+	DefaultGeminiModel           string   `json:"default_gemini_model"`
+	GeminiVoice                  string   `json:"gemini_voice"`
+	EffectiveGeminiVoice         string   `json:"effective_gemini_voice"`
+	GeminiVoiceSource            string   `json:"gemini_voice_source"`
+	EffectiveGeminiEndpoint      string   `json:"effective_gemini_endpoint"`
+	GeminiEndpointSource         string   `json:"gemini_endpoint_source"`
+	DefaultGeminiEndpoint        string   `json:"default_gemini_endpoint"`
+	OpenAIModel                  string   `json:"openai_model"`
+	EffectiveOpenAIModel         string   `json:"effective_openai_model"`
+	OpenAIModelSource            string   `json:"openai_model_source"`
+	DefaultOpenAIModel           string   `json:"default_openai_model"`
+	OpenAIVoice                  string   `json:"openai_voice"`
+	EffectiveOpenAIVoice         string   `json:"effective_openai_voice"`
+	OpenAIVoiceSource            string   `json:"openai_voice_source"`
+	EffectiveOpenAIEndpoint      string   `json:"effective_openai_endpoint"`
+	OpenAIEndpointSource         string   `json:"openai_endpoint_source"`
+	DefaultOpenAIEndpoint        string   `json:"default_openai_endpoint"`
+	CustomEndpointOperatorOnly   bool     `json:"custom_endpoint_operator_only"`
+	CredentialStatus             string   `json:"credential_status"`
+	CredentialConfigured         bool     `json:"credential_configured"`
+	SystemSecretConfigured       bool     `json:"system_secret_configured"`
+	GeminiCredentialSource       string   `json:"gemini_credential_source"`
+	GeminiCredentialRef          string   `json:"gemini_credential_ref"`
+	EffectiveCredentialRef       string   `json:"effective_gemini_credential_ref"`
+	OpenAICredentialStatus       string   `json:"openai_credential_status"`
+	OpenAICredentialConfigured   bool     `json:"openai_credential_configured"`
+	OpenAISystemSecretConfigured bool     `json:"openai_system_secret_configured"`
+	OpenAICredentialSource       string   `json:"openai_credential_source"`
+	CredentialConfigRevision     string   `json:"credential_config_revision"`
+	ExperimentEnabled            bool     `json:"experiment_enabled"`
+	Revision                     int64    `json:"revision"`
+	RestartRequired              bool     `json:"restart_required"`
+	StartupOnlyNotes             []string `json:"startup_only_notes"`
 }
 
 // AdminVoicePutRequest is the request body for PUT /api/v1/admin/voice.
@@ -263,6 +371,10 @@ type AdminVoicePutRequest struct {
 	GeminiVoice         *string `json:"gemini_voice,omitempty"`
 	GeminiAPIKey        *string `json:"gemini_api_key,omitempty"`
 	ClearGeminiAPIKey   bool    `json:"clear_gemini_api_key,omitempty"`
+	OpenAIModel         *string `json:"openai_model,omitempty"`
+	OpenAIVoice         *string `json:"openai_voice,omitempty"`
+	OpenAIAPIKey        *string `json:"openai_api_key,omitempty"`
+	ClearOpenAIAPIKey   bool    `json:"clear_openai_api_key,omitempty"`
 	ConfirmSecretChange bool    `json:"confirm_secret_change,omitempty"`
 	ExpectedRevision    *int64  `json:"expected_revision"`
 }
@@ -276,14 +388,19 @@ type AdminVoiceDeleteRequest struct {
 // durable mutation audit records (never secret values, prefixes, suffixes, or hashes).
 func VoiceSettingsAuditSummary(snap EffectiveVoiceSnapshot, action string) string {
 	return fmt.Sprintf(
-		"provider=%q,gemini_model=%q,gemini_voice=%q,action=%q,credential_status=%q,credential_source=%q,system_secret_configured=%t,credential_version=%d",
+		"provider=%q,gemini_model=%q,gemini_voice=%q,openai_model=%q,openai_voice=%q,action=%q,credential_status=%q,credential_source=%q,system_secret_configured=%t,openai_credential_status=%q,openai_credential_source=%q,openai_system_secret_configured=%t,credential_version=%d",
 		snap.Stored.Provider,
 		snap.Stored.GeminiModel,
 		snap.Stored.GeminiVoice,
+		snap.Stored.OpenAIModel,
+		snap.Stored.OpenAIVoice,
 		action,
 		snap.CredentialStatus,
 		snap.GeminiCredentialSource,
 		snap.SystemSecretConfigured,
+		snap.OpenAICredentialStatus,
+		snap.OpenAICredentialSource,
+		snap.OpenAISystemSecretConfigured,
 		snap.Stored.CredentialVersion,
 	)
 }
@@ -316,33 +433,47 @@ func (h *AdminSettingsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 func (h *AdminSettingsHandler) buildResponse(ctx context.Context, stored opsettings.VoiceSettings, rev int64) AdminVoiceResponse {
 	snap := ResolveEffectiveVoiceSnapshot(ctx, stored, h.deps.HasVoiceSystemSecret, h.deps.HasHubCredentialRef)
 	return AdminVoiceResponse{
-		Provider:                   stored.Provider,
-		EffectiveProvider:          string(snap.EffectiveProvider),
-		ProviderSource:             snap.ProviderSource,
-		GeminiModel:                stored.GeminiModel,
-		EffectiveGeminiModel:       snap.EffectiveGeminiModel,
-		GeminiModelSource:          snap.GeminiModelSource,
-		DefaultGeminiModel:         gemini.DefaultModel,
-		GeminiVoice:                stored.GeminiVoice,
-		EffectiveGeminiVoice:       snap.EffectiveGeminiVoice,
-		GeminiVoiceSource:          snap.GeminiVoiceSource,
-		EffectiveGeminiEndpoint:    snap.EffectiveGeminiEndpoint,
-		GeminiEndpointSource:       snap.GeminiEndpointSource,
-		DefaultGeminiEndpoint:      gemini.DefaultEndpointURL,
-		CustomEndpointOperatorOnly: true,
-		CredentialStatus:           snap.CredentialStatus,
-		CredentialConfigured:       snap.CredentialConfigured,
-		SystemSecretConfigured:     snap.SystemSecretConfigured,
-		GeminiCredentialSource:     snap.GeminiCredentialSource,
-		GeminiCredentialRef:        stored.GeminiCredentialRef,
-		EffectiveCredentialRef:     snap.EffectiveCredentialRef,
-		CredentialConfigRevision:   CredentialConfigRevision(snap, rev),
-		ExperimentEnabled:          h.deps.ExperimentEnabled(),
-		Revision:                   rev,
-		RestartRequired:            false,
+		Provider:                     stored.Provider,
+		EffectiveProvider:            string(snap.EffectiveProvider),
+		ProviderSource:               snap.ProviderSource,
+		GeminiModel:                  stored.GeminiModel,
+		EffectiveGeminiModel:         snap.EffectiveGeminiModel,
+		GeminiModelSource:            snap.GeminiModelSource,
+		DefaultGeminiModel:           gemini.DefaultModel,
+		GeminiVoice:                  stored.GeminiVoice,
+		EffectiveGeminiVoice:         snap.EffectiveGeminiVoice,
+		GeminiVoiceSource:            snap.GeminiVoiceSource,
+		EffectiveGeminiEndpoint:      snap.EffectiveGeminiEndpoint,
+		GeminiEndpointSource:         snap.GeminiEndpointSource,
+		DefaultGeminiEndpoint:        gemini.DefaultEndpointURL,
+		OpenAIModel:                  stored.OpenAIModel,
+		EffectiveOpenAIModel:         snap.EffectiveOpenAIModel,
+		OpenAIModelSource:            snap.OpenAIModelSource,
+		DefaultOpenAIModel:           openai.DefaultModel,
+		OpenAIVoice:                  stored.OpenAIVoice,
+		EffectiveOpenAIVoice:         snap.EffectiveOpenAIVoice,
+		OpenAIVoiceSource:            snap.OpenAIVoiceSource,
+		EffectiveOpenAIEndpoint:      snap.EffectiveOpenAIEndpoint,
+		OpenAIEndpointSource:         snap.OpenAIEndpointSource,
+		DefaultOpenAIEndpoint:        openai.DefaultEndpointURL,
+		CustomEndpointOperatorOnly:   true,
+		CredentialStatus:             snap.CredentialStatus,
+		CredentialConfigured:         snap.CredentialConfigured,
+		SystemSecretConfigured:       snap.SystemSecretConfigured,
+		GeminiCredentialSource:       snap.GeminiCredentialSource,
+		GeminiCredentialRef:          stored.GeminiCredentialRef,
+		EffectiveCredentialRef:       snap.EffectiveCredentialRef,
+		OpenAICredentialStatus:       snap.OpenAICredentialStatus,
+		OpenAICredentialConfigured:   snap.OpenAICredentialConfigured,
+		OpenAISystemSecretConfigured: snap.OpenAISystemSecretConfigured,
+		OpenAICredentialSource:       snap.OpenAICredentialSource,
+		CredentialConfigRevision:     CredentialConfigRevision(snap, rev),
+		ExperimentEnabled:            h.deps.ExperimentEnabled(),
+		Revision:                     rev,
+		RestartRequired:              false,
 		StartupOnlyNotes: []string{
 			"Hub-managed Voice settings and API keys saved here take effect live for new sessions and close active sessions immediately.",
-			"Deploy-time environment variables (SCION_HUB_VOICE_PROVIDER, SCION_HUB_VOICE_GEMINI_ENDPOINT, SCION_HUB_VOICE_GEMINI_MODEL, GEMINI_API_KEY) are startup-only and require a Hub restart to change.",
+			"Deploy-time environment variables (SCION_HUB_VOICE_PROVIDER, SCION_HUB_VOICE_GEMINI_ENDPOINT, SCION_HUB_VOICE_GEMINI_MODEL, GEMINI_API_KEY, SCION_HUB_VOICE_OPENAI_ENDPOINT, SCION_HUB_VOICE_OPENAI_MODEL, OPENAI_API_KEY) are startup-only and require a Hub restart to change.",
 		},
 	}
 }
@@ -415,6 +546,16 @@ func (h *AdminSettingsHandler) handlePut(w http.ResponseWriter, r *http.Request)
 	} else if _, ok := presence["gemini_voice"]; ok {
 		next.GeminiVoice = ""
 	}
+	if body.OpenAIModel != nil {
+		next.OpenAIModel = *body.OpenAIModel
+	} else if _, ok := presence["openai_model"]; ok {
+		next.OpenAIModel = ""
+	}
+	if body.OpenAIVoice != nil {
+		next.OpenAIVoice = *body.OpenAIVoice
+	} else if _, ok := presence["openai_voice"]; ok {
+		next.OpenAIVoice = ""
+	}
 
 	validated, err := next.Validate()
 	if err != nil {
@@ -422,24 +563,53 @@ func (h *AdminSettingsHandler) handlePut(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	rawKey := ""
+	rawGeminiKey := ""
 	if body.GeminiAPIKey != nil {
-		rawKey = *body.GeminiAPIKey
+		rawGeminiKey = *body.GeminiAPIKey
 	}
-	if strings.ContainsAny(rawKey, "\r\n\x00") {
+	if strings.ContainsAny(rawGeminiKey, "\r\n\x00") {
 		writeJSONError(w, http.StatusBadRequest, "validation_failed", invalidVoiceSecretMsg)
 		return
 	}
-	hasKeyInput := strings.TrimSpace(rawKey) != ""
-	if hasKeyInput && body.ClearGeminiAPIKey {
+	hasGeminiKeyInput := strings.TrimSpace(rawGeminiKey) != ""
+	if hasGeminiKeyInput && body.ClearGeminiAPIKey {
 		writeJSONError(w, http.StatusBadRequest, "validation_failed",
 			"Cannot set and clear gemini_api_key in the same request")
 		return
 	}
 
+	rawOpenAIKey := ""
+	if body.OpenAIAPIKey != nil {
+		rawOpenAIKey = *body.OpenAIAPIKey
+	}
+	if strings.ContainsAny(rawOpenAIKey, "\r\n\x00") {
+		writeJSONError(w, http.StatusBadRequest, "validation_failed", invalidVoiceSecretMsg)
+		return
+	}
+	hasOpenAIKeyInput := strings.TrimSpace(rawOpenAIKey) != ""
+	if hasOpenAIKeyInput && body.ClearOpenAIAPIKey {
+		writeJSONError(w, http.StatusBadRequest, "validation_failed",
+			"Cannot set and clear openai_api_key in the same request")
+		return
+	}
+
+	mutatesGeminiKey := hasGeminiKeyInput || body.ClearGeminiAPIKey
+	mutatesOpenAIKey := hasOpenAIKeyInput || body.ClearOpenAIAPIKey
+	if mutatesGeminiKey && mutatesOpenAIKey {
+		writeJSONError(w, http.StatusBadRequest, "validation_failed",
+			"Cannot modify both gemini_api_key and openai_api_key in the same request")
+		return
+	}
+
 	var trimmedKey string
-	if hasKeyInput {
-		trimmedKey, err = ValidateVoiceProviderSecret(rawKey)
+	if hasGeminiKeyInput {
+		trimmedKey, err = ValidateVoiceProviderSecret(rawGeminiKey)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "validation_failed", err.Error())
+			return
+		}
+	} else if hasOpenAIKeyInput {
+		trimmedKey, err = ValidateVoiceProviderSecret(rawOpenAIKey)
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, "validation_failed", err.Error())
 			return
@@ -447,18 +617,34 @@ func (h *AdminSettingsHandler) handlePut(w http.ResponseWriter, r *http.Request)
 	}
 
 	ctx := r.Context()
-	hadSystemSecret := h.deps.HasVoiceSystemSecret(ctx, opsettings.VoiceProviderGemini)
+	hadGeminiSecret := h.deps.HasVoiceSystemSecret(ctx, opsettings.VoiceProviderGemini)
+	hadOpenAISecret := h.deps.HasVoiceSystemSecret(ctx, opsettings.VoiceProviderOpenAI)
 
+	secretProvider := ""
 	secretAction := "none"
 	switch {
-	case hasKeyInput:
-		if hadSystemSecret {
+	case hasGeminiKeyInput:
+		secretProvider = opsettings.VoiceProviderGemini
+		if hadGeminiSecret {
 			secretAction = "replace"
 		} else {
 			secretAction = "set"
 		}
 	case body.ClearGeminiAPIKey:
-		if hadSystemSecret {
+		if hadGeminiSecret {
+			secretProvider = opsettings.VoiceProviderGemini
+			secretAction = "clear"
+		}
+	case hasOpenAIKeyInput:
+		secretProvider = opsettings.VoiceProviderOpenAI
+		if hadOpenAISecret {
+			secretAction = "replace"
+		} else {
+			secretAction = "set"
+		}
+	case body.ClearOpenAIAPIKey:
+		if hadOpenAISecret {
+			secretProvider = opsettings.VoiceProviderOpenAI
 			secretAction = "clear"
 		}
 	}
@@ -481,9 +667,38 @@ func (h *AdminSettingsHandler) handlePut(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	willHaveSystemSecret := secretAction == "set" || secretAction == "replace" || (secretAction == "none" && hadSystemSecret)
-	beforeSnap := ResolveEffectiveVoiceSnapshot(ctx, cur, func(context.Context, string) bool { return hadSystemSecret }, h.deps.HasHubCredentialRef)
-	afterSnap := ResolveEffectiveVoiceSnapshot(ctx, validated, func(context.Context, string) bool { return willHaveSystemSecret }, h.deps.HasHubCredentialRef)
+	willHaveGeminiSecret := hadGeminiSecret
+	willHaveOpenAISecret := hadOpenAISecret
+	switch secretProvider {
+	case opsettings.VoiceProviderGemini:
+		willHaveGeminiSecret = secretAction == "set" || secretAction == "replace"
+	case opsettings.VoiceProviderOpenAI:
+		willHaveOpenAISecret = secretAction == "set" || secretAction == "replace"
+	}
+
+	beforeHasSys := func(_ context.Context, p string) bool {
+		switch p {
+		case opsettings.VoiceProviderGemini:
+			return hadGeminiSecret
+		case opsettings.VoiceProviderOpenAI:
+			return hadOpenAISecret
+		default:
+			return false
+		}
+	}
+	afterHasSys := func(_ context.Context, p string) bool {
+		switch p {
+		case opsettings.VoiceProviderGemini:
+			return willHaveGeminiSecret
+		case opsettings.VoiceProviderOpenAI:
+			return willHaveOpenAISecret
+		default:
+			return false
+		}
+	}
+
+	beforeSnap := ResolveEffectiveVoiceSnapshot(ctx, cur, beforeHasSys, h.deps.HasHubCredentialRef)
+	afterSnap := ResolveEffectiveVoiceSnapshot(ctx, validated, afterHasSys, h.deps.HasHubCredentialRef)
 	beforeSummary := VoiceSettingsAuditSummary(beforeSnap, secretAction)
 	afterSummary := VoiceSettingsAuditSummary(afterSnap, secretAction)
 
@@ -512,9 +727,9 @@ func (h *AdminSettingsHandler) handlePut(w http.ResponseWriter, r *http.Request)
 		var secErr error
 		switch secretAction {
 		case "set", "replace":
-			secErr = h.deps.SetVoiceSystemSecret(ctx, opsettings.VoiceProviderGemini, trimmedKey)
+			secErr = h.deps.SetVoiceSystemSecret(ctx, secretProvider, trimmedKey)
 		case "clear":
-			secErr = h.deps.DeleteVoiceSystemSecret(ctx, opsettings.VoiceProviderGemini)
+			secErr = h.deps.DeleteVoiceSystemSecret(ctx, secretProvider)
 		}
 		if secErr != nil {
 			_, _ = h.deps.UpdateStoredSettings(ctx, cur, newRev)
@@ -532,6 +747,7 @@ func (h *AdminSettingsHandler) handlePut(w http.ResponseWriter, r *http.Request)
 	egressOrCredentialChanged := validated.Provider != cur.Provider ||
 		validated.GeminiModel != cur.GeminiModel ||
 		validated.GeminiCredentialRef != cur.GeminiCredentialRef ||
+		validated.OpenAIModel != cur.OpenAIModel ||
 		secretAction != "none"
 	if egressOrCredentialChanged {
 		h.deps.OnConfigChanged(websocket.CloseGoingAway, string(voiceproto.ErrCodeProviderError),
@@ -591,9 +807,20 @@ func (h *AdminSettingsHandler) handleDelete(w http.ResponseWriter, r *http.Reque
 	changed := next != cur
 	var beforeSummary, afterSummary string
 	if changed {
-		hasSys := h.deps.HasVoiceSystemSecret(ctx, opsettings.VoiceProviderGemini)
-		beforeSnap := ResolveEffectiveVoiceSnapshot(ctx, cur, func(context.Context, string) bool { return hasSys }, h.deps.HasHubCredentialRef)
-		afterSnap := ResolveEffectiveVoiceSnapshot(ctx, next, func(context.Context, string) bool { return hasSys }, h.deps.HasHubCredentialRef)
+		hasGeminiSys := h.deps.HasVoiceSystemSecret(ctx, opsettings.VoiceProviderGemini)
+		hasOpenAISys := h.deps.HasVoiceSystemSecret(ctx, opsettings.VoiceProviderOpenAI)
+		hasSysFn := func(_ context.Context, p string) bool {
+			switch p {
+			case opsettings.VoiceProviderGemini:
+				return hasGeminiSys
+			case opsettings.VoiceProviderOpenAI:
+				return hasOpenAISys
+			default:
+				return false
+			}
+		}
+		beforeSnap := ResolveEffectiveVoiceSnapshot(ctx, cur, hasSysFn, h.deps.HasHubCredentialRef)
+		afterSnap := ResolveEffectiveVoiceSnapshot(ctx, next, hasSysFn, h.deps.HasHubCredentialRef)
 		beforeSummary = VoiceSettingsAuditSummary(beforeSnap, "reset")
 		afterSummary = VoiceSettingsAuditSummary(afterSnap, "reset")
 

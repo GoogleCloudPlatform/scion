@@ -29,8 +29,10 @@ const (
 	VoiceProviderUnconfigured = ""
 	// VoiceProviderGemini selects the Gemini Live turn-based provider.
 	VoiceProviderGemini = "gemini"
+	// VoiceProviderOpenAI selects the OpenAI Realtime turn-based provider.
+	VoiceProviderOpenAI = "openai"
 
-	// VoiceMaxModelLength caps configured Gemini Live model identifiers.
+	// VoiceMaxModelLength caps configured voice provider model identifiers.
 	VoiceMaxModelLength = 128
 	// VoiceMaxVoiceIDLength caps preset voice identifiers.
 	VoiceMaxVoiceIDLength = 64
@@ -47,6 +49,8 @@ type VoiceSettings struct {
 	GeminiModel         string `json:"gemini_model,omitempty"`
 	GeminiVoice         string `json:"gemini_voice,omitempty"`
 	GeminiCredentialRef string `json:"gemini_credential_ref,omitempty"`
+	OpenAIModel         string `json:"openai_model,omitempty"`
+	OpenAIVoice         string `json:"openai_voice,omitempty"`
 	CredentialVersion   int64  `json:"credential_version,omitempty"`
 }
 
@@ -70,6 +74,7 @@ func looksLikeRawAPIKey(name string) bool {
 		"github_pat_",
 		"glpat_",
 		"sk_",
+		"sk-",
 	} {
 		if strings.HasPrefix(name, prefix) {
 			return true
@@ -147,16 +152,18 @@ func (s VoiceSettings) Validate() (VoiceSettings, error) {
 		GeminiModel:         strings.TrimSpace(s.GeminiModel),
 		GeminiVoice:         strings.Trim(s.GeminiVoice, " "),
 		GeminiCredentialRef: strings.TrimSpace(s.GeminiCredentialRef),
+		OpenAIModel:         strings.TrimSpace(s.OpenAIModel),
+		OpenAIVoice:         strings.Trim(s.OpenAIVoice, " "),
 		CredentialVersion:   s.CredentialVersion,
 	}
 	if out.CredentialVersion < 0 {
 		return VoiceSettings{}, fmt.Errorf("invalid credential_version: must be non-negative")
 	}
 	switch out.Provider {
-	case VoiceProviderUnconfigured, VoiceProviderGemini:
+	case VoiceProviderUnconfigured, VoiceProviderGemini, VoiceProviderOpenAI:
 		// valid closed allowlist
 	default:
-		return VoiceSettings{}, fmt.Errorf("voice provider %q is not supported; allowed values are \"\" (unconfigured) or \"gemini\"", out.Provider)
+		return VoiceSettings{}, fmt.Errorf("voice provider %q is not supported; allowed values are \"\" (unconfigured), \"gemini\", or \"openai\"", out.Provider)
 	}
 	if out.GeminiModel != "" && !IsValidVoiceModel(out.GeminiModel) {
 		return VoiceSettings{}, fmt.Errorf("invalid gemini_model %q: must be 1-%d ASCII identifier characters [A-Za-z0-9._:-]", out.GeminiModel, VoiceMaxModelLength)
@@ -169,6 +176,12 @@ func (s VoiceSettings) Validate() (VoiceSettings, error) {
 			return VoiceSettings{}, fmt.Errorf("invalid gemini_credential_ref: raw API keys are not permitted; provide a Hub-scoped secret reference name")
 		}
 		return VoiceSettings{}, fmt.Errorf("invalid gemini_credential_ref: must match ^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+	}
+	if out.OpenAIModel != "" && !IsValidVoiceModel(out.OpenAIModel) {
+		return VoiceSettings{}, fmt.Errorf("invalid openai_model %q: must be 1-%d ASCII identifier characters [A-Za-z0-9._:-]", out.OpenAIModel, VoiceMaxModelLength)
+	}
+	if out.OpenAIVoice != "" && !IsValidVoiceID(out.OpenAIVoice) {
+		return VoiceSettings{}, fmt.Errorf("invalid openai_voice %q: must be 1-%d ASCII identifier characters [A-Za-z0-9._-]", out.OpenAIVoice, VoiceMaxVoiceIDLength)
 	}
 	return out, nil
 }
@@ -192,7 +205,7 @@ func voiceSchema() map[string]interface{} {
 		"properties": map[string]interface{}{
 			"provider": map[string]interface{}{
 				"type": "string",
-				"enum": []interface{}{"", "gemini"},
+				"enum": []interface{}{"", "gemini", "openai"},
 			},
 			"gemini_model": map[string]interface{}{
 				"type":      "string",
@@ -205,6 +218,14 @@ func voiceSchema() map[string]interface{} {
 			"gemini_credential_ref": map[string]interface{}{
 				"type":      "string",
 				"maxLength": VoiceMaxCredentialRefLength,
+			},
+			"openai_model": map[string]interface{}{
+				"type":      "string",
+				"maxLength": VoiceMaxModelLength,
+			},
+			"openai_voice": map[string]interface{}{
+				"type":      "string",
+				"maxLength": VoiceMaxVoiceIDLength,
 			},
 			"credential_version": map[string]interface{}{
 				"type":    "integer",

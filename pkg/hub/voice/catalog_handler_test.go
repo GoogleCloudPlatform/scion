@@ -168,7 +168,7 @@ func TestCatalogHandler_AdminListAndSearch(t *testing.T) {
 	for _, urlStr := range []string{
 		"/api/v1/admin/voice/voices?url=https://evil.example",
 		"/api/v1/admin/voice/voices?q=" + strings.Repeat("a", MaxVoiceSearchQueryRunes+1),
-		"/api/v1/admin/voice/voices?provider=openai",
+		"/api/v1/admin/voice/voices?provider=unsupported-vendor",
 		"/api/v1/admin/voice/voices?model=bad/model",
 	} {
 		r := httptest.NewRequest(http.MethodGet, urlStr, nil)
@@ -426,5 +426,76 @@ func TestCatalogHandler_UserListSanitizedAndGated(t *testing.T) {
 	}
 	if uresp.Status != CatalogStatusUnavailable {
 		t.Fatalf("status = %q, want %q", uresp.Status, CatalogStatusUnavailable)
+	}
+}
+
+func TestCatalogHandler_OpenAIStaticCatalogAndUserPresets(t *testing.T) {
+	now := time.Date(2026, 12, 21, 2, 0, 0, 0, time.UTC)
+	geminiFetcher := &stubCatalogFetcher{
+		voices: []PresetVoice{{ID: "Aoede", DisplayName: "Aoede"}},
+	}
+	h, deps := newTestCatalogHandler(t, geminiFetcher, &now)
+	deps.snap.EffectiveOpenAIModel = "gpt-realtime-2.1"
+	deps.snap.EffectiveOpenAIVoice = "coral"
+	deps.userPresets["user-1"]["openai"] = "sage"
+
+	// 1. Admin can list static OpenAI voices via ?provider=openai with zero upstream Gemini calls.
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/voice/voices?provider=openai", nil)
+	rec := httptest.NewRecorder()
+	h.HandleAdminList(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin openai list status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if geminiFetcher.calls != 0 {
+		t.Fatalf("static OpenAI catalog must make 0 upstream calls, got %d", geminiFetcher.calls)
+	}
+	var aresp AdminVoiceCatalogResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &aresp); err != nil {
+		t.Fatalf("decode admin response: %v", err)
+	}
+	if aresp.Provider != "openai" || aresp.Model != "gpt-realtime-2.1" || aresp.Status != CatalogStatusReady {
+		t.Fatalf("unexpected admin openai metadata: %+v", aresp)
+	}
+	if aresp.HubDefaultVoice != "coral" || !aresp.HubVoiceCompatible {
+		t.Fatalf("expected hub_default_voice=coral compatible, got %+v", aresp)
+	}
+	wantIDs := map[string]bool{
+		"alloy": false, "ash": false, "ballad": false, "coral": false, "echo": false,
+		"sage": false, "shimmer": false, "verse": false, "marin": false, "cedar": false,
+	}
+	for _, v := range aresp.Voices {
+		if _, ok := wantIDs[v.ID]; ok {
+			wantIDs[v.ID] = true
+		}
+	}
+	for id, seen := range wantIDs {
+		if !seen {
+			t.Errorf("missing expected OpenAI curated voice %q in catalog", id)
+		}
+	}
+	if aresp.TotalCount != len(wantIDs) {
+		t.Fatalf("TotalCount = %d, want %d", aresp.TotalCount, len(wantIDs))
+	}
+
+	// 2. When active provider is OpenAI, GET /api/v1/voice/voices resolves user openai preset with zero admin leaks.
+	deps.snap.EffectiveProvider = ProviderModeOpenAI
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/voice/voices?q=sage", nil)
+	rec = httptest.NewRecorder()
+	h.HandleUserList(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("user openai list status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	var uresp UserVoiceCatalogResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &uresp); err != nil {
+		t.Fatalf("decode user response: %v", err)
+	}
+	if uresp.Provider != "openai" || uresp.Model != "gpt-realtime-2.1" || uresp.Status != CatalogStatusReady {
+		t.Fatalf("unexpected user openai metadata: %+v", uresp)
+	}
+	if uresp.UserVoice != "sage" || uresp.HubDefaultVoice != "coral" || uresp.EffectiveVoice != "sage" || uresp.EffectiveSource != EffectiveVoiceSourceUser {
+		t.Fatalf("unexpected user openai voice resolution: %+v", uresp)
+	}
+	if len(uresp.Voices) != 1 || uresp.Voices[0].ID != "sage" || uresp.TotalCount != len(wantIDs) {
+		t.Fatalf("unexpected filtered voices: len=%d total=%d", len(uresp.Voices), uresp.TotalCount)
 	}
 }

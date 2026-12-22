@@ -42,6 +42,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
 )
 
 const voiceAdminPath = "/api/v1/admin/voice"
@@ -1306,13 +1307,24 @@ func TestUpdateUser_Preferences_VoicePresets(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, u.Preferences.VoicePresets)
 
-	// 5. Rejects unknown provider, > 8 keys, and invalid voice IDs.
+	// 5. OpenAI preset voice is allowed alongside Gemini; rejects unknown provider, > 8 keys, and invalid voice IDs.
+	rec = doRequestAsUser(t, srv, member, http.MethodPatch, "/api/v1/users/"+member.ID, map[string]any{
+		"preferences": map[string]any{"voicePresets": map[string]any{"openai": "coral", "gemini": "Aoede"}},
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	u, err = s.GetUser(ctx, member.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "coral", u.Preferences.VoicePresets["openai"])
+	assert.Equal(t, "Aoede", u.Preferences.VoicePresets["gemini"])
+
 	tooMany := map[string]any{}
 	for i := 0; i < store.VoiceMaxPresetProviders+1; i++ {
 		tooMany["p"+string(rune('a'+i))] = "Aoede"
 	}
 	for _, bad := range []any{
-		map[string]any{"openai": "Alloy"},
+		map[string]any{"unknown_vendor": "Alloy"},
+		map[string]any{"openai": "bad voice"},
+		map[string]any{"openai": "<script>"},
 		map[string]any{"gemini": "bad voice"},
 		map[string]any{"gemini": "bad\nvoice"},
 		map[string]any{"gemini": "<script>"},
@@ -1348,4 +1360,92 @@ func TestUpdateUser_Preferences_VoicePresets(t *testing.T) {
 		"preferences": map[string]any{"voicePresets": map[string]any{"gemini": "Aoede"}},
 	})
 	assert.Equal(t, http.StatusForbidden, rec.Code)
+}
+
+func TestAdminVoiceSettings_OpenAIIsolationReservedSecretAndEviction(t *testing.T) {
+	t.Setenv("SCION_HUB_VOICE_PROVIDER", "")
+	t.Setenv("SCION_HUB_VOICE_OPENAI_MODEL", "")
+	t.Setenv("SCION_HUB_VOICE_OPENAI_ENDPOINT", "")
+	t.Setenv(gemini.DefaultCredentialEnvVar, "")
+	t.Setenv(openai.DefaultCredentialEnvVar, "")
+
+	ctx := context.Background()
+	srv, _, admin, _ := voiceAdminTestServer(t)
+
+	// 1. Generic secret write API rejects reserved voice.provider.openai.api_key and sanitized variants.
+	for _, key := range []string{voiceOpenAIAPIKeySecret, "VOICE.PROVIDER.OPENAI.API_KEY", "voice-provider-openai-api-key"} {
+		rec := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/secrets/"+key, map[string]any{
+			"value": "sk-proj-squat-attempt",
+			"scope": "hub",
+			"type":  "environment",
+		})
+		assert.Equal(t, http.StatusBadRequest, rec.Code, "generic secret write to %q must be rejected", key)
+	}
+
+	// 2. Configure Gemini system secret, then switch provider to OpenAI WITHOUT OpenAI key -> fail closed, zero fallback.
+	const geminiKey = "AIzaSyIsolatedGeminiKey_1111"
+	const openaiKey = "sk-proj-IsolatedOpenAIKey_2222"
+
+	rec := doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
+		"provider":          "gemini",
+		"gemini_api_key":    geminiKey,
+		"expected_revision": 0,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var resp hubvoice.AdminVoiceResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+
+	rec = doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
+		"provider":          "openai",
+		"openai_model":      "gpt-realtime-2.1",
+		"openai_voice":      "coral",
+		"expected_revision": resp.Revision,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.Equal(t, "openai", resp.EffectiveProvider)
+	assert.Equal(t, "missing", resp.OpenAICredentialStatus)
+	assert.False(t, resp.OpenAICredentialConfigured)
+	assert.Equal(t, "unconfigured", resp.OpenAICredentialSource)
+
+	sel := resolveLiveHubVoiceProvider(srv)
+	assert.Equal(t, hubvoice.ProviderModeOpenAI, sel.Mode)
+	assert.Nil(t, sel.OpenAI.CredentialLookup, "OpenAI must fail closed when only Gemini key is configured")
+
+	// 3. Save OpenAI system secret via PUT /api/v1/admin/voice -> isolated key resolves, never echoed.
+	rec = doRequestAsUser(t, srv, admin, http.MethodPut, voiceAdminPath, map[string]any{
+		"openai_api_key":    openaiKey,
+		"expected_revision": resp.Revision,
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), openaiKey)
+	assert.NotContains(t, rec.Body.String(), geminiKey)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.True(t, resp.OpenAISystemSecretConfigured)
+	assert.True(t, resp.OpenAICredentialConfigured)
+	assert.Equal(t, "configured", resp.OpenAICredentialStatus)
+	assert.Equal(t, "system_secret", resp.OpenAICredentialSource)
+
+	sel = resolveLiveHubVoiceProvider(srv)
+	require.NotNil(t, sel.OpenAI.CredentialLookup)
+	gotOA, err := sel.OpenAI.CredentialLookup(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, openaiKey, gotOA)
+
+	// Gemini key remains completely intact and isolated.
+	gotGem, err := resolveVoiceSystemSecret(ctx, srv, opsettings.VoiceProviderGemini)
+	require.NoError(t, err)
+	assert.Equal(t, geminiKey, gotGem)
+
+	// 4. GET /api/v1/admin/voice/voices?provider=openai returns the 10 static curated OpenAI voices.
+	catRec := doRequestAsUser(t, srv, admin, http.MethodGet, "/api/v1/admin/voice/voices?provider=openai", nil)
+	require.Equal(t, http.StatusOK, catRec.Code, catRec.Body.String())
+	var catResp hubvoice.AdminVoiceCatalogResponse
+	require.NoError(t, json.Unmarshal(catRec.Body.Bytes(), &catResp))
+	assert.Equal(t, "openai", catResp.Provider)
+	assert.Equal(t, "gpt-realtime-2.1", catResp.Model)
+	assert.Equal(t, hubvoice.CatalogStatusReady, catResp.Status)
+	assert.Equal(t, 10, catResp.TotalCount)
+	assert.Equal(t, "coral", catResp.HubDefaultVoice)
+	assert.True(t, catResp.HubVoiceCompatible)
 }
