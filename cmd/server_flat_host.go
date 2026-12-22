@@ -907,6 +907,14 @@ func startFlatRuntimeBrokerHost(ctx context.Context, p flatHostParams) error {
 
 	active := host.Active()
 	if mode == brokerhost.ModeColocated && len(active) > 0 {
+		activeIDs := make([]string, 0, len(active))
+		for _, a := range active {
+			if a.Context.Identity != nil && a.Context.Identity.RuntimeBrokerID != "" {
+				activeIDs = append(activeIDs, a.Context.Identity.RuntimeBrokerID)
+			}
+		}
+		runLegacyEmbeddedBrokerLinksMigration(ctx, p.store, activeIDs)
+
 		// The Hub's local image checker uses the host's Docker CLI, not
 		// whichever instance happened to start last, and only when a Docker
 		// instance is active.
