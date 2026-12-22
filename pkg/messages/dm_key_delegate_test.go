@@ -63,9 +63,11 @@ func TestDelegateDMKeyAndReservedSenderKind(t *testing.T) {
 	// Reserved sender_kind metadata is stripped at ingress by StripReservedMetadata.
 	stripped := messaging.StripReservedMetadata(map[string]string{
 		messages.MetadataSenderKind: messages.SenderKindLiveAgent,
+		messages.MetadataOnBehalfOf: "user:mallory@example.com",
 		"RE-to":                     "msg-1",
 	})
 	assert.Empty(t, stripped[messages.MetadataSenderKind], "forged sender_kind must be stripped at ingress")
+	assert.Empty(t, stripped[messages.MetadataOnBehalfOf], "forged on_behalf_of must be stripped at ingress")
 	assert.Equal(t, "msg-1", stripped["RE-to"])
 
 	// When stamped by the Hub, FormatForDelivery forwards sender_kind to the agent.

@@ -88,5 +88,13 @@ func storedMessageDispatch(ctx context.Context, row *store.Message) (context.Con
 		ConversationAsserted: false,
 		StoredMessageID:      row.ID,
 	}
+	// A personal-delegate row persists the Hub-stamped owner address, so a
+	// re-delivery carries it alongside sender_kind (ptone/scion#12514).
+	if row.OnBehalfOf != "" {
+		sm.Metadata = map[string]string{
+			messages.MetadataSenderKind: messages.SenderKindLiveAgent,
+			messages.MetadataOnBehalfOf: row.OnBehalfOf,
+		}
+	}
 	return withDispatchMessageID(ctx, row.ID), sm, nil
 }

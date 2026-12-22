@@ -830,6 +830,9 @@ func (_u *MessageUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if _u.mutation.DelegateRequestKeyCleared() {
 		_spec.ClearField(message.FieldDelegateRequestKey, field.TypeString)
 	}
+	if _u.mutation.OnBehalfOfCleared() {
+		_spec.ClearField(message.FieldOnBehalfOf, field.TypeString)
+	}
 	if _u.mutation.ReplyToMessageIDCleared() {
 		_spec.ClearField(message.FieldReplyToMessageID, field.TypeUUID)
 	}
@@ -1683,6 +1686,9 @@ func (_u *MessageUpdateOne) sqlSave(ctx context.Context) (_node *Message, err er
 	}
 	if _u.mutation.DelegateRequestKeyCleared() {
 		_spec.ClearField(message.FieldDelegateRequestKey, field.TypeString)
+	}
+	if _u.mutation.OnBehalfOfCleared() {
+		_spec.ClearField(message.FieldOnBehalfOf, field.TypeString)
 	}
 	if _u.mutation.ReplyToMessageIDCleared() {
 		_spec.ClearField(message.FieldReplyToMessageID, field.TypeUUID)

@@ -601,13 +601,7 @@ func visitorIssuerLabel(issuerURL string) string {
 // account ID, never an email, which could name a local account), otherwise
 // the account email, or the account ID when it has no email.
 func userAddressName(u *store.User) string {
-	if u.IsFederated() {
-		return u.ID
-	}
-	if u.Email != "" {
-		return u.Email
-	}
-	return u.ID
+	return u.AddressName()
 }
 
 // visitorRecipientRefusal is the agent-to-user send rule for project

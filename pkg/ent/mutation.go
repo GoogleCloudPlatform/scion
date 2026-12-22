@@ -93263,6 +93263,7 @@ type MessageMutation struct {
 	scheduled_event_id      *string
 	trigger_fire_id         *string
 	delegate_request_key    *string
+	on_behalf_of            *string
 	reply_to_message_id     *uuid.UUID
 	created                 *time.Time
 	clearedFields           map[string]struct{}
@@ -95066,6 +95067,55 @@ func (m *MessageMutation) ResetDelegateRequestKey() {
 	delete(m.clearedFields, message.FieldDelegateRequestKey)
 }
 
+// SetOnBehalfOf sets the "on_behalf_of" field.
+func (m *MessageMutation) SetOnBehalfOf(s string) {
+	m.on_behalf_of = &s
+}
+
+// OnBehalfOf returns the value of the "on_behalf_of" field in the mutation.
+func (m *MessageMutation) OnBehalfOf() (r string, exists bool) {
+	v := m.on_behalf_of
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOnBehalfOf returns the old "on_behalf_of" field's value of the Message entity.
+// If the Message object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MessageMutation) OldOnBehalfOf(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOnBehalfOf is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOnBehalfOf requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOnBehalfOf: %w", err)
+	}
+	return oldValue.OnBehalfOf, nil
+}
+
+// ClearOnBehalfOf clears the value of the "on_behalf_of" field.
+func (m *MessageMutation) ClearOnBehalfOf() {
+	m.on_behalf_of = nil
+	m.clearedFields[message.FieldOnBehalfOf] = struct{}{}
+}
+
+// OnBehalfOfCleared returns if the "on_behalf_of" field was cleared in this mutation.
+func (m *MessageMutation) OnBehalfOfCleared() bool {
+	_, ok := m.clearedFields[message.FieldOnBehalfOf]
+	return ok
+}
+
+// ResetOnBehalfOf resets all changes to the "on_behalf_of" field.
+func (m *MessageMutation) ResetOnBehalfOf() {
+	m.on_behalf_of = nil
+	delete(m.clearedFields, message.FieldOnBehalfOf)
+}
+
 // SetReplyToMessageID sets the "reply_to_message_id" field.
 func (m *MessageMutation) SetReplyToMessageID(u uuid.UUID) {
 	m.reply_to_message_id = &u
@@ -95185,7 +95235,7 @@ func (m *MessageMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *MessageMutation) Fields() []string {
-	fields := make([]string, 0, 39)
+	fields := make([]string, 0, 40)
 	if m.project_id != nil {
 		fields = append(fields, message.FieldProjectID)
 	}
@@ -95297,6 +95347,9 @@ func (m *MessageMutation) Fields() []string {
 	if m.delegate_request_key != nil {
 		fields = append(fields, message.FieldDelegateRequestKey)
 	}
+	if m.on_behalf_of != nil {
+		fields = append(fields, message.FieldOnBehalfOf)
+	}
 	if m.reply_to_message_id != nil {
 		fields = append(fields, message.FieldReplyToMessageID)
 	}
@@ -95385,6 +95438,8 @@ func (m *MessageMutation) Field(name string) (ent.Value, bool) {
 		return m.TriggerFireID()
 	case message.FieldDelegateRequestKey:
 		return m.DelegateRequestKey()
+	case message.FieldOnBehalfOf:
+		return m.OnBehalfOf()
 	case message.FieldReplyToMessageID:
 		return m.ReplyToMessageID()
 	case message.FieldCreated:
@@ -95472,6 +95527,8 @@ func (m *MessageMutation) OldField(ctx context.Context, name string) (ent.Value,
 		return m.OldTriggerFireID(ctx)
 	case message.FieldDelegateRequestKey:
 		return m.OldDelegateRequestKey(ctx)
+	case message.FieldOnBehalfOf:
+		return m.OldOnBehalfOf(ctx)
 	case message.FieldReplyToMessageID:
 		return m.OldReplyToMessageID(ctx)
 	case message.FieldCreated:
@@ -95744,6 +95801,13 @@ func (m *MessageMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetDelegateRequestKey(v)
 		return nil
+	case message.FieldOnBehalfOf:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOnBehalfOf(v)
+		return nil
 	case message.FieldReplyToMessageID:
 		v, ok := value.(uuid.UUID)
 		if !ok {
@@ -95881,6 +95945,9 @@ func (m *MessageMutation) ClearedFields() []string {
 	if m.FieldCleared(message.FieldDelegateRequestKey) {
 		fields = append(fields, message.FieldDelegateRequestKey)
 	}
+	if m.FieldCleared(message.FieldOnBehalfOf) {
+		fields = append(fields, message.FieldOnBehalfOf)
+	}
 	if m.FieldCleared(message.FieldReplyToMessageID) {
 		fields = append(fields, message.FieldReplyToMessageID)
 	}
@@ -95975,6 +96042,9 @@ func (m *MessageMutation) ClearField(name string) error {
 		return nil
 	case message.FieldDelegateRequestKey:
 		m.ClearDelegateRequestKey()
+		return nil
+	case message.FieldOnBehalfOf:
+		m.ClearOnBehalfOf()
 		return nil
 	case message.FieldReplyToMessageID:
 		m.ClearReplyToMessageID()
@@ -96097,6 +96167,9 @@ func (m *MessageMutation) ResetField(name string) error {
 		return nil
 	case message.FieldDelegateRequestKey:
 		m.ResetDelegateRequestKey()
+		return nil
+	case message.FieldOnBehalfOf:
+		m.ResetOnBehalfOf()
 		return nil
 	case message.FieldReplyToMessageID:
 		m.ResetReplyToMessageID()

@@ -354,3 +354,84 @@ func TestListAuthorizedAgents_ScanCapExceededFailsClosed(t *testing.T) {
 	assert.Nil(t, resolved)
 	assert.Equal(t, int32(0), deps.dispatchCount.Load(), "truncated scan must fail closed with zero dispatch")
 }
+
+func TestSendMessage_StampsOnBehalfOfFromAuthenticatedOwner(t *testing.T) {
+	ctx := context.Background()
+	st := newTestDelegateStore(t)
+
+	aliceID := uuid.NewString()
+	_, _, agent := seedUserProjectAgent(t, st, aliceID, "proj-obo", "obo-agent")
+
+	var dispatched *messages.StructuredMessage
+	var dispatchedRow *store.Message
+	deps := &testDelegateDeps{
+		st:           st,
+		experimentOn: true,
+		allowSend:    true,
+		dispatchFn: func(_ context.Context, row *store.Message, _ *store.Agent, msg *messages.StructuredMessage) error {
+			dispatched, dispatchedRow = msg, row
+			return nil
+		},
+	}
+	h := NewHandlers(deps)
+	alice := newTestUser(aliceID, "member")
+
+	res, err := h.SendMessage(ctx, SendInput{
+		Caller:  alice,
+		AgentID: agent.ID,
+		Message: "check the build",
+		Metadata: map[string]string{
+			messages.MetadataOnBehalfOf: "user:mallory@example.com",
+			messages.MetadataSenderKind: "forged",
+			"RE-to":                     "msg-1",
+		},
+	})
+	require.NoError(t, err)
+
+	want := "user:" + aliceID + "@example.com"
+
+	// Live delivery: Hub-stamped alongside sender_kind; spoofed value replaced;
+	// sender identity and the allowed RE-to key are unchanged.
+	require.NotNil(t, dispatched)
+	assert.Equal(t, want, dispatched.Metadata[messages.MetadataOnBehalfOf])
+	assert.Equal(t, messages.SenderKindLiveAgent, dispatched.Metadata[messages.MetadataSenderKind])
+	assert.Equal(t, "msg-1", dispatched.Metadata["RE-to"])
+	assert.Equal(t, "delegate:"+res.DelegateID, dispatched.Sender)
+	assert.Equal(t, res.DelegateID, dispatched.SenderID)
+	assert.Equal(t, "check the build", dispatched.Msg)
+	assert.Equal(t, want, dispatchedRow.OnBehalfOf)
+	assert.NotContains(t, messages.FormatForDelivery(dispatched), "mallory")
+	assert.Contains(t, messages.FormatForDelivery(dispatched), `"on_behalf_of": "`+want+`"`)
+
+	// Later retrieval: the persisted row carries the same value.
+	row, err := st.GetMessage(ctx, res.MessageID)
+	require.NoError(t, err)
+	assert.Equal(t, want, row.OnBehalfOf)
+	assert.Equal(t, "delegate:"+res.DelegateID, row.Sender)
+	assert.Equal(t, res.DelegateID, row.SenderID)
+	assert.Equal(t, agent.ID, row.RecipientID)
+}
+
+func TestUserAddressName(t *testing.T) {
+	u := &store.User{ID: "acct-1", Email: "x@corp.example", Kind: store.UserKindFederated}
+	assert.Equal(t, "acct-1", u.AddressName())
+	assert.Equal(t, "a@example.com", (&store.User{ID: "u", Email: "a@example.com"}).AddressName())
+	assert.Equal(t, "u", (&store.User{ID: "u"}).AddressName())
+}
+
+func TestStoredOrdinaryMessageHasNoOnBehalfOf(t *testing.T) {
+	ctx := context.Background()
+	st := newTestDelegateStore(t)
+	uid := uuid.NewString()
+	_, p, agent := seedUserProjectAgent(t, st, uid, "proj-ord", "ord-agent")
+
+	msg := &store.Message{
+		ID: uuid.NewString(), ProjectID: p.ID, Sender: "user:" + uid, SenderID: uid,
+		Recipient: "agent:ord-agent", RecipientID: agent.ID, Msg: "hi",
+		Type: messages.TypeInstruction, AgentID: agent.ID,
+	}
+	require.NoError(t, st.CreateMessage(ctx, msg))
+	got, err := st.GetMessage(ctx, msg.ID)
+	require.NoError(t, err)
+	assert.Empty(t, got.OnBehalfOf)
+}

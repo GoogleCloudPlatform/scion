@@ -226,6 +226,10 @@ func (h *Handlers) SendMessage(ctx context.Context, in SendInput) (*SendResult, 
 
 	cleanMeta := sanitizeDelegateOutboundMetadata(in.Metadata)
 	cleanMeta[messages.MetadataSenderKind] = messages.SenderKindLiveAgent
+	// The owner address comes from the authenticated, active owner resolved
+	// above, never from caller-supplied metadata (stripped by the sanitizer).
+	onBehalfOf := "user:" + user.AddressName()
+	cleanMeta[messages.MetadataOnBehalfOf] = onBehalfOf
 
 	var reqKey string
 	if reqID != "" {
@@ -249,6 +253,7 @@ func (h *Handlers) SendMessage(ctx context.Context, in SendInput) (*SendResult, 
 		AgentID:            targetAgent.ID,
 		DispatchState:      store.MessageDispatchPending,
 		DelegateRequestKey: reqKey,
+		OnBehalfOf:         onBehalfOf,
 		CreatedAt:          now,
 	}
 

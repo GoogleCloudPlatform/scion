@@ -225,6 +225,15 @@ func (Message) Fields() []ent.Field {
 			Nillable().
 			Immutable().
 			MaxLen(200),
+		// on_behalf_of records the Hub-stamped visible address of the owning
+		// user of a personal-delegate send (ptone/scion#12514), e.g.
+		// "user:alex@example.com". Nullable: only new delegate sends set it,
+		// every other and every legacy row leaves it NULL. Immutable.
+		field.String("on_behalf_of").
+			Optional().
+			Nillable().
+			Immutable().
+			MaxLen(320),
 		// reply_to_message_id records the authoritative parent message ID for
 		// an explicit reply (e.g. an agent reply to an accepted outbound
 		// personal-delegate DM; ptone/scion#12406). Nullable: standalone

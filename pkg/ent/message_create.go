@@ -510,6 +510,20 @@ func (_c *MessageCreate) SetNillableDelegateRequestKey(v *string) *MessageCreate
 	return _c
 }
 
+// SetOnBehalfOf sets the "on_behalf_of" field.
+func (_c *MessageCreate) SetOnBehalfOf(v string) *MessageCreate {
+	_c.mutation.SetOnBehalfOf(v)
+	return _c
+}
+
+// SetNillableOnBehalfOf sets the "on_behalf_of" field if the given value is not nil.
+func (_c *MessageCreate) SetNillableOnBehalfOf(v *string) *MessageCreate {
+	if v != nil {
+		_c.SetOnBehalfOf(*v)
+	}
+	return _c
+}
+
 // SetReplyToMessageID sets the "reply_to_message_id" field.
 func (_c *MessageCreate) SetReplyToMessageID(v uuid.UUID) *MessageCreate {
 	_c.mutation.SetReplyToMessageID(v)
@@ -715,6 +729,11 @@ func (_c *MessageCreate) check() error {
 			return &ValidationError{Name: "delegate_request_key", err: fmt.Errorf(`ent: validator failed for field "Message.delegate_request_key": %w`, err)}
 		}
 	}
+	if v, ok := _c.mutation.OnBehalfOf(); ok {
+		if err := message.OnBehalfOfValidator(v); err != nil {
+			return &ValidationError{Name: "on_behalf_of", err: fmt.Errorf(`ent: validator failed for field "Message.on_behalf_of": %w`, err)}
+		}
+	}
 	if _, ok := _c.mutation.Created(); !ok {
 		return &ValidationError{Name: "created", err: errors.New(`ent: missing required field "Message.created"`)}
 	}
@@ -901,6 +920,10 @@ func (_c *MessageCreate) createSpec() (*Message, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.DelegateRequestKey(); ok {
 		_spec.SetField(message.FieldDelegateRequestKey, field.TypeString, value)
 		_node.DelegateRequestKey = &value
+	}
+	if value, ok := _c.mutation.OnBehalfOf(); ok {
+		_spec.SetField(message.FieldOnBehalfOf, field.TypeString, value)
+		_node.OnBehalfOf = &value
 	}
 	if value, ok := _c.mutation.ReplyToMessageID(); ok {
 		_spec.SetField(message.FieldReplyToMessageID, field.TypeUUID, value)
@@ -1479,6 +1502,9 @@ func (u *MessageUpsertOne) UpdateNewValues() *MessageUpsertOne {
 		}
 		if _, exists := u.create.mutation.DelegateRequestKey(); exists {
 			s.SetIgnore(message.FieldDelegateRequestKey)
+		}
+		if _, exists := u.create.mutation.OnBehalfOf(); exists {
+			s.SetIgnore(message.FieldOnBehalfOf)
 		}
 		if _, exists := u.create.mutation.ReplyToMessageID(); exists {
 			s.SetIgnore(message.FieldReplyToMessageID)
@@ -2280,6 +2306,9 @@ func (u *MessageUpsertBulk) UpdateNewValues() *MessageUpsertBulk {
 			}
 			if _, exists := b.mutation.DelegateRequestKey(); exists {
 				s.SetIgnore(message.FieldDelegateRequestKey)
+			}
+			if _, exists := b.mutation.OnBehalfOf(); exists {
+				s.SetIgnore(message.FieldOnBehalfOf)
 			}
 			if _, exists := b.mutation.ReplyToMessageID(); exists {
 				s.SetIgnore(message.FieldReplyToMessageID)

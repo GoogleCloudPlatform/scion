@@ -196,3 +196,31 @@ func TestShouldTranslateHeldWebMentions(t *testing.T) {
 		})
 	}
 }
+
+func TestStoredMessageDispatch_OnBehalfOfRedelivery(t *testing.T) {
+	row := func() *store.Message {
+		return &store.Message{
+			ID:          uuid.NewString(),
+			Sender:      "delegate:d1",
+			SenderID:    "d1",
+			Recipient:   "agent:worker",
+			RecipientID: "a1",
+			Msg:         "check the build",
+			Type:        messages.TypeInstruction,
+			CreatedAt:   time.Now(),
+		}
+	}
+
+	delegateRow := row()
+	delegateRow.OnBehalfOf = "user:alice@example.com"
+	_, sm, err := storedMessageDispatch(context.Background(), delegateRow)
+	require.NoError(t, err)
+	assert.Equal(t, "user:alice@example.com", sm.Metadata[messages.MetadataOnBehalfOf])
+	assert.Equal(t, messages.SenderKindLiveAgent, sm.Metadata[messages.MetadataSenderKind])
+	assert.Equal(t, "delegate:d1", sm.Sender)
+
+	// Ordinary and legacy rows get no attribution metadata.
+	_, sm, err = storedMessageDispatch(context.Background(), row())
+	require.NoError(t, err)
+	assert.Empty(t, sm.Metadata)
+}
