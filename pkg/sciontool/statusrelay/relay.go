@@ -180,6 +180,27 @@ func SendCancelUpdate(sockPath string, update hub.StatusUpdate) {
 	_ = wakesock.SendDatagram(sockPath, data)
 }
 
+// Timer is the subset of *time.Timer used by Relay's debounce loop.
+// Tests may inject a fake implementation via Config.NewTimer to advance
+// debounce timers deterministically without real-time sleeps.
+type Timer interface {
+	C() <-chan time.Time
+	Reset(d time.Duration) bool
+	Stop() bool
+}
+
+type realTimer struct {
+	t *time.Timer
+}
+
+func (rt *realTimer) C() <-chan time.Time        { return rt.t.C }
+func (rt *realTimer) Reset(d time.Duration) bool { return rt.t.Reset(d) }
+func (rt *realTimer) Stop() bool                 { return rt.t.Stop() }
+
+func newRealTimer(d time.Duration) Timer {
+	return &realTimer{t: time.NewTimer(d)}
+}
+
 // Config configures a Relay.
 type Config struct {
 	// SocketPath is the Unix datagram socket path to bind. Ignored when
@@ -201,6 +222,10 @@ type Config struct {
 
 	// FlushTimeout bounds flushing a pending update on Stop (default DefaultFlushTimeout).
 	FlushTimeout time.Duration
+
+	// NewTimer constructs the debounce timer used by the relay loop.
+	// Nil defaults to time.NewTimer. Intended for deterministic tests.
+	NewTimer func(d time.Duration) Timer
 
 	// Sender delivers a settled status update to the Hub. Required.
 	Sender func(ctx context.Context, update hub.StatusUpdate) error
@@ -239,6 +264,9 @@ func New(cfg Config) (*Relay, error) {
 	}
 	if cfg.FlushTimeout <= 0 {
 		cfg.FlushTimeout = DefaultFlushTimeout
+	}
+	if cfg.NewTimer == nil {
+		cfg.NewTimer = newRealTimer
 	}
 	return &Relay{
 		cfg:    cfg,
@@ -384,7 +412,7 @@ func (r *Relay) loop(ctx context.Context) {
 		lastEmitted          emittedKey
 		lastDebouncedEmitEnd time.Time
 		pending              *hub.StatusUpdate
-		timer                *time.Timer
+		timer                Timer
 		timerC               <-chan time.Time
 	)
 
@@ -394,7 +422,7 @@ func (r *Relay) loop(ctx context.Context) {
 		}
 		if !timer.Stop() {
 			select {
-			case <-timer.C:
+			case <-timer.C():
 			default:
 			}
 		}
@@ -404,17 +432,17 @@ func (r *Relay) loop(ctx context.Context) {
 
 	armTimer := func() {
 		if timer == nil {
-			timer = time.NewTimer(r.cfg.Debounce)
+			timer = r.cfg.NewTimer(r.cfg.Debounce)
 		} else {
 			if !timer.Stop() {
 				select {
-				case <-timer.C:
+				case <-timer.C():
 				default:
 				}
 			}
 			timer.Reset(r.cfg.Debounce)
 		}
-		timerC = timer.C
+		timerC = timer.C()
 	}
 
 	emit := func(parent context.Context, timeout time.Duration, u hub.StatusUpdate, debounced bool) {

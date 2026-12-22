@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +30,99 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/statusrelay"
 )
+
+type fakeDebounceTimer struct {
+	mu      sync.Mutex
+	armed   bool
+	ch      chan time.Time
+	armedCh chan time.Duration
+	stopCh  chan struct{}
+}
+
+func newFakeDebounceTimer() *fakeDebounceTimer {
+	return &fakeDebounceTimer{
+		ch:      make(chan time.Time, 1),
+		armedCh: make(chan time.Duration, 16),
+		stopCh:  make(chan struct{}, 16),
+	}
+}
+
+func (f *fakeDebounceTimer) newTimer(d time.Duration) statusrelay.Timer {
+	f.mu.Lock()
+	f.armed = true
+	f.mu.Unlock()
+	select {
+	case f.armedCh <- d:
+	default:
+	}
+	return f
+}
+
+func (f *fakeDebounceTimer) C() <-chan time.Time { return f.ch }
+
+func (f *fakeDebounceTimer) Reset(d time.Duration) bool {
+	f.mu.Lock()
+	wasArmed := f.armed
+	f.armed = true
+	f.mu.Unlock()
+	select {
+	case f.armedCh <- d:
+	default:
+	}
+	return wasArmed
+}
+
+func (f *fakeDebounceTimer) Stop() bool {
+	f.mu.Lock()
+	wasArmed := f.armed
+	f.armed = false
+	f.mu.Unlock()
+	if wasArmed {
+		select {
+		case f.stopCh <- struct{}{}:
+		default:
+		}
+	}
+	return wasArmed
+}
+
+func (f *fakeDebounceTimer) Fire(t *testing.T) {
+	t.Helper()
+	f.mu.Lock()
+	if !f.armed {
+		f.mu.Unlock()
+		t.Fatal("fakeDebounceTimer.Fire called while timer is not armed")
+	}
+	f.armed = false
+	f.mu.Unlock()
+	f.ch <- time.Now()
+}
+
+func (f *fakeDebounceTimer) WaitArmed(t *testing.T) time.Duration {
+	t.Helper()
+	select {
+	case d := <-f.armedCh:
+		return d
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for debounce timer to arm")
+		return 0
+	}
+}
+
+func (f *fakeDebounceTimer) WaitStopped(t *testing.T) {
+	t.Helper()
+	select {
+	case <-f.stopCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for debounce timer to stop")
+	}
+}
+
+func (f *fakeDebounceTimer) IsArmed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.armed
+}
 
 func newMockHubRecorder(t *testing.T) (*httptest.Server, chan hub.StatusUpdate) {
 	t.Helper()
@@ -175,10 +269,12 @@ func TestHubHandler_DebounceRelayAndImmediateLocalAgentInfo(t *testing.T) {
 				t.Fatal("hub.NewClient returned nil")
 			}
 
+			ft := newFakeDebounceTimer()
 			sockPath := statusrelay.SocketPath(home)
 			relay, err := statusrelay.New(statusrelay.Config{
 				SocketPath: sockPath,
 				Debounce:   250 * time.Millisecond,
+				NewTimer:   ft.newTimer,
 				Sender:     client.UpdateStatus,
 			})
 			if err != nil {
@@ -200,6 +296,8 @@ func TestHubHandler_DebounceRelayAndImmediateLocalAgentInfo(t *testing.T) {
 			if err := hubHandler.Handle(evPrompt); err != nil {
 				t.Fatalf("hubHandler prompt: %v", err)
 			}
+			ft.WaitArmed(t)
+			ft.Fire(t)
 			select {
 			case u := <-received:
 				if u.Activity != state.ActivityThinking {
@@ -209,7 +307,7 @@ func TestHubHandler_DebounceRelayAndImmediateLocalAgentInfo(t *testing.T) {
 				t.Fatal("timed out waiting for settled thinking POST")
 			}
 
-			// 2. Fast tool burst (<250ms): tool-start -> local agent-info.json MUST
+			// 2. Fast tool burst (<debounce): tool-start -> local agent-info.json MUST
 			// reflect executing immediately (0 ms delay), then tool-end returns to
 			// thinking and cancels the pending executing POST.
 			evToolStart := &hooks.Event{
@@ -226,8 +324,7 @@ func TestHubHandler_DebounceRelayAndImmediateLocalAgentInfo(t *testing.T) {
 			if err := hubHandler.Handle(evToolStart); err != nil {
 				t.Fatalf("hubHandler tool-start: %v", err)
 			}
-
-			time.Sleep(15 * time.Millisecond)
+			ft.WaitArmed(t)
 
 			evToolEnd := &hooks.Event{Name: hooks.EventToolEnd, Dialect: dialect}
 			if err := statusHandler.Handle(evToolEnd); err != nil {
@@ -239,12 +336,16 @@ func TestHubHandler_DebounceRelayAndImmediateLocalAgentInfo(t *testing.T) {
 			if err := hubHandler.Handle(evToolEnd); err != nil {
 				t.Fatalf("hubHandler tool-end: %v", err)
 			}
+			ft.WaitStopped(t)
 
 			// No executing or duplicate thinking POST may be emitted.
+			if ft.IsArmed() {
+				t.Fatal("expected debounce timer to be disarmed after return-to-current cancellation")
+			}
 			select {
 			case u := <-received:
 				t.Fatalf("expected return-to-current cancellation, but received POST: %+v", u)
-			case <-time.After(350 * time.Millisecond):
+			default:
 			}
 
 			// 3. Urgent bypass: queue executing, then immediately fire Notification
@@ -256,6 +357,8 @@ func TestHubHandler_DebounceRelayAndImmediateLocalAgentInfo(t *testing.T) {
 			if err := hubHandler.Handle(evToolStart); err != nil {
 				t.Fatalf("hubHandler tool-start 2: %v", err)
 			}
+			ft.WaitArmed(t)
+
 			evNotify := &hooks.Event{
 				Name:    hooks.EventNotification,
 				Dialect: dialect,
@@ -282,10 +385,14 @@ func TestHubHandler_DebounceRelayAndImmediateLocalAgentInfo(t *testing.T) {
 			}
 
 			// Pending executing timer must have been cancelled and never fire afterward.
+			ft.WaitStopped(t)
+			if ft.IsArmed() {
+				t.Fatal("expected debounce timer to be disarmed after urgent waiting_for_input")
+			}
 			select {
 			case u := <-received:
 				t.Fatalf("pending executing emitted after urgent waiting_for_input: %+v", u)
-			case <-time.After(350 * time.Millisecond):
+			default:
 			}
 		})
 	}
@@ -357,10 +464,12 @@ func TestHubHandler_PhaseBypassCancelsPending(t *testing.T) {
 		t.Fatal("hub.NewClient returned nil")
 	}
 
+	ft := newFakeDebounceTimer()
 	sockPath := statusrelay.SocketPath(home)
 	relay, err := statusrelay.New(statusrelay.Config{
 		SocketPath: sockPath,
 		Debounce:   250 * time.Millisecond,
+		NewTimer:   ft.newTimer,
 		Sender:     client.UpdateStatus,
 	})
 	if err != nil {
@@ -386,6 +495,7 @@ func TestHubHandler_PhaseBypassCancelsPending(t *testing.T) {
 	if err := hubHandler.Handle(evToolStart); err != nil {
 		t.Fatalf("hubHandler tool-start: %v", err)
 	}
+	ft.WaitArmed(t)
 
 	// Immediately fire EventSessionEnd (PhaseStopped): must POST synchronously
 	// and cancel the pending executing timer.
@@ -407,9 +517,13 @@ func TestHubHandler_PhaseBypassCancelsPending(t *testing.T) {
 	}
 
 	// Pending executing must not fire after PhaseStopped.
+	ft.WaitStopped(t)
+	if ft.IsArmed() {
+		t.Fatal("expected debounce timer to be disarmed after PhaseStopped")
+	}
 	select {
 	case u := <-received:
 		t.Fatalf("pending executing emitted after PhaseStopped: %+v", u)
-	case <-time.After(350 * time.Millisecond):
+	default:
 	}
 }
