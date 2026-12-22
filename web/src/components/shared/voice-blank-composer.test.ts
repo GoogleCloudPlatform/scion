@@ -369,4 +369,75 @@ describe('<scion-voice-blank-composer>', () => {
       expect(selectActionCounters(state).drafts).toBe(0);
     }
   });
+
+  it('W6: updates unconfirmed composer status from Delivery unconfirmed to Sent or Not sent with polite aria-live and zero focus move', async () => {
+    const el = await mountComposer();
+    el.composer = {
+      phase: 'unconfirmed',
+      unconfirmedActionId: 'act_w6_ui_1',
+      lateStatus: 'delivery_unconfirmed',
+      agentId: SAMPLE_AGENTS[0].id,
+      recipientLabel: 'Build',
+      projectLabel: 'Atlas',
+      body: 'Slow confirm message',
+      notice: 'Delivery unconfirmed. It may or may not have been sent.',
+    };
+    await el.updateComplete;
+
+    const dismissBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('[data-composer-dismiss]')!;
+    dismissBtn.focus();
+    expect(el.shadowRoot!.activeElement).toBe(dismissBtn);
+
+    const notice = el.shadowRoot!.querySelector('[data-composer-notice]')!;
+    expect(notice.getAttribute('role')).toBe('status');
+    expect(notice.getAttribute('aria-live')).toBe('polite');
+    expect(el.shadowRoot!.querySelector('[data-composer-heading]')?.textContent).toContain(
+      'Delivery unconfirmed'
+    );
+
+    // Late accepted updates visible status to Sent without moving focus.
+    el.composer = {
+      ...el.composer,
+      lateStatus: 'sent',
+      notice: 'Message sent to Build · Atlas.',
+    };
+    await el.updateComplete;
+
+    expect(
+      el
+        .shadowRoot!.querySelector('[data-composer-card]')
+        ?.getAttribute('data-composer-late-status')
+    ).toBe('sent');
+    expect(el.shadowRoot!.querySelector('[data-composer-heading]')?.textContent).toContain('Sent');
+    expect(el.shadowRoot!.querySelector('[data-composer-notice]')?.textContent).toContain(
+      'Message sent to Build · Atlas.'
+    );
+    expect(el.shadowRoot!.querySelector('[data-composer-open-conversation]')).not.toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-composer-send]')).toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-draft-check-status]')).toBeNull();
+    expect(el.shadowRoot!.activeElement).toBe(dismissBtn);
+
+    // Late denied/ambiguous updates visible status to Not sent without moving focus.
+    el.composer = {
+      ...el.composer,
+      lateStatus: 'not_sent',
+      notice: 'Not sent.',
+    };
+    await el.updateComplete;
+
+    expect(
+      el
+        .shadowRoot!.querySelector('[data-composer-card]')
+        ?.getAttribute('data-composer-late-status')
+    ).toBe('not_sent');
+    expect(el.shadowRoot!.querySelector('[data-composer-heading]')?.textContent).toContain(
+      'Not sent'
+    );
+    expect(el.shadowRoot!.querySelector('[data-composer-notice]')?.textContent).toContain(
+      'Not sent.'
+    );
+    expect(el.shadowRoot!.querySelector('[data-composer-open-conversation]')).toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-composer-dismiss]')).not.toBeNull();
+    expect(el.shadowRoot!.activeElement).toBe(dismissBtn);
+  });
 });

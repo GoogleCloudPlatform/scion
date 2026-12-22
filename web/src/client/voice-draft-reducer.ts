@@ -64,6 +64,7 @@ import type {
 } from './voice-feed.js';
 
 export const PENDING_ACTION_TIMEOUT_MS = 30_000;
+export const MAX_REMEMBERED_UNCONFIRMED_COMPOSE_SUBMISSIONS = 16;
 
 export const STILL_UNCONFIRMED_NOTICE =
   'Delivery still unconfirmed. It may or may not have been sent.';
@@ -75,6 +76,7 @@ export const CHECK_STATUS_DENIED_NOTICE =
 export const NO_RESPONSE_NOTICE = 'No response received. You can try again.';
 export const COMPOSE_STOPPED_WAITING_NOTICE = 'Stopped waiting. The message may still be sent.';
 export const COMPOSE_UNCONFIRMED_NOTICE = 'Delivery unconfirmed. It may or may not have been sent.';
+export const COMPOSE_LATE_NOT_SENT_NOTICE = 'Not sent.';
 export const COMPOSE_RATE_LIMITED_NOTICE = 'Too many messages sent. Wait a moment and try again.';
 export const COMPOSE_UNAVAILABLE_NOTICE =
   'Recipient is unavailable. Choose another authorized agent.';
@@ -92,6 +94,24 @@ export function formatComposeAcceptedNotice(recipientLabel: string, projectLabel
 
 export type VoiceComposerPhase = 'closed' | 'open' | 'submitting' | 'unconfirmed';
 
+export type VoiceComposeLateStatus = 'delivery_unconfirmed' | 'sent' | 'not_sent';
+
+export interface VoiceUnconfirmedComposeSubmission {
+  readonly actionId: string;
+  /** Non-empty request_id once bound (e.g. from an unknown tool.result); empty until bound. */
+  readonly boundRequestId: string;
+  readonly agentId: string;
+  readonly recipientLabel: string;
+  readonly projectLabel: string;
+  readonly body: string;
+  readonly offerDraftId?: string | undefined;
+  readonly submittedAtMs: number;
+  readonly status: VoiceComposeLateStatus;
+  readonly messageId?: string | undefined;
+  readonly dismissed: boolean;
+  readonly consumed: boolean;
+}
+
 export type VoiceComposerErrorCode =
   | 'too_long'
   | 'unavailable'
@@ -104,6 +124,8 @@ export interface VoiceComposerMachineState {
   readonly phase: VoiceComposerPhase;
   readonly offerDraftId?: string | undefined;
   readonly activeActionId?: string | undefined;
+  readonly unconfirmedActionId?: string | undefined;
+  readonly lateStatus?: VoiceComposeLateStatus | undefined;
   readonly agentId: string;
   readonly recipientLabel: string;
   readonly projectLabel: string;
@@ -129,6 +151,7 @@ export interface VoiceDraftMachineState {
   readonly countedDispatchedDraftIds: readonly string[];
   readonly countedUserComposedActionIds: readonly string[];
   readonly stoppedComposeActionIds: readonly string[];
+  readonly unconfirmedComposeSubmissions: readonly VoiceUnconfirmedComposeSubmission[];
   readonly composerNotice?: string | undefined;
   readonly settledActionIds: Readonly<
     Record<string, { readonly outcome: string; readonly code?: string }>
@@ -295,6 +318,7 @@ export function createInitialVoiceDraftMachineState(
     countedDispatchedDraftIds: [],
     countedUserComposedActionIds: [],
     stoppedComposeActionIds: [],
+    unconfirmedComposeSubmissions: [],
     settledActionIds: {},
     nextOrderSeq,
     ...(userId !== undefined ? { userId } : {}),
@@ -312,6 +336,35 @@ export function selectActionCounters(state: VoiceDraftMachineState): VoiceAction
 
 function addUnique(list: readonly string[], value: string): readonly string[] {
   return list.includes(value) ? list : [...list, value];
+}
+
+function rememberUnconfirmedComposeSubmission(
+  list: readonly VoiceUnconfirmedComposeSubmission[],
+  entry: VoiceUnconfirmedComposeSubmission
+): readonly VoiceUnconfirmedComposeSubmission[] {
+  const existingIdx = list.findIndex((item) => item.actionId === entry.actionId);
+  const next =
+    existingIdx >= 0
+      ? list.map((item, idx) => (idx === existingIdx ? entry : item))
+      : [...list, entry];
+  if (next.length > MAX_REMEMBERED_UNCONFIRMED_COMPOSE_SUBMISSIONS) {
+    return next.slice(next.length - MAX_REMEMBERED_UNCONFIRMED_COMPOSE_SUBMISSIONS);
+  }
+  return next;
+}
+
+function markUnconfirmedComposeDismissed(
+  list: readonly VoiceUnconfirmedComposeSubmission[],
+  actionId: string | undefined
+): readonly VoiceUnconfirmedComposeSubmission[] {
+  if (!actionId) return list;
+  let changed = false;
+  const next = list.map((item) => {
+    if (item.actionId !== actionId || item.dismissed) return item;
+    changed = true;
+    return { ...item, dismissed: true };
+  });
+  return changed ? next : list;
 }
 
 function hasPendingAction(draft: VoiceDraftRecord, kind?: DraftActionKind): boolean {
@@ -378,12 +431,14 @@ function clearDraftsForAccessOrIdentityLoss(
   }
   const composerChanged = state.composer.phase !== 'closed';
   const stoppedChanged = state.stoppedComposeActionIds.length > 0;
+  const unconfirmedChanged = state.unconfirmedComposeSubmissions.length > 0;
   const noticeChanged = state.composerNotice !== undefined;
   const nextTimers = withTimersCleared(state.activeTimerIds, timerIdsToClear, effects);
   if (
     !changed &&
     !composerChanged &&
     !stoppedChanged &&
+    !unconfirmedChanged &&
     !noticeChanged &&
     nextTimers === state.activeTimerIds
   ) {
@@ -394,6 +449,7 @@ function clearDraftsForAccessOrIdentityLoss(
     drafts: nextDrafts,
     composer: composerChanged ? createInitialComposerState() : state.composer,
     stoppedComposeActionIds: stoppedChanged ? [] : state.stoppedComposeActionIds,
+    unconfirmedComposeSubmissions: unconfirmedChanged ? [] : state.unconfirmedComposeSubmissions,
     composerNotice: undefined,
     activeTimerIds: nextTimers,
     ...(nextUserId !== undefined ? { userId: nextUserId } : {}),
@@ -478,22 +534,41 @@ export function reduceVoiceDraftState(
       }
 
       const nextTimers = withTimersCleared(state.activeTimerIds, timerIdsToClear, effects);
+      let nextUnconfirmed = state.unconfirmedComposeSubmissions;
       const nextComposer: VoiceComposerMachineState =
         state.composer.phase === 'submitting'
           ? {
               ...state.composer,
               phase: 'unconfirmed',
               activeActionId: undefined,
+              unconfirmedActionId: state.composer.activeActionId,
+              lateStatus: 'delivery_unconfirmed',
               errorCode: 'delivery_unconfirmed',
               notice: COMPOSE_UNCONFIRMED_NOTICE,
             }
           : event.sessionEvicted && state.composer.phase === 'open'
             ? createInitialComposerState()
             : state.composer;
+      if (state.composer.phase === 'submitting' && state.composer.activeActionId) {
+        nextUnconfirmed = rememberUnconfirmedComposeSubmission(nextUnconfirmed, {
+          actionId: state.composer.activeActionId,
+          boundRequestId: '',
+          agentId: state.composer.agentId,
+          recipientLabel: state.composer.recipientLabel,
+          projectLabel: state.composer.projectLabel,
+          body: state.composer.body,
+          ...(state.composer.offerDraftId ? { offerDraftId: state.composer.offerDraftId } : {}),
+          submittedAtMs: state.composer.sentAtMs ?? 0,
+          status: 'delivery_unconfirmed',
+          dismissed: false,
+          consumed: false,
+        });
+      }
       const stoppedChanged = state.stoppedComposeActionIds.length > 0;
       if (
         !draftsChanged &&
         nextComposer === state.composer &&
+        nextUnconfirmed === state.unconfirmedComposeSubmissions &&
         !stoppedChanged &&
         nextTimers === state.activeTimerIds
       ) {
@@ -505,6 +580,7 @@ export function reduceVoiceDraftState(
           drafts: draftsChanged ? nextDrafts : state.drafts,
           composer: nextComposer,
           stoppedComposeActionIds: stoppedChanged ? [] : state.stoppedComposeActionIds,
+          unconfirmedComposeSubmissions: nextUnconfirmed,
           activeTimerIds: nextTimers,
         },
         effects,
@@ -556,7 +632,10 @@ export function reduceVoiceDraftState(
     }
 
     case 'user.composer_submit': {
-      if (state.composer.phase !== 'open' && state.composer.phase !== 'unconfirmed') {
+      if (
+        (state.composer.phase !== 'open' && state.composer.phase !== 'unconfirmed') ||
+        (state.composer.phase === 'unconfirmed' && state.composer.lateStatus === 'sent')
+      ) {
         return { state, effects };
       }
       const agentId = event.agentId.trim();
@@ -679,6 +758,13 @@ export function reduceVoiceDraftState(
         state: {
           ...state,
           composer: createInitialComposerState(),
+          unconfirmedComposeSubmissions:
+            state.composer.phase === 'unconfirmed'
+              ? markUnconfirmedComposeDismissed(
+                  state.unconfirmedComposeSubmissions,
+                  state.composer.unconfirmedActionId
+                )
+              : state.unconfirmedComposeSubmissions,
         },
         effects,
       };
@@ -1229,6 +1315,7 @@ export function reduceVoiceDraftState(
       let nextDispatched = state.countedDispatchedDraftIds;
       let nextUserComposed = state.countedUserComposedActionIds;
       let nextStoppedCompose = state.stoppedComposeActionIds;
+      let nextUnconfirmedCompose = state.unconfirmedComposeSubmissions;
 
       // Active submitting compose settles strictly on matching action_id + non-empty request_id.
       if (state.composer.phase === 'submitting' && state.composer.activeActionId === actionId) {
@@ -1269,9 +1356,24 @@ export function reduceVoiceDraftState(
             ...state.composer,
             phase: 'unconfirmed',
             activeActionId: undefined,
+            unconfirmedActionId: actionId,
+            lateStatus: 'delivery_unconfirmed',
             errorCode: 'delivery_unconfirmed',
             notice: COMPOSE_UNCONFIRMED_NOTICE,
           };
+          nextUnconfirmedCompose = rememberUnconfirmedComposeSubmission(nextUnconfirmedCompose, {
+            actionId,
+            boundRequestId: reqId,
+            agentId: state.composer.agentId,
+            recipientLabel: state.composer.recipientLabel,
+            projectLabel: state.composer.projectLabel,
+            body: state.composer.body,
+            ...(state.composer.offerDraftId ? { offerDraftId: state.composer.offerDraftId } : {}),
+            submittedAtMs: state.composer.sentAtMs ?? 0,
+            status: 'delivery_unconfirmed',
+            dismissed: false,
+            consumed: false,
+          });
         } else {
           nextComposer = {
             ...state.composer,
@@ -1285,6 +1387,71 @@ export function reduceVoiceDraftState(
         nextStoppedCompose = state.stoppedComposeActionIds.filter((id) => id !== actionId);
         if (msg.outcome === 'accepted') {
           nextUserComposed = addUnique(nextUserComposed, actionId);
+        }
+      } else {
+        const unconfirmedIdx = nextUnconfirmedCompose.findIndex(
+          (entry) => entry.actionId === actionId
+        );
+        if (unconfirmedIdx >= 0) {
+          const entry = nextUnconfirmedCompose[unconfirmedIdx];
+          const requestMatches = entry.boundRequestId === '' || entry.boundRequestId === reqId;
+          if (!entry.consumed && entry.status === 'delivery_unconfirmed' && requestMatches) {
+            if (msg.outcome === 'accepted') {
+              const updatedEntry: VoiceUnconfirmedComposeSubmission = {
+                ...entry,
+                boundRequestId: entry.boundRequestId || reqId,
+                status: 'sent',
+                consumed: true,
+                ...(msg.message_id ? { messageId: msg.message_id } : {}),
+              };
+              nextUnconfirmedCompose = nextUnconfirmedCompose.map((item, idx) =>
+                idx === unconfirmedIdx ? updatedEntry : item
+              );
+              nextUserComposed = addUnique(nextUserComposed, actionId);
+              if (
+                state.composer.phase === 'unconfirmed' &&
+                state.composer.unconfirmedActionId === actionId &&
+                !entry.dismissed
+              ) {
+                nextComposer = {
+                  ...state.composer,
+                  lateStatus: 'sent',
+                  errorCode: undefined,
+                  notice: formatComposeAcceptedNotice(entry.recipientLabel, entry.projectLabel),
+                };
+              }
+            } else if (msg.outcome === 'denied' || msg.outcome === 'ambiguous') {
+              const updatedEntry: VoiceUnconfirmedComposeSubmission = {
+                ...entry,
+                boundRequestId: entry.boundRequestId || reqId,
+                status: 'not_sent',
+                consumed: true,
+              };
+              nextUnconfirmedCompose = nextUnconfirmedCompose.map((item, idx) =>
+                idx === unconfirmedIdx ? updatedEntry : item
+              );
+              if (
+                state.composer.phase === 'unconfirmed' &&
+                state.composer.unconfirmedActionId === actionId &&
+                !entry.dismissed
+              ) {
+                nextComposer = {
+                  ...state.composer,
+                  lateStatus: 'not_sent',
+                  errorCode: isRateLimitReason(msg.reason) ? 'rate_limited' : 'unavailable',
+                  notice: COMPOSE_LATE_NOT_SENT_NOTICE,
+                };
+              }
+            } else if (msg.outcome === 'unknown' && entry.boundRequestId === '') {
+              const updatedEntry: VoiceUnconfirmedComposeSubmission = {
+                ...entry,
+                boundRequestId: reqId,
+              };
+              nextUnconfirmedCompose = nextUnconfirmedCompose.map((item, idx) =>
+                idx === unconfirmedIdx ? updatedEntry : item
+              );
+            }
+          }
         }
       }
 
@@ -1410,6 +1577,7 @@ export function reduceVoiceDraftState(
           countedDispatchedDraftIds: nextDispatched,
           countedUserComposedActionIds: nextUserComposed,
           stoppedComposeActionIds: nextStoppedCompose,
+          unconfirmedComposeSubmissions: nextUnconfirmedCompose,
           settledActionIds: nextSettled,
         },
         effects,
@@ -1492,6 +1660,22 @@ export function reduceVoiceDraftState(
 
       if (scope === 'compose') {
         if (state.composer.phase === 'submitting' && state.composer.activeActionId === actionId) {
+          const nextUnconfirmed = rememberUnconfirmedComposeSubmission(
+            state.unconfirmedComposeSubmissions,
+            {
+              actionId,
+              boundRequestId: '',
+              agentId: state.composer.agentId,
+              recipientLabel: state.composer.recipientLabel,
+              projectLabel: state.composer.projectLabel,
+              body: state.composer.body,
+              ...(state.composer.offerDraftId ? { offerDraftId: state.composer.offerDraftId } : {}),
+              submittedAtMs: state.composer.sentAtMs ?? 0,
+              status: 'delivery_unconfirmed',
+              dismissed: false,
+              consumed: false,
+            }
+          );
           return {
             state: {
               ...state,
@@ -1499,9 +1683,12 @@ export function reduceVoiceDraftState(
                 ...state.composer,
                 phase: 'unconfirmed',
                 activeActionId: undefined,
+                unconfirmedActionId: actionId,
+                lateStatus: 'delivery_unconfirmed',
                 errorCode: 'delivery_unconfirmed',
                 notice: COMPOSE_UNCONFIRMED_NOTICE,
               },
+              unconfirmedComposeSubmissions: nextUnconfirmed,
               activeTimerIds: nextTimers,
             },
             effects,

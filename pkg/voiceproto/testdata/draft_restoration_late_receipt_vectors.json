@@ -1,0 +1,627 @@
+{
+  "schema_version": "restoration-late-receipt-v1",
+  "description": "Binding W6 fixtures derived from the designer's W6 table for late tool.result receipts on unconfirmed blank-composer submissions (ptone/scion#12555).",
+  "source_table": "/scion-volumes/scratchpad/projects/voice-mode/briefs/presend-web-restoration.md#W6",
+  "designer_table_rows": [
+    {
+      "id": "W6-1",
+      "slice": "W6",
+      "valid_result": "accepted",
+      "visible_status": "Sent",
+      "pending_entry": "Consume once",
+      "required_outcome": "Matching late accepted receipt updates that specific submission from Delivery unconfirmed to Sent, consumes the pending entry once, increments userComposedSends once, with zero resend, zero focus move, and zero disturbance to any newer composer or dismissed UI."
+    },
+    {
+      "id": "W6-2",
+      "slice": "W6",
+      "valid_result": "denied",
+      "visible_status": "Not sent",
+      "pending_entry": "Consume once",
+      "required_outcome": "Matching late denied receipt updates that specific submission from Delivery unconfirmed to Not sent, consumes the pending entry once with zero successes, and ignores subsequent replays (unknown -> denied -> replay)."
+    },
+    {
+      "id": "W6-3",
+      "slice": "W6",
+      "valid_result": "ambiguous",
+      "visible_status": "Not sent",
+      "pending_entry": "Consume once",
+      "required_outcome": "Matching late ambiguous receipt updates that specific submission from Delivery unconfirmed to Not sent, consumes the pending entry once with zero successes, and ignores a stray accepted receipt afterward (timeout -> ambiguous -> stray accepted)."
+    },
+    {
+      "id": "W6-4",
+      "slice": "W6",
+      "valid_result": "unknown or no result",
+      "visible_status": "Delivery unconfirmed",
+      "pending_entry": "Keep within the existing bound",
+      "required_outcome": "Unknown or missing confirmation keeps Delivery unconfirmed within the bounded tracking cap, binds nonempty request_id once, and ignores conflicting identifiers."
+    },
+    {
+      "id": "W6-5",
+      "slice": "W6",
+      "valid_result": "invalid, foreign, newer-composer, dismissed, eviction, identity-reset",
+      "visible_status": "Unchanged",
+      "pending_entry": "Unchanged or reset on identity/access loss or cap eviction",
+      "required_outcome": "Empty request_id, conflicting request_id, foreign/other-submission action_id, and replays are ignored; a late receipt never closes, reopens, or overwrites a newer open composer or revives dismissed UI; bounded memory evicts oldest; identity change/access loss resets remembered entries."
+    }
+  ],
+  "vectors": [
+    {
+      "id": "w6_timeout_late_accepted_updates_to_sent_once_no_resend_no_focus_move",
+      "slice": "W6",
+      "designer_rows": ["W6-1", "W6-4"],
+      "description": "Blank composer submission times out to Delivery unconfirmed, then a matching late accepted receipt updates status to Sent once with polite aria-live, zero resend, zero focus movement, and ignores a duplicate replay.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_alice",
+        "composer_phase": "closed",
+        "focus_target": "feed_heading"
+      },
+      "steps": [
+        {
+          "event": {
+            "kind": "wire.draft_update",
+            "msg": {
+              "v": 1,
+              "type": "draft.update",
+              "epoch": 1,
+              "draft_id": "dr_w6_offer_1",
+              "revision": 1,
+              "seq": 1,
+              "state": "composer",
+              "recipient_label": "",
+              "project_label": "",
+              "body": "",
+              "reason_category": "evidence_unavailable",
+              "actions": ["compose", "dismiss"],
+              "token": "",
+              "request_id": ""
+            }
+          },
+          "expect": {
+            "composer_phase": "closed",
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "focus_target": "feed_heading"
+          }
+        },
+        {
+          "event": {
+            "kind": "user.composer_open",
+            "offerDraftId": "dr_w6_offer_1"
+          },
+          "expect": {
+            "composer_phase": "open",
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "focus_target": "composer_recipient"
+          }
+        },
+        {
+          "event": {
+            "kind": "user.composer_submit",
+            "actionId": "act_w6_1",
+            "agentId": "11111111-1111-1111-1111-111111111111",
+            "body": "Run smoke suite",
+            "recipientLabel": "Build",
+            "projectLabel": "Atlas",
+            "offerDraftId": "dr_w6_offer_1"
+          },
+          "expect": {
+            "composer_phase": "submitting",
+            "active_timers": 1,
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": ["compose"], "timers_armed": 1, "timers_cleared": 0 },
+            "focus_target": "composer_send"
+          }
+        },
+        {
+          "event": {
+            "kind": "timer.timeout",
+            "actionId": "act_w6_1"
+          },
+          "expect": {
+            "composer_phase": "unconfirmed",
+            "submission_action_id": "act_w6_1",
+            "submission_status": "delivery_unconfirmed",
+            "visible_status": "Delivery unconfirmed",
+            "active_timers": 0,
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "aria_live": "polite",
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0, "auto_retry": false },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_w6_1",
+              "action_id": "act_w6_1",
+              "outcome": "accepted",
+              "message_id": "msg_w6_1"
+            }
+          },
+          "expect": {
+            "composer_phase": "unconfirmed",
+            "submission_action_id": "act_w6_1",
+            "submission_status": "sent",
+            "visible_status": "Sent",
+            "submission_consumed": true,
+            "active_timers": 0,
+            "user_composed_sends": 1,
+            "dispatches": 1,
+            "aria_live": "polite",
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0, "auto_retry": false },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_w6_1",
+              "action_id": "act_w6_1",
+              "outcome": "accepted",
+              "message_id": "msg_w6_1"
+            }
+          },
+          "expect": {
+            "composer_phase": "unconfirmed",
+            "submission_action_id": "act_w6_1",
+            "submission_status": "sent",
+            "visible_status": "Sent",
+            "submission_consumed": true,
+            "active_timers": 0,
+            "user_composed_sends": 1,
+            "dispatches": 1,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0, "auto_retry": false },
+            "focus_target": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w6_unknown_then_denied_then_replay_finishes_not_sent_zero_successes",
+      "slice": "W6",
+      "designer_rows": ["W6-2", "W6-4"],
+      "description": "Compose receives unknown tool.result (binds request_id), then matching late denied updates status to Not sent and consumes the pending entry once, then a replayed accepted receipt is ignored with zero successes.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_alice",
+        "composer_phase": "closed",
+        "focus_target": "feed_heading"
+      },
+      "steps": [
+        {
+          "event": { "kind": "user.composer_open" },
+          "expect": {
+            "composer_phase": "open",
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "focus_target": "composer_recipient"
+          }
+        },
+        {
+          "event": {
+            "kind": "user.composer_submit",
+            "actionId": "act_w6_2",
+            "agentId": "11111111-1111-1111-1111-111111111111",
+            "body": "Check status",
+            "recipientLabel": "Build",
+            "projectLabel": "Atlas"
+          },
+          "expect": {
+            "composer_phase": "submitting",
+            "active_timers": 1,
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": ["compose"], "timers_armed": 1, "timers_cleared": 0 },
+            "focus_target": "composer_send"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_w6_2",
+              "action_id": "act_w6_2",
+              "outcome": "unknown",
+              "reason": "delivery unconfirmed"
+            }
+          },
+          "expect": {
+            "composer_phase": "unconfirmed",
+            "submission_action_id": "act_w6_2",
+            "submission_status": "delivery_unconfirmed",
+            "visible_status": "Delivery unconfirmed",
+            "submission_consumed": false,
+            "active_timers": 0,
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 1, "auto_retry": false },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_w6_2_conflict",
+              "action_id": "act_w6_2",
+              "outcome": "accepted",
+              "message_id": "msg_conflict"
+            }
+          },
+          "expect": {
+            "composer_phase": "unconfirmed",
+            "submission_action_id": "act_w6_2",
+            "submission_status": "delivery_unconfirmed",
+            "visible_status": "Delivery unconfirmed",
+            "submission_consumed": false,
+            "active_timers": 0,
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0, "auto_retry": false },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_w6_2",
+              "action_id": "act_w6_2",
+              "outcome": "denied",
+              "reason": "unavailable"
+            }
+          },
+          "expect": {
+            "composer_phase": "unconfirmed",
+            "submission_action_id": "act_w6_2",
+            "submission_status": "not_sent",
+            "visible_status": "Not sent",
+            "submission_consumed": true,
+            "active_timers": 0,
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "aria_live": "polite",
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0, "auto_retry": false },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_w6_2",
+              "action_id": "act_w6_2",
+              "outcome": "accepted",
+              "message_id": "msg_replay_after_denied"
+            }
+          },
+          "expect": {
+            "composer_phase": "unconfirmed",
+            "submission_action_id": "act_w6_2",
+            "submission_status": "not_sent",
+            "visible_status": "Not sent",
+            "submission_consumed": true,
+            "active_timers": 0,
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0, "auto_retry": false },
+            "focus_target": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w6_timeout_then_ambiguous_then_stray_accepted_finishes_not_sent_zero_successes",
+      "slice": "W6",
+      "designer_rows": ["W6-3"],
+      "description": "Compose times out to Delivery unconfirmed, then matching late ambiguous updates status to Not sent and consumes the entry once, then a stray accepted receipt is ignored with zero successes.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_alice",
+        "composer_phase": "closed",
+        "focus_target": "feed_heading"
+      },
+      "steps": [
+        {
+          "event": { "kind": "user.composer_open" },
+          "expect": {
+            "composer_phase": "open",
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "focus_target": "composer_recipient"
+          }
+        },
+        {
+          "event": {
+            "kind": "user.composer_submit",
+            "actionId": "act_w6_3",
+            "agentId": "11111111-1111-1111-1111-111111111111",
+            "body": "Ambiguous target",
+            "recipientLabel": "Build",
+            "projectLabel": "Atlas"
+          },
+          "expect": {
+            "composer_phase": "submitting",
+            "active_timers": 1,
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": ["compose"], "timers_armed": 1, "timers_cleared": 0 },
+            "focus_target": "composer_send"
+          }
+        },
+        {
+          "event": {
+            "kind": "timer.timeout",
+            "actionId": "act_w6_3"
+          },
+          "expect": {
+            "composer_phase": "unconfirmed",
+            "submission_action_id": "act_w6_3",
+            "submission_status": "delivery_unconfirmed",
+            "visible_status": "Delivery unconfirmed",
+            "submission_consumed": false,
+            "active_timers": 0,
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0, "auto_retry": false },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_w6_3",
+              "action_id": "act_w6_3",
+              "outcome": "ambiguous",
+              "reason": "multiple matching recipients"
+            }
+          },
+          "expect": {
+            "composer_phase": "unconfirmed",
+            "submission_action_id": "act_w6_3",
+            "submission_status": "not_sent",
+            "visible_status": "Not sent",
+            "submission_consumed": true,
+            "active_timers": 0,
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "aria_live": "polite",
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0, "auto_retry": false },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_w6_3",
+              "action_id": "act_w6_3",
+              "outcome": "accepted",
+              "message_id": "msg_stray_accepted"
+            }
+          },
+          "expect": {
+            "composer_phase": "unconfirmed",
+            "submission_action_id": "act_w6_3",
+            "submission_status": "not_sent",
+            "visible_status": "Not sent",
+            "submission_consumed": true,
+            "active_timers": 0,
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0, "auto_retry": false },
+            "focus_target": "unchanged"
+          }
+        }
+      ]
+    },
+    {
+      "id": "w6_guards_empty_request_id_foreign_action_and_newer_composer_untouched",
+      "slice": "W6",
+      "designer_rows": ["W6-1", "W6-5"],
+      "description": "Empty request_id and foreign action_id are ignored; opening a newer composer while an earlier submission is unconfirmed keeps the newer composer open, untouched, and focused when the earlier submission's late accepted receipt arrives; dismissed UI is never revived; identity change resets remembered entries.",
+      "initial_state": {
+        "connected": true,
+        "draft_granted": true,
+        "user_id": "usr_alice",
+        "composer_phase": "closed",
+        "focus_target": "feed_heading"
+      },
+      "steps": [
+        {
+          "event": { "kind": "user.composer_open" },
+          "expect": {
+            "composer_phase": "open",
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "focus_target": "composer_recipient"
+          }
+        },
+        {
+          "event": {
+            "kind": "user.composer_submit",
+            "actionId": "act_w6_4a",
+            "agentId": "11111111-1111-1111-1111-111111111111",
+            "body": "First composed msg",
+            "recipientLabel": "Build",
+            "projectLabel": "Atlas"
+          },
+          "expect": {
+            "composer_phase": "submitting",
+            "active_timers": 1,
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": ["compose"], "timers_armed": 1, "timers_cleared": 0 },
+            "focus_target": "composer_send"
+          }
+        },
+        {
+          "event": {
+            "kind": "timer.timeout",
+            "actionId": "act_w6_4a"
+          },
+          "expect": {
+            "composer_phase": "unconfirmed",
+            "submission_action_id": "act_w6_4a",
+            "submission_status": "delivery_unconfirmed",
+            "visible_status": "Delivery unconfirmed",
+            "active_timers": 0,
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0, "auto_retry": false },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "",
+              "action_id": "act_w6_4a",
+              "outcome": "accepted",
+              "message_id": "msg_empty_req"
+            }
+          },
+          "expect": {
+            "composer_phase": "unconfirmed",
+            "submission_action_id": "act_w6_4a",
+            "submission_status": "delivery_unconfirmed",
+            "visible_status": "Delivery unconfirmed",
+            "submission_consumed": false,
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0, "auto_retry": false },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_foreign",
+              "action_id": "act_foreign_other",
+              "outcome": "accepted",
+              "message_id": "msg_foreign"
+            }
+          },
+          "expect": {
+            "composer_phase": "unconfirmed",
+            "submission_action_id": "act_w6_4a",
+            "submission_status": "delivery_unconfirmed",
+            "visible_status": "Delivery unconfirmed",
+            "submission_consumed": false,
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0, "auto_retry": false },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": { "kind": "user.composer_cancel" },
+          "expect": {
+            "composer_phase": "closed",
+            "submission_action_id": "act_w6_4a",
+            "submission_status": "delivery_unconfirmed",
+            "submission_dismissed": true,
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "focus_target": "feed_heading"
+          }
+        },
+        {
+          "event": { "kind": "user.composer_open" },
+          "expect": {
+            "composer_phase": "open",
+            "user_composed_sends": 0,
+            "dispatches": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "focus_target": "composer_recipient"
+          }
+        },
+        {
+          "event": {
+            "kind": "wire.tool_result",
+            "msg": {
+              "v": 1,
+              "type": "tool.result",
+              "epoch": 1,
+              "request_id": "req_w6_4a",
+              "action_id": "act_w6_4a",
+              "outcome": "accepted",
+              "message_id": "msg_w6_4a"
+            }
+          },
+          "expect": {
+            "composer_phase": "open",
+            "submission_action_id": "act_w6_4a",
+            "submission_status": "sent",
+            "submission_consumed": true,
+            "submission_dismissed": true,
+            "user_composed_sends": 1,
+            "dispatches": 1,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0, "auto_retry": false },
+            "focus_target": "unchanged"
+          }
+        },
+        {
+          "event": {
+            "kind": "session.identity_changed",
+            "userId": "usr_bob"
+          },
+          "expect": {
+            "composer_phase": "closed",
+            "remembered_count": 0,
+            "effects": { "wire_sent": [], "timers_armed": 0, "timers_cleared": 0 },
+            "focus_target": "unchanged"
+          }
+        }
+      ]
+    }
+  ]
+}

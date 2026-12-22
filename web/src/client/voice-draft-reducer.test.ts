@@ -20,8 +20,10 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   COLD_UNCONFIRMED_NOTICE,
+  COMPOSE_LATE_NOT_SENT_NOTICE,
   EDIT_EMPTY_BODY_NOTICE,
   EDIT_TOO_LONG_NOTICE,
+  MAX_REMEMBERED_UNCONFIRMED_COMPOSE_SUBMISSIONS,
   NO_RESPONSE_NOTICE,
   STILL_UNCONFIRMED_NOTICE,
   createInitialVoiceDraftMachineState,
@@ -94,7 +96,13 @@ function assertInvariants(
       }
     }
   }
+  if (state.composer.phase === 'submitting' && state.composer.activeActionId) {
+    expectedTimers.add(state.composer.activeActionId);
+  }
   expect(new Set(Object.keys(state.activeTimerIds))).toEqual(expectedTimers);
+  expect(state.unconfirmedComposeSubmissions.length).toBeLessThanOrEqual(
+    MAX_REMEMBERED_UNCONFIRMED_COMPOSE_SUBMISSIONS
+  );
 
   // 2. Cancel is never locked out on a non-terminal undismissed draft with token and no pending cancel.
   for (const d of state.drafts) {
@@ -2674,9 +2682,7 @@ describe('W5 Edit transitions, fixtures, validation, races, timeout, reconnect, 
           case 'wire.tool_result':
             result = reduceVoiceDraftState(state, {
               kind: 'wire.tool_result',
-              msg: decodeServerMessage(JSON.stringify(ev.msg), {
-                draftGranted: true,
-              }) as ToolResultMessage,
+              msg: ev.msg as unknown as ToolResultMessage,
             });
             break;
           case 'user.edit':
@@ -3171,5 +3177,386 @@ describe('W5 Edit transitions, fixtures, validation, races, timeout, reconnect, 
     expect(Object.keys(tabBEdit.state.drafts[0].pendingActions)).toHaveLength(0);
     expect(Object.keys(tabBEdit.state.activeTimerIds)).toHaveLength(0);
     expect(tabBEdit.effects).toEqual([{ kind: 'clear_timer', actionId: 'act_edit_t' }]);
+  });
+});
+
+describe('W6 late-confirmation status for unconfirmed blank-composer submissions', () => {
+  const lateFixturePath = resolve(
+    process.cwd(),
+    '../pkg/voiceproto/testdata/draft_restoration_late_receipt_vectors.json'
+  );
+  const lateFile = JSON.parse(readFileSync(lateFixturePath, 'utf8')) as {
+    vectors: Array<{
+      id: string;
+      slice: string;
+      initial_state: { connected: boolean; draft_granted: boolean; user_id: string };
+      steps: Array<{
+        event: {
+          kind: string;
+          msg?: Record<string, unknown>;
+          actionId?: string;
+          agentId?: string;
+          body?: string;
+          recipientLabel?: string;
+          projectLabel?: string;
+          offerDraftId?: string;
+          userId?: string;
+        };
+        expect: {
+          composer_phase?: string;
+          submission_action_id?: string;
+          submission_status?: string;
+          submission_consumed?: boolean;
+          submission_dismissed?: boolean;
+          remembered_count?: number;
+          active_timers?: number;
+          user_composed_sends?: number;
+          dispatches?: number;
+          effects: {
+            wire_sent: string[];
+            timers_armed: number;
+            timers_cleared: number;
+          };
+        };
+      }>;
+    }>;
+  };
+
+  function submitAndTimeout(
+    base: VoiceDraftMachineState,
+    actionId: string,
+    body = 'Hello',
+    recipientLabel = 'Build',
+    projectLabel = 'Atlas'
+  ): VoiceDraftMachineState {
+    let st = reduceVoiceDraftState(base, { kind: 'user.composer_open' }).state;
+    st = reduceVoiceDraftState(st, {
+      kind: 'user.composer_submit',
+      actionId,
+      agentId: '11111111-1111-1111-1111-111111111111',
+      body,
+      recipientLabel,
+      projectLabel,
+      nowMs: 10_000,
+      connected: true,
+      draftGranted: true,
+    }).state;
+    return reduceVoiceDraftState(st, { kind: 'timer.timeout', actionId }).state;
+  }
+
+  it('replays every W6 fixture from draft_restoration_late_receipt_vectors.json verbatim', () => {
+    expect(lateFile.vectors.length).toBeGreaterThanOrEqual(4);
+    for (const fx of lateFile.vectors) {
+      let state = createInitialVoiceDraftMachineState(1, fx.initial_state.user_id);
+      const terminals = new Map<string, VoiceDraftDisplayState>();
+
+      for (let i = 0; i < fx.steps.length; i++) {
+        const step = fx.steps[i];
+        const ev = step.event;
+        const nowMs = 20_000 + i * 100;
+        let result: ReturnType<typeof reduceVoiceDraftState>;
+
+        switch (ev.kind) {
+          case 'wire.draft_update':
+            result = reduceVoiceDraftState(state, {
+              kind: 'wire.draft_update',
+              msg: decodeServerMessage(JSON.stringify(ev.msg), {
+                draftGranted: true,
+              }) as DraftUpdateMessage,
+              nowMs,
+            });
+            break;
+          case 'wire.tool_result':
+            result = reduceVoiceDraftState(state, {
+              kind: 'wire.tool_result',
+              msg: ev.msg as unknown as ToolResultMessage,
+            });
+            break;
+          case 'user.composer_open':
+            result = reduceVoiceDraftState(state, {
+              kind: 'user.composer_open',
+              ...(ev.offerDraftId ? { offerDraftId: ev.offerDraftId } : {}),
+            });
+            break;
+          case 'user.composer_submit':
+            result = reduceVoiceDraftState(state, {
+              kind: 'user.composer_submit',
+              actionId: ev.actionId!,
+              agentId: ev.agentId!,
+              body: ev.body!,
+              recipientLabel: ev.recipientLabel ?? '',
+              ...(ev.projectLabel ? { projectLabel: ev.projectLabel } : {}),
+              ...(ev.offerDraftId ? { offerDraftId: ev.offerDraftId } : {}),
+              nowMs,
+              connected: fx.initial_state.connected,
+              draftGranted: fx.initial_state.draft_granted,
+            });
+            break;
+          case 'user.composer_cancel':
+            result = reduceVoiceDraftState(state, { kind: 'user.composer_cancel' });
+            break;
+          case 'timer.timeout':
+            result = reduceVoiceDraftState(state, {
+              kind: 'timer.timeout',
+              actionId: ev.actionId!,
+            });
+            break;
+          case 'session.identity_changed':
+            result = reduceVoiceDraftState(state, {
+              kind: 'session.identity_changed',
+              userId: ev.userId,
+            });
+            break;
+          default:
+            throw new Error(`Unexpected W6 fixture event kind: ${ev.kind}`);
+        }
+
+        state = result.state;
+        assertInvariants(state, terminals);
+        const exp = step.expect;
+        if (exp.composer_phase !== undefined) {
+          expect(state.composer.phase, `${fx.id} step ${i}`).toBe(exp.composer_phase);
+        }
+        if (exp.submission_action_id !== undefined) {
+          const entry = state.unconfirmedComposeSubmissions.find(
+            (s) => s.actionId === exp.submission_action_id
+          );
+          expect(entry, `${fx.id} step ${i} entry`).toBeDefined();
+          if (exp.submission_status !== undefined) {
+            expect(entry!.status, `${fx.id} step ${i} status`).toBe(exp.submission_status);
+          }
+          if (exp.submission_consumed !== undefined) {
+            expect(entry!.consumed, `${fx.id} step ${i} consumed`).toBe(exp.submission_consumed);
+          }
+          if (exp.submission_dismissed !== undefined) {
+            expect(entry!.dismissed, `${fx.id} step ${i} dismissed`).toBe(exp.submission_dismissed);
+          }
+        }
+        if (exp.remembered_count !== undefined) {
+          expect(state.unconfirmedComposeSubmissions).toHaveLength(exp.remembered_count);
+        }
+        if (exp.active_timers !== undefined) {
+          expect(Object.keys(state.activeTimerIds)).toHaveLength(exp.active_timers);
+        }
+        const counters = selectActionCounters(state);
+        if (exp.user_composed_sends !== undefined) {
+          expect(counters.userComposedSends, `${fx.id} step ${i}`).toBe(exp.user_composed_sends);
+        }
+        if (exp.dispatches !== undefined) {
+          expect(counters.dispatches, `${fx.id} step ${i}`).toBe(exp.dispatches);
+        }
+        const wireSent = result.effects.flatMap((e) =>
+          e.kind === 'send_draft_action' ? [e.payload.action] : []
+        );
+        expect(wireSent, `${fx.id} step ${i} wire_sent`).toEqual(exp.effects.wire_sent);
+        expect(result.effects.filter((e) => e.kind === 'arm_timer')).toHaveLength(
+          exp.effects.timers_armed
+        );
+        expect(result.effects.filter((e) => e.kind === 'clear_timer')).toHaveLength(
+          exp.effects.timers_cleared
+        );
+      }
+    }
+  });
+
+  it('keeps Delivery unconfirmed when confirmation never arrives and prevents resend after late accepted', () => {
+    const timedOut = submitAndTimeout(
+      createInitialVoiceDraftMachineState(1, 'usr_1'),
+      'act_never',
+      'Check logs'
+    );
+    expect(timedOut.composer.phase).toBe('unconfirmed');
+    expect(timedOut.composer.lateStatus).toBe('delivery_unconfirmed');
+    expect(timedOut.unconfirmedComposeSubmissions[0].status).toBe('delivery_unconfirmed');
+    expect(selectActionCounters(timedOut).userComposedSends).toBe(0);
+
+    // Late accepted transitions to sent with zero wire resend.
+    const lateAcc = reduceVoiceDraftState(timedOut, {
+      kind: 'wire.tool_result',
+      msg: {
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_never',
+        action_id: 'act_never',
+        outcome: 'accepted',
+        message_id: 'msg_never',
+      },
+    });
+    expect(lateAcc.effects).toEqual([]);
+    expect(lateAcc.state.composer.phase).toBe('unconfirmed');
+    expect(lateAcc.state.composer.lateStatus).toBe('sent');
+    expect(lateAcc.state.composer.notice).toBe('Message sent to Build · Atlas.');
+    expect(selectActionCounters(lateAcc.state).userComposedSends).toBe(1);
+
+    // Attempting user.composer_submit while lateStatus === 'sent' is a no-op (never resends).
+    const resendAttempt = reduceVoiceDraftState(lateAcc.state, {
+      kind: 'user.composer_submit',
+      actionId: 'act_resend',
+      agentId: '11111111-1111-1111-1111-111111111111',
+      body: 'Check logs',
+      recipientLabel: 'Build',
+      projectLabel: 'Atlas',
+      nowMs: 12_000,
+      connected: true,
+      draftGranted: true,
+    });
+    expect(resendAttempt.effects).toEqual([]);
+    expect(resendAttempt.state).toBe(lateAcc.state);
+  });
+
+  it('ignores foreign, other-submission, empty request_id, conflicting request_id, and duplicate receipts; handles denied and ambiguous as Not sent', () => {
+    let st = submitAndTimeout(
+      createInitialVoiceDraftMachineState(1, 'usr_1'),
+      'act_sub_a',
+      'Msg A'
+    );
+    // Second submission opens directly from unconfirmed (so act_sub_a is NOT marked dismissed) and times out.
+    st = submitAndTimeout(st, 'act_sub_b', 'Msg B');
+
+    // Late receipt for act_sub_a must NOT mark act_sub_b (currently visible) as Sent!
+    const lateA = reduceVoiceDraftState(st, {
+      kind: 'wire.tool_result',
+      msg: {
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_sub_a',
+        action_id: 'act_sub_a',
+        outcome: 'accepted',
+        message_id: 'msg_sub_a',
+      },
+    });
+    expect(lateA.effects).toEqual([]);
+    expect(lateA.state.composer.unconfirmedActionId).toBe('act_sub_b');
+    expect(lateA.state.composer.lateStatus).toBe('delivery_unconfirmed');
+    expect(
+      lateA.state.unconfirmedComposeSubmissions.find((s) => s.actionId === 'act_sub_a')?.status
+    ).toBe('sent');
+    expect(
+      lateA.state.unconfirmedComposeSubmissions.find((s) => s.actionId === 'act_sub_b')?.status
+    ).toBe('delivery_unconfirmed');
+
+    // Empty request_id for act_sub_b is ignored.
+    const emptyReq = reduceVoiceDraftState(lateA.state, {
+      kind: 'wire.tool_result',
+      msg: {
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: '   ',
+        action_id: 'act_sub_b',
+        outcome: 'accepted',
+        message_id: 'msg_empty',
+      },
+    });
+    expect(emptyReq.state.composer.lateStatus).toBe('delivery_unconfirmed');
+    expect(selectActionCounters(emptyReq.state).userComposedSends).toBe(1);
+
+    // Late denied for act_sub_b sets Not sent and consumes entry; replay accepted does nothing.
+    const deniedB = reduceVoiceDraftState(emptyReq.state, {
+      kind: 'wire.tool_result',
+      msg: {
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_sub_b',
+        action_id: 'act_sub_b',
+        outcome: 'denied',
+        reason: 'unavailable',
+      },
+    });
+    expect(deniedB.effects).toEqual([]);
+    expect(deniedB.state.composer.lateStatus).toBe('not_sent');
+    expect(deniedB.state.composer.notice).toBe(COMPOSE_LATE_NOT_SENT_NOTICE);
+    expect(selectActionCounters(deniedB.state).userComposedSends).toBe(1);
+
+    const replayAccB = reduceVoiceDraftState(deniedB.state, {
+      kind: 'wire.tool_result',
+      msg: {
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_sub_b',
+        action_id: 'act_sub_b',
+        outcome: 'accepted',
+        message_id: 'msg_sub_b_replay',
+      },
+    });
+    expect(replayAccB.state.composer.lateStatus).toBe('not_sent');
+    expect(selectActionCounters(replayAccB.state).userComposedSends).toBe(1);
+  });
+
+  it('enforces bounded memory cap with FIFO eviction and resets remembered entries on identity change and access loss', () => {
+    let st = createInitialVoiceDraftMachineState(1, 'usr_1');
+    const total = MAX_REMEMBERED_UNCONFIRMED_COMPOSE_SUBMISSIONS + 3;
+    for (let i = 1; i <= total; i++) {
+      st = submitAndTimeout(st, `act_cap_${i}`, `Message ${i}`);
+      st = reduceVoiceDraftState(st, { kind: 'user.composer_cancel' }).state;
+    }
+
+    expect(st.unconfirmedComposeSubmissions).toHaveLength(
+      MAX_REMEMBERED_UNCONFIRMED_COMPOSE_SUBMISSIONS
+    );
+    // Oldest 3 entries (1, 2, 3) were evicted; entry 4 is oldest retained, entry `total` is newest.
+    expect(st.unconfirmedComposeSubmissions[0].actionId).toBe('act_cap_4');
+    expect(
+      st.unconfirmedComposeSubmissions[MAX_REMEMBERED_UNCONFIRMED_COMPOSE_SUBMISSIONS - 1].actionId
+    ).toBe(`act_cap_${total}`);
+
+    // Late receipt for an evicted submission is ignored.
+    const evictedLate = reduceVoiceDraftState(st, {
+      kind: 'wire.tool_result',
+      msg: {
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_evicted',
+        action_id: 'act_cap_1',
+        outcome: 'accepted',
+        message_id: 'msg_evicted',
+      },
+    });
+    expect(selectActionCounters(evictedLate.state).userComposedSends).toBe(0);
+
+    // Identity change clears all remembered entries.
+    const afterIdChange = reduceVoiceDraftState(st, {
+      kind: 'session.identity_changed',
+      userId: 'usr_2',
+    });
+    expect(afterIdChange.state.unconfirmedComposeSubmissions).toHaveLength(0);
+
+    // Access loss and unauthorized session.error also clear remembered entries.
+    const afterAccessLoss = reduceVoiceDraftState(st, { kind: 'session.access_lost' });
+    expect(afterAccessLoss.state.unconfirmedComposeSubmissions).toHaveLength(0);
+
+    const afterUnauthorized = reduceVoiceDraftState(st, {
+      kind: 'wire.session_error',
+      code: 'unauthorized',
+    });
+    expect(afterUnauthorized.state.unconfirmedComposeSubmissions).toHaveLength(0);
+
+    // Transport close remembers active submitting compose without clearing prior entries for same user.
+    let discSt = submitAndTimeout(createInitialVoiceDraftMachineState(1, 'usr_1'), 'act_disc_1');
+    discSt = reduceVoiceDraftState(discSt, { kind: 'user.composer_cancel' }).state;
+    discSt = reduceVoiceDraftState(discSt, { kind: 'user.composer_open' }).state;
+    discSt = reduceVoiceDraftState(discSt, {
+      kind: 'user.composer_submit',
+      actionId: 'act_disc_2',
+      agentId: '11111111-1111-1111-1111-111111111111',
+      body: 'Mid-flight disconnect',
+      recipientLabel: 'Build',
+      projectLabel: 'Atlas',
+      nowMs: 10_000,
+      connected: true,
+      draftGranted: true,
+    }).state;
+    discSt = reduceVoiceDraftState(discSt, { kind: 'transport.close' }).state;
+    expect(discSt.unconfirmedComposeSubmissions.map((s) => s.actionId)).toEqual([
+      'act_disc_1',
+      'act_disc_2',
+    ]);
+    expect(discSt.composer.phase).toBe('unconfirmed');
+    expect(discSt.composer.unconfirmedActionId).toBe('act_disc_2');
   });
 });

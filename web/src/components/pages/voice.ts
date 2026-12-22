@@ -272,6 +272,7 @@ export class ScionPageVoice extends LitElement {
       projectLabel: '',
       body: '',
     },
+    unconfirmedComposeSubmissions: [],
     composerNotice: null,
     actionCounters: {
       drafts: 0,

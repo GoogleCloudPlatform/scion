@@ -2154,4 +2154,270 @@ test.describe('Voice Mode read-only Draft card acceptance suite', () => {
     expect(editFrames).toHaveLength(1);
     expect((editFrames[0] as { body: string }).body).toBe(exactEmoji);
   });
+
+  test('W6 late-confirmation status: Delivery unconfirmed -> Sent / Not sent with polite aria-live, zero resend, zero focus move, and newer composer undisturbed', async ({
+    page,
+  }) => {
+    await setupVoiceMockHub(page, { draftGranted: true });
+    await openVoiceAndConnect(page);
+
+    // 1. Offer #1 -> open blank composer -> submit -> unknown -> Delivery unconfirmed -> late accepted -> Sent.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w6_e2e_1',
+        revision: 1,
+        seq: 1,
+        state: 'composer',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        reason_category: 'evidence_unavailable',
+        actions: ['compose', 'dismiss'],
+        token: '',
+        request_id: '',
+      })
+    );
+    const offer1 = page.locator('scion-voice-draft-card [data-draft-card="dr_w6_e2e_1"]');
+    await offer1.locator('[data-draft-compose]').click();
+
+    const composer = page.locator('scion-voice-blank-composer [data-composer-card]');
+    await expect(composer).toBeVisible();
+    await composer
+      .locator('[data-composer-recipient]')
+      .selectOption('11111111-1111-1111-1111-111111111111');
+    await composer.locator('[data-composer-body]').fill('W6 slow confirmation message');
+    await composer.locator('[data-composer-send]').click();
+
+    const composeFrames1 = (await getSentFrames(page)).filter(
+      (f) => f.type === 'draft.action' && f.action === 'compose'
+    );
+    expect(composeFrames1).toHaveLength(1);
+    const actionId1 = (composeFrames1[0] as { action_id: string }).action_id;
+
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_w6_e2e_1',
+      action_id: actionId1,
+      outcome: 'unknown',
+      reason: 'delivery unconfirmed',
+    });
+    await expect(composer).toHaveAttribute('data-composer-phase', 'unconfirmed');
+    await expect(composer).toHaveAttribute('data-composer-late-status', 'delivery_unconfirmed');
+    await expect(composer.locator('[data-composer-heading]')).toContainText('Delivery unconfirmed');
+    await expect(composer.locator('[data-composer-notice]')).toHaveAttribute('aria-live', 'polite');
+
+    // Focus Dismiss button to prove late confirmation never moves focus.
+    const dismissBtn = composer.locator('[data-composer-dismiss]');
+    await dismissBtn.focus();
+    await expect(dismissBtn).toBeFocused();
+
+    // Conflicting request_id and foreign action_id are ignored.
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_w6_e2e_wrong',
+      action_id: actionId1,
+      outcome: 'accepted',
+      message_id: 'msg_wrong_req',
+    });
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_w6_e2e_foreign',
+      action_id: 'act_foreign_other',
+      outcome: 'accepted',
+      message_id: 'msg_foreign',
+    });
+    await expect(composer).toHaveAttribute('data-composer-late-status', 'delivery_unconfirmed');
+
+    // Matching late accepted updates status to Sent with zero resend and zero focus movement.
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_w6_e2e_1',
+      action_id: actionId1,
+      outcome: 'accepted',
+      message_id: 'msg_w6_e2e_1',
+    });
+    await expect(composer).toHaveAttribute('data-composer-late-status', 'sent');
+    await expect(composer.locator('[data-composer-heading]')).toContainText('Sent');
+    await expect(composer.locator('[data-composer-notice]')).toContainText(
+      'Message sent to Build · Atlas.'
+    );
+    await expect(dismissBtn).toBeFocused();
+    const composeFramesAfterLate = (await getSentFrames(page)).filter(
+      (f) => f.type === 'draft.action' && f.action === 'compose'
+    );
+    expect(composeFramesAfterLate).toHaveLength(1);
+    const stats1 = await page.evaluate(() => window.__scionVoiceStats?.().actionCounters);
+    expect(stats1?.userComposedSends).toBe(1);
+
+    await dismissBtn.click();
+    await expect(composer).toHaveCount(0);
+
+    // 2. Offer #2 -> unknown -> denied -> replay accepted: finishes Not sent with zero additional successes.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w6_e2e_2',
+        revision: 1,
+        seq: 2,
+        state: 'composer',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        reason_category: 'evidence_unavailable',
+        actions: ['compose', 'dismiss'],
+        token: '',
+        request_id: '',
+      })
+    );
+    await page
+      .locator('scion-voice-draft-card [data-draft-card="dr_w6_e2e_2"] [data-draft-compose]')
+      .click();
+    await composer
+      .locator('[data-composer-recipient]')
+      .selectOption('11111111-1111-1111-1111-111111111111');
+    await composer.locator('[data-composer-body]').fill('W6 denied after unknown');
+    await composer.locator('[data-composer-send]').click();
+
+    const composeFrames2 = (await getSentFrames(page)).filter(
+      (f) => f.type === 'draft.action' && f.action === 'compose'
+    );
+    expect(composeFrames2).toHaveLength(2);
+    const actionId2 = (composeFrames2[1] as { action_id: string }).action_id;
+
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_w6_e2e_2',
+      action_id: actionId2,
+      outcome: 'unknown',
+      reason: 'delivery unconfirmed',
+    });
+    await expect(composer).toHaveAttribute('data-composer-late-status', 'delivery_unconfirmed');
+
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_w6_e2e_2',
+      action_id: actionId2,
+      outcome: 'denied',
+      reason: 'unavailable',
+    });
+    await expect(composer).toHaveAttribute('data-composer-late-status', 'not_sent');
+    await expect(composer.locator('[data-composer-heading]')).toContainText('Not sent');
+
+    // Replayed accepted after denied is ignored.
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_w6_e2e_2',
+      action_id: actionId2,
+      outcome: 'accepted',
+      message_id: 'msg_replay_denied',
+    });
+    await expect(composer).toHaveAttribute('data-composer-late-status', 'not_sent');
+    const stats2 = await page.evaluate(() => window.__scionVoiceStats?.().actionCounters);
+    expect(stats2?.userComposedSends).toBe(1);
+
+    await composer.locator('[data-composer-dismiss]').click();
+
+    // 3. Offer #3 becomes unconfirmed and dismissed, then Offer #4 opens a newer composer with typed text & focus;
+    //    late accepted for #3 MUST NOT disturb #4's text, recipient, or focus.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w6_e2e_3',
+        revision: 1,
+        seq: 3,
+        state: 'composer',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        reason_category: 'evidence_unavailable',
+        actions: ['compose', 'dismiss'],
+        token: '',
+        request_id: '',
+      })
+    );
+    await page
+      .locator('scion-voice-draft-card [data-draft-card="dr_w6_e2e_3"] [data-draft-compose]')
+      .click();
+    await composer
+      .locator('[data-composer-recipient]')
+      .selectOption('11111111-1111-1111-1111-111111111111');
+    await composer.locator('[data-composer-body]').fill('Third slow msg');
+    await composer.locator('[data-composer-send]').click();
+
+    const composeFrames3 = (await getSentFrames(page)).filter(
+      (f) => f.type === 'draft.action' && f.action === 'compose'
+    );
+    const actionId3 = (composeFrames3[2] as { action_id: string }).action_id;
+
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_w6_e2e_3',
+      action_id: actionId3,
+      outcome: 'unknown',
+      reason: 'delivery unconfirmed',
+    });
+    await composer.locator('[data-composer-dismiss]').click();
+
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w6_e2e_4',
+        revision: 1,
+        seq: 4,
+        state: 'composer',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        reason_category: 'evidence_unavailable',
+        actions: ['compose', 'dismiss'],
+        token: '',
+        request_id: '',
+      })
+    );
+    await page
+      .locator('scion-voice-draft-card [data-draft-card="dr_w6_e2e_4"] [data-draft-compose]')
+      .click();
+    const bodyInput = composer.locator('[data-composer-body]');
+    await composer
+      .locator('[data-composer-recipient]')
+      .selectOption('11111111-1111-1111-1111-111111111111');
+    await bodyInput.fill('Do not disturb this draft');
+    await bodyInput.focus();
+    await expect(bodyInput).toBeFocused();
+
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_w6_e2e_3',
+      action_id: actionId3,
+      outcome: 'accepted',
+      message_id: 'msg_w6_e2e_3',
+    });
+    await expect(composer).toHaveAttribute('data-composer-phase', 'open');
+    await expect(composer.locator('[data-composer-recipient]')).toHaveValue(
+      '11111111-1111-1111-1111-111111111111'
+    );
+    await expect(bodyInput).toHaveValue('Do not disturb this draft');
+    await expect(bodyInput).toBeFocused();
+    const stats3 = await page.evaluate(() => window.__scionVoiceStats?.().actionCounters);
+    expect(stats3?.userComposedSends).toBe(2);
+  });
 });

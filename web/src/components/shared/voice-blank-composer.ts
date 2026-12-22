@@ -142,6 +142,10 @@ export class ScionVoiceBlankComposer extends LitElement {
       border-color: var(--scion-danger-500);
     }
 
+    .composer-card[data-composer-late-status='sent'] {
+      border-color: var(--scion-success-500);
+    }
+
     .composer-header {
       display: flex;
       align-items: center;
@@ -234,6 +238,11 @@ export class ScionVoiceBlankComposer extends LitElement {
     .composer-notice[data-tone='danger'] {
       border-color: var(--scion-danger-500);
       color: var(--scion-danger-600);
+    }
+
+    .composer-notice[data-tone='success'] {
+      border-color: var(--scion-success-500);
+      color: var(--scion-text);
     }
 
     .composer-helper {
@@ -454,6 +463,7 @@ export class ScionVoiceBlankComposer extends LitElement {
     const selected = this.selectedAgent();
     const isSubmitting = composer.phase === 'submitting';
     const isUnconfirmed = composer.phase === 'unconfirmed';
+    const lateStatus = composer.lateStatus ?? 'delivery_unconfirmed';
     const canSend =
       composer.phase === 'open' &&
       this.connected &&
@@ -465,6 +475,31 @@ export class ScionVoiceBlankComposer extends LitElement {
     const activeNotice = this.validationNotice || composer.notice || '';
     const noticeTone =
       overLimit || isUnconfirmed || composer.errorCode === 'unavailable' ? 'danger' : 'warning';
+    const unconfirmedHeading =
+      lateStatus === 'sent'
+        ? 'Sent'
+        : lateStatus === 'not_sent'
+          ? 'Not sent'
+          : 'Delivery unconfirmed';
+    const unconfirmedIcon =
+      lateStatus === 'sent'
+        ? 'check-circle'
+        : lateStatus === 'not_sent'
+          ? 'x-circle'
+          : 'exclamation-triangle';
+    const unconfirmedNoticeTone = lateStatus === 'sent' ? 'success' : 'danger';
+    const unconfirmedNoticeText =
+      lateStatus === 'sent'
+        ? composer.notice || 'Sent.'
+        : lateStatus === 'not_sent'
+          ? composer.notice || 'Not sent.'
+          : composer.notice || 'Delivery unconfirmed. It may or may not have been sent.';
+    const unconfirmedHelperText =
+      lateStatus === 'sent'
+        ? 'Confirmed after timeout. No resend was performed.'
+        : lateStatus === 'not_sent'
+          ? 'This message was not sent. No automatic retry was performed.'
+          : 'No automatic retry was performed. Open the conversation to check whether the message arrived.';
 
     return html`
       <section
@@ -472,28 +507,35 @@ export class ScionVoiceBlankComposer extends LitElement {
         aria-labelledby="voice-composer-heading"
         data-composer-card
         data-composer-phase=${composer.phase}
+        data-composer-late-status=${isUnconfirmed ? lateStatus : nothing}
         @keydown=${this.handleKeyDown}
       >
         <h3 class="composer-header" id="voice-composer-heading" data-composer-heading>
           ${isSubmitting
             ? html`<span class="sending-spinner" data-composer-spinner aria-hidden="true"></span>`
             : html`<sl-icon
-                name=${isUnconfirmed ? 'exclamation-triangle' : 'pencil-square'}
+                name=${isUnconfirmed ? unconfirmedIcon : 'pencil-square'}
                 aria-hidden="true"
               ></sl-icon>`}
           <span>
             ${isSubmitting
               ? 'Sending composed message…'
               : isUnconfirmed
-                ? 'Delivery unconfirmed'
+                ? unconfirmedHeading
                 : 'Compose message'}
           </span>
         </h3>
 
         ${isUnconfirmed
           ? html`
-              <p class="composer-notice" data-tone="danger" role="alert" data-composer-notice>
-                ${composer.notice || 'Delivery unconfirmed. It may or may not have been sent.'}
+              <p
+                class="composer-notice"
+                data-tone=${unconfirmedNoticeTone}
+                role="status"
+                aria-live="polite"
+                data-composer-notice
+              >
+                ${unconfirmedNoticeText}
               </p>
               <p class="composer-preview" data-composer-summary>
                 To:
@@ -502,18 +544,19 @@ export class ScionVoiceBlankComposer extends LitElement {
                   : ''}
                 Message: ${composer.body}
               </p>
-              <p class="composer-helper">
-                No automatic retry was performed. Open the conversation to check whether the message
-                arrived.
-              </p>
+              <p class="composer-helper">${unconfirmedHelperText}</p>
               <div class="composer-actions">
-                <a
-                  class="action-btn action-btn--primary"
-                  href=${this.conversationHref(composer.agentId)}
-                  data-composer-open-conversation
-                >
-                  Open conversation
-                </a>
+                ${lateStatus !== 'not_sent'
+                  ? html`
+                      <a
+                        class="action-btn action-btn--primary"
+                        href=${this.conversationHref(composer.agentId)}
+                        data-composer-open-conversation
+                      >
+                        Open conversation
+                      </a>
+                    `
+                  : nothing}
                 <button
                   type="button"
                   class="action-btn"
