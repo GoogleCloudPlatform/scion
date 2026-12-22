@@ -1050,7 +1050,7 @@ Synchronizes the agent workspace between the host and the container.
 
 The project-level forms (bare `scion sync`, `scion sync push` and `scion sync pull`) and their `--force` flag were removed with the Hub's project WebDAV endpoint (`/api/v1/projects/:id/dav/`, which now returns `404 Not Found`), and exit with a usage error. To move project files, use git, the project's Files tab in the web UI, or the project workspace file API (`/api/v1/projects/:id/workspace/files` and `/api/v1/projects/:id/workspace/archive`).
 
-Broker workspace upload and apply transfers use Hub-issued signed URLs backed by remote object storage (GCS or S3): syncing a running agent's workspace fails with `409` (`workspace_download_unsupported`) when the Hub uses local storage, and files larger than **5 GiB** are refused with `400`.
+Broker workspace upload and download transfers use Hub-issued signed URLs backed by remote object storage (GCS or S3): both upload and download fail with `409` (`workspace_download_unsupported`) when the Hub uses local storage, and broker workspace uploads (pulling from an agent) refuse files larger than **5 GiB** with `400`.
 
 - **Flags:**
     - `--dry-run`: Preview changes without syncing.

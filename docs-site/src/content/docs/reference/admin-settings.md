@@ -414,7 +414,7 @@ In addition to configurable [Chat Retention](#chat-retention) and [Decision Rete
 - **Notifications:** Acknowledged notifications and terminal-failed agent notifications are purged after **30 days**; unacknowledged notifications are purged after **90 days**.
 - **Uploaded trajectory data:** Confirmed `trajectory_segments` and `trajectory_harvests` rows are purged **30 days** after upload confirmation by an hourly singleton sweep.
 - **Usage events (`telemetry.retention.usage_events_days`):** Defaults to **45 days** (minimum **35 days**) when GCS analytics export (`tokenomics.analytics_export`) is disabled, and **7 days** (minimum **7 days**) when GCS analytics export is enabled. Setting `0` explicitly opts into unlimited retention.
-- **Low-volume operational records:** Terminal `broker_dispatch` rows and expired usage reservations are purged after **7 days**; terminal `command_requests`, `command_runs`, stale service-account assignments, and delegation edges after **30 days**; append-only `artifact_event` rows after **90 days**. Expired agent credentials are swept automatically.
+- **Low-volume operational records:** Terminal `broker_dispatch` rows and released usage reservations are purged after **7 days**; terminal `command_requests`, `command_runs`, stale service-account assignments, and delegation edges after **30 days**; append-only `artifact_event` rows after **90 days**. Expired agent credentials are swept automatically.
 
 ## SCIM Provisioning (`server.scim`)
 
