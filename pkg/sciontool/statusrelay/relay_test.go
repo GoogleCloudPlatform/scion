@@ -574,3 +574,66 @@ func TestRelay_MalformedDatagramIgnored(t *testing.T) {
 		t.Fatal("timed out waiting for valid update after malformed datagram")
 	}
 }
+
+func TestRelay_QueuedUpdateRacingTimerFireRespectsDebounce(t *testing.T) {
+	const debounce = 80 * time.Millisecond
+
+	type timedEmit struct {
+		update hub.StatusUpdate
+		at     time.Time
+	}
+	emittedCh := make(chan timedEmit, 4)
+
+	relay, err := New(Config{
+		DisableSocket: true,
+		Debounce:      debounce,
+		Sender: func(_ context.Context, u hub.StatusUpdate) error {
+			emittedCh <- timedEmit{update: u, at: time.Now()}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	var (
+		mu       sync.Mutex
+		queuedAt time.Time
+		injected bool
+	)
+	relay.onTimerBeforeDrain = func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if injected {
+			return
+		}
+		injected = true
+		queuedAt = time.Now()
+		relay.Submit(hub.StatusUpdate{
+			Activity: state.ActivityExecuting,
+			ToolName: "read_file",
+		})
+	}
+
+	if err := relay.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = relay.Stop(context.Background()) }()
+
+	relay.Submit(hub.StatusUpdate{Activity: state.ActivityThinking})
+
+	select {
+	case e := <-emittedCh:
+		mu.Lock()
+		qAt := queuedAt
+		mu.Unlock()
+		if e.update.Activity != state.ActivityExecuting || e.update.ToolName != "read_file" {
+			t.Fatalf("got emitted %+v, want executing/read_file", e.update)
+		}
+		if elapsed := e.at.Sub(qAt); elapsed < debounce/2 {
+			t.Fatalf("queued update emitted after %s (< %s); bypassed newly armed debounce timer", elapsed, debounce/2)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for debounced emit of queued update")
+	}
+}

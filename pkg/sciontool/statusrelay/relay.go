@@ -220,6 +220,10 @@ type Relay struct {
 	stopCh     chan struct{}
 	doneCh     chan struct{}
 	stopCtx    context.Context
+
+	// onTimerBeforeDrain is a test-only hook invoked inside loop right after
+	// timerC fires and before drainQueued runs. Always nil in production.
+	onTimerBeforeDrain func()
 }
 
 // New constructs a Relay with validated defaults.
@@ -508,10 +512,15 @@ func (r *Relay) loop(ctx context.Context) {
 			apply(msg)
 		case <-timerC:
 			timerC = nil
+			if r.onTimerBeforeDrain != nil {
+				r.onTimerBeforeDrain()
+			}
 			// Process any already-queued cancel or return-to-current update
 			// before emitting so a queued cancel never loses a select race.
+			// If a newly queued update re-armed timerC, wait for that new
+			// dwell window instead of emitting immediately.
 			drainQueued()
-			if pending != nil {
+			if timerC == nil && pending != nil {
 				u := *pending
 				pending = nil
 				emit(ctx, r.cfg.PostTimeout, u, true)
