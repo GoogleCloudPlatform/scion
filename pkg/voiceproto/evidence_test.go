@@ -157,4 +157,44 @@ func TestEvidenceBucket_SealingLateWrongItemCancelAndConflicting(t *testing.T) {
 			t.Fatalf("sealed = %+v, want Final=true Conflicting=false Text='Tell Deploy in Atlas fresh' WrongItem=2", snap)
 		}
 	})
+
+	t.Run("empty_final_fails_closed_without_promoting_partial", func(t *testing.T) {
+		b := NewEvidenceBucket(key, "openai_input_transcription")
+		b.RequireItemBinding()
+		b.SetCommittedItemID("item_1")
+
+		_ = b.AddInput(key, "item_1", "Tell Build...", false, now)
+		if r := b.AddInput(key, "item_1", "   ", true, now.Add(10*time.Millisecond)); r != EvidenceDropEmptyFinal {
+			t.Fatalf("empty final drop = %q, want %q", r, EvidenceDropEmptyFinal)
+		}
+		if b.HasFinal() {
+			t.Fatal("empty final must not set HasFinal")
+		}
+		snap := b.Seal(now.Add(20 * time.Millisecond))
+		if snap.Final || snap.Dropped.EmptyFinal != 1 {
+			t.Fatalf("sealed = %+v, want Final=false EmptyFinal=1", snap)
+		}
+	})
+
+	t.Run("incremental_chunks_accumulate_and_reject_empty_final", func(t *testing.T) {
+		bEmpty := NewEvidenceBucket(key, "gemini_input_transcription")
+		bEmpty.SetIncrementalChunks(true)
+		if r := bEmpty.AddInput(key, "", "   ", true, now); r != EvidenceDropEmptyFinal {
+			t.Fatalf("empty incremental final drop = %q, want %q", r, EvidenceDropEmptyFinal)
+		}
+		if snap := bEmpty.Seal(now.Add(5 * time.Millisecond)); snap.Final || snap.Dropped.EmptyFinal != 1 {
+			t.Fatalf("empty incremental snap = %+v, want Final=false EmptyFinal=1", snap)
+		}
+
+		bFrag := NewEvidenceBucket(key, "gemini_input_transcription")
+		bFrag.SetIncrementalChunks(true)
+		_ = bFrag.AddInput(key, "", "Tell Build in Atlas ", false, now)
+		if r := bFrag.AddInput(key, "", "the test passed", true, now.Add(10*time.Millisecond)); r != EvidenceDropNone {
+			t.Fatalf("fragment final drop = %q, want none", r)
+		}
+		snap := bFrag.Seal(now.Add(15 * time.Millisecond))
+		if !snap.Final || snap.Text != "Tell Build in Atlas the test passed" {
+			t.Fatalf("incremental snap = %+v, want Final=true full accumulated text", snap)
+		}
+	})
 }

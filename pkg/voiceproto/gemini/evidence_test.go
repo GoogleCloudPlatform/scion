@@ -529,11 +529,12 @@ func TestGeminiPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 	}
 }
 
-// TestGeminiEvidence_CrossTurnIsolationResetsConnection verifies that because
-// Gemini inputTranscription carries no item_id, the adapter isolates each
-// committed utterance on a fresh connection so late inputTranscription from a
-// prior DirectReply or tool+receipt turn can never leak into the next turn.
-func TestGeminiEvidence_CrossTurnIsolationResetsConnection(t *testing.T) {
+// TestGeminiEvidence_CrossTurnIsolationPreservesConnectionReuse verifies that
+// Gemini reuses the WebSocket connection across settled turns (dial count == 1)
+// while draining stale queued inputTranscription envelopes before the next turn,
+// and resets before the next turn only when a prior turn had an unsettled
+// evidence drain timeout.
+func TestGeminiEvidence_CrossTurnIsolationPreservesConnectionReuse(t *testing.T) {
 	dir := []voiceproto.DirectoryAgent{
 		{AgentID: "build", Project: "atlas", DisplayName: "Build", Role: "build", Allowed: true},
 		{AgentID: "deploy", Project: "atlas", DisplayName: "Deploy", Role: "deploy", Allowed: true},
@@ -541,10 +542,11 @@ func TestGeminiEvidence_CrossTurnIsolationResetsConnection(t *testing.T) {
 	pcm1 := makeDeterministicPCM(0x11111111, voiceproto.DefaultAudioFormat(), 2)
 	pcm2 := makeDeterministicPCM(0x22222222, voiceproto.DefaultAudioFormat(), 2)
 
-	t.Run("late_input_transcription_after_direct_reply_cannot_leak_into_turn2", func(t *testing.T) {
+	t.Run("reuses_connection_after_direct_reply_and_drains_stale_input_transcription", func(t *testing.T) {
 		upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 		var mu sync.Mutex
 		connCount := 0
+		turnCount := 0
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			conn, err := upgrader.Upgrade(w, r, nil)
 			if err != nil {
@@ -554,7 +556,6 @@ func TestGeminiEvidence_CrossTurnIsolationResetsConnection(t *testing.T) {
 
 			mu.Lock()
 			connCount++
-			myConn := connCount
 			mu.Unlock()
 
 			for {
@@ -574,7 +575,12 @@ func TestGeminiEvidence_CrossTurnIsolationResetsConnection(t *testing.T) {
 				if err := json.Unmarshal(rtRaw, &rt); err != nil || rt.ActivityEnd == nil {
 					continue
 				}
-				if myConn == 1 {
+				mu.Lock()
+				turnCount++
+				turn := turnCount
+				mu.Unlock()
+
+				if turn == 1 {
 					// Turn 1: DirectReply, immediately followed by a late stale
 					// inputTranscription queued on the same connection.
 					_ = conn.WriteJSON(audioChunkMsg(makeDeterministicPCM(0xCAFE0001, voiceproto.DefaultAudioFormat(), 2), "Which agent should I contact?", true))
@@ -587,7 +593,7 @@ func TestGeminiEvidence_CrossTurnIsolationResetsConnection(t *testing.T) {
 						},
 					})
 				} else {
-					// Turn 2 on a fresh connection: emits toolCall with NO inputTranscription.
+					// Turn 2 on the reused connection: emits toolCall with NO inputTranscription.
 					_ = conn.WriteJSON(map[string]any{
 						"toolCall": map[string]any{
 							"functionCalls": []map[string]any{{
@@ -617,6 +623,8 @@ func TestGeminiEvidence_CrossTurnIsolationResetsConnection(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("turn 1 PlanUtterance: %v", err)
 		}
+		// Give connReader a moment to buffer the stale post-turn envelope.
+		time.Sleep(15 * time.Millisecond)
 
 		plan2, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
 			UtteranceID: "u2", RequestID: "r2", AudioPCM16: pcm2, AudioFormat: voiceproto.DefaultAudioFormat(),
@@ -630,12 +638,12 @@ func TestGeminiEvidence_CrossTurnIsolationResetsConnection(t *testing.T) {
 		mu.Lock()
 		gotConns := connCount
 		mu.Unlock()
-		if gotConns != 2 {
-			t.Fatalf("connection count = %d, want 2 (fresh connection per turn)", gotConns)
+		if gotConns != 1 {
+			t.Fatalf("connection count = %d, want 1 (reused connection when evidence wait is disabled)", gotConns)
 		}
 	})
 
-	t.Run("late_input_transcription_after_tool_receipt_cannot_leak_into_turn2", func(t *testing.T) {
+	t.Run("reuses_connection_after_tool_receipt_and_drains_stale_input_transcription", func(t *testing.T) {
 		upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 		var mu sync.Mutex
 		connCount := 0
@@ -648,7 +656,6 @@ func TestGeminiEvidence_CrossTurnIsolationResetsConnection(t *testing.T) {
 
 			mu.Lock()
 			connCount++
-			myConn := connCount
 			mu.Unlock()
 
 			for {
@@ -690,7 +697,6 @@ func TestGeminiEvidence_CrossTurnIsolationResetsConnection(t *testing.T) {
 						}},
 					},
 				})
-				_ = myConn
 			}
 		}))
 		defer srv.Close()
@@ -718,6 +724,7 @@ func TestGeminiEvidence_CrossTurnIsolationResetsConnection(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("turn 1 RespondToReceipt: %v", err)
 		}
+		time.Sleep(15 * time.Millisecond)
 
 		plan2, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
 			UtteranceID: "u2", RequestID: "r2", AudioPCM16: pcm2, AudioFormat: voiceproto.DefaultAudioFormat(),
@@ -731,8 +738,190 @@ func TestGeminiEvidence_CrossTurnIsolationResetsConnection(t *testing.T) {
 		mu.Lock()
 		gotConns := connCount
 		mu.Unlock()
-		if gotConns != 2 {
-			t.Fatalf("connection count = %d, want 2 (fresh connection per turn)", gotConns)
+		if gotConns != 1 {
+			t.Fatalf("connection count = %d, want 1 (reused connection when evidence wait is disabled)", gotConns)
+		}
+	})
+}
+
+// TestGeminiEvidence_DrainTimeoutPreservesRespondToReceipt verifies that when
+// EvidenceWaitTimeout expires without final inputTranscription, RespondToReceipt
+// still succeeds on the same live connection (ignoring any late transcription
+// arriving during receipt reads), and only the next PlanUtterance resets the
+// unsettled connection.
+func TestGeminiEvidence_DrainTimeoutPreservesRespondToReceipt(t *testing.T) {
+	dir := []voiceproto.DirectoryAgent{
+		{AgentID: "build", Project: "atlas", DisplayName: "Build", Role: "build", Allowed: true},
+	}
+	pcm := makeDeterministicPCM(0x33445566, voiceproto.DefaultAudioFormat(), 2)
+
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	var mu sync.Mutex
+	connCount := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+
+		mu.Lock()
+		connCount++
+		myConn := connCount
+		mu.Unlock()
+
+		for {
+			var raw map[string]json.RawMessage
+			if err := conn.ReadJSON(&raw); err != nil {
+				return
+			}
+			if _, ok := raw["setup"]; ok {
+				_ = conn.WriteJSON(map[string]any{"setupComplete": map[string]any{}})
+				continue
+			}
+			if _, ok := raw["toolResponse"]; ok {
+				// Emit late inputTranscription during RespondToReceipt reads,
+				// followed by the real spoken receipt.
+				_ = conn.WriteJSON(map[string]any{
+					"serverContent": map[string]any{
+						"inputTranscription": map[string]any{"text": "Tell Build in Atlas the test passed", "finished": true},
+					},
+				})
+				_ = conn.WriteJSON(audioChunkMsg(makeDeterministicPCM(0xCAFE0001, voiceproto.DefaultAudioFormat(), 2), "Sent to build in project atlas.", true))
+				continue
+			}
+			rtRaw, ok := raw["realtimeInput"]
+			if !ok {
+				continue
+			}
+			var rt realtimeInputPayload
+			if err := json.Unmarshal(rtRaw, &rt); err != nil || rt.ActivityEnd == nil {
+				continue
+			}
+			_ = conn.WriteJSON(map[string]any{
+				"toolCall": map[string]any{
+					"functionCalls": []map[string]any{{
+						"id":   "fc_drain",
+						"name": sendAgentMessageToolName,
+						"args": map[string]any{"target_hint": "build", "project_hint": "atlas", "body": "the test passed"},
+					}},
+				},
+			})
+			_ = myConn
+		}
+	}))
+	defer srv.Close()
+
+	adapter, err := NewAdapter(Config{
+		EndpointURL:         "ws" + strings.TrimPrefix(srv.URL, "http"),
+		CredentialLookup:    StaticCredentialLookup("test-key"),
+		Directory:           dir,
+		EvidenceWaitTimeout: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+	defer func() { _ = adapter.Close() }()
+
+	plan1, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+		UtteranceID: "u_drain1", RequestID: "r_drain1", AudioPCM16: pcm, AudioFormat: voiceproto.DefaultAudioFormat(),
+	})
+	if err != nil || plan1.ToolCall == nil {
+		t.Fatalf("PlanUtterance turn 1: plan=%+v err=%v", plan1, err)
+	}
+	if plan1.Evidence == nil || plan1.Evidence.Final {
+		t.Fatalf("Evidence = %+v, want Final=false on drain timeout", plan1.Evidence)
+	}
+
+	spoken, err := adapter.RespondToReceipt(context.Background(), plan1.ToolCall.ProviderToolCallID, voiceproto.ToolResultMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeToolResult, Epoch: 1,
+		RequestID: "r_drain1", Outcome: voiceproto.ToolOutcomeAccepted,
+		MessageID: "m_drain1", Recipient: "build", Project: "atlas",
+	})
+	if err != nil {
+		t.Fatalf("RespondToReceipt after drain timeout failed: %v", err)
+	}
+	if !strings.Contains(strings.ToLower(spoken.Text), "sent") {
+		t.Fatalf("spoken receipt = %q, want canonical sent receipt", spoken.Text)
+	}
+	mu.Lock()
+	connsAfterReceipt := connCount
+	mu.Unlock()
+	if connsAfterReceipt != 1 {
+		t.Fatalf("connections after RespondToReceipt = %d, want 1 (same live session)", connsAfterReceipt)
+	}
+
+	// Next PlanUtterance resets the unsettled connection so no late turn-1 event can leak.
+	_, err = adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+		UtteranceID: "u_drain2", RequestID: "r_drain2", AudioPCM16: pcm, AudioFormat: voiceproto.DefaultAudioFormat(),
+	})
+	if err != nil {
+		t.Fatalf("PlanUtterance turn 2: %v", err)
+	}
+	mu.Lock()
+	connsAfterTurn2 := connCount
+	mu.Unlock()
+	if connsAfterTurn2 != 2 {
+		t.Fatalf("connections after turn 2 = %d, want 2 (reset only on unsettled prior turn)", connsAfterTurn2)
+	}
+}
+
+func TestGeminiEvidence_EmptyAndIncrementalFragmentFinals(t *testing.T) {
+	dir := []voiceproto.DirectoryAgent{
+		{AgentID: "build", Project: "atlas", DisplayName: "Build", Role: "build", Allowed: true},
+	}
+	pcm := makeDeterministicPCM(0x55667788, voiceproto.DefaultAudioFormat(), 2)
+
+	t.Run("empty_finished_fails_closed", func(t *testing.T) {
+		_, wsURL := startEvidenceMockServer(t, providertest.EvidenceScript{
+			Text: "   ",
+			Mode: providertest.EvidenceBeforeTool,
+		}, "build", "atlas", "the test passed")
+		adapter, err := NewAdapter(Config{
+			EndpointURL:      wsURL,
+			CredentialLookup: StaticCredentialLookup("test-key"),
+			Directory:        dir,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		defer func() { _ = adapter.Close() }()
+
+		plan, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u_empty", RequestID: "r_empty", AudioPCM16: pcm, AudioFormat: voiceproto.DefaultAudioFormat(),
+		})
+		if err != nil {
+			t.Fatalf("PlanUtterance: %v", err)
+		}
+		if plan.Evidence == nil || plan.Evidence.Final || plan.Evidence.Dropped.EmptyFinal != 1 {
+			t.Fatalf("Evidence = %+v, want Final=false EmptyFinal=1", plan.Evidence)
+		}
+	})
+
+	t.Run("incremental_partial_plus_final_fragment_accumulates", func(t *testing.T) {
+		_, wsURL := startEvidenceMockServer(t, providertest.EvidenceScript{
+			PartialText: "Tell Build in Atlas ",
+			Text:        "the test passed",
+			Mode:        providertest.EvidenceBeforeTool,
+		}, "build", "atlas", "the test passed")
+		adapter, err := NewAdapter(Config{
+			EndpointURL:      wsURL,
+			CredentialLookup: StaticCredentialLookup("test-key"),
+			Directory:        dir,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		defer func() { _ = adapter.Close() }()
+
+		plan, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u_frag", RequestID: "r_frag", AudioPCM16: pcm, AudioFormat: voiceproto.DefaultAudioFormat(),
+		})
+		if err != nil {
+			t.Fatalf("PlanUtterance: %v", err)
+		}
+		if plan.Evidence == nil || !plan.Evidence.Final || plan.Evidence.Text != "Tell Build in Atlas the test passed" {
+			t.Fatalf("Evidence = %+v, want Final=true full accumulated text", plan.Evidence)
 		}
 	})
 }

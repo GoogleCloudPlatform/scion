@@ -87,6 +87,7 @@ const (
 	EvidenceDropWrongItem   EvidenceDropReason = "wrong_item"
 	EvidenceDropAfterCancel EvidenceDropReason = "after_cancel"
 	EvidenceDropConflicting EvidenceDropReason = "conflicting_final"
+	EvidenceDropEmptyFinal  EvidenceDropReason = "empty_final"
 )
 
 // EvidenceDropCounts holds content-free drop counters per bucket.
@@ -96,6 +97,7 @@ type EvidenceDropCounts struct {
 	WrongItem   int
 	AfterCancel int
 	Conflicting int
+	EmptyFinal  int
 }
 
 // SealedEvidence is the immutable snapshot produced by sealing an
@@ -135,6 +137,7 @@ type EvidenceBucket struct {
 	key                 EvidenceTurnKey
 	committedItemID     string
 	requireItemBinding  bool
+	incrementalChunks   bool
 	source              string
 	state               EvidenceBucketState
 	partialBuf          strings.Builder
@@ -169,6 +172,20 @@ func (b *EvidenceBucket) RequireItemBinding() {
 		return
 	}
 	b.requireItemBinding = true
+}
+
+// SetIncrementalChunks configures the bucket for providers whose input
+// transcription arrives as incremental fragments with a finished marker (such
+// as Gemini Live). When enabled, a final event accumulates with prior partial
+// chunks unless the final event already repeats the partial prefix; an empty
+// accumulated result still fails closed as empty_final.
+func (b *EvidenceBucket) SetIncrementalChunks(enabled bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.state != EvidenceBucketOpen {
+		return
+	}
+	b.incrementalChunks = enabled
 }
 
 // SetCommittedItemID binds the bucket to the provider's committed buffer item
@@ -252,6 +269,26 @@ func (b *EvidenceBucket) AddInput(key EvidenceTurnKey, itemID, text string, fina
 
 	if final {
 		trimmed := strings.TrimSpace(text)
+		if b.incrementalChunks {
+			prev := strings.TrimSpace(b.partialBuf.String())
+			switch {
+			case prev == "":
+				// No prior partials: use trimmed text as-is.
+			case trimmed == "":
+				// Terminator chunk after non-empty partials: finalize accumulated text.
+				trimmed = prev
+			case strings.HasPrefix(strings.ToLower(trimmed), strings.ToLower(prev)):
+				// Provider sent cumulative text on the finished event: avoid duplicating prev.
+			default:
+				// Incremental final fragment: append to accumulated partials.
+				b.partialBuf.WriteString(text)
+				trimmed = strings.TrimSpace(b.partialBuf.String())
+			}
+		}
+		if trimmed == "" {
+			b.dropped.EmptyFinal++
+			return EvidenceDropEmptyFinal
+		}
 		if b.hasFinal {
 			if !strings.EqualFold(b.finalText, trimmed) {
 				b.conflicting = true

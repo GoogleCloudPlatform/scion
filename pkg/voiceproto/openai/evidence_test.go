@@ -859,3 +859,90 @@ func TestOpenAIEvidence_CrossTurnStaleTranscriptionIsolated(t *testing.T) {
 		}
 	})
 }
+
+// TestOpenAIEvidence_DrainTimeoutPreservesRespondToReceipt verifies that when
+// EvidenceWaitTimeout expires without final transcription, the connection and
+// pendingToolCallID remain intact so RespondToReceipt succeeds, and any late
+// transcription arriving during RespondToReceipt is ignored without corrupting
+// the spoken receipt.
+func TestOpenAIEvidence_DrainTimeoutPreservesRespondToReceipt(t *testing.T) {
+	dir := []voiceproto.DirectoryAgent{
+		{AgentID: "build", Project: "atlas", DisplayName: "Build", Role: "build", Allowed: true},
+	}
+	pcm := makeDeterministicPCM(0x33445566, voiceproto.DefaultAudioFormat(), 2)
+
+	_, wsURL := startOpenAIEvidenceMockServer(t, providertest.EvidenceScript{
+		Text:  "Tell Build in Atlas the test passed",
+		Mode:  providertest.EvidenceAfterDeadline,
+		Delay: 70 * time.Millisecond,
+	}, "build", "atlas", "the test passed")
+
+	adapter, err := NewAdapter(Config{
+		EndpointURL:         wsURL,
+		CredentialLookup:    StaticCredentialLookup("test-key"),
+		Directory:           dir,
+		EvidenceWaitTimeout: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+	defer func() { _ = adapter.Close() }()
+
+	plan, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+		UtteranceID: "u_drain", RequestID: "r_drain", AudioPCM16: pcm, AudioFormat: voiceproto.DefaultAudioFormat(),
+	})
+	if err != nil || plan.ToolCall == nil {
+		t.Fatalf("PlanUtterance: plan=%+v err=%v", plan, err)
+	}
+	if plan.Evidence == nil || plan.Evidence.Final {
+		t.Fatalf("Evidence = %+v, want Final=false on drain timeout", plan.Evidence)
+	}
+
+	// Wait briefly so the late .completed arrives right as RespondToReceipt runs.
+	time.Sleep(80 * time.Millisecond)
+
+	spoken, err := adapter.RespondToReceipt(context.Background(), plan.ToolCall.ProviderToolCallID, voiceproto.ToolResultMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeToolResult, Epoch: 1,
+		RequestID: "r_drain", Outcome: voiceproto.ToolOutcomeAccepted,
+		MessageID: "m_drain", Recipient: "build", Project: "atlas",
+	})
+	if err != nil {
+		t.Fatalf("RespondToReceipt after drain timeout failed (receipt dropped): %v", err)
+	}
+	if !strings.Contains(strings.ToLower(spoken.Text), "sent") {
+		t.Fatalf("spoken receipt = %q, want canonical sent receipt", spoken.Text)
+	}
+}
+
+func TestOpenAIEvidence_EmptyCompletedFailsClosed(t *testing.T) {
+	dir := []voiceproto.DirectoryAgent{
+		{AgentID: "build", Project: "atlas", DisplayName: "Build", Role: "build", Allowed: true},
+	}
+	pcm := makeDeterministicPCM(0x77889900, voiceproto.DefaultAudioFormat(), 2)
+
+	_, wsURL := startOpenAIEvidenceMockServer(t, providertest.EvidenceScript{
+		PartialText: "Tell Build...",
+		Text:        "   ",
+		Mode:        providertest.EvidenceBeforeTool,
+	}, "build", "atlas", "the test passed")
+
+	adapter, err := NewAdapter(Config{
+		EndpointURL:      wsURL,
+		CredentialLookup: StaticCredentialLookup("test-key"),
+		Directory:        dir,
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+	defer func() { _ = adapter.Close() }()
+
+	plan, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+		UtteranceID: "u_empty", RequestID: "r_empty", AudioPCM16: pcm, AudioFormat: voiceproto.DefaultAudioFormat(),
+	})
+	if err != nil {
+		t.Fatalf("PlanUtterance: %v", err)
+	}
+	if plan.Evidence == nil || plan.Evidence.Final || plan.Evidence.Dropped.EmptyFinal != 1 {
+		t.Fatalf("Evidence = %+v, want Final=false and EmptyFinal=1", plan.Evidence)
+	}
+}
