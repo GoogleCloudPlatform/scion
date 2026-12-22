@@ -98,10 +98,12 @@ func ValidateGrounded(answer string, facts Facts, gc GroundingContext) []Violati
 	out = append(out, validateTimes(text, facts, quotedAll, gc)...)
 
 	// V3 completion words need the same stem in a reply's own words.
-	lowerQuoted := strings.ToLower(quotedAll)
+	// Only a completion word stated as a past or present fact supports it: an
+	// estimate such as "I'll have it ready by three" is not completion.
+	supported := completionSupport(quotedAll)
 	for _, w := range completionRE.FindAllString(text, -1) {
 		stem := completionStem(strings.ToLower(w))
-		if stem == "" || !strings.Contains(lowerQuoted, stem) {
+		if stem == "" || !supported[stem] {
 			out = append(out, Violation{"V3", "unsupported completion word " + fmt.Sprintf("%q", w)})
 			break
 		}
@@ -117,6 +119,74 @@ func ValidateGrounded(answer string, facts Facts, gc GroundingContext) []Violati
 		if containsWord(strings.ToLower(text), n) {
 			out = append(out, Violation{"V2", "name outside cited facts " + fmt.Sprintf("%q", name)})
 			break
+		}
+	}
+	return out
+}
+
+var (
+	wordRE = regexp.MustCompile(`[\p{L}\p{N}]+(?:['\x{2019}][\p{L}]+)?`)
+	// etaLeadWords, seen shortly before a completion word, make it a forecast.
+	etaLeadWords = map[string]bool{
+		"will": true, "be": true, "get": true, "gets": true, "getting": true,
+		"should": true, "expect": true, "expecting": true, "going": true,
+		"gonna": true, "shall": true, "might": true, "may": true, "could": true,
+		"would": true, "can": true, "aim": true, "aiming": true, "plan": true,
+		"planning": true, "hope": true, "hoping": true, "try": true, "trying": true,
+		"soon": true, "until": true, "once": true, "when": true, "if": true,
+		"not": true, "yet": true, "almost": true, "nearly": true,
+	}
+	// etaTrailWords, right after a completion word, make it a forecast.
+	etaTrailWords = map[string]bool{
+		"by": true, "until": true, "before": true, "tomorrow": true, "soon": true,
+		"later": true, "tonight": true, "eod": true, "shortly": true,
+	}
+)
+
+// completionSupport returns the completion stems a reply's text states as a
+// fact, ignoring occurrences that sit in an estimate or a negation.
+func completionSupport(quoted string) map[string]bool {
+	out := map[string]bool{}
+	lower := strings.ToLower(quoted)
+	for _, loc := range completionRE.FindAllStringIndex(lower, -1) {
+		stem := completionStem(lower[loc[0]:loc[1]])
+		if stem == "" || out[stem] {
+			continue
+		}
+		// Words of the same sentence only.
+		start := strings.LastIndexAny(lower[:loc[0]], ".!?\n") + 1
+		end := len(lower)
+		if i := strings.IndexAny(lower[loc[1]:], ".!?\n"); i >= 0 {
+			end = loc[1] + i
+		}
+		before := wordRE.FindAllString(lower[start:loc[0]], -1)
+		after := wordRE.FindAllString(lower[loc[1]:end], -1)
+		if len(before) > 4 {
+			before = before[len(before)-4:]
+		}
+		if len(after) > 3 {
+			after = after[:3]
+		}
+		eta := false
+		for i, w := range before {
+			w = strings.ReplaceAll(w, "\u2019", "'")
+			if etaLeadWords[w] || strings.HasSuffix(w, "'ll") || strings.HasSuffix(w, "n't") {
+				eta = true
+			}
+			if w == "have" || w == "having" {
+				// "have it ready" forecasts; "have finished" reports.
+				if i+1 < len(before) && (before[i+1] == "it" || before[i+1] == "them" || before[i+1] == "this" || before[i+1] == "that") {
+					eta = true
+				}
+			}
+		}
+		for _, w := range after {
+			if etaTrailWords[w] {
+				eta = true
+			}
+		}
+		if !eta {
+			out[stem] = true
 		}
 	}
 	return out

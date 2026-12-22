@@ -80,6 +80,9 @@ func TestValidateGrounded(t *testing.T) {
 	}}
 	done := replyFacts("All finished at two")
 	empty := Facts{Status: StatusEmpty, KnownNames: []string{"designer"}}
+	etaReady := replyFacts("I'll have it ready by three")
+	etaDone := replyFacts("should be done by 3")
+	doneShipped := replyFacts("It's done, shipped at two")
 
 	cases := []struct {
 		name   string
@@ -93,6 +96,9 @@ func TestValidateGrounded(t *testing.T) {
 		{"reply time is not speakable without a zone", "They wrote that at 10:10 PM.", eta, "V1"},
 		{"invented day", "They said it would be ready tomorrow.", eta, "V1,V3"},
 		{"estimate is not completion", "It is ready.", eta, "V3"},
+		{"eta with ready stem", "The designer says it is ready.", etaReady, "V3"},
+		{"eta with done stem", "They're done.", etaDone, "V3"},
+		{"done at two supported", "They said it's done.", doneShipped, ""},
 		{"finished supported", "Yes, the designer said they finished at two.", done, ""},
 		{"completion stem differs", "It is delivered.", done, "V3"},
 		{"wrong name", "The builder expected it by three.", eta, "V2"},
