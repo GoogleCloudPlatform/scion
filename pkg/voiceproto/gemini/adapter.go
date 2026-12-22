@@ -444,19 +444,36 @@ func (a *Adapter) RespondToReceipt(ctx context.Context, providerToolCallID strin
 //   - Otherwise (e.g. a delayed agent reply), it requests turn-based speech
 //     synthesis over Gemini Live while forbidding any tool calls and resetting
 //     stream state on empty/error turns so reply cards are preserved.
-func (a *Adapter) SynthesizeSpeech(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, _ int) ([][]byte, error) {
+func (a *Adapter) SynthesizeSpeech(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, frameCount int) ([][]byte, error) {
+	frames, _, err := a.synthesizeSpeech(ctx, refID, text, format, frameCount)
+	return frames, err
+}
+
+// SynthesizeSpeechWithTranscript implements voiceproto.TranscriptSynthesizer.
+// It follows exactly the same paths as SynthesizeSpeech (zero extra provider
+// calls) and additionally returns the provider's output transcript for the
+// buffered audio. The transcript is empty whenever the provider did not report
+// one for this audio (local cues, cached routing audio, canonical fallback,
+// or an isolated turn without outputTranscription); it is never fabricated
+// from the input text.
+func (a *Adapter) SynthesizeSpeechWithTranscript(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, frameCount int) ([][]byte, string, error) {
+	return a.synthesizeSpeech(ctx, refID, text, format, frameCount)
+}
+
+func (a *Adapter) synthesizeSpeech(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, _ int) ([][]byte, string, error) {
 	if err := format.Validate(); err != nil {
-		return nil, fmt.Errorf("gemini live: invalid audio format: %w", err)
+		return nil, "", fmt.Errorf("gemini live: invalid audio format: %w", err)
 	}
 
 	// 1. Non-verbal cues are generated locally with zero provider round-trips.
 	if isCueRequest(refID, text) {
-		return [][]byte{GenerateWaitingCuePCM(format)}, nil
+		return [][]byte{GenerateWaitingCuePCM(format)}, "", nil
 	}
 
 	// 2. Return cached provider audio produced during PlanUtterance or RespondToReceipt.
 	if cached, ok := a.takeCachedAudio(refID); ok {
-		return framePCM16(cached, format)
+		frames, err := framePCM16(cached, format)
+		return frames, "", err
 	}
 
 	// 3. Overridden or text-only turn: synthesize canonical speech if configured,
@@ -468,44 +485,44 @@ func (a *Adapter) SynthesizeSpeech(ctx context.Context, refID string, text strin
 		if a.cfg.CanonicalSynthesizer != nil {
 			frames, err := a.cfg.CanonicalSynthesizer(ctx, text, format)
 			if err != nil {
-				return nil, fmt.Errorf("%w: canonical synthesizer: %v", reason, err)
+				return nil, "", fmt.Errorf("%w: canonical synthesizer: %v", reason, err)
 			}
 			if len(frames) == 0 {
-				return nil, reason
+				return nil, "", reason
 			}
-			return frames, nil
+			return frames, "", nil
 		}
-		return nil, reason
+		return nil, "", reason
 	}
 
 	// 4. Delayed reply or standalone speech synthesis over a dedicated,
 	//    short-lived, tool-free Gemini Live WebSocket connection isolated
 	//    from PlanUtterance routing state and history.
 	if strings.TrimSpace(text) == "" {
-		return nil, errors.New("gemini live: synthesis text is required")
+		return nil, "", errors.New("gemini live: synthesis text is required")
 	}
 
 	return a.synthesizeIsolated(ctx, text, format)
 }
 
-func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format voiceproto.AudioFormat) ([][]byte, error) {
+func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format voiceproto.AudioFormat) ([][]byte, string, error) {
 	a.turnMu.Lock()
 	closed := a.closed
 	a.turnMu.Unlock()
 	if closed {
-		return nil, errors.New("gemini live: adapter is closed")
+		return nil, "", errors.New("gemini live: adapter is closed")
 	}
 
 	select {
 	case a.synthSem <- struct{}{}:
 		defer func() { <-a.synthSem }()
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, "", ctx.Err()
 	}
 
 	secret, err := a.cfg.resolveCredential(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	headers := http.Header{}
@@ -519,20 +536,20 @@ func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format vo
 		_ = resp.Body.Close()
 	}
 	if err != nil {
-		return nil, fmt.Errorf("gemini live: dial synthesis endpoint: %s", redactSecret(err.Error(), secret))
+		return nil, "", fmt.Errorf("gemini live: dial synthesis endpoint: %s", redactSecret(err.Error(), secret))
 	}
 	defer func() { _ = conn.Close() }()
 	conn.SetReadLimit(a.cfg.MaxWSReadBytes)
 
 	if err := a.writeJSONConn(ctx, conn, buildSynthesisSetupEnvelope(a.cfg)); err != nil {
-		return nil, fmt.Errorf("gemini live: send synthesis setup: %s", redactSecret(err.Error(), secret))
+		return nil, "", fmt.Errorf("gemini live: send synthesis setup: %s", redactSecret(err.Error(), secret))
 	}
 	setupEnv, err := a.readEnvelopeConn(ctx, conn)
 	if err != nil {
-		return nil, fmt.Errorf("gemini live: read synthesis setupComplete: %s", redactSecret(err.Error(), secret))
+		return nil, "", fmt.Errorf("gemini live: read synthesis setupComplete: %s", redactSecret(err.Error(), secret))
 	}
 	if setupEnv.SetupComplete == nil {
-		return nil, errors.New("gemini live: expected setupComplete for synthesis connection")
+		return nil, "", errors.New("gemini live: expected setupComplete for synthesis connection")
 	}
 
 	turnMsg := clientContentEnvelope{
@@ -547,24 +564,32 @@ func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format vo
 		},
 	}
 	if err := a.writeJSONConn(ctx, conn, turnMsg); err != nil {
-		return nil, fmt.Errorf("gemini live: send synthesis turn: %w", err)
+		return nil, "", fmt.Errorf("gemini live: send synthesis turn: %w", err)
 	}
 
 	var audioBuf bytes.Buffer
+	var transcriptParts []string
 	for {
 		env, err := a.readEnvelopeConn(ctx, conn)
 		if err != nil {
-			return nil, fmt.Errorf("gemini live: read synthesis response: %w", err)
+			return nil, "", fmt.Errorf("gemini live: read synthesis response: %w", err)
 		}
 		if env.GoAway != nil {
-			return nil, errors.New("gemini live: server sent goAway during speech synthesis")
+			return nil, "", errors.New("gemini live: server sent goAway during speech synthesis")
 		}
 		if env.ToolCall != nil && len(env.ToolCall.FunctionCalls) > 0 {
-			return nil, ErrUnexpectedToolCall
+			return nil, "", ErrUnexpectedToolCall
 		}
 		if env.ServerContent != nil {
 			if err := appendServerContent(env.ServerContent, &audioBuf, nil, a.cfg.MaxTurnAudioBytes); err != nil {
-				return nil, err
+				return nil, "", err
+			}
+			// Only the provider's audio transcription counts as a transcript;
+			// model text parts are not evidence of what was spoken.
+			if ot := env.ServerContent.OutputTranscription; ot != nil {
+				if t := strings.TrimSpace(ot.Text); t != "" {
+					transcriptParts = append(transcriptParts, t)
+				}
 			}
 			if env.ServerContent.TurnComplete {
 				break
@@ -573,14 +598,19 @@ func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format vo
 	}
 
 	if audioBuf.Len() == 0 {
-		return nil, ErrSpeechUnavailable
+		return nil, "", ErrSpeechUnavailable
 	}
 
 	a.stateMu.Lock()
 	a.stats.DelayedRepliesSpoken++
 	a.stateMu.Unlock()
 
-	return framePCM16(audioBuf.Bytes(), format)
+	frames, err := framePCM16(audioBuf.Bytes(), format)
+	if err != nil {
+		return nil, "", err
+	}
+	// Faithful provider transcript only; empty when none was reported.
+	return frames, strings.TrimSpace(strings.Join(transcriptParts, " ")), nil
 }
 
 func (a *Adapter) sendAudioUtteranceLocked(ctx context.Context, pcm []byte, format voiceproto.AudioFormat) error {
