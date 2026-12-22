@@ -82,6 +82,12 @@ function headerLabels(el: ScionPageAgents): string[] {
   );
 }
 
+async function openDisplayMenu(el: ScionPageAgents): Promise<Element> {
+  el.shadowRoot!.querySelector('.agent-options')!.dispatchEvent(new CustomEvent('sl-show'));
+  await el.updateComplete;
+  return el.shadowRoot!.querySelector('.agent-options sl-menu')!;
+}
+
 describe('Hub-wide agents list column picker (scion-page-agents)', () => {
   beforeAll(async () => {
     await import('./agents.js');
@@ -148,6 +154,7 @@ describe('Hub-wide agents list column picker (scion-page-agents)', () => {
     ]);
     expect(el.shadowRoot!.querySelectorAll('table tbody tr td').length).toBe(7);
 
+    await openDisplayMenu(el);
     const nameToggle = el.shadowRoot?.querySelector('[data-testid="column-toggle-name"]');
     expect(nameToggle?.hasAttribute('disabled')).toBe(true);
     expect(nameToggle?.hasAttribute('checked')).toBe(true);
@@ -163,7 +170,7 @@ describe('Hub-wide agents list column picker (scion-page-agents)', () => {
   it('toggles columns in header and body, persists to localStorage, keeps Name and Actions pinned, and resets', async () => {
     const el = await mountAgentsPage();
 
-    const menu = el.shadowRoot!.querySelector('.agent-options sl-menu')!;
+    const menu = await openDisplayMenu(el);
     // Hide Template (Task is already hidden by default)
     menu.dispatchEvent(
       new CustomEvent('sl-select', {
@@ -291,7 +298,7 @@ describe('Hub-wide agents list column picker (scion-page-agents)', () => {
 
     expect(el.shadowRoot!.querySelectorAll('scion-deletion-banner').length).toBe(1);
 
-    const menu = el.shadowRoot!.querySelector('.agent-options sl-menu')!;
+    const menu = await openDisplayMenu(el);
     menu.dispatchEvent(
       new CustomEvent('sl-select', {
         detail: { item: { value: 'column:status' } },

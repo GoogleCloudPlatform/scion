@@ -121,6 +121,14 @@ function toolbarControlOrder(root: ShadowRoot): string[] {
   });
 }
 
+async function openDisplayMenu(
+  el: HTMLElement & { updateComplete: Promise<boolean> }
+): Promise<Element> {
+  el.shadowRoot!.querySelector('.agent-options')!.dispatchEvent(new CustomEvent('sl-show'));
+  await el.updateComplete;
+  return el.shadowRoot!.querySelector('.agent-options sl-menu')!;
+}
+
 function dispatchMenuSelect(menu: Element, value: string): void {
   menu.dispatchEvent(
     new CustomEvent('sl-select', {
@@ -296,7 +304,8 @@ describe('Hub-wide agents page toolbar (scion-page-agents)', () => {
   it('folds Columns into Display in list view, omits them in card view, and resets all display settings together', async () => {
     const el = await mountAgents('list');
     const root = el.shadowRoot!;
-    const menu = root.querySelector('.agent-options sl-menu')!;
+    expect(root.querySelector('.agent-options sl-menu')).toBeNull();
+    const menu = await openDisplayMenu(el);
 
     expect(root.querySelector('[data-testid="display-toggle-compact"]')).not.toBeNull();
     expect(root.querySelector('[data-testid="display-toggle-colors"]')).not.toBeNull();
@@ -343,6 +352,7 @@ describe('Hub-wide agents page toolbar (scion-page-agents)', () => {
     // Card view omits compact and columns, and keeps Reset defaults consistent with all display settings
     localStorage.setItem('scion-agent-compact', 'false');
     const gridEl = await mountAgents('grid');
+    const gridMenu = await openDisplayMenu(gridEl);
     expect(gridEl.shadowRoot!.querySelector('[data-testid="display-toggle-compact"]')).toBeNull();
     expect(gridEl.shadowRoot!.querySelector('[data-testid="column-toggle-task"]')).toBeNull();
     expect(
@@ -350,7 +360,7 @@ describe('Hub-wide agents page toolbar (scion-page-agents)', () => {
     ).not.toBeNull();
     const gridReset = gridEl.shadowRoot!.querySelector('[data-testid="display-reset-defaults"]');
     expect(gridReset?.hasAttribute('disabled')).toBe(false);
-    dispatchMenuSelect(gridEl.shadowRoot!.querySelector('.agent-options sl-menu')!, '__reset__');
+    dispatchMenuSelect(gridMenu, '__reset__');
     await gridEl.updateComplete;
     expect(localStorage.getItem('scion-agent-compact')).toBeNull();
     expect(gridReset?.hasAttribute('disabled')).toBe(true);
@@ -479,7 +489,8 @@ describe('Project agents toolbar (scion-page-project-detail)', () => {
   it('folds Columns and Expand agents into Display and resets all four settings together', async () => {
     const el = await mountProject('list');
     const root = el.shadowRoot!;
-    const menu = root.querySelector('.agent-options sl-menu')!;
+    expect(root.querySelector('.agent-options sl-menu')).toBeNull();
+    const menu = await openDisplayMenu(el);
 
     expect(root.querySelector('[data-testid="display-toggle-compact"]')).not.toBeNull();
     expect(root.querySelector('[data-testid="display-toggle-colors"]')).not.toBeNull();
@@ -530,6 +541,7 @@ describe('Project agents toolbar (scion-page-project-detail)', () => {
 
     // Card view keeps Colored icons + Expand agents + Reset defaults, omits Compact + Columns
     const gridEl = await mountProject('grid');
+    await openDisplayMenu(gridEl);
     expect(gridEl.shadowRoot!.querySelector('[data-testid="display-toggle-compact"]')).toBeNull();
     expect(gridEl.shadowRoot!.querySelector('[data-testid="column-toggle-broker"]')).toBeNull();
     expect(

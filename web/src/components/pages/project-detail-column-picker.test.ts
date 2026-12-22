@@ -93,6 +93,12 @@ function headerLabels(el: ScionPageProjectDetail): string[] {
   );
 }
 
+async function openDisplayMenu(el: ScionPageProjectDetail): Promise<Element> {
+  el.shadowRoot!.querySelector('.agent-options')!.dispatchEvent(new CustomEvent('sl-show'));
+  await el.updateComplete;
+  return el.shadowRoot!.querySelector('.agent-options sl-menu')!;
+}
+
 describe('Project agents list column picker (scion-page-project-detail)', () => {
   beforeAll(async () => {
     await import('./project-detail.js');
@@ -167,6 +173,7 @@ describe('Project agents list column picker (scion-page-project-detail)', () => 
       5
     );
 
+    await openDisplayMenu(el);
     const nameToggle = el.shadowRoot?.querySelector('[data-testid="column-toggle-name"]');
     expect(nameToggle?.hasAttribute('disabled')).toBe(true);
     expect(nameToggle?.hasAttribute('checked')).toBe(true);
@@ -184,7 +191,7 @@ describe('Project agents list column picker (scion-page-project-detail)', () => 
   it('toggles columns, persists under scion-columns-project-agents, keeps Name and Actions pinned, and resets', async () => {
     const el = await mountProjectDetail();
 
-    const menu = el.shadowRoot!.querySelector('.agent-options sl-menu')!;
+    const menu = await openDisplayMenu(el);
     // Turn ON Broker and Task -> all 7 columns visible, persisted as {"hidden":[]}
     menu.dispatchEvent(
       new CustomEvent('sl-select', {
@@ -321,7 +328,7 @@ describe('Project agents list column picker (scion-page-project-detail)', () => 
 
     expect(el.shadowRoot!.querySelectorAll('scion-deletion-banner').length).toBe(1);
 
-    const menu = el.shadowRoot!.querySelector('.agent-options sl-menu')!;
+    const menu = await openDisplayMenu(el);
     menu.dispatchEvent(
       new CustomEvent('sl-select', {
         detail: { item: { value: 'column:status' } },

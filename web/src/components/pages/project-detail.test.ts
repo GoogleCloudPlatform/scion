@@ -242,6 +242,8 @@ describe('scion-page-project-detail — Clone / Create Template gating', () => {
       ],
     });
     expect(element.shadowRoot?.querySelector('.agents-expand-toggle')).toBeNull();
+    element.shadowRoot!.querySelector('.agent-options')!.dispatchEvent(new CustomEvent('sl-show'));
+    await (element as HTMLElement & { updateComplete: Promise<boolean> }).updateComplete;
     const expandItem = element.shadowRoot?.querySelector('[data-testid="display-toggle-expanded"]');
     expect(expandItem).not.toBeNull();
     expect(expandItem!.hasAttribute('checked')).toBe(false);

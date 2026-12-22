@@ -106,6 +106,7 @@ export class AgentListControls implements ReactiveController {
   private messageTarget?: { id: string; name: string; opener: HTMLButtonElement } | undefined;
   private compact = readDisplayOption('compact');
   private colored = readDisplayOption('colors');
+  private optionsOpen = false;
 
   constructor(
     private host: LitElement,
@@ -117,6 +118,7 @@ export class AgentListControls implements ReactiveController {
   hostDisconnected(): void {
     this.dismiss();
     this.messageTarget = undefined;
+    this.optionsOpen = false;
   }
 
   hostUpdated(): void {
@@ -413,7 +415,22 @@ export class AgentListControls implements ReactiveController {
     const isDefault =
       this.compact && this.colored && (!expand || !expand.expanded) && columnsDefault;
 
-    return html`<sl-dropdown class="agent-options" placement="bottom-end" stay-open-on-select hoist>
+    return html`<sl-dropdown
+      class="agent-options"
+      placement="bottom-end"
+      stay-open-on-select
+      hoist
+      @sl-show=${(e: Event): void => {
+        if (e.target !== e.currentTarget) return;
+        this.optionsOpen = true;
+        this.host.requestUpdate();
+      }}
+      @sl-after-hide=${(e: Event): void => {
+        if (e.target !== e.currentTarget) return;
+        this.optionsOpen = false;
+        this.host.requestUpdate();
+      }}
+    >
       <sl-button
         slot="trigger"
         size="small"
@@ -422,96 +439,102 @@ export class AgentListControls implements ReactiveController {
       >
         <sl-icon name="sliders"></sl-icon><span class="display-label">Display</span>
       </sl-button>
-      <sl-menu
-        aria-label="Display options"
-        @sl-select=${(event: CustomEvent<{ item: { value: string } }>): void => {
-          const option = event.detail?.item?.value;
-          if (!option) return;
-          if (option === 'compact' || option === 'colors') {
-            const key = option === 'compact' ? 'compact' : 'colored';
-            this[key] = !this[key];
-            if (option === 'compact') this.dismiss();
-            try {
-              localStorage.setItem(`scion-agent-${option}`, String(this[key]));
-            } catch {
-              // Keep the in-memory choice when storage is blocked or full.
-            }
-            this.host.requestUpdate();
-            return;
-          }
-          if (option === 'expanded') {
-            expand?.onToggle();
-            return;
-          }
-          if (option.startsWith('column:')) {
-            columns?.onToggle(option.slice('column:'.length) as T);
-            return;
-          }
-          if (option === '__reset__') {
-            this.compact = true;
-            this.colored = true;
-            this.dismiss();
-            try {
-              localStorage.removeItem('scion-agent-compact');
-              localStorage.removeItem('scion-agent-colors');
-            } catch {
-              // Keep the in-memory reset when storage is blocked or full.
-            }
-            expand?.onReset();
-            columns?.onReset();
-            this.host.requestUpdate();
-          }
-        }}
-      >
-        ${list
-          ? html`<sl-menu-item
+      ${this.optionsOpen
+        ? html`<sl-menu
+            aria-label="Display options"
+            @sl-select=${(event: CustomEvent<{ item: { value: string } }>): void => {
+              const option = event.detail?.item?.value;
+              if (!option) return;
+              if (option === 'compact' || option === 'colors') {
+                const key = option === 'compact' ? 'compact' : 'colored';
+                this[key] = !this[key];
+                if (option === 'compact') this.dismiss();
+                try {
+                  localStorage.setItem(`scion-agent-${option}`, String(this[key]));
+                } catch {
+                  // Keep the in-memory choice when storage is blocked or full.
+                }
+                this.host.requestUpdate();
+                return;
+              }
+              if (option === 'expanded') {
+                expand?.onToggle();
+                return;
+              }
+              if (option.startsWith('column:')) {
+                columns?.onToggle(option.slice('column:'.length) as T);
+                return;
+              }
+              if (option === '__reset__') {
+                this.compact = true;
+                this.colored = true;
+                this.dismiss();
+                try {
+                  localStorage.removeItem('scion-agent-compact');
+                  localStorage.removeItem('scion-agent-colors');
+                } catch {
+                  // Keep the in-memory reset when storage is blocked or full.
+                }
+                expand?.onReset();
+                columns?.onReset();
+                this.host.requestUpdate();
+              }
+            }}
+          >
+            ${list
+              ? html`<sl-menu-item
+                  type="checkbox"
+                  value="compact"
+                  ?checked=${this.compact}
+                  data-testid="display-toggle-compact"
+                  >Compact rows</sl-menu-item
+                >`
+              : nothing}
+            <sl-menu-item
               type="checkbox"
-              value="compact"
-              ?checked=${this.compact}
-              data-testid="display-toggle-compact"
-              >Compact rows</sl-menu-item
-            >`
-          : nothing}
-        <sl-menu-item
-          type="checkbox"
-          value="colors"
-          ?checked=${this.colored}
-          data-testid="display-toggle-colors"
-          >Colored icons</sl-menu-item
-        >
-        ${expand
-          ? html`<sl-menu-item
-              type="checkbox"
-              value="expanded"
-              ?checked=${expand.expanded}
-              data-testid="display-toggle-expanded"
-              >Expand agents</sl-menu-item
-            >`
-          : nothing}
-        ${list && columns
-          ? html`
-              <sl-divider></sl-divider>
-              <sl-menu-label>Columns</sl-menu-label>
-              ${columns.columns.map(
-                (col) => html`
-                  <sl-menu-item
-                    type="checkbox"
-                    value=${`column:${col.id}`}
-                    ?checked=${Boolean(col.pinned) || columns.visible.has(col.id)}
-                    ?disabled=${Boolean(col.pinned)}
-                    data-testid="column-toggle-${col.id}"
-                  >
-                    ${col.label}
-                  </sl-menu-item>
+              value="colors"
+              ?checked=${this.colored}
+              data-testid="display-toggle-colors"
+              >Colored icons</sl-menu-item
+            >
+            ${expand
+              ? html`<sl-menu-item
+                  type="checkbox"
+                  value="expanded"
+                  ?checked=${expand.expanded}
+                  data-testid="display-toggle-expanded"
+                  >Expand agents</sl-menu-item
+                >`
+              : nothing}
+            ${list && columns
+              ? html`
+                  <sl-divider></sl-divider>
+                  <sl-menu-label>Columns</sl-menu-label>
+                  ${columns.columns.map(
+                    (col) => html`
+                      <sl-menu-item
+                        type="checkbox"
+                        value=${`column:${col.id}`}
+                        ?checked=${Boolean(col.pinned) || columns.visible.has(col.id)}
+                        ?disabled=${Boolean(col.pinned)}
+                        data-testid="column-toggle-${col.id}"
+                      >
+                        ${col.label}
+                      </sl-menu-item>
+                    `
+                  )}
                 `
-              )}
-            `
-          : nothing}
-        <sl-divider></sl-divider>
-        <sl-menu-item value="__reset__" ?disabled=${isDefault} data-testid="display-reset-defaults">
-          Reset defaults
-        </sl-menu-item>
-      </sl-menu>
+              : nothing}
+            <sl-divider></sl-divider>
+            <sl-menu-item
+              value="__reset__"
+              ?disabled=${isDefault}
+              data-testid="display-reset-defaults"
+            >
+              Reset defaults
+            </sl-menu-item>
+          </sl-menu>`
+        : nothing}
     </sl-dropdown>`;
   }
 
