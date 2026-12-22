@@ -50,6 +50,9 @@ import {
 
 class FakeMediaStreamTrack {
   stopped = false;
+  label = '';
+  muted = false;
+  readyState = 'live';
   private listeners = new Map<string, Set<() => void>>();
   stop = vi.fn(() => {
     this.stopped = true;
@@ -60,6 +63,9 @@ class FakeMediaStreamTrack {
   }
   removeEventListener(type: string, cb: () => void): void {
     this.listeners.get(type)?.delete(cb);
+  }
+  dispatch(type: string): void {
+    for (const cb of this.listeners.get(type) ?? []) cb();
   }
   dispatchEnded(): void {
     for (const cb of this.listeners.get('ended') ?? []) cb();
@@ -84,7 +90,7 @@ class FakeAudioEngine implements VoiceAudioEngine {
   flushedMinGenerations: number[] = [];
   enqueuedFrames: Array<{ generation: number; seq: number }> = [];
   disposed = false;
-  emitPcm: ((pcm: Uint8Array) => void) | null = null;
+  emitPcm: ((pcm: Uint8Array, meta?: { sourcePeak?: number }) => void) | null = null;
   renderedCallback: ((generation: number, seq: number) => void) | null = null;
   acquireImpl: (() => Promise<MediaStream>) | null = null;
 
@@ -105,7 +111,7 @@ class FakeAudioEngine implements VoiceAudioEngine {
   startCaptureWorklet(
     stream: MediaStream,
     _format: AudioFormat,
-    onPcmFrame: (pcm: Uint8Array) => void
+    onPcmFrame: (pcm: Uint8Array, meta?: { sourcePeak?: number }) => void
   ): Promise<VoiceAudioCaptureSession> {
     this.emitPcm = onPcmFrame;
     return Promise.resolve({
@@ -2068,6 +2074,133 @@ describe('VoiceController', () => {
         end('pb_reply', 2, 'interrupted');
         expect(audio.flushedMinGenerations).toEqual([1, 3]);
       });
+    });
+  });
+
+  describe('local input meter', () => {
+    const frame = (value: number) => new Uint8Array(new Int16Array(480).fill(value).buffer);
+
+    async function startSending() {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+      const h = createHarness();
+      const stream = new FakeMediaStream(1);
+      stream.tracks[0].label = 'USB Headset';
+      h.audio.acquireImpl = () => Promise.resolve(stream as unknown as MediaStream);
+      await h.controller.beginPushToTalk();
+      expect(h.controller.getState().micState).toBe('sending');
+      return { ...h, stream, track: stream.tracks[0] };
+    }
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('reports label and level from converted frames, and no_frames only after warm-up', async () => {
+      const { controller } = await startSending();
+      expect(controller.getState().inputMeter).toMatchObject({
+        deviceLabel: 'USB Headset',
+        warmingUp: true,
+        bucket: 0,
+      });
+      vi.advanceTimersByTime(400);
+      expect(controller.getState().inputMeter?.warmingUp).toBe(true);
+      vi.advanceTimersByTime(600);
+      expect(controller.getState().inputMeter).toMatchObject({
+        status: 'no_frames',
+        warmingUp: false,
+      });
+    });
+
+    it('tracks active, quiet and exact_zero from emitted frames and notifies listeners', async () => {
+      const { controller, audio } = await startSending();
+      const seen: string[] = [];
+      controller.subscribe((st) => {
+        if (st.inputMeter) seen.push(st.inputMeter.status);
+      });
+      audio.emitPcm!(frame(8000), { sourcePeak: 0.3 });
+      vi.advanceTimersByTime(100);
+      expect(controller.getState().inputMeter).toMatchObject({ status: 'active' });
+      expect(controller.getState().inputMeter?.bucket).toBeGreaterThanOrEqual(2);
+      expect(controller.inputDiagnostics).toMatchObject({ sourceExactZero: false });
+
+      vi.advanceTimersByTime(2000);
+      for (let i = 0; i < 50; i++) {
+        audio.emitPcm!(frame(0), { sourcePeak: 0.3 });
+        vi.advanceTimersByTime(20);
+      }
+      vi.advanceTimersByTime(600);
+      for (let i = 0; i < 30; i++) {
+        audio.emitPcm!(frame(0), { sourcePeak: 0.3 });
+        vi.advanceTimersByTime(20);
+      }
+      expect(controller.getState().inputMeter?.status).toBe('exact_zero');
+      expect(controller.inputDiagnostics).toMatchObject({
+        convertedExactZero: true,
+        sourceExactZero: false,
+      });
+      expect(seen).toContain('active');
+      expect(seen).toContain('exact_zero');
+    });
+
+    it('reflects track mute and unmute events', async () => {
+      const { controller, track } = await startSending();
+      track.muted = true;
+      track.dispatch('mute');
+      expect(controller.getState().inputMeter?.status).toBe('muted');
+      track.muted = false;
+      track.dispatch('unmute');
+      expect(controller.getState().inputMeter?.status).not.toBe('muted');
+    });
+
+    it('clears the meter immediately on stop and removes mute listeners', async () => {
+      const { controller, audio, track } = await startSending();
+      audio.emitPcm!(frame(8000));
+      controller.endPushToTalk('release', 'commit');
+      expect(controller.getState().inputMeter).toBeNull();
+      expect(controller.inputDiagnostics).toBeNull();
+      vi.advanceTimersByTime(5000);
+      track.muted = true;
+      track.dispatch('mute');
+      expect(controller.getState().inputMeter).toBeNull();
+    });
+
+    it('does not change what is sent: every frame is forwarded and input.end commits', async () => {
+      const { controller, audio, sockets } = await startSending();
+      audio.emitPcm!(frame(0), { sourcePeak: 0 });
+      audio.emitPcm!(frame(5), { sourcePeak: 0.5 });
+      audio.emitPcm!(frame(8000));
+      controller.endPushToTalk('release', 'commit');
+      const bin = sockets[0].sent.filter((m) => m instanceof ArrayBuffer);
+      expect(bin).toHaveLength(3);
+      const msgs = sockets[0].sent
+        .filter((m): m is string => typeof m === 'string')
+        .map((m) => JSON.parse(m) as Record<string, unknown>);
+      expect(msgs.find((m) => m.type === 'input.end')).toMatchObject({ disposition: 'commit' });
+    });
+
+    it('publishes the meter to the toolbar snapshot and clears it on stop', async () => {
+      const { controller, audio } = await startSending();
+      const { getVoiceChromeSnapshot } = await import('./voice-events.js');
+      audio.emitPcm!(frame(16000), { sourcePeak: 0.5 });
+      vi.advanceTimersByTime(100);
+      const loud = getVoiceChromeSnapshot().inputMeter;
+      expect(loud?.status).toBe('active');
+      expect(loud?.level).toBeGreaterThan(0.5);
+      // Meter stays published while capturing.
+      vi.advanceTimersByTime(1700);
+      const mid = getVoiceChromeSnapshot().inputMeter;
+      expect(mid).not.toBeNull();
+      controller.endPushToTalk('release', 'commit');
+      expect(getVoiceChromeSnapshot().inputMeter).toBeNull();
+    });
+
+    it('keeps the label out of every outbound message', async () => {
+      const { controller, audio, sockets } = await startSending();
+      audio.emitPcm!(frame(8000), { sourcePeak: 0.3 });
+      controller.endPushToTalk('release', 'commit');
+      const text = sockets[0].sent.filter((m): m is string => typeof m === 'string').join('');
+      expect(text).not.toContain('USB Headset');
+      expect(text).not.toContain('sourcePeak');
     });
   });
 });

@@ -27,6 +27,9 @@ import './voice.js';
 import type { ScionPageVoice } from './voice.js';
 
 class StubTrack {
+  label = 'Desk Mic';
+  muted = false;
+  readyState = 'live';
   stop = vi.fn();
 }
 
@@ -35,10 +38,14 @@ class StubStream {
   getTracks() {
     return this.tracks;
   }
+  getAudioTracks() {
+    return this.tracks;
+  }
 }
 
 class StubAudioEngine implements VoiceAudioEngine {
   streams: StubStream[] = [];
+  emitPcm: ((pcm: Uint8Array, meta?: { sourcePeak?: number }) => void) | null = null;
   flushes: number[] = [];
 
   acquireMicrophone(): Promise<MediaStream> {
@@ -52,8 +59,9 @@ class StubAudioEngine implements VoiceAudioEngine {
   startCaptureWorklet(
     stream: MediaStream,
     _format: AudioFormat,
-    _onPcm: (pcm: Uint8Array) => void
+    onPcm: (pcm: Uint8Array, meta?: { sourcePeak?: number }) => void
   ): Promise<VoiceAudioCaptureSession> {
+    this.emitPcm = onPcm;
     return Promise.resolve({ stop: () => this.stopMediaStream(stream) });
   }
   underrunListener: ((generation?: number) => void) | null = null;
@@ -250,7 +258,7 @@ describe('<scion-page-voice>', () => {
     const { el, controller, audio, sockets } = await mountPage();
     const root = () => el.shadowRoot!.querySelector('.voice-layout')!;
     expect(root().getAttribute('data-mid-speech-underruns')).toBe('0');
-    expect(window.__scionVoiceStats?.()).toEqual({ midSpeechUnderruns: 0 });
+    expect(window.__scionVoiceStats?.()).toEqual({ midSpeechUnderruns: 0, inputMeter: null });
 
     void controller.connect();
     await vi.waitFor(() => expect(sockets).toHaveLength(1));
@@ -273,7 +281,7 @@ describe('<scion-page-voice>', () => {
     audio.underrunListener?.(1);
     await el.updateComplete;
     expect(root().getAttribute('data-mid-speech-underruns')).toBe('1');
-    expect(window.__scionVoiceStats?.()).toEqual({ midSpeechUnderruns: 1 });
+    expect(window.__scionVoiceStats?.()).toEqual({ midSpeechUnderruns: 1, inputMeter: null });
 
     el.remove();
     expect(window.__scionVoiceStats).toBeUndefined();

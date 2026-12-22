@@ -22,6 +22,8 @@
  * protocol, audio, UI, and controller logic out of the initial entry bundle.
  */
 
+import type { VoiceInputMeterView } from './voice-input-meter.js';
+
 /** Canonical three-state microphone privacy states matching pkg/voiceproto. */
 export type VoiceMicState = 'mic_off' | 'on_device' | 'sending';
 
@@ -58,6 +60,8 @@ export interface VoiceChromeSnapshot {
   readonly pendingReplyCount: number;
   readonly playbackActive: boolean;
   readonly errorMessage: string | null;
+  /** Browser-local capture level for the toolbar mic glyph; null/absent when not capturing. */
+  readonly inputMeter?: VoiceInputMeterView | null | undefined;
 }
 
 export const VOICE_STATE_CHANGED_EVENT = 'scion:voice-state-changed';

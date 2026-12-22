@@ -42,12 +42,19 @@ import {
   type VoiceStandaloneTurnItem,
 } from '../../client/voice-controller.js';
 import type { ReplyCardMessage } from '../../client/voice-protocol.js';
+import type { VoiceInputDiagnostics } from '../../client/voice-input-meter.js';
 import { formatInstant } from '../../utils/time.js';
+
+/** Content-free local readback: integer counters and local input-level enums/numbers only. */
+interface VoiceStats {
+  midSpeechUnderruns: number;
+  inputMeter: VoiceInputDiagnostics | null;
+}
 
 declare global {
   interface Window {
     /** Content-free voice diagnostics readback (integer counters only). */
-    __scionVoiceStats?: () => { midSpeechUnderruns: number };
+    __scionVoiceStats?: () => VoiceStats;
   }
 }
 
@@ -79,10 +86,11 @@ export class ScionPageVoice extends LitElement {
     playbackMessageIds: {},
     feedItems: [],
     midSpeechUnderruns: 0,
+    inputMeter: null,
   };
 
   private unsubscribe: (() => void) | null = null;
-  private statsFn: (() => { midSpeechUnderruns: number }) | null = null;
+  private statsFn: (() => VoiceStats) | null = null;
 
   static override styles = css`
     :host {
@@ -362,7 +370,10 @@ export class ScionPageVoice extends LitElement {
     void ctrl.hydratePendingReplies();
     void ctrl.hydrateInteractionHistory();
     // Content-free readback for diagnostics: window.__scionVoiceStats?.().midSpeechUnderruns
-    this.statsFn = () => ({ midSpeechUnderruns: ctrl.midSpeechUnderrunCount });
+    this.statsFn = () => ({
+      midSpeechUnderruns: ctrl.midSpeechUnderrunCount,
+      inputMeter: ctrl.inputDiagnostics,
+    });
     window.__scionVoiceStats = this.statsFn;
   }
 

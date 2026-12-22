@@ -47,6 +47,12 @@ import {
   type VoiceAudioEngine,
 } from './voice-audio.js';
 import {
+  VoiceInputMeter,
+  smoothLevel,
+  type VoiceInputDiagnostics,
+  type VoiceInputMeterView,
+} from './voice-input-meter.js';
+import {
   VoiceWSClient,
   formatSessionErrorMessage,
   hasMatchingCommittedReceipt,
@@ -127,6 +133,8 @@ export interface VoiceControllerState {
   readonly feedItems: readonly VoiceFeedItem[];
   /** Integer count of mid-speech playback underruns (no audio or content). */
   readonly midSpeechUnderruns: number;
+  /** Browser-local input meter; null unless a capture is active. Never sent off-device. */
+  readonly inputMeter: VoiceInputMeterView | null;
 }
 
 export type VoiceHydrationState = 'idle' | 'loading' | 'ready' | 'error';
@@ -148,6 +156,8 @@ const MAX_RECEIPTS = 30;
 const MAX_PLAYBACK_MESSAGE_IDS = 100;
 /** Bounded local PCM ring buffer (~5s at 20ms/frame) during WS connect setup. */
 const MAX_PRECONNECT_FRAMES = 250;
+/** Input meter re-evaluation cadence (only notifies when the visible view changes). */
+const INPUT_METER_REFRESH_MS = 100;
 
 export class VoiceController {
   private readonly audioEngine: VoiceAudioEngine;
@@ -198,6 +208,10 @@ export class VoiceController {
   private activeStream: MediaStream | null = null;
   private detachTrackEndedListeners: Array<() => void> = [];
   private activeCaptureSession: VoiceAudioCaptureSession | null = null;
+  // Local-only input meter (observes the active track and converted frames; never gates sends).
+  private readonly inputMeter = new VoiceInputMeter();
+  private inputMeterView: VoiceInputMeterView | null = null;
+  private inputMeterTimer: ReturnType<typeof setInterval> | null = null;
   private preConnectBuffer: Uint8Array[] = [];
   private activeUtteranceId: string | null = null;
   private activeInputStreamId = 0;
@@ -296,6 +310,7 @@ export class VoiceController {
       epoch: this.wsClient.currentEpoch,
       playbackActive: this.playbackActive,
       midSpeechUnderruns: this.midSpeechUnderruns,
+      inputMeter: this.inputMeterView,
       error: this.error,
       replyCards: this.replyCards,
       hydration: this.hydration,
@@ -667,13 +682,16 @@ export class VoiceController {
     // Prevent unhandled rejections if worklet fails or capture is cancelled before connect settles.
     connectPromise.catch(() => {});
 
+    this.startInputMeter(stream, token);
+
     let captureSession: VoiceAudioCaptureSession;
     try {
       captureSession = await this.audioEngine.startCaptureWorklet(
         stream,
         this.wsClient.audioFormat,
-        (pcm) => {
+        (pcm, meta) => {
           if (token !== this.captureToken) return;
+          this.inputMeter.onFrame(pcm, meta?.sourcePeak);
           if (this.micState === 'sending' && this.inputStartSent) {
             const sent = this.wsClient.sendInputFrame(
               this.activeInputStreamId,
@@ -790,6 +808,7 @@ export class VoiceController {
     this.captureToken++;
     this.acquiringMic = false;
     this.clearTrackEndedListeners();
+    this.clearInputMeter();
     this.preConnectBuffer.length = 0;
 
     const captureSession = this.activeCaptureSession;
@@ -1324,6 +1343,7 @@ export class VoiceController {
       pendingReplyCount,
       playbackActive: snapshot.playbackActive,
       errorMessage: snapshot.error?.message ?? null,
+      inputMeter: snapshot.inputMeter,
     });
     for (const listener of this.listeners) {
       listener(snapshot);
@@ -1435,6 +1455,63 @@ export class VoiceController {
         track.removeEventListener?.('ended', onEnded);
       });
     }
+  }
+
+  /** Content-free local readback of source vs converted levels (diagnostics only). */
+  get inputDiagnostics(): VoiceInputDiagnostics | null {
+    return this.inputMeter.diagnostics();
+  }
+
+  private startInputMeter(stream: MediaStream, token: number): void {
+    this.clearInputMeter();
+    const track =
+      typeof stream.getAudioTracks === 'function' ? (stream.getAudioTracks()[0] ?? null) : null;
+    this.inputMeter.start(track);
+    this.inputMeterView = this.inputMeter.view();
+    // Re-evaluate on a timer so warm-up expiry and mute changes surface without frames.
+    this.inputMeterTimer = setInterval(() => {
+      if (token !== this.captureToken) return;
+      this.refreshInputMeter();
+    }, INPUT_METER_REFRESH_MS);
+    if (track && typeof track.addEventListener === 'function') {
+      const refresh = (): void => {
+        if (token === this.captureToken) this.refreshInputMeter();
+      };
+      track.addEventListener('mute', refresh);
+      track.addEventListener('unmute', refresh);
+      this.detachTrackEndedListeners.push(() => {
+        track.removeEventListener?.('mute', refresh);
+        track.removeEventListener?.('unmute', refresh);
+      });
+    }
+  }
+
+  /** Publishes the meter view only when something visible changed. */
+  private refreshInputMeter(): void {
+    const raw = this.inputMeter.view();
+    const prev = this.inputMeterView;
+    const next = raw ? { ...raw, level: smoothLevel(prev?.level ?? 0, raw.level) } : null;
+    if (
+      next?.status === prev?.status &&
+      next?.bucket === prev?.bucket &&
+      next?.level === prev?.level &&
+      next?.deviceLabel === prev?.deviceLabel &&
+      next?.warmingUp === prev?.warmingUp
+    ) {
+      return;
+    }
+    this.inputMeterView = next;
+    this.notify();
+  }
+
+  /** Clears level and warnings immediately; the caller notifies. */
+  private clearInputMeter(): void {
+    if (this.inputMeterTimer !== null) {
+      clearInterval(this.inputMeterTimer);
+      this.inputMeterTimer = null;
+    }
+    this.inputMeter.stop();
+    this.inputMeterView = null;
   }
 
   private clearTrackEndedListeners(): void {
