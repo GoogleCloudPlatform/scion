@@ -208,10 +208,10 @@ func resetAuthDelegationFailure(err error) (resetAuthDelegation, bool) {
 		out.AncestorID = ancestor.AgentID
 		out.AncestorDepth = ancestor.Depth
 		if ancestor.Depth == 1 {
-			out.Reason = fmt.Sprintf("creator agent %s no longer has an active delegation in this project; recreate this agent",
+			out.Reason = fmt.Sprintf("creator agent %s no longer has an active delegation in this project; reincarnate or recreate this agent",
 				ancestor.AgentID)
 		} else {
-			out.Reason = fmt.Sprintf("ancestor agent %s (%d levels up the creator chain) no longer has an active delegation in this project; recreate this agent",
+			out.Reason = fmt.Sprintf("ancestor agent %s (%d levels up the creator chain) no longer has an active delegation in this project; reincarnate or recreate this agent",
 				ancestor.AgentID, ancestor.Depth)
 		}
 	case issueErr.OwnEdgeMissing:

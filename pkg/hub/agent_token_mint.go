@@ -416,11 +416,10 @@ func writeAgentTokenIssueError(w http.ResponseWriter, err error) bool {
 
 // agentTokenDenialMessage is the neutral response message for a mint that
 // the agent's delegation chain does not allow. ownEdgeMissing is true when
-// the outcome is the agent's own missing edge (errOwnEdgeMissing): a user's
-// reincarnate records a new edge then (reincarnateAuthorityFor,
-// ptone/scion#3948), so that message names it beside a direct recreate. Every
-// other structural cause names a direct recreate by a user only, which
-// writes a new recorded edge and always clears it.
+// the outcome is the agent's own missing edge (errOwnEdgeMissing). Both an
+// own missing edge and a broken/inconsistent chain can be repaired by an
+// authorized user reincarnating the agent (reincarnateAuthorityFor,
+// ptone/scion#3948, ptone/scion#12572) or recreating it directly.
 func agentTokenDenialMessage(cause DenyCause, ownEdgeMissing bool) string {
 	switch {
 	case cause == DenyCauseCeilingSourceNotAllowed:
@@ -429,7 +428,7 @@ func agentTokenDenialMessage(cause DenyCause, ownEdgeMissing bool) string {
 		return agentTokenOwnEdgeMissingMessage
 	default:
 		return "The agent's delegation record is missing or inconsistent; " +
-			"have an authorized user recreate it directly (not from another agent)"
+			"have an authorized user reincarnate this agent, or recreate it directly (not from another agent)"
 	}
 }
 
