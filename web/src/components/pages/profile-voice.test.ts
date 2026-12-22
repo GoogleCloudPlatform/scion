@@ -17,12 +17,14 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   getVoicePreferences,
+  getVoiceTurnDetection,
   resetVoiceEventsStateForTests,
   setVoiceCapabilities,
 } from '../../client/voice-events.js';
 import {
   resetServerFlagStateForTests,
   setServerFlags,
+  VOICE_AUTO_TURN_DETECTION_FLAG,
   VOICE_MODE_FLAG,
 } from '../../utils/feature-flags.js';
 import './profile-voice.js';
@@ -84,6 +86,60 @@ describe('scion-page-profile-voice', () => {
     setVoiceCapabilities({ hotwordAvailable: true, toggleTalkAvailable: true });
     await el.updateComplete;
     expect(getUserMedia).not.toHaveBeenCalled();
+  });
+
+  describe('hands-free turn detection preference', () => {
+    const toggle = () =>
+      el.shadowRoot?.querySelector('#turn-detection-auto') as unknown as {
+        checked: boolean;
+        dispatchEvent: (e: Event) => boolean;
+      } | null;
+
+    it('is hidden and never saved while the experiment is off', async () => {
+      await mountWithMe({ voiceMode: 'toggle_talk', voiceTurnDetection: 'auto' });
+      expect(toggle()).toBeNull();
+      expect(el.shadowRoot?.textContent).not.toContain('Hands-free turn detection');
+      // A saved value still hydrates (hub-side enforcement and the controller gate on the flag).
+      expect(getVoiceTurnDetection()).toBe('auto');
+
+      fetchMock.mockResolvedValueOnce(new Response('{}', { status: 200 }));
+      const saveBtn = Array.from(el.shadowRoot?.querySelectorAll('sl-button') ?? []).find((b) =>
+        b.textContent?.includes('Save preferences')
+      ) as HTMLElement;
+      saveBtn.click();
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+      const [, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+      expect(JSON.parse(init.body as string).preferences).not.toHaveProperty('voiceTurnDetection');
+    });
+
+    it('loads the saved value, saves changes via PATCH and updates the live preference', async () => {
+      setServerFlags({ [VOICE_MODE_FLAG]: false, [VOICE_AUTO_TURN_DETECTION_FLAG]: true });
+      await mountWithMe({ voiceMode: 'toggle_talk' });
+      expect(toggle()).not.toBeNull();
+      expect(toggle()!.checked).toBe(false);
+      expect(getVoiceTurnDetection()).toBe('manual');
+
+      toggle()!.checked = true;
+      toggle()!.dispatchEvent(new Event('sl-change'));
+      await el.updateComplete;
+      fetchMock.mockResolvedValueOnce(new Response('{}', { status: 200 }));
+      const saveBtn = Array.from(el.shadowRoot?.querySelectorAll('sl-button') ?? []).find((b) =>
+        b.textContent?.includes('Save preferences')
+      ) as HTMLElement;
+      saveBtn.click();
+      await vi.waitFor(() => expect(getVoiceTurnDetection()).toBe('auto'));
+      const [, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+      expect(JSON.parse(init.body as string).preferences).toMatchObject({
+        voiceMode: 'toggle_talk',
+        voiceTurnDetection: 'auto',
+      });
+    });
+
+    it('shows a saved auto value as on', async () => {
+      setServerFlags({ [VOICE_MODE_FLAG]: false, [VOICE_AUTO_TURN_DETECTION_FLAG]: true });
+      await mountWithMe({ voiceMode: 'toggle_talk', voiceTurnDetection: 'auto' });
+      expect(toggle()!.checked).toBe(true);
+    });
   });
 
   it('trims phrases, rejects empty/duplicate/control chars, preserves phrases across mode changes, and saves via PATCH', async () => {

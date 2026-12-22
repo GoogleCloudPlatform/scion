@@ -18,7 +18,8 @@
  * Profile -> Microphone / Voice preferences page (`<scion-page-profile-voice>`).
  *
  * Owns per-user Voice activation mode (`push_to_talk`, `toggle_talk`, `hotword`)
- * and bounded hotword phrase list. Persists via `PATCH /api/v1/users/{id}`.
+ * and bounded hotword phrase list, plus the hands-free turn detection
+ * preference (shown only while hub.voice_auto_turn_detection is enabled). Persists via `PATCH /api/v1/users/{id}`.
  * Editing or saving preferences NEVER starts microphone capture or hotword
  * detection.
  */
@@ -29,13 +30,20 @@ import { apiFetch, extractApiError } from '../../client/api.js';
 import {
   getVoiceCapabilities,
   getVoicePreferences,
+  getVoiceTurnDetection,
   hydrateVoicePreferences,
   setVoicePreferences,
+  setVoiceTurnDetection,
   VOICE_CAPABILITIES_CHANGED_EVENT,
   type VoiceActivationMode,
   type VoiceCapabilitiesState,
+  type VoiceTurnDetection,
 } from '../../client/voice-events.js';
-import { FEATURE_FLAGS_CHANGED_EVENT, voiceModeEnabled } from '../../utils/feature-flags.js';
+import {
+  FEATURE_FLAGS_CHANGED_EVENT,
+  voiceAutoTurnDetectionEnabled,
+  voiceModeEnabled,
+} from '../../utils/feature-flags.js';
 import type {
   EffectiveVoiceSource,
   PresetVoice,
@@ -94,6 +102,8 @@ export class ScionPageProfileVoice extends LitElement {
 
   @state() private mode: VoiceActivationMode = 'push_to_talk';
   @state() private hotwordPhrases: string[] = [];
+  @state() private turnDetection: VoiceTurnDetection = 'manual';
+  @state() private autoTurnsOffered = voiceAutoTurnDetectionEnabled();
   @state() private newPhrase = '';
   @state() private phraseError: string | null = null;
 
@@ -114,6 +124,7 @@ export class ScionPageProfileVoice extends LitElement {
   };
 
   private readonly onFeatureFlagsChanged = (): void => {
+    this.autoTurnsOffered = voiceAutoTurnDetectionEnabled();
     const nextEnabled = voiceModeEnabled();
     const wasEnabled = this.hubVoiceEnabled;
     this.hubVoiceEnabled = nextEnabled;
@@ -327,6 +338,7 @@ export class ScionPageProfileVoice extends LitElement {
       const current = getVoicePreferences();
       this.mode = current.mode;
       this.hotwordPhrases = [...current.hotwordPhrases];
+      this.turnDetection = getVoiceTurnDetection();
       this.savedVoicePresets = { ...(data.preferences?.voicePresets ?? {}) };
       if (!this.voiceCatalog && this.activeProvider) {
         this.selectedVoice = this.savedVoicePresets[this.activeProvider] ?? '';
@@ -454,6 +466,13 @@ export class ScionPageProfileVoice extends LitElement {
     }
   }
 
+  private handleTurnDetectionChange(e: Event): void {
+    const target = e.target as { checked?: boolean } | null;
+    this.turnDetection = target?.checked ? 'auto' : 'manual';
+    this.saveSuccess = false;
+    this.saveError = null;
+  }
+
   private handleNewPhraseInput(e: Event): void {
     const target = e.target as { value?: string } | null;
     this.newPhrase = target?.value ?? '';
@@ -512,6 +531,11 @@ export class ScionPageProfileVoice extends LitElement {
         voiceMode: this.mode,
         voiceHotwordPhrases: this.hotwordPhrases,
       };
+      // Only write the preference while the experiment is offered so a client
+      // without it never overwrites a value saved elsewhere.
+      if (this.autoTurnsOffered) {
+        preferencesPayload.voiceTurnDetection = this.turnDetection;
+      }
       if (this.hubVoiceEnabled && this.activeProvider) {
         preferencesPayload.voicePresets = {
           [this.activeProvider]: this.selectedVoice,
@@ -532,6 +556,9 @@ export class ScionPageProfileVoice extends LitElement {
         mode: this.mode,
         hotwordPhrases: this.hotwordPhrases,
       });
+      if (this.autoTurnsOffered) {
+        setVoiceTurnDetection(this.turnDetection);
+      }
       if (this.hubVoiceEnabled && this.activeProvider) {
         if (this.selectedVoice) {
           this.savedVoicePresets = {
@@ -646,6 +673,26 @@ export class ScionPageProfileVoice extends LitElement {
           </sl-radio>
         </sl-radio-group>
       </div>
+
+      ${this.autoTurnsOffered
+        ? html`
+            <div class="section-card">
+              <h2>Hands-free turn detection</h2>
+              <p class="section-desc">
+                Experimental. With Press-to-toggle, keep the microphone open and let Voice Mode end
+                each message after a natural pause. Use the Finish button to send and stop, or
+                Cancel to discard and stop. Headphones are recommended. Off by default.
+              </p>
+              <sl-switch
+                id="turn-detection-auto"
+                .checked=${this.turnDetection === 'auto'}
+                @sl-change=${this.handleTurnDetectionChange}
+              >
+                End my turn automatically when I pause
+              </sl-switch>
+            </div>
+          `
+        : nothing}
 
       <div class="section-card">
         <h2>Hotword Phrases</h2>

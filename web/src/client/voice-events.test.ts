@@ -87,4 +87,17 @@ describe('turn detection preference', () => {
     events.resetVoiceEventsStateForTests();
     expect(events.getVoiceTurnDetection()).toBe('manual');
   });
+
+  it('hydrates from the saved user preference and treats anything but auto as manual', async () => {
+    const events = await import('./voice-events.js');
+    events.resetVoiceEventsStateForTests();
+    events.hydrateVoicePreferences({ voiceMode: 'toggle_talk', voiceTurnDetection: 'auto' });
+    expect(events.getVoiceTurnDetection()).toBe('auto');
+    events.hydrateVoicePreferences({ voiceMode: 'toggle_talk', voiceTurnDetection: 'bogus' });
+    expect(events.getVoiceTurnDetection()).toBe('manual');
+    events.hydrateVoicePreferences({ voiceTurnDetection: 'auto' });
+    events.hydrateVoicePreferences(null);
+    expect(events.getVoiceTurnDetection()).toBe('manual');
+    events.resetVoiceEventsStateForTests();
+  });
 });

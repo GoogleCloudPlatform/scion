@@ -51,6 +51,11 @@ export interface UserPreferences {
    */
   voiceHotwordPhrases?: string[] | undefined;
   /**
+   * Toggle-talk turn boundaries (ptone/scion#12464). Absent means 'manual'.
+   * 'auto' only takes effect while hub.voice_auto_turn_detection is enabled.
+   */
+  voiceTurnDetection?: 'manual' | 'auto' | undefined;
+  /**
    * User's preferred preset voice per voice provider (e.g. `{ gemini: 'Aoede' }`).
    * Absent key or empty string means "Use Hub default" (ptone/scion#12373).
    */
