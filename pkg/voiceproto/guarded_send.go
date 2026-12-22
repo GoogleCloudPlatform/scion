@@ -43,6 +43,10 @@ const (
 // same-turn cancel / withdrawal checks (ptone/scion#12459 hook).
 const maxWithdrawnTurns = 256
 
+// maxInFlightSendingRequests bounds concurrent in-flight dispatches tracked in
+// Session.sendingRequests across speech, ui_gesture, and draft_confirmed callers.
+const maxInFlightSendingRequests = 32
+
 // DraftRef identifies a consumed draft revision for OriginDraftConfirmed sends.
 // All fields are mandatory and validated against the session's DraftSink before
 // dispatch.
@@ -771,6 +775,20 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 		s.mu.Unlock()
 		settleConsumedDraft(DraftOutcomeAborted, nil, "duplicate_in_flight_request")
 		return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID, Verdict: verdict}, nil
+	}
+	if len(s.sendingRequests) >= maxInFlightSendingRequests {
+		toolMsg, emitErr := s.emitGateToolResultLocked(in.RequestID, in.UtteranceID, in.ActionID, ToolOutcomeDenied, nil, string(DraftFailureRateLimited))
+		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "sending_requests_cap_exceeded")
+		notify := s.onOutboundReady
+		s.mu.Unlock()
+		settleConsumedDraft(DraftOutcomeFailed, nil, string(DraftFailureRateLimited))
+		if notify != nil {
+			notify()
+		}
+		if emitErr != nil {
+			return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID, Verdict: verdict}, emitErr
+		}
+		return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID, Verdict: verdict, ToolResult: &toolMsg}, nil
 	}
 	s.sendingRequests[dispatchReqID] = struct{}{}
 	auth, authErr := s.mintDispatchAuthorization(authKind, dispatchReqID, pinnedAgentID)

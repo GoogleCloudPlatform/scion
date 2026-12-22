@@ -779,8 +779,12 @@ func (p *SimProvider) RespondToReceipt(_ context.Context, _ string, receipt Tool
 			FrameCount: 8,
 		}, nil
 	case ToolOutcomeDenied:
+		target := strings.TrimSpace(receipt.Recipient)
+		if target == "" {
+			target = "that agent"
+		}
 		return SpokenResponse{
-			Text:       fmt.Sprintf("Cannot send to %s: %s.", receipt.Recipient, receipt.Reason),
+			Text:       fmt.Sprintf("Cannot send to %s: %s.", target, receipt.Reason),
 			FrameCount: 6,
 		}, nil
 	case ToolOutcomeUnknown:

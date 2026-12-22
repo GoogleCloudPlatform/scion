@@ -1134,3 +1134,103 @@ func TestBlankComposer_Amendment1_OfferAndSubmit(t *testing.T) {
 		t.Fatalf("expected compose rate limiting after burst, got 0 rate-limited responses")
 	}
 }
+
+// TestSendingRequestsAndDraftMapBounded verifies hard in-memory caps on both
+// Session.sendingRequests and Session.drafts.drafts.
+func TestSendingRequestsAndDraftMapBounded(t *testing.T) {
+	sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, nil)
+
+	// 1. Draft map stays bounded at maxRetainedDrafts across repeated creations.
+	for i := 0; i < maxRetainedDrafts+20; i++ {
+		_ = createTestDraft(t, sess, fmt.Sprintf("req_cap_%d", i), "build", "atlas", "the test passed", "Tell Build in Atlas the test passed")
+	}
+	sess.mu.Lock()
+	draftMapLen := len(sess.drafts.drafts)
+	sess.mu.Unlock()
+	if draftMapLen > maxRetainedDrafts {
+		t.Fatalf("drafts map grew to %d, want <= %d", draftMapLen, maxRetainedDrafts)
+	}
+
+	// 2. sendingRequests cap rejects overflow with ToolOutcomeDenied and 0 dispatches.
+	sess.mu.Lock()
+	for i := 0; i < maxInFlightSendingRequests; i++ {
+		sess.sendingRequests[fmt.Sprintf("inflight_%d", i)] = struct{}{}
+	}
+	sess.mu.Unlock()
+
+	res, err := disp.ResolveTarget(context.Background(), ResolveTargetRequest{PinnedAgentID: "build"})
+	if err != nil || res.Target == nil {
+		t.Fatalf("ResolveTarget: %+v %v", res, err)
+	}
+	in, err := NewUIGestureSendInput(UIGestureSendRequest{
+		TurnEpoch:         sess.Epoch(),
+		RequestID:         "req_overflow",
+		ActionID:          "act_overflow",
+		PinnedAgentID:     res.Target.AgentID,
+		PinnedFingerprint: res.Target.Fingerprint,
+		Body:              "overflow message",
+	})
+	if err != nil {
+		t.Fatalf("NewUIGestureSendInput: %v", err)
+	}
+	out, err := sess.GuardedSend(context.Background(), in)
+	if err != nil {
+		t.Fatalf("GuardedSend overflow: %v", err)
+	}
+	if out.Kind != SendOutcomeBlocked || out.ToolResult == nil || out.ToolResult.Outcome != ToolOutcomeDenied || out.ToolResult.Reason != string(DraftFailureRateLimited) {
+		t.Fatalf("expected blocked/denied(rate_limited) at sendingRequests cap, got %+v", out)
+	}
+	if disp.dispatchCount.Load() != 0 {
+		t.Fatalf("overflow at sendingRequests cap must produce 0 dispatches")
+	}
+}
+
+// TestSpeechOriginRecipientDenied_NoModelOnlyNameInNarration verifies that a
+// speech-origin denied recipient never echoes a model-only agent name in
+// tool.result or in policy-guarded spoken narration.
+func TestSpeechOriginRecipientDenied_NoModelOnlyNameInNarration(t *testing.T) {
+	sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, nil)
+	const canary = "canary-secret-agent"
+
+	out, err := sess.GuardedSend(context.Background(), SendInput{
+		Origin:    ground.OriginSpeech,
+		TurnEpoch: sess.Epoch(),
+		RequestID: "req_denied_speech",
+		Call: ground.ProposedCall{
+			TargetHint:  canary,
+			ProjectHint: "atlas",
+			Body:        "hello",
+		},
+		Evidence: &SealedEvidence{
+			Source: "openai_input_audio_transcription",
+			Text:   "Tell " + canary + " in Atlas hello",
+			Final:  true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("GuardedSend: %v", err)
+	}
+	if disp.dispatchCount.Load() != 0 {
+		t.Fatalf("denied speech must produce 0 dispatches")
+	}
+	if out.ToolResult != nil {
+		if out.ToolResult.Recipient != "" {
+			t.Fatalf("speech-origin denied tool.result must have empty Recipient, got %q", out.ToolResult.Recipient)
+		}
+		// Any model-proposed narration echoing the canary name must be overridden.
+		guarded, overridden := EnforceReceiptInvariant(*out.ToolResult, "Cannot send to "+canary+": permission denied.")
+		if !overridden {
+			t.Fatalf("expected narration echoing model-only name to be overridden, got %q", guarded)
+		}
+		if strings.Contains(strings.ToLower(guarded), canary) {
+			t.Fatalf("guarded narration leaked model-only name: %q", guarded)
+		}
+	}
+	msgs, _ := sess.DrainOutbound()
+	for _, m := range msgs {
+		raw, _ := MarshalMessage(m)
+		if strings.Contains(strings.ToLower(string(raw)), canary) {
+			t.Fatalf("outbound frame leaked model-only name: %s", raw)
+		}
+	}
+}
