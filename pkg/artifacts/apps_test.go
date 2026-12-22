@@ -1255,3 +1255,222 @@ func TestAppRespondRequest_IdempotentReplayAfterViewerAccessLoss(t *testing.T) {
 		})
 	}
 }
+
+func TestAppFinalize_InvalidManifestDiscardsPendingVersion(t *testing.T) {
+	for _, tb := range testBackends() {
+		t.Run(tb.name, func(t *testing.T) {
+			ctx := context.Background()
+			db, _ := tb.open(t)
+			st := NewStore(db, tb.driver)
+			if err := st.Init(ctx); err != nil {
+				t.Fatalf("Init: %v", err)
+			}
+
+			host := &appTestHost{
+				kind: PrincipalKindAgent,
+				ref:  "agent-1",
+				home: "proj-1",
+				perms: map[string]bool{
+					PermissionCreate:     true,
+					PermissionRead:       true,
+					PermissionAppPublish: true,
+					PermissionAppRespond: true,
+				},
+			}
+			local, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, Bucket: "b", LocalPath: t.TempDir()})
+			if err != nil {
+				t.Fatalf("storage.NewLocal: %v", err)
+			}
+			svc := NewService(host)
+			svc.SetStore(st)
+			svc.SetBlobStorage(local, "hub-1")
+			svc.SetAppHost(&stubAppHost{enabled: true})
+			h := svc.Handler()
+
+			publishAttempt := func(key, entry string, files map[string][]byte) (string, int, *httptest.ResponseRecorder) {
+				t.Helper()
+				manifestFiles := make([]ManifestFile, 0, len(files))
+				for name, body := range files {
+					sum := sha256.Sum256(body)
+					manifestFiles = append(manifestFiles, ManifestFile{
+						Path:   name,
+						Size:   int64(len(body)),
+						SHA256: hex.EncodeToString(sum[:]),
+					})
+				}
+				createBody, err := json.Marshal(CreateVersionRequest{
+					Title: "Dashboard",
+					Key:   key,
+					Scope: "proj-1",
+					Entry: entry,
+					Files: manifestFiles,
+				})
+				if err != nil {
+					t.Fatalf("marshal create request: %v", err)
+				}
+				req := httptest.NewRequest(http.MethodPost, RouteCollection, bytes.NewReader(createBody))
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+				if rec.Code != http.StatusCreated {
+					t.Fatalf("POST %s (key=%s): status = %d body=%s, want 201", RouteCollection, key, rec.Code, rec.Body.String())
+				}
+				var pend PendingVersionResponse
+				if err := json.Unmarshal(rec.Body.Bytes(), &pend); err != nil {
+					t.Fatalf("decode pending response: %v", err)
+				}
+				artID := pend.Artifact.ID
+				seq := pend.Version.Seq
+
+				for _, p := range pend.Upload.Required {
+					body := files[p]
+					sum := sha256.Sum256(body)
+					putReq := httptest.NewRequest(http.MethodPut, RouteByID+artID+"/versions/"+itoa(seq)+"/files/"+p, bytes.NewReader(body))
+					putReq.Header.Set("Content-Digest", "sha-256="+hex.EncodeToString(sum[:]))
+					putRec := httptest.NewRecorder()
+					h.ServeHTTP(putRec, putReq)
+					if putRec.Code != http.StatusNoContent {
+						t.Fatalf("PUT file %s: status = %d body=%s, want 204", p, putRec.Code, putRec.Body.String())
+					}
+				}
+
+				finReq := httptest.NewRequest(http.MethodPost, RouteByID+artID+"/versions/"+itoa(seq)+"/finalize", strings.NewReader(`{"app":true}`))
+				finReq.Header.Set("Content-Type", "application/json")
+				finRec := httptest.NewRecorder()
+				h.ServeHTTP(finRec, finReq)
+				return artID, seq, finRec
+			}
+
+			validHTML := []byte("<!doctype html><html><body>Dashboard</body></html>")
+			validManifest := []byte(`{"schemaVersion":1,"entry":"index.html","actions":[{"name":"explainVariance","label":"Explain variance","mode":"typed","input":{"quarter":{"enum":["Q1","Q2","Q3","Q4"]}},"output":{"explanation":{"type":"string","maxLength":2000}}}]}`)
+
+			invalidCases := []struct {
+				name       string
+				entry      string
+				files      map[string][]byte
+				wantStatus int
+				wantCode   string
+			}{
+				{
+					name:       "bad schemaVersion",
+					entry:      "index.html",
+					files:      map[string][]byte{"index.html": validHTML, AppManifestFilename: []byte(`{"schemaVersion":2,"entry":"index.html","actions":[]}`)},
+					wantStatus: http.StatusBadRequest,
+					wantCode:   "invalid_app_manifest",
+				},
+				{
+					name:       "entry mismatch",
+					entry:      "index.html",
+					files:      map[string][]byte{"index.html": validHTML, AppManifestFilename: []byte(`{"schemaVersion":1,"entry":"other.html","actions":[{"name":"a","label":"A","mode":"typed","input":{"x":{"type":"boolean"}},"output":{"y":{"type":"boolean"}}}]}`)},
+					wantStatus: http.StatusBadRequest,
+					wantCode:   "invalid_app_manifest",
+				},
+				{
+					name:       "missing scion-app.json",
+					entry:      "index.html",
+					files:      map[string][]byte{"index.html": validHTML},
+					wantStatus: http.StatusBadRequest,
+					wantCode:   "invalid_app_manifest",
+				},
+				{
+					name:       "non-HTML entry",
+					entry:      "README.md",
+					files:      map[string][]byte{"README.md": []byte("# Hello"), AppManifestFilename: []byte(`{"schemaVersion":1,"entry":"README.md","actions":[{"name":"a","label":"A","mode":"typed","input":{"x":{"type":"boolean"}},"output":{"y":{"type":"boolean"}}}]}`)},
+					wantStatus: http.StatusBadRequest,
+					wantCode:   "invalid_app_manifest",
+				},
+				{
+					name:       "oversized manifest",
+					entry:      "index.html",
+					files:      map[string][]byte{"index.html": validHTML, AppManifestFilename: bytes.Repeat([]byte(" "), MaxAppManifestBytes+1)},
+					wantStatus: http.StatusRequestEntityTooLarge,
+					wantCode:   "payload_too_large",
+				},
+			}
+
+			// Exceed MaxPendingVersions (4) with 5 invalid attempts under the same key,
+			// then verify a 6th valid attempt publishes cleanly without 409 too_many_pending.
+			const key = "variance-app"
+			var artID string
+			for i, tc := range invalidCases {
+				id, seq, finRec := publishAttempt(key, tc.entry, tc.files)
+				if artID == "" {
+					artID = id
+				} else if id != artID {
+					t.Fatalf("attempt %d (%s): artifact id = %s, want %s", i+1, tc.name, id, artID)
+				}
+				if finRec.Code != tc.wantStatus || errCode(t, finRec) != tc.wantCode {
+					t.Fatalf("attempt %d (%s): finalize = %d %q (%s), want %d %q",
+						i+1, tc.name, finRec.Code, errCode(t, finRec), finRec.Body.String(), tc.wantStatus, tc.wantCode)
+				}
+				v, err := st.GetVersion(ctx, artID, seq)
+				if err != nil {
+					t.Fatalf("attempt %d (%s): GetVersion(%d): %v", i+1, tc.name, seq, err)
+				}
+				if v.State != VersionStateFailed {
+					t.Fatalf("attempt %d (%s): version state = %q, want %q", i+1, tc.name, v.State, VersionStateFailed)
+				}
+				if v.FailReason != "invalid_app_manifest" {
+					t.Fatalf("attempt %d (%s): fail_reason = %q, want %q", i+1, tc.name, v.FailReason, "invalid_app_manifest")
+				}
+				verFiles, err := st.ListFiles(ctx, v.ID)
+				if err != nil {
+					t.Fatalf("attempt %d (%s): ListFiles: %v", i+1, tc.name, err)
+				}
+				if len(verFiles) != 0 {
+					t.Fatalf("attempt %d (%s): expected manifest files to be dropped on discard, got %d", i+1, tc.name, len(verFiles))
+				}
+			}
+
+			// 6th attempt with valid manifest succeeds under the same key.
+			id, seq, finRec := publishAttempt(key, "index.html", map[string][]byte{
+				"index.html":        validHTML,
+				AppManifestFilename: validManifest,
+			})
+			if id != artID {
+				t.Fatalf("valid attempt artifact id = %s, want %s", id, artID)
+			}
+			if finRec.Code != http.StatusOK {
+				t.Fatalf("valid attempt finalize = %d %s, want 200", finRec.Code, finRec.Body.String())
+			}
+			if seq != len(invalidCases)+1 {
+				t.Fatalf("valid attempt seq = %d, want %d", seq, len(invalidCases)+1)
+			}
+			a, err := st.GetArtifact(ctx, artID)
+			if err != nil || a.CurrentSeq != seq {
+				t.Fatalf("GetArtifact after valid publish: art=%+v err=%v, want CurrentSeq=%d", a, err, seq)
+			}
+			v, err := st.GetVersion(ctx, artID, seq)
+			if err != nil || v.State != VersionStateReady {
+				t.Fatalf("GetVersion(%d) = %+v err=%v, want ready", seq, v, err)
+			}
+			appVer, err := st.GetAppVersion(ctx, artID, seq)
+			if err != nil || appVer == nil {
+				t.Fatalf("GetAppVersion(%s, %d) = %+v err=%v, want registered app version", artID, seq, appVer, err)
+			}
+
+			// Version history reports the ready version and the 5 discarded attempts.
+			listReq := httptest.NewRequest(http.MethodGet, RouteByID+artID+"/versions", nil)
+			listRec := httptest.NewRecorder()
+			h.ServeHTTP(listRec, listReq)
+			if listRec.Code != http.StatusOK {
+				t.Fatalf("GET versions: status = %d body=%s, want 200", listRec.Code, listRec.Body.String())
+			}
+			var hist VersionListResponse
+			if err := json.Unmarshal(listRec.Body.Bytes(), &hist); err != nil {
+				t.Fatalf("decode version history: %v", err)
+			}
+			if len(hist.Versions) != 1 || hist.Versions[0].Seq != seq {
+				t.Fatalf("ready versions = %+v, want 1 version seq=%d", hist.Versions, seq)
+			}
+			if len(hist.Discarded) != len(invalidCases) {
+				t.Fatalf("discarded versions = %d, want %d", len(hist.Discarded), len(invalidCases))
+			}
+			for _, d := range hist.Discarded {
+				if d.Reason != "invalid_app_manifest" {
+					t.Fatalf("discarded seq %d reason = %q, want %q", d.Seq, d.Reason, "invalid_app_manifest")
+				}
+			}
+		})
+	}
+}

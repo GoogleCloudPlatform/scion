@@ -235,6 +235,161 @@ func TestArtifactPublishApp_RejectsUnsupportedModes(t *testing.T) {
 	}
 }
 
+func TestArtifactPublishApp_PreValidatesManifestLocally(t *testing.T) {
+	validHTML := []byte("<!doctype html><html><body>Dashboard</body></html>")
+	validManifest := []byte(`{"schemaVersion":1,"entry":"index.html","actions":[{"name":"explainVariance","label":"Explain variance","mode":"typed","input":{"quarter":{"enum":["Q1","Q2","Q3","Q4"]}},"output":{"explanation":{"type":"string","maxLength":2000}}}]}`)
+
+	makeBundle := func(t *testing.T, files map[string][]byte) string {
+		t.Helper()
+		dir := t.TempDir()
+		for name, body := range files {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, name), body, 0o644))
+		}
+		return dir
+	}
+
+	cases := []struct {
+		name      string
+		files     map[string][]byte
+		entry     string
+		wantError string
+	}{
+		{
+			name:      "missing scion-app.json",
+			files:     map[string][]byte{"index.html": validHTML},
+			wantError: "scion-app.json",
+		},
+		{
+			name:      "invalid schemaVersion",
+			files:     map[string][]byte{"index.html": validHTML, "scion-app.json": []byte(`{"schemaVersion":2,"entry":"index.html","actions":[]}`)},
+			wantError: "schemaVersion",
+		},
+		{
+			name:      "malformed JSON",
+			files:     map[string][]byte{"index.html": validHTML, "scion-app.json": []byte(`{not json`)},
+			wantError: "scion-app.json",
+		},
+		{
+			name:      "entry mismatch",
+			files:     map[string][]byte{"index.html": validHTML, "scion-app.json": []byte(`{"schemaVersion":1,"entry":"other.html","actions":[{"name":"a","label":"A","mode":"typed","input":{"x":{"type":"boolean"}},"output":{"y":{"type":"boolean"}}}]}`)},
+			wantError: "entry",
+		},
+		{
+			name:      "non-HTML entry",
+			files:     map[string][]byte{"README.md": []byte("# hi"), "scion-app.json": []byte(`{"schemaVersion":1,"entry":"README.md","actions":[{"name":"a","label":"A","mode":"typed","input":{"x":{"type":"boolean"}},"output":{"y":{"type":"boolean"}}}]}`)},
+			entry:     "README.md",
+			wantError: "HTML",
+		},
+		{
+			name:      "oversized manifest",
+			files:     map[string][]byte{"index.html": validHTML, "scion-app.json": bytes.Repeat([]byte(" "), artifacts.MaxAppManifestBytes+1)},
+			wantError: "exceeds",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run("publishBundle/"+tc.name, func(t *testing.T) {
+			var createCalls int
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				createCalls++
+				http.Error(w, "should not be called", http.StatusInternalServerError)
+			}))
+			defer srv.Close()
+
+			c, err := hubclient.New(srv.URL)
+			require.NoError(t, err)
+
+			dir := makeBundle(t, tc.files)
+			var out, errOut bytes.Buffer
+			err = publishBundle(context.Background(), c.Artifacts(), &out, &errOut, srv.URL, dir, bundlePublishOptions{
+				Title: "Q4 dashboard",
+				Key:   "q4-dash",
+				Scope: "proj-1",
+				Entry: tc.entry,
+				App:   true,
+			})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantError)
+			assert.Zero(t, createCalls, "invalid manifest must be rejected before creating a pending version on the hub")
+		})
+	}
+
+	t.Run("publishVersionOf/invalid manifest rejected before CreateVersion", func(t *testing.T) {
+		var createCalls int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/artifacts/"+testAppArtifactID {
+				_, _ = io.WriteString(w, `{"artifact":{"id":"`+testAppArtifactID+`","scopeRef":"proj-1","currentSeq":1},"version":{"seq":1,"entry":"index.html","files":[]}}`)
+				return
+			}
+			createCalls++
+			http.Error(w, "should not create version", http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+
+		c, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+
+		dir := makeBundle(t, map[string][]byte{
+			"index.html":     validHTML,
+			"scion-app.json": []byte(`{"schemaVersion":2,"entry":"index.html","actions":[]}`),
+		})
+		var out, errOut bytes.Buffer
+		err = publishVersionOf(context.Background(), c.Artifacts(), &out, &errOut, srv.URL, dir, artifacts.FormatRef(testAppArtifactID, 0), bundlePublishOptions{
+			Scope: "proj-1",
+			App:   true,
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "schemaVersion")
+		assert.Zero(t, createCalls, "invalid manifest must be rejected before POST /versions")
+	})
+
+	t.Run("repeated invalid manifests then valid publish under same key", func(t *testing.T) {
+		var createCalls int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/artifacts":
+				createCalls++
+				_, _ = io.WriteString(w, `{"artifact":{"id":"`+testAppArtifactID+`","scopeRef":"proj-1","currentSeq":0},"version":{"seq":1},"upload":{"required":["index.html","scion-app.json"]}}`)
+			case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/artifacts/"+testAppArtifactID+"/versions/1/files/"):
+				w.WriteHeader(http.StatusNoContent)
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/artifacts/"+testAppArtifactID+"/versions/1/finalize":
+				_, _ = io.WriteString(w, `{"artifact":{"id":"`+testAppArtifactID+`","scopeRef":"proj-1","currentSeq":1},"version":{"seq":1}}`)
+			default:
+				http.Error(w, "unexpected route "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		c, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+
+		dir := makeBundle(t, map[string][]byte{
+			"index.html":     validHTML,
+			"scion-app.json": []byte(`{"schemaVersion":2,"entry":"index.html","actions":[]}`),
+		})
+		opts := bundlePublishOptions{Title: "Q4 dashboard", Key: "q4-dash", Scope: "proj-1", App: true}
+		for i := 0; i < artifacts.MaxPendingVersions+2; i++ {
+			var out, errOut bytes.Buffer
+			err := publishBundle(context.Background(), c.Artifacts(), &out, &errOut, srv.URL, dir, opts)
+			require.Error(t, err)
+		}
+		assert.Zero(t, createCalls, "invalid local manifests must not hit the hub")
+
+		// Fix manifest and publish under the same key.
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "scion-app.json"), validManifest, 0o644))
+		var out, errOut bytes.Buffer
+		require.NoError(t, publishBundle(context.Background(), c.Artifacts(), &out, &errOut, srv.URL, dir, opts))
+		assert.Equal(t, 1, createCalls)
+	})
+
+	t.Run("discardReasonText describes invalid_app_manifest", func(t *testing.T) {
+		got := discardReasonText(artifacts.FailReasonInvalidAppManifest)
+		assert.Contains(t, got, "scion-app.json")
+	})
+}
+
 func TestArtifactAppGet(t *testing.T) {
 	t.Run("active request text output", func(t *testing.T) {
 		svc := &stubAppArtifactService{

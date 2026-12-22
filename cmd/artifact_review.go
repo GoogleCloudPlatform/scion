@@ -104,6 +104,11 @@ func publishToArtifact(ctx context.Context, svc hubclient.ArtifactService, out, 
 		if req.Entry, err = bundleEntry(files, entry); err != nil {
 			return err
 		}
+		if opts.App {
+			if err := validateLocalAppBundle(files, req.Entry); err != nil {
+				return err
+			}
+		}
 	}
 	byPath := make(map[string]*localFile, len(files))
 	for i := range files {

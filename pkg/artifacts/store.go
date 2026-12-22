@@ -251,6 +251,9 @@ const (
 	// FailReasonExpired: the upload was abandoned and reaped after
 	// PendingVersionTTL.
 	FailReasonExpired = "expired"
+	// FailReasonInvalidAppManifest: an interactive app version failed
+	// scion-app.json or HTML entry validation on finalize.
+	FailReasonInvalidAppManifest = "invalid_app_manifest"
 	// FailReasonDiscarded is reported for a failed version recorded before
 	// reasons were stored.
 	FailReasonDiscarded = "discarded"
