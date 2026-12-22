@@ -526,7 +526,7 @@ func (a *colocatedFlatActivator) Activate(ctx context.Context, c brokerhost.Cand
 			fmt.Errorf("flat Runtime Broker instance %q: the Hub's broker authentication service is not available", c.Instance.Key))
 	}
 	var secretKeyB64 string
-	if reuseEmbeddedSecret {
+	if reuseEmbeddedSecret && row.CreatedBy == "" {
 		secretKeyB64, err = authSvc.EnsureEmbeddedBrokerSecret(ctx, row.ID)
 	} else {
 		secretKeyB64, err = authSvc.ReplaceBrokerSecret(ctx, row.ID)
