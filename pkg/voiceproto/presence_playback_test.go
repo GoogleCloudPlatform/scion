@@ -629,6 +629,10 @@ type stubDispatcher struct {
 	calls       int
 }
 
+func (d *stubDispatcher) ResolveTarget(_ context.Context, _ ResolveTargetRequest) (ResolveTargetResult, error) {
+	return ResolveTargetResult{Outcome: ResolveOutcomeDenied, Reason: "not implemented"}, nil
+}
+
 func (d *stubDispatcher) Dispatch(ctx context.Context, req DispatchRequest) (DispatchReceipt, error) {
 	d.calls++
 	return d.dispatchFn(ctx, req)

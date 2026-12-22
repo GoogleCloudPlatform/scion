@@ -99,6 +99,10 @@ func (p *blockingReceiptProvider) SynthesizeSpeech(_ context.Context, _ string, 
 
 type stubReceiptDispatcher struct{}
 
+func (d *stubReceiptDispatcher) ResolveTarget(_ context.Context, _ voiceproto.ResolveTargetRequest) (voiceproto.ResolveTargetResult, error) {
+	return voiceproto.ResolveTargetResult{Outcome: voiceproto.ResolveOutcomeDenied, Reason: "not implemented"}, nil
+}
+
 func (d *stubReceiptDispatcher) Dispatch(_ context.Context, req voiceproto.DispatchRequest) (voiceproto.DispatchReceipt, error) {
 	return voiceproto.DispatchReceipt{
 		RequestID: req.RequestID,

@@ -19,9 +19,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"unicode"
 )
 
 // UtteranceRequest is the Hub-internal input passed to a Provider for a committed utterance.
@@ -76,6 +78,15 @@ type DispatchRequest struct {
 	TargetHint  string
 	ProjectHint string
 	Body        string
+	// PinnedAgentID and PinnedFingerprint, when PinnedAgentID is non-empty,
+	// direct Hub dispatch to verify and send to the pinned destination rather
+	// than re-resolving by hints.
+	PinnedAgentID     string
+	PinnedFingerprint string
+	// Authorization is the session-bound, single-use token minted by Session.
+	// Hub delegateDispatcher and DispatchDelegate refuse calls without a valid
+	// Authorization.
+	Authorization *DispatchAuthorization
 }
 
 // DispatchReceipt is the Hub's authoritative result for a DispatchRequest.
@@ -91,6 +102,9 @@ type DispatchReceipt struct {
 
 // Dispatcher abstracts Hub message routing, authorization, and idempotent dispatch.
 type Dispatcher interface {
+	// ResolveTarget performs a read-only strict voice resolution against the
+	// caller's live authorized directory (or verifies a pinned destination).
+	ResolveTarget(ctx context.Context, req ResolveTargetRequest) (ResolveTargetResult, error)
 	Dispatch(ctx context.Context, req DispatchRequest) (DispatchReceipt, error)
 	Reconcile(ctx context.Context, requestID string) (DispatchReceipt, error)
 }
@@ -171,6 +185,195 @@ func (d *SimDispatcher) ForceUnknown(requestID string, reconciled *DispatchRecei
 	if reconciled != nil {
 		d.reconcileAsByReq[requestID] = *reconciled
 	}
+}
+
+// ResolveTarget performs a read-only strict voice resolution against the
+// simulator's authorized agents, or verifies a pinned destination.
+func (d *SimDispatcher) ResolveTarget(_ context.Context, req ResolveTargetRequest) (ResolveTargetResult, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if pinnedID := strings.TrimSpace(req.PinnedAgentID); pinnedID != "" {
+		for _, a := range d.agents {
+			if !a.Allowed || a.AgentID != pinnedID {
+				continue
+			}
+			fp := computeSimFingerprint(a)
+			if req.PinnedFingerprint != "" && fp != req.PinnedFingerprint {
+				return ResolveTargetResult{
+					Outcome: ResolveOutcomeStaleDestination,
+					Reason:  "pinned destination changed; confirmation required",
+				}, nil
+			}
+			return ResolveTargetResult{
+				Outcome:   ResolveOutcomeResolved,
+				MatchKind: MatchKindExact,
+				Target: &ResolvedTarget{
+					AgentID:     a.AgentID,
+					AgentSlug:   a.AgentID,
+					DisplayName: a.DisplayName,
+					ProjectID:   a.Project,
+					ProjectSlug: a.Project,
+					ProjectName: a.Project,
+					MatchKind:   MatchKindExact,
+					Fingerprint: fp,
+				},
+			}, nil
+		}
+		return ResolveTargetResult{
+			Outcome: ResolveOutcomeDenied,
+			Reason:  "no accessible agent matched request",
+		}, nil
+	}
+
+	tNorm := strings.ToLower(strings.TrimSpace(req.TargetHint))
+	pNorm := strings.ToLower(strings.TrimSpace(req.ProjectHint))
+	if tNorm == "" {
+		return ResolveTargetResult{
+			Outcome: ResolveOutcomeDenied,
+			Reason:  "no accessible agent matched request",
+		}, nil
+	}
+
+	tTokens := simTokenizeSpoken(tNorm)
+	pTokens := simTokenizeSpoken(pNorm)
+
+	var exact, token, substring []DirectoryAgent
+	for _, a := range d.agents {
+		if !a.Allowed {
+			continue
+		}
+		if pNorm != "" && !simMatchesProject(a.Project, pNorm, pTokens) {
+			continue
+		}
+		idLower := strings.ToLower(a.AgentID)
+		dispLower := strings.ToLower(strings.TrimSpace(a.DisplayName))
+		idTokens := simTokenizeSpoken(idLower)
+		dispTokens := simTokenizeSpoken(dispLower)
+
+		if idLower == tNorm || (dispLower != "" && dispLower == tNorm) ||
+			(len(tTokens) > 0 && (slices.Equal(idTokens, tTokens) || (len(dispTokens) > 0 && slices.Equal(dispTokens, tTokens)))) {
+			exact = append(exact, a)
+			continue
+		}
+		if len(tTokens) > 0 && (simHasContiguousTokens(idTokens, tTokens) || simHasContiguousTokens(dispTokens, tTokens)) {
+			token = append(token, a)
+			continue
+		}
+		if strings.Contains(idLower, tNorm) || (dispLower != "" && strings.Contains(dispLower, tNorm)) {
+			substring = append(substring, a)
+		}
+	}
+
+	sortAgents := func(list []DirectoryAgent) {
+		sort.Slice(list, func(i, j int) bool {
+			if list[i].Project != list[j].Project {
+				return list[i].Project < list[j].Project
+			}
+			return list[i].AgentID < list[j].AgentID
+		})
+	}
+	toCandidates := func(list []DirectoryAgent) []RecipientCandidate {
+		cands := make([]RecipientCandidate, 0, len(list))
+		for _, a := range list {
+			cands = append(cands, RecipientCandidate{
+				AgentID:     a.AgentID,
+				Project:     a.Project,
+				DisplayName: a.DisplayName,
+			})
+		}
+		return cands
+	}
+	finalize := func(list []DirectoryAgent, kind MatchKind) ResolveTargetResult {
+		sortAgents(list)
+		if len(list) == 1 {
+			a := list[0]
+			return ResolveTargetResult{
+				Outcome:   ResolveOutcomeResolved,
+				MatchKind: kind,
+				Target: &ResolvedTarget{
+					AgentID:     a.AgentID,
+					AgentSlug:   a.AgentID,
+					DisplayName: a.DisplayName,
+					ProjectID:   a.Project,
+					ProjectSlug: a.Project,
+					ProjectName: a.Project,
+					MatchKind:   kind,
+					Fingerprint: computeSimFingerprint(a),
+				},
+			}
+		}
+		return ResolveTargetResult{
+			Outcome:    ResolveOutcomeAmbiguous,
+			MatchKind:  kind,
+			Candidates: toCandidates(list),
+			Reason:     "multiple accessible agents matched; clarification required",
+		}
+	}
+
+	if len(exact) > 0 {
+		return finalize(exact, MatchKindExact), nil
+	}
+	if len(token) > 0 {
+		return finalize(token, MatchKindToken), nil
+	}
+	if len(substring) > 0 {
+		sortAgents(substring)
+		outcome := ResolveOutcomeSubstringOnly
+		reason := "substring-only match requires confirmation or clarification"
+		if len(substring) > 1 {
+			outcome = ResolveOutcomeAmbiguous
+			reason = "multiple accessible agents matched; clarification required"
+		}
+		return ResolveTargetResult{
+			Outcome:    outcome,
+			MatchKind:  MatchKindSubstring,
+			Candidates: toCandidates(substring),
+			Reason:     reason,
+		}, nil
+	}
+	return ResolveTargetResult{
+		Outcome: ResolveOutcomeDenied,
+		Reason:  "no accessible agent matched request",
+	}, nil
+}
+
+func simMatchesProject(project, pNorm string, pTokens []string) bool {
+	if strings.ToLower(project) == pNorm {
+		return true
+	}
+	return len(pTokens) > 0 && slices.Equal(simTokenizeSpoken(project), pTokens)
+}
+
+func simTokenizeSpoken(s string) []string {
+	var tokens []string
+	var cur strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			cur.WriteRune(r)
+			continue
+		}
+		if cur.Len() > 0 {
+			tokens = append(tokens, cur.String())
+			cur.Reset()
+		}
+	}
+	if cur.Len() > 0 {
+		tokens = append(tokens, cur.String())
+	}
+	return tokens
+}
+
+func simHasContiguousTokens(haystack, needle []string) bool {
+	if len(needle) == 0 || len(needle) > len(haystack) {
+		return false
+	}
+	for i := 0; i <= len(haystack)-len(needle); i++ {
+		if slices.Equal(haystack[i:i+len(needle)], needle) {
+			return true
+		}
+	}
+	return false
 }
 
 // Dispatch routes and persists a message idempotently by req.RequestID.

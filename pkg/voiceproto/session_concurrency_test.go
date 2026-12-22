@@ -538,6 +538,10 @@ type countingDispatcher struct {
 	receipt DispatchReceipt
 }
 
+func (d *countingDispatcher) ResolveTarget(_ context.Context, _ ResolveTargetRequest) (ResolveTargetResult, error) {
+	return ResolveTargetResult{Outcome: ResolveOutcomeDenied, Reason: "not implemented"}, nil
+}
+
 func (d *countingDispatcher) Dispatch(_ context.Context, req DispatchRequest) (DispatchReceipt, error) {
 	d.mu.Lock()
 	d.calls++

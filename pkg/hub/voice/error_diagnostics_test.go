@@ -86,6 +86,10 @@ type stubDiagnosticDispatcher struct {
 	err     error
 }
 
+func (d *stubDiagnosticDispatcher) ResolveTarget(_ context.Context, _ voiceproto.ResolveTargetRequest) (voiceproto.ResolveTargetResult, error) {
+	return voiceproto.ResolveTargetResult{Outcome: voiceproto.ResolveOutcomeDenied, Reason: "not implemented"}, nil
+}
+
 func (d *stubDiagnosticDispatcher) Dispatch(_ context.Context, req voiceproto.DispatchRequest) (voiceproto.DispatchReceipt, error) {
 	rec := d.receipt
 	if rec.RequestID == "" {

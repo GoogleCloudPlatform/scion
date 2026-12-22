@@ -16,12 +16,16 @@ package delegate
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 
@@ -92,14 +96,65 @@ type AuthorizedAgent struct {
 	ProjectName string
 }
 
+// MatchKind classifies how a target hint matched an authorized agent.
+type MatchKind string
+
+const (
+	MatchKindNone      MatchKind = ""
+	MatchKindExact     MatchKind = "exact"
+	MatchKindToken     MatchKind = "token"
+	MatchKindSubstring MatchKind = "substring"
+)
+
+// ResolveOptions controls target resolution strictness.
+type ResolveOptions struct {
+	// Voice enables strict voice-mode resolution: spoken-name, display-name,
+	// and project collisions always surface as ambiguous, and substring-only
+	// matches are returned as non-authoritative candidates rather than a
+	// resolved auto-send Target.
+	Voice bool
+}
+
 // TargetResolution is the outcome of resolving a model-supplied target/project
 // hint strictly against the caller's live authorized agents.
 type TargetResolution struct {
-	Target     *AuthorizedAgent
-	Candidates []AuthorizedAgent
-	Ambiguous  bool
-	Denied     bool
-	Reason     string
+	Target           *AuthorizedAgent
+	Candidates       []AuthorizedAgent
+	MatchKind        MatchKind
+	Fingerprint      string
+	Ambiguous        bool
+	Denied           bool
+	StaleDestination bool
+	Reason           string
+}
+
+// TargetFingerprint computes a deterministic SHA-256 hex digest over the
+// destination's identity and display labels (agent ID, slug, name; project ID,
+// slug, name). Confirm-time verification compares this fingerprint against the
+// live authorized agent so renamed or moved destinations fail as stale.
+func TargetFingerprint(entry AuthorizedAgent) string {
+	if entry.Agent == nil {
+		return ""
+	}
+	return ComputeTargetFingerprint(
+		entry.Agent.ID,
+		entry.Agent.Slug,
+		entry.Agent.Name,
+		entry.Agent.ProjectID,
+		entry.ProjectSlug,
+		entry.ProjectName,
+	)
+}
+
+// ComputeTargetFingerprint computes the destination fingerprint from raw
+// identity and label fields using length-prefixed encoding to avoid delimiter
+// collisions.
+func ComputeTargetFingerprint(agentID, agentSlug, agentName, projectID, projectSlug, projectName string) string {
+	h := sha256.New()
+	for _, field := range []string{agentID, agentSlug, agentName, projectID, projectSlug, projectName} {
+		_, _ = fmt.Fprintf(h, "%d:%s|", len(field), field)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // DelegateRequestKey formats the owner-scoped durable idempotency key stored on
@@ -484,8 +539,19 @@ func (h *Handlers) ListAuthorizedAgents(ctx context.Context, caller principal.Id
 // ResolveAuthorizedTarget resolves model-supplied target_hint and project_hint
 // strictly against the caller's live authorized agents. Unauthorized or
 // non-existent targets fail closed identically without disclosing cross-project
-// existence.
+// existence. Non-Voice callers preserve existing permissive substring matching.
 func (h *Handlers) ResolveAuthorizedTarget(ctx context.Context, caller principal.Identity, targetHint, projectHint string) (*TargetResolution, error) {
+	return h.ResolveAuthorizedTargetWithOptions(ctx, caller, targetHint, projectHint, ResolveOptions{})
+}
+
+// ResolveAuthorizedTargetWithOptions resolves target_hint and project_hint
+// against the caller's live authorized agents with caller-specified strictness.
+// When opts.Voice is true:
+//   - spoken-name/display-name and project collisions always return Ambiguous;
+//   - exact and whole-token matches take precedence over substring matches;
+//   - substring-only matches are returned only in Candidates (Target is nil) so
+//     they can assist search without authorizing an auto-send.
+func (h *Handlers) ResolveAuthorizedTargetWithOptions(ctx context.Context, caller principal.Identity, targetHint, projectHint string, opts ResolveOptions) (*TargetResolution, error) {
 	authorized, err := h.ListAuthorizedAgents(ctx, caller)
 	if err != nil {
 		return nil, err
@@ -500,6 +566,56 @@ func (h *Handlers) ResolveAuthorizedTarget(ctx context.Context, caller principal
 		}, nil
 	}
 
+	if !opts.Voice {
+		return resolvePermissive(authorized, tNorm, pNorm), nil
+	}
+	return resolveVoiceStrict(authorized, tNorm, pNorm), nil
+}
+
+// VerifyPinnedTarget re-checks a previously pinned destination by AgentID and
+// expected Fingerprint against the caller's live authorized directory without
+// re-resolving by hints. Revoked, deleted, or unauthorized targets fail closed
+// with the same denied reason (no existence leak). A fingerprint mismatch
+// marks StaleDestination so confirm-time callers reject stale drafts.
+func (h *Handlers) VerifyPinnedTarget(ctx context.Context, caller principal.Identity, agentID, expectedFingerprint string) (*TargetResolution, error) {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return &TargetResolution{
+			Denied: true,
+			Reason: "no accessible agent matched request",
+		}, nil
+	}
+	authorized, err := h.ListAuthorizedAgents(ctx, caller)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range authorized {
+		if entry.Agent == nil || entry.Agent.ID != agentID {
+			continue
+		}
+		fp := TargetFingerprint(entry)
+		if expectedFingerprint != "" && fp != expectedFingerprint {
+			return &TargetResolution{
+				Denied:           true,
+				StaleDestination: true,
+				Fingerprint:      fp,
+				Reason:           "pinned destination changed; confirmation required",
+			}, nil
+		}
+		target := entry
+		return &TargetResolution{
+			Target:      &target,
+			MatchKind:   MatchKindExact,
+			Fingerprint: fp,
+		}, nil
+	}
+	return &TargetResolution{
+		Denied: true,
+		Reason: "no accessible agent matched request",
+	}, nil
+}
+
+func resolvePermissive(authorized []AuthorizedAgent, tNorm, pNorm string) *TargetResolution {
 	var exact []AuthorizedAgent
 	var partial []AuthorizedAgent
 	for _, entry := range authorized {
@@ -519,8 +635,10 @@ func (h *Handlers) ResolveAuthorizedTarget(ctx context.Context, caller principal
 	}
 
 	matches := exact
+	matchKind := MatchKindExact
 	if len(matches) == 0 {
 		matches = partial
+		matchKind = MatchKindSubstring
 	}
 
 	switch len(matches) {
@@ -528,18 +646,96 @@ func (h *Handlers) ResolveAuthorizedTarget(ctx context.Context, caller principal
 		return &TargetResolution{
 			Denied: true,
 			Reason: "no accessible agent matched request",
-		}, nil
+		}
 	case 1:
 		target := matches[0]
 		return &TargetResolution{
-			Target: &target,
-		}, nil
+			Target:      &target,
+			MatchKind:   matchKind,
+			Fingerprint: TargetFingerprint(target),
+		}
 	default:
 		return &TargetResolution{
 			Ambiguous:  true,
 			Candidates: matches,
+			MatchKind:  matchKind,
 			Reason:     "multiple accessible agents matched; clarification required",
-		}, nil
+		}
+	}
+}
+
+func resolveVoiceStrict(authorized []AuthorizedAgent, tNorm, pNorm string) *TargetResolution {
+	tTokens := tokenizeSpoken(tNorm)
+	pTokens := tokenizeSpoken(pNorm)
+
+	var exact []AuthorizedAgent
+	var token []AuthorizedAgent
+	var substring []AuthorizedAgent
+
+	for _, entry := range authorized {
+		if pNorm != "" && !matchesProjectHintVoice(entry, pNorm, pTokens) {
+			continue
+		}
+		idLower := strings.ToLower(entry.Agent.ID)
+		slugLower := strings.ToLower(entry.Agent.Slug)
+		nameLower := strings.ToLower(entry.Agent.Name)
+		slugTokens := tokenizeSpoken(slugLower)
+		nameTokens := tokenizeSpoken(nameLower)
+
+		if idLower == tNorm || slugLower == tNorm || nameLower == tNorm ||
+			(len(tTokens) > 0 && (slices.Equal(slugTokens, tTokens) || slices.Equal(nameTokens, tTokens))) {
+			exact = append(exact, entry)
+			continue
+		}
+		if len(tTokens) > 0 && (hasContiguousTokens(slugTokens, tTokens) || hasContiguousTokens(nameTokens, tTokens)) {
+			token = append(token, entry)
+			continue
+		}
+		if strings.Contains(slugLower, tNorm) || strings.Contains(nameLower, tNorm) {
+			substring = append(substring, entry)
+		}
+	}
+
+	if len(exact) > 0 {
+		return finalizeVoiceMatches(exact, MatchKindExact)
+	}
+	if len(token) > 0 {
+		return finalizeVoiceMatches(token, MatchKindToken)
+	}
+	if len(substring) > 0 {
+		// Substring-only matches are returned as search candidates only and
+		// never populate Target (cannot auto-send).
+		res := &TargetResolution{
+			Candidates: substring,
+			MatchKind:  MatchKindSubstring,
+			Reason:     "substring-only match requires confirmation or clarification",
+		}
+		if len(substring) > 1 {
+			res.Ambiguous = true
+			res.Reason = "multiple accessible agents matched; clarification required"
+		}
+		return res
+	}
+	return &TargetResolution{
+		Denied: true,
+		Reason: "no accessible agent matched request",
+	}
+}
+
+func finalizeVoiceMatches(matches []AuthorizedAgent, kind MatchKind) *TargetResolution {
+	if len(matches) == 1 {
+		target := matches[0]
+		return &TargetResolution{
+			Target:      &target,
+			MatchKind:   kind,
+			Fingerprint: TargetFingerprint(target),
+		}
+	}
+	return &TargetResolution{
+		Ambiguous:  true,
+		Candidates: matches,
+		MatchKind:  kind,
+		Reason:     "multiple accessible agents matched; clarification required",
 	}
 }
 
@@ -547,4 +743,46 @@ func matchesProjectHint(entry AuthorizedAgent, pNorm string) bool {
 	return strings.ToLower(entry.Agent.ProjectID) == pNorm ||
 		strings.ToLower(entry.ProjectSlug) == pNorm ||
 		strings.ToLower(entry.ProjectName) == pNorm
+}
+
+func matchesProjectHintVoice(entry AuthorizedAgent, pNorm string, pTokens []string) bool {
+	if matchesProjectHint(entry, pNorm) {
+		return true
+	}
+	if len(pTokens) == 0 {
+		return false
+	}
+	return slices.Equal(tokenizeSpoken(entry.ProjectSlug), pTokens) ||
+		slices.Equal(tokenizeSpoken(entry.ProjectName), pTokens)
+}
+
+func tokenizeSpoken(s string) []string {
+	var tokens []string
+	var cur strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			cur.WriteRune(r)
+			continue
+		}
+		if cur.Len() > 0 {
+			tokens = append(tokens, cur.String())
+			cur.Reset()
+		}
+	}
+	if cur.Len() > 0 {
+		tokens = append(tokens, cur.String())
+	}
+	return tokens
+}
+
+func hasContiguousTokens(haystack, needle []string) bool {
+	if len(needle) == 0 || len(needle) > len(haystack) {
+		return false
+	}
+	for i := 0; i <= len(haystack)-len(needle); i++ {
+		if slices.Equal(haystack[i:i+len(needle)], needle) {
+			return true
+		}
+	}
+	return false
 }

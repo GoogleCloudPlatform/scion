@@ -174,9 +174,10 @@ type Deps interface {
 	RecheckStanding(ctx context.Context, snap AuthSnapshot) StandingResult
 	Logger() *slog.Logger
 
-	// Delegate directory, live-authorized send/reconcile, and delayed-reply
+	// Delegate directory, live-authorized resolve/send/reconcile, and delayed-reply
 	// wake/presentation/ack seams implemented by pkg/hub/deps_voice.go.
 	ListAuthorizedDirectory(ctx context.Context, snap AuthSnapshot) ([]voiceproto.DirectoryAgent, error)
+	ResolveDelegateTarget(ctx context.Context, snap AuthSnapshot, req voiceproto.ResolveTargetRequest) (voiceproto.ResolveTargetResult, error)
 	DispatchDelegate(ctx context.Context, snap AuthSnapshot, req voiceproto.DispatchRequest) (voiceproto.DispatchReceipt, error)
 	ReconcileDelegate(ctx context.Context, snap AuthSnapshot, requestID string) (voiceproto.DispatchReceipt, error)
 	SubscribeReplyWakes(ownerUserID string) (<-chan ReplyWake, func())

@@ -133,6 +133,10 @@ func (d *fakeDeps) ListAuthorizedDirectory(_ context.Context, _ AuthSnapshot) ([
 	return nil, nil
 }
 
+func (d *fakeDeps) ResolveDelegateTarget(_ context.Context, _ AuthSnapshot, _ voiceproto.ResolveTargetRequest) (voiceproto.ResolveTargetResult, error) {
+	return voiceproto.ResolveTargetResult{Outcome: voiceproto.ResolveOutcomeDenied, Reason: "no dispatcher"}, nil
+}
+
 func (d *fakeDeps) DispatchDelegate(_ context.Context, _ AuthSnapshot, req voiceproto.DispatchRequest) (voiceproto.DispatchReceipt, error) {
 	return voiceproto.DispatchReceipt{RequestID: req.RequestID, Outcome: voiceproto.ToolOutcomeDenied, Reason: "no dispatcher"}, nil
 }
@@ -1392,6 +1396,10 @@ func (p *configurableTestProvider) SynthesizeSpeech(_ context.Context, _ string,
 type countingTestDispatcher struct {
 	calls   atomic.Int32
 	receipt voiceproto.DispatchReceipt
+}
+
+func (d *countingTestDispatcher) ResolveTarget(_ context.Context, _ voiceproto.ResolveTargetRequest) (voiceproto.ResolveTargetResult, error) {
+	return voiceproto.ResolveTargetResult{Outcome: voiceproto.ResolveOutcomeDenied, Reason: "not implemented"}, nil
 }
 
 func (d *countingTestDispatcher) Dispatch(_ context.Context, req voiceproto.DispatchRequest) (voiceproto.DispatchReceipt, error) {
