@@ -55,6 +55,9 @@ func TestIsAllowedDirectClarification_SameNameReporters(t *testing.T) {
 		"Sending it to Alpha or Beta?",
 		"Message delivered to Alpha or Beta?",
 		"It was queued for Alpha or Beta?",
+		// Ungrounded shared noun in "Which <noun> ..." stem even with valid alternatives.
+		"Which wizard should I ask, Reporter in Alpha or Reporter in Beta?",
+		"Which unknown target should I contact, Alpha or Beta?",
 		// Multi-sentence / internal delimiters.
 		"There are two reporters. Did you mean Alpha or Beta?",
 		"I sent it to Alpha. Did you mean Beta?",

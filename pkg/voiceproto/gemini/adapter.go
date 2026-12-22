@@ -603,6 +603,13 @@ func (a *Adapter) synthesizeSpeech(ctx context.Context, refID string, text strin
 		return nil, "", reason
 	}
 
+	// Receipt playback must never open an isolated synthesis connection even if
+	// a missing-audio marker was discarded between TryTakeLocalSpeech and
+	// takeMissingAudio.
+	if voiceproto.SynthesisPurposeFromContext(ctx) == voiceproto.SynthesisPurposeReceipt {
+		return nil, "", ErrSpeechUnavailable
+	}
+
 	// Delayed reply or standalone speech synthesis over a dedicated,
 	// short-lived, tool-free Gemini Live WebSocket connection isolated
 	// from PlanUtterance routing state and history.

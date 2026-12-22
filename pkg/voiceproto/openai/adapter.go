@@ -658,13 +658,19 @@ func (a *Adapter) RespondToReceipt(ctx context.Context, providerToolCallID strin
 
 		case "response.output_audio_transcript.delta":
 			if ev.Delta != "" {
-				if transcriptBuf.Len()+len(ev.Delta) <= a.cfg.MaxTextBytes {
-					transcriptBuf.WriteString(ev.Delta)
+				if transcriptBuf.Len()+len(ev.Delta) > a.cfg.MaxTextBytes {
+					a.resetConnLocked()
+					return voiceproto.SpokenResponse{}, fmt.Errorf("%w: receipt transcript exceeded max byte limit", voiceproto.ErrInvalidProviderResponse)
 				}
+				transcriptBuf.WriteString(ev.Delta)
 			}
 
 		case "response.output_audio_transcript.done":
-			if ev.Transcript != "" && len(ev.Transcript) <= a.cfg.MaxTextBytes {
+			if len(ev.Transcript) > a.cfg.MaxTextBytes {
+				a.resetConnLocked()
+				return voiceproto.SpokenResponse{}, fmt.Errorf("%w: receipt transcript exceeded max byte limit", voiceproto.ErrInvalidProviderResponse)
+			}
+			if ev.Transcript != "" {
 				transcriptDone = ev.Transcript
 			}
 

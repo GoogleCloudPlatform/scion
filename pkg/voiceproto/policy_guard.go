@@ -433,6 +433,9 @@ func splitDisjunctiveItems(s string) ([]string, bool) {
 
 func matchesGroundedParaphrase(norm string, entries []authEntry, requireAllEntries bool) bool {
 	choicePart, sharedNoun, _ := extractParaphrasePrefix(norm)
+	if sharedNoun != "" && !anyEntryMatchesAgent(entries, sharedNoun) {
+		return false
+	}
 	items, ok := splitDisjunctiveItems(choicePart)
 	if !ok {
 		return false
@@ -477,9 +480,10 @@ func matchesGroundedParaphrase(norm string, entries []authEntry, requireAllEntri
 		}
 		var itemMatches []int
 		if agentRef, projRef, paired := parsePairedAlternative(item); paired {
-			// Paired (agent, project) alternative: MUST match an entry with BOTH.
+			// Paired (agent, project) alternative: MUST match an entry with BOTH
+			// (and match sharedNoun when the question stem named one).
 			for i, e := range entries {
-				if entryMatchesAgent(e, agentRef) && entryMatchesProject(e, projRef) {
+				if entryMatchesAgent(e, agentRef) && entryMatchesProject(e, projRef) && (sharedNoun == "" || entryMatchesAgent(e, sharedNoun)) {
 					itemMatches = append(itemMatches, i)
 				}
 			}

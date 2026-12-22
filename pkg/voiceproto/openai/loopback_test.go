@@ -1058,86 +1058,354 @@ func TestLoopback_Addendum1_FirstIDAfter129ReceiptsStaysLocal(t *testing.T) {
 	}
 }
 
+type receiptHookProvider struct {
+	*Adapter
+	onReceiptReturned func(reqID string)
+}
+
+func (p *receiptHookProvider) RespondToReceipt(ctx context.Context, providerToolCallID string, receipt voiceproto.ToolResultMessage) (voiceproto.SpokenResponse, error) {
+	resp, err := p.Adapter.RespondToReceipt(ctx, providerToolCallID, receipt)
+	if err == nil && p.onReceiptReturned != nil {
+		p.onReceiptReturned(receipt.RequestID)
+	}
+	return resp, err
+}
+
+func (p *receiptHookProvider) DiscardLocalSpeech(refID string) {
+	p.Adapter.DiscardLocalSpeech(refID)
+}
+
 func TestLoopback_Addendum2_SkippedReceiptInvalidatedBeforeEviction(t *testing.T) {
 	dir := []voiceproto.DirectoryAgent{
 		{AgentID: "build-red", Project: "red", DisplayName: "Build Red", Role: "build", Allowed: true},
 	}
 
-	var synthConns atomic.Int32
-	sw := startScriptedWS(t, func(_ int, conn *websocket.Conn) {
-		toolFree, err := doGAHandshake(conn)
-		if err != nil {
-			return
-		}
-		if toolFree {
-			synthConns.Add(1)
-			return
-		}
-		if _, err := readUntilResponseCreate(conn); err != nil {
-			return
-		}
-		_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "rp"}})
-		_ = conn.WriteJSON(map[string]any{
-			"type": "response.function_call_arguments.done", "response_id": "rp",
-			"item_id": "i1", "call_id": "call_skip", "name": sendAgentMessageToolName,
-			"arguments": `{"target_hint":"build-red","project_hint":"red","body":"status"}`,
-		})
-		_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "rp", "status": "completed"}})
+	t.Run("presence_away_gates_receipt", func(t *testing.T) {
+		var synthConns atomic.Int32
+		sw := startScriptedWS(t, func(_ int, conn *websocket.Conn) {
+			toolFree, err := doGAHandshake(conn)
+			if err != nil {
+				return
+			}
+			if toolFree {
+				synthConns.Add(1)
+				return
+			}
+			if _, err := readUntilResponseCreate(conn); err != nil {
+				return
+			}
+			_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "rp"}})
+			_ = conn.WriteJSON(map[string]any{
+				"type": "response.function_call_arguments.done", "response_id": "rp",
+				"item_id": "i1", "call_id": "call_skip", "name": sendAgentMessageToolName,
+				"arguments": `{"target_hint":"build-red","project_hint":"red","body":"status"}`,
+			})
+			_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "rp", "status": "completed"}})
 
-		if _, err := readUntilResponseCreate(conn); err != nil {
-			return
+			if _, err := readUntilResponseCreate(conn); err != nil {
+				return
+			}
+			pcm := makeDeterministicPCM(0xCAFE9999, voiceproto.DefaultAudioFormat(), 2)
+			_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "rr"}})
+			_ = conn.WriteJSON(map[string]any{"type": "response.output_audio.delta", "response_id": "rr", "delta": base64.StdEncoding.EncodeToString(pcm)})
+			_ = conn.WriteJSON(map[string]any{"type": "response.output_audio_transcript.done", "response_id": "rr", "transcript": "Sent to build-red in project red."})
+			_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "rr", "status": "completed"}})
+		})
+
+		adapter, err := NewAdapter(Config{
+			EndpointURL:      sw.url,
+			CredentialLookup: StaticCredentialLookup("test-key"),
+			Directory:        dir,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
 		}
-		pcm := makeDeterministicPCM(0xCAFE9999, voiceproto.DefaultAudioFormat(), 2)
-		_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "rr"}})
-		_ = conn.WriteJSON(map[string]any{"type": "response.output_audio.delta", "response_id": "rr", "delta": base64.StdEncoding.EncodeToString(pcm)})
-		_ = conn.WriteJSON(map[string]any{"type": "response.output_audio_transcript.done", "response_id": "rr", "transcript": "Sent to build-red in project red."})
-		_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "rr", "status": "completed"}})
+		defer func() { _ = adapter.Close() }()
+
+		var sess *voiceproto.Session
+		var epoch uint64
+		var cachedAtReceiptReturn bool
+		hooked := &receiptHookProvider{
+			Adapter: adapter,
+			onReceiptReturned: func(reqID string) {
+				adapter.cacheMu.Lock()
+				_, cachedAtReceiptReturn = adapter.audioCache[reqID]
+				adapter.cacheMu.Unlock()
+				// Gate speech via PresenceAway while RespondToReceipt is returning,
+				// before Session checks speechAllowedForTurnLocked().
+				if err := sess.HandleActivityUpdate(context.Background(), voiceproto.ActivityUpdateMessage{
+					V: voiceproto.ProtocolVersion, Type: voiceproto.TypeActivityUpdate, Epoch: epoch,
+					Presence: voiceproto.PresenceAway,
+				}); err != nil {
+					t.Errorf("HandleActivityUpdate(away): %v", err)
+				}
+			},
+		}
+
+		disp := voiceproto.NewSimDispatcher(dir)
+		now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+		sess = voiceproto.NewSession(hooked, disp, voiceproto.SessionConfig{
+			SessionID: "vs_openai_skip_away",
+			Clock:     func() time.Time { return now },
+		})
+		ready, err := sess.HandleHello(context.Background(), voiceproto.SessionHelloMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionHello,
+			ClientKind: voiceproto.ClientKindWeb, Audio: voiceproto.DefaultAudioFormat(),
+		})
+		if err != nil {
+			t.Fatalf("HandleHello: %v", err)
+		}
+		epoch = ready.Epoch
+
+		if err := commitTurn(t, sess, epoch, "u_skip", "req_skip", "ask build-red", 1); err != nil {
+			t.Fatalf("commitTurn: %v", err)
+		}
+
+		// Precondition: audio WAS cached when RespondToReceipt returned.
+		if !cachedAtReceiptReturn {
+			t.Fatal("precondition failed: audio was not cached when RespondToReceipt returned")
+		}
+
+		// Verify NO playback.start was emitted and a text receipt caption WAS emitted.
+		sawTextReceipt := false
+		for _, m := range sess.OutboundMessages() {
+			switch msg := m.(type) {
+			case voiceproto.PlaybackStartMessage:
+				t.Fatalf("unexpected playback.start emitted on gated turn: %+v", msg)
+			case voiceproto.CaptionUpdateMessage:
+				if strings.Contains(msg.Text, "Sent to build-red") {
+					sawTextReceipt = true
+				}
+			}
+		}
+		if !sawTextReceipt {
+			t.Fatal("expected text receipt caption when playback was gated")
+		}
+
+		// Immediately (before any capacity eviction), req_skip MUST have been
+		// invalidated from audioCache by Session's DiscardLocalSpeech call.
+		adapter.cacheMu.Lock()
+		_, stillCached := adapter.audioCache["req_skip"]
+		adapter.cacheMu.Unlock()
+		if stillCached {
+			t.Fatal("skipped receipt audio was NOT invalidated from audioCache")
+		}
+
+		receiptCtx := voiceproto.WithSynthesisPurpose(context.Background(), voiceproto.SynthesisPurposeReceipt)
+		frames, handled, err := adapter.TryTakeLocalSpeech(receiptCtx, "req_skip", "Sent.", voiceproto.DefaultAudioFormat())
+		if !handled || !errors.Is(err, voiceproto.ErrSpeechUnavailable) || len(frames) != 0 {
+			t.Fatalf("skipped req_skip TryTakeLocalSpeech: frames=%d handled=%v err=%v, want handled=true ErrSpeechUnavailable", len(frames), handled, err)
+		}
+		if _, err := adapter.SynthesizeSpeech(receiptCtx, "req_skip", "Sent.", voiceproto.DefaultAudioFormat(), 2); !errors.Is(err, voiceproto.ErrSpeechUnavailable) {
+			t.Fatalf("skipped req_skip SynthesizeSpeech: got %v, want ErrSpeechUnavailable", err)
+		}
+		if got := synthConns.Load(); got != 0 {
+			t.Fatalf("skipped receipt triggered remote synthesis: synthConns = %d, want 0", got)
+		}
 	})
 
+	t.Run("queued_turn_gates_receipt", func(t *testing.T) {
+		var synthConns atomic.Int32
+		sw := startScriptedWS(t, func(_ int, conn *websocket.Conn) {
+			toolFree, err := doGAHandshake(conn)
+			if err != nil {
+				return
+			}
+			if toolFree {
+				synthConns.Add(1)
+				return
+			}
+			if _, err := readUntilResponseCreate(conn); err != nil {
+				return
+			}
+			_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "rp1"}})
+			_ = conn.WriteJSON(map[string]any{
+				"type": "response.function_call_arguments.done", "response_id": "rp1",
+				"item_id": "i1", "call_id": "call_q1", "name": sendAgentMessageToolName,
+				"arguments": `{"target_hint":"build-red","project_hint":"red","body":"first"}`,
+			})
+			_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "rp1", "status": "completed"}})
+
+			if _, err := readUntilResponseCreate(conn); err != nil {
+				return
+			}
+			pcm := makeDeterministicPCM(0xCAFE8888, voiceproto.DefaultAudioFormat(), 2)
+			_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "rr1"}})
+			_ = conn.WriteJSON(map[string]any{"type": "response.output_audio.delta", "response_id": "rr1", "delta": base64.StdEncoding.EncodeToString(pcm)})
+			_ = conn.WriteJSON(map[string]any{"type": "response.output_audio_transcript.done", "response_id": "rr1", "transcript": "Sent to build-red in project red."})
+			_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "rr1", "status": "completed"}})
+		})
+
+		adapter, err := NewAdapter(Config{
+			EndpointURL:      sw.url,
+			CredentialLookup: StaticCredentialLookup("test-key"),
+			Directory:        dir,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		defer func() { _ = adapter.Close() }()
+
+		var sess *voiceproto.Session
+		var epoch uint64
+		var cachedAtReceiptReturn bool
+		hooked := &receiptHookProvider{
+			Adapter: adapter,
+			onReceiptReturned: func(reqID string) {
+				adapter.cacheMu.Lock()
+				_, cachedAtReceiptReturn = adapter.audioCache[reqID]
+				adapter.cacheMu.Unlock()
+				// Admit a second turn into turnQueue before Session checks
+				// speechAllowedForTurnLocked(), so turn 1 receipt speech is skipped.
+				if err := sess.HandleInputStart(voiceproto.InputStartMessage{
+					V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputStart, Epoch: epoch,
+					UtteranceID: "u_q2", StreamID: 2, Trigger: voiceproto.TriggerToggle, Audio: voiceproto.DefaultAudioFormat(),
+				}, "req_q2", "second turn"); err != nil {
+					t.Errorf("HandleInputStart(u_q2): %v", err)
+					return
+				}
+				if _, err := sess.AdmitCommit(context.Background(), voiceproto.InputEndMessage{
+					V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputEnd, Epoch: epoch,
+					UtteranceID: "u_q2", StreamID: 2, Disposition: voiceproto.InputDispositionCommit, Reason: voiceproto.InputEndEOF,
+				}); err != nil {
+					t.Errorf("AdmitCommit(u_q2): %v", err)
+				}
+			},
+		}
+
+		disp := voiceproto.NewSimDispatcher(dir)
+		now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+		sess = voiceproto.NewSession(hooked, disp, voiceproto.SessionConfig{
+			SessionID: "vs_openai_skip_queue",
+			Clock:     func() time.Time { return now },
+		})
+		sess.SetAutoTurnsAllowed(true)
+		ready, err := sess.HandleHello(context.Background(), voiceproto.SessionHelloMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionHello,
+			ClientKind: voiceproto.ClientKindWeb, Audio: voiceproto.DefaultAudioFormat(),
+			Capabilities: []string{voiceproto.CapabilityAutoTurns},
+		})
+		if err != nil {
+			t.Fatalf("HandleHello: %v", err)
+		}
+		epoch = ready.Epoch
+
+		if err := commitTurn(t, sess, epoch, "u_q1", "req_q1", "ask build-red", 1); err != nil {
+			t.Fatalf("commitTurn(u_q1): %v", err)
+		}
+
+		if !cachedAtReceiptReturn {
+			t.Fatal("precondition failed: audio was not cached when RespondToReceipt returned")
+		}
+		for _, m := range sess.OutboundMessages() {
+			if ps, ok := m.(voiceproto.PlaybackStartMessage); ok {
+				t.Fatalf("unexpected playback.start emitted while turn 2 was queued: %+v", ps)
+			}
+		}
+		adapter.cacheMu.Lock()
+		_, stillCached := adapter.audioCache["req_q1"]
+		adapter.cacheMu.Unlock()
+		if stillCached {
+			t.Fatal("queued-turn-gated receipt audio was NOT invalidated from audioCache")
+		}
+		receiptCtx := voiceproto.WithSynthesisPurpose(context.Background(), voiceproto.SynthesisPurposeReceipt)
+		if _, handled, err := adapter.TryTakeLocalSpeech(receiptCtx, "req_q1", "Sent.", voiceproto.DefaultAudioFormat()); !handled || !errors.Is(err, voiceproto.ErrSpeechUnavailable) {
+			t.Fatalf("TryTakeLocalSpeech(req_q1): handled=%v err=%v, want handled=true ErrSpeechUnavailable", handled, err)
+		}
+		if got := synthConns.Load(); got != 0 {
+			t.Fatalf("queued-turn-gated receipt triggered remote synthesis: %d", got)
+		}
+	})
+}
+
+func TestLoopback_DiscardLocalSpeech_DirectUnit(t *testing.T) {
 	adapter, err := NewAdapter(Config{
-		EndpointURL:      sw.url,
+		EndpointURL:      "ws://127.0.0.1:1/unused",
 		CredentialLookup: StaticCredentialLookup("test-key"),
-		Directory:        dir,
 	})
 	if err != nil {
 		t.Fatalf("NewAdapter: %v", err)
 	}
 	defer func() { _ = adapter.Close() }()
 
-	sess, _, epoch := newLoopbackSession(t, adapter, dir)
+	adapter.putCachedAudio("req_direct", makeDeterministicPCM(0xCAFE1111, voiceproto.DefaultAudioFormat(), 1))
+	adapter.DiscardLocalSpeech("req_direct")
 
-	// Mark presence away so Session skips receipt speech playback while still
-	// running RespondToReceipt and emitting a text receipt.
-	if err := sess.HandleActivityUpdate(context.Background(), voiceproto.ActivityUpdateMessage{
-		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeActivityUpdate, Epoch: epoch,
-		Presence: voiceproto.PresenceAway,
-	}); err != nil {
-		t.Fatalf("HandleActivityUpdate(away): %v", err)
-	}
-
-	if err := commitTurn(t, sess, epoch, "u_skip", "req_skip", "ask build-red", 1); err != nil {
-		t.Fatalf("commitTurn: %v", err)
-	}
-
-	// Immediately (before any capacity eviction), req_skip MUST have been
-	// invalidated from audioCache by Session's DiscardLocalSpeech call.
 	adapter.cacheMu.Lock()
-	_, stillCached := adapter.audioCache["req_skip"]
+	_, stillCached := adapter.audioCache["req_direct"]
 	adapter.cacheMu.Unlock()
 	if stillCached {
-		t.Fatal("skipped receipt audio was NOT invalidated from audioCache")
+		t.Fatal("DiscardLocalSpeech left entry in audioCache")
+	}
+	receiptCtx := voiceproto.WithSynthesisPurpose(context.Background(), voiceproto.SynthesisPurposeReceipt)
+	if _, handled, err := adapter.TryTakeLocalSpeech(receiptCtx, "req_direct", "Sent.", voiceproto.DefaultAudioFormat()); !handled || !errors.Is(err, voiceproto.ErrSpeechUnavailable) {
+		t.Fatalf("after DiscardLocalSpeech: handled=%v err=%v, want handled=true ErrSpeechUnavailable", handled, err)
+	}
+}
+
+func TestLoopback_OversizedReceiptTranscriptRejected(t *testing.T) {
+	cases := []struct {
+		name      string
+		eventType string
+		field     string
+	}{
+		{"oversized_delta", "response.output_audio_transcript.delta", "delta"},
+		{"oversized_done", "response.output_audio_transcript.done", "transcript"},
 	}
 
-	receiptCtx := voiceproto.WithSynthesisPurpose(context.Background(), voiceproto.SynthesisPurposeReceipt)
-	frames, handled, err := adapter.TryTakeLocalSpeech(receiptCtx, "req_skip", "Sent.", voiceproto.DefaultAudioFormat())
-	if !handled || !errors.Is(err, voiceproto.ErrSpeechUnavailable) || len(frames) != 0 {
-		t.Fatalf("skipped req_skip TryTakeLocalSpeech: frames=%d handled=%v err=%v, want handled=true ErrSpeechUnavailable", len(frames), handled, err)
-	}
-	if _, err := adapter.SynthesizeSpeech(receiptCtx, "req_skip", "Sent.", voiceproto.DefaultAudioFormat(), 2); !errors.Is(err, voiceproto.ErrSpeechUnavailable) {
-		t.Fatalf("skipped req_skip SynthesizeSpeech: got %v, want ErrSpeechUnavailable", err)
-	}
-	if got := synthConns.Load(); got != 0 {
-		t.Fatalf("skipped receipt triggered remote synthesis: synthConns = %d, want 0", got)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sw := startScriptedWS(t, func(_ int, conn *websocket.Conn) {
+				if _, err := doGAHandshake(conn); err != nil {
+					return
+				}
+				if _, err := readUntilResponseCreate(conn); err != nil {
+					return
+				}
+				_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "rp"}})
+				_ = conn.WriteJSON(map[string]any{
+					"type": "response.function_call_arguments.done", "response_id": "rp",
+					"item_id": "i1", "call_id": "call_big", "name": sendAgentMessageToolName,
+					"arguments": `{"target_hint":"build-red","project_hint":"red","body":"hi"}`,
+				})
+				_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "rp", "status": "completed"}})
+
+				if _, err := readUntilResponseCreate(conn); err != nil {
+					return
+				}
+				_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "rr"}})
+				_ = conn.WriteJSON(map[string]any{
+					"type":        tc.eventType,
+					"response_id": "rr",
+					tc.field:      strings.Repeat("a", 256),
+				})
+				_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "rr", "status": "completed"}})
+			})
+
+			adapter, err := NewAdapter(Config{
+				EndpointURL:      sw.url,
+				CredentialLookup: StaticCredentialLookup("test-key"),
+				MaxTextBytes:     64,
+			})
+			if err != nil {
+				t.Fatalf("NewAdapter: %v", err)
+			}
+			defer func() { _ = adapter.Close() }()
+
+			plan, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+				UtteranceID: "u1", RequestID: "req_big", Transcript: "ask build-red",
+			})
+			if err != nil || plan.ToolCall == nil {
+				t.Fatalf("PlanUtterance: plan=%+v err=%v", plan, err)
+			}
+			_, err = adapter.RespondToReceipt(context.Background(), plan.ToolCall.ProviderToolCallID, voiceproto.ToolResultMessage{
+				V: voiceproto.ProtocolVersion, Type: voiceproto.TypeToolResult, Epoch: 1,
+				RequestID: "req_big", Outcome: voiceproto.ToolOutcomeAccepted, MessageID: "m1", Recipient: "build-red", Project: "red",
+			})
+			if !errors.Is(err, voiceproto.ErrInvalidProviderResponse) {
+				t.Fatalf("RespondToReceipt with oversized transcript: got %v, want ErrInvalidProviderResponse", err)
+			}
+		})
 	}
 }
 
