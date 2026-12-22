@@ -292,7 +292,7 @@ func digitClock(g []string) (timeSpan, bool) { return clockSpanOf(g[0]) }
 func wordClockSpan(g []string) (timeSpan, bool) { return clockSpanOf(g[0]) }
 
 func hhmmClock(g []string) (timeSpan, bool) {
-	digits := regexp.MustCompile(`\d{4}`).FindString(g[0])
+	digits := fourDigitsRE.FindString(g[0])
 	h, _ := strconv.Atoi(digits[:2])
 	m, _ := strconv.Atoi(digits[2:])
 	c, ok := buildClock(h, m, "")
@@ -301,6 +301,8 @@ func hhmmClock(g []string) (timeSpan, bool) {
 	}
 	return timeSpan{kind: spanClock, clocks: []clock{c}}, true
 }
+
+var fourDigitsRE = regexp.MustCompile(`\d{4}`)
 
 var (
 	prepPrefixRE = regexp.MustCompile(`^(?:` + timePrep + `)\s+`)
@@ -404,8 +406,8 @@ func durationSpan(g []string) (timeSpan, bool) {
 	unit := f[len(f)-1]
 	qty := strings.Join(f[:len(f)-1], " ")
 	var n float64
-	switch {
-	case qty == "a" || qty == "an":
+	switch qty {
+	case "a", "an":
 		n = 1
 	default:
 		if v, err := strconv.ParseFloat(qty, 64); err == nil {
