@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -92,6 +93,24 @@ type BrokerAuthService struct {
 	// conduit dial the ingress forwards to a separate relay, whose Admit
 	// records the nonce instead (conduit_ingress_broker_nonce.go).
 	deferNonce func(r *http.Request) bool
+
+	credChangeMu        sync.RWMutex
+	credChangeNextID    uint64
+	credChangeListeners map[uint64]brokerCredentialListener
+	credEventBindMu     sync.Mutex
+	credEventUnbind     func()
+}
+
+// brokerCredentialChangedSubject is the non-project event subject published on
+// s.events whenever a broker's credentials change (for example via
+// POST /api/v1/brokers/{id}/rotate-secret) so co-located embedded brokers on
+// every Hub replica refresh their in-memory HMAC credentials even when
+// hub.conduit is disabled.
+const brokerCredentialChangedSubject = "broker.credential.changed"
+
+type brokerCredentialListener struct {
+	brokerID string
+	fn       func()
 }
 
 // defersNonce reports whether ValidateBrokerSignature leaves r's nonce to
@@ -188,10 +207,125 @@ func NewBrokerAuthService(config BrokerAuthConfig, s store.Store) *BrokerAuthSer
 }
 
 // Close releases resources held by the BrokerAuthService, including stopping the
-// nonce cache cleanup goroutine.
+// nonce cache cleanup goroutine and any event-publisher subscription.
 func (bas *BrokerAuthService) Close() {
+	bas.credEventBindMu.Lock()
+	unbind := bas.credEventUnbind
+	bas.credEventUnbind = nil
+	bas.credEventBindMu.Unlock()
+	if unbind != nil {
+		unbind()
+	}
 	if bas.nonces != nil {
 		bas.nonces.Stop()
+	}
+}
+
+// OnBrokerCredentialChanged registers fn to run whenever brokerID's credentials
+// change (locally or via a cross-replica event). It returns an unregister func.
+func (bas *BrokerAuthService) OnBrokerCredentialChanged(brokerID string, fn func()) func() {
+	if bas == nil || brokerID == "" || fn == nil {
+		return func() {}
+	}
+	bas.credChangeMu.Lock()
+	if bas.credChangeListeners == nil {
+		bas.credChangeListeners = make(map[uint64]brokerCredentialListener)
+	}
+	bas.credChangeNextID++
+	id := bas.credChangeNextID
+	bas.credChangeListeners[id] = brokerCredentialListener{brokerID: brokerID, fn: fn}
+	bas.credChangeMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			bas.credChangeMu.Lock()
+			delete(bas.credChangeListeners, id)
+			bas.credChangeMu.Unlock()
+		})
+	}
+}
+
+// NotifyBrokerCredentialChanged invokes registered credential-change listeners
+// matching brokerID (or all listeners when brokerID is empty, e.g. on LISTEN
+// reconnect resync).
+func (bas *BrokerAuthService) NotifyBrokerCredentialChanged(brokerID string) {
+	if bas == nil {
+		return
+	}
+	bas.credChangeMu.RLock()
+	var fns []func()
+	for _, l := range bas.credChangeListeners {
+		if brokerID == "" || l.brokerID == brokerID {
+			fns = append(fns, l.fn)
+		}
+	}
+	bas.credChangeMu.RUnlock()
+	for _, fn := range fns {
+		fn()
+	}
+}
+
+// BindEventPublisher binds this BrokerAuthService to cross-replica broker
+// credential change notifications on ep (releasing any previous binding).
+func (bas *BrokerAuthService) BindEventPublisher(ep EventPublisher) {
+	if bas == nil {
+		return
+	}
+	bas.credEventBindMu.Lock()
+	if bas.credEventUnbind != nil {
+		bas.credEventUnbind()
+		bas.credEventUnbind = nil
+	}
+	if ep == nil {
+		bas.credEventBindMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var removeListen func()
+	if ln, ok := ep.(conduitListenNotifier); ok {
+		removeListen = ln.AddOnListen(func() {
+			bas.NotifyBrokerCredentialChanged("")
+		})
+	}
+	ch, unsubscribe := ep.Subscribe(brokerCredentialChangedSubject, conduitBrokerChangedSubject)
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			cancel()
+			if removeListen != nil {
+				removeListen()
+			}
+			if unsubscribe != nil {
+				unsubscribe()
+			}
+		})
+	}
+	bas.credEventUnbind = release
+	bas.credEventBindMu.Unlock()
+
+	if ch != nil {
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case evt, ok := <-ch:
+					if !ok {
+						return
+					}
+					if evt.Subject != brokerCredentialChangedSubject && evt.Subject != conduitBrokerChangedSubject {
+						continue
+					}
+					var c conduitBrokerChange
+					if err := json.Unmarshal(evt.Data, &c); err != nil {
+						bas.NotifyBrokerCredentialChanged("")
+						continue
+					}
+					bas.NotifyBrokerCredentialChanged(c.BrokerID)
+				}
+			}
+		}()
 	}
 }
 
@@ -1088,6 +1222,67 @@ func (s *BrokerAuthService) GenerateAndStoreSecret(ctx context.Context, brokerID
 	}
 
 	if err := s.store.CreateBrokerSecret(ctx, brokerSecret); err != nil {
+		return "", fmt.Errorf("failed to store broker secret: %w", err)
+	}
+
+	return base64.StdEncoding.EncodeToString(secretKey), nil
+}
+
+// EnsureEmbeddedBrokerSecret returns the active stored HMAC secret for a
+// hosted co-located embedded flat Runtime Broker, or atomically mints and
+// stores one on cold start. If two replicas race on cold start and
+// CreateBrokerSecret returns store.ErrAlreadyExists, it re-reads the winning
+// active secret once. If an existing secret is inactive or expired, it
+// replaces it with a fresh active secret.
+//
+// Only the gated co-located flat embedded broker activation path (where
+// hostedRolloutTakeoverAllowed and CreatedBy == "" have been verified, or
+// cold start after CreateRuntimeBrokerClearingCredentials) may call this.
+// Secret bytes are never logged.
+func (s *BrokerAuthService) EnsureEmbeddedBrokerSecret(ctx context.Context, brokerID string) (string, error) {
+	if brokerID == "" {
+		return "", errors.New("brokerId is required")
+	}
+
+	existingSecret, err := s.store.GetBrokerSecret(ctx, brokerID)
+	if err == nil && existingSecret != nil {
+		active := existingSecret.Status == store.BrokerSecretStatusActive &&
+			len(existingSecret.SecretKey) > 0 &&
+			(existingSecret.ExpiresAt.IsZero() || !time.Now().After(existingSecret.ExpiresAt))
+		if active {
+			return base64.StdEncoding.EncodeToString(existingSecret.SecretKey), nil
+		}
+		return s.ReplaceBrokerSecret(ctx, brokerID)
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return "", fmt.Errorf("failed to look up broker secret: %w", err)
+	}
+
+	secretKey := make([]byte, s.config.SecretKeyLength)
+	if _, err := rand.Read(secretKey); err != nil {
+		return "", fmt.Errorf("failed to generate secret key: %w", err)
+	}
+
+	brokerSecret := &store.BrokerSecret{
+		BrokerID:  brokerID,
+		SecretKey: secretKey,
+		Algorithm: store.BrokerSecretAlgorithmHMACSHA256,
+		CreatedAt: time.Now(),
+		Status:    store.BrokerSecretStatusActive,
+	}
+	if err := s.store.CreateBrokerSecret(ctx, brokerSecret); err != nil {
+		if errors.Is(err, store.ErrAlreadyExists) {
+			winner, getErr := s.store.GetBrokerSecret(ctx, brokerID)
+			if getErr != nil {
+				return "", fmt.Errorf("failed to read winning broker secret: %w", getErr)
+			}
+			if winner == nil || winner.Status != store.BrokerSecretStatusActive ||
+				len(winner.SecretKey) == 0 ||
+				(!winner.ExpiresAt.IsZero() && time.Now().After(winner.ExpiresAt)) {
+				return "", errors.New("concurrently created broker secret is not active")
+			}
+			return base64.StdEncoding.EncodeToString(winner.SecretKey), nil
+		}
 		return "", fmt.Errorf("failed to store broker secret: %w", err)
 	}
 

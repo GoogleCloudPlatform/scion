@@ -6883,6 +6883,9 @@ func (s *Server) SetEventPublisher(ep EventPublisher) {
 	s.bindConduitBrokerRevokeEvents()
 	s.bindConduitGrantKeyEvents()
 	s.bindProxyUserCacheInvalidationEvents()
+	if s.brokerAuthService != nil {
+		s.brokerAuthService.BindEventPublisher(ep)
+	}
 }
 
 // SetCommandBus sets the inter-node dispatch signal bus. Nil is safe (treated

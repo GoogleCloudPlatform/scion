@@ -140,6 +140,11 @@ type HubConnection struct {
 	// lifecycleMu held.
 	closed bool
 
+	// startCtx remembers the lifecycle context passed to start so an in-place
+	// secret refresh can restart running services under the same context.
+	// Guarded by hc.mu.
+	startCtx context.Context
+
 	// ccWg tracks the control-channel Connect goroutine spawned in Start so
 	// that Stop / Reinitialize can wait for it to exit before replacing or
 	// clearing ControlChannel. Without this, Reinitialize can race with the
@@ -225,6 +230,9 @@ func (hc *HubConnection) start(ctx context.Context, server *Server) error {
 		slog.Debug("Not starting closed hub connection", "name", hc.Name)
 		return nil
 	}
+	hc.mu.Lock()
+	hc.startCtx = ctx
+	hc.mu.Unlock()
 
 	// Stop anything a previous start left running, so that its control
 	// channel, conduit and heartbeat are not overwritten and orphaned.

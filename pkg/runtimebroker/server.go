@@ -19,6 +19,7 @@ package runtimebroker
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -1470,6 +1471,119 @@ func (s *Server) buildAuthMiddleware() {
 
 	mw.UpdateKeys(keys)
 	s.brokerAuthMiddleware.Store(mw)
+}
+
+// UpdateLocalBrokerSecret atomically swaps the in-memory "local" co-located
+// Hub connection's HMAC secret for both outbound signing (HubClient, hydrator,
+// and any active control channel/heartbeat/conduit services) and inbound
+// MultiKeyBrokerAuthMiddleware verification without restarting the server.
+// Secret bytes are never logged.
+func (s *Server) UpdateLocalBrokerSecret(secretKeyB64 string) error {
+	if secretKeyB64 == "" {
+		return errors.New("secret key is required")
+	}
+	secretKey, err := base64.StdEncoding.DecodeString(secretKeyB64)
+	if err != nil {
+		return fmt.Errorf("failed to decode secret key: %w", err)
+	}
+	if len(secretKey) == 0 {
+		return errors.New("secret key is empty")
+	}
+
+	s.hubMu.RLock()
+	conn := s.hubConnections["local"]
+	s.hubMu.RUnlock()
+	if conn == nil {
+		return errors.New("local hub connection not initialized")
+	}
+
+	conn.lifecycleMu.Lock()
+	defer conn.lifecycleMu.Unlock()
+
+	conn.mu.RLock()
+	closed := conn.closed
+	oldCreds := conn.Credentials
+	oldSecret := conn.SecretKey
+	hubEndpoint := conn.HubEndpoint
+	brokerID := conn.BrokerID
+	authMode := conn.AuthMode
+	transportSrc := conn.TransportSource
+	transportMode := conn.TransportMode
+	startCtx := conn.startCtx
+	wasRunning := conn.ControlChannel != nil || conn.ccCancel != nil || conn.Heartbeat != nil || conn.conduitCancel != nil
+	conn.mu.RUnlock()
+
+	if closed {
+		return nil
+	}
+	if subtle.ConstantTimeCompare(oldSecret, secretKey) == 1 {
+		return nil
+	}
+
+	var newCreds brokercredentials.BrokerCredentials
+	if oldCreds != nil {
+		newCreds = *oldCreds
+	} else {
+		newCreds = brokercredentials.BrokerCredentials{
+			Name:        conn.Name,
+			BrokerID:    brokerID,
+			HubEndpoint: hubEndpoint,
+			AuthMode:    authMode,
+		}
+	}
+	newCreds.SecretKey = secretKeyB64
+	if newCreds.Name == "" {
+		newCreds.Name = "local"
+	}
+
+	opts := buildHubClientOpts(&newCreds, secretKey, hubEndpoint)
+	if transportSrc != nil {
+		opts = append(opts, hubclient.WithTransportAuth(transportSrc, transportMode))
+	}
+	client, err := hubclient.New(hubEndpoint, opts...)
+	if err != nil {
+		return fmt.Errorf("failed to create Hub client: %w", err)
+	}
+
+	var hydrator *templatecache.Hydrator
+	if s.cache != nil {
+		hydrator = templatecache.NewHydrator(s.cache, client)
+	}
+	var hcResolver *templatecache.Resolver
+	if s.hcCache != nil {
+		hcResolver = templatecache.NewHarnessConfigResolver(s.hcCache, client)
+	}
+
+	if wasRunning {
+		conn.stop()
+	}
+
+	conn.mu.Lock()
+	conn.Credentials = &newCreds
+	conn.SecretKey = secretKey
+	conn.HubClient = client
+	if hydrator != nil {
+		conn.Hydrator = hydrator
+	}
+	if hcResolver != nil {
+		conn.HCResolver = hcResolver
+	}
+	conn.mu.Unlock()
+
+	s.buildAuthMiddleware()
+
+	if wasRunning {
+		restartCtx := startCtx
+		if restartCtx == nil {
+			restartCtx = context.Background()
+		}
+		if restartCtx.Err() == nil {
+			if err := conn.start(restartCtx, s); err != nil {
+				return fmt.Errorf("failed to restart local hub connection services: %w", err)
+			}
+		}
+	}
+	return nil
 }
 
 func isLoopbackHost(host string) bool {

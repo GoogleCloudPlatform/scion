@@ -35,6 +35,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/knadh/koanf/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -44,6 +45,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/brokercredentials"
 	"github.com/GoogleCloudPlatform/scion/pkg/brokerhost"
 	"github.com/GoogleCloudPlatform/scion/pkg/brokeridentity"
+	"github.com/GoogleCloudPlatform/scion/pkg/brokerownership"
 	"github.com/GoogleCloudPlatform/scion/pkg/brokerregistration"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
@@ -1139,8 +1141,8 @@ func TestColocatedFlatActivation_HostedRolloutTakeover(t *testing.T) {
 		h2 := hostedRolloutTestHost(t, pod2, dir2, locks2, "hub-id-prod", true, k8sScope, k8sInst)
 		id2, secret2 := colocatedCredentials(t, h2)
 		assert.Equal(t, id1, id2, "deterministic seed must yield identical broker ID across wiped emptyDirs")
-		assert.NotEqual(t, secret1, secret2, "rollout takeover must rotate the broker secret")
-		assert.Equal(t, http.StatusUnauthorized, hubSelfReadStatus(t, hubTS.URL, id1, secret1))
+		assert.Equal(t, secret1, secret2, "hosted rollout takeover must reuse the active embedded broker secret so sibling replicas stay authenticated")
+		assert.Equal(t, http.StatusOK, hubSelfReadStatus(t, hubTS.URL, id1, secret1))
 		assert.Equal(t, http.StatusOK, hubSelfReadStatus(t, hubTS.URL, id2, secret2))
 
 		row2, err := s.GetRuntimeBroker(ctx, id2)
@@ -1248,5 +1250,258 @@ func TestColocatedFlatActivation_HostedRolloutTakeover(t *testing.T) {
 		require.Len(t, hRemote.Status(), 1)
 		assert.Equal(t, brokerhost.StateRefused, hRemote.Status()[0].State)
 		assert.Equal(t, reasonColocatedInstanceInUse, hRemote.Status()[0].Reason)
+
+		// Case 3: flat row with CreatedBy != "" (HTTP pre-registration) is
+		// refused when online and replaces any pre-saved secret when offline.
+		sPreReg := newTestStore(t)
+		podPreReg := flatAuthTestHub(t, sPreReg)
+		preRegTS := httptest.NewServer(podPreReg.Handler())
+		t.Cleanup(preRegTS.Close)
+		preRegTarget := probe.RuntimeTarget
+		require.NoError(t, sPreReg.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+			ID:             probe.RuntimeBrokerID,
+			Name:           "PreReg Flat",
+			Slug:           "prereg-flat",
+			Status:         store.BrokerStatusOnline,
+			LastHeartbeat:  time.Now(),
+			ConnectedHubID: &otherHub,
+			CreatedBy:      "user-admin-1",
+			RuntimeTarget:  &preRegTarget,
+			Labels:         map[string]string{brokerownership.LabelBrokerRole: brokerownership.BrokerRoleEmbedded},
+		}))
+		preSavedKey := []byte("http-prereg-secret-32-bytes-long")
+		require.NoError(t, sPreReg.CreateBrokerSecret(ctx, &store.BrokerSecret{
+			BrokerID:  probe.RuntimeBrokerID,
+			SecretKey: preSavedKey,
+			Algorithm: store.BrokerSecretAlgorithmHMACSHA256,
+			CreatedAt: time.Now(),
+			Status:    store.BrokerSecretStatusActive,
+		}))
+		preSaved := base64.StdEncoding.EncodeToString(preSavedKey)
+		require.Equal(t, http.StatusOK, hubSelfReadStatus(t, preRegTS.URL, probe.RuntimeBrokerID, preSaved))
+
+		hPreRegOnline := hostedRolloutTestHost(t, podPreReg, t.TempDir(), nil, "hub-id-prod", true, k8sScope, k8sInst)
+		assert.Empty(t, hPreRegOnline.Active(), "HTTP-created row (CreatedBy != '') must never qualify for hosted rollout takeover")
+		require.Len(t, hPreRegOnline.Status(), 1)
+		assert.Equal(t, brokerhost.StateRefused, hPreRegOnline.Status()[0].State)
+		assert.Equal(t, reasonColocatedInstanceInUse, hPreRegOnline.Status()[0].Reason)
+
+		// Once offline, activation succeeds but MUST replace (never reuse) the
+		// HTTP pre-registration secret.
+		preRow, err := sPreReg.GetRuntimeBroker(ctx, probe.RuntimeBrokerID)
+		require.NoError(t, err)
+		preRow.Status = store.BrokerStatusOffline
+		require.NoError(t, sPreReg.UpdateRuntimeBroker(ctx, preRow))
+		hPreRegOffline := hostedRolloutTestHost(t, podPreReg, t.TempDir(), nil, "hub-id-prod", true, k8sScope, k8sInst)
+		_, rotatedSecret := colocatedCredentials(t, hPreRegOffline)
+		assert.NotEqual(t, preSaved, rotatedSecret, "HTTP pre-registration secret must never persist across embedded activation")
+		assert.Equal(t, http.StatusUnauthorized, hubSelfReadStatus(t, preRegTS.URL, probe.RuntimeBrokerID, preSaved))
+		assert.Equal(t, http.StatusOK, hubSelfReadStatus(t, preRegTS.URL, probe.RuntimeBrokerID, rotatedSecret))
 	})
+}
+
+func brokerSignedStatus(t *testing.T, handler http.Handler, brokerID, secretB64, path string) int {
+	t.Helper()
+	key, err := base64.StdEncoding.DecodeString(secretB64)
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	require.NoError(t, (&apiclient.HMACAuth{BrokerID: brokerID, SecretKey: key}).ApplyAuth(req))
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	return rr.Code
+}
+
+// TestColocatedFlatActivation_MultiReplicaHAAndLiveRotation exercises two
+// concurrent hosted Hub replicas sharing one store and event bus, verifying:
+// (1) both replicas activate the same deterministic embedded flat broker ID
+// with the identical DB-backed HMAC secret;
+// (2) both replicas authenticate Broker -> Hub self-reads and Hub -> Broker
+// signed dispatch requests cleanly while rejecting unsigned/tampered calls;
+// (3) concurrent cold-start EnsureEmbeddedBrokerSecret calls converge on one
+// active secret;
+// (4) explicit secret rotation (POST /api/v1/brokers/{id}/rotate-secret)
+// refreshes both active replicas in place without restart so old credentials
+// fail with 401 and new credentials succeed on both replicas;
+// (5) no raw/base64 secret leaks into logs or /healthz payloads.
+func TestColocatedFlatActivation_MultiReplicaHAAndLiveRotation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	logs := captureProcessLogs(t)
+
+	s := newTestStore(t)
+	events := hub.NewChannelEventPublisher()
+	t.Cleanup(events.Close)
+
+	pod1 := flatAuthTestHub(t, s)
+	pod1.SetEventPublisher(events)
+	pod2 := flatAuthTestHub(t, s)
+	pod2.SetEventPublisher(events)
+	require.NotEqual(t, pod1.InstanceID(), pod2.InstanceID())
+
+	hub1TS := httptest.NewServer(pod1.Handler())
+	t.Cleanup(hub1TS.Close)
+	hub2TS := httptest.NewServer(pod2.Handler())
+	t.Cleanup(hub2TS.Close)
+
+	k8sInst := config.V1RuntimeBrokerInstanceConfig{
+		Key:  "kubernetes",
+		Name: "Kubernetes",
+		RuntimeTarget: &config.V1RuntimeTargetConfig{
+			Type:      brokeridentity.TargetTypeKubernetes,
+			Namespace: "scion-agents",
+		},
+	}
+	k8sScope := brokeridentity.ExecutionScope{
+		Type: brokeridentity.TargetTypeKubernetes,
+		Kubernetes: &brokeridentity.KubernetesScope{
+			ClusterUID: "cluster-uid-ha-12481",
+			Namespace:  "scion-agents",
+		},
+	}
+
+	buildReplicaHost := func(hubSrv *hub.Server, hubURL string) *brokerhost.Host {
+		t.Helper()
+		dir := t.TempDir()
+		locks := &colocatedFlatLocks{}
+		t.Cleanup(func() { locks.Stop(ctx) })
+		h, err := brokerhost.New(brokerhost.Config{
+			GlobalDir:                 dir,
+			Instances:                 []config.V1RuntimeBrokerInstanceConfig{k8sInst},
+			Mode:                      brokerhost.ModeColocated,
+			DeterministicIdentitySeed: "hub-id-ha-prod",
+			NewRuntime: func(_ context.Context, _ config.V1RuntimeBrokerInstanceConfig) (runtime.Runtime, error) {
+				return &runtime.MockRuntime{NameFunc: func() string { return "kubernetes" }}, nil
+			},
+			ProbeScope: func(_ context.Context, _ config.V1RuntimeBrokerInstanceConfig, _ runtime.Runtime) (brokeridentity.ExecutionScope, error) {
+				return k8sScope, nil
+			},
+			Activator: &colocatedFlatActivator{
+				hubSrv:                     hubSrv,
+				globalDir:                  dir,
+				locks:                      locks,
+				endpoint:                   "http://127.0.0.1:9800/",
+				hubEndpoint:                hubURL,
+				allowHostedRolloutTakeover: true,
+			},
+			BuildServer: func(ic brokerhost.InstanceContext) (*runtimebroker.Server, error) {
+				cfg := runtimebroker.DefaultServerConfig()
+				cfg.BrokerID = ic.Identity.RuntimeBrokerID
+				cfg.StateDir = filepath.Join(dir, "state", ic.Identity.RuntimeBrokerID)
+				cfg.HubEnabled = true
+				cfg.HubEndpoint = hubURL
+				cfg.HeartbeatEnabled = false
+				cfg.ControlChannelEnabled = false
+				cfg.InMemoryCredentials = ic.Activation.InMemoryCredentials
+				cfg.BrokerAuthEnabled = true
+				cfg.BrokerAuthStrictMode = true
+				cfg.FlatInstance = &runtimebroker.FlatInstanceConfig{
+					Identity:     ic.Identity,
+					Instance:     ic.Instance,
+					HubInProcess: true,
+				}
+				return runtimebroker.New(cfg, ic.Manager, ic.Runtime, config.RuntimeBuildRecord{}), nil
+			},
+		})
+		require.NoError(t, err)
+		require.NoError(t, h.Prepare(ctx))
+		return h
+	}
+
+	h1 := buildReplicaHost(pod1, hub1TS.URL)
+	h2 := buildReplicaHost(pod2, hub2TS.URL)
+
+	id1, secret1 := colocatedCredentials(t, h1)
+	id2, secret2 := colocatedCredentials(t, h2)
+	require.Equal(t, id1, id2, "both HA replicas must resolve the same deterministic embedded broker ID")
+	require.Equal(t, secret1, secret2, "both HA replicas must share the same active DB-backed HMAC secret")
+
+	srv1 := h1.Active()[0].Server
+	srv2 := h2.Active()[0].Server
+	unsub1 := registerColocatedFlatSecretRefresh(ctx, pod1, srv1, id1)
+	t.Cleanup(unsub1)
+	unsub2 := registerColocatedFlatSecretRefresh(ctx, pod2, srv2, id2)
+	t.Cleanup(unsub2)
+
+	// 1. Broker -> Hub self-reads and heartbeats succeed on BOTH replicas.
+	assert.Equal(t, http.StatusOK, hubSelfReadStatus(t, hub1TS.URL, id1, secret1))
+	assert.Equal(t, http.StatusOK, hubSelfReadStatus(t, hub2TS.URL, id2, secret2))
+
+	// 2. Hub -> Broker signed dispatch requests succeed on BOTH replicas, and
+	//    wrong/unsigned requests are rejected with 401 (strict HMAC intact).
+	wrongSecret := base64.StdEncoding.EncodeToString([]byte("wrong-hmac-secret-32-bytes-long!"))
+	assert.Equal(t, http.StatusOK, brokerSignedStatus(t, srv1.Handler(), id1, secret1, "/api/v1/agents"))
+	assert.Equal(t, http.StatusOK, brokerSignedStatus(t, srv2.Handler(), id2, secret2, "/api/v1/agents"))
+	assert.Equal(t, http.StatusUnauthorized, brokerSignedStatus(t, srv1.Handler(), id1, wrongSecret, "/api/v1/agents"))
+	assert.Equal(t, http.StatusUnauthorized, brokerSignedStatus(t, srv2.Handler(), id2, wrongSecret, "/api/v1/agents"))
+	unsignedRR := httptest.NewRecorder()
+	srv1.Handler().ServeHTTP(unsignedRR, httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil))
+	assert.Equal(t, http.StatusUnauthorized, unsignedRR.Code, "unsigned dispatch request must be rejected")
+
+	// 3. Concurrent cold-start race on EnsureEmbeddedBrokerSecret converges on one secret.
+	raceBrokerID := uuid.New().String()
+	require.NoError(t, s.CreateRuntimeBroker(ctx, &store.RuntimeBroker{
+		ID: raceBrokerID, Name: raceBrokerID, Slug: raceBrokerID,
+		Status: store.BrokerStatusOnline, Created: time.Now(), Updated: time.Now(),
+	}))
+	var wg sync.WaitGroup
+	raceResults := make([]string, 2)
+	raceErrs := make([]error, 2)
+	startCh := make(chan struct{})
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-startCh
+			authSvc := pod1.GetBrokerAuthService()
+			if idx == 1 {
+				authSvc = pod2.GetBrokerAuthService()
+			}
+			raceResults[idx], raceErrs[idx] = authSvc.EnsureEmbeddedBrokerSecret(ctx, raceBrokerID)
+		}(i)
+	}
+	close(startCh)
+	wg.Wait()
+	require.NoError(t, raceErrs[0])
+	require.NoError(t, raceErrs[1])
+	assert.Equal(t, raceResults[0], raceResults[1], "concurrent cold-start replicas must converge on the same active secret")
+
+	// 4. Live explicit secret rotation via POST /api/v1/brokers/{id}/rotate-secret
+	//    updates the DB and refreshes BOTH active replicas without restart.
+	oldKeyBytes, err := base64.StdEncoding.DecodeString(secret1)
+	require.NoError(t, err)
+	rotReq, err := http.NewRequest(http.MethodPost, hub1TS.URL+"/api/v1/brokers/"+id1+"/rotate-secret", strings.NewReader(`{}`))
+	require.NoError(t, err)
+	rotReq.Header.Set("Content-Type", "application/json")
+	require.NoError(t, (&apiclient.HMACAuth{BrokerID: id1, SecretKey: oldKeyBytes}).ApplyAuth(rotReq))
+	rotResp, err := (&http.Client{Timeout: 10 * time.Second}).Do(rotReq)
+	require.NoError(t, err)
+	defer func() { _ = rotResp.Body.Close() }()
+	require.Equal(t, http.StatusOK, rotResp.StatusCode)
+	var rotBody hub.RotateSecretResponse
+	require.NoError(t, json.NewDecoder(rotResp.Body).Decode(&rotBody))
+	require.NotEmpty(t, rotBody.SecretKey)
+	require.NotEqual(t, secret1, rotBody.SecretKey)
+
+	// Wait for both active replicas to apply the rotated secret.
+	require.Eventually(t, func() bool {
+		return brokerSignedStatus(t, srv1.Handler(), id1, rotBody.SecretKey, "/api/v1/agents") == http.StatusOK &&
+			brokerSignedStatus(t, srv2.Handler(), id2, rotBody.SecretKey, "/api/v1/agents") == http.StatusOK
+	}, 5*time.Second, 20*time.Millisecond, "both replicas must refresh their in-memory broker secret after rotate-secret")
+
+	// Old secret is rejected everywhere; new secret succeeds on both replicas.
+	assert.Equal(t, http.StatusUnauthorized, hubSelfReadStatus(t, hub1TS.URL, id1, secret1))
+	assert.Equal(t, http.StatusUnauthorized, hubSelfReadStatus(t, hub2TS.URL, id2, secret1))
+	assert.Equal(t, http.StatusUnauthorized, brokerSignedStatus(t, srv1.Handler(), id1, secret1, "/api/v1/agents"))
+	assert.Equal(t, http.StatusUnauthorized, brokerSignedStatus(t, srv2.Handler(), id2, secret1, "/api/v1/agents"))
+
+	assert.Equal(t, http.StatusOK, hubSelfReadStatus(t, hub1TS.URL, id1, rotBody.SecretKey))
+	assert.Equal(t, http.StatusOK, hubSelfReadStatus(t, hub2TS.URL, id2, rotBody.SecretKey))
+	assert.Equal(t, http.StatusOK, brokerSignedStatus(t, srv1.Handler(), id1, rotBody.SecretKey, "/api/v1/agents"))
+	assert.Equal(t, http.StatusOK, brokerSignedStatus(t, srv2.Handler(), id2, rotBody.SecretKey, "/api/v1/agents"))
+
+	// 5. Neither logs nor /healthz payload expose any secret bytes.
+	healthJSON, err := json.Marshal(flatHostHealth(ctx, h1))
+	require.NoError(t, err)
+	assertNoSecretIn(t, string(healthJSON), secret1, rotBody.SecretKey)
+	assertNoSecretIn(t, logs.String(), secret1, rotBody.SecretKey)
 }

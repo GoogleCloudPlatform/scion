@@ -256,16 +256,25 @@ func conduitBrokerMatch(brokerID string) conduitAuthzMatch {
 // and notifies the other hub nodes. Call it only after the change has
 // committed. It is a no-op while hub.conduit is off.
 func (s *Server) conduitBrokerCredentialChanged(brokerID string) {
-	if s == nil || brokerID == "" || !s.experimentEnabled(conduitExperiment) {
+	if s == nil || brokerID == "" {
+		return
+	}
+	if s.brokerAuthService != nil {
+		s.brokerAuthService.NotifyBrokerCredentialChanged(brokerID)
+	}
+	s.mu.RLock()
+	events := s.events
+	s.mu.RUnlock()
+	if events != nil {
+		events.PublishRaw(brokerCredentialChangedSubject, conduitBrokerChange{BrokerID: brokerID})
+	}
+	if !s.experimentEnabled(conduitExperiment) {
 		return
 	}
 	if v := s.conduitBrokerRevoke.Load(); v != nil {
 		ctx := v.authz.runContext()
 		go v.authz.Recheck(ctx, conduitAuthzTriggerNotify, conduitBrokerMatch(brokerID))
 	}
-	s.mu.RLock()
-	events := s.events
-	s.mu.RUnlock()
 	if events == nil {
 		return
 	}

@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/brokercredentials"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
@@ -384,4 +385,141 @@ func testRetriesFailedReinitialize(t *testing.T, otherChanged bool) {
 		t.Errorf("after a successful retry, a further tick changed reinitGen %d -> %d (reinitFailed=%v), want no retry requested",
 			genBefore, genAfter, failed)
 	}
+}
+
+// TestUpdateLocalBrokerSecret_SwapsInboundAndOutbound verifies that
+// UpdateLocalBrokerSecret atomically replaces both the inbound HMAC verifier
+// and the outbound "local" HubClient signer without restarting the server.
+func TestUpdateLocalBrokerSecret_SwapsInboundAndOutbound(t *testing.T) {
+	t.Setenv(transportauth.EnvTransportMode, "")
+	t.Setenv(transportauth.EnvTransportAudience, "")
+
+	var (
+		mu         sync.Mutex
+		lastAuthOK bool
+		activeKey  []byte
+	)
+	hubTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		key := append([]byte(nil), activeKey...)
+		mu.Unlock()
+		ts := r.Header.Get("X-Scion-Timestamp")
+		nonce := r.Header.Get("X-Scion-Nonce")
+		sigB64 := r.Header.Get("X-Scion-Signature")
+		sigBytes, err := base64.StdEncoding.DecodeString(sigB64)
+		ok := err == nil && len(key) > 0 && verifyHMACForTest(key, r, ts, nonce, sigBytes)
+		mu.Lock()
+		lastAuthOK = ok
+		mu.Unlock()
+		if !ok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"broker-local"}`))
+	}))
+	defer hubTS.Close()
+
+	oldCreds := makeTestCreds("local", "broker-local", hubTS.URL)
+	newCreds := makeTestCreds("local-rotated", "broker-local", hubTS.URL)
+	oldKey := decodeTestKey(t, oldCreds.SecretKey)
+	newKey := decodeTestKey(t, newCreds.SecretKey)
+
+	mu.Lock()
+	activeKey = oldKey
+	mu.Unlock()
+
+	cfg := DefaultServerConfig()
+	cfg.BrokerID = "broker-local"
+	cfg.BrokerName = "test-local"
+	cfg.HubEnabled = true
+	cfg.HubEndpoint = hubTS.URL
+	cfg.HeartbeatEnabled = false
+	cfg.ControlChannelEnabled = false
+	cfg.BrokerAuthEnabled = true
+	cfg.BrokerAuthStrictMode = true
+	cfg.InMemoryCredentials = oldCreds
+
+	srv := New(cfg, &mockManager{}, &runtime.MockRuntime{NameFunc: func() string { return "docker" }}, config.RuntimeBuildRecord{})
+	if err := srv.initHubConnections(); err != nil {
+		t.Fatalf("initHubConnections failed: %v", err)
+	}
+
+	okHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	inboundStatus := func(key []byte) int {
+		mw := srv.loadBrokerMiddleware()
+		if mw == nil {
+			t.Fatal("expected broker auth middleware to be configured")
+		}
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil)
+		signRequest(req, "broker-local", key)
+		rr := httptest.NewRecorder()
+		mw.Middleware(okHandler).ServeHTTP(rr, req)
+		return rr.Code
+	}
+
+	// Before rotation: old key verifies inbound and outbound, new key rejected.
+	if got := inboundStatus(oldKey); got != http.StatusOK {
+		t.Fatalf("inbound with old key before rotation = %d, want 200", got)
+	}
+	if got := inboundStatus(newKey); got != http.StatusUnauthorized {
+		t.Fatalf("inbound with new key before rotation = %d, want 401", got)
+	}
+
+	// Invalid inputs fail without disturbing the active secret.
+	if err := srv.UpdateLocalBrokerSecret(""); err == nil {
+		t.Fatal("expected error for empty secret")
+	}
+	if err := srv.UpdateLocalBrokerSecret("not-valid-base64!!!"); err == nil {
+		t.Fatal("expected error for invalid base64 secret")
+	}
+	if got := inboundStatus(oldKey); got != http.StatusOK {
+		t.Fatalf("inbound with old key after failed update = %d, want 200", got)
+	}
+
+	// Rotate to new secret.
+	mu.Lock()
+	activeKey = newKey
+	mu.Unlock()
+	if err := srv.UpdateLocalBrokerSecret(newCreds.SecretKey); err != nil {
+		t.Fatalf("UpdateLocalBrokerSecret failed: %v", err)
+	}
+	// Idempotent second call with same secret.
+	if err := srv.UpdateLocalBrokerSecret(newCreds.SecretKey); err != nil {
+		t.Fatalf("idempotent UpdateLocalBrokerSecret failed: %v", err)
+	}
+
+	// After rotation: old key rejected, new key accepted inbound.
+	if got := inboundStatus(oldKey); got != http.StatusUnauthorized {
+		t.Fatalf("inbound with old key after rotation = %d, want 401", got)
+	}
+	if got := inboundStatus(newKey); got != http.StatusOK {
+		t.Fatalf("inbound with new key after rotation = %d, want 200", got)
+	}
+
+	// Outbound HubClient now signs with newKey.
+	srv.hubMu.RLock()
+	conn := srv.hubConnections["local"]
+	srv.hubMu.RUnlock()
+	if conn == nil {
+		t.Fatal("local hub connection missing")
+	}
+	conn.mu.RLock()
+	client := conn.HubClient
+	conn.mu.RUnlock()
+	if _, err := client.RuntimeBrokers().Get(context.Background(), "broker-local"); err != nil {
+		t.Fatalf("outbound HubClient request with rotated secret failed: %v", err)
+	}
+	mu.Lock()
+	authOK := lastAuthOK
+	mu.Unlock()
+	if !authOK {
+		t.Fatal("outbound HubClient request did not verify with rotated secret")
+	}
+}
+
+func verifyHMACForTest(key []byte, r *http.Request, ts, nonce string, sig []byte) bool {
+	canonical := apiclient.BuildCanonicalString(r, ts, nonce)
+	return apiclient.VerifyHMAC(key, canonical, sig)
 }
