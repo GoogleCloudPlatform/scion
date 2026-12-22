@@ -13,7 +13,7 @@ This day's changes dropped legacy token columns from agent session metrics, whic
 * **Agent type and default model size** (#7698, #7700, #7725, #7691, #7693): Agent views show a combined Type and the resolved default model size. Graph cards show an inline avatar row with larger avatars, and the agent list toolbar fits on one row.
 * **Harness badge logos from packages** (#7684, #7712, #7688): Global harness configs can supply their own badge logos, which explicit Appearance overrides still take precedence over.
 * **Chat participants** (#7707, #7722): The chat members rail has a **+ Add participant** action.
-* **Trigger preset conveniences** (#7699, #7694, #7703, #7685): `scion trigger preset apply --enable-chat-source` turns on the project chat source in the same step. React presets derive their default answer-to-emoji mapping from the preset, and the CLI gives clearer hints. Trigger-placed reactions show a subtle provenance marker.
+* **Trigger preset conveniences** (#7699, #7694, #7703, #7685): `scion trigger preset apply --enable-chat-source` turns on the project chat source in the same step. `react` trigger presets derive their default answer-to-emoji mapping from the preset, and the CLI gives clearer hints. Trigger-placed reactions show a subtle provenance marker.
 * **Web assets commit in health** (#7672): `/healthz` reports the commit the embedded web assets were built from (`webAssetsCommit`).
 
 ## 🐛 Fixes
