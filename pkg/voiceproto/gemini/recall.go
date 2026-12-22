@@ -105,7 +105,9 @@ func (a *Adapter) extractReadCall(calls []wireFunctionCall, requestID string) (r
 // toolResponse and collects the spoken answer. The tool stays declared in the
 // live setup, so any further tool call in the answer turn is rejected as
 // ErrUnexpectedToolCall; it can never become a send. Provider audio is cached
-// under providerToolCallID for SynthesizeSpeech. The Session, not this
+// under providerToolCallID for SynthesizeSpeech, and the live connection is
+// closed so the recalled text does not stay in the context of a later turn
+// that has the send tool. The Session, not this
 // adapter, decides whether the answer may be played.
 func (a *Adapter) RespondToRead(ctx context.Context, providerToolCallID string, facts recall.Facts) (voiceproto.SpokenResponse, error) {
 	if strings.TrimSpace(providerToolCallID) == "" {
@@ -168,9 +170,11 @@ func (a *Adapter) RespondToRead(ctx context.Context, providerToolCallID string, 
 	}
 
 	text := strings.TrimSpace(strings.Join(transcriptParts, " "))
-	if audioBuf.Len() == 0 && text == "" {
-		a.resetConnLocked()
-	}
+	// End the provider conversation: the recalled third-party text must not
+	// stay in the context of a later turn that has send_agent_message
+	// declared. The reset clears the audio caches, so it runs before this
+	// turn's audio is cached; the next utterance opens a fresh connection.
+	a.resetConnLocked()
 	if audioBuf.Len() == 0 {
 		a.markMissingAudio(providerToolCallID, ErrReceiptAudioMissing)
 		return voiceproto.SpokenResponse{Text: text, FrameCount: 1}, nil
