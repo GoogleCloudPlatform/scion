@@ -1,0 +1,290 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package delegate
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
+)
+
+const (
+	// recallReplyScanLimit bounds the rows scanned per resolved agent.
+	recallReplyScanLimit = 30
+	// recallCandidateScanLimit bounds the recent-history scan used to label
+	// routing candidates when the model named no agent.
+	recallCandidateScanLimit = 30
+	maxRecallKnownNames      = 200
+)
+
+// ReadRecall builds the facts for one voice recall query from durable records.
+// It is strictly read-only: it never marks a reply presented or acknowledged,
+// never dispatches, and never retries delivery. Every record is re-authorized
+// for the live caller on every read, and an unauthorized, deleted or missing
+// agent is indistinguishable from one with no records.
+//
+// Order: experiments and live caller standing first; then the same resolver
+// the send path uses; then per-agent authorization (the HTTP interactions
+// path's AuthorizeCallerToAgent), owner/delegate/conversation/project
+// isolation per row, and the fail-closed parent link check.
+func (h *Handlers) ReadRecall(ctx context.Context, caller principal.Identity, q recall.Query) (recall.Facts, error) {
+	if !h.deps.ExperimentEnabled(experiments.VoiceRecall) {
+		return recall.Facts{}, ErrExperimentDisabled
+	}
+	user, err := h.verifyActiveCaller(ctx, caller)
+	if err != nil {
+		return recall.Facts{}, err
+	}
+	if n := len(q.Requests); n < 1 || n > recall.MaxFactRequests {
+		return recall.Facts{}, ErrInvalidSendInput
+	}
+	for _, fr := range q.Requests {
+		if err := fr.Validate(); err != nil {
+			return recall.Facts{}, ErrInvalidSendInput
+		}
+	}
+
+	now := time.Now().UTC()
+	out := recall.Facts{Status: recall.StatusEmpty, AsOf: now}
+	st := h.deps.Store()
+
+	del, err := st.GetPersonalDelegateByOwner(ctx, user.ID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return out, nil
+		}
+		return recall.Facts{}, err
+	}
+
+	authorized, err := h.ListAuthorizedAgents(ctx, caller)
+	if err != nil {
+		return recall.Facts{}, err
+	}
+	out.KnownNames = knownNames(authorized)
+	byID := make(map[string]AuthorizedAgent, len(authorized))
+	projSlugByID := make(map[string]string, len(authorized))
+	for _, a := range authorized {
+		byID[a.Agent.ID] = a
+		projSlugByID[a.Agent.ProjectID] = a.ProjectSlug
+	}
+	lookupProjectSlug := func(projectID string) string { return projSlugByID[projectID] }
+
+	since := now.Add(-store.DefaultDelegateSettledReplyRetention)
+	seenAgents := map[string]bool{}
+	var ambiguous, needsTarget []recall.Candidate
+	refSeq := 0
+
+	for _, fr := range q.Requests {
+		var targets []AuthorizedAgent
+		if strings.TrimSpace(fr.TargetHint) == "" {
+			needsTarget = append(needsTarget, h.recentReplyCandidates(ctx, del, byID, since)...)
+			continue
+		}
+		// Same strict voice resolver as the send path.
+		res := resolveAmong(authorized, fr.TargetHint, fr.ProjectHint, ResolveOptions{Voice: true})
+		switch {
+		case res.Denied:
+			continue // same result as "no records": no enumeration
+		case res.Ambiguous, res.Target == nil:
+			// A substring-only match is never authoritative (it cannot
+			// auto-send), so recall asks for clarification instead of reading.
+			for _, c := range res.Candidates {
+				ambiguous = append(ambiguous, recall.Candidate{Agent: c.Agent.Slug, Project: c.ProjectSlug})
+			}
+			continue
+		default:
+			targets = []AuthorizedAgent{*res.Target}
+		}
+		for _, target := range targets {
+			if seenAgents[target.Agent.ID] {
+				continue
+			}
+			seenAgents[target.Agent.ID] = true
+			facts := h.recallRepliesFor(ctx, del, target, lookupProjectSlug, since, now, fr.Limit)
+			for _, f := range facts {
+				refSeq++
+				f.Ref = "f" + strconv.Itoa(refSeq)
+				out.Facts = append(out.Facts, f)
+			}
+		}
+	}
+
+	switch {
+	case len(out.Facts) > 0:
+		sortFactsNewestFirst(out.Facts)
+		out.Status = recall.StatusOK
+		out.Bound()
+	case len(ambiguous) > 0:
+		out.Status = recall.StatusAmbiguous
+		out.Candidates = capCandidates(ambiguous)
+	case len(needsTarget) > 0:
+		out.Status = recall.StatusNeedsTarget
+		out.Candidates = capCandidates(needsTarget)
+	default:
+		out.Notes = []string{recall.WindowLimitedNote}
+	}
+	return out, nil
+}
+
+// recallRepliesFor reads one authorized agent's replies in every state.
+func (h *Handlers) recallRepliesFor(ctx context.Context, del *store.PersonalDelegate, target AuthorizedAgent, lookupProjectSlug func(string) string, since, now time.Time, limit int) []recall.Fact {
+	st := h.deps.Store()
+	rows, err := st.ListDelegateRepliesForRecall(ctx, del.ID, target.Agent.ID, since, recallReplyScanLimit)
+	if err != nil {
+		return nil
+	}
+	var facts []recall.Fact
+	for _, rep := range rows {
+		if len(facts) >= limit {
+			break
+		}
+		if rep.OwnerUserID != del.OwnerUserID || rep.DelegateID != del.ID || rep.SenderAgentID != target.Agent.ID {
+			continue
+		}
+		msg, mErr := st.GetMessage(ctx, rep.MessageID)
+		if mErr != nil || msg == nil || msg.ID != rep.MessageID {
+			continue
+		}
+		if rep.ConversationID != "" && msg.ConversationID != "" && msg.ConversationID != rep.ConversationID {
+			continue
+		}
+		if msg.ProjectID != "" && msg.ProjectID != target.Agent.ProjectID {
+			continue
+		}
+		text, truncated := recall.SanitizeQuoted(msg.Msg, recall.MaxQuotedTextBytes)
+		if text == "" {
+			continue
+		}
+		recorded := msg.CreatedAt.UTC()
+		if recorded.IsZero() {
+			recorded = rep.CreatedAt.UTC()
+		}
+		_, verified := h.ResolveAuthorizedParent(ctx, del, target.Agent, rep, msg, lookupProjectSlug)
+		speaker := target.Agent.Slug
+		if speaker == "" {
+			speaker = rep.SenderAgentSlug
+		}
+		facts = append(facts, recall.Fact{
+			Kind:       recall.FactReply,
+			Speaker:    speaker,
+			Project:    target.ProjectSlug,
+			RecordedAt: recorded,
+			QuotedText: text,
+			Truncated:  truncated,
+			Mentions:   recall.ExtractMentions(text),
+			Heard:      heardState(rep, now),
+			Verified:   verified,
+			MessageID:  msg.ID,
+			AgentID:    target.Agent.ID,
+		})
+	}
+	return facts
+}
+
+// heardState maps a durable reply row to what the user heard. A pending or
+// presented row past the pending TTL is expired unheard even before the lazy
+// sweep marks it revoked. Access changes are never recorded in this table.
+func heardState(rep store.DelegatePendingReply, now time.Time) recall.HeardState {
+	switch rep.State {
+	case store.DelegateReplyStateAcknowledged:
+		switch rep.AckReason {
+		case store.DelegateReplyAckReasonCompleted:
+			return recall.HeardPlayed
+		case store.DelegateReplyAckReasonDismissed:
+			return recall.HeardDismissed
+		}
+		return recall.HeardUnheard
+	case store.DelegateReplyStateRevoked:
+		return recall.HeardExpiredUnheard
+	}
+	if rep.CreatedAt.Before(now.Add(-store.DefaultDelegatePendingReplyTTL)) {
+		return recall.HeardExpiredUnheard
+	}
+	return recall.HeardUnheard
+}
+
+// recentReplyCandidates labels, newest first, the authorized agents the user
+// recently heard from, for an unscoped question. Labels only: no content.
+func (h *Handlers) recentReplyCandidates(ctx context.Context, del *store.PersonalDelegate, byID map[string]AuthorizedAgent, since time.Time) []recall.Candidate {
+	rows, err := h.deps.Store().ListDelegateRepliesForRecall(ctx, del.ID, "", since, recallCandidateScanLimit)
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []recall.Candidate
+	for _, rep := range rows {
+		a, ok := byID[rep.SenderAgentID]
+		if !ok || seen[a.Agent.ID] || rep.OwnerUserID != del.OwnerUserID {
+			continue
+		}
+		seen[a.Agent.ID] = true
+		out = append(out, recall.Candidate{Agent: a.Agent.Slug, Project: a.ProjectSlug})
+		if len(out) == recall.MaxCandidates {
+			break
+		}
+	}
+	return out
+}
+
+func capCandidates(c []recall.Candidate) []recall.Candidate {
+	seen := map[recall.Candidate]bool{}
+	var out []recall.Candidate
+	for _, x := range c {
+		if seen[x] {
+			continue
+		}
+		seen[x] = true
+		out = append(out, x)
+		if len(out) == recall.MaxCandidates {
+			break
+		}
+	}
+	return out
+}
+
+func sortFactsNewestFirst(f []recall.Fact) {
+	for i := 1; i < len(f); i++ {
+		for j := i; j > 0 && f[j].RecordedAt.After(f[j-1].RecordedAt); j-- {
+			f[j], f[j-1] = f[j-1], f[j]
+		}
+	}
+}
+
+func knownNames(authorized []AuthorizedAgent) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(s string) {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if s == "" || seen[s] || len(out) >= maxRecallKnownNames {
+			return
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	for _, a := range authorized {
+		add(a.Agent.Slug)
+		add(a.Agent.Name)
+		add(a.ProjectSlug)
+		add(a.ProjectName)
+	}
+	return out
+}

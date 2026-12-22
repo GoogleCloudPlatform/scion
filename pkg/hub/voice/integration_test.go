@@ -45,6 +45,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
 
 // --- Offline loopback mock Gemini Live server (zero external network/credentials) ---
@@ -635,6 +636,10 @@ func (d *integratedHubDeps) CheckReplyAccess(_ context.Context, snap AuthSnapsho
 		return false
 	}
 	return d.isAllowed(snap.UserID, senderAgentID)
+}
+func (d *integratedHubDeps) RecallEnabled() bool { return false }
+func (d *integratedHubDeps) ReadRecall(context.Context, AuthSnapshot, recall.Query) (recall.Facts, error) {
+	return recall.Facts{Status: recall.StatusUnavailable}, nil
 }
 func (d *integratedHubDeps) AckPendingReply(ctx context.Context, snap AuthSnapshot, replyID string, action string, detail string) error {
 	rep, err := d.st.GetDelegatePendingReply(ctx, replyID)

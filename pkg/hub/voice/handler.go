@@ -140,7 +140,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_request", "WebSocket upgrade required")
 		return
 	}
-	if protos := websocket.Subprotocols(r); len(protos) > 0 && !slices.Contains(protos, SubprotocolV1) && !slices.Contains(protos, SubprotocolV1Feed) && !slices.Contains(protos, SubprotocolV1FeedTimeZone) {
+	if protos := websocket.Subprotocols(r); len(protos) > 0 && !slices.Contains(protos, SubprotocolV1) && !slices.Contains(protos, SubprotocolV1Feed) && !slices.Contains(protos, SubprotocolV1FeedTimeZone) && !slices.Contains(protos, SubprotocolV1Recall) {
 		writeJSONError(w, http.StatusBadRequest, "unsupported_subprotocol", "Sec-WebSocket-Protocol must include scion.voice.v1")
 		return
 	}
@@ -151,7 +151,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer h.registry.ReleaseConn(admit.Snapshot.UserID)
 
-	conn, err := h.upgrader.Upgrade(w, r, nil)
+	conn, err := h.upgraderFor().Upgrade(w, r, nil)
 	if err != nil {
 		// Upgrader already wrote the HTTP error response.
 		return
@@ -166,6 +166,7 @@ func (h *Handler) buildSession(
 	snap AuthSnapshot,
 	snapBox *authSnapshotBox,
 	sessionID string,
+	recallNegotiated bool,
 	sessCfg voiceproto.SessionConfig,
 ) (*voiceproto.Session, func(), error) {
 	if snapBox != nil {
@@ -210,6 +211,7 @@ func (h *Handler) buildSession(
 			ThinkingLevel:    geminiCfg.ThinkingLevel,
 			CredentialLookup: geminiCfg.CredentialLookup,
 			Directory:        dir,
+			RecallEnabled:    recallNegotiated,
 			RequireTLS:       !geminiCfg.AllowInsecureLoopbackWS,
 			TurnTimeout:      geminiCfg.TurnTimeout,
 		})
@@ -450,7 +452,8 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		return
 	}
 
-	timeZoneNegotiated := conn.Subprotocol() == SubprotocolV1FeedTimeZone
+	recallNegotiated := conn.Subprotocol() == SubprotocolV1Recall && h.recallGrantable()
+	timeZoneNegotiated := conn.Subprotocol() == SubprotocolV1FeedTimeZone || recallNegotiated
 	if helloMsg.TimeZone != "" && !timeZoneNegotiated {
 		closeWithError(0, voiceproto.ErrCodeInvalidMessage, "invalid session.hello message", websocket.CloseProtocolError)
 		return
@@ -464,7 +467,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		helloMsg.SessionID,
 		handle,
 		func(sessionID string, snapBox *authSnapshotBox) (*voiceproto.Session, func(), error) {
-			return h.buildSession(connCtx, snap, snapBox, sessionID, voiceproto.SessionConfig{
+			return h.buildSession(connCtx, snap, snapBox, sessionID, recallNegotiated, voiceproto.SessionConfig{
 				SessionID:          sessionID,
 				IdleTimeout:        h.cfg.IdleTimeout,
 				Clock:              h.cfg.Clock,
@@ -494,6 +497,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	// and identity caveats into the per-session delegate dispatcher.
 	rec.SetAuthSnapshot(snap)
 	rec.Session.SetFeedCorrelation(feedCorrelation)
+	rec.Session.SetRecall(newSessionRecaller(h.deps, rec.CurrentAuthSnapshot), recallNegotiated)
 	rec.Session.SetBrowserTimeZone(helloMsg.TimeZone)
 	rec.Session.SetAutoTurnsAllowed(h.deps.AutoTurnsEnabled())
 	if prevSupersede != nil {

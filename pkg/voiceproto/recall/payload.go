@@ -66,6 +66,18 @@ func (f Facts) ModelPayload() map[string]any {
 	}
 }
 
+// Bound drops the oldest facts until the model payload fits MaxFactsBytes, so
+// a source is never cited that the model did not see.
+func (f *Facts) Bound() {
+	for len(f.Facts) > 0 {
+		raw, err := json.Marshal(f.modelPayload(f.Facts))
+		if err == nil && len(raw) <= MaxFactsBytes {
+			return
+		}
+		f.Facts = f.Facts[:len(f.Facts)-1]
+	}
+}
+
 func (f Facts) modelPayload(facts []Fact) map[string]any {
 	items := make([]map[string]any, 0, len(facts))
 	for _, x := range facts {

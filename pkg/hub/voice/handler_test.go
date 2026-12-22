@@ -33,6 +33,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 	"github.com/gorilla/websocket"
 )
 
@@ -44,6 +45,12 @@ type fakeDeps struct {
 	checkOrigin func(r *http.Request) bool
 	admit       func(r *http.Request) AdmitResult
 	logger      *slog.Logger
+
+	// recallOn and readRecall script the recall seam. readRecall may be nil,
+	// in which case a read reports unavailable. recallReads counts reads.
+	recallOn    bool
+	readRecall  func(ctx context.Context, snap AuthSnapshot, q recall.Query) (recall.Facts, error)
+	recallReads int
 }
 
 func newFakeDeps() *fakeDeps {
@@ -163,6 +170,29 @@ func (d *fakeDeps) CheckReplyAccess(_ context.Context, _ AuthSnapshot, _ string)
 
 func (d *fakeDeps) AckPendingReply(_ context.Context, _ AuthSnapshot, _, _, _ string) error {
 	return nil
+}
+
+func (d *fakeDeps) RecallEnabled() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.recallOn
+}
+
+func (d *fakeDeps) SetRecallEnabled(v bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.recallOn = v
+}
+
+func (d *fakeDeps) ReadRecall(ctx context.Context, snap AuthSnapshot, q recall.Query) (recall.Facts, error) {
+	d.mu.Lock()
+	d.recallReads++
+	fn := d.readRecall
+	d.mu.Unlock()
+	if fn == nil {
+		return recall.Facts{Status: recall.StatusUnavailable}, nil
+	}
+	return fn(ctx, snap, q)
 }
 
 // defaultTestOriginCheck mirrors hub.checkVoiceOrigin for unit tests inside pkg/hub/voice.
@@ -1824,7 +1854,7 @@ func TestHandler_BuildSession_OpenAISelectionValidationAndZeroFallback(t *testin
 			CredentialLookup: nil,
 		}
 		h := NewHandler(deps, cfg)
-		sess, _, err := h.buildSession(ctx, snap, &authSnapshotBox{}, "vs_1", sessCfg)
+		sess, _, err := h.buildSession(ctx, snap, &authSnapshotBox{}, "vs_1", false, sessCfg)
 		if !errors.Is(err, ErrProviderNotConfigured) || sess != nil {
 			t.Fatalf("buildSession(nil OpenAI CredentialLookup) = (%v, %v), want (nil, ErrProviderNotConfigured)", sess, err)
 		}
@@ -1841,7 +1871,7 @@ func TestHandler_BuildSession_OpenAISelectionValidationAndZeroFallback(t *testin
 			CredentialLookup: openai.StaticCredentialLookup("   "),
 		}
 		h := NewHandler(deps, cfg)
-		sess, _, err := h.buildSession(ctx, snap, &authSnapshotBox{}, "vs_2", sessCfg)
+		sess, _, err := h.buildSession(ctx, snap, &authSnapshotBox{}, "vs_2", false, sessCfg)
 		if !errors.Is(err, ErrProviderNotConfigured) || sess != nil {
 			t.Fatalf("buildSession(empty OpenAI secret) = (%v, %v), want (nil, ErrProviderNotConfigured)", sess, err)
 		}
@@ -1863,7 +1893,7 @@ func TestHandler_BuildSession_OpenAISelectionValidationAndZeroFallback(t *testin
 				AllowInsecureLoopbackWS: false,
 			}
 			h := NewHandler(deps, cfg)
-			sess, _, err := h.buildSession(ctx, snap, &authSnapshotBox{}, "vs_bad", sessCfg)
+			sess, _, err := h.buildSession(ctx, snap, &authSnapshotBox{}, "vs_bad", false, sessCfg)
 			if !errors.Is(err, ErrProviderNotConfigured) || sess != nil {
 				t.Fatalf("buildSession(badURL=%q) = (%v, %v), want (nil, ErrProviderNotConfigured)", badURL, sess, err)
 			}
@@ -1885,7 +1915,7 @@ func TestHandler_BuildSession_OpenAISelectionValidationAndZeroFallback(t *testin
 			}
 		}
 		h := NewHandler(deps, cfg)
-		sess, _, err := h.buildSession(ctx, snap, &authSnapshotBox{}, "vs_unk", sessCfg)
+		sess, _, err := h.buildSession(ctx, snap, &authSnapshotBox{}, "vs_unk", false, sessCfg)
 		if !errors.Is(err, ErrProviderNotConfigured) || sess != nil {
 			t.Fatalf("buildSession(unknown mode) = (%v, %v), want (nil, ErrProviderNotConfigured)", sess, err)
 		}
@@ -1919,7 +1949,7 @@ func TestHandler_BuildSession_OpenAISelectionValidationAndZeroFallback(t *testin
 		}
 
 		h := NewHandler(deps, cfg)
-		sess, onClose, err := h.buildSession(ctx, snap, &authSnapshotBox{}, "vs_oa_ok", sessCfg)
+		sess, onClose, err := h.buildSession(ctx, snap, &authSnapshotBox{}, "vs_oa_ok", false, sessCfg)
 		if err != nil || sess == nil || onClose == nil {
 			t.Fatalf("buildSession(OpenAI) = (%v, %v, %v), want valid session", sess, onClose != nil, err)
 		}

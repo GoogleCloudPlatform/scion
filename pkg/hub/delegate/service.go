@@ -556,20 +556,26 @@ func (h *Handlers) ResolveAuthorizedTargetWithOptions(ctx context.Context, calle
 	if err != nil {
 		return nil, err
 	}
+	return resolveAmong(authorized, targetHint, projectHint, opts), nil
+}
 
+// resolveAmong resolves hints against an already live-authorized agent list.
+// It is the single resolver shared by the send path and the read-only recall
+// path, so both resolve the same words to the same agents.
+func resolveAmong(authorized []AuthorizedAgent, targetHint, projectHint string, opts ResolveOptions) *TargetResolution {
 	tNorm := strings.ToLower(strings.TrimSpace(targetHint))
 	pNorm := strings.ToLower(strings.TrimSpace(projectHint))
 	if tNorm == "" {
 		return &TargetResolution{
 			Denied: true,
 			Reason: "no accessible agent matched request",
-		}, nil
+		}
 	}
 
 	if !opts.Voice {
-		return resolvePermissive(authorized, tNorm, pNorm), nil
+		return resolvePermissive(authorized, tNorm, pNorm)
 	}
-	return resolveVoiceStrict(authorized, tNorm, pNorm), nil
+	return resolveVoiceStrict(authorized, tNorm, pNorm)
 }
 
 // VerifyPinnedTarget re-checks a previously pinned destination by AgentID and

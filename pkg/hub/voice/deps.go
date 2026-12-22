@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
 
 // ProviderMode explicitly selects the Hub's Voice Mode session backend.
@@ -120,6 +121,12 @@ const SubprotocolV1Feed = "scion.voice.v1.feed"
 // implies the feed-correlation fields of SubprotocolV1Feed.
 const SubprotocolV1FeedTimeZone = voiceproto.SubprotocolV1FeedTimeZone
 
+// SubprotocolV1Recall is the negotiated WebSocket subprotocol for clients that
+// accept answer.source and let the Hub declare the read-only recall tool. It
+// implies everything SubprotocolV1FeedTimeZone implies. The Hub grants it only
+// while hub.voice_recall is enabled and the provider supports recall.
+const SubprotocolV1Recall = voiceproto.SubprotocolV1Recall
+
 // Application-level WebSocket close codes for Voice Mode.
 const (
 	WSCloseUnauthorized  = 4401
@@ -185,6 +192,13 @@ type Deps interface {
 	ResolvePendingReply(ctx context.Context, snap AuthSnapshot, replyID string) (*ResolvedReply, bool, error)
 	CheckReplyAccess(ctx context.Context, snap AuthSnapshot, senderAgentID string) bool
 	AckPendingReply(ctx context.Context, snap AuthSnapshot, replyID string, action string, detail string) error
+
+	// RecallEnabled reports whether hub.voice_recall (and voice mode) allow the
+	// recall subprotocol, tool declaration and read seam.
+	RecallEnabled() bool
+	// ReadRecall builds read-only facts from durable records for the caller,
+	// re-authorized per item. It never writes.
+	ReadRecall(ctx context.Context, snap AuthSnapshot, q recall.Query) (recall.Facts, error)
 }
 
 // Config configures transport, rate, concurrency, provider mode, and memory

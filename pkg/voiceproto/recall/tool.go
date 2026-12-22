@@ -137,3 +137,23 @@ func hint(m map[string]any, key string) (string, error) {
 	}
 	return s, nil
 }
+
+// Validate re-checks one request the Hub received from a Session. The Hub does
+// not trust that the provider adapter already ran ParseArgs.
+func (fr FactRequest) Validate() error {
+	if !fr.Kind.Valid() {
+		return errors.New("recall: unsupported kind")
+	}
+	if fr.Limit < 1 || fr.Limit > MaxFactLimit {
+		return errors.New("recall: limit out of range")
+	}
+	for _, h := range []string{fr.TargetHint, fr.ProjectHint} {
+		if h == "" {
+			continue
+		}
+		if utf8.RuneCountInString(h) > MaxHintLen || !hintPattern.MatchString(h) {
+			return errors.New("recall: invalid hint")
+		}
+	}
+	return nil
+}

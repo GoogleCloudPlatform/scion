@@ -1,0 +1,88 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package voice
+
+import (
+	"context"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
+)
+
+// recallGrantable reports whether this Hub may grant the recall subprotocol on
+// a new connection: hub.voice_recall is on and the configured provider can run
+// the read round trip. Gemini, the deterministic simulator and an injected
+// session factory (tests) can; an unconfigured provider cannot.
+func (h *Handler) recallGrantable() bool {
+	if !h.deps.RecallEnabled() {
+		return false
+	}
+	mode := h.effectiveProvider().Mode
+	return mode == ProviderModeGemini || mode == ProviderModeSimulator || h.cfg.SessionFactory != nil
+}
+
+// upgraderFor returns the WebSocket upgrader for one request. The recall
+// subprotocol is offered only while it is grantable, so a client advertising it
+// against a Hub with the experiment off silently falls back to an older
+// subprotocol and never sees recall.
+func (h *Handler) upgraderFor() *websocket.Upgrader {
+	up := h.upgrader
+	protos := []string{SubprotocolV1FeedTimeZone, SubprotocolV1Feed, SubprotocolV1}
+	if h.recallGrantable() {
+		protos = append([]string{SubprotocolV1Recall}, protos...)
+	}
+	up.Subprotocols = protos
+	return &up
+}
+
+// sessionRecaller is the voiceproto.Recaller for one session. It reads the
+// live auth snapshot on every call so a reconnect or revocation is honored.
+type sessionRecaller struct {
+	deps     Deps
+	snapshot func() AuthSnapshot
+}
+
+func newSessionRecaller(deps Deps, snapshot func() AuthSnapshot) *sessionRecaller {
+	return &sessionRecaller{deps: deps, snapshot: snapshot}
+}
+
+func (r *sessionRecaller) Read(ctx context.Context, q recall.Query) (recall.Facts, error) {
+	return r.deps.ReadRecall(ctx, r.snapshot(), q)
+}
+
+// CheckAccess re-authorizes every distinct cited sender through the same seam
+// that gates reply replay (CheckReplyAccess: live standing, agent not deleted,
+// user-to-agent authorization). Any failure suppresses the answer.
+func (r *sessionRecaller) CheckAccess(ctx context.Context, facts []recall.Fact) (bool, error) {
+	snap := r.snapshot()
+	seen := make(map[string]bool, len(facts))
+	for _, f := range facts {
+		if f.AgentID == "" {
+			return false, nil
+		}
+		if seen[f.AgentID] {
+			continue
+		}
+		seen[f.AgentID] = true
+		if !r.deps.CheckReplyAccess(ctx, snap, f.AgentID) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+var _ voiceproto.Recaller = (*sessionRecaller)(nil)
