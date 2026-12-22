@@ -51,6 +51,8 @@ type fakeDeps struct {
 	recallOn    bool
 	readRecall  func(ctx context.Context, snap AuthSnapshot, q recall.Query) (recall.Facts, error)
 	recallReads int
+	// replyAccess, when set, overrides CheckReplyAccess.
+	replyAccess func(senderAgentID string) bool
 }
 
 func newFakeDeps() *fakeDeps {
@@ -164,7 +166,13 @@ func (d *fakeDeps) ResolvePendingReply(_ context.Context, _ AuthSnapshot, _ stri
 	return nil, false, nil
 }
 
-func (d *fakeDeps) CheckReplyAccess(_ context.Context, _ AuthSnapshot, _ string) bool {
+func (d *fakeDeps) CheckReplyAccess(_ context.Context, _ AuthSnapshot, senderAgentID string) bool {
+	d.mu.Lock()
+	fn := d.replyAccess
+	d.mu.Unlock()
+	if fn != nil {
+		return fn(senderAgentID)
+	}
 	return true
 }
 
