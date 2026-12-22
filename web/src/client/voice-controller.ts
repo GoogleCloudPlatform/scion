@@ -2727,6 +2727,25 @@ export class VoiceController {
   }
 
   /**
+   * Requests an inline body edit for a grounded draft.
+   * Single-flight per draft; never mutates the draft locally before the Hub
+   * issues the new revision and token.
+   */
+  editDraft(draftId: string, body: string): string | null {
+    const actionId = this.nextActionId();
+    const effects = this.dispatchDraftEvent({
+      kind: 'user.edit',
+      draftId,
+      body,
+      actionId,
+      nowMs: Date.now(),
+      connected: this.connectionState === 'connected',
+      draftGranted: this.wsClient.draftGranted,
+    });
+    return effects.some((e) => e.kind === 'send_draft_action') ? actionId : null;
+  }
+
+  /**
    * Requests cancellation of a draft without overwriting any other in-flight
    * action on that draft (each action is tracked independently by action_id).
    */

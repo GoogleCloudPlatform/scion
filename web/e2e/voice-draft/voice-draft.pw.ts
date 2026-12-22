@@ -394,11 +394,11 @@ test.describe('Voice Mode read-only Draft card acceptance suite', () => {
     await expect(card.locator('[data-draft-project]')).toContainText('Atlas');
     await expect(card.locator('[data-draft-body]')).toContainText('The test passed');
 
-    // W3: Send, Cancel, and Dismiss exist; Edit, Check status, and Compose remain absent
+    // W5: Send, Edit, Cancel, and Dismiss exist; Check status and Compose remain absent in draft state
     await expect(card.locator('[data-draft-send]')).toBeVisible();
+    await expect(card.locator('[data-draft-edit]')).toBeVisible();
     await expect(card.locator('[data-draft-cancel]')).toBeVisible();
     await expect(card.locator('[data-draft-dismiss]')).toBeVisible();
-    await expect(card.locator('[data-draft-edit]')).toHaveCount(0);
     await expect(card.locator('[data-draft-check-status]')).toHaveCount(0);
     await expect(card.locator('[data-draft-open-composer]')).toHaveCount(0);
 
@@ -922,7 +922,7 @@ test.describe('Voice Mode read-only Draft card acceptance suite', () => {
     const dismissBtn = card.locator('[data-draft-dismiss]');
     await expect(card).toBeVisible();
     await expect(sendBtn).toBeVisible();
-    await expect(card.locator('[data-draft-edit]')).toHaveCount(0);
+    await expect(card.locator('[data-draft-edit]')).toBeVisible();
 
     // Focus Send and double-tap: synchronously consumes once and keeps focus on Send.
     await sendBtn.focus();
@@ -1745,5 +1745,413 @@ test.describe('Voice Mode read-only Draft card acceptance suite', () => {
     await expect(page.locator('scion-page-voice [data-draft-unsupported-notice]')).toContainText(
       "Draft review isn't available here. Spoken requests may send immediately."
     );
+  });
+
+  test('W5 Edit: discard, Escape, double-submit guard, reordered/replayed receipts, rev-2 token Send ordering, and focus invariants', async ({
+    page,
+  }) => {
+    await setupVoiceMockHub(page, { draftGranted: true });
+    await openVoiceAndConnect(page);
+
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w5_e2e_1',
+        revision: 1,
+        seq: 1,
+        state: 'draft',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'Original message',
+        actions: ['send', 'edit', 'cancel'],
+        token: 'tok_w5_e2e_r1',
+        request_id: '',
+      })
+    );
+
+    const card = page.locator('scion-voice-draft-card [data-draft-card="dr_w5_e2e_1"]');
+    await expect(card).toBeVisible();
+    await expect(card.locator('[data-draft-edit]')).toBeVisible();
+
+    // 1. Open Edit -> focuses labelled textarea; Send absent; recipient/project read-only.
+    await card.locator('[data-draft-edit]').click();
+    const textarea = card.locator('[data-draft-edit-body]');
+    await expect(textarea).toBeVisible();
+    await expect(textarea).toBeFocused();
+    await expect(card.locator('[data-draft-send]')).toHaveCount(0);
+    await expect(card.locator('[data-composer-recipient]')).toHaveCount(0);
+    await expect(card.locator('[data-draft-cancel]')).toBeVisible();
+    await expect(card.locator('[data-draft-dismiss]')).toBeVisible();
+
+    // 2. Discard changes -> local only (zero wire frames), restores original body and focuses Edit button.
+    await textarea.fill('Unsaved draft text');
+    await card.locator('[data-draft-discard]').click();
+    await expect(textarea).toHaveCount(0);
+    await expect(card.locator('[data-draft-body]')).toContainText('Original message');
+    await expect(card.locator('[data-draft-edit]')).toBeFocused();
+    const afterDiscard = (await getSentFrames(page)).filter((f) => f.type === 'draft.action');
+    expect(afterDiscard).toHaveLength(0);
+
+    // 3. Escape in edit mode -> discards edit, never sends, focuses Edit button.
+    await card.locator('[data-draft-edit]').click();
+    await expect(textarea).toBeFocused();
+    await textarea.fill('Escape text');
+    await textarea.press('Escape');
+    await expect(textarea).toHaveCount(0);
+    await expect(card.locator('[data-draft-body]')).toContainText('Original message');
+    await expect(card.locator('[data-draft-edit]')).toBeFocused();
+    const afterEscape = (await getSentFrames(page)).filter((f) => f.type === 'draft.action');
+    expect(afterEscape).toHaveLength(0);
+
+    // 4. Save changes -> single-flight (double-click emits only one draft.action edit), Send absent, Cancel/Dismiss enabled.
+    await card.locator('[data-draft-edit]').click();
+    await textarea.fill('Edited message for rev 2');
+    const saveBtn = card.locator('[data-draft-save]');
+    await saveBtn.click();
+    await saveBtn.click({ force: true });
+
+    const editFrames = (await getSentFrames(page)).filter(
+      (f) => f.type === 'draft.action' && f.action === 'edit'
+    );
+    expect(editFrames).toHaveLength(1);
+    const editFrame = editFrames[0] as {
+      action_id: string;
+      revision: number;
+      token: string;
+      body: string;
+    };
+    expect(editFrame.revision).toBe(1);
+    expect(editFrame.token).toBe('tok_w5_e2e_r1');
+    expect(editFrame.body).toBe('Edited message for rev 2');
+    await expect(saveBtn).toHaveAttribute('aria-disabled', 'true');
+    await expect(card.locator('[data-draft-spinner]')).toBeVisible();
+    await expect(card.locator('[data-draft-send]')).toHaveCount(0);
+    await expect(card.locator('[data-draft-cancel]')).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(card.locator('[data-draft-dismiss]')).not.toHaveAttribute('aria-disabled', 'true');
+
+    // 5. Stray tool.result, reordered/other-draft snapshots never settle pending edit.
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_stray',
+      action_id: editFrame.action_id,
+      outcome: 'accepted',
+      message_id: 'msg_stray',
+    });
+    await expect(saveBtn).toHaveAttribute('aria-disabled', 'true');
+
+    // 6. Hub confirms edit with rev 2 + NEW token + Hub-reported body -> no send yet, focuses Send button.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w5_e2e_1',
+        revision: 2,
+        seq: 2,
+        state: 'draft',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'Edited message for rev 2 (Hub canonical)',
+        actions: ['send', 'edit', 'cancel'],
+        token: 'tok_w5_e2e_r2',
+        request_id: '',
+        last_action: { action_id: editFrame.action_id, outcome: 'ok' },
+      })
+    );
+    await expect(textarea).toHaveCount(0);
+    await expect(card).toHaveAttribute('data-draft-revision', '2');
+    await expect(card.locator('[data-draft-body]')).toContainText(
+      'Edited message for rev 2 (Hub canonical)'
+    );
+    await expect(card.locator('[data-draft-send]')).toBeFocused();
+
+    // 7. Stale rev-1 snapshot cannot restore old token or old body.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w5_e2e_1',
+        revision: 1,
+        seq: 3,
+        state: 'draft',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'Original message',
+        actions: ['send', 'edit', 'cancel'],
+        token: 'tok_w5_e2e_r1',
+        request_id: '',
+      })
+    );
+    await expect(card).toHaveAttribute('data-draft-revision', '2');
+    await expect(card.locator('[data-draft-body]')).toContainText(
+      'Edited message for rev 2 (Hub canonical)'
+    );
+
+    // 8. Explicit Send uses rev 2 + new token tok_w5_e2e_r2 (never rev 1 / tok_w5_e2e_r1).
+    await card.locator('[data-draft-send]').click();
+    const sendFrames = (await getSentFrames(page)).filter(
+      (f) => f.type === 'draft.action' && f.action === 'send'
+    );
+    expect(sendFrames).toHaveLength(1);
+    const sendFrame = sendFrames[0] as { action_id: string; revision: number; token: string };
+    expect(sendFrame.revision).toBe(2);
+    expect(sendFrame.token).toBe('tok_w5_e2e_r2');
+
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w5_e2e_1',
+        revision: 2,
+        seq: 4,
+        state: 'sending',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'Edited message for rev 2 (Hub canonical)',
+        actions: [],
+        token: '',
+        request_id: 'req_w5_e2e_1',
+        last_action: { action_id: sendFrame.action_id, outcome: 'ok' },
+      })
+    );
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_w5_e2e_1',
+      action_id: sendFrame.action_id,
+      outcome: 'accepted',
+      message_id: 'msg_w5_e2e_1',
+    });
+    await expect(card).toHaveAttribute('data-draft-state', 'accepted');
+    await expect(card).toBeFocused();
+    const stats = await page.evaluate(() => window.__scionVoiceStats?.().actionCounters);
+    expect(stats?.dispatches).toBe(1);
+  });
+
+  test('W5 Edit races: Cancel during pending Edit (Cancel wins & Edit wins) and Escape during pending Edit', async ({
+    page,
+  }) => {
+    await setupVoiceMockHub(page, { draftGranted: true });
+    await openVoiceAndConnect(page);
+
+    // Order A: Cancel wins while Edit is pending; late rev-2 Edit never resurrects canceled draft.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w5_race_a',
+        revision: 1,
+        seq: 1,
+        state: 'draft',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'Race A initial',
+        actions: ['send', 'edit', 'cancel'],
+        token: 'tok_race_a_r1',
+        request_id: '',
+      })
+    );
+    const cardA = page.locator('scion-voice-draft-card [data-draft-card="dr_w5_race_a"]');
+    await cardA.locator('[data-draft-edit]').click();
+    await cardA.locator('[data-draft-edit-body]').fill('Race A edited');
+    await cardA.locator('[data-draft-save]').click();
+    // Cancel MUST stay unlocked while edit is pending!
+    await expect(cardA.locator('[data-draft-cancel]')).not.toHaveAttribute('aria-disabled', 'true');
+    await cardA.locator('[data-draft-cancel]').click();
+
+    const framesA = (await getSentFrames(page)).filter(
+      (f) => f.type === 'draft.action' && (f as { draft_id?: string }).draft_id === 'dr_w5_race_a'
+    );
+    expect(framesA.map((f) => f.action)).toEqual(['edit', 'cancel']);
+    const cancelActA = (framesA[1] as { action_id: string }).action_id;
+    const editActA = (framesA[0] as { action_id: string }).action_id;
+
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w5_race_a',
+        revision: 1,
+        seq: 2,
+        state: 'canceled',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'Race A initial',
+        actions: [],
+        token: '',
+        request_id: '',
+        cancel_reason: 'user',
+        last_action: { action_id: cancelActA, outcome: 'ok' },
+      })
+    );
+    await expect(cardA).toHaveAttribute('data-draft-state', 'canceled');
+
+    // Late rev-2 edit acknowledgment MUST NOT resurrect the canceled draft.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w5_race_a',
+        revision: 2,
+        seq: 3,
+        state: 'draft',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'Race A edited',
+        actions: ['send', 'edit', 'cancel'],
+        token: 'tok_race_a_r2_late',
+        request_id: '',
+        last_action: { action_id: editActA, outcome: 'ok' },
+      })
+    );
+    await expect(cardA).toHaveAttribute('data-draft-state', 'canceled');
+
+    // Order B: Escape during pending Edit keeps Send suppressed and Cancel reachable; Edit wins rev 2, stale rev-1 cancel rejected, rev-2 cancel succeeds.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w5_race_b',
+        revision: 1,
+        seq: 4,
+        state: 'draft',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'Race B initial',
+        actions: ['send', 'edit', 'cancel'],
+        token: 'tok_race_b_r1',
+        request_id: '',
+      })
+    );
+    const cardB = page.locator('scion-voice-draft-card [data-draft-card="dr_w5_race_b"]');
+    await cardB.locator('[data-draft-edit]').click();
+    await cardB.locator('[data-draft-edit-body]').fill('Race B edited');
+    await cardB.locator('[data-draft-save]').click();
+    await cardB.locator('[data-draft-edit-body]').press('Escape');
+    // Still pending edit, Send still absent, Cancel still reachable.
+    await expect(cardB.locator('[data-draft-send]')).toHaveCount(0);
+    await expect(cardB.locator('[data-draft-cancel]')).not.toHaveAttribute('aria-disabled', 'true');
+    await cardB.locator('[data-draft-cancel]').click();
+
+    const framesB = (await getSentFrames(page)).filter(
+      (f) => f.type === 'draft.action' && (f as { draft_id?: string }).draft_id === 'dr_w5_race_b'
+    );
+    const editActB = (framesB[0] as { action_id: string }).action_id;
+    const cancelActBR1 = (framesB[1] as { action_id: string }).action_id;
+
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w5_race_b',
+        revision: 2,
+        seq: 5,
+        state: 'draft',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'Race B edited',
+        actions: ['send', 'edit', 'cancel'],
+        token: 'tok_race_b_r2',
+        request_id: '',
+        last_action: { action_id: editActB, outcome: 'ok' },
+      })
+    );
+    await expect(cardB).toHaveAttribute('data-draft-revision', '2');
+
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w5_race_b',
+        revision: 2,
+        seq: 6,
+        state: 'draft',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'Race B edited',
+        actions: ['send', 'edit', 'cancel'],
+        token: 'tok_race_b_r2',
+        request_id: '',
+        last_action: { action_id: cancelActBR1, outcome: 'rejected', code: 'stale_revision' },
+      })
+    );
+    await expect(cardB.locator('[data-draft-cancel]')).not.toHaveAttribute('aria-disabled', 'true');
+    await cardB.locator('[data-draft-cancel]').click();
+
+    const cancelFramesB = (await getSentFrames(page)).filter(
+      (f) =>
+        f.type === 'draft.action' &&
+        (f as { draft_id?: string }).draft_id === 'dr_w5_race_b' &&
+        f.action === 'cancel'
+    );
+    expect(cancelFramesB).toHaveLength(2);
+    expect((cancelFramesB[1] as { revision: number; token: string }).revision).toBe(2);
+    expect((cancelFramesB[1] as { revision: number; token: string }).token).toBe('tok_race_b_r2');
+  });
+
+  test('W5 Edit validation: empty, whitespace, 4096-byte multibyte boundary, oversize without silent truncation, and XSS safety', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await setupVoiceMockHub(page, { draftGranted: true });
+    await openVoiceAndConnect(page);
+
+    const xssBody = '<img src=x onerror="window.__w5Xss=true"><script>window.__w5Xss=true</script>';
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w5_val',
+        revision: 1,
+        seq: 1,
+        state: 'draft',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: xssBody,
+        actions: ['send', 'edit', 'cancel'],
+        token: 'tok_w5_val_r1',
+        request_id: '',
+      })
+    );
+
+    const card = page.locator('scion-voice-draft-card [data-draft-card="dr_w5_val"]');
+    await expect(card.locator('[data-draft-body]')).toContainText(xssBody);
+    const xssRan = await page.evaluate(() => Boolean((window as { __w5Xss?: boolean }).__w5Xss));
+    expect(xssRan).toBe(false);
+
+    await card.locator('[data-draft-edit]').click();
+    const textarea = card.locator('[data-draft-edit-body]');
+    const saveBtn = card.locator('[data-draft-save]');
+
+    // Empty body blocked inline.
+    await textarea.fill('');
+    await saveBtn.click();
+    await expect(card.locator('[data-draft-edit-error]')).toContainText('Message cannot be empty.');
+
+    // Whitespace-only blocked inline.
+    await textarea.fill('   \t\n  ');
+    await saveBtn.click();
+    await expect(card.locator('[data-draft-edit-error]')).toContainText('Message cannot be empty.');
+
+    // Multi-byte oversize (>4096 UTF-8 bytes) blocked inline with zero silent truncation.
+    const overEmoji = '🚀'.repeat(1025);
+    await textarea.fill(overEmoji);
+    await expect(textarea).toHaveValue(overEmoji);
+    await expect(card.locator('[data-draft-edit-byte-count]')).toContainText('4100 / 4096 bytes');
+    await expect(card.locator('[data-draft-edit-byte-count]')).toHaveAttribute(
+      'data-over-limit',
+      'true'
+    );
+    await saveBtn.click();
+    await expect(card.locator('[data-draft-edit-error]')).toContainText('4,096-byte limit');
+    const sentBeforeValid = (await getSentFrames(page)).filter((f) => f.type === 'draft.action');
+    expect(sentBeforeValid).toHaveLength(0);
+
+    // Exact 4096 UTF-8 bytes (1024 * 4-byte emoji) succeeds untruncated.
+    const exactEmoji = '🚀'.repeat(1024);
+    await textarea.fill(exactEmoji);
+    await expect(card.locator('[data-draft-edit-byte-count]')).toContainText('4096 / 4096 bytes');
+    await expect(card.locator('[data-draft-edit-byte-count]')).toHaveAttribute(
+      'data-over-limit',
+      'false'
+    );
+    await saveBtn.click();
+    const editFrames = (await getSentFrames(page)).filter(
+      (f) => f.type === 'draft.action' && f.action === 'edit'
+    );
+    expect(editFrames).toHaveLength(1);
+    expect((editFrames[0] as { body: string }).body).toBe(exactEmoji);
   });
 });

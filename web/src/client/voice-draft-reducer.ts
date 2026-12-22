@@ -18,8 +18,8 @@
  * Pure deterministic reducer for the Voice Mode Draft card & Blank Composer:
  *   reduceVoiceDraftState(state, event) -> { state, effects }
  *
- * Client-emitted actions are restricted to send, cancel, check_status, dismiss,
- * and compose (edit remains unemittable).
+ * Client-emitted actions cover send, edit, cancel, check_status, dismiss,
+ * and compose.
  *
  * Invariants:
  * - Zero side effects inside the reducer; all wire sends and timer arm/clear
@@ -80,6 +80,9 @@ export const COMPOSE_UNAVAILABLE_NOTICE =
   'Recipient is unavailable. Choose another authorized agent.';
 export const COMPOSE_TOO_LONG_NOTICE =
   'Message exceeds the 4,096-byte limit. Shorten the message before sending.';
+export const EDIT_EMPTY_BODY_NOTICE = 'Message cannot be empty.';
+export const EDIT_TOO_LONG_NOTICE =
+  'Message exceeds the 4,096-byte limit. Shorten the message before saving.';
 
 export function formatComposeAcceptedNotice(recipientLabel: string, projectLabel: string): string {
   const recipient = recipientLabel.trim() || 'agent';
@@ -161,6 +164,15 @@ export type VoiceDraftEvent =
   | {
       readonly kind: 'user.send';
       readonly draftId: string;
+      readonly actionId: string;
+      readonly nowMs: number;
+      readonly connected: boolean;
+      readonly draftGranted: boolean;
+    }
+  | {
+      readonly kind: 'user.edit';
+      readonly draftId: string;
+      readonly body: string;
       readonly actionId: string;
       readonly nowMs: number;
       readonly connected: boolean;
@@ -251,6 +263,8 @@ export function formatDraftRejectionReason(code: string | undefined): string {
       return 'That action no longer applies: draft is no longer available';
     case 'not_allowed':
       return 'That action no longer applies: not allowed';
+    case 'invalid_body':
+      return 'Message body is invalid. Check the length and try again.';
     case 'rate_limited':
       return 'Too many requests. You can try again shortly.';
     default:
@@ -710,6 +724,76 @@ export function reduceVoiceDraftState(
           token: draft.token,
           actionId: event.actionId,
           action: 'send',
+        },
+      });
+      effects.push({
+        kind: 'arm_timer',
+        actionId: event.actionId,
+        scope: 'draft',
+        draftId: draft.draftId,
+      });
+      return {
+        state: {
+          ...state,
+          drafts: nextDrafts,
+          activeTimerIds: withTimerArmed(state.activeTimerIds, event.actionId),
+        },
+        effects,
+      };
+    }
+
+    case 'user.edit': {
+      if (!event.connected || !event.draftGranted) return { state, effects };
+      const idx = state.drafts.findIndex((d) => d.draftId === event.draftId);
+      if (idx < 0) return { state, effects };
+      const draft = state.drafts[idx];
+      if (
+        draft.dismissed ||
+        draft.state !== 'draft' ||
+        hasPendingAction(draft) ||
+        !draft.actions.includes('edit') ||
+        !draft.token
+      ) {
+        return { state, effects };
+      }
+      if (!event.body.trim()) {
+        if (draft.inlineRejection === EDIT_EMPTY_BODY_NOTICE) {
+          return { state, effects };
+        }
+        const nextDrafts = [...state.drafts];
+        nextDrafts[idx] = { ...draft, inlineRejection: EDIT_EMPTY_BODY_NOTICE };
+        return { state: { ...state, drafts: nextDrafts }, effects };
+      }
+      if (utf8ByteLength(event.body) > MAX_DRAFT_BODY_BYTES) {
+        if (draft.inlineRejection === EDIT_TOO_LONG_NOTICE) {
+          return { state, effects };
+        }
+        const nextDrafts = [...state.drafts];
+        nextDrafts[idx] = { ...draft, inlineRejection: EDIT_TOO_LONG_NOTICE };
+        return { state: { ...state, drafts: nextDrafts }, effects };
+      }
+      const pending: VoicePendingDraftAction = {
+        actionId: event.actionId,
+        action: 'edit',
+        revision: draft.revision,
+        expectedRequestId: '',
+        sentAtMs: event.nowMs,
+      };
+      const nextDrafts = [...state.drafts];
+      nextDrafts[idx] = {
+        ...draft,
+        pendingActions: { ...draft.pendingActions, [event.actionId]: pending },
+        inlineRejection: undefined,
+      };
+      effects.push({
+        kind: 'send_draft_action',
+        payload: {
+          draftId: draft.draftId,
+          revision: draft.revision,
+          token: draft.token,
+          actionId: event.actionId,
+          action: 'edit',
+          body: event.body,
         },
       });
       effects.push({
@@ -1205,11 +1289,18 @@ export function reduceVoiceDraftState(
       }
 
       // Draft pending action settlement requires exact action_id, matching revision,
-      // and non-empty matching request_id.
+      // and non-empty matching request_id, and applies only to send/check_status actions
+      // (never edit or cancel).
       const matchingIdx = nextDrafts.findIndex((d) => {
         if (isTerminalDraftState(d.state)) return false;
         const pending = d.pendingActions[actionId];
-        if (!pending || pending.revision !== d.revision) return false;
+        if (
+          !pending ||
+          pending.revision !== d.revision ||
+          (pending.action !== 'send' && pending.action !== 'check_status')
+        ) {
+          return false;
+        }
         const expectedReqId = pending.expectedRequestId.trim() || d.requestId.trim();
         return expectedReqId !== '' && expectedReqId === reqId;
       });
