@@ -572,6 +572,10 @@ In `PROXY_MODE=public`, the proxy requires `PUBLIC_HOST`, unconditionally pins o
 
 For GKE External ALB deployments, configure `public_ingress_hostname` in [Terraform](/scion/hosted/ha/terraform/) and `hub.publicIngress` in [Helm](/scion/hosted/ha/helm/). For the full three-origin security model, see [Security Reference — Public Unauthenticated Ingress](/scion/reference/security/#64-public-unauthenticated-ingress-and-the-three-origin-model).
 
+:::note[Programmatic `/api/v1/*` callers still traverse IAP]
+The public-ingress hostname is strictly a zero-auth surface for health checks, OIDC discovery/JWKS, and signed inbound webhooks; it refuses all `/api/v1/*` routes with `404`. Automated callers (CI jobs, external tools, or agents on peer hubs) that hold a scoped [User Access Token](/scion/hosted/user/personal-access-tokens/) (UAT) must call the IAP-protected primary hostname, hold `roles/iap.httpsResourceAccessor` on the Hub's IAP backend service, and send an IAP OIDC transport token (`Proxy-Authorization: Bearer <iap-oidc-token>`) alongside the UAT (`Authorization: Bearer <uat>`). See [Workstation CLI access (a person)](#workstation-cli-access-a-person) below for the dual-layer header format and IAM setup.
+:::
+
 ## Interactive CLI sessions (scion attach) via IAP
 
 Connecting an interactive terminal to a running agent's session (`scion attach <agent-name>`) when the Hub is behind IAP requires tunneling through the Google platform guard.

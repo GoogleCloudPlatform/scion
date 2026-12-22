@@ -88,6 +88,15 @@ Always include right next to the link:
 - **Human review reminder:** Tell the user that opening the link only prefills
   the form — nothing is created automatically, every field can be edited, and
   they must review the permissions and click **Create Token** themselves.
+- **IAP-protected hubs (`hub-gke` / Google IAP):** Remind the user that on
+  IAP-protected hubs, `/api/v1/*` is served **only** on the IAP-protected
+  primary hostname (the optional public-ingress hostname serves only health
+  checks, OIDC discovery/JWKS, and signed webhooks and returns `404` for API
+  routes). Any CI job, external tool, or cross-hub agent calling `/api/v1/*`
+  with a UAT therefore also needs `roles/iap.httpsResourceAccessor` on the
+  Hub's IAP backend service and must send an IAP OIDC transport token
+  (`Proxy-Authorization: Bearer <iap-oidc-token>`) alongside the UAT
+  (`Authorization: Bearer <uat>`).
 
 <!-- scion:experiment hub.agent_secrets -->
 ## 5. User-Mediated Agent Deputization

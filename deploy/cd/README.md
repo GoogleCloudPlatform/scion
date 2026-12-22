@@ -373,6 +373,17 @@ Once the Google-managed SSL certificate reaches `ACTIVE` and the Hub is reachabl
      ```
    - If you ever need to override `image_tag` manually via settings/profile rather than using the release binary's built-in tag, enable `scion hub experiments enable hub.image_tag_setting` first.
 
+### Programmatic API Access on IAP-Protected GKE Hubs (IAP + UAT)
+
+On IAP-protected `hub-gke` deployments, `/api/v1/*` is served **only** on the IAP-protected primary `hostname`. The optional `public_ingress_hostname` is intentionally confined to health checks, OIDC discovery/JWKS, and signed webhooks and returns `404` for all `/api/v1/*` routes.
+
+Accordingly, any CI job, external tool, or cross-hub agent calling `/api/v1/*` with a scoped **User Access Token (UAT)** must present both authentication layers:
+
+1. **IAP transport access:** Grant the caller's service account (or principal) `roles/iap.httpsResourceAccessor` on `<hub_name>-hub-backend` (for example by adding `serviceAccount:<sa>@<project_id>.iam.gserviceaccount.com` to `iap_members` in `hub.tfvars`) and mint an IAP OIDC ID token with the Hub's `iap_oauth_client_id` as audience, sent in `Proxy-Authorization: Bearer <iap-oidc-token>`.
+2. **Application UAT:** Send the scoped UAT (`scion_pat_...`) in `Authorization: Bearer <uat>` (or `SCION_HUB_TOKEN` with `scion` CLI transport auth).
+
+See [Proxy Auth (Google IAP)](../../docs-site/src/content/docs/hosted/ha/auth-proxy-iap.md) for CLI transport-token configuration (`SCION_TRANSPORT_SA`, `SCION_TRANSPORT_IAP_METHOD=idtoken`, and `SCION_TRANSPORT_AUDIENCE`).
+
 ---
 
 ## Step 7: Upgrades, Rollback & `DowngradeFloor`
