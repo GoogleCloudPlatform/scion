@@ -1044,6 +1044,7 @@ describe('VoiceController', () => {
       message:
         'Voice Mode is not configured on this server. Ask an administrator to configure a voice provider.',
       recoverable: false,
+      providerUnconfigured: true,
     });
     expect(controller.getState().error?.message).not.toBe(
       'Voice connection closed by server policy.'
