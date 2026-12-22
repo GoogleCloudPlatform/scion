@@ -267,4 +267,80 @@ describe('chat page — add participant permission and searchable agent picker f
     expect(showToastMock).toHaveBeenCalledWith('cannot add participant', 'danger');
     expect(el.v2ParticipantAgentIds).toEqual(new Set(['agent-1']));
   });
+
+  it('clears picker candidates when a background participant reload fails while the picker is open', async () => {
+    let failReload = false;
+    apiFetchMock.mockImplementation((url: string, init?: RequestInit) => {
+      if (url === '/api/v1/conversations/conv-1' && (!init?.method || init.method === 'GET')) {
+        if (failReload) {
+          return Promise.resolve(new Response('internal error', { status: 500 }));
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              participants: [
+                { principalKind: 'user', principalId: 'user-1' },
+                { principalKind: 'agent', principalId: 'agent-1' },
+              ],
+              _capabilities: {
+                actions: ['read', 'post', 'add_participant'],
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    });
+
+    const el = createUnmountedChatPage();
+    document.body.appendChild(el);
+    await el.updateComplete;
+
+    await vi.waitFor(() => {
+      expect(el.v2CanAddParticipant).toBe(true);
+      expect(el.v2ParticipantAgentIds).toEqual(new Set(['agent-1']));
+    });
+
+    el.v2ShowOnlyParticipants = true;
+    await el.updateComplete;
+
+    const members = el.shadowRoot.querySelector('scion-chat-members') as any;
+    await members.updateComplete;
+    const btn = members.shadowRoot.querySelector(
+      '.add-participant-footer > .add-participant-btn'
+    ) as HTMLButtonElement | null;
+    expect(btn).not.toBeNull();
+    btn!.click();
+
+    let palette: ScionQuickPalette | null = null;
+    await vi.waitFor(() => {
+      palette = el.shadowRoot.querySelector(
+        '.add-participant-palette-mount scion-quick-palette'
+      ) as ScionQuickPalette | null;
+      expect(palette).not.toBeNull();
+      expect(palette!.open).toBe(true);
+      expect(palette!.groups.agents?.status).toBe('ready');
+    });
+
+    expect((palette!.groups.agents?.candidates ?? []).map((c) => c.target)).toEqual([
+      { kind: 'agent', agentId: 'agent-2', displayName: 'Reviewer' },
+    ]);
+
+    // Trigger a background participant reload via chat.participant SSE event that fails.
+    failReload = true;
+    el.handleChatParticipant(
+      new CustomEvent('chat-participant-updated', {
+        detail: { data: { conversationId: 'conv-1', action: 'added' } },
+      })
+    );
+
+    await vi.waitFor(() => {
+      expect(el.v2ParticipantAgentIds).toBeNull();
+    });
+    await el.updateComplete;
+    await palette!.updateComplete;
+
+    expect(palette!.groups.agents?.candidates).toEqual([]);
+  });
 });
