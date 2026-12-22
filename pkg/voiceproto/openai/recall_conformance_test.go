@@ -321,16 +321,66 @@ func TestOpenAIRecallAnswerTurnHasNoToolsAndEndsConversation(t *testing.T) {
 }
 
 func TestOpenAIRespondToReadRejectsMismatchedCallID(t *testing.T) {
-	_, wsURL := startRecallRealtimeServer(t, providertest.RecallScripts())
+	rs, wsURL := startRecallRealtimeServer(t, providertest.RecallScripts())
 	a := newRecallAdapter(t, wsURL, true)
-	if plan := planRead(t, a, providertest.TagRecallETA, "u1"); plan.ReadCall == nil {
+	plan := planRead(t, a, providertest.TagRecallETA, "u1")
+	if plan.ReadCall == nil {
 		t.Fatal("want a read call")
 	}
-	if _, err := a.RespondToRead(t.Context(), "call_other", recallTestFacts()); err == nil {
-		t.Fatal("mismatched call id must be rejected")
+	for _, id := range []string{"call_other", ""} {
+		_, err := a.RespondToRead(t.Context(), id, recallTestFacts())
+		if err == nil {
+			t.Fatalf("call id %q must be rejected", id)
+		}
+		// The guard must stop the call before anything reaches the upstream.
+		if got := rs.toolResponses(); len(got) != 0 {
+			t.Fatalf("call id %q: %d function_call_output(s) reached the upstream", id, len(got))
+		}
 	}
-	if _, err := a.RespondToRead(t.Context(), "", recallTestFacts()); err == nil {
-		t.Fatal("empty call id must be rejected")
+}
+
+func TestOpenAIRespondToReadCannotReplayCallID(t *testing.T) {
+	rs, wsURL := startRecallRealtimeServer(t, providertest.RecallScripts())
+	a := newRecallAdapter(t, wsURL, true)
+	plan := planRead(t, a, providertest.TagRecallETA, "u1")
+	if plan.ReadCall == nil {
+		t.Fatal("want a read call")
+	}
+	id := plan.ReadCall.ProviderToolCallID
+	if _, err := a.RespondToRead(t.Context(), id, recallTestFacts()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.RespondToRead(t.Context(), id, recallTestFacts()); err == nil {
+		t.Fatal("a consumed call id must not be answered twice")
+	}
+	if got := rs.toolResponses(); len(got) != 1 {
+		t.Fatalf("function_call_outputs = %d, want exactly 1", len(got))
+	}
+}
+
+func TestOpenAIRecallAnswerAudioBounded(t *testing.T) {
+	_, wsURL := startRecallRealtimeServer(t, providertest.RecallScripts())
+	a, err := NewAdapter(Config{
+		EndpointURL: wsURL, CredentialLookup: StaticCredentialLookup("test-key"),
+		Directory: providertest.Directory(), RecallEnabled: true, MaxTurnAudioBytes: 8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	plan := planRead(t, a, providertest.TagRecallETA, "u1")
+	if plan.ReadCall == nil {
+		t.Fatal("want a read call")
+	}
+	_, err = a.RespondToRead(t.Context(), plan.ReadCall.ProviderToolCallID, recallTestFacts())
+	if err == nil || !strings.Contains(err.Error(), "per-turn byte limit") {
+		t.Fatalf("err = %v, want per-turn byte limit", err)
+	}
+	a.turnMu.Lock()
+	open := a.conn != nil
+	a.turnMu.Unlock()
+	if open {
+		t.Fatal("connection must be reset after an oversize answer")
 	}
 }
 
