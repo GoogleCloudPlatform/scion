@@ -555,3 +555,17 @@ func TestReadRecall_ReplyOlderThanWindowIsNotReturned(t *testing.T) {
 	assert.Equal(t, recall.StatusEmpty, got.Status)
 	assert.Contains(t, got.Notes, recall.WindowLimitedNote)
 }
+
+// A substring-only hint is never authoritative for sending, so recall must not
+// read content for it either: it returns the candidate label for clarification.
+func TestReadRecall_SubstringOnlyHintAsksForClarification(t *testing.T) {
+	e := newRecallEnv(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	e.reply(replySeed{conv: uuid.NewString(), agent: e.designer, body: "by three", at: now.Add(-time.Hour)})
+
+	got, err := e.read(replies("desig"))
+	require.NoError(t, err)
+	assert.Equal(t, recall.StatusAmbiguous, got.Status)
+	assert.Empty(t, got.Facts)
+	assert.Equal(t, []recall.Candidate{{Agent: "designer", Project: "alpha"}}, got.Candidates)
+}
