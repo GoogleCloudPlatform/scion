@@ -16,10 +16,12 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactmentions"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -424,6 +427,7 @@ func (s *Server) deliverArtifactReviewNotice(ctx context.Context, n artifacts.Re
 	}
 	text := artifactReviewNoticeText(n)
 	msg := newArtifactNoticeStructuredMessage(agent, text, existingMsg)
+	attachArtifactReviewEvent(msg, buildArtifactReviewEvent(ctx, s, n.ArtifactID, n.Seq, n.ReviewerKind, n.ReviewerRef, nil))
 	storeMsg := existingMsg
 	if storeMsg == nil {
 		var persistErr error
@@ -542,7 +546,7 @@ func (s *Server) deliverReviewRequestDismissToAgent(ctx context.Context, n artif
 		}()
 		dctx, cancel := context.WithTimeout(bgCtx, artifactReviewNoticeTimeout)
 		defer cancel()
-		if _, storeMsg, err := s.dispatchReviewRequestDismissNotice(dctx, &target, text, nil, false); err != nil {
+		if _, storeMsg, err := s.dispatchReviewRequestDismissNotice(dctx, &target, text, nil, nil, false); err != nil {
 			var idleErr *errAgentIdleSuspending
 			if errors.As(err, &idleErr) {
 				idleTarget := idleErr.agent
@@ -573,7 +577,7 @@ func (s *Server) artifactReviewDismissAutoWakeItemWithMessage(artifactID, agentI
 		deliver: func(ctx context.Context, woken *store.Agent, stillInitializing bool) {
 			dctx, cancel := context.WithTimeout(ctx, chatWakeDeliveryBudget)
 			defer cancel()
-			if _, storeMsg, err := s.dispatchReviewRequestDismissNotice(dctx, woken, text, existingMsg, stillInitializing); err != nil {
+			if _, storeMsg, err := s.dispatchReviewRequestDismissNotice(dctx, woken, text, nil, existingMsg, stillInitializing); err != nil {
 				if storeMsg != nil {
 					fctx, fcancel := finalizationContext(ctx)
 					_ = s.markFailed(fctx, storeMsg.ID, err.Error())
@@ -595,7 +599,7 @@ func (s *Server) artifactReviewDismissAutoWakeItemWithMessage(artifactID, agentI
 	}
 }
 
-func (s *Server) dispatchReviewRequestDismissNotice(ctx context.Context, agent *store.Agent, text string, existingMsg *store.Message, stillInitializing bool) (bool, *store.Message, error) {
+func (s *Server) dispatchReviewRequestDismissNotice(ctx context.Context, agent *store.Agent, text string, event *messaging.EventBody, existingMsg *store.Message, stillInitializing bool) (bool, *store.Message, error) {
 	if agent == nil || !agent.DeletedAt.IsZero() || reincarnationInFlight(agent) {
 		return false, existingMsg, fmt.Errorf("agent unavailable")
 	}
@@ -612,6 +616,7 @@ func (s *Server) dispatchReviewRequestDismissNotice(ctx context.Context, agent *
 		return false, existingMsg, fmt.Errorf("no dispatcher available")
 	}
 	msg := newArtifactNoticeStructuredMessage(agent, text, existingMsg)
+	attachArtifactReviewEvent(msg, event)
 	storeMsg := existingMsg
 	if storeMsg == nil {
 		var persistErr error
@@ -971,20 +976,21 @@ func (d *artifactMentionDeps) SendUserMentionNotification(ctx context.Context, r
 	})
 }
 
-func (d *artifactMentionDeps) SendAgentMentionMessage(ctx context.Context, artifactID, agentID, body string) {
-	if d.s == nil || d.s.store == nil || agentID == "" {
+func (d *artifactMentionDeps) SendAgentMentionMessage(ctx context.Context, req artifactmentions.AgentMentionMessage) {
+	if d.s == nil || d.s.store == nil || req.AgentID == "" {
 		return
 	}
-	agent, err := d.s.store.GetAgent(ctx, agentID)
+	agent, err := d.s.store.GetAgent(ctx, req.AgentID)
 	if err != nil || agent == nil || !agent.DeletedAt.IsZero() || reincarnationInFlight(agent) {
 		return
 	}
 	if heldNoticeWithheld(ctx, d.s.store, d.s.recordLog(), agent, heldNoticeArtifactReview) {
 		return
 	}
+	event := buildArtifactReviewEvent(ctx, d.s, req.ArtifactID, req.VersionSeq, req.ReviewerKind, req.ReviewerRef, req.CommentIndexes)
 	// System-suspended: auto-wake in the background and deliver once woken.
 	if d.s.canAutoWakeActionAsker(ctx, agent) {
-		_ = d.s.queueAutoWake(agent, artifactNoticeAutoWakeItem(d.s, artifactID, agentID, body, "review mention notice", nil))
+		_ = d.s.queueAutoWake(agent, artifactNoticeAutoWakeItem(d.s, req.ArtifactID, req.AgentID, req.Body, event, "review mention notice", nil))
 		return
 	}
 	// User-suspended: never auto-wake and never offer a 409 wake prompt.
@@ -996,19 +1002,19 @@ func (d *artifactMentionDeps) SendAgentMentionMessage(ctx context.Context, artif
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Error("artifacts: review mention notice panicked",
-					"artifact_id", artifactID, "agent_id", target.ID, "panic_type", fmt.Sprintf("%T", r))
+					"artifact_id", req.ArtifactID, "agent_id", target.ID, "panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
 		dctx, cancel := context.WithTimeout(bgCtx, artifactReviewNoticeTimeout)
 		defer cancel()
-		if _, storeMsg, err := d.s.dispatchReviewRequestDismissNotice(dctx, &target, body, nil, false); err != nil {
+		if _, storeMsg, err := d.s.dispatchReviewRequestDismissNotice(dctx, &target, req.Body, event, nil, false); err != nil {
 			var idleErr *errAgentIdleSuspending
 			if errors.As(err, &idleErr) {
 				idleTarget := idleErr.agent
 				if idleTarget == nil {
 					idleTarget = &target
 				}
-				if d.s.canAutoWakeActionAsker(bgCtx, idleTarget) && d.s.queueAutoWake(idleTarget, artifactNoticeAutoWakeItem(d.s, artifactID, idleTarget.ID, body, "review mention notice", storeMsg)) {
+				if d.s.canAutoWakeActionAsker(bgCtx, idleTarget) && d.s.queueAutoWake(idleTarget, artifactNoticeAutoWakeItem(d.s, req.ArtifactID, idleTarget.ID, req.Body, event, "review mention notice", storeMsg)) {
 					return
 				}
 			}
@@ -1018,17 +1024,17 @@ func (d *artifactMentionDeps) SendAgentMentionMessage(ctx context.Context, artif
 				fcancel()
 			}
 			slog.WarnContext(bgCtx, "artifacts: review mention notice not delivered",
-				"artifact_id", artifactID, "agent_id", target.ID, "error", err)
+				"artifact_id", req.ArtifactID, "agent_id", target.ID, "error", err)
 		}
 	})
 }
 
-func artifactNoticeAutoWakeItem(s *Server, artifactID, agentID, text, noticeKind string, existingMsg *store.Message) autoWakeItem {
+func artifactNoticeAutoWakeItem(s *Server, artifactID, agentID, text string, event *messaging.EventBody, noticeKind string, existingMsg *store.Message) autoWakeItem {
 	return autoWakeItem{
 		deliver: func(ctx context.Context, woken *store.Agent, stillInitializing bool) {
 			dctx, cancel := context.WithTimeout(ctx, chatWakeDeliveryBudget)
 			defer cancel()
-			if _, storeMsg, err := s.dispatchReviewRequestDismissNotice(dctx, woken, text, existingMsg, stillInitializing); err != nil {
+			if _, storeMsg, err := s.dispatchReviewRequestDismissNotice(dctx, woken, text, event, existingMsg, stillInitializing); err != nil {
 				if storeMsg != nil {
 					fctx, fcancel := finalizationContext(ctx)
 					_ = s.markFailed(fctx, storeMsg.ID, err.Error())
@@ -1048,6 +1054,90 @@ func artifactNoticeAutoWakeItem(s *Server, artifactID, agentID, text, noticeKind
 				"artifact_id", artifactID, "agent_id", agentID, "code", dmErr.Code, "error", dmErr.Message)
 		},
 	}
+}
+
+// buildArtifactReviewEvent constructs the structured artifact.review EventBody
+// carrying artifact context and reviewer identity for agent-facing review
+// mention and owner review notices. Only the reviewer's kind, stable ID, and
+// routable handle (email for users; slug/name for agents) are included.
+func buildArtifactReviewEvent(
+	ctx context.Context,
+	s *Server,
+	artifactID string,
+	versionSeq int,
+	reviewerKind string,
+	reviewerRef string,
+	commentIndexes []int,
+) *messaging.EventBody {
+	ev := &messaging.EventBody{
+		Type: messaging.EventArtifactReview,
+	}
+	attrs := make(map[string]string)
+	if artifactID != "" {
+		ev.Subject = "artifact:" + artifactID
+		attrs["artifact_id"] = artifactID
+	}
+	if versionSeq > 0 {
+		attrs["version_seq"] = strconv.Itoa(versionSeq)
+	}
+	switch reviewerKind {
+	case artifacts.PrincipalKindUser:
+		attrs["reviewer_kind"] = artifacts.PrincipalKindUser
+		if reviewerRef != "" {
+			attrs["reviewer_id"] = reviewerRef
+			if s != nil && s.store != nil {
+				if u, err := s.store.GetUser(ctx, reviewerRef); err == nil && u != nil {
+					if email := strings.TrimSpace(u.Email); email != "" {
+						attrs["reviewer_email"] = email
+					}
+				}
+			}
+		}
+	case artifacts.PrincipalKindAgent:
+		attrs["reviewer_kind"] = artifacts.PrincipalKindAgent
+		if reviewerRef != "" {
+			attrs["reviewer_id"] = reviewerRef
+			if s != nil && s.store != nil {
+				if a, err := s.store.GetAgent(ctx, reviewerRef); err == nil && a != nil {
+					name := strings.TrimSpace(a.Slug)
+					if name == "" {
+						name = strings.TrimSpace(a.Name)
+					}
+					if name != "" {
+						attrs["reviewer_name"] = name
+					}
+				}
+			}
+		}
+	}
+	if len(attrs) > 0 {
+		ev.Attributes = attrs
+	}
+	if len(commentIndexes) > 0 {
+		var indexes []string
+		for _, idx := range commentIndexes {
+			if idx > 0 {
+				indexes = append(indexes, strconv.Itoa(idx))
+			}
+		}
+		if len(indexes) > 0 {
+			ev.Lists = map[string][]string{
+				"comment_indexes": indexes,
+			}
+		}
+	}
+	return ev
+}
+
+func attachArtifactReviewEvent(msg *messages.StructuredMessage, ev *messaging.EventBody) {
+	if msg == nil || ev == nil {
+		return
+	}
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return
+	}
+	msg.Event = raw
 }
 
 // checkArtifactMentions bridges POST /api/v1/artifacts/{id}/mentions/check into

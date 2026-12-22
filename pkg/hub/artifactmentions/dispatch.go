@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
@@ -46,6 +47,18 @@ type UserMentionNotification struct {
 	CommentIndex     int
 }
 
+// AgentMentionMessage carries the hub-authored fields for one agent
+// artifact.review mention event message.
+type AgentMentionMessage struct {
+	ArtifactID     string
+	AgentID        string
+	Body           string
+	VersionSeq     int
+	ReviewerKind   string
+	ReviewerRef    string
+	CommentIndexes []int
+}
+
 // Deps supplies the Hub operations needed to resolve, authorize, and deliver
 // artifact review mention notifications without importing pkg/hub.
 type Deps interface {
@@ -63,9 +76,9 @@ type Deps interface {
 	// SendUserMentionNotification stores and publishes one tray notification.
 	SendUserMentionNotification(ctx context.Context, req UserMentionNotification) error
 	// SendAgentMentionMessage dispatches an artifact.review event-class message
-	// to agentID (auto-waking system-suspended agents; skipping user-suspended,
-	// held, deleted, and reincarnating agents).
-	SendAgentMentionMessage(ctx context.Context, artifactID, agentID, body string)
+	// to req.AgentID (auto-waking system-suspended agents; skipping
+	// user-suspended, held, deleted, and reincarnating agents).
+	SendAgentMentionMessage(ctx context.Context, req AgentMentionMessage)
 }
 
 // DispatchInput configures one post-finalize mention dispatch.
@@ -154,7 +167,15 @@ func Dispatch(ctx context.Context, deps Deps, in DispatchInput) DispatchResult {
 			},
 			func(ctx context.Context) error {
 				body := buildAgentMentionBody(in.Notice, reviewerLabel, target)
-				deps.SendAgentMentionMessage(ctx, in.Notice.ArtifactID, target.Principal.Ref, body)
+				deps.SendAgentMentionMessage(ctx, AgentMentionMessage{
+					ArtifactID:     in.Notice.ArtifactID,
+					AgentID:        target.Principal.Ref,
+					Body:           body,
+					VersionSeq:     in.Notice.Seq,
+					ReviewerKind:   in.Notice.ReviewerKind,
+					ReviewerRef:    in.Notice.ReviewerRef,
+					CommentIndexes: mentionCommentIndexes(target.Comments),
+				})
 				return nil
 			},
 		)
@@ -268,4 +289,21 @@ func buildAgentMentionBody(n artifacts.ReviewNotice, reviewerLabel string, targe
 		}
 	}
 	return b.String()
+}
+
+func mentionCommentIndexes(comments []CommentExcerpt) []int {
+	if len(comments) == 0 {
+		return nil
+	}
+	seen := make(map[int]bool, len(comments))
+	out := make([]int, 0, len(comments))
+	for _, c := range comments {
+		if c.Index <= 0 || seen[c.Index] {
+			continue
+		}
+		seen[c.Index] = true
+		out = append(out, c.Index)
+	}
+	slices.Sort(out)
+	return out
 }

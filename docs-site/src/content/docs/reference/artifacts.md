@@ -481,6 +481,7 @@ While the `hub.artifacts_review_mentions` [experiment](/scion/reference/experime
 
 - **Pre-submit check (`POST /api/v1/artifacts/{id}/mentions/check`):** Checks each mentioned principal's read access on the artifact and same-project grant-at-submit eligibility before the review is submitted. Requires review write access on the artifact and is rate-limited per principal (`404` while both `hub.artifacts_review_mentions` and `hub.artifacts_html_reviews` are off).
 - **Finalize options:** On a review finalize, `grants` optionally applies explicit grant-at-submit selections (for callers with manage/share permission on a project-scoped artifact and same-project targets) before mention notifications are evaluated. Setting `suppress_mention_notifications: true` (alias `skipMentionNotifications: true`) suppresses mention notifications only — the artifact owner still receives the normal review notice.
+- **Agent event payload (`artifact.review`):** Agent-facing review mention notices and owner review notices deliver an `event` object with `type: "artifact.review"`, `subject: "artifact:<artifact-id>"`, and `attributes` containing `artifact_id`, `version_seq`, `reviewer_kind` (`"user"` or `"agent"`), `reviewer_id` (user or agent UUID), and either `reviewer_email` (for user reviewers) or `reviewer_name` (for agent reviewers). Mention notices additionally include `lists.comment_indexes` with the 1-based decimal indexes of the comments that mentioned the agent.
 
 ### Review requests
 

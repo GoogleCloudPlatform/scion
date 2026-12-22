@@ -35,11 +35,7 @@ type fakeDeps struct {
 	reviewerLabel string
 
 	sentUsers  []UserMentionNotification
-	sentAgents []struct {
-		artifactID string
-		agentID    string
-		body       string
-	}
+	sentAgents []AgentMentionMessage
 }
 
 func (f *fakeDeps) ListReadableUsers(_ context.Context, _, _, _ string) ([]UserCandidate, error) {
@@ -75,12 +71,8 @@ func (f *fakeDeps) SendUserMentionNotification(_ context.Context, req UserMentio
 	return nil
 }
 
-func (f *fakeDeps) SendAgentMentionMessage(_ context.Context, artifactID, agentID, body string) {
-	f.sentAgents = append(f.sentAgents, struct {
-		artifactID string
-		agentID    string
-		body       string
-	}{artifactID: artifactID, agentID: agentID, body: body})
+func (f *fakeDeps) SendAgentMentionMessage(_ context.Context, req AgentMentionMessage) {
+	f.sentAgents = append(f.sentAgents, req)
 }
 
 func TestResolveHandles_PrecedenceAndDisambiguation(t *testing.T) {
@@ -194,14 +186,62 @@ func TestDispatch_AccessCheckDeduplicationAndDelivery(t *testing.T) {
 		t.Fatalf("sentAgents len = %d, want 1", len(deps.sentAgents))
 	}
 	a := deps.sentAgents[0]
-	if a.agentID != "a-bot" {
-		t.Errorf("agentID = %q, want a-bot", a.agentID)
+	if a.AgentID != "a-bot" {
+		t.Errorf("AgentID = %q, want a-bot", a.AgentID)
 	}
-	if !strings.Contains(a.body, "scion artifact get scion://artifact/11111111-1111-1111-1111-111111111111@3") {
-		t.Errorf("agent body missing fetch command: %q", a.body)
+	if a.ArtifactID != notice.ArtifactID || a.VersionSeq != 3 {
+		t.Errorf("artifact context = (%q, v%d), want (%q, v3)", a.ArtifactID, a.VersionSeq, notice.ArtifactID)
 	}
-	if !strings.Contains(a.body, "Mentioned comment (untrusted review text):") {
-		t.Errorf("agent body missing untrusted label: %q", a.body)
+	if a.ReviewerKind != artifacts.PrincipalKindUser || a.ReviewerRef != "u-reviewer" {
+		t.Errorf("reviewer = (%q, %q), want (user, u-reviewer)", a.ReviewerKind, a.ReviewerRef)
+	}
+	if len(a.CommentIndexes) != 1 || a.CommentIndexes[0] != 5 {
+		t.Errorf("CommentIndexes = %v, want [5]", a.CommentIndexes)
+	}
+	if !strings.Contains(a.Body, "scion artifact get scion://artifact/11111111-1111-1111-1111-111111111111@3") {
+		t.Errorf("agent body missing fetch command: %q", a.Body)
+	}
+	if !strings.Contains(a.Body, "Mentioned comment (untrusted review text):") {
+		t.Errorf("agent body missing untrusted label: %q", a.Body)
+	}
+}
+
+func TestDispatch_AgentMultipleCommentIndexesSortedUnique(t *testing.T) {
+	deps := &fakeDeps{
+		agents: []AgentCandidate{
+			{ID: "a-bot", Slug: "review-bot", Name: "Review Bot", ProjectID: "proj-1"},
+			{ID: "a-rev", Slug: "rev-agent", Name: "Rev Agent", ProjectID: "proj-1"},
+		},
+		canRead: map[string]bool{
+			"agent:a-bot": true,
+		},
+		reviewerLabel: "Rev Agent (agent)",
+	}
+
+	res := Dispatch(context.Background(), deps, DispatchInput{
+		Notice: artifacts.ReviewNotice{
+			ArtifactID:   "11111111-1111-1111-1111-111111111111",
+			Seq:          7,
+			ScopeKind:    artifacts.ScopeKindProject,
+			ScopeRef:     "proj-1",
+			ReviewerKind: artifacts.PrincipalKindAgent,
+			ReviewerRef:  "a-rev",
+		},
+		Comments: []CommentExcerpt{
+			{Path: "README.md", Index: 4, Text: "First @review-bot mention"},
+			{Path: "README.md", Index: 2, Text: "Earlier @review-bot mention"},
+			{Path: "README.md", Index: 4, Text: "Duplicate index @review-bot"},
+		},
+	})
+	if res.AgentsNotified != 1 || len(deps.sentAgents) != 1 {
+		t.Fatalf("unexpected dispatch result: %+v, sent=%d", res, len(deps.sentAgents))
+	}
+	got := deps.sentAgents[0]
+	if got.ReviewerKind != artifacts.PrincipalKindAgent || got.ReviewerRef != "a-rev" {
+		t.Errorf("reviewer = (%q, %q), want (agent, a-rev)", got.ReviewerKind, got.ReviewerRef)
+	}
+	if len(got.CommentIndexes) != 2 || got.CommentIndexes[0] != 2 || got.CommentIndexes[1] != 4 {
+		t.Errorf("CommentIndexes = %v, want [2 4]", got.CommentIndexes)
 	}
 }
 

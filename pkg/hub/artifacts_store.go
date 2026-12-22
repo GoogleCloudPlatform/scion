@@ -745,7 +745,7 @@ func deliverHTMLOwnerAgentNotice(ctx context.Context, s *Server, p artifacthtml.
 	// canAutoWakeActionAsker. Never wake user-suspended or merely mentioned
 	// agents.
 	if p.IsOwner && s.canAutoWakeActionAsker(ctx, agent) {
-		if s.queueAutoWake(agent, artifactNoticeAutoWakeItem(s, p.ArtifactID, agent.ID, p.MessageText, "HTML discussion notice", nil)) {
+		if s.queueAutoWake(agent, artifactNoticeAutoWakeItem(s, p.ArtifactID, agent.ID, p.MessageText, nil, "HTML discussion notice", nil)) {
 			return nil
 		}
 		return errors.New("hub shutting down; could not wake agent")
@@ -753,7 +753,7 @@ func deliverHTMLOwnerAgentNotice(ctx context.Context, s *Server, p artifacthtml.
 	if state.Phase(store.EffectiveRestingPhase(agent)) == state.PhaseSuspended {
 		return artifacthtml.ErrNoticeSuppressed
 	}
-	_, storeMsg, err := s.dispatchReviewRequestDismissNotice(ctx, agent, p.MessageText, nil, false)
+	_, storeMsg, err := s.dispatchReviewRequestDismissNotice(ctx, agent, p.MessageText, nil, nil, false)
 	if err != nil {
 		if storeMsg != nil {
 			fctx, fcancel := finalizationContext(ctx)

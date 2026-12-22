@@ -31,6 +31,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
+	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -140,6 +141,68 @@ func TestArtifactsReviewOnRoutes(t *testing.T) {
 	assert.Contains(t, m.Msg, "Without the marks: scion artifact get "+ref+" --clean\nReview comments: scion artifact comments "+ref+"\n")
 	assert.Contains(t, m.Msg, "scion artifact publish <file> --version-of "+artifacts.FormatRef(id, 0))
 	assert.False(t, strings.Contains(m.Msg, reviewer.Email) || strings.Contains(m.Msg, reviewer.ID), "the notice names no reviewer identity")
+
+	// Structured event carries reviewer identity and artifact context in the
+	// rendered delivery envelope without altering the human-readable msg body.
+	var ev messaging.EventBody
+	require.NoError(t, json.Unmarshal(m.Event, &ev))
+	assert.Equal(t, messaging.EventArtifactReview, ev.Type)
+	assert.Equal(t, "artifact:"+id, ev.Subject)
+	assert.Equal(t, id, ev.Attributes["artifact_id"])
+	assert.Equal(t, "3", ev.Attributes["version_seq"])
+	assert.Equal(t, artifacts.PrincipalKindUser, ev.Attributes["reviewer_kind"])
+	assert.Equal(t, reviewer.ID, ev.Attributes["reviewer_id"])
+	assert.Equal(t, reviewer.Email, ev.Attributes["reviewer_email"])
+	assert.NotContains(t, ev.Attributes, "reviewer_name")
+	assert.Empty(t, ev.Lists)
+	assert.Contains(t, m.DeliveryText, `"reviewer_email": "`+reviewer.Email+`"`)
+	assert.Contains(t, m.DeliveryText, `"reviewer_id": "`+reviewer.ID+`"`)
+	assert.Contains(t, m.DeliveryText, `"artifact_id": "`+id+`"`)
+}
+
+func TestBuildArtifactReviewEvent_AgentAndNegativeCases(t *testing.T) {
+	srv, s := testServer(t)
+	ctx := context.Background()
+	p := artifactProject(t, s, "rev-event-p")
+	revAgent, _ := artifactAgent(t, srv, s, p.ID, "rev-agent-slug", AgentRoleBaseline)
+	artID := "11111111-1111-1111-1111-111111111111"
+
+	t.Run("agent reviewer on owner notice", func(t *testing.T) {
+		ev := buildArtifactReviewEvent(ctx, srv, artID, 4, artifacts.PrincipalKindAgent, revAgent.ID, nil)
+		require.NotNil(t, ev)
+		assert.Equal(t, messaging.EventArtifactReview, ev.Type)
+		assert.Equal(t, "artifact:"+artID, ev.Subject)
+		assert.Equal(t, artID, ev.Attributes["artifact_id"])
+		assert.Equal(t, "4", ev.Attributes["version_seq"])
+		assert.Equal(t, artifacts.PrincipalKindAgent, ev.Attributes["reviewer_kind"])
+		assert.Equal(t, revAgent.ID, ev.Attributes["reviewer_id"])
+		assert.Equal(t, revAgent.Slug, ev.Attributes["reviewer_name"])
+		assert.NotContains(t, ev.Attributes, "reviewer_email")
+		assert.Empty(t, ev.Lists)
+	})
+
+	t.Run("mention with multiple comment indexes", func(t *testing.T) {
+		ev := buildArtifactReviewEvent(ctx, srv, artID, 5, artifacts.PrincipalKindAgent, revAgent.ID, []int{2, 5})
+		require.NotNil(t, ev)
+		assert.Equal(t, []string{"2", "5"}, ev.Lists["comment_indexes"])
+	})
+
+	t.Run("unknown reviewer kind omits reviewer attributes", func(t *testing.T) {
+		ev := buildArtifactReviewEvent(ctx, srv, artID, 6, "unknown", "some-ref", nil)
+		require.NotNil(t, ev)
+		assert.NotContains(t, ev.Attributes, "reviewer_kind")
+		assert.NotContains(t, ev.Attributes, "reviewer_id")
+		assert.NotContains(t, ev.Attributes, "reviewer_email")
+		assert.NotContains(t, ev.Attributes, "reviewer_name")
+	})
+
+	t.Run("missing user omits reviewer_email but keeps reviewer_kind and reviewer_id", func(t *testing.T) {
+		ev := buildArtifactReviewEvent(ctx, srv, artID, 7, artifacts.PrincipalKindUser, "missing-user-id", nil)
+		require.NotNil(t, ev)
+		assert.Equal(t, artifacts.PrincipalKindUser, ev.Attributes["reviewer_kind"])
+		assert.Equal(t, "missing-user-id", ev.Attributes["reviewer_id"])
+		assert.NotContains(t, ev.Attributes, "reviewer_email")
+	})
 }
 
 type httpRecorder struct {

@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
+	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -264,7 +265,7 @@ func TestArtifactReviewMentions_EndToEnd(t *testing.T) {
 	// Readable agent read-bot receives an artifact.review event-class message; other-bot does not.
 	require.Eventually(t, func() bool {
 		msgs, merr := st.ListMessages(ctx, store.MessageFilter{RecipientID: readBot.ID}, store.ListOptions{Limit: 10})
-		return merr == nil && len(msgs.Items) == 1
+		return merr == nil && len(msgs.Items) == 1 && len(dispatcher.getCalls()) >= 1
 	}, 5*time.Second, 20*time.Millisecond, "readable mentioned agent should receive artifact.review message")
 	botMsgs, err := st.ListMessages(ctx, store.MessageFilter{RecipientID: readBot.ID}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
@@ -272,6 +273,31 @@ func TestArtifactReviewMentions_EndToEnd(t *testing.T) {
 	assert.Empty(t, botMsgs.Items[0].ConversationID, "agent mention message must have empty ConversationID")
 	assert.Equal(t, messages.TypeSystem, botMsgs.Items[0].Type)
 	assert.Contains(t, botMsgs.Items[0].Msg, fmt.Sprintf("scion://artifact/%s@3", artID))
+
+	// Verify structured artifact.review event payload for user reviewer mention.
+	var mentionCall *dispatchCall
+	for i := range dispatcher.getCalls() {
+		c := dispatcher.getCalls()[i]
+		if c.Agent != nil && c.Agent.ID == readBot.ID {
+			mentionCall = &c
+			break
+		}
+	}
+	require.NotNil(t, mentionCall, "expected dispatched call to read-bot")
+	require.NotNil(t, mentionCall.StructuredMessage)
+	var userEv messaging.EventBody
+	require.NoError(t, json.Unmarshal(mentionCall.StructuredMessage.Event, &userEv))
+	assert.Equal(t, messaging.EventArtifactReview, userEv.Type)
+	assert.Equal(t, "artifact:"+artID, userEv.Subject)
+	assert.Equal(t, artID, userEv.Attributes["artifact_id"])
+	assert.Equal(t, "3", userEv.Attributes["version_seq"])
+	assert.Equal(t, artifacts.PrincipalKindUser, userEv.Attributes["reviewer_kind"])
+	assert.Equal(t, reviewer.ID, userEv.Attributes["reviewer_id"])
+	assert.Equal(t, reviewer.Email, userEv.Attributes["reviewer_email"])
+	assert.NotContains(t, userEv.Attributes, "reviewer_name")
+	assert.Equal(t, []string{"2"}, userEv.Lists["comment_indexes"])
+	assert.Contains(t, mentionCall.StructuredMessage.DeliveryText, `"reviewer_email": "`+reviewer.Email+`"`)
+	assert.Contains(t, mentionCall.StructuredMessage.DeliveryText, `"comment_indexes"`)
 
 	otherBotMsgs, err := st.ListMessages(ctx, store.MessageFilter{RecipientID: otherBot.ID}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)
@@ -374,7 +400,7 @@ func TestArtifactReviewMentions_DelegatedAgentReviewer(t *testing.T) {
 
 	require.Eventually(t, func() bool {
 		msgs, merr := st.ListMessages(ctx, store.MessageFilter{RecipientID: readBot.ID}, store.ListOptions{Limit: 10})
-		return merr == nil && len(msgs.Items) == 1
+		return merr == nil && len(msgs.Items) == 1 && len(dispatcher.getCalls()) >= 1
 	}, 5*time.Second, 20*time.Millisecond, "readable sibling agent must receive mention message from delegated agent reviewer")
 
 	botMsgs, err := st.ListMessages(ctx, store.MessageFilter{RecipientID: readBot.ID}, store.ListOptions{Limit: 10})
@@ -383,6 +409,31 @@ func TestArtifactReviewMentions_DelegatedAgentReviewer(t *testing.T) {
 	assert.Empty(t, botMsgs.Items[0].ConversationID)
 	assert.Equal(t, messages.TypeSystem, botMsgs.Items[0].Type)
 	assert.Contains(t, botMsgs.Items[0].Msg, fmt.Sprintf("scion://artifact/%s@2", artID))
+
+	// Verify structured artifact.review event payload for agent reviewer mention.
+	var agentMentionCall *dispatchCall
+	for i := range dispatcher.getCalls() {
+		c := dispatcher.getCalls()[i]
+		if c.Agent != nil && c.Agent.ID == readBot.ID {
+			agentMentionCall = &c
+			break
+		}
+	}
+	require.NotNil(t, agentMentionCall, "expected dispatched call to read-bot")
+	require.NotNil(t, agentMentionCall.StructuredMessage)
+	var agentEv messaging.EventBody
+	require.NoError(t, json.Unmarshal(agentMentionCall.StructuredMessage.Event, &agentEv))
+	assert.Equal(t, messaging.EventArtifactReview, agentEv.Type)
+	assert.Equal(t, "artifact:"+artID, agentEv.Subject)
+	assert.Equal(t, artID, agentEv.Attributes["artifact_id"])
+	assert.Equal(t, "2", agentEv.Attributes["version_seq"])
+	assert.Equal(t, artifacts.PrincipalKindAgent, agentEv.Attributes["reviewer_kind"])
+	assert.Equal(t, reviewerBot.ID, agentEv.Attributes["reviewer_id"])
+	assert.Equal(t, reviewerBot.Slug, agentEv.Attributes["reviewer_name"])
+	assert.NotContains(t, agentEv.Attributes, "reviewer_email")
+	assert.Equal(t, []string{"1"}, agentEv.Lists["comment_indexes"])
+	assert.Contains(t, agentMentionCall.StructuredMessage.DeliveryText, `"reviewer_name": "`+reviewerBot.Slug+`"`)
+	assert.Contains(t, agentMentionCall.StructuredMessage.DeliveryText, `"reviewer_id": "`+reviewerBot.ID+`"`)
 
 	otherBotMsgs, err := st.ListMessages(ctx, store.MessageFilter{RecipientID: otherBot.ID}, store.ListOptions{Limit: 10})
 	require.NoError(t, err)

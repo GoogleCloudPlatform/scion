@@ -222,12 +222,13 @@ func EnvelopeFromStructured(old *messages.StructuredMessage, ident PersistedIden
 	kind, intent, event := MapLegacyType(old.Type, systemCategory, hasAddressee)
 
 	// When StructuredMessage.Event carries a valid serialized EventBody on a
-	// hub-minted trigger or scheduler system message (§8.3, §8.4), use it
-	// verbatim within that sender's allowed event family instead of the category
-	// default. Client-, agent-, and user-originated messages may never override
-	// the EventBody or inject ExternalPayload integrity labels, and scheduler
-	// system messages may carry only schedule.fired metadata (never Trigger or
-	// ExternalPayload).
+	// hub-minted trigger, scheduler, or artifact-review system message (§8.3,
+	// §8.4), use it verbatim within that sender's allowed event family instead
+	// of the category default. Client-, agent-, and user-originated messages
+	// may never override the EventBody or inject ExternalPayload integrity
+	// labels; scheduler messages may carry only schedule.fired metadata and
+	// artifact-review notices may carry only artifact.review metadata (never
+	// Trigger, Schedule, ExternalPayload, Facts, or ReplyTo).
 	if kind == KindEvent && len(old.Event) > 0 {
 		if isHubMintedTriggerSender(old) {
 			var parsed EventBody
@@ -241,6 +242,18 @@ func EnvelopeFromStructured(old *messages.StructuredMessage, ident PersistedIden
 				parsed.Type == EventScheduleFired &&
 				parsed.External == nil &&
 				parsed.Trigger == nil &&
+				len(parsed.Facts) == 0 &&
+				parsed.ReplyTo == nil {
+				event = &parsed
+			}
+		} else if isHubMintedArtifactReviewSender(old) {
+			var parsed EventBody
+			if err := json.Unmarshal(old.Event, &parsed); err == nil &&
+				parsed.Validate() == nil &&
+				parsed.Type == EventArtifactReview &&
+				parsed.External == nil &&
+				parsed.Trigger == nil &&
+				parsed.Schedule == nil &&
 				len(parsed.Facts) == 0 &&
 				parsed.ReplyTo == nil {
 				event = &parsed
@@ -444,4 +457,15 @@ func isHubMintedSchedulerSender(old *messages.StructuredMessage) bool {
 		old.Sender == "scheduler" &&
 		old.SenderID == "SCHEDULER" &&
 		old.Metadata["system_category"] == messages.SystemCategoryScheduler
+}
+
+// isHubMintedArtifactReviewSender reports whether old carries the hub-minted
+// artifact-review system sender identity stamped by
+// newArtifactNoticeStructuredMessage.
+func isHubMintedArtifactReviewSender(old *messages.StructuredMessage) bool {
+	return old != nil &&
+		old.Type == messages.TypeSystem &&
+		old.Sender == "system" &&
+		old.SenderID == "system:artifact-notice" &&
+		old.Metadata["system_category"] == messages.SystemCategoryArtifactReview
 }
