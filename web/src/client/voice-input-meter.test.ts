@@ -270,23 +270,81 @@ describe('synthetic tone through the capture worklet', () => {
 
 describe('display level smoothing', () => {
   it('rises immediately and falls gradually', async () => {
-    const { smoothLevel, INPUT_LEVEL_FALL_PER_TICK, levelFraction } =
-      await import('./voice-input-meter.js');
+    const { smoothLevel, levelFraction } = await import('./voice-input-meter.js');
     expect(smoothLevel(0.1, 0.9)).toBe(0.9);
     const fallen = smoothLevel(0.9, 0);
-    expect(fallen).toBeGreaterThan(0.7);
+    expect(fallen).toBeGreaterThan(0.5);
     expect(fallen).toBeLessThan(0.9);
-    let v = 0.9;
-    let ticks = 0;
-    while (v > 0 && ticks < 100) {
-      v = smoothLevel(v, 0);
-      ticks++;
-    }
-    expect(v).toBe(0);
-    expect(ticks).toBeGreaterThan(5);
-    expect(ticks).toBeLessThan(Math.ceil(0.9 / INPUT_LEVEL_FALL_PER_TICK) + 3);
     expect(levelFraction(0)).toBe(0);
     expect(levelFraction(0.0001)).toBeGreaterThan(0); // quiet nonzero is never an empty glyph
     expect(levelFraction(1)).toBe(1);
+  });
+});
+
+describe('mic-glyph drain timing', () => {
+  /** Drives meter + smoothing at the refresh cadence, like the controller timer. */
+  async function drive() {
+    const mod = await import('./voice-input-meter.js');
+    const h = harness();
+    let shown = 0;
+    const tick = () => {
+      h.advance(mod.INPUT_METER_REFRESH_MS);
+      const v = h.meter.view()!;
+      shown = mod.smoothLevel(shown, v.level);
+      return { ...v, shown };
+    };
+    return { ...h, tick, mod };
+  }
+
+  it('uses a 50 ms refresh cadence', async () => {
+    const { mod } = await drive();
+    expect(mod.INPUT_METER_REFRESH_MS).toBe(50);
+  });
+
+  it('drains from full scale to zero within 350 ms of speech stopping', async () => {
+    const { run, tick, mod } = await drive();
+    run(1000, 32767);
+    expect(tick().shown).toBe(1);
+    // Last loud frame was at most one tick before the first silent tick; frames stay
+    // zero from here, so the level window is the only tail before the fall starts.
+    run(mod.INPUT_LEVEL_WINDOW_MS, 0);
+    let elapsed = 0;
+    let last = 1;
+    while (last > 0 && elapsed < 1000) {
+      const v = tick();
+      expect(v.shown).toBeLessThanOrEqual(last);
+      last = v.shown;
+      elapsed += mod.INPUT_METER_REFRESH_MS;
+    }
+    expect(last).toBe(0);
+    // Fall steps within the 50 ms fill transition cover the remaining visual drain.
+    expect(elapsed + mod.INPUT_FILL_TRANSITION_MS).toBeLessThanOrEqual(350);
+    expect(elapsed + mod.INPUT_FILL_TRANSITION_MS).toBeGreaterThanOrEqual(250);
+  });
+
+  it('keeps quiet nonzero audio as quiet with a lit glyph, never silent', async () => {
+    const { run, tick } = await drive();
+    run(1000, 200); // peak ~0.006, below INPUT_QUIET_PEAK
+    for (let i = 0; i < 10; i++) {
+      run(50, 200);
+      const v = tick();
+      expect(v.status).toBe('quiet');
+      expect(v.shown).toBeGreaterThan(0);
+    }
+  });
+
+  it('still reports no_frames when frames stall mid-capture', async () => {
+    const { run, advance, meter } = await drive();
+    run(1000, 8000);
+    expect(meter.view()?.status).toBe('active');
+    advance(600);
+    expect(meter.view()?.status).toBe('no_frames');
+  });
+
+  it('clears immediately on stop without a lingering tail', async () => {
+    const { run, meter } = await drive();
+    run(1000, 32767);
+    meter.stop();
+    expect(meter.view()).toBeNull();
   });
 });

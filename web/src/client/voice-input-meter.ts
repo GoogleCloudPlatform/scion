@@ -46,7 +46,7 @@ export const INPUT_EXACT_ZERO_SUSTAIN_MS = 500;
 /** Window used to classify status, so pauses between words do not flicker. */
 export const INPUT_STATUS_WINDOW_MS = 1500;
 /** Window used for the visible level bucket. */
-export const INPUT_LEVEL_WINDOW_MS = 200;
+export const INPUT_LEVEL_WINDOW_MS = 100;
 /** Converted peaks below this fraction of full scale (about -34 dBFS) are `quiet`. */
 /** No converted frame for this long (after warm-up) means frames stopped arriving. */
 export const INPUT_FRAME_STALE_MS = 500;
@@ -54,10 +54,18 @@ export const INPUT_QUIET_PEAK = 0.02;
 /** Upper bound (exclusive) for each level bucket 1..3; bucket 4 is anything louder. */
 const BUCKET_LIMITS = [INPUT_QUIET_PEAK, 0.1, 0.4] as const;
 export const INPUT_LEVEL_MAX_BUCKET = 4;
-/** Displayed level falls at most this much per refresh tick (quick rise, slower fall). */
-export const INPUT_LEVEL_FALL_PER_TICK = 0.08;
+/** Cadence of the mic-glyph level refresh (and decay) tick. */
+export const INPUT_METER_REFRESH_MS = 50;
+/**
+ * Displayed level falls at most this much per refresh tick (quick rise, bounded fall):
+ * full scale reaches zero in 4 ticks (200 ms). With the 50 ms fill transition and the
+ * 100 ms level window the visible full-to-silence time stays within about 350 ms.
+ */
+export const INPUT_LEVEL_FALL_PER_TICK = 0.25;
 /** Displayed level is quantised to this many steps so the UI only updates on visible change. */
-export const INPUT_LEVEL_STEPS = 10;
+export const INPUT_LEVEL_STEPS = 20;
+/** Fill transition of the mic glyph capsule; one refresh tick so it never double-smooths. */
+export const INPUT_FILL_TRANSITION_MS = INPUT_METER_REFRESH_MS;
 const LEVEL_FLOOR_DBFS = -50;
 
 /** Peak absolute sample of little-endian PCM16 as a 0..1 fraction of full scale. */
