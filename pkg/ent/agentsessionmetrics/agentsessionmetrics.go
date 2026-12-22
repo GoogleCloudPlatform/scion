@@ -30,14 +30,6 @@ const (
 	FieldTurnCount = "turn_count"
 	// FieldModel holds the string denoting the model field in the database.
 	FieldModel = "model"
-	// FieldTokensInput holds the string denoting the tokens_input field in the database.
-	FieldTokensInput = "tokens_input"
-	// FieldTokensOutput holds the string denoting the tokens_output field in the database.
-	FieldTokensOutput = "tokens_output"
-	// FieldTokensCached holds the string denoting the tokens_cached field in the database.
-	FieldTokensCached = "tokens_cached"
-	// FieldTokensReasoning holds the string denoting the tokens_reasoning field in the database.
-	FieldTokensReasoning = "tokens_reasoning"
 	// FieldToolCalls holds the string denoting the tool_calls field in the database.
 	FieldToolCalls = "tool_calls"
 	// FieldLanguages holds the string denoting the languages field in the database.
@@ -61,10 +53,6 @@ var Columns = []string{
 	FieldStatus,
 	FieldTurnCount,
 	FieldModel,
-	FieldTokensInput,
-	FieldTokensOutput,
-	FieldTokensCached,
-	FieldTokensReasoning,
 	FieldToolCalls,
 	FieldLanguages,
 	FieldCreatedAt,
@@ -90,14 +78,6 @@ var (
 	SessionIDValidator func(string) error
 	// DefaultTurnCount holds the default value on creation for the "turn_count" field.
 	DefaultTurnCount int
-	// DefaultTokensInput holds the default value on creation for the "tokens_input" field.
-	DefaultTokensInput int64
-	// DefaultTokensOutput holds the default value on creation for the "tokens_output" field.
-	DefaultTokensOutput int64
-	// DefaultTokensCached holds the default value on creation for the "tokens_cached" field.
-	DefaultTokensCached int64
-	// DefaultTokensReasoning holds the default value on creation for the "tokens_reasoning" field.
-	DefaultTokensReasoning int64
 	// DefaultCreatedAt holds the default value on creation for the "created_at" field.
 	DefaultCreatedAt func() time.Time
 	// DefaultID holds the default value on creation for the "id" field.
@@ -150,26 +130,6 @@ func ByTurnCount(opts ...sql.OrderTermOption) OrderOption {
 // ByModel orders the results by the model field.
 func ByModel(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldModel, opts...).ToFunc()
-}
-
-// ByTokensInput orders the results by the tokens_input field.
-func ByTokensInput(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldTokensInput, opts...).ToFunc()
-}
-
-// ByTokensOutput orders the results by the tokens_output field.
-func ByTokensOutput(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldTokensOutput, opts...).ToFunc()
-}
-
-// ByTokensCached orders the results by the tokens_cached field.
-func ByTokensCached(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldTokensCached, opts...).ToFunc()
-}
-
-// ByTokensReasoning orders the results by the tokens_reasoning field.
-func ByTokensReasoning(opts ...sql.OrderTermOption) OrderOption {
-	return sql.OrderByField(FieldTokensReasoning, opts...).ToFunc()
 }
 
 // ByCreatedAt orders the results by the created_at field.

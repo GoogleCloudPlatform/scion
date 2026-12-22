@@ -248,10 +248,6 @@ func TestHandleAgentMetrics_HappyPath(t *testing.T) {
 	assert.Equal(t, "completed", metrics.Status)
 	assert.Equal(t, 3, metrics.TurnCount)
 	assert.Equal(t, "claude-4", metrics.Model)
-	assert.Equal(t, int64(5000), metrics.TokensInput)
-	assert.Equal(t, int64(1200), metrics.TokensOutput)
-	assert.Equal(t, int64(800), metrics.TokensCached)
-	assert.Equal(t, int64(300), metrics.TokensReasoning)
 	assert.Equal(t, project.ID, metrics.ProjectID)
 }
 

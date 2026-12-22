@@ -5434,25 +5434,23 @@ const (
 // =============================================================================
 
 // AgentSessionMetrics represents a pre-aggregated session-level telemetry
-// record reported by sciontool on session-end.
+// record reported by sciontool on session-end. Token accounting is owned by
+// the Track 1 usage ledger and rollups; this record retains session metadata
+// (turns, model, tool calls, languages, and duration).
 type AgentSessionMetrics struct {
-	ID              string         `json:"id"`
-	AgentID         string         `json:"agentId"`
-	ProjectID       string         `json:"projectId"`
-	SessionID       string         `json:"sessionId"`
-	StartedAt       time.Time      `json:"startedAt"`
-	EndedAt         *time.Time     `json:"endedAt,omitempty"`
-	Status          string         `json:"status,omitempty"`
-	TurnCount       int            `json:"turnCount,omitempty"`
-	Model           string         `json:"model,omitempty"`
-	TokensInput     int64          `json:"tokensInput,omitempty"`
-	TokensOutput    int64          `json:"tokensOutput,omitempty"`
-	TokensCached    int64          `json:"tokensCached,omitempty"`
-	TokensReasoning int64          `json:"tokensReasoning,omitempty"`
-	ToolCalls       map[string]any `json:"toolCalls,omitempty"`
-	Languages       []string       `json:"languages,omitempty"`
-	CreatedAt       time.Time      `json:"createdAt"`
-	ConvertedAt     *time.Time     `json:"convertedAt,omitempty"`
+	ID          string         `json:"id"`
+	AgentID     string         `json:"agentId"`
+	ProjectID   string         `json:"projectId"`
+	SessionID   string         `json:"sessionId"`
+	StartedAt   time.Time      `json:"startedAt"`
+	EndedAt     *time.Time     `json:"endedAt,omitempty"`
+	Status      string         `json:"status,omitempty"`
+	TurnCount   int            `json:"turnCount,omitempty"`
+	Model       string         `json:"model,omitempty"`
+	ToolCalls   map[string]any `json:"toolCalls,omitempty"`
+	Languages   []string       `json:"languages,omitempty"`
+	CreatedAt   time.Time      `json:"createdAt"`
+	ConvertedAt *time.Time     `json:"convertedAt,omitempty"`
 }
 
 // AgentSessionMetricsAggregates holds SQL-level aggregation results for
@@ -5460,12 +5458,8 @@ type AgentSessionMetrics struct {
 // calls, model distribution) are not included — those are derived from list
 // queries.
 type AgentSessionMetricsAggregates struct {
-	Count           int   `json:"count"`
-	SumTokensInput  int64 `json:"sumTokensInput"`
-	SumTokensOutput int64 `json:"sumTokensOutput"`
-	SumTokensCached int64 `json:"sumTokensCached"`
-	SumTokensReason int64 `json:"sumTokensReasoning"`
-	SumTurnCount    int64 `json:"sumTurnCount"`
+	Count        int   `json:"count"`
+	SumTurnCount int64 `json:"sumTurnCount"`
 }
 
 // =============================================================================

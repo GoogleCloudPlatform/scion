@@ -371,11 +371,6 @@ func TestUsageLedger_ReconcileAfterStopDoesNotResurrect(t *testing.T) {
 		backfillCalls.Add(1)
 		return uls.BackfillActiveRunAttributions(bctx, hubID)
 	}
-	var legacyCalls atomic.Int32
-	srv.usageLedger.legacyBackfillFn = func(bctx context.Context, hubID string) (store.LegacySessionMetricsBackfillResult, error) {
-		legacyCalls.Add(1)
-		return uls.BackfillLegacySessionMetrics(bctx, hubID)
-	}
 
 	setUsageLedgerExperimentForTest(t, srv, true)
 
@@ -391,14 +386,11 @@ func TestUsageLedger_ReconcileAfterStopDoesNotResurrect(t *testing.T) {
 	srv.reconcileUsageLedger(ctx)
 
 	assert.Zero(t, backfillCalls.Load(), "backfill must not start after stopUsageLedger")
-	assert.Zero(t, legacyCalls.Load(), "legacy catch-up must not start after stopUsageLedger")
 
 	srv.usageLedger.mu.Lock()
 	defer srv.usageLedger.mu.Unlock()
 	assert.True(t, srv.usageLedger.stopped)
 	assert.False(t, srv.usageLedger.enabled)
 	assert.Nil(t, srv.usageLedger.retryTimer)
-	assert.Nil(t, srv.usageLedger.legacyTimer)
 	assert.False(t, srv.usageLedger.backfillRunning)
-	assert.False(t, srv.usageLedger.legacyRunning)
 }

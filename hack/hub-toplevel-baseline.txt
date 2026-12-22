@@ -895,7 +895,7 @@ pkg/hub/uploads_handlers.go | 12
 pkg/hub/uploads_sink.go | 0
 pkg/hub/uploads_sink_object.go | 0
 pkg/hub/uploads_sweeper.go | 4
-pkg/hub/usage_ledger.go | 10
+pkg/hub/usage_ledger.go | 9
 pkg/hub/usage_otel.go | 1
 pkg/hub/usage_retention.go | 3
 pkg/hub/user_account_status.go | 0

@@ -20,7 +20,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -319,13 +318,13 @@ func TestHandleAgentMetrics_LiveConversionAsyncDoesNotBlockPost(t *testing.T) {
 
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
-	srv.usageLedger.liveConvertFn = func(c context.Context, hubID string, row *store.AgentSessionMetrics, preferredRunID string) (bool, error) {
+	srv.usageLedger.liveConvertFn = func(c context.Context, hubID string, row *store.AgentSessionMetrics, tokens store.LegacySessionMetricsTokens, preferredRunID string) (bool, error) {
 		select {
 		case started <- struct{}{}:
 		default:
 		}
 		<-release
-		return s.ConvertLegacySessionMetricsRow(c, hubID, row, preferredRunID)
+		return s.ConvertLegacySessionMetricsRow(c, hubID, row, tokens, preferredRunID)
 	}
 	setUsageLedgerExperimentForTest(t, srv, true)
 
@@ -394,145 +393,6 @@ func TestHandleAgentMetrics_LiveConversionAsyncDoesNotBlockPost(t *testing.T) {
 	assert.NotNil(t, afterRow.ConvertedAt, "row must be converted after release even though request ctx was cancelled")
 }
 
-func TestUsageLedger_SyncReconcileDoesNotBlockOnLegacyBackfill(t *testing.T) {
-	// R2: Sync startup reconcileUsageLedger must return promptly while a
-	// stubbed legacyBackfillFn is blocked, and the legacy backfill must still
-	// complete once unblocked.
-	ctx := context.Background()
-	srv, _ := testServer(t)
-	srv.SetHubID("hub-legacy-sync-nonblock")
-	t.Cleanup(srv.stopUsageLedger)
-
-	started := make(chan struct{}, 1)
-	release := make(chan struct{})
-	finished := make(chan struct{})
-	srv.usageLedger.backfillFn = func(context.Context, string) (int, error) {
-		return 0, nil
-	}
-	srv.usageLedger.legacyBackfillFn = func(context.Context, string) (store.LegacySessionMetricsBackfillResult, error) {
-		select {
-		case started <- struct{}{}:
-		default:
-		}
-		<-release
-		close(finished)
-		return store.LegacySessionMetricsBackfillResult{Processed: 2, Converted: 2}, nil
-	}
-
-	setUsageLedgerExperimentForTest(t, srv, true)
-
-	reconcileDone := make(chan struct{})
-	go func() {
-		defer close(reconcileDone)
-		srv.reconcileUsageLedger(ctx)
-	}()
-
-	select {
-	case <-reconcileDone:
-	case <-time.After(1 * time.Second):
-		close(release)
-		t.Fatal("sync reconcileUsageLedger blocked on legacy backfill")
-	}
-
-	select {
-	case <-started:
-	case <-time.After(2 * time.Second):
-		close(release)
-		t.Fatal("legacy backfill goroutine did not start")
-	}
-
-	close(release)
-	select {
-	case <-finished:
-	case <-time.After(2 * time.Second):
-		t.Fatal("legacy backfill did not complete after release")
-	}
-}
-
-func TestUsageLedger_LegacyBackfillOnToggleAndOffOnGap(t *testing.T) {
-	ctx := context.Background()
-	srv, s := testServer(t)
-	srv.SetHubID("hub-legacy-toggle")
-	t.Cleanup(srv.stopUsageLedger)
-
-	proj := &store.Project{
-		ID:   uuid.NewString(),
-		Name: "Toggle Proj",
-		Slug: "toggle-proj-" + uuid.NewString()[:8],
-	}
-	require.NoError(t, s.CreateProject(ctx, proj))
-	ag := &store.Agent{
-		ID:        uuid.NewString(),
-		Slug:      "toggle-agent",
-		Name:      "Toggle Agent",
-		ProjectID: proj.ID,
-		Phase:     string(state.PhaseStopped),
-	}
-	require.NoError(t, s.CreateAgent(ctx, ag))
-
-	t1 := time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)
-	e1 := t1.Add(5 * time.Minute)
-	row1 := &store.AgentSessionMetrics{
-		ID:           uuid.NewString(),
-		AgentID:      ag.ID,
-		ProjectID:    proj.ID,
-		SessionID:    "toggle-s1",
-		StartedAt:    t1,
-		EndedAt:      &e1,
-		Status:       "completed",
-		Model:        "claude-sonnet-4-6",
-		TokensInput:  100,
-		TokensOutput: 40,
-	}
-	require.NoError(t, s.CreateAgentSessionMetrics(ctx, row1))
-
-	// 1. Toggle ON -> async legacy catch-up backfills row1 automatically.
-	setUsageLedgerExperimentForTest(t, srv, true)
-	srv.reconcileUsageLedger(ctx)
-
-	require.Eventually(t, func() bool {
-		got1, err := s.GetAgentSessionMetrics(ctx, row1.ID)
-		return err == nil && got1.ConvertedAt != nil
-	}, 2*time.Second, 20*time.Millisecond, "row1 should be backfilled asynchronously")
-
-	// 2. Toggle OFF, insert row2 while OFF, toggle ON -> row2 is caught up
-	//    without double counting row1.
-	setUsageLedgerExperimentForTest(t, srv, false)
-	srv.reconcileUsageLedger(ctx)
-
-	t2 := t1.Add(2 * time.Hour)
-	e2 := t2.Add(5 * time.Minute)
-	row2 := &store.AgentSessionMetrics{
-		ID:           uuid.NewString(),
-		AgentID:      ag.ID,
-		ProjectID:    proj.ID,
-		SessionID:    "toggle-s2",
-		StartedAt:    t2,
-		EndedAt:      &e2,
-		Status:       "completed",
-		Model:        "claude-sonnet-4-6",
-		TokensInput:  200,
-		TokensOutput: 60,
-	}
-	require.NoError(t, s.CreateAgentSessionMetrics(ctx, row2))
-
-	setUsageLedgerExperimentForTest(t, srv, true)
-	srv.reconcileUsageLedger(ctx)
-
-	require.Eventually(t, func() bool {
-		got2, err := s.GetAgentSessionMetrics(ctx, row2.ID)
-		return err == nil && got2.ConvertedAt != nil
-	}, 2*time.Second, 20*time.Millisecond, "row2 posted while OFF should be caught up on next ON")
-
-	day := time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC)
-	rollups, err := s.ListUsageRollupsDailyByAgent(ctx, ag.ID, day, day)
-	require.NoError(t, err)
-	require.Len(t, rollups, 1)
-	assert.Equal(t, int64(300), rollups[0].Input)
-	assert.Equal(t, int64(100), rollups[0].Output)
-	assert.Equal(t, int64(2), rollups[0].Events)
-}
-
 func TestDeriveMeasurementStatus_LegacyClient(t *testing.T) {
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 
@@ -571,153 +431,10 @@ func TestDeriveMeasurementStatus_LegacyClient(t *testing.T) {
 	}))
 }
 
-func TestUsageLedger_LegacyBackfillRetryAndPeriodicCatchup(t *testing.T) {
-	ctx := context.Background()
-	srv, _ := testServer(t)
-	srv.SetHubID("hub-legacy-retry")
-	srv.usageLedger.retryInterval = 15 * time.Millisecond
-	srv.usageLedger.retryMax = 30 * time.Millisecond
-	srv.usageLedger.legacyPeriodicInterval = 25 * time.Millisecond
-
-	attempts := make(chan int, 8)
-	call := 0
-	srv.usageLedger.backfillFn = func(context.Context, string) (int, error) {
-		return 0, nil
-	}
-	srv.usageLedger.legacyBackfillFn = func(context.Context, string) (store.LegacySessionMetricsBackfillResult, error) {
-		call++
-		select {
-		case attempts <- call:
-		default:
-		}
-		if call == 1 {
-			return store.LegacySessionMetricsBackfillResult{}, errors.New("transient legacy backfill error")
-		}
-		return store.LegacySessionMetricsBackfillResult{Processed: 1, Converted: 1}, nil
-	}
-
-	setUsageLedgerExperimentForTest(t, srv, true)
-	srv.reconcileUsageLedgerAsync(ctx)
-	t.Cleanup(srv.stopUsageLedger)
-
-	// Attempt 1 fails -> Attempt 2 retries and succeeds -> Attempt 3 fires via periodic timer (R3).
-	for want := 1; want <= 3; want++ {
-		select {
-		case got := <-attempts:
-			assert.Equal(t, want, got)
-		case <-time.After(2 * time.Second):
-			t.Fatalf("timed out waiting for legacy backfill attempt %d", want)
-		}
-	}
-}
-
-func TestUsageLedger_OffPeriodRunBackfillReadsLegacyClient(t *testing.T) {
-	// R1 end-to-end Hub test: run minted while experiment is OFF, segment
-	// posted while OFF, then OFF -> ON reconcile: active-run attribution
-	// backfill completes first, legacy catch-up attributes the segment to the
-	// current run via agents.run_id_updated_at, and GET /agents/{id}/usage
-	// reports measurement_status = "legacy_client".
-	ctx := context.Background()
-	srv, s := testServer(t)
-	srv.SetHubID("hub-legacy-off-run")
-	t.Cleanup(srv.stopUsageLedger)
-
-	proj := &store.Project{
-		ID:   uuid.NewString(),
-		Name: "OffRun Proj",
-		Slug: "offrun-" + uuid.NewString()[:8],
-	}
-	require.NoError(t, s.CreateProject(ctx, proj))
-	ag := &store.Agent{
-		ID:            uuid.NewString(),
-		Slug:          "offrun-agent",
-		Name:          "OffRun Agent",
-		ProjectID:     proj.ID,
-		AppliedConfig: &store.AgentAppliedConfig{Harness: "claude", HarnessConfig: "claude"},
-		Phase:         string(state.PhaseRunning),
-	}
-	require.NoError(t, s.CreateAgent(ctx, ag))
-
-	// Experiment is OFF: mint the current run (sets agents.run_id_updated_at).
-	setUsageLedgerExperimentForTest(t, srv, false)
-	srv.reconcileUsageLedger(ctx)
-	runID := "run-off-period-" + uuid.NewString()[:8]
-	_, err := s.SetAgentRunID(ctx, ag.ID, runID, nil)
-	require.NoError(t, err)
-
-	agentToken := srv.generateRecordedAgentToken(t, ag.ID, proj.ID, []AgentTokenScope{ScopeAgentStatusUpdate, ScopeProjectRead}, nil)
-
-	// Post an unmarked segment after the run was minted while experiment is OFF,
-	// and ensure the segment has ended before the OFF -> ON active-run backfill
-	// runs so run_attribution.created_at > segEnd > segStart >= run_id_updated_at.
-	// That guarantees the old created_at boundary would fail this test.
-	segStart := time.Now().UTC().Add(10 * time.Millisecond).Truncate(time.Millisecond)
-	segEnd := segStart.Add(10 * time.Millisecond)
-	body, err := json.Marshal(metricsPayloadRequest{
-		Type:    "agent_metrics",
-		AgentID: ag.ID,
-		Session: metricsSession{
-			ID:        "sess-off-curr-run",
-			StartedAt: segStart.Format(time.RFC3339Nano),
-			EndedAt:   segEnd.Format(time.RFC3339Nano),
-			Status:    "completed",
-			Model:     "claude-sonnet-4-6",
-		},
-		Tokens: metricsTokens{Input: 750, Output: 125},
-	})
-	require.NoError(t, err)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+ag.ID+"/metrics", bytes.NewReader(body))
-	req.Header.Set("X-Scion-Agent-Token", agentToken)
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
-	require.Equal(t, http.StatusCreated, rec.Code)
-
-	var postResp map[string]string
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &postResp))
-	metricsID := postResp["id"]
-
-	// Wait until wall clock is strictly past segEnd so BackfillActiveRunAttributions
-	// stamps run_attribution.created_at after the segment ended.
-	if wait := time.Until(segEnd.Add(15 * time.Millisecond)); wait > 0 {
-		time.Sleep(wait)
-	}
-
-	// Toggle experiment ON and reconcile.
-	setUsageLedgerExperimentForTest(t, srv, true)
-	srv.reconcileUsageLedger(ctx)
-
-	runAttr, err := s.GetRunAttribution(ctx, runID)
-	require.NoError(t, err)
-	require.NotNil(t, runAttr)
-	require.True(t, runAttr.CreatedAt.After(segEnd),
-		"precondition: run_attribution.created_at (%v) must be after segEnd (%v)", runAttr.CreatedAt, segEnd)
-
-	require.Eventually(t, func() bool {
-		row, rerr := s.GetAgentSessionMetrics(ctx, metricsID)
-		return rerr == nil && row.ConvertedAt != nil
-	}, 2*time.Second, 20*time.Millisecond, "OFF-period segment should be caught up")
-
-	// GET /api/v1/agents/{id}/usage must report legacy_client (not unmeasured).
-	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/agents/"+ag.ID+"/usage", nil)
-	getReq.Header.Set("X-Scion-Agent-Token", agentToken)
-	getRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(getRec, getReq)
-	require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
-
-	var usageResp AgentUsageResponse
-	require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &usageResp))
-	assert.Equal(t, MeasurementStatusLegacyClient, usageResp.MeasurementStatus)
-	require.NotNil(t, usageResp.Tokens.Input)
-	assert.Equal(t, int64(750), *usageResp.Tokens.Input)
-	require.NotNil(t, usageResp.Tokens.Output)
-	assert.Equal(t, int64(125), *usageResp.Tokens.Output)
-}
-
 func TestHandleAgentMetrics_QueuedLiveConversionSkipsWhenExperimentDisabled(t *testing.T) {
 	// O-c: If the experiment is turned OFF while a live conversion job is
 	// queued behind an earlier job, the worker must skip it and leave
-	// converted_at NULL for the next ON catch-up.
+	// converted_at NULL.
 	ctx := context.Background()
 	srv, s := testServer(t)
 	srv.SetHubID("hub-legacy-oc")
@@ -741,7 +458,7 @@ func TestHandleAgentMetrics_QueuedLiveConversionSkipsWhenExperimentDisabled(t *t
 
 	firstStarted := make(chan struct{}, 1)
 	releaseFirst := make(chan struct{})
-	srv.usageLedger.liveConvertFn = func(c context.Context, hubID string, row *store.AgentSessionMetrics, preferredRunID string) (bool, error) {
+	srv.usageLedger.liveConvertFn = func(c context.Context, hubID string, row *store.AgentSessionMetrics, tokens store.LegacySessionMetricsTokens, preferredRunID string) (bool, error) {
 		if row.SessionID == "oc-sess-1" {
 			select {
 			case firstStarted <- struct{}{}:
@@ -749,7 +466,7 @@ func TestHandleAgentMetrics_QueuedLiveConversionSkipsWhenExperimentDisabled(t *t
 			}
 			<-releaseFirst
 		}
-		return s.ConvertLegacySessionMetricsRow(c, hubID, row, preferredRunID)
+		return s.ConvertLegacySessionMetricsRow(c, hubID, row, tokens, preferredRunID)
 	}
 
 	setUsageLedgerExperimentForTest(t, srv, true)

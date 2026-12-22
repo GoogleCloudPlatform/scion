@@ -28663,35 +28663,27 @@ func (m *AgentServiceAccountAssignmentMutation) ResetEdge(name string) error {
 // AgentSessionMetricsMutation represents an operation that mutates the AgentSessionMetrics nodes in the graph.
 type AgentSessionMetricsMutation struct {
 	config
-	op                  Op
-	typ                 string
-	id                  *uuid.UUID
-	agent_id            *string
-	project_id          *string
-	session_id          *string
-	started_at          *time.Time
-	ended_at            *time.Time
-	status              *string
-	turn_count          *int
-	addturn_count       *int
-	model               *string
-	tokens_input        *int64
-	addtokens_input     *int64
-	tokens_output       *int64
-	addtokens_output    *int64
-	tokens_cached       *int64
-	addtokens_cached    *int64
-	tokens_reasoning    *int64
-	addtokens_reasoning *int64
-	tool_calls          *map[string]interface{}
-	languages           *[]string
-	appendlanguages     []string
-	created_at          *time.Time
-	converted_at        *time.Time
-	clearedFields       map[string]struct{}
-	done                bool
-	oldValue            func(context.Context) (*AgentSessionMetrics, error)
-	predicates          []predicate.AgentSessionMetrics
+	op              Op
+	typ             string
+	id              *uuid.UUID
+	agent_id        *string
+	project_id      *string
+	session_id      *string
+	started_at      *time.Time
+	ended_at        *time.Time
+	status          *string
+	turn_count      *int
+	addturn_count   *int
+	model           *string
+	tool_calls      *map[string]interface{}
+	languages       *[]string
+	appendlanguages []string
+	created_at      *time.Time
+	converted_at    *time.Time
+	clearedFields   map[string]struct{}
+	done            bool
+	oldValue        func(context.Context) (*AgentSessionMetrics, error)
+	predicates      []predicate.AgentSessionMetrics
 }
 
 var _ ent.Mutation = (*AgentSessionMetricsMutation)(nil)
@@ -29159,286 +29151,6 @@ func (m *AgentSessionMetricsMutation) ResetModel() {
 	delete(m.clearedFields, agentsessionmetrics.FieldModel)
 }
 
-// SetTokensInput sets the "tokens_input" field.
-func (m *AgentSessionMetricsMutation) SetTokensInput(i int64) {
-	m.tokens_input = &i
-	m.addtokens_input = nil
-}
-
-// TokensInput returns the value of the "tokens_input" field in the mutation.
-func (m *AgentSessionMetricsMutation) TokensInput() (r int64, exists bool) {
-	v := m.tokens_input
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldTokensInput returns the old "tokens_input" field's value of the AgentSessionMetrics entity.
-// If the AgentSessionMetrics object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *AgentSessionMetricsMutation) OldTokensInput(ctx context.Context) (v int64, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldTokensInput is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldTokensInput requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldTokensInput: %w", err)
-	}
-	return oldValue.TokensInput, nil
-}
-
-// AddTokensInput adds i to the "tokens_input" field.
-func (m *AgentSessionMetricsMutation) AddTokensInput(i int64) {
-	if m.addtokens_input != nil {
-		*m.addtokens_input += i
-	} else {
-		m.addtokens_input = &i
-	}
-}
-
-// AddedTokensInput returns the value that was added to the "tokens_input" field in this mutation.
-func (m *AgentSessionMetricsMutation) AddedTokensInput() (r int64, exists bool) {
-	v := m.addtokens_input
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// ClearTokensInput clears the value of the "tokens_input" field.
-func (m *AgentSessionMetricsMutation) ClearTokensInput() {
-	m.tokens_input = nil
-	m.addtokens_input = nil
-	m.clearedFields[agentsessionmetrics.FieldTokensInput] = struct{}{}
-}
-
-// TokensInputCleared returns if the "tokens_input" field was cleared in this mutation.
-func (m *AgentSessionMetricsMutation) TokensInputCleared() bool {
-	_, ok := m.clearedFields[agentsessionmetrics.FieldTokensInput]
-	return ok
-}
-
-// ResetTokensInput resets all changes to the "tokens_input" field.
-func (m *AgentSessionMetricsMutation) ResetTokensInput() {
-	m.tokens_input = nil
-	m.addtokens_input = nil
-	delete(m.clearedFields, agentsessionmetrics.FieldTokensInput)
-}
-
-// SetTokensOutput sets the "tokens_output" field.
-func (m *AgentSessionMetricsMutation) SetTokensOutput(i int64) {
-	m.tokens_output = &i
-	m.addtokens_output = nil
-}
-
-// TokensOutput returns the value of the "tokens_output" field in the mutation.
-func (m *AgentSessionMetricsMutation) TokensOutput() (r int64, exists bool) {
-	v := m.tokens_output
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldTokensOutput returns the old "tokens_output" field's value of the AgentSessionMetrics entity.
-// If the AgentSessionMetrics object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *AgentSessionMetricsMutation) OldTokensOutput(ctx context.Context) (v int64, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldTokensOutput is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldTokensOutput requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldTokensOutput: %w", err)
-	}
-	return oldValue.TokensOutput, nil
-}
-
-// AddTokensOutput adds i to the "tokens_output" field.
-func (m *AgentSessionMetricsMutation) AddTokensOutput(i int64) {
-	if m.addtokens_output != nil {
-		*m.addtokens_output += i
-	} else {
-		m.addtokens_output = &i
-	}
-}
-
-// AddedTokensOutput returns the value that was added to the "tokens_output" field in this mutation.
-func (m *AgentSessionMetricsMutation) AddedTokensOutput() (r int64, exists bool) {
-	v := m.addtokens_output
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// ClearTokensOutput clears the value of the "tokens_output" field.
-func (m *AgentSessionMetricsMutation) ClearTokensOutput() {
-	m.tokens_output = nil
-	m.addtokens_output = nil
-	m.clearedFields[agentsessionmetrics.FieldTokensOutput] = struct{}{}
-}
-
-// TokensOutputCleared returns if the "tokens_output" field was cleared in this mutation.
-func (m *AgentSessionMetricsMutation) TokensOutputCleared() bool {
-	_, ok := m.clearedFields[agentsessionmetrics.FieldTokensOutput]
-	return ok
-}
-
-// ResetTokensOutput resets all changes to the "tokens_output" field.
-func (m *AgentSessionMetricsMutation) ResetTokensOutput() {
-	m.tokens_output = nil
-	m.addtokens_output = nil
-	delete(m.clearedFields, agentsessionmetrics.FieldTokensOutput)
-}
-
-// SetTokensCached sets the "tokens_cached" field.
-func (m *AgentSessionMetricsMutation) SetTokensCached(i int64) {
-	m.tokens_cached = &i
-	m.addtokens_cached = nil
-}
-
-// TokensCached returns the value of the "tokens_cached" field in the mutation.
-func (m *AgentSessionMetricsMutation) TokensCached() (r int64, exists bool) {
-	v := m.tokens_cached
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldTokensCached returns the old "tokens_cached" field's value of the AgentSessionMetrics entity.
-// If the AgentSessionMetrics object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *AgentSessionMetricsMutation) OldTokensCached(ctx context.Context) (v int64, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldTokensCached is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldTokensCached requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldTokensCached: %w", err)
-	}
-	return oldValue.TokensCached, nil
-}
-
-// AddTokensCached adds i to the "tokens_cached" field.
-func (m *AgentSessionMetricsMutation) AddTokensCached(i int64) {
-	if m.addtokens_cached != nil {
-		*m.addtokens_cached += i
-	} else {
-		m.addtokens_cached = &i
-	}
-}
-
-// AddedTokensCached returns the value that was added to the "tokens_cached" field in this mutation.
-func (m *AgentSessionMetricsMutation) AddedTokensCached() (r int64, exists bool) {
-	v := m.addtokens_cached
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// ClearTokensCached clears the value of the "tokens_cached" field.
-func (m *AgentSessionMetricsMutation) ClearTokensCached() {
-	m.tokens_cached = nil
-	m.addtokens_cached = nil
-	m.clearedFields[agentsessionmetrics.FieldTokensCached] = struct{}{}
-}
-
-// TokensCachedCleared returns if the "tokens_cached" field was cleared in this mutation.
-func (m *AgentSessionMetricsMutation) TokensCachedCleared() bool {
-	_, ok := m.clearedFields[agentsessionmetrics.FieldTokensCached]
-	return ok
-}
-
-// ResetTokensCached resets all changes to the "tokens_cached" field.
-func (m *AgentSessionMetricsMutation) ResetTokensCached() {
-	m.tokens_cached = nil
-	m.addtokens_cached = nil
-	delete(m.clearedFields, agentsessionmetrics.FieldTokensCached)
-}
-
-// SetTokensReasoning sets the "tokens_reasoning" field.
-func (m *AgentSessionMetricsMutation) SetTokensReasoning(i int64) {
-	m.tokens_reasoning = &i
-	m.addtokens_reasoning = nil
-}
-
-// TokensReasoning returns the value of the "tokens_reasoning" field in the mutation.
-func (m *AgentSessionMetricsMutation) TokensReasoning() (r int64, exists bool) {
-	v := m.tokens_reasoning
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// OldTokensReasoning returns the old "tokens_reasoning" field's value of the AgentSessionMetrics entity.
-// If the AgentSessionMetrics object wasn't provided to the builder, the object is fetched from the database.
-// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
-func (m *AgentSessionMetricsMutation) OldTokensReasoning(ctx context.Context) (v int64, err error) {
-	if !m.op.Is(OpUpdateOne) {
-		return v, errors.New("OldTokensReasoning is only allowed on UpdateOne operations")
-	}
-	if m.id == nil || m.oldValue == nil {
-		return v, errors.New("OldTokensReasoning requires an ID field in the mutation")
-	}
-	oldValue, err := m.oldValue(ctx)
-	if err != nil {
-		return v, fmt.Errorf("querying old value for OldTokensReasoning: %w", err)
-	}
-	return oldValue.TokensReasoning, nil
-}
-
-// AddTokensReasoning adds i to the "tokens_reasoning" field.
-func (m *AgentSessionMetricsMutation) AddTokensReasoning(i int64) {
-	if m.addtokens_reasoning != nil {
-		*m.addtokens_reasoning += i
-	} else {
-		m.addtokens_reasoning = &i
-	}
-}
-
-// AddedTokensReasoning returns the value that was added to the "tokens_reasoning" field in this mutation.
-func (m *AgentSessionMetricsMutation) AddedTokensReasoning() (r int64, exists bool) {
-	v := m.addtokens_reasoning
-	if v == nil {
-		return
-	}
-	return *v, true
-}
-
-// ClearTokensReasoning clears the value of the "tokens_reasoning" field.
-func (m *AgentSessionMetricsMutation) ClearTokensReasoning() {
-	m.tokens_reasoning = nil
-	m.addtokens_reasoning = nil
-	m.clearedFields[agentsessionmetrics.FieldTokensReasoning] = struct{}{}
-}
-
-// TokensReasoningCleared returns if the "tokens_reasoning" field was cleared in this mutation.
-func (m *AgentSessionMetricsMutation) TokensReasoningCleared() bool {
-	_, ok := m.clearedFields[agentsessionmetrics.FieldTokensReasoning]
-	return ok
-}
-
-// ResetTokensReasoning resets all changes to the "tokens_reasoning" field.
-func (m *AgentSessionMetricsMutation) ResetTokensReasoning() {
-	m.tokens_reasoning = nil
-	m.addtokens_reasoning = nil
-	delete(m.clearedFields, agentsessionmetrics.FieldTokensReasoning)
-}
-
 // SetToolCalls sets the "tool_calls" field.
 func (m *AgentSessionMetricsMutation) SetToolCalls(value map[string]interface{}) {
 	m.tool_calls = &value
@@ -29672,7 +29384,7 @@ func (m *AgentSessionMetricsMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *AgentSessionMetricsMutation) Fields() []string {
-	fields := make([]string, 0, 16)
+	fields := make([]string, 0, 12)
 	if m.agent_id != nil {
 		fields = append(fields, agentsessionmetrics.FieldAgentID)
 	}
@@ -29696,18 +29408,6 @@ func (m *AgentSessionMetricsMutation) Fields() []string {
 	}
 	if m.model != nil {
 		fields = append(fields, agentsessionmetrics.FieldModel)
-	}
-	if m.tokens_input != nil {
-		fields = append(fields, agentsessionmetrics.FieldTokensInput)
-	}
-	if m.tokens_output != nil {
-		fields = append(fields, agentsessionmetrics.FieldTokensOutput)
-	}
-	if m.tokens_cached != nil {
-		fields = append(fields, agentsessionmetrics.FieldTokensCached)
-	}
-	if m.tokens_reasoning != nil {
-		fields = append(fields, agentsessionmetrics.FieldTokensReasoning)
 	}
 	if m.tool_calls != nil {
 		fields = append(fields, agentsessionmetrics.FieldToolCalls)
@@ -29745,14 +29445,6 @@ func (m *AgentSessionMetricsMutation) Field(name string) (ent.Value, bool) {
 		return m.TurnCount()
 	case agentsessionmetrics.FieldModel:
 		return m.Model()
-	case agentsessionmetrics.FieldTokensInput:
-		return m.TokensInput()
-	case agentsessionmetrics.FieldTokensOutput:
-		return m.TokensOutput()
-	case agentsessionmetrics.FieldTokensCached:
-		return m.TokensCached()
-	case agentsessionmetrics.FieldTokensReasoning:
-		return m.TokensReasoning()
 	case agentsessionmetrics.FieldToolCalls:
 		return m.ToolCalls()
 	case agentsessionmetrics.FieldLanguages:
@@ -29786,14 +29478,6 @@ func (m *AgentSessionMetricsMutation) OldField(ctx context.Context, name string)
 		return m.OldTurnCount(ctx)
 	case agentsessionmetrics.FieldModel:
 		return m.OldModel(ctx)
-	case agentsessionmetrics.FieldTokensInput:
-		return m.OldTokensInput(ctx)
-	case agentsessionmetrics.FieldTokensOutput:
-		return m.OldTokensOutput(ctx)
-	case agentsessionmetrics.FieldTokensCached:
-		return m.OldTokensCached(ctx)
-	case agentsessionmetrics.FieldTokensReasoning:
-		return m.OldTokensReasoning(ctx)
 	case agentsessionmetrics.FieldToolCalls:
 		return m.OldToolCalls(ctx)
 	case agentsessionmetrics.FieldLanguages:
@@ -29867,34 +29551,6 @@ func (m *AgentSessionMetricsMutation) SetField(name string, value ent.Value) err
 		}
 		m.SetModel(v)
 		return nil
-	case agentsessionmetrics.FieldTokensInput:
-		v, ok := value.(int64)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetTokensInput(v)
-		return nil
-	case agentsessionmetrics.FieldTokensOutput:
-		v, ok := value.(int64)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetTokensOutput(v)
-		return nil
-	case agentsessionmetrics.FieldTokensCached:
-		v, ok := value.(int64)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetTokensCached(v)
-		return nil
-	case agentsessionmetrics.FieldTokensReasoning:
-		v, ok := value.(int64)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.SetTokensReasoning(v)
-		return nil
 	case agentsessionmetrics.FieldToolCalls:
 		v, ok := value.(map[string]interface{})
 		if !ok {
@@ -29934,18 +29590,6 @@ func (m *AgentSessionMetricsMutation) AddedFields() []string {
 	if m.addturn_count != nil {
 		fields = append(fields, agentsessionmetrics.FieldTurnCount)
 	}
-	if m.addtokens_input != nil {
-		fields = append(fields, agentsessionmetrics.FieldTokensInput)
-	}
-	if m.addtokens_output != nil {
-		fields = append(fields, agentsessionmetrics.FieldTokensOutput)
-	}
-	if m.addtokens_cached != nil {
-		fields = append(fields, agentsessionmetrics.FieldTokensCached)
-	}
-	if m.addtokens_reasoning != nil {
-		fields = append(fields, agentsessionmetrics.FieldTokensReasoning)
-	}
 	return fields
 }
 
@@ -29956,14 +29600,6 @@ func (m *AgentSessionMetricsMutation) AddedField(name string) (ent.Value, bool) 
 	switch name {
 	case agentsessionmetrics.FieldTurnCount:
 		return m.AddedTurnCount()
-	case agentsessionmetrics.FieldTokensInput:
-		return m.AddedTokensInput()
-	case agentsessionmetrics.FieldTokensOutput:
-		return m.AddedTokensOutput()
-	case agentsessionmetrics.FieldTokensCached:
-		return m.AddedTokensCached()
-	case agentsessionmetrics.FieldTokensReasoning:
-		return m.AddedTokensReasoning()
 	}
 	return nil, false
 }
@@ -29979,34 +29615,6 @@ func (m *AgentSessionMetricsMutation) AddField(name string, value ent.Value) err
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddTurnCount(v)
-		return nil
-	case agentsessionmetrics.FieldTokensInput:
-		v, ok := value.(int64)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.AddTokensInput(v)
-		return nil
-	case agentsessionmetrics.FieldTokensOutput:
-		v, ok := value.(int64)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.AddTokensOutput(v)
-		return nil
-	case agentsessionmetrics.FieldTokensCached:
-		v, ok := value.(int64)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.AddTokensCached(v)
-		return nil
-	case agentsessionmetrics.FieldTokensReasoning:
-		v, ok := value.(int64)
-		if !ok {
-			return fmt.Errorf("unexpected type %T for field %s", value, name)
-		}
-		m.AddTokensReasoning(v)
 		return nil
 	}
 	return fmt.Errorf("unknown AgentSessionMetrics numeric field %s", name)
@@ -30027,18 +29635,6 @@ func (m *AgentSessionMetricsMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(agentsessionmetrics.FieldModel) {
 		fields = append(fields, agentsessionmetrics.FieldModel)
-	}
-	if m.FieldCleared(agentsessionmetrics.FieldTokensInput) {
-		fields = append(fields, agentsessionmetrics.FieldTokensInput)
-	}
-	if m.FieldCleared(agentsessionmetrics.FieldTokensOutput) {
-		fields = append(fields, agentsessionmetrics.FieldTokensOutput)
-	}
-	if m.FieldCleared(agentsessionmetrics.FieldTokensCached) {
-		fields = append(fields, agentsessionmetrics.FieldTokensCached)
-	}
-	if m.FieldCleared(agentsessionmetrics.FieldTokensReasoning) {
-		fields = append(fields, agentsessionmetrics.FieldTokensReasoning)
 	}
 	if m.FieldCleared(agentsessionmetrics.FieldToolCalls) {
 		fields = append(fields, agentsessionmetrics.FieldToolCalls)
@@ -30074,18 +29670,6 @@ func (m *AgentSessionMetricsMutation) ClearField(name string) error {
 		return nil
 	case agentsessionmetrics.FieldModel:
 		m.ClearModel()
-		return nil
-	case agentsessionmetrics.FieldTokensInput:
-		m.ClearTokensInput()
-		return nil
-	case agentsessionmetrics.FieldTokensOutput:
-		m.ClearTokensOutput()
-		return nil
-	case agentsessionmetrics.FieldTokensCached:
-		m.ClearTokensCached()
-		return nil
-	case agentsessionmetrics.FieldTokensReasoning:
-		m.ClearTokensReasoning()
 		return nil
 	case agentsessionmetrics.FieldToolCalls:
 		m.ClearToolCalls()
@@ -30127,18 +29711,6 @@ func (m *AgentSessionMetricsMutation) ResetField(name string) error {
 		return nil
 	case agentsessionmetrics.FieldModel:
 		m.ResetModel()
-		return nil
-	case agentsessionmetrics.FieldTokensInput:
-		m.ResetTokensInput()
-		return nil
-	case agentsessionmetrics.FieldTokensOutput:
-		m.ResetTokensOutput()
-		return nil
-	case agentsessionmetrics.FieldTokensCached:
-		m.ResetTokensCached()
-		return nil
-	case agentsessionmetrics.FieldTokensReasoning:
-		m.ResetTokensReasoning()
 		return nil
 	case agentsessionmetrics.FieldToolCalls:
 		m.ResetToolCalls()

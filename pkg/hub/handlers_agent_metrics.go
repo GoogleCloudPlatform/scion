@@ -147,22 +147,18 @@ func (s *Server) handleAgentMetrics(w http.ResponseWriter, r *http.Request, id s
 	}
 	newID := uuid.New().String()
 	metrics := &store.AgentSessionMetrics{
-		ID:              newID,
-		AgentID:         id,
-		ProjectID:       agent.ProjectID,
-		SessionID:       req.Session.ID,
-		StartedAt:       startedAt,
-		EndedAt:         endedAt,
-		Status:          req.Session.Status,
-		TurnCount:       req.Session.TurnCount,
-		Model:           req.Session.Model,
-		TokensInput:     req.Tokens.Input,
-		TokensOutput:    req.Tokens.Output,
-		TokensCached:    req.Tokens.Cached,
-		TokensReasoning: req.Tokens.Reasoning,
-		ToolCalls:       toolCalls,
-		Languages:       req.Languages,
-		ConvertedAt:     convertedAt,
+		ID:          newID,
+		AgentID:     id,
+		ProjectID:   agent.ProjectID,
+		SessionID:   req.Session.ID,
+		StartedAt:   startedAt,
+		EndedAt:     endedAt,
+		Status:      req.Session.Status,
+		TurnCount:   req.Session.TurnCount,
+		Model:       req.Session.Model,
+		ToolCalls:   toolCalls,
+		Languages:   req.Languages,
+		ConvertedAt: convertedAt,
 	}
 
 	if err := s.store.CreateAgentSessionMetrics(ctx, metrics); err != nil {
@@ -201,13 +197,18 @@ func (s *Server) handleAgentMetrics(w http.ResponseWriter, r *http.Request, id s
 	// asynchronous conversion onto the server's bounded worker queue (derived
 	// from the server's worker context with a bounded timeout, decoupled from
 	// the HTTP request context) so live conversion never slows or fails POST
-	// /metrics. If the queue is full or conversion fails, converted_at stays
-	// NULL and periodic catch-up retries automatically.
+	// /metrics. Tokens are passed in memory from req.Tokens because
+	// agent_session_metrics no longer persists tokens_* columns.
 	if !req.UsageEventsEnabled && s.experimentEnabled(experiments.TokenomicsUsageLedger) {
 		preferredRunID := strings.TrimSpace(presentedAgentTokenRunID(ctx))
 		if preferredRunID == "" {
 			preferredRunID = strings.TrimSpace(agent.RunID)
 		}
-		s.enqueueLiveLegacySessionMetrics(metrics, preferredRunID)
+		s.enqueueLiveLegacySessionMetrics(metrics, store.LegacySessionMetricsTokens{
+			Input:     req.Tokens.Input,
+			Output:    req.Tokens.Output,
+			Cached:    req.Tokens.Cached,
+			Reasoning: req.Tokens.Reasoning,
+		}, preferredRunID)
 	}
 }

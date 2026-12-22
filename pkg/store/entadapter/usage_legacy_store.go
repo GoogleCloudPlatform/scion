@@ -24,12 +24,10 @@ import (
 	"strings"
 	"time"
 
-	"entgo.io/ent/dialect"
 	"github.com/google/uuid"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/agent"
-	entasm "github.com/GoogleCloudPlatform/scion/pkg/ent/agentsessionmetrics"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/runattribution"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usageevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -37,28 +35,20 @@ import (
 )
 
 const (
-	defaultLegacySessionMetricsBackfillPageSize = 100
-	defaultLegacyBackfillBatchYield             = 25 * time.Millisecond
-	legacySessionMetricsSourceKind              = "agent_session_metrics"
-	legacySessionMetricsProducerEpoch           = "legacy-session-metrics"
-)
-
-// runAttributionAgentColumnsWithRunIDUpdatedAt extends runAttributionAgentColumns
-// with agents.run_id_updated_at so catch-up attribution can determine when the
-// agent's current run_id was assigned without an extra query.
-var runAttributionAgentColumnsWithRunIDUpdatedAt = append(
-	append([]string(nil), runAttributionAgentColumns...),
-	agent.FieldRunIDUpdatedAt,
+	legacySessionMetricsSourceKind    = "agent_session_metrics"
+	legacySessionMetricsProducerEpoch = "legacy-session-metrics"
 )
 
 // ConvertLegacySessionMetricsRow implements store.UsageLedgerStore.ConvertLegacySessionMetricsRow.
-// Converts a single newly posted agent_session_metrics row into a
-// legacy_session_metrics usage_events row through IngestUsageBatch and stamps
-// converted_at on the source row in the same transaction (D9a).
+// Converts a single newly posted agent_session_metrics row (using its in-memory
+// tokens from the HTTP payload) into a legacy_session_metrics usage_events row
+// through IngestUsageBatch and stamps converted_at on the source row in the
+// same transaction (D9a).
 func (s *UsageLedgerStore) ConvertLegacySessionMetricsRow(
 	ctx context.Context,
 	hubID string,
 	row *store.AgentSessionMetrics,
+	tokens store.LegacySessionMetricsTokens,
 	preferredRunID string,
 ) (bool, error) {
 	if row == nil || row.ID == "" || row.AgentID == "" || row.ProjectID == "" || row.SessionID == "" {
@@ -73,7 +63,7 @@ func (s *UsageLedgerStore) ConvertLegacySessionMetricsRow(
 	run := func(client *ent.Client) error {
 		receivedAt := time.Now().UTC().Truncate(time.Microsecond)
 		attrCache := make(map[string]*store.RunAttribution, 1)
-		ev, err := s.prepareLegacyUsageEventTx(ctx, client, hubID, row, preferredRunID, receivedAt, true, attrCache)
+		ev, err := s.prepareLegacyUsageEventTx(ctx, client, hubID, row, tokens, preferredRunID, receivedAt, true, attrCache)
 		if err != nil {
 			return err
 		}
@@ -119,193 +109,6 @@ func (s *UsageLedgerStore) ConvertLegacySessionMetricsRow(
 	return converted, nil
 }
 
-// BackfillLegacySessionMetrics implements store.UsageLedgerStore.BackfillLegacySessionMetrics.
-func (s *UsageLedgerStore) BackfillLegacySessionMetrics(ctx context.Context, hubID string) (store.LegacySessionMetricsBackfillResult, error) {
-	return s.backfillLegacySessionMetricsPaged(ctx, hubID, defaultLegacySessionMetricsBackfillPageSize, defaultLegacyBackfillBatchYield, nil, nil)
-}
-
-// backfillLegacySessionMetricsPaged processes unconverted agent_session_metrics
-// rows (WHERE converted_at IS NULL) in bounded keyset-paginated batches
-// (id > lastID) with a short inter-batch yield. Keyset pagination within a
-// pass guarantees that permanently rejected rows cannot starve later rows (O-a).
-// Each batch acquires a Postgres transaction-scoped advisory lock (and an
-// in-process mutex for SQLite), converts non-overlapping rows through
-// ingestUsageBatchTx with IsBackfill=true, and stamps converted_at on every
-// non-rejected row in the batch inside the same transaction.
-func (s *UsageLedgerStore) backfillLegacySessionMetricsPaged(
-	ctx context.Context,
-	hubID string,
-	pageSize int,
-	batchYield time.Duration,
-	afterBatchHook func(batch int, res store.LegacySessionMetricsBackfillResult) error,
-	mutateBatchInput func(in *store.UsageIngestBatchInput),
-) (store.LegacySessionMetricsBackfillResult, error) {
-	if pageSize <= 0 {
-		pageSize = defaultLegacySessionMetricsBackfillPageSize
-	}
-	if hubID == "" {
-		hubID = "hub-local"
-	}
-
-	if s.legacyBackfillMu != nil {
-		s.legacyBackfillMu.Lock()
-		defer s.legacyBackfillMu.Unlock()
-	}
-
-	var total store.LegacySessionMetricsBackfillResult
-	var lastID uuid.UUID
-	hasCursor := false
-	totalRejected := 0
-	batchNum := 0
-
-	for {
-		if err := ctx.Err(); err != nil {
-			return total, err
-		}
-		batchRes, fetched, nextLastID, rejectedCount, err := s.backfillLegacySessionMetricsOneBatch(
-			ctx, hubID, pageSize, lastID, hasCursor, mutateBatchInput,
-		)
-		if err != nil {
-			return total, err
-		}
-		total.Processed += batchRes.Processed
-		total.Converted += batchRes.Converted
-		total.Skipped += batchRes.Skipped
-		totalRejected += rejectedCount
-		batchNum++
-
-		if fetched > 0 {
-			lastID = nextLastID
-			hasCursor = true
-		}
-
-		if afterBatchHook != nil && fetched > 0 {
-			if err := afterBatchHook(batchNum, total); err != nil {
-				return total, err
-			}
-		}
-		if fetched < pageSize {
-			break
-		}
-		if batchYield > 0 {
-			timer := time.NewTimer(batchYield)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return total, ctx.Err()
-			case <-timer.C:
-			}
-		}
-	}
-	if totalRejected > 0 {
-		return total, fmt.Errorf("legacy session_metrics backfill completed pass with %d rejected row(s)", totalRejected)
-	}
-	return total, nil
-}
-
-func (s *UsageLedgerStore) backfillLegacySessionMetricsOneBatch(
-	ctx context.Context,
-	hubID string,
-	pageSize int,
-	afterID uuid.UUID,
-	hasCursor bool,
-	mutateBatchInput func(in *store.UsageIngestBatchInput),
-) (store.LegacySessionMetricsBackfillResult, int, uuid.UUID, int, error) {
-	var batchRes store.LegacySessionMetricsBackfillResult
-	var fetched, rejectedCount int
-	var lastID uuid.UUID
-
-	run := func(client *ent.Client) error {
-		drv := client.Driver()
-		if drv.Dialect() == dialect.Postgres {
-			var res sql.Result
-			if err := drv.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext('legacy_session_metrics_backfill'))", []any{}, &res); err != nil {
-				return mapError(err)
-			}
-		}
-
-		q := client.AgentSessionMetrics.Query().
-			Where(entasm.ConvertedAtIsNil()).
-			Order(ent.Asc(entasm.FieldID)).
-			Limit(pageSize)
-		if hasCursor {
-			q = q.Where(entasm.IDGT(afterID))
-		}
-		entities, err := q.All(ctx)
-		if err != nil {
-			return mapError(err)
-		}
-		fetched = len(entities)
-		if fetched == 0 {
-			return nil
-		}
-		lastID = entities[fetched-1].ID
-
-		receivedAt := time.Now().UTC().Truncate(time.Microsecond)
-		attrCache := make(map[string]*store.RunAttribution, len(entities))
-		events := make([]*store.UsageEvent, 0, len(entities))
-		marks := make([]store.SessionMetricsConversionMark, 0, len(entities))
-
-		for _, e := range entities {
-			row := entAgentSessionMetricsToStore(e)
-			ev, err := s.prepareLegacyUsageEventTx(ctx, client, hubID, row, "", receivedAt, false, attrCache)
-			if err != nil {
-				return err
-			}
-			mark := store.SessionMetricsConversionMark{ID: row.ID}
-			if ev != nil {
-				mark.EventID = ev.EventID
-				events = append(events, ev)
-			} else {
-				batchRes.Skipped++
-			}
-			marks = append(marks, mark)
-		}
-
-		in := &store.UsageIngestBatchInput{
-			Events:                      events,
-			IsBackfill:                  true,
-			MarkSessionMetricsConverted: marks,
-		}
-		if mutateBatchInput != nil {
-			mutateBatchInput(in)
-		}
-		ingestRes, _, err := s.ingestUsageBatchTx(ctx, client, in)
-		if err != nil {
-			return err
-		}
-		rejectedCount = len(ingestRes.Rejected)
-		stamped := len(marks) - rejectedCount
-		if stamped < 0 {
-			stamped = 0
-		}
-		batchRes.Processed = stamped
-		batchRes.Converted = ingestRes.Accepted
-		batchRes.Skipped += ingestRes.Duplicates
-		return nil
-	}
-
-	if s.inTx {
-		if err := run(s.client); err != nil {
-			return batchRes, 0, uuid.Nil, 0, err
-		}
-		return batchRes, fetched, lastID, rejectedCount, nil
-	}
-
-	tx, err := s.client.Tx(ctx)
-	if err != nil {
-		return batchRes, 0, uuid.Nil, 0, mapError(err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := run(tx.Client()); err != nil {
-		return batchRes, 0, uuid.Nil, 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return batchRes, 0, uuid.Nil, 0, mapError(err)
-	}
-	return batchRes, fetched, lastID, rejectedCount, nil
-}
-
 // prepareLegacyUsageEventTx checks for Track 1 overlap, resolves or ensures a
 // run_attribution row, and constructs the canonical store.UsageEvent for one
 // agent_session_metrics segment. Returns (nil, nil) when the row overlaps
@@ -315,6 +118,7 @@ func (s *UsageLedgerStore) prepareLegacyUsageEventTx(
 	client *ent.Client,
 	hubID string,
 	row *store.AgentSessionMetrics,
+	tokens store.LegacySessionMetricsTokens,
 	preferredRunID string,
 	receivedAt time.Time,
 	clampFuture bool,
@@ -333,7 +137,7 @@ func (s *UsageLedgerStore) prepareLegacyUsageEventTx(
 		return nil, err
 	}
 
-	return buildLegacyUsageEvent(hubID, row, attr, receivedAt, clampFuture), nil
+	return buildLegacyUsageEvent(hubID, row, tokens, attr, receivedAt, clampFuture), nil
 }
 
 // hasTrack1OverlapTx reports whether non-legacy Track 1 usage_events already
@@ -391,6 +195,14 @@ func hasTrack1OverlapTx(ctx context.Context, client *ent.Client, row *store.Agen
 	}
 	return exists, nil
 }
+
+// runAttributionAgentColumnsWithRunIDUpdatedAt extends runAttributionAgentColumns
+// with agents.run_id_updated_at so attribution without a preferredRunID can
+// determine when the agent's current run_id was assigned without an extra query.
+var runAttributionAgentColumnsWithRunIDUpdatedAt = append(
+	append([]string(nil), runAttributionAgentColumns...),
+	agent.FieldRunIDUpdatedAt,
+)
 
 // ensureLegacyRunAttributionTx resolves or lazily creates the run_attribution
 // row required by the usage_events.run_id FK.
@@ -611,6 +423,7 @@ func (s *UsageLedgerStore) ensureLegacyRunAttributionTx(
 func buildLegacyUsageEvent(
 	hubID string,
 	row *store.AgentSessionMetrics,
+	tokens store.LegacySessionMetricsTokens,
 	attr *store.RunAttribution,
 	receivedAt time.Time,
 	clampFuture bool,
@@ -637,10 +450,10 @@ func buildLegacyUsageEvent(
 		return &v
 	}
 
-	input := boundToken("input", row.TokensInput)
-	output := boundToken("output", row.TokensOutput)
-	cacheRead := boundToken("cache_read", row.TokensCached)
-	reasoning := boundToken("reasoning", row.TokensReasoning)
+	input := boundToken("input", tokens.Input)
+	output := boundToken("output", tokens.Output)
+	cacheRead := boundToken("cache_read", tokens.Cached)
+	reasoning := boundToken("reasoning", tokens.Reasoning)
 
 	tokenStatus := telemetrycontract.TokenStatusNotReported
 	if len(malformedFields) > 0 {

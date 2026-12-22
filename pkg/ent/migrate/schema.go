@@ -893,10 +893,6 @@ var (
 		{Name: "status", Type: field.TypeString, Nullable: true},
 		{Name: "turn_count", Type: field.TypeInt, Nullable: true, Default: 0},
 		{Name: "model", Type: field.TypeString, Nullable: true},
-		{Name: "tokens_input", Type: field.TypeInt64, Nullable: true, Default: 0},
-		{Name: "tokens_output", Type: field.TypeInt64, Nullable: true, Default: 0},
-		{Name: "tokens_cached", Type: field.TypeInt64, Nullable: true, Default: 0},
-		{Name: "tokens_reasoning", Type: field.TypeInt64, Nullable: true, Default: 0},
 		{Name: "tool_calls", Type: field.TypeJSON, Nullable: true},
 		{Name: "languages", Type: field.TypeJSON, Nullable: true},
 		{Name: "created_at", Type: field.TypeTime},
@@ -934,7 +930,7 @@ var (
 			{
 				Name:    "agentsessionmetrics_converted_at_id",
 				Unique:  false,
-				Columns: []*schema.Column{AgentSessionMetricsColumns[16], AgentSessionMetricsColumns[0]},
+				Columns: []*schema.Column{AgentSessionMetricsColumns[12], AgentSessionMetricsColumns[0]},
 			},
 			{
 				Name:    "agentsessionmetrics_agent_id_session_id_started_at",

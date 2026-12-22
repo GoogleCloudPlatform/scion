@@ -58,18 +58,6 @@ func (AgentSessionMetrics) Fields() []ent.Field {
 			Default(0),
 		field.String("model").
 			Optional(),
-		field.Int64("tokens_input").
-			Optional().
-			Default(0),
-		field.Int64("tokens_output").
-			Optional().
-			Default(0),
-		field.Int64("tokens_cached").
-			Optional().
-			Default(0),
-		field.Int64("tokens_reasoning").
-			Optional().
-			Default(0),
 		// tool_calls stored as JSON
 		field.JSON("tool_calls", map[string]any{}).
 			Optional(),

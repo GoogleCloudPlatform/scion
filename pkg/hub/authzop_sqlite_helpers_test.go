@@ -573,15 +573,13 @@ func seedLiveInventoryFixtures(t *testing.T, ctx context.Context, srv *Server, s
 		require.NoError(t, s.CreateSecret(ctx, secretRow))
 	}
 	liSessMetrics := &store.AgentSessionMetrics{
-		AgentID:      f.agent,
-		ProjectID:    f.project,
-		SessionID:    "li-session-metrics",
-		StartedAt:    now.Add(-time.Minute),
-		Status:       "completed",
-		TurnCount:    1,
-		Model:        "li-model",
-		TokensInput:  100,
-		TokensOutput: 50,
+		AgentID:   f.agent,
+		ProjectID: f.project,
+		SessionID: "li-session-metrics",
+		StartedAt: now.Add(-time.Minute),
+		Status:    "completed",
+		TurnCount: 1,
+		Model:     "li-model",
 	}
 	require.NoError(t, s.CreateAgentSessionMetrics(ctx, liSessMetrics))
 	f.agentSessionMetrics = liSessMetrics.ID

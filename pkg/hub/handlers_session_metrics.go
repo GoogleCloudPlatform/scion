@@ -241,10 +241,23 @@ func (s *Server) handleAgentMetricsSummary(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// SQL-level aggregation for accurate totals.
+	// SQL-level aggregation for accurate session count.
 	agg, err := s.store.AggregateByAgent(ctx, agentID)
 	if err != nil {
 		s.agentMetricsLog.Error("Failed to aggregate session metrics for agent",
+			"agent_id", agentID, "error", err)
+		writeErrorFromErr(w, err, "")
+		return
+	}
+
+	// Token totals come from Track 1 usage rollups (agent_session_metrics no
+	// longer stores tokens_* columns).
+	rollupRes, err := s.store.QueryUsageRollups(ctx, store.UsageRollupQuery{
+		Granularity: store.UsageGranularityDay,
+		AgentID:     agentID,
+	})
+	if err != nil {
+		s.agentMetricsLog.Error("Failed to query usage rollups for agent metrics summary",
 			"agent_id", agentID, "error", err)
 		writeErrorFromErr(w, err, "")
 		return
@@ -267,7 +280,14 @@ func (s *Server) handleAgentMetricsSummary(w http.ResponseWriter, r *http.Reques
 	models := aggregateModels(sessions)
 	avgDuration := avgSessionDuration(sessions)
 
-	totalTokens := agg.SumTokensInput + agg.SumTokensOutput
+	var tokensInput, tokensOutput, tokensCached, tokensReasoning int64
+	if rollupRes != nil {
+		tokensInput = rollupRes.Totals.Input
+		tokensOutput = rollupRes.Totals.Output
+		tokensCached = rollupRes.Totals.CacheRead
+		tokensReasoning = rollupRes.Totals.Reasoning
+	}
+	totalTokens := tokensInput + tokensOutput
 	var avgTokens int64
 	if agg.Count > 0 {
 		avgTokens = totalTokens / int64(agg.Count)
@@ -276,10 +296,10 @@ func (s *Server) handleAgentMetricsSummary(w http.ResponseWriter, r *http.Reques
 	resp := agentMetricsSummaryResponse{
 		AgentID:              agentID,
 		TotalSessions:        agg.Count,
-		TotalTokensInput:     agg.SumTokensInput,
-		TotalTokensOutput:    agg.SumTokensOutput,
-		TotalTokensCached:    agg.SumTokensCached,
-		TotalTokensReasoning: agg.SumTokensReason,
+		TotalTokensInput:     tokensInput,
+		TotalTokensOutput:    tokensOutput,
+		TotalTokensCached:    tokensCached,
+		TotalTokensReasoning: tokensReasoning,
 		TotalToolCalls:       totalToolCalls,
 		AvgSessionDurationMs: avgDuration,
 		AvgTokensPerSession:  avgTokens,
@@ -388,10 +408,23 @@ func (s *Server) handleProjectSessionMetricsSummary(w http.ResponseWriter, r *ht
 		return
 	}
 
-	// SQL-level aggregation for accurate totals.
+	// SQL-level aggregation for accurate session count.
 	agg, err := s.store.AggregateByProject(ctx, projectID)
 	if err != nil {
 		s.agentMetricsLog.Error("Failed to aggregate session metrics for project",
+			"project_id", projectID, "error", err)
+		writeErrorFromErr(w, err, "")
+		return
+	}
+
+	// Token totals come from Track 1 usage rollups (agent_session_metrics no
+	// longer stores tokens_* columns).
+	rollupRes, err := s.store.QueryUsageRollups(ctx, store.UsageRollupQuery{
+		Granularity: store.UsageGranularityDay,
+		ProjectID:   projectID,
+	})
+	if err != nil {
+		s.agentMetricsLog.Error("Failed to query usage rollups for project metrics summary",
 			"project_id", projectID, "error", err)
 		writeErrorFromErr(w, err, "")
 		return
@@ -421,13 +454,21 @@ func (s *Server) handleProjectSessionMetricsSummary(w http.ResponseWriter, r *ht
 	tools, _ := aggregateToolCalls(sessions)
 	models := aggregateModels(sessions)
 
+	var tokensInput, tokensOutput, tokensCached, tokensReasoning int64
+	if rollupRes != nil {
+		tokensInput = rollupRes.Totals.Input
+		tokensOutput = rollupRes.Totals.Output
+		tokensCached = rollupRes.Totals.CacheRead
+		tokensReasoning = rollupRes.Totals.Reasoning
+	}
+
 	resp := projectMetricsSummaryResponse{
 		ProjectID:            projectID,
 		TotalSessions:        agg.Count,
-		TotalTokensInput:     agg.SumTokensInput,
-		TotalTokensOutput:    agg.SumTokensOutput,
-		TotalTokensCached:    agg.SumTokensCached,
-		TotalTokensReasoning: agg.SumTokensReason,
+		TotalTokensInput:     tokensInput,
+		TotalTokensOutput:    tokensOutput,
+		TotalTokensCached:    tokensCached,
+		TotalTokensReasoning: tokensReasoning,
 		ActiveAgents:         activeAgents,
 		MostUsedTools:        tools,
 		MostUsedModels:       models,

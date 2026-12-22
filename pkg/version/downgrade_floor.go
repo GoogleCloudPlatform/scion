@@ -135,10 +135,18 @@ package version
 //     Older binaries read hub_settings["notifications"] directly without
 //     resolving secret_versions and fail Validate() on every migrated channel.
 //
-// Current floor (nightly-20261221):
+// Earlier guarded migrations (nightly-20261221):
 //   - Destructive drop of chat_trigger_bindings via dropChatTriggerBindingsTable
 //     in AutoMigrate, replaced by project-level chat_trigger_project_sources
 //     (ptone/scion#12066 Phase 3 Rev 4). Older binaries define ChatTriggerBinding
 //     and query chat_trigger_bindings, so downgrading below this floor would
 //     recreate an empty bindings table and break chat trigger source resolution.
-const DowngradeFloor = "nightly-20261221"
+//
+// Current floor (nightly-20261222):
+//   - Destructive drop of legacy agent_session_metrics.tokens_input,
+//     tokens_output, tokens_cached, and tokens_reasoning columns via
+//     dropAgentSessionMetricsLegacyColumns in AutoMigrate (Tokenomics P10.2,
+//     ptone/scion#9270). Older binaries define those fields on the Ent
+//     AgentSessionMetrics schema and select/sum them in Ent queries, failing
+//     once the columns are physically dropped.
+const DowngradeFloor = "nightly-20261222"
