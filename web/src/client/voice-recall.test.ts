@@ -1,0 +1,346 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  VOICE_WS_RECALL_SUBPROTOCOL,
+  decodeServerMessage,
+  defaultAudioFormat,
+  encodeClientMessage,
+  type AnswerSourceMessage,
+} from './voice-protocol.js';
+import type { VoiceAudioEngine } from './voice-audio.js';
+import { CHECKING_DEBOUNCE_MS, VoiceController } from './voice-controller.js';
+import { formatSourceTime } from './voice-time.js';
+
+const EXAMPLES = join(__dirname, '../../../pkg/voiceproto/examples');
+const fixture = (name: string): string => readFileSync(join(EXAMPLES, name), 'utf-8');
+
+describe('answer.source decoder against the Go wire fixtures', () => {
+  it('decodes every Go answer_source fixture', () => {
+    const verified = decodeServerMessage(fixture('23_answer_source_verified.json'));
+    expect(verified).toMatchObject({ type: 'answer.source', state: 'verified' });
+    const m = verified as AnswerSourceMessage;
+    expect(m.sources?.[0]).toMatchObject({
+      kind: 'reply',
+      label: 'Designer · Alpha',
+      mentions: ['by three'],
+      heard: 'played',
+      verified_link: true,
+    });
+    expect(m.ask_update?.action_id).toBe('act_01JANS00000000000000000001');
+
+    const checking = decodeServerMessage(fixture('24_answer_source_checking.json'));
+    expect((checking as AnswerSourceMessage).state).toBe('checking');
+    expect((checking as AnswerSourceMessage).as_of).toBeUndefined();
+
+    const changed = decodeServerMessage(fixture('25_answer_source_unavailable.json'));
+    expect((changed as AnswerSourceMessage).state).toBe('access_changed');
+    expect((changed as AnswerSourceMessage).sources).toBeUndefined();
+
+    const fb = decodeServerMessage(fixture('26_answer_source_fallback.json'));
+    expect((fb as AnswerSourceMessage).state).toBe('unverified_fallback');
+  });
+
+  const verified = (): Record<string, unknown> =>
+    JSON.parse(fixture('23_answer_source_verified.json'));
+  const reject = (o: Record<string, unknown>, re: RegExp): void =>
+    expect(() => decodeServerMessage(JSON.stringify(o))).toThrow(re);
+
+  it('rejects contract violations', () => {
+    reject({ ...verified(), extra: 1 }, /unknown field/);
+    reject({ ...verified(), state: 'bogus' }, /invalid state/);
+    reject({ ...verified(), as_of: undefined }, /as_of required/);
+    reject({ ...verified(), utterance_id: '' }, /utterance_id/);
+    reject({ ...verified(), epoch: 0 }, /epoch/);
+    reject({ ...verified(), answer_kind: 'x' }, /answer_kind/);
+    reject({ ...verified(), state: 'access_changed' }, /must not carry sources/);
+    reject({ ...verified(), state: 'lookup_timeout' }, /must not carry sources/);
+    reject({ ...verified(), state: 'checking' }, /ask_update|must not carry/);
+    reject(
+      {
+        v: 1,
+        type: 'answer.source',
+        epoch: 1,
+        utterance_id: 'u',
+        state: 'checking',
+        ask_update: { action_id: 'a', label: 'l' },
+      },
+      /ask_update/
+    );
+    const src = (verified().sources as Record<string, unknown>[])[0]!;
+    const withSrc = (patch: Record<string, unknown>) => ({
+      ...verified(),
+      sources: [{ ...src, ...patch }],
+    });
+    reject(withSrc({ kind: 'sent' }), /heard|verified_link/);
+    reject(withSrc({ recorded_at: undefined }), /recorded_at/);
+    reject(withSrc({ unknown: 1 }), /unknown field/);
+    reject(withSrc({ mentions: [''] }), /mention/);
+    reject(withSrc({ lifecycle: { phase: 'running' } }), /lifecycle/);
+    reject({ ...verified(), sources: [src, src] }, /duplicate/);
+  });
+
+  it('encodes recall card actions without a destination', () => {
+    const ask = JSON.parse(
+      encodeClientMessage({
+        v: 1,
+        type: 'card.action',
+        epoch: 2,
+        action: 'ask_update',
+        action_id: 'a1',
+      })
+    );
+    expect(ask).toEqual({
+      v: 1,
+      type: 'card.action',
+      epoch: 2,
+      action: 'ask_update',
+      action_id: 'a1',
+    });
+    const clear = JSON.parse(
+      encodeClientMessage({ v: 1, type: 'card.action', epoch: 2, action: 'clear_focus' })
+    );
+    expect(clear).toEqual({ v: 1, type: 'card.action', epoch: 2, action: 'clear_focus' });
+  });
+});
+
+class MockSocket {
+  static readonly OPEN = 1;
+  static readonly CLOSED = 3;
+  binaryType: BinaryType = 'arraybuffer';
+  readyState = MockSocket.OPEN;
+  protocol = VOICE_WS_RECALL_SUBPROTOCOL;
+  sent: string[] = [];
+  onopen: ((ev: Event) => void) | null = null;
+  onmessage: ((ev: MessageEvent) => void) | null = null;
+  onerror: ((ev: Event) => void) | null = null;
+  onclose: ((ev: CloseEvent) => void) | null = null;
+  send(data: string | ArrayBuffer): void {
+    if (typeof data === 'string') this.sent.push(data);
+  }
+  close(code = 1000, reason = ''): void {
+    this.readyState = MockSocket.CLOSED;
+    this.onclose?.({ code, reason } as CloseEvent);
+  }
+  ready(sessionId = 'vs_1'): void {
+    this.onopen?.(new Event('open'));
+    this.receive({
+      v: 1,
+      type: 'session.ready',
+      session_id: sessionId,
+      epoch: 1,
+      audio: defaultAudioFormat(),
+      credit_window_frames: 12,
+      idle_timeout_ms: 60000,
+      pending_count: 0,
+      reconciled: true,
+    });
+  }
+  receive(o: unknown): void {
+    this.onmessage?.({ data: JSON.stringify(o) } as MessageEvent);
+  }
+  actions(): Array<{ action: string; action_id?: string; message_id?: string }> {
+    return this.sent
+      .map((s) => JSON.parse(s) as { type: string; action: string })
+      .filter((m) => m.type === 'card.action');
+  }
+}
+
+const audio = {
+  dispose: () => {},
+  flushPlayback: () => {},
+  setUnderrunListener: () => {},
+} as unknown as VoiceAudioEngine;
+
+const answer = (state: string, extra: Record<string, unknown> = {}) => ({
+  v: 1,
+  type: 'answer.source',
+  epoch: 1,
+  utterance_id: 'u1',
+  request_id: 'r1',
+  state,
+  ...(state === 'checking' ? {} : { as_of: '2026-12-22T22:41:00Z' }),
+  ...extra,
+});
+
+describe('VoiceController recall behaviour', () => {
+  const controllers: VoiceController[] = [];
+  let sockets: MockSocket[];
+  let protocol: string;
+
+  function harness(): VoiceController {
+    const c = new VoiceController({
+      audioEngine: audio,
+      wsOptions: {
+        url: 'ws://localhost/api/v1/voice/ws',
+        wsFactory: () => {
+          const s = new MockSocket();
+          s.protocol = protocol;
+          sockets.push(s);
+          return s as unknown as WebSocket;
+        },
+      },
+    });
+    controllers.push(c);
+    return c;
+  }
+
+  async function connect(c: VoiceController): Promise<MockSocket> {
+    const p = c.connect();
+    const s = sockets[sockets.length - 1]!;
+    s.ready(`vs_${sockets.length}`);
+    await p;
+    return s;
+  }
+
+  beforeEach(() => {
+    sockets = [];
+    protocol = VOICE_WS_RECALL_SUBPROTOCOL;
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    while (controllers.length) controllers.pop()!.destroyForTests();
+  });
+
+  const turn = (c: VoiceController) =>
+    c.getState().feedItems.find((i) => i.kind === 'standalone_turn' && i.answer);
+
+  it('debounces checking and keeps a terminal state final', async () => {
+    const c = harness();
+    const s = await connect(c);
+    s.receive(answer('checking'));
+    let item = turn(c);
+    expect(item?.kind === 'standalone_turn' && item.answer?.checkingVisible).toBe(false);
+    vi.advanceTimersByTime(CHECKING_DEBOUNCE_MS + 1);
+    item = turn(c);
+    expect(item?.kind === 'standalone_turn' && item.answer?.checkingVisible).toBe(true);
+
+    s.receive(answer('access_changed'));
+    s.receive(answer('verified', { sources: [] }));
+    s.receive(answer('checking'));
+    item = turn(c);
+    expect(item?.kind === 'standalone_turn' && item.answer?.message.state).toBe('access_changed');
+  });
+
+  it('never shows checking for a read that finishes inside the debounce', async () => {
+    const c = harness();
+    const s = await connect(c);
+    s.receive(answer('checking'));
+    s.receive(answer('verified'));
+    vi.advanceTimersByTime(1000);
+    const item = turn(c);
+    expect(item?.kind === 'standalone_turn' && item.answer?.message.state).toBe('verified');
+    expect(item?.kind === 'standalone_turn' && item.answer?.checkingVisible).toBe(false);
+  });
+
+  it('sends exactly one ask_update for a double click', async () => {
+    const c = harness();
+    const s = await connect(c);
+    c.askForUpdate('a1');
+    c.askForUpdate('a1');
+    expect(s.actions().filter((a) => a.action === 'ask_update')).toHaveLength(1);
+    expect(s.actions()[0]).toEqual({
+      v: 1,
+      type: 'card.action',
+      epoch: 1,
+      action: 'ask_update',
+      action_id: 'a1',
+    });
+  });
+
+  it('never resends an ask whose outcome is unknown after a reconnect', async () => {
+    const c = harness();
+    const s1 = await connect(c);
+    c.askForUpdate('a1');
+    s1.close(1006, 'network_drop');
+    expect(c.getState().askUpdates.a1?.status).toBe('unknown');
+    const s2 = await connect(c);
+    c.askForUpdate('a1');
+    expect(s2.actions()).toHaveLength(0);
+    expect(s1.actions().filter((a) => a.action === 'ask_update')).toHaveLength(1);
+  });
+
+  it('settles the pending ask from the next accepted receipt', async () => {
+    const c = harness();
+    const s = await connect(c);
+    c.askForUpdate('a1');
+    s.receive({
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'r9',
+      outcome: 'accepted',
+      message_id: 'm9',
+    });
+    expect(c.getState().askUpdates.a1).toEqual({ status: 'requested', messageId: 'm9' });
+    c.askForUpdate('a1');
+    expect(s.actions().filter((a) => a.action === 'ask_update')).toHaveLength(1);
+  });
+
+  it('does not send when the recall subprotocol is not negotiated', async () => {
+    protocol = 'scion.voice.v1.feed';
+    const c = harness();
+    const s = await connect(c);
+    c.askForUpdate('a1');
+    c.focusCard('m1');
+    expect(s.actions()).toHaveLength(0);
+    expect(c.getState().recallNegotiated).toBe(false);
+  });
+
+  it('focuses only on a gesture and resets on focus_unavailable', async () => {
+    const c = harness();
+    const s = await connect(c);
+    s.receive({
+      v: 1,
+      type: 'reply.card',
+      epoch: 1,
+      message_id: 'm1',
+      sender: 'designer',
+      project: 'alpha',
+      summary: 's',
+      arrival_seq: 1,
+      playback_state: 'pending',
+    });
+    expect(c.getState().focusedMessageId).toBeNull();
+    c.focusCard('m1');
+    expect(c.getState().focusedMessageId).toBe('m1');
+    expect(s.actions().at(-1)).toMatchObject({ action: 'focus', message_id: 'm1' });
+    s.receive({
+      v: 1,
+      type: 'session.error',
+      code: 'focus_unavailable',
+      message: 'x',
+      recoverable: true,
+    });
+    expect(c.getState().focusedMessageId).toBeNull();
+    expect(c.getState().focusNotice).toContain('no longer available');
+    expect(c.getState().error).toBeNull();
+  });
+});
+
+describe('formatSourceTime', () => {
+  it('uses today / yesterday phrases in the display zone', () => {
+    const now = new Date('2026-12-22T12:00:00Z');
+    expect(formatSourceTime('2026-12-22T09:10:00Z', now)).toMatch(/^today at \d{2}:\d{2}$/);
+    expect(formatSourceTime('2026-12-21T09:10:00Z', now)).toMatch(/^yesterday at \d{2}:\d{2}$/);
+    expect(formatSourceTime('2026-12-10T09:10:00Z', now)).not.toMatch(/today|yesterday/);
+    expect(formatSourceTime('nope', now)).toBe('');
+  });
+});

@@ -31,6 +31,7 @@
  */
 
 import type {
+  AnswerSourceMessage,
   PendingReplyParentView,
   RecipientCandidate,
   ReplyCardMessage,
@@ -70,6 +71,16 @@ export interface VoiceReceiptRecord {
 export interface VoiceReplyMeta {
   readonly receivedAtMs: number;
   readonly createdAt?: string;
+  readonly orderSeq: number;
+}
+
+/** Latest answer.source for one utterance; a terminal state is final (idempotent). */
+export interface VoiceAnswerSourceRecord {
+  readonly utteranceId: string;
+  readonly message: AnswerSourceMessage;
+  /** Checking only: true once the debounce elapsed so the "Checking" copy may show. */
+  readonly checkingVisible: boolean;
+  readonly receivedAtMs: number;
   readonly orderSeq: number;
 }
 
@@ -119,6 +130,8 @@ export interface VoiceStandaloneTurnItem {
   readonly id: string;
   readonly utteranceId?: string;
   readonly captions: readonly VoiceCaptionEntry[];
+  /** Source attribution for a direct (recall) answer in this turn. */
+  readonly answer?: VoiceAnswerSourceRecord;
   readonly sortTimestampMs: number;
   readonly sortOrderSeq: number;
 }
@@ -139,6 +152,7 @@ export interface VoiceFeedInput {
   readonly captionMeta: Readonly<Record<string, VoiceCaptionMeta>>;
   readonly playbackMessageIds: Readonly<Record<string, readonly string[]>>;
   readonly receiptWarnings: Readonly<Record<string, VoiceReceiptWarning>>;
+  readonly answerSources?: Readonly<Record<string, VoiceAnswerSourceRecord>>;
 }
 
 function parseIsoMs(iso: string | undefined): number {
@@ -189,6 +203,7 @@ export function buildVoiceFeed(input: VoiceFeedInput): VoiceFeedItem[] {
     playbackMessageIds,
     receiptWarnings,
   } = input;
+  const answerSources = input.answerSources ?? {};
 
   const replyIdSet = new Set(replyCards.map((c) => c.message_id));
   const liveReceiptRequestIds = new Set(receipts.map((r) => r.receipt.request_id));
@@ -423,12 +438,27 @@ export function buildVoiceFeed(input: VoiceFeedInput): VoiceFeedItem[] {
     turn.captions.push(caption);
   }
 
+  // An answer.source may arrive before (or without) any caption for its turn.
+  for (const rec of Object.values(answerSources)) {
+    const key = `turn:${rec.utteranceId}`;
+    if (standaloneTurnsByUtterance.has(key)) continue;
+    standaloneTurnsByUtterance.set(key, {
+      id: key,
+      utteranceId: rec.utteranceId,
+      captions: [],
+      sortTimestampMs: rec.receivedAtMs,
+      sortOrderSeq: rec.orderSeq,
+    });
+  }
+
   for (const turn of standaloneTurnsByUtterance.values()) {
+    const answer = turn.utteranceId ? answerSources[turn.utteranceId] : undefined;
     feedItems.push({
       kind: 'standalone_turn',
       id: turn.id,
       ...(turn.utteranceId ? { utteranceId: turn.utteranceId } : {}),
       captions: turn.captions,
+      ...(answer ? { answer } : {}),
       sortTimestampMs: turn.sortTimestampMs,
       sortOrderSeq: turn.sortOrderSeq,
     });

@@ -41,7 +41,12 @@ import {
   type VoiceStandaloneReplyItem,
   type VoiceStandaloneTurnItem,
 } from '../../client/voice-controller.js';
-import type { ReplyCardMessage } from '../../client/voice-protocol.js';
+import type {
+  AnswerSourceEntry,
+  AnswerSourceMessage,
+  ReplyCardMessage,
+} from '../../client/voice-protocol.js';
+import { formatSourceExactTime, formatSourceTime } from '../../client/voice-time.js';
 import type { VoiceInputDiagnostics } from '../../client/voice-input-meter.js';
 import { formatInstant } from '../../utils/time.js';
 
@@ -85,6 +90,10 @@ export class ScionPageVoice extends LitElement {
     receiptWarnings: {},
     playbackMessageIds: {},
     feedItems: [],
+    recallNegotiated: false,
+    focusedMessageId: null,
+    focusNotice: null,
+    askUpdates: {},
     midSpeechUnderruns: 0,
     inputMeter: null,
     turnPhase: 'idle',
@@ -92,6 +101,15 @@ export class ScionPageVoice extends LitElement {
     micOffReason: null,
     longMessageWarning: false,
   };
+
+  /** Text of the single polite live region (answers and the debounced checking state). */
+  @state()
+  private announcement = '';
+
+  /** Utterances already announced; seeded on mount so restored answers stay silent. */
+  private announcedAnswers = new Set<string>();
+  private announcedChecking = new Set<string>();
+  private firstSnapshot = true;
 
   private unsubscribe: (() => void) | null = null;
   private statsFn: (() => VoiceStats) | null = null;
@@ -371,6 +389,114 @@ export class ScionPageVoice extends LitElement {
       text-decoration: none;
     }
 
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .answer-block {
+      display: flex;
+      flex-direction: column;
+      gap: 0.375rem;
+      padding: 0.625rem 0.75rem;
+      border-radius: var(--scion-radius-sm);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+      font-size: 0.8125rem;
+      min-width: 0;
+    }
+
+    .answer-block p,
+    .answer-block li {
+      margin: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .source-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+
+    .source-line {
+      font-weight: 600;
+    }
+
+    .muted {
+      color: var(--scion-text-muted);
+    }
+
+    .answer-badge {
+      display: inline-block;
+      width: fit-content;
+      padding: 0.125rem 0.5rem;
+      border-radius: var(--scion-radius-full);
+      border: 1px solid var(--scion-warning-500);
+      color: var(--scion-warning-600);
+      font-size: 0.6875rem;
+      font-weight: 600;
+    }
+
+    .checking-spinner {
+      display: none;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .checking-spinner {
+        display: inline-block;
+        width: 0.75rem;
+        height: 0.75rem;
+        margin-right: 0.375rem;
+        border: 2px solid var(--scion-border);
+        border-top-color: var(--scion-primary);
+        border-radius: 50%;
+        animation: answer-spin 0.9s linear infinite;
+      }
+    }
+
+    @keyframes answer-spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    .answer-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .answer-block .secondary-button,
+    .card-actions .secondary-button {
+      min-height: 44px;
+      max-width: 100%;
+      text-align: left;
+    }
+
+    .focus-chip {
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+
+    .focus-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.8125rem;
+    }
+
     .empty-note {
       margin: 0;
       font-size: 0.875rem;
@@ -387,6 +513,7 @@ export class ScionPageVoice extends LitElement {
     const ctrl = this.activeController();
     this.unsubscribe = ctrl.subscribe((next) => {
       this.voiceState = next;
+      this.updateAnnouncement(next);
       for (const card of next.replyCards) {
         if (card.playback_state !== 'completed') {
           ctrl.markCardDisplayed(card.message_id);
@@ -410,6 +537,14 @@ export class ScionPageVoice extends LitElement {
     if (window.__scionVoiceStats === this.statsFn) delete window.__scionVoiceStats;
     this.statsFn = null;
     super.disconnectedCallback();
+  }
+
+  private focusLabel(): string {
+    const id = this.voiceState.focusedMessageId;
+    const card = this.voiceState.replyCards.find((c) => c.message_id === id);
+    return card
+      ? `Discussing: ${[card.sender, card.project].filter(Boolean).join(' · ')}`
+      : 'Discussing the selected conversation';
   }
 
   private renderConnectionLabel(): string {
@@ -436,6 +571,221 @@ export class ScionPageVoice extends LitElement {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Announces each live answer once. Answers present when the page mounts
+   * (navigation back to the page) are recorded as already announced.
+   */
+  private updateAnnouncement(next: VoiceControllerState): void {
+    for (const item of next.feedItems) {
+      if (item.kind !== 'standalone_turn' || !item.answer) continue;
+      const id = item.answer.utteranceId;
+      const msg = item.answer.message;
+      if (this.firstSnapshot) {
+        if (msg.state !== 'checking') this.announcedAnswers.add(id);
+        else this.announcedChecking.add(id);
+        continue;
+      }
+      if (msg.state === 'checking') {
+        if (item.answer.checkingVisible && !this.announcedChecking.has(id)) {
+          this.announcedChecking.add(id);
+          this.announcement = 'Checking the Hub';
+        }
+        continue;
+      }
+      if (this.announcedAnswers.has(id)) continue;
+      const caption = this.answerCaptionText(item.captions, msg);
+      if (caption === null && msg.state !== 'access_changed') continue;
+      this.announcedAnswers.add(id);
+      const sources = (msg.sources ?? []).map((src) => this.sourceSummary(src)).filter(Boolean);
+      const parts = [
+        caption ? `Answer: ${caption}.` : '',
+        sources.length > 0 ? `Source: ${sources.join('; ')}.` : this.stateCopy(msg),
+      ];
+      this.announcement = parts.filter(Boolean).join(' ');
+    }
+    this.firstSnapshot = false;
+  }
+
+  /** Final assistant caption text for a turn; never shown when access changed. */
+  private answerCaptionText(
+    captions: readonly VoiceCaptionEntry[],
+    msg: AnswerSourceMessage
+  ): string | null {
+    if (msg.state === 'access_changed') return null;
+    const final = captions.filter((c) => c.speaker === 'assistant' && c.final);
+    return final.length > 0 ? final.map((c) => c.text).join(' ') : null;
+  }
+
+  private stateCopy(msg: AnswerSourceMessage): string {
+    switch (msg.state) {
+      case 'access_changed':
+        return 'That source is no longer available to you.';
+      case 'lookup_timeout':
+        return "Couldn't check the Hub right now.";
+      case 'unavailable':
+        return 'No source you can view is available for this answer.';
+      default:
+        return '';
+    }
+  }
+
+  private sourceSummary(src: AnswerSourceEntry): string {
+    const when = src.recorded_at ? formatSourceTime(src.recorded_at) : '';
+    return [src.label, when].filter(Boolean).join(', ');
+  }
+
+  private renderSource(src: AnswerSourceEntry): TemplateResult {
+    const when = src.recorded_at ? formatSourceTime(src.recorded_at) : '';
+    const prefix = src.kind === 'sent' ? 'You asked' : src.kind === 'lifecycle' ? 'Hub status' : '';
+    const line = [prefix, src.label, when].filter(Boolean).join(' · ');
+    const heard =
+      src.heard === 'played'
+        ? 'Heard'
+        : src.heard === 'unheard'
+          ? 'Not heard yet'
+          : src.heard === 'dismissed'
+            ? 'Dismissed'
+            : src.heard === 'expired_unheard'
+              ? 'Expired before you heard it'
+              : '';
+    const delivery =
+      src.delivery === 'failed'
+        ? 'Not delivered'
+        : src.delivery === 'pending'
+          ? 'Delivery pending'
+          : src.delivery === 'unknown_no_receipt'
+            ? 'No confirmation it was sent'
+            : '';
+    return html`
+      <li data-answer-source=${src.ref} data-source-kind=${src.kind}>
+        <p class="source-line">${line}</p>
+        ${src.recorded_at
+          ? html`<p class="muted" data-source-exact-time>
+              Exact time:
+              <time datetime=${src.recorded_at}>${formatSourceExactTime(src.recorded_at)}</time>
+            </p>`
+          : nothing}
+        ${src.mentions && src.mentions.length > 0
+          ? html`<p data-source-mentions>
+              Mentions: ${src.mentions.map((m) => html`“${m}” `)}
+              <span class="muted">(their words, not checked)</span>
+            </p>`
+          : nothing}
+        ${src.lifecycle
+          ? html`<p data-source-lifecycle>
+                ${[src.lifecycle.phase, src.lifecycle.activity].filter(Boolean).join(' · ')}
+                ${src.lifecycle.stale
+                  ? html`<span class="muted">(may be out of date)</span>`
+                  : nothing}
+              </p>
+              <p class="muted">This says nothing about whether the work is done.</p>`
+          : nothing}
+        ${heard || delivery
+          ? html`<p class="muted">${[heard, delivery].filter(Boolean).join(' · ')}</p>`
+          : nothing}
+        ${src.kind === 'reply' && src.verified_link === false
+          ? html`<span class="answer-badge">Not linked to a request</span>`
+          : nothing}
+      </li>
+    `;
+  }
+
+  private renderAskUpdate(msg: AnswerSourceMessage): TemplateResult | typeof nothing {
+    const ask = msg.ask_update;
+    if (!ask) return nothing;
+    const { recallNegotiated, connectionState, askUpdates } = this.voiceState;
+    const rec = askUpdates[ask.action_id];
+    const status = rec?.status;
+    if (status === 'requested') {
+      const target = rec?.messageId
+        ? html` ·
+            <button
+              type="button"
+              class="secondary-button"
+              @click=${(): void => this.scrollToDispatch(rec.messageId!)}
+            >
+              View message
+            </button>`
+        : nothing;
+      return html`<p data-ask-state="requested">Update requested from ${ask.label}${target}</p>`;
+    }
+    if (status === 'unknown') {
+      return html`<p class="scoped-warning" data-ask-state="unknown">
+        Couldn't confirm the request was sent.
+      </p>`;
+    }
+    const connected = connectionState === 'connected' && recallNegotiated;
+    const pending = status === 'pending';
+    return html`
+      ${status === 'failed'
+        ? html`<p class="scoped-warning" data-ask-state="failed">
+            Couldn't send the request. Try again.
+          </p>`
+        : nothing}
+      <button
+        type="button"
+        class="secondary-button"
+        data-ask-update=${ask.action_id}
+        ?disabled=${!connected || pending}
+        @click=${(): void => this.activeController().askForUpdate(ask.action_id)}
+      >
+        ${pending ? `Asking ${ask.label}…` : `Ask ${ask.label} for an update`}
+      </button>
+      ${!connected && !pending
+        ? html`<span class="muted" data-ask-offline>Reconnect to ask</span>`
+        : nothing}
+    `;
+  }
+
+  private scrollToDispatch(messageId: string): void {
+    const target = this.renderRoot.querySelector<HTMLElement>(
+      `[data-dispatch-message-id="${CSS.escape(messageId)}"]`
+    );
+    if (!target) return;
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    target.setAttribute('tabindex', '-1');
+    target.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'center' });
+    target.focus({ preventScroll: true });
+  }
+
+  private renderAnswerBlock(item: VoiceStandaloneTurnItem): TemplateResult | typeof nothing {
+    const answer = item.answer;
+    if (!answer) return nothing;
+    const msg = answer.message;
+    if (msg.state === 'checking') {
+      if (!answer.checkingVisible) return nothing;
+      return html`<div class="answer-block" data-answer-state="checking">
+        <p><span class="checking-spinner" aria-hidden="true"></span>Checking the Hub…</p>
+      </div>`;
+    }
+    const sources = msg.sources ?? [];
+    return html`
+      <div
+        class="answer-block"
+        role="group"
+        aria-label="Answer source"
+        data-answer-state=${msg.state}
+      >
+        ${msg.state === 'unverified_fallback'
+          ? html`<span class="answer-badge">Summary unavailable</span>`
+          : nothing}
+        ${sources.length > 0
+          ? html`<ul class="source-list">
+              ${sources.map((src) => this.renderSource(src))}
+            </ul>`
+          : msg.state === 'verified'
+            ? html`<p class="muted">No saved source for this answer.</p>`
+            : html`<p data-answer-copy>${this.stateCopy(msg)}</p>`}
+        ${msg.as_of
+          ? html`<p class="muted" data-answer-as-of>
+              Checked <time datetime=${msg.as_of}>${formatSourceTime(msg.as_of)}</time>
+            </p>`
+          : nothing}
+        <div class="answer-actions">${this.renderAskUpdate(msg)}</div>
+      </div>
+    `;
   }
 
   private renderCardStatusLabel(card: ReplyCardMessage, isConnected: boolean): string {
@@ -503,7 +853,7 @@ export class ScionPageVoice extends LitElement {
               </ul>
             `
           : nothing}
-        ${showLiveActions || safeLink
+        ${showLiveActions || safeLink || this.voiceState.recallNegotiated
           ? html`
               <div class="card-actions">
                 ${showLiveActions
@@ -526,11 +876,33 @@ export class ScionPageVoice extends LitElement {
                       </button>
                     `
                   : nothing}
+                ${this.renderDiscussButton(card.message_id)}
                 ${safeLink ? html`<a class="card-link" href=${safeLink}>Open thread</a>` : nothing}
               </div>
             `
           : nothing}
       </div>
+    `;
+  }
+
+  private renderDiscussButton(messageId: string): TemplateResult | typeof nothing {
+    if (!this.voiceState.recallNegotiated) return nothing;
+    const focused = this.voiceState.focusedMessageId === messageId;
+    return html`
+      <button
+        type="button"
+        class="secondary-button"
+        aria-pressed=${focused ? 'true' : 'false'}
+        data-discuss=${messageId}
+        @click=${(): void => {
+          const ctrl = this.activeController();
+          if (focused) ctrl.clearFocus();
+          else ctrl.focusCard(messageId);
+        }}
+      >
+        Discuss this
+      </button>
+      ${focused ? html`<span class="focus-chip" data-in-focus>In focus</span>` : nothing}
     `;
   }
 
@@ -607,15 +979,23 @@ export class ScionPageVoice extends LitElement {
   }
 
   private renderStandaloneTurn(item: VoiceStandaloneTurnItem): TemplateResult {
+    // Once access changed, the assistant's answer text is withheld with its source.
+    const withheld = item.answer?.message.state === 'access_changed';
+    const visibleCaptions = withheld
+      ? item.captions.filter((c) => c.speaker !== 'assistant')
+      : item.captions;
     return html`
       <li
         class="feed-standalone"
         data-feed-item="standalone-turn"
         data-utterance-id=${item.utteranceId ?? ''}
       >
-        <ul class="caption-list" aria-label="Turn captions">
-          ${item.captions.map((c) => this.renderCaptionItem(c))}
-        </ul>
+        ${visibleCaptions.length > 0
+          ? html`<ul class="caption-list" aria-label="Turn captions">
+              ${visibleCaptions.map((c) => this.renderCaptionItem(c))}
+            </ul>`
+          : nothing}
+        ${this.renderAnswerBlock(item)}
       </li>
     `;
   }
@@ -716,6 +1096,30 @@ export class ScionPageVoice extends LitElement {
                 </div>
               `
             : nothing}
+        ${this.voiceState.focusedMessageId || this.voiceState.focusNotice
+          ? html`<div class="focus-bar" data-focus-bar>
+              ${this.voiceState.focusedMessageId
+                ? html`<span>${this.focusLabel()}</span>
+                    <button
+                      type="button"
+                      class="secondary-button"
+                      @click=${(): void => this.activeController().clearFocus()}
+                    >
+                      Clear focus
+                    </button>`
+                : html`<span role="alert">${this.voiceState.focusNotice}</span>`}
+            </div>`
+          : nothing}
+
+        <div
+          class="sr-only"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-voice-announcer
+        >
+          ${this.announcement}
+        </div>
 
         <section class="voice-card" aria-label="Interaction feed">
           <h2 class="section-heading">
