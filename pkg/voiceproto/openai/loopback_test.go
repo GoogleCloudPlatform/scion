@@ -1001,3 +1001,258 @@ func TestLoopback_DelayedReplyArrivingBeforeReceiptPlaybackFinishes(t *testing.T
 		t.Fatal("delayed reply playback never started after receipt completed")
 	}
 }
+
+func TestLoopback_Addendum1_FirstIDAfter129ReceiptsStaysLocal(t *testing.T) {
+	var synthConns atomic.Int32
+	sw := startScriptedWS(t, func(_ int, conn *websocket.Conn) {
+		toolFree, err := doGAHandshake(conn)
+		if err != nil {
+			return
+		}
+		if toolFree {
+			synthConns.Add(1)
+		}
+	})
+
+	adapter, err := NewAdapter(Config{
+		EndpointURL:      sw.url,
+		CredentialLookup: StaticCredentialLookup("test-key"),
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+	defer func() { _ = adapter.Close() }()
+
+	// Simulate 130 distinct receipts so req_001 is evicted from BOTH audioCache
+	// (capacity 16) and seenReceiptRefs (capacity 128).
+	for i := 1; i <= 130; i++ {
+		id := fmt.Sprintf("req_%03d", i)
+		adapter.recordSeenReceiptRef(id)
+		adapter.putCachedAudio(id, makeDeterministicPCM(uint32(i), voiceproto.DefaultAudioFormat(), 1))
+	}
+
+	// Verify req_001 is no longer in seenReceiptRefs (evicted after 129+ receipts).
+	adapter.cacheMu.Lock()
+	inFIFO := adapter.seenReceiptRefs["req_001"]
+	adapter.cacheMu.Unlock()
+	if inFIFO {
+		t.Fatal("expected req_001 to have been evicted from 128-entry seenReceiptRefs FIFO")
+	}
+
+	// Even after FIFO eviction, receipt purpose MUST keep req_001 strictly local
+	// with zero remote synthesis calls.
+	receiptCtx := voiceproto.WithSynthesisPurpose(context.Background(), voiceproto.SynthesisPurposeReceipt)
+	frames, handled, err := adapter.TryTakeLocalSpeech(receiptCtx, "req_001", "Sent to build-red.", voiceproto.DefaultAudioFormat())
+	if !handled || !errors.Is(err, voiceproto.ErrSpeechUnavailable) || len(frames) != 0 {
+		t.Fatalf("TryTakeLocalSpeech(req_001, receipt): frames=%d handled=%v err=%v, want handled=true ErrSpeechUnavailable", len(frames), handled, err)
+	}
+	if _, err := adapter.SynthesizeSpeech(receiptCtx, "req_001", "Sent to build-red.", voiceproto.DefaultAudioFormat(), 1); !errors.Is(err, voiceproto.ErrSpeechUnavailable) {
+		t.Fatalf("SynthesizeSpeech(req_001, receipt): got %v, want ErrSpeechUnavailable", err)
+	}
+	// Untagged context also fails closed on openai.Adapter.
+	if _, err := adapter.SynthesizeSpeech(context.Background(), "req_001", "Sent to build-red.", voiceproto.DefaultAudioFormat(), 1); !errors.Is(err, voiceproto.ErrSpeechUnavailable) {
+		t.Fatalf("SynthesizeSpeech(req_001, unspecified): got %v, want ErrSpeechUnavailable", err)
+	}
+	if got := synthConns.Load(); got != 0 {
+		t.Fatalf("remote synthesis connections after 129+ receipts = %d, want 0", got)
+	}
+}
+
+func TestLoopback_Addendum2_SkippedReceiptInvalidatedBeforeEviction(t *testing.T) {
+	dir := []voiceproto.DirectoryAgent{
+		{AgentID: "build-red", Project: "red", DisplayName: "Build Red", Role: "build", Allowed: true},
+	}
+
+	var synthConns atomic.Int32
+	sw := startScriptedWS(t, func(_ int, conn *websocket.Conn) {
+		toolFree, err := doGAHandshake(conn)
+		if err != nil {
+			return
+		}
+		if toolFree {
+			synthConns.Add(1)
+			return
+		}
+		if _, err := readUntilResponseCreate(conn); err != nil {
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "rp"}})
+		_ = conn.WriteJSON(map[string]any{
+			"type": "response.function_call_arguments.done", "response_id": "rp",
+			"item_id": "i1", "call_id": "call_skip", "name": sendAgentMessageToolName,
+			"arguments": `{"target_hint":"build-red","project_hint":"red","body":"status"}`,
+		})
+		_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "rp", "status": "completed"}})
+
+		if _, err := readUntilResponseCreate(conn); err != nil {
+			return
+		}
+		pcm := makeDeterministicPCM(0xCAFE9999, voiceproto.DefaultAudioFormat(), 2)
+		_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "rr"}})
+		_ = conn.WriteJSON(map[string]any{"type": "response.output_audio.delta", "response_id": "rr", "delta": base64.StdEncoding.EncodeToString(pcm)})
+		_ = conn.WriteJSON(map[string]any{"type": "response.output_audio_transcript.done", "response_id": "rr", "transcript": "Sent to build-red in project red."})
+		_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "rr", "status": "completed"}})
+	})
+
+	adapter, err := NewAdapter(Config{
+		EndpointURL:      sw.url,
+		CredentialLookup: StaticCredentialLookup("test-key"),
+		Directory:        dir,
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+	defer func() { _ = adapter.Close() }()
+
+	sess, _, epoch := newLoopbackSession(t, adapter, dir)
+
+	// Mark presence away so Session skips receipt speech playback while still
+	// running RespondToReceipt and emitting a text receipt.
+	if err := sess.HandleActivityUpdate(context.Background(), voiceproto.ActivityUpdateMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeActivityUpdate, Epoch: epoch,
+		Presence: voiceproto.PresenceAway,
+	}); err != nil {
+		t.Fatalf("HandleActivityUpdate(away): %v", err)
+	}
+
+	if err := commitTurn(t, sess, epoch, "u_skip", "req_skip", "ask build-red", 1); err != nil {
+		t.Fatalf("commitTurn: %v", err)
+	}
+
+	// Immediately (before any capacity eviction), req_skip MUST have been
+	// invalidated from audioCache by Session's DiscardLocalSpeech call.
+	adapter.cacheMu.Lock()
+	_, stillCached := adapter.audioCache["req_skip"]
+	adapter.cacheMu.Unlock()
+	if stillCached {
+		t.Fatal("skipped receipt audio was NOT invalidated from audioCache")
+	}
+
+	receiptCtx := voiceproto.WithSynthesisPurpose(context.Background(), voiceproto.SynthesisPurposeReceipt)
+	frames, handled, err := adapter.TryTakeLocalSpeech(receiptCtx, "req_skip", "Sent.", voiceproto.DefaultAudioFormat())
+	if !handled || !errors.Is(err, voiceproto.ErrSpeechUnavailable) || len(frames) != 0 {
+		t.Fatalf("skipped req_skip TryTakeLocalSpeech: frames=%d handled=%v err=%v, want handled=true ErrSpeechUnavailable", len(frames), handled, err)
+	}
+	if _, err := adapter.SynthesizeSpeech(receiptCtx, "req_skip", "Sent.", voiceproto.DefaultAudioFormat(), 2); !errors.Is(err, voiceproto.ErrSpeechUnavailable) {
+		t.Fatalf("skipped req_skip SynthesizeSpeech: got %v, want ErrSpeechUnavailable", err)
+	}
+	if got := synthConns.Load(); got != 0 {
+		t.Fatalf("skipped receipt triggered remote synthesis: synthConns = %d, want 0", got)
+	}
+}
+
+func TestLoopback_Addendum3_LegitimateTextClarificationPositiveRemoteWork(t *testing.T) {
+	dir := []voiceproto.DirectoryAgent{
+		{AgentID: "reporter-alpha", Project: "alpha", DisplayName: "Reporter", Role: "reporter", Allowed: true},
+		{AgentID: "reporter-beta", Project: "beta", DisplayName: "Reporter", Role: "reporter", Allowed: true},
+	}
+
+	var synthConns atomic.Int32
+	sw := startScriptedWS(t, func(_ int, conn *websocket.Conn) {
+		toolFree, err := doGAHandshake(conn)
+		if err != nil {
+			return
+		}
+		if toolFree {
+			synthConns.Add(1)
+			if _, err := readUntilResponseCreate(conn); err != nil {
+				return
+			}
+			pcm := makeDeterministicPCM(0xCAFE0077, voiceproto.DefaultAudioFormat(), 2)
+			_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "rs"}})
+			_ = conn.WriteJSON(map[string]any{"type": "response.output_audio.delta", "response_id": "rs", "delta": base64.StdEncoding.EncodeToString(pcm)})
+			_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "rs", "status": "completed"}})
+			return
+		}
+		if _, err := readUntilResponseCreate(conn); err != nil {
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "rp"}})
+		_ = conn.WriteJSON(map[string]any{"type": "response.output_text.delta", "response_id": "rp", "delta": "Do you mean the reporter in Alpha or the reporter in Beta?"})
+		_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "rp", "status": "completed"}})
+	})
+
+	adapter, err := NewAdapter(Config{
+		EndpointURL:      sw.url,
+		CredentialLookup: StaticCredentialLookup("test-key"),
+		Directory:        dir,
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+	defer func() { _ = adapter.Close() }()
+
+	// Verify purpose distinction directly: clarification returns handled=false
+	// (positive fresh remote work), whereas receipt returns handled=true + ErrSpeechUnavailable.
+	clarifyCtx := voiceproto.WithSynthesisPurpose(context.Background(), voiceproto.SynthesisPurposeClarification)
+	if _, handled, err := adapter.TryTakeLocalSpeech(clarifyCtx, "u_clarify", "Do you mean the reporter in Alpha or the reporter in Beta?", voiceproto.DefaultAudioFormat()); handled || err != nil {
+		t.Fatalf("TryTakeLocalSpeech(clarification): handled=%v err=%v, want handled=false nil", handled, err)
+	}
+	receiptCtx := voiceproto.WithSynthesisPurpose(context.Background(), voiceproto.SynthesisPurposeReceipt)
+	if _, handled, err := adapter.TryTakeLocalSpeech(receiptCtx, "u_clarify", "Do you mean the reporter in Alpha or the reporter in Beta?", voiceproto.DefaultAudioFormat()); !handled || !errors.Is(err, voiceproto.ErrSpeechUnavailable) {
+		t.Fatalf("TryTakeLocalSpeech(receipt): handled=%v err=%v, want handled=true ErrSpeechUnavailable", handled, err)
+	}
+
+	// End-to-end through Session (even though Session uses PlaybackKindReceipt
+	// for DirectReply, the trusted SynthesisPurposeClarification tag allows
+	// exactly 1 isolated tool-free synthesis with matching caption and 0 dispatches).
+	sess, disp, epoch := newLoopbackSession(t, adapter, dir)
+	if err := commitTurn(t, sess, epoch, "u_clarify", "req_clarify", "ask the reporter", 1); err != nil {
+		t.Fatalf("commitTurn: %v", err)
+	}
+	if len(disp.SentDMs()) != 0 {
+		t.Fatalf("dispatches = %d, want 0", len(disp.SentDMs()))
+	}
+	if got := synthConns.Load(); got != 1 {
+		t.Fatalf("isolated synthesis connections = %d, want 1", got)
+	}
+	sawCaption := false
+	for _, m := range sess.OutboundMessages() {
+		if c, ok := m.(voiceproto.CaptionUpdateMessage); ok && c.Text == "Do you mean the reporter in Alpha or the reporter in Beta?" {
+			sawCaption = true
+		}
+	}
+	if !sawCaption {
+		t.Fatal("missing clarification caption")
+	}
+}
+
+func TestLoopback_Addendum_CanonicalSynthesizerOutsideTryTakeLocalSpeech(t *testing.T) {
+	var canonicalCalls atomic.Int32
+	adapter, err := NewAdapter(Config{
+		EndpointURL:      "ws://127.0.0.1:1/unused",
+		CredentialLookup: StaticCredentialLookup("test-key"),
+		CanonicalSynthesizer: func(_ context.Context, _ string, format voiceproto.AudioFormat) ([][]byte, error) {
+			canonicalCalls.Add(1)
+			return [][]byte{makeDeterministicPCM(0xCAFE0055, format, 1)}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+	defer func() { _ = adapter.Close() }()
+
+	adapter.recordSeenReceiptRef("req_canon")
+	adapter.markMissingAudio("req_canon", voiceproto.ErrReceiptAudioMissing)
+
+	receiptCtx := voiceproto.WithSynthesisPurpose(context.Background(), voiceproto.SynthesisPurposeReceipt)
+
+	// TryTakeLocalSpeech MUST NOT invoke CanonicalSynthesizer so it remains
+	// subject to rate-limiter budget on the SynthesizeSpeech path.
+	frames, handled, err := adapter.TryTakeLocalSpeech(receiptCtx, "req_canon", "Sent to build-red.", voiceproto.DefaultAudioFormat())
+	if handled || err != nil || len(frames) != 0 {
+		t.Fatalf("TryTakeLocalSpeech(with CanonicalSynthesizer): frames=%d handled=%v err=%v, want handled=false nil", len(frames), handled, err)
+	}
+	if got := canonicalCalls.Load(); got != 0 {
+		t.Fatalf("CanonicalSynthesizer invoked inside TryTakeLocalSpeech: calls=%d, want 0", got)
+	}
+
+	// SynthesizeSpeech (budgeted path) invokes CanonicalSynthesizer once.
+	frames, err = adapter.SynthesizeSpeech(receiptCtx, "req_canon", "Sent to build-red.", voiceproto.DefaultAudioFormat(), 1)
+	if err != nil || len(frames) != 1 {
+		t.Fatalf("SynthesizeSpeech(with CanonicalSynthesizer): frames=%d err=%v, want 1 frame nil err", len(frames), err)
+	}
+	if got := canonicalCalls.Load(); got != 1 {
+		t.Fatalf("CanonicalSynthesizer calls = %d, want 1", got)
+	}
+}

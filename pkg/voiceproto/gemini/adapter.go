@@ -33,8 +33,11 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 )
 
-// Compile-time check that Adapter satisfies the frozen v1 voiceproto.Provider boundary.
-var _ voiceproto.Provider = (*Adapter)(nil)
+// Compile-time checks that Adapter satisfies voiceproto.Provider and LocalSpeechDiscarder.
+var (
+	_ voiceproto.Provider             = (*Adapter)(nil)
+	_ voiceproto.LocalSpeechDiscarder = (*Adapter)(nil)
+)
 
 // AdapterStats exposes thread-safe counters for observability and offline verification.
 type AdapterStats struct {
@@ -438,18 +441,58 @@ func (a *Adapter) RespondToReceipt(ctx context.Context, providerToolCallID strin
 	}, nil
 }
 
-// TryTakeLocalSpeech atomically checks and consumes any local speech outcome
-// (non-verbal cue, cached receipt/clarification audio, missing-audio marker,
-// or stale/evicted receipt guard) under lock with zero upstream network calls.
-// When handled is false, callers must acquire remote synthesis budget and call
-// SynthesizeSpeech for isolated remote TTS.
+// DiscardLocalSpeech immediately invalidates and zeroes any unused cached
+// receipt or clarification audio (or missing-audio marker) for refID when
+// Session skips playback (barge-in, presence away, queued turn, cancel, or
+// disconnect), preventing an unused cache hit from ever being replayed.
+func (a *Adapter) DiscardLocalSpeech(refID string) {
+	if refID == "" {
+		return
+	}
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+	if pcm, ok := a.audioCache[refID]; ok {
+		a.audioCacheBytes -= len(pcm)
+		clear(pcm)
+		delete(a.audioCache, refID)
+		a.audioCacheOrder = removeOrderKey(a.audioCacheOrder, refID)
+	}
+	if _, ok := a.missingAudio[refID]; ok {
+		delete(a.missingAudio, refID)
+		a.missingAudioOrder = removeOrderKey(a.missingAudioOrder, refID)
+	}
+	if !a.seenReceiptRefs[refID] {
+		a.seenReceiptRefs[refID] = true
+		a.seenReceiptRefsOrder = append(a.seenReceiptRefsOrder, refID)
+		for len(a.seenReceiptRefsOrder) > defaultMaxSeenReceiptRefs {
+			oldest := a.seenReceiptRefsOrder[0]
+			a.seenReceiptRefsOrder = a.seenReceiptRefsOrder[1:]
+			delete(a.seenReceiptRefs, oldest)
+		}
+	}
+}
+
+// TryTakeLocalSpeech atomically checks and consumes any local-only speech
+// outcome (non-verbal cue, cached receipt/clarification audio, local
+// missing-audio failure, or receipt/stale-receipt guard) under lock with zero
+// upstream network calls and zero budget charge.
+//
+// Network-capable CanonicalSynthesizer hooks are intentionally NOT invoked
+// here; when a missingAudio entry has a CanonicalSynthesizer configured,
+// TryTakeLocalSpeech returns handled=false so callers acquire rate-limiter
+// budget before invoking SynthesizeSpeech.
+//
+// Receipt playback (SynthesisPurposeReceipt) ALWAYS stays local even after
+// history eviction.
 func (a *Adapter) TryTakeLocalSpeech(ctx context.Context, refID, text string, format voiceproto.AudioFormat) ([][]byte, bool, error) {
 	if err := format.Validate(); err != nil {
 		return nil, true, fmt.Errorf("gemini live: invalid audio format: %w", err)
 	}
 
+	purpose := voiceproto.SynthesisPurposeFromContext(ctx)
+
 	// 1. Non-verbal cues are generated locally with zero provider round-trips.
-	if voiceproto.IsCueRequest(refID, text) {
+	if purpose == voiceproto.SynthesisPurposeCue || voiceproto.IsCueRequest(refID, text) {
 		return [][]byte{GenerateWaitingCuePCM(format)}, true, nil
 	}
 
@@ -481,32 +524,28 @@ func (a *Adapter) TryTakeLocalSpeech(ctx context.Context, refID, text string, fo
 			a.audioCacheOrder = removeOrderKey(a.audioCacheOrder, refID)
 			a.stateMu.Unlock()
 			frames, err := framePCM16(pcm, format)
+			clear(pcm)
 			return frames, true, err
 		}
 
 		// 4. Missing-audio marker (overridden or text-only turn).
 		if reason, ok := a.missingAudio[refID]; ok {
+			if a.cfg.CanonicalSynthesizer != nil {
+				// Keep network-capable CanonicalSynthesizer outside the
+				// local-only path so it remains subject to rate-limiter budget.
+				a.stateMu.Unlock()
+				return nil, false, nil
+			}
 			delete(a.missingAudio, refID)
 			a.missingAudioOrder = removeOrderKey(a.missingAudioOrder, refID)
 			a.stateMu.Unlock()
 			if reason == nil {
 				reason = ErrSpeechUnavailable
 			}
-			if a.cfg.CanonicalSynthesizer != nil {
-				frames, err := a.cfg.CanonicalSynthesizer(ctx, text, format)
-				if err != nil {
-					return nil, true, fmt.Errorf("%w: canonical synthesizer: %v", reason, err)
-				}
-				if len(frames) == 0 {
-					return nil, true, reason
-				}
-				return frames, true, nil
-			}
 			return nil, true, reason
 		}
 
-		// 5. Stale/evicted/already-consumed receipt guard: a refID belonging to
-		//    a prior RespondToReceipt must never fall through to remote synthesis.
+		// 5. Stale/evicted/already-consumed receipt guard.
 		if a.seenReceiptRefs[refID] {
 			a.stateMu.Unlock()
 			return nil, true, ErrSpeechUnavailable
@@ -514,21 +553,16 @@ func (a *Adapter) TryTakeLocalSpeech(ctx context.Context, refID, text string, fo
 	}
 	a.stateMu.Unlock()
 
-	// 6. Explicit miss: caller may proceed to isolated remote synthesis.
+	// 6. Receipt playback ALWAYS stays local even after history eviction.
+	if purpose == voiceproto.SynthesisPurposeReceipt {
+		return nil, true, ErrSpeechUnavailable
+	}
+
+	// 7. Explicit miss: caller may proceed to budgeted remote synthesis.
 	return nil, false, nil
 }
 
 // SynthesizeSpeech returns framed PCM16 audio for refID.
-//   - If refID/text represents a non-verbal cue, it returns a deterministic
-//     non-verbal chime frame locally with zero tool or network calls.
-//   - If provider audio was already produced during PlanUtterance or RespondToReceipt
-//     for refID, it returns those framed bytes directly without another round-trip.
-//   - If refID was marked missing/overridden audio, it delegates to
-//     Config.CanonicalSynthesizer if configured, or fails closed with
-//     ErrSpeechUnavailable (never fabricating synthetic counter frames).
-//   - Otherwise (e.g. a delayed agent reply), it requests turn-based speech
-//     synthesis over Gemini Live while forbidding any tool calls and resetting
-//     stream state on empty/error turns so reply cards are preserved.
 func (a *Adapter) SynthesizeSpeech(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, frameCount int) ([][]byte, error) {
 	frames, _, err := a.synthesizeSpeech(ctx, refID, text, format, frameCount)
 	return frames, err
@@ -549,6 +583,24 @@ func (a *Adapter) synthesizeSpeech(ctx context.Context, refID string, text strin
 	frames, handled, err := a.TryTakeLocalSpeech(ctx, refID, text, format)
 	if handled {
 		return frames, "", err
+	}
+
+	// Budgeted CanonicalSynthesizer fallback for missing/overridden receipt audio.
+	if reason, ok := a.takeMissingAudio(refID); ok {
+		if reason == nil {
+			reason = ErrSpeechUnavailable
+		}
+		if a.cfg.CanonicalSynthesizer != nil {
+			frames, err := a.cfg.CanonicalSynthesizer(ctx, text, format)
+			if err != nil {
+				return nil, "", fmt.Errorf("%w: canonical synthesizer: %v", reason, err)
+			}
+			if len(frames) == 0 {
+				return nil, "", reason
+			}
+			return frames, "", nil
+		}
+		return nil, "", reason
 	}
 
 	// Delayed reply or standalone speech synthesis over a dedicated,
