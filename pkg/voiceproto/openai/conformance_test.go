@@ -62,6 +62,16 @@ type realtimeServer struct {
 	sessionUpdates   int
 	toolCallsEmitted int
 	respSeq          int
+	itemSeq          int
+	evidenceScript   *providertest.EvidenceScript
+	promptCapture    *providertest.PromptCapture
+}
+
+func (s *realtimeServer) setEvidence(script providertest.EvidenceScript) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := script
+	s.evidenceScript = &cp
 }
 
 func (s *realtimeServer) fail(msg string) {
@@ -70,7 +80,7 @@ func (s *realtimeServer) fail(msg string) {
 
 func startRealtimeServer(t *testing.T) (*realtimeServer, string) {
 	t.Helper()
-	rs := &realtimeServer{}
+	rs := &realtimeServer{promptCapture: &providertest.PromptCapture{}}
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rs.mu.Lock()
@@ -111,17 +121,22 @@ func startRealtimeServer(t *testing.T) (*realtimeServer, string) {
 				var su struct {
 					Session struct {
 						Type             string   `json:"type"`
+						Instructions     string   `json:"instructions"`
 						OutputModalities []string `json:"output_modalities"`
 						Audio            *struct {
 							Input *struct {
-								Format        *audioFormatSpec `json:"format"`
-								TurnDetection json.RawMessage  `json:"turn_detection"`
+								Format        *audioFormatSpec         `json:"format"`
+								Transcription *audioInputTranscription `json:"transcription"`
+								TurnDetection json.RawMessage          `json:"turn_detection"`
 							} `json:"input"`
 						} `json:"audio"`
 					} `json:"session"`
 				}
 				if err := json.Unmarshal(mustMarshal(raw), &su); err != nil {
 					return
+				}
+				if su.Session.Instructions != "" {
+					rs.promptCapture.RecordSystemInstruction(su.Session.Instructions)
 				}
 				rs.mu.Lock()
 				rs.sessionUpdates++
@@ -175,8 +190,18 @@ func startRealtimeServer(t *testing.T) (*realtimeServer, string) {
 					continue
 				}
 				rs.cur.commits++
+				rs.itemSeq++
+				itemID := fmt.Sprintf("item_turn_%04d", rs.itemSeq)
+				evScript := rs.evidenceScript
 				rs.mu.Unlock()
-				_ = conn.WriteJSON(map[string]any{"type": "input_audio_buffer.committed"})
+				_ = conn.WriteJSON(map[string]any{"type": "input_audio_buffer.committed", "item_id": itemID})
+				if evScript != nil && evScript.Mode == providertest.EvidenceBeforeTool {
+					_ = conn.WriteJSON(map[string]any{
+						"type":       "conversation.item.input_audio_transcription.completed",
+						"item_id":    itemID,
+						"transcript": evScript.Text,
+					})
+				}
 
 			case "conversation.item.create":
 				var ci conversationItemCreateEvent
@@ -361,8 +386,10 @@ func TestProviderConformance_OpenAI(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = adapter.Close() })
 		return providertest.Subject{
-			Provider:    adapter,
-			VerifyTurns: rs.verify,
+			Provider:          adapter,
+			VerifyTurns:       rs.verify,
+			ConfigureEvidence: rs.setEvidence,
+			PromptCapture:     rs.promptCapture,
 		}
 	})
 }

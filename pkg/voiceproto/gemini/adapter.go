@@ -215,10 +215,16 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 	var audioBuf bytes.Buffer
 	var transcriptParts []string
 
+	evKey := voiceproto.EvidenceTurnKey{UtteranceID: req.UtteranceID}
+	evBucket := voiceproto.NewEvidenceBucket(evKey, "gemini_input_transcription")
+
 	diag := &voiceproto.EnvelopeDiagnostics{}
 	for envelopes := 0; ; envelopes++ {
 		env, err := a.readEnvelopeLocked(ctx)
 		if err != nil {
+			if ctx.Err() != nil {
+				evBucket.Cancel()
+			}
 			phase := voiceproto.PlanPhaseFirstRead
 			if envelopes > 0 {
 				phase = voiceproto.PlanPhaseLaterRead
@@ -231,14 +237,23 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 		}
 		recordEnvelope(diag, env, activityEndAt)
 		if env.GoAway != nil {
+			evBucket.Cancel()
 			a.resetConnLocked()
 			return voiceproto.ProviderPlan{}, errors.New("gemini live: server sent goAway during utterance planning")
+		}
+
+		// Collect independent user input transcription into the per-turn bucket
+		// (kept strictly separate from output transcriptParts and tool args).
+		if env.ServerContent != nil && env.ServerContent.InputTranscription != nil {
+			it := env.ServerContent.InputTranscription
+			_ = evBucket.AddInput(evKey, "", it.Text, it.Finished, time.Now())
 		}
 
 		// Buffer pre-outcome audio and transcript chunks until we know whether
 		// this turn routes to a tool call or resolves as an unmuted clarification.
 		if env.ServerContent != nil {
 			if err := appendServerContent(env.ServerContent, &audioBuf, &transcriptParts, a.cfg.MaxTurnAudioBytes); err != nil {
+				evBucket.Cancel()
 				a.resetConnLocked()
 				return voiceproto.ProviderPlan{}, err
 			}
@@ -260,8 +275,10 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 				a.stateMu.Unlock()
 				return voiceproto.ProviderPlan{ReadCall: rc}, nil
 			}
+			toolCallAt := time.Now()
 			fc, err := extractSendToolCall(env.ToolCall.FunctionCalls)
 			if err != nil {
+				evBucket.Cancel()
 				a.resetConnLocked()
 				return voiceproto.ProviderPlan{}, err
 			}
@@ -275,6 +292,14 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 			// immediately after toolCall; mark the boundary so RespondToReceipt
 			// does not misattribute it as the toolResponse completion.
 			a.expectTrailingToolTurnComplete = true
+
+			// Drain for final input transcription if configured and not yet received.
+			if a.cfg.EvidenceWaitTimeout > 0 && !evBucket.HasFinal() {
+				if err := a.drainInputEvidenceLocked(ctx, evKey, evBucket, toolCallAt); err != nil {
+					return voiceproto.ProviderPlan{}, err
+				}
+			}
+			sealedEv := evBucket.Seal(time.Now())
 
 			a.stateMu.Lock()
 			a.stats.ToolCallsReceived++
@@ -305,7 +330,10 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 				}
 			}
 
-			return voiceproto.ProviderPlan{ToolCall: call}, nil
+			return voiceproto.ProviderPlan{
+				ToolCall: call,
+				Evidence: sealedEv.ToInputEvidence(),
+			}, nil
 		}
 
 		if env.ServerContent != nil && env.ServerContent.TurnComplete {
@@ -937,6 +965,82 @@ func (a *Adapter) readEnvelopeLocked(ctx context.Context) (serverEnvelope, error
 		return serverEnvelope{}, classifyIOError(ctx, err, fromCtx)
 	}
 	return env, nil
+}
+
+// drainInputEvidenceLocked reads trailing envelopes after toolCall until final
+// inputTranscription arrives or EvidenceWaitTimeout elapses (design §2.2).
+// Because gorilla/websocket marks a connection failed after a read deadline
+// timeout, a drain timeout resets the connection before returning; if final
+// evidence arrives inside the deadline, the connection stays open for
+// RespondToReceipt.
+func (a *Adapter) drainInputEvidenceLocked(ctx context.Context, evKey voiceproto.EvidenceTurnKey, bucket *voiceproto.EvidenceBucket, toolCallAt time.Time) error {
+	drainDeadline := toolCallAt.Add(a.cfg.EvidenceWaitTimeout)
+	fromCtx := false
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(drainDeadline) {
+		drainDeadline = ctxDeadline
+		fromCtx = true
+	}
+	for !bucket.HasFinal() {
+		if err := ctx.Err(); err != nil {
+			bucket.Cancel()
+			a.resetConnLocked()
+			return err
+		}
+		if a.conn == nil || !time.Now().Before(drainDeadline) {
+			if fromCtx {
+				bucket.Cancel()
+				a.resetConnLocked()
+				return context.DeadlineExceeded
+			}
+			return nil
+		}
+		if err := a.conn.SetReadDeadline(drainDeadline); err != nil {
+			a.resetConnLocked()
+			return nil
+		}
+		stopWatch := a.watchContextCancel(ctx, a.conn)
+		var env serverEnvelope
+		err := a.conn.ReadJSON(&env)
+		stopWatch()
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				bucket.Cancel()
+				a.resetConnLocked()
+				return ctxErr
+			}
+			if fromCtx {
+				var netErr net.Error
+				if errors.As(err, &netErr) && netErr.Timeout() {
+					bucket.Cancel()
+					a.resetConnLocked()
+					return context.DeadlineExceeded
+				}
+			}
+			// Drain timeout or EOF: reset poisoned conn, seal whatever arrived
+			// (partial is never promoted to final).
+			a.resetConnLocked()
+			return nil
+		}
+		if env.GoAway != nil {
+			bucket.Cancel()
+			a.resetConnLocked()
+			return errors.New("gemini live: server sent goAway during input evidence drain")
+		}
+		if env.ServerContent != nil {
+			if env.ServerContent.TurnComplete {
+				a.expectTrailingToolTurnComplete = false
+			}
+			if it := env.ServerContent.InputTranscription; it != nil {
+				_ = bucket.AddInput(evKey, "", it.Text, it.Finished, time.Now())
+				if bucket.HasFinal() {
+					bucket.SetProposalToFinalWait(time.Since(toolCallAt))
+					_ = a.conn.SetReadDeadline(time.Time{})
+					return nil
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (a *Adapter) effectiveDeadline(ctx context.Context) (time.Time, bool) {

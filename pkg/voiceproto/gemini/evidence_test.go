@@ -1,0 +1,530 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package gemini
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/providertest"
+)
+
+// evidenceMockServer is an offline Gemini Live mock that emits scripted
+// serverContent.inputTranscription events per providertest.EvidenceScript and
+// captures setup/user prompts for hygiene verification (design §2.2, §6.2).
+type evidenceMockServer struct {
+	mu                      sync.Mutex
+	script                  providertest.EvidenceScript
+	toolTarget              string
+	toolProject             string
+	toolBody                string
+	sawInputAudioTranscribe bool
+	promptCapture           *providertest.PromptCapture
+}
+
+func startEvidenceMockServer(t *testing.T, script providertest.EvidenceScript, target, project, body string) (*evidenceMockServer, string) {
+	t.Helper()
+	ms := &evidenceMockServer{
+		script:        script,
+		toolTarget:    target,
+		toolProject:   project,
+		toolBody:      body,
+		promptCapture: &providertest.PromptCapture{},
+	}
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+
+		for {
+			var raw map[string]json.RawMessage
+			if err := conn.ReadJSON(&raw); err != nil {
+				return
+			}
+			if setupRaw, ok := raw["setup"]; ok {
+				var sp setupPayload
+				if err := json.Unmarshal(setupRaw, &sp); err == nil {
+					ms.mu.Lock()
+					ms.sawInputAudioTranscribe = sp.InputAudioTranscription != nil
+					ms.mu.Unlock()
+					if sp.SystemInstruction != nil {
+						for _, p := range sp.SystemInstruction.Parts {
+							if p.Text != "" {
+								ms.promptCapture.RecordSystemInstruction(p.Text)
+							}
+						}
+					}
+				}
+				_ = conn.WriteJSON(map[string]any{"setupComplete": map[string]any{}})
+				continue
+			}
+			if ccRaw, ok := raw["clientContent"]; ok {
+				var cc clientContentPayload
+				if err := json.Unmarshal(ccRaw, &cc); err == nil {
+					for _, turn := range cc.Turns {
+						for _, p := range turn.Parts {
+							if p.Text != "" {
+								ms.promptCapture.RecordUserPart(p.Text)
+							}
+						}
+					}
+				}
+				continue
+			}
+			if _, ok := raw["toolResponse"]; ok {
+				_ = conn.WriteJSON(audioChunkMsg(makeDeterministicPCM(0xCAFE0001, voiceproto.DefaultAudioFormat(), 2), "Sent to "+target+" in project "+project+".", true))
+				continue
+			}
+			rtRaw, ok := raw["realtimeInput"]
+			if !ok {
+				continue
+			}
+			var rt realtimeInputPayload
+			if err := json.Unmarshal(rtRaw, &rt); err != nil {
+				return
+			}
+			if rt.ActivityEnd == nil {
+				continue
+			}
+
+			ms.mu.Lock()
+			sc := ms.script
+			ms.mu.Unlock()
+
+			emitToolCall := func() {
+				_ = conn.WriteJSON(map[string]any{
+					"toolCall": map[string]any{
+						"functionCalls": []map[string]any{{
+							"id":   "fc_ev_1",
+							"name": sendAgentMessageToolName,
+							"args": map[string]any{
+								"target_hint":  ms.toolTarget,
+								"project_hint": ms.toolProject,
+								"body":         ms.toolBody,
+							},
+						}},
+					},
+				})
+			}
+
+			switch sc.Mode {
+			case providertest.EvidenceBeforeTool:
+				if sc.PartialText != "" {
+					_ = conn.WriteJSON(map[string]any{
+						"serverContent": map[string]any{
+							"inputTranscription": map[string]any{"text": sc.PartialText, "finished": false},
+						},
+					})
+				}
+				_ = conn.WriteJSON(map[string]any{
+					"serverContent": map[string]any{
+						"inputTranscription": map[string]any{"text": sc.Text, "finished": true},
+					},
+				})
+				emitToolCall()
+
+			case providertest.EvidenceAfterToolInDeadline:
+				emitToolCall()
+				if sc.Delay > 0 {
+					time.Sleep(sc.Delay)
+				}
+				_ = conn.WriteJSON(map[string]any{
+					"serverContent": map[string]any{
+						"inputTranscription": map[string]any{"text": sc.Text, "finished": true},
+					},
+				})
+
+			case providertest.EvidenceAfterDeadline:
+				emitToolCall()
+				delay := sc.Delay
+				if delay <= 0 {
+					delay = 120 * time.Millisecond
+				}
+				time.Sleep(delay)
+				_ = conn.WriteJSON(map[string]any{
+					"serverContent": map[string]any{
+						"inputTranscription": map[string]any{"text": sc.Text, "finished": true},
+					},
+				})
+
+			case providertest.EvidenceNever:
+				emitToolCall()
+
+			case providertest.EvidencePartialOnly:
+				partial := sc.PartialText
+				if partial == "" {
+					partial = sc.Text
+				}
+				_ = conn.WriteJSON(map[string]any{
+					"serverContent": map[string]any{
+						"inputTranscription": map[string]any{"text": partial, "finished": false},
+					},
+				})
+				emitToolCall()
+
+			case providertest.EvidenceAfterCancel:
+				emitToolCall()
+				// Block until the client cancels the turn and closes the socket.
+				time.Sleep(250 * time.Millisecond)
+				_ = conn.WriteJSON(map[string]any{
+					"serverContent": map[string]any{
+						"inputTranscription": map[string]any{"text": sc.Text, "finished": true},
+					},
+				})
+
+			case providertest.EvidenceConflicting:
+				_ = conn.WriteJSON(map[string]any{
+					"serverContent": map[string]any{
+						"inputTranscription": map[string]any{"text": sc.Text, "finished": true},
+					},
+				})
+				conflict := sc.ConflictText
+				if conflict == "" {
+					conflict = "Tell Deploy in Atlas the test failed"
+				}
+				_ = conn.WriteJSON(map[string]any{
+					"serverContent": map[string]any{
+						"inputTranscription": map[string]any{"text": conflict, "finished": true},
+					},
+				})
+				emitToolCall()
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return ms, "ws" + strings.TrimPrefix(srv.URL, "http")
+}
+
+func TestGeminiEvidencePrototype_CollectionModesAndSealing(t *testing.T) {
+	dir := []voiceproto.DirectoryAgent{
+		{AgentID: "build", Project: "atlas", DisplayName: "Build", Role: "build", Allowed: true},
+		{AgentID: "canary-zebra", Project: "atlas", DisplayName: "Canary Zebra", Role: "canary", Allowed: true},
+	}
+	pcm := makeDeterministicPCM(0x11223344, voiceproto.DefaultAudioFormat(), 4)
+
+	t.Run("before_tool", func(t *testing.T) {
+		ms, wsURL := startEvidenceMockServer(t, providertest.EvidenceScript{
+			Text:        "Tell Build in Atlas the test passed",
+			PartialText: "Tell Build ",
+			Mode:        providertest.EvidenceBeforeTool,
+		}, "build", "atlas", "the test passed")
+		adapter, err := NewAdapter(Config{
+			EndpointURL:         wsURL,
+			CredentialLookup:    StaticCredentialLookup("test-key"),
+			Directory:           dir,
+			EvidenceWaitTimeout: 100 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		defer func() { _ = adapter.Close() }()
+
+		plan, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u1", RequestID: "r1", AudioPCM16: pcm, AudioFormat: voiceproto.DefaultAudioFormat(),
+		})
+		if err != nil {
+			t.Fatalf("PlanUtterance: %v", err)
+		}
+		ms.mu.Lock()
+		sawSetup := ms.sawInputAudioTranscribe
+		ms.mu.Unlock()
+		if !sawSetup {
+			t.Fatal("setup payload did not request inputAudioTranscription")
+		}
+		if plan.Evidence == nil || !plan.Evidence.Final || plan.Evidence.Text != "Tell Build in Atlas the test passed" {
+			t.Fatalf("Evidence = %+v, want final grounded transcript", plan.Evidence)
+		}
+		if plan.Evidence.ProposalToFinalWait != 0 {
+			t.Fatalf("ProposalToFinalWait = %v, want 0 when evidence precedes toolCall", plan.Evidence.ProposalToFinalWait)
+		}
+		ms.promptCapture.AssertPromptHygiene(t, "canary-zebra")
+	})
+
+	t.Run("after_tool_in_deadline", func(t *testing.T) {
+		_, wsURL := startEvidenceMockServer(t, providertest.EvidenceScript{
+			Text:  "Tell Build in Atlas the test passed",
+			Mode:  providertest.EvidenceAfterToolInDeadline,
+			Delay: 15 * time.Millisecond,
+		}, "build", "atlas", "the test passed")
+		adapter, err := NewAdapter(Config{
+			EndpointURL:         wsURL,
+			CredentialLookup:    StaticCredentialLookup("test-key"),
+			Directory:           dir,
+			EvidenceWaitTimeout: 150 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		defer func() { _ = adapter.Close() }()
+
+		plan, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u2", RequestID: "r2", AudioPCM16: pcm, AudioFormat: voiceproto.DefaultAudioFormat(),
+		})
+		if err != nil {
+			t.Fatalf("PlanUtterance: %v", err)
+		}
+		if plan.Evidence == nil || !plan.Evidence.Final || plan.Evidence.Text != "Tell Build in Atlas the test passed" {
+			t.Fatalf("Evidence = %+v, want final transcript after drain", plan.Evidence)
+		}
+		if plan.Evidence.ProposalToFinalWait <= 0 {
+			t.Fatalf("ProposalToFinalWait = %v, want > 0", plan.Evidence.ProposalToFinalWait)
+		}
+	})
+
+	t.Run("after_deadline_seals_without_final", func(t *testing.T) {
+		_, wsURL := startEvidenceMockServer(t, providertest.EvidenceScript{
+			Text:  "Tell Build in Atlas the test passed",
+			Mode:  providertest.EvidenceAfterDeadline,
+			Delay: 120 * time.Millisecond,
+		}, "build", "atlas", "the test passed")
+		adapter, err := NewAdapter(Config{
+			EndpointURL:         wsURL,
+			CredentialLookup:    StaticCredentialLookup("test-key"),
+			Directory:           dir,
+			EvidenceWaitTimeout: 30 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		defer func() { _ = adapter.Close() }()
+
+		plan, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u3", RequestID: "r3", AudioPCM16: pcm, AudioFormat: voiceproto.DefaultAudioFormat(),
+		})
+		if err != nil {
+			t.Fatalf("PlanUtterance: %v", err)
+		}
+		if plan.Evidence == nil || plan.Evidence.Final {
+			t.Fatalf("Evidence = %+v, want Final=false when transcript arrives after deadline", plan.Evidence)
+		}
+	})
+
+	t.Run("partial_only_never_promoted_to_final", func(t *testing.T) {
+		_, wsURL := startEvidenceMockServer(t, providertest.EvidenceScript{
+			PartialText: "Tell Build...",
+			Mode:        providertest.EvidencePartialOnly,
+		}, "build", "atlas", "the test passed")
+		adapter, err := NewAdapter(Config{
+			EndpointURL:         wsURL,
+			CredentialLookup:    StaticCredentialLookup("test-key"),
+			Directory:           dir,
+			EvidenceWaitTimeout: 30 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		defer func() { _ = adapter.Close() }()
+
+		plan, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u4", RequestID: "r4", AudioPCM16: pcm, AudioFormat: voiceproto.DefaultAudioFormat(),
+		})
+		if err != nil {
+			t.Fatalf("PlanUtterance: %v", err)
+		}
+		if plan.Evidence == nil || plan.Evidence.Final {
+			t.Fatalf("Evidence = %+v, partial-only MUST NOT promote to Final", plan.Evidence)
+		}
+	})
+
+	t.Run("after_cancel_returns_context_canceled", func(t *testing.T) {
+		_, wsURL := startEvidenceMockServer(t, providertest.EvidenceScript{
+			Text: "Tell Build in Atlas the test passed",
+			Mode: providertest.EvidenceAfterCancel,
+		}, "build", "atlas", "the test passed")
+		adapter, err := NewAdapter(Config{
+			EndpointURL:         wsURL,
+			CredentialLookup:    StaticCredentialLookup("test-key"),
+			Directory:           dir,
+			EvidenceWaitTimeout: 500 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		defer func() { _ = adapter.Close() }()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		defer cancel()
+		_, err = adapter.PlanUtterance(ctx, voiceproto.UtteranceRequest{
+			UtteranceID: "u5", RequestID: "r5", AudioPCM16: pcm, AudioFormat: voiceproto.DefaultAudioFormat(),
+		})
+		if err == nil {
+			t.Fatal("expected context error when canceled during evidence drain")
+		}
+	})
+
+	t.Run("conflicting_finals_flagged", func(t *testing.T) {
+		_, wsURL := startEvidenceMockServer(t, providertest.EvidenceScript{
+			Text:         "Tell Build in Atlas the test passed",
+			ConflictText: "Tell Deploy in Atlas the test failed",
+			Mode:         providertest.EvidenceConflicting,
+		}, "build", "atlas", "the test passed")
+		adapter, err := NewAdapter(Config{
+			EndpointURL:         wsURL,
+			CredentialLookup:    StaticCredentialLookup("test-key"),
+			Directory:           dir,
+			EvidenceWaitTimeout: 50 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		defer func() { _ = adapter.Close() }()
+
+		plan, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u6", RequestID: "r6", AudioPCM16: pcm, AudioFormat: voiceproto.DefaultAudioFormat(),
+		})
+		if err != nil {
+			t.Fatalf("PlanUtterance: %v", err)
+		}
+		if plan.Evidence == nil || !plan.Evidence.Conflicting || plan.Evidence.Final {
+			t.Fatalf("Evidence = %+v, want Conflicting=true Final=false", plan.Evidence)
+		}
+	})
+}
+
+func TestGeminiPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
+	dir := []voiceproto.DirectoryAgent{
+		{AgentID: "build", Project: "atlas", DisplayName: "Build", Role: "build", Allowed: true},
+		{AgentID: "canary-zebra", Project: "atlas", DisplayName: "Canary Zebra", Role: "canary", Allowed: true},
+	}
+
+	runCase := func(t *testing.T, autoTurns bool, script providertest.EvidenceScript) (*voiceproto.SimDispatcher, *voiceproto.SealedEvidence, *providertest.PromptCapture) {
+		t.Helper()
+		ms, wsURL := startEvidenceMockServer(t, script, "build", "atlas", "the test passed")
+		adapter, err := NewAdapter(Config{
+			EndpointURL:         wsURL,
+			CredentialLookup:    StaticCredentialLookup("test-key"),
+			Directory:           dir,
+			EvidenceWaitTimeout: 60 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		t.Cleanup(func() { _ = adapter.Close() })
+
+		disp := voiceproto.NewSimDispatcher(dir)
+		var observed *voiceproto.SealedEvidence
+		var observedTextCopy string
+		sess := voiceproto.NewSession(adapter, disp, voiceproto.SessionConfig{
+			SessionID: "vs_gemini_ab",
+			EvidenceObserver: func(_ voiceproto.EvidenceTurnKey, sealed *voiceproto.SealedEvidence) {
+				cp := *sealed
+				observed = &cp
+				observedTextCopy = sealed.Text
+			},
+		})
+		sess.SetAutoTurnsAllowed(autoTurns)
+		var caps []string
+		if autoTurns {
+			caps = []string{voiceproto.CapabilityAutoTurns}
+		}
+		ready, err := sess.HandleHello(context.Background(), voiceproto.SessionHelloMessage{
+			V:            voiceproto.ProtocolVersion,
+			Type:         voiceproto.TypeSessionHello,
+			ClientKind:   voiceproto.ClientKindWeb,
+			Audio:        voiceproto.DefaultAudioFormat(),
+			Capabilities: caps,
+		})
+		if err != nil {
+			t.Fatalf("HandleHello: %v", err)
+		}
+		if err := sess.HandleInputStart(voiceproto.InputStartMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputStart, Epoch: ready.Epoch,
+			UtteranceID: "u_ab", StreamID: 1, Trigger: voiceproto.TriggerToggle, Audio: voiceproto.DefaultAudioFormat(),
+		}, "req_ab", ""); err != nil {
+			t.Fatalf("HandleInputStart: %v", err)
+		}
+		pcm := makeDeterministicPCM(0xAABBCCDD, voiceproto.DefaultAudioFormat(), 2)
+		bpf := voiceproto.DefaultAudioFormat().BytesPerFrame()
+		for i := range 2 {
+			if err := sess.HandleInputFrame(voiceproto.AudioFrame{
+				Version: voiceproto.ProtocolVersion, Kind: voiceproto.FrameKindInput,
+				StreamID: 1, Epoch: ready.Epoch, Sequence: uint64(i),
+				Payload: pcm[i*bpf : (i+1)*bpf],
+			}); err != nil {
+				t.Fatalf("HandleInputFrame: %v", err)
+			}
+		}
+		if _, err := sess.AdmitCommit(context.Background(), voiceproto.InputEndMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputEnd, Epoch: ready.Epoch,
+			UtteranceID: "u_ab", StreamID: 1, Disposition: voiceproto.InputDispositionCommit, Reason: voiceproto.InputEndEOF,
+		}); err != nil {
+			t.Fatalf("AdmitCommit: %v", err)
+		}
+		sess.RunQueuedTurns(context.Background(), nil, nil)
+		if observed != nil {
+			observed.Text = observedTextCopy
+		}
+		return disp, observed, ms.promptCapture
+	}
+
+	for _, autoTurns := range []bool{false, true} {
+		label := "autoTurns_false"
+		if autoTurns {
+			label = "autoTurns_true"
+		}
+		t.Run("CaseA_Grounded_"+label, func(t *testing.T) {
+			disp, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
+				Text: "Tell Build in Atlas the test passed",
+				Mode: providertest.EvidenceBeforeTool,
+			})
+			if ev == nil || !ev.Final || ev.Text != "Tell Build in Atlas the test passed" {
+				t.Fatalf("Session did not observe final grounded evidence: %+v", ev)
+			}
+			if got := disp.DispatchCalls("req_ab"); got != 1 {
+				t.Fatalf("DispatchCalls = %d, want 1", got)
+			}
+			dms := disp.SentDMs()
+			if len(dms) != 1 || dms[0].Recipient != "build" || dms[0].Body != "the test passed" {
+				t.Fatalf("SentDMs = %+v, want 1 DM to build with body 'the test passed'", dms)
+			}
+			pc.AssertPromptHygiene(t, "canary-zebra")
+		})
+
+		t.Run("CaseB_Unsupported_"+label, func(t *testing.T) {
+			_, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
+				Text: "what a nice day",
+				Mode: providertest.EvidenceBeforeTool,
+			})
+			if ev == nil || !ev.Final || ev.Text != "what a nice day" {
+				t.Fatalf("Session did not observe unrelated evidence: %+v", ev)
+			}
+			pc.AssertPromptHygiene(t, "canary-zebra")
+			t.Skip("G3a: awaiting Session.guardedSend enforcement (ptone/scion#12555); expected 0 dispatches and no guessed recipient")
+		})
+
+		t.Run("CaseB_NoEvidence_"+label, func(t *testing.T) {
+			_, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
+				Mode: providertest.EvidenceNever,
+			})
+			if ev == nil || ev.Final {
+				t.Fatalf("expected non-final missing evidence, got %+v", ev)
+			}
+			pc.AssertPromptHygiene(t, "canary-zebra")
+			t.Skip("G3a: awaiting Session.guardedSend enforcement (ptone/scion#12555); expected 0 dispatches when evidence is missing")
+		})
+	}
+}

@@ -41,11 +41,20 @@ type activityRecord struct {
 // committed audio utterance by the turn tag in the audio it received and
 // records the realtimeInput activity lifecycle per utterance.
 type activityServer struct {
-	mu        sync.Mutex
-	windows   []*activityRecord
-	cur       *activityRecord
-	malformed []string
-	toolCalls int
+	mu             sync.Mutex
+	windows        []*activityRecord
+	cur            *activityRecord
+	malformed      []string
+	toolCalls      int
+	evidenceScript *providertest.EvidenceScript
+	promptCapture  *providertest.PromptCapture
+}
+
+func (s *activityServer) setEvidence(script providertest.EvidenceScript) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := script
+	s.evidenceScript = &cp
 }
 
 func (s *activityServer) fail(msg string) {
@@ -54,7 +63,7 @@ func (s *activityServer) fail(msg string) {
 
 func startActivityServer(t *testing.T) (*activityServer, string) {
 	t.Helper()
-	as := &activityServer{}
+	as := &activityServer{promptCapture: &providertest.PromptCapture{}}
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := upgrader.Upgrade(w, r, nil)
@@ -67,7 +76,15 @@ func startActivityServer(t *testing.T) (*activityServer, string) {
 			if err := conn.ReadJSON(&raw); err != nil {
 				return
 			}
-			if _, ok := raw["setup"]; ok {
+			if setupRaw, ok := raw["setup"]; ok {
+				var sp setupPayload
+				if err := json.Unmarshal(setupRaw, &sp); err == nil && sp.SystemInstruction != nil {
+					for _, p := range sp.SystemInstruction.Parts {
+						if p.Text != "" {
+							as.promptCapture.RecordSystemInstruction(p.Text)
+						}
+					}
+				}
 				_ = conn.WriteJSON(map[string]any{"setupComplete": map[string]any{}})
 				continue
 			}
@@ -116,7 +133,15 @@ func startActivityServer(t *testing.T) (*activityServer, string) {
 				}
 				as.toolCalls++
 				id := as.toolCalls
+				evScript := as.evidenceScript
 				as.mu.Unlock()
+				if evScript != nil && evScript.Mode == providertest.EvidenceBeforeTool {
+					_ = conn.WriteJSON(map[string]any{
+						"serverContent": map[string]any{
+							"inputTranscription": map[string]any{"text": evScript.Text, "finished": true},
+						},
+					})
+				}
 				_ = conn.WriteJSON(map[string]any{
 					"toolCall": map[string]any{
 						"functionCalls": []map[string]any{{
@@ -181,8 +206,10 @@ func TestProviderConformance_Gemini(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = adapter.Close() })
 		return providertest.Subject{
-			Provider:    adapter,
-			VerifyTurns: as.verify,
+			Provider:          adapter,
+			VerifyTurns:       as.verify,
+			ConfigureEvidence: as.setEvidence,
+			PromptCapture:     as.promptCapture,
 		}
 	})
 }

@@ -246,6 +246,8 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 		callOrder        []string
 		donePayload      *serverResponsePayload
 		diag             = &voiceproto.EnvelopeDiagnostics{}
+		evKey            = voiceproto.EvidenceTurnKey{UtteranceID: req.UtteranceID}
+		evBucket         = voiceproto.NewEvidenceBucket(evKey, "openai_input_transcription")
 	)
 
 	getOrCreateCall := func(itemID, callID string) *assembledCall {
@@ -274,6 +276,9 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 	for envelopes := 0; ; envelopes++ {
 		ev, err := a.readEventLocked(ctx)
 		if err != nil {
+			if ctx.Err() != nil {
+				evBucket.Cancel()
+			}
 			phase := voiceproto.PlanPhaseFirstRead
 			if envelopes > 0 {
 				phase = voiceproto.PlanPhaseLaterRead
@@ -307,6 +312,17 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 		}
 
 		switch ev.Type {
+		case "input_audio_buffer.committed":
+			if ev.ItemID != "" {
+				evBucket.SetCommittedItemID(ev.ItemID)
+			}
+
+		case "conversation.item.input_audio_transcription.delta":
+			_ = evBucket.AddInput(evKey, ev.ItemID, ev.Delta, false, time.Now())
+
+		case "conversation.item.input_audio_transcription.completed":
+			_ = evBucket.AddInput(evKey, ev.ItemID, ev.Transcript, true, time.Now())
+
 		case "error":
 			a.resetConnLocked()
 			tagged := a.tagPlanPhase(ctx, voiceproto.PlanPhaseLaterRead, fmt.Errorf("%w: upstream error event during planning", voiceproto.ErrProviderUnavailable))
@@ -518,7 +534,20 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 			}
 		}
 
-		return voiceproto.ProviderPlan{ToolCall: call}, nil
+		// Drain for conversation.item.input_audio_transcription.completed if
+		// configured and not yet received (design §2.2).
+		responseDoneAt := time.Now()
+		if a.cfg.EvidenceWaitTimeout > 0 && !evBucket.HasFinal() {
+			if err := a.drainInputEvidenceLocked(ctx, evKey, evBucket, responseDoneAt); err != nil {
+				return voiceproto.ProviderPlan{}, err
+			}
+		}
+		sealedEv := evBucket.Seal(time.Now())
+
+		return voiceproto.ProviderPlan{
+			ToolCall: call,
+			Evidence: sealedEv.ToInputEvidence(),
+		}, nil
 	}
 
 	// No-tool DirectReply path: gate through shared provider-neutral clarification check.
@@ -1303,6 +1332,81 @@ func (a *Adapter) readEventLocked(ctx context.Context) (serverEvent, error) {
 		return serverEvent{}, classifyIOError(ctx, err, fromCtx)
 	}
 	return ev, nil
+}
+
+// drainInputEvidenceLocked reads trailing events after response.done until
+// conversation.item.input_audio_transcription.completed for the committed item
+// arrives or EvidenceWaitTimeout elapses (design §2.2). Events from
+// priorResponseIDs or mismatched item_id are dropped. On drain timeout, the
+// poisoned WebSocket connection is reset and the bucket seals without promoting
+// partial text to final.
+func (a *Adapter) drainInputEvidenceLocked(ctx context.Context, evKey voiceproto.EvidenceTurnKey, bucket *voiceproto.EvidenceBucket, responseDoneAt time.Time) error {
+	drainDeadline := responseDoneAt.Add(a.cfg.EvidenceWaitTimeout)
+	fromCtx := false
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(drainDeadline) {
+		drainDeadline = ctxDeadline
+		fromCtx = true
+	}
+	for !bucket.HasFinal() {
+		if err := ctx.Err(); err != nil {
+			bucket.Cancel()
+			a.resetConnLocked()
+			return err
+		}
+		if a.conn == nil || !time.Now().Before(drainDeadline) {
+			if fromCtx {
+				bucket.Cancel()
+				a.resetConnLocked()
+				return context.DeadlineExceeded
+			}
+			return nil
+		}
+		if err := a.conn.SetReadDeadline(drainDeadline); err != nil {
+			a.resetConnLocked()
+			return nil
+		}
+		stopWatch := a.watchContextCancel(ctx, a.conn)
+		var ev serverEvent
+		err := a.conn.ReadJSON(&ev)
+		stopWatch()
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				bucket.Cancel()
+				a.resetConnLocked()
+				return ctxErr
+			}
+			if fromCtx {
+				var netErr net.Error
+				if errors.As(err, &netErr) && netErr.Timeout() {
+					bucket.Cancel()
+					a.resetConnLocked()
+					return context.DeadlineExceeded
+				}
+			}
+			a.resetConnLocked()
+			return nil
+		}
+		evRespID := eventResponseID(ev)
+		if evRespID != "" && a.priorResponseIDs[evRespID] {
+			continue
+		}
+		switch ev.Type {
+		case "input_audio_buffer.committed":
+			if ev.ItemID != "" {
+				bucket.SetCommittedItemID(ev.ItemID)
+			}
+		case "conversation.item.input_audio_transcription.delta":
+			_ = bucket.AddInput(evKey, ev.ItemID, ev.Delta, false, time.Now())
+		case "conversation.item.input_audio_transcription.completed":
+			_ = bucket.AddInput(evKey, ev.ItemID, ev.Transcript, true, time.Now())
+			if bucket.HasFinal() {
+				bucket.SetProposalToFinalWait(time.Since(responseDoneAt))
+				_ = a.conn.SetReadDeadline(time.Time{})
+				return nil
+			}
+		}
+	}
+	return nil
 }
 
 func (a *Adapter) effectiveDeadline(ctx context.Context) (time.Time, bool) {
