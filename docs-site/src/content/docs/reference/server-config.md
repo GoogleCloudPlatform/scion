@@ -63,7 +63,7 @@ Controls the central Hub API server.
 | `gcp_project_id` | string | | The Hub's GCP project. Layer-0, read once at startup: set it in `settings.yaml` (`server.hub.gcp_project_id`) or with `SCION_SERVER_HUB_GCPPROJECTID`, which wins over the file. A legacy `server.yaml` `hub.gcpProjectId` is read only when `settings.yaml` has no `server` key: a `settings.yaml` with a `server` block replaces `server.yaml` as a whole (see [Which GCP project the Hub uses](#which-gcp-project-the-hub-uses)). Used as the project for service account minting and as the Policy Troubleshooter quota project; when it is unset, both use the project of the GCP metadata server on GCE, GKE or Cloud Run. It is also the export project of the Hub's own metrics and traces, and turns metrics export on when [`observability.metrics_enabled`](#observability-export-serverhubobservability) is unset. Not editable in the admin UI, and refused by `PUT /api/v1/admin/server-config` in every mode, workstation included (`GET` leaves it out), because it selects the service account minting project. See [Which GCP project the Hub uses](#which-gcp-project-the-hub-uses). |
 | `gcp_ambient_identity` | bool | mode default | Controls whether the Hub probes ambient GCP Application Default Credentials at startup for GCP agent identity features (token generation, service-account minting, and Policy Troubleshooter `actAs` checks). When unset: defaults to `false` on workstation Hubs and test-class Hubs (`server.hub.class: test`), and `true` on other hosted Hubs (logging a prominent startup warning when ambient credentials are auto-detected and used). Set explicitly to `true` or `false` in `settings.yaml` or via `SCION_SERVER_HUB_GCPAMBIENTIDENTITY` to override the default in any mode. Layer-0, read once at startup; refused by `PUT /api/v1/admin/server-config` in every mode and omitted from `GET`. See [Running a credential-free local or test Hub](#running-a-credential-free-local-or-test-hub). |
 | `observability` | object | | Switches for the Hub's own metrics and trace export. See [Observability export](#observability-export-serverhubobservability). |
-| `branding` | object | | Hub-wide UI branding and white-labeling settings (`name`, `short_name`, `subtitle`, `attribution`, `corners`, `font_sans`, `logo`, `icons`, `accent_color`, `palette`). Live-applied Layer-1 section; refused to user access tokens. See [Branding & White-Labeling](/scion/hosted/single-node/branding/). |
+| `branding` | object | | Hub-wide UI appearance and branding settings (`name`, `short_name`, `subtitle`, `attribution`, `corners`, `font_sans`, `agent_avatars`, `agent_avatar_motion`, `agent_harness_badge`, `agent_model_badge`, `logo`, `icons`, `harness_icons`, `accent_color`, `palette_mode`, `palette`). Live-applied Layer-1 section; refused to user access tokens. See [Appearance & Branding](/scion/hosted/single-node/branding/). |
 | `gcp_iam_check_mode` | string | `"off"` | Controls whether IAM `actAs` permission is checked when binding a GCP service account to an agent. Supported values: `"off"` (no check; default) or `"enforce"` (uses Policy Troubleshooter to enforce `iam.serviceAccounts.actAs`). `"enforce"` is strongly recommended for any Hub where agents receive GCP identities; see the caution under [GCP IAM Check Mode](#gcp-iam-check-mode) for what `"off"` permits. See the security/permissions reference for details on roles and caches. |
 | `gcp_iam_deny_unknown_policy` | string | `"fail-open"` | Behavior when Policy Troubleshooter cannot evaluate deny policies (e.g. if the Hub lacks org-level reviewer roles). Supported values: `"fail-open"` (allow if no explicit deny is found; default) or `"fail-closed"` (treat as indeterminate and deny). |
 | `read_timeout` | duration | `"30s"` | HTTP read timeout. |
@@ -1709,6 +1709,24 @@ No plugin reads `public_url` yet. The current Slack, Teams, Telegram (default V2
 
 **Security:** plugin API calls are HMAC-signed, but with an `http://` value off loopback they travel unencrypted.
 
+#### Plugin Subprocess Environment (`server.plugins.broker.<name>.env_allowlist`)
+
+Hub-managed message-broker plugins (`server.plugins.broker.<name>`) do **not** inherit the Hub process's full host environment. Each plugin subprocess receives only a minimal base environment (`PATH`, `HOME`, `TMPDIR`, `TZ`, `LANG`, `LC_ALL`, `LC_CTYPE`, `SSL_CERT_FILE`, `SSL_CERT_DIR`) when set on the Hub. Credentials, tokens, Hub configuration, and proxy variables (`HTTP_PROXY`/`HTTPS_PROXY`) are excluded by default.
+
+To forward additional Hub process environment variables to a specific plugin, list their names (POSIX identifiers matching `^[A-Za-z_][A-Za-z0-9_]*$`, never `KEY=VALUE`) under `server.plugins.broker.<name>.env_allowlist`:
+
+```yaml
+server:
+  plugins:
+    broker:
+      slack:
+        env_allowlist:
+          - HTTPS_PROXY
+          - NO_PROXY
+```
+
+Invalid entries are rejected by schema validation (and ignored with a warning if encountered at runtime). Layer-0 operator-only setting; restart required.
+
 ### Web Base URL
 
 The web server's base URL is the base of the OAuth redirect URI (`<base URL>/auth/callback/<provider>`), decides whether the session cookie is marked `Secure`, and is sent to the browser client. It is resolved once at startup, from operator inputs only:
@@ -2024,7 +2042,7 @@ Settings that can be changed at runtime and are shared across all replicas. Stor
 | `federation` | `enabled`, `trusted_issuers[]`, `algorithms`, `refresh_interval`, `debounce_interval` |
 | `endpoints` | `hub.public_url`, `hub.hub_name`, `hub.monitoring_dashboard_url`, `hub.content_url`, `hub.content_url_allow_same_site`, `image_registry` |
 | `hub_observability` | `hub.observability.metrics_enabled`, `hub.observability.tracing_enabled` (restart required) |
-| `branding` | `hub.branding.*` (name, short_name, subtitle, attribution, corners, font_sans, logo, icons, accent_color, palette; live-applied, refused to user access tokens; see [Branding & White-Labeling](/scion/hosted/single-node/branding/)) |
+| `branding` | `hub.branding.*` (`name`, `short_name`, `subtitle`, `attribution`, `corners`, `font_sans`, `agent_avatars`, `agent_avatar_motion`, `agent_harness_badge`, `agent_model_badge`, `logo`, `icons`, `harness_icons`, `accent_color`, `palette_mode`, `palette`; live-applied, refused to user access tokens; see [Appearance & Branding](/scion/hosted/single-node/branding/)) |
 | `github_app` | `app_id`, `api_base_url`, `webhooks_enabled`, `installation_url`, `private_key_path`, `app_slug`, `command_mention_aliases` |
 | `notifications` | `notification_channels[]` |
 | `project_defaults` | `default_scratchpad` |
