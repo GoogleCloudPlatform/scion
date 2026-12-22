@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
@@ -78,7 +79,7 @@ var functionWords = setOf(
 	"he", "she", "him", "his", "her", "you", "your",
 	// Attribution frames.
 	"said", "says", "say", "replied", "replies", "reply", "wrote", "writes", "write",
-	"asked", "told", "agent", "project", "yes",
+	"asked", "told", "agent", "project",
 	// Prepositions and conjunctions.
 	"of", "to", "in", "on", "at", "by", "for", "from", "with", "about", "than", "and", "or", "but", "so",
 	// The offer frame.
@@ -102,6 +103,39 @@ func foldWords(s string) []string {
 	s = meridiemDotsRE.ReplaceAllString(s, "${1}m")
 	return wordRE.FindAllString(s, -1)
 }
+
+// ungroundedRune finds a rune that is not a letter, number, mark, space or one
+// of a few plain punctuation marks (after NFKC) and that the cited reply does
+// not itself contain. It stops symbols and emoji (a check mark, a thumbs up)
+// from carrying a claim the words do not make.
+func ungroundedRune(answer string, facts Facts) (rune, bool) {
+	citedRunes := map[rune]bool{}
+	for _, f := range facts.Facts {
+		if f.Kind != FactReply {
+			continue
+		}
+		for _, src := range append([]string{f.QuotedText}, f.Mentions...) {
+			for _, r := range norm.NFKC.String(src) {
+				citedRunes[r] = true
+			}
+		}
+	}
+	for _, r := range norm.NFKC.String(answer) {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) || unicode.IsSpace(r):
+		case strings.ContainsRune(plainPunctuation, r):
+		case citedRunes[r]:
+		default:
+			return r, true
+		}
+	}
+	return 0, false
+}
+
+// plainPunctuation is the only non-word characters an answer may use without
+// the reply having them. Typographic quotes and dashes are included because
+// NFKC does not fold them.
+const plainPunctuation = ".,?!'\"-:;\u2019\u2018\u201c\u201d\u2013\u2014"
 
 func isASCII(s string) bool {
 	for i := 0; i < len(s); i++ {
@@ -173,6 +207,9 @@ func ValidateGrounded(answer string, facts Facts, _ GroundingContext) []Violatio
 				allowed[w] = true
 			}
 		}
+	}
+	if r, bad := ungroundedRune(text, facts); bad {
+		out = append(out, Violation{"V1", "symbol not in the cited reply " + fmt.Sprintf("%q", r)})
 	}
 	for _, w := range foldWords(text) {
 		if !isASCII(w) {

@@ -54,6 +54,23 @@ func TestValidateGrounded_ExtractiveRule(t *testing.T) {
 		{"offer frame", by3, "They said by three. Want me to check with them?", false},
 		{"non-ASCII word that the reply itself has", "caf\u00e9 at three", "The designer said caf\u00e9 at three.", false},
 
+		// Review 6: an affirmation is not a grounded word, and symbols carry claims.
+		{"bare yes", by3, "Yes.", true},
+		{"yes with attribution", by3, "Yes, the designer said by three.", true},
+		{"check mark emoji", by3, "The designer said by three. \u2705", true},
+		{"thumbs up", by3, "The designer said by three. \U0001F44D", true},
+		{"heavy check mark", by3, "The designer said \u2714", true},
+		{"check mark", by3, "The designer said by three \u2713", true},
+		{"ballot box with check", by3, "The designer said by three \u2611", true},
+		{"party popper", by3, "The designer said by three \U0001F389", true},
+		{"arrow", by3, "The designer said by three \u2192", true},
+		{"ascii smiley", by3, "The designer said by three =)", true},
+		{"percent signs", by3, "The designer said by three % %", true},
+		{"zero-width joiner", by3, "The designer said by three\u200d", true},
+		{"symbol that the reply itself has", "ship it \u2705 by three", "The designer said by three \u2705", false},
+		{"plain punctuation with ungrounded words", by3, "The designer said: \u201cI expect it by three\u201d \u2014 it's, ok? Well, yes; fine!", true},
+		{"plain punctuation only", by3, "The designer said: \u201cI expect it by three,\u201d - by three; by three? by three!", false},
+
 		// Review 5: day, date and time words outside any list.
 		{"ordinal date", by3, "The designer said by the fifteenth.", true},
 		{"weekday abbreviation", by3, "The designer said by Fri.", true},
@@ -142,5 +159,13 @@ func TestValidateGrounded_OnlyCitedLabelsAreSpeakable(t *testing.T) {
 	f.KnownNames = []string{"designer", "builder"}
 	if vs := ValidateGrounded("The builder said by three.", f, GroundingContext{}); !containsRule(vs, "V1") || !containsRule(vs, "V2") {
 		t.Fatalf("got %v, want V1 and V2", vs)
+	}
+}
+
+// With nothing cited, a bare affirmation has nothing to repeat and is rejected.
+func TestValidateGrounded_BareYesAgainstEmptyResult(t *testing.T) {
+	empty := Facts{Status: StatusEmpty, KnownNames: []string{"designer"}}
+	if vs := ValidateGrounded("Yes.", empty, GroundingContext{}); !containsRule(vs, "V1") {
+		t.Fatalf("got %v, want V1", vs)
 	}
 }
