@@ -42,6 +42,10 @@ var (
 		regexp.MustCompile(`\b(?:read|saw|seen|looked at|opened|viewed|reviewed|received|replied|answered|responded|acknowledged|confirmed|working on)\b`),
 	}
 
+	// futureNotifyRe matches a promise to report later ("I'll let you know when
+	// they reply / read it"), which is not a claim that it already happened.
+	futureNotifyRe = regexp.MustCompile(`\bi(?:'ll| will| shall) (?:let you know|tell you|notify you|update you)(?: (?:when|once|if|as soon as))? (?:they|he|she|it|the agent|someone)\b[^.!?;]*`)
+
 	projectClauseRe = regexp.MustCompile(`\bin (?:the )?project ([a-z0-9][a-z0-9_-]*(?: [a-z0-9_-]+)*?)(?:$|[,.;!?]| (?:and|with|about|for|so|but|now|right)\b)|\bin the ([a-z0-9][a-z0-9_-]*(?: [a-z0-9_-]+)*?) project\b`)
 	// targetClauseRe captures the words after "to" up to a boundary word.
 	targetClauseRe = regexp.MustCompile(`\b(?:sent|send|sending|message[d]?|passed|pass|forwarded|forward|relayed|relay|routed|route|delivered|deliver|dispatched|dispatch)\b[^.!?;]{0,40}?\bto ((?:[a-z0-9_-]+ ?){1,6})`)
@@ -77,7 +81,10 @@ func labelTokens(s string) []string {
 // returns or logs transcript content.
 func acceptedConflictReason(receipt voiceproto.ToolResultMessage, providerText string, directory []voiceproto.DirectoryAgent) InvariantReason {
 	text := strings.ToLower(strings.NewReplacer("’", "'", "‘", "'").Replace(providerText))
-	text = strings.ReplaceAll(text, "don't worry", "")
+	for _, phrase := range []string{"don't worry", "do not worry", "not to worry"} {
+		text = strings.ReplaceAll(text, phrase, "")
+	}
+	text = futureNotifyRe.ReplaceAllString(text, "")
 	for _, re := range falseOutcomeRes {
 		if re.MatchString(text) {
 			return InvariantReasonFalseOutcomeClaim

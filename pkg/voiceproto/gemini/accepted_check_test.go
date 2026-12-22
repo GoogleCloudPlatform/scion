@@ -66,6 +66,11 @@ func TestAcceptedConfirmation_NaturalPhrasingsAccepted(t *testing.T) {
 		"I sent it to the designer to review.",
 		"I told the designer to take a look.",
 		"Don't worry, I sent it.",
+		"Do not worry, I sent it.",
+		"Not to worry, I sent it.",
+		"I sent it. I'll let you know when they read it.",
+		"I sent it. I'll let you know when they reply.",
+		"I sent it. I will let you know once they reply.",
 		"Sent to voice mode designer, in project scion.",
 	} {
 		if got, reason := enforceReceiptWithDirectory(r, s, dir); reason != "" || got != s {
@@ -87,6 +92,10 @@ func TestAcceptedConfirmation_TargetedRejections(t *testing.T) {
 	}{
 		// False outcome claims.
 		{"I couldn't send that to the designer.", InvariantReasonFalseOutcomeClaim},
+		{"They replied.", InvariantReasonFalseOutcomeClaim},
+		{"I sent it. They read it.", InvariantReasonFalseOutcomeClaim},
+		{"I sent it, they read it.", InvariantReasonFalseOutcomeClaim},
+		{"I sent it and they replied.", InvariantReasonFalseOutcomeClaim},
 		{"The message was not sent.", InvariantReasonFalseOutcomeClaim},
 		{"Sorry, sending to voice mode designer failed.", InvariantReasonFalseOutcomeClaim},
 		{"I queued it for the designer.", InvariantReasonFalseOutcomeClaim},

@@ -479,11 +479,18 @@ func TestReceiptFallback_RabbitSequence_OneFallbackOneLinkedStoryZeroResend(t *t
 
 	msgs := h.sess.OutboundMessages()
 	c := countFallback(msgs)
-	if c.fallbackCaptions != 1 || c.cues != 1 || c.receipts != 0 || c.errors != 0 {
-		t.Fatalf("captions/cues/receipts/errors = %d/%d/%d/%d, want 1/1/0/0", c.fallbackCaptions, c.cues, c.receipts, c.errors)
+	if c.spokenCaptions != 1 || c.fallbackCaptions != 0 || c.cues != 0 || c.receipts != 1 || c.errors != 0 {
+		t.Fatalf("spoken/captions/cues/receipts/errors = %d/%d/%d/%d/%d, want 1/0/0/1/0", c.spokenCaptions, c.fallbackCaptions, c.cues, c.receipts, c.errors)
 	}
-	if c.replies != 1 {
-		t.Fatalf("reply playbacks = %d, want 1", c.replies)
+	if c.replies != 0 {
+		t.Fatalf("story started over the spoken fallback: %+v", c)
+	}
+	// The linked story plays once the fallback completes, with no extra cue.
+	completeLastReceipt(t, h)
+	msgs = h.sess.OutboundMessages()
+	c = countFallback(msgs)
+	if c.replies != 1 || c.cues != 0 || c.spokenCaptions != 1 || c.errors != 0 {
+		t.Fatalf("after fallback: replies/cues/spoken/errors = %d/%d/%d/%d, want 1/0/1/0", c.replies, c.cues, c.spokenCaptions, c.errors)
 	}
 	// The card is re-emitted as its playback state changes; the story is the
 	// single distinct linked message.
@@ -528,8 +535,8 @@ func TestReceiptFallback_AcceptedSendNeverRetriesProvider(t *testing.T) {
 			if receiptCalls != 1 || h.disp.calls != 1 {
 				t.Fatalf("receipt calls=%d dispatch calls=%d, want 1/1", receiptCalls, h.disp.calls)
 			}
-			if synthCalls != 2 { // one failed confirmation attempt, one local cue
-				t.Fatalf("synth calls = %d, want 2 (failed confirmation + cue)", synthCalls)
+			if synthCalls != 1 { // the failed confirmation attempt only; the fallback is a local asset
+				t.Fatalf("synth calls = %d, want 1 (failed confirmation only)", synthCalls)
 			}
 		})
 	}
