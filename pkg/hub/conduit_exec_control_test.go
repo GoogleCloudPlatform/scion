@@ -472,6 +472,68 @@ func TestAgentExecClient_CommandRunOwnerGate(t *testing.T) {
 	assert.Equal(t, int32(1), ca.rpcs.Load())
 }
 
+// TestApplyAgentExperiments_ArtifactsApps verifies hub.artifacts_apps is
+// forwarded in SCION_HUB_EXPERIMENTS and sciontool enables exec routes only on
+// non-shell agent containers (SEC-12474-1).
+func TestApplyAgentExperiments_ArtifactsApps(t *testing.T) {
+	env := map[string]string{}
+	cls := map[string]api.EnvKind{}
+	applyAgentExperiments(env, &cls, []string{conduitExperiment, experiments.ArtifactsApps, experiments.K8sNFSHome})
+	assert.Equal(t, "hub.conduit,hub.artifacts_apps", env[envHubExperiments])
+	if runtime.GOOS == "linux" {
+		assert.True(t, control.ExecEnabled(func(k string) string {
+			if k == "SCION_HARNESS" {
+				return "claude"
+			}
+			return env[k]
+		}), "non-shell agent must enable exec routes from hub.artifacts_apps")
+		assert.False(t, control.ExecEnabled(func(k string) string {
+			if k == "SCION_HARNESS" {
+				return "shell"
+			}
+			return env[k]
+		}), "shell execution container must not gain exec routes from hub.artifacts_apps alone")
+	}
+}
+
+// TestAgentExecClient_ArtifactAppOwnerGate verifies the Hub gate split for
+// execOwnerArtifactApp (SEC-12474-1): requires hub.artifacts_apps +
+// hub.conduit + conduitRoutable(), succeeds on non-shell targets even when
+// hub.exec_schedules is off, and refuses shell execution containers before
+// sending (ErrArtifactAppTargetIsShell).
+func TestAgentExecClient_ArtifactAppOwnerGate(t *testing.T) {
+	f := newPTYConduitFixture(t)
+	c := &execCapture{}
+	ca := f.startControlAgentWithOptions(t, f.public.URL, true, execControlOptions(t), c.wrap)
+	ctx := context.Background()
+
+	// 1. hub.artifacts_apps off -> ErrArtifactAppsDisabled, nothing sent.
+	setHubExperiments(t, f.srv, map[string]bool{conduitExperiment: true, experiments.ArtifactsApps: false})
+	_, err := f.srv.StartAgentExecRun(ctx, execOwnerArtifactApp, f.launched.ID, f.launched.RunID, execStartReq("true"))
+	require.ErrorIs(t, err, ErrArtifactAppsDisabled)
+	assert.Zero(t, ca.rpcs.Load())
+
+	// 2. hub.artifacts_apps on, non-shell agent -> succeeds even with hub.exec_schedules OFF.
+	setHubExperiments(t, f.srv, map[string]bool{conduitExperiment: true, experiments.ArtifactsApps: true, experiments.ExecSchedules: false})
+	req := execStartReq("true")
+	req.Workdir = "~"
+	res, err := f.srv.StartAgentExecRun(ctx, execOwnerArtifactApp, f.launched.ID, f.launched.RunID, req)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusAccepted, res.Status)
+	assert.Equal(t, agentcontrol.ExecStateRunning, res.State)
+	assert.Equal(t, int32(1), ca.rpcs.Load())
+
+	// 3. Mark target as a shell execution container -> ErrArtifactAppTargetIsShell, nothing sent.
+	ag, err := f.srv.store.GetAgent(ctx, f.launched.ID)
+	require.NoError(t, err)
+	ag.HarnessConfig = "shell"
+	require.NoError(t, f.srv.store.UpdateAgent(ctx, ag))
+
+	_, err = f.srv.StartAgentExecRun(ctx, execOwnerArtifactApp, f.launched.ID, f.launched.RunID, execStartReq("true"))
+	require.ErrorIs(t, err, ErrArtifactAppTargetIsShell)
+	assert.Equal(t, int32(1), ca.rpcs.Load(), "shell target must be refused before any RPC is sent")
+}
+
 // TestApplyAgentExperiments_ExecSchedules: the launch flag is sent to the
 // agent in SCION_HUB_EXPERIMENTS.
 func TestApplyAgentExperiments_ExecSchedules(t *testing.T) {
@@ -560,6 +622,7 @@ func TestExecControlCallers(t *testing.T) {
 		"action_exec.go":          true,
 		"command_run_exec.go":     true,
 		"conduit_exec_control.go": true,
+		"deps_artifactapps.go":    true,
 		"scheduled_exec_fire.go":  true,
 	}
 	fset := token.NewFileSet()
@@ -588,6 +651,11 @@ func TestExecControlCallers(t *testing.T) {
 				case "execOwnerScheduled":
 					if name != "action_exec.go" && name != "conduit_exec_control.go" {
 						t.Errorf("%s: %s refers to execOwnerScheduled; only action_exec.go may use it",
+							fset.Position(x.Pos()), name)
+					}
+				case "execOwnerArtifactApp":
+					if name != "deps_artifactapps.go" && name != "conduit_exec_control.go" {
+						t.Errorf("%s: %s refers to execOwnerArtifactApp; only deps_artifactapps.go may use it",
 							fset.Position(x.Pos()), name)
 					}
 				}

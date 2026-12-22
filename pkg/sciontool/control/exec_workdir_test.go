@@ -84,6 +84,55 @@ func TestExecEnabled_CommandRequests_ShellOnly(t *testing.T) {
 	}
 }
 
+func TestExecEnabled_ArtifactsApps_NonShellOnly(t *testing.T) {
+	cases := []struct {
+		name string
+		env  map[string]string
+		want bool
+	}{
+		{
+			name: "LLM harness with artifacts_apps enables exec routes",
+			env: map[string]string{
+				EnvHubExperiments: "hub.conduit," + ExperimentArtifactsApps,
+				"SCION_HARNESS":   "claude",
+			},
+			want: true,
+		},
+		{
+			name: "unset harness with artifacts_apps enables exec routes",
+			env: map[string]string{
+				EnvHubExperiments: "hub.conduit," + ExperimentArtifactsApps,
+			},
+			want: true,
+		},
+		{
+			name: "shell harness with artifacts_apps alone never enables exec routes (SEC-12474-1)",
+			env: map[string]string{
+				EnvHubExperiments: "hub.conduit," + ExperimentArtifactsApps,
+				"SCION_HARNESS":   state.ShellHarnessName,
+			},
+			want: false,
+		},
+		{
+			name: "shell harness with both artifacts_apps and command_requests enables via command_requests",
+			env: map[string]string{
+				EnvHubExperiments: "hub.conduit," + ExperimentArtifactsApps + "," + ExperimentCommandRequests,
+				"SCION_HARNESS":   state.ShellHarnessName,
+			},
+			want: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ExecEnabled(func(k string) string { return tc.env[k] })
+			if got != tc.want {
+				t.Fatalf("ExecEnabled() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestExecHandler_AdvertisesWorkdirFeature(t *testing.T) {
 	f := newExecFixture(t)
 	if !slices.Contains(f.h.Features(), agentcontrol.FeatureExecWorkdir) {

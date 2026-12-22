@@ -56,6 +56,21 @@ const (
 	// Requires hub.command_requests + hub.conduit + conduitRoutable() and
 	// refuses any target that is not a shell execution container (AC-S2).
 	execOwnerCommandRun execRunOwner = "command_run"
+	// execOwnerArtifactApp is the interactive artifact app deterministic
+	// action handler executor (ptone/scion#12474).
+	// Requires hub.artifacts_apps + hub.conduit + conduitRoutable() and
+	// refuses any target that is a shell execution container.
+	execOwnerArtifactApp execRunOwner = "artifact_app"
+)
+
+// execTargetPolicy defines the container-kind constraint enforced by
+// callAgentExec before any Conduit RPC is sent.
+type execTargetPolicy int
+
+const (
+	execTargetAny execTargetPolicy = iota
+	execTargetShellOnly
+	execTargetNonShellOnly
 )
 
 // ErrExecSchedulesDisabled: exec-start was not sent because the hub gate
@@ -72,6 +87,15 @@ var ErrCommandRequestsDisabled = errors.New("agent exec: command requests are di
 // ErrCommandRunTargetNotShell: exec-start for an approved command run was
 // refused because the target agent is not a shell execution container (AC-S2).
 var ErrCommandRunTargetNotShell = errors.New("agent exec: command run target is not an execution container")
+
+// ErrArtifactAppsDisabled: exec-start for an interactive artifact app handler
+// was not sent because hub.artifacts_apps or hub.conduit is off, or conduit is
+// not routable.
+var ErrArtifactAppsDisabled = errors.New("agent exec: interactive artifact apps are disabled on this hub")
+
+// ErrArtifactAppTargetIsShell: exec-start for an interactive artifact app
+// handler was refused because the target agent is a shell execution container.
+var ErrArtifactAppTargetIsShell = errors.New("agent exec: interactive artifact app target is a shell execution container")
 
 // ErrAgentExecWorkdirUnsupported: exec-start carried a non-empty workdir, but
 // the target agent's Conduit session did not advertise agentcontrol.FeatureExecWorkdir.
@@ -132,17 +156,23 @@ func (e *AgentExecLaunchChangedError) Unwrap() error { return ErrAgentExecLaunch
 //   - otherwise the store, router or session error. A timeout or drop after
 //     send is ambiguous: the run may have started.
 func (s *Server) StartAgentExecRun(ctx context.Context, owner execRunOwner, agentID, launchID string, req agentcontrol.ExecStartRequest) (agentcontrol.ExecResult, error) {
-	var requireShell bool
+	var targetPolicy execTargetPolicy
 	switch owner {
 	case execOwnerScheduled:
 		if !s.execSchedulesEnabled() || !s.conduitRoutable() {
 			return agentcontrol.ExecResult{}, ErrExecSchedulesDisabled
 		}
+		targetPolicy = execTargetAny
 	case execOwnerCommandRun:
 		if !s.experimentEnabled(experiments.CommandRequests) || !s.experimentEnabled(conduitExperiment) || !s.conduitRoutable() {
 			return agentcontrol.ExecResult{}, ErrCommandRequestsDisabled
 		}
-		requireShell = true
+		targetPolicy = execTargetShellOnly
+	case execOwnerArtifactApp:
+		if !s.experimentEnabled(experiments.ArtifactsApps) || !s.experimentEnabled(conduitExperiment) || !s.conduitRoutable() {
+			return agentcontrol.ExecResult{}, ErrArtifactAppsDisabled
+		}
+		targetPolicy = execTargetNonShellOnly
 	default:
 		return agentcontrol.ExecResult{}, fmt.Errorf("agent exec: unknown exec run owner %q", owner)
 	}
@@ -167,7 +197,7 @@ func (s *Server) StartAgentExecRun(ctx context.Context, owner execRunOwner, agen
 	if req.Workdir != "" {
 		requireFeatures = append(requireFeatures, agentcontrol.FeatureExecWorkdir)
 	}
-	status, resp, err := s.callAgentExec(ctx, agentID, launchID, requireShell, agentcontrol.RouteExecStart, body, requireFeatures...)
+	status, resp, err := s.callAgentExec(ctx, agentID, launchID, targetPolicy, agentcontrol.RouteExecStart, body, requireFeatures...)
 	if err != nil {
 		return agentcontrol.ExecResult{}, err
 	}
@@ -192,7 +222,7 @@ func (s *Server) AgentExecRunStatus(ctx context.Context, agentID, launchID, runI
 	if err != nil {
 		return agentcontrol.ExecResult{}, err
 	}
-	status, resp, err := s.callAgentExec(ctx, agentID, launchID, false, agentcontrol.RouteExecStatus, body)
+	status, resp, err := s.callAgentExec(ctx, agentID, launchID, execTargetAny, agentcontrol.RouteExecStatus, body)
 	if err != nil {
 		return agentcontrol.ExecResult{}, err
 	}
@@ -205,7 +235,7 @@ func (s *Server) AgentExecRunStatus(ctx context.Context, agentID, launchID, runI
 // incarnation facts (callAgentControlPinned), so the call can reach only a
 // session of launch launchID, locally or through another relay, never a
 // replacement incarnation.
-func (s *Server) callAgentExec(ctx context.Context, agentID, launchID string, requireShell bool, route string, body []byte, requireFeatures ...string) (int, []byte, error) {
+func (s *Server) callAgentExec(ctx context.Context, agentID, launchID string, targetPolicy execTargetPolicy, route string, body []byte, requireFeatures ...string) (int, []byte, error) {
 	if launchID == "" {
 		return 0, nil, &AgentExecLaunchChangedError{AgentID: agentID}
 	}
@@ -219,8 +249,15 @@ func (s *Server) callAgentExec(ctx context.Context, agentID, launchID string, re
 		// nothing is sent.
 		return 0, nil, store.ErrNotFound
 	}
-	if requireShell && !isShellAgent(agent) {
-		return 0, nil, ErrCommandRunTargetNotShell
+	switch targetPolicy {
+	case execTargetShellOnly:
+		if !isShellAgent(agent) {
+			return 0, nil, ErrCommandRunTargetNotShell
+		}
+	case execTargetNonShellOnly:
+		if isShellAgent(agent) {
+			return 0, nil, ErrArtifactAppTargetIsShell
+		}
 	}
 	if agent.RunID != launchID {
 		return 0, nil, &AgentExecLaunchChangedError{AgentID: agentID}
