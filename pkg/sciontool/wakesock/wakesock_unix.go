@@ -60,6 +60,16 @@ func randomStageName() (string, error) {
 
 // Listen binds a Unix domain datagram socket at sockPath and invokes onByte
 // with the first byte of every received datagram.
+func Listen(sockPath string, opts Options, onByte func(byte)) (io.Closer, error) {
+	return ListenDatagram(sockPath, opts, 16, func(payload []byte) {
+		if len(payload) > 0 && onByte != nil {
+			onByte(payload[0])
+		}
+	})
+}
+
+// ListenDatagram binds a Unix domain datagram socket at sockPath and invokes
+// onDatagram with a copy of each received datagram (up to maxBytes).
 //
 // All staging, permission/ownership changes, rename, and Close cleanup are
 // performed relative to pinned directory file descriptors (`O_NOFOLLOW |
@@ -67,9 +77,12 @@ func randomStageName() (string, error) {
 // `fchownat(AT_SYMLINK_NOFOLLOW)` + `renameat` + `unlinkat`) so path swaps in
 // the agent-owned parent directory cannot redirect root operations. Fails
 // closed if `/proc/self/fd` is unavailable.
-func Listen(sockPath string, opts Options, onByte func(byte)) (io.Closer, error) {
+func ListenDatagram(sockPath string, opts Options, maxBytes int, onDatagram func([]byte)) (io.Closer, error) {
 	if sockPath == "" {
 		return nil, fmt.Errorf("empty wake socket path")
+	}
+	if maxBytes <= 0 {
+		maxBytes = 16
 	}
 	if _, err := os.Stat("/proc/self/fd"); err != nil {
 		return nil, fmt.Errorf("wake socket listener requires /proc/self/fd: %w", err)
@@ -182,32 +195,47 @@ func Listen(sockPath string, opts Options, onByte func(byte)) (io.Closer, error)
 	}
 	go func() {
 		defer close(l.done)
-		buf := make([]byte, 16)
+		buf := make([]byte, maxBytes)
 		for {
 			n, err := conn.Read(buf)
 			if err != nil {
 				return
 			}
-			if n > 0 && onByte != nil {
-				onByte(buf[0])
+			if n > 0 && onDatagram != nil {
+				msg := append([]byte(nil), buf[:n]...)
+				onDatagram(msg)
 			}
 		}
 	}()
 	return l, nil
 }
 
+// SendDatagram sends payload as a single Unix domain datagram to sockPath,
+// returning an error if the socket is absent, unreachable, or the write fails
+// or times out.
+func SendDatagram(sockPath string, payload []byte) error {
+	if sockPath == "" {
+		return fmt.Errorf("empty wake socket path")
+	}
+	conn, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: sockPath, Net: "unixgram"})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetWriteDeadline(time.Now().Add(notifyWriteTimeout))
+	n, err := conn.Write(payload)
+	if err != nil {
+		return err
+	}
+	if n != len(payload) {
+		return io.ErrShortWrite
+	}
+	return nil
+}
+
 // Notify sends a best-effort, non-blocking 1-byte wake datagram to sockPath.
 // Safe to call from short-lived hook processes; never blocks or fails if the
 // listener is absent.
 func Notify(sockPath string, b byte) {
-	if sockPath == "" {
-		return
-	}
-	conn, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: sockPath, Net: "unixgram"})
-	if err != nil {
-		return
-	}
-	defer func() { _ = conn.Close() }()
-	_ = conn.SetWriteDeadline(time.Now().Add(notifyWriteTimeout))
-	_, _ = conn.Write([]byte{b})
+	_ = SendDatagram(sockPath, []byte{b})
 }

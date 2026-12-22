@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks/handlers"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/statusrelay"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/telemetry"
 )
 
@@ -552,6 +553,7 @@ type harnessWatchdogDeps struct {
 	AgentHome           string
 	StatusHandler       *handlers.StatusHandler
 	HubClient           *hub.Client
+	StatusRelay         *statusrelay.Relay
 	Pipeline            *telemetry.Pipeline
 	TargetUID           int
 	TargetGID           int
@@ -608,20 +610,33 @@ func newHarnessWatchdogConfig(d harnessWatchdogDeps) harnessWatchdogConfig {
 	}
 	if d.HubClient != nil && d.HubClient.IsConfigured() {
 		client := d.HubClient
+		cancelRelay := func(u hub.StatusUpdate) {
+			if d.StatusRelay != nil {
+				d.StatusRelay.CancelUpdate(u)
+			} else if d.AgentHome != "" {
+				statusrelay.SendCancelUpdate(statusrelay.SocketPath(d.AgentHome), u)
+			}
+		}
 		cfg.Report = func(ctx context.Context, reason string) error {
-			return client.UpdateStatus(ctx, handlers.HarnessErrorStatusUpdate(reason))
+			u := handlers.HarnessErrorStatusUpdate(reason)
+			cancelRelay(u)
+			return client.UpdateStatus(ctx, u)
 		}
 		cfg.ReportFailure = func(ctx context.Context, activity state.Activity, reason string) error {
-			return client.UpdateStatus(ctx, handlers.HarnessFailureStatusUpdate(activity, reason))
+			u := handlers.HarnessFailureStatusUpdate(activity, reason)
+			cancelRelay(u)
+			return client.UpdateStatus(ctx, u)
 		}
 		cfg.ReportActivity = func(ctx context.Context, activity state.Activity, message string) error {
 			as := state.AgentState{Phase: state.PhaseRunning, Activity: activity}
-			return client.UpdateStatus(ctx, hub.StatusUpdate{
+			u := hub.StatusUpdate{
 				Phase:    state.PhaseRunning,
 				Activity: activity,
 				Status:   as.DisplayStatus(),
 				Message:  message,
-			})
+			}
+			cancelRelay(u)
+			return client.UpdateStatus(ctx, u)
 		}
 	}
 	setObserver := d.SetOutcomeObserver

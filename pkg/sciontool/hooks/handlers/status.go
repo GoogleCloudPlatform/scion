@@ -277,6 +277,12 @@ const activitySourceSubagentEnd = "subagent-end"
 // HubHandler reads it, to report that release (see HubHandler.Handle).
 const activitySourceSessionRestart = "session-restart"
 
+// activitySourceModelStartUnchanged marks a thinking activity when
+// EventModelStart ran while local activity was already thinking (for example
+// PostToolUse followed immediately by PreInvocation). Only HubHandler reads
+// it, to skip sending a redundant thinking POST to the Hub.
+const activitySourceModelStartUnchanged = "model-start-unchanged"
+
 // notificationWaitAgentsKey is the agent-info.json field that lists the
 // sub-agents (by agent_id) whose question holds a notification-set
 // waiting_for_input. It exists only next to the activitySource marker: every
@@ -925,11 +931,15 @@ func (h *StatusHandler) handleSessionEnd(event *hooks.Event, phase state.Phase, 
 func (h *StatusHandler) handleNewWorkEvent(event *hooks.Event, activity state.Activity) error {
 	workSessionID := parentWorkSessionID(event)
 	return h.update(func(info map[string]interface{}) bool {
+		prev, _ := info["activity"].(string)
 		recordPrimarySessionID(info, workSessionID, false)
 		if event.Name == hooks.EventSessionStart && stringField(info, "phase") == string(state.PhaseStopped) {
 			info["phase"] = string(state.PhaseRunning)
 		}
 		applyActivity(info, activity, "")
+		if event.Name == hooks.EventModelStart && activity == state.ActivityThinking && prev == string(state.ActivityThinking) {
+			info[activitySourceKey] = activitySourceModelStartUnchanged
+		}
 		return true
 	})
 }
@@ -1415,6 +1425,7 @@ func stickyBlocksUpdate(info map[string]interface{}, clear waitingClear, subagen
 // clear. subagent is the event's sub-agent agent_id, or "" for the parent.
 func (h *StatusHandler) updateActivityIfNotSticky(activity state.Activity, toolName string, clear waitingClear, subagent, sessionID string) error {
 	return h.update(func(info map[string]interface{}) bool {
+		prev, _ := info["activity"].(string)
 		if blocks, released := stickyBlocksUpdate(info, clear, subagent); blocks {
 			// Activity is sticky, don't overwrite. When only this
 			// sub-agent's owner entry changed, write that.
@@ -1425,6 +1436,9 @@ func (h *StatusHandler) updateActivityIfNotSticky(activity state.Activity, toolN
 		}
 		// activity is never empty here, so applyActivity always sets it.
 		applyActivity(info, activity, toolName)
+		if clear == clearModelStart && activity == state.ActivityThinking && prev == string(state.ActivityThinking) {
+			info[activitySourceKey] = activitySourceModelStartUnchanged
+		}
 		return true
 	})
 }

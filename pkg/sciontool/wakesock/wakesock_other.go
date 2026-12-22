@@ -27,5 +27,15 @@ func Listen(_ string, _ Options, _ func(byte)) (io.Closer, error) {
 	return nil, fmt.Errorf("wake socket listener: %w on this platform", errors.ErrUnsupported)
 }
 
+// ListenDatagram fails closed with errors.ErrUnsupported on non-Unix platforms.
+func ListenDatagram(_ string, _ Options, _ int, _ func([]byte)) (io.Closer, error) {
+	return nil, fmt.Errorf("wake socket listener: %w on this platform", errors.ErrUnsupported)
+}
+
+// SendDatagram fails closed with errors.ErrUnsupported on non-Unix platforms.
+func SendDatagram(_ string, _ []byte) error {
+	return fmt.Errorf("wake socket send: %w on this platform", errors.ErrUnsupported)
+}
+
 // Notify is a no-op on non-Unix platforms.
 func Notify(_ string, _ byte) {}
