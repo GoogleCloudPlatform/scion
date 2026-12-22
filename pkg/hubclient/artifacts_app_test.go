@@ -149,3 +149,46 @@ func TestArtifactService_RespondAppRequest(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, apiErr.StatusCode)
 	assert.Equal(t, "conflict", apiErr.Code)
 }
+
+func TestArtifactService_AppHandlers(t *testing.T) {
+	var gotMethod, gotPath, gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodPut:
+			_, _ = io.WriteString(w, `{"action":"toggle","argvDigest":"abc123","workdir":"~","timeoutS":30,"updatedAt":"2026-12-21T23:00:00Z"}`)
+		case http.MethodGet:
+			_, _ = io.WriteString(w, `{"handlers":[{"action":"toggle","argvDigest":"abc123","workdir":"~","timeoutS":30,"updatedAt":"2026-12-21T23:00:00Z"}]}`)
+		case http.MethodDelete:
+			_, _ = io.WriteString(w, `{"deleted":true,"action":"toggle"}`)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.URL)
+	require.NoError(t, err)
+
+	h, err := c.Artifacts().SetAppHandler(context.Background(), "art-1", &SetAppHandlerRequest{
+		Action: "toggle", Argv: []string{"/home/scion/todo.sh"}, Workdir: "~", TimeoutS: 30,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodPut, gotMethod)
+	assert.Equal(t, "/api/v1/artifacts/art-1/app/handlers", gotPath)
+	assert.JSONEq(t, `{"action":"toggle","argv":["/home/scion/todo.sh"],"workdir":"~","timeoutS":30}`, gotBody)
+	assert.Equal(t, "abc123", h.ArgvDigest)
+
+	list, err := c.Artifacts().ListAppHandlers(context.Background(), "art-1")
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodGet, gotMethod)
+	assert.Len(t, list.Handlers, 1)
+
+	del, err := c.Artifacts().DeleteAppHandler(context.Background(), "art-1", "toggle")
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodDelete, gotMethod)
+	assert.Equal(t, "/api/v1/artifacts/art-1/app/handlers/toggle", gotPath)
+	assert.True(t, del.Deleted)
+}

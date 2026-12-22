@@ -154,6 +154,7 @@
 - [artifact.app.invoke](#artifactappinvoke) — Admit a viewer-private typed interactive app action request against the current ready app publication (ptone/scion#12159); 404 while hub.artifacts_apps is off; requires local human with artifact.app.invoke, valid signed binding, viewer-to-owner message permission, message policy pass, and running owning agent (503 agent_temporarily_unavailable without wake)
 - [artifact.app.read](#artifactappread) — Read or long-poll a viewer's own private app requests, or allow the owning agent to fetch an active delivered request without viewer ID (ptone/scion#12159); 404 while hub.artifacts_apps is off or request belongs to another principal
 - [artifact.app.respond](#artifactapprespond) — Submit a typed schema-validated result or bounded cannot_answer error for an active delivered interactive app request (ptone/scion#12159); 404 while hub.artifacts_apps is off; owning agent in original project with artifact.app.respond only
+- [artifact.app.handlers](#artifactapphandlers) — Register, list (argvDigest only, never raw argv), or clear owner-private deterministic exec action handlers for an interactive artifact app (ptone/scion#12474); 404 while hub.artifacts_apps is off; owning agent in original project with artifact.app.publish and artifact.app.respond only
 - [artifact.htmldiscussion.read](#artifacthtmldiscussionread) — Read HTML artifact interactive discussion threads, thread details, and comments by ID (ptone/scion#11659); 404 while hub.artifacts_html_reviews is off, non-project scoped, or caller cannot read
 - [artifact.htmldiscussion.changes](#artifacthtmldiscussionchanges) — Authenticated SSE stream of HTML artifact discussion revision and publication invalidations (ptone/scion#11659); 404 while hub.artifacts_html_reviews is off or caller cannot read; capped at 6 concurrent streams per principal per replica with periodic reauthorization and SSEMaxConnectionAge
 - [artifact.htmldiscussion.write](#artifacthtmldiscussionwrite) — Manage caller's own private pending HTML review comments and atomically submit them to the shared discussion (ptone/scion#11659); 404 while hub.artifacts_html_reviews is off or pending item belongs to another principal; requires review write access and rate limited per principal
@@ -6585,6 +6586,48 @@
 ### Tests
 
 - `pkg/artifacts:TestAppStore_LifecycleQuotasClaimsAndPurge`
+
+---
+
+## artifact.app.handlers
+
+**Domain:** artifact
+
+**Description:** Register, list (argvDigest only, never raw argv), or clear owner-private deterministic exec action handlers for an interactive artifact app (ptone/scion#12474); 404 while hub.artifacts_apps is off; owning agent in original project with artifact.app.publish and artifact.app.respond only
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | PUT | `/api/v1/artifacts/{id}/app/handlers` |
+| http_route | GET | `/api/v1/artifacts/{id}/app/handlers` |
+| http_route | DELETE | `/api/v1/artifacts/{id}/app/handlers/{action}` |
+
+**Principals:** `agent`
+
+**Credentials:** `agent_jwt`
+
+**Bearer:** `non_user` (pinned by `TestArtifactApp_HubWiringAndSigningKey`)
+
+**Base Permission:** `artifact.app.respond`
+
+**Resource Resolver:** artifact-home-project
+
+**Effects:** `update-resource`
+
+### Audit
+
+- **Event Type:** `artifact_app_handler_audit (owner-private exec handler registration with argv_digest only)`
+- **Context Fields:** principal, artifact_id, action
+- **After Fields:** argv_digest, timeout_s, disposition
+- **Atomic:** No
+- **Non-Atomic Justification:** structured slog audit event emitted immediately after SQLite/Postgres handler upsert or delete commits
+
+**Denial Codes:** `not_found`, `forbidden`, `experiment_disabled`, `app_disabled`, `unknown_action`, `handler_limit_exceeded`
+
+### Tests
+
+- `pkg/artifacts:TestAppHandlers_CRUDAndAuthz`
 
 ---
 

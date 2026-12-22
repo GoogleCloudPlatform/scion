@@ -183,3 +183,33 @@ scion artifact app respond <artifact-id> <request-id> --error cannot_answer
 
 Do not send bare output fields without the `{"result": {...}}` wrapper, and do
 not send app answers through `scion message` or chat replies.
+
+## Deterministic exec handlers (`scion artifact app handler`)
+
+For deterministic actions that do not need an LLM turn, the owning agent may
+register an owner-private in-container command via the Hub:
+
+```bash
+# Register a handler for a specific action (or --action '*' for all actions)
+scion artifact app handler set <artifact-id> --action toggle --timeout 30 --workdir '~' -- \
+  /home/scion/handlers/todo.sh
+
+# List registered handlers (shows argvDigest only, never raw argv)
+scion artifact app handler list <artifact-id>
+
+# Clear a handler (returns the action to LLM delivery)
+scion artifact app handler clear <artifact-id> --action toggle
+```
+
+- **Agent-private script placement:** Default `workdir` is `"~"` (the agent's
+  private `$HOME`). Place handler scripts in agent-private storage (such as
+  `/home/scion/handlers/`), **never** in shared writable `/workspace` or
+  `/scion-volumes/` directories in multi-agent projects.
+- **Reference-only trigger context:** The Hub starts the command via Conduit
+  `exec-start` with `SCION_TRIGGER_CONTEXT` containing only reference metadata
+  (`v`, `kind`, `artifact_id`, `request_id`, `action`, `seq`, `deadline`) and
+  zero viewer input bytes. The handler fetches the validated request with
+  `scion artifact app get "$ARTIFACT_ID" "$REQUEST_ID" --format json` and posts
+  its answer with `scion artifact app respond "$ARTIFACT_ID" "$REQUEST_ID"`.
+- **Timeout:** `30s` default, `60s` maximum. Handler failures fail the request
+  promptly without falling back to the LLM harness.

@@ -315,6 +315,23 @@ func (s *Service) handleApp(w http.ResponseWriter, r *http.Request, id string, t
 		}
 		s.handleAppRespondRequest(w, r, id, tail[1], kind, ref, homeScope)
 
+	case len(tail) == 1 && tail[0] == "handlers":
+		switch {
+		case r.Method == http.MethodPut:
+			s.handleAppUpsertHandler(w, r, id, kind, ref, homeScope)
+		case isRead(r.Method):
+			s.handleAppListHandlers(w, r, id, kind, ref, homeScope)
+		default:
+			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead, http.MethodPut)
+		}
+
+	case len(tail) == 2 && tail[0] == "handlers":
+		if r.Method != http.MethodDelete {
+			writeMethodNotAllowed(w, http.MethodDelete)
+			return
+		}
+		s.handleAppDeleteHandler(w, r, id, tail[1], kind, ref, homeScope)
+
 	default:
 		writeNotFound(w)
 	}
@@ -591,6 +608,20 @@ func (s *Service) handleAppCreateRequest(w http.ResponseWriter, r *http.Request,
 
 	intentDigest := ComputeAppIntentDigest(appVer.VersionID, appVer.OwnerAgentID, appVer.ManifestDigest, actionName, canonicalInput)
 
+	// Check whether this action has a registered deterministic exec handler
+	// before checking runtime availability so handled actions require exec
+	// capability and never silently fall back to LLM delivery.
+	execHandler, herr := b.store.ResolveAppHandler(ctx, a.ID, actionName)
+	if herr != nil && !errors.Is(herr, ErrNotFound) {
+		slog.ErrorContext(ctx, "artifacts: resolve app handler failed", "error", herr)
+		writeError(w, http.StatusInternalServerError, "internal", "could not resolve app handler")
+		return
+	}
+	if execHandler != nil && (execHandler.OwnerAgentID != appVer.OwnerAgentID || execHandler.ProjectID != a.ScopeRef) {
+		writeError(w, http.StatusConflict, "app_disabled", "app handler ownership is invalid")
+		return
+	}
+
 	// Check ordinary viewer-to-owner message authorization + running owner.
 	_, checkErr := s.appHost.CheckViewerCanInvoke(ctx, a.ScopeRef, appVer.OwnerAgentID, true)
 	ownerUnavailable := errors.Is(checkErr, ErrAppAgentTemporarilyUnavailable)
@@ -602,6 +633,19 @@ func (s *Service) handleAppCreateRequest(w http.ResponseWriter, r *http.Request,
 		slog.ErrorContext(ctx, "artifacts: app invoke viewer check failed", "error", checkErr)
 		writeError(w, http.StatusInternalServerError, "internal", "could not verify invocation authority")
 		return
+	}
+	if !ownerUnavailable && execHandler != nil {
+		if checker, ok := s.appHost.(AppExecAdmissionChecker); ok {
+			if eerr := checker.CheckExecTargetReady(ctx, a.ScopeRef, appVer.OwnerAgentID); eerr != nil {
+				if errors.Is(eerr, ErrAppAgentTemporarilyUnavailable) {
+					ownerUnavailable = true
+				} else {
+					slog.ErrorContext(ctx, "artifacts: app exec target check failed", "error", eerr)
+					writeError(w, http.StatusInternalServerError, "internal", "could not verify exec handler target")
+					return
+				}
+			}
+		}
 	}
 
 	// If owner is stopped, still allow an idempotent replay of an already

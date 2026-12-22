@@ -89,3 +89,65 @@ func (s *artifactService) RespondAppRequest(ctx context.Context, id, requestID s
 	}
 	return apiclient.DecodeRequired[ArtifactAppRespondReceipt](resp)
 }
+
+// ArtifactAppHandler mirrors the Hub's safe handler summary DTO (never carries
+// raw argv; exposes argvDigest only).
+type ArtifactAppHandler struct {
+	Action     string `json:"action"`
+	ArgvDigest string `json:"argvDigest"`
+	Workdir    string `json:"workdir"`
+	TimeoutS   int    `json:"timeoutS"`
+	UpdatedAt  string `json:"updatedAt"`
+}
+
+// SetAppHandlerRequest is the JSON body of PUT /api/v1/artifacts/{id}/app/handlers.
+type SetAppHandlerRequest struct {
+	Action   string   `json:"action"`
+	Argv     []string `json:"argv"`
+	Workdir  string   `json:"workdir,omitempty"`
+	TimeoutS int      `json:"timeoutS,omitempty"`
+}
+
+// ListAppHandlersResponse mirrors GET /api/v1/artifacts/{id}/app/handlers.
+type ListAppHandlersResponse struct {
+	Handlers []ArtifactAppHandler `json:"handlers"`
+}
+
+// DeleteAppHandlerResponse mirrors DELETE /api/v1/artifacts/{id}/app/handlers/{action}.
+type DeleteAppHandlerResponse struct {
+	Deleted bool   `json:"deleted"`
+	Action  string `json:"action"`
+}
+
+// SetAppHandler implements ArtifactService: registers or updates a
+// deterministic exec handler via PUT /api/v1/artifacts/{id}/app/handlers.
+func (s *artifactService) SetAppHandler(ctx context.Context, id string, req *SetAppHandlerRequest) (*ArtifactAppHandler, error) {
+	p := artifactPath(id) + "/app/handlers"
+	resp, err := s.c.put(ctx, p, req, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ArtifactAppHandler](resp)
+}
+
+// ListAppHandlers implements ArtifactService: lists registered deterministic
+// exec handlers via GET /api/v1/artifacts/{id}/app/handlers.
+func (s *artifactService) ListAppHandlers(ctx context.Context, id string) (*ListAppHandlersResponse, error) {
+	p := artifactPath(id) + "/app/handlers"
+	resp, err := s.c.get(ctx, p, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ListAppHandlersResponse](resp)
+}
+
+// DeleteAppHandler implements ArtifactService: removes a deterministic exec
+// handler via DELETE /api/v1/artifacts/{id}/app/handlers/{action}.
+func (s *artifactService) DeleteAppHandler(ctx context.Context, id, action string) (*DeleteAppHandlerResponse, error) {
+	p := artifactPath(id) + "/app/handlers/" + url.PathEscape(action)
+	resp, err := s.c.delete(ctx, p, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[DeleteAppHandlerResponse](resp)
+}
