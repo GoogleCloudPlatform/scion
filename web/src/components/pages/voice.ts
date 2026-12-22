@@ -680,6 +680,11 @@ export class ScionPageVoice extends LitElement {
           ? html`
               <div class="error-banner" role="alert" data-error-kind=${error.kind}>
                 <span>${error.message}</span>
+                ${error.providerUnconfigured && this.pageData?.user?.role === 'admin'
+                  ? html`<a class="card-link" href="/admin/voice" data-admin-voice-link
+                      >Open Voice settings</a
+                    >`
+                  : nothing}
               </div>
             `
           : nothing}

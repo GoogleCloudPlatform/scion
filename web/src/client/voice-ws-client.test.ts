@@ -889,4 +889,188 @@ describe('VoiceWSClient', () => {
       })
     );
   });
+
+  it('handles full voice_config_changed eviction sequence, clears stale resume identity, and opens a fresh session on first reconnect', async () => {
+    const onClose = vi.fn<(info: VoiceCloseInfo) => void>();
+    let uncertainCommit = false;
+    const sockets: FakeWebSocket[] = [];
+    const client = new VoiceWSClient(
+      {
+        onClose,
+        getTurnState: () => ({
+          uncertainCommit,
+          unsentCapture: false,
+          acceptedReceipt: false,
+        }),
+      },
+      {
+        url: 'ws://localhost:8080/api/v1/voice/ws',
+        wsFactory: (url, protocols) => {
+          const s = new FakeWebSocket(url, protocols);
+          sockets.push(s);
+          return s as unknown as WebSocket;
+        },
+      }
+    );
+
+    const first = client.connect();
+    sockets[0].triggerOpen();
+    sockets[0].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_gemini_1',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+      })
+    );
+    await first;
+    expect(client.currentSessionId).toBe('vs_gemini_1');
+
+    // Real handler.go sequence: fatal session.error (recoverable: false + required message) followed by 1001("voice_config_changed").
+    sockets[0].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        epoch: 1,
+        code: 'voice_config_changed',
+        message: 'voice session closed because hub voice configuration changed',
+        recoverable: false,
+      })
+    );
+    sockets[0].triggerClose(1001, 'voice_config_changed');
+
+    expect(onClose).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        code: 1001,
+        errorCode: 'voice_config_changed',
+        terminal: false,
+        userMessage: 'Voice settings changed. Select the microphone to reconnect.',
+      })
+    );
+    // Resume identity cleared immediately so the first reconnect opens a fresh session.
+    expect(client.currentSessionId).toBeNull();
+    expect(client.currentEpoch).toBe(0);
+
+    // First explicit reconnect sends session.hello with NO stale session_id.
+    const second = client.connect();
+    sockets[1].triggerOpen();
+    const hello = JSON.parse(sockets[1].sent[0] as string) as Record<string, unknown>;
+    expect(hello.type).toBe('session.hello');
+    expect(hello).not.toHaveProperty('session_id');
+    sockets[1].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_openai_2',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+      })
+    );
+    await second;
+
+    // With an uncertain commit in flight, eviction appends receipt-check guidance.
+    uncertainCommit = true;
+    sockets[1].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        epoch: 1,
+        code: 'voice_config_changed',
+        message: 'voice session closed because hub voice configuration changed',
+        recoverable: false,
+      })
+    );
+    sockets[1].triggerClose(1001, 'voice_config_changed');
+    expect(onClose).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        code: 1001,
+        errorCode: 'voice_config_changed',
+        terminal: false,
+        userMessage:
+          'Voice settings changed. Select the microphone to reconnect. Check the receipt panel before retrying.',
+      })
+    );
+  });
+
+  it('keeps generic 1001 neutral and preserves cross-version compatibility without parsing server strings', async () => {
+    // New browser + Old Hub: Hub sends provider_error + 1001("provider_error") with config-changed prose.
+    const onClose = vi.fn<(info: VoiceCloseInfo) => void>();
+    const sockets: FakeWebSocket[] = [];
+    const client = new VoiceWSClient(
+      { onClose },
+      {
+        url: 'ws://localhost:8080/api/v1/voice/ws',
+        wsFactory: (url, protocols) => {
+          const s = new FakeWebSocket(url, protocols);
+          sockets.push(s);
+          return s as unknown as WebSocket;
+        },
+      }
+    );
+
+    const p = client.connect();
+    sockets[0].triggerOpen();
+    sockets[0].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_old_hub',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+      })
+    );
+    await p;
+
+    sockets[0].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        epoch: 1,
+        code: 'provider_error',
+        message: 'voice session closed because hub voice configuration changed sk-secret-leak',
+        recoverable: false,
+      })
+    );
+    sockets[0].triggerClose(1001, 'provider_error');
+
+    const closeInfo = onClose.mock.calls.at(-1)![0];
+    expect(closeInfo.code).toBe(1001);
+    expect(closeInfo.errorCode).toBeUndefined();
+    expect(closeInfo.userMessage).toBe(
+      'Voice session disconnected. Select the microphone to reconnect.'
+    );
+    expect(closeInfo.userMessage).not.toContain('Voice settings changed');
+    expect(closeInfo.userMessage).not.toContain('sk-secret-leak');
+    expect(client.currentSessionId).toBeNull();
+
+    // Generic 1001 with an in-flight turn uses connection-lost turn copy.
+    const inFlight = classifyVoiceClose(1001, '', undefined, undefined, undefined, {
+      uncertainCommit: true,
+      unsentCapture: false,
+      acceptedReceipt: false,
+    });
+    expect(inFlight.userMessage).toContain('Check the receipt panel');
+    expect(inFlight.userMessage).not.toContain('Voice settings changed');
+
+    // Old browser + Updated Hub fallback: unknown error codes fall back to neutral copy cleanly.
+    expect(formatSessionErrorMessage('voice_config_changed')).toBe(
+      'Voice settings changed. Select the microphone to reconnect.'
+    );
+    expect(formatSessionErrorMessage('future_unknown_code' as never)).toBe(
+      'Voice Mode encountered an error. Please try again.'
+    );
+  });
 });

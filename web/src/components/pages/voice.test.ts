@@ -756,4 +756,115 @@ describe('<scion-page-voice>', () => {
     );
     expect(root2.querySelector('[data-pending-state="error"]')).toBeNull();
   });
+
+  it('retains accepted cards on voice_config_changed eviction, shows one actionable message, and reconnects fresh on first click', async () => {
+    const { el, controller, sockets, audio } = await mountPage();
+    const root = el.shadowRoot!;
+
+    await controller.connect();
+    // Receive an accepted dispatch receipt and a pending reply card.
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req-1',
+        outcome: 'accepted',
+        message_id: 'msg-disp-1',
+        recipient: 'builder',
+        project: 'alpha',
+      })
+    );
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'msg-reply-1',
+        reply_to_message_id: 'msg-disp-1',
+        sender: 'builder',
+        project: 'alpha',
+        summary: 'Build succeeded.',
+        arrival_seq: 1,
+        playback_state: 'pending',
+      })
+    );
+    await el.updateComplete;
+    expect(root.querySelector('[data-dispatch-message-id="msg-disp-1"]')).not.toBeNull();
+    expect(root.querySelector('[data-reply-card="msg-reply-1"]')).not.toBeNull();
+
+    // Hub evicts active session with session.error(recoverable: false) + 1001("voice_config_changed").
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        epoch: 1,
+        code: 'voice_config_changed',
+        message: 'voice session closed because hub voice configuration changed',
+        recoverable: false,
+      })
+    );
+    sockets[0].onclose?.({ code: 1001, reason: 'voice_config_changed' } as CloseEvent);
+    await el.updateComplete;
+
+    // Single actionable message, mic/playback off, accepted cards preserved.
+    const banners = root.querySelectorAll('.error-banner');
+    expect(banners).toHaveLength(1);
+    expect(banners[0].textContent).toContain(
+      'Voice settings changed. Select the microphone to reconnect.'
+    );
+    expect(controller.getState().micState).toBe('mic_off');
+    expect(controller.getState().playbackActive).toBe(false);
+    expect(audio.streams).toHaveLength(0);
+    expect(root.querySelector('[data-dispatch-message-id="msg-disp-1"]')).not.toBeNull();
+    expect(root.querySelector('[data-reply-card="msg-reply-1"]')).not.toBeNull();
+
+    // First explicit reconnect opens a fresh session without stale session_id.
+    await controller.connect();
+    await el.updateComplete;
+    expect(sockets).toHaveLength(2);
+    const secondHello = JSON.parse(sockets[1].sent[0] as string) as Record<string, unknown>;
+    expect(secondHello.type).toBe('session.hello');
+    expect(secondHello).not.toHaveProperty('session_id');
+    expect(root.querySelector('.error-banner')).toBeNull();
+  });
+
+  it('shows Open Voice settings link on unconfigured provider_error only for admin users', async () => {
+    const { el, controller, sockets } = await mountPage();
+    el.pageData = {
+      path: '/voice',
+      title: 'Voice',
+      user: { id: 'u-admin', email: 'a@test', name: 'Admin', role: 'admin' },
+    };
+    const root = el.shadowRoot!;
+
+    // Simulate pre-ready 1008 provider_error close.
+    const connectPromise = controller.connect();
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        code: 'provider_error',
+        message: 'voice provider unconfigured',
+        recoverable: false,
+      })
+    );
+    sockets[0].onclose?.({ code: 1008, reason: 'provider_error' } as CloseEvent);
+    await connectPromise;
+    await el.updateComplete;
+
+    const adminLink = root.querySelector('[data-admin-voice-link]') as HTMLAnchorElement | null;
+    expect(adminLink).not.toBeNull();
+    expect(adminLink?.getAttribute('href')).toBe('/admin/voice');
+
+    // Non-admin user does not see the admin settings link.
+    el.pageData = {
+      path: '/voice',
+      title: 'Voice',
+      user: { id: 'u-member', email: 'm@test', name: 'Member', role: 'member' },
+    };
+    await el.updateComplete;
+    expect(root.querySelector('[data-admin-voice-link]')).toBeNull();
+  });
 });

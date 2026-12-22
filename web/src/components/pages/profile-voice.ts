@@ -81,6 +81,23 @@ function formatEffectiveSourceLabel(source: string): string {
   }
 }
 
+function formatActiveProviderLabel(provider: string): string {
+  switch (provider) {
+    case 'gemini':
+      return 'Gemini Live';
+    case 'openai':
+      return 'OpenAI Realtime';
+    case 'simulator':
+      return 'Simulator';
+    default:
+      return 'Unconfigured';
+  }
+}
+
+function isPersistableVoiceProvider(provider: string): provider is 'gemini' | 'openai' {
+  return provider === 'gemini' || provider === 'openai';
+}
+
 function hasControlChars(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
@@ -118,6 +135,7 @@ export class ScionPageProfileVoice extends LitElement {
   @state() private catalogLoading = false;
   @state() private catalogError: string | null = null;
   @state() private voiceSearchQuery = '';
+  private catalogRequestSeq = 0;
 
   private readonly onCapabilitiesChanged = (): void => {
     this.capabilities = getVoiceCapabilities();
@@ -131,6 +149,8 @@ export class ScionPageProfileVoice extends LitElement {
     if (nextEnabled && !wasEnabled) {
       void this.loadVoiceCatalog();
     } else if (!nextEnabled && wasEnabled) {
+      this.catalogRequestSeq++;
+      this.catalogLoading = false;
       this.voiceCatalog = null;
       this.catalogError = null;
       this.voiceSearchQuery = '';
@@ -351,10 +371,12 @@ export class ScionPageProfileVoice extends LitElement {
   }
 
   private async fetchVoiceCatalog(): Promise<void> {
+    const seq = ++this.catalogRequestSeq;
     this.catalogLoading = true;
     this.catalogError = null;
     try {
       const res = await apiFetch('/api/v1/voice/voices');
+      if (seq !== this.catalogRequestSeq) return;
       if (!res.ok) {
         this.catalogError = await extractApiError(
           res,
@@ -363,16 +385,20 @@ export class ScionPageProfileVoice extends LitElement {
         return;
       }
       const data = (await res.json()) as UserVoiceCatalogResponse;
+      if (seq !== this.catalogRequestSeq) return;
       this.voiceCatalog = data;
       this.activeProvider = data.provider ?? '';
       this.selectedVoice =
         data.user_voice ??
         (this.activeProvider ? (this.savedVoicePresets[this.activeProvider] ?? '') : '');
     } catch (err) {
+      if (seq !== this.catalogRequestSeq) return;
       this.catalogError =
         err instanceof Error ? err.message : 'Preset voice options are currently unavailable.';
     } finally {
-      this.catalogLoading = false;
+      if (seq === this.catalogRequestSeq) {
+        this.catalogLoading = false;
+      }
     }
   }
 
@@ -536,7 +562,7 @@ export class ScionPageProfileVoice extends LitElement {
       if (this.autoTurnsOffered) {
         preferencesPayload.voiceTurnDetection = this.turnDetection;
       }
-      if (this.hubVoiceEnabled && this.activeProvider) {
+      if (this.hubVoiceEnabled && isPersistableVoiceProvider(this.activeProvider)) {
         preferencesPayload.voicePresets = {
           [this.activeProvider]: this.selectedVoice,
         };
@@ -559,7 +585,7 @@ export class ScionPageProfileVoice extends LitElement {
       if (this.autoTurnsOffered) {
         setVoiceTurnDetection(this.turnDetection);
       }
-      if (this.hubVoiceEnabled && this.activeProvider) {
+      if (this.hubVoiceEnabled && isPersistableVoiceProvider(this.activeProvider)) {
         if (this.selectedVoice) {
           this.savedVoicePresets = {
             ...this.savedVoicePresets,
@@ -812,7 +838,12 @@ export class ScionPageProfileVoice extends LitElement {
           : html`
               ${catalog
                 ? html`
-                    <div class="effective-voice-summary">
+                    <div class="effective-voice-summary" data-effective-voice-summary>
+                      <span>
+                        Active provider:
+                        <strong>${formatActiveProviderLabel(catalog.provider)}</strong>
+                      </span>
+                      <span aria-hidden="true">·</span>
                       <span>
                         Effective voice:
                         <strong>${effectiveVoiceName}</strong>

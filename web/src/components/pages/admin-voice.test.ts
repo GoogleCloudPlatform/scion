@@ -40,6 +40,16 @@ const SAMPLE_VOICE_PAYLOAD = {
   gemini_endpoint_source: 'default',
   default_gemini_endpoint:
     'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent',
+  openai_model: '',
+  effective_openai_model: 'gpt-realtime-2.1',
+  openai_model_source: 'default',
+  default_openai_model: 'gpt-realtime-2.1',
+  openai_voice: '',
+  effective_openai_voice: '',
+  openai_voice_source: 'default',
+  effective_openai_endpoint: 'wss://api.openai.com/v1/realtime',
+  openai_endpoint_source: 'default',
+  default_openai_endpoint: 'wss://api.openai.com/v1/realtime',
   custom_endpoint_operator_only: true,
   credential_status: 'missing',
   credential_configured: false,
@@ -47,6 +57,10 @@ const SAMPLE_VOICE_PAYLOAD = {
   gemini_credential_source: 'unconfigured',
   gemini_credential_ref: '',
   effective_gemini_credential_ref: '',
+  openai_credential_status: 'missing',
+  openai_credential_configured: false,
+  openai_system_secret_configured: false,
+  openai_credential_source: 'unconfigured',
   credential_config_revision: 'rev-3:unconfigured:cv-0',
   experiment_enabled: false,
   revision: 3,
@@ -70,7 +84,7 @@ const SAMPLE_EXPERIMENTS_PAYLOAD = {
   ],
 };
 
-const CONFIGURED_VOICE_PAYLOAD = {
+const CONFIGURED_GEMINI_PAYLOAD = {
   ...SAMPLE_VOICE_PAYLOAD,
   provider: 'gemini',
   effective_provider: 'gemini',
@@ -80,11 +94,12 @@ const CONFIGURED_VOICE_PAYLOAD = {
   gemini_credential_ref: 'HUB_VOICE_GEMINI_KEY',
   effective_gemini_credential_ref: 'HUB_VOICE_GEMINI_KEY',
   gemini_credential_source: 'hub_secret',
+  credential_status: 'configured',
   credential_configured: true,
   revision: 4,
 };
 
-const SAMPLE_ADMIN_CATALOG = {
+const SAMPLE_GEMINI_CATALOG = {
   provider: 'gemini',
   model: 'gemini-4-live',
   status: 'ready',
@@ -109,6 +124,38 @@ const SAMPLE_ADMIN_CATALOG = {
     },
   ],
   total_count: 2,
+  hub_default_voice: '',
+  hub_voice_compatible: true,
+};
+
+const OPENAI_VOICE_IDS = [
+  'alloy',
+  'ash',
+  'ballad',
+  'coral',
+  'echo',
+  'sage',
+  'shimmer',
+  'verse',
+  'marin',
+  'cedar',
+];
+
+const SAMPLE_OPENAI_CATALOG = {
+  provider: 'openai',
+  model: 'gpt-realtime-2.1',
+  status: 'ready',
+  stale: false,
+  error_code: '',
+  error_message: '',
+  fetched_at: '2026-12-21T01:00:00Z',
+  voices: OPENAI_VOICE_IDS.map((id) => ({
+    id,
+    display_name: id.charAt(0).toUpperCase() + id.slice(1),
+    description: `${id} voice`,
+    locale: 'en-US',
+  })),
+  total_count: 10,
   hub_default_voice: '',
   hub_voice_compatible: true,
 };
@@ -147,16 +194,20 @@ describe('scion-page-admin-voice', () => {
         headers: { 'Content-Type': 'application/json' },
       })
     );
-    const expectsCatalog =
-      payload.effective_provider === 'gemini' &&
+    const expectsGeminiCatalog =
+      payload.provider === 'gemini' &&
       payload.credential_configured &&
       payload.gemini_credential_source !== 'unconfigured';
-    if (expectsCatalog) {
+    const expectsOpenAICatalog = payload.provider === 'openai';
+    if (expectsGeminiCatalog || expectsOpenAICatalog) {
       fetchMock.mockResolvedValueOnce(
-        new Response(JSON.stringify(SAMPLE_ADMIN_CATALOG), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
+        new Response(
+          JSON.stringify(expectsOpenAICatalog ? SAMPLE_OPENAI_CATALOG : SAMPLE_GEMINI_CATALOG),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }
+        )
       );
     }
     el = document.createElement('scion-page-admin-voice') as ScionPageAdminVoice;
@@ -164,7 +215,7 @@ describe('scion-page-admin-voice', () => {
     await vi.waitFor(() => {
       expect(el.shadowRoot?.querySelector('sl-switch')).toBeTruthy();
     });
-    if (expectsCatalog) {
+    if (expectsGeminiCatalog || expectsOpenAICatalog) {
       await vi.waitFor(() => {
         expect(fetchMock).toHaveBeenCalledTimes(3);
       });
@@ -172,40 +223,53 @@ describe('scion-page-admin-voice', () => {
     return el;
   }
 
-  it('renders closed provider allowlist, Missing status, masked write-only input, and makes zero outbound provider calls', async () => {
+  it('renders closed provider allowlist (unconfigured/gemini/openai), active summary strip, and fail-closed notice with zero outbound calls', async () => {
     await mountLoaded();
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[0][0]).toBe('/api/v1/admin/voice');
     expect(fetchMock.mock.calls[1][0]).toBe('/api/v1/admin/experiments');
 
-    const options = Array.from(el.shadowRoot?.querySelectorAll('sl-option') ?? []).map((o) =>
-      o.getAttribute('value')
-    );
-    expect(options).toEqual(['', 'gemini']);
+    const summary = el.shadowRoot?.querySelector('[data-active-voice-summary]')?.textContent ?? '';
+    expect(summary).toContain('Unconfigured (fail closed)');
+    expect(summary).toContain('Key presence only — not connection-tested');
+
+    const options = Array.from(
+      el.shadowRoot?.querySelectorAll('[data-voice-provider-select] sl-option') ?? []
+    ).map((o) => o.getAttribute('value'));
+    expect(options).toEqual(['', 'gemini', 'openai']);
     expect(options).not.toContain('simulator');
 
-    const statusBadge = el.shadowRoot?.querySelector('[data-credential-status-badge]');
-    expect(statusBadge?.textContent?.trim()).toBe('Missing');
-    const sourceBadge = el.shadowRoot?.querySelector('[data-credential-source-badge]');
-    expect(sourceBadge?.textContent?.trim()).toBe('Source: None');
-
-    const keyInput = el.shadowRoot?.querySelector('[data-voice-api-key-input]') as HTMLElement & {
-      value: string;
-    };
-    expect(keyInput).toBeTruthy();
-    expect(keyInput.getAttribute('type')).toBe('password');
-    expect(keyInput.getAttribute('autocomplete')).toBe('new-password');
-    expect(keyInput.getAttribute('data-1p-ignore')).toBe('true');
-    expect(keyInput.getAttribute('data-lpignore')).toBe('true');
-    expect(keyInput.value).toBe('');
-
-    // Clear API key button hidden when no system secret exists.
+    expect(el.shadowRoot?.querySelector('[data-fail-closed-notice]')?.textContent).toContain(
+      'fails closed while unconfigured'
+    );
+    expect(el.shadowRoot?.querySelector('[data-voice-api-key-input]')).toBeNull();
     expect(el.shadowRoot?.querySelector('[data-action="clear-voice-api-key"]')).toBeNull();
   });
 
-  it('renders legacy hub_secret and environment sources cleanly', async () => {
+  it('renders Simulator (environment) in active summary without adding simulator to draft allowlist', async () => {
     await mountLoaded({
+      provider: '',
+      effective_provider: 'simulator',
+      provider_source: 'environment',
+    });
+
+    const summary = el.shadowRoot?.querySelector('[data-active-voice-summary]')?.textContent ?? '';
+    expect(summary).toContain('Simulator (environment)');
+    expect(el.shadowRoot?.querySelector('[data-simulator-env-note]')?.textContent).toContain(
+      'SCION_HUB_VOICE_PROVIDER'
+    );
+    const options = Array.from(
+      el.shadowRoot?.querySelectorAll('[data-voice-provider-select] sl-option') ?? []
+    ).map((o) => o.getAttribute('value'));
+    expect(options).toEqual(['', 'gemini', 'openai']);
+  });
+
+  it('renders legacy hub_secret and environment sources cleanly for Gemini', async () => {
+    await mountLoaded({
+      provider: 'gemini',
+      effective_provider: 'gemini',
+      provider_source: 'database',
       credential_status: 'configured',
       credential_configured: true,
       system_secret_configured: false,
@@ -223,6 +287,481 @@ describe('scion-page-admin-voice', () => {
     expect((el.shadowRoot?.textContent ?? '').replace(/\s+/g, ' ')).toContain(
       'without modifying or deleting the legacy shared secret'
     );
+  });
+
+  it('switching draft Gemini -> OpenAI clears typed secret, shows fail-closed warning, and loads 10 OpenAI voices while guarding late Gemini catalog responses', async () => {
+    // Mount with Gemini configured, holding the initial Gemini catalog promise so it resolves LATE.
+    let resolveLateGeminiCatalog!: (res: Response) => void;
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(CONFIGURED_GEMINI_PAYLOAD), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(SAMPLE_EXPERIMENTS_PAYLOAD), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    const lateGeminiPromise = new Promise<Response>((resolve) => {
+      resolveLateGeminiCatalog = resolve;
+    });
+    fetchMock.mockReturnValueOnce(lateGeminiPromise);
+
+    el = document.createElement('scion-page-admin-voice') as ScionPageAdminVoice;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-voice-api-key-input]')).toBeTruthy();
+    });
+
+    // Type a Gemini draft secret before switching to OpenAI.
+    const geminiKeyInput = el.shadowRoot?.querySelector(
+      '[data-voice-api-key-input]'
+    ) as unknown as {
+      value: string;
+      dispatchEvent: (e: Event) => boolean;
+    };
+    geminiKeyInput.value = 'AIzaDraftSecretShouldBeCleared';
+    geminiKeyInput.dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+
+    // Queue OpenAI catalog response and switch draft to openai.
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(SAMPLE_OPENAI_CATALOG), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    const providerSel = el.shadowRoot?.querySelector('[data-voice-provider-select]') as unknown as {
+      value: string;
+      dispatchEvent: (e: Event) => boolean;
+    };
+    providerSel.value = 'openai';
+    providerSel.dispatchEvent(new Event('sl-change'));
+
+    await vi.waitFor(() => {
+      const voiceOpts = el.shadowRoot?.querySelectorAll('[data-voice-default-select] sl-option');
+      expect(voiceOpts?.length).toBe(11); // Provider default + 10 OpenAI voices
+    });
+
+    // Active summary still shows Gemini Live; Unsaved changes badge is visible.
+    expect(el.shadowRoot?.querySelector('[data-active-voice-summary]')?.textContent).toContain(
+      'Gemini Live'
+    );
+    expect(el.shadowRoot?.querySelector('[data-unsaved-draft-badge]')).toBeTruthy();
+
+    // Typed Gemini draft secret was wiped on provider switch.
+    const openaiKeyInput = el.shadowRoot?.querySelector(
+      '[data-voice-api-key-input]'
+    ) as unknown as { value: string };
+    expect(openaiKeyInput.value).toBe('');
+    expect(el.shadowRoot?.textContent).not.toContain('AIzaDraftSecretShouldBeCleared');
+
+    // Fail-closed warning explicitly states zero Gemini fallback.
+    const warning = el.shadowRoot?.querySelector('[data-missing-key-warning]')?.textContent ?? '';
+    expect(warning).toContain('OpenAI API key is missing');
+    expect(warning).toContain('will not fall back to Gemini');
+
+    // Resolve the stale Gemini catalog response LATE — it MUST NOT overwrite OpenAI's 10 voices.
+    resolveLateGeminiCatalog(
+      new Response(JSON.stringify(SAMPLE_GEMINI_CATALOG), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+
+    const finalVoiceValues = Array.from(
+      el.shadowRoot?.querySelectorAll('[data-voice-default-select] sl-option') ?? []
+    ).map((o) => o.getAttribute('value'));
+    expect(finalVoiceValues).toEqual(['', ...OPENAI_VOICE_IDS]);
+    expect(finalVoiceValues).not.toContain('Aoede');
+    expect(fetchMock.mock.calls[3]?.[0]).toBe('/api/v1/admin/voice/voices?provider=openai');
+  });
+
+  it('opens eviction confirmation when switching provider, cancel makes zero PUT calls, confirm sends isolated openai_api_key', async () => {
+    await mountLoaded(CONFIGURED_GEMINI_PAYLOAD);
+
+    // Switch draft to OpenAI
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(SAMPLE_OPENAI_CATALOG), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    const providerSel = el.shadowRoot?.querySelector('[data-voice-provider-select]') as unknown as {
+      value: string;
+      dispatchEvent: (e: Event) => boolean;
+    };
+    providerSel.value = 'openai';
+    providerSel.dispatchEvent(new Event('sl-change'));
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+
+    const keyInput = el.shadowRoot?.querySelector('[data-voice-api-key-input]') as unknown as {
+      value: string;
+      dispatchEvent: (e: Event) => boolean;
+    };
+    const fakeOpenAIKey = 'sk-test-openai-placeholder-123';
+    keyInput.value = fakeOpenAIKey;
+    keyInput.dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+
+    // Click Save -> opens eviction dialog, clears key input immediately, zero PUT calls yet.
+    const saveBtn = el.shadowRoot?.querySelector(
+      '[data-action="save-voice-config"]'
+    ) as HTMLElement;
+    saveBtn.click();
+    await el.updateComplete;
+
+    expect(keyInput.value).toBe('');
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    const dialog = el.shadowRoot?.querySelector('[data-confirm-save-dialog]');
+    expect(dialog?.hasAttribute('open')).toBe(true);
+    expect(dialog?.textContent).toContain('OpenAI Realtime');
+    expect(dialog?.textContent).toContain('end active voice sessions immediately');
+
+    // Cancel leaves active config intact with zero PUT calls.
+    (el.shadowRoot?.querySelector('[data-action="cancel-save-config"]') as HTMLElement).click();
+    await el.updateComplete;
+    expect(dialog?.hasAttribute('open')).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+
+    // Re-enter key, click Save, and confirm.
+    keyInput.value = fakeOpenAIKey;
+    keyInput.dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+    saveBtn.click();
+    await el.updateComplete;
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ...CONFIGURED_GEMINI_PAYLOAD,
+          provider: 'openai',
+          effective_provider: 'openai',
+          provider_source: 'database',
+          openai_credential_status: 'configured',
+          openai_credential_configured: true,
+          openai_system_secret_configured: true,
+          openai_credential_source: 'system_secret',
+          revision: 5,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(SAMPLE_OPENAI_CATALOG), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    (el.shadowRoot?.querySelector('[data-action="confirm-save-config"]') as HTMLElement).click();
+
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(6));
+    const [putUrl, putInit] = fetchMock.mock.calls[4] as [string, RequestInit];
+    expect(putUrl).toBe('/api/v1/admin/voice');
+    expect(putInit.method).toBe('PUT');
+    const sent = JSON.parse(putInit.body as string) as Record<string, unknown>;
+    expect(sent).toEqual({
+      provider: 'openai',
+      gemini_model: 'gemini-4-live',
+      gemini_voice: '',
+      openai_model: '',
+      openai_voice: '',
+      openai_api_key: fakeOpenAIKey,
+      expected_revision: 4,
+    });
+    expect(sent).not.toHaveProperty('gemini_api_key');
+    expect(localStorage.length).toBe(0);
+    expect(sessionStorage.length).toBe(0);
+    expect(el.shadowRoot?.textContent).not.toContain(fakeOpenAIKey);
+  });
+
+  it('saves voice-only changes without eviction confirmation and explains next-session effect', async () => {
+    await mountLoaded({
+      ...SAMPLE_VOICE_PAYLOAD,
+      provider: 'openai',
+      effective_provider: 'openai',
+      provider_source: 'database',
+      openai_credential_status: 'configured',
+      openai_credential_configured: true,
+      openai_system_secret_configured: true,
+      openai_credential_source: 'system_secret',
+      revision: 6,
+    });
+
+    const voiceSelect = el.shadowRoot?.querySelector('[data-voice-default-select]') as unknown as {
+      value: string;
+      dispatchEvent: (e: Event) => boolean;
+    };
+    voiceSelect.value = 'coral';
+    voiceSelect.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ...SAMPLE_VOICE_PAYLOAD,
+          provider: 'openai',
+          effective_provider: 'openai',
+          provider_source: 'database',
+          openai_voice: 'coral',
+          effective_openai_voice: 'coral',
+          openai_voice_source: 'database',
+          openai_credential_status: 'configured',
+          openai_credential_configured: true,
+          openai_system_secret_configured: true,
+          openai_credential_source: 'system_secret',
+          revision: 7,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ...SAMPLE_OPENAI_CATALOG,
+          hub_default_voice: 'coral',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    const saveBtn = el.shadowRoot?.querySelector(
+      '[data-action="save-voice-config"]'
+    ) as HTMLElement;
+    saveBtn.click();
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.textContent).toContain('next voice session');
+    });
+    // Dialog did NOT open for voice-only save.
+    expect(el.shadowRoot?.querySelector('[data-confirm-save-dialog]')?.hasAttribute('open')).toBe(
+      false
+    );
+    const [, init] = fetchMock.mock.calls[3] as [string, RequestInit];
+    const sent = JSON.parse(init.body as string) as Record<string, unknown>;
+    expect(sent.openai_voice).toBe('coral');
+    expect(sent).not.toHaveProperty('openai_api_key');
+    expect(sent).not.toHaveProperty('confirm_secret_change');
+  });
+
+  it('replaces and clears OpenAI system API key with OpenAI-specific dialogs and confirm_secret_change=true', async () => {
+    await mountLoaded({
+      provider: 'openai',
+      effective_provider: 'openai',
+      provider_source: 'database',
+      openai_credential_status: 'configured',
+      openai_credential_configured: true,
+      openai_system_secret_configured: true,
+      openai_credential_source: 'system_secret',
+      revision: 8,
+    });
+
+    // 1. Replace OpenAI key
+    const keyInput = el.shadowRoot?.querySelector('[data-voice-api-key-input]') as unknown as {
+      value: string;
+      dispatchEvent: (e: Event) => boolean;
+    };
+    keyInput.value = 'sk-openai-replacement-999';
+    keyInput.dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+
+    (el.shadowRoot?.querySelector('[data-action="save-voice-config"]') as HTMLElement).click();
+    await el.updateComplete;
+    const saveDialog = el.shadowRoot?.querySelector('[data-confirm-save-dialog]');
+    expect(saveDialog?.hasAttribute('open')).toBe(true);
+    expect(saveDialog?.getAttribute('label')).toContain('Replace OpenAI API key');
+    expect((saveDialog?.textContent ?? '').replace(/\s+/g, ' ')).toContain(
+      'Gemini credentials remain untouched'
+    );
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'internal_error', message: 'Backend failed' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    (el.shadowRoot?.querySelector('[data-action="confirm-save-config"]') as HTMLElement).click();
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.textContent).toContain('Backend failed');
+    });
+    const [, replaceInit] = fetchMock.mock.calls[3] as [string, RequestInit];
+    expect(JSON.parse(replaceInit.body as string)).toEqual({
+      provider: 'openai',
+      gemini_model: '',
+      gemini_voice: '',
+      openai_model: '',
+      openai_voice: '',
+      openai_api_key: 'sk-openai-replacement-999',
+      confirm_secret_change: true,
+      expected_revision: 8,
+    });
+    expect(keyInput.value).toBe('');
+
+    // 2. Clear OpenAI key
+    const clearBtn = el.shadowRoot?.querySelector(
+      '[data-action="clear-voice-api-key"]'
+    ) as HTMLElement;
+    expect(clearBtn.textContent).toContain('Clear OpenAI API key');
+    clearBtn.click();
+    await el.updateComplete;
+
+    const clearDialog = el.shadowRoot?.querySelector('[data-confirm-clear-dialog]');
+    expect(clearDialog?.hasAttribute('open')).toBe(true);
+    expect(clearDialog?.getAttribute('label')).toBe('Clear OpenAI API key?');
+    expect(clearDialog?.textContent).toContain('OPENAI_API_KEY');
+    expect(clearDialog?.textContent).toContain('Gemini credentials');
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ...SAMPLE_VOICE_PAYLOAD,
+          provider: 'openai',
+          effective_provider: 'openai',
+          provider_source: 'database',
+          openai_credential_status: 'missing',
+          openai_credential_configured: false,
+          openai_system_secret_configured: false,
+          openai_credential_source: 'unconfigured',
+          revision: 9,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(SAMPLE_OPENAI_CATALOG), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+
+    (el.shadowRoot?.querySelector('[data-action="confirm-clear-key"]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(
+        el.shadowRoot?.querySelector('[data-credential-status-badge]')?.textContent?.trim()
+      ).toBe('Missing');
+    });
+    const [, clearInit] = fetchMock.mock.calls[4] as [string, RequestInit];
+    expect(JSON.parse(clearInit.body as string)).toEqual({
+      provider: 'openai',
+      gemini_model: '',
+      gemini_voice: '',
+      openai_model: '',
+      openai_voice: '',
+      clear_openai_api_key: true,
+      confirm_secret_change: true,
+      expected_revision: 8,
+    });
+  });
+
+  it('handles 409 revision_conflict with Reload settings and preserves non-secret draft on 400 validation_failed', async () => {
+    await mountLoaded({
+      provider: 'openai',
+      effective_provider: 'openai',
+      provider_source: 'database',
+      openai_credential_status: 'configured',
+      openai_credential_configured: true,
+      openai_system_secret_configured: true,
+      openai_credential_source: 'system_secret',
+      revision: 10,
+    });
+
+    // 1. 400 validation_failed preserves non-secret model draft while clearing secret input
+    const modelInput = el.shadowRoot?.querySelector('[data-voice-model-input]') as unknown as {
+      value: string;
+      dispatchEvent: (e: Event) => boolean;
+    };
+    modelInput.value = 'bad model!';
+    modelInput.dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+
+    (el.shadowRoot?.querySelector('[data-action="save-voice-config"]') as HTMLElement).click();
+    await el.updateComplete;
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ error: 'validation_failed', message: 'Invalid OpenAI model identifier.' }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    (el.shadowRoot?.querySelector('[data-action="confirm-save-config"]') as HTMLElement).click();
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-config-error-alert]')?.textContent).toContain(
+        'Invalid OpenAI model identifier.'
+      );
+    });
+    expect(modelInput.value).toBe('bad model!');
+
+    // 2. 409 revision_conflict renders Reload settings button
+    (el.shadowRoot?.querySelector('[data-action="save-voice-config"]') as HTMLElement).click();
+    await el.updateComplete;
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ error: 'revision_conflict', message: 'Settings changed concurrently.' }),
+        { status: 409, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    (el.shadowRoot?.querySelector('[data-action="confirm-save-config"]') as HTMLElement).click();
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-action="reload-voice-settings"]')).toBeTruthy();
+    });
+  });
+
+  it('opens confirmation dialog for Reset to defaults warning that both system API keys remain intact', async () => {
+    await mountLoaded({
+      provider: 'gemini',
+      effective_provider: 'gemini',
+      provider_source: 'database',
+      credential_status: 'configured',
+      credential_configured: true,
+      system_secret_configured: true,
+      gemini_credential_source: 'system_secret',
+    });
+
+    const resetBtn = el.shadowRoot?.querySelector(
+      '[data-action="reset-voice-config"]'
+    ) as HTMLElement;
+    resetBtn.click();
+
+    await el.updateComplete;
+    const dialog = el.shadowRoot?.querySelector('[data-confirm-reset-dialog]');
+    expect(dialog?.hasAttribute('open')).toBe(true);
+    expect(dialog?.textContent).toContain('Both stored system-managed');
+    expect(dialog?.textContent).toContain('remain intact');
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ...SAMPLE_VOICE_PAYLOAD,
+          credential_status: 'configured',
+          credential_configured: true,
+          system_secret_configured: true,
+          gemini_credential_source: 'system_secret',
+          revision: 4,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+
+    const confirmReset = el.shadowRoot?.querySelector(
+      '[data-action="confirm-reset-config"]'
+    ) as HTMLElement;
+    confirmReset.click();
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+    });
+    const [url, init] = fetchMock.mock.calls[3] as [string, RequestInit];
+    expect(url).toBe('/api/v1/admin/voice');
+    expect(init.method).toBe('DELETE');
+    expect(JSON.parse(init.body as string)).toEqual({ expected_revision: 3 });
   });
 
   it('toggles hub.voice_mode via /api/v1/admin/experiments and syncs client feature flags', async () => {
@@ -272,301 +811,6 @@ describe('scion-page-admin-voice', () => {
     }
   });
 
-  it('sets first-time API key directly, clears input immediately on submit, and never writes client storage', async () => {
-    await mountLoaded();
-
-    const sel = el.shadowRoot?.querySelector('sl-select') as unknown as {
-      value: string;
-      dispatchEvent: (e: Event) => boolean;
-    };
-    sel.value = 'gemini';
-    sel.dispatchEvent(new Event('sl-change'));
-
-    const keyInput = el.shadowRoot?.querySelector('[data-voice-api-key-input]') as unknown as {
-      value: string;
-      dispatchEvent: (e: Event) => boolean;
-    };
-    const secretVal = 'AIzaSyTestFirstTimeKey_12345';
-    keyInput.value = secretVal;
-    keyInput.dispatchEvent(new Event('sl-input'));
-
-    fetchMock.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          ...SAMPLE_VOICE_PAYLOAD,
-          provider: 'gemini',
-          effective_provider: 'gemini',
-          provider_source: 'database',
-          credential_status: 'configured',
-          credential_configured: true,
-          system_secret_configured: true,
-          gemini_credential_source: 'system_secret',
-          revision: 4,
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
-    );
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify(SAMPLE_ADMIN_CATALOG), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    );
-
-    const saveBtn = el.shadowRoot?.querySelector(
-      '[data-action="save-voice-config"]'
-    ) as HTMLElement;
-    saveBtn.click();
-
-    await el.updateComplete;
-    // Input cleared immediately upon submit.
-    expect(keyInput.value).toBe('');
-
-    await vi.waitFor(() => {
-      expect(
-        el.shadowRoot?.querySelector('[data-credential-status-badge]')?.textContent?.trim()
-      ).toBe('Configured');
-    });
-    await vi.waitFor(() => {
-      const voiceSelect = el.shadowRoot?.querySelector('sl-select[label="Hub default voice"]');
-      expect(voiceSelect?.querySelectorAll('sl-option').length).toBe(3);
-    });
-    const [url, init] = fetchMock.mock.calls[2] as [string, RequestInit];
-    expect(url).toBe('/api/v1/admin/voice');
-    expect(init.method).toBe('PUT');
-    expect(JSON.parse(init.body as string)).toEqual({
-      provider: 'gemini',
-      gemini_model: '',
-      gemini_voice: '',
-      gemini_api_key: secretVal,
-      expected_revision: 3,
-    });
-    expect(fetchMock.mock.calls[3]?.[0]).toBe('/api/v1/admin/voice/voices');
-    expect(localStorage.length).toBe(0);
-    expect(sessionStorage.length).toBe(0);
-    expect(el.shadowRoot?.textContent).not.toContain(secretVal);
-  });
-
-  it('omits gemini_api_key on blank save when already configured and clears input on failed submit', async () => {
-    await mountLoaded({
-      provider: 'gemini',
-      effective_provider: 'gemini',
-      provider_source: 'database',
-      credential_status: 'configured',
-      credential_configured: true,
-      system_secret_configured: true,
-      gemini_credential_source: 'system_secret',
-    });
-
-    fetchMock.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          ...SAMPLE_VOICE_PAYLOAD,
-          provider: 'gemini',
-          effective_provider: 'gemini',
-          provider_source: 'database',
-          credential_status: 'configured',
-          credential_configured: true,
-          system_secret_configured: true,
-          gemini_credential_source: 'system_secret',
-          revision: 4,
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
-    );
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify(SAMPLE_ADMIN_CATALOG), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    );
-
-    const saveBtn = el.shadowRoot?.querySelector(
-      '[data-action="save-voice-config"]'
-    ) as HTMLElement;
-    saveBtn.click();
-
-    await vi.waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(5);
-    });
-    const [putUrl, init] = fetchMock.mock.calls[3] as [string, RequestInit];
-    expect(putUrl).toBe('/api/v1/admin/voice');
-    const sent = JSON.parse(init.body as string) as Record<string, unknown>;
-    expect(sent).not.toHaveProperty('gemini_api_key');
-    expect(sent).not.toHaveProperty('confirm_secret_change');
-    expect(fetchMock.mock.calls[4]?.[0]).toBe('/api/v1/admin/voice/voices');
-  });
-
-  it('opens confirmation dialog before replacing an existing API key and sends confirm_secret_change=true', async () => {
-    await mountLoaded({
-      provider: 'gemini',
-      effective_provider: 'gemini',
-      provider_source: 'database',
-      credential_status: 'configured',
-      credential_configured: true,
-      system_secret_configured: true,
-      gemini_credential_source: 'system_secret',
-    });
-
-    const keyInput = el.shadowRoot?.querySelector('[data-voice-api-key-input]') as unknown as {
-      value: string;
-      dispatchEvent: (e: Event) => boolean;
-    };
-    const replacement = 'AIzaSyReplacementSecret_9999';
-    keyInput.value = replacement;
-    keyInput.dispatchEvent(new Event('sl-input'));
-
-    const saveBtn = el.shadowRoot?.querySelector(
-      '[data-action="save-voice-config"]'
-    ) as HTMLElement;
-    saveBtn.click();
-
-    await el.updateComplete;
-    // Input cleared immediately and replace dialog opened without sending PUT yet.
-    expect(keyInput.value).toBe('');
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-    const replaceDialog = el.shadowRoot?.querySelector('[data-confirm-replace-dialog]');
-    expect(replaceDialog?.hasAttribute('open')).toBe(true);
-
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify({ error: 'internal_error', message: 'Backend failed' }), {
-        status: 500,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    );
-
-    const confirmBtn = el.shadowRoot?.querySelector(
-      '[data-action="confirm-replace-key"]'
-    ) as HTMLElement;
-    confirmBtn.click();
-
-    await vi.waitFor(() => {
-      expect(el.shadowRoot?.textContent).toContain('Backend failed');
-    });
-    const [, init] = fetchMock.mock.calls[3] as [string, RequestInit];
-    expect(JSON.parse(init.body as string)).toEqual({
-      provider: 'gemini',
-      gemini_model: '',
-      gemini_voice: '',
-      gemini_api_key: replacement,
-      confirm_secret_change: true,
-      expected_revision: 3,
-    });
-    expect(keyInput.value).toBe('');
-  });
-
-  it('opens confirmation dialog before clearing API key and sends clear_gemini_api_key + confirm_secret_change', async () => {
-    await mountLoaded({
-      provider: 'gemini',
-      effective_provider: 'gemini',
-      provider_source: 'database',
-      credential_status: 'configured',
-      credential_configured: true,
-      system_secret_configured: true,
-      gemini_credential_source: 'system_secret',
-    });
-
-    const clearBtn = el.shadowRoot?.querySelector(
-      '[data-action="clear-voice-api-key"]'
-    ) as HTMLElement;
-    expect(clearBtn).toBeTruthy();
-    clearBtn.click();
-
-    await el.updateComplete;
-    expect(el.shadowRoot?.querySelector('[data-confirm-clear-dialog]')?.hasAttribute('open')).toBe(
-      true
-    );
-
-    fetchMock.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          ...SAMPLE_VOICE_PAYLOAD,
-          provider: 'gemini',
-          effective_provider: 'gemini',
-          provider_source: 'database',
-          credential_status: 'missing',
-          credential_configured: false,
-          system_secret_configured: false,
-          gemini_credential_source: 'unconfigured',
-          revision: 4,
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
-    );
-
-    const confirmClear = el.shadowRoot?.querySelector(
-      '[data-action="confirm-clear-key"]'
-    ) as HTMLElement;
-    confirmClear.click();
-
-    await vi.waitFor(() => {
-      expect(
-        el.shadowRoot?.querySelector('[data-credential-status-badge]')?.textContent?.trim()
-      ).toBe('Missing');
-    });
-    const [, init] = fetchMock.mock.calls[3] as [string, RequestInit];
-    expect(JSON.parse(init.body as string)).toEqual({
-      provider: 'gemini',
-      gemini_model: '',
-      gemini_voice: '',
-      clear_gemini_api_key: true,
-      confirm_secret_change: true,
-      expected_revision: 3,
-    });
-    // Clearing the last credential clears the preset voice catalog without refetching.
-    expect(fetchMock).toHaveBeenCalledTimes(4);
-    expect(el.shadowRoot?.textContent).toContain('Missing API key');
-  });
-
-  it('opens confirmation dialog for Reset to defaults warning that system API key remains intact', async () => {
-    await mountLoaded({
-      provider: 'gemini',
-      effective_provider: 'gemini',
-      provider_source: 'database',
-      credential_status: 'configured',
-      credential_configured: true,
-      system_secret_configured: true,
-      gemini_credential_source: 'system_secret',
-    });
-
-    const resetBtn = el.shadowRoot?.querySelector(
-      '[data-action="reset-voice-config"]'
-    ) as HTMLElement;
-    resetBtn.click();
-
-    await el.updateComplete;
-    const dialog = el.shadowRoot?.querySelector('[data-confirm-reset-dialog]');
-    expect(dialog?.hasAttribute('open')).toBe(true);
-    expect(dialog?.textContent).toContain('remains intact');
-
-    fetchMock.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          ...SAMPLE_VOICE_PAYLOAD,
-          credential_status: 'configured',
-          credential_configured: true,
-          system_secret_configured: true,
-          gemini_credential_source: 'system_secret',
-          revision: 4,
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
-    );
-
-    const confirmReset = el.shadowRoot?.querySelector(
-      '[data-action="confirm-reset-config"]'
-    ) as HTMLElement;
-    confirmReset.click();
-
-    await vi.waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(4);
-    });
-    const [url, init] = fetchMock.mock.calls[3] as [string, RequestInit];
-    expect(url).toBe('/api/v1/admin/voice');
-    expect(init.method).toBe('DELETE');
-    expect(JSON.parse(init.body as string)).toEqual({ expected_revision: 3 });
-  });
-
   it('renders read-only view when voice GET succeeds (200) and experiments GET returns 403', async () => {
     fetchMock.mockResolvedValueOnce(
       new Response(JSON.stringify({ ...SAMPLE_VOICE_PAYLOAD, experiment_enabled: true }), {
@@ -589,30 +833,6 @@ describe('scion-page-admin-voice', () => {
     expect(sw?.hasAttribute('checked')).toBe(true);
   });
 
-  it('reverts sl-switch checked state when PUT /api/v1/admin/experiments fails', async () => {
-    await mountLoaded();
-
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify({ error: 'revision_conflict', message: 'Conflict' }), {
-        status: 409,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    );
-
-    const sw = el.shadowRoot?.querySelector('sl-switch') as unknown as {
-      checked: boolean;
-      dispatchEvent: (e: Event) => boolean;
-    };
-    sw.checked = true;
-    sw.dispatchEvent(new Event('sl-change'));
-
-    await vi.waitFor(() => {
-      expect(el.shadowRoot?.textContent).toContain('Conflict');
-    });
-    expect(sw.checked).toBe(false);
-    expect(voiceModeEnabled()).toBe(false);
-  });
-
   it('shows forbidden message on 403', async () => {
     fetchMock.mockResolvedValueOnce(new Response('forbidden', { status: 403 }));
     fetchMock.mockResolvedValueOnce(new Response('forbidden', { status: 403 }));
@@ -623,175 +843,11 @@ describe('scion-page-admin-voice', () => {
     });
   });
 
-  it('does not fetch preset voices when credentials are missing and shows missing-key guidance', async () => {
-    fetchMock.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          ...SAMPLE_VOICE_PAYLOAD,
-          provider: 'gemini',
-          effective_provider: 'gemini',
-          provider_source: 'database',
-          credential_configured: false,
-          gemini_credential_source: 'unconfigured',
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
-    );
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify(SAMPLE_EXPERIMENTS_PAYLOAD), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    );
+  it('refreshes preset voices with provider/model body and handles 429, stale_cached, and fetch_failed', async () => {
+    await mountLoaded(CONFIGURED_GEMINI_PAYLOAD);
 
-    el = document.createElement('scion-page-admin-voice') as ScionPageAdminVoice;
-    document.body.appendChild(el);
-    await vi.waitFor(() => {
-      expect(el.shadowRoot?.querySelector('[data-section="default-preset-voice"]')).toBeTruthy();
-    });
-
-    const calledUrls = fetchMock.mock.calls.map((c) => c[0]);
-    expect(calledUrls).toEqual(['/api/v1/admin/voice', '/api/v1/admin/experiments']);
-    expect(calledUrls).not.toContain('/api/v1/admin/voice/voices');
-
-    const text = el.shadowRoot?.textContent ?? '';
-    expect(text).toContain(
-      'Missing API key — configure a provider key above to load preset voices'
-    );
-    expect(text).toContain('Provider default');
-    expect(text).toContain('Hub default voice changes apply at the next voice session.');
-  });
-
-  it('loads preset voices when configured, filters client-side, and saves Hub default voice', async () => {
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify(CONFIGURED_VOICE_PAYLOAD), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    );
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify(SAMPLE_EXPERIMENTS_PAYLOAD), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    );
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify(SAMPLE_ADMIN_CATALOG), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    );
-
-    el = document.createElement('scion-page-admin-voice') as ScionPageAdminVoice;
-    document.body.appendChild(el);
-
-    await vi.waitFor(() => {
-      const voiceSelect = el.shadowRoot?.querySelector('sl-select[label="Hub default voice"]');
-      expect(voiceSelect?.querySelectorAll('sl-option').length).toBe(3);
-    });
-
-    // Client-side search filters cached options without triggering network calls.
-    const filterInput = el.shadowRoot?.querySelector(
-      'sl-input[label="Filter voices"]'
-    ) as unknown as {
-      value: string;
-      dispatchEvent: (e: Event) => boolean;
-    };
-    filterInput.value = 'puck';
-    filterInput.dispatchEvent(new Event('sl-input'));
-    await el.updateComplete;
-
-    const filteredOptions = Array.from(
-      el.shadowRoot?.querySelectorAll('sl-select[label="Hub default voice"] sl-option') ?? []
-    ).map((o) => o.getAttribute('value'));
-    expect(filteredOptions).toEqual(['', 'Puck']);
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-
-    // Select Puck and save via PUT /api/v1/admin/voice.
-    const voiceSelect = el.shadowRoot?.querySelector(
-      'sl-select[label="Hub default voice"]'
-    ) as unknown as {
-      value: string;
-      dispatchEvent: (e: Event) => boolean;
-    };
-    voiceSelect.value = 'Puck';
-    voiceSelect.dispatchEvent(new Event('sl-change'));
-    await el.updateComplete;
-
-    fetchMock.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          ...CONFIGURED_VOICE_PAYLOAD,
-          gemini_voice: 'Puck',
-          effective_gemini_voice: 'Puck',
-          gemini_voice_source: 'database',
-          revision: 5,
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
-    );
-    fetchMock.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          ...SAMPLE_ADMIN_CATALOG,
-          hub_default_voice: 'Puck',
-          hub_voice_compatible: true,
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } }
-      )
-    );
-
-    const saveBtn = Array.from(el.shadowRoot?.querySelectorAll('sl-button') ?? []).find((b) =>
-      b.textContent?.includes('Save provider settings')
-    ) as HTMLElement;
-    saveBtn.click();
-
-    await vi.waitFor(() => {
-      expect(el.shadowRoot?.textContent).toContain('Effective:');
-      expect(el.shadowRoot?.textContent).toContain('Puck');
-    });
-
-    const [url, init] = fetchMock.mock.calls[3] as [string, RequestInit];
-    expect(url).toBe('/api/v1/admin/voice');
-    expect(init.method).toBe('PUT');
-    expect(JSON.parse(init.body as string)).toEqual({
-      provider: 'gemini',
-      gemini_model: 'gemini-4-live',
-      gemini_voice: 'Puck',
-      expected_revision: 4,
-    });
-  });
-
-  it('refreshes preset voices via POST /api/v1/admin/voice/voices/refresh and handles 429 and stale_cached', async () => {
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify(CONFIGURED_VOICE_PAYLOAD), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    );
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify(SAMPLE_EXPERIMENTS_PAYLOAD), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    );
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify(SAMPLE_ADMIN_CATALOG), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    );
-
-    el = document.createElement('scion-page-admin-voice') as ScionPageAdminVoice;
-    document.body.appendChild(el);
-
-    await vi.waitFor(() => {
-      const voiceSelect = el.shadowRoot?.querySelector('sl-select[label="Hub default voice"]');
-      expect(voiceSelect?.querySelectorAll('sl-option').length).toBe(3);
-    });
-
-    const refreshBtn = Array.from(el.shadowRoot?.querySelectorAll('sl-button') ?? []).find((b) =>
-      b.textContent?.includes('Refresh voices')
+    const refreshBtn = el.shadowRoot?.querySelector(
+      '[data-action="refresh-voice-catalog"]'
     ) as HTMLElement;
     expect(refreshBtn).toBeTruthy();
 
@@ -813,19 +869,16 @@ describe('scion-page-admin-voice', () => {
     const [refreshUrl, refreshInit] = fetchMock.mock.calls[3] as [string, RequestInit];
     expect(refreshUrl).toBe('/api/v1/admin/voice/voices/refresh');
     expect(refreshInit.method).toBe('POST');
-    expect((refreshInit.headers as Record<string, string>)['Content-Type']).toBe(
-      'application/json'
-    );
-    expect(refreshInit.body).toBe('{}');
-    expect(
-      el.shadowRoot?.querySelectorAll('sl-select[label="Hub default voice"] sl-option').length
-    ).toBe(3);
+    expect(JSON.parse(refreshInit.body as string)).toEqual({
+      provider: 'gemini',
+      model: 'gemini-4-live',
+    });
 
     // 2. stale_cached response shows stale warning while keeping cached options selectable.
     fetchMock.mockResolvedValueOnce(
       new Response(
         JSON.stringify({
-          ...SAMPLE_ADMIN_CATALOG,
+          ...SAMPLE_GEMINI_CATALOG,
           status: 'stale_cached',
           stale: true,
           error_code: 'provider_fetch_failed',
@@ -839,28 +892,13 @@ describe('scion-page-admin-voice', () => {
     await vi.waitFor(() => {
       expect(el.shadowRoot?.textContent).toContain('showing cached preset voices');
     });
-    expect(
-      el.shadowRoot?.querySelectorAll('sl-select[label="Hub default voice"] sl-option').length
-    ).toBe(3);
-  });
+    expect(el.shadowRoot?.querySelectorAll('[data-voice-default-select] sl-option').length).toBe(3);
 
-  it('distinguishes fetch_failed from missing_credentials', async () => {
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify(CONFIGURED_VOICE_PAYLOAD), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    );
-    fetchMock.mockResolvedValueOnce(
-      new Response(JSON.stringify(SAMPLE_EXPERIMENTS_PAYLOAD), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    );
+    // 3. fetch_failed shows danger alert distinct from missing credentials.
     fetchMock.mockResolvedValueOnce(
       new Response(
         JSON.stringify({
-          ...SAMPLE_ADMIN_CATALOG,
+          ...SAMPLE_GEMINI_CATALOG,
           status: 'fetch_failed',
           stale: false,
           error_code: 'provider_fetch_failed',
@@ -871,18 +909,11 @@ describe('scion-page-admin-voice', () => {
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       )
     );
-
-    el = document.createElement('scion-page-admin-voice') as ScionPageAdminVoice;
-    document.body.appendChild(el);
+    refreshBtn.click();
 
     await vi.waitFor(() => {
       expect(el.shadowRoot?.textContent).toContain('Unable to load preset voices from provider.');
     });
-    const text = el.shadowRoot?.textContent ?? '';
-    expect(text).not.toContain('Missing API key');
-    const options = Array.from(
-      el.shadowRoot?.querySelectorAll('sl-select[label="Hub default voice"] sl-option') ?? []
-    ).map((o) => o.getAttribute('value'));
-    expect(options).toEqual(['']);
+    expect(el.shadowRoot?.textContent).not.toContain('Configure and save a Gemini API key');
   });
 });

@@ -119,6 +119,11 @@ export function buildVoiceWebSocketUrl(origin?: string): string {
 const POLICY_CLOSE_FALLBACK_MESSAGE = 'Voice connection closed by server policy.';
 const PROVIDER_UNCONFIGURED_MESSAGE =
   'Voice Mode is not configured on this server. Ask an administrator to configure a voice provider.';
+const CONFIG_CHANGED_MESSAGE = 'Voice settings changed. Select the microphone to reconnect.';
+const CONFIG_CHANGED_UNCERTAIN_MESSAGE =
+  'Voice settings changed. Select the microphone to reconnect. Check the receipt panel before retrying.';
+const GENERIC_GOING_AWAY_IDLE_MESSAGE =
+  'Voice session disconnected. Select the microphone to reconnect.';
 const SESSION_NOT_FOUND_MESSAGE =
   'Your previous voice session expired. Use the toolbar microphone to start a new session.';
 export const IDLE_TIMEOUT_IN_FLIGHT_TURN_REASON = 'idle_timeout_in_flight_turn';
@@ -145,6 +150,7 @@ export interface FormatSessionErrorOptions {
   readonly preReady?: boolean;
   readonly stage?: string | undefined;
   readonly hasCommittedReceipt?: boolean;
+  readonly uncertainCommit?: boolean;
 }
 
 /**
@@ -201,6 +207,8 @@ export function formatSessionErrorMessage(
       return options.preReady
         ? PROVIDER_UNCONFIGURED_MESSAGE
         : formatPostReadyProviderErrorMessage(options.stage, Boolean(options.hasCommittedReceipt));
+    case 'voice_config_changed':
+      return options.uncertainCommit ? CONFIG_CHANGED_UNCERTAIN_MESSAGE : CONFIG_CHANGED_MESSAGE;
     case 'session_not_found':
       return SESSION_NOT_FOUND_MESSAGE;
     case 'experiment_disabled':
@@ -272,6 +280,32 @@ export function classifyVoiceClose(
         terminal: true,
         userMessage: 'Voice Mode is currently disabled by your administrator.',
       };
+    case 1001: {
+      if (errorContext?.code === 'voice_config_changed' || reason === 'voice_config_changed') {
+        return {
+          code,
+          reason,
+          protocolCode,
+          errorCode: 'voice_config_changed',
+          terminal: false,
+          userMessage: turnState?.uncertainCommit
+            ? CONFIG_CHANGED_UNCERTAIN_MESSAGE
+            : CONFIG_CHANGED_MESSAGE,
+        };
+      }
+      const hasInFlightTurn = Boolean(
+        turnState?.uncertainCommit || turnState?.unsentCapture || turnState?.acceptedReceipt
+      );
+      return {
+        code,
+        reason,
+        protocolCode,
+        terminal: false,
+        userMessage: hasInFlightTurn
+          ? formatConnectionLostMessage(turnState)
+          : GENERIC_GOING_AWAY_IDLE_MESSAGE,
+      };
+    }
     case 1002:
       return {
         code,
@@ -534,7 +568,11 @@ export class VoiceWSClient {
       this.lastCloseProtocolCode = undefined;
       this.lastCloseProtocolReason = undefined;
       this.lastFatalError = undefined;
-      if (info.errorCode === 'session_not_found') {
+      if (
+        info.errorCode === 'session_not_found' ||
+        info.errorCode === 'voice_config_changed' ||
+        event.code === 1001
+      ) {
         this.sessionId = null;
         this.epoch = 0;
         this.activePlaybackId = null;
@@ -816,7 +854,7 @@ export class VoiceWSClient {
       if (!msg.recoverable || preReady) {
         this.lastFatalError = { code: msg.code, preReady };
       }
-      if (msg.code === 'session_not_found') {
+      if (msg.code === 'session_not_found' || msg.code === 'voice_config_changed') {
         this.sessionId = null;
         this.epoch = 0;
         this.activePlaybackId = null;
