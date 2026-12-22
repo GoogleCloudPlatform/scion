@@ -93,7 +93,7 @@ func requestLabel(body string) string {
 	if len(fields) == 0 {
 		return ""
 	}
-	if idSubstring.MatchString(body) {
+	if idSubstring.MatchString(body) || !speech.Speakable(body) {
 		return ""
 	}
 	for _, f := range fields {
@@ -104,7 +104,11 @@ func requestLabel(body string) string {
 	if len(fields) > maxRequestLabelWords {
 		fields = fields[:maxRequestLabelWords]
 	}
-	return strings.TrimFunc(strings.Join(fields, " "), isEdgePunct)
+	label := strings.TrimFunc(strings.Join(fields, " "), isEdgePunct)
+	if !speech.Speakable(label) {
+		return ""
+	}
+	return label
 }
 
 func isEdgePunct(r rune) bool {
