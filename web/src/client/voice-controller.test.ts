@@ -2194,6 +2194,46 @@ describe('VoiceController', () => {
       expect(getVoiceChromeSnapshot().inputMeter).toBeNull();
     });
 
+    it('drains the published level to zero within 350 ms of silence at 50 ms ticks', async () => {
+      const { audio } = await startSending();
+      const { getVoiceChromeSnapshot } = await import('./voice-events.js');
+      audio.emitPcm!(frame(32767), { sourcePeak: 1 });
+      vi.advanceTimersByTime(50);
+      expect(getVoiceChromeSnapshot().inputMeter?.level).toBe(1);
+      let elapsed = 0;
+      while ((getVoiceChromeSnapshot().inputMeter?.level ?? 0) > 0 && elapsed < 1000) {
+        vi.advanceTimersByTime(50);
+        elapsed += 50;
+      }
+      expect(getVoiceChromeSnapshot().inputMeter?.level).toBe(0);
+      expect(elapsed).toBeLessThanOrEqual(350);
+    });
+
+    it('keeps quiet audio quiet and flips to no_frames when frames stall', async () => {
+      const { audio } = await startSending();
+      const { getVoiceChromeSnapshot } = await import('./voice-events.js');
+      vi.advanceTimersByTime(800);
+      for (let i = 0; i < 20; i++) {
+        audio.emitPcm!(frame(200), { sourcePeak: 0.01 });
+        vi.advanceTimersByTime(50);
+        expect(getVoiceChromeSnapshot().inputMeter).toMatchObject({ status: 'quiet' });
+        expect(getVoiceChromeSnapshot().inputMeter?.level).toBeGreaterThan(0);
+      }
+      vi.advanceTimersByTime(600);
+      expect(getVoiceChromeSnapshot().inputMeter?.status).toBe('no_frames');
+    });
+
+    it('clears the meter on stop with no lingering decay', async () => {
+      const { controller, audio } = await startSending();
+      const { getVoiceChromeSnapshot } = await import('./voice-events.js');
+      audio.emitPcm!(frame(32767), { sourcePeak: 1 });
+      vi.advanceTimersByTime(50);
+      controller.endPushToTalk('release', 'commit');
+      expect(getVoiceChromeSnapshot().inputMeter).toBeNull();
+      vi.advanceTimersByTime(500);
+      expect(getVoiceChromeSnapshot().inputMeter).toBeNull();
+    });
+
     it('keeps the label out of every outbound message', async () => {
       const { controller, audio, sockets } = await startSending();
       audio.emitPcm!(frame(8000), { sourcePeak: 0.3 });

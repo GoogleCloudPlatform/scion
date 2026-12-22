@@ -171,6 +171,19 @@ describe('toolbar mic glyph as input meter', () => {
     expect(css).not.toContain('dashed');
   });
 
+  it('fill transition matches the meter refresh cadence (no double smoothing)', async () => {
+    const { INPUT_FILL_TRANSITION_MS, INPUT_METER_REFRESH_MS } =
+      await import('../../client/voice-input-meter.js');
+    const css = (
+      customElements.get('scion-voice-mic-button') as unknown as { styles: { cssText: string } }
+    ).styles.cssText;
+    const fill = /\.voice-mic-fill\s*\{[^}]*\}/.exec(css)![0];
+    expect(INPUT_FILL_TRANSITION_MS).toBe(INPUT_METER_REFRESH_MS);
+    expect(fill).toContain('y 50ms linear');
+    expect(fill).toContain('height 50ms linear');
+    expect(css).toMatch(/prefers-reduced-motion[\s\S]*\.voice-mic-fill\s*\{\s*transition: none/);
+  });
+
   it('uses a distinct clip-path id per instance', async () => {
     const a = await mount();
     const b = await mount();

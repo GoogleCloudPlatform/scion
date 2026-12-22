@@ -48,6 +48,7 @@ import {
 } from './voice-audio.js';
 import {
   VoiceInputMeter,
+  INPUT_METER_REFRESH_MS,
   smoothLevel,
   type VoiceInputDiagnostics,
   type VoiceInputMeterView,
@@ -157,7 +158,6 @@ const MAX_PLAYBACK_MESSAGE_IDS = 100;
 /** Bounded local PCM ring buffer (~5s at 20ms/frame) during WS connect setup. */
 const MAX_PRECONNECT_FRAMES = 250;
 /** Input meter re-evaluation cadence (only notifies when the visible view changes). */
-const INPUT_METER_REFRESH_MS = 100;
 
 export class VoiceController {
   private readonly audioEngine: VoiceAudioEngine;

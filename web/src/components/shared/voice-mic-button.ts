@@ -231,8 +231,8 @@ export class ScionVoiceMicButton extends LitElement {
       fill: currentColor;
       stroke: none;
       transition:
-        y 0.06s ease-out,
-        height 0.06s ease-out;
+        y 50ms linear,
+        height 50ms linear;
     }
 
     .voice-meter-status {
