@@ -128,6 +128,7 @@ func (p *rateLimitedProvider) DiscardLocalSpeech(refID string) {
 // further dispatches fail closed rather than evicting prior nonces, ensuring a
 // previously consumed token can never become valid again within a session.
 const maxConsumedAuthNonces = 4096
+
 // delegateDispatcher bridges voiceproto.Dispatcher to the Hub's live-authorized
 // personal delegate service via hubvoice.Deps, reading the session's current
 // AuthSnapshot dynamically on every ResolveTarget, Dispatch, and Reconcile call
