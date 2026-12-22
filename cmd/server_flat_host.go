@@ -16,6 +16,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -363,6 +364,9 @@ func hostedRolloutTakeoverAllowed(allow bool, c brokerhost.Candidate, existing *
 	if existing.RuntimeTarget.ID != c.Identity.RuntimeTarget.ID || existing.RuntimeTarget.Type != c.Identity.RuntimeTarget.Type {
 		return false
 	}
+	if existing.CreatedBy != "" {
+		return false
+	}
 	return existing.Labels[brokerownership.LabelBrokerRole] == brokerownership.BrokerRoleEmbedded
 }
 
@@ -417,6 +421,24 @@ func (a *colocatedFlatActivator) Activate(ctx context.Context, c brokerhost.Cand
 		priorOwner = readColocatedOwnerStamp(lockTree, brokerID)
 	}
 
+	// Determine before RegisterEmbeddedFlatRuntimeBroker whether this
+	// activation may reuse the active DB-backed embedded HMAC secret across
+	// hosted HA Hub replicas: true only for hosted stateless API-backed
+	// targets (kubernetes or cloudrun) on cold start (where
+	// CreateRuntimeBrokerClearingCredentials atomically clears any orphaned
+	// credentials) or when the pre-existing row satisfies
+	// hostedRolloutTakeoverAllowed (embedded role, matching target, empty
+	// CreatedBy). All other paths—including non-hosted, Docker, and any
+	// HTTP pre-registered row (CreatedBy != "")—always rotate via
+	// ReplaceBrokerSecret.
+	reuseEmbeddedSecret := false
+	targetType := ""
+	if c.Instance.RuntimeTarget != nil {
+		targetType = c.Instance.RuntimeTarget.Type
+	}
+	hostedStatelessTarget := a.allowHostedRolloutTakeover &&
+		(targetType == brokeridentity.TargetTypeKubernetes || targetType == brokeridentity.TargetTypeCloudRun)
+
 	// Refuse before RegisterEmbeddedFlatRuntimeBroker or ReplaceBrokerSecret
 	// touches the row or rotates an active peer's HMAC secret when another
 	// live process holds this instance ID against a shared Hub database.
@@ -425,6 +447,11 @@ func (a *colocatedFlatActivator) Activate(ctx context.Context, c brokerhost.Cand
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, brokerhost.WithReason("registration_failed",
 				fmt.Errorf("flat Runtime Broker instance %q: reading stored Runtime Broker: %w", c.Instance.Key, err))
+		}
+		if existing == nil {
+			reuseEmbeddedSecret = hostedStatelessTarget
+		} else {
+			reuseEmbeddedSecret = hostedRolloutTakeoverAllowed(a.allowHostedRolloutTakeover, c, existing)
 		}
 		if existing != nil && existing.Status == store.BrokerStatusOnline && !existing.LastHeartbeat.IsZero() {
 			age := a.currentTime().Sub(existing.LastHeartbeat)
@@ -484,17 +511,26 @@ func (a *colocatedFlatActivator) Activate(ctx context.Context, c brokerhost.Cand
 		}
 		return nil, brokerhost.WithReason("registration_failed", err)
 	}
-	// Every co-located start replaces the instance's secret, so a secret
-	// saved earlier (for example by an HTTP pre-registration) stops
-	// verifying. Without a fresh secret the instance is not activated:
-	// it could not sign its Hub requests, and nothing falls back to a
-	// stored secret.
+	// Non-hosted, Docker, and non-embedded activations always replace the
+	// instance's secret via ReplaceBrokerSecret so any secret saved earlier
+	// (for example by an HTTP pre-registration) stops verifying. Hosted
+	// co-located stateless embedded activations (kubernetes/cloudrun with
+	// hostedRolloutTakeoverAllowed or cold start after
+	// CreateRuntimeBrokerClearingCredentials) reuse the active DB-backed
+	// secret via EnsureEmbeddedBrokerSecret so concurrent HA Hub replicas
+	// stay authenticated without rotating out live siblings. Without a valid
+	// secret the instance is not activated.
 	authSvc := a.hubSrv.GetBrokerAuthService()
 	if authSvc == nil {
 		return nil, brokerhost.WithReason("credentials_unavailable",
 			fmt.Errorf("flat Runtime Broker instance %q: the Hub's broker authentication service is not available", c.Instance.Key))
 	}
-	secretKeyB64, err := authSvc.ReplaceBrokerSecret(ctx, row.ID)
+	var secretKeyB64 string
+	if reuseEmbeddedSecret && row.CreatedBy == "" {
+		secretKeyB64, err = authSvc.EnsureEmbeddedBrokerSecret(ctx, row.ID)
+	} else {
+		secretKeyB64, err = authSvc.ReplaceBrokerSecret(ctx, row.ID)
+	}
 	if err != nil {
 		return nil, brokerhost.WithReason("credentials_failed",
 			fmt.Errorf("flat Runtime Broker instance %q: %w", c.Instance.Key, err))
@@ -928,6 +964,7 @@ func startFlatRuntimeBrokerHost(ctx context.Context, p flatHostParams) error {
 			presenter := newFlatColocatedPresenter(p.hubSrv, a.Context.Identity.RuntimeBrokerID, a.Context.Identity.RuntimeTarget.ID,
 				a.Context.Instance, time.Now().UnixNano())
 			startFlatColocatedHeartbeat(ctx, p.wg, p.store, a.Server, a.Context.Identity.RuntimeBrokerID, a.Context.Instance.Name, presenter)
+			registerColocatedFlatSecretRefresh(ctx, p.hubSrv, a.Server, a.Context.Identity.RuntimeBrokerID)
 		}
 	}
 
@@ -946,6 +983,62 @@ func startFlatRuntimeBrokerHost(ctx context.Context, p flatHostParams) error {
 		}
 	}()
 	return nil
+}
+
+// registerColocatedFlatSecretRefresh subscribes a co-located flat Runtime
+// Broker server to broker credential change notifications on hubSrv so that
+// explicit secret rotation (POST /api/v1/brokers/{id}/rotate-secret) atomically
+// reloads the active DB-backed HMAC secret on every active Hub replica without
+// restarting.
+func registerColocatedFlatSecretRefresh(ctx context.Context, hubSrv *hub.Server, brokerSrv *runtimebroker.Server, brokerID string) func() {
+	if hubSrv == nil || brokerSrv == nil || brokerID == "" {
+		return func() {}
+	}
+	authSvc := hubSrv.GetBrokerAuthService()
+	if authSvc == nil {
+		return func() {}
+	}
+	unsub := authSvc.OnBrokerCredentialChanged(brokerID, func() {
+		s := hubSrv.GetStore()
+		if s == nil {
+			return
+		}
+		readParent := ctx
+		if readParent == nil {
+			readParent = context.Background()
+		}
+		readCtx, cancel := context.WithTimeout(readParent, 5*time.Second)
+		defer cancel()
+		secret, err := s.GetBrokerSecret(readCtx, brokerID)
+		if err != nil {
+			slog.Warn("Failed to reload co-located flat Runtime Broker secret after credential change",
+				logging.AttrBrokerID, brokerID, "error", err)
+			return
+		}
+		if secret == nil || secret.Status != store.BrokerSecretStatusActive || len(secret.SecretKey) == 0 {
+			slog.Warn("Skipping co-located flat Runtime Broker secret refresh: stored secret is not active",
+				logging.AttrBrokerID, brokerID)
+			return
+		}
+		if !secret.ExpiresAt.IsZero() && time.Now().After(secret.ExpiresAt) {
+			slog.Warn("Skipping co-located flat Runtime Broker secret refresh: stored secret is expired",
+				logging.AttrBrokerID, brokerID)
+			return
+		}
+		if err := brokerSrv.UpdateLocalBrokerSecret(base64.StdEncoding.EncodeToString(secret.SecretKey)); err != nil {
+			slog.Warn("Failed to apply refreshed co-located flat Runtime Broker secret",
+				logging.AttrBrokerID, brokerID, "error", err)
+			return
+		}
+		slog.Info("Refreshed co-located flat Runtime Broker HMAC secret", logging.AttrBrokerID, brokerID)
+	})
+	if ctx != nil {
+		go func() {
+			<-ctx.Done()
+			unsub()
+		}()
+	}
+	return unsub
 }
 
 // flatOwnershipPreflight is the pass-1 ownership check of a flat instance

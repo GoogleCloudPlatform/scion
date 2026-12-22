@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -2093,4 +2094,100 @@ func TestGenerateAndStoreSecret_ReturnsStoredSecretUnchanged(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, bytes.Equal(before.SecretKey, after.SecretKey), "the stored secret is unchanged")
 	assert.True(t, verifiesWith(t, svc, brokerID, first), "the stored secret still verifies")
+}
+
+// TestEnsureEmbeddedBrokerSecret_MintsWhenAbsentAndReusesActive verifies that
+// EnsureEmbeddedBrokerSecret mints a 256-bit active secret on cold start and
+// reuses it unchanged on subsequent activations.
+func TestEnsureEmbeddedBrokerSecret_MintsWhenAbsentAndReusesActive(t *testing.T) {
+	svc, s := setupTestBrokerAuthService(t)
+	ctx := context.Background()
+	brokerID := replaceSecretBroker(t, s)
+
+	first, err := svc.EnsureEmbeddedBrokerSecret(ctx, brokerID)
+	require.NoError(t, err)
+	raw, err := base64.StdEncoding.DecodeString(first)
+	require.NoError(t, err)
+	assert.Len(t, raw, DefaultBrokerAuthConfig().SecretKeyLength)
+	assert.True(t, verifiesWith(t, svc, brokerID, first))
+
+	second, err := svc.EnsureEmbeddedBrokerSecret(ctx, brokerID)
+	require.NoError(t, err)
+	assert.Equal(t, first, second, "active embedded broker secret must be reused")
+	assert.True(t, verifiesWith(t, svc, brokerID, second))
+}
+
+// TestEnsureEmbeddedBrokerSecret_ConcurrentColdStartRace verifies that when
+// CreateBrokerSecret loses a cold-start race with store.ErrAlreadyExists,
+// EnsureEmbeddedBrokerSecret re-reads once and returns the winning active secret.
+func TestEnsureEmbeddedBrokerSecret_ConcurrentColdStartRace(t *testing.T) {
+	svc, s := setupTestBrokerAuthService(t)
+	ctx := context.Background()
+	brokerID := replaceSecretBroker(t, s)
+
+	winnerKey := []byte("winning-cold-start-secret-32byte")
+	require.NoError(t, s.CreateBrokerSecret(ctx, &store.BrokerSecret{
+		BrokerID:  brokerID,
+		SecretKey: winnerKey,
+		Algorithm: store.BrokerSecretAlgorithmHMACSHA256,
+		CreatedAt: time.Now(),
+		Status:    store.BrokerSecretStatusActive,
+	}))
+
+	// Hide the winning secret on the first GetBrokerSecret call so
+	// EnsureEmbeddedBrokerSecret proceeds to CreateBrokerSecret and hits the
+	// real store's store.ErrAlreadyExists path before re-reading the winner.
+	firstGetDone := false
+	raceStore := &hubstorefakes.HookStore{
+		Store: s,
+		OnGetBrokerSecret: func(ctx context.Context, id string) (*store.BrokerSecret, error) {
+			if !firstGetDone {
+				firstGetDone = true
+				return nil, store.ErrNotFound
+			}
+			return s.GetBrokerSecret(ctx, id)
+		},
+	}
+	racer := NewBrokerAuthService(DefaultBrokerAuthConfig(), raceStore)
+	t.Cleanup(racer.Close)
+
+	got, err := racer.EnsureEmbeddedBrokerSecret(ctx, brokerID)
+	require.NoError(t, err)
+	assert.Equal(t, base64.StdEncoding.EncodeToString(winnerKey), got)
+	assert.True(t, verifiesWith(t, svc, brokerID, got))
+}
+
+// TestEnsureEmbeddedBrokerSecret_ReplacesInactiveSecret verifies that a
+// non-active stored secret is never reused and is replaced with a fresh active
+// secret.
+func TestEnsureEmbeddedBrokerSecret_ReplacesInactiveSecret(t *testing.T) {
+	svc, s := setupTestBrokerAuthService(t)
+	ctx := context.Background()
+	brokerID := replaceSecretBroker(t, s)
+
+	revokedKey := []byte("revoked-embedded-secret-32-bytes")
+	require.NoError(t, s.CreateBrokerSecret(ctx, &store.BrokerSecret{
+		BrokerID:  brokerID,
+		SecretKey: revokedKey,
+		Algorithm: store.BrokerSecretAlgorithmHMACSHA256,
+		CreatedAt: time.Now(),
+		Status:    store.BrokerSecretStatusRevoked,
+	}))
+	revokedB64 := base64.StdEncoding.EncodeToString(revokedKey)
+
+	fresh, err := svc.EnsureEmbeddedBrokerSecret(ctx, brokerID)
+	require.NoError(t, err)
+	assert.NotEqual(t, revokedB64, fresh)
+	assert.False(t, verifiesWith(t, svc, brokerID, revokedB64))
+	assert.True(t, verifiesWith(t, svc, brokerID, fresh))
+}
+
+// TestEnsureEmbeddedBrokerSecret_RequiresBrokerID pins the error for an empty
+// broker ID.
+func TestEnsureEmbeddedBrokerSecret_RequiresBrokerID(t *testing.T) {
+	svc, _ := setupTestBrokerAuthService(t)
+	secretKey, err := svc.EnsureEmbeddedBrokerSecret(context.Background(), "")
+	require.Error(t, err)
+	assert.Equal(t, "brokerId is required", err.Error())
+	assert.Empty(t, secretKey)
 }
