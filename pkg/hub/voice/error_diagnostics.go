@@ -162,6 +162,7 @@ func sanitizeInvariantReason(r gemini.InvariantReason) string {
 		gemini.InvariantReasonRecipientMismatch,
 		gemini.InvariantReasonProjectMismatch,
 		gemini.InvariantReasonLabelSeparatorMismatch,
+		gemini.InvariantReasonFalseOutcomeClaim,
 		gemini.InvariantReasonNonCanonicalText,
 		gemini.InvariantReasonUnsupportedOutcome:
 		return string(r)

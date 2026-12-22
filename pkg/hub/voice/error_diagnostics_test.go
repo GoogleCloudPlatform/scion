@@ -649,6 +649,9 @@ func (d *countingDiagnosticDispatcher) Dispatch(ctx context.Context, req voicepr
 }
 
 func TestSanitizeInvariantReason(t *testing.T) {
+	if got := sanitizeInvariantReason(gemini.InvariantReasonFalseOutcomeClaim); got != "false_outcome_claim" {
+		t.Fatalf("false outcome reason = %q", got)
+	}
 	if got := sanitizeInvariantReason(gemini.InvariantReasonProjectMismatch); got != "project_mismatch" {
 		t.Fatalf("got %q", got)
 	}

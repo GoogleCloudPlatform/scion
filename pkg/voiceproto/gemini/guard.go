@@ -379,9 +379,11 @@ func isKnownOrSimpleRole(word string, roleWords map[string]bool) bool {
 // derived strictly from the Hub receipt (rather than an open-ended denylist).
 //
 // Hard invariants enforced:
-//   - ToolOutcomeAccepted: permits short conversational send confirmations. Any
-//     named target here must match the exact recipient and project. NEVER permits wrong
-//     recipients, "read"/"saw" claims, or arbitrary appended clauses/questions.
+//   - ToolOutcomeAccepted: accepts natural conversational confirmations by
+//     default and rejects only false outcome claims (failed, not sent, queued,
+//     cancelled, recalled, read/seen) and clear destination conflicts (a
+//     recipient or project that contradicts the receipt). See
+//     acceptedConflictReason.
 //   - ToolOutcomeDenied: permits only constrained canonical refusal forms bound
 //     to receipt.Recipient; rejects all paraphrases and false-success claims.
 //   - ToolOutcomeUnknown: permits only constrained canonical unknown-status forms
@@ -389,7 +391,7 @@ func isKnownOrSimpleRole(word string, roleWords map[string]bool) bool {
 //   - ToolOutcomeAmbiguous: permits only a bounded whole-question clarification
 //     naming all receipt.Candidates with zero send/action claims.
 //
-// When providerText matches the constrained canonical allowlist for receipt,
+// When providerText passes the checks for receipt,
 // EnforceReceiptInvariant returns (trimmedText, false). Otherwise it returns
 // (canonicalReceiptText(receipt), true) so callers discard non-compliant
 // provider audio.
@@ -414,10 +416,10 @@ func enforceReceiptWithDirectory(receipt voiceproto.ToolResultMessage, providerT
 
 	switch receipt.Outcome {
 	case voiceproto.ToolOutcomeAccepted:
-		if matchesAcceptedCanonical(receipt, trimmed) || matchSpokenRecipient(receipt, trimmed, directory) {
-			return trimmed, ""
+		if reason := acceptedConflictReason(receipt, trimmed, directory); reason != "" {
+			return canonical, reason
 		}
-		return canonical, acceptedMismatchReason(receipt, trimmed)
+		return trimmed, ""
 
 	case voiceproto.ToolOutcomeDenied:
 		if matchesDeniedCanonical(receipt, trimmed) {
@@ -456,77 +458,27 @@ const (
 	// InvariantReasonProjectMismatch: the recipient matched but the project
 	// clause was wrong, missing or unexpected.
 	InvariantReasonProjectMismatch InvariantReason = "project_mismatch"
-	// InvariantReasonLabelSeparatorMismatch: the transcript matches an
-	// accepted template only when hyphen/underscore separators in the labels
-	// are read as spaces. It is rejected (strict matching) because the
-	// receipt does not carry the roster needed to prove the spaced form is
-	// unambiguous.
+	// InvariantReasonLabelSeparatorMismatch: retained in the closed enum for
+	// log compatibility; accepted receipts no longer produce it because
+	// spoken labels are compared with separators folded to spaces.
 	InvariantReasonLabelSeparatorMismatch InvariantReason = "label_separator_mismatch"
+	// InvariantReasonFalseOutcomeClaim: an accepted-receipt sentence claimed
+	// a different outcome (failed, not sent, queued, cancelled, recalled) or
+	// one the receipt does not establish (read, seen).
+	InvariantReasonFalseOutcomeClaim InvariantReason = "false_outcome_claim"
 	// InvariantReasonNonCanonicalText: the text is not one of the allowed
-	// sentences (preamble, extra claims, paraphrase, other outcomes).
+	// sentences for a denied, unknown or ambiguous receipt.
 	InvariantReasonNonCanonicalText InvariantReason = "non_canonical_text"
 	// InvariantReasonUnsupportedOutcome: the receipt outcome has no
 	// allowlist.
 	InvariantReasonUnsupportedOutcome InvariantReason = "unsupported_outcome"
 )
 
-var (
-	acknowledgmentPrefix = regexp.MustCompile(`^(okay|ok|sure|got it|all right|alright)( *[,.!])? +`)
-	splitContraction     = regexp.MustCompile(`^i *['’] *ve `)
-)
-
-var acceptedLeads = []string{
-	"sent to ",
-	"message sent to ",
-	"your message was sent to ",
-	"i sent your message to ",
-}
-
-// foldLabelSeparators maps label separators to spaces. It is used only to
-// classify rejections, never to accept text.
+// foldLabelSeparators maps label separators to spaces so spoken labels
+// ("voice mode pm") compare equal to their written form ("voice-mode-pm").
 func foldLabelSeparators(s string) string {
 	s = strings.NewReplacer("-", " ", "_", " ").Replace(s)
 	return multiSpaceRe.ReplaceAllString(strings.TrimSpace(s), " ")
-}
-
-// acceptedMismatchReason classifies why norm-able text failed the accepted
-// canonical allowlist. It returns only closed enum values.
-func acceptedMismatchReason(receipt voiceproto.ToolResultMessage, providerText string) InvariantReason {
-	norm := normalizeSentence(providerText)
-	recip := strings.ToLower(strings.TrimSpace(receipt.Recipient))
-	proj := strings.ToLower(strings.TrimSpace(receipt.Project))
-	if recip == "" {
-		return InvariantReasonNonCanonicalText
-	}
-	// Separator-only difference (only meaningful when a label has one).
-	if foldLabelSeparators(recip) != recip || foldLabelSeparators(proj) != proj {
-		probe := receipt
-		probe.Recipient = foldLabelSeparators(recip)
-		probe.Project = foldLabelSeparators(proj)
-		if matchesAcceptedCanonical(probe, foldLabelSeparators(norm)) {
-			return InvariantReasonLabelSeparatorMismatch
-		}
-	}
-	for _, lead := range acceptedLeads {
-		if !strings.HasPrefix(norm, lead) {
-			continue
-		}
-		rest := strings.TrimPrefix(norm, lead)
-		if !strings.HasPrefix(rest, recip) {
-			return InvariantReasonRecipientMismatch
-		}
-		tail := strings.TrimPrefix(rest, recip)
-		if proj != "" && (strings.HasPrefix(tail, " in project "+proj) || strings.HasPrefix(tail, " in "+proj)) {
-			// Recipient and project are right; something else was added.
-			return InvariantReasonNonCanonicalText
-		}
-		if tail == "" || strings.HasPrefix(tail, " in ") {
-			// Recipient is right; the project clause is missing, extra or wrong.
-			return InvariantReasonProjectMismatch
-		}
-		return InvariantReasonNonCanonicalText
-	}
-	return InvariantReasonNonCanonicalText
 }
 
 func normalizeSentence(s string) string {
@@ -534,92 +486,6 @@ func normalizeSentence(s string) string {
 	s = strings.TrimRight(s, ".!")
 	s = strings.TrimSpace(s)
 	return multiSpaceRe.ReplaceAllString(s, " ")
-}
-
-// matchSpokenRecipient allows a project-free acknowledgment only when the
-// authorized directory uniquely identifies the exact Hub receipt target.
-// This is a speech check only. It never resolves or redirects a dispatch.
-func matchSpokenRecipient(receipt voiceproto.ToolResultMessage, text string, directory []voiceproto.DirectoryAgent) bool {
-	if receipt.Outcome != voiceproto.ToolOutcomeAccepted || receipt.Project == "" || !spokenSlug.MatchString(receipt.Recipient) {
-		return false
-	}
-	norm := acknowledgmentPrefix.ReplaceAllString(normalizeSentence(text), "")
-	norm = splitContraction.ReplaceAllString(norm, "i've ")
-	for _, lead := range []string{"sent to ", "message sent to ", "your message was sent to ", "i sent your message to ", "i sent it to ", "i've sent your message to ", "i've sent it to "} {
-		if name, ok := strings.CutPrefix(norm, lead); ok {
-			return uniqueSpokenTarget(receipt, name, directory)
-		}
-	}
-	return false
-}
-
-var spokenSlug = regexp.MustCompile(`^[a-zA-Z]+([-_][a-zA-Z]+)*$`)
-
-func uniqueSpokenTarget(receipt voiceproto.ToolResultMessage, name string, directory []voiceproto.DirectoryAgent) bool {
-	spoken := func(s string) string { return foldLabelSeparators(strings.ToLower(strings.TrimSpace(s))) }
-	target := spoken(receipt.Recipient)
-	name = spoken(name)
-	if name != target && name != "the "+target &&
-		name != target+" agent" && name != "the "+target+" agent" {
-		return false
-	}
-	// The article and the word "agent" can also be part of a different name.
-	key := func(s string) string { return strings.TrimSuffix(strings.TrimPrefix(spoken(s), "the "), " agent") }
-	targetKey := key(target)
-	found := false
-	for _, a := range directory {
-		if key(a.AgentID) != targetKey && key(a.DisplayName) != targetKey {
-			continue
-		}
-		if found || !a.Allowed || a.AgentID != receipt.Recipient || a.Project != receipt.Project {
-			return false
-		}
-		found = true
-	}
-	return found
-}
-
-func matchesAcceptedCanonical(receipt voiceproto.ToolResultMessage, providerText string) bool {
-	norm := normalizeSentence(providerText)
-	recip := strings.ToLower(strings.TrimSpace(receipt.Recipient))
-	proj := strings.ToLower(strings.TrimSpace(receipt.Project))
-	if recip == "" {
-		return false
-	}
-	// The card identifies the destination. A brief acknowledgment may omit
-	// both labels, but never infer a recipient from part of a name.
-	norm = acknowledgmentPrefix.ReplaceAllString(norm, "")
-	// Transcription fragments may split at punctuation, including the
-	// apostrophe in "I've". Normalize only this known opening contraction.
-	switch splitContraction.ReplaceAllString(norm, "i've ") {
-	case "sent", "sent it", "message sent", "your message is sent", "your message was sent",
-		"i sent it", "i sent your message", "i've sent it", "i've sent your message",
-		"i just sent it", "i just sent your message", "i've sent it along", "i sent it along":
-		return true
-	}
-	var allowed []string
-	if proj != "" {
-		allowed = []string{
-			fmt.Sprintf("sent to %s in project %s", recip, proj),
-			fmt.Sprintf("message sent to %s in project %s", recip, proj),
-			fmt.Sprintf("your message was sent to %s in project %s", recip, proj),
-			fmt.Sprintf("i sent your message to %s in project %s", recip, proj),
-			fmt.Sprintf("sent to %s in %s", recip, proj),
-		}
-	} else {
-		allowed = []string{
-			fmt.Sprintf("sent to %s", recip),
-			fmt.Sprintf("message sent to %s", recip),
-			fmt.Sprintf("your message was sent to %s", recip),
-			fmt.Sprintf("i sent your message to %s", recip),
-		}
-	}
-	for _, cand := range allowed {
-		if norm == cand {
-			return true
-		}
-	}
-	return false
 }
 
 func matchesDeniedCanonical(receipt voiceproto.ToolResultMessage, providerText string) bool {

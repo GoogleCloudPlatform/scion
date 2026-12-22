@@ -408,12 +408,11 @@ func TestEnforceReceiptInvariant(t *testing.T) {
 			wantNotContain: "build-blue",
 		},
 		{
-			name:           "accepted_with_appended_question_blocked",
+			name:           "accepted_with_appended_question_allowed",
 			receipt:        accepted,
-			providerText:   "Sent to build-agent in project red. Did they reply?",
-			wantOverridden: true,
-			wantContains:   "Sent to build-agent in project red",
-			wantNotContain: "reply",
+			providerText:   "Sent to build-agent in project red. Anything else?",
+			wantOverridden: false,
+			wantContains:   "Anything else",
 		},
 		{
 			name:           "denied_refusal_allowed",
@@ -1612,7 +1611,7 @@ func TestSession_TextOnlyAndMissingAudio_NoSyntheticCounterFrames(t *testing.T) 
 			}
 			if _, ok := raw["toolResponse"]; ok {
 				// Paraphrased text with PCM: provider audio must be discarded.
-				_ = conn.WriteJSON(audioChunkMsg(makeDeterministicPCM(0xBAD00003, voiceproto.DefaultAudioFormat(), 2), "Okay, I told them.", true))
+				_ = conn.WriteJSON(audioChunkMsg(makeDeterministicPCM(0xBAD00003, voiceproto.DefaultAudioFormat(), 2), "Okay, I queued it for them.", true))
 			}
 		})
 		adapter, err := NewAdapter(Config{
@@ -1634,6 +1633,21 @@ func TestSession_TextOnlyAndMissingAudio_NoSyntheticCounterFrames(t *testing.T) 
 		}
 		if got := adapter.Stats().InvariantOverrides; got != 1 {
 			t.Fatalf("InvariantOverrides = %d, want 1", got)
+		}
+		// No provider retry: exactly one tool response and one user turn.
+		ms.mu.Lock()
+		toolResponses, turns := 0, 0
+		for _, f := range ms.receivedFrames {
+			if _, ok := f["toolResponse"]; ok {
+				toolResponses++
+			}
+			if _, ok := f["clientContent"]; ok {
+				turns++
+			}
+		}
+		ms.mu.Unlock()
+		if toolResponses != 1 || turns != 1 {
+			t.Fatalf("provider frames: toolResponse=%d clientContent=%d, want 1/1 (no retry)", toolResponses, turns)
 		}
 	})
 
