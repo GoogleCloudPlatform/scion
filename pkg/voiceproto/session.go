@@ -327,10 +327,13 @@ type Session struct {
 	recallNegotiated bool
 	draftTTL         time.Duration
 	drafts           *draftStore
-	runnerActive     bool
-	runnerEpoch      uint64
-	runnerToken      uint64
-	runnerSeq        uint64
+	// onBeforeConsumeDraft is an optional test-only synchronization hook
+	// invoked right before ConsumeDraft acquires s.mu. Nil in production.
+	onBeforeConsumeDraft func()
+	runnerActive         bool
+	runnerEpoch          uint64
+	runnerToken          uint64
+	runnerSeq            uint64
 
 	// Single-slot explicit card-play worker (see card_play.go). Owned by s.mu.
 	playRetryV1          bool

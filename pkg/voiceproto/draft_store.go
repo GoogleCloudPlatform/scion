@@ -522,6 +522,23 @@ func (s *Session) RecallNegotiated() bool {
 	return s.recallNegotiated
 }
 
+type draftActionIDCtxKey struct{}
+
+func withDraftActionID(ctx context.Context, actionID string) context.Context {
+	if actionID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, draftActionIDCtxKey{}, actionID)
+}
+
+func draftActionIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(draftActionIDCtxKey{}).(string)
+	return v
+}
+
 // sessionDraftSink adapts Session's built-in in-memory draftStore to the
 // DraftSink seam (CreateDraft / ConsumeDraft / SettleDraft). Every method
 // acquires s.mu internally and must be invoked with s.mu released.
@@ -542,8 +559,11 @@ func (k *sessionDraftSink) CreateDraft(_ context.Context, proposal DraftProposal
 	return draftID, err
 }
 
-func (k *sessionDraftSink) ConsumeDraft(_ context.Context, sessionID, requestID string, ref DraftRef, pinnedAgentID, pinnedFingerprint, body string) (ConsumedDraft, error) {
+func (k *sessionDraftSink) ConsumeDraft(ctx context.Context, sessionID, requestID string, ref DraftRef, pinnedAgentID, pinnedFingerprint, body string) (ConsumedDraft, error) {
 	s := k.s
+	if hook := s.onBeforeConsumeDraft; hook != nil {
+		hook()
+	}
 	s.mu.Lock()
 	if s.drafts == nil {
 		s.mu.Unlock()
@@ -598,10 +618,12 @@ func (k *sessionDraftSink) ConsumeDraft(_ context.Context, sessionID, requestID 
 		return ConsumedDraft{}, errors.New("draft request key mismatch")
 	}
 
-	// Single atomic consume-once CAS: draft -> sending. Token is wiped before
-	// releasing s.mu so no concurrent or subsequent Send can reuse it.
+	// Single atomic consume-once CAS: draft -> sending. Token is wiped and the
+	// winning action_id is recorded exclusively inside the CAS before releasing
+	// s.mu so racing Sends can never misattribute last_action.
 	d.State = DraftStateSending
 	d.Token = ""
+	d.PendingActionID = draftActionIDFromContext(ctx)
 	if s.drafts.activeID == d.ID {
 		s.drafts.activeID = ""
 	}
@@ -916,7 +938,6 @@ func (s *Session) handleSendDraftActionLocked(ctx context.Context, msg DraftActi
 	}
 
 	derivedReqID := DeriveDraftRequestID(d.UserID, d.ID, d.Revision)
-	d.PendingActionID = msg.ActionID
 	sendIn, inputErr := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{
 		TurnEpoch: s.epoch,
 		TurnKey:   d.TurnKey,
@@ -1166,6 +1187,9 @@ func (s *Session) handleCheckStatusActionLocked(ctx context.Context, msg DraftAc
 		s.mu.Unlock()
 		return nil
 	}
+	// Re-lookup after re-acquiring s.mu in case a concurrent dismiss or
+	// reconnect cleared the prior record while Reconcile was in flight.
+	d = s.drafts.drafts[msg.DraftID]
 	if d == nil {
 		// Post-reconnect check_status: synthesize a non-restored status record
 		// for this snapshot without restoring any sendable draft.

@@ -529,7 +529,8 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 		// draft -> sending, bound to session, request, revision, pin, and exact
 		// body) BEFORE resolving or minting DispatchAuthorization (s.mu released).
 		if in.Origin == ground.OriginDraftConfirmed {
-			consumed, consumeErr := draftSink.ConsumeDraft(ctx, sessionID, in.RequestID, *in.DraftRef, pinnedID, pinnedFP, in.Call.Body)
+			consumeCtx := withDraftActionID(ctx, in.ActionID)
+			consumed, consumeErr := draftSink.ConsumeDraft(consumeCtx, sessionID, in.RequestID, *in.DraftRef, pinnedID, pinnedFP, in.Call.Body)
 			if consumeErr != nil {
 				s.mu.Lock()
 				if !s.connected || !s.reconciled || s.epoch != turnEpoch {

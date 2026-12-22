@@ -742,8 +742,11 @@ func TestNegativeControlMatrix_6_3(t *testing.T) {
 		sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, nil)
 		winnerEntered := make(chan struct{})
 		releaseWinner := make(chan struct{})
+		var winnerOnce sync.Once
+		var hookCalls atomic.Int32
 		disp.dispatchHook = func(req DispatchRequest) (DispatchReceipt, error, bool) {
-			close(winnerEntered)
+			hookCalls.Add(1)
+			winnerOnce.Do(func() { close(winnerEntered) })
 			<-releaseWinner
 			return DispatchReceipt{
 				RequestID: req.RequestID,
@@ -1472,6 +1475,105 @@ func TestSpeechOriginRecipientDenied_NoModelOnlyNameInNarration(t *testing.T) {
 		raw, _ := MarshalMessage(m)
 		if strings.Contains(strings.ToLower(string(raw)), canary) {
 			t.Fatalf("outbound frame leaked model-only name: %s", raw)
+		}
+	}
+}
+
+// TestConcurrentSend_LastActionAttributionMatchesWinner deterministically
+// synchronizes N racing Sends past the handler pre-check right before
+// ConsumeDraft acquires s.mu, proving that:
+//  1. Exactly 1 dispatch occurs;
+//  2. Exactly 1 action_id receives last_action(ok) on sending/accepted, and it
+//     is the exact action_id echoed on the accepted tool.result;
+//  3. Every other N-1 action_id receives last_action(rejected).
+func TestConcurrentSend_LastActionAttributionMatchesWinner(t *testing.T) {
+	const (
+		iterations = 20
+		N          = 8
+	)
+	for iter := 0; iter < iterations; iter++ {
+		sess, disp, _ := newDraftHarness(t, []string{CapabilityDraft}, nil, nil)
+		d := createTestDraft(t, sess, fmt.Sprintf("req_attr_%d", iter), "build", "atlas", "the test passed", "Tell Build in Atlas the test passed")
+
+		var arrivedWG sync.WaitGroup
+		releaseConsume := make(chan struct{})
+		arrivedWG.Add(N)
+		sess.onBeforeConsumeDraft = func() {
+			arrivedWG.Done()
+			<-releaseConsume
+		}
+
+		var doneWG sync.WaitGroup
+		doneWG.Add(N)
+		actionIDs := make([]string, N)
+		for i := 0; i < N; i++ {
+			aid := fmt.Sprintf("act_attr_%d_%d", iter, i)
+			actionIDs[i] = aid
+			go func(actionID string) {
+				defer doneWG.Done()
+				_ = sess.HandleDraftAction(context.Background(), DraftActionMessage{
+					V: ProtocolVersion, Type: TypeDraftAction, Epoch: sess.Epoch(),
+					DraftID: d.DraftID, Revision: d.Revision, Token: d.Token,
+					ActionID: actionID, Action: DraftActionSend,
+				})
+			}(aid)
+		}
+
+		// Wait until ALL N goroutines have passed handleSendDraftActionLocked
+		// and are poised right before ConsumeDraft's CAS.
+		arrivedWG.Wait()
+		close(releaseConsume)
+		doneWG.Wait()
+
+		if got := disp.dispatchCount.Load(); got != 1 {
+			t.Fatalf("iter %d: dispatchCount = %d, want 1", iter, got)
+		}
+
+		msgs, _ := sess.DrainOutbound()
+		trs := collectToolResults(msgs)
+		var acceptedActionID string
+		for _, tr := range trs {
+			if tr.Outcome == ToolOutcomeAccepted {
+				if acceptedActionID != "" {
+					t.Fatalf("iter %d: multiple accepted tool.results: %+v", iter, trs)
+				}
+				acceptedActionID = tr.ActionID
+			}
+		}
+		if acceptedActionID == "" {
+			t.Fatalf("iter %d: missing accepted tool.result: %+v", iter, trs)
+		}
+
+		okIDs := make(map[string]int)
+		rejectedIDs := make(map[string]int)
+		for _, du := range collectDraftUpdates(msgs) {
+			if du.LastAction == nil {
+				continue
+			}
+			switch du.LastAction.Outcome {
+			case DraftActionOutcomeOK:
+				okIDs[du.LastAction.ActionID]++
+			case DraftActionOutcomeRejected:
+				rejectedIDs[du.LastAction.ActionID]++
+			}
+		}
+
+		if len(okIDs) != 1 {
+			t.Fatalf("iter %d: expected exactly 1 action_id with last_action(ok), got %v", iter, okIDs)
+		}
+		if okIDs[acceptedActionID] < 2 {
+			t.Fatalf("iter %d: winning tool.result action_id %q did not receive sending+accepted last_action(ok); okIDs=%v rejectedIDs=%v", iter, acceptedActionID, okIDs, rejectedIDs)
+		}
+		if rejectedIDs[acceptedActionID] != 0 {
+			t.Fatalf("iter %d: winning action_id %q was erroneously rejected: rejectedIDs=%v", iter, acceptedActionID, rejectedIDs)
+		}
+		for _, aid := range actionIDs {
+			if aid == acceptedActionID {
+				continue
+			}
+			if rejectedIDs[aid] != 1 {
+				t.Fatalf("iter %d: losing action_id %q got %d rejections, want 1 (okIDs=%v rejectedIDs=%v)", iter, aid, rejectedIDs[aid], okIDs, rejectedIDs)
+			}
 		}
 	}
 }
