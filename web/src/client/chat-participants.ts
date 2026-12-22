@@ -16,9 +16,37 @@
 
 import { apiFetch, parseApiError } from './api.js';
 
+export type AddParticipantResult =
+  | { ok: true }
+  | { ok: false; status: number; errorMessage: string };
+
 export type RemoveParticipantResult =
   | { ok: true }
   | { ok: false; status: number; errorMessage: string };
+
+/**
+ * Add an agent participant to a group conversation via
+ * `POST /api/v1/conversations/{id}/participants`.
+ */
+export async function addConversationAgentParticipant(
+  conversationId: string,
+  agentId: string
+): Promise<AddParticipantResult> {
+  const res = await apiFetch(
+    `/api/v1/conversations/${encodeURIComponent(conversationId)}/participants`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ principalKind: 'agent', principalId: agentId }),
+      suppressAccessDeniedToast: true,
+    }
+  );
+  if (res.ok) {
+    return { ok: true };
+  }
+  const parsed = await parseApiError(res, 'Failed to add participant');
+  return { ok: false, status: res.status, errorMessage: parsed.message };
+}
 
 /**
  * Remove an agent participant from a group conversation via
