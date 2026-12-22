@@ -666,7 +666,7 @@ func extractMessageSpan(raw string, intent parsedIntent, m addressMatch) string 
 	for {
 		lower := strings.ToLower(remainder)
 		stripped := false
-		for _, conn := range []string{"know ", "that ", "saying "} {
+		for _, conn := range []string{"know ", "that ", "saying ", "to "} {
 			if strings.HasPrefix(lower, conn) {
 				remainder = strings.TrimLeft(remainder[len(conn):], " \t,:;-\"'“”‘’")
 				stripped = true
@@ -1091,48 +1091,46 @@ func extractClauseFacts(toks []string) ([]MaterialFact, bool) {
 
 	// Run-on / unextractable pairing check (§3.2 #3):
 	// Multiple outcomes in a single unpunctuated clause without clear adjacent
-	// subjects (e.g. "build deploy passed failed" or "passed failed") cannot be
-	// paired confidently.
+	// subjects (e.g. "build deploy passed failed", "passed failed", or
+	// "12 tests passed 3 failed") cannot be paired confidently.
 	if len(outcomePositions) >= 2 {
-		// Check if outcomes are adjacent with no subject between them.
-		for k := 1; k < len(outcomePositions); k++ {
-			prevPos := outcomePositions[k-1]
-			curPos := outcomePositions[k]
-			hasSubjBetween := false
-			for j := prevPos + 1; j < curPos; j++ {
+		subjIdx := make([]int, len(outcomePositions))
+		for k, pos := range outcomePositions {
+			prevEnd := -1
+			if k > 0 {
+				prevEnd = outcomePositions[k-1]
+			}
+			found := -1
+			for j := pos - 1; j > prevEnd; j-- {
 				if isSubjectCandidate(toks[j]) {
-					hasSubjBetween = true
+					found = j
 					break
 				}
 			}
-			if !hasSubjBetween {
+			if found < 0 {
 				return nil, false
 			}
+			subjIdx[k] = found
 		}
-		// Split into per-outcome facts, each paired with its own immediately
-		// preceding subject.
+
+		// Partition into one sub-clause per outcome, starting at each outcome's
+		// subject so trailing modifiers (amounts, times, identifiers) stay
+		// attached to the outcome they follow.
 		var out []MaterialFact
-		for k, pos := range outcomePositions {
-			start := 0
+		for k := range outcomePositions {
+			segStart := 0
 			if k > 0 {
-				start = outcomePositions[k-1] + 1
+				segStart = subjIdx[k]
 			}
-			subToks := toks[start : pos+1]
-			subj := findSubject(subToks, len(subToks)-1)
-			if subj == "" {
+			segEnd := len(toks)
+			if k+1 < len(outcomePositions) {
+				segEnd = subjIdx[k+1]
+			}
+			subFacts, ok := extractClauseFacts(toks[segStart:segEnd])
+			if !ok {
 				return nil, false
 			}
-			pol := ""
-			for _, p := range polarityPositions {
-				if p >= start && p < pos {
-					pol, _ = polarityOfToken(toks[p])
-				}
-			}
-			out = append(out, MaterialFact{
-				Subject:  subj,
-				Polarity: pol,
-				Outcome:  outcomeWords[toks[pos]],
-			})
+			out = append(out, subFacts...)
 		}
 		return out, true
 	}
@@ -1144,9 +1142,12 @@ func extractClauseFacts(toks []string) ([]MaterialFact, bool) {
 		return nil, true
 	}
 
-	// Multiple bare numbers in one clause without separate units/subjects is
-	// ambiguous run-on speech.
+	// Multiple bare numbers in one clause mixed with other markers or without
+	// separate adjacent subjects is ambiguous run-on speech.
 	if len(numberPositions) >= 2 {
+		if len(outcomePositions) > 0 || len(polarityPositions) > 0 || len(timeTokens) > 0 || len(identTokens) > 0 {
+			return nil, false
+		}
 		var out []MaterialFact
 		for k, pos := range numberPositions {
 			start := 0
@@ -1158,7 +1159,7 @@ func extractClauseFacts(toks []string) ([]MaterialFact, bool) {
 			if subj == "" && pos+1 < len(toks) && isSubjectCandidate(toks[pos+1]) {
 				subj = normalizeSubject(toks[pos+1])
 			}
-			if subj == "" && !strings.Contains(amt, " ") {
+			if subj == "" {
 				return nil, false
 			}
 			out = append(out, MaterialFact{
@@ -1248,48 +1249,92 @@ func FactsMatchBidirectional(a, b []MaterialFact) bool {
 	return len(counts) == 0
 }
 
-// contentTokensSupported is the secondary sanity check ensuring neither side
-// invents or drops non-stopword content tokens (normalizing outcome/unit/
-// subject/polarity equivalences).
-func contentTokensSupported(span, body string) bool {
-	spanSet := canonicalContentSet(span)
-	bodySet := canonicalContentSet(body)
-	if len(bodySet) == 0 {
-		return false
-	}
-	for tok := range bodySet {
-		if !spanSet[tok] {
-			return false
-		}
-	}
-	for tok := range spanSet {
-		if !bodySet[tok] {
-			return false
-		}
-	}
-	return true
+var contractionExpansions = map[string][]string{
+	"cannot":   {"can", "not"},
+	"cant":     {"can", "not"},
+	"dont":     {"do", "not"},
+	"doesnt":   {"does", "not"},
+	"didnt":    {"did", "not"},
+	"wont":     {"will", "not"},
+	"isnt":     {"is", "not"},
+	"arent":    {"are", "not"},
+	"wasnt":    {"was", "not"},
+	"werent":   {"were", "not"},
+	"couldnt":  {"could", "not"},
+	"wouldnt":  {"would", "not"},
+	"shouldnt": {"should", "not"},
+	"hasnt":    {"has", "not"},
+	"havent":   {"have", "not"},
+	"hadnt":    {"had", "not"},
+	"mustnt":   {"must", "not"},
+	"neednt":   {"need", "not"},
 }
 
-func canonicalContentSet(s string) map[string]bool {
-	toks := tokenize(s)
-	out := make(map[string]bool, len(toks))
-	for _, t := range toks {
-		if stopWords[t] {
-			continue
+// comparisonDropWords contains only articles and politeness filler that do not
+// change material meaning. Quantifiers, modals, tense auxiliaries,
+// conditionals, qualifiers, pronouns, and directional prepositions are kept so
+// ordered comparison catches material flips.
+var comparisonDropWords = map[string]bool{
+	"a":      true,
+	"an":     true,
+	"the":    true,
+	"please": true,
+}
+
+// contentTokensSupported verifies ordered token-sequence parity per clause
+// between the transcript message span and proposed body. Whole clauses may
+// appear in any order (e.g. "Build passed, Deploy failed" vs "Deploy failed,
+// Build passed"), while within-clause order, multiplicity, quantifiers,
+// modals, tense, conditionals, and qualifiers must match.
+func contentTokensSupported(span, body string) bool {
+	spanClauses := canonicalClauseSequences(stripHedgePhrases(span))
+	bodyClauses := canonicalClauseSequences(body)
+	if len(bodyClauses) == 0 || len(spanClauses) != len(bodyClauses) {
+		return false
+	}
+	slices.Sort(spanClauses)
+	slices.Sort(bodyClauses)
+	return slices.Equal(spanClauses, bodyClauses)
+}
+
+func stripHedgePhrases(s string) string {
+	out := normalizeQuotes(s)
+	for _, p := range hedgePhrases {
+		pat := strings.Join(p, " ")
+		for {
+			lower := strings.ToLower(out)
+			idx := findWholePhraseIndex(lower, pat)
+			if idx < 0 {
+				break
+			}
+			out = strings.TrimSpace(out[:idx]) + " " + strings.TrimSpace(out[idx+len(pat):])
 		}
-		if pol, ok := polarityOfToken(t); ok {
-			out["pol:"+pol] = true
-			continue
+	}
+	return strings.TrimSpace(out)
+}
+
+func canonicalClauseSequences(s string) []string {
+	clauses := splitClauses(s)
+	out := make([]string, 0, len(clauses))
+	for _, clause := range clauses {
+		seq := make([]string, 0, len(clause))
+		for _, t := range clause {
+			if comparisonDropWords[t] {
+				continue
+			}
+			if exp, ok := contractionExpansions[t]; ok {
+				seq = append(seq, exp...)
+				continue
+			}
+			if u, ok := unitNormalize[t]; ok {
+				seq = append(seq, u)
+				continue
+			}
+			seq = append(seq, normalizeSubject(t))
 		}
-		if oc, ok := outcomeWords[t]; ok {
-			out["out:"+oc] = true
-			continue
+		if len(seq) > 0 {
+			out = append(out, strings.Join(seq, " "))
 		}
-		if u, ok := unitNormalize[t]; ok {
-			out["unit:"+u] = true
-			continue
-		}
-		out[normalizeSubject(t)] = true
 	}
 	return out
 }
