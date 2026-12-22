@@ -25,27 +25,29 @@ import (
 // checks reject them: a false outcome claim and a clear destination conflict.
 // Dense identifier handling (hashes, UUIDs) is deliberately out of scope here.
 
+var nonWordRe = regexp.MustCompile(`[^a-z0-9' ]+`)
+
 var (
 	// falseOutcomeRes match wording that contradicts an accepted receipt or
 	// claims more than acceptance establishes. Input is lowercased with
 	// typographic apostrophes folded.
 	falseOutcomeRes = []*regexp.Regexp{
 		// Negated or failed delivery: "not sent", "couldn't send", "failed to deliver".
-		regexp.MustCompile(`(?:\b(?:not|never|cannot|unable to|failed to|fail to)\b|n't\b)[^.!?;]{0,40}\b(?:sent|send|sending|deliver\w*|dispatch\w*|go through|went through|go out|went out|goes out)\b`),
+		regexp.MustCompile(`(?:\b(?:not|never|cannot|unable to|failed to|fail to)\b|n't\b)[^.!?;]{0,40}\b(?:sent|send|sending|deliver\w*|dispatch\w*|go through|gone through|went through|go out|went out|goes out|reach\w*|get through|got through)\b`),
 		regexp.MustCompile(`\b(?:failed|failure|error|denied|refused|rejected|blocked|unsent|unconfirmed|unknown status)\b`),
 		regexp.MustCompile(`\bstatus (?:is |was )?unknown\b`),
 		// Other outcomes.
-		regexp.MustCompile(`\b(?:queued|queuing|queueing|cancel(?:l)?ed|cancel(?:l)?ing|recalled|retracted|on hold)\b`),
+		regexp.MustCompile(`\b(?:queued|queuing|queueing|pending|delayed|bounced|cancel(?:l)?ed|cancel(?:l)?ing|recalled|retracted|on hold)\b`),
 		// Claims beyond acceptance.
-		regexp.MustCompile(`\b(?:read|saw|seen|looked at|opened|received|replied|responded|acknowledged)\b`),
+		regexp.MustCompile(`\b(?:read|saw|seen|looked at|opened|viewed|reviewed|received|replied|answered|responded|acknowledged|confirmed|working on)\b`),
 	}
 
 	projectClauseRe = regexp.MustCompile(`\bin (?:the )?project ([a-z0-9][a-z0-9_-]*(?: [a-z0-9_-]+)*?)(?:$|[,.;!?]| (?:and|with|about|for|so|but|now|right)\b)|\bin the ([a-z0-9][a-z0-9_-]*(?: [a-z0-9_-]+)*?) project\b`)
 	// targetClauseRe captures the words after "to" up to a boundary word.
-	targetClauseRe = regexp.MustCompile(`\b(?:sent|send|sending|message[d]?|passed|pass|forwarded|forward|relayed|relay|told|tell|asked|ask|pinged|ping|routed|route|delivered|deliver|dispatched|dispatch)\b[^.!?;]{0,40}?\bto ((?:[a-z0-9_-]+ ?){1,6})`)
+	targetClauseRe = regexp.MustCompile(`\b(?:sent|send|sending|message[d]?|passed|pass|forwarded|forward|relayed|relay|routed|route|delivered|deliver|dispatched|dispatch)\b[^.!?;]{0,40}?\bto ((?:[a-z0-9_-]+ ?){1,6})`)
 
 	targetStopWords = map[string]bool{
-		"in": true, "for": true, "about": true, "with": true, "and": true, "so": true, "but": true,
+		"in": true, "to": true, "for": true, "about": true, "with": true, "and": true, "so": true, "but": true,
 		"on": true, "at": true, "right": true, "now": true, "just": true, "as": true, "if": true,
 		"because": true, "when": true, "which": true, "that": true, "please": true, "along": true,
 		"already": true, "shortly": true, "directly": true, "again": true, "too": true, "earlier": true,
@@ -75,6 +77,7 @@ func labelTokens(s string) []string {
 // returns or logs transcript content.
 func acceptedConflictReason(receipt voiceproto.ToolResultMessage, providerText string, directory []voiceproto.DirectoryAgent) InvariantReason {
 	text := strings.ToLower(strings.NewReplacer("’", "'", "‘", "'").Replace(providerText))
+	text = strings.ReplaceAll(text, "don't worry", "")
 	for _, re := range falseOutcomeRes {
 		if re.MatchString(text) {
 			return InvariantReasonFalseOutcomeClaim
@@ -137,7 +140,9 @@ func recipientConflict(receipt voiceproto.ToolResultMessage, folded string, dire
 	}
 	// A different authorized agent named in full is a destination conflict.
 	own := strings.Join(recip, " ")
-	padded := " " + folded + " "
+	// Punctuation becomes spaces so a name in sentence-final position
+	// ("I told build-red.") is still found.
+	padded := " " + strings.Join(strings.Fields(nonWordRe.ReplaceAllString(foldLabelSeparators(folded), " ")), " ") + " "
 	for _, a := range directory {
 		if a.AgentID == receipt.Recipient && a.Project == receipt.Project {
 			continue
@@ -147,7 +152,7 @@ func recipientConflict(receipt voiceproto.ToolResultMessage, folded string, dire
 			if name == "" || name == own || strings.Contains(" "+own+" ", " "+name+" ") {
 				continue
 			}
-			if strings.Contains(padded, " "+name+" ") && !strings.Contains(padded, " "+own+" ") {
+			if strings.Contains(padded, " "+name+" ") {
 				return true
 			}
 		}

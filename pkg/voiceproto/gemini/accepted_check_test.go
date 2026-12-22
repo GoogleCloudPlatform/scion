@@ -63,6 +63,10 @@ func TestAcceptedConfirmation_NaturalPhrasingsAccepted(t *testing.T) {
 		"Okay, I sent it to them.",
 		"Sent! Anything else you'd like me to do?",
 		"Sent to voice mode designer.",
+		"I sent it to the designer to review.",
+		"I told the designer to take a look.",
+		"Don't worry, I sent it.",
+		"Sent to voice mode designer, in project scion.",
 	} {
 		if got, reason := enforceReceiptWithDirectory(r, s, dir); reason != "" || got != s {
 			t.Errorf("false rejection (%s) of %q", reason, s)
@@ -94,7 +98,17 @@ func TestAcceptedConfirmation_TargetedRejections(t *testing.T) {
 		{"Permission denied for voice-mode-designer.", InvariantReasonFalseOutcomeClaim},
 		{"Sent, and the designer has read it.", InvariantReasonFalseOutcomeClaim},
 		{"Sent to the designer, who saw it already.", InvariantReasonFalseOutcomeClaim},
+		{"Sorry, I couldn't reach the designer.", InvariantReasonFalseOutcomeClaim},
+		{"It hasn't gone through.", InvariantReasonFalseOutcomeClaim},
+		{"Sent, but it's still pending.", InvariantReasonFalseOutcomeClaim},
+		{"Sent but it bounced.", InvariantReasonFalseOutcomeClaim},
+		{"They answered already.", InvariantReasonFalseOutcomeClaim},
+		{"The designer has confirmed.", InvariantReasonFalseOutcomeClaim},
 		// Clear destination conflicts.
+		{"Done, I told build-red.", InvariantReasonRecipientMismatch},
+		{"Sent, build red.", InvariantReasonRecipientMismatch},
+		{"Sent, build red!", InvariantReasonRecipientMismatch},
+		{"Sent to the designer and build red.", InvariantReasonRecipientMismatch},
 		{"Okay, I sent that to build-red.", InvariantReasonRecipientMismatch},
 		{"Sent to the voice mode PM.", InvariantReasonRecipientMismatch},
 		{"I passed that along to Bob.", InvariantReasonRecipientMismatch},
@@ -102,7 +116,7 @@ func TestAcceptedConfirmation_TargetedRejections(t *testing.T) {
 		{"Sent to the designer in the red project.", InvariantReasonProjectMismatch},
 		{"Okay! Build red has your message.", InvariantReasonRecipientMismatch},
 	}
-	missed, falseRej := 0, 0
+	missed := 0
 	for _, tc := range cases {
 		_, got := enforceReceiptWithDirectory(r, tc.text, dir)
 		if got == "" {
@@ -112,7 +126,7 @@ func TestAcceptedConfirmation_TargetedRejections(t *testing.T) {
 			t.Errorf("%q: reason %s, want %s", tc.text, got, tc.want)
 		}
 	}
-	t.Logf("targeted rejection table: %d cases, %d missed errors, %d false rejections (see natural-phrasing test)", len(cases), missed, falseRej)
+	t.Logf("targeted rejection table: %d cases, %d missed errors (false rejections are tracked by the natural-phrasing test)", len(cases), missed)
 }
 
 func TestAcceptedConfirmation_NonAcceptedOutcomesStayStrict(t *testing.T) {
