@@ -418,3 +418,57 @@ func TestReceiptFallback_DelayedCueAckDoesNotTouchNewerSpeech(t *testing.T) {
 		t.Fatalf("reply completed by cue ack: %+v", rec)
 	}
 }
+
+func TestReceiptFallback_ReplyArrivesDuringConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		receipt  func(*receiptFallbackHarness) receiptFn
+		synthErr error
+	}{
+		{"empty", func(*receiptFallbackHarness) receiptFn {
+			return func(context.Context, string, ToolResultMessage) (SpokenResponse, error) { return SpokenResponse{}, nil }
+		}, nil},
+		{"unexpected_tool", failReceipt(ErrUnexpectedToolCall), nil},
+		{"speech_unavailable", spokenOK, ErrSpeechUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newReceiptFallbackHarness(t, ToolOutcomeAccepted, func(h *receiptFallbackHarness) receiptFn {
+				return func(ctx context.Context, id string, r ToolResultMessage) (SpokenResponse, error) {
+					// Deliver synchronously while the receipt is in flight, before the provider returns.
+					for _, mid := range []string{"first", "second"} {
+						if err := h.sess.DeliverDelayedReply(ctx, IncomingReply{MessageID: mid, Sender: "build-red", Project: "red", Summary: "Done", FrameCount: 1}); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if c := countFallback(h.sess.OutboundMessages()); c.replies != 0 {
+						t.Fatalf("premature playback: %+v", c)
+					}
+					return tc.receipt(h)(ctx, id, r)
+				}
+			}, tc.synthErr)
+			var stageErr *ProviderStageError
+			if err := h.turn(t, "u1", 1, "req_fb"); !errors.As(err, &stageErr) || !stageErr.Handled {
+				t.Fatalf("expected handled fallback: %v", err)
+			}
+			if c := countFallback(h.sess.OutboundMessages()); c != (fallbackCounts{cues: 1, replies: 1, fallbackCaptions: 1}) {
+				t.Fatalf("expected one cue and one queued reply: %+v", c)
+			}
+			for _, m := range h.sess.OutboundMessages() {
+				if start, ok := m.(PlaybackStartMessage); ok && start.Kind == PlaybackKindReply {
+					if len(start.MessageIDs) != 1 || start.MessageIDs[0] != "first" {
+						t.Fatalf("wrong first reply: %v", start.MessageIDs)
+					}
+					if err := h.sess.HandlePlaybackAck(context.Background(), cueAck(h.epoch, start.PlaybackID, start.Generation, PlaybackAckCompleted)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if c := countFallback(h.sess.OutboundMessages()); c.replies != 2 || c.errors != 0 {
+				t.Fatalf("queue did not advance: %+v", c)
+			}
+			if h.disp.calls != 1 {
+				t.Fatalf("dispatch count = %d", h.disp.calls)
+			}
+		})
+	}
+}

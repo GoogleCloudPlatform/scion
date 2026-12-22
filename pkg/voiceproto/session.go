@@ -1946,14 +1946,20 @@ func (s *Session) maybeStartNextPendingReplyLocked(ctx context.Context) {
 		s.returnCuePending = false
 		_ = s.emitCueLocked(ctx, "return_catchup_cue")
 	}
+	if rec := s.nextPlayableReplyLocked(); rec != nil {
+		s.playReplyWithCueLocked(ctx, rec, "queued_cue_"+rec.MessageID)
+	}
+}
+
+func (s *Session) nextPlayableReplyLocked() *ReplyRecord {
 	for _, id := range s.pendingOrder {
 		rec, ok := s.replies[id]
 		if !ok || rec.Completed || rec.Dismissed || rec.AwaitExplicitSelection || rec.PlaybackState == CardPlaybackSpeechFailed {
 			continue
 		}
-		s.playReplyWithCueLocked(ctx, rec, "queued_cue_"+rec.MessageID)
-		return
+		return rec
 	}
+	return nil
 }
 
 var errPlaybackSuperseded = errors.New("playback superseded during speech synthesis")
@@ -2209,8 +2215,19 @@ func (s *Session) finishReceiptFallbackLocked(ctx context.Context, reqID, uttera
 		captionMsg.UtteranceID = utteranceID
 	}
 	_ = s.emitMessageLocked(captionMsg)
-	if s.canEmitAudioLocked() && s.activePlayback == nil {
+	if s.canEmitAudioLocked() && s.activePlayback == nil && s.activeSynthID == 0 {
+		epoch, turn := s.epoch, s.inFlightTurnID
 		_ = s.emitCueLocked(ctx, "receipt_cue_"+reqID)
+
+		// Cue acknowledgments never drain the queue. Recheck eligibility after
+		// cue synthesis dropped the lock, and reuse the cue for the first reply.
+		if s.isTurnCurrentLocked(epoch, turn, ctx) && s.canEmitAudioLocked() && s.activePlayback == nil && s.activeSynthID == 0 {
+			if s.catchupAfterNextTurn && s.pendingCountLocked() > 0 {
+				s.startCatchupOfferLocked(ctx)
+			} else if rec := s.nextPlayableReplyLocked(); rec != nil {
+				s.playReplyLocked(ctx, rec)
+			}
+		}
 	}
 	s.mu.Unlock()
 	return &ProviderStageError{Stage: stage, Err: cause, Handled: true}

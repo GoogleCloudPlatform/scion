@@ -394,7 +394,7 @@ func (a *Adapter) RespondToReceipt(ctx context.Context, providerToolCallID strin
 		a.resetConnLocked()
 	}
 
-	safeText, invReason := EnforceReceiptInvariantReason(receipt, rawText)
+	safeText, invReason := enforceReceiptWithDirectory(receipt, rawText, a.cfg.Directory)
 	if invReason != "" {
 		a.stateMu.Lock()
 		a.stats.InvariantOverrides++
