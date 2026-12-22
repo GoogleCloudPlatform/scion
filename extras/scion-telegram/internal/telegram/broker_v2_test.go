@@ -4004,3 +4004,15 @@ func TestV2_ImportV1ChatRoutes_ListsBrokerProjectsOnce(t *testing.T) {
 		assert.Equal(t, want, link.ProjectSlug)
 	}
 }
+
+func TestV2_Configure_RemovedTemplateProfilesFailsLoudly(t *testing.T) {
+	tgSrv := newFakeTGServerV2(t)
+	dir := t.TempDir()
+	cfg := map[string]string{
+		"bot_token": "test-token", "api_base_url": tgSrv.srv.URL, "hub_url": "http://hub.test",
+		"broker_id": "b", "db_path": filepath.Join(dir, "x.db"), "template_profiles": "lead=gpu",
+	}
+	b := NewV2(slog.Default())
+	t.Cleanup(func() { b.Close() })
+	assert.ErrorContains(t, b.Configure(cfg), "template_profiles")
+}

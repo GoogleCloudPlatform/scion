@@ -352,3 +352,23 @@ func TestNew_TemplateRoleFromEnv(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(b), "agentRole")
 }
+
+func TestNew_TemplateBrokerOverridesProjectDefault(t *testing.T) {
+	t.Setenv(newAgentDefaultsEnv, "alpha=lead:project-broker")
+	h, _, hub, _ := newCreatingHandler(t)
+	h.templateBrokers = "lead=template-broker"
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha bug do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	assert.Equal(t, "template-broker", waitCreation(t, hub).req.RuntimeBrokerID)
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha bug2 template=other do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	assert.Equal(t, "project-broker", waitCreation(t, hub).req.RuntimeBrokerID, "a template not listed keeps the project default")
+}
+
+func TestNew_TemplateBrokerFromEnv(t *testing.T) {
+	t.Setenv(templateBrokersEnv, "lead=env-broker")
+	h, _, hub, _ := newCreatingHandler(t)
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha bug template=lead do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	assert.Equal(t, "env-broker", waitCreation(t, hub).req.RuntimeBrokerID)
+}

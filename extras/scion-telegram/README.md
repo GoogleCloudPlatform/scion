@@ -353,6 +353,8 @@ These keys go in `plugins.broker.telegram.config` in `settings.yaml`:
 |----------|-------|-------------|
 | `SCION_TELEGRAM_V1` | `1` | Optional. Falls back to the legacy v1 broker (v2 is the default). In hub-managed plugin mode, also add `SCION_TELEGRAM_V1` to `server.plugins.broker.telegram.env_allowlist` in `settings.yaml` so the Hub forwards it to the plugin subprocess. |
 | `SCION_TELEGRAM_NEW_AGENT_DEFAULTS` | e.g., `alpha=dev-template:broker-1,beta=:broker-2` | Optional. Per-project defaults for `/new`, as `project=template:broker-id` pairs separated by commas (`project` is the project slug, matched case-insensitively). `template` is used when the command has no `template=`; `broker-id` is the id of the runtime broker that runs the new agent. Either part may be empty |
+| `SCION_TELEGRAM_TEMPLATE_BROKERS` | e.g., `lead=broker-1` | Optional. Runtime broker (id, name or slug, resolved by the Hub) for agents created from a template with `/new`, as `template=broker` pairs separated by commas. Overrides the project default broker; the plugin config key `template_brokers` takes precedence over this variable. The retired `SCION_TELEGRAM_TEMPLATE_PROFILES` variable and `template_profiles` config key stop the plugin at startup |
+| `SCION_TELEGRAM_TEMPLATE_ROLES` | e.g., `lead=full` | Optional. Hub agent role (`none`, `readonly`, `baseline`, `full`) requested for agents created from a template with `/new`, as `template=role` pairs separated by commas. The Hub caps it by the project maximum |
 | `SCION_MAINTENANCE_REPO_BRANCH` | e.g., `scion/chat-tee` | Optional. Use a development branch for hub provisioning |
 
 ### Example settings.yaml (Complete)
