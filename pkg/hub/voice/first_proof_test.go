@@ -41,12 +41,14 @@ import (
 type hubTestDraftSink struct {
 	mu        sync.Mutex
 	proposals []voiceproto.DraftProposal
+	consumed  map[string]bool
 	created   chan voiceproto.DraftProposal
 }
 
 func newHubTestDraftSink() *hubTestDraftSink {
 	return &hubTestDraftSink{
-		created: make(chan voiceproto.DraftProposal, 8),
+		consumed: make(map[string]bool),
+		created:  make(chan voiceproto.DraftProposal, 8),
 	}
 }
 
@@ -62,9 +64,12 @@ func (s *hubTestDraftSink) CreateDraft(_ context.Context, proposal voiceproto.Dr
 	return id, nil
 }
 
-func (s *hubTestDraftSink) ValidateDraftRef(_ context.Context, sessionID, requestID string, ref voiceproto.DraftRef, pinnedAgentID, pinnedFingerprint string) error {
+func (s *hubTestDraftSink) ConsumeDraft(_ context.Context, sessionID, requestID string, ref voiceproto.DraftRef, pinnedAgentID, pinnedFingerprint, body string) (voiceproto.ConsumedDraft, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.consumed[ref.DraftID] {
+		return voiceproto.ConsumedDraft{}, fmt.Errorf("draft %q already consumed", ref.DraftID)
+	}
 	for i, p := range s.proposals {
 		if fmt.Sprintf("draft_%04d", i+1) == ref.DraftID &&
 			p.SessionID == sessionID &&
@@ -72,11 +77,29 @@ func (s *hubTestDraftSink) ValidateDraftRef(_ context.Context, sessionID, reques
 			ref.RequestID == requestID &&
 			ref.Revision == 1 &&
 			p.Target.AgentID == pinnedAgentID &&
-			p.Target.Fingerprint == pinnedFingerprint {
-			return nil
+			p.Target.Fingerprint == pinnedFingerprint &&
+			p.Body == body {
+			s.consumed[ref.DraftID] = true
+			return voiceproto.ConsumedDraft{
+				DraftID:           ref.DraftID,
+				Revision:          1,
+				Body:              p.Body,
+				PinnedAgentID:     p.Target.AgentID,
+				PinnedFingerprint: p.Target.Fingerprint,
+			}, nil
 		}
 	}
-	return fmt.Errorf("invalid draft ref %q", ref.DraftID)
+	return voiceproto.ConsumedDraft{}, fmt.Errorf("invalid draft ref %q", ref.DraftID)
+}
+
+func (s *hubTestDraftSink) SettleDraft(_ context.Context, _ string, _ voiceproto.DraftRef, _ voiceproto.DraftOutcome, _ *voiceproto.DispatchReceipt, _ string) {
+}
+
+// TestDefaultConfig_EnforcePreSendGroundStagedOff pins the O2 staging default
+// so production Hub wiring does not silently flip pre-send enforcement on
+// before G3b (draft wire/store) and G6 (web draft card + blank composer) land.
+func TestDefaultConfig_EnforcePreSendGroundStagedOff(t *testing.T) {
+	assert.False(t, DefaultConfig().EnforcePreSendGround, "O2 staging: EnforcePreSendGround must default to false in G3a")
 }
 
 func (s *hubTestDraftSink) Proposals() []voiceproto.DraftProposal {

@@ -487,15 +487,22 @@ func TestOpenAIEvidencePrototype_CollectionModesWrongItemAndSealing(t *testing.T
 }
 
 type openaiTestDraftSink struct {
-	dst *[]voiceproto.DraftProposal
+	dst      *[]voiceproto.DraftProposal
+	consumed map[string]bool
 }
 
-func (s openaiTestDraftSink) CreateDraft(_ context.Context, proposal voiceproto.DraftProposal) (string, error) {
+func (s *openaiTestDraftSink) CreateDraft(_ context.Context, proposal voiceproto.DraftProposal) (string, error) {
 	*s.dst = append(*s.dst, proposal)
 	return fmt.Sprintf("draft_%d", len(*s.dst)), nil
 }
 
-func (s openaiTestDraftSink) ValidateDraftRef(_ context.Context, sessionID, requestID string, ref voiceproto.DraftRef, pinnedAgentID, pinnedFingerprint string) error {
+func (s *openaiTestDraftSink) ConsumeDraft(_ context.Context, sessionID, requestID string, ref voiceproto.DraftRef, pinnedAgentID, pinnedFingerprint, body string) (voiceproto.ConsumedDraft, error) {
+	if s.consumed == nil {
+		s.consumed = make(map[string]bool)
+	}
+	if s.consumed[ref.DraftID] {
+		return voiceproto.ConsumedDraft{}, fmt.Errorf("draft %q already consumed", ref.DraftID)
+	}
 	for i, p := range *s.dst {
 		if fmt.Sprintf("draft_%d", i+1) == ref.DraftID &&
 			p.SessionID == sessionID &&
@@ -503,11 +510,22 @@ func (s openaiTestDraftSink) ValidateDraftRef(_ context.Context, sessionID, requ
 			ref.RequestID == requestID &&
 			ref.Revision == 1 &&
 			p.Target.AgentID == pinnedAgentID &&
-			p.Target.Fingerprint == pinnedFingerprint {
-			return nil
+			p.Target.Fingerprint == pinnedFingerprint &&
+			p.Body == body {
+			s.consumed[ref.DraftID] = true
+			return voiceproto.ConsumedDraft{
+				DraftID:           ref.DraftID,
+				Revision:          1,
+				Body:              p.Body,
+				PinnedAgentID:     p.Target.AgentID,
+				PinnedFingerprint: p.Target.Fingerprint,
+			}, nil
 		}
 	}
-	return fmt.Errorf("invalid draft ref %q", ref.DraftID)
+	return voiceproto.ConsumedDraft{}, fmt.Errorf("invalid draft ref %q", ref.DraftID)
+}
+
+func (s *openaiTestDraftSink) SettleDraft(_ context.Context, _ string, _ voiceproto.DraftRef, _ voiceproto.DraftOutcome, _ *voiceproto.DispatchReceipt, _ string) {
 }
 
 func TestOpenAIPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
@@ -537,7 +555,7 @@ func TestOpenAIPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 		sess := voiceproto.NewSession(adapter, disp, voiceproto.SessionConfig{
 			SessionID:            "vs_openai_ab",
 			EnforcePreSendGround: true,
-			DraftSink:            openaiTestDraftSink{dst: &drafts},
+			DraftSink:            &openaiTestDraftSink{dst: &drafts},
 			Directory:            dir,
 			EvidenceObserver: func(_ voiceproto.EvidenceTurnKey, sealed *voiceproto.SealedEvidence) {
 				cp := *sealed

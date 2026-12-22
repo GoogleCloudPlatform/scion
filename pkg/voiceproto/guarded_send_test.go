@@ -31,12 +31,23 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/ground"
 )
 
+type memDraftState string
+
+const (
+	memDraftStateOpen    memDraftState = "draft"
+	memDraftStateSending memDraftState = "sending"
+)
+
 type memDraftRecord struct {
 	proposal DraftProposal
 	revision int
+	state    memDraftState
+	outcome  DraftOutcome
 }
 
-// memDraftSink is an in-memory test double for DraftSink (G3a seam for G3b).
+// memDraftSink is an in-memory test double for DraftSink implementing the same
+// atomic single-use CAS (draft -> sending -> terminal) and exact body binding
+// semantics required of G3b's production draft store.
 type memDraftSink struct {
 	mu        sync.Mutex
 	proposals []DraftProposal
@@ -53,7 +64,11 @@ func (m *memDraftSink) CreateDraft(_ context.Context, proposal DraftProposal) (s
 	if m.byID == nil {
 		m.byID = make(map[string]*memDraftRecord)
 	}
-	m.byID[id] = &memDraftRecord{proposal: proposal, revision: 1}
+	m.byID[id] = &memDraftRecord{
+		proposal: proposal,
+		revision: 1,
+		state:    memDraftStateOpen,
+	}
 	return id, nil
 }
 
@@ -67,26 +82,58 @@ func (m *memDraftSink) BumpRevision(draftID string) int {
 	return 0
 }
 
-func (m *memDraftSink) ValidateDraftRef(_ context.Context, sessionID, requestID string, ref DraftRef, pinnedAgentID, pinnedFingerprint string) error {
+func (m *memDraftSink) Outcome(draftID string) DraftOutcome {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rec, ok := m.byID[draftID]; ok {
+		return rec.outcome
+	}
+	return ""
+}
+
+func (m *memDraftSink) ConsumeDraft(_ context.Context, sessionID, requestID string, ref DraftRef, pinnedAgentID, pinnedFingerprint, body string) (ConsumedDraft, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rec, ok := m.byID[ref.DraftID]
 	if !ok {
-		return fmt.Errorf("unknown draft %q", ref.DraftID)
+		return ConsumedDraft{}, fmt.Errorf("unknown draft %q", ref.DraftID)
+	}
+	if rec.state != memDraftStateOpen {
+		return ConsumedDraft{}, fmt.Errorf("draft %q already %s", ref.DraftID, rec.state)
 	}
 	if rec.proposal.SessionID != sessionID || ref.SessionID != sessionID {
-		return fmt.Errorf("draft session mismatch")
+		return ConsumedDraft{}, fmt.Errorf("draft session mismatch")
 	}
 	if ref.RequestID != requestID {
-		return fmt.Errorf("draft request mismatch")
+		return ConsumedDraft{}, fmt.Errorf("draft request mismatch")
 	}
 	if rec.revision != ref.Revision {
-		return fmt.Errorf("stale draft revision %d (current %d)", ref.Revision, rec.revision)
+		return ConsumedDraft{}, fmt.Errorf("stale draft revision %d (current %d)", ref.Revision, rec.revision)
 	}
 	if rec.proposal.Target.AgentID != pinnedAgentID || rec.proposal.Target.Fingerprint != pinnedFingerprint {
-		return fmt.Errorf("draft pinned destination mismatch")
+		return ConsumedDraft{}, fmt.Errorf("draft pinned destination mismatch")
 	}
-	return nil
+	if rec.proposal.Body != body {
+		return ConsumedDraft{}, fmt.Errorf("draft body mismatch")
+	}
+	// Atomic single-use CAS: draft -> sending. Never re-consumable.
+	rec.state = memDraftStateSending
+	return ConsumedDraft{
+		DraftID:           ref.DraftID,
+		Revision:          rec.revision,
+		Body:              rec.proposal.Body,
+		PinnedAgentID:     rec.proposal.Target.AgentID,
+		PinnedFingerprint: rec.proposal.Target.Fingerprint,
+	}, nil
+}
+
+func (m *memDraftSink) SettleDraft(_ context.Context, _ string, ref DraftRef, outcome DraftOutcome, _ *DispatchReceipt, _ string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rec, ok := m.byID[ref.DraftID]; ok {
+		rec.state = memDraftState(outcome)
+		rec.outcome = outcome
+	}
 }
 
 func (m *memDraftSink) Proposals() []DraftProposal {
@@ -675,22 +722,19 @@ func TestGuardedSend_ConcurrentDuplicateRequestIDDispatchesOnce(t *testing.T) {
 	<-ctrl.enteredHold
 
 	// Fire 8 concurrent duplicate calls while the first is in flight.
+	// Use OriginUIGesture so the test specifically exercises guardedSend's
+	// sendingRequests CAS on identical RequestIDs (draft single-use CAS is
+	// separately tested by TestGuardedSend_DraftConsumeOnce_ConcurrentAndSequential).
 	const dupes = 8
 	var dupWG sync.WaitGroup
 	dupWG.Add(dupes)
 	for i := range dupes {
 		go func(idx int) {
 			defer dupWG.Done()
-			in, _ := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{
-				TurnEpoch: epoch,
-				RequestID: "req_dup_cas",
-				ActionID:  fmt.Sprintf("act_dup_%d", idx),
-				DraftRef: DraftRef{
-					DraftID:   draftID,
-					SessionID: "vs_guarded_test",
-					RequestID: "req_dup_cas",
-					Revision:  1,
-				},
+			in, _ := NewUIGestureSendInput(UIGestureSendRequest{
+				TurnEpoch:         epoch,
+				RequestID:         "req_dup_cas",
+				ActionID:          fmt.Sprintf("act_dup_%d", idx),
 				PinnedAgentID:     "build",
 				PinnedFingerprint: fp,
 				Body:              "deploy",
@@ -1174,4 +1218,504 @@ func TestNewNonSpeechSendInputConstructors(t *testing.T) {
 	if dcIn.Origin != ground.OriginDraftConfirmed || dcIn.DraftRef == nil || dcIn.Call.TargetHint != "" || dcIn.Call.ProjectHint != "" {
 		t.Fatalf("unexpected dcIn: %+v", dcIn)
 	}
+}
+
+// TestGuardedSend_DraftConsumeOnce_ConcurrentAndSequential verifies atomic
+// single-use draft consumption and exact body binding:
+//   - Body mismatch => denied, 0 dispatches (draft remains unconsumed).
+//   - Confirming the same draft revision twice (distinct request_ids, same or
+//     different body) => exactly 1 dispatch, second denied.
+//   - N=16 concurrent confirms of the same draft revision with distinct
+//     request_ids => exactly 1 dispatch, N-1 denied.
+//   - Consume followed by dispatch error => settled delivery_unconfirmed, retry
+//     denied (never re-consumable, no replay).
+//   - Consume followed by pre-dispatch abort (withdrawal) => settled aborted,
+//     0 dispatches, retry denied.
+func TestGuardedSend_DraftConsumeOnce_ConcurrentAndSequential(t *testing.T) {
+	dir := []DirectoryAgent{
+		{AgentID: "build", Project: "atlas", DisplayName: "Build", Role: "build", Allowed: true},
+	}
+	fp := computeSimFingerprint(dir[0])
+
+	t.Run("body_mismatch_and_sequential_replay_denied", func(t *testing.T) {
+		disp := NewSimDispatcher(dir)
+		sink := &memDraftSink{}
+		sess, epoch := newTestEnforcedSession(t, dir, disp, sink)
+		draftID, err := sink.CreateDraft(context.Background(), DraftProposal{
+			SessionID: "vs_guarded_test",
+			RequestID: "req_speech_1",
+			Target:    ResolvedTarget{AgentID: "build", ProjectID: "atlas", Fingerprint: fp},
+			Body:      "the test passed",
+		})
+		if err != nil {
+			t.Fatalf("CreateDraft: %v", err)
+		}
+
+		// Mismatched body must be denied with 0 dispatches.
+		badBodyIn, err := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{
+			TurnEpoch:         epoch,
+			RequestID:         "req_bad_body",
+			ActionID:          "act_bad_body",
+			DraftRef:          DraftRef{DraftID: draftID, SessionID: "vs_guarded_test", RequestID: "req_bad_body", Revision: 1},
+			PinnedAgentID:     "build",
+			PinnedFingerprint: fp,
+			Body:              "COMPLETELY DIFFERENT BODY",
+		})
+		if err != nil {
+			t.Fatalf("NewDraftConfirmedSendInput: %v", err)
+		}
+		badOut, err := sess.GuardedSend(context.Background(), badBodyIn)
+		if err != nil || badOut.ToolResult == nil || badOut.ToolResult.Outcome != ToolOutcomeDenied {
+			t.Fatalf("mismatched body outcome = %+v err=%v, want denied", badOut, err)
+		}
+		if len(disp.SentDMs()) != 0 {
+			t.Fatalf("mismatched body dispatched %d times, want 0", len(disp.SentDMs()))
+		}
+
+		// First valid confirm dispatches once and settles accepted.
+		okIn, err := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{
+			TurnEpoch:         epoch,
+			RequestID:         "req_c1",
+			ActionID:          "act_c1",
+			DraftRef:          DraftRef{DraftID: draftID, SessionID: "vs_guarded_test", RequestID: "req_c1", Revision: 1},
+			PinnedAgentID:     "build",
+			PinnedFingerprint: fp,
+			Body:              "the test passed",
+		})
+		if err != nil {
+			t.Fatalf("NewDraftConfirmedSendInput: %v", err)
+		}
+		okOut, err := sess.GuardedSend(context.Background(), okIn)
+		if err != nil || okOut.Kind != SendOutcomeDispatched || len(disp.SentDMs()) != 1 {
+			t.Fatalf("first confirm failed: out=%+v err=%v dms=%d", okOut, err, len(disp.SentDMs()))
+		}
+		if got := sink.Outcome(draftID); got != DraftOutcomeAccepted {
+			t.Fatalf("draft settled outcome = %q, want %q", got, DraftOutcomeAccepted)
+		}
+
+		// Second confirm of the same revision with a fresh request_id (same body
+		// AND different body) MUST be denied with 0 additional dispatches.
+		for i, body := range []string{"the test passed", "COMPLETELY DIFFERENT BODY"} {
+			reqID := fmt.Sprintf("req_replay_%d", i)
+			replayIn, err := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{
+				TurnEpoch:         epoch,
+				RequestID:         reqID,
+				ActionID:          fmt.Sprintf("act_replay_%d", i),
+				DraftRef:          DraftRef{DraftID: draftID, SessionID: "vs_guarded_test", RequestID: reqID, Revision: 1},
+				PinnedAgentID:     "build",
+				PinnedFingerprint: fp,
+				Body:              body,
+			})
+			if err != nil {
+				t.Fatalf("NewDraftConfirmedSendInput(replay %d): %v", i, err)
+			}
+			replayOut, err := sess.GuardedSend(context.Background(), replayIn)
+			if err != nil || replayOut.ToolResult == nil || replayOut.ToolResult.Outcome != ToolOutcomeDenied {
+				t.Fatalf("replay %d outcome = %+v err=%v, want denied", i, replayOut, err)
+			}
+		}
+		if len(disp.SentDMs()) != 1 {
+			t.Fatalf("total SentDMs after replays = %d, want 1", len(disp.SentDMs()))
+		}
+	})
+
+	t.Run("concurrent_N_goroutines_dispatch_once", func(t *testing.T) {
+		disp := NewSimDispatcher(dir)
+		sink := &memDraftSink{}
+		sess, epoch := newTestEnforcedSession(t, dir, disp, sink)
+		draftID, err := sink.CreateDraft(context.Background(), DraftProposal{
+			SessionID: "vs_guarded_test",
+			RequestID: "req_speech_conc",
+			Target:    ResolvedTarget{AgentID: "build", ProjectID: "atlas", Fingerprint: fp},
+			Body:      "ship release",
+		})
+		if err != nil {
+			t.Fatalf("CreateDraft: %v", err)
+		}
+
+		const workers = 16
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		var mu sync.Mutex
+		dispatchedCount := 0
+		deniedCount := 0
+		for i := range workers {
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				reqID := fmt.Sprintf("req_conc_%d", idx)
+				in, buildErr := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{
+					TurnEpoch:         epoch,
+					RequestID:         reqID,
+					ActionID:          fmt.Sprintf("act_conc_%d", idx),
+					DraftRef:          DraftRef{DraftID: draftID, SessionID: "vs_guarded_test", RequestID: reqID, Revision: 1},
+					PinnedAgentID:     "build",
+					PinnedFingerprint: fp,
+					Body:              "ship release",
+				})
+				if buildErr != nil {
+					t.Errorf("worker %d buildErr: %v", idx, buildErr)
+					return
+				}
+				out, sendErr := sess.GuardedSend(context.Background(), in)
+				if sendErr != nil {
+					t.Errorf("worker %d sendErr: %v", idx, sendErr)
+					return
+				}
+				mu.Lock()
+				switch {
+				case out.Kind == SendOutcomeDispatched:
+					dispatchedCount++
+				case out.ToolResult != nil && out.ToolResult.Outcome == ToolOutcomeDenied:
+					deniedCount++
+				default:
+					t.Errorf("worker %d unexpected outcome: %+v", idx, out)
+				}
+				mu.Unlock()
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		if dispatchedCount != 1 || deniedCount != workers-1 {
+			t.Fatalf("concurrent consume: dispatched=%d denied=%d, want 1 and %d", dispatchedCount, deniedCount, workers-1)
+		}
+		if len(disp.SentDMs()) != 1 {
+			t.Fatalf("SentDMs = %d, want 1", len(disp.SentDMs()))
+		}
+	})
+
+	t.Run("dispatch_failure_after_consume_is_terminal_no_replay", func(t *testing.T) {
+		simDisp := NewSimDispatcher(dir)
+		errDisp := &failingDispatchWrapper{Dispatcher: simDisp, dispatchErr: fmt.Errorf("transport timeout")}
+		sink := &memDraftSink{}
+		sess, epoch := newTestEnforcedSession(t, dir, errDisp, sink)
+		draftID, err := sink.CreateDraft(context.Background(), DraftProposal{
+			SessionID: "vs_guarded_test",
+			RequestID: "req_speech_fail",
+			Target:    ResolvedTarget{AgentID: "build", ProjectID: "atlas", Fingerprint: fp},
+			Body:      "deploy now",
+		})
+		if err != nil {
+			t.Fatalf("CreateDraft: %v", err)
+		}
+
+		in1, _ := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{
+			TurnEpoch:         epoch,
+			RequestID:         "req_fail_1",
+			ActionID:          "act_fail_1",
+			DraftRef:          DraftRef{DraftID: draftID, SessionID: "vs_guarded_test", RequestID: "req_fail_1", Revision: 1},
+			PinnedAgentID:     "build",
+			PinnedFingerprint: fp,
+			Body:              "deploy now",
+		})
+		out1, err := sess.GuardedSend(context.Background(), in1)
+		if err != nil || out1.ToolResult == nil || out1.ToolResult.Outcome != ToolOutcomeUnknown {
+			t.Fatalf("failed dispatch outcome = %+v err=%v, want unknown", out1, err)
+		}
+		if got := sink.Outcome(draftID); got != DraftOutcomeDeliveryUnconfirmed {
+			t.Fatalf("draft outcome = %q, want %q", got, DraftOutcomeDeliveryUnconfirmed)
+		}
+
+		// Retry after dispatch failure MUST fail closed (no replay).
+		errDisp.dispatchErr = nil
+		in2, _ := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{
+			TurnEpoch:         epoch,
+			RequestID:         "req_fail_2",
+			ActionID:          "act_fail_2",
+			DraftRef:          DraftRef{DraftID: draftID, SessionID: "vs_guarded_test", RequestID: "req_fail_2", Revision: 1},
+			PinnedAgentID:     "build",
+			PinnedFingerprint: fp,
+			Body:              "deploy now",
+		})
+		out2, err := sess.GuardedSend(context.Background(), in2)
+		if err != nil || out2.ToolResult == nil || out2.ToolResult.Outcome != ToolOutcomeDenied {
+			t.Fatalf("retry after failure outcome = %+v err=%v, want denied", out2, err)
+		}
+		if len(simDisp.SentDMs()) != 0 {
+			t.Fatalf("retry after failure dispatched %d times, want 0", len(simDisp.SentDMs()))
+		}
+	})
+
+	t.Run("pre_dispatch_abort_after_consume_settles_aborted_no_replay", func(t *testing.T) {
+		disp := NewSimDispatcher(dir)
+		sink := &memDraftSink{}
+		sess, epoch := newTestEnforcedSession(t, dir, disp, sink)
+		key := EvidenceTurnKey{Epoch: epoch, UtteranceID: "u_abort", StreamID: 1}
+		draftID, err := sink.CreateDraft(context.Background(), DraftProposal{
+			SessionID: "vs_guarded_test",
+			TurnKey:   key,
+			RequestID: "req_speech_abort",
+			Target:    ResolvedTarget{AgentID: "build", ProjectID: "atlas", Fingerprint: fp},
+			Body:      "deploy now",
+		})
+		if err != nil {
+			t.Fatalf("CreateDraft: %v", err)
+		}
+
+		in1, _ := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{
+			TurnEpoch:         epoch,
+			TurnKey:           key,
+			RequestID:         "req_abort_1",
+			ActionID:          "act_abort_1",
+			DraftRef:          DraftRef{DraftID: draftID, SessionID: "vs_guarded_test", RequestID: "req_abort_1", Revision: 1},
+			PinnedAgentID:     "build",
+			PinnedFingerprint: fp,
+			Body:              "deploy now",
+			ExecGate: func(_ context.Context) error {
+				sess.WithdrawTurn(key)
+				return nil
+			},
+		})
+		out1, err := sess.GuardedSend(context.Background(), in1)
+		if err != nil || !out1.Withdrawn || out1.Kind != SendOutcomeBlocked {
+			t.Fatalf("aborted outcome = %+v err=%v, want Blocked+Withdrawn", out1, err)
+		}
+		if got := sink.Outcome(draftID); got != DraftOutcomeAborted {
+			t.Fatalf("draft outcome = %q, want %q", got, DraftOutcomeAborted)
+		}
+		if len(disp.SentDMs()) != 0 {
+			t.Fatalf("aborted confirm dispatched %d times, want 0", len(disp.SentDMs()))
+		}
+
+		// Subsequent retry of the aborted draft must be denied (terminal).
+		in2, _ := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{
+			TurnEpoch:         epoch,
+			RequestID:         "req_abort_2",
+			ActionID:          "act_abort_2",
+			DraftRef:          DraftRef{DraftID: draftID, SessionID: "vs_guarded_test", RequestID: "req_abort_2", Revision: 1},
+			PinnedAgentID:     "build",
+			PinnedFingerprint: fp,
+			Body:              "deploy now",
+		})
+		out2, err := sess.GuardedSend(context.Background(), in2)
+		if err != nil || out2.ToolResult == nil || out2.ToolResult.Outcome != ToolOutcomeDenied {
+			t.Fatalf("retry after abort outcome = %+v err=%v, want denied", out2, err)
+		}
+	})
+}
+
+type failingDispatchWrapper struct {
+	Dispatcher
+	dispatchErr error
+}
+
+func (w *failingDispatchWrapper) Dispatch(ctx context.Context, req DispatchRequest) (DispatchReceipt, error) {
+	if w.dispatchErr != nil {
+		return DispatchReceipt{}, w.dispatchErr
+	}
+	return w.Dispatcher.Dispatch(ctx, req)
+}
+
+// permissiveDraftSink blindly accepts any ConsumeDraft call so tests can verify
+// guardedSend's own session, revision, and body-binding guards independently.
+type permissiveDraftSink struct {
+	overrideBody string
+}
+
+func (p *permissiveDraftSink) CreateDraft(_ context.Context, _ DraftProposal) (string, error) {
+	return "draft_perm", nil
+}
+
+func (p *permissiveDraftSink) ConsumeDraft(_ context.Context, _ string, _ string, ref DraftRef, pinnedAgentID, pinnedFingerprint, body string) (ConsumedDraft, error) {
+	b := body
+	if p.overrideBody != "" {
+		b = p.overrideBody
+	}
+	return ConsumedDraft{
+		DraftID:           ref.DraftID,
+		Revision:          ref.Revision,
+		Body:              b,
+		PinnedAgentID:     pinnedAgentID,
+		PinnedFingerprint: pinnedFingerprint,
+	}, nil
+}
+
+func (p *permissiveDraftSink) SettleDraft(_ context.Context, _ string, _ DraftRef, _ DraftOutcome, _ *DispatchReceipt, _ string) {
+}
+
+type recordingPinDispatcher struct {
+	*SimDispatcher
+	mu              sync.Mutex
+	resolveReqs     []ResolveTargetRequest
+	dispatchReqs    []DispatchRequest
+	forceResolveRes *ResolveTargetResult
+	forceDispatchEr error
+}
+
+func (d *recordingPinDispatcher) ResolveTarget(ctx context.Context, req ResolveTargetRequest) (ResolveTargetResult, error) {
+	d.mu.Lock()
+	d.resolveReqs = append(d.resolveReqs, req)
+	forced := d.forceResolveRes
+	d.mu.Unlock()
+	if forced != nil {
+		return *forced, nil
+	}
+	return d.SimDispatcher.ResolveTarget(ctx, req)
+}
+
+func (d *recordingPinDispatcher) Dispatch(ctx context.Context, req DispatchRequest) (DispatchReceipt, error) {
+	d.mu.Lock()
+	d.dispatchReqs = append(d.dispatchReqs, req)
+	forcedErr := d.forceDispatchEr
+	d.mu.Unlock()
+	if forcedErr != nil {
+		return DispatchReceipt{}, forcedErr
+	}
+	return d.SimDispatcher.Dispatch(ctx, req)
+}
+
+// TestGuardedSend_DefenseInDepthGuards pins choke-point invariants independently
+// of DraftSink or Dispatcher behavior:
+//   - guardedSend rejects wrong SessionID, Revision < 1, and consumed-body
+//     mismatch even with a permissive DraftSink.
+//   - Non-speech origins strip TargetHint/ProjectHint before both ResolveTarget
+//     and Dispatch, and never leak hints on dispatch error receipts.
+//   - Non-speech origins reject ResolveOutcomeSubstringOnly and mismatched
+//     resolved AgentID/Fingerprint.
+func TestGuardedSend_DefenseInDepthGuards(t *testing.T) {
+	dir := []DirectoryAgent{
+		{AgentID: "build", Project: "atlas", DisplayName: "Build", Role: "build", Allowed: true},
+		{AgentID: "other", Project: "atlas", DisplayName: "Other", Role: "other", Allowed: true},
+	}
+	fpBuild := computeSimFingerprint(dir[0])
+	fpOther := computeSimFingerprint(dir[1])
+
+	t.Run("permissive_sink_still_rejects_wrong_session_revision_and_body_mismatch", func(t *testing.T) {
+		disp := NewSimDispatcher(dir)
+		sink := &permissiveDraftSink{}
+		sess, epoch := newTestEnforcedSession(t, dir, disp, sink)
+
+		// Wrong SessionID caught by guardedSend itself.
+		out, err := sess.GuardedSend(context.Background(), SendInput{
+			Origin:            ground.OriginDraftConfirmed,
+			TurnEpoch:         epoch,
+			RequestID:         "req_ps_1",
+			ActionID:          "act_ps_1",
+			Call:              ground.ProposedCall{Body: "hello"},
+			PinnedAgentID:     "build",
+			PinnedFingerprint: fpBuild,
+			DraftRef:          &DraftRef{DraftID: "d1", SessionID: "vs_wrong", RequestID: "req_ps_1", Revision: 1},
+		})
+		if err != nil || out.ToolResult == nil || out.ToolResult.Outcome != ToolOutcomeDenied {
+			t.Fatalf("wrong session with permissive sink: out=%+v err=%v, want denied", out, err)
+		}
+
+		// Revision < 1 caught by guardedSend itself.
+		out, err = sess.GuardedSend(context.Background(), SendInput{
+			Origin:            ground.OriginDraftConfirmed,
+			TurnEpoch:         epoch,
+			RequestID:         "req_ps_2",
+			ActionID:          "act_ps_2",
+			Call:              ground.ProposedCall{Body: "hello"},
+			PinnedAgentID:     "build",
+			PinnedFingerprint: fpBuild,
+			DraftRef:          &DraftRef{DraftID: "d1", SessionID: "vs_guarded_test", RequestID: "req_ps_2", Revision: 0},
+		})
+		if err != nil || out.ToolResult == nil || out.ToolResult.Outcome != ToolOutcomeDenied {
+			t.Fatalf("revision<1 with permissive sink: out=%+v err=%v, want denied", out, err)
+		}
+
+		// Consumed body differing from caller body caught by guardedSend itself.
+		sink.overrideBody = "different stored body"
+		out, err = sess.GuardedSend(context.Background(), SendInput{
+			Origin:            ground.OriginDraftConfirmed,
+			TurnEpoch:         epoch,
+			RequestID:         "req_ps_3",
+			ActionID:          "act_ps_3",
+			Call:              ground.ProposedCall{Body: "hello"},
+			PinnedAgentID:     "build",
+			PinnedFingerprint: fpBuild,
+			DraftRef:          &DraftRef{DraftID: "d1", SessionID: "vs_guarded_test", RequestID: "req_ps_3", Revision: 1},
+		})
+		if err != nil || out.ToolResult == nil || out.ToolResult.Outcome != ToolOutcomeDenied {
+			t.Fatalf("consumed body mismatch: out=%+v err=%v, want denied", out, err)
+		}
+		if len(disp.SentDMs()) != 0 {
+			t.Fatalf("SentDMs = %d, want 0", len(disp.SentDMs()))
+		}
+	})
+
+	t.Run("non_speech_strips_hints_on_resolve_dispatch_and_error_receipt", func(t *testing.T) {
+		for _, origin := range []ground.Origin{ground.OriginUIGesture, ground.OriginDraftConfirmed} {
+			t.Run(string(origin), func(t *testing.T) {
+				rec := &recordingPinDispatcher{
+					SimDispatcher:   NewSimDispatcher(dir),
+					forceDispatchEr: fmt.Errorf("simulated network failure"),
+				}
+				sink := &permissiveDraftSink{}
+				sess, epoch := newTestEnforcedSession(t, dir, rec, sink)
+				in := SendInput{
+					Origin:            origin,
+					TurnEpoch:         epoch,
+					RequestID:         "req_strip_" + string(origin),
+					ActionID:          "act_strip",
+					Call:              ground.ProposedCall{TargetHint: "secret-hint", ProjectHint: "secret-proj", Body: "hello"},
+					PinnedAgentID:     "build",
+					PinnedFingerprint: fpBuild,
+				}
+				if origin == ground.OriginDraftConfirmed {
+					in.DraftRef = &DraftRef{DraftID: "d1", SessionID: "vs_guarded_test", RequestID: in.RequestID, Revision: 1}
+				}
+				out, err := sess.GuardedSend(context.Background(), in)
+				if err != nil || out.ToolResult == nil || out.ToolResult.Outcome != ToolOutcomeUnknown {
+					t.Fatalf("outcome = %+v err=%v, want unknown receipt", out, err)
+				}
+				if len(rec.resolveReqs) != 1 || rec.resolveReqs[0].TargetHint != "" || rec.resolveReqs[0].ProjectHint != "" {
+					t.Fatalf("ResolveTarget received hints: %+v", rec.resolveReqs)
+				}
+				if len(rec.dispatchReqs) != 1 || rec.dispatchReqs[0].TargetHint != "" || rec.dispatchReqs[0].ProjectHint != "" {
+					t.Fatalf("Dispatch received hints: %+v", rec.dispatchReqs)
+				}
+				assertNoNameInOutboundFrames(t, sess.OutboundMessages(), "secret-hint", "secret-proj")
+			})
+		}
+	})
+
+	t.Run("non_speech_rejects_substring_only_and_mismatched_resolved_pin", func(t *testing.T) {
+		rec := &recordingPinDispatcher{
+			SimDispatcher: NewSimDispatcher(dir),
+			forceResolveRes: &ResolveTargetResult{
+				Outcome:   ResolveOutcomeSubstringOnly,
+				MatchKind: MatchKindSubstring,
+				Target:    &ResolvedTarget{AgentID: "build", ProjectID: "atlas", Fingerprint: fpBuild, MatchKind: MatchKindSubstring},
+			},
+		}
+		sess, epoch := newTestEnforcedSession(t, dir, rec, &permissiveDraftSink{})
+		in, _ := NewUIGestureSendInput(UIGestureSendRequest{
+			TurnEpoch:         epoch,
+			RequestID:         "req_sub",
+			ActionID:          "act_sub",
+			PinnedAgentID:     "build",
+			PinnedFingerprint: fpBuild,
+			Body:              "hello",
+		})
+		out, err := sess.GuardedSend(context.Background(), in)
+		if err != nil || out.ToolResult == nil || out.ToolResult.Outcome != ToolOutcomeDenied {
+			t.Fatalf("substring-only non-speech: out=%+v err=%v, want denied", out, err)
+		}
+
+		// Resolved target returning a different AgentID/Fingerprint than requested pin.
+		rec.forceResolveRes = &ResolveTargetResult{
+			Outcome:   ResolveOutcomeResolved,
+			MatchKind: MatchKindExact,
+			Target:    &ResolvedTarget{AgentID: "other", ProjectID: "atlas", Fingerprint: fpOther, MatchKind: MatchKindExact},
+		}
+		in2, _ := NewUIGestureSendInput(UIGestureSendRequest{
+			TurnEpoch:         epoch,
+			RequestID:         "req_pin_mismatch",
+			ActionID:          "act_pin_mismatch",
+			PinnedAgentID:     "build",
+			PinnedFingerprint: fpBuild,
+			Body:              "hello",
+		})
+		out2, err := sess.GuardedSend(context.Background(), in2)
+		if err != nil || out2.ToolResult == nil || out2.ToolResult.Outcome != ToolOutcomeDenied {
+			t.Fatalf("resolved pin mismatch: out=%+v err=%v, want denied", out2, err)
+		}
+		if len(rec.dispatchReqs) != 0 {
+			t.Fatalf("Dispatch called %d times, want 0", len(rec.dispatchReqs))
+		}
+	})
 }

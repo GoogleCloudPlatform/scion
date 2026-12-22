@@ -69,15 +69,44 @@ type DraftProposal struct {
 	CreatedAt   time.Time
 }
 
+// ConsumedDraft is the authoritative, atomically consumed draft snapshot
+// returned by DraftSink.ConsumeDraft. guardedSend dispatches ConsumedDraft.Body
+// (never caller-supplied Body) and uses ConsumedDraft.RequestKey when non-empty
+// so a consumed draft revision can never be replayed with a different body or
+// second request ID.
+type ConsumedDraft struct {
+	DraftID           string
+	Revision          int
+	Body              string
+	PinnedAgentID     string
+	PinnedFingerprint string
+	RequestKey        string
+}
+
+// DraftOutcome classifies the terminal post-consume settlement reported to
+// DraftSink.SettleDraft after guardedSend finishes or aborts a consumed draft.
+// A consumed draft always transitions to a terminal state and is never
+// re-consumable.
+type DraftOutcome string
+
+const (
+	DraftOutcomeAccepted            DraftOutcome = "accepted"
+	DraftOutcomeDeliveryUnconfirmed DraftOutcome = "delivery_unconfirmed"
+	DraftOutcomeFailed              DraftOutcome = "failed"
+	DraftOutcomeAborted             DraftOutcome = "aborted"
+)
+
 // DraftSink is the narrow seam implemented by slice G3b (draft store + wire
 // protocol) to receive grounded Draft verdicts from Session.guardedSend and
-// validate draft_confirmed bindings at dispatch time.
-// Under draft-confirm-only (vm-pg design amendment 1), speech verdicts never
-// auto-dispatch and always route through DraftSink (or emit safe no-send
-// guidance when DraftSink is nil).
+// atomically consume and settle confirmed drafts.
+//
+// Lock ordering: Session.guardedSend invokes CreateDraft, ConsumeDraft, and
+// SettleDraft with s.mu released so session-scoped DraftSink implementations
+// may synchronize safely.
 type DraftSink interface {
 	CreateDraft(ctx context.Context, proposal DraftProposal) (draftID string, err error)
-	ValidateDraftRef(ctx context.Context, sessionID, requestID string, ref DraftRef, pinnedAgentID, pinnedFingerprint string) error
+	ConsumeDraft(ctx context.Context, sessionID, requestID string, ref DraftRef, pinnedAgentID, pinnedFingerprint, body string) (ConsumedDraft, error)
+	SettleDraft(ctx context.Context, sessionID string, ref DraftRef, outcome DraftOutcome, receipt *DispatchReceipt, reason string)
 }
 
 // UIGestureSendRequest carries the mandatory fields for an explicit
@@ -407,8 +436,22 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 		authKind          DispatchAuthorityKind
 		pinnedAgentID     string
 		pinnedFingerprint string
+		dispatchBody      = in.Call.Body
+		dispatchReqID     = in.RequestID
 		verdict           ground.Verdict
+		draftConsumed     bool
+		draftSettled      bool
 	)
+
+	// settleConsumedDraft transitions a consumed draft to a terminal state once.
+	// MUST be called with s.mu released.
+	settleConsumedDraft := func(outcome DraftOutcome, rec *DispatchReceipt, reason string) {
+		if !draftConsumed || draftSettled || draftSink == nil || in.DraftRef == nil {
+			return
+		}
+		draftSettled = true
+		draftSink.SettleDraft(ctx, sessionID, *in.DraftRef, outcome, rec, reason)
+	}
 
 	if in.Origin == ground.OriginSpeech && !enforce {
 		// Staged O2 non-enforcing path: production wiring in G3a keeps
@@ -434,17 +477,39 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 			}
 		}
 
-		// For draft_confirmed, validate the DraftRef binding (session, request,
-		// revision, pinned destination) against DraftSink before resolving.
+		// For draft_confirmed, atomically consume the DraftRef (single-use CAS
+		// draft -> sending, bound to session, request, revision, pin, and exact
+		// body) BEFORE resolving or minting DispatchAuthorization (s.mu released).
 		if in.Origin == ground.OriginDraftConfirmed {
-			if err := draftSink.ValidateDraftRef(ctx, sessionID, in.RequestID, *in.DraftRef, pinnedID, pinnedFP); err != nil {
+			consumed, consumeErr := draftSink.ConsumeDraft(ctx, sessionID, in.RequestID, *in.DraftRef, pinnedID, pinnedFP, in.Call.Body)
+			if consumeErr != nil {
 				s.mu.Lock()
 				if !s.connected || !s.reconciled || s.epoch != turnEpoch {
-					s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_draft_validate")
+					s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_draft_consume")
 					s.mu.Unlock()
 					return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID, Stale: true}, nil
 				}
 				return s.denyNonSpeechAndUnlockLocked(in, "draft confirmation binding rejected")
+			}
+			draftConsumed = true
+			// Defense-in-depth: verify the consumed draft matches the exact
+			// caller body and pin, and dispatch strictly consumed.Body.
+			if strings.TrimSpace(consumed.Body) == "" ||
+				consumed.Body != in.Call.Body ||
+				consumed.PinnedAgentID != pinnedID ||
+				consumed.PinnedFingerprint != pinnedFP {
+				settleConsumedDraft(DraftOutcomeAborted, nil, "consumed_draft_binding_mismatch")
+				s.mu.Lock()
+				if !s.connected || !s.reconciled || s.epoch != turnEpoch {
+					s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_draft_binding")
+					s.mu.Unlock()
+					return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID, Stale: true}, nil
+				}
+				return s.denyNonSpeechAndUnlockLocked(in, "draft confirmation binding mismatch")
+			}
+			dispatchBody = consumed.Body
+			if rk := strings.TrimSpace(consumed.RequestKey); rk != "" {
+				dispatchReqID = rk
 			}
 		}
 
@@ -462,6 +527,7 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 			var resolveErr error
 			res, resolveErr = dispatcher.ResolveTarget(ctx, resolveReq)
 			if resolveErr != nil {
+				settleConsumedDraft(DraftOutcomeFailed, nil, "resolve_error")
 				s.mu.Lock()
 				s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageDispatch, "failed to resolve voice target", true, in.RequestID)
 				s.mu.Unlock()
@@ -471,7 +537,7 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 
 		verdict = ground.Decide(ground.Input{
 			Evidence:         groundEv,
-			Call:             in.Call,
+			Call:             ground.ProposedCall{TargetHint: in.Call.TargetHint, ProjectHint: in.Call.ProjectHint, Body: dispatchBody},
 			Resolved:         toGroundResolvedTarget(res, in.Origin),
 			Directory:        toGroundDirectory(dir),
 			Origin:           in.Origin,
@@ -487,7 +553,13 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 		switch verdict.Kind {
 		case ground.VerdictSend:
 			// Only reachable for OriginUIGesture and OriginDraftConfirmed.
-			if res.Target == nil || strings.TrimSpace(res.Target.AgentID) == "" || strings.TrimSpace(res.Target.Fingerprint) == "" {
+			// Defense-in-depth: resolved target must match the exact requested pin.
+			if res.Target == nil ||
+				strings.TrimSpace(res.Target.AgentID) == "" ||
+				strings.TrimSpace(res.Target.Fingerprint) == "" ||
+				res.Target.AgentID != pinnedID ||
+				res.Target.Fingerprint != pinnedFP {
+				settleConsumedDraft(DraftOutcomeFailed, nil, "pinned_target_mismatch")
 				s.mu.Lock()
 				toolMsg, emitErr := s.emitGateToolResultLocked(in.RequestID, in.UtteranceID, in.ActionID, ToolOutcomeDenied, nil, "no accessible agent matched request")
 				notify := s.onOutboundReady
@@ -514,6 +586,7 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 			case ground.OriginDraftConfirmed:
 				authKind = AuthorityDraftConfirmed
 			default:
+				settleConsumedDraft(DraftOutcomeAborted, nil, "unexpected_origin")
 				return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID, Verdict: verdict}, nil
 			}
 
@@ -521,17 +594,21 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 			return s.handleDraftVerdict(ctx, in, turnEpoch, res, verdict, draftSink)
 
 		case ground.VerdictAskRecipient:
+			settleConsumedDraft(DraftOutcomeFailed, nil, string(verdict.Reason))
 			return s.handleAskRecipientVerdict(in, turnEpoch, res, verdict)
 
 		case ground.VerdictAskBody:
+			settleConsumedDraft(DraftOutcomeFailed, nil, string(verdict.Reason))
 			return s.handleSafeCaptionVerdict(in, turnEpoch, verdict, SendOutcomeClarifyBody, AskBodyText)
 
 		case ground.VerdictNoticeNothingSent:
+			settleConsumedDraft(DraftOutcomeFailed, nil, string(verdict.Reason))
 			return s.handleSafeCaptionVerdict(in, turnEpoch, verdict, SendOutcomeNoticeNothingSent, NoticeNothingSentText)
 
 		default:
 			// VerdictQuiet (and any unrecognized verdict): fail closed quietly
 			// with zero dispatch, zero draft, and zero recipient names emitted.
+			settleConsumedDraft(DraftOutcomeFailed, nil, string(verdict.Reason))
 			s.mu.Lock()
 			if s.connected && s.reconciled && s.epoch == turnEpoch {
 				s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", string(verdict.Reason))
@@ -549,6 +626,7 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 	// Pre-dispatch ExecGate (if supplied by RunCommittedTurn).
 	if in.ExecGate != nil {
 		if gerr := in.ExecGate(ctx); gerr != nil {
+			settleConsumedDraft(DraftOutcomeAborted, nil, "exec_gate_rejected")
 			return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID, Verdict: verdict}, gerr
 		}
 	}
@@ -559,16 +637,19 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 	if !s.connected || !s.reconciled || s.epoch != turnEpoch {
 		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_pre_dispatch")
 		s.mu.Unlock()
+		settleConsumedDraft(DraftOutcomeAborted, nil, "stale_pre_dispatch")
 		return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID, Verdict: verdict, Stale: true}, nil
 	}
 	if in.TurnID != 0 && !s.isTurnCurrentLocked(turnEpoch, in.TurnID, ctx) {
 		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_pre_dispatch_turn")
 		s.mu.Unlock()
+		settleConsumedDraft(DraftOutcomeAborted, nil, "stale_pre_dispatch_turn")
 		return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID, Verdict: verdict, Stale: true}, nil
 	}
 	if s.isTurnWithdrawnLocked(in.TurnKey) {
 		s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", string(ground.ReasonWithdrawn))
 		s.mu.Unlock()
+		settleConsumedDraft(DraftOutcomeAborted, nil, string(ground.ReasonWithdrawn))
 		return SendOutcome{
 			Kind:      SendOutcomeBlocked,
 			RequestID: in.RequestID,
@@ -580,24 +661,26 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 	if s.sendingRequests == nil {
 		s.sendingRequests = make(map[string]struct{})
 	}
-	if _, inFlight := s.sendingRequests[in.RequestID]; inFlight {
+	if _, inFlight := s.sendingRequests[dispatchReqID]; inFlight {
 		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "duplicate_in_flight_request")
 		s.mu.Unlock()
+		settleConsumedDraft(DraftOutcomeAborted, nil, "duplicate_in_flight_request")
 		return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID, Verdict: verdict}, nil
 	}
-	s.sendingRequests[in.RequestID] = struct{}{}
-	auth, authErr := s.mintDispatchAuthorization(authKind, in.RequestID, pinnedAgentID)
+	s.sendingRequests[dispatchReqID] = struct{}{}
+	auth, authErr := s.mintDispatchAuthorization(authKind, dispatchReqID, pinnedAgentID)
 	if authErr != nil {
-		delete(s.sendingRequests, in.RequestID)
+		delete(s.sendingRequests, dispatchReqID)
 		s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageDispatch, "failed to authorize voice dispatch", true, in.RequestID)
 		s.mu.Unlock()
+		settleConsumedDraft(DraftOutcomeAborted, nil, "auth_mint_failed")
 		return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID, Verdict: verdict}, &ProviderStageError{Stage: ErrorStageDispatch, Err: authErr}
 	}
 	s.mu.Unlock()
 
 	defer func() {
 		s.mu.Lock()
-		delete(s.sendingRequests, in.RequestID)
+		delete(s.sendingRequests, dispatchReqID)
 		s.mu.Unlock()
 	}()
 
@@ -609,10 +692,10 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 		dispatchProjectHint = ""
 	}
 	rec, dispatchErr := dispatcher.Dispatch(ctx, DispatchRequest{
-		RequestID:         in.RequestID,
+		RequestID:         dispatchReqID,
 		TargetHint:        dispatchTargetHint,
 		ProjectHint:       dispatchProjectHint,
-		Body:              in.Call.Body,
+		Body:              dispatchBody,
 		PinnedAgentID:     pinnedAgentID,
 		PinnedFingerprint: pinnedFingerprint,
 		Authorization:     auth,
@@ -621,14 +704,25 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 		// When delivery status cannot be confirmed, emit a structured unknown
 		// outcome keyed by the stable request_id without blind retry.
 		rec = DispatchReceipt{
-			RequestID: in.RequestID,
+			RequestID: dispatchReqID,
 			Outcome:   ToolOutcomeUnknown,
 			Recipient: dispatchTargetHint,
 			Project:   dispatchProjectHint,
 			Reason:    "delivery status unknown; pending hub reconciliation",
 		}
-	} else if rec.RequestID == "" {
-		rec.RequestID = in.RequestID
+		settleConsumedDraft(DraftOutcomeDeliveryUnconfirmed, &rec, rec.Reason)
+	} else {
+		if rec.RequestID == "" {
+			rec.RequestID = dispatchReqID
+		}
+		switch rec.Outcome {
+		case ToolOutcomeAccepted:
+			settleConsumedDraft(DraftOutcomeAccepted, &rec, "")
+		case ToolOutcomeUnknown:
+			settleConsumedDraft(DraftOutcomeDeliveryUnconfirmed, &rec, rec.Reason)
+		default:
+			settleConsumedDraft(DraftOutcomeFailed, &rec, rec.Reason)
+		}
 	}
 
 	s.mu.Lock()
@@ -669,7 +763,7 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 		return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID, Verdict: verdict}, &ProviderStageError{Stage: ErrorStageDispatch, Err: err}
 	}
 	s.recordTimelineLocked(TimelineToolResult, s.generation, rec.MessageID, "", string(rec.Outcome))
-	s.noteSentRequestLocked(rec, in.Call.Body)
+	s.noteSentRequestLocked(rec, dispatchBody)
 	notify := s.onOutboundReady
 	s.mu.Unlock()
 	if notify != nil {
