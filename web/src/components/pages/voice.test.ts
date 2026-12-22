@@ -944,4 +944,19 @@ describe('<scion-page-voice>', () => {
       'Microphone stopped because the tab was hidden. Select the microphone to listen again.'
     );
   });
+
+  it('uses theme-aware semantic contrast tokens for error and notice banners', () => {
+    const ctor = customElements.get('scion-page-voice') as typeof ScionPageVoice | undefined;
+    expect(ctor).toBeDefined();
+    const cssText = String(ctor!.styles);
+    const errorBlock = cssText.match(/\.error-banner\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(errorBlock).toContain('var(--scion-error-text)');
+    expect(errorBlock).toContain('var(--scion-error-bg)');
+    expect(errorBlock).toContain('var(--scion-error-border)');
+    expect(errorBlock).not.toContain('var(--scion-danger-600)');
+
+    const noticeBlock = cssText.match(/\.notice-banner\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(noticeBlock).toContain('var(--scion-text)');
+    expect(noticeBlock).not.toContain('var(--scion-text-muted)');
+  });
 });

@@ -193,9 +193,9 @@ export class ScionPageVoice extends LitElement {
       gap: 0.75rem;
       padding: 0.875rem 1rem;
       border-radius: var(--scion-radius);
-      border: 1px solid var(--scion-danger-500);
-      background: var(--scion-bg-subtle);
-      color: var(--scion-danger-600);
+      border: 1px solid var(--scion-error-border);
+      background: var(--scion-error-bg);
+      color: var(--scion-error-text);
       font-size: 0.875rem;
       overflow-wrap: break-word;
     }
@@ -205,7 +205,7 @@ export class ScionPageVoice extends LitElement {
       border-radius: var(--scion-radius);
       border: 1px solid var(--scion-border);
       background: var(--scion-bg-subtle);
-      color: var(--scion-text-muted);
+      color: var(--scion-text);
       font-size: 0.875rem;
       overflow-wrap: break-word;
     }

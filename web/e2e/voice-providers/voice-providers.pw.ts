@@ -542,6 +542,123 @@ async function fillShoelaceInput(page: Page, inputSelector: string, value: strin
   }, value);
 }
 
+interface ContrastMeasurement {
+  foreground: string;
+  background: string;
+  effectiveBackground: string;
+  ratio: number;
+}
+
+async function measureElementContrast(page: Page, selector: string): Promise<ContrastMeasurement> {
+  return page.locator(selector).evaluate((el) => {
+    interface Rgba {
+      r: number;
+      g: number;
+      b: number;
+      a: number;
+    }
+
+    const parseColor = (raw: string): Rgba => {
+      const trimmed = raw.trim().toLowerCase();
+      if (trimmed === 'transparent') {
+        return { r: 0, g: 0, b: 0, a: 0 };
+      }
+      const srgbMatch = trimmed.match(
+        /^color\(\s*srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+%?))?\s*\)$/
+      );
+      if (srgbMatch) {
+        const alphaRaw = srgbMatch[4];
+        const a = alphaRaw
+          ? alphaRaw.endsWith('%')
+            ? parseFloat(alphaRaw) / 100
+            : parseFloat(alphaRaw)
+          : 1;
+        return {
+          r: Math.min(1, Math.max(0, parseFloat(srgbMatch[1]))),
+          g: Math.min(1, Math.max(0, parseFloat(srgbMatch[2]))),
+          b: Math.min(1, Math.max(0, parseFloat(srgbMatch[3]))),
+          a: Math.min(1, Math.max(0, a)),
+        };
+      }
+      const rgbMatch = trimmed.match(
+        /^rgba?\(\s*([\d.]+)(?:\s*,\s*|\s+)([\d.]+)(?:\s*,\s*|\s+)([\d.]+)(?:\s*(?:,|\/)\s*([\d.]+%?))?\s*\)$/
+      );
+      if (rgbMatch) {
+        const alphaRaw = rgbMatch[4];
+        const a = alphaRaw
+          ? alphaRaw.endsWith('%')
+            ? parseFloat(alphaRaw) / 100
+            : parseFloat(alphaRaw)
+          : 1;
+        return {
+          r: Math.min(1, Math.max(0, parseFloat(rgbMatch[1]) / 255)),
+          g: Math.min(1, Math.max(0, parseFloat(rgbMatch[2]) / 255)),
+          b: Math.min(1, Math.max(0, parseFloat(rgbMatch[3]) / 255)),
+          a: Math.min(1, Math.max(0, a)),
+        };
+      }
+      throw new Error(`Unsupported computed color format: ${raw}`);
+    };
+
+    const compositeOver = (fg: Rgba, bg: Rgba): Rgba => {
+      const a = fg.a + bg.a * (1 - fg.a);
+      if (a === 0) return { r: 0, g: 0, b: 0, a: 0 };
+      return {
+        r: (fg.r * fg.a + bg.r * bg.a * (1 - fg.a)) / a,
+        g: (fg.g * fg.a + bg.g * bg.a * (1 - fg.a)) / a,
+        b: (fg.b * fg.a + bg.b * bg.a * (1 - fg.a)) / a,
+        a,
+      };
+    };
+
+    const luminance = (c: Rgba): number => {
+      const toLinear = (v: number): number =>
+        v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+      return 0.2126 * toLinear(c.r) + 0.7152 * toLinear(c.g) + 0.0722 * toLinear(c.b);
+    };
+
+    const style = window.getComputedStyle(el);
+    const fgRaw = style.color;
+    const bgRaw = style.backgroundColor;
+
+    // Collect translucent background layers up through Shadow DOM hosts until opaque.
+    const layers: Rgba[] = [];
+    let current: Element | null = el;
+    while (current) {
+      const layer = parseColor(window.getComputedStyle(current).backgroundColor);
+      if (layer.a > 0) {
+        layers.push(layer);
+        if (layer.a >= 0.999) break;
+      }
+      if (current.parentElement) {
+        current = current.parentElement;
+      } else {
+        const root = current.getRootNode();
+        current = root instanceof ShadowRoot ? root.host : null;
+      }
+    }
+
+    let effectiveBg: Rgba = { r: 1, g: 1, b: 1, a: 1 };
+    for (let i = layers.length - 1; i >= 0; i--) {
+      effectiveBg = compositeOver(layers[i], effectiveBg);
+    }
+
+    const fg = compositeOver(parseColor(fgRaw), effectiveBg);
+    const l1 = luminance(fg);
+    const l2 = luminance(effectiveBg);
+    const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    const toRgbString = (c: Rgba): string =>
+      `rgb(${Math.round(c.r * 255)}, ${Math.round(c.g * 255)}, ${Math.round(c.b * 255)})`;
+
+    return {
+      foreground: fgRaw,
+      background: bgRaw,
+      effectiveBackground: toRgbString(effectiveBg),
+      ratio: Number(ratio.toFixed(2)),
+    };
+  });
+}
+
 test.describe('Multi-Provider Voice Mode (Gemini -> OpenAI -> Gemini)', () => {
   test('two-tab admin switch, eviction reconnect before voice-only save, profile recovery, and CAS conflict', async ({
     context,
@@ -780,6 +897,17 @@ test.describe('Multi-Provider Voice Mode (Gemini -> OpenAI -> Gemini)', () => {
         await captureVisual(voicePage, screenshotName);
       }
 
+      // Assert WCAG AA contrast (>= 4.5:1) on the reconnect notice in light theme.
+      const lightContrast = await measureElementContrast(voicePage, '.error-banner');
+      test.info().annotations.push({
+        type: `light-reconnect-contrast-${width}px`,
+        description: `${lightContrast.ratio}:1 (${lightContrast.foreground} on ${lightContrast.effectiveBackground})`,
+      });
+      expect(
+        lightContrast.ratio,
+        `light theme reconnect notice contrast (${lightContrast.foreground} on ${lightContrast.effectiveBackground})`
+      ).toBeGreaterThanOrEqual(4.5);
+
       // Verify both menu button and microphone button are clickable.
       await menuBtn.click();
       await voicePage.keyboard.press('Escape');
@@ -790,7 +918,29 @@ test.describe('Multi-Provider Voice Mode (Gemini -> OpenAI -> Gemini)', () => {
     await verifyNarrowVoiceLayout(480, '06-voice-config-changed-reconnect-narrow.png');
     await verifyNarrowVoiceLayout(360, '07-voice-config-changed-reconnect-360px.png');
 
-    // Additional narrow + dark-theme visual captures when CAPTURE_VISUAL_DIR is set.
+    // Dark-theme narrow Voice (480px, evicted with config-changed notice):
+    // always assert WCAG AA contrast (>= 4.5:1) in dark theme as well.
+    await voicePage.setViewportSize({ width: 480, height: 800 });
+    await voicePage.locator('scion-header sl-icon-button[label="Switch to dark mode"]').click();
+    await expect(
+      voicePage.locator('scion-header sl-icon-button[label="Switch to light mode"]')
+    ).toBeVisible();
+    hub.evictAll();
+    await expect(voicePage.locator('.error-banner')).toContainText(
+      'Voice settings changed. Select the microphone to reconnect.'
+    );
+    const darkContrast = await measureElementContrast(voicePage, '.error-banner');
+    test.info().annotations.push({
+      type: 'dark-reconnect-contrast-480px',
+      description: `${darkContrast.ratio}:1 (${darkContrast.foreground} on ${darkContrast.effectiveBackground})`,
+    });
+    expect(
+      darkContrast.ratio,
+      `dark theme reconnect notice contrast (${darkContrast.foreground} on ${darkContrast.effectiveBackground})`
+    ).toBeGreaterThanOrEqual(4.5);
+    await captureVisual(voicePage, '09-voice-config-changed-dark-narrow.png');
+
+    // Additional narrow + dark-theme Admin visual captures when CAPTURE_VISUAL_DIR is set.
     if (CAPTURE_DIR) {
       await adminPage.setViewportSize({ width: 480, height: 800 });
       await selectShoelaceOption(adminPage, '[data-voice-provider-select]', 'openai');
@@ -805,18 +955,6 @@ test.describe('Multi-Provider Voice Mode (Gemini -> OpenAI -> Gemini)', () => {
       ).toBeVisible();
       await adminPage.locator('[data-active-voice-summary]').scrollIntoViewIfNeeded();
       await captureVisual(adminPage, '08-admin-voice-openai-dark-desktop.png');
-
-      // Dark-theme narrow Voice (480px, evicted with config-changed notice)
-      await voicePage.setViewportSize({ width: 480, height: 800 });
-      await voicePage.locator('scion-header sl-icon-button[label="Switch to dark mode"]').click();
-      await expect(
-        voicePage.locator('scion-header sl-icon-button[label="Switch to light mode"]')
-      ).toBeVisible();
-      hub.evictAll();
-      await expect(voicePage.locator('.error-banner')).toContainText(
-        'Voice settings changed. Select the microphone to reconnect.'
-      );
-      await captureVisual(voicePage, '09-voice-config-changed-dark-narrow.png');
     }
   });
 
