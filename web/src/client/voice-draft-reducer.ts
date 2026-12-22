@@ -81,6 +81,12 @@ export const COMPOSE_UNAVAILABLE_NOTICE =
 export const COMPOSE_TOO_LONG_NOTICE =
   'Message exceeds the 4,096-byte limit. Shorten the message before sending.';
 
+export function formatComposeAcceptedNotice(recipientLabel: string, projectLabel: string): string {
+  const recipient = recipientLabel.trim() || 'agent';
+  const project = projectLabel.trim();
+  return project ? `Message sent to ${recipient} · ${project}.` : `Message sent to ${recipient}.`;
+}
+
 export type VoiceComposerPhase = 'closed' | 'open' | 'submitting' | 'unconfirmed';
 
 export type VoiceComposerErrorCode =
@@ -492,6 +498,17 @@ export function reduceVoiceDraftState(
     case 'user.composer_open': {
       if (state.composer.phase === 'submitting') {
         return { state, effects };
+      }
+      if (event.offerDraftId !== undefined) {
+        const offer = state.drafts.find((d) => d.draftId === event.offerDraftId);
+        if (
+          !offer ||
+          offer.dismissed ||
+          offer.state !== 'composer' ||
+          !offer.actions.includes('compose')
+        ) {
+          return { state, effects };
+        }
       }
       if (state.composer.phase === 'open') {
         if (event.offerDraftId && !state.composer.offerDraftId) {
@@ -945,8 +962,11 @@ export function reduceVoiceDraftState(
         };
       }
 
+      const wasComposerOffer = existing?.state === 'composer';
       const nextSeen =
-        msg.state !== 'composer' ? addUnique(state.seenDraftIds, msg.draft_id) : state.seenDraftIds;
+        msg.state !== 'composer' && !wasComposerOffer
+          ? addUnique(state.seenDraftIds, msg.draft_id)
+          : state.seenDraftIds;
       const nextCanceled =
         msg.state === 'canceled'
           ? addUnique(state.countedCanceledDraftIds, msg.draft_id)
@@ -1119,6 +1139,7 @@ export function reduceVoiceDraftState(
       let nextTimers = state.activeTimerIds;
       let nextDrafts = state.drafts;
       let nextComposer = state.composer;
+      let nextComposerNotice = state.composerNotice;
       let nextDispatched = state.countedDispatchedDraftIds;
       let nextUserComposed = state.countedUserComposedActionIds;
       let nextStoppedCompose = state.stoppedComposeActionIds;
@@ -1128,6 +1149,10 @@ export function reduceVoiceDraftState(
         nextTimers = withTimersCleared(nextTimers, [actionId], effects);
         if (msg.outcome === 'accepted') {
           nextUserComposed = addUnique(nextUserComposed, actionId);
+          nextComposerNotice = formatComposeAcceptedNotice(
+            state.composer.recipientLabel,
+            state.composer.projectLabel
+          );
           const offerDraftId = state.composer.offerDraftId;
           nextComposer = createInitialComposerState();
           if (offerDraftId) {
@@ -1287,6 +1312,7 @@ export function reduceVoiceDraftState(
           ...state,
           drafts: nextDrafts,
           composer: nextComposer,
+          composerNotice: nextComposerNotice,
           activeTimerIds: nextTimers,
           countedDispatchedDraftIds: nextDispatched,
           countedUserComposedActionIds: nextUserComposed,

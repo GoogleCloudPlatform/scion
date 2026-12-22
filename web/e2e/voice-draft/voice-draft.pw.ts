@@ -1273,7 +1273,7 @@ test.describe('Voice Mode read-only Draft card acceptance suite', () => {
     );
   });
 
-  test('W4 blank composer: never auto-opens on offer or partial text, zero preselection, single-flight WS compose, foreign/replayed receipt safety, separate counters', async ({
+  test('W4 blank composer: no standing toolbar entry, offer-only open, stale offer gives no entry, zero preselection, single-flight WS compose, matching acceptance polite status & conditional focus restoration', async ({
     page,
   }) => {
     let restSendCount = 0;
@@ -1285,6 +1285,10 @@ test.describe('Voice Mode read-only Draft card acceptance suite', () => {
       },
     });
     await openVoiceAndConnect(page);
+
+    // O1: Draft grant alone (no Hub composer offer) gives NO Compose entry point anywhere on the page.
+    await expect(page.locator('scion-page-voice [data-voice-compose]')).toHaveCount(0);
+    await expect(page.locator('scion-voice-draft-card [data-draft-compose]')).toHaveCount(0);
 
     // Partial transcript / evidence-less events and content-free composer offer MUST NOT auto-open composer.
     await receiveFrame(page, {
@@ -1300,9 +1304,48 @@ test.describe('Voice Mode read-only Draft card acceptance suite', () => {
     await receiveFrame(
       page,
       draftMsg({
-        draft_id: 'dr_w4_offer',
+        draft_id: 'dr_w4_stale',
         revision: 1,
         seq: 1,
+        state: 'composer',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        reason_category: 'evidence_unavailable',
+        actions: ['compose', 'dismiss'],
+        token: '',
+        request_id: '',
+      })
+    );
+    const staleOfferCard = page.locator('scion-voice-draft-card [data-draft-card="dr_w4_stale"]');
+    await expect(staleOfferCard.locator('[data-draft-compose]')).toBeVisible();
+
+    // O1: Superseded/stale offer removes the Compose entry point immediately.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w4_stale',
+        revision: 1,
+        seq: 2,
+        state: 'canceled',
+        cancel_reason: 'superseded',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        actions: [],
+        token: '',
+        request_id: '',
+      })
+    );
+    await expect(staleOfferCard.locator('[data-draft-compose]')).toHaveCount(0);
+
+    // Fresh live composer offer arrives.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w4_offer',
+        revision: 1,
+        seq: 3,
         state: 'composer',
         recipient_label: '',
         project_label: '',
@@ -1374,7 +1417,7 @@ test.describe('Voice Mode read-only Draft card acceptance suite', () => {
 
     const actionId = (sentComposeFrames[0] as { action_id: string }).action_id;
 
-    // Receipt for another request and empty request_id MUST NOT settle active compose.
+    // Receipt for another request MUST NOT settle active compose.
     await receiveFrame(page, {
       v: 1,
       type: 'tool.result',
@@ -1389,7 +1432,8 @@ test.describe('Voice Mode read-only Draft card acceptance suite', () => {
       'submitting'
     );
 
-    // Exact accepted receipt closes composer, dismisses offer card, and increments userComposedSends separately from drafts.
+    // R1: Exact accepted receipt closes composer, dismisses offer card, leaves visible polite status using local labels,
+    // and restores focus to the feed heading (never mic) because focus was still inside the closing composer.
     await receiveFrame(page, {
       v: 1,
       type: 'tool.result',
@@ -1398,11 +1442,32 @@ test.describe('Voice Mode read-only Draft card acceptance suite', () => {
       action_id: actionId,
       outcome: 'accepted',
       message_id: 'msg_w4_ok',
+      recipient: 'ignored-slug',
+      project: 'ignored-project',
     });
     await expect(composer).toHaveCount(0);
     await expect(offerCard).toHaveCount(0);
 
-    // Replay of the same accepted receipt must never double-count.
+    const statusNotice = page.locator('scion-page-voice [data-composer-status-notice]');
+    await expect(statusNotice).toBeVisible();
+    await expect(statusNotice).toHaveAttribute('role', 'status');
+    await expect(statusNotice).toHaveAttribute('aria-live', 'polite');
+    await expect(statusNotice).toContainText('Message sent to Build · Atlas.');
+
+    const focusAfterAccept = await page.evaluate(() => {
+      let active: Element | null = document.activeElement;
+      while (active && active.shadowRoot?.activeElement) {
+        active = active.shadowRoot.activeElement;
+      }
+      return {
+        isFeedHeading: active?.hasAttribute('data-voice-feed-heading') ?? false,
+        isMic: active?.classList.contains('voice-mic-btn') ?? false,
+      };
+    });
+    expect(focusAfterAccept.isFeedHeading).toBe(true);
+    expect(focusAfterAccept.isMic).toBe(false);
+
+    // Replay of the same accepted receipt must never double-count or alter notice.
     await receiveFrame(page, {
       v: 1,
       type: 'tool.result',
@@ -1412,24 +1477,102 @@ test.describe('Voice Mode read-only Draft card acceptance suite', () => {
       outcome: 'accepted',
       message_id: 'msg_w4_ok',
     });
+    await expect(statusNotice).toContainText('Message sent to Build · Atlas.');
+
+    // R1: Next offer open clears the prior sent status; moving focus elsewhere before acceptance leaves focus untouched.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w4_offer_2',
+        revision: 1,
+        seq: 4,
+        state: 'composer',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        reason_category: 'evidence_unavailable',
+        actions: ['compose', 'dismiss'],
+        token: '',
+        request_id: '',
+      })
+    );
+    await page
+      .locator('scion-voice-draft-card [data-draft-card="dr_w4_offer_2"] [data-draft-compose]')
+      .click();
+    await expect(statusNotice).toHaveCount(0);
+    await recipient.selectOption('11111111-1111-1111-1111-111111111111');
+    await body.fill('Second compose');
+    await sendBtn.click();
+
+    // Move focus OUTSIDE the composer before acceptance arrives.
+    const externalFocusEl = page.locator('scion-voice-draft-card [data-draft-card="dr_w4_stale"]');
+    await externalFocusEl.focus();
+
+    const sent2 = (await getSentFrames(page)).filter(
+      (f) => f.type === 'draft.action' && f.action === 'compose'
+    );
+    expect(sent2).toHaveLength(2);
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_w4_ok_2',
+      action_id: (sent2[1] as { action_id: string }).action_id,
+      outcome: 'accepted',
+      message_id: 'msg_w4_ok_2',
+    });
+    await expect(composer).toHaveCount(0);
+    await expect(statusNotice).toContainText('Message sent to Build · Atlas.');
+
+    // Focus was outside the composer, so it must NOT be moved to feed heading.
+    const focusAfterExternal = await page.evaluate(() => {
+      let active: Element | null = document.activeElement;
+      while (active && active.shadowRoot?.activeElement) {
+        active = active.shadowRoot.activeElement;
+      }
+      return {
+        isFeedHeading: active?.hasAttribute('data-voice-feed-heading') ?? false,
+        cardId: active?.getAttribute('data-draft-card') ?? '',
+      };
+    });
+    expect(focusAfterExternal.isFeedHeading).toBe(false);
+    expect(focusAfterExternal.cardId).toBe('dr_w4_stale');
 
     const stats = await page.evaluate(() => window.__scionVoiceStats?.().actionCounters);
     expect(stats).toEqual({
       drafts: 0,
-      userComposedSends: 1,
-      cancellations: 0,
-      dispatches: 1,
+      userComposedSends: 2,
+      cancellations: 1,
+      dispatches: 2,
     });
   });
 
-  test('W4 blank composer: UTF-8 4096-byte cap (no silent truncation), denied outcomes, unknown without synthetic check_status, Stop waiting truthful late accepted', async ({
+  test('W4 blank composer: UTF-8 4096-byte cap (no silent truncation), denied outcomes, unknown without synthetic check_status, Stop waiting late accepted does not close newer composer', async ({
     page,
   }) => {
     await setupVoiceMockHub(page, { draftGranted: true });
     await openVoiceAndConnect(page);
 
-    // Open via toolbar Compose message button (no offerDraftId).
-    await page.locator('scion-page-voice [data-voice-compose]').click();
+    // Deliver a live Hub composer offer.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w4_flow_1',
+        revision: 1,
+        seq: 1,
+        state: 'composer',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        reason_category: 'evidence_unavailable',
+        actions: ['compose', 'dismiss'],
+        token: '',
+        request_id: '',
+      })
+    );
+    await page
+      .locator('scion-voice-draft-card [data-draft-card="dr_w4_flow_1"] [data-draft-compose]')
+      .click();
     const composer = page.locator('scion-voice-blank-composer');
     await expect(composer).toBeVisible();
 
@@ -1446,14 +1589,14 @@ test.describe('Voice Mode read-only Draft card acceptance suite', () => {
     await expect(sendBtn).toHaveAttribute('aria-disabled', 'true');
     await expect(composer.locator('[data-composer-error]')).toContainText('4,096');
 
-    // Valid body -> submit without synthetic draft_id.
+    // Valid body -> submit with offer draft_id.
     await body.fill('Status check');
     await sendBtn.click();
     const frames1 = (await getSentFrames(page)).filter(
       (f) => f.type === 'draft.action' && f.action === 'compose'
     );
     expect(frames1).toHaveLength(1);
-    expect(frames1[0].draft_id).toBeUndefined();
+    expect(frames1[0].draft_id).toBe('dr_w4_flow_1');
 
     // Denied: unavailable -> returns to open.
     await receiveFrame(page, {
@@ -1520,8 +1663,11 @@ test.describe('Voice Mode read-only Draft card acceptance suite', () => {
     await composer.locator('[data-composer-dismiss]').click();
     await expect(composer).toHaveCount(0);
 
-    // Mid-submit "Stop waiting" never claims canceled; late accepted still accounts truthfully.
-    await page.locator('scion-page-voice [data-voice-compose]').click();
+    // Mid-submit "Stop waiting" never claims canceled; opening a newer offer clears the notice and a late
+    // accepted receipt for the stopped action MUST NOT close the newer composer or overwrite its notice.
+    await page
+      .locator('scion-voice-draft-card [data-draft-card="dr_w4_flow_1"] [data-draft-compose]')
+      .click();
     await expect(composer).toBeVisible();
     await recipient.selectOption('11111111-1111-1111-1111-111111111111');
     await body.fill('Late receipt test');
@@ -1535,10 +1681,35 @@ test.describe('Voice Mode read-only Draft card acceptance suite', () => {
     await stopBtn.click();
     await expect(composer).toHaveCount(0);
 
-    const stoppedNotice = page.locator('scion-page-voice [data-composer-stopped-notice]');
-    await expect(stoppedNotice).toContainText('Stopped waiting. The message may still be sent.');
-    await expect(stoppedNotice).not.toContainText(/canceled|cancelled/i);
+    const statusNotice = page.locator('scion-page-voice [data-composer-status-notice]');
+    await expect(statusNotice).toContainText('Stopped waiting. The message may still be sent.');
+    await expect(statusNotice).not.toContainText(/canceled|cancelled/i);
 
+    // Open a newer composer offer before the late accepted receipt arrives.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w4_flow_2',
+        revision: 1,
+        seq: 2,
+        state: 'composer',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        reason_category: 'evidence_unavailable',
+        actions: ['compose', 'dismiss'],
+        token: '',
+        request_id: '',
+      })
+    );
+    await page
+      .locator('scion-voice-draft-card [data-draft-card="dr_w4_flow_2"] [data-draft-compose]')
+      .click();
+    await expect(composer).toBeVisible();
+    await expect(statusNotice).toHaveCount(0);
+
+    // Late accepted receipt for frames4[3] arrives while newer composer is open:
+    // newer composer stays open, notice stays absent, and counters account truthfully.
     await receiveFrame(page, {
       v: 1,
       type: 'tool.result',
@@ -1548,6 +1719,9 @@ test.describe('Voice Mode read-only Draft card acceptance suite', () => {
       outcome: 'accepted',
       message_id: 'msg_w4_late',
     });
+    await expect(composer).toBeVisible();
+    await expect(statusNotice).toHaveCount(0);
+
     const stats = await page.evaluate(() => window.__scionVoiceStats?.().actionCounters);
     expect(stats).toEqual({
       drafts: 0,
@@ -1557,16 +1731,17 @@ test.describe('Voice Mode read-only Draft card acceptance suite', () => {
     });
   });
 
-  test('W4 blank composer: narrow viewport, reduced motion, and ungranted old Hub keeps Compose disabled', async ({
+  test('W4 blank composer: narrow viewport, reduced motion, reconnect alone gives no entry, and ungranted old Hub gives no Compose entry', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.emulateMedia({ reducedMotion: 'reduce' });
 
-    // Ungranted old Hub: Compose button stays disabled and approved copy unchanged.
+    // Ungranted old Hub: no Compose entry point and approved copy unchanged.
     await setupVoiceMockHub(page, { draftGranted: false });
     await openVoiceAndConnect(page);
-    await expect(page.locator('scion-page-voice [data-voice-compose]')).toBeDisabled();
+    await expect(page.locator('scion-page-voice [data-voice-compose]')).toHaveCount(0);
+    await expect(page.locator('scion-voice-draft-card [data-draft-compose]')).toHaveCount(0);
     await expect(page.locator('scion-page-voice [data-draft-unsupported-notice]')).toContainText(
       "Draft review isn't available here. Spoken requests may send immediately."
     );

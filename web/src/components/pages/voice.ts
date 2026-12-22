@@ -326,6 +326,7 @@ export class ScionPageVoice extends LitElement {
 
   private draftCardLoadPromise: Promise<void> | null = null;
   private composerLoadPromise: Promise<void> | null = null;
+  private localComposeActive = false;
   private readonly onFeatureFlagsChanged = (): void => {
     this.debugTranscriptEnabled = voiceDebugTranscriptEnabled();
     if (this.debugTranscriptEnabled) {
@@ -1126,6 +1127,15 @@ export class ScionPageVoice extends LitElement {
       min-height: 44px;
     }
 
+    .composer-status-notice {
+      padding: 0.5rem 0.75rem;
+      border-radius: var(--scion-radius-sm);
+      border: 1px solid var(--scion-success-500);
+      background: var(--scion-surface);
+      color: var(--scion-text);
+      font-size: 0.8125rem;
+    }
+
     .caption-list {
       display: flex;
       flex-direction: column;
@@ -1655,6 +1665,16 @@ export class ScionPageVoice extends LitElement {
     }
     const ctrl = this.activeController();
     this.unsubscribe = ctrl.subscribe((next) => {
+      const prevPhase = this.voiceState.composer.phase;
+      const nextPhase = next.composer.phase;
+      const shouldRestoreFocusOnAccept =
+        prevPhase === 'submitting' &&
+        nextPhase === 'closed' &&
+        this.localComposeActive &&
+        this.isFocusInsideComposer();
+      if (prevPhase === 'submitting' && nextPhase !== 'submitting') {
+        this.localComposeActive = false;
+      }
       this.voiceState = next;
       this.updateAnnouncement(next);
       if ((next.drafts?.length ?? 0) > 0 && !this.draftCardLoaded) {
@@ -1662,6 +1682,11 @@ export class ScionPageVoice extends LitElement {
       }
       if (next.composer.phase !== 'closed' && !this.composerLoaded) {
         void this.ensureComposerLoaded();
+      }
+      if (shouldRestoreFocusOnAccept) {
+        void this.updateComplete.then(() => {
+          this.shadowRoot?.querySelector<HTMLElement>('[data-voice-feed-heading]')?.focus();
+        });
       }
       for (const card of next.replyCards) {
         if (card.playback_state !== 'completed') {
@@ -2994,16 +3019,39 @@ export class ScionPageVoice extends LitElement {
     return this.composerLoadPromise;
   }
 
-  private openComposer(offerDraftId?: string): void {
+  private isFocusInsideComposer(): boolean {
+    const composerEl = this.shadowRoot?.querySelector('scion-voice-blank-composer');
+    if (!composerEl) return false;
+    try {
+      if (this.shadowRoot?.activeElement === composerEl) return true;
+      if ((composerEl.shadowRoot?.activeElement ?? null) !== null) return true;
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
+  private openComposer(offerDraftId: string): void {
     this.activeController().openComposer(offerDraftId);
     void this.ensureComposerLoaded();
   }
 
+  private handleComposerSubmit(detail: ComposerSubmitDetail): void {
+    const actionId = this.activeController().submitComposedMessage(detail);
+    if (actionId !== null) {
+      this.localComposeActive = true;
+    }
+  }
+
   private handleComposerCancel(): void {
+    const shouldRestoreFocus = this.isFocusInsideComposer();
+    this.localComposeActive = false;
     this.activeController().cancelComposer();
-    void this.updateComplete.then(() => {
-      this.shadowRoot?.querySelector<HTMLElement>('[data-voice-feed-heading]')?.focus();
-    });
+    if (shouldRestoreFocus) {
+      void this.updateComplete.then(() => {
+        this.shadowRoot?.querySelector<HTMLElement>('[data-voice-feed-heading]')?.focus();
+      });
+    }
   }
 
   private dismissDraftItem(draftId: string): void {
@@ -3939,16 +3987,6 @@ export class ScionPageVoice extends LitElement {
                 ></sl-icon>
                 ${this.copyFeedback === 'copied' ? 'Copied' : 'Copy diagnostics'}
               </button>
-              <button
-                type="button"
-                class="secondary-button"
-                data-voice-compose
-                ?disabled=${connectionState !== 'connected' || !this.voiceState.draftGranted}
-                @click=${(): void => this.openComposer()}
-              >
-                <sl-icon name="pencil-square" aria-hidden="true"></sl-icon>
-                Compose message
-              </button>
             </div>
           </div>
 
@@ -4132,10 +4170,12 @@ export class ScionPageVoice extends LitElement {
         ${this.voiceState.composerNotice
           ? html`
               <div
-                class="scoped-warning"
+                class=${this.voiceState.composerNotice.startsWith('Message sent')
+                  ? 'composer-status-notice'
+                  : 'scoped-warning'}
                 role="status"
                 aria-live="polite"
-                data-composer-stopped-notice
+                data-composer-status-notice
               >
                 ${this.voiceState.composerNotice}
               </div>
@@ -4149,7 +4189,7 @@ export class ScionPageVoice extends LitElement {
                   .connected=${connectionState === 'connected'}
                   .draftGranted=${this.voiceState.draftGranted}
                   @voice-composer-submit=${(e: CustomEvent<ComposerSubmitDetail>): void => {
-                    this.activeController().submitComposedMessage(e.detail);
+                    this.handleComposerSubmit(e.detail);
                   }}
                   @voice-composer-cancel=${(): void => {
                     this.handleComposerCancel();

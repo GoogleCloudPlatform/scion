@@ -2383,13 +2383,10 @@ describe('<scion-page-voice>', () => {
     });
 
     try {
-      const composeBtn = () =>
-        el.shadowRoot!.querySelector<HTMLButtonElement>('[data-voice-compose]')!;
+      // No standing toolbar Compose button exists (neither disconnected nor connected with grant alone).
+      expect(el.shadowRoot!.querySelector('[data-voice-compose]')).toBeNull();
 
-      // Disconnected: Compose message button is disabled.
-      expect(composeBtn().disabled).toBe(true);
-
-      // Connect with draft grant.
+      // Connect with draft grant: grant alone gives NO Compose entry point.
       const connectPromise = controller.connect();
       await vi.waitFor(() => expect(sockets).toHaveLength(1));
       sockets[0].receive(
@@ -2408,7 +2405,7 @@ describe('<scion-page-voice>', () => {
       );
       await connectPromise;
       await el.updateComplete;
-      expect(composeBtn().disabled).toBe(false);
+      expect(el.shadowRoot!.querySelector('[data-voice-compose]')).toBeNull();
 
       // Hub sends content-free composer offer: composer must NOT auto-open.
       sockets[0].receive(
@@ -2498,7 +2495,7 @@ describe('<scion-page-voice>', () => {
       });
       expect(restSends).toHaveLength(0);
 
-      // Accepted receipt closes composer, dismisses offer card, and increments userComposedSends separately from drafts.
+      // Accepted receipt closes composer, dismisses offer card, shows polite sent status, and increments userComposedSends separately from drafts.
       sockets[0].receive(
         JSON.stringify({
           v: 1,
@@ -2512,6 +2509,11 @@ describe('<scion-page-voice>', () => {
       );
       await el.updateComplete;
       expect(controller.getState().composer.phase).toBe('closed');
+      const sentNotice = el.shadowRoot!.querySelector('[data-composer-status-notice]');
+      expect(sentNotice).not.toBeNull();
+      expect(sentNotice!.getAttribute('role')).toBe('status');
+      expect(sentNotice!.getAttribute('aria-live')).toBe('polite');
+      expect(sentNotice!.textContent).toContain('Message sent to Build · Atlas.');
       expect(controller.getActionCounters()).toEqual({
         drafts: 0,
         userComposedSends: 1,

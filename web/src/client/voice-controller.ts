@@ -2781,11 +2781,17 @@ export class VoiceController {
     });
   }
 
-  /** Opens the blank composer on explicit user gesture (never auto-opened by Hub events). */
-  openComposer(offerDraftId?: string): void {
+  /**
+   * Opens the blank composer on explicit user gesture from a current Hub
+   * composer offer when connected with the draft grant.
+   */
+  openComposer(offerDraftId: string): void {
+    if (this.connectionState !== 'connected' || !this.wsClient.draftGranted || !offerDraftId) {
+      return;
+    }
     this.dispatchDraftEvent({
       kind: 'user.composer_open',
-      ...(offerDraftId ? { offerDraftId } : {}),
+      offerDraftId,
     });
   }
 

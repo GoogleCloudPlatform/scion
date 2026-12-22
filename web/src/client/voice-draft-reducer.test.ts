@@ -2228,4 +2228,234 @@ describe('W4 Blank Composer transitions, fixtures, races, timeout, reconnect, an
       dispatches: 1,
     });
   });
+
+  it('rejects stale, superseded, dismissed, or missing composer offer on user.composer_open(offerDraftId)', () => {
+    let st = createInitialVoiceDraftMachineState(1, 'usr_1');
+
+    // Missing offer -> no-op
+    const missing = reduceVoiceDraftState(st, {
+      kind: 'user.composer_open',
+      offerDraftId: 'dr_missing',
+    });
+    expect(missing.state.composer.phase).toBe('closed');
+
+    // Live offer arrives, then is superseded (canceled) -> stale offer cannot open composer.
+    st = reduceVoiceDraftState(st, {
+      kind: 'wire.draft_update',
+      msg: makeDraftUpdate({
+        draft_id: 'dr_stale_offer',
+        seq: 1,
+        state: 'composer',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        actions: ['compose', 'dismiss'],
+        token: '',
+      }),
+      nowMs: 1000,
+    }).state;
+    st = reduceVoiceDraftState(st, {
+      kind: 'wire.draft_update',
+      msg: makeDraftUpdate({
+        draft_id: 'dr_stale_offer',
+        seq: 2,
+        state: 'canceled',
+        cancel_reason: 'superseded',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        actions: [],
+        token: '',
+      }),
+      nowMs: 1100,
+    }).state;
+    const staleRes = reduceVoiceDraftState(st, {
+      kind: 'user.composer_open',
+      offerDraftId: 'dr_stale_offer',
+    });
+    expect(staleRes.state.composer.phase).toBe('closed');
+
+    // Live offer degraded by transport.close -> reconnect alone gives no live offer.
+    let st2 = createInitialVoiceDraftMachineState(1, 'usr_1');
+    st2 = reduceVoiceDraftState(st2, {
+      kind: 'wire.draft_update',
+      msg: makeDraftUpdate({
+        draft_id: 'dr_disc_offer',
+        seq: 1,
+        state: 'composer',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        actions: ['compose', 'dismiss'],
+        token: '',
+      }),
+      nowMs: 1000,
+    }).state;
+    st2 = reduceVoiceDraftState(st2, { kind: 'transport.close' }).state;
+    const afterDisc = reduceVoiceDraftState(st2, {
+      kind: 'user.composer_open',
+      offerDraftId: 'dr_disc_offer',
+    });
+    expect(afterDisc.state.composer.phase).toBe('closed');
+  });
+
+  it('sets polite sent status using local selected labels on matching acceptance, clears on next open, and never lets late/foreign/replayed receipts close a newer composer or overwrite its notice', () => {
+    let st = createInitialVoiceDraftMachineState(1, 'usr_1');
+    st = reduceVoiceDraftState(st, {
+      kind: 'wire.draft_update',
+      msg: makeDraftUpdate({
+        draft_id: 'dr_offer_r1_a',
+        seq: 1,
+        state: 'composer',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        actions: ['compose', 'dismiss'],
+        token: '',
+      }),
+      nowMs: 1000,
+    }).state;
+    st = reduceVoiceDraftState(st, {
+      kind: 'user.composer_open',
+      offerDraftId: 'dr_offer_r1_a',
+    }).state;
+    st = reduceVoiceDraftState(st, {
+      kind: 'user.composer_submit',
+      actionId: 'act_r1_1',
+      agentId: 'agent_1',
+      body: 'Ship it',
+      recipientLabel: 'Build',
+      projectLabel: 'Atlas',
+      offerDraftId: 'dr_offer_r1_a',
+      nowMs: 1100,
+      connected: true,
+      draftGranted: true,
+    }).state;
+
+    // Matching acceptance sets visible polite status using local labels (not receipt slugs).
+    const accepted = reduceVoiceDraftState(st, {
+      kind: 'wire.tool_result',
+      msg: {
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_r1_1',
+        action_id: 'act_r1_1',
+        outcome: 'accepted',
+        message_id: 'msg_r1_1',
+        recipient: 'build-slug-ignored',
+        project: 'atlas-slug-ignored',
+      },
+    });
+    expect(accepted.state.composer.phase).toBe('closed');
+    expect(accepted.state.composerNotice).toBe('Message sent to Build · Atlas.');
+
+    // Foreign and replayed receipts must NOT alter composerNotice.
+    const foreign = reduceVoiceDraftState(accepted.state, {
+      kind: 'wire.tool_result',
+      msg: {
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_foreign',
+        action_id: 'act_foreign',
+        outcome: 'accepted',
+        message_id: 'msg_foreign',
+        recipient: 'Other',
+        project: 'OtherProj',
+      },
+    });
+    expect(foreign.state.composerNotice).toBe('Message sent to Build · Atlas.');
+
+    const replay = reduceVoiceDraftState(foreign.state, {
+      kind: 'wire.tool_result',
+      msg: {
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_r1_1',
+        action_id: 'act_r1_1',
+        outcome: 'accepted',
+        message_id: 'msg_r1_1',
+      },
+    });
+    expect(replay.state.composerNotice).toBe('Message sent to Build · Atlas.');
+    expect(selectActionCounters(replay.state).userComposedSends).toBe(1);
+
+    // Next composer open clears the prior sent status.
+    let st2 = reduceVoiceDraftState(replay.state, {
+      kind: 'wire.draft_update',
+      msg: makeDraftUpdate({
+        draft_id: 'dr_offer_r1_b',
+        seq: 2,
+        state: 'composer',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        actions: ['compose', 'dismiss'],
+        token: '',
+      }),
+      nowMs: 2000,
+    }).state;
+    st2 = reduceVoiceDraftState(st2, {
+      kind: 'user.composer_open',
+      offerDraftId: 'dr_offer_r1_b',
+    }).state;
+    expect(st2.composerNotice).toBeUndefined();
+
+    // Stop waiting on act_r1_2, then open a newer composer (dr_offer_r1_c); late accepted for act_r1_2
+    // must NOT close the newer composer or overwrite its notice.
+    st2 = reduceVoiceDraftState(st2, {
+      kind: 'user.composer_submit',
+      actionId: 'act_r1_2',
+      agentId: 'agent_1',
+      body: 'Second message',
+      recipientLabel: 'Build',
+      projectLabel: 'Atlas',
+      offerDraftId: 'dr_offer_r1_b',
+      nowMs: 2100,
+      connected: true,
+      draftGranted: true,
+    }).state;
+    st2 = reduceVoiceDraftState(st2, { kind: 'user.composer_cancel' }).state;
+    expect(st2.composerNotice).toBe('Stopped waiting. The message may still be sent.');
+
+    st2 = reduceVoiceDraftState(st2, {
+      kind: 'wire.draft_update',
+      msg: makeDraftUpdate({
+        draft_id: 'dr_offer_r1_c',
+        seq: 3,
+        state: 'composer',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        actions: ['compose', 'dismiss'],
+        token: '',
+      }),
+      nowMs: 3000,
+    }).state;
+    st2 = reduceVoiceDraftState(st2, {
+      kind: 'user.composer_open',
+      offerDraftId: 'dr_offer_r1_c',
+    }).state;
+    expect(st2.composer.phase).toBe('open');
+    expect(st2.composerNotice).toBeUndefined();
+
+    const lateAccepted = reduceVoiceDraftState(st2, {
+      kind: 'wire.tool_result',
+      msg: {
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_r1_2',
+        action_id: 'act_r1_2',
+        outcome: 'accepted',
+        message_id: 'msg_r1_2',
+      },
+    });
+    expect(lateAccepted.state.composer.phase).toBe('open');
+    expect(lateAccepted.state.composer.offerDraftId).toBe('dr_offer_r1_c');
+    expect(lateAccepted.state.composerNotice).toBeUndefined();
+    expect(selectActionCounters(lateAccepted.state).userComposedSends).toBe(2);
+  });
 });
