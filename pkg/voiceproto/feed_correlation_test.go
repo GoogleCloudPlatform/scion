@@ -655,13 +655,13 @@ func TestFeedCorrelation_ReceiptFallbackCaption(t *testing.T) {
 				msgs, _ := sess.DrainOutbound()
 				var fbCap *CaptionUpdateMessage
 				for _, m := range msgs {
-					if cm, ok := m.(CaptionUpdateMessage); ok && cm.Text == ReceiptFallbackCaption {
+					if cm, ok := m.(CaptionUpdateMessage); ok && cm.Text == ReceiptFallbackSpokenText {
 						copy := cm
 						fbCap = &copy
 					}
 				}
 				if fbCap == nil {
-					t.Fatalf("expected fallback caption %q in outbound messages", ReceiptFallbackCaption)
+					t.Fatalf("expected fallback caption %q in outbound messages", ReceiptFallbackSpokenText)
 				}
 				if !fbCap.Final {
 					t.Fatalf("expected fallback caption Final=true")

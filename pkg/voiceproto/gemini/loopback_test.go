@@ -1889,8 +1889,14 @@ func assertHandledReceiptFallback(t *testing.T, sess *voiceproto.Session, err, w
 		t.Fatalf("err = %v, want chain with %v (and ErrSpeechUnavailable) but not %v", err, want, other)
 	}
 	frames := sess.OutboundFrames()
-	if len(frames) != 1 || frames[0].Flags&voiceproto.FrameFlagCue == 0 {
-		t.Fatalf("frames = %d, want exactly one local cue frame", len(frames))
+	// The fallback is multi-frame local speech (credit-paced), never a one-frame cue.
+	if len(frames) < 2 {
+		t.Fatalf("frames = %d, want the multi-frame spoken fallback", len(frames))
+	}
+	for _, f := range frames {
+		if f.Flags&voiceproto.FrameFlagCue != 0 {
+			t.Fatalf("fallback must not emit a cue frame")
+		}
 	}
 	var sawAccepted, sawCaption bool
 	for _, m := range sess.OutboundMessages() {
@@ -1898,7 +1904,7 @@ func assertHandledReceiptFallback(t *testing.T, sess *voiceproto.Session, err, w
 		case voiceproto.ToolResultMessage:
 			sawAccepted = sawAccepted || (msg.Outcome == voiceproto.ToolOutcomeAccepted && msg.MessageID != "")
 		case voiceproto.CaptionUpdateMessage:
-			sawCaption = sawCaption || msg.Text == voiceproto.ReceiptFallbackCaption
+			sawCaption = sawCaption || msg.Text == voiceproto.ReceiptFallbackSpokenText
 		case voiceproto.SessionErrorMessage:
 			t.Fatalf("unexpected session.error %+v for handled fallback", msg)
 		}
