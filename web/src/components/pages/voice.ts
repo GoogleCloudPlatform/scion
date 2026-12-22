@@ -698,29 +698,22 @@ export class ScionPageVoice extends LitElement {
     const { recallNegotiated, connectionState, askUpdates } = this.voiceState;
     const rec = askUpdates[ask.action_id];
     const status = rec?.status;
-    if (status === 'requested') {
-      const target = rec?.messageId
-        ? html` ·
-            <button
-              type="button"
-              class="secondary-button"
-              @click=${(): void => this.scrollToDispatch(rec.messageId!)}
-            >
-              View message
-            </button>`
-        : nothing;
-      return html`<p data-ask-state="requested">Update requested from ${ask.label}${target}</p>`;
-    }
-    if (status === 'unknown') {
-      return html`<p class="scoped-warning" data-ask-state="unknown">
-        Couldn't confirm the request was sent.
-      </p>`;
-    }
     const connected = connectionState === 'connected' && recallNegotiated;
-    const pending = status === 'pending';
+    // The button stays in the DOM through every state so keyboard focus is kept;
+    // once a send happened it is aria-disabled and the controller refuses a resend.
+    const sent = status === 'pending' || status === 'requested' || status === 'unknown';
+    const label =
+      status === 'pending'
+        ? `Asking ${ask.label}…`
+        : status === 'requested'
+          ? `Update requested from ${ask.label}`
+          : status === 'unknown'
+            ? "Couldn't confirm the request was sent"
+            : `Ask ${ask.label} for an update`;
+    const messageId = rec?.messageId;
     return html`
       ${status === 'failed'
-        ? html`<p class="scoped-warning" data-ask-state="failed">
+        ? html`<p class="scoped-warning" role="status" data-ask-state="failed">
             Couldn't send the request. Try again.
           </p>`
         : nothing}
@@ -728,12 +721,25 @@ export class ScionPageVoice extends LitElement {
         type="button"
         class="secondary-button"
         data-ask-update=${ask.action_id}
-        ?disabled=${!connected || pending}
-        @click=${(): void => this.activeController().askForUpdate(ask.action_id)}
+        data-ask-state=${status ?? 'idle'}
+        aria-disabled=${sent ? 'true' : 'false'}
+        ?disabled=${!connected && !sent}
+        @click=${(): void => {
+          if (!sent) this.activeController().askForUpdate(ask.action_id);
+        }}
       >
-        ${pending ? `Asking ${ask.label}…` : `Ask ${ask.label} for an update`}
+        ${label}
       </button>
-      ${!connected && !pending
+      ${status === 'requested' && messageId
+        ? html`<button
+            type="button"
+            class="secondary-button"
+            @click=${(): void => this.scrollToDispatch(messageId)}
+          >
+            View message
+          </button>`
+        : nothing}
+      ${!connected && !sent
         ? html`<span class="muted" data-ask-offline>Reconnect to ask</span>`
         : nothing}
     `;

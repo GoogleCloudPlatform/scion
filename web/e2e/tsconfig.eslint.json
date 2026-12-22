@@ -55,6 +55,7 @@
     "./system-one/*.ts",
     "./terminal-coordinator/*.ts",
     "./tokens/*.ts",
+    "./voice-recall/*.ts",
     "../playwright-chromium.ts",
     "../src/**/*.ts"
   ],
