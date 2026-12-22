@@ -29,6 +29,7 @@ var (
 	_ voiceproto.Provider              = (*rateLimitedProvider)(nil)
 	_ voiceproto.LocalSpeechDiscarder  = (*rateLimitedProvider)(nil)
 	_ voiceproto.TranscriptSynthesizer = (*rateLimitedProvider)(nil)
+	_ voiceproto.RecallProvider        = (*rateLimitedProvider)(nil)
 )
 
 // localSpeechTaker is an optional internal interface implemented by provider
