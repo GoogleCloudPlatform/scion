@@ -147,6 +147,24 @@ func audioChunkMsg(pcm []byte, transcript string, turnComplete bool) map[string]
 	return map[string]any{"serverContent": sc}
 }
 
+// clientContentText returns the text of the first clientContent turn part, so
+// a fixture can report a faithful output transcript for synthesized speech.
+func clientContentText(raw map[string]any) string {
+	cc, _ := raw["clientContent"].(map[string]any)
+	turns, _ := cc["turns"].([]any)
+	if len(turns) == 0 {
+		return ""
+	}
+	turn, _ := turns[0].(map[string]any)
+	parts, _ := turn["parts"].([]any)
+	if len(parts) == 0 {
+		return ""
+	}
+	part, _ := parts[0].(map[string]any)
+	text, _ := part["text"].(string)
+	return text
+}
+
 func newTestSession(t *testing.T, adapter *Adapter, agents []voiceproto.DirectoryAgent) (*voiceproto.Session, *voiceproto.SimDispatcher, uint64) {
 	t.Helper()
 	now := time.Date(2026, 12, 20, 1, 0, 0, 0, time.UTC)
@@ -1055,7 +1073,7 @@ func TestSession_DelayedReply(t *testing.T) {
 		replyPCM := makeDeterministicPCM(0xDE1A0001, format, 4)
 		ms := startMockGeminiServer(t, func(t *testing.T, conn *websocket.Conn, raw map[string]any) {
 			if _, ok := raw["clientContent"]; ok {
-				_ = conn.WriteJSON(audioChunkMsg(replyPCM, "Reply from build-agent in project red: tests failed in pkg/hub.", true))
+				_ = conn.WriteJSON(audioChunkMsg(replyPCM, clientContentText(raw), true))
 			}
 		})
 
@@ -1705,7 +1723,7 @@ func TestSession_TurnBoundary_EmptyCompletionAfterToolCall(t *testing.T) {
 			return
 		}
 		if sentTool {
-			_ = conn.WriteJSON(audioChunkMsg(replyPCM, "Reply from build-red in project red: Build succeeded.", true))
+			_ = conn.WriteJSON(audioChunkMsg(replyPCM, clientContentText(raw), true))
 			return
 		}
 		sentTool = true
