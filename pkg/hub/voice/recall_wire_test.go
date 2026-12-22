@@ -30,7 +30,7 @@ import (
 )
 
 func recallETAFacts() recall.Facts {
-	body := "I expect it by three"
+	body := "I expect it by three."
 	return recall.Facts{
 		Status: recall.StatusOK,
 		AsOf:   time.Date(2026, 12, 22, 22, 41, 0, 0, time.UTC),
