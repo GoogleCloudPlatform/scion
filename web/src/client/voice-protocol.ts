@@ -424,8 +424,8 @@ export type DraftState =
 
 export type DraftActionKind = 'send' | 'edit' | 'cancel' | 'check_status' | 'dismiss' | 'compose';
 
-/** Subset of draft actions the client is permitted to emit. */
-export type ClientDraftActionKind = 'cancel' | 'check_status' | 'dismiss';
+/** Subset of draft actions the client is permitted to emit (edit and compose remain unemittable). */
+export type ClientDraftActionKind = 'send' | 'cancel' | 'check_status' | 'dismiss';
 
 export type DraftFailureCode = 'unavailable' | 'rate_limited' | 'stale_destination' | 'denied';
 
@@ -1095,8 +1095,8 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
       ) {
         throw new Error('Invalid draft.action parameters');
       }
-      if (msg.action === 'cancel' && !msg.token) {
-        throw new Error('draft.action cancel requires non-empty token');
+      if ((msg.action === 'send' || msg.action === 'cancel') && !msg.token) {
+        throw new Error(`draft.action ${msg.action} requires non-empty token`);
       }
       const out: DraftActionMessage = {
         v: VOICE_PROTOCOL_VERSION,
@@ -1104,7 +1104,9 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
         epoch: msg.epoch,
         draft_id: trimId(msg.draft_id),
         revision: msg.revision,
-        ...(msg.action === 'cancel' && msg.token ? { token: trimId(msg.token) } : {}),
+        ...((msg.action === 'send' || msg.action === 'cancel') && msg.token
+          ? { token: trimId(msg.token) }
+          : {}),
         action_id: trimId(msg.action_id),
         action: msg.action,
       };
@@ -1171,7 +1173,12 @@ const VALID_DRAFT_ACTIONS = new Set<string>([
   'compose',
 ]);
 
-const CLIENT_EMITTABLE_DRAFT_ACTIONS = new Set<string>(['cancel', 'check_status', 'dismiss']);
+const CLIENT_EMITTABLE_DRAFT_ACTIONS = new Set<string>([
+  'send',
+  'cancel',
+  'check_status',
+  'dismiss',
+]);
 
 const VALID_DRAFT_FAILURE_CODES = new Set<string>([
   'unavailable',

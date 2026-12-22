@@ -356,9 +356,9 @@ function draftMsg(overrides: Record<string, unknown> = {}): Record<string, unkno
     recipient_label: 'Build',
     project_label: 'Atlas',
     body: 'The test passed',
-    actions: ['cancel', 'dismiss'],
+    actions: ['send', 'edit', 'cancel'],
     token: 'tok_1',
-    request_id: 'req_1',
+    request_id: '',
     ...overrides,
   };
 }
@@ -381,10 +381,10 @@ test.describe('Voice Mode read-only Draft card acceptance suite', () => {
     await expect(card.locator('[data-draft-project]')).toContainText('Atlas');
     await expect(card.locator('[data-draft-body]')).toContainText('The test passed');
 
-    // Read-only: only Cancel and Dismiss exist; no Send/Edit/Check-status/Compose
+    // W3: Send, Cancel, and Dismiss exist; Edit, Check status, and Compose remain absent
+    await expect(card.locator('[data-draft-send]')).toBeVisible();
     await expect(card.locator('[data-draft-cancel]')).toBeVisible();
     await expect(card.locator('[data-draft-dismiss]')).toBeVisible();
-    await expect(card.locator('[data-draft-send]')).toHaveCount(0);
     await expect(card.locator('[data-draft-edit]')).toHaveCount(0);
     await expect(card.locator('[data-draft-check-status]')).toHaveCount(0);
     await expect(card.locator('[data-draft-open-composer]')).toHaveCount(0);
@@ -879,5 +879,384 @@ test.describe('Voice Mode read-only Draft card acceptance suite', () => {
       return cardEl?.shadowRoot?.activeElement?.hasAttribute('data-draft-check-status') ?? false;
     });
     expect(focusedOnCheck).toBe(true);
+  });
+
+  test('W3 Send: single-flight send, accepted-not-settled, exact correlation, and focus preservation', async ({
+    page,
+  }) => {
+    await setupVoiceMockHub(page, { draftGranted: true });
+    await openVoiceAndConnect(page);
+
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w3_send_e2e',
+        revision: 1,
+        seq: 1,
+        state: 'draft',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'Ship release 42',
+        actions: ['send', 'edit', 'cancel'],
+        token: 'tok_w3_send_e2e',
+        request_id: '',
+      })
+    );
+
+    const card = page.locator('scion-voice-draft-card [data-draft-card="dr_w3_send_e2e"]');
+    const sendBtn = card.locator('[data-draft-send]');
+    const cancelBtn = card.locator('[data-draft-cancel]');
+    const dismissBtn = card.locator('[data-draft-dismiss]');
+    await expect(card).toBeVisible();
+    await expect(sendBtn).toBeVisible();
+    await expect(card.locator('[data-draft-edit]')).toHaveCount(0);
+
+    // Focus Send and double-tap: synchronously consumes once and keeps focus on Send.
+    await sendBtn.focus();
+    await sendBtn.click();
+    await sendBtn.click({ force: true });
+
+    await expect(card).toHaveAttribute('data-draft-state', 'sending');
+    await expect(sendBtn).toHaveAttribute('aria-disabled', 'true');
+    await expect(sendBtn).toContainText('Sending…');
+    await expect(cancelBtn).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(dismissBtn).not.toHaveAttribute('aria-disabled', 'true');
+
+    const sentAfterDoubleTap = await getSentFrames(page);
+    const sendFrames = sentAfterDoubleTap.filter(
+      (f) => f.type === 'draft.action' && f.action === 'send'
+    ) as Array<{ action_id: string; token: string }>;
+    expect(sendFrames).toHaveLength(1);
+    expect(sendFrames[0].token).toBe('tok_w3_send_e2e');
+    const sendActionId = sendFrames[0].action_id;
+
+    // Non-terminal sending(ok) is accepted-not-settled; focus stays on Send button.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w3_send_e2e',
+        revision: 1,
+        seq: 2,
+        state: 'sending',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'Ship release 42',
+        actions: [],
+        token: '',
+        request_id: 'req_w3_send_e2e',
+        last_action: { action_id: sendActionId, outcome: 'ok' },
+      })
+    );
+    await expect(card).toHaveAttribute('data-draft-state', 'sending');
+    const focusedOnSend = await page.evaluate(() => {
+      const voice = document.querySelector('scion-page-voice');
+      const cardEl = voice?.shadowRoot?.querySelector('scion-voice-draft-card');
+      return cardEl?.shadowRoot?.activeElement?.hasAttribute('data-draft-send') ?? false;
+    });
+    expect(focusedOnSend).toBe(true);
+
+    // Mismatched request_id receipt must NOT settle.
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_unrelated',
+      action_id: sendActionId,
+      outcome: 'accepted',
+      message_id: 'msg_unrelated',
+    });
+    await expect(card).toHaveAttribute('data-draft-state', 'sending');
+
+    // Exact action_id + request_id settles to accepted and focuses card container (never mic).
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_w3_send_e2e',
+      action_id: sendActionId,
+      outcome: 'accepted',
+      message_id: 'msg_w3_send_e2e',
+    });
+    await expect(card).toHaveAttribute('data-draft-state', 'accepted');
+    await expect(card.locator('[data-draft-heading]')).toContainText('Sent to Build · Atlas');
+    const focusedOnContainer = await page.evaluate(() => {
+      const voice = document.querySelector('scion-page-voice');
+      const cardEl = voice?.shadowRoot?.querySelector('scion-voice-draft-card');
+      return cardEl?.shadowRoot?.activeElement?.hasAttribute('data-draft-container') ?? false;
+    });
+    expect(focusedOnContainer).toBe(true);
+  });
+
+  test('W3 Send/Cancel races: Send-then-Cancel (both receipt orders) and Cancel-then-Send', async ({
+    page,
+  }) => {
+    await setupVoiceMockHub(page, { draftGranted: true });
+    await openVoiceAndConnect(page);
+
+    // Case 1: Send-then-Cancel where Cancel is rejected (already_sending) and Send settles accepted.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_race_a',
+        revision: 1,
+        seq: 1,
+        state: 'draft',
+        actions: ['send', 'edit', 'cancel'],
+        token: 'tok_race_a',
+        request_id: '',
+      })
+    );
+    const cardA = page.locator('scion-voice-draft-card [data-draft-card="dr_race_a"]');
+    await cardA.locator('[data-draft-send]').click();
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_race_a',
+        revision: 1,
+        seq: 2,
+        state: 'sending',
+        actions: [],
+        token: '',
+        request_id: 'req_race_a',
+      })
+    );
+    // Cancel is NEVER locked out during sending.
+    await expect(cardA.locator('[data-draft-cancel]')).not.toHaveAttribute('aria-disabled', 'true');
+    await cardA.locator('[data-draft-cancel]').click();
+
+    const sentA = await getSentFrames(page);
+    const sendA = sentA.find(
+      (f) => f.type === 'draft.action' && f.draft_id === 'dr_race_a' && f.action === 'send'
+    ) as { action_id: string };
+    const cancelA = sentA.find(
+      (f) => f.type === 'draft.action' && f.draft_id === 'dr_race_a' && f.action === 'cancel'
+    ) as { action_id: string; token: string };
+    expect(cancelA.token).toBe('tok_race_a');
+
+    // Rejected cancel clears only cancel and preserves pending send.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_race_a',
+        revision: 1,
+        seq: 3,
+        state: 'sending',
+        actions: [],
+        token: '',
+        request_id: 'req_race_a',
+        last_action: { action_id: cancelA.action_id, outcome: 'rejected', code: 'already_sending' },
+      })
+    );
+    await expect(cardA).toHaveAttribute('data-draft-state', 'sending');
+    await expect(cardA.locator('[data-draft-rejection]')).toContainText('already sending');
+
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_race_a',
+      action_id: sendA.action_id,
+      outcome: 'accepted',
+      message_id: 'msg_race_a',
+    });
+    await expect(cardA).toHaveAttribute('data-draft-state', 'accepted');
+
+    // Case 2: Send-then-Cancel where Hub cancels first and late Send receipt is ignored.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_race_b',
+        revision: 1,
+        seq: 1,
+        state: 'draft',
+        actions: ['send', 'edit', 'cancel'],
+        token: 'tok_race_b',
+        request_id: '',
+      })
+    );
+    const cardB = page.locator('scion-voice-draft-card [data-draft-card="dr_race_b"]');
+    await cardB.locator('[data-draft-send]').click();
+    await cardB.locator('[data-draft-cancel]').click();
+
+    const sentB = await getSentFrames(page);
+    const sendB = sentB.find(
+      (f) => f.type === 'draft.action' && f.draft_id === 'dr_race_b' && f.action === 'send'
+    ) as { action_id: string };
+    const cancelB = sentB.find(
+      (f) => f.type === 'draft.action' && f.draft_id === 'dr_race_b' && f.action === 'cancel'
+    ) as { action_id: string };
+
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_race_b',
+        revision: 1,
+        seq: 2,
+        state: 'canceled',
+        cancel_reason: 'user',
+        actions: [],
+        token: '',
+        last_action: { action_id: cancelB.action_id, outcome: 'ok' },
+      })
+    );
+    await expect(cardB).toHaveAttribute('data-draft-state', 'canceled');
+    // Late send receipt must NOT resurrect or mutate terminal canceled draft.
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_race_b',
+      action_id: sendB.action_id,
+      outcome: 'accepted',
+      message_id: 'msg_race_b_late',
+    });
+    await expect(cardB).toHaveAttribute('data-draft-state', 'canceled');
+
+    // Case 3: Cancel-then-Send blocks Send while Cancel is pending.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_race_c',
+        revision: 1,
+        seq: 1,
+        state: 'draft',
+        actions: ['send', 'edit', 'cancel'],
+        token: 'tok_race_c',
+        request_id: '',
+      })
+    );
+    const cardC = page.locator('scion-voice-draft-card [data-draft-card="dr_race_c"]');
+    await cardC.locator('[data-draft-cancel]').click();
+    await expect(cardC.locator('[data-draft-send]')).toHaveAttribute('aria-disabled', 'true');
+    await cardC.locator('[data-draft-send]').click({ force: true });
+
+    const sentC = await getSentFrames(page);
+    expect(
+      sentC.filter(
+        (f) => f.type === 'draft.action' && f.draft_id === 'dr_race_c' && f.action === 'send'
+      )
+    ).toHaveLength(0);
+  });
+
+  test('W3 Send: disconnect after Send preserves snapshot to Check status (no auto-resend) and denied(rate_limited) copy is truthful', async ({
+    page,
+  }) => {
+    await setupVoiceMockHub(page, { draftGranted: true });
+    await openVoiceAndConnect(page);
+
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w3_disc',
+        revision: 1,
+        seq: 1,
+        state: 'draft',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'Check staging',
+        actions: ['send', 'edit', 'cancel'],
+        token: 'tok_w3_disc',
+        request_id: '',
+      })
+    );
+    const card = page.locator('scion-voice-draft-card [data-draft-card="dr_w3_disc"]');
+    await card.locator('[data-draft-send]').click();
+    const sentBeforeDrop = await getSentFrames(page);
+    const sendFrame = sentBeforeDrop.find(
+      (f) => f.type === 'draft.action' && f.draft_id === 'dr_w3_disc' && f.action === 'send'
+    ) as { action_id: string };
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w3_disc',
+        revision: 1,
+        seq: 2,
+        state: 'sending',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'Check staging',
+        actions: [],
+        token: '',
+        request_id: 'req_w3_disc',
+        last_action: { action_id: sendFrame.action_id, outcome: 'ok' },
+      })
+    );
+
+    // Drop transport after Send -> delivery_unconfirmed with preserved snapshot, no automatic reconciliation promise.
+    await dropSocket(page);
+    await expect(card).toHaveAttribute('data-draft-state', 'delivery_unconfirmed');
+    await expect(card.locator('[data-draft-recipient]')).toContainText('Build');
+    await expect(card.locator('[data-draft-project]')).toContainText('Atlas');
+    await expect(card.locator('[data-draft-body]')).toContainText('Check staging');
+    await expect(card.locator('[data-draft-heading]')).toContainText(
+      'Delivery unconfirmed. It may or may not have been sent.'
+    );
+    await expect(card.locator('[data-draft-heading]')).not.toContainText('automatically');
+    await expect(card.locator('[data-draft-check-status]')).toBeVisible();
+    await expect(card.locator('[data-draft-dismiss]')).toBeVisible();
+    await expect(card.locator('[data-draft-send]')).toHaveCount(0);
+
+    // Reconnect must NOT auto-replay Send.
+    const micBtn = page.locator('scion-voice-mic-button button.voice-mic-btn').first();
+    await micBtn.click();
+    await expect(page.locator('scion-page-voice [data-connection="connected"]')).toBeVisible();
+    await micBtn.click();
+    await expect
+      .poll(async () => page.evaluate(() => window.__mockVoiceHub?.sockets.length ?? 0))
+      .toBe(2);
+    const sock2Frames = await getSentFrames(page, 1);
+    expect(sock2Frames.some((f) => f.type === 'draft.action' && f.action === 'send')).toBe(false);
+
+    // Denied rate_limited send on a fresh draft surfaces truthful copy.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w3_rl',
+        revision: 1,
+        seq: 1,
+        state: 'draft',
+        actions: ['send', 'edit', 'cancel'],
+        token: 'tok_w3_rl',
+        request_id: '',
+      }),
+      1
+    );
+    const cardRl = page.locator('scion-voice-draft-card [data-draft-card="dr_w3_rl"]');
+    await cardRl.locator('[data-draft-send]').click();
+    const sock2After = await getSentFrames(page, 1);
+    const sendRl = sock2After.find(
+      (f) => f.type === 'draft.action' && f.draft_id === 'dr_w3_rl' && f.action === 'send'
+    ) as { action_id: string };
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_w3_rl',
+        revision: 1,
+        seq: 2,
+        state: 'sending',
+        actions: [],
+        token: '',
+        request_id: 'req_w3_rl',
+        last_action: { action_id: sendRl.action_id, outcome: 'ok' },
+      }),
+      1
+    );
+    await receiveFrame(
+      page,
+      {
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_w3_rl',
+        action_id: sendRl.action_id,
+        outcome: 'denied',
+        reason: 'rate_limited',
+      },
+      1
+    );
+    await expect(cardRl).toHaveAttribute('data-draft-state', 'failed');
+    await expect(cardRl.locator('[data-draft-heading]')).toContainText(
+      'Not sent · Too many messages, try again shortly'
+    );
   });
 });

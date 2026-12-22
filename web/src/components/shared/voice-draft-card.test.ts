@@ -41,9 +41,9 @@ function makeDraft(overrides: Partial<VoiceDraftRecord> = {}): VoiceDraftRecord 
     recipientLabel: 'Build',
     projectLabel: 'Atlas',
     body: 'The test passed',
-    actions: ['cancel', 'dismiss'],
+    actions: ['send', 'edit', 'cancel'],
     token: 'tok_1',
-    requestId: 'req_1',
+    requestId: '',
     pendingActions: {},
     receivedAtMs: 1700000000000,
     orderSeq: 1,
@@ -114,7 +114,7 @@ describe('<scion-voice-draft-card> (read-only with Cancel and Dismiss)', () => {
     return el;
   }
 
-  it('renders read-only Draft · Not sent with exact recipient, project, body, Cancel and Dismiss only', async () => {
+  it('renders Draft · Not sent with exact recipient, project, body, Send, Cancel, and Dismiss (no Edit/Compose)', async () => {
     const el = await mountCard(makeDraft());
     const root = el.shadowRoot!;
     expect(root.querySelector('[data-draft-heading]')?.textContent).toContain('Draft · Not sent');
@@ -122,10 +122,10 @@ describe('<scion-voice-draft-card> (read-only with Cancel and Dismiss)', () => {
     expect(root.querySelector('[data-draft-project]')?.textContent).toContain('Atlas');
     expect(root.querySelector('[data-draft-body]')?.textContent).toContain('The test passed');
 
-    // Read-only card: only Cancel and Dismiss controls exist; no Send, Edit, Check status, or Compose.
+    // W3 card: Send, Cancel, and Dismiss controls exist; Edit, Check status, and Compose remain absent.
+    expect(root.querySelector('[data-draft-send]')).not.toBeNull();
     expect(root.querySelector('[data-draft-cancel]')).not.toBeNull();
     expect(root.querySelector('[data-draft-dismiss]')).not.toBeNull();
-    expect(root.querySelector('[data-draft-send]')).toBeNull();
     expect(root.querySelector('[data-draft-edit]')).toBeNull();
     expect(root.querySelector('[data-draft-check-status]')).toBeNull();
     expect(root.querySelector('[data-draft-open-composer]')).toBeNull();
@@ -133,6 +133,108 @@ describe('<scion-voice-draft-card> (read-only with Cancel and Dismiss)', () => {
     expect(root.querySelector('[data-draft-live-polite]')?.textContent).toContain(
       'Draft to Build in Atlas. Not sent.'
     );
+  });
+
+  it('preserves focus on Send while sending, shows slow-send copy at 10s, and moves focus to container on terminal settlement only for user-initiated Send', async () => {
+    vi.useFakeTimers();
+    try {
+      const el = await mountCard(makeDraft());
+      const root = el.shadowRoot!;
+      const sendBtn = root.querySelector<HTMLButtonElement>('[data-draft-send]')!;
+      let sendCount = 0;
+      el.addEventListener('voice-draft-send', () => {
+        sendCount++;
+      });
+
+      sendBtn.focus();
+      expect(root.activeElement).toBe(sendBtn);
+      sendBtn.click();
+      expect(sendCount).toBe(1);
+
+      // Transition to sending with pending send + retained cancelToken.
+      el.draft = makeDraft({
+        state: 'sending',
+        actions: [],
+        token: '',
+        cancelToken: 'tok_1',
+        pendingActions: {
+          act_s1: {
+            actionId: 'act_s1',
+            action: 'send',
+            revision: 1,
+            expectedRequestId: 'req_1',
+            sentAtMs: 1000,
+          },
+        },
+      });
+      await el.updateComplete;
+
+      // Focus stays preserved on the actioning Send button; repeat click is ignored; Cancel and Dismiss stay enabled.
+      const sendingBtn = root.querySelector<HTMLButtonElement>('[data-draft-send]')!;
+      expect(root.activeElement).toBe(sendingBtn);
+      expect(sendingBtn.getAttribute('aria-disabled')).toBe('true');
+      expect(sendingBtn.textContent).toContain('Sending…');
+      sendingBtn.click();
+      expect(sendCount).toBe(1);
+      expect(root.querySelector('[data-draft-cancel]')?.getAttribute('aria-disabled')).toBeNull();
+      expect(root.querySelector('[data-draft-dismiss]')?.getAttribute('aria-disabled')).toBeNull();
+
+      // Slow-send threshold (10s) updates heading and button copy truthfully.
+      vi.advanceTimersByTime(10_000);
+      await el.updateComplete;
+      expect(root.querySelector('[data-draft-heading]')?.textContent).toContain('Still sending…');
+      expect(sendingBtn.textContent).toContain('Still sending…');
+
+      // Terminal accepted moves focus to card container (never mic).
+      el.draft = makeDraft({
+        state: 'accepted',
+        actions: [],
+        token: '',
+        messageId: 'msg_1',
+        pendingActions: {},
+      });
+      await el.updateComplete;
+      expect(root.activeElement).toBe(root.querySelector('[data-draft-container]'));
+      expect(root.querySelector('[data-draft-heading]')?.textContent).toContain(
+        'Sent to Build · Atlas'
+      );
+      el.remove();
+
+      // Hub-initiated expired does NOT move focus even when focus is inside the card.
+      const el2 = await mountCard(makeDraft({ draftId: 'dr_exp_focus' }));
+      const root2 = el2.shadowRoot!;
+      const sendBtn2 = root2.querySelector<HTMLButtonElement>('[data-draft-send]')!;
+      sendBtn2.focus();
+      expect(root2.activeElement).toBe(sendBtn2);
+      el2.draft = makeDraft({
+        draftId: 'dr_exp_focus',
+        state: 'expired',
+        actions: [],
+        token: '',
+      });
+      await el2.updateComplete;
+      expect(root2.activeElement).not.toBe(root2.querySelector('[data-draft-container]'));
+
+      // Truthful failure headings for denied, stale_destination, rate_limited, unavailable.
+      for (const [code, text] of [
+        ['rate_limited', 'Not sent · Too many messages, try again shortly'],
+        ['unavailable', 'Not sent · Recipient unavailable'],
+        ['stale_destination', 'Not sent · Recipient could not be matched'],
+        ['denied', 'Not sent · Send denied'],
+      ] as const) {
+        el2.draft = makeDraft({
+          draftId: 'dr_exp_focus',
+          state: 'failed',
+          failureCode: code,
+          actions: [],
+          token: '',
+        });
+        await el2.updateComplete;
+        expect(root2.querySelector('[data-draft-heading]')?.textContent).toContain(text);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('verifies visible and enabled controls across every draft state', async () => {
@@ -383,9 +485,9 @@ describe('VoiceController draft capability negotiation, cancel/dismiss, and reco
       recipient_label: 'Build',
       project_label: 'Atlas',
       body: 'The test passed',
-      actions: ['cancel', 'dismiss'],
+      actions: ['send', 'edit', 'cancel'],
       token: 'tok_1',
-      request_id: 'req_1',
+      request_id: '',
       ...overrides,
     };
   }
@@ -715,19 +817,21 @@ describe('W2 restoration fixture replay (pkg/voiceproto/testdata/draft_restorati
           const ev = step.event;
           const kind = String(ev.kind);
 
-          // W3-deferred user.send step in w2_check_status_empty_display_fields_preserves_snapshot
-          // is not emitted in W2; the subsequent wire.draft_update(sending) drives the reducer
-          // into sending with token="" so all W2 reconnect/check_status steps replay verbatim.
-          if (kind === 'user.send') {
-            continue;
-          }
-
           let reducerEvent: VoiceDraftEvent | null = null;
           if (kind === 'wire.draft_update') {
             reducerEvent = {
               kind: 'wire.draft_update',
               msg: ev.msg as DraftUpdateMessage,
               nowMs,
+            };
+          } else if (kind === 'user.send') {
+            reducerEvent = {
+              kind: 'user.send',
+              draftId: String(ev.draftId),
+              actionId: String(ev.actionId),
+              nowMs,
+              connected,
+              draftGranted,
             };
           } else if (kind === 'user.check_status') {
             reducerEvent = {
@@ -788,27 +892,16 @@ describe('W2 restoration fixture replay (pkg/voiceproto/testdata/draft_restorati
           if (exp.token_present !== undefined) expect(Boolean(draft.token)).toBe(exp.token_present);
           if (exp.dismissed !== undefined) expect(Boolean(draft.dismissed)).toBe(exp.dismissed);
 
-          // Skip pending/timer assertions on the pre-W3 sending snapshot (step 3 of fixture 4)
-          // because user.send (step 2) is deferred to W3.
-          const isPostDeferredSendStep =
-            fixture.id === 'w2_check_status_empty_display_fields_preserves_snapshot' &&
-            (ev.msg as { state?: string } | undefined)?.state === 'sending';
-          const isPostDeferredSendClose =
-            fixture.id === 'w2_check_status_empty_display_fields_preserves_snapshot' &&
-            kind === 'transport.close';
-
-          if (!isPostDeferredSendStep) {
-            if (exp.pending_count !== undefined) {
-              expect(Object.keys(draft.pendingActions)).toHaveLength(exp.pending_count);
-            }
-            if (exp.active_timers !== undefined) {
-              expect(Object.keys(machine.activeTimerIds)).toHaveLength(exp.active_timers);
-            }
+          if (exp.pending_count !== undefined) {
+            expect(Object.keys(draft.pendingActions)).toHaveLength(exp.pending_count);
+          }
+          if (exp.active_timers !== undefined) {
+            expect(Object.keys(machine.activeTimerIds)).toHaveLength(exp.active_timers);
           }
           if (exp.dispatches !== undefined) {
             expect(selectActionCounters(machine).dispatches).toBe(exp.dispatches);
           }
-          if (exp.effects && !isPostDeferredSendClose) {
+          if (exp.effects) {
             const wireSent = effects
               .filter((e) => e.kind === 'send_draft_action')
               .map((e) => e.payload!.action);
@@ -888,6 +981,200 @@ describe('W2 restoration fixture replay (pkg/voiceproto/testdata/draft_restorati
   );
 });
 
+describe('W3 restoration fixture replay (pkg/voiceproto/testdata/draft_restoration_vectors.json)', () => {
+  const fixturePath = resolve(
+    process.cwd(),
+    '../pkg/voiceproto/testdata/draft_restoration_vectors.json'
+  );
+  const rawBytes = readFileSync(fixturePath);
+  const file = JSON.parse(rawBytes.toString('utf8')) as RestorationFile;
+  const w3Fixtures = [...file.vectors, ...file.edit].filter((f) => f.slice === 'W3');
+
+  it('preserves byte-identical restoration fixture file and covers all 5 W3 fixtures', () => {
+    const sha256 = createHash('sha256').update(rawBytes).digest('hex');
+    expect(sha256).toBe('2ec4324d2899525bbffe1543f5897d3fc83ab09e6a167254f8e6e675aaa911fe');
+    expect(file.schema_version).toBe('restoration-v1');
+    expect(w3Fixtures).toHaveLength(5);
+  });
+
+  it.each(w3Fixtures.map((f) => [f.id, f] as const))(
+    'replays W3 fixture %s through real reducer and <scion-voice-draft-card>',
+    async (_id, fixture) => {
+      let machine = createInitialVoiceDraftMachineState(1, fixture.initial_state.user_id);
+      let connected = fixture.initial_state.connected;
+      let draftGranted = fixture.initial_state.draft_granted;
+      let nowMs = 20_000;
+
+      const card = document.createElement('scion-voice-draft-card') as ScionVoiceDraftCard;
+      document.body.appendChild(card);
+
+      try {
+        for (const step of fixture.steps) {
+          nowMs += 100;
+          const ev = step.event;
+          const kind = String(ev.kind);
+
+          let reducerEvent: VoiceDraftEvent | null = null;
+          if (kind === 'wire.draft_update') {
+            reducerEvent = {
+              kind: 'wire.draft_update',
+              msg: ev.msg as DraftUpdateMessage,
+              nowMs,
+            };
+          } else if (kind === 'wire.tool_result') {
+            reducerEvent = {
+              kind: 'wire.tool_result',
+              msg: ev.msg as unknown as import('../../client/voice-protocol.js').ToolResultMessage,
+            };
+          } else if (kind === 'user.send') {
+            reducerEvent = {
+              kind: 'user.send',
+              draftId: String(ev.draftId),
+              actionId: String(ev.actionId),
+              nowMs,
+              connected,
+              draftGranted,
+            };
+          } else if (kind === 'user.cancel') {
+            reducerEvent = {
+              kind: 'user.cancel',
+              draftId: String(ev.draftId),
+              actionId: String(ev.actionId),
+              nowMs,
+              connected,
+              draftGranted,
+            };
+          } else if (kind === 'transport.close') {
+            connected = false;
+            reducerEvent = { kind: 'transport.close' };
+          } else if (kind === 'wire.session_ready') {
+            connected = true;
+            const readyMsg = ev.msg as { draft?: boolean };
+            draftGranted = readyMsg.draft === true;
+          } else {
+            throw new Error(`Unhandled W3 fixture event kind: ${kind}`);
+          }
+
+          const focusBefore = card.shadowRoot?.activeElement ?? null;
+          let effects: readonly { kind: string; payload?: { action: string } }[] = [];
+          if (reducerEvent) {
+            const res = reduceVoiceDraftState(machine, reducerEvent);
+            machine = res.state;
+            effects = res.effects;
+          }
+
+          const exp = step.expect;
+          const draft = machine.drafts.find((d) => d.draftId === exp.draft_id)!;
+          expect(draft).toBeDefined();
+          if (exp.draft_state !== undefined) expect(draft.state).toBe(exp.draft_state);
+          if (exp.recipient_label !== undefined)
+            expect(draft.recipientLabel).toBe(exp.recipient_label);
+          if (exp.project_label !== undefined) expect(draft.projectLabel).toBe(exp.project_label);
+          if (exp.body !== undefined) expect(draft.body).toBe(exp.body);
+          if (exp.token_present !== undefined) expect(Boolean(draft.token)).toBe(exp.token_present);
+          if (exp.pending_count !== undefined) {
+            expect(Object.keys(draft.pendingActions)).toHaveLength(exp.pending_count);
+          }
+          if (exp.active_timers !== undefined) {
+            expect(Object.keys(machine.activeTimerIds)).toHaveLength(exp.active_timers);
+          }
+          if (exp.dispatches !== undefined) {
+            expect(selectActionCounters(machine).dispatches).toBe(exp.dispatches);
+          }
+          if (exp.effects) {
+            const wireSent = effects
+              .filter((e) => e.kind === 'send_draft_action')
+              .map((e) => e.payload!.action);
+            const timersArmed = effects.filter((e) => e.kind === 'arm_timer').length;
+            const timersCleared = effects.filter((e) => e.kind === 'clear_timer').length;
+            if (exp.effects.wire_sent !== undefined)
+              expect(wireSent).toEqual(exp.effects.wire_sent);
+            if (exp.effects.timers_armed !== undefined)
+              expect(timersArmed).toBe(exp.effects.timers_armed);
+            if (exp.effects.timers_cleared !== undefined)
+              expect(timersCleared).toBe(exp.effects.timers_cleared);
+          }
+
+          if (!draft.dismissed) {
+            card.draft = draft;
+            await card.updateComplete;
+
+            if (
+              step === fixture.steps[0] &&
+              fixture.initial_state.focus_target === 'draft_send_button'
+            ) {
+              card.shadowRoot?.querySelector<HTMLElement>('[data-draft-send]')?.focus();
+            }
+
+            // Edit remains out of scope (W5); never rendered.
+            expect(card.shadowRoot?.querySelector('[data-draft-edit]')).toBeNull();
+
+            if (exp.ui_controls) {
+              if (exp.ui_controls.spinner_active !== undefined) {
+                expect(Boolean(card.shadowRoot?.querySelector('[data-draft-spinner]'))).toBe(
+                  exp.ui_controls.spinner_active
+                );
+              }
+              if (draft.state === 'draft') {
+                expect(
+                  card.shadowRoot?.querySelector('[data-draft-send]')?.getAttribute('aria-disabled')
+                ).toBeNull();
+                expect(
+                  card.shadowRoot
+                    ?.querySelector('[data-draft-cancel]')
+                    ?.getAttribute('aria-disabled')
+                ).toBeNull();
+                expect(
+                  card.shadowRoot
+                    ?.querySelector('[data-draft-dismiss]')
+                    ?.getAttribute('aria-disabled')
+                ).toBeNull();
+              } else if (draft.state === 'sending') {
+                // Send is disabled to block repeat submission; Cancel (unless already pending) and Dismiss remain unlocked.
+                expect(
+                  card.shadowRoot?.querySelector('[data-draft-send]')?.getAttribute('aria-disabled')
+                ).toBe('true');
+                expect(
+                  card.shadowRoot
+                    ?.querySelector('[data-draft-dismiss]')
+                    ?.getAttribute('aria-disabled')
+                ).toBeNull();
+              } else if (draft.state === 'delivery_unconfirmed') {
+                expect(card.shadowRoot?.querySelector('[data-draft-send]')).toBeNull();
+                expect(card.shadowRoot?.querySelector('[data-draft-cancel]')).toBeNull();
+                expect(
+                  card.shadowRoot
+                    ?.querySelector('[data-draft-check-status]')
+                    ?.getAttribute('aria-disabled')
+                ).toBeNull();
+                expect(
+                  card.shadowRoot
+                    ?.querySelector('[data-draft-dismiss]')
+                    ?.getAttribute('aria-disabled')
+                ).toBeNull();
+              } else if (draft.state === 'accepted' || draft.state === 'unavailable') {
+                expect(card.shadowRoot?.querySelector('[data-draft-send]')).toBeNull();
+                expect(card.shadowRoot?.querySelector('[data-draft-cancel]')).toBeNull();
+                expect(card.shadowRoot?.querySelector('[data-draft-dismiss]')).toBeNull();
+              }
+            }
+
+            if (exp.focus_target === 'unchanged' && focusBefore !== null) {
+              expect(card.shadowRoot?.activeElement).toBe(focusBefore);
+            } else if (exp.focus_target === 'card_container') {
+              expect(card.shadowRoot?.activeElement).toBe(
+                card.shadowRoot?.querySelector('[data-draft-container]')
+              );
+            }
+          }
+        }
+      } finally {
+        card.remove();
+      }
+    }
+  );
+});
+
 describe('per-state card controls and focus expectations', () => {
   const cases: Array<{
     label: string;
@@ -898,12 +1185,55 @@ describe('per-state card controls and focus expectations', () => {
     spinner: boolean;
   }> = [
     {
-      label: 'draft (read-only Cancel + Dismiss)',
+      label: 'draft (Send + Cancel + Dismiss; Edit absent)',
       draft: { state: 'draft', actions: ['send', 'edit', 'cancel'], token: 'tok_1' },
-      enabled: ['cancel', 'dismiss'],
+      enabled: ['send', 'cancel', 'dismiss'],
       disabled: [],
-      absent: ['send', 'edit', 'check_status'],
+      absent: ['edit', 'check_status'],
       spinner: false,
+    },
+    {
+      label: 'draft with pending cancel (Send + Cancel disabled, Dismiss enabled)',
+      draft: {
+        state: 'draft',
+        actions: ['send', 'edit', 'cancel'],
+        token: 'tok_1',
+        pendingActions: {
+          act_c: {
+            actionId: 'act_c',
+            action: 'cancel',
+            revision: 1,
+            expectedRequestId: '',
+            sentAtMs: 1000,
+          },
+        },
+      },
+      enabled: ['dismiss'],
+      disabled: ['send', 'cancel'],
+      absent: ['edit', 'check_status'],
+      spinner: false,
+    },
+    {
+      label: 'sending with pending send and cancelToken (Send disabled, Cancel + Dismiss enabled)',
+      draft: {
+        state: 'sending',
+        actions: [],
+        token: '',
+        cancelToken: 'tok_1',
+        pendingActions: {
+          act_s: {
+            actionId: 'act_s',
+            action: 'send',
+            revision: 1,
+            expectedRequestId: 'req_1',
+            sentAtMs: 1000,
+          },
+        },
+      },
+      enabled: ['cancel', 'dismiss'],
+      disabled: ['send'],
+      absent: ['edit', 'check_status'],
+      spinner: true,
     },
     {
       label: 'composer offer (Dismiss only)',

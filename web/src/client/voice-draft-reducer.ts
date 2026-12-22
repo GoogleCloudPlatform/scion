@@ -15,10 +15,11 @@
  */
 
 /**
- * Pure deterministic reducer for the read-only Voice Mode Draft card:
+ * Pure deterministic reducer for the Voice Mode Draft card:
  *   reduceVoiceDraftState(state, event) -> { state, effects }
  *
- * Client-emitted actions are restricted to cancel, check_status, and dismiss.
+ * Client-emitted actions are restricted to send, cancel, check_status, and dismiss
+ * (edit and compose remain unemittable).
  *
  * Invariants:
  * - Zero side effects inside the reducer; all wire sends and timer arm/clear
@@ -104,6 +105,14 @@ export type VoiceDraftEffect =
   | { readonly kind: 'clear_timer'; readonly actionId: string };
 
 export type VoiceDraftEvent =
+  | {
+      readonly kind: 'user.send';
+      readonly draftId: string;
+      readonly actionId: string;
+      readonly nowMs: number;
+      readonly connected: boolean;
+      readonly draftGranted: boolean;
+    }
   | {
       readonly kind: 'user.cancel';
       readonly draftId: string;
@@ -257,6 +266,7 @@ function clearDraftsForAccessOrIdentityLoss(
       projectLabel: '',
       body: '',
       token: '',
+      cancelToken: undefined,
       actions: [],
       pendingActions: {},
       inlineRejection: undefined,
@@ -321,7 +331,14 @@ export function reduceVoiceDraftState(
         for (const id of pendingIds) timerIdsToClear.push(id);
         if (d.state === 'draft' || d.state === 'composer') {
           draftsChanged = true;
-          return { ...d, state: 'unavailable', token: '', actions: [], pendingActions: {} };
+          return {
+            ...d,
+            state: 'unavailable',
+            token: '',
+            cancelToken: undefined,
+            actions: [],
+            pendingActions: {},
+          };
         }
         if (d.state === 'sending') {
           draftsChanged = true;
@@ -329,6 +346,7 @@ export function reduceVoiceDraftState(
             ...d,
             state: 'delivery_unconfirmed',
             token: '',
+            cancelToken: undefined,
             actions: ['check_status', 'dismiss'],
             pendingActions: {},
           };
@@ -354,16 +372,76 @@ export function reduceVoiceDraftState(
       };
     }
 
-    case 'user.cancel': {
+    case 'user.send': {
       if (!event.connected || !event.draftGranted) return { state, effects };
       const idx = state.drafts.findIndex((d) => d.draftId === event.draftId);
       if (idx < 0) return { state, effects };
       const draft = state.drafts[idx];
       if (
         draft.dismissed ||
+        draft.state !== 'draft' ||
+        hasPendingAction(draft) ||
+        !draft.actions.includes('send') ||
+        !draft.token
+      ) {
+        return { state, effects };
+      }
+      const pending: VoicePendingDraftAction = {
+        actionId: event.actionId,
+        action: 'send',
+        revision: draft.revision,
+        expectedRequestId: draft.requestId.trim(),
+        sentAtMs: event.nowMs,
+      };
+      const nextDrafts = [...state.drafts];
+      nextDrafts[idx] = {
+        ...draft,
+        state: 'sending',
+        actions: [],
+        token: '',
+        cancelToken: draft.token,
+        pendingActions: { ...draft.pendingActions, [event.actionId]: pending },
+        inlineRejection: undefined,
+        statusNotice: undefined,
+      };
+      effects.push({
+        kind: 'send_draft_action',
+        payload: {
+          draftId: draft.draftId,
+          revision: draft.revision,
+          token: draft.token,
+          actionId: event.actionId,
+          action: 'send',
+        },
+      });
+      effects.push({
+        kind: 'arm_timer',
+        actionId: event.actionId,
+        scope: 'draft',
+        draftId: draft.draftId,
+      });
+      return {
+        state: {
+          ...state,
+          drafts: nextDrafts,
+          activeTimerIds: withTimerArmed(state.activeTimerIds, event.actionId),
+        },
+        effects,
+      };
+    }
+
+    case 'user.cancel': {
+      if (!event.connected || !event.draftGranted) return { state, effects };
+      const idx = state.drafts.findIndex((d) => d.draftId === event.draftId);
+      if (idx < 0) return { state, effects };
+      const draft = state.drafts[idx];
+      const cancelToken =
+        draft.state === 'sending' ? draft.token || draft.cancelToken || '' : draft.token;
+      if (
+        draft.dismissed ||
         (draft.state !== 'draft' && draft.state !== 'sending') ||
         hasPendingAction(draft, 'cancel') ||
-        !draft.token
+        !cancelToken
       ) {
         return { state, effects };
       }
@@ -385,7 +463,7 @@ export function reduceVoiceDraftState(
         payload: {
           draftId: draft.draftId,
           revision: draft.revision,
-          token: draft.token,
+          token: cancelToken,
           actionId: event.actionId,
           action: 'cancel',
         },
@@ -634,6 +712,10 @@ export function reduceVoiceDraftState(
         ? ''
         : msg.body || (preserveExistingFields ? (existing?.body ?? '') : '');
       const token = msg.state === 'draft' ? msg.token : '';
+      const cancelToken =
+        msg.state === 'sending' && sameRevision
+          ? msg.token || existing?.cancelToken || existing?.token || undefined
+          : undefined;
       const actions: DraftActionKind[] = isTerminal
         ? []
         : msg.state === 'delivery_unconfirmed'
@@ -675,7 +757,8 @@ export function reduceVoiceDraftState(
         ...(msg.expires_at ? { expiresAt: msg.expires_at } : {}),
         actions,
         token,
-        requestId: msg.request_id || existing?.requestId || '',
+        ...(cancelToken ? { cancelToken } : {}),
+        requestId: msg.request_id || (sameRevision ? (existing?.requestId ?? '') : ''),
         ...(msg.message_id ? { messageId: msg.message_id } : {}),
         ...(msg.failure_code ? { failureCode: msg.failure_code } : {}),
         ...(msg.cancel_reason ? { cancelReason: msg.cancel_reason } : {}),
@@ -728,11 +811,12 @@ export function reduceVoiceDraftState(
       let nextDrafts = state.drafts;
       let nextDispatched = state.countedDispatchedDraftIds;
 
-      // Draft pending action settlement requires both exact action_id and non-empty matching request_id.
+      // Draft pending action settlement requires exact action_id, matching revision,
+      // and non-empty matching request_id.
       const matchingIdx = nextDrafts.findIndex((d) => {
         if (isTerminalDraftState(d.state)) return false;
         const pending = d.pendingActions[actionId];
-        if (!pending) return false;
+        if (!pending || pending.revision !== d.revision) return false;
         const expectedReqId = pending.expectedRequestId.trim() || d.requestId.trim();
         return expectedReqId !== '' && expectedReqId === reqId;
       });
@@ -742,7 +826,58 @@ export function reduceVoiceDraftState(
         const pending = draft.pendingActions[actionId];
         const updatedDrafts = [...nextDrafts];
 
-        if (pending.action === 'check_status' && msg.outcome === 'accepted') {
+        if (pending.action === 'send') {
+          nextTimers = withTimersCleared(nextTimers, Object.keys(draft.pendingActions), effects);
+          if (msg.outcome === 'accepted') {
+            nextDispatched = addUnique(nextDispatched, draft.draftId);
+            updatedDrafts[matchingIdx] = {
+              ...draft,
+              state: 'accepted',
+              actions: [],
+              token: '',
+              cancelToken: undefined,
+              ...(msg.message_id ? { messageId: msg.message_id } : {}),
+              pendingActions: {},
+              inlineRejection: undefined,
+              statusNotice: undefined,
+            };
+          } else if (msg.outcome === 'denied') {
+            updatedDrafts[matchingIdx] = {
+              ...draft,
+              state: 'failed',
+              actions: [],
+              token: '',
+              cancelToken: undefined,
+              failureCode: isRateLimitReason(msg.reason) ? 'rate_limited' : 'unavailable',
+              pendingActions: {},
+              inlineRejection: undefined,
+              statusNotice: undefined,
+            };
+          } else if (msg.outcome === 'unknown') {
+            updatedDrafts[matchingIdx] = {
+              ...draft,
+              state: 'delivery_unconfirmed',
+              actions: ['check_status', 'dismiss'],
+              token: '',
+              cancelToken: undefined,
+              pendingActions: {},
+              inlineRejection: undefined,
+              statusNotice: undefined,
+            };
+          } else {
+            updatedDrafts[matchingIdx] = {
+              ...draft,
+              state: 'failed',
+              actions: [],
+              token: '',
+              cancelToken: undefined,
+              failureCode: 'stale_destination',
+              pendingActions: {},
+              inlineRejection: undefined,
+              statusNotice: undefined,
+            };
+          }
+        } else if (pending.action === 'check_status' && msg.outcome === 'accepted') {
           nextTimers = withTimersCleared(nextTimers, Object.keys(draft.pendingActions), effects);
           nextDispatched = addUnique(nextDispatched, draft.draftId);
           updatedDrafts[matchingIdx] = {
@@ -822,6 +957,27 @@ export function reduceVoiceDraftState(
       const remaining: Record<string, VoicePendingDraftAction> = { ...draft.pendingActions };
       delete remaining[actionId];
       const nextDrafts = [...state.drafts];
+      if (timedOut?.action === 'send') {
+        const finalTimers = withTimersCleared(nextTimers, Object.keys(remaining), effects);
+        nextDrafts[idx] = {
+          ...draft,
+          state: 'delivery_unconfirmed',
+          token: '',
+          cancelToken: undefined,
+          actions: ['check_status', 'dismiss'],
+          pendingActions: {},
+          inlineRejection: undefined,
+          statusNotice: undefined,
+        };
+        return {
+          state: {
+            ...state,
+            drafts: nextDrafts,
+            activeTimerIds: finalTimers,
+          },
+          effects,
+        };
+      }
       nextDrafts[idx] = {
         ...draft,
         pendingActions: remaining,

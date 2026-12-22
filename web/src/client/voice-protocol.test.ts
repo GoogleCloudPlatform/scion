@@ -811,6 +811,42 @@ describe('voice-protocol JSON control envelopes', () => {
       action: 'check_status',
     });
 
+    // send requires draft_id, revision >= 1, token, and action_id.
+    const sendFrame = JSON.parse(
+      encodeClientMessage({
+        v: 1,
+        type: 'draft.action',
+        epoch: 1,
+        draft_id: 'dr_1',
+        revision: 1,
+        token: 'tok_send_1',
+        action_id: 'act_send_1',
+        action: 'send',
+      })
+    );
+    expect(sendFrame).toEqual({
+      v: 1,
+      type: 'draft.action',
+      epoch: 1,
+      draft_id: 'dr_1',
+      revision: 1,
+      token: 'tok_send_1',
+      action_id: 'act_send_1',
+      action: 'send',
+    });
+
+    expect(() =>
+      encodeClientMessage({
+        v: 1,
+        type: 'draft.action',
+        epoch: 1,
+        draft_id: 'dr_1',
+        revision: 1,
+        action_id: 'act_send_notok',
+        action: 'send',
+      })
+    ).toThrow(/requires non-empty token/);
+
     expect(() =>
       encodeClientMessage({
         v: 1,
@@ -823,8 +859,8 @@ describe('voice-protocol JSON control envelopes', () => {
       })
     ).toThrow(/requires non-empty token/);
 
-    // Out-of-scope client actions (send, edit, compose) remain rejected on encode.
-    for (const removed of ['send', 'edit', 'compose'] as const) {
+    // Out-of-scope client actions (edit, compose) remain rejected on encode.
+    for (const removed of ['edit', 'compose'] as const) {
       expect(() =>
         encodeClientMessage({
           v: 1,
