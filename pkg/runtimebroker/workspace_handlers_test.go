@@ -81,6 +81,10 @@ func (m *mockAgentManager) Message(ctx context.Context, name, projectID, message
 	return nil
 }
 
+func (m *mockAgentManager) Interrupt(ctx context.Context, agentID, projectID string, cancelStatusRelay bool) error {
+	return nil
+}
+
 func (m *mockAgentManager) SendKeys(ctx context.Context, projectID, agentSlug, expectedAgentID, keys string) error {
 	return nil
 }

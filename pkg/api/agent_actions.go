@@ -85,6 +85,11 @@ const (
 	// for interactive artifact app reference delivery
 	// (POST /api/v1/agents/{id}/app-reference, ptone/scion#12159).
 	AgentActionAppReference = "app-reference"
+
+	// AgentActionInterrupt names the dedicated message-free interrupt route
+	// (POST /api/v1/agents/{id}/interrupt and project-scoped equivalent,
+	// ptone/scion#12563).
+	AgentActionInterrupt = "interrupt"
 )
 
 // RuntimeBrokerAgentActionMethod returns the HTTP method for actions routed
@@ -94,7 +99,7 @@ func RuntimeBrokerAgentActionMethod(action string) (string, bool) {
 	switch action {
 	case AgentActionLogs, AgentActionStats, AgentActionHasPrompt:
 		return http.MethodGet, true
-	case AgentActionStart, AgentActionStop, AgentActionSuspend, AgentActionRestart, AgentActionMessage, AgentActionExec, AgentActionResetAuth, AgentActionKeys, AgentActionAcknowledgeMounts, AgentActionSnapshotTag, AgentActionRevert, AgentActionAppReference:
+	case AgentActionStart, AgentActionStop, AgentActionSuspend, AgentActionRestart, AgentActionMessage, AgentActionInterrupt, AgentActionExec, AgentActionResetAuth, AgentActionKeys, AgentActionAcknowledgeMounts, AgentActionSnapshotTag, AgentActionRevert, AgentActionAppReference:
 		return http.MethodPost, true
 	default:
 		return "", false

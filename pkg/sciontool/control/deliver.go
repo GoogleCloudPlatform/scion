@@ -34,6 +34,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	core "github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/statusrelay"
 )
 
 // deliverRouteTimeoutMargin reserves headroom below agentcontrol.HubDeliverTimeout
@@ -92,6 +93,10 @@ type DeliverOptions struct {
 	// RunID optionally pins the current agent run ID verified by
 	// deliver-app-reference; when empty, SCION_RUN_ID from Getenv is used.
 	RunID string
+	// StatusRelaySocketPath optionally overrides the statusrelay Unix socket
+	// path used to cancel pending debounced active-work updates after an
+	// interrupt-only delivery with cancel_status_relay=true.
+	StatusRelaySocketPath string
 }
 
 // deliverRoute serves deliver-message. One flush runs at a time; a second
@@ -113,6 +118,7 @@ type deliverRoute struct {
 	fileOwnerGID      int
 	isBusy            func() bool
 	runID             string
+	statusRelaySocket string
 	bufSeq            atomic.Uint64
 	mu                sync.Mutex
 	running           string // key of the running flush, "" when idle
@@ -141,6 +147,7 @@ func newDeliverRoute(o DeliverOptions) *deliverRoute {
 		fileOwnerGID:      o.FileOwnerGID,
 		isBusy:            o.IsBusy,
 		runID:             o.RunID,
+		statusRelaySocket: o.StatusRelaySocketPath,
 	}
 	if d.now == nil {
 		d.now = time.Now
@@ -302,9 +309,35 @@ func (d *deliverRoute) flush(ctx context.Context, req *agentcontrol.DeliverReque
 		return expired()
 	}
 
+	tr := &trackingRunner{inner: d.runner, now: d.now, stop: stop, interrupts: len(req.InterruptKeys)}
+	if op == tmuxdeliver.OpInterruptOnly {
+		if err := tmuxdeliver.Deliver(ctx, tr, treq); err != nil {
+			return classify(err, tr, "")
+		}
+		if req.CancelStatusRelay {
+			sockPath := d.statusRelaySocket
+			if sockPath == "" {
+				if home := d.getenv("HOME"); home != "" {
+					sockPath = statusrelay.SocketPath(home)
+				}
+			}
+			if sockPath != "" {
+				statusrelay.SendCancel(sockPath, state.ActivityIdle)
+			}
+		}
+		return deliverResult{
+			status: http.StatusOK,
+			resp: agentcontrol.DeliverResponse{
+				Outcome:  agentcontrol.OutcomeDelivered,
+				Stage:    agentcontrol.StageInterrupt,
+				Attempts: 1,
+			},
+			store: true,
+		}
+	}
+
 	spec := d.resolveVerifiedSpec(req)
 	confirmDeadline := receipt.Add(agentcontrol.HubDeliverTimeout - deliverRouteTimeoutMargin)
-	tr := &trackingRunner{inner: d.runner, now: d.now, stop: stop, interrupts: len(req.InterruptKeys)}
 	res := tmuxdeliver.DeliverVerified(ctx, spec, text, tmuxdeliver.VerifiedOptions{
 		Runner:              tr,
 		Interrupt:           op == tmuxdeliver.OpInterruptPaste || op == tmuxdeliver.OpInterruptSubmit,

@@ -108,6 +108,12 @@ type Manager interface {
 	// collision when agents share the same slug.
 	Message(ctx context.Context, agentID, projectID string, message string, interrupt bool) error
 
+	// Interrupt sends the agent harness's configured interrupt key or sequence
+	// without pasting text or sending submit keys. When cancelStatusRelay is
+	// true, sciontool also cancels any pending debounced statusrelay active-work
+	// update inside the container.
+	Interrupt(ctx context.Context, agentID, projectID string, cancelStatusRelay bool) error
+
 	// SendKeys sends the exact byte-for-byte keys string to an agent's tmux
 	// session via one generated "send-keys ... -- <keys>" command, delivered
 	// on stdin to "tmux source-file -" (requires tmux ≥ 3.1) — the frozen
@@ -663,6 +669,20 @@ func (m *AgentManager) CleanupAgentResources(ctx context.Context, agentName, pro
 
 func (m *AgentManager) Watch(ctx context.Context, agentID string) (<-chan api.StatusEvent, error) {
 	return nil, fmt.Errorf("Watch not implemented")
+}
+
+// ErrInterruptUnsupported reports that the target agent's harness does not
+// support interrupt delivery (e.g. DeliverySpec.Disabled or no interrupt keys).
+var ErrInterruptUnsupported = errors.New("agent harness does not support interrupt")
+
+func (m *AgentManager) Interrupt(ctx context.Context, agentID, projectID string, cancelStatusRelay bool) error {
+	return m.deliver(ctx, deliveryRequest{
+		agentID:           agentID,
+		projectID:         projectID,
+		interrupt:         true,
+		interruptOnly:     true,
+		cancelStatusRelay: cancelStatusRelay,
+	})
 }
 
 func (m *AgentManager) Message(ctx context.Context, agentID, projectID string, message string, interrupt bool) error {
@@ -1478,6 +1498,8 @@ func (m *AgentManager) deliverImmediate(ctx context.Context, agentID, projectID 
 type deliveryRequest struct {
 	agentID, projectID, message string
 	interrupt                   bool
+	interruptOnly               bool
+	cancelStatusRelay           bool
 	// messageIDs are the hub message ids the delivery carries; a conduit
 	// delivery needs at least one. partialIDs: the text also holds a
 	// message without an id.
@@ -1561,6 +1583,9 @@ func (m *AgentManager) deliver(ctx context.Context, d deliveryRequest) error {
 	}
 	ds := h.DeliverySpec()
 	if ds.Disabled {
+		if d.interruptOnly {
+			return fmt.Errorf("%w: agent %q uses harness %q", ErrInterruptUnsupported, agent.Name, h.Name())
+		}
 		return fmt.Errorf("agent %q uses harness %q which does not support message delivery", agent.Name, h.Name())
 	}
 	if len(ds.SubmitKeys) == 0 {
@@ -1603,31 +1628,48 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 	// v2.22 §3.4, §5.3). Bracketed paste through a named per-delivery buffer
 	// loaded on stdin (ptone/scion#2256, #2265); the keys are the harness's
 	// own, without the route's allowlist.
-	req := tmuxdeliver.Request{SubmitKeys: ds.SubmitKeys}
-	if interrupt {
+	var req tmuxdeliver.Request
+	if d.interruptOnly {
+		var keys []string
 		if seq := h.GetInterruptSequence(); len(seq) > 0 {
-			req.InterruptKeys = seq
-		} else {
-			req.InterruptKeys = []string{h.GetInterruptKey()}
+			keys = seq
+		} else if k := h.GetInterruptKey(); k != "" {
+			keys = []string{k}
 		}
-	}
-	switch {
-	case interrupt && message == "":
-		req.Op = tmuxdeliver.OpInterruptSubmit
-	case interrupt:
-		req.Op = tmuxdeliver.OpInterruptPaste
-	case message == "":
-		// Empty messages send one pass of the submit keys (by default a
-		// bare Enter) to trigger confirmations.
-		req.Op = tmuxdeliver.OpSubmitOnly
-	default:
-		req.Op = tmuxdeliver.OpPaste
-	}
-	if message != "" {
-		req.Text = message
-		req.BufferName = nextMsgBufferName()
-		req.ExtraSubmits = ds.ExtraSubmits
-		req.ExtraSubmitDelay = ds.ExtraSubmitDelay
+		if len(keys) == 0 {
+			return fmt.Errorf("%w: agent %q harness %q defines no interrupt key", ErrInterruptUnsupported, agent.Name, h.Name())
+		}
+		req = tmuxdeliver.Request{
+			Op:            tmuxdeliver.OpInterruptOnly,
+			InterruptKeys: keys,
+		}
+	} else {
+		req = tmuxdeliver.Request{SubmitKeys: ds.SubmitKeys}
+		if interrupt {
+			if seq := h.GetInterruptSequence(); len(seq) > 0 {
+				req.InterruptKeys = seq
+			} else {
+				req.InterruptKeys = []string{h.GetInterruptKey()}
+			}
+		}
+		switch {
+		case interrupt && message == "":
+			req.Op = tmuxdeliver.OpInterruptSubmit
+		case interrupt:
+			req.Op = tmuxdeliver.OpInterruptPaste
+		case message == "":
+			// Empty messages send one pass of the submit keys (by default a
+			// bare Enter) to trigger confirmations.
+			req.Op = tmuxdeliver.OpSubmitOnly
+		default:
+			req.Op = tmuxdeliver.OpPaste
+		}
+		if message != "" {
+			req.Text = message
+			req.BufferName = nextMsgBufferName()
+			req.ExtraSubmits = ds.ExtraSubmits
+			req.ExtraSubmitDelay = ds.ExtraSubmitDelay
+		}
 	}
 
 	// 4. Over conduit when the target supports it (design v2.22 §1.5): a
@@ -1640,11 +1682,16 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 		// ended there (err is its final result). Otherwise conduitReason
 		// says why it goes over exec.
 		tryConduit := func() (done bool, err error) {
-			if len(d.messageIDs) == 0 || d.partialIDs {
+			if !d.interruptOnly && (len(d.messageIDs) == 0 || d.partialIDs) {
 				conduitReason = errors.New("delivery carries a message without a hub id")
 				return false, nil
 			}
-			if berr := tmuxdeliver.CheckBounds(conduitSettings(h, ds)); berr != nil {
+			if d.interruptOnly {
+				if berr := tmuxdeliver.CheckKeys(tmuxdeliver.FieldInterruptKeys, req.InterruptKeys); berr != nil {
+					conduitReason = berr
+					return false, nil
+				}
+			} else if berr := tmuxdeliver.CheckBounds(conduitSettings(h, ds)); berr != nil {
 				// The harness's delivery or readiness settings are outside
 				// the route bounds: never clamped (review P2-R1).
 				conduitReason = berr
@@ -1655,6 +1702,7 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 				ready = conduitReadySpec(h)
 			}
 			creq := conduitDeliverRequest(nextDeliveryID(), d.messageIDs, req, ready)
+			creq.CancelStatusRelay = d.cancelStatusRelay
 			if ferr := creq.FitsRoute(); ferr != nil {
 				// Too large for the route (text, encoded size, or more
 				// than 64 coalesced messages): exec carries it (review R3).
@@ -1719,7 +1767,7 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 		// d.readyWanted is false (MessageBuffer.Close flushes, interrupts),
 		// so pass --no-ready-wait.
 		noReadyWait := !probe.isVerifyHook()
-		res, execStatus, toolErr := m.deliverViaSciontool(ctx, agent.ContainerID, req, d.messageIDs, noReadyWait)
+		res, execStatus, toolErr := m.deliverViaSciontool(ctx, agent.ContainerID, req, d.messageIDs, noReadyWait, d.cancelStatusRelay)
 		if execStatus == deliverExecOK {
 			switch res.Outcome {
 			case tmuxdeliver.OutcomeDelivered:
@@ -1744,68 +1792,83 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 			case tmuxdeliver.OutcomeNotReadyTimeout:
 				return &finalDeliveryError{Err: &HarnessNotReadyError{Diag: res.ReadyDiag}}
 			case tmuxdeliver.OutcomeDisabled:
+				if d.interruptOnly {
+					return fmt.Errorf("%w: agent %q does not support delivery", ErrInterruptUnsupported, agent.Name)
+				}
 				return &finalDeliveryError{Err: fmt.Errorf("agent %q does not support message delivery", agent.Name)}
 			default:
 				return &finalDeliveryError{Err: fmt.Errorf("paste failed (stage %s)", res.Stage)}
 			}
 		}
-		reportUnconfirmed := func() {
-			unconf := tmuxdeliver.Result{
-				V:        1,
-				Outcome:  tmuxdeliver.OutcomeUnconfirmed,
-				Stage:    tmuxdeliver.StageConfirm,
-				Verified: false,
-				Attempts: 1,
+		if d.interruptOnly {
+			if execStatus == deliverExecPreStart {
+				return toolErr
 			}
-			for _, fn := range d.onOutcome {
-				if fn != nil {
-					fn(unconf)
-				}
-			}
-		}
-		if execStatus == deliverExecUnavailable {
-			// The cached capability no longer matches the running container
-			// (e.g. an older image restarted under a reused ContainerID).
-			// Evict the stale entry and re-probe once so delivery heals
-			// instead of holding every message not_ready forever.
-			wasVerifyHook := probe.isVerifyHook()
-			m.deliverCaps.delete(deliverCapsKeyFor(agent))
-			reprobe := m.probeDeliverSubcommand(ctx, agent)
-			switch reprobe.status {
-			case deliverProbeTransientError:
-				return &finalDeliveryError{Err: fmt.Errorf("harness delivery capabilities probe failed (%w): %w", ErrHarnessNotReady, ErrAwaitingSession)}
-			case deliverProbeUnsupported, deliverProbeEmptyOutput:
-				if d.readyWanted && wasVerifyHook {
-					m.waitHarnessReadyNow(ctx, agentID, projectID)
-				}
-			default:
-				if reprobe.isVerifyHook() {
-					reportUnconfirmed()
-					return nil
-				}
-			}
-		} else if execStatus == deliverExecPreStart && probe.isVerifyHook() {
-			// Provably pre-start failure (ctx already done before exec or
-			// container not running / restarting): `sciontool deliver` never
-			// started, so no paste could have occurred. Hold as not_ready (or
-			// container_not_running when toolErr wraps ErrContainerNotRunning)
-			// so redrive can deliver once the container/harness is ready.
-			slog.Warn("sciontool deliver failed before start on verify=hook; holding not_ready",
+			// Older container images may have `sciontool deliver` without the
+			// `--interrupt-only` flag: fall through to raw tmuxdeliver.Deliver
+			// below so running containers stay interruptible during rolling
+			// upgrades.
+			slog.Warn("sciontool deliver --interrupt-only failed; falling back to direct tmux",
 				"container_id", agent.ContainerID, "error", toolErr)
-			return &finalDeliveryError{Err: fmt.Errorf("harness delivery exec did not start (%w): %w: %w", ErrHarnessNotReady, ErrAwaitingSession, toolErr)}
-		} else if probe.isVerifyHook() {
-			// Ambiguous failure after `sciontool deliver` started (ctx
-			// cancellation, exec stream failure, non-zero exit, or unparsable
-			// output): the paste may already have occurred in-container. Report
-			// unconfirmed (partial: no hold, no redrive) rather than not_ready
-			// so P2A redrive cannot produce a duplicate paste.
-			slog.Warn("sciontool deliver ended ambiguously on verify=hook; reporting unconfirmed",
-				"container_id", agent.ContainerID, "error", toolErr)
-			reportUnconfirmed()
-			return nil
+		} else {
+			reportUnconfirmed := func() {
+				unconf := tmuxdeliver.Result{
+					V:        1,
+					Outcome:  tmuxdeliver.OutcomeUnconfirmed,
+					Stage:    tmuxdeliver.StageConfirm,
+					Verified: false,
+					Attempts: 1,
+				}
+				for _, fn := range d.onOutcome {
+					if fn != nil {
+						fn(unconf)
+					}
+				}
+			}
+			if execStatus == deliverExecUnavailable {
+				// The cached capability no longer matches the running container
+				// (e.g. an older image restarted under a reused ContainerID).
+				// Evict the stale entry and re-probe once so delivery heals
+				// instead of holding every message not_ready forever.
+				wasVerifyHook := probe.isVerifyHook()
+				m.deliverCaps.delete(deliverCapsKeyFor(agent))
+				reprobe := m.probeDeliverSubcommand(ctx, agent)
+				switch reprobe.status {
+				case deliverProbeTransientError:
+					return &finalDeliveryError{Err: fmt.Errorf("harness delivery capabilities probe failed (%w): %w", ErrHarnessNotReady, ErrAwaitingSession)}
+				case deliverProbeUnsupported, deliverProbeEmptyOutput:
+					if d.readyWanted && wasVerifyHook {
+						m.waitHarnessReadyNow(ctx, agentID, projectID)
+					}
+				default:
+					if reprobe.isVerifyHook() {
+						reportUnconfirmed()
+						return nil
+					}
+				}
+			} else if execStatus == deliverExecPreStart && probe.isVerifyHook() {
+				// Provably pre-start failure (ctx already done before exec or
+				// container not running / restarting): `sciontool deliver` never
+				// started, so no paste could have occurred. Hold as not_ready (or
+				// container_not_running when toolErr wraps ErrContainerNotRunning)
+				// so redrive can deliver once the container/harness is ready.
+				slog.Warn("sciontool deliver failed before start on verify=hook; holding not_ready",
+					"container_id", agent.ContainerID, "error", toolErr)
+				return &finalDeliveryError{Err: fmt.Errorf("harness delivery exec did not start (%w): %w: %w", ErrHarnessNotReady, ErrAwaitingSession, toolErr)}
+			} else if probe.isVerifyHook() {
+				// Ambiguous failure after `sciontool deliver` started (ctx
+				// cancellation, exec stream failure, non-zero exit, or unparsable
+				// output): the paste may already have occurred in-container. Report
+				// unconfirmed (partial: no hold, no redrive) rather than not_ready
+				// so P2A redrive cannot produce a duplicate paste.
+				slog.Warn("sciontool deliver ended ambiguously on verify=hook; reporting unconfirmed",
+					"container_id", agent.ContainerID, "error", toolErr)
+				reportUnconfirmed()
+				return nil
+			}
+			// Tool error (exit!=0 or unparseable JSON) on verify!=hook, or
+			// confirmed old image after eviction + re-probe: fall back to legacy path.
 		}
-		// Tool error (exit!=0 or unparseable JSON) on verify!=hook, or
-		// confirmed old image after eviction + re-probe: fall back to legacy path.
 	}
 
 	// Legacy exec path: once the paste succeeds the message is in the

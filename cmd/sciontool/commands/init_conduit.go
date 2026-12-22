@@ -33,6 +33,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 	scionportforward "github.com/GoogleCloudPlatform/scion/pkg/sciontool/portforward"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/statusrelay"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/supervisor"
 )
 
@@ -187,6 +188,7 @@ func conduitDeliverOptions(getenv func(string) string, lookPath func(string) (st
 	}
 	if agentHome != "" {
 		opts.AgentInfoPath = filepath.Join(agentHome, "agent-info.json")
+		opts.StatusRelaySocketPath = statusrelay.SocketPath(agentHome)
 	}
 	return opts
 }

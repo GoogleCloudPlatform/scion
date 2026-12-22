@@ -363,27 +363,42 @@ func (m *AgentManager) checkContainerRunningBeforeExec(ctx context.Context, cont
 //     the container is absent / not running / restarting);
 //   - deliverExecFailed: any error once `execRunner.Run` has been called, or
 //     unparseable stdout (never text-classified as pre-start).
-func (m *AgentManager) deliverViaSciontool(ctx context.Context, containerID string, req tmuxdeliver.Request, messageIDs []string, noReadyWait bool) (tmuxdeliver.Result, deliverExecStatus, error) {
+func (m *AgentManager) deliverViaSciontool(ctx context.Context, containerID string, req tmuxdeliver.Request, messageIDs []string, noReadyWait bool, cancelStatusRelay bool) (tmuxdeliver.Result, deliverExecStatus, error) {
 	argv := []string{"sciontool", "deliver"}
-	for _, id := range messageIDs {
-		if id != "" {
-			argv = append(argv, "--message-id", id)
-		}
-	}
-	isInterrupt := req.Op == tmuxdeliver.OpInterruptPaste || req.Op == tmuxdeliver.OpInterruptSubmit
-	if isInterrupt {
-		argv = append(argv, "--interrupt")
+	if req.Op == tmuxdeliver.OpInterruptOnly {
+		argv = append(argv, "--interrupt-only")
 		for _, k := range req.InterruptKeys {
 			if k != "" {
 				argv = append(argv, "--interrupt-key", k)
 			}
 		}
-	}
-	if noReadyWait {
-		argv = append(argv, "--no-ready-wait")
-	}
-	if budget := computeDeliverExecDeadline(ctx, isInterrupt); budget > 0 {
-		argv = append(argv, "--deadline", budget.String())
+		if cancelStatusRelay {
+			argv = append(argv, "--cancel-status-relay")
+		}
+		if budget := computeDeliverExecDeadline(ctx, true); budget > 0 {
+			argv = append(argv, "--deadline", budget.String())
+		}
+	} else {
+		for _, id := range messageIDs {
+			if id != "" {
+				argv = append(argv, "--message-id", id)
+			}
+		}
+		isInterrupt := req.Op == tmuxdeliver.OpInterruptPaste || req.Op == tmuxdeliver.OpInterruptSubmit
+		if isInterrupt {
+			argv = append(argv, "--interrupt")
+			for _, k := range req.InterruptKeys {
+				if k != "" {
+					argv = append(argv, "--interrupt-key", k)
+				}
+			}
+		}
+		if noReadyWait {
+			argv = append(argv, "--no-ready-wait")
+		}
+		if budget := computeDeliverExecDeadline(ctx, isInterrupt); budget > 0 {
+			argv = append(argv, "--deadline", budget.String())
+		}
 	}
 
 	if err := ctx.Err(); err != nil {

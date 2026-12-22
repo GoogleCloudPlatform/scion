@@ -250,6 +250,10 @@ func (m *heartbeatMockManager) Message(ctx context.Context, agentID, projectID s
 	return nil
 }
 
+func (m *heartbeatMockManager) Interrupt(ctx context.Context, agentID, projectID string, cancelStatusRelay bool) error {
+	return nil
+}
+
 func (m *heartbeatMockManager) SendKeys(ctx context.Context, projectID, agentSlug, expectedAgentID, keys string) error {
 	return nil
 }

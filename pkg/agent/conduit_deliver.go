@@ -213,6 +213,12 @@ func (m *AgentManager) deliverOverConduit(ctx context.Context, target *api.Agent
 		status, resp, err := d.DeliverMessage(dctx, target.ID, req)
 		cancel()
 		outcome, oerr := classifyConduitAnswer(status, resp, err)
+		if req.Op == agentcontrol.OpInterruptOnly && status == http.StatusBadRequest && resp.Reason != agentcontrol.ReasonHubRejected {
+			// Older agent images do not recognize op=interrupt_only or
+			// cancel_status_relay; fall back to exec so running containers stay
+			// interruptible across rolling upgrades.
+			outcome = conduitUseExec
+		}
 		slog.Info("message delivery over conduit",
 			"agent_id", target.ID, "delivery_id", req.DeliveryID, "op", req.Op,
 			"messages", len(req.MessageIDs), "attempt", attempt, "status", status,
