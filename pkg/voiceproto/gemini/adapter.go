@@ -48,153 +48,6 @@ type AdapterStats struct {
 	DelayedRepliesSpoken int
 }
 
-const maxReaderQueue = 64
-
-// connReader owns all ReadJSON calls for one primary WebSocket connection using
-// mutex-guarded bounded state (never a blocking channel send) so stopAndJoin on
-// resetConnLocked/Close can never deadlock even under a flooded unread backlog.
-// It also enforces the explicit turn-window rule for itemless Gemini
-// inputTranscription: any transcription arriving outside an open turn window,
-// or any prior turn that ended without a final transcription, marks the next
-// turn's evidence Unavailable (fail closed) without forcing a reconnect.
-type connReader struct {
-	conn   *websocket.Conn
-	mu     sync.Mutex
-	notify chan struct{}
-	done   chan struct{}
-
-	stopped             bool
-	err                 error
-	queue               []serverEnvelope
-	overflowed          bool
-	inTurnWindow        bool
-	nextTurnUnavailable bool
-}
-
-func startConnReader(conn *websocket.Conn) *connReader {
-	r := &connReader{
-		conn:   conn,
-		notify: make(chan struct{}, 1),
-		done:   make(chan struct{}),
-	}
-	go func() {
-		defer close(r.done)
-		for {
-			var env serverEnvelope
-			err := conn.ReadJSON(&env)
-			r.mu.Lock()
-			if r.stopped {
-				r.mu.Unlock()
-				return
-			}
-			if err != nil {
-				r.err = err
-				r.signalLocked()
-				r.mu.Unlock()
-				return
-			}
-			if !r.inTurnWindow && env.ServerContent != nil && env.ServerContent.InputTranscription != nil {
-				r.nextTurnUnavailable = true
-			}
-			if len(r.queue) >= maxReaderQueue {
-				// Tail-drop excess unread frames without blocking so earlier
-				// control frames at the head (e.g. toolCall) are preserved
-				// and stopAndJoin never deadlocks under a flood.
-				r.overflowed = true
-			} else {
-				r.queue = append(r.queue, env)
-			}
-			r.signalLocked()
-			r.mu.Unlock()
-		}
-	}()
-	return r
-}
-
-func (r *connReader) signalLocked() {
-	select {
-	case r.notify <- struct{}{}:
-	default:
-	}
-}
-
-func (r *connReader) stopAndJoin() {
-	r.mu.Lock()
-	r.stopped = true
-	r.queue = nil
-	r.signalLocked()
-	r.mu.Unlock()
-	_ = r.conn.Close()
-	<-r.done
-}
-
-// openTurnWindow transitions the reader into an active turn window, draining
-// any stale queued envelopes on a reused connection and returning (ok, unavailable).
-// ok is false when a transport error/EOF was already observed on the reused conn.
-func (r *connReader) openTurnWindow(reusedConn bool) (ok bool, unavailable bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if reusedConn {
-		if r.err != nil || r.stopped {
-			return false, false
-		}
-		// Any stale inputTranscription sitting in the queue also marks unavailable.
-		for _, env := range r.queue {
-			if env.ServerContent != nil && env.ServerContent.InputTranscription != nil {
-				r.nextTurnUnavailable = true
-			}
-		}
-		r.queue = nil
-	}
-	unavail := r.nextTurnUnavailable || r.overflowed
-	r.nextTurnUnavailable = false
-	r.overflowed = false
-	r.inTurnWindow = true
-	return true, unavail
-}
-
-// closeTurnWindow ends the active turn window. When gotFinal is false on an
-// itemless Gemini connection, the next turn's evidence is marked Unavailable
-// because a late transcription for this turn may still be in flight.
-func (r *connReader) closeTurnWindow(gotFinal bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.inTurnWindow = false
-	if !gotFinal {
-		r.nextTurnUnavailable = true
-	}
-}
-
-func (r *connReader) readNext(ctx context.Context, timerC <-chan time.Time) (serverEnvelope, error, bool) {
-	for {
-		r.mu.Lock()
-		if len(r.queue) > 0 {
-			env := r.queue[0]
-			r.queue = r.queue[1:]
-			r.mu.Unlock()
-			return env, nil, false
-		}
-		if r.err != nil {
-			err := r.err
-			r.mu.Unlock()
-			return serverEnvelope{}, err, false
-		}
-		if r.stopped {
-			r.mu.Unlock()
-			return serverEnvelope{}, errors.New("connection is not open"), false
-		}
-		r.mu.Unlock()
-
-		select {
-		case <-r.notify:
-		case <-ctx.Done():
-			return serverEnvelope{}, ctx.Err(), false
-		case <-timerC:
-			return serverEnvelope{}, nil, true
-		}
-	}
-}
-
 // Adapter implements voiceproto.Provider against the Gemini Live
 // BidiGenerateContent WebSocket API in turn-based mode.
 type Adapter struct {
@@ -205,7 +58,6 @@ type Adapter struct {
 	// concurrent callers never interleave reads/writes on the connection.
 	turnMu sync.Mutex
 	conn   *websocket.Conn
-	reader *connReader
 	closed bool
 	// lastOpDeadline is the effective deadline of the most recent I/O
 	// operation, kept for content-free planning diagnostics (guarded by turnMu).
@@ -290,12 +142,6 @@ func (a *Adapter) Close() error {
 	if a.conn == nil {
 		return nil
 	}
-	if a.reader != nil {
-		a.reader.stopAndJoin()
-		a.reader = nil
-		a.conn = nil
-		return nil
-	}
 	err := a.conn.Close()
 	a.conn = nil
 	return err
@@ -333,31 +179,9 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 		a.resetConnLocked()
 	}
 
-	reusedConn := a.conn != nil
 	if err := a.ensureConnectedLocked(ctx); err != nil {
 		return voiceproto.ProviderPlan{}, a.tagPlanPhase(ctx, voiceproto.PlanPhaseSetup, err)
 	}
-	ok, turnEvUnavailable := a.reader.openTurnWindow(reusedConn)
-	if !ok {
-		// Stale EOF/error observed on the reused connection; reconnect cleanly.
-		a.resetConnLocked()
-		if err := a.ensureConnectedLocked(ctx); err != nil {
-			return voiceproto.ProviderPlan{}, a.tagPlanPhase(ctx, voiceproto.PlanPhaseSetup, err)
-		}
-		_, turnEvUnavailable = a.reader.openTurnWindow(false)
-	}
-	evKey := voiceproto.EvidenceTurnKey{UtteranceID: req.UtteranceID}
-	evBucket := voiceproto.NewEvidenceBucket(evKey, "gemini_input_transcription")
-	evBucket.SetIncrementalChunks(true)
-	if turnEvUnavailable {
-		evBucket.MarkUnavailable()
-	}
-	activeReader := a.reader
-	defer func() {
-		if activeReader != nil {
-			activeReader.closeTurnWindow(evBucket.HasFinal())
-		}
-	}()
 
 	// activityEndAt is when the activityEnd local socket write returned; zero
 	// for text-only turns.
@@ -395,9 +219,6 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 	for envelopes := 0; ; envelopes++ {
 		env, err := a.readEnvelopeLocked(ctx)
 		if err != nil {
-			if ctx.Err() != nil {
-				evBucket.Cancel()
-			}
 			phase := voiceproto.PlanPhaseFirstRead
 			if envelopes > 0 {
 				phase = voiceproto.PlanPhaseLaterRead
@@ -410,23 +231,14 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 		}
 		recordEnvelope(diag, env, activityEndAt)
 		if env.GoAway != nil {
-			evBucket.Cancel()
 			a.resetConnLocked()
 			return voiceproto.ProviderPlan{}, errors.New("gemini live: server sent goAway during utterance planning")
-		}
-
-		// Collect independent user input transcription into the per-turn bucket
-		// (kept strictly separate from output transcriptParts and tool args).
-		if env.ServerContent != nil && env.ServerContent.InputTranscription != nil {
-			it := env.ServerContent.InputTranscription
-			_ = evBucket.AddInput(evKey, "", it.Text, it.Finished, time.Now())
 		}
 
 		// Buffer pre-outcome audio and transcript chunks until we know whether
 		// this turn routes to a tool call or resolves as an unmuted clarification.
 		if env.ServerContent != nil {
 			if err := appendServerContent(env.ServerContent, &audioBuf, &transcriptParts, a.cfg.MaxTurnAudioBytes); err != nil {
-				evBucket.Cancel()
 				a.resetConnLocked()
 				return voiceproto.ProviderPlan{}, err
 			}
@@ -448,10 +260,8 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 				a.stateMu.Unlock()
 				return voiceproto.ProviderPlan{ReadCall: rc}, nil
 			}
-			toolCallAt := time.Now()
 			fc, err := extractSendToolCall(env.ToolCall.FunctionCalls)
 			if err != nil {
-				evBucket.Cancel()
 				a.resetConnLocked()
 				return voiceproto.ProviderPlan{}, err
 			}
@@ -465,14 +275,6 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 			// immediately after toolCall; mark the boundary so RespondToReceipt
 			// does not misattribute it as the toolResponse completion.
 			a.expectTrailingToolTurnComplete = true
-
-			// Drain for final input transcription if configured and not yet received.
-			if a.cfg.EvidenceWaitTimeout > 0 && !evBucket.HasFinal() {
-				if err := a.drainInputEvidenceLocked(ctx, evKey, evBucket, toolCallAt); err != nil {
-					return voiceproto.ProviderPlan{}, err
-				}
-			}
-			sealedEv := evBucket.Seal(time.Now())
 
 			a.stateMu.Lock()
 			a.stats.ToolCallsReceived++
@@ -505,7 +307,10 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 
 			return voiceproto.ProviderPlan{
 				ToolCall: call,
-				Evidence: sealedEv.ToInputEvidence(),
+				Evidence: &voiceproto.InputEvidence{
+					Source:      "gemini_input_transcription",
+					Unavailable: true,
+				},
 			}, nil
 		}
 
@@ -524,7 +329,12 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 				}
 				audioBuf.Reset()
 				transcriptParts = nil
-				return voiceproto.ProviderPlan{}, nil
+				return voiceproto.ProviderPlan{
+					Evidence: &voiceproto.InputEvidence{
+						Source:      "gemini_input_transcription",
+						Unavailable: true,
+					},
+				}, nil
 			}
 
 			if req.UtteranceID != "" {
@@ -534,7 +344,13 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 					a.markMissingAudio(req.UtteranceID, ErrReceiptAudioMissing)
 				}
 			}
-			return voiceproto.ProviderPlan{DirectReply: replyText}, nil
+			return voiceproto.ProviderPlan{
+				DirectReply: replyText,
+				Evidence: &voiceproto.InputEvidence{
+					Source:      "gemini_input_transcription",
+					Unavailable: true,
+				},
+			}, nil
 		}
 	}
 }
@@ -1023,7 +839,6 @@ func (a *Adapter) ensureConnectedLocked(ctx context.Context) error {
 
 	conn.SetReadLimit(a.cfg.MaxWSReadBytes)
 	a.conn = conn
-	a.reader = startConnReader(conn)
 	a.expectTrailingToolTurnComplete = false
 
 	// Send BidiGenerateContent setup frame and wait for setupComplete.
@@ -1047,12 +862,6 @@ func (a *Adapter) ensureConnectedLocked(ctx context.Context) error {
 func (a *Adapter) resetConnLocked() {
 	a.expectTrailingToolTurnComplete = false
 	a.clearCaches()
-	if a.reader != nil {
-		a.reader.stopAndJoin()
-		a.reader = nil
-		a.conn = nil
-		return
-	}
 	if a.conn != nil {
 		_ = a.conn.Close()
 		a.conn = nil
@@ -1124,101 +933,27 @@ func (a *Adapter) writeJSONLocked(ctx context.Context, payload any) error {
 }
 
 func (a *Adapter) readEnvelopeLocked(ctx context.Context) (serverEnvelope, error) {
-	if a.conn == nil || a.reader == nil {
+	if a.conn == nil {
 		return serverEnvelope{}, errors.New("connection is not open")
 	}
 	if err := ctx.Err(); err != nil {
 		return serverEnvelope{}, err
 	}
 	deadline, fromCtx := a.effectiveDeadline(ctx)
-	wait := time.Until(deadline)
-	a.lastOpDeadline, a.lastOpFromCtx = wait, fromCtx
-	if wait <= 0 {
+	a.lastOpDeadline, a.lastOpFromCtx = time.Until(deadline), fromCtx
+	if err := a.conn.SetReadDeadline(deadline); err != nil {
 		a.resetConnLocked()
-		return serverEnvelope{}, context.DeadlineExceeded
+		return serverEnvelope{}, err
 	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-
-	env, err, timedOut := a.reader.readNext(ctx, timer.C)
-	if timedOut {
-		a.resetConnLocked()
-		return serverEnvelope{}, context.DeadlineExceeded
-	}
+	stopWatch := a.watchContextCancel(ctx, a.conn)
+	var env serverEnvelope
+	err := a.conn.ReadJSON(&env)
+	stopWatch()
 	if err != nil {
 		a.resetConnLocked()
 		return serverEnvelope{}, classifyIOError(ctx, err, fromCtx)
 	}
 	return env, nil
-}
-
-// drainInputEvidenceLocked reads trailing envelopes after toolCall via the
-// non-blocking per-connection reader until final inputTranscription arrives or
-// EvidenceWaitTimeout elapses. Because no read deadline is set on the
-// WebSocket, a drain timeout keeps a.conn alive so RespondToReceipt succeeds
-// on the same session; closeTurnWindow(false) marks the next turn's evidence
-// Unavailable (fail closed) without forcing a reconnect.
-func (a *Adapter) drainInputEvidenceLocked(ctx context.Context, evKey voiceproto.EvidenceTurnKey, bucket *voiceproto.EvidenceBucket, toolCallAt time.Time) error {
-	if a.conn == nil || a.reader == nil {
-		return nil
-	}
-	drainDeadline := toolCallAt.Add(a.cfg.EvidenceWaitTimeout)
-	fromCtx := false
-	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(drainDeadline) {
-		drainDeadline = ctxDeadline
-		fromCtx = true
-	}
-	wait := time.Until(drainDeadline)
-	if wait <= 0 {
-		if fromCtx {
-			bucket.Cancel()
-			a.resetConnLocked()
-			return context.DeadlineExceeded
-		}
-		return nil
-	}
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-
-	for !bucket.HasFinal() {
-		env, err, timedOut := a.reader.readNext(ctx, timer.C)
-		if timedOut {
-			if fromCtx {
-				bucket.Cancel()
-				a.resetConnLocked()
-				return context.DeadlineExceeded
-			}
-			// Normal drain timeout: keep a.conn alive for RespondToReceipt.
-			return nil
-		}
-		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				bucket.Cancel()
-				a.resetConnLocked()
-				return ctxErr
-			}
-			a.resetConnLocked()
-			return nil
-		}
-		if env.GoAway != nil {
-			bucket.Cancel()
-			a.resetConnLocked()
-			return errors.New("gemini live: server sent goAway during input evidence drain")
-		}
-		if env.ServerContent != nil {
-			if env.ServerContent.TurnComplete {
-				a.expectTrailingToolTurnComplete = false
-			}
-			if it := env.ServerContent.InputTranscription; it != nil {
-				_ = bucket.AddInput(evKey, "", it.Text, it.Finished, time.Now())
-				if bucket.HasFinal() {
-					bucket.SetProposalToFinalWait(time.Since(toolCallAt))
-					return nil
-				}
-			}
-		}
-	}
-	return nil
 }
 
 func (a *Adapter) effectiveDeadline(ctx context.Context) (time.Time, bool) {

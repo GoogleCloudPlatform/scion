@@ -242,6 +242,13 @@ func (b *EvidenceBucket) HasFinal() bool {
 	return b.hasFinal
 }
 
+// IsUnavailable reports whether the bucket has been marked Unavailable.
+func (b *EvidenceBucket) IsUnavailable() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.unavailable
+}
+
 // Dropped returns a snapshot of content-free drop counters.
 func (b *EvidenceBucket) Dropped() EvidenceDropCounts {
 	b.mu.Lock()

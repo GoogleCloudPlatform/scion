@@ -221,12 +221,6 @@ type Config struct {
 	// Defaults to DefaultTurnTimeout.
 	TurnTimeout time.Duration
 
-	// EvidenceWaitTimeout optionally bounds how long PlanUtterance drains for
-	// final serverContent.inputTranscription after a toolCall arrives (design
-	// §2.2, O4 provisional parameter). Zero collects any input transcription
-	// that arrives before toolCall without draining afterward.
-	EvidenceWaitTimeout time.Duration
-
 	// RequireTLS rejects plaintext ws:// endpoints (including loopback).
 	// Production Hub wiring sets this to true; offline loopback tests leave it false.
 	RequireTLS bool

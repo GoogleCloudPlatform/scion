@@ -56,10 +56,14 @@ type Metrics struct {
 
 const maxReaderQueue = 64
 
+var errReaderQueueOverflow = fmt.Errorf("%w: upstream event queue overflow", voiceproto.ErrProviderUnavailable)
+
 // connReader owns all ReadJSON calls for one primary WebSocket connection using
 // mutex-guarded bounded state (never a blocking channel send) so stopAndJoin on
-// resetConnLocked/Close can never deadlock even under a flooded unread backlog,
-// and evidence drain timeouts never set a read deadline on the WebSocket.
+// resetConnLocked/Close can never deadlock. Overflow never drops frames silently:
+// exceeding maxReaderQueue records a terminal overflow error and exits the reader
+// goroutine so in-turn reads fail closed and between-turn reads mark the next
+// turn Unavailable and reset the connection.
 type connReader struct {
 	conn   *websocket.Conn
 	mu     sync.Mutex
@@ -95,13 +99,15 @@ func startConnReader(conn *websocket.Conn) *connReader {
 				return
 			}
 			if len(r.queue) >= maxReaderQueue {
-				// Tail-drop excess unread frames without blocking so earlier
-				// control frames at the head (e.g. response.done) are preserved
-				// and stopAndJoin never deadlocks under a flood.
+				// Never silently drop frames: record terminal overflow error,
+				// wake any waiting consumer, and exit cleanly without blocking.
 				r.overflowed = true
-			} else {
-				r.queue = append(r.queue, ev)
+				r.err = errReaderQueueOverflow
+				r.signalLocked()
+				r.mu.Unlock()
+				return
 			}
+			r.queue = append(r.queue, ev)
 			r.signalLocked()
 			r.mu.Unlock()
 		}
@@ -315,6 +321,14 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 		a.resetConnLocked()
 	}
 
+	// Between-turn reader overflow: fail closed (mark turn Unavailable) and
+	// reset the connection before starting the new turn.
+	priorOverflow := false
+	if a.reader != nil && a.reader.consumeOverflow() {
+		priorOverflow = true
+		a.resetConnLocked()
+	}
+
 	if err := a.ensureConnectedLocked(ctx); err != nil {
 		return voiceproto.ProviderPlan{}, a.tagPlanPhase(ctx, voiceproto.PlanPhaseSetup, err)
 	}
@@ -371,7 +385,7 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 		currentItemID    string
 	)
 	evBucket.RequireItemBinding()
-	if a.reader != nil && a.reader.consumeOverflow() {
+	if priorOverflow {
 		evBucket.MarkUnavailable()
 	}
 	defer func() {
@@ -1506,7 +1520,7 @@ func (a *Adapter) drainInputEvidenceLocked(ctx context.Context, evKey voiceproto
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 
-	for !bucket.HasFinal() {
+	for !bucket.HasFinal() && !bucket.IsUnavailable() {
 		ev, err, timedOut := a.reader.readNext(ctx, timer.C)
 		if timedOut {
 			if fromCtx {

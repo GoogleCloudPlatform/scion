@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -1092,6 +1093,201 @@ func TestOpenAIEvidence_FloodedReaderResetCloseNoDeadlockAndNoLeak(t *testing.T)
 		case <-done:
 		case <-time.After(2 * time.Second):
 			t.Fatal("concurrent RespondToReceipt + Close deadlocked on flooded connReader")
+		}
+	})
+}
+
+// TestOpenAIEvidence_ReaderOverflowFailsClosed verifies that connReader never
+// silently drops frames on overflow:
+//  1. White-box: flooding > maxReaderQueue frames with no consumer surfaces
+//     errReaderQueueOverflow (wrapping ErrProviderUnavailable) instead of
+//     hanging or dropping a trailing response.done.
+//  2. Between-turn: unread overflow after Turn 1 marks Turn 2 Unavailable and
+//     resets the connection cleanly.
+func TestOpenAIEvidence_ReaderOverflowFailsClosed(t *testing.T) {
+	t.Run("whitebox_overflow_surfaces_terminal_error_and_exits_reader", func(t *testing.T) {
+		upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			for i := range maxReaderQueue + 10 {
+				if err := conn.WriteJSON(map[string]any{
+					"type":  "conversation.item.input_audio_transcription.delta",
+					"delta": fmt.Sprintf("tok%d", i),
+				}); err != nil {
+					return
+				}
+			}
+			_ = conn.WriteJSON(map[string]any{
+				"type":     "response.done",
+				"response": map[string]any{"id": "resp_lost", "status": "completed"},
+			})
+			// Keep connection open until client closes.
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}))
+		defer srv.Close()
+
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatalf("Dial: %v", err)
+		}
+		reader := startConnReader(conn)
+		defer reader.stopAndJoin()
+
+		// Wait for reader goroutine to hit overflow and exit without blocking.
+		select {
+		case <-reader.done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("reader goroutine did not exit on queue overflow")
+		}
+
+		// Drain the 64 queued frames and verify the terminal overflow error is surfaced.
+		var gotErr error
+		readCount := 0
+		for range maxReaderQueue + 5 {
+			_, err, timedOut := reader.readNext(context.Background(), nil)
+			if timedOut {
+				t.Fatal("unexpected timeout draining reader")
+			}
+			if err != nil {
+				gotErr = err
+				break
+			}
+			readCount++
+		}
+		if readCount != maxReaderQueue {
+			t.Fatalf("readCount before overflow error = %d, want %d", readCount, maxReaderQueue)
+		}
+		if !errors.Is(gotErr, voiceproto.ErrProviderUnavailable) {
+			t.Fatalf("overflow error = %v, want wrapping ErrProviderUnavailable", gotErr)
+		}
+	})
+
+	t.Run("between_turn_overflow_marks_next_turn_unavailable_and_resets_conn", func(t *testing.T) {
+		dir := []voiceproto.DirectoryAgent{
+			{AgentID: "build", Project: "atlas", DisplayName: "Build", Role: "build", Allowed: true},
+		}
+		pcm := makeDeterministicPCM(0x24681357, voiceproto.DefaultAudioFormat(), 2)
+
+		upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+		var mu sync.Mutex
+		connCount := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			mu.Lock()
+			connCount++
+			myConn := connCount
+			mu.Unlock()
+
+			_ = conn.WriteJSON(map[string]any{"type": "session.created", "session": map[string]any{"type": "realtime"}})
+			for {
+				var raw map[string]json.RawMessage
+				if err := conn.ReadJSON(&raw); err != nil {
+					return
+				}
+				var evType string
+				_ = json.Unmarshal(raw["type"], &evType)
+				switch evType {
+				case "session.update":
+					_ = conn.WriteJSON(map[string]any{
+						"type": "session.updated",
+						"session": map[string]any{
+							"type": "realtime",
+							"audio": map[string]any{
+								"input": map[string]any{
+									"format":         map[string]any{"type": "audio/pcm", "rate": 24000},
+									"turn_detection": nil,
+								},
+							},
+						},
+					})
+				case "input_audio_buffer.commit":
+					itemID := fmt.Sprintf("item_conn_%d", myConn)
+					_ = conn.WriteJSON(map[string]any{"type": "input_audio_buffer.committed", "item_id": itemID})
+					if myConn == 2 {
+						_ = conn.WriteJSON(map[string]any{
+							"type":       "conversation.item.input_audio_transcription.completed",
+							"item_id":    itemID,
+							"transcript": "Tell Build in Atlas the test passed",
+						})
+					}
+				case "response.create":
+					if myConn == 1 {
+						// Turn 1: DirectReply, then flood > maxReaderQueue unread events.
+						_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "resp_c1"}})
+						_ = conn.WriteJSON(map[string]any{"type": "response.output_text.done", "response_id": "resp_c1", "text": "Which agent should I contact?"})
+						_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "resp_c1", "status": "completed"}})
+						for i := range maxReaderQueue + 20 {
+							if err := conn.WriteJSON(map[string]any{
+								"type":    "conversation.item.input_audio_transcription.delta",
+								"item_id": "item_conn_1",
+								"delta":   fmt.Sprintf("tok%d", i),
+							}); err != nil {
+								return
+							}
+						}
+					} else {
+						argsJSON := `{"target_hint":"build","project_hint":"atlas","body":"the test passed"}`
+						_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "resp_c2"}})
+						_ = conn.WriteJSON(map[string]any{
+							"type": "response.done",
+							"response": map[string]any{
+								"id": "resp_c2", "status": "completed",
+								"output": []map[string]any{{
+									"id": "item_fc2", "type": "function_call", "call_id": "call_c2",
+									"name": sendAgentMessageToolName, "arguments": argsJSON,
+								}},
+							},
+						})
+					}
+				}
+			}
+		}))
+		defer srv.Close()
+
+		adapter, err := NewAdapter(Config{
+			EndpointURL:      "ws" + strings.TrimPrefix(srv.URL, "http"),
+			CredentialLookup: StaticCredentialLookup("test-key"),
+			Directory:        dir,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		defer func() { _ = adapter.Close() }()
+
+		if _, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u1", RequestID: "r1", AudioPCM16: pcm, AudioFormat: voiceproto.DefaultAudioFormat(),
+		}); err != nil {
+			t.Fatalf("turn 1 PlanUtterance: %v", err)
+		}
+		// Wait for the between-turn flood to overflow the reader queue.
+		time.Sleep(30 * time.Millisecond)
+
+		plan2, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u2", RequestID: "r2", AudioPCM16: pcm, AudioFormat: voiceproto.DefaultAudioFormat(),
+		})
+		if err != nil {
+			t.Fatalf("turn 2 PlanUtterance: %v", err)
+		}
+		if plan2.Evidence == nil || !plan2.Evidence.Unavailable || plan2.Evidence.Final || plan2.Evidence.Text != "" {
+			t.Fatalf("turn 2 Evidence = %+v, want Unavailable=true Final=false Text='' after prior overflow", plan2.Evidence)
+		}
+		mu.Lock()
+		gotConns := connCount
+		mu.Unlock()
+		if gotConns != 2 {
+			t.Fatalf("connection count = %d, want 2 (reset on overflow)", gotConns)
 		}
 	})
 }

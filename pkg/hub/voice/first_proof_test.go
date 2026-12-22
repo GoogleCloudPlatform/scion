@@ -35,9 +35,12 @@ import (
 // offline mock Gemini Live server with both autoTurns=false and autoTurns=true
 // (design §6.1, §6.2; ptone/scion#12555).
 //
-// Note: ProviderModeOpenAI hub wiring lives on unmerged scion/vm-openai-p2;
-// OpenAI paired A/B tests run at the adapter loopback + Session layer in
-// pkg/voiceproto/openai/evidence_test.go.
+// Note: Gemini input evidence is currently Unavailable on every turn pending
+// a voice-mode-designer decision on itemless attribution (so Case A cannot be
+// grounded on Gemini until that lands; it dispatches here only because evidence
+// is non-enforcing, while Case B stays skipped-to-G3a). ProviderModeOpenAI hub
+// wiring lives on unmerged scion/vm-openai-p2; OpenAI paired A/B tests run at
+// the adapter loopback + Session layer in pkg/voiceproto/openai/evidence_test.go.
 func TestFirstProofAndPairedAB_HubGemini(t *testing.T) {
 	for _, autoTurns := range []bool{false, true} {
 		label := "autoTurns_false"
