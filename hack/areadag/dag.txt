@@ -64,6 +64,7 @@ leaf        trigger/source          # imports hubfire
 leaf        unitdrift               # imported by maintenance
 leaf        versionskew
 
+area        agentinterrupt
 area        analyticsexport
 area        appbinding projecttransfer
 area        artifactapps

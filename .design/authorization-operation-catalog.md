@@ -1492,6 +1492,8 @@
 |------|--------|---------|
 | http_route | POST | `/api/v1/agents/{id}/message` |
 | http_route | POST | `/api/v1/projects/{projectId}/agents/{id}/message` |
+| http_route | POST | `/api/v1/agents/{id}/interrupt` |
+| http_route | POST | `/api/v1/projects/{projectId}/agents/{id}/interrupt` |
 
 **Principals:** `user`, `agent`, `agent_delegated`
 

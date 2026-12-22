@@ -35,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/agentinterrupt"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/gitidentity"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/versionskew"
@@ -97,6 +98,20 @@ func (c *HTTPRuntimeBrokerClient) DeleteAgent(ctx context.Context, brokerID, bro
 
 func (c *HTTPRuntimeBrokerClient) MessageAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID, message string, interrupt bool, structuredMsg *messages.StructuredMessage) error {
 	return c.transport.MessageAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, message, interrupt, structuredMsg)
+}
+
+func (c *HTTPRuntimeBrokerClient) InterruptAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, cancelStatusRelay bool) error {
+	return c.transport.InterruptAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, cancelStatusRelay)
+}
+
+// AgentInterruptDispatcher is the optional interface implemented by
+// AgentDispatcher implementations that support message-free interrupt dispatch.
+type AgentInterruptDispatcher interface {
+	DispatchAgentInterrupt(ctx context.Context, agent *store.Agent, cancelStatusRelay bool) error
+}
+
+type interruptBrokerClient interface {
+	InterruptAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, cancelStatusRelay bool) error
 }
 
 // ExecuteKeys dispatches a typed keys request to a runtime broker's dedicated
@@ -6101,6 +6116,27 @@ func (d *HTTPAgentDispatcher) DispatchAgentMessage(ctx context.Context, agent *s
 		}
 	}
 	return err
+}
+
+// DispatchAgentInterrupt sends a message-free interrupt request to the agent's
+// assigned runtime broker.
+func (d *HTTPAgentDispatcher) DispatchAgentInterrupt(ctx context.Context, agent *store.Agent, cancelStatusRelay bool) error {
+	if agent.RuntimeBrokerID == "" {
+		return fmt.Errorf("%w: agent %s has no assigned runtime broker", agentinterrupt.ErrBrokerUnavailable, agent.Slug)
+	}
+	if err := d.placementBackstop(ctx, agent); err != nil {
+		return err
+	}
+	ctx = withRecordedRuntime(ctx, agent.Runtime)
+	endpoint, err := d.getBrokerEndpoint(ctx, agent.RuntimeBrokerID)
+	if err != nil {
+		return fmt.Errorf("%w: %w", agentinterrupt.ErrBrokerUnavailable, err)
+	}
+	ic, ok := d.client.(interruptBrokerClient)
+	if !ok {
+		return fmt.Errorf("%w: runtime broker client does not support interrupt", agentinterrupt.ErrBrokerUnavailable)
+	}
+	return ic.InterruptAgent(ctx, agent.RuntimeBrokerID, endpoint, agent.Slug, agent.ProjectID, cancelStatusRelay)
 }
 
 type noCrossNodeForwardKey struct{}

@@ -1441,6 +1441,10 @@ var bearerMatrixPositiveServerErrors = map[liveInventoryKey]bearerMatrixPositive
 		http.StatusServiceUnavailable, "the test server configures no agent dispatcher"},
 	{"agent.lifecycle.exec", http.MethodPost, "/api/v1/projects/{projectId}/agents/{id}/exec"}: {
 		http.StatusServiceUnavailable, "the test server configures no agent dispatcher"},
+	{"agent.action.message", http.MethodPost, "/api/v1/agents/{id}/interrupt"}: {
+		http.StatusServiceUnavailable, "the test server configures no agent dispatcher"},
+	{"agent.action.message", http.MethodPost, "/api/v1/projects/{projectId}/agents/{id}/interrupt"}: {
+		http.StatusServiceUnavailable, "the test server configures no agent dispatcher"},
 	{"project.messagelogs.read", http.MethodGet, "/api/v1/projects/{id}/message-logs"}: {
 		http.StatusNotImplemented, "the test server configures no log query service"},
 	// project.metrics.read (GET /api/v1/projects/{id}/metrics) and

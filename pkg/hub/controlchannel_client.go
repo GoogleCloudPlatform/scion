@@ -33,6 +33,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agentkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/agentinterrupt"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/wsprotocol"
@@ -309,6 +310,40 @@ func (c *ControlChannelBrokerClient) MessageAgent(ctx context.Context, brokerID,
 
 	_, err = c.doRequest(ctx, brokerID, "POST", path, query, body)
 	return err
+}
+
+// InterruptAgent sends a message-free interrupt to an agent via control channel.
+func (c *ControlChannelBrokerClient) InterruptAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, cancelStatusRelay bool) error {
+	_ = brokerEndpoint
+	path := fmt.Sprintf("/api/v1/agents/%s/interrupt", url.PathEscape(agentID))
+	query := ""
+	if projectID != "" {
+		query = "projectId=" + url.QueryEscape(projectID)
+	}
+	query = withRecordedRuntimeQuery(ctx, query)
+
+	body, err := json.Marshal(struct {
+		ProjectID         string `json:"project_id,omitempty"`
+		CancelStatusRelay bool   `json:"cancel_status_relay,omitempty"`
+	}{
+		ProjectID:         projectID,
+		CancelStatusRelay: cancelStatusRelay,
+	})
+	if err != nil {
+		return err
+	}
+
+	resp, err := c.doRequestRaw(ctx, brokerID, "POST", path, query, body)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode == http.StatusUnprocessableEntity {
+		return fmt.Errorf("%w: runtime broker %s returned status 422", agentinterrupt.ErrUnsupported, brokerID)
+	}
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("runtime broker %s returned status %d: %s", brokerID, resp.StatusCode, string(resp.Body))
+	}
+	return nil
 }
 
 // ExecuteKeys dispatches a typed keys request to a runtime broker's dedicated
@@ -1097,6 +1132,23 @@ func (c *HybridBrokerClient) MessageAgent(ctx context.Context, brokerID, brokerE
 		return errMessageForward
 	default:
 		return ErrMessageDeferred
+	}
+}
+
+// InterruptAgent sends a message-free interrupt to an agent via control channel
+// or direct HTTP, returning ErrBrokerUnavailable when no route is available.
+func (c *HybridBrokerClient) InterruptAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, cancelStatusRelay bool) error {
+	switch c.route(ctx, brokerID, brokerEndpoint) {
+	case routeLocal:
+		return c.controlChannel.InterruptAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, cancelStatusRelay)
+	case routeHTTP:
+		ic, ok := c.httpClient.(interruptBrokerClient)
+		if !ok {
+			return agentinterrupt.ErrBrokerUnavailable
+		}
+		return ic.InterruptAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, cancelStatusRelay)
+	default:
+		return agentinterrupt.ErrBrokerUnavailable
 	}
 }
 

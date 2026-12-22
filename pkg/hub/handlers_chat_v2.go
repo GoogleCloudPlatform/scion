@@ -63,6 +63,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/agentinterrupt"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/apierr"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/webchat"
@@ -5911,6 +5912,7 @@ func (s *Server) handleSpaceMembers(w http.ResponseWriter, r *http.Request, proj
 	// and access constraints load once instead of once per agent. Every
 	// decision still runs, and is audited, individually.
 	attachCtx := withAuthzInputMemo(ctx)
+	harnessMemo := newHarnessTypeMemo()
 	now := time.Now()
 	seesDeletionDetail := callerSeesDeletionDetail(ctx)
 	avatarsByID := resolveAvatarsForStoreAgents(ctx, s, projectAgents)
@@ -5939,6 +5941,11 @@ func (s *Server) handleSpaceMembers(w http.ResponseWriter, r *http.Request, proj
 		// rather than offering a control the server will refuse.
 		entry.CanAttach = s.authzService.CheckAccess(
 			attachCtx, user, agentResource(a), ActionAttach).Allowed
+		if !isManagedAgentRuntime(a.Runtime) && a.DeletedAt.IsZero() &&
+			agentinterrupt.IsHarnessInterruptible(s.effectiveAgentHarnessTypeMemo(ctx, a, harnessMemo)) {
+			allowed, _, _ := s.authorizeAgentMessage(attachCtx, user, a, false)
+			entry.CanInterrupt = allowed
+		}
 		switch {
 		case !a.LastActivityEvent.IsZero():
 			entry.LastActivityEvent = a.LastActivityEvent.UTC().Format(time.RFC3339)
@@ -7561,6 +7568,11 @@ type chatAgentMemberEntry struct {
 	// cannot distinguish "not allowed" from "field absent", and the control it
 	// gates stays visible — which is the exact case this field exists for.
 	CanAttach bool `json:"canAttach"`
+	// CanInterrupt reports whether the requesting user may send a message-free
+	// interrupt to this agent: non-managed runtime, non-deleted, interrupt-capable
+	// harness, and authorizeAgentMessage allowed. Deliberately NOT omitempty for
+	// the same reason as CanAttach.
+	CanInterrupt bool `json:"canInterrupt"`
 	// Avatar is the resolved Hub-managed agent avatar assignment when Hub agent
 	// avatars are enabled; omitted when avatars are off or the pack is missing.
 	Avatar *store.ResolvedAgentAvatar `json:"avatar,omitempty"`
