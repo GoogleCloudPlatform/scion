@@ -337,9 +337,9 @@ type Session struct {
 	outboundFrames   []AudioFrame
 	// outboundOrder records the emit order of outboundMessages and
 	// outboundFrames: true marks a binary frame, false a control message.
-	outboundOrder    []bool
-	pendingReplyAcks []ReplyAckEvent
-	timeline         []TimelineEvent
+	outboundOrder        []bool
+	pendingReplyAcks     []ReplyAckEvent
+	timeline             []TimelineEvent
 	outboundHookID       uint64
 	onOutboundReady      func()
 	evidenceObserver     EvidenceObserver
@@ -380,20 +380,20 @@ func NewSession(provider Provider, dispatcher Dispatcher, cfg SessionConfig) *Se
 	}
 	now := clk()
 	return &Session{
-		sessionID:          sid,
-		provider:           provider,
-		dispatcher:         dispatcher,
-		clock:              clk,
-		startedAt:          now,
-		lastActivity:       now,
-		idleTimeout:        idle,
-		creditWindowFrames: cw,
-		audioFormat:        DefaultAudioFormat(),
-		maxTimelineEvents:  cfg.MaxTimelineEvents,
-		maxRetainedReplies: cfg.MaxRetainedReplies,
-		maxUtteranceBytes:  maxUtteranceBytes,
-		feedCorrelation:    cfg.FeedCorrelation,
-		turnNotify:         make(chan struct{}, 1),
+		sessionID:            sid,
+		provider:             provider,
+		dispatcher:           dispatcher,
+		clock:                clk,
+		startedAt:            now,
+		lastActivity:         now,
+		idleTimeout:          idle,
+		creditWindowFrames:   cw,
+		audioFormat:          DefaultAudioFormat(),
+		maxTimelineEvents:    cfg.MaxTimelineEvents,
+		maxRetainedReplies:   cfg.MaxRetainedReplies,
+		maxUtteranceBytes:    maxUtteranceBytes,
+		feedCorrelation:      cfg.FeedCorrelation,
+		turnNotify:           make(chan struct{}, 1),
 		maxQueuedTurns:       cfg.MaxQueuedTurns,
 		maxQueuedBytes:       cfg.MaxQueuedTurnBytes,
 		evidenceObserver:     cfg.EvidenceObserver,
