@@ -39,6 +39,7 @@ type Deps struct {
 	ArtifactStore    func() artifacts.Store
 	FeatureEnabled   func() bool
 	Transport        AppReferenceTransport
+	ExecTransport    AppExecTransport
 	RevalidateViewer func(ctx context.Context, projectID, ownerAgentID string, snap artifacts.AppAuthoritySnapshot) (allowed bool, temporaryErr error)
 	EvaluatePolicy   func(ctx context.Context, projectID, ownerAgentID, action, canonicalInputJSON string, snap artifacts.AppAuthoritySnapshot) error
 	OnRequestChanged func(requestID string)
@@ -57,8 +58,9 @@ type Dispatcher struct {
 	deps    Deps
 	nudgeCh chan struct{}
 
-	mu        sync.RWMutex
-	transport AppReferenceTransport
+	mu            sync.RWMutex
+	transport     AppReferenceTransport
+	execTransport AppExecTransport
 }
 
 // NewDispatcher creates a Dispatcher from deps.
@@ -80,10 +82,35 @@ func NewDispatcher(deps Deps) *Dispatcher {
 		t = UnconfiguredTransport{}
 	}
 	return &Dispatcher{
-		deps:      deps,
-		nudgeCh:   make(chan struct{}, 1),
-		transport: t,
+		deps:          deps,
+		nudgeCh:       make(chan struct{}, 1),
+		transport:     t,
+		execTransport: deps.ExecTransport,
 	}
+}
+
+// SetExecTransport replaces the AppExecTransport at runtime.
+func (d *Dispatcher) SetExecTransport(t AppExecTransport) {
+	d.mu.Lock()
+	d.execTransport = t
+	d.mu.Unlock()
+}
+
+func (d *Dispatcher) getExecTransport() AppExecTransport {
+	d.mu.RLock()
+	t := d.execTransport
+	d.mu.RUnlock()
+	return t
+}
+
+// ResolveExecTarget delegates to the installed AppExecTransport so admission
+// checks can verify non-shell exec capability before admitting a handled action.
+func (d *Dispatcher) ResolveExecTarget(ctx context.Context, projectID, agentID string) (TargetPlacement, error) {
+	et := d.getExecTransport()
+	if et == nil {
+		return TargetPlacement{AgentID: agentID, ProjectID: projectID, Running: false, Compatible: false}, nil
+	}
+	return et.ResolveExecTarget(ctx, projectID, agentID)
 }
 
 // SetTransport replaces the AppReferenceTransport at runtime (used by Slice 2
@@ -157,6 +184,32 @@ func (d *Dispatcher) auditLog(ctx context.Context, principalID, operation, actio
 	)
 }
 
+func (d *Dispatcher) auditExecLog(ctx context.Context, principalID, operation, action, argvDigest, execOutcome string, exitCode *int, durationMS int64, disposition string) {
+	log := d.deps.Logger
+	if log == nil {
+		log = slog.Default()
+	}
+	// Content-free audit: never log raw argv, viewer input, output, or stdio.
+	attrs := []any{
+		"principal", principalID,
+		"operation", operation,
+		"action", action,
+		"argv_digest", argvDigest,
+		"time", d.now().UTC().Format(time.RFC3339),
+		"disposition", disposition,
+	}
+	if execOutcome != "" {
+		attrs = append(attrs, "exec_outcome", execOutcome)
+	}
+	if exitCode != nil {
+		attrs = append(attrs, "exit_code", *exitCode)
+	}
+	if durationMS > 0 {
+		attrs = append(attrs, "duration_ms", durationMS)
+	}
+	log.InfoContext(ctx, "artifact_app_audit", attrs...)
+}
+
 // Nudge wakes the background dispatcher loop promptly after a request is
 // admitted.
 func (d *Dispatcher) Nudge(_ string) {
@@ -183,6 +236,7 @@ func (d *Dispatcher) Run(ctx context.Context) {
 			_ = d.DispatchEligibleOnce(ctx)
 		case <-dispatchTicker.C:
 			_ = d.DispatchEligibleOnce(ctx)
+			_ = d.PollSentExecOnce(ctx)
 		case <-sweepTicker.C:
 			_, _ = d.SweepOnce(ctx)
 		}
@@ -323,6 +377,15 @@ func (d *Dispatcher) DispatchTargetOnce(ctx context.Context, targetAgentID strin
 		return nil
 	}
 
+	// Look up whether this action has a registered deterministic exec handler
+	// before checking runtime compatibility so handled actions fail closed and
+	// never fall back to LLM delivery.
+	execHandler, herr := st.ResolveAppHandler(ctx, req.ArtifactID, req.Action)
+	if herr != nil && !errors.Is(herr, artifacts.ErrNotFound) {
+		_, _ = st.DeferAppRequestClaim(ctx, req.ID, req.LeaseID, d.now().Add(defaultDeferBackoff))
+		return herr
+	}
+
 	// A definitely stopped target fails accepted work without waking it.
 	if !placement.Running {
 		_, _ = st.FailOrCancelAppRequest(ctx, req.ID, req.Revision, artifacts.AppRequestStateFailed, artifacts.AppErrorAgentUnavailable, d.now())
@@ -330,7 +393,41 @@ func (d *Dispatcher) DispatchTargetOnce(ctx context.Context, targetAgentID strin
 		d.auditLog(ctx, req.ViewerID, "dispatch", req.Action, "failed_agent_unavailable")
 		return nil
 	}
-	if !placement.Compatible {
+
+	if execHandler != nil {
+		if execHandler.OwnerAgentID != targetAgentID || execHandler.ProjectID != appVer.ProjectID {
+			_, _ = st.FailOrCancelAppRequest(ctx, req.ID, req.Revision, artifacts.AppRequestStateCanceled, artifacts.AppErrorAppInvalidated, d.now())
+			d.notifyChanged(req.ID)
+			d.auditLog(ctx, req.ViewerID, "dispatch", req.Action, "canceled_handler_owner_mismatch")
+			return nil
+		}
+		execTransport := d.getExecTransport()
+		if execTransport == nil {
+			_, _ = st.FailOrCancelAppRequest(ctx, req.ID, req.Revision, artifacts.AppRequestStateFailed, artifacts.AppErrorAgentUnavailable, d.now())
+			d.notifyChanged(req.ID)
+			d.auditExecLog(ctx, req.ViewerID, "exec_dispatch", req.Action, execHandler.ArgvDigest, "", nil, 0, "failed_exec_unconfigured")
+			return nil
+		}
+		execPlacement, eperr := execTransport.ResolveExecTarget(ctx, appVer.ProjectID, targetAgentID)
+		if eperr != nil {
+			_, _ = st.DeferAppRequestClaim(ctx, req.ID, req.LeaseID, d.now().Add(defaultDeferBackoff))
+			return nil
+		}
+		if !execPlacement.Running {
+			_, _ = st.FailOrCancelAppRequest(ctx, req.ID, req.Revision, artifacts.AppRequestStateFailed, artifacts.AppErrorAgentUnavailable, d.now())
+			d.notifyChanged(req.ID)
+			d.auditExecLog(ctx, req.ViewerID, "exec_dispatch", req.Action, execHandler.ArgvDigest, "", nil, 0, "failed_agent_unavailable")
+			return nil
+		}
+		if execPlacement.Held || !execPlacement.Compatible {
+			retryAfter := execPlacement.RetryAfter
+			if retryAfter <= 0 {
+				retryAfter = defaultDeferBackoff
+			}
+			_, _ = st.DeferAppRequestClaim(ctx, req.ID, req.LeaseID, d.now().Add(retryAfter))
+			return nil
+		}
+	} else if !placement.Compatible {
 		retryAfter := placement.RetryAfter
 		if retryAfter <= 0 {
 			retryAfter = defaultDeferBackoff
@@ -375,6 +472,10 @@ func (d *Dispatcher) DispatchTargetOnce(ctx context.Context, targetAgentID strin
 			_, _ = st.DeferAppRequestClaim(ctx, req.ID, req.LeaseID, d.now().Add(defaultDeferBackoff))
 			return nil
 		}
+	}
+
+	if execHandler != nil {
+		return d.dispatchExecHandler(ctx, st, req, appVer, placement, execHandler)
 	}
 
 	expiresAt := req.Deadline
@@ -441,6 +542,160 @@ func (d *Dispatcher) DispatchTargetOnce(ctx context.Context, targetAgentID strin
 		if updated && failed {
 			d.notifyChanged(req.ID)
 			d.auditLog(ctx, req.ViewerID, "dispatch", req.Action, "failed_delivery_exhausted")
+		}
+	}
+	return nil
+}
+
+func (d *Dispatcher) dispatchExecHandler(ctx context.Context, st artifacts.Store, req *artifacts.AppRequest, appVer *artifacts.AppVersion, placement TargetPlacement, handler *artifacts.AppHandler) error {
+	execTransport := d.getExecTransport()
+	if execTransport == nil {
+		_, _ = st.FailClaimedAppRequest(ctx, req.ID, req.LeaseID, artifacts.AppErrorAgentUnavailable, d.now())
+		d.notifyChanged(req.ID)
+		return nil
+	}
+
+	now := d.now()
+	notAfter := now.Add(30 * time.Second)
+	if req.Deadline.Before(notAfter) {
+		notAfter = req.Deadline
+	}
+	if req.LeaseUntil != nil && req.LeaseUntil.Before(notAfter) {
+		notAfter = *req.LeaseUntil
+	}
+
+	timeoutS := handler.TimeoutS
+	if timeoutS <= 0 {
+		timeoutS = artifacts.DefaultAppHandlerTimeoutS
+	}
+	if timeoutS > artifacts.MaxAppHandlerTimeoutS {
+		timeoutS = artifacts.MaxAppHandlerTimeoutS
+	}
+	if rem := int(req.Deadline.Sub(now).Seconds()); rem < timeoutS {
+		if rem < artifacts.MinAppHandlerTimeoutS {
+			rem = artifacts.MinAppHandlerTimeoutS
+		}
+		timeoutS = rem
+	}
+
+	workdir := handler.Workdir
+	if workdir == "" {
+		workdir = artifacts.DefaultAppHandlerWorkdir
+	}
+
+	execReq := AppExecDispatch{
+		ProjectID:      appVer.ProjectID,
+		AgentID:        req.TargetAgentID,
+		RunID:          placement.RunID,
+		ArtifactID:     req.ArtifactID,
+		RequestID:      req.ID,
+		DeliveryID:     req.DeliveryID,
+		Action:         req.Action,
+		Seq:            appVer.Seq,
+		Deadline:       req.Deadline.UTC(),
+		NotAfterUnixMS: notAfter.UTC().UnixMilli(),
+		Argv:           handler.Argv,
+		ArgvDigest:     handler.ArgvDigest,
+		Workdir:        workdir,
+		TimeoutS:       timeoutS,
+	}
+
+	dispatchCtx, cancel := context.WithTimeout(ctx, d.deps.DispatchTimeout)
+	outcome, derr := execTransport.StartExec(dispatchCtx, execReq)
+	cancel()
+
+	finishNow := d.now()
+	if derr != nil {
+		outcome = AppExecOutcome{Kind: AppExecAmbiguous}
+	}
+
+	switch outcome.Kind {
+	case AppExecStarted, AppExecAmbiguous:
+		// Transition to sent on both accepted and ambiguous post-send errors
+		// so RecoverExpiredAppLeases never requeues and blindly re-execs the
+		// handler. PollSentExecOnce resolves ambiguous runs via exec-status.
+		disp := "sent"
+		if outcome.Kind == AppExecAmbiguous {
+			disp = "sent_ambiguous"
+		}
+		if updated, _ := st.MarkAppRequestExecSent(ctx, req.ID, req.LeaseID, handler.ArgvDigest, finishNow); updated {
+			d.notifyChanged(req.ID)
+			d.auditExecLog(ctx, req.ViewerID, "exec_dispatch", req.Action, handler.ArgvDigest, "", nil, 0, disp)
+		}
+
+	case AppExecDeferred:
+		retryAfter := outcome.RetryAfter
+		if retryAfter <= 0 {
+			retryAfter = defaultDeferBackoff
+		}
+		_, _ = st.DeferAppRequestClaim(ctx, req.ID, req.LeaseID, finishNow.Add(retryAfter))
+
+	case AppExecPermanentFailure:
+		errCode := outcome.ErrorCode
+		if errCode == "" {
+			errCode = artifacts.AppErrorCannotAnswer
+		}
+		if updated, _ := st.FailClaimedAppRequest(ctx, req.ID, req.LeaseID, errCode, finishNow); updated {
+			d.notifyChanged(req.ID)
+			d.auditExecLog(ctx, req.ViewerID, "exec_dispatch", req.Action, handler.ArgvDigest, "", nil, 0, "failed_"+errCode)
+		}
+
+	default:
+		if updated, _ := st.MarkAppRequestExecSent(ctx, req.ID, req.LeaseID, handler.ArgvDigest, finishNow); updated {
+			d.notifyChanged(req.ID)
+			d.auditExecLog(ctx, req.ViewerID, "exec_dispatch", req.Action, handler.ArgvDigest, "", nil, 0, "sent_ambiguous")
+		}
+	}
+	return nil
+}
+
+// PollSentExecOnce polls AgentExecRunStatus for non-terminal exec-dispatched
+// sent requests so crashed, timed-out, or silent-exit handlers fail promptly
+// with cannot_answer instead of stalling until the 5m deadline. It runs even
+// when hub.artifacts_apps is toggled off mid-run (matching AC18).
+func (d *Dispatcher) PollSentExecOnce(ctx context.Context) error {
+	st := d.store()
+	execTransport := d.getExecTransport()
+	if st == nil || execTransport == nil {
+		return nil
+	}
+	reqs, err := st.ListSentExecAppRequests(ctx, d.deps.BatchSize)
+	if err != nil {
+		return err
+	}
+	for i := range reqs {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		req := &reqs[i]
+		if req.ClaimRunID == "" || req.DeliveryID == "" {
+			continue
+		}
+		pollCtx, cancel := context.WithTimeout(ctx, d.deps.DispatchTimeout)
+		status, perr := execTransport.PollExecStatus(pollCtx, req.TargetAgentID, req.ClaimRunID, req.DeliveryID)
+		cancel()
+		if perr != nil {
+			continue
+		}
+		if status.Running {
+			continue
+		}
+		if !status.Finished && !status.Unknown {
+			continue
+		}
+		// Re-read request before failing to avoid clobbering a fast handler
+		// that already posted a terminal response.
+		cur, gerr := st.GetAppRequest(ctx, req.ArtifactID, req.ID)
+		if gerr != nil || artifacts.IsTerminalAppRequestState(cur.State) {
+			continue
+		}
+		outcomeName := status.Outcome
+		if status.Unknown && outcomeName == "" {
+			outcomeName = "unknown"
+		}
+		if updated, _ := st.FailOrCancelAppRequest(ctx, cur.ID, cur.Revision, artifacts.AppRequestStateFailed, artifacts.AppErrorCannotAnswer, d.now()); updated {
+			d.notifyChanged(cur.ID)
+			d.auditExecLog(ctx, cur.ViewerID, "exec_finish", cur.Action, cur.ExecArgvDigest, outcomeName, status.ExitCode, status.DurationMS, "failed_cannot_answer")
 		}
 	}
 	return nil
