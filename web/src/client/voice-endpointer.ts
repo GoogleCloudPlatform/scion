@@ -47,6 +47,8 @@ export interface EndpointerOptions {
   readonly playbackHangoverMs: number;
   /** At the start of playback, speech cannot start while leakage is measured. */
   readonly playbackCalibrationMs: number;
+  /** Initial ambient-level estimate window; audio is buffered, not dropped, meanwhile. */
+  readonly ambientCalibrationMs: number;
 }
 
 export const DEFAULT_ENDPOINTER_OPTIONS: EndpointerOptions = Object.freeze({
@@ -63,6 +65,7 @@ export const DEFAULT_ENDPOINTER_OPTIONS: EndpointerOptions = Object.freeze({
   playbackMarginDb: 6,
   playbackHangoverMs: 300,
   playbackCalibrationMs: 500,
+  ambientCalibrationMs: 500,
 });
 
 export type EndpointerEvent =
@@ -87,8 +90,28 @@ export type EndpointerEvent =
   | { readonly type: 'long_warning'; readonly atSample: number }
   | { readonly type: 'too_long'; readonly atSample: number };
 
-const FLOOR_ALPHA = 0.05;
 const INITIAL_FLOOR_DB = -60;
+/** Quantile of calibration frame levels taken as ambient (tolerates speech inside the window). */
+const CALIBRATION_QUANTILE = 0.2;
+const MIN_CALIBRATION_FRAMES = 5;
+/** P80-P20 level spread above which the calibration window is taken to contain speech. */
+const SPEECH_SPREAD_DB = 4;
+
+/** Ambient estimate of a sorted level window, or null when its spread says speech is present. */
+function ambientFromLevels(sorted: readonly number[]): number | null {
+  const at = (p: number) => sorted[Math.floor((sorted.length - 1) * p)];
+  if (at(0.8) - at(0.2) > SPEECH_SPREAD_DB) return null;
+  const level = at(CALIBRATION_QUANTILE);
+  // Steady sound louder than any plausible quiet-room ambient is treated as speech, not baseline.
+  if (level > MAX_FLOOR_DB) return null;
+  return Math.max(level, INITIAL_FLOOR_DB);
+}
+/** Steady levels above this are never taken as ambient, so loud immediate speech cannot become the floor. */
+const MAX_FLOOR_DB = -36;
+/** Upward floor drift is slew-limited so quiet speech cannot pull the floor up. */
+const FLOOR_RISE_DB_PER_SEC = 1;
+/** Downward floor decay: fraction of the gap closed per 20 ms frame. */
+const FLOOR_FALL_ALPHA_20MS = 0.02;
 const LEAK_DECAY_DB_PER_FRAME = 0.04;
 const MIN_DB = -120;
 
@@ -112,6 +135,13 @@ export class VoiceEndpointer {
   private floorDb: number | null = null;
   private ring: Array<{ pcm: Uint8Array; voiced: boolean; startSample: number }> = [];
   private window: boolean[] = [];
+
+  private calibrated = false;
+  private floorKnown = false;
+  private ambientWindow: number[] = [];
+  private calibrationFrames: Uint8Array[] = [];
+  private calibrationLevels: number[] = [];
+  private calibrationStartSample = 0;
 
   private open = false;
   private segmentStartSample = 0;
@@ -171,6 +201,17 @@ export class VoiceEndpointer {
     }
   }
 
+  /**
+   * Finishes a calibration that is still buffering audio and returns the resulting events
+   * (a `speech_start` carrying every buffered frame), so an explicit Finish can classify it.
+   */
+  flush(): EndpointerEvent[] {
+    const events: EndpointerEvent[] = [];
+    if (this.stopped || this.calibrationFrames.length === 0) return events;
+    this.finishCalibration(events);
+    return events;
+  }
+
   /** Abandons any open segment without emitting an event and re-arms detection. */
   reset(): void {
     this.open = false;
@@ -205,23 +246,89 @@ export class VoiceEndpointer {
     if (this.stopped) return events;
     const frameSamples = pcm.byteLength >> 1;
     if (frameSamples === 0) return events;
+
+    // Estimate the ambient level from the first frames; audio is held back (not discarded)
+    // and replayed with the estimate in place so immediate speech keeps its first word.
+    if (!this.calibrated && !this.inPlaybackMode()) {
+      if (this.calibrationFrames.length === 0) this.calibrationStartSample = this.samples;
+      this.calibrationFrames.push(pcm.slice());
+      this.calibrationLevels.push(frameLevelDb(pcm));
+      this.samples += frameSamples;
+      const needSamples = (this.opts.ambientCalibrationMs * this.opts.sampleRateHz) / 1000;
+      if (this.samples - this.calibrationStartSample >= needSamples) {
+        this.finishCalibration(events);
+      }
+      return events;
+    }
+    if (this.calibrationFrames.length > 0) {
+      // Playback began mid-calibration: replay what was heard before it started.
+      this.finishCalibration(events);
+    }
+    this.processFrame(pcm, events, false);
+    return events;
+  }
+
+  private finishCalibration(events: EndpointerEvent[]): void {
+    const levels = [...this.calibrationLevels].sort((a, b) => a - b);
+    const frames = this.calibrationFrames;
+    const end = this.samples;
+    this.samples = this.calibrationStartSample;
+    this.calibrationFrames = [];
+    this.calibrationLevels = [];
+    if (levels.length >= MIN_CALIBRATION_FRAMES) {
+      const steady = ambientFromLevels(levels);
+      // A wide spread means speech is already in the window: the ambient level is unknown, so
+      // keep the conservative default floor until a later quiet window reveals it.
+      if (steady !== null) {
+        this.floorDb = steady;
+        this.floorKnown = true;
+      } else {
+        this.floorDb ??= INITIAL_FLOOR_DB;
+      }
+      this.calibrated = true;
+    } else {
+      this.floorDb ??= INITIAL_FLOOR_DB;
+    }
+    // A segment opened during replay reports its frames up to the frame that confirmed it;
+    // the caller only appends live frames after the event, so extend it to the end of replay.
+    let openedAt = -1;
+    for (let i = 0; i < frames.length && !this.stopped; i++) {
+      const before = events.length;
+      this.processFrame(frames[i], events, true);
+      if (openedAt < 0 && events.slice(before).some((e) => e.type === 'speech_start')) {
+        openedAt = i;
+      }
+    }
+    if (openedAt >= 0 && openedAt < frames.length - 1) {
+      const idx = events.findIndex((e) => e.type === 'speech_start');
+      const ev = events[idx];
+      if (ev.type === 'speech_start') {
+        events[idx] = { ...ev, frames: [...ev.frames, ...frames.slice(openedAt + 1)] };
+      }
+    }
+    this.samples = Math.max(this.samples, end);
+  }
+
+  private processFrame(pcm: Uint8Array, events: EndpointerEvent[], replay: boolean): void {
+    const frameSamples = pcm.byteLength >> 1;
     const frameStart = this.samples;
     this.samples += frameSamples;
     const db = frameLevelDb(pcm);
-    const playbackMode = this.inPlaybackMode();
+    const playbackMode = !replay && this.inPlaybackMode();
     const calibrating =
+      !replay &&
       this.playbackActive &&
       this.samples - this.playbackSinceSample <
         (this.opts.playbackCalibrationMs * this.opts.sampleRateHz) / 1000;
 
-    // Seed the floor from the first frame only when it is clearly not speech.
-    if (this.floorDb === null) {
-      this.floorDb = db < this.opts.absoluteMinDb ? Math.max(db, MIN_DB) : INITIAL_FLOOR_DB;
-    }
+    this.floorDb ??= INITIAL_FLOOR_DB;
     const threshold = this.threshold();
     const voiced = db > threshold && !calibrating;
 
     // Track the quiet floor and the playback leakage level while no segment is open.
+    if (!this.floorKnown) {
+      this.observeAmbient(db, frameSamples, playbackMode);
+    }
     if (!this.open) {
       if (playbackMode) {
         if (this.leakDb === null) {
@@ -232,7 +339,7 @@ export class VoiceEndpointer {
           this.leakDb = this.leakDb - LEAK_DECAY_DB_PER_FRAME;
         }
       } else if (!voiced) {
-        this.floorDb = this.floorDb * (1 - FLOOR_ALPHA) + db * FLOOR_ALPHA;
+        this.adaptFloor(db, frameSamples);
       }
     }
 
@@ -278,7 +385,7 @@ export class VoiceEndpointer {
         events.push({ type: 'speech_start', startSample, frames, duringPlayback: playbackMode });
         this.checkLength(events);
       }
-      return events;
+      return;
     }
 
     // Open segment.
@@ -290,7 +397,7 @@ export class VoiceEndpointer {
     } else {
       this.silenceSamples += frameSamples;
     }
-    if (this.checkLength(events)) return events;
+    if (this.checkLength(events)) return;
     if (this.toMs(this.silenceSamples) >= this.opts.endSilenceMs) {
       const voicedMs = this.toMs(this.voicedSamples);
       events.push({
@@ -302,7 +409,45 @@ export class VoiceEndpointer {
       });
       this.reset();
     }
-    return events;
+  }
+
+  /**
+   * While the ambient level is unknown, learns it from the first steady window, even inside an
+   * open segment, so steady noise that was mistaken for speech can still end.
+   */
+  private observeAmbient(db: number, frameSamples: number, playbackMode: boolean): void {
+    if (playbackMode) {
+      this.ambientWindow = [];
+      return;
+    }
+    this.ambientWindow.push(db);
+    const need = Math.round(
+      (this.opts.ambientCalibrationMs * this.opts.sampleRateHz) / 1000 / frameSamples
+    );
+    if (this.ambientWindow.length < need) return;
+    const steady = ambientFromLevels([...this.ambientWindow].sort((a, b) => a - b));
+    this.ambientWindow.shift();
+    if (steady !== null) {
+      this.floorDb = steady;
+      this.floorKnown = true;
+      this.ambientWindow = [];
+    }
+  }
+
+  /**
+   * Follows steady ambient changes using only unvoiced, non-playback frames: falls
+   * moderately fast, rises slowly and never above `MAX_FLOOR_DB`.
+   */
+  private adaptFloor(db: number, frameSamples: number): void {
+    const floor = this.floorDb ?? INITIAL_FLOOR_DB;
+    const frames20ms = frameSamples / this.opts.sampleRateHz / 0.02;
+    if (db < floor) {
+      const alpha = 1 - Math.pow(1 - FLOOR_FALL_ALPHA_20MS, frames20ms);
+      this.floorDb = Math.max(INITIAL_FLOOR_DB, floor + (db - floor) * alpha);
+    } else {
+      const rise = FLOOR_RISE_DB_PER_SEC * (frameSamples / this.opts.sampleRateHz);
+      this.floorDb = Math.min(MAX_FLOOR_DB, floor + Math.min(db - floor, rise));
+    }
   }
 
   /** Emits long-segment events; returns true when the segment was stopped. */

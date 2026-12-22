@@ -23,8 +23,16 @@ import {
   type AutoHarness,
   type RecordingSocket,
 } from './testing/voice-fakes.js';
-import { mixPcm, noise, renderSegment, silence, toFrames, tone } from './testing/synthetic-pcm.js';
-import { defaultAudioFormat } from './voice-protocol.js';
+import {
+  mixPcm,
+  noise,
+  renderScript,
+  renderSegment,
+  silence,
+  toFrames,
+  tone,
+} from './testing/synthetic-pcm.js';
+import { BINARY_FRAME_HEADER_SIZE, defaultAudioFormat } from './voice-protocol.js';
 import { hydrateVoicePreferences, resetVoiceEventsStateForTests } from './voice-events.js';
 
 const TRANSCRIPT_DIR = resolve(process.cwd(), 'src/client/testdata/voice-turn-transcripts');
@@ -621,7 +629,7 @@ describe('hands-free listening', () => {
     it('would open a turn from the same leakage when no playback is active', async () => {
       harness();
       await h.start();
-      await h.feedFrames(toFrames(leak(-28, 80, 3000)));
+      await h.feedFrames(toFrames(leak(-28, 600, 3600)));
       expect(h.socket().inputStarts).toHaveLength(1);
     });
 
@@ -637,6 +645,98 @@ describe('hands-free listening', () => {
       expect(sock.inputStarts).toHaveLength(1);
       expect(sock.controls('session.cancel')).toHaveLength(1);
       expect(h.controller.getState().playbackActive).toBe(false);
+    });
+  });
+
+  describe('ambient noise baseline', () => {
+    const WORDS = [
+      tone(-20, 500, 300),
+      silence(150),
+      tone(-20, 600, 500),
+      silence(150),
+      tone(-20, 500),
+    ];
+    const mixedFixture = (onsetMs: number): Int16Array => {
+      const track = renderScript([silence(onsetMs), ...WORDS, silence(2500)]);
+      return mixPcm(
+        renderSegment(noise(11, -38, track.length / 24 + 100)).subarray(0, track.length),
+        track
+      );
+    };
+
+    it.each([0, 1500])(
+      'keeps the first word of speech in -38 dBFS noise starting at %i ms and commits once',
+      async (onsetMs) => {
+        harness();
+        await h.start();
+        const frames = toFrames(mixedFixture(onsetMs));
+        await h.feedFrames(frames);
+        const sock = h.socket();
+        expect(sock.inputStarts).toHaveLength(1);
+        expect(sock.inputEnds.map((e) => [e.disposition, e.reason])).toEqual([['commit', 'eof']]);
+        const sent = sock.sent
+          .filter((r) => r.binary)
+
+          .map((r) => new Uint8Array(r.binary as ArrayBuffer).subarray(BINARY_FRAME_HEADER_SIZE));
+        expect(sent.length).toBeGreaterThan(0);
+        // First captured frame must align with, or precede, the frame that holds the first word.
+        const firstIdx = frames.findIndex(
+          (f) => f.length === sent[0].length && f.every((b, i) => b === sent[0][i])
+        );
+        expect(firstIdx).toBeGreaterThanOrEqual(0);
+        expect(firstIdx).toBeLessThanOrEqual(Math.floor(onsetMs / 20));
+        // The captured audio is contiguous from there through the end of the utterance.
+        sent.forEach((f, i) => expect(frames[firstIdx + i]).toEqual(f));
+      }
+    );
+
+    describe('before calibration completes (400 ms in)', () => {
+      const tone400 = () => [tone(-17, 400, 300)];
+      it('Finish classifies and commits buffered speech once', async () => {
+        harness();
+        await h.start();
+        await h.feed(tone400());
+        h.controller.finishListening();
+        await vi.advanceTimersByTimeAsync(200);
+        expect(h.socket().inputStarts).toHaveLength(1);
+        expect(h.socket().inputEnds.map((e) => [e.disposition, e.reason])).toEqual([
+          ['commit', 'stop'],
+        ]);
+        expect(h.audio.allTracksStopped).toBe(true);
+      });
+
+      it('Finish on noise alone commits nothing', async () => {
+        harness();
+        await h.start();
+        await h.feedFrames(toFrames(renderSegment(noise(5, -38, 400))));
+        h.controller.finishListening();
+        await vi.advanceTimersByTimeAsync(200);
+        expect(h.socket().inputEnds.filter((e) => e.disposition === 'commit')).toHaveLength(0);
+        expect(h.audio.allTracksStopped).toBe(true);
+      });
+
+      it.each([
+        ['Escape', () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))],
+        ['mic off', () => h.controller.micOff()],
+      ])('%s discards buffered speech without committing', async (_name, act) => {
+        harness();
+        await h.start();
+        await h.feed(tone400());
+        act();
+        await vi.advanceTimersByTimeAsync(200);
+        expect(h.socket().inputStarts).toHaveLength(0);
+        expect(h.socket().inputEnds).toHaveLength(0);
+        expect(h.controller.getState().micState).toBe('mic_off');
+      });
+    });
+
+    it('commits nothing for -38 dBFS noise alone followed by silence', async () => {
+      harness();
+      await h.start();
+      await h.feedFrames(toFrames(renderSegment(noise(5, -38, 10000))));
+      await h.feed([silence(2000)]);
+      expect(h.socket().inputStarts).toHaveLength(0);
+      expect(h.socket().inputEnds).toHaveLength(0);
     });
   });
 
