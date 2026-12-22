@@ -50,9 +50,11 @@ type fakeConduitHub struct {
 	srv   *httptest.Server
 	mu    sync.Mutex
 	steps []hubStep
-	// hellos receives each admitted Hello; headers each upgrade's headers.
+	// hellos receives each admitted Hello; headers each upgrade's headers;
+	// hosts each upgrade's HTTP Host value.
 	hellos  chan *conduitv1.Hello
 	headers chan http.Header
+	hosts   chan string
 	// ended receives once per admitted session when it has ended.
 	ended chan struct{}
 }
@@ -75,7 +77,7 @@ func (welcomeAdmitter) Refresh(context.Context, *conduitv1.AuthRefresh) error { 
 
 func newFakeConduitHub(t *testing.T, steps ...hubStep) *fakeConduitHub {
 	t.Helper()
-	h := &fakeConduitHub{t: t, steps: steps, hellos: make(chan *conduitv1.Hello, 16), headers: make(chan http.Header, 16), ended: make(chan struct{}, 16)}
+	h := &fakeConduitHub{t: t, steps: steps, hellos: make(chan *conduitv1.Hello, 16), headers: make(chan http.Header, 16), hosts: make(chan string, 16), ended: make(chan struct{}, 16)}
 	h.srv = httptest.NewServer(http.HandlerFunc(h.serve))
 	t.Cleanup(h.srv.Close)
 	return h
@@ -96,6 +98,7 @@ func (h *fakeConduitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	h.mu.Unlock()
 	h.headers <- r.Header.Clone()
+	h.hosts <- r.Host
 	if st.status != 0 {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(st.status)
@@ -511,4 +514,91 @@ func TestHubConnection_ConduitDialerLifecycle(t *testing.T) {
 	hello = waitHello(t, hub)
 	assert.Equal(t, "target-1", hello.GetCapabilities().GetExecScope())
 	conn.Stop()
+}
+
+// TestConduitDialer_HostHeaderOverride: when HostHeader is set, the dialer
+// still connects to the loopback HubEndpoint over TCP, sends HostHeader as the
+// HTTP Host header on the WebSocket upgrade, and attaches broker HMAC headers.
+// Without HostHeader, Host is the dial URL's host.
+func TestConduitDialer_HostHeaderOverride(t *testing.T) {
+	t.Run("with override", func(t *testing.T) {
+		hub := newFakeConduitHub(t, hubStep{})
+		_, _, stop := startTestDialer(t, hub.srv.URL, clock.Real(), maxRand, func(c *ConduitDialConfig) {
+			c.HostHeader = "hub.example.com"
+		})
+		_ = waitHello(t, hub)
+		h := <-hub.headers
+		gotHost := <-hub.hosts
+		require.NoError(t, stop())
+
+		assert.Equal(t, "hub.example.com", gotHost)
+		assert.Equal(t, "broker-1", h.Get("X-Scion-Broker-ID"))
+		assert.NotEmpty(t, h.Get("X-Scion-Signature"))
+		assert.NotEmpty(t, h.Get("X-Scion-Nonce"))
+		assert.NotEmpty(t, h.Get("X-Scion-Timestamp"))
+	})
+
+	t.Run("without override uses dial URL host", func(t *testing.T) {
+		hub := newFakeConduitHub(t, hubStep{})
+		_, _, stop := startTestDialer(t, hub.srv.URL, clock.Real(), maxRand, nil)
+		_ = waitHello(t, hub)
+		<-hub.headers
+		gotHost := <-hub.hosts
+		require.NoError(t, stop())
+
+		assert.Equal(t, strings.TrimPrefix(hub.srv.URL, "http://"), gotHost)
+	})
+}
+
+// TestHubConnection_StartConduit_ColocatedHostHeader: HubConnection.startConduit
+// applies ServerConfig.ColocatedConduitHost only when the connection is
+// co-located and dials a loopback Hub endpoint; remote connections keep the
+// dial URL's host.
+func TestHubConnection_StartConduit_ColocatedHostHeader(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		isColocated bool
+		wantHost    func(hubURL string) string
+	}{
+		{
+			name:        "colocated loopback uses ColocatedConduitHost",
+			isColocated: true,
+			wantHost:    func(string) string { return "hub.example.com:8443" },
+		},
+		{
+			name:        "non-colocated ignores ColocatedConduitHost",
+			isColocated: false,
+			wantHost:    func(hubURL string) string { return strings.TrimPrefix(hubURL, "http://") },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub := newFakeConduitHub(t, hubStep{})
+			creds := makeTestCreds("local", "broker-1", hub.srv.URL)
+
+			cfg := DefaultServerConfig()
+			cfg.BrokerID = "broker-1"
+			cfg.BrokerName = "test-host"
+			cfg.HubEnabled = true
+			cfg.HubEndpoint = hub.srv.URL
+			cfg.HeartbeatEnabled = false
+			cfg.ControlChannelEnabled = true
+			cfg.ColocatedConduitHost = "hub.example.com:8443"
+
+			rt := &runtime.MockRuntime{NameFunc: func() string { return "docker" }}
+			srv := New(cfg, &mockManager{}, rt, config.RuntimeBuildRecord{})
+			conn, err := srv.createHubConnection("local", creds)
+			require.NoError(t, err)
+			conn.IsColocated = tc.isColocated
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			require.NoError(t, conn.Start(ctx, srv))
+			_ = waitHello(t, hub)
+			<-hub.headers
+			gotHost := <-hub.hosts
+			conn.Stop()
+
+			assert.Equal(t, tc.wantHost(hub.srv.URL), gotHost)
+		})
+	}
 }

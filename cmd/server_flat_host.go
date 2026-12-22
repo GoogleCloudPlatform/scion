@@ -824,6 +824,7 @@ func startFlatRuntimeBrokerHost(ctx context.Context, p flatHostParams) error {
 	if p.hubSrv != nil {
 		shared.colocatedStorage = p.hubSrv.GetStorage()
 		shared.colocatedHubID = p.hubSrv.HubID()
+		shared.colocatedConduitHost = colocatedConduitHost(p.hubSrv.HubEndpoints())
 	}
 	buildServer := func(ic brokerhost.InstanceContext) (*runtimebroker.Server, error) {
 		rhCfg := flatInstanceServerConfig(shared, ic)
@@ -1133,6 +1134,9 @@ type flatServerShared struct {
 	colocatedStorage storage.Storage
 	// colocatedHubID is the co-located Hub's instance ID (empty without one).
 	colocatedHubID string
+	// colocatedConduitHost is the co-located Hub's Public/Operator HTTP Host
+	// value for loopback Conduit WebSocket dials (empty without one).
+	colocatedConduitHost string
 	// initFirewall is the broker operator's normalized egress firewall policy.
 	initFirewall firewallpolicy.Policy
 }
@@ -1198,9 +1202,12 @@ func flatInstanceServerConfig(sh flatServerShared, ic brokerhost.InstanceContext
 	if sh.containerHub != nil && ic.Runtime != nil {
 		sh.containerHub(ic.Runtime.Name()).applyTo(&rhCfg)
 	}
-	if ic.Activation.InMemoryCredentials != nil && sh.colocatedStorage != nil {
-		rhCfg.ColocatedStorage = sh.colocatedStorage
-		rhCfg.ColocatedHubID = sh.colocatedHubID
+	if ic.Activation.InMemoryCredentials != nil {
+		if sh.colocatedStorage != nil {
+			rhCfg.ColocatedStorage = sh.colocatedStorage
+			rhCfg.ColocatedHubID = sh.colocatedHubID
+		}
+		rhCfg.ColocatedConduitHost = sh.colocatedConduitHost
 	}
 	// The host's single NFS mount owner: host-bind instances
 	// register with it instead of mounting themselves.

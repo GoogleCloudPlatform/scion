@@ -38,6 +38,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/registry"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/relay"
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/transport/ws"
+	"github.com/GoogleCloudPlatform/scion/pkg/runtimebroker"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
@@ -789,4 +790,78 @@ func TestConduitIngress_OverCapDeferredDialKeepsNonce(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), `"payload_too_large"`)
 	assert.Zero(t, body.read)
 	assert.False(t, nonceRecorded(t, nonces, h.Get(HeaderNonce)), "the refused dial records no nonce")
+}
+
+// TestConduitIngress_ColocatedBrokerLoopbackDialWithPublicHost verifies that in
+// external relay mode:
+//  1. A co-located broker dialing the local Hub over loopback succeeds through
+//     external relay admission when its ConduitDialer sets HostHeader to the
+//     Hub's configured Public host, with full broker HMAC and nonce checks
+//     enforced at both ingress (deferred) and Admit (recorded).
+//  2. An ingress-proxied dial carrying Host: localhost:8080 (or other loopback
+//     hosts) when the Hub's Public/Operator endpoints are non-loopback is still
+//     strictly rejected with 403 host_not_hub.
+func TestConduitIngress_ColocatedBrokerLoopbackDialWithPublicHost(t *testing.T) {
+	bw := newBrokerIngressWorld(t, true)
+	const publicHost = "hub.example.com"
+	const publicURL = "https://" + publicHost
+	bw.srv.config.HubEndpoints = &HubEndpoints{Public: publicURL, Operator: publicURL}
+	bw.hubB.config.HubEndpoints = &HubEndpoints{Public: publicURL, Operator: publicURL}
+
+	t.Run("non-colocated dial with Host localhost:8080 rejected with 403 host_not_hub", func(t *testing.T) {
+		for _, badHost := range []string{"localhost:8080", "127.0.0.1:8080", "[::1]:8080"} {
+			assert.Equal(t, "host_not_hub", bw.srv.conduitAdmitArrivalRefusal("https://relay.example.com", relay.HubAdmitRequest{
+				Arrival:         relay.ArrivalIngress,
+				IngressInstance: "hub-b",
+				Host:            badHost,
+			}), "conduitAdmitArrivalRefusal must remain fail-closed for %q", badHost)
+		}
+
+		h := brokerSignedHeader(t, http.MethodGet, bw.publicB.URL+"/api/v1/conduit", bw.brokerID, bw.secret)
+		h.Set("Host", "localhost:8080")
+		wsURL := "ws" + strings.TrimPrefix(bw.publicB.URL, "http") + "/api/v1/conduit"
+		c, resp, err := websocket.DefaultDialer.Dial(wsURL, h)
+		if c != nil {
+			_ = c.Close()
+		}
+		require.Error(t, err, "ingress dial with Host: localhost:8080 must be refused")
+		require.NotNil(t, resp)
+		_ = resp.Body.Close()
+		assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+		assert.Empty(t, bw.brokerSessions(t), "refused dial must not admit a session")
+	})
+
+	t.Run("colocated broker loopback dial with Hub public Host succeeds", func(t *testing.T) {
+		d, err := runtimebroker.NewConduitDialer(runtimebroker.ConduitDialConfig{
+			HubEndpoint: bw.publicB.URL,
+			HostHeader:  publicHost,
+			BrokerID:    bw.brokerID,
+			SecretKey:   bw.secret,
+			Version:     "test",
+			Clock:       clock.Real(),
+		})
+		require.NoError(t, err)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- d.Run(ctx) }()
+		t.Cleanup(func() {
+			cancel()
+			<-done
+		})
+
+		require.Eventually(t, func() bool {
+			return len(bw.brokerSessions(t)) == 1
+		}, 10*time.Second, 25*time.Millisecond, "co-located broker dial over loopback with public Host must be admitted")
+
+		sessions := bw.brokerSessions(t)
+		require.Len(t, sessions, 1)
+		assert.Equal(t, "relay-0", sessions[0].Session.RelayInstanceID, "session must be held by the external relay")
+
+		// Verify broker HMAC auth ran at both ingress (nonce deferred) and Admit (nonce recorded).
+		admitEvents := bw.audit[bw.srv].forBroker(bw.brokerID)
+		require.Len(t, admitEvents, 1, "Admit must authenticate the broker once")
+		assert.Equal(t, BrokerAuthEventAuthSuccess, admitEvents[0].EventType)
+		assert.NotContains(t, admitEvents[0].Details, "nonce_reason", "Admit must record the nonce")
+	})
 }
