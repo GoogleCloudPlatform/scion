@@ -25,7 +25,7 @@ import {
 } from './testing/voice-fakes.js';
 import { mixPcm, noise, renderSegment, silence, toFrames, tone } from './testing/synthetic-pcm.js';
 import { defaultAudioFormat } from './voice-protocol.js';
-import { resetVoiceEventsStateForTests } from './voice-events.js';
+import { hydrateVoicePreferences, resetVoiceEventsStateForTests } from './voice-events.js';
 
 const TRANSCRIPT_DIR = resolve(process.cwd(), 'src/client/testdata/voice-turn-transcripts');
 
@@ -674,6 +674,30 @@ describe('hands-free listening', () => {
       expect(h.audio.allTracksStopped).toBe(true);
     });
 
+    it('reports away presence when the mic-off notice is sent after the tab was hidden', async () => {
+      harness({ holdHandshake: true });
+      const started = h.controller.toggleTalk();
+      await vi.advanceTimersByTimeAsync(0);
+      // 2 s of speech buffered before the connection is ready leaves a paced backlog.
+      await h.feed([speech(2000)]);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      h.sockets[0].completeHandshake();
+      await started;
+      // Finish commits the turn, but its frames are still draining when the tab is hidden.
+      await h.controller.toggleTalk();
+      const sock = h.sockets[0];
+      expect(sock.inputEnds).toHaveLength(0);
+      setVisibility('hidden');
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(sock.inputEnds).toHaveLength(1);
+      expect(sock.inputEnds[0].disposition).toBe('commit');
+      const micOff = sock.controls('activity.update').filter((m) => m.mic_state === 'mic_off');
+      expect(micOff.length).toBeGreaterThan(0);
+      expect(micOff.every((m) => m.presence === 'away')).toBe(true);
+    });
+
     it('keeps an earlier committed turn, withholds playback, and requires a new gesture', async () => {
       harness();
       await h.start();
@@ -746,6 +770,25 @@ describe('hands-free listening', () => {
         'Manual toggle with the experiment off: start, frames, one commit with reason stop.',
         sock
       );
+    });
+
+    it('stays manual when the experiment is on but the saved preference is manual', async () => {
+      harness({ autoEnabled: true });
+      hydrateVoicePreferences({ voiceMode: 'toggle_talk', voiceTurnDetection: 'manual' });
+      await h.controller.toggleTalk();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.controller.getState().micState).toBe('sending');
+      expect(h.controller.getState().turnPhase).toBe('idle');
+      await h.controller.toggleTalk();
+      expect(h.socket().inputEnds[0]).toMatchObject({ disposition: 'commit', reason: 'stop' });
+    });
+
+    it('follows the hydrated saved preference to hands-free listening', async () => {
+      harness({ autoEnabled: true });
+      hydrateVoicePreferences({ voiceMode: 'toggle_talk', voiceTurnDetection: 'auto' });
+      await h.start();
+      expect(h.controller.getState().turnPhase).toBe('listening');
+      expect(h.controller.getState().micState).toBe('on_device');
     });
 
     it('does not listen hands-free when the hub did not grant the capability', async () => {
