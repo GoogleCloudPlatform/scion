@@ -707,4 +707,128 @@ describe('voice-protocol JSON control envelopes', () => {
       )
     ).toThrow(/recap_status/);
   });
+
+  it('negotiates draft, recall, auto_turns, and time_zone independently (O5)', () => {
+    const base = {
+      v: 1 as const,
+      type: 'session.hello' as const,
+      client_kind: 'web' as const,
+      audio: defaultAudioFormat(),
+    };
+
+    // Each capability alone and together, deduplicated
+    expect(
+      JSON.parse(encodeClientMessage({ ...base, capabilities: ['draft'] })).capabilities
+    ).toEqual(['draft']);
+    expect(
+      JSON.parse(encodeClientMessage({ ...base, capabilities: ['recall'] })).capabilities
+    ).toEqual(['recall']);
+    expect(
+      JSON.parse(encodeClientMessage({ ...base, capabilities: ['draft', 'recall', 'draft'] }))
+        .capabilities
+    ).toEqual(['draft', 'recall']);
+    expect(
+      JSON.parse(
+        encodeClientMessage({
+          ...base,
+          capabilities: ['draft', 'auto_turns', 'recall'],
+          time_zone: 'America/Los_Angeles',
+        })
+      )
+    ).toMatchObject({
+      capabilities: ['draft', 'auto_turns', 'recall'],
+      time_zone: 'America/Los_Angeles',
+    });
+
+    // session.ready grants (both boolean fields and capabilities array; old peer omits all)
+    const baseReady = {
+      v: 1,
+      type: 'session.ready',
+      session_id: 'vs_1',
+      epoch: 1,
+      audio: defaultAudioFormat(),
+      credit_window_frames: 12,
+      idle_timeout_ms: 60000,
+      pending_count: 0,
+      reconciled: true,
+    };
+    const both = decodeServerMessage(
+      JSON.stringify({ ...baseReady, draft: true, recall: true, capabilities: ['draft', 'recall'] })
+    );
+    expect(both).toMatchObject({ type: 'session.ready', draft: true, recall: true });
+    const oldPeer = decodeServerMessage(JSON.stringify(baseReady));
+    expect(oldPeer).not.toHaveProperty('draft');
+    expect(oldPeer).not.toHaveProperty('recall');
+  });
+
+  it('encodes draft.action and decodes draft.update only when draft is granted (B19)', () => {
+    const sendFrame = JSON.parse(
+      encodeClientMessage({
+        v: 1,
+        type: 'draft.action',
+        epoch: 1,
+        draft_id: 'dr_1',
+        revision: 1,
+        token: 'tok_1',
+        action_id: 'act_1',
+        action: 'send',
+      })
+    );
+    expect(sendFrame).toEqual({
+      v: 1,
+      type: 'draft.action',
+      epoch: 1,
+      draft_id: 'dr_1',
+      revision: 1,
+      token: 'tok_1',
+      action_id: 'act_1',
+      action: 'send',
+    });
+
+    expect(() =>
+      encodeClientMessage({
+        v: 1,
+        type: 'draft.action',
+        epoch: 1,
+        draft_id: 'dr_1',
+        revision: 1,
+        token: 'tok_1',
+        action_id: 'act_2',
+        action: 'edit',
+        body: '   ',
+      })
+    ).toThrow(/non-empty body/);
+
+    const rawDraft = JSON.stringify({
+      v: 1,
+      type: 'draft.update',
+      epoch: 1,
+      draft_id: 'dr_1',
+      revision: 1,
+      seq: 1,
+      state: 'draft',
+      recipient_label: 'Build',
+      project_label: 'Atlas',
+      body: 'The test passed',
+      actions: ['send', 'edit', 'cancel'],
+      token: 'tok_1',
+      request_id: 'req_1',
+    });
+
+    expect(decodeServerMessage(rawDraft, { draftGranted: true }).type).toBe('draft.update');
+    expect(() => decodeServerMessage(rawDraft, { draftGranted: false })).toThrow(/Unknown/);
+
+    const correlatedReceipt = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_1',
+        action_id: 'act_1',
+        outcome: 'accepted',
+        message_id: 'msg_1',
+      })
+    );
+    expect(correlatedReceipt).toMatchObject({ type: 'tool.result', action_id: 'act_1' });
+  });
 });

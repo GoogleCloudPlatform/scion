@@ -882,6 +882,7 @@ describe('hands-free listening', () => {
       harness({ autoEnabled: true });
       await h.start();
       expect(h.sockets[0].helloMessages[0].capabilities).toEqual([
+        'draft',
         'offer_status_v1',
         'play_retry_v1',
         'diag_v1',
@@ -893,6 +894,7 @@ describe('hands-free listening', () => {
       await h.controller.connect();
       await vi.advanceTimersByTimeAsync(0);
       expect(h.sockets[0].helloMessages[0].capabilities).toEqual([
+        'draft',
         'offer_status_v1',
         'play_retry_v1',
         'diag_v1',

@@ -33,12 +33,14 @@ import { voiceMicStateLabel } from '../../client/voice-events.js';
 import {
   CARD_PLAY_DISCONNECTED_COPY,
   getVoiceController,
+  type VoiceActionCounters,
   type VoiceCaptionEntry,
   type VoiceCardPlayState,
   type VoiceCatchupRecap,
   type VoiceController,
   type VoiceControllerState,
   type VoiceDispatchGroupItem,
+  type VoiceDraftFeedItem,
   type VoiceFeedItem,
   type VoiceFeedReplyEntry,
   type VoiceStandaloneReplyItem,
@@ -62,6 +64,11 @@ import {
   FEATURE_FLAGS_CHANGED_EVENT,
   voiceDebugTranscriptEnabled,
 } from '../../utils/feature-flags.js';
+import type { DraftActionDetail } from '../shared/voice-draft-card.js';
+import type {
+  BlankComposerSentDetail,
+  ScionVoiceBlankComposer,
+} from '../shared/voice-blank-composer.js';
 import { formatInstant } from '../../utils/time.js';
 
 /** Content-free local readback: integer counters and sanitized diagnostics only (deviceLabel excluded). */
@@ -69,6 +76,7 @@ interface VoiceStats {
   midSpeechUnderruns: number;
   inputMeter: SanitizedVoiceInputDiagnostics | null;
   diagnostics: VoiceDiagnosticsSnapshot;
+  actionCounters: VoiceActionCounters;
 }
 
 const EMPTY_DIAGNOSTICS: VoiceDiagnosticsSnapshot = {
@@ -141,6 +149,14 @@ export class ScionPageVoice extends LitElement {
       attempts: [],
       totalAttemptCount: 0,
     },
+    draftGranted: false,
+    drafts: [],
+    actionCounters: {
+      drafts: 0,
+      userComposedSends: 0,
+      cancellations: 0,
+      dispatches: 0,
+    },
   };
 
   /** Text of the single polite live region (answers and the debounced checking state). */
@@ -172,6 +188,18 @@ export class ScionPageVoice extends LitElement {
   @state()
   private debugTranscriptPanelLoaded = false;
 
+  @state()
+  private draftCardLoaded = false;
+
+  @state()
+  private composerOpen = false;
+
+  @state()
+  private composerLoaded = false;
+
+  private draftCardLoadPromise: Promise<void> | null = null;
+  private composerLoadPromise: Promise<void> | null = null;
+
   private readonly onFeatureFlagsChanged = (): void => {
     this.debugTranscriptEnabled = voiceDebugTranscriptEnabled();
     if (this.debugTranscriptEnabled) {
@@ -191,7 +219,6 @@ export class ScionPageVoice extends LitElement {
   private announcedChecking = new Set<string>();
   private firstSnapshot = true;
   private lastCardPlayAnnouncementSeq = 0;
-
   private unsubscribe: (() => void) | null = null;
   private statsFn: (() => VoiceStats) | null = null;
 
@@ -915,6 +942,22 @@ export class ScionPageVoice extends LitElement {
       font-size: 0.875rem;
       color: var(--scion-text-muted);
     }
+
+    @media (max-width: 600px) {
+      :host {
+        padding: 0.75rem;
+      }
+
+      .status-bar {
+        flex-direction: column;
+        align-items: stretch;
+      }
+
+      .secondary-button {
+        min-height: 44px;
+        justify-content: center;
+      }
+    }
   `;
 
   private activeController(): VoiceController {
@@ -927,6 +970,9 @@ export class ScionPageVoice extends LitElement {
     this.unsubscribe = ctrl.subscribe((next) => {
       this.voiceState = next;
       this.updateAnnouncement(next);
+      if (next.drafts.length > 0 && !this.draftCardLoaded) {
+        void this.ensureDraftCardLoaded();
+      }
       for (const card of next.replyCards) {
         if (card.playback_state !== 'completed') {
           ctrl.markCardDisplayed(card.message_id);
@@ -941,6 +987,7 @@ export class ScionPageVoice extends LitElement {
       midSpeechUnderruns: ctrl.midSpeechUnderrunCount,
       inputMeter: sanitizeVoiceInputDiagnostics(ctrl.inputDiagnostics),
       diagnostics: ctrl.diagnosticsSnapshot,
+      actionCounters: ctrl.getActionCounters(),
     });
     window.__scionVoiceStats = this.statsFn;
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFeatureFlagsChanged);
@@ -1711,8 +1758,119 @@ export class ScionPageVoice extends LitElement {
     `;
   }
 
+  private ensureDraftCardLoaded(): Promise<void> {
+    if (this.draftCardLoaded) return Promise.resolve();
+    if (!this.draftCardLoadPromise) {
+      this.draftCardLoadPromise = import('../shared/voice-draft-card.js').then(() => {
+        this.draftCardLoaded = true;
+      });
+    }
+    return this.draftCardLoadPromise;
+  }
+
+  private ensureComposerLoaded(): Promise<void> {
+    if (this.composerLoaded) return Promise.resolve();
+    if (!this.composerLoadPromise) {
+      this.composerLoadPromise = import('../shared/voice-blank-composer.js').then(() => {
+        this.composerLoaded = true;
+      });
+    }
+    return this.composerLoadPromise;
+  }
+
+  /** Opens the blank message composer ONLY on explicit user action. */
+  private readonly handleOpenComposer = (): void => {
+    this.composerOpen = true;
+    void this.ensureComposerLoaded().then(() => {
+      void this.updateComplete.then(() => {
+        const composer = this.shadowRoot?.querySelector<ScionVoiceBlankComposer>(
+          'scion-voice-blank-composer'
+        );
+        composer?.focusRecipientPicker();
+      });
+    });
+  };
+
+  private readonly handleComposerSent = (e: CustomEvent<BlankComposerSentDetail>): void => {
+    const detail = e.detail;
+    if (!detail) return;
+    this.activeController().recordUserComposedSend(detail);
+    this.composerOpen = false;
+    void this.updateComplete.then(() => {
+      this.shadowRoot?.querySelector<HTMLElement>('[data-voice-compose-btn]')?.focus();
+    });
+  };
+
+  private readonly handleComposerCancel = (): void => {
+    this.composerOpen = false;
+    void this.updateComplete.then(() => {
+      this.shadowRoot?.querySelector<HTMLElement>('[data-voice-compose-btn]')?.focus();
+    });
+  };
+
+  private focusToolbarMicButton(): void {
+    // Search across open shadow roots for the global toolbar mic button; fallback to compose button.
+    const findMic = (root: Document | ShadowRoot): HTMLButtonElement | null => {
+      const direct = root.querySelector<HTMLButtonElement>('.voice-mic-btn');
+      if (direct) return direct;
+      const micHost = root.querySelector('scion-voice-mic-button');
+      if (micHost?.shadowRoot) {
+        const btn = micHost.shadowRoot.querySelector<HTMLButtonElement>('.voice-mic-btn');
+        if (btn) return btn;
+      }
+      for (const el of Array.from(root.querySelectorAll('*'))) {
+        if (el.shadowRoot) {
+          const found = findMic(el.shadowRoot);
+          if (found) return found;
+        }
+      }
+      return null;
+    };
+    const micBtn = typeof document !== 'undefined' ? findMic(document) : null;
+    if (micBtn) {
+      micBtn.focus();
+      return;
+    }
+    this.shadowRoot?.querySelector<HTMLElement>('[data-voice-compose-btn]')?.focus();
+  }
+
+  private renderDraftFeedItem(item: VoiceDraftFeedItem): TemplateResult {
+    const ctrl = this.activeController();
+    return html`
+      <li class="feed-standalone" data-feed-item="draft" data-draft-item-id=${item.draft.draftId}>
+        ${this.draftCardLoaded
+          ? html`
+              <scion-voice-draft-card
+                .draft=${item.draft}
+                @voice-draft-send=${(e: CustomEvent<DraftActionDetail>): void => {
+                  ctrl.sendDraft(e.detail.draftId);
+                }}
+                @voice-draft-edit=${(e: CustomEvent<DraftActionDetail>): void => {
+                  if (e.detail.body !== undefined) {
+                    ctrl.editDraft(e.detail.draftId, e.detail.body);
+                  }
+                }}
+                @voice-draft-cancel=${(e: CustomEvent<DraftActionDetail>): void => {
+                  ctrl.cancelDraft(e.detail.draftId);
+                  this.focusToolbarMicButton();
+                }}
+                @voice-draft-check-status=${(e: CustomEvent<DraftActionDetail>): void => {
+                  ctrl.checkDraftStatus(e.detail.draftId);
+                }}
+                @voice-draft-dismiss=${(e: CustomEvent<DraftActionDetail>): void => {
+                  ctrl.dismissDraft(e.detail.draftId);
+                }}
+              ></scion-voice-draft-card>
+            `
+          : html`<p class="empty-note" role="status">Loading draft…</p>`}
+      </li>
+    `;
+  }
+
   private renderDispatchGroup(item: VoiceDispatchGroupItem): TemplateResult {
     const timeLabel = item.dispatchedAt ? formatInstant(item.dispatchedAt, 'time') : '';
+    const outcomeBadgeLabel =
+      item.outcome === 'unknown' ? 'Delivery unconfirmed' : item.outcome.toUpperCase();
     return html`
       <li
         class="feed-group"
@@ -1724,9 +1882,7 @@ export class ScionPageVoice extends LitElement {
         <div class="dispatch-header">
           <div class="item-meta">
             <span class="meta-left">
-              <span class="outcome-badge" data-outcome=${item.outcome}>
-                ${item.outcome.toUpperCase()}
-              </span>
+              <span class="outcome-badge" data-outcome=${item.outcome}> ${outcomeBadgeLabel} </span>
               ${item.recipient ? html`<strong>${item.recipient}</strong>` : nothing}
               ${item.project ? html`<span>${item.project}</span>` : nothing}
             </span>
@@ -1740,7 +1896,9 @@ export class ScionPageVoice extends LitElement {
                   ${(item.candidates ?? [])
                     .map((c) => c.display_name || `${c.agent_id} (${c.project})`)
                     .join(', ')}`
-                : item.reason || `Dispatch ${item.outcome}`}
+                : item.outcome === 'unknown'
+                  ? item.reason || 'Delivery unconfirmed. It may or may not have been sent.'
+                  : item.reason || `Dispatch ${item.outcome}`}
           </p>
         </div>
 
@@ -1807,6 +1965,8 @@ export class ScionPageVoice extends LitElement {
 
   private renderFeedItem(item: VoiceFeedItem): TemplateResult {
     switch (item.kind) {
+      case 'draft':
+        return this.renderDraftFeedItem(item);
       case 'dispatch':
         return this.renderDispatchGroup(item);
       case 'standalone_reply':
@@ -2132,12 +2292,30 @@ export class ScionPageVoice extends LitElement {
               ></sl-icon>
               ${this.copyFeedback === 'copied' ? 'Copied' : 'Copy diagnostics'}
             </button>
+            <button
+              type="button"
+              class="secondary-button"
+              data-voice-compose-btn
+              aria-expanded=${this.composerOpen ? 'true' : 'false'}
+              @click=${this.handleOpenComposer}
+            >
+              <sl-icon name="pencil-square" aria-hidden="true"></sl-icon>
+              Compose message
+            </button>
           </div>
 
           <p class="hint-text">
             Use the microphone button in the top toolbar to talk from any view. Voice connects
             automatically when you activate the microphone.
           </p>
+          ${connectionState === 'connected' && !this.voiceState.draftGranted
+            ? html`
+                <p class="hint-text" data-draft-unsupported-notice role="status">
+                  Draft confirmations are not enabled on this server session. Use Compose message to
+                  send directly.
+                </p>
+              `
+            : nothing}
           ${failedAttempt
             ? html`
                 <div
@@ -2206,6 +2384,16 @@ export class ScionPageVoice extends LitElement {
             : nothing}
         </section>
 
+        ${this.composerOpen
+          ? this.composerLoaded
+            ? html`
+                <scion-voice-blank-composer
+                  @voice-composer-sent=${this.handleComposerSent}
+                  @voice-composer-cancel=${this.handleComposerCancel}
+                ></scion-voice-blank-composer>
+              `
+            : html`<p class="empty-note" role="status">Loading composer…</p>`
+          : nothing}
         ${error
           ? html`
               <div class="error-banner" role="alert" data-error-kind=${error.kind}>

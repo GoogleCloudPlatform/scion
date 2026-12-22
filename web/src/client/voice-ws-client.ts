@@ -40,6 +40,7 @@ import {
   type AudioFrame,
   type CardActionKind,
   type ClientVoiceMessage,
+  type DraftActionKind,
   type InputDisposition,
   type InputEndReason,
   type InputTrigger,
@@ -466,6 +467,8 @@ export class VoiceWSClient {
   private playRetryV1 = false;
   private diagV1 = false;
   private catchupRecapV1 = false;
+  private draft = false;
+  private recall = false;
   private supportRef: string | null = null;
   private lastCloseReason: string | undefined;
   private clientInitiatedClose = false;
@@ -506,6 +509,16 @@ export class VoiceWSClient {
   /** True only when the Hub echoed the catchup_recap_v1 capability for this session. */
   get catchupRecapGranted(): boolean {
     return this.catchupRecapV1;
+  }
+
+  /** True only when the Hub granted the draft capability for the current session. */
+  get draftGranted(): boolean {
+    return this.draft;
+  }
+
+  /** True only when the Hub granted the recall capability for the current session. */
+  get recallGranted(): boolean {
+    return this.recall;
   }
 
   /** Opaque support reference received from the Hub (vref-...), or null if unavailable. */
@@ -676,6 +689,9 @@ export class VoiceWSClient {
         this.activePlaybackGeneration = 0;
       }
       this.pendingCreditGrant = 0;
+      this.autoTurns = false;
+      this.draft = false;
+      this.recall = false;
       this.playRetryV1 = false;
       this.diagV1 = false;
       this.supportRef = null;
@@ -713,6 +729,9 @@ export class VoiceWSClient {
     this.ws = null;
     this.lastFatalError = undefined;
     this.pendingCreditGrant = 0;
+    this.autoTurns = false;
+    this.draft = false;
+    this.recall = false;
     this.setState('disconnected');
     this.failPendingReady(new Error('Voice session closed'));
     try {
@@ -855,6 +874,28 @@ export class VoiceWSClient {
     });
   }
 
+  sendDraftAction(params: {
+    draftId: string;
+    revision: number;
+    token: string;
+    actionId: string;
+    action: DraftActionKind;
+    body?: string;
+  }): boolean {
+    if (!this.isReady() || !this.draft) return false;
+    return this.sendRawControl({
+      v: VOICE_PROTOCOL_VERSION,
+      type: 'draft.action',
+      epoch: this.epoch,
+      draft_id: params.draftId,
+      revision: params.revision,
+      token: params.token,
+      action_id: params.actionId,
+      action: params.action,
+      ...(params.body !== undefined ? { body: params.body } : {}),
+    });
+  }
+
   sendSessionCancel(generation: number, reason: string, playbackId?: string): boolean {
     if (!this.isReady() || generation < 1) return false;
     if (generation >= this.activePlaybackGeneration) {
@@ -930,7 +971,7 @@ export class VoiceWSClient {
     if (typeof data === 'string') {
       let msg: ServerVoiceMessage;
       try {
-        msg = decodeServerMessage(data);
+        msg = decodeServerMessage(data, { draftGranted: this.draft });
       } catch (err) {
         this.callbacks.onProtocolError?.(err instanceof Error ? err : new Error(String(err)));
         return;
@@ -965,11 +1006,14 @@ export class VoiceWSClient {
       this.epoch = msg.epoch;
       this.negotiatedAudio = msg.audio;
       this.creditWindowFrames = msg.credit_window_frames;
-      this.autoTurns = msg.auto_turns === true;
+      const grantedCaps = Array.isArray(msg.capabilities) ? msg.capabilities : [];
+      this.autoTurns = msg.auto_turns === true || grantedCaps.includes('auto_turns');
       this.offerStatusV1 = msg.offer_status_v1 === true;
       this.playRetryV1 = msg.play_retry_v1 === true;
       this.diagV1 = msg.diag_v1 === true;
       this.catchupRecapV1 = msg.catchup_recap_v1 === true;
+      this.draft = msg.draft === true || grantedCaps.includes('draft');
+      this.recall = msg.recall === true || grantedCaps.includes('recall');
       this.supportRef =
         typeof msg.support_ref === 'string' && msg.support_ref.length > 0 ? msg.support_ref : null;
       this.lastFatalError = undefined;

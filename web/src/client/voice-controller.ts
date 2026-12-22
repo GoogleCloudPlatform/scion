@@ -77,6 +77,7 @@ import type {
   AudioFrame,
   CaptionUpdateMessage,
   CompletedReplyView,
+  DraftUpdateMessage,
   InputDisposition,
   InputEndReason,
   InputTrigger,
@@ -100,6 +101,9 @@ import {
   type VoiceCaptionEntry,
   type VoiceCaptionMeta,
   type VoiceDispatchGroupItem,
+  type VoiceDraftDisplayState,
+  type VoiceDraftFeedItem,
+  type VoiceDraftRecord,
   type VoiceFeedItem,
   type VoiceFeedReplyEntry,
   type VoiceReceiptRecord,
@@ -113,12 +117,22 @@ export type {
   VoiceAnswerSourceRecord,
   VoiceCaptionEntry,
   VoiceDispatchGroupItem,
+  VoiceDraftDisplayState,
+  VoiceDraftFeedItem,
+  VoiceDraftRecord,
   VoiceFeedItem,
   VoiceFeedReplyEntry,
   VoiceReceiptWarning,
   VoiceStandaloneReplyItem,
   VoiceStandaloneTurnItem,
 };
+
+export interface VoiceActionCounters {
+  readonly drafts: number;
+  readonly userComposedSends: number;
+  readonly cancellations: number;
+  readonly dispatches: number;
+}
 
 export type VoiceErrorKind =
   | 'permission_denied'
@@ -241,6 +255,12 @@ export interface VoiceControllerState {
   readonly cardPlayAnnouncement: VoiceCardPlayAnnouncement | null;
   /** Bounded, content-free diagnostics snapshot (tab memory only). */
   readonly diagnostics: VoiceDiagnosticsSnapshot;
+  /** True only when the Hub explicitly granted the draft capability for the current session. */
+  readonly draftGranted: boolean;
+  /** Session-scoped draft cards (never restored across reconnect/reload). */
+  readonly drafts: readonly VoiceDraftRecord[];
+  /** Separate counts for drafts, user-composed sends, cancellations, and dispatches. */
+  readonly actionCounters: VoiceActionCounters;
 }
 
 export type VoiceHydrationState = 'idle' | 'loading' | 'ready' | 'error';
@@ -291,6 +311,25 @@ const MIC_OFF_REASON_TEXT: Partial<Record<GateSource, string>> = {
 
 const IDLE_TIMEOUT_RECONNECT_TEXT =
   'Voice session timed out while idle. Select the microphone to reconnect.';
+
+function formatDraftRejectionReason(code: string | undefined): string {
+  switch (code) {
+    case 'already_sending':
+      return 'That action no longer applies: already sending';
+    case 'already_terminal':
+      return 'That action no longer applies: already completed';
+    case 'expired':
+      return 'That action no longer applies: expired';
+    case 'stale_revision':
+      return 'That action no longer applies: draft was updated';
+    case 'unknown_draft':
+      return 'That action no longer applies: draft is no longer available';
+    case 'not_allowed':
+      return 'That action no longer applies: not allowed';
+    default:
+      return code ? `That action no longer applies: ${code}` : 'That action no longer applies';
+  }
+}
 
 const MAX_CAPTIONS = 30;
 const MAX_ANSWER_SOURCES = 30;
@@ -365,6 +404,13 @@ export class VoiceController {
   private focusNotice: string | null = null;
   private askUpdates: Record<string, VoiceAskUpdateRecord> = {};
   private askTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private drafts: VoiceDraftRecord[] = [];
+  private nextActionCounter = 1;
+  private seenDraftIds = new Set<string>();
+  private countedCanceledDraftIds = new Set<string>();
+  private countedDispatchedDraftIds = new Set<string>();
+  private userComposedSendsCount = 0;
+  private settledActionIds = new Map<string, { outcome: string; code?: string }>();
 
   // Capture tracking
   private captureToken = 0;
@@ -514,6 +560,7 @@ export class VoiceController {
           options.wsOptions?.getCapabilities ??
           (() => {
             const caps: VoiceSessionCapability[] = [
+              'draft',
               'offer_status_v1',
               'play_retry_v1',
               'diag_v1',
@@ -541,6 +588,7 @@ export class VoiceController {
 
   getState(): VoiceControllerState {
     const feedItems = buildVoiceFeed({
+      drafts: this.drafts,
       receipts: this.receiptRecords,
       hydratedParents: this.hydratedParents,
       hydratedDispatches: this.hydratedDispatches,
@@ -567,6 +615,9 @@ export class VoiceController {
       pendingTurns: this.pendingTurnCount(),
       micOffReason: this.micOffReason,
       longMessageWarning: this.longMessageWarning,
+      draftGranted: this.wsClient.draftGranted,
+      drafts: this.drafts,
+      actionCounters: this.getActionCounters(),
       error: this.error,
       replyCards: this.replyCards,
       hydration: this.hydration,
@@ -589,6 +640,7 @@ export class VoiceController {
     };
   }
 
+<<<<<<< HEAD
   /** Content-free diagnostics snapshot (tab memory only; zero side effects). */
   get diagnosticsSnapshot(): VoiceDiagnosticsSnapshot {
     return this.diagnosticsStore.snapshot();
@@ -769,6 +821,21 @@ export class VoiceController {
     this.askUpdates = {};
     for (const t of this.askTimers.values()) clearTimeout(t);
     this.askTimers.clear();
+  }
+
+  /** Separate integer counters for drafts, user-composed sends, cancellations, and dispatches. */
+  getActionCounters(): VoiceActionCounters {
+    return {
+      drafts: this.seenDraftIds.size,
+      userComposedSends: this.userComposedSendsCount,
+      cancellations: this.countedCanceledDraftIds.size,
+      dispatches: this.countedDispatchedDraftIds.size + this.userComposedSendsCount,
+    };
+  }
+
+  /** Returns the settled outcome for a specific action_id, if received. */
+  getSettledAction(actionId: string): { outcome: string; code?: string } | undefined {
+    return this.settledActionIds.get(actionId);
   }
 
   subscribe(listener: VoiceControllerListener): () => void {
@@ -2196,6 +2263,201 @@ export class VoiceController {
     this.notify();
   }
 
+  private nextActionId(): string {
+    return `act_${Date.now().toString(36)}_${this.nextActionCounter++}`;
+  }
+
+  /** Sends a draft.action("send") at most once per active draft revision. */
+  sendDraft(draftId: string): string | null {
+    const idx = this.drafts.findIndex((d) => d.draftId === draftId);
+    if (idx < 0) return null;
+    const draft = this.drafts[idx];
+    if (draft.state !== 'draft' || draft.pendingActionId || !draft.actions.includes('send')) {
+      return null;
+    }
+    const actionId = this.nextActionId();
+    const sent = this.wsClient.sendDraftAction({
+      draftId: draft.draftId,
+      revision: draft.revision,
+      token: draft.token,
+      actionId,
+      action: 'send',
+    });
+    if (!sent) return null;
+    const next = [...this.drafts];
+    next[idx] = {
+      ...draft,
+      state: 'sending',
+      pendingActionId: actionId,
+      pendingAction: 'send',
+      pendingSinceMs: Date.now(),
+      inlineRejection: undefined,
+    };
+    this.drafts = next;
+    this.notify();
+    return actionId;
+  }
+
+  /** Submits an edited message body for an active draft, creating a new server revision. */
+  editDraft(draftId: string, body: string): string | null {
+    const trimmed = body.trim();
+    if (!trimmed) return null;
+    const idx = this.drafts.findIndex((d) => d.draftId === draftId);
+    if (idx < 0) return null;
+    const draft = this.drafts[idx];
+    if (draft.state !== 'draft' || draft.pendingActionId || !draft.actions.includes('edit')) {
+      return null;
+    }
+    const actionId = this.nextActionId();
+    const sent = this.wsClient.sendDraftAction({
+      draftId: draft.draftId,
+      revision: draft.revision,
+      token: draft.token,
+      actionId,
+      action: 'edit',
+      body: trimmed,
+    });
+    if (!sent) return null;
+    const next = [...this.drafts];
+    next[idx] = {
+      ...draft,
+      pendingActionId: actionId,
+      pendingAction: 'edit',
+      pendingSinceMs: Date.now(),
+      inlineRejection: undefined,
+    };
+    this.drafts = next;
+    this.notify();
+    return actionId;
+  }
+
+  /** Requests cancellation of an active draft. */
+  cancelDraft(draftId: string): string | null {
+    const idx = this.drafts.findIndex((d) => d.draftId === draftId);
+    if (idx < 0) return null;
+    const draft = this.drafts[idx];
+    if (
+      (draft.state !== 'draft' && draft.state !== 'sending') ||
+      (draft.pendingAction === 'cancel' && draft.pendingActionId)
+    ) {
+      return null;
+    }
+    const actionId = this.nextActionId();
+    const sent = this.wsClient.sendDraftAction({
+      draftId: draft.draftId,
+      revision: draft.revision,
+      token: draft.token,
+      actionId,
+      action: 'cancel',
+    });
+    if (!sent) return null;
+    const next = [...this.drafts];
+    next[idx] = {
+      ...draft,
+      pendingActionId: actionId,
+      pendingAction: 'cancel',
+      pendingSinceMs: Date.now(),
+      inlineRejection: undefined,
+    };
+    this.drafts = next;
+    this.notify();
+    return actionId;
+  }
+
+  /** Triggers read-only status reconciliation for a delivery_unconfirmed draft. */
+  checkDraftStatus(draftId: string): string | null {
+    const idx = this.drafts.findIndex((d) => d.draftId === draftId);
+    if (idx < 0) return null;
+    const draft = this.drafts[idx];
+    if (
+      draft.state !== 'delivery_unconfirmed' ||
+      draft.pendingActionId ||
+      !draft.actions.includes('check_status')
+    ) {
+      return null;
+    }
+    const actionId = this.nextActionId();
+    const sent = this.wsClient.sendDraftAction({
+      draftId: draft.draftId,
+      revision: draft.revision,
+      token: draft.token,
+      actionId,
+      action: 'check_status',
+    });
+    if (!sent) return null;
+    const next = [...this.drafts];
+    next[idx] = {
+      ...draft,
+      pendingActionId: actionId,
+      pendingAction: 'check_status',
+      pendingSinceMs: Date.now(),
+      inlineRejection: undefined,
+    };
+    this.drafts = next;
+    this.notify();
+    return actionId;
+  }
+
+  /** Dismisses a delivery_unconfirmed draft card. */
+  dismissDraft(draftId: string): void {
+    const idx = this.drafts.findIndex((d) => d.draftId === draftId);
+    if (idx < 0) return;
+    const draft = this.drafts[idx];
+    if (this.wsClient.draftGranted) {
+      this.wsClient.sendDraftAction({
+        draftId: draft.draftId,
+        revision: draft.revision,
+        token: draft.token,
+        actionId: this.nextActionId(),
+        action: 'dismiss',
+      });
+    }
+    const next = [...this.drafts];
+    next[idx] = {
+      ...draft,
+      dismissed: true,
+      pendingActionId: undefined,
+      pendingAction: undefined,
+      pendingSinceMs: undefined,
+    };
+    this.drafts = next;
+    this.notify();
+  }
+
+  /**
+   * Records a user-initiated blank-composer send that completed via
+   * POST /api/v1/delegate/messages so it appears in the interaction feed and
+   * increments user-composed send counters separately from speech drafts.
+   */
+  recordUserComposedSend(result: {
+    requestId: string;
+    messageId: string;
+    recipient: string;
+    project?: string;
+  }): void {
+    this.userComposedSendsCount++;
+    const now = Date.now();
+    const receipt: ToolResultMessage = {
+      v: 1,
+      type: 'tool.result',
+      epoch: Math.max(1, this.wsClient.currentEpoch),
+      request_id: result.requestId,
+      outcome: 'accepted',
+      message_id: result.messageId,
+      recipient: result.recipient,
+      ...(result.project ? { project: result.project } : {}),
+    };
+    const record: VoiceReceiptRecord = {
+      receipt,
+      receivedAtMs: now,
+      dispatchedAt: new Date(now).toISOString(),
+      orderSeq: this.feedOrderCounter++,
+    };
+    this.receiptRecords = [record, ...this.receiptRecords].slice(0, MAX_RECEIPTS);
+    this.receipts = this.receiptRecords.map((r) => r.receipt);
+    this.notify();
+  }
+
   /** Tears down controller on logout/auth-expiry or tab unload. */
   teardown(reason: VoiceTeardownReason): void {
     this.localListening = false;
@@ -2239,6 +2501,12 @@ export class VoiceController {
       this.clearAllCardPlayTimers();
       this.cardPlayStates = {};
       this.cardPlayAnnouncement = null;
+      this.drafts = [];
+      this.seenDraftIds.clear();
+      this.countedCanceledDraftIds.clear();
+      this.countedDispatchedDraftIds.clear();
+      this.userComposedSendsCount = 0;
+      this.settledActionIds.clear();
       this.error = null;
       this.errorIsTransientPlayback = false;
       this.lastReadySessionId = null;
@@ -2324,8 +2592,46 @@ export class VoiceController {
         }
         this.receipts = this.receiptRecords.map((r) => r.receipt);
         this.settlePendingAsk(msg);
+        if (msg.action_id) {
+          this.settledActionIds.set(msg.action_id, {
+            outcome: msg.outcome,
+            ...(msg.reason ? { code: msg.reason } : {}),
+          });
+          // Settle only the draft whose exact action_id/request_id matches (never an unrelated card).
+          const matchingIdx = this.drafts.findIndex(
+            (d) =>
+              d.pendingActionId === msg.action_id &&
+              (!d.requestId || d.requestId === msg.request_id)
+          );
+          if (matchingIdx >= 0) {
+            const draft = this.drafts[matchingIdx];
+            const nextDrafts = [...this.drafts];
+            nextDrafts[matchingIdx] = {
+              ...draft,
+              pendingActionId: undefined,
+              pendingAction: undefined,
+              pendingSinceMs: undefined,
+              ...(msg.outcome === 'accepted'
+                ? {
+                    state: 'accepted',
+                    actions: [],
+                    ...(msg.message_id ? { messageId: msg.message_id } : {}),
+                  }
+                : {}),
+            };
+            if (msg.outcome === 'accepted') {
+              this.countedDispatchedDraftIds.add(draft.draftId);
+            }
+            this.drafts = nextDrafts;
+          }
+        }
         this.resolveCommittedTurn(msg);
         this.notify();
+        break;
+      }
+
+      case 'draft.update': {
+        this.handleDraftUpdate(msg);
         break;
       }
 
@@ -3086,6 +3392,7 @@ export class VoiceController {
     this.notify();
   }
 
+<<<<<<< HEAD
   private handleRecapCaptionUpdate(msg: CaptionUpdateMessage): void {
     const status = msg.recap_status;
     if (!status) return;
@@ -3170,6 +3477,90 @@ export class VoiceController {
     this.notify();
   }
 
+  private handleDraftUpdate(msg: DraftUpdateMessage): void {
+    const existingIdx = this.drafts.findIndex((d) => d.draftId === msg.draft_id);
+    const existing = existingIdx >= 0 ? this.drafts[existingIdx] : undefined;
+
+    // Monotonic seq guard: ignore stale or reordered snapshots.
+    if (existing && msg.seq < existing.seq) {
+      return;
+    }
+
+    this.seenDraftIds.add(msg.draft_id);
+    if (msg.state === 'canceled') {
+      this.countedCanceledDraftIds.add(msg.draft_id);
+    } else if (msg.state === 'accepted') {
+      this.countedDispatchedDraftIds.add(msg.draft_id);
+    }
+
+    if (msg.last_action) {
+      this.settledActionIds.set(msg.last_action.action_id, {
+        outcome: msg.last_action.outcome,
+        ...(msg.last_action.code ? { code: msg.last_action.code } : {}),
+      });
+    }
+
+    // Only settle a pending action when the server snapshot matches its action_id,
+    // or advances the revision/state beyond what the pending action targeted.
+    let keepPending = false;
+    if (existing?.pendingActionId) {
+      const actionMatched = msg.last_action?.action_id === existing.pendingActionId;
+      const revisionAdvanced = msg.revision > existing.revision;
+      const stateMoved =
+        msg.state !== 'draft' &&
+        !(existing.pendingAction === 'send' && msg.state === 'sending') &&
+        !(existing.pendingAction === 'check_status' && msg.state === 'delivery_unconfirmed');
+      keepPending = !actionMatched && !revisionAdvanced && !stateMoved;
+    }
+
+    const inlineRejection =
+      msg.last_action?.outcome === 'rejected'
+        ? formatDraftRejectionReason(msg.last_action.code)
+        : msg.last_action?.outcome === 'ok' || (existing && msg.revision > existing.revision)
+          ? undefined
+          : existing?.inlineRejection;
+
+    const now = Date.now();
+    const record: VoiceDraftRecord = {
+      draftId: msg.draft_id,
+      revision: msg.revision,
+      seq: msg.seq,
+      state: msg.state,
+      recipientLabel: msg.recipient_label,
+      projectLabel: msg.project_label,
+      body: msg.body,
+      ...(msg.reason_category ? { reasonCategory: msg.reason_category } : {}),
+      ...(msg.expires_at ? { expiresAt: msg.expires_at } : {}),
+      actions: [...msg.actions],
+      token: msg.token,
+      requestId: msg.request_id,
+      ...(msg.message_id ? { messageId: msg.message_id } : {}),
+      ...(msg.failure_code ? { failureCode: msg.failure_code } : {}),
+      ...(msg.cancel_reason ? { cancelReason: msg.cancel_reason } : {}),
+      ...(msg.last_action ? { lastAction: msg.last_action } : {}),
+      ...(keepPending && existing
+        ? {
+            pendingActionId: existing.pendingActionId,
+            pendingAction: existing.pendingAction,
+            pendingSinceMs: existing.pendingSinceMs,
+          }
+        : {}),
+      ...(inlineRejection ? { inlineRejection } : {}),
+      ...(existing?.dismissed ? { dismissed: true } : {}),
+      receivedAtMs: existing?.receivedAtMs ?? now,
+      orderSeq: existing?.orderSeq ?? this.feedOrderCounter++,
+    };
+
+    const next = [...this.drafts];
+    if (existingIdx >= 0) {
+      next[existingIdx] = record;
+    } else {
+      next.unshift(record);
+    }
+    this.drafts = next;
+    this.notify();
+  }
+
   private handleTransportClose(info: VoiceCloseInfo): void {
     // Transport loss stops capture & local listening immediately, discards
     // outbound audio, preserves pending replies/cards (clearing stale 'playing'
@@ -3220,6 +3611,38 @@ export class VoiceController {
         a.status === 'pending' ? { status: 'unknown' as const } : a,
       ])
     );
+    // Session-scoped drafts are never restored or retried across reconnect.
+    if (this.drafts.length > 0) {
+      let draftsChanged = false;
+      const nextDrafts = this.drafts.map((d): VoiceDraftRecord => {
+        if (d.state === 'draft') {
+          draftsChanged = true;
+          return {
+            ...d,
+            state: 'unavailable',
+            actions: [],
+            pendingActionId: undefined,
+            pendingAction: undefined,
+            pendingSinceMs: undefined,
+          };
+        }
+        if (d.state === 'sending') {
+          draftsChanged = true;
+          return {
+            ...d,
+            state: 'delivery_unconfirmed',
+            actions: ['check_status', 'dismiss'],
+            pendingActionId: undefined,
+            pendingAction: undefined,
+            pendingSinceMs: undefined,
+          };
+        }
+        return d;
+      });
+      if (draftsChanged) {
+        this.drafts = nextDrafts;
+      }
+    }
     if (info.ordinaryIdle) {
       // Neutral mic-off with reconnect guidance. An error already on screen
       // (for example one that preceded this close) stays visible.
