@@ -1734,7 +1734,13 @@ func (d voiceProactiveDeps) VerifyPendingDecision(ctx context.Context, decisionI
 	}
 	if dec.ConversationID != "" {
 		conv, convErr := d.s.store.GetConversation(ctx, dec.ConversationID)
-		if convErr != nil || (conv.DeletedAt != nil && !conv.DeletedAt.IsZero()) {
+		if convErr != nil {
+			if errors.Is(convErr, store.ErrNotFound) {
+				return false, nil
+			}
+			return false, convErr
+		}
+		if conv.DeletedAt != nil && !conv.DeletedAt.IsZero() {
 			return false, nil
 		}
 		if conv.Kind == "direct" && strings.HasPrefix(conv.ExternalRef, "dm:") {
@@ -1748,12 +1754,21 @@ func (d voiceProactiveDeps) VerifyPendingDecision(ctx context.Context, decisionI
 		}
 	}
 	u, err := d.s.store.GetUser(ctx, ownerUserID)
-	if err != nil || u.Status != store.UserStatusActive {
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if u.Status != store.UserStatusActive {
 		return false, nil
 	}
 	proj, err := d.s.store.GetProject(ctx, projectID)
 	if err != nil {
-		return false, nil
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
 	}
 	ownerIdent := NewAuthenticatedUser(u.ID, u.Email, u.DisplayName, u.Role, "")
 	if !d.s.authzService.CheckAccess(ctx, ownerIdent, projectResource(proj), ActionRead).Allowed {

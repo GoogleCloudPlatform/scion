@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -1253,6 +1254,94 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, len(remBeforeUpdates), len(remAfterUpdates), "removed-member send must write 0 proactive updates")
 	require.Equal(t, len(remBeforeMsgsC.Items), len(remAfterMsgsC.Items), "removed-member send must write 0 messages")
+
+	// 21. VerifyPendingDecision propagates transient store errors from
+	// GetConversation, GetUser, and GetProject while treating ErrNotFound as (false, nil).
+	transientErr := errors.New("db connection reset")
+	pendingDec := &store.Decision{
+		ID:             uuid.NewString(),
+		ProjectID:      proj.ID,
+		ConversationID: uuid.NewString(),
+		AskerAgentID:   buildAgent.ID,
+		Status:         store.DecisionStatusPending,
+	}
+	for _, tc := range []struct {
+		name    string
+		fs      *faultyDecisionStore
+		wantErr error
+	}{
+		{
+			name:    "conversation_transient_err",
+			fs:      &faultyDecisionStore{Store: s, dec: pendingDec, convErr: transientErr},
+			wantErr: transientErr,
+		},
+		{
+			name:    "conversation_not_found",
+			fs:      &faultyDecisionStore{Store: s, dec: pendingDec, convErr: store.ErrNotFound},
+			wantErr: nil,
+		},
+		{
+			name:    "user_transient_err",
+			fs:      &faultyDecisionStore{Store: s, dec: &store.Decision{ID: pendingDec.ID, ProjectID: proj.ID, AskerAgentID: buildAgent.ID, Status: store.DecisionStatusPending}, userErr: transientErr},
+			wantErr: transientErr,
+		},
+		{
+			name:    "user_not_found",
+			fs:      &faultyDecisionStore{Store: s, dec: &store.Decision{ID: pendingDec.ID, ProjectID: proj.ID, AskerAgentID: buildAgent.ID, Status: store.DecisionStatusPending}, userErr: store.ErrNotFound},
+			wantErr: nil,
+		},
+		{
+			name:    "project_transient_err",
+			fs:      &faultyDecisionStore{Store: s, dec: &store.Decision{ID: pendingDec.ID, ProjectID: proj.ID, AskerAgentID: buildAgent.ID, Status: store.DecisionStatusPending}, projErr: transientErr},
+			wantErr: transientErr,
+		},
+		{
+			name:    "project_not_found",
+			fs:      &faultyDecisionStore{Store: s, dec: &store.Decision{ID: pendingDec.ID, ProjectID: proj.ID, AskerAgentID: buildAgent.ID, Status: store.DecisionStatusPending}, projErr: store.ErrNotFound},
+			wantErr: nil,
+		},
+	} {
+		ok, vErr := voiceProactiveDeps{s: &Server{store: tc.fs, authzService: srv.authzService}}.VerifyPendingDecision(ctx, tc.fs.dec.ID, proj.ID, buildAgent.ID, "", alice.ID)
+		require.False(t, ok, "case=%s must return ok=false", tc.name)
+		if tc.wantErr != nil {
+			require.ErrorIs(t, vErr, tc.wantErr, "case=%s must propagate transient error", tc.name)
+		} else {
+			require.NoError(t, vErr, "case=%s must treat ErrNotFound as (false, nil)", tc.name)
+		}
+	}
+}
+
+type faultyDecisionStore struct {
+	store.Store
+	dec     *store.Decision
+	convErr error
+	userErr error
+	projErr error
+}
+
+func (f *faultyDecisionStore) GetDecision(_ context.Context, _ string) (*store.Decision, error) {
+	return f.dec, nil
+}
+
+func (f *faultyDecisionStore) GetConversation(ctx context.Context, id string) (*store.Conversation, error) {
+	if f.convErr != nil {
+		return nil, f.convErr
+	}
+	return f.Store.GetConversation(ctx, id)
+}
+
+func (f *faultyDecisionStore) GetUser(ctx context.Context, id string) (*store.User, error) {
+	if f.userErr != nil {
+		return nil, f.userErr
+	}
+	return f.Store.GetUser(ctx, id)
+}
+
+func (f *faultyDecisionStore) GetProject(ctx context.Context, id string) (*store.Project, error) {
+	if f.projErr != nil {
+		return nil, f.projErr
+	}
+	return f.Store.GetProject(ctx, id)
 }
 
 type toctouRevokeProactiveDeps struct {
