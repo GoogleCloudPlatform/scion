@@ -29,7 +29,7 @@
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import type { PageData } from '../../shared/types.js';
-import { VOICE_LISTENING_FOR_SPEECH_LABEL, voiceMicStateLabel } from '../../client/voice-events.js';
+import { voiceMicStateLabel } from '../../client/voice-events.js';
 import {
   getVoiceController,
   type VoiceCaptionEntry,
@@ -166,11 +166,6 @@ export class ScionPageVoice extends LitElement {
     .state-pill[data-state='on_device'] {
       border-color: var(--scion-warning-500);
       color: var(--scion-warning-600);
-    }
-
-    .state-pill[data-listening='true'] {
-      border-color: var(--scion-success-500);
-      color: var(--scion-success-600);
     }
 
     .state-pill[data-state='sending'] {
@@ -1082,8 +1077,9 @@ export class ScionPageVoice extends LitElement {
             <div class="status-pills">
               <span
                 class="state-pill"
-                data-state=${micState}
-                data-listening=${stateLabel === VOICE_LISTENING_FOR_SPEECH_LABEL ? 'true' : nothing}
+                data-state=${micState !== 'mic_off' && this.voiceState.turnPhase !== 'idle'
+                  ? 'on_device'
+                  : micState}
                 role="status"
                 aria-live="polite"
               >

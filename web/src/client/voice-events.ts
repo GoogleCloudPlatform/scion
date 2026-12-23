@@ -52,15 +52,15 @@ export const VOICE_MIC_STATE_LABELS: Readonly<Record<VoiceMicState, string>> = {
   sending: 'Sending',
 };
 
-/** Visible label for hands-free waiting, replacing the ambiguous "On device". */
-export const VOICE_LISTENING_FOR_SPEECH_LABEL = 'Listening for speech';
+/** Stable label while hands-free listening is active; phases are shown by the toolbar dot only. */
+export const VOICE_HANDS_FREE_LABEL = 'Mic on';
 
-/** Label for the mic state pill; hands-free capture before speech reads "Listening for speech". */
+/** Label for the mic state pill; constant across hands-free phases so it does not duplicate the dot. */
 export function voiceMicStateLabel(
   micState: VoiceMicState,
   turnPhase: VoiceTurnPhase = 'idle'
 ): string {
-  if (micState === 'on_device' && turnPhase !== 'idle') return VOICE_LISTENING_FOR_SPEECH_LABEL;
+  if (micState !== 'mic_off' && turnPhase !== 'idle') return VOICE_HANDS_FREE_LABEL;
   return VOICE_MIC_STATE_LABELS[micState];
 }
 
