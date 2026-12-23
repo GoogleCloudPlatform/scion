@@ -727,6 +727,27 @@ export class ScionProjectImportPanel extends LitElement {
     return out;
   }
 
+  private effectiveWorkspaceMode(): string {
+    const bundleWsMode = this.plan?.project?.workspace?.mode;
+    if (!bundleWsMode || bundleWsMode === 'unspecified') {
+      return this.workspaceModeChoice;
+    }
+    return bundleWsMode;
+  }
+
+  private isWorkspaceModeRequiringGitRemote(mode: string): boolean {
+    return mode === 'git' || mode === 'worktree-per-agent';
+  }
+
+  private isMissingRequiredGitRemote(): boolean {
+    if (!this.plan) return false;
+    const mode = this.effectiveWorkspaceMode();
+    if (!this.isWorkspaceModeRequiringGitRemote(mode)) return false;
+    const bundleRemote = this.plan.project?.workspace?.gitRemote?.trim() ?? '';
+    const overrideRemote = this.gitRemoteOverride.trim();
+    return !bundleRemote && !overrideRemote;
+  }
+
   private buildImportRequest(): ImportRequest {
     const req: ImportRequest = {};
     if (this.sourceMode === 'application') {
@@ -752,7 +773,8 @@ export class ScionProjectImportPanel extends LitElement {
     if (Object.keys(resolutions).length > 0) {
       req.resolutions = resolutions;
     }
-    if (this.gitRemoteOverride.trim()) {
+    const effectiveMode = this.effectiveWorkspaceMode();
+    if (this.isWorkspaceModeRequiringGitRemote(effectiveMode) && this.gitRemoteOverride.trim()) {
       req.gitRemote = this.gitRemoteOverride.trim();
     }
     const bundleWsMode = this.plan?.project?.workspace?.mode;
@@ -816,6 +838,16 @@ export class ScionProjectImportPanel extends LitElement {
       return {
         canSubmit: false,
         blockReason: 'Acknowledge executable content to continue.',
+      };
+    }
+    if (this.isMissingRequiredGitRemote()) {
+      const bundleWsMode = this.plan.project?.workspace?.mode;
+      const isUnspecified = !bundleWsMode || bundleWsMode === 'unspecified';
+      return {
+        canSubmit: false,
+        blockReason: isUnspecified
+          ? 'Enter a Git remote URL for git workspace mode, or choose a non-git workspace mode.'
+          : 'Enter a Git remote URL for git workspace mode.',
       };
     }
     return { canSubmit: true, blockReason: null };
@@ -1351,10 +1383,26 @@ export class ScionProjectImportPanel extends LitElement {
                 : nothing}
             </div>
           </div>
-          <sl-badge variant="success" pill>
-            <sl-icon name="check-circle" style="margin-right: 0.25rem;"></sl-icon>
-            Valid bundle
-          </sl-badge>
+          ${(plan.violations?.length ?? 0) > 0
+            ? html`
+                <sl-badge variant="danger" pill data-import-validity-badge>
+                  <sl-icon name="exclamation-octagon" style="margin-right: 0.25rem;"></sl-icon>
+                  Validation failed
+                </sl-badge>
+              `
+            : this.isMissingRequiredGitRemote()
+              ? html`
+                  <sl-badge variant="warning" pill data-import-validity-badge>
+                    <sl-icon name="exclamation-triangle" style="margin-right: 0.25rem;"></sl-icon>
+                    Git remote required
+                  </sl-badge>
+                `
+              : html`
+                  <sl-badge variant="success" pill data-import-validity-badge>
+                    <sl-icon name="check-circle" style="margin-right: 0.25rem;"></sl-icon>
+                    Valid bundle
+                  </sl-badge>
+                `}
         </div>
 
         ${m.description
@@ -1598,7 +1646,9 @@ export class ScionProjectImportPanel extends LitElement {
   private renderWorkspaceAndRequirements(plan: ImportPlan): TemplateResult {
     const ws = plan.project?.workspace;
     const isUnspecified = !ws?.mode || ws.mode === 'unspecified';
-    const isGit = ws?.mode === 'git' || (isUnspecified && this.workspaceModeChoice === 'git');
+    const isGit = this.isWorkspaceModeRequiringGitRemote(this.effectiveWorkspaceMode());
+    const requiresRemote = isGit && !ws?.gitRemote?.trim();
+    const missingRemote = requiresRemote && !this.gitRemoteOverride.trim();
     const warnings = plan.warnings ?? [];
 
     return html`
@@ -1642,9 +1692,13 @@ export class ScionProjectImportPanel extends LitElement {
             ? html`
                 <div style="margin-top: 0.625rem;">
                   <sl-input
-                    label="Git Remote URL (optional override)"
+                    label=${requiresRemote
+                      ? 'Git Remote URL'
+                      : 'Git Remote URL (optional override)'}
                     size="small"
                     clearable
+                    ?required=${requiresRemote}
+                    aria-invalid=${missingRemote ? 'true' : 'false'}
                     placeholder=${ws?.gitRemote || 'https://github.com/org/repo.git'}
                     .value=${this.gitRemoteOverride}
                     data-import-git-remote
@@ -1657,13 +1711,23 @@ export class ScionProjectImportPanel extends LitElement {
                       this.emitState();
                     }}
                   ></sl-input>
-                  <div class="hint">
-                    ${ws?.gitRemote
-                      ? html`Leave blank to use bundle default (<span class="mono"
-                            >${ws.gitRemote}</span
-                          >).`
-                      : 'Optional repository URL for the imported project.'}
-                  </div>
+                  ${missingRemote
+                    ? html`
+                        <div class="field-error" data-import-git-remote-error>
+                          ${isUnspecified
+                            ? 'Required for git workspace mode. Enter a repository URL, or choose a non-git workspace mode.'
+                            : 'Required for git workspace mode.'}
+                        </div>
+                      `
+                    : html`
+                        <div class="hint">
+                          ${ws?.gitRemote
+                            ? html`Leave blank to use bundle default (<span class="mono"
+                                  >${ws.gitRemote}</span
+                                >).`
+                            : 'Repository URL for the imported project.'}
+                        </div>
+                      `}
                 </div>
               `
             : nothing}

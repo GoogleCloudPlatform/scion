@@ -19,7 +19,7 @@
  * (ptone/scion#1174, P5/P6).
  */
 
-import { apiFetch, extractApiError } from './api.js';
+import { apiFetch, extractApiError, parseApiError } from './api.js';
 import type { Project } from '../shared/types.js';
 
 export type BundleItemMode = 'full' | 'declaration' | 'excluded';
@@ -398,6 +398,129 @@ export async function exportProjectManifest(
   return { yaml, digest };
 }
 
+export interface ProjectImportErrorDetails {
+  violations?: PlanViolation[];
+  conflicts?: PlanConflict[];
+  acknowledgements?: PlanAcknowledgement[];
+}
+
+export interface ProjectImportErrorItem {
+  itemId?: string;
+  message: string;
+}
+
+/**
+ * Structured error thrown when POST /api/v1/projects/import rejects a bundle
+ * with HTTP 422 / 409 details (violations, conflicts, acknowledgements).
+ */
+export class ProjectImportError extends Error {
+  readonly code: string;
+  readonly violations: PlanViolation[];
+  readonly conflicts: PlanConflict[];
+  readonly acknowledgements: PlanAcknowledgement[];
+
+  constructor(message: string, code = '', details: ProjectImportErrorDetails = {}) {
+    super(message);
+    this.name = 'ProjectImportError';
+    this.code = code;
+    this.violations = details.violations ?? [];
+    this.conflicts = details.conflicts ?? [];
+    this.acknowledgements = details.acknowledgements ?? [];
+  }
+}
+
+/**
+ * Extracts human-readable detail items from a {@link ProjectImportError} for
+ * inline rendering alongside the summary message.
+ */
+export function formatProjectImportErrorItems(err: unknown): ProjectImportErrorItem[] {
+  if (!(err instanceof ProjectImportError)) return [];
+  const items: ProjectImportErrorItem[] = [];
+  for (const v of err.violations) {
+    items.push({ ...(v.itemId ? { itemId: v.itemId } : {}), message: v.message });
+  }
+  for (const c of err.conflicts) {
+    items.push({ itemId: c.itemId, message: c.reason });
+  }
+  for (const a of err.acknowledgements) {
+    items.push({
+      itemId: a.itemId,
+      message: `${a.title || a.itemId} requires acknowledgement`,
+    });
+  }
+  return items;
+}
+
+function parseViolations(raw: unknown): PlanViolation[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PlanViolation[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
+    if (typeof rec.message !== 'string' || !rec.message) continue;
+    out.push({
+      ...(typeof rec.itemId === 'string' && rec.itemId ? { itemId: rec.itemId } : {}),
+      code: typeof rec.code === 'string' ? rec.code : '',
+      message: rec.message,
+    });
+  }
+  return out;
+}
+
+function parseConflicts(raw: unknown): PlanConflict[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PlanConflict[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
+    if (typeof rec.itemId !== 'string' || typeof rec.reason !== 'string' || !rec.reason) continue;
+    out.push({
+      itemId: rec.itemId,
+      kind: typeof rec.kind === 'string' ? rec.kind : '',
+      slug: typeof rec.slug === 'string' ? rec.slug : '',
+      reason: rec.reason,
+      ...(Array.isArray(rec.options)
+        ? { options: rec.options.filter((o): o is string => typeof o === 'string') }
+        : {}),
+    });
+  }
+  return out;
+}
+
+function parseAcknowledgements(raw: unknown): PlanAcknowledgement[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PlanAcknowledgement[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Record<string, unknown>;
+    if (typeof rec.itemId !== 'string' || !rec.itemId) continue;
+    out.push({
+      itemId: rec.itemId,
+      kind: typeof rec.kind === 'string' ? rec.kind : '',
+      title: typeof rec.title === 'string' ? rec.title : rec.itemId,
+      ...(typeof rec.description === 'string' ? { description: rec.description } : {}),
+      ...(typeof rec.script === 'string' ? { script: rec.script } : {}),
+      ...(typeof rec.sha256 === 'string' ? { sha256: rec.sha256 } : {}),
+      ...(Array.isArray(rec.files)
+        ? { files: rec.files.filter((f): f is string => typeof f === 'string') }
+        : {}),
+    });
+  }
+  return out;
+}
+
+async function throwImportApiError(res: Response, fallback: string): Promise<never> {
+  const info = await parseApiError(res, fallback);
+  const guidance = info.details?.guidance;
+  const message =
+    typeof guidance === 'string' && guidance ? `${info.message} — ${guidance}` : info.message;
+  throw new ProjectImportError(message, info.code, {
+    violations: parseViolations(info.details?.violations),
+    conflicts: parseConflicts(info.details?.conflicts),
+    acknowledgements: parseAcknowledgements(info.details?.acknowledgements),
+  });
+}
+
 /** Runs a dry-run inspection against POST /api/v1/projects/import for an uploaded archive. */
 export async function dryRunImportBundle(file: File, req: ImportRequest): Promise<ImportPlan> {
   const { sourceUrl: _sourceUrl, expectedSourceCommit: _expectedSourceCommit, ...uploadReq } = req;
@@ -409,9 +532,7 @@ export async function dryRunImportBundle(file: File, req: ImportRequest): Promis
     body: form,
   });
   if (!res.ok) {
-    throw new Error(
-      await extractApiError(res, `Failed to inspect template bundle (${res.status})`)
-    );
+    await throwImportApiError(res, `Failed to inspect template bundle (${res.status})`);
   }
   return (await res.json()) as ImportPlan;
 }
@@ -427,9 +548,7 @@ export async function dryRunImportBundleFromUrl(
     body: JSON.stringify({ ...req, sourceUrl: sourceUrl.trim(), dryRun: true }),
   });
   if (!res.ok) {
-    throw new Error(
-      await extractApiError(res, `Failed to inspect remote template bundle (${res.status})`)
-    );
+    await throwImportApiError(res, `Failed to inspect remote template bundle (${res.status})`);
   }
   return (await res.json()) as ImportPlan;
 }
@@ -448,7 +567,7 @@ export async function executeImportBundle(
     body: form,
   });
   if (!res.ok) {
-    throw new Error(await extractApiError(res, `Failed to import template bundle (${res.status})`));
+    await throwImportApiError(res, `Failed to import template bundle (${res.status})`);
   }
   return (await res.json()) as ProjectImportResponse;
 }
@@ -461,9 +580,7 @@ export async function dryRunImportApplication(req: ImportRequest): Promise<Impor
     body: JSON.stringify({ ...req, dryRun: true }),
   });
   if (!res.ok) {
-    throw new Error(
-      await extractApiError(res, `Failed to inspect application source (${res.status})`)
-    );
+    await throwImportApiError(res, `Failed to inspect application source (${res.status})`);
   }
   return (await res.json()) as ImportPlan;
 }
@@ -476,7 +593,7 @@ export async function executeImportApplication(req: ImportRequest): Promise<Proj
     body: JSON.stringify({ ...req, dryRun: false }),
   });
   if (!res.ok) {
-    throw new Error(await extractApiError(res, `Failed to install application (${res.status})`));
+    await throwImportApiError(res, `Failed to install application (${res.status})`);
   }
   return (await res.json()) as ProjectImportResponse;
 }
@@ -492,9 +609,7 @@ export async function executeImportBundleFromUrl(
     body: JSON.stringify({ ...req, sourceUrl: sourceUrl.trim(), dryRun: false }),
   });
   if (!res.ok) {
-    throw new Error(
-      await extractApiError(res, `Failed to import remote template bundle (${res.status})`)
-    );
+    await throwImportApiError(res, `Failed to import remote template bundle (${res.status})`);
   }
   return (await res.json()) as ProjectImportResponse;
 }
