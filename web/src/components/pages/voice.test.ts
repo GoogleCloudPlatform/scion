@@ -137,6 +137,11 @@ describe('<scion-page-voice>', () => {
         if (url.includes('/api/v1/delegate/interactions')) {
           return interactionsResponder();
         }
+        if (url.includes('/api/v1/voice/voices')) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ provider: 'gemini', voices: [] }), { status: 200 })
+          );
+        }
         return repliesResponder();
       })
     );

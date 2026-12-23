@@ -467,9 +467,6 @@ export class VoiceController {
             autoTurnsGranted: ready.auto_turns === true,
             resumed,
           });
-          if (this.diagnosticsStore.snapshot().provider_family === 'unknown') {
-            void this.hydrateVoiceProvider();
-          }
           this.error = null;
           this.errorIsTransientPlayback = false;
           this.clearOfferNotices();
