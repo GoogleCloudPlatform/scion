@@ -655,3 +655,32 @@ func TestReadRecall_Projects_ZeroAgentCountedExcludedBoundedAndVerifiedZero(t *t
 	_, err = e.read(recall.FactRequest{Kind: recall.KindProjects, Limit: recall.MaxProjectNames})
 	require.ErrorIs(t, err, ErrExperimentDisabled)
 }
+
+func TestReadRecall_PopulatesTargetFingerprint(t *testing.T) {
+	e := newRecallEnv(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	e.reply(replySeed{
+		conv:  uuid.NewString(),
+		agent: e.designer,
+		body:  "I expect it by three.",
+		at:    now.Add(-5 * time.Minute),
+	})
+
+	got, err := e.read(recall.FactRequest{Kind: recall.KindReplies, TargetHint: "designer", Limit: 3})
+	require.NoError(t, err)
+	require.Equal(t, recall.StatusOK, got.Status)
+	require.Len(t, got.Facts, 1)
+
+	wantFP := TargetFingerprint(AuthorizedAgent{
+		Agent:       e.designer,
+		ProjectSlug: e.projA.Slug,
+		ProjectName: e.projA.Name,
+	})
+	assert.Equal(t, wantFP, got.Facts[0].TargetFingerprint)
+	assert.Equal(t, e.designer.ID, got.Facts[0].AgentID)
+
+	// Verify TargetFingerprint never reaches the model payload.
+	raw, err := json.Marshal(got.ModelPayload())
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), wantFP)
+}

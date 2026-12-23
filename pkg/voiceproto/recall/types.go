@@ -132,6 +132,10 @@ type Fact struct {
 	// AgentID is the Hub id of the speaking agent, used only to re-authorize
 	// the source before playback. It never reaches the model or the client.
 	AgentID string
+	// TargetFingerprint is the Hub-computed destination fingerprint of the
+	// speaking agent for pinning server-held UI actions (ask_update). It never
+	// reaches the model or the client.
+	TargetFingerprint string
 }
 
 // Candidate is a label-only routing option for an ambiguous or unscoped read.

@@ -65,7 +65,34 @@ const (
 	// DefaultRecallReadsPerMinute bounds recall reads per session so a model
 	// cannot be used to scrape history.
 	DefaultRecallReadsPerMinute = 10
+	// maxAnswerRecords bounds server-held ask_update destination records per
+	// session.
+	maxAnswerRecords = 32
 )
+
+type answerRecordState string
+
+const (
+	answerRecordIdle      answerRecordState = "idle"
+	answerRecordSending   answerRecordState = "sending"
+	answerRecordCompleted answerRecordState = "completed"
+)
+
+// answerRecord holds the server-authoritative destination and idempotency state
+// for one answer.source ask_update action. Clients send only action_id; the
+// Hub never accepts a destination or message_id from the client.
+type answerRecord struct {
+	ActionID         string
+	UtteranceID      string
+	RequestID        string
+	AgentID          string
+	Fingerprint      string
+	Label            string
+	State            answerRecordState
+	ToolResult       *ToolResultMessage
+	CaptionText      string
+	LastEmittedEpoch uint64
+}
 
 type recallState struct {
 	recaller      Recaller
@@ -74,6 +101,9 @@ type recallState struct {
 	checkingDelay time.Duration
 	readsPerMin   int
 	reads         []time.Time
+	nextActionSeq uint64
+	answers       map[string]*answerRecord
+	answerOrder   []string
 }
 
 // SetRecall installs the Hub read seam and records whether the connection
@@ -132,6 +162,7 @@ type recallOutcome struct {
 	speak      bool
 	frames     int
 	cites      []recall.Fact
+	askUpdate  *AnswerAskUpdate
 	asOf       time.Time
 }
 
@@ -159,6 +190,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	}
 	recaller := s.recall.recaller
 	enabled := s.recall.enabled
+	dispatcher := s.dispatcher
 	allowed := s.allowRecallReadLocked()
 	readTimeout := s.recall.readTimeout
 	if readTimeout <= 0 {
@@ -243,11 +275,29 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		}
 	}
 
+	// Resolve a single unambiguous ask_update destination (with fingerprint)
+	// while s.mu is released. If the cited facts lack a precomputed fingerprint
+	// (e.g. simulator/test recallers), verify read-only through the dispatcher.
+	askAgentID, askFP, askLabel, hasAsk := singleAskUpdateTarget(out)
+	if hasAsk && askFP == "" && dispatcher != nil {
+		res, rErr := dispatcher.ResolveTarget(ctx, ResolveTargetRequest{PinnedAgentID: askAgentID})
+		if rErr == nil && res.Outcome == ResolveOutcomeResolved && res.Target != nil &&
+			res.Target.AgentID == askAgentID && strings.TrimSpace(res.Target.Fingerprint) != "" {
+			askFP = res.Target.Fingerprint
+		} else {
+			hasAsk = false
+		}
+	}
+
 	s.mu.Lock()
 	if !s.isTurnCurrentLocked(turnEpoch, turnID, ctx) {
 		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_recall_emit")
 		s.mu.Unlock()
 		return nil
+	}
+	if hasAsk && askFP != "" && s.recall.enabled {
+		rec := s.recordAnswerLocked(in.UtteranceID, askAgentID, askFP, askLabel)
+		out.askUpdate = &AnswerAskUpdate{ActionID: rec.ActionID, Label: rec.Label}
 	}
 	if s.activePlayback != nil {
 		frames = nil
@@ -419,7 +469,226 @@ func (s *Session) emitAnswerSourceLocked(utteranceID, reqID string, out recallOu
 	if out.state.CarriesSources() {
 		msg.Sources = answerSourcesFromFacts(out.cites)
 	}
+	if out.askUpdate != nil {
+		msg.AskUpdate = out.askUpdate
+	}
 	_ = s.emitMessageLocked(msg)
+}
+
+// singleAskUpdateTarget extracts a single unambiguous destination from the
+// cited facts of a recall outcome. Answers with zero facts, multiple distinct
+// agents, or non-source-carrying states never offer ask_update.
+func singleAskUpdateTarget(out recallOutcome) (agentID, fingerprint, label string, ok bool) {
+	if !out.state.CarriesSources() || len(out.cites) == 0 {
+		return "", "", "", false
+	}
+	for _, f := range out.cites {
+		id := strings.TrimSpace(f.AgentID)
+		if id == "" {
+			return "", "", "", false
+		}
+		if agentID == "" {
+			agentID = id
+			fingerprint = strings.TrimSpace(f.TargetFingerprint)
+			label = sourceLabel(f.Speaker, f.Project)
+		} else if agentID != id {
+			return "", "", "", false
+		} else if fingerprint == "" && strings.TrimSpace(f.TargetFingerprint) != "" {
+			fingerprint = strings.TrimSpace(f.TargetFingerprint)
+		}
+	}
+	if agentID == "" || label == "" {
+		return "", "", "", false
+	}
+	return agentID, fingerprint, label, true
+}
+
+func (s *Session) recordAnswerLocked(utteranceID, agentID, fingerprint, label string) *answerRecord {
+	if s.recall.answers == nil {
+		s.recall.answers = make(map[string]*answerRecord)
+	}
+	if len(s.recall.answerOrder) >= maxAnswerRecords {
+		oldest := s.recall.answerOrder[0]
+		s.recall.answerOrder = s.recall.answerOrder[1:]
+		delete(s.recall.answers, oldest)
+	}
+	s.recall.nextActionSeq++
+	prefix := s.sessionID
+	if len(prefix) > 24 {
+		prefix = prefix[:24]
+	}
+	actionID := fmt.Sprintf("act_%s_%d", prefix, s.recall.nextActionSeq)
+	if prefix == "" {
+		actionID = fmt.Sprintf("act_%04d", s.recall.nextActionSeq)
+	}
+	reqID := "req_ask_" + actionID
+	rec := &answerRecord{
+		ActionID:    actionID,
+		UtteranceID: utteranceID,
+		RequestID:   reqID,
+		AgentID:     agentID,
+		Fingerprint: fingerprint,
+		Label:       label,
+		State:       answerRecordIdle,
+	}
+	s.recall.answers[actionID] = rec
+	s.recall.answerOrder = append(s.recall.answerOrder, actionID)
+	return rec
+}
+
+func askUpdateCaption(label string) string {
+	label = strings.TrimSpace(label)
+	if label == "" {
+		return "Asked for an update."
+	}
+	return fmt.Sprintf("Asked %s for an update.", label)
+}
+
+func askUpdateMessageBody(label string) string {
+	label = strings.TrimSpace(label)
+	if label == "" {
+		return "Status update requested via Voice Mode: your current work."
+	}
+	return fmt.Sprintf("Status update requested via Voice Mode: %s.", label)
+}
+
+// handleAskUpdateAction dispatches a server-held ask_update UI gesture through
+// Session.GuardedSend (the single guardedSend choke point). The client supplies
+// only action_id; destination and body come strictly from the session's own
+// AnswerRecord. Repeated clicks and reconnect retries for the same action_id
+// are idempotent and produce at most one dispatch.
+func (s *Session) handleAskUpdateAction(ctx context.Context, msg CardActionMessage) error {
+	s.mu.Lock()
+	if err := s.requireEpochAndReconciledLocked(msg.Epoch); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.lastActivity = s.clock()
+	if !s.recall.enabled {
+		s.emitErrorLocked(ErrCodeForbidden, "voice recall is not enabled on this session", true, "")
+		s.mu.Unlock()
+		return errors.New("voice recall is not enabled on this session")
+	}
+
+	rec, ok := s.recall.answers[msg.ActionID]
+	if !ok {
+		s.emitErrorLocked(ErrCodeInvalidMessage, "unknown or expired ask_update action", true, "")
+		s.mu.Unlock()
+		return fmt.Errorf("unknown ask_update action_id %q", msg.ActionID)
+	}
+
+	switch rec.State {
+	case answerRecordSending:
+		// Already in flight; idempotent no-op.
+		s.mu.Unlock()
+		return nil
+	case answerRecordCompleted:
+		// Already dispatched once for this action_id. On a reconnect (new
+		// epoch), replay the cached tool.result (and accepted caption) without
+		// dispatching again so the client can settle its button.
+		var notify func()
+		if rec.ToolResult != nil && rec.LastEmittedEpoch != s.epoch {
+			replayed := *rec.ToolResult
+			replayed.Epoch = s.epoch
+			if err := s.emitMessageLocked(replayed); err == nil {
+				if replayed.Outcome == ToolOutcomeAccepted && rec.CaptionText != "" {
+					s.emitTextReceiptLocked(replayed.RequestID, "", rec.CaptionText)
+				}
+				rec.LastEmittedEpoch = s.epoch
+				notify = s.onOutboundReady
+			}
+		}
+		s.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
+		return nil
+	}
+
+	// Atomically claim the single dispatch for this action_id.
+	rec.State = answerRecordSending
+	turnEpoch := msg.Epoch
+	reqID := rec.RequestID
+	actionID := rec.ActionID
+	agentID := rec.AgentID
+	fp := rec.Fingerprint
+	label := rec.Label
+	s.mu.Unlock()
+
+	sendIn, err := NewUIGestureSendInput(UIGestureSendRequest{
+		TurnEpoch:         turnEpoch,
+		RequestID:         reqID,
+		ActionID:          actionID,
+		PinnedAgentID:     agentID,
+		PinnedFingerprint: fp,
+		Body:              askUpdateMessageBody(label),
+	})
+	if err != nil {
+		s.mu.Lock()
+		if cur, exists := s.recall.answers[actionID]; exists && cur.State == answerRecordSending {
+			cur.State = answerRecordIdle
+		}
+		s.emitErrorLocked(ErrCodeInvalidMessage, "invalid ask_update destination", true, reqID)
+		s.mu.Unlock()
+		return err
+	}
+
+	outcome, sendErr := s.GuardedSend(ctx, sendIn)
+
+	var notify func()
+	s.mu.Lock()
+	if cur, exists := s.recall.answers[actionID]; exists {
+		switch {
+		case outcome.ToolResult != nil:
+			trCopy := *outcome.ToolResult
+			cur.ToolResult = &trCopy
+			cur.LastEmittedEpoch = trCopy.Epoch
+			cur.State = answerRecordCompleted
+			if trCopy.Outcome == ToolOutcomeAccepted {
+				caption := askUpdateCaption(label)
+				cur.CaptionText = caption
+				if s.connected && s.reconciled && s.epoch == turnEpoch {
+					s.emitTextReceiptLocked(trCopy.RequestID, "", caption)
+					notify = s.onOutboundReady
+				}
+			}
+		case outcome.Kind == SendOutcomeDispatched && outcome.Receipt != nil:
+			// Dispatch completed after disconnect/epoch change: cache the
+			// authoritative receipt so a reconnect retry settles without
+			// dispatching a second time.
+			r := outcome.Receipt
+			cached := ToolResultMessage{
+				V:          ProtocolVersion,
+				Type:       TypeToolResult,
+				Epoch:      turnEpoch,
+				RequestID:  r.RequestID,
+				ActionID:   actionID,
+				Outcome:    r.Outcome,
+				MessageID:  r.MessageID,
+				Recipient:  r.Recipient,
+				Project:    r.Project,
+				Candidates: r.Candidates,
+				Reason:     r.Reason,
+			}
+			cur.ToolResult = &cached
+			cur.LastEmittedEpoch = 0
+			cur.State = answerRecordCompleted
+			if r.Outcome == ToolOutcomeAccepted {
+				cur.CaptionText = askUpdateCaption(label)
+			}
+		default:
+			// Blocked before dispatch ran (e.g. stale epoch before step 5);
+			// allow a reconnect retry to execute the single send.
+			if cur.State == answerRecordSending {
+				cur.State = answerRecordIdle
+			}
+		}
+	}
+	s.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
+	return sendErr
 }
 
 func answerSourcesFromFacts(facts []recall.Fact) []AnswerSource {

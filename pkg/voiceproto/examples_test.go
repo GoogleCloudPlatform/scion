@@ -32,6 +32,8 @@ func TestFrozenJSONExamplesRoundTripAndCoverage(t *testing.T) {
 	seenTypes := make(map[MessageType]int)
 	seenOutcomes := make(map[ToolOutcome]bool)
 	seenDispositions := make(map[InputDisposition]bool)
+	seenCardActions := make(map[CardActionKind]bool)
+	seenToolResultActionID := false
 	jsonCount := 0
 
 	for _, entry := range entries {
@@ -92,9 +94,14 @@ func TestFrozenJSONExamplesRoundTripAndCoverage(t *testing.T) {
 			switch m := msg.(type) {
 			case ToolResultMessage:
 				seenOutcomes[m.Outcome] = true
+				if m.ActionID != "" {
+					seenToolResultActionID = true
+				}
 				if m.Outcome == ToolOutcomeAmbiguous && m.MessageID != "" {
 					t.Fatalf("ambiguous example must have empty message_id, got %q", m.MessageID)
 				}
+			case CardActionMessage:
+				seenCardActions[m.Action] = true
 			case InputEndMessage:
 				seenDispositions[m.Disposition] = true
 			}
@@ -144,6 +151,13 @@ func TestFrozenJSONExamplesRoundTripAndCoverage(t *testing.T) {
 		if !seenDispositions[disp] {
 			t.Errorf("missing frozen JSON example for input.end disposition %q", disp)
 		}
+	}
+
+	if !seenCardActions[CardActionAskUpdate] {
+		t.Errorf("missing frozen JSON example for card.action %q", CardActionAskUpdate)
+	}
+	if !seenToolResultActionID {
+		t.Errorf("missing frozen JSON example for tool.result with action_id echo")
 	}
 }
 
