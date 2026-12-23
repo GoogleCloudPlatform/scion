@@ -910,6 +910,20 @@ export function voiceDebugTranscriptEnabled(): boolean {
 }
 
 /**
+ * Voice Mode personal memory (hub.voice_memory, ptone/scion#12551): gates the
+ * Profile -> Voice -> Memory tab, voice save previews, and memory attribution
+ * chips. Presentation only: the hub enforces `hub.voice_memory` (requiring
+ * `hub.voice_mode`) on /api/v1/voice/memory* and Voice WebSocket hydration.
+ * Default OFF.
+ */
+export const VOICE_MEMORY_FLAG = 'hub.voice_memory';
+
+/** Whether Voice Mode personal memory UI surfaces are enabled in this session. */
+export function voiceMemoryEnabled(): boolean {
+  return isFeatureEnabled(VOICE_MEMORY_FLAG);
+}
+
+/**
  * Voice Mode (hub.voice_mode, ptone/scion#12200): gates the push-to-talk
  * Voice view (/voice) and header mode switcher entry. Presentation only:
  * the hub enforces `hub.voice_mode` on GET /api/v1/voice/ws and on

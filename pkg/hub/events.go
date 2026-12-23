@@ -136,6 +136,10 @@ type EventPublisher interface {
 	// payload is a content-free invalidation ({"action":"changed"}):
 	// clients refetch current state. Only the owner is ever told.
 	PublishChatStarsChanged(ctx context.Context, userID string)
+	// PublishVoiceMemoryChanged publishes a content-free invalidation on
+	// user.<userID>.voice.memory whenever the owner's voice memory entries or
+	// pause state change (ptone/scion#12551). Only the owner is ever told.
+	PublishVoiceMemoryChanged(ctx context.Context, userID string, memoryVersion int64, reason string)
 	// PublishUserInboxHint publishes a content-free invalidation hint on
 	// user.<userID>.inbox when an inbox category changes. Only the owner is
 	// ever told.
@@ -238,7 +242,9 @@ func (noopEventPublisher) Close()                                               
 
 func (noopEventPublisher) PublishChatScheduledEvent(_ context.Context, _ string, _ ChatScheduledEvent) {
 }
-func (noopEventPublisher) PublishChatStarsChanged(_ context.Context, _ string)           {}
+func (noopEventPublisher) PublishChatStarsChanged(_ context.Context, _ string) {}
+func (noopEventPublisher) PublishVoiceMemoryChanged(_ context.Context, _ string, _ int64, _ string) {
+}
 func (noopEventPublisher) PublishUserInboxHint(_ context.Context, _ string, _ InboxHint) {}
 func (noopEventPublisher) PublishChatSendProgress(_ context.Context, _ string, _ ChatSendProgressEvent) {
 }
@@ -1968,6 +1974,28 @@ func (p *eventBuilder) PublishChatStarsChanged(_ context.Context, userID string)
 		return
 	}
 	p.sink("user."+userID+".chat.stars", ChatStarsEvent{Action: "changed"})
+}
+
+// VoiceMemoryEvent is the content-free invalidation published on
+// user.<id>.voice.memory when the user's saved voice memory or pause state
+// changes (ptone/scion#12551). It never includes entry keys, values, or text.
+type VoiceMemoryEvent struct {
+	UserID        string `json:"user_id"`
+	MemoryVersion int64  `json:"memory_version"`
+	Reason        string `json:"reason"`
+}
+
+// PublishVoiceMemoryChanged publishes a content-free voice memory invalidation
+// to its owner only, on user.<userID>.voice.memory.
+func (p *eventBuilder) PublishVoiceMemoryChanged(_ context.Context, userID string, memoryVersion int64, reason string) {
+	if userID == "" {
+		return
+	}
+	p.sink("user."+userID+".voice.memory", VoiceMemoryEvent{
+		UserID:        userID,
+		MemoryVersion: memoryVersion,
+		Reason:        reason,
+	})
 }
 
 // InboxHint is a content-free invalidation hint published on
