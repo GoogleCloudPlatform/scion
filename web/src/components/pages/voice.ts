@@ -3072,7 +3072,6 @@ export class ScionPageVoice extends LitElement {
                 ></scion-voice-debug-transcript-panel>
               `
             : nothing}
-
           ${this.renderToolbarStrip(isMicActive)}
         </section>
 
