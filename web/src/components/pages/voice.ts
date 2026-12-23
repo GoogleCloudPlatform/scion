@@ -2661,6 +2661,7 @@ export class ScionPageVoice extends LitElement {
       playState?.phase === 'failed' ||
       playState?.phase === 'refused_capture' ||
       playState?.phase === 'refused_away';
+    const senderLabel = card.sender.trim() || 'agent';
     const hasSummaryRendition = Boolean(card.has_summary);
     const isPreparingSummary =
       isPreparing && (playState?.rendition === 'summary' || playState?.rendition === null);
@@ -2813,10 +2814,10 @@ export class ScionPageVoice extends LitElement {
                             ? 'preparing'
                             : (playState?.phase ?? 'idle')}
                           aria-label=${isPreparingSummary
-                            ? `Preparing summary from ${card.sender}`
+                            ? `Preparing summary from ${senderLabel}`
                             : isRetrySummary
-                              ? `Try playing summary from ${card.sender} again`
-                              : `Play summary from ${card.sender}`}
+                              ? `Try playing summary from ${senderLabel} again`
+                              : `Play summary from ${senderLabel}`}
                           aria-disabled=${isPreparingSummary || isHardDisabled ? 'true' : 'false'}
                           aria-busy=${isPreparingSummary ? 'true' : 'false'}
                           aria-describedby=${hasInlineStatus ? statusId : nothing}
@@ -2837,10 +2838,10 @@ export class ScionPageVoice extends LitElement {
                             ? 'preparing'
                             : (playState?.phase ?? 'idle')}
                           aria-label=${isPreparingFull
-                            ? `Preparing full reply from ${card.sender}`
+                            ? `Preparing full reply from ${senderLabel}`
                             : isRetryFull
-                              ? `Try reading full reply from ${card.sender} again`
-                              : `Read full reply from ${card.sender}`}
+                              ? `Try reading full reply from ${senderLabel} again`
+                              : `Read full reply from ${senderLabel}`}
                           aria-disabled=${isPreparingFull || isHardDisabled ? 'true' : 'false'}
                           aria-busy=${isPreparingFull ? 'true' : 'false'}
                           aria-describedby=${hasInlineStatus ? statusId : nothing}
@@ -2857,7 +2858,7 @@ export class ScionPageVoice extends LitElement {
                           type="button"
                           class="secondary-button"
                           data-reply-dismiss-button=${card.message_id}
-                          aria-label=${`Dismiss reply from ${card.sender}`}
+                          aria-label=${`Dismiss reply from ${senderLabel}`}
                           ?disabled=${!isConnected}
                           @click=${(): void => {
                             void this.handleDismissCard(card.message_id);
@@ -2873,10 +2874,10 @@ export class ScionPageVoice extends LitElement {
                           data-reply-play-button=${card.message_id}
                           data-play-phase=${playState?.phase ?? 'idle'}
                           aria-label=${isPreparing
-                            ? `Preparing reply from ${card.sender}`
+                            ? `Preparing reply from ${senderLabel}`
                             : isRetryPhase
-                              ? `Try playing reply from ${card.sender} again`
-                              : `Play reply from ${card.sender}`}
+                              ? `Try playing reply from ${senderLabel} again`
+                              : `Play reply from ${senderLabel}`}
                           aria-disabled=${isPreparing || isHardDisabled ? 'true' : 'false'}
                           aria-busy=${isPreparing ? 'true' : 'false'}
                           aria-describedby=${hasInlineStatus ? statusId : nothing}
@@ -2893,7 +2894,7 @@ export class ScionPageVoice extends LitElement {
                           type="button"
                           class="secondary-button"
                           data-reply-dismiss-button=${card.message_id}
-                          aria-label=${`Dismiss reply from ${card.sender}`}
+                          aria-label=${`Dismiss reply from ${senderLabel}`}
                           ?disabled=${!isConnected}
                           @click=${(): void => {
                             void this.handleDismissCard(card.message_id);
