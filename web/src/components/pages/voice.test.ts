@@ -3429,4 +3429,101 @@ describe('<scion-page-voice>', () => {
     );
     expect(root.querySelector('[data-reply-status="m_done"]')?.textContent?.trim()).toBe('Played');
   });
+
+  it('renders a dispatch send warning exactly once when the dispatch has multiple linked replies across Pending and Previously played, and once when it has no replies', async () => {
+    const { el, controller, sockets } = await mountPage();
+    await controller.connect();
+    const root = el.shadowRoot!;
+
+    // Dispatch 1: accepted + receipt speech_synthesis warning + 2 replies (1 played, 1 pending).
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_multi_warn',
+        outcome: 'accepted',
+        message_id: 'disp_multi_warn',
+        recipient: 'garden-planner',
+        project: 'yard',
+      })
+    );
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        epoch: 1,
+        code: 'provider_error',
+        stage: 'speech_synthesis',
+        request_id: 'req_multi_warn',
+        message: 'Confirmation audio unavailable.',
+        recoverable: true,
+      })
+    );
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'rep_multi_played',
+        reply_to_message_id: 'disp_multi_warn',
+        sender: 'garden-planner',
+        project: 'yard',
+        summary: 'First reply completed.',
+        arrival_seq: 1,
+        playback_state: 'completed',
+      })
+    );
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'rep_multi_pending',
+        reply_to_message_id: 'disp_multi_warn',
+        sender: 'garden-planner',
+        project: 'yard',
+        summary: 'Second reply still pending.',
+        arrival_seq: 2,
+        playback_state: 'queued',
+      })
+    );
+
+    // Dispatch 2: unrelated send warning with zero replies.
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_solo_warn',
+        outcome: 'accepted',
+        message_id: 'disp_solo_warn',
+        recipient: 'ops-bot',
+        project: 'infra',
+      })
+    );
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        epoch: 1,
+        code: 'provider_error',
+        stage: 'speech_synthesis',
+        request_id: 'req_solo_warn',
+        message: 'Solo warning audio unavailable.',
+        recoverable: true,
+      })
+    );
+    await el.updateComplete;
+
+    expect(
+      root.querySelector('[data-pending-section] [data-reply-card="rep_multi_pending"]')
+    ).not.toBeNull();
+    expect(
+      root.querySelector('[data-played-section] [data-reply-card="rep_multi_played"]')
+    ).not.toBeNull();
+    // Each warning renders exactly once — never duplicated onto every linked reply card.
+    expect(root.querySelectorAll('[data-receipt-warning="req_multi_warn"]')).toHaveLength(1);
+    expect(root.querySelectorAll('[data-receipt-warning="req_solo_warn"]')).toHaveLength(1);
+  });
 });

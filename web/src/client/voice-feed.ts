@@ -135,7 +135,6 @@ export interface VoiceFeedLinkedQuestion {
   readonly recipient: string;
   readonly project?: string;
   readonly dispatchedAt?: string;
-  readonly warning?: VoiceReceiptWarning;
 }
 
 /** Latest answer.source for one utterance; a terminal state is final (idempotent). */
@@ -460,7 +459,6 @@ export function buildVoiceFeed(input: VoiceFeedInput): VoiceFeedItem[] {
           recipient: targetGroup.recipient || card.sender,
           ...(targetGroup.project ? { project: targetGroup.project } : {}),
           ...(targetGroup.dispatchedAt ? { dispatchedAt: targetGroup.dispatchedAt } : {}),
-          ...(targetGroup.warning ? { warning: targetGroup.warning } : {}),
         };
       }
     }

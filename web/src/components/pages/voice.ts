@@ -3242,17 +3242,6 @@ export class ScionPageVoice extends LitElement {
               </p>
             `
           : nothing}
-        ${linkedQuestion?.warning
-          ? html`
-              <div
-                class="scoped-warning"
-                role="status"
-                data-receipt-warning=${linkedQuestion.warning.requestId}
-              >
-                ${linkedQuestion.warning.message}
-              </div>
-            `
-          : nothing}
         <p class="item-body" data-reply-original-body=${card.message_id}>${card.summary}</p>
         ${isPreparing
           ? html`

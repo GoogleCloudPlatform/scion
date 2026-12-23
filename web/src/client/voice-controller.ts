@@ -254,6 +254,8 @@ interface ReplyStateBroadcastMessage {
   readonly clearedPlayedMessageIds?: readonly string[];
 }
 
+const MAX_REPLY_BATCH_IDS = 200;
+
 const EMPTY_BULK_DISMISS_STATE: VoiceBulkDismissState = {
   inFlight: false,
   statusMessage: null,
@@ -2769,6 +2771,7 @@ export class VoiceController {
    */
   async silenceAndDismissAllPending(): Promise<void> {
     this.silenceLocalAudio('all_pending');
+    if (this.bulkDismissState.inFlight) return;
 
     const pendingCards = this.replyCards.filter((c) => !this.isMessageCompleted(c.message_id));
     const knownReplyIds: string[] = [];
@@ -3134,100 +3137,148 @@ export class VoiceController {
   }
 
   private async executeClearPlayed(scope: VoiceClearPlayedScope): Promise<void> {
-    const reqBody: ClearPlayedRepliesRequest =
+    const sourceIds =
       scope.mode === 'explicit_ids'
-        ? {
-            action_id: scope.actionId,
-            mode: 'explicit_ids',
-            as_of_revision: scope.asOfRevision,
-            reply_ids: [...(scope.explicitReplyIds ?? [])],
-          }
-        : {
-            action_id: scope.actionId,
-            mode: 'snapshot',
-            as_of_revision: scope.asOfRevision,
-            known_reply_ids: [...scope.knownReplyIds],
-          };
-
-    try {
-      const res = await apiFetch('/api/v1/delegate/interactions/clear-played', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(reqBody),
-        suppressAccessDeniedToast: true,
-      });
-      if (!res.ok) {
-        throw new Error(`clear-played failed with status ${res.status}`);
+        ? [...(scope.explicitReplyIds ?? [])]
+        : [...scope.knownReplyIds];
+    const chunks: string[][] = [];
+    if (sourceIds.length === 0) {
+      chunks.push([]);
+    } else {
+      for (let i = 0; i < sourceIds.length; i += MAX_REPLY_BATCH_IDS) {
+        chunks.push(sourceIds.slice(i, i + MAX_REPLY_BATCH_IDS));
       }
-      const resp = (await res.json()) as ClearPlayedRepliesResponse;
-      const rev =
-        typeof resp.revision === 'number' && Number.isFinite(resp.revision)
-          ? resp.revision
-          : this.maxSeenRevision;
+    }
 
-      const clearedMsgIds = new Set<string>(resp.cleared_message_ids ?? []);
-      for (const id of resp.cleared_ids ?? []) {
-        const msgId = this.messageIdByReplyId.get(id);
-        if (msgId) clearedMsgIds.add(msgId);
-      }
-      const clearedList = Array.from(clearedMsgIds);
+    const allClearedIds: string[] = [];
+    const allClearedMsgIds = new Set<string>();
+    const allUnconfirmedIds: string[] = [];
+    let latestRev = this.maxSeenRevision;
 
-      this.applyReplyStateChange({
-        revision: rev,
-        kind: 'played_cleared',
-        clearedPlayedMessageIds: clearedList,
-      });
-      this.broadcastReplyStateChange({
-        revision: rev,
-        kind: 'played_cleared',
-        clearedPlayedMessageIds: clearedList,
-      });
+    for (let idx = 0; idx < chunks.length; idx++) {
+      const chunk = chunks[idx];
+      const reqBody: ClearPlayedRepliesRequest =
+        scope.mode === 'explicit_ids'
+          ? {
+              action_id: scope.actionId,
+              mode: 'explicit_ids',
+              as_of_revision: scope.asOfRevision,
+              reply_ids: chunk,
+            }
+          : {
+              action_id: scope.actionId,
+              mode: 'snapshot',
+              as_of_revision: scope.asOfRevision,
+              known_reply_ids: chunk,
+            };
 
-      const unconfirmedIds = Array.isArray(resp.unconfirmed_ids) ? resp.unconfirmed_ids : [];
-      const clearedCount = Math.max(resp.cleared_ids?.length ?? 0, clearedList.length);
-
-      if (unconfirmedIds.length > 0) {
-        const narrowedScope: VoiceClearPlayedScope = {
-          actionId: scope.actionId,
-          mode: 'explicit_ids',
-          asOfRevision: scope.asOfRevision,
-          knownReplyIds: scope.knownReplyIds,
-          explicitReplyIds: [...unconfirmedIds],
-        };
-        const statusMessage = `${clearedCount} cleared. ${unconfirmedIds.length} unconfirmed.`;
+      try {
+        const res = await apiFetch('/api/v1/delegate/interactions/clear-played', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(reqBody),
+          suppressAccessDeniedToast: true,
+        });
+        if (!res.ok) {
+          throw new Error(`clear-played failed with status ${res.status}`);
+        }
+        const resp = (await res.json()) as ClearPlayedRepliesResponse;
+        if (typeof resp.revision === 'number' && Number.isFinite(resp.revision)) {
+          latestRev = Math.max(latestRev, resp.revision);
+        }
+        for (const id of resp.cleared_ids ?? []) {
+          allClearedIds.push(id);
+          const msgId = this.messageIdByReplyId.get(id);
+          if (msgId) allClearedMsgIds.add(msgId);
+        }
+        for (const msgId of resp.cleared_message_ids ?? []) {
+          allClearedMsgIds.add(msgId);
+        }
+        for (const id of resp.unconfirmed_ids ?? []) {
+          allUnconfirmedIds.push(id);
+        }
+      } catch {
+        const remainingFailedIds = [...allUnconfirmedIds, ...chunks.slice(idx).flat()];
+        if (allClearedMsgIds.size > 0) {
+          const partialCleared = Array.from(allClearedMsgIds);
+          this.applyReplyStateChange({
+            revision: latestRev,
+            kind: 'played_cleared',
+            clearedPlayedMessageIds: partialCleared,
+          });
+          this.broadcastReplyStateChange({
+            revision: latestRev,
+            kind: 'played_cleared',
+            clearedPlayedMessageIds: partialCleared,
+          });
+        }
+        const statusMessage = "Couldn't clear previously played replies.";
+        const retryScope: VoiceClearPlayedScope =
+          remainingFailedIds.length > 0 && idx > 0
+            ? {
+                actionId: scope.actionId,
+                mode: 'explicit_ids',
+                asOfRevision: scope.asOfRevision,
+                knownReplyIds: scope.knownReplyIds,
+                explicitReplyIds: remainingFailedIds,
+              }
+            : scope;
         this.clearPlayedState = {
           inFlight: false,
           statusMessage,
-          unconfirmedCount: unconfirmedIds.length,
+          unconfirmedCount:
+            retryScope.mode === 'explicit_ids'
+              ? (retryScope.explicitReplyIds?.length ?? 0)
+              : retryScope.knownReplyIds.length,
           canRetry: true,
-          retryScope: narrowedScope,
+          retryScope,
         };
         this.announceReplyList(statusMessage);
-      } else {
-        const noun = clearedCount === 1 ? 'reply' : 'replies';
-        const announcement =
-          clearedCount > 0
-            ? `${clearedCount} previously played ${noun} cleared.`
-            : 'Previously played replies cleared.';
-        this.clearPlayedState = EMPTY_CLEAR_PLAYED_STATE;
-        this.announceReplyList(announcement);
+        this.notify();
+        return;
       }
-      this.notify();
-    } catch {
-      const statusMessage = "Couldn't clear previously played replies.";
+    }
+
+    const clearedList = Array.from(allClearedMsgIds);
+    this.applyReplyStateChange({
+      revision: latestRev,
+      kind: 'played_cleared',
+      clearedPlayedMessageIds: clearedList,
+    });
+    this.broadcastReplyStateChange({
+      revision: latestRev,
+      kind: 'played_cleared',
+      clearedPlayedMessageIds: clearedList,
+    });
+
+    const clearedCount = Math.max(allClearedIds.length, clearedList.length);
+    if (allUnconfirmedIds.length > 0) {
+      const narrowedScope: VoiceClearPlayedScope = {
+        actionId: scope.actionId,
+        mode: 'explicit_ids',
+        asOfRevision: scope.asOfRevision,
+        knownReplyIds: scope.knownReplyIds,
+        explicitReplyIds: [...allUnconfirmedIds],
+      };
+      const statusMessage = `${clearedCount} cleared. ${allUnconfirmedIds.length} unconfirmed.`;
       this.clearPlayedState = {
         inFlight: false,
         statusMessage,
-        unconfirmedCount:
-          scope.mode === 'explicit_ids'
-            ? (scope.explicitReplyIds?.length ?? 0)
-            : scope.knownReplyIds.length,
+        unconfirmedCount: allUnconfirmedIds.length,
         canRetry: true,
-        retryScope: scope,
+        retryScope: narrowedScope,
       };
       this.announceReplyList(statusMessage);
-      this.notify();
+    } else {
+      const noun = clearedCount === 1 ? 'reply' : 'replies';
+      const announcement =
+        clearedCount > 0
+          ? `${clearedCount} previously played ${noun} cleared.`
+          : 'Previously played replies cleared.';
+      this.clearPlayedState = EMPTY_CLEAR_PLAYED_STATE;
+      this.announceReplyList(announcement);
     }
+    this.notify();
   }
 
   private async resolveReplyIdFromHub(messageId: string): Promise<string | undefined> {
