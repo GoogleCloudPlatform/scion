@@ -19,6 +19,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
@@ -706,4 +708,197 @@ func (s *Server) refuseQueuedStartForDelete(ctx context.Context, a *store.Agent,
 		return fmt.Errorf("queued %s not applied: agent %s: %w", op, a.ID, errQueuedStartAgentDeleted)
 	}
 	return nil
+}
+
+// liveDescendantSummary describes a live agent whose active delegation chain
+// runs through an agent being deleted. Fields are intentionally limited to
+// non-sensitive identifiers safe for callers authorized to delete the target.
+type liveDescendantSummary struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Slug  string `json:"slug"`
+	Phase string `json:"phase,omitempty"`
+}
+
+const (
+	// maxLiveDescendantWalkDepth bounds the BFS depth when checking whether
+	// deleting an agent would break live descendants' authority chains.
+	maxLiveDescendantWalkDepth = store.DefaultDescendantMaxDepth
+	// maxLiveDescendantResults caps how many affected live descendants are
+	// included in a single 409 refusal response.
+	maxLiveDescendantResults = 100
+)
+
+// maxLiveDescendantVisitedNodes bounds the total number of distinct agent IDs
+// visited during a live-descendant walk, preventing unbounded store lookups on
+// graphs with many soft-deleted or missing delegates. Variable so tests can
+// lower it.
+var maxLiveDescendantVisitedNodes = 1024
+
+func liveDescendantEdgeMatches(e *store.DelegationEdge, projectID string) bool {
+	if e == nil || !e.Active || isMigrationSentinel(e) {
+		return false
+	}
+	return e.DelegateType == store.DelegationPrincipalAgent &&
+		e.DelegateID != "" &&
+		e.ScopeType == store.RoleScopeProject &&
+		e.ScopeID == projectID
+}
+
+// findLiveChainDescendants returns live (non-deleted) agents in target's
+// project whose active delegation edge chain runs through target. It performs
+// a bounded breadth-first walk over active project-scoped agent delegation
+// edges, deduplicating visited agent IDs so cycles and diamond graphs
+// terminate safely. This check is an advisory pre-claim guard and is not
+// atomic with the delete claim. When the walk hits maxLiveDescendantWalkDepth,
+// maxLiveDescendantVisitedNodes, or maxLiveDescendantResults with additional
+// nodes remaining, truncated is returned as true alongside the descendants
+// collected so far.
+func findLiveChainDescendants(ctx context.Context, st store.Store, target *store.Agent) ([]liveDescendantSummary, bool, error) {
+	if st == nil || target == nil || target.ID == "" || target.ProjectID == "" {
+		return nil, false, nil
+	}
+
+	visited := map[string]bool{target.ID: true}
+	frontier := []string{target.ID}
+	var descendants []liveDescendantSummary
+	truncated := false
+
+	for depth := 0; len(frontier) > 0; depth++ {
+		if depth >= maxLiveDescendantWalkDepth {
+			for _, parentID := range frontier {
+				edges, err := st.GetDelegationEdgesForDelegator(ctx, store.DelegationPrincipalAgent, parentID)
+				if err != nil {
+					return nil, false, fmt.Errorf("check live descendants: delegation edge lookup for %s: %w", parentID, err)
+				}
+				for _, e := range edges {
+					if !liveDescendantEdgeMatches(e, target.ProjectID) || visited[e.DelegateID] {
+						continue
+					}
+					if len(visited) >= maxLiveDescendantVisitedNodes {
+						return descendants, true, nil
+					}
+					visited[e.DelegateID] = true
+					child, err := st.GetAgent(ctx, e.DelegateID)
+					if err != nil {
+						if errors.Is(err, store.ErrNotFound) {
+							continue
+						}
+						return nil, false, fmt.Errorf("check live descendants: agent lookup for %s: %w", e.DelegateID, err)
+					}
+					if child != nil && child.ProjectID == target.ProjectID && child.DeletedAt.IsZero() {
+						return descendants, true, nil
+					}
+				}
+			}
+			break
+		}
+
+		var levelFound []liveDescendantSummary
+		var nextFrontier []string
+
+		for _, parentID := range frontier {
+			edges, err := st.GetDelegationEdgesForDelegator(ctx, store.DelegationPrincipalAgent, parentID)
+			if err != nil {
+				return nil, false, fmt.Errorf("check live descendants: delegation edge lookup for %s: %w", parentID, err)
+			}
+			for _, e := range edges {
+				if !liveDescendantEdgeMatches(e, target.ProjectID) || visited[e.DelegateID] {
+					continue
+				}
+				if len(visited) >= maxLiveDescendantVisitedNodes {
+					truncated = true
+					break
+				}
+				visited[e.DelegateID] = true
+
+				child, err := st.GetAgent(ctx, e.DelegateID)
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						continue
+					}
+					return nil, false, fmt.Errorf("check live descendants: agent lookup for %s: %w", e.DelegateID, err)
+				}
+				if child == nil || child.ProjectID != target.ProjectID || !child.DeletedAt.IsZero() {
+					continue
+				}
+
+				if len(descendants)+len(levelFound) >= maxLiveDescendantResults {
+					truncated = true
+					break
+				}
+				levelFound = append(levelFound, liveDescendantSummary{
+					ID:    child.ID,
+					Name:  child.Name,
+					Slug:  child.Slug,
+					Phase: child.Phase,
+				})
+				nextFrontier = append(nextFrontier, child.ID)
+			}
+			if truncated {
+				break
+			}
+		}
+
+		slices.SortFunc(levelFound, func(a, b liveDescendantSummary) int {
+			if a.Slug != b.Slug {
+				return strings.Compare(a.Slug, b.Slug)
+			}
+			return strings.Compare(a.ID, b.ID)
+		})
+		descendants = append(descendants, levelFound...)
+		if truncated {
+			break
+		}
+		frontier = nextFrontier
+	}
+
+	return descendants, truncated, nil
+}
+
+// writeAgentHasLiveDescendantsRefusal writes the structured 409 Conflict
+// refusal when deleting agent without force=true would break the authority
+// chain of live descendant agents.
+func writeAgentHasLiveDescendantsRefusal(w http.ResponseWriter, agent *store.Agent, descendants []liveDescendantSummary, truncated bool) {
+	targetLabel := agent.Slug
+	if targetLabel == "" {
+		targetLabel = agent.Name
+	}
+	if targetLabel == "" {
+		targetLabel = agent.ID
+	}
+	const maxNamesInMsg = 5
+	names := make([]string, 0, min(len(descendants), maxNamesInMsg))
+	for i := 0; i < len(descendants) && i < maxNamesInMsg; i++ {
+		d := descendants[i]
+		label := d.Slug
+		if label == "" {
+			label = d.Name
+		}
+		if label == "" {
+			label = d.ID
+		}
+		names = append(names, label)
+	}
+	listText := strings.Join(names, ", ")
+	if len(descendants) > maxNamesInMsg {
+		listText += fmt.Sprintf(", and %d more", len(descendants)-maxNamesInMsg)
+	}
+	var msg string
+	switch {
+	case truncated && len(descendants) == 0:
+		msg = fmt.Sprintf("Deleting agent %q may break the authority chain of live descendant agents (descendant walk truncated); pass force=true to delete anyway", targetLabel)
+	case truncated:
+		msg = fmt.Sprintf("Deleting agent %q would break the authority chain of at least %d live descendant agents (including %s); pass force=true to delete anyway", targetLabel, len(descendants), listText)
+	case len(descendants) == 1:
+		msg = fmt.Sprintf("Deleting agent %q would break the authority chain of 1 live descendant agent (%s); pass force=true to delete anyway", targetLabel, listText)
+	default:
+		msg = fmt.Sprintf("Deleting agent %q would break the authority chain of %d live descendant agents (%s); pass force=true to delete anyway", targetLabel, len(descendants), listText)
+	}
+	writeError(w, http.StatusConflict, ErrCodeAgentHasLiveDescendants, msg, map[string]interface{}{
+		"agentId":         agent.ID,
+		"descendants":     descendants,
+		"descendantCount": len(descendants),
+		"truncated":       truncated,
+	})
 }

@@ -112,6 +112,46 @@ export function forceDeleteHeldConfirmMessage(agentName: string): string {
   );
 }
 
+/** Live descendant agent listed in a 409 `agent_has_live_descendants` refusal. */
+export interface LiveDescendantSummary {
+  id: string;
+  name: string;
+  slug: string;
+  phase?: string;
+}
+
+/** Confirm for force-deleting an agent whose removal would break live descendants' chains. */
+export function liveDescendantsForceConfirmMessage(
+  agentName: string,
+  descendants: LiveDescendantSummary[],
+  truncated = false
+): string {
+  const lines = descendants.map((d) => {
+    const label = d.slug || d.name || d.id;
+    return d.phase ? `• ${label} (${d.phase})` : `• ${label}`;
+  });
+  if (truncated) {
+    lines.push('• …and additional live descendants');
+  }
+  const header =
+    lines.length === 0
+      ? `Deleting agent "${agentName}" will break the authority chain of live descendant agents.`
+      : truncated
+        ? `Deleting agent "${agentName}" will break the authority chain for at least ${descendants.length} live descendant agents:`
+        : descendants.length === 1
+          ? `Deleting agent "${agentName}" will break the authority chain for 1 live descendant agent:`
+          : `Deleting agent "${agentName}" will break the authority chain for ${descendants.length} live descendant agents:`;
+
+  const parts = [header];
+  if (lines.length > 0) {
+    parts.push(lines.join('\n'));
+  }
+  parts.push(
+    `These agents will lose Hub access when their credentials expire. Force delete "${agentName}" anyway?`
+  );
+  return parts.join('\n\n');
+}
+
 const FORCE_CONFIRM_OPTIONS = {
   title: 'Force Delete',
   confirmText: 'Force Delete',
@@ -119,18 +159,45 @@ const FORCE_CONFIRM_OPTIONS = {
   variant: 'danger',
 } as const;
 
+interface ParsedDeleteError {
+  code: string;
+  message: string;
+  descendants?: LiveDescendantSummary[];
+  truncated?: boolean;
+}
+
+function parseDescendants(raw: unknown): LiveDescendantSummary[] {
+  if (!Array.isArray(raw)) return [];
+  const out: LiveDescendantSummary[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec['id'] === 'string' ? rec['id'] : '';
+    const name = typeof rec['name'] === 'string' ? rec['name'] : '';
+    const slug = typeof rec['slug'] === 'string' ? rec['slug'] : '';
+    const phase = typeof rec['phase'] === 'string' ? rec['phase'] : undefined;
+    if (id || name || slug) {
+      out.push(phase ? { id, name, slug, phase } : { id, name, slug });
+    }
+  }
+  return out;
+}
+
 /**
  * Error code and message from a failed response. The message matches
  * `extractApiError` exactly; this also returns the code, which
  * `lifecycleActionErrorMessage` needs, from a single body read.
  */
-async function readError(
-  res: Response,
-  fallback: string
-): Promise<{ code: string; message: string }> {
+async function readError(res: Response, fallback: string): Promise<ParsedDeleteError> {
   try {
     const data = (await res.json()) as {
-      error?: { code?: string; message?: string; details?: { guidance?: string } } | string;
+      error?:
+        | {
+            code?: string;
+            message?: string;
+            details?: { guidance?: string; descendants?: unknown; truncated?: unknown };
+          }
+        | string;
       message?: string;
     } | null;
     // Same message precedence as `extractApiError` (api.ts): the envelope's
@@ -138,14 +205,19 @@ async function readError(
     // `error`; the code comes from the envelope when there is one.
     const envelope = data && typeof data.error === 'object' && data.error ? data.error : null;
     const code = envelope?.code ?? '';
+    const descendants = parseDescendants(envelope?.details?.descendants);
+    const truncated = envelope?.details?.truncated === true;
+    const extra: Pick<ParsedDeleteError, 'descendants' | 'truncated'> = {};
+    if (descendants.length > 0) extra.descendants = descendants;
+    if (truncated) extra.truncated = true;
     if (envelope?.message) {
       let message = envelope.message;
       if (envelope.details?.guidance) message += ` — ${envelope.details.guidance}`;
-      return { code, message };
+      return { code, message, ...extra };
     }
-    if (data && typeof data.message === 'string') return { code, message: data.message };
-    if (data && typeof data.error === 'string') return { code, message: data.error };
-    return { code, message: fallback };
+    if (data && typeof data.message === 'string') return { code, message: data.message, ...extra };
+    if (data && typeof data.error === 'string') return { code, message: data.error, ...extra };
+    return { code, message: fallback, ...extra };
   } catch {
     // Not JSON.
   }
@@ -215,14 +287,59 @@ export async function runAgentDelete(opts: AgentDeleteOptions): Promise<AgentDel
       const forceResponse = await sendDelete(agentId, true);
       if (forceResponse.ok) return await successOutcome(agentId, forceResponse, true);
       const err = await readError(forceResponse, 'Failed to force delete agent');
-      return { kind: 'failed', forced: true, status: forceResponse.status, ...err };
+      return {
+        kind: 'failed',
+        forced: true,
+        status: forceResponse.status,
+        code: err.code,
+        message: err.message,
+      };
     }
 
     const err = await readError(
       response,
       forced ? 'Failed to force delete agent' : 'Failed to delete agent'
     );
-    return { kind: 'failed', forced, status: response.status, ...err };
+
+    if (
+      !forced &&
+      opts.forceFallback !== false &&
+      response.status === 409 &&
+      err.code === 'agent_has_live_descendants'
+    ) {
+      const confirmMsg = liveDescendantsForceConfirmMessage(
+        name,
+        err.descendants ?? [],
+        err.truncated
+      );
+      if (
+        await showConfirm(confirmMsg, {
+          ...FORCE_CONFIRM_OPTIONS,
+          title: 'Delete Agent with Live Descendants',
+        })
+      ) {
+        forcing = true;
+        const forceResponse = await sendDelete(agentId, true);
+        if (forceResponse.ok) return await successOutcome(agentId, forceResponse, true);
+        const forceErr = await readError(forceResponse, 'Failed to force delete agent');
+        return {
+          kind: 'failed',
+          forced: true,
+          status: forceResponse.status,
+          code: forceErr.code,
+          message: forceErr.message,
+        };
+      }
+      return { kind: 'cancelled' };
+    }
+
+    return {
+      kind: 'failed',
+      forced,
+      status: response.status,
+      code: err.code,
+      message: err.message,
+    };
   } catch (err) {
     console.error('Failed to delete agent:', err);
     return {

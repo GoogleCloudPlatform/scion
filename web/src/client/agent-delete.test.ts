@@ -48,6 +48,7 @@ import {
   FORCE_FALLBACK_CONFIRM_MESSAGE,
   forceDeleteConfirmMessage,
   forceDeleteHeldConfirmMessage,
+  liveDescendantsForceConfirmMessage,
 } from './agent-delete.js';
 import { StateManager } from './state.js';
 import { extractApiError } from './api.js';
@@ -224,6 +225,89 @@ describe('runAgentDelete', () => {
       message: 'ambiguous target',
     });
     expect(showConfirm).not.toHaveBeenCalled();
+  });
+
+  describe('409 agent_has_live_descendants', () => {
+    const liveDescendantsResponse = (truncated = false): Response =>
+      json(409, {
+        error: {
+          code: 'agent_has_live_descendants',
+          message:
+            'Deleting agent "lead" would break the authority chain of 2 live descendant agents (worker-a, worker-b); pass force=true to delete anyway',
+          details: {
+            agentId: 'a1',
+            descendants: [
+              { id: 'w1', name: 'worker-a', slug: 'worker-a', phase: 'running' },
+              { id: 'w2', name: 'worker-b', slug: 'worker-b', phase: 'stopped' },
+            ],
+            descendantCount: 2,
+            truncated,
+          },
+        },
+      });
+
+    it('warns listing affected live descendants and sends ?force=true on override confirm', async () => {
+      const calls = stubFetch(liveDescendantsResponse(false), noContent());
+      const out = await runAgentDelete({ agentId: 'a1', agentName: 'lead', confirm: false });
+      expect(out).toEqual({ kind: 'deleted', forced: true });
+      expect(calls).toEqual([
+        { url: '/api/v1/agents/a1', method: 'DELETE' },
+        { url: '/api/v1/agents/a1?force=true', method: 'DELETE' },
+      ]);
+      expect(showConfirm).toHaveBeenCalledWith(
+        liveDescendantsForceConfirmMessage(
+          'lead',
+          [
+            { id: 'w1', name: 'worker-a', slug: 'worker-a', phase: 'running' },
+            { id: 'w2', name: 'worker-b', slug: 'worker-b', phase: 'stopped' },
+          ],
+          false
+        ),
+        expect.objectContaining({
+          title: 'Delete Agent with Live Descendants',
+          confirmText: 'Force Delete',
+          focusCancel: true,
+          variant: 'danger',
+        })
+      );
+      const shownMsg = vi.mocked(showConfirm).mock.calls[0]?.[0] ?? '';
+      expect(shownMsg).toContain('worker-a (running)');
+      expect(shownMsg).toContain('worker-b (stopped)');
+    });
+
+    it('notes truncation when details.truncated is true', async () => {
+      stubFetch(liveDescendantsResponse(true), noContent());
+      const out = await runAgentDelete({ agentId: 'a1', agentName: 'lead', confirm: false });
+      expect(out).toEqual({ kind: 'deleted', forced: true });
+      const shownMsg = vi.mocked(showConfirm).mock.calls[0]?.[0] ?? '';
+      expect(shownMsg).toContain('additional live descendants');
+    });
+
+    it('cancels without sending ?force=true when the override is declined', async () => {
+      const calls = stubFetch(liveDescendantsResponse(false));
+      vi.mocked(showConfirm).mockResolvedValueOnce(false);
+      const out = await runAgentDelete({ agentId: 'a1', agentName: 'lead', confirm: false });
+      expect(out).toEqual({ kind: 'cancelled' });
+      expect(calls).toEqual([{ url: '/api/v1/agents/a1', method: 'DELETE' }]);
+    });
+
+    it('reports failed without offering override when forceFallback is false', async () => {
+      const calls = stubFetch(liveDescendantsResponse(false));
+      const out = await runAgentDelete({
+        agentId: 'a1',
+        agentName: 'lead',
+        confirm: false,
+        forceFallback: false,
+      });
+      expect(out).toMatchObject({
+        kind: 'failed',
+        forced: false,
+        status: 409,
+        code: 'agent_has_live_descendants',
+      });
+      expect(showConfirm).not.toHaveBeenCalled();
+      expect(calls).toHaveLength(1);
+    });
   });
 
   it('an error body without JSON falls back to the generic text', async () => {

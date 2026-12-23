@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -45,8 +46,9 @@ var deleteCmd = &cobra.Command{
 	Long: `Stop and remove one or more agent containers and their associated files and worktrees.
 
 With a Hub, --force removes the agent from the Hub even when its runtime
-broker cannot be reached or cannot resolve the agent. A forced delete is
-permanent: it skips soft-delete retention, so the agent cannot be
+broker cannot be reached or cannot resolve the agent, or when deleting the
+agent would break the authority chain of live descendant agents. A forced
+delete is permanent: it skips soft-delete retention, so the agent cannot be
 restored. Runtime resources left on the broker (containers, worktrees)
 may then need separate cleanup on that broker. --force does not override
 an inconsistent saved placement, and does not purge an agent that is
@@ -450,8 +452,14 @@ func dedupeNames(names []string) []string {
 // progress line is printed directly. Calls must not overlap.
 func finishHubDelete(hubCtx *HubContext, job *hubDeleteJob) {
 	agentName, outcome, err := job.name, job.outcome, job.err
+	var jsonExtra map[string]interface{}
 	if err != nil {
-		err = wrapHubError(err)
+		if msg, extra, ok := formatLiveDescendantsDeleteError(agentName, err); ok {
+			err = errors.New(msg)
+			jsonExtra = extra
+		} else {
+			err = wrapHubError(err)
+		}
 	} else {
 		kept := "local worktree kept"
 		if hubCtx.profileLocalOnly() {
@@ -463,11 +471,15 @@ func finishHubDelete(hubCtx *HubContext, job *hubDeleteJob) {
 	if err != nil {
 		job.errMsg = fmt.Sprintf("%s: %v", agentName, err)
 		if isJSONOutput() {
-			job.result = map[string]interface{}{
+			entry := map[string]interface{}{
 				"agent":  agentName,
 				"status": "error",
 				"error":  err.Error(),
 			}
+			for k, v := range jsonExtra {
+				entry[k] = v
+			}
+			job.result = entry
 		}
 		return
 	}
@@ -570,5 +582,85 @@ func init() {
 	deleteCmd.Flags().BoolVar(&deleteStopped, "stopped", false, "Delete all agents with stopped containers")
 	deleteCmd.Flags().BoolVar(&deleteCleanupOnly, "cleanup-only", false, "Only remove the agent's local files (worktree, agent directory, branch unless --preserve-branch); refuses while the Hub still has the agent")
 	deleteCmd.Flags().BoolVar(&deleteSelf, "self", false, "Allow deleting the current agent when run inside an agent; without it, naming the current agent is refused")
-	deleteCmd.Flags().BoolVarP(&deleteForce, "force", "f", false, "Delete from the Hub even if the broker is unreachable or cannot find the agent; permanent (no soft-delete)")
+	deleteCmd.Flags().BoolVarP(&deleteForce, "force", "f", false, "Delete from the Hub even if the broker is unreachable, cannot find the agent, or the agent has live descendants; permanent (no soft-delete)")
+}
+
+// formatLiveDescendantsDeleteError formats a 409 agent_has_live_descendants
+// Hub refusal into a human-readable warning listing each affected live
+// descendant and instructing the user how to override with --force.
+func formatLiveDescendantsDeleteError(agentName string, err error) (string, map[string]interface{}, bool) {
+	var apiErr *apiclient.APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusConflict || apiErr.Code != apiclient.ErrCodeAgentHasLiveDescendants {
+		return "", nil, false
+	}
+
+	rawList, _ := apiErr.Details["descendants"].([]interface{})
+	truncated, _ := apiErr.Details["truncated"].(bool)
+
+	safeAgentName := safeText(agentName)
+	var lines []string
+	var structured []map[string]interface{}
+	for _, item := range rawList {
+		m, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		id, _ := m["id"].(string)
+		name, _ := m["name"].(string)
+		slug, _ := m["slug"].(string)
+		phase, _ := m["phase"].(string)
+
+		label := slug
+		if label == "" {
+			label = name
+		}
+		if label == "" {
+			label = id
+		}
+		if label == "" {
+			continue
+		}
+		safeLabel := safeText(label)
+		safePhase := safeText(phase)
+		if safePhase != "" {
+			lines = append(lines, fmt.Sprintf("  - %s (%s)", safeLabel, safePhase))
+		} else {
+			lines = append(lines, fmt.Sprintf("  - %s", safeLabel))
+		}
+		structured = append(structured, m)
+	}
+
+	extra := map[string]interface{}{
+		"code": apiclient.ErrCodeAgentHasLiveDescendants,
+	}
+	if len(structured) > 0 {
+		extra["descendants"] = structured
+	}
+	if truncated {
+		extra["truncated"] = true
+	}
+
+	if len(lines) == 0 {
+		base := safeText(apiErr.Message)
+		if base == "" {
+			base = fmt.Sprintf("deleting agent '%s' would break the authority chain of live descendant agents", safeAgentName)
+		}
+		return fmt.Sprintf("%s\nRe-run with 'scion delete --force %s' to delete anyway.", base, safeAgentName), extra, true
+	}
+
+	var b strings.Builder
+	switch {
+	case truncated:
+		fmt.Fprintf(&b, "deleting agent '%s' would break the authority chain of at least %d live descendant agents:\n", safeAgentName, len(lines))
+	case len(lines) == 1:
+		fmt.Fprintf(&b, "deleting agent '%s' would break the authority chain of 1 live descendant agent:\n", safeAgentName)
+	default:
+		fmt.Fprintf(&b, "deleting agent '%s' would break the authority chain of %d live descendant agents:\n", safeAgentName, len(lines))
+	}
+	b.WriteString(strings.Join(lines, "\n"))
+	if truncated {
+		b.WriteString("\n  ... and additional live descendants")
+	}
+	fmt.Fprintf(&b, "\nDelete the descendant agents first, or re-run with 'scion delete --force %s' to delete anyway.", safeAgentName)
+	return b.String(), extra, true
 }

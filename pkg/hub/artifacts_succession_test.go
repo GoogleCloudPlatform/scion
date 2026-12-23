@@ -380,8 +380,8 @@ func TestArtifactSuccession_HardDelete(t *testing.T) {
 	require.Equal(t, http.StatusCreated, recV2.Code, recV2.Body.String())
 }
 
-// TestArtifactSuccession_MultiLevel (H3): user -> G -> P -> C. P is soft-deleted
-// first, then C is deleted -> X goes to G.
+// TestArtifactSuccession_MultiLevel (H3): user -> G -> P -> C. P is
+// force-deleted first while C is live, then C is deleted -> X goes to G.
 func TestArtifactSuccession_MultiLevel(t *testing.T) {
 	sf := newSuccessionFixture(t)
 	ctx := context.Background()
@@ -391,7 +391,7 @@ func TestArtifactSuccession_MultiLevel(t *testing.T) {
 	child := sf.createChainAgent(t, "child-h3", sf.home, sf.delegator, parent, state.PhaseRunning)
 	artID := sf.publishArtifactAsAgent(t, child, "", "Multi-level Doc")
 
-	sf.deleteAgentViaEngine(t, sf.delegator, parent.ID, false)
+	sf.deleteAgentViaEngine(t, sf.delegator, parent.ID, true)
 	sf.deleteAgentViaEngine(t, sf.delegator, child.ID, false)
 
 	art, err := sf.st.GetArtifact(ctx, artID)

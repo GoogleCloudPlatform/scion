@@ -163,6 +163,11 @@ const (
 	// reports the outcome of the hub's removal of a container the broker had
 	// already started.
 	ErrCodeDeleteInProgress = "delete_in_progress"
+	// ErrCodeAgentHasLiveDescendants is the hub's 409 code when deleting an
+	// agent without force=true would break the authority chain of live
+	// descendant agents. Details carry agentId, descendants, descendantCount,
+	// and truncated.
+	ErrCodeAgentHasLiveDescendants = "agent_has_live_descendants"
 	// ErrCodeStartOutcomeUnknown is the hub's 504 code for a create or env
 	// submit whose dispatch to the runtime broker ended without an answer.
 	// The agent was kept and may still be starting (pkg/hub/apierr).

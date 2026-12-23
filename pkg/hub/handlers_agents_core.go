@@ -7099,6 +7099,30 @@ func (s *Server) performAgentDelete(w http.ResponseWriter, r *http.Request, agen
 			return
 		}
 
+		// Advisory pre-claim authority-chain guard (not atomic with the delete
+		// claim): deleting an agent that has live descendants on active
+		// delegation edges would break their standing. Refuse with a
+		// structured 409 listing the affected descendants unless force=true.
+		if !params.force {
+			descendants, truncated, err := findLiveChainDescendants(ctx, s.store, agent)
+			if err != nil {
+				if requestEnded(ctx, err) {
+					writeError(w, http.StatusServiceUnavailable, ErrCodeRuntimeError,
+						"delete cancelled before live descendant check completed", nil)
+					return
+				}
+				s.agentLifecycleLog.Error("agent delete: failed to check live descendants",
+					"agent_id", agent.ID, "project_id", agent.ProjectID, "error", err)
+				writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
+					"Failed to check live descendant agents before deletion", nil)
+				return
+			}
+			if len(descendants) > 0 || truncated {
+				writeAgentHasLiveDescendantsRefusal(w, agent, descendants, truncated)
+				return
+			}
+		}
+
 		// Tokenomics P6.2 H4/O5/R1: check project.trajectory.force_delete before
 		// claiming whenever force=true targets an agent already under capture
 		// hold (regardless of deleteFiles), or a non-held agent whose delete

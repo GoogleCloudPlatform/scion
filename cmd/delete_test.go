@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/stretchr/testify/assert"
@@ -627,4 +628,160 @@ func TestDeleteAgentsViaHub_SynchronousPlacementRefusalDoesNotSuggestForce(t *te
 			assert.NoError(t, statErr, "local agent directory must stay intact on placement refusal")
 		})
 	}
+}
+
+func TestDeleteAgentsViaHub_LiveDescendantsRefusalListsAffectedAndSuggestsForce(t *testing.T) {
+	orig := saveDeleteTestState()
+	defer orig.restore()
+
+	tmpHome := t.TempDir()
+	_ = os.Setenv("HOME", tmpHome)
+	preserveBranch = true
+	deleteForce = false
+
+	projectDir := filepath.Join(tmpHome, "project", ".scion")
+	require.NoError(t, os.MkdirAll(projectDir, 0755))
+	projectPath = projectDir
+	leadDir := createAgentDir(t, projectDir, "lead-1")
+	leafDir := createAgentDir(t, projectDir, "leaf-1")
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/healthz" {
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok"})
+			return
+		}
+		if r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/agents/lead-1") && r.URL.Query().Get("force") != "true" {
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"error": map[string]interface{}{
+					"code":    "agent_has_live_descendants",
+					"message": "Deleting agent \"lead-1\" would break the authority chain of 2 live descendant agents (worker-a, worker-b); pass force=true to delete anyway",
+					"details": map[string]interface{}{
+						"agentId": "lead-id",
+						"descendants": []map[string]interface{}{
+							{"id": "w1", "name": "worker-a", "slug": "worker-a", "phase": "running"},
+							{"id": "w2", "name": "worker-b", "slug": "worker-b", "phase": "stopped"},
+						},
+						"descendantCount": 2,
+						"truncated":       false,
+					},
+				},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	hubCtx := newDeleteForceHubContext(t, server.URL, "project-descendants")
+	hubCtx.ProjectPath = projectDir
+
+	// Bulk delete: lead-1 is refused with descendants listed; leaf-1 succeeds.
+	err := deleteAgentsViaHub(hubCtx, []string{"lead-1", "leaf-1"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "worker-a (running)")
+	assert.Contains(t, err.Error(), "worker-b (stopped)")
+	assert.Contains(t, err.Error(), "scion delete --force lead-1")
+	assert.DirExists(t, leadDir, "local files for refused agent must be preserved")
+	assert.NoDirExists(t, leafDir, "local files for deleted leaf agent should be removed")
+
+	// With --force, lead-1 delete succeeds and local files are cleaned up.
+	deleteForce = true
+	err = deleteAgentsViaHub(hubCtx, []string{"lead-1"})
+	require.NoError(t, err)
+	assert.NoDirExists(t, leadDir, "local files should be removed after forced delete")
+}
+
+func TestDeleteAgentsViaHub_LiveDescendantsRefusalJSONAndTruncated(t *testing.T) {
+	orig := saveDeleteTestState()
+	defer orig.restore()
+	origFormat := outputFormat
+	defer func() { outputFormat = origFormat }()
+
+	tmpHome := t.TempDir()
+	_ = os.Setenv("HOME", tmpHome)
+	preserveBranch = true
+	deleteForce = false
+	outputFormat = "json"
+
+	projectDir := filepath.Join(tmpHome, "project", ".scion")
+	require.NoError(t, os.MkdirAll(projectDir, 0755))
+	projectPath = projectDir
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/healthz" {
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok"})
+			return
+		}
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"error": map[string]interface{}{
+				"code":    "agent_has_live_descendants",
+				"message": "Deleting agent \"lead-1\" would break the authority chain of at least 1 live descendant agents; pass force=true to delete anyway",
+				"details": map[string]interface{}{
+					"agentId": "lead-id",
+					"descendants": []map[string]interface{}{
+						{"id": "w1", "name": "worker-a", "slug": "worker-a", "phase": "running"},
+					},
+					"descendantCount": 1,
+					"truncated":       true,
+				},
+			},
+		})
+	}))
+	defer server.Close()
+
+	hubCtx := newDeleteForceHubContext(t, server.URL, "project-descendants-json")
+	hubCtx.ProjectPath = projectDir
+
+	var runErr error
+	stdout := captureStdout(t, func() {
+		runErr = deleteAgentsViaHub(hubCtx, []string{"lead-1"})
+	})
+	require.Error(t, runErr)
+
+	var payload struct {
+		Status  string `json:"status"`
+		Command string `json:"command"`
+		Results []struct {
+			Agent       string                   `json:"agent"`
+			Status      string                   `json:"status"`
+			Error       string                   `json:"error"`
+			Code        string                   `json:"code"`
+			Truncated   bool                     `json:"truncated"`
+			Descendants []map[string]interface{} `json:"descendants"`
+		} `json:"results"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &payload), "stdout: %s", stdout)
+	assert.Equal(t, "partial", payload.Status)
+	require.Len(t, payload.Results, 1)
+	assert.Equal(t, "agent_has_live_descendants", payload.Results[0].Code)
+	assert.True(t, payload.Results[0].Truncated)
+	assert.Contains(t, payload.Results[0].Error, "additional live descendants")
+	assert.Contains(t, payload.Results[0].Error, "scion delete --force lead-1")
+	require.Len(t, payload.Results[0].Descendants, 1)
+	assert.Equal(t, "worker-a", payload.Results[0].Descendants[0]["slug"])
+}
+
+func TestFormatLiveDescendantsDeleteError_EscapesControlChars(t *testing.T) {
+	apiErr := &apiclient.APIError{
+		StatusCode: http.StatusConflict,
+		Code:       apiclient.ErrCodeAgentHasLiveDescendants,
+		Message:    "bad\x1b[31mmsg",
+		Details: map[string]interface{}{
+			"descendants": []interface{}{
+				map[string]interface{}{
+					"slug":  "worker\x1b[31m-evil",
+					"phase": "running\r\ninjected",
+				},
+			},
+		},
+	}
+	msg, _, ok := formatLiveDescendantsDeleteError("lead-1", apiErr)
+	require.True(t, ok)
+	assert.NotContains(t, msg, "\x1b")
+	assert.NotContains(t, msg, "\r")
+	assert.Contains(t, msg, "worker")
 }
