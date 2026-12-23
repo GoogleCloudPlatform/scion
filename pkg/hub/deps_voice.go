@@ -930,45 +930,56 @@ func hasVoiceSystemSecret(ctx context.Context, s *Server, provider string) bool 
 	return false
 }
 
+// resolveHubVoiceInternalSecret loads a Hub-scoped SecretTypeInternal voice
+// secret by exact key. Unexported: only Hub-internal voice session/discovery
+// and reply-renderer code may call it. Fails closed on any secret-type mismatch
+// or backend error.
+func resolveHubVoiceInternalSecret(ctx context.Context, s *Server, key string, missingErr error) (string, error) {
+	if s == nil || key == "" {
+		return "", missingErr
+	}
+	if s.secretBackend != nil {
+		meta, err := s.secretBackend.GetMeta(ctx, key, store.ScopeHub, s.hubID)
+		if err != nil || meta == nil || meta.SecretType != store.SecretTypeInternal {
+			return "", missingErr
+		}
+		sv, err := s.secretBackend.Get(ctx, key, store.ScopeHub, s.hubID)
+		if err != nil || sv == nil || sv.SecretType != store.SecretTypeInternal {
+			return "", missingErr
+		}
+		val, err := hubvoice.ValidateVoiceProviderSecret(sv.Value)
+		if err != nil {
+			return "", missingErr
+		}
+		return val, nil
+	}
+	if s.store == nil {
+		return "", missingErr
+	}
+	sec, err := s.store.GetSecret(ctx, key, store.ScopeHub, s.hubID)
+	if err != nil || sec == nil || sec.SecretType != store.SecretTypeInternal {
+		return "", missingErr
+	}
+	val, err := s.openHubSecret(ctx, sec.EncryptedValue)
+	if err != nil {
+		return "", missingErr
+	}
+	val, err = hubvoice.ValidateVoiceProviderSecret(val)
+	if err != nil {
+		return "", missingErr
+	}
+	return val, nil
+}
+
 // resolveVoiceSystemSecret loads the Hub-scoped SecretTypeInternal API key for
 // a voice provider. Unexported: only Hub-internal voice session/discovery code
 // may call it. Fails closed on any secret-type mismatch or backend error.
 func resolveVoiceSystemSecret(ctx context.Context, s *Server, provider string) (string, error) {
 	key, ok := voiceSystemSecretKey(provider)
-	if !ok || s == nil {
+	if !ok {
 		return "", gemini.ErrMissingCredentials
 	}
-	if s.secretBackend != nil {
-		meta, err := s.secretBackend.GetMeta(ctx, key, store.ScopeHub, s.hubID)
-		if err != nil || meta == nil || meta.SecretType != store.SecretTypeInternal {
-			return "", gemini.ErrMissingCredentials
-		}
-		sv, err := s.secretBackend.Get(ctx, key, store.ScopeHub, s.hubID)
-		if err != nil || sv == nil || sv.SecretType != store.SecretTypeInternal {
-			return "", gemini.ErrMissingCredentials
-		}
-		val, err := hubvoice.ValidateVoiceProviderSecret(sv.Value)
-		if err != nil {
-			return "", gemini.ErrMissingCredentials
-		}
-		return val, nil
-	}
-	if s.store == nil {
-		return "", gemini.ErrMissingCredentials
-	}
-	sec, err := s.store.GetSecret(ctx, key, store.ScopeHub, s.hubID)
-	if err != nil || sec == nil || sec.SecretType != store.SecretTypeInternal {
-		return "", gemini.ErrMissingCredentials
-	}
-	val, err := s.openHubSecret(ctx, sec.EncryptedValue)
-	if err != nil {
-		return "", gemini.ErrMissingCredentials
-	}
-	val, err = hubvoice.ValidateVoiceProviderSecret(val)
-	if err != nil {
-		return "", gemini.ErrMissingCredentials
-	}
-	return val, nil
+	return resolveHubVoiceInternalSecret(ctx, s, key, gemini.ErrMissingCredentials)
 }
 
 func deleteVoiceSystemSecret(ctx context.Context, s *Server, provider string) error {
@@ -1020,40 +1031,10 @@ func hasVoiceReplyRendererSystemSecret(ctx context.Context, s *Server, provider 
 // back to Realtime voice secrets or generic env keys.
 func resolveVoiceReplyRendererSystemSecret(ctx context.Context, s *Server, provider string) (string, error) {
 	key, ok := voiceReplyRendererSystemSecretKey(provider)
-	if !ok || s == nil {
+	if !ok {
 		return "", replyrender.ErrMissingCredentials
 	}
-	if s.secretBackend != nil {
-		meta, err := s.secretBackend.GetMeta(ctx, key, store.ScopeHub, s.hubID)
-		if err != nil || meta == nil || meta.SecretType != store.SecretTypeInternal {
-			return "", replyrender.ErrMissingCredentials
-		}
-		sv, err := s.secretBackend.Get(ctx, key, store.ScopeHub, s.hubID)
-		if err != nil || sv == nil || sv.SecretType != store.SecretTypeInternal {
-			return "", replyrender.ErrMissingCredentials
-		}
-		val, err := hubvoice.ValidateVoiceProviderSecret(sv.Value)
-		if err != nil {
-			return "", replyrender.ErrMissingCredentials
-		}
-		return val, nil
-	}
-	if s.store == nil {
-		return "", replyrender.ErrMissingCredentials
-	}
-	sec, err := s.store.GetSecret(ctx, key, store.ScopeHub, s.hubID)
-	if err != nil || sec == nil || sec.SecretType != store.SecretTypeInternal {
-		return "", replyrender.ErrMissingCredentials
-	}
-	val, err := s.openHubSecret(ctx, sec.EncryptedValue)
-	if err != nil {
-		return "", replyrender.ErrMissingCredentials
-	}
-	val, err = hubvoice.ValidateVoiceProviderSecret(val)
-	if err != nil {
-		return "", replyrender.ErrMissingCredentials
-	}
-	return val, nil
+	return resolveHubVoiceInternalSecret(ctx, s, key, replyrender.ErrMissingCredentials)
 }
 
 func deleteVoiceReplyRendererSystemSecret(ctx context.Context, s *Server, provider string) error {
