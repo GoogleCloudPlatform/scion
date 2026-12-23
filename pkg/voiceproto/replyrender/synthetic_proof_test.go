@@ -1,0 +1,617 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package replyrender_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender/gemini"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender/openai"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
+)
+
+// Canonical synthetic long reply fixture from design-12447.md §4.1.
+const canonicalLongReply = "No agents are pending cleanup. Historical agents from earlier runs: " +
+	"`garden-planner` (2026-12-20T14:00:00Z, id 37a7a707-8a8a-48f6-9328-1596f072ef78, /workspace/runs/2026-12-20/log.txt), " +
+	"`patio-scheduler` (commit a8b4c9d), and `border-helper`. " +
+	"Note: `patio-scheduler` still needs a manual log check before Friday."
+
+const syntheticJokeReply = "Why did the scarecrow win an award? Because he was outstanding in his field! " +
+	"The autumn harvest festival had over twenty entries from nearby farms and every single judge agreed on the winner."
+
+type providerHarness struct {
+	name     string
+	model    string
+	pricing  replyrender.ModelPricing
+	buildGen func(t *testing.T, handler http.HandlerFunc) (replyrender.TextGenerator, *atomic.Int64, func())
+	encodeOK func(text string, promptTok, outTok int) string
+}
+
+func providerHarnesses() []providerHarness {
+	return []providerHarness{
+		{
+			name:    "gemini",
+			model:   "gemini-2.5-flash-lite",
+			pricing: replyrender.ModelPricing{InputUSDPer1M: 0.10, OutputUSDPer1M: 0.40},
+			buildGen: func(t *testing.T, handler http.HandlerFunc) (replyrender.TextGenerator, *atomic.Int64, func()) {
+				t.Helper()
+				var hits atomic.Int64
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					hits.Add(1)
+					if r.Header.Get("x-goog-api-key") == "" || r.URL.RawQuery != "" {
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+					handler(w, r)
+				}))
+				adapter, err := gemini.NewAdapter(gemini.Config{
+					Model:        "gemini-2.5-flash-lite",
+					EndpointBase: srv.URL,
+					CredentialLookup: func(context.Context) (string, error) {
+						return "offline-fake-gemini-text-key", nil
+					},
+					Pricing:                      replyrender.ModelPricing{InputUSDPer1M: 0.10, OutputUSDPer1M: 0.40},
+					AllowInsecureLoopbackForTest: true,
+				})
+				if err != nil {
+					srv.Close()
+					t.Fatalf("gemini.NewAdapter: %v", err)
+				}
+				return adapter, &hits, srv.Close
+			},
+			encodeOK: func(text string, promptTok, outTok int) string {
+				resp := map[string]any{
+					"candidates": []any{
+						map[string]any{
+							"content": map[string]any{
+								"role":  "model",
+								"parts": []any{map[string]any{"text": text}},
+							},
+						},
+					},
+					"usageMetadata": map[string]any{
+						"promptTokenCount":     promptTok,
+						"candidatesTokenCount": outTok,
+						"totalTokenCount":      promptTok + outTok,
+					},
+				}
+				b, _ := json.Marshal(resp)
+				return string(b)
+			},
+		},
+		{
+			name:    "openai",
+			model:   "gpt-4.1-mini",
+			pricing: replyrender.ModelPricing{InputUSDPer1M: 0.40, OutputUSDPer1M: 1.60},
+			buildGen: func(t *testing.T, handler http.HandlerFunc) (replyrender.TextGenerator, *atomic.Int64, func()) {
+				t.Helper()
+				var hits atomic.Int64
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					hits.Add(1)
+					if r.URL.Path != "/v1/responses" || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+					handler(w, r)
+				}))
+				adapter, err := openai.NewAdapter(openai.Config{
+					Model:        "gpt-4.1-mini",
+					EndpointBase: srv.URL,
+					CredentialLookup: func(context.Context) (string, error) {
+						return "offline-fake-openai-text-key", nil
+					},
+					Pricing:                      replyrender.ModelPricing{InputUSDPer1M: 0.40, OutputUSDPer1M: 1.60},
+					AllowInsecureLoopbackForTest: true,
+				})
+				if err != nil {
+					srv.Close()
+					t.Fatalf("openai.NewAdapter: %v", err)
+				}
+				return adapter, &hits, srv.Close
+			},
+			encodeOK: func(text string, promptTok, outTok int) string {
+				resp := map[string]any{
+					"output": []any{
+						map[string]any{
+							"type": "message",
+							"content": []any{
+								map[string]any{"type": "output_text", "text": text},
+							},
+						},
+					},
+					"usage": map[string]any{
+						"input_tokens":  promptTok,
+						"output_tokens": outTok,
+						"total_tokens":  promptTok + outTok,
+					},
+				}
+				b, _ := json.Marshal(resp)
+				return string(b)
+			},
+		},
+	}
+}
+
+func TestSyntheticProof_AllRequiredCases_BothProviders(t *testing.T) {
+	for _, p := range providerHarnesses() {
+		p := p
+		t.Run(p.name, func(t *testing.T) {
+			t.Run("1_status_with_late_caveat", func(t *testing.T) {
+				gen, hits, cleanup := p.buildGen(t, func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.ReadAll(r.Body)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(p.encodeOK(
+						"The coordinator says no agents are pending cleanup, though patio scheduler still needs a manual log check before Friday.",
+						182, 24,
+					)))
+				})
+				defer cleanup()
+
+				r := replyrender.NewRenderer(replyrender.Config{Generator: gen, Pricing: p.pricing})
+				req := replyrender.Request{
+					Sender:         "coordinator",
+					Project:        "scion",
+					ParentQuestion: "Anything pending cleanup?",
+					ReplyBody:      canonicalLongReply,
+					Mode:           replyrender.ModeLinkedSummary,
+				}
+				res := r.Render(context.Background(), "listener-1", req)
+				if res.Outcome != replyrender.OutcomeSummarized || !res.IsSummary {
+					t.Fatalf("got outcome=%q isSummary=%v", res.Outcome, res.IsSummary)
+				}
+				if hits.Load() != 1 {
+					t.Fatalf("provider hits = %d, want 1", hits.Load())
+				}
+				if res.Spoken != res.Caption {
+					t.Fatalf("Spoken != Caption")
+				}
+				if !strings.Contains(res.Spoken, "manual log check before Friday") {
+					t.Errorf("lost late caveat: %q", res.Spoken)
+				}
+				if strings.Count(res.Spoken, speech.TechnicalDetailsDisclosure) != 1 {
+					t.Errorf("expected single disclosure in %q", res.Spoken)
+				}
+				if !speech.Speakable(res.Spoken) {
+					t.Errorf("output not speakable: %q", res.Spoken)
+				}
+				if req.ReplyBody != canonicalLongReply {
+					t.Errorf("ReplyBody was mutated")
+				}
+			})
+
+			t.Run("2_which_agents_speakable_names", func(t *testing.T) {
+				gen, _, cleanup := p.buildGen(t, func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.ReadAll(r.Body)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(p.encodeOK(
+						"The coordinator lists garden planner, patio scheduler, and border helper, and notes patio scheduler still needs a manual log check before Friday.",
+						186, 26,
+					)))
+				})
+				defer cleanup()
+
+				r := replyrender.NewRenderer(replyrender.Config{Generator: gen, Pricing: p.pricing})
+				res := r.Render(context.Background(), "listener-1", replyrender.Request{
+					Sender:         "coordinator",
+					Project:        "scion",
+					ParentQuestion: "Which agents were in the historical list?",
+					ReplyBody:      canonicalLongReply,
+					Mode:           replyrender.ModeLinkedSummary,
+				})
+				if res.Outcome != replyrender.OutcomeSummarized || !res.IsSummary {
+					t.Fatalf("got outcome=%q isSummary=%v", res.Outcome, res.IsSummary)
+				}
+				for _, name := range []string{"garden planner", "patio scheduler", "border helper"} {
+					if !strings.Contains(res.Spoken, name) {
+						t.Errorf("missing speakable name %q in %q", name, res.Spoken)
+					}
+				}
+				if strings.Contains(res.Spoken, "a technical detail") {
+					t.Errorf("must not repeat technical detail placeholder: %q", res.Spoken)
+				}
+				if strings.Count(res.Spoken, speech.TechnicalDetailsDisclosure) != 1 {
+					t.Errorf("expected single disclosure in %q", res.Spoken)
+				}
+			})
+
+			t.Run("3a_explicit_full_read_never_invokes_model", func(t *testing.T) {
+				gen, hits, cleanup := p.buildGen(t, func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusInternalServerError)
+				})
+				defer cleanup()
+
+				r := replyrender.NewRenderer(replyrender.Config{Generator: gen, Pricing: p.pricing})
+				res1 := r.Render(context.Background(), "listener-1", replyrender.Request{
+					Sender:         "coordinator",
+					Project:        "scion",
+					ParentQuestion: "Read it all",
+					ReplyBody:      canonicalLongReply,
+					Mode:           replyrender.ModeLinkedSummary,
+				})
+				res2 := r.Render(context.Background(), "listener-1", replyrender.Request{
+					Sender:         "coordinator",
+					Project:        "scion",
+					ParentQuestion: "Anything pending cleanup?",
+					ReplyBody:      canonicalLongReply,
+					Mode:           replyrender.ModeFullRead,
+				})
+				if hits.Load() != 0 {
+					t.Fatalf("provider hits = %d, want 0", hits.Load())
+				}
+				if res1.Outcome != replyrender.OutcomeBypassedVerbatimAsk || res1.IsSummary {
+					t.Errorf("read it all outcome=%q isSummary=%v", res1.Outcome, res1.IsSummary)
+				}
+				if res2.Outcome != replyrender.OutcomeBypassedFullRead || res2.IsSummary {
+					t.Errorf("ModeFullRead outcome=%q isSummary=%v", res2.Outcome, res2.IsSummary)
+				}
+				if strings.Count(res2.Spoken, speech.TechnicalDetailsDisclosure) != 1 || !speech.Speakable(res2.Spoken) {
+					t.Errorf("unexpected full read spoken text: %q", res2.Spoken)
+				}
+			})
+
+			t.Run("3b_joke_and_exact_quote_bypass_model", func(t *testing.T) {
+				gen, hits, cleanup := p.buildGen(t, func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusInternalServerError)
+				})
+				defer cleanup()
+
+				r := replyrender.NewRenderer(replyrender.Config{Generator: gen, Pricing: p.pricing})
+				res := r.Render(context.Background(), "listener-1", replyrender.Request{
+					Sender:         "coordinator",
+					Project:        "scion",
+					ParentQuestion: "Tell me a joke",
+					ReplyBody:      syntheticJokeReply,
+					Mode:           replyrender.ModeLinkedSummary,
+				})
+				if hits.Load() != 0 {
+					t.Fatalf("provider hits = %d, want 0", hits.Load())
+				}
+				if res.Outcome != replyrender.OutcomeBypassedVerbatimAsk || res.IsSummary {
+					t.Fatalf("outcome=%q isSummary=%v", res.Outcome, res.IsSummary)
+				}
+				if !strings.Contains(res.Spoken, "outstanding in his field") {
+					t.Errorf("joke punchline missing: %q", res.Spoken)
+				}
+			})
+
+			t.Run("4_missing_link_never_invokes_model", func(t *testing.T) {
+				gen, hits, cleanup := p.buildGen(t, func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusInternalServerError)
+				})
+				defer cleanup()
+
+				r := replyrender.NewRenderer(replyrender.Config{Generator: gen, Pricing: p.pricing})
+				res := r.Render(context.Background(), "listener-1", replyrender.Request{
+					Sender:         "coordinator",
+					Project:        "scion",
+					ParentQuestion: "",
+					ReplyBody:      canonicalLongReply,
+					Mode:           replyrender.ModeLinkedSummary,
+				})
+				if hits.Load() != 0 {
+					t.Fatalf("provider hits = %d, want 0", hits.Load())
+				}
+				if res.Outcome != replyrender.OutcomeBypassedMissingLink || res.IsSummary {
+					t.Fatalf("outcome=%q isSummary=%v", res.Outcome, res.IsSummary)
+				}
+				if !speech.Speakable(res.Spoken) {
+					t.Errorf("fallback not speakable: %q", res.Spoken)
+				}
+			})
+
+			t.Run("5a_failed_summary_http500", func(t *testing.T) {
+				gen, _, cleanup := p.buildGen(t, func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusInternalServerError)
+				})
+				defer cleanup()
+
+				r := replyrender.NewRenderer(replyrender.Config{Generator: gen, Pricing: p.pricing})
+				res := r.Render(context.Background(), "listener-1", replyrender.Request{
+					Sender:         "coordinator",
+					Project:        "scion",
+					ParentQuestion: "Anything pending cleanup?",
+					ReplyBody:      canonicalLongReply,
+					Mode:           replyrender.ModeLinkedSummary,
+				})
+				if res.Outcome != replyrender.OutcomeFallbackProviderErr || res.IsSummary {
+					t.Fatalf("outcome=%q isSummary=%v", res.Outcome, res.IsSummary)
+				}
+			})
+
+			t.Run("5b_timeout_fallback", func(t *testing.T) {
+				gen, _, cleanup := p.buildGen(t, func(w http.ResponseWriter, r *http.Request) {
+					select {
+					case <-r.Context().Done():
+					case <-time.After(2 * time.Second):
+					}
+				})
+				defer cleanup()
+
+				r := replyrender.NewRenderer(replyrender.Config{
+					Generator: gen,
+					Timeout:   40 * time.Millisecond,
+					Pricing:   p.pricing,
+				})
+				res := r.Render(context.Background(), "listener-1", replyrender.Request{
+					Sender:         "listener-1",
+					Project:        "scion",
+					ParentQuestion: "Anything pending cleanup?",
+					ReplyBody:      canonicalLongReply,
+					Mode:           replyrender.ModeLinkedSummary,
+				})
+				if res.Outcome != replyrender.OutcomeFallbackTimeout || res.IsSummary {
+					t.Fatalf("outcome=%q isSummary=%v", res.Outcome, res.IsSummary)
+				}
+			})
+
+			t.Run("5c_unsafe_raw_id_and_dropped_caveat_rejected", func(t *testing.T) {
+				for _, tc := range []struct {
+					name, badOut string
+				}{
+					{"raw_uuid", "The coordinator says 37a7a707-8a8a-48f6-9328-1596f072ef78 still needs a manual check."},
+					{"dropped_caveat", "The coordinator says no agents are pending cleanup."},
+				} {
+					gen, _, cleanup := p.buildGen(t, func(w http.ResponseWriter, _ *http.Request) {
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = w.Write([]byte(p.encodeOK(tc.badOut, 180, 18)))
+					})
+					r := replyrender.NewRenderer(replyrender.Config{Generator: gen, Pricing: p.pricing})
+					res := r.Render(context.Background(), "listener-1", replyrender.Request{
+						Sender:         "coordinator",
+						Project:        "scion",
+						ParentQuestion: "Anything pending cleanup?",
+						ReplyBody:      canonicalLongReply,
+						Mode:           replyrender.ModeLinkedSummary,
+					})
+					cleanup()
+					if res.Outcome != replyrender.OutcomeFallbackUnsafeOutput || res.IsSummary {
+						t.Errorf("%s: outcome=%q isSummary=%v", tc.name, res.Outcome, res.IsSummary)
+					}
+					if strings.Contains(res.Spoken, "37a7a707") || !speech.Speakable(res.Spoken) {
+						t.Errorf("%s: leaked raw ID in fallback: %q", tc.name, res.Spoken)
+					}
+				}
+			})
+
+			t.Run("5d_interruption_and_stale_response_ignored", func(t *testing.T) {
+				started := make(chan struct{})
+				release := make(chan struct{})
+				gen, _, cleanup := p.buildGen(t, func(w http.ResponseWriter, r *http.Request) {
+					close(started)
+					select {
+					case <-r.Context().Done():
+						return
+					case <-release:
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(p.encodeOK("The coordinator says no agents are pending cleanup, though patio scheduler still needs a check.", 180, 20)))
+				})
+				defer cleanup()
+
+				r := replyrender.NewRenderer(replyrender.Config{Generator: gen, Pricing: p.pricing})
+				ctx, cancel := context.WithCancel(context.Background())
+
+				var activeFence atomic.Int64
+				myFence := activeFence.Add(1)
+				var acceptedSpoken string
+				var mu sync.Mutex
+				done := make(chan struct{})
+
+				go func() {
+					defer close(done)
+					res := r.Render(ctx, "listener-1", replyrender.Request{
+						Sender:         "coordinator",
+						Project:        "scion",
+						ParentQuestion: "Anything pending cleanup?",
+						ReplyBody:      canonicalLongReply,
+						Mode:           replyrender.ModeLinkedSummary,
+					})
+					if activeFence.Load() == myFence && ctx.Err() == nil {
+						mu.Lock()
+						acceptedSpoken = res.Spoken
+						mu.Unlock()
+					}
+				}()
+
+				<-started
+				// User interrupts / switches rendition -> bump fence & cancel ctx.
+				activeFence.Add(1)
+				cancel()
+				close(release)
+				<-done
+
+				mu.Lock()
+				got := acceptedSpoken
+				mu.Unlock()
+				if got != "" {
+					t.Fatalf("stale/interrupted response should have been ignored, got %q", got)
+				}
+			})
+		})
+	}
+}
+
+type comparisonRow struct {
+	MeasurementClass      string  `json:"measurement_class"`
+	Provider              string  `json:"provider"`
+	Model                 string  `json:"model"`
+	CaseID                string  `json:"case_id"`
+	PromptTokens          int     `json:"prompt_tokens"`
+	OutputTokens          int     `json:"output_tokens"`
+	TotalTokens           int     `json:"total_tokens"`
+	EstimatedCostMicroUSD int64   `json:"estimated_cost_micro_usd"`
+	AdapterOverheadMS     float64 `json:"adapter_overhead_ms"`
+	SimulatedTTFBMS       int     `json:"simulated_ttfb_ms"`
+	TotalRenderMS         float64 `json:"total_render_ms"`
+	ModelInvoked          bool    `json:"model_invoked"`
+	Outcome               string  `json:"outcome"`
+}
+
+func TestSyntheticProofComparison(t *testing.T) {
+	type proofCase struct {
+		id              string
+		req             replyrender.Request
+		cannedOutput    string
+		promptTokens    int
+		outputTokens    int
+		simulatedTTFBMS int
+	}
+
+	cases := []proofCase{
+		{
+			id: "status_caveat",
+			req: replyrender.Request{
+				Sender:         "coordinator",
+				Project:        "scion",
+				ParentQuestion: "Anything pending cleanup?",
+				ReplyBody:      canonicalLongReply,
+				Mode:           replyrender.ModeLinkedSummary,
+			},
+			cannedOutput:    "The coordinator says no agents are pending cleanup, though patio scheduler still needs a manual log check before Friday.",
+			promptTokens:    182,
+			outputTokens:    24,
+			simulatedTTFBMS: 10,
+		},
+		{
+			id: "which_agents",
+			req: replyrender.Request{
+				Sender:         "coordinator",
+				Project:        "scion",
+				ParentQuestion: "Which agents were in the historical list?",
+				ReplyBody:      canonicalLongReply,
+				Mode:           replyrender.ModeLinkedSummary,
+			},
+			cannedOutput:    "The coordinator lists garden planner, patio scheduler, and border helper, and notes patio scheduler still needs a manual log check before Friday.",
+			promptTokens:    186,
+			outputTokens:    26,
+			simulatedTTFBMS: 10,
+		},
+		{
+			id: "full_read_bypass",
+			req: replyrender.Request{
+				Sender:         "coordinator",
+				Project:        "scion",
+				ParentQuestion: "Read it all",
+				ReplyBody:      canonicalLongReply,
+				Mode:           replyrender.ModeFullRead,
+			},
+		},
+		{
+			id: "joke_bypass",
+			req: replyrender.Request{
+				Sender:         "coordinator",
+				Project:        "scion",
+				ParentQuestion: "Tell me a joke",
+				ReplyBody:      syntheticJokeReply,
+				Mode:           replyrender.ModeLinkedSummary,
+			},
+		},
+		{
+			id: "missing_link_bypass",
+			req: replyrender.Request{
+				Sender:         "coordinator",
+				Project:        "scion",
+				ParentQuestion: "",
+				ReplyBody:      canonicalLongReply,
+				Mode:           replyrender.ModeLinkedSummary,
+			},
+		},
+		{
+			id: "unsafe_fallback",
+			req: replyrender.Request{
+				Sender:         "coordinator",
+				Project:        "scion",
+				ParentQuestion: "Anything pending cleanup?",
+				ReplyBody:      canonicalLongReply,
+				Mode:           replyrender.ModeLinkedSummary,
+			},
+			cannedOutput:    "The coordinator says 37a7a707-8a8a-48f6-9328-1596f072ef78 is clear.",
+			promptTokens:    182,
+			outputTokens:    16,
+			simulatedTTFBMS: 10,
+		},
+	}
+
+	var rows []comparisonRow
+	for _, p := range providerHarnesses() {
+		for _, tc := range cases {
+			tc := tc
+			gen, hits, cleanup := p.buildGen(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.ReadAll(r.Body)
+				if tc.simulatedTTFBMS > 0 {
+					time.Sleep(time.Duration(tc.simulatedTTFBMS) * time.Millisecond)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(p.encodeOK(tc.cannedOutput, tc.promptTokens, tc.outputTokens)))
+			})
+
+			r := replyrender.NewRenderer(replyrender.Config{Generator: gen, Pricing: p.pricing})
+			start := time.Now()
+			res := r.Render(context.Background(), "proof-user", tc.req)
+			totalMS := float64(time.Since(start).Microseconds()) / 1000.0
+			cleanup()
+
+			invoked := hits.Load() > 0
+			overheadMS := totalMS - float64(tc.simulatedTTFBMS)
+			if !invoked || overheadMS < 0 {
+				overheadMS = totalMS
+			}
+
+			rows = append(rows, comparisonRow{
+				MeasurementClass:      "offline_fake_modeled",
+				Provider:              p.name,
+				Model:                 p.model,
+				CaseID:                tc.id,
+				PromptTokens:          res.Usage.PromptTokens,
+				OutputTokens:          res.Usage.OutputTokens,
+				TotalTokens:           res.Usage.TotalTokens,
+				EstimatedCostMicroUSD: res.Usage.EstimatedCostMicroUSD,
+				AdapterOverheadMS:     overheadMS,
+				SimulatedTTFBMS:       tc.simulatedTTFBMS,
+				TotalRenderMS:         totalMS,
+				ModelInvoked:          invoked,
+				Outcome:               string(res.Outcome),
+			})
+		}
+	}
+
+	rawJSON, err := json.MarshalIndent(rows, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal comparison rows: %v", err)
+	}
+	t.Logf("OFFLINE_FAKE_MODELED_COMPARISON_JSON:\n%s", string(rawJSON))
+
+	var md strings.Builder
+	md.WriteString("| measurement_class | provider | model | case_id | prompt_tokens | output_tokens | total_tokens | estimated_cost_micro_usd | adapter_overhead_ms | simulated_ttfb_ms | total_render_ms | model_invoked | outcome |\n")
+	md.WriteString("|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|\n")
+	for _, row := range rows {
+		fmt.Fprintf(&md, "| %s | %s | %s | %s | %d | %d | %d | %d | %.2f | %d | %.2f | %t | %s |\n",
+			row.MeasurementClass, row.Provider, row.Model, row.CaseID,
+			row.PromptTokens, row.OutputTokens, row.TotalTokens, row.EstimatedCostMicroUSD,
+			row.AdapterOverheadMS, row.SimulatedTTFBMS, row.TotalRenderMS, row.ModelInvoked, row.Outcome)
+	}
+	t.Logf("OFFLINE_FAKE_MODELED_COMPARISON_MARKDOWN:\n%s", md.String())
+}
