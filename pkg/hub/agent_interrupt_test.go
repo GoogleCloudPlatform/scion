@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/agentinterrupt"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
@@ -185,7 +186,8 @@ func TestAgentInterruptRoute_EndToEndAndAuthzParity(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, string(state.ActivityCompleted), stillCompleted.Activity)
 
-	// 9. Federation visitors are rejected on both top-level and project-scoped interrupt routes.
+	// 9. Federation visitors are rejected on both top-level and project-scoped interrupt routes
+	// (both at routeGuard via srv.mux and defense-in-depth in handleAgentAction/handleProjectAgentAction).
 	visitor := NewVisitorIdentity(tid("visitor-int"), "https://issuer.example.com", "sub-vis-int", "vis@example.com", "Visitor")
 	for _, path := range []string{
 		"/api/v1/agents/" + runningAgent.ID + "/interrupt",
@@ -194,12 +196,27 @@ func TestAgentInterruptRoute_EndToEndAndAuthzParity(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}"))
 		req = req.WithContext(contextWithIdentity(req.Context(), visitor))
 		w := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(w, req)
-		assert.Equal(t, http.StatusForbidden, w.Code, "visitor must be rejected on %s: %s", path, w.Body.String())
+		srv.mux.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusForbidden, w.Code, "visitor must be rejected by routeGuard on %s: %s", path, w.Body.String())
+	}
+	{
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+runningAgent.ID+"/interrupt", strings.NewReader("{}"))
+		req = req.WithContext(contextWithIdentity(req.Context(), visitor))
+		w := httptest.NewRecorder()
+		srv.handleAgentAction(w, req, runningAgent.ID, api.AgentActionInterrupt)
+		assert.Equal(t, http.StatusForbidden, w.Code, "visitor must be rejected by handleAgentAction: %s", w.Body.String())
+	}
+	{
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+proj.ID+"/agents/"+runningAgent.ID+"/interrupt", strings.NewReader("{}"))
+		req = req.WithContext(contextWithIdentity(req.Context(), visitor))
+		w := httptest.NewRecorder()
+		srv.handleProjectAgentAction(w, req, proj.ID, runningAgent.ID, api.AgentActionInterrupt)
+		assert.Equal(t, http.StatusForbidden, w.Code, "visitor must be rejected by handleProjectAgentAction: %s", w.Body.String())
 	}
 	assert.Len(t, disp.calls, 3, "visitor requests must never dispatch interrupt")
 
-	// 10. Delegated agent credentials are rejected on both top-level and project-scoped interrupt routes.
+	// 10. Delegated agent credentials are rejected on both top-level and project-scoped interrupt routes
+	// (both at routeGuard via srv.mux and defense-in-depth in handleAgentAction/handleProjectAgentAction).
 	delegated := NewDelegatedAgentIdentity(
 		&store.AgentDelegatedCredential{
 			ID:                        tid("cred-int"),
@@ -221,8 +238,22 @@ func TestAgentInterruptRoute_EndToEndAndAuthzParity(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}"))
 		req = req.WithContext(contextWithIdentity(req.Context(), delegated))
 		w := httptest.NewRecorder()
-		srv.Handler().ServeHTTP(w, req)
-		assert.Equal(t, http.StatusForbidden, w.Code, "delegated agent must be rejected on %s: %s", path, w.Body.String())
+		srv.mux.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusForbidden, w.Code, "delegated agent must be rejected by routeGuard on %s: %s", path, w.Body.String())
+	}
+	{
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+runningAgent.ID+"/interrupt", strings.NewReader("{}"))
+		req = req.WithContext(contextWithIdentity(req.Context(), delegated))
+		w := httptest.NewRecorder()
+		srv.handleAgentAction(w, req, runningAgent.ID, api.AgentActionInterrupt)
+		assert.Equal(t, http.StatusForbidden, w.Code, "delegated agent must be rejected by handleAgentAction: %s", w.Body.String())
+	}
+	{
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/projects/"+proj.ID+"/agents/"+runningAgent.ID+"/interrupt", strings.NewReader("{}"))
+		req = req.WithContext(contextWithIdentity(req.Context(), delegated))
+		w := httptest.NewRecorder()
+		srv.handleProjectAgentAction(w, req, proj.ID, runningAgent.ID, api.AgentActionInterrupt)
+		assert.Equal(t, http.StatusForbidden, w.Code, "delegated agent must be rejected by handleProjectAgentAction: %s", w.Body.String())
 	}
 	assert.Len(t, disp.calls, 3, "delegated agent requests must never dispatch interrupt")
 
