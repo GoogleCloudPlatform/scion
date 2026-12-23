@@ -163,7 +163,7 @@ func (r *agentAuthorityReader) principalVisible(ctx context.Context, agent *stor
 	// An agent identity never receives the ID of a principal on its own
 	// chain, whatever it holds on the project: a repair pointer is all it
 	// may learn about a broken chain.
-	if r.identity.Type() == "agent" || GetAgentIdentityFromContext(ctx) != nil {
+	if r.identity.Type() == "agent" || isDelegatedAgentIdentity(r.identity) || GetAgentIdentityFromContext(ctx) != nil {
 		return false
 	}
 	switch p.Kind {

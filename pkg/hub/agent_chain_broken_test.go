@@ -372,3 +372,21 @@ func healthSummaryAuthorityFor(t *testing.T, srv *Server, ctx context.Context) *
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/health/summary", nil).WithContext(ctx)
 	return healthSummaryAgentAuthoritySection(srv, req)
 }
+
+// A delegated agent credential is an agent identity for disclosure: it
+// never sees an ancestor, on the principal gate or the health summary.
+func TestDelegatedAgentIdentityRejectedFromAncestorDisclosure(t *testing.T) {
+	f := newMSFixture(t, "delegated-reject")
+	ctx := context.Background()
+	hardDeleteChainAgent(t, f, f.agentA)
+	delegated := NewDelegatedAgentIdentity(
+		&store.AgentDelegatedCredential{ID: "cred-1"},
+		&store.AgentDelegationGrant{ID: "grant-1", AgentID: f.childC.ID, AgentProjectID: f.projectID, IssuerUserID: f.ownerID})
+
+	p := api.AgentAuthorityPrincipal{Kind: store.DelegationPrincipalAgent, ID: f.agentA.ID, Deleted: true}
+	assert.False(t, f.srv.newAgentAuthorityReader(delegated).principalVisible(ctx, f.childC, p))
+
+	sec := healthSummaryAuthorityFor(t, f.srv, contextWithIdentity(ctx, delegated))
+	assert.Empty(t, sec.Items)
+	assert.False(t, sec.Unavailable)
+}

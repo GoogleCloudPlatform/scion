@@ -867,7 +867,7 @@ func healthSummaryAgentVersionSkewSection(s *Server, r *http.Request, hubVersion
 func healthSummaryAgentAuthoritySection(s *Server, r *http.Request) *HealthSummaryAgentAuthority {
 	ctx := r.Context()
 	identity := GetIdentityFromContext(ctx)
-	if identity == nil || GetAgentIdentityFromContext(ctx) != nil || identity.Type() == "agent" {
+	if identity == nil || GetAgentIdentityFromContext(ctx) != nil || identity.Type() == "agent" || isDelegatedAgentIdentity(identity) {
 		return &HealthSummaryAgentAuthority{Items: []agentauthority.HealthAgent{}}
 	}
 	reader := s.newAgentAuthorityReader(identity)
