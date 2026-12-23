@@ -2358,7 +2358,7 @@ type UserPreferences struct {
 	VoiceHotwordPhrases []string `json:"voiceHotwordPhrases,omitempty"`
 	// VoiceTurnDetection selects how toggle-talk turn boundaries are decided:
 	// "manual" (default when absent) or "auto" (hands-free; only takes effect
-	// while the hub.voice_auto_turn_detection experiment is enabled).
+	// while hub.voice_mode is enabled).
 	VoiceTurnDetection string `json:"voiceTurnDetection,omitempty"`
 	// VoicePresets maps a voice provider identifier (closed allowlist, e.g.
 	// "gemini") to the user's preferred preset voice ID for that provider.

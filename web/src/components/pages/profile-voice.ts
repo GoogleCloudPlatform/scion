@@ -19,7 +19,7 @@
  *
  * Owns per-user Voice activation mode (`push_to_talk`, `toggle_talk`, `hotword`)
  * and bounded hotword phrase list, plus the hands-free turn detection
- * preference (shown only while hub.voice_auto_turn_detection is enabled). Persists via `PATCH /api/v1/users/{id}`.
+ * preference (shown only while hub.voice_mode is enabled). Persists via `PATCH /api/v1/users/{id}`.
  * Editing or saving preferences NEVER starts microphone capture or hotword
  * detection.
  */
@@ -41,7 +41,6 @@ import {
 } from '../../client/voice-events.js';
 import {
   FEATURE_FLAGS_CHANGED_EVENT,
-  voiceAutoTurnDetectionEnabled,
   voiceDebugTranscriptEnabled,
   voiceMemoryEnabled,
   voiceModeEnabled,
@@ -123,15 +122,15 @@ export class ScionPageProfileVoice extends LitElement {
   @state() private mode: VoiceActivationMode = 'push_to_talk';
   @state() private hotwordPhrases: string[] = [];
   @state() private turnDetection: VoiceTurnDetection = 'manual';
-  @state() private autoTurnsOffered = voiceAutoTurnDetectionEnabled();
+  @state() private autoTurnsOffered = voiceModeEnabled();
   @state() private newPhrase = '';
   @state() private phraseError: string | null = null;
 
   @state() private capabilities: VoiceCapabilitiesState = getVoiceCapabilities();
   @state() private hubVoiceEnabled = voiceModeEnabled();
-  @state() private debugTranscriptEnabled = voiceDebugTranscriptEnabled();
+  @state() private debugTranscriptEnabled = voiceModeEnabled() && voiceDebugTranscriptEnabled();
   @state() private debugTranscriptPrivacyLoaded = false;
-  @state() private memoryTabEnabled = voiceMemoryEnabled();
+  @state() private memoryTabEnabled = voiceModeEnabled() && voiceMemoryEnabled();
   @state() private activeTab: 'settings' | 'memory' = 'settings';
   @state() private deepLinkEntryId = '';
   @state() private memoryTabReady = false;
@@ -154,21 +153,21 @@ export class ScionPageProfileVoice extends LitElement {
   };
 
   private readonly onFeatureFlagsChanged = (): void => {
-    this.autoTurnsOffered = voiceAutoTurnDetectionEnabled();
-    this.debugTranscriptEnabled = voiceDebugTranscriptEnabled();
+    const nextEnabled = voiceModeEnabled();
+    const wasEnabled = this.hubVoiceEnabled;
+    this.hubVoiceEnabled = nextEnabled;
+    this.autoTurnsOffered = nextEnabled;
+    this.debugTranscriptEnabled = nextEnabled && voiceDebugTranscriptEnabled();
     if (this.debugTranscriptEnabled) {
       this.ensureDebugTranscriptPrivacyLoaded();
     }
-    const nextMemoryEnabled = voiceMemoryEnabled();
+    const nextMemoryEnabled = nextEnabled && voiceMemoryEnabled();
     this.memoryTabEnabled = nextMemoryEnabled;
     if (!nextMemoryEnabled && this.activeTab === 'memory') {
       this.activeTab = 'settings';
     } else if (nextMemoryEnabled) {
       this.syncTabFromLocation();
     }
-    const nextEnabled = voiceModeEnabled();
-    const wasEnabled = this.hubVoiceEnabled;
-    this.hubVoiceEnabled = nextEnabled;
     if (nextEnabled && !wasEnabled) {
       void this.loadVoiceCatalog();
     } else if (!nextEnabled && wasEnabled) {

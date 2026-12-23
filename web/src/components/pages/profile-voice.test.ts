@@ -24,7 +24,8 @@ import {
 import {
   resetServerFlagStateForTests,
   setServerFlags,
-  VOICE_AUTO_TURN_DETECTION_FLAG,
+  VOICE_DEBUG_TRANSCRIPT_FLAG,
+  VOICE_MEMORY_FLAG,
   VOICE_MODE_FLAG,
 } from '../../utils/feature-flags.js';
 import './profile-voice.js';
@@ -112,9 +113,35 @@ describe('scion-page-profile-voice', () => {
       expect(JSON.parse(init.body as string).preferences).not.toHaveProperty('voiceTurnDetection');
     });
 
-    it('loads the saved value, saves changes via PATCH and updates the live preference', async () => {
-      setServerFlags({ [VOICE_MODE_FLAG]: false, [VOICE_AUTO_TURN_DETECTION_FLAG]: true });
-      await mountWithMe({ voiceMode: 'toggle_talk' });
+    it('loads the saved value, saves changes via PATCH and updates the live preference when hub.voice_mode is on', async () => {
+      setServerFlags({ [VOICE_MODE_FLAG]: true });
+      fetchMock.mockImplementation((input: string) => {
+        if (input === '/auth/me') {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ id: 'user-123', preferences: { voiceMode: 'toggle_talk' } }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        if (input === '/api/v1/voice/voices') {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ provider: 'simulator', status: 'unavailable', voices: [] }),
+              {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }
+            )
+          );
+        }
+        return Promise.resolve(new Response('{}', { status: 200 }));
+      });
+      el = document.createElement('scion-page-profile-voice') as ScionPageProfileVoice;
+      document.body.appendChild(el);
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('sl-radio-group')).toBeTruthy();
+      });
       expect(toggle()).not.toBeNull();
       expect(toggle()!.checked).toBe(false);
       expect(getVoiceTurnDetection()).toBe('manual');
@@ -122,23 +149,160 @@ describe('scion-page-profile-voice', () => {
       toggle()!.checked = true;
       toggle()!.dispatchEvent(new Event('sl-change'));
       await el.updateComplete;
-      fetchMock.mockResolvedValueOnce(new Response('{}', { status: 200 }));
       const saveBtn = Array.from(el.shadowRoot?.querySelectorAll('sl-button') ?? []).find((b) =>
         b.textContent?.includes('Save preferences')
       ) as HTMLElement;
       saveBtn.click();
       await vi.waitFor(() => expect(getVoiceTurnDetection()).toBe('auto'));
-      const [, init] = fetchMock.mock.calls[1] as [string, RequestInit];
-      expect(JSON.parse(init.body as string).preferences).toMatchObject({
+      const patchCall = fetchMock.mock.calls.find((c) => c[0] === '/api/v1/users/user-123')!;
+      expect(JSON.parse(patchCall[1]?.body as string).preferences).toMatchObject({
         voiceMode: 'toggle_talk',
         voiceTurnDetection: 'auto',
       });
     });
 
-    it('shows a saved auto value as on', async () => {
-      setServerFlags({ [VOICE_MODE_FLAG]: false, [VOICE_AUTO_TURN_DETECTION_FLAG]: true });
-      await mountWithMe({ voiceMode: 'toggle_talk', voiceTurnDetection: 'auto' });
+    it('shows a saved auto value as on when hub.voice_mode is on', async () => {
+      setServerFlags({ [VOICE_MODE_FLAG]: true });
+      fetchMock.mockImplementation((input: string) => {
+        if (input === '/auth/me') {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                id: 'user-123',
+                preferences: { voiceMode: 'toggle_talk', voiceTurnDetection: 'auto' },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        if (input === '/api/v1/voice/voices') {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ provider: 'simulator', status: 'unavailable', voices: [] }),
+              {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }
+            )
+          );
+        }
+        return Promise.resolve(new Response('{}', { status: 200 }));
+      });
+      el = document.createElement('scion-page-profile-voice') as ScionPageProfileVoice;
+      document.body.appendChild(el);
+      await vi.waitFor(() => {
+        expect(toggle()).not.toBeNull();
+      });
       expect(toggle()!.checked).toBe(true);
+    });
+
+    it('keeps hands-free, memory tab, and debug transcript hidden when hub.voice_mode is off despite stale child flags, preserving saved preferences', async () => {
+      setServerFlags({
+        [VOICE_MODE_FLAG]: false,
+        [VOICE_MEMORY_FLAG]: true,
+        [VOICE_DEBUG_TRANSCRIPT_FLAG]: true,
+      });
+      window.history.pushState({}, '', '/profile/voice?tab=memory&entry=entry-42');
+      try {
+        await mountWithMe({
+          voiceMode: 'toggle_talk',
+          voiceHotwordPhrases: ['Hey Scion'],
+          voiceTurnDetection: 'auto',
+          voicePresets: { gemini: 'Aoede' },
+        });
+        expect(el.shadowRoot?.textContent).toContain(
+          'Voice Mode is currently disabled on this Hub'
+        );
+        expect(toggle()).toBeNull();
+        expect(el.shadowRoot?.querySelector('[role="tablist"]')).toBeNull();
+        expect(el.shadowRoot?.querySelector('scion-profile-voice-memory')).toBeNull();
+        expect(el.shadowRoot?.querySelector('scion-voice-debug-transcript-privacy')).toBeNull();
+        expect(getVoiceTurnDetection()).toBe('auto');
+
+        fetchMock.mockResolvedValueOnce(new Response('{}', { status: 200 }));
+        const saveBtn = Array.from(el.shadowRoot?.querySelectorAll('sl-button') ?? []).find((b) =>
+          b.textContent?.includes('Save preferences')
+        ) as HTMLElement;
+        saveBtn.click();
+        await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+        const [, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+        const saved = JSON.parse(init.body as string).preferences;
+        expect(saved).not.toHaveProperty('voiceTurnDetection');
+        expect(saved).not.toHaveProperty('voicePresets');
+      } finally {
+        window.history.pushState({}, '', '/profile/voice');
+      }
+    });
+
+    it('keeps Voice gates closed when server flags are unreadable/absent', async () => {
+      resetServerFlagStateForTests();
+      delete window.__SCION_FEATURES__;
+      await mountWithMe({ voiceMode: 'toggle_talk', voiceTurnDetection: 'auto' });
+      expect(el.shadowRoot?.textContent).toContain('Voice Mode is currently disabled on this Hub');
+      expect(toggle()).toBeNull();
+      expect(el.shadowRoot?.querySelector('[role="tablist"]')).toBeNull();
+      expect(el.shadowRoot?.querySelector('scion-voice-debug-transcript-privacy')).toBeNull();
+    });
+
+    it('falls back cleanly from an open Memory tab when hub.voice_mode is toggled off', async () => {
+      setServerFlags({ [VOICE_MODE_FLAG]: true, [VOICE_MEMORY_FLAG]: true });
+      fetchMock.mockImplementation((input: string) => {
+        if (input === '/auth/me') {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                id: 'user-123',
+                preferences: { voiceMode: 'toggle_talk', voiceTurnDetection: 'auto' },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        if (input === '/api/v1/voice/voices') {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ provider: 'simulator', status: 'unavailable', voices: [] }),
+              {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }
+            )
+          );
+        }
+        if (input === '/api/v1/voice/memory') {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                memory_version: 1,
+                paused: false,
+                limit: 20,
+                startup_limit: 5,
+                entries: [],
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        return Promise.resolve(new Response('{}', { status: 200 }));
+      });
+      el = document.createElement('scion-page-profile-voice') as ScionPageProfileVoice;
+      document.body.appendChild(el);
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('#voice-tab-memory')).not.toBeNull();
+      });
+      (el.shadowRoot?.querySelector('#voice-tab-memory') as HTMLButtonElement).click();
+      await vi.waitFor(() => {
+        expect(el.shadowRoot?.querySelector('scion-profile-voice-memory')).not.toBeNull();
+      });
+
+      // Turn parent hub.voice_mode off while child flag stays true -> tab closes cleanly.
+      setServerFlags({ [VOICE_MODE_FLAG]: false, [VOICE_MEMORY_FLAG]: true });
+      await el.updateComplete;
+      expect(el.shadowRoot?.querySelector('[role="tablist"]')).toBeNull();
+      expect(el.shadowRoot?.querySelector('scion-profile-voice-memory')).toBeNull();
+      expect(el.shadowRoot?.textContent).toContain('Voice Mode is currently disabled on this Hub');
+      expect(toggle()).toBeNull();
+      expect(getVoiceTurnDetection()).toBe('auto');
     });
   });
 
@@ -344,6 +508,7 @@ describe('scion-page-profile-voice', () => {
       preferences: {
         voiceMode: 'push_to_talk',
         voiceHotwordPhrases: [],
+        voiceTurnDetection: 'manual',
         voicePresets: { gemini: 'Aoede' },
       },
     });
@@ -365,6 +530,7 @@ describe('scion-page-profile-voice', () => {
       preferences: {
         voiceMode: 'push_to_talk',
         voiceHotwordPhrases: [],
+        voiceTurnDetection: 'manual',
         voicePresets: { gemini: '' },
       },
     });
@@ -536,7 +702,7 @@ describe('scion-page-profile-voice', () => {
   });
 
   it('displays active OpenAI Realtime provider, filters 10-voice catalog, and saves openai voicePresets while preserving other prefs', async () => {
-    setServerFlags({ [VOICE_MODE_FLAG]: true, [VOICE_AUTO_TURN_DETECTION_FLAG]: true });
+    setServerFlags({ [VOICE_MODE_FLAG]: true });
 
     const openaiVoices = [
       'alloy',
