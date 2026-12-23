@@ -1471,7 +1471,15 @@ describe('<scion-page-voice>', () => {
       cardPlayAnnouncement: null,
       draftGranted: false,
       drafts: [],
-      actionCounters: { drafts: 0, cancellations: 0, dispatches: 0 },
+      composer: {
+        phase: 'closed',
+        agentId: '',
+        recipientLabel: '',
+        projectLabel: '',
+        body: '',
+      },
+      composerNotice: null,
+      actionCounters: { drafts: 0, userComposedSends: 0, cancellations: 0, dispatches: 0 },
       diagnostics: {
         schema_version: 1,
         build: 'test',
