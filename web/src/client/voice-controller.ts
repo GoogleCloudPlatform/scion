@@ -2716,22 +2716,31 @@ export class VoiceController {
   }
 
   private readonly handleSseVoiceMemoryUpdated = (e: Event): void => {
-    const detail = (e as CustomEvent<Record<string, unknown>>).detail;
-    if (!detail || typeof detail !== 'object') return;
-    const version = typeof detail.memory_version === 'number' ? detail.memory_version : 0;
-    const reason = typeof detail.reason === 'string' ? detail.reason : '';
-    const entryId = typeof detail.entry_id === 'string' ? detail.entry_id : '';
-    if (entryId) {
-      this.invalidatedMemoryEntryIds.add(entryId);
-    }
-    if (reason === 'cleared') {
-      this.invalidateAllVisibleMemoryChips();
-    }
+    const rawDetail = (e as CustomEvent<Record<string, unknown>>).detail;
+    if (!rawDetail || typeof rawDetail !== 'object') return;
+    const payload =
+      rawDetail.data && typeof rawDetail.data === 'object'
+        ? (rawDetail.data as Record<string, unknown>)
+        : rawDetail;
+    const version = typeof payload.memory_version === 'number' ? payload.memory_version : 0;
+    const reason = typeof payload.reason === 'string' ? payload.reason : '';
+
     if (reason === 'paused') {
+      if (this.memoryStatus === null || version < this.memoryStatus.memoryVersion) {
+        return;
+      }
       this.applyPausedPrecedence(version);
       return;
     }
-    if (entryId || reason === 'cleared') {
+
+    if (
+      reason === 'forgotten' ||
+      reason === 'deleted' ||
+      reason === 'updated' ||
+      reason === 'access_changed' ||
+      reason === 'cleared'
+    ) {
+      this.invalidateAllVisibleMemoryChips();
       this.notify();
     }
   };

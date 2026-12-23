@@ -27,6 +27,7 @@ import {
   type VoiceAudioEngine,
 } from './voice-audio.js';
 import { VoiceController, getVoiceController } from './voice-controller.js';
+import { stateManager } from './state.js';
 import {
   loadVoiceController,
   resetVoiceLoaderForTests,
@@ -3420,6 +3421,107 @@ describe('VoiceController', () => {
       expect(controller.getState().memoryAnnouncement).toBe('Saved to personal memory.');
 
       vi.unstubAllGlobals();
+    });
+
+    it('invalidates visible Used memory chips on content-free SSE forgotten event even with no open WS session while preserving dated sources', async () => {
+      const { controller, sockets } = createHarness({ memoryEnabled: () => true });
+      await controller.connect();
+
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'answer.source',
+          epoch: 1,
+          utterance_id: 'utt_sse_1',
+          state: 'verified',
+          answer_kind: 'recall',
+          as_of: '2026-12-22T14:15:00Z',
+          sources: [
+            {
+              ref: 's1',
+              kind: 'reply',
+              label: 'Atlas · Alpha',
+              agent: 'Atlas',
+              project: 'Alpha',
+              recorded_at: '2026-12-22T14:10:00Z',
+            },
+          ],
+          memory_used: [
+            {
+              entry_id: 'e1',
+              kind: 'alias',
+              key: 'release team',
+              value: 'Atlas',
+              scope: 'global',
+              scope_label: 'Global',
+              display_label: 'release team → Atlas',
+            },
+          ],
+        })
+      );
+
+      // Close the WS session so no WS connection is open when SSE arrives.
+      sockets[0].close(1000, 'normal');
+      expect(controller.getState().connectionState).toBe('disconnected');
+
+      // Content-free Hub VoiceMemoryEvent carries {user_id, memory_version, reason} with no entry_id.
+      stateManager.dispatchEvent(
+        new CustomEvent('voice-memory-updated', {
+          detail: { data: { user_id: 'u-1', memory_version: 5, reason: 'forgotten' } },
+        })
+      );
+
+      const turn = controller
+        .getState()
+        .feedItems.find((i) => i.kind === 'standalone_turn' && i.utteranceId === 'utt_sse_1');
+      expect(turn?.kind).toBe('standalone_turn');
+      if (turn?.kind === 'standalone_turn') {
+        expect(turn.memoryUsed).toHaveLength(1);
+        expect(turn.memoryUsed?.[0].ref.entry_id).toBe('e1');
+        expect(turn.memoryUsed?.[0].invalidated).toBe(true);
+        // Dated reply source remains intact.
+        expect(turn.answer?.message.sources).toHaveLength(1);
+        expect(turn.answer?.message.sources?.[0].agent).toBe('Atlas');
+      }
+    });
+
+    it('ignores stale out-of-order SSE paused event when active memory_version is newer', async () => {
+      const { controller, sockets } = createHarness({ memoryEnabled: () => true });
+      await controller.connect();
+
+      // Paused at version 4, then resumed/active at version 5.
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'memory.status',
+          epoch: 1,
+          state: 'paused',
+          memory_version: 4,
+          loaded_count: 0,
+          saved_count: 2,
+        })
+      );
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'memory.status',
+          epoch: 1,
+          state: 'active',
+          memory_version: 5,
+          loaded_count: 2,
+          saved_count: 2,
+        })
+      );
+      expect(controller.getState().memoryStatus?.state).toBe('active');
+
+      // Late SSE paused event from version 4 must be ignored.
+      stateManager.dispatchEvent(
+        new CustomEvent('voice-memory-updated', {
+          detail: { data: { user_id: 'u-1', memory_version: 4, reason: 'paused' } },
+        })
+      );
+      expect(controller.getState().memoryStatus?.state).toBe('active');
+      expect(controller.getState().memoryStatus?.memoryVersion).toBe(5);
     });
   });
 });
