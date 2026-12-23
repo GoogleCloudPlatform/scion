@@ -145,6 +145,7 @@ type ContinuityHint struct {
 	Revision       int64  `json:"revision,omitempty"`
 	TransportEpoch int64  `json:"transport_epoch,omitempty"`
 }
+
 // Application-level WebSocket close codes for Voice Mode.
 const (
 	WSCloseUnauthorized  = 4401
