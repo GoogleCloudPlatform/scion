@@ -346,8 +346,8 @@ func TestAgentAuthority_GetIncludesStateWithPrincipalVisibility(t *testing.T) {
 	got := decodeAgentAuthority(t, rec.Body.Bytes())
 	require.NotNil(t, got)
 	assert.Equal(t, api.AgentAuthorityCauseDelegatorDeleted, got.Cause)
-	assert.Equal(t, &api.AgentAuthorityPrincipal{Kind: store.DelegationPrincipalAgent, ID: parent.ID, Deleted: true}, got.Principal,
-		"the member may read the parent agent")
+	assert.Equal(t, &api.AgentAuthorityPrincipal{Kind: store.DelegationPrincipalAgent, ID: parent.ID, Slug: parent.Slug, Deleted: true}, got.Principal,
+		"the member may read the parent agent, and sees its slug")
 
 	// bob may not read the agent at all.
 	rec = doRequestAsUser(t, srv, f.bob, http.MethodGet, "/api/v1/agents/"+orphan.ID, nil)

@@ -625,7 +625,8 @@ func assertCreateWroteNothing(t *testing.T, s store.Store, projectID, slug, dele
 }
 
 // assertCeilingDenial asserts a 403 carrying details.denied_by (and optional
-// details.missingSelectors) and returns the message.
+// details.missingSelectors, and details.reason delegation_chain_broken for a
+// broken chain) and returns the message.
 func assertCeilingDenial(t *testing.T, rec *httptest.ResponseRecorder) string {
 	t.Helper()
 	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
@@ -633,7 +634,10 @@ func assertCeilingDenial(t *testing.T, rec *httptest.ResponseRecorder) string {
 	require.NotNil(t, apiErr.Details, rec.Body.String())
 	assert.Equal(t, string(DeniedByDelegationCeiling), apiErr.Details["denied_by"])
 	for k := range apiErr.Details {
-		assert.Contains(t, []string{"denied_by", "missingSelectors"}, k, "unexpected detail key %q", k)
+		assert.Contains(t, []string{"denied_by", "missingSelectors", "reason"}, k, "unexpected detail key %q", k)
+	}
+	if reason, ok := apiErr.Details["reason"]; ok {
+		assert.Equal(t, DelegationChainBrokenReason, reason)
 	}
 	return apiErr.Message
 }
