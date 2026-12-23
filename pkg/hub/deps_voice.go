@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -1315,9 +1316,10 @@ func resolveLiveHubVoiceProvider(s *Server) hubvoice.ProviderSelectionConfig {
 	switch snap.EffectiveProvider {
 	case hubvoice.ProviderModeGemini:
 		gcfg := hubvoice.GeminiProviderConfig{
-			EndpointURL: snap.EffectiveGeminiEndpoint,
-			Model:       snap.EffectiveGeminiModel,
-			VoiceName:   snap.EffectiveGeminiVoice,
+			EndpointURL:             snap.EffectiveGeminiEndpoint,
+			Model:                   snap.EffectiveGeminiModel,
+			VoiceName:               snap.EffectiveGeminiVoice,
+			AllowInsecureLoopbackWS: s != nil && s.devLocalAuthority.Load() && snap.GeminiEndpointSource == "environment" && isDevLoopbackWS(snap.EffectiveGeminiEndpoint),
 		}
 		if snap.GeminiCredentialSource != "unconfigured" {
 			resolvedSnap := snap
@@ -1331,9 +1333,10 @@ func resolveLiveHubVoiceProvider(s *Server) hubvoice.ProviderSelectionConfig {
 		}
 	case hubvoice.ProviderModeOpenAI:
 		ocfg := hubvoice.OpenAIProviderConfig{
-			EndpointURL: snap.EffectiveOpenAIEndpoint,
-			Model:       snap.EffectiveOpenAIModel,
-			VoiceName:   snap.EffectiveOpenAIVoice,
+			EndpointURL:             snap.EffectiveOpenAIEndpoint,
+			Model:                   snap.EffectiveOpenAIModel,
+			VoiceName:               snap.EffectiveOpenAIVoice,
+			AllowInsecureLoopbackWS: s != nil && s.devLocalAuthority.Load() && snap.OpenAIEndpointSource == "environment" && isDevLoopbackWS(snap.EffectiveOpenAIEndpoint),
 		}
 		if snap.OpenAICredentialSource != "unconfigured" {
 			resolvedSnap := snap
@@ -1350,6 +1353,19 @@ func resolveLiveHubVoiceProvider(s *Server) hubvoice.ProviderSelectionConfig {
 	default:
 		return hubvoice.ProviderSelectionConfig{Mode: hubvoice.ProviderModeUnconfigured}
 	}
+}
+
+// isDevLoopbackWS returns true strictly for plain ws:// loopback URLs
+// (127.0.0.1 or ::1). Used only when --dev-auth is active and the endpoint
+// came from a deploy-time environment variable so offline HA tests can target
+// loopback provider mocks without ever weakening production TLS/SSRF checks.
+func isDevLoopbackWS(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "ws" {
+		return false
+	}
+	host := u.Hostname()
+	return host == "127.0.0.1" || host == "::1"
 }
 
 func voiceContinuityStoreFromServer(s *Server) hubvoice.ContinuityStore {

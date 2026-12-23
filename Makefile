@@ -1026,6 +1026,11 @@ test-voice-ha:
 		echo "ERROR: SCION_TEST_POSTGRES_URL/DSN is set but TestVoiceContinuity_TwoProcessHA_Postgres did not pass." >&2; \
 		exit 1; \
 	fi
+	if [ -n "$$SCION_TEST_POSTGRES_URL$$SCION_TEST_POSTGRES_DSN" ] && \
+		! grep -qE '^[[:space:]]*--- PASS: TestVoiceMemory_TwoProcessHA_Postgres ' /tmp/test-voice-ha.log; then \
+		echo "ERROR: SCION_TEST_POSTGRES_URL/DSN is set but TestVoiceMemory_TwoProcessHA_Postgres did not pass." >&2; \
+		exit 1; \
+	fi
 
 ## vet: Run go vet
 vet:
