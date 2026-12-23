@@ -2035,6 +2035,20 @@ describe('VoiceController', () => {
       expect(controller.playbackMetricsSnapshot().minQueueDepthFrames).toBe(12);
     });
 
+    it('a stale-generation gap does not clear the open gap before the matching gap lands', async () => {
+      const { controller, audio } = await startReply();
+      audio.renderedCallback?.(1, 0, 20);
+      audio.underrunListener?.(1);
+      audio.gapListener?.(500, 99); // stale/out-of-order gap from another generation
+      expect(controller.playbackMetricsSnapshot().gapTotalMs).toBe(0);
+      audio.gapListener?.(150, 1); // the real gap for the counted underrun
+      expect(controller.playbackMetricsSnapshot()).toMatchObject({
+        gapCount: 1,
+        gapTotalMs: 150,
+        gapMaxMs: 150,
+      });
+    });
+
     it('does not count a normal end after every frame rendered', async () => {
       const { controller, audio, send } = await startReply();
       send({

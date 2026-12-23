@@ -2940,9 +2940,10 @@ export class VoiceController {
   /** Audio resumed after an underrun; records the measured silent duration of counted gaps. */
   private handlePlaybackGap(durationMs: number, generation?: number): void {
     if (!this.openGapCounted) return;
-    this.openGapCounted = false;
     if (!this.playbackActive) return;
+    // A stale or out-of-order gap must not consume the open gap of the active generation.
     if (generation !== undefined && generation !== this.activePlaybackGeneration) return;
+    this.openGapCounted = false;
     const ms = Math.max(0, Math.round(durationMs));
     this.gapTotalMs += ms;
     if (ms > this.gapMaxMs) this.gapMaxMs = ms;
