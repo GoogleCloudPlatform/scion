@@ -108,8 +108,10 @@ GetEncryptionPolicy
 GetEntitlementBinding
 # GetEnvVar: metadata read required by authz under ReadOnlyView in materialAssociationRecord (authz_material_association.go).
 GetEnvVar
+GetExternalIdentitiesByEmail
 GetExternalIdentitiesByUserID
 GetExternalIdentity
+GetExternalIdentityByID
 GetFederatedUserByEmail
 GetFederatedUserBySubject
 GetFederationSubjectsByUserIDs

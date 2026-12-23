@@ -427,6 +427,10 @@ func (ws *WebServer) handleViewAsMember(w http.ResponseWriter, r *http.Request) 
 	}
 	storedRole := sessionString(session, sessKeyUserRole)
 	gen, _ := session.Values[sessKeySessionGeneration].(int64)
+	loginID := sessionString(session, sessKeyLoginIdentityID)
+	loginEmail := sessionString(session, sessKeyLoginEmail)
+	loginHD := sessionString(session, sessKeyLoginHD)
+	authTime, _ := session.Values[sessKeyAuthTime].(int64)
 
 	if enter {
 		session.Values[sessKeyViewAsMember] = true
@@ -443,6 +447,10 @@ func (ws *WebServer) handleViewAsMember(w http.ResponseWriter, r *http.Request) 
 			SessionGeneration: gen,
 			ClientType:        ClientTypeWeb,
 			ViewAsMember:      enter,
+			LoginIdentityID:   loginID,
+			LoginEmail:        loginEmail,
+			LoginHostedDomain: loginHD,
+			AuthTime:          authTime,
 		})
 		if mintErr != nil {
 			ws.logger().Error("view-as-member: failed to re-mint hub tokens", "user_id", uid, "error", mintErr)

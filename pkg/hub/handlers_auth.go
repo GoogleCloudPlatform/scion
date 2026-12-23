@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/googleid"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -80,6 +81,19 @@ type UserResponse struct {
 	// OAuthResource is the RFC 8707 resource identifier bound to an MCP OAuth
 	// 2.1 access token, populated only by handleAuthMe for CredentialKindOAuth.
 	OAuthResource string `json:"oauth_resource,omitempty"`
+
+	// LoginIdentity describes the specific linked identity that authenticated
+	// the current session, populated by handleAuthMe when present.
+	LoginIdentity *LoginIdentityResponse `json:"loginIdentity,omitempty"`
+}
+
+// LoginIdentityResponse describes the linked identity that authenticated a session.
+type LoginIdentityResponse struct {
+	ID           string     `json:"id,omitempty"`
+	Provider     string     `json:"provider,omitempty"`
+	Email        string     `json:"email,omitempty"`
+	HostedDomain string     `json:"hostedDomain,omitempty"`
+	AuthTime     *time.Time `json:"authTime,omitempty"`
 }
 
 // AuthTokenRequest is the request body for /api/v1/auth/token.
@@ -339,13 +353,9 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Provision user (authorize + find-or-create + hub membership)
+	// Provision user (subject-first for Google OAuth, email fallback otherwise)
 	ctx := r.Context()
-	user, err := s.provisionUser(ctx, &ExternalUserInfo{
-		Email:       userInfo.Email,
-		DisplayName: userInfo.DisplayName,
-		AvatarURL:   userInfo.AvatarURL,
-	})
+	user, binding, err := provisionInteractiveOAuthUser(ctx, s, userInfo)
 	if err != nil {
 		if errors.Is(err, ErrAccessDenied) {
 			writeSignInDenied(w, err)
@@ -366,6 +376,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	loginID, loginEmail, loginHD := loginIdentityFieldsFromBinding(binding, userInfo.Email)
 	accessToken, refreshToken, expiresIn, err := s.userTokenService.MintTokenPair(UserTokenSubject{
 		UserID:            user.ID,
 		Email:             user.Email,
@@ -373,6 +384,10 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		Role:              user.Role,
 		SessionGeneration: user.SessionGeneration,
 		ClientType:        ClientTypeWeb,
+		LoginIdentityID:   loginID,
+		LoginEmail:        loginEmail,
+		LoginHostedDomain: loginHD,
+		AuthTime:          time.Now().UTC().Unix(),
 	})
 	if err != nil {
 		InternalError(w)
@@ -460,12 +475,8 @@ func (s *Server) handleAuthToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Provision user (authorize + find-or-create + hub membership)
-	user, err := s.provisionUser(ctx, &ExternalUserInfo{
-		Email:       userInfo.Email,
-		DisplayName: userInfo.DisplayName,
-		AvatarURL:   userInfo.AvatarURL,
-	})
+	// Provision user (subject-first for Google OAuth, email fallback otherwise)
+	user, binding, err := provisionInteractiveOAuthUser(ctx, s, userInfo)
 	if err != nil {
 		if errors.Is(err, ErrAccessDenied) {
 			writeSignInDenied(w, err)
@@ -486,6 +497,7 @@ func (s *Server) handleAuthToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	loginID, loginEmail, loginHD := loginIdentityFieldsFromBinding(binding, userInfo.Email)
 	accessToken, refreshToken, expiresIn, err := s.userTokenService.MintTokenPair(UserTokenSubject{
 		UserID:            user.ID,
 		Email:             user.Email,
@@ -493,6 +505,10 @@ func (s *Server) handleAuthToken(w http.ResponseWriter, r *http.Request) {
 		Role:              user.Role,
 		SessionGeneration: user.SessionGeneration,
 		ClientType:        clientType,
+		LoginIdentityID:   loginID,
+		LoginEmail:        loginEmail,
+		LoginHostedDomain: loginHD,
+		AuthTime:          time.Now().UTC().Unix(),
 	})
 	if err != nil {
 		InternalError(w)
@@ -558,48 +574,58 @@ func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
 	// Re-evaluate admin status on token refresh. The stored role is the source
 	// of truth for UI-granted promotions; admin_emails can only add to it.
 	//
-	// storedRole deliberately starts empty rather than at claims.Role, so the
-	// token's own role claim is never trusted: a stale admin claim must not
-	// renew itself through the rotating refresh chain.
+	// Look up strictly by claims.UserID (never claims.Email) so a primary-email
+	// switch or email recycling cannot silently bind a refresh token to a
+	// different user record.
 	role := claims.Role
 	storedRole := ""
 	var user *store.User
 	if s.store != nil {
-		u, err := s.store.GetUserByEmail(r.Context(), claims.Email)
-		switch {
-		case err == nil:
+		u, err := s.store.GetUser(r.Context(), claims.UserID)
+		switch refusal := classifyUserAccount(u, err); refusal {
+		case accountAllowed:
 			user = u
 			storedRole = u.Role
-		case errors.Is(err, store.ErrNotFound):
-			// The user no longer exists — refuse to mint a new token pair.
-			slog.Warn("Refresh rejected: user no longer exists", "user_id", claims.UserID)
-			writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized,
-				"invalid refresh token", nil)
-			return
-		default:
-			// Without the row the session generation cannot be compared,
-			// so no pair is minted.
+		case accountLookupFault:
 			slog.Error("Refresh rejected: user lookup failed",
 				"user_id", claims.UserID, "error", err)
 			writeError(w, http.StatusServiceUnavailable, "store_error",
 				"unable to verify user status", nil)
 			return
+		case accountSuspended:
+			slog.Warn("Refresh rejected: user is suspended", "user_id", claims.UserID)
+			writeError(w, http.StatusForbidden, ErrCodeForbidden,
+				"user account is suspended", nil)
+			return
+		default:
+			slog.Warn("Refresh rejected: user is not active",
+				"user_id", claims.UserID, "reason", accountRefusalReason(refusal))
+			writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized,
+				"invalid refresh token", nil)
+			return
 		}
-	}
-	if user != nil && user.Status == store.UserStatusSuspended {
-		slog.Warn("Refresh rejected: user is suspended", "user_id", user.ID)
-		writeError(w, http.StatusForbidden, ErrCodeForbidden,
-			"user account is suspended", nil)
-		return
-	}
-	// Only an active account renews its tokens. An invited row (for
-	// example the same email re-invited after the token's user was
-	// removed) becomes active at first sign-in, not through refresh.
-	if user != nil && !userAccountActive(user) {
-		slog.Warn("Refresh rejected: user is not active", "user_id", user.ID)
-		writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized,
-			"invalid refresh token", nil)
-		return
+		if s.isTransportIdentity(user.Email) || isReservedTestIdentityEmail(user.Email) || !user.IsHumanKind() {
+			writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized,
+				"invalid refresh token", nil)
+			return
+		}
+		if claims.LoginIdentityID != "" {
+			binding, bErr := s.store.GetExternalIdentityByID(r.Context(), claims.LoginIdentityID)
+			switch {
+			case errors.Is(bErr, store.ErrNotFound) || (bErr == nil && (binding == nil || binding.UserID != user.ID)):
+				slog.Warn("Refresh rejected: login identity unlinked",
+					"user_id", user.ID, "login_identity_id", claims.LoginIdentityID)
+				writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized,
+					"invalid refresh token", nil)
+				return
+			case bErr != nil:
+				slog.Error("Refresh rejected: login identity lookup failed",
+					"user_id", user.ID, "login_identity_id", claims.LoginIdentityID, "error", bErr)
+				writeError(w, http.StatusServiceUnavailable, "store_error",
+					"unable to verify login identity", nil)
+				return
+			}
+		}
 	}
 	// The refresh token's session generation must equal the users row's
 	// (any difference refuses; a missing claim reads as 0). With no store
@@ -614,10 +640,12 @@ func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	refreshUserID := ""
+	refreshEmail := claims.Email
 	if user != nil {
 		refreshUserID = user.ID
+		refreshEmail = user.Email
 	}
-	if newRole := s.getUserRole(r.Context(), claims.Email, storedRole, refreshUserID); role != newRole {
+	if newRole := s.getUserRole(r.Context(), refreshEmail, storedRole, refreshUserID); role != newRole {
 		logUserID := claims.UserID
 		if user != nil {
 			logUserID = user.ID
@@ -657,27 +685,31 @@ func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Prefer the freshly-read user's ID and DisplayName: on delete-and-recreate
-	// of the same email, the token's ID refers to the dead record, and on a
-	// display-name rename, the refresh token's claim may be stale.
+	// Prefer the freshly-read user's Email and DisplayName so primary-email
+	// switches and display-name renames take effect on refresh.
 	userID := claims.UserID
+	email := claims.Email
 	displayName := claims.DisplayName
 	if user != nil {
 		userID = user.ID
+		email = user.Email
 		displayName = user.DisplayName
 	}
 
 	// The new pair carries the presented refresh token's own session
-	// generation, never a fresh row read, so a refresh cannot move a
-	// credential to a newer generation.
+	// generation and login-identity metadata (never bumping auth_time).
 	accessToken, refreshToken, expiresIn, err := s.userTokenService.MintTokenPair(UserTokenSubject{
 		UserID:            userID,
-		Email:             claims.Email,
+		Email:             email,
 		DisplayName:       displayName,
 		Role:              role,
 		SessionGeneration: claims.SessionGeneration,
 		ClientType:        claims.ClientType,
 		ViewAsMember:      claims.ViewAsMember && claims.ClientType == ClientTypeWeb,
+		LoginIdentityID:   claims.LoginIdentityID,
+		LoginEmail:        claims.LoginEmail,
+		LoginHostedDomain: claims.LoginHostedDomain,
+		AuthTime:          claims.AuthTime,
 	})
 	if err != nil {
 		InternalError(w)
@@ -724,32 +756,47 @@ func (s *Server) handleAuthValidate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Apply the same user-record check as UnifiedAuthMiddleware: a token
-	// whose subject has no user record, or whose user is suspended, is not
-	// reported valid. A store failure is reported as 503 store_error, as the
-	// middleware does.
+	// whose subject has no user record, or whose user is not active
+	// (suspended, merged, deleting, invited), is not reported valid. A store
+	// failure is reported as 503 store_error, as the middleware does.
+	respEmail := claims.Email
+	respDisplayName := claims.DisplayName
+	respRole := claims.Role
 	if s.store != nil {
-		u, uErr := s.store.GetUser(r.Context(), claims.UserID)
-		switch {
-		case errors.Is(uErr, store.ErrNotFound):
-			writeJSON(w, http.StatusOK, AuthValidateResponse{Valid: false})
-			return
-		case uErr != nil:
+		u, uErr := checkUserAccount(r.Context(), s.store, PrincipalContext{Kind: PrincipalKindUser, ID: claims.UserID})
+		switch refusal := classifyUserAccount(u, uErr); refusal {
+		case accountAllowed:
+			respEmail = u.Email
+			respDisplayName = u.DisplayName
+			respRole = u.Role
+		case accountLookupFault:
 			slog.Error("Auth validate: user store lookup failed",
 				"user_id", claims.UserID, "error", uErr)
 			writeError(w, http.StatusServiceUnavailable, "store_error",
 				"unable to verify user status", nil)
 			return
-		case u == nil:
-			// No user record and no error: treated as not found.
+		default:
 			writeJSON(w, http.StatusOK, AuthValidateResponse{Valid: false})
 			return
-		case u.Status == store.UserStatusSuspended:
-			writeJSON(w, http.StatusOK, AuthValidateResponse{Valid: false})
-			return
-		case testFixtureRejection(u, s.testIdentities.enabled, s.testIdentities.clock()) != "":
+		}
+		if testFixtureRejection(u, s.testIdentities.enabled, s.testIdentities.clock()) != "" {
 			// Same test-identity rule as the middleware's row block.
 			writeJSON(w, http.StatusOK, AuthValidateResponse{Valid: false})
 			return
+		}
+		if claims.LoginIdentityID != "" {
+			binding, bErr := s.store.GetExternalIdentityByID(r.Context(), claims.LoginIdentityID)
+			switch {
+			case errors.Is(bErr, store.ErrNotFound) || (bErr == nil && (binding == nil || binding.UserID != claims.UserID)):
+				writeJSON(w, http.StatusOK, AuthValidateResponse{Valid: false})
+				return
+			case bErr != nil:
+				slog.Error("Auth validate: login identity lookup failed",
+					"user_id", claims.UserID, "login_identity_id", claims.LoginIdentityID, "error", bErr)
+				writeError(w, http.StatusServiceUnavailable, "store_error",
+					"unable to verify login identity", nil)
+				return
+			}
 		}
 		// Same session generation rule as the middleware's row block: any
 		// difference between the token's claim and the row is not valid.
@@ -789,9 +836,9 @@ func (s *Server) handleAuthValidate(w http.ResponseWriter, r *http.Request) {
 		Valid: true,
 		User: &UserResponse{
 			ID:          claims.UserID,
-			Email:       claims.Email,
-			DisplayName: claims.DisplayName,
-			Role:        claims.Role,
+			Email:       respEmail,
+			DisplayName: respDisplayName,
+			Role:        respRole,
 		},
 		ExpiresAt:  expiresAt,
 		TokenType:  string(claims.TokenType),
@@ -883,6 +930,27 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		oauthResource = token.OAuthResource()
 	}
 
+	var loginIdent *LoginIdentityResponse
+	if au, ok := user.(*AuthenticatedUser); ok && (au.LoginIdentityID() != "" || au.LoginEmail() != "" || !au.AuthTime().IsZero()) {
+		var authTimePtr *time.Time
+		if !au.AuthTime().IsZero() {
+			t := au.AuthTime().UTC()
+			authTimePtr = &t
+		}
+		provider := ""
+		if au.LoginIdentityID() != "" {
+			provider = "google"
+		}
+		loginIdent = &LoginIdentityResponse{
+			ID:           au.LoginIdentityID(),
+			Provider:     provider,
+			Email:        au.LoginEmail(),
+			HostedDomain: au.LoginHostedDomain(),
+			AuthTime:     authTimePtr,
+		}
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, UserResponse{
 		ID:              user.ID(),
 		Email:           user.Email(),
@@ -895,6 +963,7 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		CredentialScope: credScope,
 		HubPublicURL:    hubPublicURL,
 		OAuthResource:   oauthResource,
+		LoginIdentity:   loginIdent,
 	})
 }
 
@@ -1567,12 +1636,8 @@ func (s *Server) handleCLIAuthToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Provision user (authorize + find-or-create + hub membership)
-	user, err := s.provisionUser(ctx, &ExternalUserInfo{
-		Email:       userInfo.Email,
-		DisplayName: userInfo.DisplayName,
-		AvatarURL:   userInfo.AvatarURL,
-	})
+	// Provision user (subject-first for Google OAuth, email fallback otherwise)
+	user, binding, err := provisionInteractiveOAuthUser(ctx, s, userInfo)
 	if err != nil {
 		if errors.Is(err, ErrAccessDenied) {
 			writeSignInDenied(w, err)
@@ -1593,6 +1658,7 @@ func (s *Server) handleCLIAuthToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	loginID, loginEmail, loginHD := loginIdentityFieldsFromBinding(binding, userInfo.Email)
 	accessToken, refreshToken, expiresIn, err := s.userTokenService.MintTokenPair(UserTokenSubject{
 		UserID:            user.ID,
 		Email:             user.Email,
@@ -1600,6 +1666,10 @@ func (s *Server) handleCLIAuthToken(w http.ResponseWriter, r *http.Request) {
 		Role:              user.Role,
 		SessionGeneration: user.SessionGeneration,
 		ClientType:        ClientTypeCLI,
+		LoginIdentityID:   loginID,
+		LoginEmail:        loginEmail,
+		LoginHostedDomain: loginHD,
+		AuthTime:          time.Now().UTC().Unix(),
 	})
 	if err != nil {
 		InternalError(w)
@@ -1799,12 +1869,8 @@ func (s *Server) getDeviceFlowUserInfo(ctx context.Context, provider, accessToke
 func (s *Server) completeOAuthLogin(w http.ResponseWriter, r *http.Request, userInfo *OAuthUserInfo) {
 	ctx := r.Context()
 
-	// Provision user (authorize + find-or-create + hub membership)
-	user, err := s.provisionUser(ctx, &ExternalUserInfo{
-		Email:       userInfo.Email,
-		DisplayName: userInfo.DisplayName,
-		AvatarURL:   userInfo.AvatarURL,
-	})
+	// Provision user (subject-first for Google OAuth, email fallback otherwise)
+	user, binding, err := provisionInteractiveOAuthUser(ctx, s, userInfo)
 	if err != nil {
 		if errors.Is(err, ErrAccessDenied) {
 			writeSignInDenied(w, err)
@@ -1825,6 +1891,7 @@ func (s *Server) completeOAuthLogin(w http.ResponseWriter, r *http.Request, user
 		return
 	}
 
+	loginID, loginEmail, loginHD := loginIdentityFieldsFromBinding(binding, userInfo.Email)
 	accessToken, refreshToken, expiresIn, err := s.userTokenService.MintTokenPair(UserTokenSubject{
 		UserID:            user.ID,
 		Email:             user.Email,
@@ -1832,6 +1899,10 @@ func (s *Server) completeOAuthLogin(w http.ResponseWriter, r *http.Request, user
 		Role:              user.Role,
 		SessionGeneration: user.SessionGeneration,
 		ClientType:        ClientTypeCLI,
+		LoginIdentityID:   loginID,
+		LoginEmail:        loginEmail,
+		LoginHostedDomain: loginHD,
+		AuthTime:          time.Now().UTC().Unix(),
 	})
 	if err != nil {
 		InternalError(w)
@@ -1951,7 +2022,8 @@ func (s *Server) signInPolicyDeps() signInPolicyDeps {
 			if uiPromoted {
 				activation = currentRole
 			}
-			return determineUserRole(email, s.AdminEmails(), activation, s.demotionSafe.Load(), uiPromoted, s.DefaultUserRole())
+			emails, complete := collectVerifiedUserEmails(ctx, s.store, userID, email)
+			return determineUserRoleForEmails(emails, s.AdminEmails(), activation, s.demotionSafe.Load() && complete, uiPromoted, s.DefaultUserRole())
 		},
 		roleFor: func(ctx context.Context, email, currentRole, userID string) string {
 			// Re-evaluate admin status on every sign-in.
@@ -2124,10 +2196,23 @@ func isEmailInDomains(emailLower string, authorizedDomains []string) bool {
 // auth.default_user_role). Only "member" and "viewer" are accepted; any other
 // value (including "admin") falls back to "member".
 func determineUserRole(email string, adminEmails []string, currentRole string, demotionSafe bool, isUIPromoted bool, defaultRole string) string {
-	emailLower := strings.ToLower(email)
-	for _, adminEmail := range adminEmails {
-		if strings.ToLower(adminEmail) == emailLower {
-			return "admin"
+	return determineUserRoleForEmails([]string{email}, adminEmails, currentRole, demotionSafe, isUIPromoted, defaultRole)
+}
+
+// determineUserRoleForEmails evaluates determineUserRole across all verified
+// emails belonging to a user profile (D1 = profile-wide-admin). Non-human GCP
+// service accounts (*.gserviceaccount.com) are never eligible for admin_emails
+// role promotion.
+func determineUserRoleForEmails(emails []string, adminEmails []string, currentRole string, demotionSafe bool, isUIPromoted bool, defaultRole string) string {
+	for _, email := range emails {
+		if email == "" || isGoogleServiceAccount(email) {
+			continue
+		}
+		emailLower := strings.ToLower(email)
+		for _, adminEmail := range adminEmails {
+			if strings.ToLower(adminEmail) == emailLower {
+				return "admin"
+			}
 		}
 	}
 	// D11: if the user currently holds "admin" but is no longer in adminEmails,
@@ -2161,6 +2246,97 @@ func determineUserRole(email string, adminEmails []string, currentRole string, d
 	return normalizedDefaultRole(defaultRole)
 }
 
+// collectVerifiedUserEmails returns the user's primary email together with the
+// emails of all verified Google external_identities rows for userID. complete
+// is false when external_identities could not be read, in which case callers
+// should suppress demotion to avoid spuriously demoting an admin on a transient
+// store error.
+func collectVerifiedUserEmails(ctx context.Context, st store.ExternalIdentityStore, userID, primaryEmail string) (emails []string, complete bool) {
+	if primaryEmail != "" {
+		emails = append(emails, primaryEmail)
+	}
+	if st == nil || userID == "" {
+		return emails, true
+	}
+	bindings, err := st.GetExternalIdentitiesByUserID(ctx, userID)
+	if err != nil {
+		return emails, false
+	}
+	for _, b := range bindings {
+		if b.Provider == "google" && b.EmailVerified && b.Email != "" {
+			emails = append(emails, b.Email)
+		}
+	}
+	return emails, true
+}
+
+// loginIdentityFieldsFromBinding extracts (lid, lemail, lhd) from an optional
+// external_identities binding, falling back to fallbackEmail for lemail when
+// no binding exists.
+func loginIdentityFieldsFromBinding(binding *store.ExternalIdentityBinding, fallbackEmail string) (id, email, hd string) {
+	if binding != nil {
+		return binding.ID, binding.Email, binding.HostedDomain
+	}
+	return "", strings.ToLower(strings.TrimSpace(fallbackEmail)), ""
+}
+
+// provisionInteractiveOAuthUser resolves an interactive OAuth user: for Google
+// OAuth with a subject ID, it performs subject-first resolution via
+// GoogleIdentityResolver (refusing *.gserviceaccount.com and only auto-creating
+// bindings for authoritative human domains); otherwise it falls back to
+// Server.provisionUser.
+func provisionInteractiveOAuthUser(ctx context.Context, s *Server, userInfo *OAuthUserInfo) (*store.User, *store.ExternalIdentityBinding, error) {
+	if userInfo == nil {
+		return nil, nil, fmt.Errorf("oauth user info is nil")
+	}
+	if userInfo.Provider == "google" {
+		if isGoogleServiceAccount(userInfo.Email) {
+			return nil, nil, ErrAccessDenied
+		}
+		if userInfo.ID != "" && s.store != nil {
+			hasExistingBinding := false
+			if _, bErr := s.store.GetExternalIdentity(ctx, "google", googleid.GoogleCanonicalIssuer, userInfo.ID); bErr == nil {
+				hasExistingBinding = true
+			} else if !errors.Is(bErr, store.ErrNotFound) {
+				return nil, nil, fmt.Errorf("check external identity binding: %w", bErr)
+			}
+			if hasExistingBinding || isAuthoritativeEmailDomain(userInfo.Email, userInfo.HostedDomain) {
+				resolver := NewGoogleIdentityResolver(
+					s.store,
+					s.store,
+					s.isUserAuthorized,
+					func(ctx context.Context, email string) string {
+						return s.getUserRole(ctx, email, "", "")
+					},
+					slog.Default(),
+				)
+				resolver.SetSignInDenial(s.signInDenial)
+				resolver.SetSignInPolicyDeps(s.signInPolicyDeps())
+				resolver.SetPlatformAuthSA(s.platformAuthSA)
+				resolver.SetDriverPrincipals(s.proxyDrivers)
+				resolver.SetOrphanUserCleanup(s.cleanupOrphanedProvisionedUser)
+
+				validated := &ValidatedGoogleIdentity{
+					Subject:      userInfo.ID,
+					Issuer:       googleid.GoogleCanonicalIssuer,
+					Email:        userInfo.Email,
+					HostedDomain: userInfo.HostedDomain,
+					DisplayName:  userInfo.DisplayName,
+					AvatarURL:    userInfo.AvatarURL,
+				}
+				return resolver.ResolveWithBinding(ctx, validated, ResolvePolicy{DisallowServiceAccounts: true})
+			}
+		}
+	}
+
+	user, err := s.provisionUser(ctx, &ExternalUserInfo{
+		Email:       userInfo.Email,
+		DisplayName: userInfo.DisplayName,
+		AvatarURL:   userInfo.AvatarURL,
+	})
+	return user, nil, err
+}
+
 // normalizedDefaultRole maps the configured default_user_role to the role a
 // user actually gets when it applies (new user, invite activation, or admin
 // demotion at login or at startup reconciliation): "viewer" stays "viewer",
@@ -2187,7 +2363,8 @@ func (s *Server) getUserRole(ctx context.Context, email, currentRole, userID str
 	if currentRole == "admin" && userID != "" {
 		uiPromoted = hasUIPromotedBinding(ctx, s.store, userID)
 	}
-	return determineUserRole(email, s.AdminEmails(), currentRole, s.demotionSafe.Load(), uiPromoted, s.DefaultUserRole())
+	emails, complete := collectVerifiedUserEmails(ctx, s.store, userID, email)
+	return determineUserRoleForEmails(emails, s.AdminEmails(), currentRole, s.demotionSafe.Load() && complete, uiPromoted, s.DefaultUserRole())
 }
 
 // hasUIPromotedBinding reports whether the user has a system-scoped super-admin

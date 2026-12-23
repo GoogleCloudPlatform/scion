@@ -2388,6 +2388,12 @@ const (
 	// status leaves deleting only when the deletion completes and the row
 	// is removed. Every status check that requires active denies it.
 	UserStatusDeleting = "deleting"
+	// UserStatusMerged is the status of a duplicate human user whose profile
+	// was consolidated into another surviving profile (ptone/scion#12661).
+	// Only UserStore.MarkUserMerged writes it; CreateUser and UpdateUser
+	// refuse to write or mutate a merged row (ErrUserMerged). Every status
+	// check that requires active denies it.
+	UserStatusMerged = "merged"
 )
 
 // User kind constants.

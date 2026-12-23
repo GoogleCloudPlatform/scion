@@ -498,11 +498,15 @@ func authenticateExternalBearer(ctx context.Context, r *http.Request, token stri
 		}
 	}
 
-	u, err := cfg.GoogleResolver.Resolve(ctx, id, policy)
+	u, binding, err := cfg.GoogleResolver.ResolveWithBinding(ctx, id, policy)
 	if err != nil {
 		return nil, attempt, classifyResolveError(err)
 	}
-	return NewAuthenticatedUser(u.ID, u.Email, u.DisplayName, u.Role, string(ClientTypeWeb)), attempt, nil
+	authUser := NewAuthenticatedUser(u.ID, u.Email, u.DisplayName, u.Role, string(ClientTypeWeb))
+	if binding != nil {
+		authUser = authUser.WithLoginIdentity(binding.ID, binding.Email, binding.HostedDomain, time.Time{})
+	}
+	return authUser, attempt, nil
 }
 
 // classifyResolveError always wraps a Resolve error with

@@ -2217,6 +2217,12 @@ var (
 		{Name: "issuer", Type: field.TypeString},
 		{Name: "subject", Type: field.TypeString},
 		{Name: "email", Type: field.TypeString, Nullable: true},
+		{Name: "email_verified", Type: field.TypeBool, Default: false},
+		{Name: "hosted_domain", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "display_name", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "avatar_url", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "is_primary", Type: field.TypeBool, Default: false},
+		{Name: "last_login_at", Type: field.TypeTime, Nullable: true},
 		{Name: "created_at", Type: field.TypeTime},
 		{Name: "updated_at", Type: field.TypeTime},
 		{Name: "user_id", Type: field.TypeUUID},
@@ -2229,7 +2235,7 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "external_identities_users_external_identities",
-				Columns:    []*schema.Column{ExternalIdentitiesColumns[7]},
+				Columns:    []*schema.Column{ExternalIdentitiesColumns[13]},
 				RefColumns: []*schema.Column{UsersColumns[0]},
 				OnDelete:   schema.Cascade,
 			},
@@ -2243,15 +2249,28 @@ var (
 			{
 				Name:    "externalidentity_user_id",
 				Unique:  false,
-				Columns: []*schema.Column{ExternalIdentitiesColumns[7]},
+				Columns: []*schema.Column{ExternalIdentitiesColumns[13]},
 			},
 			{
 				Name:    "externalidentity_user_id_federation",
 				Unique:  true,
-				Columns: []*schema.Column{ExternalIdentitiesColumns[7]},
+				Columns: []*schema.Column{ExternalIdentitiesColumns[13]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "provider = 'federation'",
 				},
+			},
+			{
+				Name:    "externalidentity_user_id_primary",
+				Unique:  true,
+				Columns: []*schema.Column{ExternalIdentitiesColumns[13]},
+				Annotation: &entsql.IndexAnnotation{
+					Where: "is_primary = true",
+				},
+			},
+			{
+				Name:    "externalidentity_email",
+				Unique:  false,
+				Columns: []*schema.Column{ExternalIdentitiesColumns[4]},
 			},
 		},
 	}
@@ -2592,6 +2611,45 @@ var (
 				Name:    "hubsetting_section",
 				Unique:  true,
 				Columns: []*schema.Column{HubSettingsColumns[1]},
+			},
+		},
+	}
+	// IdentityLinkChallengesColumns holds the columns for the "identity_link_challenges" table.
+	IdentityLinkChallengesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "state_hash", Type: field.TypeString, Unique: true},
+		{Name: "csrf_cookie_hash", Type: field.TypeString},
+		{Name: "user_id", Type: field.TypeUUID},
+		{Name: "initiating_identity_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "session_generation", Type: field.TypeInt64},
+		{Name: "purpose", Type: field.TypeEnum, Enums: []string{"link", "merge_verify"}},
+		{Name: "provider", Type: field.TypeString},
+		{Name: "nonce", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "pkce_verifier", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "redirect_after", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "expires_at", Type: field.TypeTime},
+		{Name: "consumed_at", Type: field.TypeTime, Nullable: true},
+		{Name: "verified_source_user_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "verified_source_sub", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "ticket_expires_at", Type: field.TypeTime, Nullable: true},
+		{Name: "committed_at", Type: field.TypeTime, Nullable: true},
+		{Name: "created_at", Type: field.TypeTime},
+	}
+	// IdentityLinkChallengesTable holds the schema information for the "identity_link_challenges" table.
+	IdentityLinkChallengesTable = &schema.Table{
+		Name:       "identity_link_challenges",
+		Columns:    IdentityLinkChallengesColumns,
+		PrimaryKey: []*schema.Column{IdentityLinkChallengesColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "identitylinkchallenge_user_id",
+				Unique:  false,
+				Columns: []*schema.Column{IdentityLinkChallengesColumns[3]},
+			},
+			{
+				Name:    "identitylinkchallenge_expires_at",
+				Unique:  false,
+				Columns: []*schema.Column{IdentityLinkChallengesColumns[11]},
 			},
 		},
 	}
@@ -6332,7 +6390,7 @@ var (
 		{Name: "display_name", Type: field.TypeString},
 		{Name: "avatar_url", Type: field.TypeString, Nullable: true},
 		{Name: "role", Type: field.TypeEnum, Enums: []string{"admin", "member", "viewer"}, Default: "member"},
-		{Name: "status", Type: field.TypeEnum, Enums: []string{"active", "suspended", "invited", "pending", "deleting"}, Default: "active"},
+		{Name: "status", Type: field.TypeEnum, Enums: []string{"active", "suspended", "invited", "pending", "deleting", "merged"}, Default: "active"},
 		{Name: "preferences", Type: field.TypeJSON, Nullable: true},
 		{Name: "created", Type: field.TypeTime},
 		{Name: "invited_by", Type: field.TypeString, Nullable: true},
@@ -6521,6 +6579,41 @@ var (
 				Name:    "userexeccontainer_agent_id",
 				Unique:  false,
 				Columns: []*schema.Column{UserExecContainersColumns[1]},
+			},
+		},
+	}
+	// UserMergesColumns holds the columns for the "user_merges" table.
+	UserMergesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "source_user_id", Type: field.TypeUUID, Unique: true},
+		{Name: "target_user_id", Type: field.TypeUUID},
+		{Name: "initiated_by_user_id", Type: field.TypeUUID},
+		{Name: "initiated_by_identity_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "mode", Type: field.TypeEnum, Enums: []string{"admin", "self_service"}},
+		{Name: "status", Type: field.TypeEnum, Enums: []string{"completed", "rolled_back"}, Default: "completed"},
+		{Name: "source_email_snapshot", Type: field.TypeString},
+		{Name: "target_email_snapshot", Type: field.TypeString},
+		{Name: "preview_hash", Type: field.TypeString},
+		{Name: "manifest_json", Type: field.TypeString, Size: 2147483647},
+		{Name: "merged_at", Type: field.TypeTime},
+		{Name: "rolled_back_at", Type: field.TypeTime, Nullable: true},
+		{Name: "rolled_back_by_user_id", Type: field.TypeUUID, Nullable: true},
+	}
+	// UserMergesTable holds the schema information for the "user_merges" table.
+	UserMergesTable = &schema.Table{
+		Name:       "user_merges",
+		Columns:    UserMergesColumns,
+		PrimaryKey: []*schema.Column{UserMergesColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "usermerge_target_user_id",
+				Unique:  false,
+				Columns: []*schema.Column{UserMergesColumns[2]},
+			},
+			{
+				Name:    "usermerge_merged_at",
+				Unique:  false,
+				Columns: []*schema.Column{UserMergesColumns[11]},
 			},
 		},
 	}
@@ -7092,6 +7185,7 @@ var (
 		HubEncryptionPolicyTable,
 		HubInstancesTable,
 		HubSettingsTable,
+		IdentityLinkChallengesTable,
 		IntegrationConfigsTable,
 		IntegrationUpdatesTable,
 		InviteCodesTable,
@@ -7184,6 +7278,7 @@ var (
 		UserDeletionsTable,
 		UserDeletionAgentsTable,
 		UserExecContainersTable,
+		UserMergesTable,
 		UserTerminalWorkspacesTable,
 		VoiceContinuationsTable,
 		VoiceDevicePermissionsTable,
@@ -7359,6 +7454,9 @@ func init() {
 	}
 	HubSettingsTable.Annotation = &entsql.Annotation{
 		Table: "hub_settings",
+	}
+	IdentityLinkChallengesTable.Annotation = &entsql.Annotation{
+		Table: "identity_link_challenges",
 	}
 	IntegrationConfigsTable.Annotation = &entsql.Annotation{
 		Table: "integration_configs",
@@ -7639,6 +7737,9 @@ func init() {
 	UserExecContainersTable.ForeignKeys[0].RefTable = UsersTable
 	UserExecContainersTable.Annotation = &entsql.Annotation{
 		Table: "user_exec_containers",
+	}
+	UserMergesTable.Annotation = &entsql.Annotation{
+		Table: "user_merges",
 	}
 	UserTerminalWorkspacesTable.ForeignKeys[0].RefTable = UsersTable
 	UserTerminalWorkspacesTable.Annotation = &entsql.Annotation{

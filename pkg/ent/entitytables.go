@@ -65,6 +65,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/hubencryptionpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/hubinstance"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/hubsetting"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/identitylinkchallenge"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationconfig"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/invitecode"
@@ -157,6 +158,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletionagent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/usermerge"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicecontinuation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicedevicepermission"
@@ -554,6 +556,12 @@ var EntityTables = []EntityTable{
 		Table:   hubsetting.Table,
 		PK:      hubsetting.FieldID,
 		Columns: hubsetting.Columns,
+	},
+	{
+		Client:  "IdentityLinkChallenge",
+		Table:   identitylinkchallenge.Table,
+		PK:      identitylinkchallenge.FieldID,
+		Columns: identitylinkchallenge.Columns,
 	},
 	{
 		Client:  "IntegrationConfig",
@@ -1106,6 +1114,12 @@ var EntityTables = []EntityTable{
 		Table:   userexeccontainer.Table,
 		PK:      userexeccontainer.FieldID,
 		Columns: userexeccontainer.Columns,
+	},
+	{
+		Client:  "UserMerge",
+		Table:   usermerge.Table,
+		PK:      usermerge.FieldID,
+		Columns: usermerge.Columns,
 	},
 	{
 		Client:  "UserTerminalWorkspace",

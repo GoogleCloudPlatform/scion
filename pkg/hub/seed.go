@@ -1978,12 +1978,43 @@ func warnOwnerOnlyLegacyProject(ctx context.Context, s store.Store, p *store.Pro
 // (classifyUserKind, the classification behind kindForPrincipal), so it
 // adds no read and no read-error mode.
 func reconcileSkipsUser(u *store.User) bool {
+	if u.Status == store.UserStatusMerged {
+		return true
+	}
 	k, err := classifyUserKind(u)
 	if err != nil {
 		slog.Warn("super-admin reconciliation: unrecognized user kind; leaving the user untouched", "user_id", u.ID, "error", err)
 		return true
 	}
 	return !k.IsHuman()
+}
+
+// userMatchesAdminSet reports whether u matches adminSet via either their
+// primary users.email or any verified Google external_identities binding
+// (D1 = profile-wide-admin). Non-human GCP service accounts (*.gserviceaccount.com)
+// are never eligible for admin_emails promotion.
+func userMatchesAdminSet(ctx context.Context, s store.Store, u *store.User, adminSet map[string]bool) bool {
+	if len(adminSet) == 0 || u == nil {
+		return false
+	}
+	if !isGoogleServiceAccount(u.Email) && adminSet[strings.ToLower(u.Email)] {
+		return true
+	}
+	if s == nil {
+		return false
+	}
+	bindings, err := s.GetExternalIdentitiesByUserID(ctx, u.ID)
+	if err != nil {
+		return false
+	}
+	for _, b := range bindings {
+		if b.Provider == "google" && b.EmailVerified && b.Email != "" && !isGoogleServiceAccount(b.Email) {
+			if adminSet[strings.ToLower(b.Email)] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ReconcileSuperAdminBindings ensures bidirectional consistency between
@@ -2073,7 +2104,7 @@ func reconcileSuperAdminBindings(ctx context.Context, s store.Store, adminEmails
 				if reconcileSkipsUser(&users.Items[i]) {
 					continue
 				}
-				if adminSet[strings.ToLower(users.Items[i].Email)] {
+				if userMatchesAdminSet(ctx, s, &users.Items[i], adminSet) {
 					intendedAdminCount++
 					continue
 				}
@@ -2136,7 +2167,7 @@ func reconcileSuperAdminBindings(ctx context.Context, s store.Store, adminEmails
 		}
 		for i := range users.Items {
 			u := &users.Items[i]
-			inAdminList := adminSet[strings.ToLower(u.Email)]
+			inAdminList := userMatchesAdminSet(ctx, s, u, adminSet)
 			// A hub test identity of any kind is neither promoted (even if
 			// an operator lists its address in admin_emails) nor demoted:
 			// its role and its expiring bindings are fixed at issuance. A

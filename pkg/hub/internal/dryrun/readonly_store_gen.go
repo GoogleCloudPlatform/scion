@@ -147,6 +147,10 @@ func (r *ReadOnlyStore) BackfillOrigin(_ context.Context) error {
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) BackfillPrimaryExternalIdentities(_ context.Context) (int, error) {
+	return 0, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) BackfillRunAttributionLegacyUsage(_ context.Context) (int64, error) {
 	return 0, ErrReadOnly
 }
@@ -1171,6 +1175,10 @@ func (r *ReadOnlyStore) DeleteExpiredPendingSecrets(_ context.Context, _ time.Ti
 	return nil, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) DeleteExternalIdentity(_ context.Context, _ string) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) DeleteGCPServiceAccount(_ context.Context, _ string) error {
 	return ErrReadOnly
 }
@@ -2110,6 +2118,13 @@ func (r *ReadOnlyStore) GetEnvVar(p0 context.Context, p1 string, p2 string, p3 s
 	return r.inner.GetEnvVar(p0, p1, p2, p3)
 }
 
+func (r *ReadOnlyStore) GetExternalIdentitiesByEmail(p0 context.Context, p1 string) ([]*store.ExternalIdentityBinding, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.GetExternalIdentitiesByEmail(p0, p1)
+}
+
 func (r *ReadOnlyStore) GetExternalIdentitiesByUserID(p0 context.Context, p1 string) ([]*store.ExternalIdentityBinding, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
@@ -2122,6 +2137,13 @@ func (r *ReadOnlyStore) GetExternalIdentity(p0 context.Context, p1 string, p2 st
 		return nil, ErrReadOnly
 	}
 	return r.inner.GetExternalIdentity(p0, p1, p2, p3)
+}
+
+func (r *ReadOnlyStore) GetExternalIdentityByID(p0 context.Context, p1 string) (*store.ExternalIdentityBinding, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.GetExternalIdentityByID(p0, p1)
 }
 
 func (r *ReadOnlyStore) GetFederatedUserByEmail(p0 context.Context, p1 string, p2 string) (*store.User, error) {
@@ -4676,6 +4698,10 @@ func (r *ReadOnlyStore) MarkUserDeleting(_ context.Context, _ string) error {
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) MarkUserMerged(_ context.Context, _ string) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) MessageConversationSeq(_ context.Context, _ string, _ string) (int64, error) {
 	return 0, ErrReadOnly
 }
@@ -5735,6 +5761,10 @@ func (r *ReadOnlyStore) UpdateEntitlementBindingIfMatch(_ context.Context, _ *st
 }
 
 func (r *ReadOnlyStore) UpdateEnvVar(_ context.Context, _ *store.EnvVar) error {
+	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) UpdateExternalIdentity(_ context.Context, _ *store.ExternalIdentityBinding) error {
 	return ErrReadOnly
 }
 

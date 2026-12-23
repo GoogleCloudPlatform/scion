@@ -216,7 +216,7 @@ func (s *GEExchangeService) Exchange(ctx context.Context, req *ExchangeRequest) 
 	}
 
 	// Step 2: Resolve to a local Hub user via external identity binding.
-	user, err := s.resolver.Resolve(ctx, identity, ResolvePolicy{})
+	user, binding, err := s.resolver.ResolveWithBinding(ctx, identity, ResolvePolicy{})
 	if err != nil {
 		s.logger.Warn("GE exchange: user resolution failed",
 			"sub", identity.Subject,
@@ -253,6 +253,13 @@ func (s *GEExchangeService) Exchange(ctx context.Context, req *ExchangeRequest) 
 	now := s.nowFunc()
 	hubExpiry := now.Add(tokenTTL)
 
+	var loginIdentityID, loginEmail, loginHD string
+	if binding != nil {
+		loginIdentityID = binding.ID
+		loginEmail = binding.Email
+		loginHD = binding.HostedDomain
+	}
+
 	accessToken, _, err := s.userTokenService.MintAccessTokenWithTTL(UserTokenSubject{
 		UserID:            user.ID,
 		Email:             user.Email,
@@ -260,6 +267,11 @@ func (s *GEExchangeService) Exchange(ctx context.Context, req *ExchangeRequest) 
 		Role:              user.Role,
 		SessionGeneration: user.SessionGeneration,
 		ClientType:        ClientTypeAPI,
+		LoginIdentityID:   loginIdentityID,
+		LoginEmail:        loginEmail,
+		LoginHostedDomain: loginHD,
+		// Keep AuthTime unset (0) for non-interactive GE tokens so they never
+		// satisfy the 15-minute interactive step-up gate.
 	}, tokenTTL)
 	if err != nil {
 		s.logger.Error("GE exchange: token generation failed", "error", err)

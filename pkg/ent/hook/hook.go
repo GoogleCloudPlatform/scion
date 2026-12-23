@@ -753,6 +753,18 @@ func (f HubSettingFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, 
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.HubSettingMutation", m)
 }
 
+// The IdentityLinkChallengeFunc type is an adapter to allow the use of ordinary
+// function as IdentityLinkChallenge mutator.
+type IdentityLinkChallengeFunc func(context.Context, *ent.IdentityLinkChallengeMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f IdentityLinkChallengeFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.IdentityLinkChallengeMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.IdentityLinkChallengeMutation", m)
+}
+
 // The IntegrationConfigFunc type is an adapter to allow the use of ordinary
 // function as IntegrationConfig mutator.
 type IntegrationConfigFunc func(context.Context, *ent.IntegrationConfigMutation) (ent.Value, error)
@@ -1855,6 +1867,18 @@ func (f UserExecContainerFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.
 		return f(ctx, mv)
 	}
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.UserExecContainerMutation", m)
+}
+
+// The UserMergeFunc type is an adapter to allow the use of ordinary
+// function as UserMerge mutator.
+type UserMergeFunc func(context.Context, *ent.UserMergeMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f UserMergeFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.UserMergeMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.UserMergeMutation", m)
 }
 
 // The UserTerminalWorkspaceFunc type is an adapter to allow the use of ordinary

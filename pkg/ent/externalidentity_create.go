@@ -63,6 +63,90 @@ func (_c *ExternalIdentityCreate) SetNillableEmail(v *string) *ExternalIdentityC
 	return _c
 }
 
+// SetEmailVerified sets the "email_verified" field.
+func (_c *ExternalIdentityCreate) SetEmailVerified(v bool) *ExternalIdentityCreate {
+	_c.mutation.SetEmailVerified(v)
+	return _c
+}
+
+// SetNillableEmailVerified sets the "email_verified" field if the given value is not nil.
+func (_c *ExternalIdentityCreate) SetNillableEmailVerified(v *bool) *ExternalIdentityCreate {
+	if v != nil {
+		_c.SetEmailVerified(*v)
+	}
+	return _c
+}
+
+// SetHostedDomain sets the "hosted_domain" field.
+func (_c *ExternalIdentityCreate) SetHostedDomain(v string) *ExternalIdentityCreate {
+	_c.mutation.SetHostedDomain(v)
+	return _c
+}
+
+// SetNillableHostedDomain sets the "hosted_domain" field if the given value is not nil.
+func (_c *ExternalIdentityCreate) SetNillableHostedDomain(v *string) *ExternalIdentityCreate {
+	if v != nil {
+		_c.SetHostedDomain(*v)
+	}
+	return _c
+}
+
+// SetDisplayName sets the "display_name" field.
+func (_c *ExternalIdentityCreate) SetDisplayName(v string) *ExternalIdentityCreate {
+	_c.mutation.SetDisplayName(v)
+	return _c
+}
+
+// SetNillableDisplayName sets the "display_name" field if the given value is not nil.
+func (_c *ExternalIdentityCreate) SetNillableDisplayName(v *string) *ExternalIdentityCreate {
+	if v != nil {
+		_c.SetDisplayName(*v)
+	}
+	return _c
+}
+
+// SetAvatarURL sets the "avatar_url" field.
+func (_c *ExternalIdentityCreate) SetAvatarURL(v string) *ExternalIdentityCreate {
+	_c.mutation.SetAvatarURL(v)
+	return _c
+}
+
+// SetNillableAvatarURL sets the "avatar_url" field if the given value is not nil.
+func (_c *ExternalIdentityCreate) SetNillableAvatarURL(v *string) *ExternalIdentityCreate {
+	if v != nil {
+		_c.SetAvatarURL(*v)
+	}
+	return _c
+}
+
+// SetIsPrimary sets the "is_primary" field.
+func (_c *ExternalIdentityCreate) SetIsPrimary(v bool) *ExternalIdentityCreate {
+	_c.mutation.SetIsPrimary(v)
+	return _c
+}
+
+// SetNillableIsPrimary sets the "is_primary" field if the given value is not nil.
+func (_c *ExternalIdentityCreate) SetNillableIsPrimary(v *bool) *ExternalIdentityCreate {
+	if v != nil {
+		_c.SetIsPrimary(*v)
+	}
+	return _c
+}
+
+// SetLastLoginAt sets the "last_login_at" field.
+func (_c *ExternalIdentityCreate) SetLastLoginAt(v time.Time) *ExternalIdentityCreate {
+	_c.mutation.SetLastLoginAt(v)
+	return _c
+}
+
+// SetNillableLastLoginAt sets the "last_login_at" field if the given value is not nil.
+func (_c *ExternalIdentityCreate) SetNillableLastLoginAt(v *time.Time) *ExternalIdentityCreate {
+	if v != nil {
+		_c.SetLastLoginAt(*v)
+	}
+	return _c
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (_c *ExternalIdentityCreate) SetCreatedAt(v time.Time) *ExternalIdentityCreate {
 	_c.mutation.SetCreatedAt(v)
@@ -145,6 +229,26 @@ func (_c *ExternalIdentityCreate) ExecX(ctx context.Context) {
 
 // defaults sets the default values of the builder before save.
 func (_c *ExternalIdentityCreate) defaults() {
+	if _, ok := _c.mutation.EmailVerified(); !ok {
+		v := externalidentity.DefaultEmailVerified
+		_c.mutation.SetEmailVerified(v)
+	}
+	if _, ok := _c.mutation.HostedDomain(); !ok {
+		v := externalidentity.DefaultHostedDomain
+		_c.mutation.SetHostedDomain(v)
+	}
+	if _, ok := _c.mutation.DisplayName(); !ok {
+		v := externalidentity.DefaultDisplayName
+		_c.mutation.SetDisplayName(v)
+	}
+	if _, ok := _c.mutation.AvatarURL(); !ok {
+		v := externalidentity.DefaultAvatarURL
+		_c.mutation.SetAvatarURL(v)
+	}
+	if _, ok := _c.mutation.IsPrimary(); !ok {
+		v := externalidentity.DefaultIsPrimary
+		_c.mutation.SetIsPrimary(v)
+	}
 	if _, ok := _c.mutation.CreatedAt(); !ok {
 		v := externalidentity.DefaultCreatedAt()
 		_c.mutation.SetCreatedAt(v)
@@ -187,6 +291,12 @@ func (_c *ExternalIdentityCreate) check() error {
 	}
 	if _, ok := _c.mutation.UserID(); !ok {
 		return &ValidationError{Name: "user_id", err: errors.New(`ent: missing required field "ExternalIdentity.user_id"`)}
+	}
+	if _, ok := _c.mutation.EmailVerified(); !ok {
+		return &ValidationError{Name: "email_verified", err: errors.New(`ent: missing required field "ExternalIdentity.email_verified"`)}
+	}
+	if _, ok := _c.mutation.IsPrimary(); !ok {
+		return &ValidationError{Name: "is_primary", err: errors.New(`ent: missing required field "ExternalIdentity.is_primary"`)}
 	}
 	if _, ok := _c.mutation.CreatedAt(); !ok {
 		return &ValidationError{Name: "created_at", err: errors.New(`ent: missing required field "ExternalIdentity.created_at"`)}
@@ -248,6 +358,30 @@ func (_c *ExternalIdentityCreate) createSpec() (*ExternalIdentity, *sqlgraph.Cre
 	if value, ok := _c.mutation.Email(); ok {
 		_spec.SetField(externalidentity.FieldEmail, field.TypeString, value)
 		_node.Email = value
+	}
+	if value, ok := _c.mutation.EmailVerified(); ok {
+		_spec.SetField(externalidentity.FieldEmailVerified, field.TypeBool, value)
+		_node.EmailVerified = value
+	}
+	if value, ok := _c.mutation.HostedDomain(); ok {
+		_spec.SetField(externalidentity.FieldHostedDomain, field.TypeString, value)
+		_node.HostedDomain = value
+	}
+	if value, ok := _c.mutation.DisplayName(); ok {
+		_spec.SetField(externalidentity.FieldDisplayName, field.TypeString, value)
+		_node.DisplayName = value
+	}
+	if value, ok := _c.mutation.AvatarURL(); ok {
+		_spec.SetField(externalidentity.FieldAvatarURL, field.TypeString, value)
+		_node.AvatarURL = value
+	}
+	if value, ok := _c.mutation.IsPrimary(); ok {
+		_spec.SetField(externalidentity.FieldIsPrimary, field.TypeBool, value)
+		_node.IsPrimary = value
+	}
+	if value, ok := _c.mutation.LastLoginAt(); ok {
+		_spec.SetField(externalidentity.FieldLastLoginAt, field.TypeTime, value)
+		_node.LastLoginAt = &value
 	}
 	if value, ok := _c.mutation.CreatedAt(); ok {
 		_spec.SetField(externalidentity.FieldCreatedAt, field.TypeTime, value)
@@ -356,6 +490,102 @@ func (u *ExternalIdentityUpsert) ClearEmail() *ExternalIdentityUpsert {
 	return u
 }
 
+// SetEmailVerified sets the "email_verified" field.
+func (u *ExternalIdentityUpsert) SetEmailVerified(v bool) *ExternalIdentityUpsert {
+	u.Set(externalidentity.FieldEmailVerified, v)
+	return u
+}
+
+// UpdateEmailVerified sets the "email_verified" field to the value that was provided on create.
+func (u *ExternalIdentityUpsert) UpdateEmailVerified() *ExternalIdentityUpsert {
+	u.SetExcluded(externalidentity.FieldEmailVerified)
+	return u
+}
+
+// SetHostedDomain sets the "hosted_domain" field.
+func (u *ExternalIdentityUpsert) SetHostedDomain(v string) *ExternalIdentityUpsert {
+	u.Set(externalidentity.FieldHostedDomain, v)
+	return u
+}
+
+// UpdateHostedDomain sets the "hosted_domain" field to the value that was provided on create.
+func (u *ExternalIdentityUpsert) UpdateHostedDomain() *ExternalIdentityUpsert {
+	u.SetExcluded(externalidentity.FieldHostedDomain)
+	return u
+}
+
+// ClearHostedDomain clears the value of the "hosted_domain" field.
+func (u *ExternalIdentityUpsert) ClearHostedDomain() *ExternalIdentityUpsert {
+	u.SetNull(externalidentity.FieldHostedDomain)
+	return u
+}
+
+// SetDisplayName sets the "display_name" field.
+func (u *ExternalIdentityUpsert) SetDisplayName(v string) *ExternalIdentityUpsert {
+	u.Set(externalidentity.FieldDisplayName, v)
+	return u
+}
+
+// UpdateDisplayName sets the "display_name" field to the value that was provided on create.
+func (u *ExternalIdentityUpsert) UpdateDisplayName() *ExternalIdentityUpsert {
+	u.SetExcluded(externalidentity.FieldDisplayName)
+	return u
+}
+
+// ClearDisplayName clears the value of the "display_name" field.
+func (u *ExternalIdentityUpsert) ClearDisplayName() *ExternalIdentityUpsert {
+	u.SetNull(externalidentity.FieldDisplayName)
+	return u
+}
+
+// SetAvatarURL sets the "avatar_url" field.
+func (u *ExternalIdentityUpsert) SetAvatarURL(v string) *ExternalIdentityUpsert {
+	u.Set(externalidentity.FieldAvatarURL, v)
+	return u
+}
+
+// UpdateAvatarURL sets the "avatar_url" field to the value that was provided on create.
+func (u *ExternalIdentityUpsert) UpdateAvatarURL() *ExternalIdentityUpsert {
+	u.SetExcluded(externalidentity.FieldAvatarURL)
+	return u
+}
+
+// ClearAvatarURL clears the value of the "avatar_url" field.
+func (u *ExternalIdentityUpsert) ClearAvatarURL() *ExternalIdentityUpsert {
+	u.SetNull(externalidentity.FieldAvatarURL)
+	return u
+}
+
+// SetIsPrimary sets the "is_primary" field.
+func (u *ExternalIdentityUpsert) SetIsPrimary(v bool) *ExternalIdentityUpsert {
+	u.Set(externalidentity.FieldIsPrimary, v)
+	return u
+}
+
+// UpdateIsPrimary sets the "is_primary" field to the value that was provided on create.
+func (u *ExternalIdentityUpsert) UpdateIsPrimary() *ExternalIdentityUpsert {
+	u.SetExcluded(externalidentity.FieldIsPrimary)
+	return u
+}
+
+// SetLastLoginAt sets the "last_login_at" field.
+func (u *ExternalIdentityUpsert) SetLastLoginAt(v time.Time) *ExternalIdentityUpsert {
+	u.Set(externalidentity.FieldLastLoginAt, v)
+	return u
+}
+
+// UpdateLastLoginAt sets the "last_login_at" field to the value that was provided on create.
+func (u *ExternalIdentityUpsert) UpdateLastLoginAt() *ExternalIdentityUpsert {
+	u.SetExcluded(externalidentity.FieldLastLoginAt)
+	return u
+}
+
+// ClearLastLoginAt clears the value of the "last_login_at" field.
+func (u *ExternalIdentityUpsert) ClearLastLoginAt() *ExternalIdentityUpsert {
+	u.SetNull(externalidentity.FieldLastLoginAt)
+	return u
+}
+
 // SetUpdatedAt sets the "updated_at" field.
 func (u *ExternalIdentityUpsert) SetUpdatedAt(v time.Time) *ExternalIdentityUpsert {
 	u.Set(externalidentity.FieldUpdatedAt, v)
@@ -460,6 +690,118 @@ func (u *ExternalIdentityUpsertOne) UpdateEmail() *ExternalIdentityUpsertOne {
 func (u *ExternalIdentityUpsertOne) ClearEmail() *ExternalIdentityUpsertOne {
 	return u.Update(func(s *ExternalIdentityUpsert) {
 		s.ClearEmail()
+	})
+}
+
+// SetEmailVerified sets the "email_verified" field.
+func (u *ExternalIdentityUpsertOne) SetEmailVerified(v bool) *ExternalIdentityUpsertOne {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.SetEmailVerified(v)
+	})
+}
+
+// UpdateEmailVerified sets the "email_verified" field to the value that was provided on create.
+func (u *ExternalIdentityUpsertOne) UpdateEmailVerified() *ExternalIdentityUpsertOne {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.UpdateEmailVerified()
+	})
+}
+
+// SetHostedDomain sets the "hosted_domain" field.
+func (u *ExternalIdentityUpsertOne) SetHostedDomain(v string) *ExternalIdentityUpsertOne {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.SetHostedDomain(v)
+	})
+}
+
+// UpdateHostedDomain sets the "hosted_domain" field to the value that was provided on create.
+func (u *ExternalIdentityUpsertOne) UpdateHostedDomain() *ExternalIdentityUpsertOne {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.UpdateHostedDomain()
+	})
+}
+
+// ClearHostedDomain clears the value of the "hosted_domain" field.
+func (u *ExternalIdentityUpsertOne) ClearHostedDomain() *ExternalIdentityUpsertOne {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.ClearHostedDomain()
+	})
+}
+
+// SetDisplayName sets the "display_name" field.
+func (u *ExternalIdentityUpsertOne) SetDisplayName(v string) *ExternalIdentityUpsertOne {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.SetDisplayName(v)
+	})
+}
+
+// UpdateDisplayName sets the "display_name" field to the value that was provided on create.
+func (u *ExternalIdentityUpsertOne) UpdateDisplayName() *ExternalIdentityUpsertOne {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.UpdateDisplayName()
+	})
+}
+
+// ClearDisplayName clears the value of the "display_name" field.
+func (u *ExternalIdentityUpsertOne) ClearDisplayName() *ExternalIdentityUpsertOne {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.ClearDisplayName()
+	})
+}
+
+// SetAvatarURL sets the "avatar_url" field.
+func (u *ExternalIdentityUpsertOne) SetAvatarURL(v string) *ExternalIdentityUpsertOne {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.SetAvatarURL(v)
+	})
+}
+
+// UpdateAvatarURL sets the "avatar_url" field to the value that was provided on create.
+func (u *ExternalIdentityUpsertOne) UpdateAvatarURL() *ExternalIdentityUpsertOne {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.UpdateAvatarURL()
+	})
+}
+
+// ClearAvatarURL clears the value of the "avatar_url" field.
+func (u *ExternalIdentityUpsertOne) ClearAvatarURL() *ExternalIdentityUpsertOne {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.ClearAvatarURL()
+	})
+}
+
+// SetIsPrimary sets the "is_primary" field.
+func (u *ExternalIdentityUpsertOne) SetIsPrimary(v bool) *ExternalIdentityUpsertOne {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.SetIsPrimary(v)
+	})
+}
+
+// UpdateIsPrimary sets the "is_primary" field to the value that was provided on create.
+func (u *ExternalIdentityUpsertOne) UpdateIsPrimary() *ExternalIdentityUpsertOne {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.UpdateIsPrimary()
+	})
+}
+
+// SetLastLoginAt sets the "last_login_at" field.
+func (u *ExternalIdentityUpsertOne) SetLastLoginAt(v time.Time) *ExternalIdentityUpsertOne {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.SetLastLoginAt(v)
+	})
+}
+
+// UpdateLastLoginAt sets the "last_login_at" field to the value that was provided on create.
+func (u *ExternalIdentityUpsertOne) UpdateLastLoginAt() *ExternalIdentityUpsertOne {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.UpdateLastLoginAt()
+	})
+}
+
+// ClearLastLoginAt clears the value of the "last_login_at" field.
+func (u *ExternalIdentityUpsertOne) ClearLastLoginAt() *ExternalIdentityUpsertOne {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.ClearLastLoginAt()
 	})
 }
 
@@ -736,6 +1078,118 @@ func (u *ExternalIdentityUpsertBulk) UpdateEmail() *ExternalIdentityUpsertBulk {
 func (u *ExternalIdentityUpsertBulk) ClearEmail() *ExternalIdentityUpsertBulk {
 	return u.Update(func(s *ExternalIdentityUpsert) {
 		s.ClearEmail()
+	})
+}
+
+// SetEmailVerified sets the "email_verified" field.
+func (u *ExternalIdentityUpsertBulk) SetEmailVerified(v bool) *ExternalIdentityUpsertBulk {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.SetEmailVerified(v)
+	})
+}
+
+// UpdateEmailVerified sets the "email_verified" field to the value that was provided on create.
+func (u *ExternalIdentityUpsertBulk) UpdateEmailVerified() *ExternalIdentityUpsertBulk {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.UpdateEmailVerified()
+	})
+}
+
+// SetHostedDomain sets the "hosted_domain" field.
+func (u *ExternalIdentityUpsertBulk) SetHostedDomain(v string) *ExternalIdentityUpsertBulk {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.SetHostedDomain(v)
+	})
+}
+
+// UpdateHostedDomain sets the "hosted_domain" field to the value that was provided on create.
+func (u *ExternalIdentityUpsertBulk) UpdateHostedDomain() *ExternalIdentityUpsertBulk {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.UpdateHostedDomain()
+	})
+}
+
+// ClearHostedDomain clears the value of the "hosted_domain" field.
+func (u *ExternalIdentityUpsertBulk) ClearHostedDomain() *ExternalIdentityUpsertBulk {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.ClearHostedDomain()
+	})
+}
+
+// SetDisplayName sets the "display_name" field.
+func (u *ExternalIdentityUpsertBulk) SetDisplayName(v string) *ExternalIdentityUpsertBulk {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.SetDisplayName(v)
+	})
+}
+
+// UpdateDisplayName sets the "display_name" field to the value that was provided on create.
+func (u *ExternalIdentityUpsertBulk) UpdateDisplayName() *ExternalIdentityUpsertBulk {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.UpdateDisplayName()
+	})
+}
+
+// ClearDisplayName clears the value of the "display_name" field.
+func (u *ExternalIdentityUpsertBulk) ClearDisplayName() *ExternalIdentityUpsertBulk {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.ClearDisplayName()
+	})
+}
+
+// SetAvatarURL sets the "avatar_url" field.
+func (u *ExternalIdentityUpsertBulk) SetAvatarURL(v string) *ExternalIdentityUpsertBulk {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.SetAvatarURL(v)
+	})
+}
+
+// UpdateAvatarURL sets the "avatar_url" field to the value that was provided on create.
+func (u *ExternalIdentityUpsertBulk) UpdateAvatarURL() *ExternalIdentityUpsertBulk {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.UpdateAvatarURL()
+	})
+}
+
+// ClearAvatarURL clears the value of the "avatar_url" field.
+func (u *ExternalIdentityUpsertBulk) ClearAvatarURL() *ExternalIdentityUpsertBulk {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.ClearAvatarURL()
+	})
+}
+
+// SetIsPrimary sets the "is_primary" field.
+func (u *ExternalIdentityUpsertBulk) SetIsPrimary(v bool) *ExternalIdentityUpsertBulk {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.SetIsPrimary(v)
+	})
+}
+
+// UpdateIsPrimary sets the "is_primary" field to the value that was provided on create.
+func (u *ExternalIdentityUpsertBulk) UpdateIsPrimary() *ExternalIdentityUpsertBulk {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.UpdateIsPrimary()
+	})
+}
+
+// SetLastLoginAt sets the "last_login_at" field.
+func (u *ExternalIdentityUpsertBulk) SetLastLoginAt(v time.Time) *ExternalIdentityUpsertBulk {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.SetLastLoginAt(v)
+	})
+}
+
+// UpdateLastLoginAt sets the "last_login_at" field to the value that was provided on create.
+func (u *ExternalIdentityUpsertBulk) UpdateLastLoginAt() *ExternalIdentityUpsertBulk {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.UpdateLastLoginAt()
+	})
+}
+
+// ClearLastLoginAt clears the value of the "last_login_at" field.
+func (u *ExternalIdentityUpsertBulk) ClearLastLoginAt() *ExternalIdentityUpsertBulk {
+	return u.Update(func(s *ExternalIdentityUpsert) {
+		s.ClearLastLoginAt()
 	})
 }
 

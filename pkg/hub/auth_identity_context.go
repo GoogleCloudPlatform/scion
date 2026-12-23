@@ -111,6 +111,9 @@ func requestAuthAttrs(ctx context.Context) []slog.Attr {
 		if pc := principalContextForIdentity(identity); pc.Kind != "" {
 			attrs = append(attrs, slog.String("principal_kind", string(pc.Kind)))
 		}
+		if au, ok := identity.(*AuthenticatedUser); ok && au.LoginIdentityID() != "" {
+			attrs = append(attrs, slog.String("login_identity_id", au.LoginIdentityID()))
+		}
 	}
 	// The "credential" group is E.1's descriptive decoration (currently UAT
 	// only); other credential kinds are already fully identified by

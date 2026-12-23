@@ -906,7 +906,9 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 				// (cmd) and TestNew_WiresAuthUserStoreFromStore (pkg/hub).
 				var rowGen int64
 				haveRowGen := false
+				email := claims.Email
 				displayName := claims.DisplayName
+				role := claims.Role
 				if cfg.UserStore != nil {
 					// The account must be active (checkUserAccount, the rule
 					// decide applies): a suspended account, an account with no
@@ -938,9 +940,32 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 						return
 					}
 					if u != nil {
-						// Prefer the live users-row DisplayName over the login-time
-						// JWT claim so renames take effect without re-login.
+						// Prefer the live users-row Email, DisplayName, and Role
+						// over login-time JWT claims so primary-email switches,
+						// display-name renames, and admin role demotions take
+						// effect immediately without waiting for JWT expiry.
+						email = u.Email
 						displayName = u.DisplayName
+						role = u.Role
+					}
+					if claims.LoginIdentityID != "" {
+						if extIDs, ok := cfg.UserStore.(store.ExternalIdentityStore); ok {
+							binding, bErr := extIDs.GetExternalIdentityByID(ctx, claims.LoginIdentityID)
+							switch {
+							case errors.Is(bErr, store.ErrNotFound) || (bErr == nil && (binding == nil || binding.UserID != claims.UserID)):
+								log.Warn("JWT auth rejected: login identity unlinked",
+									"user_id", claims.UserID, "login_identity_id", claims.LoginIdentityID)
+								writeError(w, http.StatusUnauthorized, ErrCodeUnauthorized,
+									"invalid access token: login identity unlinked", nil)
+								return
+							case bErr != nil:
+								log.Error("JWT auth: login identity lookup failed",
+									"user_id", claims.UserID, "login_identity_id", claims.LoginIdentityID, "error", bErr)
+								writeError(w, http.StatusServiceUnavailable, "store_error",
+									"unable to verify login identity", nil)
+								return
+							}
+						}
 					}
 					// The token's session generation must equal the users
 					// row's: any difference refuses (a missing claim reads
@@ -1015,11 +1040,23 @@ func UnifiedAuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 				}
 				user := NewAuthenticatedUser(
 					claims.UserID,
-					claims.Email,
+					email,
 					displayName,
-					claims.Role,
+					role,
 					string(claims.ClientType),
 				)
+				if claims.LoginIdentityID != "" || claims.LoginEmail != "" || claims.LoginHostedDomain != "" || claims.AuthTime > 0 {
+					var authTime time.Time
+					if claims.AuthTime > 0 {
+						authTime = time.Unix(claims.AuthTime, 0).UTC()
+					}
+					user = user.WithLoginIdentity(
+						claims.LoginIdentityID,
+						claims.LoginEmail,
+						claims.LoginHostedDomain,
+						authTime,
+					)
+				}
 				if claims.ViewAsMember {
 					user = user.WithViewAsMember()
 					ctx = contextWithViewAsMember(ctx, claims.UserID)

@@ -74,6 +74,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/hubencryptionpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/hubinstance"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/hubsetting"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/identitylinkchallenge"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationconfig"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/invitecode"
@@ -166,6 +167,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletionagent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/usermerge"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicecontinuation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicedevicepermission"
@@ -300,6 +302,7 @@ func checkColumn(t, c string) error {
 			hubencryptionpolicy.Table:           hubencryptionpolicy.ValidColumn,
 			hubinstance.Table:                   hubinstance.ValidColumn,
 			hubsetting.Table:                    hubsetting.ValidColumn,
+			identitylinkchallenge.Table:         identitylinkchallenge.ValidColumn,
 			integrationconfig.Table:             integrationconfig.ValidColumn,
 			integrationupdate.Table:             integrationupdate.ValidColumn,
 			invitecode.Table:                    invitecode.ValidColumn,
@@ -392,6 +395,7 @@ func checkColumn(t, c string) error {
 			userdeletion.Table:                  userdeletion.ValidColumn,
 			userdeletionagent.Table:             userdeletionagent.ValidColumn,
 			userexeccontainer.Table:             userexeccontainer.ValidColumn,
+			usermerge.Table:                     usermerge.ValidColumn,
 			userterminalworkspace.Table:         userterminalworkspace.ValidColumn,
 			voicecontinuation.Table:             voicecontinuation.ValidColumn,
 			voicedevicepermission.Table:         voicedevicepermission.ValidColumn,

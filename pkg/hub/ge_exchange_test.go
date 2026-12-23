@@ -1706,6 +1706,10 @@ func (s *raceExtIDStore) GetExternalIdentity(ctx context.Context, provider, issu
 	return s.inner.GetExternalIdentity(ctx, provider, issuer, subject)
 }
 
+func (s *raceExtIDStore) GetExternalIdentityByID(ctx context.Context, id string) (*store.ExternalIdentityBinding, error) {
+	return s.inner.GetExternalIdentityByID(ctx, id)
+}
+
 func (s *raceExtIDStore) CreateExternalIdentity(ctx context.Context, binding *store.ExternalIdentityBinding) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1719,12 +1723,28 @@ func (s *raceExtIDStore) CreateExternalIdentity(ctx context.Context, binding *st
 	return s.inner.CreateExternalIdentity(ctx, binding)
 }
 
+func (s *raceExtIDStore) UpdateExternalIdentity(ctx context.Context, binding *store.ExternalIdentityBinding) error {
+	return s.inner.UpdateExternalIdentity(ctx, binding)
+}
+
 func (s *raceExtIDStore) UpdateExternalIdentityEmail(ctx context.Context, id, email string) error {
 	return s.inner.UpdateExternalIdentityEmail(ctx, id, email)
 }
 
 func (s *raceExtIDStore) GetExternalIdentitiesByUserID(ctx context.Context, userID string) ([]*store.ExternalIdentityBinding, error) {
 	return s.inner.GetExternalIdentitiesByUserID(ctx, userID)
+}
+
+func (s *raceExtIDStore) GetExternalIdentitiesByEmail(ctx context.Context, email string) ([]*store.ExternalIdentityBinding, error) {
+	return s.inner.GetExternalIdentitiesByEmail(ctx, email)
+}
+
+func (s *raceExtIDStore) DeleteExternalIdentity(ctx context.Context, id string) error {
+	return s.inner.DeleteExternalIdentity(ctx, id)
+}
+
+func (s *raceExtIDStore) BackfillPrimaryExternalIdentities(ctx context.Context) (int, error) {
+	return s.inner.BackfillPrimaryExternalIdentities(ctx)
 }
 
 func TestGEExchange_ConflictResolution_ExpectedUserMismatch(t *testing.T) {

@@ -126,6 +126,11 @@ type signInPolicyPersistOpts struct {
 	// still persist even if its own state-transition logic finds nothing
 	// to change. Ignored when AlwaysPersist is set.
 	CallerChanged bool
+
+	// LoginEmail, when non-empty, is the authenticating identity's email
+	// against which sign-in authorization (authorized_domains, access mode)
+	// is evaluated. When empty, user.Email is used.
+	LoginEmail string
 }
 
 // signInUserPatch captures the fields a sign-in path decided to mutate so they
@@ -217,20 +222,29 @@ func applyLiveSignInPolicy(
 		slog.Warn("sign-in rejected: account suspended", "user_id", user.ID)
 		return nil, ErrUserSuspended
 	}
+	if user.Status != store.UserStatusActive && user.Status != store.UserStatusInvited {
+		slog.Warn("sign-in rejected: account status not eligible", "user_id", user.ID, "status", user.Status)
+		return nil, ErrAccessDenied
+	}
+
+	authEmail := opts.LoginEmail
+	if authEmail == "" {
+		authEmail = user.Email
+	}
 
 	authorized := preAuthorized
 	var denial string
 	if !authorized {
 		if deps.signInDenial != nil {
-			denial = deps.signInDenial(ctx, user.Email)
+			denial = deps.signInDenial(ctx, authEmail)
 			authorized = denial == ""
 		} else {
-			authorized = deps.authorize != nil && deps.authorize(ctx, user.Email)
+			authorized = deps.authorize != nil && deps.authorize(ctx, authEmail)
 		}
 	}
 	if !authorized {
 		if deps.auditDenied != nil {
-			deps.auditDenied(ctx, user.Email, denial)
+			deps.auditDenied(ctx, authEmail, denial)
 		}
 		return nil, ErrAccessDenied
 	}
@@ -339,6 +353,9 @@ func applyLiveSignInPolicy(
 				if fresh.Status == store.UserStatusSuspended {
 					return ErrUserSuspended
 				}
+				if fresh.Status != store.UserStatusActive && fresh.Status != store.UserStatusInvited {
+					return ErrAccessDenied
+				}
 				applySignInUserPatch(fresh, patch)
 				if err := tx.UpdateUser(ctx, fresh); err != nil {
 					return err
@@ -356,6 +373,10 @@ func applyLiveSignInPolicy(
 			if errors.Is(persistErr, ErrUserSuspended) {
 				slog.Warn("sign-in rejected: account suspended concurrently", "user_id", user.ID)
 				return nil, ErrUserSuspended
+			}
+			if errors.Is(persistErr, ErrAccessDenied) {
+				slog.Warn("sign-in rejected: account status changed concurrently", "user_id", user.ID)
+				return nil, ErrAccessDenied
 			}
 			slog.Error("failed to update user on sign-in", "user_id", user.ID, "error", persistErr)
 			return nil, fmt.Errorf("update user: %w", persistErr)

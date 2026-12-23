@@ -78,6 +78,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/hubencryptionpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/hubinstance"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/hubsetting"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/identitylinkchallenge"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationconfig"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/invitecode"
@@ -170,6 +171,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletionagent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/usermerge"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicecontinuation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicedevicepermission"
@@ -313,6 +315,8 @@ type Client struct {
 	HubInstance *HubInstanceClient
 	// HubSetting is the client for interacting with the HubSetting builders.
 	HubSetting *HubSettingClient
+	// IdentityLinkChallenge is the client for interacting with the IdentityLinkChallenge builders.
+	IdentityLinkChallenge *IdentityLinkChallengeClient
 	// IntegrationConfig is the client for interacting with the IntegrationConfig builders.
 	IntegrationConfig *IntegrationConfigClient
 	// IntegrationUpdate is the client for interacting with the IntegrationUpdate builders.
@@ -497,6 +501,8 @@ type Client struct {
 	UserDeletionAgent *UserDeletionAgentClient
 	// UserExecContainer is the client for interacting with the UserExecContainer builders.
 	UserExecContainer *UserExecContainerClient
+	// UserMerge is the client for interacting with the UserMerge builders.
+	UserMerge *UserMergeClient
 	// UserTerminalWorkspace is the client for interacting with the UserTerminalWorkspace builders.
 	UserTerminalWorkspace *UserTerminalWorkspaceClient
 	// VoiceContinuation is the client for interacting with the VoiceContinuation builders.
@@ -594,6 +600,7 @@ func (c *Client) init() {
 	c.HubEncryptionPolicy = NewHubEncryptionPolicyClient(c.config)
 	c.HubInstance = NewHubInstanceClient(c.config)
 	c.HubSetting = NewHubSettingClient(c.config)
+	c.IdentityLinkChallenge = NewIdentityLinkChallengeClient(c.config)
 	c.IntegrationConfig = NewIntegrationConfigClient(c.config)
 	c.IntegrationUpdate = NewIntegrationUpdateClient(c.config)
 	c.InviteCode = NewInviteCodeClient(c.config)
@@ -686,6 +693,7 @@ func (c *Client) init() {
 	c.UserDeletion = NewUserDeletionClient(c.config)
 	c.UserDeletionAgent = NewUserDeletionAgentClient(c.config)
 	c.UserExecContainer = NewUserExecContainerClient(c.config)
+	c.UserMerge = NewUserMergeClient(c.config)
 	c.UserTerminalWorkspace = NewUserTerminalWorkspaceClient(c.config)
 	c.VoiceContinuation = NewVoiceContinuationClient(c.config)
 	c.VoiceDevicePermission = NewVoiceDevicePermissionClient(c.config)
@@ -852,6 +860,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		HubEncryptionPolicy:           NewHubEncryptionPolicyClient(cfg),
 		HubInstance:                   NewHubInstanceClient(cfg),
 		HubSetting:                    NewHubSettingClient(cfg),
+		IdentityLinkChallenge:         NewIdentityLinkChallengeClient(cfg),
 		IntegrationConfig:             NewIntegrationConfigClient(cfg),
 		IntegrationUpdate:             NewIntegrationUpdateClient(cfg),
 		InviteCode:                    NewInviteCodeClient(cfg),
@@ -944,6 +953,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		UserDeletion:                  NewUserDeletionClient(cfg),
 		UserDeletionAgent:             NewUserDeletionAgentClient(cfg),
 		UserExecContainer:             NewUserExecContainerClient(cfg),
+		UserMerge:                     NewUserMergeClient(cfg),
 		UserTerminalWorkspace:         NewUserTerminalWorkspaceClient(cfg),
 		VoiceContinuation:             NewVoiceContinuationClient(cfg),
 		VoiceDevicePermission:         NewVoiceDevicePermissionClient(cfg),
@@ -1037,6 +1047,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		HubEncryptionPolicy:           NewHubEncryptionPolicyClient(cfg),
 		HubInstance:                   NewHubInstanceClient(cfg),
 		HubSetting:                    NewHubSettingClient(cfg),
+		IdentityLinkChallenge:         NewIdentityLinkChallengeClient(cfg),
 		IntegrationConfig:             NewIntegrationConfigClient(cfg),
 		IntegrationUpdate:             NewIntegrationUpdateClient(cfg),
 		InviteCode:                    NewInviteCodeClient(cfg),
@@ -1129,6 +1140,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		UserDeletion:                  NewUserDeletionClient(cfg),
 		UserDeletionAgent:             NewUserDeletionAgentClient(cfg),
 		UserExecContainer:             NewUserExecContainerClient(cfg),
+		UserMerge:                     NewUserMergeClient(cfg),
 		UserTerminalWorkspace:         NewUserTerminalWorkspaceClient(cfg),
 		VoiceContinuation:             NewVoiceContinuationClient(cfg),
 		VoiceDevicePermission:         NewVoiceDevicePermissionClient(cfg),
@@ -1187,9 +1199,9 @@ func (c *Client) Use(hooks ...Hook) {
 		c.EntitlementBinding, c.EnvVar, c.ExecRunOutput, c.ExternalIdentity,
 		c.GCPServiceAccount, c.GitHubResolutionCache, c.GithubInstallation, c.Group,
 		c.GroupMembership, c.HarnessConfig, c.HubEncryptionMigration,
-		c.HubEncryptionPolicy, c.HubInstance, c.HubSetting, c.IntegrationConfig,
-		c.IntegrationUpdate, c.InviteCode, c.JiraProjectBinding, c.JiraProjectLink,
-		c.JiraServiceAccount, c.LaunchReaperState, c.LifecycleHook,
+		c.HubEncryptionPolicy, c.HubInstance, c.HubSetting, c.IdentityLinkChallenge,
+		c.IntegrationConfig, c.IntegrationUpdate, c.InviteCode, c.JiraProjectBinding,
+		c.JiraProjectLink, c.JiraServiceAccount, c.LaunchReaperState, c.LifecycleHook,
 		c.LifecycleHookAgentPhase, c.LimitDefinition, c.MCPAuthAttempt,
 		c.MCPOAuthAccessToken, c.MCPOAuthAuthCode, c.MCPOAuthAuthRequest,
 		c.MCPOAuthClient, c.MCPOAuthGrant, c.MCPOAuthRefreshToken,
@@ -1213,10 +1225,11 @@ func (c *Client) Use(hooks ...Hook) {
 		c.UsageGroupMemberRollupDaily, c.UsageGroupRollupDaily, c.UsageReservation,
 		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
 		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
-		c.UserTerminalWorkspace, c.VoiceContinuation, c.VoiceDevicePermission,
-		c.VoiceMemoryEntry, c.VoiceMemoryState, c.VoicePlaybackAttempt,
-		c.VoicePlaybackLease, c.VoiceProactivePreference, c.VoiceProactiveRateEvent,
-		c.VoiceProactiveUpdate, c.VoiceSendIntent, c.WebhookEndpoint,
+		c.UserMerge, c.UserTerminalWorkspace, c.VoiceContinuation,
+		c.VoiceDevicePermission, c.VoiceMemoryEntry, c.VoiceMemoryState,
+		c.VoicePlaybackAttempt, c.VoicePlaybackLease, c.VoiceProactivePreference,
+		c.VoiceProactiveRateEvent, c.VoiceProactiveUpdate, c.VoiceSendIntent,
+		c.WebhookEndpoint,
 	} {
 		n.Use(hooks...)
 	}
@@ -1243,9 +1256,9 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.EntitlementBinding, c.EnvVar, c.ExecRunOutput, c.ExternalIdentity,
 		c.GCPServiceAccount, c.GitHubResolutionCache, c.GithubInstallation, c.Group,
 		c.GroupMembership, c.HarnessConfig, c.HubEncryptionMigration,
-		c.HubEncryptionPolicy, c.HubInstance, c.HubSetting, c.IntegrationConfig,
-		c.IntegrationUpdate, c.InviteCode, c.JiraProjectBinding, c.JiraProjectLink,
-		c.JiraServiceAccount, c.LaunchReaperState, c.LifecycleHook,
+		c.HubEncryptionPolicy, c.HubInstance, c.HubSetting, c.IdentityLinkChallenge,
+		c.IntegrationConfig, c.IntegrationUpdate, c.InviteCode, c.JiraProjectBinding,
+		c.JiraProjectLink, c.JiraServiceAccount, c.LaunchReaperState, c.LifecycleHook,
 		c.LifecycleHookAgentPhase, c.LimitDefinition, c.MCPAuthAttempt,
 		c.MCPOAuthAccessToken, c.MCPOAuthAuthCode, c.MCPOAuthAuthRequest,
 		c.MCPOAuthClient, c.MCPOAuthGrant, c.MCPOAuthRefreshToken,
@@ -1269,10 +1282,11 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.UsageGroupMemberRollupDaily, c.UsageGroupRollupDaily, c.UsageReservation,
 		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
 		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
-		c.UserTerminalWorkspace, c.VoiceContinuation, c.VoiceDevicePermission,
-		c.VoiceMemoryEntry, c.VoiceMemoryState, c.VoicePlaybackAttempt,
-		c.VoicePlaybackLease, c.VoiceProactivePreference, c.VoiceProactiveRateEvent,
-		c.VoiceProactiveUpdate, c.VoiceSendIntent, c.WebhookEndpoint,
+		c.UserMerge, c.UserTerminalWorkspace, c.VoiceContinuation,
+		c.VoiceDevicePermission, c.VoiceMemoryEntry, c.VoiceMemoryState,
+		c.VoicePlaybackAttempt, c.VoicePlaybackLease, c.VoiceProactivePreference,
+		c.VoiceProactiveRateEvent, c.VoiceProactiveUpdate, c.VoiceSendIntent,
+		c.WebhookEndpoint,
 	} {
 		n.Intercept(interceptors...)
 	}
@@ -1405,6 +1419,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.HubInstance.mutate(ctx, m)
 	case *HubSettingMutation:
 		return c.HubSetting.mutate(ctx, m)
+	case *IdentityLinkChallengeMutation:
+		return c.IdentityLinkChallenge.mutate(ctx, m)
 	case *IntegrationConfigMutation:
 		return c.IntegrationConfig.mutate(ctx, m)
 	case *IntegrationUpdateMutation:
@@ -1589,6 +1605,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.UserDeletionAgent.mutate(ctx, m)
 	case *UserExecContainerMutation:
 		return c.UserExecContainer.mutate(ctx, m)
+	case *UserMergeMutation:
+		return c.UserMerge.mutate(ctx, m)
 	case *UserTerminalWorkspaceMutation:
 		return c.UserTerminalWorkspace.mutate(ctx, m)
 	case *VoiceContinuationMutation:
@@ -10229,6 +10247,139 @@ func (c *HubSettingClient) mutate(ctx context.Context, m *HubSettingMutation) (V
 		return (&HubSettingDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown HubSetting mutation op: %q", m.Op())
+	}
+}
+
+// IdentityLinkChallengeClient is a client for the IdentityLinkChallenge schema.
+type IdentityLinkChallengeClient struct {
+	config
+}
+
+// NewIdentityLinkChallengeClient returns a client for the IdentityLinkChallenge from the given config.
+func NewIdentityLinkChallengeClient(c config) *IdentityLinkChallengeClient {
+	return &IdentityLinkChallengeClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `identitylinkchallenge.Hooks(f(g(h())))`.
+func (c *IdentityLinkChallengeClient) Use(hooks ...Hook) {
+	c.hooks.IdentityLinkChallenge = append(c.hooks.IdentityLinkChallenge, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `identitylinkchallenge.Intercept(f(g(h())))`.
+func (c *IdentityLinkChallengeClient) Intercept(interceptors ...Interceptor) {
+	c.inters.IdentityLinkChallenge = append(c.inters.IdentityLinkChallenge, interceptors...)
+}
+
+// Create returns a builder for creating a IdentityLinkChallenge entity.
+func (c *IdentityLinkChallengeClient) Create() *IdentityLinkChallengeCreate {
+	mutation := newIdentityLinkChallengeMutation(c.config, OpCreate)
+	return &IdentityLinkChallengeCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of IdentityLinkChallenge entities.
+func (c *IdentityLinkChallengeClient) CreateBulk(builders ...*IdentityLinkChallengeCreate) *IdentityLinkChallengeCreateBulk {
+	return &IdentityLinkChallengeCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *IdentityLinkChallengeClient) MapCreateBulk(slice any, setFunc func(*IdentityLinkChallengeCreate, int)) *IdentityLinkChallengeCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &IdentityLinkChallengeCreateBulk{err: fmt.Errorf("calling to IdentityLinkChallengeClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*IdentityLinkChallengeCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &IdentityLinkChallengeCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for IdentityLinkChallenge.
+func (c *IdentityLinkChallengeClient) Update() *IdentityLinkChallengeUpdate {
+	mutation := newIdentityLinkChallengeMutation(c.config, OpUpdate)
+	return &IdentityLinkChallengeUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *IdentityLinkChallengeClient) UpdateOne(_m *IdentityLinkChallenge) *IdentityLinkChallengeUpdateOne {
+	mutation := newIdentityLinkChallengeMutation(c.config, OpUpdateOne, withIdentityLinkChallenge(_m))
+	return &IdentityLinkChallengeUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *IdentityLinkChallengeClient) UpdateOneID(id uuid.UUID) *IdentityLinkChallengeUpdateOne {
+	mutation := newIdentityLinkChallengeMutation(c.config, OpUpdateOne, withIdentityLinkChallengeID(id))
+	return &IdentityLinkChallengeUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for IdentityLinkChallenge.
+func (c *IdentityLinkChallengeClient) Delete() *IdentityLinkChallengeDelete {
+	mutation := newIdentityLinkChallengeMutation(c.config, OpDelete)
+	return &IdentityLinkChallengeDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *IdentityLinkChallengeClient) DeleteOne(_m *IdentityLinkChallenge) *IdentityLinkChallengeDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *IdentityLinkChallengeClient) DeleteOneID(id uuid.UUID) *IdentityLinkChallengeDeleteOne {
+	builder := c.Delete().Where(identitylinkchallenge.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &IdentityLinkChallengeDeleteOne{builder}
+}
+
+// Query returns a query builder for IdentityLinkChallenge.
+func (c *IdentityLinkChallengeClient) Query() *IdentityLinkChallengeQuery {
+	return &IdentityLinkChallengeQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeIdentityLinkChallenge},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a IdentityLinkChallenge entity by its id.
+func (c *IdentityLinkChallengeClient) Get(ctx context.Context, id uuid.UUID) (*IdentityLinkChallenge, error) {
+	return c.Query().Where(identitylinkchallenge.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *IdentityLinkChallengeClient) GetX(ctx context.Context, id uuid.UUID) *IdentityLinkChallenge {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *IdentityLinkChallengeClient) Hooks() []Hook {
+	return c.hooks.IdentityLinkChallenge
+}
+
+// Interceptors returns the client interceptors.
+func (c *IdentityLinkChallengeClient) Interceptors() []Interceptor {
+	return c.inters.IdentityLinkChallenge
+}
+
+func (c *IdentityLinkChallengeClient) mutate(ctx context.Context, m *IdentityLinkChallengeMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&IdentityLinkChallengeCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&IdentityLinkChallengeUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&IdentityLinkChallengeUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&IdentityLinkChallengeDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown IdentityLinkChallenge mutation op: %q", m.Op())
 	}
 }
 
@@ -23124,6 +23275,139 @@ func (c *UserExecContainerClient) mutate(ctx context.Context, m *UserExecContain
 	}
 }
 
+// UserMergeClient is a client for the UserMerge schema.
+type UserMergeClient struct {
+	config
+}
+
+// NewUserMergeClient returns a client for the UserMerge from the given config.
+func NewUserMergeClient(c config) *UserMergeClient {
+	return &UserMergeClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `usermerge.Hooks(f(g(h())))`.
+func (c *UserMergeClient) Use(hooks ...Hook) {
+	c.hooks.UserMerge = append(c.hooks.UserMerge, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `usermerge.Intercept(f(g(h())))`.
+func (c *UserMergeClient) Intercept(interceptors ...Interceptor) {
+	c.inters.UserMerge = append(c.inters.UserMerge, interceptors...)
+}
+
+// Create returns a builder for creating a UserMerge entity.
+func (c *UserMergeClient) Create() *UserMergeCreate {
+	mutation := newUserMergeMutation(c.config, OpCreate)
+	return &UserMergeCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of UserMerge entities.
+func (c *UserMergeClient) CreateBulk(builders ...*UserMergeCreate) *UserMergeCreateBulk {
+	return &UserMergeCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *UserMergeClient) MapCreateBulk(slice any, setFunc func(*UserMergeCreate, int)) *UserMergeCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &UserMergeCreateBulk{err: fmt.Errorf("calling to UserMergeClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*UserMergeCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &UserMergeCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for UserMerge.
+func (c *UserMergeClient) Update() *UserMergeUpdate {
+	mutation := newUserMergeMutation(c.config, OpUpdate)
+	return &UserMergeUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *UserMergeClient) UpdateOne(_m *UserMerge) *UserMergeUpdateOne {
+	mutation := newUserMergeMutation(c.config, OpUpdateOne, withUserMerge(_m))
+	return &UserMergeUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *UserMergeClient) UpdateOneID(id uuid.UUID) *UserMergeUpdateOne {
+	mutation := newUserMergeMutation(c.config, OpUpdateOne, withUserMergeID(id))
+	return &UserMergeUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for UserMerge.
+func (c *UserMergeClient) Delete() *UserMergeDelete {
+	mutation := newUserMergeMutation(c.config, OpDelete)
+	return &UserMergeDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *UserMergeClient) DeleteOne(_m *UserMerge) *UserMergeDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *UserMergeClient) DeleteOneID(id uuid.UUID) *UserMergeDeleteOne {
+	builder := c.Delete().Where(usermerge.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &UserMergeDeleteOne{builder}
+}
+
+// Query returns a query builder for UserMerge.
+func (c *UserMergeClient) Query() *UserMergeQuery {
+	return &UserMergeQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeUserMerge},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a UserMerge entity by its id.
+func (c *UserMergeClient) Get(ctx context.Context, id uuid.UUID) (*UserMerge, error) {
+	return c.Query().Where(usermerge.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *UserMergeClient) GetX(ctx context.Context, id uuid.UUID) *UserMerge {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *UserMergeClient) Hooks() []Hook {
+	return c.hooks.UserMerge
+}
+
+// Interceptors returns the client interceptors.
+func (c *UserMergeClient) Interceptors() []Interceptor {
+	return c.inters.UserMerge
+}
+
+func (c *UserMergeClient) mutate(ctx context.Context, m *UserMergeMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&UserMergeCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&UserMergeUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&UserMergeUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&UserMergeDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown UserMerge mutation op: %q", m.Op())
+	}
+}
+
 // UserTerminalWorkspaceClient is a client for the UserTerminalWorkspace schema.
 type UserTerminalWorkspaceClient struct {
 	config
@@ -24802,11 +25086,11 @@ type (
 		EntitlementBinding, EnvVar, ExecRunOutput, ExternalIdentity, GCPServiceAccount,
 		GitHubResolutionCache, GithubInstallation, Group, GroupMembership,
 		HarnessConfig, HubEncryptionMigration, HubEncryptionPolicy, HubInstance,
-		HubSetting, IntegrationConfig, IntegrationUpdate, InviteCode,
-		JiraProjectBinding, JiraProjectLink, JiraServiceAccount, LaunchReaperState,
-		LifecycleHook, LifecycleHookAgentPhase, LimitDefinition, MCPAuthAttempt,
-		MCPOAuthAccessToken, MCPOAuthAuthCode, MCPOAuthAuthRequest, MCPOAuthClient,
-		MCPOAuthGrant, MCPOAuthRefreshToken, MaintenanceOperation,
+		HubSetting, IdentityLinkChallenge, IntegrationConfig, IntegrationUpdate,
+		InviteCode, JiraProjectBinding, JiraProjectLink, JiraServiceAccount,
+		LaunchReaperState, LifecycleHook, LifecycleHookAgentPhase, LimitDefinition,
+		MCPAuthAttempt, MCPOAuthAccessToken, MCPOAuthAuthCode, MCPOAuthAuthRequest,
+		MCPOAuthClient, MCPOAuthGrant, MCPOAuthRefreshToken, MaintenanceOperation,
 		MaintenanceOperationRun, MembershipLossCheck, Message, MessageAddressee,
 		MessagePolicy, MessagePolicyDecision, MeterHealth, MutationAudit, NonceCache,
 		Notification, NotificationSubscription, PendingSecret, PendingSecretHeldRef,
@@ -24824,7 +25108,7 @@ type (
 		UploadSession, UsageBudgetState, UsageEvent, UsageGroupBudgetSeed,
 		UsageGroupMemberRollupDaily, UsageGroupRollupDaily, UsageReservation,
 		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
-		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
+		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer, UserMerge,
 		UserTerminalWorkspace, VoiceContinuation, VoiceDevicePermission,
 		VoiceMemoryEntry, VoiceMemoryState, VoicePlaybackAttempt, VoicePlaybackLease,
 		VoiceProactivePreference, VoiceProactiveRateEvent, VoiceProactiveUpdate,
@@ -24846,11 +25130,11 @@ type (
 		EntitlementBinding, EnvVar, ExecRunOutput, ExternalIdentity, GCPServiceAccount,
 		GitHubResolutionCache, GithubInstallation, Group, GroupMembership,
 		HarnessConfig, HubEncryptionMigration, HubEncryptionPolicy, HubInstance,
-		HubSetting, IntegrationConfig, IntegrationUpdate, InviteCode,
-		JiraProjectBinding, JiraProjectLink, JiraServiceAccount, LaunchReaperState,
-		LifecycleHook, LifecycleHookAgentPhase, LimitDefinition, MCPAuthAttempt,
-		MCPOAuthAccessToken, MCPOAuthAuthCode, MCPOAuthAuthRequest, MCPOAuthClient,
-		MCPOAuthGrant, MCPOAuthRefreshToken, MaintenanceOperation,
+		HubSetting, IdentityLinkChallenge, IntegrationConfig, IntegrationUpdate,
+		InviteCode, JiraProjectBinding, JiraProjectLink, JiraServiceAccount,
+		LaunchReaperState, LifecycleHook, LifecycleHookAgentPhase, LimitDefinition,
+		MCPAuthAttempt, MCPOAuthAccessToken, MCPOAuthAuthCode, MCPOAuthAuthRequest,
+		MCPOAuthClient, MCPOAuthGrant, MCPOAuthRefreshToken, MaintenanceOperation,
 		MaintenanceOperationRun, MembershipLossCheck, Message, MessageAddressee,
 		MessagePolicy, MessagePolicyDecision, MeterHealth, MutationAudit, NonceCache,
 		Notification, NotificationSubscription, PendingSecret, PendingSecretHeldRef,
@@ -24868,7 +25152,7 @@ type (
 		UploadSession, UsageBudgetState, UsageEvent, UsageGroupBudgetSeed,
 		UsageGroupMemberRollupDaily, UsageGroupRollupDaily, UsageReservation,
 		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
-		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
+		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer, UserMerge,
 		UserTerminalWorkspace, VoiceContinuation, VoiceDevicePermission,
 		VoiceMemoryEntry, VoiceMemoryState, VoicePlaybackAttempt, VoicePlaybackLease,
 		VoiceProactivePreference, VoiceProactiveRateEvent, VoiceProactiveUpdate,

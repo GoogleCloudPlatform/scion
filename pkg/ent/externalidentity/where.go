@@ -81,6 +81,36 @@ func Email(v string) predicate.ExternalIdentity {
 	return predicate.ExternalIdentity(sql.FieldEQ(FieldEmail, v))
 }
 
+// EmailVerified applies equality check predicate on the "email_verified" field. It's identical to EmailVerifiedEQ.
+func EmailVerified(v bool) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldEQ(FieldEmailVerified, v))
+}
+
+// HostedDomain applies equality check predicate on the "hosted_domain" field. It's identical to HostedDomainEQ.
+func HostedDomain(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldEQ(FieldHostedDomain, v))
+}
+
+// DisplayName applies equality check predicate on the "display_name" field. It's identical to DisplayNameEQ.
+func DisplayName(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldEQ(FieldDisplayName, v))
+}
+
+// AvatarURL applies equality check predicate on the "avatar_url" field. It's identical to AvatarURLEQ.
+func AvatarURL(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldEQ(FieldAvatarURL, v))
+}
+
+// IsPrimary applies equality check predicate on the "is_primary" field. It's identical to IsPrimaryEQ.
+func IsPrimary(v bool) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldEQ(FieldIsPrimary, v))
+}
+
+// LastLoginAt applies equality check predicate on the "last_login_at" field. It's identical to LastLoginAtEQ.
+func LastLoginAt(v time.Time) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldEQ(FieldLastLoginAt, v))
+}
+
 // CreatedAt applies equality check predicate on the "created_at" field. It's identical to CreatedAtEQ.
 func CreatedAt(v time.Time) predicate.ExternalIdentity {
 	return predicate.ExternalIdentity(sql.FieldEQ(FieldCreatedAt, v))
@@ -379,6 +409,301 @@ func EmailEqualFold(v string) predicate.ExternalIdentity {
 // EmailContainsFold applies the ContainsFold predicate on the "email" field.
 func EmailContainsFold(v string) predicate.ExternalIdentity {
 	return predicate.ExternalIdentity(sql.FieldContainsFold(FieldEmail, v))
+}
+
+// EmailVerifiedEQ applies the EQ predicate on the "email_verified" field.
+func EmailVerifiedEQ(v bool) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldEQ(FieldEmailVerified, v))
+}
+
+// EmailVerifiedNEQ applies the NEQ predicate on the "email_verified" field.
+func EmailVerifiedNEQ(v bool) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldNEQ(FieldEmailVerified, v))
+}
+
+// HostedDomainEQ applies the EQ predicate on the "hosted_domain" field.
+func HostedDomainEQ(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldEQ(FieldHostedDomain, v))
+}
+
+// HostedDomainNEQ applies the NEQ predicate on the "hosted_domain" field.
+func HostedDomainNEQ(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldNEQ(FieldHostedDomain, v))
+}
+
+// HostedDomainIn applies the In predicate on the "hosted_domain" field.
+func HostedDomainIn(vs ...string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldIn(FieldHostedDomain, vs...))
+}
+
+// HostedDomainNotIn applies the NotIn predicate on the "hosted_domain" field.
+func HostedDomainNotIn(vs ...string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldNotIn(FieldHostedDomain, vs...))
+}
+
+// HostedDomainGT applies the GT predicate on the "hosted_domain" field.
+func HostedDomainGT(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldGT(FieldHostedDomain, v))
+}
+
+// HostedDomainGTE applies the GTE predicate on the "hosted_domain" field.
+func HostedDomainGTE(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldGTE(FieldHostedDomain, v))
+}
+
+// HostedDomainLT applies the LT predicate on the "hosted_domain" field.
+func HostedDomainLT(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldLT(FieldHostedDomain, v))
+}
+
+// HostedDomainLTE applies the LTE predicate on the "hosted_domain" field.
+func HostedDomainLTE(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldLTE(FieldHostedDomain, v))
+}
+
+// HostedDomainContains applies the Contains predicate on the "hosted_domain" field.
+func HostedDomainContains(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldContains(FieldHostedDomain, v))
+}
+
+// HostedDomainHasPrefix applies the HasPrefix predicate on the "hosted_domain" field.
+func HostedDomainHasPrefix(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldHasPrefix(FieldHostedDomain, v))
+}
+
+// HostedDomainHasSuffix applies the HasSuffix predicate on the "hosted_domain" field.
+func HostedDomainHasSuffix(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldHasSuffix(FieldHostedDomain, v))
+}
+
+// HostedDomainIsNil applies the IsNil predicate on the "hosted_domain" field.
+func HostedDomainIsNil() predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldIsNull(FieldHostedDomain))
+}
+
+// HostedDomainNotNil applies the NotNil predicate on the "hosted_domain" field.
+func HostedDomainNotNil() predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldNotNull(FieldHostedDomain))
+}
+
+// HostedDomainEqualFold applies the EqualFold predicate on the "hosted_domain" field.
+func HostedDomainEqualFold(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldEqualFold(FieldHostedDomain, v))
+}
+
+// HostedDomainContainsFold applies the ContainsFold predicate on the "hosted_domain" field.
+func HostedDomainContainsFold(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldContainsFold(FieldHostedDomain, v))
+}
+
+// DisplayNameEQ applies the EQ predicate on the "display_name" field.
+func DisplayNameEQ(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldEQ(FieldDisplayName, v))
+}
+
+// DisplayNameNEQ applies the NEQ predicate on the "display_name" field.
+func DisplayNameNEQ(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldNEQ(FieldDisplayName, v))
+}
+
+// DisplayNameIn applies the In predicate on the "display_name" field.
+func DisplayNameIn(vs ...string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldIn(FieldDisplayName, vs...))
+}
+
+// DisplayNameNotIn applies the NotIn predicate on the "display_name" field.
+func DisplayNameNotIn(vs ...string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldNotIn(FieldDisplayName, vs...))
+}
+
+// DisplayNameGT applies the GT predicate on the "display_name" field.
+func DisplayNameGT(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldGT(FieldDisplayName, v))
+}
+
+// DisplayNameGTE applies the GTE predicate on the "display_name" field.
+func DisplayNameGTE(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldGTE(FieldDisplayName, v))
+}
+
+// DisplayNameLT applies the LT predicate on the "display_name" field.
+func DisplayNameLT(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldLT(FieldDisplayName, v))
+}
+
+// DisplayNameLTE applies the LTE predicate on the "display_name" field.
+func DisplayNameLTE(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldLTE(FieldDisplayName, v))
+}
+
+// DisplayNameContains applies the Contains predicate on the "display_name" field.
+func DisplayNameContains(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldContains(FieldDisplayName, v))
+}
+
+// DisplayNameHasPrefix applies the HasPrefix predicate on the "display_name" field.
+func DisplayNameHasPrefix(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldHasPrefix(FieldDisplayName, v))
+}
+
+// DisplayNameHasSuffix applies the HasSuffix predicate on the "display_name" field.
+func DisplayNameHasSuffix(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldHasSuffix(FieldDisplayName, v))
+}
+
+// DisplayNameIsNil applies the IsNil predicate on the "display_name" field.
+func DisplayNameIsNil() predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldIsNull(FieldDisplayName))
+}
+
+// DisplayNameNotNil applies the NotNil predicate on the "display_name" field.
+func DisplayNameNotNil() predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldNotNull(FieldDisplayName))
+}
+
+// DisplayNameEqualFold applies the EqualFold predicate on the "display_name" field.
+func DisplayNameEqualFold(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldEqualFold(FieldDisplayName, v))
+}
+
+// DisplayNameContainsFold applies the ContainsFold predicate on the "display_name" field.
+func DisplayNameContainsFold(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldContainsFold(FieldDisplayName, v))
+}
+
+// AvatarURLEQ applies the EQ predicate on the "avatar_url" field.
+func AvatarURLEQ(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldEQ(FieldAvatarURL, v))
+}
+
+// AvatarURLNEQ applies the NEQ predicate on the "avatar_url" field.
+func AvatarURLNEQ(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldNEQ(FieldAvatarURL, v))
+}
+
+// AvatarURLIn applies the In predicate on the "avatar_url" field.
+func AvatarURLIn(vs ...string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldIn(FieldAvatarURL, vs...))
+}
+
+// AvatarURLNotIn applies the NotIn predicate on the "avatar_url" field.
+func AvatarURLNotIn(vs ...string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldNotIn(FieldAvatarURL, vs...))
+}
+
+// AvatarURLGT applies the GT predicate on the "avatar_url" field.
+func AvatarURLGT(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldGT(FieldAvatarURL, v))
+}
+
+// AvatarURLGTE applies the GTE predicate on the "avatar_url" field.
+func AvatarURLGTE(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldGTE(FieldAvatarURL, v))
+}
+
+// AvatarURLLT applies the LT predicate on the "avatar_url" field.
+func AvatarURLLT(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldLT(FieldAvatarURL, v))
+}
+
+// AvatarURLLTE applies the LTE predicate on the "avatar_url" field.
+func AvatarURLLTE(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldLTE(FieldAvatarURL, v))
+}
+
+// AvatarURLContains applies the Contains predicate on the "avatar_url" field.
+func AvatarURLContains(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldContains(FieldAvatarURL, v))
+}
+
+// AvatarURLHasPrefix applies the HasPrefix predicate on the "avatar_url" field.
+func AvatarURLHasPrefix(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldHasPrefix(FieldAvatarURL, v))
+}
+
+// AvatarURLHasSuffix applies the HasSuffix predicate on the "avatar_url" field.
+func AvatarURLHasSuffix(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldHasSuffix(FieldAvatarURL, v))
+}
+
+// AvatarURLIsNil applies the IsNil predicate on the "avatar_url" field.
+func AvatarURLIsNil() predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldIsNull(FieldAvatarURL))
+}
+
+// AvatarURLNotNil applies the NotNil predicate on the "avatar_url" field.
+func AvatarURLNotNil() predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldNotNull(FieldAvatarURL))
+}
+
+// AvatarURLEqualFold applies the EqualFold predicate on the "avatar_url" field.
+func AvatarURLEqualFold(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldEqualFold(FieldAvatarURL, v))
+}
+
+// AvatarURLContainsFold applies the ContainsFold predicate on the "avatar_url" field.
+func AvatarURLContainsFold(v string) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldContainsFold(FieldAvatarURL, v))
+}
+
+// IsPrimaryEQ applies the EQ predicate on the "is_primary" field.
+func IsPrimaryEQ(v bool) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldEQ(FieldIsPrimary, v))
+}
+
+// IsPrimaryNEQ applies the NEQ predicate on the "is_primary" field.
+func IsPrimaryNEQ(v bool) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldNEQ(FieldIsPrimary, v))
+}
+
+// LastLoginAtEQ applies the EQ predicate on the "last_login_at" field.
+func LastLoginAtEQ(v time.Time) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldEQ(FieldLastLoginAt, v))
+}
+
+// LastLoginAtNEQ applies the NEQ predicate on the "last_login_at" field.
+func LastLoginAtNEQ(v time.Time) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldNEQ(FieldLastLoginAt, v))
+}
+
+// LastLoginAtIn applies the In predicate on the "last_login_at" field.
+func LastLoginAtIn(vs ...time.Time) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldIn(FieldLastLoginAt, vs...))
+}
+
+// LastLoginAtNotIn applies the NotIn predicate on the "last_login_at" field.
+func LastLoginAtNotIn(vs ...time.Time) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldNotIn(FieldLastLoginAt, vs...))
+}
+
+// LastLoginAtGT applies the GT predicate on the "last_login_at" field.
+func LastLoginAtGT(v time.Time) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldGT(FieldLastLoginAt, v))
+}
+
+// LastLoginAtGTE applies the GTE predicate on the "last_login_at" field.
+func LastLoginAtGTE(v time.Time) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldGTE(FieldLastLoginAt, v))
+}
+
+// LastLoginAtLT applies the LT predicate on the "last_login_at" field.
+func LastLoginAtLT(v time.Time) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldLT(FieldLastLoginAt, v))
+}
+
+// LastLoginAtLTE applies the LTE predicate on the "last_login_at" field.
+func LastLoginAtLTE(v time.Time) predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldLTE(FieldLastLoginAt, v))
+}
+
+// LastLoginAtIsNil applies the IsNil predicate on the "last_login_at" field.
+func LastLoginAtIsNil() predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldIsNull(FieldLastLoginAt))
+}
+
+// LastLoginAtNotNil applies the NotNil predicate on the "last_login_at" field.
+func LastLoginAtNotNil() predicate.ExternalIdentity {
+	return predicate.ExternalIdentity(sql.FieldNotNull(FieldLastLoginAt))
 }
 
 // CreatedAtEQ applies the EQ predicate on the "created_at" field.
