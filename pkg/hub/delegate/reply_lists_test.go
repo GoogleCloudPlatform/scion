@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -308,4 +309,58 @@ func TestHandleBulkDismissAndClearPlayed(t *testing.T) {
 	assert.Contains(t, dispIDs, dispWithPending.ID, "dispatch with a still-pending sibling reply must remain visible")
 	assert.Contains(t, dispIDs, dispUnanswered.ID, "unanswered dispatch must remain visible")
 	_ = projA
+}
+
+type failingGetReplyStore struct {
+	store.Store
+	err error
+}
+
+func (f *failingGetReplyStore) GetDelegatePendingReply(_ context.Context, _ string) (*store.DelegatePendingReply, error) {
+	return nil, f.err
+}
+
+func TestHandleBulkDismissAndClearPlayed_SurfacesStoreLookupErrors(t *testing.T) {
+	ctx := context.Background()
+	st := newTestDelegateStore(t)
+
+	aliceID := uuid.NewString()
+	seedUserProjectAgent(t, st, aliceID, "proj-err", "agent-err")
+	_, err := st.GetOrCreatePersonalDelegate(ctx, aliceID)
+	require.NoError(t, err)
+
+	faultSt := &failingGetReplyStore{Store: st, err: errors.New("db unavailable")}
+	deps := &testDelegateDeps{
+		st:           faultSt,
+		experimentOn: true,
+		caller:       newTestUser(aliceID, "member"),
+	}
+	h := NewHandlers(deps)
+
+	missingID := uuid.NewString()
+	bulkReq, _ := json.Marshal(BulkDismissRepliesRequest{
+		Mode:     "explicit_ids",
+		ReplyIDs: []string{missingID},
+	})
+	bulkRec := httptest.NewRecorder()
+	h.HandleBulkDismissReplies(bulkRec, httptest.NewRequest(http.MethodPost, "/api/v1/delegate/replies/bulk-dismiss", bytes.NewReader(bulkReq)))
+	assert.Equal(t, http.StatusInternalServerError, bulkRec.Code)
+
+	clearReq, _ := json.Marshal(ClearPlayedRepliesRequest{
+		Mode:     "explicit_ids",
+		ReplyIDs: []string{missingID},
+	})
+	clearRec := httptest.NewRecorder()
+	h.HandleClearPlayedReplies(clearRec, httptest.NewRequest(http.MethodPost, "/api/v1/delegate/interactions/clear-played", bytes.NewReader(clearReq)))
+	assert.Equal(t, http.StatusInternalServerError, clearRec.Code)
+
+	// store.ErrNotFound remains silently skipped (200 OK, no existence oracle).
+	faultSt.err = store.ErrNotFound
+	bulkRecNotFound := httptest.NewRecorder()
+	h.HandleBulkDismissReplies(bulkRecNotFound, httptest.NewRequest(http.MethodPost, "/api/v1/delegate/replies/bulk-dismiss", bytes.NewReader(bulkReq)))
+	assert.Equal(t, http.StatusOK, bulkRecNotFound.Code)
+
+	clearRecNotFound := httptest.NewRecorder()
+	h.HandleClearPlayedReplies(clearRecNotFound, httptest.NewRequest(http.MethodPost, "/api/v1/delegate/interactions/clear-played", bytes.NewReader(clearReq)))
+	assert.Equal(t, http.StatusOK, clearRecNotFound.Code)
 }

@@ -1056,7 +1056,16 @@ func (h *Handlers) HandleBulkDismissReplies(w http.ResponseWriter, r *http.Reque
 			if _, ok := seenCandidate[id]; ok {
 				continue
 			}
-			if rep, gErr := st.GetDelegatePendingReply(ctx, id); gErr == nil && rep != nil {
+			rep, gErr := st.GetDelegatePendingReply(ctx, id)
+			if gErr != nil {
+				if errors.Is(gErr, store.ErrNotFound) {
+					continue
+				}
+				apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
+					"Failed to look up delegate reply", nil)
+				return
+			}
+			if rep != nil {
 				candidates = append(candidates, *rep)
 				seenCandidate[rep.ID] = struct{}{}
 			}
@@ -1067,7 +1076,16 @@ func (h *Handlers) HandleBulkDismissReplies(w http.ResponseWriter, r *http.Reque
 			if _, ok := seenCandidate[id]; ok {
 				continue
 			}
-			if rep, gErr := st.GetDelegatePendingReply(ctx, id); gErr == nil && rep != nil {
+			rep, gErr := st.GetDelegatePendingReply(ctx, id)
+			if gErr != nil {
+				if errors.Is(gErr, store.ErrNotFound) {
+					continue
+				}
+				apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
+					"Failed to look up delegate reply", nil)
+				return
+			}
+			if rep != nil {
 				candidates = append(candidates, *rep)
 				seenCandidate[rep.ID] = struct{}{}
 			}
@@ -1213,7 +1231,16 @@ func (h *Handlers) HandleClearPlayedReplies(w http.ResponseWriter, r *http.Reque
 			if _, ok := seenCandidate[id]; ok {
 				continue
 			}
-			if rep, gErr := st.GetDelegatePendingReply(ctx, id); gErr == nil && rep != nil {
+			rep, gErr := st.GetDelegatePendingReply(ctx, id)
+			if gErr != nil {
+				if errors.Is(gErr, store.ErrNotFound) {
+					continue
+				}
+				apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
+					"Failed to look up delegate reply", nil)
+				return
+			}
+			if rep != nil {
 				candidates = append(candidates, *rep)
 				seenCandidate[rep.ID] = struct{}{}
 			}
@@ -1224,7 +1251,16 @@ func (h *Handlers) HandleClearPlayedReplies(w http.ResponseWriter, r *http.Reque
 			if _, ok := seenCandidate[id]; ok {
 				continue
 			}
-			if rep, gErr := st.GetDelegatePendingReply(ctx, id); gErr == nil && rep != nil {
+			rep, gErr := st.GetDelegatePendingReply(ctx, id)
+			if gErr != nil {
+				if errors.Is(gErr, store.ErrNotFound) {
+					continue
+				}
+				apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
+					"Failed to look up delegate reply", nil)
+				return
+			}
+			if rep != nil {
 				candidates = append(candidates, *rep)
 				seenCandidate[rep.ID] = struct{}{}
 			}
