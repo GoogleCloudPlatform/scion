@@ -173,4 +173,22 @@ describe('classifyStandaloneTurnRead', () => {
         .kind
     ).toBe('spoken_summary');
   });
+
+  it('does not classify a non-final streaming prefix as full_read_in_feed when allowStreamingPrefix is false', () => {
+    const tealCard: ReplyCardMessage = {
+      ...card,
+      summary: 'Teal is the choice we made',
+    };
+    const streamingTurn: VoiceStandaloneTurnItem = {
+      ...makeTurn('Teal'),
+      captions: [
+        caption('user', 'Summarize', true, 'sp_u'),
+        caption('assistant', 'Teal', false, 'sp_a'),
+      ],
+    };
+    expect(
+      classifyStandaloneTurnRead(streamingTurn, [tealCard], true, { allowStreamingPrefix: false })
+        .kind
+    ).toBe('spoken_summary');
+  });
 });

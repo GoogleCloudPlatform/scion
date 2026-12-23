@@ -465,14 +465,16 @@ test.describe('voice recall', () => {
     const before = hub.received.length;
     await connectVoice(page, hub);
     await expect(page.locator('[data-discuss="msg_hist_1"]')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Discuss this', pressed: true })).toHaveCount(0);
+    await expect(
+      page.getByRole('button', { name: 'Use for follow-up', pressed: true })
+    ).toHaveCount(0);
     await expect(page.locator('[data-in-focus]')).toHaveCount(0);
     // Restoration and connect alone send no focus, select or playback ack.
     const sentSince = hub.received.slice(before).map((m) => `${m.type}:${m.action ?? ''}`);
     expect(sentSince.filter((s) => /focus|selected|playback\.ack|input\./.test(s))).toEqual([]);
   });
 
-  test('Discuss this on a restored history card focuses silently and can be cleared', async ({
+  test('Use for follow-up on a restored history card focuses silently and can be cleared', async ({
     page,
   }) => {
     const hub = await installMockHub(page, {
@@ -490,32 +492,38 @@ test.describe('voice recall', () => {
       ],
     });
     await openVoice(page, hub);
-    const discuss = page.getByRole('button', { name: 'Discuss this' });
+    const discuss = page.getByRole('button', { name: 'Use for follow-up' });
     await discuss.focus();
     await page.keyboard.press('Enter');
     await expect.poll(() => hub.actions('focus').length).toBe(1);
     expect(hub.actions('focus')[0]).toMatchObject({ message_id: 'msg_hist_1' });
-    await expect(page.getByRole('button', { name: 'Discuss this', pressed: true })).toBeVisible();
-    await expect(page.locator('[data-in-focus]')).toHaveText('In focus');
-    await expect(page.locator('[data-focus-bar]')).toContainText('Discussing: designer · alpha');
+    await expect(
+      page.getByRole('button', { name: 'Use for follow-up', pressed: true })
+    ).toBeVisible();
+    await expect(page.locator('[data-in-focus]')).toHaveText('Using this reply');
+    await expect(page.locator('[data-focus-bar]')).toContainText(
+      'Using this reply: designer · alpha'
+    );
     // Silent: no playback or selection traffic.
     expect(
       hub.received.filter((m) => m.type === 'playback.ack' || m.action === 'selected')
     ).toHaveLength(0);
 
-    await page.getByRole('button', { name: 'Clear focus' }).click();
+    await page.locator('[data-clear-focus-bar]').click();
     await expect.poll(() => hub.actions('clear_focus').length).toBe(1);
     await expect(page.locator('[data-in-focus]')).toHaveCount(0);
 
-    // A Hub refusal resets focus with copy, without a global error banner, and can be dismissed.
+    // A Hub refusal resets focus with polite copy, without a global error banner, and can be dismissed.
     await discuss.click();
     hub.send({ type: 'session.error', code: 'focus_unavailable', message: 'x', recoverable: true });
-    await expect(page.getByText('That conversation is no longer available.')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Discuss this', pressed: true })).toHaveCount(0);
+    await expect(page.getByText("Couldn't use this reply.")).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: 'Use for follow-up', pressed: true })
+    ).toHaveCount(0);
     await expect(page.locator('.error-banner')).toHaveCount(0);
     const clearActionsBefore = hub.actions('clear_focus').length;
     await page.locator('[data-dismiss-focus-notice]').click();
-    await expect(page.getByText('That conversation is no longer available.')).toHaveCount(0);
+    await expect(page.getByText("Couldn't use this reply.")).toHaveCount(0);
     expect(hub.actions('clear_focus')).toHaveLength(clearActionsBefore);
   });
 
@@ -603,11 +611,13 @@ test.describe('voice recall', () => {
       ],
     });
     await openVoice(page, hub);
-    const discuss = page.getByRole('button', { name: 'Discuss this' });
+    const discuss = page.getByRole('button', { name: 'Use for follow-up' });
     await discuss.click();
     await expect.poll(() => hub.actions('focus').length).toBe(1);
-    await expect(page.locator('[data-in-focus]')).toHaveText('In focus');
-    await expect(page.locator('[data-focus-bar]')).toContainText('Discussing: designer · alpha');
+    await expect(page.locator('[data-in-focus]')).toHaveText('Using this reply');
+    await expect(page.locator('[data-focus-bar]')).toContainText(
+      'Using this reply: designer · alpha'
+    );
 
     hub.setCapabilities([]);
     hub.drop();

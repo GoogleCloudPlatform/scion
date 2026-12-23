@@ -66,7 +66,7 @@ class StubRecallSocket {
   close(): void {
     this.onclose?.({ code: 1000, reason: 'client_exit' } as CloseEvent);
   }
-  ready(): void {
+  ready(capabilities?: string[]): void {
     this.onopen?.(new Event('open'));
     this.receive({
       v: 1,
@@ -78,6 +78,7 @@ class StubRecallSocket {
       idle_timeout_ms: 60000,
       pending_count: 0,
       reconciled: true,
+      ...(capabilities !== undefined ? { capabilities } : {}),
     });
   }
   receive(payload: Record<string, unknown>): void {
@@ -99,7 +100,10 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
     while (cleanups.length) cleanups.pop()!();
   });
 
-  async function mount(sourceFetcher?: DelegateSourceFetcher): Promise<{
+  async function mount(
+    sourceFetcher?: DelegateSourceFetcher,
+    capabilities?: string[]
+  ): Promise<{
     el: ScionPageVoice;
     ctrl: VoiceController;
     sock: StubRecallSocket;
@@ -124,7 +128,7 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
       ctrl.destroyForTests();
     });
     const connectPromise = ctrl.connect();
-    sock.ready();
+    sock.ready(capabilities);
     await connectPromise;
     await el.updateComplete;
     return { el, ctrl, sock };
@@ -519,15 +523,32 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
     await el.updateComplete;
     await el.updateComplete;
 
-    // Inline play status is linked via aria-describedby but has NO role="status" or aria-live,
-    // so only [data-card-play-announcer] makes the single polite announcement.
+    // Inline play status is linked via aria-describedby and avoids duplicating
+    // role="status" while [data-card-play-announcer] announces the exact same text.
     const inlineStatus = root.querySelector<HTMLElement>('[data-reply-play-status="msg_q1"]')!;
     expect(inlineStatus).not.toBeNull();
     expect(inlineStatus.getAttribute('role')).toBeNull();
-    expect(inlineStatus.getAttribute('aria-live')).toBeNull();
     expect(root.querySelector('[data-card-play-announcer]')?.textContent?.trim()).toBe(
       'Preparing audio…'
     );
+
+    // Non-recall card arriving directly in speech_failed (without Play click) keeps role="status"
+    // so the failure is announced exactly once.
+    sock.receive({
+      type: 'reply.card',
+      message_id: 'msg_fail_non_recall',
+      sender: 'ops',
+      project: 'gamma',
+      summary: 'Ordinary non-recall reply.',
+      arrival_seq: 3,
+      playback_state: 'speech_failed',
+    });
+    await el.updateComplete;
+    const failStatus = root.querySelector<HTMLElement>(
+      '[data-reply-play-status="msg_fail_non_recall"]'
+    )!;
+    expect(failStatus).not.toBeNull();
+    expect(failStatus.getAttribute('role')).toBe('status');
 
     // Start playing msg_q1, then click card-local Stop.
     sock.receive({
@@ -564,5 +585,198 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
         .map((raw) => JSON.parse(raw) as { type: string; action?: string })
         .filter((m) => m.type === 'card.action' && m.action === 'dismissed')
     ).toHaveLength(0);
+  });
+
+  it('announces a streaming summary whose first delta shares a prefix with the source as a summary, never as a full read', async () => {
+    const { el, sock } = await mount();
+    sock.receive({
+      type: 'reply.card',
+      message_id: 'msg_teal',
+      sender: 'designer',
+      project: 'alpha',
+      summary: 'Teal is the choice we made',
+      arrival_seq: 1,
+      playback_state: 'completed',
+    });
+    sock.receive({
+      type: 'playback.start',
+      playback_id: 'pb_teal',
+      stream_id: 1,
+      generation: 1,
+      kind: 'clarification',
+      audio: defaultAudioFormat(),
+      start_seq: 1,
+    });
+    sock.receive({
+      type: 'answer.source',
+      utterance_id: 'utt_teal',
+      state: 'verified',
+      answer_kind: 'recall',
+      as_of: '2026-12-22T22:41:00Z',
+      sources: [
+        {
+          ref: 's_teal',
+          kind: 'reply',
+          label: 'Designer · Alpha',
+          recorded_at: '2026-12-22T22:10:00Z',
+          card_ref: { message_id: 'msg_teal', kind: 'reply' },
+        },
+      ],
+    });
+    // First non-final delta shares a prefix ("Teal") with the source card.
+    sock.receive({
+      type: 'caption.update',
+      speaker: 'assistant',
+      span_id: 'sp_teal',
+      seq: 1,
+      text: 'Teal',
+      final: false,
+      utterance_id: 'utt_teal',
+    });
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+    expect(root.querySelector('[data-voice-announcer]')?.textContent?.trim()).toBe('');
+
+    // Final caption diverges into a summary -> announced as summary once, never "Reading full reply".
+    sock.receive({
+      type: 'caption.update',
+      speaker: 'assistant',
+      span_id: 'sp_teal',
+      seq: 2,
+      text: 'Teal was chosen after the color review.',
+      final: true,
+      utterance_id: 'utt_teal',
+    });
+    await el.updateComplete;
+    const announced = root.querySelector('[data-voice-announcer]')?.textContent?.trim() ?? '';
+    expect(announced).toContain('Answer: Teal was chosen after the color review.');
+    expect(announced).not.toContain('Reading full reply');
+  });
+
+  it('offers card-local Stop for a standalone exact-read answer showing "Playing original" without dismissing queue or changing mic state', async () => {
+    const { el, ctrl, sock } = await mount();
+    const originalBody = 'Exact wording: we chose teal for the primary accent.';
+    sock.receive({
+      type: 'reply.card',
+      message_id: 'msg_exact_stop',
+      sender: 'designer',
+      project: 'alpha',
+      summary: originalBody,
+      arrival_seq: 1,
+      playback_state: 'completed',
+    });
+    sock.receive({
+      type: 'playback.start',
+      playback_id: 'pb_exact_stop',
+      stream_id: 1,
+      generation: 1,
+      kind: 'clarification',
+      audio: defaultAudioFormat(),
+      start_seq: 1,
+    });
+    sock.receive({
+      type: 'answer.source',
+      utterance_id: 'utt_exact_stop',
+      state: 'verified',
+      answer_kind: 'recall',
+      as_of: '2026-12-22T22:41:00Z',
+      sources: [
+        {
+          ref: 's_exact',
+          kind: 'reply',
+          label: 'Designer · Alpha',
+          recorded_at: '2026-12-22T22:10:00Z',
+          card_ref: { message_id: 'msg_exact_stop', kind: 'reply' },
+        },
+      ],
+    });
+    sock.receive({
+      type: 'caption.update',
+      speaker: 'assistant',
+      span_id: 'sp_exact_stop',
+      seq: 1,
+      text: originalBody,
+      final: true,
+      utterance_id: 'utt_exact_stop',
+    });
+    await el.updateComplete;
+
+    const root = el.shadowRoot!;
+    const card = root.querySelector<HTMLElement>('[data-reply-card="msg_exact_stop"]')!;
+    expect(card.querySelector('[data-playback-transcript="source"]')?.textContent?.trim()).toBe(
+      'Playing original'
+    );
+    const stopBtn = card.querySelector<HTMLButtonElement>(
+      '[data-reply-stop-button="msg_exact_stop"]'
+    );
+    expect(stopBtn).not.toBeNull();
+    stopBtn!.click();
+    await el.updateComplete;
+
+    expect(ctrl.getState().playbackActive).toBe(false);
+    expect(ctrl.getState().micState).toBe('mic_off');
+    expect(root.querySelector('[data-reply-card="msg_exact_stop"]')).not.toBeNull();
+    const cancels = sock.sent
+      .map((raw) => JSON.parse(raw) as { type: string })
+      .filter((m) => m.type === 'session.cancel');
+    expect(cancels).toHaveLength(1);
+  });
+
+  it('gates follow-up focus UI on recall_focus_v1, uses "Use for follow-up" / "Using this reply" + Clear copy, and shows polite refusal notice on focus_unavailable', async () => {
+    // Mixed-version: without recall_focus_v1 echoed, no control renders and nothing is sent.
+    const noCap = await mount();
+    noCap.sock.receive({
+      type: 'reply.card',
+      message_id: 'msg_no_cap',
+      sender: 'designer',
+      project: 'alpha',
+      summary: 'No focus capability.',
+      arrival_seq: 1,
+      playback_state: 'completed',
+    });
+    await noCap.el.updateComplete;
+    expect(noCap.el.shadowRoot!.querySelector('[data-discuss="msg_no_cap"]')).toBeNull();
+    const sentBefore = noCap.sock.sent.length;
+    noCap.ctrl.focusCard('msg_no_cap');
+    noCap.ctrl.clearFocus();
+    expect(noCap.sock.sent).toHaveLength(sentBefore);
+
+    // With recall_focus_v1 echoed: control renders with new copy and handles refusal politely.
+    const { el, sock } = await mount(undefined, ['recall_focus_v1']);
+    sock.receive({
+      type: 'reply.card',
+      message_id: 'msg_focus_1',
+      sender: 'designer',
+      project: 'alpha',
+      summary: 'Follow-up target.',
+      arrival_seq: 1,
+      playback_state: 'completed',
+    });
+    await el.updateComplete;
+
+    const root = el.shadowRoot!;
+    const btn = root.querySelector<HTMLButtonElement>('[data-discuss="msg_focus_1"]')!;
+    expect(btn.textContent?.trim()).toBe('Use for follow-up');
+    btn.click();
+    await el.updateComplete;
+
+    expect(root.querySelector('[data-in-focus]')?.textContent?.trim()).toBe('Using this reply');
+    expect(root.querySelector('[data-clear-focus]')?.textContent?.trim()).toBe('Clear');
+
+    // Refusal clears selection and renders polite status message without error banner.
+    sock.receive({
+      type: 'session.error',
+      code: 'focus_unavailable',
+      message: 'x',
+      recoverable: true,
+    });
+    await el.updateComplete;
+
+    expect(root.querySelector('[data-in-focus]')).toBeNull();
+    expect(btn.getAttribute('aria-pressed')).toBe('false');
+    const notice = root.querySelector<HTMLElement>('[data-focus-bar] [role="status"]')!;
+    expect(notice).not.toBeNull();
+    expect(notice.textContent?.trim()).toBe("Couldn't use this reply.");
+    expect(root.querySelector('.error-banner')).toBeNull();
   });
 });

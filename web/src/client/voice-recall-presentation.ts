@@ -188,13 +188,15 @@ export type StandaloneTurnReadMode =
 export function classifyStandaloneTurnRead(
   item: VoiceStandaloneTurnItem,
   replyCards: readonly ReplyCardMessage[],
-  isPlaying: boolean
+  isPlaying: boolean,
+  options?: { allowStreamingPrefix?: boolean }
 ): StandaloneTurnReadMode {
   const answer = item.answer;
   if (!answer) return { kind: 'standard' };
   const msg = answer.message;
   if (msg.state === 'access_changed') return { kind: 'spoken_summary' };
 
+  const allowStreamingPrefix = options?.allowStreamingPrefix ?? true;
   const sources = msg.sources ?? [];
   if (msg.state === 'verified' && sources.length === 1) {
     const src = sources[0];
@@ -206,9 +208,12 @@ export function classifyStandaloneTurnRead(
         if (assistantCaptions.length > 0) {
           const combined = assistantCaptions.map((c) => c.text).join(' ');
           const allFinal = assistantCaptions.every((c) => c.final);
+          if (!allowStreamingPrefix && !allFinal) {
+            return { kind: 'spoken_summary' };
+          }
           if (
             isIdenticalFullRead(card.summary, combined, {
-              streaming: isPlaying && !allFinal,
+              streaming: allowStreamingPrefix && isPlaying && !allFinal,
               attribution: { sender: card.sender, project: card.project },
             })
           ) {

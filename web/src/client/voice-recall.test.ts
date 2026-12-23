@@ -493,14 +493,16 @@ describe('VoiceController recall behaviour', () => {
     expect(again?.kind === 'standalone_turn' && again.answer?.message.state).toBe('access_changed');
   });
 
-  it('does not send when the recall subprotocol is not negotiated', async () => {
+  it('does not send focus, clear_focus, or ask_update when recall is not negotiated (mixed-version)', async () => {
     protocol = 'scion.voice.v1.feed';
     const c = harness();
     const s = await connect(c);
     c.askForUpdate('a1');
     c.focusCard('m1');
+    c.clearFocus();
     expect(s.actions()).toHaveLength(0);
     expect(c.getState().recallNegotiated).toBe(false);
+    expect(c.getState().focusedMessageId).toBeNull();
   });
 
   it('requests recall_focus_v1 in session.hello and blocks focus when Hub does not echo it', async () => {
@@ -563,8 +565,13 @@ describe('VoiceController recall behaviour', () => {
       recoverable: true,
     });
     expect(c.getState().focusedMessageId).toBeNull();
-    expect(c.getState().focusNotice).toContain('no longer available');
+    expect(c.getState().focusNotice).toBe("Couldn't use this reply.");
     expect(c.getState().error).toBeNull();
+    expect(c.getState().connectionState).toBe('connected');
+    expect(c.getState().playbackActive).toBe(false);
+    expect(c.getState().micState).toBe('mic_off');
+    const sentTypes = s.sent.map((raw) => (JSON.parse(raw) as { type: string }).type);
+    expect(sentTypes.filter((t) => t === 'input.start' || t === 'playback.ack')).toHaveLength(0);
     const actionsBeforeDismiss = s.actions().length;
     c.clearFocus();
     expect(c.getState().focusNotice).toBeNull();
@@ -586,7 +593,7 @@ describe('VoiceController recall behaviour', () => {
       message: 'x',
       recoverable: true,
     });
-    expect(c.getState().focusNotice).toContain('no longer available');
+    expect(c.getState().focusNotice).toBe("Couldn't use this reply.");
 
     // Focus another card so focusedMessageId is active right before drop.
     c.focusCard('m2');

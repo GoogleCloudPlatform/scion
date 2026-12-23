@@ -548,7 +548,7 @@ const MAX_ANSWER_SOURCES = 30;
 export const CHECKING_DEBOUNCE_MS = 300;
 /** A pending ask with no receipt this long becomes unknown (disabled, never resent). */
 export const ASK_PENDING_TIMEOUT_MS = 15_000;
-export const FOCUS_UNAVAILABLE_NOTICE = 'That conversation is no longer available.';
+export const FOCUS_UNAVAILABLE_NOTICE = "Couldn't use this reply.";
 const MAX_RECEIPTS = 30;
 const MAX_PLAYBACK_MESSAGE_IDS = 100;
 /** Bounded local PCM ring buffer (~5s at 20ms/frame) during WS connect setup. */
@@ -1863,17 +1863,22 @@ export class VoiceController {
   }
 
   /**
-   * Card-local Stop: interrupts ONLY this reply card's playback.
-   * Never dismisses queued cards, never aborts unrelated recall lookups,
-   * and never changes microphone state.
+   * Card-local Stop: interrupts ONLY this reply card's playback (or an active
+   * exact-read playback targeting this card). Never dismisses queued cards,
+   * never aborts unrelated recall lookups, and never changes microphone state.
    */
-  stopCardPlayback(messageId: string, reason = 'user_stop'): void {
+  stopCardPlayback(
+    messageId: string,
+    reason = 'user_stop',
+    options?: { isFullReadTarget?: boolean }
+  ): void {
     let changed = false;
-    if (
+    const isCardReplyPlayback =
       this.playbackActive &&
       this.activePlaybackKind === 'reply' &&
-      this.activePlaybackMessageIds.includes(messageId)
-    ) {
+      this.activePlaybackMessageIds.includes(messageId);
+    const isExactReadPlayback = Boolean(this.playbackActive && options?.isFullReadTarget);
+    if (isCardReplyPlayback || isExactReadPlayback) {
       this.interruptPlayback(reason, false);
       changed = true;
     }
