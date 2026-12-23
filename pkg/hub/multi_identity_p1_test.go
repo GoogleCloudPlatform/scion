@@ -331,7 +331,11 @@ func TestMultiIdentityP1_V2_1_RefreshHubTokensAndGEExchange(t *testing.T) {
 	// 2. GEExchangeService.Exchange propagates lid/lemail/lhd and keeps auth_time == 0.
 	resolver := NewGoogleIdentityResolver(st, st, func(context.Context, string) bool { return true }, func(context.Context, string) string { return store.UserRoleMember }, nil)
 	geSvc := NewGEExchangeService(
-		GEGoogleExchangeConfig{TokenTTL: 15 * time.Minute},
+		GEGoogleExchangeConfig{
+			Enabled:          true,
+			AllowedClientIDs: []string{"test-client-id"},
+			TokenTTL:         15 * time.Minute,
+		},
 		&miTestGoogleValidator{identity: &ValidatedGoogleIdentity{
 			Subject:        "sub-ge-v2-1",
 			Issuer:         googleCanonicalIssuer,

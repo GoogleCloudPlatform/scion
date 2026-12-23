@@ -581,7 +581,7 @@ func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
 	storedRole := ""
 	var user *store.User
 	if s.store != nil {
-		u, err := s.store.GetUser(r.Context(), claims.UserID)
+		u, err := checkUserAccount(r.Context(), s.store, PrincipalContext{Kind: PrincipalKindUser, ID: claims.UserID})
 		switch refusal := classifyUserAccount(u, err); refusal {
 		case accountAllowed:
 			user = u

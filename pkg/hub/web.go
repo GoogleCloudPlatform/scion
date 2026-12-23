@@ -4202,7 +4202,7 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 				// Authoritative lookup by immutable session user ID (not email).
 				// This ensures email changes or duplicates cannot resolve the
 				// wrong account.
-				u, err := ws.store.GetUser(r.Context(), uid)
+				u, err := checkUserAccount(r.Context(), ws.store, PrincipalContext{Kind: PrincipalKindUser, ID: uid})
 				switch refusal := classifyUserAccount(u, err); refusal {
 				case accountAllowed:
 					storedRole = u.Role
