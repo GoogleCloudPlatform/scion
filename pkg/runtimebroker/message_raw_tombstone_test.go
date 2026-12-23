@@ -50,6 +50,10 @@ func (m *recordingMessageManager) Message(ctx context.Context, agentID, projectI
 	return nil
 }
 
+func (m *recordingMessageManager) Interrupt(ctx context.Context, agentID, projectID string, cancelStatusRelay bool) error {
+	return nil
+}
+
 func (m *recordingMessageManager) SendKeys(ctx context.Context, projectID, agentSlug, expectedAgentID, keys string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

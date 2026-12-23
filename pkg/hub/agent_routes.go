@@ -69,6 +69,7 @@ const (
 	AgentRouteActionRevert              AgentSubRouteID = "agents.action.revert"
 	AgentRouteActionRestart             AgentSubRouteID = "agents.action.restart"
 	AgentRouteActionMessage             AgentSubRouteID = "agents.action.message"
+	AgentRouteActionInterrupt           AgentSubRouteID = "agents.action.interrupt"
 	AgentRouteActionExec                AgentSubRouteID = "agents.action.exec"
 	AgentRouteActionRestore             AgentSubRouteID = "agents.action.restore"
 	AgentRouteActionEnv                 AgentSubRouteID = "agents.action.env"
@@ -119,6 +120,7 @@ const (
 	ProjectAgentRouteActionRevert      AgentSubRouteID = "projects.agents.action.revert"
 	ProjectAgentRouteActionRestart     AgentSubRouteID = "projects.agents.action.restart"
 	ProjectAgentRouteActionMessage     AgentSubRouteID = "projects.agents.action.message"
+	ProjectAgentRouteActionInterrupt   AgentSubRouteID = "projects.agents.action.interrupt"
 	ProjectAgentRouteActionExec        AgentSubRouteID = "projects.agents.action.exec"
 	ProjectAgentRouteActionRestore     AgentSubRouteID = "projects.agents.action.restore"
 	ProjectAgentRouteActionEnv         AgentSubRouteID = "projects.agents.action.env"
@@ -248,6 +250,7 @@ const (
 	opAgentMetricsRead                  authzop.OperationID = "agent.metrics.read"
 	opAgentKeys                         authzop.OperationID = "agent.lifecycle.keys"
 	opAgentActionMessage                authzop.OperationID = "agent.action.message"
+	opAgentActionInterrupt              authzop.OperationID = "agent.action.interrupt"
 	opAgentPortList                     authzop.OperationID = "agent.port.list"
 	opAgentPortRegister                 authzop.OperationID = "agent.port.register"
 	opAgentPortTunnel                   authzop.OperationID = "agent.port.tunnel"
@@ -334,6 +337,7 @@ var agentSubRouteTable = []agentSubRouteRow{
 	{id: AgentRouteActionRevert, form: agentFormByID, segs: []string{"revert"}, ops: postOp(opAgentLifecycleControl)},
 	{id: AgentRouteActionRestart, form: agentFormByID, segs: []string{"restart"}, ops: postOp(opAgentLifecycleControl)},
 	{id: AgentRouteActionMessage, form: agentFormByID, segs: []string{"message"}, ops: postOp(opAgentActionMessage)},
+	{id: AgentRouteActionInterrupt, form: agentFormByID, segs: []string{"interrupt"}, ops: postOp(opAgentActionInterrupt)},
 	{id: AgentRouteActionExec, form: agentFormByID, segs: []string{"exec"}, ops: postOp(opAgentExec)},
 	{id: AgentRouteActionRestore, form: agentFormByID, segs: []string{"restore"}, ops: postOp(opAgentLifecycleRestore)},
 	{id: AgentRouteActionEnv, form: agentFormByID, segs: []string{"env"}, ops: postOp(opAgentEnv)},
@@ -413,6 +417,7 @@ var agentSubRouteTable = []agentSubRouteRow{
 	{id: ProjectAgentRouteActionRevert, form: agentFormProject, segs: []string{"revert"}, ops: postOp(opAgentLifecycleControl)},
 	{id: ProjectAgentRouteActionRestart, form: agentFormProject, segs: []string{"restart"}, ops: postOp(opAgentLifecycleControl)},
 	{id: ProjectAgentRouteActionMessage, form: agentFormProject, segs: []string{"message"}, ops: postOp(opAgentActionMessage)},
+	{id: ProjectAgentRouteActionInterrupt, form: agentFormProject, segs: []string{"interrupt"}, ops: postOp(opAgentActionInterrupt)},
 	{id: ProjectAgentRouteActionExec, form: agentFormProject, segs: []string{"exec"}, ops: postOp(opAgentExec)},
 	{id: ProjectAgentRouteActionRestore, form: agentFormProject, segs: []string{"restore"}, ops: postOp(opAgentLifecycleRestore)},
 	{id: ProjectAgentRouteActionEnv, form: agentFormProject, segs: []string{"env"}, ops: postOp(opAgentEnv)},

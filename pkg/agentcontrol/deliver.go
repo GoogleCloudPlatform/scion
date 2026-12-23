@@ -72,6 +72,7 @@ const (
 	OpInterruptPaste  = string(tmuxdeliver.OpInterruptPaste)
 	OpSubmitOnly      = string(tmuxdeliver.OpSubmitOnly)
 	OpInterruptSubmit = string(tmuxdeliver.OpInterruptSubmit)
+	OpInterruptOnly   = string(tmuxdeliver.OpInterruptOnly)
 )
 
 // ExtraSubmits is the request's extra-submit block.
@@ -94,39 +95,41 @@ type ReadySpec struct {
 // The broker sends it to the hub's /deliver endpoint; the hub overwrites
 // BrokerID and NotAfterUnixMS and forwards it to the agent.
 type DeliverRequest struct {
-	V              int           `json:"v"`
-	DeliveryID     string        `json:"delivery_id"`
-	BrokerID       string        `json:"broker_id"`
-	MessageIDs     []string      `json:"message_ids"`
-	Op             string        `json:"op"`
-	Text           *string       `json:"text,omitempty"`
-	InterruptKeys  []string      `json:"interrupt_keys,omitempty"`
-	DeadlineMS     int64         `json:"deadline_ms"`
-	NotAfterUnixMS int64         `json:"not_after_unix_ms"`
-	SubmitKeys     []string      `json:"submit_keys"`
-	ExtraSubmits   *ExtraSubmits `json:"extra_submits,omitempty"`
-	Ready          *ReadySpec    `json:"ready,omitempty"`
+	V                 int           `json:"v"`
+	DeliveryID        string        `json:"delivery_id"`
+	BrokerID          string        `json:"broker_id"`
+	MessageIDs        []string      `json:"message_ids"`
+	Op                string        `json:"op"`
+	Text              *string       `json:"text,omitempty"`
+	InterruptKeys     []string      `json:"interrupt_keys,omitempty"`
+	DeadlineMS        int64         `json:"deadline_ms"`
+	NotAfterUnixMS    int64         `json:"not_after_unix_ms"`
+	SubmitKeys        []string      `json:"submit_keys"`
+	ExtraSubmits      *ExtraSubmits `json:"extra_submits,omitempty"`
+	Ready             *ReadySpec    `json:"ready,omitempty"`
+	CancelStatusRelay bool          `json:"cancel_status_relay,omitempty"`
 }
 
 // Fields a FieldError names.
 const (
-	FieldBody          = "body"
-	FieldV             = "v"
-	FieldDeliveryID    = "delivery_id"
-	FieldBrokerID      = "broker_id"
-	FieldMessageIDs    = "message_ids"
-	FieldOp            = "op"
-	FieldText          = "text"
-	FieldInterruptKeys = tmuxdeliver.FieldInterruptKeys
-	FieldDeadlineMS    = "deadline_ms"
-	FieldNotAfter      = "not_after_unix_ms"
-	FieldSubmitKeys    = tmuxdeliver.FieldSubmitKeys
-	FieldExtraSubmits  = tmuxdeliver.FieldExtraSubmits
-	FieldExtraDelay    = tmuxdeliver.FieldExtraSubmitDelay
-	FieldReady         = "ready"
-	FieldReadyStrategy = tmuxdeliver.FieldReadyStrategy
-	FieldReadySettle   = tmuxdeliver.FieldReadySettle
-	FieldReadyTimeout  = tmuxdeliver.FieldReadyTimeout
+	FieldBody              = "body"
+	FieldV                 = "v"
+	FieldDeliveryID        = "delivery_id"
+	FieldBrokerID          = "broker_id"
+	FieldMessageIDs        = "message_ids"
+	FieldOp                = "op"
+	FieldText              = "text"
+	FieldInterruptKeys     = tmuxdeliver.FieldInterruptKeys
+	FieldDeadlineMS        = "deadline_ms"
+	FieldNotAfter          = "not_after_unix_ms"
+	FieldSubmitKeys        = tmuxdeliver.FieldSubmitKeys
+	FieldExtraSubmits      = tmuxdeliver.FieldExtraSubmits
+	FieldExtraDelay        = tmuxdeliver.FieldExtraSubmitDelay
+	FieldReady             = "ready"
+	FieldReadyStrategy     = tmuxdeliver.FieldReadyStrategy
+	FieldReadySettle       = tmuxdeliver.FieldReadySettle
+	FieldReadyTimeout      = tmuxdeliver.FieldReadyTimeout
+	FieldCancelStatusRelay = "cancel_status_relay"
 )
 
 // FieldError reports the first request field that is malformed or outside
@@ -224,28 +227,35 @@ func (r *DeliverRequest) validateCommon() error {
 	if !ValidID(r.DeliveryID) {
 		return &FieldError{Field: FieldDeliveryID}
 	}
-	if len(r.MessageIDs) == 0 {
-		return &FieldError{Field: FieldMessageIDs}
-	}
-	if len(r.MessageIDs) > MaxDeliverMessageIDs {
-		return &SizeError{Field: FieldMessageIDs}
-	}
-	seen := make(map[string]struct{}, len(r.MessageIDs))
-	for _, id := range r.MessageIDs {
-		if !ValidID(id) {
+	if r.Op == OpInterruptOnly {
+		if len(r.MessageIDs) > 0 {
 			return &FieldError{Field: FieldMessageIDs}
 		}
-		if _, dup := seen[id]; dup {
+	} else {
+		if len(r.MessageIDs) == 0 {
 			return &FieldError{Field: FieldMessageIDs}
 		}
-		seen[id] = struct{}{}
+		if len(r.MessageIDs) > MaxDeliverMessageIDs {
+			return &SizeError{Field: FieldMessageIDs}
+		}
+		seen := make(map[string]struct{}, len(r.MessageIDs))
+		for _, id := range r.MessageIDs {
+			if !ValidID(id) {
+				return &FieldError{Field: FieldMessageIDs}
+			}
+			if _, dup := seen[id]; dup {
+				return &FieldError{Field: FieldMessageIDs}
+			}
+			seen[id] = struct{}{}
+		}
 	}
 	op := tmuxdeliver.Op(r.Op)
 	if !op.Valid() {
 		return &FieldError{Field: FieldOp}
 	}
 	pastes := op == tmuxdeliver.OpPaste || op == tmuxdeliver.OpInterruptPaste
-	interrupts := op == tmuxdeliver.OpInterruptPaste || op == tmuxdeliver.OpInterruptSubmit
+	interrupts := op == tmuxdeliver.OpInterruptPaste || op == tmuxdeliver.OpInterruptSubmit || op == tmuxdeliver.OpInterruptOnly
+	submits := op != tmuxdeliver.OpInterruptOnly
 	if pastes {
 		if r.Text == nil || *r.Text == "" {
 			return &FieldError{Field: FieldText}
@@ -269,11 +279,18 @@ func (r *DeliverRequest) validateCommon() error {
 	if r.DeadlineMS <= 0 || time.Duration(r.DeadlineMS)*time.Millisecond > MaxDeliverDeadline {
 		return &FieldError{Field: FieldDeadlineMS}
 	}
-	if len(r.SubmitKeys) == 0 {
+	if submits {
+		if len(r.SubmitKeys) == 0 {
+			return &FieldError{Field: FieldSubmitKeys}
+		}
+		if err := tmuxdeliver.CheckKeys(FieldSubmitKeys, r.SubmitKeys); err != nil {
+			return &FieldError{Field: FieldSubmitKeys}
+		}
+	} else if len(r.SubmitKeys) > 0 {
 		return &FieldError{Field: FieldSubmitKeys}
 	}
-	if err := tmuxdeliver.CheckKeys(FieldSubmitKeys, r.SubmitKeys); err != nil {
-		return &FieldError{Field: FieldSubmitKeys}
+	if r.CancelStatusRelay && op != tmuxdeliver.OpInterruptOnly {
+		return &FieldError{Field: FieldCancelStatusRelay}
 	}
 	if r.ExtraSubmits != nil {
 		if !pastes {

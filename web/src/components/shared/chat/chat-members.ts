@@ -242,6 +242,11 @@ export interface ChatAgentMember {
    * undefined" has to be assignable for that to typecheck.
    */
   canAttach?: boolean | undefined;
+  /**
+   * Whether the viewer may send a message-free interrupt to this agent, as
+   * decided by the Hub. Fails closed (only explicit `true` enables Interrupt).
+   */
+  canInterrupt?: boolean | undefined;
   /** Resolved Hub-managed agent avatar assignment when Hub agent avatars are enabled. */
   avatar?: ResolvedAgentAvatar | undefined;
 }
@@ -299,6 +304,10 @@ export class ScionChatMembers extends LitElement {
    */
   @property({ attribute: false })
   participantAgentIds: ReadonlySet<string> | null = null;
+
+  /** Agent IDs currently with an interrupt request in flight. */
+  @property({ attribute: false })
+  interruptingAgentIds: ReadonlySet<string> | null = null;
 
   /** True when the active conversation is a group conversation (not a DM or none). */
   @property({ type: Boolean })
@@ -1066,8 +1075,20 @@ export class ScionChatMembers extends LitElement {
     return this.agents.some((a) => a.id === peerId);
   }
 
+  private canInterruptAgent(peerId: string): boolean {
+    const agent = this.agents.find((a) => a.id === peerId);
+    if (!agent) return false;
+    return (
+      agent.phase === 'running' && agent.activity !== 'initializing' && agent.canInterrupt === true
+    );
+  }
+
   private hasMemberMenuActions(peerId: string): boolean {
-    return this.canMarkUnread(peerId) || this.canRemoveAgentParticipant(peerId);
+    return (
+      this.canMarkUnread(peerId) ||
+      this.canInterruptAgent(peerId) ||
+      this.canRemoveAgentParticipant(peerId)
+    );
   }
 
   private handleContextMenu(e: MouseEvent, peerId: string): void {
@@ -1108,6 +1129,16 @@ export class ScionChatMembers extends LitElement {
         run: () => void this.handleMarkUnread(peerId),
       });
     }
+    if (this.canInterruptAgent(peerId)) {
+      const inFlight = Boolean(this.interruptingAgentIds?.has(peerId));
+      actions.push({
+        id: 'interrupt',
+        label: 'Interrupt',
+        icon: 'slash-circle',
+        disabled: inFlight,
+        run: () => this.handleInterruptAgent(peerId),
+      });
+    }
     if (this.canRemoveAgentParticipant(peerId)) {
       actions.push({
         id: 'remove-participant',
@@ -1118,6 +1149,23 @@ export class ScionChatMembers extends LitElement {
       });
     }
     return actions;
+  }
+
+  private handleInterruptAgent(peerId: string): void {
+    this.contextMenuTarget = null;
+    if (this.interruptingAgentIds?.has(peerId)) return;
+    const agent = this.agents.find((a) => a.id === peerId);
+    this.dispatchEvent(
+      new CustomEvent('member-interrupt', {
+        detail: {
+          agentId: peerId,
+          displayName: agent?.displayName || '',
+          slug: agent?.slug || '',
+        },
+        bubbles: true,
+        composed: true,
+      })
+    );
   }
 
   private handleRemoveParticipant(peerId: string): void {

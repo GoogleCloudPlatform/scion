@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/log"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/rootexec"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/statusrelay"
 	"github.com/spf13/cobra"
 )
 
@@ -40,11 +41,12 @@ const (
 )
 
 var (
-	deliverRunnerFn = func() tmuxdeliver.Runner { return &sciontoolTmuxRunner{} }
-	deliverNowFn    func() time.Time
-	deliverSleepFn  func(context.Context, time.Duration) bool
-	deliverLockPath string
-	deliverIsBusyFn func() bool
+	deliverRunnerFn            = func() tmuxdeliver.Runner { return &sciontoolTmuxRunner{} }
+	deliverNowFn               func() time.Time
+	deliverSleepFn             func(context.Context, time.Duration) bool
+	deliverLockPath            string
+	deliverIsBusyFn            func() bool
+	deliverStatusRelaySockPath string
 )
 
 type deliverCapabilities struct {
@@ -55,13 +57,15 @@ type deliverCapabilities struct {
 }
 
 var (
-	deliverCapabilitiesFlag bool
-	deliverMessageIDs       []string
-	deliverInterrupt        bool
-	deliverNoReadyWait      bool
-	deliverDeadline         time.Duration
-	deliverSpecJSON         string
-	deliverInterruptKeys    []string
+	deliverCapabilitiesFlag  bool
+	deliverMessageIDs        []string
+	deliverInterrupt         bool
+	deliverInterruptOnly     bool
+	deliverCancelStatusRelay bool
+	deliverNoReadyWait       bool
+	deliverDeadline          time.Duration
+	deliverSpecJSON          string
+	deliverInterruptKeys     []string
 )
 
 var deliverCmd = &cobra.Command{
@@ -78,6 +82,8 @@ func init() {
 	deliverCmd.Flags().BoolVar(&deliverCapabilitiesFlag, "capabilities", false, "Print supported delivery capabilities as JSON and exit")
 	deliverCmd.Flags().StringArrayVar(&deliverMessageIDs, "message-id", nil, "Hub message ID(s) carried in this delivery (informational)")
 	deliverCmd.Flags().BoolVar(&deliverInterrupt, "interrupt", false, "Send interrupt keys before pasting")
+	deliverCmd.Flags().BoolVar(&deliverInterruptOnly, "interrupt-only", false, "Send interrupt keys only without pasting text or sending submit keys")
+	deliverCmd.Flags().BoolVar(&deliverCancelStatusRelay, "cancel-status-relay", false, "Cancel pending debounced statusrelay updates after --interrupt-only succeeds")
 	deliverCmd.Flags().BoolVar(&deliverNoReadyWait, "no-ready-wait", false, "Skip the readiness wait before pasting when verify=none (ignored when verify=hook)")
 	deliverCmd.Flags().DurationVar(&deliverDeadline, "deadline", 0, "Overall deadline for readiness, paste, and confirmation (0 derives from the resolved delivery/ready spec)")
 	deliverCmd.Flags().StringVar(&deliverSpecJSON, "spec-json", "", "JSON override for the delivery spec (same schema as SCION_HARNESS_DELIVERY)")
@@ -110,6 +116,61 @@ func runDeliver(cmd *cobra.Command, _ []string) error {
 
 	spec, err := resolveDeliverVerifiedSpec(os.Getenv, deliverSpecJSON, deliverInterruptKeys)
 	if err != nil {
+		return err
+	}
+
+	if deliverInterruptOnly {
+		deadline := deliverDeadline
+		if deadline <= 0 {
+			deadline = defaultDeliverDeadline
+		}
+		ctx, cancel := context.WithTimeout(cmd.Context(), deadline)
+		defer cancel()
+
+		var res tmuxdeliver.Result
+		if spec.Disabled {
+			res = tmuxdeliver.Result{
+				V:       1,
+				Outcome: tmuxdeliver.OutcomeDisabled,
+				Stage:   "interrupt",
+			}
+		} else {
+			treq := tmuxdeliver.Request{
+				Op:            tmuxdeliver.OpInterruptOnly,
+				InterruptKeys: spec.InterruptKeys,
+			}
+			if err := tmuxdeliver.Deliver(ctx, deliverRunnerFn(), treq); err != nil {
+				res = tmuxdeliver.Result{
+					V:        1,
+					Outcome:  tmuxdeliver.OutcomePasteFailed,
+					Stage:    "interrupt",
+					Attempts: 1,
+				}
+			} else {
+				if deliverCancelStatusRelay {
+					sockPath := deliverStatusRelaySockPath
+					if sockPath == "" {
+						if home, err := os.UserHomeDir(); err == nil && home != "" {
+							sockPath = statusrelay.SocketPath(home)
+						}
+					}
+					if sockPath != "" {
+						statusrelay.SendCancel(sockPath, state.ActivityIdle)
+					}
+				}
+				res = tmuxdeliver.Result{
+					V:        1,
+					Outcome:  tmuxdeliver.OutcomeDelivered,
+					Stage:    "interrupt",
+					Attempts: 1,
+				}
+			}
+		}
+		b, err := json.Marshal(res)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), string(b))
 		return err
 	}
 

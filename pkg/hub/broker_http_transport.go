@@ -35,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/agentinterrupt"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -622,6 +623,37 @@ func (t *brokerHTTPTransport) MessageAgent(ctx context.Context, brokerID, broker
 		return fmt.Errorf("failed to send request: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 400 {
+		return brokerHTTPError(brokerID, resp)
+	}
+	return nil
+}
+
+func (t *brokerHTTPTransport) InterruptAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, cancelStatusRelay bool) error {
+	endpoint := fmt.Sprintf("%s/api/v1/agents/%s/interrupt", strings.TrimSuffix(brokerEndpoint, "/"), url.PathEscape(agentID))
+	if projectID != "" {
+		endpoint += "?projectId=" + url.QueryEscape(projectID)
+	}
+	endpoint = withRecordedRuntimeURL(ctx, endpoint)
+
+	body, err := json.Marshal(struct {
+		ProjectID         string `json:"project_id,omitempty"`
+		CancelStatusRelay bool   `json:"cancel_status_relay,omitempty"`
+	}{
+		ProjectID:         projectID,
+		CancelStatusRelay: cancelStatusRelay,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to marshal interrupt request: %w", err)
+	}
+	resp, err := t.doRequest(ctx, brokerID, http.MethodPost, endpoint, body)
+	if err != nil {
+		return fmt.Errorf("failed to send interrupt request: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusUnprocessableEntity {
+		return fmt.Errorf("%w: %w", agentinterrupt.ErrUnsupported, brokerHTTPError(brokerID, resp))
+	}
 	if resp.StatusCode >= 400 {
 		return brokerHTTPError(brokerID, resp)
 	}

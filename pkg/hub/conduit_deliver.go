@@ -153,52 +153,58 @@ func (s *Server) handleBrokerAgentDeliver(w http.ResponseWriter, r *http.Request
 	log := s.messageLog.With("broker_id", brokerID, "agent_id", agent.ID, "project_id", agent.ProjectID,
 		"delivery_id", req.DeliveryID, "messages", len(req.MessageIDs), "op", req.Op, "bytes", deliverTextBytes(req))
 
-	bind, err := s.store.BindMessageDelivery(ctx, agent.ID, req.DeliveryID, req.MessageIDs, sent)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		log.Warn("message delivery refused: a message row is missing or addressed to another agent")
-		writeDeliverAnswer(w, http.StatusBadRequest, agentcontrol.DeliverResponse{Outcome: agentcontrol.OutcomeInvalid, Reason: agentcontrol.ReasonHubRejected, Field: agentcontrol.FieldMessageIDs})
-		return
-	case errors.Is(err, store.ErrDeliveryContended):
-		// Nothing was bound and nothing sent: the broker may retry.
-		log.Warn("message delivery bind contended")
-		writeDeliverAnswer(w, http.StatusServiceUnavailable, agentcontrol.DeliverResponse{Outcome: deliverOutcomeNotReached})
-		return
-	case err != nil:
-		writeErrorFromErr(w, err, "")
-		return
-	}
-	switch bind.Result {
-	case store.DeliveryConflict:
-		log.Warn("message delivery refused: rows bound to another delivery or past delivering")
-		writeDeliverAnswer(w, http.StatusConflict, agentcontrol.DeliverResponse{Outcome: agentcontrol.OutcomeBound})
-		return
-	case store.DeliveryInFlight:
-		// Another call holds this delivery (a duplicate, or a call on
-		// another hub replica). Only the call that bound the rows may call
-		// the agent, unbind or finish them; a duplicate must never get an
-		// answer that lets the broker retry or fall back to exec, since
-		// the owner may be pasting right now (review R1).
-		// The answer is in_flight, not the agent's in_progress: the
-		// broker neither falls back nor reports a failure for it, since
-		// the owner is still responsible for the rows (review FV1-N1).
-		log.Warn("message delivery refused: the same delivery is already in flight")
-		writeDeliverAnswer(w, http.StatusConflict, agentcontrol.DeliverResponse{Outcome: agentcontrol.OutcomeInFlight})
-		return
-	case store.DeliveryReplay:
-		resp, derr := agentcontrol.DecodeDeliverResponse([]byte(bind.Outcome))
-		if derr != nil {
-			resp = agentcontrol.DeliverResponse{Outcome: agentcontrol.OutcomePartial, Stage: "unknown"}
+	isInterruptOnly := req.Op == agentcontrol.OpInterruptOnly
+
+	if !isInterruptOnly {
+		bind, err := s.store.BindMessageDelivery(ctx, agent.ID, req.DeliveryID, req.MessageIDs, sent)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			log.Warn("message delivery refused: a message row is missing or addressed to another agent")
+			writeDeliverAnswer(w, http.StatusBadRequest, agentcontrol.DeliverResponse{Outcome: agentcontrol.OutcomeInvalid, Reason: agentcontrol.ReasonHubRejected, Field: agentcontrol.FieldMessageIDs})
+			return
+		case errors.Is(err, store.ErrDeliveryContended):
+			// Nothing was bound and nothing sent: the broker may retry.
+			log.Warn("message delivery bind contended")
+			writeDeliverAnswer(w, http.StatusServiceUnavailable, agentcontrol.DeliverResponse{Outcome: deliverOutcomeNotReached})
+			return
+		case err != nil:
+			writeErrorFromErr(w, err, "")
+			return
 		}
-		resp.Replayed = true
-		log.Info("message delivery replayed from the stored outcome", "outcome", resp.Outcome)
-		writeDeliverAnswer(w, http.StatusOK, resp)
-		return
+		switch bind.Result {
+		case store.DeliveryConflict:
+			log.Warn("message delivery refused: rows bound to another delivery or past delivering")
+			writeDeliverAnswer(w, http.StatusConflict, agentcontrol.DeliverResponse{Outcome: agentcontrol.OutcomeBound})
+			return
+		case store.DeliveryInFlight:
+			// Another call holds this delivery (a duplicate, or a call on
+			// another hub replica). Only the call that bound the rows may call
+			// the agent, unbind or finish them; a duplicate must never get an
+			// answer that lets the broker retry or fall back to exec, since
+			// the owner may be pasting right now (review R1).
+			// The answer is in_flight, not the agent's in_progress: the
+			// broker neither falls back nor reports a failure for it, since
+			// the owner is still responsible for the rows (review FV1-N1).
+			log.Warn("message delivery refused: the same delivery is already in flight")
+			writeDeliverAnswer(w, http.StatusConflict, agentcontrol.DeliverResponse{Outcome: agentcontrol.OutcomeInFlight})
+			return
+		case store.DeliveryReplay:
+			resp, derr := agentcontrol.DecodeDeliverResponse([]byte(bind.Outcome))
+			if derr != nil {
+				resp = agentcontrol.DeliverResponse{Outcome: agentcontrol.OutcomePartial, Stage: "unknown"}
+			}
+			resp.Replayed = true
+			log.Info("message delivery replayed from the stored outcome", "outcome", resp.Outcome)
+			writeDeliverAnswer(w, http.StatusOK, resp)
+			return
+		}
 	}
 
 	payload, err := json.Marshal(req)
 	if err != nil {
-		s.unbindDelivery(r, req)
+		if !isInterruptOnly {
+			s.unbindDelivery(r, req)
+		}
 		writeErrorFromErr(w, err, "")
 		return
 	}
@@ -206,7 +212,9 @@ func (s *Server) handleBrokerAgentDeliver(w http.ResponseWriter, r *http.Request
 	latency := time.Since(sent)
 	if err != nil {
 		if errors.Is(err, router.ErrNoSession) {
-			s.unbindDeliveryWithProof(r, req, store.MessageNotReachedNoSession)
+			if !isInterruptOnly {
+				s.unbindDeliveryWithProof(r, req, store.MessageNotReachedNoSession)
+			}
 			log.Info("message delivery not reached", "latency_ms", latency.Milliseconds(), "advertised", true, "reason", agentcontrol.ReasonNoSession)
 			writeDeliverAnswer(w, http.StatusServiceUnavailable, agentcontrol.DeliverResponse{
 				Outcome: deliverOutcomeNotReached,
@@ -215,7 +223,9 @@ func (s *Server) handleBrokerAgentDeliver(w http.ResponseWriter, r *http.Request
 			return
 		}
 		if errors.Is(err, ErrAgentControlNotAdvertised) {
-			s.unbindDelivery(r, req)
+			if !isInterruptOnly {
+				s.unbindDelivery(r, req)
+			}
 			log.Info("message delivery not reached", "latency_ms", latency.Milliseconds(), "advertised", false, "reason", agentcontrol.ReasonNotAdvertised)
 			writeDeliverAnswer(w, http.StatusServiceUnavailable, agentcontrol.DeliverResponse{
 				Outcome: deliverOutcomeNotReached,
@@ -224,7 +234,9 @@ func (s *Server) handleBrokerAgentDeliver(w http.ResponseWriter, r *http.Request
 			return
 		}
 		// A timeout or a drop after send: the paste may have happened.
-		s.finishDelivery(r, req, store.MessageDispatchPartial, staleDeliveryOutcome)
+		if !isInterruptOnly {
+			s.finishDelivery(r, req, store.MessageDispatchPartial, staleDeliveryOutcome)
+		}
 		log.Warn("message delivery outcome unknown", "latency_ms", latency.Milliseconds(), "error", err)
 		writeDeliverAnswer(w, http.StatusGatewayTimeout, agentcontrol.DeliverResponse{Outcome: deliverOutcomeUnknown})
 		return
@@ -248,39 +260,45 @@ func (s *Server) handleBrokerAgentDeliver(w http.ResponseWriter, r *http.Request
 			}
 		}
 	}
-	switch {
-	case status == http.StatusOK && derr == nil && resp.Outcome == agentcontrol.OutcomeDelivered:
-		s.finishDelivery(r, req, store.MessageDispatchDelivered, storedOutcome(resp))
-		s.resetReadinessStreak(r.Context(), agent.ID)
-	case status == http.StatusOK && derr == nil && resp.Outcome == agentcontrol.OutcomeUnconfirmed:
-		s.finishDelivery(r, req, store.MessageDispatchPartial, storedOutcome(resp))
-		s.resetReadinessStreak(r.Context(), agent.ID)
-	case status == http.StatusOK && derr == nil && resp.Outcome == agentcontrol.OutcomePartial,
-		status == http.StatusConflict && resp.Outcome == agentcontrol.OutcomeInProgress:
-		s.finishDelivery(r, req, store.MessageDispatchPartial, storedOutcome(agentcontrol.DeliverResponse{Outcome: agentcontrol.OutcomePartial, Stage: resp.Stage}))
-		if status == http.StatusOK && derr == nil && resp.Outcome == agentcontrol.OutcomePartial {
+	if !isInterruptOnly {
+		switch {
+		case status == http.StatusOK && derr == nil && resp.Outcome == agentcontrol.OutcomeDelivered:
+			s.finishDelivery(r, req, store.MessageDispatchDelivered, storedOutcome(resp))
 			s.resetReadinessStreak(r.Context(), agent.ID)
+		case status == http.StatusOK && derr == nil && resp.Outcome == agentcontrol.OutcomeUnconfirmed:
+			s.finishDelivery(r, req, store.MessageDispatchPartial, storedOutcome(resp))
+			s.resetReadinessStreak(r.Context(), agent.ID)
+		case status == http.StatusOK && derr == nil && resp.Outcome == agentcontrol.OutcomePartial,
+			status == http.StatusConflict && resp.Outcome == agentcontrol.OutcomeInProgress:
+			s.finishDelivery(r, req, store.MessageDispatchPartial, storedOutcome(agentcontrol.DeliverResponse{Outcome: agentcontrol.OutcomePartial, Stage: resp.Stage}))
+			if status == http.StatusOK && derr == nil && resp.Outcome == agentcontrol.OutcomePartial {
+				s.resetReadinessStreak(r.Context(), agent.ID)
+			}
+		case status == http.StatusUnprocessableEntity && derr == nil && resp.Outcome == agentcontrol.OutcomeNotReady:
+			// Harness did not become ready within the readiness window; nothing
+			// was pasted. Unbind and place the rows in the P2A ready hold so they
+			// redrive once readiness/activity changes or after backoff (design
+			// §3.2, §3.3, ptone/scion#11062).
+			s.unbindDelivery(r, req)
+			if s.holdDeliveryAwaitingReady(r, agent.ID, agent.RunID, agent.ProjectID, brokerID, req.MessageIDs, resp.ReadyDiag) {
+				resp.Held = true
+			}
+		case status == http.StatusConflict && resp.Outcome == agentcontrol.OutcomeBusy,
+			status == http.StatusBadRequest, status == http.StatusNotFound, status == http.StatusRequestTimeout,
+			status == http.StatusRequestEntityTooLarge, status == http.StatusUnprocessableEntity,
+			status == http.StatusTooManyRequests, status == http.StatusNotImplemented, status == http.StatusServiceUnavailable:
+			// Nothing was pasted: the broker may retry or use exec.
+			s.unbindDelivery(r, req)
+		default:
+			// Anything else, including a 200 that is not a valid answer, may
+			// have pasted: never read as success, never re-driven.
+			s.finishDelivery(r, req, store.MessageDispatchPartial, staleDeliveryOutcome)
+			log.Warn("message delivery answered unexpectedly", "status", status, "latency_ms", latency.Milliseconds())
+			writeDeliverAnswer(w, http.StatusBadGateway, agentcontrol.DeliverResponse{Outcome: deliverOutcomeUnknown})
+			return
 		}
-	case status == http.StatusUnprocessableEntity && derr == nil && resp.Outcome == agentcontrol.OutcomeNotReady:
-		// Harness did not become ready within the readiness window; nothing
-		// was pasted. Unbind and place the rows in the P2A ready hold so they
-		// redrive once readiness/activity changes or after backoff (design
-		// §3.2, §3.3, ptone/scion#11062).
-		s.unbindDelivery(r, req)
-		if s.holdDeliveryAwaitingReady(r, agent.ID, agent.RunID, agent.ProjectID, brokerID, req.MessageIDs, resp.ReadyDiag) {
-			resp.Held = true
-		}
-	case status == http.StatusConflict && resp.Outcome == agentcontrol.OutcomeBusy,
-		status == http.StatusBadRequest, status == http.StatusNotFound, status == http.StatusRequestTimeout,
-		status == http.StatusRequestEntityTooLarge, status == http.StatusUnprocessableEntity,
-		status == http.StatusTooManyRequests, status == http.StatusNotImplemented, status == http.StatusServiceUnavailable:
-		// Nothing was pasted: the broker may retry or use exec.
-		s.unbindDelivery(r, req)
-	default:
-		// Anything else, including a 200 that is not a valid answer, may
-		// have pasted: never read as success, never re-driven.
-		s.finishDelivery(r, req, store.MessageDispatchPartial, staleDeliveryOutcome)
-		log.Warn("message delivery answered unexpectedly", "status", status, "latency_ms", latency.Milliseconds())
+	} else if status == http.StatusOK && derr != nil {
+		log.Warn("interrupt delivery answered unexpectedly", "status", status, "latency_ms", latency.Milliseconds())
 		writeDeliverAnswer(w, http.StatusBadGateway, agentcontrol.DeliverResponse{Outcome: deliverOutcomeUnknown})
 		return
 	}

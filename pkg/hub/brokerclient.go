@@ -74,6 +74,11 @@ func (c *AuthenticatedBrokerClient) MessageAgent(ctx context.Context, brokerID, 
 	return c.transport.MessageAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, message, interrupt, structuredMsg)
 }
 
+// InterruptAgent sends a message-free interrupt to an agent on a remote runtime broker with HMAC authentication.
+func (c *AuthenticatedBrokerClient) InterruptAgent(ctx context.Context, brokerID, brokerEndpoint, agentID, projectID string, cancelStatusRelay bool) error {
+	return c.transport.InterruptAgent(ctx, brokerID, brokerEndpoint, agentID, projectID, cancelStatusRelay)
+}
+
 // ExecuteKeys dispatches a typed keys request to a remote runtime broker's
 // dedicated keys route with HMAC authentication. It implements
 // agentkeys.BrokerClient.

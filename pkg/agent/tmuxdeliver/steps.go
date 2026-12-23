@@ -132,18 +132,28 @@ const (
 	// OpInterruptSubmit sends the interrupt keys, then the submit keys once:
 	// an interrupt with an empty message.
 	OpInterruptSubmit Op = "interrupt_submit"
+	// OpInterruptOnly sends the interrupt keys only, with no text and no
+	// submit keys.
+	OpInterruptOnly Op = "interrupt_only"
 )
 
 // pastes reports whether op pastes text.
 func (op Op) pastes() bool { return op == OpPaste || op == OpInterruptPaste }
 
 // interrupts reports whether op sends interrupt keys.
-func (op Op) interrupts() bool { return op == OpInterruptPaste || op == OpInterruptSubmit }
+func (op Op) interrupts() bool {
+	return op == OpInterruptPaste || op == OpInterruptSubmit || op == OpInterruptOnly
+}
 
-// Valid reports whether op is one of the four ops.
+// submits reports whether op sends submit keys.
+func (op Op) submits() bool {
+	return op == OpPaste || op == OpInterruptPaste || op == OpSubmitOnly || op == OpInterruptSubmit
+}
+
+// Valid reports whether op is one of the five ops.
 func (op Op) Valid() bool {
 	switch op {
-	case OpPaste, OpInterruptPaste, OpSubmitOnly, OpInterruptSubmit:
+	case OpPaste, OpInterruptPaste, OpSubmitOnly, OpInterruptSubmit, OpInterruptOnly:
 		return true
 	}
 	return false
@@ -194,13 +204,14 @@ type Step struct {
 // Errors from Steps and Deliver for a request that cannot be delivered.
 // They all happen before anything is sent.
 var (
-	ErrInvalidOp     = errors.New("tmuxdeliver: invalid op")
-	ErrTextRequired  = errors.New("tmuxdeliver: text is required for a paste op")
-	ErrTextForbidden = errors.New("tmuxdeliver: text is not allowed for a submit op")
-	ErrNoSubmitKeys  = errors.New("tmuxdeliver: no submit keys")
-	ErrNoInterrupt   = errors.New("tmuxdeliver: no interrupt keys for an interrupt op")
-	ErrStrayKeys     = errors.New("tmuxdeliver: interrupt keys given for an op that does not interrupt")
-	ErrNoBufferName  = errors.New("tmuxdeliver: no buffer name for a paste op")
+	ErrInvalidOp       = errors.New("tmuxdeliver: invalid op")
+	ErrTextRequired    = errors.New("tmuxdeliver: text is required for a paste op")
+	ErrTextForbidden   = errors.New("tmuxdeliver: text is not allowed for a submit op")
+	ErrNoSubmitKeys    = errors.New("tmuxdeliver: no submit keys")
+	ErrStraySubmitKeys = errors.New("tmuxdeliver: submit keys given for an op that does not submit")
+	ErrNoInterrupt     = errors.New("tmuxdeliver: no interrupt keys for an interrupt op")
+	ErrStrayKeys       = errors.New("tmuxdeliver: interrupt keys given for an op that does not interrupt")
+	ErrNoBufferName    = errors.New("tmuxdeliver: no buffer name for a paste op")
 	// ErrEmptyAfterSanitize: the text had only characters Sanitize removes,
 	// so there is nothing to paste.
 	ErrEmptyAfterSanitize = errors.New("tmuxdeliver: text is empty after sanitising")
@@ -225,8 +236,12 @@ func Steps(req Request) ([]Step, error) {
 	if !req.Op.pastes() && req.Text != "" {
 		return nil, ErrTextForbidden
 	}
-	if len(req.SubmitKeys) == 0 {
-		return nil, ErrNoSubmitKeys
+	if req.Op.submits() {
+		if len(req.SubmitKeys) == 0 {
+			return nil, ErrNoSubmitKeys
+		}
+	} else if len(req.SubmitKeys) > 0 {
+		return nil, ErrStraySubmitKeys
 	}
 	if req.Op.interrupts() {
 		if len(req.InterruptKeys) == 0 {

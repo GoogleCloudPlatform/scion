@@ -1470,6 +1470,8 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/projects/{projectId}/agents/{id}/keys":                        {"projectId": f.project, "id": f.agent},
 		"/api/v1/agents/{id}/message":                                          {"id": f.agent},
 		"/api/v1/projects/{projectId}/agents/{id}/message":                     {"projectId": f.project, "id": f.agent},
+		"/api/v1/agents/{id}/interrupt":                                        {"id": f.agent},
+		"/api/v1/projects/{projectId}/agents/{id}/interrupt":                   {"projectId": f.project, "id": f.agent},
 
 		// --- agent self-access family (agent JWT routes) ---
 		"/api/v1/agents/{id}/token/refresh":                                         {"id": f.agent},

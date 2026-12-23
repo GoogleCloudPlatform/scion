@@ -3928,6 +3928,8 @@ func (s *Server) handleAgentAction(w http.ResponseWriter, r *http.Request, id, p
 		s.restartAgent(w, r, id, projectID)
 	case api.AgentActionMessage:
 		s.sendMessage(w, r, id, projectID)
+	case api.AgentActionInterrupt:
+		s.interruptAgent(w, r, id, projectID)
 	case api.AgentActionKeys:
 		s.sendKeys(w, r, id, projectID)
 	case api.AgentActionAppReference:
@@ -6352,6 +6354,104 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id, project
 		s.dedicatedMessageLog.Info(logMsg, logAttrs...)
 	} else {
 		s.messageLog.Info(logMsg, logAttrs...)
+	}
+
+	w.WriteHeader(http.StatusOK)
+}
+
+// BrokerInterruptRequest is the JSON payload for POST /api/v1/agents/{id}/interrupt.
+type BrokerInterruptRequest struct {
+	ProjectID         string `json:"project_id,omitempty"`
+	CancelStatusRelay bool   `json:"cancel_status_relay,omitempty"`
+}
+
+const maxBrokerInterruptBodyBytes int64 = 4096
+
+func (s *Server) interruptAgent(w http.ResponseWriter, r *http.Request, id, projectID string) {
+	ctx := r.Context()
+
+	ctx, span := tracer.Start(ctx, "broker.agent.interrupt")
+	defer span.End()
+	span.SetAttributes(attribute.String("scion.agent.id", id))
+
+	var req BrokerInterruptRequest
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, maxBrokerInterruptBodyBytes)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			if isMaxBytesError(err) {
+				writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", defaultBodyTooLargeMsg, nil)
+				return
+			}
+			BadRequest(w, "Invalid request body: "+err.Error())
+			return
+		}
+		if len(bytes.TrimSpace(body)) > 0 {
+			dec := json.NewDecoder(bytes.NewReader(body))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&req); err != nil {
+				BadRequest(w, "Invalid request body: "+err.Error())
+				return
+			}
+			if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+				BadRequest(w, "Invalid request body: trailing data")
+				return
+			}
+		}
+	}
+
+	intProjectID := projectID
+	if intProjectID == "" {
+		intProjectID = req.ProjectID
+	}
+
+	// Refuse interrupt injection while the agent's container is held unverified
+	// due to a missing host bind mount source (ptone/scion#7171).
+	if s.unverifiedMountTracker().HasAny() {
+		if s.refuseIfMountsUnverified(w, "interrupt", id, intProjectID) {
+			return
+		}
+	}
+
+	m, lookupErr := s.lookupAgentMatch(ctx, id, intProjectID)
+	if lookupErr != nil && !errors.Is(lookupErr, ErrAgentNotFound) {
+		if errors.Is(lookupErr, ErrAgentListUnavailable) {
+			AgentLookupUnavailable(w, lookupErr, id, "interrupt", "")
+			return
+		}
+		s.writeRuntimeOpError(w, ctx, "interrupt agent", lookupErr, "agent_id", id, "project_id", intProjectID)
+		return
+	}
+	if s.unverifiedMountTracker().HasAny() {
+		rt, target := m.runtime, m.containerID
+		if rt != nil && target != "" {
+			if s.refuseIfContainerMountsUnverified(w, "interrupt", rt.Name(), target, id, intProjectID) {
+				return
+			}
+		}
+	}
+
+	var mgr agent.Manager
+	if m.matched && m.manager != nil {
+		mgr = m.manager
+	} else {
+		mgr, _ = s.fallbackAgentRuntimeTarget(ctx)
+	}
+	s.enableConduitDelivery(mgr)
+
+	if err := mgr.Interrupt(ctx, id, intProjectID, req.CancelStatusRelay); err != nil {
+		if errors.Is(err, agent.ErrInterruptUnsupported) {
+			span.SetStatus(codes.Error, err.Error())
+			writeError(w, http.StatusUnprocessableEntity, "interrupt_unsupported", err.Error(), nil)
+			return
+		}
+		if errors.Is(err, ErrAgentNotFound) {
+			span.SetStatus(codes.Error, err.Error())
+			NotFound(w, "Agent")
+			return
+		}
+		s.writeRuntimeOpError(w, ctx, "interrupt agent", err, "agent_id", id, "project_id", intProjectID)
+		return
 	}
 
 	w.WriteHeader(http.StatusOK)

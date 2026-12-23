@@ -61,7 +61,7 @@ import { BRANDING_UPDATED_EVENT } from '../../client/branding.js';
 import { agentMemberBadgeStatus, suspendedStatusLabel } from '../../shared/agent-state-display.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
 import '../shared/status-badge.js';
-import { apiFetch, parseApiError } from '../../client/api.js';
+import { apiFetch, extractApiError, parseApiError } from '../../client/api.js';
 import { navigateTo, pushRoute, replaceRoute, stateManager } from '../../client/main.js';
 import {
   browserPath,
@@ -526,6 +526,7 @@ function hubAgentMember(a: Agent): import('../shared/chat/chat-members.js').Chat
     lastActivityEvent: realTimestamp(a.lastActivityEvent) || realTimestamp(a.updated),
     deletion: a.deletion ?? null,
     canAttach: undefined,
+    canInterrupt: undefined,
     avatar: a.avatar,
   };
 }
@@ -746,6 +747,7 @@ export class ScionPageChat extends LitElement {
   private filteredMentionMembers: SpaceMember[] = [];
   @state() private v2ShowOnlyParticipants = false;
   @state() private v2ParticipantAgentIds: ReadonlySet<string> | null = null;
+  @state() private v2InterruptingAgentIds: ReadonlySet<string> = new Set();
   private _participantsLoadSeq = 0;
   private _participantsLoadedForKey = '';
   private _participantsFilterLoadedUser: string | null = null;
@@ -3473,6 +3475,7 @@ export class ScionPageChat extends LitElement {
         // members endpoint decided; rebuilding without it restores the
         // terminal control on every status tick.
         canAttach: existing?.canAttach,
+        canInterrupt: existing?.canInterrupt,
         avatar: agent.avatar ?? existing?.avatar,
       };
       if (!existing) {
@@ -5298,6 +5301,7 @@ export class ScionPageChat extends LitElement {
             lastActivityEvent?: string;
             deletion?: DeletionInfo | null;
             canAttach?: boolean;
+            canInterrupt?: boolean;
             avatar?: import('../../shared/types.js').ResolvedAgentAvatar;
           }>;
           members?: SpaceMember[];
@@ -5349,6 +5353,7 @@ export class ScionPageChat extends LitElement {
           // member objects field by field, so anything not named here is
           // dropped before the sidebar sees it.
           canAttach: a.canAttach,
+          canInterrupt: a.canInterrupt,
           avatar: a.avatar,
         }));
         // Reconcile stateManager: remove agents the server no longer returns
@@ -7750,6 +7755,7 @@ export class ScionPageChat extends LitElement {
             .agents=${this.v2AgentMembers}
             .showOnlyParticipants=${this.v2ShowOnlyParticipants}
             .participantAgentIds=${this.v2ParticipantAgentIds}
+            .interruptingAgentIds=${this.v2InterruptingAgentIds}
             .isGroupConversation=${Boolean(this.v2Conversation && !this.v2Conversation.isDM)}
             .canAddParticipant=${this.v2CanAddParticipant}
             .canRemoveParticipant=${this.v2CanRemoveParticipant}
@@ -7763,6 +7769,7 @@ export class ScionPageChat extends LitElement {
             )}"
             @member-click=${this.handleMemberClick}
             @member-marked-unread=${this.handleMemberMarkedUnread}
+            @member-interrupt=${this.handleMemberInterrupt}
             @member-add-participant-request=${this.handleMemberAddParticipantRequest}
             @member-remove-participant=${this.handleMemberRemoveParticipant}
             @member-search=${this._handleMemberSearch}
@@ -9291,6 +9298,38 @@ export class ScionPageChat extends LitElement {
     }
     void this.loadConversationParticipants(this.v2Conversation);
   }
+
+  private handleMemberInterrupt = async (
+    e: CustomEvent<{ agentId?: string; displayName?: string; slug?: string }>
+  ): Promise<void> => {
+    const agentId = e.detail?.agentId;
+    if (!agentId || this.v2InterruptingAgentIds.has(agentId)) return;
+
+    const next = new Set(this.v2InterruptingAgentIds);
+    next.add(agentId);
+    this.v2InterruptingAgentIds = next;
+
+    const label = e.detail?.displayName || e.detail?.slug || agentId;
+    try {
+      const res = await apiFetch(`/api/v1/agents/${encodeURIComponent(agentId)}/interrupt`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      if (!res.ok) {
+        const msg = await extractApiError(res, 'Failed to interrupt agent');
+        showToast(msg, 'danger');
+        return;
+      }
+      showToast(`Interrupted ${label}`, 'neutral');
+    } catch {
+      showToast('Failed to interrupt agent', 'danger');
+    } finally {
+      const cleared = new Set(this.v2InterruptingAgentIds);
+      cleared.delete(agentId);
+      this.v2InterruptingAgentIds = cleared;
+    }
+  };
 
   private handleMemberRemoveParticipant = async (
     e: CustomEvent<{ agentId?: string; displayName?: string; slug?: string }>

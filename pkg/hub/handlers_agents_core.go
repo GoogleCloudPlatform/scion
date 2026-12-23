@@ -39,6 +39,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/filterquery/schemas"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/hostedguard"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/agentinterrupt"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/avatars"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/gcp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
@@ -5508,6 +5509,8 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 		s.handleAgentAction(w, r, id, api.AgentActionRestart)
 	case AgentRouteActionMessage:
 		s.handleAgentAction(w, r, id, api.AgentActionMessage)
+	case AgentRouteActionInterrupt:
+		s.handleAgentAction(w, r, id, api.AgentActionInterrupt)
 	case AgentRouteActionExec:
 		s.handleAgentAction(w, r, id, api.AgentActionExec)
 	case AgentRouteActionRestore:
@@ -7492,6 +7495,62 @@ func (s *Server) handleAgentAction(w http.ResponseWriter, r *http.Request, id, a
 		goto actionDispatch
 	}
 
+	// --- Interrupt action: authorizeAgentMessage parity, excluding visitors and delegated agents ---
+	if action == api.AgentActionInterrupt {
+		identity := GetIdentityFromContext(r.Context())
+		if identity == nil {
+			writeError(w, http.StatusForbidden, ErrCodeForbidden, "This action requires user or agent authentication", nil)
+			return
+		}
+		if isVisitorIdentity(identity) {
+			writeVisitorRefusal(w)
+			return
+		}
+		if isDelegatedAgentIdentity(identity) {
+			writeError(w, http.StatusForbidden, ErrCodeForbidden, "Delegated agent credentials cannot interrupt agents", nil)
+			return
+		}
+		targetAgent, err := s.store.GetAgent(r.Context(), id)
+		if err == nil && (targetAgent == nil ||
+			(!targetAgent.DeletedAt.IsZero() && !s.canReadProject(r.Context(), identity, targetAgent.ProjectID))) {
+			err = store.ErrNotFound
+		}
+		if err != nil {
+			writeErrorFromErr(w, err, "")
+			return
+		}
+		allowed, reason, decision := s.authorizeAgentMessage(r.Context(), identity, targetAgent, false)
+		if !allowed {
+			denialCode := mapReasonToCode(reason)
+			if decision != nil && decision.Code != "" {
+				denialCode = string(decision.Code)
+			}
+			slog.Warn("interrupt authorization denied",
+				"sender_type", identity.Type(),
+				"sender_id", identity.ID(),
+				"target_agent", id,
+				"reason", reason,
+				"denial_code", denialCode,
+			)
+			writeError(w, http.StatusForbidden, ErrCodeMessageDenied,
+				"Message delivery denied", map[string]interface{}{
+					"reason":        denialCode,
+					"senderMode":    s.getSenderMode(r.Context(), identity),
+					"recipientMode": targetAgent.MessageMode,
+				})
+			return
+		}
+		senderClass := chatSenderHuman
+		if _, ok := identity.(AgentIdentity); ok {
+			senderClass = chatSenderAgent
+		}
+		if !s.allowChatSend(w, identity.ID(), senderClass) {
+			return
+		}
+		agentinterrupt.Handle(w, r, targetAgent, agentInterruptDeps(s))
+		return
+	}
+
 	// --- Keys action: ExecuteAgentKeys (task 2.2, contract §3) ---
 	// This is the sole authoritative operation for the keys action on this
 	// route: bounded strict body decode, one minted operation ID, target
@@ -8759,4 +8818,61 @@ func brokerHostSARecord(rows []store.GCPServiceAccount, email, brokerID string) 
 		}
 	}
 	return nil
+}
+
+// agentInterruptDeps builds the dependency bundle for pkg/hub/agentinterrupt
+// without adding new (*Server) methods to top-level pkg/hub.
+func agentInterruptDeps(s *Server) agentinterrupt.Deps {
+	return agentinterrupt.Deps{
+		Store:                   s.store,
+		IsManagedRuntime:        isManagedAgentRuntime,
+		IsShellAgent:            isShellAgent,
+		IsReincarnationInFlight: reincarnationInFlight,
+		IsAgentHeld:             s.agentHeld,
+		ResolveHarness: func(ctx context.Context, agent *store.Agent) string {
+			return s.effectiveAgentHarnessTypeMemo(ctx, agent, newHarnessTypeMemo())
+		},
+		DispatchInterrupt: func(ctx context.Context, agent *store.Agent, cancelStatusRelay bool) error {
+			disp := s.GetDispatcher()
+			if disp == nil {
+				return agentinterrupt.ErrBrokerUnavailable
+			}
+			idisp, ok := disp.(AgentInterruptDispatcher)
+			if !ok {
+				return agentinterrupt.ErrBrokerUnavailable
+			}
+			return idisp.DispatchAgentInterrupt(ctx, agent, cancelStatusRelay)
+		},
+		PublishStatus: func(ctx context.Context, priorActivity string, updated *store.Agent) {
+			if updated == nil || !updated.DeletedAt.IsZero() {
+				return
+			}
+			if s.events != nil {
+				publishCtx := withPriorAgentActivity(ctx, priorActivity)
+				s.events.PublishAgentStatus(publishCtx, updated)
+			}
+			s.clearNotReadyBackoff(updated.ID)
+			s.scheduleHeldMessageRedrive(updated.ID)
+		},
+		RecordAudit: func(ctx context.Context, evt agentinterrupt.AuditEvent) {
+			afterJSON, _ := json.Marshal(map[string]any{
+				"project_id":       evt.ProjectID,
+				"outcome":          evt.Outcome,
+				"force_idle":       evt.ForceIdle,
+				"activity_updated": evt.ActivityUpdated,
+			})
+			rec := &store.MutationAuditRecord{
+				MutationType: "agent_interrupted",
+				TargetType:   "agent",
+				TargetID:     evt.AgentID,
+				AfterSummary: string(afterJSON),
+				Timestamp:    time.Now().UTC(),
+			}
+			auditActorFromContext(ctx).ApplyActor(rec)
+			if err := s.store.CreateMutationAudit(ctx, rec); err != nil {
+				slog.Warn("failed to record mutation audit for agent interrupt",
+					"agent_id", evt.AgentID, "project_id", evt.ProjectID, "error", err)
+			}
+		},
+	}
 }

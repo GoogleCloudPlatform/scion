@@ -35,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/filterquery"
 	"github.com/GoogleCloudPlatform/scion/pkg/filterquery/schemas"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/agentinterrupt"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/auditevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
@@ -3499,6 +3500,7 @@ var projectAgentRouteActions = map[AgentSubRouteID]string{
 	ProjectAgentRouteActionRevert:      api.AgentActionRevert,
 	ProjectAgentRouteActionRestart:     api.AgentActionRestart,
 	ProjectAgentRouteActionMessage:     api.AgentActionMessage,
+	ProjectAgentRouteActionInterrupt:   api.AgentActionInterrupt,
 	ProjectAgentRouteActionExec:        api.AgentActionExec,
 	ProjectAgentRouteActionRestore:     api.AgentActionRestore,
 	ProjectAgentRouteActionEnv:         api.AgentActionEnv,
@@ -3952,7 +3954,7 @@ func (s *Server) handleProjectAgentAction(w http.ResponseWriter, r *http.Request
 			// agent's project gets exactly the unknown-agent answer for a
 			// soft-deleted target; a reader keeps the answer it gets today.
 			// canReadProject fails closed: a lookup fault counts as no read.
-			if err == nil && action == api.AgentActionMessage && (agent == nil ||
+			if err == nil && (action == api.AgentActionMessage || action == api.AgentActionInterrupt) && (agent == nil ||
 				(!agent.DeletedAt.IsZero() && !s.canReadProject(ctx, GetIdentityFromContext(ctx), agent.ProjectID))) {
 				err = store.ErrNotFound
 			}
@@ -4040,6 +4042,50 @@ func (s *Server) handleProjectAgentAction(w http.ResponseWriter, r *http.Request
 		}
 		// Skip lifecycle authorization for messages — dispatch directly.
 		s.handleAgentMessage(w, r, agent.ID)
+		return
+	}
+
+	// Interrupt action: authorizeAgentMessage parity, excluding visitors and delegated agents.
+	if action == api.AgentActionInterrupt {
+		identity := GetIdentityFromContext(r.Context())
+		if identity == nil {
+			writeError(w, http.StatusForbidden, ErrCodeForbidden,
+				"This action requires user or agent authentication", nil)
+			return
+		}
+		if isVisitorIdentity(identity) {
+			writeVisitorRefusal(w)
+			return
+		}
+		if isDelegatedAgentIdentity(identity) {
+			writeError(w, http.StatusForbidden, ErrCodeForbidden,
+				"Delegated agent credentials cannot interrupt agents", nil)
+			return
+		}
+		allowed, reason, decision := s.authorizeAgentMessage(r.Context(), identity, agent, false)
+		if !allowed {
+			denialCode := ErrCodeForbidden
+			if decision != nil && decision.Code != "" {
+				denialCode = string(decision.Code)
+			}
+			slog.Warn("interrupt authorization denied",
+				"sender_type", identity.Type(),
+				"sender_id", identity.ID(),
+				"target_agent", agent.ID,
+				"reason", reason,
+			)
+			writeError(w, http.StatusForbidden, denialCode,
+				"Message delivery denied", nil)
+			return
+		}
+		senderClass := chatSenderHuman
+		if _, ok := identity.(AgentIdentity); ok {
+			senderClass = chatSenderAgent
+		}
+		if !s.allowChatSend(w, identity.ID(), senderClass) {
+			return
+		}
+		agentinterrupt.Handle(w, r, agent, agentInterruptDeps(s))
 		return
 	}
 
