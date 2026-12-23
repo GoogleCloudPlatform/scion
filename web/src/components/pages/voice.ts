@@ -3132,7 +3132,7 @@ export class ScionPageVoice extends LitElement {
     standalone: boolean,
     section: 'pending' | 'played' = 'pending'
   ): TemplateResult {
-    const { card, captions, linkedQuestion } = entry;
+    const { card, captions, linkedQuestion, historyOnly } = entry;
     const isPlayed = section === 'played';
     const safeLink = this.isSafeInAppLink(card.link) ? card.link : null;
     const isConnected = this.voiceState.connectionState === 'connected';
@@ -3316,7 +3316,7 @@ export class ScionPageVoice extends LitElement {
             `
           : nothing}
         <div class="card-actions">
-          ${!isPlayingNow
+          ${!isPlayingNow && !historyOnly
             ? hasSummaryRendition
               ? html`
                   <button

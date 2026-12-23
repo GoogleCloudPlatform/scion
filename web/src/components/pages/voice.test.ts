@@ -772,14 +772,17 @@ describe('<scion-page-voice>', () => {
     expect(soloBody).not.toContain('disp-solo');
     expect(soloEl.querySelectorAll('button')).toHaveLength(0);
 
-    // Completed exchange card appears in Previously played with linked question preserved,
-    // Play (replay) available, and Dismiss omitted.
+    // Restored completed exchange card appears in Previously played with linked question preserved,
+    // and omits Play and Dismiss because reload-restored history is not in the live Hub session.
     const compCard = root.querySelector('[data-played-section] [data-reply-card="msg-comp-1"]')!;
     expect(compCard).not.toBeNull();
     expect(compCard.querySelector('[data-dispatch-message-id="disp-exch"]')).not.toBeNull();
     expect(compCard.getAttribute('data-playback-state')).toBe('completed');
     expect(compCard.textContent).toContain('All checks passed.');
-    expect(compCard.querySelector('[data-reply-play-button="msg-comp-1"]')).not.toBeNull();
+    expect(compCard.querySelector('[data-reply-status="msg-comp-1"]')?.textContent?.trim()).toBe(
+      'Played'
+    );
+    expect(compCard.querySelector('[data-reply-play-button="msg-comp-1"]')).toBeNull();
     expect(compCard.querySelector('[data-reply-dismiss-button="msg-comp-1"]')).toBeNull();
 
     // Connecting WS afterward does NOT send card.action(displayed) for hydrated completed history.
@@ -3651,5 +3654,81 @@ describe('<scion-page-voice>', () => {
     expect(silenceFrames).toEqual([
       { v: 1, type: 'session.silence', epoch: 1, scope: 'audio_only' },
     ]);
+  });
+
+  it('omits Play on reload-restored Previously played cards while keeping replay Play on live-session played cards', async () => {
+    repliesResponder = () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            delegateId: 'del-hist',
+            revision: 4,
+            total_pending_count: 0,
+            replies: [],
+          }),
+          { status: 200 }
+        )
+      );
+    interactionsResponder = () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            delegateId: 'del-hist',
+            revision: 4,
+            dispatches: [],
+            completedReplies: [
+              {
+                id: 'rc-restored',
+                messageId: 'm_restored_played',
+                senderAgentSlug: 'agent-old',
+                projectSlug: 'alpha',
+                body: 'Restored from previous session.',
+                state: 'acknowledged',
+                ackReason: 'completed',
+                createdAt: '2026-06-01T09:00:00Z',
+                first_completed_at: '2026-06-01T09:01:00Z',
+                updated_revision: 2,
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      );
+
+    const { el, controller, sockets } = await mountPage();
+    const root = el.shadowRoot!;
+    await vi.waitFor(() =>
+      expect(root.querySelector('[data-reply-card="m_restored_played"]')).not.toBeNull()
+    );
+    await controller.connect();
+
+    // Live-session card completes during this WS session -> keeps replay Play button.
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'm_live_played',
+        sender: 'agent-live',
+        project: 'alpha',
+        summary: 'Completed live in this session.',
+        arrival_seq: 1,
+        playback_state: 'completed',
+        revision: 5,
+      })
+    );
+    await el.updateComplete;
+
+    // Restored history card shows Played with no Play button.
+    expect(root.querySelector('[data-reply-status="m_restored_played"]')?.textContent?.trim()).toBe(
+      'Played'
+    );
+    expect(root.querySelector('[data-reply-play-button="m_restored_played"]')).toBeNull();
+
+    // Live-session played card shows Played WITH a replay Play button.
+    expect(root.querySelector('[data-reply-status="m_live_played"]')?.textContent?.trim()).toBe(
+      'Played'
+    );
+    expect(root.querySelector('[data-reply-play-button="m_live_played"]')).not.toBeNull();
   });
 });

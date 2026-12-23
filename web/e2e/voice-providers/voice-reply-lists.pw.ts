@@ -780,10 +780,40 @@ test.describe('Voice page reply lists (ptone/scion#12643)', () => {
     const hub = await installReplyListsHub(context, {
       revision: 2,
       pending: [],
-      completed: defaults.completed,
+      completed: [],
     });
     const ws = await openAndConnectVoice(page, hub);
     const voice = page.locator('scion-page-voice');
+
+    // Deliver two live-session completed cards so they are replayable in this session.
+    ws.send(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'msg-c1',
+        sender: 'soil-checker',
+        project: 'yard',
+        summary: 'Compost bed pH is 6.5.',
+        arrival_seq: 1,
+        playback_state: 'completed',
+        revision: 2,
+      })
+    );
+    ws.send(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'msg-c2',
+        sender: 'weather-watch',
+        project: 'yard',
+        summary: 'Light breeze expected tonight.',
+        arrival_seq: 2,
+        playback_state: 'completed',
+        revision: 2,
+      })
+    );
 
     await expect(voice.locator('[data-pending-heading]')).toHaveText('Pending (0)');
     await expect(voice.locator('[data-silence-dismiss-all]')).toHaveCount(0);
@@ -937,6 +967,9 @@ test.describe('Voice page reply lists (ptone/scion#12643)', () => {
 
     await expect(voice.locator('[data-pending-heading]')).toHaveText('Pending (3)');
     await expect(voice.locator('[data-played-heading]')).toHaveText('Previously played (2)');
+    // Restored /interactions played cards show Played without a dead Play button.
+    await expect(voice.locator('[data-reply-status="msg-c1"]')).toHaveText('Played');
+    await expect(voice.locator('[data-reply-play-button="msg-c1"]')).toHaveCount(0);
 
     // Concurrent completion race: msg-p2 completes elsewhere before bulk dismiss commits.
     hub.nextBulkDismissOverride = () => {

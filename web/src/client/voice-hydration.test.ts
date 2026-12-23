@@ -440,10 +440,10 @@ describe('VoiceController pending-reply hydration', () => {
     // Completed history never increments pendingReplyCount.
     expect(chromeEvents.every((n) => n === 0)).toBe(true);
 
-    // Connecting WS: markCardDisplayed and dismissCard on completed history are no-ops,
-    // while explicit replay (selectCard) is permitted.
+    // Connecting WS: markCardDisplayed, selectCard, and dismissCard on hydrated history are no-ops.
     await controller.connect();
     controller.markCardDisplayed('msg-comp');
+    controller.selectCard('msg-comp');
     await controller.dismissCard('msg-comp');
     const cardActionsBeforeReplay = sockets[0].sent
       .map((s) => JSON.parse(s) as { type: string })
