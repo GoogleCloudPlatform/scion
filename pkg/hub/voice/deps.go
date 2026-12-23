@@ -192,6 +192,7 @@ type Deps interface {
 	ResolvePendingReply(ctx context.Context, snap AuthSnapshot, replyID string) (*ResolvedReply, bool, error)
 	CheckReplyAccess(ctx context.Context, snap AuthSnapshot, senderAgentID string) bool
 	AckPendingReply(ctx context.Context, snap AuthSnapshot, replyID string, action string, detail string) error
+	MarkRepliesRecapped(ctx context.Context, snap AuthSnapshot, replyIDs []string, outcome string) error
 
 	// RecallEnabled reports whether hub.voice_recall (and voice mode) allow the
 	// recall subprotocol, tool declaration and read seam.

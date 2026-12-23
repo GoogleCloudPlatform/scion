@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 )
 
 const (
@@ -98,6 +99,8 @@ type PendingReplyView struct {
 	State            string                  `json:"state"`
 	CreatedAt        time.Time               `json:"createdAt"`
 	PresentedAt      *time.Time              `json:"presentedAt,omitempty"`
+	RecappedAt       *time.Time              `json:"recappedAt,omitempty"`
+	RecapOutcome     string                  `json:"recapOutcome,omitempty"`
 	ReplyToMessageID string                  `json:"replyToMessageId,omitempty"`
 	Parent           *PendingReplyParentView `json:"parent,omitempty"`
 }
@@ -421,6 +424,8 @@ func (h *Handlers) HandleListReplies(w http.ResponseWriter, r *http.Request) {
 			State:           rep.State,
 			CreatedAt:       rep.CreatedAt,
 			PresentedAt:     rep.PresentedAt,
+			RecappedAt:      rep.RecappedAt,
+			RecapOutcome:    rep.RecapOutcome,
 		}
 		if parentView, ok := h.ResolveAuthorizedParent(ctx, del, senderAgent, rep, msg, lookupProjectSlug); ok {
 			view.ReplyToMessageID = parentView.MessageID
@@ -860,34 +865,51 @@ func (h *Handlers) ResolveAuthorizedParent(
 	replyMsg *store.Message,
 	lookupProjectSlug func(projectID string) string,
 ) (*PendingReplyParentView, bool) {
+	view, _, ok := h.ResolveAuthorizedParentWithLabel(ctx, del, senderAgent, rep, replyMsg, lookupProjectSlug)
+	return view, ok
+}
+
+// ResolveAuthorizedParentWithLabel joins minimal authorized parent dispatch
+// metadata plus an in-memory safe, ID-free request label derived via
+// voiceproto.RequestLabel for spoken catch-up attribution. The label is never
+// exposed on HTTP history/reply endpoints; returns (nil, "", false) whenever
+// any fail-closed parent invariant fails.
+func (h *Handlers) ResolveAuthorizedParentWithLabel(
+	ctx context.Context,
+	del *store.PersonalDelegate,
+	senderAgent *store.Agent,
+	rep store.DelegatePendingReply,
+	replyMsg *store.Message,
+	lookupProjectSlug func(projectID string) string,
+) (*PendingReplyParentView, string, bool) {
 	if del == nil || senderAgent == nil || replyMsg == nil || replyMsg.ReplyToMessageID == "" {
-		return nil, false
+		return nil, "", false
 	}
 	if rep.OwnerUserID != del.OwnerUserID || rep.DelegateID != del.ID {
-		return nil, false
+		return nil, "", false
 	}
 	st := h.deps.Store()
 	if st == nil {
-		return nil, false
+		return nil, "", false
 	}
 	parentMsg, err := st.GetMessage(ctx, replyMsg.ReplyToMessageID)
 	if err != nil || parentMsg == nil {
-		return nil, false
+		return nil, "", false
 	}
 	if parentMsg.ConversationID == "" || parentMsg.ConversationID != rep.ConversationID {
-		return nil, false
+		return nil, "", false
 	}
 	if parentMsg.SenderID != del.ID || parentMsg.Sender != PrincipalKind+":"+del.ID {
-		return nil, false
+		return nil, "", false
 	}
 	if parentMsg.RecipientID != senderAgent.ID {
-		return nil, false
+		return nil, "", false
 	}
 	if parentMsg.ProjectID != senderAgent.ProjectID {
-		return nil, false
+		return nil, "", false
 	}
 	if statusFromDispatchState(parentMsg.DispatchState) != "sent" {
-		return nil, false
+		return nil, "", false
 	}
 	dispatchedAt := parentMsg.CreatedAt.UTC()
 	if parentMsg.DispatchedAt != nil && !parentMsg.DispatchedAt.IsZero() {
@@ -912,5 +934,5 @@ func (h *Handlers) ResolveAuthorizedParent(
 		ProjectID:     parentMsg.ProjectID,
 		ProjectSlug:   projectSlug,
 		Accepted:      true,
-	}, true
+	}, voiceproto.RequestLabel(parentMsg.Msg), true
 }

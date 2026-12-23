@@ -618,9 +618,19 @@ func (d voiceDeps) resolveSinglePendingReply(ctx context.Context, snap hubvoice.
 	if senderLabel == "" {
 		senderLabel = senderAgent.Slug
 	}
-	var replyToMessageID string
-	if parentView, parentOK := d.s.delegateArea().ResolveAuthorizedParent(ctx, del, senderAgent, rep, msg, nil); parentOK && parentView != nil {
+	var (
+		replyToMessageID string
+		parentVerified   bool
+		parentLabel      string
+	)
+	if parentView, pLabel, parentOK := d.s.delegateArea().ResolveAuthorizedParentWithLabel(ctx, del, senderAgent, rep, msg, nil); parentOK && parentView != nil {
 		replyToMessageID = parentView.MessageID
+		parentVerified = true
+		parentLabel = pLabel
+	}
+	projectID := rep.ProjectID
+	if projectID == "" {
+		projectID = senderAgent.ProjectID
 	}
 	return &hubvoice.ResolvedReply{
 		ReplyID:       rep.ID,
@@ -632,6 +642,13 @@ func (d voiceDeps) resolveSinglePendingReply(ctx context.Context, snap hubvoice.
 			Sender:           senderLabel,
 			Project:          projectLabel,
 			Summary:          msg.Msg,
+			SenderAgentID:    rep.SenderAgentID,
+			ProjectID:        projectID,
+			ParentVerified:   parentVerified,
+			ParentLabel:      parentLabel,
+			CreatedAt:        rep.CreatedAt,
+			Recapped:         rep.RecappedAt != nil,
+			RecapOutcome:     rep.RecapOutcome,
 		},
 	}, true
 }
@@ -730,6 +747,32 @@ func (d voiceDeps) AckPendingReply(ctx context.Context, snap hubvoice.AuthSnapsh
 		})
 	}
 	return nil
+}
+
+func (d voiceDeps) MarkRepliesRecapped(ctx context.Context, snap hubvoice.AuthSnapshot, replyIDs []string, outcome string) error {
+	if d.s.store == nil || len(replyIDs) == 0 {
+		return nil
+	}
+	del, err := d.s.store.GetPersonalDelegateByOwner(ctx, snap.UserID)
+	if err != nil {
+		return nil
+	}
+	ownedIDs := make([]string, 0, len(replyIDs))
+	for _, rid := range replyIDs {
+		if rid == "" {
+			continue
+		}
+		rep, err := d.s.store.GetDelegatePendingReply(ctx, rid)
+		if err != nil || rep == nil || rep.OwnerUserID != snap.UserID || rep.DelegateID != del.ID {
+			continue
+		}
+		ownedIDs = append(ownedIDs, rep.ID)
+	}
+	if len(ownedIDs) == 0 {
+		return nil
+	}
+	_, err = d.s.store.MarkDelegateRepliesRecapped(ctx, ownedIDs, time.Now().UTC(), outcome)
+	return err
 }
 
 const (

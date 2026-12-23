@@ -422,6 +422,22 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				"reply_ack", string(ackOutcome),
 			)
 		}
+		for _, recapAck := range rec.Session.DrainReplyRecapAcks() {
+			func(ev voiceproto.ReplyRecapAckEvent) {
+				if ev.Release != nil {
+					defer ev.Release()
+				}
+				replyIDs := make([]string, 0, len(ev.MessageIDs))
+				for _, mid := range ev.MessageIDs {
+					if rid, _, ok := rec.ReplyMeta(mid); ok && rid != "" {
+						replyIDs = append(replyIDs, rid)
+					}
+				}
+				if len(replyIDs) > 0 {
+					_ = h.deps.MarkRepliesRecapped(connCtx, rec.CurrentAuthSnapshot(), replyIDs, ev.Outcome)
+				}
+			}(recapAck)
+		}
 	}
 
 	writeRecoverableError := func(rec *SessionRecord, errMsg voiceproto.SessionErrorMessage, replyRef string) error {
@@ -617,16 +633,56 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	rec.Session.SetRecall(newSessionRecaller(h.deps, rec.CurrentAuthSnapshot), recallNegotiated)
 	rec.Session.SetBrowserTimeZone(helloMsg.TimeZone)
 	rec.Session.SetAutoTurnsAllowed(h.deps.AutoTurnsEnabled())
+	rec.Session.SetAccessChecker(func(ctx context.Context, senderAgentID string) bool {
+		return h.deps.CheckReplyAccess(ctx, rec.CurrentAuthSnapshot(), senderAgentID)
+	})
+	rec.Session.SetRecapClaimer(func(ctx context.Context, messageIDs []string) ([]string, func(), bool) {
+		release, ok := h.registry.TryClaimRecap(snap.UserID, rec.SessionID)
+		if !ok {
+			return nil, nil, false
+		}
+		// Immediately recheck persisted store state and live access after
+		// acquiring the claim to eliminate races across overlapping sets and
+		// delayed durable writes.
+		curSnap := rec.CurrentAuthSnapshot()
+		persisted, err := h.deps.ListPendingReplies(ctx, curSnap)
+		if err != nil {
+			release()
+			return nil, nil, false
+		}
+		persistedByMsg := make(map[string]ResolvedReply, len(persisted))
+		for _, r := range persisted {
+			persistedByMsg[r.Incoming.MessageID] = r
+		}
+		live := make([]string, 0, len(messageIDs))
+		for _, mid := range messageIDs {
+			r, exists := persistedByMsg[mid]
+			if !exists || r.Incoming.Recapped || !r.Incoming.ParentVerified {
+				continue
+			}
+			if r.SenderAgentID != "" && !h.deps.CheckReplyAccess(ctx, curSnap, r.SenderAgentID) {
+				continue
+			}
+			live = append(live, mid)
+		}
+		if len(live) < 2 {
+			release()
+			return nil, nil, false
+		}
+		return live, release, true
+	})
 	if prevSupersede != nil {
 		prevSupersede()
 	}
 
-	// Subscribe to delayed-reply wake events BEFORE listing pending rows so no
-	// wake firing during initial catch-up can be missed.
+	// Subscribe to delayed-reply wake events BEFORE capturing reconnectCutoffAt
+	// and listing pending rows so no wake firing during initial catch-up can be
+	// missed or misclassified as backlog.
 	replyWakeCh, replyWakeUnsub := h.deps.SubscribeReplyWakes(snap.UserID)
 	if replyWakeUnsub == nil {
 		replyWakeUnsub = func() {}
 	}
+	reconnectCutoffAt := h.cfg.Clock()
 
 	unregisterOutbound := rec.Session.SetOnOutboundReady(func() {
 		select {
@@ -753,15 +809,50 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	// Step 2c: Asynchronous initial catch-up of any already-pending replies
 	// (deduped by MessageID) so the main read loop starts immediately after
 	// session.ready and never buffers paced client frames behind synthesis.
+	//
+	// Strict reconnect boundary:
+	//   - CreatedAt < reconnectCutoffAt  -> backlog batch (DeliverInitialBacklog)
+	//   - CreatedAt >= reconnectCutoffAt -> fresh live arrivals (DeliverDelayedReply)
+	// When a mixed initial list contains both fresh and backlog rows, all fresh
+	// items are registered FIRST so fresh arrivals always win over backlog.
 	workerWG.Add(1)
 	go func() {
 		defer workerWG.Done()
 		initialReplies, listErr := h.deps.ListPendingReplies(connCtx, snap)
-		if listErr != nil {
+		if listErr != nil || connCtx.Err() != nil {
 			return
 		}
 		diag.LogCatchupLoaded(len(initialReplies))
+		var freshBatch []ResolvedReply
+		var backlogBatch []ResolvedReply
 		for _, r := range initialReplies {
+			rec.TrackReplyMeta(r.Incoming.MessageID, r.ReplyID, r.SenderAgentID)
+			if r.Incoming.CreatedAt.Before(reconnectCutoffAt) {
+				backlogBatch = append(backlogBatch, r)
+			} else {
+				freshBatch = append(freshBatch, r)
+			}
+		}
+		for _, r := range freshBatch {
+			if connCtx.Err() != nil {
+				return
+			}
+			deliverResolvedReply(r)
+		}
+		if len(backlogBatch) == 0 || connCtx.Err() != nil {
+			return
+		}
+		if rec.Session.CatchupRecapNegotiated() {
+			incoming := make([]voiceproto.IncomingReply, 0, len(backlogBatch))
+			for _, r := range backlogBatch {
+				incoming = append(incoming, r.Incoming)
+			}
+			if err := rec.Session.DeliverInitialBacklog(connCtx, incoming); err == nil {
+				_ = flushOutbound(rec)
+			}
+			return
+		}
+		for _, r := range backlogBatch {
 			if connCtx.Err() != nil {
 				return
 			}
@@ -1194,6 +1285,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 
 			case voiceproto.SessionCancelMessage:
 				_ = rec.Session.HandleSessionCancel(m)
+				flushReplyAcks(rec)
 
 			case voiceproto.SessionCloseMessage:
 				_ = rec.Session.HandleClose(m)
