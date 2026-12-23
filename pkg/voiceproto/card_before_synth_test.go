@@ -175,3 +175,63 @@ func TestDeliverDelayedReply_CardFlushedBeforeSynthesisCompletes(t *testing.T) {
 		})
 	}
 }
+
+// State that changes while the outbound hook runs (lock released) must be
+// honored: a reply dismissed during the flush is never synthesized or played.
+func TestDeliverDelayedReply_DismissedDuringFlushIsNotPlayed(t *testing.T) {
+	ctx := context.Background()
+	gs := &gatedSynth{SimProvider: NewSimProvider(), entered: make(chan struct{}), release: make(chan struct{})}
+	close(gs.release) // never block; any synthesis would be visible via entered
+	sess := NewSession(gs, NewSimDispatcher(nil), SessionConfig{SessionID: "vs_dismiss_flush"})
+	ready, err := sess.HandleHello(ctx, SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindCLI, Audio: DefaultAudioFormat(),
+	})
+	if err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	_, _ = sess.DrainOutbound()
+
+	var cardSeen bool
+	unreg := sess.SetOnOutboundReady(func() {
+		msgs, _ := sess.DrainOutbound()
+		for _, m := range msgs {
+			if m.MessageType() == TypeReplyCard {
+				cardSeen = true
+			}
+		}
+		if !cardSeen {
+			return
+		}
+		if err := sess.HandleCardAction(ctx, CardActionMessage{
+			V: ProtocolVersion, Type: TypeCardAction, Epoch: ready.Epoch,
+			MessageID: "msg_card_first", Action: CardActionDismissed,
+		}); err != nil {
+			t.Errorf("dismiss during flush: %v", err)
+		}
+	})
+	defer unreg()
+
+	if err := sess.DeliverDelayedReply(ctx, IncomingReply{
+		MessageID: "msg_card_first", Sender: "build-red", Project: "red",
+		Summary: "Build finished.", FrameCount: 2,
+	}); err != nil {
+		t.Fatalf("DeliverDelayedReply: %v", err)
+	}
+	if !cardSeen {
+		t.Fatal("card was not flushed")
+	}
+	select {
+	case <-gs.entered:
+		t.Fatal("synthesis started for a reply dismissed during the flush")
+	default:
+	}
+	msgs, frames := sess.DrainOutbound()
+	for _, m := range msgs {
+		if m.MessageType() == TypePlaybackStart {
+			t.Fatalf("unexpected playback.start: %+v", m)
+		}
+	}
+	if len(frames) != 0 {
+		t.Fatalf("unexpected audio frames: %d", len(frames))
+	}
+}
