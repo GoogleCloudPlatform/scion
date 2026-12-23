@@ -19,6 +19,8 @@ package hub
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -32,6 +34,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
+	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -238,20 +241,30 @@ func TestArtifactTransferRoutes(t *testing.T) {
 	assert.NotContains(t, targetIDs, f.noEdge.ID, "no-root agent omitted")
 
 	// 5. Real hub eligibleTransferTarget (S4): every ineligible target class
-	// returns 403 target_ineligible with a byte-identical response body.
+	// returns 403 target_ineligible with a byte-identical response body, and
+	// each is refused by the exact check it names.
+	trHost := newArtifactHost(f.srv)
+	delegCtx := contextWithIdentity(ctx, f.user(f.delegator))
+	delegCtx = contextWithCredentialContext(delegCtx, credentialContextForIdentity(f.user(f.delegator)))
 	ineligibleCases := []struct {
-		name    string
-		agentID string
+		name       string
+		agentID    string
+		wantReason string
 	}{
-		{"not_controlled", ownerAgent.ID},
-		{"other_project", otherProjectAgent.ID},
-		{"deleted", deletedTargetAgent.ID},
-		{"held", heldTargetAgent.ID},
-		{"reincarnating", reincarnatingAgent.ID},
-		{"no_root", f.noEdge.ID},
+		{"not_controlled", ownerAgent.ID, artifacts.TargetReasonNotControlled},
+		{"other_project", otherProjectAgent.ID, artifacts.TargetReasonOtherProject},
+		{"deleted", deletedTargetAgent.ID, artifacts.TargetReasonNotFound},
+		{"held", heldTargetAgent.ID, artifacts.TargetReasonStanding},
+		{"reincarnating", reincarnatingAgent.ID, artifacts.TargetReasonStanding},
+		{"no_root", f.noEdge.ID, artifacts.TargetReasonNoRoot},
 	}
 	var wantBody string
 	for _, tc := range ineligibleCases {
+		_, ok, reason, err := trHost.TransferTarget(delegCtx, tc.agentID, f.home)
+		require.NoError(t, err, "TransferTarget %s", tc.name)
+		require.False(t, ok, "TransferTarget %s must be ineligible", tc.name)
+		assert.Equal(t, tc.wantReason, reason, "TransferTarget %s refusal reason", tc.name)
+
 		rec := doReq(f.user(f.delegator), http.MethodPost, transferPath,
 			[]byte(fmt.Sprintf(`{"to":"agent:%s","expectOwner":"agent:%s"}`, tc.agentID, f.agent.ID)))
 		require.Equal(t, http.StatusForbidden, rec.Code, "target %s: %s", tc.name, rec.Body.String())
@@ -616,8 +629,9 @@ func TestArtifactTransfer_OwningAgentToDirectChild(t *testing.T) {
 	grandchild := newChildAgent("grandchild", f.home, directChild.ID, true)
 	// Child of another agent (f.sibling).
 	otherAgentChild := newChildAgent("other-parent", f.home, f.sibling.ID, true)
-	// Direct child of parentAgent in another project (f.other).
-	otherProjectChild := newChildAgent("other-proj", f.other, parentAgent.ID, true)
+	// Soft-deleted direct child of parentAgent in f.home.
+	deletedChild := newChildAgent("deleted", f.home, parentAgent.ID, true)
+	require.NoError(t, f.s.DeleteAgent(ctx, deletedChild.ID))
 	// Held direct child of parentAgent.
 	heldChild := newChildAgent("held", f.home, parentAgent.ID, true)
 	holdAgentFor(t, f.s, heldChild.ID, f.home, f.delegator)
@@ -628,13 +642,41 @@ func TestArtifactTransfer_OwningAgentToDirectChild(t *testing.T) {
 	// Direct child without an active delegation edge (no root / broken delegation).
 	noEdgeChild := newChildAgent("no-edge", f.home, parentAgent.ID, false)
 
-	// Create an artifact owned by parentAgent.
+	// Create an artifact owned by parentAgent homed in f.home.
 	artID := reviewGrantArtifact(t, f, st, blobs)
 	_, err := st.SetAgentSponsor(ctx, parentAgent.ID, f.delegator)
 	require.NoError(t, err)
 
+	// Create a second artifact owned by parentAgent but homed in f.other so
+	// transferring it to directChild (live, in good standing, active edge,
+	// resolvable delegating user, in f.home) is refused ONLY by the
+	// same-project check (TargetReasonOtherProject).
+	otherContent := []byte("# other-home")
+	otherSum := sha256.Sum256(otherContent)
+	otherDigest := hex.EncodeToString(otherSum[:])
+	_, err = blobs.Upload(ctx, artifacts.BlobPath(f.srv.HubID(), otherDigest), bytes.NewReader(otherContent), storage.UploadOptions{})
+	require.NoError(t, err)
+	otherNow := time.Now()
+	otherHomeArtID := tid("tr-other-home-art")
+	otherHomeVer := &artifacts.Version{
+		ID: tid("tr-other-home-ver"), ArtifactID: otherHomeArtID, Seq: 1, Kind: artifacts.VersionKindPublish,
+		EntryPath: "doc.md", TotalBytes: int64(len(otherContent)), FileCount: 1, CreatedAt: otherNow, State: artifacts.VersionStateReady,
+	}
+	require.NoError(t, st.CreatePublished(ctx,
+		&artifacts.Artifact{
+			ID: otherHomeArtID, ScopeKind: artifacts.ScopeKindProject, ScopeRef: f.other,
+			OwnerKind: artifacts.PrincipalKindAgent, OwnerRef: parentAgent.ID, Title: "Other-Home Doc",
+			CreatedAt: otherNow, UpdatedAt: otherNow,
+		},
+		otherHomeVer,
+		[]artifacts.File{{VersionID: otherHomeVer.ID, Path: "doc.md", Size: int64(len(otherContent)), SHA256: otherDigest, MediaType: "text/markdown"}},
+		[]artifacts.Grant{{ID: tid("tr-other-home-grant"), ArtifactID: otherHomeArtID, SubjectKind: artifacts.SubjectScope,
+			SubjectRef: f.other, Permission: artifacts.GrantRead, CreatedAt: otherNow}},
+	))
+
 	transferPath := "/api/v1/artifacts/" + artID + "/transfer"
 	targetsPath := "/api/v1/artifacts/" + artID + "/transfer-targets"
+	otherHomeTransferPath := "/api/v1/artifacts/" + otherHomeArtID + "/transfer"
 
 	parentToken := artifactTestAgent(parentAgent.ID, f.home, ScopesForRole(AgentRoleFull)...)
 	nonOwnerToken := artifactTestAgent(f.sibling.ID, f.home, ScopesForRole(AgentRoleFull)...)
@@ -650,6 +692,20 @@ func TestArtifactTransfer_OwningAgentToDirectChild(t *testing.T) {
 		f.srv.mux.ServeHTTP(rec, req)
 		return rec
 	}
+
+	// 0. Experiment off: owning agent gets 404 on POST/GET transfer routes and CanTransfer=false.
+	setArtifactsTransferExperiment(t, f.srv, false)
+	recOffPost := doReq(parentToken, http.MethodPost, transferPath,
+		[]byte(fmt.Sprintf(`{"to":"agent:%s","expectOwner":"agent:%s"}`, directChild.ID, parentAgent.ID)))
+	assert.Equal(t, http.StatusNotFound, recOffPost.Code, "experiment off POST /transfer")
+	recOffTargets := doReq(parentToken, http.MethodGet, targetsPath, nil)
+	assert.Equal(t, http.StatusNotFound, recOffTargets.Code, "experiment off GET /transfer-targets")
+	recOffGet := doReq(parentToken, http.MethodGet, "/api/v1/artifacts/"+artID, nil)
+	require.Equal(t, http.StatusOK, recOffGet.Code)
+	var offArt artifacts.ArtifactResponse
+	require.NoError(t, json.Unmarshal(recOffGet.Body.Bytes(), &offArt))
+	assert.False(t, offArt.CanTransfer, "experiment off CanTransfer must be false")
+	setArtifactsTransferExperiment(t, f.srv, true)
 
 	// 1. CanTransfer is true for owning agent, false for non-owner agents.
 	recGetOwner := doReq(parentToken, http.MethodGet, "/api/v1/artifacts/"+artID, nil)
@@ -693,21 +749,42 @@ func TestArtifactTransfer_OwningAgentToDirectChild(t *testing.T) {
 	}
 	assert.Equal(t, []string{directChild.ID}, listedIDs, "only eligible direct child should be listed")
 
-	// 4. Refused target classes all return 403 target_ineligible with byte-identical body.
+	// 4. Refused target classes all return 403 target_ineligible with byte-identical body,
+	// and each is refused by the exact check it names (verified via TransferTarget reason).
+	host := newArtifactHost(f.srv)
+	parentCtx := contextWithIdentity(ctx, parentToken)
+	parentCtx = contextWithCredentialContext(parentCtx, credentialContextForIdentity(parentToken))
+
+	// Pin that directChild passes all common checks (standing, deletion, reincarnation, root)
+	// so the other_project case below is refused solely by the project-boundary guard.
+	commonSponsor, commonOK, commonReason, err := host.eligibleTransferTargetCommon(parentCtx, directChild)
+	require.NoError(t, err)
+	require.True(t, commonOK, "directChild must pass common eligibility checks (reason=%s)", commonReason)
+	require.Equal(t, f.delegator, commonSponsor)
+
 	refusedTargets := []struct {
-		name    string
-		agentID string
+		name       string
+		agentID    string
+		homeScope  string
+		path       string
+		wantReason string
 	}{
-		{"child_of_another_agent", otherAgentChild.ID},
-		{"grandchild", grandchild.ID},
-		{"other_project", otherProjectChild.ID},
-		{"held_child", heldChild.ID},
-		{"reincarnating_child", reincarnatingChild.ID},
-		{"no_edge_child", noEdgeChild.ID},
+		{"child_of_another_agent", otherAgentChild.ID, f.home, transferPath, artifacts.TargetReasonNotControlled},
+		{"grandchild", grandchild.ID, f.home, transferPath, artifacts.TargetReasonNotControlled},
+		{"other_project", directChild.ID, f.other, otherHomeTransferPath, artifacts.TargetReasonOtherProject},
+		{"deleted_child", deletedChild.ID, f.home, transferPath, artifacts.TargetReasonNotFound},
+		{"held_child", heldChild.ID, f.home, transferPath, artifacts.TargetReasonStanding},
+		{"reincarnating_child", reincarnatingChild.ID, f.home, transferPath, artifacts.TargetReasonStanding},
+		{"no_edge_child", noEdgeChild.ID, f.home, transferPath, artifacts.TargetReasonNotControlled},
 	}
 	var wantRefusedBody string
 	for _, tc := range refusedTargets {
-		rec := doReq(parentToken, http.MethodPost, transferPath,
+		_, eligible, reason, err := host.TransferTarget(parentCtx, tc.agentID, tc.homeScope)
+		require.NoError(t, err, "TransferTarget %s", tc.name)
+		require.False(t, eligible, "TransferTarget %s must be ineligible", tc.name)
+		assert.Equal(t, tc.wantReason, reason, "TransferTarget %s refusal reason", tc.name)
+
+		rec := doReq(parentToken, http.MethodPost, tc.path,
 			[]byte(fmt.Sprintf(`{"to":"agent:%s","expectOwner":"agent:%s"}`, tc.agentID, parentAgent.ID)))
 		require.Equal(t, http.StatusForbidden, rec.Code, "target %s: %s", tc.name, rec.Body.String())
 		assert.Contains(t, rec.Body.String(), "target_ineligible", "target %s", tc.name)
