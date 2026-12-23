@@ -120,6 +120,17 @@ describe('VoiceController play retry (ptone/scion#12590)', () => {
     vi.useRealTimers();
   });
 
+  it('unlocks the playback AudioContext synchronously inside the Play gesture with the mic off', async () => {
+    const { controller, audio, socket } = setup();
+    await controller.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    pushFailedCard(socket(), 'm1', 1);
+    expect(audio.unlockCalls).toBe(0);
+    controller.selectCard('m1');
+    expect(audio.unlockCalls).toBe(1);
+    expect(audio.acquireCalls).toBe(0);
+  });
+
   it('handles same-card repeated failure then success with fresh announcements and zero mic activation', async () => {
     const { controller, audio, socket } = setup();
     await controller.connect();
