@@ -28,6 +28,7 @@ import (
 const (
 	sendAgentMessageToolName = "send_agent_message"
 	proposeMemoryToolName    = "propose_memory"
+	listMemoryToolName       = "list_memory"
 )
 
 // --- Client -> Gemini Live BidiGenerateContent wire envelopes (unexported) ---
@@ -305,6 +306,13 @@ func buildSetupEnvelope(cfg Config) setupEnvelope {
 					},
 				},
 				"required": []string{"kind", "key", "value", "display_text"},
+			},
+		}, wireFunctionDeclaration{
+			Name:        listMemoryToolName,
+			Description: "Read-only lookup of all currently authorized personal memories saved by the user (for 'What do you remember about me?'). Mutually exclusive with send_agent_message, read_context, and propose_memory.",
+			Parameters: map[string]any{
+				"type":       "OBJECT",
+				"properties": map[string]any{},
 			},
 		})
 	}

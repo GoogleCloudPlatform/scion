@@ -21,6 +21,9 @@
 package memory
 
 import (
+	"errors"
+	"fmt"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -153,6 +156,62 @@ type ProposeMemoryCall struct {
 	Value              string
 	DisplayText        string
 	ScopeHint          string // "" | "global" | "current_project"
+}
+
+// ListMemoryCall represents a read-only list_memory tool invocation for
+// deterministic Hub-authored memory recall ("What do you remember about me?").
+// It is mutually exclusive with send_agent_message, read_context, and
+// propose_memory.
+type ListMemoryCall struct {
+	ProviderToolCallID string
+	RequestID          string
+}
+
+// MaxUsedRefs caps the number of memory_used references emitted on a single
+// answer.source envelope.
+const MaxUsedRefs = DefaultMaxSavedEntries
+
+// UsedRef identifies a single personal memory entry that actually participated
+// in resolving or answering a Voice Mode turn. It is serialized into
+// answer.source.memory_used and matches the Slice P4 web MemoryUsedRef contract.
+type UsedRef struct {
+	EntryID      string `json:"entry_id"`
+	Kind         string `json:"kind"`
+	Key          string `json:"key"`
+	Value        string `json:"value"`
+	Scope        string `json:"scope"`
+	ScopeLabel   string `json:"scope_label"`
+	DisplayLabel string `json:"display_label"`
+}
+
+// Validate checks bounds and required fields for a UsedRef.
+func (r UsedRef) Validate() error {
+	if strings.TrimSpace(r.EntryID) == "" || len(r.EntryID) > 128 {
+		return errors.New("entry_id is required and bounded")
+	}
+	switch r.Kind {
+	case "alias", "preference", "fact":
+	default:
+		return fmt.Errorf("invalid memory_used kind %q", r.Kind)
+	}
+	if strings.TrimSpace(r.Key) == "" || utf8.RuneCountInString(r.Key) > 160 {
+		return errors.New("key is required and bounded")
+	}
+	if strings.TrimSpace(r.Value) == "" || utf8.RuneCountInString(r.Value) > 200 {
+		return errors.New("value is required and bounded")
+	}
+	switch r.Scope {
+	case "global", "project":
+	default:
+		return fmt.Errorf("invalid memory_used scope %q", r.Scope)
+	}
+	if strings.TrimSpace(r.ScopeLabel) == "" || utf8.RuneCountInString(r.ScopeLabel) > 160 {
+		return errors.New("scope_label is required and bounded")
+	}
+	if strings.TrimSpace(r.DisplayLabel) == "" || utf8.RuneCountInString(r.DisplayLabel) > 240 {
+		return errors.New("display_label is required and bounded")
+	}
+	return nil
 }
 
 // EstimateEntryTokens bounds the serialized JSON/text footprint of one memory

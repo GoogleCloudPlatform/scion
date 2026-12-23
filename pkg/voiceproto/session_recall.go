@@ -23,6 +23,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
 
@@ -47,6 +48,14 @@ type Recaller interface {
 	// CheckAccess reports whether every cited fact is still readable by the
 	// caller. An error or false suppresses the answer.
 	CheckAccess(ctx context.Context, facts []recall.Fact) (bool, error)
+}
+
+// MemoryAwareRecaller is an optional extension of Recaller implemented by Hub
+// recallers that resolve personal memory aliases ahead of live directory
+// lookup. It returns only the memory entries that actually participated in
+// resolving the query (never preloaded-but-unused startup entries).
+type MemoryAwareRecaller interface {
+	ReadWithMemory(ctx context.Context, q recall.Query) (facts recall.Facts, used []memory.UsedRef, usedEntries []memory.HydratedEntry, memoryVersion int64, err error)
 }
 
 // Deterministic recall captions. They use only Hub data and never claim a send.
@@ -165,6 +174,7 @@ type recallOutcome struct {
 	frames         int
 	cites          []recall.Fact
 	askUpdate      *AnswerAskUpdate
+	memoryUsed     []memory.UsedRef
 	asOf           time.Time
 	fallbackReason recall.FallbackReason
 }
@@ -172,7 +182,7 @@ type recallOutcome struct {
 // runRecallTurnLocked runs one bounded read round trip. It is entered with s.mu
 // held and releases it before returning. It never calls the dispatcher and
 // never writes Hub state: a read cannot send, ack, mark played or retry.
-func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, turnEpoch, turnID uint64, plan ProviderPlan) error {
+func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, turnEpoch, turnID uint64, turnMemoryVersion int64, turnMemorySnap memory.MemorySnapshot, plan ProviderPlan) error {
 	call := plan.ReadCall
 	reqID := call.RequestID
 	if reqID == "" {
@@ -194,6 +204,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	recaller := s.recall.recaller
 	enabled := s.recall.enabled
 	dispatcher := s.dispatcher
+	memNegotiated := s.memoryNegotiated
 	fallbackObserver := s.recall.fallbackObserver
 	utteranceText := utteranceTextForTurn(in, plan)
 	exactTurn, readIntent := recall.ResolveTurnExact(utteranceText, call.Args.Facts)
@@ -213,6 +224,9 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	// before naming any candidate labels). The checking state is shown only if
 	// a Hub read is still outstanding after checkingDelay.
 	facts := recall.Facts{Status: recall.StatusUnavailable}
+	var usedRefs []memory.UsedRef
+	var usedEntries []memory.HydratedEntry
+	var aliasMemVer int64
 	if !allowed || !enabled {
 		preResolved = &facts
 		preReason = recall.FallbackReasonLookupUnavailable
@@ -248,7 +262,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 				facts = *pr
 				preResolved = pr
 			} else if recaller != nil {
-				facts = s.readWithChecking(ctx, recaller, query, in.UtteranceID, reqID, turnEpoch, turnID, readTimeout, checkingDelay)
+				facts, usedRefs, usedEntries, aliasMemVer = s.readWithChecking(ctx, recaller, memNegotiated, query, in.UtteranceID, reqID, turnEpoch, turnID, readTimeout, checkingDelay)
 			}
 		default:
 			facts = recall.Facts{
@@ -262,7 +276,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	} else if preResolved != nil {
 		facts = *preResolved
 	} else if recaller != nil {
-		facts = s.readWithChecking(ctx, recaller, query, in.UtteranceID, reqID, turnEpoch, turnID, readTimeout, checkingDelay)
+		facts, usedRefs, usedEntries, aliasMemVer = s.readWithChecking(ctx, recaller, memNegotiated, query, in.UtteranceID, reqID, turnEpoch, turnID, readTimeout, checkingDelay)
 	}
 	if facts.AsOf.IsZero() {
 		facts.AsOf = s.clock().UTC()
@@ -359,6 +373,24 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		}
 	}
 
+	// Layer 3 pre-emit DB memory_version and live authz recheck for both
+	// startup-hydrated entries and any on-demand memory aliases used on this turn.
+	if memNegotiated && (len(usedEntries) > 0 || (turnMemorySnap.State == memory.StateActive && len(turnMemorySnap.Entries) > 0)) {
+		checkSnap := mergeMemoryEntriesForVerify(turnMemorySnap, usedEntries)
+		checkVer := turnMemoryVersion
+		if aliasMemVer > checkVer {
+			checkVer = aliasMemVer
+		}
+		if !s.checkMemoryBeforeEmit(ctx, checkVer, checkSnap) {
+			discardLocalSpeech(rp, call.ProviderToolCallID)
+			return nil
+		}
+	}
+
+	if memNegotiated && out.state.CarriesSources() && len(usedRefs) > 0 {
+		out.memoryUsed = usedRefs
+	}
+
 	// Resolve a single unambiguous ask_update destination (with fingerprint)
 	// while s.mu is released. If the cited facts lack a precomputed fingerprint
 	// (e.g. simulator/test recallers), verify read-only through the dispatcher.
@@ -372,7 +404,6 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 			hasAsk = false
 		}
 	}
-
 	s.mu.Lock()
 	if !s.isTurnCurrentLocked(turnEpoch, turnID, ctx) {
 		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_recall_emit")
@@ -423,7 +454,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 
 // readWithChecking calls the Hub read with a bounded timeout and emits a
 // checking state only if it is still outstanding after checkingDelay.
-func (s *Session) readWithChecking(ctx context.Context, r Recaller, query recall.Query, utteranceID, reqID string, turnEpoch, turnID uint64, timeout, checkingDelay time.Duration) recall.Facts {
+func (s *Session) readWithChecking(ctx context.Context, r Recaller, memNegotiated bool, query recall.Query, utteranceID, reqID string, turnEpoch, turnID uint64, timeout, checkingDelay time.Duration) (recall.Facts, []memory.UsedRef, []memory.HydratedEntry, int64) {
 	done := false
 	var timer *time.Timer
 	showChecking := func() {
@@ -449,7 +480,22 @@ func (s *Session) readWithChecking(ctx context.Context, r Recaller, query recall
 	}
 
 	readCtx, cancel := context.WithTimeout(ctx, timeout)
-	facts, err := r.Read(readCtx, query)
+	var (
+		facts       recall.Facts
+		usedRefs    []memory.UsedRef
+		usedEntries []memory.HydratedEntry
+		aliasMemVer int64
+		err         error
+	)
+	if memNegotiated {
+		if mar, ok := r.(MemoryAwareRecaller); ok {
+			facts, usedRefs, usedEntries, aliasMemVer, err = mar.ReadWithMemory(readCtx, query)
+		} else {
+			facts, err = r.Read(readCtx, query)
+		}
+	} else {
+		facts, err = r.Read(readCtx, query)
+	}
 	timedOut := errors.Is(readCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	cancel()
 
@@ -462,11 +508,35 @@ func (s *Session) readWithChecking(ctx context.Context, r Recaller, query recall
 
 	switch {
 	case timedOut:
-		return recall.Facts{Status: recall.StatusTimeout, AsOf: s.clock().UTC()}
+		return recall.Facts{Status: recall.StatusTimeout, AsOf: s.clock().UTC()}, nil, nil, 0
 	case err != nil:
-		return recall.Facts{Status: recall.StatusUnavailable, AsOf: s.clock().UTC()}
+		return recall.Facts{Status: recall.StatusUnavailable, AsOf: s.clock().UTC()}, nil, nil, 0
 	}
-	return facts
+	return facts, usedRefs, usedEntries, aliasMemVer
+}
+
+func mergeMemoryEntriesForVerify(turnSnap memory.MemorySnapshot, extra []memory.HydratedEntry) memory.MemorySnapshot {
+	if len(extra) == 0 {
+		return turnSnap
+	}
+	out := turnSnap.Clone()
+	out.State = memory.StateActive
+	seen := make(map[string]bool, len(out.Entries)+len(extra))
+	for _, e := range out.Entries {
+		if e.ID != "" {
+			seen[e.ID] = true
+		}
+	}
+	for _, e := range extra {
+		if e.ID != "" && seen[e.ID] {
+			continue
+		}
+		if e.ID != "" {
+			seen[e.ID] = true
+		}
+		out.Entries = append(out.Entries, e)
+	}
+	return out
 }
 
 // decideRecallOutcome turns the model's spoken answer and the facts into what
@@ -564,6 +634,9 @@ func (s *Session) emitAnswerSourceLocked(utteranceID, reqID string, out recallOu
 	}
 	if out.state.CarriesSources() {
 		msg.Sources = answerSourcesFromFacts(out.cites)
+		if len(out.memoryUsed) > 0 {
+			msg.MemoryUsed = out.memoryUsed
+		}
 	}
 	if out.askUpdate != nil {
 		msg.AskUpdate = out.askUpdate

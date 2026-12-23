@@ -84,12 +84,23 @@ type MemoryProposalPrepareResult struct {
 	MemoryVersion      int64
 }
 
+// MemoryListResult is returned by MemorySessionHooks.ListMemory for the
+// deterministic "What do you remember about me?" read-only tool call.
+type MemoryListResult struct {
+	State         memory.MemoryState
+	MemoryVersion int64
+	Caption       string
+	Used          []memory.UsedRef
+	Entries       []memory.HydratedEntry
+}
+
 // MemorySessionHooks supplies optional Hub-owned read-only callbacks for
 // personal memory without coupling pkg/voiceproto to pkg/hub or pkg/store.
 type MemorySessionHooks struct {
 	PrepareProposal  func(ctx context.Context, call memory.ProposeMemoryCall) (MemoryProposalPrepareResult, error)
 	VerifyBeforeEmit func(ctx context.Context, turnMemoryVersion int64, snap memory.MemorySnapshot) (ok bool, newSnap memory.MemorySnapshot, reason MemoryInvalidatedReason, invalidatedIDs []string)
 	RetryHydrate     func(ctx context.Context) (memory.MemorySnapshot, error)
+	ListMemory       func(ctx context.Context) (MemoryListResult, error)
 }
 
 // SetMemoryAllowed records whether hub.voice_memory is enabled for this session.
@@ -212,11 +223,33 @@ func (s *Session) InvalidateMemory(newVersion int64, reason MemoryInvalidatedRea
 		s.mu.Unlock()
 		return false
 	}
-	if effectiveVersion > s.memoryVersion {
-		s.memoryVersion = effectiveVersion
+	isDegraded := newSnap.State == memory.StateDegradedSlow || newSnap.State == memory.StateUnavailable
+	if isDegraded {
+		// Do not version-pin s.memoryVersion to an unhydrated degraded snapshot
+		// so the next pre-turn check or retry_memory re-hydrates cleanly.
+		newSnap.Version = 0
+		newSnap.Entries = nil
+		newSnap.LoadedCount = 0
+		s.memorySnapshot = newSnap.Clone()
+	} else {
+		if effectiveVersion > s.memoryVersion {
+			s.memoryVersion = effectiveVersion
+		}
+		newSnap.Version = s.memoryVersion
+		s.memorySnapshot = newSnap.Clone()
 	}
-	newSnap.Version = s.memoryVersion
-	s.memorySnapshot = newSnap.Clone()
+
+	// Ensure the provider drops any stale entries immediately even when the
+	// snapshot is degraded, without pinning a lower version that would be
+	// ignored by RefreshMemoryContext's monotonic version guard.
+	providerSnap := newSnap.Clone()
+	if isDegraded {
+		providerVer := s.memoryVersion
+		if effectiveVersion > providerVer {
+			providerVer = effectiveVersion
+		}
+		providerSnap.Version = providerVer
+	}
 
 	hadInFlight := s.inFlightTurnID != 0 || s.activeSynthID != 0
 	inFlightUtteranceID := s.runningUtteranceID
@@ -260,7 +293,7 @@ func (s *Session) InvalidateMemory(newVersion int64, reason MemoryInvalidatedRea
 	s.mu.Unlock()
 
 	if rp, ok := provider.(memory.MemoryRefreshProvider); ok && rp != nil {
-		rp.RefreshMemoryContext(newSnap.Clone())
+		rp.RefreshMemoryContext(providerSnap)
 	}
 	if notify != nil {
 		notify()
@@ -607,4 +640,195 @@ func (s *Session) checkMemoryBeforeEmit(turnCtx context.Context, turnMemoryVersi
 	}
 	s.InvalidateMemory(newSnap.Version, reason, invalidatedIDs, newSnap)
 	return false
+}
+
+// FormatDeterministicMemorySummary renders a deterministic Hub-authored spoken
+// and captioned summary of currently authorized personal memory entries for
+// "What do you remember about me?", bypassing #12544 verbatim-reply quote rules.
+func FormatDeterministicMemorySummary(state memory.MemoryState, entries []memory.HydratedEntry) string {
+	switch state {
+	case memory.StatePaused:
+		return "Memory is paused. Resume it in Profile -> Voice -> Memory to use your saved memories."
+	case memory.StateUnavailable, memory.StateDegradedSlow:
+		return "Saved memory is unavailable right now."
+	}
+	if len(entries) == 0 {
+		return "You don't have any saved memories right now. You can add one in Profile -> Voice -> Memory."
+	}
+	parts := make([]string, 0, len(entries))
+	for _, e := range entries {
+		scopeLabel := strings.TrimSpace(e.ScopeLabel)
+		if scopeLabel == "" {
+			if e.Scope == "project" {
+				scopeLabel = "Project"
+			} else {
+				scopeLabel = "Global"
+			}
+		}
+		if e.Kind == "alias" {
+			parts = append(parts, fmt.Sprintf("'%s' means %s (%s)", e.NormalizedKey, e.NormalizedValue, scopeLabel))
+		} else if dt := strings.TrimSpace(e.DisplayText); dt != "" {
+			parts = append(parts, fmt.Sprintf("%s (%s)", dt, scopeLabel))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s: %s (%s)", e.NormalizedKey, e.NormalizedValue, scopeLabel))
+		}
+	}
+	if len(parts) == 1 {
+		return fmt.Sprintf("I remember 1 thing: %s. You can edit or forget it in Profile -> Voice -> Memory.", parts[0])
+	}
+	list := strings.Join(parts[:len(parts)-1], ", ") + ", and " + parts[len(parts)-1]
+	return fmt.Sprintf("I remember %d things: %s. You can edit or forget them in Profile -> Voice -> Memory.", len(parts), list)
+}
+
+// UsedRefsFromHydrated converts hydrated entries into client-facing UsedRef
+// attribution items for answer.source.memory_used.
+func UsedRefsFromHydrated(entries []memory.HydratedEntry) []memory.UsedRef {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]memory.UsedRef, 0, min(len(entries), memory.MaxUsedRefs))
+	seen := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		if len(out) >= memory.MaxUsedRefs {
+			break
+		}
+		if e.ID == "" || seen[e.ID] {
+			continue
+		}
+		seen[e.ID] = true
+		scope := e.Scope
+		if scope != "project" {
+			scope = "global"
+		}
+		scopeLabel := strings.TrimSpace(e.ScopeLabel)
+		if scopeLabel == "" {
+			if scope == "project" {
+				scopeLabel = "Project"
+			} else {
+				scopeLabel = "Global"
+			}
+		}
+		displayLabel := fmt.Sprintf("%s → %s", e.NormalizedKey, e.NormalizedValue)
+		if e.Kind != "alias" && strings.TrimSpace(e.DisplayText) != "" {
+			displayLabel = strings.TrimSpace(e.DisplayText)
+		}
+		ref := memory.UsedRef{
+			EntryID:      e.ID,
+			Kind:         e.Kind,
+			Key:          e.NormalizedKey,
+			Value:        e.NormalizedValue,
+			Scope:        scope,
+			ScopeLabel:   scopeLabel,
+			DisplayLabel: displayLabel,
+		}
+		if ref.Validate() == nil {
+			out = append(out, ref)
+		}
+	}
+	return out
+}
+
+func (s *Session) handleListMemoryTurnLocked(
+	turnCtx context.Context,
+	turnEpoch, turnID uint64,
+	turnMemoryVersion int64,
+	utteranceID, reqID string,
+	call memory.ListMemoryCall,
+) error {
+	if !s.memoryNegotiated {
+		s.emitTextReceiptLocked("", utteranceID, "Personal memory is not enabled for this session.")
+		s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", utteranceID)
+		if s.inFlightTurnID == turnID {
+			s.inFlightTurnID = 0
+			s.inFlightCancel = nil
+		}
+		s.mu.Unlock()
+		return nil
+	}
+	if call.RequestID != "" {
+		reqID = call.RequestID
+	}
+	if s.memorySnapshot.State == memory.StatePaused {
+		s.emitTextReceiptLocked("", utteranceID, FormatDeterministicMemorySummary(memory.StatePaused, nil))
+		s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", utteranceID)
+		if s.inFlightTurnID == turnID {
+			s.inFlightTurnID = 0
+			s.inFlightCancel = nil
+		}
+		s.mu.Unlock()
+		return nil
+	}
+
+	listFn := s.memoryHooks.ListMemory
+	fallbackSnap := s.memorySnapshot.Clone()
+	s.mu.Unlock()
+
+	var res MemoryListResult
+	if listFn != nil {
+		var err error
+		res, err = listFn(turnCtx)
+		if err != nil {
+			res = MemoryListResult{
+				State:   memory.StateUnavailable,
+				Caption: FormatDeterministicMemorySummary(memory.StateUnavailable, nil),
+			}
+		}
+	} else {
+		res = MemoryListResult{
+			State:         fallbackSnap.State,
+			MemoryVersion: fallbackSnap.Version,
+			Caption:       FormatDeterministicMemorySummary(fallbackSnap.State, fallbackSnap.Entries),
+			Used:          UsedRefsFromHydrated(fallbackSnap.Entries),
+			Entries:       fallbackSnap.Entries,
+		}
+	}
+
+	if len(res.Entries) > 0 {
+		checkVer := turnMemoryVersion
+		if res.MemoryVersion > checkVer {
+			checkVer = res.MemoryVersion
+		}
+		checkSnap := memory.MemorySnapshot{
+			State:   memory.StateActive,
+			Version: checkVer,
+			Entries: res.Entries,
+		}
+		if !s.checkMemoryBeforeEmit(turnCtx, checkVer, checkSnap) {
+			return nil
+		}
+	}
+
+	s.mu.Lock()
+	if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_list_memory")
+		s.mu.Unlock()
+		return nil
+	}
+	if strings.TrimSpace(res.Caption) == "" {
+		res.Caption = FormatDeterministicMemorySummary(res.State, res.Entries)
+	}
+	if len(res.Used) > 0 && (s.recall.enabled || s.memoryNegotiated) {
+		_ = s.emitMessageLocked(AnswerSourceMessage{
+			V:           ProtocolVersion,
+			Type:        TypeAnswerSource,
+			Epoch:       s.epoch,
+			UtteranceID: utteranceID,
+			RequestID:   reqID,
+			State:       AnswerSourceVerified,
+			AnswerKind:  AnswerKindRecall,
+			MemoryUsed:  res.Used,
+			AsOf:        s.clock().UTC(),
+		})
+	}
+	s.emitTextReceiptLocked("", utteranceID, res.Caption)
+	s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", utteranceID)
+	if s.inFlightTurnID == turnID {
+		s.inFlightTurnID = 0
+		s.inFlightCancel = nil
+	}
+	if s.canEmitAudioLocked() && s.activePlayback == nil {
+		s.drainOrOfferCatchupLocked(turnCtx)
+	}
+	s.mu.Unlock()
+	return nil
 }

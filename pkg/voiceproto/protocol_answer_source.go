@@ -18,6 +18,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
 )
 
 // TypeAnswerSource is the server-to-client envelope that attributes a spoken
@@ -180,6 +182,7 @@ type AnswerSourceMessage struct {
 	State       AnswerSourceState `json:"state"`
 	AnswerKind  AnswerKind        `json:"answer_kind,omitempty"`
 	Sources     []AnswerSource    `json:"sources,omitempty"`
+	MemoryUsed  []memory.UsedRef  `json:"memory_used,omitempty"`
 	AskUpdate   *AnswerAskUpdate  `json:"ask_update,omitempty"`
 	AsOf        time.Time         `json:"as_of,omitzero"`
 }
@@ -227,6 +230,22 @@ func (m AnswerSourceMessage) Validate() error {
 			return fmt.Errorf("sources[%d]: duplicate ref %q", i, s.Ref)
 		}
 		seen[s.Ref] = true
+	}
+	if len(m.MemoryUsed) > memory.MaxUsedRefs {
+		return fmt.Errorf("memory_used exceeds max %d", memory.MaxUsedRefs)
+	}
+	if len(m.MemoryUsed) > 0 && !m.State.CarriesSources() {
+		return fmt.Errorf("state %q must not carry memory_used", m.State)
+	}
+	seenMem := make(map[string]bool, len(m.MemoryUsed))
+	for i, mu := range m.MemoryUsed {
+		if err := mu.Validate(); err != nil {
+			return fmt.Errorf("memory_used[%d]: %w", i, err)
+		}
+		if seenMem[mu.EntryID] {
+			return fmt.Errorf("memory_used[%d]: duplicate entry_id %q", i, mu.EntryID)
+		}
+		seenMem[mu.EntryID] = true
 	}
 	if m.AskUpdate != nil {
 		if m.State == AnswerSourceChecking {

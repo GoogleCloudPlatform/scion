@@ -271,9 +271,9 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 					return voiceproto.ProviderPlan{}, err
 				}
 				for _, fc := range env.ToolCall.FunctionCalls {
-					if fc.Name == proposeMemoryToolName {
+					if fc.Name == proposeMemoryToolName || fc.Name == listMemoryToolName {
 						a.resetConnLocked()
-						return voiceproto.ProviderPlan{}, fmt.Errorf("%w: gemini live emitted both read_context and propose_memory", voiceproto.ErrInvalidProviderResponse)
+						return voiceproto.ProviderPlan{}, fmt.Errorf("%w: gemini live emitted read_context with %s", voiceproto.ErrInvalidProviderResponse, fc.Name)
 					}
 				}
 				// Quiet read: discard any buffered pre-call speech and mark the
@@ -318,6 +318,17 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 						Value:              stringArg(fc.Args, "value"),
 						DisplayText:        stringArg(fc.Args, "display_text"),
 						ScopeHint:          stringArg(fc.Args, "scope_hint"),
+					},
+				}, nil
+			}
+			if fc.Name == listMemoryToolName {
+				// Deterministic Hub-authored read does not return a toolResponse
+				// on this upstream WebSocket; reset cleanly for the next turn.
+				a.resetConnLocked()
+				return voiceproto.ProviderPlan{
+					ListMemoryCall: &memory.ListMemoryCall{
+						ProviderToolCallID: fc.ID,
+						RequestID:          req.RequestID,
 					},
 				}, nil
 			}
@@ -1379,7 +1390,7 @@ func extractPlanToolCall(calls []wireFunctionCall, memoryEnabled bool) (wireFunc
 	if len(calls) == 0 {
 		return wireFunctionCall{}, errors.New("gemini live: empty function calls")
 	}
-	var sendCall, proposeCall *wireFunctionCall
+	var sendCall, proposeCall, listCall *wireFunctionCall
 	for i := range calls {
 		fc := &calls[i]
 		switch fc.Name {
@@ -1400,13 +1411,36 @@ func extractPlanToolCall(calls []wireFunctionCall, memoryEnabled bool) (wireFunc
 			if proposeCall == nil {
 				proposeCall = fc
 			}
+		case listMemoryToolName:
+			if !memoryEnabled {
+				return wireFunctionCall{}, fmt.Errorf("gemini live: unsupported function call %q", fc.Name)
+			}
+			if strings.TrimSpace(fc.ID) == "" {
+				return wireFunctionCall{}, errors.New("gemini live: toolCall missing function call id")
+			}
+			if listCall == nil {
+				listCall = fc
+			}
 		}
 	}
-	if sendCall != nil && proposeCall != nil {
-		return wireFunctionCall{}, fmt.Errorf("%w: gemini live emitted both send_agent_message and propose_memory", voiceproto.ErrInvalidProviderResponse)
+	kinds := 0
+	if sendCall != nil {
+		kinds++
+	}
+	if proposeCall != nil {
+		kinds++
+	}
+	if listCall != nil {
+		kinds++
+	}
+	if kinds > 1 {
+		return wireFunctionCall{}, fmt.Errorf("%w: gemini live emitted mutually exclusive tool calls", voiceproto.ErrInvalidProviderResponse)
 	}
 	if proposeCall != nil {
 		return *proposeCall, nil
+	}
+	if listCall != nil {
+		return *listCall, nil
 	}
 	if sendCall != nil {
 		return *sendCall, nil

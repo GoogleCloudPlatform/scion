@@ -32,6 +32,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/util/ssrfclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
 )
 
 const (
@@ -157,6 +158,14 @@ type Config struct {
 
 	// DefaultProject optionally identifies the user's active project context.
 	DefaultProject string
+
+	// MemoryEnabled controls whether the propose_memory and list_memory tools
+	// and Rule 5 personal memory instructions are advertised to OpenAI Realtime.
+	MemoryEnabled bool
+
+	// Memory holds the bounded, live-authorized startup personal memory snapshot
+	// injected into the OpenAI Realtime system instruction.
+	Memory memory.Snapshot
 
 	// AudioFormat sets the expected PCM16 framing format (defaults to 24kHz mono 20ms).
 	AudioFormat voiceproto.AudioFormat
@@ -399,6 +408,7 @@ func (c Config) normalized() (Config, error) {
 		out.Directory = make([]voiceproto.DirectoryAgent, len(c.Directory))
 		copy(out.Directory, c.Directory)
 	}
+	out.Memory = c.Memory.Clone()
 	return out, nil
 }
 
