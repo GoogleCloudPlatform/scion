@@ -7096,9 +7096,10 @@ func (s *Server) performAgentDelete(w http.ResponseWriter, r *http.Request, agen
 			return
 		}
 
-		// Authority-chain guard: deleting an agent that has live descendants
-		// on active delegation edges would break their standing. Refuse with
-		// a structured 409 listing the affected descendants unless force=true.
+		// Advisory pre-claim authority-chain guard (not atomic with the delete
+		// claim): deleting an agent that has live descendants on active
+		// delegation edges would break their standing. Refuse with a
+		// structured 409 listing the affected descendants unless force=true.
 		if !params.force {
 			descendants, truncated, err := findLiveChainDescendants(ctx, s.store, agent)
 			if err != nil {
@@ -7113,7 +7114,7 @@ func (s *Server) performAgentDelete(w http.ResponseWriter, r *http.Request, agen
 					"Failed to check live descendant agents before deletion", nil)
 				return
 			}
-			if len(descendants) > 0 {
+			if len(descendants) > 0 || truncated {
 				writeAgentHasLiveDescendantsRefusal(w, agent, descendants, truncated)
 				return
 			}

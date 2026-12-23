@@ -729,6 +729,12 @@ const (
 	maxLiveDescendantResults = 100
 )
 
+// maxLiveDescendantVisitedNodes bounds the total number of distinct agent IDs
+// visited during a live-descendant walk, preventing unbounded store lookups on
+// graphs with many soft-deleted or missing delegates. Variable so tests can
+// lower it.
+var maxLiveDescendantVisitedNodes = 1024
+
 func liveDescendantEdgeMatches(e *store.DelegationEdge, projectID string) bool {
 	if e == nil || !e.Active || isMigrationSentinel(e) {
 		return false
@@ -743,9 +749,11 @@ func liveDescendantEdgeMatches(e *store.DelegationEdge, projectID string) bool {
 // project whose active delegation edge chain runs through target. It performs
 // a bounded breadth-first walk over active project-scoped agent delegation
 // edges, deduplicating visited agent IDs so cycles and diamond graphs
-// terminate safely. When the walk hits maxLiveDescendantWalkDepth or
-// maxLiveDescendantResults with additional live descendants remaining,
-// truncated is returned as true alongside the descendants collected so far.
+// terminate safely. This check is an advisory pre-claim guard and is not
+// atomic with the delete claim. When the walk hits maxLiveDescendantWalkDepth,
+// maxLiveDescendantVisitedNodes, or maxLiveDescendantResults with additional
+// nodes remaining, truncated is returned as true alongside the descendants
+// collected so far.
 func findLiveChainDescendants(ctx context.Context, st store.Store, target *store.Agent) ([]liveDescendantSummary, bool, error) {
 	if st == nil || target == nil || target.ID == "" || target.ProjectID == "" {
 		return nil, false, nil
@@ -767,6 +775,10 @@ func findLiveChainDescendants(ctx context.Context, st store.Store, target *store
 					if !liveDescendantEdgeMatches(e, target.ProjectID) || visited[e.DelegateID] {
 						continue
 					}
+					if len(visited) >= maxLiveDescendantVisitedNodes {
+						return descendants, true, nil
+					}
+					visited[e.DelegateID] = true
 					child, err := st.GetAgent(ctx, e.DelegateID)
 					if err != nil {
 						if errors.Is(err, store.ErrNotFound) {
@@ -793,6 +805,10 @@ func findLiveChainDescendants(ctx context.Context, st store.Store, target *store
 			for _, e := range edges {
 				if !liveDescendantEdgeMatches(e, target.ProjectID) || visited[e.DelegateID] {
 					continue
+				}
+				if len(visited) >= maxLiveDescendantVisitedNodes {
+					truncated = true
+					break
 				}
 				visited[e.DelegateID] = true
 
@@ -870,6 +886,8 @@ func writeAgentHasLiveDescendantsRefusal(w http.ResponseWriter, agent *store.Age
 	}
 	var msg string
 	switch {
+	case truncated && len(descendants) == 0:
+		msg = fmt.Sprintf("Deleting agent %q may break the authority chain of live descendant agents (descendant walk truncated); pass force=true to delete anyway", targetLabel)
 	case truncated:
 		msg = fmt.Sprintf("Deleting agent %q would break the authority chain of at least %d live descendant agents (including %s); pass force=true to delete anyway", targetLabel, len(descendants), listText)
 	case len(descendants) == 1:

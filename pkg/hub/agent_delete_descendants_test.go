@@ -384,3 +384,29 @@ func TestAgentDelete_BulkCleanupSequenceAppliesGuardPerAgent(t *testing.T) {
 	recLeadAfter := doRequest(t, srv, http.MethodDelete, "/api/v1/projects/"+project.ID+"/agents/"+stoppedLead.Slug, nil)
 	require.Equal(t, http.StatusNoContent, recLeadAfter.Code, recLeadAfter.Body.String())
 }
+
+func TestAgentDelete_VisitedNodeCapTruncatesAndRefuses(t *testing.T) {
+	origCap := maxLiveDescendantVisitedNodes
+	maxLiveDescendantVisitedNodes = 3
+	t.Cleanup(func() { maxLiveDescendantVisitedNodes = origCap })
+
+	srv, s, project, broker, ownerID := setupLiveDescendantDeleteEnv(t)
+
+	parent := newLiveDescendantTestAgent(t, s, project.ID, broker.ID, ownerID, "cap-parent", state.PhaseRunning)
+	c1 := newLiveDescendantTestAgent(t, s, project.ID, broker.ID, ownerID, "cap-child-1", state.PhaseRunning)
+	c2 := newLiveDescendantTestAgent(t, s, project.ID, broker.ID, ownerID, "cap-child-2", state.PhaseRunning)
+	c3 := newLiveDescendantTestAgent(t, s, project.ID, broker.ID, ownerID, "cap-child-3", state.PhaseRunning)
+
+	seedLiveDescendantEdge(t, s, store.DelegationPrincipalUser, ownerID, parent, true)
+	seedLiveDescendantEdge(t, s, store.DelegationPrincipalAgent, parent.ID, c1, true)
+	seedLiveDescendantEdge(t, s, store.DelegationPrincipalAgent, parent.ID, c2, true)
+	seedLiveDescendantEdge(t, s, store.DelegationPrincipalAgent, parent.ID, c3, true)
+
+	// visited starts with parent (1) + 2 children = 3; hitting c3 triggers the cap.
+	rec := doRequest(t, srv, http.MethodDelete, "/api/v1/agents/"+parent.ID, nil)
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	env := decodeLiveDescendantsError(t, rec)
+	assert.Equal(t, ErrCodeAgentHasLiveDescendants, env.Error.Code)
+	assert.True(t, env.Error.Details.Truncated)
+	assert.Len(t, env.Error.Details.Descendants, 2)
+}

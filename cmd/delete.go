@@ -597,6 +597,7 @@ func formatLiveDescendantsDeleteError(agentName string, err error) (string, map[
 	rawList, _ := apiErr.Details["descendants"].([]interface{})
 	truncated, _ := apiErr.Details["truncated"].(bool)
 
+	safeAgentName := safeText(agentName)
 	var lines []string
 	var structured []map[string]interface{}
 	for _, item := range rawList {
@@ -619,10 +620,12 @@ func formatLiveDescendantsDeleteError(agentName string, err error) (string, map[
 		if label == "" {
 			continue
 		}
-		if phase != "" {
-			lines = append(lines, fmt.Sprintf("  - %s (%s)", label, phase))
+		safeLabel := safeText(label)
+		safePhase := safeText(phase)
+		if safePhase != "" {
+			lines = append(lines, fmt.Sprintf("  - %s (%s)", safeLabel, safePhase))
 		} else {
-			lines = append(lines, fmt.Sprintf("  - %s", label))
+			lines = append(lines, fmt.Sprintf("  - %s", safeLabel))
 		}
 		structured = append(structured, m)
 	}
@@ -638,26 +641,26 @@ func formatLiveDescendantsDeleteError(agentName string, err error) (string, map[
 	}
 
 	if len(lines) == 0 {
-		base := apiErr.Message
+		base := safeText(apiErr.Message)
 		if base == "" {
-			base = fmt.Sprintf("deleting agent '%s' would break the authority chain of live descendant agents", agentName)
+			base = fmt.Sprintf("deleting agent '%s' would break the authority chain of live descendant agents", safeAgentName)
 		}
-		return fmt.Sprintf("%s\nRe-run with 'scion delete --force %s' to delete anyway.", base, agentName), extra, true
+		return fmt.Sprintf("%s\nRe-run with 'scion delete --force %s' to delete anyway.", base, safeAgentName), extra, true
 	}
 
 	var b strings.Builder
 	switch {
 	case truncated:
-		fmt.Fprintf(&b, "deleting agent '%s' would break the authority chain of at least %d live descendant agents:\n", agentName, len(lines))
+		fmt.Fprintf(&b, "deleting agent '%s' would break the authority chain of at least %d live descendant agents:\n", safeAgentName, len(lines))
 	case len(lines) == 1:
-		fmt.Fprintf(&b, "deleting agent '%s' would break the authority chain of 1 live descendant agent:\n", agentName)
+		fmt.Fprintf(&b, "deleting agent '%s' would break the authority chain of 1 live descendant agent:\n", safeAgentName)
 	default:
-		fmt.Fprintf(&b, "deleting agent '%s' would break the authority chain of %d live descendant agents:\n", agentName, len(lines))
+		fmt.Fprintf(&b, "deleting agent '%s' would break the authority chain of %d live descendant agents:\n", safeAgentName, len(lines))
 	}
 	b.WriteString(strings.Join(lines, "\n"))
 	if truncated {
 		b.WriteString("\n  ... and additional live descendants")
 	}
-	fmt.Fprintf(&b, "\nDelete the descendant agents first, or re-run with 'scion delete --force %s' to delete anyway.", agentName)
+	fmt.Fprintf(&b, "\nDelete the descendant agents first, or re-run with 'scion delete --force %s' to delete anyway.", safeAgentName)
 	return b.String(), extra, true
 }

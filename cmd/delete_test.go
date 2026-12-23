@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent"
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/stretchr/testify/assert"
@@ -762,4 +763,25 @@ func TestDeleteAgentsViaHub_LiveDescendantsRefusalJSONAndTruncated(t *testing.T)
 	assert.Contains(t, payload.Results[0].Error, "scion delete --force lead-1")
 	require.Len(t, payload.Results[0].Descendants, 1)
 	assert.Equal(t, "worker-a", payload.Results[0].Descendants[0]["slug"])
+}
+
+func TestFormatLiveDescendantsDeleteError_EscapesControlChars(t *testing.T) {
+	apiErr := &apiclient.APIError{
+		StatusCode: http.StatusConflict,
+		Code:       apiclient.ErrCodeAgentHasLiveDescendants,
+		Message:    "bad\x1b[31mmsg",
+		Details: map[string]interface{}{
+			"descendants": []interface{}{
+				map[string]interface{}{
+					"slug":  "worker\x1b[31m-evil",
+					"phase": "running\r\ninjected",
+				},
+			},
+		},
+	}
+	msg, _, ok := formatLiveDescendantsDeleteError("lead-1", apiErr)
+	require.True(t, ok)
+	assert.NotContains(t, msg, "\x1b")
+	assert.NotContains(t, msg, "\r")
+	assert.Contains(t, msg, "worker")
 }
