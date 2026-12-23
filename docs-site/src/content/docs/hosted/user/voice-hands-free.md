@@ -22,16 +22,16 @@ While hands-free is active, the toolbar microphone shows a short status next to 
 
 | Status | Meaning |
 | :--- | :--- |
-| **Listening** | The microphone is open and waiting for you to speak. |
+| **Listening for speech** | The microphone is open and waiting for you to speak. On the Voice page the status pill shows the same words (in green, not the orange "On device" of a single manual message). |
 | **Hearing you** | You are speaking; a pause of about 1.2 seconds ends the message. |
 | **Processing** | A message was sent and its result has not arrived yet. The microphone stays open, so you can keep talking. |
 
-Two controls appear beside the microphone:
+There is one control, the microphone button. It does not grow extra buttons:
 
-- **Finish** sends what you have said (if it contains speech) and turns the microphone off. Clicking the microphone button does the same.
-- **Cancel** discards what you are saying and turns the microphone off. **Escape** does the same.
+- **Click the microphone (or press Space)** to finish. If you are mid-sentence, what you have said is sent once and the microphone turns off. If you are between messages, the microphone simply turns off and nothing extra is sent. If Voice Mode has just ended a message for you at the same moment, it is still sent only once.
+- **Escape** discards what you are saying and turns the microphone off.
 
-Nothing keeps recording after Finish or Cancel. Messages that were already sent are not affected by either.
+Nothing keeps recording after either. Messages that were already sent are not affected by either.
 
 Screen readers announce when listening starts, when a request is processing and finished, long-message warnings, and when the microphone stops and why.
 

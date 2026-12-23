@@ -25,6 +25,7 @@ import {
   setVoicePreferences,
   VOICE_CAPABILITIES_CHANGED_EVENT,
   VOICE_PREFERENCES_CHANGED_EVENT,
+  voiceMicStateLabel,
 } from './voice-events.js';
 
 describe('voice-events preference and capability seam', () => {
@@ -99,5 +100,18 @@ describe('turn detection preference', () => {
     events.hydrateVoicePreferences(null);
     expect(events.getVoiceTurnDetection()).toBe('manual');
     events.resetVoiceEventsStateForTests();
+  });
+});
+
+describe('voiceMicStateLabel', () => {
+  it('labels hands-free waiting "Listening for speech" instead of "On device"', () => {
+    expect(voiceMicStateLabel('on_device', 'listening')).toBe('Listening for speech');
+    expect(voiceMicStateLabel('on_device', 'hearing')).toBe('Listening for speech');
+  });
+
+  it('keeps the plain labels outside hands-free', () => {
+    expect(voiceMicStateLabel('on_device')).toBe('On device');
+    expect(voiceMicStateLabel('mic_off', 'idle')).toBe('Mic off');
+    expect(voiceMicStateLabel('sending', 'hearing')).toBe('Sending');
   });
 });

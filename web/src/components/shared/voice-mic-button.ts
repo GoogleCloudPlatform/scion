@@ -65,7 +65,7 @@ export interface VoiceToolbarPresentation {
   readonly meterStatus: string | null;
   /** Content-free accessible meter status text; empty when nothing should be announced. */
   readonly meterText: string;
-  /** Hands-free listening is active: Finish and Cancel are offered next to the mic. */
+  /** Hands-free listening is active (the single mic control finishes; Escape discards). */
   readonly handsFree: boolean;
   /** Short visible status next to the mic (listening / hearing / processing / why it stopped). */
   readonly turnLabel: string;
@@ -103,7 +103,7 @@ export function getVoiceTurnAnnouncement(
   if (nextPending > prevPending && (isOn || wasOn)) return 'Processing your request';
   if (prevPending > 0 && nextPending === 0) return 'Finished processing';
   if (isOn && !handsFree(prev) && handsFree(next)) {
-    return 'Listening. Pause to send, or use Finish.';
+    return 'Listening for speech. Pause to send. Select the microphone to stop, or press Escape to discard.';
   }
   return '';
 }
@@ -118,7 +118,7 @@ function turnLabelFor(snapshot: VoiceChromeSnapshot): string {
   }
   if (phase === 'idle') return '';
   if (phase === 'hearing' || phase === 'finalizing') return 'Hearing you';
-  return pending > 0 ? 'Processing' : 'Listening';
+  return pending > 0 ? 'Processing' : 'Listening for speech';
 }
 
 const definitive = (status: string): boolean => status === 'muted' || status === 'ended';
@@ -158,7 +158,7 @@ export function getVoiceToolbarPresentation(
     const actionText =
       effectiveMode === 'toggle_talk'
         ? handsFreeNow
-          ? 'Hands-free: pauses end your message. Click or press Space to finish and stop'
+          ? 'Hands-free: pauses end your message. Click or press Space to finish and stop. Press Escape to discard'
           : 'Click or press Space to stop'
         : 'Release to send';
     text = `${stateText} (${connText}). ${actionText}`;
@@ -343,20 +343,6 @@ export class ScionVoiceMicButton extends LitElement {
       }
     }
 
-    .voice-turn-btn {
-      padding: 0.125rem 0.5rem;
-      border: 1px solid var(--scion-border);
-      border-radius: var(--scion-radius-full);
-      background: var(--scion-surface);
-      color: var(--scion-text);
-      font-size: var(--scion-font-size-xs);
-      cursor: pointer;
-    }
-
-    .voice-turn-btn:hover {
-      background: var(--scion-bg-subtle);
-    }
-
     .voice-status-dot {
       display: inline-block;
       width: 0.5rem;
@@ -436,18 +422,6 @@ export class ScionVoiceMicButton extends LitElement {
     const announcement = getVoiceTurnAnnouncement(this.voiceChrome, detail);
     if (announcement) this.turnAnnouncement = announcement;
     this.voiceChrome = detail;
-  };
-
-  private readonly handleFinishClick = (e: MouseEvent): void => {
-    e.stopPropagation();
-    if (!this.canInteract()) return;
-    void getLoadedVoiceControllerModule()?.getVoiceController().toggleTalk();
-  };
-
-  private readonly handleCancelClick = (e: MouseEvent): void => {
-    e.stopPropagation();
-    if (!this.canInteract()) return;
-    getLoadedVoiceControllerModule()?.getVoiceController().cancelActiveInput('cancel');
   };
 
   private readonly handleVoiceConfigChanged = (): void => {
@@ -715,28 +689,6 @@ export class ScionVoiceMicButton extends LitElement {
                 >${p.turnLabel}</span
               >`
             : nothing}
-        ${p.handsFree
-          ? html`
-              <button
-                type="button"
-                class="voice-turn-btn"
-                data-voice-finish
-                aria-label="Finish and stop. Sends what you said, then turns the microphone off"
-                @click=${this.handleFinishClick}
-              >
-                Finish
-              </button>
-              <button
-                type="button"
-                class="voice-turn-btn"
-                data-voice-cancel
-                aria-label="Cancel. Discards what you are saying and turns the microphone off"
-                @click=${this.handleCancelClick}
-              >
-                Cancel
-              </button>
-            `
-          : nothing}
         <span class="voice-status-dot" data-dot-state=${p.dotState} aria-hidden="true"></span>
       </span>
     `;

@@ -224,6 +224,46 @@ describe('hands-free listening', () => {
       );
     });
 
+    it('a tap between turns stops cleanly with no extra commit', async () => {
+      harness();
+      await h.start();
+      await h.feed([speech(1500), silence(1500)]);
+      await vi.advanceTimersByTimeAsync(200);
+      const before = h.socket().inputEnds.length;
+      expect(before).toBe(1);
+      expect(h.controller.getState().turnPhase).toBe('listening');
+      await h.controller.toggleTalk();
+      await vi.advanceTimersByTimeAsync(500);
+      const ends = h.socket().inputEnds;
+      expect(ends).toHaveLength(1);
+      expect(ends[0]).toMatchObject({ disposition: 'commit', reason: 'eof' });
+      expect(h.controller.getState().micState).toBe('mic_off');
+      expect(h.audio.allTracksStopped).toBe(true);
+    });
+
+    it('a tap on the same tick as the endpoint commits exactly once', async () => {
+      harness();
+      await h.start();
+      await h.feed([speech(1500), silence(1190)]);
+      await h.controller.toggleTalk();
+      await h.feed([silence(200)]);
+      await vi.advanceTimersByTimeAsync(500);
+      const commits = h.socket().inputEnds.filter((e) => e.disposition === 'commit');
+      expect(commits).toHaveLength(1);
+      expect(h.controller.getState().micState).toBe('mic_off');
+    });
+
+    it('Escape right after the endpoint keeps the committed turn and sends nothing more', async () => {
+      harness();
+      await h.start();
+      await h.feed([speech(1500), silence(1200)]);
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      await vi.advanceTimersByTimeAsync(500);
+      const ends = h.socket().inputEnds;
+      expect(ends.filter((e) => e.disposition === 'commit')).toHaveLength(1);
+      expect(ends).toHaveLength(1);
+    });
+
     it('finishing a burst too short to count discards instead of committing', async () => {
       harness();
       await h.start();

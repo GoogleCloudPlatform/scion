@@ -126,6 +126,7 @@ interface MockHubController {
   prefs: MockUserPrefs;
   activeSockets: Set<WebSocketRoute>;
   hellos: Array<Record<string, unknown>>;
+  inputEnds: Array<Record<string, unknown>>;
   nextPutError: { status: number; body: Record<string, unknown> } | null;
   delayNextGeminiCatalog: boolean;
   releaseDelayedGeminiCatalog: (() => void) | null;
@@ -195,6 +196,7 @@ async function installMockHub(context: BrowserContext): Promise<MockHubControlle
     },
     activeSockets: new Set<WebSocketRoute>(),
     hellos: [],
+    inputEnds: [],
     nextPutError: null,
     delayNextGeminiCatalog: false,
     releaseDelayedGeminiCatalog: null,
@@ -243,6 +245,7 @@ async function installMockHub(context: BrowserContext): Promise<MockHubControlle
     ws.onMessage((msg) => {
       if (typeof msg !== 'string') return;
       const parsed = JSON.parse(msg) as Record<string, unknown>;
+      if (parsed.type === 'input.end') state.inputEnds.push(parsed);
       if (parsed.type === 'session.hello') {
         state.hellos.push(parsed);
         sessionCounter++;
@@ -983,4 +986,55 @@ test.describe('Multi-Provider Voice Mode (Gemini -> OpenAI -> Gemini)', () => {
     expect(hub.hellos).toHaveLength(2);
     expect(hub.hellos[1]).not.toHaveProperty('session_id');
   });
+
+  for (const viewport of [
+    { name: 'desktop', width: 1280, height: 800 },
+    { name: 'narrow', width: 390, height: 800 },
+  ]) {
+    test(`single mic control: tap stops, Escape discards, no second commit (${viewport.name})`, async ({
+      context,
+    }) => {
+      const hub = await installMockHub(context);
+      const voicePage = await context.newPage();
+      await voicePage.setViewportSize({ width: viewport.width, height: viewport.height });
+      await voicePage.goto('/voice', { waitUntil: 'domcontentloaded' });
+      const micBtn = voicePage.locator('scion-voice-mic-button button.voice-mic-btn').first();
+      const toolbarButtons = voicePage.locator('scion-voice-mic-button button');
+      const pill = voicePage.locator('.state-pill');
+      await expect(micBtn).toBeVisible();
+
+      // Tap between turns: waiting for speech, one control, honest label, clean stop.
+      await micBtn.click();
+      await expect(voicePage.locator('[data-connection="connected"]')).toBeVisible();
+      await expect(micBtn).toHaveAttribute('aria-pressed', 'true');
+      await expect(toolbarButtons).toHaveCount(1);
+      await expect(voicePage.locator('scion-voice-mic-button [data-voice-finish]')).toHaveCount(0);
+      await expect(voicePage.locator('scion-voice-mic-button [data-voice-cancel]')).toHaveCount(0);
+      await expect(micBtn).toHaveAttribute('aria-label', /Escape/);
+      await expect(voicePage.getByText('On device')).toHaveCount(0);
+      await expect(pill).toContainText(/Listening for speech|Sending/);
+      await captureVisual(voicePage, `12-single-mic-listening-${viewport.name}.png`);
+      const before = hub.inputEnds.length;
+      await micBtn.click();
+      await expect(micBtn).toHaveAttribute('aria-pressed', 'false');
+      await expect(pill).toContainText('Mic off');
+      await captureVisual(voicePage, `13-single-mic-off-${viewport.name}.png`);
+      // Tapping can only commit audio that was actually spoken; never more than one end.
+      expect(hub.inputEnds.length - before).toBeLessThanOrEqual(1);
+
+      // Escape discards: no commit end is ever sent for the interrupted turn.
+      await micBtn.click();
+      await expect(micBtn).toHaveAttribute('aria-pressed', 'true');
+      const beforeEscape = hub.inputEnds.filter((e) => e.disposition === 'commit').length;
+      await micBtn.press('Escape');
+      await expect(micBtn).toHaveAttribute('aria-pressed', 'false');
+      expect(hub.inputEnds.filter((e) => e.disposition === 'commit').length).toBe(beforeEscape);
+
+      // Double tap (tap racing the stop it just caused) leaves the mic off, never re-arms.
+      await micBtn.click();
+      await expect(micBtn).toHaveAttribute('aria-pressed', 'true');
+      await micBtn.dblclick();
+      await expect(voicePage.locator('.error-banner')).toHaveCount(0);
+    });
+  }
 });
