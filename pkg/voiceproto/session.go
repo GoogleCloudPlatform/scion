@@ -210,6 +210,7 @@ type SessionConfig struct {
 type captionCorrelation struct {
 	RequestID   string
 	UtteranceID string
+	OutcomeKind DirectOutcomeKind
 }
 
 type activeInputState struct {
@@ -307,6 +308,7 @@ type Session struct {
 	maxUtteranceBytes  int64
 	feedCorrelation    bool
 	diagV1             bool
+	directAnswers      bool
 	browserTimeZone    string
 	recall             recallState
 
@@ -461,6 +463,12 @@ func NewSession(provider Provider, dispatcher Dispatcher, cfg SessionConfig) *Se
 	if draftTTL <= 0 {
 		draftTTL = DefaultDraftTTL
 	}
+	dir := slices.Clone(cfg.Directory)
+	if len(dir) == 0 {
+		if dp, ok := dispatcher.(interface{ Directory() []DirectoryAgent }); ok {
+			dir = dp.Directory()
+		}
+	}
 	return &Session{
 		sessionID:            sid,
 		userID:               cfg.UserID,
@@ -488,7 +496,7 @@ func NewSession(provider Provider, dispatcher Dispatcher, cfg SessionConfig) *Se
 		evidenceObserver:     cfg.EvidenceObserver,
 		enforcePreSendGround: cfg.EnforcePreSendGround,
 		draftSink:            cfg.DraftSink,
-		directory:            slices.Clone(cfg.Directory),
+		directory:            dir,
 		withdrawnTurns:       make(map[EvidenceTurnKey]struct{}),
 		sendingRequests:      make(map[string]struct{}),
 		userPresent:          true,
@@ -847,6 +855,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	s.catchupRecapV1 = hello.HasCapability(CapabilityCatchupRecapV1)
 	s.draftNegotiated = s.draftAllowed && hello.HasCapability(CapabilityDraft)
 	s.recallNegotiated = s.recallAllowed && hello.HasCapability(CapabilityRecall)
+	s.directAnswers = hello.HasCapability(CapabilityDirectAnswers)
 	s.connected = true
 	s.reconciled = true
 	s.lastActivity = s.clock()
@@ -938,6 +947,10 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		}
 	}
 
+	var grantedCaps []string
+	if s.directAnswers {
+		grantedCaps = append(grantedCaps, CapabilityDirectAnswers)
+	}
 	pendingCount := s.pendingCountLocked()
 	ready := SessionReadyMessage{
 		V:                  ProtocolVersion,
@@ -956,6 +969,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		CatchupRecapV1:     s.catchupRecapV1,
 		Draft:              s.draftNegotiated,
 		Recall:             s.recallNegotiated,
+		Capabilities:       grantedCaps,
 	}
 	if err := s.emitMessageLocked(ready); err != nil {
 		return SessionReadyMessage{}, err
@@ -1471,20 +1485,25 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		return nil
 	}
 
-	if strings.TrimSpace(plan.DirectReply) != "" {
+	if direct, ok := resolveDirectOutcome(plan, in.Transcript, s.directory); ok {
+		pbKind := PlaybackKindReceipt
+		if direct.Kind == DirectOutcomeClarification {
+			pbKind = PlaybackKindClarification
+		}
 		if !s.speechAllowedForTurnLocked() {
 			discardLocalSpeech(provider, in.UtteranceID)
-			s.emitTextReceiptLocked("", in.UtteranceID, plan.DirectReply)
+			s.emitTextReceiptWithOutcomeLocked("", in.UtteranceID, direct.Text, direct.Kind)
 			s.mu.Unlock()
 			return nil
 		}
 		clarifyCtx := WithSynthesisPurpose(turnCtx, SynthesisPurposeClarification)
-		if err := s.startPlaybackWithCorrelationLocked(clarifyCtx, PlaybackKindReceipt, nil, in.UtteranceID, plan.DirectReply, 4, captionCorrelation{
+		if err := s.startPlaybackWithCorrelationLocked(clarifyCtx, pbKind, nil, in.UtteranceID, direct.Text, 4, captionCorrelation{
 			UtteranceID: in.UtteranceID,
+			OutcomeKind: direct.Kind,
 		}); err != nil {
 			discardLocalSpeech(provider, in.UtteranceID)
 			if errors.Is(err, errPlaybackSuperseded) {
-				s.emitTextReceiptLocked("", in.UtteranceID, plan.DirectReply)
+				s.emitTextReceiptWithOutcomeLocked("", in.UtteranceID, direct.Text, direct.Kind)
 				s.mu.Unlock()
 				return nil
 			}
@@ -1496,11 +1515,11 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		return nil
 	}
 
-	// Committed turn finished with neither a tool call nor an allowed
-	// clarification: emit a safe, visible no-dispatch outcome (caption only,
-	// zero audio, zero dispatch receipt, zero auto-retry) before draining
-	// any queued pending replies.
-	s.emitNoDispatchOutcomeLocked(in.UtteranceID)
+	// Committed turn finished with neither a tool call nor a direct outcome:
+	// emit a safe, truthful limitation outcome (caption only, zero audio, zero
+	// dispatch receipt, zero auto-retry) before draining any queued pending
+	// replies.
+	s.emitNoDispatchLimitationLocked(in.UtteranceID, in.Transcript)
 
 	// Clear in-flight turn marker before draining queued pending replies.
 	if s.inFlightTurnID == turnID {
@@ -2914,6 +2933,9 @@ func (s *Session) beginPlaybackWithFramesWithAttemptLocked(kind PlaybackKind, me
 		captionMsg.OfferKind = kind
 		captionMsg.MessageIDs = slices.Clone(pb.MessageIDs)
 	}
+	if s.directAnswers && corr.OutcomeKind != DirectOutcomeNone {
+		captionMsg.OutcomeKind = corr.OutcomeKind
+	}
 	if err := s.emitMessageLocked(captionMsg); err != nil {
 		return err
 	}
@@ -3124,7 +3146,54 @@ func (s *Session) finishReceiptFallbackLocked(ctx context.Context, reqID, uttera
 	return &ProviderStageError{Stage: stage, Err: cause, Handled: true}
 }
 
-func (s *Session) emitNoDispatchOutcomeLocked(utteranceID string) {
+// resolveDirectOutcome validates and normalizes a ProviderPlan's structured
+// Direct outcome (or legacy DirectReply) at the Session boundary.
+//
+// Zero model prose passes through on clarifications: candidate-backed
+// clarifications (len(Candidates) >= 2) always render Hub-authored
+// CanonicalClarificationText, and all other direct text is validated through
+// ValidateDirectAnswer (which Hub-renders canonical clarifications or degrades
+// rejected text to the deterministic truthful limitation with zero dispatches).
+func resolveDirectOutcome(plan ProviderPlan, transcript string, directory []DirectoryAgent) (DirectOutcome, bool) {
+	if plan.Direct != nil {
+		out := *plan.Direct
+		text := strings.TrimSpace(out.Text)
+		if out.Kind == DirectOutcomeClarification && len(out.Candidates) >= 2 {
+			if authCands, ok := authorizeClarificationCandidates(out.Candidates, directory); ok {
+				out.Candidates = authCands
+				out.Text = CanonicalClarificationText(authCands)
+				out.CitedAnswerID = ""
+				return out, true
+			}
+			if isProjectCountQuery(transcript) {
+				return DirectOutcome{Kind: DirectOutcomeLimitation, Text: ProjectCountUnavailableText}, true
+			}
+			return DirectOutcome{Kind: DirectOutcomeLimitation, Text: DirectLimitationText}, true
+		}
+		validated, ok := ValidateDirectAnswer(text, DirectAnswerCheckContext{
+			Transcript: transcript,
+			Directory:  directory,
+		})
+		if ok && validated.Kind == DirectOutcomeAnswer {
+			validated.CitedAnswerID = out.CitedAnswerID
+		}
+		return validated, true
+	}
+	if text := strings.TrimSpace(plan.DirectReply); text != "" {
+		validated, _ := ValidateDirectAnswer(text, DirectAnswerCheckContext{
+			Transcript: transcript,
+			Directory:  directory,
+		})
+		return validated, true
+	}
+	return DirectOutcome{}, false
+}
+
+func (s *Session) emitNoDispatchLimitationLocked(utteranceID, transcript string) {
+	text := DirectLimitationText
+	if isProjectCountQuery(transcript) {
+		text = ProjectCountUnavailableText
+	}
 	s.nextCaptionSeq++
 	captionMsg := CaptionUpdateMessage{
 		V:       ProtocolVersion,
@@ -3133,11 +3202,14 @@ func (s *Session) emitNoDispatchOutcomeLocked(utteranceID string) {
 		Speaker: CaptionSpeakerAssistant,
 		SpanID:  fmt.Sprintf("cap_%04d", s.nextCaptionSeq),
 		Seq:     s.nextCaptionSeq,
-		Text:    NoDispatchOutcomeText,
+		Text:    text,
 		Final:   true,
 	}
 	if s.feedCorrelation {
 		captionMsg.UtteranceID = utteranceID
+	}
+	if s.directAnswers {
+		captionMsg.OutcomeKind = DirectOutcomeLimitation
 	}
 	_ = s.emitMessageLocked(captionMsg)
 	s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", utteranceID)

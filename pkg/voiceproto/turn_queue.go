@@ -343,6 +343,10 @@ func (s *Session) rejectTurnNotExecuted(_ context.Context, t *CommittedTurn, cau
 // when speech is not allowed (user speaking, away, or another turn queued).
 // It never queues audio, so no stale confirmation is replayed later.
 func (s *Session) emitTextReceiptLocked(requestID, utteranceID, text string) {
+	s.emitTextReceiptWithOutcomeLocked(requestID, utteranceID, text, DirectOutcomeNone)
+}
+
+func (s *Session) emitTextReceiptWithOutcomeLocked(requestID, utteranceID, text string, outcomeKind DirectOutcomeKind) {
 	if !s.connected || !s.reconciled || strings.TrimSpace(text) == "" {
 		return
 	}
@@ -360,6 +364,9 @@ func (s *Session) emitTextReceiptLocked(requestID, utteranceID, text string) {
 	if s.feedCorrelation {
 		msg.RequestID = requestID
 		msg.UtteranceID = utteranceID
+	}
+	if s.directAnswers && outcomeKind != DirectOutcomeNone {
+		msg.OutcomeKind = outcomeKind
 	}
 	_ = s.emitMessageLocked(msg)
 }

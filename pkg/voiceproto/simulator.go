@@ -55,10 +55,29 @@ type ProviderToolCall struct {
 	Body               string
 }
 
+// DirectOutcome is the canonical structured non-dispatch outcome produced by a
+// Provider when answering directly, asking a grounded clarification question,
+// or stating a truthful limitation.
+type DirectOutcome struct {
+	Kind DirectOutcomeKind
+	Text string
+	// Candidates, when non-empty on DirectOutcomeClarification, are authorized
+	// directory candidates so the Hub can render a deterministic clarification
+	// question via CanonicalClarificationText without leaking opaque IDs.
+	Candidates []RecipientCandidate
+	// CitedAnswerID, when non-empty on DirectOutcomeAnswer, references a
+	// prior visible assistant answer from the current session.
+	CitedAnswerID string
+}
+
 // ProviderPlan is the result of planning a user utterance.
 type ProviderPlan struct {
 	ToolCall    *ProviderToolCall
 	DirectReply string
+	// Direct is the canonical structured non-dispatch outcome. Mutually
+	// exclusive with ToolCall and ReadCall: a direct outcome never triggers
+	// a dispatch or tool.result.
+	Direct *DirectOutcome
 	// ReadCall is a read-only read_context call. It is mutually exclusive with
 	// ToolCall: a lookup never carries or triggers a send.
 	ReadCall *recall.ReadCall
@@ -585,6 +604,15 @@ func (d *SimDispatcher) SentDMs() []SentDM {
 	defer d.mu.Unlock()
 	out := make([]SentDM, len(d.sentDMs))
 	copy(out, d.sentDMs)
+	return out
+}
+
+// Directory returns a copy of the directory agents configured on the simulator.
+func (d *SimDispatcher) Directory() []DirectoryAgent {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]DirectoryAgent, len(d.agents))
+	copy(out, d.agents)
 	return out
 }
 
