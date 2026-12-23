@@ -27,6 +27,7 @@ type PendingCardPlay struct {
 	Epoch     uint64
 	MessageID string
 	AttemptID string
+	Rendition RenditionKind
 }
 
 // CardPlayGate is consulted by RunPendingCardPlay before synthesizing an
@@ -89,6 +90,11 @@ func (s *Session) AdmitCardAction(msg CardActionMessage) (admitted bool, err err
 		s.emitErrorLocked(ErrCodeInvalidMessage, err.Error(), true, "")
 		return false, err
 	}
+	if msg.Rendition != "" && !s.replyRendererV1 {
+		err := errors.New("rendition requires negotiated reply_renderer_v1 capability")
+		s.emitErrorLocked(ErrCodeInvalidMessage, err.Error(), true, "")
+		return false, err
+	}
 	s.lastActivity = s.clock()
 
 	rec, ok := s.replies[msg.MessageID]
@@ -126,6 +132,9 @@ func (s *Session) AdmitCardAction(msg CardActionMessage) (admitted bool, err err
 			s.dropPendingCardPlayLocked("superseded")
 		}
 		if s.activeCardPlay != nil && s.activeCardPlay.MessageID == msg.MessageID {
+			s.cancelInFlightSynthLocked()
+		}
+		if s.replyRendererAllowed && s.activeSynthMessageID == msg.MessageID {
 			s.cancelInFlightSynthLocked()
 		}
 		if s.activePlayback != nil && s.activePlayback.Kind == PlaybackKindReply && slices.Contains(s.activePlayback.MessageIDs, msg.MessageID) {
@@ -220,9 +229,13 @@ func (s *Session) AdmitCardAction(msg CardActionMessage) (admitted bool, err err
 		}
 
 		// Same-card duplicate-tap dedup: keep the in-flight or queued attempt
-		// undisturbed and avoid triggering a second synthesis call.
-		if (s.pendingCardPlay != nil && s.pendingCardPlay.MessageID == msg.MessageID && s.pendingCardPlay.Epoch == s.epoch) ||
-			(s.activeCardPlay != nil && s.activeCardPlay.MessageID == msg.MessageID && s.activeCardPlay.Epoch == s.epoch) {
+		// undisturbed when the requested rendition is unchanged (switching
+		// summary <-> full supersedes the prior attempt).
+		samePending := s.pendingCardPlay != nil && s.pendingCardPlay.MessageID == msg.MessageID && s.pendingCardPlay.Epoch == s.epoch &&
+			(msg.Rendition == "" || msg.Rendition == s.pendingCardPlay.Rendition)
+		sameActive := s.activeCardPlay != nil && s.activeCardPlay.MessageID == msg.MessageID && s.activeCardPlay.Epoch == s.epoch &&
+			(msg.Rendition == "" || msg.Rendition == s.activeCardPlay.Rendition)
+		if samePending || sameActive {
 			if s.playRetryV1 {
 				s.emitCardPlayErrorLocked(ErrCodeInvalidMessage, ErrorStageCardPlayBusy, "card playback already in progress", msg.MessageID, msg.AttemptID)
 			}
@@ -265,6 +278,7 @@ func (s *Session) AdmitCardAction(msg CardActionMessage) (admitted bool, err err
 			Epoch:     s.epoch,
 			MessageID: msg.MessageID,
 			AttemptID: attemptID,
+			Rendition: msg.Rendition,
 		}
 		select {
 		case s.cardPlayNotify <- struct{}{}:
@@ -396,7 +410,7 @@ func (s *Session) runCardPlay(ctx context.Context, p *PendingCardPlay, gate Card
 	} else if s.activePlayback != nil || s.activeSynthID != 0 {
 		s.emitCardPlayErrorLocked(ErrCodeInvalidMessage, ErrorStageCardPlayBusy, "card playback already in progress", p.MessageID, p.AttemptID)
 	}
-	s.playReplyWithCueLocked(ctx, rec, "", p.AttemptID, true)
+	s.playReplyWithOptionsLocked(ctx, rec, "", p.AttemptID, true, p.Rendition)
 	return nil
 }
 

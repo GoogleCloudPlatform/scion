@@ -18,7 +18,9 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
@@ -44,6 +46,7 @@ type sentRequest struct {
 	Recipient string
 	Project   string
 	Label     string
+	Question  string
 }
 
 // replyIntroInput carries the verified facts used to build one spoken intro.
@@ -141,10 +144,60 @@ func (s *Session) noteSentRequestLocked(rec DispatchReceipt, body string) {
 		Recipient: rec.Recipient,
 		Project:   rec.Project,
 		Label:     requestLabel(body),
+		Question:  sanitizeSentQuestion(body),
 	})
 	if n := len(s.sentRequests); n > maxSentRequests {
 		s.sentRequests = append([]sentRequest(nil), s.sentRequests[n-maxSentRequests:]...)
 	}
+}
+
+func sanitizeSentQuestion(body string) string {
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return ""
+	}
+	if utf8.RuneCountInString(body) > replyrender.DefaultMaxParentQuestionRunes {
+		body = strings.TrimSpace(string([]rune(body)[:replyrender.DefaultMaxParentQuestionRunes]))
+	}
+	compact, _ := speech.CompactBody(body)
+	if compact == speech.FallbackEmpty {
+		return ""
+	}
+	if utf8.RuneCountInString(compact) > replyrender.DefaultMaxParentQuestionRunes {
+		compact = strings.TrimSpace(string([]rune(compact)[:replyrender.DefaultMaxParentQuestionRunes]))
+	}
+	return compact
+}
+
+// linkedSentQuestionLocked returns the bounded sanitized question from an
+// accepted same-session dispatch matching rec.ReplyToMessageID and rec.Sender.
+// Caller holds s.mu.
+func (s *Session) linkedSentQuestionLocked(rec *ReplyRecord) string {
+	if rec == nil || rec.ReplyToMessageID == "" {
+		return ""
+	}
+	for _, r := range s.sentRequests {
+		if r.MessageID == rec.ReplyToMessageID && strings.EqualFold(r.Recipient, rec.Sender) {
+			return r.Question
+		}
+	}
+	return ""
+}
+
+// senderCollidesLocked reports whether another known reply or sent request in
+// this session shares rec.Sender in a different project. Caller holds s.mu.
+func (s *Session) senderCollidesLocked(rec *ReplyRecord) bool {
+	for _, other := range s.replies {
+		if other.MessageID != rec.MessageID && strings.EqualFold(other.Sender, rec.Sender) && !strings.EqualFold(other.Project, rec.Project) {
+			return true
+		}
+	}
+	for _, r := range s.sentRequests {
+		if strings.EqualFold(r.Recipient, rec.Sender) && r.Project != "" && !strings.EqualFold(r.Project, rec.Project) {
+			return true
+		}
+	}
+	return false
 }
 
 // replyIntroLocked builds the spoken introduction for rec from verified session

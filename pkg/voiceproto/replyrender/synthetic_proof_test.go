@@ -33,11 +33,17 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
-// Canonical synthetic long reply fixture from design-12447.md §4.1.
+// Canonical synthetic long reply fixture from design-12447.md §4.1 (with late caveat).
 const canonicalLongReply = "No agents are pending cleanup. Historical agents from earlier runs: " +
 	"`garden-planner` (2026-12-20T14:00:00Z, id 37a7a707-8a8a-48f6-9328-1596f072ef78, /workspace/runs/2026-12-20/log.txt), " +
 	"`patio-scheduler` (commit a8b4c9d), and `border-helper`. " +
 	"Note: `patio-scheduler` still needs a manual log check before Friday."
+
+// No-caveat twin of canonicalLongReply: same status answer followed by a long
+// purely historical list with technical tokens and no caveat or action item.
+const canonicalNoCaveatTwinReply = "No agents are waiting for cleanup. Historical agents from earlier runs: " +
+	"`garden-planner` (2026-12-20T14:00:00Z, id 37a7a707-8a8a-48f6-9328-1596f072ef78, /workspace/runs/2026-12-20/log.txt), " +
+	"`patio-scheduler` (commit a8b4c9d), and `border-helper` (id 9f8e7d6c-5b4a-3210-fedc-ba9876543210)."
 
 const syntheticJokeReply = "Why did the scarecrow win an award? Because he was outstanding in his field! " +
 	"The autumn harvest festival had over twenty entries from nearby farms and every single judge agreed on the winner."
@@ -236,14 +242,74 @@ func TestSyntheticProof_AllRequiredCases_BothProviders(t *testing.T) {
 				if !strings.Contains(res.Spoken, "manual log check before Friday") {
 					t.Errorf("lost late caveat: %q", res.Spoken)
 				}
-				if strings.Count(res.Spoken, speech.TechnicalDetailsDisclosure) != 1 {
-					t.Errorf("expected single disclosure in %q", res.Spoken)
+				if strings.Contains(res.Spoken, speech.TechnicalDetailsDisclosure) {
+					t.Errorf("labeled summary should not append technical-details disclaimer for incidental history: %q", res.Spoken)
 				}
 				if !speech.Speakable(res.Spoken) {
 					t.Errorf("output not speakable: %q", res.Spoken)
 				}
 				if req.ReplyBody != canonicalLongReply {
 					t.Errorf("ReplyBody was mutated")
+				}
+			})
+
+			t.Run("1b_status_no_caveat_twin", func(t *testing.T) {
+				const wantSummary = "The coordinator says no agents are waiting for cleanup."
+				gen, hits, cleanup := p.buildGen(t, func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.ReadAll(r.Body)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(p.encodeOK(wantSummary, 174, 12)))
+				})
+				defer cleanup()
+
+				r := replyrender.NewRenderer(replyrender.Config{Generator: gen, Pricing: p.pricing})
+				req := replyrender.Request{
+					Sender:         "coordinator",
+					Project:        "scion",
+					ParentQuestion: "Anything pending cleanup?",
+					ReplyBody:      canonicalNoCaveatTwinReply,
+					Mode:           replyrender.ModeLinkedSummary,
+				}
+				res := r.Render(context.Background(), "listener-1", req)
+				if res.Outcome != replyrender.OutcomeSummarized || !res.IsSummary {
+					t.Fatalf("got outcome=%q isSummary=%v", res.Outcome, res.IsSummary)
+				}
+				if hits.Load() != 1 {
+					t.Fatalf("provider hits = %d, want 1", hits.Load())
+				}
+				if res.Spoken != wantSummary {
+					t.Errorf("spoken = %q, want exact %q (no spoken technical-detail disclaimer)", res.Spoken, wantSummary)
+				}
+				if res.Caption != res.Spoken {
+					t.Errorf("Caption != Spoken")
+				}
+				if strings.Contains(res.Spoken, speech.TechnicalDetailsDisclosure) {
+					t.Errorf("unexpected technical-details disclaimer in labeled summary: %q", res.Spoken)
+				}
+				if strings.Count(strings.ToLower(res.Spoken), "coordinator") != 1 {
+					t.Errorf("expected single attribution in %q", res.Spoken)
+				}
+				if req.ReplyBody != canonicalNoCaveatTwinReply {
+					t.Errorf("ReplyBody was mutated")
+				}
+
+				// Explicit full read on the same twin fixture MUST bypass the
+				// summarizer and keep the one-time technical-details disclosure.
+				fullRes := r.Render(context.Background(), "listener-1", replyrender.Request{
+					Sender:         "coordinator",
+					Project:        "scion",
+					ParentQuestion: "Anything pending cleanup?",
+					ReplyBody:      canonicalNoCaveatTwinReply,
+					Mode:           replyrender.ModeFullRead,
+				})
+				if hits.Load() != 1 {
+					t.Fatalf("explicit full read invoked summarizer: hits = %d, want 1", hits.Load())
+				}
+				if fullRes.Outcome != replyrender.OutcomeBypassedFullRead || fullRes.IsSummary {
+					t.Errorf("full read outcome=%q isSummary=%v", fullRes.Outcome, fullRes.IsSummary)
+				}
+				if strings.Count(fullRes.Spoken, speech.TechnicalDetailsDisclosure) != 1 {
+					t.Errorf("full read missing one-time technical-details disclosure: %q", fullRes.Spoken)
 				}
 			})
 
@@ -277,8 +343,8 @@ func TestSyntheticProof_AllRequiredCases_BothProviders(t *testing.T) {
 				if strings.Contains(res.Spoken, "a technical detail") {
 					t.Errorf("must not repeat technical detail placeholder: %q", res.Spoken)
 				}
-				if strings.Count(res.Spoken, speech.TechnicalDetailsDisclosure) != 1 {
-					t.Errorf("expected single disclosure in %q", res.Spoken)
+				if strings.Contains(res.Spoken, speech.TechnicalDetailsDisclosure) {
+					t.Errorf("labeled summary should not append technical-details disclaimer: %q", res.Spoken)
 				}
 			})
 

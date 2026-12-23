@@ -34,31 +34,33 @@ import (
 )
 
 type fakeAdminDeps struct {
-	stored         opsettings.VoiceSettings
-	rev            int64
-	hasOps         bool
-	hasRef         bool
-	systemSecret   string
-	systemSecrets  map[string]string
-	setSecretErr   error
-	delSecretErr   error
-	setSecretCalls int
-	delSecretCalls int
-	auditErr       error
-	auditCalls     []struct {
+	stored               opsettings.VoiceSettings
+	rev                  int64
+	hasOps               bool
+	hasRef               bool
+	systemSecret         string
+	systemSecrets        map[string]string
+	replyRendererSecrets map[string]string
+	setSecretErr         error
+	delSecretErr         error
+	setSecretCalls       int
+	delSecretCalls       int
+	auditErr             error
+	auditCalls           []struct {
 		mutation string
 		before   string
 		after    string
 	}
-	updateErr       error
-	expEnabled      bool
-	configChanged   int
-	lastEvictWSCode int
-	lastEvictCode   string
-	rejectTestAdm   bool
-	csrfStatus      int
-	csrfCode        string
-	csrfMsg         string
+	updateErr              error
+	expEnabled             bool
+	replyRendererExpEnable bool
+	configChanged          int
+	lastEvictWSCode        int
+	lastEvictCode          string
+	rejectTestAdm          bool
+	csrfStatus             int
+	csrfCode               string
+	csrfMsg                string
 }
 
 func (f *fakeAdminDeps) ReadStoredSettings() (opsettings.VoiceSettings, int64, bool) {
@@ -117,6 +119,36 @@ func (f *fakeAdminDeps) DeleteVoiceSystemSecret(_ context.Context, provider stri
 	return nil
 }
 
+func (f *fakeAdminDeps) HasReplyRendererSystemSecret(_ context.Context, provider string) bool {
+	if f.replyRendererSecrets != nil {
+		return f.replyRendererSecrets[provider] != ""
+	}
+	return false
+}
+
+func (f *fakeAdminDeps) SetReplyRendererSystemSecret(_ context.Context, provider, value string) error {
+	f.setSecretCalls++
+	if f.setSecretErr != nil {
+		return f.setSecretErr
+	}
+	if f.replyRendererSecrets == nil {
+		f.replyRendererSecrets = make(map[string]string)
+	}
+	f.replyRendererSecrets[provider] = value
+	return nil
+}
+
+func (f *fakeAdminDeps) DeleteReplyRendererSystemSecret(_ context.Context, provider string) error {
+	f.delSecretCalls++
+	if f.delSecretErr != nil {
+		return f.delSecretErr
+	}
+	if f.replyRendererSecrets != nil {
+		delete(f.replyRendererSecrets, provider)
+	}
+	return nil
+}
+
 func (f *fakeAdminDeps) HasHubCredentialRef(_ context.Context, _ string) bool {
 	return f.hasRef
 }
@@ -135,6 +167,10 @@ func (f *fakeAdminDeps) AuditVoiceSettingsChange(_ context.Context, mutation str
 
 func (f *fakeAdminDeps) ExperimentEnabled() bool {
 	return f.expEnabled
+}
+
+func (f *fakeAdminDeps) ReplyRendererExperimentEnabled() bool {
+	return f.expEnabled && f.replyRendererExpEnable
 }
 
 func (f *fakeAdminDeps) OnConfigChanged(wsCode int, errCode, _ string) {

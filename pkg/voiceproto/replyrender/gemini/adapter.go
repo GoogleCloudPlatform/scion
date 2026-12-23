@@ -169,8 +169,13 @@ type wireFunctionCallingConfig struct {
 }
 
 type wireGenerationConfig struct {
-	MaxOutputTokens int     `json:"maxOutputTokens,omitempty"`
-	Temperature     float64 `json:"temperature"`
+	MaxOutputTokens int                 `json:"maxOutputTokens,omitempty"`
+	Temperature     float64             `json:"temperature"`
+	ThinkingConfig  *wireThinkingConfig `json:"thinkingConfig,omitempty"`
+}
+
+type wireThinkingConfig struct {
+	ThinkingBudget int `json:"thinkingBudget"`
 }
 
 type generateContentResponse struct {
@@ -223,6 +228,7 @@ func (a *Adapter) Generate(ctx context.Context, systemInstruction, userPayload s
 		GenerationConfig: wireGenerationConfig{
 			MaxOutputTokens: maxOutputTokens,
 			Temperature:     0.2,
+			ThinkingConfig:  &wireThinkingConfig{ThinkingBudget: 0},
 		},
 	}
 

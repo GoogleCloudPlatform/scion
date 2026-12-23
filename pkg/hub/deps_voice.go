@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -40,6 +41,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
 )
 
 // voiceDeps implements hubvoice.Deps as a live view over *Server.
@@ -63,6 +65,13 @@ func (d voiceDeps) AutoTurnsEnabled() bool {
 // voice mode and hub.voice_recall must be on.
 func (d voiceDeps) RecallEnabled() bool {
 	return d.s.experimentEnabled(experiments.VoiceMode) && d.s.experimentEnabled(experiments.VoiceRecall)
+}
+
+// ReplyRendererEnabled reports whether optional single-reply summary rendering
+// and reply_renderer_v1 may be offered: both voice mode and
+// hub.voice_reply_renderer must be on.
+func (d voiceDeps) ReplyRendererEnabled() bool {
+	return d.s.experimentEnabled(experiments.VoiceMode) && d.s.experimentEnabled(experiments.VoiceReplyRenderer)
 }
 
 // ReadRecall forwards a read-only recall query to the delegate area after the
@@ -643,11 +652,13 @@ func (d voiceDeps) resolveSinglePendingReply(ctx context.Context, snap hubvoice.
 		replyToMessageID string
 		parentVerified   bool
 		parentLabel      string
+		parentQuestion   string
 	)
-	if parentView, pLabel, parentOK := d.s.delegateArea().ResolveAuthorizedParentWithLabel(ctx, del, senderAgent, rep, msg, nil); parentOK && parentView != nil {
+	if parentView, pLabel, pQuestion, parentOK := d.s.delegateArea().ResolveAuthorizedParentWithLabelAndQuestion(ctx, del, senderAgent, rep, msg, nil); parentOK && parentView != nil {
 		replyToMessageID = parentView.MessageID
 		parentVerified = true
 		parentLabel = pLabel
+		parentQuestion = pQuestion
 	}
 	projectID := rep.ProjectID
 	if projectID == "" {
@@ -660,6 +671,7 @@ func (d voiceDeps) resolveSinglePendingReply(ctx context.Context, snap hubvoice.
 		Incoming: voiceproto.IncomingReply{
 			MessageID:        rep.MessageID,
 			ReplyToMessageID: replyToMessageID,
+			ParentQuestion:   parentQuestion,
 			Sender:           senderLabel,
 			Project:          projectLabel,
 			Summary:          msg.Msg,
@@ -814,10 +826,12 @@ func (d voiceDeps) MarkRepliesRecapped(ctx context.Context, snap hubvoice.AuthSn
 }
 
 const (
-	voiceReservedSecretPrefix  = "voice.provider."
-	voiceSanitizedSecretPrefix = "voice-provider-"
-	voiceGeminiAPIKeySecret    = "voice.provider.gemini.api_key"
-	voiceOpenAIAPIKeySecret    = "voice.provider.openai.api_key"
+	voiceReservedSecretPrefix            = "voice.provider."
+	voiceSanitizedSecretPrefix           = "voice-provider-"
+	voiceGeminiAPIKeySecret              = "voice.provider.gemini.api_key"
+	voiceOpenAIAPIKeySecret              = "voice.provider.openai.api_key"
+	voiceReplyRendererGeminiAPIKeySecret = "voice.provider.reply_renderer.gemini.api_key"
+	voiceReplyRendererOpenAIAPIKeySecret = "voice.provider.reply_renderer.openai.api_key"
 )
 
 func voiceSystemSecretKey(provider string) (string, bool) {
@@ -826,6 +840,17 @@ func voiceSystemSecretKey(provider string) (string, bool) {
 		return voiceGeminiAPIKeySecret, true
 	case opsettings.VoiceProviderOpenAI:
 		return voiceOpenAIAPIKeySecret, true
+	default:
+		return "", false
+	}
+}
+
+func voiceReplyRendererSystemSecretKey(provider string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case opsettings.VoiceProviderGemini:
+		return voiceReplyRendererGeminiAPIKeySecret, true
+	case opsettings.VoiceProviderOpenAI:
+		return voiceReplyRendererOpenAIAPIKeySecret, true
 	default:
 		return "", false
 	}
@@ -905,45 +930,56 @@ func hasVoiceSystemSecret(ctx context.Context, s *Server, provider string) bool 
 	return false
 }
 
+// resolveHubVoiceInternalSecret loads a Hub-scoped SecretTypeInternal voice
+// secret by exact key. Unexported: only Hub-internal voice session/discovery
+// and reply-renderer code may call it. Fails closed on any secret-type mismatch
+// or backend error.
+func resolveHubVoiceInternalSecret(ctx context.Context, s *Server, key string, missingErr error) (string, error) {
+	if s == nil || key == "" {
+		return "", missingErr
+	}
+	if s.secretBackend != nil {
+		meta, err := s.secretBackend.GetMeta(ctx, key, store.ScopeHub, s.hubID)
+		if err != nil || meta == nil || meta.SecretType != store.SecretTypeInternal {
+			return "", missingErr
+		}
+		sv, err := s.secretBackend.Get(ctx, key, store.ScopeHub, s.hubID)
+		if err != nil || sv == nil || sv.SecretType != store.SecretTypeInternal {
+			return "", missingErr
+		}
+		val, err := hubvoice.ValidateVoiceProviderSecret(sv.Value)
+		if err != nil {
+			return "", missingErr
+		}
+		return val, nil
+	}
+	if s.store == nil {
+		return "", missingErr
+	}
+	sec, err := s.store.GetSecret(ctx, key, store.ScopeHub, s.hubID)
+	if err != nil || sec == nil || sec.SecretType != store.SecretTypeInternal {
+		return "", missingErr
+	}
+	val, err := s.openHubSecret(ctx, sec.EncryptedValue)
+	if err != nil {
+		return "", missingErr
+	}
+	val, err = hubvoice.ValidateVoiceProviderSecret(val)
+	if err != nil {
+		return "", missingErr
+	}
+	return val, nil
+}
+
 // resolveVoiceSystemSecret loads the Hub-scoped SecretTypeInternal API key for
 // a voice provider. Unexported: only Hub-internal voice session/discovery code
 // may call it. Fails closed on any secret-type mismatch or backend error.
 func resolveVoiceSystemSecret(ctx context.Context, s *Server, provider string) (string, error) {
 	key, ok := voiceSystemSecretKey(provider)
-	if !ok || s == nil {
+	if !ok {
 		return "", gemini.ErrMissingCredentials
 	}
-	if s.secretBackend != nil {
-		meta, err := s.secretBackend.GetMeta(ctx, key, store.ScopeHub, s.hubID)
-		if err != nil || meta == nil || meta.SecretType != store.SecretTypeInternal {
-			return "", gemini.ErrMissingCredentials
-		}
-		sv, err := s.secretBackend.Get(ctx, key, store.ScopeHub, s.hubID)
-		if err != nil || sv == nil || sv.SecretType != store.SecretTypeInternal {
-			return "", gemini.ErrMissingCredentials
-		}
-		val, err := hubvoice.ValidateVoiceProviderSecret(sv.Value)
-		if err != nil {
-			return "", gemini.ErrMissingCredentials
-		}
-		return val, nil
-	}
-	if s.store == nil {
-		return "", gemini.ErrMissingCredentials
-	}
-	sec, err := s.store.GetSecret(ctx, key, store.ScopeHub, s.hubID)
-	if err != nil || sec == nil || sec.SecretType != store.SecretTypeInternal {
-		return "", gemini.ErrMissingCredentials
-	}
-	val, err := s.openHubSecret(ctx, sec.EncryptedValue)
-	if err != nil {
-		return "", gemini.ErrMissingCredentials
-	}
-	val, err = hubvoice.ValidateVoiceProviderSecret(val)
-	if err != nil {
-		return "", gemini.ErrMissingCredentials
-	}
-	return val, nil
+	return resolveHubVoiceInternalSecret(ctx, s, key, gemini.ErrMissingCredentials)
 }
 
 func deleteVoiceSystemSecret(ctx context.Context, s *Server, provider string) error {
@@ -951,6 +987,65 @@ func deleteVoiceSystemSecret(ctx context.Context, s *Server, provider string) er
 	if !ok || s == nil {
 		return errors.New("unsupported voice provider")
 	}
+	return deleteHubVoiceInternalSecret(ctx, s, key, provider)
+}
+
+func setVoiceReplyRendererSystemSecret(ctx context.Context, s *Server, provider, value, userID string) error {
+	key, ok := voiceReplyRendererSystemSecretKey(provider)
+	if !ok || s == nil {
+		return errors.New("unsupported reply renderer provider")
+	}
+	trimmed, err := hubvoice.ValidateVoiceProviderSecret(value)
+	if err != nil {
+		return err
+	}
+	if err := s.setHubSecret(ctx, key, trimmed, "Hub-managed Voice Mode reply-renderer API key", userID); err != nil {
+		slog.Error("failed to store voice reply-renderer system secret",
+			"provider", provider,
+			"action", "set",
+			"error", redactVoiceSecret(err.Error(), trimmed),
+		)
+		return errors.New("failed to store voice reply-renderer secret")
+	}
+	return nil
+}
+
+func hasVoiceReplyRendererSystemSecret(ctx context.Context, s *Server, provider string) bool {
+	key, ok := voiceReplyRendererSystemSecretKey(provider)
+	if !ok || s == nil {
+		return false
+	}
+	if s.secretBackend != nil {
+		meta, err := s.secretBackend.GetMeta(ctx, key, store.ScopeHub, s.hubID)
+		return err == nil && meta != nil && meta.SecretType == store.SecretTypeInternal
+	}
+	if s.store != nil {
+		sec, err := s.store.GetSecret(ctx, key, store.ScopeHub, s.hubID)
+		return err == nil && sec != nil && sec.SecretType == store.SecretTypeInternal
+	}
+	return false
+}
+
+// resolveVoiceReplyRendererSystemSecret loads the dedicated Hub-scoped
+// SecretTypeInternal API key for the text-only reply renderer. Never falls
+// back to Realtime voice secrets or generic env keys.
+func resolveVoiceReplyRendererSystemSecret(ctx context.Context, s *Server, provider string) (string, error) {
+	key, ok := voiceReplyRendererSystemSecretKey(provider)
+	if !ok {
+		return "", replyrender.ErrMissingCredentials
+	}
+	return resolveHubVoiceInternalSecret(ctx, s, key, replyrender.ErrMissingCredentials)
+}
+
+func deleteVoiceReplyRendererSystemSecret(ctx context.Context, s *Server, provider string) error {
+	key, ok := voiceReplyRendererSystemSecretKey(provider)
+	if !ok || s == nil {
+		return errors.New("unsupported reply renderer provider")
+	}
+	return deleteHubVoiceInternalSecret(ctx, s, key, provider)
+}
+
+func deleteHubVoiceInternalSecret(ctx context.Context, s *Server, key, provider string) error {
 	if s.secretBackend != nil {
 		err := s.secretBackend.Delete(ctx, key, store.ScopeHub, s.hubID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -1101,6 +1196,64 @@ func voiceContinuityStoreFromServer(s *Server) hubvoice.ContinuityStore {
 	return nil
 }
 
+func resolveLiveHubReplyRendererConfig(s *Server) hubvoice.ReplyRendererConfig {
+	var stored opsettings.VoiceSettings
+	if s != nil {
+		if ops := s.GetOperationalSettings(); ops != nil {
+			stored = ops.Voice()
+		}
+	}
+	snap := hubvoice.ResolveEffectiveReplyRendererSnapshot(
+		context.Background(),
+		stored,
+		func(ctx context.Context, provider string) bool {
+			return hasVoiceReplyRendererSystemSecret(ctx, s, provider)
+		},
+	)
+	cfg := hubvoice.ReplyRendererConfig{
+		Provider:       snap.EffectiveProvider,
+		BudgetTokens:   hubvoice.DefaultHubReplyRendererBudgetTokens,
+		BudgetMicroUSD: hubvoice.DefaultHubReplyRendererBudgetMicroUSD,
+		Gemini: hubvoice.ReplyRendererProviderConfig{
+			Model:        snap.EffectiveGeminiModel,
+			EndpointBase: snap.EffectiveGeminiEndpoint,
+		},
+		OpenAI: hubvoice.ReplyRendererProviderConfig{
+			Model:        snap.EffectiveOpenAIModel,
+			EndpointBase: snap.EffectiveOpenAIEndpoint,
+		},
+	}
+	switch snap.GeminiCredentialSource {
+	case "system_secret":
+		cfg.Gemini.CredentialLookup = func(ctx context.Context) (string, error) {
+			return resolveVoiceReplyRendererSystemSecret(ctx, s, opsettings.VoiceProviderGemini)
+		}
+	case "environment":
+		cfg.Gemini.CredentialLookup = func(context.Context) (string, error) {
+			v := strings.TrimSpace(os.Getenv(hubvoice.EnvReplyRendererGeminiAPIKey))
+			if v == "" {
+				return "", replyrender.ErrMissingCredentials
+			}
+			return v, nil
+		}
+	}
+	switch snap.OpenAICredentialSource {
+	case "system_secret":
+		cfg.OpenAI.CredentialLookup = func(ctx context.Context) (string, error) {
+			return resolveVoiceReplyRendererSystemSecret(ctx, s, opsettings.VoiceProviderOpenAI)
+		}
+	case "environment":
+		cfg.OpenAI.CredentialLookup = func(context.Context) (string, error) {
+			v := strings.TrimSpace(os.Getenv(hubvoice.EnvReplyRendererOpenAIAPIKey))
+			if v == "" {
+				return "", replyrender.ErrMissingCredentials
+			}
+			return v, nil
+		}
+	}
+	return cfg
+}
+
 func resolveHubVoiceConfig(s *Server, cfg *hubvoice.Config) hubvoice.Config {
 	var out hubvoice.Config
 	if cfg != nil {
@@ -1119,6 +1272,16 @@ func resolveHubVoiceConfig(s *Server, cfg *hubvoice.Config) hubvoice.Config {
 	}
 	if out.HubInstanceID == "" && s != nil {
 		out.HubInstanceID = s.InstanceID()
+	}
+	if out.ReplyRendererConfig == nil {
+		out.ReplyRendererConfig = func() hubvoice.ReplyRendererConfig {
+			return resolveLiveHubReplyRendererConfig(s)
+		}
+	}
+	if out.ResolveEffectiveVoice == nil {
+		out.ResolveEffectiveVoice = func(ctx context.Context, userID string, provider hubvoice.ProviderMode, model string) hubvoice.EffectiveVoiceResolution {
+			return resolveSessionEffectiveVoice(ctx, s, userID, provider, model)
+		}
 	}
 	return out
 }
@@ -1505,6 +1668,22 @@ func (d voiceAdminDeps) DeleteVoiceSystemSecret(ctx context.Context, provider st
 	return deleteVoiceSystemSecret(ctx, d.s, provider)
 }
 
+func (d voiceAdminDeps) HasReplyRendererSystemSecret(ctx context.Context, provider string) bool {
+	return hasVoiceReplyRendererSystemSecret(ctx, d.s, provider)
+}
+
+func (d voiceAdminDeps) SetReplyRendererSystemSecret(ctx context.Context, provider, value string) error {
+	userID := ""
+	if caller := GetUserIdentityFromContext(ctx); caller != nil {
+		userID = caller.ID()
+	}
+	return setVoiceReplyRendererSystemSecret(ctx, d.s, provider, value, userID)
+}
+
+func (d voiceAdminDeps) DeleteReplyRendererSystemSecret(ctx context.Context, provider string) error {
+	return deleteVoiceReplyRendererSystemSecret(ctx, d.s, provider)
+}
+
 func (d voiceAdminDeps) HasHubCredentialRef(ctx context.Context, refName string) bool {
 	if d.s == nil ||
 		!opsettings.IsValidVoiceCredentialRefName(refName) ||
@@ -1549,6 +1728,10 @@ func (d voiceAdminDeps) AuditVoiceSettingsChange(ctx context.Context, mutation s
 
 func (d voiceAdminDeps) ExperimentEnabled() bool {
 	return d.s.experimentEnabled(experiments.VoiceMode)
+}
+
+func (d voiceAdminDeps) ReplyRendererExperimentEnabled() bool {
+	return d.s.experimentEnabled(experiments.VoiceMode) && d.s.experimentEnabled(experiments.VoiceReplyRenderer)
 }
 
 func (d voiceAdminDeps) OnConfigChanged(wsCode int, errCode, errMsg string) {

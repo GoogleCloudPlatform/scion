@@ -715,6 +715,24 @@ const (
 	DirectOutcomeLimitation    DirectOutcomeKind = "limitation"
 )
 
+// CapabilityReplyRendererV1 is the session capability that enables additive
+// single-reply summary vs full-read rendition fields (has_summary,
+// active_rendition, rendition) when hub.voice_reply_renderer is enabled.
+const CapabilityReplyRendererV1 = "reply_renderer_v1"
+
+// RenditionKind identifies whether a spoken reply playback or caption is a
+// question-aware summary or a sanitized full read.
+type RenditionKind string
+
+const (
+	RenditionSummary RenditionKind = "summary"
+	RenditionFull    RenditionKind = "full"
+)
+
+func validRenditionKind(r RenditionKind) bool {
+	return r == "" || r == RenditionSummary || r == RenditionFull
+}
+
 // MaxHelloCapabilities and MaxCapabilityLen bound session.hello capabilities.
 const (
 	MaxHelloCapabilities = 8
@@ -804,6 +822,9 @@ type SessionReadyMessage struct {
 	// Capabilities optionally lists granted session capability names. Omitted
 	// unless populated so strict legacy v1 decoders never see unknown fields.
 	Capabilities []string `json:"capabilities,omitempty"`
+	// ReplyRendererV1 is true only when the client requested reply_renderer_v1
+	// and the Hub experiment hub.voice_reply_renderer is enabled.
+	ReplyRendererV1 bool `json:"reply_renderer_v1,omitempty"`
 }
 
 // HasCapability reports whether the Hub granted the named capability.
@@ -1004,8 +1025,9 @@ type CardActionMessage struct {
 	// AttemptID is an opaque client-generated token correlating a
 	// card.action("selected") attempt to its outcome frames. Sent only when
 	// play_retry_v1 was negotiated.
-	AttemptID string `json:"attempt_id,omitempty"`
-	ActionID  string `json:"action_id,omitempty"`
+	AttemptID string        `json:"attempt_id,omitempty"`
+	ActionID  string        `json:"action_id,omitempty"`
+	Rendition RenditionKind `json:"rendition,omitempty"`
 }
 
 func (m CardActionMessage) MessageType() MessageType { return TypeCardAction }
@@ -1049,6 +1071,12 @@ func (m CardActionMessage) Validate() error {
 		if err := validateAttemptID(m.AttemptID); err != nil {
 			return err
 		}
+	}
+	if !validRenditionKind(m.Rendition) {
+		return fmt.Errorf("invalid rendition %q", m.Rendition)
+	}
+	if m.Rendition != "" && m.Action != CardActionSelected {
+		return fmt.Errorf("rendition is only valid for selected card actions")
 	}
 	return nil
 }
@@ -1245,8 +1273,10 @@ type ReplyCardMessage struct {
 	// AttemptID echoes the CardActionMessage.AttemptID whose synthesis or
 	// playback produced this card update. Emitted only when play_retry_v1 is
 	// negotiated.
-	AttemptID    string `json:"attempt_id,omitempty"`
-	RecapOutcome string `json:"recap_outcome,omitempty"`
+	AttemptID       string        `json:"attempt_id,omitempty"`
+	RecapOutcome    string        `json:"recap_outcome,omitempty"`
+	HasSummary      bool          `json:"has_summary,omitempty"`
+	ActiveRendition RenditionKind `json:"active_rendition,omitempty"`
 }
 
 func (m ReplyCardMessage) MessageType() MessageType { return TypeReplyCard }
@@ -1298,6 +1328,9 @@ func (m ReplyCardMessage) Validate() error {
 	default:
 		return fmt.Errorf("invalid recap_outcome %q", m.RecapOutcome)
 	}
+	if !validRenditionKind(m.ActiveRendition) {
+		return fmt.Errorf("invalid active_rendition %q", m.ActiveRendition)
+	}
 	return nil
 }
 
@@ -1316,7 +1349,8 @@ type PlaybackStartMessage struct {
 	StartSeq    int64        `json:"start_seq"`
 	// AttemptID echoes the CardActionMessage.AttemptID that initiated this
 	// reply playback stream. Emitted only when play_retry_v1 is negotiated.
-	AttemptID string `json:"attempt_id,omitempty"`
+	AttemptID string        `json:"attempt_id,omitempty"`
+	Rendition RenditionKind `json:"rendition,omitempty"`
 }
 
 func (m PlaybackStartMessage) MessageType() MessageType { return TypePlaybackStart }
@@ -1359,6 +1393,9 @@ func (m PlaybackStartMessage) Validate() error {
 		if err := validateAttemptID(m.AttemptID); err != nil {
 			return err
 		}
+	}
+	if !validRenditionKind(m.Rendition) {
+		return fmt.Errorf("invalid rendition %q", m.Rendition)
 	}
 	return nil
 }
@@ -1428,6 +1465,8 @@ type CaptionUpdateMessage struct {
 	RecapID     string            `json:"recap_id,omitempty"`
 	RecapStatus string            `json:"recap_status,omitempty"`
 	OutcomeKind DirectOutcomeKind `json:"outcome_kind,omitempty"`
+	Rendition   RenditionKind     `json:"rendition,omitempty"`
+	AttemptID   string            `json:"attempt_id,omitempty"`
 }
 
 func (m CaptionUpdateMessage) MessageType() MessageType { return TypeCaptionUpdate }
@@ -1451,6 +1490,12 @@ func (m CaptionUpdateMessage) Validate() error {
 	}
 	if len(m.UtteranceID) > MaxIdentifierLen {
 		return fmt.Errorf("utterance_id exceeds max length %d", MaxIdentifierLen)
+	}
+	if !validRenditionKind(m.Rendition) {
+		return fmt.Errorf("invalid rendition %q", m.Rendition)
+	}
+	if len(m.AttemptID) > MaxIdentifierLen {
+		return fmt.Errorf("attempt_id exceeds max length %d", MaxIdentifierLen)
 	}
 	switch m.OfferKind {
 	case "", PlaybackKindCatchupOffer, PlaybackKindRemainderOffer:

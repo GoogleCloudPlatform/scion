@@ -72,9 +72,12 @@ type Renderer struct {
 	pricing          ModelPricing
 	now              func() time.Time
 
-	mu          sync.Mutex
-	userBuckets map[string]*tokenBucket
-	ledger      []budgetEntry
+	mu               sync.Mutex
+	userBuckets      map[string]*tokenBucket
+	ledger           []budgetEntry
+	reservedTokens   int
+	reservedMicroUSD int64
+	lastPrune        time.Time
 }
 
 type tokenBucket struct {
@@ -169,12 +172,13 @@ func (r *Renderer) Render(ctx context.Context, userID string, req Request) Resul
 	if r.gen == nil {
 		return fallbackResult(req, compactBody, technicalOmitted, OutcomeFallbackUnconfigured, Usage{})
 	}
-	if !r.allowBudget() {
-		return fallbackResult(req, compactBody, technicalOmitted, OutcomeFallbackBudgetCap, Usage{})
+	payload, err := buildUserPayload(req, parentQ)
+	if err != nil {
+		return fallbackResult(req, compactBody, technicalOmitted, OutcomeFallbackProviderErr, Usage{})
 	}
-	if !r.allowUserRate(userID) {
-		return fallbackResult(req, compactBody, technicalOmitted, OutcomeFallbackRateLimited, Usage{})
-	}
+
+	// Acquire concurrency slot first so rate-limit tokens and budget are not
+	// consumed when the Hub-wide concurrency cap is already saturated.
 	select {
 	case r.sem <- struct{}{}:
 		defer func() { <-r.sem }()
@@ -182,10 +186,20 @@ func (r *Renderer) Render(ctx context.Context, userID string, req Request) Resul
 		return fallbackResult(req, compactBody, technicalOmitted, OutcomeFallbackRateLimited, Usage{})
 	}
 
-	payload, err := buildUserPayload(req, parentQ)
-	if err != nil {
-		return fallbackResult(req, compactBody, technicalOmitted, OutcomeFallbackProviderErr, Usage{})
+	// Atomically check budget (including in-flight reservations), reserve
+	// estimated prompt usage, and check per-user rate limit under r.mu.
+	estPromptTokens := estimatePromptTokens(systemInstruction, payload)
+	estMicroUSD := EstimateCostMicroUSD(estPromptTokens, 0, r.pricing)
+	if outcome := r.admitCall(userID, estPromptTokens, estMicroUSD); outcome != "" {
+		return fallbackResult(req, compactBody, technicalOmitted, outcome, Usage{})
 	}
+
+	var recordedUsage bool
+	defer func() {
+		if !recordedUsage {
+			r.reconcileUsage(estPromptTokens, estMicroUSD, 0, 0)
+		}
+	}()
 
 	callCtx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
@@ -210,9 +224,8 @@ func (r *Renderer) Render(ctx context.Context, userID string, req Request) Resul
 	if usage.EstimatedCostMicroUSD == 0 && (usage.PromptTokens > 0 || usage.OutputTokens > 0) {
 		usage.EstimatedCostMicroUSD = EstimateCostMicroUSD(usage.PromptTokens, usage.OutputTokens, r.pricing)
 	}
-	if usage.TotalTokens > 0 || usage.EstimatedCostMicroUSD > 0 {
-		r.recordUsage(usage.TotalTokens, usage.EstimatedCostMicroUSD)
-	}
+	r.reconcileUsage(estPromptTokens, estMicroUSD, usage.TotalTokens, usage.EstimatedCostMicroUSD)
+	recordedUsage = true
 
 	if err != nil {
 		outcome := OutcomeFallbackProviderErr
@@ -226,7 +239,7 @@ func (r *Renderer) Render(ctx context.Context, userID string, req Request) Resul
 	}
 
 	// Stage 3: Fail-closed post-validator.
-	validated, ok := r.validateSummary(rawOut, req, technicalOmitted)
+	validated, ok := r.validateSummary(rawOut, req)
 	if !ok {
 		return fallbackResult(req, compactBody, technicalOmitted, OutcomeFallbackUnsafeOutput, usage)
 	}
@@ -253,7 +266,26 @@ func fallbackResult(req Request, compactBody string, technicalOmitted bool, outc
 	}
 }
 
-func (r *Renderer) allowUserRate(userID string) bool {
+const (
+	userBucketStaleAfter  = 2 * time.Minute
+	userBucketPruneThresh = 64
+	userBucketPruneEvery  = time.Minute
+)
+
+func estimatePromptTokens(sysInst, payload string) int {
+	runes := utf8.RuneCountInString(sysInst) + utf8.RuneCountInString(payload)
+	if runes <= 0 {
+		return 0
+	}
+	// Conservative ~4 chars per token approximation for in-flight reservation.
+	return (runes + 3) / 4
+}
+
+// admitCall atomically checks the rolling token/cost budget (including
+// in-flight reservations), checks and consumes a per-user rate token, and
+// reserves estimated prompt usage. Returns "" when admitted, or the fallback
+// Outcome when rejected.
+func (r *Renderer) admitCall(userID string, estTokens int, estMicroUSD int64) Outcome {
 	if userID == "" {
 		userID = "_anonymous"
 	}
@@ -261,6 +293,23 @@ func (r *Renderer) allowUserRate(userID string) bool {
 	defer r.mu.Unlock()
 
 	now := r.now()
+	if r.budgetMicroUSD > 0 || r.budgetTokens > 0 {
+		r.pruneLedgerLocked(now.Add(-r.budgetWindow))
+		var totalTokens int
+		var totalMicroUSD int64
+		for _, e := range r.ledger {
+			totalTokens += e.tokens
+			totalMicroUSD += e.microUSD
+		}
+		if r.budgetTokens > 0 && totalTokens+r.reservedTokens >= r.budgetTokens {
+			return OutcomeFallbackBudgetCap
+		}
+		if r.budgetMicroUSD > 0 && totalMicroUSD+r.reservedMicroUSD >= r.budgetMicroUSD {
+			return OutcomeFallbackBudgetCap
+		}
+	}
+
+	r.pruneUserBucketsLocked(now)
 	b, ok := r.userBuckets[userID]
 	if !ok {
 		b = &tokenBucket{
@@ -278,49 +327,57 @@ func (r *Renderer) allowUserRate(userID string) bool {
 		b.last = now
 	}
 	if b.tokens < 1.0 {
-		return false
+		return OutcomeFallbackRateLimited
 	}
 	b.tokens -= 1.0
-	return true
+
+	if r.budgetMicroUSD > 0 || r.budgetTokens > 0 {
+		r.reservedTokens += estTokens
+		r.reservedMicroUSD += estMicroUSD
+	}
+	return ""
 }
 
-func (r *Renderer) allowBudget() bool {
+func (r *Renderer) pruneUserBucketsLocked(now time.Time) {
+	if len(r.userBuckets) <= userBucketPruneThresh {
+		return
+	}
+	if !r.lastPrune.IsZero() && now.Sub(r.lastPrune) < userBucketPruneEvery {
+		return
+	}
+	r.lastPrune = now
+	cutoff := now.Add(-userBucketStaleAfter)
+	for uid, b := range r.userBuckets {
+		if b.last.Before(cutoff) {
+			delete(r.userBuckets, uid)
+		}
+	}
+}
+
+func (r *Renderer) reconcileUsage(estTokens int, estMicroUSD int64, actualTokens int, actualMicroUSD int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	if r.budgetMicroUSD <= 0 && r.budgetTokens <= 0 {
-		return true
+		return
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	now := r.now()
-	cutoff := now.Add(-r.budgetWindow)
-	r.pruneLedgerLocked(cutoff)
-
-	var totalTokens int
-	var totalMicroUSD int64
-	for _, e := range r.ledger {
-		totalTokens += e.tokens
-		totalMicroUSD += e.microUSD
+	r.reservedTokens -= estTokens
+	if r.reservedTokens < 0 {
+		r.reservedTokens = 0
 	}
-	if r.budgetTokens > 0 && totalTokens >= r.budgetTokens {
-		return false
+	r.reservedMicroUSD -= estMicroUSD
+	if r.reservedMicroUSD < 0 {
+		r.reservedMicroUSD = 0
 	}
-	if r.budgetMicroUSD > 0 && totalMicroUSD >= r.budgetMicroUSD {
-		return false
+	if actualTokens > 0 || actualMicroUSD > 0 {
+		now := r.now()
+		r.pruneLedgerLocked(now.Add(-r.budgetWindow))
+		r.ledger = append(r.ledger, budgetEntry{
+			at:       now,
+			tokens:   actualTokens,
+			microUSD: actualMicroUSD,
+		})
 	}
-	return true
-}
-
-func (r *Renderer) recordUsage(tokens int, microUSD int64) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	now := r.now()
-	r.pruneLedgerLocked(now.Add(-r.budgetWindow))
-	r.ledger = append(r.ledger, budgetEntry{
-		at:       now,
-		tokens:   tokens,
-		microUSD: microUSD,
-	})
 }
 
 func (r *Renderer) pruneLedgerLocked(cutoff time.Time) {
@@ -519,7 +576,7 @@ func containsAnyCue(lower string, cues []string) bool {
 	return false
 }
 
-func (r *Renderer) validateSummary(raw string, req Request, technicalOmitted bool) (string, bool) {
+func (r *Renderer) validateSummary(raw string, req Request) (string, bool) {
 	out := strings.TrimSpace(reWhitespace.ReplaceAllString(stripControl(raw), " "))
 	if out == "" {
 		return "", false
@@ -537,7 +594,8 @@ func (r *Renderer) validateSummary(raw string, req Request, technicalOmitted boo
 		return "", false
 	}
 
-	// Preserve caveat/exception/uncertainty/action cues from the written reply.
+	// Preserve caveat/exception/uncertainty/action cues from the untruncated
+	// written reply (fail closed).
 	if containsAnyCue(strings.ToLower(req.ReplyBody), replyCaveatCues) {
 		if !containsAnyCue(strings.ToLower(out), summaryCaveatCues) {
 			return "", false
@@ -545,10 +603,7 @@ func (r *Renderer) validateSummary(raw string, req Request, technicalOmitted boo
 	}
 
 	out = ensureAttributionOnce(out, req)
-
-	if technicalOmitted && !strings.Contains(out, speech.TechnicalDetailsDisclosure) {
-		out = ensureSentencePunct(out) + " " + speech.TechnicalDetailsDisclosure
-	}
+	out = ensureSentencePunct(out)
 
 	if utf8.RuneCountInString(out) > r.maxOutputRunes {
 		return "", false
