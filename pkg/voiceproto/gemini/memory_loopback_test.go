@@ -554,3 +554,14 @@ func TestGeminiMemory_RefreshMonotonicVersionAndPausedPrecedence(t *testing.T) {
 		t.Fatalf("setup must remain paused with 0 memory entries, got: %s", setupInstr)
 	}
 }
+
+func TestExtractPlanToolCall_EmptyCalls(t *testing.T) {
+	_, err := extractPlanToolCall(nil, true)
+	if err == nil || !strings.Contains(err.Error(), "empty function calls") {
+		t.Fatalf("expected empty function calls error, got: %v", err)
+	}
+	_, err = extractPlanToolCall([]wireFunctionCall{}, false)
+	if err == nil || !strings.Contains(err.Error(), "empty function calls") {
+		t.Fatalf("expected empty function calls error for empty slice, got: %v", err)
+	}
+}

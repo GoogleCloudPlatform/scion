@@ -100,10 +100,47 @@ func HydrateVoiceMemory(
 	focusedProjectID = strings.TrimSpace(focusedProjectID)
 	authorizedCount := 0
 
+	type projAuthResult struct {
+		allowed bool
+		label   string
+	}
+	projCache := make(map[string]projAuthResult)
+	agentCache := make(map[string]bool)
+	checkProject := func(projectID string) (bool, string) {
+		if cached, ok := projCache[projectID]; ok {
+			return cached.allowed, cached.label
+		}
+		allowed, lbl := deps.CheckMemoryProjectRead(hydrateCtx, snap, projectID)
+		projCache[projectID] = projAuthResult{allowed: allowed, label: lbl}
+		return allowed, lbl
+	}
+	checkAgent := func(agentID string) bool {
+		if allowed, ok := agentCache[agentID]; ok {
+			return allowed
+		}
+		allowed, _ := deps.CheckMemoryAgentRead(hydrateCtx, snap, agentID)
+		agentCache[agentID] = allowed
+		return allowed
+	}
+	checkRef := func(refKind voicememory.RefKind, refID string) bool {
+		if refID == "" || refKind == "" || refKind == voicememory.RefKindNone {
+			return true
+		}
+		switch refKind {
+		case voicememory.RefKindProject:
+			allowed, _ := checkProject(refID)
+			return allowed
+		case voicememory.RefKindAgent:
+			return checkAgent(refID)
+		default:
+			return false
+		}
+	}
+
 	for _, e := range res.Entries {
 		scopeLabel := "Global"
 		if e.ProjectID != "" {
-			allowed, lbl := deps.CheckMemoryProjectRead(hydrateCtx, snap, e.ProjectID)
+			allowed, lbl := checkProject(e.ProjectID)
 			if !allowed {
 				continue
 			}
@@ -112,7 +149,7 @@ func HydrateVoiceMemory(
 			}
 			scopeLabel = lbl
 		}
-		if !checkEntryRefAccess(hydrateCtx, deps, snap, e.RefKind, e.RefID) {
+		if !checkRef(e.RefKind, e.RefID) {
 			continue
 		}
 		authorizedCount++

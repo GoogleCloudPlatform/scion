@@ -1320,6 +1320,9 @@ func appendServerContent(sc *serverContentPayload, audioBuf *bytes.Buffer, trans
 }
 
 func extractPlanToolCall(calls []wireFunctionCall, memoryEnabled bool) (wireFunctionCall, error) {
+	if len(calls) == 0 {
+		return wireFunctionCall{}, errors.New("gemini live: empty function calls")
+	}
 	var sendCall, proposeCall *wireFunctionCall
 	for i := range calls {
 		fc := &calls[i]
