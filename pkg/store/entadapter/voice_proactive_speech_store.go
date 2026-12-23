@@ -120,6 +120,47 @@ func (s *VoiceProactiveStore) CountActionableUpdates(ctx context.Context, ownerU
 	return n, mapError(err)
 }
 
+// CheckRateBudget performs a read-only DB-clock check against
+// voice_proactive_rate_events (< 1 in last 60s AND < 3 in last 600s) so the
+// scheduler can skip provider TTS synthesis when the user's speech rate budget
+// is already exhausted. ClaimForSpeech remains the authoritative in-tx gate.
+func (s *VoiceProactiveStore) CheckRateBudget(ctx context.Context, ownerUserID string) (bool, error) {
+	ownerUID, err := parseUUID(ownerUserID)
+	if err != nil {
+		return false, err
+	}
+	drv, ok := entc.SQLDriver(s.client.Driver())
+	if !ok || drv.DB() == nil {
+		return false, errors.New("voice proactive store: not backed by a *sql.DB")
+	}
+	var dbNowMs int64
+	if err := drv.DB().QueryRowContext(ctx, s.dbNowMsQuery()).Scan(&dbNowMs); err != nil {
+		return false, fmt.Errorf("voice proactive store: read db clock: %w", err)
+	}
+	shortCount, err := s.client.VoiceProactiveRateEvent.Query().
+		Where(
+			voiceproactiverateevent.OwnerUserIDEQ(ownerUID),
+			voiceproactiverateevent.ClaimedAtMsGT(dbNowMs-proactiveRateWindowShortMs),
+		).
+		Count(ctx)
+	if err != nil {
+		return false, mapError(err)
+	}
+	if shortCount >= proactiveRateMaxShort {
+		return false, nil
+	}
+	longCount, err := s.client.VoiceProactiveRateEvent.Query().
+		Where(
+			voiceproactiverateevent.OwnerUserIDEQ(ownerUID),
+			voiceproactiverateevent.ClaimedAtMsGT(dbNowMs-proactiveRateWindowLongMs),
+		).
+		Count(ctx)
+	if err != nil {
+		return false, mapError(err)
+	}
+	return longCount < proactiveRateMaxLong, nil
+}
+
 // ClaimForSpeech atomically claims a pending proactive update for automatic
 // speech inside a single write transaction:
 //  1. Calls ContinuityStore.VerifyLeaseInTx (FOR UPDATE on Postgres; RESERVED

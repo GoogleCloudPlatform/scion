@@ -113,7 +113,12 @@ func TestVoiceProactiveStore_ClaimForSpeech_AtomicLeaseAndRateLimits(t *testing.
 	require.NoError(t, err)
 	require.Equal(t, 1, attCount)
 
-	// 3. Second claim within 60s hits 1/min rate budget.
+	// 3. CheckRateBudget reports false while 1/min budget is exhausted, and
+	// second claim within 60s hits 1/min rate budget.
+	allowed, err := ps.CheckRateBudget(ctx, ownerID)
+	require.NoError(t, err)
+	require.False(t, allowed)
+
 	u2 := seedPendingUpdate(t, ps, ownerID, now)
 	_, err = ps.ClaimForSpeech(ctx, store.VoiceProactiveSpeechClaimInput{
 		OwnerUserID:     ownerID,
@@ -124,10 +129,14 @@ func TestVoiceProactiveStore_ClaimForSpeech_AtomicLeaseAndRateLimits(t *testing.
 	})
 	require.ErrorIs(t, err, store.ErrVoiceProactiveRateLimited)
 
-	// 4. Seed 3 rate events older than 60s but within 600s -> hits 3/10min limit.
+	// 4. Seed 3 rate events older than 60s but within 600s -> CheckRateBudget
+	// reports false and ClaimForSpeech hits 3/10min limit.
 	ownerUID := uuid.MustParse(ownerID)
 	_, err = client.VoiceProactiveRateEvent.Delete().Where(voiceproactiverateevent.OwnerUserIDEQ(ownerUID)).Exec(ctx)
 	require.NoError(t, err)
+	allowed, err = ps.CheckRateBudget(ctx, ownerID)
+	require.NoError(t, err)
+	require.True(t, allowed)
 	dbNowMs := time.Now().UTC().UnixMilli()
 	for i := 0; i < 3; i++ {
 		_, err = client.VoiceProactiveRateEvent.Create().
@@ -138,6 +147,9 @@ func TestVoiceProactiveStore_ClaimForSpeech_AtomicLeaseAndRateLimits(t *testing.
 			Save(ctx)
 		require.NoError(t, err)
 	}
+	allowed, err = ps.CheckRateBudget(ctx, ownerID)
+	require.NoError(t, err)
+	require.False(t, allowed)
 	_, err = ps.ClaimForSpeech(ctx, store.VoiceProactiveSpeechClaimInput{
 		OwnerUserID:     ownerID,
 		UpdateID:        u2.ID,

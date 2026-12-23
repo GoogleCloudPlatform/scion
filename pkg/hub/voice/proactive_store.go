@@ -54,6 +54,7 @@ type ProactiveStore interface {
 	// settlement, catch-up window, and retention sweepers.
 	ListPendingUpdatesForSpeech(ctx context.Context, ownerUserID string, limit int) ([]*store.VoiceProactiveUpdate, error)
 	CountActionableUpdates(ctx context.Context, ownerUserID string) (int, error)
+	CheckRateBudget(ctx context.Context, ownerUserID string) (bool, error)
 	ClaimForSpeech(ctx context.Context, in store.VoiceProactiveSpeechClaimInput) (*store.VoiceProactiveSpeechClaimResult, error)
 	CompleteSpeechAttempt(ctx context.Context, ownerUserID, updateID, attemptID string, leaseGen int64, now time.Time) (*store.VoiceProactiveUpdate, error)
 	InterruptSpeechAttempt(ctx context.Context, ownerUserID, updateID, attemptID string, leaseGen int64, now time.Time) (*store.VoiceProactiveUpdate, error)

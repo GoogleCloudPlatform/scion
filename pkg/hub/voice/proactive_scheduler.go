@@ -41,6 +41,10 @@ const (
 	// live proactive sessions.
 	DefaultProactivePollInterval = 250 * time.Millisecond
 
+	// DefaultProactiveMaintenanceInterval throttles periodic expiry and
+	// 2-minute catch-up maintenance write transactions per session.
+	DefaultProactiveMaintenanceInterval = 10 * time.Second
+
 	// DefaultProactiveRatePruneInterval is the cadence for pruning 15-minute
 	// rate-budget ledger rows.
 	DefaultProactiveRatePruneInterval = 5 * time.Minute
@@ -93,19 +97,20 @@ type ProactiveReadyProjection struct {
 
 // ProactiveSchedulerConfig configures a per-connection ProactiveScheduler.
 type ProactiveSchedulerConfig struct {
-	Store          ProactiveStore
-	LeaseCtrl      *playbackLeaseController
-	SessionRec     *SessionRecord
-	UserID         string
-	InstallationID string
-	Enabled        func() bool
-	VerifyAccess   func(ctx context.Context, snap AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error)
-	Clock          func() time.Time
-	QuietGate      time.Duration
-	CatchUpWindow  time.Duration
-	LeaseTTL       time.Duration
-	OnLeaseLost    func(generation int64, reason string)
-	Logger         *slog.Logger
+	Store               ProactiveStore
+	LeaseCtrl           *playbackLeaseController
+	SessionRec          *SessionRecord
+	UserID              string
+	InstallationID      string
+	Enabled             func() bool
+	VerifyAccess        func(ctx context.Context, snap AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error)
+	Clock               func() time.Time
+	QuietGate           time.Duration
+	CatchUpWindow       time.Duration
+	MaintenanceInterval time.Duration
+	LeaseTTL            time.Duration
+	OnLeaseLost         func(generation int64, reason string)
+	Logger              *slog.Logger
 }
 
 // ProactiveScheduler enforces Stage 2 opted-in automatic proactive speech
@@ -114,26 +119,28 @@ type ProactiveSchedulerConfig struct {
 // budget + voice_playback_attempts), and immediate barge-in/mute/resolution
 // cancellation for a single live Voice Mode session.
 type ProactiveScheduler struct {
-	store          ProactiveStore
-	leaseCtrl      *playbackLeaseController
-	rec            *SessionRecord
-	userID         string
-	installationID string
-	enabled        func() bool
-	verifyAccess   func(ctx context.Context, snap AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error)
-	clock          func() time.Time
-	quietGate      time.Duration
-	catchUpWindow  time.Duration
-	leaseTTL       time.Duration
-	onLeaseLost    func(generation int64, reason string)
-	logger         *slog.Logger
+	store               ProactiveStore
+	leaseCtrl           *playbackLeaseController
+	rec                 *SessionRecord
+	userID              string
+	installationID      string
+	enabled             func() bool
+	verifyAccess        func(ctx context.Context, snap AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error)
+	clock               func() time.Time
+	quietGate           time.Duration
+	catchUpWindow       time.Duration
+	maintenanceInterval time.Duration
+	leaseTTL            time.Duration
+	onLeaseLost         func(generation int64, reason string)
+	logger              *slog.Logger
 
-	mu              sync.Mutex
-	evaluating      bool
-	activeUpdateID  string
-	activeAttemptID string
-	activeLeaseGen  int64
-	activeSenderID  string
+	mu                sync.Mutex
+	evaluating        bool
+	lastMaintenanceAt time.Time
+	activeUpdateID    string
+	activeAttemptID   string
+	activeLeaseGen    int64
+	activeSenderID    string
 }
 
 // NewProactiveScheduler constructs a ProactiveScheduler for a live session.
@@ -150,6 +157,10 @@ func NewProactiveScheduler(cfg ProactiveSchedulerConfig) *ProactiveScheduler {
 	if cw <= 0 {
 		cw = DefaultProactiveCatchUpWindow
 	}
+	mi := cfg.MaintenanceInterval
+	if mi <= 0 {
+		mi = DefaultProactiveMaintenanceInterval
+	}
 	ttl := cfg.LeaseTTL
 	if ttl <= 0 {
 		ttl = DefaultPlaybackLeaseTTL
@@ -159,19 +170,20 @@ func NewProactiveScheduler(cfg ProactiveSchedulerConfig) *ProactiveScheduler {
 		lg = slog.Default()
 	}
 	return &ProactiveScheduler{
-		store:          cfg.Store,
-		leaseCtrl:      cfg.LeaseCtrl,
-		rec:            cfg.SessionRec,
-		userID:         cfg.UserID,
-		installationID: strings.TrimSpace(cfg.InstallationID),
-		enabled:        cfg.Enabled,
-		verifyAccess:   cfg.VerifyAccess,
-		clock:          clk,
-		quietGate:      qg,
-		catchUpWindow:  cw,
-		leaseTTL:       ttl,
-		onLeaseLost:    cfg.OnLeaseLost,
-		logger:         lg,
+		store:               cfg.Store,
+		leaseCtrl:           cfg.LeaseCtrl,
+		rec:                 cfg.SessionRec,
+		userID:              cfg.UserID,
+		installationID:      strings.TrimSpace(cfg.InstallationID),
+		enabled:             cfg.Enabled,
+		verifyAccess:        cfg.VerifyAccess,
+		clock:               clk,
+		quietGate:           qg,
+		catchUpWindow:       cw,
+		maintenanceInterval: mi,
+		leaseTTL:            ttl,
+		onLeaseLost:         cfg.OnLeaseLost,
+		logger:              lg,
 	}
 }
 
@@ -181,6 +193,34 @@ func (s *ProactiveScheduler) now() time.Time {
 
 func (s *ProactiveScheduler) isExperimentEnabled() bool {
 	return s != nil && s.store != nil && s.enabled != nil && s.enabled()
+}
+
+// IsBusy reports whether an evaluation or active proactive playback is already
+// in progress on this scheduler.
+func (s *ProactiveScheduler) IsBusy() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.evaluating || s.activeUpdateID != ""
+}
+
+func (s *ProactiveScheduler) clearActiveLocked() (updateID, attemptID string, leaseGen int64) {
+	updateID = s.activeUpdateID
+	attemptID = s.activeAttemptID
+	leaseGen = s.activeLeaseGen
+	s.activeUpdateID = ""
+	s.activeAttemptID = ""
+	s.activeLeaseGen = 0
+	s.activeSenderID = ""
+	return updateID, attemptID, leaseGen
+}
+
+func (s *ProactiveScheduler) clearActive() (updateID, attemptID string, leaseGen int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.clearActiveLocked()
 }
 
 // BuildReadyProjection loads the account, device, and actionable-count state
@@ -263,10 +303,18 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 
 	now := s.now()
 
-	// Always maintain 2-minute catch-up window and normal expiry regardless of
-	// whether the current device is eligible to speak right now.
-	_, _ = s.store.SweepExpiredUpdates(ctx, s.userID, now)
-	_, _ = s.store.MoveExpiredPendingToCatchUp(ctx, s.userID, now.Add(-s.catchUpWindow), now)
+	// Throttle periodic expiry and 2-minute catch-up maintenance write
+	// transactions so idle polling does not open write transactions every tick.
+	s.mu.Lock()
+	runMaintenance := s.lastMaintenanceAt.IsZero() || now.Sub(s.lastMaintenanceAt) >= s.maintenanceInterval
+	if runMaintenance {
+		s.lastMaintenanceAt = now
+	}
+	s.mu.Unlock()
+	if runMaintenance {
+		_, _ = s.store.SweepExpiredUpdates(ctx, s.userID, now)
+		_, _ = s.store.MoveExpiredPendingToCatchUp(ctx, s.userID, now.Add(-s.catchUpWindow), now)
+	}
 
 	// Gate 1: Voice Mode experiment enabled (hub.voice_mode via
 	// proactiveSpeechExperimentEnabled).
@@ -325,6 +373,14 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 	// Candidate selection: oldest pending open updates within 2-minute window.
 	candidates, err := s.store.ListPendingUpdatesForSpeech(ctx, s.userID, 10)
 	if err != nil || len(candidates) == 0 {
+		return false
+	}
+
+	// Read-only DB-clock rate-budget preflight so rate-limited pending updates
+	// do not trigger wasted provider TTS calls before ClaimForSpeech rejects
+	// them. ClaimForSpeech still enforces the authoritative in-tx check.
+	rateAllowed, rateErr := s.store.CheckRateBudget(ctx, s.userID)
+	if rateErr != nil || !rateAllowed {
 		return false
 	}
 
@@ -426,7 +482,13 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 			return false
 
 		case voiceproto.ProactiveSpeechInterruptedAfterClaim:
-			s.settleAttempt(ctx, cand.ID, claimedAttemptID, leaseGen, false)
+			uid, attID, gen := s.clearActive()
+			if uid == "" {
+				uid = cand.ID
+				attID = claimedAttemptID
+				gen = leaseGen
+			}
+			s.settleAttempt(ctx, uid, attID, gen, false)
 			return false
 
 		case voiceproto.ProactiveSpeechClaimRejected:
@@ -466,12 +528,7 @@ func (s *ProactiveScheduler) FlushAcks(ctx context.Context) {
 		attID := ""
 		leaseGen := int64(0)
 		if s.activeUpdateID == ack.UpdateID {
-			attID = s.activeAttemptID
-			leaseGen = s.activeLeaseGen
-			s.activeUpdateID = ""
-			s.activeAttemptID = ""
-			s.activeLeaseGen = 0
-			s.activeSenderID = ""
+			_, attID, leaseGen = s.clearActiveLocked()
 		}
 		s.mu.Unlock()
 		completed := ack.Status == voiceproto.PlaybackAckCompleted
@@ -505,15 +562,7 @@ func (s *ProactiveScheduler) InterruptActive(ctx context.Context, reason string)
 	if s == nil || s.rec == nil || s.rec.Session == nil {
 		return
 	}
-	s.mu.Lock()
-	uid := s.activeUpdateID
-	attID := s.activeAttemptID
-	leaseGen := s.activeLeaseGen
-	s.activeUpdateID = ""
-	s.activeAttemptID = ""
-	s.activeLeaseGen = 0
-	s.activeSenderID = ""
-	s.mu.Unlock()
+	uid, attID, leaseGen := s.clearActive()
 
 	s.rec.Session.InterruptActivePlayback(reason)
 	if uid != "" {

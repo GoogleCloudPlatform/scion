@@ -30,6 +30,8 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/ent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactiverateevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
@@ -257,6 +259,7 @@ type parityHarness struct {
 	t              *testing.T
 	providerName   string
 	mock           *paritySynthMock
+	client         *ent.Client
 	ps             *entadapter.VoiceProactiveStore
 	cs             *entadapter.VoiceContinuityStore
 	ownerID        string
@@ -268,6 +271,8 @@ type parityHarness struct {
 	mu             sync.Mutex
 	expEnabled     bool
 	accessResult   SourceAccessResult
+	onVerifyAccess func(callNum int, u *store.VoiceProactiveUpdate)
+	verifyCalls    int
 	leaseCtrl      *playbackLeaseController
 	rec            *SessionRecord
 	sched          *ProactiveScheduler
@@ -306,6 +311,7 @@ func newParityHarness(t *testing.T, providerName string, failSynth bool, badTran
 		t:              t,
 		providerName:   providerName,
 		mock:           mock,
+		client:         client,
 		ps:             ps,
 		cs:             cs,
 		ownerID:        uuid.NewString(),
@@ -389,10 +395,17 @@ func newParityHarness(t *testing.T, providerName string, failSynth bool, badTran
 			defer h.mu.Unlock()
 			return h.expEnabled
 		},
-		VerifyAccess: func(_ context.Context, _ AuthSnapshot, _ *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
+		VerifyAccess: func(_ context.Context, _ AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
 			h.mu.Lock()
-			defer h.mu.Unlock()
-			return h.accessResult, nil
+			h.verifyCalls++
+			callNum := h.verifyCalls
+			cb := h.onVerifyAccess
+			res := h.accessResult
+			h.mu.Unlock()
+			if cb != nil {
+				cb(callNum, u)
+			}
+			return res, nil
 		},
 		Clock:         h.clock,
 		QuietGate:     1500 * time.Millisecond,
@@ -402,7 +415,7 @@ func newParityHarness(t *testing.T, providerName string, failSynth bool, badTran
 	return h
 }
 
-func (h *parityHarness) seedUpdate(summary string, createdAt time.Time) *store.VoiceProactiveUpdate {
+func (h *parityHarness) seedUpdateWithTopic(topic, summary string, createdAt time.Time) *store.VoiceProactiveUpdate {
 	h.t.Helper()
 	msgID := uuid.NewString()
 	u, err := h.ps.CreateUpdate(context.Background(), &store.VoiceProactiveUpdate{
@@ -415,7 +428,7 @@ func (h *parityHarness) seedUpdate(summary string, createdAt time.Time) *store.V
 		SenderAgentSlug:      "Build",
 		ProjectSlug:          "Atlas",
 		Category:             store.VoiceProactiveCategoryBlocker,
-		Topic:                "release-block",
+		Topic:                topic,
 		TopicRevision:        1,
 		TopicState:           store.VoiceProactiveTopicOpen,
 		Summary:              summary,
@@ -426,6 +439,10 @@ func (h *parityHarness) seedUpdate(summary string, createdAt time.Time) *store.V
 	})
 	require.NoError(h.t, err)
 	return u
+}
+
+func (h *parityHarness) seedUpdate(summary string, createdAt time.Time) *store.VoiceProactiveUpdate {
+	return h.seedUpdateWithTopic("release-block", summary, createdAt)
 }
 
 func countOutboundKinds(items []voiceproto.OutboundItem) (starts, ends, captions, audioFrames int) {
@@ -726,6 +743,110 @@ func TestProactiveScheduler_GeminiOpenAIParity(t *testing.T) {
 			require.False(t, h.sched.EvaluateAndSpeak(ctx))
 			calls, _, _ := h.mock.snapshot()
 			require.Equal(t, 0, calls)
+		})
+
+		t.Run(prov+"/interrupted_after_claim_clears_active_and_speaks_next_update", func(t *testing.T) {
+			ctx := context.Background()
+			h := newParityHarness(t, prov, false, "")
+			u1 := h.seedUpdateWithTopic("topic-1", "First update interrupted after claim", h.clock())
+			u2 := h.seedUpdateWithTopic("topic-2", "Second update must speak cleanly", h.clock().Add(time.Millisecond))
+
+			// On the second VerifyAccess call (inside onBeforeFrames right
+			// before ClaimForSpeech commits), hide visibility so
+			// SpeakProactiveUpdate returns ProactiveSpeechInterruptedAfterClaim.
+			h.mu.Lock()
+			h.onVerifyAccess = func(callNum int, u *store.VoiceProactiveUpdate) {
+				if u.ID == u1.ID && callNum == 2 {
+					visFalse := false
+					_ = h.rec.Session.HandleActivityUpdate(ctx, voiceproto.ActivityUpdateMessage{
+						V:        voiceproto.ProtocolVersion,
+						Type:     voiceproto.TypeActivityUpdate,
+						Epoch:    h.rec.Session.Epoch(),
+						Presence: voiceproto.PresenceActive,
+						Visible:  &visFalse,
+					})
+				}
+			}
+			h.mu.Unlock()
+
+			h.advance(2 * time.Second)
+			require.False(t, h.sched.EvaluateAndSpeak(ctx))
+
+			// u1 must be settled as interrupted with zero playback.start frames.
+			items := h.rec.Session.DrainOutboundOrdered()
+			starts, _, _, frames := countOutboundKinds(items)
+			require.Equal(t, 0, starts)
+			require.Equal(t, 0, frames)
+			got1, err := h.ps.GetUpdate(ctx, h.ownerID, u1.ID)
+			require.NoError(t, err)
+			require.Equal(t, store.VoiceProactiveStatusInterrupted, got1.DeliveryStatus)
+			require.Equal(t, store.VoiceProactiveAttemptInterrupted, got1.AttemptState)
+			require.False(t, h.sched.IsBusy(), "scheduler must not stay wedged after post-claim interrupt")
+
+			// Clear rate ledger so 1/min budget allows u2, restore visibility,
+			// wait out quiet gate, and verify u2 is spoken on the next poll.
+			ownerUID := uuid.MustParse(h.ownerID)
+			_, err = h.client.VoiceProactiveRateEvent.Delete().
+				Where(voiceproactiverateevent.OwnerUserIDEQ(ownerUID)).
+				Exec(ctx)
+			require.NoError(t, err)
+
+			visTrue := true
+			require.NoError(t, h.rec.Session.HandleActivityUpdate(ctx, voiceproto.ActivityUpdateMessage{
+				V:        voiceproto.ProtocolVersion,
+				Type:     voiceproto.TypeActivityUpdate,
+				Epoch:    h.rec.Session.Epoch(),
+				Presence: voiceproto.PresenceActive,
+				Visible:  &visTrue,
+			}))
+			h.advance(2 * time.Second)
+
+			require.True(t, h.sched.EvaluateAndSpeak(ctx))
+			items2 := h.rec.Session.DrainOutboundOrdered()
+			starts2, _, _, frames2 := countOutboundKinds(items2)
+			require.Equal(t, 1, starts2)
+			require.Greater(t, frames2, 0)
+
+			got2, err := h.ps.GetUpdate(ctx, h.ownerID, u2.ID)
+			require.NoError(t, err)
+			require.Equal(t, store.VoiceProactiveStatusClaiming, got2.DeliveryStatus)
+		})
+
+		t.Run(prov+"/rate_budget_preflight_prevents_wasted_tts_calls", func(t *testing.T) {
+			for _, tc := range []struct {
+				name    string
+				offsets []int64 // ms before now
+			}{
+				{"one_per_minute_exhausted", []int64{10_000}},
+				{"three_per_ten_minutes_exhausted", []int64{120_000, 180_000, 240_000}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					ctx := context.Background()
+					h := newParityHarness(t, prov, false, "")
+					h.seedUpdate("Rate limited update", h.clock())
+
+					ownerUID := uuid.MustParse(h.ownerID)
+					_, gen, _ := h.leaseCtrl.Status()
+					dbNowMs := time.Now().UTC().UnixMilli()
+					for _, off := range tc.offsets {
+						_, err := h.client.VoiceProactiveRateEvent.Create().
+							SetOwnerUserID(ownerUID).
+							SetKind(voiceproactiverateevent.KindSingleUpdate).
+							SetLeaseGeneration(gen).
+							SetClaimedAtMs(dbNowMs - off).
+							Save(ctx)
+						require.NoError(t, err)
+					}
+
+					h.advance(2 * time.Second)
+					for range 5 {
+						require.False(t, h.sched.EvaluateAndSpeak(ctx))
+						h.advance(300 * time.Millisecond)
+					}
+					calls, _, _ := h.mock.snapshot()
+					require.Equal(t, 0, calls, "rate-limited polling must make zero provider TTS calls")
+				})
+			}
 		})
 	}
 }
