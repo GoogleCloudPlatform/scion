@@ -105,3 +105,4 @@ testonly    attache2e
 testonly    proxye2e
 testonly    tzcontract
 testonly    uploadha
+testonly    voiceha

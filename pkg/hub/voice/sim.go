@@ -14,7 +14,11 @@
 
 package voice
 
-import "github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+import (
+	"context"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+)
 
 const (
 	// DefaultSimAgentID is the deterministic simulator agent ID used for
@@ -28,11 +32,34 @@ const (
 	DefaultSimPrompt = "sim:roundtrip"
 )
 
+// simContinuityDispatcher keeps the deterministic offline SimDispatcher for
+// local simulator dispatches while delegating unknown request_id reconciliation
+// to the real durable delegateDispatcher so two-process HA reconnects in
+// simulator mode reconcile persisted messages rows truthfully.
+type simContinuityDispatcher struct {
+	*voiceproto.SimDispatcher
+	reconciler voiceproto.Dispatcher
+}
+
+func (d *simContinuityDispatcher) Reconcile(ctx context.Context, requestID string) (voiceproto.DispatchReceipt, error) {
+	if rec, err := d.SimDispatcher.Reconcile(ctx, requestID); err == nil {
+		return rec, nil
+	}
+	if d.reconciler != nil {
+		return d.reconciler.Reconcile(ctx, requestID)
+	}
+	return d.SimDispatcher.Reconcile(ctx, requestID)
+}
+
 // NewDefaultSimSession constructs a deterministic, zero-network, zero-API-key
 // voiceproto.Session seeded with DefaultSimAgentID in DefaultSimProject.
 func NewDefaultSimSession(sessionID string, cfg voiceproto.SessionConfig) *voiceproto.Session {
+	return newSimSessionWithReconciler(sessionID, cfg, nil)
+}
+
+func newSimSessionWithReconciler(sessionID string, cfg voiceproto.SessionConfig, reconciler voiceproto.Dispatcher) *voiceproto.Session {
 	cfg.SessionID = sessionID
-	disp := voiceproto.NewSimDispatcher([]voiceproto.DirectoryAgent{
+	simDisp := voiceproto.NewSimDispatcher([]voiceproto.DirectoryAgent{
 		{
 			AgentID:     DefaultSimAgentID,
 			Project:     DefaultSimProject,
@@ -41,6 +68,13 @@ func NewDefaultSimSession(sessionID string, cfg voiceproto.SessionConfig) *voice
 			Allowed:     true,
 		},
 	})
+	var disp voiceproto.Dispatcher = simDisp
+	if reconciler != nil {
+		disp = &simContinuityDispatcher{
+			SimDispatcher: simDisp,
+			reconciler:    reconciler,
+		}
+	}
 	prov := voiceproto.NewSimProvider()
 	prov.RegisterUtteranceRoute(DefaultSimPrompt, voiceproto.ProviderToolCall{
 		TargetHint:  DefaultSimAgentID,

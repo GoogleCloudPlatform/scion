@@ -479,6 +479,7 @@ test-store-postgres:
 test-store-postgres-others:
 	@$(MAKE) --no-print-directory test-store-postgres-integrationtest
 	@$(MAKE) --no-print-directory test-store-postgres-tail
+	@$(MAKE) --no-print-directory test-voice-ha
 
 # test-store-postgres-env-check fails if SCION_TEST_POSTGRES_URL is unset.
 test-store-postgres-env-check:
@@ -1009,6 +1010,20 @@ test-tz-contract:
 	if [ -n "$$SCION_TEST_POSTGRES_URL" ] && \
 		! grep -qE '^[[:space:]]*--- PASS: TestTimestampContract/postgres ' /tmp/test-tz-contract.log; then \
 		echo "ERROR: SCION_TEST_POSTGRES_URL is set but the Postgres contract cases did not run." >&2; \
+		exit 1; \
+	fi
+
+## test-voice-ha: Run the real-binary Voice Mode HA continuity proof (SQLite; two-process Postgres when SCION_TEST_POSTGRES_URL or SCION_TEST_POSTGRES_DSN is set)
+test-voice-ha:
+	@echo "Running Voice Mode HA continuity tests..."
+	@go test -buildvcs=false -count=1 -timeout 15m -v \
+		./pkg/hub/voiceha/... > /tmp/test-voice-ha.log 2>&1; \
+	status=$$?; \
+	cat /tmp/test-voice-ha.log; \
+	if [ $$status -ne 0 ]; then exit $$status; fi; \
+	if [ -n "$$SCION_TEST_POSTGRES_URL$$SCION_TEST_POSTGRES_DSN" ] && \
+		! grep -qE '^[[:space:]]*--- PASS: TestVoiceContinuity_TwoProcessHA_Postgres ' /tmp/test-voice-ha.log; then \
+		echo "ERROR: SCION_TEST_POSTGRES_URL/DSN is set but TestVoiceContinuity_TwoProcessHA_Postgres did not pass." >&2; \
 		exit 1; \
 	fi
 

@@ -253,6 +253,17 @@ func (h *Handler) buildSessionWithContinuity(
 	sel := h.effectiveProvider()
 	switch sel.Mode {
 	case ProviderModeSimulator:
+		if h.cfg.ContinuityStore != nil && h.deps != nil {
+			getSnap := func() AuthSnapshot {
+				if snapBox != nil {
+					return snapBox.Get()
+				}
+				return snap
+			}
+			reconciler := newDelegateDispatcher(h.deps, getSnap, sessionID).withContinuity(h.newContinuityHooks(contState))
+			sess := newSimSessionWithReconciler(sessionID, sessCfg, reconciler)
+			return sess, sess.Close, nil
+		}
 		sess := NewDefaultSimSession(sessionID, sessCfg)
 		return sess, sess.Close, nil
 

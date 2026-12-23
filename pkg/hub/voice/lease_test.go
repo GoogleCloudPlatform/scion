@@ -716,3 +716,65 @@ func TestVoiceContinuity_PassiveVisibleReadyTab_ReclaimsAfterExpiry(t *testing.T
 	assert.Greater(t, leaseB.Generation, leaseA.Generation)
 	assert.Equal(t, "claimed", leaseB.Reason)
 }
+
+func TestVoiceContinuity_SimulatorMode_ReconcilesPersistedMessageOnReconnect(t *testing.T) {
+	ctx := context.Background()
+	st := newLeaseTestStore(t)
+	userID := uuid.NewString()
+	deps := newContinuityTestDeps()
+
+	cont, err := st.AttachOrCreateContinuation(ctx, userID, "", "vd_sim_rec", "hub-a", time.Hour)
+	require.NoError(t, err)
+	reqID := "req-sim-reconcile-" + uuid.NewString()
+	msgID := uuid.NewString()
+	_, err = st.CommitSendIntent(ctx, store.CommitSendIntentInput{
+		OwnerUserID:     userID,
+		ContinuationID:  cont.Continuation.ID,
+		RequestID:       reqID,
+		UtteranceID:     "utt-sim-rec",
+		OwnerGeneration: cont.Continuation.TransportEpoch,
+		ReconcileWindow: 30 * time.Second,
+	})
+	require.NoError(t, err)
+	deps.persistedMsgs[userID+":"+reqID] = voiceproto.DispatchReceipt{
+		RequestID: reqID,
+		Outcome:   voiceproto.ToolOutcomeAccepted,
+		MessageID: msgID,
+		Recipient: "atlas",
+		Project:   "release",
+	}
+
+	cfg := DefaultConfig()
+	cfg.ProviderMode = ProviderModeSimulator
+	cfg.ContinuityStore = st
+	cfg.HubInstanceID = "hub-b"
+	h := NewHandler(deps, cfg)
+
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+
+	conn := dialExtVoiceWS(t, ts, userID, SubprotocolV1Ext)
+	writeLeaseWSControl(t, conn, voiceproto.SessionHelloMessage{
+		V:              voiceproto.ProtocolVersion,
+		Type:           voiceproto.TypeSessionHello,
+		ClientKind:     voiceproto.ClientKindWeb,
+		Audio:          voiceproto.DefaultAudioFormat(),
+		Capabilities:   []string{voiceproto.CapabilityContinuity},
+		ContinuationID: cont.Continuation.ContinuationToken,
+		DeviceID:       "vd_sim_rec",
+		ClaimPlayback:  true,
+		Visible:        true,
+		AudioReady:     true,
+	})
+	_ = readLeaseUntilType[voiceproto.SessionReadyMessage](t, conn, voiceproto.TypeSessionReady)
+	tr := readLeaseUntilType[voiceproto.ToolResultMessage](t, conn, voiceproto.TypeToolResult)
+	assert.Equal(t, reqID, tr.RequestID)
+	assert.Equal(t, "utt-sim-rec", tr.UtteranceID)
+	assert.Equal(t, voiceproto.ToolOutcomeAccepted, tr.Outcome)
+	assert.Equal(t, msgID, tr.MessageID)
+
+	settled, err := st.GetSendIntent(ctx, userID, reqID)
+	require.NoError(t, err)
+	assert.Equal(t, store.VoiceSendIntentAccepted, settled.Stage)
+	assert.Equal(t, msgID, settled.MessageID)
+}
