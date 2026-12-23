@@ -178,17 +178,6 @@ func (h *Handler) ServeContinuityHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// If no live playback lease exists anywhere, abandon any orphaned started
-	// attempts so replay_offered_reply_ids reflects interrupted playback.
-	if !leaseStatus.Owner && !leaseStatus.ActiveElsewhere {
-		if _, abErr := h.cfg.ContinuityStore.AbandonStalePlaybackAttempts(ctx, snap.UserID, 0); abErr != nil {
-			h.logger().Warn("voice continuity HTTP abandon stale attempts failed",
-				"user_id", snap.UserID,
-				"error", abErr,
-			)
-		}
-	}
-
 	summaries, err := h.BuildUnresolvedIntentSummaries(ctx, snap.UserID)
 	if err != nil {
 		h.logger().Warn("voice continuity HTTP list intents failed",
