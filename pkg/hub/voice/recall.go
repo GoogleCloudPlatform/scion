@@ -23,16 +23,32 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
 
+// recallEligibleProviders lists the ProviderMode values whose adapters
+// implement voiceproto.RecallProvider and honor RecallEnabled from
+// buildSession. Adding another recall-capable provider mode only requires
+// registering it here and passing RecallEnabled in buildSession.
+var recallEligibleProviders = map[ProviderMode]bool{
+	ProviderModeGemini:    true,
+	ProviderModeOpenAI:    true,
+	ProviderModeSimulator: true,
+}
+
+// providerSupportsRecall reports whether mode can run the recall read round trip.
+func providerSupportsRecall(mode ProviderMode) bool {
+	return recallEligibleProviders[mode]
+}
+
 // recallGrantable reports whether this Hub may grant the recall subprotocol on
 // a new connection: hub.voice_recall is on and the configured provider can run
-// the read round trip. Gemini, the deterministic simulator and an injected
-// session factory (tests) can; an unconfigured provider cannot.
+// the read round trip. An unconfigured or unknown provider cannot.
 func (h *Handler) recallGrantable() bool {
 	if !h.deps.RecallEnabled() {
 		return false
 	}
-	mode := h.effectiveProvider().Mode
-	return mode == ProviderModeGemini || mode == ProviderModeSimulator || h.cfg.SessionFactory != nil
+	if h.cfg.SessionFactory != nil {
+		return true
+	}
+	return providerSupportsRecall(h.effectiveProvider().Mode)
 }
 
 // upgraderFor returns the WebSocket upgrader for one request. The recall

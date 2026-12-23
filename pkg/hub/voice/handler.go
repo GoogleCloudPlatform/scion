@@ -263,6 +263,7 @@ func (h *Handler) buildSession(
 			VoiceName:        voiceName,
 			CredentialLookup: openaiCfg.CredentialLookup,
 			Directory:        dir,
+			RecallEnabled:    recallNegotiated,
 			RequireTLS:       !openaiCfg.AllowInsecureLoopbackWS,
 			TurnTimeout:      openaiCfg.TurnTimeout,
 		})
