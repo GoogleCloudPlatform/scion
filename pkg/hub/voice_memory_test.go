@@ -36,9 +36,11 @@ type staticProposalVerifier struct {
 	outcome hubvoice.ProposalVerifyOutcome
 }
 
-func (v staticProposalVerifier) VerifyAndConsume(_ context.Context, _ hubvoice.ProposalVerifyRequest) hubvoice.ProposalVerifyOutcome {
+func (v staticProposalVerifier) Verify(_ context.Context, _ hubvoice.ProposalVerifyRequest) hubvoice.ProposalVerifyOutcome {
 	return v.outcome
 }
+
+func (v staticProposalVerifier) MarkSaved(_ context.Context, _, _ string) {}
 
 // TestVoiceMemory_EndToEndAndSecurityInvariants exercises the 6
 // /api/v1/voice/memory* REST routes through the full Hub HTTP stack, verifying:
