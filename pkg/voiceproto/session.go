@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/ground"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
@@ -346,15 +347,23 @@ type Session struct {
 	drafts           *draftStore
 	// onBeforeConsumeDraft is an optional test-only synchronization hook
 	// invoked right before ConsumeDraft acquires s.mu. Nil in production.
-	onBeforeConsumeDraft func()
-	replyRenderer        replyrender.ReplyRenderer
-	replyRendererUserID  string
-	replyRendererAllowed bool
-	replyRendererV1      bool
-	runnerActive         bool
-	runnerEpoch          uint64
-	runnerToken          uint64
-	runnerSeq            uint64
+	onBeforeConsumeDraft      func()
+	replyRenderer             replyrender.ReplyRenderer
+	replyRendererUserID       string
+	replyRendererAllowed      bool
+	replyRendererV1           bool
+	memoryAllowed             bool
+	memoryNegotiated          bool
+	memoryVersion             int64
+	inFlightTurnMemoryVersion int64
+	memorySnapshot            memory.MemorySnapshot
+	memoryHooks               MemorySessionHooks
+	proposals                 map[string]*ServerProposal
+	nextProposalSeq           uint64
+	runnerActive              bool
+	runnerEpoch               uint64
+	runnerToken               uint64
+	runnerSeq                 uint64
 
 	// Single-slot explicit card-play worker (see card_play.go). Owned by s.mu.
 	playRetryV1          bool
@@ -801,6 +810,7 @@ func (s *Session) Close() {
 	s.clearActiveInputLocked()
 	s.clearTurnQueueLocked()
 	s.clearActiveDraftsOnReconnectLocked()
+	s.supersedePendingProposalsLocked(ProposalStateSuperseded)
 	if s.activePlayback != nil {
 		s.recordTimelineLocked(TimelineStop, s.activePlayback.Generation, firstID(s.activePlayback.MessageIDs), s.activePlayback.PlaybackID, "session_closed")
 		s.activePlayback = nil
@@ -880,6 +890,7 @@ func (s *Session) Disconnect() {
 	s.clearActiveInputLocked()
 	s.clearTurnQueueLocked()
 	s.clearActiveDraftsOnReconnectLocked()
+	s.supersedePendingProposalsLocked(ProposalStateSuperseded)
 	if s.activePlayback != nil {
 		s.recordTimelineLocked(TimelineStop, s.activePlayback.Generation, firstID(s.activePlayback.MessageIDs), s.activePlayback.PlaybackID, "transport_disconnect")
 		s.unackedPlayback = s.activePlayback
@@ -931,6 +942,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	s.directAnswers = hello.HasCapability(CapabilityDirectAnswers)
 	s.replyRendererV1 = s.replyRendererAllowed && hello.HasCapability(CapabilityReplyRendererV1)
 	s.continuity = s.extSubprotocol && hello.HasCapability(CapabilityContinuity)
+	s.memoryNegotiated = s.extSubprotocol && s.memoryAllowed && hello.HasCapability(CapabilityMemory)
 	s.connected = true
 	s.reconciled = true
 	s.lastActivity = s.clock()
@@ -1079,10 +1091,18 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		if s.recall.enabled || s.recallNegotiated {
 			granted = append(granted, CapabilityRecall)
 		}
+		if s.memoryNegotiated {
+			granted = append(granted, CapabilityMemory)
+		}
 		ready.Capabilities = granted
 	}
 	if err := s.emitMessageLocked(ready); err != nil {
 		return SessionReadyMessage{}, err
+	}
+	if s.memoryNegotiated {
+		if err := s.emitMemoryStatusLocked(nil); err != nil {
+			return SessionReadyMessage{}, err
+		}
 	}
 	s.recordTimelineLocked(TimelineReconciled, s.generation, "", "", fmt.Sprintf("epoch=%d pending=%d resume_from=%d", s.epoch, pendingCount, resumeFromSeq))
 
@@ -1344,6 +1364,8 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 	// The runner is serial, so a previous turn's reservation is already gone.
 	turnID := t.TurnID
 	turnEpoch := s.epoch
+	turnMemoryVersion := s.memoryVersion
+	turnMemorySnap := s.memorySnapshot.Clone()
 	turnCtx, cancelTurn := context.WithCancel(ctx)
 	s.inFlightTurnID = turnID
 	s.inFlightCancel = cancelTurn
@@ -1369,6 +1391,14 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 			return s.rejectTurnNotExecuted(turnCtx, t, gerr)
 		}
 	}
+
+	// Re-snapshot memory version/snapshot after execGate in case Layer 2
+	// pre-turn DB check refreshed memory context before planning.
+	s.mu.Lock()
+	turnMemoryVersion = s.memoryVersion
+	s.inFlightTurnMemoryVersion = turnMemoryVersion
+	turnMemorySnap = s.memorySnapshot.Clone()
+	s.mu.Unlock()
 
 	// Committed turn: run provider planning with s.mu released.
 	plan, err := provider.PlanUtterance(turnCtx, UtteranceRequest{
@@ -1414,6 +1444,7 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 	s.mu.Lock()
 	evObserver := s.evidenceObserver
 	if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+		discardLocalSpeech(provider, in.UtteranceID)
 		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_plan_utterance")
 		s.mu.Unlock()
 		return nil
@@ -1438,6 +1469,15 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 			ElapsedSinceInputEnd: elapsed,
 			InputEndReason:       t.Reason,
 		}
+	}
+	if err := plan.Validate(); err != nil {
+		s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStagePlanning, "voice provider returned mutually exclusive tool calls", true, in.RequestID)
+		s.mu.Unlock()
+		return &ProviderStageError{Stage: ErrorStagePlanning, Err: err}
+	}
+
+	if plan.ProposeMemoryCall != nil {
+		return s.handleProposeMemoryTurnLocked(turnCtx, turnEpoch, turnID, turnMemoryVersion, in.UtteranceID, *plan.ProposeMemoryCall)
 	}
 
 	// Speech withdrawal cancels any active draft even when the provider does
@@ -1528,6 +1568,11 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 
 		spoken, err := provider.RespondToReceipt(turnCtx, tc.ProviderToolCallID, toolMsg)
 
+		if err == nil && !s.checkMemoryBeforeEmit(turnCtx, turnMemoryVersion, turnMemorySnap) {
+			discardLocalSpeech(provider, reqID)
+			return nil
+		}
+
 		s.mu.Lock()
 		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
 			discardLocalSpeech(provider, reqID)
@@ -1596,6 +1641,18 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 	}
 
 	if direct, ok := resolveDirectOutcome(plan, in.Transcript, s.directory); ok {
+		s.mu.Unlock()
+		if !s.checkMemoryBeforeEmit(turnCtx, turnMemoryVersion, turnMemorySnap) {
+			discardLocalSpeech(provider, in.UtteranceID)
+			return nil
+		}
+		s.mu.Lock()
+		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+			discardLocalSpeech(provider, in.UtteranceID)
+			s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_direct_reply")
+			s.mu.Unlock()
+			return nil
+		}
 		pbKind := PlaybackKindReceipt
 		if direct.Kind == DirectOutcomeClarification {
 			pbKind = PlaybackKindClarification
@@ -1890,6 +1947,9 @@ func (s *Session) HandleCardAction(ctx context.Context, msg CardActionMessage) e
 			return err
 		}
 		return s.handleAskUpdateAction(ctx, msg)
+	}
+	if msg.Action == CardActionCancelMemory || msg.Action == CardActionRetryMemory {
+		return s.HandleMemoryCardAction(ctx, msg)
 	}
 	admitted, err := s.AdmitCardAction(msg)
 	if err != nil {
@@ -2207,6 +2267,7 @@ func (s *Session) HandleClose(msg SessionCloseMessage) error {
 	s.clearCardPlayLocked("disconnected")
 	s.clearActiveInputLocked()
 	s.clearTurnQueueLocked()
+	s.supersedePendingProposalsLocked(ProposalStateSuperseded)
 	s.stopActivePlaybackLocked(stopPlaybackOptions{
 		emitCancel:     false,
 		timelineDetail: "session_close",
@@ -2255,7 +2316,7 @@ func (s *Session) cancelInFlightSynthLocked() {
 }
 
 func (s *Session) isTurnCurrentLocked(turnEpoch, turnID uint64, turnCtx context.Context) bool {
-	return s.connected && s.reconciled && s.epoch == turnEpoch && s.inFlightTurnID == turnID && turnCtx.Err() == nil
+	return s.connected && s.reconciled && s.epoch == turnEpoch && s.inFlightTurnID == turnID && s.memoryVersion == s.inFlightTurnMemoryVersion && turnCtx.Err() == nil
 }
 
 // canEmitAudioLocked is the single shared output eligibility check required
