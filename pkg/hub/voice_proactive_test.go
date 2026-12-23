@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -44,13 +45,13 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 	cs, ok := s.(*entadapter.CompositeStore)
 	require.True(t, ok, "testServer store must be *entadapter.CompositeStore")
 
-	// Seed Alice (project member) and Bob (outsider / non-member).
+	// Seed Alice (project member).
 	alice := &store.User{ID: uuid.NewString(), Email: "pa-alice@example.com", DisplayName: "Alice", Role: "member", Status: store.UserStatusActive}
-	bob := &store.User{ID: uuid.NewString(), Email: "pa-bob@example.com", DisplayName: "Bob", Role: "member", Status: store.UserStatusActive}
 	require.NoError(t, s.CreateUser(ctx, alice))
-	require.NoError(t, s.CreateUser(ctx, bob))
 	bindPricingTestSystemRole(t, s, alice.ID, store.SystemRoleHubMember)
-	bindPricingTestSystemRole(t, s, bob.ID, store.SystemRoleHubMember)
+
+	wakeCh, wakeUnsub := pub.Subscribe("user." + alice.ID + ".voice.proactive")
+	defer wakeUnsub()
 
 	proj := &store.Project{ID: uuid.NewString(), Name: "Atlas", Slug: "atlas"}
 	require.NoError(t, s.CreateProject(ctx, proj))
@@ -103,12 +104,22 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 	require.Len(t, rawElig, 1, "eligibility must leak no extra fields")
 	require.Equal(t, false, rawElig["eligible"])
 
-	// Malformed voice-delegate address returns 400 ErrCodeAddrMalformed.
+	// Malformed voice-delegate address returns 400 ErrCodeAddrMalformed on both eligibility and outbound-message.
 	malformedRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+buildAgent.ID+"/proactive-eligibility", agentTok, map[string]any{
 		"recipient": "voice-delegate:pa-alice@example.com",
 		"category":  "blocker",
 	})
 	require.Equal(t, http.StatusBadRequest, malformedRec.Code)
+	malformedOutRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+buildAgent.ID+"/outbound-message", agentTok, OutboundMessageRequest{
+		Recipient: "voice-delegate:pa-alice@example.com",
+		Msg:       "Malformed recipient",
+		Update: &hubvoice.ProactiveUpdateInput{
+			Kind:    "blocker",
+			State:   "open",
+			Summary: "Malformed recipient",
+		},
+	})
+	require.Equal(t, http.StatusBadRequest, malformedOutRec.Code)
 
 	// 4. Alice opts in via PUT /api/v1/voice/proactive/preferences (cards_only default, selected project).
 	putPrefsRec := doDelegateUserRequest(t, srv, http.MethodPut, "/api/v1/voice/proactive/preferences", alice, map[string]any{
@@ -208,9 +219,50 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 	require.Len(t, updatesAfterFirstProof, 1)
 	require.Equal(t, "message:"+msg1ID, updatesAfterFirstProof[0].SourceKey)
 	require.Equal(t, store.VoiceProactiveStatusPending, updatesAfterFirstProof[0].DeliveryStatus)
+	rev1UpdateID := updatesAfterFirstProof[0].ID
+
+	// Verify content-free wake event was published on user.<alice.ID>.voice.proactive after commit.
+	var sawUpdateWake bool
+	drainDeadline := time.After(2 * time.Second)
+	for !sawUpdateWake {
+		select {
+		case evt := <-wakeCh:
+			if bytesPayload := evt.Data; len(bytesPayload) > 0 {
+				var wake hubvoice.ProactiveWakeEvent
+				if json.Unmarshal(bytesPayload, &wake) == nil && wake.Kind == "update_changed" {
+					sawUpdateWake = true
+				}
+			}
+		case <-drainDeadline:
+			require.Fail(t, "expected update_changed wake event on user.<id>.voice.proactive")
+		}
+	}
+
+	// Explicit idempotency_key retry deduplicates even when topic is empty.
+	idemReq := OutboundMessageRequest{
+		Recipient: "voice-delegate:" + alice.ID,
+		Msg:       "Build completed successfully.",
+		Update: &hubvoice.ProactiveUpdateInput{
+			Kind:           "completion",
+			State:          "open",
+			Summary:        "Build completed successfully.",
+			IdempotencyKey: "build-complete-idem-1",
+		},
+	}
+	idem1Rec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+buildAgent.ID+"/outbound-message", agentTok, idemReq)
+	require.Equal(t, http.StatusOK, idem1Rec.Code, idem1Rec.Body.String())
+	var idem1Body map[string]any
+	require.NoError(t, json.Unmarshal(idem1Rec.Body.Bytes(), &idem1Body))
+	idem2Rec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+buildAgent.ID+"/outbound-message", agentTok, idemReq)
+	require.Equal(t, http.StatusOK, idem2Rec.Code, idem2Rec.Body.String())
+	var idem2Body map[string]any
+	require.NoError(t, json.Unmarshal(idem2Rec.Body.Bytes(), &idem2Body))
+	require.Equal(t, idem1Body["message_id"], idem2Body["message_id"])
+	require.Equal(t, "duplicate", idem2Body["update_outcome"].(map[string]any)["status"])
 
 	// 6. Topic state machine: stale previous_revision -> 409 stale_topic_revision;
-	// legal transition open -> resolved; illegal transition out of resolved -> 409 illegal_topic_transition.
+	// legal transition open -> open (supersedes rev 1) -> resolved (resolves rev 2);
+	// illegal transition out of resolved -> 409 illegal_topic_transition.
 	badRev := int64(99)
 	staleTopicRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+buildAgent.ID+"/outbound-message", agentTok, OutboundMessageRequest{
 		Recipient: "voice-delegate:" + alice.ID,
@@ -226,6 +278,29 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 	require.Equal(t, http.StatusConflict, staleTopicRec.Code, staleTopicRec.Body.String())
 
 	rev1 := int64(1)
+	openRev2Rec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+buildAgent.ID+"/outbound-message", agentTok, OutboundMessageRequest{
+		Recipient: "voice-delegate:" + alice.ID,
+		Msg:       "Release still blocked on flaky test.",
+		Update: &hubvoice.ProactiveUpdateInput{
+			Kind:             "blocker",
+			Topic:            "release-blocker",
+			State:            "open",
+			PreviousRevision: &rev1,
+			Summary:          "Release still blocked on flaky test.",
+		},
+	})
+	require.Equal(t, http.StatusOK, openRev2Rec.Code, openRev2Rec.Body.String())
+	var openRev2Body map[string]any
+	require.NoError(t, json.Unmarshal(openRev2Rec.Body.Bytes(), &openRev2Body))
+	rev2UpdateID := openRev2Body["update_outcome"].(map[string]any)["update_id"].(string)
+
+	// Verify rev 1 transitioned to superseded.
+	rev1AfterSupersede, err := cs.VoiceProactive().GetUpdate(ctx, alice.ID, rev1UpdateID)
+	require.NoError(t, err)
+	require.Equal(t, store.VoiceProactiveStatusSuperseded, rev1AfterSupersede.DeliveryStatus)
+	require.Equal(t, store.VoiceProactiveTopicSuperseded, rev1AfterSupersede.TopicState)
+
+	rev2 := int64(2)
 	resolveRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+buildAgent.ID+"/outbound-message", agentTok, OutboundMessageRequest{
 		Recipient: "voice-delegate:" + alice.ID,
 		Msg:       "Release blocker resolved.",
@@ -233,13 +308,44 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 			Kind:             "blocker",
 			Topic:            "release-blocker",
 			State:            "resolved",
-			PreviousRevision: &rev1,
+			PreviousRevision: &rev2,
 			Summary:          "Release blocker resolved.",
 		},
 	})
 	require.Equal(t, http.StatusOK, resolveRec.Code, resolveRec.Body.String())
+	var resolveBody map[string]any
+	require.NoError(t, json.Unmarshal(resolveRec.Body.Bytes(), &resolveBody))
+	rev3UpdateID := resolveBody["update_outcome"].(map[string]any)["update_id"].(string)
 
-	rev2 := int64(2)
+	// Verify rev 2 transitioned to resolved.
+	rev2AfterResolve, err := cs.VoiceProactive().GetUpdate(ctx, alice.ID, rev2UpdateID)
+	require.NoError(t, err)
+	require.Equal(t, store.VoiceProactiveStatusResolved, rev2AfterResolve.DeliveryStatus)
+	require.Equal(t, store.VoiceProactiveTopicResolved, rev2AfterResolve.TopicState)
+
+	// Verify terminal-state item actions on superseded & resolved rows via HTTP.
+	for _, terminalID := range []string{rev1UpdateID, rev3UpdateID} {
+		row, getErr := cs.VoiceProactive().GetUpdate(ctx, alice.ID, terminalID)
+		require.NoError(t, getErr)
+		for _, disallowed := range []string{"later", "dismiss", "undo_dismiss", "play"} {
+			rec := doDelegateUserRequest(t, srv, http.MethodPost, "/api/v1/voice/updates/"+terminalID+"/action", alice, map[string]any{
+				"action":            disallowed,
+				"expected_revision": row.Revision,
+			})
+			require.Equal(t, http.StatusConflict, rec.Code, "disallowed action=%s on status=%s", disallowed, row.DeliveryStatus)
+		}
+		// mark_seen is allowed on terminal rows and does not mutate delivery_status.
+		seenRec := doDelegateUserRequest(t, srv, http.MethodPost, "/api/v1/voice/updates/"+terminalID+"/action", alice, map[string]any{
+			"action":            "mark_seen",
+			"expected_revision": row.Revision,
+		})
+		require.Equal(t, http.StatusOK, seenRec.Code, seenRec.Body.String())
+		reloaded, getErr := cs.VoiceProactive().GetUpdate(ctx, alice.ID, terminalID)
+		require.NoError(t, getErr)
+		require.Equal(t, row.DeliveryStatus, reloaded.DeliveryStatus)
+	}
+
+	rev3 := int64(3)
 	reopenRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+buildAgent.ID+"/outbound-message", agentTok, OutboundMessageRequest{
 		Recipient: "voice-delegate:" + alice.ID,
 		Msg:       "Attempting illegal reopen.",
@@ -247,7 +353,7 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 			Kind:             "blocker",
 			Topic:            "release-blocker",
 			State:            "open",
-			PreviousRevision: &rev2,
+			PreviousRevision: &rev3,
 			Summary:          "Attempting illegal reopen.",
 		},
 	})
@@ -444,4 +550,93 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(lostListRec.Body.Bytes(), &lostBody))
 	require.Empty(t, lostBody.Updates, "membership loss must strip inaccessible updates on read")
+
+	lostActionRec := doDelegateUserRequest(t, srv, http.MethodPost, "/api/v1/voice/updates/"+targetUpdate.ID+"/action", alice, map[string]any{
+		"action":            "mark_seen",
+		"expected_revision": undoBody.Update.Revision + 1,
+	})
+	require.Equal(t, http.StatusNotFound, lostActionRec.Code, "membership loss must reject item action with 404")
+
+	// 13. In-tx eligibility TOCTOU recheck: if opt-in is revoked between routing
+	// and WithTx, SubmitUpdate refuses with ErrProactiveIneligible and writes 0
+	// messages and 0 proactive updates.
+	toctouAgent := &store.Agent{
+		ID:          uuid.NewString(),
+		Slug:        "toctou-build",
+		Name:        "TOCTOU Build",
+		ProjectID:   proj.ID,
+		OwnerID:     alice.ID,
+		MessageMode: store.MessageModeProject,
+	}
+	require.NoError(t, s.CreateAgent(ctx, toctouAgent))
+	bindProjectRoleForDelegateTest(t, s, alice.ID, proj.ID, store.ProjectRoleMember)
+	prefsNow, err := cs.VoiceProactive().GetPreferences(ctx, alice.ID)
+	require.NoError(t, err)
+	prefsNow.Enabled = true
+	prefsNow.ProjectScope = store.VoiceProactiveProjectScopeSelected
+	prefsNow.AllowedProjectIDs = []string{proj.ID}
+	prefsNow.MutedAgentIDs = []string{}
+	savedTOCTOU, err := cs.VoiceProactive().SavePreferences(ctx, prefsNow, prefsNow.Revision)
+	require.NoError(t, err)
+
+	toctouBeforeUpdates, err := cs.VoiceProactive().ListUpdates(ctx, alice.ID, store.VoiceProactiveUpdateListOptions{Cursor: 0, Limit: 200, IncludeArchived: true})
+	require.NoError(t, err)
+	toctouBeforeMsgs, err := s.ListMessages(ctx, store.MessageFilter{ProjectID: proj.ID}, store.ListOptions{Limit: 200})
+	require.NoError(t, err)
+
+	// Simulate opt-in revocation occurring right after routing checks pass and
+	// before SubmitUpdate's transaction runs.
+	baseDeps := voiceProactiveDeps{srv}
+	toctouDeps := &toctouRevokeProactiveDeps{
+		ProactiveDeps: baseDeps,
+		onBeforeTx: func() {
+			revoked := *savedTOCTOU
+			revoked.Enabled = false
+			_, _ = cs.VoiceProactive().SavePreferences(ctx, &revoked, savedTOCTOU.Revision)
+		},
+	}
+	toctouSvc := hubvoice.NewProactiveService(toctouDeps)
+	_, toctouErr := toctouSvc.SubmitUpdate(ctx, hubvoice.SubmitUpdateInput{
+		OwnerUserID:    alice.ID,
+		Agent:          toctouAgent,
+		ProjectSlug:    proj.Slug,
+		ConversationID: uuid.NewString(),
+		StoreMsg: &store.Message{
+			ID:          uuid.NewString(),
+			ProjectID:   proj.ID,
+			Sender:      "agent:" + toctouAgent.Slug,
+			SenderID:    toctouAgent.ID,
+			Recipient:   "user:" + alice.Email,
+			RecipientID: alice.ID,
+			Msg:         "TOCTOU blocked update",
+			Type:        "input-needed",
+			AgentID:     toctouAgent.ID,
+		},
+		Update: &hubvoice.ProactiveUpdateInput{
+			Kind:    "blocker",
+			State:   "open",
+			Summary: "TOCTOU blocked update",
+		},
+	})
+	require.ErrorIs(t, toctouErr, hubvoice.ErrProactiveIneligible)
+
+	toctouAfterUpdates, err := cs.VoiceProactive().ListUpdates(ctx, alice.ID, store.VoiceProactiveUpdateListOptions{Cursor: 0, Limit: 200, IncludeArchived: true})
+	require.NoError(t, err)
+	toctouAfterMsgs, err := s.ListMessages(ctx, store.MessageFilter{ProjectID: proj.ID}, store.ListOptions{Limit: 200})
+	require.NoError(t, err)
+	require.Equal(t, len(toctouBeforeUpdates), len(toctouAfterUpdates), "in-tx eligibility refusal must write 0 proactive updates")
+	require.Equal(t, len(toctouBeforeMsgs.Items), len(toctouAfterMsgs.Items), "in-tx eligibility refusal must write 0 messages")
+}
+
+type toctouRevokeProactiveDeps struct {
+	hubvoice.ProactiveDeps
+	onBeforeTx func()
+}
+
+func (d *toctouRevokeProactiveDeps) WithTx(ctx context.Context, fn func(txStore store.Store, txProactive hubvoice.ProactiveStore) error) error {
+	if d.onBeforeTx != nil {
+		d.onBeforeTx()
+		d.onBeforeTx = nil
+	}
+	return d.ProactiveDeps.WithTx(ctx, fn)
 }

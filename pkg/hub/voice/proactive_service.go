@@ -121,7 +121,7 @@ type ProactiveDeps interface {
 	PublishWake(ctx context.Context, ownerUserID string, evt ProactiveWakeEvent)
 
 	CheckAgentCanMessageUser(ctx context.Context, agent *store.Agent, userID string) (bool, error)
-	VerifyPendingDecision(ctx context.Context, decisionID, projectID, conversationID, ownerUserID string) (bool, error)
+	VerifyPendingDecision(ctx context.Context, decisionID, projectID, senderAgentID, conversationID, ownerUserID string) (bool, error)
 	EnsurePersonalDelegate(ctx context.Context, ownerUserID string) (*store.PersonalDelegate, error)
 	VerifyUpdateSourceAccess(ctx context.Context, snap AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error)
 }
@@ -368,7 +368,7 @@ func (s *ProactiveService) SubmitUpdate(ctx context.Context, in SubmitUpdateInpu
 
 	// Verify decision reference before opening write transaction.
 	if cleanUpdate.Kind == store.VoiceProactiveCategoryDecision {
-		ok, err := s.deps.VerifyPendingDecision(ctx, cleanUpdate.DecisionID, in.Agent.ProjectID, in.ConversationID, in.OwnerUserID)
+		ok, err := s.deps.VerifyPendingDecision(ctx, cleanUpdate.DecisionID, in.Agent.ProjectID, in.Agent.ID, in.ConversationID, in.OwnerUserID)
 		if err != nil {
 			return nil, err
 		}
@@ -392,6 +392,23 @@ func (s *ProactiveService) SubmitUpdate(ctx context.Context, in SubmitUpdateInpu
 		}
 		if !EvaluatePreferencesEligibility(prefs, in.Agent, cleanUpdate.Kind) {
 			return ErrProactiveIneligible
+		}
+
+		// Re-verify pending decision status inside the transaction so a
+		// decision answered or withdrawn concurrently cannot be recorded.
+		if cleanUpdate.Kind == store.VoiceProactiveCategoryDecision {
+			dec, decErr := txStore.GetDecision(ctx, cleanUpdate.DecisionID)
+			if decErr != nil {
+				if errors.Is(decErr, store.ErrNotFound) {
+					return ErrProactiveInvalidDecision
+				}
+				return decErr
+			}
+			if dec.Status != store.DecisionStatusPending ||
+				dec.ProjectID != in.Agent.ProjectID ||
+				dec.AskerAgentID != in.Agent.ID {
+				return ErrProactiveInvalidDecision
+			}
 		}
 
 		// Idempotency check (caller key or exact retry).
@@ -515,6 +532,32 @@ func (s *ProactiveService) SubmitUpdate(ctx context.Context, in SubmitUpdateInpu
 		return nil
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrAlreadyExists) {
+			dup, dupErr := s.deps.Store().FindDuplicateUpdate(
+				ctx,
+				in.OwnerUserID,
+				in.Agent.ProjectID,
+				in.Agent.ID,
+				cleanUpdate.Kind,
+				cleanUpdate.IdempotencyKey,
+				cleanUpdate.Topic,
+				cleanUpdate.PreviousRevision,
+				cleanUpdate.State,
+				cleanUpdate.Summary,
+			)
+			if dupErr == nil && dup != nil {
+				return &SubmitUpdateResult{
+					MessageID: dup.SourceMessageID,
+					Outcome: ProactiveUpdateOutcome{
+						Status:        "duplicate",
+						UpdateID:      dup.ID,
+						TopicRevision: dup.TopicRevision,
+					},
+					Update: dup,
+				}, nil
+			}
+			return nil, store.ErrStaleTopicRevision
+		}
 		return nil, err
 	}
 

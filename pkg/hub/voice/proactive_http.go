@@ -498,6 +498,102 @@ func (h *ProactiveHTTPHandler) HandleListUpdates(w http.ResponseWriter, r *http.
 	})
 }
 
+func isActiveProactiveDeliveryStatus(status string) bool {
+	switch status {
+	case store.VoiceProactiveStatusPending,
+		store.VoiceProactiveStatusClaiming,
+		store.VoiceProactiveStatusCatchUp,
+		store.VoiceProactiveStatusCardOnly,
+		store.VoiceProactiveStatusSnoozed,
+		store.VoiceProactiveStatusSpoken,
+		store.VoiceProactiveStatusInterrupted:
+		return true
+	default:
+		return false
+	}
+}
+
+// ApplyProactiveUpdateAction validates and computes the next state of an update
+// item according to the explicit delivery_status transition table:
+//   - later, dismiss, play: require an active status (pending, claiming,
+//     catch_up, card_only, snoozed, spoken, interrupted) and an unexpired row.
+//   - undo_dismiss: requires dismissed, topic_state == "open", and an unexpired
+//     row; restores to card_only without re-announcing.
+//   - mark_seen, mute_source: permitted on active, dismissed, and terminal
+//     (resolved, superseded, expired) rows; neither mutates delivery_status on
+//     terminal or dismissed rows.
+//
+// Any disallowed transition returns ErrProactiveActionConflict.
+func ApplyProactiveUpdateAction(existing *store.VoiceProactiveUpdate, action, laterMode string, now time.Time) (*store.VoiceProactiveUpdate, error) {
+	if existing == nil {
+		return nil, ErrProactiveActionConflict
+	}
+	expired := existing.DeliveryStatus == store.VoiceProactiveStatusExpired || (!existing.ExpiresAt.IsZero() && now.After(existing.ExpiresAt))
+	effectiveStatus := existing.DeliveryStatus
+	if expired {
+		effectiveStatus = store.VoiceProactiveStatusExpired
+	}
+
+	next := *existing
+	switch action {
+	case "mark_seen":
+		ts := now
+		next.SeenAt = &ts
+		return &next, nil
+
+	case "mute_source":
+		ts := now
+		next.ActedOnAt = &ts
+		if !expired && (existing.DeliveryStatus == store.VoiceProactiveStatusPending || existing.DeliveryStatus == store.VoiceProactiveStatusClaiming) {
+			next.DeliveryStatus = store.VoiceProactiveStatusCardOnly
+		}
+		return &next, nil
+
+	case "later":
+		if expired || !isActiveProactiveDeliveryStatus(effectiveStatus) {
+			return nil, ErrProactiveActionConflict
+		}
+		next.DeliveryStatus = store.VoiceProactiveStatusSnoozed
+		if laterMode == "1h" {
+			until := now.Add(time.Hour)
+			next.SnoozeUntil = &until
+			next.SnoozeNextSession = false
+		} else {
+			next.SnoozeUntil = nil
+			next.SnoozeNextSession = true
+		}
+		return &next, nil
+
+	case "dismiss":
+		if expired || !isActiveProactiveDeliveryStatus(effectiveStatus) {
+			return nil, ErrProactiveActionConflict
+		}
+		ts := now
+		next.DeliveryStatus = store.VoiceProactiveStatusDismissed
+		next.DismissedAt = &ts
+		return &next, nil
+
+	case "undo_dismiss":
+		if expired || effectiveStatus != store.VoiceProactiveStatusDismissed || existing.TopicState != store.VoiceProactiveTopicOpen {
+			return nil, ErrProactiveActionConflict
+		}
+		next.DeliveryStatus = store.VoiceProactiveStatusCardOnly
+		next.DismissedAt = nil
+		return &next, nil
+
+	case "play":
+		if expired || !isActiveProactiveDeliveryStatus(effectiveStatus) {
+			return nil, ErrProactiveActionConflict
+		}
+		ts := now
+		next.ActedOnAt = &ts
+		return &next, nil
+
+	default:
+		return nil, ErrProactiveInvalidAction
+	}
+}
+
 // HandleUpdateAction serves POST /api/v1/voice/updates/{id}/action.
 func (h *ProactiveHTTPHandler) HandleUpdateAction(w http.ResponseWriter, r *http.Request) {
 	snap, ok := h.admitHuman(w, r)
@@ -553,10 +649,6 @@ func (h *ProactiveHTTPHandler) HandleUpdateAction(w http.ResponseWriter, r *http
 	}
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	if now.After(existing.ExpiresAt) {
-		writeJSONError(w, http.StatusNotFound, "not_found", "proactive update has expired")
-		return
-	}
 	access, err := h.deps.VerifyUpdateSourceAccess(r.Context(), snap, existing)
 	if err != nil || !access.Allowed {
 		writeJSONError(w, http.StatusNotFound, "not_found", "proactive update source is no longer accessible")
@@ -568,37 +660,14 @@ func (h *ProactiveHTTPHandler) HandleUpdateAction(w http.ResponseWriter, r *http
 		return
 	}
 
-	next := *existing
-	switch req.Action {
-	case "mark_seen":
-		next.SeenAt = &now
-	case "later":
-		next.DeliveryStatus = store.VoiceProactiveStatusSnoozed
-		if req.LaterMode == "1h" {
-			until := now.Add(time.Hour)
-			next.SnoozeUntil = &until
-			next.SnoozeNextSession = false
-		} else {
-			next.SnoozeUntil = nil
-			next.SnoozeNextSession = true
-		}
-	case "dismiss":
-		next.DeliveryStatus = store.VoiceProactiveStatusDismissed
-		next.DismissedAt = &now
-	case "undo_dismiss":
-		if existing.DeliveryStatus != store.VoiceProactiveStatusDismissed {
-			writeJSONError(w, http.StatusConflict, "action_conflict", "update is not dismissed")
+	next, err := ApplyProactiveUpdateAction(existing, req.Action, req.LaterMode, now)
+	if err != nil {
+		if errors.Is(err, ErrProactiveActionConflict) {
+			writeJSONError(w, http.StatusConflict, "action_conflict", "action is not permitted for this update state")
 			return
 		}
-		next.DeliveryStatus = store.VoiceProactiveStatusCardOnly
-		next.DismissedAt = nil
-	case "mute_source":
-		next.ActedOnAt = &now
-		if next.DeliveryStatus == store.VoiceProactiveStatusPending || next.DeliveryStatus == store.VoiceProactiveStatusClaiming {
-			next.DeliveryStatus = store.VoiceProactiveStatusCardOnly
-		}
-	case "play":
-		next.ActedOnAt = &now
+		writeJSONError(w, http.StatusBadRequest, "invalid_request", "invalid action")
+		return
 	}
 
 	var updated *store.VoiceProactiveUpdate
@@ -606,7 +675,7 @@ func (h *ProactiveHTTPHandler) HandleUpdateAction(w http.ResponseWriter, r *http
 
 	err = h.deps.WithTx(r.Context(), func(_ store.Store, txProactive ProactiveStore) error {
 		var uErr error
-		updated, uErr = txProactive.UpdateItemCAS(r.Context(), &next, *req.ExpectedRevision)
+		updated, uErr = txProactive.UpdateItemCAS(r.Context(), next, *req.ExpectedRevision)
 		if uErr != nil {
 			return uErr
 		}

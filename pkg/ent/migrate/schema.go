@@ -6775,7 +6775,7 @@ var (
 			},
 			{
 				Name:    "voiceproactiveupdate_owner_user_id_cursor_seq",
-				Unique:  false,
+				Unique:  true,
 				Columns: []*schema.Column{VoiceProactiveUpdatesColumns[1], VoiceProactiveUpdatesColumns[24]},
 			},
 			{

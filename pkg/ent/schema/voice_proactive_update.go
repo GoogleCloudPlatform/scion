@@ -139,7 +139,8 @@ func (VoiceProactiveUpdate) Indexes() []ent.Index {
 			StorageKey("voice_proactive_update_owner_topic_rev_unique").
 			Unique().
 			Annotations(entsql.IndexWhere("topic <> ''")),
-		index.Fields("owner_user_id", "cursor_seq"),
+		index.Fields("owner_user_id", "cursor_seq").
+			Unique(),
 		index.Fields("owner_user_id", "delivery_status", "created_at"),
 		index.Fields("owner_user_id", "decision_id"),
 		index.Fields("expires_at"),

@@ -1992,6 +1992,20 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 		if !ok {
 			return
 		}
+		if subRes.Outcome.Status == "duplicate" {
+			respBody := map[string]interface{}{
+				"message_id":     subRes.MessageID,
+				"status":         "sent",
+				"recipient":      result.Recipient,
+				"recipient_id":   result.RecipientID,
+				"update_outcome": subRes.Outcome,
+			}
+			if result.ConversationID != "" {
+				respBody["conversation_id"] = result.ConversationID
+			}
+			writeJSON(w, http.StatusOK, respBody)
+			return
+		}
 		persistedMessageID = subRes.MessageID
 		storeMsg.ID = subRes.MessageID
 		proactiveOutcome = &subRes.Outcome

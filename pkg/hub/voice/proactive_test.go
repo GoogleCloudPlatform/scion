@@ -17,6 +17,7 @@ package voice
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -102,4 +103,111 @@ func TestIsVerifiedTimezone(t *testing.T) {
 	require.False(t, IsVerifiedTimezone(""))
 	require.False(t, IsVerifiedTimezone("Local"))
 	require.False(t, IsVerifiedTimezone("Not/A_Zone"))
+}
+
+func TestApplyProactiveUpdateAction_TransitionTable(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	future := now.Add(24 * time.Hour)
+	past := now.Add(-time.Hour)
+
+	// Disallowed actions on terminal rows (resolved, superseded, expired, and past-ExpiresAt).
+	terminalCases := []struct {
+		name      string
+		status    string
+		topic     string
+		expiresAt time.Time
+	}{
+		{"resolved", store.VoiceProactiveStatusResolved, store.VoiceProactiveTopicResolved, future},
+		{"superseded", store.VoiceProactiveStatusSuperseded, store.VoiceProactiveTopicSuperseded, future},
+		{"expired_status", store.VoiceProactiveStatusExpired, store.VoiceProactiveTopicOpen, future},
+		{"past_expires_at", store.VoiceProactiveStatusPending, store.VoiceProactiveTopicOpen, past},
+	}
+
+	for _, tc := range terminalCases {
+		t.Run(tc.name, func(t *testing.T) {
+			row := &store.VoiceProactiveUpdate{
+				ID:             uuid.NewString(),
+				DeliveryStatus: tc.status,
+				TopicState:     tc.topic,
+				ExpiresAt:      tc.expiresAt,
+			}
+			for _, disallowed := range []string{"later", "dismiss", "undo_dismiss", "play"} {
+				_, err := ApplyProactiveUpdateAction(row, disallowed, "1h", now)
+				require.ErrorIs(t, err, ErrProactiveActionConflict, "action=%s on %s", disallowed, tc.name)
+			}
+
+			// mark_seen and mute_source are allowed on terminal rows without mutating delivery_status.
+			seen, err := ApplyProactiveUpdateAction(row, "mark_seen", "", now)
+			require.NoError(t, err)
+			require.Equal(t, tc.status, seen.DeliveryStatus)
+			require.NotNil(t, seen.SeenAt)
+
+			muted, err := ApplyProactiveUpdateAction(row, "mute_source", "", now)
+			require.NoError(t, err)
+			require.Equal(t, tc.status, muted.DeliveryStatus)
+			require.NotNil(t, muted.ActedOnAt)
+		})
+	}
+
+	// undo_dismiss on a dismissed row with topic_state == "resolved" fails with ErrProactiveActionConflict.
+	dismissedResolved := &store.VoiceProactiveUpdate{
+		ID:             uuid.NewString(),
+		DeliveryStatus: store.VoiceProactiveStatusDismissed,
+		TopicState:     store.VoiceProactiveTopicResolved,
+		ExpiresAt:      future,
+	}
+	_, err := ApplyProactiveUpdateAction(dismissedResolved, "undo_dismiss", "", now)
+	require.ErrorIs(t, err, ErrProactiveActionConflict)
+
+	// undo_dismiss on an expired dismissed row fails with ErrProactiveActionConflict.
+	dismissedExpired := &store.VoiceProactiveUpdate{
+		ID:             uuid.NewString(),
+		DeliveryStatus: store.VoiceProactiveStatusDismissed,
+		TopicState:     store.VoiceProactiveTopicOpen,
+		ExpiresAt:      past,
+	}
+	_, err = ApplyProactiveUpdateAction(dismissedExpired, "undo_dismiss", "", now)
+	require.ErrorIs(t, err, ErrProactiveActionConflict)
+
+	// undo_dismiss on an open unexpired dismissed row restores to card_only.
+	dismissedOpen := &store.VoiceProactiveUpdate{
+		ID:             uuid.NewString(),
+		DeliveryStatus: store.VoiceProactiveStatusDismissed,
+		TopicState:     store.VoiceProactiveTopicOpen,
+		ExpiresAt:      future,
+	}
+	restored, err := ApplyProactiveUpdateAction(dismissedOpen, "undo_dismiss", "", now)
+	require.NoError(t, err)
+	require.Equal(t, store.VoiceProactiveStatusCardOnly, restored.DeliveryStatus)
+	require.Nil(t, restored.DismissedAt)
+
+	// Active statuses allow later, dismiss, play.
+	for _, st := range []string{
+		store.VoiceProactiveStatusPending,
+		store.VoiceProactiveStatusClaiming,
+		store.VoiceProactiveStatusCatchUp,
+		store.VoiceProactiveStatusCardOnly,
+		store.VoiceProactiveStatusSnoozed,
+		store.VoiceProactiveStatusSpoken,
+		store.VoiceProactiveStatusInterrupted,
+	} {
+		row := &store.VoiceProactiveUpdate{
+			ID:             uuid.NewString(),
+			DeliveryStatus: st,
+			TopicState:     store.VoiceProactiveTopicOpen,
+			ExpiresAt:      future,
+		}
+		snoozed, err := ApplyProactiveUpdateAction(row, "later", "next_session", now)
+		require.NoError(t, err)
+		require.Equal(t, store.VoiceProactiveStatusSnoozed, snoozed.DeliveryStatus)
+		require.True(t, snoozed.SnoozeNextSession)
+
+		dismissed, err := ApplyProactiveUpdateAction(row, "dismiss", "", now)
+		require.NoError(t, err)
+		require.Equal(t, store.VoiceProactiveStatusDismissed, dismissed.DeliveryStatus)
+
+		played, err := ApplyProactiveUpdateAction(row, "play", "", now)
+		require.NoError(t, err)
+		require.NotNil(t, played.ActedOnAt)
+	}
 }

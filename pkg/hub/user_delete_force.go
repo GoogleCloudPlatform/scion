@@ -307,6 +307,11 @@ func (s *Server) forceDeleteUserTx(ctx context.Context, tx store.Store, actor Us
 	if _, err := tx.PurgeDelegateRepliesByOwner(ctx, user.ID); err != nil {
 		return nil, false, fmt.Errorf("purge delegate pending replies of user: %w", err)
 	}
+	if ps := proactiveStoreFrom(tx); ps != nil {
+		if err := ps.DeleteUserProactiveData(ctx, user.ID); err != nil {
+			return nil, false, fmt.Errorf("delete voice proactive data of user: %w", err)
+		}
+	}
 	if err := tx.MarkUserDeleting(ctx, user.ID); err != nil {
 		return nil, false, fmt.Errorf("mark user deleting: %w", err)
 	}

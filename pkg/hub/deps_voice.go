@@ -1704,7 +1704,7 @@ func (d voiceProactiveDeps) CheckAgentCanMessageUser(ctx context.Context, agent 
 	return true, nil
 }
 
-func (d voiceProactiveDeps) VerifyPendingDecision(ctx context.Context, decisionID, projectID, conversationID, ownerUserID string) (bool, error) {
+func (d voiceProactiveDeps) VerifyPendingDecision(ctx context.Context, decisionID, projectID, senderAgentID, conversationID, ownerUserID string) (bool, error) {
 	dec, err := d.s.store.GetDecision(ctx, decisionID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -1718,8 +1718,10 @@ func (d voiceProactiveDeps) VerifyPendingDecision(ctx context.Context, decisionI
 	if dec.ProjectID != projectID {
 		return false, nil
 	}
-	if dec.ConversationID != "" && conversationID != "" && dec.ConversationID != conversationID {
-		// Verify owner has access to the decision's conversation if different.
+	if senderAgentID != "" && dec.AskerAgentID != senderAgentID {
+		return false, nil
+	}
+	if dec.ConversationID != "" {
 		conv, convErr := d.s.store.GetConversation(ctx, dec.ConversationID)
 		if convErr != nil || (conv.DeletedAt != nil && !conv.DeletedAt.IsZero()) {
 			return false, nil
@@ -1730,6 +1732,8 @@ func (d voiceProactiveDeps) VerifyPendingDecision(ctx context.Context, decisionI
 			if parseErr != nil || !isParticipant {
 				return false, nil
 			}
+		} else if conversationID != "" && dec.ConversationID != conversationID && conv.ProjectID != nil && *conv.ProjectID != projectID {
+			return false, nil
 		}
 	}
 	u, err := d.s.store.GetUser(ctx, ownerUserID)
@@ -1905,7 +1909,7 @@ func resolveProactiveOutboundRouting(
 		return nil, hubvoice.ErrProactiveIneligible
 	}
 	if cleanUpdate.Kind == store.VoiceProactiveCategoryDecision {
-		ok, decErr := deps.VerifyPendingDecision(ctx, cleanUpdate.DecisionID, agent.ProjectID, "", ownerID)
+		ok, decErr := deps.VerifyPendingDecision(ctx, cleanUpdate.DecisionID, agent.ProjectID, agent.ID, "", ownerID)
 		if decErr != nil {
 			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to verify decision reference", nil)
 			return nil, decErr

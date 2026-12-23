@@ -220,7 +220,9 @@ type CompositeStore struct {
 // updates (ptone/scion#12549). Bound to the same underlying *ent.Client (or
 // transactional client inside WithTx) without adding methods to store.Store.
 func (c *CompositeStore) VoiceProactive() *VoiceProactiveStore {
-	return NewVoiceProactiveStore(c.client)
+	s := NewVoiceProactiveStore(c.client)
+	s.inTx = c.inTx
+	return s
 }
 
 // SetRelayRole configures an optional PostgreSQL role name (from

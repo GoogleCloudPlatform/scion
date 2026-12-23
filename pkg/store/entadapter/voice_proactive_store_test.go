@@ -16,6 +16,8 @@ package entadapter_test
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -175,4 +177,127 @@ func TestVoiceProactiveStore_UpdatesCursorDedupeAndCAS(t *testing.T) {
 	allAfter, err := vp.ListUpdates(ctx, ownerID, store.VoiceProactiveUpdateListOptions{Cursor: 0, Limit: 50, IncludeArchived: true})
 	require.NoError(t, err)
 	require.Empty(t, allAfter)
+}
+
+func TestVoiceProactiveStore_ConcurrentCursorSeqAllocation(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+	vp := cs.VoiceProactive()
+
+	ownerID := uuid.NewString()
+	projID := uuid.NewString()
+	agentID := uuid.NewString()
+	convID := uuid.NewString()
+
+	// Seed one initial row to exercise concurrent UpdateItemCAS alongside CreateUpdate.
+	baseMsgID := uuid.NewString()
+	seed, err := vp.CreateUpdate(ctx, &store.VoiceProactiveUpdate{
+		OwnerUserID:          ownerID,
+		SourceKey:            "message:" + baseMsgID,
+		SourceMessageID:      baseMsgID,
+		SourceConversationID: convID,
+		ProjectID:            projID,
+		SenderAgentID:        agentID,
+		SenderAgentSlug:      "build",
+		ProjectSlug:          "atlas",
+		Category:             store.VoiceProactiveCategoryBlocker,
+		TopicRevision:        1,
+		TopicState:           store.VoiceProactiveTopicOpen,
+		Summary:              "Seed update",
+		DeliveryStatus:       store.VoiceProactiveStatusPending,
+		AttemptState:         store.VoiceProactiveAttemptNone,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), seed.CursorSeq)
+
+	const workers = 12
+	var wg sync.WaitGroup
+	seqs := make(chan int64, workers+1)
+	errs := make(chan error, workers+1)
+
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			msgID := uuid.NewString()
+			for range 10 {
+				u, err := vp.CreateUpdate(ctx, &store.VoiceProactiveUpdate{
+					OwnerUserID:          ownerID,
+					SourceKey:            "message:" + msgID,
+					SourceMessageID:      msgID,
+					SourceConversationID: convID,
+					ProjectID:            projID,
+					SenderAgentID:        agentID,
+					SenderAgentSlug:      "build",
+					ProjectSlug:          "atlas",
+					Category:             store.VoiceProactiveCategoryCompletion,
+					TopicRevision:        1,
+					TopicState:           store.VoiceProactiveTopicOpen,
+					Summary:              "Concurrent update",
+					DeliveryStatus:       store.VoiceProactiveStatusPending,
+					AttemptState:         store.VoiceProactiveAttemptNone,
+				})
+				if errors.Is(err, store.ErrTransient) {
+					continue
+				}
+				if err != nil {
+					errs <- err
+					return
+				}
+				seqs <- u.CursorSeq
+				return
+			}
+			errs <- errors.New("exhausted transient retries on CreateUpdate")
+		}()
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		copyRow := *seed
+		copyRow.SeenAt = &now
+		for range 10 {
+			updated, err := vp.UpdateItemCAS(ctx, &copyRow, seed.Revision)
+			if errors.Is(err, store.ErrTransient) {
+				continue
+			}
+			if err != nil {
+				errs <- err
+				return
+			}
+			seqs <- updated.CursorSeq
+			return
+		}
+		errs <- errors.New("exhausted transient retries on UpdateItemCAS")
+	}()
+
+	wg.Wait()
+	close(seqs)
+	close(errs)
+
+	for err := range errs {
+		require.NoError(t, err)
+	}
+
+	seen := map[int64]bool{seed.CursorSeq: true}
+	count := 0
+	for seq := range seqs {
+		require.False(t, seen[seq], "duplicate cursor_seq %d allocated concurrently", seq)
+		seen[seq] = true
+		count++
+	}
+	require.Equal(t, workers+1, count)
+
+	// Verify SavePreferences(expectedRevision=0) promotes cleanly even after
+	// CreateUpdate may have created a revision-0 lock anchor row.
+	prefs := store.DefaultVoiceProactivePreferences(ownerID)
+	prefs.Enabled = true
+	prefs.ProjectScope = store.VoiceProactiveProjectScopeAll
+	saved, err := vp.SavePreferences(ctx, prefs, 0)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), saved.Revision)
+	_, err = vp.SavePreferences(ctx, prefs, 0)
+	require.ErrorIs(t, err, store.ErrRevisionConflict)
 }

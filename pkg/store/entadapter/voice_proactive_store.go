@@ -19,6 +19,7 @@ import (
 	"slices"
 	"time"
 
+	"entgo.io/ent/dialect"
 	"github.com/google/uuid"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
@@ -33,6 +34,7 @@ import (
 // via (*CompositeStore).VoiceProactive() rather than embedded in store.Store.
 type VoiceProactiveStore struct {
 	client *ent.Client
+	inTx   bool
 }
 
 // NewVoiceProactiveStore constructs a VoiceProactiveStore bound to client.
@@ -181,10 +183,51 @@ func (s *VoiceProactiveStore) SavePreferences(ctx context.Context, prefs *store.
 			SetUpdatedAt(now).
 			Save(ctx)
 		if err != nil {
-			if ent.IsConstraintError(err) {
+			if !ent.IsConstraintError(err) {
+				return nil, mapError(err)
+			}
+			// A revision-0 lock anchor row may already exist for cursor_seq
+			// serialization; promote it from revision 0 -> 1 if so, otherwise
+			// fail with ErrRevisionConflict.
+			upd := s.client.VoiceProactivePreference.Update().
+				Where(
+					voiceproactivepreference.IDEQ(uid),
+					voiceproactivepreference.RevisionEQ(0),
+				).
+				SetEnabled(prefs.Enabled).
+				SetDeliveryMode(voiceproactivepreference.DeliveryMode(prefs.DeliveryMode)).
+				SetAllowedProjectIds(cloneStringSlice(prefs.AllowedProjectIDs)).
+				SetProjectScope(voiceproactivepreference.ProjectScope(prefs.ProjectScope)).
+				SetAllowedAgentIds(cloneStringSlice(prefs.AllowedAgentIDs)).
+				SetAgentScope(voiceproactivepreference.AgentScope(prefs.AgentScope)).
+				SetMutedAgentIds(cloneStringSlice(prefs.MutedAgentIDs)).
+				SetAllowedCategories(cloneStringSlice(prefs.AllowedCategories)).
+				SetQuietHoursEnabled(prefs.QuietHoursEnabled).
+				SetQuietTimezone(prefs.QuietTimezone).
+				SetRevision(1).
+				SetUpdatedAt(now)
+			if prefs.QuietStartMinute != nil {
+				upd.SetQuietStartMinute(*prefs.QuietStartMinute)
+			} else {
+				upd.ClearQuietStartMinute()
+			}
+			if prefs.QuietEndMinute != nil {
+				upd.SetQuietEndMinute(*prefs.QuietEndMinute)
+			} else {
+				upd.ClearQuietEndMinute()
+			}
+			n, updErr := upd.Save(ctx)
+			if updErr != nil {
+				return nil, mapError(updErr)
+			}
+			if n == 0 {
 				return nil, store.ErrRevisionConflict
 			}
-			return nil, mapError(err)
+			row, getErr := s.client.VoiceProactivePreference.Get(ctx, uid)
+			if getErr != nil {
+				return nil, mapError(getErr)
+			}
+			return entVoiceProactivePrefToStore(row), nil
 		}
 		return entVoiceProactivePrefToStore(created), nil
 	}
@@ -348,8 +391,68 @@ func (s *VoiceProactiveStore) TouchDeviceLastSeen(ctx context.Context, ownerUser
 	return mapError(err)
 }
 
-func (s *VoiceProactiveStore) nextCursorSeq(ctx context.Context, ownerUID uuid.UUID) (int64, error) {
-	row, err := s.client.VoiceProactiveUpdate.Query().
+// lockOwnerPrefsRow acquires an exclusive row lock on the owner's
+// voice_proactive_preferences row on Postgres (creating a revision-0 anchor
+// row idempotently if absent) so per-owner cursor_seq allocation is strictly
+// serialized until transaction commit.
+func lockOwnerPrefsRow(ctx context.Context, client *ent.Client, ownerUID uuid.UUID) error {
+	if client.Driver().Dialect() != dialect.Postgres {
+		return nil
+	}
+	if err := client.VoiceProactivePreference.Create().
+		SetID(ownerUID).
+		SetEnabled(false).
+		SetDeliveryMode(voiceproactivepreference.DeliveryModeCardsOnly).
+		SetAllowedProjectIds([]string{}).
+		SetProjectScope(voiceproactivepreference.ProjectScopeNone).
+		SetAllowedAgentIds([]string{}).
+		SetAgentScope(voiceproactivepreference.AgentScopeAllInProjects).
+		SetMutedAgentIds([]string{}).
+		SetAllowedCategories(store.DefaultVoiceProactiveCategories()).
+		SetQuietHoursEnabled(false).
+		SetQuietTimezone("").
+		SetRevision(0).
+		SetUpdatedAt(time.Now().UTC().Truncate(time.Microsecond)).
+		OnConflictColumns(voiceproactivepreference.FieldID).
+		DoNothing().
+		Exec(ctx); err != nil {
+		return mapError(err)
+	}
+	_, err := client.VoiceProactivePreference.Query().
+		Where(voiceproactivepreference.IDEQ(ownerUID)).
+		ForUpdate().
+		Only(ctx)
+	return mapError(err)
+}
+
+func (s *VoiceProactiveStore) withOwnerCursorLock(ctx context.Context, ownerUID uuid.UUID, fn func(client *ent.Client) error) error {
+	if s.inTx {
+		if err := lockOwnerPrefsRow(ctx, s.client, ownerUID); err != nil {
+			return err
+		}
+		return fn(s.client)
+	}
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return markTransient(mapError(err))
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+	if err := lockOwnerPrefsRow(ctx, tx.Client(), ownerUID); err != nil {
+		return markTransient(err)
+	}
+	if err := fn(tx.Client()); err != nil {
+		return markTransient(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return markTransient(mapError(err))
+	}
+	return nil
+}
+
+func nextCursorSeq(ctx context.Context, client *ent.Client, ownerUID uuid.UUID) (int64, error) {
+	row, err := client.VoiceProactiveUpdate.Query().
 		Where(voiceproactiveupdate.OwnerUserIDEQ(ownerUID)).
 		Order(ent.Desc(voiceproactiveupdate.FieldCursorSeq)).
 		First(ctx)
@@ -506,48 +609,59 @@ func (s *VoiceProactiveStore) SupersedeTopicUpdates(ctx context.Context, ownerUs
 		return err
 	}
 	ts := now.UTC().Truncate(time.Microsecond)
-	rows, err := s.client.VoiceProactiveUpdate.Query().
-		Where(
-			voiceproactiveupdate.OwnerUserIDEQ(ownerUID),
-			voiceproactiveupdate.ProjectIDEQ(projUID),
-			voiceproactiveupdate.SenderAgentIDEQ(senderUID),
-			voiceproactiveupdate.TopicEQ(topic),
-			voiceproactiveupdate.DeliveryStatusIn(
-				voiceproactiveupdate.DeliveryStatusPending,
-				voiceproactiveupdate.DeliveryStatusClaiming,
-				voiceproactiveupdate.DeliveryStatusSnoozed,
-				voiceproactiveupdate.DeliveryStatusCatchUp,
-				voiceproactiveupdate.DeliveryStatusCardOnly,
-			),
-		).
-		All(ctx)
-	if err != nil {
-		return mapError(err)
-	}
-	if len(rows) == 0 {
-		return nil
-	}
-	nextSeq, err := s.nextCursorSeq(ctx, ownerUID)
-	if err != nil {
-		return err
-	}
-	for _, r := range rows {
-		if _, err := s.client.VoiceProactiveUpdate.UpdateOneID(r.ID).
-			SetDeliveryStatus(voiceproactiveupdate.DeliveryStatus(newStatus)).
-			SetTopicState(voiceproactiveupdate.TopicState(newStatus)).
-			SetRevision(r.Revision + 1).
-			SetCursorSeq(nextSeq).
-			SetUpdatedAt(ts).
-			Save(ctx); err != nil {
+	return s.withOwnerCursorLock(ctx, ownerUID, func(client *ent.Client) error {
+		rows, err := client.VoiceProactiveUpdate.Query().
+			Where(
+				voiceproactiveupdate.OwnerUserIDEQ(ownerUID),
+				voiceproactiveupdate.ProjectIDEQ(projUID),
+				voiceproactiveupdate.SenderAgentIDEQ(senderUID),
+				voiceproactiveupdate.TopicEQ(topic),
+				voiceproactiveupdate.DeliveryStatusIn(
+					voiceproactiveupdate.DeliveryStatusPending,
+					voiceproactiveupdate.DeliveryStatusClaiming,
+					voiceproactiveupdate.DeliveryStatusSnoozed,
+					voiceproactiveupdate.DeliveryStatusCatchUp,
+					voiceproactiveupdate.DeliveryStatusCardOnly,
+				),
+			).
+			All(ctx)
+		if err != nil {
 			return mapError(err)
 		}
-		nextSeq++
-	}
-	return nil
+		if len(rows) == 0 {
+			return nil
+		}
+		nextSeq, err := nextCursorSeq(ctx, client, ownerUID)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			n, err := client.VoiceProactiveUpdate.Update().
+				Where(
+					voiceproactiveupdate.IDEQ(r.ID),
+					voiceproactiveupdate.OwnerUserIDEQ(ownerUID),
+					voiceproactiveupdate.RevisionEQ(r.Revision),
+				).
+				SetDeliveryStatus(voiceproactiveupdate.DeliveryStatus(newStatus)).
+				SetTopicState(voiceproactiveupdate.TopicState(newStatus)).
+				SetRevision(r.Revision + 1).
+				SetCursorSeq(nextSeq).
+				SetUpdatedAt(ts).
+				Save(ctx)
+			if err != nil {
+				return mapError(err)
+			}
+			if n == 0 {
+				return store.ErrRevisionConflict
+			}
+			nextSeq++
+		}
+		return nil
+	})
 }
 
-// CreateUpdate inserts a new voice_proactive_updates row with a monotonic
-// per-user cursor_seq.
+// CreateUpdate inserts a new voice_proactive_updates row with a serialized
+// monotonic per-user cursor_seq.
 func (s *VoiceProactiveStore) CreateUpdate(ctx context.Context, u *store.VoiceProactiveUpdate) (*store.VoiceProactiveUpdate, error) {
 	ownerUID, err := parseUUID(u.OwnerUserID)
 	if err != nil {
@@ -570,9 +684,19 @@ func (s *VoiceProactiveStore) CreateUpdate(ctx context.Context, u *store.VoicePr
 		return nil, err
 	}
 
-	nextSeq, err := s.nextCursorSeq(ctx, ownerUID)
-	if err != nil {
-		return nil, err
+	var idUID uuid.UUID
+	if u.ID != "" {
+		idUID, err = parseUUID(u.ID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var decUID uuid.UUID
+	if u.DecisionID != "" {
+		decUID, err = parseUUID(u.DecisionID)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	now := u.CreatedAt
@@ -586,53 +710,57 @@ func (s *VoiceProactiveStore) CreateUpdate(ctx context.Context, u *store.VoicePr
 	}
 	expires = expires.UTC().Truncate(time.Microsecond)
 
-	create := s.client.VoiceProactiveUpdate.Create().
-		SetOwnerUserID(ownerUID).
-		SetSourceKey(u.SourceKey).
-		SetSourceMessageID(msgUID).
-		SetSourceConversationID(convUID).
-		SetProjectID(projUID).
-		SetSenderAgentID(senderUID).
-		SetSenderAgentSlug(u.SenderAgentSlug).
-		SetProjectSlug(u.ProjectSlug).
-		SetCategory(voiceproactiveupdate.Category(u.Category)).
-		SetTopic(u.Topic).
-		SetTopicRevision(u.TopicRevision).
-		SetTopicState(voiceproactiveupdate.TopicState(u.TopicState)).
-		SetSummary(u.Summary).
-		SetDeliveryStatus(voiceproactiveupdate.DeliveryStatus(u.DeliveryStatus)).
-		SetSnoozeNextSession(u.SnoozeNextSession).
-		SetClaimedLeaseGen(u.ClaimedLeaseGen).
-		SetAttemptState(voiceproactiveupdate.AttemptState(u.AttemptState)).
-		SetCursorSeq(nextSeq).
-		SetRevision(1).
-		SetCreatedAt(now).
-		SetUpdatedAt(now).
-		SetExpiresAt(expires)
-
-	if u.ID != "" {
-		idUID, err := parseUUID(u.ID)
+	var created *ent.VoiceProactiveUpdate
+	if err := s.withOwnerCursorLock(ctx, ownerUID, func(client *ent.Client) error {
+		nextSeq, err := nextCursorSeq(ctx, client, ownerUID)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		create.SetID(idUID)
-	}
-	if u.DecisionID != "" {
-		decUID, err := parseUUID(u.DecisionID)
-		if err != nil {
-			return nil, err
-		}
-		create.SetDecisionID(decUID)
-	}
-	if u.IdempotencyKey != "" {
-		create.SetIdempotencyKey(u.IdempotencyKey)
-	}
 
-	row, err := create.Save(ctx)
-	if err != nil {
-		return nil, mapError(err)
+		create := client.VoiceProactiveUpdate.Create().
+			SetOwnerUserID(ownerUID).
+			SetSourceKey(u.SourceKey).
+			SetSourceMessageID(msgUID).
+			SetSourceConversationID(convUID).
+			SetProjectID(projUID).
+			SetSenderAgentID(senderUID).
+			SetSenderAgentSlug(u.SenderAgentSlug).
+			SetProjectSlug(u.ProjectSlug).
+			SetCategory(voiceproactiveupdate.Category(u.Category)).
+			SetTopic(u.Topic).
+			SetTopicRevision(u.TopicRevision).
+			SetTopicState(voiceproactiveupdate.TopicState(u.TopicState)).
+			SetSummary(u.Summary).
+			SetDeliveryStatus(voiceproactiveupdate.DeliveryStatus(u.DeliveryStatus)).
+			SetSnoozeNextSession(u.SnoozeNextSession).
+			SetClaimedLeaseGen(u.ClaimedLeaseGen).
+			SetAttemptState(voiceproactiveupdate.AttemptState(u.AttemptState)).
+			SetCursorSeq(nextSeq).
+			SetRevision(1).
+			SetCreatedAt(now).
+			SetUpdatedAt(now).
+			SetExpiresAt(expires)
+
+		if u.ID != "" {
+			create.SetID(idUID)
+		}
+		if u.DecisionID != "" {
+			create.SetDecisionID(decUID)
+		}
+		if u.IdempotencyKey != "" {
+			create.SetIdempotencyKey(u.IdempotencyKey)
+		}
+
+		row, err := create.Save(ctx)
+		if err != nil {
+			return mapError(err)
+		}
+		created = row
+		return nil
+	}); err != nil {
+		return nil, err
 	}
-	return entVoiceProactiveUpdateToStore(row), nil
+	return entVoiceProactiveUpdateToStore(created), nil
 }
 
 // GetUpdate fetches a single proactive update owned by ownerUserID.
@@ -695,7 +823,7 @@ func (s *VoiceProactiveStore) ListUpdates(ctx context.Context, ownerUserID strin
 }
 
 // UpdateItemCAS updates mutable triage fields of an update row with
-// optimistic-concurrency CAS on expectedRevision and advances cursor_seq.
+// optimistic-concurrency CAS on expectedRevision and serialized cursor_seq.
 func (s *VoiceProactiveStore) UpdateItemCAS(ctx context.Context, u *store.VoiceProactiveUpdate, expectedRevision int64) (*store.VoiceProactiveUpdate, error) {
 	ownerUID, err := parseUUID(u.OwnerUserID)
 	if err != nil {
@@ -705,58 +833,66 @@ func (s *VoiceProactiveStore) UpdateItemCAS(ctx context.Context, u *store.VoiceP
 	if err != nil {
 		return nil, err
 	}
-	nextSeq, err := s.nextCursorSeq(ctx, ownerUID)
-	if err != nil {
-		return nil, err
-	}
 	now := time.Now().UTC().Truncate(time.Microsecond)
 
-	upd := s.client.VoiceProactiveUpdate.Update().
-		Where(
-			voiceproactiveupdate.IDEQ(idUID),
-			voiceproactiveupdate.OwnerUserIDEQ(ownerUID),
-			voiceproactiveupdate.RevisionEQ(expectedRevision),
-		).
-		SetDeliveryStatus(voiceproactiveupdate.DeliveryStatus(u.DeliveryStatus)).
-		SetSnoozeNextSession(u.SnoozeNextSession).
-		SetAttemptState(voiceproactiveupdate.AttemptState(u.AttemptState)).
-		SetCursorSeq(nextSeq).
-		SetRevision(expectedRevision + 1).
-		SetUpdatedAt(now)
+	var updated *ent.VoiceProactiveUpdate
+	if err := s.withOwnerCursorLock(ctx, ownerUID, func(client *ent.Client) error {
+		nextSeq, err := nextCursorSeq(ctx, client, ownerUID)
+		if err != nil {
+			return err
+		}
 
-	if u.SeenAt != nil {
-		upd.SetSeenAt(u.SeenAt.UTC().Truncate(time.Microsecond))
-	} else {
-		upd.ClearSeenAt()
-	}
-	if u.SnoozeUntil != nil {
-		upd.SetSnoozeUntil(u.SnoozeUntil.UTC().Truncate(time.Microsecond))
-	} else {
-		upd.ClearSnoozeUntil()
-	}
-	if u.DismissedAt != nil {
-		upd.SetDismissedAt(u.DismissedAt.UTC().Truncate(time.Microsecond))
-	} else {
-		upd.ClearDismissedAt()
-	}
-	if u.ActedOnAt != nil {
-		upd.SetActedOnAt(u.ActedOnAt.UTC().Truncate(time.Microsecond))
-	} else {
-		upd.ClearActedOnAt()
-	}
+		upd := client.VoiceProactiveUpdate.Update().
+			Where(
+				voiceproactiveupdate.IDEQ(idUID),
+				voiceproactiveupdate.OwnerUserIDEQ(ownerUID),
+				voiceproactiveupdate.RevisionEQ(expectedRevision),
+			).
+			SetDeliveryStatus(voiceproactiveupdate.DeliveryStatus(u.DeliveryStatus)).
+			SetSnoozeNextSession(u.SnoozeNextSession).
+			SetAttemptState(voiceproactiveupdate.AttemptState(u.AttemptState)).
+			SetCursorSeq(nextSeq).
+			SetRevision(expectedRevision + 1).
+			SetUpdatedAt(now)
 
-	n, err := upd.Save(ctx)
-	if err != nil {
-		return nil, mapError(err)
+		if u.SeenAt != nil {
+			upd.SetSeenAt(u.SeenAt.UTC().Truncate(time.Microsecond))
+		} else {
+			upd.ClearSeenAt()
+		}
+		if u.SnoozeUntil != nil {
+			upd.SetSnoozeUntil(u.SnoozeUntil.UTC().Truncate(time.Microsecond))
+		} else {
+			upd.ClearSnoozeUntil()
+		}
+		if u.DismissedAt != nil {
+			upd.SetDismissedAt(u.DismissedAt.UTC().Truncate(time.Microsecond))
+		} else {
+			upd.ClearDismissedAt()
+		}
+		if u.ActedOnAt != nil {
+			upd.SetActedOnAt(u.ActedOnAt.UTC().Truncate(time.Microsecond))
+		} else {
+			upd.ClearActedOnAt()
+		}
+
+		n, err := upd.Save(ctx)
+		if err != nil {
+			return mapError(err)
+		}
+		if n == 0 {
+			return store.ErrRevisionConflict
+		}
+		row, err := client.VoiceProactiveUpdate.Get(ctx, idUID)
+		if err != nil {
+			return mapError(err)
+		}
+		updated = row
+		return nil
+	}); err != nil {
+		return nil, err
 	}
-	if n == 0 {
-		return nil, store.ErrRevisionConflict
-	}
-	row, err := s.client.VoiceProactiveUpdate.Get(ctx, idUID)
-	if err != nil {
-		return nil, mapError(err)
-	}
-	return entVoiceProactiveUpdateToStore(row), nil
+	return entVoiceProactiveUpdateToStore(updated), nil
 }
 
 // CancelPendingSpeechForUser moves any pending or claiming updates for
@@ -768,37 +904,48 @@ func (s *VoiceProactiveStore) CancelPendingSpeechForUser(ctx context.Context, ow
 		return err
 	}
 	ts := now.UTC().Truncate(time.Microsecond)
-	rows, err := s.client.VoiceProactiveUpdate.Query().
-		Where(
-			voiceproactiveupdate.OwnerUserIDEQ(ownerUID),
-			voiceproactiveupdate.DeliveryStatusIn(
-				voiceproactiveupdate.DeliveryStatusPending,
-				voiceproactiveupdate.DeliveryStatusClaiming,
-			),
-		).
-		All(ctx)
-	if err != nil {
-		return mapError(err)
-	}
-	if len(rows) == 0 {
-		return nil
-	}
-	nextSeq, err := s.nextCursorSeq(ctx, ownerUID)
-	if err != nil {
-		return err
-	}
-	for _, r := range rows {
-		if _, err := s.client.VoiceProactiveUpdate.UpdateOneID(r.ID).
-			SetDeliveryStatus(voiceproactiveupdate.DeliveryStatusCardOnly).
-			SetRevision(r.Revision + 1).
-			SetCursorSeq(nextSeq).
-			SetUpdatedAt(ts).
-			Save(ctx); err != nil {
+	return s.withOwnerCursorLock(ctx, ownerUID, func(client *ent.Client) error {
+		rows, err := client.VoiceProactiveUpdate.Query().
+			Where(
+				voiceproactiveupdate.OwnerUserIDEQ(ownerUID),
+				voiceproactiveupdate.DeliveryStatusIn(
+					voiceproactiveupdate.DeliveryStatusPending,
+					voiceproactiveupdate.DeliveryStatusClaiming,
+				),
+			).
+			All(ctx)
+		if err != nil {
 			return mapError(err)
 		}
-		nextSeq++
-	}
-	return nil
+		if len(rows) == 0 {
+			return nil
+		}
+		nextSeq, err := nextCursorSeq(ctx, client, ownerUID)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			n, err := client.VoiceProactiveUpdate.Update().
+				Where(
+					voiceproactiveupdate.IDEQ(r.ID),
+					voiceproactiveupdate.OwnerUserIDEQ(ownerUID),
+					voiceproactiveupdate.RevisionEQ(r.Revision),
+				).
+				SetDeliveryStatus(voiceproactiveupdate.DeliveryStatusCardOnly).
+				SetRevision(r.Revision + 1).
+				SetCursorSeq(nextSeq).
+				SetUpdatedAt(ts).
+				Save(ctx)
+			if err != nil {
+				return mapError(err)
+			}
+			if n == 0 {
+				return store.ErrRevisionConflict
+			}
+			nextSeq++
+		}
+		return nil
+	})
 }
 
 // DeleteUserProactiveData removes all proactive update state owned by
