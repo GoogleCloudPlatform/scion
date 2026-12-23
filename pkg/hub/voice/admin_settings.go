@@ -121,6 +121,7 @@ type EffectiveVoiceSnapshot struct {
 	CustomEndpointOpOnly         bool
 	EnvOverrideActive            bool
 	RestartRequiredForEnvVar     bool
+	ReplyRenderer                EffectiveReplyRendererSnapshot
 }
 
 // EffectiveModelFor returns the effective model for the given provider.
@@ -419,12 +420,15 @@ type AdminVoiceDeleteRequest struct {
 // durable mutation audit records (never secret values, prefixes, suffixes, or hashes).
 func VoiceSettingsAuditSummary(snap EffectiveVoiceSnapshot, action string) string {
 	return fmt.Sprintf(
-		"provider=%q,gemini_model=%q,gemini_voice=%q,openai_model=%q,openai_voice=%q,action=%q,credential_status=%q,credential_source=%q,system_secret_configured=%t,openai_credential_status=%q,openai_credential_source=%q,openai_system_secret_configured=%t,credential_version=%d",
+		"provider=%q,gemini_model=%q,gemini_voice=%q,openai_model=%q,openai_voice=%q,reply_renderer_provider=%q,reply_renderer_gemini_model=%q,reply_renderer_openai_model=%q,action=%q,credential_status=%q,credential_source=%q,system_secret_configured=%t,openai_credential_status=%q,openai_credential_source=%q,openai_system_secret_configured=%t,reply_renderer_gemini_credential_source=%q,reply_renderer_gemini_system_secret_configured=%t,reply_renderer_openai_credential_source=%q,reply_renderer_openai_system_secret_configured=%t,credential_version=%d",
 		snap.Stored.Provider,
 		snap.Stored.GeminiModel,
 		snap.Stored.GeminiVoice,
 		snap.Stored.OpenAIModel,
 		snap.Stored.OpenAIVoice,
+		snap.Stored.ReplyRendererProvider,
+		snap.Stored.ReplyRendererGeminiModel,
+		snap.Stored.ReplyRendererOpenAIModel,
 		action,
 		snap.CredentialStatus,
 		snap.GeminiCredentialSource,
@@ -432,6 +436,10 @@ func VoiceSettingsAuditSummary(snap EffectiveVoiceSnapshot, action string) strin
 		snap.OpenAICredentialStatus,
 		snap.OpenAICredentialSource,
 		snap.OpenAISystemSecretConfigured,
+		snap.ReplyRenderer.GeminiCredentialSource,
+		snap.ReplyRenderer.GeminiSystemSecretConfigured,
+		snap.ReplyRenderer.OpenAICredentialSource,
+		snap.ReplyRenderer.OpenAISystemSecretConfigured,
 		snap.Stored.CredentialVersion,
 	)
 }
@@ -809,7 +817,16 @@ func (h *AdminSettingsHandler) handlePut(w http.ResponseWriter, r *http.Request)
 
 	willHaveGeminiSecret := hadGeminiSecret
 	willHaveOpenAISecret := hadOpenAISecret
-	if !secretIsReplyRenderer {
+	willHaveRRGeminiSecret := hadRRGeminiSecret
+	willHaveRROpenAISecret := hadRROpenAISecret
+	if secretIsReplyRenderer {
+		switch secretProvider {
+		case opsettings.VoiceProviderGemini:
+			willHaveRRGeminiSecret = secretAction == "set" || secretAction == "replace"
+		case opsettings.VoiceProviderOpenAI:
+			willHaveRROpenAISecret = secretAction == "set" || secretAction == "replace"
+		}
+	} else {
 		switch secretProvider {
 		case opsettings.VoiceProviderGemini:
 			willHaveGeminiSecret = secretAction == "set" || secretAction == "replace"
@@ -838,9 +855,31 @@ func (h *AdminSettingsHandler) handlePut(w http.ResponseWriter, r *http.Request)
 			return false
 		}
 	}
+	beforeHasRRSys := func(_ context.Context, p string) bool {
+		switch p {
+		case opsettings.VoiceProviderGemini:
+			return hadRRGeminiSecret
+		case opsettings.VoiceProviderOpenAI:
+			return hadRROpenAISecret
+		default:
+			return false
+		}
+	}
+	afterHasRRSys := func(_ context.Context, p string) bool {
+		switch p {
+		case opsettings.VoiceProviderGemini:
+			return willHaveRRGeminiSecret
+		case opsettings.VoiceProviderOpenAI:
+			return willHaveRROpenAISecret
+		default:
+			return false
+		}
+	}
 
 	beforeSnap := ResolveEffectiveVoiceSnapshot(ctx, cur, beforeHasSys, h.deps.HasHubCredentialRef)
+	beforeSnap.ReplyRenderer = ResolveEffectiveReplyRendererSnapshot(ctx, cur, beforeHasRRSys)
 	afterSnap := ResolveEffectiveVoiceSnapshot(ctx, validated, afterHasSys, h.deps.HasHubCredentialRef)
+	afterSnap.ReplyRenderer = ResolveEffectiveReplyRendererSnapshot(ctx, validated, afterHasRRSys)
 	beforeSummary := VoiceSettingsAuditSummary(beforeSnap, secretAction)
 	afterSummary := VoiceSettingsAuditSummary(afterSnap, secretAction)
 
@@ -962,6 +1001,8 @@ func (h *AdminSettingsHandler) handleDelete(w http.ResponseWriter, r *http.Reque
 	if changed {
 		hasGeminiSys := h.deps.HasVoiceSystemSecret(ctx, opsettings.VoiceProviderGemini)
 		hasOpenAISys := h.deps.HasVoiceSystemSecret(ctx, opsettings.VoiceProviderOpenAI)
+		hasRRGeminiSys := h.deps.HasReplyRendererSystemSecret(ctx, opsettings.VoiceProviderGemini)
+		hasRROpenAISys := h.deps.HasReplyRendererSystemSecret(ctx, opsettings.VoiceProviderOpenAI)
 		hasSysFn := func(_ context.Context, p string) bool {
 			switch p {
 			case opsettings.VoiceProviderGemini:
@@ -972,8 +1013,20 @@ func (h *AdminSettingsHandler) handleDelete(w http.ResponseWriter, r *http.Reque
 				return false
 			}
 		}
+		hasRRSysFn := func(_ context.Context, p string) bool {
+			switch p {
+			case opsettings.VoiceProviderGemini:
+				return hasRRGeminiSys
+			case opsettings.VoiceProviderOpenAI:
+				return hasRROpenAISys
+			default:
+				return false
+			}
+		}
 		beforeSnap := ResolveEffectiveVoiceSnapshot(ctx, cur, hasSysFn, h.deps.HasHubCredentialRef)
+		beforeSnap.ReplyRenderer = ResolveEffectiveReplyRendererSnapshot(ctx, cur, hasRRSysFn)
 		afterSnap := ResolveEffectiveVoiceSnapshot(ctx, next, hasSysFn, h.deps.HasHubCredentialRef)
+		afterSnap.ReplyRenderer = ResolveEffectiveReplyRendererSnapshot(ctx, next, hasRRSysFn)
 		beforeSummary = VoiceSettingsAuditSummary(beforeSnap, "reset")
 		afterSummary = VoiceSettingsAuditSummary(afterSnap, "reset")
 

@@ -1230,7 +1230,9 @@ func resolveLiveHubReplyRendererConfig(s *Server) hubvoice.ReplyRendererConfig {
 		},
 	)
 	cfg := hubvoice.ReplyRendererConfig{
-		Provider: snap.EffectiveProvider,
+		Provider:       snap.EffectiveProvider,
+		BudgetTokens:   hubvoice.DefaultHubReplyRendererBudgetTokens,
+		BudgetMicroUSD: hubvoice.DefaultHubReplyRendererBudgetMicroUSD,
 		Gemini: hubvoice.ReplyRendererProviderConfig{
 			Model:        snap.EffectiveGeminiModel,
 			EndpointBase: snap.EffectiveGeminiEndpoint,

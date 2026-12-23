@@ -44,6 +44,13 @@ const (
 	// EnvReplyRendererOpenAIAPIKey is the dedicated deploy-time OpenAI text API key.
 	// Never falls back to OPENAI_API_KEY or voice.provider.openai.api_key.
 	EnvReplyRendererOpenAIAPIKey = "SCION_HUB_VOICE_REPLY_RENDERER_OPENAI_API_KEY"
+
+	// DefaultHubReplyRendererBudgetTokens bounds Hub-wide rolling-window token
+	// usage for single-reply text summarization when no explicit cap is supplied.
+	DefaultHubReplyRendererBudgetTokens = 250_000
+	// DefaultHubReplyRendererBudgetMicroUSD bounds Hub-wide rolling-window
+	// modeled spend ($0.50/hr) for single-reply text summarization.
+	DefaultHubReplyRendererBudgetMicroUSD int64 = 500_000
 )
 
 // ReplyRendererProviderConfig carries the resolved settings for one text-only

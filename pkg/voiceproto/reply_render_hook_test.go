@@ -523,3 +523,82 @@ func TestSession_ReplyRenderer_MissingLinkAndDismissalFencing(t *testing.T) {
 		}
 	})
 }
+
+func TestSession_ReplyRenderer_DismissalFlagOffUnchanged(t *testing.T) {
+	t.Run("flag_off_dismiss_preserves_base_behavior", func(t *testing.T) {
+		sess, ready := newPresentSession(t, NewSimProvider(), []string{CapabilityReplyRendererV1}, nil, false)
+		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+			MessageID:  "msg-dismiss-off",
+			Sender:     "coordinator",
+			Project:    "scion",
+			Summary:    "No agents are waiting for cleanup.",
+			FrameCount: 4,
+		}); err != nil {
+			t.Fatalf("DeliverDelayedReply: %v", err)
+		}
+		_ = sess.DrainOutboundOrdered()
+
+		if err := sess.HandleCardAction(context.Background(), CardActionMessage{
+			V:         ProtocolVersion,
+			Type:      TypeCardAction,
+			Epoch:     ready.Epoch,
+			MessageID: "msg-dismiss-off",
+			Action:    CardActionDismissed,
+		}); err != nil {
+			t.Fatalf("HandleCardAction(dismissed): %v", err)
+		}
+
+		for _, it := range sess.DrainOutboundOrdered() {
+			if end, ok := it.Message.(PlaybackEndMessage); ok && end.Reason == PlaybackEndCancelled {
+				t.Fatalf("flag-off dismissal unexpectedly cancelled active playback: %+v", end)
+			}
+		}
+		for _, ev := range sess.Timeline() {
+			if ev.Detail == "card_dismissed_interrupt" {
+				t.Fatalf("flag-off dismissal unexpectedly recorded card_dismissed_interrupt timeline event")
+			}
+		}
+	})
+
+	t.Run("flag_on_dismiss_cancels_active_playback", func(t *testing.T) {
+		gen := &replyrender.FakeGenerator{Response: "The coordinator says no agents are waiting for cleanup."}
+		renderer := replyrender.NewRenderer(replyrender.Config{Generator: gen})
+		sess, ready := newPresentSession(t, NewSimProvider(), []string{CapabilityReplyRendererV1}, renderer, true)
+
+		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+			MessageID:        "msg-dismiss-on",
+			ReplyToMessageID: "req-1",
+			ParentQuestion:   "Anything pending cleanup?",
+			Sender:           "coordinator",
+			Project:          "scion",
+			Summary:          sessionNoCaveatTwinReply,
+			FrameCount:       4,
+		}); err != nil {
+			t.Fatalf("DeliverDelayedReply: %v", err)
+		}
+		_ = sess.DrainOutboundOrdered()
+
+		if err := sess.HandleCardAction(context.Background(), CardActionMessage{
+			V:         ProtocolVersion,
+			Type:      TypeCardAction,
+			Epoch:     ready.Epoch,
+			MessageID: "msg-dismiss-on",
+			Action:    CardActionDismissed,
+		}); err != nil {
+			t.Fatalf("HandleCardAction(dismissed): %v", err)
+		}
+
+		sawCancel := false
+		for _, it := range sess.DrainOutboundOrdered() {
+			if end, ok := it.Message.(PlaybackEndMessage); ok && end.Reason == PlaybackEndCancelled {
+				sawCancel = true
+			}
+			if card, ok := it.Message.(ReplyCardMessage); ok {
+				t.Fatalf("flag-on dismissal revived card: %+v", card)
+			}
+		}
+		if !sawCancel {
+			t.Fatalf("flag-on dismissal did not emit playback.end(cancelled)")
+		}
+	})
+}

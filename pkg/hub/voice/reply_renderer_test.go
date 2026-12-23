@@ -100,6 +100,15 @@ func TestResolveEffectiveReplyRendererSnapshot_StrictIsolation(t *testing.T) {
 		}
 	})
 
+	t.Run("default_hub_budget_caps_are_non_zero", func(t *testing.T) {
+		if DefaultHubReplyRendererBudgetTokens <= 0 {
+			t.Errorf("DefaultHubReplyRendererBudgetTokens = %d, want > 0", DefaultHubReplyRendererBudgetTokens)
+		}
+		if DefaultHubReplyRendererBudgetMicroUSD <= 0 {
+			t.Errorf("DefaultHubReplyRendererBudgetMicroUSD = %d, want > 0", DefaultHubReplyRendererBudgetMicroUSD)
+		}
+	})
+
 	t.Run("build_fails_closed_when_model_or_key_missing_or_wrong_provider", func(t *testing.T) {
 		// Gemini configured, but OpenAI selected -> MUST NOT fall back to Gemini.
 		r := BuildReplyRenderer(ReplyRendererConfig{
@@ -172,6 +181,23 @@ func TestAdminSettings_ReplyRendererSecretIsolation(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), "dedicated-rr-gemini-key") {
 		t.Fatalf("response leaked raw API key")
+	}
+	if len(deps.auditCalls) != 1 {
+		t.Fatalf("auditCalls = %d, want 1", len(deps.auditCalls))
+	}
+	afterAudit := deps.auditCalls[0].after
+	for _, wantSubstr := range []string{
+		`reply_renderer_provider="gemini"`,
+		`reply_renderer_gemini_model="gemini-2.5-flash-lite"`,
+		`reply_renderer_gemini_credential_source="system_secret"`,
+		`reply_renderer_gemini_system_secret_configured=true`,
+	} {
+		if !strings.Contains(afterAudit, wantSubstr) {
+			t.Errorf("audit afterSummary missing %q: %s", wantSubstr, afterAudit)
+		}
+	}
+	if strings.Contains(afterAudit, "dedicated-rr-gemini-key") {
+		t.Fatalf("audit summary leaked raw API key")
 	}
 
 	// Reject modifying both Realtime and ReplyRenderer keys in one request.
