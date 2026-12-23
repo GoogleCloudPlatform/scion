@@ -6520,6 +6520,15 @@ type AppSnapshotStore interface {
 	DeleteAppSnapshot(ctx context.Context, digest string) error
 }
 
+// AppResourceProvenance identifies a project-scoped resource row whose
+// application provenance should be recorded on attach/adopt/replace.
+type AppResourceProvenance struct {
+	Kind    string // "template", "harness-config", "skill", "pre-start-hook", "env-var"
+	ID      string // row UUID (for template/harness-config/skill/pre-start-hook)
+	Key     string // env var key (for env-var)
+	AppSlug string // original app slug (empty if same as row slug)
+}
+
 // ProjectAppBindingStore persists per-project Scion Application bindings.
 type ProjectAppBindingStore interface {
 	// CreateProjectAppBinding inserts a new binding for binding.ProjectID.
@@ -6537,6 +6546,16 @@ type ProjectAppBindingStore interface {
 	// revision by 1. Returns ErrNotFound if no binding exists, or
 	// ErrRevisionConflict if expectedRevision does not match.
 	UpdateProjectAppBindingCAS(ctx context.Context, binding *ProjectAppBinding, expectedRevision int64) (*ProjectAppBinding, error)
+
+	// SetProjectAppResourceProvenance marks the specified project-scoped rows as
+	// managed_by="app" (with optional app_slug) inside a single transaction.
+	// Preconditions enforced inside the transaction (fail-closed):
+	//   1. ProjectAppBinding for projectID exists with apply_state == "applying".
+	//   2. Every item.Kind is in the strict allowlist ("template", "harness-config",
+	//      "skill", "pre-start-hook", "env-var"); unknown kinds return ErrInvalidInput.
+	//   3. Every project-scoped update (including sensitive == false for env-var)
+	//      asserts affected == 1; otherwise the transaction rolls back and returns ErrNotFound.
+	SetProjectAppResourceProvenance(ctx context.Context, projectID string, items []AppResourceProvenance) error
 
 	// DetachProjectApp atomically clears managed_by and app_slug on all
 	// app-managed rows for projectID (templates, harness configs, skills,

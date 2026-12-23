@@ -239,6 +239,148 @@ func (s *ProjectAppBindingStore) UpdateProjectAppBindingCAS(ctx context.Context,
 	return s.GetProjectAppBinding(ctx, binding.ProjectID)
 }
 
+// SetProjectAppResourceProvenance marks the specified project-scoped rows as
+// managed_by="app" (with optional app_slug) inside a single transaction.
+// It fails closed if the project's binding is missing or not in apply_state
+// "applying", if any item kind is outside the allowlist, or if any row update
+// does not match exactly one project-scoped (and non-sensitive for env-var) row.
+func (s *ProjectAppBindingStore) SetProjectAppResourceProvenance(ctx context.Context, projectID string, items []store.AppResourceProvenance) error {
+	projectUID, err := parseGetID(projectID)
+	if err != nil {
+		return err
+	}
+
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return fmt.Errorf("begin provenance transaction: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	binding, err := tx.ProjectAppBinding.Query().
+		Where(projectappbinding.ProjectIDEQ(projectUID)).
+		Only(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	if string(binding.ApplyState) != store.AppApplyStateApplying {
+		return fmt.Errorf("%w: project app binding apply_state is %q, expected %q",
+			store.ErrInvalidInput, binding.ApplyState, store.AppApplyStateApplying)
+	}
+
+	for _, item := range items {
+		var (
+			affected int
+			updErr   error
+		)
+		switch item.Kind {
+		case "template":
+			uid, idErr := parseUUID(item.ID)
+			if idErr != nil {
+				return idErr
+			}
+			q := tx.Template.Update().
+				Where(
+					enttemplate.IDEQ(uid),
+					enttemplate.ScopeEQ(store.TemplateScopeProject),
+					enttemplate.ScopeIDEQ(projectID),
+				).
+				SetManagedBy(store.ManagedByApp)
+			if item.AppSlug != "" {
+				q = q.SetAppSlug(item.AppSlug)
+			} else {
+				q = q.ClearAppSlug()
+			}
+			affected, updErr = q.Save(ctx)
+		case "harness-config":
+			uid, idErr := parseUUID(item.ID)
+			if idErr != nil {
+				return idErr
+			}
+			q := tx.HarnessConfig.Update().
+				Where(
+					entharnessconfig.IDEQ(uid),
+					entharnessconfig.ScopeEQ(store.HarnessConfigScopeProject),
+					entharnessconfig.ScopeIDEQ(projectID),
+				).
+				SetManagedBy(store.ManagedByApp)
+			if item.AppSlug != "" {
+				q = q.SetAppSlug(item.AppSlug)
+			} else {
+				q = q.ClearAppSlug()
+			}
+			affected, updErr = q.Save(ctx)
+		case "skill":
+			uid, idErr := parseUUID(item.ID)
+			if idErr != nil {
+				return idErr
+			}
+			q := tx.Skill.Update().
+				Where(
+					entskill.IDEQ(uid),
+					entskill.ScopeEQ(store.SkillScopeProject),
+					entskill.ScopeIDEQ(projectID),
+				).
+				SetManagedBy(store.ManagedByApp)
+			if item.AppSlug != "" {
+				q = q.SetAppSlug(item.AppSlug)
+			} else {
+				q = q.ClearAppSlug()
+			}
+			affected, updErr = q.Save(ctx)
+		case "pre-start-hook":
+			uid, idErr := parseUUID(item.ID)
+			if idErr != nil {
+				return idErr
+			}
+			q := tx.ProjectPreStartHook.Update().
+				Where(
+					entpsh.IDEQ(uid),
+					entpsh.ScopeEQ(entpsh.ScopeProject),
+					entpsh.ProjectIDEQ(projectID),
+				).
+				SetManagedBy(store.ManagedByApp)
+			if item.AppSlug != "" {
+				q = q.SetAppSlug(item.AppSlug)
+			} else {
+				q = q.ClearAppSlug()
+			}
+			affected, updErr = q.Save(ctx)
+		case "env-var":
+			if item.Key == "" {
+				return fmt.Errorf("%w: env-var key is required", store.ErrInvalidInput)
+			}
+			affected, updErr = tx.EnvVar.Update().
+				Where(
+					entenvvar.ScopeEQ(store.ScopeProject),
+					entenvvar.ScopeIDEQ(projectID),
+					entenvvar.KeyEQ(item.Key),
+					entenvvar.SensitiveEQ(false),
+				).
+				SetManagedBy(store.ManagedByApp).
+				Save(ctx)
+		default:
+			return fmt.Errorf("%w: unknown app resource provenance kind %q", store.ErrInvalidInput, item.Kind)
+		}
+		if updErr != nil {
+			return mapError(updErr)
+		}
+		if affected != 1 {
+			return store.ErrNotFound
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit provenance transaction: %w", err)
+	}
+	committed = true
+	return nil
+}
+
 // DetachProjectApp atomically clears managed_by and app_slug on all app-managed
 // rows for projectID and deletes the binding row (enforcing CAS when
 // expectedRevision > 0) in a single transaction.

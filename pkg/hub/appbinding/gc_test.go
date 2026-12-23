@@ -109,6 +109,10 @@ func (f *fakeGCStore) UpdateProjectAppBindingCAS(_ context.Context, b *store.Pro
 	return &cp, nil
 }
 
+func (f *fakeGCStore) SetProjectAppResourceProvenance(_ context.Context, _ string, _ []store.AppResourceProvenance) error {
+	return nil
+}
+
 func (f *fakeGCStore) DetachProjectApp(_ context.Context, projectID string, expectedRevision int64) error {
 	existing, ok := f.bindings[projectID]
 	if !ok {

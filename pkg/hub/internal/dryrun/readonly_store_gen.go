@@ -5322,6 +5322,10 @@ func (r *ReadOnlyStore) SetNotificationDispatchOutcome(_ context.Context, _ stri
 	return false, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) SetProjectAppResourceProvenance(_ context.Context, _ string, _ []store.AppResourceProvenance) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) SetProjectOwnerID(_ context.Context, _ string, _ string) error {
 	return ErrReadOnly
 }

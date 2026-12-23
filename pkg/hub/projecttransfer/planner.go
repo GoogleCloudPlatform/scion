@@ -145,8 +145,10 @@ type PlannedTemplate struct {
 	// OriginalSlug records the manifest's original template slug when a
 	// rename resolution changed Entry.Slug so app upgrades can still match
 	// the renamed row by its application slug.
-	OriginalSlug string                    `json:"originalSlug,omitempty"`
-	Files        []projectbundle.FileEntry `json:"files"`
+	OriginalSlug string `json:"originalSlug,omitempty"`
+	// Resolution records the conflict resolution applied ("adopt", "replace", "rename").
+	Resolution string                    `json:"resolution,omitempty"`
+	Files      []projectbundle.FileEntry `json:"files"`
 	// FileOverrides holds rewritten file bytes keyed by bundle-relative path
 	// (e.g. scion-agent.yaml rewritten after a bundled harness config rename).
 	FileOverrides map[string][]byte `json:"-"`
@@ -158,14 +160,18 @@ type PlannedHarnessConfig struct {
 	// OriginalSlug records the manifest's original harness config slug when a
 	// rename resolution changed Entry.Slug so app upgrades can still match
 	// the renamed row by its application slug.
-	OriginalSlug string                    `json:"originalSlug,omitempty"`
-	Files        []projectbundle.FileEntry `json:"files"`
+	OriginalSlug string `json:"originalSlug,omitempty"`
+	// Resolution records the conflict resolution applied ("adopt", "replace", "rename").
+	Resolution string                    `json:"resolution,omitempty"`
+	Files      []projectbundle.FileEntry `json:"files"`
 }
 
 // PlannedSkill is one project-scoped skill and its versions to be created.
 type PlannedSkill struct {
-	Entry    projectbundle.SkillEntry `json:"entry"`
-	Versions []PlannedSkillVersion    `json:"versions"`
+	Entry        projectbundle.SkillEntry `json:"entry"`
+	OriginalSlug string                   `json:"originalSlug,omitempty"`
+	Resolution   string                   `json:"resolution,omitempty"`
+	Versions     []PlannedSkillVersion    `json:"versions"`
 }
 
 // PlannedSkillVersion is one skill version and its verified files.
@@ -176,10 +182,12 @@ type PlannedSkillVersion struct {
 
 // PlannedPreStartHook is the active pre-start hook to be created on import.
 type PlannedPreStartHook struct {
-	Entry  projectbundle.PreStartHookEntry `json:"entry"`
-	File   projectbundle.FileEntry         `json:"file"`
-	Script string                          `json:"script"`
-	SHA256 string                          `json:"sha256"`
+	Entry        projectbundle.PreStartHookEntry `json:"entry"`
+	OriginalSlug string                          `json:"originalSlug,omitempty"`
+	Resolution   string                          `json:"resolution,omitempty"`
+	File         projectbundle.FileEntry         `json:"file"`
+	Script       string                          `json:"script"`
+	SHA256       string                          `json:"sha256"`
 }
 
 // PlanAcknowledgement describes executable or instruction content in the bundle
@@ -342,7 +350,7 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 			})
 			continue
 		}
-		if resAction == "skip" {
+		if resAction == "skip" || resAction == "keep" {
 			omittedTemplateRefs[tmpl.Slug] = origItemID
 			if tmpl.Name != "" {
 				omittedTemplateRefs[tmpl.Name] = origItemID
@@ -412,8 +420,9 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 			FileCount:   len(tFiles),
 		})
 		pt := PlannedTemplate{
-			Entry: resolvedEntry,
-			Files: tFiles,
+			Entry:      resolvedEntry,
+			Resolution: resAction,
+			Files:      tFiles,
 		}
 		if resolvedEntry.Slug != tmpl.Slug {
 			pt.OriginalSlug = tmpl.Slug
@@ -469,7 +478,7 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 			})
 			continue
 		}
-		if resAction == "skip" {
+		if resAction == "skip" || resAction == "keep" {
 			omittedHCRefs[hc.Slug] = origItemID
 			if hc.Name != "" {
 				omittedHCRefs[hc.Name] = origItemID
@@ -539,8 +548,9 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 			FileCount:   len(hcFiles),
 		})
 		phc := PlannedHarnessConfig{
-			Entry: resolvedEntry,
-			Files: hcFiles,
+			Entry:      resolvedEntry,
+			Resolution: resAction,
+			Files:      hcFiles,
 		}
 		if resolvedEntry.Slug != hc.Slug {
 			phc.OriginalSlug = hc.Slug
@@ -579,21 +589,74 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 
 	// ── 3. Project skills ────────────────────────────────────────────────
 	omittedSkillRefs := make(map[string]string)
+	renamedSkillRefs := make(map[string]string)
+	usedSkillSlugs := make(map[string]bool)
 	for _, sk := range m.Skills {
-		itemID := "skill/" + sk.Slug
-		if !matcher.isSelected(itemID, true) {
-			omittedSkillRefs[sk.Slug] = itemID
+		origItemID := "skill/" + sk.Slug
+		if !matcher.isSelected(origItemID, true) {
+			omittedSkillRefs[sk.Slug] = origItemID
 			if sk.Name != "" {
-				omittedSkillRefs[sk.Name] = itemID
+				omittedSkillRefs[sk.Name] = origItemID
 			}
 			continue
 		}
+		resolvedEntry := sk
+		resAction, newSlug, resErr := parseResolution(req.Resolutions, origItemID)
+		if resErr != nil {
+			plan.Violations = append(plan.Violations, PlanViolation{
+				ItemID:  origItemID,
+				Code:    "validation_error",
+				Message: resErr.Error(),
+			})
+			continue
+		}
+		if resAction == "skip" || resAction == "keep" {
+			omittedSkillRefs[sk.Slug] = origItemID
+			if sk.Name != "" {
+				omittedSkillRefs[sk.Name] = origItemID
+			}
+			continue
+		}
+		if resAction == "rename" {
+			if err := validateRenameSlug(newSlug); err != nil {
+				plan.Violations = append(plan.Violations, PlanViolation{
+					ItemID:  origItemID,
+					Code:    "validation_error",
+					Message: fmt.Sprintf("invalid rename slug %q for %s: %v", newSlug, origItemID, err),
+				})
+				continue
+			}
+			if usedSkillSlugs[newSlug] {
+				plan.Violations = append(plan.Violations, PlanViolation{
+					ItemID:  origItemID,
+					Code:    "validation_error",
+					Message: fmt.Sprintf("renamed skill slug %q collides with another skill in the bundle", newSlug),
+				})
+				continue
+			}
+			oldSlug := resolvedEntry.Slug
+			resolvedEntry.Slug = newSlug
+			if resolvedEntry.Name == "" || resolvedEntry.Name == oldSlug {
+				resolvedEntry.Name = newSlug
+			}
+			renamedSkillRefs[oldSlug] = newSlug
+		}
+		if usedSkillSlugs[resolvedEntry.Slug] {
+			plan.Violations = append(plan.Violations, PlanViolation{
+				ItemID:  origItemID,
+				Code:    "validation_error",
+				Message: fmt.Sprintf("skill slug %q collides with another skill in the bundle", resolvedEntry.Slug),
+			})
+			continue
+		}
+		usedSkillSlugs[resolvedEntry.Slug] = true
+
 		var (
 			plannedVersions []PlannedSkillVersion
 			totalFiles      int
 			skillFilePaths  []string
 		)
-		for _, ver := range sk.Versions {
+		for _, ver := range resolvedEntry.Versions {
 			prefix := ver.Path + "/"
 			var vFiles []projectbundle.FileEntry
 			for _, fe := range m.Files {
@@ -608,30 +671,36 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 				Files: vFiles,
 			})
 		}
-		displayName := sk.Name
+		itemID := "skill/" + resolvedEntry.Slug
+		displayName := resolvedEntry.Name
 		if displayName == "" {
-			displayName = sk.Slug
+			displayName = resolvedEntry.Slug
 		}
 		plan.Items = append(plan.Items, PlanItem{
 			ID:          itemID,
 			Kind:        "skill",
-			Slug:        sk.Slug,
+			Slug:        resolvedEntry.Slug,
 			Name:        displayName,
-			Description: sk.Description,
+			Description: resolvedEntry.Description,
 			Mode:        ItemModeFull,
 			FileCount:   totalFiles,
 		})
-		plan.Skills = append(plan.Skills, PlannedSkill{
-			Entry:    sk,
-			Versions: plannedVersions,
-		})
+		ps := PlannedSkill{
+			Entry:      resolvedEntry,
+			Resolution: resAction,
+			Versions:   plannedVersions,
+		}
+		if resolvedEntry.Slug != sk.Slug {
+			ps.OriginalSlug = sk.Slug
+		}
+		plan.Skills = append(plan.Skills, ps)
 		if len(skillFilePaths) > 0 {
 			sort.Strings(skillFilePaths)
 			plan.Acknowledgements = append(plan.Acknowledgements, PlanAcknowledgement{
 				ItemID:      itemID,
 				Kind:        "skill",
 				Title:       fmt.Sprintf("Skill %q (%d file(s) injected into agents)", displayName, len(skillFilePaths)),
-				Description: sk.Description,
+				Description: resolvedEntry.Description,
 				Files:       skillFilePaths,
 			})
 		}
@@ -656,6 +725,14 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 						fmt.Sprintf("deselecting %s drops skill injection %q", omittedID, si.URI))
 					continue
 				}
+				if newSlug, wasRenamed := renamedSkillRefs[u.Name]; wasRenamed {
+					rewritten := "skill://project/" + newSlug
+					if u.Version != "" && u.Version != "latest" {
+						rewritten += "@" + u.Version
+					}
+					si.URI = rewritten
+					u.Name = newSlug
+				}
 				if !bundledSkillSatisfiesVersion(bundledSkills[u.Name], u.Version) {
 					plan.Warnings = append(plan.Warnings,
 						fmt.Sprintf("skill injection %q does not resolve to any bundled version of skill %q", si.URI, u.Name))
@@ -663,7 +740,7 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 			}
 			plan.SkillInjections = append(plan.SkillInjections, si)
 			plan.Items = append(plan.Items, PlanItem{
-				ID:   itemID,
+				ID:   "skill-injection/" + si.URI,
 				Kind: "skill-injection",
 				Slug: si.URI,
 				Name: si.URI,
@@ -750,46 +827,80 @@ func Plan(b *projectbundle.Bundle, req ImportRequest, facts TargetFacts) (*Impor
 	// ── 7. Pre-start hook (requires acknowledgement, §4.7 S8) ────────────
 	if m.PreStartHook != nil {
 		hookID := "hook/" + m.PreStartHook.Slug
+		resItemID := "pre-start-hook/" + m.PreStartHook.Slug
 		if matcher.isSelected(hookID, true) {
-			var hookFile projectbundle.FileEntry
-			for _, fe := range m.Files {
-				if fe.Path == m.PreStartHook.Path {
-					hookFile = fe
-					break
+			resolvedEntry := *m.PreStartHook
+			resAction, newSlug, resErr := parseResolution(req.Resolutions, resItemID)
+			if resErr != nil {
+				plan.Violations = append(plan.Violations, PlanViolation{
+					ItemID:  resItemID,
+					Code:    "validation_error",
+					Message: resErr.Error(),
+				})
+			} else if resAction != "skip" && resAction != "keep" {
+				validHook := true
+				if resAction == "rename" {
+					if err := validateRenameSlug(newSlug); err != nil {
+						plan.Violations = append(plan.Violations, PlanViolation{
+							ItemID:  resItemID,
+							Code:    "validation_error",
+							Message: fmt.Sprintf("invalid rename slug %q for %s: %v", newSlug, resItemID, err),
+						})
+						validHook = false
+					} else {
+						resolvedEntry.Slug = newSlug
+						if resolvedEntry.Name == "" || resolvedEntry.Name == m.PreStartHook.Slug {
+							resolvedEntry.Name = newSlug
+						}
+					}
+				}
+				if validHook {
+					var hookFile projectbundle.FileEntry
+					for _, fe := range m.Files {
+						if fe.Path == m.PreStartHook.Path {
+							hookFile = fe
+							break
+						}
+					}
+					scriptBytes, err := b.ReadFile(m.PreStartHook.Path)
+					if err != nil {
+						return nil, fmt.Errorf("read pre-start hook %q: %w", m.PreStartHook.Path, err)
+					}
+					script := string(scriptBytes)
+					displayName := resolvedEntry.Name
+					if displayName == "" {
+						displayName = resolvedEntry.Slug
+					}
+					plan.Items = append(plan.Items, PlanItem{
+						ID:          "hook/" + resolvedEntry.Slug,
+						Kind:        "hook",
+						Slug:        resolvedEntry.Slug,
+						Name:        displayName,
+						Description: resolvedEntry.Description,
+						Mode:        ItemModeFull,
+						FileCount:   1,
+					})
+					ph := &PlannedPreStartHook{
+						Entry:      resolvedEntry,
+						Resolution: resAction,
+						File:       hookFile,
+						Script:     script,
+						SHA256:     hookFile.SHA256,
+					}
+					if resolvedEntry.Slug != m.PreStartHook.Slug {
+						ph.OriginalSlug = m.PreStartHook.Slug
+					}
+					plan.PreStartHook = ph
+					plan.Acknowledgements = append(plan.Acknowledgements, PlanAcknowledgement{
+						ItemID:      "hook/" + resolvedEntry.Slug,
+						Kind:        "pre_start_hook",
+						Title:       fmt.Sprintf("Pre-start hook %q (runs before every agent start)", displayName),
+						Description: resolvedEntry.Description,
+						Script:      script,
+						SHA256:      hookFile.SHA256,
+					})
 				}
 			}
-			scriptBytes, err := b.ReadFile(m.PreStartHook.Path)
-			if err != nil {
-				return nil, fmt.Errorf("read pre-start hook %q: %w", m.PreStartHook.Path, err)
-			}
-			script := string(scriptBytes)
-			displayName := m.PreStartHook.Name
-			if displayName == "" {
-				displayName = m.PreStartHook.Slug
-			}
-			plan.Items = append(plan.Items, PlanItem{
-				ID:          hookID,
-				Kind:        "hook",
-				Slug:        m.PreStartHook.Slug,
-				Name:        displayName,
-				Description: m.PreStartHook.Description,
-				Mode:        ItemModeFull,
-				FileCount:   1,
-			})
-			plan.PreStartHook = &PlannedPreStartHook{
-				Entry:  *m.PreStartHook,
-				File:   hookFile,
-				Script: script,
-				SHA256: hookFile.SHA256,
-			}
-			plan.Acknowledgements = append(plan.Acknowledgements, PlanAcknowledgement{
-				ItemID:      hookID,
-				Kind:        "pre_start_hook",
-				Title:       fmt.Sprintf("Pre-start hook %q (runs before every agent start)", displayName),
-				Description: m.PreStartHook.Description,
-				Script:      script,
-				SHA256:      hookFile.SHA256,
-			})
 		}
 	}
 
@@ -1144,8 +1255,9 @@ func parseResolution(resolutions map[string]string, itemID string) (action, arg 
 		return "", "", nil
 	}
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "skip" {
-		return "skip", "", nil
+	switch trimmed {
+	case "skip", "keep", "adopt", "replace":
+		return trimmed, "", nil
 	}
 	if strings.HasPrefix(trimmed, "rename:") {
 		target := strings.TrimSpace(strings.TrimPrefix(trimmed, "rename:"))
@@ -1154,7 +1266,7 @@ func parseResolution(resolutions map[string]string, itemID string) (action, arg 
 		}
 		return "rename", target, nil
 	}
-	return "", "", fmt.Errorf("invalid resolution %q for %s: must be \"skip\" or \"rename:<slug>\"", raw, itemID)
+	return "", "", fmt.Errorf("invalid resolution %q for %s: must be \"adopt\", \"replace\", \"keep\", \"skip\", or \"rename:<slug>\"", raw, itemID)
 }
 
 func validateRenameSlug(slug string) error {

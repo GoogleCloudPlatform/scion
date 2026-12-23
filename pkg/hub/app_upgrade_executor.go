@@ -838,8 +838,12 @@ func (s *Server) buildUpgradeFacts(
 	}
 	currentEnv := make(map[string]projecttransfer.ExistingEnvVar, len(envList))
 	for _, ev := range envList {
+		val := ev.Value
+		if ev.Sensitive {
+			val = ""
+		}
 		currentEnv[ev.Key] = projecttransfer.ExistingEnvVar{
-			Value:     ev.Value,
+			Value:     val,
 			ManagedBy: ev.ManagedBy,
 			Sensitive: ev.Sensitive,
 		}
@@ -855,9 +859,10 @@ func (s *Server) buildUpgradeFacts(
 	existingTemplates := make([]projecttransfer.ExistingRow, 0, len(tmplRes.Items))
 	for _, t := range tmplRes.Items {
 		existingTemplates = append(existingTemplates, projecttransfer.ExistingRow{
-			Slug:      t.Slug,
-			AppSlug:   t.AppSlug,
-			ManagedBy: t.ManagedBy,
+			Slug:        t.Slug,
+			AppSlug:     t.AppSlug,
+			ManagedBy:   t.ManagedBy,
+			ContentHash: hashStoreTemplateFiles(t.Files),
 		})
 	}
 
@@ -871,9 +876,10 @@ func (s *Server) buildUpgradeFacts(
 	existingHCs := make([]projecttransfer.ExistingRow, 0, len(hcRes.Items))
 	for _, hc := range hcRes.Items {
 		existingHCs = append(existingHCs, projecttransfer.ExistingRow{
-			Slug:      hc.Slug,
-			AppSlug:   hc.AppSlug,
-			ManagedBy: hc.ManagedBy,
+			Slug:        hc.Slug,
+			AppSlug:     hc.AppSlug,
+			ManagedBy:   hc.ManagedBy,
+			ContentHash: hashStoreTemplateFiles(hc.Files),
 		})
 	}
 
@@ -886,10 +892,24 @@ func (s *Server) buildUpgradeFacts(
 	}
 	existingSkills := make([]projecttransfer.ExistingRow, 0, len(skillRes.Items))
 	for _, sk := range skillRes.Items {
+		var skillHash string
+		if sk.ManagedBy != store.ManagedByApp {
+			if vRes, vErr := s.store.ListSkillVersions(ctx, sk.ID, store.SkillVersionFilter{}, store.ListOptions{Limit: 1000}); vErr == nil && vRes != nil {
+				vers := make([]projecttransfer.SkillVersionHash, 0, len(vRes.Items))
+				for _, v := range vRes.Items {
+					vers = append(vers, projecttransfer.SkillVersionHash{
+						Version: v.Version,
+						Files:   storeTemplateFilesToHashes(v.Files),
+					})
+				}
+				skillHash = projecttransfer.HashSkillVersions(vers)
+			}
+		}
 		existingSkills = append(existingSkills, projecttransfer.ExistingRow{
-			Slug:      sk.Slug,
-			AppSlug:   sk.AppSlug,
-			ManagedBy: sk.ManagedBy,
+			Slug:        sk.Slug,
+			AppSlug:     sk.AppSlug,
+			ManagedBy:   sk.ManagedBy,
+			ContentHash: skillHash,
 		})
 	}
 
@@ -899,15 +919,22 @@ func (s *Server) buildUpgradeFacts(
 	}
 	existingHooks := make([]projecttransfer.ExistingRow, 0, len(hooks))
 	for _, h := range hooks {
+		sum := sha256.Sum256([]byte(h.Script))
 		existingHooks = append(existingHooks, projecttransfer.ExistingRow{
-			Slug:      h.Slug,
-			AppSlug:   h.AppSlug,
-			ManagedBy: h.ManagedBy,
+			Slug:        h.Slug,
+			AppSlug:     h.AppSlug,
+			ManagedBy:   h.ManagedBy,
+			ContentHash: hex.EncodeToString(sum[:]),
+			Active:      h.Status == store.ProjectPreStartHookStatusActive,
 		})
 	}
 
-	sharedDirNames := make([]string, 0, len(project.SharedDirs))
-	for _, sd := range project.SharedDirs {
+	effectiveSharedDirs := project.SharedDirs
+	if len(effectiveSharedDirs) == 0 {
+		effectiveSharedDirs = s.defaultProjectSharedDirs()
+	}
+	sharedDirNames := make([]string, 0, len(effectiveSharedDirs))
+	for _, sd := range effectiveSharedDirs {
 		if sd.Name != "" {
 			sharedDirNames = append(sharedDirNames, sd.Name)
 		}
@@ -1813,6 +1840,22 @@ func execChangeFlags(changes []projecttransfer.ExecChange) (hookChanged, binChan
 		}
 	}
 	return hookChanged, binChanged
+}
+
+func storeTemplateFilesToHashes(files []store.TemplateFile) []projecttransfer.RelativeFileHash {
+	out := make([]projecttransfer.RelativeFileHash, 0, len(files))
+	for _, f := range files {
+		out = append(out, projecttransfer.RelativeFileHash{
+			Path:   f.Path,
+			Mode:   f.Mode,
+			SHA256: f.Hash,
+		})
+	}
+	return out
+}
+
+func hashStoreTemplateFiles(files []store.TemplateFile) string {
+	return projecttransfer.HashRelativeFiles(storeTemplateFilesToHashes(files))
 }
 
 // validateAppRef validates a user-supplied git ref (branch, tag, or commit SHA)

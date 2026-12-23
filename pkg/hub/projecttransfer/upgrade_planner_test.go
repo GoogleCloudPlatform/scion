@@ -520,3 +520,233 @@ templates:
 		}
 	})
 }
+
+func TestPlanUpgrade_AttachResolutionsAndSecurity(t *testing.T) {
+	files := map[string]string{
+		"scion-project.yaml": `apiVersion: scion.dev/v1alpha2
+kind: ProjectTemplateBundle
+metadata:
+  name: attach-app
+  version: 1.0.0
+application:
+  mountName: attach-app
+harnessConfigs:
+  - slug: app-hc
+    path: harness-configs/app-hc
+templates:
+  - slug: app-tpl
+    path: templates/app-tpl
+skills:
+  - slug: app-skill
+    versions:
+      - version: 1.0.0
+        path: skills/app-skill/1.0.0
+skillInjections:
+  - uri: skill://project/app-skill@1.0.0
+    as: app-skill
+preStartHook:
+  slug: app-hook
+  path: hooks/pre-start/app-hook.sh
+envVars:
+  - key: PLAIN_VAR
+    value: from-app
+  - key: SECRET_VAR
+    value: placeholder
+settings:
+  defaultMaxTurns: 25
+  maxAgentRole: full
+`,
+		"harness-configs/app-hc/config.yaml": "harness: claude\n",
+		"templates/app-tpl/scion-agent.yaml": "default_harness_config: app-hc\n",
+		"skills/app-skill/1.0.0/SKILL.md":    "# App Skill\n",
+		"hooks/pre-start/app-hook.sh":        "#!/bin/sh\necho app-hook\n",
+	}
+	bundle, idx := buildSourceAppFixture(t, files, nil)
+	filesByPath := fileMapByPath(idx.All)
+	tplHash := dirContentHash("templates/app-tpl", filesByPath)
+	hookSHA := filesByPath["hooks/pre-start/app-hook.sh"].SHA256
+
+	t.Run("EmptyProjectAttach", func(t *testing.T) {
+		plan, err := PlanUpgrade(nil, projectbundle.Index{}, bundle, idx, UpgradeFacts{
+			HubMaxRole: "baseline",
+		})
+		if err != nil {
+			t.Fatalf("PlanUpgrade: %v", err)
+		}
+		if len(plan.Conflicts) != 0 || len(plan.Violations) != 0 {
+			t.Fatalf("unexpected blockers: conflicts=%+v violations=%+v", plan.Conflicts, plan.Violations)
+		}
+		// Role ceiling clamping: full -> baseline.
+		foundClamped := false
+		for _, sm := range plan.Settings {
+			if sm.Key == "maxAgentRole" && sm.Effective == "baseline" {
+				foundClamped = true
+			}
+		}
+		if !foundClamped {
+			t.Fatalf("expected maxAgentRole clamped to baseline, got %+v", plan.Settings)
+		}
+	})
+
+	t.Run("AdoptExactMatchVsMismatch", func(t *testing.T) {
+		// Matching hash -> adopt succeeds.
+		plan, err := PlanUpgrade(nil, projectbundle.Index{}, bundle, idx, UpgradeFacts{
+			ExistingTemplates: []ExistingRow{{Slug: "app-tpl", ContentHash: tplHash}},
+			Resolutions:       map[string]string{"template/app-tpl": "adopt"},
+		})
+		if err != nil {
+			t.Fatalf("PlanUpgrade: %v", err)
+		}
+		if len(plan.Conflicts) != 0 || len(plan.Violations) != 0 {
+			t.Fatalf("expected clean adopt, got conflicts=%+v violations=%+v", plan.Conflicts, plan.Violations)
+		}
+		foundAdopt := false
+		for _, ic := range plan.Items {
+			if ic.Kind == "template" && ic.Slug == "app-tpl" && ic.Op == ItemOpAdopt {
+				foundAdopt = true
+			}
+		}
+		if !foundAdopt {
+			t.Fatalf("expected ItemOpAdopt for template/app-tpl, got %+v", plan.Items)
+		}
+
+		// Mismatched hash -> adopt rejected with violation.
+		planBad, err := PlanUpgrade(nil, projectbundle.Index{}, bundle, idx, UpgradeFacts{
+			ExistingTemplates: []ExistingRow{{Slug: "app-tpl", ContentHash: "deadbeef"}},
+			Resolutions:       map[string]string{"template/app-tpl": "adopt"},
+		})
+		if err != nil {
+			t.Fatalf("PlanUpgrade mismatch: %v", err)
+		}
+		if len(planBad.Violations) == 0 {
+			t.Fatalf("expected violation when adopting mismatched template")
+		}
+	})
+
+	t.Run("SkillRenameRewritesSkillInjection", func(t *testing.T) {
+		plan, err := PlanUpgrade(nil, projectbundle.Index{}, bundle, idx, UpgradeFacts{
+			ExistingSkills: []ExistingRow{{Slug: "app-skill"}},
+			Resolutions:    map[string]string{"skill/app-skill": "rename:app-skill-v2"},
+		})
+		if err != nil {
+			t.Fatalf("PlanUpgrade: %v", err)
+		}
+		if len(plan.Conflicts) != 0 || len(plan.Violations) != 0 {
+			t.Fatalf("unexpected blockers: conflicts=%+v violations=%+v", plan.Conflicts, plan.Violations)
+		}
+		if len(plan.ImportPlan.SkillInjections) != 1 || plan.ImportPlan.SkillInjections[0].URI != "skill://project/app-skill-v2@1.0.0" {
+			t.Fatalf("expected rewritten skill injection URI, got %+v", plan.ImportPlan.SkillInjections)
+		}
+	})
+
+	t.Run("ActiveDifferentSlugHookConflictAndExecChanges", func(t *testing.T) {
+		// Unresolved active user hook with different slug -> conflict with [replace, keep] (no rename).
+		plan, err := PlanUpgrade(nil, projectbundle.Index{}, bundle, idx, UpgradeFacts{
+			ExistingPreStartHooks: []ExistingRow{{Slug: "user-hook", Active: true}},
+		})
+		if err != nil {
+			t.Fatalf("PlanUpgrade: %v", err)
+		}
+		if len(plan.Conflicts) != 1 || plan.Conflicts[0].Kind != "pre-start-hook" {
+			t.Fatalf("expected pre-start-hook conflict, got %+v", plan.Conflicts)
+		}
+		if len(plan.Conflicts[0].Options) != 2 || plan.Conflicts[0].Options[0] != "replace" || plan.Conflicts[0].Options[1] != "keep" {
+			t.Fatalf("unexpected hook conflict options: %+v", plan.Conflicts[0].Options)
+		}
+
+		// Resolved with keep -> pre_start_hook omitted from ExecutableChanges.
+		planKeep, err := PlanUpgrade(nil, projectbundle.Index{}, bundle, idx, UpgradeFacts{
+			ExistingPreStartHooks: []ExistingRow{{Slug: "user-hook", Active: true}},
+			Resolutions:           map[string]string{"pre-start-hook/app-hook": "keep"},
+		})
+		if err != nil {
+			t.Fatalf("PlanUpgrade keep: %v", err)
+		}
+		if len(planKeep.Conflicts) != 0 {
+			t.Fatalf("expected no conflicts on keep, got %+v", planKeep.Conflicts)
+		}
+		for _, ec := range planKeep.ExecutableChanges {
+			if ec.Kind == "pre_start_hook" {
+				t.Fatalf("expected pre_start_hook omitted from ExecutableChanges on keep, got %+v", planKeep.ExecutableChanges)
+			}
+		}
+
+		// Resolved with adopt on same-slug hook -> pre_start_hook STILL emitted in ExecutableChanges (SEC-4).
+		planAdopt, err := PlanUpgrade(nil, projectbundle.Index{}, bundle, idx, UpgradeFacts{
+			ExistingPreStartHooks: []ExistingRow{{Slug: "app-hook", ContentHash: hookSHA, Active: false}},
+			Resolutions:           map[string]string{"pre-start-hook/app-hook": "adopt"},
+		})
+		if err != nil {
+			t.Fatalf("PlanUpgrade adopt: %v", err)
+		}
+		if len(planAdopt.Conflicts) != 0 || len(planAdopt.Violations) != 0 {
+			t.Fatalf("unexpected blockers on hook adopt: conflicts=%+v violations=%+v", planAdopt.Conflicts, planAdopt.Violations)
+		}
+		hasHookExec := false
+		for _, ec := range planAdopt.ExecutableChanges {
+			if ec.Kind == "pre_start_hook" {
+				hasHookExec = true
+			}
+		}
+		if !hasHookExec {
+			t.Fatalf("expected pre_start_hook in ExecutableChanges on adopt (SEC-4), got %+v", planAdopt.ExecutableChanges)
+		}
+	})
+
+	t.Run("SensitiveEnvVarRedactedAndProtected", func(t *testing.T) {
+		plan, err := PlanUpgrade(nil, projectbundle.Index{}, bundle, idx, UpgradeFacts{
+			CurrentEnvVars: map[string]ExistingEnvVar{
+				"SECRET_VAR": {Value: "super-secret-value", Sensitive: true},
+				"PLAIN_VAR":  {Value: "user-val", Sensitive: false},
+			},
+			Resolutions: map[string]string{
+				"env-var/SECRET_VAR": "replace",
+				"env-var/PLAIN_VAR":  "replace",
+			},
+		})
+		if err != nil {
+			t.Fatalf("PlanUpgrade: %v", err)
+		}
+		// Must reject replace on sensitive env var.
+		foundSecViolation := false
+		for _, v := range plan.Violations {
+			if v.ItemID == "env-var/SECRET_VAR" {
+				foundSecViolation = true
+			}
+		}
+		if !foundSecViolation {
+			t.Fatalf("expected violation rejecting replace on sensitive env var, got %+v", plan.Violations)
+		}
+		// Sensitive value must never appear in EnvValues.
+		for _, sm := range plan.EnvValues {
+			if sm.Key == "SECRET_VAR" {
+				if sm.Current != "" || sm.Effective != "" || sm.Outcome != MergeOutcomeKeepOverride {
+					t.Fatalf("sensitive env var leaked or not kept: %+v", sm)
+				}
+			}
+			if sm.Key == "PLAIN_VAR" {
+				if sm.Outcome != MergeOutcomeFollow || sm.Effective != "from-app" {
+					t.Fatalf("expected PLAIN_VAR replaced, got %+v", sm)
+				}
+			}
+		}
+	})
+
+	t.Run("MountCollisionViolation", func(t *testing.T) {
+		plan, err := PlanUpgrade(nil, projectbundle.Index{}, bundle, idx, UpgradeFacts{
+			SharedDirNames: []string{"attach-app"},
+		})
+		if err != nil {
+			t.Fatalf("PlanUpgrade: %v", err)
+		}
+		found := false
+		for _, v := range plan.Violations {
+			if v.Code == "app_mount_name_conflict" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected app_mount_name_conflict violation, got %+v", plan.Violations)
+		}
+	})
+}
