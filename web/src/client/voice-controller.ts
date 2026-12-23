@@ -1847,6 +1847,10 @@ export class VoiceController {
 
     this.removeCardFromOfferNotices(messageId);
 
+    // Mic-off replay has no capture path that created the AudioContext inside this
+    // gesture; unlock it now, before the reply frames arrive seconds later.
+    this.audioEngine.unlockPlayback?.();
+
     if (this.isCaptureBlockingPlayback()) {
       this.setCardPlayState(messageId, {
         phase: 'refused_capture',

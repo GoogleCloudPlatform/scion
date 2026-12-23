@@ -72,6 +72,12 @@ export interface VoiceAudioEngine {
    * dry after audio was playing (includes normal end; the controller classifies it).
    */
   setUnderrunListener?(listener: ((generation?: number) => void) | null): void;
+  /**
+   * Optional: called synchronously inside a user gesture (e.g. a reply-card Play tap)
+   * so the playback AudioContext is created/resumed while autoplay policy allows it.
+   * Must not throw and never awaits; failures surface later via enqueuePlaybackFrame.
+   */
+  unlockPlayback?(): void;
   /** Immediately flushes queued playback audio and advances the generation floor. */
   flushPlayback(minGeneration: number): void;
   /** Releases AudioContext and worklet nodes (used on account teardown / unload). */
@@ -110,6 +116,12 @@ export function classifyMediaError(err: unknown): VoiceAudioError {
     'unsupported_hardware',
     err instanceof Error ? err.message : 'Unable to access microphone.'
   );
+}
+
+/** iOS Safari reports `interrupted` (not `suspended`) after audio-session interruptions. */
+function needsResume(ctx: AudioContext): boolean {
+  const state = ctx.state as string;
+  return state === 'suspended' || state === 'interrupted';
 }
 
 export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
@@ -253,6 +265,21 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
     );
   }
 
+  unlockPlayback(): void {
+    if (typeof AudioContext === 'undefined') return;
+    try {
+      if (!this.audioCtx || this.audioCtx.state === 'closed') {
+        this.audioCtx = new AudioContext();
+        this.workletLoadPromise = null;
+      }
+      if (needsResume(this.audioCtx)) {
+        void this.audioCtx.resume().catch(() => undefined);
+      }
+    } catch {
+      // Best-effort; the enqueue path reports real failures.
+    }
+  }
+
   setUnderrunListener(listener: ((generation?: number) => void) | null): void {
     this.onUnderrunCallback = listener;
   }
@@ -293,10 +320,12 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
         'This browser does not support Web Audio playback/capture (AudioContext unavailable).'
       );
     }
-    if (!this.audioCtx) {
+    if (!this.audioCtx || this.audioCtx.state === 'closed') {
       this.audioCtx = new AudioContext();
+      this.workletLoadPromise = null;
+      this.playbackNode = null;
     }
-    if (this.audioCtx.state === 'suspended') {
+    if (needsResume(this.audioCtx)) {
       await this.audioCtx.resume();
     }
     if (!this.audioCtx.audioWorklet) {

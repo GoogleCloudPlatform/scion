@@ -55,6 +55,7 @@ export class CountingAudioEngine implements VoiceAudioEngine {
   workletStarts = 0;
   workletStops = 0;
   playbackFrames = 0;
+  unlockCalls = 0;
   flushedMinGenerations: number[] = [];
   emitPcm: ((pcm: Uint8Array) => void) | null = null;
   acquireImpl: (() => Promise<MediaStream>) | null = null;
@@ -88,6 +89,9 @@ export class CountingAudioEngine implements VoiceAudioEngine {
   enqueuePlaybackFrame(): Promise<void> {
     this.playbackFrames++;
     return Promise.resolve();
+  }
+  unlockPlayback(): void {
+    this.unlockCalls++;
   }
   setUnderrunListener(): void {}
   flushPlayback(minGeneration: number): void {
