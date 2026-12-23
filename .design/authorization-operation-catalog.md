@@ -91,6 +91,7 @@
 - [project.import](#projectimport) — Preview (dryRun) or import a portable .scion-project.tgz template bundle into a new project owned by the caller. Requires hub project.create and project-owner grant coverage; a scoped token also needs the project:import selector; asTemplate additionally requires hub project.clone; importing a pre-start hook additionally requires an interactive session credential and hub project.manage_pre_start_hooks (scoped tokens are refused); user identities only (404 while project.template_bundles is off)
 - [project.import.checklist](#projectimportchecklist) — Re-derive the post-import setup checklist (missing required secrets, sensitive env declarations, and unmet Hub requirements) for an imported project (404 while project.template_bundles is off)
 - [project.app.get](#projectappget) — Read the Scion Application binding and snapshot metadata for a project (human-only; 404 while project.applications or project.template_bundles is off)
+- [project.app.attach](#projectappattach) — Plan or apply a Scion Application late-bind attach onto an unbound project (human-only; 404 while project.applications or project.template_bundles is off)
 - [project.app.upgrade](#projectappupgrade) — Plan or apply a Scion Application upgrade on a bound project (human-only; 404 while project.applications or project.template_bundles is off)
 - [project.app.rollback](#projectapprollback) — Plan or apply a Scion Application rollback from retained binding history (human-only; 404 while project.applications or project.template_bundles is off)
 - [project.app.detach](#projectappdetach) — Detach a Scion Application binding from a project, clearing managed_by on all app rows in one transaction (human-only; 404 while project.applications or project.template_bundles is off)
@@ -4137,6 +4138,47 @@
 
 - `pkg/hub/authzop:TestCatalogValidation`
 - `pkg/hub:TestProjectApp_InstallAndGuards_P81`
+
+---
+
+## project.app.attach
+
+**Domain:** project
+
+**Description:** Plan or apply a Scion Application late-bind attach onto an unbound project (human-only; 404 while project.applications or project.template_bundles is off)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/projects/{id}/app/attach` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit` (target `project_path`; boundaries `project`, `hub`; pinned by `TestProjectApp_Attach_P12579`)
+
+**Base Permission:** `project.update`
+
+**Resource Resolver:** project-from-url
+
+**Effects:** `update-resource`
+
+### Audit
+
+- **Event Type:** `project.app.attach`
+- **Context Fields:** actor_id, project_id
+- **After Fields:** to_commit, to_digest, hook_changed, bin_changed
+- **Atomic:** No
+- **Non-Atomic Justification:** Structured slog audit event emitted immediately after CAS binding commit (matching project.import and project.app.upgrade).
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub/authzop:TestCatalogValidation`
+- `pkg/hub:TestProjectApp_Attach_P12579`
 
 ---
 

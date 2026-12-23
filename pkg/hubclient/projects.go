@@ -71,6 +71,10 @@ type ProjectService interface {
 	// projectID (GET /api/v1/projects/{id}/app).
 	GetApp(ctx context.Context, projectID string) (*ProjectAppResponse, error)
 
+	// AttachApp previews (dryRun=true) or applies a late-bind attach of a Scion
+	// Application onto an existing unbound project (POST /api/v1/projects/{id}/app/attach).
+	AttachApp(ctx context.Context, projectID string, req *ProjectAppAttachRequest) (*ProjectAppUpgradeResponse, error)
+
 	// UpgradeApp previews (dryRun=true) or applies an upgrade of the project's
 	// bound Scion Application (POST /api/v1/projects/{id}/app/upgrade).
 	UpgradeApp(ctx context.Context, projectID string, req *ProjectAppUpgradeRequest) (*ProjectAppUpgradeResponse, error)

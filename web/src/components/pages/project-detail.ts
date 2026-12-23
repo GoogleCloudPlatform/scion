@@ -676,6 +676,15 @@ export class ScionPageProjectDetail extends LitElement {
   private appBindingCardLoaded = false;
 
   @state()
+  private projectAppBound = false;
+
+  @state()
+  private attachDialogOpen = false;
+
+  @state()
+  private attachDialogLoaded = false;
+
+  @state()
   private exportDialogOpen = false;
 
   @state()
@@ -3979,6 +3988,14 @@ export class ScionPageProjectDetail extends LitElement {
     this.exportDialogOpen = true;
   }
 
+  private async openAttachDialog(): Promise<void> {
+    if (!this.attachDialogLoaded) {
+      await import('../shared/project-app-diff-dialog.js');
+      this.attachDialogLoaded = true;
+    }
+    this.attachDialogOpen = true;
+  }
+
   private async handleCloneProject(): Promise<void> {
     if (!this.cloneName.trim()) {
       this.cloneError = 'Project name is required.';
@@ -4200,8 +4217,13 @@ export class ScionPageProjectDetail extends LitElement {
               this.project,
               this.workspaceMigrationFlagEnabled
             );
-            if (!canClone && !canExport && !canMigrate) return nothing;
-            if (canExport && !canClone && !canMigrate) {
+            const canAttachApp =
+              canUpdate &&
+              this.applicationsFlagEnabled &&
+              this.templateBundlesFlagEnabled &&
+              !this.projectAppBound;
+            if (!canClone && !canExport && !canMigrate && !canAttachApp) return nothing;
+            if (canExport && !canClone && !canMigrate && !canAttachApp) {
               return html`
                 <sl-button
                   size="small"
@@ -4213,7 +4235,7 @@ export class ScionPageProjectDetail extends LitElement {
                 </sl-button>
               `;
             }
-            if (canClone && !canExport && !canCreateTemplate && !canMigrate) {
+            if (canClone && !canExport && !canCreateTemplate && !canMigrate && !canAttachApp) {
               return html`
                 <sl-button size="small" @click=${() => this.openCloneDialog()}>
                   <sl-icon slot="prefix" name="copy"></sl-icon>
@@ -4226,9 +4248,21 @@ export class ScionPageProjectDetail extends LitElement {
                 <sl-button slot="trigger" size="small" caret>
                   <sl-icon
                     slot="prefix"
-                    name=${canClone ? 'copy' : canExport ? 'box-arrow-up' : 'git'}
+                    name=${canClone
+                      ? 'copy'
+                      : canExport
+                        ? 'box-arrow-up'
+                        : canAttachApp
+                          ? 'link-45deg'
+                          : 'git'}
                   ></sl-icon>
-                  ${canClone ? 'Clone' : canExport ? 'Export Template' : 'Migrate'}
+                  ${canClone
+                    ? 'Clone'
+                    : canExport
+                      ? 'Export Template'
+                      : canAttachApp
+                        ? 'Attach Application'
+                        : 'Migrate'}
                 </sl-button>
                 <sl-menu>
                   ${canClone
@@ -4247,6 +4281,17 @@ export class ScionPageProjectDetail extends LitElement {
                         >
                           <sl-icon slot="prefix" name="box-arrow-up"></sl-icon>
                           Export Template
+                        </sl-menu-item>
+                      `
+                    : nothing}
+                  ${canAttachApp
+                    ? html`
+                        <sl-menu-item
+                          data-attach-app-item
+                          @click=${() => void this.openAttachDialog()}
+                        >
+                          <sl-icon slot="prefix" name="link-45deg"></sl-icon>
+                          Attach Application…
                         </sl-menu-item>
                       `
                     : nothing}
@@ -4290,6 +4335,9 @@ export class ScionPageProjectDetail extends LitElement {
             <scion-project-app-binding-card
               .projectId=${this.projectId}
               .canUpdate=${can(this.project?._capabilities, 'update')}
+              @app-binding-state=${(e: CustomEvent<{ bound: boolean }>) => {
+                this.projectAppBound = Boolean(e.detail?.bound);
+              }}
               @app-binding-changed=${() => void this.loadData()}
             ></scion-project-app-binding-card>
           `
@@ -4363,6 +4411,27 @@ export class ScionPageProjectDetail extends LitElement {
                 this.exportDialogOpen = false;
               }}
             ></scion-project-export-dialog>
+          `
+        : nothing}
+      ${this.attachDialogLoaded && this.applicationsFlagEnabled && this.templateBundlesFlagEnabled
+        ? html`
+            <scion-project-app-diff-dialog
+              mode="attach"
+              ?open=${this.attachDialogOpen}
+              .projectId=${this.projectId}
+              @close=${() => {
+                this.attachDialogOpen = false;
+              }}
+              @app-binding-applied=${() => {
+                this.attachDialogOpen = false;
+                this.projectAppBound = true;
+                const card = this.shadowRoot?.querySelector('scion-project-app-binding-card') as
+                  | (HTMLElement & { loadBinding?: () => Promise<void> })
+                  | null;
+                void card?.loadBinding?.();
+                void this.loadData();
+              }}
+            ></scion-project-app-diff-dialog>
           `
         : nothing}
       ${this.workspaceMigrationFlagEnabled

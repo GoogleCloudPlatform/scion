@@ -1599,6 +1599,7 @@ func patternOverrides(f idFixtures) map[string]map[string]string {
 		"/api/v1/projects/{id}/jira/verify":                        {"id": f.project},
 		"/api/v1/projects/{id}/members/assignable-roles":           {"id": f.project},
 		"/api/v1/projects/{id}/app":                                {"id": f.project},
+		"/api/v1/projects/{id}/app/attach":                         {"id": f.project},
 		"/api/v1/projects/{id}/app/upgrade":                        {"id": f.project},
 		"/api/v1/projects/{id}/app/rollback":                       {"id": f.project},
 		"/api/v1/projects/{id}/app/detach":                         {"id": f.project},

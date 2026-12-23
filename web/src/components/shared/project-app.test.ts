@@ -622,3 +622,164 @@ describe('scion-project-import-panel (application git mode)', () => {
     ).toBe('success');
   });
 });
+
+describe('scion-project-app-diff-dialog (attach mode)', () => {
+  const originalFetch = globalThis.fetch;
+
+  beforeAll(async () => {
+    await import('./project-app-diff-dialog.js');
+  });
+
+  beforeEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
+  });
+
+  it('previews attach, invalidates plan and resets ack on conflict resolution change, and pins digest/commit on apply', async () => {
+    const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
+    let callCount = 0;
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestUrl(input);
+      const body = parseJsonBody(init?.body);
+      requests.push({ url, body });
+      callCount++;
+      if (callCount === 1) {
+        // First preview returns a conflict and an executable change
+        return Promise.resolve(
+          jsonResponse({
+            dryRun: true,
+            snapshotDigest: SAMPLE_UPGRADE_DRY_RUN.snapshotDigest,
+            sourceCommit: 'deadbeef12345678',
+            plan: {
+              from: { digest: '' },
+              to: {
+                digest: SAMPLE_UPGRADE_DRY_RUN.snapshotDigest,
+                commit: 'deadbeef12345678',
+                version: '1.0.0',
+              },
+              items: [{ kind: 'template', slug: 'worker', op: 'add' }],
+              conflicts: [
+                {
+                  itemId: 'template/worker',
+                  kind: 'template',
+                  slug: 'worker',
+                  reason: 'template "worker" already exists',
+                  options: ['adopt', 'replace', 'keep', 'rename'],
+                },
+              ],
+              executableChanges: [
+                { kind: 'bin', target: 'bin/tool', op: 'add', summary: 'bin/tool added' },
+              ],
+            },
+          })
+        );
+      }
+      // Second preview (after resolving conflict) and apply
+      return Promise.resolve(
+        jsonResponse({
+          dryRun: Boolean(body.dryRun),
+          snapshotDigest: SAMPLE_UPGRADE_DRY_RUN.snapshotDigest,
+          sourceCommit: 'deadbeef12345678',
+          plan: {
+            from: { digest: '' },
+            to: {
+              digest: SAMPLE_UPGRADE_DRY_RUN.snapshotDigest,
+              commit: 'deadbeef12345678',
+              version: '1.0.0',
+            },
+            items: [{ kind: 'template', slug: 'worker', op: 'adopt', resolution: 'adopt' }],
+            executableChanges: [
+              { kind: 'bin', target: 'bin/tool', op: 'add', summary: 'bin/tool added' },
+            ],
+          },
+          binding: body.dryRun ? undefined : { ...SAMPLE_BINDING, revision: 2 },
+        })
+      );
+    }) as unknown as typeof fetch;
+
+    const dialog = document.createElement(
+      'scion-project-app-diff-dialog'
+    ) as ScionProjectAppDiffDialog;
+    dialog.projectId = 'proj-attach-1';
+    dialog.mode = 'attach';
+    dialog.open = true;
+    document.body.append(dialog);
+    await dialog.updateComplete;
+
+    const urlInput = dialog.shadowRoot?.querySelector(
+      '[data-attach-source-url-input]'
+    ) as HTMLElement & {
+      value: string;
+    };
+    urlInput.value = 'https://github.com/acme/demo-app';
+    urlInput.dispatchEvent(new Event('sl-input', { bubbles: true, composed: true }));
+    await dialog.updateComplete;
+
+    (dialog.shadowRoot?.querySelector('[data-preview-attach-btn]') as HTMLElement).click();
+
+    await vi.waitFor(() => {
+      expect(dialog.shadowRoot?.querySelector('[data-plan-conflicts]')).toBeTruthy();
+    });
+
+    // Check executable ack, then change conflict resolution -> must invalidate plan & reset ack (SEC-2)
+    const ack1 = dialog.shadowRoot?.querySelector('[data-exec-ack-checkbox]') as HTMLElement & {
+      checked: boolean;
+    };
+    ack1.checked = true;
+    ack1.dispatchEvent(new Event('sl-change', { bubbles: true, composed: true }));
+    await dialog.updateComplete;
+
+    const select = dialog.shadowRoot?.querySelector(
+      '[data-conflict-select="template/worker"]'
+    ) as HTMLElement & {
+      value: string;
+    };
+    select.value = 'adopt';
+    select.dispatchEvent(new Event('sl-change', { bubbles: true, composed: true }));
+    await dialog.updateComplete;
+
+    // Plan must be cleared and Apply disabled until re-previewed
+    expect(dialog.shadowRoot?.querySelector('[data-executable-changes-section]')).toBeNull();
+    const confirmBtn = dialog.shadowRoot?.querySelector(
+      '[data-confirm-app-diff-btn]'
+    ) as HTMLElement;
+    expect(confirmBtn.hasAttribute('disabled')).toBe(true);
+
+    // Re-preview with the resolution
+    (dialog.shadowRoot?.querySelector('[data-preview-attach-btn]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(dialog.shadowRoot?.querySelector('[data-executable-changes-section]')).toBeTruthy();
+    });
+
+    // Ack must start unchecked after re-preview
+    const ack2 = dialog.shadowRoot?.querySelector('[data-exec-ack-checkbox]') as HTMLElement & {
+      checked: boolean;
+    };
+    expect(ack2.hasAttribute('checked')).toBe(false);
+    expect(confirmBtn.hasAttribute('disabled')).toBe(true);
+
+    ack2.checked = true;
+    ack2.dispatchEvent(new Event('sl-change', { bubbles: true, composed: true }));
+    await dialog.updateComplete;
+
+    expect(confirmBtn.hasAttribute('disabled')).toBe(false);
+    confirmBtn.click();
+
+    await vi.waitFor(() => {
+      expect(requests.length).toBe(3);
+    });
+    expect(requests[2].url).toContain('/api/v1/projects/proj-attach-1/app/attach');
+    expect(requests[2].body).toMatchObject({
+      sourceUrl: 'https://github.com/acme/demo-app',
+      dryRun: false,
+      expectedDigest: SAMPLE_UPGRADE_DRY_RUN.snapshotDigest,
+      expectedSourceCommit: 'deadbeef12345678',
+      acknowledgeExecutableContent: true,
+      resolutions: { 'template/worker': 'adopt' },
+    });
+  });
+});

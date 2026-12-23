@@ -287,3 +287,174 @@ func TestAppBindingStore_CASAndDetachAllKinds(t *testing.T) {
 		t.Errorf("env var still managed after detach: %+v", got)
 	}
 }
+
+func TestSetProjectAppResourceProvenance(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+
+	proj := &store.Project{ID: uuid.NewString(), Name: "prov-proj", Slug: "prov-proj"}
+	otherProj := &store.Project{ID: uuid.NewString(), Name: "other-proj", Slug: "other-proj"}
+	if err := cs.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("CreateProject: %v", err)
+	}
+	if err := cs.CreateProject(ctx, otherProj); err != nil {
+		t.Fatalf("CreateProject other: %v", err)
+	}
+
+	tmpl := &store.Template{
+		ID: uuid.NewString(), Name: "t1", Slug: "t1",
+		Scope: store.TemplateScopeProject, ScopeID: proj.ID, Status: store.TemplateStatusActive,
+	}
+	if err := cs.CreateTemplate(ctx, tmpl); err != nil {
+		t.Fatalf("CreateTemplate: %v", err)
+	}
+	otherTmpl := &store.Template{
+		ID: uuid.NewString(), Name: "t-other", Slug: "t-other",
+		Scope: store.TemplateScopeProject, ScopeID: otherProj.ID, Status: store.TemplateStatusActive,
+	}
+	if err := cs.CreateTemplate(ctx, otherTmpl); err != nil {
+		t.Fatalf("CreateTemplate other: %v", err)
+	}
+	hc := &store.HarnessConfig{
+		ID: uuid.NewString(), Name: "hc1", Slug: "hc1", Harness: "claude",
+		Scope: store.HarnessConfigScopeProject, ScopeID: proj.ID, Status: store.HarnessConfigStatusActive,
+	}
+	if err := cs.CreateHarnessConfig(ctx, hc); err != nil {
+		t.Fatalf("CreateHarnessConfig: %v", err)
+	}
+	sk := &store.Skill{
+		ID: uuid.NewString(), Name: "sk1", Slug: "sk1",
+		Scope: store.SkillScopeProject, ScopeID: proj.ID,
+	}
+	if err := cs.CreateSkill(ctx, sk); err != nil {
+		t.Fatalf("CreateSkill: %v", err)
+	}
+	hook, err := cs.CreateProjectPreStartHook(ctx, &store.ProjectPreStartHook{
+		ID: uuid.NewString(), ProjectID: proj.ID, Name: "h1", Slug: "h1", Script: "#!/bin/sh\necho hi\n",
+	})
+	if err != nil {
+		t.Fatalf("CreateProjectPreStartHook: %v", err)
+	}
+	if err := cs.CreateEnvVar(ctx, &store.EnvVar{
+		ID: uuid.NewString(), Key: "PLAIN_KEY", Value: "v1",
+		Scope: store.ScopeProject, ScopeID: proj.ID, Sensitive: false,
+	}); err != nil {
+		t.Fatalf("CreateEnvVar plain: %v", err)
+	}
+	if err := cs.CreateEnvVar(ctx, &store.EnvVar{
+		ID: uuid.NewString(), Key: "SECRET_KEY", Value: "s1",
+		Scope: store.ScopeProject, ScopeID: proj.ID, Sensitive: true,
+	}); err != nil {
+		t.Fatalf("CreateEnvVar sensitive: %v", err)
+	}
+
+	// 1. Fails when no binding exists.
+	if err := cs.SetProjectAppResourceProvenance(ctx, proj.ID, []store.AppResourceProvenance{
+		{Kind: "template", ID: tmpl.ID},
+	}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("without binding: got %v, want ErrNotFound", err)
+	}
+
+	digest := "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	if _, err := cs.EnsureAppSnapshot(ctx, &store.AppSnapshot{
+		Digest: digest, Name: "app", MountName: "app",
+	}); err != nil {
+		t.Fatalf("EnsureAppSnapshot: %v", err)
+	}
+	binding, err := cs.CreateProjectAppBinding(ctx, &store.ProjectAppBinding{
+		ProjectID: proj.ID, Digest: digest, Name: "app", MountName: "app",
+		ApplyState: store.AppApplyStateOK,
+	})
+	if err != nil {
+		t.Fatalf("CreateProjectAppBinding: %v", err)
+	}
+
+	// 2. Fails when apply_state != "applying".
+	if err := cs.SetProjectAppResourceProvenance(ctx, proj.ID, []store.AppResourceProvenance{
+		{Kind: "template", ID: tmpl.ID},
+	}); !errors.Is(err, store.ErrInvalidInput) {
+		t.Fatalf("with apply_state=ok: got %v, want ErrInvalidInput", err)
+	}
+
+	// Transition to applying.
+	binding.ApplyState = store.AppApplyStateApplying
+	binding, err = cs.UpdateProjectAppBindingCAS(ctx, binding, binding.Revision)
+	if err != nil {
+		t.Fatalf("UpdateProjectAppBindingCAS: %v", err)
+	}
+
+	// 3. Unknown kind fails and rolls back earlier items in the same tx.
+	if err := cs.SetProjectAppResourceProvenance(ctx, proj.ID, []store.AppResourceProvenance{
+		{Kind: "template", ID: tmpl.ID},
+		{Kind: "bogus", ID: uuid.NewString()},
+	}); !errors.Is(err, store.ErrInvalidInput) {
+		t.Fatalf("unknown kind: got %v, want ErrInvalidInput", err)
+	}
+	if got, _ := cs.GetTemplate(ctx, tmpl.ID); got.ManagedBy != "" {
+		t.Fatalf("template was mutated despite rollback: %+v", got)
+	}
+
+	// 4. Cross-project row ID fails (affected != 1 -> ErrNotFound) and rolls back.
+	if err := cs.SetProjectAppResourceProvenance(ctx, proj.ID, []store.AppResourceProvenance{
+		{Kind: "template", ID: tmpl.ID},
+		{Kind: "template", ID: otherTmpl.ID},
+	}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("cross-project template: got %v, want ErrNotFound", err)
+	}
+	if got, _ := cs.GetTemplate(ctx, tmpl.ID); got.ManagedBy != "" {
+		t.Fatalf("template was mutated despite cross-project rollback: %+v", got)
+	}
+
+	// 5. Sensitive env var is refused (SensitiveEQ(false) -> affected == 0 -> ErrNotFound) and rolls back.
+	if err := cs.SetProjectAppResourceProvenance(ctx, proj.ID, []store.AppResourceProvenance{
+		{Kind: "template", ID: tmpl.ID},
+		{Kind: "env-var", Key: "SECRET_KEY"},
+	}); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("sensitive env var: got %v, want ErrNotFound", err)
+	}
+	if got, _ := cs.GetTemplate(ctx, tmpl.ID); got.ManagedBy != "" {
+		t.Fatalf("template was mutated despite sensitive env var rollback: %+v", got)
+	}
+	if got, _ := cs.GetEnvVar(ctx, "SECRET_KEY", store.ScopeProject, proj.ID); got.ManagedBy != "" {
+		t.Fatalf("sensitive env var was marked managed: %+v", got)
+	}
+
+	// 6. Valid batch across all 5 kinds succeeds atomically.
+	if err := cs.SetProjectAppResourceProvenance(ctx, proj.ID, []store.AppResourceProvenance{
+		{Kind: "template", ID: tmpl.ID, AppSlug: "orig-t1"},
+		{Kind: "harness-config", ID: hc.ID, AppSlug: "orig-hc1"},
+		{Kind: "skill", ID: sk.ID, AppSlug: "orig-sk1"},
+		{Kind: "pre-start-hook", ID: hook.ID, AppSlug: "orig-h1"},
+		{Kind: "env-var", Key: "PLAIN_KEY"},
+	}); err != nil {
+		t.Fatalf("SetProjectAppResourceProvenance: %v", err)
+	}
+
+	if got, _ := cs.GetTemplate(ctx, tmpl.ID); got.ManagedBy != store.ManagedByApp || got.AppSlug != "orig-t1" {
+		t.Errorf("template provenance = %+v", got)
+	}
+	if got, _ := cs.GetHarnessConfig(ctx, hc.ID); got.ManagedBy != store.ManagedByApp || got.AppSlug != "orig-hc1" {
+		t.Errorf("harness-config provenance = %+v", got)
+	}
+	if got, _ := cs.GetSkill(ctx, sk.ID); got.ManagedBy != store.ManagedByApp || got.AppSlug != "orig-sk1" {
+		t.Errorf("skill provenance = %+v", got)
+	}
+	if got, _ := cs.GetProjectPreStartHook(ctx, hook.ID, proj.ID); got.ManagedBy != store.ManagedByApp || got.AppSlug != "orig-h1" {
+		t.Errorf("pre-start-hook provenance = %+v", got)
+	}
+	if got, _ := cs.GetEnvVar(ctx, "PLAIN_KEY", store.ScopeProject, proj.ID); got.ManagedBy != store.ManagedByApp {
+		t.Errorf("env-var provenance = %+v", got)
+	}
+
+	// 7. DetachProjectApp clears everything cleanly.
+	if err := cs.DetachProjectApp(ctx, proj.ID, binding.Revision); err != nil {
+		t.Fatalf("DetachProjectApp: %v", err)
+	}
+	if got, _ := cs.GetTemplate(ctx, tmpl.ID); got.ManagedBy != "" || got.AppSlug != "" {
+		t.Errorf("template still managed after detach: %+v", got)
+	}
+	if got, _ := cs.GetEnvVar(ctx, "PLAIN_KEY", store.ScopeProject, proj.ID); got.ManagedBy != "" {
+		t.Errorf("env-var still managed after detach: %+v", got)
+	}
+}
