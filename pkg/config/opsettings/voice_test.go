@@ -288,3 +288,68 @@ func TestLooksLikeRawAPIKey_RejectsOpenAISKPrefix(t *testing.T) {
 		}
 	}
 }
+
+func TestVoiceSettings_Validate_ReplyRenderer(t *testing.T) {
+	// Zero/default settings keep reply renderer unconfigured with no default model.
+	def := DefaultVoiceSettings()
+	if def.ReplyRendererProvider != "" || def.ReplyRendererGeminiModel != "" || def.ReplyRendererOpenAIModel != "" {
+		t.Fatalf("DefaultVoiceSettings() reply renderer fields = (%q, %q, %q), want all empty",
+			def.ReplyRendererProvider, def.ReplyRendererGeminiModel, def.ReplyRendererOpenAIModel)
+	}
+
+	valid := VoiceSettings{
+		Provider:                 "gemini",
+		ReplyRendererProvider:    "  OpenAI ",
+		ReplyRendererGeminiModel: " gemini-2.5-flash-lite ",
+		ReplyRendererOpenAIModel: " gpt-4.1-mini ",
+	}
+	got, err := valid.Validate()
+	if err != nil {
+		t.Fatalf("Validate(reply renderer) unexpected error: %v", err)
+	}
+	if got.ReplyRendererProvider != VoiceProviderOpenAI ||
+		got.ReplyRendererGeminiModel != "gemini-2.5-flash-lite" ||
+		got.ReplyRendererOpenAIModel != "gpt-4.1-mini" {
+		t.Fatalf("Validate(reply renderer) = %+v", got)
+	}
+
+	doc, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if errs := Validate(VoiceSectionName, doc); len(errs) > 0 {
+		t.Fatalf("schema Validate(reply renderer) returned errors: %+v", errs)
+	}
+	parsed, err := ParseVoiceDoc(doc)
+	if err != nil {
+		t.Fatalf("ParseVoiceDoc(reply renderer): %v", err)
+	}
+	if parsed != got {
+		t.Fatalf("ParseVoiceDoc = %+v, want %+v", parsed, got)
+	}
+
+	// Legacy doc without reply_renderer fields parses cleanly with empty defaults.
+	legacy, err := ParseVoiceDoc(json.RawMessage(`{"provider":"gemini","gemini_model":"gemini-4-live"}`))
+	if err != nil {
+		t.Fatalf("ParseVoiceDoc legacy: %v", err)
+	}
+	if legacy.ReplyRendererProvider != "" || legacy.ReplyRendererGeminiModel != "" || legacy.ReplyRendererOpenAIModel != "" {
+		t.Fatalf("legacy reply renderer fields = (%q, %q, %q), want all empty",
+			legacy.ReplyRendererProvider, legacy.ReplyRendererGeminiModel, legacy.ReplyRendererOpenAIModel)
+	}
+
+	// Invalid provider and model identifiers fail closed.
+	for _, badProv := range []string{"anthropic", "local", "fake"} {
+		if _, err := (VoiceSettings{ReplyRendererProvider: badProv}).Validate(); err == nil {
+			t.Errorf("Validate(ReplyRendererProvider=%q) = nil, want error", badProv)
+		}
+	}
+	for _, badModel := range []string{"bad/model", "bad model", "bad?key=1", strings.Repeat("m", VoiceMaxModelLength+1)} {
+		if _, err := (VoiceSettings{ReplyRendererProvider: VoiceProviderGemini, ReplyRendererGeminiModel: badModel}).Validate(); err == nil {
+			t.Errorf("Validate(ReplyRendererGeminiModel=%q) = nil, want error", badModel)
+		}
+		if _, err := (VoiceSettings{ReplyRendererProvider: VoiceProviderOpenAI, ReplyRendererOpenAIModel: badModel}).Validate(); err == nil {
+			t.Errorf("Validate(ReplyRendererOpenAIModel=%q) = nil, want error", badModel)
+		}
+	}
+}
