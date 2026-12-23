@@ -1428,6 +1428,15 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				if proactiveSched != nil {
 					proactiveSched.HandleWake(connCtx, wake)
 					_ = flushOutbound(rec)
+					if !proactiveSched.IsBusy() {
+						workerWG.Add(1)
+						go func() {
+							defer workerWG.Done()
+							if proactiveSched.EvaluateAndSpeak(connCtx) {
+								_ = flushOutbound(rec)
+							}
+						}()
+					}
 				}
 			case <-proactivePollCh:
 				if proactiveSched != nil {

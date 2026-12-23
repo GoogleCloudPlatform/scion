@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
@@ -1550,6 +1551,7 @@ func subscribeVoiceProactiveWakes(s *Server, ownerUserID string) (<-chan hubvoic
 	rawCh, unsub := s.events.Subscribe(subject)
 	out := make(chan hubvoice.ProactiveWakeEvent, 32)
 	done := make(chan struct{})
+	var closeOnce sync.Once
 	go func() {
 		defer close(out)
 		for {
@@ -1573,11 +1575,9 @@ func subscribeVoiceProactiveWakes(s *Server, ownerUserID string) (<-chan hubvoic
 		}
 	}()
 	return out, func() {
-		select {
-		case <-done:
-		default:
+		closeOnce.Do(func() {
 			close(done)
-		}
+		})
 		unsub()
 	}
 }

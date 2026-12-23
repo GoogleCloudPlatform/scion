@@ -37,9 +37,11 @@ const (
 	// eligible for automatic single-item speech before transitioning to catch_up.
 	DefaultProactiveCatchUpWindow = 2 * time.Minute
 
-	// DefaultProactivePollInterval is the scheduler evaluation cadence for
-	// live proactive sessions.
-	DefaultProactivePollInterval = 250 * time.Millisecond
+	// DefaultProactivePollInterval is the fallback scheduler evaluation cadence
+	// for live proactive sessions (wake events trigger evaluation immediately;
+	// idle sessions with no pending updates skip DB polling until a wake or the
+	// maintenance interval elapses).
+	DefaultProactivePollInterval = 1 * time.Second
 
 	// DefaultProactiveMaintenanceInterval throttles periodic expiry and
 	// 2-minute catch-up maintenance write transactions per session.
@@ -137,6 +139,7 @@ type ProactiveScheduler struct {
 	mu                sync.Mutex
 	evaluating        bool
 	lastMaintenanceAt time.Time
+	idleCleanUntil    time.Time
 	activeUpdateID    string
 	activeAttemptID   string
 	activeLeaseGen    int64
@@ -204,6 +207,17 @@ func (s *ProactiveScheduler) IsBusy() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.evaluating || s.activeUpdateID != ""
+}
+
+// MarkDirty clears the idle no-pending-updates fast-path backoff so the next
+// evaluation immediately checks the store (called on wake events).
+func (s *ProactiveScheduler) MarkDirty() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.idleCleanUntil = time.Time{}
+	s.mu.Unlock()
 }
 
 func (s *ProactiveScheduler) clearActiveLocked() (updateID, attemptID string, leaseGen int64) {
@@ -303,9 +317,13 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 
 	now := s.now()
 
-	// Throttle periodic expiry and 2-minute catch-up maintenance write
-	// transactions so idle polling does not open write transactions every tick.
+	// Fast-path: when a recent poll observed zero pending updates and no wake
+	// event has arrived since, skip all DB queries until idleCleanUntil elapses.
 	s.mu.Lock()
+	if !s.idleCleanUntil.IsZero() && now.Before(s.idleCleanUntil) {
+		s.mu.Unlock()
+		return false
+	}
 	runMaintenance := s.lastMaintenanceAt.IsZero() || now.Sub(s.lastMaintenanceAt) >= s.maintenanceInterval
 	if runMaintenance {
 		s.lastMaintenanceAt = now
@@ -372,7 +390,13 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 
 	// Candidate selection: oldest pending open updates within 2-minute window.
 	candidates, err := s.store.ListPendingUpdatesForSpeech(ctx, s.userID, 10)
-	if err != nil || len(candidates) == 0 {
+	if err != nil {
+		return false
+	}
+	if len(candidates) == 0 {
+		s.mu.Lock()
+		s.idleCleanUntil = now.Add(s.maintenanceInterval)
+		s.mu.Unlock()
 		return false
 	}
 
@@ -582,6 +606,8 @@ func (s *ProactiveScheduler) HandleWake(ctx context.Context, evt ProactiveWakeEv
 	if s == nil || s.store == nil || s.rec == nil || s.rec.Session == nil {
 		return
 	}
+
+	s.MarkDirty()
 
 	s.mu.Lock()
 	activeUID := s.activeUpdateID

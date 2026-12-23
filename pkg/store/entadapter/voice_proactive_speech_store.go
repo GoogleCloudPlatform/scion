@@ -137,28 +137,25 @@ func (s *VoiceProactiveStore) CheckRateBudget(ctx context.Context, ownerUserID s
 	if err := drv.DB().QueryRowContext(ctx, s.dbNowMsQuery()).Scan(&dbNowMs); err != nil {
 		return false, fmt.Errorf("voice proactive store: read db clock: %w", err)
 	}
-	shortCount, err := s.client.VoiceProactiveRateEvent.Query().
-		Where(
-			voiceproactiverateevent.OwnerUserIDEQ(ownerUID),
-			voiceproactiverateevent.ClaimedAtMsGT(dbNowMs-proactiveRateWindowShortMs),
-		).
-		Count(ctx)
-	if err != nil {
-		return false, mapError(err)
-	}
-	if shortCount >= proactiveRateMaxShort {
-		return false, nil
-	}
-	longCount, err := s.client.VoiceProactiveRateEvent.Query().
+	events, err := s.client.VoiceProactiveRateEvent.Query().
 		Where(
 			voiceproactiverateevent.OwnerUserIDEQ(ownerUID),
 			voiceproactiverateevent.ClaimedAtMsGT(dbNowMs-proactiveRateWindowLongMs),
 		).
-		Count(ctx)
+		All(ctx)
 	if err != nil {
 		return false, mapError(err)
 	}
-	return longCount < proactiveRateMaxLong, nil
+	shortCount := 0
+	for _, ev := range events {
+		if ev.ClaimedAtMs > dbNowMs-proactiveRateWindowShortMs {
+			shortCount++
+		}
+	}
+	if shortCount >= proactiveRateMaxShort {
+		return false, nil
+	}
+	return len(events) < proactiveRateMaxLong, nil
 }
 
 // ClaimForSpeech atomically claims a pending proactive update for automatic
@@ -222,28 +219,22 @@ func (s *VoiceProactiveStore) ClaimForSpeech(
 	if err := tx.QueryRowContext(ctx, s.dbNowMsQuery()).Scan(&dbNowMs); err != nil {
 		return nil, fmt.Errorf("voice proactive store: read db clock: %w", err)
 	}
-	shortCount, err := txClient.VoiceProactiveRateEvent.Query().
-		Where(
-			voiceproactiverateevent.OwnerUserIDEQ(ownerUID),
-			voiceproactiverateevent.ClaimedAtMsGT(dbNowMs-proactiveRateWindowShortMs),
-		).
-		Count(ctx)
-	if err != nil {
-		return nil, mapError(err)
-	}
-	if shortCount >= proactiveRateMaxShort {
-		return nil, store.ErrVoiceProactiveRateLimited
-	}
-	longCount, err := txClient.VoiceProactiveRateEvent.Query().
+	rateEvents, err := txClient.VoiceProactiveRateEvent.Query().
 		Where(
 			voiceproactiverateevent.OwnerUserIDEQ(ownerUID),
 			voiceproactiverateevent.ClaimedAtMsGT(dbNowMs-proactiveRateWindowLongMs),
 		).
-		Count(ctx)
+		All(ctx)
 	if err != nil {
 		return nil, mapError(err)
 	}
-	if longCount >= proactiveRateMaxLong {
+	shortCount := 0
+	for _, ev := range rateEvents {
+		if ev.ClaimedAtMs > dbNowMs-proactiveRateWindowShortMs {
+			shortCount++
+		}
+	}
+	if shortCount >= proactiveRateMaxShort || len(rateEvents) >= proactiveRateMaxLong {
 		return nil, store.ErrVoiceProactiveRateLimited
 	}
 
