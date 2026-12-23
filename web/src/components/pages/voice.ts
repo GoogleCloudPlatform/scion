@@ -29,7 +29,7 @@
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import type { PageData } from '../../shared/types.js';
-import { VOICE_MIC_STATE_LABELS } from '../../client/voice-events.js';
+import { VOICE_LISTENING_FOR_SPEECH_LABEL, voiceMicStateLabel } from '../../client/voice-events.js';
 import {
   getVoiceController,
   type VoiceCaptionEntry,
@@ -166,6 +166,11 @@ export class ScionPageVoice extends LitElement {
     .state-pill[data-state='on_device'] {
       border-color: var(--scion-warning-500);
       color: var(--scion-warning-600);
+    }
+
+    .state-pill[data-listening='true'] {
+      border-color: var(--scion-success-500);
+      color: var(--scion-success-600);
     }
 
     .state-pill[data-state='sending'] {
@@ -1068,14 +1073,20 @@ export class ScionPageVoice extends LitElement {
   override render(): TemplateResult {
     const { micState, connectionState, localListening, error } = this.voiceState;
     const isMicActive = micState !== 'mic_off' || localListening;
-    const stateLabel = VOICE_MIC_STATE_LABELS[micState];
+    const stateLabel = voiceMicStateLabel(micState, this.voiceState.turnPhase);
 
     return html`
       <div class="voice-layout" data-mid-speech-underruns=${this.voiceState.midSpeechUnderruns}>
         <section class="voice-card" aria-label="Voice status">
           <div class="status-bar">
             <div class="status-pills">
-              <span class="state-pill" data-state=${micState} role="status" aria-live="polite">
+              <span
+                class="state-pill"
+                data-state=${micState}
+                data-listening=${stateLabel === VOICE_LISTENING_FOR_SPEECH_LABEL ? 'true' : nothing}
+                role="status"
+                aria-live="polite"
+              >
                 <sl-icon name=${isMicActive ? 'mic' : 'mic-mute'} aria-hidden="true"></sl-icon>
                 ${stateLabel}
               </span>

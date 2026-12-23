@@ -62,7 +62,7 @@ describe('hands-free presentation', () => {
   it('labels listening, hearing and processing distinctly while the mic stays open', () => {
     const label = (s: VoiceChromeSnapshot) =>
       getVoiceToolbarPresentation(s, undefined, 'toggle_talk').turnLabel;
-    expect(label(snap())).toBe('Listening');
+    expect(label(snap())).toBe('Listening for speech');
     expect(label(snap({ micState: 'sending', turnPhase: 'hearing' }))).toBe('Hearing you');
     expect(label(snap({ micState: 'sending', turnPhase: 'finalizing' }))).toBe('Hearing you');
     expect(label(snap({ pendingTurns: 1 }))).toBe('Processing');
@@ -174,37 +174,38 @@ describe('<scion-voice-mic-button> hands-free controls', () => {
   const q = (el: ScionVoiceMicButton, sel: string) =>
     el.shadowRoot!.querySelector<HTMLElement>(sel);
 
-  it('offers distinct Finish and Cancel only while hands-free listening', async () => {
+  it('renders only the single mic control while hands-free (no Finish, Cancel or Stop buttons)', async () => {
     const el = await mount();
-    expect(q(el, '[data-voice-finish]')).toBeNull();
     publishVoiceChromeSnapshot(snap());
     await el.updateComplete;
-    expect(q(el, '[data-voice-finish]')?.textContent?.trim()).toBe('Finish');
-    expect(q(el, '[data-voice-cancel]')?.textContent?.trim()).toBe('Cancel');
-    expect(q(el, '[data-voice-turn-label]')?.textContent?.trim()).toBe('Listening');
-
-    publishVoiceChromeSnapshot(off());
-    await el.updateComplete;
+    const buttons = el.shadowRoot!.querySelectorAll('button');
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].classList.contains('voice-mic-btn')).toBe(true);
     expect(q(el, '[data-voice-finish]')).toBeNull();
     expect(q(el, '[data-voice-cancel]')).toBeNull();
+    expect(q(el, '[data-voice-turn-label]')?.textContent?.trim()).toBe('Listening for speech');
+    expect(buttons[0].getAttribute('aria-label')).toContain('Escape');
+    expect(buttons[0].getAttribute('aria-pressed')).toBe('true');
   });
 
-  it('does not render hands-free controls for a manual toggle turn', async () => {
+  it('does not render hands-free status for a manual toggle turn', async () => {
     const el = await mount();
     publishVoiceChromeSnapshot(snap({ micState: 'sending', turnPhase: 'idle' }));
     await el.updateComplete;
-    expect(q(el, '[data-voice-finish]')).toBeNull();
+    expect(el.shadowRoot!.querySelectorAll('button')).toHaveLength(1);
     expect(q(el, '[data-voice-turn-label]')).toBeNull();
   });
 
-  it('Finish commits and stops; Cancel discards and stops', async () => {
+  it('a mic tap finishes once; Escape discards without a finish', async () => {
     const el = await mount();
     publishVoiceChromeSnapshot(snap());
     await el.updateComplete;
-    q(el, '[data-voice-finish]')!.click();
+    q(el, '.voice-mic-btn')!.click();
     expect(controller.toggleTalk).toHaveBeenCalledTimes(1);
     expect(controller.cancelActiveInput).not.toHaveBeenCalled();
-    q(el, '[data-voice-cancel]')!.click();
+    q(el, '.voice-mic-btn')!.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true })
+    );
     expect(controller.cancelActiveInput).toHaveBeenCalledWith('cancel');
     expect(controller.toggleTalk).toHaveBeenCalledTimes(1);
   });
