@@ -438,4 +438,44 @@ describe('ScionProfileVoiceMemory', () => {
     expect(el.shadowRoot?.textContent).toContain('fresh → value');
     expect(el.shadowRoot?.textContent).not.toContain('stale → old');
   });
+
+  it('rejects empty custom expiry date with validation error and zero POST writes', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResp({
+        memory_version: 1,
+        paused: false,
+        limit: 20,
+        startup_limit: 5,
+        entries: [],
+      })
+    );
+
+    const el = await mountComponent();
+    fetchMock.mockResolvedValueOnce(jsonResp({ projects: [] }));
+    (el.shadowRoot?.querySelector('[data-add-memory]') as HTMLButtonElement).click();
+    await el.updateComplete;
+
+    const keyInput = el.shadowRoot?.querySelector('#vm-key') as HTMLInputElement;
+    const valInput = el.shadowRoot?.querySelector('#vm-value') as HTMLInputElement;
+    const expirySelect = el.shadowRoot?.querySelector('#vm-expiry') as HTMLSelectElement;
+    keyInput.value = 'release team';
+    keyInput.dispatchEvent(new Event('input'));
+    valInput.value = 'Atlas';
+    valInput.dispatchEvent(new Event('input'));
+    expirySelect.value = 'custom';
+    expirySelect.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+
+    (el.shadowRoot?.querySelector('[data-editor-save]') as HTMLButtonElement).click();
+    await el.updateComplete;
+
+    const alertText = normText(
+      el.shadowRoot?.querySelector('[data-memory-editor-dialog] [role="alert"]')
+    );
+    expect(alertText).toContain('Please enter a valid expiry date.');
+    const postCalls = fetchMock.mock.calls.filter(
+      (c) => c[0] === '/api/v1/voice/memory' && (c[1] as RequestInit)?.method === 'POST'
+    );
+    expect(postCalls).toHaveLength(0);
+  });
 });

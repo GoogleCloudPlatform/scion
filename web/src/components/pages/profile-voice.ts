@@ -440,8 +440,12 @@ export class ScionPageProfileVoice extends LitElement {
     if (!this.memoryImportPromise) {
       this.memoryImportPromise = import('../profile/profile-voice-memory.js');
     }
-    await this.memoryImportPromise;
-    this.memoryTabReady = true;
+    try {
+      await this.memoryImportPromise;
+      this.memoryTabReady = true;
+    } catch {
+      this.memoryImportPromise = null;
+    }
   }
 
   private selectTab(tab: 'settings' | 'memory'): void {

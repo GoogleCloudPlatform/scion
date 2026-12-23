@@ -174,7 +174,8 @@ export class ScionProfileVoiceMemory extends LitElement {
 
   // Projects list for project-scoped entries
   @state() private projects: readonly ProjectOption[] = [];
-  private projectsLoaded = false;
+  @state() private projectsLoaded = false;
+  private projectsLoading = false;
 
   // Add / Edit dialog state
   @state() private editorOpen = false;
@@ -763,8 +764,8 @@ export class ScionProfileVoiceMemory extends LitElement {
   }
 
   private async ensureProjectsLoaded(): Promise<void> {
-    if (this.projectsLoaded) return;
-    this.projectsLoaded = true;
+    if (this.projectsLoaded || this.projectsLoading) return;
+    this.projectsLoading = true;
     try {
       const res = await apiFetch('/api/v1/projects', { suppressAccessDeniedToast: true });
       if (!res.ok) return;
@@ -775,6 +776,9 @@ export class ScionProfileVoiceMemory extends LitElement {
         .map((p) => ({ id: p.id, name: p.name }));
     } catch {
       // Optional enhancement for project picker.
+    } finally {
+      this.projectsLoading = false;
+      this.projectsLoaded = true;
     }
   }
 
@@ -853,10 +857,14 @@ export class ScionProfileVoiceMemory extends LitElement {
       this.editorError = 'Select a project for project-scoped memory.';
       return;
     }
+    const expiresAt = computeExpiresAt(this.draft.expiryMode, this.draft.customExpiryDate);
+    if (this.draft.expiryMode === 'custom' && !expiresAt) {
+      this.editorError = 'Please enter a valid expiry date.';
+      return;
+    }
 
     this.editorSubmitting = true;
     this.editorError = null;
-    const expiresAt = computeExpiresAt(this.draft.expiryMode, this.draft.customExpiryDate);
 
     try {
       if (this.editingEntry) {
@@ -1369,40 +1377,46 @@ export class ScionProfileVoiceMemory extends LitElement {
                   ? html`
                       <div class="field-group">
                         <label for="vm-project">Project</label>
-                        ${this.projects.length > 0
+                        ${!this.projectsLoaded
                           ? html`
-                              <select
-                                id="vm-project"
-                                class="native-select"
-                                .value=${this.draft.projectId}
-                                @change=${(e: Event): void => {
-                                  this.draft = {
-                                    ...this.draft,
-                                    projectId: (e.target as HTMLSelectElement).value,
-                                  };
-                                }}
-                              >
-                                <option value="">Select a project…</option>
-                                ${this.projects.map(
-                                  (p) => html`<option value=${p.id}>${p.name}</option>`
-                                )}
+                              <select id="vm-project" class="native-select" disabled>
+                                <option>Loading projects…</option>
                               </select>
                             `
-                          : html`
-                              <input
-                                id="vm-project"
-                                type="text"
-                                class="native-input"
-                                placeholder="Project UUID"
-                                .value=${this.draft.projectId}
-                                @input=${(e: Event): void => {
-                                  this.draft = {
-                                    ...this.draft,
-                                    projectId: (e.target as HTMLInputElement).value,
-                                  };
-                                }}
-                              />
-                            `}
+                          : this.projects.length > 0
+                            ? html`
+                                <select
+                                  id="vm-project"
+                                  class="native-select"
+                                  .value=${this.draft.projectId}
+                                  @change=${(e: Event): void => {
+                                    this.draft = {
+                                      ...this.draft,
+                                      projectId: (e.target as HTMLSelectElement).value,
+                                    };
+                                  }}
+                                >
+                                  <option value="">Select a project…</option>
+                                  ${this.projects.map(
+                                    (p) => html`<option value=${p.id}>${p.name}</option>`
+                                  )}
+                                </select>
+                              `
+                            : html`
+                                <input
+                                  id="vm-project"
+                                  type="text"
+                                  class="native-input"
+                                  placeholder="Project UUID"
+                                  .value=${this.draft.projectId}
+                                  @input=${(e: Event): void => {
+                                    this.draft = {
+                                      ...this.draft,
+                                      projectId: (e.target as HTMLInputElement).value,
+                                    };
+                                  }}
+                                />
+                              `}
                       </div>
                     `
                   : nothing}
