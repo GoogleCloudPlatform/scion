@@ -37,6 +37,12 @@ func IsAllowedDirectClarification(text string, directory []voiceproto.DirectoryA
 	return voiceproto.IsAllowedDirectClarification(text, directory)
 }
 
+// ValidateDirectAnswer delegates to the shared provider-neutral direct-answer
+// validator in pkg/voiceproto.
+func ValidateDirectAnswer(text string, ctx voiceproto.DirectAnswerCheckContext) (voiceproto.DirectOutcome, bool) {
+	return voiceproto.ValidateDirectAnswer(text, ctx)
+}
+
 // EnforceReceiptInvariant delegates to the shared provider-neutral receipt
 // invariant check in pkg/voiceproto.
 func EnforceReceiptInvariant(receipt voiceproto.ToolResultMessage, providerText string) (text string, overridden bool) {

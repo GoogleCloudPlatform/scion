@@ -156,12 +156,14 @@ func (a *Adapter) Close() error {
 // succeeded prior to a Hub receipt. When WaitingCueEnabled is set, a short
 // non-verbal PCM16 waiting cue is emitted via OnWaitingCue.
 //
-// No-tool DirectReply gating: when the turn completes without a tool call,
-// genuine clarification questions (IsAllowedDirectClarification) are preserved
-// unmuted immediately. All other no-tool routing or action-claiming speech and
-// captions are suppressed when there is no Hub receipt; returning an empty
-// ProviderPlan lets Session emit a safe, visible no-dispatch outcome without
-// exposing suppressed provider content or retrying the turn.
+// No-tool direct outcome gating: when the turn completes without a tool call,
+// replies are validated through voiceproto.ValidateDirectAnswer (bounded direct
+// conversational answers, Hub-rendered canonical clarifications, and canonical
+// truthful limitations). On verified text turns, rejected replies that target
+// multiple authorized agents fall back to AmbiguousTranscriptFallback. All
+// other unsupported no-tool speech and captions are suppressed so Session emits
+// a safe, visible truthful limitation without exposing suppressed provider
+// content or retrying the turn.
 func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceRequest) (voiceproto.ProviderPlan, error) {
 	hasAudio := len(req.AudioPCM16) > 0
 	hasTranscript := strings.TrimSpace(req.Transcript) != ""
@@ -319,18 +321,32 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 			a.expectTrailingToolTurnComplete = false
 			replyText := strings.TrimSpace(strings.Join(transcriptParts, " "))
 
-			// Gate no-tool DirectReply: allow bounded whole-question clarifications
-			// grounded in known directory choices; suppress all other no-tool
-			// routing or action-claiming speech when there is no Hub receipt.
-			if !IsAllowedDirectClarification(replyText, a.cfg.Directory) {
-				if audioBuf.Len() > 0 || replyText != "" {
-					a.stateMu.Lock()
-					a.stats.SuppressedPreambles++
-					a.stateMu.Unlock()
+			// Gate no-tool direct outcome through shared provider-neutral
+			// ValidateDirectAnswer (direct answers, Hub-rendered canonical
+			// clarifications, and truthful limitations).
+			outcome, ok := ValidateDirectAnswer(replyText, voiceproto.DirectAnswerCheckContext{
+				Transcript: req.Transcript,
+				Directory:  a.cfg.Directory,
+			})
+			if ok {
+				if req.UtteranceID != "" {
+					if audioBuf.Len() > 0 {
+						a.putCachedAudio(req.UtteranceID, audioBuf.Bytes())
+					} else {
+						a.markMissingAudio(req.UtteranceID, ErrReceiptAudioMissing)
+					}
 				}
-				audioBuf.Reset()
-				transcriptParts = nil
+				outCopy := outcome
+				if outCopy.Kind == voiceproto.DirectOutcomeClarification && len(outCopy.Candidates) < 2 {
+					// Standalone routing questions (no named candidates) must
+					// preserve the validated question text so Session's
+					// resolveDirectOutcome re-validates and Hub-renders
+					// CanonicalClarificationText(nil) cleanly.
+					outCopy.Text = replyText
+				}
 				return voiceproto.ProviderPlan{
+					DirectReply: outCopy.Text,
+					Direct:      &outCopy,
 					Evidence: &voiceproto.InputEvidence{
 						Source:      "gemini_input_transcription",
 						Unavailable: true,
@@ -338,15 +354,44 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 				}, nil
 			}
 
-			if req.UtteranceID != "" {
-				if audioBuf.Len() > 0 {
-					a.putCachedAudio(req.UtteranceID, audioBuf.Bytes())
-				} else {
-					a.markMissingAudio(req.UtteranceID, ErrReceiptAudioMissing)
+			// Rejected or empty no-tool reply: discard buffered model audio so
+			// ungrounded or action-claiming speech can never be replayed.
+			hadOutput := audioBuf.Len() > 0 || replyText != ""
+			audioBuf.Reset()
+			transcriptParts = nil
+
+			// Deterministic clarification fallback ONLY for verified text turns
+			// that explicitly target multiple authorized agents (never on
+			// audio-only turns or withdrawals) — parity with OpenAI.
+			if !hasAudio && hasTranscript {
+				if fallback := voiceproto.AmbiguousTranscriptFallback(req.Transcript, a.cfg.Directory); fallback != "" {
+					out, _ := ValidateDirectAnswer(fallback, voiceproto.DirectAnswerCheckContext{
+						Transcript: req.Transcript,
+						Directory:  a.cfg.Directory,
+					})
+					if out.Kind != voiceproto.DirectOutcomeClarification {
+						out = voiceproto.DirectOutcome{
+							Kind: voiceproto.DirectOutcomeClarification,
+							Text: fallback,
+						}
+					}
+					return voiceproto.ProviderPlan{
+						DirectReply: out.Text,
+						Direct:      &out,
+						Evidence: &voiceproto.InputEvidence{
+							Source:      "gemini_input_transcription",
+							Unavailable: true,
+						},
+					}, nil
 				}
 			}
+
+			if hadOutput {
+				a.stateMu.Lock()
+				a.stats.SuppressedPreambles++
+				a.stateMu.Unlock()
+			}
 			return voiceproto.ProviderPlan{
-				DirectReply: replyText,
 				Evidence: &voiceproto.InputEvidence{
 					Source:      "gemini_input_transcription",
 					Unavailable: true,
