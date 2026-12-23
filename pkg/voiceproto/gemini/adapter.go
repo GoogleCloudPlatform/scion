@@ -612,6 +612,17 @@ func (a *Adapter) SynthesizeSpeechWithTranscript(ctx context.Context, refID stri
 	return a.synthesizeSpeech(ctx, refID, text, format, frameCount)
 }
 
+// SynthesizeCatchupRecap implements voiceproto.CatchupRecapSynthesizer over an
+// isolated, tool-free Gemini Live WebSocket turn using the shared grouped
+// catch-up summarizer system instruction and structured JSON prompt.
+func (a *Adapter) SynthesizeCatchupRecap(ctx context.Context, req voiceproto.CatchupRecapRequest, format voiceproto.AudioFormat) ([][]byte, string, error) {
+	if len(req.Groups) == 0 {
+		return nil, "", errors.New("gemini live: catch-up recap groups are required")
+	}
+	recapCtx := voiceproto.WithSynthesisPurpose(ctx, voiceproto.SynthesisPurposeCatchupRecap)
+	return a.synthesizeIsolated(recapCtx, speech.FormatCatchupRecapPrompt(req), format)
+}
+
 func (a *Adapter) synthesizeSpeech(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, _ int) ([][]byte, string, error) {
 	frames, handled, err := a.TryTakeLocalSpeech(ctx, refID, text, format)
 	if handled {
@@ -689,12 +700,14 @@ func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format vo
 	defer func() { _ = conn.Close() }()
 	conn.SetReadLimit(a.cfg.MaxWSReadBytes)
 
-	isOffer := voiceproto.SynthesisPurposeFromContext(ctx) == voiceproto.SynthesisPurposeOffer
 	setupEnvReq := buildSynthesisSetupEnvelope(a.cfg)
 	turnText := text
-	if isOffer {
+	switch voiceproto.SynthesisPurposeFromContext(ctx) {
+	case voiceproto.SynthesisPurposeOffer:
 		setupEnvReq = buildOfferSynthesisSetupEnvelope(a.cfg)
 		turnText = speech.FormatOfferReadAloudPrompt(text)
+	case voiceproto.SynthesisPurposeCatchupRecap:
+		setupEnvReq = buildRecapSynthesisSetupEnvelope(a.cfg)
 	}
 
 	if err := a.writeJSONConn(ctx, conn, setupEnvReq); err != nil {

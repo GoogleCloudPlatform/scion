@@ -317,6 +317,23 @@ const (
 	PlaybackKindCue            PlaybackKind = "cue"
 	PlaybackKindCatchupOffer   PlaybackKind = "catchup_offer"
 	PlaybackKindRemainderOffer PlaybackKind = "remainder_offer"
+	PlaybackKindCatchupRecap   PlaybackKind = "catchup_recap"
+)
+
+// RecapStatus classifies the lifecycle state of a grouped catch-up recap
+// emitted on caption.update when catchup_recap_v1 is negotiated.
+const (
+	RecapStatusPlaying     = "playing"
+	RecapStatusCompleted   = "completed"
+	RecapStatusStopped     = "stopped"
+	RecapStatusInterrupted = "interrupted"
+	RecapStatusCountOnly   = "count_only"
+)
+
+// RecapOutcome classifies the durable recap settlement of a pending reply.
+const (
+	RecapOutcomeCompleted = "completed"
+	RecapOutcomeStopped   = "stopped"
 )
 
 // PlaybackEndReason explains why the Hub stopped generating/sending playback frames.
@@ -662,6 +679,11 @@ const CapabilityDiagnosticsV1 = "diag_v1"
 // explicit reply-card playback attempts.
 const CapabilityPlayRetryV1 = "play_retry_v1"
 
+// CapabilityCatchupRecapV1 is the session capability that enables grouped
+// spoken catch-up recaps (playback kind catchup_recap, recap_id/recap_status on
+// caption.update, and recap_outcome on reply.card).
+const CapabilityCatchupRecapV1 = "catchup_recap_v1"
+
 // MaxHelloCapabilities and MaxCapabilityLen bound session.hello capabilities.
 const (
 	MaxHelloCapabilities = 8
@@ -739,6 +761,9 @@ type SessionReadyMessage struct {
 	// PlayRetryV1 is true only when the client requested the play_retry_v1
 	// capability for this session epoch.
 	PlayRetryV1 bool `json:"play_retry_v1,omitempty"`
+	// CatchupRecapV1 is true only when the client requested the catchup_recap_v1
+	// capability for this session epoch.
+	CatchupRecapV1 bool `json:"catchup_recap_v1,omitempty"`
 }
 
 func (m SessionReadyMessage) MessageType() MessageType { return TypeSessionReady }
@@ -1150,7 +1175,8 @@ type ReplyCardMessage struct {
 	// AttemptID echoes the CardActionMessage.AttemptID whose synthesis or
 	// playback produced this card update. Emitted only when play_retry_v1 is
 	// negotiated.
-	AttemptID string `json:"attempt_id,omitempty"`
+	AttemptID    string `json:"attempt_id,omitempty"`
+	RecapOutcome string `json:"recap_outcome,omitempty"`
 }
 
 func (m ReplyCardMessage) MessageType() MessageType { return TypeReplyCard }
@@ -1197,6 +1223,11 @@ func (m ReplyCardMessage) Validate() error {
 			return err
 		}
 	}
+	switch m.RecapOutcome {
+	case "", RecapOutcomeCompleted, RecapOutcomeStopped:
+	default:
+		return fmt.Errorf("invalid recap_outcome %q", m.RecapOutcome)
+	}
 	return nil
 }
 
@@ -1241,7 +1272,7 @@ func (m PlaybackStartMessage) Validate() error {
 		return errors.New("generation must be >= 1")
 	}
 	switch m.Kind {
-	case PlaybackKindReply, PlaybackKindClarification, PlaybackKindReceipt, PlaybackKindCue, PlaybackKindCatchupOffer, PlaybackKindRemainderOffer:
+	case PlaybackKindReply, PlaybackKindClarification, PlaybackKindReceipt, PlaybackKindCue, PlaybackKindCatchupOffer, PlaybackKindRemainderOffer, PlaybackKindCatchupRecap:
 	default:
 		return fmt.Errorf("invalid playback kind %q", m.Kind)
 	}
@@ -1324,6 +1355,8 @@ type CaptionUpdateMessage struct {
 	UtteranceID string         `json:"utterance_id,omitempty"`
 	OfferKind   PlaybackKind   `json:"offer_kind,omitempty"`
 	MessageIDs  []string       `json:"message_ids,omitempty"`
+	RecapID     string         `json:"recap_id,omitempty"`
+	RecapStatus string         `json:"recap_status,omitempty"`
 }
 
 func (m CaptionUpdateMessage) MessageType() MessageType { return TypeCaptionUpdate }
@@ -1352,6 +1385,14 @@ func (m CaptionUpdateMessage) Validate() error {
 	case "", PlaybackKindCatchupOffer, PlaybackKindRemainderOffer:
 	default:
 		return fmt.Errorf("invalid offer_kind %q", m.OfferKind)
+	}
+	if len(m.RecapID) > MaxIdentifierLen {
+		return fmt.Errorf("recap_id exceeds max length %d", MaxIdentifierLen)
+	}
+	switch m.RecapStatus {
+	case "", RecapStatusPlaying, RecapStatusCompleted, RecapStatusStopped, RecapStatusInterrupted, RecapStatusCountOnly:
+	default:
+		return fmt.Errorf("invalid recap_status %q", m.RecapStatus)
 	}
 	if len(m.MessageIDs) > MaxCursorIDs {
 		return fmt.Errorf("message_ids length %d exceeds max %d", len(m.MessageIDs), MaxCursorIDs)

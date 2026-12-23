@@ -86,6 +86,12 @@ func buildReplyIntro(in replyIntroInput) string {
 	}
 }
 
+// RequestLabel derives a short, ID-free label from the user's original request
+// body. It returns "" when the body cannot be labelled safely.
+func RequestLabel(body string) string {
+	return requestLabel(body)
+}
+
 // requestLabel derives a short, ID-free label from the user's original request
 // body. It returns "" when the body cannot be labelled safely.
 func requestLabel(body string) string {

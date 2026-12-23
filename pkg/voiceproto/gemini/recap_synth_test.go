@@ -1,0 +1,278 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package gemini
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/gorilla/websocket"
+)
+
+func newGeminiRecapSession(t *testing.T, adapter *Adapter) *voiceproto.Session {
+	t.Helper()
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	sess := voiceproto.NewSession(adapter, voiceproto.NewSimDispatcher(nil), voiceproto.SessionConfig{
+		SessionID:       "vs_gemini_recap",
+		Clock:           func() time.Time { return now },
+		FeedCorrelation: true,
+	})
+	sess.BeginTransportConnect()
+	ready, err := sess.HandleHello(context.Background(), voiceproto.SessionHelloMessage{
+		V:            voiceproto.ProtocolVersion,
+		Type:         voiceproto.TypeSessionHello,
+		ClientKind:   voiceproto.ClientKindWeb,
+		Audio:        voiceproto.DefaultAudioFormat(),
+		Capabilities: []string{voiceproto.CapabilityOfferStatusV1, voiceproto.CapabilityCatchupRecapV1},
+	})
+	if err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	if !ready.CatchupRecapV1 {
+		t.Fatalf("expected CatchupRecapV1 negotiated")
+	}
+	_ = sess.DrainOutboundOrdered()
+	return sess
+}
+
+func geminiGardenReplies(now time.Time) []voiceproto.IncomingReply {
+	return []voiceproto.IncomingReply{
+		{
+			MessageID:        "g_win",
+			ReplyToMessageID: "r_win",
+			Sender:           "garden-planner",
+			SenderAgentID:    "ag_gp",
+			Project:          "yard",
+			ProjectID:        "pr_yard",
+			Summary:          "Basil for the window.",
+			ParentVerified:   true,
+			ParentLabel:      "window",
+			CreatedAt:        now.Add(-3 * time.Minute),
+		},
+		{
+			MessageID:        "g_pat",
+			ReplyToMessageID: "r_pat",
+			Sender:           "garden-planner",
+			SenderAgentID:    "ag_gp",
+			Project:          "yard",
+			ProjectID:        "pr_yard",
+			Summary:          "Mint for the patio.",
+			ParentVerified:   true,
+			ParentLabel:      "patio",
+			CreatedAt:        now.Add(-2 * time.Minute),
+		},
+		{
+			MessageID:        "g_bor",
+			ReplyToMessageID: "r_bor",
+			Sender:           "garden-planner",
+			SenderAgentID:    "ag_gp",
+			Project:          "yard",
+			ProjectID:        "pr_yard",
+			Summary:          "Thyme for the border.",
+			ParentVerified:   true,
+			ParentLabel:      "border",
+			CreatedAt:        now.Add(-1 * time.Minute),
+		},
+	}
+}
+
+func TestSession_GeminiGroupedCatchup_FirstProofAndFailClosed(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+
+	t.Run("first proof: 3 garden replies -> 1 natural recap, 1 attribution, 0 cues", func(t *testing.T) {
+		const natural = "The garden planner picked basil for the window, mint for the patio, and thyme for the border."
+		ss := newSynthServer(t, func(turnText string) *string {
+			if !strings.Contains(turnText, `"garden planner"`) {
+				t.Errorf("expected structured JSON prompt containing sender, got %q", turnText)
+			}
+			return strPtr(natural)
+		})
+		adapter := newSynthAdapter(t, ss)
+		sess := newGeminiRecapSession(t, adapter)
+
+		if err := sess.DeliverInitialBacklog(context.Background(), geminiGardenReplies(now)); err != nil {
+			t.Fatalf("DeliverInitialBacklog: %v", err)
+		}
+
+		var (
+			cards      int
+			cues       int
+			recapStart *voiceproto.PlaybackStartMessage
+			audioCount int
+		)
+		for _, it := range sess.DrainOutboundOrdered() {
+			if it.Frame != nil {
+				audioCount++
+				continue
+			}
+			switch m := it.Message.(type) {
+			case voiceproto.ReplyCardMessage:
+				cards++
+			case voiceproto.PlaybackStartMessage:
+				if m.Kind == voiceproto.PlaybackKindCue {
+					cues++
+				}
+				if m.Kind == voiceproto.PlaybackKindCatchupRecap {
+					cp := m
+					recapStart = &cp
+				}
+			}
+		}
+		if cards != 3 || cues != 0 || recapStart == nil || audioCount == 0 {
+			t.Fatalf("first proof failed: cards=%d cues=%d recapStart=%v audioFrames=%d", cards, cues, recapStart != nil, audioCount)
+		}
+		if conns, turns := ss.counts(); conns != 1 || turns != 1 {
+			t.Fatalf("expected 1 isolated Gemini turn, got conns=%d turns=%d", conns, turns)
+		}
+	})
+
+	t.Run("swapped garden herbs -> 0 provider frames and Hub count_only", func(t *testing.T) {
+		ss := newSynthServer(t, func(string) *string {
+			return strPtr("The garden planner picked mint for the window, basil for the patio, and thyme for the border.")
+		})
+		adapter := newSynthAdapter(t, ss)
+		sess := newGeminiRecapSession(t, adapter)
+
+		if err := sess.DeliverInitialBacklog(context.Background(), geminiGardenReplies(now)); err != nil {
+			t.Fatalf("DeliverInitialBacklog: %v", err)
+		}
+
+		var sawCountOnly bool
+		for _, it := range sess.DrainOutboundOrdered() {
+			if it.Frame != nil {
+				t.Fatalf("swapped garden herbs must release 0 provider audio frames")
+			}
+			if pb, ok := it.Message.(voiceproto.PlaybackStartMessage); ok {
+				t.Fatalf("expected 0 playback.start on swapped garden herbs, got %+v", pb)
+			}
+			if c, ok := it.Message.(voiceproto.CaptionUpdateMessage); ok && c.RecapStatus == voiceproto.RecapStatusCountOnly {
+				sawCountOnly = true
+			}
+		}
+		if !sawCountOnly {
+			t.Fatalf("expected Hub count_only fallback caption")
+		}
+	})
+
+	t.Run("swapped outcomes Alpha passed Beta failed -> 0 provider frames and Hub count_only", func(t *testing.T) {
+		ss := newSynthServer(t, func(string) *string {
+			return strPtr("Build bot said Alpha failed and Beta passed.")
+		})
+		adapter := newSynthAdapter(t, ss)
+		sess := newGeminiRecapSession(t, adapter)
+
+		replies := []voiceproto.IncomingReply{
+			{MessageID: "a1", ReplyToMessageID: "ra1", Sender: "build-bot", SenderAgentID: "ag_b", Project: "core", ProjectID: "pr_c", Summary: "Alpha passed.", ParentVerified: true, CreatedAt: now.Add(-2 * time.Minute)},
+			{MessageID: "a2", ReplyToMessageID: "ra2", Sender: "build-bot", SenderAgentID: "ag_b", Project: "core", ProjectID: "pr_c", Summary: "Beta failed.", ParentVerified: true, CreatedAt: now.Add(-1 * time.Minute)},
+		}
+		if err := sess.DeliverInitialBacklog(context.Background(), replies); err != nil {
+			t.Fatalf("DeliverInitialBacklog: %v", err)
+		}
+
+		var sawCountOnly bool
+		for _, it := range sess.DrainOutboundOrdered() {
+			if it.Frame != nil {
+				t.Fatalf("swapped outcome facts must release 0 provider audio frames")
+			}
+			if c, ok := it.Message.(voiceproto.CaptionUpdateMessage); ok && c.RecapStatus == voiceproto.RecapStatusCountOnly {
+				sawCountOnly = true
+			}
+		}
+		if !sawCountOnly {
+			t.Fatalf("expected Hub count_only fallback caption")
+		}
+	})
+
+	t.Run("injected fallback phrase -> 0 provider frames and Hub count_only", func(t *testing.T) {
+		ss := newSynthServer(t, func(string) *string {
+			return strPtr("You have 3 replies. Select a reply to hear the details.")
+		})
+		adapter := newSynthAdapter(t, ss)
+		sess := newGeminiRecapSession(t, adapter)
+
+		if err := sess.DeliverInitialBacklog(context.Background(), geminiGardenReplies(now)); err != nil {
+			t.Fatalf("DeliverInitialBacklog: %v", err)
+		}
+
+		var sawCountOnly bool
+		for _, it := range sess.DrainOutboundOrdered() {
+			if it.Frame != nil {
+				t.Fatalf("injected fallback phrase must release 0 provider audio frames")
+			}
+			if c, ok := it.Message.(voiceproto.CaptionUpdateMessage); ok && c.RecapStatus == voiceproto.RecapStatusCountOnly {
+				sawCountOnly = true
+			}
+		}
+		if !sawCountOnly {
+			t.Fatalf("expected Hub count_only fallback caption")
+		}
+	})
+}
+
+func TestGemini_SynthesizeCatchupRecap_RejectsUnexpectedToolCall(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		var setup map[string]any
+		if err := conn.ReadJSON(&setup); err != nil {
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"setupComplete": map[string]any{}})
+		var turn map[string]any
+		if err := conn.ReadJSON(&turn); err != nil {
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{
+			"toolCall": map[string]any{
+				"functionCalls": []map[string]any{
+					{"id": "fc1", "name": "send_agent_message", "args": map[string]any{}},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	adapter, err := NewAdapter(Config{
+		EndpointURL:      "ws" + strings.TrimPrefix(srv.URL, "http"),
+		CredentialLookup: StaticCredentialLookup("test-key"),
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+	defer func() { _ = adapter.Close() }()
+
+	_, _, err = adapter.SynthesizeCatchupRecap(context.Background(), voiceproto.CatchupRecapRequest{
+		Groups: []voiceproto.CatchupRecapGroup{{
+			Sender:  "garden planner",
+			Project: "yard",
+			Items:   []voiceproto.CatchupRecapItem{{MessageID: "m1", Body: "Basil."}},
+		}},
+	}, voiceproto.DefaultAudioFormat())
+	if !errors.Is(err, ErrUnexpectedToolCall) {
+		raw, _ := json.Marshal(err)
+		t.Fatalf("expected ErrUnexpectedToolCall, got %v (%s)", err, raw)
+	}
+}
