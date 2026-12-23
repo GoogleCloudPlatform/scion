@@ -32,6 +32,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	hubvoice "github.com/GoogleCloudPlatform/scion/pkg/hub/voice"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -1258,50 +1259,101 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 	// 21. VerifyPendingDecision propagates transient store errors from
 	// GetConversation, GetUser, and GetProject while treating ErrNotFound as (false, nil).
 	transientErr := errors.New("db connection reset")
-	pendingDec := &store.Decision{
+	pendingDecWithConv := &store.Decision{
 		ID:             uuid.NewString(),
+		Key:            "vp-err-prop-conv",
+		Question:       "Proceed with deploy?",
+		Choices:        []store.DecisionChoice{{Label: "Yes"}, {Label: "No"}},
 		ProjectID:      proj.ID,
 		ConversationID: uuid.NewString(),
 		AskerAgentID:   buildAgent.ID,
 		Status:         store.DecisionStatusPending,
 	}
+	require.NoError(t, s.CreateDecision(ctx, pendingDecWithConv))
+	pendingDecNoConv := &store.Decision{
+		ID:           uuid.NewString(),
+		Key:          "vp-err-prop-noconv",
+		Question:     "Proceed with rollback?",
+		Choices:      []store.DecisionChoice{{Label: "Yes"}, {Label: "No"}},
+		ProjectID:    proj.ID,
+		AskerAgentID: buildAgent.ID,
+		Status:       store.DecisionStatusPending,
+	}
+	require.NoError(t, s.CreateDecision(ctx, pendingDecNoConv))
 	for _, tc := range []struct {
 		name    string
-		fs      *faultyDecisionStore
+		decID   string
+		hook    *hubstorefakes.HookStore
 		wantErr error
 	}{
 		{
-			name:    "conversation_transient_err",
-			fs:      &faultyDecisionStore{Store: s, dec: pendingDec, convErr: transientErr},
+			name:  "conversation_transient_err",
+			decID: pendingDecWithConv.ID,
+			hook: &hubstorefakes.HookStore{
+				Store: s,
+				OnGetConversation: func(context.Context, string) (*store.Conversation, error) {
+					return nil, transientErr
+				},
+			},
 			wantErr: transientErr,
 		},
 		{
-			name:    "conversation_not_found",
-			fs:      &faultyDecisionStore{Store: s, dec: pendingDec, convErr: store.ErrNotFound},
+			name:  "conversation_not_found",
+			decID: pendingDecWithConv.ID,
+			hook: &hubstorefakes.HookStore{
+				Store: s,
+				OnGetConversation: func(context.Context, string) (*store.Conversation, error) {
+					return nil, store.ErrNotFound
+				},
+			},
 			wantErr: nil,
 		},
 		{
-			name:    "user_transient_err",
-			fs:      &faultyDecisionStore{Store: s, dec: &store.Decision{ID: pendingDec.ID, ProjectID: proj.ID, AskerAgentID: buildAgent.ID, Status: store.DecisionStatusPending}, userErr: transientErr},
+			name:  "user_transient_err",
+			decID: pendingDecNoConv.ID,
+			hook: &hubstorefakes.HookStore{
+				Store: s,
+				OnGetUser: func(context.Context, string) (*store.User, error) {
+					return nil, transientErr
+				},
+			},
 			wantErr: transientErr,
 		},
 		{
-			name:    "user_not_found",
-			fs:      &faultyDecisionStore{Store: s, dec: &store.Decision{ID: pendingDec.ID, ProjectID: proj.ID, AskerAgentID: buildAgent.ID, Status: store.DecisionStatusPending}, userErr: store.ErrNotFound},
+			name:  "user_not_found",
+			decID: pendingDecNoConv.ID,
+			hook: &hubstorefakes.HookStore{
+				Store: s,
+				OnGetUser: func(context.Context, string) (*store.User, error) {
+					return nil, store.ErrNotFound
+				},
+			},
 			wantErr: nil,
 		},
 		{
-			name:    "project_transient_err",
-			fs:      &faultyDecisionStore{Store: s, dec: &store.Decision{ID: pendingDec.ID, ProjectID: proj.ID, AskerAgentID: buildAgent.ID, Status: store.DecisionStatusPending}, projErr: transientErr},
+			name:  "project_transient_err",
+			decID: pendingDecNoConv.ID,
+			hook: &hubstorefakes.HookStore{
+				Store: s,
+				OnGetProject: func(context.Context, string) (*store.Project, error) {
+					return nil, transientErr
+				},
+			},
 			wantErr: transientErr,
 		},
 		{
-			name:    "project_not_found",
-			fs:      &faultyDecisionStore{Store: s, dec: &store.Decision{ID: pendingDec.ID, ProjectID: proj.ID, AskerAgentID: buildAgent.ID, Status: store.DecisionStatusPending}, projErr: store.ErrNotFound},
+			name:  "project_not_found",
+			decID: pendingDecNoConv.ID,
+			hook: &hubstorefakes.HookStore{
+				Store: s,
+				OnGetProject: func(context.Context, string) (*store.Project, error) {
+					return nil, store.ErrNotFound
+				},
+			},
 			wantErr: nil,
 		},
 	} {
-		ok, vErr := voiceProactiveDeps{s: &Server{store: tc.fs, authzService: srv.authzService}}.VerifyPendingDecision(ctx, tc.fs.dec.ID, proj.ID, buildAgent.ID, "", alice.ID)
+		ok, vErr := voiceProactiveDeps{s: &Server{store: tc.hook, authzService: srv.authzService}}.VerifyPendingDecision(ctx, tc.decID, proj.ID, buildAgent.ID, "", alice.ID)
 		require.False(t, ok, "case=%s must return ok=false", tc.name)
 		if tc.wantErr != nil {
 			require.ErrorIs(t, vErr, tc.wantErr, "case=%s must propagate transient error", tc.name)
@@ -1309,39 +1361,6 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 			require.NoError(t, vErr, "case=%s must treat ErrNotFound as (false, nil)", tc.name)
 		}
 	}
-}
-
-type faultyDecisionStore struct {
-	store.Store
-	dec     *store.Decision
-	convErr error
-	userErr error
-	projErr error
-}
-
-func (f *faultyDecisionStore) GetDecision(_ context.Context, _ string) (*store.Decision, error) {
-	return f.dec, nil
-}
-
-func (f *faultyDecisionStore) GetConversation(ctx context.Context, id string) (*store.Conversation, error) {
-	if f.convErr != nil {
-		return nil, f.convErr
-	}
-	return f.Store.GetConversation(ctx, id)
-}
-
-func (f *faultyDecisionStore) GetUser(ctx context.Context, id string) (*store.User, error) {
-	if f.userErr != nil {
-		return nil, f.userErr
-	}
-	return f.Store.GetUser(ctx, id)
-}
-
-func (f *faultyDecisionStore) GetProject(ctx context.Context, id string) (*store.Project, error) {
-	if f.projErr != nil {
-		return nil, f.projErr
-	}
-	return f.Store.GetProject(ctx, id)
 }
 
 type toctouRevokeProactiveDeps struct {
