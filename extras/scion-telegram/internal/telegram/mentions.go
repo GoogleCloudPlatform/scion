@@ -15,6 +15,7 @@
 package telegram
 
 import (
+	"fmt"
 	"os"
 	"regexp"
 	"strconv"
@@ -674,23 +675,30 @@ func extractUnresolvedMentions(text, botUsername string, knownAgents []string) [
 	return unresolved
 }
 
-// envGroupMentionOnly names the optional environment variable that, when
-// true, makes group chats deliver to agents only messages that address the
+// configKeyGroupMentionOnly and its fallback envGroupMentionOnly, when
+// true, make group chats deliver to agents only messages that address the
 // bot or an agent with @, or reply to a bot message. Commands are handled
 // separately. Unaddressed text is ignored without a reply. Default: false.
-const envGroupMentionOnly = "SCION_TELEGRAM_GROUP_MENTION_ONLY"
+const (
+	configKeyGroupMentionOnly = "group_mention_only"
+	envGroupMentionOnly       = "SCION_TELEGRAM_GROUP_MENTION_ONLY"
+)
 
-// groupMentionOnly reports whether mention-only mode is enabled.
-func groupMentionOnly() bool {
-	return envBool(envGroupMentionOnly, false)
-}
-
-// envBool reads a boolean environment variable, returning def when it is
-// unset or not a valid boolean.
-func envBool(name string, def bool) bool {
-	v, err := strconv.ParseBool(strings.TrimSpace(os.Getenv(name)))
-	if err != nil {
-		return def
+// configBool reads a boolean setting from its config key, falling back to
+// its environment variable when the key is empty. A value that is not a
+// boolean is an error: these settings guard who an agent acts for, so a
+// typo must not leave them off.
+func configBool(config map[string]string, key, env string) (bool, error) {
+	v, src := strings.TrimSpace(config[key]), key
+	if v == "" {
+		v, src = strings.TrimSpace(os.Getenv(env)), env
 	}
-	return v
+	if v == "" {
+		return false, nil
+	}
+	on, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("invalid %s %q: must be true or false", src, v)
+	}
+	return on, nil
 }

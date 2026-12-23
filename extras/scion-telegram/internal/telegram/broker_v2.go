@@ -181,6 +181,11 @@ type configGen struct {
 	commands      *CommandHandler
 	callbacks     *CallbackHandler
 	registration  *RegistrationHandler
+
+	// groupMentionOnly and dmOwnAgentsOnly are the routing settings of this
+	// configuration (group_mention_only, dm_own_agents_only).
+	groupMentionOnly bool
+	dmOwnAgentsOnly  bool
 }
 
 // acquireGen registers a handler with the current configuration and returns
@@ -454,6 +459,14 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	if err != nil {
 		return nil, err
 	}
+	groupMentionOnly, err := configBool(config, configKeyGroupMentionOnly, envGroupMentionOnly)
+	if err != nil {
+		return nil, err
+	}
+	dmOwnAgentsOnly, err := configBool(config, configKeyDMOwnAgentsOnly, envDMOwnAgentsOnly)
+	if err != nil {
+		return nil, err
+	}
 	if botMode != "" && strings.TrimSpace(leadTemplates) == "" {
 		b.log.Warn("mode is set but lead_templates is empty: the lead bot starts no agents, the main bot refuses none",
 			"mode", botMode)
@@ -585,10 +598,12 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	}
 	b.lastRetired = retired.done
 	b.gen = &configGen{
-		api:           api,
-		botID:         bot.ID,
-		store:         store,
-		agentCacheTTL: agentCacheTTL,
+		api:              api,
+		botID:            bot.ID,
+		store:            store,
+		agentCacheTTL:    agentCacheTTL,
+		groupMentionOnly: groupMentionOnly,
+		dmOwnAgentsOnly:  dmOwnAgentsOnly,
 	}
 
 	b.clearDMTargets("")
@@ -2520,7 +2535,13 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 	senderLookup := b.lookupSender(ctx, g.store, tgMsg.From)
 	if senderLookup.err != nil {
 		b.log.Debug("Message from unresolved sender not routed", "chat_id", chatID, "reason", senderLookup.err)
-		b.replyUnresolvedSender(ctx, api, tgMsg, botUsername, effectiveDefault, senderLookup.err)
+		unresolvedDefault := effectiveDefault
+		if g.groupMentionOnly {
+			// Unaddressed text reaches no agent in mention-only mode, so it
+			// gets no reply either.
+			unresolvedDefault = ""
+		}
+		b.replyUnresolvedSender(ctx, api, tgMsg, botUsername, unresolvedDefault, senderLookup.err)
 		return
 	}
 
@@ -2592,7 +2613,7 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 	// injects the resolved scion identity for those.
 	// Skipped in mention-only mode (groupMentionOnly): unaddressed text is
 	// then ignored without a reply.
-	if len(targets) == 0 && effectiveDefault != "" && !groupMentionOnly() {
+	if len(targets) == 0 && effectiveDefault != "" && !g.groupMentionOnly {
 		hasAttachment := tgMsg.Photo != nil || tgMsg.Document != nil || tgMsg.Audio != nil || tgMsg.Video != nil
 		text := strings.TrimSpace(tgMsg.Text)
 		textRoutes := text != "" && !strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "@") && !hasNonBotUserMention(tgMsg, botUsername, agents)
@@ -2758,7 +2779,7 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 		}
 
 		// If body-mention filter emptied targets, restore default agent so instruction is delivered.
-		if len(targets) == 0 && len(classified.StartMentions) == 0 && effectiveDefault != "" {
+		if len(targets) == 0 && len(classified.StartMentions) == 0 && effectiveDefault != "" && !g.groupMentionOnly {
 			hasAttachment := tgMsg.Photo != nil || tgMsg.Document != nil || tgMsg.Audio != nil || tgMsg.Video != nil
 			text := strings.TrimSpace(tgMsg.Text)
 			textRoutes := text != "" && !strings.HasPrefix(text, "/") && !hasNonBotUserMention(tgMsg, botUsername, agents)

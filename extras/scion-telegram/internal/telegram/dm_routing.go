@@ -116,7 +116,9 @@ func (b *TelegramBrokerV2) findAgentProject(ctx context.Context, hubClient HubCl
 // make another user's agent act for its creator.
 const envDMOwnAgentsOnly = "SCION_TELEGRAM_DM_OWN_AGENTS_ONLY"
 
-func dmOwnAgentsOnly() bool { return envBool(envDMOwnAgentsOnly, false) }
+// configKeyDMOwnAgentsOnly is the plugin config key of the same setting;
+// it wins over envDMOwnAgentsOnly.
+const configKeyDMOwnAgentsOnly = "dm_own_agents_only"
 
 // agentOwnedBy reports whether the agent slug in the project was created by
 // (or is owned by) the linked Hub user. Unknown ownership is not owned.
@@ -128,13 +130,22 @@ func (b *TelegramBrokerV2) agentOwnedBy(ctx context.Context, hubClient HubClient
 	if uid == "" {
 		return false, nil
 	}
+	if hubClient == nil {
+		return false, errHubNotConfigured
+	}
 	agents, err := hubClient.ListAgents(ctx, projectID, sender.principal)
 	if err != nil {
 		return false, err
 	}
 	for _, a := range agents {
 		if a.Slug == slug {
-			return a.CreatedBy == uid || a.OwnerID == uid, nil
+			// The owner is the user whose secrets the agent gets; the
+			// creator counts only while no owner is recorded, so a former
+			// creator loses access after an ownership transfer.
+			if a.OwnerID != "" {
+				return a.OwnerID == uid, nil
+			}
+			return a.CreatedBy == uid, nil
 		}
 	}
 	return false, nil
@@ -224,7 +235,7 @@ func (b *TelegramBrokerV2) handleDirectMessage(g *configGen, tgMsg *TGMessage) {
 		}
 	}
 
-	if dmOwnAgentsOnly() {
+	if g.dmOwnAgentsOnly {
 		owned, err := b.agentOwnedBy(ctx, g.hubClient, sender, projectID, slug)
 		switch {
 		case err != nil:
