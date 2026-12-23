@@ -744,4 +744,100 @@ describe('scion-page-profile-voice', () => {
     expect(text).toContain('Website Settings');
     expect(getUserMedia).not.toHaveBeenCalled();
   });
+
+  it('renders native tablist with arrow-key navigation and lazy Memory tab when hub.voice_memory is enabled', async () => {
+    setServerFlags({ [VOICE_MODE_FLAG]: true, 'hub.voice_memory': true });
+
+    fetchMock.mockImplementation((input: string) => {
+      if (input === '/auth/me') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ id: 'user-123', preferences: {} }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      if (input === '/api/v1/voice/memory') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              memory_version: 1,
+              paused: false,
+              limit: 20,
+              startup_limit: 5,
+              entries: [],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    });
+
+    el = document.createElement('scion-page-profile-voice') as ScionPageProfileVoice;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[role="tablist"]')).not.toBeNull();
+    });
+
+    const settingsTab = el.shadowRoot?.querySelector('#voice-tab-settings') as HTMLButtonElement;
+    const memoryTab = el.shadowRoot?.querySelector('#voice-tab-memory') as HTMLButtonElement;
+    expect(settingsTab.tagName).toBe('BUTTON');
+    expect(settingsTab.getAttribute('role')).toBe('tab');
+    expect(settingsTab.getAttribute('aria-selected')).toBe('true');
+    expect(memoryTab.getAttribute('aria-selected')).toBe('false');
+
+    // ArrowRight switches to Memory tab and lazily mounts <scion-profile-voice-memory>
+    const tablist = el.shadowRoot?.querySelector('[role="tablist"]') as HTMLElement;
+    tablist.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('scion-profile-voice-memory')).not.toBeNull();
+    });
+    expect(memoryTab.getAttribute('aria-selected')).toBe('true');
+    expect(memoryTab.textContent?.trim()).toBe('Memory (0 / 20)');
+  });
+
+  it('supports /profile/voice?tab=memory&entry=<id> deep link', async () => {
+    setServerFlags({ [VOICE_MODE_FLAG]: true, 'hub.voice_memory': true });
+    window.history.pushState({}, '', '/profile/voice?tab=memory&entry=entry-42');
+
+    fetchMock.mockImplementation((input: string) => {
+      if (input === '/auth/me') {
+        return Promise.resolve(
+          new Response(JSON.stringify({ id: 'user-123', preferences: {} }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      if (input === '/api/v1/voice/memory') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              memory_version: 2,
+              paused: false,
+              limit: 20,
+              startup_limit: 5,
+              entries: [],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    });
+
+    el = document.createElement('scion-page-profile-voice') as ScionPageProfileVoice;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      const mem = el.shadowRoot?.querySelector('scion-profile-voice-memory') as {
+        focusedEntryId?: string;
+      } | null;
+      expect(mem).not.toBeNull();
+      expect(mem?.focusedEntryId).toBe('entry-42');
+    });
+
+    window.history.pushState({}, '', '/profile/voice');
+  });
 });
