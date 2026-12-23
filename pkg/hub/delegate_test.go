@@ -1086,8 +1086,7 @@ func TestDelegateSource_AuthzAndNonEnumeration(t *testing.T) {
 	setServerExperimentDefault(t, srv, experiments.VoiceRecall, true)
 
 	// 2. Non-session credential (UAT bearer) is rejected (403, session-only).
-	uatToken, _, err := srv.userTokenService.GenerateToken(ctx, alice.ID, projA.ID, "delegate-src-uat", []string{string(UATScopeAgentMessage)}, nil)
-	require.NoError(t, err)
+	uatToken := mintDelegateTestUAT(t, s, alice.ID, projA.ID, []string{"project:read", "agent:message"})
 	recUAT := doDelegateBearerRequest(t, srv, http.MethodGet, "/api/v1/delegate/sources/"+replyMsg.ID, uatToken, nil)
 	assert.Equal(t, http.StatusForbidden, recUAT.Code)
 	assert.NotContains(t, recUAT.Body.String(), replyBody)
