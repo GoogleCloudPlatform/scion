@@ -35,9 +35,11 @@ import (
 
 type attachFaultStore struct {
 	store.Store
-	fault         *storeFaultSwitch
-	failOnCreate  bool
-	failOnProvSet bool
+	fault               *storeFaultSwitch
+	failOnCreate        bool
+	failOnHookCreate    bool
+	failOnProjectUpdate bool
+	failOnProvSet       bool
 }
 
 func (f *attachFaultStore) CreateSkill(ctx context.Context, skill *store.Skill) error {
@@ -45,6 +47,20 @@ func (f *attachFaultStore) CreateSkill(ctx context.Context, skill *store.Skill) 
 		return errors.New("injected skill create failure")
 	}
 	return f.Store.CreateSkill(ctx, skill)
+}
+
+func (f *attachFaultStore) CreateProjectPreStartHook(ctx context.Context, hook *store.ProjectPreStartHook) (*store.ProjectPreStartHook, error) {
+	if f.fault.Active() && f.failOnHookCreate {
+		return nil, errors.New("injected pre-start hook create failure")
+	}
+	return f.Store.CreateProjectPreStartHook(ctx, hook)
+}
+
+func (f *attachFaultStore) UpdateProject(ctx context.Context, project *store.Project) error {
+	if f.fault.Active() && f.failOnProjectUpdate {
+		return errors.New("injected project settings update failure")
+	}
+	return f.Store.UpdateProject(ctx, project)
 }
 
 func (f *attachFaultStore) SetProjectAppResourceProvenance(ctx context.Context, projectID string, items []store.AppResourceProvenance) error {
@@ -563,11 +579,14 @@ func TestProjectApp_Attach_P12579(t *testing.T) {
 		if failA.Code != http.StatusInternalServerError {
 			t.Fatalf("Case A: expected 500, got %d (%s)", failA.Code, failA.Body.String())
 		}
+		if strings.Contains(failA.Body.String(), "injected skill create failure") {
+			t.Fatalf("Case A: raw internal error leaked in HTTP 500 body: %s", failA.Body.String())
+		}
 		if _, err := stA.GetProjectAppBinding(context.Background(), projA.ID); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("Case A: expected clean rollback to unbound, got err=%v", err)
 		}
 
-		// Case B: Failure after in-place replace -> apply_state = "failed" (SEC-8).
+		// Case B: Failure after in-place replace -> apply_state = "failed" and no raw error leak.
 		srvB, stB, wrapB, faultB, projB := makeFaultServer(t)
 		if err := stB.CreateTemplate(context.Background(), &store.Template{
 			ID: api.NewUUID(), Name: "worker", Slug: "worker",
@@ -590,9 +609,65 @@ func TestProjectApp_Attach_P12579(t *testing.T) {
 		if failB.Code != http.StatusInternalServerError || !strings.Contains(failB.Body.String(), `"partialMutation":true`) {
 			t.Fatalf("Case B: expected 500 with partialMutation:true, got %d (%s)", failB.Code, failB.Body.String())
 		}
+		if strings.Contains(failB.Body.String(), "injected provenance set failure") {
+			t.Fatalf("Case B: raw internal error leaked in HTTP 500 body: %s", failB.Body.String())
+		}
 		gotB, err := stB.GetProjectAppBinding(context.Background(), projB.ID)
 		if err != nil || gotB.ApplyState != store.AppApplyStateFailed {
 			t.Fatalf("Case B: expected binding apply_state=failed, got %+v err=%v", gotB, err)
+		}
+
+		// Case C: Failure at pre-start hook creation leaves neither settings nor skill injections mutated and cleanly rolls back.
+		srvC, stC, wrapC, faultC, projC := makeFaultServer(t)
+		dryC := doRequest(t, srvC, http.MethodPost, "/api/v1/projects/"+projC.ID+"/app/attach", ProjectAppAttachRequest{
+			SourceURL: srcURL, DryRun: true,
+		})
+		var dC ProjectAppUpgradeResponse
+		_ = json.Unmarshal(dryC.Body.Bytes(), &dC)
+		wrapC.failOnHookCreate = true
+		faultC.Arm()
+		failC := doRequest(t, srvC, http.MethodPost, "/api/v1/projects/"+projC.ID+"/app/attach", ProjectAppAttachRequest{
+			SourceURL: srcURL, ExpectedDigest: dC.SnapshotDigest, ExpectedSourceCommit: dC.SourceCommit,
+			AcknowledgeExecutableContent: true,
+		})
+		if failC.Code != http.StatusInternalServerError || !strings.Contains(failC.Body.String(), `"partialMutation":false`) {
+			t.Fatalf("Case C: expected 500 with partialMutation:false, got %d (%s)", failC.Code, failC.Body.String())
+		}
+		if strings.Contains(failC.Body.String(), "injected pre-start hook create failure") {
+			t.Fatalf("Case C: raw internal error leaked in HTTP 500 body: %s", failC.Body.String())
+		}
+		if _, err := stC.GetProjectAppBinding(context.Background(), projC.ID); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("Case C: expected clean rollback to unbound, got err=%v", err)
+		}
+		if inj, _ := stC.ListSkillInjections(context.Background(), store.SkillInjectionScopeProject, projC.ID); len(inj) != 0 {
+			t.Fatalf("Case C: skill injections were mutated despite clean rollback claim: %+v", inj)
+		}
+		if freshC, _ := stC.GetProject(context.Background(), projC.ID); len(freshC.Annotations) != 0 {
+			t.Fatalf("Case C: project settings annotations were mutated despite clean rollback claim: %+v", freshC.Annotations)
+		}
+
+		// Case D: Failure during project settings update after skill injections were written marks apply_state=failed with partialMutation:true.
+		srvD, stD, wrapD, faultD, projD := makeFaultServer(t)
+		dryD := doRequest(t, srvD, http.MethodPost, "/api/v1/projects/"+projD.ID+"/app/attach", ProjectAppAttachRequest{
+			SourceURL: srcURL, DryRun: true,
+		})
+		var dD ProjectAppUpgradeResponse
+		_ = json.Unmarshal(dryD.Body.Bytes(), &dD)
+		wrapD.failOnProjectUpdate = true
+		faultD.Arm()
+		failD := doRequest(t, srvD, http.MethodPost, "/api/v1/projects/"+projD.ID+"/app/attach", ProjectAppAttachRequest{
+			SourceURL: srcURL, ExpectedDigest: dD.SnapshotDigest, ExpectedSourceCommit: dD.SourceCommit,
+			AcknowledgeExecutableContent: true,
+		})
+		if failD.Code != http.StatusInternalServerError || !strings.Contains(failD.Body.String(), `"partialMutation":true`) {
+			t.Fatalf("Case D: expected 500 with partialMutation:true, got %d (%s)", failD.Code, failD.Body.String())
+		}
+		if strings.Contains(failD.Body.String(), "injected project settings update failure") {
+			t.Fatalf("Case D: raw internal error leaked in HTTP 500 body: %s", failD.Body.String())
+		}
+		gotD, err := stD.GetProjectAppBinding(context.Background(), projD.ID)
+		if err != nil || gotD.ApplyState != store.AppApplyStateFailed {
+			t.Fatalf("Case D: expected binding apply_state=failed, got %+v err=%v", gotD, err)
 		}
 	})
 }

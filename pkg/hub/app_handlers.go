@@ -758,11 +758,22 @@ func handleProjectAppAttach(s *Server, w http.ResponseWriter, r *http.Request, p
 	// Phase 2: Apply resources with non-destructive-first ordering & LIFO cleanup.
 	partialMutation, applyErr := applyAttachSnapshotToProject(s, ctx, project, newBundle, plan, userIdent.ID())
 	if applyErr != nil {
+		slog.ErrorContext(ctx, "app attach: apply failed",
+			"project_id", project.ID,
+			"partial_mutation", partialMutation,
+			"error", applyErr,
+		)
 		compCtx := context.WithoutCancel(ctx)
 		if !partialMutation {
 			if detachErr := s.store.DetachProjectApp(compCtx, project.ID, inserted.Revision); detachErr == nil {
+				if errors.Is(applyErr, errAttachConflict) {
+					writeError(w, http.StatusConflict, errCodeImportConflicts,
+						"A conflicting project resource was created concurrently; refresh preview and resolve conflicts",
+						map[string]interface{}{"partialMutation": false})
+					return
+				}
 				writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
-					"Application attach failed and was rolled back: "+applyErr.Error(),
+					"Application attach failed and was rolled back",
 					map[string]interface{}{"partialMutation": false})
 				return
 			}
@@ -772,11 +783,11 @@ func handleProjectAppAttach(s *Server, w http.ResponseWriter, r *http.Request, p
 		failedBinding.ApplyState = store.AppApplyStateFailed
 		failedBinding.UpdatedBy = userIdent.ID()
 		if _, setErr := s.store.UpdateProjectAppBindingCAS(compCtx, &failedBinding, inserted.Revision); setErr != nil {
-			slog.Error("app attach: failed to mark binding apply_state=failed",
+			slog.ErrorContext(ctx, "app attach: failed to mark binding apply_state=failed",
 				"project_id", project.ID, "error", setErr)
 		}
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
-			"Application attach failed after partial mutation (apply_state=failed; retry or detach): "+applyErr.Error(),
+			"Application attach failed after partial mutation (apply_state=failed; retry or detach)",
 			map[string]interface{}{
 				"applyState":      store.AppApplyStateFailed,
 				"partialMutation": partialMutation,
@@ -827,11 +838,14 @@ func handleProjectAppAttach(s *Server, w http.ResponseWriter, r *http.Request, p
 	})
 }
 
+var errAttachConflict = errors.New("concurrent resource conflict during attach")
+
 // applyAttachSnapshotToProject applies an attach UpgradePlan to an unbound
 // project in non-destructive-first order:
 //  1. Create newly added/renamed rows (LIFO-rollbackable if an error occurs).
-//  2. Perform in-place replace overwrites & pre-start hook activation (sets
-//     partialMutation = true once any destructive write executes).
+//  2. Perform in-place replace overwrites, pre-start hook activation,
+//     skill-injection updates, and project settings updates (sets
+//     partialMutation = true before any non-rollbackable write executes).
 //  3. Record provenance for adopted/replaced rows in one transaction via
 //     SetProjectAppResourceProvenance.
 func applyAttachSnapshotToProject(
@@ -912,13 +926,16 @@ func applyAttachSnapshotToProject(
 	var replaceHCs []projecttransfer.PlannedHarnessConfig
 	for _, phc := range ip.HarnessConfigs {
 		if existing, ok := hcBySlug[phc.Entry.Slug]; ok {
-			if phc.Resolution == "adopt" {
+			switch phc.Resolution {
+			case "adopt":
 				provenance = append(provenance, store.AppResourceProvenance{
 					Kind: "harness-config", ID: existing.ID, AppSlug: phc.OriginalSlug,
 				})
-				continue
+			case "replace":
+				replaceHCs = append(replaceHCs, phc)
+			default:
+				return false, fmt.Errorf("%w: harness-config %q already exists without adopt or replace resolution", errAttachConflict, phc.Entry.Slug)
 			}
-			replaceHCs = append(replaceHCs, phc)
 			continue
 		}
 		if stor == nil {
@@ -958,13 +975,16 @@ func applyAttachSnapshotToProject(
 	var replaceTmpls []projecttransfer.PlannedTemplate
 	for _, pt := range ip.Templates {
 		if existing, ok := tmplBySlug[pt.Entry.Slug]; ok {
-			if pt.Resolution == "adopt" {
+			switch pt.Resolution {
+			case "adopt":
 				provenance = append(provenance, store.AppResourceProvenance{
 					Kind: "template", ID: existing.ID, AppSlug: pt.OriginalSlug,
 				})
-				continue
+			case "replace":
+				replaceTmpls = append(replaceTmpls, pt)
+			default:
+				return false, fmt.Errorf("%w: template %q already exists without adopt or replace resolution", errAttachConflict, pt.Entry.Slug)
 			}
-			replaceTmpls = append(replaceTmpls, pt)
 			continue
 		}
 		if stor == nil {
@@ -1004,13 +1024,16 @@ func applyAttachSnapshotToProject(
 	var replaceSkills []projecttransfer.PlannedSkill
 	for _, ps := range ip.Skills {
 		if existing, ok := skillBySlug[ps.Entry.Slug]; ok {
-			if ps.Resolution == "adopt" {
+			switch ps.Resolution {
+			case "adopt":
 				provenance = append(provenance, store.AppResourceProvenance{
 					Kind: "skill", ID: existing.ID, AppSlug: ps.OriginalSlug,
 				})
-				continue
+			case "replace":
+				replaceSkills = append(replaceSkills, ps)
+			default:
+				return false, fmt.Errorf("%w: skill %q already exists without adopt or replace resolution", errAttachConflict, ps.Entry.Slug)
 			}
-			replaceSkills = append(replaceSkills, ps)
 			continue
 		}
 		if stor == nil {
@@ -1094,19 +1117,14 @@ func applyAttachSnapshotToProject(
 			provenance = append(provenance, store.AppResourceProvenance{
 				Kind: "env-var", Key: m.Key,
 			})
-		} else {
+		} else if m.Resolution == "replace" {
 			replaceEnvMerges = append(replaceEnvMerges, m)
+		} else {
+			return false, fmt.Errorf("%w: env-var %q already exists without adopt or replace resolution", errAttachConflict, m.Key)
 		}
 	}
 
-	// Skill injections (unions new app injections with existing user injections).
-	if len(ip.SkillInjections) > 0 {
-		if err := s.upgradeProjectSkillInjections(ctx, project.ID, ip.SkillInjections, callerID); err != nil {
-			return false, fmt.Errorf("skill injections: %w", err)
-		}
-	}
-
-	// ── Pass B: Destructive in-place replaces, settings, & hook activation ─
+	// ── Pass B: Destructive in-place replaces, hook activation, injections, & settings ─
 	for _, phc := range replaceHCs {
 		if stor == nil {
 			return partialMutation, errHarnessConfigStorageNotConfigured
@@ -1207,14 +1225,11 @@ func applyAttachSnapshotToProject(
 		})
 	}
 
-	if err := s.upgradeProjectSettings(ctx, project, plan.Settings); err != nil {
-		return partialMutation, fmt.Errorf("settings: %w", err)
-	}
-
 	if ip.PreStartHook != nil {
 		ph := ip.PreStartHook
 		if existing, ok := hookBySlug[ph.Entry.Slug]; ok {
-			if ph.Resolution == "adopt" {
+			switch ph.Resolution {
+			case "adopt":
 				if existing.Status != store.ProjectPreStartHookStatusActive {
 					partialMutation = true
 					if _, err := s.store.ActivateProjectPreStartHook(ctx, existing.ID, project.ID); err != nil {
@@ -1224,7 +1239,7 @@ func applyAttachSnapshotToProject(
 				provenance = append(provenance, store.AppResourceProvenance{
 					Kind: "pre-start-hook", ID: existing.ID, AppSlug: ph.OriginalSlug,
 				})
-			} else {
+			case "replace":
 				cp := *existing
 				name := ph.Entry.Name
 				if name == "" {
@@ -1244,6 +1259,8 @@ func applyAttachSnapshotToProject(
 				provenance = append(provenance, store.AppResourceProvenance{
 					Kind: "pre-start-hook", ID: existing.ID, AppSlug: ph.OriginalSlug,
 				})
+			default:
+				return partialMutation, fmt.Errorf("%w: pre-start-hook %q already exists without adopt or replace resolution", errAttachConflict, ph.Entry.Slug)
 			}
 		} else {
 			name := ph.Entry.Name
@@ -1284,6 +1301,23 @@ func applyAttachSnapshotToProject(
 			if _, err := s.store.ActivateProjectPreStartHook(ctx, hookID, project.ID); err != nil {
 				return partialMutation, fmt.Errorf("activate pre-start hook %q: %w", hookID, err)
 			}
+		}
+	}
+
+	// Skill injections and project settings run after hook creation/activation
+	// and mark partialMutation=true before writing so any subsequent failure
+	// transitions the binding to apply_state=failed rather than claiming clean rollback.
+	if len(ip.SkillInjections) > 0 {
+		partialMutation = true
+		if err := s.upgradeProjectSkillInjections(ctx, project.ID, ip.SkillInjections, callerID); err != nil {
+			return partialMutation, fmt.Errorf("skill injections: %w", err)
+		}
+	}
+
+	if len(plan.Settings) > 0 {
+		partialMutation = true
+		if err := s.upgradeProjectSettings(ctx, project, plan.Settings); err != nil {
+			return partialMutation, fmt.Errorf("settings: %w", err)
 		}
 	}
 
