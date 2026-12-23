@@ -1036,7 +1036,7 @@ describe('scion-project-import-panel compact sections and consent surface', () =
     expect(lastState?.canSubmit).toBe(false);
   });
 
-  it('blocks submit and flags missing git remote when git workspace mode has no remote, and unblocks on remote entry or non-git mode', async () => {
+  it('defaults unspecified workspace mode to shared so preview agrees with create, and requires a remote if switched to git', async () => {
     await loadPlan(
       makeCompactPlan({
         conflicts: [],
@@ -1045,12 +1045,24 @@ describe('scion-project-import-panel compact sections and consent surface', () =
       })
     );
 
-    // Explicitly select git mode so this test holds regardless of default workspace mode.
     const modeSelect = el.shadowRoot?.querySelector(
       '[data-import-workspace-mode]'
     ) as HTMLElement & {
       value: string;
     };
+    expect(modeSelect.value).toBe('shared');
+    expect(lastState?.canSubmit).toBe(true);
+    expect(lastState?.request.workspaceMode).toBe('shared');
+    expect(lastState?.request.gitRemote).toBeUndefined();
+    expect(el.shadowRoot?.querySelector('[data-import-git-remote]')).toBeNull();
+    expect(
+      el.shadowRoot?.querySelector('[data-import-validity-badge]')?.getAttribute('variant')
+    ).toBe('success');
+    expect(el.shadowRoot?.querySelector('[data-import-validity-badge]')?.textContent?.trim()).toBe(
+      'Valid bundle'
+    );
+
+    // Switching to git mode without a remote blocks submit and flags the required remote.
     modeSelect.value = 'git';
     modeSelect.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
     await el.updateComplete;

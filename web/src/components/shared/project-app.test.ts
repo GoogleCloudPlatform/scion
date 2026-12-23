@@ -573,4 +573,52 @@ describe('scion-project-import-panel (application git mode)', () => {
     expect(lastState?.canSubmit).toBe(false);
     expect(lastState?.plan).toBeNull();
   });
+
+  it('defaults an application bundle with unspecified workspace to shared and agrees with create', async () => {
+    const plan: ImportPlan = {
+      digest: 'sha256:a139269fccd1f048e981dfff8b7a09e627cb2f539eb23fd02a8926a9e06d074b',
+      sourceCommit: '421b5ca7fc074b58764607f7ec9fd659a067ac47',
+      name: 'Agent Team',
+      slug: 'agent-team',
+      manifest: {
+        apiVersion: 'scion.dev/v1alpha2',
+        name: 'agent-team',
+        displayName: 'Agent Team',
+        version: '0.1.0',
+        templateCount: 1,
+      },
+      items: [{ id: 'template/dev', kind: 'template', slug: 'dev', mode: 'full' }],
+      warnings: [],
+    };
+
+    globalThis.fetch = vi.fn(() => Promise.resolve(jsonResponse(plan))) as unknown as typeof fetch;
+
+    const panel = document.createElement('scion-project-import-panel') as ScionProjectImportPanel;
+    panel.sourceMode = 'application';
+    let lastState: ImportPanelStateDetail | null = null;
+    panel.addEventListener('import-state-change', (e: Event) => {
+      lastState = (e as CustomEvent<ImportPanelStateDetail>).detail;
+    });
+    document.body.append(panel);
+    await panel.updateComplete;
+
+    const urlInput = panel.shadowRoot?.querySelector('[data-app-repo-url]') as HTMLElement & {
+      value: string;
+    };
+    urlInput.value = 'https://github.com/scion-frontiers/agent-team';
+    urlInput.dispatchEvent(new Event('sl-input', { bubbles: true, composed: true }));
+    await panel.updateComplete;
+
+    (panel.shadowRoot?.querySelector('[data-app-fetch-preview-btn]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(panel.shadowRoot?.querySelector('[data-import-inspection-panel]')).toBeTruthy();
+    });
+
+    expect(lastState?.canSubmit).toBe(true);
+    expect(lastState?.request.workspaceMode).toBe('shared');
+    expect(lastState?.request.gitRemote).toBeUndefined();
+    expect(
+      panel.shadowRoot?.querySelector('[data-import-validity-badge]')?.getAttribute('variant')
+    ).toBe('success');
+  });
 });

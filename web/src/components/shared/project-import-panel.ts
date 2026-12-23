@@ -86,6 +86,8 @@ function workspaceModeLabel(mode: string | undefined): string {
   }
 }
 
+const DEFAULT_UNSPECIFIED_WORKSPACE_MODE = 'shared';
+
 @customElement('scion-project-import-panel')
 export class ScionProjectImportPanel extends LitElement {
   @property({ type: Boolean }) asTemplate = false;
@@ -111,7 +113,7 @@ export class ScionProjectImportPanel extends LitElement {
   @state() private decidedConflictIds: string[] = [];
   @state() private acknowledged = false;
   @state() private gitRemoteOverride = '';
-  @state() private workspaceModeChoice = 'git';
+  @state() private workspaceModeChoice = DEFAULT_UNSPECIFIED_WORKSPACE_MODE;
   @state() private readmeExpanded = false;
   @state() private readmeOverflows = false;
   @state() private contentsOpen = false;
@@ -881,6 +883,7 @@ export class ScionProjectImportPanel extends LitElement {
     this.decidedConflictIds = [];
     this.acknowledged = false;
     this.gitRemoteOverride = '';
+    this.workspaceModeChoice = DEFAULT_UNSPECIFIED_WORKSPACE_MODE;
     this.readmeExpanded = false;
     this.readmeOverflows = false;
     this.contentsOpen = false;
@@ -964,6 +967,7 @@ export class ScionProjectImportPanel extends LitElement {
         this.decidedConflictIds = [];
         this.acknowledged = false;
         this.gitRemoteOverride = '';
+        this.workspaceModeChoice = DEFAULT_UNSPECIFIED_WORKSPACE_MODE;
         this.readmeExpanded = false;
         this.readmeOverflows = false;
         this.contentsOpen = false;
