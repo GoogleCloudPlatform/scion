@@ -1009,6 +1009,23 @@ func TestReincarnateBrokenChainControls(t *testing.T) {
 		f.assertRefusedByStanding(t, old)
 	})
 
+	t.Run("soft-deleted and held ancestor refused 409", func(t *testing.T) {
+		f := newRepairFixture(t)
+		ctx := context.Background()
+		parent := f.otherAgent(t, "repair-ctrl-softdel-held-parent")
+		seedFullAgentEdge(t, f.s, store.DelegationPrincipalUser, f.userID, parent)
+		old := seedFullAgentEdge(t, f.s, store.DelegationPrincipalAgent, parent.ID, f.target)
+		_, err := f.s.CreateAgentHolds(ctx, []*store.AgentHold{{
+			AgentID: parent.ID, ProjectID: f.project.ID, Cause: store.AgentHoldCauseOwnerAccessEnded,
+			RootPrincipalType: store.AgentHoldRootUser, RootPrincipalID: f.userID,
+			Trigger: store.MembershipLossTriggerMemberRemove, ActorKind: "system", ActorID: "hub", CorrelationID: "test",
+		}})
+		require.NoError(t, err)
+		markAgentSoftDeletedAt(t, ctx, f.s, parent.ID, time.Now())
+		require.Equal(t, standingReasonChainHeld, standingReason(f.srv.agentStanding(ctx, f.target.ID)))
+		f.assertRefusedByStanding(t, old)
+	})
+
 	t.Run("user without CanDelegate refused 403", func(t *testing.T) {
 		f, old := setupHardDeletedCreator(t)
 		uat := NewScopedUserIdentity(f.session().(*AuthenticatedUser), f.project.ID,
