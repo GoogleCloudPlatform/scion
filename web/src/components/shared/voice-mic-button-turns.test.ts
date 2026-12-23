@@ -59,13 +59,27 @@ const off = (over: Partial<VoiceChromeSnapshot> = {}) =>
   snap({ micState: 'mic_off', turnPhase: 'idle', ...over });
 
 describe('hands-free presentation', () => {
-  it('labels listening, hearing and processing distinctly while the mic stays open', () => {
-    const label = (s: VoiceChromeSnapshot) =>
-      getVoiceToolbarPresentation(s, undefined, 'toggle_talk').turnLabel;
-    expect(label(snap())).toBe('Listening for speech');
-    expect(label(snap({ micState: 'sending', turnPhase: 'hearing' }))).toBe('Hearing you');
-    expect(label(snap({ micState: 'sending', turnPhase: 'finalizing' }))).toBe('Hearing you');
-    expect(label(snap({ pendingTurns: 1 }))).toBe('Processing');
+  it('shows waiting vs speech on the dot only, with no changing toolbar text', () => {
+    const pres = (s: VoiceChromeSnapshot) =>
+      getVoiceToolbarPresentation(s, undefined, 'toggle_talk');
+    const waiting = pres(snap());
+    expect(waiting.dotState).toBe('waiting');
+    expect(waiting.ariaLabel).toContain('listening for speech');
+    const hearing = pres(snap({ micState: 'sending', turnPhase: 'hearing' }));
+    expect(hearing.dotState).toBe('capturing');
+    expect(hearing.ariaLabel).toContain('hearing speech');
+    expect(pres(snap({ micState: 'sending', turnPhase: 'finalizing' })).dotState).toBe('capturing');
+    // End of utterance with a reply pending returns to waiting.
+    const pending = pres(snap({ pendingTurns: 1 }));
+    expect(pending.dotState).toBe('waiting');
+    for (const p of [waiting, hearing, pending]) expect(p.turnLabel).toBe('');
+  });
+
+  it('keeps connection and off dot states', () => {
+    const pres = (s: VoiceChromeSnapshot) =>
+      getVoiceToolbarPresentation(s, undefined, 'toggle_talk');
+    expect(pres(off({ connectionState: 'connected' })).dotState).toBe('connected');
+    expect(pres(off({ connectionState: 'disconnected' })).dotState).toBe('disconnected');
   });
 
   it('shows no hands-free status in manual toggle or push-to-talk use', () => {
@@ -99,10 +113,10 @@ describe('hands-free presentation', () => {
     expect(p.iconName).toBe('mic-mute');
   });
 
-  it('keeps processing visible after the mic is turned off', () => {
+  it('shows no text for processing after the mic is turned off', () => {
     expect(
       getVoiceToolbarPresentation(off({ pendingTurns: 2 }), undefined, 'toggle_talk').turnLabel
-    ).toBe('Processing');
+    ).toBe('');
   });
 
   it('states the finish-and-stop action in the accessible label', () => {
@@ -183,7 +197,8 @@ describe('<scion-voice-mic-button> hands-free controls', () => {
     expect(buttons[0].classList.contains('voice-mic-btn')).toBe(true);
     expect(q(el, '[data-voice-finish]')).toBeNull();
     expect(q(el, '[data-voice-cancel]')).toBeNull();
-    expect(q(el, '[data-voice-turn-label]')?.textContent?.trim()).toBe('Listening for speech');
+    expect(q(el, '[data-voice-turn-label]')).toBeNull();
+    expect(q(el, '.voice-status-dot')?.getAttribute('data-dot-state')).toBe('waiting');
     expect(buttons[0].getAttribute('aria-label')).toContain('Escape');
     expect(buttons[0].getAttribute('aria-pressed')).toBe('true');
   });

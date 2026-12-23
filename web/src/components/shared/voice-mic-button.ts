@@ -49,7 +49,11 @@ import { inputStatusText } from '../../client/voice-input-meter.js';
 import { isInHiddenSubtree } from '../../client/view-mode-shortcuts.js';
 import { voiceModeEnabled } from '../../utils/feature-flags.js';
 
-export type VoiceDotState = 'disconnected' | 'connected' | 'capturing';
+/**
+ * `waiting`: mic open, no speech yet (orange hollow ring). `capturing`: speech
+ * is being captured (red solid dot). The shape differs so color is not the only cue.
+ */
+export type VoiceDotState = 'disconnected' | 'connected' | 'waiting' | 'capturing';
 
 export interface VoiceToolbarPresentation {
   readonly iconName: 'mic' | 'mic-mute';
@@ -108,17 +112,11 @@ export function getVoiceTurnAnnouncement(
   return '';
 }
 
-/** Short visible status text for the hands-free state; '' outside hands-free use. */
+/** Visible text beside the mic: only why the mic stopped on its own; '' otherwise. */
 function turnLabelFor(snapshot: VoiceChromeSnapshot): string {
-  const phase = snapshot.turnPhase ?? 'idle';
-  const pending = snapshot.pendingTurns ?? 0;
-  if (snapshot.micState === 'mic_off') {
-    if (snapshot.micOffReason) return snapshot.micOffReason;
-    return pending > 0 ? 'Processing' : '';
-  }
-  if (phase === 'idle') return '';
-  if (phase === 'hearing' || phase === 'finalizing') return 'Hearing you';
-  return pending > 0 ? 'Processing' : 'Listening for speech';
+  if (snapshot.micState === 'mic_off') return snapshot.micOffReason ?? '';
+  // Listening, hearing and processing are shown by the status dot alone.
+  return '';
 }
 
 const definitive = (status: string): boolean => status === 'muted' || status === 'ended';
@@ -132,16 +130,18 @@ export function getVoiceToolbarPresentation(
   prefs: VoicePreferencesState = getVoicePreferences(),
   effectiveMode: VoiceActivationMode | null = getEffectiveVoiceMode()
 ): VoiceToolbarPresentation {
+  const speechDetected = snapshot.micState === 'sending';
   const capturing =
-    snapshot.micState === 'sending' ||
-    (snapshot.micState === 'on_device' && !snapshot.localListening);
+    speechDetected || (snapshot.micState === 'on_device' && !snapshot.localListening);
   const localListening = !capturing && snapshot.localListening;
   const iconName: 'mic' | 'mic-mute' = capturing || localListening ? 'mic' : 'mic-mute';
-  const dotState: VoiceDotState = capturing
+  const dotState: VoiceDotState = speechDetected
     ? 'capturing'
-    : snapshot.connectionState === 'connected'
-      ? 'connected'
-      : 'disconnected';
+    : capturing
+      ? 'waiting'
+      : snapshot.connectionState === 'connected'
+        ? 'connected'
+        : 'disconnected';
   const connText =
     snapshot.connectionState === 'connected'
       ? 'Connected'
@@ -152,9 +152,14 @@ export function getVoiceToolbarPresentation(
 
   let text: string;
   if (capturing) {
-    const stateText =
-      snapshot.micState === 'sending' ? 'Voice microphone sending' : 'Voice microphone capturing';
     const handsFreeNow = (snapshot.turnPhase ?? 'idle') !== 'idle';
+    const stateText = speechDetected
+      ? handsFreeNow
+        ? 'Voice microphone hearing speech'
+        : 'Voice microphone sending'
+      : handsFreeNow
+        ? 'Voice microphone listening for speech'
+        : 'Voice microphone capturing';
     const actionText =
       effectiveMode === 'toggle_talk'
         ? handsFreeNow
@@ -354,6 +359,14 @@ export class ScionVoiceMicButton extends LitElement {
 
     .voice-status-dot[data-dot-state='connected'] {
       background: var(--scion-success-500);
+    }
+
+    .voice-status-dot[data-dot-state='waiting'] {
+      width: 0.625rem;
+      height: 0.625rem;
+      box-sizing: border-box;
+      background: transparent;
+      border: 2px solid var(--scion-warning-500);
     }
 
     .voice-status-dot[data-dot-state='capturing'] {

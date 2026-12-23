@@ -1041,7 +1041,11 @@ test.describe('Multi-Provider Voice Mode (Gemini -> OpenAI -> Gemini)', () => {
       await expect(voicePage.locator('scion-voice-mic-button [data-voice-cancel]')).toHaveCount(0);
       await expect(micBtn).toHaveAttribute('aria-label', /Escape/);
       await expect(voicePage.getByText('On device')).toHaveCount(0);
-      await expect(pill).toContainText(/Listening for speech|Sending/);
+      await expect(pill).toHaveText(/Mic on/);
+      await expect(voicePage.locator('scion-voice-mic-button .voice-status-dot')).toHaveAttribute(
+        'data-dot-state',
+        /waiting|capturing/
+      );
       await captureVisual(voicePage, `12-single-mic-listening-${viewport.name}.png`);
       const before = hub.inputEnds.length;
       await micBtn.click();
@@ -1064,6 +1068,115 @@ test.describe('Multi-Provider Voice Mode (Gemini -> OpenAI -> Gemini)', () => {
       await expect(micBtn).toHaveAttribute('aria-pressed', 'true');
       await micBtn.dblclick();
       await expect(voicePage.locator('.error-banner')).toHaveCount(0);
+    });
+
+    test(`toolbar dot: waiting vs speech, two turns with delayed first reply, off, disconnect (${viewport.name})`, async ({
+      context,
+    }) => {
+      await installMockHub(context);
+      const voicePage = await context.newPage();
+      await voicePage.setViewportSize({ width: viewport.width, height: viewport.height });
+      await voicePage.goto('/voice', { waitUntil: 'domcontentloaded' });
+      const micBtn = voicePage.locator('scion-voice-mic-button button.voice-mic-btn').first();
+      const dot = voicePage.locator('scion-voice-mic-button .voice-status-dot');
+      await expect(micBtn).toBeVisible();
+
+      // Controller phases are simulated by publishing chrome snapshots (no real speech).
+      const publish = async (detail: Record<string, unknown>): Promise<void> => {
+        await voicePage.evaluate((d) => {
+          window.dispatchEvent(new CustomEvent('scion:voice-state-changed', { detail: d }));
+        }, detail);
+      };
+      const base = {
+        connectionState: 'connected',
+        localListening: false,
+        pendingReplyCount: 0,
+        playbackActive: false,
+        errorMessage: null,
+      };
+      const waiting = (pendingTurns: number) => ({
+        ...base,
+        micState: 'on_device',
+        turnPhase: 'listening',
+        pendingTurns,
+      });
+      const speech = (pendingTurns: number) => ({
+        ...base,
+        micState: 'sending',
+        turnPhase: 'hearing',
+        pendingTurns,
+      });
+      const style = (prop: string): Promise<string> =>
+        dot.evaluate((el, p) => getComputedStyle(el).getPropertyValue(p), prop);
+      const expectWaiting = async (): Promise<void> => {
+        await expect(dot).toHaveAttribute('data-dot-state', 'waiting');
+        // Hollow ring: transparent fill, visible border (non-color cue).
+        expect(await style('background-color')).toBe('rgba(0, 0, 0, 0)');
+        expect(parseFloat(await style('border-top-width'))).toBeGreaterThan(0);
+        await expect(micBtn).toHaveAttribute('aria-label', /listening for speech/);
+        await expect(micBtn).toHaveAttribute('title', /listening for speech/);
+        await expect(
+          voicePage.locator('scion-voice-mic-button [data-voice-turn-label]')
+        ).toHaveCount(0);
+      };
+      const expectSpeech = async (): Promise<void> => {
+        await expect(dot).toHaveAttribute('data-dot-state', 'capturing');
+        // Solid filled dot, no ring border.
+        expect(await style('background-color')).not.toBe('rgba(0, 0, 0, 0)');
+        expect(parseFloat(await style('border-top-width'))).toBe(0);
+        await expect(micBtn).toHaveAttribute('aria-label', /hearing speech/);
+        await expect(
+          voicePage.locator('scion-voice-mic-button [data-voice-turn-label]')
+        ).toHaveCount(0);
+      };
+
+      await publish(waiting(0));
+      await expectWaiting();
+      await captureVisual(voicePage, `20-dot-waiting-${viewport.name}.png`);
+
+      // Turn 1: speech, then back to orange while the first reply is still pending.
+      await publish(speech(0));
+      await expectSpeech();
+      await captureVisual(voicePage, `21-dot-speech-${viewport.name}.png`);
+      await publish(waiting(1));
+      await expectWaiting();
+      await captureVisual(voicePage, `22-dot-waiting-reply-pending-${viewport.name}.png`);
+
+      // Turn 2 starts before the delayed first reply arrives.
+      await publish(speech(1));
+      await expectSpeech();
+      await publish(waiting(2));
+      await expectWaiting();
+      await publish(waiting(1));
+      await expectWaiting();
+      await publish(waiting(0));
+      await expectWaiting();
+
+      // Reduced motion: no pulse animation on the speech dot.
+      await voicePage.emulateMedia({ reducedMotion: 'reduce' });
+      await publish(speech(0));
+      await expectSpeech();
+      expect(await style('animation-name')).toBe('none');
+      await voicePage.emulateMedia({ reducedMotion: 'no-preference' });
+      expect(await style('animation-name')).not.toBe('none');
+
+      // Mic off, still connected.
+      await publish({ ...base, micState: 'mic_off', turnPhase: 'idle', pendingTurns: 0 });
+      await expect(dot).toHaveAttribute('data-dot-state', 'connected');
+      await expect(micBtn).toHaveAttribute('aria-pressed', 'false');
+      await captureVisual(voicePage, `23-dot-off-${viewport.name}.png`);
+
+      // Disconnect.
+      await publish({
+        ...base,
+        connectionState: 'disconnected',
+        micState: 'mic_off',
+        turnPhase: 'idle',
+        pendingTurns: 0,
+      });
+      await expect(dot).toHaveAttribute('data-dot-state', 'disconnected');
+      await expect(micBtn).toHaveAttribute('aria-label', /Disconnected/);
+      await captureVisual(voicePage, `24-dot-disconnected-${viewport.name}.png`);
     });
   }
 });

@@ -104,14 +104,15 @@ describe('turn detection preference', () => {
 });
 
 describe('voiceMicStateLabel', () => {
-  it('labels hands-free waiting "Listening for speech" instead of "On device"', () => {
-    expect(voiceMicStateLabel('on_device', 'listening')).toBe('Listening for speech');
-    expect(voiceMicStateLabel('on_device', 'hearing')).toBe('Listening for speech');
+  it('uses one stable hands-free label across phases instead of "On device"', () => {
+    expect(voiceMicStateLabel('on_device', 'listening')).toBe('Mic on');
+    expect(voiceMicStateLabel('sending', 'hearing')).toBe('Mic on');
+    expect(voiceMicStateLabel('on_device', 'finalizing')).toBe('Mic on');
   });
 
   it('keeps the plain labels outside hands-free', () => {
     expect(voiceMicStateLabel('on_device')).toBe('On device');
     expect(voiceMicStateLabel('mic_off', 'idle')).toBe('Mic off');
-    expect(voiceMicStateLabel('sending', 'hearing')).toBe('Sending');
+    expect(voiceMicStateLabel('sending')).toBe('Sending');
   });
 });
