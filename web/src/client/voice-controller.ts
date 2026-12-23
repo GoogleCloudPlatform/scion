@@ -121,6 +121,7 @@ export interface VoiceErrorBanner {
   readonly kind: VoiceErrorKind;
   readonly message: string;
   readonly recoverable: boolean;
+  readonly providerUnconfigured?: boolean;
 }
 
 export interface VoiceControllerState {
@@ -1709,14 +1710,17 @@ export class VoiceController {
           this.syncAutoSession();
         }
 
+        const providerUnconfigured = preReady && msg.code === 'provider_error';
         this.error = {
           kind: 'protocol',
           message: formatSessionErrorMessage(msg.code, {
             preReady,
             stage: msg.stage,
             hasCommittedReceipt: hasMatchingCommittedReceipt(msg.request_id, this.receipts),
+            uncertainCommit: this.uncertainUtteranceIds.length > 0,
           }),
           recoverable: msg.recoverable,
+          ...(providerUnconfigured ? { providerUnconfigured: true } : {}),
         };
         this.errorIsTransientPlayback = msg.code === 'speech_failed' || isReceiptWarningStage;
         this.notify();
@@ -1931,10 +1935,12 @@ export class VoiceController {
     this.playbackEndReceived = false;
     this.transitionPlayingReplyCards('interrupted');
     if (info.protocolCode !== 'client_exit') {
+      const providerUnconfigured = info.errorCode === 'provider_error' && info.terminal;
       this.error = {
         kind: 'transport',
         message: info.userMessage,
         recoverable: !info.terminal,
+        ...(providerUnconfigured ? { providerUnconfigured: true } : {}),
       };
       this.errorIsTransientPlayback = false;
     }

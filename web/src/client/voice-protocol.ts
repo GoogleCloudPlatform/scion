@@ -289,6 +289,7 @@ export type SessionErrorCode =
   | 'credit_exceeded'
   | 'idle_timeout'
   | 'provider_error'
+  | 'voice_config_changed'
   | 'speech_failed'
   | 'session_not_found'
   | 'policy_violation'

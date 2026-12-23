@@ -756,4 +756,207 @@ describe('<scion-page-voice>', () => {
     );
     expect(root2.querySelector('[data-pending-state="error"]')).toBeNull();
   });
+
+  it('retains accepted cards on voice_config_changed eviction, shows one actionable message, and reconnects fresh on first click', async () => {
+    const { el, controller, sockets, audio } = await mountPage();
+    const root = el.shadowRoot!;
+
+    await controller.connect();
+    // Receive an accepted dispatch receipt and a pending reply card.
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req-1',
+        outcome: 'accepted',
+        message_id: 'msg-disp-1',
+        recipient: 'builder',
+        project: 'alpha',
+      })
+    );
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'msg-reply-1',
+        reply_to_message_id: 'msg-disp-1',
+        sender: 'builder',
+        project: 'alpha',
+        summary: 'Build succeeded.',
+        arrival_seq: 1,
+        playback_state: 'pending',
+      })
+    );
+    await el.updateComplete;
+    expect(root.querySelector('[data-dispatch-message-id="msg-disp-1"]')).not.toBeNull();
+    expect(root.querySelector('[data-reply-card="msg-reply-1"]')).not.toBeNull();
+
+    // Hub evicts active session with session.error(recoverable: false) + 1001("voice_config_changed").
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        epoch: 1,
+        code: 'voice_config_changed',
+        message: 'voice session closed because hub voice configuration changed',
+        recoverable: false,
+      })
+    );
+    sockets[0].onclose?.({ code: 1001, reason: 'voice_config_changed' } as CloseEvent);
+    await el.updateComplete;
+
+    // Single actionable message, mic/playback off, accepted cards preserved.
+    const banners = root.querySelectorAll('.error-banner');
+    expect(banners).toHaveLength(1);
+    expect(banners[0].textContent).toContain(
+      'Voice settings changed. Select the microphone to reconnect.'
+    );
+    expect(controller.getState().micState).toBe('mic_off');
+    expect(controller.getState().playbackActive).toBe(false);
+    expect(audio.streams).toHaveLength(0);
+    expect(root.querySelector('[data-dispatch-message-id="msg-disp-1"]')).not.toBeNull();
+    expect(root.querySelector('[data-reply-card="msg-reply-1"]')).not.toBeNull();
+
+    // First explicit reconnect opens a fresh session without stale session_id.
+    await controller.connect();
+    await el.updateComplete;
+    expect(sockets).toHaveLength(2);
+    const secondHello = JSON.parse(sockets[1].sent[0] as string) as Record<string, unknown>;
+    expect(secondHello.type).toBe('session.hello');
+    expect(secondHello).not.toHaveProperty('session_id');
+    expect(root.querySelector('.error-banner')).toBeNull();
+  });
+
+  it('shows Open Voice settings link on unconfigured provider_error only for admin users', async () => {
+    const { el, controller, sockets } = await mountPage();
+    el.pageData = {
+      path: '/voice',
+      title: 'Voice',
+      user: { id: 'u-admin', email: 'a@test', name: 'Admin', role: 'admin' },
+    };
+    const root = el.shadowRoot!;
+
+    // Simulate pre-ready 1008 provider_error close.
+    const connectPromise = controller.connect();
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        code: 'provider_error',
+        message: 'voice provider unconfigured',
+        recoverable: false,
+      })
+    );
+    sockets[0].onclose?.({ code: 1008, reason: 'provider_error' } as CloseEvent);
+    await connectPromise;
+    await el.updateComplete;
+
+    const adminLink = root.querySelector('[data-admin-voice-link]') as HTMLAnchorElement | null;
+    expect(adminLink).not.toBeNull();
+    expect(adminLink?.getAttribute('href')).toBe('/admin/voice');
+
+    // Non-admin user does not see the admin settings link.
+    el.pageData = {
+      path: '/voice',
+      title: 'Voice',
+      user: { id: 'u-member', email: 'm@test', name: 'Member', role: 'member' },
+    };
+    await el.updateComplete;
+    expect(root.querySelector('[data-admin-voice-link]')).toBeNull();
+  });
+
+  it('shows a single intact notice banner without duplicating micOffReason when error is active, and shows micOffReason notice when no error is set', async () => {
+    const listeners = new Set<(next: ReturnType<VoiceController['getState']>) => void>();
+    const baseState: ReturnType<VoiceController['getState']> = {
+      micState: 'mic_off',
+      connectionState: 'disconnected',
+      localListening: false,
+      activeTrigger: null,
+      sessionId: null,
+      epoch: 0,
+      playbackActive: false,
+      error: {
+        kind: 'protocol',
+        message: 'Voice settings changed. Select the microphone to reconnect.',
+        recoverable: true,
+      },
+      replyCards: [],
+      hydration: 'ready',
+      historyHydration: 'ready',
+      receipts: [],
+      captions: [],
+      receiptWarnings: {},
+      playbackMessageIds: {},
+      feedItems: [],
+      midSpeechUnderruns: 0,
+      inputMeter: null,
+      turnPhase: 'idle',
+      pendingTurns: 0,
+      micOffReason:
+        'Microphone stopped because the voice connection was lost. Select the microphone to listen again.',
+      longMessageWarning: false,
+    };
+
+    const fakeController = {
+      subscribe: (cb: (next: ReturnType<VoiceController['getState']>) => void) => {
+        listeners.add(cb);
+        cb(baseState);
+        return () => listeners.delete(cb);
+      },
+      hydratePendingReplies: () => Promise.resolve(),
+      hydrateInteractionHistory: () => Promise.resolve(),
+      markCardDisplayed: vi.fn(),
+      midSpeechUnderrunCount: 0,
+      inputDiagnostics: null,
+    } as unknown as VoiceController;
+
+    const el = document.createElement('scion-page-voice') as ScionPageVoice;
+    el.controller = fakeController;
+    document.body.appendChild(el);
+    mounted.push(el);
+    await el.updateComplete;
+
+    const root = el.shadowRoot!;
+    // When error is present alongside micOffReason, only the single error banner renders.
+    expect(root.querySelectorAll('.error-banner')).toHaveLength(1);
+    expect(root.querySelector('.error-banner')?.textContent).toContain(
+      'Voice settings changed. Select the microphone to reconnect.'
+    );
+    expect(root.querySelector('[data-mic-off-notice]')).toBeNull();
+
+    // When error clears and only micOffReason is set, the full accessible status notice renders.
+    for (const cb of listeners) {
+      cb({
+        ...baseState,
+        error: null,
+        micOffReason:
+          'Microphone stopped because the tab was hidden. Select the microphone to listen again.',
+      });
+    }
+    await el.updateComplete;
+    expect(root.querySelector('.error-banner')).toBeNull();
+    const notice = root.querySelector('[data-mic-off-notice]');
+    expect(notice?.getAttribute('role')).toBe('status');
+    expect(notice?.textContent?.trim()).toBe(
+      'Microphone stopped because the tab was hidden. Select the microphone to listen again.'
+    );
+  });
+
+  it('uses theme-aware semantic contrast tokens for error and notice banners', () => {
+    const ctor = customElements.get('scion-page-voice') as typeof ScionPageVoice | undefined;
+    expect(ctor).toBeDefined();
+    const cssText = String(ctor!.styles);
+    const errorBlock = cssText.match(/\.error-banner\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(errorBlock).toContain('var(--scion-error-text)');
+    expect(errorBlock).toContain('var(--scion-error-bg)');
+    expect(errorBlock).toContain('var(--scion-error-border)');
+    expect(errorBlock).not.toContain('var(--scion-danger-600)');
+
+    const noticeBlock = cssText.match(/\.notice-banner\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(noticeBlock).toContain('var(--scion-text)');
+    expect(noticeBlock).not.toContain('var(--scion-text-muted)');
+  });
 });

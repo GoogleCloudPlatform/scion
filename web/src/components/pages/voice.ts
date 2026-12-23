@@ -187,15 +187,37 @@ export class ScionPageVoice extends LitElement {
 
     .error-banner {
       display: flex;
+      flex-wrap: wrap;
       align-items: flex-start;
       justify-content: space-between;
       gap: 0.75rem;
       padding: 0.875rem 1rem;
       border-radius: var(--scion-radius);
-      border: 1px solid var(--scion-danger-500);
-      background: var(--scion-bg-subtle);
-      color: var(--scion-danger-600);
+      border: 1px solid var(--scion-error-border);
+      background: var(--scion-error-bg);
+      color: var(--scion-error-text);
       font-size: 0.875rem;
+      overflow-wrap: break-word;
+    }
+
+    .notice-banner {
+      padding: 0.75rem 1rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-bg-subtle);
+      color: var(--scion-text);
+      font-size: 0.875rem;
+      overflow-wrap: break-word;
+    }
+
+    @media (max-width: 480px) {
+      :host {
+        padding: 0.75rem;
+      }
+
+      .voice-card {
+        padding: 1rem;
+      }
     }
 
     .section-heading {
@@ -680,9 +702,20 @@ export class ScionPageVoice extends LitElement {
           ? html`
               <div class="error-banner" role="alert" data-error-kind=${error.kind}>
                 <span>${error.message}</span>
+                ${error.providerUnconfigured && this.pageData?.user?.role === 'admin'
+                  ? html`<a class="card-link" href="/admin/voice" data-admin-voice-link
+                      >Open Voice settings</a
+                    >`
+                  : nothing}
               </div>
             `
-          : nothing}
+          : this.voiceState.micOffReason
+            ? html`
+                <div class="notice-banner" role="status" data-mic-off-notice>
+                  ${this.voiceState.micOffReason}
+                </div>
+              `
+            : nothing}
 
         <section class="voice-card" aria-label="Interaction feed">
           <h2 class="section-heading">

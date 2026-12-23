@@ -56,7 +56,7 @@ export interface UserPreferences {
    */
   voiceTurnDetection?: 'manual' | 'auto' | undefined;
   /**
-   * User's preferred preset voice per voice provider (e.g. `{ gemini: 'Aoede' }`).
+   * User's preferred preset voice per voice provider (e.g. `{ gemini: 'Aoede', openai: 'alloy' }`).
    * Absent key or empty string means "Use Hub default" (ptone/scion#12373).
    */
   voicePresets?: Record<string, string> | undefined;

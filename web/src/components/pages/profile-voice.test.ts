@@ -534,4 +534,194 @@ describe('scion-page-profile-voice', () => {
       ).map((o) => o.getAttribute('value'))
     ).toEqual(['', 'Aoede']);
   });
+
+  it('displays active OpenAI Realtime provider, filters 10-voice catalog, and saves openai voicePresets while preserving other prefs', async () => {
+    setServerFlags({ [VOICE_MODE_FLAG]: true, [VOICE_AUTO_TURN_DETECTION_FLAG]: true });
+
+    const openaiVoices = [
+      'alloy',
+      'ash',
+      'ballad',
+      'coral',
+      'echo',
+      'sage',
+      'shimmer',
+      'verse',
+      'marin',
+      'cedar',
+    ].map((id) => ({
+      id,
+      display_name: id.charAt(0).toUpperCase() + id.slice(1),
+      description: `${id} preset`,
+      locale: 'en-US',
+    }));
+
+    fetchMock.mockImplementation((input: string) => {
+      if (input === '/auth/me') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 'user-123',
+              preferences: {
+                voiceMode: 'toggle_talk',
+                voiceHotwordPhrases: ['Hey Scion'],
+                voiceTurnDetection: 'auto',
+                voicePresets: { gemini: 'Aoede' },
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      if (input === '/api/v1/voice/voices') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              provider: 'openai',
+              model: 'gpt-realtime-2.1',
+              status: 'ready',
+              stale: false,
+              voices: openaiVoices,
+              total_count: 10,
+              hub_default_voice: 'coral',
+              user_voice: '',
+              effective_voice: 'coral',
+              effective_source: 'hub',
+              user_voice_compatible: true,
+              hub_voice_compatible: true,
+              unavailable_reason: '',
+              applies_at: 'next_session',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    });
+
+    el = document.createElement('scion-page-profile-voice') as ScionPageProfileVoice;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-effective-voice-summary]')).toBeTruthy();
+    });
+
+    const summary = el.shadowRoot?.querySelector('[data-effective-voice-summary]')?.textContent;
+    expect(summary).toContain('Active provider:');
+    expect(summary).toContain('OpenAI Realtime');
+    expect(summary).toContain('Coral');
+    expect(
+      el.shadowRoot?.querySelectorAll('sl-select[label="Preferred preset voice"] sl-option').length
+    ).toBe(11); // Use Hub default + 10 OpenAI voices
+
+    // Filter client-side and select alloy
+    const filterInput = el.shadowRoot?.querySelector(
+      'sl-input[label="Filter voices"]'
+    ) as unknown as {
+      value: string;
+      dispatchEvent: (e: Event) => boolean;
+    };
+    filterInput.value = 'alloy';
+    filterInput.dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+    expect(
+      Array.from(
+        el.shadowRoot?.querySelectorAll('sl-select[label="Preferred preset voice"] sl-option') ?? []
+      ).map((o) => o.getAttribute('value'))
+    ).toEqual(['', 'alloy']);
+
+    const voiceSelect = el.shadowRoot?.querySelector(
+      'sl-select[label="Preferred preset voice"]'
+    ) as unknown as {
+      value: string;
+      dispatchEvent: (e: Event) => boolean;
+    };
+    voiceSelect.value = 'alloy';
+    voiceSelect.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+
+    const saveBtn = Array.from(el.shadowRoot?.querySelectorAll('sl-button') ?? []).find((b) =>
+      b.textContent?.includes('Save preferences')
+    ) as HTMLElement;
+    saveBtn.click();
+
+    await vi.waitFor(() => {
+      expect(fetchMock.mock.calls.some((c) => c[0] === '/api/v1/users/user-123')).toBe(true);
+    });
+    const patchCall = fetchMock.mock.calls.find((c) => c[0] === '/api/v1/users/user-123')!;
+    const body = JSON.parse(patchCall[1]?.body as string) as {
+      preferences: Record<string, unknown>;
+    };
+    expect(body.preferences).toEqual({
+      voiceMode: 'toggle_talk',
+      voiceHotwordPhrases: ['Hey Scion'],
+      voiceTurnDetection: 'auto',
+      voicePresets: { openai: 'alloy' },
+    });
+  });
+
+  it('omits voicePresets from PATCH when activeProvider is simulator so saving other preferences never 400s', async () => {
+    setServerFlags({ [VOICE_MODE_FLAG]: true });
+
+    fetchMock.mockImplementation((input: string) => {
+      if (input === '/auth/me') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ id: 'user-123', preferences: { voiceMode: 'toggle_talk' } }),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            }
+          )
+        );
+      }
+      if (input === '/api/v1/voice/voices') {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              provider: 'simulator',
+              model: '',
+              status: 'unavailable',
+              stale: false,
+              voices: [],
+              total_count: 0,
+              hub_default_voice: '',
+              user_voice: '',
+              effective_voice: '',
+              effective_source: 'provider_default',
+              user_voice_compatible: true,
+              hub_voice_compatible: true,
+              unavailable_reason: '',
+              applies_at: 'next_session',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    });
+
+    el = document.createElement('scion-page-profile-voice') as ScionPageProfileVoice;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-effective-voice-summary]')?.textContent).toContain(
+        'Simulator'
+      );
+    });
+
+    const saveBtn = Array.from(el.shadowRoot?.querySelectorAll('sl-button') ?? []).find((b) =>
+      b.textContent?.includes('Save preferences')
+    ) as HTMLElement;
+    saveBtn.click();
+
+    await vi.waitFor(() => {
+      expect(fetchMock.mock.calls.some((c) => c[0] === '/api/v1/users/user-123')).toBe(true);
+    });
+    const patchCall = fetchMock.mock.calls.find((c) => c[0] === '/api/v1/users/user-123')!;
+    const body = JSON.parse(patchCall[1]?.body as string) as {
+      preferences: Record<string, unknown>;
+    };
+    expect(body.preferences).not.toHaveProperty('voicePresets');
+  });
 });
