@@ -665,7 +665,6 @@ export class VoiceController {
     if (!actionId || !this.recallNegotiated()) return;
     const existing = this.askUpdates[actionId];
     if (existing && existing.status !== 'failed') return;
-    if (Object.values(this.askUpdates).some((a) => a.status === 'pending')) return;
     const sent = this.wsClient.sendAskUpdate(actionId);
     this.askUpdates = {
       ...this.askUpdates,
@@ -686,26 +685,34 @@ export class VoiceController {
   }
 
   /**
-   * Settles the single pending ask from the next accepted dispatch receipt (W1
-   * correlation; the wire has no action_id echo). Any other receipt is
-   * unrelated evidence and never re-enables the button: the ask stays pending
-   * until it is accepted or times out to "unknown", both of which refuse a resend.
+   * Settles the matching Ask-for-an-update button strictly by `receipt.action_id`
+   * (S6 wire echo). Receipts without `action_id` (speech sends or older Hubs)
+   * never settle a pending ask — fail safe so the wrong button is never settled.
    */
   private settlePendingAsk(receipt: ToolResultMessage): void {
-    if (receipt.outcome !== 'accepted') return;
-    const pending = Object.entries(this.askUpdates).find(([, a]) => a.status === 'pending');
-    if (!pending) return;
-    const [actionId] = pending;
+    const actionId = receipt.action_id;
+    if (!actionId) return;
+    const existing = this.askUpdates[actionId];
+    if (!existing || (existing.status !== 'pending' && existing.status !== 'unknown')) return;
     const timer = this.askTimers.get(actionId);
     if (timer) clearTimeout(timer);
     this.askTimers.delete(actionId);
-    this.askUpdates = {
-      ...this.askUpdates,
-      [actionId]: {
-        status: 'requested',
-        ...(receipt.message_id ? { messageId: receipt.message_id } : {}),
-      },
-    };
+    if (receipt.outcome === 'accepted') {
+      this.askUpdates = {
+        ...this.askUpdates,
+        [actionId]: {
+          status: 'requested',
+          ...(receipt.message_id ? { messageId: receipt.message_id } : {}),
+        },
+      };
+      return;
+    }
+    if (existing.status === 'pending') {
+      this.askUpdates = {
+        ...this.askUpdates,
+        [actionId]: { status: 'unknown' },
+      };
+    }
   }
 
   private handleAnswerSource(msg: AnswerSourceMessage): void {
@@ -3214,6 +3221,8 @@ export class VoiceController {
     // The Hub-side focus is not assumed to survive; an ask whose send outcome is
     // unknown must never be resent, so it stays disabled as "unknown".
     this.focusedMessageId = null;
+    for (const t of this.askTimers.values()) clearTimeout(t);
+    this.askTimers.clear();
     this.askUpdates = Object.fromEntries(
       Object.entries(this.askUpdates).map(([id, a]) => [
         id,

@@ -1040,12 +1040,13 @@ export class ScionPageVoice extends LitElement {
         continue;
       }
       const caption = this.answerCaptionText(item.captions, msg);
-      if (caption === null && msg.state !== 'access_changed') continue;
+      const copy = this.stateCopy(msg);
+      if (caption === null && !copy) continue;
       this.announcedAnswers.set(id, msg.state);
       const sources = (msg.sources ?? []).map((src) => this.sourceSummary(src)).filter(Boolean);
       const parts = [
         caption ? `Answer: ${caption}.` : '',
-        sources.length > 0 ? `Source: ${sources.join('; ')}.` : this.stateCopy(msg),
+        sources.length > 0 ? `Source: ${sources.join('; ')}.` : copy,
       ];
       this.announcement = parts.filter(Boolean).join(' ');
     }
@@ -2235,7 +2236,15 @@ export class ScionPageVoice extends LitElement {
                     >
                       Clear focus
                     </button>`
-                : html`<span role="alert">${this.voiceState.focusNotice}</span>`}
+                : html`<span role="alert">${this.voiceState.focusNotice}</span>
+                    <button
+                      type="button"
+                      class="secondary-button"
+                      data-dismiss-focus-notice
+                      @click=${(): void => this.activeController().clearFocus()}
+                    >
+                      Dismiss
+                    </button>`}
             </div>`
           : nothing}
 
