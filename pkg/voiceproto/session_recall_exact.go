@@ -18,6 +18,7 @@ import (
 	"context"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
@@ -281,21 +282,23 @@ func utteranceTextForTurn(in *CommittedTurn, plan ProviderPlan) string {
 	return ""
 }
 
-// normalizeHintToken folds human display names and slugs into a canonical form
-// so display-name hints like "Build Red" match slug "build-red".
+// normalizeHintToken folds human display names, slugs, and utterance tokens
+// into a canonical space-separated alphanumeric form so display-name hints
+// like "Build Red" match slug "build-red" and utterance mentions adjacent to
+// punctuation or possessives (e.g. "build-red?", "Holly's").
 func normalizeHintToken(s string) string {
 	var b strings.Builder
 	lastSpace := false
 	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
-		if r == '-' || r == '_' || r == ' ' || r == '\t' || r == '\n' {
-			if !lastSpace && b.Len() > 0 {
-				b.WriteByte(' ')
-				lastSpace = true
-			}
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+			lastSpace = false
 			continue
 		}
-		lastSpace = false
-		b.WriteRune(r)
+		if !lastSpace && b.Len() > 0 {
+			b.WriteByte(' ')
+			lastSpace = true
+		}
 	}
 	return strings.TrimSpace(b.String())
 }

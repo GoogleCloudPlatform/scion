@@ -935,3 +935,122 @@ func TestSessionHello_AllDefinedCapabilitiesWithinMaxHelloCapabilities(t *testin
 		t.Fatalf("expected error for %d capabilities (> %d)", len(tooMany), MaxHelloCapabilities)
 	}
 }
+
+func TestUtteranceMentionsHint_PunctuationAndPossessives(t *testing.T) {
+	cases := []struct {
+		name      string
+		utterance string
+		hint      string
+		want      bool
+	}{
+		{"trailing question mark", "Tell me exactly what was said by build-red?", "build-red", true},
+		{"trailing period", "Read the full reply from build-red.", "build-red", true},
+		{"comma and exclamation", "Read it all, build-red!", "build-red", true},
+		{"ascii possessive", "What was build-red's reply?", "build-red", true},
+		{"curly possessive", "Read Holly\u2019s reply verbatim", "holly", true},
+		{"quoted hint", `What did "build-red" say exactly?`, "build-red", true},
+		{"unicode letters preserved", "Read Jos\u00e9's reply verbatim?", "Jos\u00e9", true},
+		{"unicode letters distinct from ascii prefix", "Read Jos's reply verbatim?", "Jos\u00e9", false},
+		{"whole-word boundary suffix", "What did hollywood say exactly?", "holly", false},
+		{"whole-word boundary plural", "What did hollys say exactly?", "holly", false},
+		{"punctuation-only hint", "What did they say?", "...", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := utteranceMentionsHint(tc.utterance, tc.hint); got != tc.want {
+				t.Fatalf("utteranceMentionsHint(%q, %q) = %v, want %v", tc.utterance, tc.hint, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestExactRead_HintWithPunctuationOrPossessiveResolvesNamedAgentOverUnrelatedFocus(t *testing.T) {
+	const (
+		blueBody  = "Blue deployment is green."
+		hollyBody = "I voted for Tuesday afternoon."
+	)
+	sim := NewSimProvider()
+	disp := NewSimDispatcher(nil)
+	blueFact := recall.Fact{
+		Ref: "f1", Kind: recall.FactReply, Speaker: "build-blue", Project: "blue",
+		RecordedAt: time.Date(2026, 12, 23, 17, 25, 0, 0, time.UTC),
+		QuotedText: blueBody, Verified: true,
+		MessageID: "msg-blue-1", AgentID: "agent-blue",
+	}
+	hollyFact := recall.Fact{
+		Ref: "f1", Kind: recall.FactReply, Speaker: "holly", Project: "poll",
+		RecordedAt: time.Date(2026, 12, 23, 17, 30, 0, 0, time.UTC),
+		QuotedText: hollyBody, Verified: true,
+		MessageID: "msg-holly-1", AgentID: "agent-holly",
+	}
+	rec := &s5TestRecaller{
+		byMsgID: map[string]recall.Fact{
+			"msg-blue-1":  blueFact,
+			"msg-holly-1": hollyFact,
+		},
+		defaultList: []recall.Fact{hollyFact},
+	}
+	s, epoch := s5SetupSession(t, sim, disp, rec)
+
+	// Focus an unrelated card (build-blue).
+	if err := s.DeliverDelayedReply(context.Background(), IncomingReply{
+		MessageID: "msg-blue-1", Sender: "build-blue", SenderAgentID: "agent-blue",
+		Project: "blue", Summary: blueBody, ParentVerified: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, _ := s.DrainOutbound()
+	for _, m := range msgs {
+		if ps, ok := m.(PlaybackStartMessage); ok {
+			_ = s.HandleSessionCancel(SessionCancelMessage{
+				V: ProtocolVersion, Type: TypeSessionCancel, Epoch: epoch,
+				Generation: ps.Generation, PlaybackID: ps.PlaybackID, Reason: "test_done",
+			})
+			s.DrainOutbound()
+		}
+	}
+	if err := s.HandleCardAction(context.Background(), CardActionMessage{
+		V: ProtocolVersion, Type: TypeCardAction, Epoch: epoch,
+		Action: CardActionFocus, MessageID: "msg-blue-1",
+	}); err != nil {
+		t.Fatalf("HandleCardAction(focus blue): %v", err)
+	}
+	s.DrainOutbound()
+
+	// Ask for Holly's exact wording using trailing punctuation.
+	sim.RegisterReadRoute("holly", ReadScript{
+		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "holly", Limit: 1, Exact: true}}},
+		Answer: func(f recall.Facts) (SpokenResponse, error) {
+			if len(f.Facts) == 1 {
+				return SpokenResponse{Text: "The " + f.Facts[0].Speaker + " agent said " + f.Facts[0].QuotedText, FrameCount: 2}, nil
+			}
+			return SpokenResponse{Text: RecallOriginalUnavailableText, FrameCount: 1}, nil
+		},
+	})
+	srcs, caps := s5CommitTurn(t, s, epoch, 1, "Read it all from Holly?")
+	if len(srcs) == 0 || srcs[len(srcs)-1].State != AnswerSourceVerified {
+		t.Fatalf("punctuation hint: sources=%+v, want verified", srcs)
+	}
+	if len(caps) == 0 || !strings.Contains(caps[0].Text, hollyBody) {
+		t.Fatalf("punctuation hint: caption=%+v, want %q (not unrelated blue focus)", caps, hollyBody)
+	}
+
+	// Re-focus blue, then ask with possessive "Holly's".
+	if err := s.HandleCardAction(context.Background(), CardActionMessage{
+		V: ProtocolVersion, Type: TypeCardAction, Epoch: epoch,
+		Action: CardActionFocus, MessageID: "msg-blue-1",
+	}); err != nil {
+		t.Fatalf("HandleCardAction(focus blue): %v", err)
+	}
+	s.DrainOutbound()
+	srcs2, caps2 := s5CommitTurn(t, s, epoch, 2, "Read Holly's reply verbatim.")
+	if len(srcs2) == 0 || srcs2[len(srcs2)-1].State != AnswerSourceVerified {
+		t.Fatalf("possessive hint: sources=%+v, want verified", srcs2)
+	}
+	if len(caps2) == 0 || !strings.Contains(caps2[0].Text, hollyBody) {
+		t.Fatalf("possessive hint: caption=%+v, want %q (not unrelated blue focus)", caps2, hollyBody)
+	}
+	if len(disp.SentDMs()) != 0 {
+		t.Fatalf("expected 0 dispatches, got %d", len(disp.SentDMs()))
+	}
+}
