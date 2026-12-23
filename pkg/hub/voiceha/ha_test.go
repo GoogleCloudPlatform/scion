@@ -668,6 +668,84 @@ func runVoiceContinuityScenarios(t *testing.T, c *haCluster) {
 		_ = wsB.Conn.Close()
 		_ = wsA.Conn.Close()
 	})
+
+	// =========================================================================
+	// Case 7: Storage-unavailable fail-closed (vm-co-design.md §10.1 #7)
+	//   -> When continuity storage is unavailable during input.end(commit),
+	//      Hub refuses the send with session.error(storage_unavailable,
+	//      stage=commit, recoverable=true), persists 0 messages, and
+	//      GET /api/v1/voice/continuity returns 503 storage_unavailable.
+	// =========================================================================
+	t.Run("case7_storage_unavailable_fail_closed", func(t *testing.T) {
+		targetHub := c.hubB
+		if targetHub == nil {
+			targetHub = c.hubA
+		}
+
+		ws := DialVoiceWS(t, targetHub, c.userA.Token)
+		ready := ws.Hello("", "vd_case7_outage", true, true, true)
+		require.NotEmpty(t, ready.ContinuationID)
+
+		var totalMsgsBefore int
+		require.NoError(t, c.sqlDB.QueryRow("SELECT COUNT(*) FROM messages").Scan(&totalMsgsBefore))
+
+		// Simulate continuity storage outage on voice_send_intents while
+		// keeping users/auth healthy so the Hub reaches ContinuityStore.
+		if c.backend.IsPostgres() {
+			// DROP TABLE destroys the relation OID so even warm pgx prepared
+			// statements fail immediately on both Hub A and Hub B.
+			_, err := c.sqlDB.Exec("DROP TABLE voice_send_intents")
+			require.NoError(t, err)
+		} else {
+			_, err := c.sqlDB.Exec("ALTER TABLE voice_send_intents RENAME TO voice_send_intents_outage")
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				_, _ = c.sqlDB.Exec("ALTER TABLE voice_send_intents_outage RENAME TO voice_send_intents")
+			})
+		}
+
+		ws.SendControl(voiceproto.InputStartMessage{
+			V:           voiceproto.ProtocolVersion,
+			Type:        voiceproto.TypeInputStart,
+			Epoch:       ready.Epoch,
+			UtteranceID: "utt-case7-outage",
+			StreamID:    1,
+			Trigger:     voiceproto.TriggerPTT,
+			Audio:       voiceproto.DefaultAudioFormat(),
+		})
+		ws.SendControl(voiceproto.InputEndMessage{
+			V:           voiceproto.ProtocolVersion,
+			Type:        voiceproto.TypeInputEnd,
+			Epoch:       ready.Epoch,
+			UtteranceID: "utt-case7-outage",
+			StreamID:    1,
+			Disposition: voiceproto.InputDispositionCommit,
+			Reason:      voiceproto.InputEndRelease,
+		})
+
+		errMsg := ReadUntilType[voiceproto.SessionErrorMessage](t, ws, voiceproto.TypeSessionError, 10*time.Second)
+		assert.Equal(t, voiceproto.ErrCodeStorageUnavailable, errMsg.Code)
+		assert.Equal(t, voiceproto.ErrorStageCommit, errMsg.Stage)
+		assert.True(t, errMsg.Recoverable)
+		assert.Contains(t, errMsg.Message, "temporarily unavailable")
+		assert.NotEmpty(t, errMsg.RequestID)
+
+		// Verify zero messages were persisted.
+		assert.Equal(t, 0, c.countMessagesByRequestKey(delegate.DelegateRequestKey(c.userA.ID, errMsg.RequestID)))
+		var totalMsgsAfter int
+		require.NoError(t, c.sqlDB.QueryRow("SELECT COUNT(*) FROM messages").Scan(&totalMsgsAfter))
+		assert.Equal(t, totalMsgsBefore, totalMsgsAfter, "storage outage must never persist a delegate message")
+
+		// Verify GET /api/v1/voice/continuity fails closed with 503 storage_unavailable.
+		status, _, raw := targetHub.GetContinuityHTTP(c.userA.Token, ready.ContinuationID, "vd_case7_outage")
+		require.Equal(t, http.StatusServiceUnavailable, status, string(raw))
+		assert.Contains(t, string(raw), `"storage_unavailable"`)
+		assert.Contains(t, string(raw), `"send_intent"`)
+		assert.Contains(t, string(raw), `"reconciliation"`)
+		assert.Contains(t, string(raw), `"playback_lease"`)
+
+		_ = ws.Conn.Close()
+	})
 }
 
 // TestVoiceContinuity_TwoProcessHA_Postgres runs the full Voice Mode continuity
