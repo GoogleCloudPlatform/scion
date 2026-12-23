@@ -511,6 +511,9 @@ func checkAuthentication(hubURL string, failures *int, transportSrc transportaut
 		return false
 	case resp.StatusCode < 400:
 		fmt.Println("[ OK ] Agent record accessible (read-only check; credentials untouched)")
+		if lostAuthority(respBody) {
+			fmt.Println("[WARN] Agent lost authority (delegation chain broken); ask an authorized user to reincarnate or recreate this agent.")
+		}
 		return true
 	default:
 		fmt.Printf("[WARN] Agent lookup returned %d: %s\n", resp.StatusCode, doctorTruncate(string(respBody), 120))
@@ -854,4 +857,19 @@ func doctorTruncate(s string, maxLen int) string {
 		return s
 	}
 	return s[:maxLen] + "..."
+}
+
+// lostAuthority reports whether the agent record in body carries an
+// authority state of orphaned or revoked: the agent's delegation chain is
+// broken. It reads only the state, never the ancestor the hub may name.
+func lostAuthority(body []byte) bool {
+	var record struct {
+		Authority *struct {
+			State string `json:"state"`
+		} `json:"authority"`
+	}
+	if json.Unmarshal(body, &record) != nil || record.Authority == nil {
+		return false
+	}
+	return record.Authority.State == "orphaned" || record.Authority.State == "revoked"
 }

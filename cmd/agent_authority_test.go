@@ -53,13 +53,13 @@ func TestAuthorityPhaseLabel(t *testing.T) {
 
 func TestAuthorityCauseLine(t *testing.T) {
 	assert.Equal(t,
-		"Authority: ORPHANED (delegator_deleted, agent 0d9f6c1e-1111-4222-8333-444455556666 deleted); requests that need its delegation are denied. Stop or delete this agent.",
+		"Authority: ORPHANED (delegator_deleted, agent 0d9f6c1e-1111-4222-8333-444455556666 deleted); this agent lost authority because its delegation chain is broken. Have an authorized user reincarnate this agent, or recreate it.",
 		authorityCauseLine(testOrphaned))
 	assert.Equal(t,
-		"Authority: REVOKED (user_delete_cascade, user deleted); requests that need its delegation are denied. Stop or delete this agent.",
+		"Authority: REVOKED (user_delete_cascade, user deleted); this agent lost authority because its delegation chain is broken. Have an authorized user reincarnate this agent, or recreate it.",
 		authorityCauseLine(testRevoked))
 	assert.Equal(t,
-		"Authority: ORPHANED (delegator_inactive, user); requests that need its delegation are denied. Stop or delete this agent.",
+		"Authority: ORPHANED (delegator_inactive, user); this agent lost authority because its delegation chain is broken. Have an authorized user reincarnate this agent, or recreate it.",
 		authorityCauseLine(&api.AgentAuthority{State: api.AgentAuthorityOrphaned, Cause: api.AgentAuthorityCauseDelegatorInactive,
 			Principal: &api.AgentAuthorityPrincipal{Kind: "user"}}))
 	assert.Empty(t, authorityCauseLine(&api.AgentAuthority{State: api.AgentAuthorityLive}))
@@ -68,7 +68,7 @@ func TestAuthorityCauseLine(t *testing.T) {
 	// Hub strings outside the known set never reach the terminal.
 	odd := authorityCauseLine(&api.AgentAuthority{State: api.AgentAuthorityRevoked, Cause: "evil\x1b[2J",
 		Principal: &api.AgentAuthorityPrincipal{Kind: "user", ID: "x\x1b[2J"}})
-	assert.Equal(t, "Authority: REVOKED (unknown, user); requests that need its delegation are denied. Stop or delete this agent.", odd)
+	assert.Equal(t, "Authority: REVOKED (unknown, user); this agent lost authority because its delegation chain is broken. Have an authorized user reincarnate this agent, or recreate it.", odd)
 	assert.Empty(t, authorityPrincipalText(&api.AgentAuthorityPrincipal{Kind: "group\x1b"}))
 }
 
@@ -168,7 +168,7 @@ func TestFetchLookIdentityHeader_AuthorityLine(t *testing.T) {
 		"authority": {"state": "revoked", "cause": "user_delete_cascade", "principal": {"kind": "user", "deleted": true}}}`
 	const noIdentityJSON = `{"id": "a1", "slug": "worker",
 		"authority": {"state": "revoked", "cause": "user_delete_cascade", "principal": {"kind": "user", "deleted": true}}}`
-	line := "Authority: REVOKED (user_delete_cascade, user deleted); requests that need its delegation are denied. Stop or delete this agent."
+	line := "Authority: REVOKED (user_delete_cascade, user deleted); this agent lost authority because its delegation chain is broken. Have an authorized user reincarnate this agent, or recreate it."
 
 	for _, tc := range []struct {
 		name      string

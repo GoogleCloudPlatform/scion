@@ -1294,3 +1294,39 @@ func TestRenderDoctorHealthSummary_HubStorage(t *testing.T) {
 		})
 	}
 }
+
+func TestRenderDoctorHealthSummary_AgentAuthority(t *testing.T) {
+	s := degradedSummary()
+	assert.NotContains(t, checkNames(renderDoctorHealthSummary(&s, false)), "agent-authority")
+	s.AgentAuthority = &hubclient.HealthSummaryAgentAuthority{Items: []hubclient.HealthAgentAuthority{}}
+	assert.NotContains(t, checkNames(renderDoctorHealthSummary(&s, false)), "agent-authority")
+
+	s.Status = healthSummaryHealthy
+	s.Attention = []hubclient.HealthAttentionItem{{
+		Severity: "warning",
+		Kind:     "agent_authority",
+		Subject:  hubclient.HealthAttentionSubject{Type: "agent", ID: "a1", Name: "worker", ProjectID: "p1"},
+		Message:  "Agent ops / worker lost authority (delegation chain broken). Have an authorized user reincarnate it, or recreate it.",
+	}}
+	s.AgentAuthority = &hubclient.HealthSummaryAgentAuthority{
+		Total: 1,
+		Items: []hubclient.HealthAgentAuthority{{
+			AgentID: "a1", AgentSlug: "worker", ProjectSlug: "ops", State: "orphaned",
+			AncestorKind: "agent", AncestorID: "anc-1", AncestorSlug: "boss",
+		}},
+	}
+	brief := renderDoctorHealthSummary(&s, false)
+	att := findCheck(t, brief, "attention")
+	assert.Equal(t, "warn", att.Status)
+	assert.Contains(t, att.Message, "lost authority")
+	line := findCheck(t, brief, "agent-authority")
+	assert.Equal(t, "info", line.Status)
+	assert.Contains(t, line.Message, "1 running agent(s) lost authority")
+	assert.NotContains(t, line.Message, "anc-1")
+
+	verbose := findCheck(t, renderDoctorHealthSummary(&s, true), "agent-authority")
+	assert.Contains(t, verbose.Message, "ops / worker: orphaned (agent boss (anc-1))")
+
+	s.AgentAuthority = &hubclient.HealthSummaryAgentAuthority{Unavailable: true}
+	assert.Equal(t, "Agent authority data not available", findCheck(t, renderDoctorHealthSummary(&s, false), "agent-authority").Message)
+}

@@ -779,7 +779,7 @@ func TestReincarnateByUserRepairsMissingAncestorEdge(t *testing.T) {
 	// An agent caller is still refused by the standing gate.
 	other := f.otherAgent(t, "repair-orphan-caller")
 	seedFullAgentEdge(t, f.s, store.DelegationPrincipalUser, f.userID, other)
-	f.reincarnateRefused(t, fullRequesterFor(other.ID, f.project.ID), old, http.StatusConflict, "suspended")
+	f.reincarnateRefused(t, fullRequesterFor(other.ID, f.project.ID), old, http.StatusConflict, "delegation chain is broken")
 
 	// The user repairs the broken chain.
 	f.reincarnateAs(t, f.session())
@@ -812,7 +812,7 @@ func TestReincarnateByUserRepairsLoopingChain(t *testing.T) {
 
 	other := f.otherAgent(t, "repair-loop-caller")
 	seedFullAgentEdge(t, f.s, store.DelegationPrincipalUser, f.userID, other)
-	f.reincarnateRefused(t, fullRequesterFor(other.ID, f.project.ID), old, http.StatusConflict, "suspended")
+	f.reincarnateRefused(t, fullRequesterFor(other.ID, f.project.ID), old, http.StatusConflict, "delegation chain is broken")
 
 	f.reincarnateAs(t, f.session())
 	f.assertReRecordedByUser(t, old.ID)
@@ -840,7 +840,7 @@ func TestReincarnateByUserRepairsHardDeletedCreator(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.NoError(t, f.s.DeleteAgent(ctx, parent.ID))
-		require.Equal(t, standingReasonChainBroken, standingReason(f.srv.agentStanding(ctx, f.target.ID)))
+		require.Equal(t, standingReasonChainAncestorMissing, standingReason(f.srv.agentStanding(ctx, f.target.ID)))
 		return f, old
 	}
 
@@ -945,7 +945,7 @@ func TestReincarnateByUserRepairsSoftDeletedCreator(t *testing.T) {
 }
 
 // ptone/scion#12572 security controls:
-//   - agent caller or self caller on a chain_broken agent -> STILL 409;
+//   - agent caller or self caller on a broken chain -> STILL 409;
 //   - held agent (even if creator is also deleted) -> STILL 409;
 //   - held ancestor (chain_agent_held) -> STILL 409;
 //   - user without CanDelegate or violating effect/role ceiling -> STILL 403.
@@ -963,7 +963,7 @@ func TestReincarnateBrokenChainControls(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.NoError(t, f.s.DeleteAgent(ctx, parent.ID))
-		require.Equal(t, standingReasonChainBroken, standingReason(f.srv.agentStanding(ctx, f.target.ID)))
+		require.Equal(t, standingReasonChainAncestorMissing, standingReason(f.srv.agentStanding(ctx, f.target.ID)))
 		return f, old
 	}
 
@@ -971,13 +971,13 @@ func TestReincarnateBrokenChainControls(t *testing.T) {
 		f, old := setupHardDeletedCreator(t)
 		caller := f.otherAgent(t, "repair-ctrl-agent")
 		seedFullAgentEdge(t, f.s, store.DelegationPrincipalUser, f.userID, caller)
-		f.reincarnateRefused(t, fullRequesterFor(caller.ID, f.project.ID), old, http.StatusConflict, "suspended")
+		f.reincarnateRefused(t, fullRequesterFor(caller.ID, f.project.ID), old, http.StatusConflict, "delegation chain is broken")
 	})
 
 	t.Run("self caller refused 409", func(t *testing.T) {
 		f, old := setupHardDeletedCreator(t)
 		selfIdent := agentIdentityFor(f.target.ID, f.project.ID, ScopeAgentLifecycle)
-		f.reincarnateRefused(t, selfIdent, old, http.StatusConflict, "suspended")
+		f.reincarnateRefused(t, selfIdent, old, http.StatusConflict, "delegation chain is broken")
 	})
 
 	t.Run("held agent with deleted creator refused 409", func(t *testing.T) {
@@ -1116,7 +1116,12 @@ func TestAgentTokenDenialMessages(t *testing.T) {
 	assert.Equal(t, agentTokenOwnEdgeMissingMessage, own)
 	assert.Contains(t, own, "reincarnate this agent")
 	assert.Contains(t, own, "recreate it directly")
-	for _, cause := range []DenyCause{DenyCauseCeilingOrphaned, DenyCauseCeilingUnrecorded, DenyCauseCeilingError, ""} {
+	broken := agentTokenDenialMessage(DenyCauseCeilingOrphaned, false)
+	assert.Equal(t, agentChainBrokenMessage, broken)
+	assert.Contains(t, broken, "delegation chain is broken")
+	assert.Contains(t, broken, "reincarnate this agent")
+	assert.Contains(t, broken, "recreate it directly")
+	for _, cause := range []DenyCause{DenyCauseCeilingUnrecorded, DenyCauseCeilingError, ""} {
 		msg := agentTokenDenialMessage(cause, false)
 		assert.Contains(t, msg, "delegation record is missing or inconsistent", "cause %q", cause)
 		assert.Contains(t, msg, "reincarnate this agent", "cause %q", cause)

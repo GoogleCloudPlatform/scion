@@ -62,7 +62,7 @@ export function authorityCauseText(a: AgentAuthority): string {
 
 /** Remediation sentence shown with every flagged state. */
 export const AUTHORITY_REMEDIATION =
-  'Requests that need its delegation are denied. Stop or delete this agent; anyone who may delete it can.';
+  'Requests that need its delegation are denied. Have an authorized user reincarnate this agent, or recreate it.';
 
 /** Full tooltip text for a flagged state, or "". */
 export function authorityTooltip(a: AgentAuthority | null | undefined): string {

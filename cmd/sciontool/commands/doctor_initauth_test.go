@@ -306,6 +306,9 @@ func agentJWT(t *testing.T, jti string, exp time.Time) string {
 type doctorHub struct {
 	accept  map[string]bool
 	byProxy bool
+	// authority, when set, is the JSON of the "authority" member of the
+	// agent record the hub returns.
+	authority string
 }
 
 func (h *doctorHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -326,6 +329,10 @@ func (h *doctorHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if h.authority != "" {
+		_, _ = fmt.Fprintf(w, `{"id":"agent-1","authority":%s}`, h.authority)
+		return
+	}
 	_, _ = fmt.Fprint(w, `{"id":"agent-1"}`)
 }
 
@@ -684,5 +691,47 @@ func TestCheckAuthentication_SendsRunID(t *testing.T) {
 	}
 	if diag.lookup != lookupAccepted {
 		t.Errorf("lookup=%d, want accepted", diag.lookup)
+	}
+}
+
+func TestLostAuthority(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"id":"a"}`: false,
+		`{"id":"a","authority":{"state":"live"}}`:       false,
+		`{"id":"a","authority":{"state":"unrecorded"}}`: false,
+		`{"id":"a","authority":{"state":"orphaned"}}`:   true,
+		`{"id":"a","authority":{"state":"revoked"}}`:    true,
+		`not json`: false,
+	} {
+		if got := lostAuthority([]byte(body)); got != want {
+			t.Errorf("lostAuthority(%s) = %v, want %v", body, got, want)
+		}
+	}
+}
+
+// An agent whose chain is broken gets one warning with the repair pointer
+// and nothing about the ancestor; a live agent gets none.
+func TestRunDoctor_WarnsWhenAuthorityLost(t *testing.T) {
+	tok := agentJWT(t, "jti-auth", time.Now().Add(time.Hour))
+	for _, tc := range []struct {
+		name, authority string
+		warn            bool
+	}{
+		{"orphaned", `{"state":"orphaned","cause":"delegator_deleted","principal":{"kind":"agent","id":"anc-secret-1","deleted":true}}`, true},
+		{"live", `{"state":"live"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(&doctorHub{accept: map[string]bool{tok: true}, authority: tc.authority})
+			defer srv.Close()
+			doctorScenario{hubURL: srv.URL, initTok: tok, fileTok: tok, fileAge: time.Hour, metadata: true}.setup(t)
+			out, _ := runDoctorCaptured(t)
+			const warn = "[WARN] Agent lost authority (delegation chain broken); ask an authorized user to reincarnate or recreate this agent."
+			if got := strings.Contains(out, warn); got != tc.warn {
+				t.Errorf("warning present = %v, want %v in:\n%s", got, tc.warn, out)
+			}
+			if strings.Contains(out, "anc-secret-1") {
+				t.Errorf("output names the ancestor:\n%s", out)
+			}
+		})
 	}
 }

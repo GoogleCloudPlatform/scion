@@ -81,7 +81,8 @@ func authorityCauseLine(a *api.AgentAuthority) string {
 	if p := authorityPrincipalText(a.Principal); p != "" {
 		detail += ", " + p
 	}
-	return "Authority: " + m + " (" + detail + "); requests that need its delegation are denied. Stop or delete this agent."
+	return "Authority: " + m + " (" + detail + "); this agent lost authority because its delegation chain is broken. " +
+		"Have an authorized user reincarnate this agent, or recreate it."
 }
 
 // authorityPrincipalText describes the principal an authority cause names,
@@ -99,6 +100,9 @@ func authorityPrincipalText(p *api.AgentAuthorityPrincipal) string {
 		return ""
 	}
 	out := kind
+	if p.Slug != "" && plainIdentifier(p.Slug) {
+		out += " " + p.Slug
+	}
 	if p.ID != "" && plainIdentifier(p.ID) {
 		out += " " + p.ID
 	}
