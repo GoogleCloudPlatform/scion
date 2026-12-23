@@ -128,8 +128,8 @@
 - [artifact.list](#artifactlist) — List the artifacts the caller owns, holds a grant on, or that are shared to a project it is a member of (?mine=1); each row passes the artifact.read check, so an artifact the caller cannot read is omitted, never denied
 - [artifact.create](#artifactcreate) — Create an artifact homed in a project (the caller's own, or ?scope=): a single file published at once (?name=), or a manifest that starts a pending first version (JSON body), whose files are then uploaded and finalized through the artifact.version.upload and artifact.version.finalize routes
 - [artifact.update](#artifactupdate) — Set or clear an artifact's expiry, or move it to another home project (PATCH); a move also requires artifact.create in the target project and cross-project sharing on; it removes the old home project's grant, so that project's members lose read unless another grant covers them, and gives the target project a read grant unless it already holds a scope grant (an admin one is refused with 409 home_admin_grant); a steward may change the expiry but a move from it is refused with 403 steward_action_not_allowed
-- [artifact.transfer](#artifacttransfer) — Transfer ownership of an agent-owned artifact to another agent controlled by the caller in the same project (POST /{id}/transfer; ptone/scion#9337); 404 while hub.artifacts_transfer is off or caller cannot read; requires a user principal with an interactive session or dev credential holding a steward clause (project-owner via artifact.steward, or delegator); live owners require caller control; target must be live, same project, controlled by caller, in good standing, and have a resolvable provenance root
-- [artifact.transfer.targets](#artifacttransfertargets) — List eligible target agents for ownership transfer of an agent-owned artifact (GET /{id}/transfer-targets; ptone/scion#9337); 404 while hub.artifacts_transfer is off or caller cannot read; same session-only steward and live-owner gates as POST /{id}/transfer
+- [artifact.transfer](#artifacttransfer) — Transfer ownership of an agent-owned artifact to another eligible agent in the same project (POST /{id}/transfer; ptone/scion#9337, ptone/scion#12576); 404 while hub.artifacts_transfer is off or caller cannot read; admits either a user principal with an interactive session or dev credential holding a steward clause (project-owner via artifact.steward, or delegator; live owners require caller control) or the artifact's current owning agent transferring to a live direct delegation child it created; target must be live, same project, controlled/direct-child, in good standing, and have a resolvable provenance root
+- [artifact.transfer.targets](#artifacttransfertargets) — List eligible target agents for ownership transfer of an agent-owned artifact (GET /{id}/transfer-targets; ptone/scion#9337, ptone/scion#12576); 404 while hub.artifacts_transfer is off or caller cannot read; admits session-only stewards (with live-owner check) and the artifact's current owning agent (listing eligible direct delegation children)
 - [artifact.grant.list](#artifactgrantlist) — List an artifact's principal and scope grants, home grant first, with whether cross-project sharing is on
 - [artifact.grant.put](#artifactgrantput) — Give a user, agent or project read, write or admin on an artifact, or a user review, or change an existing grant's permission (POST); a steward (on an artifact owned by an agent: an owner of its home project, or the agent's delegating user who reads in the home project) gives read, review or write, and an admin grant from it is refused with 403 steward_action_not_allowed; every other caller that can read the artifact is refused with the same 403 before its body is read, and an accepted request can still answer 409 too_many_grants, or 404 when the artifact went away meanwhile; with notify, may write one hub notification (artifact.grant.notify)
 - [artifact.grant.notify](#artifactgrantnotify) — Ask for review: with notify on an artifact grant to a user (POST, body notify true), write one hub notification to that user after the grant commits, naming the granter and the level, never the artifact's title or any request text; only an artifact manager or steward on an interactive, unscoped user session (the scheduled-send gate) sends it, only to an active user the caller may read, only when the grant raises the user's level; at most 30 per hour per requester (burst 10) and 600 per hour in all (burst 60); a refusal never blocks the grant and answers notifySkipped (self, not_permitted, unavailable, not_raised, rate_limited)
@@ -5583,7 +5583,7 @@
 
 **Domain:** artifact
 
-**Description:** Transfer ownership of an agent-owned artifact to another agent controlled by the caller in the same project (POST /{id}/transfer; ptone/scion#9337); 404 while hub.artifacts_transfer is off or caller cannot read; requires a user principal with an interactive session or dev credential holding a steward clause (project-owner via artifact.steward, or delegator); live owners require caller control; target must be live, same project, controlled by caller, in good standing, and have a resolvable provenance root
+**Description:** Transfer ownership of an agent-owned artifact to another eligible agent in the same project (POST /{id}/transfer; ptone/scion#9337, ptone/scion#12576); 404 while hub.artifacts_transfer is off or caller cannot read; admits either a user principal with an interactive session or dev credential holding a steward clause (project-owner via artifact.steward, or delegator; live owners require caller control) or the artifact's current owning agent transferring to a live direct delegation child it created; target must be live, same project, controlled/direct-child, in good standing, and have a resolvable provenance root
 
 ### Entry Points
 
@@ -5591,9 +5591,9 @@
 |------|--------|---------|
 | http_route | POST | `/api/v1/artifacts/{id}/transfer` |
 
-**Principals:** `user`
+**Principals:** `user`, `agent`
 
-**Credentials:** `session_jwt`
+**Credentials:** `session_jwt`, `agent_jwt`
 
 **Bearer:** `session_only` (reason `GOV_PENDING`)
 
@@ -5606,7 +5606,7 @@
 ### Delegation
 
 - **Kind:** `conditional_on_increase`
-- Steward transfers agent-owned artifact to another agent the caller controls in the same project; target agent gains owner write authority and its provenance root becomes the recorded sponsor
+- Steward transfers agent-owned artifact to another agent the caller controls, or the owning agent transfers its own artifact to a direct delegation child it created, in the same project; target agent gains owner write authority and its provenance root becomes the recorded sponsor
 
 **Authority Evaluation:** `before_and_after`
 
@@ -5631,7 +5631,7 @@
 
 **Domain:** artifact
 
-**Description:** List eligible target agents for ownership transfer of an agent-owned artifact (GET /{id}/transfer-targets; ptone/scion#9337); 404 while hub.artifacts_transfer is off or caller cannot read; same session-only steward and live-owner gates as POST /{id}/transfer
+**Description:** List eligible target agents for ownership transfer of an agent-owned artifact (GET /{id}/transfer-targets; ptone/scion#9337, ptone/scion#12576); 404 while hub.artifacts_transfer is off or caller cannot read; admits session-only stewards (with live-owner check) and the artifact's current owning agent (listing eligible direct delegation children)
 
 ### Entry Points
 
@@ -5639,9 +5639,9 @@
 |------|--------|---------|
 | http_route | GET | `/api/v1/artifacts/{id}/transfer-targets` |
 
-**Principals:** `user`
+**Principals:** `user`, `agent`
 
-**Credentials:** `session_jwt`
+**Credentials:** `session_jwt`, `agent_jwt`
 
 **Bearer:** `session_only` (reason `GOV_PENDING`)
 

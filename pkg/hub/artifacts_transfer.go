@@ -90,23 +90,50 @@ func (h *artifactHost) ControlsAgent(ctx context.Context, agentID string) bool {
 	return issuerControlsAgent(agent, userID)
 }
 
-// eligibleTransferTarget evaluates the shared target-agent eligibility
-// predicate for both TransferTarget and TransferTargets (design §4.3):
-//  1. live row (exists, DeletedAt.IsZero())
-//  2. same project (agent.ProjectID == homeScope)
-//  3. caller controls agent (issuerControlsAgent)
-//  4. good standing (agentStanding == nil), not being deleted, and no reincarnation in flight
-//  5. non-empty DelegatingUser(agent.ID) (becomes new sponsor_ref)
-func (h *artifactHost) eligibleTransferTarget(ctx context.Context, userID, homeScope string, agent *store.Agent) (sponsor string, ok bool, reason string, err error) {
-	if agent == nil || !agent.DeletedAt.IsZero() {
-		return "", false, artifacts.TargetReasonNotFound, nil
+// artifactCallerAgentID returns the id of the calling token-backed agent
+// served by the artifact service, or "" for any other caller.
+func artifactCallerAgentID(ctx context.Context) string {
+	id, ok := GetIdentityFromContext(ctx).(*agentIdentityWrapper)
+	if !ok || !artifactsServeAgent(id) {
+		return ""
 	}
-	if agent.ProjectID != homeScope {
-		return "", false, artifacts.TargetReasonOtherProject, nil
+	return id.ID()
+}
+
+// isDirectDelegationChild reports whether agent is a direct delegation child
+// of callerAgentID: created directly by callerAgentID (immutable CreatedBy)
+// and holding an active delegation edge whose delegator is callerAgentID.
+//
+// Grandchildren and deeper descendants are refused (direct children only,
+// ptone/scion#12576): this keeps agent-initiated ownership transfer aligned
+// with direct-child creator authority (ptone/scion#9867), preserves
+// intermediate coordinators' ownership boundaries, and avoids transitive
+// graph walks during transfer eligibility checks.
+func (h *artifactHost) isDirectDelegationChild(ctx context.Context, callerAgentID string, agent *store.Agent) (bool, error) {
+	if callerAgentID == "" || agent == nil || agent.ID == "" || agent.ID == callerAgentID {
+		return false, nil
 	}
-	if !issuerControlsAgent(agent, userID) {
-		return "", false, artifacts.TargetReasonNotControlled, nil
+	if agent.CreatedBy == "" || agent.CreatedBy != callerAgentID {
+		return false, nil
 	}
+	edges, err := h.server.store.GetDelegationEdgesForDelegate(ctx, store.DelegationPrincipalAgent, agent.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, e := range edges {
+		if e != nil && e.Active && e.DelegatorType == store.DelegationPrincipalAgent && e.DelegatorID == callerAgentID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// eligibleTransferTargetCommon evaluates the caller-independent target-agent
+// eligibility checks shared by user and agent transfers (design §4.3):
+//   - not being deleted and no reincarnation in flight
+//   - good standing (agentStanding == nil)
+//   - non-empty DelegatingUser(agent.ID) (becomes new sponsor_ref)
+func (h *artifactHost) eligibleTransferTargetCommon(ctx context.Context, agent *store.Agent) (sponsor string, ok bool, reason string, err error) {
 	if agent.DeletionState != store.DeletionStateNone || reincarnationInFlight(agent) {
 		return "", false, artifacts.TargetReasonStanding, nil
 	}
@@ -126,14 +153,63 @@ func (h *artifactHost) eligibleTransferTarget(ctx context.Context, userID, homeS
 	return sponsor, true, "", nil
 }
 
+// eligibleTransferTarget evaluates the shared target-agent eligibility
+// predicate for user callers in both TransferTarget and TransferTargets
+// (design §4.3):
+//  1. live row (exists, DeletedAt.IsZero())
+//  2. same project (agent.ProjectID == homeScope)
+//  3. caller controls agent (issuerControlsAgent)
+//  4. good standing (agentStanding == nil), not being deleted, and no reincarnation in flight
+//  5. non-empty DelegatingUser(agent.ID) (becomes new sponsor_ref)
+func (h *artifactHost) eligibleTransferTarget(ctx context.Context, userID, homeScope string, agent *store.Agent) (sponsor string, ok bool, reason string, err error) {
+	if agent == nil || !agent.DeletedAt.IsZero() {
+		return "", false, artifacts.TargetReasonNotFound, nil
+	}
+	if agent.ProjectID != homeScope {
+		return "", false, artifacts.TargetReasonOtherProject, nil
+	}
+	if !issuerControlsAgent(agent, userID) {
+		return "", false, artifacts.TargetReasonNotControlled, nil
+	}
+	return h.eligibleTransferTargetCommon(ctx, agent)
+}
+
+// eligibleTransferTargetForAgent evaluates target-agent eligibility when the
+// caller is the artifact's owning agent (ptone/scion#12576):
+//  1. live row (exists, DeletedAt.IsZero())
+//  2. same project (agent.ProjectID == homeScope)
+//  3. direct delegation child of callerAgentID (CreatedBy + active delegation edge)
+//  4. good standing, not being deleted, no reincarnation in flight, and
+//     non-empty DelegatingUser(agent.ID) for the new sponsor_ref
+func (h *artifactHost) eligibleTransferTargetForAgent(ctx context.Context, callerAgentID, homeScope string, agent *store.Agent) (sponsor string, ok bool, reason string, err error) {
+	if agent == nil || !agent.DeletedAt.IsZero() {
+		return "", false, artifacts.TargetReasonNotFound, nil
+	}
+	if agent.ProjectID != homeScope {
+		return "", false, artifacts.TargetReasonOtherProject, nil
+	}
+	directChild, err := h.isDirectDelegationChild(ctx, callerAgentID, agent)
+	if err != nil {
+		return "", false, "", err
+	}
+	if !directChild {
+		return "", false, artifacts.TargetReasonNotControlled, nil
+	}
+	return h.eligibleTransferTargetCommon(ctx, agent)
+}
+
 // TransferTarget implements artifacts.OwnershipTransfer.
 func (h *artifactHost) TransferTarget(ctx context.Context, agentID, homeScope string) (sponsor string, ok bool, reason string, err error) {
 	if h.server == nil || h.server.store == nil || h.server.authzService == nil {
 		return "", false, "", errors.New("artifacts: transfer target: hub services unavailable")
 	}
 	userID := artifactCallerUserID(ctx)
+	callerAgentID := ""
 	if userID == "" {
-		return "", false, artifacts.TargetReasonNotControlled, nil
+		callerAgentID = artifactCallerAgentID(ctx)
+		if callerAgentID == "" {
+			return "", false, artifacts.TargetReasonNotControlled, nil
+		}
 	}
 	if _, err := uuid.Parse(agentID); err != nil {
 		return "", false, artifacts.TargetReasonNotFound, nil
@@ -145,6 +221,9 @@ func (h *artifactHost) TransferTarget(ctx context.Context, agentID, homeScope st
 		}
 		return "", false, "", err
 	}
+	if callerAgentID != "" {
+		return h.eligibleTransferTargetForAgent(ctx, callerAgentID, homeScope, agent)
+	}
 	return h.eligibleTransferTarget(ctx, userID, homeScope, agent)
 }
 
@@ -155,7 +234,11 @@ func (h *artifactHost) TransferTargets(ctx context.Context, homeScope string) ([
 		return nil, false, errors.New("artifacts: transfer targets: hub services unavailable")
 	}
 	userID := artifactCallerUserID(ctx)
-	if userID == "" || homeScope == "" {
+	callerAgentID := ""
+	if userID == "" {
+		callerAgentID = artifactCallerAgentID(ctx)
+	}
+	if (userID == "" && callerAgentID == "") || homeScope == "" {
 		return []artifacts.TransferCandidate{}, false, nil
 	}
 	out := make([]artifacts.TransferCandidate, 0)
@@ -172,7 +255,15 @@ func (h *artifactHost) TransferTargets(ctx context.Context, homeScope string) ([
 		}
 		for i := range res.Items {
 			agent := &res.Items[i]
-			_, ok, _, err := h.eligibleTransferTarget(ctx, userID, homeScope, agent)
+			var (
+				ok  bool
+				err error
+			)
+			if callerAgentID != "" {
+				_, ok, _, err = h.eligibleTransferTargetForAgent(ctx, callerAgentID, homeScope, agent)
+			} else {
+				_, ok, _, err = h.eligibleTransferTarget(ctx, userID, homeScope, agent)
+			}
 			if err != nil {
 				return nil, false, err
 			}
@@ -205,7 +296,13 @@ func (h *artifactHost) RecordTransfer(ctx context.Context, artifactID, fromOwner
 		return
 	}
 	beforeSummary, _ := json.Marshal(map[string]any{"owner": fromOwner})
-	afterSummary, _ := json.Marshal(map[string]any{"owner": toOwner, "authority": authority})
+	afterFields := map[string]any{"owner": toOwner, "authority": authority}
+	if authority == artifacts.AuthorityOwner {
+		if callerAgentID := artifactCallerAgentID(ctx); callerAgentID != "" {
+			afterFields["initiating_agent"] = artifacts.PrincipalRef(artifacts.PrincipalKindAgent, callerAgentID)
+		}
+	}
+	afterSummary, _ := json.Marshal(afterFields)
 	rec := &store.MutationAuditRecord{
 		MutationType:  mutationTypeArtifactOwnershipTransfer,
 		TargetType:    "artifact",
@@ -222,24 +319,33 @@ func (h *artifactHost) RecordTransfer(ctx context.Context, artifactID, fromOwner
 
 // notifyArtifactTransfer delivers best-effort system notices after a committed
 // ownership transfer: always to the new owner agent, and to the former owner
-// agent when it was live. Uses SystemCategoryArtifactOwnershipTransferred
-// (event type artifact.ownership-transferred) with the same delivery policy as
-// review notices: auto-wakes only system-suspended agents, never wakes
-// user-suspended agents, and withholds from held agents.
+// agent when it was live and did not initiate the transfer itself. Uses
+// SystemCategoryArtifactOwnershipTransferred (event type
+// artifact.ownership-transferred) with the same delivery policy as review
+// notices: auto-wakes only system-suspended agents, never wakes user-suspended
+// agents, and withholds from held agents.
 func (s *Server) notifyArtifactTransfer(ctx context.Context, n artifacts.TransferNotice) artifacts.TransferNoticeResult {
 	var res artifacts.TransferNoticeResult
 	if s == nil || s.store == nil {
 		return res
 	}
-	actorLabel := s.transferActorLabel(ctx, n.ActorUserID)
 	fromSlug := s.agentSlugOrID(ctx, n.FromAgentID)
 	toSlug := s.agentSlugOrID(ctx, n.ToAgentID)
 
-	newOwnerText := fmt.Sprintf("You now own artifact %q (%s), transferred by %s from agent %s; publish new versions with `scion artifact publish`.",
-		n.Title, artifacts.FormatRef(n.ArtifactID, 0), actorLabel, fromSlug)
+	var newOwnerText string
+	if n.ActorAgentID != "" {
+		actorSlug := s.agentSlugOrID(ctx, n.ActorAgentID)
+		newOwnerText = fmt.Sprintf("You now own artifact %q (%s), transferred by agent %s; publish new versions with `scion artifact publish`.",
+			n.Title, artifacts.FormatRef(n.ArtifactID, 0), actorSlug)
+	} else {
+		actorLabel := s.transferActorLabel(ctx, n.ActorUserID)
+		newOwnerText = fmt.Sprintf("You now own artifact %q (%s), transferred by %s from agent %s; publish new versions with `scion artifact publish`.",
+			n.Title, artifacts.FormatRef(n.ArtifactID, 0), actorLabel, fromSlug)
+	}
 	res.NewOwner = s.deliverTransferNoticeToAgent(ctx, n.ArtifactID, n.ToAgentID, newOwnerText)
 
-	if n.FormerOwnerLive {
+	if n.FormerOwnerLive && n.ActorAgentID != n.FromAgentID {
+		actorLabel := s.transferActorLabel(ctx, n.ActorUserID)
 		formerOwnerText := fmt.Sprintf("Ownership of %q was transferred to agent %s by %s; you can no longer publish versions of it.",
 			n.Title, toSlug, actorLabel)
 		res.FormerOwner = s.deliverTransferNoticeToAgent(ctx, n.ArtifactID, n.FromAgentID, formerOwnerText)

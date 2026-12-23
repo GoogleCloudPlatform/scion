@@ -200,10 +200,11 @@ func TestTransferAuthorizationMatrix(t *testing.T) {
 		t.Fatalf("read-first 404 mismatch: %d %q vs %d %q", r1.Code, r1.Body.String(), r2.Code, r2.Body.String())
 	}
 
-	// 3. Refused callers (S1): agent, UAT, admin grantee, custodian, plain reader.
+	// 3. Refused callers (S1): non-owner agent, UAT, admin grantee, custodian, plain reader.
 	oldAgent := principal{PrincipalKindAgent, oldAgentID, "project-1"}
-	if rec := doTransferReq(f, oldAgent, http.MethodPost, transferPath, body); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "transfer_not_allowed") {
-		t.Fatalf("agent caller: got %d %s", rec.Code, rec.Body.String())
+	otherAgent := principal{PrincipalKindAgent, newAgentID, "project-1"}
+	if rec := doTransferReq(f, otherAgent, http.MethodPost, transferPath, body); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "transfer_not_allowed") {
+		t.Fatalf("non-owner agent caller: got %d %s", rec.Code, rec.Body.String())
 	}
 	th.sessionAllowed[ownerSteward.ref] = false
 	recUAT := doTransferReq(f, ownerSteward, http.MethodPost, transferPath, body)
@@ -326,5 +327,76 @@ func TestTransferTargetsRoute(t *testing.T) {
 	// oldAgentID must be filtered out even if host returned it.
 	if len(resp.Agents) != 1 || resp.Agents[0].ID != newAgentID {
 		t.Fatalf("targets = %+v, want only %s", resp.Agents, newAgentID)
+	}
+}
+
+func TestTransferByOwningAgent(t *testing.T) {
+	f, th, artID, oldAgentID, newAgentID, _ := newTransferFixture(t)
+	oldAgent := principal{PrincipalKindAgent, oldAgentID, "project-1"}
+	otherAgent := principal{PrincipalKindAgent, newAgentID, "project-1"}
+	transferPath := RouteCollection + "/" + artID + "/transfer"
+	targetsPath := RouteCollection + "/" + artID + "/transfer-targets"
+	th.ownerLive[oldAgentID] = true
+
+	// GET shows CanTransfer=true for the live owning agent, false for a non-owner agent.
+	getOwner := f.do(&oldAgent, http.MethodGet, RouteCollection+"/"+artID, nil, nil)
+	var ownerResp ArtifactResponse
+	if err := json.Unmarshal(getOwner.Body.Bytes(), &ownerResp); err != nil {
+		t.Fatal(err)
+	}
+	if !ownerResp.CanTransfer {
+		t.Fatalf("owning agent CanTransfer = false, want true")
+	}
+	getOther := f.do(&otherAgent, http.MethodGet, RouteCollection+"/"+artID, nil, nil)
+	var otherResp ArtifactResponse
+	if err := json.Unmarshal(getOther.Body.Bytes(), &otherResp); err != nil {
+		t.Fatal(err)
+	}
+	if otherResp.CanTransfer {
+		t.Fatalf("non-owner agent CanTransfer = true, want false")
+	}
+
+	// GET /transfer-targets admits owning agent and refuses non-owner agent.
+	if rec := doTransferReq(f, otherAgent, http.MethodGet, targetsPath, ""); rec.Code != http.StatusForbidden {
+		t.Fatalf("non-owner GET transfer-targets: got %d, want 403", rec.Code)
+	}
+	recTargets := doTransferReq(f, oldAgent, http.MethodGet, targetsPath, "")
+	if recTargets.Code != http.StatusOK {
+		t.Fatalf("owner GET transfer-targets: got %d %s", recTargets.Code, recTargets.Body.String())
+	}
+
+	// POST /transfer by owning agent succeeds, records AuthorityOwner and ActorAgentID.
+	var gotNotice TransferNotice
+	f.svc.SetTransferNotifier(func(_ context.Context, n TransferNotice) TransferNoticeResult {
+		gotNotice = n
+		return TransferNoticeResult{NewOwner: true, FormerOwner: false}
+	})
+	body := fmt.Sprintf(`{"to":"agent:%s","expectOwner":"agent:%s"}`, newAgentID, oldAgentID)
+	rec := doTransferReq(f, oldAgent, http.MethodPost, transferPath, body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner agent transfer failed: got %d %s", rec.Code, rec.Body.String())
+	}
+	if gotNotice.ActorAgentID != oldAgentID || gotNotice.ActorUserID != "" || gotNotice.ToAgentID != newAgentID {
+		t.Fatalf("gotNotice = %+v, want ActorAgentID=%s ActorUserID=\"\" ToAgentID=%s", gotNotice, oldAgentID, newAgentID)
+	}
+	wantAudit := fmt.Sprintf("%s:agent:%s->agent:%s:%s", artID, oldAgentID, newAgentID, AuthorityOwner)
+	if len(th.auditRecords) != 1 || th.auditRecords[0] != wantAudit {
+		t.Fatalf("auditRecords = %v, want [%s]", th.auditRecords, wantAudit)
+	}
+	events, err := f.store.ListEvents(context.Background(), artID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, ev := range events {
+		if ev.Action == EventOwnerTransferred {
+			found = true
+			if ev.ActorKind != PrincipalKindAgent || ev.ActorRef != oldAgentID || ev.Authority != AuthorityOwner {
+				t.Errorf("owner_transferred event = %+v, want agent/%s/%s", ev, oldAgentID, AuthorityOwner)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("missing %s event", EventOwnerTransferred)
 	}
 }

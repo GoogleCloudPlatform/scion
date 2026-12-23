@@ -1718,6 +1718,7 @@ var agentProjectReadScopeExemptions = map[liveInventoryKey]string{
 	{"artifact.htmldiscussion.write", http.MethodGet, "/api/v1/artifacts/{id}/html-discussion/pending"}:                     "gated by project:artifact:read/create scope (and default-off hub.artifacts_html_reviews) rather than project:read",
 	{"artifact.version.read", http.MethodGet, "/api/v1/artifacts/{id}/versions"}:                                            "gated by project:artifact:read scope rather than project:read",
 	{"artifact.version.read", http.MethodGet, "/api/v1/artifacts/{id}/versions/{seq}"}:                                      "gated by project:artifact:read scope rather than project:read",
+	{"artifact.transfer.targets", http.MethodGet, "/api/v1/artifacts/{id}/transfer-targets"}:                                "gated by project:artifact:read/create scope and ownership (and hub.artifacts_transfer) rather than project:read",
 	{"inbox.capabilities.read", http.MethodGet, "/api/v1/messaging/capabilities"}:                                           "static self-service messaging capability discovery",
 	{"inbox.channels.list", http.MethodGet, "/api/v1/message-channels"}:                                                     "static self-service message channel discovery",
 	{"inbox.conversation.list", http.MethodGet, "/api/v1/conversations"}:                                                    "caller's own inbox conversations (group rows require project:read separately)",

@@ -260,10 +260,10 @@ var agentAllowed = map[string]bool{
 	"artifact.app.state":         true,
 	"artifact.app.state.get":     true,
 	"artifact.app.state.set":     true,
-	// artifact share, artifact grants, artifact transfer and artifact delete
-	// are human-only and deliberately absent (ptone/scion#4529, ptone/scion#4579,
-	// ptone/scion#9337): agents may not share, transfer or delete artifacts, or
-	// manage their grants.
+	"artifact.transfer":          true, // owning agent to own direct child only; Hub enforces (ptone/scion#12576)
+	// artifact share, artifact grants and artifact delete are human-only and
+	// deliberately absent (ptone/scion#4529, ptone/scion#4579): agents may not
+	// share or delete artifacts, or manage their grants.
 	// artifact dismiss-review is human-only: agents are never requested reviewers
 	// (ptone/scion#9296).
 	// Target-hub profiles and test identities (ptone/scion#4240).

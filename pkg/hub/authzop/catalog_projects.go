@@ -2081,17 +2081,17 @@ var projectOperations = []OperationSpec{
 	{
 		ID:          "artifact.transfer",
 		Domain:      "artifact",
-		Description: "Transfer ownership of an agent-owned artifact to another agent controlled by the caller in the same project (POST /{id}/transfer; ptone/scion#9337); 404 while hub.artifacts_transfer is off or caller cannot read; requires a user principal with an interactive session or dev credential holding a steward clause (project-owner via artifact.steward, or delegator); live owners require caller control; target must be live, same project, controlled by caller, in good standing, and have a resolvable provenance root",
+		Description: "Transfer ownership of an agent-owned artifact to another eligible agent in the same project (POST /{id}/transfer; ptone/scion#9337, ptone/scion#12576); 404 while hub.artifacts_transfer is off or caller cannot read; admits either a user principal with an interactive session or dev credential holding a steward clause (project-owner via artifact.steward, or delegator; live owners require caller control) or the artifact's current owning agent transferring to a live direct delegation child it created; target must be live, same project, controlled/direct-child, in good standing, and have a resolvable provenance root",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/artifacts/{id}/transfer", Method: "POST"},
 		},
-		Principals:            []PrincipalKind{PrincipalUser},
-		Credentials:           []CredentialKind{CredentialSessionJWT},
+		Principals:            []PrincipalKind{PrincipalUser, PrincipalAgent},
+		Credentials:           []CredentialKind{CredentialSessionJWT, CredentialAgentJWT},
 		ResourceResolver:      "artifact-home-project",
 		BasePermission:        "artifact.manage",
 		Effects:               []SecurityEffect{EffectUpdateResource, EffectChangeAuthority},
 		DelegationKind:        DelegationConditionalIncrease,
-		DelegationDescription: "Steward transfers agent-owned artifact to another agent the caller controls in the same project; target agent gains owner write authority and its provenance root becomes the recorded sponsor",
+		DelegationDescription: "Steward transfers agent-owned artifact to another agent the caller controls, or the owning agent transfers its own artifact to a direct delegation child it created, in the same project; target agent gains owner write authority and its provenance root becomes the recorded sponsor",
 		AuthorityEval:         AuthorityEvalBeforeAndAfter,
 		AuditObligation: &AuditObligation{
 			EventType:     "artifact_event (owner_transferred)",
@@ -2110,12 +2110,12 @@ var projectOperations = []OperationSpec{
 	{
 		ID:          "artifact.transfer.targets",
 		Domain:      "artifact",
-		Description: "List eligible target agents for ownership transfer of an agent-owned artifact (GET /{id}/transfer-targets; ptone/scion#9337); 404 while hub.artifacts_transfer is off or caller cannot read; same session-only steward and live-owner gates as POST /{id}/transfer",
+		Description: "List eligible target agents for ownership transfer of an agent-owned artifact (GET /{id}/transfer-targets; ptone/scion#9337, ptone/scion#12576); 404 while hub.artifacts_transfer is off or caller cannot read; admits session-only stewards (with live-owner check) and the artifact's current owning agent (listing eligible direct delegation children)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/artifacts/{id}/transfer-targets", Method: "GET"},
 		},
-		Principals:       []PrincipalKind{PrincipalUser},
-		Credentials:      []CredentialKind{CredentialSessionJWT},
+		Principals:       []PrincipalKind{PrincipalUser, PrincipalAgent},
+		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialAgentJWT},
 		ResourceResolver: "artifact-home-project",
 		BasePermission:   "artifact.manage",
 		Effects:          []SecurityEffect{EffectListScoped},
