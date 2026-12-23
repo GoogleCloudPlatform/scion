@@ -1364,8 +1364,6 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 	// The runner is serial, so a previous turn's reservation is already gone.
 	turnID := t.TurnID
 	turnEpoch := s.epoch
-	turnMemoryVersion := s.memoryVersion
-	turnMemorySnap := s.memorySnapshot.Clone()
 	turnCtx, cancelTurn := context.WithCancel(ctx)
 	s.inFlightTurnID = turnID
 	s.inFlightCancel = cancelTurn
@@ -1392,12 +1390,12 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		}
 	}
 
-	// Re-snapshot memory version/snapshot after execGate in case Layer 2
-	// pre-turn DB check refreshed memory context before planning.
+	// Snapshot memory version/snapshot after execGate so Layer 2 pre-turn DB
+	// refresh is captured for this turn.
 	s.mu.Lock()
-	turnMemoryVersion = s.memoryVersion
+	turnMemoryVersion := s.memoryVersion
 	s.inFlightTurnMemoryVersion = turnMemoryVersion
-	turnMemorySnap = s.memorySnapshot.Clone()
+	turnMemorySnap := s.memorySnapshot.Clone()
 	s.mu.Unlock()
 
 	// Committed turn: run provider planning with s.mu released.

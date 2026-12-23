@@ -330,7 +330,7 @@ func TestGeminiMemory_MidFlightInvalidationAndNextSetupOmitsForgotten(t *testing
 	emptySnap := memory.Snapshot{State: memory.StateEmpty, Version: 4, LoadedCount: 0, SavedCount: 0}
 	sess.InvalidateMemory(4, voiceproto.MemoryInvalidatedForgotten, []string{"e-release"}, emptySnap)
 	close(releaseTurn1)
-	<-turn1Done
+	_ = <-turn1Done
 
 	items := sess.DrainOutboundOrdered()
 	sawInvalidated := false

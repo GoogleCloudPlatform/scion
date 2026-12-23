@@ -25,11 +25,10 @@ import (
 )
 
 type memoryTestProvider struct {
-	mu           sync.Mutex
-	planFn       func(ctx context.Context, req UtteranceRequest) (ProviderPlan, error)
-	refreshed    []memory.MemorySnapshot
-	synthCalls   int
-	discardCalls int
+	mu         sync.Mutex
+	planFn     func(ctx context.Context, req UtteranceRequest) (ProviderPlan, error)
+	refreshed  []memory.MemorySnapshot
+	synthCalls int
 }
 
 func (p *memoryTestProvider) PlanUtterance(ctx context.Context, req UtteranceRequest) (ProviderPlan, error) {
