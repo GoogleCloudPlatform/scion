@@ -971,7 +971,7 @@ export class StateManager extends EventTarget {
     const { subject, data } = update;
     const parts = subject.split('.');
 
-    // User-scoped notifications, send-progress, inbox, and voice.memory invalidations.
+    // User-scoped notifications, send-progress, inbox, and voice.memory/proactive hints.
     // Kept outside user.{userId}.chat.> so older web bundles never treat them
     // as chat-message refresh hints.
     if (parts[0] === 'user') {
@@ -984,24 +984,17 @@ export class StateManager extends EventTarget {
               : parts[2] === 'inbox'
                 ? 'inbox-changed'
                 : null
-          : parts.length === 4 && parts[2] === 'voice' && parts[3] === 'memory'
-            ? 'voice-memory-updated'
+          : parts.length === 4 && parts[2] === 'voice'
+            ? parts[3] === 'memory'
+              ? 'voice-memory-updated'
+              : parts[3] === 'proactive'
+                ? 'voice-proactive-wake'
+                : null
             : null;
       if (ev) {
         this.notifyWithData(ev, data);
         return;
       }
-    }
-
-    // User-scoped Voice Mode proactive wake hints: user.{userId}.voice.proactive.
-    if (
-      parts[0] === 'user' &&
-      parts.length === 4 &&
-      parts[2] === 'voice' &&
-      parts[3] === 'proactive'
-    ) {
-      this.notifyWithData('voice-proactive-wake', data);
-      return;
     }
 
     // User-scoped chat events: user.{userId}.chat.{dm|typing|scheduled|stars|decision.updated|message.edited|message.deleted}
