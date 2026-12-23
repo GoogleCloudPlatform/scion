@@ -875,6 +875,13 @@ func (d *connDiagTracker) BeginPlay(messageID, playRef string) {
 	d.replyTriggers[messageID] = DeliveryTriggerManualPlay
 }
 
+func (d *connDiagTracker) HasActivePlay(messageID string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, ok := d.activePlayRef[messageID]
+	return ok
+}
+
 func (d *connDiagTracker) EndPlay(messageID string) (playRef string, terminalLogged bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -988,10 +995,8 @@ func (d *connDiagTracker) LogSessionReplyEvent(ev voiceproto.ReplyDiagEvent, rep
 	if ev.ManualPlay {
 		playRef = d.activePlayRef[ev.MessageID]
 		if stage == DiagStageReplyPlayTerminal {
-			if d.activePlayTermLogged == nil {
-				d.activePlayTermLogged = make(map[string]bool)
-			}
-			d.activePlayTermLogged[ev.MessageID] = true
+			delete(d.activePlayRef, ev.MessageID)
+			delete(d.activePlayTermLogged, ev.MessageID)
 		}
 	}
 	d.mu.Unlock()

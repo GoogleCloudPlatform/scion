@@ -301,6 +301,16 @@ type Session struct {
 	runnerToken      uint64
 	runnerSeq        uint64
 
+	// Single-slot explicit card-play worker (see card_play.go). Owned by s.mu.
+	playRetryV1          bool
+	pendingCardPlay      *PendingCardPlay
+	activeCardPlay       *PendingCardPlay
+	cardPlayNotify       chan struct{}
+	cardPlayRunnerActive bool
+	cardPlayRunnerEpoch  uint64
+	cardPlayRunnerToken  uint64
+	cardPlayRunnerSeq    uint64
+
 	epoch          uint64
 	generation     uint64
 	outputFence    uint64
@@ -416,6 +426,7 @@ func NewSession(provider Provider, dispatcher Dispatcher, cfg SessionConfig) *Se
 		maxUtteranceBytes:    maxUtteranceBytes,
 		feedCorrelation:      cfg.FeedCorrelation,
 		turnNotify:           make(chan struct{}, 1),
+		cardPlayNotify:       make(chan struct{}, 1),
 		maxQueuedTurns:       cfg.MaxQueuedTurns,
 		maxQueuedBytes:       cfg.MaxQueuedTurnBytes,
 		evidenceObserver:     cfg.EvidenceObserver,
@@ -706,6 +717,7 @@ func (s *Session) Disconnect() {
 	s.pendingCues = nil
 	s.cancelInFlightTurnLocked()
 	s.cancelInFlightSynthLocked()
+	s.clearCardPlayLocked("disconnected")
 	s.clearActiveInputLocked()
 	s.clearTurnQueueLocked()
 	if s.activePlayback != nil {
@@ -741,6 +753,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	}
 	s.cancelInFlightTurnLocked()
 	s.cancelInFlightSynthLocked()
+	s.clearCardPlayLocked("superseded")
 	s.clearActiveInputLocked()
 	s.clearTurnQueueLocked()
 	s.admittedKeys = nil
@@ -750,6 +763,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	s.autoTurns = s.autoTurnsAllowed && hello.HasCapability(CapabilityAutoTurns)
 	s.offerStatusV1 = hello.HasCapability(CapabilityOfferStatusV1)
 	s.diagV1 = hello.HasCapability(CapabilityDiagnosticsV1)
+	s.playRetryV1 = hello.HasCapability(CapabilityPlayRetryV1)
 	s.connected = true
 	s.reconciled = true
 	s.lastActivity = s.clock()
@@ -855,6 +869,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		ResumeFromSeq:      resumeFromSeq,
 		AutoTurns:          s.autoTurns,
 		OfferStatusV1:      s.offerStatusV1,
+		PlayRetryV1:        s.playRetryV1,
 	}
 	if err := s.emitMessageLocked(ready); err != nil {
 		return SessionReadyMessage{}, err
@@ -900,6 +915,7 @@ func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMe
 		s.talking = false
 		// Away never cancels a committed turn: queued and running turns are
 		// untouched. It stops speech and gates output until the user returns.
+		s.dropPendingCardPlayLocked("superseded")
 		s.cancelInFlightSynthLocked()
 		s.stopActivePlaybackLocked(stopPlaybackOptions{
 			emitCancel:     true,
@@ -927,6 +943,8 @@ func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMe
 	case PresenceTalking:
 		// Talking inhibits playback without falsely confirming presence if away.
 		s.talking = true
+		s.dropPendingCardPlayLocked("superseded")
+		s.cancelInFlightSynthLocked()
 		return nil
 
 	case PresenceActive:
@@ -973,6 +991,7 @@ func (s *Session) HandleInputStart(msg InputStartMessage, requestID string, tran
 	// If session.cancel already stopped the stream, this is a no-op.
 	// Committed turns are owned by the turn queue and the runner; a new input
 	// only supersedes speech output and any still-open uncommitted capture.
+	s.dropPendingCardPlayLocked("superseded")
 	s.cancelInFlightSynthLocked()
 	s.clearActiveInputLocked()
 	s.stopActivePlaybackLocked(stopPlaybackOptions{
@@ -1528,8 +1547,8 @@ func (s *Session) DeliverDelayedReply(ctx context.Context, reply IncomingReply) 
 		return nil
 	}
 
-	// Case 3: Another playback stream, in-flight synthesis, or committed user turn is active -> emit queued card, queue in arrival order.
-	if s.activePlayback != nil || s.inFlightTurnID != 0 || s.activeSynthID != 0 {
+	// Case 3: Another playback stream, in-flight synthesis, pending/active card play, or committed user turn is active -> emit queued card, queue in arrival order.
+	if s.activePlayback != nil || s.inFlightTurnID != 0 || s.activeSynthID != 0 || s.pendingCardPlay != nil || s.activeCardPlay != nil {
 		holdReason := "synth_active"
 		if s.activePlayback != nil {
 			holdReason = "playback_active"
@@ -1588,142 +1607,28 @@ func (s *Session) DeliverDelayedReply(ctx context.Context, reply IncomingReply) 
 		if s.talking || s.activeInput != nil {
 			return nil
 		}
-		if s.activePlayback != nil || s.inFlightTurnID != 0 || s.activeSynthID != 0 {
+		if s.activePlayback != nil || s.inFlightTurnID != 0 || s.activeSynthID != 0 || s.pendingCardPlay != nil || s.activeCardPlay != nil {
 			rec.PlaybackState = CardPlaybackQueued
 			s.emitReplyCardLocked(rec)
 			return nil
 		}
 	}
-	s.playReplyWithCueLocked(ctx, rec, "arrival_cue_"+reply.MessageID, false)
+	s.playReplyWithCueLocked(ctx, rec, "arrival_cue_"+reply.MessageID, "", false)
 	return nil
 }
 
 // HandleCardAction handles client card.action events (displayed, selected, dismissed).
+// For card.action("selected"), it admits the request via AdmitCardAction and
+// synchronously drains RunPendingCardPlay for direct callers. Transport handlers
+// that must keep their read loop non-blocking should call AdmitCardAction and
+// drain RunPendingCardPlay from a worker goroutine.
 func (s *Session) HandleCardAction(ctx context.Context, msg CardActionMessage) error {
-	if err := msg.Validate(); err != nil {
+	admitted, err := s.AdmitCardAction(msg)
+	if err != nil {
 		return err
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if err := s.requireEpochAndReconciledLocked(msg.Epoch); err != nil {
-		if msg.Action == CardActionSelected {
-			refusal := "not_reconciled"
-			if !s.connected {
-				refusal = "disconnected"
-			}
-			s.emitReplyDiagLocked(ReplyDiagEvent{
-				Stage:             "reply.play_eligibility",
-				Outcome:           "refused",
-				MessageID:         msg.MessageID,
-				PlayRefusalReason: refusal,
-				ManualPlay:        true,
-			})
-			s.emitReplyDiagLocked(ReplyDiagEvent{
-				Stage:             "reply.play_terminal",
-				Outcome:           "refused",
-				MessageID:         msg.MessageID,
-				PlayRefusalReason: refusal,
-				ManualPlay:        true,
-			})
-		}
-		return err
-	}
-	s.lastActivity = s.clock()
-
-	rec, ok := s.replies[msg.MessageID]
-	if !ok {
-		if msg.Action == CardActionSelected {
-			s.emitReplyDiagLocked(ReplyDiagEvent{
-				Stage:             "reply.play_eligibility",
-				Outcome:           "refused",
-				MessageID:         msg.MessageID,
-				PlayRefusalReason: "reply_not_found",
-				ManualPlay:        true,
-			})
-			s.emitReplyDiagLocked(ReplyDiagEvent{
-				Stage:             "reply.play_terminal",
-				Outcome:           "refused",
-				MessageID:         msg.MessageID,
-				PlayRefusalReason: "reply_not_found",
-				ManualPlay:        true,
-			})
-		}
-		return fmt.Errorf("unknown reply message_id %q", msg.MessageID)
-	}
-
-	switch msg.Action {
-	case CardActionDisplayed:
-		// Strict invariant: card.action(displayed) != playback.ack(completed).
-		rec.CardDisplayed = true
-		return nil
-
-	case CardActionDismissed:
-		rec.Dismissed = true
-		s.removePendingLocked(msg.MessageID)
-		s.pendingReplyAcks = append(s.pendingReplyAcks, ReplyAckEvent{
-			MessageID: msg.MessageID,
-			Action:    ReplyAckDismissed,
-		})
-		s.pruneRetainedRepliesLocked()
-		return nil
-
-	case CardActionSelected:
-		// Explicit selection while away or during active capture must remain
-		// silent and leave the card recoverable.
-		if !s.canEmitAudioLocked() {
-			refusal := "unknown"
-			switch {
-			case !s.connected:
-				refusal = "disconnected"
-			case !s.reconciled:
-				refusal = "not_reconciled"
-			case s.talking || s.activeInput != nil:
-				refusal = "active_input"
-			}
-			s.emitReplyDiagLocked(ReplyDiagEvent{
-				Stage:             "reply.play_eligibility",
-				Outcome:           "refused",
-				MessageID:         msg.MessageID,
-				PlayRefusalReason: refusal,
-				ManualPlay:        true,
-			})
-			s.emitReplyDiagLocked(ReplyDiagEvent{
-				Stage:             "reply.play_terminal",
-				Outcome:           "refused",
-				MessageID:         msg.MessageID,
-				PlayRefusalReason: refusal,
-				ManualPlay:        true,
-			})
-			err := errors.New("cannot play selected card while user is away or input capture is active")
-			s.emitErrorLocked(ErrCodeInvalidMessage, err.Error(), true, "")
-			return err
-		}
-
-		s.emitReplyDiagLocked(ReplyDiagEvent{
-			Stage:             "reply.play_eligibility",
-			Outcome:           "ok",
-			MessageID:         msg.MessageID,
-			PlayRefusalReason: "none",
-			ManualPlay:        true,
-		})
-
-		// Route interruption of any live playback through the single stop helper.
-		s.cancelInFlightSynthLocked()
-		s.stopActivePlaybackLocked(stopPlaybackOptions{
-			emitCancel:        true,
-			cancelMessage:     "superseded by user card selection",
-			timelineDetail:    "card_selected_interrupt",
-			replyState:        CardPlaybackInterrupted,
-			hasRemainder:      true,
-			emitCard:          true,
-			skipMessageID:     msg.MessageID,
-			recordInterrupted: true,
-		})
-		rec.AwaitExplicitSelection = false
-		s.playReplyWithCueLocked(ctx, rec, "", true)
-		return nil
+	if admitted {
+		s.RunPendingCardPlay(ctx, nil, nil)
 	}
 	return nil
 }
@@ -1883,7 +1788,7 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 			if finishedLocalFallback {
 				// The spoken fallback already marked the transition; play the
 				// next reply directly without an extra arrival cue.
-				if rec := s.nextPlayableReplyLocked(); rec != nil && s.activePlayback == nil && s.activeSynthID == 0 {
+				if rec := s.nextPlayableReplyLocked(); rec != nil && s.activePlayback == nil && s.activeSynthID == 0 && s.pendingCardPlay == nil && s.activeCardPlay == nil {
 					if s.catchupAfterNextTurn && s.awaitingSelectionCountLocked() == 0 {
 						s.catchupAfterNextTurn = false
 					}
@@ -1928,6 +1833,7 @@ func (s *Session) CheckIdleTimeoutOutcome() IdleTimeoutOutcome {
 
 	s.cancelInFlightTurnLocked()
 	s.cancelInFlightSynthLocked()
+	s.clearCardPlayLocked("disconnected")
 	s.clearActiveInputLocked()
 	s.clearTurnQueueLocked()
 	s.stopActivePlaybackLocked(stopPlaybackOptions{
@@ -1982,6 +1888,7 @@ func (s *Session) HandleClose(msg SessionCloseMessage) error {
 	}
 	s.cancelInFlightTurnLocked()
 	s.cancelInFlightSynthLocked()
+	s.clearCardPlayLocked("disconnected")
 	s.clearActiveInputLocked()
 	s.clearTurnQueueLocked()
 	s.stopActivePlaybackLocked(stopPlaybackOptions{
@@ -2307,7 +2214,7 @@ func (s *Session) cancelPendingCuesLocked(message string) {
 	}
 }
 
-func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, cueRefID string, manualPlay bool) {
+func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, cueRefID string, attemptID string, manualPlay bool) {
 	if !s.canEmitAudioLocked() || s.activePlayback != nil || s.activeSynthID != 0 {
 		if manualPlay {
 			refusal := "unknown"
@@ -2342,6 +2249,20 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 		playStartStage = "reply.play_playback_start"
 	}
 
+	prevState := rec.PlaybackState
+	restoreSuperseded := func() {
+		if rec.Dismissed {
+			return
+		}
+		// Preserve speech_failed or interrupted state so automatic queue drains
+		// never silently retry a failed card after supersession.
+		if prevState == CardPlaybackSpeechFailed || prevState == CardPlaybackInterrupted {
+			rec.PlaybackState = prevState
+			return
+		}
+		rec.PlaybackState = CardPlaybackQueued
+		rec.SpeechFailedReason = ""
+	}
 	var cueFrames [][]byte
 	if cueRefID != "" {
 		cueStart := time.Now()
@@ -2358,8 +2279,7 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 					DurationState: "ok",
 					ManualPlay:    manualPlay,
 				})
-				rec.PlaybackState = CardPlaybackQueued
-				rec.SpeechFailedReason = ""
+				restoreSuperseded()
 				return
 			}
 			s.emitReplyDiagLocked(ReplyDiagEvent{
@@ -2414,8 +2334,7 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 				DurationState: "ok",
 				ManualPlay:    manualPlay,
 			})
-			rec.PlaybackState = CardPlaybackQueued
-			rec.SpeechFailedReason = ""
+			restoreSuperseded()
 			if manualPlay {
 				termOutcome := "superseded"
 				if ctx.Err() != nil || !s.connected {
@@ -2428,6 +2347,9 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 					ManualPlay: true,
 				})
 			}
+			return
+		}
+		if rec.Dismissed {
 			return
 		}
 		s.emitReplyDiagLocked(ReplyDiagEvent{
@@ -2470,8 +2392,13 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 		rec.PlaybackState = CardPlaybackSpeechFailed
 		rec.SpeechFailedReason = "synthesis_failed"
 		rec.CardPreserved = true
-		s.emitSpeechFailedErrorLocked("speech synthesis failed", "synthesis_failed")
-		s.emitReplyCardLocked(rec)
+		if manualPlay {
+			s.emitCardPlaySpeechFailedErrorLocked("speech synthesis failed", "synthesis_failed", rec.MessageID, attemptID)
+			s.emitReplyCardWithAttemptLocked(rec, attemptID)
+		} else {
+			s.emitSpeechFailedErrorLocked("speech synthesis failed", "synthesis_failed")
+			s.emitReplyCardLocked(rec)
+		}
 		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, rec.MessageID, "", "speech_synthesis_failed")
 		if manualPlay {
 			termOutcome := "speech_failed"
@@ -2498,6 +2425,9 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 		DurationState: "ok",
 		ManualPlay:    manualPlay,
 	})
+	if rec.Dismissed {
+		return
+	}
 	if len(cueFrames) > 0 {
 		_ = s.emitCueFramesLocked(cueRefID, cueFrames)
 		s.emitReplyDiagLocked(ReplyDiagEvent{
@@ -2539,7 +2469,12 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 			rec.PlaybackState = CardPlaybackSpeechFailed
 			rec.SpeechFailedReason = string(reason)
 			rec.CardPreserved = true
-			s.emitReplyCardLocked(rec)
+			if manualPlay && s.playRetryV1 {
+				s.emitCardPlaySpeechFailedErrorLocked("speech synthesis failed", string(reason), rec.MessageID, attemptID)
+				s.emitReplyCardWithAttemptLocked(rec, attemptID)
+			} else {
+				s.emitReplyCardLocked(rec)
+			}
 			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, rec.MessageID, "", string(reason))
 			if manualPlay {
 				s.emitReplyDiagLocked(ReplyDiagEvent{
@@ -2572,7 +2507,7 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 			ManualPlay:    manualPlay,
 		})
 	}
-	if err := s.beginPlaybackWithFramesLocked(PlaybackKindReply, []string{rec.MessageID}, summaryText, replyFrames, captionCorrelation{}); err != nil {
+	if err := s.beginPlaybackWithFramesWithAttemptLocked(PlaybackKindReply, []string{rec.MessageID}, summaryText, replyFrames, captionCorrelation{}, attemptID); err != nil {
 		s.emitReplyDiagLocked(ReplyDiagEvent{
 			Stage:              playStartStage,
 			Outcome:            "failed",
@@ -2584,8 +2519,13 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 		rec.PlaybackState = CardPlaybackSpeechFailed
 		rec.SpeechFailedReason = "playback_start_failed"
 		rec.CardPreserved = true
-		s.emitSpeechFailedErrorLocked("speech synthesis failed", "playback_start_failed")
-		s.emitReplyCardLocked(rec)
+		if manualPlay {
+			s.emitCardPlaySpeechFailedErrorLocked("speech synthesis failed", "playback_start_failed", rec.MessageID, attemptID)
+			s.emitReplyCardWithAttemptLocked(rec, attemptID)
+		} else {
+			s.emitSpeechFailedErrorLocked("speech synthesis failed", "playback_start_failed")
+			s.emitReplyCardLocked(rec)
+		}
 		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, rec.MessageID, "", "speech_synthesis_failed")
 		if manualPlay {
 			s.emitReplyDiagLocked(ReplyDiagEvent{
@@ -2617,7 +2557,7 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 	}
 	rec.PlaybackState = CardPlaybackPlaying
 	rec.SpeechFailedReason = ""
-	s.emitReplyCardLocked(rec)
+	s.emitReplyCardWithAttemptLocked(rec, attemptID)
 	if manualPlay {
 		s.emitReplyDiagLocked(ReplyDiagEvent{
 			Stage:        "reply.play_terminal",
@@ -2630,11 +2570,11 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 }
 
 func (s *Session) playReplyLocked(ctx context.Context, rec *ReplyRecord) {
-	s.playReplyWithCueLocked(ctx, rec, "", false)
+	s.playReplyWithCueLocked(ctx, rec, "", "", false)
 }
 
 func (s *Session) maybeStartNextPendingReplyLocked(ctx context.Context) {
-	if !s.canEmitAudioLocked() || s.activePlayback != nil || s.activeSynthID != 0 {
+	if !s.canEmitAudioLocked() || s.activePlayback != nil || s.activeSynthID != 0 || s.pendingCardPlay != nil || s.activeCardPlay != nil {
 		return
 	}
 	if s.returnCuePending {
@@ -2642,7 +2582,7 @@ func (s *Session) maybeStartNextPendingReplyLocked(ctx context.Context) {
 		_ = s.emitCueLocked(ctx, "return_catchup_cue")
 	}
 	if rec := s.nextPlayableReplyLocked(); rec != nil {
-		s.playReplyWithCueLocked(ctx, rec, "queued_cue_"+rec.MessageID, false)
+		s.playReplyWithCueLocked(ctx, rec, "queued_cue_"+rec.MessageID, "", false)
 	}
 }
 
@@ -2698,6 +2638,10 @@ func (s *Session) startPlaybackWithCorrelationLocked(ctx context.Context, kind P
 }
 
 func (s *Session) beginPlaybackWithFramesLocked(kind PlaybackKind, messageIDs []string, text string, frames [][]byte, corr captionCorrelation) error {
+	return s.beginPlaybackWithFramesWithAttemptLocked(kind, messageIDs, text, frames, corr, "")
+}
+
+func (s *Session) beginPlaybackWithFramesWithAttemptLocked(kind PlaybackKind, messageIDs []string, text string, frames [][]byte, corr captionCorrelation, attemptID string) error {
 	if s.playbackStartCheck != nil {
 		if err := s.playbackStartCheck(kind, messageIDs); err != nil {
 			return err
@@ -2736,6 +2680,9 @@ func (s *Session) beginPlaybackWithFramesLocked(kind PlaybackKind, messageIDs []
 		Audio:       s.audioFormat,
 		TotalFrames: len(pb.Frames),
 		StartSeq:    0,
+	}
+	if s.playRetryV1 && attemptID != "" {
+		startMsg.AttemptID = attemptID
 	}
 	if err := s.emitMessageLocked(startMsg); err != nil {
 		return err
@@ -2876,6 +2823,10 @@ func (s *Session) pumpPlaybackFramesLocked() {
 }
 
 func (s *Session) emitReplyCardLocked(rec *ReplyRecord) {
+	s.emitReplyCardWithAttemptLocked(rec, "")
+}
+
+func (s *Session) emitReplyCardWithAttemptLocked(rec *ReplyRecord, attemptID string) {
 	var replyTo string
 	if s.feedCorrelation {
 		replyTo = rec.ReplyToMessageID
@@ -2884,7 +2835,7 @@ func (s *Session) emitReplyCardLocked(rec *ReplyRecord) {
 	if s.diagV1 && rec.PlaybackState == CardPlaybackSpeechFailed {
 		speechFailedReason = rec.SpeechFailedReason
 	}
-	_ = s.emitMessageLocked(ReplyCardMessage{
+	msg := ReplyCardMessage{
 		V:                  ProtocolVersion,
 		Type:               TypeReplyCard,
 		Epoch:              s.epoch,
@@ -2898,7 +2849,11 @@ func (s *Session) emitReplyCardLocked(rec *ReplyRecord) {
 		PlaybackState:      rec.PlaybackState,
 		HasRemainder:       rec.HasRemainder,
 		SpeechFailedReason: speechFailedReason,
-	})
+	}
+	if s.playRetryV1 && attemptID != "" {
+		msg.AttemptID = attemptID
+	}
+	_ = s.emitMessageLocked(msg)
 	s.recordTimelineLocked(TimelineCardEmitted, s.generation, rec.MessageID, "", string(rec.PlaybackState))
 }
 

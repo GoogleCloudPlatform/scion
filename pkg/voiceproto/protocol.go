@@ -383,6 +383,12 @@ const (
 	// ErrorStageTurnNotExecuted marks an admitted turn that was dropped before
 	// planning or dispatch because execution-time checks no longer allowed it.
 	ErrorStageTurnNotExecuted ErrorStage = "turn_not_executed"
+	// Card-play refusal stages (emitted only when play_retry_v1 is negotiated).
+	ErrorStageCardPlayCaptureActive ErrorStage = "card_play_capture_active"
+	ErrorStageCardPlayAway          ErrorStage = "card_play_away"
+	ErrorStageCardPlayBusy          ErrorStage = "card_play_busy"
+	ErrorStageCardPlayUnavailable   ErrorStage = "card_play_unavailable"
+	ErrorStageCardPlayForbidden     ErrorStage = "card_play_forbidden"
 )
 
 // Valid reports whether s is a recognized allowlisted ErrorStage.
@@ -393,7 +399,12 @@ func (s ErrorStage) Valid() bool {
 		ErrorStageReceiptResponse,
 		ErrorStageSpeechSynthesis,
 		ErrorStageTurnBusy,
-		ErrorStageTurnNotExecuted:
+		ErrorStageTurnNotExecuted,
+		ErrorStageCardPlayCaptureActive,
+		ErrorStageCardPlayAway,
+		ErrorStageCardPlayBusy,
+		ErrorStageCardPlayUnavailable,
+		ErrorStageCardPlayForbidden:
 		return true
 	default:
 		return false
@@ -646,6 +657,11 @@ const CapabilityOfferStatusV1 = "offer_status_v1"
 // speech_failed_reason) on Hub control envelopes.
 const CapabilityDiagnosticsV1 = "diag_v1"
 
+// CapabilityPlayRetryV1 is the session capability that enables attempt_id
+// correlation, card-scoped message_id, and card_play_* error stages for
+// explicit reply-card playback attempts.
+const CapabilityPlayRetryV1 = "play_retry_v1"
+
 // MaxHelloCapabilities and MaxCapabilityLen bound session.hello capabilities.
 const (
 	MaxHelloCapabilities = 8
@@ -720,6 +736,9 @@ type SessionReadyMessage struct {
 	// the client advertised diag_v1 in session.hello.capabilities.
 	DiagV1     bool   `json:"diag_v1,omitempty"`
 	SupportRef string `json:"support_ref,omitempty"`
+	// PlayRetryV1 is true only when the client requested the play_retry_v1
+	// capability for this session epoch.
+	PlayRetryV1 bool `json:"play_retry_v1,omitempty"`
 }
 
 func (m SessionReadyMessage) MessageType() MessageType { return TypeSessionReady }
@@ -901,6 +920,10 @@ type CardActionMessage struct {
 	Epoch     uint64         `json:"epoch"`
 	MessageID string         `json:"message_id"`
 	Action    CardActionKind `json:"action"`
+	// AttemptID is an opaque client-generated token correlating a
+	// card.action("selected") attempt to its outcome frames. Sent only when
+	// play_retry_v1 was negotiated.
+	AttemptID string `json:"attempt_id,omitempty"`
 }
 
 func (m CardActionMessage) MessageType() MessageType { return TypeCardAction }
@@ -923,6 +946,14 @@ func (m CardActionMessage) Validate() error {
 	case CardActionDisplayed, CardActionSelected, CardActionDismissed:
 	default:
 		return fmt.Errorf("invalid card action %q", m.Action)
+	}
+	if m.AttemptID != "" {
+		if m.Action != CardActionSelected {
+			return errors.New("attempt_id is only valid for selected card actions")
+		}
+		if err := validateAttemptID(m.AttemptID); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -1116,6 +1147,10 @@ type ReplyCardMessage struct {
 	// SpeechFailedReason is an additive diagnostic enum populated only when
 	// PlaybackState is speech_failed and the client advertised diag_v1.
 	SpeechFailedReason string `json:"speech_failed_reason,omitempty"`
+	// AttemptID echoes the CardActionMessage.AttemptID whose synthesis or
+	// playback produced this card update. Emitted only when play_retry_v1 is
+	// negotiated.
+	AttemptID string `json:"attempt_id,omitempty"`
 }
 
 func (m ReplyCardMessage) MessageType() MessageType { return TypeReplyCard }
@@ -1157,6 +1192,11 @@ func (m ReplyCardMessage) Validate() error {
 	default:
 		return fmt.Errorf("invalid playback_state %q", m.PlaybackState)
 	}
+	if m.AttemptID != "" {
+		if err := validateAttemptID(m.AttemptID); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -1173,6 +1213,9 @@ type PlaybackStartMessage struct {
 	Audio       AudioFormat  `json:"audio"`
 	TotalFrames int          `json:"total_frames,omitempty"`
 	StartSeq    int64        `json:"start_seq"`
+	// AttemptID echoes the CardActionMessage.AttemptID that initiated this
+	// reply playback stream. Emitted only when play_retry_v1 is negotiated.
+	AttemptID string `json:"attempt_id,omitempty"`
 }
 
 func (m PlaybackStartMessage) MessageType() MessageType { return TypePlaybackStart }
@@ -1210,6 +1253,11 @@ func (m PlaybackStartMessage) Validate() error {
 	}
 	if m.StartSeq < 0 {
 		return errors.New("start_seq must be >= 0")
+	}
+	if m.AttemptID != "" {
+		if err := validateAttemptID(m.AttemptID); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -1334,6 +1382,12 @@ type SessionErrorMessage struct {
 	SupportRef         string `json:"support_ref,omitempty"`
 	CloseReason        string `json:"close_reason,omitempty"`
 	SpeechFailedReason string `json:"speech_failed_reason,omitempty"`
+	// MessageID correlates card-scoped errors to a reply card. Emitted only on
+	// sessions that negotiated play_retry_v1.
+	MessageID string `json:"message_id,omitempty"`
+	// AttemptID echoes the CardActionMessage.AttemptID that triggered this
+	// error. Emitted only on sessions that negotiated play_retry_v1.
+	AttemptID string `json:"attempt_id,omitempty"`
 }
 
 func (m SessionErrorMessage) MessageType() MessageType { return TypeSessionError }
@@ -1366,6 +1420,28 @@ func (m SessionErrorMessage) Validate() error {
 	}
 	if len(m.SpeechFailedReason) > MaxIdentifierLen {
 		return fmt.Errorf("speech_failed_reason exceeds max length %d", MaxIdentifierLen)
+	}
+	if len(m.MessageID) > MaxIdentifierLen {
+		return fmt.Errorf("message_id exceeds max length %d", MaxIdentifierLen)
+	}
+	if m.AttemptID != "" {
+		if err := validateAttemptID(m.AttemptID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateAttemptID(id string) error {
+	if len(id) > MaxIdentifierLen {
+		return fmt.Errorf("attempt_id exceeds max length %d", MaxIdentifierLen)
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		isAlphaNum := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '_' && c != '-' {
+			return fmt.Errorf("attempt_id contains invalid character %q", c)
+		}
 	}
 	return nil
 }
