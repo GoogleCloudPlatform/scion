@@ -1,0 +1,662 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/**
+ * Offline Chromium Playwright acceptance suite for the narrowed read-only
+ * Voice Mode Draft card (Cancel & Dismiss only), O5 capability negotiation,
+ * focus invariants, and Finish/UNKNOWN copy (ptone/scion#12555 slice G6).
+ *
+ * All steps run against a controlled mock Hub (HTTP route mocks + in-page
+ * MockWebSocket for /api/v1/voice/ws). Zero real audio, provider, or credentials.
+ */
+
+import { test, expect, type Page } from '@playwright/test';
+import { installEventSourceStub } from '../event-source-stub.js';
+
+interface MockHubControl {
+  readonly sockets: Array<{
+    sent: string[];
+    receive: (msg: object) => void;
+    drop: (code?: number, reason?: string) => void;
+  }>;
+  readonly readyOptions: {
+    draft?: boolean;
+    recall?: boolean;
+    autoTurns?: boolean;
+    sessionId?: string;
+  };
+}
+
+declare global {
+  interface Window {
+    __mockVoiceHub?: MockHubControl;
+  }
+}
+
+interface SetupOptions {
+  draftGranted?: boolean;
+  recallGranted?: boolean;
+  autoTurnsGranted?: boolean;
+  voiceTurnDetection?: 'manual' | 'auto';
+  sessionId?: string;
+}
+
+async function setupVoiceMockHub(page: Page, opts: SetupOptions = {}): Promise<void> {
+  const {
+    draftGranted = true,
+    recallGranted = false,
+    autoTurnsGranted = false,
+    voiceTurnDetection = 'manual',
+    sessionId = 'vs_e2e_1',
+  } = opts;
+
+  await installEventSourceStub(page);
+
+  await page.addInitScript(
+    (cfg: {
+      draft: boolean;
+      recall: boolean;
+      autoTurns: boolean;
+      sessionId: string;
+      autoExp: boolean;
+    }) => {
+      window.__SCION_FEATURES__ = {
+        'hub.voice_mode': true,
+        'hub.voice_auto_turn_detection': cfg.autoExp,
+      };
+
+      // Synthetic silent MediaStream so toolbar mic activation works in headless Chromium with zero real audio.
+      if (navigator.mediaDevices) {
+        navigator.mediaDevices.getUserMedia = (): Promise<MediaStream> => {
+          const ctx = new AudioContext();
+          const dest = ctx.createMediaStreamDestination();
+          return Promise.resolve(dest.stream);
+        };
+      }
+
+      const RealWebSocket = window.WebSocket;
+      const control: MockHubControl = {
+        sockets: [],
+        readyOptions: {
+          draft: cfg.draft,
+          recall: cfg.recall,
+          autoTurns: cfg.autoTurns,
+          sessionId: cfg.sessionId,
+        },
+      };
+      window.__mockVoiceHub = control;
+
+      class MockVoiceWebSocket extends EventTarget {
+        static readonly CONNECTING = 0;
+        static readonly OPEN = 1;
+        static readonly CLOSING = 2;
+        static readonly CLOSED = 3;
+        readonly CONNECTING = 0;
+        readonly OPEN = 1;
+        readonly CLOSING = 2;
+        readonly CLOSED = 3;
+
+        url: string;
+        protocol = 'scion.voice.v1.feed';
+        binaryType: BinaryType = 'arraybuffer';
+        readyState = 0;
+        onopen: ((ev: Event) => void) | null = null;
+        onmessage: ((ev: MessageEvent) => void) | null = null;
+        onerror: ((ev: Event) => void) | null = null;
+        onclose: ((ev: CloseEvent) => void) | null = null;
+
+        private readonly record: {
+          sent: string[];
+          receive: (msg: object) => void;
+          drop: (code?: number, reason?: string) => void;
+        };
+
+        constructor(url: string | URL) {
+          super();
+          this.url = String(url);
+          this.record = {
+            sent: [],
+            receive: (msg: object) => {
+              if (this.readyState !== 1) return;
+              const ev = new MessageEvent('message', { data: JSON.stringify(msg) });
+              this.onmessage?.(ev);
+            },
+            drop: (code = 1006, reason = 'network_drop') => {
+              if (this.readyState === 3) return;
+              this.readyState = 3;
+              const ev = new CloseEvent('close', { code, reason });
+              this.onclose?.(ev);
+            },
+          };
+          control.sockets.push(this.record);
+
+          setTimeout(() => {
+            if (this.readyState !== 0) return;
+            this.readyState = 1;
+            this.onopen?.(new Event('open'));
+          }, 10);
+        }
+
+        send(data: string | ArrayBuffer | ArrayBufferView): void {
+          if (typeof data !== 'string') return;
+          this.record.sent.push(data);
+          let parsed: { type?: string };
+          try {
+            parsed = JSON.parse(data) as { type?: string };
+          } catch {
+            return;
+          }
+          if (parsed.type === 'session.hello') {
+            const caps: string[] = [];
+            if (control.readyOptions.draft) caps.push('draft');
+            if (control.readyOptions.recall) caps.push('recall');
+            if (control.readyOptions.autoTurns) caps.push('auto_turns');
+            setTimeout(() => {
+              this.record.receive({
+                v: 1,
+                type: 'session.ready',
+                session_id: control.readyOptions.sessionId ?? 'vs_e2e_1',
+                epoch: 1,
+                audio: {
+                  encoding: 'pcm16',
+                  sample_rate_hz: 24000,
+                  channels: 1,
+                  frame_duration_ms: 20,
+                },
+                credit_window_frames: 12,
+                idle_timeout_ms: 60000,
+                pending_count: 0,
+                reconciled: true,
+                ...(control.readyOptions.draft ? { draft: true } : {}),
+                ...(control.readyOptions.recall ? { recall: true } : {}),
+                ...(control.readyOptions.autoTurns ? { auto_turns: true } : {}),
+                ...(caps.length > 0 ? { capabilities: caps } : {}),
+              });
+            }, 10);
+          }
+        }
+
+        close(code = 1000, reason = 'client_exit'): void {
+          if (this.readyState === 3) return;
+          this.readyState = 3;
+          this.onclose?.(new CloseEvent('close', { code, reason }));
+        }
+      }
+
+      const PatchedWebSocket = function (
+        this: unknown,
+        url: string | URL,
+        protocols?: string | string[]
+      ) {
+        const s = String(url);
+        if (s.includes('/api/v1/voice/ws')) {
+          return new MockVoiceWebSocket(url);
+        }
+        return new RealWebSocket(url, protocols);
+      } as unknown as typeof WebSocket;
+      Object.assign(PatchedWebSocket, {
+        CONNECTING: 0,
+        OPEN: 1,
+        CLOSING: 2,
+        CLOSED: 3,
+      });
+      window.WebSocket = PatchedWebSocket;
+    },
+    {
+      draft: draftGranted,
+      recall: recallGranted,
+      autoTurns: autoTurnsGranted,
+      sessionId,
+      autoExp: voiceTurnDetection === 'auto',
+    }
+  );
+
+  await page.route('**/auth/me', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        id: 'user-1',
+        email: 'alice@example.test',
+        name: 'Alice',
+        role: 'admin',
+        preferences: {
+          voiceMode: 'toggle_talk',
+          voiceTurnDetection,
+        },
+      }),
+    })
+  );
+
+  await page.route('**/api/**', async (route) => {
+    const url = new URL(route.request().url());
+    const p = url.pathname;
+
+    if (p === '/api/v1/system/status') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: '{"complete":true}',
+      });
+    }
+    if (p === '/api/v1/settings/public') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ appName: 'Scion', onboardingComplete: true }),
+      });
+    }
+    if (p === '/api/v1/experiments') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          experiments: {
+            'hub.voice_mode': true,
+            'hub.voice_auto_turn_detection': autoTurnsGranted,
+          },
+        }),
+      });
+    }
+    if (p === '/api/v1/delegate/replies') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ replies: [] }),
+      });
+    }
+    if (p === '/api/v1/delegate/interactions') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ dispatches: [], completedReplies: [] }),
+      });
+    }
+    if (p === '/api/v1/notifications') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ notifications: [] }),
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{}',
+    });
+  });
+}
+
+async function openVoiceAndConnect(page: Page, keepMicOn = false): Promise<void> {
+  await page.goto('/voice', { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('scion-page-voice')).toBeVisible();
+  const micBtn = page.locator('scion-voice-mic-button button.voice-mic-btn').first();
+  await expect(micBtn).toBeVisible();
+  await micBtn.click();
+  await expect(page.locator('scion-page-voice [data-connection="connected"]')).toBeVisible();
+  if (!keepMicOn) {
+    await micBtn.click();
+  }
+}
+
+async function receiveFrame(page: Page, msg: object, socketIndex = -1): Promise<void> {
+  await page.evaluate(
+    ({ frame, idx }) => {
+      const sockets = window.__mockVoiceHub?.sockets ?? [];
+      const target = idx < 0 ? sockets[sockets.length - 1] : sockets[idx];
+      if (!target) throw new Error('No mock voice socket available');
+      target.receive(frame);
+    },
+    { frame: msg, idx: socketIndex }
+  );
+}
+
+async function dropSocket(page: Page, socketIndex = -1): Promise<void> {
+  await page.evaluate((idx) => {
+    const sockets = window.__mockVoiceHub?.sockets ?? [];
+    const target = idx < 0 ? sockets[sockets.length - 1] : sockets[idx];
+    target?.drop(1006, 'network_drop');
+  }, socketIndex);
+}
+
+async function getSentFrames(
+  page: Page,
+  socketIndex = -1
+): Promise<Array<Record<string, unknown>>> {
+  return page.evaluate((idx) => {
+    const sockets = window.__mockVoiceHub?.sockets ?? [];
+    const target = idx < 0 ? sockets[sockets.length - 1] : sockets[idx];
+    if (!target) return [];
+    return target.sent.map((s) => JSON.parse(s) as Record<string, unknown>);
+  }, socketIndex);
+}
+
+function draftMsg(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    v: 1,
+    type: 'draft.update',
+    epoch: 1,
+    draft_id: 'dr_1',
+    revision: 1,
+    seq: 1,
+    state: 'draft',
+    recipient_label: 'Build',
+    project_label: 'Atlas',
+    body: 'The test passed',
+    actions: ['cancel', 'dismiss'],
+    token: 'tok_1',
+    request_id: 'req_1',
+    ...overrides,
+  };
+}
+
+test.describe('Voice Mode read-only Draft card acceptance suite', () => {
+  test('renders read-only Draft card with Cancel & Dismiss only, handles Cancel and Dismiss-while-pending', async ({
+    page,
+  }) => {
+    await setupVoiceMockHub(page, { draftGranted: true });
+    await openVoiceAndConnect(page);
+
+    // No blank composer button on the voice page
+    await expect(page.locator('scion-page-voice [data-voice-compose-btn]')).toHaveCount(0);
+
+    await receiveFrame(page, draftMsg());
+    const card = page.locator('scion-voice-draft-card [data-draft-card="dr_1"]');
+    await expect(card).toBeVisible();
+    await expect(card.locator('[data-draft-heading]')).toContainText('Draft · Not sent');
+    await expect(card.locator('[data-draft-recipient]')).toContainText('Build');
+    await expect(card.locator('[data-draft-project]')).toContainText('Atlas');
+    await expect(card.locator('[data-draft-body]')).toContainText('The test passed');
+
+    // Read-only: only Cancel and Dismiss exist; no Send/Edit/Check-status/Compose
+    await expect(card.locator('[data-draft-cancel]')).toBeVisible();
+    await expect(card.locator('[data-draft-dismiss]')).toBeVisible();
+    await expect(card.locator('[data-draft-send]')).toHaveCount(0);
+    await expect(card.locator('[data-draft-edit]')).toHaveCount(0);
+    await expect(card.locator('[data-draft-check-status]')).toHaveCount(0);
+    await expect(card.locator('[data-draft-open-composer]')).toHaveCount(0);
+
+    // User-initiated Cancel emits draft.action(cancel) and focuses card container on terminal canceled
+    await card.locator('[data-draft-cancel]').focus();
+    await card.locator('[data-draft-cancel]').click();
+
+    const sent = await getSentFrames(page);
+    const cancelFrames = sent.filter((f) => f.type === 'draft.action' && f.action === 'cancel');
+    expect(cancelFrames).toHaveLength(1);
+    const cancelActionId = String(cancelFrames[0].action_id);
+
+    // While Cancel is pending, Cancel is disabled ("Canceling…") and Dismiss remains enabled
+    await expect(card.locator('[data-draft-cancel]')).toHaveAttribute('aria-disabled', 'true');
+    await expect(card.locator('[data-draft-dismiss]')).not.toHaveAttribute('aria-disabled', 'true');
+
+    await receiveFrame(
+      page,
+      draftMsg({
+        seq: 2,
+        state: 'canceled',
+        cancel_reason: 'user',
+        actions: [],
+        last_action: { action_id: cancelActionId, outcome: 'ok' },
+      })
+    );
+    await expect(card.locator('[data-draft-heading]')).toContainText('Canceled · Not sent');
+    await expect(card.locator('[data-draft-cancel]')).toHaveCount(0);
+    await expect(card.locator('[data-draft-dismiss]')).toHaveCount(0);
+    await expect(card).toBeFocused();
+
+    // Second draft: Dismiss while Cancel is pending succeeds and focuses feed heading (never mic)
+    await receiveFrame(page, draftMsg({ draft_id: 'dr_2', seq: 1 }));
+    const card2 = page.locator('scion-voice-draft-card [data-draft-card="dr_2"]');
+    await expect(card2).toBeVisible();
+    await card2.locator('[data-draft-cancel]').click();
+    await card2.locator('[data-draft-dismiss]').click();
+    await expect(card2).toHaveCount(0);
+    await expect(page.locator('scion-page-voice [data-voice-feed-heading]')).toBeFocused();
+
+    const sentAfter = await getSentFrames(page);
+    const draftActions = sentAfter.filter((f) => f.type === 'draft.action');
+    expect(draftActions.every((f) => f.action === 'cancel' || f.action === 'dismiss')).toBe(true);
+  });
+
+  test('Hub-initiated superseded and withdrawn cancels never move focus even when focus is inside the card', async ({
+    page,
+  }) => {
+    await setupVoiceMockHub(page, { draftGranted: true });
+    await openVoiceAndConnect(page);
+
+    await receiveFrame(page, draftMsg({ draft_id: 'dr_sup', seq: 1 }));
+    const supCard = page.locator('scion-voice-draft-card [data-draft-card="dr_sup"]');
+    await expect(supCard).toBeVisible();
+    await supCard.locator('[data-draft-cancel]').focus();
+    await expect(supCard.locator('[data-draft-cancel]')).toBeFocused();
+
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_sup',
+        seq: 2,
+        state: 'canceled',
+        cancel_reason: 'superseded',
+        actions: [],
+      })
+    );
+    await expect(supCard.locator('[data-draft-heading]')).toContainText(
+      'Replaced by a newer draft · Not sent'
+    );
+    await expect(supCard).not.toBeFocused();
+
+    await receiveFrame(page, draftMsg({ draft_id: 'dr_wd', seq: 1 }));
+    const wdCard = page.locator('scion-voice-draft-card [data-draft-card="dr_wd"]');
+    await expect(wdCard).toBeVisible();
+    await wdCard.locator('[data-draft-dismiss]').focus();
+    await expect(wdCard.locator('[data-draft-dismiss]')).toBeFocused();
+
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_wd',
+        seq: 2,
+        state: 'canceled',
+        cancel_reason: 'withdrawn',
+        actions: [],
+      })
+    );
+    await expect(wdCard.locator('[data-draft-heading]')).toContainText('Withdrawn · Not sent');
+    await expect(wdCard).not.toBeFocused();
+  });
+
+  test('renders terminal/recovery states, preserves labels across reconnect, and labels UNKNOWN dispatches', async ({
+    page,
+  }) => {
+    await setupVoiceMockHub(page, { draftGranted: true });
+    await openVoiceAndConnect(page);
+
+    // Sending -> transport drop -> delivery_unconfirmed -> reconnect empty-label snapshot preserves To/Project/Message
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_rec',
+        seq: 1,
+        state: 'sending',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'Deploy branch v2',
+      })
+    );
+    const recCard = page.locator('scion-voice-draft-card [data-draft-card="dr_rec"]');
+    await expect(recCard.locator('[data-draft-heading]')).toContainText('Sending…');
+
+    await dropSocket(page);
+    await expect(recCard.locator('[data-draft-heading]')).toContainText(
+      'Delivery unconfirmed. It may or may not have been sent.'
+    );
+    await expect(recCard.locator('[data-draft-dismiss]')).toBeVisible();
+    await expect(recCard.locator('[data-draft-check-status]')).toHaveCount(0);
+
+    // Reconnect and receive synthesized snapshot with empty labels/body
+    const micBtn = page.locator('scion-voice-mic-button button.voice-mic-btn').first();
+    await micBtn.click();
+    await expect(page.locator('scion-page-voice [data-connection="connected"]')).toBeVisible();
+    await micBtn.click();
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_rec',
+        seq: 2,
+        state: 'delivery_unconfirmed',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        token: '',
+        actions: ['dismiss'],
+      })
+    );
+    await expect(recCard.locator('[data-draft-recipient]')).toContainText('Build');
+    await expect(recCard.locator('[data-draft-project]')).toContainText('Atlas');
+    await expect(recCard.locator('[data-draft-body]')).toContainText('Deploy branch v2');
+
+    // Expired, failed (unavailable & rate_limited), accepted
+    await receiveFrame(
+      page,
+      draftMsg({ draft_id: 'dr_exp', seq: 1, state: 'expired', actions: [] })
+    );
+    await expect(
+      page.locator('scion-voice-draft-card [data-draft-card="dr_exp"] [data-draft-heading]')
+    ).toContainText('Expired · Not sent');
+
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_rl',
+        seq: 1,
+        state: 'failed',
+        failure_code: 'rate_limited',
+        actions: [],
+      })
+    );
+    await expect(
+      page.locator('scion-voice-draft-card [data-draft-card="dr_rl"] [data-draft-heading]')
+    ).toContainText('Not sent · Too many messages, try again shortly');
+
+    await receiveFrame(
+      page,
+      draftMsg({ draft_id: 'dr_ok', seq: 1, state: 'accepted', actions: [] })
+    );
+    await expect(
+      page.locator('scion-voice-draft-card [data-draft-card="dr_ok"] [data-draft-heading]')
+    ).toContainText('Sent to Build · Atlas');
+
+    // UNKNOWN tool.result dispatch badge reads "Delivery unconfirmed"
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_unk_1',
+      outcome: 'unknown',
+      recipient: 'Build',
+      project: 'Atlas',
+    });
+    await expect(
+      page.locator('scion-page-voice [data-receipt-outcome="unknown"] .outcome-badge')
+    ).toContainText('Delivery unconfirmed');
+  });
+
+  test('two-tab isolation (B8): draft in tab 1 never appears in tab 2', async ({ context }) => {
+    const tab1 = await context.newPage();
+    const tab2 = await context.newPage();
+    await setupVoiceMockHub(tab1, { draftGranted: true, sessionId: 'vs_tab_1' });
+    await setupVoiceMockHub(tab2, { draftGranted: true, sessionId: 'vs_tab_2' });
+    await openVoiceAndConnect(tab1);
+    await openVoiceAndConnect(tab2);
+
+    await receiveFrame(tab1, draftMsg({ draft_id: 'dr_tab1_only' }));
+    await expect(
+      tab1.locator('scion-voice-draft-card [data-draft-card="dr_tab1_only"]')
+    ).toBeVisible();
+    await expect(tab2.locator('scion-voice-draft-card')).toHaveCount(0);
+
+    await tab1.close();
+    await tab2.close();
+  });
+
+  test('accessibility, reduced motion, 390px narrow layout, and single mic control visibility', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await setupVoiceMockHub(page, {
+      draftGranted: true,
+      autoTurnsGranted: true,
+      voiceTurnDetection: 'auto',
+    });
+    await openVoiceAndConnect(page, true);
+
+    // Single mic control remains visible while draft is open
+    const micBtn = page.locator('scion-voice-mic-button button.voice-mic-btn').first();
+    await expect(micBtn).toBeVisible();
+    await expect(micBtn).toHaveAttribute('aria-pressed', 'true');
+
+    await receiveFrame(page, draftMsg({ draft_id: 'dr_a11y', seq: 1, state: 'draft' }));
+    const card = page.locator('scion-voice-draft-card [data-draft-card="dr_a11y"]');
+    await expect(card).toBeVisible();
+    await expect(micBtn).toBeVisible();
+
+    // Stacked buttons >= 44px touch target at 390px
+    const cancelBox = await card.locator('[data-draft-cancel]').boundingBox();
+    const dismissBox = await card.locator('[data-draft-dismiss]').boundingBox();
+    expect(cancelBox).not.toBeNull();
+    expect(dismissBox).not.toBeNull();
+    expect(cancelBox!.height).toBeGreaterThanOrEqual(44);
+    expect(dismissBox!.height).toBeGreaterThanOrEqual(44);
+    expect(dismissBox!.y).toBeGreaterThan(cancelBox!.y);
+
+    // Live regions present: polite status + alert
+    await expect(card.locator('[data-draft-live-polite]')).toHaveAttribute('aria-live', 'polite');
+    await expect(card.locator('[data-draft-live-alert]')).toHaveAttribute('role', 'alert');
+
+    // Reduced motion hides spinner in sending state
+    await receiveFrame(page, draftMsg({ draft_id: 'dr_a11y', seq: 2, state: 'sending' }));
+    const spinnerDisplay = await card
+      .locator('.sending-spinner')
+      .evaluate((el) => getComputedStyle(el).display);
+    expect(spinnerDisplay).toBe('none');
+  });
+
+  test('O5 capability negotiation: old Hub shows truthful notice and rejects ungranted draft.update (B19)', async ({
+    page,
+  }) => {
+    await setupVoiceMockHub(page, { draftGranted: false });
+    await openVoiceAndConnect(page);
+
+    const sent = await getSentFrames(page);
+    const hello = sent.find((f) => f.type === 'session.hello') as { capabilities?: string[] };
+    expect(hello?.capabilities).toContain('draft');
+
+    // Old-Hub notice uses exact designer ruling copy and must not claim "Nothing is sent" or "Reload"
+    const notice = page.locator('scion-page-voice [data-draft-unsupported-notice]');
+    await expect(notice).toBeVisible();
+    await expect(notice).toContainText(
+      "Draft review isn't available here. Spoken requests may send immediately."
+    );
+    await expect(notice).not.toContainText('Nothing is sent');
+    await expect(notice).not.toContainText('Reload');
+
+    // Ungranted draft.update triggers protocol error and renders zero draft cards
+    await receiveFrame(page, draftMsg({ draft_id: 'dr_ungranted' }));
+    await expect(page.locator('scion-page-voice [data-error-kind="protocol"]')).toBeVisible();
+    await expect(page.locator('scion-voice-draft-card')).toHaveCount(0);
+  });
+});

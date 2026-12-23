@@ -38,6 +38,7 @@
     "test:e2e:chat-reactions": "playwright test -c e2e/chat-reactions/playwright.config.ts",
     "test:e2e:inbox": "playwright test -c e2e/inbox/playwright.config.ts",
     "test:e2e:secret-request": "playwright test -c e2e/secret-request/playwright.config.ts",
+    "test:e2e:voice-draft": "playwright test -c e2e/voice-draft/playwright.config.ts",
     "test:e2e:perf-budgets": "playwright test -c e2e-perf/budgets/playwright.config.ts"
   },
   "dependencies": {

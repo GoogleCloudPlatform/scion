@@ -95,13 +95,27 @@ import type {
 } from './voice-protocol.js';
 import { VOICE_WS_RECALL_SUBPROTOCOL } from './voice-protocol.js';
 import {
+  PENDING_ACTION_TIMEOUT_MS,
+  createInitialVoiceDraftMachineState,
+  reduceVoiceDraftState,
+  selectActionCounters,
+  type VoiceActionCounters,
+  type VoiceDraftEffect,
+  type VoiceDraftEvent,
+  type VoiceDraftMachineState,
+} from './voice-draft-reducer.js';
+import {
   buildVoiceFeed,
   type VoiceAnswerSourceRecord,
   type VoiceCaptionEntry,
   type VoiceCaptionMeta,
   type VoiceDispatchGroupItem,
+  type VoiceDraftDisplayState,
+  type VoiceDraftFeedItem,
+  type VoiceDraftRecord,
   type VoiceFeedItem,
   type VoiceFeedReplyEntry,
+  type VoicePendingDraftAction,
   type VoiceReceiptRecord,
   type VoiceReceiptWarning,
   type VoiceReplyMeta,
@@ -113,12 +127,19 @@ export type {
   VoiceAnswerSourceRecord,
   VoiceCaptionEntry,
   VoiceDispatchGroupItem,
+  VoiceDraftDisplayState,
+  VoiceDraftFeedItem,
+  VoiceDraftRecord,
   VoiceFeedItem,
   VoiceFeedReplyEntry,
+  VoicePendingDraftAction,
   VoiceReceiptWarning,
   VoiceStandaloneReplyItem,
   VoiceStandaloneTurnItem,
 };
+
+export { PENDING_ACTION_TIMEOUT_MS };
+export type { VoiceActionCounters };
 
 export type VoiceErrorKind =
   | 'permission_denied'
@@ -241,6 +262,12 @@ export interface VoiceControllerState {
   readonly cardPlayAnnouncement: VoiceCardPlayAnnouncement | null;
   /** Bounded, content-free diagnostics snapshot (tab memory only). */
   readonly diagnostics: VoiceDiagnosticsSnapshot;
+  /** True only when the Hub explicitly granted the draft capability for the current session. */
+  readonly draftGranted: boolean;
+  /** Session-scoped draft cards (never restored across reconnect/reload). */
+  readonly drafts: readonly VoiceDraftRecord[];
+  /** Separate counts for drafts, cancellations, and dispatches. */
+  readonly actionCounters: VoiceActionCounters;
 }
 
 export type VoiceHydrationState = 'idle' | 'loading' | 'ready' | 'error';
@@ -291,7 +318,6 @@ const MIC_OFF_REASON_TEXT: Partial<Record<GateSource, string>> = {
 
 const IDLE_TIMEOUT_RECONNECT_TEXT =
   'Voice session timed out while idle. Select the microphone to reconnect.';
-
 const MAX_CAPTIONS = 30;
 const MAX_ANSWER_SOURCES = 30;
 /** A read faster than this never shows "Checking the Hub". */
@@ -365,6 +391,9 @@ export class VoiceController {
   private focusNotice: string | null = null;
   private askUpdates: Record<string, VoiceAskUpdateRecord> = {};
   private askTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private draftMachine: VoiceDraftMachineState = createInitialVoiceDraftMachineState();
+  private nextActionCounter = 1;
+  private draftTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   // Capture tracking
   private captureToken = 0;
@@ -514,6 +543,7 @@ export class VoiceController {
           options.wsOptions?.getCapabilities ??
           (() => {
             const caps: VoiceSessionCapability[] = [
+              'draft',
               'offer_status_v1',
               'play_retry_v1',
               'diag_v1',
@@ -541,6 +571,7 @@ export class VoiceController {
 
   getState(): VoiceControllerState {
     const feedItems = buildVoiceFeed({
+      drafts: this.draftMachine.drafts,
       receipts: this.receiptRecords,
       hydratedParents: this.hydratedParents,
       hydratedDispatches: this.hydratedDispatches,
@@ -567,6 +598,9 @@ export class VoiceController {
       pendingTurns: this.pendingTurnCount(),
       micOffReason: this.micOffReason,
       longMessageWarning: this.longMessageWarning,
+      draftGranted: this.wsClient.draftGranted,
+      drafts: this.draftMachine.drafts,
+      actionCounters: this.getActionCounters(),
       error: this.error,
       replyCards: this.replyCards,
       hydration: this.hydration,
@@ -769,6 +803,16 @@ export class VoiceController {
     this.askUpdates = {};
     for (const t of this.askTimers.values()) clearTimeout(t);
     this.askTimers.clear();
+  }
+
+  /** Separate integer counters for drafts, user-composed sends, cancellations, and dispatches. */
+  getActionCounters(): VoiceActionCounters {
+    return selectActionCounters(this.draftMachine);
+  }
+
+  /** Returns the settled outcome for a specific action_id, if received. */
+  getSettledAction(actionId: string): { outcome: string; code?: string } | undefined {
+    return this.draftMachine.settledActionIds[actionId];
   }
 
   subscribe(listener: VoiceControllerListener): () => void {
@@ -2196,6 +2240,78 @@ export class VoiceController {
     this.notify();
   }
 
+  private nextActionId(): string {
+    return `act_${Date.now().toString(36)}_${this.nextActionCounter++}`;
+  }
+
+  /** Single choke point that advances the pure draft reducer and executes its effects. */
+  private dispatchDraftEvent(event: VoiceDraftEvent): readonly VoiceDraftEffect[] {
+    const prev = this.draftMachine;
+    const { state: next, effects } = reduceVoiceDraftState(prev, event);
+    this.draftMachine = next;
+    for (const effect of effects) {
+      this.runDraftEffect(effect);
+    }
+    if (next !== prev) {
+      this.notify();
+    }
+    return effects;
+  }
+
+  private runDraftEffect(effect: VoiceDraftEffect): void {
+    switch (effect.kind) {
+      case 'send_draft_action':
+        this.wsClient.sendDraftAction(effect.payload);
+        break;
+      case 'arm_timer': {
+        const existing = this.draftTimers.get(effect.actionId);
+        if (existing !== undefined) clearTimeout(existing);
+        const timer = setTimeout(() => {
+          this.draftTimers.delete(effect.actionId);
+          this.dispatchDraftEvent({ kind: 'timer.timeout', actionId: effect.actionId });
+        }, PENDING_ACTION_TIMEOUT_MS);
+        this.draftTimers.set(effect.actionId, timer);
+        break;
+      }
+      case 'clear_timer': {
+        const timer = this.draftTimers.get(effect.actionId);
+        if (timer !== undefined) {
+          clearTimeout(timer);
+          this.draftTimers.delete(effect.actionId);
+        }
+        break;
+      }
+    }
+  }
+
+  /**
+   * Requests cancellation of a draft without overwriting any other in-flight
+   * action on that draft (each action is tracked independently by action_id).
+   */
+  cancelDraft(draftId: string): string | null {
+    const actionId = this.nextActionId();
+    const effects = this.dispatchDraftEvent({
+      kind: 'user.cancel',
+      draftId,
+      actionId,
+      nowMs: Date.now(),
+      connected: this.connectionState === 'connected',
+      draftGranted: this.wsClient.draftGranted,
+    });
+    return effects.some((e) => e.kind === 'send_draft_action') ? actionId : null;
+  }
+
+  /** Dismisses a non-terminal draft card and clears any pending actions on it. */
+  dismissDraft(draftId: string): void {
+    this.dispatchDraftEvent({
+      kind: 'user.dismiss',
+      draftId,
+      actionId: this.nextActionId(),
+      connected: this.connectionState === 'connected',
+      draftGranted: this.wsClient.draftGranted,
+    });
+  }
+
   /** Tears down controller on logout/auth-expiry or tab unload. */
   teardown(reason: VoiceTeardownReason): void {
     this.localListening = false;
@@ -2239,6 +2355,7 @@ export class VoiceController {
       this.clearAllCardPlayTimers();
       this.cardPlayStates = {};
       this.cardPlayAnnouncement = null;
+      this.dispatchDraftEvent({ kind: 'session.teardown' });
       this.error = null;
       this.errorIsTransientPlayback = false;
       this.lastReadySessionId = null;
@@ -2324,8 +2441,14 @@ export class VoiceController {
         }
         this.receipts = this.receiptRecords.map((r) => r.receipt);
         this.settlePendingAsk(msg);
+        this.dispatchDraftEvent({ kind: 'wire.tool_result', msg });
         this.resolveCommittedTurn(msg);
         this.notify();
+        break;
+      }
+
+      case 'draft.update': {
+        this.dispatchDraftEvent({ kind: 'wire.draft_update', msg, nowMs: Date.now() });
         break;
       }
 
@@ -2634,6 +2757,8 @@ export class VoiceController {
           }
           this.syncAutoSession();
         }
+
+        this.dispatchDraftEvent({ kind: 'wire.session_error', code: msg.code });
 
         if (
           msg.code === 'idle_timeout' &&
@@ -3169,7 +3294,6 @@ export class VoiceController {
 
     this.notify();
   }
-
   private handleTransportClose(info: VoiceCloseInfo): void {
     // Transport loss stops capture & local listening immediately, discards
     // outbound audio, preserves pending replies/cards (clearing stale 'playing'
@@ -3220,6 +3344,7 @@ export class VoiceController {
         a.status === 'pending' ? { status: 'unknown' as const } : a,
       ])
     );
+    this.dispatchDraftEvent({ kind: 'transport.close' });
     if (info.ordinaryIdle) {
       // Neutral mic-off with reconnect guidance. An error already on screen
       // (for example one that preceded this close) stays visible.

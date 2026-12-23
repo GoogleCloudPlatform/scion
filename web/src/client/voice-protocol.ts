@@ -38,6 +38,17 @@ export const MAX_AUDIO_FRAME_PAYLOAD_BYTES = 64 * 1024;
 export const MAX_CURSOR_IDS = 256;
 export const MAX_ID_LENGTH = 128;
 export const MAX_REASON_LENGTH = 512;
+export const MAX_HELLO_CAPABILITIES = 8;
+export const MAX_CAPABILITY_LENGTH = 32;
+/** Matches the Hub wire contract maximum body size in UTF-8 bytes. */
+export const MAX_DRAFT_BODY_BYTES = 4096;
+
+const utf8Encoder = new TextEncoder();
+
+/** Returns the UTF-8 byte length of a string (matching Hub byte-limit validation). */
+export function utf8ByteLength(text: string): number {
+  return utf8Encoder.encode(text).byteLength;
+}
 
 export const DEFAULT_CREDIT_WINDOW_FRAMES = 12;
 export const MIN_CREDIT_WINDOW_FRAMES = 1;
@@ -352,20 +363,78 @@ export interface SessionHelloMessage {
   audio: AudioFormat;
   requested_credit_window?: number;
   cursor?: PlaybackCursor;
-  /** Optional session capabilities; only sent when the Hub advertises support. */
+  /** Optional session capabilities requested independently by the client (O5). */
   capabilities?: VoiceSessionCapability[];
+  /** Optional IANA time zone when negotiated over the feed+tz subprotocol. */
+  time_zone?: string;
 }
 
 /** Session capabilities a client may request in session.hello. */
 export type VoiceSessionCapability =
   | 'auto_turns'
+  | 'draft'
+  | 'recall'
   | 'offer_status_v1'
   | 'play_retry_v1'
   | 'diag_v1'
   | 'catchup_recap_v1';
 
+export const KNOWN_SESSION_CAPABILITIES: ReadonlySet<VoiceSessionCapability> = new Set([
+  'auto_turns',
+  'draft',
+  'recall',
+  'offer_status_v1',
+  'play_retry_v1',
+  'diag_v1',
+  'catchup_recap_v1',
+]);
+
 /** Offer playback kinds that may attach to caption.update under offer_status_v1. */
 export type OfferKind = 'catchup_offer' | 'remainder_offer';
+
+export type DraftState =
+  | 'draft'
+  | 'composer'
+  | 'sending'
+  | 'accepted'
+  | 'delivery_unconfirmed'
+  | 'failed'
+  | 'canceled'
+  | 'expired';
+
+export type DraftActionKind = 'send' | 'edit' | 'cancel' | 'check_status' | 'dismiss' | 'compose';
+
+/** Subset of draft actions the narrowed read-only client is permitted to emit. */
+export type ClientDraftActionKind = 'cancel' | 'dismiss';
+
+export type DraftFailureCode = 'unavailable' | 'rate_limited' | 'stale_destination' | 'denied';
+
+export type DraftCancelReason = 'user' | 'superseded' | 'withdrawn';
+
+export type DraftActionRejectionCode =
+  | 'stale_revision'
+  | 'unknown_draft'
+  | 'expired'
+  | 'already_sending'
+  | 'already_terminal'
+  | 'not_allowed';
+
+export interface DraftLastAction {
+  action_id: string;
+  outcome: 'ok' | 'rejected';
+  code?: string;
+}
+
+export interface DraftActionMessage {
+  v: 1;
+  type: 'draft.action';
+  epoch: number;
+  draft_id: string;
+  revision: number;
+  token?: string;
+  action_id: string;
+  action: ClientDraftActionKind;
+}
 
 export interface InputStartMessage {
   v: 1;
@@ -443,6 +512,7 @@ export type ClientVoiceMessage =
   | InputEndMessage
   | PlaybackAckMessage
   | CardActionMessage
+  | DraftActionMessage
   | ActivityUpdateMessage
   | SessionCancelMessage
   | SessionCloseMessage;
@@ -471,6 +541,34 @@ export interface SessionReadyMessage {
   support_ref?: string;
   /** True only when the Hub granted the catchup_recap_v1 capability for this session. */
   catchup_recap_v1?: boolean;
+  /** True only when the Hub granted the draft capability for this session. */
+  draft?: boolean;
+  /** True only when the Hub granted the recall capability for this session. */
+  recall?: boolean;
+  /** Optional list of granted capabilities echoed by the Hub. */
+  capabilities?: string[];
+}
+
+export interface DraftUpdateMessage {
+  v: 1;
+  type: 'draft.update';
+  epoch: number;
+  draft_id: string;
+  revision: number;
+  seq: number;
+  state: DraftState;
+  recipient_label: string;
+  project_label: string;
+  body: string;
+  reason_category?: string;
+  expires_at?: string;
+  actions: DraftActionKind[];
+  token: string;
+  request_id: string;
+  message_id?: string;
+  failure_code?: DraftFailureCode;
+  cancel_reason?: DraftCancelReason;
+  last_action?: DraftLastAction;
 }
 
 export interface ToolResultMessage {
@@ -479,6 +577,7 @@ export interface ToolResultMessage {
   epoch: number;
   request_id: string;
   utterance_id?: string;
+  action_id?: string;
   outcome: ToolOutcome;
   message_id?: string;
   recipient?: string;
@@ -688,6 +787,7 @@ export type ServerVoiceMessage =
   | AnswerSourceMessage
   | SessionReadyMessage
   | ToolResultMessage
+  | DraftUpdateMessage
   | ReplyCardMessage
   | PlaybackStartMessage
   | PlaybackEndMessage
@@ -759,17 +859,23 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
       }
       if (msg.cursor) out.cursor = sanitizeCursor(msg.cursor);
       if (msg.capabilities && msg.capabilities.length > 0) {
-        const filtered = msg.capabilities.filter(
-          (c): c is VoiceSessionCapability =>
-            c === 'auto_turns' ||
-            c === 'offer_status_v1' ||
-            c === 'play_retry_v1' ||
-            c === 'diag_v1' ||
-            c === 'catchup_recap_v1'
-        );
-        if (filtered.length > 0) {
-          out.capabilities = Array.from(new Set(filtered));
+        const filtered: VoiceSessionCapability[] = [];
+        for (const c of msg.capabilities) {
+          if (
+            KNOWN_SESSION_CAPABILITIES.has(c) &&
+            c.length <= MAX_CAPABILITY_LENGTH &&
+            !filtered.includes(c)
+          ) {
+            filtered.push(c);
+          }
+          if (filtered.length >= MAX_HELLO_CAPABILITIES) break;
         }
+        if (filtered.length > 0) {
+          out.capabilities = filtered;
+        }
+      }
+      if (typeof msg.time_zone === 'string' && msg.time_zone.trim().length > 0) {
+        out.time_zone = msg.time_zone.trim().slice(0, MAX_ID_LENGTH);
       }
       return JSON.stringify(out);
     }
@@ -876,6 +982,36 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
       }
       return JSON.stringify(out);
     }
+    case 'draft.action': {
+      if (msg.epoch < 1 || !msg.action_id) {
+        throw new Error('Invalid draft.action parameters');
+      }
+      if (!CLIENT_EMITTABLE_DRAFT_ACTIONS.has(msg.action)) {
+        throw new Error(`Unsupported client draft.action kind: ${String(msg.action)}`);
+      }
+      if (
+        !msg.draft_id ||
+        typeof msg.revision !== 'number' ||
+        !Number.isInteger(msg.revision) ||
+        msg.revision < 1
+      ) {
+        throw new Error('Invalid draft.action parameters');
+      }
+      if (msg.action === 'cancel' && !msg.token) {
+        throw new Error('draft.action cancel requires non-empty token');
+      }
+      const out: DraftActionMessage = {
+        v: VOICE_PROTOCOL_VERSION,
+        type: 'draft.action',
+        epoch: msg.epoch,
+        draft_id: trimId(msg.draft_id),
+        revision: msg.revision,
+        ...(msg.token ? { token: trimId(msg.token) } : {}),
+        action_id: trimId(msg.action_id),
+        action: msg.action,
+      };
+      return JSON.stringify(out);
+    }
     case 'activity.update': {
       if (msg.epoch < 1) {
         throw new Error('Invalid activity.update epoch');
@@ -917,9 +1053,41 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
   }
 }
 
+const VALID_DRAFT_STATES = new Set<string>([
+  'draft',
+  'composer',
+  'sending',
+  'accepted',
+  'delivery_unconfirmed',
+  'failed',
+  'canceled',
+  'expired',
+]);
+
+const VALID_DRAFT_ACTIONS = new Set<string>([
+  'send',
+  'edit',
+  'cancel',
+  'check_status',
+  'dismiss',
+  'compose',
+]);
+
+const CLIENT_EMITTABLE_DRAFT_ACTIONS = new Set<string>(['cancel', 'dismiss']);
+
+const VALID_DRAFT_FAILURE_CODES = new Set<string>([
+  'unavailable',
+  'rate_limited',
+  'stale_destination',
+  'denied',
+]);
+
+const VALID_DRAFT_CANCEL_REASONS = new Set<string>(['user', 'superseded', 'withdrawn']);
+
 const KNOWN_SERVER_TYPES = new Set<string>([
   'session.ready',
   'tool.result',
+  'draft.update',
   'reply.card',
   'playback.start',
   'playback.end',
@@ -929,8 +1097,16 @@ const KNOWN_SERVER_TYPES = new Set<string>([
   'session.close',
 ]);
 
+export interface DecodeServerMessageOptions {
+  /** Whether the Hub granted the draft capability; when false, draft.update is rejected as unknown. */
+  readonly draftGranted?: boolean;
+}
+
 /** Parses and validates a Hub -> Client v1 JSON control envelope. */
-export function decodeServerMessage(raw: string): ServerVoiceMessage {
+export function decodeServerMessage(
+  raw: string,
+  options: DecodeServerMessageOptions = {}
+): ServerVoiceMessage {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -946,6 +1122,9 @@ export function decodeServerMessage(raw: string): ServerVoiceMessage {
   }
   if (typeof obj.type !== 'string' || !KNOWN_SERVER_TYPES.has(obj.type)) {
     throw new Error(`Unknown voice control message type: ${String(obj.type)}`);
+  }
+  if (obj.type === 'draft.update' && options.draftGranted === false) {
+    throw new Error('Unknown voice control message type: draft.update');
   }
 
   switch (obj.type) {
@@ -979,6 +1158,18 @@ export function decodeServerMessage(raw: string): ServerVoiceMessage {
       if (m.catchup_recap_v1 !== undefined && typeof m.catchup_recap_v1 !== 'boolean') {
         throw new Error('session.ready invalid catchup_recap_v1');
       }
+      if (m.draft !== undefined && typeof m.draft !== 'boolean') {
+        throw new Error('session.ready invalid draft');
+      }
+      if (m.recall !== undefined && typeof m.recall !== 'boolean') {
+        throw new Error('session.ready invalid recall');
+      }
+      if (
+        m.capabilities !== undefined &&
+        (!Array.isArray(m.capabilities) || !m.capabilities.every((c) => typeof c === 'string'))
+      ) {
+        throw new Error('session.ready invalid capabilities');
+      }
       if (
         typeof m.credit_window_frames !== 'number' ||
         m.credit_window_frames < MIN_CREDIT_WINDOW_FRAMES ||
@@ -988,10 +1179,71 @@ export function decodeServerMessage(raw: string): ServerVoiceMessage {
       }
       return m;
     }
+    case 'draft.update': {
+      const m = obj as unknown as DraftUpdateMessage;
+      const strOrUndef = (v: unknown): boolean => v === undefined || typeof v === 'string';
+      if (
+        typeof m.draft_id !== 'string' ||
+        !m.draft_id ||
+        typeof m.revision !== 'number' ||
+        !Number.isInteger(m.revision) ||
+        m.revision < 1 ||
+        typeof m.seq !== 'number' ||
+        !Number.isInteger(m.seq) ||
+        m.seq < 1 ||
+        typeof m.state !== 'string' ||
+        !VALID_DRAFT_STATES.has(m.state) ||
+        !strOrUndef(m.recipient_label) ||
+        !strOrUndef(m.project_label) ||
+        !strOrUndef(m.body) ||
+        !strOrUndef(m.token) ||
+        !strOrUndef(m.request_id) ||
+        !strOrUndef(m.reason_category) ||
+        !strOrUndef(m.expires_at) ||
+        !strOrUndef(m.message_id) ||
+        (m.actions !== undefined &&
+          (!Array.isArray(m.actions) ||
+            !m.actions.every((a) => typeof a === 'string' && VALID_DRAFT_ACTIONS.has(a))))
+      ) {
+        throw new Error('draft.update missing or invalid required fields');
+      }
+      if (m.state === 'draft' && (!m.token || !m.recipient_label || !m.body)) {
+        throw new Error('draft.update in draft state requires recipient_label, body, and token');
+      }
+      if (m.failure_code !== undefined && !VALID_DRAFT_FAILURE_CODES.has(m.failure_code)) {
+        throw new Error(`draft.update invalid failure_code: ${String(m.failure_code)}`);
+      }
+      if (m.cancel_reason !== undefined && !VALID_DRAFT_CANCEL_REASONS.has(m.cancel_reason)) {
+        throw new Error(`draft.update invalid cancel_reason: ${String(m.cancel_reason)}`);
+      }
+      if (m.last_action !== undefined) {
+        if (
+          !m.last_action ||
+          typeof m.last_action !== 'object' ||
+          typeof m.last_action.action_id !== 'string' ||
+          (m.last_action.outcome !== 'ok' && m.last_action.outcome !== 'rejected') ||
+          !strOrUndef(m.last_action.code)
+        ) {
+          throw new Error('draft.update invalid last_action');
+        }
+      }
+      return {
+        ...m,
+        recipient_label: m.recipient_label ?? '',
+        project_label: m.project_label ?? '',
+        body: m.body ?? '',
+        token: m.token ?? '',
+        request_id: m.request_id ?? '',
+        actions: m.actions ?? [],
+      };
+    }
     case 'tool.result': {
       const m = obj as unknown as ToolResultMessage;
       if (typeof m.request_id !== 'string' || !m.request_id) {
         throw new Error('tool.result missing request_id');
+      }
+      if (obj.action_id !== undefined && typeof obj.action_id !== 'string') {
+        throw new Error('tool.result invalid action_id');
       }
       if (
         m.outcome !== 'accepted' &&

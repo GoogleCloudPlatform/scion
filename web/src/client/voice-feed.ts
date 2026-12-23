@@ -32,6 +32,11 @@
 
 import type {
   AnswerSourceMessage,
+  DraftActionKind,
+  DraftCancelReason,
+  DraftFailureCode,
+  DraftLastAction,
+  DraftState,
   PendingReplyParentView,
   RecipientCandidate,
   ReplyCardMessage,
@@ -39,6 +44,42 @@ import type {
   ToolOutcome,
   ToolResultMessage,
 } from './voice-protocol.js';
+
+export type VoiceDraftDisplayState = DraftState | 'unavailable';
+
+export interface VoicePendingDraftAction {
+  readonly actionId: string;
+  readonly action: DraftActionKind;
+  readonly revision: number;
+  /** Non-empty derived request_id expected on tool.result; empty string never matches any receipt. */
+  readonly expectedRequestId: string;
+  readonly sentAtMs: number;
+}
+
+export interface VoiceDraftRecord {
+  readonly draftId: string;
+  readonly revision: number;
+  readonly seq: number;
+  readonly state: VoiceDraftDisplayState;
+  readonly recipientLabel: string;
+  readonly projectLabel: string;
+  readonly body: string;
+  readonly reasonCategory?: string;
+  readonly expiresAt?: string;
+  readonly actions: readonly DraftActionKind[];
+  readonly token: string;
+  readonly requestId: string;
+  readonly messageId?: string;
+  readonly failureCode?: DraftFailureCode;
+  readonly cancelReason?: DraftCancelReason;
+  readonly lastAction?: DraftLastAction;
+  /** In-flight client actions keyed by exact action_id so concurrent actions never overwrite one another. */
+  readonly pendingActions: Readonly<Record<string, VoicePendingDraftAction>>;
+  readonly inlineRejection?: string | undefined;
+  readonly dismissed?: boolean | undefined;
+  readonly receivedAtMs: number;
+  readonly orderSeq: number;
+}
 
 export interface VoiceCaptionEntry {
   readonly epoch: number;
@@ -136,12 +177,22 @@ export interface VoiceStandaloneTurnItem {
   readonly sortOrderSeq: number;
 }
 
+export interface VoiceDraftFeedItem {
+  readonly kind: 'draft';
+  readonly id: string;
+  readonly draft: VoiceDraftRecord;
+  readonly sortTimestampMs: number;
+  readonly sortOrderSeq: number;
+}
+
 export type VoiceFeedItem =
+  | VoiceDraftFeedItem
   | VoiceDispatchGroupItem
   | VoiceStandaloneReplyItem
   | VoiceStandaloneTurnItem;
 
 export interface VoiceFeedInput {
+  readonly drafts?: readonly VoiceDraftRecord[];
   readonly receipts: readonly VoiceReceiptRecord[];
   readonly hydratedParents: Readonly<Record<string, PendingReplyParentView>>;
   readonly hydratedDispatches?: readonly PendingReplyParentView[];
@@ -192,6 +243,7 @@ function compareFeedItemsNewestFirst(a: VoiceFeedItem, b: VoiceFeedItem): number
 /** Builds the unified interaction feed from authoritative controller state. */
 export function buildVoiceFeed(input: VoiceFeedInput): VoiceFeedItem[] {
   const {
+    drafts,
     receipts,
     hydratedParents,
     hydratedDispatches,
@@ -462,6 +514,19 @@ export function buildVoiceFeed(input: VoiceFeedInput): VoiceFeedItem[] {
       sortTimestampMs: turn.sortTimestampMs,
       sortOrderSeq: turn.sortOrderSeq,
     });
+  }
+
+  if (drafts && drafts.length > 0) {
+    for (const draft of drafts) {
+      if (draft.dismissed) continue;
+      feedItems.push({
+        kind: 'draft',
+        id: `draft:${draft.draftId}`,
+        draft,
+        sortTimestampMs: draft.receivedAtMs,
+        sortOrderSeq: draft.orderSeq,
+      });
+    }
   }
 
   feedItems.sort(compareFeedItemsNewestFirst);

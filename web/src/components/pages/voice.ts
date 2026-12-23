@@ -33,12 +33,14 @@ import { voiceMicStateLabel } from '../../client/voice-events.js';
 import {
   CARD_PLAY_DISCONNECTED_COPY,
   getVoiceController,
+  type VoiceActionCounters,
   type VoiceCaptionEntry,
   type VoiceCardPlayState,
   type VoiceCatchupRecap,
   type VoiceController,
   type VoiceControllerState,
   type VoiceDispatchGroupItem,
+  type VoiceDraftFeedItem,
   type VoiceFeedItem,
   type VoiceFeedReplyEntry,
   type VoiceStandaloneReplyItem,
@@ -62,6 +64,7 @@ import {
   FEATURE_FLAGS_CHANGED_EVENT,
   voiceDebugTranscriptEnabled,
 } from '../../utils/feature-flags.js';
+import type { DraftActionDetail } from '../shared/voice-draft-card.js';
 import { formatInstant } from '../../utils/time.js';
 
 /** Content-free local readback: integer counters and sanitized diagnostics only (deviceLabel excluded). */
@@ -69,6 +72,7 @@ interface VoiceStats {
   midSpeechUnderruns: number;
   inputMeter: SanitizedVoiceInputDiagnostics | null;
   diagnostics: VoiceDiagnosticsSnapshot;
+  actionCounters: VoiceActionCounters;
 }
 
 const EMPTY_DIAGNOSTICS: VoiceDiagnosticsSnapshot = {
@@ -141,6 +145,13 @@ export class ScionPageVoice extends LitElement {
       attempts: [],
       totalAttemptCount: 0,
     },
+    draftGranted: false,
+    drafts: [],
+    actionCounters: {
+      drafts: 0,
+      cancellations: 0,
+      dispatches: 0,
+    },
   };
 
   /** Text of the single polite live region (answers and the debounced checking state). */
@@ -172,6 +183,10 @@ export class ScionPageVoice extends LitElement {
   @state()
   private debugTranscriptPanelLoaded = false;
 
+  @state()
+  private draftCardLoaded = false;
+
+  private draftCardLoadPromise: Promise<void> | null = null;
   private readonly onFeatureFlagsChanged = (): void => {
     this.debugTranscriptEnabled = voiceDebugTranscriptEnabled();
     if (this.debugTranscriptEnabled) {
@@ -191,7 +206,6 @@ export class ScionPageVoice extends LitElement {
   private announcedChecking = new Set<string>();
   private firstSnapshot = true;
   private lastCardPlayAnnouncementSeq = 0;
-
   private unsubscribe: (() => void) | null = null;
   private statsFn: (() => VoiceStats) | null = null;
 
@@ -915,6 +929,22 @@ export class ScionPageVoice extends LitElement {
       font-size: 0.875rem;
       color: var(--scion-text-muted);
     }
+
+    @media (max-width: 600px) {
+      :host {
+        padding: 0.75rem;
+      }
+
+      .status-bar {
+        flex-direction: column;
+        align-items: stretch;
+      }
+
+      .secondary-button {
+        min-height: 44px;
+        justify-content: center;
+      }
+    }
   `;
 
   private activeController(): VoiceController {
@@ -927,6 +957,9 @@ export class ScionPageVoice extends LitElement {
     this.unsubscribe = ctrl.subscribe((next) => {
       this.voiceState = next;
       this.updateAnnouncement(next);
+      if ((next.drafts?.length ?? 0) > 0 && !this.draftCardLoaded) {
+        void this.ensureDraftCardLoaded();
+      }
       for (const card of next.replyCards) {
         if (card.playback_state !== 'completed') {
           ctrl.markCardDisplayed(card.message_id);
@@ -941,6 +974,7 @@ export class ScionPageVoice extends LitElement {
       midSpeechUnderruns: ctrl.midSpeechUnderrunCount,
       inputMeter: sanitizeVoiceInputDiagnostics(ctrl.inputDiagnostics),
       diagnostics: ctrl.diagnosticsSnapshot,
+      actionCounters: ctrl.getActionCounters(),
     });
     window.__scionVoiceStats = this.statsFn;
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFeatureFlagsChanged);
@@ -1711,8 +1745,46 @@ export class ScionPageVoice extends LitElement {
     `;
   }
 
+  private ensureDraftCardLoaded(): Promise<void> {
+    if (this.draftCardLoaded) return Promise.resolve();
+    if (!this.draftCardLoadPromise) {
+      this.draftCardLoadPromise = import('../shared/voice-draft-card.js').then(() => {
+        this.draftCardLoaded = true;
+      });
+    }
+    return this.draftCardLoadPromise;
+  }
+
+  private renderDraftFeedItem(item: VoiceDraftFeedItem): TemplateResult {
+    const ctrl = this.activeController();
+    return html`
+      <li class="feed-standalone" data-feed-item="draft" data-draft-item-id=${item.draft.draftId}>
+        ${this.draftCardLoaded
+          ? html`
+              <scion-voice-draft-card
+                .draft=${item.draft}
+                @voice-draft-cancel=${(e: CustomEvent<DraftActionDetail>): void => {
+                  ctrl.cancelDraft(e.detail.draftId);
+                }}
+                @voice-draft-dismiss=${(e: CustomEvent<DraftActionDetail>): void => {
+                  ctrl.dismissDraft(e.detail.draftId);
+                  void this.updateComplete.then(() => {
+                    this.shadowRoot
+                      ?.querySelector<HTMLElement>('[data-voice-feed-heading]')
+                      ?.focus();
+                  });
+                }}
+              ></scion-voice-draft-card>
+            `
+          : html`<p class="empty-note" role="status">Loading draft…</p>`}
+      </li>
+    `;
+  }
+
   private renderDispatchGroup(item: VoiceDispatchGroupItem): TemplateResult {
     const timeLabel = item.dispatchedAt ? formatInstant(item.dispatchedAt, 'time') : '';
+    const outcomeBadgeLabel =
+      item.outcome === 'unknown' ? 'Delivery unconfirmed' : item.outcome.toUpperCase();
     return html`
       <li
         class="feed-group"
@@ -1724,9 +1796,7 @@ export class ScionPageVoice extends LitElement {
         <div class="dispatch-header">
           <div class="item-meta">
             <span class="meta-left">
-              <span class="outcome-badge" data-outcome=${item.outcome}>
-                ${item.outcome.toUpperCase()}
-              </span>
+              <span class="outcome-badge" data-outcome=${item.outcome}> ${outcomeBadgeLabel} </span>
               ${item.recipient ? html`<strong>${item.recipient}</strong>` : nothing}
               ${item.project ? html`<span>${item.project}</span>` : nothing}
             </span>
@@ -1740,7 +1810,9 @@ export class ScionPageVoice extends LitElement {
                   ${(item.candidates ?? [])
                     .map((c) => c.display_name || `${c.agent_id} (${c.project})`)
                     .join(', ')}`
-                : item.reason || `Dispatch ${item.outcome}`}
+                : item.outcome === 'unknown'
+                  ? item.reason || 'Delivery unconfirmed. It may or may not have been sent.'
+                  : item.reason || `Dispatch ${item.outcome}`}
           </p>
         </div>
 
@@ -1807,6 +1879,8 @@ export class ScionPageVoice extends LitElement {
 
   private renderFeedItem(item: VoiceFeedItem): TemplateResult {
     switch (item.kind) {
+      case 'draft':
+        return this.renderDraftFeedItem(item);
       case 'dispatch':
         return this.renderDispatchGroup(item);
       case 'standalone_reply':
@@ -2138,6 +2212,13 @@ export class ScionPageVoice extends LitElement {
             Use the microphone button in the top toolbar to talk from any view. Voice connects
             automatically when you activate the microphone.
           </p>
+          ${connectionState === 'connected' && !this.voiceState.draftGranted
+            ? html`
+                <p class="hint-text" data-draft-unsupported-notice role="status">
+                  Draft review isn't available here. Spoken requests may send immediately.
+                </p>
+              `
+            : nothing}
           ${failedAttempt
             ? html`
                 <div
@@ -2260,7 +2341,7 @@ export class ScionPageVoice extends LitElement {
         </div>
 
         <section class="voice-card" aria-label="Interaction feed">
-          <h2 class="section-heading" tabindex="-1" data-feed-heading>
+          <h2 class="section-heading" tabindex="-1" data-feed-heading data-voice-feed-heading>
             Interaction Feed
             <span class="section-note">Dispatches, live captions, and correlated replies</span>
           </h2>
