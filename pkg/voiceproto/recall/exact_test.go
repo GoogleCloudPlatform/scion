@@ -35,10 +35,16 @@ func TestClassifyReadIntent(t *testing.T) {
 		{"word for word", "give it to me word for word", ReadIntentExact},
 		{"verbatim", "repeat that verbatim", ReadIntentExact},
 		{"exact wording", "give me the exact wording", ReadIntentExact},
+		{"what exactly did they say", "what exactly did they say", ReadIntentExact},
 		{"exactly what they wrote", "what is exactly what they wrote?", ReadIntentExact},
+		{"dont summarize read it all", "don't summarize, read it all", ReadIntentExact},
+		{"do not summarize read it all", "do not summarize, read it all", ReadIntentExact},
+		{"no summary exact wording", "no summary, give me the exact wording", ReadIntentExact},
 
 		// Explicit summary overrides -> ReadIntentSummary (ALWAYS beat exact).
 		{"tell me what they said in a nutshell", "Tell me what they said in a nutshell.", ReadIntentSummary},
+		{"tell me what they said in short", "Tell me what they said in short", ReadIntentSummary},
+		{"tell me what they said keep it short", "Tell me what they said, but keep it short", ReadIntentSummary},
 		{"summarize what they said", "Summarize what they said", ReadIntentSummary},
 		{"recap of last three events", "Give me a recap of the last three events.", ReadIntentSummary},
 		{"short version of full reply", "Give me the short version of the full reply", ReadIntentSummary},
@@ -154,5 +160,26 @@ func TestValidateExactRead(t *testing.T) {
 	empty.Facts = nil
 	if vs := ValidateExactRead("The build-red agent said "+body, empty, GroundingContext{}); len(vs) == 0 {
 		t.Fatal("non-OK facts must be rejected by ValidateExactRead")
+	}
+}
+
+func TestExactQuoteExceedsSpeechLimit(t *testing.T) {
+	shortFacts := Facts{
+		Status: StatusOK,
+		Facts:  []Fact{{Kind: FactReply, Speaker: "build-red", QuotedText: "Short reply.", Verified: true}},
+	}
+	if ExactQuoteExceedsSpeechLimit(shortFacts) {
+		t.Fatal("short reply must not exceed speech limit")
+	}
+	longBody := make([]byte, 520)
+	for i := range longBody {
+		longBody[i] = 'a'
+	}
+	longFacts := Facts{
+		Status: StatusOK,
+		Facts:  []Fact{{Kind: FactReply, Speaker: "build-red", QuotedText: string(longBody), Verified: true}},
+	}
+	if !ExactQuoteExceedsSpeechLimit(longFacts) {
+		t.Fatal("520-char reply must report ExactQuoteExceedsSpeechLimit=true")
 	}
 }

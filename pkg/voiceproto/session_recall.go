@@ -197,11 +197,8 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	fallbackObserver := s.recall.fallbackObserver
 	utteranceText := utteranceTextForTurn(in, plan)
 	exactTurn, readIntent := recall.ResolveTurnExact(utteranceText, call.Args.Facts)
-	query, preResolved, preReason := s.buildRecallQueryLocked(call, exactTurn)
-	allowed := true
-	if preResolved == nil {
-		allowed = s.allowRecallReadLocked()
-	}
+	query, preResolved, preReason, focusCands := s.buildRecallQueryLocked(call, exactTurn, utteranceText)
+	allowed := s.allowRecallReadLocked()
 	readTimeout := s.recall.readTimeout
 	if readTimeout <= 0 {
 		readTimeout = DefaultRecallReadTimeout
@@ -212,12 +209,59 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	}
 	s.mu.Unlock()
 
-	// 1. Read durable facts. The checking state is shown only if the read is
-	// still outstanding after checkingDelay.
+	// 1. Read durable facts (and re-authorize multi-source focus candidates
+	// before naming any candidate labels). The checking state is shown only if
+	// a Hub read is still outstanding after checkingDelay.
 	facts := recall.Facts{Status: recall.StatusUnavailable}
-	if preResolved != nil {
+	if !allowed || !enabled {
+		preResolved = &facts
+		preReason = recall.FallbackReasonLookupUnavailable
+	} else if len(focusCands) > 1 {
+		var live []focusedSourceRef
+		revoked := make(map[string]bool)
+		for _, src := range focusCands {
+			if recaller == nil {
+				revoked[src.AgentID] = true
+				continue
+			}
+			if ok, accessErr := recaller.CheckAccess(ctx, []recall.Fact{{AgentID: src.AgentID}}); accessErr == nil && ok {
+				live = append(live, src)
+			} else {
+				revoked[src.AgentID] = true
+			}
+		}
+		if len(revoked) > 0 {
+			s.mu.Lock()
+			s.pruneFocusedAgentsLocked(revoked)
+			s.mu.Unlock()
+		}
+		now := s.clock().UTC()
+		switch len(live) {
+		case 0:
+			facts = recall.Facts{Status: recall.StatusUnavailable, AsOf: now}
+			preResolved = &facts
+			preReason = recall.FallbackReasonAccessRevoked
+		case 1:
+			var pr *recall.Facts
+			query, pr, preReason = bindSingleFocusedSource(query, live[0], now)
+			if pr != nil {
+				facts = *pr
+				preResolved = pr
+			} else if recaller != nil {
+				facts = s.readWithChecking(ctx, recaller, query, in.UtteranceID, reqID, turnEpoch, turnID, readTimeout, checkingDelay)
+			}
+		default:
+			facts = recall.Facts{
+				Status:     recall.StatusAmbiguous,
+				Candidates: candidatesFromFocusedSources(live),
+				AsOf:       now,
+			}
+			preResolved = &facts
+			preReason = recall.FallbackReasonAmbiguousSource
+		}
+	} else if preResolved != nil {
 		facts = *preResolved
-	} else if recaller != nil && enabled && allowed {
+	} else if recaller != nil {
 		facts = s.readWithChecking(ctx, recaller, query, in.UtteranceID, reqID, turnEpoch, turnID, readTimeout, checkingDelay)
 	}
 	if facts.AsOf.IsZero() {
@@ -230,7 +274,13 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		s.mu.Unlock()
 		return nil
 	}
-	unknownCands := s.candidateUnknownSendsLocked(call, facts)
+	if query.SourceRef != nil && facts.Status == recall.StatusEmpty {
+		s.recall.focus = nil
+	}
+	var unknownCands []recall.Fact
+	if preResolved == nil && query.SourceRef == nil {
+		unknownCands = s.candidateUnknownSendsLocked(call, facts)
+	}
 	s.mu.Unlock()
 
 	// Re-authorize each session-local unknown send per item BEFORE sending
@@ -332,6 +382,9 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	if hasAsk && askFP != "" && s.recall.enabled {
 		rec := s.recordAnswerLocked(in.UtteranceID, askAgentID, askFP, askLabel)
 		out.askUpdate = &AnswerAskUpdate{ActionID: rec.ActionID, Label: rec.Label}
+	}
+	if out.state == AnswerSourceAccessChanged {
+		s.recall.focus = nil
 	}
 	if out.state.CarriesSources() && len(out.cites) > 0 {
 		s.recordFocusedSourcesLocked(in.UtteranceID, out.cites)

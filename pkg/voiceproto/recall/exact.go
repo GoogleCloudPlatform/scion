@@ -68,6 +68,7 @@ const (
 	FallbackReasonGroundingFailed     FallbackReason = "grounding_failed"
 	FallbackReasonSummaryVerifyFailed FallbackReason = "summary_verify_failed"
 	FallbackReasonOriginalUnavailable FallbackReason = "original_unavailable"
+	FallbackReasonOriginalTooLong     FallbackReason = "original_too_long"
 	FallbackReasonAccessRevoked       FallbackReason = "access_revoked"
 	FallbackReasonMissingParent       FallbackReason = "missing_parent"
 	FallbackReasonAmbiguousSource     FallbackReason = "ambiguous_source"
@@ -77,12 +78,19 @@ const (
 )
 
 var (
+	// Negated summary directives ("don't summarize, read it all", "no summary,
+	// give me the exact wording") are stripped before checking summary overrides
+	// so explicit refusals of summarization do not suppress exact-read intent.
+	negatedSummaryRE = regexp.MustCompile(
+		`\b(?:don['’]?t|do\s+not|no|without)\s+(?:a\s+)?(?:summarize|summarise|summary|recap|nutshell|short\s+version|brief\s+version)\b`,
+	)
+
 	// Positive structural patterns for explicit summary/recap overrides.
 	// Checked BEFORE exact patterns so "tell me what they said in a nutshell"
 	// or "summarize what they said" is always classified as ReadIntentSummary.
 	summaryOverrideRE = regexp.MustCompile(
 		`\b(?:in\s+a\s+nutshell|nutshell|summarize|summarise|summary|` +
-			`short\s+version|brief\s+version|quick\s+summary|briefly|in\s+brief|` +
+			`short\s+version|brief\s+version|quick\s+summary|in\s+short|keep\s+it\s+short|briefly|in\s+brief|` +
 			`tl;?\s*dr|the\s+gist|gist|recap|overview|highlights|` +
 			`high[\s-]+level|main\s+points|key\s+points|bullet\s+points)\b`,
 	)
@@ -96,10 +104,10 @@ var (
 			`quote\s+(?:what\s+\w+\s+said|their|the\s+(?:reply|message|original)))\b`,
 	)
 
-	// "what did they say exactly", "what did build-red say exactly", "say it exactly"
+	// "what did they say exactly", "what exactly did they say", "exactly what they said"
 	exactAdverbWithSpeechRE = regexp.MustCompile(
 		`\b(?:say|said|write|wrote|reply|replied|tell|told|message|wording|words)\b.*\bexactly\b|` +
-			`\bexactly\s+what\b.*\b(?:say|said|write|wrote|reply|replied|tell|told)\b`,
+			`\b(?:what\s+exactly|exactly\s+what)\b.*\b(?:say|said|write|wrote|reply|replied|tell|told|message)\b`,
 	)
 
 	// "tell me what they said" / "tell me what <agent> said" (only reached when
@@ -118,7 +126,8 @@ func ClassifyReadIntent(utterance string) ReadIntent {
 	if norm == "" {
 		return ReadIntentDefault
 	}
-	if summaryOverrideRE.MatchString(norm) {
+	forSummary := negatedSummaryRE.ReplaceAllString(norm, " ")
+	if summaryOverrideRE.MatchString(forSummary) {
 		return ReadIntentSummary
 	}
 	if exactDirectPhraseRE.MatchString(norm) ||
@@ -148,6 +157,32 @@ func ResolveTurnExact(utterance string, reqs []FactRequest) (bool, ReadIntent) {
 		}
 	}
 	return false, ReadIntentDefault
+}
+
+// ExactQuoteExceedsSpeechLimit reports whether the shortest valid attributed
+// verbatim quote of facts exceeds MaxAnswerRunes, so it cannot be spoken whole
+// under ValidateGrounded's V6 length limit. Callers disclose this once and keep
+// the full original accessible via the source card without calling altered
+// speech exact.
+func ExactQuoteExceedsSpeechLimit(facts Facts) bool {
+	for _, f := range facts.Facts {
+		if f.Kind != FactReply && f.Kind != FactSent {
+			continue
+		}
+		if f.Truncated || strings.TrimSpace(f.QuotedText) == "" {
+			continue
+		}
+		// Shortest valid attribution frame is "<speaker> said <quoted_text>"
+		// (or "you asked <recipient>: <quoted_text>" for FactSent).
+		minFrame := len([]rune(f.Speaker)) + len(" said ") + len([]rune(f.QuotedText))
+		if f.Kind == FactSent {
+			minFrame = len("you asked ") + len([]rune(f.Recipient)) + len(": ") + len([]rune(f.QuotedText))
+		}
+		if minFrame > MaxAnswerRunes {
+			return true
+		}
+	}
+	return false
 }
 
 // ValidateExactRead validates an exact-read answer using the existing

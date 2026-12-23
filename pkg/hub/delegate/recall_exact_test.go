@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
@@ -159,4 +160,208 @@ func TestReadRecall_SourceRefAccessRevokedOwnerAndMissingParent(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, recall.StatusEmpty, factsRevoked.Status)
 	assert.Empty(t, factsRevoked.Facts)
+}
+
+func TestReadRecall_SourceRefReplyIsolationGuards(t *testing.T) {
+	env := newRecallEnv(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	convA := uuid.NewString()
+	convB := uuid.NewString()
+	projOther, otherAgent := env.agentIn("beta", "builder")
+
+	// Control: matching sender, conversation, and project succeeds.
+	parent := env.dispatch(convA, env.designer, now.Add(-10*time.Minute))
+	good := env.reply(replySeed{
+		conv: convA, body: "Control verified reply.", replyTo: parent,
+		agent: env.designer, at: now.Add(-8 * time.Minute),
+	})
+	factsGood, err := env.h.ReadRecall(ctx, env.alice, recall.Query{
+		Requests:  []recall.FactRequest{{Kind: recall.KindReplies, Limit: 1, Exact: true}},
+		SourceRef: &recall.SourceRef{MessageID: good.MessageID, AgentID: env.designer.ID, Kind: recall.FactReply},
+		Exact:     true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, recall.StatusOK, factsGood.Status)
+	require.Len(t, factsGood.Facts, 1)
+	assert.Equal(t, good.MessageID, factsGood.Facts[0].MessageID)
+
+	// Case 1: Message row has a different ConversationID than the pending reply row.
+	msgBadConv := uuid.NewString()
+	require.NoError(t, env.st.CreateMessage(ctx, &store.Message{
+		ID: msgBadConv, ProjectID: env.designer.ProjectID, ConversationID: convB,
+		Sender: "agent:" + env.designer.Slug, SenderID: env.designer.ID,
+		Recipient: PrincipalKind + ":" + env.del.ID, RecipientID: env.del.ID,
+		Msg: "Cross-conversation body.", Type: messages.TypeInstruction, AgentID: env.designer.ID,
+		DispatchState: store.MessageDispatchDispatched, ReplyToMessageID: parent, CreatedAt: now.Add(-7 * time.Minute),
+	}))
+	require.NoError(t, env.st.EnqueueDelegateReply(ctx, &store.DelegatePendingReply{
+		DelegateID: env.del.ID, OwnerUserID: env.aliceID, ConversationID: convA, MessageID: msgBadConv,
+		SenderAgentID: env.designer.ID, SenderAgentSlug: env.designer.Slug, ProjectID: env.designer.ProjectID,
+		CreatedAt: now.Add(-7 * time.Minute),
+	}, 200))
+	factsBadConv, err := env.h.ReadRecall(ctx, env.alice, recall.Query{
+		Requests:  []recall.FactRequest{{Kind: recall.KindReplies, Limit: 1, Exact: true}},
+		SourceRef: &recall.SourceRef{MessageID: msgBadConv, AgentID: env.designer.ID, Kind: recall.FactReply},
+		Exact:     true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, recall.StatusEmpty, factsBadConv.Status)
+	assert.Empty(t, factsBadConv.Facts)
+
+	// Case 2: Message row has a different ProjectID than the agent's project.
+	badProj := env.reply(replySeed{
+		conv: convA, body: "Cross-project body.", replyTo: parent,
+		agent: env.designer, at: now.Add(-6 * time.Minute), msgProject: projOther.ID,
+	})
+	factsBadProj, err := env.h.ReadRecall(ctx, env.alice, recall.Query{
+		Requests:  []recall.FactRequest{{Kind: recall.KindReplies, Limit: 1, Exact: true}},
+		SourceRef: &recall.SourceRef{MessageID: badProj.MessageID, AgentID: env.designer.ID, Kind: recall.FactReply},
+		Exact:     true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, recall.StatusEmpty, factsBadProj.Status)
+	assert.Empty(t, factsBadProj.Facts)
+
+	// Case 3: Message row has a different SenderID than the resolved agent.
+	msgBadSender := uuid.NewString()
+	require.NoError(t, env.st.CreateMessage(ctx, &store.Message{
+		ID: msgBadSender, ProjectID: env.designer.ProjectID, ConversationID: convA,
+		Sender: "agent:" + otherAgent.Slug, SenderID: otherAgent.ID,
+		Recipient: PrincipalKind + ":" + env.del.ID, RecipientID: env.del.ID,
+		Msg: "Mismatched sender body.", Type: messages.TypeInstruction, AgentID: env.designer.ID,
+		DispatchState: store.MessageDispatchDispatched, ReplyToMessageID: parent, CreatedAt: now.Add(-5 * time.Minute),
+	}))
+	require.NoError(t, env.st.EnqueueDelegateReply(ctx, &store.DelegatePendingReply{
+		DelegateID: env.del.ID, OwnerUserID: env.aliceID, ConversationID: convA, MessageID: msgBadSender,
+		SenderAgentID: env.designer.ID, SenderAgentSlug: env.designer.Slug, ProjectID: env.designer.ProjectID,
+		CreatedAt: now.Add(-5 * time.Minute),
+	}, 200))
+	factsBadSender, err := env.h.ReadRecall(ctx, env.alice, recall.Query{
+		Requests:  []recall.FactRequest{{Kind: recall.KindReplies, Limit: 1, Exact: true}},
+		SourceRef: &recall.SourceRef{MessageID: msgBadSender, AgentID: env.designer.ID, Kind: recall.FactReply},
+		Exact:     true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, recall.StatusEmpty, factsBadSender.Status)
+	assert.Empty(t, factsBadSender.Facts)
+}
+
+func TestReadRecall_SourceRefSentGuards(t *testing.T) {
+	env := newRecallEnv(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	conv := uuid.NewString()
+	projOther, otherAgent := env.agentIn("beta", "builder")
+
+	// (a) Happy path: owning delegate's outbound sent message reads cleanly.
+	goodSentID := uuid.NewString()
+	dispatchedAt := now.Add(-10 * time.Minute)
+	require.NoError(t, env.st.CreateMessage(ctx, &store.Message{
+		ID: goodSentID, ProjectID: env.designer.ProjectID, ConversationID: conv,
+		Sender: PrincipalKind + ":" + env.del.ID, SenderID: env.del.ID,
+		Recipient: "agent:" + env.designer.Slug, RecipientID: env.designer.ID,
+		Msg: "Please check the release checklist.", Type: messages.TypeInstruction, AgentID: env.designer.ID,
+		DispatchState: store.MessageDispatchDispatched, DispatchedAt: &dispatchedAt, CreatedAt: dispatchedAt,
+	}))
+	factsGood, err := env.h.ReadRecall(ctx, env.alice, recall.Query{
+		Requests:  []recall.FactRequest{{Kind: recall.KindSent, Limit: 1, Exact: true}},
+		SourceRef: &recall.SourceRef{MessageID: goodSentID, AgentID: env.designer.ID, Kind: recall.FactSent},
+		Exact:     true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, recall.StatusOK, factsGood.Status)
+	require.Len(t, factsGood.Facts, 1)
+	assert.Equal(t, recall.FactSent, factsGood.Facts[0].Kind)
+	assert.Equal(t, goodSentID, factsGood.Facts[0].MessageID)
+	assert.Equal(t, "Please check the release checklist.", factsGood.Facts[0].QuotedText)
+	assert.Equal(t, recall.DeliverySent, factsGood.Facts[0].Delivery)
+
+	// (b) Another delegate's sent message ID must be denied for alice, while readable by its owner bob.
+	bobID := uuid.NewString()
+	require.NoError(t, env.st.CreateUser(ctx, &store.User{ID: bobID, Email: bobID + "@test.local", DisplayName: "Bob", Status: "active"}))
+	bobDel, err := env.st.GetOrCreatePersonalDelegate(ctx, bobID)
+	require.NoError(t, err)
+	bob := newTestUser(bobID, "member")
+	bobSentID := uuid.NewString()
+	require.NoError(t, env.st.CreateMessage(ctx, &store.Message{
+		ID: bobSentID, ProjectID: env.designer.ProjectID, ConversationID: conv,
+		Sender: PrincipalKind + ":" + bobDel.ID, SenderID: bobDel.ID,
+		Recipient: "agent:" + env.designer.Slug, RecipientID: env.designer.ID,
+		Msg: "Bob private outbound message.", Type: messages.TypeInstruction, AgentID: env.designer.ID,
+		DispatchState: store.MessageDispatchDispatched, DispatchedAt: &dispatchedAt, CreatedAt: dispatchedAt,
+	}))
+	factsAliceForeign, err := env.h.ReadRecall(ctx, env.alice, recall.Query{
+		Requests:  []recall.FactRequest{{Kind: recall.KindSent, Limit: 1, Exact: true}},
+		SourceRef: &recall.SourceRef{MessageID: bobSentID, AgentID: env.designer.ID, Kind: recall.FactSent},
+		Exact:     true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, recall.StatusEmpty, factsAliceForeign.Status)
+	assert.Empty(t, factsAliceForeign.Facts)
+	// Control: bob can read his own sent message.
+	factsBobOwn, err := env.h.ReadRecall(ctx, bob, recall.Query{
+		Requests:  []recall.FactRequest{{Kind: recall.KindSent, Limit: 1, Exact: true}},
+		SourceRef: &recall.SourceRef{MessageID: bobSentID, AgentID: env.designer.ID, Kind: recall.FactSent},
+		Exact:     true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, recall.StatusOK, factsBobOwn.Status)
+	require.Len(t, factsBobOwn.Facts, 1)
+	assert.Equal(t, bobSentID, factsBobOwn.Facts[0].MessageID)
+
+	// (c) Message addressed to a different agent in the SAME project (RecipientID != ref.AgentID) must be denied.
+	sameProjOther := &store.Agent{
+		ID: uuid.NewString(), Slug: "reviewer", Name: "reviewer",
+		ProjectID: env.projA.ID, MessageMode: store.MessageModeDirect,
+	}
+	require.NoError(t, env.st.CreateAgent(ctx, sameProjOther))
+	factsWrongRecipient, err := env.h.ReadRecall(ctx, env.alice, recall.Query{
+		Requests:  []recall.FactRequest{{Kind: recall.KindSent, Limit: 1, Exact: true}},
+		SourceRef: &recall.SourceRef{MessageID: goodSentID, AgentID: sameProjOther.ID, Kind: recall.FactSent},
+		Exact:     true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, recall.StatusEmpty, factsWrongRecipient.Status)
+	assert.Empty(t, factsWrongRecipient.Facts)
+	_ = otherAgent
+
+	// (d) Cross-project sent message (msg.ProjectID != ag.ProjectID) must be denied.
+	crossProjSentID := uuid.NewString()
+	require.NoError(t, env.st.CreateMessage(ctx, &store.Message{
+		ID: crossProjSentID, ProjectID: projOther.ID, ConversationID: conv,
+		Sender: PrincipalKind + ":" + env.del.ID, SenderID: env.del.ID,
+		Recipient: "agent:" + env.designer.Slug, RecipientID: env.designer.ID,
+		Msg: "Cross-project outbound.", Type: messages.TypeInstruction, AgentID: env.designer.ID,
+		DispatchState: store.MessageDispatchDispatched, DispatchedAt: &dispatchedAt, CreatedAt: dispatchedAt,
+	}))
+	factsCrossProj, err := env.h.ReadRecall(ctx, env.alice, recall.Query{
+		Requests:  []recall.FactRequest{{Kind: recall.KindSent, Limit: 1, Exact: true}},
+		SourceRef: &recall.SourceRef{MessageID: crossProjSentID, AgentID: env.designer.ID, Kind: recall.FactSent},
+		Exact:     true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, recall.StatusEmpty, factsCrossProj.Status)
+	assert.Empty(t, factsCrossProj.Facts)
+
+	// (e) Sent message past the 7-day retention window must be denied.
+	expiredAt := now.Add(-store.DefaultDelegateSettledReplyRetention - time.Hour)
+	expiredSentID := uuid.NewString()
+	require.NoError(t, env.st.CreateMessage(ctx, &store.Message{
+		ID: expiredSentID, ProjectID: env.designer.ProjectID, ConversationID: conv,
+		Sender: PrincipalKind + ":" + env.del.ID, SenderID: env.del.ID,
+		Recipient: "agent:" + env.designer.Slug, RecipientID: env.designer.ID,
+		Msg: "Expired outbound.", Type: messages.TypeInstruction, AgentID: env.designer.ID,
+		DispatchState: store.MessageDispatchDispatched, DispatchedAt: &expiredAt, CreatedAt: expiredAt,
+	}))
+	factsExpired, err := env.h.ReadRecall(ctx, env.alice, recall.Query{
+		Requests:  []recall.FactRequest{{Kind: recall.KindSent, Limit: 1, Exact: true}},
+		SourceRef: &recall.SourceRef{MessageID: expiredSentID, AgentID: env.designer.ID, Kind: recall.FactSent},
+		Exact:     true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, recall.StatusEmpty, factsExpired.Status)
+	assert.Empty(t, factsExpired.Facts)
 }

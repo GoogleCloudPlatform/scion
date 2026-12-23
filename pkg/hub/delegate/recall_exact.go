@@ -163,6 +163,9 @@ func (h *Handlers) recallExactReplyByID(
 		if mErr != nil || msg == nil || msg.ID != rep.MessageID {
 			return recall.Fact{}, false, nil
 		}
+		if msg.SenderID != ag.ID {
+			return recall.Fact{}, false, nil
+		}
 		if rep.ConversationID == "" || msg.ConversationID != rep.ConversationID {
 			return recall.Fact{}, false, nil
 		}

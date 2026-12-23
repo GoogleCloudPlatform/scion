@@ -27,6 +27,7 @@ import (
 // no focused source).
 const (
 	RecallOriginalUnavailableText = "The original reply is unavailable."
+	RecallOriginalTooLongText     = "The original reply is too long to read verbatim. The full original is linked below."
 	RecallAmbiguousSourceText     = "Which reply do you mean?"
 )
 
@@ -154,19 +155,73 @@ func utteranceTextForTurn(in *CommittedTurn, plan ProviderPlan) string {
 	return ""
 }
 
+// normalizeHintToken folds human display names and slugs into a canonical form
+// so display-name hints like "Build Red" match slug "build-red".
+func normalizeHintToken(s string) string {
+	var b strings.Builder
+	lastSpace := false
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		if r == '-' || r == '_' || r == ' ' || r == '\t' || r == '\n' {
+			if !lastSpace && b.Len() > 0 {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+			continue
+		}
+		lastSpace = false
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func hintMatches(a, b string) bool {
+	na, nb := normalizeHintToken(a), normalizeHintToken(b)
+	return na != "" && na == nb
+}
+
+func utteranceMentionsHint(utterance, hint string) bool {
+	nh := normalizeHintToken(hint)
+	if nh == "" {
+		return false
+	}
+	nu := normalizeHintToken(utterance)
+	return strings.Contains(" "+nu+" ", " "+nh+" ")
+}
+
+// pruneFocusedAgentsLocked removes any focused sources belonging to revoked or
+// unauthorized agent IDs, clearing focus entirely if none remain. Caller holds s.mu.
+func (s *Session) pruneFocusedAgentsLocked(revoked map[string]bool) {
+	if s.recall.focus == nil || len(revoked) == 0 {
+		return
+	}
+	kept := s.recall.focus.Sources[:0]
+	for _, src := range s.recall.focus.Sources {
+		if !revoked[src.AgentID] {
+			kept = append(kept, src)
+		}
+	}
+	if len(kept) == 0 {
+		s.recall.focus = nil
+		return
+	}
+	s.recall.focus.Sources = kept
+}
+
 // buildRecallQueryLocked builds the Hub recall.Query for this turn. When exact
 // is true, it binds strictly to the focused answer's single authorized source
-// reply (never silently selecting a newer unrelated card). If the focused
-// answer is genuinely ambiguous (multiple distinct sources) or has a missing
-// parent / unavailable source, preResolved carries a content-free deterministic
-// Facts status so Recaller.Read is not invoked. Caller holds s.mu.
-func (s *Session) buildRecallQueryLocked(call *recall.ReadCall, exact bool) (q recall.Query, preResolved *recall.Facts, preReason recall.FallbackReason) {
+// reply (never silently selecting a newer unrelated card).
+//
+// When multiple focused sources match, focusCands is returned so the caller can
+// re-authorize each candidate via Recaller.CheckAccess outside s.mu before
+// either clarifying or binding to a sole surviving authorized source.
+// Caller holds s.mu.
+func (s *Session) buildRecallQueryLocked(call *recall.ReadCall, exact bool, utterance string) (q recall.Query, preResolved *recall.Facts, preReason recall.FallbackReason, focusCands []focusedSourceRef) {
 	q = recall.Query{
 		Requests: call.Args.Facts,
 		Exact:    exact,
 	}
 	if !exact {
-		return q, nil, recall.FallbackReasonNone
+		return q, nil, recall.FallbackReasonNone, nil
 	}
 
 	var targetHint, projectHint string
@@ -184,54 +239,72 @@ func (s *Session) buildRecallQueryLocked(call *recall.ReadCall, exact bool) (q r
 	now := s.clock().UTC()
 	focus := s.recall.focus
 
-	// Un-hinted exact follow-up ("what did they say exactly?", "tell me what
-	// they said", "read it all"): must bind strictly to the focused answer's
+	// When the user's current utterance is known and does NOT name the
+	// model-supplied hint (e.g. bare "read it all" / "what did they say
+	// exactly?"), treat the turn as un-hinted so an untrusted model hint cannot
+	// bypass the focused answer.
+	if strings.TrimSpace(utterance) != "" {
+		if targetHint != "" && !utteranceMentionsHint(utterance, targetHint) {
+			targetHint = ""
+		}
+		if projectHint != "" && !utteranceMentionsHint(utterance, projectHint) {
+			projectHint = ""
+		}
+	}
+
+	// Un-hinted exact follow-up: must bind strictly to the focused answer's
 	// source reply; never silently pick the newest card.
 	if targetHint == "" && projectHint == "" {
 		if focus == nil || len(focus.Sources) == 0 {
 			f := recall.Facts{Status: recall.StatusNeedsTarget, AsOf: now}
-			return q, &f, recall.FallbackReasonOriginalUnavailable
+			return q, &f, recall.FallbackReasonOriginalUnavailable, nil
 		}
 		if len(focus.Sources) > 1 {
-			f := recall.Facts{
-				Status:     recall.StatusAmbiguous,
-				Candidates: candidatesFromFocusedSources(focus.Sources),
-				AsOf:       now,
-			}
-			return q, &f, recall.FallbackReasonAmbiguousSource
+			cands := append([]focusedSourceRef(nil), focus.Sources...)
+			return q, nil, recall.FallbackReasonAmbiguousSource, cands
 		}
-		return bindSingleFocusedSource(q, focus.Sources[0], now)
+		q, pr, prReason := bindSingleFocusedSource(q, focus.Sources[0], now)
+		return q, pr, prReason, nil
 	}
 
-	// Hinted exact read: if the focus ledger has matching source(s), bind to
-	// the focused source rather than letting a newer unrelated card hijack it.
+	// Hinted exact read: if the focus ledger has entries, match using normalized
+	// display-name/slug comparison so display names bind to focus rather than
+	// falling through to an unbound newest-reply read.
 	if focus != nil && len(focus.Sources) > 0 {
 		var matched []focusedSourceRef
 		for _, src := range focus.Sources {
-			if targetHint != "" && !strings.EqualFold(src.Speaker, targetHint) {
+			if targetHint != "" && !hintMatches(src.Speaker, targetHint) {
 				continue
 			}
-			if projectHint != "" && !strings.EqualFold(src.Project, projectHint) {
+			if projectHint != "" && !hintMatches(src.Project, projectHint) {
 				continue
 			}
 			matched = append(matched, src)
 		}
 		if len(matched) == 1 {
-			return bindSingleFocusedSource(q, matched[0], now)
+			q, pr, prReason := bindSingleFocusedSource(q, matched[0], now)
+			return q, pr, prReason, nil
 		}
 		if len(matched) > 1 {
-			f := recall.Facts{
-				Status:     recall.StatusAmbiguous,
-				Candidates: candidatesFromFocusedSources(matched),
-				AsOf:       now,
+			return q, nil, recall.FallbackReasonAmbiguousSource, matched
+		}
+		// If no utterance text confirmed the hint (pure audio turn), do not let
+		// an unverified model hint bypass an active focus to read the newest
+		// card of another agent; clarify against active focus instead.
+		if strings.TrimSpace(utterance) == "" {
+			cands := append([]focusedSourceRef(nil), focus.Sources...)
+			if len(cands) > 1 {
+				return q, nil, recall.FallbackReasonAmbiguousSource, cands
 			}
-			return q, &f, recall.FallbackReasonAmbiguousSource
+			f := recall.Facts{Status: recall.StatusNeedsTarget, AsOf: now}
+			return q, &f, recall.FallbackReasonAmbiguousSource, nil
 		}
 	}
 
-	// Direct exact read for an explicit target not in focus: Hub resolves
-	// targetHint strictly and rechecks authorization + parent verification.
-	return q, nil, recall.FallbackReasonNone
+	// Direct exact read for an explicit target named by the user (or when no
+	// focus is active): Hub resolves targetHint strictly and rechecks access
+	// and parent verification.
+	return q, nil, recall.FallbackReasonNone, nil
 }
 
 func bindSingleFocusedSource(q recall.Query, src focusedSourceRef, now time.Time) (recall.Query, *recall.Facts, recall.FallbackReason) {
@@ -338,6 +411,14 @@ func decideExactRecallOutcome(spoken SpokenResponse, facts recall.Facts, preReas
 			}
 		}
 		out.cites = facts.Facts
+		if recall.ExactQuoteExceedsSpeechLimit(facts) {
+			// Original exceeds ValidateGrounded's V6 400-rune speech cap:
+			// disclose once cleanly, keep the full original accessible via the
+			// linked source card, and never call altered speech exact.
+			out.state, out.text = AnswerSourceUnverifiedFallback, RecallOriginalTooLongText
+			out.fallbackReason = recall.FallbackReasonOriginalTooLong
+			return out
+		}
 		if text != "" && len(recall.ValidateExactRead(text, facts, recall.GroundingContext{})) == 0 {
 			out.state, out.text, out.speak = AnswerSourceVerified, text, true
 			out.fallbackReason = recall.FallbackReasonNone

@@ -329,3 +329,256 @@ func TestExactRead_SameAgentMultiSourceAmbiguousAndSourceTextNeverForcesExact(t 
 		t.Fatalf("expected 0 dispatches, got %d", len(disp.SentDMs()))
 	}
 }
+
+func TestExactRead_MultiSourceFocusRechecksAccessAndPrunesRevoked(t *testing.T) {
+	const bodyRed = "Red reply text."
+	const bodyBlue = "Blue reply text."
+	sim := NewSimProvider()
+	disp := NewSimDispatcher(nil)
+	redFact := recall.Fact{
+		Ref: "f1", Kind: recall.FactReply, Speaker: "build-red", Project: "red",
+		RecordedAt: time.Date(2026, 12, 23, 17, 30, 0, 0, time.UTC),
+		QuotedText: bodyRed, Verified: true, MessageID: "msg-red", AgentID: "agent-red",
+	}
+	blueFact := recall.Fact{
+		Ref: "f2", Kind: recall.FactReply, Speaker: "build-blue", Project: "blue",
+		RecordedAt: time.Date(2026, 12, 23, 17, 35, 0, 0, time.UTC),
+		QuotedText: bodyBlue, Verified: true, MessageID: "msg-blue", AgentID: "agent-blue",
+	}
+	rec := &s5TestRecaller{
+		byMsgID:     map[string]recall.Fact{"msg-red": redFact, "msg-blue": blueFact},
+		defaultList: []recall.Fact{redFact, blueFact},
+		revoked:     map[string]bool{},
+	}
+	s, epoch := s5SetupSession(t, sim, disp, rec)
+	var reasons []recall.FallbackReason
+	s.SetRecallFallbackObserver(func(r recall.FallbackReason) { reasons = append(reasons, r) })
+
+	// Turn 1 focuses both build-red and build-blue.
+	sim.RegisterReadRoute("recap", ReadScript{
+		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, Limit: 2}}},
+		Answer: func(f recall.Facts) (SpokenResponse, error) {
+			return SpokenResponse{Text: "The build-red agent said " + bodyRed, FrameCount: 2}, nil
+		},
+	})
+	_, _ = s5CommitTurn(t, s, epoch, 1, "Give me a recap.")
+
+	// Revoke BOTH agents: exact follow-up must NOT name revoked agents and must clear focus.
+	rec.revoked["agent-red"] = true
+	rec.revoked["agent-blue"] = true
+	sim.RegisterReadRoute("what did they say exactly", ReadScript{
+		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, Limit: 1, Exact: true}}},
+		Answer: func(f recall.Facts) (SpokenResponse, error) {
+			return SpokenResponse{Text: "Unavailable.", FrameCount: 2}, nil
+		},
+	})
+	srcs, caps := s5CommitTurn(t, s, epoch, 2, "What did they say exactly?")
+	if len(srcs) == 0 || srcs[len(srcs)-1].State != AnswerSourceUnavailable {
+		t.Fatalf("all-revoked multi-source: sources=%+v, want unavailable", srcs)
+	}
+	if len(caps) == 0 || caps[0].Text != RecallOriginalUnavailableText ||
+		strings.Contains(caps[0].Text, "build-red") || strings.Contains(caps[0].Text, "build-blue") {
+		t.Fatalf("all-revoked multi-source leaked revoked agent labels: %+v", caps)
+	}
+	if len(reasons) == 0 || reasons[len(reasons)-1] != recall.FallbackReasonAccessRevoked {
+		t.Fatalf("fallback reasons=%+v, want %q", reasons, recall.FallbackReasonAccessRevoked)
+	}
+	if got := s.FocusedAnswerSources(); len(got) != 0 {
+		t.Fatalf("focus should be cleared after all sources revoked, got %+v", got)
+	}
+
+	// Re-focus both, then revoke ONLY build-blue -> sole surviving authorized source (build-red) binds cleanly!
+	rec.revoked["agent-red"] = false
+	rec.revoked["agent-blue"] = false
+	_, _ = s5CommitTurn(t, s, epoch, 3, "Give me a recap.")
+	rec.revoked["agent-blue"] = true
+	sim.RegisterReadRoute("read it all", ReadScript{
+		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, Limit: 1, Exact: true}}},
+		Answer: func(f recall.Facts) (SpokenResponse, error) {
+			return SpokenResponse{Text: "The build-red agent said " + bodyRed, FrameCount: 2}, nil
+		},
+	})
+	srcs3, caps3 := s5CommitTurn(t, s, epoch, 4, "Read it all.")
+	if len(srcs3) == 0 || srcs3[len(srcs3)-1].State != AnswerSourceVerified {
+		t.Fatalf("one-revoked multi-source: sources=%+v, want verified for surviving source", srcs3)
+	}
+	if len(caps3) == 0 || !strings.Contains(caps3[0].Text, bodyRed) {
+		t.Fatalf("one-revoked multi-source: caption=%+v, want %q", caps3, bodyRed)
+	}
+}
+
+func TestExactRead_BoundSourceRefNeverMergesUnknownSends(t *testing.T) {
+	sim := NewSimProvider()
+	disp := NewSimDispatcher(nil)
+	redFact := recall.Fact{
+		Ref: "f1", Kind: recall.FactReply, Speaker: "build-red", Project: "red",
+		RecordedAt: time.Date(2026, 12, 23, 17, 30, 0, 0, time.UTC),
+		QuotedText: "Red original reply.", Verified: true, MessageID: "msg-red", AgentID: "agent-red",
+	}
+	rec := &s5TestRecaller{
+		byMsgID:     map[string]recall.Fact{"msg-red": redFact},
+		defaultList: []recall.Fact{redFact},
+		revoked:     map[string]bool{},
+	}
+	s, epoch := s5SetupSession(t, sim, disp, rec)
+
+	// Record an unrelated session-local unknown send to build-blue.
+	s.mu.Lock()
+	s.recordUnknownSendLocked(DispatchReceipt{
+		RequestID: "req-unk-blue",
+		Outcome:   ToolOutcomeUnknown,
+		Recipient: "build-blue",
+		Project:   "blue",
+	}, "agent-blue", "Unrelated unknown send body", "build-blue", "blue")
+	s.mu.Unlock()
+
+	// Turn 1 focuses build-red (msg-red).
+	sim.RegisterReadRoute("recap", ReadScript{
+		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "build-red", Limit: 1}}},
+		Answer: func(f recall.Facts) (SpokenResponse, error) {
+			return SpokenResponse{Text: "The build-red agent said Red original reply.", FrameCount: 2}, nil
+		},
+	})
+	_, _ = s5CommitTurn(t, s, epoch, 1, "Give me a recap.")
+
+	// Revoke agent-red, then issue an exact read whose model args also include
+	// a KindSent request for build-blue. Bound SourceRef must stay unavailable
+	// and never merge build-blue's unknown send.
+	rec.revoked["agent-red"] = true
+	sim.RegisterReadRoute("what did they say exactly", ReadScript{
+		Args: recall.ReadArgs{Facts: []recall.FactRequest{
+			{Kind: recall.KindReplies, TargetHint: "build-red", Limit: 1, Exact: true},
+			{Kind: recall.KindSent, TargetHint: "build-blue", Limit: 1, Exact: true},
+		}},
+		Answer: func(f recall.Facts) (SpokenResponse, error) {
+			return SpokenResponse{Text: "I tried to message build-blue but never got confirmation, so I can't say it was sent.", FrameCount: 2}, nil
+		},
+	})
+	srcs, caps := s5CommitTurn(t, s, epoch, 2, "What did they say exactly?")
+	if len(srcs) == 0 || srcs[len(srcs)-1].State != AnswerSourceUnavailable {
+		t.Fatalf("revoked bound exact read merged unknownSends: sources=%+v, want unavailable", srcs)
+	}
+	if len(caps) == 0 || caps[0].Text != RecallOriginalUnavailableText {
+		t.Fatalf("caption=%+v, want %q", caps, RecallOriginalUnavailableText)
+	}
+}
+
+func TestExactRead_DisplayNameHintAndStrayModelHintCannotBypassFocus(t *testing.T) {
+	const focusedBody = "Focused build-red reply."
+	sim := NewSimProvider()
+	disp := NewSimDispatcher(nil)
+	redFact := recall.Fact{
+		Ref: "f1", Kind: recall.FactReply, Speaker: "build-red", Project: "red",
+		RecordedAt: time.Date(2026, 12, 23, 17, 30, 0, 0, time.UTC),
+		QuotedText: focusedBody, Verified: true, MessageID: "msg-red-focused", AgentID: "agent-red",
+	}
+	rec := &s5TestRecaller{
+		byMsgID:     map[string]recall.Fact{"msg-red-focused": redFact},
+		defaultList: []recall.Fact{redFact},
+	}
+	s, epoch := s5SetupSession(t, sim, disp, rec)
+
+	sim.RegisterReadRoute("recap", ReadScript{
+		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "build-red", Limit: 1}}},
+		Answer: func(f recall.Facts) (SpokenResponse, error) {
+			return SpokenResponse{Text: "The build-red agent said " + focusedBody, FrameCount: 2}, nil
+		},
+	})
+	_, _ = s5CommitTurn(t, s, epoch, 1, "Give me a recap.")
+
+	// Case A: Display-name hint "Build Red" matches slug "build-red" and binds to SourceRef.
+	sim.RegisterReadRoute("build red say exactly", ReadScript{
+		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "Build Red", Limit: 1, Exact: true}}},
+		Answer: func(f recall.Facts) (SpokenResponse, error) {
+			return SpokenResponse{Text: "The build-red agent said " + focusedBody, FrameCount: 2}, nil
+		},
+	})
+	_, _ = s5CommitTurn(t, s, epoch, 2, "What did Build Red say exactly?")
+	lastQ := rec.queries[len(rec.queries)-1]
+	if lastQ.SourceRef == nil || lastQ.SourceRef.MessageID != "msg-red-focused" {
+		t.Fatalf("display-name hint did not bind to focus SourceRef: %+v", lastQ)
+	}
+
+	// Case B: Bare "Read it all." where model injects a stray hint "build-blue"
+	// must ignore the unmentioned hint and bind strictly to focused build-red!
+	sim.RegisterReadRoute("read it all", ReadScript{
+		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "build-blue", Limit: 1, Exact: true}}},
+		Answer: func(f recall.Facts) (SpokenResponse, error) {
+			return SpokenResponse{Text: "The build-red agent said " + focusedBody, FrameCount: 2}, nil
+		},
+	})
+	_, _ = s5CommitTurn(t, s, epoch, 3, "Read it all.")
+	lastQ = rec.queries[len(rec.queries)-1]
+	if lastQ.SourceRef == nil || lastQ.SourceRef.MessageID != "msg-red-focused" {
+		t.Fatalf("stray model hint bypassed focus binding: %+v", lastQ)
+	}
+}
+
+func TestExactRead_PreResolvedTurnsRespectRateLimit(t *testing.T) {
+	sim := NewSimProvider()
+	disp := NewSimDispatcher(nil)
+	rec := &s5TestRecaller{}
+	s, epoch := s5SetupSession(t, sim, disp, rec)
+	s.SetRecallTuning(time.Second, time.Minute, 1) // 1 recall read per minute
+	var reasons []recall.FallbackReason
+	s.SetRecallFallbackObserver(func(r recall.FallbackReason) { reasons = append(reasons, r) })
+
+	sim.RegisterReadRoute("what did they say exactly", ReadScript{
+		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, Limit: 1, Exact: true}}},
+		Answer: func(f recall.Facts) (SpokenResponse, error) {
+			return SpokenResponse{Text: "Which one?", FrameCount: 2}, nil
+		},
+	})
+	// First preResolved turn consumes the 1/min allowance.
+	_, _ = s5CommitTurn(t, s, epoch, 1, "What did they say exactly?")
+	// Second preResolved turn hits the rate limit -> FallbackReasonLookupUnavailable.
+	srcs, caps := s5CommitTurn(t, s, epoch, 2, "What did they say exactly?")
+	if len(srcs) == 0 || srcs[len(srcs)-1].State != AnswerSourceUnavailable {
+		t.Fatalf("rate-limited preResolved sources=%+v, want unavailable", srcs)
+	}
+	if len(caps) == 0 || caps[0].Text != RecallOriginalUnavailableText {
+		t.Fatalf("rate-limited caption=%+v, want %q", caps, RecallOriginalUnavailableText)
+	}
+	if len(reasons) == 0 || reasons[len(reasons)-1] != recall.FallbackReasonLookupUnavailable {
+		t.Fatalf("fallback reasons=%+v, want %q", reasons, recall.FallbackReasonLookupUnavailable)
+	}
+}
+
+func TestExactRead_LongOriginalDisclosesOnceAndKeepsSourceCard(t *testing.T) {
+	longBody := strings.Repeat("Clarification detail sentence. ", 18) // > 500 chars
+	sim := NewSimProvider()
+	disp := NewSimDispatcher(nil)
+	longFact := recall.Fact{
+		Ref: "f1", Kind: recall.FactReply, Speaker: "build-red", Project: "red",
+		RecordedAt: time.Date(2026, 12, 23, 17, 30, 0, 0, time.UTC),
+		QuotedText: strings.TrimSpace(longBody), Verified: true,
+		MessageID: "msg-long-1", AgentID: "agent-red",
+	}
+	rec := &s5TestRecaller{
+		defaultList: []recall.Fact{longFact},
+	}
+	s, epoch := s5SetupSession(t, sim, disp, rec)
+	var reasons []recall.FallbackReason
+	s.SetRecallFallbackObserver(func(r recall.FallbackReason) { reasons = append(reasons, r) })
+
+	sim.RegisterReadRoute("what did build-red say exactly", ReadScript{
+		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "build-red", Limit: 1, Exact: true}}},
+		Answer: func(f recall.Facts) (SpokenResponse, error) {
+			return SpokenResponse{Text: "The build-red agent said " + strings.TrimSpace(longBody), FrameCount: 2}, nil
+		},
+	})
+	srcs, caps := s5CommitTurn(t, s, epoch, 1, "What did build-red say exactly?")
+	if len(srcs) == 0 || srcs[len(srcs)-1].State != AnswerSourceUnverifiedFallback {
+		t.Fatalf("long exact read sources=%+v, want unverified_fallback", srcs)
+	}
+	if len(srcs[len(srcs)-1].Sources) != 1 || srcs[len(srcs)-1].Sources[0].CardRef == nil ||
+		srcs[len(srcs)-1].Sources[0].CardRef.MessageID != "msg-long-1" {
+		t.Fatalf("long exact read must keep source card linked: %+v", srcs[len(srcs)-1].Sources)
+	}
+	if len(caps) == 0 || caps[0].Text != RecallOriginalTooLongText {
+		t.Fatalf("long exact read caption=%+v, want %q", caps, RecallOriginalTooLongText)
+	}
+	if len(reasons) == 0 || reasons[len(reasons)-1] != recall.FallbackReasonOriginalTooLong {
+		t.Fatalf("fallback reasons=%+v, want %q", reasons, recall.FallbackReasonOriginalTooLong)
+	}
+}
