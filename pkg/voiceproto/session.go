@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/ground"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
@@ -63,18 +64,22 @@ type TimelineEvent struct {
 type IncomingReply struct {
 	MessageID        string
 	ReplyToMessageID string
-	Sender           string
-	Project          string
-	Summary          string
-	Link             string
-	FrameCount       int
-	SenderAgentID    string
-	ProjectID        string
-	ParentVerified   bool
-	ParentLabel      string
-	CreatedAt        time.Time
-	Recapped         bool
-	RecapOutcome     string
+	// ParentQuestion carries an authorized, bounded, ID-scrubbed snippet of
+	// the originating user question in-memory from Hub to Session only.
+	// It is NEVER serialized onto ReplyCardMessage or HTTP history responses.
+	ParentQuestion string
+	Sender         string
+	Project        string
+	Summary        string
+	Link           string
+	FrameCount     int
+	SenderAgentID  string
+	ProjectID      string
+	ParentVerified bool
+	ParentLabel    string
+	CreatedAt      time.Time
+	Recapped       bool
+	RecapOutcome   string
 }
 
 // ReplyRecord tracks the durable state of a reply within the session.
@@ -93,6 +98,12 @@ type ReplyRecord struct {
 	Recapped               bool
 	RecapOutcome           string
 	RecapAttempted         bool
+
+	// Ephemeral in-memory rendition state (never persisted; Summary is immutable).
+	CachedSummary    string
+	SummaryAttempted bool
+	SummaryOmitted   bool
+	ActiveRendition  RenditionKind
 }
 
 // DefaultMaxUtteranceBytes is the default in-memory PCM16 buffer cap per
@@ -211,6 +222,8 @@ type captionCorrelation struct {
 	RequestID   string
 	UtteranceID string
 	OutcomeKind DirectOutcomeKind
+	Rendition   RenditionKind
+	AttemptID   string
 }
 
 type activeInputState struct {
@@ -332,6 +345,10 @@ type Session struct {
 	// onBeforeConsumeDraft is an optional test-only synchronization hook
 	// invoked right before ConsumeDraft acquires s.mu. Nil in production.
 	onBeforeConsumeDraft func()
+	replyRenderer        replyrender.ReplyRenderer
+	replyRendererUserID  string
+	replyRendererAllowed bool
+	replyRendererV1      bool
 	runnerActive         bool
 	runnerEpoch          uint64
 	runnerToken          uint64
@@ -355,16 +372,17 @@ type Session struct {
 	// runningRequestID/runningUtteranceID identify the turn the serial runner
 	// is executing so its stage errors can carry the utterance on negotiated
 	// sessions.
-	runningRequestID    string
-	runningUtteranceID  string
-	inFlightCancel      context.CancelFunc
-	nextSynthID         uint64
-	activeSynthID       uint64
-	inFlightSynthCancel context.CancelFunc
-	nextStreamID        uint32
-	nextPlaybackID      uint64
-	nextArrivalSeq      uint64
-	nextCaptionSeq      uint64
+	runningRequestID     string
+	runningUtteranceID   string
+	inFlightCancel       context.CancelFunc
+	nextSynthID          uint64
+	activeSynthID        uint64
+	activeSynthMessageID string
+	inFlightSynthCancel  context.CancelFunc
+	nextStreamID         uint32
+	nextPlaybackID       uint64
+	nextArrivalSeq       uint64
+	nextCaptionSeq       uint64
 
 	// Transport state.
 	connected  bool
@@ -856,6 +874,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	s.draftNegotiated = s.draftAllowed && hello.HasCapability(CapabilityDraft)
 	s.recallNegotiated = s.recallAllowed && hello.HasCapability(CapabilityRecall)
 	s.directAnswers = hello.HasCapability(CapabilityDirectAnswers)
+	s.replyRendererV1 = s.replyRendererAllowed && hello.HasCapability(CapabilityReplyRendererV1)
 	s.connected = true
 	s.reconciled = true
 	s.lastActivity = s.clock()
@@ -970,6 +989,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		Draft:              s.draftNegotiated,
 		Recall:             s.recallNegotiated,
 		Capabilities:       grantedCaps,
+		ReplyRendererV1:    s.replyRendererV1,
 	}
 	if err := s.emitMessageLocked(ready); err != nil {
 		return SessionReadyMessage{}, err
@@ -2111,6 +2131,7 @@ func (s *Session) cancelInFlightTurnLocked() {
 func (s *Session) cancelInFlightSynthLocked() {
 	s.outputFence++
 	s.activeSynthID = 0
+	s.activeSynthMessageID = ""
 	if s.inFlightSynthCancel != nil {
 		s.inFlightSynthCancel()
 		s.inFlightSynthCancel = nil
@@ -2438,6 +2459,10 @@ func (s *Session) emitSpeechUnavailableCueLocked(cueRefID, messageID string, man
 }
 
 func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, cueRefID string, attemptID string, manualPlay bool) {
+	s.playReplyWithOptionsLocked(ctx, rec, cueRefID, attemptID, manualPlay, "")
+}
+
+func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyRecord, cueRefID string, attemptID string, manualPlay bool, requestedRendition RenditionKind) {
 	if !s.canEmitAudioLocked() || s.activePlayback != nil || s.activeSynthID != 0 {
 		if manualPlay {
 			refusal := "unknown"
@@ -2474,7 +2499,7 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 
 	prevState := rec.PlaybackState
 	restoreSuperseded := func() {
-		if rec.Dismissed {
+		if rec.Dismissed || rec.Completed {
 			return
 		}
 		// Preserve speech_failed or interrupted state so automatic queue drains
@@ -2536,9 +2561,17 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 			ManualPlay:    false,
 		})
 	}
-	// Spoken rendition and caption only; rec (the written card) is untouched.
-	spokenBody, _ := speech.Body(rec.Summary)
-	summaryText := s.replyIntroLocked(rec) + spokenBody
+	// Spoken rendition and caption only; rec.Summary (the written card) is untouched.
+	summaryText, rendition, rerr := s.resolveReplySpeechLocked(ctx, rec, requestedRendition)
+	if rerr != nil {
+		if errors.Is(rerr, errPlaybackSuperseded) {
+			restoreSuperseded()
+			return
+		}
+		spokenBody, _ := speech.CompactBody(rec.Summary)
+		summaryText = s.replyIntroLocked(rec) + spokenBody
+		rendition = RenditionFull
+	}
 	frameCount := rec.FrameCount
 	if frameCount <= 0 {
 		frameCount = 16
@@ -2590,6 +2623,9 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 		rec.PlaybackState = CardPlaybackSpeechFailed
 		rec.SpeechFailedReason = "synthesis_failed"
 		rec.CardPreserved = true
+		if rendition != "" {
+			rec.ActiveRendition = rendition
+		}
 		if manualPlay {
 			s.emitCardPlaySpeechFailedErrorLocked("speech synthesis failed", "synthesis_failed", rec.MessageID, attemptID)
 			s.emitReplyCardWithAttemptLocked(rec, attemptID)
@@ -2651,6 +2687,9 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 			rec.PlaybackState = CardPlaybackSpeechFailed
 			rec.SpeechFailedReason = string(reason)
 			rec.CardPreserved = true
+			if rendition != "" {
+				rec.ActiveRendition = rendition
+			}
 			if manualPlay {
 				s.emitCardPlaySpeechFailedErrorLocked("speech synthesis failed", string(reason), rec.MessageID, attemptID)
 				s.emitReplyCardWithAttemptLocked(rec, attemptID)
@@ -2709,7 +2748,11 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 			ManualPlay:    false,
 		})
 	}
-	if err := s.beginPlaybackWithFramesWithAttemptLocked(PlaybackKindReply, []string{rec.MessageID}, summaryText, replyFrames, captionCorrelation{}, attemptID); err != nil {
+	corr := captionCorrelation{
+		Rendition: rendition,
+		AttemptID: attemptID,
+	}
+	if err := s.beginPlaybackWithFramesWithAttemptLocked(PlaybackKindReply, []string{rec.MessageID}, summaryText, replyFrames, corr, attemptID); err != nil {
 		s.emitReplyDiagLocked(ReplyDiagEvent{
 			Stage:              playStartStage,
 			Outcome:            "failed",
@@ -2721,6 +2764,9 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 		rec.PlaybackState = CardPlaybackSpeechFailed
 		rec.SpeechFailedReason = "playback_start_failed"
 		rec.CardPreserved = true
+		if rendition != "" {
+			rec.ActiveRendition = rendition
+		}
 		if manualPlay {
 			s.emitCardPlaySpeechFailedErrorLocked("speech synthesis failed", "playback_start_failed", rec.MessageID, attemptID)
 			s.emitReplyCardWithAttemptLocked(rec, attemptID)
@@ -2756,6 +2802,9 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 			PlaybackKind: "reply",
 			ManualPlay:   manualPlay,
 		})
+	}
+	if rendition != "" {
+		rec.ActiveRendition = rendition
 	}
 	rec.PlaybackState = CardPlaybackPlaying
 	rec.SpeechFailedReason = ""
@@ -2908,6 +2957,9 @@ func (s *Session) beginPlaybackWithFramesWithAttemptLocked(kind PlaybackKind, me
 	if s.playRetryV1 && attemptID != "" {
 		startMsg.AttemptID = attemptID
 	}
+	if s.replyRendererV1 && kind == PlaybackKindReply {
+		startMsg.Rendition = corr.Rendition
+	}
 	if err := s.emitMessageLocked(startMsg); err != nil {
 		return err
 	}
@@ -2935,6 +2987,12 @@ func (s *Session) beginPlaybackWithFramesWithAttemptLocked(kind PlaybackKind, me
 	}
 	if s.directAnswers && corr.OutcomeKind != DirectOutcomeNone {
 		captionMsg.OutcomeKind = corr.OutcomeKind
+	}
+	if s.replyRendererV1 && kind == PlaybackKindReply {
+		captionMsg.Rendition = corr.Rendition
+	}
+	if s.playRetryV1 && kind == PlaybackKindReply && attemptID != "" {
+		captionMsg.AttemptID = attemptID
 	}
 	if err := s.emitMessageLocked(captionMsg); err != nil {
 		return err
@@ -3084,6 +3142,10 @@ func (s *Session) emitReplyCardWithAttemptLocked(rec *ReplyRecord, attemptID str
 	}
 	if s.playRetryV1 && attemptID != "" {
 		msg.AttemptID = attemptID
+	}
+	if s.replyRendererV1 {
+		msg.HasSummary = rec.CachedSummary != ""
+		msg.ActiveRendition = rec.ActiveRendition
 	}
 	_ = s.emitMessageLocked(msg)
 	s.recordTimelineLocked(TimelineCardEmitted, s.generation, rec.MessageID, "", string(rec.PlaybackState))

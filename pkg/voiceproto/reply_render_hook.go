@@ -1,0 +1,159 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package voiceproto
+
+import (
+	"context"
+	"strings"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
+)
+
+// SetReplyRenderer configures the optional single-reply ReplyRenderer and
+// whether the Hub allows negotiating the reply_renderer_v1 capability
+// (gated on hub.voice_reply_renderer). When allowed is false, Session behaves
+// identically to the default sanitizer path and never negotiates
+// reply_renderer_v1 or invokes renderer.
+func (s *Session) SetReplyRenderer(renderer replyrender.ReplyRenderer, userID string, allowed bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !allowed {
+		s.replyRenderer = nil
+		s.replyRendererUserID = ""
+		s.replyRendererAllowed = false
+		return
+	}
+	s.replyRenderer = renderer
+	s.replyRendererUserID = userID
+	s.replyRendererAllowed = true
+}
+
+// ReplyRendererNegotiated reports whether the active session epoch negotiated
+// reply_renderer_v1 (client requested it and hub.voice_reply_renderer is on).
+func (s *Session) ReplyRendererNegotiated() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.replyRendererV1
+}
+
+// resolveReplySpeechLocked computes the approved spoken text and rendition
+// kind for rec. Caller holds s.mu (which may be temporarily released while an
+// optional ReplyRenderer HTTP call runs, fenced by epoch/outputFence/synthID).
+func (s *Session) resolveReplySpeechLocked(
+	ctx context.Context,
+	rec *ReplyRecord,
+	requestedRendition RenditionKind,
+) (string, RenditionKind, error) {
+	// Flag-off zero-change invariant: behave identically to pre-12447 main.
+	if !s.replyRendererAllowed {
+		spokenBody, _ := speech.Body(rec.Summary)
+		return s.replyIntroLocked(rec) + spokenBody, "", nil
+	}
+
+	// Explicit full read MUST bypass the text-model summarizer completely.
+	if requestedRendition == RenditionFull {
+		compactBody, _ := speech.CompactBody(rec.Summary)
+		return s.replyIntroLocked(rec) + compactBody, RenditionFull, nil
+	}
+
+	// Reuse an already-approved summary rendition without re-invoking the model.
+	if rec.CachedSummary != "" {
+		return rec.CachedSummary, RenditionSummary, nil
+	}
+
+	// Attempt single-reply linked summary at most once per reply record.
+	if !rec.SummaryAttempted && s.replyRenderer != nil {
+		parentQ := strings.TrimSpace(rec.ParentQuestion)
+		if parentQ == "" {
+			parentQ = s.linkedSentQuestionLocked(rec)
+		}
+		if parentQ == "" {
+			// Missing or unauthorized link: never invoke the text model.
+			rec.SummaryAttempted = true
+			compactBody, _ := speech.CompactBody(rec.Summary)
+			return s.replyIntroLocked(rec) + compactBody, RenditionFull, nil
+		}
+
+		req := replyrender.Request{
+			Sender:         rec.Sender,
+			Project:        rec.Project,
+			SenderCollides: s.senderCollidesLocked(rec),
+			ParentQuestion: parentQ,
+			ReplyBody:      rec.Summary,
+			Mode:           replyrender.ModeLinkedSummary,
+		}
+
+		res, err := s.runReplyRendererLocked(ctx, rec, req)
+		if err != nil {
+			return "", "", err
+		}
+		rec.SummaryAttempted = true
+		if res.Outcome == replyrender.OutcomeSummarized && res.IsSummary && strings.TrimSpace(res.Spoken) != "" {
+			rec.CachedSummary = res.Spoken
+			rec.SummaryOmitted = res.TechnicalOmitted
+			return res.Spoken, RenditionSummary, nil
+		}
+		if strings.TrimSpace(res.Spoken) != "" {
+			return res.Spoken, RenditionFull, nil
+		}
+	}
+
+	compactBody, _ := speech.CompactBody(rec.Summary)
+	return s.replyIntroLocked(rec) + compactBody, RenditionFull, nil
+}
+
+// runReplyRendererLocked invokes s.replyRenderer.Render outside s.mu under the
+// same epoch, outputFence, and inFlightSynthCancel fencing used for TTS.
+// Caller holds s.mu on entry and exit.
+func (s *Session) runReplyRendererLocked(
+	ctx context.Context,
+	rec *ReplyRecord,
+	req replyrender.Request,
+) (replyrender.Result, error) {
+	if s.replyRenderer == nil {
+		return replyrender.Result{}, nil
+	}
+	if !s.canEmitAudioLocked() || s.activePlayback != nil || s.activeSynthID != 0 {
+		return replyrender.Result{}, errPlaybackSuperseded
+	}
+
+	renderer := s.replyRenderer
+	userID := s.replyRendererUserID
+	startEpoch := s.epoch
+	startFence := s.outputFence
+	s.nextSynthID++
+	myID := s.nextSynthID
+	renderCtx, cancel := context.WithCancel(ctx)
+	s.activeSynthID = myID
+	s.activeSynthMessageID = rec.MessageID
+	s.inFlightSynthCancel = cancel
+
+	s.mu.Unlock()
+	res := renderer.Render(renderCtx, userID, req)
+	s.mu.Lock()
+
+	cancel()
+	if s.activeSynthID == myID {
+		s.activeSynthID = 0
+		s.activeSynthMessageID = ""
+		s.inFlightSynthCancel = nil
+	}
+	if !s.connected || !s.reconciled || s.epoch != startEpoch || s.outputFence != startFence ||
+		!s.canEmitAudioLocked() || s.activePlayback != nil || rec.Dismissed || rec.Completed {
+		return replyrender.Result{}, errPlaybackSuperseded
+	}
+	return res, nil
+}

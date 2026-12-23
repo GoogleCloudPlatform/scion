@@ -1,0 +1,525 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package voiceproto
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
+)
+
+const (
+	sessionLateCaveatReply = "No agents are pending cleanup. Historical agents from earlier runs: " +
+		"`garden-planner` (2026-12-20T14:00:00Z, id 37a7a707-8a8a-48f6-9328-1596f072ef78, /workspace/runs/2026-12-20/log.txt), " +
+		"`patio-scheduler` (commit a8b4c9d), and `border-helper`. " +
+		"Note: `patio-scheduler` still needs a manual log check before Friday."
+
+	sessionNoCaveatTwinReply = "No agents are waiting for cleanup. Historical agents from earlier runs: " +
+		"`garden-planner` (2026-12-20T14:00:00Z, id 37a7a707-8a8a-48f6-9328-1596f072ef78, /workspace/runs/2026-12-20/log.txt), " +
+		"`patio-scheduler` (commit a8b4c9d), and `border-helper` (id 9f8e7d6c-5b4a-3210-fedc-ba9876543210)."
+)
+
+// legacyStrictReplyCard mirrors pre-reply_renderer_v1 ReplyCardMessage with
+// DisallowUnknownFields() to prove older peers never receive unknown keys.
+type legacyStrictReplyCard struct {
+	V                int               `json:"v"`
+	Type             MessageType       `json:"type"`
+	Epoch            uint64            `json:"epoch"`
+	MessageID        string            `json:"message_id"`
+	ReplyToMessageID string            `json:"reply_to_message_id,omitempty"`
+	Sender           string            `json:"sender"`
+	Project          string            `json:"project"`
+	Summary          string            `json:"summary"`
+	Link             string            `json:"link,omitempty"`
+	ArrivalSeq       uint64            `json:"arrival_seq"`
+	PlaybackState    CardPlaybackState `json:"playback_state"`
+	HasRemainder     bool              `json:"has_remainder,omitempty"`
+}
+
+type legacyStrictPlaybackStart struct {
+	V           int          `json:"v"`
+	Type        MessageType  `json:"type"`
+	Epoch       uint64       `json:"epoch"`
+	PlaybackID  string       `json:"playback_id"`
+	StreamID    uint32       `json:"stream_id"`
+	Generation  uint64       `json:"generation"`
+	MessageIDs  []string     `json:"message_ids,omitempty"`
+	Kind        PlaybackKind `json:"kind"`
+	Audio       AudioFormat  `json:"audio"`
+	TotalFrames int          `json:"total_frames,omitempty"`
+	StartSeq    int64        `json:"start_seq"`
+}
+
+type legacyStrictCaptionUpdate struct {
+	V           int            `json:"v"`
+	Type        MessageType    `json:"type"`
+	Epoch       uint64         `json:"epoch"`
+	Speaker     CaptionSpeaker `json:"speaker"`
+	SpanID      string         `json:"span_id"`
+	Seq         uint64         `json:"seq"`
+	Text        string         `json:"text"`
+	Final       bool           `json:"final"`
+	Interrupted bool           `json:"interrupted,omitempty"`
+	PlaybackID  string         `json:"playback_id,omitempty"`
+	Generation  uint64         `json:"generation,omitempty"`
+	RequestID   string         `json:"request_id,omitempty"`
+	UtteranceID string         `json:"utterance_id,omitempty"`
+	OfferKind   PlaybackKind   `json:"offer_kind,omitempty"`
+	MessageIDs  []string       `json:"message_ids,omitempty"`
+}
+
+func decodeStrict(t *testing.T, msg Message, dst any) {
+	t.Helper()
+	raw, err := MarshalMessage(msg)
+	if err != nil {
+		t.Fatalf("MarshalMessage: %v", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		t.Fatalf("strict legacy decode failed for %s: %v (raw=%s)", msg.MessageType(), err, string(raw))
+	}
+}
+
+func newPresentSession(t *testing.T, prov Provider, caps []string, renderer replyrender.ReplyRenderer, allowed bool) (*Session, SessionReadyMessage) {
+	t.Helper()
+	sess := NewSession(prov, NewSimDispatcher(nil), SessionConfig{
+		SessionID:       "vs_rr_test",
+		FeedCorrelation: true,
+	})
+	sess.SetReplyRenderer(renderer, "listener-1", allowed)
+	hello := SessionHelloMessage{
+		V:            ProtocolVersion,
+		Type:         TypeSessionHello,
+		ClientKind:   ClientKindWeb,
+		Audio:        DefaultAudioFormat(),
+		Capabilities: caps,
+	}
+	ready, err := sess.HandleHello(context.Background(), hello)
+	if err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	if err := sess.HandleActivityUpdate(context.Background(), ActivityUpdateMessage{
+		V:        ProtocolVersion,
+		Type:     TypeActivityUpdate,
+		Epoch:    ready.Epoch,
+		Presence: PresenceActive,
+	}); err != nil {
+		t.Fatalf("HandleActivityUpdate: %v", err)
+	}
+	_ = sess.DrainOutboundOrdered()
+	return sess, ready
+}
+
+func TestSession_ReplyRenderer_FlagOffZeroChange(t *testing.T) {
+	gen := &replyrender.FakeGenerator{Response: "Should never be called."}
+	renderer := replyrender.NewRenderer(replyrender.Config{Generator: gen})
+
+	sess, ready := newPresentSession(t, NewSimProvider(), []string{CapabilityReplyRendererV1}, renderer, false)
+	if ready.ReplyRendererV1 {
+		t.Fatalf("ReplyRendererV1 = true when experiment off, want false")
+	}
+	if sess.ReplyRendererNegotiated() {
+		t.Fatalf("ReplyRendererNegotiated = true when experiment off, want false")
+	}
+
+	if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+		MessageID:        "msg-flag-off",
+		ReplyToMessageID: "req-1",
+		ParentQuestion:   "Anything pending cleanup?",
+		Sender:           "coordinator",
+		Project:          "scion",
+		Summary:          sessionLateCaveatReply,
+		FrameCount:       4,
+	}); err != nil {
+		t.Fatalf("DeliverDelayedReply: %v", err)
+	}
+	if gen.Calls() != 0 {
+		t.Fatalf("summarizer calls = %d when flag off, want 0", gen.Calls())
+	}
+
+	for _, it := range sess.DrainOutboundOrdered() {
+		if it.Message == nil {
+			continue
+		}
+		switch m := it.Message.(type) {
+		case ReplyCardMessage:
+			var strict legacyStrictReplyCard
+			decodeStrict(t, m, &strict)
+			if m.Summary != sessionLateCaveatReply {
+				t.Errorf("written card mutated: %q", m.Summary)
+			}
+		case PlaybackStartMessage:
+			var strict legacyStrictPlaybackStart
+			decodeStrict(t, m, &strict)
+		case CaptionUpdateMessage:
+			var strict legacyStrictCaptionUpdate
+			decodeStrict(t, m, &strict)
+			// Flag off uses legacy speech.Body (not CompactBody).
+			wantBody, _ := speech.Body(sessionLateCaveatReply)
+			if !strings.HasSuffix(m.Text, wantBody) {
+				t.Errorf("flag-off caption = %q, want legacy speech.Body suffix %q", m.Text, wantBody)
+			}
+		}
+	}
+}
+
+func TestSession_ReplyRenderer_OlderPeerStrictDecoderSafe(t *testing.T) {
+	gen := &replyrender.FakeGenerator{
+		Response: "The coordinator says no agents are waiting for cleanup.",
+	}
+	renderer := replyrender.NewRenderer(replyrender.Config{Generator: gen})
+
+	// Experiment enabled on Hub, but client does NOT advertise reply_renderer_v1.
+	sess, ready := newPresentSession(t, NewSimProvider(), nil, renderer, true)
+	if ready.ReplyRendererV1 {
+		t.Fatalf("ReplyRendererV1 = true for older peer, want false")
+	}
+
+	if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+		MessageID:        "msg-old-peer",
+		ReplyToMessageID: "req-old",
+		ParentQuestion:   "Anything pending cleanup?",
+		Sender:           "coordinator",
+		Project:          "scion",
+		Summary:          sessionNoCaveatTwinReply,
+		FrameCount:       4,
+	}); err != nil {
+		t.Fatalf("DeliverDelayedReply: %v", err)
+	}
+
+	for _, it := range sess.DrainOutboundOrdered() {
+		if it.Message == nil {
+			continue
+		}
+		switch m := it.Message.(type) {
+		case ReplyCardMessage:
+			var strict legacyStrictReplyCard
+			decodeStrict(t, m, &strict)
+		case PlaybackStartMessage:
+			var strict legacyStrictPlaybackStart
+			decodeStrict(t, m, &strict)
+		case CaptionUpdateMessage:
+			var strict legacyStrictCaptionUpdate
+			decodeStrict(t, m, &strict)
+		}
+	}
+
+	// Sending rendition without negotiating reply_renderer_v1 is rejected.
+	err := sess.HandleCardAction(context.Background(), CardActionMessage{
+		V:         ProtocolVersion,
+		Type:      TypeCardAction,
+		Epoch:     ready.Epoch,
+		MessageID: "msg-old-peer",
+		Action:    CardActionSelected,
+		Rendition: RenditionFull,
+	})
+	if err == nil {
+		t.Fatalf("expected error sending rendition without reply_renderer_v1")
+	}
+}
+
+func TestSession_ReplyRenderer_TwinFixture_LateCaveatAndNoCaveat(t *testing.T) {
+	t.Run("late_caveat_preserved", func(t *testing.T) {
+		const wantSummary = "The coordinator says no agents are pending cleanup, though patio scheduler still needs a manual log check before Friday."
+		gen := &replyrender.FakeGenerator{Response: wantSummary}
+		renderer := replyrender.NewRenderer(replyrender.Config{Generator: gen})
+
+		sess, ready := newPresentSession(t, NewSimProvider(), []string{CapabilityReplyRendererV1}, renderer, true)
+		if !ready.ReplyRendererV1 {
+			t.Fatalf("ReplyRendererV1 = false, want true")
+		}
+
+		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+			MessageID:        "msg-caveat",
+			ReplyToMessageID: "req-caveat",
+			ParentQuestion:   "Anything pending cleanup?",
+			Sender:           "coordinator",
+			Project:          "scion",
+			Summary:          sessionLateCaveatReply,
+			FrameCount:       4,
+		}); err != nil {
+			t.Fatalf("DeliverDelayedReply: %v", err)
+		}
+		if gen.Calls() != 1 {
+			t.Fatalf("summarizer calls = %d, want 1", gen.Calls())
+		}
+
+		var lastCard ReplyCardMessage
+		var pbStart PlaybackStartMessage
+		var caption CaptionUpdateMessage
+		for _, it := range sess.DrainOutboundOrdered() {
+			switch m := it.Message.(type) {
+			case ReplyCardMessage:
+				lastCard = m
+			case PlaybackStartMessage:
+				if m.Kind == PlaybackKindReply {
+					pbStart = m
+				}
+			case CaptionUpdateMessage:
+				caption = m
+			}
+		}
+		if lastCard.Summary != sessionLateCaveatReply {
+			t.Errorf("written card Summary mutated")
+		}
+		if !lastCard.HasSummary || lastCard.ActiveRendition != RenditionSummary {
+			t.Errorf("card HasSummary=%v ActiveRendition=%q, want true/summary", lastCard.HasSummary, lastCard.ActiveRendition)
+		}
+		if pbStart.Rendition != RenditionSummary {
+			t.Errorf("playback.start rendition=%q, want summary", pbStart.Rendition)
+		}
+		if caption.Rendition != RenditionSummary || caption.Text != wantSummary {
+			t.Errorf("caption rendition=%q text=%q, want summary / %q", caption.Rendition, caption.Text, wantSummary)
+		}
+		if !strings.Contains(caption.Text, "manual log check before Friday") {
+			t.Errorf("late caveat lost: %q", caption.Text)
+		}
+	})
+
+	t.Run("no_caveat_twin_and_explicit_full_read", func(t *testing.T) {
+		const wantSummary = "The coordinator says no agents are waiting for cleanup."
+		gen := &replyrender.FakeGenerator{Response: wantSummary}
+		renderer := replyrender.NewRenderer(replyrender.Config{Generator: gen})
+
+		sess, ready := newPresentSession(t, NewSimProvider(), []string{CapabilityReplyRendererV1}, renderer, true)
+
+		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+			MessageID:        "msg-twin",
+			ReplyToMessageID: "req-twin",
+			ParentQuestion:   "Anything pending cleanup?",
+			Sender:           "coordinator",
+			Project:          "scion",
+			Summary:          sessionNoCaveatTwinReply,
+			FrameCount:       4,
+		}); err != nil {
+			t.Fatalf("DeliverDelayedReply: %v", err)
+		}
+		if gen.Calls() != 1 {
+			t.Fatalf("summarizer calls = %d, want 1", gen.Calls())
+		}
+
+		var caption CaptionUpdateMessage
+		var lastCard ReplyCardMessage
+		for _, it := range sess.DrainOutboundOrdered() {
+			switch m := it.Message.(type) {
+			case CaptionUpdateMessage:
+				caption = m
+			case ReplyCardMessage:
+				lastCard = m
+			}
+		}
+		if caption.Text != wantSummary {
+			t.Fatalf("no-caveat twin spoken text = %q, want exact %q", caption.Text, wantSummary)
+		}
+		if strings.Contains(caption.Text, speech.TechnicalDetailsDisclosure) {
+			t.Fatalf("labeled summary must not include technical-detail disclaimer for incidental history: %q", caption.Text)
+		}
+		if strings.Count(strings.ToLower(caption.Text), "coordinator") != 1 {
+			t.Errorf("expected single attribution in %q", caption.Text)
+		}
+		if lastCard.Summary != sessionNoCaveatTwinReply {
+			t.Errorf("written card Summary mutated")
+		}
+
+		// Replay summary: reuses CachedSummary with 0 additional summarizer calls.
+		if err := sess.HandleCardAction(context.Background(), CardActionMessage{
+			V:         ProtocolVersion,
+			Type:      TypeCardAction,
+			Epoch:     ready.Epoch,
+			MessageID: "msg-twin",
+			Action:    CardActionSelected,
+			Rendition: RenditionSummary,
+			AttemptID: "pa-1",
+		}); err != nil {
+			t.Fatalf("HandleCardAction(summary): %v", err)
+		}
+		if gen.Calls() != 1 {
+			t.Fatalf("summary replay re-invoked summarizer: calls=%d, want 1", gen.Calls())
+		}
+		var sumPB PlaybackStartMessage
+		var sumCap CaptionUpdateMessage
+		for _, it := range sess.DrainOutboundOrdered() {
+			switch m := it.Message.(type) {
+			case PlaybackStartMessage:
+				if m.Kind == PlaybackKindReply {
+					sumPB = m
+				}
+			case CaptionUpdateMessage:
+				sumCap = m
+			}
+		}
+		if sumPB.Rendition != RenditionSummary || sumPB.AttemptID != "pa-1" {
+			t.Errorf("summary replay playback.start = (%q, %q), want (summary, pa-1)", sumPB.Rendition, sumPB.AttemptID)
+		}
+		if sumCap.Text != wantSummary || sumCap.Rendition != RenditionSummary || sumCap.AttemptID != "pa-1" {
+			t.Errorf("summary replay caption = (%q, %q, %q)", sumCap.Rendition, sumCap.AttemptID, sumCap.Text)
+		}
+
+		// Explicit full read: NEVER invokes summarizer, keeps one-time technical-details disclosure.
+		if err := sess.HandleCardAction(context.Background(), CardActionMessage{
+			V:         ProtocolVersion,
+			Type:      TypeCardAction,
+			Epoch:     ready.Epoch,
+			MessageID: "msg-twin",
+			Action:    CardActionSelected,
+			Rendition: RenditionFull,
+			AttemptID: "pa-2",
+		}); err != nil {
+			t.Fatalf("HandleCardAction(full): %v", err)
+		}
+		if gen.Calls() != 1 {
+			t.Fatalf("explicit full read invoked summarizer: calls=%d, want 1", gen.Calls())
+		}
+		var fullPB PlaybackStartMessage
+		var fullCap CaptionUpdateMessage
+		var fullCard ReplyCardMessage
+		for _, it := range sess.DrainOutboundOrdered() {
+			switch m := it.Message.(type) {
+			case PlaybackStartMessage:
+				if m.Kind == PlaybackKindReply {
+					fullPB = m
+				}
+			case CaptionUpdateMessage:
+				fullCap = m
+			case ReplyCardMessage:
+				fullCard = m
+			}
+		}
+		if fullPB.Rendition != RenditionFull || fullPB.AttemptID != "pa-2" {
+			t.Errorf("full playback.start = (%q, %q), want (full, pa-2)", fullPB.Rendition, fullPB.AttemptID)
+		}
+		if fullCap.Rendition != RenditionFull || fullCap.AttemptID != "pa-2" {
+			t.Errorf("full caption = (%q, %q), want (full, pa-2)", fullCap.Rendition, fullCap.AttemptID)
+		}
+		if strings.Count(fullCap.Text, speech.TechnicalDetailsDisclosure) != 1 {
+			t.Errorf("full read missing one-time technical-details disclosure: %q", fullCap.Text)
+		}
+		if !speech.Speakable(fullCap.Text) {
+			t.Errorf("full read not speakable: %q", fullCap.Text)
+		}
+		if fullCard.Summary != sessionNoCaveatTwinReply || !fullCard.HasSummary || fullCard.ActiveRendition != RenditionFull {
+			t.Errorf("full card = HasSummary:%v ActiveRendition:%q", fullCard.HasSummary, fullCard.ActiveRendition)
+		}
+	})
+}
+
+func TestSession_ReplyRenderer_MissingLinkAndDismissalFencing(t *testing.T) {
+	t.Run("missing_link_never_invokes_summarizer", func(t *testing.T) {
+		gen := &replyrender.FakeGenerator{Response: "Should never be called."}
+		renderer := replyrender.NewRenderer(replyrender.Config{Generator: gen})
+
+		sess, _ := newPresentSession(t, NewSimProvider(), []string{CapabilityReplyRendererV1}, renderer, true)
+		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+			MessageID:  "msg-unlinked",
+			Sender:     "coordinator",
+			Project:    "scion",
+			Summary:    sessionNoCaveatTwinReply,
+			FrameCount: 4,
+		}); err != nil {
+			t.Fatalf("DeliverDelayedReply: %v", err)
+		}
+		if gen.Calls() != 0 {
+			t.Fatalf("unlinked reply invoked summarizer: calls=%d, want 0", gen.Calls())
+		}
+		var lastCard ReplyCardMessage
+		var caption CaptionUpdateMessage
+		for _, it := range sess.DrainOutboundOrdered() {
+			switch m := it.Message.(type) {
+			case ReplyCardMessage:
+				lastCard = m
+			case CaptionUpdateMessage:
+				caption = m
+			}
+		}
+		if lastCard.HasSummary || lastCard.ActiveRendition != RenditionFull {
+			t.Errorf("unlinked card HasSummary=%v ActiveRendition=%q, want false/full", lastCard.HasSummary, lastCard.ActiveRendition)
+		}
+		if caption.Rendition != RenditionFull || strings.Count(caption.Text, speech.TechnicalDetailsDisclosure) != 1 {
+			t.Errorf("unlinked caption = (%q, %q)", caption.Rendition, caption.Text)
+		}
+	})
+
+	t.Run("dismiss_mid_render_cancels_and_drops_late_result", func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		gen := &replyrender.FakeGenerator{
+			Handler: func(ctx context.Context, _, _ string, _ int) (string, replyrender.Usage, error) {
+				close(started)
+				select {
+				case <-ctx.Done():
+					return "", replyrender.Usage{}, ctx.Err()
+				case <-release:
+					return "The coordinator says no agents are waiting for cleanup.", replyrender.Usage{}, nil
+				}
+			},
+		}
+		renderer := replyrender.NewRenderer(replyrender.Config{Generator: gen, Timeout: 2 * time.Second})
+		sess, ready := newPresentSession(t, NewSimProvider(), []string{CapabilityReplyRendererV1}, renderer, true)
+
+		done := make(chan error, 1)
+		go func() {
+			done <- sess.DeliverDelayedReply(context.Background(), IncomingReply{
+				MessageID:        "msg-dismiss-race",
+				ReplyToMessageID: "req-1",
+				ParentQuestion:   "Anything pending cleanup?",
+				Sender:           "coordinator",
+				Project:          "scion",
+				Summary:          sessionNoCaveatTwinReply,
+				FrameCount:       4,
+			})
+		}()
+
+		<-started
+		// Drain initial pending card emitted before render started.
+		_ = sess.DrainOutboundOrdered()
+
+		if err := sess.HandleCardAction(context.Background(), CardActionMessage{
+			V:         ProtocolVersion,
+			Type:      TypeCardAction,
+			Epoch:     ready.Epoch,
+			MessageID: "msg-dismiss-race",
+			Action:    CardActionDismissed,
+		}); err != nil {
+			t.Fatalf("HandleCardAction(dismissed): %v", err)
+		}
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatalf("DeliverDelayedReply: %v", err)
+		}
+
+		for _, it := range sess.DrainOutboundOrdered() {
+			if it.Message == nil {
+				continue
+			}
+			switch m := it.Message.(type) {
+			case CaptionUpdateMessage:
+				t.Errorf("unexpected late caption after dismissal: %+v", m)
+			case PlaybackStartMessage:
+				if m.Kind == PlaybackKindReply {
+					t.Errorf("unexpected late playback.start after dismissal: %+v", m)
+				}
+			case ReplyCardMessage:
+				t.Errorf("unexpected revived reply.card after dismissal: %+v", m)
+			}
+		}
+	})
+}
