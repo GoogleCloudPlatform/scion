@@ -848,6 +848,80 @@ func TestProactiveScheduler_GeminiOpenAIParity(t *testing.T) {
 				})
 			}
 		})
+
+		t.Run(prov+"/wake_does_not_interrupt_foreground_reply", func(t *testing.T) {
+			ctx := context.Background()
+			h := newParityHarness(t, prov, false, "")
+
+			// Start a normal foreground delayed reply playback on the session.
+			require.NoError(t, h.rec.Session.DeliverDelayedReply(ctx, voiceproto.IncomingReply{
+				MessageID:      "msg_fg_1",
+				Sender:         "Design",
+				Project:        "Atlas",
+				Summary:        "The mockup is ready for review.",
+				CreatedAt:      h.clock(),
+				ParentVerified: true,
+			}))
+			initial := h.rec.Session.DrainOutboundOrdered()
+			starts, _, _, frames := countOutboundKinds(initial)
+			require.GreaterOrEqual(t, starts, 1, "expected normal foreground reply playback.start")
+			require.Greater(t, frames, 0)
+
+			// Fire proactive wakes (resolved topic, disabled prefs, muted device)
+			// while no proactive update is active; none may interrupt the reply.
+			h.sched.HandleWake(ctx, ProactiveWakeEvent{
+				Kind:       "update_changed",
+				TopicState: store.VoiceProactiveTopicResolved,
+			})
+			prefs, err := h.ps.GetPreferences(ctx, h.ownerID)
+			require.NoError(t, err)
+			prefs.Enabled = false
+			_, err = h.ps.SavePreferences(ctx, prefs, prefs.Revision)
+			require.NoError(t, err)
+			h.sched.HandleWake(ctx, ProactiveWakeEvent{Kind: "prefs_changed"})
+
+			perm, err := h.ps.GetDevicePermission(ctx, h.ownerID, h.installationID)
+			require.NoError(t, err)
+			perm.Muted = true
+			_, err = h.ps.SaveDevicePermission(ctx, perm, perm.Revision)
+			require.NoError(t, err)
+			h.sched.HandleWake(ctx, ProactiveWakeEvent{Kind: "device_changed", InstallationID: h.installationID})
+
+			after := h.rec.Session.DrainOutboundOrdered()
+			_, ends, _, _ := countOutboundKinds(after)
+			require.Equal(t, 0, ends, "proactive wakes must not interrupt normal foreground reply playback")
+		})
+
+		t.Run(prov+"/capability_proactive_not_negotiated_zero_speech", func(t *testing.T) {
+			ctx := context.Background()
+			h := newParityHarness(t, prov, false, "")
+			h.seedUpdate("Build blocked", h.clock())
+
+			// Re-hello without CapabilityProactive in capabilities.
+			_, err := h.rec.Session.HandleHello(ctx, voiceproto.SessionHelloMessage{
+				V:              voiceproto.ProtocolVersion,
+				Type:           voiceproto.TypeSessionHello,
+				ClientKind:     voiceproto.ClientKindWeb,
+				Audio:          voiceproto.DefaultAudioFormat(),
+				Capabilities:   []string{voiceproto.CapabilityContinuity},
+				DeviceID:       h.deviceID,
+				InstallationID: h.installationID,
+				Visible:        true,
+				AudioReady:     true,
+				ClaimPlayback:  true,
+			})
+			require.NoError(t, err)
+			_ = h.rec.Session.DrainOutboundOrdered()
+
+			h.advance(2 * time.Second)
+			require.False(t, h.sched.EvaluateAndSpeak(ctx))
+			items := h.rec.Session.DrainOutboundOrdered()
+			starts, _, _, frames := countOutboundKinds(items)
+			require.Equal(t, 0, starts)
+			require.Equal(t, 0, frames)
+			calls, _, _ := h.mock.snapshot()
+			require.Equal(t, 0, calls, "sessions without CapabilityProactive must make zero TTS calls")
+		})
 	}
 }
 

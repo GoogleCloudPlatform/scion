@@ -479,6 +479,7 @@ type Session struct {
 
 	proactiveAllowed     bool
 	proactiveNegotiated  bool
+	activeProactiveSynth bool
 	visible              bool
 	audioReady           bool
 	userHesitating       bool

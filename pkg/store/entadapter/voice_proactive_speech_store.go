@@ -601,11 +601,25 @@ func (s *VoiceProactiveStore) MarkUpdateCardOnly(
 			result = row
 			return nil
 		}
+		if row.DeliveryStatus == voiceproactiveupdate.DeliveryStatusClaiming {
+			if _, err := client.VoicePlaybackAttempt.Update().
+				Where(
+					voiceplaybackattempt.OwnerUserIDEQ(ownerUID),
+					voiceplaybackattempt.ItemKindEQ(voiceplaybackattempt.ItemKindProactiveUpdate),
+					voiceplaybackattempt.ItemIDEQ(updateUID),
+					voiceplaybackattempt.StateEQ(voiceplaybackattempt.StateStarted),
+				).
+				SetState(voiceplaybackattempt.StateInterrupted).
+				SetEndedAt(ts).
+				Save(ctx); err != nil {
+				return mapError(err)
+			}
+		}
 		nextSeq, err := nextCursorSeq(ctx, client, ownerUID)
 		if err != nil {
 			return err
 		}
-		n, err := client.VoiceProactiveUpdate.Update().
+		upd := client.VoiceProactiveUpdate.Update().
 			Where(
 				voiceproactiveupdate.IDEQ(updateUID),
 				voiceproactiveupdate.OwnerUserIDEQ(ownerUID),
@@ -614,8 +628,11 @@ func (s *VoiceProactiveStore) MarkUpdateCardOnly(
 			SetDeliveryStatus(voiceproactiveupdate.DeliveryStatusCardOnly).
 			SetRevision(row.Revision + 1).
 			SetCursorSeq(nextSeq).
-			SetUpdatedAt(ts).
-			Save(ctx)
+			SetUpdatedAt(ts)
+		if row.DeliveryStatus == voiceproactiveupdate.DeliveryStatusClaiming {
+			upd = upd.SetAttemptState(voiceproactiveupdate.AttemptStateInterrupted)
+		}
+		n, err := upd.Save(ctx)
 		if err != nil {
 			return mapError(err)
 		}

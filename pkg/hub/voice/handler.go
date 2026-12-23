@@ -1412,10 +1412,9 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					ok, lostNow, gen, reason := leaseCtrl.VerifyForSynthesis(connCtx)
 					if !ok && lostNow {
 						leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
+						rec.Session.InterruptActivePlayback("playback_lease_lost")
 						if proactiveSched != nil {
 							proactiveSched.InterruptActive(connCtx, "playback_lease_lost")
-						} else {
-							rec.Session.InterruptActivePlayback("playback_lease_lost")
 						}
 						emitLeaseStatus(rec, false, gen, reason)
 						_ = flushOutbound(rec)
@@ -1451,10 +1450,9 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					if owner, _, _ := leaseCtrl.Status(); owner {
 						if lost, gen, reason := leaseCtrl.Renew(connCtx); lost {
 							leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
+							rec.Session.InterruptActivePlayback("playback_lease_lost")
 							if proactiveSched != nil {
 								proactiveSched.InterruptActive(connCtx, "playback_lease_lost")
-							} else {
-								rec.Session.InterruptActivePlayback("playback_lease_lost")
 							}
 							emitLeaseStatus(rec, false, gen, reason)
 							_ = flushOutbound(rec)
@@ -1814,10 +1812,9 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				case voiceproto.PlaybackClaimActionRelease:
 					gen, _ := leaseCtrl.Release(connCtx)
 					leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
+					rec.Session.InterruptActivePlayback("playback_lease_released")
 					if proactiveSched != nil {
 						proactiveSched.InterruptActive(connCtx, "playback_lease_released")
-					} else {
-						rec.Session.InterruptActivePlayback("playback_lease_released")
 					}
 					emitLeaseStatus(rec, false, gen, "released")
 				}
@@ -1983,10 +1980,9 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					if hidden {
 						if gen, released := leaseCtrl.Release(connCtx); released {
 							leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
+							rec.Session.InterruptActivePlayback("page_hidden")
 							if proactiveSched != nil {
 								proactiveSched.InterruptActive(connCtx, "page_hidden")
-							} else {
-								rec.Session.InterruptActivePlayback("page_hidden")
 							}
 							emitLeaseStatus(rec, false, gen, "released")
 						}

@@ -322,10 +322,10 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 		return false
 	}
 
-	// Gate 4 & 6: session visibility, presence, audio_ready, fresh heartbeat,
-	// and foreground clear >= 1.5s (with hesitation blocking clear).
+	// Gate 4 & 6: session capability, visibility, presence, audio_ready, fresh
+	// heartbeat, and foreground clear >= 1.5s (with hesitation blocking clear).
 	fg := s.rec.Session.ProactiveForegroundSnapshot()
-	if !fg.Connected || !fg.Visible || !fg.AudioReady || fg.Presence != voiceproto.PresenceActive {
+	if !fg.Connected || !fg.ProactiveGranted || !fg.Visible || !fg.AudioReady || fg.Presence != voiceproto.PresenceActive {
 		return false
 	}
 	if !fg.LastActivity.IsZero() && now.Sub(fg.LastActivity) > s.leaseTTL {
@@ -426,6 +426,9 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 			// Re-verify all eligibility + live source access immediately before
 			// committing ClaimForSpeech and releasing frames.
 			if !s.isExperimentEnabled() {
+				return store.ErrVoiceProactiveNotClaimable
+			}
+			if liveFG := s.rec.Session.ProactiveForegroundSnapshot(); !liveFG.Connected || !liveFG.ProactiveGranted {
 				return store.ErrVoiceProactiveNotClaimable
 			}
 			livePrefs, pErr := s.store.GetPreferences(callCtx, s.userID)
@@ -564,7 +567,7 @@ func (s *ProactiveScheduler) InterruptActive(ctx context.Context, reason string)
 	}
 	uid, attID, leaseGen := s.clearActive()
 
-	s.rec.Session.InterruptActivePlayback(reason)
+	s.rec.Session.CancelProactiveSpeech(reason)
 	if uid != "" {
 		s.settleAttempt(ctx, uid, attID, leaseGen, false)
 	}
@@ -619,9 +622,10 @@ func (s *ProactiveScheduler) HandleWake(ctx context.Context, evt ProactiveWakeEv
 				s.InterruptActive(ctx, "proactive_topic_closed")
 			}
 		} else if evt.TopicState == store.VoiceProactiveTopicResolved || evt.TopicState == store.VoiceProactiveTopicSuperseded {
-			// Cancel any in-flight synthesis if a queued topic was resolved or
-			// superseded before playback frames were released.
-			s.rec.Session.InterruptActivePlayback("proactive_topic_closed")
+			// Cancel only in-flight proactive synthesis if a queued topic was
+			// resolved or superseded before playback frames were released,
+			// leaving normal foreground replies untouched.
+			s.rec.Session.CancelProactiveSpeech("proactive_topic_closed")
 		}
 	}
 }

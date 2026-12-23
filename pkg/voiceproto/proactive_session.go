@@ -192,6 +192,39 @@ func (s *Session) EmitProactiveDigest(digest ProactiveDigestMessage) error {
 	return err
 }
 
+// CancelProactiveSpeech cancels only an in-flight proactive synthesis or an
+// active proactive playback stream (PlaybackKindProactiveUpdate /
+// PlaybackKindProactiveDigest), leaving normal foreground replies, receipts,
+// and cues untouched.
+func (s *Session) CancelProactiveSpeech(reason string) {
+	s.mu.Lock()
+	isProactivePlayback := s.activePlayback != nil &&
+		(s.activePlayback.Kind == PlaybackKindProactiveUpdate || s.activePlayback.Kind == PlaybackKindProactiveDigest)
+	if !s.activeProactiveSynth && !isProactivePlayback {
+		s.mu.Unlock()
+		return
+	}
+	s.outputFence++
+	if s.activeProactiveSynth {
+		s.cancelInFlightSynthLocked()
+	}
+	if isProactivePlayback {
+		s.stopActivePlaybackLocked(stopPlaybackOptions{
+			emitCancel:     true,
+			cancelMessage:  reason,
+			timelineDetail: reason,
+			replyState:     CardPlaybackInterrupted,
+			hasRemainder:   false,
+			emitCard:       false,
+		})
+	}
+	notify := s.onOutboundReady
+	s.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
+}
+
 // SpeakProactiveUpdate runs the tool-free verified speech path for a single
 // proactive update:
 //  1. Synthesizes speech with SynthesisPurposeProactiveUpdate through
@@ -218,9 +251,11 @@ func (s *Session) SpeakProactiveUpdate(
 	}
 	startEpoch := s.epoch
 	startFence := s.outputFence
+	s.activeProactiveSynth = true
 
 	synthCtx := WithSynthesisPurpose(ctx, SynthesisPurposeProactiveUpdate)
 	frames, transcript, checked, err := s.synthesizeVerifiedLocked(synthCtx, refID, rendition.Spoken, 3, true)
+	s.activeProactiveSynth = false
 	if errors.Is(err, errPlaybackSuperseded) {
 		provider := s.provider
 		s.mu.Unlock()

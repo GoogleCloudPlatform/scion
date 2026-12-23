@@ -276,4 +276,24 @@ func TestVoiceProactiveStore_AbandonCatchUpPruneAndTouchLastSeen(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1), permAfter.Revision, "TouchDeviceLastSeen must not bump revision")
 	require.Equal(t, later, permAfter.LastSeenAt.UTC())
+
+	// MarkUpdateCardOnly on a claiming row settles both update.AttemptState and
+	// the matching voice_playback_attempts row to interrupted.
+	uCard := seedPendingUpdate(t, ps, ownerID, now)
+	claimCard, err := ps.ClaimForSpeech(ctx, store.VoiceProactiveSpeechClaimInput{
+		OwnerUserID:     ownerID,
+		UpdateID:        uCard.ID,
+		DeviceID:        deviceID,
+		LeaseGeneration: lease.Generation,
+		Now:             now,
+	})
+	require.NoError(t, err)
+	cardOnly, err := ps.MarkUpdateCardOnly(ctx, ownerID, uCard.ID, now.Add(time.Second))
+	require.NoError(t, err)
+	require.Equal(t, store.VoiceProactiveStatusCardOnly, cardOnly.DeliveryStatus)
+	require.Equal(t, store.VoiceProactiveAttemptInterrupted, cardOnly.AttemptState)
+	attRow, err := client.VoicePlaybackAttempt.Get(ctx, uuid.MustParse(claimCard.AttemptID))
+	require.NoError(t, err)
+	require.Equal(t, voiceplaybackattempt.StateInterrupted, attRow.State)
+	require.NotNil(t, attRow.EndedAt)
 }
