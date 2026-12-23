@@ -45,8 +45,9 @@ func defaultTestAgents() []DirectoryAgent {
 func newConnectedSimSession(t *testing.T, clk *fakeClock) (*Session, *SimProvider, *SimDispatcher, uint64) {
 	t.Helper()
 	prov := NewSimProvider()
+	tprov := &transcriptProvider{SimProvider: prov, transcript: func(s string) string { return s }}
 	disp := NewSimDispatcher(defaultTestAgents())
-	sess := NewSession(prov, disp, SessionConfig{
+	sess := NewSession(tprov, disp, SessionConfig{
 		SessionID:          "vs_test_01",
 		CreditWindowFrames: DefaultCreditWindowFrames,
 		IdleTimeout:        30 * time.Second,

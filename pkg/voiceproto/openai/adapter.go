@@ -34,6 +34,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/util/ssrfclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
 // Compile-time checks that Adapter satisfies voiceproto.Provider,
@@ -1001,7 +1002,14 @@ func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format vo
 	}
 
 	// Configure tool-free audio-only synthesis session.
-	if err := a.writeJSONConn(synthCtx, conn, buildSynthesisSessionUpdate(a.cfg)); err != nil {
+	isOffer := voiceproto.SynthesisPurposeFromContext(ctx) == voiceproto.SynthesisPurposeOffer
+	sessionUpdate := buildSynthesisSessionUpdate(a.cfg)
+	promptText := text
+	if isOffer {
+		sessionUpdate = buildOfferSynthesisSessionUpdate(a.cfg)
+		promptText = speech.FormatOfferReadAloudPrompt(text)
+	}
+	if err := a.writeJSONConn(synthCtx, conn, sessionUpdate); err != nil {
 		return nil, "", fmt.Errorf("openai realtime: send synthesis session.update: %w", err)
 	}
 	for {
@@ -1027,7 +1035,7 @@ func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format vo
 			Type: "message",
 			Role: "user",
 			Content: []conversationContent{
-				{Type: "input_text", Text: text},
+				{Type: "input_text", Text: promptText},
 			},
 		},
 	}

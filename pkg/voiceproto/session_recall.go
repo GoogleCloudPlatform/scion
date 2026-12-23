@@ -265,11 +265,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		s.inFlightCancel = nil
 	}
 	if s.canEmitAudioLocked() && s.activePlayback == nil {
-		if s.catchupAfterNextTurn && s.pendingCountLocked() > 0 {
-			s.startCatchupOfferLocked(ctx)
-		} else {
-			s.maybeStartNextPendingReplyLocked(ctx)
-		}
+		s.drainOrOfferCatchupLocked(ctx)
 	}
 	s.mu.Unlock()
 	return nil

@@ -254,6 +254,7 @@ type Session struct {
 	maxQueuedBytes   int64
 	autoTurns        bool
 	autoTurnsAllowed bool
+	offerStatusV1    bool
 	runnerActive     bool
 	runnerEpoch      uint64
 	runnerToken      uint64
@@ -654,6 +655,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 
 	s.epoch++
 	s.autoTurns = s.autoTurnsAllowed && hello.HasCapability(CapabilityAutoTurns)
+	s.offerStatusV1 = hello.HasCapability(CapabilityOfferStatusV1)
 	s.connected = true
 	s.reconciled = true
 	s.lastActivity = s.clock()
@@ -758,6 +760,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		Reconciled:         true,
 		ResumeFromSeq:      resumeFromSeq,
 		AutoTurns:          s.autoTurns,
+		OfferStatusV1:      s.offerStatusV1,
 	}
 	if err := s.emitMessageLocked(ready); err != nil {
 		return SessionReadyMessage{}, err
@@ -1295,11 +1298,7 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		s.inFlightCancel = nil
 	}
 	if s.canEmitAudioLocked() && s.activePlayback == nil {
-		if s.catchupAfterNextTurn && s.pendingCountLocked() > 0 {
-			s.startCatchupOfferLocked(turnCtx)
-		} else {
-			s.maybeStartNextPendingReplyLocked(turnCtx)
-		}
+		s.drainOrOfferCatchupLocked(turnCtx)
 	}
 	s.mu.Unlock()
 	return nil
@@ -1626,27 +1625,29 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 			s.interruptedReplyID = ""
 			if intRec, ok := s.replies[intID]; ok && !intRec.Completed && !intRec.Dismissed {
 				intRec.AwaitExplicitSelection = true
-				offer := fmt.Sprintf("Would you like to hear the rest of the reply from %s in project %s?", intRec.Sender, intRec.Project)
-				_ = s.startPlaybackLocked(ctx, PlaybackKindRemainderOffer, []string{intID}, "remainder_"+intID, offer, 4)
+				offer := formatRemainderOfferText(intRec)
+				s.startOfferLocked(ctx, PlaybackKindRemainderOffer, []string{intID}, "remainder_"+intID, offer, 4)
 				return nil
 			}
 		}
 
-		// After a new user request completes following return from away, offer catch-up.
-		if finishedKind == PlaybackKindReceipt && s.catchupAfterNextTurn && s.pendingCountLocked() > 0 && s.canEmitAudioLocked() {
-			s.startCatchupOfferLocked(ctx)
-			return nil
-		}
-
-		// For offer playbacks, wait for explicit user action rather than auto-playing
-		// queued items. Otherwise, play next eligible queued reply if present and quiet.
-		if finishedKind != PlaybackKindCatchupOffer && finishedKind != PlaybackKindRemainderOffer && s.canEmitAudioLocked() {
+		// Prioritize eligible fresh replies over optional catch-up offers, and
+		// drain eligible fresh replies after offer completion as well (backlog
+		// items remain held by AwaitExplicitSelection).
+		if s.canEmitAudioLocked() {
 			if finishedLocalFallback {
 				// The spoken fallback already marked the transition; play the
 				// next reply directly without an extra arrival cue.
 				if rec := s.nextPlayableReplyLocked(); rec != nil && s.activePlayback == nil && s.activeSynthID == 0 {
+					if s.catchupAfterNextTurn && s.awaitingSelectionCountLocked() == 0 {
+						s.catchupAfterNextTurn = false
+					}
 					s.playReplyLocked(ctx, rec)
+					return nil
 				}
+			}
+			if finishedKind == PlaybackKindReceipt || finishedKind == PlaybackKindReply {
+				s.drainOrOfferCatchupLocked(ctx)
 				return nil
 			}
 			s.maybeStartNextPendingReplyLocked(ctx)
@@ -2052,6 +2053,7 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 		s.emitErrorLocked(ErrCodeSpeechFailed, "speech synthesis failed", true, "")
 		s.emitReplyCardLocked(rec)
 		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, rec.MessageID, "", "speech_synthesis_failed")
+		s.maybeTriggerDeferredCatchupLocked(ctx)
 		return
 	}
 	if len(cueFrames) > 0 {
@@ -2067,6 +2069,7 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 			rec.CardPreserved = true
 			s.emitReplyCardLocked(rec)
 			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, rec.MessageID, "", string(reason))
+			s.maybeTriggerDeferredCatchupLocked(ctx)
 			return
 		}
 	}
@@ -2076,6 +2079,7 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 		s.emitErrorLocked(ErrCodeSpeechFailed, "speech synthesis failed", true, "")
 		s.emitReplyCardLocked(rec)
 		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, rec.MessageID, "", "speech_synthesis_failed")
+		s.maybeTriggerDeferredCatchupLocked(ctx)
 		return
 	}
 	rec.PlaybackState = CardPlaybackPlaying
@@ -2084,30 +2088,6 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 
 func (s *Session) playReplyLocked(ctx context.Context, rec *ReplyRecord) {
 	s.playReplyWithCueLocked(ctx, rec, "")
-}
-
-func (s *Session) startCatchupOfferLocked(ctx context.Context) {
-	if !s.canEmitAudioLocked() || s.activePlayback != nil {
-		return
-	}
-	s.catchupAfterNextTurn = false
-	s.catchupOffered = true
-	pending := s.pendingCountLocked()
-	if pending == 0 {
-		return
-	}
-	ids := make([]string, 0, pending)
-	for _, id := range s.pendingOrder {
-		if rec, ok := s.replies[id]; ok && !rec.Completed && !rec.Dismissed {
-			rec.AwaitExplicitSelection = true
-			ids = append(ids, id)
-		}
-	}
-	text := fmt.Sprintf("You have %d pending reply waiting. Would you like to hear it now?", pending)
-	if pending > 1 {
-		text = fmt.Sprintf("You have %d pending replies waiting. Would you like to catch up now?", pending)
-	}
-	_ = s.startPlaybackLocked(ctx, PlaybackKindCatchupOffer, ids, "catchup_offer", text, 4)
 }
 
 func (s *Session) maybeStartNextPendingReplyLocked(ctx context.Context) {
@@ -2227,6 +2207,10 @@ func (s *Session) beginPlaybackWithFramesLocked(kind PlaybackKind, messageIDs []
 	if s.feedCorrelation {
 		captionMsg.RequestID = corr.RequestID
 		captionMsg.UtteranceID = corr.UtteranceID
+	}
+	if s.offerStatusV1 && (kind == PlaybackKindCatchupOffer || kind == PlaybackKindRemainderOffer) {
+		captionMsg.OfferKind = kind
+		captionMsg.MessageIDs = slices.Clone(pb.MessageIDs)
 	}
 	if err := s.emitMessageLocked(captionMsg); err != nil {
 		return err
