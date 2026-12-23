@@ -202,6 +202,7 @@ type HookStore struct {
 	OnResolveSkillVersion                              func(ctx context.Context, skillID, constraint string) (*store.SkillVersion, error)
 	OnRevokeAgentCredentialsByAgent                    func(ctx context.Context, agentID, revokedBy, reason string) (int, error)
 	OnRevokeAgentDelegationGrant                       func(ctx context.Context, id, revokedBy, reason, auditID string, at time.Time) (bool, error)
+	OnSetProjectAppResourceProvenance                  func(ctx context.Context, projectID string, items []store.AppResourceProvenance) error
 	OnSetSkillInjections                               func(ctx context.Context, scope, scopeID string, injections []store.SkillInjection, actorID string) error
 	OnSwapAutoSuspendRunIntent                         func(ctx context.Context, agentID string, intent store.RunIntent, clear bool) (store.RunIntent, time.Time, error)
 	OnClaimStalledSuspend                              func(ctx context.Context, agentID string, cond store.StalledSuspendCondition) (store.RunIntent, time.Time, time.Time, error)
@@ -1933,4 +1934,11 @@ func (h *HookStore) GetBrokerSettings(ctx context.Context, brokerID string) (*st
 		return h.OnGetBrokerSettings(ctx, brokerID)
 	}
 	return h.Store.GetBrokerSettings(ctx, brokerID)
+}
+
+func (h *HookStore) SetProjectAppResourceProvenance(ctx context.Context, projectID string, items []store.AppResourceProvenance) error {
+	if h.OnSetProjectAppResourceProvenance != nil && h.Fault.Active() {
+		return h.OnSetProjectAppResourceProvenance(ctx, projectID, items)
+	}
+	return h.Store.SetProjectAppResourceProvenance(ctx, projectID, items)
 }

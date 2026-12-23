@@ -28,47 +28,11 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectbundle"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
-
-type attachFaultStore struct {
-	store.Store
-	fault               *storeFaultSwitch
-	failOnCreate        bool
-	failOnHookCreate    bool
-	failOnProjectUpdate bool
-	failOnProvSet       bool
-}
-
-func (f *attachFaultStore) CreateSkill(ctx context.Context, skill *store.Skill) error {
-	if f.fault.Active() && f.failOnCreate {
-		return errors.New("injected skill create failure")
-	}
-	return f.Store.CreateSkill(ctx, skill)
-}
-
-func (f *attachFaultStore) CreateProjectPreStartHook(ctx context.Context, hook *store.ProjectPreStartHook) (*store.ProjectPreStartHook, error) {
-	if f.fault.Active() && f.failOnHookCreate {
-		return nil, errors.New("injected pre-start hook create failure")
-	}
-	return f.Store.CreateProjectPreStartHook(ctx, hook)
-}
-
-func (f *attachFaultStore) UpdateProject(ctx context.Context, project *store.Project) error {
-	if f.fault.Active() && f.failOnProjectUpdate {
-		return errors.New("injected project settings update failure")
-	}
-	return f.Store.UpdateProject(ctx, project)
-}
-
-func (f *attachFaultStore) SetProjectAppResourceProvenance(ctx context.Context, projectID string, items []store.AppResourceProvenance) error {
-	if f.fault.Active() && f.failOnProvSet {
-		return errors.New("injected provenance set failure")
-	}
-	return f.Store.SetProjectAppResourceProvenance(ctx, projectID, items)
-}
 
 func setupAttachTestServer(t *testing.T, workstation bool, appFiles map[string][]byte) (*Server, store.Store, *fakeRemoteBundleGitHub, *store.Project) {
 	t.Helper()
@@ -535,12 +499,12 @@ func TestProjectApp_Attach_P12579(t *testing.T) {
 	})
 
 	t.Run("MidApplyFailureBeforeAndAfterReplace", func(t *testing.T) {
-		makeFaultServer := func(t *testing.T) (*Server, store.Store, *attachFaultStore, *storeFaultSwitch, *store.Project) {
+		makeFaultServer := func(t *testing.T) (*Server, store.Store, *hubstorefakes.HookStore, *storeFaultSwitch, *store.Project) {
 			t.Helper()
 			t.Setenv("HOME", t.TempDir())
 			srv, st := testServer(t)
-			wrap, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *attachFaultStore {
-				return &attachFaultStore{Store: inner, fault: f}
+			wrap, fault := installStoreFault(t, srv, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+				return &hubstorefakes.HookStore{Store: inner, Fault: f}
 			})
 			stor, err := storage.NewLocal(storage.Config{LocalPath: t.TempDir()})
 			if err != nil {
@@ -570,7 +534,9 @@ func TestProjectApp_Attach_P12579(t *testing.T) {
 		})
 		var dA ProjectAppUpgradeResponse
 		_ = json.Unmarshal(dryA.Body.Bytes(), &dA)
-		wrapA.failOnCreate = true
+		wrapA.OnCreateSkill = func(context.Context, *store.Skill) error {
+			return errors.New("injected skill create failure")
+		}
 		faultA.Arm()
 		failA := doRequest(t, srvA, http.MethodPost, "/api/v1/projects/"+projA.ID+"/app/attach", ProjectAppAttachRequest{
 			SourceURL: srcURL, ExpectedDigest: dA.SnapshotDigest, ExpectedSourceCommit: dA.SourceCommit,
@@ -600,7 +566,9 @@ func TestProjectApp_Attach_P12579(t *testing.T) {
 		})
 		var dB ProjectAppUpgradeResponse
 		_ = json.Unmarshal(dryB.Body.Bytes(), &dB)
-		wrapB.failOnProvSet = true
+		wrapB.OnSetProjectAppResourceProvenance = func(context.Context, string, []store.AppResourceProvenance) error {
+			return errors.New("injected provenance set failure")
+		}
 		faultB.Arm()
 		failB := doRequest(t, srvB, http.MethodPost, "/api/v1/projects/"+projB.ID+"/app/attach", ProjectAppAttachRequest{
 			SourceURL: srcURL, ExpectedDigest: dB.SnapshotDigest, ExpectedSourceCommit: dB.SourceCommit,
@@ -624,7 +592,9 @@ func TestProjectApp_Attach_P12579(t *testing.T) {
 		})
 		var dC ProjectAppUpgradeResponse
 		_ = json.Unmarshal(dryC.Body.Bytes(), &dC)
-		wrapC.failOnHookCreate = true
+		wrapC.OnCreateProjectPreStartHook = func(context.Context, *store.ProjectPreStartHook) (*store.ProjectPreStartHook, error) {
+			return nil, errors.New("injected pre-start hook create failure")
+		}
 		faultC.Arm()
 		failC := doRequest(t, srvC, http.MethodPost, "/api/v1/projects/"+projC.ID+"/app/attach", ProjectAppAttachRequest{
 			SourceURL: srcURL, ExpectedDigest: dC.SnapshotDigest, ExpectedSourceCommit: dC.SourceCommit,
@@ -653,7 +623,9 @@ func TestProjectApp_Attach_P12579(t *testing.T) {
 		})
 		var dD ProjectAppUpgradeResponse
 		_ = json.Unmarshal(dryD.Body.Bytes(), &dD)
-		wrapD.failOnProjectUpdate = true
+		wrapD.OnUpdateProject = func(context.Context, *store.Project) error {
+			return errors.New("injected project settings update failure")
+		}
 		faultD.Arm()
 		failD := doRequest(t, srvD, http.MethodPost, "/api/v1/projects/"+projD.ID+"/app/attach", ProjectAppAttachRequest{
 			SourceURL: srcURL, ExpectedDigest: dD.SnapshotDigest, ExpectedSourceCommit: dD.SourceCommit,
