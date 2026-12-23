@@ -2008,44 +2008,6 @@ export class VoiceController {
     this.notify();
   }
 
-  /**
-   * Explicitly stops an active grouped catch-up recap via session.cancel.
-   * Transitions the recap banner to "stopped" (never "paused") so Hide becomes
-   * available only once audio has stopped.
-   */
-  stopCatchupRecap(): void {
-    if (!this.catchupRecap) return;
-    if (
-      this.playbackActive &&
-      this.activePlaybackKind === 'catchup_recap' &&
-      this.activePlaybackGeneration >= 1
-    ) {
-      this.catchupRecap = {
-        ...this.catchupRecap,
-        status: 'stopped',
-      };
-      this.interruptPlayback('recap_explicit_stop');
-      return;
-    }
-    if (this.catchupRecap.status === 'playing') {
-      this.catchupRecap = {
-        ...this.catchupRecap,
-        status: 'stopped',
-      };
-      this.notify();
-    }
-  }
-
-  /**
-   * Hides the visual catch-up recap banner locally once audio is no longer
-   * playing. Never dismisses or acknowledges underlying source cards.
-   */
-  hideCatchupRecap(): void {
-    if (!this.catchupRecap || this.catchupRecap.status === 'playing') return;
-    this.catchupRecap = null;
-    this.notify();
-  }
-
   private isCaptureBlockingPlayback(): boolean {
     return this.micState === 'sending' || this.inputStartSent || (this.gate?.isOpen ?? false);
   }

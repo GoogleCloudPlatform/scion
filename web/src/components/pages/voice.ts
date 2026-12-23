@@ -1428,7 +1428,6 @@ export class ScionPageVoice extends LitElement {
     `;
   }
 
-
   private renderCardStatusLabel(
     card: ReplyCardMessage,
     isConnected: boolean,
@@ -1818,7 +1817,7 @@ export class ScionPageVoice extends LitElement {
   }
 
   private renderUnifiedFeed(): TemplateResult {
-    const { hydration, historyHydration, connectionState, feedItems, replyCards, catchupRecap } =
+    const { hydration, historyHydration, connectionState, feedItems, catchupRecap } =
       this.voiceState;
     if (feedItems.length === 0 && !catchupRecap) {
       if (hydration === 'loading' || historyHydration === 'loading') {
