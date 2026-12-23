@@ -368,6 +368,10 @@ export interface VoiceControllerState {
   readonly sessionId: string | null;
   readonly epoch: number;
   readonly playbackActive: boolean;
+  /** Active playback stream identifier when playbackActive is true, else null. */
+  readonly activePlaybackId?: string | null;
+  /** Playback stream id associated with each recall utterance_id. */
+  readonly utterancePlaybackIds?: Readonly<Record<string, string>>;
   readonly error: VoiceErrorBanner | null;
   readonly replyCards: readonly ReplyCardMessage[];
   /** Pending-backlog hydration status: distinguishes loading / true empty / error. */
@@ -636,6 +640,7 @@ export class VoiceController {
   private feedOrderCounter = 1;
   private captions: VoiceCaptionEntry[] = [];
   private answerSources: Record<string, VoiceAnswerSourceRecord> = {};
+  private utterancePlaybackIds: Record<string, string> = {};
   private checkingTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Utterance IDs whose in-flight checking lookups were superseded by user interruption. */
   private supersededLookupUtteranceIds = new Set<string>();
@@ -960,6 +965,8 @@ export class VoiceController {
       sessionId: this.wsClient.currentSessionId,
       epoch: this.wsClient.currentEpoch,
       playbackActive: this.playbackActive,
+      activePlaybackId: this.playbackActive ? this.activePlaybackId : null,
+      utterancePlaybackIds: this.utterancePlaybackIds,
       midSpeechUnderruns: this.midSpeechUnderruns,
       playbackMetrics: this.playbackMetricsSnapshot(),
       inputMeter: this.inputMeterView,
@@ -1176,6 +1183,18 @@ export class VoiceController {
       clearTimeout(prevTimer);
       this.checkingTimers.delete(msg.utterance_id);
     }
+    if (
+      msg.state !== 'checking' &&
+      this.playbackActive &&
+      this.activePlaybackId &&
+      this.activePlaybackKind !== 'reply' &&
+      !this.utterancePlaybackIds[msg.utterance_id]
+    ) {
+      this.utterancePlaybackIds = {
+        ...this.utterancePlaybackIds,
+        [msg.utterance_id]: this.activePlaybackId,
+      };
+    }
     this.answerSources = {
       ...this.answerSources,
       [msg.utterance_id]: {
@@ -1248,6 +1267,7 @@ export class VoiceController {
     this.checkingTimers.clear();
     this.supersededLookupUtteranceIds.clear();
     this.answerSources = {};
+    this.utterancePlaybackIds = {};
     this.focusedMessageId = null;
     this.focusNotice = null;
     this.askUpdates = {};
@@ -1864,20 +1884,26 @@ export class VoiceController {
 
   /**
    * Card-local Stop: interrupts ONLY this reply card's playback (or an active
-   * exact-read playback targeting this card). Never dismisses queued cards,
-   * never aborts unrelated recall lookups, and never changes microphone state.
+   * exact-read playback whose playback_id matches the current activePlaybackId).
+   * Never interrupts unrelated playback, never dismisses queued cards, never aborts
+   * unrelated recall lookups, and never changes microphone state.
    */
   stopCardPlayback(
     messageId: string,
     reason = 'user_stop',
-    options?: { isFullReadTarget?: boolean }
+    options?: { exactReadPlaybackId?: string | null }
   ): void {
     let changed = false;
     const isCardReplyPlayback =
       this.playbackActive &&
       this.activePlaybackKind === 'reply' &&
       this.activePlaybackMessageIds.includes(messageId);
-    const isExactReadPlayback = Boolean(this.playbackActive && options?.isFullReadTarget);
+    const isExactReadPlayback = Boolean(
+      this.playbackActive &&
+      this.activePlaybackId &&
+      options?.exactReadPlaybackId &&
+      this.activePlaybackId === options.exactReadPlaybackId
+    );
     if (isCardReplyPlayback || isExactReadPlayback) {
       this.interruptPlayback(reason, false);
       changed = true;
@@ -5557,6 +5583,22 @@ export class VoiceController {
       }
     }
 
+    if (msg.speaker === 'assistant' && msg.utterance_id) {
+      const boundPlaybackId =
+        msg.playback_id ??
+        (this.playbackActive &&
+        this.activePlaybackId &&
+        this.activePlaybackKind !== 'reply' &&
+        !this.utterancePlaybackIds[msg.utterance_id]
+          ? this.activePlaybackId
+          : undefined);
+      if (boundPlaybackId && this.utterancePlaybackIds[msg.utterance_id] !== boundPlaybackId) {
+        this.utterancePlaybackIds = {
+          ...this.utterancePlaybackIds,
+          [msg.utterance_id]: boundPlaybackId,
+        };
+      }
+    }
     const idx = this.captions.findIndex((c) => c.spanId === msg.span_id);
     const prev = idx >= 0 ? this.captions[idx] : undefined;
     if (!this.captionMeta[msg.span_id]) {

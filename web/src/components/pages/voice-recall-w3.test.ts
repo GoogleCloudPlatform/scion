@@ -722,6 +722,120 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
     expect(cancels).toHaveLength(1);
   });
 
+  it('does not show "Playing original" or Stop on an older completed exact-read card when another card plays, and stopping card B only stops card B', async () => {
+    const { el, ctrl, sock } = await mount();
+    const oldBody = 'Older completed exact read body.';
+    const newBody = 'Newer reply currently playing.';
+
+    // 1. Card A has a completed exact read on pb_old.
+    sock.receive({
+      type: 'reply.card',
+      message_id: 'msg_old',
+      sender: 'designer',
+      project: 'alpha',
+      summary: oldBody,
+      arrival_seq: 1,
+      playback_state: 'completed',
+    });
+    sock.receive({
+      type: 'playback.start',
+      playback_id: 'pb_old',
+      stream_id: 1,
+      generation: 1,
+      kind: 'clarification',
+      audio: defaultAudioFormat(),
+      start_seq: 1,
+    });
+    sock.receive({
+      type: 'answer.source',
+      utterance_id: 'utt_old',
+      state: 'verified',
+      answer_kind: 'recall',
+      as_of: '2026-12-22T22:41:00Z',
+      sources: [
+        {
+          ref: 's_old',
+          kind: 'reply',
+          label: 'Designer · Alpha',
+          recorded_at: '2026-12-22T22:10:00Z',
+          card_ref: { message_id: 'msg_old', kind: 'reply' },
+        },
+      ],
+    });
+    sock.receive({
+      type: 'caption.update',
+      speaker: 'assistant',
+      span_id: 'sp_old',
+      seq: 1,
+      text: oldBody,
+      final: true,
+      utterance_id: 'utt_old',
+    });
+    sock.receive({
+      type: 'playback.end',
+      playback_id: 'pb_old',
+      generation: 1,
+      reason: 'generated',
+      last_sent_seq: 0,
+    });
+    await el.updateComplete;
+
+    // 2. Card B arrives and starts reply playback on pb_new.
+    sock.receive({
+      type: 'reply.card',
+      message_id: 'msg_new',
+      sender: 'reviewer',
+      project: 'beta',
+      summary: newBody,
+      arrival_seq: 2,
+      playback_state: 'playing',
+    });
+    sock.receive({
+      type: 'playback.start',
+      playback_id: 'pb_new',
+      stream_id: 2,
+      generation: 2,
+      message_ids: ['msg_new'],
+      kind: 'reply',
+      audio: defaultAudioFormat(),
+      start_seq: 1,
+    });
+    await el.updateComplete;
+
+    const root = el.shadowRoot!;
+    const cardA = root.querySelector<HTMLElement>('[data-reply-card="msg_old"]')!;
+    const cardB = root.querySelector<HTMLElement>('[data-reply-card="msg_new"]')!;
+
+    // Card A must NOT show "Playing original" or a Stop button.
+    expect(cardA.querySelector('[data-playback-transcript="source"]')?.textContent?.trim()).toBe(
+      'Original transcript'
+    );
+    expect(cardA.querySelector('[data-reply-stop-button="msg_old"]')).toBeNull();
+
+    // Direct call with stale exact-read playback_id must NOT interrupt Card B's playback.
+    ctrl.stopCardPlayback('msg_old', 'user_stop', { exactReadPlaybackId: 'pb_old' });
+    expect(ctrl.getState().playbackActive).toBe(true);
+    expect(ctrl.getState().activePlaybackId).toBe('pb_new');
+    expect(
+      sock.sent
+        .map((raw) => JSON.parse(raw) as { type: string })
+        .filter((m) => m.type === 'session.cancel')
+    ).toHaveLength(0);
+
+    // Card B has its own Stop button which stops ONLY pb_new.
+    const stopB = cardB.querySelector<HTMLButtonElement>('[data-reply-stop-button="msg_new"]')!;
+    expect(stopB).not.toBeNull();
+    stopB.click();
+    await el.updateComplete;
+
+    expect(ctrl.getState().playbackActive).toBe(false);
+    const cancels = sock.sent
+      .map((raw) => JSON.parse(raw) as { type: string; playback_id?: string })
+      .filter((m) => m.type === 'session.cancel');
+    expect(cancels).toHaveLength(1);
+    expect(cancels[0]?.playback_id).toBe('pb_new');
+  });
+
   it('gates follow-up focus UI on recall_focus_v1, uses "Use for follow-up" / "Using this reply" + Clear copy, and shows polite refusal notice on focus_unavailable', async () => {
     // Mixed-version: without recall_focus_v1 echoed, no control renders and nothing is sent.
     const noCap = await mount();
