@@ -45,13 +45,16 @@ const (
 // /api/v1/admin/voice. Never stores raw secret values or arbitrary custom
 // endpoints (custom endpoint overrides remain deploy-time operator-only).
 type VoiceSettings struct {
-	Provider            string `json:"provider,omitempty"`
-	GeminiModel         string `json:"gemini_model,omitempty"`
-	GeminiVoice         string `json:"gemini_voice,omitempty"`
-	GeminiCredentialRef string `json:"gemini_credential_ref,omitempty"`
-	OpenAIModel         string `json:"openai_model,omitempty"`
-	OpenAIVoice         string `json:"openai_voice,omitempty"`
-	CredentialVersion   int64  `json:"credential_version,omitempty"`
+	Provider                 string `json:"provider,omitempty"`
+	GeminiModel              string `json:"gemini_model,omitempty"`
+	GeminiVoice              string `json:"gemini_voice,omitempty"`
+	GeminiCredentialRef      string `json:"gemini_credential_ref,omitempty"`
+	OpenAIModel              string `json:"openai_model,omitempty"`
+	OpenAIVoice              string `json:"openai_voice,omitempty"`
+	ReplyRendererProvider    string `json:"reply_renderer_provider,omitempty"`
+	ReplyRendererGeminiModel string `json:"reply_renderer_gemini_model,omitempty"`
+	ReplyRendererOpenAIModel string `json:"reply_renderer_openai_model,omitempty"`
+	CredentialVersion        int64  `json:"credential_version,omitempty"`
 }
 
 // DefaultVoiceSettings returns the fail-closed zero configuration.
@@ -148,13 +151,16 @@ func IsValidVoiceID(id string) bool {
 // reference identifier rules.
 func (s VoiceSettings) Validate() (VoiceSettings, error) {
 	out := VoiceSettings{
-		Provider:            strings.ToLower(strings.TrimSpace(s.Provider)),
-		GeminiModel:         strings.TrimSpace(s.GeminiModel),
-		GeminiVoice:         strings.Trim(s.GeminiVoice, " "),
-		GeminiCredentialRef: strings.TrimSpace(s.GeminiCredentialRef),
-		OpenAIModel:         strings.TrimSpace(s.OpenAIModel),
-		OpenAIVoice:         strings.Trim(s.OpenAIVoice, " "),
-		CredentialVersion:   s.CredentialVersion,
+		Provider:                 strings.ToLower(strings.TrimSpace(s.Provider)),
+		GeminiModel:              strings.TrimSpace(s.GeminiModel),
+		GeminiVoice:              strings.Trim(s.GeminiVoice, " "),
+		GeminiCredentialRef:      strings.TrimSpace(s.GeminiCredentialRef),
+		OpenAIModel:              strings.TrimSpace(s.OpenAIModel),
+		OpenAIVoice:              strings.Trim(s.OpenAIVoice, " "),
+		ReplyRendererProvider:    strings.ToLower(strings.TrimSpace(s.ReplyRendererProvider)),
+		ReplyRendererGeminiModel: strings.TrimSpace(s.ReplyRendererGeminiModel),
+		ReplyRendererOpenAIModel: strings.TrimSpace(s.ReplyRendererOpenAIModel),
+		CredentialVersion:        s.CredentialVersion,
 	}
 	if out.CredentialVersion < 0 {
 		return VoiceSettings{}, fmt.Errorf("invalid credential_version: must be non-negative")
@@ -182,6 +188,18 @@ func (s VoiceSettings) Validate() (VoiceSettings, error) {
 	}
 	if out.OpenAIVoice != "" && !IsValidVoiceID(out.OpenAIVoice) {
 		return VoiceSettings{}, fmt.Errorf("invalid openai_voice %q: must be 1-%d ASCII identifier characters [A-Za-z0-9._-]", out.OpenAIVoice, VoiceMaxVoiceIDLength)
+	}
+	switch out.ReplyRendererProvider {
+	case VoiceProviderUnconfigured, VoiceProviderGemini, VoiceProviderOpenAI:
+		// valid closed allowlist
+	default:
+		return VoiceSettings{}, fmt.Errorf("reply_renderer_provider %q is not supported; allowed values are \"\" (unconfigured), \"gemini\", or \"openai\"", out.ReplyRendererProvider)
+	}
+	if out.ReplyRendererGeminiModel != "" && !IsValidVoiceModel(out.ReplyRendererGeminiModel) {
+		return VoiceSettings{}, fmt.Errorf("invalid reply_renderer_gemini_model %q: must be 1-%d ASCII identifier characters [A-Za-z0-9._:-]", out.ReplyRendererGeminiModel, VoiceMaxModelLength)
+	}
+	if out.ReplyRendererOpenAIModel != "" && !IsValidVoiceModel(out.ReplyRendererOpenAIModel) {
+		return VoiceSettings{}, fmt.Errorf("invalid reply_renderer_openai_model %q: must be 1-%d ASCII identifier characters [A-Za-z0-9._:-]", out.ReplyRendererOpenAIModel, VoiceMaxModelLength)
 	}
 	return out, nil
 }
@@ -226,6 +244,18 @@ func voiceSchema() map[string]interface{} {
 			"openai_voice": map[string]interface{}{
 				"type":      "string",
 				"maxLength": VoiceMaxVoiceIDLength,
+			},
+			"reply_renderer_provider": map[string]interface{}{
+				"type": "string",
+				"enum": []interface{}{"", "gemini", "openai"},
+			},
+			"reply_renderer_gemini_model": map[string]interface{}{
+				"type":      "string",
+				"maxLength": VoiceMaxModelLength,
+			},
+			"reply_renderer_openai_model": map[string]interface{}{
+				"type":      "string",
+				"maxLength": VoiceMaxModelLength,
 			},
 			"credential_version": map[string]interface{}{
 				"type":    "integer",

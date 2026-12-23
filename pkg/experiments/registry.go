@@ -699,6 +699,13 @@ const VoiceAutoTurnDetection = "hub.voice_auto_turn_detection"
 // declares the tool to the provider, and the read seam fails closed.
 const VoiceRecall = "hub.voice_recall"
 
+// VoiceReplyRenderer gates the optional, provider-neutral ReplyRenderer for
+// single linked agent replies in Voice Mode (ptone/scion#12447). Requires
+// hub.voice_mode to be enabled as well. Default off: while off, the Hub never
+// instantiates a ReplyRenderer, never negotiates reply_renderer_v1, and never
+// invokes any text-generation endpoint.
+const VoiceReplyRenderer = "hub.voice_reply_renderer"
+
 // ImageTagVersionDefault gates the version default of image_tag
 // (ptone/scion#6625): while it is on and image_tag is unset, a release
 // build of the hub (vX.Y.Z, vX.Y.Z-preview.N or vX.Y.Z-rc.N) applies its
@@ -2185,6 +2192,17 @@ var compiled = []Experiment{
 		Layers:      []Layer{LayerServer},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#12544",
+		Owner:       "voice-mode",
+		ReviewBy:    "2027-06-23",
+	},
+	{
+		Name:        VoiceReplyRenderer,
+		Title:       "Voice Mode reply renderer",
+		Description: "Enables an optional, separately configured text model to render spoken summaries of single linked agent replies in Voice Mode while keeping the full written reply intact (ptone/scion#12447). Requires `hub.voice_mode`. While off, the Hub never instantiates a reply renderer or invokes any text-generation endpoint.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#12447",
 		Owner:       "voice-mode",
 		ReviewBy:    "2027-06-23",
 	},
