@@ -69,6 +69,7 @@ type CommittedTurn struct {
 	StreamID    uint32
 	RequestID   string
 	TurnID      uint64
+	Trigger     InputTrigger
 	Reason      InputEndReason
 	Transcript  string
 	AudioFormat AudioFormat
@@ -204,6 +205,7 @@ func (s *Session) AdmitCommit(ctx context.Context, msg InputEndMessage) (AdmitRe
 		StreamID:    in.StreamID,
 		RequestID:   in.RequestID,
 		TurnID:      s.turnSeq,
+		Trigger:     in.Trigger,
 		Reason:      msg.Reason,
 		Transcript:  in.Transcript,
 		AudioFormat: in.AudioFormat,

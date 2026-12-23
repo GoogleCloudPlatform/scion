@@ -29,13 +29,16 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/providertest"
 )
 
 type mockOpenAIRoute struct {
-	targetHint  string
-	projectHint string
-	body        string
-	clarifyText string
+	targetHint      string
+	projectHint     string
+	body            string
+	clarifyText     string
+	inputTranscript string
+	evidenceMode    providertest.EvidenceMode
 }
 
 // mockOpenAIServer is a local offline fake OpenAI Realtime GA WebSocket server
@@ -46,6 +49,7 @@ type mockOpenAIServer struct {
 	mu                  sync.Mutex
 	payloadRoutes       map[string]mockOpenAIRoute // key = base64(first 8 bytes of PCM16)
 	defaultRoute        *mockOpenAIRoute
+	promptCapture       *providertest.PromptCapture
 	receiptTextOverride func(resp map[string]any) string
 	omitReceiptAudio    bool
 	failSynthesis       bool
@@ -58,12 +62,14 @@ type mockOpenAIServer struct {
 	closedConns         atomic.Int32
 	nextRespID          atomic.Int64
 	nextCallID          atomic.Int64
+	nextItemID          atomic.Int64
 }
 
 func newMockOpenAIServer(t *testing.T) *mockOpenAIServer {
 	t.Helper()
 	m := &mockOpenAIServer{
 		payloadRoutes: make(map[string]mockOpenAIRoute),
+		promptCapture: &providertest.PromptCapture{},
 	}
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	m.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -93,8 +99,9 @@ func newMockOpenAIServer(t *testing.T) *mockOpenAIServer {
 		var upd struct {
 			Type    string `json:"type"`
 			Session struct {
-				Tools []any `json:"tools"`
-				Audio struct {
+				Instructions string `json:"instructions"`
+				Tools        []any  `json:"tools"`
+				Audio        struct {
 					Input struct {
 						TurnDetection any `json:"turn_detection"`
 					} `json:"input"`
@@ -108,6 +115,9 @@ func newMockOpenAIServer(t *testing.T) *mockOpenAIServer {
 			return
 		}
 		isSynthConn := len(upd.Session.Tools) == 0
+		if !isSynthConn && upd.Session.Instructions != "" {
+			m.promptCapture.RecordSystemInstruction(upd.Session.Instructions)
+		}
 		m.mu.Lock()
 		if isSynthConn {
 			m.synthesisToolsSeen = append(m.synthesisToolsSeen, len(upd.Session.Tools))
@@ -139,6 +149,7 @@ func newMockOpenAIServer(t *testing.T) *mockOpenAIServer {
 			hasPendingOut    bool
 			hasCommittedPCM  bool
 			pendingSynthText string
+			committedItemID  string
 		)
 
 		for {
@@ -168,8 +179,10 @@ func newMockOpenAIServer(t *testing.T) *mockOpenAIServer {
 
 			case "input_audio_buffer.commit":
 				hasCommittedPCM = true
+				committedItemID = fmt.Sprintf("item_oa_%d", m.nextItemID.Add(1))
 				_ = conn.WriteJSON(map[string]any{
-					"type": "input_audio_buffer.committed",
+					"type":    "input_audio_buffer.committed",
+					"item_id": committedItemID,
 				})
 
 			case "conversation.item.create":
@@ -307,6 +320,14 @@ func newMockOpenAIServer(t *testing.T) *mockOpenAIServer {
 
 				if !matched {
 					route = mockOpenAIRoute{targetHint: "unknown-target", body: "unmatched"}
+				}
+
+				if route.evidenceMode == providertest.EvidenceBeforeTool && route.inputTranscript != "" && committedItemID != "" {
+					_ = conn.WriteJSON(map[string]any{
+						"type":       "conversation.item.input_audio_transcription.completed",
+						"item_id":    committedItemID,
+						"transcript": route.inputTranscript,
+					})
 				}
 
 				_ = conn.WriteJSON(map[string]any{

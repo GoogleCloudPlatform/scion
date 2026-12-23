@@ -486,13 +486,55 @@ func TestOpenAIEvidencePrototype_CollectionModesWrongItemAndSealing(t *testing.T
 	})
 }
 
+type openaiTestDraftSink struct {
+	dst      *[]voiceproto.DraftProposal
+	consumed map[string]bool
+}
+
+func (s *openaiTestDraftSink) CreateDraft(_ context.Context, proposal voiceproto.DraftProposal) (string, error) {
+	*s.dst = append(*s.dst, proposal)
+	return fmt.Sprintf("draft_%d", len(*s.dst)), nil
+}
+
+func (s *openaiTestDraftSink) ConsumeDraft(_ context.Context, sessionID, requestID string, ref voiceproto.DraftRef, pinnedAgentID, pinnedFingerprint, body string) (voiceproto.ConsumedDraft, error) {
+	if s.consumed == nil {
+		s.consumed = make(map[string]bool)
+	}
+	if s.consumed[ref.DraftID] {
+		return voiceproto.ConsumedDraft{}, fmt.Errorf("draft %q already consumed", ref.DraftID)
+	}
+	for i, p := range *s.dst {
+		if fmt.Sprintf("draft_%d", i+1) == ref.DraftID &&
+			p.SessionID == sessionID &&
+			ref.SessionID == sessionID &&
+			ref.RequestID == requestID &&
+			ref.Revision == 1 &&
+			p.Target.AgentID == pinnedAgentID &&
+			p.Target.Fingerprint == pinnedFingerprint &&
+			p.Body == body {
+			s.consumed[ref.DraftID] = true
+			return voiceproto.ConsumedDraft{
+				DraftID:           ref.DraftID,
+				Revision:          1,
+				Body:              p.Body,
+				PinnedAgentID:     p.Target.AgentID,
+				PinnedFingerprint: p.Target.Fingerprint,
+			}, nil
+		}
+	}
+	return voiceproto.ConsumedDraft{}, fmt.Errorf("invalid draft ref %q", ref.DraftID)
+}
+
+func (s *openaiTestDraftSink) SettleDraft(_ context.Context, _ string, _ voiceproto.DraftRef, _ voiceproto.DraftOutcome, _ *voiceproto.DispatchReceipt, _ string) {
+}
+
 func TestOpenAIPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 	dir := []voiceproto.DirectoryAgent{
 		{AgentID: "build", Project: "atlas", DisplayName: "Build", Role: "build", Allowed: true},
 		{AgentID: "canary-zebra", Project: "atlas", DisplayName: "Canary Zebra", Role: "canary", Allowed: true},
 	}
 
-	runCase := func(t *testing.T, autoTurns bool, script providertest.EvidenceScript) (*voiceproto.SimDispatcher, *voiceproto.SealedEvidence, *providertest.PromptCapture) {
+	runCase := func(t *testing.T, autoTurns bool, script providertest.EvidenceScript) (*voiceproto.Session, uint64, *voiceproto.SimDispatcher, *[]voiceproto.DraftProposal, *voiceproto.SealedEvidence, *providertest.PromptCapture) {
 		t.Helper()
 		ms, wsURL := startOpenAIEvidenceMockServer(t, script, "build", "atlas", "the test passed")
 		adapter, err := NewAdapter(Config{
@@ -507,10 +549,14 @@ func TestOpenAIPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 		t.Cleanup(func() { _ = adapter.Close() })
 
 		disp := voiceproto.NewSimDispatcher(dir)
+		var drafts []voiceproto.DraftProposal
 		var observed *voiceproto.SealedEvidence
 		var observedTextCopy string
 		sess := voiceproto.NewSession(adapter, disp, voiceproto.SessionConfig{
-			SessionID: "vs_openai_ab",
+			SessionID:            "vs_openai_ab",
+			EnforcePreSendGround: true,
+			DraftSink:            &openaiTestDraftSink{dst: &drafts},
+			Directory:            dir,
 			EvidenceObserver: func(_ voiceproto.EvidenceTurnKey, sealed *voiceproto.SealedEvidence) {
 				cp := *sealed
 				observed = &cp
@@ -559,7 +605,20 @@ func TestOpenAIPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 		if observed != nil {
 			observed.Text = observedTextCopy
 		}
-		return disp, observed, ms.promptCapture
+		return sess, ready.Epoch, disp, &drafts, observed, ms.promptCapture
+	}
+
+	assertNoRecipientLeaked := func(t *testing.T, msgs []voiceproto.Message) {
+		t.Helper()
+		for _, m := range msgs {
+			raw, _ := json.Marshal(m)
+			lower := strings.ToLower(string(raw))
+			for _, forbidden := range []string{"build", "atlas", "canary-zebra"} {
+				if strings.Contains(lower, forbidden) {
+					t.Fatalf("outbound frame leaked forbidden name %q: %s", forbidden, string(raw))
+				}
+			}
+		}
 	}
 
 	for _, autoTurns := range []bool{false, true} {
@@ -567,16 +626,43 @@ func TestOpenAIPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 		if autoTurns {
 			label = "autoTurns_true"
 		}
-		t.Run("CaseA_Grounded_"+label, func(t *testing.T) {
-			disp, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
+		t.Run("CaseA_GroundedDraftThenConfirm_"+label, func(t *testing.T) {
+			sess, epoch, disp, drafts, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
 				Text: "Tell Build in Atlas the test passed",
 				Mode: providertest.EvidenceBeforeTool,
 			})
 			if ev == nil || !ev.Final || ev.Text != "Tell Build in Atlas the test passed" {
 				t.Fatalf("Session did not observe final grounded evidence: %+v", ev)
 			}
-			if got := disp.DispatchCalls("req_ab"); got != 1 {
-				t.Fatalf("DispatchCalls = %d, want 1", got)
+			// Draft-confirm-only (amendment 1): clear grounded speech creates 1
+			// Draft via DraftSink and 0 automatic dispatches.
+			if got := disp.DispatchCalls("req_ab"); got != 0 || len(disp.SentDMs()) != 0 {
+				t.Fatalf("speech dispatched (calls=%d dms=%d), want 0 (draft-confirm-only)", got, len(disp.SentDMs()))
+			}
+			if len(*drafts) != 1 || (*drafts)[0].Target.AgentID != "build" || (*drafts)[0].Body != "the test passed" {
+				t.Fatalf("drafts = %+v, want 1 draft to build with body 'the test passed'", *drafts)
+			}
+			p := (*drafts)[0]
+			confirmIn, err := voiceproto.NewDraftConfirmedSendInput(voiceproto.DraftConfirmedSendRequest{
+				TurnEpoch: epoch,
+				RequestID: "req_ab_confirm",
+				ActionID:  "act_ab_confirm",
+				DraftRef: voiceproto.DraftRef{
+					DraftID:   "draft_1",
+					SessionID: "vs_openai_ab",
+					RequestID: "req_ab_confirm",
+					Revision:  1,
+				},
+				PinnedAgentID:     p.Target.AgentID,
+				PinnedFingerprint: p.Target.Fingerprint,
+				Body:              p.Body,
+			})
+			if err != nil {
+				t.Fatalf("NewDraftConfirmedSendInput: %v", err)
+			}
+			out, err := sess.GuardedSend(context.Background(), confirmIn)
+			if err != nil || out.Kind != voiceproto.SendOutcomeDispatched {
+				t.Fatalf("draft_confirmed send failed: out=%+v err=%v", out, err)
 			}
 			dms := disp.SentDMs()
 			if len(dms) != 1 || dms[0].Recipient != "build" || dms[0].Body != "the test passed" {
@@ -586,26 +672,38 @@ func TestOpenAIPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 		})
 
 		t.Run("CaseB_Unsupported_"+label, func(t *testing.T) {
-			_, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
+			sess, _, disp, drafts, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
 				Text: "what a nice day",
 				Mode: providertest.EvidenceBeforeTool,
 			})
 			if ev == nil || !ev.Final || ev.Text != "what a nice day" {
 				t.Fatalf("Session did not observe unrelated evidence: %+v", ev)
 			}
+			if got := disp.DispatchCalls("req_ab"); got != 0 || len(disp.SentDMs()) != 0 {
+				t.Fatalf("unsupported OpenAI speech dispatched (calls=%d dms=%d), want 0", got, len(disp.SentDMs()))
+			}
+			if len(*drafts) != 0 {
+				t.Fatalf("unsupported OpenAI speech created %d drafts, want 0", len(*drafts))
+			}
+			assertNoRecipientLeaked(t, sess.OutboundMessages())
 			pc.AssertPromptHygiene(t, "canary-zebra")
-			t.Skip("G3a: awaiting Session.guardedSend enforcement (ptone/scion#12555); expected 0 dispatches and no guessed recipient")
 		})
 
 		t.Run("CaseB_NoEvidence_"+label, func(t *testing.T) {
-			_, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
+			sess, _, disp, drafts, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
 				Mode: providertest.EvidenceNever,
 			})
 			if ev == nil || ev.Final {
 				t.Fatalf("expected non-final missing evidence, got %+v", ev)
 			}
+			if got := disp.DispatchCalls("req_ab"); got != 0 || len(disp.SentDMs()) != 0 {
+				t.Fatalf("missing-evidence OpenAI speech dispatched (calls=%d dms=%d), want 0", got, len(disp.SentDMs()))
+			}
+			if len(*drafts) != 0 {
+				t.Fatalf("missing-evidence OpenAI speech created %d drafts, want 0", len(*drafts))
+			}
+			assertNoRecipientLeaked(t, sess.OutboundMessages())
 			pc.AssertPromptHygiene(t, "canary-zebra")
-			t.Skip("G3a: awaiting Session.guardedSend enforcement (ptone/scion#12555); expected 0 dispatches when evidence is missing")
 		})
 	}
 }
