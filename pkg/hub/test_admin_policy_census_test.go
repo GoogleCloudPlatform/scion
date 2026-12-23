@@ -415,6 +415,8 @@ var viewAsMemberIdentityRebuildPolicy = map[string]viewAsMemberGate{
 	"decisions_profile.go:waitingOnYouTotal":                                      vamNotARequestGate("background worker; durable state must use real authority"),
 	"deps_artifactapps.go:revalidateDeferredAppViewer":                            vamNotARequestGate("background deferred app request dispatcher re-validating stored viewer authority via clamped AuthzService (no web session)"),
 	"deps_delegate.go:AuthorizeOwnerStandingForAgent":                             vamNotARequestGate("agent-to-delegate reply standing check evaluates non-caller owner user via AuthorizeUserToAgent (no web session)"),
+	"deps_voice.go:CheckAgentCanMessageUser":                                      vamNotARequestGate("agent-authenticated proactive eligibility/outbound check evaluates non-caller recipient user via AuthzService.CheckAccess (no web session)"),
+	"deps_voice.go:VerifyPendingDecision":                                         vamNotARequestGate("agent-authenticated proactive decision verification evaluates non-caller recipient user via AuthzService.CheckAccess (no web session)"),
 	"exec_container.go:ResolveExecContainer":                                      vamNotARequestGate("resolves exec container owner via clamped AuthzService, not a caller admin gate"),
 	"firecore_authority.go:resolveFireUser":                                       vamNotARequestGate("background trigger/schedule fire authority (no web session)"),
 	"firecore_notify.go:sendUserFireNotification":                                 vamNotARequestGate("background notify: evaluates the notification recipient user's live trigger.read, not a web session caller"),
