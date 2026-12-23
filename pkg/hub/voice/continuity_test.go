@@ -550,3 +550,204 @@ func TestVoiceContinuity_CrossUserIsolation_OnReconnect(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, store.VoiceSendIntentCommitted, gotA.Stage)
 }
+
+func TestVoiceContinuity_ReconcileNonDefinitiveDeniedRemainsUnresolved(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	contStore := entadapter.NewCompositeStore(client).VoiceContinuity()
+
+	userA := uuid.NewString()
+	cont, err := contStore.AttachOrCreateContinuation(ctx, userA, "", "vd_a", "hub-a", time.Hour)
+	require.NoError(t, err)
+
+	reqTransient := "req_transient_reconcile_deny"
+	_, err = contStore.CommitSendIntent(ctx, store.CommitSendIntentInput{
+		OwnerUserID:     userA,
+		ContinuationID:  cont.Continuation.ID,
+		RequestID:       reqTransient,
+		UtteranceID:     "utt_transient",
+		OwnerGeneration: 1,
+		ReconcileWindow: 30 * time.Second,
+	})
+	require.NoError(t, err)
+	_, won, err := contStore.ClaimIntentForDispatch(ctx, userA, reqTransient, 1, store.VoiceSendIntentTarget{AgentSlug: "atlas"})
+	require.NoError(t, err)
+	require.True(t, won)
+
+	hooks := &continuityHooks{store: contStore, state: &continuityState{}, clock: time.Now}
+
+	// Non-definitive Denied (e.g. standing recheck or transient reconcile error)
+	// must NOT mark a possibly-delivered intent terminally denied.
+	hooks.settleAfterReconcile(ctx, userA, voiceproto.DispatchReceipt{
+		RequestID: reqTransient,
+		Outcome:   voiceproto.ToolOutcomeDenied,
+		Reason:    "reconciliation denied",
+	})
+	afterTransient, err := contStore.GetSendIntent(ctx, userA, reqTransient)
+	require.NoError(t, err)
+	assert.Equal(t, store.VoiceSendIntentDispatching, afterTransient.Stage, "transient reconcile denial must leave intent unresolved")
+
+	// A later definitive Accepted reconcile can still settle the intent.
+	msgID := uuid.NewString()
+	hooks.settleAfterReconcile(ctx, userA, voiceproto.DispatchReceipt{
+		RequestID: reqTransient,
+		Outcome:   voiceproto.ToolOutcomeAccepted,
+		MessageID: msgID,
+		Recipient: "atlas",
+		Project:   "release",
+	})
+	afterAccepted, err := contStore.GetSendIntent(ctx, userA, reqTransient)
+	require.NoError(t, err)
+	assert.Equal(t, store.VoiceSendIntentAccepted, afterAccepted.Stage)
+	assert.Equal(t, msgID, afterAccepted.MessageID)
+
+	// Explicit delivery failure IS definitive and settles to terminal failed.
+	reqFailed := "req_explicit_delivery_failed"
+	_, err = contStore.CommitSendIntent(ctx, store.CommitSendIntentInput{
+		OwnerUserID:     userA,
+		ContinuationID:  cont.Continuation.ID,
+		RequestID:       reqFailed,
+		OwnerGeneration: 1,
+	})
+	require.NoError(t, err)
+	hooks.settleAfterReconcile(ctx, userA, voiceproto.DispatchReceipt{
+		RequestID: reqFailed,
+		Outcome:   voiceproto.ToolOutcomeDenied,
+		Recipient: "atlas",
+		Project:   "release",
+		Reason:    "message delivery to target agent failed",
+	})
+	afterFailed, err := contStore.GetSendIntent(ctx, userA, reqFailed)
+	require.NoError(t, err)
+	assert.Equal(t, store.VoiceSendIntentFailed, afterFailed.Stage)
+}
+
+func TestVoiceContinuity_RejectedCommitsLeaveNoOrphanIntents(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	contStore := entadapter.NewCompositeStore(client).VoiceContinuity()
+
+	// 1. Stale/invalid epoch on input.end(commit) must not leave an orphan committed row.
+	userStale := uuid.NewString()
+	deps := newContinuityTestDeps()
+	handlerStale := newContinuityTestHandler(deps, contStore, "hub-a", userStale, &continuityTestProvider{}, time.Now, false)
+	srvStale := httptest.NewServer(handlerStale)
+	defer srvStale.Close()
+
+	connStale, readyStale := dialContinuityWS(t, srvStale, userStale)
+	startMsg := voiceproto.InputStartMessage{
+		V:           voiceproto.ProtocolVersion,
+		Type:        voiceproto.TypeInputStart,
+		Epoch:       readyStale.Epoch,
+		UtteranceID: "utt_bad_epoch",
+		StreamID:    1,
+		Trigger:     voiceproto.TriggerPTT,
+		Audio:       voiceproto.DefaultAudioFormat(),
+	}
+	rawStart, err := voiceproto.MarshalMessage(startMsg)
+	require.NoError(t, err)
+	require.NoError(t, connStale.WriteMessage(websocket.TextMessage, rawStart))
+
+	badEnd := voiceproto.InputEndMessage{
+		V:           voiceproto.ProtocolVersion,
+		Type:        voiceproto.TypeInputEnd,
+		Epoch:       readyStale.Epoch + 99,
+		UtteranceID: "utt_bad_epoch",
+		StreamID:    1,
+		Disposition: voiceproto.InputDispositionCommit,
+		Reason:      voiceproto.InputEndEOF,
+	}
+	rawBadEnd, err := voiceproto.MarshalMessage(badEnd)
+	require.NoError(t, err)
+	require.NoError(t, connStale.WriteMessage(websocket.TextMessage, rawBadEnd))
+
+	_ = connStale.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, _, _ = connStale.ReadMessage()
+	_ = connStale.Close()
+
+	unresolvedStale, err := contStore.ListUnresolvedSendIntents(ctx, userStale, 32)
+	require.NoError(t, err)
+	assert.Empty(t, unresolvedStale, "stale-epoch commit must not leave an orphan committed intent")
+
+	// 2. AdmitRejectedBusy (turn queue full) must not leave an orphan committed row.
+	userBusy := uuid.NewString()
+	blockTurn := make(chan struct{})
+	turnStarted := make(chan struct{}, 1)
+	busyProv := &continuityTestProvider{
+		planFn: func(_ voiceproto.UtteranceRequest) voiceproto.ProviderPlan {
+			select {
+			case turnStarted <- struct{}{}:
+			default:
+			}
+			<-blockTurn
+			return voiceproto.ProviderPlan{DirectReply: "ok"}
+		},
+	}
+	handlerBusy := newContinuityTestHandler(deps, contStore, "hub-a", userBusy, busyProv, time.Now, false)
+	srvBusy := httptest.NewServer(handlerBusy)
+	defer srvBusy.Close()
+
+	connBusy, readyBusy := dialContinuityWS(t, srvBusy, userBusy)
+	// Turn 1 starts running and blocks inside PlanUtterance.
+	sendCommittedUtterance(t, connBusy, readyBusy.Epoch, "utt_busy_1", 1)
+	select {
+	case <-turnStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for turn 1 to enter PlanUtterance")
+	}
+	// Turn 2 fills the single legacy queued slot behind turn 1.
+	sendCommittedUtterance(t, connBusy, readyBusy.Epoch, "utt_busy_2", 2)
+	// Turn 3 exceeds the queue limit and is rejected with AdmitRejectedBusy.
+	sendCommittedUtterance(t, connBusy, readyBusy.Epoch, "utt_busy_3", 3)
+
+	var busyErrReqID string
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		_ = connBusy.SetReadDeadline(deadline)
+		mt, data, readErr := connBusy.ReadMessage()
+		require.NoError(t, readErr)
+		if mt != websocket.TextMessage {
+			continue
+		}
+		msg, uErr := voiceproto.UnmarshalMessage(data)
+		require.NoError(t, uErr)
+		if em, ok := msg.(voiceproto.SessionErrorMessage); ok && em.Stage == voiceproto.ErrorStageTurnBusy {
+			busyErrReqID = em.RequestID
+			break
+		}
+	}
+	require.NotEmpty(t, busyErrReqID, "expected turn_busy session.error for turn 3")
+
+	rejectedIntent, err := contStore.GetSendIntent(ctx, userBusy, busyErrReqID)
+	require.NoError(t, err)
+	assert.Equal(t, store.VoiceSendIntentDenied, rejectedIntent.Stage, "AdmitRejectedBusy must immediately settle its intent out of committed")
+	assert.Equal(t, "turn_queue_busy", rejectedIntent.OutcomeReason)
+
+	close(blockTurn)
+	_ = connBusy.Close()
+}
+
+func TestVoiceContinuity_ClaimForDispatch_NilStateSafe(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	contStore := entadapter.NewCompositeStore(client).VoiceContinuity()
+
+	userA := uuid.NewString()
+	cont, err := contStore.AttachOrCreateContinuation(ctx, userA, "", "vd_a", "hub-a", time.Hour)
+	require.NoError(t, err)
+	_, err = contStore.CommitSendIntent(ctx, store.CommitSendIntentInput{
+		OwnerUserID:     userA,
+		ContinuationID:  cont.Continuation.ID,
+		RequestID:       "req_nil_state",
+		OwnerGeneration: 1,
+	})
+	require.NoError(t, err)
+
+	hooks := &continuityHooks{store: contStore, state: nil}
+	won, err := hooks.claimForDispatch(ctx, userA, voiceproto.DispatchRequest{
+		RequestID:  "req_nil_state",
+		TargetHint: "atlas",
+	})
+	require.NoError(t, err)
+	assert.True(t, won)
+}

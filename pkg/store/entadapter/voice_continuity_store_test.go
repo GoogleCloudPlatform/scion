@@ -465,6 +465,10 @@ func TestVoiceContinuityStore_PlaybackAttempts_FencedAndReplayOffered(t *testing
 	replayIDs, err = st.ListReplayOfferedReplyIDs(ctx, userA)
 	require.NoError(t, err)
 	assert.Empty(t, replayIDs)
+
+	// Unknown item_kind is rejected by the allowlist.
+	_, err = st.ListReplayOfferedItemIDs(ctx, userA, store.VoicePlaybackItemKind("unknown_kind"))
+	assert.Error(t, err)
 }
 
 func TestVoiceContinuityStore_PruneAndClearOwner(t *testing.T) {

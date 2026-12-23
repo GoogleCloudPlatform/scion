@@ -185,6 +185,7 @@ func (h *Handler) newContinuityHooks(state *continuityState) *continuityHooks {
 		state:           state,
 		clock:           h.cfg.Clock,
 		reconcileWindow: h.cfg.ReconcileWindow,
+		logger:          h.logger(),
 	}
 }
 
@@ -1000,6 +1001,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 						return
 					}
 					matchesActive := rec.Session.MatchesActiveInput(m.UtteranceID, m.StreamID)
+					var persistedReqID string
 					if matchesActive {
 						if err := utterance.CheckDuration(now); err != nil {
 							utterance.Reset()
@@ -1007,20 +1009,30 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 							return
 						}
 						utterance.Reset()
-						reqID := rec.Session.ActiveInputRequestID()
-						if err := h.persistCommitIntent(connCtx, rec, snap, reqID, m.UtteranceID); err != nil {
-							rec.Session.DiscardActiveInput()
-							h.logger().Warn("voice pre-dispatch intent commit failed; refusing send",
-								"session_id", rec.SessionID,
-								"user_id", snap.UserID,
-								"request_id", reqID,
-								"error", err,
-							)
-							_ = writeText(h.turnError(rec, rec.Session.Epoch(), voiceproto.ErrCodeProviderError, voiceproto.ErrorStageDispatch, "voice continuity storage is temporarily unavailable", reqID, m.UtteranceID))
-							continue
+						if m.Epoch == rec.Session.Epoch() {
+							reqID := rec.Session.ActiveInputRequestID()
+							if err := h.persistCommitIntent(connCtx, rec, snap, reqID, m.UtteranceID); err != nil {
+								rec.Session.DiscardActiveInput()
+								h.logger().Warn("voice pre-dispatch intent commit failed; refusing send",
+									"session_id", rec.SessionID,
+									"user_id", snap.UserID,
+									"request_id", reqID,
+									"error", err,
+								)
+								_ = writeText(h.turnError(rec, rec.Session.Epoch(), voiceproto.ErrCodeProviderError, voiceproto.ErrorStageDispatch, "voice continuity storage is temporarily unavailable", reqID, m.UtteranceID))
+								continue
+							}
+							persistedReqID = reqID
 						}
 					}
 					res, err := rec.Session.AdmitCommit(connCtx, m)
+					if persistedReqID != "" && (err != nil || res.Outcome != voiceproto.AdmitAdmitted) {
+						reason := "commit_rejected"
+						if err == nil && res.Outcome == voiceproto.AdmitRejectedBusy {
+							reason = "turn_queue_busy"
+						}
+						h.settleCommittedIntentReason(connCtx, rec, snap, persistedReqID, reason)
+					}
 					switch {
 					case voiceproto.IsUnmatchedInputEnd(err):
 						h.logger().Warn("voice input.end commit unmatched",

@@ -1122,6 +1122,11 @@ func (s *VoiceContinuityStore) ListReplayOfferedItemIDs(ctx context.Context, own
 	if itemKind == "" {
 		itemKind = store.VoicePlaybackItemReply
 	}
+	switch itemKind {
+	case store.VoicePlaybackItemReply, store.VoicePlaybackItemProactiveUpdate, store.VoicePlaybackItemProactiveDigest:
+	default:
+		return nil, fmt.Errorf("voice continuity store: invalid item_kind %q", itemKind)
+	}
 	rows, err := s.client.VoicePlaybackAttempt.Query().
 		Where(
 			voiceplaybackattempt.OwnerUserID(ownerUUID),
