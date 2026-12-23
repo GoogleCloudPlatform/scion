@@ -20,11 +20,15 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
-const sendAgentMessageToolName = "send_agent_message"
+const (
+	sendAgentMessageToolName = "send_agent_message"
+	proposeMemoryToolName    = "propose_memory"
+)
 
 // --- Client -> Gemini Live BidiGenerateContent wire envelopes (unexported) ---
 
@@ -248,6 +252,63 @@ func buildSetupEnvelope(cfg Config) setupEnvelope {
 		modelName = "models/" + modelName
 	}
 
+	decls := []wireFunctionDeclaration{
+		{
+			Name:        sendAgentMessageToolName,
+			Description: "Route a message to a Scion project agent through the Hub. The Hub is authoritative for resolution, authorization, and delivery receipts.",
+			Parameters: map[string]any{
+				"type": "OBJECT",
+				"properties": map[string]any{
+					"target_hint": map[string]any{
+						"type":        "STRING",
+						"description": "Target agent identifier or role hint from the user's request.",
+					},
+					"project_hint": map[string]any{
+						"type":        "STRING",
+						"description": "Optional project identifier if the user specified or disambiguated a project.",
+					},
+					"body": map[string]any{
+						"type":        "STRING",
+						"description": "The message body to send to the agent.",
+					},
+				},
+				"required": []string{"target_hint", "body"},
+			},
+		},
+	}
+	if cfg.MemoryEnabled {
+		decls = append(decls, wireFunctionDeclaration{
+			Name:        proposeMemoryToolName,
+			Description: "Propose a short user-confirmed personal memory (alias, preference, or fact) for client preview. Never writes directly; mutually exclusive with send_agent_message.",
+			Parameters: map[string]any{
+				"type": "OBJECT",
+				"properties": map[string]any{
+					"kind": map[string]any{
+						"type":        "STRING",
+						"description": "Memory category: alias, preference, or fact.",
+					},
+					"key": map[string]any{
+						"type":        "STRING",
+						"description": "Short normalized key (e.g. 'release team' or 'answer style').",
+					},
+					"value": map[string]any{
+						"type":        "STRING",
+						"description": "Short target or preference value (e.g. 'Atlas' or 'concise').",
+					},
+					"display_text": map[string]any{
+						"type":        "STRING",
+						"description": "Short user-visible confirmation summary (<= 160 chars).",
+					},
+					"scope_hint": map[string]any{
+						"type":        "STRING",
+						"description": "Optional scope hint: global or current_project.",
+					},
+				},
+				"required": []string{"kind", "key", "value", "display_text"},
+			},
+		})
+	}
+
 	return setupEnvelope{
 		Setup: setupPayload{
 			Model: modelName,
@@ -256,30 +317,7 @@ func buildSetupEnvelope(cfg Config) setupEnvelope {
 			},
 			Tools: []wireTool{
 				{
-					FunctionDeclarations: appendRecallDeclaration(cfg, []wireFunctionDeclaration{
-						{
-							Name:        sendAgentMessageToolName,
-							Description: "Route a message to a Scion project agent through the Hub. The Hub is authoritative for resolution, authorization, and delivery receipts.",
-							Parameters: map[string]any{
-								"type": "OBJECT",
-								"properties": map[string]any{
-									"target_hint": map[string]any{
-										"type":        "STRING",
-										"description": "Target agent identifier or role hint from the user's request.",
-									},
-									"project_hint": map[string]any{
-										"type":        "STRING",
-										"description": "Optional project identifier if the user specified or disambiguated a project.",
-									},
-									"body": map[string]any{
-										"type":        "STRING",
-										"description": "The message body to send to the agent.",
-									},
-								},
-								"required": []string{"target_hint", "body"},
-							},
-						},
-					}),
+					FunctionDeclarations: appendRecallDeclaration(cfg, decls),
 				},
 			},
 			GenerationConfig: &wireGenerationConfig{
@@ -396,6 +434,9 @@ func buildSystemInstruction(cfg Config) string {
 	if cfg.RecallEnabled {
 		b.WriteString(recall.Instruction)
 		b.WriteByte('\n')
+	}
+	if memBlock := memory.BuildSystemInstructionBlock(cfg.Memory, cfg.MemoryEnabled); memBlock != "" {
+		b.WriteString(memBlock)
 	}
 	return b.String()
 }
