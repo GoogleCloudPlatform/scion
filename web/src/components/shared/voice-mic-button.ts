@@ -596,10 +596,6 @@ export class ScionVoiceMicButton extends LitElement {
     this.unsubscribeProactive = store.subscribe((next) => {
       this.proactiveState = next;
     });
-    if (voiceModeEnabled()) {
-      void store.hydrateDevicePermission();
-      void store.hydrateUnreadCount();
-    }
     window.addEventListener(VOICE_STATE_CHANGED_EVENT, this.handleVoiceStateChanged);
     window.addEventListener(VOICE_PREFERENCES_CHANGED_EVENT, this.handleVoiceConfigChanged);
     window.addEventListener(VOICE_CAPABILITIES_CHANGED_EVENT, this.handleVoiceConfigChanged);
@@ -610,7 +606,12 @@ export class ScionVoiceMicButton extends LitElement {
     document.addEventListener('visibilitychange', this.handleProviderRecheck);
     document.addEventListener('pointerdown', this.handleDocumentPointerDown, true);
     this.providerStatus = getVoiceProviderStatus();
-    this.checkProvider(true);
+    void this.checkProvider(true).then(() => {
+      if (this.isConnected && voiceModeEnabled() && getVoiceProviderStatus() !== 'unconfigured') {
+        void store.hydrateDevicePermission();
+        void store.hydrateUnreadCount();
+      }
+    });
   }
 
   override disconnectedCallback(): void {
@@ -638,12 +639,12 @@ export class ScionVoiceMicButton extends LitElement {
   }
 
   /** Reads the provider catalog (no mic, capture or socket). Throttled unless forced. */
-  private checkProvider(force: boolean): void {
-    if (!voiceModeEnabled() || this.inertHost) return;
+  private checkProvider(force: boolean): Promise<void> {
+    if (!voiceModeEnabled() || this.inertHost) return Promise.resolve();
     const now = Date.now();
-    if (!force && now - this.lastProviderCheck < 5000) return;
+    if (!force && now - this.lastProviderCheck < 5000) return Promise.resolve();
     this.lastProviderCheck = now;
-    void refreshVoiceProviderStatus();
+    return refreshVoiceProviderStatus();
   }
 
   private readonly handleProviderStatusChanged = (): void => {
