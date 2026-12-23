@@ -49,7 +49,10 @@ type voiceDeps struct {
 	s *Server
 }
 
-var _ hubvoice.Deps = voiceDeps{}
+var (
+	_ hubvoice.Deps       = voiceDeps{}
+	_ hubvoice.MemoryDeps = voiceDeps{}
+)
 
 func (d voiceDeps) ExperimentEnabled() bool {
 	return d.s.experimentEnabled(experiments.VoiceMode)
@@ -568,6 +571,106 @@ func receiptFromSendResult(requestID string, res *hubdelegate.SendResult, projec
 			Reason:    "delivery unconfirmed",
 		}
 	}
+}
+
+func (d voiceDeps) SubscribeMemoryInvalidations(ownerUserID string) (<-chan hubvoice.MemoryWake, func()) {
+	if d.s == nil || d.s.events == nil || ownerUserID == "" {
+		return nil, func() {}
+	}
+	subject := "user." + ownerUserID + ".voice.memory"
+	rawCh, unsub := d.s.events.Subscribe(subject)
+	out := make(chan hubvoice.MemoryWake, 16)
+	done := make(chan struct{})
+	go func() {
+		defer close(out)
+		for {
+			select {
+			case <-done:
+				return
+			case evt, ok := <-rawCh:
+				if !ok {
+					return
+				}
+				var memEvt VoiceMemoryEvent
+				if err := json.Unmarshal(evt.Data, &memEvt); err != nil || memEvt.UserID != ownerUserID {
+					continue
+				}
+				select {
+				case out <- hubvoice.MemoryWake{
+					OwnerUserID:   memEvt.UserID,
+					MemoryVersion: memEvt.MemoryVersion,
+					Reason:        memEvt.Reason,
+				}:
+				case <-done:
+					return
+				}
+			}
+		}
+	}()
+	return out, func() {
+		select {
+		case <-done:
+		default:
+			close(done)
+		}
+		unsub()
+	}
+}
+
+func (d voiceDeps) MemoryExperimentEnabled() bool {
+	return voiceMemoryDeps(d).MemoryExperimentEnabled()
+}
+
+func (d voiceDeps) MemoryStore() hubvoice.MemoryStore {
+	return voiceMemoryDeps(d).Store()
+}
+
+func (d voiceDeps) CheckMemoryProjectRead(ctx context.Context, snap hubvoice.AuthSnapshot, projectID string) (bool, string) {
+	if d.s == nil || d.s.store == nil || d.s.authzService == nil {
+		return false, ""
+	}
+	caller, ok := snap.Identity.(principal.Identity)
+	if !ok || caller == nil {
+		return false, ""
+	}
+	proj, err := d.s.store.GetProject(ctx, projectID)
+	if err != nil || proj == nil {
+		return false, ""
+	}
+	if !d.s.authzService.CheckAccess(ctx, caller, projectResource(proj), ActionRead).Allowed {
+		return false, ""
+	}
+	label := proj.Name
+	if label == "" {
+		label = proj.Slug
+	}
+	return true, label
+}
+
+func (d voiceDeps) CheckMemoryAgentRead(ctx context.Context, snap hubvoice.AuthSnapshot, agentID string) (bool, string) {
+	if d.s == nil || d.s.store == nil || d.s.authzService == nil {
+		return false, ""
+	}
+	caller, ok := snap.Identity.(principal.Identity)
+	if !ok || caller == nil {
+		return false, ""
+	}
+	ag, err := d.s.store.GetAgent(ctx, agentID)
+	if err != nil || ag == nil || !ag.DeletedAt.IsZero() {
+		return false, ""
+	}
+	svc := d.s.authorizeSvc()
+	if allowed, _ := svc.AuthorizeUserToAgent(ctx, caller, ag); !allowed {
+		return false, ""
+	}
+	if !d.s.authzService.CheckAccess(ctx, caller, agentResource(ag), ActionRead).Allowed {
+		return false, ""
+	}
+	label := ag.Name
+	if label == "" {
+		label = ag.Slug
+	}
+	return true, label
 }
 
 func (d voiceDeps) SubscribeReplyWakes(ownerUserID string) (<-chan hubvoice.ReplyWake, func()) {
@@ -2481,7 +2584,13 @@ func (d voiceMemoryDeps) ProposalVerifier() hubvoice.ProposalVerifier {
 	if d.s == nil {
 		return nil
 	}
-	return d.s.voiceMemoryProposalVerifier
+	if d.s.voiceMemoryProposalVerifier != nil {
+		return d.s.voiceMemoryProposalVerifier
+	}
+	if d.s.voiceHandler != nil {
+		return d.s.voiceHandler.Registry()
+	}
+	return nil
 }
 
 func (d voiceMemoryDeps) PublishMemoryChanged(ctx context.Context, ownerUserID string, memoryVersion int64, reason string) {

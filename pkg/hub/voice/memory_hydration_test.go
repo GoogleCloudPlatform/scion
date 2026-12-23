@@ -1,0 +1,448 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package voice
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
+	"github.com/GoogleCloudPlatform/scion/pkg/voicememory"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
+)
+
+type stubMemoryStore struct {
+	MemoryStore
+	listFn func(ctx context.Context, ownerUserID string, now time.Time) (voicememory.ListResult, error)
+}
+
+func (s *stubMemoryStore) ListVoiceMemory(ctx context.Context, ownerUserID string, now time.Time) (voicememory.ListResult, error) {
+	if s.listFn != nil {
+		return s.listFn(ctx, ownerUserID, now)
+	}
+	return s.MemoryStore.ListVoiceMemory(ctx, ownerUserID, now)
+}
+
+type fakeVoiceMemoryDeps struct {
+	*fakeDeps
+	memEnabled bool
+	memStore   MemoryStore
+	projects   map[string]string
+	agents     map[string]string
+	memWakeCh  chan MemoryWake
+}
+
+func (d *fakeVoiceMemoryDeps) MemoryExperimentEnabled() bool { return d.memEnabled }
+func (d *fakeVoiceMemoryDeps) MemoryStore() MemoryStore      { return d.memStore }
+func (d *fakeVoiceMemoryDeps) CheckMemoryProjectRead(_ context.Context, _ AuthSnapshot, projectID string) (bool, string) {
+	lbl, ok := d.projects[projectID]
+	return ok, lbl
+}
+func (d *fakeVoiceMemoryDeps) CheckMemoryAgentRead(_ context.Context, _ AuthSnapshot, agentID string) (bool, string) {
+	lbl, ok := d.agents[agentID]
+	return ok, lbl
+}
+func (d *fakeVoiceMemoryDeps) SubscribeMemoryInvalidations(_ string) (<-chan MemoryWake, func()) {
+	return d.memWakeCh, func() {}
+}
+
+func TestHydrateVoiceMemory_RankingBoundsAuthzAndDegradation(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 23, 2, 0, 0, 0, time.UTC)
+	snap := AuthSnapshot{UserID: "user-1"}
+
+	projAlpha := uuid.NewString()
+	projBeta := uuid.NewString()
+	projRevoked := uuid.NewString()
+	agentOK := uuid.NewString()
+	agentRevoked := uuid.NewString()
+
+	entries := []voicememory.Entry{
+		{ID: "e-unpinned-1", Kind: voicememory.KindFact, NormalizedKey: "k1", NormalizedValue: "v1", DisplayText: "Unpinned 1", RefKind: voicememory.RefKindNone, UpdatedAt: now.Add(-1 * time.Minute)},
+		{ID: "e-unpinned-2", Kind: voicememory.KindFact, NormalizedKey: "k2", NormalizedValue: "v2", DisplayText: "Unpinned 2", RefKind: voicememory.RefKindNone, UpdatedAt: now.Add(-2 * time.Minute)},
+		{ID: "e-unpinned-3", Kind: voicememory.KindFact, NormalizedKey: "k3", NormalizedValue: "v3", DisplayText: "Unpinned 3", RefKind: voicememory.RefKindNone, UpdatedAt: now.Add(-3 * time.Minute)},
+		{ID: "e-pinned-g1", Kind: voicememory.KindPreference, NormalizedKey: "style", NormalizedValue: "concise", DisplayText: "Concise", RefKind: voicememory.RefKindNone, Pinned: true, UpdatedAt: now.Add(-4 * time.Minute)},
+		{ID: "e-alpha-1", ProjectID: projAlpha, ScopeKey: projAlpha, Kind: voicememory.KindAlias, NormalizedKey: "release team", NormalizedValue: "Atlas", DisplayText: "Alpha Atlas", RefKind: voicememory.RefKindAgent, RefID: agentOK, Pinned: false, UpdatedAt: now.Add(-5 * time.Minute)},
+		{ID: "e-alpha-revoked-ref", ProjectID: projAlpha, ScopeKey: projAlpha, Kind: voicememory.KindAlias, NormalizedKey: "ops", NormalizedValue: "Ghost", DisplayText: "Revoked agent", RefKind: voicememory.RefKindAgent, RefID: agentRevoked, Pinned: true, UpdatedAt: now},
+		{ID: "e-beta-1", ProjectID: projBeta, ScopeKey: projBeta, Kind: voicememory.KindFact, NormalizedKey: "beta", NormalizedValue: "val", DisplayText: "Beta fact", RefKind: voicememory.RefKindNone, UpdatedAt: now},
+		{ID: "e-revoked-proj", ProjectID: projRevoked, ScopeKey: projRevoked, Kind: voicememory.KindFact, NormalizedKey: "secret", NormalizedValue: "val", DisplayText: "Revoked proj", RefKind: voicememory.RefKindNone, UpdatedAt: now},
+	}
+
+	deps := &fakeVoiceMemoryDeps{
+		memEnabled: true,
+		memStore: &stubMemoryStore{
+			listFn: func(_ context.Context, _ string, _ time.Time) (voicememory.ListResult, error) {
+				return voicememory.ListResult{
+					State:   voicememory.State{OwnerUserID: "user-1", MemoryVersion: 7, Paused: false},
+					Entries: entries,
+				}, nil
+			},
+		},
+		projects: map[string]string{projAlpha: "Alpha", projBeta: "Beta"},
+		agents:   map[string]string{agentOK: "Atlas"},
+	}
+
+	// 1. With deliberately selected projAlpha: pinned global -> projAlpha -> unpinned global,
+	// capped at 5 entries, unauthorized entries excluded, non-focused projBeta excluded.
+	got := HydrateVoiceMemory(ctx, deps, snap, projAlpha, memory.DefaultConfig(), now)
+	assert.Equal(t, memory.StateActive, got.State)
+	assert.Equal(t, int64(7), got.Version)
+	require.Len(t, got.Entries, 5)
+	assert.Equal(t, "e-pinned-g1", got.Entries[0].ID)
+	assert.Equal(t, "e-alpha-1", got.Entries[1].ID)
+	assert.Equal(t, "e-unpinned-1", got.Entries[2].ID)
+	assert.Equal(t, "e-unpinned-2", got.Entries[3].ID)
+	assert.Equal(t, "e-unpinned-3", got.Entries[4].ID)
+	assert.LessOrEqual(t, got.EstimatedTokens, memory.DefaultMaxStartupTokens)
+	assert.Greater(t, got.SerializedBytes, 0)
+
+	// 2. Without focused project: NO project-scoped entries are preloaded.
+	gotUnfocused := HydrateVoiceMemory(ctx, deps, snap, "", memory.DefaultConfig(), now)
+	require.Len(t, gotUnfocused.Entries, 4)
+	for _, e := range gotUnfocused.Entries {
+		assert.Empty(t, e.ProjectID, "project entry must not preload when unfocused")
+	}
+
+	// 3. Slow read (> HydrationTimeout) -> degraded_slow (non-blocking).
+	slowDeps := &fakeVoiceMemoryDeps{
+		memEnabled: true,
+		memStore: &stubMemoryStore{
+			listFn: func(lctx context.Context, _ string, _ time.Time) (voicememory.ListResult, error) {
+				<-lctx.Done()
+				return voicememory.ListResult{}, lctx.Err()
+			},
+		},
+	}
+	slowCfg := memory.DefaultConfig()
+	slowCfg.HydrationTimeout = 25 * time.Millisecond
+	gotSlow := HydrateVoiceMemory(ctx, slowDeps, snap, "", slowCfg, now)
+	assert.Equal(t, memory.StateDegradedSlow, gotSlow.State)
+	assert.Empty(t, gotSlow.Entries)
+
+	// 4. Storage error -> unavailable.
+	errDeps := &fakeVoiceMemoryDeps{
+		memEnabled: true,
+		memStore: &stubMemoryStore{
+			listFn: func(_ context.Context, _ string, _ time.Time) (voicememory.ListResult, error) {
+				return voicememory.ListResult{}, errors.New("db down")
+			},
+		},
+	}
+	gotErr := HydrateVoiceMemory(ctx, errDeps, snap, "", memory.DefaultConfig(), now)
+	assert.Equal(t, memory.StateUnavailable, gotErr.State)
+
+	// 5. Paused -> paused with 0 entries loaded.
+	pausedDeps := &fakeVoiceMemoryDeps{
+		memEnabled: true,
+		memStore: &stubMemoryStore{
+			listFn: func(_ context.Context, _ string, _ time.Time) (voicememory.ListResult, error) {
+				return voicememory.ListResult{
+					State:   voicememory.State{OwnerUserID: "user-1", MemoryVersion: 9, Paused: true},
+					Entries: entries,
+				}, nil
+			},
+		},
+	}
+	gotPaused := HydrateVoiceMemory(ctx, pausedDeps, snap, projAlpha, memory.DefaultConfig(), now)
+	assert.Equal(t, memory.StatePaused, gotPaused.State)
+	assert.Equal(t, int64(9), gotPaused.Version)
+	assert.Equal(t, 0, gotPaused.LoadedCount)
+	assert.Empty(t, gotPaused.Entries)
+}
+
+func TestVoiceHandlerMemory_EndToEndProposeCancelSaveAndAtLimitRetry(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	u, err := client.User.Create().SetEmail("vm-e2e@example.com").SetDisplayName("E2E User").Save(ctx)
+	require.NoError(t, err)
+
+	now := time.Date(2026, 12, 23, 2, 0, 0, 0, time.UTC)
+	st := entadapter.NewVoiceMemoryStore(client)
+	memWakeCh := make(chan MemoryWake, 8)
+
+	// Loopback Gemini server that emits propose_memory on each turn.
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	var turnMu sync.Mutex
+	turnIdx := 0
+	geminiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, uerr := upgrader.Upgrade(w, r, nil)
+		if uerr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+
+		var setup json.RawMessage
+		if err := conn.ReadJSON(&setup); err != nil {
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"setupComplete": map[string]any{}})
+
+		for {
+			var msg json.RawMessage
+			if err := conn.ReadJSON(&msg); err != nil {
+				return
+			}
+			// Wait for activityEnd or clientContent.
+			if !strings.Contains(string(msg), "activityEnd") && !strings.Contains(string(msg), "clientContent") {
+				continue
+			}
+			turnMu.Lock()
+			turnIdx++
+			cur := turnIdx
+			turnMu.Unlock()
+
+			key := fmt.Sprintf("alias %d", cur)
+			val := fmt.Sprintf("Target %d", cur)
+			_ = conn.WriteJSON(map[string]any{
+				"toolCall": map[string]any{
+					"functionCalls": []map[string]any{
+						{
+							"id":   fmt.Sprintf("fc_%d", cur),
+							"name": "propose_memory",
+							"args": map[string]any{
+								"kind":         "alias",
+								"key":          key,
+								"value":        val,
+								"display_text": fmt.Sprintf("By %s I mean %s", key, val),
+								"scope_hint":   "global",
+							},
+						},
+					},
+				},
+			})
+			return
+		}
+	}))
+	defer geminiSrv.Close()
+
+	baseDeps := newFakeDeps()
+	baseDeps.admit = func(*http.Request) AdmitResult {
+		return AdmitResult{Status: http.StatusOK, Snapshot: AuthSnapshot{UserID: u.ID.String()}}
+	}
+	vDeps := &fakeVoiceMemoryDeps{
+		fakeDeps:   baseDeps,
+		memEnabled: true,
+		memStore:   st,
+		memWakeCh:  memWakeCh,
+	}
+
+	cfg := DefaultConfig()
+	cfg.ProviderMode = ProviderModeGemini
+	cfg.Gemini = GeminiProviderConfig{
+		EndpointURL:             "ws" + strings.TrimPrefix(geminiSrv.URL, "http"),
+		CredentialLookup:        gemini.StaticCredentialLookup("test-key"),
+		AllowInsecureLoopbackWS: true,
+		TurnTimeout:             5 * time.Second,
+	}
+	cfg.Clock = func() time.Time { return now }
+
+	wsHandler := NewHandler(vDeps, cfg)
+	wsSrv := httptest.NewServer(wsHandler)
+	defer wsSrv.Close()
+
+	// Wire MemoryHandler directly to wsHandler.Registry() as the concrete ProposalVerifier!
+	httpDeps := &fakeMemoryHandlerDeps{
+		store:      st,
+		expEnabled: true,
+		admit:      AdmitResult{Status: http.StatusOK, Snapshot: AuthSnapshot{UserID: u.ID.String()}},
+		originOK:   true,
+		verifier:   wsHandler.Registry(),
+		now:        now,
+	}
+	memHTTP := NewMemoryHandler(httpDeps)
+
+	// Connect browser WS negotiating scion.voice.v1.ext + capability "memory".
+	wsURL := "ws" + strings.TrimPrefix(wsSrv.URL, "http")
+	dialer := websocket.Dialer{Subprotocols: []string{SubprotocolV1Ext, SubprotocolV1FeedTimeZone, SubprotocolV1}}
+	hdr := http.Header{"Origin": {wsSrv.URL}}
+	conn, resp, err := dialer.Dial(wsURL, hdr)
+	require.NoError(t, err)
+	defer func() { _ = conn.Close() }()
+	assert.Equal(t, SubprotocolV1Ext, resp.Header.Get("Sec-WebSocket-Protocol"))
+
+	sendJSON := func(msg voiceproto.Message) {
+		raw, merr := voiceproto.MarshalMessage(msg)
+		require.NoError(t, merr)
+		require.NoError(t, conn.WriteMessage(websocket.TextMessage, raw))
+	}
+	readUntil := func(wantType voiceproto.MessageType) voiceproto.Message {
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		for {
+			mt, data, rerr := conn.ReadMessage()
+			require.NoError(t, rerr)
+			if mt != websocket.TextMessage {
+				continue
+			}
+			msg, uerr := voiceproto.UnmarshalMessage(data)
+			require.NoError(t, uerr)
+			if msg.MessageType() == wantType {
+				return msg
+			}
+		}
+	}
+
+	// Send session.hello requesting memory capability.
+	sendJSON(voiceproto.SessionHelloMessage{
+		V:            voiceproto.ProtocolVersion,
+		Type:         voiceproto.TypeSessionHello,
+		ClientKind:   voiceproto.ClientKindWeb,
+		Audio:        voiceproto.DefaultAudioFormat(),
+		Capabilities: []string{voiceproto.CapabilityMemory},
+	})
+	ready := readUntil(voiceproto.TypeSessionReady).(voiceproto.SessionReadyMessage)
+	assert.True(t, ready.HasCapability(voiceproto.CapabilityMemory))
+	status := readUntil(voiceproto.TypeMemoryStatus).(voiceproto.MemoryStatusMessage)
+	assert.Equal(t, memory.StateEmpty, status.State)
+
+	sendTurn := func(uttID string, streamID uint32) voiceproto.MemoryProposalMessage {
+		sendJSON(voiceproto.InputStartMessage{
+			V:           voiceproto.ProtocolVersion,
+			Type:        voiceproto.TypeInputStart,
+			Epoch:       ready.Epoch,
+			UtteranceID: uttID,
+			StreamID:    streamID,
+			Trigger:     voiceproto.TriggerPTT,
+			Audio:       voiceproto.DefaultAudioFormat(),
+		})
+		frameBytes, ferr := voiceproto.EncodeAudioFrame(voiceproto.AudioFrame{
+			Version:  voiceproto.ProtocolVersion,
+			Kind:     voiceproto.FrameKindInput,
+			StreamID: streamID,
+			Epoch:    ready.Epoch,
+			Sequence: 0,
+			Payload:  make([]byte, voiceproto.DefaultAudioFormat().BytesPerFrame()),
+		})
+		require.NoError(t, ferr)
+		require.NoError(t, conn.WriteMessage(websocket.BinaryMessage, frameBytes))
+		sendJSON(voiceproto.InputEndMessage{
+			V:           voiceproto.ProtocolVersion,
+			Type:        voiceproto.TypeInputEnd,
+			Epoch:       ready.Epoch,
+			UtteranceID: uttID,
+			StreamID:    streamID,
+			Disposition: voiceproto.InputDispositionCommit,
+			Reason:      voiceproto.InputEndRelease,
+		})
+		return readUntil(voiceproto.TypeMemoryProposal).(voiceproto.MemoryProposalMessage)
+	}
+
+	postMemory := func(payload map[string]any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		require.NoError(t, json.NewEncoder(&buf).Encode(payload))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/voice/memory", &buf)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		memHTTP.HandleCreate(rec, req)
+		return rec
+	}
+
+	// 1. Proposal 1 -> Cancel -> late Save returns 409 proposal_invalidated with 0 writes.
+	prop1 := sendTurn("utt_1", 1)
+	assert.Equal(t, "alias 1", prop1.Key)
+	sendJSON(voiceproto.CardActionMessage{
+		V:          voiceproto.ProtocolVersion,
+		Type:       voiceproto.TypeCardAction,
+		Epoch:      ready.Epoch,
+		ProposalID: prop1.ProposalID,
+		Action:     voiceproto.CardActionCancelMemory,
+	})
+	// Wait briefly for server read loop to process cancel_memory.
+	require.Eventually(t, func() bool {
+		return wsHandler.Registry().Verify(ctx, ProposalVerifyRequest{
+			OwnerUserID:          u.ID.String(),
+			ProposalID:           prop1.ProposalID,
+			CurrentMemoryVersion: 0,
+		}) == ProposalInvalidated
+	}, 2*time.Second, 10*time.Millisecond)
+
+	rec := postMemory(map[string]any{
+		"kind": prop1.Kind, "key": prop1.Key, "value": prop1.Value, "display_text": prop1.DisplayText,
+		"scope": "global", "proposal_id": prop1.ProposalID, "proposal_memory_version": prop1.ProposalMemoryVersion,
+	})
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Contains(t, rec.Body.String(), "proposal_invalidated")
+
+	// 2. Proposal 2 -> Save succeeds with 201 voice_confirmed.
+	prop2 := sendTurn("utt_2", 2)
+	rec = postMemory(map[string]any{
+		"kind": prop2.Kind, "key": prop2.Key, "value": prop2.Value, "display_text": prop2.DisplayText,
+		"scope": "global", "proposal_id": prop2.ProposalID, "proposal_memory_version": prop2.ProposalMemoryVersion,
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var saved2 MemoryMutationResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &saved2))
+	assert.Equal(t, "voice_confirmed", saved2.Entry.SourceKind)
+
+	// 3. Fill up to 20 entries, then trigger Proposal 3 -> first Save hits
+	// 409 memory_limit_reached, replacement retry with SAME proposal_id succeeds (201 voice_confirmed).
+	actor := voicememory.AuditActor{PrincipalKind: "user", PrincipalID: u.ID.String(), ExecutorKind: "http", ExecutorID: "test"}
+	for i := 1; i < voicememory.MaxSavedEntries; i++ {
+		_, cerr := st.CreateVoiceMemoryEntry(ctx, voicememory.CreateInput{
+			OwnerUserID:     u.ID.String(),
+			Kind:            voicememory.KindFact,
+			NormalizedKey:   fmt.Sprintf("filler-%d", i),
+			NormalizedValue: "v",
+			DisplayText:     "Filler",
+			RefKind:         voicememory.RefKindNone,
+			SourceKind:      voicememory.SourceKindWebManual,
+			Actor:           actor,
+		}, now)
+		require.NoError(t, cerr)
+	}
+	// Trigger Layer 1 push invalidation so session memoryVersion catches up to DB version.
+	stVer, err := st.GetVoiceMemoryVersion(ctx, u.ID.String())
+	require.NoError(t, err)
+	memWakeCh <- MemoryWake{OwnerUserID: u.ID.String(), MemoryVersion: stVer.MemoryVersion, Reason: "updated"}
+	_ = readUntil(voiceproto.TypeMemoryInvalidated)
+	_ = readUntil(voiceproto.TypeMemoryStatus)
+
+	prop3 := sendTurn("utt_3", 3)
+	assert.True(t, prop3.AtLimit)
+
+	rec = postMemory(map[string]any{
+		"kind": prop3.Kind, "key": prop3.Key, "value": prop3.Value, "display_text": prop3.DisplayText,
+		"scope": "global", "proposal_id": prop3.ProposalID, "proposal_memory_version": prop3.ProposalMemoryVersion,
+	})
+	require.Equal(t, http.StatusConflict, rec.Code)
+	assert.Contains(t, rec.Body.String(), "memory_limit_reached")
+
+	// Replacement retry with SAME proposal_id succeeds!
+	rec = postMemory(map[string]any{
+		"kind": prop3.Kind, "key": prop3.Key, "value": prop3.Value, "display_text": prop3.DisplayText,
+		"scope": "global", "proposal_id": prop3.ProposalID, "proposal_memory_version": prop3.ProposalMemoryVersion,
+		"replace_entry_id": saved2.Entry.ID, "replace_revision": saved2.Entry.Revision,
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var saved3 MemoryMutationResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &saved3))
+	assert.Equal(t, "voice_confirmed", saved3.Entry.SourceKind)
+}

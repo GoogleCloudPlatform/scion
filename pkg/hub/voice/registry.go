@@ -15,6 +15,7 @@
 package voice
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"sync"
@@ -23,6 +24,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/google/uuid"
 )
+
+var _ ProposalVerifier = (*SessionRegistry)(nil)
 
 var (
 	// ErrSessionNotFound is returned uniformly when a requested session_id does
@@ -603,6 +606,62 @@ func (r *SessionRegistry) SessionCountForUser(userID string) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.byUserID[userID])
+}
+
+// ForEachUserSession invokes fn for every retained SessionRecord owned by
+// userID with r.mu released so callbacks may safely acquire session or provider
+// locks without lock inversion.
+func (r *SessionRegistry) ForEachUserSession(userID string, fn func(*SessionRecord)) {
+	if fn == nil || userID == "" {
+		return
+	}
+	r.mu.Lock()
+	list := make([]*SessionRecord, len(r.byUserID[userID]))
+	copy(list, r.byUserID[userID])
+	r.mu.Unlock()
+
+	for _, rec := range list {
+		if rec != nil {
+			fn(rec)
+		}
+	}
+}
+
+// Verify implements ProposalVerifier against active sessions held on this Hub.
+// Cross-Hub requests where no local session holds req.ProposalID return
+// ProposalInvalidated (fail-closed, zero writes, no web_manual fallback).
+func (r *SessionRegistry) Verify(_ context.Context, req ProposalVerifyRequest) ProposalVerifyOutcome {
+	if req.OwnerUserID == "" || req.ProposalID == "" {
+		return ProposalInvalidated
+	}
+	outcome := ProposalInvalidated
+	r.ForEachUserSession(req.OwnerUserID, func(rec *SessionRecord) {
+		if outcome == ProposalValid || rec.Session == nil {
+			return
+		}
+		switch rec.Session.VerifyProposal(req.ProposalID, req.ProposalMemoryVersion, req.CurrentMemoryVersion, req.Paused) {
+		case voiceproto.ProposalCheckValid:
+			outcome = ProposalValid
+		case voiceproto.ProposalCheckPaused:
+			if outcome == ProposalInvalidated {
+				outcome = ProposalPaused
+			}
+		}
+	})
+	return outcome
+}
+
+// MarkSaved implements ProposalVerifier, consuming the proposal strictly after
+// POST /api/v1/voice/memory persists the entry (201 Created).
+func (r *SessionRegistry) MarkSaved(_ context.Context, ownerUserID, proposalID string) {
+	if ownerUserID == "" || proposalID == "" {
+		return
+	}
+	r.ForEachUserSession(ownerUserID, func(rec *SessionRecord) {
+		if rec.Session != nil {
+			rec.Session.MarkProposalSaved(proposalID)
+		}
+	})
 }
 
 func (r *SessionRegistry) reapExpiredLocked(now time.Time) []func() {

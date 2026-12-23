@@ -20,6 +20,7 @@ import (
 	"sync"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
 
@@ -31,6 +32,7 @@ var (
 	_ voiceproto.TranscriptSynthesizer   = (*rateLimitedProvider)(nil)
 	_ voiceproto.CatchupRecapSynthesizer = (*rateLimitedProvider)(nil)
 	_ voiceproto.RecallProvider          = (*rateLimitedProvider)(nil)
+	_ memory.MemoryRefreshProvider       = (*rateLimitedProvider)(nil)
 )
 
 // localSpeechTaker is an optional internal interface implemented by provider
@@ -68,6 +70,12 @@ func (p *rateLimitedProvider) PlanUtterance(ctx context.Context, req voiceproto.
 	}
 	defer release()
 	return p.inner.PlanUtterance(ctx, req)
+}
+
+func (p *rateLimitedProvider) RefreshMemoryContext(snap memory.MemorySnapshot) {
+	if rp, ok := p.inner.(memory.MemoryRefreshProvider); ok && rp != nil {
+		rp.RefreshMemoryContext(snap)
+	}
 }
 
 func (p *rateLimitedProvider) RespondToReceipt(ctx context.Context, providerToolCallID string, receipt voiceproto.ToolResultMessage) (voiceproto.SpokenResponse, error) {
