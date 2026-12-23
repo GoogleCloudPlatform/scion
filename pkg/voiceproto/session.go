@@ -178,6 +178,12 @@ type cueStreamState struct {
 	Epoch      uint64
 	PlaybackID string
 	Generation uint64
+	// LastSeq is the sequence of the cue's final frame (0 for a single-frame
+	// cue). Client acks for any sequence up to it are consumed quietly.
+	LastSeq int64
+	// Cancelled marks a multi-frame cue the Hub already ended with
+	// playback.end(cancelled); late client acks are still consumed quietly.
+	Cancelled bool
 }
 
 type activePlaybackState struct {
@@ -1500,6 +1506,7 @@ func (s *Session) HandleSessionCancel(msg SessionCancelMessage) error {
 	}
 	s.lastActivity = s.clock()
 
+	s.cancelPendingCuesLocked("cancelled by client")
 	if s.activePlayback == nil {
 		return nil
 	}
@@ -1813,6 +1820,9 @@ func (s *Session) requireEpochAndReconciledLocked(epoch uint64) error {
 // playback stream. If no playback is active, it is a no-op (preventing duplicate
 // cancellations after an explicit session.cancel).
 func (s *Session) stopActivePlaybackLocked(opts stopPlaybackOptions) {
+	if opts.emitCancel {
+		s.cancelPendingCuesLocked(opts.cancelMessage)
+	}
 	pb := s.activePlayback
 	if pb == nil {
 		return
@@ -1952,7 +1962,7 @@ func (s *Session) emitCueLocked(ctx context.Context, refID string) error {
 // interrupted acks consume it, so a duplicate is rejected as stale.
 func (s *Session) consumeCueAckLocked(ack PlaybackAckMessage) bool {
 	for i, c := range s.pendingCues {
-		if ack.Epoch != c.Epoch || ack.PlaybackID != c.PlaybackID || ack.Generation != c.Generation || ack.Seq != 0 {
+		if ack.Epoch != c.Epoch || ack.PlaybackID != c.PlaybackID || ack.Generation != c.Generation || ack.Seq < 0 || ack.Seq > c.LastSeq {
 			continue
 		}
 		if ack.Status != PlaybackAckProgress {
@@ -1963,7 +1973,18 @@ func (s *Session) consumeCueAckLocked(ack PlaybackAckMessage) bool {
 	return false
 }
 
+// emitCueFramesLocked emits a cue as its own stream: every frame is sent at
+// once (a cue is short and bounded, so no credit pacing is needed) followed by
+// playback.end(generated). A multi-frame cue replaces any multi-frame cue still
+// playing (whatever the newer cue's length), so cues never stack.
 func (s *Session) emitCueFramesLocked(refID string, frames [][]byte) error {
+	if len(frames) == 0 {
+		return errors.New("cue has no frames")
+	}
+	// Cancel before this stream's playback.start: the client ignores a cancel
+	// for an older generation once a newer stream has started.
+	s.cancelPendingCuesLocked("superseded by a newer cue")
+	last := len(frames) - 1
 	s.generation++
 	s.nextStreamID++
 	s.nextPlaybackID++
@@ -1982,18 +2003,23 @@ func (s *Session) emitCueFramesLocked(refID string, frames [][]byte) error {
 	}); err != nil {
 		return err
 	}
-	f := AudioFrame{
-		Version:    ProtocolVersion,
-		Kind:       FrameKindPlayback,
-		Flags:      FrameFlagCue | FrameFlagEndOfStream,
-		StreamID:   s.nextStreamID,
-		Epoch:      s.epoch,
-		Generation: s.generation,
-		Sequence:   0,
-		Payload:    frames[0],
-	}
-	if err := s.emitFrameLocked(f); err != nil {
-		return err
+	for i, payload := range frames {
+		flags := FrameFlagCue
+		if i == last {
+			flags |= FrameFlagEndOfStream
+		}
+		if err := s.emitFrameLocked(AudioFrame{
+			Version:    ProtocolVersion,
+			Kind:       FrameKindPlayback,
+			Flags:      flags,
+			StreamID:   s.nextStreamID,
+			Epoch:      s.epoch,
+			Generation: s.generation,
+			Sequence:   uint64(i),
+			Payload:    payload,
+		}); err != nil {
+			return err
+		}
 	}
 	if err := s.emitMessageLocked(PlaybackEndMessage{
 		V:           ProtocolVersion,
@@ -2002,16 +2028,44 @@ func (s *Session) emitCueFramesLocked(refID string, frames [][]byte) error {
 		PlaybackID:  pbID,
 		Generation:  s.generation,
 		Reason:      PlaybackEndGenerated,
-		LastSentSeq: 0,
+		LastSentSeq: int64(last),
 	}); err != nil {
 		return err
 	}
-	s.pendingCues = append(s.pendingCues, cueStreamState{Epoch: s.epoch, PlaybackID: pbID, Generation: s.generation})
+	s.pendingCues = append(s.pendingCues, cueStreamState{Epoch: s.epoch, PlaybackID: pbID, Generation: s.generation, LastSeq: int64(last)})
 	if len(s.pendingCues) > maxPendingCues {
 		s.pendingCues = s.pendingCues[len(s.pendingCues)-maxPendingCues:]
 	}
 	s.recordTimelineLocked(TimelineCueEmitted, s.generation, "", pbID, refID)
 	return nil
+}
+
+// cancelPendingCuesLocked ends every multi-frame cue still awaiting its
+// completion ack with playback.end(cancelled) so the client drops the unplayed
+// tail at once (barge-in, stop, a new reply or a newer cue). Single-frame cues
+// are left alone. The cue stays pending so the client's late ack is consumed
+// quietly.
+func (s *Session) cancelPendingCuesLocked(message string) {
+	if !s.connected || !s.reconciled {
+		return
+	}
+	for i := range s.pendingCues {
+		c := &s.pendingCues[i]
+		if c.LastSeq == 0 || c.Cancelled || c.Epoch != s.epoch {
+			continue
+		}
+		c.Cancelled = true
+		_ = s.emitMessageLocked(PlaybackEndMessage{
+			V:           ProtocolVersion,
+			Type:        TypePlaybackEnd,
+			Epoch:       s.epoch,
+			PlaybackID:  c.PlaybackID,
+			Generation:  c.Generation,
+			Reason:      PlaybackEndCancelled,
+			LastSentSeq: c.LastSeq,
+			Message:     message,
+		})
+	}
 }
 
 func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, cueRefID string) {
@@ -2043,8 +2097,12 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 			rec.PlaybackState = CardPlaybackQueued
 			return
 		}
-		if len(cueFrames) > 0 {
-			_ = s.emitCueFramesLocked(cueRefID, cueFrames)
+		if cueRefID != "" {
+			// Unavailable delayed speech: a soft local blown-bottle cue
+			// replaces the provider cue (already synthesized above and discarded).
+			if bottle := speechUnavailableCueFrames(s.audioFormat); len(bottle) > 0 {
+				_ = s.emitCueFramesLocked(cueRefID, bottle)
+			}
 		}
 		// Card MUST be preserved if speech synthesis fails.
 		rec.PlaybackState = CardPlaybackSpeechFailed
@@ -2175,6 +2233,8 @@ func (s *Session) startPlaybackWithCorrelationLocked(ctx context.Context, kind P
 }
 
 func (s *Session) beginPlaybackWithFramesLocked(kind PlaybackKind, messageIDs []string, text string, frames [][]byte, corr captionCorrelation) error {
+	// A new stream cuts off any long cue's remaining tail.
+	s.cancelPendingCuesLocked("superseded by new playback")
 
 	s.generation++
 	s.nextStreamID++
