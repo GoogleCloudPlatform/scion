@@ -76,6 +76,9 @@ var (
 	ErrProviderRequestFailed = errors.New("replyrender: provider request failed")
 	// ErrResponseTooLarge indicates the upstream HTTP response exceeded the size cap.
 	ErrResponseTooLarge = errors.New("replyrender: provider response exceeded size limit")
+	// ErrIncompleteOutput indicates the provider terminated generation before normal
+	// completion (e.g. token limit or safety truncation).
+	ErrIncompleteOutput = errors.New("replyrender: provider returned truncated or incomplete output")
 )
 
 // Mode distinguishes why a reply is being rendered.

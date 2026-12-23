@@ -216,7 +216,10 @@ func (r *Renderer) Render(ctx context.Context, userID string, req Request) Resul
 
 	if err != nil {
 		outcome := OutcomeFallbackProviderErr
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+		switch {
+		case errors.Is(err, ErrIncompleteOutput):
+			outcome = OutcomeFallbackUnsafeOutput
+		case errors.Is(err, context.DeadlineExceeded) || errors.Is(callCtx.Err(), context.DeadlineExceeded):
 			outcome = OutcomeFallbackTimeout
 		}
 		return fallbackResult(req, compactBody, technicalOmitted, outcome, usage)

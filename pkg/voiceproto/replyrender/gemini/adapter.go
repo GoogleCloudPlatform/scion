@@ -179,7 +179,8 @@ type generateContentResponse struct {
 }
 
 type wireCandidate struct {
-	Content *wireContent `json:"content,omitempty"`
+	Content      *wireContent `json:"content,omitempty"`
+	FinishReason string       `json:"finishReason,omitempty"`
 }
 
 type wireUsageMetadata struct {
@@ -280,16 +281,23 @@ func (a *Adapter) Generate(ctx context.Context, systemInstruction, userPayload s
 
 	var b strings.Builder
 	for _, cand := range parsed.Candidates {
+		if cand.Content != nil {
+			for _, part := range cand.Content.Parts {
+				if len(part.FunctionCall) > 0 && string(bytes.TrimSpace(part.FunctionCall)) != "null" {
+					return "", usage, replyrender.ErrUnexpectedToolCall
+				}
+				if len(part.ExecutableCode) > 0 && string(bytes.TrimSpace(part.ExecutableCode)) != "null" {
+					return "", usage, replyrender.ErrUnexpectedToolCall
+				}
+			}
+		}
+		if reason := strings.TrimSpace(cand.FinishReason); reason != "" && reason != "STOP" {
+			return "", usage, replyrender.ErrIncompleteOutput
+		}
 		if cand.Content == nil {
 			continue
 		}
 		for _, part := range cand.Content.Parts {
-			if len(part.FunctionCall) > 0 && string(bytes.TrimSpace(part.FunctionCall)) != "null" {
-				return "", usage, replyrender.ErrUnexpectedToolCall
-			}
-			if len(part.ExecutableCode) > 0 && string(bytes.TrimSpace(part.ExecutableCode)) != "null" {
-				return "", usage, replyrender.ErrUnexpectedToolCall
-			}
 			if part.Text != "" {
 				if b.Len() > 0 {
 					b.WriteByte(' ')
@@ -297,7 +305,7 @@ func (a *Adapter) Generate(ctx context.Context, systemInstruction, userPayload s
 				b.WriteString(part.Text)
 			}
 		}
-		// Only extract text from the first candidate after scanning for tool calls.
+		// Only extract text from the first candidate after scanning for tool calls and finishReason.
 		if b.Len() > 0 {
 			break
 		}

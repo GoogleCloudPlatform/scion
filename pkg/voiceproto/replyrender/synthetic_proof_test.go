@@ -43,11 +43,12 @@ const syntheticJokeReply = "Why did the scarecrow win an award? Because he was o
 	"The autumn harvest festival had over twenty entries from nearby farms and every single judge agreed on the winner."
 
 type providerHarness struct {
-	name     string
-	model    string
-	pricing  replyrender.ModelPricing
-	buildGen func(t *testing.T, handler http.HandlerFunc) (replyrender.TextGenerator, *atomic.Int64, func())
-	encodeOK func(text string, promptTok, outTok int) string
+	name           string
+	model          string
+	pricing        replyrender.ModelPricing
+	buildGen       func(t *testing.T, handler http.HandlerFunc) (replyrender.TextGenerator, *atomic.Int64, func())
+	encodeOK       func(text string, promptTok, outTok int) string
+	encodeTruncate func(text string, promptTok, outTok int) string
 }
 
 func providerHarnesses() []providerHarness {
@@ -86,6 +87,27 @@ func providerHarnesses() []providerHarness {
 				resp := map[string]any{
 					"candidates": []any{
 						map[string]any{
+							"finishReason": "STOP",
+							"content": map[string]any{
+								"role":  "model",
+								"parts": []any{map[string]any{"text": text}},
+							},
+						},
+					},
+					"usageMetadata": map[string]any{
+						"promptTokenCount":     promptTok,
+						"candidatesTokenCount": outTok,
+						"totalTokenCount":      promptTok + outTok,
+					},
+				}
+				b, _ := json.Marshal(resp)
+				return string(b)
+			},
+			encodeTruncate: func(text string, promptTok, outTok int) string {
+				resp := map[string]any{
+					"candidates": []any{
+						map[string]any{
+							"finishReason": "MAX_TOKENS",
 							"content": map[string]any{
 								"role":  "model",
 								"parts": []any{map[string]any{"text": text}},
@@ -134,6 +156,29 @@ func providerHarnesses() []providerHarness {
 			},
 			encodeOK: func(text string, promptTok, outTok int) string {
 				resp := map[string]any{
+					"status":             "completed",
+					"incomplete_details": nil,
+					"output": []any{
+						map[string]any{
+							"type": "message",
+							"content": []any{
+								map[string]any{"type": "output_text", "text": text},
+							},
+						},
+					},
+					"usage": map[string]any{
+						"input_tokens":  promptTok,
+						"output_tokens": outTok,
+						"total_tokens":  promptTok + outTok,
+					},
+				}
+				b, _ := json.Marshal(resp)
+				return string(b)
+			},
+			encodeTruncate: func(text string, promptTok, outTok int) string {
+				resp := map[string]any{
+					"status":             "incomplete",
+					"incomplete_details": map[string]any{"reason": "max_output_tokens"},
 					"output": []any{
 						map[string]any{
 							"type": "message",
@@ -448,6 +493,36 @@ func TestSyntheticProof_AllRequiredCases_BothProviders(t *testing.T) {
 				mu.Unlock()
 				if got != "" {
 					t.Fatalf("stale/interrupted response should have been ignored, got %q", got)
+				}
+			})
+
+			t.Run("5e_truncated_incomplete_output_falls_back", func(t *testing.T) {
+				gen, _, cleanup := p.buildGen(t, func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.ReadAll(r.Body)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(p.encodeTruncate(
+						"The coordinator says no agents are pending cleanup, though patio scheduler",
+						182, 160,
+					)))
+				})
+				defer cleanup()
+
+				r := replyrender.NewRenderer(replyrender.Config{Generator: gen, Pricing: p.pricing})
+				res := r.Render(context.Background(), "listener-1", replyrender.Request{
+					Sender:         "coordinator",
+					Project:        "scion",
+					ParentQuestion: "Anything pending cleanup?",
+					ReplyBody:      canonicalLongReply,
+					Mode:           replyrender.ModeLinkedSummary,
+				})
+				if res.Outcome != replyrender.OutcomeFallbackUnsafeOutput || res.IsSummary {
+					t.Fatalf("got outcome=%q isSummary=%v, want fallback_unsafe_output/false", res.Outcome, res.IsSummary)
+				}
+				if !strings.Contains(res.Spoken, "manual log check before Friday") {
+					t.Errorf("fallback should preserve sanitized full reply caveat: %q", res.Spoken)
+				}
+				if !speech.Speakable(res.Spoken) {
+					t.Errorf("fallback not speakable: %q", res.Spoken)
 				}
 			})
 		})

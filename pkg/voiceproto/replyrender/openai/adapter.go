@@ -154,9 +154,11 @@ type responsesRequest struct {
 }
 
 type responsesResponse struct {
-	OutputText string                `json:"output_text,omitempty"`
-	Output     []responsesOutputItem `json:"output,omitempty"`
-	Usage      *responsesUsage       `json:"usage,omitempty"`
+	Status            string                `json:"status,omitempty"`
+	IncompleteDetails json.RawMessage       `json:"incomplete_details,omitempty"`
+	OutputText        string                `json:"output_text,omitempty"`
+	Output            []responsesOutputItem `json:"output,omitempty"`
+	Usage             *responsesUsage       `json:"usage,omitempty"`
 }
 
 type responsesOutputItem struct {
@@ -272,6 +274,13 @@ func (a *Adapter) Generate(ctx context.Context, systemInstruction, userPayload s
 				b.WriteString(part.Text)
 			}
 		}
+	}
+
+	if status := strings.TrimSpace(parsed.Status); status != "" && status != "completed" {
+		return "", usage, replyrender.ErrIncompleteOutput
+	}
+	if len(parsed.IncompleteDetails) > 0 && string(bytes.TrimSpace(parsed.IncompleteDetails)) != "null" {
+		return "", usage, replyrender.ErrIncompleteOutput
 	}
 
 	out := strings.TrimSpace(b.String())

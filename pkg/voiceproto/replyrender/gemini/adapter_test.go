@@ -182,4 +182,33 @@ func TestAdapter_Generate_RejectsToolCallRedirectOversizeAndErrors(t *testing.T)
 			t.Fatalf("err = %v, want DeadlineExceeded", err)
 		}
 	})
+
+	t.Run("rejects_truncated_finish_reason", func(t *testing.T) {
+		for _, reason := range []string{"MAX_TOKENS", "SAFETY", "RECITATION"} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"candidates":[{"finishReason":"` + reason + `","content":{"role":"model","parts":[{"text":"The coordinator says no agents are waiting"}]}}]}`))
+			}))
+			a, _ := NewAdapter(Config{Model: "gemini-2.5-flash-lite", EndpointBase: srv.URL, CredentialLookup: staticKey("k"), AllowInsecureLoopbackForTest: true})
+			_, _, err := a.Generate(context.Background(), "s", "u", 160)
+			srv.Close()
+			if !errors.Is(err, replyrender.ErrIncompleteOutput) {
+				t.Errorf("finishReason=%s err = %v, want ErrIncompleteOutput", reason, err)
+			}
+		}
+	})
+
+	t.Run("accepts_stop_finish_reason", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[{"text":"The coordinator says all clear."}]}}]}`))
+		}))
+		defer srv.Close()
+
+		a, _ := NewAdapter(Config{Model: "gemini-2.5-flash-lite", EndpointBase: srv.URL, CredentialLookup: staticKey("k"), AllowInsecureLoopbackForTest: true})
+		got, _, err := a.Generate(context.Background(), "s", "u", 160)
+		if err != nil || got != "The coordinator says all clear." {
+			t.Fatalf("got=(%q, %v), want normal STOP completion", got, err)
+		}
+	})
 }

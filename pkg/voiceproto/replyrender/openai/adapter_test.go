@@ -191,4 +191,50 @@ func TestAdapter_Generate_RejectsToolCallRedirectOversizeAndErrors(t *testing.T)
 			t.Fatalf("err = %v, want DeadlineExceeded", err)
 		}
 	})
+
+	t.Run("rejects_incomplete_or_non_completed_status", func(t *testing.T) {
+		cases := []struct {
+			name string
+			body string
+		}{
+			{
+				name: "incomplete_max_output_tokens",
+				body: `{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[{"type":"message","content":[{"type":"output_text","text":"The coordinator says no agents are waiting"}]}]}`,
+			},
+			{
+				name: "failed_status",
+				body: `{"status":"failed","output":[{"type":"message","content":[{"type":"output_text","text":"The coordinator says no agents"}]}]}`,
+			},
+			{
+				name: "non_null_incomplete_details_without_status",
+				body: `{"incomplete_details":{"reason":"content_filter"},"output":[{"type":"message","content":[{"type":"output_text","text":"The coordinator says no agents"}]}]}`,
+			},
+		}
+		for _, tc := range cases {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			a, _ := NewAdapter(Config{Model: "gpt-4.1-mini", EndpointBase: srv.URL, CredentialLookup: staticKey("k"), AllowInsecureLoopbackForTest: true})
+			_, _, err := a.Generate(context.Background(), "s", "u", 160)
+			srv.Close()
+			if !errors.Is(err, replyrender.ErrIncompleteOutput) {
+				t.Errorf("%s: err = %v, want ErrIncompleteOutput", tc.name, err)
+			}
+		}
+	})
+
+	t.Run("accepts_completed_status_with_null_incomplete_details", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"completed","incomplete_details":null,"output":[{"type":"message","content":[{"type":"output_text","text":"The coordinator says all clear."}]}]}`))
+		}))
+		defer srv.Close()
+
+		a, _ := NewAdapter(Config{Model: "gpt-4.1-mini", EndpointBase: srv.URL, CredentialLookup: staticKey("k"), AllowInsecureLoopbackForTest: true})
+		got, _, err := a.Generate(context.Background(), "s", "u", 160)
+		if err != nil || got != "The coordinator says all clear." {
+			t.Fatalf("got=(%q, %v), want normal completed response", got, err)
+		}
+	})
 }
