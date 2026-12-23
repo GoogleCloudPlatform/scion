@@ -306,7 +306,13 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 				}
 			}
 
-			return voiceproto.ProviderPlan{ToolCall: call}, nil
+			return voiceproto.ProviderPlan{
+				ToolCall: call,
+				Evidence: &voiceproto.InputEvidence{
+					Source:      "gemini_input_transcription",
+					Unavailable: true,
+				},
+			}, nil
 		}
 
 		if env.ServerContent != nil && env.ServerContent.TurnComplete {
@@ -324,7 +330,12 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 				}
 				audioBuf.Reset()
 				transcriptParts = nil
-				return voiceproto.ProviderPlan{}, nil
+				return voiceproto.ProviderPlan{
+					Evidence: &voiceproto.InputEvidence{
+						Source:      "gemini_input_transcription",
+						Unavailable: true,
+					},
+				}, nil
 			}
 
 			if req.UtteranceID != "" {
@@ -334,7 +345,13 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 					a.markMissingAudio(req.UtteranceID, ErrReceiptAudioMissing)
 				}
 			}
-			return voiceproto.ProviderPlan{DirectReply: replyText}, nil
+			return voiceproto.ProviderPlan{
+				DirectReply: replyText,
+				Evidence: &voiceproto.InputEvidence{
+					Source:      "gemini_input_transcription",
+					Unavailable: true,
+				},
+			}, nil
 		}
 	}
 }

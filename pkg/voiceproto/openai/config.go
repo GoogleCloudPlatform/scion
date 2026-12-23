@@ -46,6 +46,10 @@ const (
 	// DefaultModel is the GA OpenAI Realtime model identifier.
 	DefaultModel = "gpt-realtime-2.1"
 
+	// DefaultInputTranscriptionModel is the model requested in
+	// session.update audio.input.transcription (design §2.2).
+	DefaultInputTranscriptionModel = "gpt-4o-mini-transcribe"
+
 	// DefaultVoice omits any voice override unless configured via operator or
 	// user preset settings.
 	DefaultVoice = ""
@@ -176,6 +180,16 @@ type Config struct {
 
 	// TurnTimeout bounds individual WebSocket turn exchanges (defaults to DefaultTurnTimeout).
 	TurnTimeout time.Duration
+
+	// InputTranscriptionModel selects the model passed in session.update
+	// audio.input.transcription. Defaults to DefaultInputTranscriptionModel.
+	InputTranscriptionModel string
+
+	// EvidenceWaitTimeout optionally bounds how long PlanUtterance drains for
+	// conversation.item.input_audio_transcription.completed after response.done
+	// (design §2.2, O4 provisional parameter). Zero collects any input
+	// transcription arriving before response.done without draining afterward.
+	EvidenceWaitTimeout time.Duration
 
 	// RequireTLS rejects plaintext ws:// endpoints (including loopback) and
 	// enforces dial-time SSRF protection via ssrfclient.NewTransport with
@@ -333,6 +347,10 @@ func (c Config) normalized() (Config, error) {
 	}
 	if out.Model == "" {
 		out.Model = DefaultModel
+	}
+	out.InputTranscriptionModel = strings.TrimSpace(out.InputTranscriptionModel)
+	if out.InputTranscriptionModel == "" {
+		out.InputTranscriptionModel = DefaultInputTranscriptionModel
 	}
 	out.VoiceName = strings.Trim(out.VoiceName, " ")
 	if err := ValidateVoiceName(out.VoiceName); err != nil {

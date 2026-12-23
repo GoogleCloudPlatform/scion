@@ -150,6 +150,11 @@ type SessionConfig struct {
 	// Sessions that did not negotiate keep a single pending slot.
 	MaxQueuedTurns     int
 	MaxQueuedTurnBytes int64
+	// EvidenceObserver, when set, receives the sealed per-turn input evidence
+	// snapshot before it is zeroed at the end of RunCommittedTurn. Evidence is
+	// collected and made available without enforcing until Session.guardedSend
+	// lands (ptone/scion#12555 G3a).
+	EvidenceObserver EvidenceObserver
 }
 
 type captionCorrelation struct {
@@ -326,6 +331,7 @@ type Session struct {
 	timeline         []TimelineEvent
 	outboundHookID   uint64
 	onOutboundReady  func()
+	evidenceObserver EvidenceObserver
 }
 
 // NewSession constructs a Hub voice session wired to a Provider and Dispatcher.
@@ -373,6 +379,7 @@ func NewSession(provider Provider, dispatcher Dispatcher, cfg SessionConfig) *Se
 		turnNotify:         make(chan struct{}, 1),
 		maxQueuedTurns:     cfg.MaxQueuedTurns,
 		maxQueuedBytes:     cfg.MaxQueuedTurnBytes,
+		evidenceObserver:   cfg.EvidenceObserver,
 		userPresent:        true,
 		replies:            make(map[string]*ReplyRecord),
 	}
@@ -1066,11 +1073,51 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 	})
 	clear(pcm)
 
+	// Seal any collected input evidence into a per-turn bucket and zero it
+	// before RunCommittedTurn returns (design §2.2/§2.4). Evidence is available
+	// to Session/observers here without enforcing dispatch until G3a lands.
+	evKey := EvidenceTurnKey{
+		Epoch:       in.Epoch,
+		UtteranceID: in.UtteranceID,
+		StreamID:    in.StreamID,
+	}
+	var sealedEv *SealedEvidence
+	if plan.Evidence != nil {
+		snap := SealedEvidence{
+			TurnKey:             evKey,
+			ItemID:              plan.Evidence.ItemID,
+			Source:              plan.Evidence.Source,
+			Text:                plan.Evidence.Text,
+			Final:               plan.Evidence.Final && !plan.Evidence.Conflicting && !plan.Evidence.Unavailable,
+			Conflicting:         plan.Evidence.Conflicting,
+			Unavailable:         plan.Evidence.Unavailable,
+			SealedAt:            s.clock(),
+			ProposalToFinalWait: plan.Evidence.ProposalToFinalWait,
+			Dropped:             plan.Evidence.Dropped,
+		}
+		sealedEv = &snap
+		defer func() {
+			plan.Evidence.Clear()
+			sealedEv.Clear()
+		}()
+	}
+
 	s.mu.Lock()
+	evObserver := s.evidenceObserver
 	if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
 		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_plan_utterance")
 		s.mu.Unlock()
 		return nil
+	}
+	if evObserver != nil && sealedEv != nil {
+		s.mu.Unlock()
+		evObserver(evKey, sealedEv)
+		s.mu.Lock()
+		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+			s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_plan_utterance")
+			s.mu.Unlock()
+			return nil
+		}
 	}
 	if err != nil {
 		s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStagePlanning, "voice provider failed to plan utterance", true, in.RequestID)

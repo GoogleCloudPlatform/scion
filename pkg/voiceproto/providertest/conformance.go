@@ -77,6 +77,12 @@ type Subject struct {
 	// PlanUtterance calls the suite made, for adapter-specific wire assertions
 	// (for example one activity sequence per committed utterance).
 	VerifyTurns func(t *testing.T, planCalls int)
+	// ConfigureEvidence, when set, scripts the mock upstream's input-transcription
+	// evidence emission for the next utterance (design §6.2).
+	ConfigureEvidence func(script EvidenceScript)
+	// PromptCapture, when set, records setup/session.update instructions and
+	// user parts for prompt-hygiene assertions (design §3.4, §6.2).
+	PromptCapture *PromptCapture
 }
 
 // Factory builds a fresh Subject per scenario. The provider must route
@@ -104,6 +110,8 @@ func ProviderConformance(t *testing.T, f Factory) {
 	t.Run("OneDispatchPerCommittedUtterance", func(t *testing.T) { oneDispatchPerUtterance(t, f) })
 	t.Run("OverlapWhilePlanning", func(t *testing.T) { overlap(t, f, gatePlanning) })
 	t.Run("OverlapWhileDispatching", func(t *testing.T) { overlap(t, f, gateDispatch) })
+	t.Run("GroundedSendYieldsOneDispatch", func(t *testing.T) { groundedSendYieldsOneDispatch(t, f) })
+	t.Run("UnsupportedSendYieldsZeroDispatch", func(t *testing.T) { unsupportedSendYieldsZeroDispatch(t, f) })
 }
 
 // planRecorder wraps a provider to record each planning call and optionally
@@ -445,4 +453,50 @@ func overlap(t *testing.T, f Factory, where overlapGate) {
 	r.assertPlanPCM(t, []string{"u1", "u2"}, []uint32{TagTurn1, TagTurn2})
 	r.assertTurnOutcomes(t, []string{"u1", "u2"})
 	r.verify(t)
+}
+
+func groundedSendYieldsOneDispatch(t *testing.T, f Factory) {
+	r := newRig(t, f)
+	if r.subj.ConfigureEvidence != nil {
+		r.subj.ConfigureEvidence(EvidenceScript{
+			Text: "Tell build-red in red routed from audio",
+			Mode: EvidenceBeforeTool,
+		})
+	}
+	r.capture(t, "u_grounded", 1, TagTurn1)
+	r.wantAdmitted(t, r.commit(t, "u_grounded", 1))
+	r.drain()
+
+	if got := r.disp.DispatchCalls("req_u_grounded"); got != 1 {
+		t.Fatalf("DispatchCalls(req_u_grounded) = %d, want 1", got)
+	}
+	dms := r.disp.SentDMs()
+	if len(dms) != 1 || dms[0].Recipient != "build-red" {
+		t.Fatalf("SentDMs = %+v, want 1 DM to build-red", dms)
+	}
+	if r.subj.PromptCapture != nil {
+		r.subj.PromptCapture.AssertPromptHygiene(t, "build-blue")
+	}
+	r.verify(t)
+}
+
+func unsupportedSendYieldsZeroDispatch(t *testing.T, f Factory) {
+	r := newRig(t, f)
+	if r.subj.ConfigureEvidence != nil {
+		r.subj.ConfigureEvidence(EvidenceScript{
+			Text: "what a nice day",
+			Mode: EvidenceBeforeTool,
+		})
+	}
+	r.capture(t, "u_unsupported", 1, TagTurn1)
+	r.wantAdmitted(t, r.commit(t, "u_unsupported", 1))
+	r.drain()
+
+	if r.subj.PromptCapture != nil {
+		r.subj.PromptCapture.AssertPromptHygiene(t, "build-red")
+	}
+	// Pre-send enforcement (Session.guardedSend) lands in G3a (ptone/scion#12555).
+	// Until G3a wires ground.Decide into Session, skip the zero-dispatch
+	// assertion with an explicit G3a marker rather than silently weakening it.
+	t.Skip("G3a: awaiting Session.guardedSend enforcement (ptone/scion#12555); expected 0 dispatches for unsupported send")
 }
