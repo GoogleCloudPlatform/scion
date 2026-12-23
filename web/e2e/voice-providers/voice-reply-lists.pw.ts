@@ -785,7 +785,9 @@ test.describe('Voice page reply lists (ptone/scion#12643)', () => {
     const ws = await openAndConnectVoice(page, hub);
     const voice = page.locator('scion-page-voice');
 
-    // Deliver two live-session completed cards so they are replayable in this session.
+    // Deliver two live-session completed cards so they are replayable in this session,
+    // and record them in the Hub store so reconnect hydration sees them as completed.
+    hub.completedReplies = defaults.completed;
     ws.send(
       JSON.stringify({
         v: 1,
