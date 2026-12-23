@@ -227,6 +227,7 @@ type captionCorrelation struct {
 	OutcomeKind DirectOutcomeKind
 	Rendition   RenditionKind
 	AttemptID   string
+	VisibleKind VisibleAnswerKind
 }
 
 type activeInputState struct {
@@ -274,6 +275,8 @@ type activePlaybackState struct {
 	GeneratedSent bool
 	FirstAudioLog bool
 	CaptionText   string
+	CaptionSpanID string
+	CaptionCorr   captionCorrelation
 	RecapID       string
 }
 
@@ -307,26 +310,28 @@ type stopPlaybackOptions struct {
 //     generation, and stream_id; every interruption routes through
 //     stopActivePlaybackLocked; every audio emission passes canEmitAudioLocked.
 type Session struct {
-	mu                 sync.Mutex
-	sessionID          string
-	userID             string
-	conversationID     string
-	provider           Provider
-	dispatcher         Dispatcher
-	clock              func() time.Time
-	startedAt          time.Time
-	lastActivity       time.Time
-	idleTimeout        time.Duration
-	creditWindowFrames int
-	audioFormat        AudioFormat
-	maxTimelineEvents  int
-	maxRetainedReplies int
-	maxUtteranceBytes  int64
-	feedCorrelation    bool
-	diagV1             bool
-	directAnswers      bool
-	browserTimeZone    string
-	recall             recallState
+	mu                   sync.Mutex
+	sessionID            string
+	userID               string
+	conversationID       string
+	provider             Provider
+	dispatcher           Dispatcher
+	clock                func() time.Time
+	startedAt            time.Time
+	lastActivity         time.Time
+	idleTimeout          time.Duration
+	creditWindowFrames   int
+	audioFormat          AudioFormat
+	maxTimelineEvents    int
+	maxRetainedReplies   int
+	maxUtteranceBytes    int64
+	feedCorrelation      bool
+	diagV1               bool
+	directAnswers        bool
+	browserTimeZone      string
+	recall               recallState
+	visibleAnswers       []VisibleAnswerRecord
+	nextVisibleAnswerSeq uint64
 
 	// Committed-turn queue (see turn_queue.go). Owned by s.mu.
 	turnQueue        []*CommittedTurn
@@ -817,6 +822,7 @@ func (s *Session) Close() {
 	}
 	s.unackedPlayback = nil
 	s.pendingCues = nil
+	s.visibleAnswers = nil
 	s.onOutboundReady = nil
 	s.onReplyDiag = nil
 	s.talking = false
@@ -965,6 +971,9 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 
 		if upb.Kind != PlaybackKindReply {
 			// Offer/cue/receipt streams never consume underlying pending replies on reconnect.
+			if (upb.Kind == PlaybackKindReceipt || upb.Kind == PlaybackKindClarification) && upb.LastAckedSeq >= 0 {
+				s.markVisibleAnswerInterruptedLocked(upb.PlaybackID)
+			}
 			if s.pendingCountLocked() > 0 {
 				s.returnedWithPending = true
 			}
@@ -1371,6 +1380,8 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 	sessionID := s.sessionID
 	activeView := s.activeView
 	audioFormat := in.AudioFormat
+	priorSnap := s.snapshotPriorAnswersLocked()
+	hasRecentReply, recentReplyLabel := s.hasRecentAgentReplyLocked()
 	s.mu.Unlock()
 
 	defer func() {
@@ -1400,13 +1411,16 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 
 	// Committed turn: run provider planning with s.mu released.
 	plan, err := provider.PlanUtterance(turnCtx, UtteranceRequest{
-		SessionID:   sessionID,
-		UtteranceID: in.UtteranceID,
-		RequestID:   in.RequestID,
-		Transcript:  in.Transcript,
-		AudioPCM16:  pcm,
-		AudioFormat: audioFormat,
-		ActiveView:  activeView,
+		SessionID:             sessionID,
+		UtteranceID:           in.UtteranceID,
+		RequestID:             in.RequestID,
+		Transcript:            in.Transcript,
+		AudioPCM16:            pcm,
+		AudioFormat:           audioFormat,
+		ActiveView:            activeView,
+		PriorAnswers:          priorSnap,
+		HasRecentAgentReply:   hasRecentReply,
+		RecentAgentReplyLabel: recentReplyLabel,
 	})
 	clear(pcm)
 
@@ -1646,7 +1660,17 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		return nil
 	}
 
-	if direct, ok := resolveDirectOutcome(plan, in.Transcript, s.directory); ok {
+	var (
+		direct   DirectOutcome
+		citedRec *VisibleAnswerRecord
+		ok       bool
+	)
+	if priorOut, rec, handled := s.enforcePriorAnswerOutcomeLocked(plan, in.Transcript, priorSnap); handled {
+		direct, citedRec, ok = priorOut, rec, true
+	} else {
+		direct, ok = resolveDirectOutcome(plan, in.Transcript, s.directory)
+	}
+	if ok {
 		s.mu.Unlock()
 		if !s.checkMemoryBeforeEmit(turnCtx, turnMemoryVersion, turnMemorySnap) {
 			discardLocalSpeech(provider, in.UtteranceID)
@@ -1665,26 +1689,48 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		}
 		if !s.speechAllowedForTurnLocked() {
 			discardLocalSpeech(provider, in.UtteranceID)
+			s.emitAssistantAnswerSourceLocked(in.UtteranceID, in.RequestID, citedRec)
 			s.emitTextReceiptWithOutcomeLocked("", in.UtteranceID, direct.Text, direct.Kind)
 			s.mu.Unlock()
 			return nil
 		}
 		clarifyCtx := WithSynthesisPurpose(turnCtx, SynthesisPurposeClarification)
-		if err := s.startPlaybackWithCorrelationLocked(clarifyCtx, pbKind, nil, in.UtteranceID, direct.Text, 4, captionCorrelation{
-			UtteranceID: in.UtteranceID,
-			OutcomeKind: direct.Kind,
-		}); err != nil {
+		frames, synthErr := s.synthesizeLocked(clarifyCtx, in.UtteranceID, direct.Text, 4)
+		if synthErr != nil {
 			discardLocalSpeech(provider, in.UtteranceID)
-			if errors.Is(err, errPlaybackSuperseded) {
+			if errors.Is(synthErr, errPlaybackSuperseded) {
 				if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
 					s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_superseded_direct_caption")
 					s.mu.Unlock()
 					return nil
 				}
+				s.emitAssistantAnswerSourceLocked(in.UtteranceID, in.RequestID, citedRec)
 				s.emitTextReceiptWithOutcomeLocked("", in.UtteranceID, direct.Text, direct.Kind)
 				s.mu.Unlock()
 				return nil
 			}
+			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageSpeechSynthesis, "speech synthesis failed", true, in.RequestID)
+			s.mu.Unlock()
+			return &ProviderStageError{Stage: ErrorStageSpeechSynthesis, Err: synthErr}
+		}
+		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+			discardLocalSpeech(provider, in.UtteranceID)
+			s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_direct_synthesis")
+			s.mu.Unlock()
+			return nil
+		}
+		s.emitAssistantAnswerSourceLocked(in.UtteranceID, in.RequestID, citedRec)
+		if !s.canEmitAudioLocked() || s.activePlayback != nil {
+			discardLocalSpeech(provider, in.UtteranceID)
+			s.emitTextReceiptWithOutcomeLocked("", in.UtteranceID, direct.Text, direct.Kind)
+			s.mu.Unlock()
+			return nil
+		}
+		if err := s.beginPlaybackWithFramesLocked(pbKind, nil, direct.Text, frames, captionCorrelation{
+			UtteranceID: in.UtteranceID,
+			OutcomeKind: direct.Kind,
+		}); err != nil {
+			discardLocalSpeech(provider, in.UtteranceID)
 			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageSpeechSynthesis, "speech synthesis failed", true, in.RequestID)
 			s.mu.Unlock()
 			return &ProviderStageError{Stage: ErrorStageSpeechSynthesis, Err: err}
@@ -2108,11 +2154,16 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 		}
 		s.recordTimelineLocked(TimelineCompletion, pb.Generation, firstID(pb.MessageIDs), pb.PlaybackID, "client_playback_completed")
 		finishedKind := pb.Kind
+		finishedPlaybackID := pb.PlaybackID
 		finishedMsgIDs := pb.MessageIDs
 		finishedLocalFallback := pb.LocalFallback
 		finishedRecapID := pb.RecapID
 		finishedCaptionText := pb.CaptionText
 		s.activePlayback = nil
+
+		if finishedKind == PlaybackKindReceipt || finishedKind == PlaybackKindClarification {
+			s.markVisibleAnswerPlaybackCompletedLocked(finishedPlaybackID)
+		}
 
 		// Only genuine completion of a reply's own playback consumes the reply card.
 		// Offer/cue/receipt/catchup_recap streams reference replies without marking them heard.
@@ -2377,6 +2428,33 @@ func (s *Session) stopActivePlaybackLocked(opts stopPlaybackOptions) {
 		})
 	}
 	s.recordTimelineLocked(TimelineStop, pb.Generation, firstID(pb.MessageIDs), pb.PlaybackID, opts.timelineDetail)
+	if (pb.Kind == PlaybackKindReceipt || pb.Kind == PlaybackKindClarification) && pb.LastAckedSeq >= 0 {
+		s.markVisibleAnswerInterruptedLocked(pb.PlaybackID)
+		if s.directAnswers && s.connected && s.reconciled && pb.CaptionSpanID != "" {
+			s.nextCaptionSeq++
+			intMsg := CaptionUpdateMessage{
+				V:           ProtocolVersion,
+				Type:        TypeCaptionUpdate,
+				Epoch:       s.epoch,
+				Speaker:     CaptionSpeakerAssistant,
+				SpanID:      pb.CaptionSpanID,
+				Seq:         s.nextCaptionSeq,
+				Text:        pb.CaptionText,
+				Final:       true,
+				Interrupted: true,
+				PlaybackID:  pb.PlaybackID,
+				Generation:  pb.Generation,
+			}
+			if s.feedCorrelation {
+				intMsg.RequestID = pb.CaptionCorr.RequestID
+				intMsg.UtteranceID = pb.CaptionCorr.UtteranceID
+			}
+			if pb.CaptionCorr.OutcomeKind != DirectOutcomeNone {
+				intMsg.OutcomeKind = pb.CaptionCorr.OutcomeKind
+			}
+			_ = s.emitMessageLocked(intMsg)
+		}
+	}
 	if pb.Kind == PlaybackKindCatchupRecap {
 		if opts.timelineDetail != "recap_item_dismissed" && opts.timelineDetail != "recap_access_revoked" {
 			for _, mid := range pb.MessageIDs {
@@ -3219,6 +3297,11 @@ func (s *Session) beginPlaybackWithFramesWithAttemptLocked(kind PlaybackKind, me
 	if err := s.emitMessageLocked(captionMsg); err != nil {
 		return err
 	}
+	pb.CaptionSpanID = captionMsg.SpanID
+	pb.CaptionCorr = corr
+	if kind == PlaybackKindReceipt || kind == PlaybackKindClarification {
+		s.recordVisibleAnswerLocked(corr.UtteranceID, captionMsg.SpanID, pb.PlaybackID, text, visibleAnswerKindForPlayback(kind, corr))
+	}
 
 	s.activePlayback = pb
 	s.pumpPlaybackFramesLocked()
@@ -3239,16 +3322,18 @@ func (s *Session) resumePlaybackLocked(prev *activePlaybackState, resumeFromSeq 
 	s.generation++
 	s.nextStreamID++
 	pb := &activePlaybackState{
-		PlaybackID:   prev.PlaybackID,
-		StreamID:     s.nextStreamID,
-		Generation:   s.generation,
-		Kind:         prev.Kind,
-		MessageIDs:   slices.Clone(prev.MessageIDs),
-		Frames:       prev.Frames,
-		StartSeq:     resumeFromSeq,
-		LastSentSeq:  resumeFromSeq - 1,
-		LastAckedSeq: resumeFromSeq - 1,
-		CaptionText:  prev.CaptionText,
+		PlaybackID:    prev.PlaybackID,
+		StreamID:      s.nextStreamID,
+		Generation:    s.generation,
+		Kind:          prev.Kind,
+		MessageIDs:    slices.Clone(prev.MessageIDs),
+		Frames:        prev.Frames,
+		StartSeq:      resumeFromSeq,
+		LastSentSeq:   resumeFromSeq - 1,
+		LastAckedSeq:  resumeFromSeq - 1,
+		CaptionText:   prev.CaptionText,
+		CaptionSpanID: prev.CaptionSpanID,
+		CaptionCorr:   prev.CaptionCorr,
 	}
 
 	if err := s.emitMessageLocked(PlaybackStartMessage{
@@ -3428,7 +3513,9 @@ func (s *Session) finishReceiptFallbackLocked(ctx context.Context, reqID, uttera
 			captionMsg.RequestID = reqID
 			captionMsg.UtteranceID = utteranceID
 		}
-		_ = s.emitMessageLocked(captionMsg)
+		if err := s.emitMessageLocked(captionMsg); err == nil {
+			s.recordVisibleAnswerLocked(utteranceID, captionMsg.SpanID, "", ReceiptFallbackCaption, VisibleAnswerReceipt)
+		}
 	}
 	s.mu.Unlock()
 	return &ProviderStageError{Stage: stage, Err: cause, Handled: true}
@@ -3479,8 +3566,11 @@ func resolveDirectOutcome(plan ProviderPlan, transcript string, directory []Dire
 
 func (s *Session) emitNoDispatchLimitationLocked(utteranceID, transcript string) {
 	text := DirectLimitationText
-	if isProjectCountQuery(transcript) {
+	switch {
+	case isProjectCountQuery(transcript):
 		text = ProjectCountUnavailableText
+	case isExplicitAssistantPriorAnswerQuery(transcript), isAmbiguousPriorAnswerQuery(transcript):
+		text = NoPriorAnswerText
 	}
 	s.nextCaptionSeq++
 	captionMsg := CaptionUpdateMessage{
@@ -3499,7 +3589,9 @@ func (s *Session) emitNoDispatchLimitationLocked(utteranceID, transcript string)
 	if s.directAnswers {
 		captionMsg.OutcomeKind = DirectOutcomeLimitation
 	}
-	_ = s.emitMessageLocked(captionMsg)
+	if err := s.emitMessageLocked(captionMsg); err == nil {
+		s.recordVisibleAnswerLocked(utteranceID, captionMsg.SpanID, "", text, VisibleAnswerLimitation)
+	}
 	s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", utteranceID)
 }
 

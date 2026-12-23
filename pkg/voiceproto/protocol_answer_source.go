@@ -85,14 +85,17 @@ type AnswerKind string
 
 // Answer kinds.
 const (
-	AnswerKindRecall AnswerKind = "recall"
-	AnswerKindStatus AnswerKind = "status"
-	AnswerKindMixed  AnswerKind = "mixed"
+	AnswerKindRecall   AnswerKind = "recall"
+	AnswerKindStatus   AnswerKind = "status"
+	AnswerKindMixed    AnswerKind = "mixed"
+	AnswerKindDirect   AnswerKind = "direct"
+	AnswerKindProjects AnswerKind = "projects"
 )
 
 // Valid reports whether k is a defined kind.
 func (k AnswerKind) Valid() bool {
-	return k == AnswerKindRecall || k == AnswerKindStatus || k == AnswerKindMixed
+	return k == AnswerKindRecall || k == AnswerKindStatus || k == AnswerKindMixed ||
+		k == AnswerKindDirect || k == AnswerKindProjects
 }
 
 // SourceKind is the record type behind one answer source.
@@ -103,6 +106,8 @@ const (
 	SourceKindReply     SourceKind = "reply"
 	SourceKindSent      SourceKind = "sent"
 	SourceKindLifecycle SourceKind = "lifecycle"
+	SourceKindAssistant SourceKind = "assistant"
+	SourceKindHub       SourceKind = "hub"
 )
 
 // Heard states for a reply source.
@@ -130,10 +135,11 @@ type SourceLifecycle struct {
 	Stale      bool      `json:"stale,omitempty"`
 }
 
-// SourceCardRef names the feed card a source corresponds to. The client
-// resolves it against its own feed; the Hub never supplies a link.
+// SourceCardRef names the feed card or caption span a source corresponds to.
+// The client resolves it against its own feed; the Hub never supplies a link.
 type SourceCardRef struct {
-	MessageID string     `json:"message_id"`
+	MessageID string     `json:"message_id,omitempty"`
+	SpanID    string     `json:"span_id,omitempty"`
 	Kind      SourceKind `json:"kind"`
 }
 
@@ -241,7 +247,7 @@ func (s AnswerSource) validate() error {
 		return errors.New("ref is required and bounded")
 	}
 	switch s.Kind {
-	case SourceKindReply, SourceKindSent, SourceKindLifecycle:
+	case SourceKindReply, SourceKindSent, SourceKindLifecycle, SourceKindAssistant, SourceKindHub:
 	default:
 		return fmt.Errorf("invalid kind %q", s.Kind)
 	}
@@ -252,7 +258,7 @@ func (s AnswerSource) validate() error {
 		return errors.New("agent/project exceeds max length")
 	}
 	if s.Kind != SourceKindLifecycle && s.RecordedAt.IsZero() {
-		return errors.New("recorded_at is required for reply and sent sources")
+		return errors.New("recorded_at is required for non-lifecycle sources")
 	}
 	if len(s.Mentions) > MaxSourceMentions {
 		return fmt.Errorf("mentions exceeds max %d", MaxSourceMentions)
@@ -290,10 +296,22 @@ func (s AnswerSource) validate() error {
 		return errors.New("verified_link is only valid for reply sources")
 	}
 	if s.CardRef != nil {
-		if s.CardRef.MessageID == "" || len(s.CardRef.MessageID) > MaxIdentifierLen {
-			return errors.New("card_ref.message_id is required and bounded")
-		}
-		if s.CardRef.Kind != SourceKindReply && s.CardRef.Kind != SourceKindSent {
+		switch s.CardRef.Kind {
+		case SourceKindReply, SourceKindSent:
+			if s.CardRef.MessageID == "" || len(s.CardRef.MessageID) > MaxIdentifierLen {
+				return errors.New("card_ref.message_id is required and bounded")
+			}
+			if s.CardRef.SpanID != "" {
+				return errors.New("card_ref.span_id is only valid for assistant sources")
+			}
+		case SourceKindAssistant:
+			if s.CardRef.SpanID == "" || len(s.CardRef.SpanID) > MaxIdentifierLen {
+				return errors.New("card_ref.span_id is required and bounded")
+			}
+			if s.CardRef.MessageID != "" {
+				return errors.New("card_ref.message_id is not valid for assistant sources")
+			}
+		default:
 			return fmt.Errorf("invalid card_ref.kind %q", s.CardRef.Kind)
 		}
 	}

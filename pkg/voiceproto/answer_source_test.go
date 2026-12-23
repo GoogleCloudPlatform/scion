@@ -120,3 +120,82 @@ func TestAnswerSourceRejectsUnknownFields(t *testing.T) {
 		t.Fatal("unknown field accepted")
 	}
 }
+
+func TestAnswerSourceAssistantAndHubKinds(t *testing.T) {
+	at := time.Date(2026, 12, 23, 14, 10, 0, 0, time.UTC)
+
+	assistantMsg := AnswerSourceMessage{
+		V:           ProtocolVersion,
+		Type:        TypeAnswerSource,
+		Epoch:       1,
+		UtteranceID: "u_direct_1",
+		State:       AnswerSourceVerified,
+		AnswerKind:  AnswerKindDirect,
+		AsOf:        at,
+		Sources: []AnswerSource{{
+			Ref:        "a1",
+			Kind:       SourceKindAssistant,
+			Label:      "Assistant",
+			RecordedAt: at,
+			CardRef:    &SourceCardRef{SpanID: "cap_0001", Kind: SourceKindAssistant},
+		}},
+	}
+	if err := assistantMsg.Validate(); err != nil {
+		t.Fatalf("valid assistant source rejected: %v", err)
+	}
+	raw, err := MarshalMessage(assistantMsg)
+	if err != nil {
+		t.Fatalf("marshal assistant source: %v", err)
+	}
+	decoded, err := UnmarshalMessage(raw)
+	if err != nil {
+		t.Fatalf("unmarshal assistant source: %v", err)
+	}
+	got, ok := decoded.(AnswerSourceMessage)
+	if !ok {
+		t.Fatalf("decoded %T, want AnswerSourceMessage", decoded)
+	}
+	if got.AnswerKind != AnswerKindDirect || len(got.Sources) != 1 ||
+		got.Sources[0].Kind != SourceKindAssistant ||
+		got.Sources[0].CardRef == nil || got.Sources[0].CardRef.SpanID != "cap_0001" {
+		t.Fatalf("round-trip mismatch: %+v", got)
+	}
+
+	hubMsg := AnswerSourceMessage{
+		V:           ProtocolVersion,
+		Type:        TypeAnswerSource,
+		Epoch:       1,
+		UtteranceID: "u_proj_1",
+		State:       AnswerSourceVerified,
+		AnswerKind:  AnswerKindProjects,
+		AsOf:        at,
+		Sources: []AnswerSource{{
+			Ref:        "h1",
+			Kind:       SourceKindHub,
+			Label:      "Hub",
+			RecordedAt: at,
+		}},
+	}
+	if err := hubMsg.Validate(); err != nil {
+		t.Fatalf("valid hub source rejected: %v", err)
+	}
+
+	badAssistantCardRef := assistantMsg
+	badAssistantCardRef.Sources = []AnswerSource{{
+		Ref:        "a1",
+		Kind:       SourceKindAssistant,
+		Label:      "Assistant",
+		RecordedAt: at,
+		CardRef:    &SourceCardRef{MessageID: "m1", Kind: SourceKindAssistant},
+	}}
+	if err := badAssistantCardRef.Validate(); err == nil {
+		t.Fatal("expected error for assistant card_ref with message_id instead of span_id")
+	}
+
+	badReplySpanID := validAnswerSource()
+	badReplySpanID.Sources = []AnswerSource{badReplySpanID.Sources[0]}
+	badReplySpanID.Sources[0].CardRef = &SourceCardRef{MessageID: "m1", SpanID: "cap_1", Kind: SourceKindReply}
+	if err := badReplySpanID.Validate(); err == nil {
+		t.Fatal("expected error for reply card_ref with span_id")
+	}
+}

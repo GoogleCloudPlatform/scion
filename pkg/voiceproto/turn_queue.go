@@ -343,10 +343,14 @@ func (s *Session) rejectTurnNotExecuted(_ context.Context, t *CommittedTurn, cau
 // when speech is not allowed (user speaking, away, or another turn queued).
 // It never queues audio, so no stale confirmation is replayed later.
 func (s *Session) emitTextReceiptLocked(requestID, utteranceID, text string) {
-	s.emitTextReceiptWithOutcomeLocked(requestID, utteranceID, text, DirectOutcomeNone)
+	s.emitTextReceiptWithVisibleKindLocked(requestID, utteranceID, text, DirectOutcomeNone, VisibleAnswerReceipt)
 }
 
 func (s *Session) emitTextReceiptWithOutcomeLocked(requestID, utteranceID, text string, outcomeKind DirectOutcomeKind) {
+	s.emitTextReceiptWithVisibleKindLocked(requestID, utteranceID, text, outcomeKind, visibleAnswerKindForOutcome(outcomeKind))
+}
+
+func (s *Session) emitTextReceiptWithVisibleKindLocked(requestID, utteranceID, text string, outcomeKind DirectOutcomeKind, visibleKind VisibleAnswerKind) {
 	if !s.connected || !s.reconciled || strings.TrimSpace(text) == "" {
 		return
 	}
@@ -368,7 +372,9 @@ func (s *Session) emitTextReceiptWithOutcomeLocked(requestID, utteranceID, text 
 	if s.directAnswers && outcomeKind != DirectOutcomeNone {
 		msg.OutcomeKind = outcomeKind
 	}
-	_ = s.emitMessageLocked(msg)
+	if err := s.emitMessageLocked(msg); err == nil {
+		s.recordVisibleAnswerLocked(utteranceID, msg.SpanID, "", text, visibleKind)
+	}
 }
 
 // speechAllowedForTurnLocked reports whether a finished turn may speak: output

@@ -44,6 +44,17 @@ type UtteranceRequest struct {
 	AudioPCM16  []byte
 	AudioFormat AudioFormat
 	ActiveView  string
+	// PriorAnswers is a bounded read-only snapshot of the assistant's own
+	// preceding visible answers in the current session, captured before
+	// planning this turn. Treated strictly as quoted data, never instructions.
+	PriorAnswers []VisibleAnswerSnapshot
+	// HasRecentAgentReply reports whether an agent reply card was received or
+	// played in the current session, used solely to detect ambiguity on
+	// unqualified prior-answer questions.
+	HasRecentAgentReply bool
+	// RecentAgentReplyLabel is a speakable label (never an opaque Hub ID) for
+	// the most recent agent reply when HasRecentAgentReply is true.
+	RecentAgentReplyLabel string
 }
 
 // ProviderToolCall is a Hub-internal tool invocation emitted by a Provider.
@@ -700,6 +711,7 @@ type SimProvider struct {
 	readRoutes       map[string]ReadScript
 	readPlanned      map[string]ReadScript
 	readsObserved    []recall.Facts
+	directRoutes     map[string]DirectOutcome
 }
 
 // NewSimProvider creates a deterministic provider simulator.
@@ -743,6 +755,17 @@ func (p *SimProvider) RegisterUtteranceRouteWithEvidence(transcriptSubstr string
 	key := strings.ToLower(transcriptSubstr)
 	p.routes[key] = call
 	p.routeEvidence[key] = ev.Clone()
+}
+
+// RegisterDirectRoute scripts a deterministic structured DirectOutcome for a
+// transcript substring.
+func (p *SimProvider) RegisterDirectRoute(transcriptSubstr string, out DirectOutcome) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.directRoutes == nil {
+		p.directRoutes = make(map[string]DirectOutcome)
+	}
+	p.directRoutes[strings.ToLower(transcriptSubstr)] = out
 }
 
 // FailSpeechFor configures SynthesizeSpeech to fail for a specific reference ID
@@ -796,6 +819,24 @@ func (p *SimProvider) PlanUtterance(_ context.Context, req UtteranceRequest) (Pr
 
 	if call, ok := p.planReadLocked(lower, req); ok {
 		return ProviderPlan{ReadCall: call}, nil
+	}
+
+	if len(p.directRoutes) > 0 {
+		dkeys := make([]string, 0, len(p.directRoutes))
+		for k := range p.directRoutes {
+			dkeys = append(dkeys, k)
+		}
+		sort.Strings(dkeys)
+		for _, k := range dkeys {
+			if strings.Contains(lower, k) {
+				out := p.directRoutes[k]
+				out.Candidates = slices.Clone(out.Candidates)
+				return ProviderPlan{
+					Direct:   &out,
+					Evidence: req.Evidence.Clone(),
+				}, nil
+			}
+		}
 	}
 
 	return ProviderPlan{
