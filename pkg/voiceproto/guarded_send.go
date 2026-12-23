@@ -43,6 +43,10 @@ const (
 // same-turn cancel / withdrawal checks (ptone/scion#12459 hook).
 const maxWithdrawnTurns = 256
 
+// maxInFlightSendingRequests bounds concurrent in-flight dispatches tracked in
+// Session.sendingRequests across speech, ui_gesture, and draft_confirmed callers.
+const maxInFlightSendingRequests = 32
+
 // DraftRef identifies a consumed draft revision for OriginDraftConfirmed sends.
 // All fields are mandatory and validated against the session's DraftSink before
 // dispatch.
@@ -323,6 +327,11 @@ func (s *Session) WithdrawTurn(key EvidenceTurnKey) {
 	}
 	s.withdrawnTurns[key] = struct{}{}
 	s.withdrawnOrder = append(s.withdrawnOrder, key)
+	if s.drafts != nil && s.drafts.activeID != "" {
+		if d, ok := s.drafts.drafts[s.drafts.activeID]; ok && d.TurnKey == key && d.State == DraftStateDraft {
+			s.cancelActiveDraftWithdrawnLocked()
+		}
+	}
 }
 
 func (s *Session) isTurnWithdrawnLocked(key EvidenceTurnKey) bool {
@@ -422,7 +431,7 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 				strings.TrimSpace(in.DraftRef.RequestID) != in.RequestID {
 				return s.denyNonSpeechAndUnlockLocked(in, "invalid or unbound draft confirmation reference")
 			}
-			if s.draftSink == nil {
+			if s.draftSink == nil && !s.draftNegotiated {
 				return s.denyNonSpeechAndUnlockLocked(in, "draft confirmation unavailable on this session")
 			}
 		}
@@ -435,6 +444,9 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 	dispatcher := s.dispatcher
 	enforce := s.enforcePreSendGround
 	draftSink := s.draftSink
+	if draftSink == nil && s.draftNegotiated {
+		draftSink = &sessionDraftSink{s: s}
+	}
 	dir := slices.Clone(s.directory)
 	s.mu.Unlock()
 
@@ -517,7 +529,8 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 		// draft -> sending, bound to session, request, revision, pin, and exact
 		// body) BEFORE resolving or minting DispatchAuthorization (s.mu released).
 		if in.Origin == ground.OriginDraftConfirmed {
-			consumed, consumeErr := draftSink.ConsumeDraft(ctx, sessionID, in.RequestID, *in.DraftRef, pinnedID, pinnedFP, in.Call.Body)
+			consumeCtx := withDraftActionID(ctx, in.ActionID)
+			consumed, consumeErr := draftSink.ConsumeDraft(consumeCtx, sessionID, in.RequestID, *in.DraftRef, pinnedID, pinnedFP, in.Call.Body)
 			if consumeErr != nil {
 				s.mu.Lock()
 				if !s.connected || !s.reconciled || s.epoch != turnEpoch {
@@ -606,6 +619,38 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 			verdict.Kind = ground.VerdictDraft
 		}
 
+		// Binding design amendment 1 (Gemini blank composer): when a provider
+		// model proposes a send with unbound/unavailable evidence and the
+		// client negotiated the "draft" capability, offer the user-initiated
+		// blank composer via a strictly content-free draft.update(state="composer")
+		// signal (no model-proposed name, project, or body). Silence/noise and
+		// partial-only transcripts never enter this branch.
+		if in.Origin == ground.OriginSpeech && in.Evidence != nil && in.Evidence.Unavailable {
+			s.mu.Lock()
+			if !s.connected || !s.reconciled || s.epoch != turnEpoch {
+				s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_composer_offer")
+				s.mu.Unlock()
+				return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID, Verdict: verdict, Stale: true}, nil
+			}
+			if s.draftNegotiated {
+				s.emitComposerOfferLocked(in.RequestID, "evidence_unavailable")
+				s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", "composer_offered")
+				notify := s.onOutboundReady
+				s.mu.Unlock()
+				if notify != nil {
+					notify()
+				}
+				return SendOutcome{
+					Kind:        SendOutcomeClarifyRecipient,
+					RequestID:   in.RequestID,
+					ActionID:    in.ActionID,
+					Verdict:     verdict,
+					ClarifyText: AskRecipientText,
+				}, nil
+			}
+			s.mu.Unlock()
+		}
+
 		switch verdict.Kind {
 		case ground.VerdictSend:
 			// Only reachable for OriginUIGesture and OriginDraftConfirmed.
@@ -664,12 +709,21 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 		default:
 			// VerdictQuiet (and any unrecognized verdict): fail closed quietly
 			// with zero dispatch, zero draft, and zero recipient names emitted.
+			// If sealed evidence carried a withdrawal phrase while an active
+			// draft exists, cancel that active draft (design §4.4, O12).
 			settleConsumedDraft(DraftOutcomeFailed, nil, string(verdict.Reason))
 			s.mu.Lock()
+			var notify func()
 			if s.connected && s.reconciled && s.epoch == turnEpoch {
+				if verdict.Reason == ground.ReasonWithdrawn && s.cancelActiveDraftWithdrawnLocked() {
+					notify = s.onOutboundReady
+				}
 				s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", string(verdict.Reason))
 			}
 			s.mu.Unlock()
+			if notify != nil {
+				notify()
+			}
 			return SendOutcome{
 				Kind:      SendOutcomeQuiet,
 				RequestID: in.RequestID,
@@ -723,6 +777,20 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 		settleConsumedDraft(DraftOutcomeAborted, nil, "duplicate_in_flight_request")
 		return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID, Verdict: verdict}, nil
 	}
+	if len(s.sendingRequests) >= maxInFlightSendingRequests {
+		toolMsg, emitErr := s.emitGateToolResultLocked(in.RequestID, in.UtteranceID, in.ActionID, ToolOutcomeDenied, nil, string(DraftFailureRateLimited))
+		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "sending_requests_cap_exceeded")
+		notify := s.onOutboundReady
+		s.mu.Unlock()
+		settleConsumedDraft(DraftOutcomeFailed, nil, string(DraftFailureRateLimited))
+		if notify != nil {
+			notify()
+		}
+		if emitErr != nil {
+			return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID, Verdict: verdict}, emitErr
+		}
+		return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID, Verdict: verdict, ToolResult: &toolMsg}, nil
+	}
 	s.sendingRequests[dispatchReqID] = struct{}{}
 	auth, authErr := s.mintDispatchAuthorization(authKind, dispatchReqID, pinnedAgentID)
 	if authErr != nil {
@@ -748,6 +816,13 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 		dispatchTargetHint = ""
 		dispatchProjectHint = ""
 	}
+	s.mu.Lock()
+	if s.drafts == nil {
+		s.drafts = newDraftStore(s.clock())
+	}
+	s.drafts.counters.Dispatches++
+	s.mu.Unlock()
+
 	rec, dispatchErr := dispatcher.Dispatch(ctx, DispatchRequest{
 		RequestID:         dispatchReqID,
 		TargetHint:        dispatchTargetHint,
@@ -759,13 +834,14 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 	})
 	if dispatchErr != nil {
 		// When delivery status cannot be confirmed, emit a structured unknown
-		// outcome keyed by the stable request_id without blind retry.
+		// outcome keyed by the stable request_id without blind retry or any
+		// promise of automatic reconciliation (design D4).
 		rec = DispatchReceipt{
 			RequestID: dispatchReqID,
 			Outcome:   ToolOutcomeUnknown,
 			Recipient: dispatchTargetHint,
 			Project:   dispatchProjectHint,
-			Reason:    "delivery status unknown; pending hub reconciliation",
+			Reason:    "delivery unconfirmed",
 		}
 		settleConsumedDraft(DraftOutcomeDeliveryUnconfirmed, &rec, rec.Reason)
 	} else {
@@ -876,24 +952,6 @@ func (s *Session) handleDraftVerdict(
 		}, nil
 	}
 
-	if draftSink == nil {
-		// Older browser (no draft capability) or pre-G3b wiring: zero dispatch,
-		// safe no-send caption using existing v1 message types (design §4.7).
-		s.emitSafeCaptionLocked(in.RequestID, in.UtteranceID, LegacyDraftGuidanceText, "draft_unsupported_client")
-		notify := s.onOutboundReady
-		s.mu.Unlock()
-		if notify != nil {
-			notify()
-		}
-		return SendOutcome{
-			Kind:        SendOutcomeDrafted,
-			RequestID:   in.RequestID,
-			ActionID:    in.ActionID,
-			Verdict:     verdict,
-			ClarifyText: LegacyDraftGuidanceText,
-		}, nil
-	}
-
 	proposal := DraftProposal{
 		SessionID:   s.sessionID,
 		TurnKey:     in.TurnKey,
@@ -904,6 +962,47 @@ func (s *Session) handleDraftVerdict(
 		Body:        verdict.DraftBody,
 		Reason:      verdict.Reason,
 		CreatedAt:   s.clock(),
+	}
+
+	if draftSink == nil {
+		if !s.draftNegotiated {
+			// Older browser (no draft capability): zero dispatch, safe no-send
+			// caption using existing v1 message types (design §4.7).
+			s.emitSafeCaptionLocked(in.RequestID, in.UtteranceID, LegacyDraftGuidanceText, "draft_unsupported_client")
+			notify := s.onOutboundReady
+			s.mu.Unlock()
+			if notify != nil {
+				notify()
+			}
+			return SendOutcome{
+				Kind:        SendOutcomeDrafted,
+				RequestID:   in.RequestID,
+				ActionID:    in.ActionID,
+				Verdict:     verdict,
+				ClarifyText: LegacyDraftGuidanceText,
+			}, nil
+		}
+
+		draftID, err := s.createSessionDraftLocked(proposal)
+		if err != nil {
+			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageDispatch, "failed to create voice draft", true, in.RequestID)
+			s.mu.Unlock()
+			return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID, Verdict: verdict}, &ProviderStageError{Stage: ErrorStageDispatch, Err: err}
+		}
+		s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", "draft_created")
+		notify := s.onOutboundReady
+		s.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
+		return SendOutcome{
+			Kind:      SendOutcomeDrafted,
+			RequestID: in.RequestID,
+			ActionID:  in.ActionID,
+			Verdict:   verdict,
+			Draft:     &proposal,
+			DraftID:   draftID,
+		}, nil
 	}
 	s.mu.Unlock()
 

@@ -471,18 +471,26 @@ func TestEnforceReceiptInvariant(t *testing.T) {
 			wantContains:   "Cannot send to sec-agent",
 		},
 		{
-			name:           "unknown_stays_unknown_allowed",
+			name:           "unknown_stays_unconfirmed_allowed",
+			receipt:        unknown,
+			providerText:   "Delivery status for build-agent is unconfirmed. It may or may not have been sent.",
+			wantOverridden: false,
+			wantContains:   "unconfirmed",
+		},
+		{
+			name:           "unknown_automatic_reconciliation_promise_blocked",
 			receipt:        unknown,
 			providerText:   "Delivery status is unknown right now; checking with the hub.",
-			wantOverridden: false,
-			wantContains:   "unknown",
+			wantOverridden: true,
+			wantContains:   "unconfirmed",
+			wantNotContain: "checking with the hub",
 		},
 		{
 			name:           "unknown_false_success_blocked",
 			receipt:        unknown,
 			providerText:   "Sent to build-agent.",
 			wantOverridden: true,
-			wantContains:   "unknown",
+			wantContains:   "unconfirmed",
 			wantNotContain: "Sent to",
 		},
 		{
@@ -490,7 +498,7 @@ func TestEnforceReceiptInvariant(t *testing.T) {
 			receipt:        unknown,
 			providerText:   "They got it. Unconfirmed.",
 			wantOverridden: true,
-			wantContains:   "unknown",
+			wantContains:   "unconfirmed",
 			wantNotContain: "got it",
 		},
 		{
@@ -498,7 +506,7 @@ func TestEnforceReceiptInvariant(t *testing.T) {
 			receipt:        unknown,
 			providerText:   "Done, your message is on its way. Checking.",
 			wantOverridden: true,
-			wantContains:   "unknown",
+			wantContains:   "unconfirmed",
 			wantNotContain: "on its way",
 		},
 		{
@@ -506,7 +514,7 @@ func TestEnforceReceiptInvariant(t *testing.T) {
 			receipt:        unknown,
 			providerText:   "The agent has been notified; unknown.",
 			wantOverridden: true,
-			wantContains:   "unknown",
+			wantContains:   "unconfirmed",
 			wantNotContain: "notified",
 		},
 		{
@@ -514,7 +522,7 @@ func TestEnforceReceiptInvariant(t *testing.T) {
 			receipt:        unknown,
 			providerText:   "Okay, all set.",
 			wantOverridden: true,
-			wantContains:   "unknown",
+			wantContains:   "unconfirmed",
 		},
 		{
 			name:           "ambiguous_clarification_allowed",

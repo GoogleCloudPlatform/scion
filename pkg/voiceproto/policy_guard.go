@@ -989,10 +989,11 @@ func matchesUnknownCanonical(receipt ToolResultMessage, providerText string) boo
 		target = "that request"
 	}
 	allowed := []string{
-		fmt.Sprintf("delivery status for %s is unknown; checking with the hub", target),
+		fmt.Sprintf("delivery status for %s is unconfirmed. it may or may not have been sent", target),
+		fmt.Sprintf("delivery status for %s is unconfirmed", target),
 		fmt.Sprintf("delivery status for %s is unknown", target),
-		"delivery status is unknown; checking with the hub",
-		"delivery status is unknown right now; checking with the hub",
+		"delivery unconfirmed. it may or may not have been sent",
+		"delivery unconfirmed",
 	}
 	for _, cand := range allowed {
 		if norm == cand {
@@ -1059,7 +1060,7 @@ func CanonicalReceiptText(receipt ToolResultMessage) string {
 		if target == "" {
 			target = "that request"
 		}
-		return fmt.Sprintf("Delivery status for %s is unknown; checking with the hub.", target)
+		return fmt.Sprintf("Delivery status for %s is unconfirmed. It may or may not have been sent.", target)
 
 	default:
 		return "Unable to confirm delivery status with the hub."

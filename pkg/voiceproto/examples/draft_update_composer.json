@@ -1,0 +1,15 @@
+{
+  "v": 1,
+  "type": "draft.update",
+  "epoch": 1,
+  "draft_id": "cmp_01J0EXAMPLE0003",
+  "revision": 1,
+  "seq": 1,
+  "state": "composer",
+  "recipient_label": "",
+  "project_label": "",
+  "body": "",
+  "reason_category": "evidence_unavailable",
+  "actions": ["compose", "dismiss"],
+  "request_id": "req_01J0EXAMPLE0003"
+}

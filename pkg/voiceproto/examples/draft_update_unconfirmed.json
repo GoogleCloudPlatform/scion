@@ -1,0 +1,18 @@
+{
+  "v": 1,
+  "type": "draft.update",
+  "epoch": 1,
+  "draft_id": "drf_01J0EXAMPLE0002",
+  "revision": 1,
+  "seq": 2,
+  "state": "delivery_unconfirmed",
+  "recipient_label": "Build",
+  "project_label": "Atlas",
+  "body": "Deploy is ready",
+  "actions": ["check_status", "dismiss"],
+  "request_id": "drf_0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+  "last_action": {
+    "action_id": "act_send_0002",
+    "outcome": "ok"
+  }
+}

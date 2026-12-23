@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "type": "draft.action",
+  "epoch": 1,
+  "draft_id": "drf_01J0EXAMPLE0001",
+  "revision": 1,
+  "token": "tok_9f8e7d6c5b4a3210fedcba9876543210",
+  "action_id": "act_edit_0001",
+  "action": "edit",
+  "body": "The tests all passed"
+}

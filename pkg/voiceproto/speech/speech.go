@@ -164,7 +164,12 @@ var deniedReasons = map[string]string{
 	"no accessible agent matched request":                        "I couldn't find an agent you can reach for that.",
 	"multiple accessible agents matched; clarification required": "More than one agent matched.",
 	"delegate send denied":                                       "Sending was not allowed.",
-	"delivery status unknown; pending hub reconciliation":        "The delivery status isn't known yet.",
+	"delegate send rate limited":                                 "Too many messages sent. Try again shortly.",
+	"rate_limited":                                               "Too many messages sent. Try again shortly.",
+	"unavailable":                                                "That recipient is not available.",
+	"pinned destination changed; confirmation required":          "The recipient changed. Please try again.",
+	"delivery unconfirmed":                                       "Delivery is unconfirmed. It may or may not have been sent.",
+	"delivery status unknown; pending hub reconciliation":        "Delivery is unconfirmed. It may or may not have been sent.",
 	"no durable record found for request":                        "There is no record of that request.",
 }
 

@@ -404,6 +404,15 @@ func (d voiceDeps) DispatchDelegate(ctx context.Context, snap hubvoice.AuthSnaps
 			Reason:    "unable to resolve target agent",
 		}, nil
 	}
+	if resolved.StaleDestination {
+		return voiceproto.DispatchReceipt{
+			RequestID: req.RequestID,
+			Outcome:   voiceproto.ToolOutcomeDenied,
+			Recipient: req.TargetHint,
+			Project:   req.ProjectHint,
+			Reason:    "pinned destination changed; confirmation required",
+		}, nil
+	}
 	if resolved.Denied {
 		return voiceproto.DispatchReceipt{
 			RequestID: req.RequestID,
@@ -448,10 +457,17 @@ func (d voiceDeps) DispatchDelegate(ctx context.Context, snap hubvoice.AuthSnaps
 	})
 	if sendErr != nil {
 		switch {
+		case errors.Is(sendErr, hubdelegate.ErrRateLimited):
+			return voiceproto.DispatchReceipt{
+				RequestID: req.RequestID,
+				Outcome:   voiceproto.ToolOutcomeDenied,
+				Recipient: target.Agent.Slug,
+				Project:   target.ProjectSlug,
+				Reason:    "delegate send rate limited",
+			}, nil
 		case errors.Is(sendErr, hubdelegate.ErrForbidden),
 			errors.Is(sendErr, hubdelegate.ErrExperimentDisabled),
 			errors.Is(sendErr, hubdelegate.ErrUnauthorized),
-			errors.Is(sendErr, hubdelegate.ErrRateLimited),
 			errors.Is(sendErr, hubdelegate.ErrRequestConflict),
 			errors.Is(sendErr, hubdelegate.ErrInvalidSendInput),
 			errors.Is(sendErr, hubdelegate.ErrAgentNotFound):
@@ -468,7 +484,7 @@ func (d voiceDeps) DispatchDelegate(ctx context.Context, snap hubvoice.AuthSnaps
 				Outcome:   voiceproto.ToolOutcomeUnknown,
 				Recipient: target.Agent.Slug,
 				Project:   target.ProjectSlug,
-				Reason:    "delivery status unknown; pending hub reconciliation",
+				Reason:    "delivery unconfirmed",
 			}, nil
 		}
 	}
@@ -540,7 +556,7 @@ func receiptFromSendResult(requestID string, res *hubdelegate.SendResult, projec
 			Outcome:   voiceproto.ToolOutcomeUnknown,
 			Recipient: res.RecipientSlug,
 			Project:   projectLabel,
-			Reason:    "delivery status unknown; pending hub reconciliation",
+			Reason:    "delivery unconfirmed",
 		}
 	}
 }
