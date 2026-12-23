@@ -971,86 +971,62 @@ export class StateManager extends EventTarget {
     const { subject, data } = update;
     const parts = subject.split('.');
 
-    // User-scoped notifications, send-progress, inbox, and voice.memory/proactive hints.
-    // Kept outside user.{userId}.chat.> so older web bundles never treat them
+    // User-scoped notifications, send-progress, inbox, voice.memory/proactive, and chat events.
+    // Non-chat subjects stay outside user.{userId}.chat.> so older web bundles never treat them
     // as chat-message refresh hints.
     if (parts[0] === 'user') {
-      const ev: StateEventType | null =
-        parts.length === 3
-          ? parts[2] === 'notification'
-            ? 'notification-created'
-            : parts[2] === 'send-progress'
-              ? 'chat-send-progress'
-              : parts[2] === 'inbox'
-                ? 'inbox-changed'
-                : null
-          : parts.length === 4 && parts[2] === 'voice'
-            ? parts[3] === 'memory'
-              ? 'voice-memory-updated'
-              : parts[3] === 'proactive'
-                ? 'voice-proactive-wake'
-                : null
-            : null;
+      const userEv: Record<string, StateEventType> = {
+        notification: 'notification-created',
+        'send-progress': 'chat-send-progress',
+        inbox: 'inbox-changed',
+        'voice.memory': 'voice-memory-updated',
+        'voice.proactive': 'voice-proactive-wake',
+      };
+      const ev = userEv[parts.slice(2).join('.')];
       if (ev) {
         this.notifyWithData(ev, data);
         return;
       }
-    }
-
-    // User-scoped chat events: user.{userId}.chat.{dm|typing|scheduled|stars|decision.updated|message.edited|message.deleted}
-    if (parts[0] === 'user' && parts.length >= 4 && parts[2] === 'chat') {
-      // Human-to-human DMs have no project, so their typing events arrive on
-      // the user-scoped subject rather than project.{id}.chat.typing.
-      if (parts[3] === 'dm' && parts.length >= 5 && parts[4] === 'promoted') {
-        this.notifyWithData('chat-dm-promoted', data);
-      } else if (parts[3] === 'dm' && parts.length >= 5 && parts[4] === 'lifecycle') {
-        this.notifyWithData('chat-dm-lifecycle', data);
-      } else if (parts[3] === 'scheduled') {
-        // The user's own scheduled messages (sender-only; never a message).
-        this.notifyWithData('chat-scheduled-updated', data);
-      } else if (parts[3] === 'stars') {
-        // The user's own starred messages changed: a content-free
-        // invalidation (owner-only; never a message). Refetch over REST.
-        this.notifyWithData('chat-stars-updated', data);
-      } else if (parts[3] === 'typing') {
-        this.notifyWithData('chat-typing-received', data);
-      } else if (parts[3] === 'read-state') {
-        // A DM peer advanced their read watermark — drives the "seen" tick.
-        this.notifyWithData('chat-read-state-updated', data);
-      } else if (parts[3] === 'decision') {
-        // user.{userId}.chat.decision.updated: a DM decision changed state.
-        if (parts[4] === 'updated') this.notifyWithData('decision-updated', data);
-      } else if (parts[3] === 'message' && parts.length >= 5) {
-        // Phase-3: user-scoped message.edited / message.deleted / message.reactions for DMs.
-        const subType = parts[4];
-        if (subType === 'edited') {
-          this.notifyWithData('chat-message-edited', data);
-        } else if (subType === 'deleted') {
-          this.notifyWithData('chat-message-deleted', data);
-        } else if (subType === 'reactions') {
-          this.notifyWithData('chat-message-reactions', data);
+      if (parts.length >= 4 && parts[2] === 'chat') {
+        const chatEv: Record<string, StateEventType> = {
+          scheduled: 'chat-scheduled-updated',
+          stars: 'chat-stars-updated',
+          typing: 'chat-typing-received',
+          'read-state': 'chat-read-state-updated',
+          'dm.promoted': 'chat-dm-promoted',
+          'dm.lifecycle': 'chat-dm-lifecycle',
+          'decision.updated': 'decision-updated',
+          'message.edited': 'chat-message-edited',
+          'message.deleted': 'chat-message-deleted',
+          'message.reactions': 'chat-message-reactions',
+        };
+        const ce =
+          chatEv[parts[3]] ?? (parts.length >= 5 ? chatEv[`${parts[3]}.${parts[4]}`] : undefined);
+        if (ce) {
+          this.notifyWithData(ce, data);
+        } else if (parts[3] === 'decision' || (parts[3] === 'message' && parts.length >= 5)) {
+          // Ignore unrecognized decision/message sub-events.
+        } else if (parts.length >= 5 && parts[4] === 'updated') {
+          this.notifyWithData('message-action-updated', {
+            ...(data as Record<string, unknown>),
+            kind: parts[3],
+          });
+        } else {
+          // Defense in depth: hub-minted reaction/notice rows never render as
+          // chat bubbles and must not dispatch chat-message-received.
+          const msgType = (data as Record<string, unknown> | null)?.type;
+          if (msgType === 'reaction' || msgType === 'reaction-notice') {
+            return;
+          }
+          // Marked as addressed to this user: only conversations the user
+          // takes part in are published on their own subject.
+          this.notifyWithData('chat-message-received', {
+            ...(data as Record<string, unknown>),
+            deliveredToUser: true,
+          });
         }
-      } else if (parts.length >= 5 && parts[4] === 'updated') {
-        // user.{userId}.chat.<kind>.updated: a kind-agnostic message-action card updated.
-        this.notifyWithData('message-action-updated', {
-          ...(data as Record<string, unknown>),
-          kind: parts[3],
-        });
-      } else {
-        // Defense in depth: hub-minted reaction/notice rows never render as
-        // chat bubbles and must not dispatch chat-message-received.
-        const msgType = (data as Record<string, unknown> | null)?.type;
-        if (msgType === 'reaction' || msgType === 'reaction-notice') {
-          return;
-        }
-        // Marked as addressed to this user: only conversations the user
-        // takes part in are published on their own subject.
-        this.notifyWithData('chat-message-received', {
-          ...(data as Record<string, unknown>),
-          deliveredToUser: true,
-        });
+        return;
       }
-      return;
     }
 
     // Broker-scoped events: broker.{brokerId}.{eventType}
