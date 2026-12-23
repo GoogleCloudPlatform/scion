@@ -89,6 +89,7 @@ import type {
   UnresolvedIntentSummary,
 } from '../../client/voice-protocol.js';
 import { formatSourceExactTime, formatSourceTime } from '../../client/voice-time.js';
+import { hasRenderedCaptionSpan } from '../../client/voice-feed.js';
 import { replaceSearch } from '../../client/navigation.js';
 import { stateManager } from '../../client/state.js';
 import {
@@ -192,6 +193,7 @@ export class ScionPageVoice extends LitElement {
     recallNegotiated: false,
     recallFocusGranted: false,
     replyRendererNegotiated: false,
+    directAnswersNegotiated: false,
     focusedMessageId: null,
     focusNotice: null,
     askUpdates: {},
@@ -344,8 +346,12 @@ export class ScionPageVoice extends LitElement {
   /** Utterances already announced; seeded on mount so restored answers stay silent. */
   private announcedAnswers = new Map<string, string>();
   private announcedChecking = new Set<string>();
+  private announcedCaptionSpans = new Set<string>();
   private firstSnapshot = true;
   private lastCardPlayAnnouncementSeq = 0;
+  @state()
+  private highlightedSpanId: string | null = null;
+  private highlightTimer: ReturnType<typeof setTimeout> | null = null;
   private unsubscribe: (() => void) | null = null;
   private statsFn: (() => VoiceStats) | null = null;
 
@@ -1003,6 +1009,8 @@ export class ScionPageVoice extends LitElement {
       display: flex;
       flex-direction: column;
       gap: 0.625rem;
+      min-width: 0;
+      max-width: 100%;
     }
 
     .dispatch-header {
@@ -1062,6 +1070,7 @@ export class ScionPageVoice extends LitElement {
       font-size: 0.875rem;
       color: var(--scion-text);
       overflow-wrap: anywhere;
+      word-break: break-word;
     }
 
     .scoped-warning {
@@ -1150,6 +1159,18 @@ export class ScionPageVoice extends LitElement {
       border-radius: var(--scion-radius-sm);
       border-left: 2px solid var(--scion-border);
       background: var(--scion-surface);
+      min-width: 0;
+      max-width: 100%;
+      transition:
+        background-color 0.2s ease,
+        border-color 0.2s ease;
+    }
+
+    .caption-item[data-highlighted='true'] {
+      border-left-color: var(--scion-primary);
+      background: var(--scion-primary-tint);
+      outline: 2px solid var(--scion-primary);
+      outline-offset: 2px;
     }
 
     .caption-item--summary {
@@ -1257,6 +1278,33 @@ export class ScionPageVoice extends LitElement {
 
     .source-line {
       font-weight: 600;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+    }
+
+    .source-link-btn {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      max-width: 100%;
+      padding: 0.375rem 0.625rem;
+      border-radius: var(--scion-radius-sm);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-bg-subtle);
+      color: var(--scion-primary);
+      font-family: inherit;
+      font-size: 0.8125rem;
+      font-weight: 600;
+      text-align: left;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+      cursor: pointer;
+    }
+
+    .source-link-btn:focus-visible {
+      outline: 2px solid var(--scion-primary);
+      outline-offset: 2px;
     }
 
     .muted {
@@ -1743,6 +1791,10 @@ export class ScionPageVoice extends LitElement {
       clearTimeout(this.copyFeedbackTimer);
       this.copyFeedbackTimer = null;
     }
+    if (this.highlightTimer !== null) {
+      clearTimeout(this.highlightTimer);
+      this.highlightTimer = null;
+    }
     window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFeatureFlagsChanged);
     window.removeEventListener(VOICE_PREFERENCES_CHANGED_EVENT, this.onVoiceSettingsChanged);
     window.removeEventListener(VOICE_CAPABILITIES_CHANGED_EVENT, this.onVoiceSettingsChanged);
@@ -2034,7 +2086,23 @@ export class ScionPageVoice extends LitElement {
    */
   private updateAnnouncement(next: VoiceControllerState): void {
     for (const item of next.feedItems) {
-      if (item.kind !== 'standalone_turn' || !item.answer) continue;
+      if (item.kind !== 'standalone_turn') continue;
+      if (!item.answer) {
+        for (const c of item.captions) {
+          if (c.speaker !== 'assistant' || !c.final) continue;
+          const text = c.text.trim();
+          if (!text) continue;
+          if (this.firstSnapshot) {
+            this.announcedCaptionSpans.add(c.spanId);
+            continue;
+          }
+          if (!this.announcedCaptionSpans.has(c.spanId)) {
+            this.announcedCaptionSpans.add(c.spanId);
+            this.announcement = text;
+          }
+        }
+        continue;
+      }
       const id = item.answer.utteranceId;
       const msg = item.answer.message;
       if (this.firstSnapshot) {
@@ -2045,7 +2113,8 @@ export class ScionPageVoice extends LitElement {
       if (msg.state === 'checking') {
         if (item.answer.checkingVisible && !this.announcedChecking.has(id)) {
           this.announcedChecking.add(id);
-          this.announcement = 'Checking the Hub';
+          this.announcement =
+            msg.answer_kind === 'projects' ? 'Checking projects' : 'Checking the Hub';
         }
         continue;
       }
@@ -2113,7 +2182,98 @@ export class ScionPageVoice extends LitElement {
     return [src.label, when].filter(Boolean).join(', ');
   }
 
-  private renderSource(src: AnswerSourceEntry): TemplateResult {
+  private formatAssistantSourceLine(src: AnswerSourceEntry): string {
+    const when = src.recorded_at ? formatSourceTime(src.recorded_at) : '';
+    const formattedWhen = when ? when.charAt(0).toUpperCase() + when.slice(1) : '';
+    return [src.label || 'Assistant', formattedWhen].filter(Boolean).join(' · ');
+  }
+
+  private formatHubSourceLine(src: AnswerSourceEntry, msg: AnswerSourceMessage): string {
+    const obsIso = src.recorded_at ?? msg.as_of ?? '';
+    const when = obsIso ? formatSourceTime(obsIso) : '';
+    const checked = when
+      ? when.startsWith('today at ')
+        ? `Checked at ${when.slice('today at '.length)}`
+        : `Checked ${when}`
+      : '';
+    return [src.label || 'Hub', checked].filter(Boolean).join(' · ');
+  }
+
+  private navigateToCaptionSpan(spanId: string): void {
+    // Recheck presence in both authoritative feed state and rendered DOM before scrolling.
+    if (!hasRenderedCaptionSpan(this.voiceState.feedItems, spanId)) {
+      this.announcement = 'That earlier answer is no longer available in this view.';
+      return;
+    }
+    const target = this.renderRoot.querySelector<HTMLElement>(
+      `[data-caption-span="${CSS.escape(spanId)}"]`
+    );
+    if (!target) {
+      this.announcement = 'That earlier answer is no longer available in this view.';
+      return;
+    }
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    target.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'center' });
+    this.highlightedSpanId = spanId;
+    if (this.highlightTimer !== null) {
+      clearTimeout(this.highlightTimer);
+    }
+    this.highlightTimer = setTimeout(() => {
+      this.highlightTimer = null;
+      if (this.highlightedSpanId === spanId) {
+        this.highlightedSpanId = null;
+      }
+    }, 2500);
+    this.announcement = 'Jumped to earlier answer.';
+  }
+
+  private renderSource(src: AnswerSourceEntry, msg: AnswerSourceMessage): TemplateResult {
+    if (src.kind === 'assistant') {
+      const line = this.formatAssistantSourceLine(src);
+      const spanId = src.card_ref?.span_id ?? '';
+      const isRendered = Boolean(
+        spanId && hasRenderedCaptionSpan(this.voiceState.feedItems, spanId)
+      );
+      return html`
+        <li data-answer-source=${src.ref} data-source-kind=${src.kind}>
+          ${isRendered
+            ? html`<button
+                type="button"
+                class="source-link-btn"
+                data-source-span-link=${spanId}
+                @click=${(): void => this.navigateToCaptionSpan(spanId)}
+              >
+                ${line}
+              </button>`
+            : html`<p class="muted" data-source-unavailable-link>
+                Earlier answer is not available in this view.
+              </p>`}
+          ${src.recorded_at
+            ? html`<p class="muted" data-source-exact-time>
+                Exact time:
+                <time datetime=${src.recorded_at}>${formatSourceExactTime(src.recorded_at)}</time>
+              </p>`
+            : nothing}
+        </li>
+      `;
+    }
+
+    if (src.kind === 'hub') {
+      const obsIso = src.recorded_at ?? msg.as_of ?? '';
+      const line = this.formatHubSourceLine(src, msg);
+      return html`
+        <li data-answer-source=${src.ref} data-source-kind=${src.kind}>
+          <p class="source-line">${line}</p>
+          ${obsIso
+            ? html`<p class="muted" data-source-exact-time>
+                Exact time:
+                <time datetime=${obsIso}>${formatSourceExactTime(obsIso)}</time>
+              </p>`
+            : nothing}
+        </li>
+      `;
+    }
+
     const when = src.recorded_at ? formatSourceTime(src.recorded_at) : '';
     const prefix = src.kind === 'sent' ? 'You asked' : src.kind === 'lifecycle' ? 'Hub status' : '';
     const line = [prefix, src.label, when].filter(Boolean).join(' · ');
@@ -2239,8 +2399,10 @@ export class ScionPageVoice extends LitElement {
     const msg = answer.message;
     if (msg.state === 'checking') {
       if (!answer.checkingVisible) return nothing;
+      const checkingCopy =
+        msg.answer_kind === 'projects' ? 'Checking projects…' : 'Checking the Hub…';
       return html`<div class="answer-block" data-answer-state="checking">
-        <p><span class="checking-spinner" aria-hidden="true"></span>Checking the Hub…</p>
+        <p><span class="checking-spinner" aria-hidden="true"></span>${checkingCopy}</p>
       </div>`;
     }
     const sources = msg.sources ?? [];
@@ -2256,7 +2418,7 @@ export class ScionPageVoice extends LitElement {
           : nothing}
         ${sources.length > 0
           ? html`<ul class="source-list">
-              ${sources.map((src) => this.renderSource(src))}
+              ${sources.map((src) => this.renderSource(src, msg))}
             </ul>`
           : msg.state === 'verified'
             ? html`<p class="muted">No saved source for this answer.</p>`
@@ -2485,14 +2647,18 @@ export class ScionPageVoice extends LitElement {
     }
   }
 
+  private captionStatusLabel(c: VoiceCaptionEntry, isActivePlaying = false): string {
+    if (c.interrupted) return 'Interrupted';
+    if (!c.final) return isActivePlaying ? 'Playing' : 'Live';
+    if (c.speaker === 'assistant' && c.outcomeKind) {
+      if (!c.playbackId) return 'Written';
+      if (c.playbackCompleted) return 'Spoken';
+    }
+    return 'Final';
+  }
+
   private renderCaptionItem(c: VoiceCaptionEntry, isActivePlaying = false): TemplateResult {
-    const statusText = c.interrupted
-      ? 'Interrupted'
-      : isActivePlaying && !c.final
-        ? 'Playing'
-        : c.final
-          ? 'Final'
-          : 'Live';
+    const statusLabel = this.captionStatusLabel(c, isActivePlaying);
     if (c.rendition === 'summary' || c.rendition === 'full') {
       const isSummary = c.rendition === 'summary';
       const label = isSummary ? 'Spoken summary' : 'Full reply caption';
@@ -2509,17 +2675,23 @@ export class ScionPageVoice extends LitElement {
               data-caption-rendition-label=${c.rendition}
               >${label}</span
             >
-            <span data-caption-status=${c.spanId}>${statusText}</span>
+            <span data-caption-status=${c.spanId}>${statusLabel}</span>
           </div>
           <p class="item-body" data-caption-text=${c.spanId}>${c.text}</p>
         </li>
       `;
     }
     return html`
-      <li class="caption-item" data-caption-span=${c.spanId}>
+      <li
+        class="caption-item"
+        data-caption-span=${c.spanId}
+        data-caption-status=${statusLabel.toLowerCase()}
+        data-outcome-kind=${c.outcomeKind ?? ''}
+        ?data-highlighted=${this.highlightedSpanId === c.spanId}
+      >
         <div class="item-meta">
           <strong>${c.speaker === 'user' ? 'You' : 'Assistant'}</strong>
-          <span>${statusText}</span>
+          <span>${statusLabel}</span>
         </div>
         <p class="item-body">${c.text}</p>
       </li>
@@ -3408,6 +3580,7 @@ export class ScionPageVoice extends LitElement {
         class="feed-standalone"
         data-feed-item="standalone-turn"
         data-utterance-id=${item.utteranceId ?? ''}
+        data-outcome-kind=${item.outcomeKind ?? ''}
       >
         ${visibleCaptions.length > 0
           ? html`<ul class="caption-list" aria-label="Turn captions">

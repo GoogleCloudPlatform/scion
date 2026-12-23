@@ -1208,4 +1208,146 @@ describe('voice-protocol JSON control envelopes', () => {
     ) as { action: string };
     expect(retryMsg.action).toBe('retry_memory');
   });
+
+  it('encodes direct_answers capability and decodes outcome_kind + assistant/hub answer.source', () => {
+    const hello = JSON.parse(
+      encodeClientMessage({
+        v: 1,
+        type: 'session.hello',
+        client_kind: 'web',
+        audio: defaultAudioFormat(),
+        capabilities: ['draft', 'direct_answers', 'offer_status_v1'],
+      })
+    ) as { capabilities?: string[] };
+    expect(hello.capabilities).toEqual(['draft', 'direct_answers', 'offer_status_v1']);
+
+    for (const kind of ['direct_answer', 'clarification', 'limitation'] as const) {
+      const cap = decodeServerMessage(
+        JSON.stringify({
+          v: 1,
+          type: 'caption.update',
+          epoch: 1,
+          speaker: 'assistant',
+          span_id: `sp_${kind}`,
+          seq: 1,
+          text: 'An hour and a half.',
+          final: true,
+          outcome_kind: kind,
+        })
+      );
+      expect(cap).toMatchObject({ type: 'caption.update', outcome_kind: kind });
+    }
+
+    expect(() =>
+      decodeServerMessage(
+        JSON.stringify({
+          v: 1,
+          type: 'caption.update',
+          epoch: 1,
+          speaker: 'assistant',
+          span_id: 'sp_bad',
+          seq: 1,
+          text: 'Bad',
+          final: true,
+          outcome_kind: 'bogus',
+        })
+      )
+    ).toThrow(/invalid outcome_kind/);
+
+    const assistantSource = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'answer.source',
+        epoch: 1,
+        utterance_id: 'utt_prior',
+        state: 'verified',
+        answer_kind: 'direct',
+        as_of: '2026-12-22T22:12:00Z',
+        sources: [
+          {
+            ref: 'a1',
+            kind: 'assistant',
+            label: 'Assistant',
+            recorded_at: '2026-12-22T22:10:00Z',
+            card_ref: { kind: 'assistant', span_id: 'sp_prev' },
+          },
+        ],
+      })
+    );
+    expect(assistantSource).toMatchObject({
+      type: 'answer.source',
+      answer_kind: 'direct',
+      sources: [
+        {
+          ref: 'a1',
+          kind: 'assistant',
+          label: 'Assistant',
+          card_ref: { kind: 'assistant', span_id: 'sp_prev' },
+        },
+      ],
+    });
+
+    const hubSource = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'answer.source',
+        epoch: 1,
+        utterance_id: 'utt_proj',
+        state: 'verified',
+        answer_kind: 'projects',
+        as_of: '2026-12-22T22:12:00Z',
+        sources: [
+          {
+            ref: 'h1',
+            kind: 'hub',
+            label: 'Hub',
+          },
+        ],
+      })
+    );
+    expect(hubSource).toMatchObject({
+      type: 'answer.source',
+      answer_kind: 'projects',
+      sources: [{ ref: 'h1', kind: 'hub', label: 'Hub' }],
+    });
+
+    // Reject assistant card_ref missing span_id and assistant source missing recorded_at.
+    expect(() =>
+      decodeServerMessage(
+        JSON.stringify({
+          v: 1,
+          type: 'answer.source',
+          epoch: 1,
+          utterance_id: 'utt_bad',
+          state: 'verified',
+          answer_kind: 'direct',
+          as_of: '2026-12-22T22:12:00Z',
+          sources: [
+            {
+              ref: 'a1',
+              kind: 'assistant',
+              label: 'Assistant',
+              recorded_at: '2026-12-22T22:10:00Z',
+              card_ref: { kind: 'assistant' },
+            },
+          ],
+        })
+      )
+    ).toThrow(/span_id/);
+
+    expect(() =>
+      decodeServerMessage(
+        JSON.stringify({
+          v: 1,
+          type: 'answer.source',
+          epoch: 1,
+          utterance_id: 'utt_bad2',
+          state: 'verified',
+          answer_kind: 'direct',
+          as_of: '2026-12-22T22:12:00Z',
+          sources: [{ ref: 'a1', kind: 'assistant', label: 'Assistant' }],
+        })
+      )
+    ).toThrow(/recorded_at/);
+  });
 });

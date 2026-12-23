@@ -32,6 +32,7 @@
 
 import type {
   AnswerSourceMessage,
+  DirectOutcomeKind,
   DraftActionKind,
   DraftCancelReason,
   DraftFailureCode,
@@ -100,6 +101,9 @@ export interface VoiceCaptionEntry {
   readonly utteranceId?: string;
   readonly rendition?: RenditionKind;
   readonly attemptId?: string;
+  readonly outcomeKind?: DirectOutcomeKind;
+  /** True when the client completed audio playback for this caption's playbackId. */
+  readonly playbackCompleted?: boolean;
 }
 
 export interface VoiceReceiptWarning {
@@ -183,6 +187,8 @@ export interface VoiceStandaloneTurnItem {
   readonly id: string;
   readonly utteranceId?: string;
   readonly captions: readonly VoiceCaptionEntry[];
+  /** Non-dispatch outcome classification when direct_answers is negotiated. */
+  readonly outcomeKind?: DirectOutcomeKind;
   /** Source attribution for a direct (recall) answer in this turn. */
   readonly answer?: VoiceAnswerSourceRecord;
   readonly memoryUsed?: readonly VoiceFeedMemoryUsedEntry[];
@@ -218,6 +224,7 @@ export interface VoiceFeedInput {
   readonly receiptWarnings: Readonly<Record<string, VoiceReceiptWarning>>;
   readonly answerSources?: Readonly<Record<string, VoiceAnswerSourceRecord>>;
   readonly invalidatedMemoryEntryIds?: ReadonlySet<string>;
+  readonly completedPlaybackIds?: ReadonlySet<string>;
 }
 
 function parseIsoMs(iso: string | undefined): number {
@@ -269,6 +276,7 @@ export function buildVoiceFeed(input: VoiceFeedInput): VoiceFeedItem[] {
     playbackMessageIds,
     receiptWarnings,
     invalidatedMemoryEntryIds,
+    completedPlaybackIds,
   } = input;
   const answerSources = input.answerSources ?? {};
 
@@ -520,6 +528,18 @@ export function buildVoiceFeed(input: VoiceFeedInput): VoiceFeedItem[] {
 
   for (const turn of standaloneTurnsByUtterance.values()) {
     const answer = turn.utteranceId ? answerSources[turn.utteranceId] : undefined;
+    const enrichedCaptions: VoiceCaptionEntry[] = turn.captions.map((c) => {
+      if (c.playbackId && completedPlaybackIds?.has(c.playbackId) && !c.playbackCompleted) {
+        return { ...c, playbackCompleted: true };
+      }
+      return c;
+    });
+    let outcomeKind: DirectOutcomeKind | undefined;
+    for (const c of enrichedCaptions) {
+      if (c.speaker === 'assistant' && c.outcomeKind) {
+        outcomeKind = c.outcomeKind;
+      }
+    }
     const memoryUsed: VoiceFeedMemoryUsedEntry[] | undefined =
       answer?.message.memory_used && answer.message.memory_used.length > 0
         ? answer.message.memory_used.map((ref) => ({
@@ -531,7 +551,8 @@ export function buildVoiceFeed(input: VoiceFeedInput): VoiceFeedItem[] {
       kind: 'standalone_turn',
       id: turn.id,
       ...(turn.utteranceId ? { utteranceId: turn.utteranceId } : {}),
-      captions: turn.captions,
+      captions: enrichedCaptions,
+      ...(outcomeKind ? { outcomeKind } : {}),
       ...(answer ? { answer } : {}),
       ...(memoryUsed ? { memoryUsed } : {}),
       sortTimestampMs: turn.sortTimestampMs,
@@ -554,4 +575,36 @@ export function buildVoiceFeed(input: VoiceFeedInput): VoiceFeedItem[] {
 
   feedItems.sort(compareFeedItemsNewestFirst);
   return feedItems;
+}
+
+/**
+ * Returns true only when `spanId` is currently present as a visible caption in
+ * the active feed (excluding assistant captions withheld due to access_changed).
+ * Used to verify an assistant prior-answer source link before rendering or opening it.
+ */
+export function hasRenderedCaptionSpan(items: readonly VoiceFeedItem[], spanId: string): boolean {
+  if (!spanId) return false;
+  for (const item of items) {
+    if (item.kind === 'standalone_turn') {
+      const withheld = item.answer?.message.state === 'access_changed';
+      for (const c of item.captions) {
+        if (withheld && c.speaker === 'assistant') continue;
+        if (c.spanId === spanId) return true;
+      }
+    } else if (item.kind === 'dispatch') {
+      for (const c of item.captions) {
+        if (c.spanId === spanId) return true;
+      }
+      for (const r of item.replies) {
+        for (const c of r.captions) {
+          if (c.spanId === spanId) return true;
+        }
+      }
+    } else if (item.kind === 'standalone_reply') {
+      for (const c of item.reply.captions) {
+        if (c.spanId === spanId) return true;
+      }
+    }
+  }
+  return false;
 }

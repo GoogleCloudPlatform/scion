@@ -513,6 +513,7 @@ export class VoiceWSClient {
   private replyRendererV1 = false;
   private draft = false;
   private recall = false;
+  private directAnswers = false;
   private supportRef: string | null = null;
   private lastCloseReason: string | undefined;
   private clientInitiatedClose = false;
@@ -580,6 +581,11 @@ export class VoiceWSClient {
   /** True only when the Hub granted the recall capability for the current session. */
   get recallGranted(): boolean {
     return this.recall;
+  }
+
+  /** True only when the Hub granted the direct_answers capability for the current session. */
+  get directAnswersGranted(): boolean {
+    return this.directAnswers;
   }
 
   /** Opaque support reference received from the Hub (vref-...), or null if unavailable. */
@@ -799,6 +805,7 @@ export class VoiceWSClient {
       this.continuityDegraded = false;
       this.draft = false;
       this.recall = false;
+      this.directAnswers = false;
       this.playRetryV1 = false;
       this.replyRendererV1 = false;
       this.diagV1 = false;
@@ -843,6 +850,7 @@ export class VoiceWSClient {
     this.continuityDegraded = false;
     this.draft = false;
     this.recall = false;
+    this.directAnswers = false;
     this.grantedCapabilities = [];
     this.setState('disconnected');
     this.failPendingReady(new Error('Voice session closed'));
@@ -1175,6 +1183,7 @@ export class VoiceWSClient {
         msg.reply_renderer_v1 === true || grantedCaps.includes('reply_renderer_v1');
       this.draft = msg.draft === true || grantedCaps.includes('draft');
       this.recall = msg.recall === true || grantedCaps.includes('recall');
+      this.directAnswers = grantedCaps.includes('direct_answers');
       this.supportRef =
         typeof msg.support_ref === 'string' && msg.support_ref.length > 0 ? msg.support_ref : null;
       this.grantedCapabilities = Array.isArray(msg.capabilities) ? [...msg.capabilities] : [];
