@@ -339,3 +339,80 @@ func TestRenderer_PreformattedEventTimesPassedToPayload(t *testing.T) {
 		t.Fatalf("payload missing Go-formatted event time %q: %s", spokenTime, payload)
 	}
 }
+
+func TestRenderer_PrunesStaleUserBuckets(t *testing.T) {
+	now := time.Date(2026, 12, 23, 5, 0, 0, 0, time.UTC)
+	fake := &FakeGenerator{
+		Response: "The coordinator says no agents are pending cleanup, though patio scheduler still needs a manual check.",
+	}
+	r := NewRenderer(Config{
+		Generator:    fake,
+		PerUserBurst: 2,
+		Now:          func() time.Time { return now },
+	})
+	req := Request{
+		Sender:         "coordinator",
+		Project:        "scion",
+		ParentQuestion: "Anything pending cleanup?",
+		ReplyBody:      longSyntheticReply,
+		Mode:           ModeLinkedSummary,
+	}
+	for i := 0; i < userBucketPruneThresh+10; i++ {
+		uid := "user-" + string(rune('A'+i/26)) + string(rune('a'+i%26))
+		if res := r.Render(context.Background(), uid, req); res.Outcome != OutcomeSummarized {
+			t.Fatalf("user %s outcome=%q, want summarized", uid, res.Outcome)
+		}
+	}
+	// Advance past stale cutoff and trigger one more call.
+	now = now.Add(userBucketStaleAfter + time.Second)
+	if res := r.Render(context.Background(), "fresh-user", req); res.Outcome != OutcomeSummarized {
+		t.Fatalf("fresh-user outcome=%q, want summarized", res.Outcome)
+	}
+	r.mu.Lock()
+	gotBuckets := len(r.userBuckets)
+	r.mu.Unlock()
+	if gotBuckets != 1 {
+		t.Fatalf("userBuckets len = %d after stale prune, want 1", gotBuckets)
+	}
+}
+
+func TestRenderer_AtomicInFlightBudgetReservation(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	fake := &FakeGenerator{
+		Handler: func(ctx context.Context, _, _ string, _ int) (string, Usage, error) {
+			close(started)
+			<-release
+			return "The coordinator says no agents are pending cleanup, though patio scheduler still needs a manual check.", Usage{PromptTokens: 200, OutputTokens: 30}, nil
+		},
+	}
+	// Cap token budget just above one in-flight prompt reservation so a second
+	// concurrent call sees the reservation atomically and falls back.
+	r := NewRenderer(Config{
+		Generator:     fake,
+		MaxConcurrent: 4,
+		PerUserBurst:  10,
+		BudgetTokens:  250,
+	})
+	req := Request{
+		Sender:         "coordinator",
+		Project:        "scion",
+		ParentQuestion: "Anything pending cleanup?",
+		ReplyBody:      longSyntheticReply,
+		Mode:           ModeLinkedSummary,
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_ = r.Render(context.Background(), "u1", req)
+	}()
+	<-started
+
+	res2 := r.Render(context.Background(), "u2", req)
+	if res2.Outcome != OutcomeFallbackBudgetCap {
+		t.Fatalf("concurrent 2nd call outcome=%q, want fallback_budget_cap", res2.Outcome)
+	}
+	close(release)
+	wg.Wait()
+}

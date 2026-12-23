@@ -110,6 +110,9 @@ func TestAdapter_Generate_Conformance(t *testing.T) {
 	if gotReq.GenerationConfig.MaxOutputTokens != 160 {
 		t.Errorf("maxOutputTokens = %d, want 160", gotReq.GenerationConfig.MaxOutputTokens)
 	}
+	if gotReq.GenerationConfig.ThinkingConfig == nil || gotReq.GenerationConfig.ThinkingConfig.ThinkingBudget != 0 {
+		t.Errorf("thinkingConfig = %+v, want thinkingBudget=0", gotReq.GenerationConfig.ThinkingConfig)
+	}
 	if !strings.Contains(text, "patio scheduler") {
 		t.Errorf("unexpected text: %q", text)
 	}
