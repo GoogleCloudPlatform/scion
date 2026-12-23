@@ -350,11 +350,15 @@ func (s *Session) takeRecapClaimLocked() func() {
 }
 
 // accessAllowedWithUnlockLocked checks per-agent access outside s.mu and
-// re-acquires s.mu. Returns true if no AccessChecker is configured.
+// re-acquires s.mu. Returns true only when no AccessChecker is configured;
+// fails closed when an AccessChecker is configured and senderAgentID is empty.
 func (s *Session) accessAllowedWithUnlockLocked(ctx context.Context, senderAgentID string) bool {
 	checker := s.accessChecker
-	if checker == nil || senderAgentID == "" {
+	if checker == nil {
 		return true
+	}
+	if senderAgentID == "" {
+		return false
 	}
 	s.mu.Unlock()
 	allowed := checker(ctx, senderAgentID)
@@ -490,7 +494,7 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 		}
 		filtered := liveRecords[:0]
 		for _, rec := range liveRecords {
-			if rec.SenderAgentID == "" || allowedSenders[rec.SenderAgentID] {
+			if rec.SenderAgentID != "" && allowedSenders[rec.SenderAgentID] {
 				filtered = append(filtered, rec)
 			}
 		}
@@ -604,7 +608,7 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 		return
 	}
 
-	cleanTranscript := strings.TrimSpace(transcript)
+	cleanTranscript := strings.TrimSpace(speech.StripPrivate(transcript))
 	if err := s.beginRecapPlaybackWithFramesLocked(recapID, includedIDs, cleanTranscript, frames); err != nil {
 		s.releaseRecapClaimLocked()
 		s.recordTimelineLocked(TimelineSpeechFailed, s.generation, firstID(includedIDs), "", "recap_playback_start_failed")
@@ -735,6 +739,39 @@ func formatCountOnlyOverview(groups []CatchupRecapGroup, total int) string {
 	return fmt.Sprintf("You have %d %s waiting. Select a reply to play it.", total, noun)
 }
 
+// ActiveRecapSenderAgentIDs returns the unique non-empty sender agent IDs
+// referenced by any currently synthesizing or playing grouped catch-up recap.
+// Used by the Hub to recheck per-agent access during active recap playback.
+func (s *Session) ActiveRecapSenderAgentIDs() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var msgIDs []string
+	if len(s.activeRecapSynthIDs) > 0 {
+		msgIDs = append(msgIDs, s.activeRecapSynthIDs...)
+	}
+	if pb := s.activePlayback; pb != nil && pb.Kind == PlaybackKindCatchupRecap {
+		msgIDs = append(msgIDs, pb.MessageIDs...)
+	}
+	if len(msgIDs) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(msgIDs))
+	out := make([]string, 0, len(msgIDs))
+	for _, id := range msgIDs {
+		rec, ok := s.replies[id]
+		if !ok || rec.SenderAgentID == "" {
+			continue
+		}
+		if _, dup := seen[rec.SenderAgentID]; dup {
+			continue
+		}
+		seen[rec.SenderAgentID] = struct{}{}
+		out = append(out, rec.SenderAgentID)
+	}
+	return out
+}
+
 // InterruptRecapOnAccessLoss stops any active or synthesizing grouped catch-up
 // recap referencing senderAgentID, releases its claim, emits 0 further audio
 // frames, and clears stale combined recap text completely.
@@ -748,6 +785,12 @@ func (s *Session) InterruptRecapOnAccessLoss(senderAgentID string) {
 	if len(s.activeRecapSynthIDs) > 0 {
 		for _, id := range s.activeRecapSynthIDs {
 			if rec, ok := s.replies[id]; ok && rec.SenderAgentID == senderAgentID {
+				for _, sid := range s.activeRecapSynthIDs {
+					if r, exists := s.replies[sid]; exists && !r.Completed && !r.Dismissed {
+						r.AwaitExplicitSelection = true
+						r.RecapAttempted = true
+					}
+				}
 				s.cancelInFlightSynthLocked()
 				s.activeRecapSynthIDs = nil
 				s.releaseRecapClaimLocked()
@@ -759,6 +802,12 @@ func (s *Session) InterruptRecapOnAccessLoss(senderAgentID string) {
 		for _, id := range pb.MessageIDs {
 			if rec, ok := s.replies[id]; ok && rec.SenderAgentID == senderAgentID {
 				recapID := pb.RecapID
+				for _, pid := range pb.MessageIDs {
+					if r, exists := s.replies[pid]; exists && !r.Completed && !r.Dismissed {
+						r.AwaitExplicitSelection = true
+						r.RecapAttempted = true
+					}
+				}
 				s.stopActivePlaybackLocked(stopPlaybackOptions{
 					emitCancel:     true,
 					cancelMessage:  "access to replying agent revoked",

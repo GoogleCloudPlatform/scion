@@ -634,4 +634,39 @@ func TestGroupedCatchup_UnlinkedExcludedAndSameNameCollision(t *testing.T) {
 			t.Fatalf("expected 2 groups both with ProjectRequired=true, got %+v", prov.lastRecapReq.Groups)
 		}
 	})
+
+	t.Run("emitted recap caption strips private-use and control runes", func(t *testing.T) {
+		rawWithControls := "\uE000\x1bThe garden planner picked basil for the window, mint for the patio, and thyme for the border.\uE001\x00"
+		prov := newFakeRecapProvider(rawWithControls)
+		s := newRecapTestSession(t, prov)
+		if err := s.DeliverInitialBacklog(context.Background(), gardenBacklogReplies(now)); err != nil {
+			t.Fatalf("DeliverInitialBacklog: %v", err)
+		}
+		var capText string
+		for _, it := range s.DrainOutboundOrdered() {
+			if c, ok := it.Message.(CaptionUpdateMessage); ok && c.RecapStatus == RecapStatusPlaying {
+				capText = c.Text
+			}
+		}
+		want := "The garden planner picked basil for the window, mint for the patio, and thyme for the border."
+		if capText != want {
+			t.Fatalf("expected stripped caption %q, got %q", want, capText)
+		}
+	})
+
+	t.Run("empty SenderAgentID fails closed when AccessChecker is configured", func(t *testing.T) {
+		prov := newFakeRecapProvider("The garden planner picked basil for the window and mint for the patio.")
+		s := newRecapTestSession(t, prov)
+		s.SetAccessChecker(func(_ context.Context, _ string) bool { return true })
+		replies := []IncomingReply{
+			{MessageID: "e1", ReplyToMessageID: "r1", Sender: "garden-planner", SenderAgentID: "", Project: "yard", ProjectID: "p1", Summary: "Basil for the window.", ParentVerified: true, ParentLabel: "window", CreatedAt: now.Add(-2 * time.Minute)},
+			{MessageID: "e2", ReplyToMessageID: "r2", Sender: "garden-planner", SenderAgentID: "", Project: "yard", ProjectID: "p1", Summary: "Mint for the patio.", ParentVerified: true, ParentLabel: "patio", CreatedAt: now.Add(-1 * time.Minute)},
+		}
+		if err := s.DeliverInitialBacklog(context.Background(), replies); err != nil {
+			t.Fatalf("DeliverInitialBacklog: %v", err)
+		}
+		if prov.recapCalls != 0 {
+			t.Fatalf("empty SenderAgentID must fail closed when AccessChecker is configured, got %d recap calls", prov.recapCalls)
+		}
+	})
 }

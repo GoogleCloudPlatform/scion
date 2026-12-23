@@ -434,7 +434,15 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					}
 				}
 				if len(replyIDs) > 0 {
-					_ = h.deps.MarkRepliesRecapped(connCtx, rec.CurrentAuthSnapshot(), replyIDs, ev.Outcome)
+					if err := h.deps.MarkRepliesRecapped(connCtx, rec.CurrentAuthSnapshot(), replyIDs, ev.Outcome); err != nil {
+						h.logger().Warn("failed to persist voice catch-up recap outcome",
+							"session_id", rec.SessionID,
+							"user_id", snap.UserID,
+							"outcome", ev.Outcome,
+							"reply_count", len(replyIDs),
+							"error", err,
+						)
+					}
 				}
 			}(recapAck)
 		}
@@ -660,7 +668,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			if !exists || r.Incoming.Recapped || !r.Incoming.ParentVerified {
 				continue
 			}
-			if r.SenderAgentID != "" && !h.deps.CheckReplyAccess(ctx, curSnap, r.SenderAgentID) {
+			if r.SenderAgentID == "" || !h.deps.CheckReplyAccess(ctx, curSnap, r.SenderAgentID) {
 				continue
 			}
 			live = append(live, mid)
@@ -1008,9 +1016,16 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					deliverResolvedReply(*resolved, DeliveryTriggerLiveWake)
 				}
 			case <-recheckTicker.C:
-				if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
+				curSnap := rec.CurrentAuthSnapshot()
+				if res := h.deps.RecheckStanding(connCtx, curSnap); res != StandingAllowed {
 					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
 					return
+				}
+				for _, sid := range rec.Session.ActiveRecapSenderAgentIDs() {
+					if !h.deps.CheckReplyAccess(connCtx, curSnap, sid) {
+						rec.Session.InterruptRecapOnAccessLoss(sid)
+						_ = flushOutbound(rec)
+					}
 				}
 			case <-idleTicker.C:
 				if outcome := rec.Session.CheckIdleTimeoutOutcome(); outcome.TimedOut {
@@ -1202,7 +1217,9 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				startedDiagPlay := false
 				if m.Action == voiceproto.CardActionSelected {
 					if _, senderAgentID, ok := rec.ReplyMeta(m.MessageID); ok && senderAgentID != "" {
-						if !h.deps.CheckReplyAccess(connCtx, snap, senderAgentID) {
+						if !h.deps.CheckReplyAccess(connCtx, rec.CurrentAuthSnapshot(), senderAgentID) {
+							rec.Session.InterruptRecapOnAccessLoss(senderAgentID)
+							_ = flushOutbound(rec)
 							diag.LogReplyStage("voice.handler", DiagStageReplyPlayEligibility, DiagOutcomeRefused, DeliveryTriggerManualPlay, playReplyRef, playLinkedTurnRef, playRef,
 								"play_refusal_reason", string(PlayRefusalStandingDenied),
 							)

@@ -280,6 +280,12 @@ func looksJSON(s string) bool {
 	return reJSONKey.MatchString(s) || strings.Contains(s, "[{") || strings.Contains(s, "{{")
 }
 
+// StripPrivate removes Unicode private-use runes and control characters
+// (other than newline and tab) from s so emitted captions match verified text.
+func StripPrivate(s string) string {
+	return stripPrivate(s)
+}
+
 func stripPrivate(s string) string {
 	return strings.Map(func(r rune) rune {
 		if (r >= '\uE000' && r <= '\uF8FF') || (unicode.IsControl(r) && r != '\n' && r != '\t') {

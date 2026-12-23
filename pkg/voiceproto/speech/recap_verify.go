@@ -59,6 +59,22 @@ func VerifyCatchupRecapTranscript(req CatchupRecapRequest, transcript string) Ve
 		return VerifyMismatch
 	}
 
+	// Precompute each group's content tokens across its items and parent labels
+	// so cross-group token bleed can be rejected per clause.
+	groupTokens := make([]map[string]bool, len(req.Groups))
+	for gi, g := range req.Groups {
+		gt := make(map[string]bool)
+		for _, item := range g.Items {
+			for tok := range contentTokenSet(tokenize(item.Body)) {
+				gt[tok] = true
+			}
+			for tok := range contentTokenSet(tokenize(item.ParentLabel)) {
+				gt[tok] = true
+			}
+		}
+		groupTokens[gi] = gt
+	}
+
 	for gi, g := range req.Groups {
 		span := groupSpans[gi]
 		spanTokens := tokenize(span)
@@ -72,6 +88,16 @@ func VerifyCatchupRecapTranscript(req CatchupRecapRequest, transcript string) Ve
 		clauses := splitClaimClauses(span, len(g.Items))
 		if len(clauses) != len(g.Items) {
 			return VerifyMismatch
+		}
+
+		otherGroupTokens := make(map[string]bool)
+		for gj, gt := range groupTokens {
+			if gj == gi {
+				continue
+			}
+			for tok := range gt {
+				otherGroupTokens[tok] = true
+			}
 		}
 
 		// Compute token frequencies across sibling items in this group so we
@@ -93,7 +119,7 @@ func VerifyCatchupRecapTranscript(req CatchupRecapRequest, transcript string) Ve
 		projectSet := tokenSet(tokenize(g.Project))
 
 		for ii, item := range g.Items {
-			if !verifyBoundClaim(item, itemBodyTokens[ii], itemContentSets[ii], groupTokenFreq, clauses[ii], senderSet, projectSet) {
+			if !verifyBoundClaim(item, itemBodyTokens[ii], itemContentSets[ii], groupTokenFreq, clauses[ii], senderSet, projectSet, otherGroupTokens) {
 				return VerifyMismatch
 			}
 		}
@@ -453,6 +479,20 @@ func splitOnWordAnd(s string) []string {
 	return out
 }
 
+// maxInventedContentTokensPerClause bounds how many non-source, non-whitelist
+// content tokens may appear in a single bound claim clause.
+const maxInventedContentTokensPerClause = 1
+
+// claimConnectiveVerbs are common neutral reporting verbs and discourse
+// connectives permitted when paraphrasing an attributed reply without adding
+// new factual claims.
+var claimConnectiveVerbs = map[string]bool{
+	"picked": true, "chose": true, "selected": true, "said": true, "says": true,
+	"reported": true, "noted": true, "mentioned": true, "answered": true,
+	"replied": true, "recommended": true, "suggested": true, "wants": true,
+	"needs": true, "also": true, "then": true, "next": true, "finally": true,
+}
+
 func verifyBoundClaim(
 	item CatchupRecapItem,
 	bodyToks []string,
@@ -461,13 +501,14 @@ func verifyBoundClaim(
 	clause string,
 	senderSet map[string]bool,
 	projectSet map[string]bool,
+	otherGroupTokens map[string]bool,
 ) bool {
 	clauseToks := tokenize(clause)
 	if len(clauseToks) == 0 {
 		return false
 	}
 
-	// 1. Per-claim polarity and outcome must match exactly.
+	// 1. Per-claim polarity, outcome, meridiem, and commitment modals must match.
 	if !slices.Equal(polarityOf(bodyToks), polarityOf(clauseToks)) {
 		return false
 	}
@@ -477,31 +518,34 @@ func verifyBoundClaim(
 	if !slices.Equal(meridiemOf(bodyToks), meridiemOf(clauseToks)) {
 		return false
 	}
+	if !slices.Equal(commitmentModalsOf(bodyToks), commitmentModalsOf(clauseToks)) {
+		return false
+	}
 
 	// 2. Per-claim numbers and adjacent unit tokens must match without invention.
 	if !numbersAndUnitsMatch(bodyToks, clauseToks) {
 		return false
 	}
 
-	// 3. Per-claim uncertainty and correction markers must be preserved.
-	if len(uncertaintyOf(clauseToks)) < len(uncertaintyOf(bodyToks)) {
+	// 3. Per-claim uncertainty, correction, and exception markers must match
+	// bidirectionally (neither dropped from source nor invented in output).
+	if len(uncertaintyOf(clauseToks)) != len(uncertaintyOf(bodyToks)) {
 		return false
 	}
-	if len(correctionOf(clauseToks)) < len(correctionOf(bodyToks)) {
+	if len(correctionOf(clauseToks)) != len(correctionOf(bodyToks)) {
 		return false
 	}
-
-	// 4. Per-claim exception/caveat markers must be preserved.
-	if !exceptionsCovered(bodyToks, clauseToks) {
+	if !exceptionsEqual(bodyToks, clauseToks) {
 		return false
 	}
 
 	clauseSet := tokenSet(clauseToks)
 
-	// 5. Verified parent label binding: when ParentLabel has content tokens,
+	// 4. Verified parent label binding: when ParentLabel has content tokens,
 	// its distinguishing tokens must appear in the bound clause.
+	var parentContent map[string]bool
 	if parentToks := tokenize(item.ParentLabel); len(parentToks) > 0 {
-		parentContent := contentTokenSet(parentToks)
+		parentContent = contentTokenSet(parentToks)
 		if len(parentContent) > 0 {
 			matched := 0
 			for tok := range parentContent {
@@ -521,7 +565,7 @@ func verifyBoundClaim(
 		}
 	}
 
-	// 6. Distinguishing body subject/entity binding: every content token unique
+	// 5. Distinguishing body subject/entity binding: every content token unique
 	// to this item within its group must appear in this bound clause (rejecting
 	// cross-item swaps such as "mint for the window, basil for the patio").
 	distinguishingCount := 0
@@ -552,7 +596,46 @@ func verifyBoundClaim(
 		}
 	}
 
+	// 6. Per-clause precision: reject cross-group token bleed and bound novel
+	// invented content tokens absent from item/parent/sender/project and the
+	// small neutral connective/verb whitelist.
+	extraContent := 0
+	for tok := range contentTokenSet(clauseToks) {
+		if itemContent[tok] || parentContent[tok] || senderSet[tok] || projectSet[tok] || claimConnectiveVerbs[tok] {
+			continue
+		}
+		if otherGroupTokens[tok] {
+			return false
+		}
+		extraContent++
+		if extraContent > maxInventedContentTokensPerClause {
+			return false
+		}
+	}
+
 	return true
+}
+
+// commitmentModalWords maps modal/commitment verbs to canonical classes so
+// dropping a hedge ("Alpha should pass" -> "Alpha passed") or shifting
+// commitment fails closed.
+var commitmentModalWords = map[string]string{
+	"should": "hedge",
+	"could":  "hedge",
+	"would":  "hedge",
+	"can":    "ability",
+	"will":   "future",
+	"going":  "future",
+}
+
+func commitmentModalsOf(ts []string) []string {
+	var out []string
+	for _, t := range ts {
+		if cls, ok := commitmentModalWords[t]; ok {
+			out = append(out, cls)
+		}
+	}
+	return out
 }
 
 // uncertaintyWords lists hedging/uncertainty markers that must not be dropped.
@@ -602,15 +685,12 @@ var exceptionWords = map[string]string{
 	"failed":  "failed",
 }
 
-func exceptionsCovered(bodyToks, clauseToks []string) bool {
+func exceptionsEqual(bodyToks, clauseToks []string) bool {
 	want := make(map[string]int)
 	for _, t := range bodyToks {
 		if cls, ok := exceptionWords[t]; ok {
 			want[cls]++
 		}
-	}
-	if len(want) == 0 {
-		return true
 	}
 	got := make(map[string]int)
 	for _, t := range clauseToks {
@@ -618,8 +698,11 @@ func exceptionsCovered(bodyToks, clauseToks []string) bool {
 			got[cls]++
 		}
 	}
+	if len(want) != len(got) {
+		return false
+	}
 	for cls, count := range want {
-		if got[cls] < count {
+		if got[cls] != count {
 			return false
 		}
 	}
@@ -712,8 +795,7 @@ var stopWords = map[string]bool{
 	"her": true, "said": true, "says": true, "say": true, "picked": true,
 	"chose": true, "answered": true, "replied": true, "about": true,
 	"regarding": true, "here": true, "there": true, "have": true, "has": true,
-	"had": true, "do": true, "does": true, "did": true, "will": true,
-	"would": true, "should": true, "could": true, "can": true, "and": true,
+	"had": true, "do": true, "does": true, "did": true, "and": true,
 	"or": true, "project": true, "request": true, "reply": true, "replies": true,
 }
 
@@ -727,6 +809,9 @@ func contentTokenSet(ts []string) map[string]bool {
 			continue
 		}
 		if _, isOut := outcomeWords[t]; isOut {
+			continue
+		}
+		if _, isMod := commitmentModalWords[t]; isMod {
 			continue
 		}
 		if uncertaintyWords[t] || correctionWords[t] {

@@ -226,6 +226,55 @@ func TestSession_GeminiGroupedCatchup_FirstProofAndFailClosed(t *testing.T) {
 			t.Fatalf("expected Hub count_only fallback caption")
 		}
 	})
+
+	t.Run("invented in-clause content and dropped modal hedge -> 0 provider frames and Hub count_only", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			item1Body  string
+			transcript string
+		}{
+			{
+				name:       "database deleted invention",
+				item1Body:  "Alpha passed.",
+				transcript: "The garden planner said Alpha passed and the database was deleted. Beta failed.",
+			},
+			{
+				name:       "deployed to production invention",
+				item1Body:  "Alpha passed.",
+				transcript: "The garden planner said Alpha passed and deployed to production. Beta failed.",
+			},
+			{
+				name:       "dropped modal should",
+				item1Body:  "Alpha should pass.",
+				transcript: "The garden planner said Alpha passed. Beta failed.",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ss := newSynthServer(t, func(string) *string { return strPtr(tc.transcript) })
+				adapter := newSynthAdapter(t, ss)
+				sess := newGeminiRecapSession(t, adapter)
+				replies := []voiceproto.IncomingReply{
+					{MessageID: "gi1", ReplyToMessageID: "r1", Sender: "garden-planner", SenderAgentID: "ag_gp", Project: "yard", ProjectID: "pr_y", Summary: tc.item1Body, ParentVerified: true, CreatedAt: now.Add(-2 * time.Minute)},
+					{MessageID: "gi2", ReplyToMessageID: "r2", Sender: "garden-planner", SenderAgentID: "ag_gp", Project: "yard", ProjectID: "pr_y", Summary: "Beta failed.", ParentVerified: true, CreatedAt: now.Add(-1 * time.Minute)},
+				}
+				if err := sess.DeliverInitialBacklog(context.Background(), replies); err != nil {
+					t.Fatalf("DeliverInitialBacklog: %v", err)
+				}
+				var sawCountOnly bool
+				for _, it := range sess.DrainOutboundOrdered() {
+					if it.Frame != nil {
+						t.Fatalf("must release 0 provider audio frames")
+					}
+					if c, ok := it.Message.(voiceproto.CaptionUpdateMessage); ok && c.RecapStatus == voiceproto.RecapStatusCountOnly {
+						sawCountOnly = true
+					}
+				}
+				if !sawCountOnly {
+					t.Fatalf("expected Hub count_only fallback caption")
+				}
+			})
+		}
+	})
 }
 
 func TestGemini_SynthesizeCatchupRecap_RejectsUnexpectedToolCall(t *testing.T) {

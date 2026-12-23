@@ -755,7 +755,15 @@ func (d voiceDeps) MarkRepliesRecapped(ctx context.Context, snap hubvoice.AuthSn
 	}
 	del, err := d.s.store.GetPersonalDelegateByOwner(ctx, snap.UserID)
 	if err != nil {
-		return nil
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		d.s.logger.Warn("failed to look up personal delegate while marking replies recapped",
+			"user_id", snap.UserID,
+			"outcome", outcome,
+			"error", err,
+		)
+		return err
 	}
 	ownedIDs := make([]string, 0, len(replyIDs))
 	for _, rid := range replyIDs {
@@ -771,8 +779,17 @@ func (d voiceDeps) MarkRepliesRecapped(ctx context.Context, snap hubvoice.AuthSn
 	if len(ownedIDs) == 0 {
 		return nil
 	}
-	_, err = d.s.store.MarkDelegateRepliesRecapped(ctx, ownedIDs, time.Now().UTC(), outcome)
-	return err
+	if _, err := d.s.store.MarkDelegateRepliesRecapped(ctx, ownedIDs, time.Now().UTC(), outcome); err != nil {
+		d.s.logger.Warn("failed to mark delegate pending replies recapped",
+			"user_id", snap.UserID,
+			"delegate_id", del.ID,
+			"outcome", outcome,
+			"reply_count", len(ownedIDs),
+			"error", err,
+		)
+		return err
+	}
+	return nil
 }
 
 const (

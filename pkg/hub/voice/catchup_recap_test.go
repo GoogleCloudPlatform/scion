@@ -516,3 +516,147 @@ func TestRateLimitedProvider_SynthesizeCatchupRecapConsumesSingleTurn(t *testing
 		t.Fatalf("expected errProviderTurnRateLimited on second immediate call, got %v", err)
 	}
 }
+
+func TestHandler_MidPlaybackAccessRevocation_StopsRecapAndReleasesClaim(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+
+	backlog := []ResolvedReply{
+		{
+			ReplyID: "rep_rev_1", SenderAgentID: "ag_gp",
+			Incoming: voiceproto.IncomingReply{
+				MessageID: "msg_rev_1", ReplyToMessageID: "q1", Sender: "garden-planner", SenderAgentID: "ag_gp",
+				Project: "yard", ProjectID: "pr_yard", Summary: "Basil for the window.",
+				ParentVerified: true, ParentLabel: "window", CreatedAt: now.Add(-2 * time.Minute),
+			},
+		},
+		{
+			ReplyID: "rep_rev_2", SenderAgentID: "ag_gp",
+			Incoming: voiceproto.IncomingReply{
+				MessageID: "msg_rev_2", ReplyToMessageID: "q2", Sender: "garden-planner", SenderAgentID: "ag_gp",
+				Project: "yard", ProjectID: "pr_yard", Summary: "Mint for the patio.",
+				ParentVerified: true, ParentLabel: "patio", CreatedAt: now.Add(-1 * time.Minute),
+			},
+		},
+	}
+
+	deps := newRecapHubFakeDeps(backlog)
+	var accessMu sync.Mutex
+	allowGP := true
+	deps.mu.Lock()
+	deps.replyAccess = func(senderAgentID string) bool {
+		accessMu.Lock()
+		defer accessMu.Unlock()
+		if senderAgentID == "ag_gp" {
+			return allowGP
+		}
+		return true
+	}
+	deps.mu.Unlock()
+
+	// 20 frames exceeds the 12-frame credit window so playback remains active
+	// mid-stream until the periodic access recheck fires.
+	prov := newRecapMockProvider("The garden planner picked basil for the window and mint for the patio.")
+	prov.frames = 20
+
+	cfg := DefaultConfig()
+	cfg.ProviderMode = ProviderModeSimulator
+	cfg.Clock = func() time.Time { return now }
+	cfg.RecheckInterval = 20 * time.Millisecond
+	cfg.SessionFactory = func(sessionID string, scfg voiceproto.SessionConfig) *voiceproto.Session {
+		return voiceproto.NewSession(prov, voiceproto.NewSimDispatcher(nil), scfg)
+	}
+
+	h := NewHandler(deps, cfg)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	conn, reader, _ := dialCatchupRecapWS(t, srv.URL)
+	defer func() { _ = conn.Close() }()
+
+	// Wait for recap playback to start and initial credit window frames to stream.
+	var recapStarted bool
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && !recapStarted {
+		ev, ok := reader.next(200 * time.Millisecond)
+		if !ok {
+			continue
+		}
+		if pb, ok := ev.msg.(voiceproto.PlaybackStartMessage); ok && pb.Kind == voiceproto.PlaybackKindCatchupRecap {
+			recapStarted = true
+		}
+	}
+	if !recapStarted {
+		t.Fatalf("timed out waiting for catchup_recap playback.start")
+	}
+
+	// Revoke access to ag_gp mid-playback.
+	accessMu.Lock()
+	allowGP = false
+	accessMu.Unlock()
+
+	var (
+		sawCancel         bool
+		sawClearedCaption bool
+		framesAfterCancel int
+	)
+	waitUntil := time.Now().Add(2 * time.Second)
+	for time.Now().Before(waitUntil) && (!sawCancel || !sawClearedCaption) {
+		ev, ok := reader.next(100 * time.Millisecond)
+		if !ok {
+			continue
+		}
+		if ev.isBinary {
+			if sawCancel {
+				framesAfterCancel++
+			}
+			continue
+		}
+		switch m := ev.msg.(type) {
+		case voiceproto.PlaybackEndMessage:
+			if m.Reason == voiceproto.PlaybackEndCancelled {
+				sawCancel = true
+			}
+		case voiceproto.CaptionUpdateMessage:
+			if m.RecapStatus == voiceproto.RecapStatusInterrupted && m.Text == "" {
+				sawClearedCaption = true
+			}
+		}
+	}
+
+	// Drain briefly to confirm zero further audio frames follow cancellation.
+	drainUntil := time.Now().Add(100 * time.Millisecond)
+	for time.Now().Before(drainUntil) {
+		ev, ok := reader.next(25 * time.Millisecond)
+		if !ok {
+			break
+		}
+		if ev.isBinary {
+			framesAfterCancel++
+		}
+	}
+
+	if !sawCancel {
+		t.Fatalf("expected playback.end(cancelled) on mid-playback access revocation")
+	}
+	if !sawClearedCaption {
+		t.Fatalf("expected caption.update(recap_status=interrupted, text=\"\") on mid-playback access revocation")
+	}
+	if framesAfterCancel != 0 {
+		t.Fatalf("expected 0 audio frames after cancellation, got %d", framesAfterCancel)
+	}
+
+	// Claim must be released immediately so another session is not wedged.
+	rel, ok := h.registry.TryClaimRecap("alice", "other_session")
+	if !ok {
+		t.Fatalf("expected per-user recap claim to be released after mid-playback access revocation")
+	}
+	rel()
+
+	// recapped_at must stay NULL.
+	if _, recapped := deps.recappedOutcome("rep_rev_1"); recapped {
+		t.Fatalf("recapped_at must remain NULL after mid-playback access revocation")
+	}
+	if _, recapped := deps.recappedOutcome("rep_rev_2"); recapped {
+		t.Fatalf("recapped_at must remain NULL after mid-playback access revocation")
+	}
+}
