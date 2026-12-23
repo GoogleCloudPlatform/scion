@@ -16,11 +16,14 @@ package voice
 
 import (
 	"context"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
 
@@ -70,16 +73,90 @@ func (h *Handler) upgraderFor() *websocket.Upgrader {
 // sessionRecaller is the voiceproto.Recaller for one session. It reads the
 // live auth snapshot on every call so a reconnect or revocation is honored.
 type sessionRecaller struct {
-	deps     Deps
-	snapshot func() AuthSnapshot
+	deps             Deps
+	snapshot         func() AuthSnapshot
+	memDeps          MemoryDeps
+	memoryNegotiated func() bool
+	clock            func() time.Time
 }
 
 func newSessionRecaller(deps Deps, snapshot func() AuthSnapshot) *sessionRecaller {
 	return &sessionRecaller{deps: deps, snapshot: snapshot}
 }
 
+func (r *sessionRecaller) withMemory(memDeps MemoryDeps, memoryNegotiated func() bool, clock func() time.Time) *sessionRecaller {
+	r.memDeps = memDeps
+	r.memoryNegotiated = memoryNegotiated
+	r.clock = clock
+	return r
+}
+
 func (r *sessionRecaller) Read(ctx context.Context, q recall.Query) (recall.Facts, error) {
 	return r.deps.ReadRecall(ctx, r.snapshot(), q)
+}
+
+// ReadWithMemory resolves personal memory aliases ahead of Deps.ReadRecall when
+// memory is negotiated and enabled. Exact/unambiguous or ambiguous matches in
+// the live directory ALWAYS beat aliases. Returns only the memory entries that
+// actually participated in resolving the recall query.
+func (r *sessionRecaller) ReadWithMemory(ctx context.Context, q recall.Query) (recall.Facts, []memory.UsedRef, []memory.HydratedEntry, int64, error) {
+	snap := r.snapshot()
+	if r.memDeps == nil || !r.memDeps.MemoryExperimentEnabled() || (r.memoryNegotiated != nil && !r.memoryNegotiated()) || q.SourceRef != nil {
+		facts, err := r.deps.ReadRecall(ctx, snap, q)
+		return facts, nil, nil, 0, err
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if r.clock != nil {
+		now = r.clock().UTC().Truncate(time.Microsecond)
+	}
+
+	rewritten := q
+	rewritten.Requests = make([]recall.FactRequest, len(q.Requests))
+	copy(rewritten.Requests, q.Requests)
+
+	var usedRefs []memory.UsedRef
+	var usedEntries []memory.HydratedEntry
+	var maxMemVer int64
+	seenEntryID := make(map[string]bool)
+
+	for i := range rewritten.Requests {
+		fr := &rewritten.Requests[i]
+		if fr.Kind != recall.KindReplies || strings.TrimSpace(fr.TargetHint) == "" {
+			continue
+		}
+		// 1. Live directory match ALWAYS beats alias.
+		liveRes, liveErr := r.deps.ResolveDelegateTarget(ctx, snap, voiceproto.ResolveTargetRequest{
+			TargetHint:  fr.TargetHint,
+			ProjectHint: fr.ProjectHint,
+		})
+		if liveErr == nil && liveRes.Outcome != voiceproto.ResolveOutcomeDenied {
+			continue
+		}
+		// 2. Look up live-authorized memory alias.
+		alias, _ := ResolveMemoryAlias(ctx, r.memDeps, snap, fr.TargetHint, fr.ProjectHint, "", now)
+		if alias == nil {
+			continue
+		}
+		fr.TargetHint = alias.Entry.NormalizedValue
+		if !seenEntryID[alias.Entry.ID] {
+			seenEntryID[alias.Entry.ID] = true
+			usedRefs = append(usedRefs, alias.UsedRef)
+			usedEntries = append(usedEntries, alias.Entry)
+		}
+		if alias.MemoryVersion > maxMemVer {
+			maxMemVer = alias.MemoryVersion
+		}
+	}
+
+	facts, err := r.deps.ReadRecall(ctx, snap, rewritten)
+	if err != nil {
+		return facts, nil, nil, 0, err
+	}
+	if facts.Status != recall.StatusOK {
+		return facts, nil, nil, 0, nil
+	}
+	return facts, usedRefs, usedEntries, maxMemVer, nil
 }
 
 // CheckAccess re-authorizes every distinct cited sender through the same seam
@@ -103,7 +180,10 @@ func (r *sessionRecaller) CheckAccess(ctx context.Context, facts []recall.Fact) 
 	return true, nil
 }
 
-var _ voiceproto.Recaller = (*sessionRecaller)(nil)
+var (
+	_ voiceproto.Recaller            = (*sessionRecaller)(nil)
+	_ voiceproto.MemoryAwareRecaller = (*sessionRecaller)(nil)
+)
 
 // handleAskUpdateCardAction routes card.action(ask_update) through
 // Session.HandleCardAction -> Session.GuardedSend asynchronously on workerWG so
