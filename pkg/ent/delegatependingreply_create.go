@@ -152,6 +152,34 @@ func (_c *DelegatePendingReplyCreate) SetNillableAcknowledgedAt(v *time.Time) *D
 	return _c
 }
 
+// SetRecappedAt sets the "recapped_at" field.
+func (_c *DelegatePendingReplyCreate) SetRecappedAt(v time.Time) *DelegatePendingReplyCreate {
+	_c.mutation.SetRecappedAt(v)
+	return _c
+}
+
+// SetNillableRecappedAt sets the "recapped_at" field if the given value is not nil.
+func (_c *DelegatePendingReplyCreate) SetNillableRecappedAt(v *time.Time) *DelegatePendingReplyCreate {
+	if v != nil {
+		_c.SetRecappedAt(*v)
+	}
+	return _c
+}
+
+// SetRecapOutcome sets the "recap_outcome" field.
+func (_c *DelegatePendingReplyCreate) SetRecapOutcome(v string) *DelegatePendingReplyCreate {
+	_c.mutation.SetRecapOutcome(v)
+	return _c
+}
+
+// SetNillableRecapOutcome sets the "recap_outcome" field if the given value is not nil.
+func (_c *DelegatePendingReplyCreate) SetNillableRecapOutcome(v *string) *DelegatePendingReplyCreate {
+	if v != nil {
+		_c.SetRecapOutcome(*v)
+	}
+	return _c
+}
+
 // SetID sets the "id" field.
 func (_c *DelegatePendingReplyCreate) SetID(v uuid.UUID) *DelegatePendingReplyCreate {
 	_c.mutation.SetID(v)
@@ -331,6 +359,14 @@ func (_c *DelegatePendingReplyCreate) createSpec() (*DelegatePendingReply, *sqlg
 		_spec.SetField(delegatependingreply.FieldAcknowledgedAt, field.TypeTime, value)
 		_node.AcknowledgedAt = &value
 	}
+	if value, ok := _c.mutation.RecappedAt(); ok {
+		_spec.SetField(delegatependingreply.FieldRecappedAt, field.TypeTime, value)
+		_node.RecappedAt = &value
+	}
+	if value, ok := _c.mutation.RecapOutcome(); ok {
+		_spec.SetField(delegatependingreply.FieldRecapOutcome, field.TypeString, value)
+		_node.RecapOutcome = &value
+	}
 	return _node, _spec
 }
 
@@ -482,6 +518,42 @@ func (u *DelegatePendingReplyUpsert) UpdateAcknowledgedAt() *DelegatePendingRepl
 // ClearAcknowledgedAt clears the value of the "acknowledged_at" field.
 func (u *DelegatePendingReplyUpsert) ClearAcknowledgedAt() *DelegatePendingReplyUpsert {
 	u.SetNull(delegatependingreply.FieldAcknowledgedAt)
+	return u
+}
+
+// SetRecappedAt sets the "recapped_at" field.
+func (u *DelegatePendingReplyUpsert) SetRecappedAt(v time.Time) *DelegatePendingReplyUpsert {
+	u.Set(delegatependingreply.FieldRecappedAt, v)
+	return u
+}
+
+// UpdateRecappedAt sets the "recapped_at" field to the value that was provided on create.
+func (u *DelegatePendingReplyUpsert) UpdateRecappedAt() *DelegatePendingReplyUpsert {
+	u.SetExcluded(delegatependingreply.FieldRecappedAt)
+	return u
+}
+
+// ClearRecappedAt clears the value of the "recapped_at" field.
+func (u *DelegatePendingReplyUpsert) ClearRecappedAt() *DelegatePendingReplyUpsert {
+	u.SetNull(delegatependingreply.FieldRecappedAt)
+	return u
+}
+
+// SetRecapOutcome sets the "recap_outcome" field.
+func (u *DelegatePendingReplyUpsert) SetRecapOutcome(v string) *DelegatePendingReplyUpsert {
+	u.Set(delegatependingreply.FieldRecapOutcome, v)
+	return u
+}
+
+// UpdateRecapOutcome sets the "recap_outcome" field to the value that was provided on create.
+func (u *DelegatePendingReplyUpsert) UpdateRecapOutcome() *DelegatePendingReplyUpsert {
+	u.SetExcluded(delegatependingreply.FieldRecapOutcome)
+	return u
+}
+
+// ClearRecapOutcome clears the value of the "recap_outcome" field.
+func (u *DelegatePendingReplyUpsert) ClearRecapOutcome() *DelegatePendingReplyUpsert {
+	u.SetNull(delegatependingreply.FieldRecapOutcome)
 	return u
 }
 
@@ -667,6 +739,48 @@ func (u *DelegatePendingReplyUpsertOne) UpdateAcknowledgedAt() *DelegatePendingR
 func (u *DelegatePendingReplyUpsertOne) ClearAcknowledgedAt() *DelegatePendingReplyUpsertOne {
 	return u.Update(func(s *DelegatePendingReplyUpsert) {
 		s.ClearAcknowledgedAt()
+	})
+}
+
+// SetRecappedAt sets the "recapped_at" field.
+func (u *DelegatePendingReplyUpsertOne) SetRecappedAt(v time.Time) *DelegatePendingReplyUpsertOne {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.SetRecappedAt(v)
+	})
+}
+
+// UpdateRecappedAt sets the "recapped_at" field to the value that was provided on create.
+func (u *DelegatePendingReplyUpsertOne) UpdateRecappedAt() *DelegatePendingReplyUpsertOne {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.UpdateRecappedAt()
+	})
+}
+
+// ClearRecappedAt clears the value of the "recapped_at" field.
+func (u *DelegatePendingReplyUpsertOne) ClearRecappedAt() *DelegatePendingReplyUpsertOne {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.ClearRecappedAt()
+	})
+}
+
+// SetRecapOutcome sets the "recap_outcome" field.
+func (u *DelegatePendingReplyUpsertOne) SetRecapOutcome(v string) *DelegatePendingReplyUpsertOne {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.SetRecapOutcome(v)
+	})
+}
+
+// UpdateRecapOutcome sets the "recap_outcome" field to the value that was provided on create.
+func (u *DelegatePendingReplyUpsertOne) UpdateRecapOutcome() *DelegatePendingReplyUpsertOne {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.UpdateRecapOutcome()
+	})
+}
+
+// ClearRecapOutcome clears the value of the "recap_outcome" field.
+func (u *DelegatePendingReplyUpsertOne) ClearRecapOutcome() *DelegatePendingReplyUpsertOne {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.ClearRecapOutcome()
 	})
 }
 
@@ -1019,6 +1133,48 @@ func (u *DelegatePendingReplyUpsertBulk) UpdateAcknowledgedAt() *DelegatePending
 func (u *DelegatePendingReplyUpsertBulk) ClearAcknowledgedAt() *DelegatePendingReplyUpsertBulk {
 	return u.Update(func(s *DelegatePendingReplyUpsert) {
 		s.ClearAcknowledgedAt()
+	})
+}
+
+// SetRecappedAt sets the "recapped_at" field.
+func (u *DelegatePendingReplyUpsertBulk) SetRecappedAt(v time.Time) *DelegatePendingReplyUpsertBulk {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.SetRecappedAt(v)
+	})
+}
+
+// UpdateRecappedAt sets the "recapped_at" field to the value that was provided on create.
+func (u *DelegatePendingReplyUpsertBulk) UpdateRecappedAt() *DelegatePendingReplyUpsertBulk {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.UpdateRecappedAt()
+	})
+}
+
+// ClearRecappedAt clears the value of the "recapped_at" field.
+func (u *DelegatePendingReplyUpsertBulk) ClearRecappedAt() *DelegatePendingReplyUpsertBulk {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.ClearRecappedAt()
+	})
+}
+
+// SetRecapOutcome sets the "recap_outcome" field.
+func (u *DelegatePendingReplyUpsertBulk) SetRecapOutcome(v string) *DelegatePendingReplyUpsertBulk {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.SetRecapOutcome(v)
+	})
+}
+
+// UpdateRecapOutcome sets the "recap_outcome" field to the value that was provided on create.
+func (u *DelegatePendingReplyUpsertBulk) UpdateRecapOutcome() *DelegatePendingReplyUpsertBulk {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.UpdateRecapOutcome()
+	})
+}
+
+// ClearRecapOutcome clears the value of the "recap_outcome" field.
+func (u *DelegatePendingReplyUpsertBulk) ClearRecapOutcome() *DelegatePendingReplyUpsertBulk {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.ClearRecapOutcome()
 	})
 }
 

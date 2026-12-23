@@ -72,9 +72,13 @@ func entDelegateReplyToStore(e *ent.DelegatePendingReply) store.DelegatePendingR
 		CreatedAt:       e.CreatedAt,
 		PresentedAt:     e.PresentedAt,
 		AcknowledgedAt:  e.AcknowledgedAt,
+		RecappedAt:      e.RecappedAt,
 	}
 	if e.AckReason != nil {
 		out.AckReason = *e.AckReason
+	}
+	if e.RecapOutcome != nil {
+		out.RecapOutcome = *e.RecapOutcome
 	}
 	if e.ProjectID != nil {
 		out.ProjectID = e.ProjectID.String()
@@ -597,6 +601,53 @@ func (s *PersonalDelegateStore) AckDelegateReply(ctx context.Context, replyID st
 		return nil
 	}
 	return store.ErrNotFound
+}
+
+// MarkDelegateRepliesRecapped records recapped_at and recap_outcome
+// ("completed" or "stopped") for active (pending or presented) rows whose
+// recapped_at is still NULL. Never modifies state, ack_reason, acknowledged,
+// or revoked rows; idempotent on retries.
+func (s *PersonalDelegateStore) MarkDelegateRepliesRecapped(ctx context.Context, replyIDs []string, at time.Time, outcome string) (int, error) {
+	if outcome != store.DelegateReplyRecapOutcomeCompleted && outcome != store.DelegateReplyRecapOutcomeStopped {
+		return 0, fmt.Errorf("invalid recap outcome %q: %w", outcome, store.ErrInvalidInput)
+	}
+	if len(replyIDs) == 0 {
+		return 0, nil
+	}
+	uids := make([]uuid.UUID, 0, len(replyIDs))
+	seen := make(map[uuid.UUID]struct{}, len(replyIDs))
+	for _, id := range replyIDs {
+		uid, err := parseUUID(id)
+		if err != nil {
+			return 0, err
+		}
+		if _, dup := seen[uid]; dup {
+			continue
+		}
+		seen[uid] = struct{}{}
+		uids = append(uids, uid)
+	}
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	at = at.UTC().Truncate(time.Microsecond)
+
+	n, err := s.client.DelegatePendingReply.Update().
+		Where(
+			delegatependingreply.IDIn(uids...),
+			delegatependingreply.StateIn(
+				delegatependingreply.StatePending,
+				delegatependingreply.StatePresented,
+			),
+			delegatependingreply.RecappedAtIsNil(),
+		).
+		SetRecappedAt(at).
+		SetRecapOutcome(outcome).
+		Save(ctx)
+	if err != nil {
+		return 0, mapError(err)
+	}
+	return n, nil
 }
 
 // PurgeDelegateRepliesByOwner deletes all replies owned by ownerUserID.

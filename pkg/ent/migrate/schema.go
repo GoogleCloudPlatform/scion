@@ -1895,6 +1895,8 @@ var (
 		{Name: "created_at", Type: field.TypeTime},
 		{Name: "presented_at", Type: field.TypeTime, Nullable: true},
 		{Name: "acknowledged_at", Type: field.TypeTime, Nullable: true},
+		{Name: "recapped_at", Type: field.TypeTime, Nullable: true},
+		{Name: "recap_outcome", Type: field.TypeString, Nullable: true},
 	}
 	// DelegatePendingRepliesTable holds the schema information for the "delegate_pending_replies" table.
 	DelegatePendingRepliesTable = &schema.Table{

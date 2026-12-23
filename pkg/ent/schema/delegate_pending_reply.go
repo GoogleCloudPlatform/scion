@@ -71,6 +71,12 @@ func (DelegatePendingReply) Fields() []ent.Field {
 		field.Time("acknowledged_at").
 			Optional().
 			Nillable(),
+		field.Time("recapped_at").
+			Optional().
+			Nillable(),
+		field.String("recap_outcome").
+			Optional().
+			Nillable(),
 	}
 }
 

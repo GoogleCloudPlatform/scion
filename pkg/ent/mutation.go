@@ -55121,6 +55121,8 @@ type DelegatePendingReplyMutation struct {
 	created_at        *time.Time
 	presented_at      *time.Time
 	acknowledged_at   *time.Time
+	recapped_at       *time.Time
+	recap_outcome     *string
 	clearedFields     map[string]struct{}
 	done              bool
 	oldValue          func(context.Context) (*DelegatePendingReply, error)
@@ -55728,6 +55730,104 @@ func (m *DelegatePendingReplyMutation) ResetAcknowledgedAt() {
 	delete(m.clearedFields, delegatependingreply.FieldAcknowledgedAt)
 }
 
+// SetRecappedAt sets the "recapped_at" field.
+func (m *DelegatePendingReplyMutation) SetRecappedAt(t time.Time) {
+	m.recapped_at = &t
+}
+
+// RecappedAt returns the value of the "recapped_at" field in the mutation.
+func (m *DelegatePendingReplyMutation) RecappedAt() (r time.Time, exists bool) {
+	v := m.recapped_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRecappedAt returns the old "recapped_at" field's value of the DelegatePendingReply entity.
+// If the DelegatePendingReply object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DelegatePendingReplyMutation) OldRecappedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRecappedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRecappedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRecappedAt: %w", err)
+	}
+	return oldValue.RecappedAt, nil
+}
+
+// ClearRecappedAt clears the value of the "recapped_at" field.
+func (m *DelegatePendingReplyMutation) ClearRecappedAt() {
+	m.recapped_at = nil
+	m.clearedFields[delegatependingreply.FieldRecappedAt] = struct{}{}
+}
+
+// RecappedAtCleared returns if the "recapped_at" field was cleared in this mutation.
+func (m *DelegatePendingReplyMutation) RecappedAtCleared() bool {
+	_, ok := m.clearedFields[delegatependingreply.FieldRecappedAt]
+	return ok
+}
+
+// ResetRecappedAt resets all changes to the "recapped_at" field.
+func (m *DelegatePendingReplyMutation) ResetRecappedAt() {
+	m.recapped_at = nil
+	delete(m.clearedFields, delegatependingreply.FieldRecappedAt)
+}
+
+// SetRecapOutcome sets the "recap_outcome" field.
+func (m *DelegatePendingReplyMutation) SetRecapOutcome(s string) {
+	m.recap_outcome = &s
+}
+
+// RecapOutcome returns the value of the "recap_outcome" field in the mutation.
+func (m *DelegatePendingReplyMutation) RecapOutcome() (r string, exists bool) {
+	v := m.recap_outcome
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRecapOutcome returns the old "recap_outcome" field's value of the DelegatePendingReply entity.
+// If the DelegatePendingReply object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DelegatePendingReplyMutation) OldRecapOutcome(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRecapOutcome is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRecapOutcome requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRecapOutcome: %w", err)
+	}
+	return oldValue.RecapOutcome, nil
+}
+
+// ClearRecapOutcome clears the value of the "recap_outcome" field.
+func (m *DelegatePendingReplyMutation) ClearRecapOutcome() {
+	m.recap_outcome = nil
+	m.clearedFields[delegatependingreply.FieldRecapOutcome] = struct{}{}
+}
+
+// RecapOutcomeCleared returns if the "recap_outcome" field was cleared in this mutation.
+func (m *DelegatePendingReplyMutation) RecapOutcomeCleared() bool {
+	_, ok := m.clearedFields[delegatependingreply.FieldRecapOutcome]
+	return ok
+}
+
+// ResetRecapOutcome resets all changes to the "recap_outcome" field.
+func (m *DelegatePendingReplyMutation) ResetRecapOutcome() {
+	m.recap_outcome = nil
+	delete(m.clearedFields, delegatependingreply.FieldRecapOutcome)
+}
+
 // Where appends a list predicates to the DelegatePendingReplyMutation builder.
 func (m *DelegatePendingReplyMutation) Where(ps ...predicate.DelegatePendingReply) {
 	m.predicates = append(m.predicates, ps...)
@@ -55762,7 +55862,7 @@ func (m *DelegatePendingReplyMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *DelegatePendingReplyMutation) Fields() []string {
-	fields := make([]string, 0, 12)
+	fields := make([]string, 0, 14)
 	if m.delegate_id != nil {
 		fields = append(fields, delegatependingreply.FieldDelegateID)
 	}
@@ -55799,6 +55899,12 @@ func (m *DelegatePendingReplyMutation) Fields() []string {
 	if m.acknowledged_at != nil {
 		fields = append(fields, delegatependingreply.FieldAcknowledgedAt)
 	}
+	if m.recapped_at != nil {
+		fields = append(fields, delegatependingreply.FieldRecappedAt)
+	}
+	if m.recap_outcome != nil {
+		fields = append(fields, delegatependingreply.FieldRecapOutcome)
+	}
 	return fields
 }
 
@@ -55831,6 +55937,10 @@ func (m *DelegatePendingReplyMutation) Field(name string) (ent.Value, bool) {
 		return m.PresentedAt()
 	case delegatependingreply.FieldAcknowledgedAt:
 		return m.AcknowledgedAt()
+	case delegatependingreply.FieldRecappedAt:
+		return m.RecappedAt()
+	case delegatependingreply.FieldRecapOutcome:
+		return m.RecapOutcome()
 	}
 	return nil, false
 }
@@ -55864,6 +55974,10 @@ func (m *DelegatePendingReplyMutation) OldField(ctx context.Context, name string
 		return m.OldPresentedAt(ctx)
 	case delegatependingreply.FieldAcknowledgedAt:
 		return m.OldAcknowledgedAt(ctx)
+	case delegatependingreply.FieldRecappedAt:
+		return m.OldRecappedAt(ctx)
+	case delegatependingreply.FieldRecapOutcome:
+		return m.OldRecapOutcome(ctx)
 	}
 	return nil, fmt.Errorf("unknown DelegatePendingReply field %s", name)
 }
@@ -55957,6 +56071,20 @@ func (m *DelegatePendingReplyMutation) SetField(name string, value ent.Value) er
 		}
 		m.SetAcknowledgedAt(v)
 		return nil
+	case delegatependingreply.FieldRecappedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRecappedAt(v)
+		return nil
+	case delegatependingreply.FieldRecapOutcome:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRecapOutcome(v)
+		return nil
 	}
 	return fmt.Errorf("unknown DelegatePendingReply field %s", name)
 }
@@ -56002,6 +56130,12 @@ func (m *DelegatePendingReplyMutation) ClearedFields() []string {
 	if m.FieldCleared(delegatependingreply.FieldAcknowledgedAt) {
 		fields = append(fields, delegatependingreply.FieldAcknowledgedAt)
 	}
+	if m.FieldCleared(delegatependingreply.FieldRecappedAt) {
+		fields = append(fields, delegatependingreply.FieldRecappedAt)
+	}
+	if m.FieldCleared(delegatependingreply.FieldRecapOutcome) {
+		fields = append(fields, delegatependingreply.FieldRecapOutcome)
+	}
 	return fields
 }
 
@@ -56030,6 +56164,12 @@ func (m *DelegatePendingReplyMutation) ClearField(name string) error {
 		return nil
 	case delegatependingreply.FieldAcknowledgedAt:
 		m.ClearAcknowledgedAt()
+		return nil
+	case delegatependingreply.FieldRecappedAt:
+		m.ClearRecappedAt()
+		return nil
+	case delegatependingreply.FieldRecapOutcome:
+		m.ClearRecapOutcome()
 		return nil
 	}
 	return fmt.Errorf("unknown DelegatePendingReply nullable field %s", name)
@@ -56074,6 +56214,12 @@ func (m *DelegatePendingReplyMutation) ResetField(name string) error {
 		return nil
 	case delegatependingreply.FieldAcknowledgedAt:
 		m.ResetAcknowledgedAt()
+		return nil
+	case delegatependingreply.FieldRecappedAt:
+		m.ResetRecappedAt()
+		return nil
+	case delegatependingreply.FieldRecapOutcome:
+		m.ResetRecapOutcome()
 		return nil
 	}
 	return fmt.Errorf("unknown DelegatePendingReply field %s", name)
