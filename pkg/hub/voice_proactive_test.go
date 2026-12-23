@@ -1259,27 +1259,32 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 	// 21. VerifyPendingDecision propagates transient store errors from
 	// GetConversation, GetUser, and GetProject while treating ErrNotFound as (false, nil).
 	transientErr := errors.New("db connection reset")
-	pendingDecWithConv := &store.Decision{
-		ID:             uuid.NewString(),
-		Key:            "vp-err-prop-conv",
-		Question:       "Proceed with deploy?",
-		Choices:        []store.DecisionChoice{{Label: "Yes"}, {Label: "No"}},
-		ProjectID:      proj.ID,
-		ConversationID: uuid.NewString(),
+	convDecRes, err := s.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
+		Message: &store.Message{
+			ID:             uuid.NewString(),
+			ProjectID:      proj.ID,
+			ConversationID: uuid.NewString(),
+			Sender:         "agent:" + buildAgent.Slug,
+			SenderID:       buildAgent.ID,
+			Recipient:      "user:" + alice.Email,
+			RecipientID:    alice.ID,
+			Msg:            "Proceed with deploy?",
+			Type:           messages.TypeDecisionPrompt,
+			AgentID:        buildAgent.ID,
+		},
+		Intro:          "Proceed with deploy?",
 		AskerAgentID:   buildAgent.ID,
-		Status:         store.DecisionStatusPending,
-	}
-	require.NoError(t, s.CreateDecision(ctx, pendingDecWithConv))
-	pendingDecNoConv := &store.Decision{
-		ID:           uuid.NewString(),
-		Key:          "vp-err-prop-noconv",
-		Question:     "Proceed with rollback?",
-		Choices:      []store.DecisionChoice{{Label: "Yes"}, {Label: "No"}},
-		ProjectID:    proj.ID,
-		AskerAgentID: buildAgent.ID,
-		Status:       store.DecisionStatusPending,
-	}
-	require.NoError(t, s.CreateDecision(ctx, pendingDecNoConv))
+		AskerAgentName: buildAgent.Name,
+		Decisions: []messages.Decision{{
+			Key:      "vp-err-prop-conv",
+			Question: "Proceed with deploy?",
+			Choices:  []messages.Choice{{ID: "yes", Label: "Yes"}, {ID: "no", Label: "No"}},
+		}},
+	})
+	require.NoError(t, err)
+	require.Len(t, convDecRes.Decisions, 1)
+	pendingDecWithConvID := convDecRes.Decisions[0].RowID
+	pendingDecNoConvID := decRes.Decisions[0].RowID
 	for _, tc := range []struct {
 		name    string
 		decID   string
@@ -1288,7 +1293,7 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 	}{
 		{
 			name:  "conversation_transient_err",
-			decID: pendingDecWithConv.ID,
+			decID: pendingDecWithConvID,
 			hook: &hubstorefakes.HookStore{
 				Store: s,
 				OnGetConversation: func(context.Context, string) (*store.Conversation, error) {
@@ -1299,7 +1304,7 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 		},
 		{
 			name:  "conversation_not_found",
-			decID: pendingDecWithConv.ID,
+			decID: pendingDecWithConvID,
 			hook: &hubstorefakes.HookStore{
 				Store: s,
 				OnGetConversation: func(context.Context, string) (*store.Conversation, error) {
@@ -1310,7 +1315,7 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 		},
 		{
 			name:  "user_transient_err",
-			decID: pendingDecNoConv.ID,
+			decID: pendingDecNoConvID,
 			hook: &hubstorefakes.HookStore{
 				Store: s,
 				OnGetUser: func(context.Context, string) (*store.User, error) {
@@ -1321,7 +1326,7 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 		},
 		{
 			name:  "user_not_found",
-			decID: pendingDecNoConv.ID,
+			decID: pendingDecNoConvID,
 			hook: &hubstorefakes.HookStore{
 				Store: s,
 				OnGetUser: func(context.Context, string) (*store.User, error) {
@@ -1332,7 +1337,7 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 		},
 		{
 			name:  "project_transient_err",
-			decID: pendingDecNoConv.ID,
+			decID: pendingDecNoConvID,
 			hook: &hubstorefakes.HookStore{
 				Store: s,
 				OnGetProject: func(context.Context, string) (*store.Project, error) {
@@ -1343,7 +1348,7 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 		},
 		{
 			name:  "project_not_found",
-			decID: pendingDecNoConv.ID,
+			decID: pendingDecNoConvID,
 			hook: &hubstorefakes.HookStore{
 				Store: s,
 				OnGetProject: func(context.Context, string) (*store.Project, error) {
