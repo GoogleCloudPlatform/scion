@@ -452,7 +452,10 @@ func TestGeminiMemory_RefreshNonBlockingDuringBlockedTurn(t *testing.T) {
 	cancelStart := time.Now()
 	cancelTurn()
 	select {
-	case <-turnDone:
+	case err := <-turnDone:
+		if err == nil {
+			t.Fatal("expected cancelled turn to return error")
+		}
 		if elapsed := time.Since(cancelStart); elapsed >= time.Second {
 			t.Fatalf("turn cancellation took %v; want < 1s", elapsed)
 		}
