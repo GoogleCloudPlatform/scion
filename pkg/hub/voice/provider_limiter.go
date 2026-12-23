@@ -179,6 +179,25 @@ func (d *delegateDispatcher) withContinuity(hooks *continuityHooks) *delegateDis
 	return d
 }
 
+// EnsureCommittedIntent implements voiceproto.IntentCommitter so non-speech
+// origins entering Session.guardedSend persist a pre-dispatch intent before
+// ConsumeDraft/Dispatch.
+func (d *delegateDispatcher) EnsureCommittedIntent(ctx context.Context, requestID, utteranceID string) error {
+	if d.continuity == nil {
+		return nil
+	}
+	return d.continuity.ensureCommittedIntent(ctx, d.snapshot().UserID, requestID, utteranceID)
+}
+
+// SettleAbortedIntent implements voiceproto.IntentCommitter to clean up a
+// committed intent if Session.guardedSend aborts before Dispatcher.Dispatch.
+func (d *delegateDispatcher) SettleAbortedIntent(ctx context.Context, requestID, reason string) {
+	if d.continuity == nil {
+		return
+	}
+	d.continuity.settleAbortedIntent(ctx, d.snapshot().UserID, requestID, reason)
+}
+
 func (d *delegateDispatcher) ResolveTarget(ctx context.Context, req voiceproto.ResolveTargetRequest) (voiceproto.ResolveTargetResult, error) {
 	return d.deps.ResolveDelegateTarget(ctx, d.snapshot(), req)
 }

@@ -36,6 +36,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/ground"
 )
 
 type continuityTestProvider struct {
@@ -750,4 +751,179 @@ func TestVoiceContinuity_ClaimForDispatch_NilStateSafe(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.True(t, won)
+}
+
+type testDraftSink struct {
+	mu           sync.Mutex
+	consumeCalls int
+	settleCalls  int
+	lastOutcome  voiceproto.DraftOutcome
+	requestKey   string
+}
+
+func (s *testDraftSink) CreateDraft(_ context.Context, _ voiceproto.DraftProposal) (string, error) {
+	return "draft-1", nil
+}
+
+func (s *testDraftSink) ConsumeDraft(_ context.Context, _, _ string, ref voiceproto.DraftRef, pinnedAgentID, pinnedFingerprint, body string) (voiceproto.ConsumedDraft, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.consumeCalls++
+	return voiceproto.ConsumedDraft{
+		DraftID:           ref.DraftID,
+		Revision:          ref.Revision,
+		Body:              body,
+		PinnedAgentID:     pinnedAgentID,
+		PinnedFingerprint: pinnedFingerprint,
+		RequestKey:        s.requestKey,
+	}, nil
+}
+
+func (s *testDraftSink) SettleDraft(_ context.Context, _ string, _ voiceproto.DraftRef, outcome voiceproto.DraftOutcome, _ *voiceproto.DispatchReceipt, _ string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.settleCalls++
+	s.lastOutcome = outcome
+}
+
+func TestVoiceContinuity_GuardedSend_DraftConfirmedAndUIGesture(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	baseStore := entadapter.NewCompositeStore(client).VoiceContinuity()
+
+	userA := uuid.NewString()
+	cont, err := baseStore.AttachOrCreateContinuation(ctx, userA, "", "vd_a", "hub-a", time.Hour)
+	require.NoError(t, err)
+	contState := &continuityState{}
+	contState.Set(cont.Continuation, true)
+
+	pinnedAgentID := uuid.NewString()
+	const pinnedFP = "fp_atlas"
+	deps := newContinuityTestDeps()
+	// Wrap deps so ResolveDelegateTarget returns the exact pinnedAgentID.
+	pinnedDeps := &pinnedContinuityDeps{continuityTestDeps: deps, pinnedAgentID: pinnedAgentID, pinnedFP: pinnedFP}
+
+	// 1. Storage outage on draft_confirmed fails closed BEFORE ConsumeDraft (draft is never burned).
+	faultStore := &faultContinuityStore{VoiceContinuityStore: baseStore, failCommit: true}
+	sinkFault := &testDraftSink{}
+	dispFault := newDelegateDispatcher(pinnedDeps, func() AuthSnapshot { return AuthSnapshot{UserID: userA} }, "sess-g1").
+		withContinuity(&continuityHooks{store: faultStore, state: contState, clock: time.Now})
+	sessFault := voiceproto.NewSession(&continuityTestProvider{}, dispFault, voiceproto.SessionConfig{
+		SessionID:            "sess-g1",
+		EnforcePreSendGround: true,
+		DraftSink:            sinkFault,
+	})
+	readyFault, err := sessFault.HandleHello(ctx, voiceproto.SessionHelloMessage{
+		V:          voiceproto.ProtocolVersion,
+		Type:       voiceproto.TypeSessionHello,
+		ClientKind: voiceproto.ClientKindWeb,
+		Audio:      voiceproto.DefaultAudioFormat(),
+	})
+	require.NoError(t, err)
+
+	draftReqID := "drf_11112222333344445555666677778888"
+	outFault, err := sessFault.GuardedSend(ctx, voiceproto.SendInput{
+		Origin:            ground.OriginDraftConfirmed,
+		TurnEpoch:         readyFault.Epoch,
+		RequestID:         draftReqID,
+		ActionID:          "act_draft_fault",
+		PinnedAgentID:     pinnedAgentID,
+		PinnedFingerprint: pinnedFP,
+		DraftRef:          &voiceproto.DraftRef{DraftID: "draft-1", SessionID: "sess-g1", RequestID: draftReqID, Revision: 1},
+		Call:              ground.ProposedCall{Body: "deploy release"},
+	})
+	require.Error(t, err)
+	assert.Equal(t, voiceproto.SendOutcomeBlocked, outFault.Kind)
+	assert.Equal(t, "act_draft_fault", outFault.ActionID)
+	assert.Equal(t, 0, sinkFault.consumeCalls, "storage outage must fail closed before ConsumeDraft")
+	assert.Equal(t, int32(0), deps.dispatchCalls.Load())
+
+	// 2. Healthy draft_confirmed commits intent -> ConsumeDraft -> CAS -> Dispatch -> accepted + ActionID echo.
+	sinkOK := &testDraftSink{requestKey: draftReqID}
+	dispOK := newDelegateDispatcher(pinnedDeps, func() AuthSnapshot { return AuthSnapshot{UserID: userA} }, "sess-g2").
+		withContinuity(&continuityHooks{store: baseStore, state: contState, clock: time.Now})
+	sessOK := voiceproto.NewSession(&continuityTestProvider{}, dispOK, voiceproto.SessionConfig{
+		SessionID:            "sess-g2",
+		EnforcePreSendGround: true,
+		DraftSink:            sinkOK,
+	})
+	readyOK, err := sessOK.HandleHello(ctx, voiceproto.SessionHelloMessage{
+		V:          voiceproto.ProtocolVersion,
+		Type:       voiceproto.TypeSessionHello,
+		ClientKind: voiceproto.ClientKindWeb,
+		Audio:      voiceproto.DefaultAudioFormat(),
+	})
+	require.NoError(t, err)
+
+	outOK, err := sessOK.GuardedSend(ctx, voiceproto.SendInput{
+		Origin:            ground.OriginDraftConfirmed,
+		TurnEpoch:         readyOK.Epoch,
+		RequestID:         draftReqID,
+		ActionID:          "act_draft_ok",
+		PinnedAgentID:     pinnedAgentID,
+		PinnedFingerprint: pinnedFP,
+		DraftRef:          &voiceproto.DraftRef{DraftID: "draft-1", SessionID: "sess-g2", RequestID: draftReqID, Revision: 1},
+		Call:              ground.ProposedCall{Body: "deploy release"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, voiceproto.SendOutcomeDispatched, outOK.Kind)
+	require.NotNil(t, outOK.ToolResult)
+	assert.Equal(t, draftReqID, outOK.ToolResult.RequestID)
+	assert.Equal(t, "act_draft_ok", outOK.ToolResult.ActionID)
+	assert.Equal(t, voiceproto.ToolOutcomeAccepted, outOK.ToolResult.Outcome)
+	assert.Equal(t, 1, sinkOK.consumeCalls)
+	assert.Equal(t, 1, sinkOK.settleCalls)
+	assert.Equal(t, voiceproto.DraftOutcomeAccepted, sinkOK.lastOutcome)
+
+	intentDraft, err := baseStore.GetSendIntent(ctx, userA, draftReqID)
+	require.NoError(t, err)
+	assert.Equal(t, store.VoiceSendIntentAccepted, intentDraft.Stage)
+	assert.Equal(t, outOK.ToolResult.MessageID, intentDraft.MessageID)
+
+	// 3. ui_gesture (cmp_req_*) commits intent -> CAS -> Dispatch -> accepted + ActionID echo.
+	uiReqID := "cmp_req_aabbccddeeff001122334455"
+	uiIn, err := voiceproto.NewUIGestureSendInput(voiceproto.UIGestureSendRequest{
+		TurnEpoch:         readyOK.Epoch,
+		RequestID:         uiReqID,
+		ActionID:          "act_ui_ok",
+		PinnedAgentID:     pinnedAgentID,
+		PinnedFingerprint: pinnedFP,
+		Body:              "status check",
+	})
+	require.NoError(t, err)
+	outUI, err := sessOK.GuardedSend(ctx, uiIn)
+	require.NoError(t, err)
+	assert.Equal(t, voiceproto.SendOutcomeDispatched, outUI.Kind)
+	require.NotNil(t, outUI.ToolResult)
+	assert.Equal(t, uiReqID, outUI.ToolResult.RequestID)
+	assert.Equal(t, "act_ui_ok", outUI.ToolResult.ActionID)
+	assert.Equal(t, voiceproto.ToolOutcomeAccepted, outUI.ToolResult.Outcome)
+
+	intentUI, err := baseStore.GetSendIntent(ctx, userA, uiReqID)
+	require.NoError(t, err)
+	assert.Equal(t, store.VoiceSendIntentAccepted, intentUI.Stage)
+	assert.Equal(t, outUI.ToolResult.MessageID, intentUI.MessageID)
+}
+
+type pinnedContinuityDeps struct {
+	*continuityTestDeps
+	pinnedAgentID string
+	pinnedFP      string
+}
+
+func (d *pinnedContinuityDeps) ResolveDelegateTarget(_ context.Context, _ AuthSnapshot, _ voiceproto.ResolveTargetRequest) (voiceproto.ResolveTargetResult, error) {
+	return voiceproto.ResolveTargetResult{
+		Outcome:   voiceproto.ResolveOutcomeResolved,
+		MatchKind: voiceproto.MatchKindExact,
+		Target: &voiceproto.ResolvedTarget{
+			AgentID:     d.pinnedAgentID,
+			AgentSlug:   "atlas",
+			DisplayName: "Atlas",
+			ProjectID:   uuid.NewString(),
+			ProjectSlug: "release",
+			ProjectName: "Release",
+			MatchKind:   voiceproto.MatchKindExact,
+			Fingerprint: d.pinnedFP,
+		},
+	}, nil
 }

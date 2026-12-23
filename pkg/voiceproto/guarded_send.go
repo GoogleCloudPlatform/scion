@@ -53,6 +53,15 @@ type DraftRef struct {
 	Revision  int
 }
 
+// IntentCommitter is an optional interface implemented by a Dispatcher to
+// persist a pre-dispatch send-intent row for non-speech origins entering
+// Session.guardedSend directly (ui_gesture, draft_confirmed) before
+// ConsumeDraft/Dispatch and clean up pre-dispatch aborts (ptone/scion#12550).
+type IntentCommitter interface {
+	EnsureCommittedIntent(ctx context.Context, requestID, utteranceID string) error
+	SettleAbortedIntent(ctx context.Context, requestID, reason string)
+}
+
 // DraftProposal is the server-authoritative draft payload handed to DraftSink
 // when Session.guardedSend produces a ground.VerdictDraft for a grounded speech
 // turn. Transcript text is never included; Body is strictly the exact byte
@@ -441,7 +450,16 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 		verdict           ground.Verdict
 		draftConsumed     bool
 		draftSettled      bool
+		intentCommitted   bool
+		intentDispatched  bool
+		committedReqID    string
 	)
+	intentCommitter, _ := dispatcher.(IntentCommitter)
+	defer func() {
+		if intentCommitted && !intentDispatched && intentCommitter != nil && committedReqID != "" {
+			intentCommitter.SettleAbortedIntent(ctx, committedReqID, "guarded_send_aborted")
+		}
+	}()
 
 	// settleConsumedDraft transitions a consumed draft to a terminal state once.
 	// MUST be called with s.mu released.
@@ -477,6 +495,24 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 			}
 		}
 
+		// For non-speech dispatch origins (draft_confirmed, ui_gesture),
+		// persist the pre-dispatch send intent BEFORE ConsumeDraft so a
+		// storage outage fails closed without burning an unsent draft.
+		if (in.Origin == ground.OriginDraftConfirmed || in.Origin == ground.OriginUIGesture) && intentCommitter != nil {
+			if err := intentCommitter.EnsureCommittedIntent(ctx, dispatchReqID, in.UtteranceID); err != nil {
+				s.mu.Lock()
+				s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageDispatch, "voice continuity storage is temporarily unavailable", true, in.RequestID)
+				notify := s.onOutboundReady
+				s.mu.Unlock()
+				if notify != nil {
+					notify()
+				}
+				return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID}, &ProviderStageError{Stage: ErrorStageDispatch, Err: err}
+			}
+			intentCommitted = true
+			committedReqID = dispatchReqID
+		}
+
 		// For draft_confirmed, atomically consume the DraftRef (single-use CAS
 		// draft -> sending, bound to session, request, revision, pin, and exact
 		// body) BEFORE resolving or minting DispatchAuthorization (s.mu released).
@@ -508,7 +544,27 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 				return s.denyNonSpeechAndUnlockLocked(in, "draft confirmation binding mismatch")
 			}
 			dispatchBody = consumed.Body
-			if rk := strings.TrimSpace(consumed.RequestKey); rk != "" {
+			if rk := strings.TrimSpace(consumed.RequestKey); rk != "" && rk != dispatchReqID {
+				if intentCommitter != nil {
+					if intentCommitted && committedReqID != "" {
+						intentCommitter.SettleAbortedIntent(ctx, committedReqID, "draft_request_key_replaced")
+						intentCommitted = false
+						committedReqID = ""
+					}
+					if err := intentCommitter.EnsureCommittedIntent(ctx, rk, in.UtteranceID); err != nil {
+						settleConsumedDraft(DraftOutcomeFailed, nil, "continuity_storage_unavailable")
+						s.mu.Lock()
+						s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageDispatch, "voice continuity storage is temporarily unavailable", true, in.RequestID)
+						notify := s.onOutboundReady
+						s.mu.Unlock()
+						if notify != nil {
+							notify()
+						}
+						return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID}, &ProviderStageError{Stage: ErrorStageDispatch, Err: err}
+					}
+					intentCommitted = true
+					committedReqID = rk
+				}
 				dispatchReqID = rk
 			}
 		}
@@ -685,6 +741,7 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 	}()
 
 	// Step 6: Single production Dispatcher.Dispatch call site (s.mu released).
+	intentDispatched = true
 	dispatchTargetHint := in.Call.TargetHint
 	dispatchProjectHint := in.Call.ProjectHint
 	if in.Origin != ground.OriginSpeech {

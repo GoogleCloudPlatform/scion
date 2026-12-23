@@ -92,6 +92,65 @@ func (h *continuityHooks) ownerGeneration() int64 {
 	return cont.TransportEpoch
 }
 
+// ensureCommittedIntent persists a pre-dispatch "committed" intent row for
+// non-speech origins entering Session.guardedSend directly (ui_gesture,
+// draft_confirmed). Fails closed if continuity storage is degraded or errors.
+func (h *continuityHooks) ensureCommittedIntent(ctx context.Context, ownerUserID, requestID, utteranceID string) error {
+	if h == nil || h.store == nil {
+		return nil
+	}
+	if h.state == nil {
+		return store.ErrVoiceContinuityStale
+	}
+	cont, _, degraded := h.state.Snapshot()
+	if degraded || cont.ID == "" {
+		return store.ErrVoiceContinuityStale
+	}
+	window := h.reconcileWindow
+	if window <= 0 {
+		window = DefaultReconcileWindow
+	}
+	_, err := h.store.CommitSendIntent(ctx, store.CommitSendIntentInput{
+		OwnerUserID:     ownerUserID,
+		ContinuationID:  cont.ID,
+		RequestID:       requestID,
+		UtteranceID:     utteranceID,
+		OwnerGeneration: cont.TransportEpoch,
+		ReconcileWindow: window,
+	})
+	if err != nil {
+		h.log().Warn("voice guarded send intent commit failed; refusing send",
+			"user_id", ownerUserID,
+			"request_id", requestID,
+			"error", err,
+		)
+	}
+	return err
+}
+
+// settleAbortedIntent settles a still-committed intent that aborted inside
+// Session.guardedSend before reaching Dispatcher.Dispatch.
+func (h *continuityHooks) settleAbortedIntent(ctx context.Context, ownerUserID, requestID, reason string) {
+	if h == nil || h.store == nil || requestID == "" {
+		return
+	}
+	if _, _, err := h.store.SettleSendIntent(ctx, store.SettleSendIntentInput{
+		OwnerUserID:            ownerUserID,
+		RequestID:              requestID,
+		Stage:                  store.VoiceSendIntentDenied,
+		OutcomeReason:          reason,
+		RequireOwnerGeneration: h.ownerGeneration(),
+		OnlyFromCommitted:      true,
+	}); err != nil {
+		h.log().Warn("voice aborted guarded send intent settlement failed",
+			"user_id", ownerUserID,
+			"request_id", requestID,
+			"reason", reason,
+			"error", err,
+		)
+	}
+}
+
 // claimForDispatch executes the committed -> dispatching CAS fenced by the
 // session's current transport_epoch before external delegate dispatch.
 func (h *continuityHooks) claimForDispatch(ctx context.Context, ownerUserID string, req voiceproto.DispatchRequest) (bool, error) {
@@ -270,7 +329,7 @@ func (h *Handler) attachContinuation(ctx context.Context, rec *SessionRecord, sn
 // "committed" before AdmitCommit enqueues the turn. Returns a non-nil error if
 // continuity storage is unavailable (caller must fail closed and never dispatch).
 func (h *Handler) persistCommitIntent(ctx context.Context, rec *SessionRecord, snap AuthSnapshot, requestID, utteranceID string) error {
-	if h.cfg.ContinuityStore == nil || h.cfg.DeferSpeechCommitIntent || rec == nil {
+	if h.cfg.ContinuityStore == nil || h.cfg.EnforcePreSendGround || h.cfg.DeferSpeechCommitIntent || rec == nil {
 		return nil
 	}
 	cont, _, degraded := rec.continuityState().Snapshot()
