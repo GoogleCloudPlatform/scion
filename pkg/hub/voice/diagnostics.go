@@ -366,7 +366,7 @@ func newConnDiagTracker(logger *slog.Logger, clock func() time.Time) *connDiagTr
 		logger:    logger,
 		connRef:   newConnRef(),
 		build:     diagBuildID(),
-		connStart: time.Now(),
+		connStart: clock(),
 		clock:     clock,
 		userID:    "unauthenticated",
 		stage:     DiagStageHTTPAdmit,
@@ -378,15 +378,11 @@ func (d *connDiagTracker) ConnRef() string { return d.connRef }
 func (d *connDiagTracker) nextSeq() uint64 { return d.seq.Add(1) }
 
 func (d *connDiagTracker) elapsedMs() int64 {
-	ms := time.Since(d.connStart).Milliseconds()
+	ms := d.clock().Sub(d.connStart).Milliseconds()
 	if ms < 0 {
 		return 0
 	}
 	return ms
-}
-
-func (d *connDiagTracker) nowUTC() time.Time {
-	return d.clock().UTC()
 }
 
 func (d *connDiagTracker) SetUserID(userID string) {
@@ -480,7 +476,7 @@ func (d *connDiagTracker) LogHTTPRejected(stage DiagStage, httpStatus int, reaso
 		"component", "voice.handler",
 		"build", d.build,
 		"conn_ref", d.connRef,
-		"ts_utc", d.nowUTC().Format(time.RFC3339Nano),
+		"ts_utc", d.clock().UTC().Format(time.RFC3339Nano),
 		"elapsed_ms", d.elapsedMs(),
 		"user_id", userID,
 		"stage", string(SanitizeDiagStage(stage)),
@@ -510,7 +506,7 @@ func (d *connDiagTracker) LogReady(epoch uint64, resumed bool) {
 		"component", "voice.handler",
 		"build", d.build,
 		"conn_ref", d.connRef,
-		"ts_utc", d.nowUTC().Format(time.RFC3339Nano),
+		"ts_utc", d.clock().UTC().Format(time.RFC3339Nano),
 		"elapsed_ms", d.elapsedMs(),
 		"user_id", userID,
 		"session_id", sessionID,
@@ -570,7 +566,7 @@ func (d *connDiagTracker) LogClose() {
 		"component", "voice.handler",
 		"build", d.build,
 		"conn_ref", d.connRef,
-		"ts_utc", d.nowUTC().Format(time.RFC3339Nano),
+		"ts_utc", d.clock().UTC().Format(time.RFC3339Nano),
 		"elapsed_ms", d.elapsedMs(),
 		"user_id", userID,
 		"stage", string(SanitizeDiagStage(stage)),
