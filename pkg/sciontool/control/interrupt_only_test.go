@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 	"time"
 
@@ -32,12 +33,19 @@ import (
 )
 
 func TestDeliverRoute_InterruptOnlyAndCancelStatusRelay(t *testing.T) {
-	sockPath := filepath.Join(t.TempDir(), "status-relay.sock")
-	conn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: sockPath, Net: "unixgram"})
-	if err != nil {
-		t.Fatalf("ListenUnixgram: %v", err)
+	var (
+		sockPath string
+		conn     *net.UnixConn
+	)
+	if runtime.GOOS != "windows" {
+		sockPath = filepath.Join(t.TempDir(), "status-relay.sock")
+		var err error
+		conn, err = net.ListenUnixgram("unixgram", &net.UnixAddr{Name: sockPath, Net: "unixgram"})
+		if err != nil {
+			t.Fatalf("ListenUnixgram: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
 	}
-	defer func() { _ = conn.Close() }()
 
 	ft := &fakeTmux{}
 	now := time.Unix(1700000000, 0)
@@ -94,18 +102,21 @@ func TestDeliverRoute_InterruptOnlyAndCancelStatusRelay(t *testing.T) {
 		t.Fatalf("tmux calls mismatch:\ngot:  %#v\nwant: %#v", gotCalls, wantCalls)
 	}
 
-	// Verify statusrelay received KindCancel with ActivityIdle.
-	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
-	buf := make([]byte, 4096)
-	n, err := conn.Read(buf)
-	if err != nil {
-		t.Fatalf("expected statusrelay cancel datagram, got err: %v", err)
-	}
-	var msg statusrelay.Message
-	if err := json.Unmarshal(buf[:n], &msg); err != nil {
-		t.Fatalf("unmarshal statusrelay message: %v", err)
-	}
-	if msg.Kind != statusrelay.KindCancel || msg.Activity != state.ActivityIdle {
-		t.Fatalf("statusrelay message = %+v, want KindCancel/idle", msg)
+	// Verify statusrelay received KindCancel with ActivityIdle (Unix datagram
+	// sockets are not supported on Windows).
+	if conn != nil {
+		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+		buf := make([]byte, 4096)
+		n, err := conn.Read(buf)
+		if err != nil {
+			t.Fatalf("expected statusrelay cancel datagram, got err: %v", err)
+		}
+		var msg statusrelay.Message
+		if err := json.Unmarshal(buf[:n], &msg); err != nil {
+			t.Fatalf("unmarshal statusrelay message: %v", err)
+		}
+		if msg.Kind != statusrelay.KindCancel || msg.Activity != state.ActivityIdle {
+			t.Fatalf("statusrelay message = %+v, want KindCancel/idle", msg)
+		}
 	}
 }
