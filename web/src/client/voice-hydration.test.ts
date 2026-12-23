@@ -282,7 +282,11 @@ describe('VoiceController pending-reply hydration', () => {
   });
 
   it('does not remove a card locally when Dismiss is not accepted while disconnected', async () => {
-    stubFetch(() => Promise.resolve(jsonResponse({ replies: [reply('m1')] })));
+    stubFetch((url) =>
+      url.includes('/ack')
+        ? Promise.reject(new Error('offline'))
+        : Promise.resolve(jsonResponse({ replies: [reply('m1')] }))
+    );
     const { controller } = harness();
     await controller.hydratePendingReplies();
     await controller.dismissCard('m1');
@@ -332,7 +336,8 @@ describe('VoiceController pending-reply hydration', () => {
       ['m2', 'interrupted'],
       ['m3', 'interrupted'],
     ]);
-    // Disconnected card actions are not accepted, so nothing is removed or marked displayed.
+    // Disconnected HTTP ack failure keeps the card locally without removing it.
+    stubFetch(() => Promise.reject(new Error('offline')));
     await controller.dismissCard('m1');
     expect(controller.getState().replyCards).toHaveLength(3);
   });

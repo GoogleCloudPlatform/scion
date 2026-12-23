@@ -361,7 +361,7 @@ async function installReplyListsHub(
       }
     }
 
-    const mode = String(req.mode ?? 'snapshot');
+    const mode = typeof req.mode === 'string' ? req.mode : 'snapshot';
     const asOfRev = Number(req.as_of_revision ?? 0);
     const knownIds = new Set(
       Array.isArray(req.known_reply_ids) ? (req.known_reply_ids as string[]) : []
@@ -764,7 +764,7 @@ test.describe('Voice page reply lists (ptone/scion#12643)', () => {
     await expect(voice.locator('[data-connection="connected"]')).toBeVisible();
 
     // Drop and reconnect -> only fresh arrival remains in Pending (1).
-    ws.close({ code: 1006, reason: 'drop' });
+    await ws.close({ code: 1006, reason: 'drop' });
     await expect(voice.locator('[data-voice-reconnect]')).toBeVisible();
     await voice.locator('[data-voice-reconnect]').click();
     await expect(voice.locator('[data-connection="connected"]')).toBeVisible();
@@ -1039,7 +1039,7 @@ test.describe('Voice page reply lists (ptone/scion#12643)', () => {
       revision: 4,
       replies: seedDefaultState().pending,
     };
-    ws.close({ code: 1006, reason: 'stale-check' });
+    await ws.close({ code: 1006, reason: 'stale-check' });
     await voice.locator('[data-voice-reconnect]').click();
     await expect(voice.locator('[data-connection="connected"]')).toBeVisible();
     await expect(voice.locator('[data-reply-card="msg-p1"]')).toHaveCount(0);
