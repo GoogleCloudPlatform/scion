@@ -204,6 +204,12 @@ const (
 	// deleteBlocksStart).
 	ErrCodeDeleteInProgress = "delete_in_progress"
 
+	// ErrCodeAgentHasLiveDescendants is returned (409) when deleting an agent
+	// without force=true would break the authority chain of one or more live
+	// descendant agents whose active delegation edges run through the target.
+	// Details carry agentId, descendants, descendantCount, and truncated.
+	ErrCodeAgentHasLiveDescendants = "agent_has_live_descendants"
+
 	// ErrCodeCaptureForceDeleteForbidden is returned (403) when a caller
 	// requests force=true on a delete subject to a Tokenomics P6.2 trajectory
 	// capture custody hold (or already in deletion_state=held) without holding
