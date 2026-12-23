@@ -56,6 +56,7 @@ func (s *Session) resolveReplySpeechLocked(
 	ctx context.Context,
 	rec *ReplyRecord,
 	requestedRendition RenditionKind,
+	manualPlay bool,
 ) (string, RenditionKind, error) {
 	// Flag-off zero-change invariant: behave identically to pre-12447 main.
 	if !s.replyRendererAllowed {
@@ -65,17 +66,26 @@ func (s *Session) resolveReplySpeechLocked(
 
 	// Explicit full read MUST bypass the text-model summarizer completely.
 	if requestedRendition == RenditionFull {
+		s.emitReplyRenderDiagLocked(rec.MessageID, manualPlay, replyrender.OutcomeBypassedFullRead, false, replyrender.Usage{})
 		compactBody, _ := speech.CompactBody(rec.Summary)
 		return s.replyIntroLocked(rec) + compactBody, RenditionFull, nil
 	}
 
 	// Reuse an already-approved summary rendition without re-invoking the model.
 	if rec.CachedSummary != "" {
+		s.emitReplyRenderDiagLocked(rec.MessageID, manualPlay, replyrender.OutcomeSummarized, false, replyrender.Usage{})
 		return rec.CachedSummary, RenditionSummary, nil
 	}
 
 	// Attempt single-reply linked summary at most once per reply record.
-	if !rec.SummaryAttempted && s.replyRenderer != nil {
+	if !rec.SummaryAttempted {
+		if s.replyRenderer == nil {
+			rec.SummaryAttempted = true
+			s.emitReplyRenderDiagLocked(rec.MessageID, manualPlay, replyrender.OutcomeFallbackUnconfigured, false, replyrender.Usage{})
+			compactBody, _ := speech.CompactBody(rec.Summary)
+			return s.replyIntroLocked(rec) + compactBody, RenditionFull, nil
+		}
+
 		parentQ := strings.TrimSpace(rec.ParentQuestion)
 		if parentQ == "" {
 			parentQ = s.linkedSentQuestionLocked(rec)
@@ -83,6 +93,7 @@ func (s *Session) resolveReplySpeechLocked(
 		if parentQ == "" {
 			// Missing or unauthorized link: never invoke the text model.
 			rec.SummaryAttempted = true
+			s.emitReplyRenderDiagLocked(rec.MessageID, manualPlay, replyrender.OutcomeBypassedMissingLink, false, replyrender.Usage{})
 			compactBody, _ := speech.CompactBody(rec.Summary)
 			return s.replyIntroLocked(rec) + compactBody, RenditionFull, nil
 		}
@@ -101,6 +112,8 @@ func (s *Session) resolveReplySpeechLocked(
 			return "", "", err
 		}
 		rec.SummaryAttempted = true
+		modelInvoked := res.Usage.Provider != "" || res.Usage.TotalTokens > 0 || res.Usage.PromptTokens > 0 || res.Usage.OutputTokens > 0
+		s.emitReplyRenderDiagLocked(rec.MessageID, manualPlay, res.Outcome, modelInvoked, res.Usage)
 		if res.Outcome == replyrender.OutcomeSummarized && res.IsSummary && strings.TrimSpace(res.Spoken) != "" {
 			rec.CachedSummary = res.Spoken
 			rec.SummaryOmitted = res.TechnicalOmitted
@@ -113,6 +126,42 @@ func (s *Session) resolveReplySpeechLocked(
 
 	compactBody, _ := speech.CompactBody(rec.Summary)
 	return s.replyIntroLocked(rec) + compactBody, RenditionFull, nil
+}
+
+// emitReplyRenderDiagLocked emits a strictly content-free ReplyDiagEvent for
+// single-reply rendering outcomes. Never includes reply text, question text, or
+// raw IDs beyond the existing session-internal MessageID correlation key.
+func (s *Session) emitReplyRenderDiagLocked(
+	messageID string,
+	manualPlay bool,
+	renderOutcome replyrender.Outcome,
+	modelInvoked bool,
+	usage replyrender.Usage,
+) {
+	stageOutcome := "failed"
+	switch renderOutcome {
+	case replyrender.OutcomeSummarized:
+		stageOutcome = "ok"
+	case replyrender.OutcomeBypassedMissingLink,
+		replyrender.OutcomeBypassedFullRead,
+		replyrender.OutcomeBypassedVerbatimAsk,
+		replyrender.OutcomeBypassedShortReply:
+		stageOutcome = "skipped"
+	case replyrender.OutcomeFallbackTimeout:
+		stageOutcome = "timeout"
+	}
+	s.emitReplyDiagLocked(ReplyDiagEvent{
+		Stage:                       "reply.render",
+		Outcome:                     stageOutcome,
+		MessageID:                   messageID,
+		ManualPlay:                  manualPlay,
+		RenderOutcome:               string(renderOutcome),
+		RenderModelInvoked:          modelInvoked,
+		RenderPromptTokens:          usage.PromptTokens,
+		RenderOutputTokens:          usage.OutputTokens,
+		RenderTotalTokens:           usage.TotalTokens,
+		RenderEstimatedCostMicroUSD: usage.EstimatedCostMicroUSD,
+	})
 }
 
 // runReplyRendererLocked invokes s.replyRenderer.Render outside s.mu under the

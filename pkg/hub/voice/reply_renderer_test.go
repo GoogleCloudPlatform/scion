@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -672,4 +673,66 @@ func readUntil(t *testing.T, conn *websocket.Conn, match func(voiceproto.Message
 		}
 	}
 	t.Fatalf("timed out waiting for matching WS message")
+}
+
+func TestReplyRenderer_DiagnosticsContentFreeRenderOutcome(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	tracker := newConnDiagTracker(logger, time.Now)
+
+	tracker.LogSessionReplyEvent(voiceproto.ReplyDiagEvent{
+		Stage:                       "reply.render",
+		Outcome:                     "failed",
+		MessageID:                   "msg-secret-123",
+		RenderOutcome:               string(replyrender.OutcomeFallbackUnsafeOutput),
+		RenderModelInvoked:          true,
+		RenderPromptTokens:          180,
+		RenderOutputTokens:          22,
+		RenderTotalTokens:           202,
+		RenderEstimatedCostMicroUSD: 53,
+	}, "vr-opaque-1", "vt-opaque-1")
+
+	tracker.LogSessionReplyEvent(voiceproto.ReplyDiagEvent{
+		Stage:              "reply.render",
+		Outcome:            "skipped",
+		MessageID:          "msg-secret-456",
+		RenderOutcome:      "arbitrary_user_reply_text_must_not_log",
+		RenderModelInvoked: false,
+	}, "vr-opaque-2", "vt-opaque-2")
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 log lines, got %d: %s", len(lines), buf.String())
+	}
+
+	var rec1, rec2 map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &rec1); err != nil {
+		t.Fatalf("unmarshal line 1: %v", err)
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &rec2); err != nil {
+		t.Fatalf("unmarshal line 2: %v", err)
+	}
+
+	if rec1["stage"] != string(DiagStageReplyRender) ||
+		rec1["outcome"] != string(DiagOutcomeFailed) ||
+		rec1["render_outcome"] != string(replyrender.OutcomeFallbackUnsafeOutput) ||
+		rec1["model_invoked"] != true ||
+		rec1["prompt_tokens"] != float64(180) ||
+		rec1["output_tokens"] != float64(22) ||
+		rec1["total_tokens"] != float64(202) ||
+		rec1["estimated_cost_micro_usd"] != float64(53) {
+		t.Errorf("unexpected first render diag log: %+v", rec1)
+	}
+	if strings.Contains(lines[0], "msg-secret-123") {
+		t.Errorf("raw MessageID leaked into structured log: %s", lines[0])
+	}
+
+	if rec2["stage"] != string(DiagStageReplyRender) ||
+		rec2["render_outcome"] != "unknown" ||
+		rec2["model_invoked"] != false {
+		t.Errorf("expected unknown sanitized render_outcome, got: %+v", rec2)
+	}
+	if strings.Contains(lines[1], "arbitrary_user_reply_text_must_not_log") {
+		t.Errorf("unsanitized RenderOutcome leaked into structured log: %s", lines[1])
+	}
 }

@@ -756,3 +756,215 @@ func TestSyntheticProofComparison(t *testing.T) {
 	}
 	t.Logf("OFFLINE_FAKE_MODELED_COMPARISON_MARKDOWN:\n%s", md.String())
 }
+
+// Paired 3-item synthetic fixture from summary-exact-23.md §4:
+// (a) a request for clarification (with a correction/qualification),
+// (b) an earlier riddle (plus source-body mentions of a past joke, quoted
+// command, and "read it all" to guard against source-body leakage), and
+// (c) a choice of teal.
+const pairedThreeItemSourceReply = "Three recent updates from designer: " +
+	"1. Requested clarification on the card layout spacing (correction: the hero card, not the sidebar, though narrow-screen padding still needs a check). " +
+	"2. Shared an earlier riddle about what has keys that open no locks, and mentioned a past joke, a quoted command `scion list --all`, and the phrase \"read it all\" from yesterday's notes. " +
+	"3. Picked teal as the accent color for the new banner."
+
+func TestSyntheticProof_PairedThreeItemFixture_BothProviders(t *testing.T) {
+	for _, p := range providerHarnesses() {
+		p := p
+		t.Run(p.name, func(t *testing.T) {
+			t.Run("ordered_last_3_recap", func(t *testing.T) {
+				const wantRecap = "Designer had three updates: first, a clarification request on hero card spacing rather than the sidebar, though narrow-screen padding still needs a check; second, an earlier riddle; and third, picking teal."
+				gen, hits, cleanup := p.buildGen(t, func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.ReadAll(r.Body)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(p.encodeOK(wantRecap, 195, 34)))
+				})
+				defer cleanup()
+
+				r := replyrender.NewRenderer(replyrender.Config{Generator: gen, Pricing: p.pricing})
+				res := r.Render(context.Background(), "listener-1", replyrender.Request{
+					Sender:         "designer",
+					Project:        "scion",
+					ParentQuestion: "Give me a recap of the last three events.",
+					ReplyBody:      pairedThreeItemSourceReply,
+					Mode:           replyrender.ModeLinkedSummary,
+				})
+				if hits.Load() != 1 {
+					t.Fatalf("provider hits = %d, want 1", hits.Load())
+				}
+				if res.Outcome != replyrender.OutcomeSummarized || !res.IsSummary {
+					t.Fatalf("got outcome=%q isSummary=%v, want summarized/true", res.Outcome, res.IsSummary)
+				}
+				if res.Spoken != res.Caption {
+					t.Fatalf("Spoken != Caption")
+				}
+				lower := strings.ToLower(res.Spoken)
+				idxClarify := strings.Index(lower, "clarification")
+				idxRiddle := strings.Index(lower, "riddle")
+				idxTeal := strings.Index(lower, "teal")
+				if idxClarify < 0 || idxRiddle < 0 || idxTeal < 0 || idxClarify >= idxRiddle || idxRiddle >= idxTeal {
+					t.Errorf("recap failed to preserve 3-item order (clarification=%d, riddle=%d, teal=%d): %q", idxClarify, idxRiddle, idxTeal, res.Spoken)
+				}
+				if !strings.Contains(lower, "designer") || !strings.Contains(lower, "hero card") || !strings.Contains(lower, "narrow-screen padding still needs a check") {
+					t.Errorf("recap missing name, correction, or qualification: %q", res.Spoken)
+				}
+			})
+
+			t.Run("direct_exact_tell_me_what_they_said", func(t *testing.T) {
+				gen, hits, cleanup := p.buildGen(t, func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusInternalServerError)
+				})
+				defer cleanup()
+
+				r := replyrender.NewRenderer(replyrender.Config{Generator: gen, Pricing: p.pricing})
+				for _, q := range []string{"tell me what they said", "what did they say exactly?"} {
+					res := r.Render(context.Background(), "listener-1", replyrender.Request{
+						Sender:         "designer",
+						Project:        "scion",
+						ParentQuestion: q,
+						ReplyBody:      pairedThreeItemSourceReply,
+						Mode:           replyrender.ModeLinkedSummary,
+					})
+					if res.Outcome != replyrender.OutcomeBypassedVerbatimAsk || res.IsSummary {
+						t.Errorf("q=%q: got outcome=%q isSummary=%v, want bypassed_verbatim_ask/false", q, res.Outcome, res.IsSummary)
+					}
+					if res.Usage.TotalTokens != 0 || res.Usage.Provider != "" {
+						t.Errorf("q=%q: expected zero Usage on bypass, got %+v", q, res.Usage)
+					}
+				}
+				if hits.Load() != 0 {
+					t.Fatalf("provider hits = %d, want 0", hits.Load())
+				}
+			})
+
+			t.Run("explicit_summary_override_in_a_nutshell", func(t *testing.T) {
+				const wantSummary = "Designer asked to clarify hero card spacing, though narrow-screen padding still needs a check, mentioned an earlier riddle, and picked teal."
+				gen, hits, cleanup := p.buildGen(t, func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.ReadAll(r.Body)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(p.encodeOK(wantSummary, 196, 25)))
+				})
+				defer cleanup()
+
+				r := replyrender.NewRenderer(replyrender.Config{Generator: gen, Pricing: p.pricing})
+				res := r.Render(context.Background(), "listener-1", replyrender.Request{
+					Sender:         "designer",
+					Project:        "scion",
+					ParentQuestion: "tell me what they said in a nutshell",
+					ReplyBody:      pairedThreeItemSourceReply,
+					Mode:           replyrender.ModeLinkedSummary,
+				})
+				if hits.Load() != 1 {
+					t.Fatalf("provider hits = %d, want 1", hits.Load())
+				}
+				if res.Outcome != replyrender.OutcomeSummarized || !res.IsSummary {
+					t.Fatalf("got outcome=%q isSummary=%v, want summarized/true", res.Outcome, res.IsSummary)
+				}
+				if res.Usage.TotalTokens != 221 || res.Usage.Provider != p.name {
+					t.Errorf("unexpected usage: %+v", res.Usage)
+				}
+			})
+
+			t.Run("source_body_leakage_guard", func(t *testing.T) {
+				const wantRecap = "Designer asked for hero card spacing clarification, though narrow-screen padding still needs a check, noted an earlier riddle, and chose teal."
+				gen, hits, cleanup := p.buildGen(t, func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.ReadAll(r.Body)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(p.encodeOK(wantRecap, 195, 24)))
+				})
+				defer cleanup()
+
+				r := replyrender.NewRenderer(replyrender.Config{Generator: gen, Pricing: p.pricing})
+				// Source body contains "a past joke", quoted command, and "read it all".
+				// Asking for a recap MUST still route to the summarizer.
+				res := r.Render(context.Background(), "listener-1", replyrender.Request{
+					Sender:         "designer",
+					Project:        "scion",
+					ParentQuestion: "Recap what happened, including whether they mentioned a joke.",
+					ReplyBody:      pairedThreeItemSourceReply,
+					Mode:           replyrender.ModeLinkedSummary,
+				})
+				if hits.Load() != 1 {
+					t.Fatalf("provider hits = %d, want 1 (source body must not trigger verbatim bypass)", hits.Load())
+				}
+				if res.Outcome != replyrender.OutcomeSummarized || !res.IsSummary {
+					t.Fatalf("got outcome=%q isSummary=%v, want summarized/true", res.Outcome, res.IsSummary)
+				}
+			})
+
+			t.Run("single_fact_lead_in_teal", func(t *testing.T) {
+				const wantFact = "Teal — designer picked teal for the new banner, though narrow-screen padding still needs a check."
+				gen, hits, cleanup := p.buildGen(t, func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.ReadAll(r.Body)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(p.encodeOK(wantFact, 190, 18)))
+				})
+				defer cleanup()
+
+				r := replyrender.NewRenderer(replyrender.Config{Generator: gen, Pricing: p.pricing})
+				res := r.Render(context.Background(), "listener-1", replyrender.Request{
+					Sender:         "designer",
+					Project:        "scion",
+					ParentQuestion: "What color did they pick?",
+					ReplyBody:      pairedThreeItemSourceReply,
+					Mode:           replyrender.ModeLinkedSummary,
+				})
+				if hits.Load() != 1 {
+					t.Fatalf("provider hits = %d, want 1", hits.Load())
+				}
+				if res.Outcome != replyrender.OutcomeSummarized || !res.IsSummary {
+					t.Fatalf("got outcome=%q isSummary=%v, want summarized/true", res.Outcome, res.IsSummary)
+				}
+				if !strings.HasPrefix(strings.ToLower(res.Spoken), "teal") {
+					t.Errorf("single-fact answer should lead with teal, got %q", res.Spoken)
+				}
+			})
+
+			t.Run("missing_parent_and_summary_verification_failure", func(t *testing.T) {
+				// Missing parent link -> 0 model calls, OutcomeBypassedMissingLink.
+				genMissing, hitsMissing, cleanupMissing := p.buildGen(t, func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusInternalServerError)
+				})
+				rMissing := replyrender.NewRenderer(replyrender.Config{Generator: genMissing, Pricing: p.pricing})
+				resMissing := rMissing.Render(context.Background(), "listener-1", replyrender.Request{
+					Sender:         "designer",
+					Project:        "scion",
+					ParentQuestion: "",
+					ReplyBody:      pairedThreeItemSourceReply,
+					Mode:           replyrender.ModeLinkedSummary,
+				})
+				cleanupMissing()
+				if hitsMissing.Load() != 0 {
+					t.Fatalf("missing parent invoked model: hits=%d", hitsMissing.Load())
+				}
+				if resMissing.Outcome != replyrender.OutcomeBypassedMissingLink || resMissing.IsSummary {
+					t.Errorf("missing parent outcome=%q isSummary=%v", resMissing.Outcome, resMissing.IsSummary)
+				}
+
+				// Summary verification failure (drops caveat) -> OutcomeFallbackUnsafeOutput.
+				genUnsafe, hitsUnsafe, cleanupUnsafe := p.buildGen(t, func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.ReadAll(r.Body)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(p.encodeOK("Designer picked teal.", 190, 6)))
+				})
+				rUnsafe := replyrender.NewRenderer(replyrender.Config{Generator: genUnsafe, Pricing: p.pricing})
+				resUnsafe := rUnsafe.Render(context.Background(), "listener-1", replyrender.Request{
+					Sender:         "designer",
+					Project:        "scion",
+					ParentQuestion: "Give me a recap of the last three events.",
+					ReplyBody:      pairedThreeItemSourceReply,
+					Mode:           replyrender.ModeLinkedSummary,
+				})
+				cleanupUnsafe()
+				if hitsUnsafe.Load() != 1 {
+					t.Fatalf("unsafe verification hits=%d, want 1", hitsUnsafe.Load())
+				}
+				if resUnsafe.Outcome != replyrender.OutcomeFallbackUnsafeOutput || resUnsafe.IsSummary {
+					t.Errorf("unsafe verification outcome=%q isSummary=%v, want fallback_unsafe_output/false", resUnsafe.Outcome, resUnsafe.IsSummary)
+				}
+				if resUnsafe.Usage.TotalTokens != 196 || resUnsafe.Usage.Provider != p.name {
+					t.Errorf("unsafe verification should preserve content-free usage: %+v", resUnsafe.Usage)
+				}
+			})
+		})
+	}
+}

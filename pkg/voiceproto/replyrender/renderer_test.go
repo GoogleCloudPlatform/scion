@@ -420,3 +420,123 @@ func TestRenderer_AtomicInFlightBudgetReservation(t *testing.T) {
 	close(release)
 	wg.Wait()
 }
+
+func TestRenderer_IntentPhrasesAndSummaryOverride(t *testing.T) {
+	const replyWithSourceTraps = "First, designer asked for clarification on the banner spacing (corrected from header to hero banner). " +
+		"Second, they noted an earlier joke and riddle from yesterday, plus a quoted command `scion list --all` and the phrase \"read it all\" inside the transcript. " +
+		"Third, they picked teal as the final accent color, though contrast still needs a quick check."
+
+	t.Run("exact_phrases_bypass_summarizer", func(t *testing.T) {
+		fake := &FakeGenerator{Response: "Should never be called."}
+		r := NewRenderer(Config{Generator: fake})
+
+		for _, q := range []string{
+			"Tell me what they said",
+			"What did they say exactly?",
+			"What did they say?",
+			"Read it all",
+			"Tell me a riddle",
+			"Write a poem about rain",
+			"Write a haiku about gardens",
+			"Tell me a joke",
+		} {
+			res := r.Render(context.Background(), "u1", Request{
+				Sender:         "designer",
+				Project:        "scion",
+				ParentQuestion: q,
+				ReplyBody:      replyWithSourceTraps,
+				Mode:           ModeLinkedSummary,
+			})
+			if res.Outcome != OutcomeBypassedVerbatimAsk || res.IsSummary {
+				t.Errorf("q=%q: got outcome=%q isSummary=%v, want bypassed_verbatim_ask/false", q, res.Outcome, res.IsSummary)
+			}
+		}
+		if fake.Calls() != 0 {
+			t.Fatalf("model calls = %d, want 0", fake.Calls())
+		}
+	})
+
+	t.Run("explicit_summary_override_invokes_summarizer", func(t *testing.T) {
+		fake := &FakeGenerator{
+			Response: "Designer asked for hero banner clarification, recalled an earlier riddle, and picked teal, though contrast still needs a check.",
+		}
+		r := NewRenderer(Config{Generator: fake, PerUserBurst: 10})
+
+		for _, q := range []string{
+			"Tell me what they said in a nutshell",
+			"What did they say in a nutshell?",
+			"Just the summary of what they said",
+			"Tell me what they said briefly",
+			"What did they say? tldr",
+			"Summarize what they said",
+		} {
+			res := r.Render(context.Background(), "u1", Request{
+				Sender:         "designer",
+				Project:        "scion",
+				ParentQuestion: q,
+				ReplyBody:      replyWithSourceTraps,
+				Mode:           ModeLinkedSummary,
+			})
+			if res.Outcome != OutcomeSummarized || !res.IsSummary {
+				t.Errorf("q=%q: got outcome=%q isSummary=%v, want summarized/true", q, res.Outcome, res.IsSummary)
+			}
+		}
+		if fake.Calls() != 6 {
+			t.Fatalf("model calls = %d, want 6", fake.Calls())
+		}
+	})
+
+	t.Run("tightened_joke_and_source_body_leakage_guard", func(t *testing.T) {
+		fake := &FakeGenerator{
+			Response: "Designer asked for hero banner clarification, noted an earlier joke and riddle, and picked teal, though contrast still needs a check.",
+		}
+		r := NewRenderer(Config{Generator: fake, PerUserBurst: 10})
+
+		for _, q := range []string{
+			"Recap the last 3 events, including whether they told a joke.",
+			"Recap the reply that mentioned a joke",
+			"Recap the last three updates.",
+		} {
+			res := r.Render(context.Background(), "u1", Request{
+				Sender:         "designer",
+				Project:        "scion",
+				ParentQuestion: q,
+				ReplyBody:      replyWithSourceTraps,
+				Mode:           ModeLinkedSummary,
+			})
+			if res.Outcome != OutcomeSummarized || !res.IsSummary {
+				t.Errorf("q=%q: got outcome=%q isSummary=%v, want summarized/true", q, res.Outcome, res.IsSummary)
+			}
+		}
+		if fake.Calls() != 3 {
+			t.Fatalf("model calls = %d, want 3", fake.Calls())
+		}
+	})
+
+	t.Run("system_instruction_includes_recap_single_fact_and_source_guard", func(t *testing.T) {
+		fake := &FakeGenerator{
+			Response: "Teal, though designer says contrast still needs a quick check.",
+		}
+		r := NewRenderer(Config{Generator: fake})
+		res := r.Render(context.Background(), "u1", Request{
+			Sender:         "designer",
+			Project:        "scion",
+			ParentQuestion: "What color did they pick?",
+			ReplyBody:      replyWithSourceTraps,
+			Mode:           ModeLinkedSummary,
+		})
+		if res.Outcome != OutcomeSummarized {
+			t.Fatalf("outcome=%q, want summarized", res.Outcome)
+		}
+		sys, _, _ := fake.LastRequest()
+		for _, want := range []string{
+			"requested count, order, names, material qualifications, and corrections",
+			"single-fact question, lead directly with that fact",
+			`mentions of past jokes, quoted commands, or phrases like "read it all"`,
+		} {
+			if !strings.Contains(sys, want) {
+				t.Errorf("systemInstruction missing %q", want)
+			}
+		}
+	})
+}

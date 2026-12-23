@@ -873,3 +873,186 @@ func TestSession_ReplyRenderer_ManualPlaySupersededMidRenderEmitsTerminalDiag(t 
 		}
 	})
 }
+
+func TestSession_ReplyRenderer_ContentFreeFallbackMetrics(t *testing.T) {
+	const secretReplySnippet = "SUPER_SECRET_REPLY_BODY_TOKEN"
+	const secretQuestionSnippet = "SUPER_SECRET_QUESTION_TOKEN"
+	const replyWithCaveat = "Three updates: " + secretReplySnippet + " clarification on hero card, an earlier riddle, and teal, though narrow-screen padding still needs a check (id 37a7a707-8a8a-48f6-9328-1596f072ef78)."
+
+	assertContentFree := func(t *testing.T, ev ReplyDiagEvent) {
+		t.Helper()
+		raw, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatalf("marshal ReplyDiagEvent: %v", err)
+		}
+		s := string(raw)
+		for _, forbidden := range []string{secretReplySnippet, secretQuestionSnippet, "37a7a707-8a8a-48f6-9328-1596f072ef78", "teal", "riddle"} {
+			if strings.Contains(s, forbidden) {
+				t.Errorf("ReplyDiagEvent leaked content %q: %s", forbidden, s)
+			}
+		}
+	}
+
+	t.Run("flag_off_emits_zero_render_diag_events", func(t *testing.T) {
+		gen := &replyrender.FakeGenerator{Response: "Should never be called."}
+		renderer := replyrender.NewRenderer(replyrender.Config{Generator: gen})
+		sess, _ := newPresentSession(t, NewSimProvider(), []string{CapabilityReplyRendererV1}, renderer, false)
+
+		var renderEvents []ReplyDiagEvent
+		sess.SetOnReplyDiag(func(ev ReplyDiagEvent) {
+			if ev.Stage == "reply.render" {
+				renderEvents = append(renderEvents, ev)
+			}
+		})
+
+		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+			MessageID:        "msg-flag-off-diag",
+			ReplyToMessageID: "req-1",
+			ParentQuestion:   secretQuestionSnippet,
+			Sender:           "designer",
+			Project:          "scion",
+			Summary:          replyWithCaveat,
+			FrameCount:       4,
+		}); err != nil {
+			t.Fatalf("DeliverDelayedReply: %v", err)
+		}
+		if len(renderEvents) != 0 {
+			t.Fatalf("flag-off emitted %d reply.render events, want 0: %+v", len(renderEvents), renderEvents)
+		}
+	})
+
+	t.Run("summarized_and_full_read_bypass_metrics", func(t *testing.T) {
+		gen := &replyrender.FakeGenerator{
+			Response: "Designer asked for hero card clarification, recalled a riddle, and picked teal, though padding still needs a check.",
+			Usage:    replyrender.Usage{PromptTokens: 150, OutputTokens: 25, TotalTokens: 175, EstimatedCostMicroUSD: 42},
+		}
+		renderer := replyrender.NewRenderer(replyrender.Config{Generator: gen})
+		sess, ready := newPresentSession(t, NewSimProvider(), []string{CapabilityReplyRendererV1, CapabilityPlayRetryV1}, renderer, true)
+
+		var renderEvents []ReplyDiagEvent
+		sess.SetOnReplyDiag(func(ev ReplyDiagEvent) {
+			if ev.Stage == "reply.render" {
+				renderEvents = append(renderEvents, ev)
+			}
+		})
+
+		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+			MessageID:        "msg-sum-diag",
+			ReplyToMessageID: "req-1",
+			ParentQuestion:   secretQuestionSnippet + " recap the last three events",
+			Sender:           "designer",
+			Project:          "scion",
+			Summary:          replyWithCaveat,
+			FrameCount:       4,
+		}); err != nil {
+			t.Fatalf("DeliverDelayedReply: %v", err)
+		}
+		if err := sess.HandleCardAction(context.Background(), CardActionMessage{
+			V:         ProtocolVersion,
+			Type:      TypeCardAction,
+			Epoch:     ready.Epoch,
+			MessageID: "msg-sum-diag",
+			Action:    CardActionSelected,
+			Rendition: RenditionFull,
+			AttemptID: "pa-full",
+		}); err != nil {
+			t.Fatalf("HandleCardAction(full): %v", err)
+		}
+
+		if len(renderEvents) != 2 {
+			t.Fatalf("got %d reply.render events, want 2: %+v", len(renderEvents), renderEvents)
+		}
+		ev0 := renderEvents[0]
+		assertContentFree(t, ev0)
+		if ev0.Outcome != "ok" || ev0.RenderOutcome != string(replyrender.OutcomeSummarized) || !ev0.RenderModelInvoked ||
+			ev0.RenderPromptTokens != 150 || ev0.RenderOutputTokens != 25 || ev0.RenderTotalTokens != 175 || ev0.RenderEstimatedCostMicroUSD != 42 {
+			t.Errorf("unexpected summarized diag event: %+v", ev0)
+		}
+		ev1 := renderEvents[1]
+		assertContentFree(t, ev1)
+		if ev1.Outcome != "skipped" || ev1.RenderOutcome != string(replyrender.OutcomeBypassedFullRead) || ev1.RenderModelInvoked ||
+			ev1.RenderTotalTokens != 0 || ev1.RenderEstimatedCostMicroUSD != 0 {
+			t.Errorf("unexpected full-read diag event: %+v", ev1)
+		}
+	})
+
+	t.Run("missing_link_verbatim_ask_and_unsafe_output_categories", func(t *testing.T) {
+		cases := []struct {
+			name             string
+			parentQ          string
+			genResponse      string
+			wantStageOutcome string
+			wantRenderOut    replyrender.Outcome
+			wantModelInvoked bool
+			wantTotalTokens  int
+		}{
+			{
+				name:             "missing_link",
+				parentQ:          "",
+				genResponse:      "unused",
+				wantStageOutcome: "skipped",
+				wantRenderOut:    replyrender.OutcomeBypassedMissingLink,
+				wantModelInvoked: false,
+				wantTotalTokens:  0,
+			},
+			{
+				name:             "direct_exact_tell_me_what_they_said",
+				parentQ:          secretQuestionSnippet + " tell me what they said",
+				genResponse:      "unused",
+				wantStageOutcome: "skipped",
+				wantRenderOut:    replyrender.OutcomeBypassedVerbatimAsk,
+				wantModelInvoked: false,
+				wantTotalTokens:  0,
+			},
+			{
+				name:             "summary_verification_failure_dropped_caveat",
+				parentQ:          secretQuestionSnippet + " recap the last three events",
+				genResponse:      "Designer picked teal.",
+				wantStageOutcome: "failed",
+				wantRenderOut:    replyrender.OutcomeFallbackUnsafeOutput,
+				wantModelInvoked: true,
+				wantTotalTokens:  120,
+			},
+		}
+
+		for i, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				gen := &replyrender.FakeGenerator{
+					Response: tc.genResponse,
+					Usage:    replyrender.Usage{PromptTokens: 100, OutputTokens: 20, TotalTokens: 120, EstimatedCostMicroUSD: 30},
+				}
+				renderer := replyrender.NewRenderer(replyrender.Config{Generator: gen})
+				sess, _ := newPresentSession(t, NewSimProvider(), []string{CapabilityReplyRendererV1}, renderer, true)
+
+				var renderEvents []ReplyDiagEvent
+				sess.SetOnReplyDiag(func(ev ReplyDiagEvent) {
+					if ev.Stage == "reply.render" {
+						renderEvents = append(renderEvents, ev)
+					}
+				})
+
+				if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+					MessageID:        "msg-cat-" + string(rune('a'+i)),
+					ReplyToMessageID: "req-cat",
+					ParentQuestion:   tc.parentQ,
+					Sender:           "designer",
+					Project:          "scion",
+					Summary:          replyWithCaveat,
+					FrameCount:       4,
+				}); err != nil {
+					t.Fatalf("DeliverDelayedReply: %v", err)
+				}
+				if len(renderEvents) != 1 {
+					t.Fatalf("got %d reply.render events, want 1: %+v", len(renderEvents), renderEvents)
+				}
+				ev := renderEvents[0]
+				assertContentFree(t, ev)
+				if ev.Outcome != tc.wantStageOutcome || ev.RenderOutcome != string(tc.wantRenderOut) ||
+					ev.RenderModelInvoked != tc.wantModelInvoked || ev.RenderTotalTokens != tc.wantTotalTokens {
+					t.Errorf("got %+v, want stageOutcome=%q renderOutcome=%q modelInvoked=%v totalTokens=%d",
+						ev, tc.wantStageOutcome, tc.wantRenderOut, tc.wantModelInvoked, tc.wantTotalTokens)
+				}
+			})
+		}
+	})
+}
