@@ -123,6 +123,10 @@ type AgentService interface {
 	// and capabilities are server-enforced.
 	SendOutboundMessage(ctx context.Context, agentID string, msg *OutboundMessageRequest) (*OutboundMessageResult, error)
 
+	// CheckProactiveEligibility checks whether the calling agent is eligible to
+	// send a proactive update of the requested category to voice-delegate:<user-id>.
+	CheckProactiveEligibility(ctx context.Context, agentID string, req *ProactiveEligibilityRequest) (*ProactiveEligibilityResponse, error)
+
 	// GetCloudLogs retrieves structured log entries from Cloud Logging.
 	GetCloudLogs(ctx context.Context, agentID string, opts *GetCloudLogsOptions) (*CloudLogsResponse, error)
 
@@ -1302,6 +1306,42 @@ type OutboundMessageRequest struct {
 	// CommandRequestUpdate lets CommandRequest replace a pending command request
 	// for the same key.
 	CommandRequestUpdate bool `json:"command_request_update,omitempty"`
+	// Update carries the typed proactive update payload when addressing
+	// voice-delegate:<user-id> (ptone/scion#12549).
+	Update *ProactiveUpdateInput `json:"update,omitempty"`
+}
+
+// ProactiveUpdateInput is the typed proactive update payload attached to
+// OutboundMessageRequest when addressing voice-delegate:<user-id>.
+type ProactiveUpdateInput struct {
+	Kind             string `json:"kind"`
+	Topic            string `json:"topic,omitempty"`
+	State            string `json:"state"`
+	PreviousRevision *int64 `json:"previous_revision,omitempty"`
+	Summary          string `json:"summary"`
+	DecisionID       string `json:"decision_id,omitempty"`
+	IdempotencyKey   string `json:"idempotency_key,omitempty"`
+}
+
+// ProactiveUpdateOutcome reports the outcome of a proactive update submission
+// without leaking user presence, mute state, quiet hours, or playback state.
+type ProactiveUpdateOutcome struct {
+	Status        string `json:"status"`
+	UpdateID      string `json:"update_id,omitempty"`
+	TopicRevision int64  `json:"topic_revision,omitempty"`
+}
+
+// ProactiveEligibilityRequest is the request body for
+// POST /api/v1/agents/{id}/proactive-eligibility.
+type ProactiveEligibilityRequest struct {
+	Recipient string `json:"recipient"`
+	Category  string `json:"category"`
+}
+
+// ProactiveEligibilityResponse is the strictly boolean response of
+// POST /api/v1/agents/{id}/proactive-eligibility.
+type ProactiveEligibilityResponse struct {
+	Eligible bool `json:"eligible"`
 }
 
 // DecisionSendResult is one decision of a sent decision prompt.
@@ -1384,6 +1424,10 @@ type OutboundMessageResult struct {
 	// CommandRequest reports the created command request row when sending a
 	// command-request prompt; nil for any other message.
 	CommandRequest *messages.CommandRequestSendResult `json:"command_request,omitempty"`
+
+	// UpdateOutcome reports the recorded/duplicate outcome for a proactive
+	// update submission; nil for any other message.
+	UpdateOutcome *ProactiveUpdateOutcome `json:"update_outcome,omitempty"`
 }
 
 // SendOutboundMessage sends a message from an agent via the outbound endpoint.
@@ -1397,6 +1441,16 @@ func (s *agentService) SendOutboundMessage(ctx context.Context, agentID string, 
 	}
 	// No body is valid here: the CLI prints a minimal confirmation on a 204.
 	return apiclient.DecodeResponse[OutboundMessageResult](resp)
+}
+
+// CheckProactiveEligibility checks whether the calling agent is eligible to
+// send a proactive update of req.Category to req.Recipient (voice-delegate:<user-id>).
+func (s *agentService) CheckProactiveEligibility(ctx context.Context, agentID string, req *ProactiveEligibilityRequest) (*ProactiveEligibilityResponse, error) {
+	resp, err := s.c.post(ctx, s.agentPath(agentID)+"/proactive-eligibility", req, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ProactiveEligibilityResponse](resp)
 }
 
 // Exec executes a command in an agent container.

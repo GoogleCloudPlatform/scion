@@ -36,6 +36,7 @@ import (
 	hubdelegate "github.com/GoogleCloudPlatform/scion/pkg/hub/delegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
+	hubvoice "github.com/GoogleCloudPlatform/scion/pkg/hub/voice"
 	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -134,6 +135,10 @@ type OutboundMessageRequest struct {
 	// request for the same key (creating the next version). Valid only with
 	// CommandRequest.
 	CommandRequestUpdate bool `json:"command_request_update,omitempty"`
+
+	// Update carries the typed proactive update payload when addressing
+	// voice-delegate:<user-id> (ptone/scion#12549).
+	Update *hubvoice.ProactiveUpdateInput `json:"update,omitempty"`
 	// This outbound path never accepted a raw field. A "raw" member in the
 	// request body is an unknown field and is ignored by JSON decoding; it
 	// is not a message-raw ingress (see .design/agent-keys-raw-inventory.md).
@@ -157,6 +162,7 @@ const (
 	// dispatches via ChannelRegistry. Used when MessageBrokerProxy is unavailable.
 	deliveryUserDirect
 	deliveryDelegateDirect
+	deliveryProactiveUpdate
 )
 
 // routingResult captures all addressing, conversation, and transport decisions
@@ -189,6 +195,10 @@ type routingResult struct {
 	// Personal delegate specific (ptone/scion#12181). Non-empty only when
 	// DeliveryPath == deliveryDelegateDirect.
 	DelegateID string
+
+	// Proactive update specific (ptone/scion#12549). Non-empty only when
+	// DeliveryPath == deliveryProactiveUpdate.
+	ProactiveOwnerUserID string
 
 	// Group addressing metadata (S6 DEF-160).
 	// Recipients is the JSON-encoded map of participant IDs for group messages.
@@ -304,6 +314,9 @@ func (s *Server) resolveOutboundRouting(
 	explicitUserRecipient := false
 
 	if recipientID == "" && recipient != "" {
+		if strings.HasPrefix(recipient, hubvoice.ProactiveRecipientPrefix) {
+			return resolveProactiveOutboundRouting(ctx, s, w, req, agent)
+		}
 		// Explicit recipient string provided without an ID — resolve the user.
 		// Accept "user:<identifier>" or bare "<identifier>".
 		identifier := strings.TrimPrefix(recipient, "user:")
@@ -1267,6 +1280,7 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	req := payload.OutboundMessageRequest
+	rawReqType := req.Type
 
 	// decision-prompt and decision-response are minted by the hub only.
 	if rejectHubMintedType(w, req.Type) {
@@ -1307,9 +1321,13 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// With decisions, secret requests, or command requests the body is the optional intro above the card.
+	// With decisions, secret requests, command requests, or proactive updates
+	// the body is optional (for proactive updates it defaults to the summary).
 	// Attachment-id-only sends may omit text; attachment_ids are resolved
 	// and authorized after routing (ptone/scion#6154).
+	if req.Msg == "" && req.Update != nil {
+		req.Msg = strings.TrimSpace(req.Update.Summary)
+	}
 	if req.Msg == "" && decisionSend == nil && secretRequestSend == nil && commandRequestSend == nil && len(req.AttachmentIDs) == 0 {
 		ValidationError(w, "msg is required", nil)
 		return
@@ -1345,11 +1363,34 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// Reject conflicting addressing fields and unsupported companion payloads
+	// for proactive updates before routing or any DB writes.
+	if strings.HasPrefix(req.Recipient, hubvoice.ProactiveRecipientPrefix) {
+		if req.RecipientID != "" || req.ConversationID != "" || req.ConversationRef != "" {
+			ValidationError(w, "voice-delegate recipient cannot be combined with recipient_id, conversation_id, or conversation_ref", nil)
+			return
+		}
+		if decisionSend != nil || secretRequestSend != nil || commandRequestSend != nil ||
+			len(req.AttachmentIDs) > 0 || len(req.Attachments) > 0 ||
+			(rawReqType != "" && rawReqType != "input-needed") {
+			ValidationError(w, "proactive updates cannot carry inline decisions, secret requests, command requests, attachments, or a custom message type; use update.decision_id to reference an existing pending decision", nil)
+			return
+		}
+	}
+
 	// Call resolveOutboundRouting to handle all routing decisions (S1-S6).
 	result, err := s.resolveOutboundRouting(ctx, w, &req, agent)
 	if err != nil {
 		// resolveOutboundRouting already wrote the error response.
 		return
+	}
+	if result.DeliveryPath == deliveryProactiveUpdate {
+		if decisionSend != nil || secretRequestSend != nil || commandRequestSend != nil ||
+			len(req.AttachmentIDs) > 0 || len(req.Attachments) > 0 ||
+			(rawReqType != "" && rawReqType != "input-needed") {
+			ValidationError(w, "proactive updates cannot carry inline decisions, secret requests, command requests, attachments, or a custom message type; use update.decision_id to reference an existing pending decision", nil)
+			return
+		}
 	}
 
 	replyToMessageID := strings.TrimSpace(req.ReplyToMessageID)
@@ -1736,25 +1777,7 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	// publishing SSE (covering deliveryUserDirect and the !persisting broker
 	// fallback, ptone/scion#9641).
 	var stampWatermarks func(context.Context, *store.Message)
-	storeOutboundRow := func(storeCtx context.Context) error {
-		if decisionSend != nil {
-			// The message and its decisions in one transaction.
-			if err := s.storeDecisionPrompt(storeCtx, decisionSend, agent, storeMsg, structuredMsg, outboundArtifactRefs); err != nil {
-				return err
-			}
-		} else if secretRequestSend != nil {
-			// The message and its secret requests in one transaction.
-			if err := s.storeSecretRequestPrompt(storeCtx, secretRequestSend, agent, storeMsg, structuredMsg); err != nil {
-				return err
-			}
-		} else if commandRequestSend != nil {
-			// The message and its command request in one transaction.
-			if err := s.storeCommandRequestPrompt(storeCtx, commandRequestSend, agent, storeMsg, structuredMsg); err != nil {
-				return err
-			}
-		} else if err := s.store.CreateMessage(storeCtx, storeMsg); err != nil {
-			return err
-		}
+	postPersistOutboundRow := func(storeCtx context.Context) {
 		// Attachments stored as artifacts are bound now that the row exists
 		// (ptone/scion#4596); one that cannot be bound is left out and
 		// reported back to the sender in attachment_warnings (ptone/scion#6766).
@@ -1800,6 +1823,27 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 			s.publishReplacedCommandRequest(storeCtx, commandRequestSend.result)
 			s.emitCommandRequestSendAudit(storeCtx, commandRequestSend.result)
 		}
+	}
+	storeOutboundRow := func(storeCtx context.Context) error {
+		if decisionSend != nil {
+			// The message and its decisions in one transaction.
+			if err := s.storeDecisionPrompt(storeCtx, decisionSend, agent, storeMsg, structuredMsg, outboundArtifactRefs); err != nil {
+				return err
+			}
+		} else if secretRequestSend != nil {
+			// The message and its secret requests in one transaction.
+			if err := s.storeSecretRequestPrompt(storeCtx, secretRequestSend, agent, storeMsg, structuredMsg); err != nil {
+				return err
+			}
+		} else if commandRequestSend != nil {
+			// The message and its command request in one transaction.
+			if err := s.storeCommandRequestPrompt(storeCtx, commandRequestSend, agent, storeMsg, structuredMsg); err != nil {
+				return err
+			}
+		} else if err := s.store.CreateMessage(storeCtx, storeMsg); err != nil {
+			return err
+		}
+		postPersistOutboundRow(storeCtx)
 		return nil
 	}
 
@@ -1840,6 +1884,8 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	primaryInParentConv := func() bool {
 		return storeMsg.ConversationID != "" && result.ConvResult != nil && storeMsg.ConversationID == result.ConvResult.ConversationID
 	}
+
+	var proactiveOutcome *hubvoice.ProactiveUpdateOutcome
 
 	// Dispatch based on delivery path.
 	switch result.DeliveryPath {
@@ -1967,6 +2013,31 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 		if cr != nil && cr.Len() > 0 {
 			cr.Dispatch(ctx, structuredMsg)
 		}
+
+	case deliveryProactiveUpdate:
+		subRes, ok := deliverProactiveUpdateCore(ctx, s, w, agent, &req, result, storeMsg)
+		if !ok {
+			return
+		}
+		if subRes.Outcome.Status == "duplicate" {
+			respBody := map[string]interface{}{
+				"message_id":     subRes.MessageID,
+				"status":         "sent",
+				"recipient":      result.Recipient,
+				"recipient_id":   result.RecipientID,
+				"update_outcome": subRes.Outcome,
+			}
+			if result.ConversationID != "" {
+				respBody["conversation_id"] = result.ConversationID
+			}
+			writeJSON(w, http.StatusOK, respBody)
+			return
+		}
+		persistedMessageID = subRes.MessageID
+		storeMsg.ID = subRes.MessageID
+		proactiveOutcome = &subRes.Outcome
+		primaryPersisted = primaryInParentConv()
+		postPersistOutboundRow(ctx)
 
 	case deliveryDelegateDirect:
 		// Containerless durable delivery to a user's personal delegate
@@ -2169,6 +2240,9 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	}
 	if commandRequestSend != nil {
 		respBody["command_request"] = commandRequestSendResult(commandRequestSend.result)
+	}
+	if proactiveOutcome != nil {
+		respBody["update_outcome"] = proactiveOutcome
 	}
 	writeJSON(w, http.StatusOK, respBody)
 }

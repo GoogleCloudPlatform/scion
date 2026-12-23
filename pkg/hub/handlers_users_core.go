@@ -2247,6 +2247,11 @@ func deleteUserRowCascadeModeTx(ctx context.Context, tx store.Store, userID stri
 	if err := tx.DeletePersonalDelegateByOwner(ctx, userID); err != nil {
 		return fmt.Errorf("delete personal delegate: %w", err)
 	}
+	if ps := proactiveStoreFrom(tx); ps != nil {
+		if err := ps.DeleteUserProactiveData(ctx, userID); err != nil {
+			return fmt.Errorf("delete voice proactive data: %w", err)
+		}
+	}
 
 	// Delete the user record.
 	if err := tx.DeleteUser(ctx, userID); err != nil {

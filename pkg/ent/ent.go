@@ -168,8 +168,12 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicecontinuation"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicedevicepermission"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybackattempt"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybacklease"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactivepreference"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactiverateevent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactiveupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicesendintent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/webhookendpoint"
 )
@@ -388,8 +392,12 @@ func checkColumn(t, c string) error {
 			userexeccontainer.Table:             userexeccontainer.ValidColumn,
 			userterminalworkspace.Table:         userterminalworkspace.ValidColumn,
 			voicecontinuation.Table:             voicecontinuation.ValidColumn,
+			voicedevicepermission.Table:         voicedevicepermission.ValidColumn,
 			voiceplaybackattempt.Table:          voiceplaybackattempt.ValidColumn,
 			voiceplaybacklease.Table:            voiceplaybacklease.ValidColumn,
+			voiceproactivepreference.Table:      voiceproactivepreference.ValidColumn,
+			voiceproactiverateevent.Table:       voiceproactiverateevent.ValidColumn,
+			voiceproactiveupdate.Table:          voiceproactiveupdate.ValidColumn,
 			voicesendintent.Table:               voicesendintent.ValidColumn,
 			webhookendpoint.Table:               webhookendpoint.ValidColumn,
 		})

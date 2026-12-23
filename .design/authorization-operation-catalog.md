@@ -37,6 +37,7 @@
 - [agent.setmessagemode](#agentsetmessagemode) — Change an agent's message mode
 - [agent.token.refresh](#agenttokenrefresh) — Refresh the calling agent's own hub token
 - [agent.outbound.message](#agentoutboundmessage) — Deliver an outbound message from the calling agent
+- [agent.proactive.eligibility](#agentproactiveeligibility) — Check whether the calling agent is eligible to send a proactive update of a given category to a targeted user (voice-delegate:<user-id>); returns strictly boolean eligibility or 404 while hub.voice_mode is off
 - [agent.metrics.report](#agentmetricsreport) — Report runtime metrics for the calling agent
 - [agent.usage.read](#agentusageread) — Read an agent's Track 1 token usage summary and meter health (behind tokenomics.usage_ledger)
 - [agent.usage.ingest](#agentusageingest) — Ingest canonical Track 1 usage events and meter health heartbeats for the calling agent (behind tokenomics.usage_ledger)
@@ -615,6 +616,8 @@
 - [agent.delegation.revokeall](#agentdelegationrevokeall) — Revoke every unrevoked agent delegation grant the caller issued, or every one bound to an agent, with the credentials exchanged from them; grants outside the caller's authority are skipped and reported
 - [voice.session.connect](#voicesessionconnect) — Connect to the shared Hub Voice Mode WebSocket endpoint for interactive human voice sessions (v1 voiceproto). Enforces human-only session authentication, strict same-origin browser upgrade checks, per-user session ownership, and live standing/experiment rechecks; returns 404 before upgrade while hub.voice_mode is off
 - [voice.catalog.read](#voicecatalogread) — Read sanitized preset voice options and effective voice resolution for the authenticated interactive human user; returns 404 while hub.voice_mode is off
+- [voice.proactive.read](#voiceproactiveread) — Read the authenticated interactive human user's proactive update preferences, per-browser-profile device permissions, or authorized proactive updates feed; returns 404 while hub.voice_mode is off
+- [voice.proactive.write](#voiceproactivewrite) — Update the authenticated interactive human user's proactive update preferences, per-browser-profile device permissions, or apply an item triage action with optimistic-concurrency revisioning; returns 404 while hub.voice_mode is off
 
 ---
 
@@ -1847,6 +1850,40 @@
 ### Tests
 
 - `pkg/hub:TestBearerDisposition_EveryRoutePatternCovered`
+
+### Exemptions
+
+- **internal_only:** The agent authenticates with its own agent JWT for its own record; no user permission applies (scope: agent self access) — waives: `base_permission`
+
+---
+
+## agent.proactive.eligibility
+
+**Domain:** agent
+
+**Description:** Check whether the calling agent is eligible to send a proactive update of a given category to a targeted user (voice-delegate:<user-id>); returns strictly boolean eligibility or 404 while hub.voice_mode is off
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/agents/{id}/proactive-eligibility` |
+
+**Principals:** `agent`
+
+**Credentials:** `agent_jwt`
+
+**Bearer:** `non_user`
+
+**Resource Resolver:** agent-self
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestVoiceProactive_FirstProofAndHTTPContract`
 
 ### Exemptions
 
@@ -23476,6 +23513,78 @@
 ### Exemptions
 
 - **authentication_only:** Voice Mode preset catalog returns non-secret provider voice options and the caller's own effective voice resolution for their interactive human session; no project or agent permission applies (scope: caller's own interactive voice preferences) — waives: `base_permission`
+
+---
+
+## voice.proactive.read
+
+**Domain:** voice
+
+**Description:** Read the authenticated interactive human user's proactive update preferences, per-browser-profile device permissions, or authorized proactive updates feed; returns 404 while hub.voice_mode is off
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/voice/proactive/preferences` |
+| http_route | GET | `/api/v1/voice/proactive/devices/{installationId}` |
+| http_route | GET | `/api/v1/voice/updates` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestVoiceProactive_FirstProofAndHTTPContract`
+
+### Exemptions
+
+- **authentication_only:** Proactive update preferences, device permissions, and the live-reverified update feed are scoped to the authenticated interactive human caller's own voice session (scope: caller's own interactive voice proactive settings and updates) — waives: `base_permission`
+
+---
+
+## voice.proactive.write
+
+**Domain:** voice
+
+**Description:** Update the authenticated interactive human user's proactive update preferences, per-browser-profile device permissions, or apply an item triage action with optimistic-concurrency revisioning; returns 404 while hub.voice_mode is off
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | PUT | `/api/v1/voice/proactive/preferences` |
+| http_route | PUT | `/api/v1/voice/proactive/devices/{installationId}` |
+| http_route | POST | `/api/v1/voice/updates/{id}/action` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestVoiceProactive_FirstProofAndHTTPContract`
+
+### Exemptions
+
+- **authentication_only:** Proactive update preference mutations, device permission mutations, and item triage actions apply only to the authenticated interactive human caller's own voice state with live source re-verification (scope: caller's own interactive voice proactive settings and updates) — waives: `base_permission`
 
 ---
 

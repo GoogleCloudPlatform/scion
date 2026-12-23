@@ -118,6 +118,10 @@ var postgresNormalizedIndexPredicates = map[pgIndexKey]pgPredicatePair{
 		desired: "kind = 'federated'",
 		current: "((kind)::text = 'federated'::text)",
 	},
+	{table: "voice_proactive_updates", index: "voice_proactive_update_owner_topic_rev_unique"}: {
+		desired: "topic <> ''",
+		current: "((topic)::text <> ''::text)",
+	},
 	{table: "users", index: "user_scim_external_id"}: {
 		desired: "kind = 'human'",
 		current: "((kind)::text = 'human'::text)",

@@ -172,8 +172,12 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicecontinuation"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicedevicepermission"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybackattempt"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybacklease"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactivepreference"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactiverateevent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactiveupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicesendintent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/webhookendpoint"
 )
@@ -495,10 +499,18 @@ type Client struct {
 	UserTerminalWorkspace *UserTerminalWorkspaceClient
 	// VoiceContinuation is the client for interacting with the VoiceContinuation builders.
 	VoiceContinuation *VoiceContinuationClient
+	// VoiceDevicePermission is the client for interacting with the VoiceDevicePermission builders.
+	VoiceDevicePermission *VoiceDevicePermissionClient
 	// VoicePlaybackAttempt is the client for interacting with the VoicePlaybackAttempt builders.
 	VoicePlaybackAttempt *VoicePlaybackAttemptClient
 	// VoicePlaybackLease is the client for interacting with the VoicePlaybackLease builders.
 	VoicePlaybackLease *VoicePlaybackLeaseClient
+	// VoiceProactivePreference is the client for interacting with the VoiceProactivePreference builders.
+	VoiceProactivePreference *VoiceProactivePreferenceClient
+	// VoiceProactiveRateEvent is the client for interacting with the VoiceProactiveRateEvent builders.
+	VoiceProactiveRateEvent *VoiceProactiveRateEventClient
+	// VoiceProactiveUpdate is the client for interacting with the VoiceProactiveUpdate builders.
+	VoiceProactiveUpdate *VoiceProactiveUpdateClient
 	// VoiceSendIntent is the client for interacting with the VoiceSendIntent builders.
 	VoiceSendIntent *VoiceSendIntentClient
 	// WebhookEndpoint is the client for interacting with the WebhookEndpoint builders.
@@ -670,8 +682,12 @@ func (c *Client) init() {
 	c.UserExecContainer = NewUserExecContainerClient(c.config)
 	c.UserTerminalWorkspace = NewUserTerminalWorkspaceClient(c.config)
 	c.VoiceContinuation = NewVoiceContinuationClient(c.config)
+	c.VoiceDevicePermission = NewVoiceDevicePermissionClient(c.config)
 	c.VoicePlaybackAttempt = NewVoicePlaybackAttemptClient(c.config)
 	c.VoicePlaybackLease = NewVoicePlaybackLeaseClient(c.config)
+	c.VoiceProactivePreference = NewVoiceProactivePreferenceClient(c.config)
+	c.VoiceProactiveRateEvent = NewVoiceProactiveRateEventClient(c.config)
+	c.VoiceProactiveUpdate = NewVoiceProactiveUpdateClient(c.config)
 	c.VoiceSendIntent = NewVoiceSendIntentClient(c.config)
 	c.WebhookEndpoint = NewWebhookEndpointClient(c.config)
 }
@@ -922,8 +938,12 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		UserExecContainer:             NewUserExecContainerClient(cfg),
 		UserTerminalWorkspace:         NewUserTerminalWorkspaceClient(cfg),
 		VoiceContinuation:             NewVoiceContinuationClient(cfg),
+		VoiceDevicePermission:         NewVoiceDevicePermissionClient(cfg),
 		VoicePlaybackAttempt:          NewVoicePlaybackAttemptClient(cfg),
 		VoicePlaybackLease:            NewVoicePlaybackLeaseClient(cfg),
+		VoiceProactivePreference:      NewVoiceProactivePreferenceClient(cfg),
+		VoiceProactiveRateEvent:       NewVoiceProactiveRateEventClient(cfg),
+		VoiceProactiveUpdate:          NewVoiceProactiveUpdateClient(cfg),
 		VoiceSendIntent:               NewVoiceSendIntentClient(cfg),
 		WebhookEndpoint:               NewWebhookEndpointClient(cfg),
 	}, nil
@@ -1101,8 +1121,12 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		UserExecContainer:             NewUserExecContainerClient(cfg),
 		UserTerminalWorkspace:         NewUserTerminalWorkspaceClient(cfg),
 		VoiceContinuation:             NewVoiceContinuationClient(cfg),
+		VoiceDevicePermission:         NewVoiceDevicePermissionClient(cfg),
 		VoicePlaybackAttempt:          NewVoicePlaybackAttemptClient(cfg),
 		VoicePlaybackLease:            NewVoicePlaybackLeaseClient(cfg),
+		VoiceProactivePreference:      NewVoiceProactivePreferenceClient(cfg),
+		VoiceProactiveRateEvent:       NewVoiceProactiveRateEventClient(cfg),
+		VoiceProactiveUpdate:          NewVoiceProactiveUpdateClient(cfg),
 		VoiceSendIntent:               NewVoiceSendIntentClient(cfg),
 		WebhookEndpoint:               NewWebhookEndpointClient(cfg),
 	}, nil
@@ -1177,8 +1201,10 @@ func (c *Client) Use(hooks ...Hook) {
 		c.UsageGroupMemberRollupDaily, c.UsageGroupRollupDaily, c.UsageReservation,
 		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
 		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
-		c.UserTerminalWorkspace, c.VoiceContinuation, c.VoicePlaybackAttempt,
-		c.VoicePlaybackLease, c.VoiceSendIntent, c.WebhookEndpoint,
+		c.UserTerminalWorkspace, c.VoiceContinuation, c.VoiceDevicePermission,
+		c.VoicePlaybackAttempt, c.VoicePlaybackLease, c.VoiceProactivePreference,
+		c.VoiceProactiveRateEvent, c.VoiceProactiveUpdate, c.VoiceSendIntent,
+		c.WebhookEndpoint,
 	} {
 		n.Use(hooks...)
 	}
@@ -1231,8 +1257,10 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.UsageGroupMemberRollupDaily, c.UsageGroupRollupDaily, c.UsageReservation,
 		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
 		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
-		c.UserTerminalWorkspace, c.VoiceContinuation, c.VoicePlaybackAttempt,
-		c.VoicePlaybackLease, c.VoiceSendIntent, c.WebhookEndpoint,
+		c.UserTerminalWorkspace, c.VoiceContinuation, c.VoiceDevicePermission,
+		c.VoicePlaybackAttempt, c.VoicePlaybackLease, c.VoiceProactivePreference,
+		c.VoiceProactiveRateEvent, c.VoiceProactiveUpdate, c.VoiceSendIntent,
+		c.WebhookEndpoint,
 	} {
 		n.Intercept(interceptors...)
 	}
@@ -1553,10 +1581,18 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.UserTerminalWorkspace.mutate(ctx, m)
 	case *VoiceContinuationMutation:
 		return c.VoiceContinuation.mutate(ctx, m)
+	case *VoiceDevicePermissionMutation:
+		return c.VoiceDevicePermission.mutate(ctx, m)
 	case *VoicePlaybackAttemptMutation:
 		return c.VoicePlaybackAttempt.mutate(ctx, m)
 	case *VoicePlaybackLeaseMutation:
 		return c.VoicePlaybackLease.mutate(ctx, m)
+	case *VoiceProactivePreferenceMutation:
+		return c.VoiceProactivePreference.mutate(ctx, m)
+	case *VoiceProactiveRateEventMutation:
+		return c.VoiceProactiveRateEvent.mutate(ctx, m)
+	case *VoiceProactiveUpdateMutation:
+		return c.VoiceProactiveUpdate.mutate(ctx, m)
 	case *VoiceSendIntentMutation:
 		return c.VoiceSendIntent.mutate(ctx, m)
 	case *WebhookEndpointMutation:
@@ -23306,6 +23342,139 @@ func (c *VoiceContinuationClient) mutate(ctx context.Context, m *VoiceContinuati
 	}
 }
 
+// VoiceDevicePermissionClient is a client for the VoiceDevicePermission schema.
+type VoiceDevicePermissionClient struct {
+	config
+}
+
+// NewVoiceDevicePermissionClient returns a client for the VoiceDevicePermission from the given config.
+func NewVoiceDevicePermissionClient(c config) *VoiceDevicePermissionClient {
+	return &VoiceDevicePermissionClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `voicedevicepermission.Hooks(f(g(h())))`.
+func (c *VoiceDevicePermissionClient) Use(hooks ...Hook) {
+	c.hooks.VoiceDevicePermission = append(c.hooks.VoiceDevicePermission, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `voicedevicepermission.Intercept(f(g(h())))`.
+func (c *VoiceDevicePermissionClient) Intercept(interceptors ...Interceptor) {
+	c.inters.VoiceDevicePermission = append(c.inters.VoiceDevicePermission, interceptors...)
+}
+
+// Create returns a builder for creating a VoiceDevicePermission entity.
+func (c *VoiceDevicePermissionClient) Create() *VoiceDevicePermissionCreate {
+	mutation := newVoiceDevicePermissionMutation(c.config, OpCreate)
+	return &VoiceDevicePermissionCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of VoiceDevicePermission entities.
+func (c *VoiceDevicePermissionClient) CreateBulk(builders ...*VoiceDevicePermissionCreate) *VoiceDevicePermissionCreateBulk {
+	return &VoiceDevicePermissionCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *VoiceDevicePermissionClient) MapCreateBulk(slice any, setFunc func(*VoiceDevicePermissionCreate, int)) *VoiceDevicePermissionCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &VoiceDevicePermissionCreateBulk{err: fmt.Errorf("calling to VoiceDevicePermissionClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*VoiceDevicePermissionCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &VoiceDevicePermissionCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for VoiceDevicePermission.
+func (c *VoiceDevicePermissionClient) Update() *VoiceDevicePermissionUpdate {
+	mutation := newVoiceDevicePermissionMutation(c.config, OpUpdate)
+	return &VoiceDevicePermissionUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *VoiceDevicePermissionClient) UpdateOne(_m *VoiceDevicePermission) *VoiceDevicePermissionUpdateOne {
+	mutation := newVoiceDevicePermissionMutation(c.config, OpUpdateOne, withVoiceDevicePermission(_m))
+	return &VoiceDevicePermissionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *VoiceDevicePermissionClient) UpdateOneID(id uuid.UUID) *VoiceDevicePermissionUpdateOne {
+	mutation := newVoiceDevicePermissionMutation(c.config, OpUpdateOne, withVoiceDevicePermissionID(id))
+	return &VoiceDevicePermissionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for VoiceDevicePermission.
+func (c *VoiceDevicePermissionClient) Delete() *VoiceDevicePermissionDelete {
+	mutation := newVoiceDevicePermissionMutation(c.config, OpDelete)
+	return &VoiceDevicePermissionDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *VoiceDevicePermissionClient) DeleteOne(_m *VoiceDevicePermission) *VoiceDevicePermissionDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *VoiceDevicePermissionClient) DeleteOneID(id uuid.UUID) *VoiceDevicePermissionDeleteOne {
+	builder := c.Delete().Where(voicedevicepermission.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &VoiceDevicePermissionDeleteOne{builder}
+}
+
+// Query returns a query builder for VoiceDevicePermission.
+func (c *VoiceDevicePermissionClient) Query() *VoiceDevicePermissionQuery {
+	return &VoiceDevicePermissionQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeVoiceDevicePermission},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a VoiceDevicePermission entity by its id.
+func (c *VoiceDevicePermissionClient) Get(ctx context.Context, id uuid.UUID) (*VoiceDevicePermission, error) {
+	return c.Query().Where(voicedevicepermission.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *VoiceDevicePermissionClient) GetX(ctx context.Context, id uuid.UUID) *VoiceDevicePermission {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *VoiceDevicePermissionClient) Hooks() []Hook {
+	return c.hooks.VoiceDevicePermission
+}
+
+// Interceptors returns the client interceptors.
+func (c *VoiceDevicePermissionClient) Interceptors() []Interceptor {
+	return c.inters.VoiceDevicePermission
+}
+
+func (c *VoiceDevicePermissionClient) mutate(ctx context.Context, m *VoiceDevicePermissionMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&VoiceDevicePermissionCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&VoiceDevicePermissionUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&VoiceDevicePermissionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&VoiceDevicePermissionDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown VoiceDevicePermission mutation op: %q", m.Op())
+	}
+}
+
 // VoicePlaybackAttemptClient is a client for the VoicePlaybackAttempt schema.
 type VoicePlaybackAttemptClient struct {
 	config
@@ -23569,6 +23738,405 @@ func (c *VoicePlaybackLeaseClient) mutate(ctx context.Context, m *VoicePlaybackL
 		return (&VoicePlaybackLeaseDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
 	default:
 		return nil, fmt.Errorf("ent: unknown VoicePlaybackLease mutation op: %q", m.Op())
+	}
+}
+
+// VoiceProactivePreferenceClient is a client for the VoiceProactivePreference schema.
+type VoiceProactivePreferenceClient struct {
+	config
+}
+
+// NewVoiceProactivePreferenceClient returns a client for the VoiceProactivePreference from the given config.
+func NewVoiceProactivePreferenceClient(c config) *VoiceProactivePreferenceClient {
+	return &VoiceProactivePreferenceClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `voiceproactivepreference.Hooks(f(g(h())))`.
+func (c *VoiceProactivePreferenceClient) Use(hooks ...Hook) {
+	c.hooks.VoiceProactivePreference = append(c.hooks.VoiceProactivePreference, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `voiceproactivepreference.Intercept(f(g(h())))`.
+func (c *VoiceProactivePreferenceClient) Intercept(interceptors ...Interceptor) {
+	c.inters.VoiceProactivePreference = append(c.inters.VoiceProactivePreference, interceptors...)
+}
+
+// Create returns a builder for creating a VoiceProactivePreference entity.
+func (c *VoiceProactivePreferenceClient) Create() *VoiceProactivePreferenceCreate {
+	mutation := newVoiceProactivePreferenceMutation(c.config, OpCreate)
+	return &VoiceProactivePreferenceCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of VoiceProactivePreference entities.
+func (c *VoiceProactivePreferenceClient) CreateBulk(builders ...*VoiceProactivePreferenceCreate) *VoiceProactivePreferenceCreateBulk {
+	return &VoiceProactivePreferenceCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *VoiceProactivePreferenceClient) MapCreateBulk(slice any, setFunc func(*VoiceProactivePreferenceCreate, int)) *VoiceProactivePreferenceCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &VoiceProactivePreferenceCreateBulk{err: fmt.Errorf("calling to VoiceProactivePreferenceClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*VoiceProactivePreferenceCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &VoiceProactivePreferenceCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for VoiceProactivePreference.
+func (c *VoiceProactivePreferenceClient) Update() *VoiceProactivePreferenceUpdate {
+	mutation := newVoiceProactivePreferenceMutation(c.config, OpUpdate)
+	return &VoiceProactivePreferenceUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *VoiceProactivePreferenceClient) UpdateOne(_m *VoiceProactivePreference) *VoiceProactivePreferenceUpdateOne {
+	mutation := newVoiceProactivePreferenceMutation(c.config, OpUpdateOne, withVoiceProactivePreference(_m))
+	return &VoiceProactivePreferenceUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *VoiceProactivePreferenceClient) UpdateOneID(id uuid.UUID) *VoiceProactivePreferenceUpdateOne {
+	mutation := newVoiceProactivePreferenceMutation(c.config, OpUpdateOne, withVoiceProactivePreferenceID(id))
+	return &VoiceProactivePreferenceUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for VoiceProactivePreference.
+func (c *VoiceProactivePreferenceClient) Delete() *VoiceProactivePreferenceDelete {
+	mutation := newVoiceProactivePreferenceMutation(c.config, OpDelete)
+	return &VoiceProactivePreferenceDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *VoiceProactivePreferenceClient) DeleteOne(_m *VoiceProactivePreference) *VoiceProactivePreferenceDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *VoiceProactivePreferenceClient) DeleteOneID(id uuid.UUID) *VoiceProactivePreferenceDeleteOne {
+	builder := c.Delete().Where(voiceproactivepreference.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &VoiceProactivePreferenceDeleteOne{builder}
+}
+
+// Query returns a query builder for VoiceProactivePreference.
+func (c *VoiceProactivePreferenceClient) Query() *VoiceProactivePreferenceQuery {
+	return &VoiceProactivePreferenceQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeVoiceProactivePreference},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a VoiceProactivePreference entity by its id.
+func (c *VoiceProactivePreferenceClient) Get(ctx context.Context, id uuid.UUID) (*VoiceProactivePreference, error) {
+	return c.Query().Where(voiceproactivepreference.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *VoiceProactivePreferenceClient) GetX(ctx context.Context, id uuid.UUID) *VoiceProactivePreference {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *VoiceProactivePreferenceClient) Hooks() []Hook {
+	return c.hooks.VoiceProactivePreference
+}
+
+// Interceptors returns the client interceptors.
+func (c *VoiceProactivePreferenceClient) Interceptors() []Interceptor {
+	return c.inters.VoiceProactivePreference
+}
+
+func (c *VoiceProactivePreferenceClient) mutate(ctx context.Context, m *VoiceProactivePreferenceMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&VoiceProactivePreferenceCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&VoiceProactivePreferenceUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&VoiceProactivePreferenceUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&VoiceProactivePreferenceDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown VoiceProactivePreference mutation op: %q", m.Op())
+	}
+}
+
+// VoiceProactiveRateEventClient is a client for the VoiceProactiveRateEvent schema.
+type VoiceProactiveRateEventClient struct {
+	config
+}
+
+// NewVoiceProactiveRateEventClient returns a client for the VoiceProactiveRateEvent from the given config.
+func NewVoiceProactiveRateEventClient(c config) *VoiceProactiveRateEventClient {
+	return &VoiceProactiveRateEventClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `voiceproactiverateevent.Hooks(f(g(h())))`.
+func (c *VoiceProactiveRateEventClient) Use(hooks ...Hook) {
+	c.hooks.VoiceProactiveRateEvent = append(c.hooks.VoiceProactiveRateEvent, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `voiceproactiverateevent.Intercept(f(g(h())))`.
+func (c *VoiceProactiveRateEventClient) Intercept(interceptors ...Interceptor) {
+	c.inters.VoiceProactiveRateEvent = append(c.inters.VoiceProactiveRateEvent, interceptors...)
+}
+
+// Create returns a builder for creating a VoiceProactiveRateEvent entity.
+func (c *VoiceProactiveRateEventClient) Create() *VoiceProactiveRateEventCreate {
+	mutation := newVoiceProactiveRateEventMutation(c.config, OpCreate)
+	return &VoiceProactiveRateEventCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of VoiceProactiveRateEvent entities.
+func (c *VoiceProactiveRateEventClient) CreateBulk(builders ...*VoiceProactiveRateEventCreate) *VoiceProactiveRateEventCreateBulk {
+	return &VoiceProactiveRateEventCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *VoiceProactiveRateEventClient) MapCreateBulk(slice any, setFunc func(*VoiceProactiveRateEventCreate, int)) *VoiceProactiveRateEventCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &VoiceProactiveRateEventCreateBulk{err: fmt.Errorf("calling to VoiceProactiveRateEventClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*VoiceProactiveRateEventCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &VoiceProactiveRateEventCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for VoiceProactiveRateEvent.
+func (c *VoiceProactiveRateEventClient) Update() *VoiceProactiveRateEventUpdate {
+	mutation := newVoiceProactiveRateEventMutation(c.config, OpUpdate)
+	return &VoiceProactiveRateEventUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *VoiceProactiveRateEventClient) UpdateOne(_m *VoiceProactiveRateEvent) *VoiceProactiveRateEventUpdateOne {
+	mutation := newVoiceProactiveRateEventMutation(c.config, OpUpdateOne, withVoiceProactiveRateEvent(_m))
+	return &VoiceProactiveRateEventUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *VoiceProactiveRateEventClient) UpdateOneID(id uuid.UUID) *VoiceProactiveRateEventUpdateOne {
+	mutation := newVoiceProactiveRateEventMutation(c.config, OpUpdateOne, withVoiceProactiveRateEventID(id))
+	return &VoiceProactiveRateEventUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for VoiceProactiveRateEvent.
+func (c *VoiceProactiveRateEventClient) Delete() *VoiceProactiveRateEventDelete {
+	mutation := newVoiceProactiveRateEventMutation(c.config, OpDelete)
+	return &VoiceProactiveRateEventDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *VoiceProactiveRateEventClient) DeleteOne(_m *VoiceProactiveRateEvent) *VoiceProactiveRateEventDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *VoiceProactiveRateEventClient) DeleteOneID(id uuid.UUID) *VoiceProactiveRateEventDeleteOne {
+	builder := c.Delete().Where(voiceproactiverateevent.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &VoiceProactiveRateEventDeleteOne{builder}
+}
+
+// Query returns a query builder for VoiceProactiveRateEvent.
+func (c *VoiceProactiveRateEventClient) Query() *VoiceProactiveRateEventQuery {
+	return &VoiceProactiveRateEventQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeVoiceProactiveRateEvent},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a VoiceProactiveRateEvent entity by its id.
+func (c *VoiceProactiveRateEventClient) Get(ctx context.Context, id uuid.UUID) (*VoiceProactiveRateEvent, error) {
+	return c.Query().Where(voiceproactiverateevent.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *VoiceProactiveRateEventClient) GetX(ctx context.Context, id uuid.UUID) *VoiceProactiveRateEvent {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *VoiceProactiveRateEventClient) Hooks() []Hook {
+	return c.hooks.VoiceProactiveRateEvent
+}
+
+// Interceptors returns the client interceptors.
+func (c *VoiceProactiveRateEventClient) Interceptors() []Interceptor {
+	return c.inters.VoiceProactiveRateEvent
+}
+
+func (c *VoiceProactiveRateEventClient) mutate(ctx context.Context, m *VoiceProactiveRateEventMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&VoiceProactiveRateEventCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&VoiceProactiveRateEventUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&VoiceProactiveRateEventUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&VoiceProactiveRateEventDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown VoiceProactiveRateEvent mutation op: %q", m.Op())
+	}
+}
+
+// VoiceProactiveUpdateClient is a client for the VoiceProactiveUpdate schema.
+type VoiceProactiveUpdateClient struct {
+	config
+}
+
+// NewVoiceProactiveUpdateClient returns a client for the VoiceProactiveUpdate from the given config.
+func NewVoiceProactiveUpdateClient(c config) *VoiceProactiveUpdateClient {
+	return &VoiceProactiveUpdateClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `voiceproactiveupdate.Hooks(f(g(h())))`.
+func (c *VoiceProactiveUpdateClient) Use(hooks ...Hook) {
+	c.hooks.VoiceProactiveUpdate = append(c.hooks.VoiceProactiveUpdate, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `voiceproactiveupdate.Intercept(f(g(h())))`.
+func (c *VoiceProactiveUpdateClient) Intercept(interceptors ...Interceptor) {
+	c.inters.VoiceProactiveUpdate = append(c.inters.VoiceProactiveUpdate, interceptors...)
+}
+
+// Create returns a builder for creating a VoiceProactiveUpdate entity.
+func (c *VoiceProactiveUpdateClient) Create() *VoiceProactiveUpdateCreate {
+	mutation := newVoiceProactiveUpdateMutation(c.config, OpCreate)
+	return &VoiceProactiveUpdateCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of VoiceProactiveUpdate entities.
+func (c *VoiceProactiveUpdateClient) CreateBulk(builders ...*VoiceProactiveUpdateCreate) *VoiceProactiveUpdateCreateBulk {
+	return &VoiceProactiveUpdateCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *VoiceProactiveUpdateClient) MapCreateBulk(slice any, setFunc func(*VoiceProactiveUpdateCreate, int)) *VoiceProactiveUpdateCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &VoiceProactiveUpdateCreateBulk{err: fmt.Errorf("calling to VoiceProactiveUpdateClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*VoiceProactiveUpdateCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &VoiceProactiveUpdateCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for VoiceProactiveUpdate.
+func (c *VoiceProactiveUpdateClient) Update() *VoiceProactiveUpdateUpdate {
+	mutation := newVoiceProactiveUpdateMutation(c.config, OpUpdate)
+	return &VoiceProactiveUpdateUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *VoiceProactiveUpdateClient) UpdateOne(_m *VoiceProactiveUpdate) *VoiceProactiveUpdateUpdateOne {
+	mutation := newVoiceProactiveUpdateMutation(c.config, OpUpdateOne, withVoiceProactiveUpdate(_m))
+	return &VoiceProactiveUpdateUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *VoiceProactiveUpdateClient) UpdateOneID(id uuid.UUID) *VoiceProactiveUpdateUpdateOne {
+	mutation := newVoiceProactiveUpdateMutation(c.config, OpUpdateOne, withVoiceProactiveUpdateID(id))
+	return &VoiceProactiveUpdateUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for VoiceProactiveUpdate.
+func (c *VoiceProactiveUpdateClient) Delete() *VoiceProactiveUpdateDelete {
+	mutation := newVoiceProactiveUpdateMutation(c.config, OpDelete)
+	return &VoiceProactiveUpdateDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *VoiceProactiveUpdateClient) DeleteOne(_m *VoiceProactiveUpdate) *VoiceProactiveUpdateDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *VoiceProactiveUpdateClient) DeleteOneID(id uuid.UUID) *VoiceProactiveUpdateDeleteOne {
+	builder := c.Delete().Where(voiceproactiveupdate.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &VoiceProactiveUpdateDeleteOne{builder}
+}
+
+// Query returns a query builder for VoiceProactiveUpdate.
+func (c *VoiceProactiveUpdateClient) Query() *VoiceProactiveUpdateQuery {
+	return &VoiceProactiveUpdateQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeVoiceProactiveUpdate},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a VoiceProactiveUpdate entity by its id.
+func (c *VoiceProactiveUpdateClient) Get(ctx context.Context, id uuid.UUID) (*VoiceProactiveUpdate, error) {
+	return c.Query().Where(voiceproactiveupdate.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *VoiceProactiveUpdateClient) GetX(ctx context.Context, id uuid.UUID) *VoiceProactiveUpdate {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *VoiceProactiveUpdateClient) Hooks() []Hook {
+	return c.hooks.VoiceProactiveUpdate
+}
+
+// Interceptors returns the client interceptors.
+func (c *VoiceProactiveUpdateClient) Interceptors() []Interceptor {
+	return c.inters.VoiceProactiveUpdate
+}
+
+func (c *VoiceProactiveUpdateClient) mutate(ctx context.Context, m *VoiceProactiveUpdateMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&VoiceProactiveUpdateCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&VoiceProactiveUpdateUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&VoiceProactiveUpdateUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&VoiceProactiveUpdateDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown VoiceProactiveUpdate mutation op: %q", m.Op())
 	}
 }
 
@@ -23879,8 +24447,10 @@ type (
 		UsageGroupMemberRollupDaily, UsageGroupRollupDaily, UsageReservation,
 		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
 		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
-		UserTerminalWorkspace, VoiceContinuation, VoicePlaybackAttempt,
-		VoicePlaybackLease, VoiceSendIntent, WebhookEndpoint []ent.Hook
+		UserTerminalWorkspace, VoiceContinuation, VoiceDevicePermission,
+		VoicePlaybackAttempt, VoicePlaybackLease, VoiceProactivePreference,
+		VoiceProactiveRateEvent, VoiceProactiveUpdate, VoiceSendIntent,
+		WebhookEndpoint []ent.Hook
 	}
 	inters struct {
 		AccessConstraint, AccessConstraintHistory, AccessPolicy, Agent, AgentAvatar,
@@ -23921,7 +24491,9 @@ type (
 		UsageGroupMemberRollupDaily, UsageGroupRollupDaily, UsageReservation,
 		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
 		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
-		UserTerminalWorkspace, VoiceContinuation, VoicePlaybackAttempt,
-		VoicePlaybackLease, VoiceSendIntent, WebhookEndpoint []ent.Interceptor
+		UserTerminalWorkspace, VoiceContinuation, VoiceDevicePermission,
+		VoicePlaybackAttempt, VoicePlaybackLease, VoiceProactivePreference,
+		VoiceProactiveRateEvent, VoiceProactiveUpdate, VoiceSendIntent,
+		WebhookEndpoint []ent.Interceptor
 	}
 )

@@ -162,8 +162,12 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicecontinuation"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicedevicepermission"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybackattempt"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybacklease"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactivepreference"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactiverateevent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactiveupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicesendintent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/webhookendpoint"
 	"github.com/google/uuid"
@@ -6556,6 +6560,42 @@ func init() {
 	voicecontinuationDescID := voicecontinuationFields[0].Descriptor()
 	// voicecontinuation.DefaultID holds the default value on creation for the id field.
 	voicecontinuation.DefaultID = voicecontinuationDescID.Default.(func() uuid.UUID)
+	voicedevicepermissionFields := schema.VoiceDevicePermission{}.Fields()
+	_ = voicedevicepermissionFields
+	// voicedevicepermissionDescInstallationID is the schema descriptor for installation_id field.
+	voicedevicepermissionDescInstallationID := voicedevicepermissionFields[2].Descriptor()
+	// voicedevicepermission.InstallationIDValidator is a validator for the "installation_id" field. It is called by the builders before save.
+	voicedevicepermission.InstallationIDValidator = voicedevicepermissionDescInstallationID.Validators[0].(func(string) error)
+	// voicedevicepermissionDescDeviceLabel is the schema descriptor for device_label field.
+	voicedevicepermissionDescDeviceLabel := voicedevicepermissionFields[3].Descriptor()
+	// voicedevicepermission.DefaultDeviceLabel holds the default value on creation for the device_label field.
+	voicedevicepermission.DefaultDeviceLabel = voicedevicepermissionDescDeviceLabel.Default.(string)
+	// voicedevicepermission.DeviceLabelValidator is a validator for the "device_label" field. It is called by the builders before save.
+	voicedevicepermission.DeviceLabelValidator = voicedevicepermissionDescDeviceLabel.Validators[0].(func(string) error)
+	// voicedevicepermissionDescAllowAnnouncements is the schema descriptor for allow_announcements field.
+	voicedevicepermissionDescAllowAnnouncements := voicedevicepermissionFields[4].Descriptor()
+	// voicedevicepermission.DefaultAllowAnnouncements holds the default value on creation for the allow_announcements field.
+	voicedevicepermission.DefaultAllowAnnouncements = voicedevicepermissionDescAllowAnnouncements.Default.(bool)
+	// voicedevicepermissionDescMuted is the schema descriptor for muted field.
+	voicedevicepermissionDescMuted := voicedevicepermissionFields[5].Descriptor()
+	// voicedevicepermission.DefaultMuted holds the default value on creation for the muted field.
+	voicedevicepermission.DefaultMuted = voicedevicepermissionDescMuted.Default.(bool)
+	// voicedevicepermissionDescRevision is the schema descriptor for revision field.
+	voicedevicepermissionDescRevision := voicedevicepermissionFields[6].Descriptor()
+	// voicedevicepermission.DefaultRevision holds the default value on creation for the revision field.
+	voicedevicepermission.DefaultRevision = voicedevicepermissionDescRevision.Default.(int64)
+	// voicedevicepermissionDescLastSeenAt is the schema descriptor for last_seen_at field.
+	voicedevicepermissionDescLastSeenAt := voicedevicepermissionFields[7].Descriptor()
+	// voicedevicepermission.DefaultLastSeenAt holds the default value on creation for the last_seen_at field.
+	voicedevicepermission.DefaultLastSeenAt = voicedevicepermissionDescLastSeenAt.Default.(func() time.Time)
+	// voicedevicepermissionDescUpdatedAt is the schema descriptor for updated_at field.
+	voicedevicepermissionDescUpdatedAt := voicedevicepermissionFields[8].Descriptor()
+	// voicedevicepermission.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	voicedevicepermission.DefaultUpdatedAt = voicedevicepermissionDescUpdatedAt.Default.(func() time.Time)
+	// voicedevicepermissionDescID is the schema descriptor for id field.
+	voicedevicepermissionDescID := voicedevicepermissionFields[0].Descriptor()
+	// voicedevicepermission.DefaultID holds the default value on creation for the id field.
+	voicedevicepermission.DefaultID = voicedevicepermissionDescID.Default.(func() uuid.UUID)
 	voiceplaybackattemptFields := schema.VoicePlaybackAttempt{}.Fields()
 	_ = voiceplaybackattemptFields
 	// voiceplaybackattemptDescDeviceID is the schema descriptor for device_id field.
@@ -6584,6 +6624,100 @@ func init() {
 	voiceplaybackleaseDescGeneration := voiceplaybackleaseFields[4].Descriptor()
 	// voiceplaybacklease.DefaultGeneration holds the default value on creation for the generation field.
 	voiceplaybacklease.DefaultGeneration = voiceplaybackleaseDescGeneration.Default.(int64)
+	voiceproactivepreferenceFields := schema.VoiceProactivePreference{}.Fields()
+	_ = voiceproactivepreferenceFields
+	// voiceproactivepreferenceDescEnabled is the schema descriptor for enabled field.
+	voiceproactivepreferenceDescEnabled := voiceproactivepreferenceFields[1].Descriptor()
+	// voiceproactivepreference.DefaultEnabled holds the default value on creation for the enabled field.
+	voiceproactivepreference.DefaultEnabled = voiceproactivepreferenceDescEnabled.Default.(bool)
+	// voiceproactivepreferenceDescQuietHoursEnabled is the schema descriptor for quiet_hours_enabled field.
+	voiceproactivepreferenceDescQuietHoursEnabled := voiceproactivepreferenceFields[9].Descriptor()
+	// voiceproactivepreference.DefaultQuietHoursEnabled holds the default value on creation for the quiet_hours_enabled field.
+	voiceproactivepreference.DefaultQuietHoursEnabled = voiceproactivepreferenceDescQuietHoursEnabled.Default.(bool)
+	// voiceproactivepreferenceDescQuietTimezone is the schema descriptor for quiet_timezone field.
+	voiceproactivepreferenceDescQuietTimezone := voiceproactivepreferenceFields[12].Descriptor()
+	// voiceproactivepreference.DefaultQuietTimezone holds the default value on creation for the quiet_timezone field.
+	voiceproactivepreference.DefaultQuietTimezone = voiceproactivepreferenceDescQuietTimezone.Default.(string)
+	// voiceproactivepreference.QuietTimezoneValidator is a validator for the "quiet_timezone" field. It is called by the builders before save.
+	voiceproactivepreference.QuietTimezoneValidator = voiceproactivepreferenceDescQuietTimezone.Validators[0].(func(string) error)
+	// voiceproactivepreferenceDescRevision is the schema descriptor for revision field.
+	voiceproactivepreferenceDescRevision := voiceproactivepreferenceFields[13].Descriptor()
+	// voiceproactivepreference.DefaultRevision holds the default value on creation for the revision field.
+	voiceproactivepreference.DefaultRevision = voiceproactivepreferenceDescRevision.Default.(int64)
+	// voiceproactivepreferenceDescUpdatedAt is the schema descriptor for updated_at field.
+	voiceproactivepreferenceDescUpdatedAt := voiceproactivepreferenceFields[14].Descriptor()
+	// voiceproactivepreference.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	voiceproactivepreference.DefaultUpdatedAt = voiceproactivepreferenceDescUpdatedAt.Default.(func() time.Time)
+	voiceproactiverateeventFields := schema.VoiceProactiveRateEvent{}.Fields()
+	_ = voiceproactiverateeventFields
+	// voiceproactiverateeventDescID is the schema descriptor for id field.
+	voiceproactiverateeventDescID := voiceproactiverateeventFields[0].Descriptor()
+	// voiceproactiverateevent.DefaultID holds the default value on creation for the id field.
+	voiceproactiverateevent.DefaultID = voiceproactiverateeventDescID.Default.(func() uuid.UUID)
+	voiceproactiveupdateFields := schema.VoiceProactiveUpdate{}.Fields()
+	_ = voiceproactiveupdateFields
+	// voiceproactiveupdateDescSourceKey is the schema descriptor for source_key field.
+	voiceproactiveupdateDescSourceKey := voiceproactiveupdateFields[2].Descriptor()
+	// voiceproactiveupdate.SourceKeyValidator is a validator for the "source_key" field. It is called by the builders before save.
+	voiceproactiveupdate.SourceKeyValidator = voiceproactiveupdateDescSourceKey.Validators[0].(func(string) error)
+	// voiceproactiveupdateDescSenderAgentSlug is the schema descriptor for sender_agent_slug field.
+	voiceproactiveupdateDescSenderAgentSlug := voiceproactiveupdateFields[7].Descriptor()
+	// voiceproactiveupdate.SenderAgentSlugValidator is a validator for the "sender_agent_slug" field. It is called by the builders before save.
+	voiceproactiveupdate.SenderAgentSlugValidator = voiceproactiveupdateDescSenderAgentSlug.Validators[0].(func(string) error)
+	// voiceproactiveupdateDescProjectSlug is the schema descriptor for project_slug field.
+	voiceproactiveupdateDescProjectSlug := voiceproactiveupdateFields[8].Descriptor()
+	// voiceproactiveupdate.ProjectSlugValidator is a validator for the "project_slug" field. It is called by the builders before save.
+	voiceproactiveupdate.ProjectSlugValidator = voiceproactiveupdateDescProjectSlug.Validators[0].(func(string) error)
+	// voiceproactiveupdateDescTopic is the schema descriptor for topic field.
+	voiceproactiveupdateDescTopic := voiceproactiveupdateFields[10].Descriptor()
+	// voiceproactiveupdate.DefaultTopic holds the default value on creation for the topic field.
+	voiceproactiveupdate.DefaultTopic = voiceproactiveupdateDescTopic.Default.(string)
+	// voiceproactiveupdate.TopicValidator is a validator for the "topic" field. It is called by the builders before save.
+	voiceproactiveupdate.TopicValidator = voiceproactiveupdateDescTopic.Validators[0].(func(string) error)
+	// voiceproactiveupdateDescTopicRevision is the schema descriptor for topic_revision field.
+	voiceproactiveupdateDescTopicRevision := voiceproactiveupdateFields[11].Descriptor()
+	// voiceproactiveupdate.DefaultTopicRevision holds the default value on creation for the topic_revision field.
+	voiceproactiveupdate.DefaultTopicRevision = voiceproactiveupdateDescTopicRevision.Default.(int64)
+	// voiceproactiveupdateDescSummary is the schema descriptor for summary field.
+	voiceproactiveupdateDescSummary := voiceproactiveupdateFields[13].Descriptor()
+	// voiceproactiveupdate.SummaryValidator is a validator for the "summary" field. It is called by the builders before save.
+	voiceproactiveupdate.SummaryValidator = voiceproactiveupdateDescSummary.Validators[0].(func(string) error)
+	// voiceproactiveupdateDescIdempotencyKey is the schema descriptor for idempotency_key field.
+	voiceproactiveupdateDescIdempotencyKey := voiceproactiveupdateFields[15].Descriptor()
+	// voiceproactiveupdate.IdempotencyKeyValidator is a validator for the "idempotency_key" field. It is called by the builders before save.
+	voiceproactiveupdate.IdempotencyKeyValidator = voiceproactiveupdateDescIdempotencyKey.Validators[0].(func(string) error)
+	// voiceproactiveupdateDescSnoozeNextSession is the schema descriptor for snooze_next_session field.
+	voiceproactiveupdateDescSnoozeNextSession := voiceproactiveupdateFields[19].Descriptor()
+	// voiceproactiveupdate.DefaultSnoozeNextSession holds the default value on creation for the snooze_next_session field.
+	voiceproactiveupdate.DefaultSnoozeNextSession = voiceproactiveupdateDescSnoozeNextSession.Default.(bool)
+	// voiceproactiveupdateDescClaimedLeaseGen is the schema descriptor for claimed_lease_gen field.
+	voiceproactiveupdateDescClaimedLeaseGen := voiceproactiveupdateFields[22].Descriptor()
+	// voiceproactiveupdate.DefaultClaimedLeaseGen holds the default value on creation for the claimed_lease_gen field.
+	voiceproactiveupdate.DefaultClaimedLeaseGen = voiceproactiveupdateDescClaimedLeaseGen.Default.(int64)
+	// voiceproactiveupdateDescCursorSeq is the schema descriptor for cursor_seq field.
+	voiceproactiveupdateDescCursorSeq := voiceproactiveupdateFields[24].Descriptor()
+	// voiceproactiveupdate.DefaultCursorSeq holds the default value on creation for the cursor_seq field.
+	voiceproactiveupdate.DefaultCursorSeq = voiceproactiveupdateDescCursorSeq.Default.(int64)
+	// voiceproactiveupdateDescRevision is the schema descriptor for revision field.
+	voiceproactiveupdateDescRevision := voiceproactiveupdateFields[25].Descriptor()
+	// voiceproactiveupdate.DefaultRevision holds the default value on creation for the revision field.
+	voiceproactiveupdate.DefaultRevision = voiceproactiveupdateDescRevision.Default.(int64)
+	// voiceproactiveupdateDescCreatedAt is the schema descriptor for created_at field.
+	voiceproactiveupdateDescCreatedAt := voiceproactiveupdateFields[26].Descriptor()
+	// voiceproactiveupdate.DefaultCreatedAt holds the default value on creation for the created_at field.
+	voiceproactiveupdate.DefaultCreatedAt = voiceproactiveupdateDescCreatedAt.Default.(func() time.Time)
+	// voiceproactiveupdateDescUpdatedAt is the schema descriptor for updated_at field.
+	voiceproactiveupdateDescUpdatedAt := voiceproactiveupdateFields[27].Descriptor()
+	// voiceproactiveupdate.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	voiceproactiveupdate.DefaultUpdatedAt = voiceproactiveupdateDescUpdatedAt.Default.(func() time.Time)
+	// voiceproactiveupdateDescExpiresAt is the schema descriptor for expires_at field.
+	voiceproactiveupdateDescExpiresAt := voiceproactiveupdateFields[28].Descriptor()
+	// voiceproactiveupdate.DefaultExpiresAt holds the default value on creation for the expires_at field.
+	voiceproactiveupdate.DefaultExpiresAt = voiceproactiveupdateDescExpiresAt.Default.(func() time.Time)
+	// voiceproactiveupdateDescID is the schema descriptor for id field.
+	voiceproactiveupdateDescID := voiceproactiveupdateFields[0].Descriptor()
+	// voiceproactiveupdate.DefaultID holds the default value on creation for the id field.
+	voiceproactiveupdate.DefaultID = voiceproactiveupdateDescID.Default.(func() uuid.UUID)
 	voicesendintentFields := schema.VoiceSendIntent{}.Fields()
 	_ = voicesendintentFields
 	// voicesendintentDescRequestID is the schema descriptor for request_id field.

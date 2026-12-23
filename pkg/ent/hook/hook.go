@@ -1881,6 +1881,18 @@ func (f VoiceContinuationFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.VoiceContinuationMutation", m)
 }
 
+// The VoiceDevicePermissionFunc type is an adapter to allow the use of ordinary
+// function as VoiceDevicePermission mutator.
+type VoiceDevicePermissionFunc func(context.Context, *ent.VoiceDevicePermissionMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f VoiceDevicePermissionFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.VoiceDevicePermissionMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.VoiceDevicePermissionMutation", m)
+}
+
 // The VoicePlaybackAttemptFunc type is an adapter to allow the use of ordinary
 // function as VoicePlaybackAttempt mutator.
 type VoicePlaybackAttemptFunc func(context.Context, *ent.VoicePlaybackAttemptMutation) (ent.Value, error)
@@ -1903,6 +1915,42 @@ func (f VoicePlaybackLeaseFunc) Mutate(ctx context.Context, m ent.Mutation) (ent
 		return f(ctx, mv)
 	}
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.VoicePlaybackLeaseMutation", m)
+}
+
+// The VoiceProactivePreferenceFunc type is an adapter to allow the use of ordinary
+// function as VoiceProactivePreference mutator.
+type VoiceProactivePreferenceFunc func(context.Context, *ent.VoiceProactivePreferenceMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f VoiceProactivePreferenceFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.VoiceProactivePreferenceMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.VoiceProactivePreferenceMutation", m)
+}
+
+// The VoiceProactiveRateEventFunc type is an adapter to allow the use of ordinary
+// function as VoiceProactiveRateEvent mutator.
+type VoiceProactiveRateEventFunc func(context.Context, *ent.VoiceProactiveRateEventMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f VoiceProactiveRateEventFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.VoiceProactiveRateEventMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.VoiceProactiveRateEventMutation", m)
+}
+
+// The VoiceProactiveUpdateFunc type is an adapter to allow the use of ordinary
+// function as VoiceProactiveUpdate mutator.
+type VoiceProactiveUpdateFunc func(context.Context, *ent.VoiceProactiveUpdateMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f VoiceProactiveUpdateFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.VoiceProactiveUpdateMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.VoiceProactiveUpdateMutation", m)
 }
 
 // The VoiceSendIntentFunc type is an adapter to allow the use of ordinary

@@ -474,11 +474,23 @@ type UserTerminalWorkspace func(*sql.Selector)
 // VoiceContinuation is the predicate function for voicecontinuation builders.
 type VoiceContinuation func(*sql.Selector)
 
+// VoiceDevicePermission is the predicate function for voicedevicepermission builders.
+type VoiceDevicePermission func(*sql.Selector)
+
 // VoicePlaybackAttempt is the predicate function for voiceplaybackattempt builders.
 type VoicePlaybackAttempt func(*sql.Selector)
 
 // VoicePlaybackLease is the predicate function for voiceplaybacklease builders.
 type VoicePlaybackLease func(*sql.Selector)
+
+// VoiceProactivePreference is the predicate function for voiceproactivepreference builders.
+type VoiceProactivePreference func(*sql.Selector)
+
+// VoiceProactiveRateEvent is the predicate function for voiceproactiverateevent builders.
+type VoiceProactiveRateEvent func(*sql.Selector)
+
+// VoiceProactiveUpdate is the predicate function for voiceproactiveupdate builders.
+type VoiceProactiveUpdate func(*sql.Selector)
 
 // VoiceSendIntent is the predicate function for voicesendintent builders.
 type VoiceSendIntent func(*sql.Selector)

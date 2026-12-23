@@ -64,6 +64,13 @@ var msgWait string
 var msgWaitEnabled bool
 var msgWaitDuration time.Duration
 var msgWaitCtx context.Context
+var msgProactiveKind string
+var msgProactiveTopic string
+var msgProactiveState string
+var msgProactivePrevRev int64
+var msgProactiveSummary string
+var msgProactiveDecisionID string
+var msgProactiveIdempotencyKey string
 
 func activeMessageWaitContext() context.Context {
 	if msgWaitCtx != nil {
@@ -298,6 +305,13 @@ per key with its version (and replaced version when --update replaces a pending
 request). With --format json the output is the Hub's full send result. Use
 scion secret request list and scion secret request withdraw to inspect or
 retire open requests.
+
+Proactive Voice updates (voice-delegate:<user-id>, from an agent to an opted-in
+human user; requires hub.voice_mode) record a structured update card without
+requiring a prior Voice exchange. Use --proactive-kind (blocker|completion|decision),
+optional --proactive-topic, --proactive-state (open|resolved|superseded),
+--proactive-prev-revision, --proactive-summary (<=180 chars; defaults to body),
+--proactive-decision-id (required for decision), and --proactive-idempotency-key.
 
 Exit codes:
   0  Sent (or delivered when --wait is used). For a group, every recipient was
@@ -1283,6 +1297,30 @@ func sendOutboundMessageViaHub(hubCtx *HubContext, userRecipient string, message
 	applyDecisionsToOutbound(outMsg)
 	applySecretRequestsToOutbound(outMsg)
 	applyCommandRequestToOutbound(outMsg)
+	if strings.HasPrefix(userRecipient, "voice-delegate:") || msgProactiveKind != "" {
+		outMsg.Type = ""
+		summary := strings.TrimSpace(msgProactiveSummary)
+		if summary == "" {
+			summary = strings.TrimSpace(message)
+		}
+		state := strings.TrimSpace(msgProactiveState)
+		if state == "" {
+			state = "open"
+		}
+		upd := &hubclient.ProactiveUpdateInput{
+			Kind:           strings.TrimSpace(msgProactiveKind),
+			Topic:          strings.TrimSpace(msgProactiveTopic),
+			State:          state,
+			Summary:        summary,
+			DecisionID:     strings.TrimSpace(msgProactiveDecisionID),
+			IdempotencyKey: strings.TrimSpace(msgProactiveIdempotencyKey),
+		}
+		if msgProactivePrevRev > 0 {
+			v := msgProactivePrevRev
+			upd.PreviousRevision = &v
+		}
+		outMsg.Update = upd
+	}
 
 	attachmentIDs, sendCtx, sendCancel, err := uploadThenSendContext(context.Background())
 	if err != nil {
@@ -1428,6 +1466,8 @@ func parseRecipientArg(recipient string) (recipientArg, error) {
 			return recipientArg{}, newUsageError("invalid group recipient: %w", err)
 		}
 		return recipientArg{group: parsed}, nil
+	} else if strings.HasPrefix(recipient, "voice-delegate:") {
+		return recipientArg{userRecipient: recipient}, nil
 	} else if strings.HasPrefix(recipient, "user:") {
 		return recipientArg{userRecipient: recipient}, nil
 	} else if strings.Contains(recipient, "@") && !strings.HasPrefix(recipient, "agent:") {
@@ -2386,6 +2426,13 @@ func init() {
 	messageCmd.Flags().BoolVar(&msgCommandShareOutput, "share-output", false, "With --command-request: ask the approver to share a redacted <= 4 KiB output tail back on completion")
 	messageCmd.Flags().StringVar(&msgCommandApprover, "approver", "", "With --command-request: named human approver (e.g. @alice@example.com); required when targeting a group conversation or thread (defaults to the human participant in a 1:1 DM)")
 	messageCmd.Flags().BoolVar(&msgDecisionsUpdate, "update", false, "With --decisions/--decisions-file or --secret-request/--secret-request-file: replace items whose keys already exist (a new version each); without it, reusing an id or pending key is refused. To revise an unanswered set on one card, resend all still-pending keys of that set. To retire without a replacement, use 'scion decisions withdraw' or 'scion secret request withdraw'")
+	messageCmd.Flags().StringVar(&msgProactiveKind, "proactive-kind", "", "With voice-delegate:<user-id>: proactive update category (blocker, completion, or decision)")
+	messageCmd.Flags().StringVar(&msgProactiveTopic, "proactive-topic", "", "With voice-delegate:<user-id>: optional topic key for monotonic revisions")
+	messageCmd.Flags().StringVar(&msgProactiveState, "proactive-state", "open", "With voice-delegate:<user-id>: topic lifecycle state (open, resolved, or superseded)")
+	messageCmd.Flags().Int64Var(&msgProactivePrevRev, "proactive-prev-revision", 0, "With voice-delegate:<user-id>: expected previous topic revision when updating an existing topic")
+	messageCmd.Flags().StringVar(&msgProactiveSummary, "proactive-summary", "", "With voice-delegate:<user-id>: concise <=180-char summary (defaults to message body)")
+	messageCmd.Flags().StringVar(&msgProactiveDecisionID, "proactive-decision-id", "", "With voice-delegate:<user-id> --proactive-kind decision: UUID of the pending decision")
+	messageCmd.Flags().StringVar(&msgProactiveIdempotencyKey, "proactive-idempotency-key", "", "With voice-delegate:<user-id>: optional caller idempotency key")
 
 	// Removed flags — kept (hidden) only so their use gets actionable
 	// guidance instead of an unknown-flag error. See Args and RunE.

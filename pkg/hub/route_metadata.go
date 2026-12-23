@@ -598,6 +598,30 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "GET /api/v1/voice/voices", RouteID: "voice.voices.list",
 		Classification: RouteAuthenticated,
 	},
+	"GET /api/v1/voice/proactive/preferences": {
+		Pattern: "GET /api/v1/voice/proactive/preferences", RouteID: "voice.proactive.preferences.get",
+		Classification: RouteAuthenticated,
+	},
+	"PUT /api/v1/voice/proactive/preferences": {
+		Pattern: "PUT /api/v1/voice/proactive/preferences", RouteID: "voice.proactive.preferences.put",
+		Classification: RouteAuthenticated,
+	},
+	"GET /api/v1/voice/proactive/devices/{installationId}": {
+		Pattern: "GET /api/v1/voice/proactive/devices/{installationId}", RouteID: "voice.proactive.devices.get",
+		Classification: RouteAuthenticated,
+	},
+	"PUT /api/v1/voice/proactive/devices/{installationId}": {
+		Pattern: "PUT /api/v1/voice/proactive/devices/{installationId}", RouteID: "voice.proactive.devices.put",
+		Classification: RouteAuthenticated,
+	},
+	"GET /api/v1/voice/updates": {
+		Pattern: "GET /api/v1/voice/updates", RouteID: "voice.updates.list",
+		Classification: RouteAuthenticated,
+	},
+	"POST /api/v1/voice/updates/{id}/action": {
+		Pattern: "POST /api/v1/voice/updates/{id}/action", RouteID: "voice.updates.action",
+		Classification: RouteAuthenticated,
+	},
 
 	"/api/v1/agents/": {
 		Pattern: "/api/v1/agents/", RouteID: "agents.byId",

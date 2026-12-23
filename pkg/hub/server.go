@@ -10120,10 +10120,17 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/v1/jira/service-accounts/{id}", s.guarded("DELETE /api/v1/jira/service-accounts/{id}", s.requireExperiment(experiments.JiraIntegration, s.handleDeleteJiraServiceAccount)))
 	s.mux.HandleFunc("POST /api/v1/jira/service-accounts/{id}/verify", s.guarded("POST /api/v1/jira/service-accounts/{id}/verify", s.requireExperiment(experiments.JiraIntegration, s.handleVerifyJiraServiceAccount)))
 
-	// Voice Mode shared WebSocket endpoint (ptone/scion#12199) and user preset voice catalog (ptone/scion#12373).
+	// Voice Mode shared WebSocket endpoint (ptone/scion#12199), user preset voice catalog (ptone/scion#12373),
+	// and proactive updates human APIs (ptone/scion#12549).
 	// Gated behind hub.voice_mode; returns 404 when disabled.
 	s.mux.HandleFunc("/api/v1/voice/ws", s.guarded("/api/v1/voice/ws", s.requireExperiment(experiments.VoiceMode, s.handleVoiceWS)))
 	s.mux.HandleFunc("GET /api/v1/voice/voices", s.guarded("GET /api/v1/voice/voices", s.requireExperiment(experiments.VoiceMode, s.handleUserVoiceCatalog)))
+	s.mux.HandleFunc("GET /api/v1/voice/proactive/preferences", s.guarded("GET /api/v1/voice/proactive/preferences", s.requireExperiment(experiments.VoiceMode, s.handleVoiceProactivePreferences)))
+	s.mux.HandleFunc("PUT /api/v1/voice/proactive/preferences", s.guarded("PUT /api/v1/voice/proactive/preferences", s.requireExperiment(experiments.VoiceMode, s.handleVoiceProactivePreferences)))
+	s.mux.HandleFunc("GET /api/v1/voice/proactive/devices/{installationId}", s.guarded("GET /api/v1/voice/proactive/devices/{installationId}", s.requireExperiment(experiments.VoiceMode, s.handleVoiceProactiveDevice)))
+	s.mux.HandleFunc("PUT /api/v1/voice/proactive/devices/{installationId}", s.guarded("PUT /api/v1/voice/proactive/devices/{installationId}", s.requireExperiment(experiments.VoiceMode, s.handleVoiceProactiveDevice)))
+	s.mux.HandleFunc("GET /api/v1/voice/updates", s.guarded("GET /api/v1/voice/updates", s.requireExperiment(experiments.VoiceMode, s.handleVoiceUpdatesList)))
+	s.mux.HandleFunc("POST /api/v1/voice/updates/{id}/action", s.guarded("POST /api/v1/voice/updates/{id}/action", s.requireExperiment(experiments.VoiceMode, s.handleVoiceUpdateAction)))
 
 	// Voice Mode Hub-admin provider configuration (ptone/scion#12328) & preset voice catalog (ptone/scion#12373).
 	// Reads require hub.config.read; writes require hub.config.update + interactive session.

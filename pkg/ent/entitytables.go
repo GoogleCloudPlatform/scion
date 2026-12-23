@@ -159,8 +159,12 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicecontinuation"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicedevicepermission"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybackattempt"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybacklease"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactivepreference"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactiverateevent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactiveupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicesendintent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/webhookendpoint"
 )
@@ -1114,6 +1118,12 @@ var EntityTables = []EntityTable{
 		Columns: voicecontinuation.Columns,
 	},
 	{
+		Client:  "VoiceDevicePermission",
+		Table:   voicedevicepermission.Table,
+		PK:      voicedevicepermission.FieldID,
+		Columns: voicedevicepermission.Columns,
+	},
+	{
 		Client:  "VoicePlaybackAttempt",
 		Table:   voiceplaybackattempt.Table,
 		PK:      voiceplaybackattempt.FieldID,
@@ -1124,6 +1134,24 @@ var EntityTables = []EntityTable{
 		Table:   voiceplaybacklease.Table,
 		PK:      voiceplaybacklease.FieldID,
 		Columns: voiceplaybacklease.Columns,
+	},
+	{
+		Client:  "VoiceProactivePreference",
+		Table:   voiceproactivepreference.Table,
+		PK:      voiceproactivepreference.FieldID,
+		Columns: voiceproactivepreference.Columns,
+	},
+	{
+		Client:  "VoiceProactiveRateEvent",
+		Table:   voiceproactiverateevent.Table,
+		PK:      voiceproactiverateevent.FieldID,
+		Columns: voiceproactiverateevent.Columns,
+	},
+	{
+		Client:  "VoiceProactiveUpdate",
+		Table:   voiceproactiveupdate.Table,
+		PK:      voiceproactiveupdate.FieldID,
+		Columns: voiceproactiveupdate.Columns,
 	},
 	{
 		Client:  "VoiceSendIntent",

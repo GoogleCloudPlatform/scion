@@ -131,6 +131,7 @@ func agentRouteCases() []agentRouteCase {
 		byID(post, "/refresh-token", AgentRouteActionRefreshToken, opAgentTokenRefresh, none),
 		byID(post, "/jira-token", AgentRouteActionJiraToken, opAgentTokenRefresh, none),
 		byID(post, "/outbound-message", AgentRouteActionOutbound, opAgentOutboundMessage, none),
+		byID(post, "/proactive-eligibility", AgentRouteActionProactiveEligibility, opAgentProactiveEligibility, none),
 		byID(post, "/metrics", AgentRouteActionMetrics, opAgentMetricsReport, none),
 		byID(get, "/usage", AgentRouteUsage, opAgentUsageRead, none),
 		byID(post, "/usage/events", AgentRouteUsageEvents, opAgentUsageIngest, none),

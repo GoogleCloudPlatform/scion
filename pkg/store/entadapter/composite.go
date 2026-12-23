@@ -216,6 +216,15 @@ type CompositeStore struct {
 	relayRole string
 }
 
+// VoiceProactive returns the narrow Ent-backed store for Voice Mode proactive
+// updates (ptone/scion#12549). Bound to the same underlying *ent.Client (or
+// transactional client inside WithTx) without adding methods to store.Store.
+func (c *CompositeStore) VoiceProactive() *VoiceProactiveStore {
+	s := NewVoiceProactiveStore(c.client)
+	s.inTx = c.inTx
+	return s
+}
+
 // SetRelayRole configures an optional PostgreSQL role name (from
 // server.database.relay_role) that Migrate grants least-privilege conduit
 // relay permissions to immediately after entc.AutoMigrate completes. Hub
