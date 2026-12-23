@@ -123,7 +123,7 @@ func (s *Session) AdmitCardAction(msg CardActionMessage) (admitted bool, err err
 		rec.Dismissed = true
 		s.removePendingLocked(msg.MessageID)
 		if s.pendingCardPlay != nil && s.pendingCardPlay.MessageID == msg.MessageID {
-			s.pendingCardPlay = nil
+			s.dropPendingCardPlayLocked("superseded")
 		}
 		if s.activeCardPlay != nil && s.activeCardPlay.MessageID == msg.MessageID {
 			s.cancelInFlightSynthLocked()
@@ -219,6 +219,10 @@ func (s *Session) AdmitCardAction(msg CardActionMessage) (admitted bool, err err
 			ManualPlay:        true,
 		})
 
+		// Any previously queued pending card play for another card is
+		// superseded before replacing the single pending slot.
+		s.dropPendingCardPlayLocked("superseded")
+
 		// Switching cards or starting a new play: cancel any prior synthesis
 		// and route interruption of any live playback through the single stop
 		// helper.
@@ -286,6 +290,16 @@ func (s *Session) popPendingCardPlay(ctx context.Context, token uint64) *Pending
 		p := s.pendingCardPlay
 		s.pendingCardPlay = nil
 		if !s.connected || !s.reconciled || p.Epoch != s.epoch {
+			outcome := "superseded"
+			if !s.connected || !s.reconciled {
+				outcome = "disconnected"
+			}
+			s.emitReplyDiagLocked(ReplyDiagEvent{
+				Stage:      "reply.play_terminal",
+				Outcome:    outcome,
+				MessageID:  p.MessageID,
+				ManualPlay: true,
+			})
 			continue
 		}
 		s.activeCardPlay = p
@@ -332,21 +346,58 @@ func (s *Session) runCardPlay(ctx context.Context, p *PendingCardPlay, gate Card
 	defer s.mu.Unlock()
 
 	if !s.connected || !s.reconciled || s.epoch != p.Epoch {
+		outcome := "superseded"
+		if !s.connected || !s.reconciled {
+			outcome = "disconnected"
+		}
+		s.emitReplyDiagLocked(ReplyDiagEvent{
+			Stage:      "reply.play_terminal",
+			Outcome:    outcome,
+			MessageID:  p.MessageID,
+			ManualPlay: true,
+		})
 		return nil
 	}
 	rec, ok := s.replies[p.MessageID]
 	if !ok || rec.Dismissed {
+		s.emitReplyDiagLocked(ReplyDiagEvent{
+			Stage:             "reply.play_terminal",
+			Outcome:           "superseded",
+			MessageID:         p.MessageID,
+			PlayRefusalReason: "reply_not_found",
+			ManualPlay:        true,
+		})
 		return nil
 	}
-	if !s.canEmitAudioLocked() || s.activePlayback != nil || s.activeSynthID != 0 {
-		return nil
+	if !s.canEmitAudioLocked() {
+		if s.talking || s.activeInput != nil {
+			s.emitCardPlayErrorLocked(ErrCodeInvalidMessage, ErrorStageCardPlayCaptureActive, "cannot play selected card while input capture is active", p.MessageID, p.AttemptID)
+		} else {
+			s.emitCardPlayErrorLocked(ErrCodeInvalidMessage, ErrorStageCardPlayAway, "cannot play selected card while user is away", p.MessageID, p.AttemptID)
+		}
+	} else if s.activePlayback != nil || s.activeSynthID != 0 {
+		s.emitCardPlayErrorLocked(ErrCodeInvalidMessage, ErrorStageCardPlayBusy, "card playback already in progress", p.MessageID, p.AttemptID)
 	}
 	s.playReplyWithCueLocked(ctx, rec, "", p.AttemptID, true)
 	return nil
 }
 
-func (s *Session) clearCardPlayLocked() {
+func (s *Session) dropPendingCardPlayLocked(outcome string) {
+	if s.pendingCardPlay == nil {
+		return
+	}
+	dropped := s.pendingCardPlay
 	s.pendingCardPlay = nil
+	s.emitReplyDiagLocked(ReplyDiagEvent{
+		Stage:      "reply.play_terminal",
+		Outcome:    outcome,
+		MessageID:  dropped.MessageID,
+		ManualPlay: true,
+	})
+}
+
+func (s *Session) clearCardPlayLocked(outcome string) {
+	s.dropPendingCardPlayLocked(outcome)
 	s.activeCardPlay = nil
 }
 

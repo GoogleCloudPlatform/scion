@@ -681,3 +681,108 @@ func assertCardPlayError(t *testing.T, items []OutboundItem, wantCode ErrorCode,
 	}
 	t.Fatalf("no session.error found; want code=%q stage=%q msg=%q attempt=%q", wantCode, wantStage, wantMsgID, wantAttemptID)
 }
+
+func TestCardPlay_PendingDropEmitsTerminalDiag(t *testing.T) {
+	prov := newControllableSynthProvider()
+	sess, ep := newCardPlaySession(t, prov, true)
+
+	// Seed 3 speech_failed cards so none auto-play.
+	prov.setFailNext(6)
+	for _, id := range []string{"m_1", "m_2", "m_3"} {
+		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+			MessageID: id, Sender: "build-red", Project: "red", Summary: "Pending drop " + id, FrameCount: 2,
+		}); err != nil {
+			t.Fatalf("DeliverDelayedReply(%s): %v", id, err)
+		}
+	}
+	sess.DrainOutboundOrdered()
+	prov.setFailNext(0)
+
+	var diagMu sync.Mutex
+	var events []ReplyDiagEvent
+	unreg := sess.SetOnReplyDiag(func(ev ReplyDiagEvent) {
+		diagMu.Lock()
+		events = append(events, ev)
+		diagMu.Unlock()
+	})
+	defer unreg()
+
+	popTerminals := func(msgID string) []string {
+		diagMu.Lock()
+		defer diagMu.Unlock()
+		var out []string
+		for _, ev := range events {
+			if ev.ManualPlay && ev.Stage == "reply.play_terminal" && ev.MessageID == msgID {
+				out = append(out, ev.Outcome)
+			}
+		}
+		events = nil
+		return out
+	}
+
+	admit := func(msgID, attemptID string) {
+		t.Helper()
+		ok, err := sess.AdmitCardAction(CardActionMessage{
+			V: ProtocolVersion, Type: TypeCardAction, Epoch: ep,
+			MessageID: msgID, Action: CardActionSelected, AttemptID: attemptID,
+		})
+		if err != nil || !ok {
+			t.Fatalf("AdmitCardAction(%s): ok=%v err=%v", msgID, ok, err)
+		}
+	}
+
+	// 1. Overwritten by selecting a different card while still pending.
+	admit("m_1", "pa-1")
+	admit("m_2", "pa-2")
+	if got := popTerminals("m_1"); len(got) != 1 || got[0] != "superseded" {
+		t.Fatalf("overwrite pending m_1 terminals = %v, want [superseded]", got)
+	}
+
+	// 2. Dropped by HandleInputStart while still pending.
+	if err := sess.HandleInputStart(InputStartMessage{
+		V: ProtocolVersion, Type: TypeInputStart, Epoch: ep,
+		UtteranceID: "utt-drop", StreamID: 1, Trigger: TriggerPTT, Audio: DefaultAudioFormat(),
+	}, "req-drop", ""); err != nil {
+		t.Fatalf("HandleInputStart: %v", err)
+	}
+	if got := popTerminals("m_2"); len(got) != 1 || got[0] != "superseded" {
+		t.Fatalf("input.start pending m_2 terminals = %v, want [superseded]", got)
+	}
+	_ = sess.HandleInputEnd(context.Background(), InputEndMessage{
+		V: ProtocolVersion, Type: TypeInputEnd, Epoch: ep,
+		UtteranceID: "utt-drop", StreamID: 1, Disposition: InputDispositionDiscard, Reason: InputEndCancel,
+	})
+
+	// 3. Dropped by PresenceAway while still pending.
+	admit("m_2", "pa-3")
+	if err := sess.HandleActivityUpdate(context.Background(), ActivityUpdateMessage{
+		V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: ep, Presence: PresenceAway,
+	}); err != nil {
+		t.Fatalf("PresenceAway: %v", err)
+	}
+	if got := popTerminals("m_2"); len(got) != 1 || got[0] != "superseded" {
+		t.Fatalf("away pending m_2 terminals = %v, want [superseded]", got)
+	}
+	_ = sess.HandleActivityUpdate(context.Background(), ActivityUpdateMessage{
+		V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: ep, Presence: PresenceActive,
+	})
+
+	// 4. Dropped by CardActionDismissed while still pending.
+	admit("m_3", "pa-4")
+	if _, err := sess.AdmitCardAction(CardActionMessage{
+		V: ProtocolVersion, Type: TypeCardAction, Epoch: ep,
+		MessageID: "m_3", Action: CardActionDismissed,
+	}); err != nil {
+		t.Fatalf("dismiss m_3: %v", err)
+	}
+	if got := popTerminals("m_3"); len(got) != 1 || got[0] != "superseded" {
+		t.Fatalf("dismiss pending m_3 terminals = %v, want [superseded]", got)
+	}
+
+	// 5. Dropped by Disconnect while still pending.
+	admit("m_1", "pa-5")
+	sess.Disconnect()
+	if got := popTerminals("m_1"); len(got) != 1 || got[0] != "disconnected" {
+		t.Fatalf("disconnect pending m_1 terminals = %v, want [disconnected]", got)
+	}
+}

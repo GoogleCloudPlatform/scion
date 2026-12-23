@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -542,4 +543,155 @@ func TestIntegration_CardPlay_LegacyPeerStrictDecoder(t *testing.T) {
 		}
 	}
 	t.Fatal("timed out waiting for legacy forbidden session.error")
+}
+
+func TestHandler_CardPlayDiag_PendingDropsAndDuplicateTapNoLeak(t *testing.T) {
+	deps := newFakeDeps()
+	var logBuf syncBuffer
+	deps.logger = slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	prov := newGatedSynthProvider()
+	disp := newGatedDispatcher()
+
+	var sessMu sync.Mutex
+	var liveSess *voiceproto.Session
+
+	cfg := DefaultConfig()
+	cfg.SessionFactory = func(_ string, sc voiceproto.SessionConfig) *voiceproto.Session {
+		s := voiceproto.NewSession(prov, disp, sc)
+		sessMu.Lock()
+		liveSess = s
+		sessMu.Unlock()
+		return s
+	}
+
+	ts, _ := startTestServer(t, deps, cfg)
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL(ts), http.Header{"Authorization": []string{"Bearer user:alice"}})
+	require.NoError(t, err)
+
+	writeControl(t, conn, voiceproto.SessionHelloMessage{
+		V:            voiceproto.ProtocolVersion,
+		Type:         voiceproto.TypeSessionHello,
+		ClientKind:   voiceproto.ClientKindWeb,
+		Audio:        voiceproto.DefaultAudioFormat(),
+		Capabilities: []string{voiceproto.CapabilityPlayRetryV1, voiceproto.CapabilityDiagnosticsV1},
+	})
+	ready := readControl(t, conn).(voiceproto.SessionReadyMessage)
+	require.True(t, ready.PlayRetryV1)
+	require.True(t, ready.DiagV1)
+
+	sessMu.Lock()
+	sess := liveSess
+	sessMu.Unlock()
+	require.NotNil(t, sess)
+
+	// Seed 3 speech_failed cards.
+	for _, id := range []string{"m_da", "m_db", "m_dc"} {
+		prov.setFailRef(id, 1)
+		require.NoError(t, sess.DeliverDelayedReply(context.Background(), voiceproto.IncomingReply{
+			MessageID: id, Sender: "build-red", Project: "red", Summary: "Diag card " + id, FrameCount: 2,
+		}))
+	}
+	for len(prov.entered) > 0 {
+		<-prov.entered
+	}
+
+	// Drain socket in background.
+	readDone := make(chan struct{})
+	go func() {
+		defer close(readDone)
+		for {
+			if _, _, rerr := conn.ReadMessage(); rerr != nil {
+				return
+			}
+		}
+	}()
+
+	// 1. Hold m_da in synthesis.
+	releaseA := prov.holdRef("m_da")
+	writeControl(t, conn, voiceproto.CardActionMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeCardAction,
+		Epoch: ready.Epoch, MessageID: "m_da", Action: voiceproto.CardActionSelected, AttemptID: "pa-a1",
+	})
+	select {
+	case ref := <-prov.entered:
+		require.Equal(t, "m_da", ref)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for m_da synthesis")
+	}
+
+	// 2. Duplicate tap on m_da while active -> must get its own refused terminal without clobbering pa-a1.
+	writeControl(t, conn, voiceproto.CardActionMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeCardAction,
+		Epoch: ready.Epoch, MessageID: "m_da", Action: voiceproto.CardActionSelected, AttemptID: "pa-a2",
+	})
+
+	// 3. Queue m_db (cancels m_da, enters pending), then immediately queue m_dc (overwrites pending m_db),
+	//    then send input.start (drops pending m_dc) — wait for m_da cancel before releasing.
+	// Hold m_db and m_dc too so m_dc remains pending or active cleanly before disconnect.
+	releaseB := prov.holdRef("m_db")
+	defer releaseB()
+	writeControl(t, conn, voiceproto.CardActionMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeCardAction,
+		Epoch: ready.Epoch, MessageID: "m_db", Action: voiceproto.CardActionSelected, AttemptID: "pa-b1",
+	})
+	writeControl(t, conn, voiceproto.CardActionMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeCardAction,
+		Epoch: ready.Epoch, MessageID: "m_dc", Action: voiceproto.CardActionSelected, AttemptID: "pa-c1",
+	})
+	writeControl(t, conn, voiceproto.InputStartMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputStart,
+		Epoch: ready.Epoch, UtteranceID: "utt-diag-1", StreamID: 1,
+		Trigger: voiceproto.TriggerPTT, Audio: voiceproto.DefaultAudioFormat(),
+	})
+
+	select {
+	case <-prov.canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for m_da cancellation")
+	}
+	releaseA()
+
+	// Close WS and wait for handler teardown to complete so all disconnect terminals are flushed.
+	_ = conn.Close()
+	<-readDone
+
+	// Parse all voice.reply.event log records and verify EVERY play_action_written play_ref
+	// received EXACTLY ONE reply.play_terminal event.
+	require.Eventually(t, func() bool {
+		written := map[string]int{}
+		terminal := map[string]int{}
+		for _, line := range strings.Split(strings.TrimSpace(logBuf.String()), "\n") {
+			if line == "" {
+				continue
+			}
+			var rec map[string]any
+			if json.Unmarshal([]byte(line), &rec) != nil {
+				continue
+			}
+			if rec["msg"] != "voice.reply.event" {
+				continue
+			}
+			playRef, _ := rec["play_ref"].(string)
+			stage, _ := rec["stage"].(string)
+			if playRef == "" {
+				continue
+			}
+			if stage == string(DiagStageReplyPlayActionWritten) {
+				written[playRef]++
+			}
+			if stage == string(DiagStageReplyPlayTerminal) {
+				terminal[playRef]++
+			}
+		}
+		if len(written) != 4 {
+			return false
+		}
+		for ref := range written {
+			if terminal[ref] != 1 {
+				return false
+			}
+		}
+		return true
+	}, 2*time.Second, 20*time.Millisecond, "every play_action_written play_ref must have exactly one reply.play_terminal; logs:\n%s", logBuf.String())
 }

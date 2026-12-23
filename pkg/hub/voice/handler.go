@@ -648,7 +648,6 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	var workerWG sync.WaitGroup
 	cleanClose := false
 	defer func() {
-		unregisterReplyDiag()
 		unregisterOutbound()
 		cancelConn()
 		replyWakeUnsub()
@@ -656,10 +655,12 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		workerWG.Wait()
 		stillOwner := h.registry.Detach(rec.SessionID, handle)
 		if evictOnExit.Load() {
+			rec.Session.Disconnect()
 			h.registry.Evict(rec.SessionID)
 		} else if stillOwner && !cleanClose {
 			rec.Session.Disconnect()
 		}
+		unregisterReplyDiag()
 		_ = conn.Close()
 		h.logger().Info("voice session closed",
 			"session_id", rec.SessionID,
@@ -774,16 +775,38 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	go func() {
 		defer workerWG.Done()
 		execGate := func(ctx context.Context, p *voiceproto.PendingCardPlay) error {
+			playReplyRef := rec.EnsureReplyRef(p.MessageID)
+			playLinkedTurnRef := rec.LinkedTurnRefForReply(p.MessageID)
 			if res := h.deps.RecheckStanding(ctx, snap); res != StandingAllowed {
+				playRef, _ := diag.EndPlay(p.MessageID)
+				diag.LogReplyStage("voice.handler", DiagStageReplyPlayEligibility, DiagOutcomeRefused, DeliveryTriggerManualPlay, playReplyRef, playLinkedTurnRef, playRef,
+					"play_refusal_reason", string(PlayRefusalStandingDenied),
+				)
+				diag.LogReplyStage("voice.handler", DiagStageReplyPlayTerminal, DiagOutcomeRefused, DeliveryTriggerManualPlay, playReplyRef, playLinkedTurnRef, playRef,
+					"play_refusal_reason", string(PlayRefusalStandingDenied),
+					"reply_ack", string(ReplyAckOutcomeUnknown),
+				)
 				closeForStanding(p.Epoch, DiagStageWSClosed, res)
 				return errTurnStandingDenied
 			}
 			if rec.Session.Epoch() != p.Epoch {
+				playRef, _ := diag.EndPlay(p.MessageID)
+				diag.LogReplyStage("voice.handler", DiagStageReplyPlayTerminal, DiagOutcomeSuperseded, DeliveryTriggerManualPlay, playReplyRef, playLinkedTurnRef, playRef,
+					"reply_ack", string(ReplyAckOutcomeUnknown),
+				)
 				return errTurnEpochChanged
 			}
 			if _, senderAgentID, ok := rec.ReplyMeta(p.MessageID); ok && senderAgentID != "" {
 				if !h.deps.CheckReplyAccess(ctx, snap, senderAgentID) {
-					_ = writeText(h.cardPlayError(rec, p.Epoch, voiceproto.ErrCodeForbidden, voiceproto.ErrorStageCardPlayForbidden, "access to replying agent has been revoked", p.MessageID, p.AttemptID))
+					playRef, _ := diag.EndPlay(p.MessageID)
+					diag.LogReplyStage("voice.handler", DiagStageReplyPlayEligibility, DiagOutcomeRefused, DeliveryTriggerManualPlay, playReplyRef, playLinkedTurnRef, playRef,
+						"play_refusal_reason", string(PlayRefusalStandingDenied),
+					)
+					diag.LogReplyStage("voice.handler", DiagStageReplyPlayTerminal, DiagOutcomeRefused, DeliveryTriggerManualPlay, playReplyRef, playLinkedTurnRef, playRef,
+						"play_refusal_reason", string(PlayRefusalStandingDenied),
+						"reply_ack", string(ReplyAckOutcomeUnknown),
+					)
+					_ = writeRecoverableError(rec, h.cardPlayError(rec, p.Epoch, voiceproto.ErrCodeForbidden, voiceproto.ErrorStageCardPlayForbidden, "access to replying agent has been revoked", p.MessageID, p.AttemptID), playReplyRef)
 					return errCardPlayForbidden
 				}
 			}
@@ -794,7 +817,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			flushErr := flushOutbound(rec)
 			if p != nil {
 				playRef, termLogged := diag.EndPlay(p.MessageID)
-				if !termLogged {
+				if playRef != "" && !termLogged {
 					playReplyRef := rec.EnsureReplyRef(p.MessageID)
 					playLinkedTurnRef := rec.LinkedTurnRefForReply(p.MessageID)
 					diag.LogReplyStage("voice.handler", DiagStageReplyPlayTerminal, DiagOutcomeDisconnected, DeliveryTriggerManualPlay, playReplyRef, playLinkedTurnRef, playRef,
@@ -1085,6 +1108,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
 					return
 				}
+				startedDiagPlay := false
 				if m.Action == voiceproto.CardActionSelected {
 					if _, senderAgentID, ok := rec.ReplyMeta(m.MessageID); ok && senderAgentID != "" {
 						if !h.deps.CheckReplyAccess(connCtx, snap, senderAgentID) {
@@ -1099,13 +1123,17 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 							continue
 						}
 					}
-					diag.BeginPlay(m.MessageID, playRef)
+					if !diag.HasActivePlay(m.MessageID) {
+						diag.BeginPlay(m.MessageID, playRef)
+						startedDiagPlay = true
+					}
 				}
-				if _, err := rec.Session.AdmitCardAction(m); err != nil {
-					if m.Action == voiceproto.CardActionSelected {
-						_, termLogged := diag.EndPlay(m.MessageID)
-						if !termLogged && connCtx.Err() != nil {
-							diag.LogReplyStage("voice.handler", DiagStageReplyPlayTerminal, DiagOutcomeDisconnected, DeliveryTriggerManualPlay, playReplyRef, playLinkedTurnRef, playRef,
+				admitted, err := rec.Session.AdmitCardAction(m)
+				if err != nil {
+					if startedDiagPlay {
+						ref, termLogged := diag.EndPlay(m.MessageID)
+						if ref != "" && !termLogged && connCtx.Err() != nil {
+							diag.LogReplyStage("voice.handler", DiagStageReplyPlayTerminal, DiagOutcomeDisconnected, DeliveryTriggerManualPlay, playReplyRef, playLinkedTurnRef, ref,
 								"reply_ack", string(ReplyAckOutcomeUnknown),
 							)
 						}
@@ -1138,6 +1166,18 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				}
 				flushReplyAcks(rec)
 				if m.Action == voiceproto.CardActionSelected {
+					if !admitted {
+						if startedDiagPlay {
+							_, _ = diag.EndPlay(m.MessageID)
+						}
+						diag.LogReplyStage("voice.handler", DiagStageReplyPlayEligibility, DiagOutcomeRefused, DeliveryTriggerManualPlay, playReplyRef, playLinkedTurnRef, playRef,
+							"play_refusal_reason", string(PlayRefusalActiveSynth),
+						)
+						diag.LogReplyStage("voice.handler", DiagStageReplyPlayTerminal, DiagOutcomeRefused, DeliveryTriggerManualPlay, playReplyRef, playLinkedTurnRef, playRef,
+							"play_refusal_reason", string(PlayRefusalActiveSynth),
+							"reply_ack", string(ReplyAckOutcomeUnknown),
+						)
+					}
 					flushErr := flushOutbound(rec)
 					if flushErr != nil {
 						if !closedByServer.Load() {

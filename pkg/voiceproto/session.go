@@ -717,7 +717,7 @@ func (s *Session) Disconnect() {
 	s.pendingCues = nil
 	s.cancelInFlightTurnLocked()
 	s.cancelInFlightSynthLocked()
-	s.clearCardPlayLocked()
+	s.clearCardPlayLocked("disconnected")
 	s.clearActiveInputLocked()
 	s.clearTurnQueueLocked()
 	if s.activePlayback != nil {
@@ -753,7 +753,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	}
 	s.cancelInFlightTurnLocked()
 	s.cancelInFlightSynthLocked()
-	s.clearCardPlayLocked()
+	s.clearCardPlayLocked("superseded")
 	s.clearActiveInputLocked()
 	s.clearTurnQueueLocked()
 	s.admittedKeys = nil
@@ -915,7 +915,7 @@ func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMe
 		s.talking = false
 		// Away never cancels a committed turn: queued and running turns are
 		// untouched. It stops speech and gates output until the user returns.
-		s.pendingCardPlay = nil
+		s.dropPendingCardPlayLocked("superseded")
 		s.cancelInFlightSynthLocked()
 		s.stopActivePlaybackLocked(stopPlaybackOptions{
 			emitCancel:     true,
@@ -943,7 +943,7 @@ func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMe
 	case PresenceTalking:
 		// Talking inhibits playback without falsely confirming presence if away.
 		s.talking = true
-		s.pendingCardPlay = nil
+		s.dropPendingCardPlayLocked("superseded")
 		s.cancelInFlightSynthLocked()
 		return nil
 
@@ -991,7 +991,7 @@ func (s *Session) HandleInputStart(msg InputStartMessage, requestID string, tran
 	// If session.cancel already stopped the stream, this is a no-op.
 	// Committed turns are owned by the turn queue and the runner; a new input
 	// only supersedes speech output and any still-open uncommitted capture.
-	s.pendingCardPlay = nil
+	s.dropPendingCardPlayLocked("superseded")
 	s.cancelInFlightSynthLocked()
 	s.clearActiveInputLocked()
 	s.stopActivePlaybackLocked(stopPlaybackOptions{
@@ -1833,7 +1833,7 @@ func (s *Session) CheckIdleTimeoutOutcome() IdleTimeoutOutcome {
 
 	s.cancelInFlightTurnLocked()
 	s.cancelInFlightSynthLocked()
-	s.clearCardPlayLocked()
+	s.clearCardPlayLocked("disconnected")
 	s.clearActiveInputLocked()
 	s.clearTurnQueueLocked()
 	s.stopActivePlaybackLocked(stopPlaybackOptions{
@@ -1888,7 +1888,7 @@ func (s *Session) HandleClose(msg SessionCloseMessage) error {
 	}
 	s.cancelInFlightTurnLocked()
 	s.cancelInFlightSynthLocked()
-	s.clearCardPlayLocked()
+	s.clearCardPlayLocked("disconnected")
 	s.clearActiveInputLocked()
 	s.clearTurnQueueLocked()
 	s.stopActivePlaybackLocked(stopPlaybackOptions{
