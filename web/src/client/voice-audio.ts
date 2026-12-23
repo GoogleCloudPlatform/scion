@@ -120,7 +120,8 @@ export function classifyMediaError(err: unknown): VoiceAudioError {
 
 /** iOS Safari reports `interrupted` (not `suspended`) after audio-session interruptions. */
 function needsResume(ctx: AudioContext): boolean {
-  const state: AudioContextState | 'interrupted' = ctx.state as AudioContextState | 'interrupted';
+  // iOS Safari adds 'interrupted', which lib.dom's AudioContextState lacks.
+  const state: string = ctx.state;
   return state === 'suspended' || state === 'interrupted';
 }
 
