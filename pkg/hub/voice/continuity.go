@@ -109,6 +109,13 @@ func (h *continuityHooks) claimForDispatch(ctx context.Context, ownerUserID stri
 		AgentSlug:   req.TargetHint,
 		ProjectSlug: req.ProjectHint,
 	})
+	if err != nil {
+		h.log().Warn("voice dispatch intent claim failed",
+			"user_id", ownerUserID,
+			"request_id", req.RequestID,
+			"error", err,
+		)
+	}
 	return won, err
 }
 
