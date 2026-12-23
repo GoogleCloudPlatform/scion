@@ -354,6 +354,25 @@ func TestV2_DirectMessage_AgentWithoutCreatorIsRefused(t *testing.T) {
 	assert.Empty(t, delivered(), "unknown ownership fails closed")
 }
 
+// After an ownership transfer the former creator is no longer the owner.
+func TestV2_DirectMessage_FormerCreatorIsRefused(t *testing.T) {
+	t.Setenv(envDMOwnAgentsOnly, "true")
+	b, _, hub, delivered := dmTestBroker(t)
+	hub.agents["proj-1"] = []AgentInfo{{ID: "a-1", Slug: "coder", CreatedBy: "scion-456", OwnerID: "scion-777"}}
+
+	b.handleIncomingMessageV2(b.gen, dmText("@coder hi"))
+
+	assert.Empty(t, delivered())
+}
+
+func TestAgentOwnedBy_NoHubClient(t *testing.T) {
+	b := NewV2(slog.Default())
+	sender := &senderLink{mapping: &TelegramUserMapping{ScionUserID: "scion-456"}, principal: "user:alice@example.com"}
+	owned, err := b.agentOwnedBy(context.Background(), nil, sender, "proj-1", "coder")
+	assert.False(t, owned)
+	assert.ErrorIs(t, err, errHubNotConfigured)
+}
+
 func TestV2_DirectMessage_OwnerIDAlsoCounts(t *testing.T) {
 	t.Setenv(envDMOwnAgentsOnly, "true")
 	b, _, hub, delivered := dmTestBroker(t)

@@ -16,6 +16,8 @@ package telegram
 
 import (
 	"context"
+	"log/slog"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -119,4 +121,71 @@ func TestV2_GroupMentionOnly_ReplyToBotDelivered(t *testing.T) {
 	}
 	b.handleGroupMessage(b.gen, m)
 	assert.Equal(t, []string{"scion.project.proj-1.agent.reviewer.messages"}, delivered())
+}
+
+// A mid-sentence @agent is a body mention, not an address: with a default
+// agent configured it must not bring the default agent back.
+func TestV2_GroupMentionOnly_BodyMentionDoesNotRestoreDefault(t *testing.T) {
+	t.Setenv(envGroupMentionOnly, "true")
+	b, delivered := groupModeBroker(t)
+	b.handleGroupMessage(b.gen, groupMsg("what does @reviewer think?"))
+	for _, topic := range delivered() {
+		assert.NotEqual(t, "scion.project.proj-1.agent.coder.messages", topic, "the unmentioned default agent got the message")
+	}
+}
+
+// A sender whose link needs re-registering gets no reply to unaddressed
+// group text in mention-only mode: that text reaches no agent anyway.
+func TestV2_GroupMentionOnly_StaleLinkPlainTextNoReply(t *testing.T) {
+	t.Setenv(envGroupMentionOnly, "true")
+	tgSrv := newFakeTGServerV2(t)
+	hub := newFakeHubClient()
+	b := newTestBrokerV2WithHub(t, tgSrv, hub)
+	ctx := context.Background()
+	require.NoError(t, b.store.SaveUserMapping(ctx, &TelegramUserMapping{TelegramUserID: "456", ScionUserID: "scion-456", LinkedAt: time.Now().UTC()}))
+	require.NoError(t, b.store.SaveGroupLink(ctx, &GroupLink{
+		ChatID: -200, ProjectID: "proj-1", DefaultAgent: "coder", LinkedAt: time.Now().UTC(), Active: true,
+	}))
+	b.handleGroupMessage(b.gen, groupMsg("just chatting"))
+	assert.Empty(t, tgSrv.getSentMessages())
+}
+
+func TestV2_Configure_RoutingSettings(t *testing.T) {
+	tgSrv := newFakeTGServerV2(t)
+	t.Setenv(envGroupMentionOnly, "false")
+	t.Setenv(envDMOwnAgentsOnly, "true")
+	b := NewV2(slog.Default())
+	t.Cleanup(func() { b.Close() })
+	require.NoError(t, b.Configure(routingTestConfig(t, tgSrv, map[string]string{configKeyGroupMentionOnly: "true"})))
+	assert.True(t, b.gen.groupMentionOnly, "the config key wins over the environment")
+	assert.True(t, b.gen.dmOwnAgentsOnly, "the environment is the fallback")
+
+	for _, tc := range []struct{ key, env, value string }{
+		{configKeyGroupMentionOnly, "", "ture"},
+		{"", envDMOwnAgentsOnly, "yes"},
+	} {
+		bad := NewV2(slog.Default())
+		t.Cleanup(func() { bad.Close() })
+		extra := map[string]string{}
+		if tc.key != "" {
+			extra[tc.key] = tc.value
+		} else {
+			t.Setenv(tc.env, tc.value)
+		}
+		err := bad.Configure(routingTestConfig(t, tgSrv, extra))
+		require.Error(t, err, tc)
+		assert.Contains(t, err.Error(), tc.value)
+	}
+}
+
+func routingTestConfig(t *testing.T, tgSrv *fakeTGServerV2, extra map[string]string) map[string]string {
+	t.Helper()
+	cfg := map[string]string{
+		"bot_token": "test-token", "api_base_url": tgSrv.srv.URL, "hub_url": "http://hub.test",
+		"broker_id": "broker-test", "db_path": filepath.Join(t.TempDir(), "test.db"),
+	}
+	for k, v := range extra {
+		cfg[k] = v
+	}
+	return cfg
 }
