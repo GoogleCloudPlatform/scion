@@ -963,35 +963,28 @@ export class StateManager extends EventTarget {
     const { subject, data } = update;
     const parts = subject.split('.');
 
-    // User-scoped notifications and send-progress: user.{userId}.{notification|send-progress}.
-    // Kept outside user.{userId}.chat.> so older web bundles never treat
-    // send-progress as a chat-message refresh hint.
-    if (parts[0] === 'user' && parts.length === 3) {
-      if (parts[2] === 'notification') {
-        this.notifyWithData('notification-created', data);
+    // User-scoped notifications, send-progress, inbox, and voice.memory invalidations.
+    // Kept outside user.{userId}.chat.> so older web bundles never treat them
+    // as chat-message refresh hints.
+    if (parts[0] === 'user') {
+      if (parts.length === 3) {
+        const ev =
+          parts[2] === 'notification'
+            ? 'notification-created'
+            : parts[2] === 'send-progress'
+              ? 'chat-send-progress'
+              : parts[2] === 'inbox'
+                ? 'inbox-changed'
+                : null;
+        if (ev) {
+          this.notifyWithData(ev, data);
+          return;
+        }
+      }
+      if (parts.length === 4 && parts[2] === 'voice' && parts[3] === 'memory') {
+        this.notifyWithData('voice-memory-updated', data);
         return;
       }
-      if (parts[2] === 'send-progress') {
-        this.notifyWithData('chat-send-progress', data);
-        return;
-      }
-    }
-
-    // User-scoped inbox invalidation hints: user.{userId}.inbox.
-    if (parts[0] === 'user' && parts.length === 3 && parts[2] === 'inbox') {
-      this.notifyWithData('inbox-changed', data);
-      return;
-    }
-
-    // User-scoped voice memory invalidation hints: user.{userId}.voice.memory.
-    if (
-      parts[0] === 'user' &&
-      parts.length === 4 &&
-      parts[2] === 'voice' &&
-      parts[3] === 'memory'
-    ) {
-      this.notifyWithData('voice-memory-updated', data);
-      return;
     }
 
     // User-scoped chat events: user.{userId}.chat.{dm|typing|scheduled|stars|decision.updated|message.edited|message.deleted}

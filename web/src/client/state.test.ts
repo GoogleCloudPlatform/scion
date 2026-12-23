@@ -159,6 +159,22 @@ describe('StateManager user-scoped chat subjects', () => {
     expect(detail.data).toEqual(payload);
   });
 
+  it('routes user.{id}.voice.memory to voice-memory-updated, never as a message', () => {
+    const sm = new StateManager();
+    const memory = vi.fn();
+    const message = vi.fn();
+    sm.addEventListener('voice-memory-updated', memory);
+    sm.addEventListener('chat-message-received', message);
+
+    const payload = { user_id: 'b', memory_version: 4, reason: 'updated' };
+    emit(sm, 'user.b.voice.memory', payload);
+
+    expect(message).not.toHaveBeenCalled();
+    expect(memory).toHaveBeenCalledTimes(1);
+    const detail = (memory.mock.calls[0]?.[0] as CustomEvent).detail as { data: unknown };
+    expect(detail.data).toEqual(payload);
+  });
+
   it('routes user.{id}.chat.decision.updated to decision-updated, never as a message', () => {
     const sm = new StateManager();
     const choice = vi.fn();
@@ -323,6 +339,7 @@ describe('StateManager profile scope', () => {
       'user.u-1.notification',
       'user.u-1.inbox',
       'user.u-1.send-progress',
+      'user.u-1.voice.memory',
     ]);
 
     sm.setCurrentUserId('u-1');
@@ -348,6 +365,7 @@ describe('StateManager profile scope', () => {
       'user.u-2.notification',
       'user.u-2.inbox',
       'user.u-2.send-progress',
+      'user.u-2.voice.memory',
     ]);
 
     sm.setScope({ type: 'profile', userId: 'u-2' });
@@ -372,6 +390,7 @@ describe('StateManager profile scope', () => {
       'user.u-3.notification',
       'user.u-3.inbox',
       'user.u-3.send-progress',
+      'user.u-3.voice.memory',
     ]);
   });
 });
