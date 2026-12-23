@@ -18,7 +18,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BrowserVoiceAudioEngine } from './voice-audio.js';
 import { defaultAudioFormat } from './voice-protocol.js';
 
+let nodes: FakeNode[] = [];
+
 class FakeNode {
+  constructor() {
+    nodes.push(this);
+  }
   port = { onmessage: null as unknown, postMessage: vi.fn() };
   connect = vi.fn();
   disconnect = vi.fn();
@@ -49,6 +54,7 @@ class FakeContext {
 describe('BrowserVoiceAudioEngine playback unlock', () => {
   beforeEach(() => {
     contexts = [];
+    nodes = [];
     initialState = 'suspended';
     vi.stubGlobal('AudioContext', FakeContext);
     vi.stubGlobal('AudioWorkletNode', FakeNode);
@@ -76,5 +82,20 @@ describe('BrowserVoiceAudioEngine playback unlock', () => {
     await engine.enqueuePlaybackFrame(1, 1, new Uint8Array(960), defaultAudioFormat(), () => {});
     expect(contexts).toHaveLength(2);
     expect(contexts[1].audioWorklet.addModule).toHaveBeenCalledTimes(1);
+  });
+
+  it('unlockPlayback after the context closes resets the stale node and routes frames to a fresh one', async () => {
+    const engine = new BrowserVoiceAudioEngine();
+    await engine.enqueuePlaybackFrame(1, 0, new Uint8Array(960), defaultAudioFormat(), () => {});
+    const oldNode = nodes[0];
+    contexts[0].state = 'closed';
+    engine.unlockPlayback();
+    expect(contexts).toHaveLength(2);
+    expect(oldNode.port.onmessage).toBeNull();
+    expect(oldNode.disconnect).toHaveBeenCalled();
+    await engine.enqueuePlaybackFrame(1, 1, new Uint8Array(960), defaultAudioFormat(), () => {});
+    expect(nodes).toHaveLength(2);
+    expect(nodes[1].port.postMessage).toHaveBeenCalledTimes(1);
+    expect(oldNode.port.postMessage).toHaveBeenCalledTimes(1);
   });
 });

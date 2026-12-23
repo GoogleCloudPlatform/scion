@@ -120,7 +120,7 @@ export function classifyMediaError(err: unknown): VoiceAudioError {
 
 /** iOS Safari reports `interrupted` (not `suspended`) after audio-session interruptions. */
 function needsResume(ctx: AudioContext): boolean {
-  const state = ctx.state as string;
+  const state: AudioContextState | 'interrupted' = ctx.state as AudioContextState | 'interrupted';
   return state === 'suspended' || state === 'interrupted';
 }
 
@@ -269,8 +269,8 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
     if (typeof AudioContext === 'undefined') return;
     try {
       if (!this.audioCtx || this.audioCtx.state === 'closed') {
+        this.resetPlaybackGraph();
         this.audioCtx = new AudioContext();
-        this.workletLoadPromise = null;
       }
       if (needsResume(this.audioCtx)) {
         void this.audioCtx.resume().catch(() => undefined);
@@ -293,7 +293,8 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
     }
   }
 
-  dispose(): void {
+  /** Detaches the playback node and forgets worklet state bound to the current context. */
+  private resetPlaybackGraph(): void {
     if (this.playbackNode) {
       this.playbackNode.port.onmessage = null;
       try {
@@ -303,9 +304,13 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
       }
       this.playbackNode = null;
     }
+    this.workletLoadPromise = null;
+  }
+
+  dispose(): void {
+    this.resetPlaybackGraph();
     this.onRenderedCallback = null;
     this.onUnderrunCallback = null;
-    this.workletLoadPromise = null;
     if (this.audioCtx) {
       const ctx = this.audioCtx;
       this.audioCtx = null;
@@ -321,9 +326,8 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
       );
     }
     if (!this.audioCtx || this.audioCtx.state === 'closed') {
+      this.resetPlaybackGraph();
       this.audioCtx = new AudioContext();
-      this.workletLoadPromise = null;
-      this.playbackNode = null;
     }
     if (needsResume(this.audioCtx)) {
       await this.audioCtx.resume();
