@@ -689,16 +689,19 @@ async function setReviewDrafts(value: boolean | null): Promise<void> {
 
 /**
  * Verifies real browser geometry of the sticky review toolbar on phone widths
- * (ptone/scion#9488, ptone/scion#11079): wraps cleanly (`flex-wrap: wrap`),
- * no horizontal overflow (`scrollWidth <= clientWidth`), every toolbar button
- * meets the 44x44 CSS px minimum touch target with consistent height, buttons
- * within each group share vertical alignment, and every control sits
- * completely inside the toolbar and viewport.
+ * (ptone/scion#9488, ptone/scion#11079, ptone/scion#12648): wraps cleanly
+ * (`flex-wrap: wrap`), no horizontal overflow (`scrollWidth <= clientWidth`),
+ * every toolbar button meets the 44x44 CSS px minimum touch target with
+ * consistent height, buttons share a top edge per row with no staggered
+ * horizontal offset across rows, standalone secondary controls share
+ * consistent outline treatment, Submit remains visually distinct as the
+ * primary action, and every control sits completely inside the toolbar and
+ * viewport.
  */
 async function assertStickyToolbarMobileLayout(
   page: Page,
   contextLabel: string,
-  options?: { singleRow?: boolean }
+  options?: { maxRows?: number; matchRowRightEdge?: boolean }
 ): Promise<void> {
   const bar = toolbar(page);
   await expect(bar).toBeVisible();
@@ -709,6 +712,7 @@ async function assertStickyToolbarMobileLayout(
       node: Element
     ): {
       cls: string;
+      tag: string;
       left: number;
       right: number;
       top: number;
@@ -721,6 +725,7 @@ async function assertStickyToolbarMobileLayout(
       return {
         cls:
           node.className || node.getAttribute('label') || node.textContent?.trim() || node.tagName,
+        tag: node.tagName.toLowerCase(),
         left: r.left,
         right: r.right,
         top: r.top,
@@ -728,6 +733,19 @@ async function assertStickyToolbarMobileLayout(
         width: r.width,
         height: r.height,
         midY: (r.top + r.bottom) / 2,
+      };
+    };
+    const partStyle = (
+      node: Element | null,
+      part: string
+    ): { borderTopWidth: number; borderTopStyle: string; backgroundColor: string } | null => {
+      const inner = node?.shadowRoot?.querySelector(`[part~="${part}"]`);
+      if (!inner) return null;
+      const s = getComputedStyle(inner);
+      return {
+        borderTopWidth: parseFloat(s.borderTopWidth) || 0,
+        borderTopStyle: s.borderTopStyle,
+        backgroundColor: s.backgroundColor,
       };
     };
     const actions = Array.from(el.querySelectorAll('.g-review-actions sl-button')).map(toBox);
@@ -745,6 +763,13 @@ async function assertStickyToolbarMobileLayout(
       .map(toBox)
       .filter((r) => r.width > 0 && r.height > 0);
     const trackControls = el.querySelectorAll('.track-wrap, sl-switch.track').length;
+    const cancelStyle = partStyle(el.querySelector('sl-button.cancel-review-btn'), 'base');
+    const submitStyle = partStyle(el.querySelector('sl-button.submit-review-btn'), 'base');
+    const overflowStyle = partStyle(
+      el.querySelector('sl-icon-button.review-actions-overflow-btn'),
+      'base'
+    );
+    const downloadStyle = partStyle(el.querySelector('sl-button.draft-download-btn'), 'base');
     return {
       flexWrap: cs.flexWrap,
       clientWidth: el.clientWidth,
@@ -759,6 +784,10 @@ async function assertStickyToolbarMobileLayout(
       viewGroup,
       visibleControls,
       trackControls,
+      cancelStyle,
+      submitStyle,
+      overflowStyle,
+      downloadStyle,
     };
   });
 
@@ -775,13 +804,74 @@ async function assertStickyToolbarMobileLayout(
     `${contextLabel}: consistent control height`
   ).toBeLessThanOrEqual(1);
 
-  if (options?.singleRow) {
-    const allMidYs = metrics.visibleControls.map((c) => c.midY);
-    expect(
-      Math.max(...allMidYs) - Math.min(...allMidYs),
-      `${contextLabel}: all controls fit on a single row`
-    ).toBeLessThanOrEqual(2);
+  // Group visible controls into visual rows by top edge.
+  const sortedByTop = [...metrics.visibleControls].sort((a, b) => a.top - b.top || a.left - b.left);
+  const rows: (typeof metrics.visibleControls)[] = [];
+  for (const ctrl of sortedByTop) {
+    const existing = rows.find((row) => Math.abs(row[0].top - ctrl.top) <= 6);
+    if (existing) existing.push(ctrl);
+    else rows.push([ctrl]);
   }
+  expect(rows.length, `${contextLabel}: at least one toolbar row`).toBeGreaterThanOrEqual(1);
+  if (options?.maxRows !== undefined) {
+    expect(rows.length, `${contextLabel}: at most ${options.maxRows} rows`).toBeLessThanOrEqual(
+      options.maxRows
+    );
+  }
+
+  // Every control on a row shares the same top edge (no vertical stagger).
+  const rowLefts: number[] = [];
+  const rowRights: number[] = [];
+  for (const [idx, row] of rows.entries()) {
+    const tops = row.map((c) => c.top);
+    expect(
+      Math.max(...tops) - Math.min(...tops),
+      `${contextLabel} (row ${idx + 1}): controls share a top edge`
+    ).toBeLessThanOrEqual(1.5);
+    rowLefts.push(Math.min(...row.map((c) => c.left)));
+    rowRights.push(Math.max(...row.map((c) => c.right)));
+  }
+
+  // Every row starts at the same left edge (no staggered right-shifted row).
+  if (rowLefts.length > 1) {
+    expect(
+      Math.max(...rowLefts) - Math.min(...rowLefts),
+      `${contextLabel}: rows share a left edge (no staggered offset)`
+    ).toBeLessThanOrEqual(1.5);
+    if (options?.matchRowRightEdge) {
+      expect(
+        Math.max(...rowRights) - Math.min(...rowRights),
+        `${contextLabel}: rows share a right edge`
+      ).toBeLessThanOrEqual(1.5);
+    }
+  }
+
+  // Consistent outline treatment: overflow (and download when visible) match
+  // the bordered secondary button style; Submit stays visually distinct.
+  expect(metrics.cancelStyle, `${contextLabel}: cancel style`).not.toBeNull();
+  expect(metrics.submitStyle, `${contextLabel}: submit style`).not.toBeNull();
+  expect(metrics.overflowStyle, `${contextLabel}: overflow style`).not.toBeNull();
+  expect(
+    metrics.cancelStyle!.borderTopWidth,
+    `${contextLabel}: cancel has outline border`
+  ).toBeGreaterThanOrEqual(1);
+  expect(
+    metrics.overflowStyle!.borderTopWidth,
+    `${contextLabel}: overflow has outline border`
+  ).toBeGreaterThanOrEqual(1);
+  expect(metrics.overflowStyle!.borderTopStyle, `${contextLabel}: overflow border style`).toBe(
+    metrics.cancelStyle!.borderTopStyle
+  );
+  if (metrics.downloadStyle) {
+    expect(
+      metrics.downloadStyle.borderTopWidth,
+      `${contextLabel}: download has outline border`
+    ).toBeGreaterThanOrEqual(1);
+  }
+  expect(
+    metrics.submitStyle!.backgroundColor,
+    `${contextLabel}: Submit is visually distinct from secondary buttons`
+  ).not.toBe(metrics.cancelStyle!.backgroundColor);
 
   for (const [groupName, group] of [
     ['g-review-actions', metrics.actionGroup],
@@ -831,41 +921,74 @@ test.describe('sticky review toolbar touch-target geometry on phone widths', () 
     await setReviewDrafts(null);
   });
 
-  for (const width of [320, 360, 375, 414, 430]) {
-    test(`wraps cleanly with >=44px touch targets and no overflow at ${width}px in graphical and source views`, async ({
-      page,
-    }) => {
-      await page.setViewportSize({ width, height: 740 });
-      const a = await publish({
-        project,
-        title: `Sticky Toolbar ${width}px`,
-        entry: 'index.md',
-        files: { 'index.md': Buffer.from(DOC) },
+  for (const theme of ['light', 'dark'] as const) {
+    for (const width of [320, 375, 430]) {
+      test(`aligned rows with >=44px targets, consistent outlines, and no overflow at ${width}px (${theme})`, async ({
+        page,
+      }) => {
+        await page.addInitScript((t) => {
+          localStorage.setItem('scion-theme', t);
+        }, theme);
+        await page.setViewportSize({ width, height: 740 });
+        const a = await publish({
+          project,
+          title: `Sticky Toolbar ${width}px ${theme}`,
+          entry: 'index.md',
+          files: { 'index.md': Buffer.from(DOC) },
+        });
+        await openArtifact(page, project, a.id);
+        await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+        await startGraphicalReview(page);
+
+        await assertStickyToolbarMobileLayout(page, `${width}px ${theme} graphical (idle)`, {
+          maxRows: 2,
+          matchRowRightEdge: true,
+        });
+
+        // Edit and save a draft so the draft-status indicator appears (the
+        // state that previously pushed review actions onto a staggered second
+        // row on ~390px phones, ptone/scion#12648), and check with a shorter
+        // viewport height simulating the on-screen keyboard being open.
+        await editor(page).click();
+        await expect(editor(page)).toBeFocused();
+        await settleAfterFocus(page);
+        await page.keyboard.type('X');
+
+        const saveBtn = toolbar(page).locator('.g-review-actions sl-button.save-draft-btn');
+        await expect(saveBtn).not.toHaveAttribute('disabled', '');
+        await saveBtn.click();
+        await expect(toolbar(page).locator('.draft-status-icon')).toBeVisible();
+
+        await assertStickyToolbarMobileLayout(page, `${width}px ${theme} graphical (saved draft)`, {
+          maxRows: 2,
+          matchRowRightEdge: true,
+        });
+
+        // Simulate on-screen keyboard open (reduced viewport height).
+        await page.setViewportSize({ width, height: 420 });
+        await assertStickyToolbarMobileLayout(
+          page,
+          `${width}px ${theme} graphical (keyboard open)`,
+          { maxRows: 2, matchRowRightEdge: true }
+        );
+        await page.setViewportSize({ width, height: 740 });
+
+        // Switch to Source view and re-verify geometry.
+        await page
+          .locator('scion-page-artifact-detail .view-toggle sl-radio-button[value="source"]')
+          .click();
+        await expect(
+          page.locator('scion-page-artifact-detail scion-code-editor.review-editor')
+        ).toBeVisible();
+        await assertStickyToolbarMobileLayout(page, `${width}px ${theme} source`);
+
+        // Trigger a source-view reviewHint (Delete with no selection) and verify
+        // it renders in .hint-strip without overflowing .g-toolbar.
+        await toolbar(page).locator('sl-button', { hasText: 'Delete' }).click();
+        await expect(hint(page)).toBeVisible();
+        await assertStickyToolbarMobileLayout(page, `${width}px ${theme} source + reviewHint`);
       });
-      await openArtifact(page, project, a.id);
-      await startGraphicalReview(page);
-
-      // Graphical view with drafts enabled: all seven review controls fit on
-      // one row at 360-430px (ptone/scion#11291); 320px wraps cleanly.
-      await assertStickyToolbarMobileLayout(page, `${width}px graphical`, {
-        singleRow: width >= 360,
-      });
-
-      // Switch to Source view and re-verify geometry.
-      await page
-        .locator('scion-page-artifact-detail .view-toggle sl-radio-button[value="source"]')
-        .click();
-      await expect(
-        page.locator('scion-page-artifact-detail scion-code-editor.review-editor')
-      ).toBeVisible();
-      await assertStickyToolbarMobileLayout(page, `${width}px source`);
-
-      // Trigger a source-view reviewHint (Delete with no selection) and verify
-      // it renders in .hint-strip without overflowing .g-toolbar.
-      await toolbar(page).locator('sl-button', { hasText: 'Delete' }).click();
-      await expect(hint(page)).toBeVisible();
-      await assertStickyToolbarMobileLayout(page, `${width}px source + reviewHint`);
-    });
+    }
   }
 
   for (const draftCase of [
@@ -905,8 +1028,7 @@ test.describe('sticky review toolbar touch-target geometry on phone widths', () 
         await route.continue();
       });
 
-      const word = await textBox(page, 'Paragraph 1 line.');
-      await page.mouse.click(word.x, word.y);
+      await editor(page).click();
       await expect(editor(page)).toBeFocused();
       await settleAfterFocus(page);
       await page.keyboard.type('X');

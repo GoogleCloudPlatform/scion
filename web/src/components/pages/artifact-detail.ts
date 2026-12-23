@@ -1863,6 +1863,9 @@ export class ScionPageArtifactDetail extends LitElement {
       .draft-status-icon {
         display: none;
       }
+      .g-tools {
+        display: contents;
+      }
       .g-review-actions {
         display: inline-flex;
         align-items: center;
@@ -1897,8 +1900,18 @@ export class ScionPageArtifactDetail extends LitElement {
         }
         .g-toolbar {
           flex-wrap: wrap;
+          justify-content: space-between;
+          gap: 0.5rem 0.375rem;
+          padding: 0.5rem;
+        }
+        .g-tools {
+          display: inline-flex;
+          align-items: center;
           gap: 0.375rem;
-          padding: 0.375rem 0.5rem;
+        }
+        .g-toolbar .draft-status-wrap {
+          flex-direction: row-reverse;
+          margin-right: auto;
         }
         .g-toolbar .sep,
         .g-toolbar .spacer,
@@ -1912,9 +1925,14 @@ export class ScionPageArtifactDetail extends LitElement {
           display: inline-flex;
           align-items: center;
           justify-content: center;
-          min-width: 2.75rem;
+          min-width: 1.5rem;
           min-height: 2.75rem;
-          font-size: 1rem;
+          font-size: 0.95rem;
+          color: var(--sl-color-neutral-500);
+        }
+        .g-toolbar .draft-status-wrap.warning .draft-status-icon,
+        .g-toolbar .draft-status-wrap.danger .draft-status-icon {
+          color: inherit;
         }
         /* Visually hidden, still announced by screen readers via aria-live. */
         .g-toolbar .draft-status {
@@ -1945,12 +1963,45 @@ export class ScionPageArtifactDetail extends LitElement {
         .g-toolbar sl-radio-button::part(label) {
           padding: 0;
         }
+        /* Deliberately align review actions on a second full-width row on narrow
+           screens so controls never stagger when draft status or source tools
+           are visible (ptone/scion#12648). */
         .g-review-actions {
+          flex: 1 0 100%;
+          width: 100%;
+          margin-left: 0;
+          display: flex;
+          align-items: center;
           gap: 0.375rem;
+          padding-top: 0.5rem;
+          border-top: 1px solid var(--scion-border, #e2e8f0);
+        }
+        .g-review-actions sl-button.submit-review-btn {
           margin-left: auto;
         }
         .g-review-actions sl-icon-button::part(base) {
           padding: 0;
+        }
+        /* Match standalone icon/text buttons to the bordered default button style. */
+        .g-review-actions sl-icon-button::part(base),
+        .g-toolbar sl-button.draft-download-btn::part(base) {
+          box-sizing: border-box;
+          background-color: var(--sl-color-neutral-0);
+          border: solid var(--sl-input-border-width) var(--sl-input-border-color);
+          border-radius: var(--sl-input-border-radius-small);
+          color: var(--sl-color-neutral-700);
+        }
+        .g-review-actions sl-icon-button::part(base):hover,
+        .g-toolbar sl-button.draft-download-btn::part(base):hover {
+          background-color: var(--sl-color-primary-50);
+          border-color: var(--sl-color-primary-300);
+          color: var(--sl-color-primary-700);
+        }
+        .g-review-actions sl-icon-button::part(base):active,
+        .g-toolbar sl-button.draft-download-btn::part(base):active {
+          background-color: var(--sl-color-primary-100);
+          border-color: var(--sl-color-primary-400);
+          color: var(--sl-color-primary-700);
         }
         /* Visually hidden, still the buttons' accessible names. */
         .g-toolbar .lbl {
@@ -1962,15 +2013,9 @@ export class ScionPageArtifactDetail extends LitElement {
           white-space: nowrap;
         }
       }
-      /* Keep all seven 44x44px graphical review controls on a single row
-         at narrow phone widths (360-400px, ptone/scion#11291). */
       @media (max-width: 400px) {
-        .g-toolbar {
-          gap: 0.125rem;
-          padding: 0.375rem 0.25rem;
-        }
-        .g-review-actions {
-          gap: 0.125rem;
+        .g-tools {
+          gap: 0.25rem;
         }
       }
       /* Review toolbar controls share a consistent 44x44px minimum touch
@@ -1983,11 +2028,16 @@ export class ScionPageArtifactDetail extends LitElement {
         .g-toolbar sl-button::part(base),
         .g-toolbar sl-radio-button::part(button),
         .g-toolbar sl-icon-button::part(base) {
+          box-sizing: border-box;
           min-width: 2.75rem;
           min-height: 2.75rem;
           display: inline-flex;
           align-items: center;
           justify-content: center;
+        }
+        .g-toolbar sl-icon-button::part(base) {
+          width: 2.75rem;
+          height: 2.75rem;
         }
       }
       .download-state,
@@ -7269,42 +7319,44 @@ export class ScionPageArtifactDetail extends LitElement {
       <div class="graphical-review" @keydown=${this.onReviewKeydown}>
         <div class="g-sticky">
           <div class="g-toolbar" role="toolbar" aria-label="Review tools">
-            ${graphical
-              ? html`<sl-tooltip content="Comment on the selection (Ctrl+Alt+M)">
-                  <sl-button
-                    size="small"
-                    class="comment"
-                    ?disabled=${this.editorLoad !== 'ready'}
-                    @click=${(): void => void this.graphicalEditor?.comment()}
-                  >
-                    <sl-icon slot="prefix" name="chat-text"></sl-icon>
-                    <span class="lbl">Comment</span>
-                  </sl-button>
-                </sl-tooltip>`
-              : html`<sl-tooltip content="Comment on the selection (Ctrl+Alt+M)">
-                    <sl-button size="small" @click=${(): void => this.applyTool('comment')}>
+            <div class="g-tools">
+              ${graphical
+                ? html`<sl-tooltip content="Comment on the selection (Ctrl+Alt+M)">
+                    <sl-button
+                      size="small"
+                      class="comment"
+                      ?disabled=${this.editorLoad !== 'ready'}
+                      @click=${(): void => void this.graphicalEditor?.comment()}
+                    >
                       <sl-icon slot="prefix" name="chat-text"></sl-icon>
                       <span class="lbl">Comment</span>
                     </sl-button>
-                  </sl-tooltip>
-                  <sl-tooltip content="Suggest a replacement for the selection">
-                    <sl-button size="small" @click=${(): void => this.applyTool('suggest')}>
-                      <sl-icon slot="prefix" name="arrow-left-right"></sl-icon>
-                      <span class="lbl">Suggest</span>
-                    </sl-button>
-                  </sl-tooltip>
-                  <sl-tooltip content="Suggest an insertion after the selection">
-                    <sl-button size="small" @click=${(): void => this.applyTool('insert')}>
-                      <sl-icon slot="prefix" name="plus-circle"></sl-icon>
-                      <span class="lbl">Insert</span>
-                    </sl-button>
-                  </sl-tooltip>
-                  <sl-tooltip content="Suggest deleting the selection">
-                    <sl-button size="small" @click=${(): void => this.applyTool('delete')}>
-                      <sl-icon slot="prefix" name="dash-circle"></sl-icon>
-                      <span class="lbl">Delete</span>
-                    </sl-button>
-                  </sl-tooltip>`}
+                  </sl-tooltip>`
+                : html`<sl-tooltip content="Comment on the selection (Ctrl+Alt+M)">
+                      <sl-button size="small" @click=${(): void => this.applyTool('comment')}>
+                        <sl-icon slot="prefix" name="chat-text"></sl-icon>
+                        <span class="lbl">Comment</span>
+                      </sl-button>
+                    </sl-tooltip>
+                    <sl-tooltip content="Suggest a replacement for the selection">
+                      <sl-button size="small" @click=${(): void => this.applyTool('suggest')}>
+                        <sl-icon slot="prefix" name="arrow-left-right"></sl-icon>
+                        <span class="lbl">Suggest</span>
+                      </sl-button>
+                    </sl-tooltip>
+                    <sl-tooltip content="Suggest an insertion after the selection">
+                      <sl-button size="small" @click=${(): void => this.applyTool('insert')}>
+                        <sl-icon slot="prefix" name="plus-circle"></sl-icon>
+                        <span class="lbl">Insert</span>
+                      </sl-button>
+                    </sl-tooltip>
+                    <sl-tooltip content="Suggest deleting the selection">
+                      <sl-button size="small" @click=${(): void => this.applyTool('delete')}>
+                        <sl-icon slot="prefix" name="dash-circle"></sl-icon>
+                        <span class="lbl">Delete</span>
+                      </sl-button>
+                    </sl-tooltip>`}
+            </div>
             <span class="spacer"></span>
             ${this.renderDraftStatus()}
             <sl-tooltip
