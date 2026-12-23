@@ -56,20 +56,36 @@ func (s *stubMemoryStore) ListVoiceMemory(ctx context.Context, ownerUserID strin
 
 type fakeVoiceMemoryDeps struct {
 	*fakeDeps
+	mu         sync.RWMutex
 	memEnabled bool
 	memStore   MemoryStore
+	directory  []voiceproto.DirectoryAgent
 	projects   map[string]string
 	agents     map[string]string
 	memWakeCh  chan MemoryWake
 }
 
-func (d *fakeVoiceMemoryDeps) MemoryExperimentEnabled() bool { return d.memEnabled }
-func (d *fakeVoiceMemoryDeps) MemoryStore() MemoryStore      { return d.memStore }
+func (d *fakeVoiceMemoryDeps) ListAuthorizedDirectory(_ context.Context, _ AuthSnapshot) ([]voiceproto.DirectoryAgent, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.directory, nil
+}
+
+func (d *fakeVoiceMemoryDeps) MemoryExperimentEnabled() bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.memEnabled
+}
+func (d *fakeVoiceMemoryDeps) MemoryStore() MemoryStore { return d.memStore }
 func (d *fakeVoiceMemoryDeps) CheckMemoryProjectRead(_ context.Context, _ AuthSnapshot, projectID string) (bool, string) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
 	lbl, ok := d.projects[projectID]
 	return ok, lbl
 }
 func (d *fakeVoiceMemoryDeps) CheckMemoryAgentRead(_ context.Context, _ AuthSnapshot, agentID string) (bool, string) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
 	lbl, ok := d.agents[agentID]
 	return ok, lbl
 }
@@ -452,4 +468,394 @@ func TestVoiceHandlerMemory_EndToEndProposeCancelSaveAndAtLimitRetry(t *testing.
 	var saved3 MemoryMutationResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &saved3))
 	assert.Equal(t, "voice_confirmed", saved3.Entry.SourceKind)
+}
+
+func TestVoiceHandlerMemory_ReconnectOffToOnFencesRevokedAccess(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	u, err := client.User.Create().SetEmail("vm-reconn-offon@example.com").SetDisplayName("OffOn User").Save(ctx)
+	require.NoError(t, err)
+	projID := uuid.NewString()
+
+	now := time.Date(2026, 12, 23, 4, 0, 0, 0, time.UTC)
+	st := entadapter.NewVoiceMemoryStore(client)
+	actor := voicememory.AuditActor{PrincipalKind: "user", PrincipalID: u.ID.String(), ExecutorKind: "http", ExecutorID: "test"}
+	_, err = st.CreateVoiceMemoryEntry(ctx, voicememory.CreateInput{
+		OwnerUserID:     u.ID.String(),
+		Kind:            voicememory.KindAlias,
+		NormalizedKey:   "release team",
+		NormalizedValue: "Alpha",
+		DisplayText:     "By release team I mean Alpha",
+		RefKind:         voicememory.RefKindProject,
+		RefID:           projID,
+		SourceKind:      voicememory.SourceKindWebManual,
+		Actor:           actor,
+	}, now)
+	require.NoError(t, err)
+
+	turnEntered := make(chan struct{})
+	releaseTurn := make(chan struct{})
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	geminiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, uerr := upgrader.Upgrade(w, r, nil)
+		if uerr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+
+		var setup json.RawMessage
+		if err := conn.ReadJSON(&setup); err != nil {
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"setupComplete": map[string]any{}})
+		for {
+			var msg json.RawMessage
+			if err := conn.ReadJSON(&msg); err != nil {
+				return
+			}
+			if !strings.Contains(string(msg), "activityEnd") && !strings.Contains(string(msg), "clientContent") {
+				continue
+			}
+			close(turnEntered)
+			<-releaseTurn
+			_ = conn.WriteJSON(map[string]any{
+				"serverContent": map[string]any{
+					"outputTranscription": map[string]any{"text": "Which project did you mean, Alpha or Beta?"},
+					"turnComplete":        true,
+				},
+			})
+			return
+		}
+	}))
+	defer geminiSrv.Close()
+
+	baseDeps := newFakeDeps()
+	baseDeps.admit = func(*http.Request) AdmitResult {
+		return AdmitResult{Status: http.StatusOK, Snapshot: AuthSnapshot{UserID: u.ID.String()}}
+	}
+	vDeps := &fakeVoiceMemoryDeps{
+		fakeDeps:   baseDeps,
+		memEnabled: true,
+		memStore:   st,
+		directory: []voiceproto.DirectoryAgent{
+			{AgentID: "a1", Project: "Alpha", DisplayName: "Alpha", Allowed: true},
+			{AgentID: "a2", Project: "Beta", DisplayName: "Beta", Allowed: true},
+		},
+		projects:  map[string]string{projID: "Alpha"},
+		memWakeCh: make(chan MemoryWake, 4),
+	}
+
+	cfg := DefaultConfig()
+	cfg.ProviderMode = ProviderModeGemini
+	cfg.Gemini = GeminiProviderConfig{
+		EndpointURL:             "ws" + strings.TrimPrefix(geminiSrv.URL, "http"),
+		CredentialLookup:        gemini.StaticCredentialLookup("test-key"),
+		AllowInsecureLoopbackWS: true,
+		TurnTimeout:             5 * time.Second,
+	}
+	cfg.Clock = func() time.Time { return now }
+
+	wsHandler := NewHandler(vDeps, cfg)
+	wsSrv := httptest.NewServer(wsHandler)
+	defer wsSrv.Close()
+
+	dial := func() *websocket.Conn {
+		wsURL := "ws" + strings.TrimPrefix(wsSrv.URL, "http")
+		d := websocket.Dialer{Subprotocols: []string{SubprotocolV1Ext, SubprotocolV1}}
+		c, _, derr := d.Dial(wsURL, http.Header{"Origin": {wsSrv.URL}})
+		require.NoError(t, derr)
+		return c
+	}
+	sendMsg := func(c *websocket.Conn, msg voiceproto.Message) {
+		raw, merr := voiceproto.MarshalMessage(msg)
+		require.NoError(t, merr)
+		require.NoError(t, c.WriteMessage(websocket.TextMessage, raw))
+	}
+	readMsg := func(c *websocket.Conn) voiceproto.Message {
+		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		for {
+			mt, data, rerr := c.ReadMessage()
+			require.NoError(t, rerr)
+			if mt != websocket.TextMessage {
+				continue
+			}
+			m, uerr := voiceproto.UnmarshalMessage(data)
+			require.NoError(t, uerr)
+			return m
+		}
+	}
+
+	// 1. Initial connection WITHOUT "memory" capability creates retained session.
+	conn1 := dial()
+	sendMsg(conn1, voiceproto.SessionHelloMessage{
+		V:          voiceproto.ProtocolVersion,
+		Type:       voiceproto.TypeSessionHello,
+		ClientKind: voiceproto.ClientKindWeb,
+		Audio:      voiceproto.DefaultAudioFormat(),
+	})
+	ready1 := readMsg(conn1).(voiceproto.SessionReadyMessage)
+	assert.False(t, ready1.HasCapability(voiceproto.CapabilityMemory))
+	_ = conn1.Close()
+
+	// 2. Reattach to the SAME session_id WITH "memory" capability -> loads memory and has Layer-3 fence.
+	conn2 := dial()
+	defer func() { _ = conn2.Close() }()
+	sendMsg(conn2, voiceproto.SessionHelloMessage{
+		V:            voiceproto.ProtocolVersion,
+		Type:         voiceproto.TypeSessionHello,
+		SessionID:    ready1.SessionID,
+		ClientKind:   voiceproto.ClientKindWeb,
+		Audio:        voiceproto.DefaultAudioFormat(),
+		Capabilities: []string{voiceproto.CapabilityMemory},
+	})
+	ready2 := readMsg(conn2).(voiceproto.SessionReadyMessage)
+	assert.True(t, ready2.HasCapability(voiceproto.CapabilityMemory))
+	status2 := readMsg(conn2).(voiceproto.MemoryStatusMessage)
+	assert.Equal(t, memory.StateActive, status2.State)
+	assert.Equal(t, 1, status2.LoadedCount)
+
+	// 3. Commit a turn, revoke project access while provider is in flight, then release response.
+	sendMsg(conn2, voiceproto.InputStartMessage{
+		V:           voiceproto.ProtocolVersion,
+		Type:        voiceproto.TypeInputStart,
+		Epoch:       ready2.Epoch,
+		UtteranceID: "utt_offon",
+		StreamID:    1,
+		Trigger:     voiceproto.TriggerPTT,
+		Audio:       voiceproto.DefaultAudioFormat(),
+	})
+	frameBytes, ferr := voiceproto.EncodeAudioFrame(voiceproto.AudioFrame{
+		Version:  voiceproto.ProtocolVersion,
+		Kind:     voiceproto.FrameKindInput,
+		StreamID: 1,
+		Epoch:    ready2.Epoch,
+		Sequence: 0,
+		Payload:  make([]byte, voiceproto.DefaultAudioFormat().BytesPerFrame()),
+	})
+	require.NoError(t, ferr)
+	require.NoError(t, conn2.WriteMessage(websocket.BinaryMessage, frameBytes))
+	sendMsg(conn2, voiceproto.InputEndMessage{
+		V:           voiceproto.ProtocolVersion,
+		Type:        voiceproto.TypeInputEnd,
+		Epoch:       ready2.Epoch,
+		UtteranceID: "utt_offon",
+		StreamID:    1,
+		Disposition: voiceproto.InputDispositionCommit,
+		Reason:      voiceproto.InputEndRelease,
+	})
+
+	<-turnEntered
+	vDeps.mu.Lock()
+	delete(vDeps.projects, projID)
+	vDeps.mu.Unlock()
+	close(releaseTurn)
+
+	// Expect memory.invalidated (access_changed) and NO stale answer caption.
+	var sawInvalidated bool
+	for i := 0; i < 4; i++ {
+		m := readMsg(conn2)
+		switch msg := m.(type) {
+		case voiceproto.MemoryInvalidatedMessage:
+			sawInvalidated = true
+			assert.Equal(t, voiceproto.MemoryInvalidatedAccessChanged, msg.Reason)
+		case voiceproto.CaptionUpdateMessage:
+			assert.NotContains(t, msg.Text, "Which project did you mean, Alpha or Beta?")
+		}
+		if sawInvalidated {
+			break
+		}
+	}
+	assert.True(t, sawInvalidated, "Layer-3 VerifyBeforeEmit must fence and invalidate revoked access on off->on reconnect")
+}
+
+func TestVoiceHandlerMemory_ReconnectOnOffOnRestoresMemoryAtSameVersion(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	u, err := client.User.Create().SetEmail("vm-reconn-onoffon@example.com").SetDisplayName("OnOffOn User").Save(ctx)
+	require.NoError(t, err)
+
+	now := time.Date(2026, 12, 23, 4, 0, 0, 0, time.UTC)
+	st := entadapter.NewVoiceMemoryStore(client)
+	actor := voicememory.AuditActor{PrincipalKind: "user", PrincipalID: u.ID.String(), ExecutorKind: "http", ExecutorID: "test"}
+	_, err = st.CreateVoiceMemoryEntry(ctx, voicememory.CreateInput{
+		OwnerUserID:     u.ID.String(),
+		Kind:            voicememory.KindPreference,
+		NormalizedKey:   "answer style",
+		NormalizedValue: "concise",
+		DisplayText:     "Keep answers concise",
+		RefKind:         voicememory.RefKindNone,
+		SourceKind:      voicememory.SourceKindWebManual,
+		Actor:           actor,
+	}, now)
+	require.NoError(t, err)
+
+	var setupMu sync.Mutex
+	var lastSetup string
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	geminiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, uerr := upgrader.Upgrade(w, r, nil)
+		if uerr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+
+		var setup json.RawMessage
+		if err := conn.ReadJSON(&setup); err != nil {
+			return
+		}
+		setupMu.Lock()
+		lastSetup = string(setup)
+		setupMu.Unlock()
+		_ = conn.WriteJSON(map[string]any{"setupComplete": map[string]any{}})
+		for {
+			var msg json.RawMessage
+			if err := conn.ReadJSON(&msg); err != nil {
+				return
+			}
+			if !strings.Contains(string(msg), "activityEnd") && !strings.Contains(string(msg), "clientContent") {
+				continue
+			}
+			_ = conn.WriteJSON(map[string]any{
+				"serverContent": map[string]any{
+					"turnComplete": true,
+				},
+			})
+			return
+		}
+	}))
+	defer geminiSrv.Close()
+
+	baseDeps := newFakeDeps()
+	baseDeps.admit = func(*http.Request) AdmitResult {
+		return AdmitResult{Status: http.StatusOK, Snapshot: AuthSnapshot{UserID: u.ID.String()}}
+	}
+	vDeps := &fakeVoiceMemoryDeps{
+		fakeDeps:   baseDeps,
+		memEnabled: true,
+		memStore:   st,
+		memWakeCh:  make(chan MemoryWake, 4),
+	}
+
+	cfg := DefaultConfig()
+	cfg.ProviderMode = ProviderModeGemini
+	cfg.Gemini = GeminiProviderConfig{
+		EndpointURL:             "ws" + strings.TrimPrefix(geminiSrv.URL, "http"),
+		CredentialLookup:        gemini.StaticCredentialLookup("test-key"),
+		AllowInsecureLoopbackWS: true,
+		TurnTimeout:             5 * time.Second,
+	}
+	cfg.Clock = func() time.Time { return now }
+
+	wsHandler := NewHandler(vDeps, cfg)
+	wsSrv := httptest.NewServer(wsHandler)
+	defer wsSrv.Close()
+
+	dial := func() *websocket.Conn {
+		wsURL := "ws" + strings.TrimPrefix(wsSrv.URL, "http")
+		d := websocket.Dialer{Subprotocols: []string{SubprotocolV1Ext, SubprotocolV1}}
+		c, _, derr := d.Dial(wsURL, http.Header{"Origin": {wsSrv.URL}})
+		require.NoError(t, derr)
+		return c
+	}
+	sendMsg := func(c *websocket.Conn, msg voiceproto.Message) {
+		raw, merr := voiceproto.MarshalMessage(msg)
+		require.NoError(t, merr)
+		require.NoError(t, c.WriteMessage(websocket.TextMessage, raw))
+	}
+	readMsg := func(c *websocket.Conn) voiceproto.Message {
+		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		for {
+			mt, data, rerr := c.ReadMessage()
+			require.NoError(t, rerr)
+			if mt != websocket.TextMessage {
+				continue
+			}
+			m, uerr := voiceproto.UnmarshalMessage(data)
+			require.NoError(t, uerr)
+			return m
+		}
+	}
+
+	// 1. ON: initial session with "memory" loads entry at memory_version 1.
+	conn1 := dial()
+	sendMsg(conn1, voiceproto.SessionHelloMessage{
+		V:            voiceproto.ProtocolVersion,
+		Type:         voiceproto.TypeSessionHello,
+		ClientKind:   voiceproto.ClientKindWeb,
+		Audio:        voiceproto.DefaultAudioFormat(),
+		Capabilities: []string{voiceproto.CapabilityMemory},
+	})
+	ready1 := readMsg(conn1).(voiceproto.SessionReadyMessage)
+	status1 := readMsg(conn1).(voiceproto.MemoryStatusMessage)
+	assert.Equal(t, memory.StateActive, status1.State)
+	assert.Equal(t, 1, status1.LoadedCount)
+	assert.Equal(t, int64(1), status1.MemoryVersion)
+	_ = conn1.Close()
+
+	// 2. OFF: reattach to same session_id WITHOUT "memory" clears memory context and resets version to 0.
+	conn2 := dial()
+	sendMsg(conn2, voiceproto.SessionHelloMessage{
+		V:          voiceproto.ProtocolVersion,
+		Type:       voiceproto.TypeSessionHello,
+		SessionID:  ready1.SessionID,
+		ClientKind: voiceproto.ClientKindWeb,
+		Audio:      voiceproto.DefaultAudioFormat(),
+	})
+	ready2 := readMsg(conn2).(voiceproto.SessionReadyMessage)
+	assert.False(t, ready2.HasCapability(voiceproto.CapabilityMemory))
+	_ = conn2.Close()
+
+	// 3. ON: reattach to same session_id WITH "memory" while DB memory_version is STILL 1.
+	conn3 := dial()
+	defer func() { _ = conn3.Close() }()
+	sendMsg(conn3, voiceproto.SessionHelloMessage{
+		V:            voiceproto.ProtocolVersion,
+		Type:         voiceproto.TypeSessionHello,
+		SessionID:    ready1.SessionID,
+		ClientKind:   voiceproto.ClientKindWeb,
+		Audio:        voiceproto.DefaultAudioFormat(),
+		Capabilities: []string{voiceproto.CapabilityMemory},
+	})
+	ready3 := readMsg(conn3).(voiceproto.SessionReadyMessage)
+	assert.True(t, ready3.HasCapability(voiceproto.CapabilityMemory))
+	status3 := readMsg(conn3).(voiceproto.MemoryStatusMessage)
+	assert.Equal(t, memory.StateActive, status3.State)
+	assert.Equal(t, 1, status3.LoadedCount)
+	assert.Equal(t, int64(1), status3.MemoryVersion)
+
+	// Send a turn and verify Gemini setup receives UserMemory with the restored entry.
+	sendMsg(conn3, voiceproto.InputStartMessage{
+		V:           voiceproto.ProtocolVersion,
+		Type:        voiceproto.TypeInputStart,
+		Epoch:       ready3.Epoch,
+		UtteranceID: "utt_onoffon",
+		StreamID:    1,
+		Trigger:     voiceproto.TriggerPTT,
+		Audio:       voiceproto.DefaultAudioFormat(),
+	})
+	frameBytes, ferr := voiceproto.EncodeAudioFrame(voiceproto.AudioFrame{
+		Version:  voiceproto.ProtocolVersion,
+		Kind:     voiceproto.FrameKindInput,
+		StreamID: 1,
+		Epoch:    ready3.Epoch,
+		Sequence: 0,
+		Payload:  make([]byte, voiceproto.DefaultAudioFormat().BytesPerFrame()),
+	})
+	require.NoError(t, ferr)
+	require.NoError(t, conn3.WriteMessage(websocket.BinaryMessage, frameBytes))
+	sendMsg(conn3, voiceproto.InputEndMessage{
+		V:           voiceproto.ProtocolVersion,
+		Type:        voiceproto.TypeInputEnd,
+		Epoch:       ready3.Epoch,
+		UtteranceID: "utt_onoffon",
+		StreamID:    1,
+		Disposition: voiceproto.InputDispositionCommit,
+		Reason:      voiceproto.InputEndRelease,
+	})
+	_ = readMsg(conn3)
+
+	setupMu.Lock()
+	defer setupMu.Unlock()
+	assert.Contains(t, lastSetup, "Keep answers concise")
+	assert.Contains(t, lastSetup, "propose_memory")
 }

@@ -111,7 +111,10 @@ func TestBuildSystemInstructionBlock_NoUUIDLeakAndRule5(t *testing.T) {
 		t.Fatalf("paused snapshot must not inject UserMemory JSON: %s", pausedBlock)
 	}
 
-	// Legacy disabled state returns empty string.
+	// Disabled state returns empty string even if active entries are present.
+	if got := BuildSystemInstructionBlock(snap, false); got != "" {
+		t.Fatalf("expected empty block when memoryEnabled=false, got %q", got)
+	}
 	if got := BuildSystemInstructionBlock(MemorySnapshot{State: StateEmpty}, false); got != "" {
 		t.Fatalf("expected empty block when disabled and no active entries, got %q", got)
 	}

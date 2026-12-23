@@ -288,10 +288,16 @@ func (h *Handler) buildSessionWithContinuity(
 	}
 
 	attachMemory := func(sess *voiceproto.Session) {
-		if !wireMemory || sess == nil {
+		if sess == nil || !hasMemDeps || memDeps.MemoryStore() == nil {
 			return
 		}
-		sess.SetMemorySnapshot(memSnap)
+		if wireMemory {
+			sess.SetMemorySnapshot(memSnap)
+		}
+		// Install memory hooks unconditionally whenever MemoryDeps is available
+		// (Session gates proposal/card actions by memoryNegotiated and Layer-3
+		// VerifyBeforeEmit by active entries) so a retained session reattaching
+		// off -> on always has full Layer-3 live-authz fencing and proposal hooks.
 		sess.SetMemoryHooks(voiceproto.MemorySessionHooks{
 			PrepareProposal: func(pctx context.Context, call memory.ProposeMemoryCall) (voiceproto.MemoryProposalPrepareResult, error) {
 				return PrepareMemoryProposal(pctx, memDeps, getSnap(), "", call, h.cfg.Clock())
@@ -923,6 +929,12 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	rec.Session.SetMemoryAllowed(memoryAllowed)
 	if !memoryNegotiated {
 		rec.Session.ClearMemoryContext()
+	} else if helloMsg.SessionID != "" && hasMemDeps && memDeps.MemoryExperimentEnabled() {
+		// Retained-session reattach with memory negotiated: re-hydrate and
+		// enable provider memory context so off -> on and on -> off -> on
+		// transitions load current entries and advertise propose_memory.
+		memSnap := HydrateVoiceMemory(connCtx, memDeps, snap, "", h.cfg.MemoryConfig, h.cfg.Clock())
+		rec.Session.EnableMemoryContext(memSnap)
 	}
 	if prevSupersede != nil {
 		prevSupersede()

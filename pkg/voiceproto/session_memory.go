@@ -268,22 +268,44 @@ func (s *Session) InvalidateMemory(newVersion int64, reason MemoryInvalidatedRea
 	return true
 }
 
-// ClearMemoryContext resets the session's personal memory snapshot to empty,
-// supersedes any pending proposals, and clears the provider's memory context.
-// Used when reconnecting to a retained session after hub.voice_memory is disabled.
+// ClearMemoryContext resets the session's personal memory snapshot and version
+// to 0, supersedes any pending proposals, and clears the provider's memory
+// context. Resetting memoryVersion to 0 ensures a subsequent memory-negotiated
+// reconnect re-hydrates cleanly even if DB memory_version has not changed.
 func (s *Session) ClearMemoryContext() {
 	emptySnap := memory.MemorySnapshot{
 		State:   memory.StateEmpty,
-		Version: s.MemoryVersion(),
+		Version: 0,
 	}
 	s.mu.Lock()
+	s.memoryVersion = 0
 	s.memorySnapshot = emptySnap.Clone()
 	s.supersedePendingProposalsLocked(ProposalStateSuperseded)
 	provider := s.provider
 	s.mu.Unlock()
 
-	if rp, ok := provider.(memory.MemoryRefreshProvider); ok && rp != nil {
+	if lp, ok := provider.(memory.MemoryLifecycleProvider); ok && lp != nil {
+		lp.ClearMemoryContext()
+	} else if rp, ok := provider.(memory.MemoryRefreshProvider); ok && rp != nil {
 		rp.RefreshMemoryContext(emptySnap.Clone())
+	}
+}
+
+// EnableMemoryContext applies a freshly hydrated memory snapshot on a
+// memory-negotiated reconnect, enabling personal memory on the provider and
+// refreshing provider context.
+func (s *Session) EnableMemoryContext(snap memory.MemorySnapshot) {
+	s.mu.Lock()
+	s.memorySnapshot = snap.Clone()
+	s.memoryVersion = snap.Version
+	provider := s.provider
+	s.mu.Unlock()
+
+	if lp, ok := provider.(memory.MemoryLifecycleProvider); ok && lp != nil {
+		lp.SetMemoryEnabled(true)
+	}
+	if rp, ok := provider.(memory.MemoryRefreshProvider); ok && rp != nil {
+		rp.RefreshMemoryContext(snap.Clone())
 	}
 }
 

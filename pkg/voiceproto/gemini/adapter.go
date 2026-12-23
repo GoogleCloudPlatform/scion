@@ -36,11 +36,13 @@ import (
 )
 
 // Compile-time checks that Adapter satisfies voiceproto.Provider,
-// LocalSpeechDiscarder, and memory.MemoryRefreshProvider.
+// LocalSpeechDiscarder, memory.MemoryRefreshProvider, and
+// memory.MemoryLifecycleProvider.
 var (
 	_ voiceproto.Provider             = (*Adapter)(nil)
 	_ voiceproto.LocalSpeechDiscarder = (*Adapter)(nil)
 	_ memory.MemoryRefreshProvider    = (*Adapter)(nil)
+	_ memory.MemoryLifecycleProvider  = (*Adapter)(nil)
 )
 
 // AdapterStats exposes thread-safe counters for observability and offline verification.
@@ -88,9 +90,10 @@ type Adapter struct {
 	// memMu guards pending personal memory snapshot updates independently of
 	// turnMu so RefreshMemoryContext never blocks behind an in-flight provider
 	// turn and enforces monotonic version + paused-precedence ordering.
-	memMu       sync.Mutex
-	memorySnap  memory.Snapshot
-	memoryDirty bool
+	memMu         sync.Mutex
+	memorySnap    memory.Snapshot
+	memoryEnabled bool
+	memoryDirty   bool
 }
 
 // NewAdapter validates cfg and constructs a Gemini Live turn-based adapter.
@@ -120,6 +123,7 @@ func NewAdapter(cfg Config) (*Adapter, error) {
 		cfg:             norm,
 		dialer:          dialer,
 		memorySnap:      norm.Memory.Clone(),
+		memoryEnabled:   norm.MemoryEnabled,
 		audioCache:      make(map[string][]byte),
 		missingAudio:    make(map[string]error),
 		seenReceiptRefs: make(map[string]bool),
@@ -979,6 +983,30 @@ func (a *Adapter) RefreshMemoryContext(snap memory.Snapshot) {
 	a.memoryDirty = true
 }
 
+// SetMemoryEnabled toggles whether personal memory instructions and the
+// propose_memory tool are advertised on subsequent turns without blocking on
+// turnMu.
+func (a *Adapter) SetMemoryEnabled(enabled bool) {
+	a.memMu.Lock()
+	defer a.memMu.Unlock()
+	if a.memoryEnabled == enabled {
+		return
+	}
+	a.memoryEnabled = enabled
+	a.memoryDirty = true
+}
+
+// ClearMemoryContext resets the adapter's stored memory snapshot, version (to 0),
+// and enabled flag so a non-memory reconnect never reuses retained memory and a
+// subsequent memory-enabled reconnect can re-hydrate cleanly from any version.
+func (a *Adapter) ClearMemoryContext() {
+	a.memMu.Lock()
+	defer a.memMu.Unlock()
+	a.memorySnap = memory.Snapshot{State: memory.StateEmpty, Version: 0}
+	a.memoryEnabled = false
+	a.memoryDirty = true
+}
+
 func (a *Adapter) applyPendingMemoryLocked() {
 	a.memMu.Lock()
 	if !a.memoryDirty {
@@ -986,6 +1014,7 @@ func (a *Adapter) applyPendingMemoryLocked() {
 		return
 	}
 	a.cfg.Memory = a.memorySnap.Clone()
+	a.cfg.MemoryEnabled = a.memoryEnabled
 	a.memoryDirty = false
 	a.memMu.Unlock()
 	a.resetConnLocked()

@@ -33,6 +33,7 @@ var (
 	_ voiceproto.CatchupRecapSynthesizer = (*rateLimitedProvider)(nil)
 	_ voiceproto.RecallProvider          = (*rateLimitedProvider)(nil)
 	_ memory.MemoryRefreshProvider       = (*rateLimitedProvider)(nil)
+	_ memory.MemoryLifecycleProvider     = (*rateLimitedProvider)(nil)
 )
 
 // localSpeechTaker is an optional internal interface implemented by provider
@@ -75,6 +76,18 @@ func (p *rateLimitedProvider) PlanUtterance(ctx context.Context, req voiceproto.
 func (p *rateLimitedProvider) RefreshMemoryContext(snap memory.MemorySnapshot) {
 	if rp, ok := p.inner.(memory.MemoryRefreshProvider); ok && rp != nil {
 		rp.RefreshMemoryContext(snap)
+	}
+}
+
+func (p *rateLimitedProvider) SetMemoryEnabled(enabled bool) {
+	if lp, ok := p.inner.(memory.MemoryLifecycleProvider); ok && lp != nil {
+		lp.SetMemoryEnabled(enabled)
+	}
+}
+
+func (p *rateLimitedProvider) ClearMemoryContext() {
+	if lp, ok := p.inner.(memory.MemoryLifecycleProvider); ok && lp != nil {
+		lp.ClearMemoryContext()
 	}
 }
 

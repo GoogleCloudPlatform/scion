@@ -20,3 +20,11 @@ package memory
 type MemoryRefreshProvider interface {
 	RefreshMemoryContext(snap MemorySnapshot)
 }
+
+// MemoryLifecycleProvider is an optional extension of MemoryRefreshProvider
+// implemented by provider adapters to support retained-session reconnect
+// transitions between memory-enabled and memory-disabled connections.
+type MemoryLifecycleProvider interface {
+	SetMemoryEnabled(enabled bool)
+	ClearMemoryContext()
+}
