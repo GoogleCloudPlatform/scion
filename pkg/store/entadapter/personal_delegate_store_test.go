@@ -662,8 +662,8 @@ func TestPersonalDelegateStore_AckRaceNoPhantomRevisionAndConcurrentBatchRereads
 	preRev := delBefore.ReplyStateRevision
 
 	rAckUID := uuid.MustParse(rAckRace.ID)
-	s.PersonalDelegateStore.testBeforeAckUpdate = func(txClient *ent.Client) {
-		s.PersonalDelegateStore.testBeforeAckUpdate = nil
+	s.testBeforeAckUpdate = func(txClient *ent.Client) {
+		s.testBeforeAckUpdate = nil
 		_, uErr := txClient.DelegatePendingReply.UpdateOneID(rAckUID).
 			SetState(delegatependingreply.StateAcknowledged).
 			SetAckReason(store.DelegateReplyAckReasonCompleted).
@@ -683,8 +683,8 @@ func TestPersonalDelegateStore_AckRaceNoPhantomRevisionAndConcurrentBatchRereads
 	rBulk1 := enqueue(-4 * time.Minute)
 	rBulk2 := enqueue(-3 * time.Minute)
 	rBulk2UID := uuid.MustParse(rBulk2.ID)
-	s.PersonalDelegateStore.testBeforeBulkUpdate = func(txClient *ent.Client) {
-		s.PersonalDelegateStore.testBeforeBulkUpdate = nil
+	s.testBeforeBulkUpdate = func(txClient *ent.Client) {
+		s.testBeforeBulkUpdate = nil
 		_, uErr := txClient.DelegatePendingReply.UpdateOneID(rBulk2UID).
 			SetState(delegatependingreply.StateAcknowledged).
 			SetAckReason(store.DelegateReplyAckReasonCompleted).
@@ -711,8 +711,8 @@ func TestPersonalDelegateStore_AckRaceNoPhantomRevisionAndConcurrentBatchRereads
 	clr2Ack, err := s.AckDelegateReplyWithResult(ctx, rClr2.ID, base, store.DelegateReplyAckReasonCompleted)
 	require.NoError(t, err)
 	rClr2UID := uuid.MustParse(rClr2.ID)
-	s.PersonalDelegateStore.testBeforeClearUpdate = func(txClient *ent.Client) {
-		s.PersonalDelegateStore.testBeforeClearUpdate = nil
+	s.testBeforeClearUpdate = func(txClient *ent.Client) {
+		s.testBeforeClearUpdate = nil
 		_, uErr := txClient.DelegatePendingReply.UpdateOneID(rClr2UID).
 			SetVoiceHistoryClearedAt(base).
 			Save(ctx)
