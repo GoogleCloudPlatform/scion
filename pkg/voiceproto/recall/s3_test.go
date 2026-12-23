@@ -461,6 +461,172 @@ func TestValidateGrounded_MixedFactCompositionNeverSkipsGuards(t *testing.T) {
 	}
 }
 
+func TestValidateGrounded_MultipleUnknownNoReceiptSameRecipient(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	frameDesigner := "I tried to message designer but never got confirmation, so I can't say it was sent."
+	frameBuilder := "I tried to message builder but never got confirmation, so I can't say it was sent."
+
+	oneUnknown := Facts{
+		Status: StatusOK,
+		AsOf:   now,
+		Facts: []Fact{
+			{Ref: "f1", Kind: FactSent, Speaker: "you", Recipient: "designer", Project: "alpha", RecordedAt: now, QuotedText: "First ping.", Delivery: DeliveryUnknownNoReceipt},
+		},
+		KnownNames: []string{"designer", "alpha"},
+	}
+
+	mixedProjectsAndOneUnknown := Facts{
+		Status:   StatusOK,
+		AsOf:     now,
+		Projects: &ProjectSummary{TotalCount: 2, Names: []string{"alpha", "beta"}},
+		Facts: []Fact{
+			{Ref: "f1", Kind: FactSent, Speaker: "you", Recipient: "designer", Project: "alpha", RecordedAt: now, QuotedText: "First ping.", Delivery: DeliveryUnknownNoReceipt},
+		},
+		KnownNames: []string{"designer", "alpha", "beta"},
+	}
+
+	twoUnknown := Facts{
+		Status: StatusOK,
+		AsOf:   now,
+		Facts: []Fact{
+			{Ref: "f1", Kind: FactSent, Speaker: "you", Recipient: "designer", Project: "alpha", RecordedAt: now, QuotedText: "First ping.", Delivery: DeliveryUnknownNoReceipt},
+			{Ref: "f2", Kind: FactSent, Speaker: "you", Recipient: "designer", Project: "alpha", RecordedAt: now.Add(-time.Minute), QuotedText: "Second ping.", Delivery: DeliveryUnknownNoReceipt},
+		},
+		KnownNames: []string{"designer", "alpha"},
+	}
+
+	threeUnknown := Facts{
+		Status: StatusOK,
+		AsOf:   now,
+		Facts: []Fact{
+			{Ref: "f1", Kind: FactSent, Speaker: "you", Recipient: "designer", Project: "alpha", RecordedAt: now, QuotedText: "First ping.", Delivery: DeliveryUnknownNoReceipt},
+			{Ref: "f2", Kind: FactSent, Speaker: "you", Recipient: "designer", Project: "alpha", RecordedAt: now.Add(-time.Minute), QuotedText: "Second ping.", Delivery: DeliveryUnknownNoReceipt},
+			{Ref: "f3", Kind: FactSent, Speaker: "you", Recipient: "designer", Project: "alpha", RecordedAt: now.Add(-2 * time.Minute), QuotedText: "Third ping.", Delivery: DeliveryUnknownNoReceipt},
+		},
+		KnownNames: []string{"designer", "alpha"},
+	}
+
+	twoDesignerOneBuilder := Facts{
+		Status: StatusOK,
+		AsOf:   now,
+		Facts: []Fact{
+			{Ref: "f1", Kind: FactSent, Speaker: "you", Recipient: "designer", Project: "alpha", RecordedAt: now, QuotedText: "First ping.", Delivery: DeliveryUnknownNoReceipt},
+			{Ref: "f2", Kind: FactSent, Speaker: "you", Recipient: "builder", Project: "alpha", RecordedAt: now.Add(-time.Minute), QuotedText: "Build ping.", Delivery: DeliveryUnknownNoReceipt},
+			{Ref: "f3", Kind: FactSent, Speaker: "you", Recipient: "designer", Project: "alpha", RecordedAt: now.Add(-2 * time.Minute), QuotedText: "Second ping.", Delivery: DeliveryUnknownNoReceipt},
+		},
+		KnownNames: []string{"designer", "builder", "alpha"},
+	}
+
+	mixedProjectsAndTwoUnknown := Facts{
+		Status:   StatusOK,
+		AsOf:     now,
+		Projects: &ProjectSummary{TotalCount: 2, Names: []string{"alpha", "beta"}},
+		Facts: []Fact{
+			{Ref: "f1", Kind: FactSent, Speaker: "you", Recipient: "designer", Project: "alpha", RecordedAt: now, QuotedText: "First ping.", Delivery: DeliveryUnknownNoReceipt},
+			{Ref: "f2", Kind: FactSent, Speaker: "you", Recipient: "designer", Project: "alpha", RecordedAt: now.Add(-time.Minute), QuotedText: "Second ping.", Delivery: DeliveryUnknownNoReceipt},
+		},
+		KnownNames: []string{"designer", "alpha", "beta"},
+	}
+
+	cases := []struct {
+		name   string
+		facts  Facts
+		answer string
+		wantOK bool
+	}{
+		{
+			name:   "one unknown two duplicate frames rejected",
+			facts:  oneUnknown,
+			answer: frameDesigner + " " + frameDesigner,
+			wantOK: false,
+		},
+		{
+			name:   "mixed projects and one unknown two duplicate frames rejected",
+			facts:  mixedProjectsAndOneUnknown,
+			answer: frameDesigner + " " + frameDesigner + " You have 2 projects.",
+			wantOK: false,
+		},
+		{
+			name:   "two unknown same recipient two frames passes",
+			facts:  twoUnknown,
+			answer: frameDesigner + " " + frameDesigner,
+			wantOK: true,
+		},
+		{
+			name:   "three unknown same recipient three frames passes",
+			facts:  threeUnknown,
+			answer: frameDesigner + " " + frameDesigner + " " + frameDesigner,
+			wantOK: true,
+		},
+		{
+			name:   "two unknown same recipient only one frame rejected",
+			facts:  twoUnknown,
+			answer: frameDesigner,
+			wantOK: false,
+		},
+		{
+			name:   "three unknown same recipient only two frames rejected",
+			facts:  threeUnknown,
+			answer: frameDesigner + " " + frameDesigner,
+			wantOK: false,
+		},
+		{
+			name:   "two unknown same recipient three frames rejected",
+			facts:  twoUnknown,
+			answer: frameDesigner + " " + frameDesigner + " " + frameDesigner,
+			wantOK: false,
+		},
+		{
+			name:   "two unknown same recipient with extra free text rejected",
+			facts:  twoUnknown,
+			answer: frameDesigner + " " + frameDesigner + " Both were delivered.",
+			wantOK: false,
+		},
+		{
+			name:   "interleaved recipients exact coverage passes",
+			facts:  twoDesignerOneBuilder,
+			answer: frameDesigner + " " + frameBuilder + " " + frameDesigner,
+			wantOK: true,
+		},
+		{
+			name:   "interleaved recipients missing second designer rejected",
+			facts:  twoDesignerOneBuilder,
+			answer: frameDesigner + " " + frameBuilder,
+			wantOK: false,
+		},
+		{
+			name:   "mixed projects and two unknown same recipient two frames passes",
+			facts:  mixedProjectsAndTwoUnknown,
+			answer: frameDesigner + " " + frameDesigner + " You have 2 projects.",
+			wantOK: true,
+		},
+		{
+			name:   "mixed projects and two unknown same recipient only one frame rejected",
+			facts:  mixedProjectsAndTwoUnknown,
+			answer: frameDesigner + " You have 2 projects.",
+			wantOK: false,
+		},
+		{
+			name:   "mixed projects and two unknown same recipient three frames rejected",
+			facts:  mixedProjectsAndTwoUnknown,
+			answer: frameDesigner + " " + frameDesigner + " " + frameDesigner + " You have 2 projects.",
+			wantOK: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			vs := ValidateGrounded(tc.answer, tc.facts, GroundingContext{})
+			if tc.wantOK && len(vs) > 0 {
+				t.Fatalf("expected pass, got %v", vs)
+			}
+			if !tc.wantOK && len(vs) == 0 {
+				t.Fatalf("expected violation for %q, got pass", tc.answer)
+			}
+		})
+	}
+}
+
 func hasRule(vs []Violation, rule string) bool {
 	for _, v := range vs {
 		if v.Rule == rule {

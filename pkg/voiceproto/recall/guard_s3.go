@@ -89,7 +89,7 @@ func validateS3Grounded(answer string, facts Facts) []Violation {
 			segments++
 			continue
 		}
-		if next, idx, ok := consumeUnknownSentSegment(rest, facts); ok {
+		if next, idx, ok := consumeUnknownSentSegment(rest, facts, coveredUnknown); ok {
 			coveredUnknown[idx] = true
 			rest = strings.TrimPrefix(next, " ")
 			segments++
@@ -212,16 +212,19 @@ func consumeLifecycleSegment(s string, facts Facts) (string, bool) {
 	return "", false
 }
 
-// consumeUnknownSentSegment removes one exact no-confirmation frame for a
-// DeliveryUnknownNoReceipt sent fact from the front of s and returns the
-// remaining string and matched fact index.
-func consumeUnknownSentSegment(s string, facts Facts) (string, int, bool) {
+// consumeUnknownSentSegment removes one exact no-confirmation frame for an
+// uncovered DeliveryUnknownNoReceipt sent fact from the front of s and returns
+// the remaining string and matched fact index.
+func consumeUnknownSentSegment(s string, facts Facts, covered map[int]bool) (string, int, bool) {
 	const prefix = "i tried to message "
 	if !strings.HasPrefix(s, prefix) {
 		return "", -1, false
 	}
 	afterPrefix := s[len(prefix):]
 	for i, f := range facts.Facts {
+		if covered[i] {
+			continue
+		}
 		if f.Kind != FactSent || f.Delivery != DeliveryUnknownNoReceipt {
 			continue
 		}
@@ -363,7 +366,7 @@ func validateMixedProjectsAndFacts(answer string, facts Facts) []Violation {
 			rest = strings.TrimPrefix(next, " ")
 			continue
 		}
-		if next, idx, ok := consumeUnknownSentSegment(rest, facts); ok {
+		if next, idx, ok := consumeUnknownSentSegment(rest, facts, coveredUnknown); ok {
 			coveredUnknown[idx] = true
 			rest = strings.TrimPrefix(next, " ")
 			continue
