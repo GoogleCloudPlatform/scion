@@ -17,6 +17,8 @@ package telegram
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -135,7 +137,7 @@ func TestV2_LeadMainSplit_Principal(t *testing.T) {
 		mapping.ScionUserID = "scion-uid-1"
 		require.NoError(t, b.store.SaveUserMapping(context.Background(), mapping))
 
-		b.notifyOtherBot(context.Background(), b.store, hub, m, "proj-1", "coder")
+		b.notifyOtherBot(context.Background(), b.store, hub, b.mode, b.leadTemplates, m, "proj-1", "coder")
 		calls := hub.agentCalls()
 		require.Len(t, calls, 1)
 		assert.Equal(t, principal, calls[0].OnBehalfOf)
@@ -144,7 +146,7 @@ func TestV2_LeadMainSplit_Principal(t *testing.T) {
 		t.Run("no principal, no hub call, "+mode, func(t *testing.T) {
 			b, _, hub, _ := leadSplitBroker(t, mode)
 			m := stateChangeFor("user:nobody@example.com")
-			got := b.notifyOtherBot(context.Background(), b.store, hub, m, "proj-1", "coder")
+			got := b.notifyOtherBot(context.Background(), b.store, hub, b.mode, b.leadTemplates, m, "proj-1", "coder")
 			assert.Equal(t, skip, got)
 			assert.Empty(t, hub.agentCalls())
 		})
@@ -158,8 +160,90 @@ func TestV2_LeadMainSplit_OtherTypesUnfiltered(t *testing.T) {
 			hub.agents["proj-1"] = []AgentInfo{{Slug: "coder", Template: "lead-codex-hub"}}
 			m := stateChangeFor("user:alice@example.com")
 			m.Type = typ
-			assert.False(t, b.notifyOtherBot(context.Background(), b.store, hub, m, "proj-1", "coder"), "%s/%s", mode, typ)
+			assert.False(t, b.notifyOtherBot(context.Background(), b.store, hub, b.mode, b.leadTemplates, m, "proj-1", "coder"), "%s/%s", mode, typ)
 			assert.Empty(t, hub.agentCalls())
 		}
 	}
+}
+
+// /setup stores the project's display name in the group link; the lead
+// template keyed by the Hub slug must still match.
+func TestV2_LeadMainSplit_DisplayNameLinkUsesHubSlug(t *testing.T) {
+	b, tgSrv, hub, _ := leadSplitBroker(t, modeLead)
+	require.NoError(t, b.store.SaveGroupLink(context.Background(), &GroupLink{
+		ChatID: -500, ProjectID: "proj-1", ProjectSlug: "Alpha Project", LinkedAt: time.Now().UTC(), Active: true,
+	}))
+	hub.agents["proj-1"] = []AgentInfo{{Slug: "coder", Template: "lead-codex-hub"}}
+	require.NoError(t, b.Publish(context.Background(), "scion.project.proj-1.agent.coder.messages", stateChangeFor("user:alice@example.com")))
+	assert.Len(t, tgSrv.getSentMessages(), 1, "the lead bot delivers its lead agent")
+}
+
+func TestV2_LeadMainSplit_NonAgentSenderIsNotASlug(t *testing.T) {
+	b, _, hub, _ := leadSplitBroker(t, modeMain)
+	m := stateChangeFor("user:alice@example.com")
+	m.Sender = "system"
+	assert.False(t, b.notifyOtherBot(context.Background(), b.store, hub, b.mode, b.leadTemplates, m, "proj-1", ""))
+	assert.Empty(t, hub.agentCalls())
+}
+
+func TestV2_LeadMainSplit_GroupNotificationUsesLinker(t *testing.T) {
+	b, _, hub, principal := leadSplitBroker(t, modeMain)
+	require.NoError(t, b.store.SaveGroupLink(context.Background(), &GroupLink{
+		ChatID: -500, ProjectID: "proj-1", ProjectSlug: "alpha", LinkedBy: "456", LinkedAt: time.Now().UTC(), Active: true,
+	}))
+	hub.agents["proj-1"] = []AgentInfo{{Slug: "coder", Template: "lead-codex-hub"}}
+	m := stateChangeFor("")
+	m.Recipient = ""
+	assert.True(t, b.notifyOtherBot(context.Background(), b.store, hub, b.mode, b.leadTemplates, m, "proj-1", "coder"))
+	calls := hub.agentCalls()
+	require.Len(t, calls, 1)
+	assert.Equal(t, principal, calls[0].OnBehalfOf)
+}
+
+func TestV2_LeadTemplateCache_PrunedAndClearedOnConfigure(t *testing.T) {
+	b, _, hub, _ := leadSplitBroker(t, modeMain)
+	b.leadTplMu.Lock()
+	b.leadTplCache = map[string]leadTplEntry{"old": {at: time.Now().Add(-leadTplTTL - time.Second), failed: true}}
+	b.leadTplWarn = map[string]bool{"old": true}
+	b.leadTplMu.Unlock()
+
+	b.fetchLeadTemplates(context.Background(), hub, modeMain, "new", "proj-1", "user:alice@example.com")
+	b.leadTplMu.Lock()
+	_, old := b.leadTplCache["old"]
+	_, oldWarn := b.leadTplWarn["old"]
+	b.leadTplMu.Unlock()
+	assert.False(t, old, "expired entries are pruned")
+	assert.False(t, oldWarn)
+
+	b.clearLeadTemplates()
+	b.leadTplMu.Lock()
+	defer b.leadTplMu.Unlock()
+	assert.Empty(t, b.leadTplCache)
+}
+
+// Publish reads mode and lead_templates while Configure changes them; run
+// with -race.
+func TestV2_PublishDuringConfigure_LeadSplit(t *testing.T) {
+	tgSrv := newFakeTGServerV2(t)
+	b := NewV2(slog.Default())
+	t.Cleanup(func() { b.Close() })
+	cfg := func(mode string) map[string]string {
+		return map[string]string{
+			"bot_token": "test-token", "api_base_url": tgSrv.srv.URL, "hub_url": "http://hub.test",
+			"broker_id": "broker-test", "db_path": filepath.Join(t.TempDir(), "test.db"),
+			"mode": mode, "lead_templates": "alpha=lead:b",
+		}
+	}
+	require.NoError(t, b.Configure(cfg(modeMain)))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 4; i++ {
+			_ = b.Configure(cfg([]string{modeLead, modeMain}[i%2]))
+		}
+	}()
+	for i := 0; i < 20; i++ {
+		_ = b.Publish(context.Background(), "scion.project.proj-1.agent.coder.messages", stateChangeFor("user:alice@example.com"))
+	}
+	<-done
 }
