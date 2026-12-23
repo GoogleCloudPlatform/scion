@@ -386,7 +386,7 @@ func TestReadRecall_GatesAndInputValidation(t *testing.T) {
 	assert.ErrorIs(t, err, ErrInvalidSendInput)
 	_, err = e.read(req, req, req, req)
 	assert.ErrorIs(t, err, ErrInvalidSendInput)
-	_, err = e.read(recall.FactRequest{Kind: "sent", Limit: 3})
+	_, err = e.read(recall.FactRequest{Kind: "unknown_kind", Limit: 3})
 	assert.ErrorIs(t, err, ErrInvalidSendInput)
 	_, err = e.read(recall.FactRequest{Kind: recall.KindReplies, TargetHint: "a;b", Limit: 3})
 	assert.ErrorIs(t, err, ErrInvalidSendInput)

@@ -141,7 +141,7 @@ func TestParseArgs(t *testing.T) {
 		"missing facts": {},
 		"empty":         {"facts": []any{}},
 		"too many":      {"facts": []any{map[string]any{"kind": "replies"}, map[string]any{"kind": "replies"}, map[string]any{"kind": "replies"}, map[string]any{"kind": "replies"}}},
-		"bad kind":      {"facts": []any{map[string]any{"kind": "sent"}}},
+		"bad kind":      {"facts": []any{map[string]any{"kind": "unknown_kind"}}},
 		"id smuggled":   {"facts": []any{map[string]any{"kind": "replies", "agent_id": "x"}}},
 		"hint charset":  {"facts": []any{map[string]any{"kind": "replies", "target_hint": "a; drop"}}},
 		"hint long":     {"facts": []any{map[string]any{"kind": "replies", "target_hint": strings.Repeat("a", 65)}}},

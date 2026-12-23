@@ -30,15 +30,22 @@ import (
 type Kind string
 
 // KindReplies reads replies agents sent to the caller's personal delegate.
+// KindSent reads outbound messages the caller's personal delegate sent to an
+// agent, including delivery/receipt state.
+// KindAgentStatus reads read-only Hub lifecycle status for an authorized agent.
 // KindProjects reads a bounded summary of the caller's authorized projects
 // (complete count including zero-agent projects, plus a capped name list).
 const (
-	KindReplies  Kind = "replies"
-	KindProjects Kind = "projects"
+	KindReplies     Kind = "replies"
+	KindSent        Kind = "sent"
+	KindAgentStatus Kind = "agent_status"
+	KindProjects    Kind = "projects"
 )
 
 // Valid reports whether k is a kind this build can read.
-func (k Kind) Valid() bool { return k == KindReplies || k == KindProjects }
+func (k Kind) Valid() bool {
+	return k == KindReplies || k == KindSent || k == KindAgentStatus || k == KindProjects
+}
 
 // Bounds shared by the tool schema, the Session and the Hub.
 const (
@@ -98,7 +105,37 @@ const (
 type FactKind string
 
 // Fact kinds.
-const FactReply FactKind = "reply"
+const (
+	FactReply     FactKind = "reply"
+	FactSent      FactKind = "sent"
+	FactLifecycle FactKind = "lifecycle"
+)
+
+// DeliveryState is the receipt/delivery state for a sent fact.
+type DeliveryState string
+
+// Delivery states.
+const (
+	DeliverySent             DeliveryState = "sent"
+	DeliveryFailed           DeliveryState = "failed"
+	DeliveryPending          DeliveryState = "pending"
+	DeliveryUnknownNoReceipt DeliveryState = "unknown_no_receipt"
+)
+
+// DefaultLifecycleStaleAfter is the age beyond which a Hub lifecycle
+// observation is flagged stale even when the agent is not explicitly offline
+// or stalled.
+const DefaultLifecycleStaleAfter = 5 * time.Minute
+
+// Lifecycle is a read-only Hub lifecycle projection for an authorized agent.
+// It says nothing about whether any report or task is finished.
+type Lifecycle struct {
+	Phase      string
+	Activity   string
+	ObservedAt time.Time
+	Stale      bool
+	Note       string
+}
 
 // HeardState says whether the user heard a reply.
 type HeardState string
@@ -125,6 +162,15 @@ type Fact struct {
 	// Mentions are verbatim time-like spans from QuotedText, never resolved.
 	Mentions []string
 	Heard    HeardState
+	// Recipient is the target agent slug for a sent fact.
+	Recipient string
+	// Delivery is the receipt/delivery state for a sent fact.
+	Delivery DeliveryState
+	// Lifecycle is the Hub lifecycle projection for a lifecycle fact.
+	Lifecycle *Lifecycle
+	// RequestID is the session request id for a session-local unknown send.
+	// It never reaches the model or the client.
+	RequestID string
 	// Verified reports that the reply was tied to the request it answers.
 	Verified bool
 	// MessageID is the card reference for the client. It never reaches the model.
@@ -191,6 +237,7 @@ func (f Facts) Participants() map[string]bool {
 	}
 	for _, x := range f.Facts {
 		add(x.Speaker)
+		add(x.Recipient)
 		add(x.Project)
 	}
 	if f.Projects != nil {

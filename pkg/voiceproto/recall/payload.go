@@ -106,23 +106,69 @@ func (f *Facts) Bound() {
 func (f Facts) modelPayload(facts []Fact, proj *ProjectSummary) map[string]any {
 	items := make([]map[string]any, 0, len(facts))
 	for _, x := range facts {
-		item := map[string]any{
-			"ref":           x.Ref,
-			"kind":          string(x.Kind),
-			"speaker":       x.Speaker,
-			"quoted_text":   x.QuotedText,
-			"data":          true,
-			"heard":         string(x.Heard),
-			"verified_link": x.Verified,
-		}
-		if x.Project != "" {
-			item["project"] = x.Project
-		}
-		if x.Truncated {
-			item["truncated"] = true
-		}
-		if len(x.Mentions) > 0 {
-			item["mentions"] = x.Mentions
+		var item map[string]any
+		switch x.Kind {
+		case FactSent:
+			item = map[string]any{
+				"ref":         x.Ref,
+				"kind":        string(x.Kind),
+				"speaker":     x.Speaker,
+				"recipient":   x.Recipient,
+				"quoted_text": x.QuotedText,
+				"data":        true,
+				"delivery":    string(x.Delivery),
+			}
+			if x.Project != "" {
+				item["project"] = x.Project
+			}
+			if x.Truncated {
+				item["truncated"] = true
+			}
+			if len(x.Mentions) > 0 {
+				item["mentions"] = x.Mentions
+			}
+		case FactLifecycle:
+			item = map[string]any{
+				"ref":     x.Ref,
+				"kind":    string(x.Kind),
+				"speaker": x.Speaker,
+				"data":    true,
+			}
+			if x.Project != "" {
+				item["project"] = x.Project
+			}
+			if x.Lifecycle != nil {
+				lc := map[string]any{
+					"phase": x.Lifecycle.Phase,
+					"stale": x.Lifecycle.Stale,
+				}
+				if x.Lifecycle.Activity != "" {
+					lc["activity"] = x.Lifecycle.Activity
+				}
+				if x.Lifecycle.Note != "" {
+					lc["note"] = x.Lifecycle.Note
+				}
+				item["lifecycle"] = lc
+			}
+		default:
+			item = map[string]any{
+				"ref":           x.Ref,
+				"kind":          string(x.Kind),
+				"speaker":       x.Speaker,
+				"quoted_text":   x.QuotedText,
+				"data":          true,
+				"heard":         string(x.Heard),
+				"verified_link": x.Verified,
+			}
+			if x.Project != "" {
+				item["project"] = x.Project
+			}
+			if x.Truncated {
+				item["truncated"] = true
+			}
+			if len(x.Mentions) > 0 {
+				item["mentions"] = x.Mentions
+			}
 		}
 		items = append(items, item)
 	}

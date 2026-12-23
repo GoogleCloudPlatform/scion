@@ -69,9 +69,11 @@ func (h *Handlers) ReadRecall(ctx context.Context, caller principal.Identity, q 
 	st := h.deps.Store()
 
 	var (
-		hasProjects  bool
-		projectLimit int
-		replyReqs    []recall.FactRequest
+		hasProjects    bool
+		hasAgentStatus bool
+		hasHistoryKind bool
+		projectLimit   int
+		agentReqs      []recall.FactRequest
 	)
 	for _, fr := range q.Requests {
 		if fr.Kind == recall.KindProjects {
@@ -81,7 +83,12 @@ func (h *Handlers) ReadRecall(ctx context.Context, caller principal.Identity, q 
 			}
 			continue
 		}
-		replyReqs = append(replyReqs, fr)
+		if fr.Kind == recall.KindAgentStatus {
+			hasAgentStatus = true
+		} else {
+			hasHistoryKind = true
+		}
+		agentReqs = append(agentReqs, fr)
 	}
 
 	if hasProjects {
@@ -92,7 +99,7 @@ func (h *Handlers) ReadRecall(ctx context.Context, caller principal.Identity, q 
 		out.Projects = summary
 	}
 
-	if len(replyReqs) == 0 {
+	if len(agentReqs) == 0 {
 		if out.Projects != nil {
 			out.Status = recall.StatusOK
 			out.Bound()
@@ -103,13 +110,17 @@ func (h *Handlers) ReadRecall(ctx context.Context, caller principal.Identity, q 
 	del, err := st.GetPersonalDelegateByOwner(ctx, user.ID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			if out.Projects != nil {
-				out.Status = recall.StatusOK
-				out.Bound()
+			del = nil
+			if !hasAgentStatus {
+				if out.Projects != nil {
+					out.Status = recall.StatusOK
+					out.Bound()
+				}
+				return out, nil
 			}
-			return out, nil
+		} else {
+			return recall.Facts{}, err
 		}
-		return recall.Facts{}, err
 	}
 
 	authorized, err := h.ListAuthorizedAgents(ctx, caller)
@@ -126,14 +137,31 @@ func (h *Handlers) ReadRecall(ctx context.Context, caller principal.Identity, q 
 	lookupProjectSlug := func(projectID string) string { return projSlugByID[projectID] }
 
 	since := now.Add(-store.DefaultDelegateSettledReplyRetention)
-	seenAgents := map[string]bool{}
+	type seenKey struct {
+		kind    recall.Kind
+		agentID string
+	}
+	seenAgents := map[seenKey]bool{}
 	var ambiguous, needsTarget []recall.Candidate
 	refSeq := 0
 
-	for _, fr := range replyReqs {
+	for _, fr := range agentReqs {
 		var targets []AuthorizedAgent
 		if strings.TrimSpace(fr.TargetHint) == "" {
-			cands, err := h.recentReplyCandidates(ctx, del, byID, since)
+			var cands []recall.Candidate
+			switch fr.Kind {
+			case recall.KindSent:
+				cands, err = h.recentSentCandidates(ctx, del, byID, since)
+			case recall.KindAgentStatus:
+				cands = agentStatusCandidates(authorized)
+				err = nil
+			default:
+				if del != nil {
+					cands, err = h.recentReplyCandidates(ctx, del, byID, since)
+				} else {
+					err = nil
+				}
+			}
 			if err != nil {
 				return recall.Facts{}, err
 			}
@@ -156,11 +184,24 @@ func (h *Handlers) ReadRecall(ctx context.Context, caller principal.Identity, q 
 			targets = []AuthorizedAgent{*res.Target}
 		}
 		for _, target := range targets {
-			if seenAgents[target.Agent.ID] {
+			sk := seenKey{kind: fr.Kind, agentID: target.Agent.ID}
+			if seenAgents[sk] {
 				continue
 			}
-			seenAgents[target.Agent.ID] = true
-			facts, err := h.recallRepliesFor(ctx, del, target, lookupProjectSlug, since, now, fr.Limit)
+			seenAgents[sk] = true
+			var facts []recall.Fact
+			switch fr.Kind {
+			case recall.KindSent:
+				facts, err = h.recallSentFor(ctx, caller, del, target, since, fr.Limit)
+			case recall.KindAgentStatus:
+				facts, err = h.recallLifecycleFor(ctx, caller, target, now)
+			default:
+				if del != nil {
+					facts, err = h.recallRepliesFor(ctx, del, target, lookupProjectSlug, since, now, fr.Limit)
+				} else {
+					err = nil
+				}
+			}
 			if err != nil {
 				// A failed lookup is not an empty result: the session reports
 				// the read as unavailable instead of a verified "nothing".
@@ -186,7 +227,9 @@ func (h *Handlers) ReadRecall(ctx context.Context, caller principal.Identity, q 
 		out.Status = recall.StatusNeedsTarget
 		out.Candidates = capCandidates(needsTarget)
 	default:
-		out.Notes = []string{recall.WindowLimitedNote}
+		if hasHistoryKind {
+			out.Notes = []string{recall.WindowLimitedNote}
+		}
 	}
 	return out, nil
 }
@@ -376,7 +419,7 @@ func capCandidates(c []recall.Candidate) []recall.Candidate {
 
 func sortFactsNewestFirst(f []recall.Fact) {
 	for i := 1; i < len(f); i++ {
-		for j := i; j > 0 && f[j].RecordedAt.After(f[j-1].RecordedAt); j-- {
+		for j := i; j > 0 && factSortTime(f[j]).After(factSortTime(f[j-1])); j-- {
 			f[j], f[j-1] = f[j-1], f[j]
 		}
 	}
