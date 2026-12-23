@@ -119,8 +119,8 @@ describe('scion-voice-updates-panel', () => {
     ]);
 
     const card = el.shadowRoot!.querySelector('[data-update-card="upd-dec"]')!;
-    expect(card.querySelector('.card-heading')?.textContent).toContain('Build · Atlas');
-    expect(card.querySelector('.card-heading')?.textContent).toContain('Decision');
+    expect(card.querySelector('.update-heading')?.textContent).toContain('Build · Atlas');
+    expect(card.querySelector('.update-heading')?.textContent).toContain('Decision');
     expect(card.querySelector('[data-update-status-badge]')?.textContent).toContain(
       'Waiting until you finish'
     );

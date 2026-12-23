@@ -252,7 +252,7 @@ export class ScionVoiceUpdatesPanel extends LitElement {
       gap: 0.5rem;
     }
 
-    .card-heading {
+    .update-heading {
       margin: 0;
       font-size: 0.9375rem;
       font-weight: 600;
@@ -675,7 +675,7 @@ export class ScionVoiceUpdatesPanel extends LitElement {
         data-category=${update.category}
       >
         <div class="card-top">
-          <h3 class="card-heading">${heading}</h3>
+          <h3 class="update-heading">${heading}</h3>
           <span
             class="status-badge"
             data-update-status-badge
