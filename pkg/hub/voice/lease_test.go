@@ -566,6 +566,7 @@ func TestVoiceContinuityHTTP_StatusReconcileAndStorageUnavailable(t *testing.T) 
 		{"cross_site_without_origin", "", "cross-site", http.StatusForbidden},
 		{"cross_site_with_origin", "https://evil.example", "cross-site", http.StatusForbidden},
 		{"missing_origin_without_same_origin", "", "", http.StatusForbidden},
+		{"none_without_origin", "", "none", http.StatusForbidden},
 		{"same_site_without_origin", "", "same-site", http.StatusForbidden},
 		{"mismatched_origin_with_same_origin_sfs", "https://evil.example", "same-origin", http.StatusForbidden},
 	} {

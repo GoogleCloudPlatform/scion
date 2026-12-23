@@ -3815,30 +3815,10 @@ export class ScionPageVoice extends LitElement {
               </div>
             `
           : nothing}
-        ${error
+        ${error && !(continuityDegraded && error.message === CONTINUITY_STORAGE_UNAVAILABLE_COPY)
           ? html`
               <div class="error-banner" role="alert" data-error-kind=${error.kind}>
                 <span>${error.message}</span>
-                ${continuityDegraded
-                  ? html`
-                      <div class="error-banner" role="alert" data-continuity-degraded="true">
-                        <sl-icon name="exclamation-triangle" aria-hidden="true"></sl-icon>
-                        <span>${CONTINUITY_STORAGE_UNAVAILABLE_COPY}</span>
-                      </div>
-                    `
-                  : nothing}
-                ${this.voiceState.duplicateSendWarning
-                  ? html`
-                      <div
-                        class="scoped-warning continuity-dup-warning"
-                        role="alert"
-                        data-duplicate-send-warning="true"
-                      >
-                        <sl-icon name="exclamation-triangle" aria-hidden="true"></sl-icon>
-                        <span>${CONTINUITY_DUPLICATE_WARNING_COPY}</span>
-                      </div>
-                    `
-                  : nothing}
                 ${error.providerUnconfigured && this.pageData?.user?.role === 'admin'
                   ? html`<a class="card-link" href="/admin/voice" data-admin-voice-link
                       >Open Voice settings</a
@@ -3846,7 +3826,7 @@ export class ScionPageVoice extends LitElement {
                   : nothing}
               </div>
             `
-          : this.voiceState.micOffReason
+          : !continuityDegraded && this.voiceState.micOffReason
             ? html`
                 <div class="notice-banner" role="status" data-mic-off-notice>
                   ${this.voiceState.micOffReason}
