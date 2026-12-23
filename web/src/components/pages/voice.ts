@@ -89,6 +89,8 @@ export class ScionPageVoice extends LitElement {
     captions: [],
     receiptWarnings: {},
     playbackMessageIds: {},
+    catchupNotice: null,
+    remainderNotices: {},
     feedItems: [],
     recallNegotiated: false,
     focusedMessageId: null,
@@ -228,6 +230,26 @@ export class ScionPageVoice extends LitElement {
       overflow-wrap: break-word;
     }
 
+    .offer-status {
+      padding: 0.625rem 0.875rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-bg-subtle);
+      color: var(--scion-text);
+      font-size: 0.8125rem;
+      line-height: 1.4;
+      overflow-wrap: break-word;
+    }
+
+    .offer-status--catchup {
+      margin-bottom: 0.75rem;
+    }
+
+    .offer-status--remainder {
+      padding: 0.5rem 0.75rem;
+      border-radius: var(--scion-radius-sm);
+    }
+
     @media (max-width: 480px) {
       :host {
         padding: 0.75rem;
@@ -235,6 +257,11 @@ export class ScionPageVoice extends LitElement {
 
       .voice-card {
         padding: 1rem;
+      }
+
+      .card-actions .secondary-button {
+        min-height: 44px;
+        min-width: 44px;
       }
     }
 
@@ -830,12 +857,48 @@ export class ScionPageVoice extends LitElement {
     `;
   }
 
+  private getCardPlayPhase(messageId: string): string | undefined {
+    const playStates = (
+      this.voiceState as { cardPlayStates?: Readonly<Record<string, { phase?: string }>> }
+    ).cardPlayStates;
+    return playStates?.[messageId]?.phase;
+  }
+
+  private isCardBlockedForRemainderNotice(messageId: string): boolean {
+    const phase = this.getCardPlayPhase(messageId);
+    return (
+      phase === 'preparing' ||
+      phase === 'playing' ||
+      phase === 'refused_forbidden' ||
+      phase === 'refused_unavailable' ||
+      phase === 'disconnected'
+    );
+  }
+
+  private isCardPlayableForCatchupNotice(messageId: string): boolean {
+    const card = this.voiceState.replyCards.find((c) => c.message_id === messageId);
+    if (!card || card.playback_state === 'completed') {
+      return false;
+    }
+    const phase = this.getCardPlayPhase(messageId);
+    return (
+      phase !== 'refused_forbidden' && phase !== 'refused_unavailable' && phase !== 'disconnected'
+    );
+  }
+
   private renderReplyCardBody(entry: VoiceFeedReplyEntry, standalone: boolean): TemplateResult {
     const { card, captions, historyOnly } = entry;
     const safeLink = this.isSafeInAppLink(card.link) ? card.link : null;
     const isConnected = this.voiceState.connectionState === 'connected';
     const statusLabel = this.renderCardStatusLabel(card, isConnected);
     const showLiveActions = !historyOnly;
+    const remainderNotice =
+      isConnected &&
+      !historyOnly &&
+      card.playback_state !== 'completed' &&
+      !this.isCardBlockedForRemainderNotice(card.message_id)
+        ? this.voiceState.remainderNotices[card.message_id]
+        : undefined;
     return html`
       <div
         class="reply-card"
@@ -864,6 +927,21 @@ export class ScionPageVoice extends LitElement {
               <ul class="caption-list" aria-label="Reply captions">
                 ${captions.map((c) => this.renderCaptionItem(c))}
               </ul>
+            `
+          : nothing}
+        ${remainderNotice
+          ? html`
+              <div
+                class="offer-status offer-status--remainder"
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+                data-offer-kind="remainder_offer"
+                data-offer-message-id=${card.message_id}
+                data-offer-audio-suppressed=${remainderNotice.audioSuppressed ? 'true' : 'false'}
+              >
+                ${remainderNotice.text}
+              </div>
             `
           : nothing}
         ${showLiveActions || safeLink || this.voiceState.recallNegotiated
@@ -1052,12 +1130,32 @@ export class ScionPageVoice extends LitElement {
     }
 
     const hasActionableReplies = replyCards.some((c) => c.playback_state !== 'completed');
+    const catchupNotice =
+      connectionState === 'connected' &&
+      this.voiceState.catchupNotice &&
+      this.voiceState.catchupNotice.messageIds.some((id) => this.isCardPlayableForCatchupNotice(id))
+        ? this.voiceState.catchupNotice
+        : null;
 
     return html`
       ${hasActionableReplies && connectionState !== 'connected'
         ? html`<p class="hint-text" data-pending-hint="offline">
             Activate the microphone to connect before selecting or dismissing replies.
           </p>`
+        : nothing}
+      ${catchupNotice
+        ? html`
+            <div
+              class="offer-status offer-status--catchup"
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+              data-offer-kind="catchup_offer"
+              data-offer-audio-suppressed=${catchupNotice.audioSuppressed ? 'true' : 'false'}
+            >
+              ${catchupNotice.text}
+            </div>
+          `
         : nothing}
       <ul class="feed-list" data-voice-feed>
         ${feedItems.map((item) => this.renderFeedItem(item))}

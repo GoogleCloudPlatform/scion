@@ -781,4 +781,60 @@ describe('Voice interaction feed correlation, hydration, and failure scoping', (
     expect(groupA.captions.map((c) => c.spanId)).toEqual(['cap_ra']);
     expect(groupB.captions.map((c) => c.spanId)).toEqual(['cap_rb']);
   });
+
+  it('8. never duplicates catch-up or remainder offer captions onto reply cards or standalone turns', async () => {
+    const { controller, sockets } = createHarness();
+    await controller.connect();
+
+    sockets[0].receive({
+      v: 1,
+      type: 'reply.card',
+      epoch: 1,
+      message_id: 'reply_offer_1',
+      sender: 'build-red',
+      project: 'alpha',
+      summary: 'Synthetic backlog reply.',
+      arrival_seq: 1,
+      playback_state: 'pending',
+    });
+
+    // Spoken catch-up offer referencing reply_offer_1.
+    sockets[0].receive({
+      v: 1,
+      type: 'playback.start',
+      epoch: 1,
+      playback_id: 'pb_offer_feed',
+      stream_id: 1,
+      generation: 1,
+      kind: 'catchup_offer',
+      message_ids: ['reply_offer_1'],
+      audio: defaultAudioFormat(),
+      start_seq: 0,
+    });
+    sockets[0].receive({
+      v: 1,
+      type: 'caption.update',
+      epoch: 1,
+      speaker: 'assistant',
+      span_id: 'cap_offer_feed',
+      seq: 1,
+      text: 'You have 1 reply waiting. Select a reply to play it.',
+      final: true,
+      playback_id: 'pb_offer_feed',
+      generation: 1,
+      offer_kind: 'catchup_offer',
+      message_ids: ['reply_offer_1'],
+    });
+
+    const items = controller.getState().feedItems;
+    const standaloneReply = items.find(
+      (i): i is VoiceStandaloneReplyItem =>
+        i.kind === 'standalone_reply' && i.reply.card.message_id === 'reply_offer_1'
+    )!;
+    expect(standaloneReply.reply.captions).toHaveLength(0);
+    expect(items.filter((i) => i.kind === 'standalone_turn')).toHaveLength(0);
+    expect(controller.getState().catchupNotice?.text).toBe(
+      'You have 1 reply waiting. Select a reply to play it.'
+    );
+  });
 });

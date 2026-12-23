@@ -2355,4 +2355,352 @@ describe('VoiceController', () => {
       expect(text).not.toContain('sourcePeak');
     });
   });
+
+  describe('offer status (offer_status_v1) and caption-duplication prevention', () => {
+    function createOfferHarness() {
+      const audio = new FakeAudioEngine();
+      const sockets: MockSocket[] = [];
+      const controller = new VoiceController({
+        audioEngine: audio,
+        autoTurnsEnabled: () => false,
+        wsOptions: {
+          url: 'ws://localhost:8080/api/v1/voice/ws',
+          wsFactory: () => {
+            const s = new MockSocket();
+            sockets.push(s);
+            return s as unknown as WebSocket;
+          },
+        },
+      });
+      controllers.push(controller);
+      return { controller, audio, sockets };
+    }
+
+    function sendControl(socket: MockSocket, msg: Record<string, unknown>) {
+      socket.receive(JSON.stringify(msg));
+    }
+
+    function sendReady(
+      socket: MockSocket,
+      options: { offerStatusV1?: boolean; epoch?: number } = {}
+    ) {
+      socket.readyState = MockSocket.OPEN;
+      socket.onopen?.(new Event('open'));
+      sendControl(socket, {
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_offer_1',
+        epoch: options.epoch ?? 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+        ...(options.offerStatusV1 ? { offer_status_v1: true } : {}),
+      });
+    }
+
+    function sendReplyCard(
+      socket: MockSocket,
+      id: string,
+      seq: number,
+      state:
+        | 'pending'
+        | 'queued'
+        | 'playing'
+        | 'interrupted'
+        | 'completed'
+        | 'speech_failed' = 'pending',
+      sender = 'build-red'
+    ) {
+      sendControl(socket, {
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: id,
+        sender,
+        project: 'alpha',
+        summary: `Synthetic reply ${id}`,
+        arrival_seq: seq,
+        playback_state: state,
+      });
+    }
+
+    it('advertises offer_status_v1 in session.hello and excludes offers from playbackMessageIds', async () => {
+      const { controller, audio, sockets } = createOfferHarness();
+      const connectP = controller.connect();
+      sendReady(sockets[0], { offerStatusV1: true });
+      await connectP;
+
+      const hello = JSON.parse(sockets[0].sent[0] as string) as { capabilities?: string[] };
+      expect(hello.capabilities).toContain('offer_status_v1');
+
+      sendReplyCard(sockets[0], 'msg_1', 1);
+      sendReplyCard(sockets[0], 'msg_2', 2);
+
+      // Spoken catch-up offer: playback.start(kind=catchup_offer) + caption.update.
+      sendControl(sockets[0], {
+        v: 1,
+        type: 'playback.start',
+        epoch: 1,
+        playback_id: 'pb_catchup_1',
+        stream_id: 1,
+        generation: 1,
+        kind: 'catchup_offer',
+        message_ids: ['msg_1', 'msg_2'],
+        audio: defaultAudioFormat(),
+        start_seq: 0,
+      });
+      sendControl(sockets[0], {
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_offer_1',
+        seq: 1,
+        text: 'You have 2 replies waiting. Select a reply to play it.',
+        final: true,
+        playback_id: 'pb_catchup_1',
+        generation: 1,
+        offer_kind: 'catchup_offer',
+        message_ids: ['msg_1', 'msg_2'],
+      });
+
+      const state = controller.getState();
+      expect(state.playbackMessageIds['pb_catchup_1']).toBeUndefined();
+      expect(state.captions).toHaveLength(0);
+      expect(state.catchupNotice).toMatchObject({
+        kind: 'catchup_offer',
+        messageIds: ['msg_1', 'msg_2'],
+        text: 'You have 2 replies waiting. Select a reply to play it.',
+        audioSuppressed: false,
+      });
+      expect(audio.streamsCreated).toHaveLength(0);
+
+      // Ordinary reply playback still populates playbackMessageIds and captions unchanged.
+      sendControl(sockets[0], {
+        v: 1,
+        type: 'playback.start',
+        epoch: 1,
+        playback_id: 'pb_reply_1',
+        stream_id: 2,
+        generation: 2,
+        kind: 'reply',
+        message_ids: ['msg_1'],
+        audio: defaultAudioFormat(),
+        start_seq: 0,
+      });
+      sendControl(sockets[0], {
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_reply_1',
+        seq: 2,
+        text: 'Synthetic reply msg_1 spoken caption.',
+        final: true,
+        playback_id: 'pb_reply_1',
+        generation: 2,
+      });
+      expect(controller.getState().playbackMessageIds['pb_reply_1']).toEqual(['msg_1']);
+      expect(controller.getState().captions).toHaveLength(1);
+    });
+
+    it('routes spoken offers cleanly against older Hubs without offer_status_v1', async () => {
+      const { controller, sockets } = createOfferHarness();
+      const connectP = controller.connect();
+      sendReady(sockets[0], { offerStatusV1: false });
+      await connectP;
+
+      sendReplyCard(sockets[0], 'msg_old_1', 1);
+      sendControl(sockets[0], {
+        v: 1,
+        type: 'playback.start',
+        epoch: 1,
+        playback_id: 'pb_old_offer',
+        stream_id: 1,
+        generation: 1,
+        kind: 'catchup_offer',
+        message_ids: ['msg_old_1'],
+        audio: defaultAudioFormat(),
+        start_seq: 0,
+      });
+      // Old Hub sends caption.update with playback_id only (no offer_kind / message_ids).
+      sendControl(sockets[0], {
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_old_1',
+        seq: 1,
+        text: 'Would you like to hear it now?',
+        final: true,
+        playback_id: 'pb_old_offer',
+        generation: 1,
+      });
+
+      const state = controller.getState();
+      expect(state.playbackMessageIds['pb_old_offer']).toBeUndefined();
+      expect(state.captions).toHaveLength(0);
+      expect(state.catchupNotice).toMatchObject({
+        kind: 'catchup_offer',
+        messageIds: ['msg_old_1'],
+        text: 'You have 1 reply waiting. Select a reply to play it.',
+        audioSuppressed: false,
+      });
+    });
+
+    it('recalculates stale counts (2->1->0) and drops late offers after dismissal silently', async () => {
+      const { controller, audio, sockets } = createOfferHarness();
+      const connectP = controller.connect();
+      sendReady(sockets[0], { offerStatusV1: true });
+      await connectP;
+
+      sendReplyCard(sockets[0], 'msg_a', 1);
+      sendReplyCard(sockets[0], 'msg_b', 2);
+
+      // Suppressed catch-up offer (no playback.start, no playback_id).
+      sendControl(sockets[0], {
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_sup_1',
+        seq: 1,
+        text: 'You have 2 replies waiting. Select a reply to play it.',
+        final: true,
+        offer_kind: 'catchup_offer',
+        message_ids: ['msg_a', 'msg_b'],
+      });
+      expect(controller.getState().catchupNotice).toMatchObject({
+        messageIds: ['msg_a', 'msg_b'],
+        text: 'You have 2 replies waiting. Select a reply to play it.',
+        audioSuppressed: true,
+      });
+      expect(controller.getState().error).toBeNull();
+      expect(audio.enqueuedFrames).toHaveLength(0);
+
+      // Dismissing msg_a shrinks count 2 -> 1 immediately.
+      controller.dismissCard('msg_a');
+      expect(controller.getState().catchupNotice).toMatchObject({
+        messageIds: ['msg_b'],
+        text: 'You have 1 reply waiting. Select a reply to play it.',
+      });
+
+      // Late offer still naming ['msg_a', 'msg_b'] recomputes strictly from liveIds -> 1.
+      sendControl(sockets[0], {
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_sup_late',
+        seq: 2,
+        text: 'You have 2 replies waiting. Select a reply to play it.',
+        final: true,
+        offer_kind: 'catchup_offer',
+        message_ids: ['msg_a', 'msg_b'],
+      });
+      expect(controller.getState().catchupNotice).toMatchObject({
+        messageIds: ['msg_b'],
+        text: 'You have 1 reply waiting. Select a reply to play it.',
+      });
+
+      // Dismissing msg_b clears catchupNotice to null (1 -> 0).
+      controller.dismissCard('msg_b');
+      expect(controller.getState().catchupNotice).toBeNull();
+
+      // Late offer after all cards dismissed drops silently (no stale prompt, no mic, no audio).
+      sendControl(sockets[0], {
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_sup_stale',
+        seq: 3,
+        text: 'You have 2 replies waiting. Select a reply to play it.',
+        final: true,
+        offer_kind: 'catchup_offer',
+        message_ids: ['msg_a', 'msg_b'],
+      });
+      expect(controller.getState().catchupNotice).toBeNull();
+      expect(controller.getState().captions).toHaveLength(0);
+      expect(audio.streamsCreated).toHaveLength(0);
+      expect(audio.enqueuedFrames).toHaveLength(0);
+    });
+
+    it('auto-clears offer notices on Play, completion, disconnect, and reconnect', async () => {
+      const { controller, sockets } = createOfferHarness();
+      const connectP = controller.connect();
+      sendReady(sockets[0], { offerStatusV1: true });
+      await connectP;
+
+      sendReplyCard(sockets[0], 'msg_r1', 1, 'interrupted', 'build-red');
+      sendReplyCard(sockets[0], 'msg_r2', 2, 'pending', 'build-blue');
+
+      sendControl(sockets[0], {
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_rem_1',
+        seq: 1,
+        text: 'Playback paused. Select Play to hear the reply from build red again.',
+        final: true,
+        offer_kind: 'remainder_offer',
+        message_ids: ['msg_r1'],
+      });
+      expect(controller.getState().remainderNotices['msg_r1']).toMatchObject({
+        kind: 'remainder_offer',
+        text: 'Playback paused. Select Play to hear the reply from build red again.',
+        audioSuppressed: true,
+      });
+
+      // Selecting Play clears remainder notice immediately.
+      controller.selectCard('msg_r1');
+      expect(controller.getState().remainderNotices['msg_r1']).toBeUndefined();
+
+      // Completing a card clears catch-up reference.
+      sendControl(sockets[0], {
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_cu_2',
+        seq: 2,
+        text: 'You have 1 reply waiting. Select a reply to play it.',
+        final: true,
+        offer_kind: 'catchup_offer',
+        message_ids: ['msg_r2'],
+      });
+      expect(controller.getState().catchupNotice).not.toBeNull();
+      sendReplyCard(sockets[0], 'msg_r2', 2, 'completed', 'build-blue');
+      expect(controller.getState().catchupNotice).toBeNull();
+
+      // Disconnect clears active offer notices.
+      sendReplyCard(sockets[0], 'msg_r3', 3, 'pending', 'build-green');
+      sendControl(sockets[0], {
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_cu_3',
+        seq: 3,
+        text: 'You have 1 reply waiting. Select a reply to play it.',
+        final: true,
+        offer_kind: 'catchup_offer',
+        message_ids: ['msg_r3'],
+      });
+      expect(controller.getState().catchupNotice).not.toBeNull();
+      sockets[0].drop(1006, 'network_drop');
+      expect(controller.getState().catchupNotice).toBeNull();
+      expect(controller.getState().remainderNotices).toEqual({});
+
+      // Reconnect starts clean with zero stale notices.
+      const reconnectP = controller.connect();
+      sendReady(sockets[1], { offerStatusV1: true, epoch: 2 });
+      await reconnectP;
+      expect(controller.getState().catchupNotice).toBeNull();
+      expect(controller.getState().remainderNotices).toEqual({});
+    });
+  });
 });

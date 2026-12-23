@@ -447,6 +447,7 @@ export class VoiceWSClient {
 
   private readonly getCapabilities: () => VoiceSessionCapability[];
   private autoTurns = false;
+  private offerStatusV1 = false;
 
   private readyPromise: Promise<SessionReadyMessage> | null = null;
   private resolveReady: ((ready: SessionReadyMessage) => void) | null = null;
@@ -458,12 +459,17 @@ export class VoiceWSClient {
     this.explicitUrl = options.url;
     this.requestedCreditWindow = options.requestedCreditWindow ?? PREFERRED_CREDIT_WINDOW_FRAMES;
     this.preferredAudio = options.preferredAudio ?? defaultAudioFormat();
-    this.getCapabilities = options.getCapabilities ?? (() => []);
+    this.getCapabilities = options.getCapabilities ?? (() => ['offer_status_v1']);
   }
 
   /** True only when the Hub echoed the automatic-turns capability for the current session. */
   get autoTurnsGranted(): boolean {
     return this.autoTurns;
+  }
+
+  /** True only when the Hub echoed the offer_status_v1 capability for the current session. */
+  get offerStatusV1Granted(): boolean {
+    return this.offerStatusV1;
   }
 
   get connectionState(): VoiceConnectionState {
@@ -864,6 +870,7 @@ export class VoiceWSClient {
       this.negotiatedAudio = msg.audio;
       this.creditWindowFrames = msg.credit_window_frames;
       this.autoTurns = msg.auto_turns === true;
+      this.offerStatusV1 = msg.offer_status_v1 === true;
       this.lastFatalError = undefined;
       this.setState('connected');
       const resolve = this.resolveReady;

@@ -79,6 +79,7 @@ import type {
   InputEndReason,
   InputTrigger,
   ListInteractionsResponse,
+  OfferKind,
   PendingReplyParentView,
   PendingReplyView,
   PlaybackCursor,
@@ -87,6 +88,7 @@ import type {
   ReplyCardMessage,
   ServerVoiceMessage,
   ToolResultMessage,
+  VoiceSessionCapability,
 } from './voice-protocol.js';
 import { VOICE_WS_RECALL_SUBPROTOCOL } from './voice-protocol.js';
 import {
@@ -137,6 +139,14 @@ export interface VoiceErrorBanner {
   readonly providerUnconfigured?: boolean;
 }
 
+export interface VoiceOfferNotice {
+  readonly kind: OfferKind;
+  readonly messageIds: readonly string[];
+  readonly text: string;
+  readonly audioSuppressed: boolean;
+  readonly seq: number;
+}
+
 export interface VoiceControllerState {
   readonly micState: VoiceMicState;
   readonly connectionState: VoiceConnectionState;
@@ -155,6 +165,8 @@ export interface VoiceControllerState {
   readonly captions: readonly VoiceCaptionEntry[];
   readonly receiptWarnings: Readonly<Record<string, VoiceReceiptWarning>>;
   readonly playbackMessageIds: Readonly<Record<string, readonly string[]>>;
+  readonly catchupNotice: VoiceOfferNotice | null;
+  readonly remainderNotices: Readonly<Record<string, VoiceOfferNotice>>;
   readonly feedItems: readonly VoiceFeedItem[];
   /** True when the recall subprotocol is negotiated on the live connection. */
   readonly recallNegotiated: boolean;
@@ -183,6 +195,14 @@ function createdAtMs(r: { createdAt?: string }): number {
   const ms = Date.parse(r.createdAt ?? '');
   return Number.isFinite(ms) ? ms : 0;
 }
+
+function formatCatchupNoticeText(count: number): string {
+  return count === 1
+    ? 'You have 1 reply waiting. Select a reply to play it.'
+    : `You have ${count} replies waiting. Select a reply to play it.`;
+}
+
+const DEFAULT_REMAINDER_NOTICE_TEXT = 'Playback paused. Select Play to hear the reply again.';
 
 export type VoiceControllerListener = (state: VoiceControllerState) => void;
 
@@ -268,6 +288,11 @@ export class VoiceController {
   private replyMeta: Record<string, VoiceReplyMeta> = {};
   private captionMeta: Record<string, VoiceCaptionMeta> = {};
   private playbackMessageIds: Record<string, readonly string[]> = {};
+  private offerPlaybackMeta: Record<string, { kind: OfferKind; messageIds: readonly string[] }> =
+    {};
+  private catchupNotice: VoiceOfferNotice | null = null;
+  private remainderNotices: Record<string, VoiceOfferNotice> = {};
+  private offerNoticeSeq = 1;
   private receiptWarnings: Record<string, VoiceReceiptWarning> = {};
   private feedOrderCounter = 1;
   private captions: VoiceCaptionEntry[] = [];
@@ -354,6 +379,7 @@ export class VoiceController {
           }
           this.error = null;
           this.errorIsTransientPlayback = false;
+          this.clearOfferNotices();
           this.notify();
         },
         getTurnState: () => ({
@@ -380,7 +406,13 @@ export class VoiceController {
         ...options.wsOptions,
         getCapabilities:
           options.wsOptions?.getCapabilities ??
-          (() => (this.autoTurnsEnabled() ? ['auto_turns'] : [])),
+          (() => {
+            const caps: VoiceSessionCapability[] = ['offer_status_v1'];
+            if (this.autoTurnsEnabled()) {
+              caps.push('auto_turns');
+            }
+            return caps;
+          }),
       }
     );
     this.audioEngine.setUnderrunListener?.((generation) => this.handlePlaybackUnderrun(generation));
@@ -431,6 +463,8 @@ export class VoiceController {
       captions: this.captions,
       receiptWarnings: this.receiptWarnings,
       playbackMessageIds: this.playbackMessageIds,
+      catchupNotice: this.catchupNotice,
+      remainderNotices: this.remainderNotices,
       feedItems,
       recallNegotiated: this.recallNegotiated(),
       focusedMessageId: this.focusedMessageId,
@@ -1659,8 +1693,12 @@ export class VoiceController {
    */
   selectCard(messageId: string): void {
     if (this.hydratedHistoryReplyIds.has(messageId)) return;
-    if (this.playbackActive && this.activePlaybackGeneration >= 1) {
+    const noticeChanged = this.removeCardFromOfferNotices(messageId);
+    const interrupted = this.playbackActive && this.activePlaybackGeneration >= 1;
+    if (interrupted) {
       this.interruptPlayback('card_selected');
+    } else if (noticeChanged) {
+      this.notify();
     }
     this.wsClient.sendCardAction(messageId, 'selected');
   }
@@ -1674,6 +1712,7 @@ export class VoiceController {
     this.settledDuringHydration.add(messageId);
     this.dismissedCardIds.add(messageId);
     this.replyCards = this.replyCards.filter((c) => c.message_id !== messageId);
+    this.removeCardFromOfferNotices(messageId);
     this.notify();
   }
 
@@ -1708,6 +1747,7 @@ export class VoiceController {
       this.replyMeta = {};
       this.captionMeta = {};
       this.playbackMessageIds = {};
+      this.clearOfferNotices();
       this.receiptWarnings = {};
       this.captions = [];
       this.resetRecallState();
@@ -1808,6 +1848,7 @@ export class VoiceController {
         if (msg.playback_state === 'completed') {
           this.settledDuringHydration.add(msg.message_id);
           this.completedCardIds.add(msg.message_id);
+          this.removeCardFromOfferNotices(msg.message_id);
           if (this.errorIsTransientPlayback) {
             this.error = null;
             this.errorIsTransientPlayback = false;
@@ -1952,13 +1993,7 @@ export class VoiceController {
     }
     this.cueDrainGeneration = 0;
     this.activePlaybackKind = msg.kind;
-    if (
-      msg.kind !== 'receipt' &&
-      msg.kind !== 'clarification' &&
-      msg.kind !== 'cue' &&
-      Array.isArray(msg.message_ids) &&
-      msg.message_ids.length > 0
-    ) {
+    if (msg.kind === 'reply' && Array.isArray(msg.message_ids) && msg.message_ids.length > 0) {
       const nextMap: Record<string, readonly string[]> = {
         ...this.playbackMessageIds,
         [msg.playback_id]: [...msg.message_ids],
@@ -1968,6 +2003,19 @@ export class VoiceController {
         delete nextMap[keys[0]];
       }
       this.playbackMessageIds = nextMap;
+    } else if (msg.kind === 'catchup_offer' || msg.kind === 'remainder_offer') {
+      const nextMeta: Record<string, { kind: OfferKind; messageIds: readonly string[] }> = {
+        ...this.offerPlaybackMeta,
+        [msg.playback_id]: {
+          kind: msg.kind,
+          messageIds: Array.isArray(msg.message_ids) ? [...msg.message_ids] : [],
+        },
+      };
+      const keys = Object.keys(nextMeta);
+      if (keys.length > MAX_PLAYBACK_MESSAGE_IDS) {
+        delete nextMeta[keys[0]];
+      }
+      this.offerPlaybackMeta = nextMeta;
     }
     if (this.errorIsTransientPlayback) {
       this.error = null;
@@ -2096,7 +2144,117 @@ export class VoiceController {
     return changed;
   }
 
+  private filterLiveOfferMessageIds(messageIds: readonly string[]): string[] {
+    const seen = new Set<string>();
+    const live: string[] = [];
+    for (const id of messageIds) {
+      if (
+        !id ||
+        seen.has(id) ||
+        this.dismissedCardIds.has(id) ||
+        this.completedCardIds.has(id) ||
+        this.hydratedHistoryReplyIds.has(id)
+      ) {
+        continue;
+      }
+      const card = this.replyCards.find((c) => c.message_id === id);
+      if (!card || card.playback_state === 'completed') {
+        continue;
+      }
+      seen.add(id);
+      live.push(id);
+    }
+    return live;
+  }
+
+  private clearOfferNotices(): boolean {
+    const hadAny =
+      this.catchupNotice !== null ||
+      Object.keys(this.remainderNotices).length > 0 ||
+      Object.keys(this.offerPlaybackMeta).length > 0;
+    this.catchupNotice = null;
+    this.remainderNotices = {};
+    this.offerPlaybackMeta = {};
+    return hadAny;
+  }
+
+  private removeCardFromOfferNotices(messageId: string): boolean {
+    let changed = false;
+    if (this.remainderNotices[messageId]) {
+      const nextRemainder = { ...this.remainderNotices };
+      delete nextRemainder[messageId];
+      this.remainderNotices = nextRemainder;
+      changed = true;
+    }
+    if (this.catchupNotice && this.catchupNotice.messageIds.includes(messageId)) {
+      const remaining = this.filterLiveOfferMessageIds(
+        this.catchupNotice.messageIds.filter((id) => id !== messageId)
+      );
+      if (remaining.length === 0) {
+        this.catchupNotice = null;
+      } else {
+        this.catchupNotice = {
+          ...this.catchupNotice,
+          messageIds: remaining,
+          text: formatCatchupNoticeText(remaining.length),
+          seq: this.offerNoticeSeq++,
+        };
+      }
+      changed = true;
+    }
+    return changed;
+  }
+
+  private applyOfferNotice(
+    kind: OfferKind,
+    rawMessageIds: readonly string[],
+    text: string,
+    audioSuppressed: boolean
+  ): boolean {
+    const liveIds = this.filterLiveOfferMessageIds(rawMessageIds);
+    if (liveIds.length === 0) {
+      return false;
+    }
+    if (kind === 'catchup_offer') {
+      this.catchupNotice = {
+        kind: 'catchup_offer',
+        messageIds: liveIds,
+        text: formatCatchupNoticeText(liveIds.length),
+        audioSuppressed,
+        seq: this.offerNoticeSeq++,
+      };
+      return true;
+    }
+    const nextRemainder = { ...this.remainderNotices };
+    const displayText = text.trim() || DEFAULT_REMAINDER_NOTICE_TEXT;
+    for (const id of liveIds) {
+      nextRemainder[id] = {
+        kind: 'remainder_offer',
+        messageIds: [id],
+        text: displayText,
+        audioSuppressed,
+        seq: this.offerNoticeSeq++,
+      };
+    }
+    this.remainderNotices = nextRemainder;
+    return true;
+  }
+
   private handleCaptionUpdate(msg: CaptionUpdateMessage): void {
+    const meta = msg.playback_id ? this.offerPlaybackMeta[msg.playback_id] : undefined;
+    const offerKind: OfferKind | undefined = msg.offer_kind ?? meta?.kind;
+    if (offerKind) {
+      const rawIds =
+        Array.isArray(msg.message_ids) && msg.message_ids.length > 0
+          ? msg.message_ids
+          : (meta?.messageIds ?? []);
+      const audioSuppressed = !msg.playback_id;
+      if (this.applyOfferNotice(offerKind, rawIds, msg.text, audioSuppressed)) {
+        this.notify();
+      }
+      return;
+    }
+
     const idx = this.captions.findIndex((c) => c.spanId === msg.span_id);
     if (!this.captionMeta[msg.span_id]) {
       this.captionMeta[msg.span_id] = {
@@ -2139,6 +2297,7 @@ export class VoiceController {
       this.playbackActive = false;
     }
     this.playbackEndReceived = false;
+    this.clearOfferNotices();
     this.transitionPlayingReplyCards('interrupted');
     // The Hub-side focus is not assumed to survive; an ask whose send outcome is
     // unknown must never be resent, so it stays disabled as "unknown".
@@ -2297,9 +2456,10 @@ export class VoiceController {
         this.playbackActive = false;
       }
       this.playbackEndReceived = false;
+      const clearedOffers = this.clearOfferNotices();
       const clearedCards = this.transitionPlayingReplyCards('interrupted');
       this.wsClient.close('client_exit', 'experiment_disabled');
-      if (hadLocal || hadPlayback || clearedCards) {
+      if (hadLocal || hadPlayback || clearedCards || clearedOffers) {
         this.notify();
       }
     }
