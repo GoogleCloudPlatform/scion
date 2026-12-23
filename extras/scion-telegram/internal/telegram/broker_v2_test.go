@@ -4054,3 +4054,68 @@ func TestV2_Configure_TokenFileWinsAndFailsClosed(t *testing.T) {
 	cfg["bot_token_file"] = empty
 	assert.ErrorContains(t, b.Configure(cfg), "empty")
 }
+
+// Both bot_token and a valid bot_token_file: the file's token is used (the
+// fake Bot API answers getMe only for "test-token").
+func TestV2_Configure_TokenFileWinsOverBotToken(t *testing.T) {
+	tgSrv := newFakeTGServerV2(t)
+	dir := t.TempDir()
+	tokenFile := filepath.Join(dir, "lead.token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("test-token\n"), 0o600))
+	b := NewV2(slog.Default())
+	t.Cleanup(func() { b.Close() })
+	require.NoError(t, b.Configure(map[string]string{
+		"bot_token": "MAIN-ENV-TOKEN", "bot_token_file": tokenFile, "api_base_url": tgSrv.srv.URL,
+		"hub_url": "http://hub.test", "broker_id": "b", "db_path": filepath.Join(dir, "x.db"),
+	}))
+	assert.Equal(t, "test_bot", b.botInfo.Username)
+}
+
+func TestReadBotTokenFile(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		p := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(p, []byte(content), 0o600))
+		return p
+	}
+	tok, err := readBotTokenFile(write("ok", "  123:ABC-def_9\n"), nil)
+	require.NoError(t, err)
+	assert.Equal(t, "123:ABC-def_9", tok)
+
+	for name, content := range map[string]string{
+		"multiline":   "123:SECRET-PART\n# second line\n",
+		"inner-space": "123:SECRET PART",
+		"slash":       "123:SECRET/PART",
+		"query":       "123:SECRET?PART",
+		"control":     "123:SECRET\x00PART",
+		"big":         strings.Repeat("x", maxBotTokenFileSize+1),
+	} {
+		_, err := readBotTokenFile(write(name, content), nil)
+		require.Error(t, err, name)
+		assert.NotContains(t, err.Error(), "SECRET", "%s: the error must not echo the file", name)
+	}
+	_, err = readBotTokenFile(dir, nil)
+	assert.ErrorContains(t, err, "not a regular file")
+}
+
+func TestV2_Configure_ModeFromEnv(t *testing.T) {
+	tgSrv := newFakeTGServerV2(t)
+	t.Setenv(modeEnv, "lead")
+	t.Setenv(leadTemplatesEnv, "alpha=lead:p")
+	b := NewV2(slog.Default())
+	t.Cleanup(func() { b.Close() })
+	require.NoError(t, b.Configure(map[string]string{
+		"bot_token": "test-token", "api_base_url": tgSrv.srv.URL, "hub_url": "http://hub.test",
+		"broker_id": "b", "db_path": filepath.Join(t.TempDir(), "x.db"),
+	}))
+	assert.Equal(t, modeLead, b.gen.commands.mode)
+	assert.Equal(t, "alpha=lead:p", b.gen.commands.leadTemplates)
+
+	t.Setenv(modeEnv, "Lead")
+	bad := NewV2(slog.Default())
+	t.Cleanup(func() { bad.Close() })
+	assert.ErrorContains(t, bad.Configure(map[string]string{
+		"bot_token": "test-token", "api_base_url": tgSrv.srv.URL, "hub_url": "http://hub.test",
+		"broker_id": "b", "db_path": filepath.Join(t.TempDir(), "y.db"),
+	}), modeEnv)
+}

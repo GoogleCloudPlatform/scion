@@ -399,15 +399,12 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	if f := config["bot_token_file"]; f != "" {
 		// A second bot instance keeps its token in a file. The file wins over
 		// bot_token (the Hub may fill that from the main bot's env secret)
-		// and an unreadable or empty file fails closed.
-		raw, err := os.ReadFile(f)
+		// and an unreadable, empty or malformed file fails closed.
+		tok, err := readBotTokenFile(f, b.log)
 		if err != nil {
-			return nil, fmt.Errorf("read bot_token_file: %w", err)
+			return nil, err
 		}
-		botToken = strings.TrimSpace(string(raw))
-		if botToken == "" {
-			return nil, fmt.Errorf("bot_token_file %s is empty", f)
-		}
+		botToken = tok
 	}
 	if botToken == "" {
 		return nil, fmt.Errorf("bot_token is required")
@@ -453,11 +450,13 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 			"statuses", strings.Join(unknown, ","))
 	}
 
-	botMode := config["mode"]
-	switch botMode {
-	case "", modeMain, modeLead:
-	default:
-		return nil, fmt.Errorf("invalid mode %q: must be \"main\" or \"lead\"", botMode)
+	botMode, leadTemplates, err := resolveBotMode(config)
+	if err != nil {
+		return nil, err
+	}
+	if botMode != "" && strings.TrimSpace(leadTemplates) == "" {
+		b.log.Warn("mode is set but lead_templates is empty: the lead bot starts no agents, the main bot refuses none",
+			"mode", botMode)
 	}
 
 	webhookURL := config["webhook_url"]
@@ -600,7 +599,7 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	b.agentCacheTTL = agentCacheTTL
 	b.notifyFilter = notifyFilter
 	b.mode = botMode
-	b.leadTemplates = config["lead_templates"]
+	b.leadTemplates = leadTemplates
 	b.inboundMode = inboundMode
 	b.webhookURL = webhookURL
 	b.webhookSecret = webhookSecret
@@ -872,7 +871,7 @@ func (b *TelegramBrokerV2) registerBotCommands(ctx context.Context) {
 		{Command: "unregister", Description: "Remove your Telegram account link"},
 		{Command: "restart", Description: "Restart an agent: /restart <project> <agent>"},
 		{Command: "projects", Description: "List the projects you can use"},
-		{Command: "new", Description: "Create an agent: /new <project> <name> [template=<t>] <task>"},
+		{Command: "new", Description: newCommandDescription(b.mode, false)},
 		{Command: "status", Description: "Show linked groups and registration status"},
 		{Command: "notifications", Description: "Manage agent notification subscriptions"},
 		{Command: "help", Description: "Show available commands"},
@@ -881,7 +880,7 @@ func (b *TelegramBrokerV2) registerBotCommands(ctx context.Context) {
 		{Command: "setup", Description: "Link this group to a scion project"},
 		{Command: "agents", Description: "List agents in the linked project"},
 		{Command: "restart", Description: "Restart an agent: /restart <agent>"},
-		{Command: "new", Description: "Create an agent: /new <name> [template=<t>] <task>"},
+		{Command: "new", Description: newCommandDescription(b.mode, true)},
 		{Command: "default", Description: "Set the default agent"},
 		{Command: "settings", Description: "Configure group settings (observer mode, notifications)"},
 		{Command: "unlink", Description: "Unlink this group from its project"},
