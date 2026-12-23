@@ -26,28 +26,47 @@ func (s *Session) RecallFallbackCounters() map[recall.FallbackReason]int64 {
 	return s.recall.fallbacks.Snapshot()
 }
 
-// recordRecallOutcomeFallbacks records content-free category counters for any
-// fallback or disclosure condition in a decided recall outcome.
-func (s *Session) recordRecallOutcomeFallbacks(facts recall.Facts, out recallOutcome) {
-	switch facts.Status {
-	case recall.StatusTimeout:
-		s.recall.fallbacks.Inc(recall.FallbackLookupTimeout)
-	case recall.StatusUnavailable:
-		s.recall.fallbacks.Inc(recall.FallbackLookupFailed)
-	case recall.StatusAmbiguous:
-		s.recall.fallbacks.Inc(recall.FallbackAmbiguous)
-	case recall.StatusNeedsTarget:
-		s.recall.fallbacks.Inc(recall.FallbackNeedsTarget)
-	case recall.StatusEmpty:
-		if hasWindowLimitedNote(facts.Notes) {
-			s.recall.fallbacks.Inc(recall.FallbackWindowLimited)
-		} else {
-			s.recall.fallbacks.Inc(recall.FallbackOriginalUnavailable)
+// emitRecallFallback records a single content-free fallback category in the
+// session's FallbackCounters and notifies the optional fallbackObserver seam.
+func (s *Session) emitRecallFallback(observer func(recall.FallbackReason), reason recall.FallbackReason) {
+	if !reason.Valid() {
+		return
+	}
+	s.recall.fallbacks.Inc(reason)
+	if observer != nil {
+		observer(reason)
+	}
+}
+
+// recordAndObserveRecallFallback wires the recall turn outcome into both the
+// session's content-free FallbackCounters and the optional fallbackObserver
+// seam. Rate-limited turns increment FallbackRateLimited (never double-counting
+// FallbackLookupFailed) while preserving the observer callback contract.
+func (s *Session) recordAndObserveRecallFallback(
+	observer func(recall.FallbackReason),
+	facts recall.Facts,
+	out recallOutcome,
+	rateLimited bool,
+) {
+	if out.fallbackReason != recall.FallbackReasonNone && observer != nil {
+		observer(out.fallbackReason)
+	}
+	switch {
+	case rateLimited:
+		s.recall.fallbacks.Inc(recall.FallbackRateLimited)
+	case out.fallbackReason.Valid():
+		reason := out.fallbackReason
+		switch {
+		case reason == recall.FallbackOriginalUnavailable && facts.Status == recall.StatusEmpty && hasWindowLimitedNote(facts.Notes):
+			reason = recall.FallbackWindowLimited
+		case reason == recall.FallbackAmbiguous && facts.Status == recall.StatusNeedsTarget:
+			reason = recall.FallbackNeedsTarget
 		}
-	default:
-		if out.state == AnswerSourceUnverifiedFallback {
-			s.recall.fallbacks.Inc(recall.FallbackSummaryVerificationFailed)
-		}
+		s.recall.fallbacks.Inc(reason)
+	case facts.Status == recall.StatusEmpty && hasWindowLimitedNote(facts.Notes):
+		s.recall.fallbacks.Inc(recall.FallbackWindowLimited)
+	}
+	if out.fallbackReason != recall.FallbackMissingParent {
 		for _, f := range out.cites {
 			if f.Kind == recall.FactReply && !f.Verified {
 				s.recall.fallbacks.Inc(recall.FallbackMissingParent)

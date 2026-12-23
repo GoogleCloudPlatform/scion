@@ -35,11 +35,14 @@ func TestSession_RecallFallbackCounters_CategoriesAndContentFree(t *testing.T) {
 
 	now := time.Date(2026, 12, 23, 18, 0, 0, 0, time.UTC)
 
-	runCase := func(t *testing.T, name string, rec *fakeRecaller, spokenText string, respErr error, readsPerMin int, turns int, wantReason recall.FallbackReason) {
+	runCase := func(t *testing.T, name string, utterance string, rec *fakeRecaller, spokenText string, respErr error, readsPerMin int, turns int, wantReason recall.FallbackReason) {
 		t.Helper()
+		if utterance == "" {
+			utterance = sentinelUserText
+		}
 		t.Run(name, func(t *testing.T) {
 			sim := NewSimProvider()
-			sim.RegisterReadRoute(sentinelUserText, ReadScript{
+			sim.RegisterReadRoute(utterance, ReadScript{
 				Args: recall.ReadArgs{
 					Facts: []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "designer", Limit: 3}},
 				},
@@ -57,6 +60,10 @@ func TestSession_RecallFallbackCounters_CategoriesAndContentFree(t *testing.T) {
 				Clock:           func() time.Time { return now },
 			})
 			sess.SetRecall(rec, true)
+			var observed []recall.FallbackReason
+			sess.SetRecallFallbackObserver(func(r recall.FallbackReason) {
+				observed = append(observed, r)
+			})
 			if readsPerMin > 0 {
 				sess.SetRecallTuning(200*time.Millisecond, time.Hour, readsPerMin)
 			} else {
@@ -76,7 +83,7 @@ func TestSession_RecallFallbackCounters_CategoriesAndContentFree(t *testing.T) {
 				if err := sess.HandleInputStart(InputStartMessage{
 					V: ProtocolVersion, Type: TypeInputStart, Epoch: ready.Epoch, UtteranceID: utt,
 					StreamID: uint32(i + 1), Trigger: TriggerPTT, Audio: DefaultAudioFormat(),
-				}, "req_"+utt, sentinelUserText); err != nil {
+				}, "req_"+utt, utterance); err != nil {
 					t.Fatalf("HandleInputStart(%d): %v", i, err)
 				}
 				if err := sess.HandleInputEnd(context.Background(), InputEndMessage{
@@ -93,7 +100,7 @@ func TestSession_RecallFallbackCounters_CategoriesAndContentFree(t *testing.T) {
 
 			snap := sess.RecallFallbackCounters()
 			if snap[wantReason] < 1 {
-				t.Fatalf("expected counter %q >= 1, got snapshot %+v", wantReason, snap)
+				t.Fatalf("expected counter %q >= 1, got snapshot %+v (observed=%+v)", wantReason, snap, observed)
 			}
 
 			// Structural content-free assertion: every key must be a valid
@@ -132,17 +139,19 @@ func TestSession_RecallFallbackCounters_CategoriesAndContentFree(t *testing.T) {
 		}
 	}
 
-	runCase(t, "original_unavailable", &fakeRecaller{
+	const summaryUtterance = "summarize what the designer said in a nutshell"
+
+	runCase(t, "original_unavailable", "", &fakeRecaller{
 		facts: recall.Facts{Status: recall.StatusEmpty, AsOf: now},
 		allow: true,
 	}, "ignored", nil, 0, 1, recall.FallbackOriginalUnavailable)
 
-	runCase(t, "window_limited", &fakeRecaller{
+	runCase(t, "window_limited", summaryUtterance, &fakeRecaller{
 		facts: recall.Facts{Status: recall.StatusEmpty, Notes: []string{recall.WindowLimitedNote}, AsOf: now},
 		allow: true,
 	}, "ignored", nil, 0, 1, recall.FallbackWindowLimited)
 
-	runCase(t, "ambiguous", &fakeRecaller{
+	runCase(t, "ambiguous", "", &fakeRecaller{
 		facts: recall.Facts{
 			Status: recall.StatusAmbiguous,
 			Candidates: []recall.Candidate{
@@ -154,43 +163,55 @@ func TestSession_RecallFallbackCounters_CategoriesAndContentFree(t *testing.T) {
 		allow: true,
 	}, "ignored", nil, 0, 1, recall.FallbackAmbiguous)
 
-	runCase(t, "needs_target", &fakeRecaller{
+	runCase(t, "needs_target", summaryUtterance, &fakeRecaller{
 		facts: recall.Facts{Status: recall.StatusNeedsTarget, AsOf: now},
 		allow: true,
 	}, "ignored", nil, 0, 1, recall.FallbackNeedsTarget)
 
-	runCase(t, "summary_verification_failed", &fakeRecaller{
+	runCase(t, "summary_verification_failed", summaryUtterance, &fakeRecaller{
 		facts: recall.Facts{Status: recall.StatusOK, Facts: []recall.Fact{replyFact(true)}, AsOf: now},
 		allow: true,
 	}, "The designer finished the whole report already!", nil, 0, 1, recall.FallbackSummaryVerificationFailed)
 
-	runCase(t, "missing_parent", &fakeRecaller{
+	runCase(t, "grounding_failed", "", &fakeRecaller{
+		facts: recall.Facts{Status: recall.StatusOK, Facts: []recall.Fact{replyFact(true)}, AsOf: now},
+		allow: true,
+	}, "The designer paraphrased it.", nil, 0, 1, recall.FallbackGroundingFailed)
+
+	longFact := replyFact(true)
+	longFact.QuotedText = strings.Repeat("word ", 100)
+	runCase(t, "original_too_long", "", &fakeRecaller{
+		facts: recall.Facts{Status: recall.StatusOK, Facts: []recall.Fact{longFact}, AsOf: now},
+		allow: true,
+	}, "The designer said "+longFact.QuotedText, nil, 0, 1, recall.FallbackOriginalTooLong)
+
+	runCase(t, "missing_parent", "", &fakeRecaller{
 		facts: recall.Facts{Status: recall.StatusOK, Facts: []recall.Fact{replyFact(false)}, AsOf: now},
 		allow: true,
 	}, "The designer said "+sentinelBody, nil, 0, 1, recall.FallbackMissingParent)
 
-	runCase(t, "revoked_before_emit", &fakeRecaller{
+	runCase(t, "revoked_before_emit", "", &fakeRecaller{
 		facts: recall.Facts{Status: recall.StatusOK, Facts: []recall.Fact{replyFact(true)}, AsOf: now},
 		allow: false,
 	}, "The designer said "+sentinelBody, nil, 0, 1, recall.FallbackAccessDenied)
 
-	runCase(t, "lookup_timeout", &fakeRecaller{
+	runCase(t, "lookup_timeout", "", &fakeRecaller{
 		facts:     recall.Facts{Status: recall.StatusOK, AsOf: now},
 		readDelay: 150 * time.Millisecond,
 		allow:     true,
 	}, "ignored", nil, 0, 1, recall.FallbackLookupTimeout)
 
-	runCase(t, "lookup_failed", &fakeRecaller{
+	runCase(t, "lookup_failed", summaryUtterance, &fakeRecaller{
 		readErr: errors.New("store offline"),
 		allow:   true,
 	}, "ignored", nil, 0, 1, recall.FallbackLookupFailed)
 
-	runCase(t, "provider_error", &fakeRecaller{
+	runCase(t, "provider_error", "", &fakeRecaller{
 		facts: recall.Facts{Status: recall.StatusOK, Facts: []recall.Fact{replyFact(true)}, AsOf: now},
 		allow: true,
 	}, "", errors.New("upstream error"), 0, 1, recall.FallbackProviderError)
 
-	runCase(t, "rate_limited", &fakeRecaller{
+	runCase(t, "rate_limited", "", &fakeRecaller{
 		facts: recall.Facts{Status: recall.StatusOK, Facts: []recall.Fact{replyFact(true)}, AsOf: now},
 		allow: true,
 	}, "The designer said "+sentinelBody, nil, 1, 2, recall.FallbackRateLimited)

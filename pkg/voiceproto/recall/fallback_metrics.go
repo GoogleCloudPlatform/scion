@@ -22,19 +22,39 @@ import "sync/atomic"
 type FallbackReason string
 
 const (
+	// FallbackReasonNone is the zero value representing no fallback. It is not
+	// a counted category (Valid() == false).
+	FallbackReasonNone FallbackReason = ""
+
+	// Canonical closed-set fallback category labels.
 	FallbackOriginalUnavailable       FallbackReason = "original_unavailable"
+	FallbackOriginalTooLong           FallbackReason = "original_too_long"
 	FallbackSourceExpired             FallbackReason = "source_expired"
 	FallbackMissingParent             FallbackReason = "missing_parent"
 	FallbackAccessDenied              FallbackReason = "access_denied"
 	FallbackRevoked                   FallbackReason = "revoked"
 	FallbackAmbiguous                 FallbackReason = "ambiguous"
 	FallbackNeedsTarget               FallbackReason = "needs_target"
+	FallbackGroundingFailed           FallbackReason = "grounding_failed"
 	FallbackSummaryVerificationFailed FallbackReason = "summary_verification_failed"
 	FallbackWindowLimited             FallbackReason = "window_limited"
 	FallbackLookupTimeout             FallbackReason = "lookup_timeout"
 	FallbackLookupFailed              FallbackReason = "lookup_failed"
 	FallbackRateLimited               FallbackReason = "rate_limited"
 	FallbackProviderError             FallbackReason = "provider_error"
+
+	// Aliases preserving the S5 observer constant names onto the unified
+	// canonical labels without duplicating string values.
+	FallbackReasonGroundingFailed     = FallbackGroundingFailed
+	FallbackReasonSummaryVerifyFailed = FallbackSummaryVerificationFailed
+	FallbackReasonOriginalUnavailable = FallbackOriginalUnavailable
+	FallbackReasonOriginalTooLong     = FallbackOriginalTooLong
+	FallbackReasonAccessRevoked       = FallbackAccessDenied
+	FallbackReasonMissingParent       = FallbackMissingParent
+	FallbackReasonAmbiguousSource     = FallbackAmbiguous
+	FallbackReasonLookupTimeout       = FallbackLookupTimeout
+	FallbackReasonLookupUnavailable   = FallbackLookupFailed
+	FallbackReasonProviderError       = FallbackProviderError
 )
 
 // allFallbackReasons is the canonical structural allow-list of fallback
@@ -42,12 +62,14 @@ const (
 // FallbackCounters.
 var allFallbackReasons = [...]FallbackReason{
 	FallbackOriginalUnavailable,
+	FallbackOriginalTooLong,
 	FallbackSourceExpired,
 	FallbackMissingParent,
 	FallbackAccessDenied,
 	FallbackRevoked,
 	FallbackAmbiguous,
 	FallbackNeedsTarget,
+	FallbackGroundingFailed,
 	FallbackSummaryVerificationFailed,
 	FallbackWindowLimited,
 	FallbackLookupTimeout,
@@ -60,30 +82,34 @@ func fallbackReasonSlot(r FallbackReason) (int, bool) {
 	switch r {
 	case FallbackOriginalUnavailable:
 		return 0, true
-	case FallbackSourceExpired:
+	case FallbackOriginalTooLong:
 		return 1, true
-	case FallbackMissingParent:
+	case FallbackSourceExpired:
 		return 2, true
-	case FallbackAccessDenied:
+	case FallbackMissingParent:
 		return 3, true
-	case FallbackRevoked:
+	case FallbackAccessDenied:
 		return 4, true
-	case FallbackAmbiguous:
+	case FallbackRevoked:
 		return 5, true
-	case FallbackNeedsTarget:
+	case FallbackAmbiguous:
 		return 6, true
-	case FallbackSummaryVerificationFailed:
+	case FallbackNeedsTarget:
 		return 7, true
-	case FallbackWindowLimited:
+	case FallbackGroundingFailed:
 		return 8, true
-	case FallbackLookupTimeout:
+	case FallbackSummaryVerificationFailed:
 		return 9, true
-	case FallbackLookupFailed:
+	case FallbackWindowLimited:
 		return 10, true
-	case FallbackRateLimited:
+	case FallbackLookupTimeout:
 		return 11, true
-	case FallbackProviderError:
+	case FallbackLookupFailed:
 		return 12, true
+	case FallbackRateLimited:
+		return 13, true
+	case FallbackProviderError:
+		return 14, true
 	default:
 		return -1, false
 	}
@@ -134,8 +160,8 @@ func (c *FallbackCounters) Count(r FallbackReason) int64 {
 }
 
 // Snapshot returns a point-in-time map containing only the fixed enum keys
-// whose counts are non-zero (or all fixed keys when includeZero is true via
-// SnapshotAll). Keys are guaranteed to be members of ValidFallbackReasons.
+// whose counts are non-zero (or all fixed keys via SnapshotAll). Keys are
+// guaranteed to be members of ValidFallbackReasons.
 func (c *FallbackCounters) Snapshot() map[FallbackReason]int64 {
 	out := make(map[FallbackReason]int64)
 	if c == nil {

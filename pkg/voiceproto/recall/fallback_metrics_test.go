@@ -26,18 +26,42 @@ func TestFallbackCounters_ClosedSetAndContentFree(t *testing.T) {
 
 	required := []FallbackReason{
 		FallbackOriginalUnavailable,
+		FallbackOriginalTooLong,
 		FallbackSourceExpired,
 		FallbackMissingParent,
 		FallbackAccessDenied,
 		FallbackRevoked,
 		FallbackAmbiguous,
 		FallbackNeedsTarget,
+		FallbackGroundingFailed,
 		FallbackSummaryVerificationFailed,
 		FallbackWindowLimited,
 		FallbackLookupTimeout,
 		FallbackLookupFailed,
 		FallbackRateLimited,
 		FallbackProviderError,
+	}
+
+	// Verify all S5 aliases resolve to valid canonical closed-set labels and
+	// FallbackReasonNone is not valid.
+	if FallbackReasonNone.Valid() {
+		t.Fatalf("FallbackReasonNone must not be Valid()")
+	}
+	for _, alias := range []FallbackReason{
+		FallbackReasonGroundingFailed,
+		FallbackReasonSummaryVerifyFailed,
+		FallbackReasonOriginalUnavailable,
+		FallbackReasonOriginalTooLong,
+		FallbackReasonAccessRevoked,
+		FallbackReasonMissingParent,
+		FallbackReasonAmbiguousSource,
+		FallbackReasonLookupTimeout,
+		FallbackReasonLookupUnavailable,
+		FallbackReasonProviderError,
+	} {
+		if !alias.Valid() {
+			t.Fatalf("alias %q must be Valid()", alias)
+		}
 	}
 
 	validSet := make(map[FallbackReason]bool)

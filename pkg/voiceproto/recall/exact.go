@@ -63,25 +63,7 @@ const (
 	ReadIntentExact ReadIntent = "exact"
 )
 
-// FallbackReason is a closed, content-free category describing why a recall
-// turn degraded to a deterministic fallback, clarification, or unavailable
-// response. It never carries message text, agent names, or identifiers.
-// Metrics/counters consuming this seam belong to S7.
-type FallbackReason string
-
-const (
-	FallbackReasonNone                FallbackReason = ""
-	FallbackReasonGroundingFailed     FallbackReason = "grounding_failed"
-	FallbackReasonSummaryVerifyFailed FallbackReason = "summary_verify_failed"
-	FallbackReasonOriginalUnavailable FallbackReason = "original_unavailable"
-	FallbackReasonOriginalTooLong     FallbackReason = "original_too_long"
-	FallbackReasonAccessRevoked       FallbackReason = "access_revoked"
-	FallbackReasonMissingParent       FallbackReason = "missing_parent"
-	FallbackReasonAmbiguousSource     FallbackReason = "ambiguous_source"
-	FallbackReasonLookupTimeout       FallbackReason = "lookup_timeout"
-	FallbackReasonLookupUnavailable   FallbackReason = "lookup_unavailable"
-	FallbackReasonProviderError       FallbackReason = "provider_error"
-)
+// FallbackReason and its closed-set constants live in fallback_metrics.go.
 
 var (
 	// Negated summary directives ("don't summarize, read it all", "no summary,
