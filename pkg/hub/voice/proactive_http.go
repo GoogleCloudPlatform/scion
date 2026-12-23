@@ -103,7 +103,12 @@ func (h *ProactiveHTTPHandler) admitHuman(w http.ResponseWriter, r *http.Request
 		writeJSONError(w, http.StatusNotFound, "experiment_disabled", "Voice mode is not enabled on this hub")
 		return AuthSnapshot{}, false
 	}
-	if !h.deps.CheckOrigin(r) {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
+		if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+			writeJSONError(w, http.StatusForbidden, "forbidden", "cross-site request rejected")
+			return AuthSnapshot{}, false
+		}
+	} else if !h.deps.CheckOrigin(r) {
 		writeJSONError(w, http.StatusForbidden, "forbidden", "cross-site request rejected")
 		return AuthSnapshot{}, false
 	}

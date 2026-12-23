@@ -17,9 +17,11 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -28,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
 	hubvoice "github.com/GoogleCloudPlatform/scion/pkg/hub/voice"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -1025,6 +1028,107 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 	require.NotEqual(t, st1MsgID, st3Body["message_id"])
 	require.Equal(t, "recorded", st3Body["update_outcome"].(map[string]any)["status"])
 	require.NotEqual(t, st1UpdateID, st3Body["update_outcome"].(map[string]any)["update_id"])
+
+	// 19. Browser origin & Sec-Fetch-Site semantics for cookie-bridged human sessions:
+	//   - Same-origin browser GETs (Sec-Fetch-Site: same-origin, no Origin) -> 200
+	//   - Cross-site GETs (Sec-Fetch-Site: cross-site) -> 403
+	//   - Cross-site PUT/POST (cross-site Origin or Sec-Fetch-Site: cross-site) -> 403
+	//   - Same-origin PUT/POST (matching Origin) -> 200
+	doBrowserReq := func(method, path string, body any, headers map[string]string) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		if body != nil {
+			require.NoError(t, json.NewEncoder(&buf).Encode(body))
+		}
+		req := httptest.NewRequest(method, "https://hub.example.com"+path, &buf)
+		req.Host = "hub.example.com"
+		req.Header.Set("Content-Type", "application/json")
+		tok, _, tokErr := srv.userTokenService.GenerateAccessToken(alice.ID, alice.Email, alice.DisplayName, alice.Role, ClientTypeWeb)
+		require.NoError(t, tokErr)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		req = req.WithContext(authctx.WithCookieBridged(req.Context()))
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	for _, getPath := range []string{
+		"/api/v1/voice/proactive/preferences",
+		"/api/v1/voice/proactive/devices/vi_laptop_1",
+		"/api/v1/voice/updates",
+	} {
+		// Same-origin browser fetch GET omits Origin and sends Sec-Fetch-Site: same-origin -> 200.
+		okRec := doBrowserReq(http.MethodGet, getPath, nil, map[string]string{
+			"Sec-Fetch-Site": "same-origin",
+		})
+		require.Equal(t, http.StatusOK, okRec.Code, "same-origin browser GET %s body=%s", getPath, okRec.Body.String())
+
+		// Cross-site GET -> 403.
+		badRec := doBrowserReq(http.MethodGet, getPath, nil, map[string]string{
+			"Sec-Fetch-Site": "cross-site",
+		})
+		require.Equal(t, http.StatusForbidden, badRec.Code, "cross-site GET %s", getPath)
+	}
+
+	curPrefs, err := cs.VoiceProactive().GetPreferences(ctx, alice.ID)
+	require.NoError(t, err)
+	curDev, err := cs.VoiceProactive().GetDevicePermission(ctx, alice.ID, "vi_laptop_1")
+	require.NoError(t, err)
+	st3UpdateID := st3Body["update_outcome"].(map[string]any)["update_id"].(string)
+
+	// Cross-site PUT / POST -> 403.
+	require.Equal(t, http.StatusForbidden, doBrowserReq(http.MethodPut, "/api/v1/voice/proactive/preferences", map[string]any{
+		"enabled":           true,
+		"delivery_mode":     "cards_only",
+		"project_scope":     "all",
+		"agent_scope":       "all_in_projects",
+		"expected_revision": curPrefs.Revision,
+	}, map[string]string{
+		"Origin":         "https://evil.example",
+		"Sec-Fetch-Site": "cross-site",
+	}).Code)
+	require.Equal(t, http.StatusForbidden, doBrowserReq(http.MethodPut, "/api/v1/voice/proactive/devices/vi_laptop_1", map[string]any{
+		"device_label":        "Evil",
+		"allow_announcements": true,
+		"muted":               false,
+		"expected_revision":   curDev.Revision,
+	}, map[string]string{
+		"Sec-Fetch-Site": "cross-site",
+	}).Code)
+	require.Equal(t, http.StatusForbidden, doBrowserReq(http.MethodPost, "/api/v1/voice/updates/"+st3UpdateID+"/action", map[string]any{
+		"action":            "mark_seen",
+		"expected_revision": 1,
+	}, map[string]string{
+		"Origin":         "https://evil.example",
+		"Sec-Fetch-Site": "same-origin",
+	}).Code)
+
+	// Same-origin PUT / POST with matching Origin -> 200.
+	sameOriginHdrs := map[string]string{
+		"Origin":         "https://hub.example.com",
+		"Sec-Fetch-Site": "same-origin",
+	}
+	require.Equal(t, http.StatusOK, doBrowserReq(http.MethodPut, "/api/v1/voice/proactive/preferences", map[string]any{
+		"enabled":             true,
+		"delivery_mode":       "cards_only",
+		"project_scope":       "selected",
+		"allowed_project_ids": []string{proj.ID},
+		"agent_scope":         "all_in_projects",
+		"allowed_categories":  []string{"blocker", "completion", "decision"},
+		"expected_revision":   curPrefs.Revision,
+	}, sameOriginHdrs).Code)
+	require.Equal(t, http.StatusOK, doBrowserReq(http.MethodPut, "/api/v1/voice/proactive/devices/vi_laptop_1", map[string]any{
+		"device_label":        "This laptop",
+		"allow_announcements": false,
+		"muted":               true,
+		"expected_revision":   curDev.Revision,
+	}, sameOriginHdrs).Code)
+	require.Equal(t, http.StatusOK, doBrowserReq(http.MethodPost, "/api/v1/voice/updates/"+st3UpdateID+"/action", map[string]any{
+		"action":            "mark_seen",
+		"expected_revision": 1,
+	}, sameOriginHdrs).Code)
 }
 
 type toctouRevokeProactiveDeps struct {
