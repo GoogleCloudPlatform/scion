@@ -750,6 +750,12 @@ export class ScionProjectImportPanel extends LitElement {
     return !bundleRemote && !overrideRemote;
   }
 
+  private isInvalidEmptyPerAgentWithGitRemote(): boolean {
+    if (!this.plan) return false;
+    if (this.effectiveWorkspaceMode() !== 'empty-per-agent') return false;
+    return Boolean(this.plan.project?.workspace?.gitRemote?.trim());
+  }
+
   private buildImportRequest(): ImportRequest {
     const req: ImportRequest = {};
     if (this.sourceMode === 'application') {
@@ -850,6 +856,16 @@ export class ScionProjectImportPanel extends LitElement {
         blockReason: isUnspecified
           ? 'Enter a Git remote URL for git workspace mode, or choose a non-git workspace mode.'
           : 'Enter a Git remote URL for git workspace mode.',
+      };
+    }
+    if (this.isInvalidEmptyPerAgentWithGitRemote()) {
+      const bundleWsMode = this.plan.project?.workspace?.mode;
+      const isUnspecified = !bundleWsMode || bundleWsMode === 'unspecified';
+      return {
+        canSubmit: false,
+        blockReason: isUnspecified
+          ? 'Empty directory per agent is only valid for non-git projects; choose Git Repository or Shared workspace directory.'
+          : 'Workspace mode "empty-per-agent" is only valid for non-git projects.',
       };
     }
     return { canSubmit: true, blockReason: null };
@@ -1387,7 +1403,7 @@ export class ScionProjectImportPanel extends LitElement {
                 : nothing}
             </div>
           </div>
-          ${(plan.violations?.length ?? 0) > 0
+          ${(plan.violations?.length ?? 0) > 0 || this.isInvalidEmptyPerAgentWithGitRemote()
             ? html`
                 <sl-badge variant="danger" pill data-import-validity-badge>
                   <sl-icon name="exclamation-octagon" style="margin-right: 0.25rem;"></sl-icon>
@@ -1653,6 +1669,7 @@ export class ScionProjectImportPanel extends LitElement {
     const isGit = this.isWorkspaceModeRequiringGitRemote(this.effectiveWorkspaceMode());
     const requiresRemote = isGit && !ws?.gitRemote?.trim();
     const missingRemote = requiresRemote && !this.gitRemoteOverride.trim();
+    const invalidEmptyWithRemote = this.isInvalidEmptyPerAgentWithGitRemote();
     const warnings = plan.warnings ?? [];
 
     return html`
@@ -1670,6 +1687,7 @@ export class ScionProjectImportPanel extends LitElement {
                 <sl-select
                   label="Workspace Mode"
                   size="small"
+                  aria-invalid=${invalidEmptyWithRemote ? 'true' : 'false'}
                   .value=${this.workspaceModeChoice}
                   data-import-workspace-mode
                   @sl-change=${(e: Event) => {
@@ -1692,6 +1710,17 @@ export class ScionProjectImportPanel extends LitElement {
                     : nothing}
                 </dl>
               `}
+          ${invalidEmptyWithRemote
+            ? html`
+                <div class="field-error" data-import-workspace-mode-error>
+                  ${isUnspecified
+                    ? html`Empty directory per agent is only valid for non-git projects (bundle
+                        defines git remote <span class="mono">${ws?.gitRemote}</span>). Choose Git
+                        Repository or Shared workspace directory.`
+                    : 'Empty directory per agent is only valid for non-git projects.'}
+                </div>
+              `
+            : nothing}
           ${isGit
             ? html`
                 <div style="margin-top: 0.625rem;">

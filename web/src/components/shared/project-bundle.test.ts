@@ -1107,6 +1107,58 @@ describe('scion-project-import-panel compact sections and consent surface', () =
     expect(lastState?.request.workspaceMode).toBe('empty-per-agent');
     expect(lastState?.request.gitRemote).toBeUndefined();
   });
+
+  it('blocks empty-per-agent and flags Validation failed when the bundle already defines a gitRemote', async () => {
+    await loadPlan(
+      makeCompactPlan({
+        conflicts: [],
+        acknowledgements: [],
+        project: {
+          workspace: {
+            mode: 'unspecified',
+            gitRemote: 'https://github.com/acme/bundle-repo.git',
+          },
+        },
+      })
+    );
+
+    const modeSelect = el.shadowRoot?.querySelector(
+      '[data-import-workspace-mode]'
+    ) as HTMLElement & {
+      value: string;
+    };
+    // Default shared mode is valid even with a bundle gitRemote.
+    expect(modeSelect.value).toBe('shared');
+    expect(lastState?.canSubmit).toBe(true);
+    expect(
+      el.shadowRoot?.querySelector('[data-import-validity-badge]')?.getAttribute('variant')
+    ).toBe('success');
+
+    // Switching to empty-per-agent when bundle defines a gitRemote disagrees with server rules -> block & flag.
+    modeSelect.value = 'empty-per-agent';
+    modeSelect.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await el.updateComplete;
+
+    expect(lastState?.canSubmit).toBe(false);
+    expect(lastState?.blockReason).toContain('only valid for non-git projects');
+    const badge = el.shadowRoot?.querySelector('[data-import-validity-badge]');
+    expect(badge?.getAttribute('variant')).toBe('danger');
+    expect(badge?.textContent?.trim()).toBe('Validation failed');
+    expect(
+      el.shadowRoot?.querySelector('[data-import-workspace-mode-error]')?.textContent
+    ).toContain('https://github.com/acme/bundle-repo.git');
+
+    // Switching to git mode uses the bundle's gitRemote and unblocks submit.
+    modeSelect.value = 'git';
+    modeSelect.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await el.updateComplete;
+
+    expect(lastState?.canSubmit).toBe(true);
+    expect(el.shadowRoot?.querySelector('[data-import-workspace-mode-error]')).toBeNull();
+    expect(
+      el.shadowRoot?.querySelector('[data-import-validity-badge]')?.getAttribute('variant')
+    ).toBe('success');
+  });
 });
 
 describe('ProjectImportError structured details', () => {
