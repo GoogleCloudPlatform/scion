@@ -30,6 +30,7 @@ import {
   FrameFlags,
   FrameKind,
   VOICE_PROTOCOL_VERSION,
+  VOICE_WS_EXT_SUBPROTOCOL,
   VOICE_WS_EXT_SUBPROTOCOLS,
   VOICE_WS_SUBPROTOCOLS,
   decodeAudioFrame,
@@ -46,6 +47,7 @@ import {
   type InputEndReason,
   type InputTrigger,
   type PlaybackAckStatus,
+  type PlaybackClaimAction,
   type PlaybackCursor,
   type PresenceState,
   type ServerVoiceMessage,
@@ -96,6 +98,8 @@ export interface VoiceTurnState {
   readonly unsentCapture: boolean;
   /** The most recent committed turn has an accepted receipt. */
   readonly acceptedReceipt: boolean;
+  /** True only when the "continuity" capability was active and not degraded (C2). */
+  readonly continuityActive?: boolean;
 }
 
 export interface VoiceWSClientCallbacks {
@@ -119,6 +123,15 @@ export interface VoiceWSClientCallbacks {
 
 export type WebSocketFactory = (url: string, protocols: string[]) => WebSocket;
 
+export interface ContinuityHelloParams {
+  readonly continuation_id?: string | undefined;
+  readonly device_id?: string | undefined;
+  readonly installation_id?: string | undefined;
+  readonly claim_playback?: boolean | undefined;
+  readonly visible?: boolean | undefined;
+  readonly audio_ready?: boolean | undefined;
+}
+
 export interface VoiceWSClientOptions {
   readonly wsFactory?: WebSocketFactory;
   readonly url?: string;
@@ -126,6 +139,8 @@ export interface VoiceWSClientOptions {
   readonly preferredAudio?: AudioFormat;
   /** Session capabilities to request in session.hello; evaluated at each connect. */
   readonly getCapabilities?: () => VoiceSessionCapability[];
+  /** Additive continuity hello fields evaluated on open when scion.voice.v1.ext is negotiated. */
+  readonly getContinuityHello?: () => ContinuityHelloParams | undefined;
 }
 
 /** Builds the same-origin WebSocket URL for GET /api/v1/voice/ws with zero query params. */
@@ -155,6 +170,8 @@ const IDLE_TIMEOUT_IN_FLIGHT_TURN_MESSAGE =
 
 const CONNECTION_LOST_UNCERTAIN_MESSAGE =
   'Voice connection lost while a message was being sent. Check the receipt panel to confirm delivery before trying again.';
+const CONNECTION_LOST_UNCERTAIN_CONTINUITY_MESSAGE =
+  'Voice connection lost while a message was being sent. Checking delivery…';
 const CONNECTION_LOST_UNSENT_MESSAGE =
   'Voice connection lost. Pending outbound audio was discarded. Use the toolbar microphone to try again.';
 const CONNECTION_LOST_ACCEPTED_MESSAGE =
@@ -163,7 +180,11 @@ const CONNECTION_LOST_IDLE_MESSAGE =
   'Voice connection lost. Use the toolbar microphone to talk again.';
 
 function formatConnectionLostMessage(turn: VoiceTurnState | undefined): string {
-  if (turn?.uncertainCommit) return CONNECTION_LOST_UNCERTAIN_MESSAGE;
+  if (turn?.uncertainCommit) {
+    return turn.continuityActive
+      ? CONNECTION_LOST_UNCERTAIN_CONTINUITY_MESSAGE
+      : CONNECTION_LOST_UNCERTAIN_MESSAGE;
+  }
   if (turn?.unsentCapture) return CONNECTION_LOST_UNSENT_MESSAGE;
   if (turn?.acceptedReceipt) return CONNECTION_LOST_ACCEPTED_MESSAGE;
   return CONNECTION_LOST_IDLE_MESSAGE;
@@ -201,6 +222,8 @@ function formatPostReadyProviderErrorMessage(
   hasCommittedReceipt: boolean
 ): string {
   switch (stage) {
+    case 'commit':
+      return 'Voice continuity storage is temporarily unavailable. Nothing was sent; please try again once storage recovers.';
     case 'planning':
       return "Couldn't process your voice request. Nothing was sent; please try again.";
     case 'dispatch':
@@ -242,6 +265,10 @@ export function formatSessionErrorMessage(
       return 'Your session expired or was revoked. Sign in again to use Voice Mode.';
     case 'speech_failed':
       return 'Unable to play the voice response. Check the text reply card instead.';
+    case 'storage_unavailable':
+      return 'Voice continuity storage is temporarily unavailable. Sending messages and automatic audio playback are paused until storage recovers.';
+    case 'playback_lease_lost':
+      return 'Audio playback moved to another tab or device.';
     case 'idle_timeout':
       return 'Voice session timed out while idle. Use the toolbar microphone to talk again.';
     case 'policy_violation':
@@ -474,7 +501,10 @@ export class VoiceWSClient {
   private lastFatalError: VoiceCloseErrorContext | undefined;
 
   private readonly getCapabilities: () => VoiceSessionCapability[];
+  private readonly getContinuityHello?: (() => ContinuityHelloParams | undefined) | undefined;
   private autoTurns = false;
+  private continuity = false;
+  private continuityDegraded = false;
   private offerStatusV1 = false;
   private playRetryV1 = false;
   private diagV1 = false;
@@ -497,11 +527,22 @@ export class VoiceWSClient {
     this.requestedCreditWindow = options.requestedCreditWindow ?? PREFERRED_CREDIT_WINDOW_FRAMES;
     this.preferredAudio = options.preferredAudio ?? defaultAudioFormat();
     this.getCapabilities = options.getCapabilities ?? (() => ['offer_status_v1', 'diag_v1']);
+    this.getContinuityHello = options.getContinuityHello;
   }
 
   /** True only when the Hub echoed the automatic-turns capability for the current session. */
   get autoTurnsGranted(): boolean {
     return this.autoTurns;
+  }
+
+  /** True only when the Hub echoed the continuity capability for the current session. */
+  get continuityGranted(): boolean {
+    return this.continuity;
+  }
+
+  /** True when the Hub reported continuity_degraded on session.ready. */
+  get isContinuityDegraded(): boolean {
+    return this.continuityDegraded;
   }
 
   /** True only when the Hub echoed the offer_status_v1 capability for the current session. */
@@ -619,9 +660,10 @@ export class VoiceWSClient {
 
     const url = this.explicitUrl ?? buildVoiceWebSocketUrl();
     const requestedCaps = this.getCapabilities();
-    const subprotocols = requestedCaps.includes('memory')
-      ? [...VOICE_WS_EXT_SUBPROTOCOLS]
-      : [...VOICE_WS_SUBPROTOCOLS];
+    const subprotocols =
+      requestedCaps.includes('memory') || requestedCaps.includes('continuity')
+        ? [...VOICE_WS_EXT_SUBPROTOCOLS]
+        : [...VOICE_WS_SUBPROTOCOLS];
     let socket: WebSocket;
     try {
       socket = this.wsFactory(url, subprotocols);
@@ -640,6 +682,10 @@ export class VoiceWSClient {
       if (this.ws !== socket) return;
       this.negotiatedSubprotocol = typeof socket.protocol === 'string' ? socket.protocol : '';
       const capabilities = this.getCapabilities();
+      const continuityHello =
+        this.negotiatedSubprotocol === VOICE_WS_EXT_SUBPROTOCOL
+          ? this.getContinuityHello?.()
+          : undefined;
       const hello: ClientVoiceMessage = {
         v: VOICE_PROTOCOL_VERSION,
         type: 'session.hello',
@@ -649,6 +695,16 @@ export class VoiceWSClient {
         ...(this.sessionId ? { session_id: this.sessionId } : {}),
         ...(cursor ? { cursor } : {}),
         ...(capabilities.length > 0 ? { capabilities } : {}),
+        ...(continuityHello?.continuation_id
+          ? { continuation_id: continuityHello.continuation_id }
+          : {}),
+        ...(continuityHello?.device_id ? { device_id: continuityHello.device_id } : {}),
+        ...(continuityHello?.installation_id
+          ? { installation_id: continuityHello.installation_id }
+          : {}),
+        ...(continuityHello?.claim_playback ? { claim_playback: true } : {}),
+        ...(continuityHello?.visible ? { visible: true } : {}),
+        ...(continuityHello?.audio_ready ? { audio_ready: true } : {}),
       };
       this.sendRawControl(hello);
       this.callbacks.onHelloSent?.({
@@ -717,6 +773,8 @@ export class VoiceWSClient {
       }
       this.pendingCreditGrant = 0;
       this.autoTurns = false;
+      this.continuity = false;
+      this.continuityDegraded = false;
       this.draft = false;
       this.recall = false;
       this.playRetryV1 = false;
@@ -757,6 +815,8 @@ export class VoiceWSClient {
     this.lastFatalError = undefined;
     this.pendingCreditGrant = 0;
     this.autoTurns = false;
+    this.continuity = false;
+    this.continuityDegraded = false;
     this.draft = false;
     this.recall = false;
     this.setState('disconnected');
@@ -848,6 +908,16 @@ export class VoiceWSClient {
       presence,
       mic_state: micState,
       ...(activeView ? { active_view: activeView } : {}),
+    });
+  }
+
+  sendPlaybackClaim(action: PlaybackClaimAction): boolean {
+    if (!this.isReady() || !this.continuity) return false;
+    return this.sendRawControl({
+      v: VOICE_PROTOCOL_VERSION,
+      type: 'playback.claim',
+      epoch: this.epoch,
+      action,
     });
   }
 
@@ -1055,6 +1125,8 @@ export class VoiceWSClient {
       this.creditWindowFrames = msg.credit_window_frames;
       const grantedCaps = Array.isArray(msg.capabilities) ? msg.capabilities : [];
       this.autoTurns = msg.auto_turns === true || grantedCaps.includes('auto_turns');
+      this.continuity = grantedCaps.includes('continuity');
+      this.continuityDegraded = msg.continuity_degraded === true;
       this.offerStatusV1 = msg.offer_status_v1 === true;
       this.playRetryV1 = msg.play_retry_v1 === true;
       this.diagV1 = msg.diag_v1 === true;

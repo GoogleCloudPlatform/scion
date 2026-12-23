@@ -53,6 +53,10 @@ import {
 } from '../shared/voice-mic-button.js';
 import {
   CARD_PLAY_DISCONNECTED_COPY,
+  CONTINUITY_CHECKING_COPY,
+  CONTINUITY_DUPLICATE_WARNING_COPY,
+  CONTINUITY_STORAGE_UNAVAILABLE_COPY,
+  CONTINUITY_UNCONFIRMED_COPY,
   getVoiceController,
   type VoiceActionCounters,
   type VoiceCaptionEntry,
@@ -82,6 +86,7 @@ import type {
   AnswerSourceEntry,
   AnswerSourceMessage,
   ReplyCardMessage,
+  UnresolvedIntentSummary,
 } from '../../client/voice-protocol.js';
 import { formatSourceExactTime, formatSourceTime } from '../../client/voice-time.js';
 import { replaceSearch } from '../../client/navigation.js';
@@ -220,6 +225,16 @@ export class ScionPageVoice extends LitElement {
     memoryStatus: null,
     memoryProposals: [],
     memoryAnnouncement: '',
+    continuityGranted: false,
+    continuityDegraded: false,
+    continuationVerified: false,
+    playbackOwner: true,
+    playbackActiveElsewhere: false,
+    playbackLeaseGeneration: 0,
+    playbackLeaseAnnouncement: '',
+    unresolvedIntents: [],
+    replayOfferedReplyIds: [],
+    duplicateSendWarning: false,
   };
 
   @state()
@@ -489,6 +504,88 @@ export class ScionPageVoice extends LitElement {
       flex-wrap: wrap;
       align-items: center;
       gap: 0.5rem;
+    }
+
+    .status-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .playback-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      padding: 0.25rem 0.625rem;
+      border-radius: var(--scion-radius-full);
+      font-size: 0.8125rem;
+      font-weight: 500;
+      border: 1px solid var(--scion-border);
+      background: var(--scion-bg-subtle);
+      color: var(--scion-text);
+    }
+
+    .playback-pill[data-playback-owner='true'] {
+      border-color: var(--scion-success-500);
+    }
+
+    .playback-pill[data-playback-owner='false'] {
+      border-color: var(--scion-warning-500);
+    }
+
+    .continuity-intent-list {
+      list-style: none;
+      margin: 0 0 1rem;
+      padding: 0;
+      display: grid;
+      gap: 0.75rem;
+    }
+
+    .continuity-intent-card {
+      padding: 0.875rem 1rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-bg-subtle);
+      display: grid;
+      gap: 0.375rem;
+    }
+
+    .continuity-intent-card[data-intent-stage='unconfirmed'] {
+      border-color: var(--scion-danger-500);
+    }
+
+    .continuity-checking-indicator {
+      display: inline-block;
+      width: 0.625rem;
+      height: 0.625rem;
+      border-radius: var(--scion-radius-full);
+      border: 2px solid var(--scion-primary);
+      border-top-color: transparent;
+      animation: continuity-spin 0.9s linear infinite;
+      flex-shrink: 0;
+    }
+
+    @keyframes continuity-spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .continuity-checking-indicator {
+        animation: none;
+        border-top-color: var(--scion-primary);
+      }
+    }
+
+    @media (hover: none) and (pointer: coarse) {
+      .status-actions button,
+      .card-actions button,
+      .card-actions a {
+        min-height: 44px;
+        min-width: 44px;
+      }
     }
 
     .state-pill {
@@ -1519,6 +1616,7 @@ export class ScionPageVoice extends LitElement {
     void ctrl.hydratePendingReplies();
     void ctrl.hydrateInteractionHistory();
     void ctrl.hydrateVoiceProvider?.();
+    void ctrl.refreshContinuityStatus?.();
     // Content-free readback for diagnostics: window.__scionVoiceStats?.().midSpeechUnderruns
     this.statsFn = () => ({
       midSpeechUnderruns: ctrl.midSpeechUnderrunCount,
@@ -2347,12 +2445,89 @@ export class ScionPageVoice extends LitElement {
     );
   }
 
+  private readonly handleListenHere = async (): Promise<void> => {
+    this.activeController().claimPlayback();
+    await this.updateComplete;
+    const pill = this.renderRoot.querySelector<HTMLElement>('[data-playback-pill]');
+    pill?.focus();
+  };
+
+  private readonly handleStopVoice = (): void => {
+    this.activeController().micOff();
+  };
+
+  private renderContinuityIntents(): TemplateResult | typeof nothing {
+    const intents = this.voiceState.unresolvedIntents ?? [];
+    if (intents.length === 0) return nothing;
+    const continuityActive =
+      this.voiceState.continuityGranted && !this.voiceState.continuityDegraded;
+    return html`
+      <ul
+        class="continuity-intent-list"
+        aria-label="Pending message delivery checks"
+        data-continuity-intent-list
+      >
+        ${intents.map((intent: UnresolvedIntentSummary) => {
+          const isUnconfirmed = intent.stage === 'unconfirmed';
+          const timeLabel = intent.created_at ? formatInstant(intent.created_at, 'time') : '';
+          const bodyText = isUnconfirmed
+            ? CONTINUITY_UNCONFIRMED_COPY
+            : continuityActive
+              ? CONTINUITY_CHECKING_COPY
+              : 'Delivery unconfirmed. It may or may not have been sent.';
+          return html`
+            <li
+              class="continuity-intent-card"
+              data-continuity-intent=${intent.request_id}
+              data-intent-stage=${intent.stage}
+              role=${isUnconfirmed ? 'alert' : 'status'}
+              aria-live=${isUnconfirmed ? 'assertive' : 'polite'}
+            >
+              <div class="item-meta">
+                <span class="meta-left">
+                  ${!isUnconfirmed && continuityActive
+                    ? html`<span class="continuity-checking-indicator" aria-hidden="true"></span>`
+                    : html`<sl-icon name="exclamation-triangle" aria-hidden="true"></sl-icon>`}
+                  <span
+                    class="outcome-badge"
+                    data-outcome=${isUnconfirmed ? 'unknown' : 'checking'}
+                  >
+                    ${isUnconfirmed ? 'UNCONFIRMED' : 'Checking delivery'}
+                  </span>
+                  ${intent.target_agent_slug
+                    ? html`<strong>${intent.target_agent_slug}</strong>`
+                    : nothing}
+                  ${intent.target_project_slug
+                    ? html`<span>${intent.target_project_slug}</span>`
+                    : nothing}
+                </span>
+                ${timeLabel ? html`<span>${timeLabel}</span>` : nothing}
+              </div>
+              <p class="item-body">${bodyText}</p>
+            </li>
+          `;
+        })}
+      </ul>
+    `;
+  }
+
   private renderReplyCardBody(entry: VoiceFeedReplyEntry, standalone: boolean): TemplateResult {
     const { card, captions, historyOnly } = entry;
     const safeLink = this.isSafeInAppLink(card.link) ? card.link : null;
     const isConnected = this.voiceState.connectionState === 'connected';
     const playState = this.voiceState.cardPlayStates[card.message_id];
-    const statusLabel = this.renderCardStatusLabel(card, isConnected, playState);
+    const isReplayOffered =
+      !historyOnly &&
+      card.playback_state !== 'completed' &&
+      (card.replay_offered === true ||
+        (this.voiceState.replayOfferedReplyIds ?? []).includes(card.message_id));
+    const statusLabel =
+      isReplayOffered &&
+      playState?.phase !== 'preparing' &&
+      playState?.phase !== 'playing' &&
+      card.playback_state !== 'playing'
+        ? 'Interrupted'
+        : this.renderCardStatusLabel(card, isConnected, playState);
     const showLiveActions = !historyOnly;
     const showSummarizedBadge =
       !historyOnly && card.playback_state !== 'completed' && card.recap_outcome === 'completed';
@@ -2374,7 +2549,9 @@ export class ScionPageVoice extends LitElement {
           playState?.phase === 'refused_capture' ||
           playState?.phase === 'refused_away'
         ? 'Try again'
-        : 'Play';
+        : isReplayOffered
+          ? 'Play again'
+          : 'Play';
     const statusId = `reply-play-status-${card.message_id}`;
     const showDisconnectedSpeechCopy =
       !isConnected &&
@@ -2392,6 +2569,7 @@ export class ScionPageVoice extends LitElement {
         data-reply-card=${card.message_id}
         data-playback-state=${card.playback_state}
         data-play-phase=${playState?.phase ?? 'idle'}
+        ?data-replay-offered=${isReplayOffered}
         ?data-standalone-reply=${standalone}
         ?data-history-readonly=${Boolean(historyOnly)}
       >
@@ -2584,6 +2762,9 @@ export class ScionPageVoice extends LitElement {
           ? html`
               <scion-voice-draft-card
                 .draft=${item.draft}
+                .continuityActive=${Boolean(
+                  this.voiceState.continuityGranted && !this.voiceState.continuityDegraded
+                )}
                 @voice-draft-send=${(e: CustomEvent<DraftActionDetail>): void => {
                   ctrl.sendDraft(e.detail.draftId);
                 }}
@@ -2663,7 +2844,10 @@ export class ScionPageVoice extends LitElement {
                     .map((c) => c.display_name || `${c.agent_id} (${c.project})`)
                     .join(', ')}`
                 : item.outcome === 'unknown'
-                  ? item.reason || 'Delivery unconfirmed. It may or may not have been sent.'
+                  ? item.reason ||
+                    (this.voiceState.continuityGranted && !this.voiceState.continuityDegraded
+                      ? CONTINUITY_UNCONFIRMED_COPY
+                      : 'Delivery unconfirmed. It may or may not have been sent.')
                   : item.reason || `Dispatch ${item.outcome}`}
           </p>
         </div>
@@ -2944,7 +3128,8 @@ export class ScionPageVoice extends LitElement {
   private renderUnifiedFeed(): TemplateResult {
     const { hydration, historyHydration, connectionState, feedItems, catchupRecap } =
       this.voiceState;
-    if (feedItems.length === 0 && !catchupRecap) {
+    const unresolvedIntents = this.voiceState.unresolvedIntents ?? [];
+    if (feedItems.length === 0 && !catchupRecap && unresolvedIntents.length === 0) {
       if (hydration === 'loading' || historyHydration === 'loading') {
         return html`<p class="empty-note" data-pending-state="loading" role="status">
           Loading interaction feed…
@@ -2982,6 +3167,7 @@ export class ScionPageVoice extends LitElement {
         : null;
 
     return html`
+      ${this.renderContinuityIntents()}
       ${hasActionableReplies && connectionState !== 'connected'
         ? html`
             <div class="offline-feed-notice" data-pending-hint="offline" role="status">
@@ -3387,36 +3573,110 @@ export class ScionPageVoice extends LitElement {
   }
 
   override render(): TemplateResult {
-    const { error, connectionState, memoryStatus, memoryProposals, memoryAnnouncement } =
-      this.voiceState;
+    const {
+      error,
+      micState,
+      localListening,
+      connectionState,
+      memoryStatus,
+      memoryProposals,
+      memoryAnnouncement,
+    } = this.voiceState;
+    const isMicActive = micState !== 'mic_off' || localListening;
     const diagnostics = this.voiceState.diagnostics ?? EMPTY_DIAGNOSTICS;
     const failedAttempt = diagnostics.lastFailedAttempt;
     const unreadCount = this.proactiveState.unreadPendingCount;
+    const continuityDegraded = this.voiceState.continuityDegraded === true;
+    const playbackOwner = this.voiceState.playbackOwner !== false;
+    const playbackActiveElsewhere = this.voiceState.playbackActiveElsewhere === true;
+    const showPlaybackPill =
+      !continuityDegraded &&
+      ((connectionState === 'connected' && this.voiceState.continuityGranted) ||
+        playbackActiveElsewhere);
+    const showListenHere = showPlaybackPill && !playbackOwner;
+    const showStopButton = this.voiceState.playbackActive || isMicActive;
 
     return html`
       <div class="sr-only" role="status" aria-live="polite" data-voice-memory-live-region>
         ${memoryAnnouncement}
+      </div>
+      <div
+        class="sr-only"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-playback-lease-announcer
+      >
+        ${this.voiceState.playbackLeaseAnnouncement ?? ''}
       </div>
 
       <div class="voice-layout" data-mid-speech-underruns=${this.voiceState.midSpeechUnderruns}>
         <section class="voice-card" aria-label="Voice status">
           ${this.renderControls()}
           <div class="status-bar">
-            ${memoryStatus?.state === 'paused'
-              ? html`<span class="memory-pill" data-memory-status="paused">Memory paused</span>`
-              : nothing}
-            <button
-              type="button"
-              class="secondary-button diag-copy-button"
-              data-copy-diagnostics
-              @click=${this.handleCopyDiagnostics}
-            >
-              <sl-icon
-                name=${this.copyFeedback === 'copied' ? 'check' : 'clipboard'}
-                aria-hidden="true"
-              ></sl-icon>
-              ${this.copyFeedback === 'copied' ? 'Copied' : 'Copy diagnostics'}
-            </button>
+            <div class="status-pills">
+              ${showPlaybackPill
+                ? html`
+                    <span
+                      class="playback-pill"
+                      data-playback-pill
+                      data-playback-owner=${playbackOwner ? 'true' : 'false'}
+                      tabindex="-1"
+                    >
+                      <sl-icon
+                        name=${playbackOwner ? 'volume-up' : 'volume-mute'}
+                        aria-hidden="true"
+                      ></sl-icon>
+                      ${playbackOwner
+                        ? 'Audio active on this tab'
+                        : 'Audio playing on another tab or device'}
+                    </span>
+                  `
+                : nothing}
+              ${memoryStatus?.state === 'paused'
+                ? html`<span class="memory-pill" data-memory-status="paused">Memory paused</span>`
+                : nothing}
+            </div>
+            <div class="status-actions">
+              ${showListenHere
+                ? html`
+                    <button
+                      type="button"
+                      class="secondary-button"
+                      data-listen-here
+                      @click=${this.handleListenHere}
+                    >
+                      <sl-icon name="volume-up" aria-hidden="true"></sl-icon>
+                      Listen here
+                    </button>
+                  `
+                : nothing}
+              ${showStopButton
+                ? html`
+                    <button
+                      type="button"
+                      class="secondary-button"
+                      data-voice-stop
+                      @click=${this.handleStopVoice}
+                    >
+                      <sl-icon name="stop-circle" aria-hidden="true"></sl-icon>
+                      Stop
+                    </button>
+                  `
+                : nothing}
+              <button
+                type="button"
+                class="secondary-button diag-copy-button"
+                data-copy-diagnostics
+                @click=${this.handleCopyDiagnostics}
+              >
+                <sl-icon
+                  name=${this.copyFeedback === 'copied' ? 'check' : 'clipboard'}
+                  aria-hidden="true"
+                ></sl-icon>
+                ${this.copyFeedback === 'copied' ? 'Copied' : 'Copy diagnostics'}
+              </button>
+            </div>
           </div>
 
           <p class="hint-text">
@@ -3535,10 +3795,50 @@ export class ScionPageVoice extends LitElement {
               </section>
             `
           : nothing}
+        ${continuityDegraded
+          ? html`
+              <div class="error-banner" role="alert" data-continuity-degraded="true">
+                <sl-icon name="exclamation-triangle" aria-hidden="true"></sl-icon>
+                <span>${CONTINUITY_STORAGE_UNAVAILABLE_COPY}</span>
+              </div>
+            `
+          : nothing}
+        ${this.voiceState.duplicateSendWarning
+          ? html`
+              <div
+                class="scoped-warning continuity-dup-warning"
+                role="alert"
+                data-duplicate-send-warning="true"
+              >
+                <sl-icon name="exclamation-triangle" aria-hidden="true"></sl-icon>
+                <span>${CONTINUITY_DUPLICATE_WARNING_COPY}</span>
+              </div>
+            `
+          : nothing}
         ${error
           ? html`
               <div class="error-banner" role="alert" data-error-kind=${error.kind}>
                 <span>${error.message}</span>
+                ${continuityDegraded
+                  ? html`
+                      <div class="error-banner" role="alert" data-continuity-degraded="true">
+                        <sl-icon name="exclamation-triangle" aria-hidden="true"></sl-icon>
+                        <span>${CONTINUITY_STORAGE_UNAVAILABLE_COPY}</span>
+                      </div>
+                    `
+                  : nothing}
+                ${this.voiceState.duplicateSendWarning
+                  ? html`
+                      <div
+                        class="scoped-warning continuity-dup-warning"
+                        role="alert"
+                        data-duplicate-send-warning="true"
+                      >
+                        <sl-icon name="exclamation-triangle" aria-hidden="true"></sl-icon>
+                        <span>${CONTINUITY_DUPLICATE_WARNING_COPY}</span>
+                      </div>
+                    `
+                  : nothing}
                 ${error.providerUnconfigured && this.pageData?.user?.role === 'admin'
                   ? html`<a class="card-link" href="/admin/voice" data-admin-voice-link
                       >Open Voice settings</a

@@ -541,6 +541,50 @@ func TestVoiceContinuityHTTP_StatusReconcileAndStorageUnavailable(t *testing.T) 
 	assert.Contains(t, rr503.Body.String(), `"storage_unavailable"`)
 	assert.Contains(t, rr503.Body.String(), `"playback_lease"`)
 
+	// Cookie-bridged browser GET headers (SEC-3):
+	// - Sec-Fetch-Site: same-origin without Origin -> 200
+	// - Sec-Fetch-Site: cross-site -> 403
+	// - Missing Origin without Sec-Fetch-Site: same-origin (cookie-bridged) -> 403
+	// - Mismatched Origin even with Sec-Fetch-Site: same-origin -> 403
+	cookieDeps := newContinuityTestDeps()
+	cookieDeps.checkOrigin = func(r *http.Request) bool {
+		// Mirror hub.checkVoiceOrigin for a cookie-bridged session (rejects absent Origin).
+		origin := r.Header.Get("Origin")
+		if origin == "" {
+			return false
+		}
+		return origin == "http://"+r.Host
+	}
+	hCookie := NewHandler(cookieDeps, cfg)
+	for _, tc := range []struct {
+		name     string
+		origin   string
+		sfs      string
+		wantCode int
+	}{
+		{"same_origin_without_origin", "", "same-origin", http.StatusOK},
+		{"cross_site_without_origin", "", "cross-site", http.StatusForbidden},
+		{"cross_site_with_origin", "https://evil.example", "cross-site", http.StatusForbidden},
+		{"missing_origin_without_same_origin", "", "", http.StatusForbidden},
+		{"same_site_without_origin", "", "same-site", http.StatusForbidden},
+		{"mismatched_origin_with_same_origin_sfs", "https://evil.example", "same-origin", http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "http://hub.local/api/v1/voice/continuity", nil)
+			r.Header.Set("Cookie", "scion_session=user:"+userID)
+			r.Header.Set("Authorization", "Bearer user:"+userID)
+			if tc.origin != "" {
+				r.Header.Set("Origin", tc.origin)
+			}
+			if tc.sfs != "" {
+				r.Header.Set("Sec-Fetch-Site", tc.sfs)
+			}
+			rec := httptest.NewRecorder()
+			hCookie.ServeContinuityHTTP(rec, r)
+			assert.Equal(t, tc.wantCode, rec.Code, rec.Body.String())
+		})
+	}
+
 	// Control / NUL bytes in X-Voice-Continuation or X-Voice-Device-ID -> 400 (never 503).
 	for _, tc := range []struct {
 		name   string

@@ -146,6 +146,20 @@ describe('<scion-page-voice>', () => {
             new Response(JSON.stringify({ provider: 'gemini', voices: [] }), { status: 200 })
           );
         }
+        if (url.includes('/api/v1/voice/continuity')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                degraded: false,
+                continuation_verified: false,
+                playback_lease: { owner: true, active_elsewhere: false, generation: 1 },
+                unresolved_intents: [],
+                replay_offered_reply_ids: [],
+              }),
+              { status: 200 }
+            )
+          );
+        }
         return repliesResponder();
       })
     );

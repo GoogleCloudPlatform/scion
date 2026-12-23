@@ -57,6 +57,7 @@
     "./system-one/*.ts",
     "./terminal-coordinator/*.ts",
     "./tokens/*.ts",
+    "./voice-continuity/*.ts",
     "./voice-debug-transcript/*.ts",
     "./voice-recall/*.ts",
     "../playwright-chromium.ts",

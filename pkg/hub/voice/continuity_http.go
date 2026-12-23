@@ -79,6 +79,20 @@ func writeContinuityStorageUnavailable(w http.ResponseWriter) {
 	})
 }
 
+// checkContinuityOrigin permits same-origin browser GET requests that omit
+// Origin and send Sec-Fetch-Site: same-origin (standard Fetch GET behavior),
+// while preserving strict CheckOrigin enforcement for all other cases
+// (including cross-site requests, mismatched Origin, or missing Origin without
+// Sec-Fetch-Site: same-origin).
+func checkContinuityOrigin(checkOrigin func(*http.Request) bool, r *http.Request) bool {
+	if r.Method == http.MethodGet &&
+		r.Header.Get("Origin") == "" &&
+		strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "same-origin") {
+		return true
+	}
+	return checkOrigin(r)
+}
+
 // ServeContinuityHTTP serves GET /api/v1/voice/continuity: an owner-scoped
 // read of unresolved send intents (reconciled against messages without ever
 // auto-resending), active playback lease state, and replay-offered reply IDs.
@@ -96,7 +110,7 @@ func (h *Handler) ServeContinuityHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_request", "query parameters are not permitted on /api/v1/voice/continuity")
 		return
 	}
-	if !h.deps.CheckOrigin(r) {
+	if !checkContinuityOrigin(h.deps.CheckOrigin, r) {
 		writeJSONError(w, http.StatusForbidden, "origin_forbidden", "cross-origin or invalid origin request rejected")
 		return
 	}

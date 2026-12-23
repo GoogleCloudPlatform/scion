@@ -341,9 +341,12 @@ export type SessionErrorCode =
   | 'unauthorized'
   | 'forbidden'
   | 'experiment_disabled'
-  | 'focus_unavailable';
+  | 'focus_unavailable'
+  | 'storage_unavailable'
+  | 'playback_lease_lost';
 
 export type SessionErrorStage =
+  | 'commit'
   | 'planning'
   | 'dispatch'
   | 'receipt_response'
@@ -385,11 +388,19 @@ export interface SessionHelloMessage {
   capabilities?: VoiceSessionCapability[];
   /** Optional IANA time zone when negotiated over the feed+tz subprotocol. */
   time_zone?: string;
+  /** Additive continuity and playback-lease fields (only under scion.voice.v1.ext). */
+  continuation_id?: string;
+  device_id?: string;
+  installation_id?: string;
+  claim_playback?: boolean;
+  visible?: boolean;
+  audio_ready?: boolean;
 }
 
 /** Session capabilities a client may request in session.hello. */
 export type VoiceSessionCapability =
   | 'auto_turns'
+  | 'continuity'
   | 'draft'
   | 'recall'
   | 'offer_status_v1'
@@ -400,6 +411,7 @@ export type VoiceSessionCapability =
 
 export const KNOWN_SESSION_CAPABILITIES: ReadonlySet<VoiceSessionCapability> = new Set([
   'auto_turns',
+  'continuity',
   'draft',
   'recall',
   'offer_status_v1',
@@ -527,16 +539,51 @@ export interface SessionCloseMessage {
   reason?: string;
 }
 
+export type PlaybackClaimAction = 'claim' | 'release';
+
+export interface PlaybackClaimMessage {
+  v: 1;
+  type: 'playback.claim';
+  epoch: number;
+  action: PlaybackClaimAction;
+}
+
 export type ClientVoiceMessage =
   | SessionHelloMessage
   | InputStartMessage
   | InputEndMessage
   | PlaybackAckMessage
+  | PlaybackClaimMessage
   | CardActionMessage
   | DraftActionMessage
   | ActivityUpdateMessage
   | SessionCancelMessage
   | SessionCloseMessage;
+
+export interface UnresolvedIntentSummary {
+  request_id: string;
+  utterance_id?: string;
+  stage: string;
+  target_agent_slug?: string;
+  target_project_slug?: string;
+  message_id?: string;
+  created_at: string;
+  reconcile_deadline_at: string;
+}
+
+export interface ContinuityPlaybackLeaseStatus {
+  owner: boolean;
+  active_elsewhere: boolean;
+  generation: number;
+}
+
+export interface ContinuityStatusResponse {
+  degraded: boolean;
+  continuation_verified: boolean;
+  playback_lease: ContinuityPlaybackLeaseStatus;
+  unresolved_intents: UnresolvedIntentSummary[];
+  replay_offered_reply_ids: string[];
+}
 
 // Hub -> Client envelopes
 export interface SessionReadyMessage {
@@ -568,6 +615,33 @@ export interface SessionReadyMessage {
   recall?: boolean;
   /** Optional list of granted capabilities echoed by the Hub under scion.voice.v1.ext. */
   capabilities?: string[];
+  /** Continuity fields populated when scion.voice.v1.ext and "continuity" are negotiated. */
+  continuation_id?: string;
+  continuation_verified?: boolean;
+  playback_owner?: boolean;
+  playback_lease_generation?: number;
+  unresolved_intents?: UnresolvedIntentSummary[];
+  continuity_degraded?: boolean;
+}
+
+export interface TurnCommittedMessage {
+  v: 1;
+  type: 'turn.committed';
+  epoch: number;
+  request_id: string;
+  utterance_id?: string;
+  stage: string;
+  created_at: string;
+}
+
+export interface PlaybackLeaseMessage {
+  v: 1;
+  type: 'playback.lease';
+  epoch: number;
+  owner: boolean;
+  generation: number;
+  reason?: string;
+  holder_label?: string;
 }
 
 export interface DraftUpdateMessage {
@@ -625,6 +699,9 @@ export interface ReplyCardMessage {
   /** Closed-set diagnostic reason when playback_state is speech_failed and diag_v1 is negotiated. */
   speech_failed_reason?: string;
   recap_outcome?: RecapOutcome;
+  /** Additive continuity fields populated when "continuity" is negotiated on scion.voice.v1.ext. */
+  replay_offered?: boolean;
+  prior_attempt?: boolean;
 }
 
 /** Authorized parent dispatch metadata returned by GET /api/v1/delegate/replies. */
@@ -857,11 +934,13 @@ export interface MemoryUsedRef {
 export type ServerVoiceMessage =
   | AnswerSourceMessage
   | SessionReadyMessage
+  | TurnCommittedMessage
   | ToolResultMessage
   | DraftUpdateMessage
   | ReplyCardMessage
   | PlaybackStartMessage
   | PlaybackEndMessage
+  | PlaybackLeaseMessage
   | CaptionUpdateMessage
   | SessionErrorMessage
   | SessionCloseMessage
@@ -870,7 +949,14 @@ export type ServerVoiceMessage =
   | MemoryInvalidatedMessage;
 
 function trimId(id: string): string {
-  return id.length > MAX_ID_LENGTH ? id.slice(0, MAX_ID_LENGTH) : id;
+  let clean = '';
+  for (let i = 0; i < id.length && clean.length < MAX_ID_LENGTH; i++) {
+    const code = id.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) {
+      clean += id[i];
+    }
+  }
+  return clean;
 }
 
 function trimReason(reason: string): string {
@@ -951,6 +1037,27 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
       if (typeof msg.time_zone === 'string' && msg.time_zone.trim().length > 0) {
         out.time_zone = msg.time_zone.trim().slice(0, MAX_ID_LENGTH);
       }
+      if (typeof msg.continuation_id === 'string' && msg.continuation_id.trim().length > 0) {
+        const clean = trimId(msg.continuation_id.trim());
+        if (clean) out.continuation_id = clean;
+      }
+      if (typeof msg.device_id === 'string' && msg.device_id.trim().length > 0) {
+        const clean = trimId(msg.device_id.trim());
+        if (clean) out.device_id = clean;
+      }
+      if (typeof msg.installation_id === 'string' && msg.installation_id.trim().length > 0) {
+        const clean = trimId(msg.installation_id.trim());
+        if (clean) out.installation_id = clean;
+      }
+      if (msg.claim_playback === true) {
+        out.claim_playback = true;
+      }
+      if (msg.visible === true) {
+        out.visible = true;
+      }
+      if (msg.audio_ready === true) {
+        out.audio_ready = true;
+      }
       return JSON.stringify(out);
     }
     case 'input.start': {
@@ -1011,6 +1118,18 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
       if (msg.credit_grant !== undefined && msg.credit_grant > 0) {
         out.credit_grant = Math.min(MAX_CREDIT_WINDOW_FRAMES, Math.floor(msg.credit_grant));
       }
+      return JSON.stringify(out);
+    }
+    case 'playback.claim': {
+      if (msg.epoch < 1 || (msg.action !== 'claim' && msg.action !== 'release')) {
+        throw new Error('Invalid playback.claim parameters');
+      }
+      const out: PlaybackClaimMessage = {
+        v: VOICE_PROTOCOL_VERSION,
+        type: 'playback.claim',
+        epoch: msg.epoch,
+        action: msg.action,
+      };
       return JSON.stringify(out);
     }
     case 'card.action': {
@@ -1191,11 +1310,13 @@ const VALID_DRAFT_CANCEL_REASONS = new Set<string>(['user', 'superseded', 'withd
 
 const KNOWN_SERVER_TYPES = new Set<string>([
   'session.ready',
+  'turn.committed',
   'tool.result',
   'draft.update',
   'reply.card',
   'playback.start',
   'playback.end',
+  'playback.lease',
   'caption.update',
   'answer.source',
   'session.error',
@@ -1297,10 +1418,44 @@ export function decodeServerMessage(
         throw new Error('session.ready invalid capabilities');
       }
       if (
-        m.capabilities !== undefined &&
-        (!Array.isArray(m.capabilities) || !m.capabilities.every((c) => typeof c === 'string'))
+        m.continuation_id !== undefined &&
+        (typeof m.continuation_id !== 'string' || m.continuation_id.length > MAX_ID_LENGTH)
       ) {
-        throw new Error('session.ready invalid capabilities');
+        throw new Error('session.ready invalid continuation_id');
+      }
+      if (m.continuation_verified !== undefined && typeof m.continuation_verified !== 'boolean') {
+        throw new Error('session.ready invalid continuation_verified');
+      }
+      if (m.playback_owner !== undefined && typeof m.playback_owner !== 'boolean') {
+        throw new Error('session.ready invalid playback_owner');
+      }
+      if (
+        m.playback_lease_generation !== undefined &&
+        (typeof m.playback_lease_generation !== 'number' || m.playback_lease_generation < 0)
+      ) {
+        throw new Error('session.ready invalid playback_lease_generation');
+      }
+      if (m.continuity_degraded !== undefined && typeof m.continuity_degraded !== 'boolean') {
+        throw new Error('session.ready invalid continuity_degraded');
+      }
+      if (m.unresolved_intents !== undefined) {
+        if (!Array.isArray(m.unresolved_intents)) {
+          throw new Error('session.ready invalid unresolved_intents');
+        }
+        for (const intent of m.unresolved_intents) {
+          if (
+            !intent ||
+            typeof intent !== 'object' ||
+            typeof intent.request_id !== 'string' ||
+            !intent.request_id ||
+            typeof intent.stage !== 'string' ||
+            !intent.stage ||
+            typeof intent.created_at !== 'string' ||
+            typeof intent.reconcile_deadline_at !== 'string'
+          ) {
+            throw new Error('session.ready invalid unresolved_intents entry');
+          }
+        }
       }
       if (
         typeof m.credit_window_frames !== 'number' ||
@@ -1308,6 +1463,54 @@ export function decodeServerMessage(
         m.credit_window_frames > MAX_CREDIT_WINDOW_FRAMES
       ) {
         throw new Error('session.ready invalid credit_window_frames');
+      }
+      return m;
+    }
+    case 'turn.committed': {
+      const m = obj as unknown as TurnCommittedMessage;
+      if (
+        typeof m.epoch !== 'number' ||
+        m.epoch < 1 ||
+        typeof m.request_id !== 'string' ||
+        !m.request_id ||
+        m.request_id.length > MAX_ID_LENGTH ||
+        typeof m.stage !== 'string' ||
+        !m.stage ||
+        typeof m.created_at !== 'string' ||
+        !m.created_at
+      ) {
+        throw new Error('turn.committed missing or invalid required fields');
+      }
+      if (
+        obj.utterance_id !== undefined &&
+        (typeof obj.utterance_id !== 'string' || obj.utterance_id.length > MAX_ID_LENGTH)
+      ) {
+        throw new Error('turn.committed invalid utterance_id');
+      }
+      return m;
+    }
+    case 'playback.lease': {
+      const m = obj as unknown as PlaybackLeaseMessage;
+      if (
+        typeof m.epoch !== 'number' ||
+        m.epoch < 1 ||
+        typeof m.owner !== 'boolean' ||
+        typeof m.generation !== 'number' ||
+        m.generation < 0
+      ) {
+        throw new Error('playback.lease missing or invalid required fields');
+      }
+      if (
+        obj.reason !== undefined &&
+        (typeof obj.reason !== 'string' || obj.reason.length > MAX_ID_LENGTH)
+      ) {
+        throw new Error('playback.lease invalid reason');
+      }
+      if (
+        obj.holder_label !== undefined &&
+        (typeof obj.holder_label !== 'string' || obj.holder_label.length > MAX_ID_LENGTH)
+      ) {
+        throw new Error('playback.lease invalid holder_label');
       }
       return m;
     }
@@ -1427,6 +1630,12 @@ export function decodeServerMessage(
         obj.recap_outcome !== 'stopped'
       ) {
         throw new Error('reply.card invalid recap_outcome');
+      }
+      if (obj.replay_offered !== undefined && typeof obj.replay_offered !== 'boolean') {
+        throw new Error('reply.card invalid replay_offered');
+      }
+      if (obj.prior_attempt !== undefined && typeof obj.prior_attempt !== 'boolean') {
+        throw new Error('reply.card invalid prior_attempt');
       }
       return m;
     }

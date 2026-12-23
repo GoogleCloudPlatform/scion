@@ -83,6 +83,8 @@ export interface VoiceDraftMachineState {
   >;
   readonly nextOrderSeq: number;
   readonly userId?: string | undefined;
+  /** Active WS session_id; changing session_id across failover resets per-draft seq watermarks (C3). */
+  readonly sessionId?: string | undefined;
 }
 
 export type VoiceDraftEffect =
@@ -141,6 +143,7 @@ export type VoiceDraftEvent =
   | { readonly kind: 'wire.session_error'; readonly code: SessionErrorCode }
   | { readonly kind: 'timer.timeout'; readonly actionId: string }
   | { readonly kind: 'transport.close' }
+  | { readonly kind: 'session.ready'; readonly sessionId: string }
   | { readonly kind: 'session.identity_changed'; readonly userId?: string | undefined }
   | { readonly kind: 'session.access_lost'; readonly reason?: string | undefined }
   | { readonly kind: 'session.teardown' };
@@ -936,6 +939,24 @@ export function reduceVoiceDraftState(
         };
       }
       return { state, effects };
+    }
+
+    case 'session.ready': {
+      if (!event.sessionId || event.sessionId === state.sessionId) {
+        return { state, effects };
+      }
+      // Reset per-draft seq watermarks when a new WS session_id starts (e.g. Hub failover)
+      // so reconciled draft.update envelopes starting at seq=1 are not dropped as stale.
+      const resetDrafts =
+        state.drafts.length > 0 ? state.drafts.map((d) => ({ ...d, seq: 0 })) : state.drafts;
+      return {
+        state: {
+          ...state,
+          sessionId: event.sessionId,
+          drafts: resetDrafts,
+        },
+        effects,
+      };
     }
 
     case 'timer.timeout': {
