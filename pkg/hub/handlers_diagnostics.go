@@ -33,7 +33,8 @@ func (s *Server) handleDiagnosticsLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.logQueryService == nil {
+	lq := s.logQuery()
+	if lq == nil {
 		writeError(w, http.StatusNotImplemented, "not_implemented",
 			"Cloud Logging is not configured. Set SCION_CLOUD_LOGGING=true and configure a GCP project ID.", nil)
 		return
@@ -83,7 +84,7 @@ func (s *Server) handleDiagnosticsLogs(w http.ResponseWriter, r *http.Request) {
 		opts.Search = v
 	}
 
-	result, err := s.logQueryService.Query(ctx, opts)
+	result, err := lq.Query(ctx, opts)
 	if err != nil {
 		slog.Error("diagnostics log query failed", "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
@@ -100,7 +101,7 @@ func (s *Server) handleDiagnosticsLogs(w http.ResponseWriter, r *http.Request) {
 	resp := DiagnosticsLogResponse{
 		Entries:      diagEntries,
 		HasMore:      result.HasMore,
-		GCPProjectID: s.logQueryService.GCPProjectID(),
+		GCPProjectID: lq.GCPProjectID(),
 	}
 
 	writeJSON(w, http.StatusOK, resp)
@@ -119,7 +120,8 @@ func (s *Server) handleDiagnosticsLogsStream(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	if s.logQueryService == nil {
+	lq := s.logQuery()
+	if lq == nil {
 		writeError(w, http.StatusNotImplemented, "not_implemented",
 			"Cloud Logging is not configured. Set SCION_CLOUD_LOGGING=true and configure a GCP project ID.", nil)
 		return
@@ -164,7 +166,7 @@ func (s *Server) handleDiagnosticsLogsStream(w http.ResponseWriter, r *http.Requ
 	flusher.Flush()
 
 	// Open a Tail stream via the Cloud Logging Tail API
-	tailCh, tailCancel, err := s.logQueryService.Tail(ctx, opts)
+	tailCh, tailCancel, err := lq.Tail(ctx, opts)
 	if err != nil {
 		slog.Error("failed to open diagnostics tail stream", "error", err)
 		_, _ = fmt.Fprintf(w, "event: error\ndata: {\"message\":\"failed to open diagnostics log stream\"}\n\n")
