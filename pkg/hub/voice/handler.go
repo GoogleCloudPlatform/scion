@@ -43,6 +43,8 @@ type Handler struct {
 	upgrader websocket.Upgrader
 }
 
+var errCardPlayForbidden = errors.New("card play reply access revoked")
+
 // NewHandler constructs a Voice Mode WebSocket handler with a dedicated
 // gorilla/websocket Upgrader enforcing CheckOrigin and scion.voice.v1
 // subprotocol negotiation.
@@ -766,6 +768,56 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		}
 	}()
 
+	// Step 2d: Bounded single-slot worker for explicit card.action("selected")
+	// playback attempts so provider synthesis never blocks the WS read loop.
+	workerWG.Add(1)
+	go func() {
+		defer workerWG.Done()
+		execGate := func(ctx context.Context, p *voiceproto.PendingCardPlay) error {
+			if res := h.deps.RecheckStanding(ctx, snap); res != StandingAllowed {
+				closeForStanding(p.Epoch, DiagStageWSClosed, res)
+				return errTurnStandingDenied
+			}
+			if rec.Session.Epoch() != p.Epoch {
+				return errTurnEpochChanged
+			}
+			if _, senderAgentID, ok := rec.ReplyMeta(p.MessageID); ok && senderAgentID != "" {
+				if !h.deps.CheckReplyAccess(ctx, snap, senderAgentID) {
+					_ = writeText(h.cardPlayError(rec, p.Epoch, voiceproto.ErrCodeForbidden, voiceproto.ErrorStageCardPlayForbidden, "access to replying agent has been revoked", p.MessageID, p.AttemptID))
+					return errCardPlayForbidden
+				}
+			}
+			return nil
+		}
+		onResult := func(p *voiceproto.PendingCardPlay, _ error) {
+			flushReplyAcks(rec)
+			flushErr := flushOutbound(rec)
+			if p != nil {
+				playRef, termLogged := diag.EndPlay(p.MessageID)
+				if !termLogged {
+					playReplyRef := rec.EnsureReplyRef(p.MessageID)
+					playLinkedTurnRef := rec.LinkedTurnRefForReply(p.MessageID)
+					diag.LogReplyStage("voice.handler", DiagStageReplyPlayTerminal, DiagOutcomeDisconnected, DeliveryTriggerManualPlay, playReplyRef, playLinkedTurnRef, playRef,
+						"reply_ack", string(ReplyAckOutcomeUnknown),
+					)
+				}
+			}
+			if flushErr != nil && !closedByServer.Load() {
+				wsCode, reason, side := classifyReadClose(flushErr)
+				diag.RecordClose(DiagStageWSClosed, wsCode, reason, side, false, false)
+			}
+		}
+		cardReady := rec.Session.CardPlayReady()
+		for {
+			select {
+			case <-connCtx.Done():
+				return
+			case <-cardReady:
+				rec.Session.RunPendingCardPlay(connCtx, execGate, onResult)
+			}
+		}
+	}()
+
 	// Step 3: Background monitor for periodic standing rechecks, delayed-reply
 	// wake pushes, idle timeout, and same-user reconnect supersession.
 	idlePoll := h.cfg.IdleTimeout / 4
@@ -1043,20 +1095,13 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 								"play_refusal_reason", string(PlayRefusalStandingDenied),
 								"reply_ack", string(ReplyAckOutcomeUnknown),
 							)
-							_ = writeRecoverableError(rec, voiceproto.SessionErrorMessage{
-								V:           voiceproto.ProtocolVersion,
-								Type:        voiceproto.TypeSessionError,
-								Epoch:       rec.Session.Epoch(),
-								Code:        voiceproto.ErrCodeForbidden,
-								Message:     "access to replying agent has been revoked",
-								Recoverable: true,
-							}, playReplyRef)
+							_ = writeRecoverableError(rec, h.cardPlayError(rec, rec.Session.Epoch(), voiceproto.ErrCodeForbidden, voiceproto.ErrorStageCardPlayForbidden, "access to replying agent has been revoked", m.MessageID, m.AttemptID), playReplyRef)
 							continue
 						}
 					}
 					diag.BeginPlay(m.MessageID, playRef)
 				}
-				if err := rec.Session.HandleCardAction(connCtx, m); err != nil {
+				if _, err := rec.Session.AdmitCardAction(m); err != nil {
 					if m.Action == voiceproto.CardActionSelected {
 						_, termLogged := diag.EndPlay(m.MessageID)
 						if !termLogged && connCtx.Err() != nil {
@@ -1087,26 +1132,13 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					}
 					flushMu.Unlock()
 					if !hasErr {
-						_ = writeRecoverableError(rec, voiceproto.SessionErrorMessage{
-							V:           voiceproto.ProtocolVersion,
-							Type:        voiceproto.TypeSessionError,
-							Epoch:       rec.Session.Epoch(),
-							Code:        voiceproto.ErrCodeInvalidMessage,
-							Message:     "unknown or ineligible reply card",
-							Recoverable: true,
-						}, playReplyRef)
+						_ = writeRecoverableError(rec, h.cardPlayError(rec, rec.Session.Epoch(), voiceproto.ErrCodeInvalidMessage, voiceproto.ErrorStageCardPlayUnavailable, "unknown or ineligible reply card", m.MessageID, m.AttemptID), playReplyRef)
 					}
 					continue
 				}
 				flushReplyAcks(rec)
 				if m.Action == voiceproto.CardActionSelected {
 					flushErr := flushOutbound(rec)
-					_, termLogged := diag.EndPlay(m.MessageID)
-					if !termLogged {
-						diag.LogReplyStage("voice.handler", DiagStageReplyPlayTerminal, DiagOutcomeDisconnected, DeliveryTriggerManualPlay, playReplyRef, playLinkedTurnRef, playRef,
-							"reply_ack", string(ReplyAckOutcomeUnknown),
-						)
-					}
 					if flushErr != nil {
 						if !closedByServer.Load() {
 							wsCode, reason, side := classifyReadClose(flushErr)
@@ -1167,6 +1199,26 @@ func (h *Handler) turnError(rec *SessionRecord, epoch uint64, code voiceproto.Er
 	}
 	if rec.Session.AutoTurnsNegotiated() {
 		msg.UtteranceID = utteranceID
+	}
+	return msg
+}
+
+// cardPlayError builds a card-scoped session.error. Additive play_retry_v1
+// fields (stage, message_id, attempt_id) are included only when the session
+// negotiated play_retry_v1 so strict legacy decoders never see unknown fields.
+func (h *Handler) cardPlayError(rec *SessionRecord, epoch uint64, code voiceproto.ErrorCode, stage voiceproto.ErrorStage, message, messageID, attemptID string) voiceproto.SessionErrorMessage {
+	msg := voiceproto.SessionErrorMessage{
+		V:           voiceproto.ProtocolVersion,
+		Type:        voiceproto.TypeSessionError,
+		Epoch:       epoch,
+		Code:        code,
+		Message:     message,
+		Recoverable: true,
+	}
+	if rec.Session.PlayRetryNegotiated() {
+		msg.Stage = stage
+		msg.MessageID = messageID
+		msg.AttemptID = attemptID
 	}
 	return msg
 }
