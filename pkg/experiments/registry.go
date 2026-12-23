@@ -708,6 +708,13 @@ const VoiceReplyRenderer = "hub.voice_reply_renderer"
 // hydration or UI is active.
 const VoiceMemory = "hub.voice_memory"
 
+// VoiceDebugTranscript gates the opt-in, per-user, time-limited Voice Mode
+// debug transcript log (ptone/scion#12597). Requires hub.voice_mode to be
+// enabled as well (see Registry.VoiceDebugTranscriptEnabled). Default off and
+// denied to test admins: while either flag is off, debug transcript capture,
+// debug_transcript_v1 capability negotiation, and endpoints fail closed.
+const VoiceDebugTranscript = "hub.voice_debug_transcript"
+
 // ImageTagVersionDefault gates the version default of image_tag
 // (ptone/scion#6625): while it is on and image_tag is unset, a release
 // build of the hub (vX.Y.Z, vX.Y.Z-preview.N or vX.Y.Z-rc.N) applies its
@@ -2207,6 +2214,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#12551",
 		Owner:       "voice-mode",
 		ReviewBy:    "2027-06-22",
+	},
+	{
+		Name:        VoiceDebugTranscript,
+		Title:       "Voice Mode debug transcript log",
+		Description: "Gates the opt-in, per-user, time-limited Voice Mode debug transcript log (ptone/scion#12597). Requires `hub.voice_mode`. Default off and denied to test admins: while either flag is off, debug transcript capture, wire capability negotiation, and endpoints fail closed.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#12597",
+		Owner:       "voice-mode",
+		ReviewBy:    "2027-06-23",
 	},
 }
 

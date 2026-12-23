@@ -322,28 +322,33 @@ type stopPlaybackOptions struct {
 //     generation, and stream_id; every interruption routes through
 //     stopActivePlaybackLocked; every audio emission passes canEmitAudioLocked.
 type Session struct {
-	mu                   sync.Mutex
-	sessionID            string
-	userID               string
-	conversationID       string
-	provider             Provider
-	dispatcher           Dispatcher
-	clock                func() time.Time
-	startedAt            time.Time
-	lastActivity         time.Time
-	idleTimeout          time.Duration
-	creditWindowFrames   int
-	audioFormat          AudioFormat
-	maxTimelineEvents    int
-	maxRetainedReplies   int
-	maxUtteranceBytes    int64
-	feedCorrelation      bool
-	diagV1               bool
-	directAnswers        bool
-	browserTimeZone      string
-	recall               recallState
-	visibleAnswers       []VisibleAnswerRecord
-	nextVisibleAnswerSeq uint64
+	mu                        sync.Mutex
+	sessionID                 string
+	userID                    string
+	conversationID            string
+	provider                  Provider
+	dispatcher                Dispatcher
+	clock                     func() time.Time
+	startedAt                 time.Time
+	lastActivity              time.Time
+	idleTimeout               time.Duration
+	creditWindowFrames        int
+	audioFormat               AudioFormat
+	maxTimelineEvents         int
+	maxRetainedReplies        int
+	maxUtteranceBytes         int64
+	feedCorrelation           bool
+	diagV1                    bool
+	directAnswers             bool
+	browserTimeZone           string
+	recall                    recallState
+	visibleAnswers            []VisibleAnswerRecord
+	nextVisibleAnswerSeq      uint64
+	debugTranscriptAllowed    bool
+	debugTranscriptNegotiated bool
+	debugSink                 DebugTranscriptSink
+	debugRefResolver          DebugTranscriptRefResolver
+	debugAttemptSeq           map[string]int
 
 	// Committed-turn queue (see turn_queue.go). Owned by s.mu.
 	turnQueue        []*CommittedTurn
@@ -975,6 +980,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	s.continuity = s.extSubprotocol && hello.HasCapability(CapabilityContinuity)
 	s.memoryNegotiated = s.extSubprotocol && s.memoryAllowed && hello.HasCapability(CapabilityMemory)
 	s.proactiveNegotiated = s.extSubprotocol && s.proactiveAllowed && hello.HasCapability(CapabilityProactive)
+	s.debugTranscriptNegotiated = s.debugTranscriptAllowed && hello.HasCapability(CapabilityDebugTranscriptV1)
 	if s.extSubprotocol {
 		s.visible = hello.Visible
 		s.audioReady = hello.AudioReady
@@ -1105,6 +1111,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		Recall:             s.recallNegotiated,
 		Capabilities:       grantedCaps,
 		ReplyRendererV1:    s.replyRendererV1,
+		DebugTranscriptV1:  s.debugTranscriptNegotiated,
 	}
 	if s.extSubprotocol {
 		var granted []string
@@ -1166,7 +1173,9 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	// Resume unacked playback under a fresh generation fence if eligible, or run
 	// return handling only when confirmed user presence is already active.
 	if playbackToResume != nil {
-		_ = s.resumePlaybackLocked(playbackToResume, resumeFromSeq)
+		if err := s.resumePlaybackLocked(playbackToResume, resumeFromSeq); err == nil {
+			s.recordDebugReconnectResumeLocked(s.activePlayback)
+		}
 	} else if s.returnedWithPending && pendingCount > 0 && s.canEmitAudioLocked() {
 		s.handleReturnIfPendingLocked(ctx, false)
 	}
@@ -1700,14 +1709,21 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 			discardLocalSpeech(provider, reqID)
 			s.inFlightReceiptRequest = ""
 			s.emitTextReceiptLocked(reqID, in.UtteranceID, spoken.Text)
+			s.recordDebugTextTurnLocked(DebugEntryOrdinaryTurn, turnID, reqID, in.UtteranceID, spoken.Text, spoken.RawProviderTranscript, spoken.InvariantOverridden, DebugReasonTextOnlyFallback)
 			s.mu.Unlock()
 			return nil
 		}
 		s.inFlightReceiptRequest = reqID
 		receiptCtx := WithSynthesisPurpose(turnCtx, SynthesisPurposeReceipt)
-		if err := s.startPlaybackWithCorrelationLocked(receiptCtx, kind, nil, reqID, spoken.Text, spoken.FrameCount, captionCorrelation{
+		if err := s.startPlaybackWithDebugLocked(receiptCtx, kind, nil, reqID, spoken.Text, spoken.FrameCount, captionCorrelation{
 			RequestID:   reqID,
 			UtteranceID: in.UtteranceID,
+		}, debugPlaybackMeta{
+			entryKind:             DebugEntryOrdinaryTurn,
+			turnID:                turnID,
+			rawProviderTranscript: spoken.RawProviderTranscript,
+			invariantOverridden:   spoken.InvariantOverridden,
+			hasRawTranscript:      spoken.RawProviderTranscript != "" || spoken.InvariantOverridden,
 		}); err != nil {
 			discardLocalSpeech(provider, reqID)
 			if errors.Is(err, errPlaybackSuperseded) {
@@ -1725,10 +1741,12 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 					s.inFlightReceiptRequest = ""
 				}
 				s.emitTextReceiptLocked(reqID, in.UtteranceID, spoken.Text)
+				s.recordDebugTextTurnLocked(DebugEntryOrdinaryTurn, turnID, reqID, in.UtteranceID, spoken.Text, spoken.RawProviderTranscript, spoken.InvariantOverridden, DebugReasonSuperseded)
 				s.mu.Unlock()
 				return nil
 			}
 			if rec.Outcome == ToolOutcomeAccepted && errors.Is(err, ErrSpeechUnavailable) {
+				s.recordDebugTextTurnLocked(DebugEntryOrdinaryTurn, turnID, reqID, in.UtteranceID, spoken.Text, spoken.RawProviderTranscript, spoken.InvariantOverridden, DebugReasonTextOnlyFallback)
 				return s.finishReceiptFallbackLocked(turnCtx, reqID, in.UtteranceID, ErrorStageSpeechSynthesis, err)
 			}
 			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageSpeechSynthesis, "speech synthesis failed", true, reqID)
@@ -1773,11 +1791,12 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 			discardLocalSpeech(provider, in.UtteranceID)
 			s.emitAssistantAnswerSourceLocked(in.UtteranceID, in.RequestID, citedRec)
 			s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, direct.Text, direct.Kind, visibleAnswerKindForOutcome(direct.Kind), skipRecord)
+			s.recordDebugTextTurnLocked(DebugEntryDirectClarification, turnID, in.RequestID, in.UtteranceID, direct.Text, "", false, DebugReasonTextOnlyFallback)
 			s.mu.Unlock()
 			return nil
 		}
 		clarifyCtx := WithSynthesisPurpose(turnCtx, SynthesisPurposeClarification)
-		frames, synthErr := s.synthesizeLocked(clarifyCtx, in.UtteranceID, direct.Text, 4)
+		frames, directTranscript, _, synthErr := s.synthesizeVerifiedLocked(clarifyCtx, in.UtteranceID, direct.Text, 4, false)
 		if synthErr != nil {
 			discardLocalSpeech(provider, in.UtteranceID)
 			if errors.Is(synthErr, errPlaybackSuperseded) {
@@ -1788,6 +1807,7 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 				}
 				s.emitAssistantAnswerSourceLocked(in.UtteranceID, in.RequestID, citedRec)
 				s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, direct.Text, direct.Kind, visibleAnswerKindForOutcome(direct.Kind), skipRecord)
+				s.recordDebugTextTurnLocked(DebugEntryDirectClarification, turnID, in.RequestID, in.UtteranceID, direct.Text, "", false, DebugReasonSuperseded)
 				s.mu.Unlock()
 				return nil
 			}
@@ -1805,19 +1825,28 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		if !s.canEmitAudioLocked() || s.activePlayback != nil {
 			discardLocalSpeech(provider, in.UtteranceID)
 			s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, direct.Text, direct.Kind, visibleAnswerKindForOutcome(direct.Kind), skipRecord)
+			s.recordDebugTextTurnLocked(DebugEntryDirectClarification, turnID, in.RequestID, in.UtteranceID, direct.Text, directTranscript, false, DebugReasonTextOnlyFallback)
 			s.mu.Unlock()
 			return nil
 		}
-		if err := s.beginPlaybackWithFramesLocked(pbKind, nil, direct.Text, frames, captionCorrelation{
+		directCorr := captionCorrelation{
 			UtteranceID:       in.UtteranceID,
 			OutcomeKind:       direct.Kind,
 			SkipVisibleRecord: skipRecord,
-		}); err != nil {
+		}
+		if err := s.beginPlaybackWithFramesLocked(pbKind, nil, direct.Text, frames, directCorr); err != nil {
 			discardLocalSpeech(provider, in.UtteranceID)
 			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageSpeechSynthesis, "speech synthesis failed", true, in.RequestID)
 			s.mu.Unlock()
 			return &ProviderStageError{Stage: ErrorStageSpeechSynthesis, Err: err}
 		}
+		directCorr.RequestID = in.RequestID
+		s.recordDebugPlaybackStartedLocked(pbKind, nil, direct.Text, directTranscript, directCorr, debugPlaybackMeta{
+			entryKind:             DebugEntryDirectClarification,
+			turnID:                turnID,
+			rawProviderTranscript: directTranscript,
+			hasRawTranscript:      directTranscript != "",
+		})
 		s.mu.Unlock()
 		return nil
 	}
@@ -2161,6 +2190,7 @@ func (s *Session) HandleSessionCancel(msg SessionCancelMessage) error {
 		return nil
 	}
 
+	canceledPBID := s.activePlayback.PlaybackID
 	s.stopActivePlaybackLocked(stopPlaybackOptions{
 		emitCancel:     true,
 		cancelMessage:  msg.Reason,
@@ -2169,6 +2199,7 @@ func (s *Session) HandleSessionCancel(msg SessionCancelMessage) error {
 		hasRemainder:   true,
 		emitCard:       true,
 	})
+	s.recordDebugPlaybackAckLocked(canceledPBID, PlaybackStatusInterrupted, DebugReasonClientCancelled, false)
 	return nil
 }
 
@@ -2222,6 +2253,7 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 		if ack.Seq > pb.LastAckedSeq {
 			pb.LastAckedSeq = ack.Seq
 		}
+		interruptedPBID := pb.PlaybackID
 		s.stopActivePlaybackLocked(stopPlaybackOptions{
 			emitCancel:     false,
 			timelineDetail: "client_interrupted",
@@ -2229,6 +2261,7 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 			hasRemainder:   true,
 			emitCard:       true,
 		})
+		s.recordDebugPlaybackAckLocked(interruptedPBID, PlaybackStatusInterrupted, DebugReasonClientInterrupted, true)
 		return nil
 
 	case PlaybackAckCompleted:
@@ -2242,6 +2275,7 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 			pb.LastAckedSeq = ack.Seq
 		}
 		s.recordTimelineLocked(TimelineCompletion, pb.Generation, firstID(pb.MessageIDs), pb.PlaybackID, "client_playback_completed")
+		s.recordDebugPlaybackAckLocked(pb.PlaybackID, PlaybackStatusOK, "", true)
 		finishedKind := pb.Kind
 		finishedPlaybackID := pb.PlaybackID
 		finishedMsgIDs := pb.MessageIDs
@@ -2650,6 +2684,7 @@ func (s *Session) synthesizeVerifiedLocked(ctx context.Context, refID, text stri
 	format := s.audioFormat
 	startEpoch := s.epoch
 	startFence := s.outputFence
+	captureTranscript := s.debugCaptureActiveLocked() && SynthesisPurposeFromContext(ctx) != SynthesisPurposeCue
 	s.nextSynthID++
 	mySynthID := s.nextSynthID
 	synthCtx, cancelSynth := context.WithCancel(ctx)
@@ -2668,8 +2703,8 @@ func (s *Session) synthesizeVerifiedLocked(ctx context.Context, refID, text stri
 		return nil, "", false, errPlaybackSuperseded
 	}
 
-	if ts, ok := provider.(TranscriptSynthesizer); ok && verify {
-		checked = true
+	if ts, ok := provider.(TranscriptSynthesizer); ok && (verify || captureTranscript) {
+		checked = verify
 		frames, transcript, err = ts.SynthesizeSpeechWithTranscript(synthCtx, refID, text, format, frameCount)
 	} else {
 		frames, err = provider.SynthesizeSpeech(synthCtx, refID, text, format, frameCount)
@@ -2814,13 +2849,14 @@ func (s *Session) cancelPendingCuesLocked(message string) {
 	}
 }
 
-func (s *Session) emitSpeechUnavailableCueLocked(cueRefID, messageID string, manualPlay bool) {
+func (s *Session) emitSpeechUnavailableCueLocked(cueRefID, messageID string, manualPlay bool) bool {
 	cueEmitted := false
+	debugCueEmitted := false
 	if cueRefID != "" {
 		// Unavailable delayed speech: a soft local blown-bottle cue
 		// replaces the provider cue (already synthesized above and discarded).
 		if bottle := speechUnavailableCueFrames(s.audioFormat); len(bottle) > 0 {
-			_ = s.emitCueFramesLocked(cueRefID, bottle)
+			debugCueEmitted = s.emitCueFramesLocked(cueRefID, bottle) == nil
 			cueEmitted = true
 			s.emitReplyDiagLocked(ReplyDiagEvent{
 				Stage:        "reply.cue_emitted",
@@ -2841,6 +2877,7 @@ func (s *Session) emitSpeechUnavailableCueLocked(cueRefID, messageID string, man
 			ManualPlay:    false,
 		})
 	}
+	return debugCueEmitted
 }
 
 func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, cueRefID string, attemptID string, manualPlay bool) {
@@ -2848,6 +2885,10 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 }
 
 func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyRecord, cueRefID string, attemptID string, manualPlay bool, requestedRendition RenditionKind) {
+	entryKind := DebugEntryDelayedReply
+	if manualPlay {
+		entryKind = DebugEntryPlayRetry
+	}
 	if !s.canEmitAudioLocked() || s.activePlayback != nil || s.activeSynthID != 0 {
 		if manualPlay {
 			refusal := "unknown"
@@ -3026,7 +3067,7 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 			DurationState:      "ok",
 			ManualPlay:         manualPlay,
 		})
-		s.emitSpeechUnavailableCueLocked(cueRefID, rec.MessageID, manualPlay)
+		debugCueEmitted := s.emitSpeechUnavailableCueLocked(cueRefID, rec.MessageID, manualPlay)
 		// Card MUST be preserved if speech synthesis fails.
 		rec.PlaybackState = CardPlaybackSpeechFailed
 		rec.SpeechFailedReason = "synthesis_failed"
@@ -3055,6 +3096,7 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 				ManualPlay:         true,
 			})
 		}
+		s.recordDebugReplyOutcomeLocked(entryKind, rec, summaryText, "", false, VerifyOutcomeUnavailable, debugCueEmitted, PlaybackOutcome{Status: PlaybackStatusFailed, Reason: DebugReasonSynthesisFailed}, "", 0)
 		s.advanceAfterSpeechFailureLocked(ctx)
 		return
 	}
@@ -3091,7 +3133,7 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 				DurationState:      "ok",
 				ManualPlay:         manualPlay,
 			})
-			s.emitSpeechUnavailableCueLocked(cueRefID, rec.MessageID, manualPlay)
+			debugCueEmitted := s.emitSpeechUnavailableCueLocked(cueRefID, rec.MessageID, manualPlay)
 			rec.PlaybackState = CardPlaybackSpeechFailed
 			rec.SpeechFailedReason = string(reason)
 			rec.CardPreserved = true
@@ -3115,6 +3157,7 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 					ManualPlay:         true,
 				})
 			}
+			s.recordDebugReplyOutcomeLocked(entryKind, rec, summaryText, transcript, true, VerifyOutcomeFromReason(reason), debugCueEmitted, PlaybackOutcome{Status: PlaybackStatusSkipped, Reason: DebugReasonVerifyRejected}, "", 0)
 			s.advanceAfterSpeechFailureLocked(ctx)
 			return
 		}
@@ -3137,8 +3180,9 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 			ManualPlay:    manualPlay,
 		})
 	}
+	debugCueEmitted := false
 	if len(cueFrames) > 0 {
-		_ = s.emitCueFramesLocked(cueRefID, cueFrames)
+		debugCueEmitted = s.emitCueFramesLocked(cueRefID, cueFrames) == nil
 		s.emitReplyDiagLocked(ReplyDiagEvent{
 			Stage:        "reply.cue_emitted",
 			Outcome:      "ok",
@@ -3192,6 +3236,11 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 				ManualPlay:         true,
 			})
 		}
+		verifyOutcome := VerifyOutcomeSkipped
+		if checked {
+			verifyOutcome = VerifyOutcomeOK
+		}
+		s.recordDebugReplyOutcomeLocked(entryKind, rec, summaryText, transcript, checked, verifyOutcome, debugCueEmitted, PlaybackOutcome{Status: PlaybackStatusFailed, Reason: DebugReasonPlaybackStartFailed}, "", 0)
 		s.advanceAfterSpeechFailureLocked(ctx)
 		return
 	}
@@ -3214,6 +3263,17 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 	if rendition != "" {
 		rec.ActiveRendition = rendition
 	}
+	verifyOutcome := VerifyOutcomeSkipped
+	if checked {
+		verifyOutcome = VerifyOutcomeOK
+	}
+	var pbID string
+	var gen uint64
+	if s.activePlayback != nil {
+		pbID = s.activePlayback.PlaybackID
+		gen = s.activePlayback.Generation
+	}
+	s.recordDebugReplyOutcomeLocked(entryKind, rec, summaryText, transcript, checked, verifyOutcome, debugCueEmitted, PlaybackOutcome{Status: PlaybackStatusOK, Reason: DebugReasonPendingAck}, pbID, gen)
 	rec.PlaybackState = CardPlaybackPlaying
 	rec.SpeechFailedReason = ""
 	s.emitReplyCardWithAttemptLocked(rec, attemptID)
@@ -3285,6 +3345,10 @@ func (s *Session) startPlaybackLocked(ctx context.Context, kind PlaybackKind, me
 }
 
 func (s *Session) startPlaybackWithCorrelationLocked(ctx context.Context, kind PlaybackKind, messageIDs []string, refID string, text string, frameCount int, corr captionCorrelation) error {
+	return s.startPlaybackWithDebugLocked(ctx, kind, messageIDs, refID, text, frameCount, corr, debugPlaybackMeta{})
+}
+
+func (s *Session) startPlaybackWithDebugLocked(ctx context.Context, kind PlaybackKind, messageIDs []string, refID string, text string, frameCount int, corr captionCorrelation, meta debugPlaybackMeta) error {
 	if !s.canEmitAudioLocked() {
 		return errors.New("session not eligible for audio output")
 	}
@@ -3311,11 +3375,15 @@ func (s *Session) startPlaybackWithCorrelationLocked(ctx context.Context, kind P
 	if strings.TrimSpace(text) == "" {
 		return errors.New("playback caption text is required")
 	}
-	frames, err := s.synthesizeLocked(ctx, refID, text, frameCount)
+	frames, transcript, _, err := s.synthesizeVerifiedLocked(ctx, refID, text, frameCount, false)
 	if err != nil {
 		return err
 	}
-	return s.beginPlaybackWithFramesLocked(kind, messageIDs, text, frames, corr)
+	if err := s.beginPlaybackWithFramesLocked(kind, messageIDs, text, frames, corr); err != nil {
+		return err
+	}
+	s.recordDebugPlaybackStartedLocked(kind, messageIDs, text, transcript, corr, meta)
+	return nil
 }
 
 func (s *Session) beginPlaybackWithFramesLocked(kind PlaybackKind, messageIDs []string, text string, frames [][]byte, corr captionCorrelation) error {

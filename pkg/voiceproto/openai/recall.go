@@ -202,11 +202,11 @@ func (a *Adapter) RespondToRead(ctx context.Context, providerToolCallID string, 
 	ended = true
 	if audioBuf.Len() == 0 {
 		a.markMissingAudio(callID, voiceproto.ErrReceiptAudioMissing)
-		return voiceproto.SpokenResponse{Text: text, FrameCount: 1}, nil
+		return voiceproto.SpokenResponse{Text: text, FrameCount: 1, RawProviderTranscript: text}, nil
 	}
 	rawPCM := audioBuf.Bytes()
-	a.putCachedAudio(callID, rawPCM)
-	return voiceproto.SpokenResponse{Text: text, FrameCount: a.answerFrameCount(len(rawPCM))}, nil
+	a.putCachedAudioWithTranscript(callID, rawPCM, text)
+	return voiceproto.SpokenResponse{Text: text, FrameCount: a.answerFrameCount(len(rawPCM)), RawProviderTranscript: text}, nil
 }
 
 // answerFrameCount is the frame count of n bytes of provider PCM at the
