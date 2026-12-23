@@ -35,6 +35,7 @@ import {
   getVoiceController,
   type VoiceCaptionEntry,
   type VoiceCardPlayState,
+  type VoiceCatchupRecap,
   type VoiceController,
   type VoiceControllerState,
   type VoiceDispatchGroupItem,
@@ -116,6 +117,7 @@ export class ScionPageVoice extends LitElement {
     playbackMessageIds: {},
     catchupNotice: null,
     remainderNotices: {},
+    catchupRecap: null,
     feedItems: [],
     recallNegotiated: false,
     focusedMessageId: null,
@@ -260,6 +262,7 @@ export class ScionPageVoice extends LitElement {
     .secondary-button {
       display: inline-flex;
       align-items: center;
+      justify-content: center;
       gap: 0.375rem;
       padding: 0.5rem 0.875rem;
       border-radius: var(--scion-radius);
@@ -271,6 +274,11 @@ export class ScionPageVoice extends LitElement {
       cursor: pointer;
     }
 
+    .secondary-button:focus-visible {
+      outline: 2px solid var(--scion-primary);
+      outline-offset: 2px;
+    }
+
     .secondary-button:disabled {
       opacity: 0.5;
       cursor: not-allowed;
@@ -279,6 +287,114 @@ export class ScionPageVoice extends LitElement {
     .secondary-button[aria-disabled='true'][aria-busy='true'] {
       opacity: 0.7;
       cursor: progress;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .catchup-recap {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      margin-bottom: 0.875rem;
+      padding: 0.875rem 1rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border-active);
+      background: var(--scion-primary-tint);
+      color: var(--scion-text);
+      min-width: 0;
+      overflow-wrap: break-word;
+    }
+
+    .catchup-recap[data-recap-status='count_only'] {
+      border-color: var(--scion-border);
+      background: var(--scion-bg-subtle);
+    }
+
+    .catchup-recap-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    .catchup-recap-title {
+      margin: 0;
+      font-size: 0.875rem;
+      font-weight: 600;
+      color: var(--scion-text);
+    }
+
+    .recap-status-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.125rem 0.625rem;
+      border-radius: var(--scion-radius-full);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+      color: var(--scion-text);
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+
+    .recap-status-pill[data-recap-status-pill='playing'] {
+      border-color: var(--scion-primary-500);
+      color: var(--scion-primary-600);
+    }
+
+    .recap-status-pill[data-recap-status-pill='completed'] {
+      border-color: var(--scion-success-500);
+    }
+
+    .recap-status-pill[data-recap-status-pill='stopped'],
+    .recap-status-pill[data-recap-status-pill='interrupted'] {
+      border-color: var(--scion-warning-500);
+      color: var(--scion-warning-600);
+    }
+
+    .catchup-recap-body {
+      margin: 0;
+      font-size: 0.875rem;
+      line-height: 1.45;
+      color: var(--scion-text);
+      overflow-wrap: break-word;
+    }
+
+    .catchup-recap-scope {
+      margin: 0;
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
+      overflow-wrap: break-word;
+    }
+
+    .catchup-recap-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      margin-top: 0.125rem;
+    }
+
+    .recap-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.0625rem 0.5rem;
+      border-radius: var(--scion-radius-full);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-badge-primary-bg);
+      color: var(--scion-badge-primary-text);
+      font-size: 0.6875rem;
+      font-weight: 600;
     }
 
     .diag-copy-button {
@@ -445,6 +561,7 @@ export class ScionPageVoice extends LitElement {
         padding: 1rem;
       }
 
+      .secondary-button,
       .card-actions .secondary-button,
       .diag-copy-button,
       .diag-fallback-panel .secondary-button {
@@ -462,11 +579,27 @@ export class ScionPageVoice extends LitElement {
       }
     }
 
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        animation: none !important;
+        transition: none !important;
+        scroll-behavior: auto !important;
+      }
+    }
+
     .section-heading {
       margin: 0 0 0.75rem;
       font-size: 0.9375rem;
       font-weight: 600;
       color: var(--scion-text);
+    }
+
+    .section-heading:focus {
+      outline: 2px solid var(--scion-primary);
+      outline-offset: 2px;
+      border-radius: var(--scion-radius-sm);
     }
 
     .section-note {
@@ -651,6 +784,8 @@ export class ScionPageVoice extends LitElement {
       display: flex;
       flex-direction: column;
       gap: 0.375rem;
+      min-width: 0;
+      overflow-wrap: break-word;
     }
 
     .card-actions {
@@ -1117,6 +1252,183 @@ export class ScionPageVoice extends LitElement {
     `;
   }
 
+  private renderRecapStatusLabel(status: VoiceCatchupRecap['status']): string {
+    switch (status) {
+      case 'playing':
+        return 'Playing';
+      case 'completed':
+        return 'Summary complete';
+      case 'stopped':
+        return 'Stopped';
+      case 'interrupted':
+        return 'Interrupted';
+      case 'count_only':
+        return 'Replies waiting';
+    }
+  }
+
+  private renderRecapLiveAnnouncement(status: VoiceCatchupRecap['status']): string {
+    switch (status) {
+      case 'playing':
+        return 'Catch-up summary playing';
+      case 'completed':
+        return 'Catch-up summary complete';
+      case 'stopped':
+        return 'Catch-up summary stopped';
+      case 'interrupted':
+        return 'Catch-up summary interrupted';
+      case 'count_only':
+        return 'Replies waiting';
+    }
+  }
+
+  private formatRecapScope(recap: VoiceCatchupRecap): string {
+    const idSet = new Set(recap.messageIds);
+    const includedCards = this.voiceState.replyCards.filter((c) => idSet.has(c.message_id));
+    const count = recap.messageIds.length || includedCards.length;
+    const noun = count === 1 ? 'reply' : 'replies';
+
+    if (recap.status === 'count_only') {
+      return count > 0
+        ? `${count} ${noun} waiting below. Select a reply to play it.`
+        : 'Select a reply below to play it.';
+    }
+
+    if (includedCards.length > 0) {
+      const senderProjects = new Set<string>();
+      const senders = new Set<string>();
+      let singleSender = '';
+      let singleProject = '';
+      for (const card of includedCards) {
+        senders.add(card.sender);
+        senderProjects.add(`${card.sender}::${card.project}`);
+        singleSender = card.sender;
+        singleProject = card.project;
+      }
+      if (senderProjects.size === 1 && singleSender) {
+        const projectSuffix = singleProject ? ` (${singleProject})` : '';
+        return `Covers ${count} ${noun} from ${singleSender}${projectSuffix}. Full replies remain unplayed below.`;
+      }
+      return `Covers ${count} ${noun} from ${Array.from(senders).join(', ')}. Full replies remain unplayed below.`;
+    }
+
+    return count > 0
+      ? `Covers ${count} ${noun}. Full replies remain unplayed below.`
+      : 'Full replies remain unplayed below.';
+  }
+
+  private async handleStopRecap(): Promise<void> {
+    this.activeController().stopCatchupRecap();
+    await this.updateComplete;
+    const hideBtn = this.renderRoot.querySelector<HTMLElement>('[data-recap-hide]');
+    hideBtn?.focus();
+  }
+
+  private async handleHideRecap(): Promise<void> {
+    this.activeController().hideCatchupRecap();
+    await this.updateComplete;
+    const firstCardBtn =
+      this.renderRoot.querySelector<HTMLElement>(
+        '[data-reply-card] .card-actions button:not(:disabled)'
+      ) ?? this.renderRoot.querySelector<HTMLElement>('[data-feed-heading]');
+    firstCardBtn?.focus();
+  }
+
+  private async handleDismissCard(messageId: string): Promise<void> {
+    const renderedCards = Array.from(
+      this.renderRoot.querySelectorAll<HTMLElement>('[data-reply-card]')
+    ).map((el) => el.dataset.replyCard ?? '');
+    const idx = renderedCards.indexOf(messageId);
+    const nextTargetId =
+      idx >= 0 ? (renderedCards[idx + 1] ?? renderedCards[idx - 1] ?? null) : null;
+
+    this.activeController().dismissCard(messageId);
+    await this.updateComplete;
+
+    if (nextTargetId) {
+      const targetCard = this.renderRoot.querySelector<HTMLElement>(
+        `[data-reply-card="${CSS.escape(nextTargetId)}"]`
+      );
+      const focusable =
+        targetCard?.querySelector<HTMLElement>('.card-actions button:not(:disabled)') ??
+        targetCard?.querySelector<HTMLElement>('.card-actions button');
+      if (focusable) {
+        focusable.focus();
+        return;
+      }
+    }
+    const heading = this.renderRoot.querySelector<HTMLElement>('[data-feed-heading]');
+    heading?.focus();
+  }
+
+  private renderCatchupRecap(recap: VoiceCatchupRecap): TemplateResult {
+    const isCountOnly = recap.status === 'count_only';
+    const isPlaying = recap.status === 'playing';
+    const count = recap.messageIds.length;
+    const noun = count === 1 ? 'reply' : 'replies';
+    const titlePrefix = isCountOnly ? 'Replies waiting' : 'Catch-up summary';
+    const title = count > 0 ? `${titlePrefix} · ${count} ${noun}` : titlePrefix;
+    const statusLabel = this.renderRecapStatusLabel(recap.status);
+    const liveAnnouncement = this.renderRecapLiveAnnouncement(recap.status);
+    const scopeLine = this.formatRecapScope(recap);
+
+    return html`
+      <section
+        class="catchup-recap"
+        aria-label=${titlePrefix}
+        data-catchup-recap
+        data-recap-id=${recap.recapId}
+        data-recap-status=${recap.status}
+      >
+        <div class="catchup-recap-header">
+          <h3 class="catchup-recap-title">${title}</h3>
+          <span class="recap-status-pill" data-recap-status-pill=${recap.status}>
+            ${statusLabel}
+          </span>
+          <span
+            class="sr-only"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            data-recap-live-status
+          >
+            ${liveAnnouncement}
+          </span>
+        </div>
+        ${recap.text ? html`<p class="catchup-recap-body">${recap.text}</p>` : nothing}
+        <p class="catchup-recap-scope" data-catchup-recap-scope>${scopeLine}</p>
+        <div class="catchup-recap-actions">
+          ${isPlaying
+            ? html`
+                <button
+                  type="button"
+                  class="secondary-button"
+                  data-recap-stop
+                  @click=${(): void => {
+                    void this.handleStopRecap();
+                  }}
+                >
+                  Stop
+                </button>
+              `
+            : html`
+                <button
+                  type="button"
+                  class="secondary-button"
+                  data-recap-hide
+                  @click=${(): void => {
+                    void this.handleHideRecap();
+                  }}
+                >
+                  Hide
+                </button>
+              `}
+        </div>
+      </section>
+    `;
+  }
+
+
   private renderCardStatusLabel(
     card: ReplyCardMessage,
     isConnected: boolean,
@@ -1203,6 +1515,8 @@ export class ScionPageVoice extends LitElement {
     const playState = this.voiceState.cardPlayStates[card.message_id];
     const statusLabel = this.renderCardStatusLabel(card, isConnected, playState);
     const showLiveActions = !historyOnly;
+    const showSummarizedBadge =
+      !historyOnly && card.playback_state !== 'completed' && card.recap_outcome === 'completed';
     const remainderNotice =
       isConnected &&
       !historyOnly &&
@@ -1246,6 +1560,9 @@ export class ScionPageVoice extends LitElement {
           <span class="meta-left">
             <strong>${card.sender}</strong>
             ${standalone ? html`<span>· Standalone reply</span>` : nothing}
+            ${showSummarizedBadge
+              ? html`<span class="recap-badge" data-recap-badge="summarized">Summarized</span>`
+              : nothing}
           </span>
           <span data-reply-status=${card.message_id}
             >${card.project ? `${card.project} · ` : ''}${statusLabel}</span
@@ -1357,7 +1674,9 @@ export class ScionPageVoice extends LitElement {
                         class="secondary-button"
                         data-reply-dismiss-button=${card.message_id}
                         ?disabled=${!isConnected}
-                        @click=${(): void => this.activeController().dismissCard(card.message_id)}
+                        @click=${(): void => {
+                          void this.handleDismissCard(card.message_id);
+                        }}
                       >
                         Dismiss
                       </button>
@@ -1499,8 +1818,9 @@ export class ScionPageVoice extends LitElement {
   }
 
   private renderUnifiedFeed(): TemplateResult {
-    const { hydration, historyHydration, connectionState, feedItems } = this.voiceState;
-    if (feedItems.length === 0) {
+    const { hydration, historyHydration, connectionState, feedItems, replyCards, catchupRecap } =
+      this.voiceState;
+    if (feedItems.length === 0 && !catchupRecap) {
       if (hydration === 'loading' || historyHydration === 'loading') {
         return html`<p class="empty-note" data-pending-state="loading" role="status">
           Loading interaction feed…
@@ -1570,9 +1890,14 @@ export class ScionPageVoice extends LitElement {
             </div>
           `
         : nothing}
-      <ul class="feed-list" data-voice-feed>
-        ${feedItems.map((item) => this.renderFeedItem(item))}
-      </ul>
+      ${catchupRecap ? this.renderCatchupRecap(catchupRecap) : nothing}
+      ${feedItems.length > 0
+        ? html`
+            <ul class="feed-list" data-voice-feed>
+              ${feedItems.map((item) => this.renderFeedItem(item))}
+            </ul>
+          `
+        : nothing}
     `;
   }
 
@@ -1936,7 +2261,7 @@ export class ScionPageVoice extends LitElement {
         </div>
 
         <section class="voice-card" aria-label="Interaction feed">
-          <h2 class="section-heading">
+          <h2 class="section-heading" tabindex="-1" data-feed-heading>
             Interaction Feed
             <span class="section-note">Dispatches, live captions, and correlated replies</span>
           </h2>
