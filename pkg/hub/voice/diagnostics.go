@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/version"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/gorilla/websocket"
 )
 
@@ -213,15 +214,37 @@ func SanitizeInitiatingSide(s InitiatingSide) InitiatingSide {
 type DiagStage string
 
 const (
-	DiagStageHTTPAdmit       DiagStage = "http.admit"
-	DiagStageWSUpgrade       DiagStage = "ws.upgrade"
-	DiagStageWSHelloRead     DiagStage = "ws.hello_read"
-	DiagStageWSHelloValidate DiagStage = "ws.hello_validate"
-	DiagStageWSStandingCheck DiagStage = "ws.standing_check"
-	DiagStageWSSessionAttach DiagStage = "ws.session_attach"
-	DiagStageWSReadySent     DiagStage = "ws.ready_sent"
-	DiagStageWSClosed        DiagStage = "ws.closed"
-	DiagStageUnknown         DiagStage = "unknown"
+	DiagStageHTTPAdmit              DiagStage = "http.admit"
+	DiagStageWSUpgrade              DiagStage = "ws.upgrade"
+	DiagStageWSHelloRead            DiagStage = "ws.hello_read"
+	DiagStageWSHelloValidate        DiagStage = "ws.hello_validate"
+	DiagStageWSStandingCheck        DiagStage = "ws.standing_check"
+	DiagStageWSSessionAttach        DiagStage = "ws.session_attach"
+	DiagStageWSReadySent            DiagStage = "ws.ready_sent"
+	DiagStageWSRecoverableError     DiagStage = "ws.recoverable_error"
+	DiagStageWSClosed               DiagStage = "ws.closed"
+	DiagStageCaptureAdmitted        DiagStage = "capture.admitted"
+	DiagStageReplyWakeReceived      DiagStage = "reply.wake_received"
+	DiagStageReplyCatchupLoaded     DiagStage = "reply.catchup_loaded"
+	DiagStageReplyResolved          DiagStage = "reply.resolved"
+	DiagStageReplyQueuedOrHeld      DiagStage = "reply.queued_or_held"
+	DiagStageReplyCardEnqueued      DiagStage = "reply.card_enqueued"
+	DiagStageReplyCardWritten       DiagStage = "reply.card_written"
+	DiagStageReplyPresentedWritten  DiagStage = "reply.presented_written"
+	DiagStageReplyCueSynth          DiagStage = "reply.cue_synth"
+	DiagStageReplyCueEmitted        DiagStage = "reply.cue_emitted"
+	DiagStageReplySpeechSynth       DiagStage = "reply.speech_synth"
+	DiagStageReplyTranscriptVerify  DiagStage = "reply.transcript_verify"
+	DiagStageReplyPlaybackStart     DiagStage = "reply.playback_start"
+	DiagStageReplyFirstFrameSent    DiagStage = "reply.first_frame_sent"
+	DiagStageReplyAcknowledged      DiagStage = "reply.acknowledged"
+	DiagStageReplyPlayActionWritten DiagStage = "reply.play_action_written"
+	DiagStageReplyPlayEligibility   DiagStage = "reply.play_eligibility"
+	DiagStageReplyPlayResynth       DiagStage = "reply.play_resynth"
+	DiagStageReplyPlayVerify        DiagStage = "reply.play_verify"
+	DiagStageReplyPlayPlaybackStart DiagStage = "reply.play_playback_start"
+	DiagStageReplyPlayTerminal      DiagStage = "reply.play_terminal"
+	DiagStageUnknown                DiagStage = "unknown"
 )
 
 // SanitizeDiagStage returns s if it is allowlisted, else DiagStageUnknown.
@@ -234,7 +257,29 @@ func SanitizeDiagStage(s DiagStage) DiagStage {
 		DiagStageWSStandingCheck,
 		DiagStageWSSessionAttach,
 		DiagStageWSReadySent,
+		DiagStageWSRecoverableError,
 		DiagStageWSClosed,
+		DiagStageCaptureAdmitted,
+		DiagStageReplyWakeReceived,
+		DiagStageReplyCatchupLoaded,
+		DiagStageReplyResolved,
+		DiagStageReplyQueuedOrHeld,
+		DiagStageReplyCardEnqueued,
+		DiagStageReplyCardWritten,
+		DiagStageReplyPresentedWritten,
+		DiagStageReplyCueSynth,
+		DiagStageReplyCueEmitted,
+		DiagStageReplySpeechSynth,
+		DiagStageReplyTranscriptVerify,
+		DiagStageReplyPlaybackStart,
+		DiagStageReplyFirstFrameSent,
+		DiagStageReplyAcknowledged,
+		DiagStageReplyPlayActionWritten,
+		DiagStageReplyPlayEligibility,
+		DiagStageReplyPlayResynth,
+		DiagStageReplyPlayVerify,
+		DiagStageReplyPlayPlaybackStart,
+		DiagStageReplyPlayTerminal,
 		DiagStageUnknown:
 		return s
 	default:
@@ -246,13 +291,208 @@ func SanitizeDiagStage(s DiagStage) DiagStage {
 type DiagOutcome string
 
 const (
-	DiagOutcomeOK       DiagOutcome = "ok"
-	DiagOutcomeRejected DiagOutcome = "rejected"
-	DiagOutcomeFailed   DiagOutcome = "failed"
-	DiagOutcomeTimeout  DiagOutcome = "timeout"
-	DiagOutcomeClosed   DiagOutcome = "closed"
-	DiagOutcomeUnknown  DiagOutcome = "unknown"
+	DiagOutcomeOK           DiagOutcome = "ok"
+	DiagOutcomeRejected     DiagOutcome = "rejected"
+	DiagOutcomeFailed       DiagOutcome = "failed"
+	DiagOutcomeTimeout      DiagOutcome = "timeout"
+	DiagOutcomeClosed       DiagOutcome = "closed"
+	DiagOutcomeSkipped      DiagOutcome = "skipped"
+	DiagOutcomeSuperseded   DiagOutcome = "superseded"
+	DiagOutcomeRefused      DiagOutcome = "refused"
+	DiagOutcomeSpeechFailed DiagOutcome = "speech_failed"
+	DiagOutcomeDisconnected DiagOutcome = "disconnected"
+	DiagOutcomeUnknown      DiagOutcome = "unknown"
 )
+
+// SanitizeDiagOutcome returns o if it is allowlisted, else DiagOutcomeUnknown.
+func SanitizeDiagOutcome(o DiagOutcome) DiagOutcome {
+	switch o {
+	case DiagOutcomeOK,
+		DiagOutcomeRejected,
+		DiagOutcomeFailed,
+		DiagOutcomeTimeout,
+		DiagOutcomeClosed,
+		DiagOutcomeSkipped,
+		DiagOutcomeSuperseded,
+		DiagOutcomeRefused,
+		DiagOutcomeSpeechFailed,
+		DiagOutcomeDisconnected,
+		DiagOutcomeUnknown:
+		return o
+	default:
+		return DiagOutcomeUnknown
+	}
+}
+
+// DeliveryTrigger identifies how a reply delivery or playback attempt started.
+type DeliveryTrigger string
+
+const (
+	DeliveryTriggerCatchup    DeliveryTrigger = "catchup"
+	DeliveryTriggerLiveWake   DeliveryTrigger = "live_wake"
+	DeliveryTriggerManualPlay DeliveryTrigger = "manual_play"
+	DeliveryTriggerUnknown    DeliveryTrigger = "unknown"
+)
+
+// SanitizeDeliveryTrigger returns t if it is allowlisted, else DeliveryTriggerUnknown.
+func SanitizeDeliveryTrigger(t DeliveryTrigger) DeliveryTrigger {
+	switch t {
+	case DeliveryTriggerCatchup, DeliveryTriggerLiveWake, DeliveryTriggerManualPlay, DeliveryTriggerUnknown:
+		return t
+	default:
+		return DeliveryTriggerUnknown
+	}
+}
+
+// HoldReason identifies why a delayed reply was held or queued on arrival.
+type HoldReason string
+
+const (
+	HoldReasonNone           HoldReason = "none"
+	HoldReasonAway           HoldReason = "away"
+	HoldReasonUserSpeaking   HoldReason = "user_speaking"
+	HoldReasonPlaybackActive HoldReason = "playback_active"
+	HoldReasonTurnInFlight   HoldReason = "turn_in_flight"
+	HoldReasonSynthActive    HoldReason = "synth_active"
+	HoldReasonAwaitSelection HoldReason = "await_selection"
+	HoldReasonUnknown        HoldReason = "unknown"
+)
+
+// SanitizeHoldReason returns r if it is allowlisted, else HoldReasonUnknown.
+func SanitizeHoldReason(r HoldReason) HoldReason {
+	switch r {
+	case HoldReasonNone,
+		HoldReasonAway,
+		HoldReasonUserSpeaking,
+		HoldReasonPlaybackActive,
+		HoldReasonTurnInFlight,
+		HoldReasonSynthActive,
+		HoldReasonAwaitSelection,
+		HoldReasonUnknown:
+		return r
+	default:
+		return HoldReasonUnknown
+	}
+}
+
+// PlaybackKindDiag distinguishes cue vs spoken reply playback in diagnostics.
+type PlaybackKindDiag string
+
+const (
+	PlaybackKindDiagCue     PlaybackKindDiag = "cue"
+	PlaybackKindDiagReply   PlaybackKindDiag = "reply"
+	PlaybackKindDiagReceipt PlaybackKindDiag = "receipt"
+	PlaybackKindDiagNone    PlaybackKindDiag = "none"
+	PlaybackKindDiagUnknown PlaybackKindDiag = "unknown"
+)
+
+// SanitizePlaybackKindDiag returns k if allowlisted, else PlaybackKindDiagUnknown.
+func SanitizePlaybackKindDiag(k PlaybackKindDiag) PlaybackKindDiag {
+	switch k {
+	case PlaybackKindDiagCue, PlaybackKindDiagReply, PlaybackKindDiagReceipt, PlaybackKindDiagNone, PlaybackKindDiagUnknown:
+		return k
+	default:
+		return PlaybackKindDiagUnknown
+	}
+}
+
+// PlayRefusalReason identifies why an explicit Play gesture was refused.
+type PlayRefusalReason string
+
+const (
+	PlayRefusalNone             PlayRefusalReason = "none"
+	PlayRefusalActiveInput      PlayRefusalReason = "active_input"
+	PlayRefusalActivePlayback   PlayRefusalReason = "active_playback"
+	PlayRefusalActiveSynth      PlayRefusalReason = "active_synth"
+	PlayRefusalDisconnected     PlayRefusalReason = "disconnected"
+	PlayRefusalNotReconciled    PlayRefusalReason = "not_reconciled"
+	PlayRefusalStandingDenied   PlayRefusalReason = "standing_denied"
+	PlayRefusalReplyNotFound    PlayRefusalReason = "reply_not_found"
+	PlayRefusalAlreadyCompleted PlayRefusalReason = "already_completed"
+	PlayRefusalUnknown          PlayRefusalReason = "unknown"
+)
+
+// SanitizePlayRefusalReason returns r if allowlisted, else PlayRefusalUnknown.
+func SanitizePlayRefusalReason(r PlayRefusalReason) PlayRefusalReason {
+	switch r {
+	case PlayRefusalNone,
+		PlayRefusalActiveInput,
+		PlayRefusalActivePlayback,
+		PlayRefusalActiveSynth,
+		PlayRefusalDisconnected,
+		PlayRefusalNotReconciled,
+		PlayRefusalStandingDenied,
+		PlayRefusalReplyNotFound,
+		PlayRefusalAlreadyCompleted,
+		PlayRefusalUnknown:
+		return r
+	default:
+		return PlayRefusalUnknown
+	}
+}
+
+// ReplyAckOutcome identifies whether a reply acknowledgment was observed.
+type ReplyAckOutcome string
+
+const (
+	ReplyAckOutcomeOK      ReplyAckOutcome = "ok"
+	ReplyAckOutcomeUnknown ReplyAckOutcome = "unknown"
+)
+
+// SanitizeErrorCode maps a voiceproto.ErrorCode onto the closed-set safe code
+// vocabulary, returning "unknown" for unmapped values.
+func SanitizeErrorCode(code voiceproto.ErrorCode) string {
+	switch code {
+	case voiceproto.ErrCodeInvalidMessage,
+		voiceproto.ErrCodeStaleEpoch,
+		voiceproto.ErrCodeStaleGeneration,
+		voiceproto.ErrCodeNotReconciled,
+		voiceproto.ErrCodeCreditExceeded,
+		voiceproto.ErrCodeProviderError,
+		voiceproto.ErrCodeSpeechFailed,
+		voiceproto.ErrCodeSessionNotFound,
+		voiceproto.ErrCodePolicyViolation,
+		voiceproto.ErrCodeUnauthorized,
+		voiceproto.ErrCodeForbidden,
+		voiceproto.ErrCodeExperimentDisabled,
+		voiceproto.ErrCodeConfigChanged:
+		return string(code)
+	default:
+		return "unknown"
+	}
+}
+
+// SanitizeErrorStage maps a voiceproto.ErrorStage onto the closed-set safe
+// stage vocabulary, returning "unknown" when empty or unmapped.
+func SanitizeErrorStage(stage voiceproto.ErrorStage) string {
+	switch stage {
+	case voiceproto.ErrorStagePlanning,
+		voiceproto.ErrorStageDispatch,
+		voiceproto.ErrorStageReceiptResponse,
+		voiceproto.ErrorStageSpeechSynthesis,
+		voiceproto.ErrorStageTurnBusy,
+		voiceproto.ErrorStageTurnNotExecuted:
+		return string(stage)
+	default:
+		return "unknown"
+	}
+}
+
+// SanitizeCardPlaybackState maps a CardPlaybackState onto the closed-set safe
+// playback state vocabulary.
+func SanitizeCardPlaybackState(state voiceproto.CardPlaybackState) string {
+	switch state {
+	case voiceproto.CardPlaybackPending,
+		voiceproto.CardPlaybackQueued,
+		voiceproto.CardPlaybackPlaying,
+		voiceproto.CardPlaybackInterrupted,
+		voiceproto.CardPlaybackCompleted,
+		voiceproto.CardPlaybackSpeechFailed:
+		return string(state)
+	default:
+		return "unknown"
+	}
+}
 
 // SpeechFailedReason is the closed-set reason enum for speech_failed outcomes.
 type SpeechFailedReason string
@@ -353,6 +593,10 @@ type connDiagTracker struct {
 	closedByServer bool
 	cleanClose     bool
 	closeStage     DiagStage
+
+	replyTriggers        map[string]DeliveryTrigger
+	activePlayRef        map[string]string
+	activePlayTermLogged map[string]bool
 }
 
 func newConnDiagTracker(logger *slog.Logger, clock func() time.Time) *connDiagTracker {
@@ -591,4 +835,226 @@ func (d *connDiagTracker) LogClose() {
 		attrs = append(attrs, "subprotocol", subprotocol)
 	}
 	d.logger.Info("voice.conn.closed", attrs...)
+}
+
+func (d *connDiagTracker) SetReplyTrigger(messageID string, trigger DeliveryTrigger) {
+	if messageID == "" {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.replyTriggers == nil {
+		d.replyTriggers = make(map[string]DeliveryTrigger)
+	}
+	d.replyTriggers[messageID] = SanitizeDeliveryTrigger(trigger)
+}
+
+func (d *connDiagTracker) ReplyTrigger(messageID string) DeliveryTrigger {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if t, ok := d.replyTriggers[messageID]; ok {
+		return t
+	}
+	return DeliveryTriggerUnknown
+}
+
+func (d *connDiagTracker) BeginPlay(messageID, playRef string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.activePlayRef == nil {
+		d.activePlayRef = make(map[string]string)
+	}
+	if d.activePlayTermLogged == nil {
+		d.activePlayTermLogged = make(map[string]bool)
+	}
+	d.activePlayRef[messageID] = playRef
+	d.activePlayTermLogged[messageID] = false
+	if d.replyTriggers == nil {
+		d.replyTriggers = make(map[string]DeliveryTrigger)
+	}
+	d.replyTriggers[messageID] = DeliveryTriggerManualPlay
+}
+
+func (d *connDiagTracker) EndPlay(messageID string) (playRef string, terminalLogged bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	playRef = d.activePlayRef[messageID]
+	terminalLogged = d.activePlayTermLogged[messageID]
+	delete(d.activePlayRef, messageID)
+	delete(d.activePlayTermLogged, messageID)
+	return playRef, terminalLogged
+}
+
+func (d *connDiagTracker) baseAttrs(component string, stage DiagStage, outcome DiagOutcome) []any {
+	d.mu.Lock()
+	userID := d.userID
+	sessionID := d.sessionID
+	priorConnRef := d.priorConnRef
+	d.mu.Unlock()
+
+	attrs := []any{
+		"schema_version", 1,
+		"source", "hub",
+		"seq", d.nextSeq(),
+		"component", component,
+		"build", d.build,
+		"conn_ref", d.connRef,
+		"ts_utc", d.clock().UTC().Format(time.RFC3339Nano),
+		"elapsed_ms", d.elapsedMs(),
+		"user_id", userID,
+		"stage", string(SanitizeDiagStage(stage)),
+		"outcome", string(SanitizeDiagOutcome(outcome)),
+	}
+	if sessionID != "" {
+		attrs = append(attrs, "session_id", sessionID)
+	}
+	if priorConnRef != "" {
+		attrs = append(attrs, "prior_conn_ref", priorConnRef)
+	}
+	return attrs
+}
+
+// LogTurnAdmitted emits a structured content-free event when InputStartMessage
+// is admitted with a newly allocated 128-bit turn_ref.
+func (d *connDiagTracker) LogTurnAdmitted(turnRef string) {
+	attrs := d.baseAttrs("voice.handler", DiagStageCaptureAdmitted, DiagOutcomeOK)
+	attrs = append(attrs, "turn_ref", turnRef)
+	d.logger.Info("voice.turn.admitted", attrs...)
+}
+
+// LogCatchupLoaded emits a structured content-free event after initial pending
+// replies are loaded on connect/reconnect.
+func (d *connDiagTracker) LogCatchupLoaded(pendingCount int) {
+	attrs := d.baseAttrs("voice.handler", DiagStageReplyCatchupLoaded, DiagOutcomeOK)
+	attrs = append(attrs,
+		"delivery_trigger", string(DeliveryTriggerCatchup),
+		"pending_count_state", "ok",
+		"pending_count", pendingCount,
+	)
+	d.logger.Info("voice.reply.event", attrs...)
+}
+
+// LogReplyWakeReceived emits a structured content-free event when a live wake
+// arrives on replyWakeCh.
+func (d *connDiagTracker) LogReplyWakeReceived(replyRef string) {
+	attrs := d.baseAttrs("voice.handler", DiagStageReplyWakeReceived, DiagOutcomeOK)
+	attrs = append(attrs,
+		"delivery_trigger", string(DeliveryTriggerLiveWake),
+		"reply_ref", replyRef,
+	)
+	d.logger.Info("voice.reply.event", attrs...)
+}
+
+// LogReplyStage emits a structured content-free reply lifecycle event.
+func (d *connDiagTracker) LogReplyStage(
+	component string,
+	stage DiagStage,
+	outcome DiagOutcome,
+	trigger DeliveryTrigger,
+	replyRef string,
+	linkedTurnRef string,
+	playRef string,
+	extra ...any,
+) {
+	attrs := d.baseAttrs(component, stage, outcome)
+	attrs = append(attrs, "delivery_trigger", string(SanitizeDeliveryTrigger(trigger)))
+	if replyRef != "" {
+		attrs = append(attrs, "reply_ref", replyRef)
+	}
+	if linkedTurnRef != "" {
+		attrs = append(attrs, "linked_turn_ref", linkedTurnRef)
+	}
+	if playRef != "" {
+		attrs = append(attrs, "play_ref", playRef)
+	}
+	attrs = append(attrs, extra...)
+	d.logger.Info("voice.reply.event", attrs...)
+}
+
+// LogSessionReplyEvent translates an observational voiceproto.ReplyDiagEvent
+// into a strictly sanitized, content-free Hub structured log entry.
+func (d *connDiagTracker) LogSessionReplyEvent(ev voiceproto.ReplyDiagEvent, replyRef, linkedTurnRef string) {
+	stage := SanitizeDiagStage(DiagStage(ev.Stage))
+	outcome := SanitizeDiagOutcome(DiagOutcome(ev.Outcome))
+
+	d.mu.Lock()
+	trigger := DeliveryTriggerUnknown
+	if ev.ManualPlay {
+		trigger = DeliveryTriggerManualPlay
+	} else if t, ok := d.replyTriggers[ev.MessageID]; ok {
+		trigger = t
+	}
+	playRef := ""
+	if ev.ManualPlay {
+		playRef = d.activePlayRef[ev.MessageID]
+		if stage == DiagStageReplyPlayTerminal {
+			if d.activePlayTermLogged == nil {
+				d.activePlayTermLogged = make(map[string]bool)
+			}
+			d.activePlayTermLogged[ev.MessageID] = true
+		}
+	}
+	d.mu.Unlock()
+
+	var extra []any
+	if ev.HoldReason != "" {
+		extra = append(extra, "hold_reason", string(SanitizeHoldReason(HoldReason(ev.HoldReason))))
+	}
+	if ev.PlaybackKind != "" {
+		extra = append(extra, "playback_kind", string(SanitizePlaybackKindDiag(PlaybackKindDiag(ev.PlaybackKind))))
+	}
+	if ev.SpeechFailedReason != "" {
+		extra = append(extra, "speech_failed_reason", string(SanitizeSpeechFailedReason(SpeechFailedReason(ev.SpeechFailedReason))))
+	}
+	if ev.PlayRefusalReason != "" {
+		extra = append(extra, "play_refusal_reason", string(SanitizePlayRefusalReason(PlayRefusalReason(ev.PlayRefusalReason))))
+	}
+	switch ev.DurationState {
+	case "ok":
+		extra = append(extra, "stage_duration_state", "ok", "stage_duration_ms", ev.DurationMs)
+	case "skipped":
+		extra = append(extra, "stage_duration_state", "skipped")
+	case "unknown":
+		extra = append(extra, "stage_duration_state", "unknown")
+	}
+	if stage == DiagStageReplyPlayTerminal {
+		ack := ReplyAckOutcomeUnknown
+		if outcome == DiagOutcomeOK {
+			// Playback has started; terminal ack arrives asynchronously via playback.ack.
+			ack = ReplyAckOutcomeUnknown
+		}
+		extra = append(extra, "reply_ack", string(ack))
+	}
+
+	d.LogReplyStage("voice.session", stage, outcome, trigger, replyRef, linkedTurnRef, playRef, extra...)
+}
+
+// LogRecoverableError emits a structured content-free log for any recoverable
+// session.error written while the WebSocket remains open (ws_closed=false).
+func (d *connDiagTracker) LogRecoverableError(
+	code voiceproto.ErrorCode,
+	errStage voiceproto.ErrorStage,
+	sfReason SpeechFailedReason,
+	turnRef string,
+	replyRef string,
+) {
+	attrs := d.baseAttrs("voice.handler", DiagStageWSRecoverableError, DiagOutcomeFailed)
+	attrs = append(attrs,
+		"ws_closed", false,
+		"recoverable", true,
+		"error_code", SanitizeErrorCode(code),
+		"error_stage", SanitizeErrorStage(errStage),
+	)
+	if code == voiceproto.ErrCodeSpeechFailed {
+		attrs = append(attrs, "speech_failed_reason", string(SanitizeSpeechFailedReason(sfReason)))
+	} else {
+		attrs = append(attrs, "root_cause", "unknown")
+	}
+	if turnRef != "" {
+		attrs = append(attrs, "turn_ref", turnRef)
+	}
+	if replyRef != "" {
+		attrs = append(attrs, "reply_ref", replyRef)
+	}
+	d.logger.Info("voice.ws.recoverable_error", attrs...)
 }

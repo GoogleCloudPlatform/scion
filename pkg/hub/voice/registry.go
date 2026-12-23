@@ -117,8 +117,17 @@ type SessionRecord struct {
 	replyMetaMu        sync.Mutex
 	replyIDByMsgID     map[string]string
 	senderAgentByMsgID map[string]string
+	replyToByMsgID     map[string]string
+	replyRefByMsgID    map[string]string
+	replyRefOrder      []string
+	turnRefByReqID     map[string]string
+	turnRefReqOrder    []string
+	turnRefByMsgID     map[string]string
+	turnRefMsgOrder    []string
 	lastConnRef        string
 }
+
+const maxDiagCorrEntries = 256
 
 // SetAuthSnapshot updates the live AuthSnapshot observed by the session's
 // dispatcher on reconnect.
@@ -174,6 +183,126 @@ func (r *SessionRecord) SwapConnRef(connRef string) string {
 	prior := r.lastConnRef
 	r.lastConnRef = connRef
 	return prior
+}
+
+// EnsureReplyRef returns the stable 128-bit opaque reply_ref ("vr-...") for
+// messageID, allocating and storing a new one if not already tracked.
+func (r *SessionRecord) EnsureReplyRef(messageID string) string {
+	if messageID == "" {
+		return ""
+	}
+	r.replyMetaMu.Lock()
+	defer r.replyMetaMu.Unlock()
+	if r.replyRefByMsgID == nil {
+		r.replyRefByMsgID = make(map[string]string)
+	}
+	if existing, ok := r.replyRefByMsgID[messageID]; ok {
+		return existing
+	}
+	ref := newReplyRef()
+	r.replyRefByMsgID[messageID] = ref
+	r.replyRefOrder = append(r.replyRefOrder, messageID)
+	for len(r.replyRefOrder) > maxDiagCorrEntries {
+		oldest := r.replyRefOrder[0]
+		r.replyRefOrder = r.replyRefOrder[1:]
+		delete(r.replyRefByMsgID, oldest)
+		delete(r.replyToByMsgID, oldest)
+	}
+	return ref
+}
+
+// ReplyRef returns the tracked reply_ref for messageID, or empty if unknown.
+func (r *SessionRecord) ReplyRef(messageID string) string {
+	r.replyMetaMu.Lock()
+	defer r.replyMetaMu.Unlock()
+	return r.replyRefByMsgID[messageID]
+}
+
+// TrackReplyLink associates a reply messageID with its authorized parent
+// dispatch message ID (reply_to_message_id) for linked_turn_ref correlation.
+func (r *SessionRecord) TrackReplyLink(messageID, replyToMessageID string) {
+	if messageID == "" || replyToMessageID == "" {
+		return
+	}
+	r.replyMetaMu.Lock()
+	defer r.replyMetaMu.Unlock()
+	if r.replyToByMsgID == nil {
+		r.replyToByMsgID = make(map[string]string)
+	}
+	r.replyToByMsgID[messageID] = replyToMessageID
+}
+
+// TrackTurnRef records request_id -> turn_ref ("vt-...") with bounded retention.
+func (r *SessionRecord) TrackTurnRef(requestID, turnRef string) {
+	if requestID == "" || turnRef == "" {
+		return
+	}
+	r.replyMetaMu.Lock()
+	defer r.replyMetaMu.Unlock()
+	if r.turnRefByReqID == nil {
+		r.turnRefByReqID = make(map[string]string)
+	}
+	if _, exists := r.turnRefByReqID[requestID]; !exists {
+		r.turnRefReqOrder = append(r.turnRefReqOrder, requestID)
+	}
+	r.turnRefByReqID[requestID] = turnRef
+	for len(r.turnRefReqOrder) > maxDiagCorrEntries {
+		oldest := r.turnRefReqOrder[0]
+		r.turnRefReqOrder = r.turnRefReqOrder[1:]
+		delete(r.turnRefByReqID, oldest)
+	}
+}
+
+// TurnRefForRequest returns the tracked turn_ref for requestID, or empty.
+func (r *SessionRecord) TurnRefForRequest(requestID string) string {
+	if requestID == "" {
+		return ""
+	}
+	r.replyMetaMu.Lock()
+	defer r.replyMetaMu.Unlock()
+	return r.turnRefByReqID[requestID]
+}
+
+// LinkDispatchMessage correlates a Hub-accepted dispatch message_id to the
+// turn_ref of the originating requestID so delayed replies with
+// reply_to_message_id can resolve linked_turn_ref.
+func (r *SessionRecord) LinkDispatchMessage(requestID, dispatchMessageID string) {
+	if requestID == "" || dispatchMessageID == "" {
+		return
+	}
+	r.replyMetaMu.Lock()
+	defer r.replyMetaMu.Unlock()
+	turnRef, ok := r.turnRefByReqID[requestID]
+	if !ok || turnRef == "" {
+		return
+	}
+	if r.turnRefByMsgID == nil {
+		r.turnRefByMsgID = make(map[string]string)
+	}
+	if _, exists := r.turnRefByMsgID[dispatchMessageID]; !exists {
+		r.turnRefMsgOrder = append(r.turnRefMsgOrder, dispatchMessageID)
+	}
+	r.turnRefByMsgID[dispatchMessageID] = turnRef
+	for len(r.turnRefMsgOrder) > maxDiagCorrEntries {
+		oldest := r.turnRefMsgOrder[0]
+		r.turnRefMsgOrder = r.turnRefMsgOrder[1:]
+		delete(r.turnRefByMsgID, oldest)
+	}
+}
+
+// LinkedTurnRefForReply returns the originating turn_ref for reply messageID
+// via its authorized reply_to_message_id, or "unknown" when unlinked.
+func (r *SessionRecord) LinkedTurnRefForReply(messageID string) string {
+	r.replyMetaMu.Lock()
+	defer r.replyMetaMu.Unlock()
+	parentID := r.replyToByMsgID[messageID]
+	if parentID == "" {
+		return "unknown"
+	}
+	if ref := r.turnRefByMsgID[parentID]; ref != "" {
+		return ref
+	}
+	return "unknown"
 }
 
 // SessionRegistry tracks per-user active WebSocket connections, per-user
