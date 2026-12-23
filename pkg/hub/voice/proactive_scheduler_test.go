@@ -943,3 +943,49 @@ func TestIsInQuietHours_FailClosedAndOvernightWrap(t *testing.T) {
 	require.True(t, IsInQuietHours(mk(true, "UTC", 22*60, 7*60), utc23), "overnight wrap at 23:30 must be quiet")
 	require.False(t, IsInQuietHours(mk(true, "UTC", 22*60, 7*60), utc10), "overnight wrap at 10:00 must not be quiet")
 }
+
+type hookListProactiveStore struct {
+	ProactiveStore
+	onList func()
+}
+
+func (h *hookListProactiveStore) ListPendingUpdatesForSpeech(ctx context.Context, ownerUserID string, limit int) ([]*store.VoiceProactiveUpdate, error) {
+	rows, err := h.ProactiveStore.ListPendingUpdatesForSpeech(ctx, ownerUserID, limit)
+	if h.onList != nil {
+		h.onList()
+	}
+	return rows, err
+}
+
+func TestProactiveScheduler_MarkDirtyMidEmptyListDoesNotEngageIdleBackoff(t *testing.T) {
+	ctx := context.Background()
+	h := newParityHarness(t, "gemini", false, "")
+
+	var triggered bool
+	wrapped := &hookListProactiveStore{
+		ProactiveStore: h.ps,
+		onList: func() {
+			if !triggered {
+				triggered = true
+				// Simulate a wake arriving while ListPendingUpdatesForSpeech
+				// returned empty: MarkDirty increments wakeGen and a new update
+				// becomes visible for the next poll.
+				h.sched.MarkDirty()
+				h.seedUpdateWithTopic("mid-list-topic", "Urgent blocker arrived mid-poll", h.clock())
+			}
+		},
+	}
+	h.sched.store = wrapped
+
+	h.advance(2 * time.Second)
+	require.False(t, h.sched.EvaluateAndSpeak(ctx))
+
+	// Immediate follow-up poll (well within the 10s maintenanceInterval) must
+	// NOT be suppressed by idleCleanUntil and must speak the new update.
+	h.advance(10 * time.Millisecond)
+	require.True(t, h.sched.EvaluateAndSpeak(ctx))
+	items := h.rec.Session.DrainOutboundOrdered()
+	starts, _, _, frames := countOutboundKinds(items)
+	require.Equal(t, 1, starts)
+	require.Greater(t, frames, 0)
+}

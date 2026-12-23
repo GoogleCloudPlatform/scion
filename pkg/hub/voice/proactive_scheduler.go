@@ -140,6 +140,7 @@ type ProactiveScheduler struct {
 	evaluating        bool
 	lastMaintenanceAt time.Time
 	idleCleanUntil    time.Time
+	wakeGen           uint64
 	activeUpdateID    string
 	activeAttemptID   string
 	activeLeaseGen    int64
@@ -209,13 +210,15 @@ func (s *ProactiveScheduler) IsBusy() bool {
 	return s.evaluating || s.activeUpdateID != ""
 }
 
-// MarkDirty clears the idle no-pending-updates fast-path backoff so the next
-// evaluation immediately checks the store (called on wake events).
+// MarkDirty clears the idle no-pending-updates fast-path backoff and advances
+// wakeGen so an in-flight empty poll cannot re-engage backoff over a concurrent
+// wake event.
 func (s *ProactiveScheduler) MarkDirty() {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
+	s.wakeGen++
 	s.idleCleanUntil = time.Time{}
 	s.mu.Unlock()
 }
@@ -388,14 +391,22 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 		return false
 	}
 
-	// Candidate selection: oldest pending open updates within 2-minute window.
+	// Candidate selection: snapshot wakeGen before reading so a concurrent
+	// MarkDirty() arriving while ListPendingUpdatesForSpeech runs prevents
+	// re-engaging the idleCleanUntil backoff.
+	s.mu.Lock()
+	listWakeGen := s.wakeGen
+	s.mu.Unlock()
+
 	candidates, err := s.store.ListPendingUpdatesForSpeech(ctx, s.userID, 10)
 	if err != nil {
 		return false
 	}
 	if len(candidates) == 0 {
 		s.mu.Lock()
-		s.idleCleanUntil = now.Add(s.maintenanceInterval)
+		if s.wakeGen == listWakeGen {
+			s.idleCleanUntil = now.Add(s.maintenanceInterval)
+		}
 		s.mu.Unlock()
 		return false
 	}
