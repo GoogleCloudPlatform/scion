@@ -474,23 +474,27 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 		}
 	}
 
-	// Pre-recap per-agent access check outside s.mu.
-	if checker != nil && len(uniqueSenders) > 0 {
-		s.mu.Unlock()
+	// Pre-recap per-agent access check outside s.mu. When checker is
+	// configured, records with empty SenderAgentID fail closed even if no
+	// non-empty sender IDs are present.
+	if checker != nil {
 		allowedSenders := make(map[string]bool, len(uniqueSenders))
-		for _, sid := range uniqueSenders {
-			allowedSenders[sid] = checker(synthCtx, sid)
-		}
-		s.mu.Lock()
-		if !s.canEmitAudioLocked() || s.epoch != startEpoch || s.outputFence != startFence || s.activePlayback != nil {
-			cancelSynth()
-			if s.activeSynthID == mySynthID {
-				s.activeSynthID = 0
-				s.inFlightSynthCancel = nil
-				s.activeRecapSynthIDs = nil
+		if len(uniqueSenders) > 0 {
+			s.mu.Unlock()
+			for _, sid := range uniqueSenders {
+				allowedSenders[sid] = checker(synthCtx, sid)
 			}
-			s.releaseRecapClaimLocked()
-			return
+			s.mu.Lock()
+			if !s.canEmitAudioLocked() || s.epoch != startEpoch || s.outputFence != startFence || s.activePlayback != nil {
+				cancelSynth()
+				if s.activeSynthID == mySynthID {
+					s.activeSynthID = 0
+					s.inFlightSynthCancel = nil
+					s.activeRecapSynthIDs = nil
+				}
+				s.releaseRecapClaimLocked()
+				return
+			}
 		}
 		filtered := liveRecords[:0]
 		for _, rec := range liveRecords {
