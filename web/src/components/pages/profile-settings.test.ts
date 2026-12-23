@@ -463,6 +463,191 @@ describe('scion-page-profile-settings — alert toggles', () => {
     expect(localStorage.getItem('scion-push-agent-events')).toBe('true');
     expect(localStorage.getItem('scion-push-chat-messages')).toBe('false');
   });
+
+  describe('notification support messaging (iOS/iPadOS Home Screen vs unsupported)', () => {
+    const originalNotification = Object.getOwnPropertyDescriptor(window, 'Notification');
+    const originalPlatform = Object.getOwnPropertyDescriptor(window.navigator, 'platform');
+    const originalUserAgent = Object.getOwnPropertyDescriptor(window.navigator, 'userAgent');
+    const originalMaxTouchPoints = Object.getOwnPropertyDescriptor(
+      window.navigator,
+      'maxTouchPoints'
+    );
+    const originalStandalone = Object.getOwnPropertyDescriptor(window.navigator, 'standalone');
+    const originalMatchMedia = window.matchMedia;
+
+    function stubClientEnv(opts: {
+      hasNotification: boolean;
+      permission?: NotificationPermission;
+      platform: string;
+      userAgent: string;
+      maxTouchPoints: number;
+      standalone?: boolean;
+      displayModeStandalone?: boolean;
+    }): void {
+      if (opts.hasNotification) {
+        FakeNotification.permission = opts.permission ?? 'default';
+        FakeNotification.requestPermission.mockClear();
+        (window as unknown as { Notification: unknown }).Notification = FakeNotification;
+      } else {
+        delete (window as unknown as { Notification?: unknown }).Notification;
+      }
+      Object.defineProperty(window.navigator, 'platform', {
+        value: opts.platform,
+        configurable: true,
+      });
+      Object.defineProperty(window.navigator, 'userAgent', {
+        value: opts.userAgent,
+        configurable: true,
+      });
+      Object.defineProperty(window.navigator, 'maxTouchPoints', {
+        value: opts.maxTouchPoints,
+        configurable: true,
+      });
+      if (opts.standalone === undefined) {
+        delete (window.navigator as unknown as Record<string, unknown>).standalone;
+      } else {
+        Object.defineProperty(window.navigator, 'standalone', {
+          value: opts.standalone,
+          configurable: true,
+        });
+      }
+      window.matchMedia = vi.fn((query: string) => ({
+        matches: query === '(display-mode: standalone)' && opts.displayModeStandalone === true,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })) as unknown as typeof window.matchMedia;
+    }
+
+    afterEach(() => {
+      if (originalNotification) {
+        Object.defineProperty(window, 'Notification', originalNotification);
+      } else {
+        delete (window as unknown as { Notification?: unknown }).Notification;
+      }
+      if (originalPlatform) {
+        Object.defineProperty(window.navigator, 'platform', originalPlatform);
+      }
+      if (originalUserAgent) {
+        Object.defineProperty(window.navigator, 'userAgent', originalUserAgent);
+      }
+      if (originalMaxTouchPoints) {
+        Object.defineProperty(window.navigator, 'maxTouchPoints', originalMaxTouchPoints);
+      }
+      if (originalStandalone) {
+        Object.defineProperty(window.navigator, 'standalone', originalStandalone);
+      } else {
+        delete (window.navigator as unknown as Record<string, unknown>).standalone;
+      }
+      window.matchMedia = originalMatchMedia;
+    });
+
+    it('shows Add-to-Home-Screen guidance on iOS Safari in a regular browser tab', async () => {
+      stubClientEnv({
+        hasNotification: false,
+        platform: 'iPhone',
+        userAgent:
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1',
+        maxTouchPoints: 5,
+        standalone: false,
+      });
+
+      element = await createComponent(createFetchHandler({}));
+      const text = shadowText(element).replace(/\s+/g, ' ');
+      expect(text).toContain(
+        'On iPhone and iPad, notifications work when Scion is added to your Home Screen (Share → Add to Home Screen), then opened from there.'
+      );
+      expect(text).not.toContain('Your browser does not support notifications.');
+      expect(toggle(element, 'chat')?.hasAttribute('disabled')).toBe(true);
+      expect(toggle(element, 'agent')?.hasAttribute('disabled')).toBe(true);
+    });
+
+    it('shows Add-to-Home-Screen guidance on iPadOS reporting a desktop UA in a regular tab', async () => {
+      stubClientEnv({
+        hasNotification: false,
+        platform: 'MacIntel',
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15',
+        maxTouchPoints: 5,
+      });
+
+      element = await createComponent(createFetchHandler({}));
+      const text = shadowText(element).replace(/\s+/g, ' ');
+      expect(text).toContain('added to your Home Screen');
+      expect(text).not.toContain('Your browser does not support notifications.');
+      expect(toggle(element, 'chat')?.hasAttribute('disabled')).toBe(true);
+    });
+
+    it('keeps the normal permission flow on iOS in standalone Home Screen mode', async () => {
+      stubClientEnv({
+        hasNotification: true,
+        permission: 'default',
+        platform: 'iPhone',
+        userAgent:
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
+        maxTouchPoints: 5,
+        standalone: true,
+        displayModeStandalone: true,
+      });
+      FakeNotification.requestPermission.mockImplementation(() => {
+        FakeNotification.permission = 'granted';
+        return Promise.resolve<NotificationPermission>('granted');
+      });
+
+      element = await createComponent(createFetchHandler({}));
+      const text = shadowText(element).replace(/\s+/g, ' ');
+      expect(text).toContain('Turn on an alert toggle to request notification permission.');
+      expect(text).not.toContain('added to your Home Screen');
+      expect(text).not.toContain('Your browser does not support notifications.');
+      expect(toggle(element, 'chat')?.hasAttribute('disabled')).toBe(false);
+
+      const chat = toggle(element, 'chat');
+      chat.checked = true;
+      chat.dispatchEvent(new CustomEvent('sl-change'));
+      await settle(element);
+
+      expect(FakeNotification.requestPermission).toHaveBeenCalledTimes(1);
+      expect(localStorage.getItem('scion-push-chat-messages')).toBe('true');
+      expect(shadowText(element)).toContain('Browser notifications are allowed.');
+    });
+
+    it('keeps the existing unsupported message on an unsupported desktop browser', async () => {
+      stubClientEnv({
+        hasNotification: false,
+        platform: 'Linux x86_64',
+        userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/120.0',
+        maxTouchPoints: 0,
+      });
+
+      element = await createComponent(createFetchHandler({}));
+      const text = shadowText(element).replace(/\s+/g, ' ');
+      expect(text).toContain('Your browser does not support notifications.');
+      expect(text).not.toContain('added to your Home Screen');
+      expect(toggle(element, 'chat')?.hasAttribute('disabled')).toBe(true);
+      expect(toggle(element, 'agent')?.hasAttribute('disabled')).toBe(true);
+    });
+
+    it('keeps the existing unsupported message on older iOS already in standalone mode', async () => {
+      stubClientEnv({
+        hasNotification: false,
+        platform: 'iPhone',
+        userAgent:
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
+        maxTouchPoints: 5,
+        standalone: true,
+        displayModeStandalone: true,
+      });
+
+      element = await createComponent(createFetchHandler({}));
+      const text = shadowText(element).replace(/\s+/g, ' ');
+      expect(text).toContain('Your browser does not support notifications.');
+      expect(text).not.toContain('added to your Home Screen');
+    });
+  });
 });
 
 describe('scion-page-profile-settings — view mode shortcuts', () => {

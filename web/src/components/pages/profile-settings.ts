@@ -31,6 +31,7 @@ import { can } from '../../shared/types.js';
 import {
   canShowPushNotification,
   enablePushWithPermission,
+  needsHomeScreenForNotifications,
   pushPermission,
   setPushOptIn,
   PUSH_PREFERENCE_EVENT,
@@ -1189,6 +1190,15 @@ export class ScionPageProfileSettings extends LitElement {
           </div>
         `;
       case 'unsupported':
+        if (needsHomeScreenForNotifications()) {
+          return html`
+            <div class="permission-status status-default" data-testid="ios-a2hs-guidance">
+              <sl-icon name="info-circle"></sl-icon>
+              On iPhone and iPad, notifications work when Scion is added to your Home Screen (Share
+              → Add to Home Screen), then opened from there.
+            </div>
+          `;
+        }
         return html`
           <div class="permission-status status-unsupported">
             <sl-icon name="x-circle"></sl-icon>

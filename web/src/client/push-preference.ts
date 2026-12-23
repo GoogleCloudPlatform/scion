@@ -35,6 +35,8 @@
  * per site, so both categories share it.
  */
 
+import { isStandaloneMode } from './viewport.js';
+
 /** An alert category with its own opt-in. */
 export type PushCategory = 'chat' | 'agent';
 
@@ -69,6 +71,57 @@ export function isPushSupported(): boolean {
 export function pushPermission(): PushPermissionState {
   if (!isPushSupported()) return 'unsupported';
   return window.Notification.permission;
+}
+
+/**
+ * Detect whether the current client is running on iOS or iPadOS.
+ *
+ * Combines capability and platform signals rather than relying on user-agent
+ * strings alone:
+ * - `typeof navigator.standalone === 'boolean'` is an iOS/iPadOS Safari
+ *   capability property (absent on macOS Safari and non-iOS browsers).
+ * - `navigator.platform` / `navigator.userAgent` for iPhone/iPad/iPod covers
+ *   iOS WKWebView browsers (such as Chrome and Firefox on iOS) where
+ *   `navigator.standalone` is undefined.
+ * - `Mac` platform (or `Macintosh` UA) combined with `navigator.maxTouchPoints > 1`
+ *   catches iPadOS 13+, which reports a desktop macOS user agent and platform.
+ */
+export function isIOSPlatform(
+  nav: Navigator | undefined = typeof navigator !== 'undefined' ? navigator : undefined
+): boolean {
+  if (!nav) return false;
+  if (typeof (nav as Navigator & { standalone?: unknown }).standalone === 'boolean') {
+    return true;
+  }
+  const platform = nav.platform ?? '';
+  const ua = nav.userAgent ?? '';
+  if (/iPhone|iPad|iPod/.test(platform) || /\b(iPhone|iPad|iPod)\b/.test(ua)) {
+    return true;
+  }
+  // iPadOS 13+ defaults to a desktop macOS UA/platform ("MacIntel" / "Macintosh")
+  // while exposing multi-touch hardware via maxTouchPoints > 1.
+  const isMacLike = /Mac/i.test(platform) || /\bMacintosh\b/i.test(ua);
+  return isMacLike && (nav.maxTouchPoints ?? 0) > 1;
+}
+
+/**
+ * True when notifications are unavailable specifically because this iOS or
+ * iPadOS client is running in a regular browser tab rather than as an
+ * installed Home Screen web app (`display-mode: standalone` /
+ * `navigator.standalone`).
+ *
+ * iOS 16.4+ exposes the Notification and Push APIs only to Home Screen web
+ * apps, so regular tabs see `'Notification' in window === false`. Returning
+ * false when already in standalone mode ensures older iOS versions (< 16.4)
+ * opened from the Home Screen still show the generic unsupported message.
+ */
+export function needsHomeScreenForNotifications(
+  win: Window | undefined = typeof window !== 'undefined' ? window : undefined
+): boolean {
+  if (!win) return false;
+  if ('Notification' in win) return false;
+  if (isStandaloneMode(win)) return false;
+  return isIOSPlatform(win.navigator);
 }
 
 /**
