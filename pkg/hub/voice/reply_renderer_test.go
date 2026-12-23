@@ -376,7 +376,7 @@ func TestHandler_ReplyRenderer_OfflineWS_BothProvidersAndFlagOff(t *testing.T) {
 				Type:         voiceproto.TypeSessionHello,
 				ClientKind:   voiceproto.ClientKindWeb,
 				Audio:        voiceproto.DefaultAudioFormat(),
-				Capabilities: []string{voiceproto.CapabilityReplyRendererV1},
+				Capabilities: []string{voiceproto.CapabilityReplyRendererV1, voiceproto.CapabilityPlayRetryV1},
 			}
 			rawHello, _ := voiceproto.MarshalMessage(hello)
 			if err := conn.WriteMessage(websocket.TextMessage, rawHello); err != nil {

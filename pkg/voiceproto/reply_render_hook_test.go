@@ -243,7 +243,7 @@ func TestSession_ReplyRenderer_TwinFixture_LateCaveatAndNoCaveat(t *testing.T) {
 		gen := &replyrender.FakeGenerator{Response: wantSummary}
 		renderer := replyrender.NewRenderer(replyrender.Config{Generator: gen})
 
-		sess, ready := newPresentSession(t, NewSimProvider(), []string{CapabilityReplyRendererV1}, renderer, true)
+		sess, ready := newPresentSession(t, NewSimProvider(), []string{CapabilityReplyRendererV1, CapabilityPlayRetryV1}, renderer, true)
 		if !ready.ReplyRendererV1 {
 			t.Fatalf("ReplyRendererV1 = false, want true")
 		}
@@ -300,7 +300,7 @@ func TestSession_ReplyRenderer_TwinFixture_LateCaveatAndNoCaveat(t *testing.T) {
 		gen := &replyrender.FakeGenerator{Response: wantSummary}
 		renderer := replyrender.NewRenderer(replyrender.Config{Generator: gen})
 
-		sess, ready := newPresentSession(t, NewSimProvider(), []string{CapabilityReplyRendererV1}, renderer, true)
+		sess, ready := newPresentSession(t, NewSimProvider(), []string{CapabilityReplyRendererV1, CapabilityPlayRetryV1}, renderer, true)
 
 		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
 			MessageID:        "msg-twin",
@@ -473,7 +473,7 @@ func TestSession_ReplyRenderer_MissingLinkAndDismissalFencing(t *testing.T) {
 			},
 		}
 		renderer := replyrender.NewRenderer(replyrender.Config{Generator: gen, Timeout: 2 * time.Second})
-		sess, ready := newPresentSession(t, NewSimProvider(), []string{CapabilityReplyRendererV1}, renderer, true)
+		sess, ready := newPresentSession(t, NewSimProvider(), []string{CapabilityReplyRendererV1, CapabilityPlayRetryV1}, renderer, true)
 
 		done := make(chan error, 1)
 		go func() {
@@ -525,7 +525,7 @@ func TestSession_ReplyRenderer_MissingLinkAndDismissalFencing(t *testing.T) {
 }
 
 func TestSession_ReplyRenderer_DismissalFlagOffUnchanged(t *testing.T) {
-	t.Run("flag_off_dismiss_preserves_base_behavior", func(t *testing.T) {
+	t.Run("flag_off_dismiss_matches_upstream_card_play_behavior", func(t *testing.T) {
 		sess, ready := newPresentSession(t, NewSimProvider(), []string{CapabilityReplyRendererV1}, nil, false)
 		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
 			MessageID:  "msg-dismiss-off",
@@ -548,14 +548,23 @@ func TestSession_ReplyRenderer_DismissalFlagOffUnchanged(t *testing.T) {
 			t.Fatalf("HandleCardAction(dismissed): %v", err)
 		}
 
+		// Upstream card_play_v1 stops active reply playback on dismissal with
+		// timelineDetail "card_dismissed" and without reviving the card.
+		sawCancel := false
 		for _, it := range sess.DrainOutboundOrdered() {
 			if end, ok := it.Message.(PlaybackEndMessage); ok && end.Reason == PlaybackEndCancelled {
-				t.Fatalf("flag-off dismissal unexpectedly cancelled active playback: %+v", end)
+				sawCancel = true
 			}
+			if card, ok := it.Message.(ReplyCardMessage); ok {
+				t.Fatalf("flag-off dismissal revived card: %+v", card)
+			}
+		}
+		if !sawCancel {
+			t.Fatalf("flag-off dismissal did not stop active reply playback")
 		}
 		for _, ev := range sess.Timeline() {
 			if ev.Detail == "card_dismissed_interrupt" {
-				t.Fatalf("flag-off dismissal unexpectedly recorded card_dismissed_interrupt timeline event")
+				t.Fatalf("flag-off dismissal unexpectedly recorded reply-renderer timeline event")
 			}
 		}
 	})
@@ -563,7 +572,7 @@ func TestSession_ReplyRenderer_DismissalFlagOffUnchanged(t *testing.T) {
 	t.Run("flag_on_dismiss_cancels_active_playback", func(t *testing.T) {
 		gen := &replyrender.FakeGenerator{Response: "The coordinator says no agents are waiting for cleanup."}
 		renderer := replyrender.NewRenderer(replyrender.Config{Generator: gen})
-		sess, ready := newPresentSession(t, NewSimProvider(), []string{CapabilityReplyRendererV1}, renderer, true)
+		sess, ready := newPresentSession(t, NewSimProvider(), []string{CapabilityReplyRendererV1, CapabilityPlayRetryV1}, renderer, true)
 
 		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
 			MessageID:        "msg-dismiss-on",
