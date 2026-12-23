@@ -47,6 +47,13 @@ import {
 } from '../../client/voice-controller-loader.js';
 import { inputStatusText } from '../../client/voice-input-meter.js';
 import { isInHiddenSubtree } from '../../client/view-mode-shortcuts.js';
+import {
+  VOICE_PROVIDER_REFRESH_EVENT,
+  VOICE_PROVIDER_STATUS_CHANGED_EVENT,
+  getVoiceProviderStatus,
+  refreshVoiceProviderStatus,
+  type VoiceProviderStatus,
+} from '../../client/voice-provider-status.js';
 import { voiceModeEnabled } from '../../utils/feature-flags.js';
 
 /**
@@ -55,7 +62,17 @@ import { voiceModeEnabled } from '../../utils/feature-flags.js';
  */
 export type VoiceDotState = 'disconnected' | 'connected' | 'waiting' | 'capturing';
 
+/** Exact tooltip and accessible description for a confirmed unconfigured provider. */
+export const VOICE_NO_PROVIDER_TEXT = 'No voice provider is configured.';
+
+/** How long a touch-opened explanation stays visible. */
+const NO_PROVIDER_TIP_MS = 5000;
+
 export interface VoiceToolbarPresentation {
+  /** Confirmed no voice provider: the whole control is grayed, inert and explained. */
+  readonly noProvider: boolean;
+  /** Accessible description (and tooltip text) when `noProvider`; '' otherwise. */
+  readonly description: string;
   readonly iconName: 'mic' | 'mic-mute';
   readonly dotState: VoiceDotState;
   readonly ariaLabel: string;
@@ -128,8 +145,29 @@ const definitive = (status: string): boolean => status === 'muted' || status ===
 export function getVoiceToolbarPresentation(
   snapshot: VoiceChromeSnapshot = getVoiceChromeSnapshot(),
   prefs: VoicePreferencesState = getVoicePreferences(),
-  effectiveMode: VoiceActivationMode | null = getEffectiveVoiceMode()
+  effectiveMode: VoiceActivationMode | null = getEffectiveVoiceMode(),
+  providerStatus: VoiceProviderStatus = getVoiceProviderStatus()
 ): VoiceToolbarPresentation {
+  if (providerStatus === 'unconfigured' && snapshot.micState === 'mic_off') {
+    // Confirmed no provider: no dot, no meter, no error badge, one explanation.
+    return {
+      noProvider: true,
+      description: VOICE_NO_PROVIDER_TEXT,
+      iconName: 'mic-mute',
+      dotState: 'disconnected',
+      ariaLabel: 'Voice microphone unavailable',
+      title: VOICE_NO_PROVIDER_TEXT,
+      ariaPressed: 'false',
+      unavailable: true,
+      capturing: false,
+      meterLevel: null,
+      meterStatus: null,
+      meterText: '',
+      handsFree: false,
+      turnLabel: '',
+      longMessageText: '',
+    };
+  }
   const speechDetected = snapshot.micState === 'sending';
   const capturing =
     speechDetected || (snapshot.micState === 'on_device' && !snapshot.localListening);
@@ -193,6 +231,8 @@ export function getVoiceToolbarPresentation(
   const title = meter?.deviceLabel ? `${ariaLabel} (${meter.deviceLabel})` : ariaLabel;
 
   return {
+    noProvider: false,
+    description: '',
     iconName,
     dotState,
     ariaLabel,
@@ -226,6 +266,16 @@ export class ScionVoiceMicButton extends LitElement {
 
   @state()
   private voiceChrome: VoiceChromeSnapshot = getVoiceChromeSnapshot();
+
+  @state()
+  private providerStatus: VoiceProviderStatus = getVoiceProviderStatus();
+
+  /** Touch/tap-opened explanation for the grayed control. */
+  @state()
+  private tipOpen = false;
+
+  private tipTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastProviderCheck = 0;
 
   /** Unique per instance so clip-path references never collide across shadow roots. */
   private readonly capsuleClipId = `voice-mic-capsule-${++micCapsuleSeq}`;
@@ -295,6 +345,37 @@ export class ScionVoiceMicButton extends LitElement {
     .voice-mic-btn[aria-disabled='true'] {
       opacity: 0.55;
       cursor: not-allowed;
+    }
+
+    .voice-mic-btn[data-no-provider='true'] {
+      opacity: 0.45;
+      color: var(--scion-text-muted);
+      background: var(--scion-bg-subtle);
+    }
+
+    .voice-no-provider-tip {
+      display: none;
+      position: absolute;
+      top: calc(100% + 0.375rem);
+      right: 0;
+      z-index: 50;
+      width: max-content;
+      max-width: min(16rem, calc(100vw - 1rem));
+      padding: 0.375rem 0.625rem;
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius-md, 0.375rem);
+      background: var(--scion-surface);
+      color: var(--scion-text);
+      box-shadow: var(--scion-shadow-md);
+      font-size: var(--scion-font-size-xs);
+      line-height: 1.4;
+      pointer-events: none;
+    }
+
+    :host(:hover) .voice-no-provider-tip,
+    .voice-toolbar-control:focus-within .voice-no-provider-tip,
+    .voice-toolbar-control[data-tip-open='true'] .voice-no-provider-tip {
+      display: block;
     }
 
     .voice-mic-glyph {
@@ -410,6 +491,13 @@ export class ScionVoiceMicButton extends LitElement {
     window.addEventListener(VOICE_PREFERENCES_CHANGED_EVENT, this.handleVoiceConfigChanged);
     window.addEventListener(VOICE_CAPABILITIES_CHANGED_EVENT, this.handleVoiceConfigChanged);
     window.addEventListener(VOICE_EXPERIMENT_CHANGED_EVENT, this.handleVoiceConfigChanged);
+    window.addEventListener(VOICE_PROVIDER_STATUS_CHANGED_EVENT, this.handleProviderStatusChanged);
+    window.addEventListener(VOICE_PROVIDER_REFRESH_EVENT, this.handleProviderRefreshRequested);
+    window.addEventListener('focus', this.handleProviderRecheck);
+    document.addEventListener('visibilitychange', this.handleProviderRecheck);
+    document.addEventListener('pointerdown', this.handleDocumentPointerDown, true);
+    this.providerStatus = getVoiceProviderStatus();
+    this.checkProvider(true);
   }
 
   override disconnectedCallback(): void {
@@ -422,7 +510,63 @@ export class ScionVoiceMicButton extends LitElement {
     window.removeEventListener(VOICE_PREFERENCES_CHANGED_EVENT, this.handleVoiceConfigChanged);
     window.removeEventListener(VOICE_CAPABILITIES_CHANGED_EVENT, this.handleVoiceConfigChanged);
     window.removeEventListener(VOICE_EXPERIMENT_CHANGED_EVENT, this.handleVoiceConfigChanged);
+    window.removeEventListener(
+      VOICE_PROVIDER_STATUS_CHANGED_EVENT,
+      this.handleProviderStatusChanged
+    );
+    window.removeEventListener(VOICE_PROVIDER_REFRESH_EVENT, this.handleProviderRefreshRequested);
+    window.removeEventListener('focus', this.handleProviderRecheck);
+    document.removeEventListener('visibilitychange', this.handleProviderRecheck);
+    document.removeEventListener('pointerdown', this.handleDocumentPointerDown, true);
+    this.closeTip();
     super.disconnectedCallback();
+  }
+
+  /** Reads the provider catalog (no mic, capture or socket). Throttled unless forced. */
+  private checkProvider(force: boolean): void {
+    if (!voiceModeEnabled() || this.inertHost) return;
+    const now = Date.now();
+    if (!force && now - this.lastProviderCheck < 5000) return;
+    this.lastProviderCheck = now;
+    void refreshVoiceProviderStatus();
+  }
+
+  private readonly handleProviderStatusChanged = (): void => {
+    this.providerStatus = getVoiceProviderStatus();
+    if (this.providerStatus !== 'unconfigured') this.closeTip();
+  };
+
+  private readonly handleProviderRefreshRequested = (): void => {
+    this.checkProvider(true);
+  };
+
+  private readonly handleProviderRecheck = (): void => {
+    if (document.visibilityState === 'hidden') return;
+    this.checkProvider(false);
+  };
+
+  private readonly handleDocumentPointerDown = (e: PointerEvent): void => {
+    if (!this.tipOpen) return;
+    if (e.composedPath().includes(this)) return;
+    this.closeTip();
+  };
+
+  private noProvider(): boolean {
+    return (
+      this.providerStatus === 'unconfigured' && getVoiceChromeSnapshot().micState === 'mic_off'
+    );
+  }
+
+  private openTip(): void {
+    this.tipOpen = true;
+    if (this.tipTimer) clearTimeout(this.tipTimer);
+    this.tipTimer = setTimeout(() => this.closeTip(), NO_PROVIDER_TIP_MS);
+  }
+
+  private closeTip(): void {
+    if (this.tipTimer) clearTimeout(this.tipTimer);
+    this.tipTimer = null;
+    this.tipOpen = false;
   }
 
   private canInteract(): boolean {
@@ -447,6 +591,12 @@ export class ScionVoiceMicButton extends LitElement {
 
   private readonly handlePointerDown = (e: PointerEvent): void => {
     if (!e.isPrimary || e.button !== 0 || !this.canInteract()) return;
+    if (this.noProvider()) {
+      // Touch has no hover or focus ring: a tap reveals the explanation. Never capture.
+      e.preventDefault();
+      if (e.pointerType !== 'mouse') this.openTip();
+      return;
+    }
     if (getEffectiveVoiceMode() !== 'push_to_talk') return;
 
     const target = e.currentTarget as HTMLButtonElement | null;
@@ -481,6 +631,14 @@ export class ScionVoiceMicButton extends LitElement {
 
   private readonly handleKeyDown = (e: KeyboardEvent): void => {
     if (!this.canInteract()) return;
+    if (this.noProvider()) {
+      if (e.key === 'Escape') this.closeTip();
+      else if (e.key === ' ' || e.key === 'Enter') {
+        e.preventDefault();
+        this.openTip();
+      }
+      return;
+    }
     const mode = getEffectiveVoiceMode();
 
     if (e.key === 'Escape') {
@@ -521,6 +679,10 @@ export class ScionVoiceMicButton extends LitElement {
 
   private readonly handleKeyUp = (e: KeyboardEvent): void => {
     if (e.key !== ' ' && e.key !== 'Enter') return;
+    if (this.noProvider()) {
+      e.preventDefault();
+      return;
+    }
     if (!this.keyHeld && !this.pttHeld) return;
     e.preventDefault();
     this.keyHeld = false;
@@ -536,6 +698,10 @@ export class ScionVoiceMicButton extends LitElement {
 
   private readonly handleClick = (e: MouseEvent): void => {
     if (!this.canInteract()) return;
+    if (this.noProvider()) {
+      e.preventDefault();
+      return;
+    }
     const mode = getEffectiveVoiceMode();
     if (mode === null) {
       e.preventDefault();
@@ -659,8 +825,48 @@ export class ScionVoiceMicButton extends LitElement {
     </svg>`;
   }
 
+  /**
+   * Confirmed no provider: one grayed, focusable (aria-disabled) button with the
+   * explanation as its accessible description and a tooltip shown on hover,
+   * focus and tap. No dot, meter, label or error badge; no activation path.
+   */
+  private renderNoProvider(p: VoiceToolbarPresentation): TemplateResult {
+    return html`
+      <span
+        class="voice-toolbar-control"
+        data-voice-no-provider
+        data-tip-open=${this.tipOpen ? 'true' : 'false'}
+      >
+        <button
+          type="button"
+          class="voice-mic-btn"
+          aria-label=${p.ariaLabel}
+          aria-describedby="voice-no-provider-tip"
+          aria-disabled="true"
+          data-unavailable="true"
+          data-no-provider="true"
+          @pointerdown=${this.handlePointerDown}
+          @keydown=${this.handleKeyDown}
+          @keyup=${this.handleKeyUp}
+          @click=${this.handleClick}
+        >
+          <sl-icon name=${p.iconName} aria-hidden="true"></sl-icon>
+        </button>
+        <span class="voice-no-provider-tip" id="voice-no-provider-tip" role="tooltip"
+          >${p.description}</span
+        >
+      </span>
+    `;
+  }
+
   override render(): TemplateResult {
-    const p = getVoiceToolbarPresentation(this.voiceChrome);
+    const p = getVoiceToolbarPresentation(
+      this.voiceChrome,
+      getVoicePreferences(),
+      getEffectiveVoiceMode(),
+      this.providerStatus
+    );
+    if (p.noProvider) return this.renderNoProvider(p);
     return html`
       <span class="voice-toolbar-control" data-voice-dot=${p.dotState}>
         <button
