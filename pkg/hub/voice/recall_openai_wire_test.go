@@ -709,6 +709,29 @@ func TestRecallWire_DynamicProviderOverride_GeminiOpenAIGemini(t *testing.T) {
 		modeMu.Unlock()
 	}
 
+	// closeAndDrain closes the client side and waits until the server handler
+	// has released its per-user connection slot. Close returns before the
+	// server observes it, so redialing immediately can hit the concurrent
+	// connection limit (HTTP 429) under load.
+	closeAndDrain := func(conn *websocket.Conn) {
+		t.Helper()
+		_ = conn.Close()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			reg := h.Registry()
+			reg.mu.Lock()
+			n := len(reg.activeConnsByUser)
+			reg.mu.Unlock()
+			if n == 0 {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("server did not release connection slots after client close (active users: %d)", n)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+
 	checkOffer := func(step string, wantGrantable bool, wantSubproto string) *websocket.Conn {
 		t.Helper()
 		if got := h.recallGrantable(); got != wantGrantable {
@@ -727,7 +750,7 @@ func TestRecallWire_DynamicProviderOverride_GeminiOpenAIGemini(t *testing.T) {
 
 	// 1. Gemini -> recall grantable & offered.
 	gemConn1 := checkOffer("step1_gemini", true, SubprotocolV1Recall)
-	_ = gemConn1.Close()
+	closeAndDrain(gemConn1)
 
 	// 2. Switch dynamically to OpenAI -> recall grantable, offered, and runs read_context with 0 sends.
 	setMode(ProviderModeOpenAI)
@@ -748,21 +771,21 @@ func TestRecallWire_DynamicProviderOverride_GeminiOpenAIGemini(t *testing.T) {
 	if got := deps.dispatches.Load(); got != 0 {
 		t.Fatalf("step2_openai: DispatchDelegate calls = %d, want 0", got)
 	}
-	_ = oaConn.Close()
+	closeAndDrain(oaConn)
 
 	// 3. Switch dynamically to Unconfigured -> recall not grantable & WS falls back.
 	setMode(ProviderModeUnconfigured)
 	unconfConn := checkOffer("step3_unconfigured", false, SubprotocolV1FeedTimeZone)
-	_ = unconfConn.Close()
+	closeAndDrain(unconfConn)
 
 	// 4. Switch dynamically back to Gemini -> recall grantable & offered again.
 	setMode(ProviderModeGemini)
 	gemConn2 := checkOffer("step4_gemini_return", true, SubprotocolV1Recall)
-	_ = gemConn2.Close()
+	closeAndDrain(gemConn2)
 
 	// 5. Switch to OpenAI with hub.voice_recall toggled off -> not grantable & WS falls back.
 	setMode(ProviderModeOpenAI)
 	deps.SetRecallEnabled(false)
 	oaOffConn := checkOffer("step5_openai_flag_off", false, SubprotocolV1FeedTimeZone)
-	_ = oaOffConn.Close()
+	closeAndDrain(oaOffConn)
 }
