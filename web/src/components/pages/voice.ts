@@ -3550,6 +3550,33 @@ export class ScionPageVoice extends LitElement {
     `;
   }
 
+  private findExactReadPlaybackForCard(cardMessageId: string): {
+    isFullReadTarget: boolean;
+    activeExactReadPlaybackId: string | null;
+  } {
+    const activePlaybackId = this.voiceState.playbackActive
+      ? (this.voiceState.activePlaybackId ?? null)
+      : null;
+    const utterancePlaybackIds = this.voiceState.utterancePlaybackIds ?? {};
+    let isFullReadTarget = false;
+    let activeExactReadPlaybackId: string | null = null;
+    for (const item of this.voiceState.feedItems) {
+      if (item.kind !== 'standalone_turn' || !item.answer) continue;
+      const mode = classifyStandaloneTurnRead(
+        item,
+        this.voiceState.replyCards,
+        this.voiceState.playbackActive
+      );
+      if (mode.kind !== 'full_read_in_feed' || mode.cardMessageId !== cardMessageId) continue;
+      isFullReadTarget = true;
+      const boundId = item.utteranceId ? utterancePlaybackIds[item.utteranceId] : undefined;
+      if (activePlaybackId && boundId && boundId === activePlaybackId) {
+        activeExactReadPlaybackId = boundId;
+      }
+    }
+    return { isFullReadTarget, activeExactReadPlaybackId };
+  }
+
   private renderReplyCardBody(
     entry: VoiceFeedReplyEntry,
     standalone: boolean,
@@ -3628,26 +3655,9 @@ export class ScionPageVoice extends LitElement {
     const isCardPlaying =
       (playState?.phase === 'playing' || card.playback_state === 'playing') &&
       this.voiceState.playbackActive;
-    const activePlaybackId = this.voiceState.playbackActive
-      ? (this.voiceState.activePlaybackId ?? null)
-      : null;
-    const utterancePlaybackIds = this.voiceState.utterancePlaybackIds ?? {};
-    let isFullReadTarget = false;
-    let activeExactReadPlaybackId: string | null = null;
-    for (const item of this.voiceState.feedItems) {
-      if (item.kind !== 'standalone_turn' || !item.answer) continue;
-      const mode = classifyStandaloneTurnRead(
-        item,
-        this.voiceState.replyCards,
-        this.voiceState.playbackActive
-      );
-      if (mode.kind !== 'full_read_in_feed' || mode.cardMessageId !== card.message_id) continue;
-      isFullReadTarget = true;
-      const boundId = item.utteranceId ? utterancePlaybackIds[item.utteranceId] : undefined;
-      if (activePlaybackId && boundId === activePlaybackId) {
-        activeExactReadPlaybackId = boundId;
-      }
-    }
+    const { isFullReadTarget, activeExactReadPlaybackId } = this.findExactReadPlaybackForCard(
+      card.message_id
+    );
     const captionPres = classifyReplyCardCaptions(card.summary, selectedCaptions, isCardPlaying, {
       sender: card.sender,
       project: card.project,

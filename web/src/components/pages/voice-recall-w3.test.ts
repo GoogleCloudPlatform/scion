@@ -698,6 +698,7 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
       text: originalBody,
       final: true,
       utterance_id: 'utt_exact_stop',
+      playback_id: 'pb_exact_stop',
     });
     await el.updateComplete;
 
@@ -770,6 +771,7 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
       text: oldBody,
       final: true,
       utterance_id: 'utt_old',
+      playback_id: 'pb_old',
     });
     sock.receive({
       type: 'playback.end',
@@ -834,6 +836,247 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
       .filter((m) => m.type === 'session.cancel');
     expect(cancels).toHaveLength(1);
     expect(cancels[0]?.playback_id).toBe('pb_new');
+  });
+
+  it('binds exact-read playback strictly from caption.playback_id across overlapping, sequential, unbound, rebind, caption-first, and reconnect cases', async () => {
+    const sockets: StubRecallSocket[] = [];
+    const ctrl = new VoiceController({
+      audioEngine: new StubAudioEngine(),
+      wsOptions: {
+        url: 'ws://localhost/api/v1/voice/ws',
+        wsFactory: () => {
+          const s = new StubRecallSocket();
+          sockets.push(s);
+          return s as unknown as WebSocket;
+        },
+      },
+    });
+    const el = document.createElement('scion-page-voice') as ScionPageVoice;
+    el.controller = ctrl;
+    document.body.appendChild(el);
+    cleanups.push(() => {
+      el.remove();
+      ctrl.destroyForTests();
+    });
+    const connect1 = ctrl.connect();
+    const s1 = sockets[0]!;
+    s1.ready();
+    await connect1;
+    await el.updateComplete;
+
+    const bodyA = 'Exact reply A verbatim.';
+    const bodyB = 'Exact reply B verbatim.';
+    const bodyC = 'Exact reply C verbatim.';
+    for (const [id, body, seq] of [
+      ['msg_a', bodyA, 1],
+      ['msg_b', bodyB, 2],
+      ['msg_c', bodyC, 3],
+    ] as const) {
+      s1.receive({
+        type: 'reply.card',
+        message_id: id,
+        sender: 'designer',
+        project: 'alpha',
+        summary: body,
+        arrival_seq: seq,
+        playback_state: 'completed',
+      });
+    }
+
+    // 1. Overlapping exact reads: pb_A plays for utt_a; utt_b arrives WITHOUT playback_id while pb_A is active;
+    //    utt_c arrives WITH playback_id: pb_C while pb_A is still active.
+    s1.receive({
+      type: 'playback.start',
+      playback_id: 'pb_A',
+      stream_id: 1,
+      generation: 1,
+      kind: 'clarification',
+      audio: defaultAudioFormat(),
+      start_seq: 1,
+    });
+    s1.receive({
+      type: 'answer.source',
+      utterance_id: 'utt_a',
+      state: 'verified',
+      answer_kind: 'recall',
+      as_of: '2026-12-22T22:41:00Z',
+      sources: [
+        {
+          ref: 's_a',
+          kind: 'reply',
+          label: 'Designer · Alpha',
+          recorded_at: '2026-12-22T22:10:00Z',
+          card_ref: { message_id: 'msg_a', kind: 'reply' },
+        },
+      ],
+    });
+    s1.receive({
+      type: 'caption.update',
+      speaker: 'assistant',
+      span_id: 'sp_a',
+      seq: 1,
+      text: bodyA,
+      final: true,
+      utterance_id: 'utt_a',
+      playback_id: 'pb_A',
+    });
+
+    // utt_b arrives with NO playback_id while pb_A is active -> must NOT bind to pb_A.
+    s1.receive({
+      type: 'answer.source',
+      utterance_id: 'utt_b',
+      state: 'verified',
+      answer_kind: 'recall',
+      as_of: '2026-12-22T22:41:01Z',
+      sources: [
+        {
+          ref: 's_b',
+          kind: 'reply',
+          label: 'Designer · Alpha',
+          recorded_at: '2026-12-22T22:11:00Z',
+          card_ref: { message_id: 'msg_b', kind: 'reply' },
+        },
+      ],
+    });
+    s1.receive({
+      type: 'caption.update',
+      speaker: 'assistant',
+      span_id: 'sp_b',
+      seq: 1,
+      text: bodyB,
+      final: true,
+      utterance_id: 'utt_b',
+    });
+
+    // utt_c arrives caption-BEFORE-answer.source with its own playback_id: pb_C while pb_A is active.
+    s1.receive({
+      type: 'caption.update',
+      speaker: 'assistant',
+      span_id: 'sp_c',
+      seq: 1,
+      text: bodyC,
+      final: true,
+      utterance_id: 'utt_c',
+      playback_id: 'pb_C',
+    });
+    s1.receive({
+      type: 'answer.source',
+      utterance_id: 'utt_c',
+      state: 'verified',
+      answer_kind: 'recall',
+      as_of: '2026-12-22T22:41:02Z',
+      sources: [
+        {
+          ref: 's_c',
+          kind: 'reply',
+          label: 'Designer · Alpha',
+          recorded_at: '2026-12-22T22:12:00Z',
+          card_ref: { message_id: 'msg_c', kind: 'reply' },
+        },
+      ],
+    });
+
+    // Attempt to rebind utt_a to a different playback_id -> must be ignored.
+    s1.receive({
+      type: 'caption.update',
+      speaker: 'assistant',
+      span_id: 'sp_a',
+      seq: 2,
+      text: bodyA,
+      final: true,
+      utterance_id: 'utt_a',
+      playback_id: 'pb_rebind_attempt',
+    });
+    await el.updateComplete;
+
+    const root = el.shadowRoot!;
+    expect(ctrl.getState().utterancePlaybackIds).toEqual({
+      utt_a: 'pb_A',
+      utt_c: 'pb_C',
+    });
+    const cardA = root.querySelector<HTMLElement>('[data-reply-card="msg_a"]')!;
+    const cardB = root.querySelector<HTMLElement>('[data-reply-card="msg_b"]')!;
+    const cardC = root.querySelector<HTMLElement>('[data-reply-card="msg_c"]')!;
+
+    // Only card A is actively playing pb_A.
+    expect(cardA.querySelector('[data-playback-transcript="source"]')?.textContent?.trim()).toBe(
+      'Playing original'
+    );
+    expect(cardA.querySelector('[data-reply-stop-button="msg_a"]')).not.toBeNull();
+    expect(cardB.querySelector('[data-playback-transcript="source"]')?.textContent?.trim()).toBe(
+      'Original transcript'
+    );
+    expect(cardB.querySelector('[data-reply-stop-button="msg_b"]')).toBeNull();
+    expect(cardC.querySelector('[data-playback-transcript="source"]')?.textContent?.trim()).toBe(
+      'Original transcript'
+    );
+    expect(cardC.querySelector('[data-reply-stop-button="msg_c"]')).toBeNull();
+
+    // Calling stopCardPlayback for B (unbound), C (pb_C not active), or unknown id does NOT cancel pb_A.
+    ctrl.stopCardPlayback('msg_b', 'user_stop', { exactReadPlaybackId: null });
+    ctrl.stopCardPlayback('msg_c', 'user_stop', { exactReadPlaybackId: 'pb_C' });
+    ctrl.stopCardPlayback('msg_a', 'user_stop', { exactReadPlaybackId: 'pb_unknown' });
+    expect(ctrl.getState().playbackActive).toBe(true);
+    expect(
+      s1.sent
+        .map((r) => JSON.parse(r) as { type: string })
+        .filter((m) => m.type === 'session.cancel')
+    ).toHaveLength(0);
+
+    // 2. Sequential transition: pb_A ends, pb_C starts -> only card C has "Playing original" + Stop; Stop on C cancels only pb_C.
+    s1.receive({
+      type: 'playback.end',
+      playback_id: 'pb_A',
+      generation: 1,
+      reason: 'generated',
+      last_sent_seq: 0,
+    });
+    s1.receive({
+      type: 'playback.start',
+      playback_id: 'pb_C',
+      stream_id: 2,
+      generation: 2,
+      kind: 'clarification',
+      audio: defaultAudioFormat(),
+      start_seq: 1,
+    });
+    await el.updateComplete;
+
+    expect(cardA.querySelector('[data-playback-transcript="source"]')?.textContent?.trim()).toBe(
+      'Original transcript'
+    );
+    expect(cardA.querySelector('[data-reply-stop-button="msg_a"]')).toBeNull();
+    expect(cardC.querySelector('[data-playback-transcript="source"]')?.textContent?.trim()).toBe(
+      'Playing original'
+    );
+    const stopC = cardC.querySelector<HTMLButtonElement>('[data-reply-stop-button="msg_c"]')!;
+    expect(stopC).not.toBeNull();
+    stopC.click();
+    await el.updateComplete;
+    const cancels1 = s1.sent
+      .map((r) => JSON.parse(r) as { type: string; playback_id?: string })
+      .filter((m) => m.type === 'session.cancel');
+    expect(cancels1).toHaveLength(1);
+    expect(cancels1[0]?.playback_id).toBe('pb_C');
+
+    // 3. Reconnect clears utterancePlaybackIds so reusing pb_A in a new session never binds old utt_a.
+    s1.close();
+    expect(ctrl.getState().utterancePlaybackIds).toEqual({});
+    const connect2 = ctrl.connect();
+    const s2 = sockets[1]!;
+    s2.ready();
+    await connect2;
+    s2.receive({
+      type: 'playback.start',
+      playback_id: 'pb_A',
+      stream_id: 1,
+      generation: 1,
+      kind: 'clarification',
+      audio: defaultAudioFormat(),
+      start_seq: 1,
+    });
+    await el.updateComplete;
+    expect(cardA.querySelector('[data-reply-stop-button="msg_a"]')).toBeNull();
   });
 
   it('gates follow-up focus UI on recall_focus_v1, uses "Use for follow-up" / "Using this reply" + Clear copy, and shows polite refusal notice on focus_unavailable', async () => {
