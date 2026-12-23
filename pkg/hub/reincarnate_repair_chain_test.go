@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
@@ -765,14 +766,25 @@ func (f *repairFixture) assertRefusedByStanding(t *testing.T, old *store.Delegat
 }
 
 // An ancestor has no edge (P has none, P -> T recorded): the chain is broken
-// above its first link, so the standing gate refuses the reincarnate before
-// the repair can run.
-func TestReincarnateByUserMissingAncestorEdgeRefusedByStanding(t *testing.T) {
+// above its first link, so a user's same-role reincarnate passes the standing
+// gate and re-records T's edge from the user (ptone/scion#12572), while an
+// agent caller is still refused with 409.
+func TestReincarnateByUserRepairsMissingAncestorEdge(t *testing.T) {
 	f := newRepairFixture(t)
 	markEdgeBackfillComplete(t, f.s)
 	parent := f.otherAgent(t, "repair-orphan-parent")
 	old := seedFullAgentEdge(t, f.s, store.DelegationPrincipalAgent, parent.ID, f.target)
-	f.assertRefusedByStanding(t, old)
+	require.Equal(t, standingReasonChainBroken, standingReason(f.srv.agentStanding(context.Background(), f.target.ID)))
+
+	// An agent caller is still refused by the standing gate.
+	other := f.otherAgent(t, "repair-orphan-caller")
+	seedFullAgentEdge(t, f.s, store.DelegationPrincipalUser, f.userID, other)
+	f.reincarnateRefused(t, fullRequesterFor(other.ID, f.project.ID), old, http.StatusConflict, "suspended")
+
+	// The user repairs the broken chain.
+	f.reincarnateAs(t, f.session())
+	f.assertReRecordedByUser(t, old.ID)
+	require.NoError(t, f.srv.agentStanding(context.Background(), f.target.ID))
 }
 
 // A fully recorded chain (U -> P -> T, both recorded) keeps T's edge on a
@@ -787,14 +799,246 @@ func TestReincarnateByUserKeepsRecordedChain(t *testing.T) {
 	assertEdgeKept(t, f.s, f.target.ID, old, f.targetEdge(t))
 }
 
-// A looping chain (P -> T and T -> P, both recorded) is refused by the
-// standing gate before the repair can run.
-func TestReincarnateByUserLoopingChainRefusedByStanding(t *testing.T) {
+// A looping chain (P -> T and T -> P, both recorded) reports chain_broken:
+// a user's same-role reincarnate breaks the loop by replacing T's edge with
+// a user-rooted edge (ptone/scion#12572), while an agent caller is still
+// refused with 409.
+func TestReincarnateByUserRepairsLoopingChain(t *testing.T) {
 	f := newRepairFixture(t)
 	parent := f.otherAgent(t, "repair-loop-parent")
 	seedFullAgentEdge(t, f.s, store.DelegationPrincipalAgent, f.target.ID, parent)
 	old := seedFullAgentEdge(t, f.s, store.DelegationPrincipalAgent, parent.ID, f.target)
-	f.assertRefusedByStanding(t, old)
+	require.Equal(t, standingReasonChainBroken, standingReason(f.srv.agentStanding(context.Background(), f.target.ID)))
+
+	other := f.otherAgent(t, "repair-loop-caller")
+	seedFullAgentEdge(t, f.s, store.DelegationPrincipalUser, f.userID, other)
+	f.reincarnateRefused(t, fullRequesterFor(other.ID, f.project.ID), old, http.StatusConflict, "suspended")
+
+	f.reincarnateAs(t, f.session())
+	f.assertReRecordedByUser(t, old.ID)
+	require.NoError(t, f.srv.agentStanding(context.Background(), f.target.ID))
+}
+
+// ptone/scion#12572: an authorized user with lifecycle + CanDelegate can
+// reincarnate an agent whose creator agent was hard-deleted (chain_broken)
+// to re-root its delegation edge onto the user. Covers owning user,
+// non-owner user with lifecycle + CanDelegate (including ownerMaterialNotice),
+// and hub admin.
+func TestReincarnateByUserRepairsHardDeletedCreator(t *testing.T) {
+	setupBroken := func(t *testing.T) (*repairFixture, *store.DelegationEdge) {
+		t.Helper()
+		f := newRepairFixture(t)
+		ctx := context.Background()
+		parent := f.otherAgent(t, "repair-harddel-parent")
+		seedFullAgentEdge(t, f.s, store.DelegationPrincipalUser, f.userID, parent)
+		old := seedFullAgentEdge(t, f.s, store.DelegationPrincipalAgent, parent.ID, f.target)
+		// Hard-delete the creator agent and deactivate its edges, leaving T
+		// with a recorded edge pointing to a non-existent creator (chain_broken).
+		_, err := f.s.DeactivateDelegationEdgesForDelegate(ctx, store.DelegationPrincipalAgent, parent.ID, store.Deactivation{
+			Cause: store.EdgeDeactivationAgentHardDelete,
+			OpID:  "test-hard-delete",
+		})
+		require.NoError(t, err)
+		require.NoError(t, f.s.DeleteAgent(ctx, parent.ID))
+		require.Equal(t, standingReasonChainBroken, standingReason(f.srv.agentStanding(ctx, f.target.ID)))
+		return f, old
+	}
+
+	t.Run("owning user", func(t *testing.T) {
+		f, old := setupBroken(t)
+		f.reincarnateAs(t, f.session())
+		f.assertReRecordedByUser(t, old.ID)
+		require.NoError(t, f.srv.agentStanding(context.Background(), f.target.ID))
+		_, err := f.srv.AuthorizeAgentToken(context.Background(), mustGetAgent(t, f.s, f.target.ID))
+		require.NoError(t, err, "repaired agent can mint tokens again")
+	})
+
+	t.Run("non-owner user with lifecycle and CanDelegate", func(t *testing.T) {
+		f, old := setupBroken(t)
+		ctx := context.Background()
+		otherID := tid("repair-nonowner-" + t.Name())
+		otherEmail := "nonowner-" + tidSlugSafe(t.Name()) + "@repair.test"
+		createDCUser(t, f.s, otherID, otherEmail, f.project.ID, store.ProjectRoleOwner)
+		otherIdent := NewAuthenticatedUser(otherID, otherEmail, otherEmail, store.UserRoleMember, "web")
+
+		// Dry run carries the ownerMaterialReRecordNotice warning.
+		dryRec := httptest.NewRecorder()
+		f.srv.handleReincarnateAgent(dryRec, reincarnateRequest(t, f.target.ID, otherIdent, ReincarnateAgentRequest{Handoff: "h", DryRun: true}), f.target.ID)
+		require.Equal(t, http.StatusOK, dryRec.Code, dryRec.Body.String())
+		var dryResp ReincarnateAgentResponse
+		require.NoError(t, json.Unmarshal(dryRec.Body.Bytes(), &dryResp))
+		assert.Contains(t, dryResp.Plan.Warnings, ownerMaterialReRecordNoticeText+ownerMaterialReclaimClause)
+
+		f.reincarnateAs(t, otherIdent)
+		got := f.targetEdge(t)
+		assert.NotEqual(t, old.ID, got.ID)
+		assert.Equal(t, store.DelegationPrincipalUser, got.DelegatorType)
+		assert.Equal(t, otherID, got.DelegatorID)
+		assert.Equal(t, store.ProvenanceVersionV1, got.ProvenanceVersion)
+		require.NoError(t, f.srv.agentStanding(ctx, f.target.ID))
+	})
+
+	t.Run("hub admin", func(t *testing.T) {
+		f, old := setupBroken(t)
+		ctx := context.Background()
+		adminID := tid("repair-admin-" + t.Name())
+		adminEmail := "admin-" + tidSlugSafe(t.Name()) + "@repair.test"
+		require.NoError(t, f.s.CreateUser(ctx, &store.User{
+			ID:          adminID,
+			Email:       adminEmail,
+			DisplayName: adminEmail,
+			Role:        store.UserRoleAdmin,
+			Status:      "active",
+		}))
+		superAdminRole, err := f.s.GetRoleDefinitionByName(ctx, store.SystemRoleSuperAdmin, store.RoleScopeSystem)
+		require.NoError(t, err)
+		_, err = f.s.CreateRoleBinding(ctx, &store.RoleBinding{
+			RoleDefinitionID: superAdminRole.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      adminID,
+			ScopeType:        store.RoleScopeSystem,
+			CreatedBy:        store.SystemReconcileCreatedBy,
+		})
+		require.NoError(t, err)
+		adminIdent := NewAuthenticatedUser(adminID, adminEmail, adminEmail, store.UserRoleAdmin, "web")
+
+		f.reincarnateAs(t, adminIdent)
+		got := f.targetEdge(t)
+		assert.NotEqual(t, old.ID, got.ID)
+		assert.Equal(t, store.DelegationPrincipalUser, got.DelegatorType)
+		assert.Equal(t, adminID, got.DelegatorID)
+		assert.Equal(t, store.ProvenanceVersionV1, got.ProvenanceVersion)
+		require.NoError(t, f.srv.agentStanding(ctx, f.target.ID))
+	})
+}
+
+// ptone/scion#12572: a user's same-role reincarnate repairs an agent whose
+// creator was soft-deleted (chain_agent_deleted), both when the creator's
+// edge was deactivated and when the creator's edge is still active.
+func TestReincarnateByUserRepairsSoftDeletedCreator(t *testing.T) {
+	for _, deactivateCreatorEdge := range []bool{true, false} {
+		name := "creator edge active"
+		if deactivateCreatorEdge {
+			name = "creator edge deactivated"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newRepairFixture(t)
+			ctx := context.Background()
+			parent := f.otherAgent(t, "repair-softdel-parent")
+			seedFullAgentEdge(t, f.s, store.DelegationPrincipalUser, f.userID, parent)
+			old := seedFullAgentEdge(t, f.s, store.DelegationPrincipalAgent, parent.ID, f.target)
+			if deactivateCreatorEdge {
+				_, err := f.s.DeactivateDelegationEdgesForDelegate(ctx, store.DelegationPrincipalAgent, parent.ID, store.Deactivation{
+					Cause: store.EdgeDeactivationAgentSoftDelete,
+					OpID:  "test-soft-delete",
+				})
+				require.NoError(t, err)
+			}
+			markAgentSoftDeletedAt(t, ctx, f.s, parent.ID, time.Now())
+			require.Equal(t, standingReasonChainDeleted, standingReason(f.srv.agentStanding(ctx, f.target.ID)))
+
+			f.reincarnateAs(t, f.session())
+			f.assertReRecordedByUser(t, old.ID)
+			require.NoError(t, f.srv.agentStanding(ctx, f.target.ID))
+		})
+	}
+}
+
+// ptone/scion#12572 security controls:
+//   - agent caller or self caller on a chain_broken agent -> STILL 409;
+//   - held agent (even if creator is also deleted) -> STILL 409;
+//   - held ancestor (chain_agent_held) -> STILL 409;
+//   - user without CanDelegate or violating effect/role ceiling -> STILL 403.
+func TestReincarnateBrokenChainControls(t *testing.T) {
+	setupHardDeletedCreator := func(t *testing.T) (*repairFixture, *store.DelegationEdge) {
+		t.Helper()
+		f := newRepairFixture(t)
+		ctx := context.Background()
+		parent := f.otherAgent(t, "repair-ctrl-parent")
+		seedFullAgentEdge(t, f.s, store.DelegationPrincipalUser, f.userID, parent)
+		old := seedFullAgentEdge(t, f.s, store.DelegationPrincipalAgent, parent.ID, f.target)
+		_, err := f.s.DeactivateDelegationEdgesForDelegate(ctx, store.DelegationPrincipalAgent, parent.ID, store.Deactivation{
+			Cause: store.EdgeDeactivationAgentHardDelete,
+			OpID:  "test-hard-delete",
+		})
+		require.NoError(t, err)
+		require.NoError(t, f.s.DeleteAgent(ctx, parent.ID))
+		require.Equal(t, standingReasonChainBroken, standingReason(f.srv.agentStanding(ctx, f.target.ID)))
+		return f, old
+	}
+
+	t.Run("agent caller refused 409", func(t *testing.T) {
+		f, old := setupHardDeletedCreator(t)
+		caller := f.otherAgent(t, "repair-ctrl-agent")
+		seedFullAgentEdge(t, f.s, store.DelegationPrincipalUser, f.userID, caller)
+		f.reincarnateRefused(t, fullRequesterFor(caller.ID, f.project.ID), old, http.StatusConflict, "suspended")
+	})
+
+	t.Run("self caller refused 409", func(t *testing.T) {
+		f, old := setupHardDeletedCreator(t)
+		selfIdent := agentIdentityFor(f.target.ID, f.project.ID, ScopeAgentLifecycle)
+		f.reincarnateRefused(t, selfIdent, old, http.StatusConflict, "suspended")
+	})
+
+	t.Run("held agent with deleted creator refused 409", func(t *testing.T) {
+		f, old := setupHardDeletedCreator(t)
+		ctx := context.Background()
+		_, err := f.s.CreateAgentHolds(ctx, []*store.AgentHold{{
+			AgentID: f.target.ID, ProjectID: f.project.ID, Cause: store.AgentHoldCauseOwnerAccessEnded,
+			RootPrincipalType: store.AgentHoldRootUser, RootPrincipalID: f.userID,
+			Trigger: store.MembershipLossTriggerMemberRemove, ActorKind: "system", ActorID: "hub", CorrelationID: "test",
+		}})
+		require.NoError(t, err)
+		require.Equal(t, standingReasonAgentHeld, standingReason(f.srv.agentStanding(ctx, f.target.ID)))
+		f.assertRefusedByStanding(t, old)
+	})
+
+	t.Run("held ancestor refused 409", func(t *testing.T) {
+		f := newRepairFixture(t)
+		ctx := context.Background()
+		parent := f.otherAgent(t, "repair-ctrl-held-parent")
+		seedFullAgentEdge(t, f.s, store.DelegationPrincipalUser, f.userID, parent)
+		old := seedFullAgentEdge(t, f.s, store.DelegationPrincipalAgent, parent.ID, f.target)
+		_, err := f.s.CreateAgentHolds(ctx, []*store.AgentHold{{
+			AgentID: parent.ID, ProjectID: f.project.ID, Cause: store.AgentHoldCauseOwnerAccessEnded,
+			RootPrincipalType: store.AgentHoldRootUser, RootPrincipalID: f.userID,
+			Trigger: store.MembershipLossTriggerMemberRemove, ActorKind: "system", ActorID: "hub", CorrelationID: "test",
+		}})
+		require.NoError(t, err)
+		require.Equal(t, standingReasonChainHeld, standingReason(f.srv.agentStanding(ctx, f.target.ID)))
+		f.assertRefusedByStanding(t, old)
+	})
+
+	t.Run("soft-deleted and held ancestor refused 409", func(t *testing.T) {
+		f := newRepairFixture(t)
+		ctx := context.Background()
+		parent := f.otherAgent(t, "repair-ctrl-softdel-held-parent")
+		seedFullAgentEdge(t, f.s, store.DelegationPrincipalUser, f.userID, parent)
+		old := seedFullAgentEdge(t, f.s, store.DelegationPrincipalAgent, parent.ID, f.target)
+		_, err := f.s.CreateAgentHolds(ctx, []*store.AgentHold{{
+			AgentID: parent.ID, ProjectID: f.project.ID, Cause: store.AgentHoldCauseOwnerAccessEnded,
+			RootPrincipalType: store.AgentHoldRootUser, RootPrincipalID: f.userID,
+			Trigger: store.MembershipLossTriggerMemberRemove, ActorKind: "system", ActorID: "hub", CorrelationID: "test",
+		}})
+		require.NoError(t, err)
+		markAgentSoftDeletedAt(t, ctx, f.s, parent.ID, time.Now())
+		require.Equal(t, standingReasonChainHeld, standingReason(f.srv.agentStanding(ctx, f.target.ID)))
+		f.assertRefusedByStanding(t, old)
+	})
+
+	t.Run("user without CanDelegate refused 403", func(t *testing.T) {
+		f, old := setupHardDeletedCreator(t)
+		uat := NewScopedUserIdentity(f.session().(*AuthenticatedUser), f.project.ID,
+			[]string{"agent:lifecycle"})
+		f.reincarnateRefused(t, uat, old, http.StatusForbidden, "Cannot delegate agent authority")
+	})
+
+	t.Run("user violating role ceiling refused 403", func(t *testing.T) {
+		f, old := setupHardDeletedCreator(t)
+		uat := NewScopedUserIdentity(f.session().(*AuthenticatedUser), f.project.ID,
+			[]string{"agent:lifecycle", "agent:create"})
+		f.reincarnateRefused(t, uat, old, http.StatusForbidden, "do not cover the agent's role")
+	})
 }
 
 // A self or agent-requester same-role reincarnate keeps the edge whether
@@ -864,9 +1108,9 @@ func TestReincarnateByUserChainLookupFault503(t *testing.T) {
 	assertNothingClaimed(t, f.s, target, old)
 }
 
-// The mint's denial for the agent's own missing edge names a user's
-// reincarnate beside a direct recreate; every other structural cause names a
-// direct recreate only.
+// The mint's denial for a missing own edge or broken/inconsistent chain
+// names a user's reincarnate beside a direct recreate; source-not-allowed
+// keeps its dedicated message.
 func TestAgentTokenDenialMessages(t *testing.T) {
 	own := agentTokenDenialMessage(DenyCauseCeilingOrphaned, true)
 	assert.Equal(t, agentTokenOwnEdgeMissingMessage, own)
@@ -875,8 +1119,8 @@ func TestAgentTokenDenialMessages(t *testing.T) {
 	for _, cause := range []DenyCause{DenyCauseCeilingOrphaned, DenyCauseCeilingUnrecorded, DenyCauseCeilingError, ""} {
 		msg := agentTokenDenialMessage(cause, false)
 		assert.Contains(t, msg, "delegation record is missing or inconsistent", "cause %q", cause)
+		assert.Contains(t, msg, "reincarnate this agent", "cause %q", cause)
 		assert.Contains(t, msg, "recreate it directly", "cause %q", cause)
-		assert.NotContains(t, msg, "reincarnate", "cause %q: recreate only", cause)
 	}
 	src := agentTokenDenialMessage(DenyCauseCeilingSourceNotAllowed, true)
 	assert.Equal(t, "The agent's delegation record names a source that is not accepted on this server", src)
@@ -884,7 +1128,8 @@ func TestAgentTokenDenialMessages(t *testing.T) {
 
 // A mint for an agent with no edge of its own (after the edge backfill) is
 // denied with the own-edge message; a mint for an agent whose parent has no
-// edge is denied with the recreate-only message.
+// edge is denied with the missing-or-inconsistent message (both mention user
+// reincarnate alongside recreate).
 func TestAgentTokenMintOwnEdgeMissingMessage(t *testing.T) {
 	mint := func(t *testing.T, f *repairFixture) (*agentTokenIssueError, *httptest.ResponseRecorder) {
 		t.Helper()

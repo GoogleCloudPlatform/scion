@@ -128,7 +128,7 @@ func TestAdminResetAuthAll_DeletedCreator(t *testing.T) {
 			require.Len(t, body.Succeeded, 1, raw)
 			assert.Equal(t, ok.ID, body.Succeeded[0].ID)
 			requireCreatorMissingEntry(t, body, raw, child, parent.ID, 1,
-				fmt.Sprintf("creator agent %s no longer has an active delegation in this project; recreate this agent", parent.ID))
+				fmt.Sprintf("creator agent %s no longer has an active delegation in this project; reincarnate or recreate this agent", parent.ID))
 			assertIssueDeniedAudit(t, f.store, child.ID, mintSiteResetAuth, string(DenyCauseCeilingOrphaned))
 		})
 	}
@@ -166,7 +166,7 @@ func TestAdminResetAuthAll_CreatorInOtherProject(t *testing.T) {
 	assert.Equal(t, 1, body.Total)
 	assert.Empty(t, body.Succeeded, raw)
 	requireCreatorMissingEntry(t, body, raw, child, parent.ID, 1,
-		fmt.Sprintf("creator agent %s no longer has an active delegation in this project; recreate this agent", parent.ID))
+		fmt.Sprintf("creator agent %s no longer has an active delegation in this project; reincarnate or recreate this agent", parent.ID))
 }
 
 // A missing edge two hops up names that agent as an ancestor, with its
@@ -187,7 +187,7 @@ func TestAdminResetAuthAll_AncestorMissing(t *testing.T) {
 	body, raw := postResetAuthAll(t, f.srv)
 
 	requireCreatorMissingEntry(t, body, raw, child, root.ID, 2,
-		fmt.Sprintf("ancestor agent %s (2 levels up the creator chain) no longer has an active delegation in this project; recreate this agent", root.ID))
+		fmt.Sprintf("ancestor agent %s (2 levels up the creator chain) no longer has an active delegation in this project; reincarnate or recreate this agent", root.ID))
 }
 
 // The agent's own missing edge and any other structural chain outcome (here

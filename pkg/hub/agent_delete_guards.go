@@ -227,29 +227,55 @@ func (s *Server) startGate(ctx context.Context, a *store.Agent, entry startEntry
 	// Step 1c: the agent must be in good standing (ptone/scion#3433): not
 	// held, its upward chain live and not held, and its root user active
 	// and admitted to the project. Restore is a soft-delete reversal and
-	// is not refused here; a start that follows it is. Lookup faults
-	// refuse.
+	// is not refused here; a start that follows it is. User-initiated
+	// reincarnate is also admitted when the standing denial is solely a
+	// broken or deleted ancestor chain (chain_broken / chain_agent_deleted),
+	// so an authorized user can re-root the agent onto a user-rooted edge
+	// (ptone/scion#12572). Lookup faults refuse.
 	if entry != startEntryRestore {
 		allowDeleted := entry == startEntryReincarnate || entry == startEntryCreateExisting
 		if err := s.evaluateStoredAgentStanding(ctx, a.ID, allowDeleted); err != nil {
-			if !errors.Is(err, authz.ErrAgentNotInStanding) && requestEnded(ctx, err) {
-				s.agentLifecycleLog.Info("start gate: the request ended before the standing check",
-					"agent_id", a.ID, "entry", string(entry), "error", err)
-				return requestEndedRefusal()
-			}
-			if !errors.Is(err, authz.ErrAgentNotInStanding) {
-				s.agentLifecycleLog.Error("start gate: standing check failed",
-					"agent_id", a.ID, "entry", string(entry), "error", err)
-			} else {
-				s.agentLifecycleLog.Info("start gate: agent not in good standing",
+			if entry == startEntryReincarnate && GetUserIdentityFromContext(ctx) != nil && reincarnateRepairableStanding(err) {
+				s.agentLifecycleLog.Info("start gate: allowing user reincarnate to repair broken delegation chain",
 					"agent_id", a.ID, "entry", string(entry), "reason", standingReason(err))
+			} else {
+				if !errors.Is(err, authz.ErrAgentNotInStanding) && requestEnded(ctx, err) {
+					s.agentLifecycleLog.Info("start gate: the request ended before the standing check",
+						"agent_id", a.ID, "entry", string(entry), "error", err)
+					return requestEndedRefusal()
+				}
+				if !errors.Is(err, authz.ErrAgentNotInStanding) {
+					s.agentLifecycleLog.Error("start gate: standing check failed",
+						"agent_id", a.ID, "entry", string(entry), "error", err)
+				} else {
+					s.agentLifecycleLog.Info("start gate: agent not in good standing",
+						"agent_id", a.ID, "entry", string(entry), "reason", standingReason(err))
+				}
+				return standingStartRefusal(a.ID, err)
 			}
-			return standingStartRefusal(a.ID, err)
 		}
 	}
 
 	// Steps 2-3: incomplete create, then in flight.
 	return launchStartRefusal(a, time.Now())
+}
+
+// reincarnateRepairableStanding reports whether err is a standing policy
+// denial that a user-initiated reincarnate can repair by replacing the
+// agent's delegation edge with a user-rooted edge: a broken ancestor chain
+// or a soft-deleted ancestor agent. Direct holds (agent_held), held
+// ancestors (chain_agent_held), missing agent/project, root admission
+// denials, and lookup faults are never repairable here.
+func reincarnateRepairableStanding(err error) bool {
+	if !errors.Is(err, authz.ErrAgentNotInStanding) {
+		return false
+	}
+	switch standingReason(err) {
+	case standingReasonChainBroken, standingReasonChainDeleted:
+		return true
+	default:
+		return false
+	}
 }
 
 // agentDeletedRefusal is the 409 answer to starting or waking a

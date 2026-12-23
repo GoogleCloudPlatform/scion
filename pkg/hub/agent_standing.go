@@ -413,15 +413,15 @@ func (s *Server) resolveChainRoot(ctx context.Context, st store.Store, agent *st
 		}
 		visited[current.ID] = true
 		if checkChain && current.ID != agent.ID {
-			if !current.DeletedAt.IsZero() {
-				return "", denyStanding(standingReasonChainDeleted, agent.ID, "")
-			}
 			held, err := st.HasActiveAgentHold(ctx, current.ID)
 			if err != nil {
 				return "", fmt.Errorf("agent standing: chain hold lookup: %w", err)
 			}
 			if held {
 				return "", denyStanding(standingReasonChainHeld, agent.ID, "")
+			}
+			if !current.DeletedAt.IsZero() {
+				return "", denyStanding(standingReasonChainDeleted, agent.ID, "")
 			}
 		}
 

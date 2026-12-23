@@ -1388,27 +1388,28 @@ func (s *Server) runtimeReadReRecordNotice(ctx context.Context, agent *store.Age
 }
 
 // reincarnateChainUnrecorded reports whether a user's same-role reincarnate
-// of agent re-records its edge. It does when the agent's own edge is missing
-// or is an unrecorded hop (hopUnrecorded: provenance version 0, an
-// uninterpretable version, the unrecorded ceiling kind, or the migration
-// sentinel), whatever lies above it: the user-rooted edge replaces the whole
-// chain, and CanDelegate and the user's ceiling, checked before this, still
-// bound it. Otherwise it does when the chain walk (chainEffectCeilingWalk)
-// counts an unrecorded hop further up: on a chain that folds, any unrecorded
-// hop; on a chain that stops with a structural error (for example a hop with
-// local development provenance on a server without dev auth), an unrecorded
-// hop below the hop where it stopped, or that hop itself when its ceiling
-// kind is unknown and its provenance version is not understood
-// (unrecordedBelow). Those are the chains whose agent a
-// permission requiring recorded provenance denies with ceiling_unrecorded,
-// as the check walks up from the agent and stops at the first unrecorded
-// hop. A fully recorded chain, and a chain whose only problem above a
-// recorded own edge is structural with no unrecorded hop below it, report
-// false, so the edge is kept; only a recreate replaces such a chain. More
-// than one active edge of its own also reports false, but that branch is
-// defensive: the agent standing gate (startGate, resolveChainRoot) runs
-// first and already refuses (409) such an agent, and one whose chain has a
-// missing ancestor edge or a loop. Only a lookup fault is an error.
+// of agent re-records its edge. It does when:
+//   - the agent's own edge is missing, duplicated, or is an unrecorded hop
+//     (hopUnrecorded: provenance version 0, an uninterpretable version, the
+//     unrecorded ceiling kind, or the migration sentinel), whatever lies
+//     above it: the user-rooted edge replaces the whole chain, and
+//     CanDelegate and the user's ceiling, checked before this, still bound it;
+//   - the chain walk (chainEffectCeilingWalk) finds a missing ancestor edge
+//     (*authz.AncestorEdgeMissingError) or counts an unrecorded hop further
+//     up: on a chain that folds, any unrecorded hop; on a chain that stops
+//     with a structural error (for example a hop with local development
+//     provenance on a server without dev auth), an unrecorded hop below the
+//     hop where it stopped, or that hop itself when its ceiling kind is
+//     unknown and its provenance version is not understood (unrecordedBelow);
+//   - the upward chain resolution (resolveChainRoot) reports a broken or
+//     deleted ancestor chain (chain_broken / chain_agent_deleted,
+//     ptone/scion#12572), including a soft-deleted creator whose edge is
+//     still active or a looping chain.
+//
+// A fully recorded chain, and a chain whose only problem above a recorded
+// own edge is a non-broken structural error (such as dev_local provenance on
+// a server without dev auth) with no unrecorded hop below it, report false,
+// so the edge is kept. Only a lookup fault is an error.
 func (s *Server) reincarnateChainUnrecorded(ctx context.Context, agent *store.Agent) (bool, error) {
 	own, err := s.authzService.ActiveProjectEdges(ctx, agent.ID, agent.ProjectID)
 	if err != nil {
@@ -1418,19 +1419,37 @@ func (s *Server) reincarnateChainUnrecorded(ctx context.Context, agent *store.Ag
 	case len(own) == 0:
 		return true, nil
 	case len(own) > 1:
-		// Defensive: unreachable behind the standing gate.
-		return false, nil
+		return true, nil
 	case hopUnrecorded(own[0]):
 		return true, nil
 	}
 	chain, unrecordedBelow, err := s.authzService.ChainEffectCeilingWalk(ctx, agent)
 	if err != nil {
+		var ancestorErr *ancestorEdgeMissingError
+		if errors.As(err, &ancestorErr) {
+			return true, nil
+		}
 		if isStructuralProvenanceError(err) {
-			return unrecordedBelow > 0, nil
+			if unrecordedBelow > 0 {
+				return true, nil
+			}
+		} else {
+			return false, err
+		}
+	} else if chain.UnrecordedHops > 0 {
+		return true, nil
+	}
+	if _, err := s.resolveChainRoot(ctx, s.store, agent, true); err != nil {
+		if reincarnateRepairableStanding(err) {
+			return true, nil
+		}
+		var denial *standingDenial
+		if errors.As(err, &denial) {
+			return false, nil
 		}
 		return false, err
 	}
-	return chain.UnrecordedHops > 0, nil
+	return false, nil
 }
 
 // requesterDescendsFrom reports whether the requesting agent descends from
