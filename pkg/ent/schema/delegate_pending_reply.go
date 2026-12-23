@@ -77,6 +77,16 @@ func (DelegatePendingReply) Fields() []ent.Field {
 		field.String("recap_outcome").
 			Optional().
 			Nillable(),
+		field.Time("first_completed_at").
+			Optional().
+			Nillable(),
+		field.Time("voice_history_cleared_at").
+			Optional().
+			Nillable(),
+		field.Int64("created_revision").
+			Default(0),
+		field.Int64("updated_revision").
+			Default(0),
 	}
 }
 
@@ -84,6 +94,7 @@ func (DelegatePendingReply) Fields() []ent.Field {
 func (DelegatePendingReply) Indexes() []ent.Index {
 	return []ent.Index{
 		index.Fields("delegate_id", "state", "created_at"),
+		index.Fields("delegate_id", "voice_history_cleared_at", "created_at"),
 		index.Fields("owner_user_id", "state"),
 		index.Fields("conversation_id"),
 	}

@@ -48,6 +48,8 @@ func (PersonalDelegate) Fields() []ent.Field {
 			Default("Live Agent"),
 		field.JSON("config", map[string]string{}).
 			Optional(),
+		field.Int64("reply_state_revision").
+			Default(0),
 		field.Time("created_at").
 			Default(time.Now).
 			Immutable(),

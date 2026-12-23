@@ -27,6 +27,8 @@ type PersonalDelegate struct {
 	DisplayName string `json:"display_name,omitempty"`
 	// Config holds the value of the "config" field.
 	Config map[string]string `json:"config,omitempty"`
+	// ReplyStateRevision holds the value of the "reply_state_revision" field.
+	ReplyStateRevision int64 `json:"reply_state_revision,omitempty"`
 	// CreatedAt holds the value of the "created_at" field.
 	CreatedAt time.Time `json:"created_at,omitempty"`
 	// UpdatedAt holds the value of the "updated_at" field.
@@ -41,6 +43,8 @@ func (*PersonalDelegate) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case personaldelegate.FieldConfig:
 			values[i] = new([]byte)
+		case personaldelegate.FieldReplyStateRevision:
+			values[i] = new(sql.NullInt64)
 		case personaldelegate.FieldKind, personaldelegate.FieldDisplayName:
 			values[i] = new(sql.NullString)
 		case personaldelegate.FieldCreatedAt, personaldelegate.FieldUpdatedAt:
@@ -93,6 +97,12 @@ func (_m *PersonalDelegate) assignValues(columns []string, values []any) error {
 				if err := json.Unmarshal(*value, &_m.Config); err != nil {
 					return fmt.Errorf("unmarshal field config: %w", err)
 				}
+			}
+		case personaldelegate.FieldReplyStateRevision:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field reply_state_revision", values[i])
+			} else if value.Valid {
+				_m.ReplyStateRevision = value.Int64
 			}
 		case personaldelegate.FieldCreatedAt:
 			if value, ok := values[i].(*sql.NullTime); !ok {
@@ -153,6 +163,9 @@ func (_m *PersonalDelegate) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("config=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Config))
+	builder.WriteString(", ")
+	builder.WriteString("reply_state_revision=")
+	builder.WriteString(fmt.Sprintf("%v", _m.ReplyStateRevision))
 	builder.WriteString(", ")
 	builder.WriteString("created_at=")
 	builder.WriteString(_m.CreatedAt.Format(time.ANSIC))

@@ -49,30 +49,35 @@ func entPersonalDelegateToStore(e *ent.PersonalDelegate) *store.PersonalDelegate
 		cfg = maps.Clone(e.Config)
 	}
 	return &store.PersonalDelegate{
-		ID:          e.ID.String(),
-		OwnerUserID: e.OwnerUserID.String(),
-		Kind:        string(e.Kind),
-		DisplayName: e.DisplayName,
-		Config:      cfg,
-		CreatedAt:   e.CreatedAt,
-		UpdatedAt:   e.UpdatedAt,
+		ID:                 e.ID.String(),
+		OwnerUserID:        e.OwnerUserID.String(),
+		Kind:               string(e.Kind),
+		DisplayName:        e.DisplayName,
+		Config:             cfg,
+		ReplyStateRevision: e.ReplyStateRevision,
+		CreatedAt:          e.CreatedAt,
+		UpdatedAt:          e.UpdatedAt,
 	}
 }
 
 func entDelegateReplyToStore(e *ent.DelegatePendingReply) store.DelegatePendingReply {
 	out := store.DelegatePendingReply{
-		ID:              e.ID.String(),
-		DelegateID:      e.DelegateID.String(),
-		OwnerUserID:     e.OwnerUserID.String(),
-		ConversationID:  e.ConversationID.String(),
-		MessageID:       e.MessageID.String(),
-		SenderAgentID:   e.SenderAgentID.String(),
-		SenderAgentSlug: e.SenderAgentSlug,
-		State:           string(e.State),
-		CreatedAt:       e.CreatedAt,
-		PresentedAt:     e.PresentedAt,
-		AcknowledgedAt:  e.AcknowledgedAt,
-		RecappedAt:      e.RecappedAt,
+		ID:                    e.ID.String(),
+		DelegateID:            e.DelegateID.String(),
+		OwnerUserID:           e.OwnerUserID.String(),
+		ConversationID:        e.ConversationID.String(),
+		MessageID:             e.MessageID.String(),
+		SenderAgentID:         e.SenderAgentID.String(),
+		SenderAgentSlug:       e.SenderAgentSlug,
+		State:                 string(e.State),
+		CreatedAt:             e.CreatedAt,
+		PresentedAt:           e.PresentedAt,
+		AcknowledgedAt:        e.AcknowledgedAt,
+		RecappedAt:            e.RecappedAt,
+		FirstCompletedAt:      e.FirstCompletedAt,
+		VoiceHistoryClearedAt: e.VoiceHistoryClearedAt,
+		CreatedRevision:       e.CreatedRevision,
+		UpdatedRevision:       e.UpdatedRevision,
 	}
 	if e.AckReason != nil {
 		out.AckReason = *e.AckReason
@@ -249,6 +254,11 @@ func (s *PersonalDelegateStore) EnqueueDelegateReply(ctx context.Context, reply 
 		}
 	}
 
+	rev, err := bumpDelegateReplyStateRevisionTx(ctx, txClient, delegateUID)
+	if err != nil {
+		return mapError(err)
+	}
+
 	create := txClient.DelegatePendingReply.Create().
 		SetDelegateID(delegateUID).
 		SetOwnerUserID(ownerUID).
@@ -257,7 +267,9 @@ func (s *PersonalDelegateStore) EnqueueDelegateReply(ctx context.Context, reply 
 		SetSenderAgentID(agentUID).
 		SetSenderAgentSlug(reply.SenderAgentSlug).
 		SetState(delegatependingreply.StatePending).
-		SetCreatedAt(now)
+		SetCreatedAt(now).
+		SetCreatedRevision(rev).
+		SetUpdatedRevision(rev)
 
 	if reply.ID != "" {
 		uid, err := parseUUID(reply.ID)
@@ -286,7 +298,27 @@ func (s *PersonalDelegateStore) EnqueueDelegateReply(ctx context.Context, reply 
 	reply.ID = created.ID.String()
 	reply.State = string(created.State)
 	reply.CreatedAt = created.CreatedAt
+	reply.CreatedRevision = created.CreatedRevision
+	reply.UpdatedRevision = created.UpdatedRevision
 	return nil
+}
+
+func bumpDelegateReplyStateRevisionTx(ctx context.Context, txClient *ent.Client, delegateUID uuid.UUID) (int64, error) {
+	updated, err := txClient.PersonalDelegate.UpdateOneID(delegateUID).
+		AddReplyStateRevision(1).
+		Save(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return updated.ReplyStateRevision, nil
+}
+
+func readDelegateReplyStateRevision(ctx context.Context, client *ent.Client, delegateUID uuid.UUID) (int64, error) {
+	del, err := client.PersonalDelegate.Get(ctx, delegateUID)
+	if err != nil {
+		return 0, err
+	}
+	return del.ReplyStateRevision, nil
 }
 
 // SweepDelegateReplies expires active (pending or presented) replies older than
@@ -388,8 +420,10 @@ func (s *PersonalDelegateStore) ListDelegatePendingReplies(ctx context.Context, 
 	return out, nil
 }
 
-// ListDelegateCompletedReplies returns settled replies for delegateID with
-// state == "acknowledged" and explicit ack_reason == "completed" created at or
+// ListDelegateCompletedReplies returns settled replies for delegateID that
+// have been completed (first_completed_at IS NOT NULL or legacy
+// state == "acknowledged" and ack_reason == "completed") and have not been
+// cleared from Voice history (voice_history_cleared_at IS NULL), created at or
 // after since, ordered newest first (created_at DESC, id DESC).
 func (s *PersonalDelegateStore) ListDelegateCompletedReplies(ctx context.Context, delegateID string, since time.Time, limit int) ([]store.DelegatePendingReply, error) {
 	delegateUID, err := parseUUID(delegateID)
@@ -402,8 +436,14 @@ func (s *PersonalDelegateStore) ListDelegateCompletedReplies(ctx context.Context
 	q := s.client.DelegatePendingReply.Query().
 		Where(
 			delegatependingreply.DelegateIDEQ(delegateUID),
-			delegatependingreply.StateEQ(delegatependingreply.StateAcknowledged),
-			delegatependingreply.AckReasonEQ(store.DelegateReplyAckReasonCompleted),
+			delegatependingreply.VoiceHistoryClearedAtIsNil(),
+			delegatependingreply.Or(
+				delegatependingreply.FirstCompletedAtNotNil(),
+				delegatependingreply.And(
+					delegatependingreply.StateEQ(delegatependingreply.StateAcknowledged),
+					delegatependingreply.AckReasonEQ(store.DelegateReplyAckReasonCompleted),
+				),
+			),
 		)
 	if !since.IsZero() {
 		q = q.Where(delegatependingreply.CreatedAtGTE(since.UTC().Truncate(time.Microsecond)))
@@ -508,99 +548,603 @@ func (s *PersonalDelegateStore) MarkDelegateReplyPresented(ctx context.Context, 
 
 // AckDelegateReply transitions a pending or presented reply to acknowledged
 // with an optional ack_reason ("completed" or "dismissed").
-// Dismissal always wins even when the reply was already acknowledged as
-// completed; completed never overwrites dismissed; revoked rows are never
+// First completion (first_completed_at / completed) is never overwritten by
+// dismissal; completed never overwrites dismissed; revoked rows are never
 // overwritten and return store.ErrNotFound.
 func (s *PersonalDelegateStore) AckDelegateReply(ctx context.Context, replyID string, at time.Time, reason string) error {
+	_, err := s.AckDelegateReplyWithResult(ctx, replyID, at, reason)
+	return err
+}
+
+// AckDelegateReplyWithResult transitions a pending or presented reply to
+// acknowledged and returns the resulting outcome, first_completed_at, and
+// monotonic delegate reply_state_revision.
+func (s *PersonalDelegateStore) AckDelegateReplyWithResult(ctx context.Context, replyID string, at time.Time, reason string) (*store.DelegateReplyAckResult, error) {
 	uid, err := parseUUID(replyID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if reason != "" && reason != store.DelegateReplyAckReasonCompleted && reason != store.DelegateReplyAckReasonDismissed {
-		return fmt.Errorf("invalid ack reason %q: %w", reason, store.ErrInvalidInput)
+		return nil, fmt.Errorf("invalid ack reason %q: %w", reason, store.ErrInvalidInput)
 	}
 	if at.IsZero() {
 		at = time.Now().UTC()
 	}
 	at = at.UTC().Truncate(time.Microsecond)
 
-	// Conditional updates avoid TOCTOU races between concurrent completed and
-	// dismissed acks and guarantee revoked rows are never modified.
-	updNoPresented := s.client.DelegatePendingReply.Update().
-		Where(
-			delegatependingreply.IDEQ(uid),
-			delegatependingreply.StateIn(
-				delegatependingreply.StatePending,
-				delegatependingreply.StatePresented,
-			),
-			delegatependingreply.PresentedAtIsNil(),
-		).
-		SetState(delegatependingreply.StateAcknowledged).
-		SetPresentedAt(at).
-		SetAcknowledgedAt(at)
-	if reason != "" {
-		updNoPresented.SetAckReason(reason)
-	}
-	n, err := updNoPresented.Save(ctx)
-	if err != nil {
-		return mapError(err)
-	}
-	if n > 0 {
-		return nil
+	var (
+		txClient *ent.Client
+		tx       *ent.Tx
+		ownTx    bool
+	)
+	tx, txErr := s.client.Tx(ctx)
+	if errors.Is(txErr, ent.ErrTxStarted) {
+		txClient = s.client
+	} else if txErr != nil {
+		return nil, mapError(txErr)
+	} else {
+		txClient = tx.Client()
+		ownTx = true
+		defer func() { _ = tx.Rollback() }()
 	}
 
-	updWithPresented := s.client.DelegatePendingReply.Update().
-		Where(
-			delegatependingreply.IDEQ(uid),
-			delegatependingreply.StateIn(
-				delegatependingreply.StatePending,
-				delegatependingreply.StatePresented,
-			),
-		).
-		SetState(delegatependingreply.StateAcknowledged).
-		SetAcknowledgedAt(at)
-	if reason != "" {
-		updWithPresented.SetAckReason(reason)
-	}
-	n, err = updWithPresented.Save(ctx)
+	e, err := txClient.DelegatePendingReply.Get(ctx, uid)
 	if err != nil {
-		return mapError(err)
+		return nil, mapError(err)
 	}
-	if n > 0 {
-		return nil
+	if e.State == delegatependingreply.StateRevoked {
+		return nil, store.ErrNotFound
 	}
 
-	// Row is not pending/presented. For dismissal, transition an already-
-	// acknowledged row (whether completed, legacy null, or already dismissed)
-	// to ack_reason = "dismissed" without ever touching revoked rows.
-	if reason == store.DelegateReplyAckReasonDismissed {
-		n, err = s.client.DelegatePendingReply.Update().
-			Where(
-				delegatependingreply.IDEQ(uid),
-				delegatependingreply.StateEQ(delegatependingreply.StateAcknowledged),
-			).
-			SetAckReason(store.DelegateReplyAckReasonDismissed).
-			Save(ctx)
-		if err != nil {
-			return mapError(err)
+	nonMutatedResult := func(cur *ent.DelegatePendingReply) (*store.DelegateReplyAckResult, error) {
+		if cur.State == delegatependingreply.StateRevoked {
+			return nil, store.ErrNotFound
 		}
-		if n > 0 {
-			return nil
+		rep := entDelegateReplyToStore(cur)
+		rev, rErr := readDelegateReplyStateRevision(ctx, txClient, cur.DelegateID)
+		if rErr != nil {
+			return nil, mapError(rErr)
 		}
-		return store.ErrNotFound
+		outcome := store.DelegateReplyAckOutcomeAcknowledged
+		if rep.EffectiveFirstCompletedAt() != nil {
+			outcome = store.DelegateReplyAckOutcomeAlreadyCompleted
+		} else if rep.State == store.DelegateReplyStateAcknowledged && rep.AckReason == store.DelegateReplyAckReasonDismissed {
+			outcome = store.DelegateReplyAckOutcomeAlreadyDismissed
+		}
+		return &store.DelegateReplyAckResult{
+			ReplyID:          rep.ID,
+			MessageID:        rep.MessageID,
+			State:            rep.State,
+			Outcome:          outcome,
+			FirstCompletedAt: rep.EffectiveFirstCompletedAt(),
+			Revision:         rev,
+			Mutated:          false,
+		}, nil
 	}
 
-	// For completed or unspecified acks on an already-settled row: idempotent
-	// no-op when already acknowledged (never overwriting "dismissed"), and
-	// ErrNotFound when absent or revoked.
-	e, err := s.client.DelegatePendingReply.Get(ctx, uid)
-	if err != nil {
-		return mapError(err)
+	rep := entDelegateReplyToStore(e)
+	if rep.EffectiveFirstCompletedAt() != nil {
+		return nonMutatedResult(e)
 	}
 	if e.State == delegatependingreply.StateAcknowledged {
-		return nil
+		return nonMutatedResult(e)
 	}
-	return store.ErrNotFound
+
+	// Row is pending or presented and has never been completed.
+	rev, err := bumpDelegateReplyStateRevisionTx(ctx, txClient, e.DelegateID)
+	if err != nil {
+		return nil, mapError(err)
+	}
+
+	var n int
+	switch reason {
+	case store.DelegateReplyAckReasonDismissed:
+		upd := txClient.DelegatePendingReply.Update().
+			Where(
+				delegatependingreply.IDEQ(uid),
+				delegatependingreply.StateIn(
+					delegatependingreply.StatePending,
+					delegatependingreply.StatePresented,
+				),
+				delegatependingreply.FirstCompletedAtIsNil(),
+			).
+			SetState(delegatependingreply.StateAcknowledged).
+			SetAckReason(store.DelegateReplyAckReasonDismissed).
+			SetAcknowledgedAt(at).
+			SetUpdatedRevision(rev)
+		if e.PresentedAt == nil {
+			upd.SetPresentedAt(at)
+		}
+		n, err = upd.Save(ctx)
+	case store.DelegateReplyAckReasonCompleted:
+		upd := txClient.DelegatePendingReply.Update().
+			Where(
+				delegatependingreply.IDEQ(uid),
+				delegatependingreply.StateIn(
+					delegatependingreply.StatePending,
+					delegatependingreply.StatePresented,
+				),
+				delegatependingreply.FirstCompletedAtIsNil(),
+			).
+			SetState(delegatependingreply.StateAcknowledged).
+			SetAckReason(store.DelegateReplyAckReasonCompleted).
+			SetAcknowledgedAt(at).
+			SetFirstCompletedAt(at).
+			SetUpdatedRevision(rev)
+		if e.PresentedAt == nil {
+			upd.SetPresentedAt(at)
+		}
+		n, err = upd.Save(ctx)
+	default:
+		upd := txClient.DelegatePendingReply.Update().
+			Where(
+				delegatependingreply.IDEQ(uid),
+				delegatependingreply.StateIn(
+					delegatependingreply.StatePending,
+					delegatependingreply.StatePresented,
+				),
+			).
+			SetState(delegatependingreply.StateAcknowledged).
+			SetAcknowledgedAt(at).
+			SetUpdatedRevision(rev)
+		if e.PresentedAt == nil {
+			upd.SetPresentedAt(at)
+		}
+		n, err = upd.Save(ctx)
+	}
+	if err != nil {
+		return nil, mapError(err)
+	}
+	if n == 0 {
+		// Concurrent transition settled the row before our conditional UPDATE.
+		// Roll back the revision bump (if ownTx) and read the winning state.
+		cur, gErr := txClient.DelegatePendingReply.Get(ctx, uid)
+		if gErr != nil {
+			return nil, mapError(gErr)
+		}
+		return nonMutatedResult(cur)
+	}
+
+	if ownTx {
+		if err := tx.Commit(); err != nil {
+			return nil, mapError(err)
+		}
+	}
+
+	outcome := store.DelegateReplyAckOutcomeAcknowledged
+	var firstCompleted *time.Time
+	switch reason {
+	case store.DelegateReplyAckReasonCompleted:
+		outcome = store.DelegateReplyAckOutcomeCompleted
+		t := at
+		firstCompleted = &t
+	case store.DelegateReplyAckReasonDismissed:
+		outcome = store.DelegateReplyAckOutcomeDismissed
+	}
+	return &store.DelegateReplyAckResult{
+		ReplyID:          rep.ID,
+		MessageID:        rep.MessageID,
+		State:            store.DelegateReplyStateAcknowledged,
+		Outcome:          outcome,
+		FirstCompletedAt: firstCompleted,
+		Revision:         rev,
+		Mutated:          true,
+	}, nil
+}
+
+func parseUniqueUUIDs(ids []string) ([]uuid.UUID, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	out := make([]uuid.UUID, 0, len(ids))
+	seen := make(map[uuid.UUID]struct{}, len(ids))
+	for _, id := range ids {
+		uid, err := parseUUID(id)
+		if err != nil {
+			return nil, err
+		}
+		if _, dup := seen[uid]; dup {
+			continue
+		}
+		seen[uid] = struct{}{}
+		out = append(out, uid)
+	}
+	return out, nil
+}
+
+// BulkDismissDelegateReplies dismisses authorized pending/presented replies
+// within a snapshot (created_revision <= as_of_revision OR id IN known_reply_ids)
+// or explicit retry set without touching already-completed rows or later arrivals.
+func (s *PersonalDelegateStore) BulkDismissDelegateReplies(ctx context.Context, in store.BulkDismissDelegateRepliesInput) (*store.BulkDismissDelegateRepliesResult, error) {
+	ownerUID, err := parseUUID(in.OwnerUserID)
+	if err != nil {
+		return nil, err
+	}
+	delegateUID, err := parseUUID(in.DelegateID)
+	if err != nil {
+		return nil, err
+	}
+	knownUIDs, err := parseUniqueUUIDs(in.KnownReplyIDs)
+	if err != nil {
+		return nil, err
+	}
+	explicitUIDs, err := parseUniqueUUIDs(in.ExplicitReplyIDs)
+	if err != nil {
+		return nil, err
+	}
+	var allowedUIDs []uuid.UUID
+	hasAllowedFilter := in.AllowedReplyIDs != nil
+	if hasAllowedFilter {
+		allowedUIDs, err = parseUniqueUUIDs(in.AllowedReplyIDs)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	at := in.At
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	at = at.UTC().Truncate(time.Microsecond)
+
+	var (
+		txClient *ent.Client
+		tx       *ent.Tx
+		ownTx    bool
+	)
+	tx, txErr := s.client.Tx(ctx)
+	if errors.Is(txErr, ent.ErrTxStarted) {
+		txClient = s.client
+	} else if txErr != nil {
+		return nil, mapError(txErr)
+	} else {
+		txClient = tx.Client()
+		ownTx = true
+		defer func() { _ = tx.Rollback() }()
+	}
+
+	res := &store.BulkDismissDelegateRepliesResult{
+		DismissedIDs:               []string{},
+		DismissedMessageIDs:        []string{},
+		AlreadyCompletedIDs:        []string{},
+		AlreadyCompletedMessageIDs: []string{},
+		AlreadyDismissedIDs:        []string{},
+	}
+
+	if hasAllowedFilter && len(allowedUIDs) == 0 {
+		rev, rErr := readDelegateReplyStateRevision(ctx, txClient, delegateUID)
+		if rErr != nil {
+			return nil, mapError(rErr)
+		}
+		res.Revision = rev
+		return res, nil
+	}
+
+	q := txClient.DelegatePendingReply.Query().
+		Where(
+			delegatependingreply.OwnerUserIDEQ(ownerUID),
+			delegatependingreply.DelegateIDEQ(delegateUID),
+		)
+	if hasAllowedFilter {
+		q = q.Where(delegatependingreply.IDIn(allowedUIDs...))
+	}
+	if len(explicitUIDs) > 0 {
+		q = q.Where(delegatependingreply.IDIn(explicitUIDs...))
+	} else {
+		pendingInSnapshot := delegatependingreply.And(
+			delegatependingreply.StateIn(
+				delegatependingreply.StatePending,
+				delegatependingreply.StatePresented,
+			),
+			delegatependingreply.CreatedRevisionLTE(in.AsOfRevision),
+		)
+		if len(knownUIDs) > 0 {
+			q = q.Where(delegatependingreply.Or(
+				pendingInSnapshot,
+				delegatependingreply.IDIn(knownUIDs...),
+			))
+		} else {
+			q = q.Where(pendingInSnapshot)
+		}
+	}
+
+	candidates, err := q.Order(ent.Asc(delegatependingreply.FieldCreatedAt), ent.Asc(delegatependingreply.FieldID)).All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+
+	var (
+		toDismissNoPresented   []uuid.UUID
+		toDismissWithPresented []uuid.UUID
+		toDismissRows          []*ent.DelegatePendingReply
+	)
+	for _, e := range candidates {
+		rep := entDelegateReplyToStore(e)
+		if rep.EffectiveFirstCompletedAt() != nil {
+			res.AlreadyCompletedIDs = append(res.AlreadyCompletedIDs, rep.ID)
+			res.AlreadyCompletedMessageIDs = append(res.AlreadyCompletedMessageIDs, rep.MessageID)
+			continue
+		}
+		if e.State == delegatependingreply.StateAcknowledged && e.AckReason != nil && *e.AckReason == store.DelegateReplyAckReasonDismissed {
+			res.AlreadyDismissedIDs = append(res.AlreadyDismissedIDs, rep.ID)
+			continue
+		}
+		if e.State == delegatependingreply.StatePending || e.State == delegatependingreply.StatePresented {
+			toDismissRows = append(toDismissRows, e)
+			if e.PresentedAt == nil {
+				toDismissNoPresented = append(toDismissNoPresented, e.ID)
+			} else {
+				toDismissWithPresented = append(toDismissWithPresented, e.ID)
+			}
+		}
+	}
+
+	if len(toDismissRows) == 0 {
+		rev, rErr := readDelegateReplyStateRevision(ctx, txClient, delegateUID)
+		if rErr != nil {
+			return nil, mapError(rErr)
+		}
+		res.Revision = rev
+		return res, nil
+	}
+
+	rev, err := bumpDelegateReplyStateRevisionTx(ctx, txClient, delegateUID)
+	if err != nil {
+		return nil, mapError(err)
+	}
+
+	updatedTotal := 0
+	if len(toDismissNoPresented) > 0 {
+		n, uErr := txClient.DelegatePendingReply.Update().
+			Where(
+				delegatependingreply.IDIn(toDismissNoPresented...),
+				delegatependingreply.OwnerUserIDEQ(ownerUID),
+				delegatependingreply.DelegateIDEQ(delegateUID),
+				delegatependingreply.StateIn(
+					delegatependingreply.StatePending,
+					delegatependingreply.StatePresented,
+				),
+				delegatependingreply.FirstCompletedAtIsNil(),
+			).
+			SetState(delegatependingreply.StateAcknowledged).
+			SetAckReason(store.DelegateReplyAckReasonDismissed).
+			SetPresentedAt(at).
+			SetAcknowledgedAt(at).
+			SetUpdatedRevision(rev).
+			Save(ctx)
+		if uErr != nil {
+			return nil, mapError(uErr)
+		}
+		updatedTotal += n
+	}
+	if len(toDismissWithPresented) > 0 {
+		n, uErr := txClient.DelegatePendingReply.Update().
+			Where(
+				delegatependingreply.IDIn(toDismissWithPresented...),
+				delegatependingreply.OwnerUserIDEQ(ownerUID),
+				delegatependingreply.DelegateIDEQ(delegateUID),
+				delegatependingreply.StateIn(
+					delegatependingreply.StatePending,
+					delegatependingreply.StatePresented,
+				),
+				delegatependingreply.FirstCompletedAtIsNil(),
+			).
+			SetState(delegatependingreply.StateAcknowledged).
+			SetAckReason(store.DelegateReplyAckReasonDismissed).
+			SetAcknowledgedAt(at).
+			SetUpdatedRevision(rev).
+			Save(ctx)
+		if uErr != nil {
+			return nil, mapError(uErr)
+		}
+		updatedTotal += n
+	}
+
+	if updatedTotal == len(toDismissRows) {
+		for _, e := range toDismissRows {
+			res.DismissedIDs = append(res.DismissedIDs, e.ID.String())
+			res.DismissedMessageIDs = append(res.DismissedMessageIDs, e.MessageID.String())
+		}
+	} else {
+		// Concurrent race settled one or more rows between SELECT and UPDATE.
+		// Re-read the batch to classify every row accurately.
+		allIDs := make([]uuid.UUID, 0, len(toDismissRows))
+		for _, e := range toDismissRows {
+			allIDs = append(allIDs, e.ID)
+		}
+		reread, rErr := txClient.DelegatePendingReply.Query().
+			Where(delegatependingreply.IDIn(allIDs...)).
+			Order(ent.Asc(delegatependingreply.FieldCreatedAt), ent.Asc(delegatependingreply.FieldID)).
+			All(ctx)
+		if rErr != nil {
+			return nil, mapError(rErr)
+		}
+		for _, e := range reread {
+			rep := entDelegateReplyToStore(e)
+			switch {
+			case rep.EffectiveFirstCompletedAt() != nil:
+				res.AlreadyCompletedIDs = append(res.AlreadyCompletedIDs, rep.ID)
+				res.AlreadyCompletedMessageIDs = append(res.AlreadyCompletedMessageIDs, rep.MessageID)
+			case e.State == delegatependingreply.StateAcknowledged && e.AckReason != nil && *e.AckReason == store.DelegateReplyAckReasonDismissed && e.UpdatedRevision == rev:
+				res.DismissedIDs = append(res.DismissedIDs, rep.ID)
+				res.DismissedMessageIDs = append(res.DismissedMessageIDs, rep.MessageID)
+			case e.State == delegatependingreply.StateAcknowledged && e.AckReason != nil && *e.AckReason == store.DelegateReplyAckReasonDismissed:
+				res.AlreadyDismissedIDs = append(res.AlreadyDismissedIDs, rep.ID)
+			}
+		}
+	}
+
+	if ownTx {
+		if err := tx.Commit(); err != nil {
+			return nil, mapError(err)
+		}
+	}
+	res.Revision = rev
+	return res, nil
+}
+
+// ClearPlayedDelegateReplies hides already-completed replies from Voice history
+// by setting voice_history_cleared_at without modifying messages,
+// first_completed_at, state, ack_reason, or pending/presented rows.
+func (s *PersonalDelegateStore) ClearPlayedDelegateReplies(ctx context.Context, in store.ClearPlayedDelegateRepliesInput) (*store.ClearPlayedDelegateRepliesResult, error) {
+	ownerUID, err := parseUUID(in.OwnerUserID)
+	if err != nil {
+		return nil, err
+	}
+	delegateUID, err := parseUUID(in.DelegateID)
+	if err != nil {
+		return nil, err
+	}
+	knownUIDs, err := parseUniqueUUIDs(in.KnownReplyIDs)
+	if err != nil {
+		return nil, err
+	}
+	explicitUIDs, err := parseUniqueUUIDs(in.ExplicitReplyIDs)
+	if err != nil {
+		return nil, err
+	}
+	var allowedUIDs []uuid.UUID
+	hasAllowedFilter := in.AllowedReplyIDs != nil
+	if hasAllowedFilter {
+		allowedUIDs, err = parseUniqueUUIDs(in.AllowedReplyIDs)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	at := in.At
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	at = at.UTC().Truncate(time.Microsecond)
+
+	var (
+		txClient *ent.Client
+		tx       *ent.Tx
+		ownTx    bool
+	)
+	tx, txErr := s.client.Tx(ctx)
+	if errors.Is(txErr, ent.ErrTxStarted) {
+		txClient = s.client
+	} else if txErr != nil {
+		return nil, mapError(txErr)
+	} else {
+		txClient = tx.Client()
+		ownTx = true
+		defer func() { _ = tx.Rollback() }()
+	}
+
+	res := &store.ClearPlayedDelegateRepliesResult{
+		ClearedIDs:        []string{},
+		ClearedMessageIDs: []string{},
+	}
+
+	if hasAllowedFilter && len(allowedUIDs) == 0 {
+		rev, rErr := readDelegateReplyStateRevision(ctx, txClient, delegateUID)
+		if rErr != nil {
+			return nil, mapError(rErr)
+		}
+		res.Revision = rev
+		return res, nil
+	}
+
+	completedPred := delegatependingreply.Or(
+		delegatependingreply.FirstCompletedAtNotNil(),
+		delegatependingreply.And(
+			delegatependingreply.StateEQ(delegatependingreply.StateAcknowledged),
+			delegatependingreply.AckReasonEQ(store.DelegateReplyAckReasonCompleted),
+		),
+	)
+
+	q := txClient.DelegatePendingReply.Query().
+		Where(
+			delegatependingreply.OwnerUserIDEQ(ownerUID),
+			delegatependingreply.DelegateIDEQ(delegateUID),
+			delegatependingreply.VoiceHistoryClearedAtIsNil(),
+			completedPred,
+		)
+	if hasAllowedFilter {
+		q = q.Where(delegatependingreply.IDIn(allowedUIDs...))
+	}
+	if len(explicitUIDs) > 0 {
+		q = q.Where(delegatependingreply.IDIn(explicitUIDs...))
+	} else if len(knownUIDs) > 0 {
+		q = q.Where(delegatependingreply.Or(
+			delegatependingreply.UpdatedRevisionLTE(in.AsOfRevision),
+			delegatependingreply.IDIn(knownUIDs...),
+		))
+	} else {
+		q = q.Where(delegatependingreply.UpdatedRevisionLTE(in.AsOfRevision))
+	}
+
+	candidates, err := q.Order(ent.Desc(delegatependingreply.FieldCreatedAt), ent.Desc(delegatependingreply.FieldID)).All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	if len(candidates) == 0 {
+		rev, rErr := readDelegateReplyStateRevision(ctx, txClient, delegateUID)
+		if rErr != nil {
+			return nil, mapError(rErr)
+		}
+		res.Revision = rev
+		return res, nil
+	}
+
+	rev, err := bumpDelegateReplyStateRevisionTx(ctx, txClient, delegateUID)
+	if err != nil {
+		return nil, mapError(err)
+	}
+
+	candidateIDs := make([]uuid.UUID, 0, len(candidates))
+	for _, e := range candidates {
+		candidateIDs = append(candidateIDs, e.ID)
+	}
+
+	n, err := txClient.DelegatePendingReply.Update().
+		Where(
+			delegatependingreply.IDIn(candidateIDs...),
+			delegatependingreply.OwnerUserIDEQ(ownerUID),
+			delegatependingreply.DelegateIDEQ(delegateUID),
+			delegatependingreply.VoiceHistoryClearedAtIsNil(),
+			completedPred,
+		).
+		SetVoiceHistoryClearedAt(at).
+		SetUpdatedRevision(rev).
+		Save(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+
+	if n == len(candidates) {
+		for _, e := range candidates {
+			res.ClearedIDs = append(res.ClearedIDs, e.ID.String())
+			res.ClearedMessageIDs = append(res.ClearedMessageIDs, e.MessageID.String())
+		}
+	} else if n > 0 {
+		reread, rErr := txClient.DelegatePendingReply.Query().
+			Where(
+				delegatependingreply.IDIn(candidateIDs...),
+				delegatependingreply.UpdatedRevisionEQ(rev),
+				delegatependingreply.VoiceHistoryClearedAtNotNil(),
+			).
+			Order(ent.Desc(delegatependingreply.FieldCreatedAt), ent.Desc(delegatependingreply.FieldID)).
+			All(ctx)
+		if rErr != nil {
+			return nil, mapError(rErr)
+		}
+		for _, e := range reread {
+			res.ClearedIDs = append(res.ClearedIDs, e.ID.String())
+			res.ClearedMessageIDs = append(res.ClearedMessageIDs, e.MessageID.String())
+		}
+	}
+
+	if ownTx {
+		if err := tx.Commit(); err != nil {
+			return nil, mapError(err)
+		}
+	}
+	res.Revision = rev
+	return res, nil
 }
 
 // MarkDelegateRepliesRecapped records recapped_at and recap_outcome
@@ -656,11 +1200,41 @@ func (s *PersonalDelegateStore) PurgeDelegateRepliesByOwner(ctx context.Context,
 	if err != nil {
 		return 0, err
 	}
-	n, err := s.client.DelegatePendingReply.Delete().
+	var (
+		txClient *ent.Client
+		tx       *ent.Tx
+		ownTx    bool
+	)
+	tx, txErr := s.client.Tx(ctx)
+	if errors.Is(txErr, ent.ErrTxStarted) {
+		txClient = s.client
+	} else if txErr != nil {
+		return 0, mapError(txErr)
+	} else {
+		txClient = tx.Client()
+		ownTx = true
+		defer func() { _ = tx.Rollback() }()
+	}
+
+	n, err := txClient.DelegatePendingReply.Delete().
 		Where(delegatependingreply.OwnerUserIDEQ(ownerUID)).
 		Exec(ctx)
 	if err != nil {
 		return 0, mapError(err)
+	}
+	if n > 0 {
+		if del, gErr := txClient.PersonalDelegate.Query().
+			Where(personaldelegate.OwnerUserIDEQ(ownerUID)).
+			Only(ctx); gErr == nil && del != nil {
+			if _, bErr := bumpDelegateReplyStateRevisionTx(ctx, txClient, del.ID); bErr != nil {
+				return 0, mapError(bErr)
+			}
+		}
+	}
+	if ownTx {
+		if err := tx.Commit(); err != nil {
+			return 0, mapError(err)
+		}
 	}
 	return n, nil
 }

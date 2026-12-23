@@ -23,6 +23,10 @@ func (r *ReadOnlyStore) AckDelegateReply(_ context.Context, _ string, _ time.Tim
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) AckDelegateReplyWithResult(_ context.Context, _ string, _ time.Time, _ string) (*store.DelegateReplyAckResult, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) AcknowledgeAllNotifications(_ context.Context, _ string, _ string) error {
 	return ErrReadOnly
 }
@@ -179,6 +183,10 @@ func (r *ReadOnlyStore) BulkAddAllowListEntries(_ context.Context, _ []*store.Al
 	return 0, 0, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) BulkDismissDelegateReplies(_ context.Context, _ store.BulkDismissDelegateRepliesInput) (*store.BulkDismissDelegateRepliesResult, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) BumpPricingConfigRevision(_ context.Context) (int64, error) {
 	return 0, ErrReadOnly
 }
@@ -312,6 +320,10 @@ func (r *ReadOnlyStore) ClearCommandRunOutcomeDelivery(_ context.Context, _ stri
 
 func (r *ReadOnlyStore) ClearIdleSuspendClaim(_ context.Context, _ string) error {
 	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) ClearPlayedDelegateReplies(_ context.Context, _ store.ClearPlayedDelegateRepliesInput) (*store.ClearPlayedDelegateRepliesResult, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) ClearProjectGitHubExtraReposRemoved(_ context.Context, _ string, _ []string) (int, error) {

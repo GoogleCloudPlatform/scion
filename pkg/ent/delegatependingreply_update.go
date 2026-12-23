@@ -183,6 +183,88 @@ func (_u *DelegatePendingReplyUpdate) ClearRecapOutcome() *DelegatePendingReplyU
 	return _u
 }
 
+// SetFirstCompletedAt sets the "first_completed_at" field.
+func (_u *DelegatePendingReplyUpdate) SetFirstCompletedAt(v time.Time) *DelegatePendingReplyUpdate {
+	_u.mutation.SetFirstCompletedAt(v)
+	return _u
+}
+
+// SetNillableFirstCompletedAt sets the "first_completed_at" field if the given value is not nil.
+func (_u *DelegatePendingReplyUpdate) SetNillableFirstCompletedAt(v *time.Time) *DelegatePendingReplyUpdate {
+	if v != nil {
+		_u.SetFirstCompletedAt(*v)
+	}
+	return _u
+}
+
+// ClearFirstCompletedAt clears the value of the "first_completed_at" field.
+func (_u *DelegatePendingReplyUpdate) ClearFirstCompletedAt() *DelegatePendingReplyUpdate {
+	_u.mutation.ClearFirstCompletedAt()
+	return _u
+}
+
+// SetVoiceHistoryClearedAt sets the "voice_history_cleared_at" field.
+func (_u *DelegatePendingReplyUpdate) SetVoiceHistoryClearedAt(v time.Time) *DelegatePendingReplyUpdate {
+	_u.mutation.SetVoiceHistoryClearedAt(v)
+	return _u
+}
+
+// SetNillableVoiceHistoryClearedAt sets the "voice_history_cleared_at" field if the given value is not nil.
+func (_u *DelegatePendingReplyUpdate) SetNillableVoiceHistoryClearedAt(v *time.Time) *DelegatePendingReplyUpdate {
+	if v != nil {
+		_u.SetVoiceHistoryClearedAt(*v)
+	}
+	return _u
+}
+
+// ClearVoiceHistoryClearedAt clears the value of the "voice_history_cleared_at" field.
+func (_u *DelegatePendingReplyUpdate) ClearVoiceHistoryClearedAt() *DelegatePendingReplyUpdate {
+	_u.mutation.ClearVoiceHistoryClearedAt()
+	return _u
+}
+
+// SetCreatedRevision sets the "created_revision" field.
+func (_u *DelegatePendingReplyUpdate) SetCreatedRevision(v int64) *DelegatePendingReplyUpdate {
+	_u.mutation.ResetCreatedRevision()
+	_u.mutation.SetCreatedRevision(v)
+	return _u
+}
+
+// SetNillableCreatedRevision sets the "created_revision" field if the given value is not nil.
+func (_u *DelegatePendingReplyUpdate) SetNillableCreatedRevision(v *int64) *DelegatePendingReplyUpdate {
+	if v != nil {
+		_u.SetCreatedRevision(*v)
+	}
+	return _u
+}
+
+// AddCreatedRevision adds value to the "created_revision" field.
+func (_u *DelegatePendingReplyUpdate) AddCreatedRevision(v int64) *DelegatePendingReplyUpdate {
+	_u.mutation.AddCreatedRevision(v)
+	return _u
+}
+
+// SetUpdatedRevision sets the "updated_revision" field.
+func (_u *DelegatePendingReplyUpdate) SetUpdatedRevision(v int64) *DelegatePendingReplyUpdate {
+	_u.mutation.ResetUpdatedRevision()
+	_u.mutation.SetUpdatedRevision(v)
+	return _u
+}
+
+// SetNillableUpdatedRevision sets the "updated_revision" field if the given value is not nil.
+func (_u *DelegatePendingReplyUpdate) SetNillableUpdatedRevision(v *int64) *DelegatePendingReplyUpdate {
+	if v != nil {
+		_u.SetUpdatedRevision(*v)
+	}
+	return _u
+}
+
+// AddUpdatedRevision adds value to the "updated_revision" field.
+func (_u *DelegatePendingReplyUpdate) AddUpdatedRevision(v int64) *DelegatePendingReplyUpdate {
+	_u.mutation.AddUpdatedRevision(v)
+	return _u
+}
+
 // Mutation returns the DelegatePendingReplyMutation object of the builder.
 func (_u *DelegatePendingReplyUpdate) Mutation() *DelegatePendingReplyMutation {
 	return _u.mutation
@@ -281,6 +363,30 @@ func (_u *DelegatePendingReplyUpdate) sqlSave(ctx context.Context) (_node int, e
 	}
 	if _u.mutation.RecapOutcomeCleared() {
 		_spec.ClearField(delegatependingreply.FieldRecapOutcome, field.TypeString)
+	}
+	if value, ok := _u.mutation.FirstCompletedAt(); ok {
+		_spec.SetField(delegatependingreply.FieldFirstCompletedAt, field.TypeTime, value)
+	}
+	if _u.mutation.FirstCompletedAtCleared() {
+		_spec.ClearField(delegatependingreply.FieldFirstCompletedAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.VoiceHistoryClearedAt(); ok {
+		_spec.SetField(delegatependingreply.FieldVoiceHistoryClearedAt, field.TypeTime, value)
+	}
+	if _u.mutation.VoiceHistoryClearedAtCleared() {
+		_spec.ClearField(delegatependingreply.FieldVoiceHistoryClearedAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.CreatedRevision(); ok {
+		_spec.SetField(delegatependingreply.FieldCreatedRevision, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCreatedRevision(); ok {
+		_spec.AddField(delegatependingreply.FieldCreatedRevision, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.UpdatedRevision(); ok {
+		_spec.SetField(delegatependingreply.FieldUpdatedRevision, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedUpdatedRevision(); ok {
+		_spec.AddField(delegatependingreply.FieldUpdatedRevision, field.TypeInt64, value)
 	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
@@ -456,6 +562,88 @@ func (_u *DelegatePendingReplyUpdateOne) ClearRecapOutcome() *DelegatePendingRep
 	return _u
 }
 
+// SetFirstCompletedAt sets the "first_completed_at" field.
+func (_u *DelegatePendingReplyUpdateOne) SetFirstCompletedAt(v time.Time) *DelegatePendingReplyUpdateOne {
+	_u.mutation.SetFirstCompletedAt(v)
+	return _u
+}
+
+// SetNillableFirstCompletedAt sets the "first_completed_at" field if the given value is not nil.
+func (_u *DelegatePendingReplyUpdateOne) SetNillableFirstCompletedAt(v *time.Time) *DelegatePendingReplyUpdateOne {
+	if v != nil {
+		_u.SetFirstCompletedAt(*v)
+	}
+	return _u
+}
+
+// ClearFirstCompletedAt clears the value of the "first_completed_at" field.
+func (_u *DelegatePendingReplyUpdateOne) ClearFirstCompletedAt() *DelegatePendingReplyUpdateOne {
+	_u.mutation.ClearFirstCompletedAt()
+	return _u
+}
+
+// SetVoiceHistoryClearedAt sets the "voice_history_cleared_at" field.
+func (_u *DelegatePendingReplyUpdateOne) SetVoiceHistoryClearedAt(v time.Time) *DelegatePendingReplyUpdateOne {
+	_u.mutation.SetVoiceHistoryClearedAt(v)
+	return _u
+}
+
+// SetNillableVoiceHistoryClearedAt sets the "voice_history_cleared_at" field if the given value is not nil.
+func (_u *DelegatePendingReplyUpdateOne) SetNillableVoiceHistoryClearedAt(v *time.Time) *DelegatePendingReplyUpdateOne {
+	if v != nil {
+		_u.SetVoiceHistoryClearedAt(*v)
+	}
+	return _u
+}
+
+// ClearVoiceHistoryClearedAt clears the value of the "voice_history_cleared_at" field.
+func (_u *DelegatePendingReplyUpdateOne) ClearVoiceHistoryClearedAt() *DelegatePendingReplyUpdateOne {
+	_u.mutation.ClearVoiceHistoryClearedAt()
+	return _u
+}
+
+// SetCreatedRevision sets the "created_revision" field.
+func (_u *DelegatePendingReplyUpdateOne) SetCreatedRevision(v int64) *DelegatePendingReplyUpdateOne {
+	_u.mutation.ResetCreatedRevision()
+	_u.mutation.SetCreatedRevision(v)
+	return _u
+}
+
+// SetNillableCreatedRevision sets the "created_revision" field if the given value is not nil.
+func (_u *DelegatePendingReplyUpdateOne) SetNillableCreatedRevision(v *int64) *DelegatePendingReplyUpdateOne {
+	if v != nil {
+		_u.SetCreatedRevision(*v)
+	}
+	return _u
+}
+
+// AddCreatedRevision adds value to the "created_revision" field.
+func (_u *DelegatePendingReplyUpdateOne) AddCreatedRevision(v int64) *DelegatePendingReplyUpdateOne {
+	_u.mutation.AddCreatedRevision(v)
+	return _u
+}
+
+// SetUpdatedRevision sets the "updated_revision" field.
+func (_u *DelegatePendingReplyUpdateOne) SetUpdatedRevision(v int64) *DelegatePendingReplyUpdateOne {
+	_u.mutation.ResetUpdatedRevision()
+	_u.mutation.SetUpdatedRevision(v)
+	return _u
+}
+
+// SetNillableUpdatedRevision sets the "updated_revision" field if the given value is not nil.
+func (_u *DelegatePendingReplyUpdateOne) SetNillableUpdatedRevision(v *int64) *DelegatePendingReplyUpdateOne {
+	if v != nil {
+		_u.SetUpdatedRevision(*v)
+	}
+	return _u
+}
+
+// AddUpdatedRevision adds value to the "updated_revision" field.
+func (_u *DelegatePendingReplyUpdateOne) AddUpdatedRevision(v int64) *DelegatePendingReplyUpdateOne {
+	_u.mutation.AddUpdatedRevision(v)
+	return _u
+}
+
 // Mutation returns the DelegatePendingReplyMutation object of the builder.
 func (_u *DelegatePendingReplyUpdateOne) Mutation() *DelegatePendingReplyMutation {
 	return _u.mutation
@@ -584,6 +772,30 @@ func (_u *DelegatePendingReplyUpdateOne) sqlSave(ctx context.Context) (_node *De
 	}
 	if _u.mutation.RecapOutcomeCleared() {
 		_spec.ClearField(delegatependingreply.FieldRecapOutcome, field.TypeString)
+	}
+	if value, ok := _u.mutation.FirstCompletedAt(); ok {
+		_spec.SetField(delegatependingreply.FieldFirstCompletedAt, field.TypeTime, value)
+	}
+	if _u.mutation.FirstCompletedAtCleared() {
+		_spec.ClearField(delegatependingreply.FieldFirstCompletedAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.VoiceHistoryClearedAt(); ok {
+		_spec.SetField(delegatependingreply.FieldVoiceHistoryClearedAt, field.TypeTime, value)
+	}
+	if _u.mutation.VoiceHistoryClearedAtCleared() {
+		_spec.ClearField(delegatependingreply.FieldVoiceHistoryClearedAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.CreatedRevision(); ok {
+		_spec.SetField(delegatependingreply.FieldCreatedRevision, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedCreatedRevision(); ok {
+		_spec.AddField(delegatependingreply.FieldCreatedRevision, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.UpdatedRevision(); ok {
+		_spec.SetField(delegatependingreply.FieldUpdatedRevision, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedUpdatedRevision(); ok {
+		_spec.AddField(delegatependingreply.FieldUpdatedRevision, field.TypeInt64, value)
 	}
 	_node = &DelegatePendingReply{config: _u.config}
 	_spec.Assign = _node.assignValues

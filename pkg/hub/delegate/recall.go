@@ -359,7 +359,11 @@ func (h *Handlers) recallRepliesFor(ctx context.Context, del *store.PersonalDele
 // heardState maps a durable reply row to what the user heard. A pending or
 // presented row past the pending TTL is expired unheard even before the lazy
 // sweep marks it revoked. Access changes are never recorded in this table.
+// First completion is preserved even after voice_history_cleared_at is set.
 func heardState(rep store.DelegatePendingReply, now time.Time) recall.HeardState {
+	if rep.EffectiveFirstCompletedAt() != nil {
+		return recall.HeardPlayed
+	}
 	switch rep.State {
 	case store.DelegateReplyStateAcknowledged:
 		switch rep.AckReason {
