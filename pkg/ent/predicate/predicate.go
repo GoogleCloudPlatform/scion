@@ -471,5 +471,17 @@ type UserExecContainer func(*sql.Selector)
 // UserTerminalWorkspace is the predicate function for userterminalworkspace builders.
 type UserTerminalWorkspace func(*sql.Selector)
 
+// VoiceContinuation is the predicate function for voicecontinuation builders.
+type VoiceContinuation func(*sql.Selector)
+
+// VoicePlaybackAttempt is the predicate function for voiceplaybackattempt builders.
+type VoicePlaybackAttempt func(*sql.Selector)
+
+// VoicePlaybackLease is the predicate function for voiceplaybacklease builders.
+type VoicePlaybackLease func(*sql.Selector)
+
+// VoiceSendIntent is the predicate function for voicesendintent builders.
+type VoiceSendIntent func(*sql.Selector)
+
 // WebhookEndpoint is the predicate function for webhookendpoint builders.
 type WebhookEndpoint func(*sql.Selector)

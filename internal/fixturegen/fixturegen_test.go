@@ -33,7 +33,7 @@ import (
 // expectedTableCount is the number of domain tables in the hub schema
 // (excluding the schema_migrations bookkeeping table). The fixture must cover
 // every one of them.
-const expectedTableCount = 157
+const expectedTableCount = 161
 
 // TestFixtureCoverage is the CI coverage gate: it generates the fixture and
 // fails if any domain table has zero rows.
@@ -383,6 +383,12 @@ func TestFixtureLoadable(t *testing.T) {
 	assert.True(t, chatSource.GroupEnabled)
 	assert.False(t, chatSource.DirectEnabled)
 	assert.Equal(t, userID, chatSource.UpdatedBy)
+
+	// The voice continuity fixture rows must be readable through VoiceContinuityStore.
+	vcIntent, err := composite.VoiceContinuity().GetSendIntent(ctx, userID, "drf_0123456789abcdef0123456789abcdef")
+	require.NoError(t, err, "voice_send_intents fixture row must be readable via VoiceContinuityStore")
+	assert.Equal(t, store.VoiceSendIntentAccepted, vcIntent.Stage)
+	assert.Equal(t, messageID, vcIntent.MessageID)
 }
 
 // TestFixtureDeterministic verifies the spec produces a stable set of row

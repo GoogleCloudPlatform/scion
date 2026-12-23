@@ -1869,6 +1869,54 @@ func (f UserTerminalWorkspaceFunc) Mutate(ctx context.Context, m ent.Mutation) (
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.UserTerminalWorkspaceMutation", m)
 }
 
+// The VoiceContinuationFunc type is an adapter to allow the use of ordinary
+// function as VoiceContinuation mutator.
+type VoiceContinuationFunc func(context.Context, *ent.VoiceContinuationMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f VoiceContinuationFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.VoiceContinuationMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.VoiceContinuationMutation", m)
+}
+
+// The VoicePlaybackAttemptFunc type is an adapter to allow the use of ordinary
+// function as VoicePlaybackAttempt mutator.
+type VoicePlaybackAttemptFunc func(context.Context, *ent.VoicePlaybackAttemptMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f VoicePlaybackAttemptFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.VoicePlaybackAttemptMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.VoicePlaybackAttemptMutation", m)
+}
+
+// The VoicePlaybackLeaseFunc type is an adapter to allow the use of ordinary
+// function as VoicePlaybackLease mutator.
+type VoicePlaybackLeaseFunc func(context.Context, *ent.VoicePlaybackLeaseMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f VoicePlaybackLeaseFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.VoicePlaybackLeaseMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.VoicePlaybackLeaseMutation", m)
+}
+
+// The VoiceSendIntentFunc type is an adapter to allow the use of ordinary
+// function as VoiceSendIntent mutator.
+type VoiceSendIntentFunc func(context.Context, *ent.VoiceSendIntentMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f VoiceSendIntentFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.VoiceSendIntentMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.VoiceSendIntentMutation", m)
+}
+
 // The WebhookEndpointFunc type is an adapter to allow the use of ordinary
 // function as WebhookEndpoint mutator.
 type WebhookEndpointFunc func(context.Context, *ent.WebhookEndpointMutation) (ent.Value, error)

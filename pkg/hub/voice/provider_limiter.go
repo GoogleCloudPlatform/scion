@@ -156,9 +156,10 @@ const maxConsumedAuthNonces = 4096
 // session-bound voiceproto.DispatchAuthorization matching the bound sessionID,
 // req.RequestID, and req.PinnedAgentID before invoking Deps.DispatchDelegate.
 type delegateDispatcher struct {
-	deps      Deps
-	snapshot  func() AuthSnapshot
-	sessionID string
+	deps       Deps
+	snapshot   func() AuthSnapshot
+	sessionID  string
+	continuity *continuityHooks
 
 	mu            sync.Mutex
 	consumedNonce map[[16]byte]struct{}
@@ -173,6 +174,30 @@ func newDelegateDispatcher(deps Deps, snapshot func() AuthSnapshot, sessionID st
 	}
 }
 
+func (d *delegateDispatcher) withContinuity(hooks *continuityHooks) *delegateDispatcher {
+	d.continuity = hooks
+	return d
+}
+
+// EnsureCommittedIntent implements voiceproto.IntentCommitter so non-speech
+// origins entering Session.guardedSend persist a pre-dispatch intent before
+// ConsumeDraft/Dispatch.
+func (d *delegateDispatcher) EnsureCommittedIntent(ctx context.Context, requestID, utteranceID string) error {
+	if d.continuity == nil {
+		return nil
+	}
+	return d.continuity.ensureCommittedIntent(ctx, d.snapshot().UserID, requestID, utteranceID)
+}
+
+// SettleAbortedIntent implements voiceproto.IntentCommitter to clean up a
+// committed intent if Session.guardedSend aborts before Dispatcher.Dispatch.
+func (d *delegateDispatcher) SettleAbortedIntent(ctx context.Context, requestID, reason string) {
+	if d.continuity == nil {
+		return
+	}
+	d.continuity.settleAbortedIntent(ctx, d.snapshot().UserID, requestID, reason)
+}
+
 func (d *delegateDispatcher) ResolveTarget(ctx context.Context, req voiceproto.ResolveTargetRequest) (voiceproto.ResolveTargetResult, error) {
 	return d.deps.ResolveDelegateTarget(ctx, d.snapshot(), req)
 }
@@ -185,7 +210,29 @@ func (d *delegateDispatcher) Dispatch(ctx context.Context, req voiceproto.Dispat
 			Reason:    "dispatch authorization required",
 		}, nil
 	}
-	return d.deps.DispatchDelegate(ctx, d.snapshot(), req)
+	snap := d.snapshot()
+	if d.continuity != nil {
+		won, err := d.continuity.claimForDispatch(ctx, snap.UserID, req)
+		if err != nil {
+			return voiceproto.DispatchReceipt{
+				RequestID: req.RequestID,
+				Outcome:   voiceproto.ToolOutcomeDenied,
+				Reason:    "voice continuity storage unavailable",
+			}, nil
+		}
+		if !won {
+			return voiceproto.DispatchReceipt{
+				RequestID: req.RequestID,
+				Outcome:   voiceproto.ToolOutcomeDenied,
+				Reason:    "send intent superseded or already claimed",
+			}, nil
+		}
+	}
+	receipt, err := d.deps.DispatchDelegate(ctx, snap, req)
+	if err == nil && d.continuity != nil {
+		d.continuity.settleAfterDispatch(ctx, snap.UserID, receipt)
+	}
+	return receipt, err
 }
 
 func (d *delegateDispatcher) consumeAuthorization(req voiceproto.DispatchRequest) bool {
@@ -220,5 +267,10 @@ func (d *delegateDispatcher) consumeAuthorization(req voiceproto.DispatchRequest
 }
 
 func (d *delegateDispatcher) Reconcile(ctx context.Context, requestID string) (voiceproto.DispatchReceipt, error) {
-	return d.deps.ReconcileDelegate(ctx, d.snapshot(), requestID)
+	snap := d.snapshot()
+	receipt, err := d.deps.ReconcileDelegate(ctx, snap, requestID)
+	if err == nil && d.continuity != nil {
+		d.continuity.settleAfterReconcile(ctx, snap.UserID, receipt)
+	}
+	return receipt, err
 }

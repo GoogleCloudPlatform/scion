@@ -161,6 +161,10 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletionagent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicecontinuation"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybackattempt"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybacklease"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicesendintent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/webhookendpoint"
 	"github.com/google/uuid"
 )
@@ -6518,6 +6522,118 @@ func init() {
 	userterminalworkspaceDescID := userterminalworkspaceFields[0].Descriptor()
 	// userterminalworkspace.DefaultID holds the default value on creation for the id field.
 	userterminalworkspace.DefaultID = userterminalworkspaceDescID.Default.(func() uuid.UUID)
+	voicecontinuationFields := schema.VoiceContinuation{}.Fields()
+	_ = voicecontinuationFields
+	// voicecontinuationDescContinuationToken is the schema descriptor for continuation_token field.
+	voicecontinuationDescContinuationToken := voicecontinuationFields[2].Descriptor()
+	// voicecontinuation.ContinuationTokenValidator is a validator for the "continuation_token" field. It is called by the builders before save.
+	voicecontinuation.ContinuationTokenValidator = voicecontinuationDescContinuationToken.Validators[0].(func(string) error)
+	// voicecontinuationDescTransportEpoch is the schema descriptor for transport_epoch field.
+	voicecontinuationDescTransportEpoch := voicecontinuationFields[3].Descriptor()
+	// voicecontinuation.DefaultTransportEpoch holds the default value on creation for the transport_epoch field.
+	voicecontinuation.DefaultTransportEpoch = voicecontinuationDescTransportEpoch.Default.(int64)
+	// voicecontinuationDescOwnerHubInstance is the schema descriptor for owner_hub_instance field.
+	voicecontinuationDescOwnerHubInstance := voicecontinuationFields[4].Descriptor()
+	// voicecontinuation.OwnerHubInstanceValidator is a validator for the "owner_hub_instance" field. It is called by the builders before save.
+	voicecontinuation.OwnerHubInstanceValidator = voicecontinuationDescOwnerHubInstance.Validators[0].(func(string) error)
+	// voicecontinuationDescActiveDeviceID is the schema descriptor for active_device_id field.
+	voicecontinuationDescActiveDeviceID := voicecontinuationFields[5].Descriptor()
+	// voicecontinuation.ActiveDeviceIDValidator is a validator for the "active_device_id" field. It is called by the builders before save.
+	voicecontinuation.ActiveDeviceIDValidator = voicecontinuationDescActiveDeviceID.Validators[0].(func(string) error)
+	// voicecontinuationDescRevision is the schema descriptor for revision field.
+	voicecontinuationDescRevision := voicecontinuationFields[8].Descriptor()
+	// voicecontinuation.DefaultRevision holds the default value on creation for the revision field.
+	voicecontinuation.DefaultRevision = voicecontinuationDescRevision.Default.(int64)
+	// voicecontinuationDescCreatedAt is the schema descriptor for created_at field.
+	voicecontinuationDescCreatedAt := voicecontinuationFields[9].Descriptor()
+	// voicecontinuation.DefaultCreatedAt holds the default value on creation for the created_at field.
+	voicecontinuation.DefaultCreatedAt = voicecontinuationDescCreatedAt.Default.(func() time.Time)
+	// voicecontinuationDescUpdatedAt is the schema descriptor for updated_at field.
+	voicecontinuationDescUpdatedAt := voicecontinuationFields[10].Descriptor()
+	// voicecontinuation.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	voicecontinuation.DefaultUpdatedAt = voicecontinuationDescUpdatedAt.Default.(func() time.Time)
+	// voicecontinuationDescID is the schema descriptor for id field.
+	voicecontinuationDescID := voicecontinuationFields[0].Descriptor()
+	// voicecontinuation.DefaultID holds the default value on creation for the id field.
+	voicecontinuation.DefaultID = voicecontinuationDescID.Default.(func() uuid.UUID)
+	voiceplaybackattemptFields := schema.VoicePlaybackAttempt{}.Fields()
+	_ = voiceplaybackattemptFields
+	// voiceplaybackattemptDescDeviceID is the schema descriptor for device_id field.
+	voiceplaybackattemptDescDeviceID := voiceplaybackattemptFields[7].Descriptor()
+	// voiceplaybackattempt.DeviceIDValidator is a validator for the "device_id" field. It is called by the builders before save.
+	voiceplaybackattempt.DeviceIDValidator = voiceplaybackattemptDescDeviceID.Validators[0].(func(string) error)
+	// voiceplaybackattemptDescStartedAt is the schema descriptor for started_at field.
+	voiceplaybackattemptDescStartedAt := voiceplaybackattemptFields[9].Descriptor()
+	// voiceplaybackattempt.DefaultStartedAt holds the default value on creation for the started_at field.
+	voiceplaybackattempt.DefaultStartedAt = voiceplaybackattemptDescStartedAt.Default.(func() time.Time)
+	// voiceplaybackattemptDescID is the schema descriptor for id field.
+	voiceplaybackattemptDescID := voiceplaybackattemptFields[0].Descriptor()
+	// voiceplaybackattempt.DefaultID holds the default value on creation for the id field.
+	voiceplaybackattempt.DefaultID = voiceplaybackattemptDescID.Default.(func() uuid.UUID)
+	voiceplaybackleaseFields := schema.VoicePlaybackLease{}.Fields()
+	_ = voiceplaybackleaseFields
+	// voiceplaybackleaseDescDeviceID is the schema descriptor for device_id field.
+	voiceplaybackleaseDescDeviceID := voiceplaybackleaseFields[1].Descriptor()
+	// voiceplaybacklease.DeviceIDValidator is a validator for the "device_id" field. It is called by the builders before save.
+	voiceplaybacklease.DeviceIDValidator = voiceplaybackleaseDescDeviceID.Validators[0].(func(string) error)
+	// voiceplaybackleaseDescHubInstanceID is the schema descriptor for hub_instance_id field.
+	voiceplaybackleaseDescHubInstanceID := voiceplaybackleaseFields[3].Descriptor()
+	// voiceplaybacklease.HubInstanceIDValidator is a validator for the "hub_instance_id" field. It is called by the builders before save.
+	voiceplaybacklease.HubInstanceIDValidator = voiceplaybackleaseDescHubInstanceID.Validators[0].(func(string) error)
+	// voiceplaybackleaseDescGeneration is the schema descriptor for generation field.
+	voiceplaybackleaseDescGeneration := voiceplaybackleaseFields[4].Descriptor()
+	// voiceplaybacklease.DefaultGeneration holds the default value on creation for the generation field.
+	voiceplaybacklease.DefaultGeneration = voiceplaybackleaseDescGeneration.Default.(int64)
+	voicesendintentFields := schema.VoiceSendIntent{}.Fields()
+	_ = voicesendintentFields
+	// voicesendintentDescRequestID is the schema descriptor for request_id field.
+	voicesendintentDescRequestID := voicesendintentFields[3].Descriptor()
+	// voicesendintent.RequestIDValidator is a validator for the "request_id" field. It is called by the builders before save.
+	voicesendintent.RequestIDValidator = voicesendintentDescRequestID.Validators[0].(func(string) error)
+	// voicesendintentDescUtteranceID is the schema descriptor for utterance_id field.
+	voicesendintentDescUtteranceID := voicesendintentFields[4].Descriptor()
+	// voicesendintent.DefaultUtteranceID holds the default value on creation for the utterance_id field.
+	voicesendintent.DefaultUtteranceID = voicesendintentDescUtteranceID.Default.(string)
+	// voicesendintent.UtteranceIDValidator is a validator for the "utterance_id" field. It is called by the builders before save.
+	voicesendintent.UtteranceIDValidator = voicesendintentDescUtteranceID.Validators[0].(func(string) error)
+	// voicesendintentDescOwnerGeneration is the schema descriptor for owner_generation field.
+	voicesendintentDescOwnerGeneration := voicesendintentFields[6].Descriptor()
+	// voicesendintent.DefaultOwnerGeneration holds the default value on creation for the owner_generation field.
+	voicesendintent.DefaultOwnerGeneration = voicesendintentDescOwnerGeneration.Default.(int64)
+	// voicesendintentDescRevision is the schema descriptor for revision field.
+	voicesendintentDescRevision := voicesendintentFields[7].Descriptor()
+	// voicesendintent.DefaultRevision holds the default value on creation for the revision field.
+	voicesendintent.DefaultRevision = voicesendintentDescRevision.Default.(int64)
+	// voicesendintentDescTargetAgentSlug is the schema descriptor for target_agent_slug field.
+	voicesendintentDescTargetAgentSlug := voicesendintentFields[9].Descriptor()
+	// voicesendintent.DefaultTargetAgentSlug holds the default value on creation for the target_agent_slug field.
+	voicesendintent.DefaultTargetAgentSlug = voicesendintentDescTargetAgentSlug.Default.(string)
+	// voicesendintent.TargetAgentSlugValidator is a validator for the "target_agent_slug" field. It is called by the builders before save.
+	voicesendintent.TargetAgentSlugValidator = voicesendintentDescTargetAgentSlug.Validators[0].(func(string) error)
+	// voicesendintentDescTargetProjectSlug is the schema descriptor for target_project_slug field.
+	voicesendintentDescTargetProjectSlug := voicesendintentFields[11].Descriptor()
+	// voicesendintent.DefaultTargetProjectSlug holds the default value on creation for the target_project_slug field.
+	voicesendintent.DefaultTargetProjectSlug = voicesendintentDescTargetProjectSlug.Default.(string)
+	// voicesendintent.TargetProjectSlugValidator is a validator for the "target_project_slug" field. It is called by the builders before save.
+	voicesendintent.TargetProjectSlugValidator = voicesendintentDescTargetProjectSlug.Validators[0].(func(string) error)
+	// voicesendintentDescOutcomeReason is the schema descriptor for outcome_reason field.
+	voicesendintentDescOutcomeReason := voicesendintentFields[13].Descriptor()
+	// voicesendintent.DefaultOutcomeReason holds the default value on creation for the outcome_reason field.
+	voicesendintent.DefaultOutcomeReason = voicesendintentDescOutcomeReason.Default.(string)
+	// voicesendintent.OutcomeReasonValidator is a validator for the "outcome_reason" field. It is called by the builders before save.
+	voicesendintent.OutcomeReasonValidator = voicesendintentDescOutcomeReason.Validators[0].(func(string) error)
+	// voicesendintentDescCreatedAt is the schema descriptor for created_at field.
+	voicesendintentDescCreatedAt := voicesendintentFields[14].Descriptor()
+	// voicesendintent.DefaultCreatedAt holds the default value on creation for the created_at field.
+	voicesendintent.DefaultCreatedAt = voicesendintentDescCreatedAt.Default.(func() time.Time)
+	// voicesendintentDescUpdatedAt is the schema descriptor for updated_at field.
+	voicesendintentDescUpdatedAt := voicesendintentFields[15].Descriptor()
+	// voicesendintent.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	voicesendintent.DefaultUpdatedAt = voicesendintentDescUpdatedAt.Default.(func() time.Time)
+	// voicesendintentDescID is the schema descriptor for id field.
+	voicesendintentDescID := voicesendintentFields[0].Descriptor()
+	// voicesendintent.DefaultID holds the default value on creation for the id field.
+	voicesendintent.DefaultID = voicesendintentDescID.Default.(func() uuid.UUID)
 	webhookendpointFields := schema.WebhookEndpoint{}.Fields()
 	_ = webhookendpointFields
 	// webhookendpointDescName is the schema descriptor for name field.

@@ -167,6 +167,10 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletionagent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicecontinuation"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybackattempt"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybacklease"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicesendintent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/webhookendpoint"
 )
 
@@ -383,6 +387,10 @@ func checkColumn(t, c string) error {
 			userdeletionagent.Table:             userdeletionagent.ValidColumn,
 			userexeccontainer.Table:             userexeccontainer.ValidColumn,
 			userterminalworkspace.Table:         userterminalworkspace.ValidColumn,
+			voicecontinuation.Table:             voicecontinuation.ValidColumn,
+			voiceplaybackattempt.Table:          voiceplaybackattempt.ValidColumn,
+			voiceplaybacklease.Table:            voiceplaybacklease.ValidColumn,
+			voicesendintent.Table:               voicesendintent.ValidColumn,
 			webhookendpoint.Table:               webhookendpoint.ValidColumn,
 		})
 	})

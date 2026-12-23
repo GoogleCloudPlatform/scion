@@ -178,10 +178,35 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.serveConn(r.Context(), conn, admit.Snapshot, diag)
 }
 
+func (h *Handler) newContinuityHooks(state *continuityState) *continuityHooks {
+	if h.cfg.ContinuityStore == nil {
+		return nil
+	}
+	return &continuityHooks{
+		store:           h.cfg.ContinuityStore,
+		state:           state,
+		clock:           h.cfg.Clock,
+		reconcileWindow: h.cfg.ReconcileWindow,
+		logger:          h.logger(),
+	}
+}
+
 func (h *Handler) buildSession(
 	ctx context.Context,
 	snap AuthSnapshot,
 	snapBox *authSnapshotBox,
+	sessionID string,
+	recallNegotiated bool,
+	sessCfg voiceproto.SessionConfig,
+) (*voiceproto.Session, func(), error) {
+	return h.buildSessionWithContinuity(ctx, snap, snapBox, nil, sessionID, recallNegotiated, sessCfg)
+}
+
+func (h *Handler) buildSessionWithContinuity(
+	ctx context.Context,
+	snap AuthSnapshot,
+	snapBox *authSnapshotBox,
+	contState *continuityState,
 	sessionID string,
 	recallNegotiated bool,
 	sessCfg voiceproto.SessionConfig,
@@ -246,7 +271,7 @@ func (h *Handler) buildSession(
 			}
 			return snap
 		}
-		disp := newDelegateDispatcher(h.deps, getSnap, sessionID)
+		disp := newDelegateDispatcher(h.deps, getSnap, sessionID).withContinuity(h.newContinuityHooks(contState))
 		sessCfg.Directory = dir
 		sess := voiceproto.NewSession(prov, disp, sessCfg)
 		onClose := func() {
@@ -299,7 +324,7 @@ func (h *Handler) buildSession(
 			}
 			return snap
 		}
-		disp := newDelegateDispatcher(h.deps, getSnap, sessionID)
+		disp := newDelegateDispatcher(h.deps, getSnap, sessionID).withContinuity(h.newContinuityHooks(contState))
 		sessCfg.Directory = dir
 		sess := voiceproto.NewSession(prov, disp, sessCfg)
 		onClose := func() {
@@ -575,13 +600,14 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 
 	diag.SetStage(DiagStageWSSessionAttach)
 	handle := newConnHandle()
+	pendingCont := &continuityState{}
 	rec, prevSupersede, err := h.registry.AttachOrCreate(
 		snap.UserID,
 		snap.Identity,
 		helloMsg.SessionID,
 		handle,
 		func(sessionID string, snapBox *authSnapshotBox) (*voiceproto.Session, func(), error) {
-			return h.buildSession(connCtx, snap, snapBox, sessionID, recallNegotiated, voiceproto.SessionConfig{
+			return h.buildSessionWithContinuity(connCtx, snap, snapBox, pendingCont, sessionID, recallNegotiated, voiceproto.SessionConfig{
 				SessionID:            sessionID,
 				IdleTimeout:          h.cfg.IdleTimeout,
 				Clock:                h.cfg.Clock,
@@ -613,6 +639,8 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	// existing session_id propagate updated token expiry, session generation,
 	// and identity caveats into the per-session delegate dispatcher.
 	rec.SetAuthSnapshot(snap)
+	rec.bindContinuity(pendingCont)
+	h.attachContinuation(connCtx, rec, snap)
 	rec.Session.SetFeedCorrelation(feedCorrelation)
 	rec.Session.SetRecall(newSessionRecaller(h.deps, rec.CurrentAuthSnapshot), recallNegotiated)
 	rec.Session.SetBrowserTimeZone(helloMsg.TimeZone)
@@ -684,6 +712,18 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	priorConnRef := rec.SwapConnRef(diag.ConnRef())
 	diag.SetSession(rec.SessionID, priorConnRef)
 	diag.LogReady(ready.Epoch, helloMsg.SessionID != "")
+	if _, recErr := h.ReconcileOwnerIntents(connCtx, snap, rec.Session); recErr != nil {
+		h.logger().Warn("voice reconnect intent reconciliation failed",
+			"session_id", rec.SessionID,
+			"user_id", snap.UserID,
+			"error", recErr,
+		)
+	}
+	if err := flushOutbound(rec); err != nil {
+		wsCode, reason, side := classifyReadClose(err)
+		diag.RecordClose(DiagStageWSReadySent, wsCode, reason, side, false, false)
+		return
+	}
 
 	deliverResolvedReply := func(resolved ResolvedReply, trigger DeliveryTrigger) {
 		rec.TrackReplyMeta(resolved.Incoming.MessageID, resolved.ReplyID, resolved.SenderAgentID)
@@ -730,6 +770,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			return nil
 		}
 		onResult := func(t *voiceproto.CommittedTurn, err error) {
+			h.settleNonDispatchedTurn(connCtx, rec, snap, t.RequestID)
 			if err != nil {
 				var stageErr *voiceproto.ProviderStageError
 				if errors.As(err, &stageErr) {
@@ -1035,6 +1076,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 						return
 					}
 					matchesActive := rec.Session.MatchesActiveInput(m.UtteranceID, m.StreamID)
+					var persistedReqID string
 					if matchesActive {
 						if err := utterance.CheckDuration(now); err != nil {
 							utterance.Reset()
@@ -1042,8 +1084,30 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 							return
 						}
 						utterance.Reset()
+						if m.Epoch == rec.Session.Epoch() {
+							reqID := rec.Session.ActiveInputRequestID()
+							if err := h.persistCommitIntent(connCtx, rec, snap, reqID, m.UtteranceID); err != nil {
+								rec.Session.DiscardActiveInput()
+								h.logger().Warn("voice pre-dispatch intent commit failed; refusing send",
+									"session_id", rec.SessionID,
+									"user_id", snap.UserID,
+									"request_id", reqID,
+									"error", err,
+								)
+								_ = writeText(h.turnError(rec, rec.Session.Epoch(), voiceproto.ErrCodeProviderError, voiceproto.ErrorStageDispatch, "voice continuity storage is temporarily unavailable", reqID, m.UtteranceID))
+								continue
+							}
+							persistedReqID = reqID
+						}
 					}
 					res, err := rec.Session.AdmitCommit(connCtx, m)
+					if persistedReqID != "" && (err != nil || res.Outcome != voiceproto.AdmitAdmitted) {
+						reason := "commit_rejected"
+						if err == nil && res.Outcome == voiceproto.AdmitRejectedBusy {
+							reason = "turn_queue_busy"
+						}
+						h.settleCommittedIntentReason(connCtx, rec, snap, persistedReqID, reason)
+					}
 					switch {
 					case voiceproto.IsUnmatchedInputEnd(err):
 						h.logger().Warn("voice input.end commit unmatched",
