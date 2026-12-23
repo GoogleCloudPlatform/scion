@@ -577,3 +577,85 @@ func TestRecallWire_AskUpdate_ReversedReceiptsAndF8(t *testing.T) {
 		t.Fatalf("experiment-off ask_update dispatched extra DM; total = %d, want 2", len(disp.SentDMs()))
 	}
 }
+
+// TestRecallWire_AskUpdate_NoDuplicateErrorWhenConcurrentlyDrained verifies
+// that when another flusher drains Session.DrainOutboundOrdered between
+// HandleCardAction returning an error and the ask_update worker acquiring
+// flushMu, the worker does not emit a second, spurious session.error.
+func TestRecallWire_AskUpdate_NoDuplicateErrorWhenConcurrentlyDrained(t *testing.T) {
+	deps := newFakeDeps()
+	deps.recallOn = true
+	h := NewHandler(deps, DefaultConfig())
+
+	prov := voiceproto.NewSimProvider()
+	disp := voiceproto.NewSimDispatcher(nil)
+	sess := voiceproto.NewSession(prov, disp, voiceproto.SessionConfig{
+		SessionID:     "vs_concurrent_drain",
+		RecallAllowed: true,
+	})
+	sess.SetRecall(nil, true)
+	if _, err := sess.HandleHello(context.Background(), voiceproto.SessionHelloMessage{
+		V:          voiceproto.ProtocolVersion,
+		Type:       voiceproto.TypeSessionHello,
+		ClientKind: voiceproto.ClientKindWeb,
+		Audio:      voiceproto.DefaultAudioFormat(),
+	}); err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	_ = sess.DrainOutboundOrdered()
+
+	rec := &SessionRecord{Session: sess}
+	var workerWG sync.WaitGroup
+	var flushMu sync.Mutex
+	var writeMu sync.Mutex
+	var written []voiceproto.Message
+	writeText := func(msg voiceproto.Message) error {
+		writeMu.Lock()
+		written = append(written, msg)
+		writeMu.Unlock()
+		return nil
+	}
+	writeBinary := func(voiceproto.AudioFrame) error { return nil }
+
+	// Hold flushMu to simulate another concurrent flusher (such as a second
+	// ask_update worker or onOutboundReady) draining the session outbound queue
+	// after HandleCardAction enqueues its SessionErrorMessage but before this
+	// worker acquires flushMu.
+	flushMu.Lock()
+	h.handleAskUpdateCardAction(context.Background(), rec, voiceproto.CardActionMessage{
+		V:        voiceproto.ProtocolVersion,
+		Type:     voiceproto.TypeCardAction,
+		Epoch:    sess.Epoch(),
+		Action:   voiceproto.CardActionAskUpdate,
+		ActionID: "act_unknown_concurrent_drain",
+	}, &workerWG, &flushMu, writeText, writeBinary)
+
+	// Wait for HandleCardAction to enqueue its authoritative SessionErrorMessage
+	// and drain it as the concurrent flusher.
+	var drained []voiceproto.OutboundItem
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		drained = sess.DrainOutboundOrdered()
+		if len(drained) > 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	flushMu.Unlock()
+	workerWG.Wait()
+
+	if len(drained) != 1 {
+		t.Fatalf("concurrent flusher drained %d items, want 1", len(drained))
+	}
+	se, ok := drained[0].Message.(voiceproto.SessionErrorMessage)
+	if !ok || se.Code != voiceproto.ErrCodeInvalidMessage {
+		t.Fatalf("concurrent flusher drained %+v, want invalid_message session.error", drained[0].Message)
+	}
+
+	writeMu.Lock()
+	gotWritten := append([]voiceproto.Message(nil), written...)
+	writeMu.Unlock()
+	if len(gotWritten) != 0 {
+		t.Fatalf("handleAskUpdateCardAction emitted %d duplicate message(s) after concurrent drain: %+v", len(gotWritten), gotWritten)
+	}
+}

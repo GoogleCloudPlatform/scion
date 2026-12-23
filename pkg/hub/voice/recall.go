@@ -128,37 +128,39 @@ func (h *Handler) handleAskUpdateCardAction(
 		})
 		return
 	}
+	if err := m.Validate(); err != nil {
+		_ = writeText(voiceproto.SessionErrorMessage{
+			V:           voiceproto.ProtocolVersion,
+			Type:        voiceproto.TypeSessionError,
+			Epoch:       rec.Session.Epoch(),
+			Code:        voiceproto.ErrCodeInvalidMessage,
+			Message:     "unknown or ineligible ask_update action",
+			Recoverable: true,
+		})
+		return
+	}
 	workerWG.Add(1)
 	go func() {
 		defer workerWG.Done()
-		err := rec.Session.HandleCardAction(connCtx, m)
+		// Every failure from HandleCardAction for a validated ask_update
+		// enqueues its own SessionErrorMessage into rec.Session's outbound
+		// queue before returning. Do not synthesize a fallback error if
+		// DrainOutboundOrdered returns no SessionErrorMessage: another
+		// concurrent flusher (sibling ask_update worker, read loop, or
+		// onOutboundReady) may have already drained and written it.
+		_ = rec.Session.HandleCardAction(connCtx, m)
 		flushMu.Lock()
-		hasErr := false
+		defer flushMu.Unlock()
 		for _, it := range rec.Session.DrainOutboundOrdered() {
 			var werr error
 			if it.Frame != nil {
 				werr = writeBinary(*it.Frame)
 			} else {
-				if it.Message.MessageType() == voiceproto.TypeSessionError {
-					hasErr = true
-				}
 				werr = writeText(it.Message)
 			}
 			if werr != nil {
-				flushMu.Unlock()
 				return
 			}
-		}
-		flushMu.Unlock()
-		if err != nil && !hasErr {
-			_ = writeText(voiceproto.SessionErrorMessage{
-				V:           voiceproto.ProtocolVersion,
-				Type:        voiceproto.TypeSessionError,
-				Epoch:       rec.Session.Epoch(),
-				Code:        voiceproto.ErrCodeInvalidMessage,
-				Message:     "unknown or ineligible ask_update action",
-				Recoverable: true,
-			})
 		}
 	}()
 }
