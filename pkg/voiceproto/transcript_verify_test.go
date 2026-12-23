@@ -221,3 +221,245 @@ func TestTranscriptVerificationSkippedWithoutTranscriptProvider(t *testing.T) {
 		t.Errorf("reply starts = %d, want 1", starts)
 	}
 }
+
+func newTranscriptSessionWithCaps(t *testing.T, tr func(string) string, caps ...string) (*Session, *transcriptProvider, uint64) {
+	t.Helper()
+	prov := &transcriptProvider{SimProvider: NewSimProvider(), transcript: tr}
+	sess := NewSession(prov, NewSimDispatcher(defaultTestAgents()), SessionConfig{
+		SessionID:          "vs_verify_caps",
+		CreditWindowFrames: DefaultCreditWindowFrames,
+		IdleTimeout:        30 * time.Second,
+		Clock:              newFakeClock().Now,
+	})
+	ready, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb,
+		Audio: DefaultAudioFormat(), RequestedCreditWindow: DefaultCreditWindowFrames,
+		Capabilities: caps,
+	})
+	if err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	sess.DrainOutboundOrdered()
+	return sess, prov, ready.Epoch
+}
+
+func TestTranscriptRejection_NoPriorArrivalCueAndEmitsSpeechFailedError(t *testing.T) {
+	const (
+		intended   = "Tests passed."
+		mismatched = "Tests failed."
+	)
+
+	t.Run("automatic_delayed_reply_without_diag_v1", func(t *testing.T) {
+		sess, _, _ := newTranscriptSessionWithCaps(t, func(string) string { return mismatched })
+		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+			MessageID: "msg_rej_1", Sender: "build-red", Project: "red", Summary: intended, FrameCount: 4,
+		}); err != nil {
+			t.Fatalf("DeliverDelayedReply: %v", err)
+		}
+
+		cues := cueStreams(sess)
+		if len(cues) != 1 {
+			t.Fatalf("cue streams = %d, want 1 local speech-unavailable failure cue", len(cues))
+		}
+		if cues[0].start.TotalFrames != 68 || len(cues[0].frames) != 68 {
+			t.Fatalf("cue frames = total %d / emitted %d, want 68-frame local failure cue (not 1-frame arrival cue)", cues[0].start.TotalFrames, len(cues[0].frames))
+		}
+
+		var gotErr *SessionErrorMessage
+		var gotCard *ReplyCardMessage
+		for _, m := range sess.OutboundMessages() {
+			switch v := m.(type) {
+			case PlaybackStartMessage:
+				if v.Kind == PlaybackKindReply {
+					t.Fatalf("unexpected reply playback.start on rejected transcript: %+v", v)
+				}
+			case SessionErrorMessage:
+				vc := v
+				gotErr = &vc
+			case ReplyCardMessage:
+				vc := v
+				gotCard = &vc
+			}
+		}
+		if gotErr == nil {
+			t.Fatal("expected session.error(speech_failed) on transcript rejection, got none")
+		}
+		if gotErr.Code != ErrCodeSpeechFailed || !gotErr.Recoverable {
+			t.Fatalf("session.error = %+v, want code=speech_failed recoverable=true", gotErr)
+		}
+		if gotErr.SpeechFailedReason != "" || gotErr.Stage != "" || gotErr.MessageID != "" || gotErr.AttemptID != "" {
+			t.Fatalf("unexpected capability-gated fields without diag_v1/play_retry_v1: %+v", gotErr)
+		}
+		if strings.Contains(gotErr.Message, intended) || strings.Contains(gotErr.Message, mismatched) {
+			t.Fatalf("session.error message leaked content: %q", gotErr.Message)
+		}
+		if gotCard == nil || gotCard.PlaybackState != CardPlaybackSpeechFailed || gotCard.Summary != intended {
+			t.Fatalf("reply.card = %+v, want speech_failed with preserved summary", gotCard)
+		}
+	})
+
+	t.Run("automatic_delayed_reply_with_diag_v1_orders_verify_before_cue", func(t *testing.T) {
+		sess, _, _ := newTranscriptSessionWithCaps(t, func(string) string { return mismatched }, CapabilityDiagnosticsV1)
+		var diagEvents []ReplyDiagEvent
+		sess.SetOnReplyDiag(func(ev ReplyDiagEvent) {
+			diagEvents = append(diagEvents, ev)
+		})
+
+		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+			MessageID: "msg_rej_diag", Sender: "build-red", Project: "red", Summary: intended, FrameCount: 4,
+		}); err != nil {
+			t.Fatalf("DeliverDelayedReply: %v", err)
+		}
+
+		verifyIdx, cueIdx := -1, -1
+		for i, ev := range diagEvents {
+			if ev.Stage == "reply.transcript_verify" && ev.Outcome == "failed" && ev.SpeechFailedReason == "transcript_mismatch" {
+				verifyIdx = i
+			}
+			if ev.Stage == "reply.cue_emitted" && ev.Outcome == "ok" {
+				cueIdx = i
+			}
+		}
+		if verifyIdx < 0 || cueIdx < 0 || verifyIdx >= cueIdx {
+			t.Fatalf("diag order invalid: verifyIdx=%d cueIdx=%d events=%+v", verifyIdx, cueIdx, diagEvents)
+		}
+
+		var gotErr *SessionErrorMessage
+		for _, m := range sess.OutboundMessages() {
+			if v, ok := m.(SessionErrorMessage); ok {
+				vc := v
+				gotErr = &vc
+			}
+		}
+		if gotErr == nil || gotErr.Code != ErrCodeSpeechFailed || gotErr.SpeechFailedReason != "transcript_mismatch" || !gotErr.Recoverable {
+			t.Fatalf("session.error = %+v, want speech_failed with reason=transcript_mismatch", gotErr)
+		}
+	})
+
+	t.Run("manual_play_without_play_retry_v1_emits_speech_failed_and_no_cue", func(t *testing.T) {
+		sess, _, ep := newTranscriptSessionWithCaps(t, func(string) string { return mismatched }, CapabilityDiagnosticsV1)
+		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+			MessageID: "msg_manual_1", Sender: "build-red", Project: "red", Summary: intended, FrameCount: 4,
+		}); err != nil {
+			t.Fatalf("DeliverDelayedReply: %v", err)
+		}
+		sess.DrainOutboundOrdered()
+
+		if err := sess.HandleCardAction(context.Background(), CardActionMessage{
+			V: ProtocolVersion, Type: TypeCardAction, Epoch: ep,
+			MessageID: "msg_manual_1", Action: CardActionSelected,
+		}); err != nil {
+			t.Fatalf("HandleCardAction: %v", err)
+		}
+
+		if cues := cueStreams(sess); len(cues) != 0 {
+			t.Fatalf("manual Play must not emit any cue, got %d", len(cues))
+		}
+		var gotErr *SessionErrorMessage
+		for _, m := range sess.OutboundMessages() {
+			if v, ok := m.(SessionErrorMessage); ok {
+				vc := v
+				gotErr = &vc
+			}
+		}
+		if gotErr == nil || gotErr.Code != ErrCodeSpeechFailed || gotErr.SpeechFailedReason != "transcript_mismatch" || !gotErr.Recoverable {
+			t.Fatalf("manual Play session.error = %+v, want speech_failed/transcript_mismatch", gotErr)
+		}
+		if gotErr.Stage != "" || gotErr.MessageID != "" || gotErr.AttemptID != "" {
+			t.Fatalf("play_retry_v1 fields leaked without capability: %+v", gotErr)
+		}
+	})
+
+	t.Run("manual_play_with_play_retry_v1_and_diag_v1_preserves_all_fields", func(t *testing.T) {
+		sess, _, ep := newTranscriptSessionWithCaps(t, func(string) string { return mismatched }, CapabilityDiagnosticsV1, CapabilityPlayRetryV1)
+		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+			MessageID: "msg_manual_2", Sender: "build-red", Project: "red", Summary: intended, FrameCount: 4,
+		}); err != nil {
+			t.Fatalf("DeliverDelayedReply: %v", err)
+		}
+		sess.DrainOutboundOrdered()
+
+		if err := sess.HandleCardAction(context.Background(), CardActionMessage{
+			V: ProtocolVersion, Type: TypeCardAction, Epoch: ep,
+			MessageID: "msg_manual_2", Action: CardActionSelected, AttemptID: "pa-rej-2",
+		}); err != nil {
+			t.Fatalf("HandleCardAction: %v", err)
+		}
+
+		if cues := cueStreams(sess); len(cues) != 0 {
+			t.Fatalf("manual Play must not emit any cue, got %d", len(cues))
+		}
+		var gotErr *SessionErrorMessage
+		for _, m := range sess.OutboundMessages() {
+			if v, ok := m.(SessionErrorMessage); ok {
+				vc := v
+				gotErr = &vc
+			}
+		}
+		if gotErr == nil ||
+			gotErr.Code != ErrCodeSpeechFailed ||
+			gotErr.SpeechFailedReason != "transcript_mismatch" ||
+			gotErr.Stage != ErrorStageSpeechSynthesis ||
+			gotErr.MessageID != "msg_manual_2" ||
+			gotErr.AttemptID != "pa-rej-2" {
+			t.Fatalf("manual Play session.error = %+v, want full diag_v1 + play_retry_v1 fields", gotErr)
+		}
+	})
+
+	t.Run("accepted_transcript_emits_arrival_cue_after_verify_and_before_reply", func(t *testing.T) {
+		sess, _, _ := newTranscriptSessionWithCaps(t, func(s string) string { return s }, CapabilityDiagnosticsV1)
+		var diagEvents []ReplyDiagEvent
+		sess.SetOnReplyDiag(func(ev ReplyDiagEvent) {
+			diagEvents = append(diagEvents, ev)
+		})
+
+		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+			MessageID: "msg_ok_order", Sender: "build-red", Project: "red", Summary: intended, FrameCount: 4,
+		}); err != nil {
+			t.Fatalf("DeliverDelayedReply: %v", err)
+		}
+
+		verifyIdx, cueIdx, startIdx := -1, -1, -1
+		for i, ev := range diagEvents {
+			switch ev.Stage {
+			case "reply.transcript_verify":
+				if ev.Outcome == "ok" {
+					verifyIdx = i
+				}
+			case "reply.cue_emitted":
+				if ev.Outcome == "ok" {
+					cueIdx = i
+				}
+			case "reply.playback_start":
+				if ev.Outcome == "ok" {
+					startIdx = i
+				}
+			}
+		}
+		if verifyIdx < 0 || cueIdx < 0 || startIdx < 0 || verifyIdx >= cueIdx || cueIdx >= startIdx {
+			t.Fatalf("diag order invalid: verify=%d cue=%d start=%d events=%+v", verifyIdx, cueIdx, startIdx, diagEvents)
+		}
+
+		cues := cueStreams(sess)
+		if len(cues) != 1 || cues[0].start.TotalFrames != 1 {
+			t.Fatalf("accepted reply cue = %+v, want 1-frame arrival cue", cues)
+		}
+		cueStartIdx, replyStartIdx := -1, -1
+		for i, m := range sess.OutboundMessages() {
+			if _, ok := m.(SessionErrorMessage); ok {
+				t.Fatalf("unexpected session.error on accepted transcript: %+v", m)
+			}
+			if pb, ok := m.(PlaybackStartMessage); ok {
+				if pb.Kind == PlaybackKindCue && cueStartIdx < 0 {
+					cueStartIdx = i
+				}
+				if pb.Kind == PlaybackKindReply && replyStartIdx < 0 {
+					replyStartIdx = i
+				}
+			}
+		}
+		if cueStartIdx < 0 || replyStartIdx < 0 || cueStartIdx >= replyStartIdx {
+			t.Fatalf("wire order invalid: cueStartIdx=%d replyStartIdx=%d", cueStartIdx, replyStartIdx)
+		}
+	})
+}
