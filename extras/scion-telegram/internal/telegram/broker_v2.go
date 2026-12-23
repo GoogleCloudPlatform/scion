@@ -612,6 +612,7 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	}
 
 	b.clearDMTargets("")
+	b.clearLeadTemplates()
 
 	b.api = api
 	b.store = store
@@ -1090,6 +1091,7 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 	hubClient := b.hubClient
 	sq := b.sendQueue
 	notifyFilter := b.notifyFilter
+	mode, leadTemplates := b.mode, b.leadTemplates
 	g, release := b.acquireGenLocked()
 	if g != nil {
 		api = g.api
@@ -1130,7 +1132,7 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 
 	// Lead and main bots share a project: a lead agent's notifications go
 	// to the lead bot only.
-	if b.notifyOtherBot(ctx, store, hubClient, msg, projectID, agentSlug) {
+	if b.notifyOtherBot(ctx, store, hubClient, mode, leadTemplates, msg, projectID, agentSlug) {
 		return nil
 	}
 

@@ -42,53 +42,93 @@ type leadTplEntry struct {
 // skipped entirely; in main mode it is delivered. Other modes and other
 // message types are never filtered. When the agent's template cannot be
 // determined the main bot delivers (fail open) and the lead bot skips
-// (fail closed).
-func (b *TelegramBrokerV2) notifyOtherBot(ctx context.Context, store Store, hub HubClient, msg *messages.StructuredMessage, projectID, agentSlug string) bool {
-	if (b.mode != modeMain && b.mode != modeLead) || msg == nil || projectID == "" ||
+// (fail closed). mode and leadTemplates are the caller's snapshot of the
+// configuration (taken under b.mu).
+func (b *TelegramBrokerV2) notifyOtherBot(ctx context.Context, store Store, hub HubClient, mode, leadTemplates string, msg *messages.StructuredMessage, projectID, agentSlug string) bool {
+	if (mode != modeMain && mode != modeLead) || msg == nil || projectID == "" ||
 		(msg.Type != messages.TypeStateChange && msg.Type != messages.TypeInputNeeded) {
 		return false
 	}
 	if agentSlug == "" {
-		agentSlug = strings.TrimPrefix(msg.Sender, "agent:")
+		if slug, ok := strings.CutPrefix(msg.Sender, "agent:"); ok {
+			agentSlug = slug // other senders (system, user:...) are not agents
+		}
 	}
 	if agentSlug == "" {
 		return false
 	}
-	leadTpl, _, ok := leadTemplateFor(b.leadTemplates, b.resolveProjectSlug(ctx, store, projectID))
-	if !ok {
-		leadTpl, _, ok = leadTemplateFor(b.leadTemplates, projectID)
+	leadTpl, ok := "", false
+	for _, key := range b.projectKeys(ctx, store, projectID) {
+		if leadTpl, _, ok = leadTemplateFor(leadTemplates, key); ok {
+			break
+		}
 	}
 	if !ok {
 		// No lead template: the lead bot shows only its own leads, the main
 		// bot delivers as before.
-		if b.mode == modeLead {
+		if mode == modeLead {
 			b.log.Info("Notification not sent by this bot: project has no lead template",
-				"mode", b.mode, "project_id", projectID, "agent", agentSlug, "type", msg.Type)
+				"mode", mode, "project_id", projectID, "agent", agentSlug, "type", msg.Type)
 			return true
 		}
 		return false
 	}
 
-	tpl, known := b.agentTemplate(ctx, store, hub, msg, projectID, agentSlug)
+	tpl, known := b.agentTemplate(ctx, store, hub, mode, msg, projectID, agentSlug)
 	isLead := known && tpl == leadTpl
 	skip := isLead // main: unknown template fails open
-	if b.mode == modeLead {
+	if mode == modeLead {
 		skip = !isLead // lead: unknown template fails closed
 	}
 	if skip {
 		b.log.Info("Notification not sent by this bot: agent belongs to the other bot",
-			"mode", b.mode, "project_id", projectID, "agent", agentSlug, "template", tpl, "type", msg.Type)
+			"mode", mode, "project_id", projectID, "agent", agentSlug, "template", tpl, "type", msg.Type)
 	}
 	return skip
 }
 
+// projectKeys returns the names a project setting keyed by project may use,
+// best first: the project's Hub slug, the name a group link recorded for it
+// (/setup stores the display name) and the project ID.
+func (b *TelegramBrokerV2) projectKeys(ctx context.Context, store Store, projectID string) []string {
+	var keys []string
+	add := func(k string) {
+		if k == "" {
+			return
+		}
+		for _, have := range keys {
+			if strings.EqualFold(have, k) {
+				return
+			}
+		}
+		keys = append(keys, k)
+	}
+	b.mu.RLock()
+	add(b.projectSlugMap[projectID])
+	b.mu.RUnlock()
+	if store != nil && projectID != "" {
+		if links, err := store.GetGroupLinksForProject(ctx, projectID); err == nil {
+			for _, l := range links {
+				add(l.ProjectSlug)
+			}
+		}
+	}
+	add(projectID)
+	return keys
+}
+
 // agentTemplate returns the template of a project's agent, caching the
 // project's agent list per (project, principal). A slug missing from a cached
-// list triggers one refresh, at most every leadTplMissTTL. known is false
-// when the template cannot be determined, including when no principal is
-// available (ListAgents is then not called).
-func (b *TelegramBrokerV2) agentTemplate(ctx context.Context, store Store, hub HubClient, msg *messages.StructuredMessage, projectID, slug string) (string, bool) {
+// list triggers one refresh, at most every leadTplMissTTL. The list is read
+// as the linked recipient, or for a notification without one (a group
+// notification), as the user who linked one of the project's groups. known
+// is false when the template cannot be determined, including when no
+// principal is available (ListAgents is then not called).
+func (b *TelegramBrokerV2) agentTemplate(ctx context.Context, store Store, hub HubClient, mode string, msg *messages.StructuredMessage, projectID, slug string) (string, bool) {
 	principal := b.recipientPrincipal(ctx, store, msg.Recipient, msg.RecipientID)
+	if principal == "" {
+		principal = b.groupLinkerPrincipal(ctx, store, projectID)
+	}
 	if principal == "" {
 		return "", false
 	}
@@ -107,7 +147,7 @@ func (b *TelegramBrokerV2) agentTemplate(ctx context.Context, store Store, hub H
 			}
 		}
 	}
-	e = b.fetchLeadTemplates(ctx, hub, key, projectID, principal)
+	e = b.fetchLeadTemplates(ctx, hub, mode, key, projectID, principal)
 	if e.failed {
 		return "", false
 	}
@@ -115,7 +155,30 @@ func (b *TelegramBrokerV2) agentTemplate(ctx context.Context, store Store, hub H
 	return tpl, found
 }
 
-func (b *TelegramBrokerV2) fetchLeadTemplates(ctx context.Context, hub HubClient, key, projectID, principal string) leadTplEntry {
+// groupLinkerPrincipal returns the principal of the linked user who linked a
+// group of the project, or "".
+func (b *TelegramBrokerV2) groupLinkerPrincipal(ctx context.Context, store Store, projectID string) string {
+	if store == nil || projectID == "" {
+		return ""
+	}
+	links, err := store.GetGroupLinksForProject(ctx, projectID)
+	if err != nil {
+		return ""
+	}
+	for _, l := range links {
+		if l.LinkedBy == "" {
+			continue
+		}
+		if m, err := store.GetUserMapping(ctx, l.LinkedBy); err == nil {
+			if p := linkedUserPrincipal(m); p != "" {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+func (b *TelegramBrokerV2) fetchLeadTemplates(ctx context.Context, hub HubClient, mode, key, projectID, principal string) leadTplEntry {
 	e := leadTplEntry{at: time.Now()}
 	var err error
 	if hub == nil {
@@ -139,15 +202,44 @@ func (b *TelegramBrokerV2) fetchLeadTemplates(ctx context.Context, hub HubClient
 		b.leadTplCache = map[string]leadTplEntry{}
 		b.leadTplWarn = map[string]bool{}
 	}
+	b.pruneLeadTemplatesLocked(e.at)
 	b.leadTplCache[key] = e
 	if !e.failed {
 		delete(b.leadTplWarn, key)
 	} else if !b.leadTplWarn[key] {
 		b.leadTplWarn[key] = true // log once per outage
 		b.log.Warn("Cannot determine agent template for the lead/main notification split",
-			"mode", b.mode, "project_id", projectID, "error", err)
+			"mode", mode, "project_id", projectID, "error", err)
 	}
 	return e
+}
+
+// pruneLeadTemplatesLocked drops cache entries no lookup can use any more,
+// so the cache does not grow with every (project, principal) seen. Callers
+// hold b.leadTplMu.
+func (b *TelegramBrokerV2) pruneLeadTemplatesLocked(now time.Time) {
+	for k, e := range b.leadTplCache {
+		if now.Sub(e.at) >= leadTplTTL {
+			delete(b.leadTplCache, k)
+			if !e.failed {
+				delete(b.leadTplWarn, k)
+			}
+		}
+	}
+	for k := range b.leadTplWarn {
+		if _, ok := b.leadTplCache[k]; !ok {
+			delete(b.leadTplWarn, k)
+		}
+	}
+}
+
+// clearLeadTemplates forgets every cached agent template; Configure calls it
+// because the hub client or the lead templates may have changed.
+func (b *TelegramBrokerV2) clearLeadTemplates() {
+	b.leadTplMu.Lock()
+	defer b.leadTplMu.Unlock()
+	b.leadTplCache = nil
+	b.leadTplWarn = nil
 }
 
 // recipientPrincipal returns the "user:<email>" principal of a linked
