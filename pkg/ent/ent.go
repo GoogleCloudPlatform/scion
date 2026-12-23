@@ -169,6 +169,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicecontinuation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicedevicepermission"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicememoryentry"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicememorystate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybackattempt"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybacklease"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactivepreference"
@@ -393,6 +395,8 @@ func checkColumn(t, c string) error {
 			userterminalworkspace.Table:         userterminalworkspace.ValidColumn,
 			voicecontinuation.Table:             voicecontinuation.ValidColumn,
 			voicedevicepermission.Table:         voicedevicepermission.ValidColumn,
+			voicememoryentry.Table:              voicememoryentry.ValidColumn,
+			voicememorystate.Table:              voicememorystate.ValidColumn,
 			voiceplaybackattempt.Table:          voiceplaybackattempt.ValidColumn,
 			voiceplaybacklease.Table:            voiceplaybacklease.ValidColumn,
 			voiceproactivepreference.Table:      voiceproactivepreference.ValidColumn,

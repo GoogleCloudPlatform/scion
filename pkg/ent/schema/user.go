@@ -244,5 +244,10 @@ func (User) Edges() []ent.Edge {
 		edge.To("test_identity_login_code", TestIdentityLoginCode.Type).
 			Unique().
 			Annotations(entsql.OnDelete(entsql.Cascade)),
+		edge.To("voice_memory_entries", VoiceMemoryEntry.Type).
+			Annotations(entsql.OnDelete(entsql.Cascade)),
+		edge.To("voice_memory_state", VoiceMemoryState.Type).
+			Unique().
+			Annotations(entsql.OnDelete(entsql.Cascade)),
 	}
 }

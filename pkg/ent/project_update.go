@@ -18,6 +18,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectappbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectgitsshkey"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicememoryentry"
 	"github.com/google/uuid"
 )
 
@@ -425,6 +426,21 @@ func (_u *ProjectUpdate) SetJiraLink(v *JiraProjectLink) *ProjectUpdate {
 	return _u.SetJiraLinkID(v.ID)
 }
 
+// AddVoiceMemoryEntryIDs adds the "voice_memory_entries" edge to the VoiceMemoryEntry entity by IDs.
+func (_u *ProjectUpdate) AddVoiceMemoryEntryIDs(ids ...uuid.UUID) *ProjectUpdate {
+	_u.mutation.AddVoiceMemoryEntryIDs(ids...)
+	return _u
+}
+
+// AddVoiceMemoryEntries adds the "voice_memory_entries" edges to the VoiceMemoryEntry entity.
+func (_u *ProjectUpdate) AddVoiceMemoryEntries(v ...*VoiceMemoryEntry) *ProjectUpdate {
+	ids := make([]uuid.UUID, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddVoiceMemoryEntryIDs(ids...)
+}
+
 // Mutation returns the ProjectMutation object of the builder.
 func (_u *ProjectUpdate) Mutation() *ProjectMutation {
 	return _u.mutation
@@ -467,6 +483,27 @@ func (_u *ProjectUpdate) ClearAppBinding() *ProjectUpdate {
 func (_u *ProjectUpdate) ClearJiraLink() *ProjectUpdate {
 	_u.mutation.ClearJiraLink()
 	return _u
+}
+
+// ClearVoiceMemoryEntries clears all "voice_memory_entries" edges to the VoiceMemoryEntry entity.
+func (_u *ProjectUpdate) ClearVoiceMemoryEntries() *ProjectUpdate {
+	_u.mutation.ClearVoiceMemoryEntries()
+	return _u
+}
+
+// RemoveVoiceMemoryEntryIDs removes the "voice_memory_entries" edge to VoiceMemoryEntry entities by IDs.
+func (_u *ProjectUpdate) RemoveVoiceMemoryEntryIDs(ids ...uuid.UUID) *ProjectUpdate {
+	_u.mutation.RemoveVoiceMemoryEntryIDs(ids...)
+	return _u
+}
+
+// RemoveVoiceMemoryEntries removes "voice_memory_entries" edges to VoiceMemoryEntry entities.
+func (_u *ProjectUpdate) RemoveVoiceMemoryEntries(v ...*VoiceMemoryEntry) *ProjectUpdate {
+	ids := make([]uuid.UUID, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveVoiceMemoryEntryIDs(ids...)
 }
 
 // Save executes the query and returns the number of nodes affected by the update operation.
@@ -775,6 +812,51 @@ func (_u *ProjectUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(jiraprojectlink.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.VoiceMemoryEntriesCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.VoiceMemoryEntriesTable,
+			Columns: []string{project.VoiceMemoryEntriesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(voicememoryentry.FieldID, field.TypeUUID),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedVoiceMemoryEntriesIDs(); len(nodes) > 0 && !_u.mutation.VoiceMemoryEntriesCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.VoiceMemoryEntriesTable,
+			Columns: []string{project.VoiceMemoryEntriesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(voicememoryentry.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.VoiceMemoryEntriesIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.VoiceMemoryEntriesTable,
+			Columns: []string{project.VoiceMemoryEntriesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(voicememoryentry.FieldID, field.TypeUUID),
 			},
 		}
 		for _, k := range nodes {
@@ -1193,6 +1275,21 @@ func (_u *ProjectUpdateOne) SetJiraLink(v *JiraProjectLink) *ProjectUpdateOne {
 	return _u.SetJiraLinkID(v.ID)
 }
 
+// AddVoiceMemoryEntryIDs adds the "voice_memory_entries" edge to the VoiceMemoryEntry entity by IDs.
+func (_u *ProjectUpdateOne) AddVoiceMemoryEntryIDs(ids ...uuid.UUID) *ProjectUpdateOne {
+	_u.mutation.AddVoiceMemoryEntryIDs(ids...)
+	return _u
+}
+
+// AddVoiceMemoryEntries adds the "voice_memory_entries" edges to the VoiceMemoryEntry entity.
+func (_u *ProjectUpdateOne) AddVoiceMemoryEntries(v ...*VoiceMemoryEntry) *ProjectUpdateOne {
+	ids := make([]uuid.UUID, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddVoiceMemoryEntryIDs(ids...)
+}
+
 // Mutation returns the ProjectMutation object of the builder.
 func (_u *ProjectUpdateOne) Mutation() *ProjectMutation {
 	return _u.mutation
@@ -1235,6 +1332,27 @@ func (_u *ProjectUpdateOne) ClearAppBinding() *ProjectUpdateOne {
 func (_u *ProjectUpdateOne) ClearJiraLink() *ProjectUpdateOne {
 	_u.mutation.ClearJiraLink()
 	return _u
+}
+
+// ClearVoiceMemoryEntries clears all "voice_memory_entries" edges to the VoiceMemoryEntry entity.
+func (_u *ProjectUpdateOne) ClearVoiceMemoryEntries() *ProjectUpdateOne {
+	_u.mutation.ClearVoiceMemoryEntries()
+	return _u
+}
+
+// RemoveVoiceMemoryEntryIDs removes the "voice_memory_entries" edge to VoiceMemoryEntry entities by IDs.
+func (_u *ProjectUpdateOne) RemoveVoiceMemoryEntryIDs(ids ...uuid.UUID) *ProjectUpdateOne {
+	_u.mutation.RemoveVoiceMemoryEntryIDs(ids...)
+	return _u
+}
+
+// RemoveVoiceMemoryEntries removes "voice_memory_entries" edges to VoiceMemoryEntry entities.
+func (_u *ProjectUpdateOne) RemoveVoiceMemoryEntries(v ...*VoiceMemoryEntry) *ProjectUpdateOne {
+	ids := make([]uuid.UUID, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveVoiceMemoryEntryIDs(ids...)
 }
 
 // Where appends a list predicates to the ProjectUpdate builder.
@@ -1573,6 +1691,51 @@ func (_u *ProjectUpdateOne) sqlSave(ctx context.Context) (_node *Project, err er
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(jiraprojectlink.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.VoiceMemoryEntriesCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.VoiceMemoryEntriesTable,
+			Columns: []string{project.VoiceMemoryEntriesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(voicememoryentry.FieldID, field.TypeUUID),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedVoiceMemoryEntriesIDs(); len(nodes) > 0 && !_u.mutation.VoiceMemoryEntriesCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.VoiceMemoryEntriesTable,
+			Columns: []string{project.VoiceMemoryEntriesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(voicememoryentry.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.VoiceMemoryEntriesIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.VoiceMemoryEntriesTable,
+			Columns: []string{project.VoiceMemoryEntriesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(voicememoryentry.FieldID, field.TypeUUID),
 			},
 		}
 		for _, k := range nodes {

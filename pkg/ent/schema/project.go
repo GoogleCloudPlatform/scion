@@ -129,6 +129,8 @@ func (Project) Edges() []ent.Edge {
 		edge.To("jira_link", JiraProjectLink.Type).
 			Unique().
 			Annotations(entsql.OnDelete(entsql.Cascade)),
+		edge.To("voice_memory_entries", VoiceMemoryEntry.Type).
+			Annotations(entsql.OnDelete(entsql.Cascade)),
 	}
 }
 

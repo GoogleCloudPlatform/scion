@@ -163,6 +163,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicecontinuation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicedevicepermission"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicememoryentry"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicememorystate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybackattempt"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybacklease"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactivepreference"
@@ -6596,6 +6598,110 @@ func init() {
 	voicedevicepermissionDescID := voicedevicepermissionFields[0].Descriptor()
 	// voicedevicepermission.DefaultID holds the default value on creation for the id field.
 	voicedevicepermission.DefaultID = voicedevicepermissionDescID.Default.(func() uuid.UUID)
+	voicememoryentryFields := schema.VoiceMemoryEntry{}.Fields()
+	_ = voicememoryentryFields
+	// voicememoryentryDescScopeKey is the schema descriptor for scope_key field.
+	voicememoryentryDescScopeKey := voicememoryentryFields[3].Descriptor()
+	// voicememoryentry.DefaultScopeKey holds the default value on creation for the scope_key field.
+	voicememoryentry.DefaultScopeKey = voicememoryentryDescScopeKey.Default.(string)
+	// voicememoryentry.ScopeKeyValidator is a validator for the "scope_key" field. It is called by the builders before save.
+	voicememoryentry.ScopeKeyValidator = voicememoryentryDescScopeKey.Validators[0].(func(string) error)
+	// voicememoryentryDescNormalizedKey is the schema descriptor for normalized_key field.
+	voicememoryentryDescNormalizedKey := voicememoryentryFields[5].Descriptor()
+	// voicememoryentry.NormalizedKeyValidator is a validator for the "normalized_key" field. It is called by the builders before save.
+	voicememoryentry.NormalizedKeyValidator = func() func(string) error {
+		validators := voicememoryentryDescNormalizedKey.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(normalized_key string) error {
+			for _, fn := range fns {
+				if err := fn(normalized_key); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// voicememoryentryDescDisplayText is the schema descriptor for display_text field.
+	voicememoryentryDescDisplayText := voicememoryentryFields[6].Descriptor()
+	// voicememoryentry.DisplayTextValidator is a validator for the "display_text" field. It is called by the builders before save.
+	voicememoryentry.DisplayTextValidator = func() func(string) error {
+		validators := voicememoryentryDescDisplayText.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(display_text string) error {
+			for _, fn := range fns {
+				if err := fn(display_text); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// voicememoryentryDescNormalizedValue is the schema descriptor for normalized_value field.
+	voicememoryentryDescNormalizedValue := voicememoryentryFields[7].Descriptor()
+	// voicememoryentry.NormalizedValueValidator is a validator for the "normalized_value" field. It is called by the builders before save.
+	voicememoryentry.NormalizedValueValidator = func() func(string) error {
+		validators := voicememoryentryDescNormalizedValue.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(normalized_value string) error {
+			for _, fn := range fns {
+				if err := fn(normalized_value); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// voicememoryentryDescPinned is the schema descriptor for pinned field.
+	voicememoryentryDescPinned := voicememoryentryFields[11].Descriptor()
+	// voicememoryentry.DefaultPinned holds the default value on creation for the pinned field.
+	voicememoryentry.DefaultPinned = voicememoryentryDescPinned.Default.(bool)
+	// voicememoryentryDescRevision is the schema descriptor for revision field.
+	voicememoryentryDescRevision := voicememoryentryFields[13].Descriptor()
+	// voicememoryentry.DefaultRevision holds the default value on creation for the revision field.
+	voicememoryentry.DefaultRevision = voicememoryentryDescRevision.Default.(int64)
+	// voicememoryentryDescCreatedAt is the schema descriptor for created_at field.
+	voicememoryentryDescCreatedAt := voicememoryentryFields[14].Descriptor()
+	// voicememoryentry.DefaultCreatedAt holds the default value on creation for the created_at field.
+	voicememoryentry.DefaultCreatedAt = voicememoryentryDescCreatedAt.Default.(func() time.Time)
+	// voicememoryentryDescUpdatedAt is the schema descriptor for updated_at field.
+	voicememoryentryDescUpdatedAt := voicememoryentryFields[15].Descriptor()
+	// voicememoryentry.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	voicememoryentry.DefaultUpdatedAt = voicememoryentryDescUpdatedAt.Default.(func() time.Time)
+	// voicememoryentry.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	voicememoryentry.UpdateDefaultUpdatedAt = voicememoryentryDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// voicememoryentryDescID is the schema descriptor for id field.
+	voicememoryentryDescID := voicememoryentryFields[0].Descriptor()
+	// voicememoryentry.DefaultID holds the default value on creation for the id field.
+	voicememoryentry.DefaultID = voicememoryentryDescID.Default.(func() uuid.UUID)
+	voicememorystateFields := schema.VoiceMemoryState{}.Fields()
+	_ = voicememorystateFields
+	// voicememorystateDescMemoryVersion is the schema descriptor for memory_version field.
+	voicememorystateDescMemoryVersion := voicememorystateFields[2].Descriptor()
+	// voicememorystate.DefaultMemoryVersion holds the default value on creation for the memory_version field.
+	voicememorystate.DefaultMemoryVersion = voicememorystateDescMemoryVersion.Default.(int64)
+	// voicememorystateDescPaused is the schema descriptor for paused field.
+	voicememorystateDescPaused := voicememorystateFields[3].Descriptor()
+	// voicememorystate.DefaultPaused holds the default value on creation for the paused field.
+	voicememorystate.DefaultPaused = voicememorystateDescPaused.Default.(bool)
+	// voicememorystateDescUpdatedAt is the schema descriptor for updated_at field.
+	voicememorystateDescUpdatedAt := voicememorystateFields[5].Descriptor()
+	// voicememorystate.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	voicememorystate.DefaultUpdatedAt = voicememorystateDescUpdatedAt.Default.(func() time.Time)
+	// voicememorystate.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	voicememorystate.UpdateDefaultUpdatedAt = voicememorystateDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// voicememorystateDescID is the schema descriptor for id field.
+	voicememorystateDescID := voicememorystateFields[0].Descriptor()
+	// voicememorystate.DefaultID holds the default value on creation for the id field.
+	voicememorystate.DefaultID = voicememorystateDescID.Default.(func() uuid.UUID)
 	voiceplaybackattemptFields := schema.VoicePlaybackAttempt{}.Fields()
 	_ = voiceplaybackattemptFields
 	// voiceplaybackattemptDescDeviceID is the schema descriptor for device_id field.

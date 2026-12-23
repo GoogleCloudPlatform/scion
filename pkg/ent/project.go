@@ -82,9 +82,11 @@ type ProjectEdges struct {
 	AppBinding *ProjectAppBinding `json:"app_binding,omitempty"`
 	// JiraLink holds the value of the jira_link edge.
 	JiraLink *JiraProjectLink `json:"jira_link,omitempty"`
+	// VoiceMemoryEntries holds the value of the voice_memory_entries edge.
+	VoiceMemoryEntries []*VoiceMemoryEntry `json:"voice_memory_entries,omitempty"`
 	// loadedTypes holds the information for reporting if a
 	// type was loaded (or requested) in eager-loading or not.
-	loadedTypes [4]bool
+	loadedTypes [5]bool
 }
 
 // AgentsOrErr returns the Agents value or an error if the edge
@@ -127,6 +129,15 @@ func (e ProjectEdges) JiraLinkOrErr() (*JiraProjectLink, error) {
 		return nil, &NotFoundError{label: jiraprojectlink.Label}
 	}
 	return nil, &NotLoadedError{edge: "jira_link"}
+}
+
+// VoiceMemoryEntriesOrErr returns the VoiceMemoryEntries value or an error if the edge
+// was not loaded in eager-loading.
+func (e ProjectEdges) VoiceMemoryEntriesOrErr() ([]*VoiceMemoryEntry, error) {
+	if e.loadedTypes[4] {
+		return e.VoiceMemoryEntries, nil
+	}
+	return nil, &NotLoadedError{edge: "voice_memory_entries"}
 }
 
 // scanValues returns the types for scanning values from sql.Rows.
@@ -341,6 +352,11 @@ func (_m *Project) QueryAppBinding() *ProjectAppBindingQuery {
 // QueryJiraLink queries the "jira_link" edge of the Project entity.
 func (_m *Project) QueryJiraLink() *JiraProjectLinkQuery {
 	return NewProjectClient(_m.config).QueryJiraLink(_m)
+}
+
+// QueryVoiceMemoryEntries queries the "voice_memory_entries" edge of the Project entity.
+func (_m *Project) QueryVoiceMemoryEntries() *VoiceMemoryEntryQuery {
+	return NewProjectClient(_m.config).QueryVoiceMemoryEntries(_m)
 }
 
 // Update returns a builder for updating this Project.

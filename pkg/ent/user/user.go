@@ -78,6 +78,10 @@ const (
 	EdgeExecContainer = "exec_container"
 	// EdgeTestIdentityLoginCode holds the string denoting the test_identity_login_code edge name in mutations.
 	EdgeTestIdentityLoginCode = "test_identity_login_code"
+	// EdgeVoiceMemoryEntries holds the string denoting the voice_memory_entries edge name in mutations.
+	EdgeVoiceMemoryEntries = "voice_memory_entries"
+	// EdgeVoiceMemoryState holds the string denoting the voice_memory_state edge name in mutations.
+	EdgeVoiceMemoryState = "voice_memory_state"
 	// Table holds the table name of the user in the database.
 	Table = "users"
 	// OwnedGroupsTable is the table that holds the owned_groups relation/edge.
@@ -129,6 +133,20 @@ const (
 	TestIdentityLoginCodeInverseTable = "test_identity_login_codes"
 	// TestIdentityLoginCodeColumn is the table column denoting the test_identity_login_code relation/edge.
 	TestIdentityLoginCodeColumn = "user_id"
+	// VoiceMemoryEntriesTable is the table that holds the voice_memory_entries relation/edge.
+	VoiceMemoryEntriesTable = "voice_memory_entries"
+	// VoiceMemoryEntriesInverseTable is the table name for the VoiceMemoryEntry entity.
+	// It exists in this package in order to avoid circular dependency with the "voicememoryentry" package.
+	VoiceMemoryEntriesInverseTable = "voice_memory_entries"
+	// VoiceMemoryEntriesColumn is the table column denoting the voice_memory_entries relation/edge.
+	VoiceMemoryEntriesColumn = "owner_user_id"
+	// VoiceMemoryStateTable is the table that holds the voice_memory_state relation/edge.
+	VoiceMemoryStateTable = "voice_memory_states"
+	// VoiceMemoryStateInverseTable is the table name for the VoiceMemoryState entity.
+	// It exists in this package in order to avoid circular dependency with the "voicememorystate" package.
+	VoiceMemoryStateInverseTable = "voice_memory_states"
+	// VoiceMemoryStateColumn is the table column denoting the voice_memory_state relation/edge.
+	VoiceMemoryStateColumn = "owner_user_id"
 )
 
 // Columns holds all SQL columns for user fields.
@@ -467,6 +485,27 @@ func ByTestIdentityLoginCodeField(field string, opts ...sql.OrderTermOption) Ord
 		sqlgraph.OrderByNeighborTerms(s, newTestIdentityLoginCodeStep(), sql.OrderByField(field, opts...))
 	}
 }
+
+// ByVoiceMemoryEntriesCount orders the results by voice_memory_entries count.
+func ByVoiceMemoryEntriesCount(opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborsCount(s, newVoiceMemoryEntriesStep(), opts...)
+	}
+}
+
+// ByVoiceMemoryEntries orders the results by voice_memory_entries terms.
+func ByVoiceMemoryEntries(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newVoiceMemoryEntriesStep(), append([]sql.OrderTerm{term}, terms...)...)
+	}
+}
+
+// ByVoiceMemoryStateField orders the results by voice_memory_state field.
+func ByVoiceMemoryStateField(field string, opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newVoiceMemoryStateStep(), sql.OrderByField(field, opts...))
+	}
+}
 func newOwnedGroupsStep() *sqlgraph.Step {
 	return sqlgraph.NewStep(
 		sqlgraph.From(Table, FieldID),
@@ -514,5 +553,19 @@ func newTestIdentityLoginCodeStep() *sqlgraph.Step {
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(TestIdentityLoginCodeInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.O2O, false, TestIdentityLoginCodeTable, TestIdentityLoginCodeColumn),
+	)
+}
+func newVoiceMemoryEntriesStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(VoiceMemoryEntriesInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.O2M, false, VoiceMemoryEntriesTable, VoiceMemoryEntriesColumn),
+	)
+}
+func newVoiceMemoryStateStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(VoiceMemoryStateInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.O2O, false, VoiceMemoryStateTable, VoiceMemoryStateColumn),
 	)
 }

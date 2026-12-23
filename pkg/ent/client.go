@@ -173,6 +173,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicecontinuation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicedevicepermission"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicememoryentry"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicememorystate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybackattempt"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybacklease"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactivepreference"
@@ -501,6 +503,10 @@ type Client struct {
 	VoiceContinuation *VoiceContinuationClient
 	// VoiceDevicePermission is the client for interacting with the VoiceDevicePermission builders.
 	VoiceDevicePermission *VoiceDevicePermissionClient
+	// VoiceMemoryEntry is the client for interacting with the VoiceMemoryEntry builders.
+	VoiceMemoryEntry *VoiceMemoryEntryClient
+	// VoiceMemoryState is the client for interacting with the VoiceMemoryState builders.
+	VoiceMemoryState *VoiceMemoryStateClient
 	// VoicePlaybackAttempt is the client for interacting with the VoicePlaybackAttempt builders.
 	VoicePlaybackAttempt *VoicePlaybackAttemptClient
 	// VoicePlaybackLease is the client for interacting with the VoicePlaybackLease builders.
@@ -683,6 +689,8 @@ func (c *Client) init() {
 	c.UserTerminalWorkspace = NewUserTerminalWorkspaceClient(c.config)
 	c.VoiceContinuation = NewVoiceContinuationClient(c.config)
 	c.VoiceDevicePermission = NewVoiceDevicePermissionClient(c.config)
+	c.VoiceMemoryEntry = NewVoiceMemoryEntryClient(c.config)
+	c.VoiceMemoryState = NewVoiceMemoryStateClient(c.config)
 	c.VoicePlaybackAttempt = NewVoicePlaybackAttemptClient(c.config)
 	c.VoicePlaybackLease = NewVoicePlaybackLeaseClient(c.config)
 	c.VoiceProactivePreference = NewVoiceProactivePreferenceClient(c.config)
@@ -939,6 +947,8 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		UserTerminalWorkspace:         NewUserTerminalWorkspaceClient(cfg),
 		VoiceContinuation:             NewVoiceContinuationClient(cfg),
 		VoiceDevicePermission:         NewVoiceDevicePermissionClient(cfg),
+		VoiceMemoryEntry:              NewVoiceMemoryEntryClient(cfg),
+		VoiceMemoryState:              NewVoiceMemoryStateClient(cfg),
 		VoicePlaybackAttempt:          NewVoicePlaybackAttemptClient(cfg),
 		VoicePlaybackLease:            NewVoicePlaybackLeaseClient(cfg),
 		VoiceProactivePreference:      NewVoiceProactivePreferenceClient(cfg),
@@ -1122,6 +1132,8 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		UserTerminalWorkspace:         NewUserTerminalWorkspaceClient(cfg),
 		VoiceContinuation:             NewVoiceContinuationClient(cfg),
 		VoiceDevicePermission:         NewVoiceDevicePermissionClient(cfg),
+		VoiceMemoryEntry:              NewVoiceMemoryEntryClient(cfg),
+		VoiceMemoryState:              NewVoiceMemoryStateClient(cfg),
 		VoicePlaybackAttempt:          NewVoicePlaybackAttemptClient(cfg),
 		VoicePlaybackLease:            NewVoicePlaybackLeaseClient(cfg),
 		VoiceProactivePreference:      NewVoiceProactivePreferenceClient(cfg),
@@ -1202,9 +1214,9 @@ func (c *Client) Use(hooks ...Hook) {
 		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
 		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
 		c.UserTerminalWorkspace, c.VoiceContinuation, c.VoiceDevicePermission,
-		c.VoicePlaybackAttempt, c.VoicePlaybackLease, c.VoiceProactivePreference,
-		c.VoiceProactiveRateEvent, c.VoiceProactiveUpdate, c.VoiceSendIntent,
-		c.WebhookEndpoint,
+		c.VoiceMemoryEntry, c.VoiceMemoryState, c.VoicePlaybackAttempt,
+		c.VoicePlaybackLease, c.VoiceProactivePreference, c.VoiceProactiveRateEvent,
+		c.VoiceProactiveUpdate, c.VoiceSendIntent, c.WebhookEndpoint,
 	} {
 		n.Use(hooks...)
 	}
@@ -1258,9 +1270,9 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.UsageRollupDaily, c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User,
 		c.UserAccessToken, c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
 		c.UserTerminalWorkspace, c.VoiceContinuation, c.VoiceDevicePermission,
-		c.VoicePlaybackAttempt, c.VoicePlaybackLease, c.VoiceProactivePreference,
-		c.VoiceProactiveRateEvent, c.VoiceProactiveUpdate, c.VoiceSendIntent,
-		c.WebhookEndpoint,
+		c.VoiceMemoryEntry, c.VoiceMemoryState, c.VoicePlaybackAttempt,
+		c.VoicePlaybackLease, c.VoiceProactivePreference, c.VoiceProactiveRateEvent,
+		c.VoiceProactiveUpdate, c.VoiceSendIntent, c.WebhookEndpoint,
 	} {
 		n.Intercept(interceptors...)
 	}
@@ -1583,6 +1595,10 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.VoiceContinuation.mutate(ctx, m)
 	case *VoiceDevicePermissionMutation:
 		return c.VoiceDevicePermission.mutate(ctx, m)
+	case *VoiceMemoryEntryMutation:
+		return c.VoiceMemoryEntry.mutate(ctx, m)
+	case *VoiceMemoryStateMutation:
+		return c.VoiceMemoryState.mutate(ctx, m)
 	case *VoicePlaybackAttemptMutation:
 		return c.VoicePlaybackAttempt.mutate(ctx, m)
 	case *VoicePlaybackLeaseMutation:
@@ -15352,6 +15368,22 @@ func (c *ProjectClient) QueryJiraLink(_m *Project) *JiraProjectLinkQuery {
 	return query
 }
 
+// QueryVoiceMemoryEntries queries the voice_memory_entries edge of a Project.
+func (c *ProjectClient) QueryVoiceMemoryEntries(_m *Project) *VoiceMemoryEntryQuery {
+	query := (&VoiceMemoryEntryClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(project.Table, project.FieldID, id),
+			sqlgraph.To(voicememoryentry.Table, voicememoryentry.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, project.VoiceMemoryEntriesTable, project.VoiceMemoryEntriesColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
 // Hooks returns the client hooks.
 func (c *ProjectClient) Hooks() []Hook {
 	return c.hooks.Project
@@ -22455,6 +22487,38 @@ func (c *UserClient) QueryTestIdentityLoginCode(_m *User) *TestIdentityLoginCode
 	return query
 }
 
+// QueryVoiceMemoryEntries queries the voice_memory_entries edge of a User.
+func (c *UserClient) QueryVoiceMemoryEntries(_m *User) *VoiceMemoryEntryQuery {
+	query := (&VoiceMemoryEntryClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(user.Table, user.FieldID, id),
+			sqlgraph.To(voicememoryentry.Table, voicememoryentry.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, user.VoiceMemoryEntriesTable, user.VoiceMemoryEntriesColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// QueryVoiceMemoryState queries the voice_memory_state edge of a User.
+func (c *UserClient) QueryVoiceMemoryState(_m *User) *VoiceMemoryStateQuery {
+	query := (&VoiceMemoryStateClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(user.Table, user.FieldID, id),
+			sqlgraph.To(voicememorystate.Table, voicememorystate.FieldID),
+			sqlgraph.Edge(sqlgraph.O2O, false, user.VoiceMemoryStateTable, user.VoiceMemoryStateColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
 // Hooks returns the client hooks.
 func (c *UserClient) Hooks() []Hook {
 	return c.hooks.User
@@ -23475,6 +23539,320 @@ func (c *VoiceDevicePermissionClient) mutate(ctx context.Context, m *VoiceDevice
 	}
 }
 
+// VoiceMemoryEntryClient is a client for the VoiceMemoryEntry schema.
+type VoiceMemoryEntryClient struct {
+	config
+}
+
+// NewVoiceMemoryEntryClient returns a client for the VoiceMemoryEntry from the given config.
+func NewVoiceMemoryEntryClient(c config) *VoiceMemoryEntryClient {
+	return &VoiceMemoryEntryClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `voicememoryentry.Hooks(f(g(h())))`.
+func (c *VoiceMemoryEntryClient) Use(hooks ...Hook) {
+	c.hooks.VoiceMemoryEntry = append(c.hooks.VoiceMemoryEntry, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `voicememoryentry.Intercept(f(g(h())))`.
+func (c *VoiceMemoryEntryClient) Intercept(interceptors ...Interceptor) {
+	c.inters.VoiceMemoryEntry = append(c.inters.VoiceMemoryEntry, interceptors...)
+}
+
+// Create returns a builder for creating a VoiceMemoryEntry entity.
+func (c *VoiceMemoryEntryClient) Create() *VoiceMemoryEntryCreate {
+	mutation := newVoiceMemoryEntryMutation(c.config, OpCreate)
+	return &VoiceMemoryEntryCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of VoiceMemoryEntry entities.
+func (c *VoiceMemoryEntryClient) CreateBulk(builders ...*VoiceMemoryEntryCreate) *VoiceMemoryEntryCreateBulk {
+	return &VoiceMemoryEntryCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *VoiceMemoryEntryClient) MapCreateBulk(slice any, setFunc func(*VoiceMemoryEntryCreate, int)) *VoiceMemoryEntryCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &VoiceMemoryEntryCreateBulk{err: fmt.Errorf("calling to VoiceMemoryEntryClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*VoiceMemoryEntryCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &VoiceMemoryEntryCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for VoiceMemoryEntry.
+func (c *VoiceMemoryEntryClient) Update() *VoiceMemoryEntryUpdate {
+	mutation := newVoiceMemoryEntryMutation(c.config, OpUpdate)
+	return &VoiceMemoryEntryUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *VoiceMemoryEntryClient) UpdateOne(_m *VoiceMemoryEntry) *VoiceMemoryEntryUpdateOne {
+	mutation := newVoiceMemoryEntryMutation(c.config, OpUpdateOne, withVoiceMemoryEntry(_m))
+	return &VoiceMemoryEntryUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *VoiceMemoryEntryClient) UpdateOneID(id uuid.UUID) *VoiceMemoryEntryUpdateOne {
+	mutation := newVoiceMemoryEntryMutation(c.config, OpUpdateOne, withVoiceMemoryEntryID(id))
+	return &VoiceMemoryEntryUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for VoiceMemoryEntry.
+func (c *VoiceMemoryEntryClient) Delete() *VoiceMemoryEntryDelete {
+	mutation := newVoiceMemoryEntryMutation(c.config, OpDelete)
+	return &VoiceMemoryEntryDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *VoiceMemoryEntryClient) DeleteOne(_m *VoiceMemoryEntry) *VoiceMemoryEntryDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *VoiceMemoryEntryClient) DeleteOneID(id uuid.UUID) *VoiceMemoryEntryDeleteOne {
+	builder := c.Delete().Where(voicememoryentry.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &VoiceMemoryEntryDeleteOne{builder}
+}
+
+// Query returns a query builder for VoiceMemoryEntry.
+func (c *VoiceMemoryEntryClient) Query() *VoiceMemoryEntryQuery {
+	return &VoiceMemoryEntryQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeVoiceMemoryEntry},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a VoiceMemoryEntry entity by its id.
+func (c *VoiceMemoryEntryClient) Get(ctx context.Context, id uuid.UUID) (*VoiceMemoryEntry, error) {
+	return c.Query().Where(voicememoryentry.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *VoiceMemoryEntryClient) GetX(ctx context.Context, id uuid.UUID) *VoiceMemoryEntry {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// QueryOwner queries the owner edge of a VoiceMemoryEntry.
+func (c *VoiceMemoryEntryClient) QueryOwner(_m *VoiceMemoryEntry) *UserQuery {
+	query := (&UserClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(voicememoryentry.Table, voicememoryentry.FieldID, id),
+			sqlgraph.To(user.Table, user.FieldID),
+			sqlgraph.Edge(sqlgraph.M2O, true, voicememoryentry.OwnerTable, voicememoryentry.OwnerColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// QueryProject queries the project edge of a VoiceMemoryEntry.
+func (c *VoiceMemoryEntryClient) QueryProject(_m *VoiceMemoryEntry) *ProjectQuery {
+	query := (&ProjectClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(voicememoryentry.Table, voicememoryentry.FieldID, id),
+			sqlgraph.To(project.Table, project.FieldID),
+			sqlgraph.Edge(sqlgraph.M2O, true, voicememoryentry.ProjectTable, voicememoryentry.ProjectColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// Hooks returns the client hooks.
+func (c *VoiceMemoryEntryClient) Hooks() []Hook {
+	return c.hooks.VoiceMemoryEntry
+}
+
+// Interceptors returns the client interceptors.
+func (c *VoiceMemoryEntryClient) Interceptors() []Interceptor {
+	return c.inters.VoiceMemoryEntry
+}
+
+func (c *VoiceMemoryEntryClient) mutate(ctx context.Context, m *VoiceMemoryEntryMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&VoiceMemoryEntryCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&VoiceMemoryEntryUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&VoiceMemoryEntryUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&VoiceMemoryEntryDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown VoiceMemoryEntry mutation op: %q", m.Op())
+	}
+}
+
+// VoiceMemoryStateClient is a client for the VoiceMemoryState schema.
+type VoiceMemoryStateClient struct {
+	config
+}
+
+// NewVoiceMemoryStateClient returns a client for the VoiceMemoryState from the given config.
+func NewVoiceMemoryStateClient(c config) *VoiceMemoryStateClient {
+	return &VoiceMemoryStateClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `voicememorystate.Hooks(f(g(h())))`.
+func (c *VoiceMemoryStateClient) Use(hooks ...Hook) {
+	c.hooks.VoiceMemoryState = append(c.hooks.VoiceMemoryState, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `voicememorystate.Intercept(f(g(h())))`.
+func (c *VoiceMemoryStateClient) Intercept(interceptors ...Interceptor) {
+	c.inters.VoiceMemoryState = append(c.inters.VoiceMemoryState, interceptors...)
+}
+
+// Create returns a builder for creating a VoiceMemoryState entity.
+func (c *VoiceMemoryStateClient) Create() *VoiceMemoryStateCreate {
+	mutation := newVoiceMemoryStateMutation(c.config, OpCreate)
+	return &VoiceMemoryStateCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of VoiceMemoryState entities.
+func (c *VoiceMemoryStateClient) CreateBulk(builders ...*VoiceMemoryStateCreate) *VoiceMemoryStateCreateBulk {
+	return &VoiceMemoryStateCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *VoiceMemoryStateClient) MapCreateBulk(slice any, setFunc func(*VoiceMemoryStateCreate, int)) *VoiceMemoryStateCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &VoiceMemoryStateCreateBulk{err: fmt.Errorf("calling to VoiceMemoryStateClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*VoiceMemoryStateCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &VoiceMemoryStateCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for VoiceMemoryState.
+func (c *VoiceMemoryStateClient) Update() *VoiceMemoryStateUpdate {
+	mutation := newVoiceMemoryStateMutation(c.config, OpUpdate)
+	return &VoiceMemoryStateUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *VoiceMemoryStateClient) UpdateOne(_m *VoiceMemoryState) *VoiceMemoryStateUpdateOne {
+	mutation := newVoiceMemoryStateMutation(c.config, OpUpdateOne, withVoiceMemoryState(_m))
+	return &VoiceMemoryStateUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *VoiceMemoryStateClient) UpdateOneID(id uuid.UUID) *VoiceMemoryStateUpdateOne {
+	mutation := newVoiceMemoryStateMutation(c.config, OpUpdateOne, withVoiceMemoryStateID(id))
+	return &VoiceMemoryStateUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for VoiceMemoryState.
+func (c *VoiceMemoryStateClient) Delete() *VoiceMemoryStateDelete {
+	mutation := newVoiceMemoryStateMutation(c.config, OpDelete)
+	return &VoiceMemoryStateDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *VoiceMemoryStateClient) DeleteOne(_m *VoiceMemoryState) *VoiceMemoryStateDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *VoiceMemoryStateClient) DeleteOneID(id uuid.UUID) *VoiceMemoryStateDeleteOne {
+	builder := c.Delete().Where(voicememorystate.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &VoiceMemoryStateDeleteOne{builder}
+}
+
+// Query returns a query builder for VoiceMemoryState.
+func (c *VoiceMemoryStateClient) Query() *VoiceMemoryStateQuery {
+	return &VoiceMemoryStateQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeVoiceMemoryState},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a VoiceMemoryState entity by its id.
+func (c *VoiceMemoryStateClient) Get(ctx context.Context, id uuid.UUID) (*VoiceMemoryState, error) {
+	return c.Query().Where(voicememorystate.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *VoiceMemoryStateClient) GetX(ctx context.Context, id uuid.UUID) *VoiceMemoryState {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// QueryOwner queries the owner edge of a VoiceMemoryState.
+func (c *VoiceMemoryStateClient) QueryOwner(_m *VoiceMemoryState) *UserQuery {
+	query := (&UserClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(voicememorystate.Table, voicememorystate.FieldID, id),
+			sqlgraph.To(user.Table, user.FieldID),
+			sqlgraph.Edge(sqlgraph.O2O, true, voicememorystate.OwnerTable, voicememorystate.OwnerColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// Hooks returns the client hooks.
+func (c *VoiceMemoryStateClient) Hooks() []Hook {
+	return c.hooks.VoiceMemoryState
+}
+
+// Interceptors returns the client interceptors.
+func (c *VoiceMemoryStateClient) Interceptors() []Interceptor {
+	return c.inters.VoiceMemoryState
+}
+
+func (c *VoiceMemoryStateClient) mutate(ctx context.Context, m *VoiceMemoryStateMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&VoiceMemoryStateCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&VoiceMemoryStateUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&VoiceMemoryStateUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&VoiceMemoryStateDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown VoiceMemoryState mutation op: %q", m.Op())
+	}
+}
+
 // VoicePlaybackAttemptClient is a client for the VoicePlaybackAttempt schema.
 type VoicePlaybackAttemptClient struct {
 	config
@@ -24448,9 +24826,9 @@ type (
 		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
 		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
 		UserTerminalWorkspace, VoiceContinuation, VoiceDevicePermission,
-		VoicePlaybackAttempt, VoicePlaybackLease, VoiceProactivePreference,
-		VoiceProactiveRateEvent, VoiceProactiveUpdate, VoiceSendIntent,
-		WebhookEndpoint []ent.Hook
+		VoiceMemoryEntry, VoiceMemoryState, VoicePlaybackAttempt, VoicePlaybackLease,
+		VoiceProactivePreference, VoiceProactiveRateEvent, VoiceProactiveUpdate,
+		VoiceSendIntent, WebhookEndpoint []ent.Hook
 	}
 	inters struct {
 		AccessConstraint, AccessConstraintHistory, AccessPolicy, Agent, AgentAvatar,
@@ -24492,8 +24870,8 @@ type (
 		UsageRollupDaily, UsageRollupHourly, UsageScopeCounterDaily, User,
 		UserAccessToken, UserDeletion, UserDeletionAgent, UserExecContainer,
 		UserTerminalWorkspace, VoiceContinuation, VoiceDevicePermission,
-		VoicePlaybackAttempt, VoicePlaybackLease, VoiceProactivePreference,
-		VoiceProactiveRateEvent, VoiceProactiveUpdate, VoiceSendIntent,
-		WebhookEndpoint []ent.Interceptor
+		VoiceMemoryEntry, VoiceMemoryState, VoicePlaybackAttempt, VoicePlaybackLease,
+		VoiceProactivePreference, VoiceProactiveRateEvent, VoiceProactiveUpdate,
+		VoiceSendIntent, WebhookEndpoint []ent.Interceptor
 	}
 )

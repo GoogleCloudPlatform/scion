@@ -21,6 +21,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/user"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicememoryentry"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicememorystate"
 	"github.com/google/uuid"
 )
 
@@ -397,6 +399,40 @@ func (_u *UserUpdate) SetTestIdentityLoginCode(v *TestIdentityLoginCode) *UserUp
 	return _u.SetTestIdentityLoginCodeID(v.ID)
 }
 
+// AddVoiceMemoryEntryIDs adds the "voice_memory_entries" edge to the VoiceMemoryEntry entity by IDs.
+func (_u *UserUpdate) AddVoiceMemoryEntryIDs(ids ...uuid.UUID) *UserUpdate {
+	_u.mutation.AddVoiceMemoryEntryIDs(ids...)
+	return _u
+}
+
+// AddVoiceMemoryEntries adds the "voice_memory_entries" edges to the VoiceMemoryEntry entity.
+func (_u *UserUpdate) AddVoiceMemoryEntries(v ...*VoiceMemoryEntry) *UserUpdate {
+	ids := make([]uuid.UUID, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddVoiceMemoryEntryIDs(ids...)
+}
+
+// SetVoiceMemoryStateID sets the "voice_memory_state" edge to the VoiceMemoryState entity by ID.
+func (_u *UserUpdate) SetVoiceMemoryStateID(id uuid.UUID) *UserUpdate {
+	_u.mutation.SetVoiceMemoryStateID(id)
+	return _u
+}
+
+// SetNillableVoiceMemoryStateID sets the "voice_memory_state" edge to the VoiceMemoryState entity by ID if the given value is not nil.
+func (_u *UserUpdate) SetNillableVoiceMemoryStateID(id *uuid.UUID) *UserUpdate {
+	if id != nil {
+		_u = _u.SetVoiceMemoryStateID(*id)
+	}
+	return _u
+}
+
+// SetVoiceMemoryState sets the "voice_memory_state" edge to the VoiceMemoryState entity.
+func (_u *UserUpdate) SetVoiceMemoryState(v *VoiceMemoryState) *UserUpdate {
+	return _u.SetVoiceMemoryStateID(v.ID)
+}
+
 // Mutation returns the UserMutation object of the builder.
 func (_u *UserUpdate) Mutation() *UserMutation {
 	return _u.mutation
@@ -501,6 +537,33 @@ func (_u *UserUpdate) ClearExecContainer() *UserUpdate {
 // ClearTestIdentityLoginCode clears the "test_identity_login_code" edge to the TestIdentityLoginCode entity.
 func (_u *UserUpdate) ClearTestIdentityLoginCode() *UserUpdate {
 	_u.mutation.ClearTestIdentityLoginCode()
+	return _u
+}
+
+// ClearVoiceMemoryEntries clears all "voice_memory_entries" edges to the VoiceMemoryEntry entity.
+func (_u *UserUpdate) ClearVoiceMemoryEntries() *UserUpdate {
+	_u.mutation.ClearVoiceMemoryEntries()
+	return _u
+}
+
+// RemoveVoiceMemoryEntryIDs removes the "voice_memory_entries" edge to VoiceMemoryEntry entities by IDs.
+func (_u *UserUpdate) RemoveVoiceMemoryEntryIDs(ids ...uuid.UUID) *UserUpdate {
+	_u.mutation.RemoveVoiceMemoryEntryIDs(ids...)
+	return _u
+}
+
+// RemoveVoiceMemoryEntries removes "voice_memory_entries" edges to VoiceMemoryEntry entities.
+func (_u *UserUpdate) RemoveVoiceMemoryEntries(v ...*VoiceMemoryEntry) *UserUpdate {
+	ids := make([]uuid.UUID, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveVoiceMemoryEntryIDs(ids...)
+}
+
+// ClearVoiceMemoryState clears the "voice_memory_state" edge to the VoiceMemoryState entity.
+func (_u *UserUpdate) ClearVoiceMemoryState() *UserUpdate {
+	_u.mutation.ClearVoiceMemoryState()
 	return _u
 }
 
@@ -923,6 +986,80 @@ func (_u *UserUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 		}
 		_spec.Edges.Add = append(_spec.Edges.Add, edge)
 	}
+	if _u.mutation.VoiceMemoryEntriesCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   user.VoiceMemoryEntriesTable,
+			Columns: []string{user.VoiceMemoryEntriesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(voicememoryentry.FieldID, field.TypeUUID),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedVoiceMemoryEntriesIDs(); len(nodes) > 0 && !_u.mutation.VoiceMemoryEntriesCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   user.VoiceMemoryEntriesTable,
+			Columns: []string{user.VoiceMemoryEntriesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(voicememoryentry.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.VoiceMemoryEntriesIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   user.VoiceMemoryEntriesTable,
+			Columns: []string{user.VoiceMemoryEntriesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(voicememoryentry.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.VoiceMemoryStateCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2O,
+			Inverse: false,
+			Table:   user.VoiceMemoryStateTable,
+			Columns: []string{user.VoiceMemoryStateColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(voicememorystate.FieldID, field.TypeUUID),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.VoiceMemoryStateIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2O,
+			Inverse: false,
+			Table:   user.VoiceMemoryStateTable,
+			Columns: []string{user.VoiceMemoryStateColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(voicememorystate.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
 			err = &NotFoundError{user.Label}
@@ -1303,6 +1440,40 @@ func (_u *UserUpdateOne) SetTestIdentityLoginCode(v *TestIdentityLoginCode) *Use
 	return _u.SetTestIdentityLoginCodeID(v.ID)
 }
 
+// AddVoiceMemoryEntryIDs adds the "voice_memory_entries" edge to the VoiceMemoryEntry entity by IDs.
+func (_u *UserUpdateOne) AddVoiceMemoryEntryIDs(ids ...uuid.UUID) *UserUpdateOne {
+	_u.mutation.AddVoiceMemoryEntryIDs(ids...)
+	return _u
+}
+
+// AddVoiceMemoryEntries adds the "voice_memory_entries" edges to the VoiceMemoryEntry entity.
+func (_u *UserUpdateOne) AddVoiceMemoryEntries(v ...*VoiceMemoryEntry) *UserUpdateOne {
+	ids := make([]uuid.UUID, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.AddVoiceMemoryEntryIDs(ids...)
+}
+
+// SetVoiceMemoryStateID sets the "voice_memory_state" edge to the VoiceMemoryState entity by ID.
+func (_u *UserUpdateOne) SetVoiceMemoryStateID(id uuid.UUID) *UserUpdateOne {
+	_u.mutation.SetVoiceMemoryStateID(id)
+	return _u
+}
+
+// SetNillableVoiceMemoryStateID sets the "voice_memory_state" edge to the VoiceMemoryState entity by ID if the given value is not nil.
+func (_u *UserUpdateOne) SetNillableVoiceMemoryStateID(id *uuid.UUID) *UserUpdateOne {
+	if id != nil {
+		_u = _u.SetVoiceMemoryStateID(*id)
+	}
+	return _u
+}
+
+// SetVoiceMemoryState sets the "voice_memory_state" edge to the VoiceMemoryState entity.
+func (_u *UserUpdateOne) SetVoiceMemoryState(v *VoiceMemoryState) *UserUpdateOne {
+	return _u.SetVoiceMemoryStateID(v.ID)
+}
+
 // Mutation returns the UserMutation object of the builder.
 func (_u *UserUpdateOne) Mutation() *UserMutation {
 	return _u.mutation
@@ -1407,6 +1578,33 @@ func (_u *UserUpdateOne) ClearExecContainer() *UserUpdateOne {
 // ClearTestIdentityLoginCode clears the "test_identity_login_code" edge to the TestIdentityLoginCode entity.
 func (_u *UserUpdateOne) ClearTestIdentityLoginCode() *UserUpdateOne {
 	_u.mutation.ClearTestIdentityLoginCode()
+	return _u
+}
+
+// ClearVoiceMemoryEntries clears all "voice_memory_entries" edges to the VoiceMemoryEntry entity.
+func (_u *UserUpdateOne) ClearVoiceMemoryEntries() *UserUpdateOne {
+	_u.mutation.ClearVoiceMemoryEntries()
+	return _u
+}
+
+// RemoveVoiceMemoryEntryIDs removes the "voice_memory_entries" edge to VoiceMemoryEntry entities by IDs.
+func (_u *UserUpdateOne) RemoveVoiceMemoryEntryIDs(ids ...uuid.UUID) *UserUpdateOne {
+	_u.mutation.RemoveVoiceMemoryEntryIDs(ids...)
+	return _u
+}
+
+// RemoveVoiceMemoryEntries removes "voice_memory_entries" edges to VoiceMemoryEntry entities.
+func (_u *UserUpdateOne) RemoveVoiceMemoryEntries(v ...*VoiceMemoryEntry) *UserUpdateOne {
+	ids := make([]uuid.UUID, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _u.RemoveVoiceMemoryEntryIDs(ids...)
+}
+
+// ClearVoiceMemoryState clears the "voice_memory_state" edge to the VoiceMemoryState entity.
+func (_u *UserUpdateOne) ClearVoiceMemoryState() *UserUpdateOne {
+	_u.mutation.ClearVoiceMemoryState()
 	return _u
 }
 
@@ -1852,6 +2050,80 @@ func (_u *UserUpdateOne) sqlSave(ctx context.Context) (_node *User, err error) {
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(testidentitylogincode.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.VoiceMemoryEntriesCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   user.VoiceMemoryEntriesTable,
+			Columns: []string{user.VoiceMemoryEntriesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(voicememoryentry.FieldID, field.TypeUUID),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.RemovedVoiceMemoryEntriesIDs(); len(nodes) > 0 && !_u.mutation.VoiceMemoryEntriesCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   user.VoiceMemoryEntriesTable,
+			Columns: []string{user.VoiceMemoryEntriesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(voicememoryentry.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.VoiceMemoryEntriesIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   user.VoiceMemoryEntriesTable,
+			Columns: []string{user.VoiceMemoryEntriesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(voicememoryentry.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges.Add = append(_spec.Edges.Add, edge)
+	}
+	if _u.mutation.VoiceMemoryStateCleared() {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2O,
+			Inverse: false,
+			Table:   user.VoiceMemoryStateTable,
+			Columns: []string{user.VoiceMemoryStateColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(voicememorystate.FieldID, field.TypeUUID),
+			},
+		}
+		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
+	}
+	if nodes := _u.mutation.VoiceMemoryStateIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2O,
+			Inverse: false,
+			Table:   user.VoiceMemoryStateTable,
+			Columns: []string{user.VoiceMemoryStateColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(voicememorystate.FieldID, field.TypeUUID),
 			},
 		}
 		for _, k := range nodes {

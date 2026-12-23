@@ -1403,6 +1403,29 @@ func HasJiraLinkWith(preds ...predicate.JiraProjectLink) predicate.Project {
 	})
 }
 
+// HasVoiceMemoryEntries applies the HasEdge predicate on the "voice_memory_entries" edge.
+func HasVoiceMemoryEntries() predicate.Project {
+	return predicate.Project(func(s *sql.Selector) {
+		step := sqlgraph.NewStep(
+			sqlgraph.From(Table, FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, VoiceMemoryEntriesTable, VoiceMemoryEntriesColumn),
+		)
+		sqlgraph.HasNeighbors(s, step)
+	})
+}
+
+// HasVoiceMemoryEntriesWith applies the HasEdge predicate on the "voice_memory_entries" edge with a given conditions (other predicates).
+func HasVoiceMemoryEntriesWith(preds ...predicate.VoiceMemoryEntry) predicate.Project {
+	return predicate.Project(func(s *sql.Selector) {
+		step := newVoiceMemoryEntriesStep()
+		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
+			for _, p := range preds {
+				p(s)
+			}
+		})
+	})
+}
+
 // And groups predicates with the AND operator between them.
 func And(predicates ...predicate.Project) predicate.Project {
 	return predicate.Project(sql.AndPredicates(predicates...))

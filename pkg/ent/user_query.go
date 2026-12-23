@@ -22,6 +22,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/user"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicememoryentry"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicememorystate"
 	"github.com/google/uuid"
 )
 
@@ -39,6 +41,8 @@ type UserQuery struct {
 	withTerminalWorkspace     *UserTerminalWorkspaceQuery
 	withExecContainer         *UserExecContainerQuery
 	withTestIdentityLoginCode *TestIdentityLoginCodeQuery
+	withVoiceMemoryEntries    *VoiceMemoryEntryQuery
+	withVoiceMemoryState      *VoiceMemoryStateQuery
 	modifiers                 []func(*sql.Selector)
 	// intermediate query (i.e. traversal path).
 	sql  *sql.Selector
@@ -223,6 +227,50 @@ func (_q *UserQuery) QueryTestIdentityLoginCode() *TestIdentityLoginCodeQuery {
 			sqlgraph.From(user.Table, user.FieldID, selector),
 			sqlgraph.To(testidentitylogincode.Table, testidentitylogincode.FieldID),
 			sqlgraph.Edge(sqlgraph.O2O, false, user.TestIdentityLoginCodeTable, user.TestIdentityLoginCodeColumn),
+		)
+		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
+		return fromU, nil
+	}
+	return query
+}
+
+// QueryVoiceMemoryEntries chains the current query on the "voice_memory_entries" edge.
+func (_q *UserQuery) QueryVoiceMemoryEntries() *VoiceMemoryEntryQuery {
+	query := (&VoiceMemoryEntryClient{config: _q.config}).Query()
+	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
+		if err := _q.prepareQuery(ctx); err != nil {
+			return nil, err
+		}
+		selector := _q.sqlQuery(ctx)
+		if err := selector.Err(); err != nil {
+			return nil, err
+		}
+		step := sqlgraph.NewStep(
+			sqlgraph.From(user.Table, user.FieldID, selector),
+			sqlgraph.To(voicememoryentry.Table, voicememoryentry.FieldID),
+			sqlgraph.Edge(sqlgraph.O2M, false, user.VoiceMemoryEntriesTable, user.VoiceMemoryEntriesColumn),
+		)
+		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
+		return fromU, nil
+	}
+	return query
+}
+
+// QueryVoiceMemoryState chains the current query on the "voice_memory_state" edge.
+func (_q *UserQuery) QueryVoiceMemoryState() *VoiceMemoryStateQuery {
+	query := (&VoiceMemoryStateClient{config: _q.config}).Query()
+	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
+		if err := _q.prepareQuery(ctx); err != nil {
+			return nil, err
+		}
+		selector := _q.sqlQuery(ctx)
+		if err := selector.Err(); err != nil {
+			return nil, err
+		}
+		step := sqlgraph.NewStep(
+			sqlgraph.From(user.Table, user.FieldID, selector),
+			sqlgraph.To(voicememorystate.Table, voicememorystate.FieldID),
+			sqlgraph.Edge(sqlgraph.O2O, false, user.VoiceMemoryStateTable, user.VoiceMemoryStateColumn),
 		)
 		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
 		return fromU, nil
@@ -429,6 +477,8 @@ func (_q *UserQuery) Clone() *UserQuery {
 		withTerminalWorkspace:     _q.withTerminalWorkspace.Clone(),
 		withExecContainer:         _q.withExecContainer.Clone(),
 		withTestIdentityLoginCode: _q.withTestIdentityLoginCode.Clone(),
+		withVoiceMemoryEntries:    _q.withVoiceMemoryEntries.Clone(),
+		withVoiceMemoryState:      _q.withVoiceMemoryState.Clone(),
 		// clone intermediate query.
 		sql:  _q.sql.Clone(),
 		path: _q.path,
@@ -512,6 +562,28 @@ func (_q *UserQuery) WithTestIdentityLoginCode(opts ...func(*TestIdentityLoginCo
 	return _q
 }
 
+// WithVoiceMemoryEntries tells the query-builder to eager-load the nodes that are connected to
+// the "voice_memory_entries" edge. The optional arguments are used to configure the query builder of the edge.
+func (_q *UserQuery) WithVoiceMemoryEntries(opts ...func(*VoiceMemoryEntryQuery)) *UserQuery {
+	query := (&VoiceMemoryEntryClient{config: _q.config}).Query()
+	for _, opt := range opts {
+		opt(query)
+	}
+	_q.withVoiceMemoryEntries = query
+	return _q
+}
+
+// WithVoiceMemoryState tells the query-builder to eager-load the nodes that are connected to
+// the "voice_memory_state" edge. The optional arguments are used to configure the query builder of the edge.
+func (_q *UserQuery) WithVoiceMemoryState(opts ...func(*VoiceMemoryStateQuery)) *UserQuery {
+	query := (&VoiceMemoryStateClient{config: _q.config}).Query()
+	for _, opt := range opts {
+		opt(query)
+	}
+	_q.withVoiceMemoryState = query
+	return _q
+}
+
 // GroupBy is used to group vertices by one or more fields/columns.
 // It is often used with aggregate functions, like: count, max, mean, min, sum.
 //
@@ -590,7 +662,7 @@ func (_q *UserQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*User, e
 	var (
 		nodes       = []*User{}
 		_spec       = _q.querySpec()
-		loadedTypes = [7]bool{
+		loadedTypes = [9]bool{
 			_q.withOwnedGroups != nil,
 			_q.withMemberships != nil,
 			_q.withPolicyBindings != nil,
@@ -598,6 +670,8 @@ func (_q *UserQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*User, e
 			_q.withTerminalWorkspace != nil,
 			_q.withExecContainer != nil,
 			_q.withTestIdentityLoginCode != nil,
+			_q.withVoiceMemoryEntries != nil,
+			_q.withVoiceMemoryState != nil,
 		}
 	)
 	_spec.ScanValues = func(columns []string) ([]any, error) {
@@ -664,6 +738,19 @@ func (_q *UserQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*User, e
 	if query := _q.withTestIdentityLoginCode; query != nil {
 		if err := _q.loadTestIdentityLoginCode(ctx, query, nodes, nil,
 			func(n *User, e *TestIdentityLoginCode) { n.Edges.TestIdentityLoginCode = e }); err != nil {
+			return nil, err
+		}
+	}
+	if query := _q.withVoiceMemoryEntries; query != nil {
+		if err := _q.loadVoiceMemoryEntries(ctx, query, nodes,
+			func(n *User) { n.Edges.VoiceMemoryEntries = []*VoiceMemoryEntry{} },
+			func(n *User, e *VoiceMemoryEntry) { n.Edges.VoiceMemoryEntries = append(n.Edges.VoiceMemoryEntries, e) }); err != nil {
+			return nil, err
+		}
+	}
+	if query := _q.withVoiceMemoryState; query != nil {
+		if err := _q.loadVoiceMemoryState(ctx, query, nodes, nil,
+			func(n *User, e *VoiceMemoryState) { n.Edges.VoiceMemoryState = e }); err != nil {
 			return nil, err
 		}
 	}
@@ -875,6 +962,63 @@ func (_q *UserQuery) loadTestIdentityLoginCode(ctx context.Context, query *TestI
 		node, ok := nodeids[fk]
 		if !ok {
 			return fmt.Errorf(`unexpected referenced foreign-key "user_id" returned %v for node %v`, fk, n.ID)
+		}
+		assign(node, n)
+	}
+	return nil
+}
+func (_q *UserQuery) loadVoiceMemoryEntries(ctx context.Context, query *VoiceMemoryEntryQuery, nodes []*User, init func(*User), assign func(*User, *VoiceMemoryEntry)) error {
+	fks := make([]driver.Value, 0, len(nodes))
+	nodeids := make(map[uuid.UUID]*User)
+	for i := range nodes {
+		fks = append(fks, nodes[i].ID)
+		nodeids[nodes[i].ID] = nodes[i]
+		if init != nil {
+			init(nodes[i])
+		}
+	}
+	if len(query.ctx.Fields) > 0 {
+		query.ctx.AppendFieldOnce(voicememoryentry.FieldOwnerUserID)
+	}
+	query.Where(predicate.VoiceMemoryEntry(func(s *sql.Selector) {
+		s.Where(sql.InValues(s.C(user.VoiceMemoryEntriesColumn), fks...))
+	}))
+	neighbors, err := query.All(ctx)
+	if err != nil {
+		return err
+	}
+	for _, n := range neighbors {
+		fk := n.OwnerUserID
+		node, ok := nodeids[fk]
+		if !ok {
+			return fmt.Errorf(`unexpected referenced foreign-key "owner_user_id" returned %v for node %v`, fk, n.ID)
+		}
+		assign(node, n)
+	}
+	return nil
+}
+func (_q *UserQuery) loadVoiceMemoryState(ctx context.Context, query *VoiceMemoryStateQuery, nodes []*User, init func(*User), assign func(*User, *VoiceMemoryState)) error {
+	fks := make([]driver.Value, 0, len(nodes))
+	nodeids := make(map[uuid.UUID]*User)
+	for i := range nodes {
+		fks = append(fks, nodes[i].ID)
+		nodeids[nodes[i].ID] = nodes[i]
+	}
+	if len(query.ctx.Fields) > 0 {
+		query.ctx.AppendFieldOnce(voicememorystate.FieldOwnerUserID)
+	}
+	query.Where(predicate.VoiceMemoryState(func(s *sql.Selector) {
+		s.Where(sql.InValues(s.C(user.VoiceMemoryStateColumn), fks...))
+	}))
+	neighbors, err := query.All(ctx)
+	if err != nil {
+		return err
+	}
+	for _, n := range neighbors {
+		fk := n.OwnerUserID
+		node, ok := nodeids[fk]
+		if !ok {
+			return fmt.Errorf(`unexpected referenced foreign-key "owner_user_id" returned %v for node %v`, fk, n.ID)
 		}
 		assign(node, n)
 	}

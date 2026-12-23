@@ -477,6 +477,12 @@ type VoiceContinuation func(*sql.Selector)
 // VoiceDevicePermission is the predicate function for voicedevicepermission builders.
 type VoiceDevicePermission func(*sql.Selector)
 
+// VoiceMemoryEntry is the predicate function for voicememoryentry builders.
+type VoiceMemoryEntry func(*sql.Selector)
+
+// VoiceMemoryState is the predicate function for voicememorystate builders.
+type VoiceMemoryState func(*sql.Selector)
+
 // VoicePlaybackAttempt is the predicate function for voiceplaybackattempt builders.
 type VoicePlaybackAttempt func(*sql.Selector)
 
