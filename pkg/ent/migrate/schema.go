@@ -6571,6 +6571,36 @@ var (
 			},
 		},
 	}
+	// VoiceDevicePermissionsColumns holds the columns for the "voice_device_permissions" table.
+	VoiceDevicePermissionsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "owner_user_id", Type: field.TypeUUID},
+		{Name: "installation_id", Type: field.TypeString, Size: 128},
+		{Name: "device_label", Type: field.TypeString, Nullable: true, Size: 64, Default: ""},
+		{Name: "allow_announcements", Type: field.TypeBool, Default: false},
+		{Name: "muted", Type: field.TypeBool, Default: false},
+		{Name: "revision", Type: field.TypeInt64, Default: 1},
+		{Name: "last_seen_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// VoiceDevicePermissionsTable holds the schema information for the "voice_device_permissions" table.
+	VoiceDevicePermissionsTable = &schema.Table{
+		Name:       "voice_device_permissions",
+		Columns:    VoiceDevicePermissionsColumns,
+		PrimaryKey: []*schema.Column{VoiceDevicePermissionsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "voicedevicepermission_owner_user_id_installation_id",
+				Unique:  true,
+				Columns: []*schema.Column{VoiceDevicePermissionsColumns[1], VoiceDevicePermissionsColumns[2]},
+			},
+			{
+				Name:    "voicedevicepermission_owner_user_id_updated_at",
+				Unique:  false,
+				Columns: []*schema.Column{VoiceDevicePermissionsColumns[1], VoiceDevicePermissionsColumns[8]},
+			},
+		},
+	}
 	// VoicePlaybackAttemptsColumns holds the columns for the "voice_playback_attempts" table.
 	VoicePlaybackAttemptsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -6635,6 +6665,133 @@ var (
 				Name:    "voiceplaybacklease_expires_at_ms",
 				Unique:  false,
 				Columns: []*schema.Column{VoicePlaybackLeasesColumns[8]},
+			},
+		},
+	}
+	// VoiceProactivePreferencesColumns holds the columns for the "voice_proactive_preferences" table.
+	VoiceProactivePreferencesColumns = []*schema.Column{
+		{Name: "owner_user_id", Type: field.TypeUUID},
+		{Name: "enabled", Type: field.TypeBool, Default: false},
+		{Name: "delivery_mode", Type: field.TypeEnum, Enums: []string{"cards_only", "spoken_when_eligible"}, Default: "cards_only"},
+		{Name: "allowed_project_ids", Type: field.TypeJSON, Nullable: true},
+		{Name: "project_scope", Type: field.TypeEnum, Enums: []string{"none", "selected", "all"}, Default: "none"},
+		{Name: "allowed_agent_ids", Type: field.TypeJSON, Nullable: true},
+		{Name: "agent_scope", Type: field.TypeEnum, Enums: []string{"all_in_projects", "selected"}, Default: "all_in_projects"},
+		{Name: "muted_agent_ids", Type: field.TypeJSON, Nullable: true},
+		{Name: "allowed_categories", Type: field.TypeJSON, Nullable: true},
+		{Name: "quiet_hours_enabled", Type: field.TypeBool, Default: false},
+		{Name: "quiet_start_minute", Type: field.TypeInt, Nullable: true},
+		{Name: "quiet_end_minute", Type: field.TypeInt, Nullable: true},
+		{Name: "quiet_timezone", Type: field.TypeString, Nullable: true, Size: 64, Default: ""},
+		{Name: "revision", Type: field.TypeInt64, Default: 1},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// VoiceProactivePreferencesTable holds the schema information for the "voice_proactive_preferences" table.
+	VoiceProactivePreferencesTable = &schema.Table{
+		Name:       "voice_proactive_preferences",
+		Columns:    VoiceProactivePreferencesColumns,
+		PrimaryKey: []*schema.Column{VoiceProactivePreferencesColumns[0]},
+	}
+	// VoiceProactiveRateEventsColumns holds the columns for the "voice_proactive_rate_events" table.
+	VoiceProactiveRateEventsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "owner_user_id", Type: field.TypeUUID},
+		{Name: "kind", Type: field.TypeEnum, Enums: []string{"single_update", "digest_offer"}},
+		{Name: "update_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "lease_generation", Type: field.TypeInt64},
+		{Name: "claimed_at_ms", Type: field.TypeInt64},
+	}
+	// VoiceProactiveRateEventsTable holds the schema information for the "voice_proactive_rate_events" table.
+	VoiceProactiveRateEventsTable = &schema.Table{
+		Name:       "voice_proactive_rate_events",
+		Columns:    VoiceProactiveRateEventsColumns,
+		PrimaryKey: []*schema.Column{VoiceProactiveRateEventsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "voiceproactiverateevent_owner_user_id_claimed_at_ms",
+				Unique:  false,
+				Columns: []*schema.Column{VoiceProactiveRateEventsColumns[1], VoiceProactiveRateEventsColumns[5]},
+			},
+		},
+	}
+	// VoiceProactiveUpdatesColumns holds the columns for the "voice_proactive_updates" table.
+	VoiceProactiveUpdatesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "owner_user_id", Type: field.TypeUUID},
+		{Name: "source_key", Type: field.TypeString, Size: 160},
+		{Name: "source_message_id", Type: field.TypeUUID},
+		{Name: "source_conversation_id", Type: field.TypeUUID},
+		{Name: "project_id", Type: field.TypeUUID},
+		{Name: "sender_agent_id", Type: field.TypeUUID},
+		{Name: "sender_agent_slug", Type: field.TypeString, Size: 128},
+		{Name: "project_slug", Type: field.TypeString, Size: 128},
+		{Name: "category", Type: field.TypeEnum, Enums: []string{"blocker", "completion", "decision"}},
+		{Name: "topic", Type: field.TypeString, Nullable: true, Size: 128, Default: ""},
+		{Name: "topic_revision", Type: field.TypeInt64, Default: 1},
+		{Name: "topic_state", Type: field.TypeEnum, Enums: []string{"open", "resolved", "superseded"}, Default: "open"},
+		{Name: "summary", Type: field.TypeString, Size: 720},
+		{Name: "decision_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "idempotency_key", Type: field.TypeString, Nullable: true, Size: 128},
+		{Name: "delivery_status", Type: field.TypeEnum, Enums: []string{"pending", "claiming", "spoken", "interrupted", "catch_up", "card_only", "snoozed", "dismissed", "resolved", "superseded", "expired"}, Default: "pending"},
+		{Name: "seen_at", Type: field.TypeTime, Nullable: true},
+		{Name: "snooze_until", Type: field.TypeTime, Nullable: true},
+		{Name: "snooze_next_session", Type: field.TypeBool, Default: false},
+		{Name: "dismissed_at", Type: field.TypeTime, Nullable: true},
+		{Name: "acted_on_at", Type: field.TypeTime, Nullable: true},
+		{Name: "claimed_lease_gen", Type: field.TypeInt64, Default: 0},
+		{Name: "attempt_state", Type: field.TypeEnum, Enums: []string{"none", "started", "completed", "interrupted", "abandoned"}, Default: "none"},
+		{Name: "cursor_seq", Type: field.TypeInt64, Default: 0},
+		{Name: "revision", Type: field.TypeInt64, Default: 1},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+		{Name: "expires_at", Type: field.TypeTime},
+	}
+	// VoiceProactiveUpdatesTable holds the schema information for the "voice_proactive_updates" table.
+	VoiceProactiveUpdatesTable = &schema.Table{
+		Name:       "voice_proactive_updates",
+		Columns:    VoiceProactiveUpdatesColumns,
+		PrimaryKey: []*schema.Column{VoiceProactiveUpdatesColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "voiceproactiveupdate_owner_user_id_source_key",
+				Unique:  true,
+				Columns: []*schema.Column{VoiceProactiveUpdatesColumns[1], VoiceProactiveUpdatesColumns[2]},
+			},
+			{
+				Name:    "voice_proactive_update_owner_sender_idempotency_unique",
+				Unique:  true,
+				Columns: []*schema.Column{VoiceProactiveUpdatesColumns[1], VoiceProactiveUpdatesColumns[6], VoiceProactiveUpdatesColumns[15]},
+				Annotation: &entsql.IndexAnnotation{
+					Where: "idempotency_key IS NOT NULL",
+				},
+			},
+			{
+				Name:    "voice_proactive_update_owner_topic_rev_unique",
+				Unique:  true,
+				Columns: []*schema.Column{VoiceProactiveUpdatesColumns[1], VoiceProactiveUpdatesColumns[5], VoiceProactiveUpdatesColumns[6], VoiceProactiveUpdatesColumns[10], VoiceProactiveUpdatesColumns[11]},
+				Annotation: &entsql.IndexAnnotation{
+					Where: "topic <> ''",
+				},
+			},
+			{
+				Name:    "voiceproactiveupdate_owner_user_id_cursor_seq",
+				Unique:  false,
+				Columns: []*schema.Column{VoiceProactiveUpdatesColumns[1], VoiceProactiveUpdatesColumns[24]},
+			},
+			{
+				Name:    "voiceproactiveupdate_owner_user_id_delivery_status_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{VoiceProactiveUpdatesColumns[1], VoiceProactiveUpdatesColumns[16], VoiceProactiveUpdatesColumns[26]},
+			},
+			{
+				Name:    "voiceproactiveupdate_owner_user_id_decision_id",
+				Unique:  false,
+				Columns: []*schema.Column{VoiceProactiveUpdatesColumns[1], VoiceProactiveUpdatesColumns[14]},
+			},
+			{
+				Name:    "voiceproactiveupdate_expires_at",
+				Unique:  false,
+				Columns: []*schema.Column{VoiceProactiveUpdatesColumns[28]},
 			},
 		},
 	}
@@ -6935,8 +7092,12 @@ var (
 		UserExecContainersTable,
 		UserTerminalWorkspacesTable,
 		VoiceContinuationsTable,
+		VoiceDevicePermissionsTable,
 		VoicePlaybackAttemptsTable,
 		VoicePlaybackLeasesTable,
+		VoiceProactivePreferencesTable,
+		VoiceProactiveRateEventsTable,
+		VoiceProactiveUpdatesTable,
 		VoiceSendIntentsTable,
 		WebhookEndpointsTable,
 		GroupChildGroupsTable,
@@ -7390,11 +7551,23 @@ func init() {
 	VoiceContinuationsTable.Annotation = &entsql.Annotation{
 		Table: "voice_continuations",
 	}
+	VoiceDevicePermissionsTable.Annotation = &entsql.Annotation{
+		Table: "voice_device_permissions",
+	}
 	VoicePlaybackAttemptsTable.Annotation = &entsql.Annotation{
 		Table: "voice_playback_attempts",
 	}
 	VoicePlaybackLeasesTable.Annotation = &entsql.Annotation{
 		Table: "voice_playback_leases",
+	}
+	VoiceProactivePreferencesTable.Annotation = &entsql.Annotation{
+		Table: "voice_proactive_preferences",
+	}
+	VoiceProactiveRateEventsTable.Annotation = &entsql.Annotation{
+		Table: "voice_proactive_rate_events",
+	}
+	VoiceProactiveUpdatesTable.Annotation = &entsql.Annotation{
+		Table: "voice_proactive_updates",
 	}
 	VoiceSendIntentsTable.Annotation = &entsql.Annotation{
 		Table: "voice_send_intents",

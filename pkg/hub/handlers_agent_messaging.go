@@ -36,6 +36,7 @@ import (
 	hubdelegate "github.com/GoogleCloudPlatform/scion/pkg/hub/delegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
+	hubvoice "github.com/GoogleCloudPlatform/scion/pkg/hub/voice"
 	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
@@ -134,6 +135,10 @@ type OutboundMessageRequest struct {
 	// request for the same key (creating the next version). Valid only with
 	// CommandRequest.
 	CommandRequestUpdate bool `json:"command_request_update,omitempty"`
+
+	// Update carries the typed proactive update payload when addressing
+	// voice-delegate:<user-id> (ptone/scion#12549).
+	Update *hubvoice.ProactiveUpdateInput `json:"update,omitempty"`
 	// This outbound path never accepted a raw field. A "raw" member in the
 	// request body is an unknown field and is ignored by JSON decoding; it
 	// is not a message-raw ingress (see .design/agent-keys-raw-inventory.md).
@@ -157,6 +162,7 @@ const (
 	// dispatches via ChannelRegistry. Used when MessageBrokerProxy is unavailable.
 	deliveryUserDirect
 	deliveryDelegateDirect
+	deliveryProactiveUpdate
 )
 
 // routingResult captures all addressing, conversation, and transport decisions
@@ -189,6 +195,10 @@ type routingResult struct {
 	// Personal delegate specific (ptone/scion#12181). Non-empty only when
 	// DeliveryPath == deliveryDelegateDirect.
 	DelegateID string
+
+	// Proactive update specific (ptone/scion#12549). Non-empty only when
+	// DeliveryPath == deliveryProactiveUpdate.
+	ProactiveOwnerUserID string
 
 	// Group addressing metadata (S6 DEF-160).
 	// Recipients is the JSON-encoded map of participant IDs for group messages.
@@ -304,6 +314,9 @@ func (s *Server) resolveOutboundRouting(
 	explicitUserRecipient := false
 
 	if recipientID == "" && recipient != "" {
+		if strings.HasPrefix(recipient, hubvoice.ProactiveRecipientPrefix) {
+			return resolveProactiveOutboundRouting(ctx, s, w, req, agent)
+		}
 		// Explicit recipient string provided without an ID — resolve the user.
 		// Accept "user:<identifier>" or bare "<identifier>".
 		identifier := strings.TrimPrefix(recipient, "user:")
@@ -1307,9 +1320,13 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// With decisions, secret requests, or command requests the body is the optional intro above the card.
+	// With decisions, secret requests, command requests, or proactive updates
+	// the body is optional (for proactive updates it defaults to the summary).
 	// Attachment-id-only sends may omit text; attachment_ids are resolved
 	// and authorized after routing (ptone/scion#6154).
+	if req.Msg == "" && req.Update != nil {
+		req.Msg = strings.TrimSpace(req.Update.Summary)
+	}
 	if req.Msg == "" && decisionSend == nil && secretRequestSend == nil && commandRequestSend == nil && len(req.AttachmentIDs) == 0 {
 		ValidationError(w, "msg is required", nil)
 		return
@@ -1841,6 +1858,8 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 		return storeMsg.ConversationID != "" && result.ConvResult != nil && storeMsg.ConversationID == result.ConvResult.ConversationID
 	}
 
+	var proactiveOutcome *hubvoice.ProactiveUpdateOutcome
+
 	// Dispatch based on delivery path.
 	switch result.DeliveryPath {
 	case deliveryUserBroker:
@@ -1967,6 +1986,16 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 		if cr != nil && cr.Len() > 0 {
 			cr.Dispatch(ctx, structuredMsg)
 		}
+
+	case deliveryProactiveUpdate:
+		subRes, ok := deliverProactiveUpdateCore(ctx, s, w, agent, &req, result, storeMsg)
+		if !ok {
+			return
+		}
+		persistedMessageID = subRes.MessageID
+		storeMsg.ID = subRes.MessageID
+		proactiveOutcome = &subRes.Outcome
+		primaryPersisted = primaryInParentConv()
 
 	case deliveryDelegateDirect:
 		// Containerless durable delivery to a user's personal delegate
@@ -2169,6 +2198,9 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	}
 	if commandRequestSend != nil {
 		respBody["command_request"] = commandRequestSendResult(commandRequestSend.result)
+	}
+	if proactiveOutcome != nil {
+		respBody["update_outcome"] = proactiveOutcome
 	}
 	writeJSON(w, http.StatusOK, respBody)
 }

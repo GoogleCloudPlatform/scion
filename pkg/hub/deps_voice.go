@@ -30,6 +30,8 @@ import (
 	hubdelegate "github.com/GoogleCloudPlatform/scion/pkg/hub/delegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	hubvoice "github.com/GoogleCloudPlatform/scion/pkg/hub/voice"
+	"github.com/GoogleCloudPlatform/scion/pkg/messages"
+	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
@@ -1623,4 +1625,409 @@ func (s *Server) handleUserVoiceCatalog(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) closeVoiceSessions(wsCode int, errCode, errMsg string) {
 	onVoiceConfigChanged(s, wsCode, errCode, errMsg)
+}
+
+// ---------------------------------------------------------------------------
+// Voice Mode Proactive Updates (ptone/scion#12549)
+// ---------------------------------------------------------------------------
+
+type voiceProactiveStoreProvider interface {
+	VoiceProactive() *entadapter.VoiceProactiveStore
+}
+
+func proactiveStoreFrom(st store.Store) hubvoice.ProactiveStore {
+	if p, ok := st.(voiceProactiveStoreProvider); ok {
+		return p.VoiceProactive()
+	}
+	return nil
+}
+
+type voiceProactiveDeps struct {
+	s *Server
+}
+
+var _ hubvoice.ProactiveDeps = voiceProactiveDeps{}
+
+func (d voiceProactiveDeps) ExperimentEnabled() bool {
+	return d.s.experimentEnabled(experiments.VoiceMode)
+}
+
+func (d voiceProactiveDeps) Store() hubvoice.ProactiveStore {
+	return proactiveStoreFrom(d.s.store)
+}
+
+func (d voiceProactiveDeps) WithTx(ctx context.Context, fn func(txStore store.Store, txProactive hubvoice.ProactiveStore) error) error {
+	return d.s.store.WithTx(ctx, func(tx store.Store) error {
+		ps := proactiveStoreFrom(tx)
+		if ps == nil {
+			return errors.New("proactive store unavailable in transaction")
+		}
+		return fn(tx, ps)
+	})
+}
+
+func (d voiceProactiveDeps) AdmitUserRequest(r *http.Request) hubvoice.AdmitResult {
+	return voiceDeps(d).AdmitRequest(r)
+}
+
+func (d voiceProactiveDeps) CheckOrigin(r *http.Request) bool {
+	return checkVoiceOrigin(r)
+}
+
+func (d voiceProactiveDeps) PublishWake(_ context.Context, ownerUserID string, evt hubvoice.ProactiveWakeEvent) {
+	if d.s.events == nil || ownerUserID == "" {
+		return
+	}
+	d.s.events.PublishRaw("user."+ownerUserID+".voice.proactive", evt)
+}
+
+func (d voiceProactiveDeps) CheckAgentCanMessageUser(ctx context.Context, agent *store.Agent, userID string) (bool, error) {
+	if agent == nil || !agent.DeletedAt.IsZero() {
+		return false, nil
+	}
+	u, err := d.s.store.GetUser(ctx, userID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if u.Status != store.UserStatusActive || !u.IsHumanKind() || d.s.isTransportIdentity(u.Email) {
+		return false, nil
+	}
+	if err := d.s.visitorRecipientRefusal(ctx, agent, u); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+func (d voiceProactiveDeps) VerifyPendingDecision(ctx context.Context, decisionID, projectID, conversationID, ownerUserID string) (bool, error) {
+	dec, err := d.s.store.GetDecision(ctx, decisionID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if dec.Status != store.DecisionStatusPending {
+		return false, nil
+	}
+	if dec.ProjectID != projectID {
+		return false, nil
+	}
+	if dec.ConversationID != "" && conversationID != "" && dec.ConversationID != conversationID {
+		// Verify owner has access to the decision's conversation if different.
+		conv, convErr := d.s.store.GetConversation(ctx, dec.ConversationID)
+		if convErr != nil || !conv.DeletedAt.IsZero() {
+			return false, nil
+		}
+		if conv.Kind == "direct" && strings.HasPrefix(conv.ExternalRef, "dm:") {
+			kA, idA, kB, idB, parseErr := messages.ParseDMKey(conv.ExternalRef)
+			isParticipant := (kA == "user" && idA == ownerUserID) || (kB == "user" && idB == ownerUserID)
+			if parseErr != nil || !isParticipant {
+				return false, nil
+			}
+		}
+	}
+	u, err := d.s.store.GetUser(ctx, ownerUserID)
+	if err != nil || u.Status != store.UserStatusActive {
+		return false, nil
+	}
+	proj, err := d.s.store.GetProject(ctx, projectID)
+	if err != nil {
+		return false, nil
+	}
+	ownerIdent := NewAuthenticatedUser(u.ID, u.Email, u.DisplayName, u.Role, "")
+	if !d.s.authzService.CheckAccess(ctx, ownerIdent, projectResource(proj), ActionRead).Allowed {
+		return false, nil
+	}
+	return true, nil
+}
+
+func (d voiceProactiveDeps) EnsurePersonalDelegate(ctx context.Context, ownerUserID string) (*store.PersonalDelegate, error) {
+	return d.s.store.GetOrCreatePersonalDelegate(ctx, ownerUserID)
+}
+
+func (d voiceProactiveDeps) VerifyUpdateSourceAccess(ctx context.Context, snap hubvoice.AuthSnapshot, u *store.VoiceProactiveUpdate) (hubvoice.SourceAccessResult, error) {
+	if u == nil || u.OwnerUserID != snap.UserID {
+		return hubvoice.SourceAccessResult{Allowed: false}, nil
+	}
+	caller, ok := snap.Identity.(Identity)
+	if !ok || caller == nil {
+		return hubvoice.SourceAccessResult{Allowed: false}, nil
+	}
+	msg, err := d.s.store.GetMessage(ctx, u.SourceMessageID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return hubvoice.SourceAccessResult{Allowed: false}, nil
+		}
+		return hubvoice.SourceAccessResult{Allowed: false}, err
+	}
+	if msg.ConversationID != "" && u.SourceConversationID != "" && msg.ConversationID != u.SourceConversationID {
+		return hubvoice.SourceAccessResult{Allowed: false}, nil
+	}
+	proj, err := d.s.store.GetProject(ctx, u.ProjectID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return hubvoice.SourceAccessResult{Allowed: false}, nil
+		}
+		return hubvoice.SourceAccessResult{Allowed: false}, err
+	}
+	if !d.s.authzService.CheckAccess(ctx, caller, projectResource(proj), ActionRead).Allowed {
+		return hubvoice.SourceAccessResult{Allowed: false}, nil
+	}
+	conv, err := d.s.store.GetConversation(ctx, u.SourceConversationID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return hubvoice.SourceAccessResult{Allowed: false}, nil
+		}
+		return hubvoice.SourceAccessResult{Allowed: false}, err
+	}
+	if !conv.DeletedAt.IsZero() {
+		return hubvoice.SourceAccessResult{Allowed: false}, nil
+	}
+	if conv.Kind == "direct" && strings.HasPrefix(conv.ExternalRef, "dm:") {
+		kA, idA, kB, idB, parseErr := messages.ParseDMKey(conv.ExternalRef)
+		isParticipant := (kA == "user" && idA == snap.UserID) || (kB == "user" && idB == snap.UserID)
+		if parseErr != nil || !isParticipant {
+			return hubvoice.SourceAccessResult{Allowed: false}, nil
+		}
+	}
+
+	res := hubvoice.SourceAccessResult{
+		Allowed:         true,
+		SenderAgentSlug: u.SenderAgentSlug,
+		ProjectSlug:     proj.Slug,
+	}
+	if ag, agErr := d.s.store.GetAgent(ctx, u.SenderAgentID); agErr == nil && ag != nil && ag.Slug != "" {
+		res.SenderAgentSlug = ag.Slug
+	}
+	if u.DecisionID != "" {
+		dec, decErr := d.s.store.GetDecision(ctx, u.DecisionID)
+		if decErr != nil {
+			if errors.Is(decErr, store.ErrNotFound) {
+				return hubvoice.SourceAccessResult{Allowed: false}, nil
+			}
+			return hubvoice.SourceAccessResult{Allowed: false}, decErr
+		}
+		res.DecisionStatus = dec.Status
+	}
+	return res, nil
+}
+
+func handleAgentProactiveEligibilityCore(s *Server, w http.ResponseWriter, r *http.Request, id string) {
+	ctx := r.Context()
+	agentIdent := GetAgentIdentityFromContext(ctx)
+	if agentIdent == nil {
+		Unauthorized(w)
+		return
+	}
+	if agentIdent.ID() != id {
+		writeError(w, http.StatusForbidden, ErrCodeForbidden, "Agents can only check proactive eligibility as themselves", nil)
+		return
+	}
+	if !s.experimentEnabled(experiments.VoiceMode) {
+		writeError(w, http.StatusNotFound, ErrCodeExperimentDisabled, "Voice mode is not enabled on this hub", nil)
+		return
+	}
+	var req hubvoice.ProactiveEligibilityRequest
+	if err := readJSON(r, &req); err != nil {
+		BadRequest(w, "Invalid request body: "+err.Error())
+		return
+	}
+	agent, err := s.store.GetAgent(ctx, id)
+	if err != nil {
+		writeErrorFromErr(w, err, "")
+		return
+	}
+	svc := hubvoice.NewProactiveService(voiceProactiveDeps{s})
+	eligible, err := svc.CheckEligibility(ctx, agent, req.Recipient, req.Category)
+	if err != nil {
+		switch {
+		case errors.Is(err, hubvoice.ErrProactiveExperimentDisabled):
+			writeError(w, http.StatusNotFound, ErrCodeExperimentDisabled, "Voice mode is not enabled on this hub", nil)
+		case errors.Is(err, hubvoice.ErrProactiveAddrMalformed):
+			writeError(w, http.StatusBadRequest, ErrCodeAddrMalformed, "recipient must be voice-delegate:<user-id> with a valid UUID", nil)
+		case errors.Is(err, hubvoice.ErrProactiveInvalidInput):
+			ValidationError(w, err.Error(), nil)
+		default:
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to evaluate proactive eligibility", nil)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, hubvoice.ProactiveEligibilityResponse{Eligible: eligible})
+}
+
+func resolveProactiveOutboundRouting(
+	ctx context.Context,
+	s *Server,
+	w http.ResponseWriter,
+	req *OutboundMessageRequest,
+	agent *store.Agent,
+) (*routingResult, error) {
+	ownerID, err := hubvoice.ParseProactiveRecipient(req.Recipient)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, ErrCodeAddrMalformed,
+			"voice-delegate recipient must be voice-delegate:<user-id> with a valid UUID", nil)
+		return nil, err
+	}
+	if !s.experimentEnabled(experiments.VoiceMode) {
+		writeError(w, http.StatusNotFound, ErrCodeExperimentDisabled,
+			"Voice mode is not enabled on this hub", nil)
+		return nil, hubvoice.ErrProactiveExperimentDisabled
+	}
+	cleanUpdate, err := hubvoice.ValidateProactiveInput(req.Update)
+	if err != nil {
+		ValidationError(w, err.Error(), nil)
+		return nil, err
+	}
+
+	deps := voiceProactiveDeps{s}
+	canMsg, err := deps.CheckAgentCanMessageUser(ctx, agent, ownerID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to verify proactive recipient", nil)
+		return nil, err
+	}
+	if !canMsg {
+		writeError(w, http.StatusForbidden, "proactive_ineligible", "recipient is not eligible for proactive updates", nil)
+		return nil, hubvoice.ErrProactiveIneligible
+	}
+	prefs, err := deps.Store().GetPreferences(ctx, ownerID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to load proactive preferences", nil)
+		return nil, err
+	}
+	if !hubvoice.EvaluatePreferencesEligibility(prefs, agent, cleanUpdate.Kind) {
+		writeError(w, http.StatusForbidden, "proactive_ineligible", "recipient is not eligible for proactive updates", nil)
+		return nil, hubvoice.ErrProactiveIneligible
+	}
+	if cleanUpdate.Kind == store.VoiceProactiveCategoryDecision {
+		ok, decErr := deps.VerifyPendingDecision(ctx, cleanUpdate.DecisionID, agent.ProjectID, "", ownerID)
+		if decErr != nil {
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to verify decision reference", nil)
+			return nil, decErr
+		}
+		if !ok {
+			writeError(w, http.StatusBadRequest, "invalid_decision", "decision_id does not reference a pending authorized decision", nil)
+			return nil, hubvoice.ErrProactiveInvalidDecision
+		}
+	}
+
+	u, err := s.store.GetUser(ctx, ownerID)
+	if err != nil {
+		writeError(w, http.StatusForbidden, "proactive_ineligible", "recipient is not eligible for proactive updates", nil)
+		return nil, hubvoice.ErrProactiveIneligible
+	}
+
+	// Resolve or create the ordinary user-addressed direct conversation only
+	// after all eligibility, preference, and decision checks succeed (zero-write
+	// invariant on any refusal).
+	extRef, kind, projID, deriveErr := messaging.DeriveConversationKey(messaging.KeyInputs{
+		ProjectID:     agent.ProjectID,
+		SenderKind:    "agent",
+		SenderID:      agent.ID,
+		RecipientKind: "user",
+		RecipientID:   u.ID,
+	})
+	if deriveErr != nil {
+		writeError(w, http.StatusConflict, ErrCodeConversationNotResolved, "conversation key derivation failed: "+deriveErr.Error(), nil)
+		return nil, deriveErr
+	}
+	var keyOpts []messaging.ConversationByKeyOption
+	s.mu.RLock()
+	wcs := s.webChatStore
+	s.mu.RUnlock()
+	if wcs != nil {
+		keyOpts = append(keyOpts, messaging.WithKeyTopicLookup(wcs))
+	}
+	keyOpts = append(keyOpts, messaging.WithParticipants(s.store))
+	convResult, convErr := messaging.ResolveOrCreateConversationByKey(ctx, s.store, s.messageLog, extRef, kind, projID, keyOpts...)
+	if convErr != nil {
+		s.messageLog.Error("proactive update conversation resolution failed", "agent_id", agent.ID, "owner_user_id", u.ID, "error", convErr)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to resolve conversation for proactive update", nil)
+		return nil, convErr
+	}
+
+	return &routingResult{
+		Recipient:             "user:" + userAddressName(u),
+		RecipientID:           u.ID,
+		ConversationID:        convResult.ConversationID,
+		ConvResult:            convResult,
+		Channel:               "web",
+		ThreadID:              extRef,
+		DeliveryPath:          deliveryProactiveUpdate,
+		UserResolved:          true,
+		ExplicitUserRecipient: true,
+		ProactiveOwnerUserID:  u.ID,
+	}, nil
+}
+
+func deliverProactiveUpdateCore(
+	ctx context.Context,
+	s *Server,
+	w http.ResponseWriter,
+	agent *store.Agent,
+	req *OutboundMessageRequest,
+	result *routingResult,
+	storeMsg *store.Message,
+) (*hubvoice.SubmitUpdateResult, bool) {
+	projectSlug := ""
+	if agent.ProjectID != "" {
+		if proj, err := s.store.GetProject(ctx, agent.ProjectID); err == nil && proj != nil {
+			projectSlug = proj.Slug
+		}
+	}
+	svc := hubvoice.NewProactiveService(voiceProactiveDeps{s})
+	subRes, err := svc.SubmitUpdate(ctx, hubvoice.SubmitUpdateInput{
+		OwnerUserID:    result.ProactiveOwnerUserID,
+		Agent:          agent,
+		ProjectSlug:    projectSlug,
+		ConversationID: result.ConversationID,
+		StoreMsg:       storeMsg,
+		Update:         req.Update,
+	})
+	if err != nil {
+		switch {
+		case errors.Is(err, hubvoice.ErrProactiveExperimentDisabled):
+			writeError(w, http.StatusNotFound, ErrCodeExperimentDisabled, "Voice mode is not enabled on this hub", nil)
+		case errors.Is(err, hubvoice.ErrProactiveIneligible):
+			writeError(w, http.StatusForbidden, "proactive_ineligible", "recipient is not eligible for proactive updates", nil)
+		case errors.Is(err, hubvoice.ErrProactiveInvalidDecision):
+			writeError(w, http.StatusBadRequest, "invalid_decision", "decision_id does not reference a pending authorized decision", nil)
+		case errors.Is(err, hubvoice.ErrProactiveInvalidInput):
+			ValidationError(w, err.Error(), nil)
+		case errors.Is(err, store.ErrStaleTopicRevision):
+			writeError(w, http.StatusConflict, "stale_topic_revision", "previous_revision does not match current topic revision", nil)
+		case errors.Is(err, store.ErrIllegalTopicTransition):
+			writeError(w, http.StatusConflict, "illegal_topic_transition", "topic state transition is not permitted", nil)
+		default:
+			s.messageLog.Error("Failed to record proactive update", "agent_id", agent.ID, "error", err)
+			writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to record proactive update", nil)
+		}
+		return nil, false
+	}
+	return subRes, true
+}
+
+func (s *Server) handleVoiceProactivePreferences(w http.ResponseWriter, r *http.Request) {
+	hubvoice.NewProactiveHTTPHandler(voiceProactiveDeps{s}).HandlePreferences(w, r)
+}
+
+func (s *Server) handleVoiceProactiveDevice(w http.ResponseWriter, r *http.Request) {
+	hubvoice.NewProactiveHTTPHandler(voiceProactiveDeps{s}).HandleDevicePermission(w, r)
+}
+
+func (s *Server) handleVoiceUpdatesList(w http.ResponseWriter, r *http.Request) {
+	hubvoice.NewProactiveHTTPHandler(voiceProactiveDeps{s}).HandleListUpdates(w, r)
+}
+
+func (s *Server) handleVoiceUpdateAction(w http.ResponseWriter, r *http.Request) {
+	hubvoice.NewProactiveHTTPHandler(voiceProactiveDeps{s}).HandleUpdateAction(w, r)
+}
+
+func (s *Server) handleAgentProactiveEligibility(w http.ResponseWriter, r *http.Request, id string) {
+	handleAgentProactiveEligibilityCore(s, w, r, id)
 }

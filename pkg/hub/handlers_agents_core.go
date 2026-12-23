@@ -5525,6 +5525,8 @@ func (s *Server) handleAgentByID(w http.ResponseWriter, r *http.Request) {
 		s.handleAgentAction(w, r, id, api.AgentActionJiraToken)
 	case AgentRouteActionOutbound:
 		s.handleAgentAction(w, r, id, api.AgentActionOutboundMessage)
+	case AgentRouteActionProactiveEligibility:
+		s.handleAgentAction(w, r, id, api.AgentActionProactiveEligibility)
 	case AgentRouteActionMetrics:
 		s.handleAgentAction(w, r, id, api.AgentActionMetrics)
 	case AgentRouteActionMessageMode:
@@ -7419,7 +7421,8 @@ func (s *Server) handleAgentAction(w http.ResponseWriter, r *http.Request, id, a
 		action == api.AgentActionTokenRefresh ||
 		action == api.AgentActionRefreshToken ||
 		action == api.AgentActionJiraToken ||
-		action == api.AgentActionOutboundMessage
+		action == api.AgentActionOutboundMessage ||
+		action == api.AgentActionProactiveEligibility
 
 	// --- set_message_mode action: own permission model (D7) ---
 	// Mode changes are human-only and use agent.set_message_mode permission,
@@ -7643,6 +7646,8 @@ actionDispatch:
 		s.handleAgentJiraTokenRefresh(w, r, id)
 	case api.AgentActionOutboundMessage:
 		s.handleAgentOutboundMessage(w, r, id)
+	case api.AgentActionProactiveEligibility:
+		s.handleAgentProactiveEligibility(w, r, id)
 	case api.AgentActionMetrics:
 		s.handleAgentMetrics(w, r, id)
 	case api.AgentActionMessages:

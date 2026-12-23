@@ -1,0 +1,832 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package entadapter
+
+import (
+	"context"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/ent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicedevicepermission"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactivepreference"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactiverateevent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactiveupdate"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+// VoiceProactiveStore implements voice.ProactiveStore using Ent. It is exposed
+// via (*CompositeStore).VoiceProactive() rather than embedded in store.Store.
+type VoiceProactiveStore struct {
+	client *ent.Client
+}
+
+// NewVoiceProactiveStore constructs a VoiceProactiveStore bound to client.
+func NewVoiceProactiveStore(client *ent.Client) *VoiceProactiveStore {
+	return &VoiceProactiveStore{client: client}
+}
+
+func cloneStringSlice(in []string) []string {
+	if len(in) == 0 {
+		return []string{}
+	}
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
+}
+
+func entVoiceProactivePrefToStore(e *ent.VoiceProactivePreference) *store.VoiceProactivePreferences {
+	if e == nil {
+		return nil
+	}
+	cats := cloneStringSlice(e.AllowedCategories)
+	if len(cats) == 0 {
+		cats = []string{}
+	}
+	return &store.VoiceProactivePreferences{
+		OwnerUserID:       e.ID.String(),
+		Enabled:           e.Enabled,
+		DeliveryMode:      string(e.DeliveryMode),
+		AllowedProjectIDs: cloneStringSlice(e.AllowedProjectIds),
+		ProjectScope:      string(e.ProjectScope),
+		AllowedAgentIDs:   cloneStringSlice(e.AllowedAgentIds),
+		AgentScope:        string(e.AgentScope),
+		MutedAgentIDs:     cloneStringSlice(e.MutedAgentIds),
+		AllowedCategories: cats,
+		QuietHoursEnabled: e.QuietHoursEnabled,
+		QuietStartMinute:  e.QuietStartMinute,
+		QuietEndMinute:    e.QuietEndMinute,
+		QuietTimezone:     e.QuietTimezone,
+		Revision:          e.Revision,
+		UpdatedAt:         e.UpdatedAt,
+	}
+}
+
+func entVoiceDevicePermToStore(e *ent.VoiceDevicePermission) *store.VoiceDevicePermission {
+	if e == nil {
+		return nil
+	}
+	return &store.VoiceDevicePermission{
+		ID:                 e.ID.String(),
+		OwnerUserID:        e.OwnerUserID.String(),
+		InstallationID:     e.InstallationID,
+		DeviceLabel:        e.DeviceLabel,
+		AllowAnnouncements: e.AllowAnnouncements,
+		Muted:              e.Muted,
+		Revision:           e.Revision,
+		LastSeenAt:         e.LastSeenAt,
+		UpdatedAt:          e.UpdatedAt,
+	}
+}
+
+func entVoiceProactiveUpdateToStore(e *ent.VoiceProactiveUpdate) *store.VoiceProactiveUpdate {
+	if e == nil {
+		return nil
+	}
+	out := &store.VoiceProactiveUpdate{
+		ID:                   e.ID.String(),
+		OwnerUserID:          e.OwnerUserID.String(),
+		SourceKey:            e.SourceKey,
+		SourceMessageID:      e.SourceMessageID.String(),
+		SourceConversationID: e.SourceConversationID.String(),
+		ProjectID:            e.ProjectID.String(),
+		SenderAgentID:        e.SenderAgentID.String(),
+		SenderAgentSlug:      e.SenderAgentSlug,
+		ProjectSlug:          e.ProjectSlug,
+		Category:             string(e.Category),
+		Topic:                e.Topic,
+		TopicRevision:        e.TopicRevision,
+		TopicState:           string(e.TopicState),
+		Summary:              e.Summary,
+		DeliveryStatus:       string(e.DeliveryStatus),
+		SeenAt:               e.SeenAt,
+		SnoozeUntil:          e.SnoozeUntil,
+		SnoozeNextSession:    e.SnoozeNextSession,
+		DismissedAt:          e.DismissedAt,
+		ActedOnAt:            e.ActedOnAt,
+		ClaimedLeaseGen:      e.ClaimedLeaseGen,
+		AttemptState:         string(e.AttemptState),
+		CursorSeq:            e.CursorSeq,
+		Revision:             e.Revision,
+		CreatedAt:            e.CreatedAt,
+		UpdatedAt:            e.UpdatedAt,
+		ExpiresAt:            e.ExpiresAt,
+	}
+	if e.DecisionID != nil {
+		out.DecisionID = e.DecisionID.String()
+	}
+	if e.IdempotencyKey != nil {
+		out.IdempotencyKey = *e.IdempotencyKey
+	}
+	return out
+}
+
+// GetPreferences returns the persisted proactive preferences for ownerUserID,
+// or fail-closed defaults with Revision == 0 if no row exists yet.
+func (s *VoiceProactiveStore) GetPreferences(ctx context.Context, ownerUserID string) (*store.VoiceProactivePreferences, error) {
+	uid, err := parseUUID(ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	row, err := s.client.VoiceProactivePreference.Get(ctx, uid)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return store.DefaultVoiceProactivePreferences(ownerUserID), nil
+		}
+		return nil, mapError(err)
+	}
+	return entVoiceProactivePrefToStore(row), nil
+}
+
+// SavePreferences persists account preferences with optimistic-concurrency CAS.
+// expectedRevision == 0 creates a new row (failing with ErrRevisionConflict if
+// one already exists); expectedRevision > 0 requires an exact revision match.
+func (s *VoiceProactiveStore) SavePreferences(ctx context.Context, prefs *store.VoiceProactivePreferences, expectedRevision int64) (*store.VoiceProactivePreferences, error) {
+	uid, err := parseUUID(prefs.OwnerUserID)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	if expectedRevision == 0 {
+		created, err := s.client.VoiceProactivePreference.Create().
+			SetID(uid).
+			SetEnabled(prefs.Enabled).
+			SetDeliveryMode(voiceproactivepreference.DeliveryMode(prefs.DeliveryMode)).
+			SetAllowedProjectIds(cloneStringSlice(prefs.AllowedProjectIDs)).
+			SetProjectScope(voiceproactivepreference.ProjectScope(prefs.ProjectScope)).
+			SetAllowedAgentIds(cloneStringSlice(prefs.AllowedAgentIDs)).
+			SetAgentScope(voiceproactivepreference.AgentScope(prefs.AgentScope)).
+			SetMutedAgentIds(cloneStringSlice(prefs.MutedAgentIDs)).
+			SetAllowedCategories(cloneStringSlice(prefs.AllowedCategories)).
+			SetQuietHoursEnabled(prefs.QuietHoursEnabled).
+			SetNillableQuietStartMinute(prefs.QuietStartMinute).
+			SetNillableQuietEndMinute(prefs.QuietEndMinute).
+			SetQuietTimezone(prefs.QuietTimezone).
+			SetRevision(1).
+			SetUpdatedAt(now).
+			Save(ctx)
+		if err != nil {
+			if ent.IsConstraintError(err) {
+				return nil, store.ErrRevisionConflict
+			}
+			return nil, mapError(err)
+		}
+		return entVoiceProactivePrefToStore(created), nil
+	}
+
+	upd := s.client.VoiceProactivePreference.Update().
+		Where(
+			voiceproactivepreference.IDEQ(uid),
+			voiceproactivepreference.RevisionEQ(expectedRevision),
+		).
+		SetEnabled(prefs.Enabled).
+		SetDeliveryMode(voiceproactivepreference.DeliveryMode(prefs.DeliveryMode)).
+		SetAllowedProjectIds(cloneStringSlice(prefs.AllowedProjectIDs)).
+		SetProjectScope(voiceproactivepreference.ProjectScope(prefs.ProjectScope)).
+		SetAllowedAgentIds(cloneStringSlice(prefs.AllowedAgentIDs)).
+		SetAgentScope(voiceproactivepreference.AgentScope(prefs.AgentScope)).
+		SetMutedAgentIds(cloneStringSlice(prefs.MutedAgentIDs)).
+		SetAllowedCategories(cloneStringSlice(prefs.AllowedCategories)).
+		SetQuietHoursEnabled(prefs.QuietHoursEnabled).
+		SetQuietTimezone(prefs.QuietTimezone).
+		SetRevision(expectedRevision + 1).
+		SetUpdatedAt(now)
+	if prefs.QuietStartMinute != nil {
+		upd.SetQuietStartMinute(*prefs.QuietStartMinute)
+	} else {
+		upd.ClearQuietStartMinute()
+	}
+	if prefs.QuietEndMinute != nil {
+		upd.SetQuietEndMinute(*prefs.QuietEndMinute)
+	} else {
+		upd.ClearQuietEndMinute()
+	}
+
+	n, err := upd.Save(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	if n == 0 {
+		return nil, store.ErrRevisionConflict
+	}
+	row, err := s.client.VoiceProactivePreference.Get(ctx, uid)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entVoiceProactivePrefToStore(row), nil
+}
+
+// MuteAgentSource atomically adds agentID to muted_agent_ids and increments
+// the preferences revision.
+func (s *VoiceProactiveStore) MuteAgentSource(ctx context.Context, ownerUserID, agentID string) (*store.VoiceProactivePreferences, error) {
+	for range 5 {
+		prefs, err := s.GetPreferences(ctx, ownerUserID)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(prefs.MutedAgentIDs, agentID) {
+			prefs.MutedAgentIDs = append(prefs.MutedAgentIDs, agentID)
+		}
+		saved, err := s.SavePreferences(ctx, prefs, prefs.Revision)
+		if err == store.ErrRevisionConflict {
+			continue
+		}
+		return saved, err
+	}
+	return nil, store.ErrRevisionConflict
+}
+
+// GetDevicePermission returns the persisted permission for (ownerUserID,
+// installationID), or fail-closed defaults with Revision == 0 if unseen.
+func (s *VoiceProactiveStore) GetDevicePermission(ctx context.Context, ownerUserID, installationID string) (*store.VoiceDevicePermission, error) {
+	uid, err := parseUUID(ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	row, err := s.client.VoiceDevicePermission.Query().
+		Where(
+			voicedevicepermission.OwnerUserIDEQ(uid),
+			voicedevicepermission.InstallationIDEQ(installationID),
+		).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return store.DefaultVoiceDevicePermission(ownerUserID, installationID), nil
+		}
+		return nil, mapError(err)
+	}
+	return entVoiceDevicePermToStore(row), nil
+}
+
+// SaveDevicePermission persists per-browser-profile permissions with CAS.
+func (s *VoiceProactiveStore) SaveDevicePermission(ctx context.Context, perm *store.VoiceDevicePermission, expectedRevision int64) (*store.VoiceDevicePermission, error) {
+	uid, err := parseUUID(perm.OwnerUserID)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	if expectedRevision == 0 {
+		created, err := s.client.VoiceDevicePermission.Create().
+			SetOwnerUserID(uid).
+			SetInstallationID(perm.InstallationID).
+			SetDeviceLabel(perm.DeviceLabel).
+			SetAllowAnnouncements(perm.AllowAnnouncements).
+			SetMuted(perm.Muted).
+			SetRevision(1).
+			SetLastSeenAt(now).
+			SetUpdatedAt(now).
+			Save(ctx)
+		if err != nil {
+			if ent.IsConstraintError(err) {
+				return nil, store.ErrRevisionConflict
+			}
+			return nil, mapError(err)
+		}
+		return entVoiceDevicePermToStore(created), nil
+	}
+
+	n, err := s.client.VoiceDevicePermission.Update().
+		Where(
+			voicedevicepermission.OwnerUserIDEQ(uid),
+			voicedevicepermission.InstallationIDEQ(perm.InstallationID),
+			voicedevicepermission.RevisionEQ(expectedRevision),
+		).
+		SetDeviceLabel(perm.DeviceLabel).
+		SetAllowAnnouncements(perm.AllowAnnouncements).
+		SetMuted(perm.Muted).
+		SetRevision(expectedRevision + 1).
+		SetLastSeenAt(now).
+		SetUpdatedAt(now).
+		Save(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	if n == 0 {
+		return nil, store.ErrRevisionConflict
+	}
+	row, err := s.client.VoiceDevicePermission.Query().
+		Where(
+			voicedevicepermission.OwnerUserIDEQ(uid),
+			voicedevicepermission.InstallationIDEQ(perm.InstallationID),
+		).
+		Only(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entVoiceDevicePermToStore(row), nil
+}
+
+// TouchDeviceLastSeen updates last_seen_at without bumping revision.
+func (s *VoiceProactiveStore) TouchDeviceLastSeen(ctx context.Context, ownerUserID, installationID string, now time.Time) error {
+	uid, err := parseUUID(ownerUserID)
+	if err != nil {
+		return err
+	}
+	_, err = s.client.VoiceDevicePermission.Update().
+		Where(
+			voicedevicepermission.OwnerUserIDEQ(uid),
+			voicedevicepermission.InstallationIDEQ(installationID),
+		).
+		SetLastSeenAt(now.UTC().Truncate(time.Microsecond)).
+		Save(ctx)
+	return mapError(err)
+}
+
+func (s *VoiceProactiveStore) nextCursorSeq(ctx context.Context, ownerUID uuid.UUID) (int64, error) {
+	row, err := s.client.VoiceProactiveUpdate.Query().
+		Where(voiceproactiveupdate.OwnerUserIDEQ(ownerUID)).
+		Order(ent.Desc(voiceproactiveupdate.FieldCursorSeq)).
+		First(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return 1, nil
+		}
+		return 0, mapError(err)
+	}
+	return row.CursorSeq + 1, nil
+}
+
+// FindDuplicateUpdate checks for an idempotent retry by caller-supplied
+// idempotency_key or exact (topic, previous_revision, state, summary) retry.
+func (s *VoiceProactiveStore) FindDuplicateUpdate(
+	ctx context.Context,
+	ownerUserID, projectID, senderAgentID, category, idempotencyKey, topic string,
+	prevRev *int64,
+	topicState, summary string,
+) (*store.VoiceProactiveUpdate, error) {
+	ownerUID, err := parseUUID(ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	senderUID, err := parseUUID(senderAgentID)
+	if err != nil {
+		return nil, err
+	}
+
+	if idempotencyKey != "" {
+		row, err := s.client.VoiceProactiveUpdate.Query().
+			Where(
+				voiceproactiveupdate.OwnerUserIDEQ(ownerUID),
+				voiceproactiveupdate.SenderAgentIDEQ(senderUID),
+				voiceproactiveupdate.IdempotencyKeyEQ(idempotencyKey),
+			).
+			Only(ctx)
+		if err == nil {
+			return entVoiceProactiveUpdateToStore(row), nil
+		}
+		if !ent.IsNotFound(err) {
+			return nil, mapError(err)
+		}
+		return nil, nil
+	}
+
+	projUID, err := parseUUID(projectID)
+	if err != nil {
+		return nil, err
+	}
+
+	if topic != "" {
+		expectedRev := int64(1)
+		if prevRev != nil && *prevRev > 0 {
+			expectedRev = *prevRev + 1
+		}
+		row, err := s.client.VoiceProactiveUpdate.Query().
+			Where(
+				voiceproactiveupdate.OwnerUserIDEQ(ownerUID),
+				voiceproactiveupdate.ProjectIDEQ(projUID),
+				voiceproactiveupdate.SenderAgentIDEQ(senderUID),
+				voiceproactiveupdate.TopicEQ(topic),
+				voiceproactiveupdate.TopicRevisionEQ(expectedRev),
+				voiceproactiveupdate.CategoryEQ(voiceproactiveupdate.Category(category)),
+				voiceproactiveupdate.TopicStateEQ(voiceproactiveupdate.TopicState(topicState)),
+				voiceproactiveupdate.SummaryEQ(summary),
+			).
+			First(ctx)
+		if err == nil {
+			return entVoiceProactiveUpdateToStore(row), nil
+		}
+		if !ent.IsNotFound(err) {
+			return nil, mapError(err)
+		}
+		return nil, nil
+	}
+
+	// Standalone exact retry: match latest active row with identical sender,
+	// project, category, topic="", state, and summary.
+	row, err := s.client.VoiceProactiveUpdate.Query().
+		Where(
+			voiceproactiveupdate.OwnerUserIDEQ(ownerUID),
+			voiceproactiveupdate.ProjectIDEQ(projUID),
+			voiceproactiveupdate.SenderAgentIDEQ(senderUID),
+			voiceproactiveupdate.TopicEQ(""),
+			voiceproactiveupdate.CategoryEQ(voiceproactiveupdate.Category(category)),
+			voiceproactiveupdate.TopicStateEQ(voiceproactiveupdate.TopicState(topicState)),
+			voiceproactiveupdate.SummaryEQ(summary),
+			voiceproactiveupdate.DeliveryStatusNotIn(
+				voiceproactiveupdate.DeliveryStatusDismissed,
+				voiceproactiveupdate.DeliveryStatusResolved,
+				voiceproactiveupdate.DeliveryStatusSuperseded,
+				voiceproactiveupdate.DeliveryStatusExpired,
+			),
+		).
+		Order(ent.Desc(voiceproactiveupdate.FieldCreatedAt)).
+		First(ctx)
+	if err == nil {
+		return entVoiceProactiveUpdateToStore(row), nil
+	}
+	if !ent.IsNotFound(err) {
+		return nil, mapError(err)
+	}
+	return nil, nil
+}
+
+// GetLatestTopicUpdate returns the highest-revision update for
+// (ownerUserID, projectID, senderAgentID, topic), or nil if none exists.
+func (s *VoiceProactiveStore) GetLatestTopicUpdate(ctx context.Context, ownerUserID, projectID, senderAgentID, topic string) (*store.VoiceProactiveUpdate, error) {
+	ownerUID, err := parseUUID(ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	projUID, err := parseUUID(projectID)
+	if err != nil {
+		return nil, err
+	}
+	senderUID, err := parseUUID(senderAgentID)
+	if err != nil {
+		return nil, err
+	}
+	row, err := s.client.VoiceProactiveUpdate.Query().
+		Where(
+			voiceproactiveupdate.OwnerUserIDEQ(ownerUID),
+			voiceproactiveupdate.ProjectIDEQ(projUID),
+			voiceproactiveupdate.SenderAgentIDEQ(senderUID),
+			voiceproactiveupdate.TopicEQ(topic),
+		).
+		Order(ent.Desc(voiceproactiveupdate.FieldTopicRevision)).
+		First(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, mapError(err)
+	}
+	return entVoiceProactiveUpdateToStore(row), nil
+}
+
+// SupersedeTopicUpdates transitions prior pending/snoozed/catch_up/card_only
+// rows for a topic to newStatus ("superseded" or "resolved") so queued speech
+// is cancelled on every device.
+func (s *VoiceProactiveStore) SupersedeTopicUpdates(ctx context.Context, ownerUserID, projectID, senderAgentID, topic, newStatus string, now time.Time) error {
+	ownerUID, err := parseUUID(ownerUserID)
+	if err != nil {
+		return err
+	}
+	projUID, err := parseUUID(projectID)
+	if err != nil {
+		return err
+	}
+	senderUID, err := parseUUID(senderAgentID)
+	if err != nil {
+		return err
+	}
+	ts := now.UTC().Truncate(time.Microsecond)
+	rows, err := s.client.VoiceProactiveUpdate.Query().
+		Where(
+			voiceproactiveupdate.OwnerUserIDEQ(ownerUID),
+			voiceproactiveupdate.ProjectIDEQ(projUID),
+			voiceproactiveupdate.SenderAgentIDEQ(senderUID),
+			voiceproactiveupdate.TopicEQ(topic),
+			voiceproactiveupdate.DeliveryStatusIn(
+				voiceproactiveupdate.DeliveryStatusPending,
+				voiceproactiveupdate.DeliveryStatusClaiming,
+				voiceproactiveupdate.DeliveryStatusSnoozed,
+				voiceproactiveupdate.DeliveryStatusCatchUp,
+				voiceproactiveupdate.DeliveryStatusCardOnly,
+			),
+		).
+		All(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	nextSeq, err := s.nextCursorSeq(ctx, ownerUID)
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if _, err := s.client.VoiceProactiveUpdate.UpdateOneID(r.ID).
+			SetDeliveryStatus(voiceproactiveupdate.DeliveryStatus(newStatus)).
+			SetTopicState(voiceproactiveupdate.TopicState(newStatus)).
+			SetRevision(r.Revision + 1).
+			SetCursorSeq(nextSeq).
+			SetUpdatedAt(ts).
+			Save(ctx); err != nil {
+			return mapError(err)
+		}
+		nextSeq++
+	}
+	return nil
+}
+
+// CreateUpdate inserts a new voice_proactive_updates row with a monotonic
+// per-user cursor_seq.
+func (s *VoiceProactiveStore) CreateUpdate(ctx context.Context, u *store.VoiceProactiveUpdate) (*store.VoiceProactiveUpdate, error) {
+	ownerUID, err := parseUUID(u.OwnerUserID)
+	if err != nil {
+		return nil, err
+	}
+	msgUID, err := parseUUID(u.SourceMessageID)
+	if err != nil {
+		return nil, err
+	}
+	convUID, err := parseUUID(u.SourceConversationID)
+	if err != nil {
+		return nil, err
+	}
+	projUID, err := parseUUID(u.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	senderUID, err := parseUUID(u.SenderAgentID)
+	if err != nil {
+		return nil, err
+	}
+
+	nextSeq, err := s.nextCursorSeq(ctx, ownerUID)
+	if err != nil {
+		return nil, err
+	}
+
+	now := u.CreatedAt
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	now = now.UTC().Truncate(time.Microsecond)
+	expires := u.ExpiresAt
+	if expires.IsZero() {
+		expires = now.Add(store.VoiceProactiveDefaultExpiry)
+	}
+	expires = expires.UTC().Truncate(time.Microsecond)
+
+	create := s.client.VoiceProactiveUpdate.Create().
+		SetOwnerUserID(ownerUID).
+		SetSourceKey(u.SourceKey).
+		SetSourceMessageID(msgUID).
+		SetSourceConversationID(convUID).
+		SetProjectID(projUID).
+		SetSenderAgentID(senderUID).
+		SetSenderAgentSlug(u.SenderAgentSlug).
+		SetProjectSlug(u.ProjectSlug).
+		SetCategory(voiceproactiveupdate.Category(u.Category)).
+		SetTopic(u.Topic).
+		SetTopicRevision(u.TopicRevision).
+		SetTopicState(voiceproactiveupdate.TopicState(u.TopicState)).
+		SetSummary(u.Summary).
+		SetDeliveryStatus(voiceproactiveupdate.DeliveryStatus(u.DeliveryStatus)).
+		SetSnoozeNextSession(u.SnoozeNextSession).
+		SetClaimedLeaseGen(u.ClaimedLeaseGen).
+		SetAttemptState(voiceproactiveupdate.AttemptState(u.AttemptState)).
+		SetCursorSeq(nextSeq).
+		SetRevision(1).
+		SetCreatedAt(now).
+		SetUpdatedAt(now).
+		SetExpiresAt(expires)
+
+	if u.ID != "" {
+		idUID, err := parseUUID(u.ID)
+		if err != nil {
+			return nil, err
+		}
+		create.SetID(idUID)
+	}
+	if u.DecisionID != "" {
+		decUID, err := parseUUID(u.DecisionID)
+		if err != nil {
+			return nil, err
+		}
+		create.SetDecisionID(decUID)
+	}
+	if u.IdempotencyKey != "" {
+		create.SetIdempotencyKey(u.IdempotencyKey)
+	}
+
+	row, err := create.Save(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entVoiceProactiveUpdateToStore(row), nil
+}
+
+// GetUpdate fetches a single proactive update owned by ownerUserID.
+func (s *VoiceProactiveStore) GetUpdate(ctx context.Context, ownerUserID, updateID string) (*store.VoiceProactiveUpdate, error) {
+	ownerUID, err := parseUUID(ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	idUID, err := parseUUID(updateID)
+	if err != nil {
+		return nil, err
+	}
+	row, err := s.client.VoiceProactiveUpdate.Query().
+		Where(
+			voiceproactiveupdate.IDEQ(idUID),
+			voiceproactiveupdate.OwnerUserIDEQ(ownerUID),
+		).
+		Only(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entVoiceProactiveUpdateToStore(row), nil
+}
+
+// ListUpdates returns cursor-paginated proactive updates for ownerUserID.
+func (s *VoiceProactiveStore) ListUpdates(ctx context.Context, ownerUserID string, opts store.VoiceProactiveUpdateListOptions) ([]*store.VoiceProactiveUpdate, error) {
+	ownerUID, err := parseUUID(ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	limit := opts.Limit
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+
+	q := s.client.VoiceProactiveUpdate.Query().
+		Where(
+			voiceproactiveupdate.OwnerUserIDEQ(ownerUID),
+			voiceproactiveupdate.CursorSeqGT(opts.Cursor),
+		)
+	if !opts.IncludeArchived {
+		q = q.Where(voiceproactiveupdate.DeliveryStatusNotIn(
+			voiceproactiveupdate.DeliveryStatusDismissed,
+			voiceproactiveupdate.DeliveryStatusSuperseded,
+			voiceproactiveupdate.DeliveryStatusExpired,
+		))
+	}
+	rows, err := q.
+		Order(ent.Asc(voiceproactiveupdate.FieldCursorSeq)).
+		Limit(limit).
+		All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := make([]*store.VoiceProactiveUpdate, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, entVoiceProactiveUpdateToStore(r))
+	}
+	return out, nil
+}
+
+// UpdateItemCAS updates mutable triage fields of an update row with
+// optimistic-concurrency CAS on expectedRevision and advances cursor_seq.
+func (s *VoiceProactiveStore) UpdateItemCAS(ctx context.Context, u *store.VoiceProactiveUpdate, expectedRevision int64) (*store.VoiceProactiveUpdate, error) {
+	ownerUID, err := parseUUID(u.OwnerUserID)
+	if err != nil {
+		return nil, err
+	}
+	idUID, err := parseUUID(u.ID)
+	if err != nil {
+		return nil, err
+	}
+	nextSeq, err := s.nextCursorSeq(ctx, ownerUID)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	upd := s.client.VoiceProactiveUpdate.Update().
+		Where(
+			voiceproactiveupdate.IDEQ(idUID),
+			voiceproactiveupdate.OwnerUserIDEQ(ownerUID),
+			voiceproactiveupdate.RevisionEQ(expectedRevision),
+		).
+		SetDeliveryStatus(voiceproactiveupdate.DeliveryStatus(u.DeliveryStatus)).
+		SetSnoozeNextSession(u.SnoozeNextSession).
+		SetAttemptState(voiceproactiveupdate.AttemptState(u.AttemptState)).
+		SetCursorSeq(nextSeq).
+		SetRevision(expectedRevision + 1).
+		SetUpdatedAt(now)
+
+	if u.SeenAt != nil {
+		upd.SetSeenAt(u.SeenAt.UTC().Truncate(time.Microsecond))
+	} else {
+		upd.ClearSeenAt()
+	}
+	if u.SnoozeUntil != nil {
+		upd.SetSnoozeUntil(u.SnoozeUntil.UTC().Truncate(time.Microsecond))
+	} else {
+		upd.ClearSnoozeUntil()
+	}
+	if u.DismissedAt != nil {
+		upd.SetDismissedAt(u.DismissedAt.UTC().Truncate(time.Microsecond))
+	} else {
+		upd.ClearDismissedAt()
+	}
+	if u.ActedOnAt != nil {
+		upd.SetActedOnAt(u.ActedOnAt.UTC().Truncate(time.Microsecond))
+	} else {
+		upd.ClearActedOnAt()
+	}
+
+	n, err := upd.Save(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	if n == 0 {
+		return nil, store.ErrRevisionConflict
+	}
+	row, err := s.client.VoiceProactiveUpdate.Get(ctx, idUID)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entVoiceProactiveUpdateToStore(row), nil
+}
+
+// CancelPendingSpeechForUser moves any pending or claiming updates for
+// ownerUserID to card_only when the user disables proactive updates or
+// switches delivery_mode to cards_only.
+func (s *VoiceProactiveStore) CancelPendingSpeechForUser(ctx context.Context, ownerUserID string, now time.Time) error {
+	ownerUID, err := parseUUID(ownerUserID)
+	if err != nil {
+		return err
+	}
+	ts := now.UTC().Truncate(time.Microsecond)
+	rows, err := s.client.VoiceProactiveUpdate.Query().
+		Where(
+			voiceproactiveupdate.OwnerUserIDEQ(ownerUID),
+			voiceproactiveupdate.DeliveryStatusIn(
+				voiceproactiveupdate.DeliveryStatusPending,
+				voiceproactiveupdate.DeliveryStatusClaiming,
+			),
+		).
+		All(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	nextSeq, err := s.nextCursorSeq(ctx, ownerUID)
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if _, err := s.client.VoiceProactiveUpdate.UpdateOneID(r.ID).
+			SetDeliveryStatus(voiceproactiveupdate.DeliveryStatusCardOnly).
+			SetRevision(r.Revision + 1).
+			SetCursorSeq(nextSeq).
+			SetUpdatedAt(ts).
+			Save(ctx); err != nil {
+			return mapError(err)
+		}
+		nextSeq++
+	}
+	return nil
+}
+
+// DeleteUserProactiveData removes all proactive update state owned by
+// ownerUserID (used during user deletion cleanup).
+func (s *VoiceProactiveStore) DeleteUserProactiveData(ctx context.Context, ownerUserID string) error {
+	ownerUID, err := parseUUID(ownerUserID)
+	if err != nil {
+		return err
+	}
+	if _, err := s.client.VoiceProactiveRateEvent.Delete().
+		Where(voiceproactiverateevent.OwnerUserIDEQ(ownerUID)).
+		Exec(ctx); err != nil {
+		return mapError(err)
+	}
+	if _, err := s.client.VoiceProactiveUpdate.Delete().
+		Where(voiceproactiveupdate.OwnerUserIDEQ(ownerUID)).
+		Exec(ctx); err != nil {
+		return mapError(err)
+	}
+	if _, err := s.client.VoiceDevicePermission.Delete().
+		Where(voicedevicepermission.OwnerUserIDEQ(ownerUID)).
+		Exec(ctx); err != nil {
+		return mapError(err)
+	}
+	if _, err := s.client.VoiceProactivePreference.Delete().
+		Where(voiceproactivepreference.IDEQ(ownerUID)).
+		Exec(ctx); err != nil {
+		return mapError(err)
+	}
+	return nil
+}

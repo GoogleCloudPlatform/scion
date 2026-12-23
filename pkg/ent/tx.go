@@ -324,10 +324,18 @@ type Tx struct {
 	UserTerminalWorkspace *UserTerminalWorkspaceClient
 	// VoiceContinuation is the client for interacting with the VoiceContinuation builders.
 	VoiceContinuation *VoiceContinuationClient
+	// VoiceDevicePermission is the client for interacting with the VoiceDevicePermission builders.
+	VoiceDevicePermission *VoiceDevicePermissionClient
 	// VoicePlaybackAttempt is the client for interacting with the VoicePlaybackAttempt builders.
 	VoicePlaybackAttempt *VoicePlaybackAttemptClient
 	// VoicePlaybackLease is the client for interacting with the VoicePlaybackLease builders.
 	VoicePlaybackLease *VoicePlaybackLeaseClient
+	// VoiceProactivePreference is the client for interacting with the VoiceProactivePreference builders.
+	VoiceProactivePreference *VoiceProactivePreferenceClient
+	// VoiceProactiveRateEvent is the client for interacting with the VoiceProactiveRateEvent builders.
+	VoiceProactiveRateEvent *VoiceProactiveRateEventClient
+	// VoiceProactiveUpdate is the client for interacting with the VoiceProactiveUpdate builders.
+	VoiceProactiveUpdate *VoiceProactiveUpdateClient
 	// VoiceSendIntent is the client for interacting with the VoiceSendIntent builders.
 	VoiceSendIntent *VoiceSendIntentClient
 	// WebhookEndpoint is the client for interacting with the WebhookEndpoint builders.
@@ -619,8 +627,12 @@ func (tx *Tx) init() {
 	tx.UserExecContainer = NewUserExecContainerClient(tx.config)
 	tx.UserTerminalWorkspace = NewUserTerminalWorkspaceClient(tx.config)
 	tx.VoiceContinuation = NewVoiceContinuationClient(tx.config)
+	tx.VoiceDevicePermission = NewVoiceDevicePermissionClient(tx.config)
 	tx.VoicePlaybackAttempt = NewVoicePlaybackAttemptClient(tx.config)
 	tx.VoicePlaybackLease = NewVoicePlaybackLeaseClient(tx.config)
+	tx.VoiceProactivePreference = NewVoiceProactivePreferenceClient(tx.config)
+	tx.VoiceProactiveRateEvent = NewVoiceProactiveRateEventClient(tx.config)
+	tx.VoiceProactiveUpdate = NewVoiceProactiveUpdateClient(tx.config)
 	tx.VoiceSendIntent = NewVoiceSendIntentClient(tx.config)
 	tx.WebhookEndpoint = NewWebhookEndpointClient(tx.config)
 }

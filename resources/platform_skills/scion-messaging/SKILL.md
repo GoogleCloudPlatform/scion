@@ -17,6 +17,7 @@ not messaging.
 | `@<email>` | A separate direct message to a user |
 | `@<agent-name>` | A direct message to an agent |
 | `"group[a,b,...]"` | A separate exchange with a specified group of recipients (quote in the shell so `[...]` is not globbed) |
+| `voice-delegate:<user-id>` | A proactive Voice Mode update to an opted-in user by UUID (requires `--proactive-kind`, no prior Voice exchange needed) |
 
 ### Messages to users
 
