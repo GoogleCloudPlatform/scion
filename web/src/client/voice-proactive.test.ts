@@ -416,6 +416,6 @@ describe('voice-proactive client state and API', () => {
     expect(realController.getState().playbackActive).toBe(false);
 
     store.dispose();
-    realController.teardown();
+    realController.teardown('unload');
   });
 });
