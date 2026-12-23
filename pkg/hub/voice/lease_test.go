@@ -561,10 +561,57 @@ func TestVoiceContinuityHTTP_StatusReconcileAndStorageUnavailable(t *testing.T) 
 	}
 }
 
+type legacyReplyWakeDeps struct {
+	*continuityTestDeps
+	wakeMu sync.Mutex
+	wakeCh chan ReplyWake
+	reply  ResolvedReply
+}
+
+func (d *legacyReplyWakeDeps) SubscribeReplyWakes(_ string) (<-chan ReplyWake, func()) {
+	ch := make(chan ReplyWake, 4)
+	d.wakeMu.Lock()
+	d.wakeCh = ch
+	d.wakeMu.Unlock()
+	return ch, func() {}
+}
+
+func (d *legacyReplyWakeDeps) ResolvePendingReply(_ context.Context, _ AuthSnapshot, replyID string) (*ResolvedReply, bool, error) {
+	if replyID != d.reply.ReplyID {
+		return nil, false, nil
+	}
+	r := d.reply
+	return &r, true, nil
+}
+
+func (d *legacyReplyWakeDeps) PushWake(w ReplyWake) {
+	d.wakeMu.Lock()
+	ch := d.wakeCh
+	d.wakeMu.Unlock()
+	if ch != nil {
+		ch <- w
+	}
+}
+
 func TestVoiceContinuity_LegacyDirtyReconnect_PreservesAudioPlayback(t *testing.T) {
 	st := newLeaseTestStore(t)
 	userID := uuid.NewString()
-	deps := newContinuityTestDeps()
+	replyID := uuid.NewString()
+	deps := &legacyReplyWakeDeps{
+		continuityTestDeps: newContinuityTestDeps(),
+		reply: ResolvedReply{
+			ReplyID:       replyID,
+			DelegateID:    "del-1",
+			SenderAgentID: "agent-1",
+			Incoming: voiceproto.IncomingReply{
+				MessageID:     "msg-legacy-1",
+				Sender:        "atlas",
+				Project:       "release",
+				Summary:       "Legacy audio check.",
+				SenderAgentID: "agent-1",
+			},
+		},
+	}
 
 	// Seed an active lease held by another device (simulating a dirty disconnect
 	// within the 15s TTL where the prior lease has not expired yet).
@@ -601,19 +648,15 @@ func TestVoiceContinuity_LegacyDirtyReconnect_PreservesAudioPlayback(t *testing.
 		ClientKind: voiceproto.ClientKindWeb,
 		Audio:      voiceproto.DefaultAudioFormat(),
 	})
-	ready2 := readLeaseUntilType[voiceproto.SessionReadyMessage](t, c2, voiceproto.TypeSessionReady)
+	_ = readLeaseUntilType[voiceproto.SessionReadyMessage](t, c2, voiceproto.TypeSessionReady)
 
-	// 3. Deliver a delayed reply to the legacy session and verify audio frames are released.
-	h.Registry().mu.Lock()
-	rec := h.Registry().bySessionID[ready2.SessionID]
-	h.Registry().mu.Unlock()
-	require.NotNil(t, rec)
-	require.NoError(t, rec.Session.DeliverDelayedReply(context.Background(), voiceproto.IncomingReply{
-		MessageID: "msg-legacy-1",
-		Sender:    "atlas",
-		Project:   "release",
-		Summary:   "Legacy audio check.",
-	}))
+	// 3. Deliver a delayed reply via the production reply-wake path so handler.go
+	// flushes both reply.card and playback audio frames deterministically.
+	deps.PushWake(ReplyWake{
+		ReplyID:       replyID,
+		MessageID:     "msg-legacy-1",
+		SenderAgentID: "agent-1",
+	})
 
 	gotBinary := false
 	deadline := time.Now().Add(5 * time.Second)
