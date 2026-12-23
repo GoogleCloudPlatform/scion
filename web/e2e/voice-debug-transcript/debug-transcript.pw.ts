@@ -330,12 +330,12 @@ test.describe('Voice Debug Transcript Log (#12597 Slice 3)', () => {
     });
 
     await openDiagnostics(page);
-    await page.locator('[data-copy-diagnostics]').click();
+    await page.locator('scion-voice-debug-transcript-panel [data-copy-diagnostics]').click();
 
     // Start logging and capture Copy diagnostics output while logging is ON.
     await page.locator('[data-debug-start-trigger]').click();
     await page.locator('[data-debug-start-confirm]').click();
-    await page.locator('[data-copy-diagnostics]').click();
+    await page.locator('scion-voice-debug-transcript-panel [data-copy-diagnostics]').click();
 
     const copied = await page.evaluate(
       () => (window as unknown as { __copiedTexts?: string[] }).__copiedTexts ?? []
