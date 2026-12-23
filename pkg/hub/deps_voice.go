@@ -758,7 +758,7 @@ func (d voiceDeps) MarkRepliesRecapped(ctx context.Context, snap hubvoice.AuthSn
 		if errors.Is(err, store.ErrNotFound) {
 			return nil
 		}
-		d.s.logger.Warn("failed to look up personal delegate while marking replies recapped",
+		d.Logger().Warn("failed to look up personal delegate while marking replies recapped",
 			"user_id", snap.UserID,
 			"outcome", outcome,
 			"error", err,
@@ -780,7 +780,7 @@ func (d voiceDeps) MarkRepliesRecapped(ctx context.Context, snap hubvoice.AuthSn
 		return nil
 	}
 	if _, err := d.s.store.MarkDelegateRepliesRecapped(ctx, ownedIDs, time.Now().UTC(), outcome); err != nil {
-		d.s.logger.Warn("failed to mark delegate pending replies recapped",
+		d.Logger().Warn("failed to mark delegate pending replies recapped",
 			"user_id", snap.UserID,
 			"delegate_id", del.ID,
 			"outcome", outcome,
