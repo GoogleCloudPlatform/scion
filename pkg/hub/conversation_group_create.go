@@ -373,13 +373,15 @@ func emitParticipantActivityMessage(
 	}
 
 	var projectID string
+	var topicID string
 	if conv.ProjectID != nil {
 		projectID = *conv.ProjectID
 	}
-	if projectID == "" {
-		if refProjectID, _, err := messaging.ParseThreadConversationExternalRef(conv.ExternalRef); err == nil {
+	if refProjectID, parsedTopicID, err := messaging.ParseThreadConversationExternalRef(conv.ExternalRef); err == nil {
+		if projectID == "" {
 			projectID = refProjectID
 		}
+		topicID = parsedTopicID
 	}
 
 	actorID, actorName := resolveParticipantEventActor(ctx, s, actor)
@@ -414,6 +416,37 @@ func emitParticipantActivityMessage(
 		slog.WarnContext(ctx, "emitParticipantActivityMessage: failed to persist participant activity message",
 			"conversationID", conv.ID, "action", action, "principalKind", principalKind, "principalID", principalID, "error", err)
 		return
+	}
+
+	// Keep the topic's last_message_id aligned with the newest visible item so
+	// read-cursor updates (which advance to this marker) agree with unread
+	// counts and thread badges. Preserve conversations.last_activity_at via
+	// SkipConversationActivity above; auto-advance the acting user's watermark
+	// only when they were already caught up.
+	s.mu.RLock()
+	wcs := s.webChatStore
+	s.mu.RUnlock()
+	if wcs != nil {
+		touchKey := topicID
+		if touchKey == "" {
+			touchKey = conv.ID
+		}
+		actorCaughtUp := false
+		if topicID != "" && actor != nil && actor.Type() == "user" && actorID != "" {
+			if topic, err := wcs.GetTopic(ctx, topicID); err == nil && topic != nil {
+				if topic.LastMessageID == "" {
+					actorCaughtUp = true
+				} else if rs, rsErr := wcs.GetReadState(ctx, actorID, topic.ID); rsErr == nil && rs != nil && rs.LastReadMessageID == topic.LastMessageID {
+					actorCaughtUp = true
+				}
+			}
+		}
+		if err := wcs.TouchTopicActivity(ctx, touchKey, msg.ID); err != nil {
+			slog.WarnContext(ctx, "emitParticipantActivityMessage: failed to touch topic activity",
+				"conversationID", conv.ID, "touchKey", touchKey, "error", err)
+		} else if actorCaughtUp {
+			s.autoAdvanceSenderReadState(ctx, actorID, topicID, msg.ID)
+		}
 	}
 
 	if s.events != nil {
