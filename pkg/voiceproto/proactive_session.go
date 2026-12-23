@@ -62,7 +62,8 @@ const (
 )
 
 // SetProactiveAllowed records whether the Hub permits granting the "proactive"
-// capability on this session (hub.voice_proactive_updates && hub.voice_mode).
+// capability on this session (gated behind hub.voice_mode via
+// proactiveSpeechExperimentEnabled).
 func (s *Session) SetProactiveAllowed(allowed bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

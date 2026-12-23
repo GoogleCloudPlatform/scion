@@ -30,8 +30,7 @@ type experimentsResponse struct {
 // via GET /api/v1/experiments?name=<flag>. Keeping this allowlist explicit
 // avoids disclosing unrelated server-layer rollout posture.
 var namedExperimentProbeAllowlist = map[string]bool{
-	experiments.MCPServer:             true,
-	experiments.VoiceProactiveUpdates: true,
+	experiments.MCPServer: true,
 }
 
 // handleExperiments handles GET /api/v1/experiments (ptone/scion#2217).

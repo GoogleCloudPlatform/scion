@@ -708,15 +708,6 @@ const VoiceReplyRenderer = "hub.voice_reply_renderer"
 // hydration or UI is active.
 const VoiceMemory = "hub.voice_memory"
 
-// VoiceProactiveUpdates gates Stage 2+ opted-in automatic proactive speech
-// playback for Voice Mode (ptone/scion#12549): the proactive speech scheduler,
-// atomic lease + rate-budget claim, and automatic spoken announcements on
-// eligible devices. Requires hub.voice_mode to be enabled as well. Default
-// off: while off, Stage 1 card-only proactive updates remain available under
-// hub.voice_mode, and the Hub never claims speech leases or synthesizes
-// automatic proactive speech.
-const VoiceProactiveUpdates = "hub.voice_proactive_updates"
-
 // ImageTagVersionDefault gates the version default of image_tag
 // (ptone/scion#6625): while it is on and image_tag is unset, a release
 // build of the hub (vX.Y.Z, vX.Y.Z-preview.N or vX.Y.Z-rc.N) applies its
@@ -2216,17 +2207,6 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#12551",
 		Owner:       "voice-mode",
 		ReviewBy:    "2027-06-22",
-	},
-	{
-		Name:        VoiceProactiveUpdates,
-		Title:       "Voice Mode proactive spoken updates",
-		Description: "Enables opted-in automatic spoken announcements for Voice Mode proactive agent updates on eligible devices, with atomic lease and rate-budget claiming, hesitation gating, and quiet hours (ptone/scion#12549). Requires `hub.voice_mode`. While off, card-only proactive updates remain available under `hub.voice_mode` and no automatic proactive speech is synthesized.",
-		Default:     false,
-		Layers:      []Layer{LayerServer, LayerWeb},
-		Stage:       StageAlpha,
-		Issue:       "ptone/scion#12549",
-		Owner:       "voice-mode",
-		ReviewBy:    "2027-06-23",
 	},
 }
 

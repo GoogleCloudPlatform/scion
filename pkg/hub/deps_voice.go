@@ -1471,7 +1471,7 @@ func resolveHubVoiceConfig(s *Server, cfg *hubvoice.Config) hubvoice.Config {
 	}
 	if out.ProactiveUpdatesEnabled == nil && s != nil {
 		out.ProactiveUpdatesEnabled = func() bool {
-			return s.experimentEnabled(experiments.VoiceMode) && s.experimentEnabled(experiments.VoiceProactiveUpdates)
+			return proactiveSpeechExperimentEnabled(s)
 		}
 	}
 	if out.VerifyProactiveSourceAccess == nil && s != nil {
@@ -1532,6 +1532,14 @@ func subscribeVoiceContinuityHints(s *Server, ownerUserID string) (<-chan hubvoi
 		}
 		unsub()
 	}
+}
+
+// proactiveSpeechExperimentEnabled is the single isolated experiment gate for
+// Stage 2+ proactive speech scheduling (ptone/scion#12549). It reuses
+// hub.voice_mode as the sole Voice experiment so swapping it later is a
+// one-line change if an exception switch is ever requested.
+func proactiveSpeechExperimentEnabled(s *Server) bool {
+	return s != nil && s.experimentEnabled(experiments.VoiceMode)
 }
 
 func subscribeVoiceProactiveWakes(s *Server, ownerUserID string) (<-chan hubvoice.ProactiveWakeEvent, func()) {

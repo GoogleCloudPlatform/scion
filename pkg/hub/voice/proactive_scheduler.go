@@ -268,7 +268,8 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 	_, _ = s.store.SweepExpiredUpdates(ctx, s.userID, now)
 	_, _ = s.store.MoveExpiredPendingToCatchUp(ctx, s.userID, now.Add(-s.catchUpWindow), now)
 
-	// Gate 1: hub.voice_proactive_updates && hub.voice_mode enabled.
+	// Gate 1: Voice Mode experiment enabled (hub.voice_mode via
+	// proactiveSpeechExperimentEnabled).
 	if !s.isExperimentEnabled() {
 		return false
 	}

@@ -924,20 +924,6 @@ export function voiceModeEnabled(): boolean {
 }
 
 /**
- * Voice Mode proactive spoken updates (hub.voice_proactive_updates,
- * ptone/scion#12549): gates Stage 2+ opted-in automatic spoken announcements
- * for proactive agent updates. Presentation only: the hub enforces
- * `hub.voice_proactive_updates` (requiring `hub.voice_mode`) in the proactive
- * speech scheduler. Default OFF.
- */
-export const VOICE_PROACTIVE_UPDATES_FLAG = 'hub.voice_proactive_updates';
-
-/** Whether Voice Mode proactive spoken updates UI surfaces are enabled in this session. */
-export function voiceProactiveUpdatesEnabled(): boolean {
-  return isFeatureEnabled(VOICE_PROACTIVE_UPDATES_FLAG);
-}
-
-/**
  * Welcome project (hub.welcome_project): the Welcome project step of the
  * workstation setup wizard. Presentation only: the hub checks the
  * experiment on the welcome preview, install and skip routes. Default OFF.
