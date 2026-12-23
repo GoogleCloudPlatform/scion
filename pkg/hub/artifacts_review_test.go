@@ -167,6 +167,41 @@ func TestBuildArtifactReviewEvent_AgentAndNegativeCases(t *testing.T) {
 	revAgent, _ := artifactAgent(t, srv, s, p.ID, "rev-agent-slug", AgentRoleBaseline)
 	artID := "11111111-1111-1111-1111-111111111111"
 
+	cleanUser := &store.User{
+		ID: tid("rev-clean-user"), Email: "clean-reviewer@test.example", DisplayName: "Clean Reviewer",
+		Role: store.UserRoleMember, Status: store.UserStatusActive, Created: time.Now(),
+	}
+	require.NoError(t, s.CreateUser(ctx, cleanUser))
+
+	t.Run("ordinary user email passes", func(t *testing.T) {
+		ev := buildArtifactReviewEvent(ctx, srv, artID, 3, artifacts.PrincipalKindUser, cleanUser.ID, nil)
+		require.NotNil(t, ev)
+		assert.Equal(t, cleanUser.ID, ev.Attributes["reviewer_id"])
+		assert.Equal(t, cleanUser.Email, ev.Attributes["reviewer_email"])
+	})
+
+	t.Run("user email with control, bidi, or over-cap runes is omitted", func(t *testing.T) {
+		badEmails := []struct {
+			id    string
+			email string
+		}{
+			{tid("rev-ctrl-email"), "bad\x1b@test.example"},
+			{tid("rev-bidi-email"), "bad\u202e@test.example"},
+			{tid("rev-long-email"), strings.Repeat("a", noticeLabelMaxRunes) + "@test.example"},
+		}
+		for _, tc := range badEmails {
+			u := &store.User{
+				ID: tc.id, Email: tc.email, DisplayName: "Bad Email",
+				Role: store.UserRoleMember, Status: store.UserStatusActive, Created: time.Now(),
+			}
+			require.NoError(t, s.CreateUser(ctx, u))
+			ev := buildArtifactReviewEvent(ctx, srv, artID, 3, artifacts.PrincipalKindUser, u.ID, nil)
+			require.NotNil(t, ev)
+			assert.Equal(t, u.ID, ev.Attributes["reviewer_id"])
+			assert.NotContains(t, ev.Attributes, "reviewer_email", "email %q must be omitted", tc.email)
+		}
+	})
+
 	t.Run("agent reviewer on owner notice", func(t *testing.T) {
 		ev := buildArtifactReviewEvent(ctx, srv, artID, 4, artifacts.PrincipalKindAgent, revAgent.ID, nil)
 		require.NotNil(t, ev)
@@ -179,6 +214,27 @@ func TestBuildArtifactReviewEvent_AgentAndNegativeCases(t *testing.T) {
 		assert.Equal(t, revAgent.Slug, ev.Attributes["reviewer_name"])
 		assert.NotContains(t, ev.Attributes, "reviewer_email")
 		assert.Empty(t, ev.Lists)
+	})
+
+	t.Run("agent name with control runes is cleaned or omitted if empty", func(t *testing.T) {
+		dirtyAgent := &store.Agent{
+			ID: tid("rev-dirty-agent"), Slug: "bot\x1b\u202e-clean", Name: "Dirty Bot",
+			ProjectID: p.ID,
+		}
+		require.NoError(t, s.CreateAgent(ctx, dirtyAgent))
+		ev := buildArtifactReviewEvent(ctx, srv, artID, 4, artifacts.PrincipalKindAgent, dirtyAgent.ID, nil)
+		require.NotNil(t, ev)
+		assert.Equal(t, "bot-clean", ev.Attributes["reviewer_name"])
+
+		emptyAfterClean := &store.Agent{
+			ID: tid("rev-empty-agent"), Slug: "\x1b\r\n\u202e", Name: "\x1b\u2028 ",
+			ProjectID: p.ID,
+		}
+		require.NoError(t, s.CreateAgent(ctx, emptyAfterClean))
+		evEmpty := buildArtifactReviewEvent(ctx, srv, artID, 4, artifacts.PrincipalKindAgent, emptyAfterClean.ID, nil)
+		require.NotNil(t, evEmpty)
+		assert.Equal(t, emptyAfterClean.ID, evEmpty.Attributes["reviewer_id"])
+		assert.NotContains(t, evEmpty.Attributes, "reviewer_name")
 	})
 
 	t.Run("mention with multiple comment indexes", func(t *testing.T) {

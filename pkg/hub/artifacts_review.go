@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
@@ -1058,8 +1059,9 @@ func artifactNoticeAutoWakeItem(s *Server, artifactID, agentID, text string, eve
 
 // buildArtifactReviewEvent constructs the structured artifact.review EventBody
 // carrying artifact context and reviewer identity for agent-facing review
-// mention and owner review notices. Only the reviewer's kind, stable ID, and
-// routable handle (email for users; slug/name for agents) are included.
+// mention and owner review notices. Stored user emails are emitted only if
+// cleanNoticeText leaves them unchanged and within noticeLabelMaxRunes;
+// reviewer_name is cleaned and capped with sanitizeNoticeLabel.
 func buildArtifactReviewEvent(
 	ctx context.Context,
 	s *Server,
@@ -1087,7 +1089,8 @@ func buildArtifactReviewEvent(
 			attrs["reviewer_id"] = reviewerRef
 			if s != nil && s.store != nil {
 				if u, err := s.store.GetUser(ctx, reviewerRef); err == nil && u != nil {
-					if email := strings.TrimSpace(u.Email); email != "" {
+					email := cleanNoticeText(u.Email, -1)
+					if email != "" && email == u.Email && utf8.RuneCountInString(email) <= noticeLabelMaxRunes {
 						attrs["reviewer_email"] = email
 					}
 				}
@@ -1099,9 +1102,9 @@ func buildArtifactReviewEvent(
 			attrs["reviewer_id"] = reviewerRef
 			if s != nil && s.store != nil {
 				if a, err := s.store.GetAgent(ctx, reviewerRef); err == nil && a != nil {
-					name := strings.TrimSpace(a.Slug)
+					name := sanitizeNoticeLabel(a.Slug)
 					if name == "" {
-						name = strings.TrimSpace(a.Name)
+						name = sanitizeNoticeLabel(a.Name)
 					}
 					if name != "" {
 						attrs["reviewer_name"] = name
