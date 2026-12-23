@@ -594,4 +594,117 @@ describe('voice-protocol JSON control envelopes', () => {
       /Unknown/
     );
   });
+
+  it('encodes and decodes catchup_recap_v1 capabilities and recap envelope fields', () => {
+    const hello = JSON.parse(
+      encodeClientMessage({
+        v: 1,
+        type: 'session.hello',
+        client_kind: 'web',
+        audio: defaultAudioFormat(),
+        capabilities: ['catchup_recap_v1', 'auto_turns', 'catchup_recap_v1'],
+      })
+    ) as { capabilities: string[] };
+    expect(hello.capabilities).toEqual(['catchup_recap_v1', 'auto_turns']);
+
+    const ready = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_recap_1',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 3,
+        reconciled: true,
+        catchup_recap_v1: true,
+      })
+    );
+    expect(ready.type === 'session.ready' && ready.catchup_recap_v1).toBe(true);
+    expect(() =>
+      decodeServerMessage(
+        JSON.stringify({
+          v: 1,
+          type: 'session.ready',
+          session_id: 'vs_recap_1',
+          epoch: 1,
+          audio: defaultAudioFormat(),
+          credit_window_frames: 12,
+          idle_timeout_ms: 60000,
+          pending_count: 0,
+          reconciled: true,
+          catchup_recap_v1: 'yes',
+        })
+      )
+    ).toThrow(/catchup_recap_v1/);
+
+    const card = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'msg_1',
+        sender: 'garden-planner',
+        project: 'yard',
+        summary: 'Basil for the window.',
+        arrival_seq: 1,
+        playback_state: 'pending',
+        recap_outcome: 'completed',
+      })
+    );
+    expect(card.type === 'reply.card' && card.recap_outcome).toBe('completed');
+    expect(() =>
+      decodeServerMessage(
+        JSON.stringify({
+          v: 1,
+          type: 'reply.card',
+          epoch: 1,
+          message_id: 'msg_1',
+          sender: 'garden-planner',
+          project: 'yard',
+          summary: 'Basil for the window.',
+          arrival_seq: 1,
+          playback_state: 'pending',
+          recap_outcome: 'paused',
+        })
+      )
+    ).toThrow(/recap_outcome/);
+
+    const cap = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_1',
+        seq: 1,
+        text: 'The garden planner picked basil for the window, mint for the patio, and thyme for the border.',
+        final: true,
+        recap_id: 'recap_0001',
+        recap_status: 'playing',
+        message_ids: ['msg_1', 'msg_2', 'msg_3'],
+      })
+    );
+    expect(cap.type === 'caption.update' && cap.recap_id).toBe('recap_0001');
+    expect(cap.type === 'caption.update' && cap.recap_status).toBe('playing');
+    expect(cap.type === 'caption.update' && cap.message_ids).toEqual(['msg_1', 'msg_2', 'msg_3']);
+
+    expect(() =>
+      decodeServerMessage(
+        JSON.stringify({
+          v: 1,
+          type: 'caption.update',
+          epoch: 1,
+          speaker: 'assistant',
+          span_id: 'cap_2',
+          seq: 2,
+          text: 'Paused',
+          final: true,
+          recap_id: 'recap_0001',
+          recap_status: 'paused',
+        })
+      )
+    ).toThrow(/recap_status/);
+  });
 });
