@@ -289,7 +289,10 @@ export type PlaybackKind =
   | 'receipt'
   | 'cue'
   | 'catchup_offer'
-  | 'remainder_offer';
+  | 'remainder_offer'
+  | 'catchup_recap';
+export type RecapStatus = 'playing' | 'completed' | 'stopped' | 'interrupted' | 'count_only';
+export type RecapOutcome = 'completed' | 'stopped';
 export type PlaybackEndReason = 'generated' | 'cancelled' | 'error';
 export type CaptionSpeaker = 'user' | 'assistant';
 export type SessionCloseCode = 'normal' | 'idle_timeout' | 'superseded' | 'client_exit' | 'error';
@@ -354,7 +357,12 @@ export interface SessionHelloMessage {
 }
 
 /** Session capabilities a client may request in session.hello. */
-export type VoiceSessionCapability = 'auto_turns' | 'offer_status_v1' | 'play_retry_v1' | 'diag_v1';
+export type VoiceSessionCapability =
+  | 'auto_turns'
+  | 'offer_status_v1'
+  | 'play_retry_v1'
+  | 'diag_v1'
+  | 'catchup_recap_v1';
 
 /** Offer playback kinds that may attach to caption.update under offer_status_v1. */
 export type OfferKind = 'catchup_offer' | 'remainder_offer';
@@ -461,6 +469,8 @@ export interface SessionReadyMessage {
   diag_v1?: boolean;
   /** Short-lived opaque support reference (vref-...) when diag_v1 is negotiated. */
   support_ref?: string;
+  /** True only when the Hub granted the catchup_recap_v1 capability for this session. */
+  catchup_recap_v1?: boolean;
 }
 
 export interface ToolResultMessage {
@@ -494,6 +504,7 @@ export interface ReplyCardMessage {
   attempt_id?: string;
   /** Closed-set diagnostic reason when playback_state is speech_failed and diag_v1 is negotiated. */
   speech_failed_reason?: string;
+  recap_outcome?: RecapOutcome;
 }
 
 /** Authorized parent dispatch metadata returned by GET /api/v1/delegate/replies. */
@@ -520,6 +531,8 @@ export interface PendingReplyView {
   state?: 'pending' | 'presented';
   createdAt?: string;
   presentedAt?: string;
+  recappedAt?: string;
+  recapOutcome?: RecapOutcome;
   replyToMessageId?: string;
   parent?: PendingReplyParentView;
 }
@@ -595,8 +608,10 @@ export interface CaptionUpdateMessage {
   utterance_id?: string;
   /** Present only when offer_status_v1 is negotiated and the caption is a catch-up or remainder offer. */
   offer_kind?: OfferKind;
-  /** Live pending reply IDs referenced by an offer caption (offer_status_v1). */
+  /** Live pending reply IDs referenced by an offer or recap caption. */
   message_ids?: string[];
+  recap_id?: string;
+  recap_status?: RecapStatus;
 }
 
 export interface SessionErrorMessage {
@@ -749,7 +764,8 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
             c === 'auto_turns' ||
             c === 'offer_status_v1' ||
             c === 'play_retry_v1' ||
-            c === 'diag_v1'
+            c === 'diag_v1' ||
+            c === 'catchup_recap_v1'
         );
         if (filtered.length > 0) {
           out.capabilities = Array.from(new Set(filtered));
@@ -960,6 +976,9 @@ export function decodeServerMessage(raw: string): ServerVoiceMessage {
       ) {
         throw new Error('session.ready invalid support_ref');
       }
+      if (m.catchup_recap_v1 !== undefined && typeof m.catchup_recap_v1 !== 'boolean') {
+        throw new Error('session.ready invalid catchup_recap_v1');
+      }
       if (
         typeof m.credit_window_frames !== 'number' ||
         m.credit_window_frames < MIN_CREDIT_WINDOW_FRAMES ||
@@ -1009,6 +1028,13 @@ export function decodeServerMessage(raw: string): ServerVoiceMessage {
           obj.speech_failed_reason.length > MAX_ID_LENGTH)
       ) {
         throw new Error('reply.card invalid speech_failed_reason');
+      }
+      if (
+        obj.recap_outcome !== undefined &&
+        obj.recap_outcome !== 'completed' &&
+        obj.recap_outcome !== 'stopped'
+      ) {
+        throw new Error('reply.card invalid recap_outcome');
       }
       return m;
     }
@@ -1064,6 +1090,19 @@ export function decodeServerMessage(raw: string): ServerVoiceMessage {
         obj.offer_kind !== 'remainder_offer'
       ) {
         throw new Error('caption.update invalid offer_kind');
+      }
+      if (obj.recap_id !== undefined && typeof obj.recap_id !== 'string') {
+        throw new Error('caption.update invalid recap_id');
+      }
+      if (
+        obj.recap_status !== undefined &&
+        obj.recap_status !== 'playing' &&
+        obj.recap_status !== 'completed' &&
+        obj.recap_status !== 'stopped' &&
+        obj.recap_status !== 'interrupted' &&
+        obj.recap_status !== 'count_only'
+      ) {
+        throw new Error('caption.update invalid recap_status');
       }
       if (obj.message_ids !== undefined) {
         if (!Array.isArray(obj.message_ids) || obj.message_ids.length > MAX_CURSOR_IDS) {

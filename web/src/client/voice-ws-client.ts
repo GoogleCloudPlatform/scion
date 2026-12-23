@@ -465,6 +465,7 @@ export class VoiceWSClient {
   private offerStatusV1 = false;
   private playRetryV1 = false;
   private diagV1 = false;
+  private catchupRecapV1 = false;
   private supportRef: string | null = null;
   private lastCloseReason: string | undefined;
   private clientInitiatedClose = false;
@@ -500,6 +501,11 @@ export class VoiceWSClient {
   /** True only when the Hub echoed the diag_v1 capability for the current session. */
   get diagV1Granted(): boolean {
     return this.diagV1;
+  }
+
+  /** True only when the Hub echoed the catchup_recap_v1 capability for this session. */
+  get catchupRecapGranted(): boolean {
+    return this.catchupRecapV1;
   }
 
   /** Opaque support reference received from the Hub (vref-...), or null if unavailable. */
@@ -963,6 +969,7 @@ export class VoiceWSClient {
       this.offerStatusV1 = msg.offer_status_v1 === true;
       this.playRetryV1 = msg.play_retry_v1 === true;
       this.diagV1 = msg.diag_v1 === true;
+      this.catchupRecapV1 = msg.catchup_recap_v1 === true;
       this.supportRef =
         typeof msg.support_ref === 'string' && msg.support_ref.length > 0 ? msg.support_ref : null;
       this.lastFatalError = undefined;

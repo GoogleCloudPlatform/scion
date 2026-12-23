@@ -911,6 +911,7 @@ describe('<scion-page-voice>', () => {
       playbackMessageIds: {},
       catchupNotice: null,
       remainderNotices: {},
+      catchupRecap: null,
       feedItems: [],
       midSpeechUnderruns: 0,
       inputMeter: null,
@@ -1226,5 +1227,175 @@ describe('<scion-page-voice>', () => {
       .filter((s): s is string => typeof s === 'string')
       .map((s) => JSON.parse(s) as { type: string; action?: string });
     expect(sent2.some((m) => m.type === 'card.action' && m.action === 'selected')).toBe(false);
+  });
+
+  it('renders grouped catch-up recap banner, exact status labels, Summarized badge gating, and focus recovery', async () => {
+    const audio = new StubAudioEngine();
+    const sockets: StubSocket[] = [];
+    const controller = new VoiceController({
+      audioEngine: audio,
+      wsOptions: {
+        wsFactory: () => {
+          const s = new StubSocket();
+          sockets.push(s);
+          return s as unknown as WebSocket;
+        },
+      },
+      autoTurnsEnabled: () => false,
+    });
+    vi.spyOn(controller, 'hydratePendingReplies').mockResolvedValue();
+    vi.spyOn(controller, 'hydrateInteractionHistory').mockResolvedValue();
+
+    const el = document.createElement('scion-page-voice') as ScionPageVoice;
+    el.controller = controller;
+    document.body.appendChild(el);
+    mounted.push(el);
+    await el.updateComplete;
+
+    const connectP = controller.connect();
+    const sock = sockets[0];
+    sock.ready();
+    await connectP;
+
+    const garden = [
+      { id: 'msg_1', seq: 1, summary: 'Basil for the window.' },
+      { id: 'msg_2', seq: 2, summary: 'Mint for the patio.' },
+      { id: 'msg_3', seq: 3, summary: 'Thyme for the border.' },
+    ];
+    for (const item of garden) {
+      sock.receive(
+        JSON.stringify({
+          v: 1,
+          type: 'reply.card',
+          epoch: 1,
+          message_id: item.id,
+          sender: 'garden-planner',
+          project: 'yard',
+          summary: item.summary,
+          arrival_seq: item.seq,
+          playback_state: 'pending',
+        })
+      );
+    }
+
+    // Start playing recap.
+    sock.receive(
+      JSON.stringify({
+        v: 1,
+        type: 'playback.start',
+        epoch: 1,
+        playback_id: 'pb_recap_ui_1',
+        stream_id: 1,
+        generation: 1,
+        kind: 'catchup_recap',
+        message_ids: ['msg_1', 'msg_2', 'msg_3'],
+        audio: defaultAudioFormat(),
+        total_frames: 2,
+        start_seq: 0,
+      })
+    );
+    sock.receive(
+      JSON.stringify({
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_ui_1',
+        seq: 1,
+        text: 'The garden planner picked basil for the window, mint for the patio, and thyme for the border.',
+        final: true,
+        recap_id: 'recap_ui_1',
+        recap_status: 'playing',
+        message_ids: ['msg_1', 'msg_2', 'msg_3'],
+      })
+    );
+    await el.updateComplete;
+
+    const root = el.shadowRoot!;
+    const banner = root.querySelector('[data-catchup-recap]');
+    expect(banner).not.toBeNull();
+    expect(banner?.getAttribute('data-recap-status')).toBe('playing');
+    expect(root.querySelector('[data-recap-status-pill]')?.textContent?.trim()).toBe('Playing');
+    expect(root.querySelector('[data-recap-live-status]')?.getAttribute('role')).toBe('status');
+    expect(root.querySelector('[data-recap-live-status]')?.textContent?.trim()).toBe(
+      'Catch-up summary playing'
+    );
+    // Stop is visible while playing; Hide is NOT rendered while playing.
+    expect(root.querySelector('[data-recap-stop]')).not.toBeNull();
+    expect(root.querySelector('[data-recap-hide]')).toBeNull();
+    // Summarized badge is NOT shown while playing.
+    expect(root.querySelectorAll('[data-recap-badge="summarized"]')).toHaveLength(0);
+    // No duplicated captions inside source cards.
+    expect(root.querySelectorAll('.reply-card .caption-item')).toHaveLength(0);
+
+    // Complete recap -> Summarized badge appears on all 3 unplayed source cards; Hide appears.
+    sock.receive(
+      JSON.stringify({
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_ui_2',
+        seq: 2,
+        text: 'The garden planner picked basil for the window, mint for the patio, and thyme for the border.',
+        final: true,
+        recap_id: 'recap_ui_1',
+        recap_status: 'completed',
+        message_ids: ['msg_1', 'msg_2', 'msg_3'],
+      })
+    );
+    await el.updateComplete;
+    expect(root.querySelector('[data-recap-status-pill]')?.textContent?.trim()).toBe(
+      'Summary complete'
+    );
+    expect(root.querySelector('[data-recap-stop]')).toBeNull();
+    expect(root.querySelector('[data-recap-hide]')).not.toBeNull();
+    expect(root.querySelectorAll('[data-recap-badge="summarized"]')).toHaveLength(3);
+
+    // Dismissing card #1 clears the stale combined recap banner and moves focus to card #2.
+    const card1Dismiss = root.querySelector<HTMLButtonElement>(
+      '[data-reply-card="msg_1"] .card-actions button:nth-of-type(2)'
+    );
+    expect(card1Dismiss).not.toBeNull();
+    card1Dismiss!.click();
+    await el.updateComplete;
+    await Promise.resolve();
+    expect(root.querySelector('[data-catchup-recap]')).toBeNull();
+    const card2Play = root.querySelector<HTMLButtonElement>(
+      '[data-reply-card="msg_2"] .card-actions button:first-of-type'
+    );
+    expect(root.activeElement).toBe(card2Play);
+
+    // Count-only fallback renders "Replies waiting" (never labeled as a summary).
+    sock.receive(
+      JSON.stringify({
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_ui_3',
+        seq: 3,
+        text: 'You have 2 replies waiting from garden planner in the yard project. Select a reply to play it.',
+        final: true,
+        recap_id: 'recap_ui_2',
+        recap_status: 'count_only',
+        message_ids: ['msg_2', 'msg_3'],
+      })
+    );
+    await el.updateComplete;
+    expect(root.querySelector('[data-recap-status-pill]')?.textContent?.trim()).toBe(
+      'Replies waiting'
+    );
+    expect(root.querySelector('.catchup-recap-title')?.textContent?.trim()).toBe(
+      'Replies waiting · 2 replies'
+    );
+    expect(root.querySelector('[data-catchup-recap]')?.getAttribute('aria-label')).toBe(
+      'Replies waiting'
+    );
+
+    // Reduced-motion media query is present in component styles.
+    const ctor = customElements.get('scion-page-voice') as typeof ScionPageVoice;
+    expect(String(ctor.styles)).toContain('prefers-reduced-motion: reduce');
+    controller.destroyForTests();
   });
 });

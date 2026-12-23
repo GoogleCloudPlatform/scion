@@ -515,4 +515,64 @@ describe('VoiceController pending-reply hydration', () => {
     expect(controller.getState().feedItems).toHaveLength(0);
     expect(controller.getState().historyHydration).toBe('idle');
   });
+
+  it('preserves recapOutcome on hydrated pending replies without marking them completed', async () => {
+    stubFetch(() =>
+      Promise.resolve(
+        jsonResponse({
+          replies: [
+            {
+              messageId: 'reply-recapped-completed',
+              senderAgentSlug: 'garden-planner',
+              projectSlug: 'yard',
+              body: 'Basil for the window.',
+              state: 'presented',
+              createdAt: '2026-06-01T10:00:00Z',
+              recappedAt: '2026-06-01T10:01:00Z',
+              recapOutcome: 'completed',
+            },
+            {
+              messageId: 'reply-recapped-stopped',
+              senderAgentSlug: 'garden-planner',
+              projectSlug: 'yard',
+              body: 'Mint for the patio.',
+              state: 'pending',
+              createdAt: '2026-06-01T10:02:00Z',
+              recappedAt: '2026-06-01T10:03:00Z',
+              recapOutcome: 'stopped',
+            },
+            {
+              messageId: 'reply-unrecapped',
+              senderAgentSlug: 'garden-planner',
+              projectSlug: 'yard',
+              body: 'Thyme for the border.',
+              state: 'pending',
+              createdAt: '2026-06-01T10:04:00Z',
+            },
+          ],
+        })
+      )
+    );
+
+    const { controller } = harness();
+    await controller.hydratePendingReplies();
+
+    const cards = controller.getState().replyCards;
+    expect(cards).toHaveLength(3);
+    expect(cards[0]).toMatchObject({
+      message_id: 'reply-recapped-completed',
+      playback_state: 'interrupted',
+      recap_outcome: 'completed',
+    });
+    expect(cards[1]).toMatchObject({
+      message_id: 'reply-recapped-stopped',
+      playback_state: 'pending',
+      recap_outcome: 'stopped',
+    });
+    expect(cards[2]).toMatchObject({
+      message_id: 'reply-unrecapped',
+      playback_state: 'pending',
+    });
+    expect(cards[2].recap_outcome).toBeUndefined();
+  });
 });
