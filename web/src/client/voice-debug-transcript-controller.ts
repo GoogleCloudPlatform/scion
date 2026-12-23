@@ -119,7 +119,13 @@ export class VoiceDebugTranscriptController {
   private lastConnectionState: VoiceConnectionState | null = null;
   private captureExpiryTimer: ReturnType<typeof setTimeout> | null = null;
   private retentionExpiryTimer: ReturnType<typeof setTimeout> | null = null;
-  private requestSeq = 0;
+  /** Monotonic epoch bumped on every wipeInMemory() to invalidate all in-flight requests. */
+  private wipeEpoch = 0;
+  /** Monotonic epoch bumped on fetchStatus/start/stop/delete/wipe to supersede stale status reads. */
+  private statusEpoch = 0;
+  private lastStatusFetchEpoch = 0;
+  /** Monotonic epoch bumped on loadEntries/wipe to supersede stale entry list reads. */
+  private entriesEpoch = 0;
 
   private readonly onAccountTeardownEvent = (): void => {
     this.handleAccountTeardown();
@@ -290,7 +296,9 @@ export class VoiceDebugTranscriptController {
   }
 
   async fetchStatus(): Promise<VoiceDebugTranscriptStatus | null> {
-    const seq = ++this.requestSeq;
+    const wipe = this.wipeEpoch;
+    const seq = ++this.statusEpoch;
+    this.lastStatusFetchEpoch = seq;
     this.loadingStatus = true;
     this.notify();
     let triggerStop = false;
@@ -300,29 +308,32 @@ export class VoiceDebugTranscriptController {
         cache: 'no-store',
         authErrors: 'caller',
       });
-      if (seq !== this.requestSeq) return null;
+      if (wipe !== this.wipeEpoch || seq !== this.statusEpoch) return null;
       if (res.status === 401 || res.status === 403) {
         this.wipeInMemory('account_teardown', false);
         return null;
       }
       if (!res.ok) {
-        this.error = await extractApiError(res, 'Could not check debug transcript status.');
+        const msg = await extractApiError(res, 'Could not check debug transcript status.');
+        if (wipe !== this.wipeEpoch || seq !== this.statusEpoch) return null;
+        this.error = msg;
         return null;
       }
       const next = (await res.json()) as VoiceDebugTranscriptStatus;
+      if (wipe !== this.wipeEpoch || seq !== this.statusEpoch) return null;
       triggerStop = this.reconcileLifecycleState(next);
       return next;
     } catch {
-      if (seq !== this.requestSeq) return null;
+      if (wipe !== this.wipeEpoch || seq !== this.statusEpoch) return null;
       // Preserve existing authoritative state (especially stop_unconfirmed and
       // unmount_pending_stop) when offline; never fabricate or dismiss warnings.
       return null;
     } finally {
-      if (seq === this.requestSeq) {
+      if (wipe === this.wipeEpoch && seq === this.lastStatusFetchEpoch) {
         this.loadingStatus = false;
         this.notify();
       }
-      if (triggerStop) {
+      if (triggerStop && wipe === this.wipeEpoch) {
         void this.stopLog();
       }
     }
@@ -330,6 +341,9 @@ export class VoiceDebugTranscriptController {
 
   async startLog(): Promise<boolean> {
     if (this.starting) return false;
+    const wipe = this.wipeEpoch;
+    // Supersede any earlier in-flight fetchStatus() so stale status cannot overwrite start.
+    ++this.statusEpoch;
     this.starting = true;
     this.error = null;
     this.clearedReason = null;
@@ -347,18 +361,22 @@ export class VoiceDebugTranscriptController {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
       });
+      if (wipe !== this.wipeEpoch) return false;
       if (!res.ok) {
-        if (this.lifecycle === 'unmount_pending_stop') {
-          this.lifecycle = 'inactive';
-        }
         const fallback =
           res.status === 503
             ? 'Could not start transcript log: server storage encryption is unavailable.'
             : 'Could not start transcript log. Try again.';
-        this.error = await extractApiError(res, fallback);
+        const msg = await extractApiError(res, fallback);
+        if (wipe !== this.wipeEpoch) return false;
+        if (this.lifecycle === 'unmount_pending_stop') {
+          this.lifecycle = 'inactive';
+        }
+        this.error = msg;
         return false;
       }
       const next = (await res.json()) as VoiceDebugTranscriptStatus;
+      if (wipe !== this.wipeEpoch) return false;
       triggerStop = this.reconcileLifecycleState(next);
       this.broadcast({
         type: 'status_changed',
@@ -370,16 +388,19 @@ export class VoiceDebugTranscriptController {
       });
       return !triggerStop && this.lifecycle === 'active';
     } catch {
+      if (wipe !== this.wipeEpoch) return false;
       if (this.lifecycle === 'unmount_pending_stop') {
         this.lifecycle = 'inactive';
       }
       this.error = 'Connection failed. Could not start transcript log. Try again.';
       return false;
     } finally {
-      this.starting = false;
-      this.notify();
-      if (triggerStop) {
-        void this.stopLog();
+      if (wipe === this.wipeEpoch) {
+        this.starting = false;
+        this.notify();
+        if (triggerStop) {
+          void this.stopLog();
+        }
       }
     }
   }
@@ -387,10 +408,13 @@ export class VoiceDebugTranscriptController {
   async stopLog(): Promise<boolean> {
     // Immediately halt local browser playback-status reporting before network round-trip.
     this.lifecycle = 'stopping';
+    // Supersede any earlier in-flight fetchStatus() so stale active:true cannot flip stop_confirmed back to active.
+    ++this.statusEpoch;
     if (this.stopping) {
       this.notify();
       return false;
     }
+    const wipe = this.wipeEpoch;
     this.stopping = true;
     this.error = null;
     this.notify();
@@ -402,12 +426,15 @@ export class VoiceDebugTranscriptController {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({}),
       });
+      if (wipe !== this.wipeEpoch) return false;
       if (!res.ok) {
-        this.lifecycle = 'stop_unconfirmed';
-        this.error = await extractApiError(
+        const msg = await extractApiError(
           res,
           'Local reporting stopped, but server stop is not yet confirmed.'
         );
+        if (wipe !== this.wipeEpoch) return false;
+        this.lifecycle = 'stop_unconfirmed';
+        this.error = msg;
         this.broadcast({
           type: 'status_changed',
           active: this.status.active,
@@ -419,6 +446,7 @@ export class VoiceDebugTranscriptController {
         return false;
       }
       const next = (await res.json()) as VoiceDebugTranscriptStatus;
+      if (wipe !== this.wipeEpoch) return false;
       this.lifecycle = 'stop_confirmed';
       this.reconcileLifecycleState(next);
       this.broadcast({
@@ -431,6 +459,7 @@ export class VoiceDebugTranscriptController {
       });
       return true;
     } catch {
+      if (wipe !== this.wipeEpoch) return false;
       this.lifecycle = 'stop_unconfirmed';
       this.error = 'Local reporting stopped, but server stop is not yet confirmed.';
       this.broadcast({
@@ -443,12 +472,16 @@ export class VoiceDebugTranscriptController {
       });
       return false;
     } finally {
-      this.stopping = false;
-      this.notify();
+      if (wipe === this.wipeEpoch) {
+        this.stopping = false;
+        this.notify();
+      }
     }
   }
 
   async loadEntries(): Promise<readonly VoiceDebugTranscriptEntry[] | null> {
+    const wipe = this.wipeEpoch;
+    const seq = ++this.entriesEpoch;
     this.loadingEntries = true;
     this.error = null;
     this.notify();
@@ -458,6 +491,7 @@ export class VoiceDebugTranscriptController {
         cache: 'no-store',
         authErrors: 'caller',
       });
+      if (wipe !== this.wipeEpoch || seq !== this.entriesEpoch) return null;
       if (res.status === 404 || res.status === 410) {
         this.wipeInMemory('expired', false);
         return [];
@@ -467,10 +501,13 @@ export class VoiceDebugTranscriptController {
         return null;
       }
       if (!res.ok) {
-        this.error = await extractApiError(res, 'Could not load debug transcript entries.');
+        const msg = await extractApiError(res, 'Could not load debug transcript entries.');
+        if (wipe !== this.wipeEpoch || seq !== this.entriesEpoch) return null;
+        this.error = msg;
         return null;
       }
       const data = (await res.json()) as VoiceDebugTranscriptEntriesResponse;
+      if (wipe !== this.wipeEpoch || seq !== this.entriesEpoch) return null;
       const nowMs = this.now();
       const nonExpired = (data.entries ?? []).filter((e) => {
         const exp = Date.parse(e.expires_at);
@@ -483,16 +520,21 @@ export class VoiceDebugTranscriptController {
       this.scheduleTimers();
       return this.entries;
     } catch {
+      if (wipe !== this.wipeEpoch || seq !== this.entriesEpoch) return null;
       this.error = 'Connection failed. Could not load debug transcript entries.';
       return null;
     } finally {
-      this.loadingEntries = false;
-      this.notify();
+      if (wipe === this.wipeEpoch && seq === this.entriesEpoch) {
+        this.loadingEntries = false;
+        this.notify();
+      }
     }
   }
 
   async deleteLog(sessionId?: string | null): Promise<boolean> {
     if (this.deleting) return false;
+    const wipe = this.wipeEpoch;
+    ++this.statusEpoch;
     this.deleting = true;
     this.error = null;
     this.notify();
@@ -504,14 +546,15 @@ export class VoiceDebugTranscriptController {
         cache: 'no-store',
         authErrors: 'caller',
       });
+      if (wipe !== this.wipeEpoch) return false;
       if (!res.ok) {
-        this.error = await extractApiError(
-          res,
-          'Could not delete debug transcript log. Try again.'
-        );
+        const msg = await extractApiError(res, 'Could not delete debug transcript log. Try again.');
+        if (wipe !== this.wipeEpoch) return false;
+        this.error = msg;
         return false;
       }
       const body = (await res.json()) as VoiceDebugTranscriptDeleteResponse;
+      if (wipe !== this.wipeEpoch) return false;
       if (!body.deleted) {
         this.error = 'Server did not confirm deletion of the debug transcript log.';
         return false;
@@ -519,11 +562,14 @@ export class VoiceDebugTranscriptController {
       this.wipeInMemory('deleted', true);
       return true;
     } catch {
+      if (wipe !== this.wipeEpoch) return false;
       this.error = 'Connection failed. Could not delete debug transcript log. Try again.';
       return false;
     } finally {
-      this.deleting = false;
-      this.notify();
+      if (wipe === this.wipeEpoch) {
+        this.deleting = false;
+        this.notify();
+      }
     }
   }
 
@@ -605,6 +651,7 @@ export class VoiceDebugTranscriptController {
     redactFields: readonly VoiceDebugTranscriptFieldKey[]
   ): Promise<VoiceDebugTranscriptExportPayload | null> {
     if (selectedEntryIds.length === 0 || this.exporting) return null;
+    const wipe = this.wipeEpoch;
     this.exporting = true;
     this.error = null;
     this.notify();
@@ -619,6 +666,7 @@ export class VoiceDebugTranscriptController {
           redact_fields: redactFields,
         }),
       });
+      if (wipe !== this.wipeEpoch) return null;
       if (res.status === 404 || res.status === 410 || res.status === 403 || res.status === 401) {
         this.wipeInMemory(
           res.status === 401 || res.status === 403 ? 'account_teardown' : 'expired',
@@ -629,20 +677,26 @@ export class VoiceDebugTranscriptController {
         return null;
       }
       if (!res.ok) {
-        this.error = await extractApiError(
+        const msg = await extractApiError(
           res,
           'Could not export selected entries. Nothing was exported.'
         );
+        if (wipe !== this.wipeEpoch) return null;
+        this.error = msg;
         return null;
       }
       const payload = (await res.json()) as VoiceDebugTranscriptExportPayload;
+      if (wipe !== this.wipeEpoch) return null;
       return payload;
     } catch {
+      if (wipe !== this.wipeEpoch) return null;
       this.error = 'Connection failed. Nothing was exported.';
       return null;
     } finally {
-      this.exporting = false;
-      this.notify();
+      if (wipe === this.wipeEpoch) {
+        this.exporting = false;
+        this.notify();
+      }
     }
   }
 
@@ -729,10 +783,20 @@ export class VoiceDebugTranscriptController {
     reason: Exclude<VoiceDebugClearedReason, null>,
     shouldBroadcast: boolean
   ): void {
+    this.wipeEpoch++;
+    this.statusEpoch++;
+    this.entriesEpoch++;
     this.clearTimers();
     this.entries = [];
     this.status = { ...DEFAULT_VOICE_DEBUG_STATUS };
     this.statusLoaded = true;
+    this.loadingStatus = false;
+    this.starting = false;
+    this.stopping = false;
+    this.loadingEntries = false;
+    this.deleting = false;
+    this.exporting = false;
+    this.error = null;
     this.lifecycle = 'inactive';
     this.clearedReason = reason;
     this.notify();

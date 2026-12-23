@@ -676,4 +676,96 @@ describe('VoiceDebugTranscriptController', () => {
       });
     }
   });
+
+  describe('async epoch invalidation & status supersession', () => {
+    it('discards an in-flight GET /entries response after account_teardown with zero repopulation', async () => {
+      const { ctrl } = createController();
+      let resolveEntries!: (res: Response) => void;
+      fetchMock.mockReturnValueOnce(new Promise<Response>((r) => (resolveEntries = r)));
+
+      const loadPromise = ctrl.loadEntries();
+      ctrl.handleAccountTeardown();
+
+      resolveEntries(new Response(JSON.stringify({ entries: [SAMPLE_ENTRY] }), { status: 200 }));
+      expect(await loadPromise).toBeNull();
+      expect(ctrl.getState().entries).toHaveLength(0);
+      expect(ctrl.getState().clearedReason).toBe('account_teardown');
+    });
+
+    it('discards an in-flight GET /entries response after a cross-tab cleared signal', async () => {
+      const { ctrl: tab1 } = createController();
+      const { ctrl: tab2 } = createController();
+
+      let resolveEntries!: (res: Response) => void;
+      fetchMock.mockReturnValueOnce(new Promise<Response>((r) => (resolveEntries = r)));
+      const loadPromise = tab2.loadEntries();
+
+      // Tab 1 deletes the log and broadcasts metadata-only cleared signal.
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ deleted: true, deleted_entries: 1 }), { status: 200 })
+      );
+      expect(await tab1.deleteLog('vdt_sess_1')).toBe(true);
+      expect(tab2.getState().clearedReason).toBe('deleted');
+
+      resolveEntries(new Response(JSON.stringify({ entries: [SAMPLE_ENTRY] }), { status: 200 }));
+      expect(await loadPromise).toBeNull();
+      expect(tab2.getState().entries).toHaveLength(0);
+      expect(tab2.getState().clearedReason).toBe('deleted');
+    });
+
+    it('prevents a stale GET /status (active: true) from regressing stop_confirmed back to active', async () => {
+      const { ctrl } = createController();
+
+      // Issue GET /status that stays in flight while stopLog() runs and confirms.
+      let resolveStaleStatus!: (res: Response) => void;
+      fetchMock.mockReturnValueOnce(new Promise<Response>((r) => (resolveStaleStatus = r)));
+      const statusPromise = ctrl.fetchStatus();
+
+      fetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify(
+            makeActiveStatus({
+              active: false,
+              stopped_at: '2026-12-23T05:02:00Z',
+              stop_reason: 'user_stopped',
+            })
+          ),
+          { status: 200 }
+        )
+      );
+      expect(await ctrl.stopLog()).toBe(true);
+      expect(ctrl.getState().lifecycle).toBe('stop_confirmed');
+      expect(ctrl.canReportPlaybackStatus()).toBe(false);
+
+      // Now the stale GET /status (active: true) resolves — must be discarded.
+      resolveStaleStatus(new Response(JSON.stringify(makeActiveStatus()), { status: 200 }));
+      expect(await statusPromise).toBeNull();
+      expect(ctrl.getState().lifecycle).toBe('stop_confirmed');
+      expect(ctrl.canReportPlaybackStatus()).toBe(false);
+    });
+
+    it('discards an in-flight POST /export response after account_teardown so nothing is exported', async () => {
+      const { ctrl } = createController();
+      let resolveExport!: (res: Response) => void;
+      fetchMock.mockReturnValueOnce(new Promise<Response>((r) => (resolveExport = r)));
+
+      const exportPromise = ctrl.confirmExport(['ent_offer_1'], []);
+      ctrl.handleAccountTeardown();
+
+      resolveExport(
+        new Response(
+          JSON.stringify({
+            exported_at: '2026-12-23T05:02:00Z',
+            redacted_fields: [],
+            notice: 'notice',
+            entries: [SAMPLE_ENTRY],
+          }),
+          { status: 200 }
+        )
+      );
+      expect(await exportPromise).toBeNull();
+      expect(ctrl.getState().entries).toHaveLength(0);
+      expect(ctrl.getState().clearedReason).toBe('account_teardown');
+    });
+  });
 });
