@@ -37,20 +37,21 @@ var (
 	artifactTransferClearKey bool
 )
 
-// artifactTransferCmd is "scion artifact transfer". It is available in human
-// mode only: it is deliberately not on the agent allow-list in cli_mode.go,
-// and the hub refuses agents anyway.
+// artifactTransferCmd is "scion artifact transfer". Available in human mode
+// (for stewards) and in agent mode (for an owning agent transferring to a
+// direct child agent it created; the Hub enforces eligibility).
 var artifactTransferCmd = &cobra.Command{
 	Use:   "transfer <ref> --to <agent>",
 	Short: "Transfer ownership of an agent-owned artifact to another agent",
-	Long: `Transfer ownership of an agent-owned artifact to another agent you control
+	Long: `Transfer ownership of an agent-owned artifact to another eligible agent
 in the same project. History, shares, grants, links and review state survive;
 the new owner can publish versions and receives review notices.
 
-Only a steward of an agent-owned artifact (a project owner, super-admin, or
-the owning agent's delegating user) using an interactive session or dev
-credential may transfer it. Transferring from a live agent also requires
-that you control that agent.
+A steward of an agent-owned artifact (a project owner, super-admin, or the
+owning agent's delegating user) using an interactive session or dev credential
+may transfer it to an agent they control (transferring from a live agent also
+requires controlling that agent). An owning agent may transfer its own artifact
+to a live direct child agent it created in the same project.
 
 The --to flag accepts an agent id, slug or name and is resolved only against
 the hub's eligible transfer targets for the artifact.

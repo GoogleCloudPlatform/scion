@@ -19,6 +19,8 @@ package hub
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -32,6 +34,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
+	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -190,13 +193,18 @@ func TestArtifactTransferRoutes(t *testing.T) {
 	}{
 		{"project-admin", f.user(f.admin)},
 		{"project-member", f.user(f.member)},
-		{"owning-agent", artifactTestAgent(f.agent.ID, f.home, ScopesForRole(AgentRoleFull)...)},
+		{"non-owning-agent", artifactTestAgent(f.sibling.ID, f.home, ScopesForRole(AgentRoleFull)...)},
 	} {
 		rec := doReq(tc.ident, http.MethodPost, transferPath,
 			[]byte(fmt.Sprintf(`{"to":"agent:%s","expectOwner":"agent:%s"}`, targetAgent.ID, f.agent.ID)))
 		assert.Equal(t, http.StatusForbidden, rec.Code, tc.name)
 		assert.Contains(t, rec.Body.String(), "transfer_not_allowed", tc.name)
 	}
+	// Owning agent cannot transfer to a user-created target it did not create.
+	recOwnerNotChild := doReq(artifactTestAgent(f.agent.ID, f.home, ScopesForRole(AgentRoleFull)...), http.MethodPost, transferPath,
+		[]byte(fmt.Sprintf(`{"to":"agent:%s","expectOwner":"agent:%s"}`, targetAgent.ID, f.agent.ID)))
+	assert.Equal(t, http.StatusForbidden, recOwnerNotChild.Code, "owning-agent to non-child target")
+	assert.Contains(t, recOwnerNotChild.Body.String(), "target_ineligible")
 
 	// 3. Live-owner rule: project-owner and super-admin cannot transfer while
 	// f.agent is live because they do not control f.agent.
@@ -233,20 +241,30 @@ func TestArtifactTransferRoutes(t *testing.T) {
 	assert.NotContains(t, targetIDs, f.noEdge.ID, "no-root agent omitted")
 
 	// 5. Real hub eligibleTransferTarget (S4): every ineligible target class
-	// returns 403 target_ineligible with a byte-identical response body.
+	// returns 403 target_ineligible with a byte-identical response body, and
+	// each is refused by the exact check it names.
+	trHost := newArtifactHost(f.srv)
+	delegCtx := contextWithIdentity(ctx, f.user(f.delegator))
+	delegCtx = contextWithCredentialContext(delegCtx, credentialContextForIdentity(f.user(f.delegator)))
 	ineligibleCases := []struct {
-		name    string
-		agentID string
+		name       string
+		agentID    string
+		wantReason string
 	}{
-		{"not_controlled", ownerAgent.ID},
-		{"other_project", otherProjectAgent.ID},
-		{"deleted", deletedTargetAgent.ID},
-		{"held", heldTargetAgent.ID},
-		{"reincarnating", reincarnatingAgent.ID},
-		{"no_root", f.noEdge.ID},
+		{"not_controlled", ownerAgent.ID, artifacts.TargetReasonNotControlled},
+		{"other_project", otherProjectAgent.ID, artifacts.TargetReasonOtherProject},
+		{"deleted", deletedTargetAgent.ID, artifacts.TargetReasonNotFound},
+		{"held", heldTargetAgent.ID, artifacts.TargetReasonStanding},
+		{"reincarnating", reincarnatingAgent.ID, artifacts.TargetReasonStanding},
+		{"no_root", f.noEdge.ID, artifacts.TargetReasonNoRoot},
 	}
 	var wantBody string
 	for _, tc := range ineligibleCases {
+		_, ok, reason, err := trHost.TransferTarget(delegCtx, tc.agentID, f.home)
+		require.NoError(t, err, "TransferTarget %s", tc.name)
+		require.False(t, ok, "TransferTarget %s must be ineligible", tc.name)
+		assert.Equal(t, tc.wantReason, reason, "TransferTarget %s refusal reason", tc.name)
+
 		rec := doReq(f.user(f.delegator), http.MethodPost, transferPath,
 			[]byte(fmt.Sprintf(`{"to":"agent:%s","expectOwner":"agent:%s"}`, tc.agentID, f.agent.ID)))
 		require.Equal(t, http.StatusForbidden, rec.Code, "target %s: %s", tc.name, rec.Body.String())
@@ -539,4 +557,296 @@ func TestArtifactTransferNotice_EventTypeDistinctFromReview(t *testing.T) {
 	})
 	assert.False(t, resHeld.NewOwner, "held new owner must not receive transfer notice")
 	assert.Len(t, dispatcher.getCalls(), 3, "no additional notice dispatched for held recipient")
+}
+
+// TestArtifactTransfer_OwningAgentToDirectChild verifies ptone/scion#12576:
+//   - an owning agent transfers its artifact to a live direct delegation child
+//     in the same project with no human step;
+//   - the transfer is audited in both artifact_event and MutationAuditRecord
+//     with the initiating agent;
+//   - the child receives a transfer notice mentioning the parent agent and the
+//     initiating parent does not receive a redundant self-notice;
+//   - refused cases: non-owner agent (403 transfer_not_allowed), child of
+//     another agent, grandchild (direct children only), target in another
+//     project, held target, reincarnating target, and target without an active
+//     delegation edge from the caller (all 403 target_ineligible with
+//     byte-identical response bodies).
+func TestArtifactTransfer_OwningAgentToDirectChild(t *testing.T) {
+	f := newReviewGrantFixture(t)
+	st, blobs := enableArtifactsForTest(t, f.srv)
+	ctx := context.Background()
+
+	setArtifactsTransferExperiment(t, f.srv, true)
+	dispatcher := &recordingDispatcher{}
+	f.srv.SetDispatcher(dispatcher)
+
+	// Give f.delegator membership in f.other so cross-project targets have a
+	// valid provenance root and are refused solely by the same-project check.
+	bindProjectRole(t, f.s, f.other, f.delegator, store.ProjectRoleMember)
+
+	// Helper to create an agent created by creatorAgentID with an active
+	// delegation edge from creatorAgentID (a direct delegation child).
+	newChildAgent := func(name, projectID, creatorAgentID string, withEdge bool) *store.Agent {
+		t.Helper()
+		id := tid("tr-child-" + name)
+		require.NoError(t, f.s.CreateAgent(ctx, &store.Agent{
+			ID:        id,
+			Slug:      "slug-" + id[:8],
+			Name:      "name-" + id[:8],
+			ProjectID: projectID,
+			Phase:     string(state.PhaseRunning),
+			CreatedBy: creatorAgentID,
+			OwnerID:   f.delegator,
+			AppliedConfig: &store.AgentAppliedConfig{
+				AgentRole: string(AgentRoleFull),
+			},
+			Ancestry: []string{f.delegator, creatorAgentID},
+		}))
+		a, err := f.s.GetAgent(ctx, id)
+		require.NoError(t, err)
+		require.NoError(t, f.s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: string(state.PhaseRunning)}))
+		if withEdge {
+			require.NoError(t, f.s.CreateDelegationEdge(ctx, &store.DelegationEdge{
+				DelegatorType:       store.DelegationPrincipalAgent,
+				DelegatorID:         creatorAgentID,
+				DelegateType:        store.DelegationPrincipalAgent,
+				DelegateID:          id,
+				ScopeType:           store.RoleScopeProject,
+				ScopeID:             projectID,
+				Role:                string(AgentRoleFull),
+				Active:              true,
+				AuthorityProvenance: recordedProv(store.DelegationPrincipalAgent, creatorAgentID, store.SourceCredentialAgent),
+				EffectCeiling:       store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
+			}))
+		}
+		return a
+	}
+
+	parentAgent := f.agent
+	// Direct eligible child of parentAgent in f.home.
+	directChild := newChildAgent("direct", f.home, parentAgent.ID, true)
+	// Grandchild (created by directChild, NOT directly by parentAgent).
+	grandchild := newChildAgent("grandchild", f.home, directChild.ID, true)
+	// Child of another agent (f.sibling).
+	otherAgentChild := newChildAgent("other-parent", f.home, f.sibling.ID, true)
+	// Soft-deleted direct child of parentAgent in f.home.
+	deletedChild := newChildAgent("deleted", f.home, parentAgent.ID, true)
+	require.NoError(t, f.s.DeleteAgent(ctx, deletedChild.ID))
+	// Held direct child of parentAgent.
+	heldChild := newChildAgent("held", f.home, parentAgent.ID, true)
+	holdAgentFor(t, f.s, heldChild.ID, f.home, f.delegator)
+	// Reincarnating direct child of parentAgent.
+	reincarnatingChild := newChildAgent("reincarnating", f.home, parentAgent.ID, true)
+	reincarnatingChild.ReincarnationState = store.ReincarnationStatePending
+	require.NoError(t, f.s.UpdateAgent(ctx, reincarnatingChild))
+	// Direct child without an active delegation edge (no root / broken delegation).
+	noEdgeChild := newChildAgent("no-edge", f.home, parentAgent.ID, false)
+
+	// Create an artifact owned by parentAgent homed in f.home.
+	artID := reviewGrantArtifact(t, f, st, blobs)
+	_, err := st.SetAgentSponsor(ctx, parentAgent.ID, f.delegator)
+	require.NoError(t, err)
+
+	// Create a second artifact owned by parentAgent but homed in f.other so
+	// transferring it to directChild (live, in good standing, active edge,
+	// resolvable delegating user, in f.home) is refused ONLY by the
+	// same-project check (TargetReasonOtherProject).
+	otherContent := []byte("# other-home")
+	otherSum := sha256.Sum256(otherContent)
+	otherDigest := hex.EncodeToString(otherSum[:])
+	_, err = blobs.Upload(ctx, artifacts.BlobPath(f.srv.HubID(), otherDigest), bytes.NewReader(otherContent), storage.UploadOptions{})
+	require.NoError(t, err)
+	otherNow := time.Now()
+	otherHomeArtID := tid("tr-other-home-art")
+	otherHomeVer := &artifacts.Version{
+		ID: tid("tr-other-home-ver"), ArtifactID: otherHomeArtID, Seq: 1, Kind: artifacts.VersionKindPublish,
+		EntryPath: "doc.md", TotalBytes: int64(len(otherContent)), FileCount: 1, CreatedAt: otherNow, State: artifacts.VersionStateReady,
+	}
+	require.NoError(t, st.CreatePublished(ctx,
+		&artifacts.Artifact{
+			ID: otherHomeArtID, ScopeKind: artifacts.ScopeKindProject, ScopeRef: f.other,
+			OwnerKind: artifacts.PrincipalKindAgent, OwnerRef: parentAgent.ID, Title: "Other-Home Doc",
+			CreatedAt: otherNow, UpdatedAt: otherNow,
+		},
+		otherHomeVer,
+		[]artifacts.File{{VersionID: otherHomeVer.ID, Path: "doc.md", Size: int64(len(otherContent)), SHA256: otherDigest, MediaType: "text/markdown"}},
+		[]artifacts.Grant{{ID: tid("tr-other-home-grant"), ArtifactID: otherHomeArtID, SubjectKind: artifacts.SubjectScope,
+			SubjectRef: f.other, Permission: artifacts.GrantRead, CreatedAt: otherNow}},
+	))
+
+	transferPath := "/api/v1/artifacts/" + artID + "/transfer"
+	targetsPath := "/api/v1/artifacts/" + artID + "/transfer-targets"
+	otherHomeTransferPath := "/api/v1/artifacts/" + otherHomeArtID + "/transfer"
+
+	parentToken := artifactTestAgent(parentAgent.ID, f.home, ScopesForRole(AgentRoleFull)...)
+	nonOwnerToken := artifactTestAgent(f.sibling.ID, f.home, ScopesForRole(AgentRoleFull)...)
+	directChildToken := artifactTestAgent(directChild.ID, f.home, ScopesForRole(AgentRoleFull)...)
+
+	doReq := func(ident Identity, method, path string, body []byte) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, bytes.NewReader(body))
+		reqCtx := contextWithIdentity(req.Context(), ident)
+		reqCtx = contextWithCredentialContext(reqCtx, credentialContextForIdentity(ident))
+		req = req.WithContext(reqCtx)
+		rec := httptest.NewRecorder()
+		f.srv.mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 0. Experiment off: owning agent gets 404 on POST/GET transfer routes and CanTransfer=false.
+	setArtifactsTransferExperiment(t, f.srv, false)
+	recOffPost := doReq(parentToken, http.MethodPost, transferPath,
+		[]byte(fmt.Sprintf(`{"to":"agent:%s","expectOwner":"agent:%s"}`, directChild.ID, parentAgent.ID)))
+	assert.Equal(t, http.StatusNotFound, recOffPost.Code, "experiment off POST /transfer")
+	recOffTargets := doReq(parentToken, http.MethodGet, targetsPath, nil)
+	assert.Equal(t, http.StatusNotFound, recOffTargets.Code, "experiment off GET /transfer-targets")
+	recOffGet := doReq(parentToken, http.MethodGet, "/api/v1/artifacts/"+artID, nil)
+	require.Equal(t, http.StatusOK, recOffGet.Code)
+	var offArt artifacts.ArtifactResponse
+	require.NoError(t, json.Unmarshal(recOffGet.Body.Bytes(), &offArt))
+	assert.False(t, offArt.CanTransfer, "experiment off CanTransfer must be false")
+	setArtifactsTransferExperiment(t, f.srv, true)
+
+	// 1. CanTransfer is true for owning agent, false for non-owner agents.
+	recGetOwner := doReq(parentToken, http.MethodGet, "/api/v1/artifacts/"+artID, nil)
+	require.Equal(t, http.StatusOK, recGetOwner.Code)
+	var ownerArt artifacts.ArtifactResponse
+	require.NoError(t, json.Unmarshal(recGetOwner.Body.Bytes(), &ownerArt))
+	assert.True(t, ownerArt.CanTransfer, "owning agent should see canTransfer=true")
+
+	recGetNonOwner := doReq(nonOwnerToken, http.MethodGet, "/api/v1/artifacts/"+artID, nil)
+	require.Equal(t, http.StatusOK, recGetNonOwner.Code)
+	var nonOwnerArt artifacts.ArtifactResponse
+	require.NoError(t, json.Unmarshal(recGetNonOwner.Body.Bytes(), &nonOwnerArt))
+	assert.False(t, nonOwnerArt.CanTransfer, "non-owner agent should see canTransfer=false")
+
+	// 2. Non-owner agent is refused on both GET /transfer-targets and POST /transfer.
+	for _, tc := range []struct {
+		name  string
+		ident Identity
+	}{
+		{"sibling-agent", nonOwnerToken},
+		{"direct-child-before-transfer", directChildToken},
+	} {
+		recT := doReq(tc.ident, http.MethodGet, targetsPath, nil)
+		assert.Equal(t, http.StatusForbidden, recT.Code, tc.name+" GET targets")
+		assert.Contains(t, recT.Body.String(), "transfer_not_allowed", tc.name+" GET targets")
+
+		recP := doReq(tc.ident, http.MethodPost, transferPath,
+			[]byte(fmt.Sprintf(`{"to":"agent:%s","expectOwner":"agent:%s"}`, directChild.ID, parentAgent.ID)))
+		assert.Equal(t, http.StatusForbidden, recP.Code, tc.name+" POST transfer")
+		assert.Contains(t, recP.Body.String(), "transfer_not_allowed", tc.name+" POST transfer")
+	}
+
+	// 3. GET /transfer-targets as owning agent lists ONLY directChild.
+	recTargets := doReq(parentToken, http.MethodGet, targetsPath, nil)
+	require.Equal(t, http.StatusOK, recTargets.Code, recTargets.Body.String())
+	var targetsResp artifacts.TransferTargetsResponse
+	require.NoError(t, json.Unmarshal(recTargets.Body.Bytes(), &targetsResp))
+	var listedIDs []string
+	for _, c := range targetsResp.Agents {
+		listedIDs = append(listedIDs, c.ID)
+	}
+	assert.Equal(t, []string{directChild.ID}, listedIDs, "only eligible direct child should be listed")
+
+	// 4. Refused target classes all return 403 target_ineligible with byte-identical body,
+	// and each is refused by the exact check it names (verified via TransferTarget reason).
+	host := newArtifactHost(f.srv)
+	parentCtx := contextWithIdentity(ctx, parentToken)
+	parentCtx = contextWithCredentialContext(parentCtx, credentialContextForIdentity(parentToken))
+
+	// Pin that directChild passes all common checks (standing, deletion, reincarnation, root)
+	// so the other_project case below is refused solely by the project-boundary guard.
+	commonSponsor, commonOK, commonReason, err := host.eligibleTransferTargetCommon(parentCtx, directChild)
+	require.NoError(t, err)
+	require.True(t, commonOK, "directChild must pass common eligibility checks (reason=%s)", commonReason)
+	require.Equal(t, f.delegator, commonSponsor)
+
+	refusedTargets := []struct {
+		name       string
+		agentID    string
+		homeScope  string
+		path       string
+		wantReason string
+	}{
+		{"child_of_another_agent", otherAgentChild.ID, f.home, transferPath, artifacts.TargetReasonNotControlled},
+		{"grandchild", grandchild.ID, f.home, transferPath, artifacts.TargetReasonNotControlled},
+		{"other_project", directChild.ID, f.other, otherHomeTransferPath, artifacts.TargetReasonOtherProject},
+		{"deleted_child", deletedChild.ID, f.home, transferPath, artifacts.TargetReasonNotFound},
+		{"held_child", heldChild.ID, f.home, transferPath, artifacts.TargetReasonStanding},
+		{"reincarnating_child", reincarnatingChild.ID, f.home, transferPath, artifacts.TargetReasonStanding},
+		{"no_edge_child", noEdgeChild.ID, f.home, transferPath, artifacts.TargetReasonNotControlled},
+	}
+	var wantRefusedBody string
+	for _, tc := range refusedTargets {
+		_, eligible, reason, err := host.TransferTarget(parentCtx, tc.agentID, tc.homeScope)
+		require.NoError(t, err, "TransferTarget %s", tc.name)
+		require.False(t, eligible, "TransferTarget %s must be ineligible", tc.name)
+		assert.Equal(t, tc.wantReason, reason, "TransferTarget %s refusal reason", tc.name)
+
+		rec := doReq(parentToken, http.MethodPost, tc.path,
+			[]byte(fmt.Sprintf(`{"to":"agent:%s","expectOwner":"agent:%s"}`, tc.agentID, parentAgent.ID)))
+		require.Equal(t, http.StatusForbidden, rec.Code, "target %s: %s", tc.name, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "target_ineligible", "target %s", tc.name)
+		if wantRefusedBody == "" {
+			wantRefusedBody = rec.Body.String()
+		} else {
+			assert.Equal(t, wantRefusedBody, rec.Body.String(), "target %s must return byte-identical 403 body", tc.name)
+		}
+	}
+
+	// 5. Successful transfer from owning agent to direct child.
+	recOK := doReq(parentToken, http.MethodPost, transferPath,
+		[]byte(fmt.Sprintf(`{"to":"agent:%s","expectOwner":"agent:%s"}`, directChild.ID, parentAgent.ID)))
+	require.Equal(t, http.StatusOK, recOK.Code, recOK.Body.String())
+	var trResp artifacts.TransferResponse
+	require.NoError(t, json.Unmarshal(recOK.Body.Bytes(), &trResp))
+	assert.Equal(t, directChild.ID, trResp.Artifact.Artifact.OwnerRef)
+	assert.Equal(t, parentAgent.ID, trResp.Artifact.Artifact.FormerOwnerRef)
+	assert.NotNil(t, trResp.Artifact.Artifact.TransferredAt)
+	assert.True(t, trResp.Notified.NewOwner, "direct child should be notified")
+	assert.False(t, trResp.Notified.FormerOwner, "initiating parent should not receive redundant self-notice")
+
+	// Verify sponsor_ref recorded as f.delegator.
+	stored, err := st.GetArtifact(ctx, artID)
+	require.NoError(t, err)
+	assert.Equal(t, f.delegator, stored.SponsorRef)
+
+	// Verify artifact_event records agent actor and owner authority.
+	events, err := st.ListEvents(ctx, artID)
+	require.NoError(t, err)
+	var foundEvent bool
+	for _, ev := range events {
+		if ev.Action == artifacts.EventOwnerTransferred {
+			foundEvent = true
+			assert.Equal(t, artifacts.PrincipalKindAgent, ev.ActorKind)
+			assert.Equal(t, parentAgent.ID, ev.ActorRef)
+			assert.Equal(t, artifacts.AuthorityOwner, ev.Authority)
+		}
+	}
+	assert.True(t, foundEvent, "expected owner_transferred artifact_event")
+
+	// Verify Hub MutationAuditRecord records the initiating agent.
+	require.Eventually(t, func() bool {
+		audits, _, listErr := f.s.ListMutationAudits(ctx, store.MutationAuditFilter{
+			MutationType: mutationTypeArtifactOwnershipTransfer,
+			TargetID:     artID,
+		})
+		if listErr != nil || len(audits) == 0 {
+			return false
+		}
+		rec := audits[0]
+		return rec.ActorPrincipalKind == artifacts.PrincipalKindAgent &&
+			rec.ActorPrincipalID == parentAgent.ID &&
+			strings.Contains(rec.AfterSummary, `"authority":"owner"`) &&
+			strings.Contains(rec.AfterSummary, `"initiating_agent":"agent:`+parentAgent.ID+`"`)
+	}, 2*time.Second, 10*time.Millisecond, "mutation audit must record initiating agent")
+
+	// Verify new owner (directChild) can publish a new version (seq=2),
+	// and former owner (parentAgent) can no longer publish.
+	v2Manifest := `{"entry":"doc.md","files":[{"path":"doc.md","size":2,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}]}`
+	recOldV2 := doReq(parentToken, http.MethodPost, "/api/v1/artifacts/"+artID+"/versions", []byte(v2Manifest))
+	assert.Equal(t, http.StatusForbidden, recOldV2.Code, "former owner must no longer publish")
+	recChildV2 := doReq(directChildToken, http.MethodPost, "/api/v1/artifacts/"+artID+"/versions", []byte(v2Manifest))
+	assert.Equal(t, http.StatusCreated, recChildV2.Code, recChildV2.Body.String())
 }

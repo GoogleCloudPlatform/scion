@@ -135,4 +135,23 @@ func TestArtifactTransferCLI(t *testing.T) {
 	assert.Equal(t, newAgentID, tr.Artifact.Artifact.OwnerRef)
 	assert.Equal(t, oldAgentID, tr.Artifact.Artifact.FormerOwnerRef)
 	assert.NotNil(t, tr.Artifact.Artifact.TransferredAt)
+
+	// 6. Owning agent transferring to an eligible child agent succeeds in agent mode.
+	childAgentID := uuid.NewString()
+	host.callerKind = artifacts.PrincipalKindAgent
+	host.callerRef = newAgentID
+	host.callerScope = "project-1"
+	host.ownerLive = true
+	host.targets = []artifacts.TransferCandidate{
+		{ID: childAgentID, Slug: "child-worker", Name: "Child Worker", Phase: "running"},
+	}
+	out.Reset()
+	err = transferArtifact(ctx, svc, &out, ref, transferOptions{
+		To: "child-worker", Yes: true, AsJSON: true,
+	})
+	require.NoError(t, err)
+	var agentTR hubclient.ArtifactTransferResponse
+	require.NoError(t, json.Unmarshal(out.Bytes(), &agentTR))
+	assert.Equal(t, childAgentID, agentTR.Artifact.Artifact.OwnerRef)
+	assert.Equal(t, newAgentID, agentTR.Artifact.Artifact.FormerOwnerRef)
 }

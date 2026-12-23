@@ -97,6 +97,7 @@ type TransferNotice struct {
 	FromAgentID     string
 	ToAgentID       string
 	ActorUserID     string
+	ActorAgentID    string
 	FormerOwnerLive bool
 }
 
@@ -144,21 +145,33 @@ func (s *Service) transferNotifierFn() func(context.Context, TransferNotice) Tra
 }
 
 const (
-	transferNotAllowedMessage = "only a steward of an agent-owned artifact may transfer its ownership"
+	transferNotAllowedMessage = "only the owning agent or a steward of an agent-owned artifact may transfer its ownership"
 	transferOwnerLiveMessage  = "cannot transfer ownership from a live agent you do not control"
 	transferTargetIneligible  = "target agent is not eligible to take ownership of this artifact"
 )
 
 // canTransfer computes ArtifactResponse.CanTransfer for a readable artifact.
 // It is advisory only; POST /{id}/transfer re-decides. It performs no extra
-// host calls unless the caller already holds a steward authority (or admin
-// grant on an agent-owned artifact) and the transfer experiment is on.
+// host calls unless the caller is the owning agent or already holds a steward
+// authority (or admin grant on an agent-owned artifact) and the transfer
+// experiment is on.
 func (s *Service) canTransfer(ctx context.Context, a *Artifact, authority string) bool {
 	if a == nil || a.OwnerKind != PrincipalKindAgent {
 		return false
 	}
 	if !s.featureEnabled(ctx, FeatureTransfer) {
 		return false
+	}
+	ot, ok := s.host.(OwnershipTransfer)
+	if !ok {
+		return false
+	}
+	if kind, ref, _, hasPrincipal := s.host.Principal(ctx); hasPrincipal && kind == PrincipalKindAgent {
+		if a.OwnerRef != ref || !s.host.Permits(ctx, a.ScopeRef, PermissionCreate) {
+			return false
+		}
+		live, err := ot.OwnerLive(ctx, a.OwnerRef)
+		return err == nil && live
 	}
 	stewardAuth := authority
 	if !isSteward(stewardAuth) {
@@ -174,8 +187,7 @@ func (s *Service) canTransfer(ctx context.Context, a *Artifact, authority string
 			return false
 		}
 	}
-	ot, ok := s.host.(OwnershipTransfer)
-	if !ok || !ot.SessionCredentialAllowed(ctx) {
+	if !ot.SessionCredentialAllowed(ctx) {
 		return false
 	}
 	live, err := ot.OwnerLive(ctx, a.OwnerRef)
@@ -188,49 +200,58 @@ func (s *Service) canTransfer(ctx context.Context, a *Artifact, authority string
 	return true
 }
 
-// transferGate runs the shared pre-checks for POST /{id}/transfer and
-// GET /{id}/transfer-targets: feature gate, read check, user/session/steward
-// authority, and (optionally) live-owner check.
-func (s *Service) transferCallerGate(w http.ResponseWriter, r *http.Request, id, action string) (b backend, a *Artifact, ot OwnershipTransfer, userID, authority string, ok bool) {
+// transferCallerGate runs the shared pre-checks for POST /{id}/transfer and
+// GET /{id}/transfer-targets: feature gate, read check, and caller authority
+// (either an interactive/dev user holding a steward clause, or the artifact's
+// current owning agent with create permission).
+func (s *Service) transferCallerGate(w http.ResponseWriter, r *http.Request, id, action string) (b backend, a *Artifact, ot OwnershipTransfer, callerKind, callerRef, authority string, ok bool) {
 	ctx := r.Context()
 	if !s.featureEnabled(ctx, FeatureTransfer) {
 		writeNotFound(w)
-		return b, nil, nil, "", "", false
+		return b, nil, nil, "", "", "", false
 	}
 	b, a, ok = s.readableArtifact(w, r, id)
 	if !ok {
-		return b, nil, nil, "", "", false
+		return b, nil, nil, "", "", "", false
 	}
 	kind, ref, _, hasPrincipal := s.host.Principal(ctx)
-	if !hasPrincipal || kind != PrincipalKindUser {
+	if !hasPrincipal || (kind != PrincipalKindUser && kind != PrincipalKindAgent) {
 		s.logRefusal(r, action, logReasonTransferNotAllowed, a)
 		writeError(w, http.StatusForbidden, "transfer_not_allowed", transferNotAllowedMessage)
-		return b, nil, nil, "", "", false
+		return b, nil, nil, "", "", "", false
 	}
 	ot, ok = s.host.(OwnershipTransfer)
 	if !ok {
 		s.logDecision(r, slog.LevelWarn, logEntry{action: action, outcome: logOutcomeError, reason: logReasonUnavailable, artifact: a})
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "ownership transfer is not available on this hub")
-		return b, nil, nil, "", "", false
+		return b, nil, nil, "", "", "", false
+	}
+	if kind == PrincipalKindAgent {
+		if a.OwnerKind != PrincipalKindAgent || a.OwnerRef != ref || !s.host.Permits(ctx, a.ScopeRef, PermissionCreate) {
+			s.logRefusal(r, action, logReasonTransferNotAllowed, a)
+			writeError(w, http.StatusForbidden, "transfer_not_allowed", transferNotAllowedMessage)
+			return b, nil, nil, "", "", "", false
+		}
+		return b, a, ot, PrincipalKindAgent, ref, AuthorityOwner, true
 	}
 	if !ot.SessionCredentialAllowed(ctx) {
 		s.logRefusal(r, action, logReasonSessionRequired, a)
 		writeErrorDetails(w, http.StatusForbidden, "forbidden",
 			"this operation requires an interactive session",
 			map[string]any{"reason": "GOV_PENDING", "credential": "session_required"})
-		return b, nil, nil, "", "", false
+		return b, nil, nil, "", "", "", false
 	}
 	authority = s.stewardAuthority(ctx, a)
 	if !isSteward(authority) {
 		s.logRefusal(r, action, logReasonTransferNotAllowed, a)
 		writeError(w, http.StatusForbidden, "transfer_not_allowed", transferNotAllowedMessage)
-		return b, nil, nil, "", "", false
+		return b, nil, nil, "", "", "", false
 	}
-	return b, a, ot, ref, authority, true
+	return b, a, ot, PrincipalKindUser, ref, authority, true
 }
 
 func (s *Service) handleTransferTargets(w http.ResponseWriter, r *http.Request, id string) {
-	b, a, ot, _, authority, ok := s.transferCallerGate(w, r, id, logActionTransferTargets)
+	b, a, ot, callerKind, _, authority, ok := s.transferCallerGate(w, r, id, logActionTransferTargets)
 	if !ok {
 		return
 	}
@@ -244,7 +265,13 @@ func (s *Service) handleTransferTargets(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	orphaned := !ownerLive
-	if ownerLive && !ot.ControlsAgent(ctx, a.OwnerRef) {
+	if callerKind == PrincipalKindAgent {
+		if !ownerLive {
+			s.logRefusal(r, logActionTransferTargets, logReasonTransferNotAllowed, a)
+			writeError(w, http.StatusForbidden, "transfer_not_allowed", transferNotAllowedMessage)
+			return
+		}
+	} else if ownerLive && !ot.ControlsAgent(ctx, a.OwnerRef) {
 		s.logDecision(r, slog.LevelWarn, logEntry{
 			action: logActionTransferTargets, outcome: logOutcomeRefused, reason: logReasonOwnerLive,
 			artifact: a, authority: authority, orphanedOverride: &orphaned,
@@ -277,14 +304,14 @@ func (s *Service) handleTransferTargets(w http.ResponseWriter, r *http.Request, 
 }
 
 func (s *Service) handleTransfer(w http.ResponseWriter, r *http.Request, id string) {
-	b, a, ot, userID, authority, ok := s.transferCallerGate(w, r, id, logActionTransfer)
+	b, a, ot, callerKind, callerRef, authority, ok := s.transferCallerGate(w, r, id, logActionTransfer)
 	if !ok {
 		return
 	}
 	ctx := r.Context()
 
 	// Rate limit applies to attempts that pass caller authorization (§4.2).
-	if !s.chargePrincipal(w, LimitTransfer, PrincipalKindUser, userID) {
+	if !s.chargePrincipal(w, LimitTransfer, callerKind, callerRef) {
 		s.logRefusal(r, logActionTransfer, logReasonRateLimited, a)
 		return
 	}
@@ -335,7 +362,13 @@ func (s *Service) handleTransfer(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 	orphaned := !ownerLive
-	if ownerLive && !ot.ControlsAgent(ctx, a.OwnerRef) {
+	if callerKind == PrincipalKindAgent {
+		if !ownerLive {
+			s.logRefusal(r, logActionTransfer, logReasonTransferNotAllowed, a)
+			writeError(w, http.StatusForbidden, "transfer_not_allowed", transferNotAllowedMessage)
+			return
+		}
+	} else if ownerLive && !ot.ControlsAgent(ctx, a.OwnerRef) {
 		s.logDecision(r, slog.LevelWarn, logEntry{
 			action: logActionTransfer, outcome: logOutcomeRefused, reason: logReasonOwnerLive,
 			artifact: a, authority: authority, subjectKind: PrincipalKindAgent, subjectRef: toID,
@@ -450,14 +483,19 @@ func (s *Service) handleTransfer(w http.ResponseWriter, r *http.Request, id stri
 	// Best-effort agent notices (§4.6).
 	var notified TransferNoticeResult
 	if fn := s.transferNotifierFn(); fn != nil {
-		notified = fn(ctx, TransferNotice{
+		notice := TransferNotice{
 			ArtifactID:      updated.ID,
 			Title:           updated.Title,
 			FromAgentID:     a.OwnerRef,
 			ToAgentID:       toID,
-			ActorUserID:     userID,
 			FormerOwnerLive: ownerLive,
-		})
+		}
+		if callerKind == PrincipalKindAgent {
+			notice.ActorAgentID = callerRef
+		} else {
+			notice.ActorUserID = callerRef
+		}
+		notified = fn(ctx, notice)
 	}
 
 	// Recompute ArtifactResponse for the caller (§4.4).

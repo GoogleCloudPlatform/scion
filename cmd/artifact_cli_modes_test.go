@@ -88,21 +88,22 @@ func TestArtifactCommentsMode(t *testing.T) {
 	}
 }
 
-// TestArtifactTransferMode: artifact transfer is human-only, removed in agent
-// mode and dropped from the artifact help there (ptone/scion#9337).
+// TestArtifactTransferMode: artifact transfer is available in both human mode
+// (stewards) and agent mode (owning agent to direct child; Hub enforces), and
+// listed in artifact help in both modes (ptone/scion#9337, ptone/scion#12576).
 func TestArtifactTransferMode(t *testing.T) {
-	assert.False(t, agentAllowed["artifact.transfer"])
+	assert.True(t, agentAllowed["artifact.transfer"])
 	_, _, err := rootCmd.Find([]string{"artifact", "transfer"})
 	assert.NoError(t, err, "artifact transfer is registered")
 
-	for mode, want := range map[CLIMode]bool{ModeHuman: true, ModeAgent: false} {
+	for _, mode := range []CLIMode{ModeHuman, ModeAgent} {
 		root := &cobra.Command{Use: "scion"}
 		art := &cobra.Command{Use: "artifact", Long: artifactCmd.Long}
 		art.AddCommand(&cobra.Command{Use: "transfer"})
 		art.AddCommand(&cobra.Command{Use: "get"})
 		root.AddCommand(art)
 		applyModeRestrictions(root, mode)
-		assert.Equal(t, want, slices.Contains(collectCommandNames(root), "artifact.transfer"), "artifact.transfer in %s mode", mode)
-		assert.Equal(t, want, containsLine(art.Long, "scion artifact transfer <ref> --to <agent>"), "transfer help line in %s mode", mode)
+		assert.Contains(t, collectCommandNames(root), "artifact.transfer", "artifact.transfer in %s mode", mode)
+		assert.True(t, containsLine(art.Long, "scion artifact transfer <ref> --to <agent>"), "transfer help line in %s mode", mode)
 	}
 }

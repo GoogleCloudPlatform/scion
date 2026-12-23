@@ -424,24 +424,38 @@ scion message @reviewer "Design ready for review." --artifact scion://artifact/<
 - A plain `scion://artifact/<id>` in the message text is also shown as a link
   in the web chat. Keep it out of backticks.
 
+## Transfer ownership to a child agent
+
+When `hub.artifacts_transfer` is enabled on the Hub, an owning agent can
+transfer an artifact it currently owns directly to a live direct child agent it
+created in the same project (in good standing, with no reincarnation in flight
+and a resolvable delegating user), with no human step:
+
+```bash
+scion artifact transfer scion://artifact/<id> --to <child-agent> --yes
+```
+
+- Pass the reference without `@<seq>` (transfer applies to the whole artifact).
+  Add `--clear-key` if the child already owns a live artifact with the same key.
+- Only **direct children** you created qualify: grandchildren, siblings, other
+  agents' children, agents in other projects, and held or reincarnating agents
+  are refused by the Hub.
+- Transferring an artifact you do not own, or transferring to an agent you did
+  not directly create, requires a steward (a project owner, super-admin, or the
+  owning agent's delegating user) via `--command-request` proposing
+  `scion artifact transfer <ref> --to <agent> --yes` (`--yes` only suppresses
+  the local CLI confirmation prompt when stdin has no TTY — it does not bypass
+  human approval, the approver's interactive `scion login` session, steward
+  authority, live-owner control, or target eligibility).
+
 ## What agents cannot do
 
 Sharing, grants, deleting and moving are for users (agents can set publish-time
 retention with `--expires-in`, subject to the Hub's limits, but cannot change
 expiry afterwards). In an agent, `scion artifact share`, `scion artifact grants`,
-`scion artifact delete`, and `scion artifact transfer` fail with
+and `scion artifact delete` fail with
 `command "scion artifact <subcmd>" is not available in agent mode`. That is
 expected, not an old CLI.
-
-- **Ownership transfer (`hub.artifacts_transfer`, human-mode only):** to ask a
-  steward (a project owner, super-admin, or the owning agent's delegating user)
-  to transfer an agent-owned artifact via `--command-request`, propose
-  `scion artifact transfer <ref> --to <agent> --yes` (without `@<seq>`; add
-  `--clear-key` if the target already owns a live artifact with the same key).
-  `--yes` only suppresses the local CLI confirmation prompt when stdin has no
-  TTY — it does not bypass human command-request approval, the approver's
-  interactive `scion login` session, steward authority, live-owner control (if
-  the current owner is live), or target eligibility.
 
 - To make an artifact readable outside your project, ask the user who
   delegated to you, or an owner of your project, to share it.
