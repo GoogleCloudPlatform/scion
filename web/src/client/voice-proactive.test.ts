@@ -212,6 +212,7 @@ describe('voice-proactive client state and API', () => {
     ];
     const delta = [
       makeUpdate({ id: 'upd-1', delivery_status: 'dismissed', revision: 2, cursor_seq: 15 }),
+      makeUpdate({ id: 'upd-2', delivery_status: 'resolved', revision: 0, cursor_seq: 99 }),
     ];
     const merged = reconcileProactiveUpdates(existing, delta);
     expect(merged.map((u) => `${u.id}:${u.delivery_status}`)).toEqual([

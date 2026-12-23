@@ -1187,8 +1187,8 @@ export class ScionPageVoice extends LitElement {
       padding: 0.25rem 0.625rem;
       border-radius: var(--scion-radius-full);
       border: 1px solid var(--scion-primary);
-      background: var(--scion-surface);
-      color: var(--scion-primary);
+      background: var(--scion-badge-primary-bg);
+      color: var(--scion-badge-primary-text);
       font-size: 0.8125rem;
       font-weight: 600;
       text-decoration: none;
@@ -1264,7 +1264,7 @@ export class ScionPageVoice extends LitElement {
 
     .voice-tab-btn[aria-selected='true'] {
       border-color: var(--scion-primary);
-      color: var(--scion-primary);
+      color: var(--scion-text);
       background: var(--scion-bg-subtle);
     }
 

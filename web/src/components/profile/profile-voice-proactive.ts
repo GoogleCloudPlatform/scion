@@ -114,6 +114,12 @@ function draftFromPrefs(prefs: VoiceProactivePreferences): AccountDraft {
   };
 }
 
+function setsEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  const setB = new Set(b);
+  return a.every((v) => setB.has(v));
+}
+
 function draftsEqual(a: AccountDraft, b: AccountDraft): boolean {
   return (
     a.enabled === b.enabled &&
@@ -124,14 +130,10 @@ function draftsEqual(a: AccountDraft, b: AccountDraft): boolean {
     a.quietStartTime === b.quietStartTime &&
     a.quietEndTime === b.quietEndTime &&
     a.quietTimezone === b.quietTimezone &&
-    a.allowedProjectIds.length === b.allowedProjectIds.length &&
-    a.allowedProjectIds.every((v, i) => v === b.allowedProjectIds[i]) &&
-    a.allowedAgentIds.length === b.allowedAgentIds.length &&
-    a.allowedAgentIds.every((v, i) => v === b.allowedAgentIds[i]) &&
-    a.mutedAgentIds.length === b.mutedAgentIds.length &&
-    a.mutedAgentIds.every((v, i) => v === b.mutedAgentIds[i]) &&
-    a.allowedCategories.length === b.allowedCategories.length &&
-    a.allowedCategories.every((v, i) => v === b.allowedCategories[i])
+    setsEqual(a.allowedProjectIds, b.allowedProjectIds) &&
+    setsEqual(a.allowedAgentIds, b.allowedAgentIds) &&
+    setsEqual(a.mutedAgentIds, b.mutedAgentIds) &&
+    setsEqual(a.allowedCategories, b.allowedCategories)
   );
 }
 
@@ -472,14 +474,14 @@ export class ScionProfileVoiceProactive extends LitElement {
     }
 
     .btn-primary {
-      background: var(--scion-primary);
-      border-color: var(--scion-primary);
-      color: var(--scion-bg);
+      background: var(--scion-primary-active);
+      border-color: var(--scion-primary-active);
+      color: var(--scion-primary-text);
     }
 
     .btn-primary:hover:not(:disabled) {
       opacity: 0.92;
-      background: var(--scion-primary);
+      background: var(--scion-primary-active);
     }
 
     .loading-state {

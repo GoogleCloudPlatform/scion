@@ -276,7 +276,8 @@ export class ScionVoiceUpdatesPanel extends LitElement {
 
     .status-badge[data-tone='info'] {
       border-color: var(--scion-primary);
-      color: var(--scion-primary);
+      background: var(--scion-badge-primary-bg);
+      color: var(--scion-badge-primary-text);
     }
 
     .status-badge[data-tone='success'] {
@@ -359,7 +360,7 @@ export class ScionVoiceUpdatesPanel extends LitElement {
       gap: 0.25rem;
       font-size: 0.8125rem;
       font-weight: 500;
-      color: var(--scion-primary);
+      color: var(--scion-primary-active);
       text-decoration: none;
       padding: 0.375rem 0.5rem;
     }
@@ -506,25 +507,35 @@ export class ScionVoiceUpdatesPanel extends LitElement {
     if (candidates.length === 0) return;
 
     let needsRefetch = false;
-    for (const item of candidates) {
-      this.markingSeenIds.add(item.id);
-      try {
-        const res = await postProactiveUpdateAction(item.id, {
-          action: 'mark_seen',
-          expected_revision: item.revision,
-        });
-        if (!this.isConnected) return;
-        this.updates = reconcileProactiveUpdates(this.updates, [res.update]);
-        this.cursor = Math.max(this.cursor, res.update.cursor_seq);
-        this.activeStore().setUnreadPendingCount(countUnreadPendingUpdates(this.updates), true);
-      } catch (err) {
-        if (err instanceof VoiceProactiveApiError && err.isConflict) {
-          needsRefetch = true;
+    const results = await Promise.all(
+      candidates.map(async (item) => {
+        this.markingSeenIds.add(item.id);
+        try {
+          const res = await postProactiveUpdateAction(item.id, {
+            action: 'mark_seen',
+            expected_revision: item.revision,
+          });
+          return res.update;
+        } catch (err) {
+          if (err instanceof VoiceProactiveApiError && err.isConflict) {
+            needsRefetch = true;
+          }
+          return null;
+        } finally {
+          this.markingSeenIds.delete(item.id);
         }
-      } finally {
-        this.markingSeenIds.delete(item.id);
-      }
+      })
+    );
+
+    if (!this.isConnected) return;
+
+    const successfulUpdates = results.filter((u): u is VoiceProactiveUpdate => u !== null);
+    if (successfulUpdates.length > 0) {
+      this.updates = reconcileProactiveUpdates(this.updates, successfulUpdates);
+      this.cursor = successfulUpdates.reduce((max, u) => Math.max(max, u.cursor_seq), this.cursor);
+      this.activeStore().setUnreadPendingCount(countUnreadPendingUpdates(this.updates), true);
     }
+
     if (needsRefetch && this.isConnected) {
       void this.loadUpdates(true);
     }

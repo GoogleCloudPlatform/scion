@@ -534,7 +534,11 @@ export function reconcileProactiveUpdates(
   }
   for (const item of delta) {
     const prev = byId.get(item.id);
-    if (!prev || item.revision >= prev.revision || item.cursor_seq >= prev.cursor_seq) {
+    if (
+      !prev ||
+      item.revision > prev.revision ||
+      (item.revision === prev.revision && item.cursor_seq >= prev.cursor_seq)
+    ) {
       byId.set(item.id, item);
     }
   }

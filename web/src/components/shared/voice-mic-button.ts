@@ -489,8 +489,8 @@ export class ScionVoiceMicButton extends LitElement {
       padding: 0.1875rem 0.5rem;
       border-radius: var(--scion-radius-full);
       border: 1px solid var(--scion-primary);
-      background: var(--scion-surface);
-      color: var(--scion-primary);
+      background: var(--scion-badge-primary-bg);
+      color: var(--scion-badge-primary-text);
       font-size: var(--scion-font-size-xs);
       font-weight: 600;
       text-decoration: none;
