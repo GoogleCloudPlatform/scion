@@ -28,7 +28,12 @@ import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-key
 
 import { apiFetch, extractApiError } from '../../client/api.js';
 import { fetchHubProjectCapabilities } from '../../client/hub-capabilities.js';
-import { executeImportBundle, executeImportBundleFromUrl } from '../../client/project-bundle.js';
+import {
+  executeImportBundle,
+  executeImportBundleFromUrl,
+  formatProjectImportErrorItems,
+  type ProjectImportErrorItem,
+} from '../../client/project-bundle.js';
 import type { Capabilities } from '../../shared/types.js';
 import { can } from '../../shared/types.js';
 import { projectTemplateBundlesEnabled } from '../../utils/feature-flags.js';
@@ -90,6 +95,7 @@ export class ScionProjectTemplateList extends LitElement {
   @state() private importPanelLoaded = false;
   @state() private importSubmitting = false;
   @state() private importError = '';
+  @state() private importErrorDetails: ProjectImportErrorItem[] = [];
   @state() private importTemplateName = '';
   @state() private importState: ImportPanelStateDetail | null = null;
   private seededImportDigest: string | null = null;
@@ -349,6 +355,7 @@ export class ScionProjectTemplateList extends LitElement {
     this.importDialogOpen = true;
     this.importSubmitting = false;
     this.importError = '';
+    this.importErrorDetails = [];
     this.importTemplateName = '';
     this.importState = null;
     this.seededImportDigest = null;
@@ -361,6 +368,7 @@ export class ScionProjectTemplateList extends LitElement {
   private closeImportDialog(): void {
     this.importDialogOpen = false;
     this.importError = '';
+    this.importErrorDetails = [];
     this.importTemplateName = '';
     this.importState = null;
     this.seededImportDigest = null;
@@ -393,6 +401,7 @@ export class ScionProjectTemplateList extends LitElement {
     if (!state?.canSubmit || !hasSource) return;
     this.importSubmitting = true;
     this.importError = '';
+    this.importErrorDetails = [];
     try {
       const req = {
         ...state.request,
@@ -408,6 +417,7 @@ export class ScionProjectTemplateList extends LitElement {
     } catch (err) {
       this.importError =
         err instanceof Error ? err.message : 'Failed to import project template bundle';
+      this.importErrorDetails = formatProjectImportErrorItems(err);
     } finally {
       this.importSubmitting = false;
     }
@@ -768,7 +778,31 @@ export class ScionProjectTemplateList extends LitElement {
               ></scion-project-import-panel>
             `
           : html`<div class="empty"><sl-spinner></sl-spinner></div>`}
-        ${this.importError ? html`<div class="dialog-error">${this.importError}</div>` : nothing}
+        ${this.importError
+          ? html`
+              <div class="dialog-error" role="alert">
+                <div>${this.importError}</div>
+                ${this.importErrorDetails.length > 0
+                  ? html`
+                      <ul
+                        style="margin: 0.375rem 0 0 1.25rem; padding: 0;"
+                        data-import-template-error-details
+                      >
+                        ${this.importErrorDetails.map(
+                          (item) => html`
+                            <li>
+                              ${item.itemId
+                                ? html`<code>${item.itemId}</code>: `
+                                : nothing}${item.message}
+                            </li>
+                          `
+                        )}
+                      </ul>
+                    `
+                  : nothing}
+              </div>
+            `
+          : nothing}
         <div slot="footer">
           <sl-button
             variant="default"

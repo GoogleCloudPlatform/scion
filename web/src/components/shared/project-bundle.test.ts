@@ -19,8 +19,11 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   defaultBundleFilename,
   dryRunImportBundleFromUrl,
+  executeImportApplication,
   executeImportBundle,
   executeImportBundleFromUrl,
+  formatProjectImportErrorItems,
+  ProjectImportError,
   shortCommit,
   shortDigest,
   validateBundleSlug,
@@ -1006,5 +1009,260 @@ describe('scion-project-import-panel compact sections and consent surface', () =
     expect(decisionBadge()?.textContent?.trim()).toBe('All decided');
     expect(decisionBadge()?.getAttribute('variant')).toBe('success');
     expect(lastState?.canSubmit).toBe(true);
+  });
+
+  it('renders a danger Validation failed badge instead of Valid bundle when plan.violations is non-empty', async () => {
+    await loadPlan(
+      makeCompactPlan({
+        conflicts: [],
+        acknowledgements: [],
+        violations: [
+          {
+            itemId: 'project/workspace',
+            code: 'validation_error',
+            message: 'workspace mode "git" requires a git remote',
+          },
+        ],
+      })
+    );
+
+    const badge = el.shadowRoot?.querySelector('[data-import-validity-badge]');
+    expect(badge?.getAttribute('variant')).toBe('danger');
+    expect(badge?.textContent?.trim()).toBe('Validation failed');
+    expect(badge?.textContent).not.toContain('Valid bundle');
+    expect(el.shadowRoot?.querySelector('[data-import-violations]')?.textContent).toContain(
+      'workspace mode "git" requires a git remote'
+    );
+    expect(lastState?.canSubmit).toBe(false);
+  });
+
+  it('defaults unspecified workspace mode to shared so preview agrees with create, and requires a remote if switched to git', async () => {
+    await loadPlan(
+      makeCompactPlan({
+        conflicts: [],
+        acknowledgements: [],
+        project: {},
+      })
+    );
+
+    const modeSelect = el.shadowRoot?.querySelector(
+      '[data-import-workspace-mode]'
+    ) as HTMLElement & {
+      value: string;
+    };
+    expect(modeSelect.value).toBe('shared');
+    expect(lastState?.canSubmit).toBe(true);
+    expect(lastState?.request.workspaceMode).toBe('shared');
+    expect(lastState?.request.gitRemote).toBeUndefined();
+    expect(el.shadowRoot?.querySelector('[data-import-git-remote]')).toBeNull();
+    expect(
+      el.shadowRoot?.querySelector('[data-import-validity-badge]')?.getAttribute('variant')
+    ).toBe('success');
+    expect(el.shadowRoot?.querySelector('[data-import-validity-badge]')?.textContent?.trim()).toBe(
+      'Valid bundle'
+    );
+
+    // Switching to git mode without a remote blocks submit and flags the required remote.
+    modeSelect.value = 'git';
+    modeSelect.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await el.updateComplete;
+
+    expect(lastState?.canSubmit).toBe(false);
+    expect(lastState?.blockReason).toContain('Git remote URL');
+
+    const badge = el.shadowRoot?.querySelector('[data-import-validity-badge]');
+    expect(badge?.getAttribute('variant')).toBe('warning');
+    expect(badge?.textContent?.trim()).toBe('Git remote required');
+
+    const remoteInput = el.shadowRoot?.querySelector('[data-import-git-remote]') as HTMLElement & {
+      value: string;
+    };
+    expect(remoteInput.getAttribute('label')).toBe('Git Remote URL');
+    expect(remoteInput.hasAttribute('required')).toBe(true);
+    expect(el.shadowRoot?.querySelector('[data-import-git-remote-error]')?.textContent).toContain(
+      'Required for git workspace mode'
+    );
+
+    // Entering a git remote satisfies validation and switches badge to Valid bundle.
+    remoteInput.value = 'https://github.com/acme/repo.git';
+    remoteInput.dispatchEvent(new CustomEvent('sl-input', { bubbles: true, composed: true }));
+    await el.updateComplete;
+
+    expect(lastState?.canSubmit).toBe(true);
+    expect(lastState?.request.gitRemote).toBe('https://github.com/acme/repo.git');
+    expect(el.shadowRoot?.querySelector('[data-import-git-remote-error]')).toBeNull();
+    expect(
+      el.shadowRoot?.querySelector('[data-import-validity-badge]')?.getAttribute('variant')
+    ).toBe('success');
+    expect(el.shadowRoot?.querySelector('[data-import-validity-badge]')?.textContent?.trim()).toBe(
+      'Valid bundle'
+    );
+
+    // Switching to a non-git mode omits the stale gitRemote from the request.
+    modeSelect.value = 'empty-per-agent';
+    modeSelect.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await el.updateComplete;
+
+    expect(lastState?.canSubmit).toBe(true);
+    expect(lastState?.request.workspaceMode).toBe('empty-per-agent');
+    expect(lastState?.request.gitRemote).toBeUndefined();
+  });
+
+  it('blocks empty-per-agent and flags Validation failed when the bundle already defines a gitRemote', async () => {
+    await loadPlan(
+      makeCompactPlan({
+        conflicts: [],
+        acknowledgements: [],
+        project: {
+          workspace: {
+            mode: 'unspecified',
+            gitRemote: 'https://github.com/acme/bundle-repo.git',
+          },
+        },
+      })
+    );
+
+    const modeSelect = el.shadowRoot?.querySelector(
+      '[data-import-workspace-mode]'
+    ) as HTMLElement & {
+      value: string;
+    };
+    // Default shared mode is valid even with a bundle gitRemote.
+    expect(modeSelect.value).toBe('shared');
+    expect(lastState?.canSubmit).toBe(true);
+    expect(
+      el.shadowRoot?.querySelector('[data-import-validity-badge]')?.getAttribute('variant')
+    ).toBe('success');
+
+    // Switching to empty-per-agent when bundle defines a gitRemote disagrees with server rules -> block & flag.
+    modeSelect.value = 'empty-per-agent';
+    modeSelect.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await el.updateComplete;
+
+    expect(lastState?.canSubmit).toBe(false);
+    expect(lastState?.blockReason).toContain('only valid for non-git projects');
+    const badge = el.shadowRoot?.querySelector('[data-import-validity-badge]');
+    expect(badge?.getAttribute('variant')).toBe('danger');
+    expect(badge?.textContent?.trim()).toBe('Validation failed');
+    expect(
+      el.shadowRoot?.querySelector('[data-import-workspace-mode-error]')?.textContent
+    ).toContain('https://github.com/acme/bundle-repo.git');
+
+    // Switching to git mode uses the bundle's gitRemote and unblocks submit.
+    modeSelect.value = 'git';
+    modeSelect.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await el.updateComplete;
+
+    expect(lastState?.canSubmit).toBe(true);
+    expect(el.shadowRoot?.querySelector('[data-import-workspace-mode-error]')).toBeNull();
+    expect(
+      el.shadowRoot?.querySelector('[data-import-validity-badge]')?.getAttribute('variant')
+    ).toBe('success');
+  });
+});
+
+describe('ProjectImportError structured details', () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
+  });
+
+  it('preserves details.violations, conflicts, and acknowledgements from import API errors', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 'validation_error',
+            message: 'Bundle failed validation checks',
+            details: {
+              violations: [
+                {
+                  itemId: 'project/workspace',
+                  code: 'validation_error',
+                  message: 'workspace mode "git" requires a git remote',
+                },
+              ],
+            },
+          },
+        }),
+        { status: 422, headers: { 'Content-Type': 'application/json' } }
+      )
+    ) as typeof fetch;
+
+    let caught: unknown;
+    try {
+      await executeImportApplication({
+        sourceUrl: 'https://github.com/scion-frontiers/agent-team',
+        workspaceMode: 'git',
+        application: { bind: true },
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(ProjectImportError);
+    const importErr = caught as ProjectImportError;
+    expect(importErr.message).toBe('Bundle failed validation checks');
+    expect(importErr.code).toBe('validation_error');
+    expect(importErr.violations).toEqual([
+      {
+        itemId: 'project/workspace',
+        code: 'validation_error',
+        message: 'workspace mode "git" requires a git remote',
+      },
+    ]);
+    expect(formatProjectImportErrorItems(importErr)).toEqual([
+      {
+        itemId: 'project/workspace',
+        message: 'workspace mode "git" requires a git remote',
+      },
+    ]);
+
+    globalThis.fetch = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 'import_conflicts',
+            message: 'Bundle contains unresolved naming conflicts',
+            details: {
+              conflicts: [
+                {
+                  itemId: 'template/coder',
+                  kind: 'template',
+                  slug: 'coder',
+                  reason: 'Shadows global template "coder"',
+                },
+              ],
+              acknowledgements: [
+                {
+                  itemId: 'pre-start-hook/setup',
+                  kind: 'pre_start_hook',
+                  title: 'Pre-start hook: setup',
+                },
+              ],
+            },
+          },
+        }),
+        { status: 409, headers: { 'Content-Type': 'application/json' } }
+      )
+    ) as typeof fetch;
+
+    let conflictCaught: unknown;
+    try {
+      await executeImportBundleFromUrl('https://github.com/org/repo', {});
+    } catch (err) {
+      conflictCaught = err;
+    }
+
+    expect(conflictCaught).toBeInstanceOf(ProjectImportError);
+    expect(formatProjectImportErrorItems(conflictCaught)).toEqual([
+      { itemId: 'template/coder', message: 'Shadows global template "coder"' },
+      {
+        itemId: 'pre-start-hook/setup',
+        message: 'Pre-start hook: setup requires acknowledgement',
+      },
+    ]);
   });
 });

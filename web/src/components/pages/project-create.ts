@@ -55,6 +55,8 @@ import {
   executeImportApplication,
   executeImportBundle,
   executeImportBundleFromUrl,
+  formatProjectImportErrorItems,
+  type ProjectImportErrorItem,
 } from '../../client/project-bundle.js';
 import type { ImportPanelStateDetail } from '../shared/project-import-panel.js';
 import { detectScmProvider, scmProviderIcon } from '../../shared/scm.js';
@@ -247,6 +249,9 @@ export class ScionPageProjectCreate extends LitElement {
 
   @state()
   private error: string | null = null;
+
+  @state()
+  private errorDetails: ProjectImportErrorItem[] = [];
 
   @state()
   private existingProjectId: string | null = null;
@@ -681,6 +686,21 @@ export class ScionPageProjectCreate extends LitElement {
       margin-top: 0.125rem;
     }
 
+    .error-banner-body {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .error-banner-details {
+      margin: 0.375rem 0 0 1.25rem;
+      padding: 0;
+      font-size: 0.8125rem;
+    }
+
+    .error-banner-details li + li {
+      margin-top: 0.25rem;
+    }
+
     .info-banner {
       background: var(--sl-color-primary-50, #eff6ff);
       border: 1px solid var(--sl-color-primary-200, #bfdbfe);
@@ -1014,6 +1034,7 @@ export class ScionPageProjectCreate extends LitElement {
     this.templateGitRemoteError = null;
     this.slugError = null;
     this.error = null;
+    this.errorDetails = [];
     this.importState = null;
     this.seededImportDigest = null;
     if (
@@ -1031,14 +1052,15 @@ export class ScionPageProjectCreate extends LitElement {
     const plan = e.detail.plan;
     if (plan && plan.digest !== this.seededImportDigest) {
       this.seededImportDigest = plan.digest;
-      if (!this.name.trim()) {
+      const hadUserName = Boolean(this.name.trim());
+      if (!hadUserName) {
         const suggestedName = plan.name || plan.manifest.displayName || plan.manifest.name;
         if (suggestedName) {
           this.name = suggestedName;
         }
       }
       if (!this.slugManuallyEdited && this.name.trim()) {
-        this.slug = plan.slug || this.slugify(this.name);
+        this.slug = hadUserName ? this.slugify(this.name) : plan.slug || this.slugify(this.name);
       }
     }
   }
@@ -1213,6 +1235,7 @@ export class ScionPageProjectCreate extends LitElement {
 
     this.submitting = true;
     this.error = null;
+    this.errorDetails = [];
     this.slugError = null;
 
     try {
@@ -1342,6 +1365,7 @@ export class ScionPageProjectCreate extends LitElement {
 
     this.submitting = true;
     this.error = null;
+    this.errorDetails = [];
     this.slugError = null;
     this.templateGitRemoteError = null;
     try {
@@ -1402,6 +1426,7 @@ export class ScionPageProjectCreate extends LitElement {
     }
     this.submitting = true;
     this.error = null;
+    this.errorDetails = [];
     this.slugError = null;
     try {
       const req: Parameters<typeof executeImportBundle>[1] = {
@@ -1438,6 +1463,7 @@ export class ScionPageProjectCreate extends LitElement {
           : isApp
             ? 'Failed to install application.'
             : 'Failed to import template bundle.';
+      this.errorDetails = formatProjectImportErrorItems(err);
     } finally {
       this.submitting = false;
     }
@@ -2064,9 +2090,26 @@ export class ScionPageProjectCreate extends LitElement {
       <div class="form-card ${isExported ? 'wide' : ''}">
         ${this.error
           ? html`
-              <div class="error-banner">
+              <div class="error-banner" role="alert">
                 <sl-icon name="exclamation-triangle"></sl-icon>
-                <span>${this.error}</span>
+                <div class="error-banner-body">
+                  <span>${this.error}</span>
+                  ${this.errorDetails.length > 0
+                    ? html`
+                        <ul class="error-banner-details" data-create-error-details>
+                          ${this.errorDetails.map(
+                            (item) => html`
+                              <li>
+                                ${item.itemId
+                                  ? html`<code>${item.itemId}</code>: `
+                                  : nothing}${item.message}
+                              </li>
+                            `
+                          )}
+                        </ul>
+                      `
+                    : nothing}
+                </div>
               </div>
             `
           : nothing}

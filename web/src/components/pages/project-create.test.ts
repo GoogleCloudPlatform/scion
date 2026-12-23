@@ -35,7 +35,9 @@ import {
   type MembershipChangedDetail,
 } from '../../utils/membership-events.js';
 import {
+  PROJECT_APPLICATIONS_FLAG,
   PROJECT_SSH_KEY_FLAG,
+  PROJECT_TEMPLATE_BUNDLES_FLAG,
   SCM_MULTI_PROVIDER_FLAG,
   resetServerFlagStateForTests,
   setFeatureFlag,
@@ -1603,5 +1605,228 @@ describe('SSH remote hint (git.project_ssh_key)', () => {
     const hint = text(q(el, '[data-testid="scm-ssh-disabled-hint"]'));
     expect(hint).toContain('SSH remotes require the project SSH key feature');
     expect(hint).toContain('GITLAB_TOKEN');
+  });
+});
+
+describe('scion-page-project-create — application import errors and slug seeding', () => {
+  let element: HTMLElement | null = null;
+
+  beforeAll(async () => {
+    await import('./project-create.js');
+    await import('../shared/project-import-panel.js');
+  }, 60_000);
+
+  beforeEach(() => {
+    resetHubProjectCapabilitiesCache();
+    resetServerFlagStateForTests();
+    setFeatureFlag(PROJECT_APPLICATIONS_FLAG, true);
+    setFeatureFlag(PROJECT_TEMPLATE_BUNDLES_FLAG, true);
+    vi.mocked(navigateTo).mockReset();
+  });
+
+  afterEach(() => {
+    element?.remove();
+    element = null;
+    vi.unstubAllGlobals();
+    resetServerFlagStateForTests();
+  });
+
+  it('renders structured details.violations inline when application create returns 422', async () => {
+    const plan = {
+      digest: 'sha256:a139269fccd1f048e981dfff8b7a09e627cb2f539eb23fd02a8926a9e06d074b',
+      sourceCommit: '421b5ca7fc074b58764607f7ec9fd659a067ac47',
+      name: 'Agent Team',
+      slug: 'agent-team',
+      manifest: {
+        apiVersion: 'scion.dev/v1alpha2',
+        name: 'agent-team',
+        displayName: 'Agent Team',
+        version: '0.1.0',
+        templateCount: 1,
+      },
+      project: { workspace: { mode: 'shared' } },
+      items: [{ id: 'template/dev', kind: 'template', slug: 'dev', mode: 'full' }],
+      warnings: [],
+    };
+
+    const fetchMock = vi.fn((url: string | URL | Request, init?: RequestInit) => {
+      const path = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+      if (path.includes('/api/v1/projects?limit=1')) {
+        return Promise.resolve(
+          jsonResponse({ projects: [], _capabilities: { actions: ['create'] } })
+        );
+      }
+      if (path.includes('/api/v1/projects/import') && init?.method === 'POST') {
+        const body = JSON.parse(typeof init.body === 'string' ? init.body : '{}') as {
+          dryRun?: boolean;
+        };
+        if (body.dryRun) {
+          return Promise.resolve(jsonResponse(plan));
+        }
+        return Promise.resolve(
+          jsonResponse(
+            {
+              error: {
+                code: 'validation_error',
+                message: 'Bundle failed validation checks',
+                details: {
+                  violations: [
+                    {
+                      itemId: 'project/workspace',
+                      code: 'validation_error',
+                      message: 'workspace mode "git" requires a git remote',
+                    },
+                  ],
+                },
+              },
+            },
+            422
+          )
+        );
+      }
+      if (path.includes('/api/v1/github-app')) {
+        return Promise.resolve(jsonResponse({ configured: false }));
+      }
+      return Promise.resolve(jsonResponse({ projects: [] }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = document.createElement('scion-page-project-create') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+      pageData: PageData | null;
+    };
+    el.pageData = {
+      path: '/projects/new',
+      title: 'Create Project',
+      user: { id: 'u', email: 'u@example.com', name: 'U' },
+    };
+    document.body.appendChild(el);
+    element = el;
+
+    await vi.waitFor(() => {
+      expect(q(el, '#startFrom')).not.toBeNull();
+    });
+
+    const startFrom = q(el, '#startFrom') as HTMLElement & { value: string };
+    startFrom.value = 'application-git';
+    startFrom.dispatchEvent(new Event('sl-change', { bubbles: true, composed: true }));
+    await el.updateComplete;
+
+    let panel: HTMLElement | null = null;
+    await vi.waitFor(() => {
+      panel = q(el, 'scion-project-import-panel') as HTMLElement | null;
+      expect(panel?.shadowRoot?.querySelector('[data-app-repo-url]')).toBeTruthy();
+    });
+
+    const urlInput = panel!.shadowRoot!.querySelector('[data-app-repo-url]') as HTMLElement & {
+      value: string;
+    };
+    urlInput.value = 'https://github.com/scion-frontiers/agent-team';
+    urlInput.dispatchEvent(new Event('sl-input', { bubbles: true, composed: true }));
+    await (panel as HTMLElement & { updateComplete: Promise<boolean> }).updateComplete;
+
+    (panel!.shadowRoot!.querySelector('[data-app-fetch-preview-btn]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      const submitBtn = q(el, '[data-create-project-submit]');
+      expect(submitBtn).toBeTruthy();
+      expect(submitBtn!.hasAttribute('disabled')).toBe(false);
+    });
+
+    (q(el, '[data-create-project-submit]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(q(el, '[data-create-error-details]')).not.toBeNull();
+    });
+
+    expect(q(el, '.error-banner')?.textContent).toContain('Bundle failed validation checks');
+    expect(q(el, '[data-create-error-details]')?.textContent).toContain('project/workspace');
+    expect(q(el, '[data-create-error-details]')?.textContent).toContain(
+      'workspace mode "git" requires a git remote'
+    );
+  });
+
+  it('keeps Slug derived from user-entered Name instead of overwriting with plan.slug on preview', async () => {
+    const plan = {
+      digest: 'sha256:bbbb111122223333',
+      sourceCommit: '421b5ca7fc074b58764607f7ec9fd659a067ac47',
+      name: 'Agent Team',
+      slug: 'agent-team',
+      manifest: {
+        apiVersion: 'scion.dev/v1alpha2',
+        name: 'agent-team',
+        displayName: 'Agent Team',
+        version: '0.1.0',
+        templateCount: 1,
+      },
+      project: { workspace: { mode: 'shared' } },
+      items: [],
+      warnings: [],
+    };
+
+    const fetchMock = vi.fn((url: string | URL | Request, init?: RequestInit) => {
+      const path = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+      if (path.includes('/api/v1/projects?limit=1')) {
+        return Promise.resolve(
+          jsonResponse({ projects: [], _capabilities: { actions: ['create'] } })
+        );
+      }
+      if (path.includes('/api/v1/projects/import') && init?.method === 'POST') {
+        return Promise.resolve(jsonResponse(plan));
+      }
+      if (path.includes('/api/v1/github-app')) {
+        return Promise.resolve(jsonResponse({ configured: false }));
+      }
+      return Promise.resolve(jsonResponse({ projects: [] }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const el = document.createElement('scion-page-project-create') as HTMLElement & {
+      updateComplete: Promise<boolean>;
+      pageData: PageData | null;
+    };
+    el.pageData = {
+      path: '/projects/new',
+      title: 'Create Project',
+      user: { id: 'u', email: 'u@example.com', name: 'U' },
+    };
+    document.body.appendChild(el);
+    element = el;
+
+    await vi.waitFor(() => {
+      expect(q(el, '#name')).not.toBeNull();
+    });
+
+    // User types Name BEFORE selecting application & fetching preview.
+    const nameInput = q(el, '#name') as HTMLElement & { value: string };
+    nameInput.value = 'Jira Test';
+    nameInput.dispatchEvent(new Event('sl-input', { bubbles: true, composed: true }));
+    await el.updateComplete;
+
+    const startFrom = q(el, '#startFrom') as HTMLElement & { value: string };
+    startFrom.value = 'application-git';
+    startFrom.dispatchEvent(new Event('sl-change', { bubbles: true, composed: true }));
+    await el.updateComplete;
+
+    let panel: HTMLElement | null = null;
+    await vi.waitFor(() => {
+      panel = q(el, 'scion-project-import-panel') as HTMLElement | null;
+      expect(panel?.shadowRoot?.querySelector('[data-app-repo-url]')).toBeTruthy();
+    });
+
+    const urlInput = panel!.shadowRoot!.querySelector('[data-app-repo-url]') as HTMLElement & {
+      value: string;
+    };
+    urlInput.value = 'https://github.com/scion-frontiers/agent-team';
+    urlInput.dispatchEvent(new Event('sl-input', { bubbles: true, composed: true }));
+    await (panel as HTMLElement & { updateComplete: Promise<boolean> }).updateComplete;
+
+    (panel!.shadowRoot!.querySelector('[data-app-fetch-preview-btn]') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(panel!.shadowRoot!.querySelector('[data-import-inspection-panel]')).toBeTruthy();
+    });
+    await el.updateComplete;
+
+    const slugInput = q(el, '#slug') as HTMLElement & { value: string };
+    expect((q(el, '#name') as HTMLElement & { value: string }).value).toBe('Jira Test');
+    expect(slugInput.value).toBe('jira-test');
   });
 });
