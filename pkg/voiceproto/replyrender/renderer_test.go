@@ -544,4 +544,59 @@ func TestRenderer_IntentPhrasesAndSummaryOverride(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("named_speaker_exact_wording_patterns_and_precision_fact_negatives", func(t *testing.T) {
+		positiveExact := []string{
+			"what exactly did Holly say on the poll?",
+			"what specifically did Holly say on the poll?",
+			"what did Holly specifically say on the poll?",
+			"tell me specifically what they said",
+			"what specifically was said",
+			"what did Holly say exactly on the poll?",
+			"tell me exactly what Holly said",
+		}
+		fakeExact := &FakeGenerator{Response: "Should never be called."}
+		rExact := NewRenderer(Config{Generator: fakeExact})
+		for _, q := range positiveExact {
+			res := rExact.Render(context.Background(), "u1", Request{
+				Sender:         "holly",
+				Project:        "scion",
+				ParentQuestion: q,
+				ReplyBody:      replyWithSourceTraps,
+				Mode:           ModeLinkedSummary,
+			})
+			if res.Outcome != OutcomeBypassedVerbatimAsk || res.IsSummary {
+				t.Errorf("positive q=%q: got outcome=%q isSummary=%v, want bypassed_verbatim_ask/false", q, res.Outcome, res.IsSummary)
+			}
+		}
+		if fakeExact.Calls() != 0 {
+			t.Fatalf("positive exact cases invoked model %d times, want 0", fakeExact.Calls())
+		}
+
+		negativeNonExact := []string{
+			"How many votes exactly?",
+			"what did Holly say on the poll?",
+			"what specifically is blocked?",
+			"tell me specifically what they said in a nutshell",
+		}
+		fakeSum := &FakeGenerator{
+			Response: "Holly noted seven votes so far, though contrast still needs a quick check.",
+		}
+		rSum := NewRenderer(Config{Generator: fakeSum, PerUserBurst: 10})
+		for _, q := range negativeNonExact {
+			res := rSum.Render(context.Background(), "u1", Request{
+				Sender:         "holly",
+				Project:        "scion",
+				ParentQuestion: q,
+				ReplyBody:      replyWithSourceTraps,
+				Mode:           ModeLinkedSummary,
+			})
+			if res.Outcome != OutcomeSummarized || !res.IsSummary {
+				t.Errorf("negative q=%q: got outcome=%q isSummary=%v, want summarized/true", q, res.Outcome, res.IsSummary)
+			}
+		}
+		if fakeSum.Calls() != int64(len(negativeNonExact)) {
+			t.Fatalf("negative non-exact model calls = %d, want %d", fakeSum.Calls(), len(negativeNonExact))
+		}
+	})
 }

@@ -965,6 +965,61 @@ func TestSyntheticProof_PairedThreeItemFixture_BothProviders(t *testing.T) {
 					t.Errorf("unsafe verification should preserve content-free usage: %+v", resUnsafe.Usage)
 				}
 			})
+
+			t.Run("named_speaker_exact_vs_precision_fact_votes", func(t *testing.T) {
+				// Named-speaker exact asks bypass the summarizer with 0 model calls.
+				genBypass, hitsBypass, cleanupBypass := p.buildGen(t, func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusInternalServerError)
+				})
+				rBypass := replyrender.NewRenderer(replyrender.Config{Generator: genBypass, Pricing: p.pricing})
+				for _, q := range []string{
+					"what exactly did Holly say on the poll?",
+					"what specifically did Holly say on the poll?",
+				} {
+					res := rBypass.Render(context.Background(), "listener-1", replyrender.Request{
+						Sender:         "holly",
+						Project:        "scion",
+						ParentQuestion: q,
+						ReplyBody:      pairedThreeItemSourceReply,
+						Mode:           replyrender.ModeLinkedSummary,
+					})
+					if res.Outcome != replyrender.OutcomeBypassedVerbatimAsk || res.IsSummary {
+						t.Errorf("q=%q: got outcome=%q isSummary=%v, want bypassed_verbatim_ask/false", q, res.Outcome, res.IsSummary)
+					}
+				}
+				cleanupBypass()
+				if hitsBypass.Load() != 0 {
+					t.Fatalf("named-speaker exact asks invoked model: hits=%d, want 0", hitsBypass.Load())
+				}
+
+				// Precision-fact question ("How many votes exactly?") routes to a short factual summary.
+				const pollReply = "Poll update from Holly: seven votes are in for teal and two for slate, though narrow-screen padding still needs a check before we close voting. " +
+					"Earlier notes included a riddle and a clarification on the hero card spacing."
+				const wantShortFact = "Seven votes for teal and two for slate, though Holly notes narrow-screen padding still needs a check."
+				genFact, hitsFact, cleanupFact := p.buildGen(t, func(w http.ResponseWriter, r *http.Request) {
+					_, _ = io.ReadAll(r.Body)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(p.encodeOK(wantShortFact, 165, 20)))
+				})
+				rFact := replyrender.NewRenderer(replyrender.Config{Generator: genFact, Pricing: p.pricing})
+				resFact := rFact.Render(context.Background(), "listener-1", replyrender.Request{
+					Sender:         "holly",
+					Project:        "scion",
+					ParentQuestion: "How many votes exactly?",
+					ReplyBody:      pollReply,
+					Mode:           replyrender.ModeLinkedSummary,
+				})
+				cleanupFact()
+				if hitsFact.Load() != 1 {
+					t.Fatalf("precision-fact hits=%d, want 1", hitsFact.Load())
+				}
+				if resFact.Outcome != replyrender.OutcomeSummarized || !resFact.IsSummary {
+					t.Fatalf("precision-fact outcome=%q isSummary=%v, want summarized/true", resFact.Outcome, resFact.IsSummary)
+				}
+				if !strings.HasPrefix(strings.ToLower(resFact.Spoken), "seven votes") {
+					t.Errorf("precision-fact answer should lead with vote count, got %q", resFact.Spoken)
+				}
+			})
 		})
 	}
 }

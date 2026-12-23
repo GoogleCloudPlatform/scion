@@ -514,6 +514,16 @@ var verbatimPhrases = []string{
 	"write me a limerick",
 }
 
+// verbatimPatterns match explicit exact-wording requests that name a speaker or
+// place an exactness/specificity adverb ("exactly", "specifically") next to a
+// wording verb ("say", "said", "write", "wrote", "reply", "replied"), while
+// keeping precision-fact questions like "How many votes exactly?" non-exact.
+var verbatimPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`\bwhat\s+(?:exactly|specifically)\s+(?:did\b.{0,40}?\b(?:say|write|reply)\b|was\s+said\b)`),
+	regexp.MustCompile(`\bwhat\s+did\b.{0,40}?\b(?:(?:exactly|specifically)\s+(?:say|write|reply)|(?:say|write|reply)\b.{0,40}?\b(?:exactly|specifically))\b`),
+	regexp.MustCompile(`\btell\s+me\s+(?:exactly|specifically)\s+what\b.{0,40}?\b(?:said|wrote|replied)\b`),
+}
+
 // isVerbatimAsk inspects ONLY the listener's sanitized parent question (never
 // ReplyBody) to decide whether the listener explicitly requested exact wording
 // or creative content rather than a summary.
@@ -526,6 +536,11 @@ func isVerbatimAsk(parentQ string) bool {
 	}
 	for _, phrase := range verbatimPhrases {
 		if containsWordBoundedPhrase(lower, phrase) {
+			return true
+		}
+	}
+	for _, pat := range verbatimPatterns {
+		if pat.MatchString(lower) {
 			return true
 		}
 	}
