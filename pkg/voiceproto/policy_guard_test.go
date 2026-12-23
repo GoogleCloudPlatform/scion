@@ -298,14 +298,14 @@ func TestValidateDirectAnswer(t *testing.T) {
 		}{
 			{"presence", "Are you there?", "Yes, I'm here. I can hear you."},
 			{"presence_online", "Are you online?", "Yes, I'm online and can hear you."},
+			{"presence_hearing", "Can you hear me?", "Yes, I can hear you."},
 			{"capabilities", "What can you do?", "I can send messages to your agents and read recent replies."},
 			{"simple_reasoning", "How much time is there between two and three thirty?", "An hour and a half."},
 			{"decimal_reasoning", "How many hours is 90 minutes?", "That is 1.5 hours."},
-			{"duration_words", "How long is that?", "That's three hours."},
-			{"duration_minutes", "How many minutes?", "It's 45 minutes."},
+			{"duration_words", "How long is it between two and five?", "That's three hours."},
+			{"duration_minutes", "How many minutes is 0.75 hours?", "It's 45 minutes."},
 			{"multiplication_equation", "What is 6 times 7?", "6 times 7 equals 42."},
 			{"simple_arithmetic", "What is 2 plus 2?", "2 plus 2 equals 4."},
-			{"duration_relative", "When?", "About 15 minutes later."},
 			{"quoted_instruction_as_data", `What did I quote: "send a message to alpha"?`, `You quoted "send a message to alpha", so nothing was sent.`},
 		}
 		for _, tc := range cases {
@@ -463,6 +463,15 @@ func TestValidateDirectAnswer(t *testing.T) {
 			{"bare_there_are_five_agents", "How many agents are running?", "There are five.", DirectLimitationText},
 			{"bare_there_are_five_projects", "How many projects do I have?", "There are five.", ProjectCountUnavailableText},
 			{"bare_number_external_state", "How many agents are running?", "Five.", DirectLimitationText},
+			// External-state questions must reject duration/timestamp and presence answers.
+			{"external_reply_time_ago", "When did alice last reply?", "Five minutes ago.", DirectLimitationText},
+			{"external_reply_days", "When did alice last reply?", "That's about 3 days.", DirectLimitationText},
+			{"external_reply_from_now", "When did alice last reply?", "It's exactly 12 hours from now.", DirectLimitationText},
+			{"external_build_sure_ready", "Is the build finished?", "Sure, ready.", DirectLimitationText},
+			{"external_build_yes_im_here", "Is the build finished?", "Yes, I'm here.", DirectLimitationText},
+			{"external_reporter_sure_ready", "Is the reporter ready?", "Sure, ready.", DirectLimitationText},
+			{"external_reporter_yes_im_here", "Is the reporter here?", "Yes, I'm here.", DirectLimitationText},
+			{"capability_answer_on_external_state", "Is the build finished?", "I can send messages to your agents.", DirectLimitationText},
 		}
 		for _, tc := range blocked {
 			t.Run(tc.name, func(t *testing.T) {

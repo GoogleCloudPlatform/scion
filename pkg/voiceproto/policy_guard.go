@@ -135,22 +135,62 @@ var (
 	negatedSendRe = regexp.MustCompile(`\b(?:nothing|no message) (?:was|has been) (?:sent|dispatched|delivered|queued)\b`)
 
 	// Closed-set allowlist patterns for bounded direct self-answers (default-deny,
-	// zero free-text slots).
+	// zero free-text slots; each class is gated on matching transcript intent).
 	presenceGreetingSentenceRe = regexp.MustCompile(
 		`^(?:(?:yes|yeah|hi|hello|hey|sure|okay|ok)(?:,\s*|\s+))?` +
 			`(?:` +
 			`i(?:'m| am) here(?: and (?:listening|ready|can hear you))?` +
 			`|i(?:'m| am) online(?: and (?:listening|ready|can hear you))?` +
 			`|i(?:'m| am) listening` +
+			`|i(?:'m| am) ready(?: to help)?` +
 			`|i can hear you(?: clearly| loud and clear)?` +
 			`|loud and clear` +
-			`|ready(?: when you are| to help)?` +
 			`|how can i help(?: you)?` +
 			`|what can i help(?: you)? with` +
 			`|what would you like to do` +
-			`|go ahead` +
 			`|hi|hello|hey|good (?:morning|afternoon|evening)` +
 			`)$`,
+	)
+
+	presenceGreetingTranscriptRe = regexp.MustCompile(
+		`^(?:` +
+			`(?:hi|hello|hey|good (?:morning|afternoon|evening)|testing|test)(?:[,!.\s]+(?:are you (?:there|online|listening|awake|here)|can you hear me|do you hear me))?` +
+			`|are you (?:there|online|listening|awake|here)` +
+			`|can you hear me` +
+			`|do you hear me` +
+			`|you there` +
+			`)$`,
+	)
+
+	capabilityTranscriptRe = regexp.MustCompile(
+		`^(?:` +
+			`what can you do` +
+			`|what are your capabilities` +
+			`|what can you help(?: me)? with` +
+			`|how can you help(?: me)?` +
+			`|what do you do` +
+			`)$`,
+	)
+
+	externalStateTranscriptRe = regexp.MustCompile(
+		`\b(?:` +
+			`agent|agents|project|projects|build|builds|deploy|deployment|deployments` +
+			`|test|tests|reply|replies|replied|respond|responded|message|messages|sent` +
+			`|status|report|reporter|designer|builder|worker|reviewer|lead` +
+			`|server|cluster|hub|job|jobs|pipeline|task|tasks|branch|pr|commit|file|logs|database` +
+			`)\b`,
+	)
+
+	reasoningTimeDiffTranscriptRe = regexp.MustCompile(
+		`\bhow (?:much time|long) (?:is there |is it )?between .+ and .+\b`,
+	)
+
+	reasoningUnitConvTranscriptRe = regexp.MustCompile(
+		`\bhow many (?:seconds?|minutes?|hours?|days?|weeks?|months?|years?|miles?|kilometers?|meters?|feet|inches?|pounds?|kilograms?|grams?|liters?|gallons?|degrees?) (?:is|are|in) .*(?:\d|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|half|quarter)\b`,
+	)
+
+	reasoningMathTranscriptRe = regexp.MustCompile(
+		`\bwhat(?:'s| is) .*(?:\d|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve).*(?:plus|minus|times|divided by|\+|-|\*|/)\b`,
 	)
 
 	capabilityClausePattern = `(?:` +
@@ -197,8 +237,7 @@ var (
 			`(?:` +
 			`an hour and a half|a half hour|half an hour|a quarter(?: of an)? hour` +
 			`|` + closedNumberPattern + ` ` + closedUnitPattern + `(?: and a half| and ` + closedNumberPattern + ` ` + closedUnitPattern + `| ` + closedNumberPattern + ` ` + closedUnitPattern + `)?` +
-			`)` +
-			`(?: (?:later|earlier|ago|from now))?$`,
+			`)$`,
 	)
 
 	quotedLiteralRe = regexp.MustCompile(`"([^"]{1,160})"`)
@@ -294,13 +333,15 @@ func ValidateDirectAnswer(text string, ctx DirectAnswerCheckContext) (DirectOutc
 		return failClosed()
 	}
 
-	// Closed-set default-deny allowlist: every sentence must belong to an
-	// explicitly permitted closed-set direct self-answer class (presence/hearing,
-	// closed capability self-description, closed-form arithmetic/duration/unit,
-	// or transcript-verified quoted-data restatement). Everything else fails
-	// closed to the canonical truthful limitation.
+	// Closed-set default-deny allowlist gated on transcript intent: every
+	// sentence must belong to a closed-set direct self-answer class whose
+	// matching question intent is present in ctx.Transcript (presence/hearing,
+	// capability self-description, pure arithmetic/time-difference/unit
+	// reasoning free of external-state references, or transcript-verified
+	// quoted-data restatement). Everything else fails closed to the canonical
+	// truthful limitation.
 	for _, sent := range sentences {
-		if !isAllowedDirectAnswerSentence(sent, ctx.Transcript) {
+		if !isAllowedDirectAnswerSentence(sent, ctx.Transcript, ctx.Directory) {
 			return failClosed()
 		}
 	}
@@ -339,7 +380,7 @@ func splitDirectSentences(s string) []string {
 	return out
 }
 
-func isAllowedDirectAnswerSentence(sent, transcript string) bool {
+func isAllowedDirectAnswerSentence(sent, transcript string, directory []DirectoryAgent) bool {
 	if isAllowedQuotedDataSentence(sent, transcript) {
 		return true
 	}
@@ -347,13 +388,56 @@ func isAllowedDirectAnswerSentence(sent, transcript string) bool {
 	if norm == "" {
 		return false
 	}
-	if presenceGreetingSentenceRe.MatchString(norm) {
+	normTranscript := normalizeQuestionBody(strings.TrimRight(strings.TrimSpace(transcript), ".!?"))
+	if normTranscript == "" {
+		return false
+	}
+	if isPresenceOrGreetingTranscript(normTranscript) && presenceGreetingSentenceRe.MatchString(norm) {
 		return true
 	}
-	if capabilitySentenceRe.MatchString(norm) {
+	if isCapabilityTranscript(normTranscript) && capabilitySentenceRe.MatchString(norm) {
 		return true
 	}
-	return isAllowedClosedReasoningSentence(norm)
+	if isPureReasoningTranscript(normTranscript, directory) && isAllowedClosedReasoningSentence(norm) {
+		return true
+	}
+	return false
+}
+
+func isPresenceOrGreetingTranscript(normTranscript string) bool {
+	return presenceGreetingTranscriptRe.MatchString(normTranscript)
+}
+
+func isCapabilityTranscript(normTranscript string) bool {
+	return capabilityTranscriptRe.MatchString(normTranscript)
+}
+
+func isPureReasoningTranscript(normTranscript string, directory []DirectoryAgent) bool {
+	if externalStateTranscriptRe.MatchString(normTranscript) {
+		return false
+	}
+	if transcriptReferencesDirectory(normTranscript, directory) {
+		return false
+	}
+	return reasoningTimeDiffTranscriptRe.MatchString(normTranscript) ||
+		reasoningUnitConvTranscriptRe.MatchString(normTranscript) ||
+		reasoningMathTranscriptRe.MatchString(normTranscript)
+}
+
+func transcriptReferencesDirectory(normTranscript string, directory []DirectoryAgent) bool {
+	if len(directory) == 0 {
+		return false
+	}
+	padded := " " + strings.Join(strings.Fields(nonWordRe.ReplaceAllString(foldLabelSeparators(normTranscript), " ")), " ") + " "
+	for _, a := range directory {
+		for _, label := range []string{a.AgentID, a.DisplayName, a.Project} {
+			tok := strings.Join(labelTokens(label), " ")
+			if len(tok) >= 3 && strings.Contains(padded, " "+tok+" ") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isAllowedQuotedDataSentence(sent, transcript string) bool {
