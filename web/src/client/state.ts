@@ -967,22 +967,20 @@ export class StateManager extends EventTarget {
     // Kept outside user.{userId}.chat.> so older web bundles never treat them
     // as chat-message refresh hints.
     if (parts[0] === 'user') {
-      if (parts.length === 3) {
-        const ev =
-          parts[2] === 'notification'
+      const ev: StateEventType | null =
+        parts.length === 3
+          ? parts[2] === 'notification'
             ? 'notification-created'
             : parts[2] === 'send-progress'
               ? 'chat-send-progress'
               : parts[2] === 'inbox'
                 ? 'inbox-changed'
-                : null;
-        if (ev) {
-          this.notifyWithData(ev, data);
-          return;
-        }
-      }
-      if (parts.length === 4 && parts[2] === 'voice' && parts[3] === 'memory') {
-        this.notifyWithData('voice-memory-updated', data);
+                : null
+          : parts.length === 4 && parts[2] === 'voice' && parts[3] === 'memory'
+            ? 'voice-memory-updated'
+            : null;
+      if (ev) {
+        this.notifyWithData(ev, data);
         return;
       }
     }
