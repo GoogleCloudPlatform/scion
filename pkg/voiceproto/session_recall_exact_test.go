@@ -582,3 +582,193 @@ func TestExactRead_LongOriginalDisclosesOnceAndKeepsSourceCard(t *testing.T) {
 		t.Fatalf("fallback reasons=%+v, want %q", reasons, recall.FallbackReasonOriginalTooLong)
 	}
 }
+
+func TestFocusCardAction_AcceptRefusalAndNoSideEffects(t *testing.T) {
+	sim := NewSimProvider()
+	disp := NewSimDispatcher(nil)
+	restoredFact := recall.Fact{
+		Ref: "f1", Kind: recall.FactReply, Speaker: "build-red", Project: "red",
+		RecordedAt: time.Date(2026, 12, 23, 17, 30, 0, 0, time.UTC),
+		QuotedText: "Restored reply text.", Verified: true,
+		MessageID: "msg-restored", AgentID: "agent-red",
+	}
+	rec := &s5TestRecaller{
+		byMsgID: map[string]recall.Fact{"msg-restored": restoredFact},
+		revoked: map[string]bool{},
+	}
+	// Allow s5TestRecaller to resolve AgentID=="" by MessageID for durable focus.
+	durableRec := &durableFocusRecaller{inner: rec}
+	s, epoch := s5SetupSession(t, sim, disp, durableRec)
+
+	// 1. Focus on unknown message_id -> focus_unavailable, ledger stays empty, zero playback/sends.
+	if err := s.HandleCardAction(context.Background(), CardActionMessage{
+		V: ProtocolVersion, Type: TypeCardAction, Epoch: epoch,
+		Action: CardActionFocus, MessageID: "msg-does-not-exist",
+	}); err != nil {
+		t.Fatalf("HandleCardAction(focus unknown): %v", err)
+	}
+	msgs, frames := s.DrainOutbound()
+	if len(frames) != 0 || len(disp.SentDMs()) != 0 {
+		t.Fatalf("focus refusal must emit 0 audio frames and 0 sends: frames=%d sends=%d", len(frames), len(disp.SentDMs()))
+	}
+	var gotErr *SessionErrorMessage
+	for _, m := range msgs {
+		if e, ok := m.(SessionErrorMessage); ok {
+			gotErr = &e
+		}
+	}
+	if gotErr == nil || gotErr.Code != ErrCodeFocusUnavailable || !gotErr.Recoverable {
+		t.Fatalf("expected recoverable focus_unavailable error, got %+v", gotErr)
+	}
+	if got := s.FocusedAnswerSources(); len(got) != 0 {
+		t.Fatalf("ledger must remain empty on refusal, got %+v", got)
+	}
+
+	// 2. Focus on restored durable card (not in s.replies) -> accepted silently, ledger updated.
+	if err := s.HandleCardAction(context.Background(), CardActionMessage{
+		V: ProtocolVersion, Type: TypeCardAction, Epoch: epoch,
+		Action: CardActionFocus, MessageID: "msg-restored",
+	}); err != nil {
+		t.Fatalf("HandleCardAction(focus restored): %v", err)
+	}
+	msgs, frames = s.DrainOutbound()
+	if len(msgs) != 0 || len(frames) != 0 {
+		t.Fatalf("accepted focus must be silent with 0 frames, got msgs=%+v frames=%d", msgs, len(frames))
+	}
+	if got := s.FocusedAnswerSources(); len(got) != 1 || got[0].MessageID != "msg-restored" {
+		t.Fatalf("ledger = %+v, want msg-restored", got)
+	}
+
+	// 3. Refusal on a subsequent unknown focus MUST leave existing ledger unchanged!
+	if err := s.HandleCardAction(context.Background(), CardActionMessage{
+		V: ProtocolVersion, Type: TypeCardAction, Epoch: epoch,
+		Action: CardActionFocus, MessageID: "msg-still-unknown",
+	}); err != nil {
+		t.Fatalf("HandleCardAction(focus unknown 2): %v", err)
+	}
+	s.DrainOutbound()
+	if got := s.FocusedAnswerSources(); len(got) != 1 || got[0].MessageID != "msg-restored" {
+		t.Fatalf("refusal must leave existing focus unchanged, got %+v", got)
+	}
+
+	// 4. clear_focus clears ledger silently with zero side effects.
+	if err := s.HandleCardAction(context.Background(), CardActionMessage{
+		V: ProtocolVersion, Type: TypeCardAction, Epoch: epoch,
+		Action: CardActionClearFocus,
+	}); err != nil {
+		t.Fatalf("HandleCardAction(clear_focus): %v", err)
+	}
+	msgs, frames = s.DrainOutbound()
+	if len(msgs) != 0 || len(frames) != 0 || len(s.FocusedAnswerSources()) != 0 {
+		t.Fatalf("clear_focus failed: msgs=%+v frames=%d focus=%+v", msgs, len(frames), s.FocusedAnswerSources())
+	}
+}
+
+type durableFocusRecaller struct {
+	inner *s5TestRecaller
+}
+
+func (d *durableFocusRecaller) Read(ctx context.Context, q recall.Query) (recall.Facts, error) {
+	if q.SourceRef != nil && q.SourceRef.AgentID == "" {
+		if f, ok := d.inner.byMsgID[q.SourceRef.MessageID]; ok && !d.inner.revoked[f.AgentID] {
+			return recall.Facts{Status: recall.StatusOK, AsOf: time.Now().UTC(), Facts: []recall.Fact{f}}, nil
+		}
+		return recall.Facts{Status: recall.StatusEmpty, AsOf: time.Now().UTC()}, nil
+	}
+	return d.inner.Read(ctx, q)
+}
+
+func (d *durableFocusRecaller) CheckAccess(ctx context.Context, facts []recall.Fact) (bool, error) {
+	return d.inner.CheckAccess(ctx, facts)
+}
+
+func TestExactRead_FirstTurnDirectExplicitExactAndFactQuestionWithExactly(t *testing.T) {
+	const hollyBody = "I voted for Tuesday afternoon because Thursday conflicts with the release."
+	sim := NewSimProvider()
+	disp := NewSimDispatcher(nil)
+	hollyFact := recall.Fact{
+		Ref: "f1", Kind: recall.FactReply, Speaker: "holly", Project: "poll",
+		RecordedAt: time.Date(2026, 12, 23, 17, 30, 0, 0, time.UTC),
+		QuotedText: hollyBody, Verified: true,
+		MessageID: "msg-holly-1", AgentID: "agent-holly",
+	}
+	rec := &s5TestRecaller{
+		defaultList: []recall.Fact{hollyFact},
+	}
+	s, epoch := s5SetupSession(t, sim, disp, rec)
+
+	// A newer unrelated reply arrives before Turn 1 (no prior selection/focus).
+	if err := s.DeliverDelayedReply(context.Background(), IncomingReply{
+		MessageID: "msg-unrelated-newer", Sender: "build-blue", SenderAgentID: "agent-blue",
+		Project: "blue", Summary: "Unrelated newer reply.", ParentVerified: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, _ := s.DrainOutbound()
+	for _, m := range msgs {
+		if ps, ok := m.(PlaybackStartMessage); ok {
+			_ = s.HandleSessionCancel(SessionCancelMessage{
+				V: ProtocolVersion, Type: TypeSessionCancel, Epoch: epoch,
+				Generation: ps.Generation, PlaybackID: ps.PlaybackID, Reason: "test_done",
+			})
+			s.DrainOutbound()
+		}
+	}
+
+	// (1a) First turn: "What exactly did Holly say on the poll?" -> straight to Holly's original words.
+	sim.RegisterReadRoute("holly say on the poll", ReadScript{
+		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "holly", Limit: 1, Exact: true}}},
+		Answer: func(f recall.Facts) (SpokenResponse, error) {
+			return SpokenResponse{Text: "The holly agent said " + hollyBody, FrameCount: 2}, nil
+		},
+	})
+	srcs1, caps1 := s5CommitTurn(t, s, epoch, 1, "What exactly did Holly say on the poll?")
+	if len(srcs1) == 0 || srcs1[len(srcs1)-1].State != AnswerSourceVerified {
+		t.Fatalf("first-turn exact: sources=%+v, want verified", srcs1)
+	}
+	if len(caps1) == 0 || !strings.Contains(caps1[0].Text, hollyBody) {
+		t.Fatalf("first-turn exact: caption=%+v, want %q", caps1, hollyBody)
+	}
+
+	// (1b) Clear focus, then "What specifically did Holly say on the poll?" -> straight to Holly's original words.
+	s.ClearFocus()
+	srcs2, caps2 := s5CommitTurn(t, s, epoch, 2, "What specifically did Holly say on the poll?")
+	if len(srcs2) == 0 || srcs2[len(srcs2)-1].State != AnswerSourceVerified {
+		t.Fatalf("first-turn specifically: sources=%+v, want verified", srcs2)
+	}
+	if len(caps2) == 0 || !strings.Contains(caps2[0].Text, hollyBody) {
+		t.Fatalf("first-turn specifically: caption=%+v, want %q", caps2, hollyBody)
+	}
+
+	// (1c) Two replies fit Holly on first turn -> clarify (no content).
+	s.ClearFocus()
+	hollyFact2 := hollyFact
+	hollyFact2.Ref = "f2"
+	hollyFact2.MessageID = "msg-holly-2"
+	hollyFact2.QuotedText = "Actually Wednesday morning works too."
+	rec.defaultList = []recall.Fact{hollyFact, hollyFact2}
+	srcs3, caps3 := s5CommitTurn(t, s, epoch, 3, "What exactly did Holly say on the poll?")
+	if len(srcs3) == 0 || srcs3[len(srcs3)-1].State != AnswerSourceUnavailable {
+		t.Fatalf("two matching replies on direct exact: sources=%+v, want unavailable/clarify", srcs3)
+	}
+	if len(caps3) == 0 || caps3[0].Text != RecallAmbiguousSourceText {
+		t.Fatalf("two matching replies caption=%+v, want %q", caps3, RecallAmbiguousSourceText)
+	}
+
+	// (2) "How many votes exactly?" -> NOT exact-read mode (Query.Exact == false).
+	rec.defaultList = []recall.Fact{hollyFact}
+	sim.RegisterReadRoute("how many votes", ReadScript{
+		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "holly", Limit: 1, Exact: true}}},
+		Answer: func(f recall.Facts) (SpokenResponse, error) {
+			return SpokenResponse{Text: "The holly agent said " + hollyBody, FrameCount: 2}, nil
+		},
+	})
+	_, _ = s5CommitTurn(t, s, epoch, 4, "How many votes exactly?")
+	lastQ := rec.queries[len(rec.queries)-1]
+	if lastQ.Exact {
+		t.Fatalf("'How many votes exactly?' must NOT trigger exact-read mode: query=%+v", lastQ)
+	}
+	if len(disp.SentDMs()) != 0 {
+		t.Fatalf("expected 0 dispatches, got %d", len(disp.SentDMs()))
+	}
+}

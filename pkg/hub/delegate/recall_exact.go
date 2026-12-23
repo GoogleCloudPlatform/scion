@@ -67,12 +67,34 @@ func (h *Handlers) readRecallSourceRef(
 	}
 	out.KnownNames = knownNames(authorized)
 
+	since := now.Add(-store.DefaultDelegateSettledReplyRetention)
+	agentID := strings.TrimSpace(ref.AgentID)
+	if agentID == "" && (ref.Kind == "" || ref.Kind == recall.FactReply) {
+		// Durable focus hint by message_id alone (e.g. restored/history card
+		// after page reload): look up the owner's own reply row to discover
+		// SenderAgentID, then run the identical fail-closed authorization and
+		// isolation pipeline below.
+		rows, lErr := st.ListDelegateRepliesForRecall(ctx, del.ID, "", since, recallReplyScanLimit)
+		if lErr != nil {
+			return recall.Facts{}, fmt.Errorf("recall: list replies for focus: %w", lErr)
+		}
+		for _, rep := range rows {
+			if rep.MessageID == ref.MessageID && rep.OwnerUserID == del.OwnerUserID && rep.DelegateID == del.ID {
+				agentID = rep.SenderAgentID
+				break
+			}
+		}
+		if agentID == "" {
+			return out, nil
+		}
+	}
+
 	var target *AuthorizedAgent
 	projSlugByID := make(map[string]string, len(authorized))
 	for i := range authorized {
 		a := authorized[i]
 		projSlugByID[a.Agent.ProjectID] = a.ProjectSlug
-		if a.Agent.ID == ref.AgentID {
+		if a.Agent.ID == agentID {
 			cp := a
 			target = &cp
 		}
@@ -97,7 +119,6 @@ func (h *Handlers) readRecallSourceRef(
 		return out, nil
 	}
 
-	since := now.Add(-store.DefaultDelegateSettledReplyRetention)
 	lookupProjectSlug := func(projectID string) string { return projSlugByID[projectID] }
 
 	kind := ref.Kind

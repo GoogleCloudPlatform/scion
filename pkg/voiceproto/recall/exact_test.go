@@ -36,6 +36,8 @@ func TestClassifyReadIntent(t *testing.T) {
 		{"verbatim", "repeat that verbatim", ReadIntentExact},
 		{"exact wording", "give me the exact wording", ReadIntentExact},
 		{"what exactly did they say", "what exactly did they say", ReadIntentExact},
+		{"what exactly did holly say on the poll", "What exactly did Holly say on the poll?", ReadIntentExact},
+		{"what specifically did holly say on the poll", "What specifically did Holly say on the poll?", ReadIntentExact},
 		{"exactly what they wrote", "what is exactly what they wrote?", ReadIntentExact},
 		{"dont summarize read it all", "don't summarize, read it all", ReadIntentExact},
 		{"do not summarize read it all", "do not summarize, read it all", ReadIntentExact},
@@ -54,6 +56,7 @@ func TestClassifyReadIntent(t *testing.T) {
 
 		// Fact-only / normal questions -> ReadIntentDefault.
 		{"fact only color", "What color did they pick?", ReadIntentDefault},
+		{"fact only how many votes exactly", "How many votes exactly?", ReadIntentDefault},
 		{"fact only eta", "When did the designer say it would be ready?", ReadIntentDefault},
 		{"status check", "Is build-red running?", ReadIntentDefault},
 		{"empty", "   ", ReadIntentDefault},

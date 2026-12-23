@@ -15,6 +15,7 @@
 package voiceproto
 
 import (
+	"context"
 	"strings"
 	"time"
 
@@ -84,6 +85,124 @@ func (s *Session) ClearFocus() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.recall.focus = nil
+}
+
+// FocusUnavailableMessage is the non-enumerating recoverable error copy
+// emitted when a card.action focus request targets an unknown, unauthorized,
+// revoked, or unavailable reply card.
+const FocusUnavailableMessage = "That conversation is no longer available."
+
+// HandleFocusCardAction processes card.action focus and clear_focus requests.
+// It is strictly read-only (zero sends, zero playback, zero capture side
+// effects), treats message_id as an untrusted hint re-authorized against live
+// access/durable records, and emits a recoverable focus_unavailable
+// session.error on refusal without mutating the focus ledger or closing the
+// WebSocket.
+func (s *Session) HandleFocusCardAction(ctx context.Context, msg CardActionMessage) error {
+	if err := msg.Validate(); err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	if err := s.requireEpochAndReconciledLocked(msg.Epoch); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.lastActivity = s.clock()
+	if !s.recall.enabled {
+		s.emitErrorLocked(ErrCodeFocusUnavailable, FocusUnavailableMessage, true, "")
+		s.mu.Unlock()
+		return nil
+	}
+	if msg.Action == CardActionClearFocus {
+		s.recall.focus = nil
+		s.mu.Unlock()
+		return nil
+	}
+
+	// CardActionFocus: resolve either a live in-session reply (with live access
+	// recheck) or a durable restored/history reply via Recaller.Read.
+	recaller := s.recall.recaller
+	epoch := s.epoch
+	var liveRec *ReplyRecord
+	if rec, ok := s.replies[msg.MessageID]; ok && !rec.Dismissed && rec.SenderAgentID != "" {
+		cp := *rec
+		liveRec = &cp
+	}
+	s.mu.Unlock()
+
+	if liveRec != nil {
+		if recaller != nil {
+			ok, err := recaller.CheckAccess(ctx, []recall.Fact{{AgentID: liveRec.SenderAgentID}})
+			if err != nil || !ok {
+				s.mu.Lock()
+				if s.connected && s.reconciled && s.epoch == epoch {
+					s.emitErrorLocked(ErrCodeFocusUnavailable, FocusUnavailableMessage, true, "")
+				}
+				s.mu.Unlock()
+				return nil
+			}
+		}
+		s.mu.Lock()
+		if s.connected && s.reconciled && s.epoch == epoch {
+			s.recordFocusedReplyLocked(liveRec)
+		}
+		s.mu.Unlock()
+		return nil
+	}
+
+	// Not in s.replies (e.g. restored/history card after reload, or unknown/forged id):
+	// resolve durably through the Hub recaller, which re-authorizes owner,
+	// agent standing, and isolation fail-closed.
+	if recaller == nil {
+		s.mu.Lock()
+		if s.connected && s.reconciled && s.epoch == epoch {
+			s.emitErrorLocked(ErrCodeFocusUnavailable, FocusUnavailableMessage, true, "")
+		}
+		s.mu.Unlock()
+		return nil
+	}
+
+	readTimeout := DefaultRecallReadTimeout
+	s.mu.Lock()
+	if s.recall.readTimeout > 0 {
+		readTimeout = s.recall.readTimeout
+	}
+	s.mu.Unlock()
+
+	readCtx, cancel := context.WithTimeout(ctx, readTimeout)
+	facts, err := recaller.Read(readCtx, recall.Query{
+		Requests: []recall.FactRequest{{Kind: recall.KindReplies, Limit: 1}},
+		SourceRef: &recall.SourceRef{
+			MessageID: msg.MessageID,
+			Kind:      recall.FactReply,
+		},
+	})
+	cancel()
+	if err != nil || facts.Status != recall.StatusOK || len(facts.Facts) != 1 {
+		s.mu.Lock()
+		if s.connected && s.reconciled && s.epoch == epoch {
+			s.emitErrorLocked(ErrCodeFocusUnavailable, FocusUnavailableMessage, true, "")
+		}
+		s.mu.Unlock()
+		return nil
+	}
+	ok, accessErr := recaller.CheckAccess(ctx, facts.Facts)
+	if accessErr != nil || !ok {
+		s.mu.Lock()
+		if s.connected && s.reconciled && s.epoch == epoch {
+			s.emitErrorLocked(ErrCodeFocusUnavailable, FocusUnavailableMessage, true, "")
+		}
+		s.mu.Unlock()
+		return nil
+	}
+
+	s.mu.Lock()
+	if s.connected && s.reconciled && s.epoch == epoch {
+		s.recordFocusedSourcesLocked("", facts.Facts)
+	}
+	s.mu.Unlock()
+	return nil
 }
 
 // recordFocusedSourcesLocked updates the focus ledger from the verified or
@@ -398,6 +517,10 @@ func decideExactRecallOutcome(spoken SpokenResponse, facts recall.Facts, preReas
 	default:
 		if len(facts.Facts) == 0 {
 			out.state, out.text, out.fallbackReason = AnswerSourceUnavailable, RecallOriginalUnavailableText, recall.FallbackReasonOriginalUnavailable
+			return out
+		}
+		if len(facts.Facts) > 1 {
+			out.state, out.text, out.fallbackReason = AnswerSourceUnavailable, RecallAmbiguousSourceText, recall.FallbackReasonAmbiguousSource
 			return out
 		}
 		for _, f := range facts.Facts {

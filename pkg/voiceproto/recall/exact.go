@@ -31,12 +31,18 @@ type SourceRef struct {
 }
 
 // Validate checks that r names a well-formed durable reply or sent reference.
+// For FactReply, AgentID may be omitted when resolving a client focus hint by
+// message_id alone; the Hub still resolves and re-authorizes the sender agent
+// from durable records. For FactSent, AgentID is always required.
 func (r SourceRef) Validate() error {
-	if strings.TrimSpace(r.MessageID) == "" || strings.TrimSpace(r.AgentID) == "" {
-		return errors.New("recall: source_ref message_id and agent_id are required")
+	if strings.TrimSpace(r.MessageID) == "" {
+		return errors.New("recall: source_ref message_id is required")
 	}
 	if r.Kind != "" && r.Kind != FactReply && r.Kind != FactSent {
 		return errors.New("recall: unsupported source_ref kind")
+	}
+	if r.Kind == FactSent && strings.TrimSpace(r.AgentID) == "" {
+		return errors.New("recall: source_ref agent_id is required for sent")
 	}
 	return nil
 }
@@ -104,10 +110,12 @@ var (
 			`quote\s+(?:what\s+\w+\s+said|their|the\s+(?:reply|message|original)))\b`,
 	)
 
-	// "what did they say exactly", "what exactly did they say", "exactly what they said"
+	// "what did they say exactly", "what exactly/specifically did Holly say", "exactly what they said"
+	// Note: requires a speech/reply verb so fact questions like "How many votes exactly?"
+	// do NOT trigger exact-read wording mode.
 	exactAdverbWithSpeechRE = regexp.MustCompile(
-		`\b(?:say|said|write|wrote|reply|replied|tell|told|message|wording|words)\b.*\bexactly\b|` +
-			`\b(?:what\s+exactly|exactly\s+what)\b.*\b(?:say|said|write|wrote|reply|replied|tell|told|message)\b`,
+		`\b(?:say|said|write|wrote|reply|replied|tell|told|message|wording|words)\b.*\b(?:exactly|specifically)\b|` +
+			`\b(?:what\s+(?:exactly|specifically)|(?:exactly|specifically)\s+what)\b.*\b(?:say|said|write|wrote|reply|replied|tell|told|message)\b`,
 	)
 
 	// "tell me what they said" / "tell me what <agent> said" (only reached when

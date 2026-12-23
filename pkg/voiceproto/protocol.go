@@ -274,6 +274,8 @@ const (
 	CardActionAskUpdate    CardActionKind = "ask_update"
 	CardActionCancelMemory CardActionKind = "cancel_memory"
 	CardActionRetryMemory  CardActionKind = "retry_memory"
+	CardActionFocus        CardActionKind = "focus"
+	CardActionClearFocus   CardActionKind = "clear_focus"
 )
 
 // PresenceState represents client activity/presence for delayed-reply gating.
@@ -405,6 +407,7 @@ const (
 	ErrCodeStorageUnavailable ErrorCode = "storage_unavailable"
 	ErrCodePlaybackLeaseLost  ErrorCode = "playback_lease_lost"
 	ErrCodeAckFailed          ErrorCode = "ack_failed"
+	ErrCodeFocusUnavailable   ErrorCode = "focus_unavailable"
 )
 
 // ErrorStage classifies the allowlisted processing stage where a post-ready
@@ -775,6 +778,12 @@ const CapabilityContinuity = "continuity"
 // CapabilityRecall is the independent session capability for voice recall
 // controls, negotiated orthogonally to auto_turns, draft, and continuity.
 const CapabilityRecall = "recall"
+
+// CapabilityRecallFocusV1 is the positive session capability echoed by a Hub
+// in session.ready.capabilities when the client requested it in session.hello,
+// recall is negotiated, and the Hub handles card.action focus/clear_focus
+// without closing the WebSocket.
+const CapabilityRecallFocusV1 = "recall_focus_v1"
 
 // CapabilityDirectAnswers is the session capability that enables structured
 // direct-answer, clarification, and truthful-limitation outcome metadata on
@@ -1208,6 +1217,29 @@ func (m CardActionMessage) Validate() error {
 	case CardActionRetryMemory:
 		if m.MessageID != "" || m.ProposalID != "" || m.ActionID != "" {
 			return errors.New("message_id, proposal_id, and action_id must be empty for retry_memory")
+		}
+	case CardActionFocus:
+		if m.MessageID == "" {
+			return errors.New("message_id is required for focus")
+		}
+		if len(m.MessageID) > MaxIdentifierLen {
+			return fmt.Errorf("message_id exceeds max length %d", MaxIdentifierLen)
+		}
+		if m.ActionID != "" {
+			return errors.New("action_id is not allowed for focus")
+		}
+		if m.ProposalID != "" {
+			return errors.New("proposal_id is only valid for cancel_memory card action")
+		}
+	case CardActionClearFocus:
+		if m.MessageID != "" {
+			return errors.New("message_id is not allowed for clear_focus")
+		}
+		if m.ActionID != "" {
+			return errors.New("action_id is not allowed for clear_focus")
+		}
+		if m.ProposalID != "" {
+			return errors.New("proposal_id is only valid for cancel_memory card action")
 		}
 	default:
 		return fmt.Errorf("invalid card action %q", m.Action)

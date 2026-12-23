@@ -365,3 +365,55 @@ func TestReadRecall_SourceRefSentGuards(t *testing.T) {
 	assert.Equal(t, recall.StatusEmpty, factsExpired.Status)
 	assert.Empty(t, factsExpired.Facts)
 }
+
+func TestReadRecall_SourceRefMessageIDOnlyDurableFocus(t *testing.T) {
+	env := newRecallEnv(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	conv := uuid.NewString()
+	parent := env.dispatch(conv, env.designer, now.Add(-10*time.Minute))
+	rep := env.reply(replySeed{
+		conv: conv, body: "Restored card reply body.", replyTo: parent,
+		agent: env.designer, at: now.Add(-8 * time.Minute),
+	})
+
+	// Authorized durable focus by message_id alone (AgentID omitted) resolves and authorizes.
+	factsOK, err := env.h.ReadRecall(ctx, env.alice, recall.Query{
+		Requests:  []recall.FactRequest{{Kind: recall.KindReplies, Limit: 1}},
+		SourceRef: &recall.SourceRef{MessageID: rep.MessageID, Kind: recall.FactReply},
+	})
+	require.NoError(t, err)
+	require.Equal(t, recall.StatusOK, factsOK.Status)
+	require.Len(t, factsOK.Facts, 1)
+	assert.Equal(t, rep.MessageID, factsOK.Facts[0].MessageID)
+	assert.Equal(t, env.designer.ID, factsOK.Facts[0].AgentID)
+
+	// Unknown message_id returns StatusEmpty.
+	factsUnknown, err := env.h.ReadRecall(ctx, env.alice, recall.Query{
+		Requests:  []recall.FactRequest{{Kind: recall.KindReplies, Limit: 1}},
+		SourceRef: &recall.SourceRef{MessageID: "msg-unknown", Kind: recall.FactReply},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, recall.StatusEmpty, factsUnknown.Status)
+
+	// Cross-user caller cannot resolve alice's message_id.
+	bobID := uuid.NewString()
+	require.NoError(t, env.st.CreateUser(ctx, &store.User{ID: bobID, Email: bobID + "@test.local", DisplayName: "Bob", Status: "active"}))
+	bob := newTestUser(bobID, "member")
+	factsBob, err := env.h.ReadRecall(ctx, bob, recall.Query{
+		Requests:  []recall.FactRequest{{Kind: recall.KindReplies, Limit: 1}},
+		SourceRef: &recall.SourceRef{MessageID: rep.MessageID, Kind: recall.FactReply},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, recall.StatusEmpty, factsBob.Status)
+
+	// Revoked agent returns StatusEmpty.
+	env.denied[env.designer.ID] = true
+	factsRevoked, err := env.h.ReadRecall(ctx, env.alice, recall.Query{
+		Requests:  []recall.FactRequest{{Kind: recall.KindReplies, Limit: 1}},
+		SourceRef: &recall.SourceRef{MessageID: rep.MessageID, Kind: recall.FactReply},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, recall.StatusEmpty, factsRevoked.Status)
+}
