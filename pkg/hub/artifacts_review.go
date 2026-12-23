@@ -428,7 +428,7 @@ func (s *Server) deliverArtifactReviewNotice(ctx context.Context, n artifacts.Re
 	}
 	text := artifactReviewNoticeText(n)
 	msg := newArtifactNoticeStructuredMessage(agent, text, existingMsg)
-	attachArtifactReviewEvent(msg, buildArtifactReviewEvent(ctx, s, n.ArtifactID, n.Seq, n.ReviewerKind, n.ReviewerRef, nil))
+	attachArtifactReviewEvent(msg, buildArtifactReviewEvent(ctx, s, agent, n.ArtifactID, n.Seq, n.ReviewerKind, n.ReviewerRef, nil))
 	storeMsg := existingMsg
 	if storeMsg == nil {
 		var persistErr error
@@ -988,7 +988,7 @@ func (d *artifactMentionDeps) SendAgentMentionMessage(ctx context.Context, req a
 	if heldNoticeWithheld(ctx, d.s.store, d.s.recordLog(), agent, heldNoticeArtifactReview) {
 		return
 	}
-	event := buildArtifactReviewEvent(ctx, d.s, req.ArtifactID, req.VersionSeq, req.ReviewerKind, req.ReviewerRef, req.CommentIndexes)
+	event := buildArtifactReviewEvent(ctx, d.s, agent, req.ArtifactID, req.VersionSeq, req.ReviewerKind, req.ReviewerRef, req.CommentIndexes)
 	// System-suspended: auto-wake in the background and deliver once woken.
 	if d.s.canAutoWakeActionAsker(ctx, agent) {
 		_ = d.s.queueAutoWake(agent, artifactNoticeAutoWakeItem(d.s, req.ArtifactID, req.AgentID, req.Body, event, "review mention notice", nil))
@@ -1059,12 +1059,15 @@ func artifactNoticeAutoWakeItem(s *Server, artifactID, agentID, text string, eve
 
 // buildArtifactReviewEvent constructs the structured artifact.review EventBody
 // carrying artifact context and reviewer identity for agent-facing review
-// mention and owner review notices. Stored user emails are emitted only if
-// cleanNoticeText leaves them unchanged and within noticeLabelMaxRunes;
-// reviewer_name is cleaned and capped with sanitizeNoticeLabel.
+// mention and owner review notices. For user reviewers, reviewer_email is
+// emitted only when the reviewer is an active or invited user who is an
+// effective member of recipientAgent's own project, and the stored email is
+// unchanged by cleanNoticeText and within noticeLabelMaxRunes; reviewer_name
+// is cleaned and capped with sanitizeNoticeLabel.
 func buildArtifactReviewEvent(
 	ctx context.Context,
 	s *Server,
+	recipientAgent *store.Agent,
 	artifactID string,
 	versionSeq int,
 	reviewerKind string,
@@ -1087,11 +1090,13 @@ func buildArtifactReviewEvent(
 		attrs["reviewer_kind"] = artifacts.PrincipalKindUser
 		if reviewerRef != "" {
 			attrs["reviewer_id"] = reviewerRef
-			if s != nil && s.store != nil {
-				if u, err := s.store.GetUser(ctx, reviewerRef); err == nil && u != nil {
+			if s != nil && s.store != nil && recipientAgent != nil && canonicalUUID(recipientAgent.ProjectID) {
+				if u, err := s.store.GetUser(ctx, reviewerRef); err == nil && u != nil && userAccountActiveOrInvited(u) {
 					email := cleanNoticeText(u.Email, -1)
 					if email != "" && email == u.Email && utf8.RuneCountInString(email) <= noticeLabelMaxRunes {
-						attrs["reviewer_email"] = email
+						if mem := s.CheckEffectiveMembership(ctx, reviewerRef, recipientAgent.ProjectID); mem.Err == nil && mem.IsMember {
+							attrs["reviewer_email"] = email
+						}
 					}
 				}
 			}

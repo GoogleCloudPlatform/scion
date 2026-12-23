@@ -30,6 +30,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactmentions"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -322,6 +323,49 @@ func TestArtifactReviewMentions_EndToEnd(t *testing.T) {
 	ownerNotifsAfter, err := st.GetNotifications(ctx, store.SubscriberTypeUser, owner.ID, false)
 	require.NoError(t, err)
 	assert.Len(t, ownerNotifsAfter, ownerCountBefore, "owner self-review must not notify owner")
+
+	// 4. Cross-project reviewer mentioning @read-bot (who lives in proj, while
+	// outsider belongs only to otherProj): read-bot still receives the mention
+	// notice with reviewer_id and comment_indexes, and without reviewer_email.
+	_, err = artStore.PutGrant(ctx, &artifacts.Grant{
+		ID: uuid.NewString(), ArtifactID: artID,
+		SubjectKind: artifacts.SubjectPrincipal,
+		SubjectRef:  artifacts.PrincipalRef(artifacts.PrincipalKindUser, outsider.ID),
+		Permission:  artifacts.GrantReview, CreatedAt: time.Now(),
+	}, 100, false, &artifacts.Actor{Kind: artifacts.PrincipalKindUser, Ref: owner.ID, Authority: artifacts.AuthorityOwner})
+	require.NoError(t, err)
+	// Also grant read-bot read access via outsider's perspective: outsider is a
+	// hub-admin? No — outsider can read read-bot via a project-viewer grant or
+	// direct SendAgentMentionMessage; let's test through SendAgentMentionMessage
+	// after verifying outsider is not a member of proj.
+	require.False(t, srv.CheckEffectiveMembership(ctx, outsider.ID, proj.ID).IsMember,
+		"fixture: outsider must not be a member of read-bot's project")
+	callsBefore := len(dispatcher.getCalls())
+	(&artifactMentionDeps{s: srv, svc: srv.artifactRefResolver()}).SendAgentMentionMessage(ctx, artifactmentions.AgentMentionMessage{
+		ArtifactID:     artID,
+		AgentID:        readBot.ID,
+		Body:           "You were mentioned in a review (v5, by Outsider User) of an artifact.",
+		VersionSeq:     5,
+		ReviewerKind:   artifacts.PrincipalKindUser,
+		ReviewerRef:    outsider.ID,
+		CommentIndexes: []int{4},
+	})
+	require.Eventually(t, func() bool {
+		return len(dispatcher.getCalls()) > callsBefore
+	}, 5*time.Second, 20*time.Millisecond, "cross-project reviewer mention must still deliver to read-bot")
+	crossCall := dispatcher.getCalls()[len(dispatcher.getCalls())-1]
+	require.NotNil(t, crossCall.StructuredMessage)
+	var crossMentionEv messaging.EventBody
+	require.NoError(t, json.Unmarshal(crossCall.StructuredMessage.Event, &crossMentionEv))
+	assert.Equal(t, messaging.EventArtifactReview, crossMentionEv.Type)
+	assert.Equal(t, "artifact:"+artID, crossMentionEv.Subject)
+	assert.Equal(t, artID, crossMentionEv.Attributes["artifact_id"])
+	assert.Equal(t, "5", crossMentionEv.Attributes["version_seq"])
+	assert.Equal(t, artifacts.PrincipalKindUser, crossMentionEv.Attributes["reviewer_kind"])
+	assert.Equal(t, outsider.ID, crossMentionEv.Attributes["reviewer_id"])
+	assert.NotContains(t, crossMentionEv.Attributes, "reviewer_email")
+	assert.Equal(t, []string{"4"}, crossMentionEv.Lists["comment_indexes"])
+	assert.NotContains(t, crossCall.StructuredMessage.DeliveryText, outsider.Email)
 }
 
 // TestArtifactReviewMentions_DelegatedAgentReviewer verifies that a delegated

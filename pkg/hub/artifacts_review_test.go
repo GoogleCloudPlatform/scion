@@ -22,6 +22,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -30,6 +31,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -158,26 +160,113 @@ func TestArtifactsReviewOnRoutes(t *testing.T) {
 	assert.Contains(t, m.DeliveryText, `"reviewer_email": "`+reviewer.Email+`"`)
 	assert.Contains(t, m.DeliveryText, `"reviewer_id": "`+reviewer.ID+`"`)
 	assert.Contains(t, m.DeliveryText, `"artifact_id": "`+id+`"`)
+
+	// Cross-project reviewer on owner notice: still delivered with reviewer_kind
+	// and reviewer_id, but reviewer_email is omitted.
+	p2 := artifactProject(t, s, "review-p2")
+	createTestUserWithProjectRole(t, s, tid("art-cross-reviewer"), "art-cross-reviewer@test.com", p2.ID, store.ProjectRoleMember)
+	crossReviewer, err := s.GetUser(ctx, tid("art-cross-reviewer"))
+	require.NoError(t, err)
+	require.NoError(t, srv.deliverArtifactReview(ctx, artifacts.ReviewNotice{
+		ArtifactID:   id,
+		Seq:          4,
+		ScopeKind:    artifacts.ScopeKindProject,
+		ScopeRef:     p1.ID,
+		OwnerKind:    artifacts.PrincipalKindAgent,
+		OwnerRef:     owner.ID,
+		ReviewerKind: artifacts.PrincipalKindUser,
+		ReviewerRef:  crossReviewer.ID,
+	}))
+	calls = dispatcher.getCalls()
+	require.Len(t, calls, 2)
+	var crossEv messaging.EventBody
+	require.NoError(t, json.Unmarshal(calls[1].StructuredMessage.Event, &crossEv))
+	assert.Equal(t, artifacts.PrincipalKindUser, crossEv.Attributes["reviewer_kind"])
+	assert.Equal(t, crossReviewer.ID, crossEv.Attributes["reviewer_id"])
+	assert.NotContains(t, crossEv.Attributes, "reviewer_email")
+	assert.NotContains(t, calls[1].StructuredMessage.DeliveryText, crossReviewer.Email)
+	assert.NotContains(t, calls[1].StructuredMessage.Msg, crossReviewer.Email)
+	assert.NotContains(t, calls[1].StructuredMessage.Msg, crossReviewer.ID)
 }
 
 func TestBuildArtifactReviewEvent_AgentAndNegativeCases(t *testing.T) {
 	srv, s := testServer(t)
 	ctx := context.Background()
-	p := artifactProject(t, s, "rev-event-p")
-	revAgent, _ := artifactAgent(t, srv, s, p.ID, "rev-agent-slug", AgentRoleBaseline)
+	p1 := artifactProject(t, s, "rev-event-p1")
+	p2 := artifactProject(t, s, "rev-event-p2")
+	recipInP1, _ := artifactAgent(t, srv, s, p1.ID, "recip-p1", AgentRoleBaseline)
+	recipInP2, _ := artifactAgent(t, srv, s, p2.ID, "recip-p2", AgentRoleBaseline)
+	revAgent, _ := artifactAgent(t, srv, s, p1.ID, "rev-agent-slug", AgentRoleBaseline)
 	artID := "11111111-1111-1111-1111-111111111111"
 
-	cleanUser := &store.User{
-		ID: tid("rev-clean-user"), Email: "clean-reviewer@test.example", DisplayName: "Clean Reviewer",
-		Role: store.UserRoleMember, Status: store.UserStatusActive, Created: time.Now(),
-	}
-	require.NoError(t, s.CreateUser(ctx, cleanUser))
+	createTestUserWithProjectRole(t, s, tid("rev-clean-user"), "clean-reviewer@test.example", p1.ID, store.ProjectRoleMember)
+	cleanUser, err := s.GetUser(ctx, tid("rev-clean-user"))
+	require.NoError(t, err)
 
-	t.Run("ordinary user email passes", func(t *testing.T) {
-		ev := buildArtifactReviewEvent(ctx, srv, artID, 3, artifacts.PrincipalKindUser, cleanUser.ID, nil)
+	t.Run("same-project member gets reviewer_email and reviewer_id", func(t *testing.T) {
+		ev := buildArtifactReviewEvent(ctx, srv, recipInP1, artID, 3, artifacts.PrincipalKindUser, cleanUser.ID, nil)
 		require.NotNil(t, ev)
+		assert.Equal(t, artifacts.PrincipalKindUser, ev.Attributes["reviewer_kind"])
 		assert.Equal(t, cleanUser.ID, ev.Attributes["reviewer_id"])
 		assert.Equal(t, cleanUser.Email, ev.Attributes["reviewer_email"])
+	})
+
+	t.Run("cross-project reviewer omits reviewer_email even when member of another project", func(t *testing.T) {
+		// cleanUser is a member of p1, not p2; recipInP2 belongs to p2.
+		// Using recipientAgent.ProjectID (p2) must omit reviewer_email.
+		ev := buildArtifactReviewEvent(ctx, srv, recipInP2, artID, 3, artifacts.PrincipalKindUser, cleanUser.ID, nil)
+		require.NotNil(t, ev)
+		assert.Equal(t, artifacts.PrincipalKindUser, ev.Attributes["reviewer_kind"])
+		assert.Equal(t, cleanUser.ID, ev.Attributes["reviewer_id"])
+		assert.NotContains(t, ev.Attributes, "reviewer_email")
+	})
+
+	t.Run("recipient with empty or non-canonical project omits reviewer_email", func(t *testing.T) {
+		for _, recip := range []*store.Agent{
+			nil,
+			{ID: recipInP1.ID, ProjectID: ""},
+			{ID: recipInP1.ID, ProjectID: "not-a-uuid"},
+		} {
+			ev := buildArtifactReviewEvent(ctx, srv, recip, artID, 3, artifacts.PrincipalKindUser, cleanUser.ID, nil)
+			require.NotNil(t, ev)
+			assert.Equal(t, cleanUser.ID, ev.Attributes["reviewer_id"])
+			assert.NotContains(t, ev.Attributes, "reviewer_email")
+		}
+	})
+
+	t.Run("inactive reviewer omits reviewer_email even when project member", func(t *testing.T) {
+		createTestUserWithProjectRole(t, s, tid("rev-suspended-user"), "suspended@test.example", p1.ID, store.ProjectRoleMember)
+		u, err := s.GetUser(ctx, tid("rev-suspended-user"))
+		require.NoError(t, err)
+		u.Status = store.UserStatusSuspended
+		require.NoError(t, s.UpdateUser(ctx, u))
+
+		ev := buildArtifactReviewEvent(ctx, srv, recipInP1, artID, 3, artifacts.PrincipalKindUser, u.ID, nil)
+		require.NotNil(t, ev)
+		assert.Equal(t, u.ID, ev.Attributes["reviewer_id"])
+		assert.NotContains(t, ev.Attributes, "reviewer_email")
+	})
+
+	t.Run("membership lookup error omits reviewer_email and still builds event", func(t *testing.T) {
+		faultSrv, faultStore, hook, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+			return &hubstorefakes.HookStore{Store: inner, Fault: f}
+		})
+		fp := artifactProject(t, faultStore, "rev-fault-p")
+		fRecip, _ := artifactAgent(t, faultSrv, faultStore, fp.ID, "fault-recip", AgentRoleBaseline)
+		createTestUserWithProjectRole(t, faultStore, tid("rev-fault-user"), "fault-user@test.example", fp.ID, store.ProjectRoleMember)
+		fUser, err := faultStore.GetUser(ctx, tid("rev-fault-user"))
+		require.NoError(t, err)
+
+		hook.OnListRoleBindingsForPrincipal = func(context.Context, string, string) ([]*store.RoleBinding, error) {
+			return nil, errors.New("membership store unavailable")
+		}
+		fault.Arm()
+
+		ev := buildArtifactReviewEvent(ctx, faultSrv, fRecip, artID, 3, artifacts.PrincipalKindUser, fUser.ID, nil)
+		require.NotNil(t, ev)
+		assert.Equal(t, messaging.EventArtifactReview, ev.Type)
+		assert.Equal(t, fUser.ID, ev.Attributes["reviewer_id"])
+		assert.NotContains(t, ev.Attributes, "reviewer_email")
 	})
 
 	t.Run("user email with control, bidi, or over-cap runes is omitted", func(t *testing.T) {
@@ -190,20 +279,16 @@ func TestBuildArtifactReviewEvent_AgentAndNegativeCases(t *testing.T) {
 			{tid("rev-long-email"), strings.Repeat("a", noticeLabelMaxRunes) + "@test.example"},
 		}
 		for _, tc := range badEmails {
-			u := &store.User{
-				ID: tc.id, Email: tc.email, DisplayName: "Bad Email",
-				Role: store.UserRoleMember, Status: store.UserStatusActive, Created: time.Now(),
-			}
-			require.NoError(t, s.CreateUser(ctx, u))
-			ev := buildArtifactReviewEvent(ctx, srv, artID, 3, artifacts.PrincipalKindUser, u.ID, nil)
+			createTestUserWithProjectRole(t, s, tc.id, tc.email, p1.ID, store.ProjectRoleMember)
+			ev := buildArtifactReviewEvent(ctx, srv, recipInP1, artID, 3, artifacts.PrincipalKindUser, tc.id, nil)
 			require.NotNil(t, ev)
-			assert.Equal(t, u.ID, ev.Attributes["reviewer_id"])
+			assert.Equal(t, tc.id, ev.Attributes["reviewer_id"])
 			assert.NotContains(t, ev.Attributes, "reviewer_email", "email %q must be omitted", tc.email)
 		}
 	})
 
 	t.Run("agent reviewer on owner notice", func(t *testing.T) {
-		ev := buildArtifactReviewEvent(ctx, srv, artID, 4, artifacts.PrincipalKindAgent, revAgent.ID, nil)
+		ev := buildArtifactReviewEvent(ctx, srv, recipInP1, artID, 4, artifacts.PrincipalKindAgent, revAgent.ID, nil)
 		require.NotNil(t, ev)
 		assert.Equal(t, messaging.EventArtifactReview, ev.Type)
 		assert.Equal(t, "artifact:"+artID, ev.Subject)
@@ -219,32 +304,32 @@ func TestBuildArtifactReviewEvent_AgentAndNegativeCases(t *testing.T) {
 	t.Run("agent name with control runes is cleaned or omitted if empty", func(t *testing.T) {
 		dirtyAgent := &store.Agent{
 			ID: tid("rev-dirty-agent"), Slug: "bot\x1b\u202e-clean", Name: "Dirty Bot",
-			ProjectID: p.ID,
+			ProjectID: p1.ID,
 		}
 		require.NoError(t, s.CreateAgent(ctx, dirtyAgent))
-		ev := buildArtifactReviewEvent(ctx, srv, artID, 4, artifacts.PrincipalKindAgent, dirtyAgent.ID, nil)
+		ev := buildArtifactReviewEvent(ctx, srv, recipInP1, artID, 4, artifacts.PrincipalKindAgent, dirtyAgent.ID, nil)
 		require.NotNil(t, ev)
 		assert.Equal(t, "bot-clean", ev.Attributes["reviewer_name"])
 
 		emptyAfterClean := &store.Agent{
 			ID: tid("rev-empty-agent"), Slug: "\x1b\r\n\u202e", Name: "\x1b\u2028 ",
-			ProjectID: p.ID,
+			ProjectID: p1.ID,
 		}
 		require.NoError(t, s.CreateAgent(ctx, emptyAfterClean))
-		evEmpty := buildArtifactReviewEvent(ctx, srv, artID, 4, artifacts.PrincipalKindAgent, emptyAfterClean.ID, nil)
+		evEmpty := buildArtifactReviewEvent(ctx, srv, recipInP1, artID, 4, artifacts.PrincipalKindAgent, emptyAfterClean.ID, nil)
 		require.NotNil(t, evEmpty)
 		assert.Equal(t, emptyAfterClean.ID, evEmpty.Attributes["reviewer_id"])
 		assert.NotContains(t, evEmpty.Attributes, "reviewer_name")
 	})
 
 	t.Run("mention with multiple comment indexes", func(t *testing.T) {
-		ev := buildArtifactReviewEvent(ctx, srv, artID, 5, artifacts.PrincipalKindAgent, revAgent.ID, []int{2, 5})
+		ev := buildArtifactReviewEvent(ctx, srv, recipInP1, artID, 5, artifacts.PrincipalKindAgent, revAgent.ID, []int{2, 5})
 		require.NotNil(t, ev)
 		assert.Equal(t, []string{"2", "5"}, ev.Lists["comment_indexes"])
 	})
 
 	t.Run("unknown reviewer kind omits reviewer attributes", func(t *testing.T) {
-		ev := buildArtifactReviewEvent(ctx, srv, artID, 6, "unknown", "some-ref", nil)
+		ev := buildArtifactReviewEvent(ctx, srv, recipInP1, artID, 6, "unknown", "some-ref", nil)
 		require.NotNil(t, ev)
 		assert.NotContains(t, ev.Attributes, "reviewer_kind")
 		assert.NotContains(t, ev.Attributes, "reviewer_id")
@@ -253,7 +338,7 @@ func TestBuildArtifactReviewEvent_AgentAndNegativeCases(t *testing.T) {
 	})
 
 	t.Run("missing user omits reviewer_email but keeps reviewer_kind and reviewer_id", func(t *testing.T) {
-		ev := buildArtifactReviewEvent(ctx, srv, artID, 7, artifacts.PrincipalKindUser, "missing-user-id", nil)
+		ev := buildArtifactReviewEvent(ctx, srv, recipInP1, artID, 7, artifacts.PrincipalKindUser, "missing-user-id", nil)
 		require.NotNil(t, ev)
 		assert.Equal(t, artifacts.PrincipalKindUser, ev.Attributes["reviewer_kind"])
 		assert.Equal(t, "missing-user-id", ev.Attributes["reviewer_id"])
