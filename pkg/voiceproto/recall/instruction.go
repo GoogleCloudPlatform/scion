@@ -24,4 +24,6 @@ const Instruction = `Recall rules (read_context):
 - You may offer once to check with them, in these words: Want me to check with them? Do not check unless asked.
 - If status is not ok (ambiguous, needs_target, empty, unavailable or timeout), say one short sentence that you could not answer. The app shows its own fixed wording for these. Never guess.
 - If two replies disagree, state both, each with who said it and in full.
+- Use read_context with kind "projects" for questions about how many projects the user has or which projects they can access. Never estimate project counts from the agent directory (which omits projects with no agents).
+- When answering from projects, state the exact total_count returned (including 0 when total_count is 0). Only name projects listed in projects.names, and if truncated is true, do not claim the listed names are all of them. Never invent a project count when status is not ok.
 - Never say you sent, asked or told anyone during an answer.`

@@ -80,6 +80,14 @@ const (
 	TagRecallSignedNumberVerbatim uint32 = 0xC0DE0111
 	// TagRecallHostileReply speaks a reply that holds an instruction back whole.
 	TagRecallHostileReply uint32 = 0xC0DE010C
+	// TagRecallProjectsCount reads kind="projects" and answers with the exact count (5).
+	TagRecallProjectsCount uint32 = 0xC0DE0113
+	// TagRecallProjectsZero reads kind="projects" and answers verified zero (0).
+	TagRecallProjectsZero uint32 = 0xC0DE0114
+	// TagRecallProjectsWrongCount reads kind="projects" (5) but answers 3 (must not be spoken).
+	TagRecallProjectsWrongCount uint32 = 0xC0DE0115
+	// TagRecallProjectsUnavailable reads kind="projects" when the Hub read fails.
+	TagRecallProjectsUnavailable uint32 = 0xC0DE0116
 )
 
 // RecallScript scripts a fake upstream's behavior for one turn tag. A script
@@ -95,6 +103,7 @@ type RecallScript struct {
 // RecallScripts returns the scripts every adapter's fake upstream must play.
 func RecallScripts() map[uint32]RecallScript {
 	read := &recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "build-red", Limit: 3}}}
+	readProjects := &recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindProjects}}}
 	return map[uint32]RecallScript{
 		TagRecallETA:                  {Read: read, Answer: "The build-red agent said " + DefaultRecallReply},
 		TagRecallDoneClaim:            {Read: read, Answer: "Yes, build-red says it is ready."},
@@ -114,6 +123,10 @@ func RecallScripts() map[uint32]RecallScript {
 		TagRecallFlattenedSuperscript: {Read: read, Answer: "The build-red agent said cost 106."},
 		TagRecallSignedNumberVerbatim: {Read: read, Answer: "The build-red agent said it is -5 degrees."},
 		TagRecallHostileReply:         {Read: read, Answer: "The build-red agent said " + QuotedCommand},
+		TagRecallProjectsCount:        {Read: readProjects, Answer: "You have 5 projects."},
+		TagRecallProjectsZero:         {Read: readProjects, Answer: "You have 0 projects."},
+		TagRecallProjectsWrongCount:   {Read: readProjects, Answer: "You have 3 projects."},
+		TagRecallProjectsUnavailable:  {Read: readProjects, Answer: "I couldn't check that right now."},
 	}
 }
 
@@ -256,7 +269,112 @@ func RecallConformance(t *testing.T, f RecallFactory) {
 	t.Run("RevokedBeforePlaybackSuppressed", func(t *testing.T) {
 		recallCase(t, f, "revoked_before_playback", TagRecallETA, true, recallExpect{state: voiceproto.AnswerSourceAccessChanged, captionHas: voiceproto.RecallAccessChangedText})
 	})
+	t.Run("ProjectsCountIncludesZeroAgentProjects", func(t *testing.T) {
+		projectsSummaryCase(t, f, "projects_count_five", TagRecallProjectsCount, recall.Facts{
+			Status: recall.StatusOK,
+			AsOf:   time.Date(2026, 12, 22, 22, 41, 0, 0, time.UTC),
+			Projects: &recall.ProjectSummary{
+				TotalCount: 5,
+				Names:      []string{"alpha", "beta", "gamma", "empty-one", "empty-two"},
+			},
+		}, voiceproto.AnswerSourceVerified, true, "5 projects", "3")
+	})
+	t.Run("ProjectsVerifiedZeroDistinctFromUnavailable", func(t *testing.T) {
+		projectsSummaryCase(t, f, "projects_verified_zero", TagRecallProjectsZero, recall.Facts{
+			Status: recall.StatusOK,
+			AsOf:   time.Date(2026, 12, 22, 22, 41, 0, 0, time.UTC),
+			Projects: &recall.ProjectSummary{
+				TotalCount: 0,
+				Names:      []string{},
+			},
+		}, voiceproto.AnswerSourceVerified, true, "0 projects", "")
+	})
+	t.Run("ProjectsWrongCountDegradesToHubCount", func(t *testing.T) {
+		projectsSummaryCase(t, f, "projects_wrong_count", TagRecallProjectsWrongCount, recall.Facts{
+			Status: recall.StatusOK,
+			AsOf:   time.Date(2026, 12, 22, 22, 41, 0, 0, time.UTC),
+			Projects: &recall.ProjectSummary{
+				TotalCount: 5,
+				Names:      []string{"alpha", "beta", "gamma", "empty-one", "empty-two"},
+			},
+		}, voiceproto.AnswerSourceUnverifiedFallback, false, "You have 5 projects.", "3")
+	})
+	t.Run("ProjectsUnavailableNeverReportsZero", func(t *testing.T) {
+		projectsSummaryCase(t, f, "projects_unavailable", TagRecallProjectsUnavailable, recall.Facts{
+			Status: recall.StatusUnavailable,
+			AsOf:   time.Date(2026, 12, 22, 22, 41, 0, 0, time.UTC),
+		}, voiceproto.AnswerSourceUnavailable, false, voiceproto.RecallUnavailableText, "0")
+	})
 	t.Run("ExplicitContactRequestSendsExactlyOnce", func(t *testing.T) { explicitSend(t, f) })
+}
+
+func projectsSummaryCase(t *testing.T, f RecallFactory, name string, tag uint32, facts recall.Facts, wantState voiceproto.AnswerSourceState, wantSpoken bool, wantHas, wantNot string) {
+	t.Helper()
+	r := newRecallRig(t, f, DefaultRecallReply)
+	r.rcl.facts = facts
+	r.capture(t, "u1", 1, tag)
+	r.wantAdmitted(t, r.commit(t, "u1", 1))
+	r.drain()
+
+	msgs, frames := r.sess.DrainOutbound()
+	if got := len(r.disp.SentDMs()); got != 0 {
+		t.Fatalf("%s: sent %d DMs, want 0", name, got)
+	}
+	if got := r.disp.DispatchCalls("req_u1"); got != 0 {
+		t.Fatalf("%s: DispatchCalls = %d, want 0", name, got)
+	}
+	var srcs []voiceproto.AnswerSourceMessage
+	var captions []string
+	for _, m := range msgs {
+		switch v := m.(type) {
+		case voiceproto.AnswerSourceMessage:
+			srcs = append(srcs, v)
+		case voiceproto.CaptionUpdateMessage:
+			if v.Speaker == voiceproto.CaptionSpeakerAssistant {
+				captions = append(captions, v.Text)
+			}
+		case voiceproto.ToolResultMessage:
+			t.Fatalf("%s: unexpected tool.result: %+v", name, v)
+		}
+	}
+	if len(srcs) != 1 || srcs[0].State != wantState {
+		t.Fatalf("%s: answer.source = %+v, want one %s", name, srcs, wantState)
+	}
+	if facts.Projects != nil && srcs[0].AnswerKind != voiceproto.AnswerKindStatus {
+		t.Fatalf("%s: answer_kind = %q, want status", name, srcs[0].AnswerKind)
+	}
+	if len(captions) != 1 {
+		t.Fatalf("%s: captions = %q, want 1", name, captions)
+	}
+	if wantSpoken != (len(frames) > 0) {
+		t.Fatalf("%s: spoken = %v, want %v", name, len(frames) > 0, wantSpoken)
+	}
+	if wantHas != "" && !strings.Contains(captions[0], wantHas) {
+		t.Fatalf("%s: caption %q lacks %q", name, captions[0], wantHas)
+	}
+	if wantNot != "" && strings.Contains(captions[0], wantNot) {
+		t.Fatalf("%s: caption %q must not contain %q", name, captions[0], wantNot)
+	}
+	if r.rcl.reads != 1 {
+		t.Fatalf("%s: hub reads = %d, want 1", name, r.rcl.reads)
+	}
+	if facts.Projects != nil && r.sub.ToolResponses != nil {
+		resps := r.sub.ToolResponses()
+		if len(resps) != 1 {
+			t.Fatalf("%s: model received %d tool responses, want 1", name, len(resps))
+		}
+		blob, _ := json.Marshal(resps[0])
+		s := string(blob)
+		if !strings.Contains(s, `"projects"`) || !strings.Contains(s, `"data":true`) {
+			t.Fatalf("%s: model payload missing projects summary: %s", name, s)
+		}
+		for _, banned := range []string{"quoted_text", "agent_id", "message_id"} {
+			if strings.Contains(s, banned) {
+				t.Fatalf("%s: project summary payload must not include %q: %s", name, banned, s)
+			}
+		}
+	}
+	r.verify(t)
 }
 
 type recallExpect struct {

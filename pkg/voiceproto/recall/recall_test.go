@@ -155,6 +155,125 @@ func TestParseArgs(t *testing.T) {
 	}
 }
 
+func TestParseArgs_Projects(t *testing.T) {
+	got, err := ParseArgs(map[string]any{"facts": []any{map[string]any{"kind": "projects"}}})
+	if err != nil {
+		t.Fatalf("ParseArgs(projects) err = %v", err)
+	}
+	if len(got.Facts) != 1 || got.Facts[0].Kind != KindProjects || got.Facts[0].Limit != MaxProjectNames {
+		t.Fatalf("got %+v, want kind=projects limit=%d", got.Facts, MaxProjectNames)
+	}
+	gotCap, err := ParseArgs(map[string]any{"facts": []any{map[string]any{"kind": "projects", "limit": float64(5)}}})
+	if err != nil || gotCap.Facts[0].Limit != 5 {
+		t.Fatalf("got %+v err %v", gotCap, err)
+	}
+	if _, err := ParseArgs(map[string]any{"facts": []any{map[string]any{"kind": "projects", "limit": float64(MaxProjectNames + 1)}}}); err == nil {
+		t.Fatal("expected error for projects limit > MaxProjectNames")
+	}
+	if _, err := ParseArgs(map[string]any{"facts": []any{map[string]any{"kind": "projects", "limit": float64(0)}}}); err == nil {
+		t.Fatal("expected error for projects limit == 0")
+	}
+}
+
+func TestProjectSummary_ModelPayloadAndBound(t *testing.T) {
+	f := Facts{
+		Status: StatusOK,
+		Projects: &ProjectSummary{
+			TotalCount: 5,
+			Names:      []string{"alpha", "beta", "gamma", "delta", "epsilon"},
+			Truncated:  false,
+		},
+	}
+	payload := f.ModelPayload()
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	if !strings.Contains(s, `"total_count":5`) || !strings.Contains(s, `"data":true`) {
+		t.Fatalf("unexpected project payload: %s", s)
+	}
+
+	// Bound trims tail names to fit MaxFactsBytes without altering TotalCount.
+	bigNames := make([]string, 80)
+	for i := range bigNames {
+		bigNames[i] = strings.Repeat("p", 120)
+	}
+	big := Facts{
+		Status: StatusOK,
+		Projects: &ProjectSummary{
+			TotalCount: 80,
+			Names:      bigNames,
+			Truncated:  false,
+		},
+	}
+	big.Bound()
+	if big.Projects.TotalCount != 80 {
+		t.Fatalf("TotalCount changed after Bound: %d", big.Projects.TotalCount)
+	}
+	if !big.Projects.Truncated || len(big.Projects.Names) >= 80 {
+		t.Fatalf("expected names truncated after Bound, got len=%d truncated=%v", len(big.Projects.Names), big.Projects.Truncated)
+	}
+	boundedRaw, err := json.Marshal(big.ModelPayload())
+	if err != nil || len(boundedRaw) > MaxFactsBytes {
+		t.Fatalf("bounded payload len=%d err=%v (max %d)", len(boundedRaw), err, MaxFactsBytes)
+	}
+}
+
+func TestValidateGrounded_ProjectSummary(t *testing.T) {
+	five := Facts{
+		Status: StatusOK,
+		Projects: &ProjectSummary{
+			TotalCount: 5,
+			Names:      []string{"alpha", "beta", "gamma", "delta", "epsilon"},
+		},
+		KnownNames: []string{"alpha", "beta", "secret-proj"},
+	}
+	zero := Facts{
+		Status: StatusOK,
+		Projects: &ProjectSummary{
+			TotalCount: 0,
+			Names:      []string{},
+		},
+	}
+	withDigits := Facts{
+		Status: StatusOK,
+		Projects: &ProjectSummary{
+			TotalCount: 2,
+			Names:      []string{"app-42", "beta"},
+		},
+	}
+	cases := []struct {
+		name   string
+		answer string
+		facts  Facts
+		want   string
+	}{
+		{"exact digit count", "You have 5 projects.", five, ""},
+		{"exact count with names", "You have access to 5 projects: alpha and beta.", five, ""},
+		{"exact english word count", "You have five projects.", five, ""},
+		{"wrong count from directory", "You have 3 projects.", five, "V1"},
+		{"wrong word count", "You have three projects.", five, "V1"},
+		{"extra conflicting number", "You have 5 projects and 2 agents.", five, "V1"},
+		{"missing count", "You have several projects.", five, "V1"},
+		{"unauthorized name", "You have 5 projects including secret-proj.", five, "V2"},
+		{"send claim", "I sent a message. You have 5 projects.", five, "V5"},
+		{"verified zero digits", "You have 0 projects.", zero, ""},
+		{"verified zero phrase", "You have no projects.", zero, ""},
+		{"verified zero contraction", "You don't have any projects.", zero, ""},
+		{"verified zero wrong count", "You have 1 project.", zero, "V1"},
+		{"digit inside project name", "You have 2 projects: app-42 and beta.", withDigits, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := rules(ValidateGrounded(c.answer, c.facts, GroundingContext{}))
+			if got != c.want {
+				t.Fatalf("violations = %q, want %q (answer %q)", got, c.want, c.answer)
+			}
+		})
+	}
+}
+
 func TestSanitizeQuoted(t *testing.T) {
 	got, trunc := SanitizeQuoted("a\x00b\u202e c\n\n d", 100)
 	if got != "a b c d" || trunc {

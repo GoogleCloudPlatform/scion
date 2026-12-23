@@ -121,7 +121,14 @@ func startRecallServer(t *testing.T, scripts map[uint32]providertest.RecallScrip
 				if known && sc.Read != nil {
 					facts := []any{}
 					for _, f := range sc.Read.Facts {
-						facts = append(facts, map[string]any{"kind": string(f.Kind), "target_hint": f.TargetHint, "limit": float64(f.Limit)})
+						item := map[string]any{"kind": string(f.Kind)}
+						if f.TargetHint != "" {
+							item["target_hint"] = f.TargetHint
+						}
+						if f.Limit > 0 {
+							item["limit"] = float64(f.Limit)
+						}
+						facts = append(facts, item)
 					}
 					_ = conn.WriteJSON(map[string]any{"toolCall": map[string]any{"functionCalls": []map[string]any{{
 						"id": id, "name": "read_context", "args": map[string]any{"facts": facts},
@@ -212,6 +219,9 @@ func TestGeminiRecallToolDeclaredOnlyWhenEnabled(t *testing.T) {
 		}
 		if strings.Contains(sys, `"type":"object"`) || (enabled && !strings.Contains(sys, `"type":"OBJECT"`)) {
 			t.Fatalf("schema types must be upper-case for Gemini: %s", sys)
+		}
+		if enabled && !strings.Contains(sys, `"projects"`) {
+			t.Fatalf("enabled Gemini read_context schema must declare kind projects: %s", sys)
 		}
 	}
 }
