@@ -1399,6 +1399,7 @@ func TestIntegration_GeminiAndOpenAI_SameNameReportersAndDelayedReply(t *testing
 	var sawOACard bool
 	var oaReplyFrames int
 	var oaReplyStart voiceproto.PlaybackStartMessage
+	var oaReplyEnd voiceproto.PlaybackEndMessage
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		_ = oaConn.SetReadDeadline(deadline)
@@ -1418,6 +1419,7 @@ func TestIntegration_GeminiAndOpenAI_SameNameReportersAndDelayedReply(t *testing
 		}
 		if pe, ok := m.(voiceproto.PlaybackEndMessage); ok && oaReplyStart.PlaybackID != "" && pe.PlaybackID == oaReplyStart.PlaybackID {
 			assert.Equal(t, voiceproto.PlaybackEndGenerated, pe.Reason)
+			oaReplyEnd = pe
 			break
 		}
 	}
@@ -1429,6 +1431,22 @@ func TestIntegration_GeminiAndOpenAI_SameNameReportersAndDelayedReply(t *testing
 		assert.Equal(t, 0, n, "isolated OpenAI delayed-reply synthesis must declare zero tools")
 	}
 	mockOpenAI.mu.Unlock()
+
+	// Complete the reply playback and wait until the Hub no longer lists the
+	// reply as pending. Otherwise the reply (same delegate) is replayed to the
+	// Gemini session below, where its card and playback can interleave with the
+	// receipt turn and end the receipt read early.
+	oaReplyAck, ackErr := voiceproto.MarshalMessage(voiceproto.PlaybackAckMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypePlaybackAck,
+		Epoch: oaReady.Epoch, PlaybackID: oaReplyStart.PlaybackID, Generation: oaReplyStart.Generation,
+		Seq: oaReplyEnd.LastSentSeq, Status: voiceproto.PlaybackAckCompleted,
+	})
+	require.NoError(t, ackErr)
+	require.NoError(t, oaConn.WriteMessage(websocket.TextMessage, oaReplyAck))
+	require.Eventually(t, func() bool {
+		pending, pErr := hub.st.ListDelegatePendingReplies(ctx, delAlice.ID, 50)
+		return pErr == nil && len(pending) == 0
+	}, 3*time.Second, 5*time.Millisecond, "OpenAI reply must be acked before the Gemini session starts")
 	_ = oaConn.Close()
 
 	// 2. Gemini session via Handler.buildSession + ProviderConfig resolves the exact same target.
