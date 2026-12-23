@@ -29,6 +29,7 @@
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { apiFetch, extractApiError } from '../../client/api.js';
+import { VOICE_PROVIDER_REFRESH_EVENT } from '../../client/voice-provider-status.js';
 import type { AdminVoiceCatalogResponse, PresetVoice } from '../../shared/types.js';
 import { setServerFlags, VOICE_MODE_FLAG } from '../../utils/feature-flags.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from '../shared/dialog-keyboard.js';
@@ -999,6 +1000,7 @@ export class ScionPageAdminVoice extends LitElement {
       const data = (await res.json()) as AdminVoicePayload;
       this.applyVoicePayload(data);
       this.syncCatalogForDraftProvider();
+      window.dispatchEvent(new CustomEvent(VOICE_PROVIDER_REFRESH_EVENT));
       this.configSuccess = successMsg;
     } catch (err) {
       this.configError = err instanceof Error ? err.message : 'Failed to save Hub Voice settings.';
@@ -1037,6 +1039,7 @@ export class ScionPageAdminVoice extends LitElement {
       const data = (await res.json()) as AdminVoicePayload;
       this.applyVoicePayload(data);
       this.syncCatalogForDraftProvider();
+      window.dispatchEvent(new CustomEvent(VOICE_PROVIDER_REFRESH_EVENT));
       this.configSuccess = 'Hub Voice provider settings reset to defaults.';
     } catch (err) {
       this.configError = err instanceof Error ? err.message : 'Failed to reset Hub Voice settings.';
