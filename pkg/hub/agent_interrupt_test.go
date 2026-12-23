@@ -274,7 +274,7 @@ func TestAgentInterruptRoute_EndToEndAndAuthzParity(t *testing.T) {
 	srv.chatSendLimiter = newChatSendLimiterWithRates(map[chatSenderClass]float64{
 		chatSenderHuman: 1,
 		chatSenderAgent: 1,
-	})
+	}, nil)
 	beforeRL := len(disp.calls)
 	rec = doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+runningAgent.ID+"/interrupt", map[string]any{})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
