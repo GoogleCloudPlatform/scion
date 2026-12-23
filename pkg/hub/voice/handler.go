@@ -675,14 +675,17 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		closeWithReason(rec.Session.Epoch(), DiagStageWSHelloValidate, voiceproto.ErrCodeInvalidMessage, "failed to process session.hello", websocket.CloseProtocolError, CloseReasonProtocolError)
 		return
 	}
+	// Record this connection as the session's latest before session.ready is
+	// written: once the client sees ready it may immediately reconnect, and
+	// that successor must observe this connection as its prior_conn_ref.
+	priorConnRef := rec.SwapConnRef(diag.ConnRef())
+	diag.SetSession(rec.SessionID, priorConnRef)
 	flushReplyAcks(rec)
 	if err := flushOutbound(rec); err != nil {
 		wsCode, reason, side := classifyReadClose(err)
 		diag.RecordClose(DiagStageWSReadySent, wsCode, reason, side, false, false)
 		return
 	}
-	priorConnRef := rec.SwapConnRef(diag.ConnRef())
-	diag.SetSession(rec.SessionID, priorConnRef)
 	diag.LogReady(ready.Epoch, helloMsg.SessionID != "")
 
 	deliverResolvedReply := func(resolved ResolvedReply, trigger DeliveryTrigger) {
