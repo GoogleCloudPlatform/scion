@@ -123,7 +123,7 @@ describe('VoiceWSClient', () => {
     expect(hello.type).toBe('session.hello');
     expect(hello.client_kind).toBe('web');
     expect(hello.v).toBe(1);
-    expect(hello.requested_credit_window).toBe(24);
+    expect(hello.requested_credit_window).toBe(64);
 
     createdSocket!.triggerMessage(
       JSON.stringify({
@@ -338,6 +338,89 @@ describe('VoiceWSClient', () => {
       seq: 4,
       status: 'completed',
       credit_grant: 1,
+    });
+  });
+
+  describe('ack batch clamp(floor(W/2), 1, 4)', () => {
+    async function readyClient(window: number) {
+      let sock: FakeWebSocket | null = null;
+      const client = new VoiceWSClient(
+        {},
+        {
+          url: 'ws://localhost:8080/api/v1/voice/ws',
+          wsFactory: (url, protocols) => {
+            sock = new FakeWebSocket(url, protocols);
+            return sock as unknown as WebSocket;
+          },
+        }
+      );
+      const p = client.connect();
+      sock!.triggerOpen();
+      sock!.triggerMessage(
+        JSON.stringify({
+          v: 1,
+          type: 'session.ready',
+          session_id: 'vs_1',
+          epoch: 1,
+          audio: defaultAudioFormat(),
+          credit_window_frames: window,
+          idle_timeout_ms: 60000,
+          pending_count: 0,
+          reconciled: true,
+        })
+      );
+      await p;
+      sock!.sent = [];
+      return { client, sock: sock! };
+    }
+
+    it.each([
+      [1, 1],
+      [2, 1],
+      [3, 1],
+      [4, 2],
+      [5, 2],
+      [6, 3],
+      [8, 4],
+      [24, 4],
+      [64, 4],
+    ])('window %i acks every %i rendered frames and never stalls', async (window, batch) => {
+      const { client, sock } = await readyClient(window);
+      expect(client.ackBatchSize).toBe(batch);
+      // Render 3 windows of frames, as the Hub would while credit keeps flowing.
+      const total = window * 3;
+      for (let seq = 0; seq < total; seq++) client.ackPlayback('pb_1', 1, seq, 'progress', 1);
+      const acks = sock.sent.map((m) => JSON.parse(m as string));
+      expect(acks).toHaveLength(Math.floor(total / batch));
+      for (const ack of acks) expect(ack.credit_grant).toBe(batch);
+      // Credit returned never lags more than one batch behind frames rendered.
+      expect(acks[acks.length - 1].seq).toBeGreaterThanOrEqual(total - batch);
+    });
+
+    it('short tails below the batch threshold ack only rendered frames, terminal ack is immediate', async () => {
+      const { client, sock } = await readyClient(64);
+      client.ackPlayback('pb_1', 1, 0, 'progress', 1);
+      client.ackPlayback('pb_1', 1, 1, 'progress', 1);
+      expect(sock.sent).toHaveLength(0); // held: below batch, nothing rendered beyond seq 1
+      client.ackPlayback('pb_1', 1, 2, 'completed', 1);
+      expect(sock.sent).toHaveLength(1);
+      expect(JSON.parse(sock.sent[0] as string)).toMatchObject({
+        status: 'completed',
+        seq: 2,
+        credit_grant: 3,
+      });
+    });
+
+    it('interrupted acks are immediate and a fenced generation drops its pending grant', async () => {
+      const { client, sock } = await readyClient(64);
+      client.ackPlayback('pb_1', 1, 0, 'progress', 1);
+      client.fencePlaybackGeneration(2);
+      client.ackPlayback('pb_1', 2, 5, 'interrupted', 1);
+      expect(sock.sent).toHaveLength(1);
+      expect(JSON.parse(sock.sent[0] as string)).toMatchObject({
+        status: 'interrupted',
+        credit_grant: 1,
+      });
     });
   });
 

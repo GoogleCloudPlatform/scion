@@ -688,3 +688,31 @@ describe('VoiceDiagnosticsStore & protocol diag_v1', () => {
     expect(sanitizedMeter).not.toHaveProperty('deviceLabel');
   });
 });
+
+describe('playback buffering metrics in Copy diagnostics (content-free)', () => {
+  const metrics = {
+    gapCount: 2,
+    gapTotalMs: 420,
+    gapMaxMs: 300,
+    negotiatedWindow: 64,
+    ackBatchSize: 4,
+    minQueueDepthFrames: 12,
+    workletQueueDrops: 0,
+  };
+  const snap = new VoiceDiagnosticsStore().snapshot();
+
+  it('appends one measured line with no cause labels or RTT', () => {
+    const text = formatVoiceDiagnosticsText(snap, metrics);
+    expect(text).toContain(
+      'Playback (browser measured): gaps=2 gap_total=420ms gap_max=300ms window=64 ack_batch=4 min_queue=12 queue_drops=0'
+    );
+    expect(text).not.toMatch(/credit.?starved|network.?starved|rtt/i);
+  });
+
+  it('reports unobserved min queue depth as unknown and omits the line without metrics', () => {
+    expect(formatVoiceDiagnosticsText(snap, { ...metrics, minQueueDepthFrames: null })).toContain(
+      'min_queue=unknown'
+    );
+    expect(formatVoiceDiagnosticsText(snap)).not.toContain('Playback (browser measured)');
+  });
+});

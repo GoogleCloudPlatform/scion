@@ -429,14 +429,25 @@ export function classifyVoiceClose(
   }
 }
 
-const CREDIT_BATCH_THRESHOLD = 4;
+const MAX_CREDIT_BATCH = 4;
 
 /**
- * Requested playback credit window. Acks are batched every CREDIT_BATCH_THRESHOLD
- * rendered frames, so when an ack leaves the browser (window - batch) frames remain
- * queued: 8 frames (160 ms) at the Hub default of 12, 20 frames (400 ms) at 24.
+ * Progress-ack batch size for a negotiated credit window W: clamp(floor(W/2), 1, 4).
+ * A fixed batch of 4 never fires for W < 4 (the Hub stops sending after W frames and
+ * no progress ack frees credit), so small grants shrink the batch instead of deadlocking.
  */
-export const PREFERRED_CREDIT_WINDOW_FRAMES = 24;
+export function ackBatchSizeForWindow(window: number): number {
+  const w = Number.isFinite(window) ? Math.floor(window) : 0;
+  return Math.min(MAX_CREDIT_BATCH, Math.max(1, Math.floor(w / 2)));
+}
+
+/**
+ * Requested playback credit window. Acks are batched every
+ * ackBatchSizeForWindow(window) rendered frames, so when an ack leaves the browser
+ * (window - batch) frames remain queued: 8 frames (160 ms) at the Hub default of 12,
+ * 60 frames (1.2 s) at 64 (the Hub maximum). Playback still starts immediately.
+ */
+export const PREFERRED_CREDIT_WINDOW_FRAMES = 64;
 
 export class VoiceWSClient {
   private readonly callbacks: VoiceWSClientCallbacks;
@@ -527,6 +538,11 @@ export class VoiceWSClient {
 
   get audioFormat(): AudioFormat {
     return this.negotiatedAudio;
+  }
+
+  /** Rendered-frame count that triggers a progress ack at the negotiated window. */
+  get ackBatchSize(): number {
+    return ackBatchSizeForWindow(this.creditWindowFrames);
   }
 
   get creditWindow(): number {
@@ -888,7 +904,7 @@ export class VoiceWSClient {
 
     this.pendingCreditGrant += Math.max(0, creditDelta);
 
-    if (status === 'progress' && this.pendingCreditGrant < CREDIT_BATCH_THRESHOLD) {
+    if (status === 'progress' && this.pendingCreditGrant < this.ackBatchSize) {
       return true;
     }
 

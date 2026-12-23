@@ -36,7 +36,11 @@
 
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import type { VoiceController, VoiceControllerState } from '../../client/voice-controller.js';
+import type {
+  VoiceController,
+  VoiceControllerState,
+  VoicePlaybackMetrics,
+} from '../../client/voice-controller.js';
 import { onVoiceAccountTeardown } from '../../client/voice-controller.js';
 import {
   getVoiceDebugTranscriptController,
@@ -52,6 +56,7 @@ export interface ContentFreeVoiceDiagnostics {
   readonly micState: string;
   readonly connectionState: string;
   readonly midSpeechUnderruns: number;
+  readonly playbackMetrics?: VoicePlaybackMetrics | undefined;
   readonly inputMeter: unknown;
 }
 
@@ -64,13 +69,15 @@ export function buildContentFreeDiagnosticsJson(
   voiceState: Pick<
     VoiceControllerState,
     'micState' | 'connectionState' | 'midSpeechUnderruns' | 'inputMeter'
-  >
+  > &
+    Partial<Pick<VoiceControllerState, 'playbackMetrics'>>
 ): string {
   const payload: ContentFreeVoiceDiagnostics = {
     schema: 'voice_diag_content_free_v1',
     micState: voiceState.micState,
     connectionState: voiceState.connectionState,
     midSpeechUnderruns: voiceState.midSpeechUnderruns,
+    ...(voiceState.playbackMetrics ? { playbackMetrics: voiceState.playbackMetrics } : {}),
     inputMeter: voiceState.inputMeter,
   };
   return JSON.stringify(payload, null, 2);

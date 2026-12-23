@@ -194,6 +194,19 @@ export interface VoiceCatchupRecap {
   readonly audioSuppressed: boolean;
 }
 
+/** Content-free measured playback buffering metrics; integers (or null when unobserved) only. */
+export interface VoicePlaybackMetrics {
+  /** Counted mid-speech gaps (same value as midSpeechUnderruns). */
+  readonly gapCount: number;
+  readonly gapTotalMs: number;
+  readonly gapMaxMs: number;
+  readonly negotiatedWindow: number;
+  readonly ackBatchSize: number;
+  /** Lowest worklet queue depth seen after a frame rendered mid-stream; null if none yet. */
+  readonly minQueueDepthFrames: number | null;
+  readonly workletQueueDrops: number;
+}
+
 export interface VoiceControllerState {
   readonly micState: VoiceMicState;
   readonly connectionState: VoiceConnectionState;
@@ -225,6 +238,8 @@ export interface VoiceControllerState {
   readonly askUpdates: Readonly<Record<string, VoiceAskUpdateRecord>>;
   /** Integer count of mid-speech playback underruns (no audio or content). */
   readonly midSpeechUnderruns: number;
+  /** Content-free measured playback buffering metrics (integers only). */
+  readonly playbackMetrics: VoicePlaybackMetrics;
   /** Browser-local input meter; null unless a capture is active. Never sent off-device. */
   readonly inputMeter: VoiceInputMeterView | null;
   /** Hands-free listening phase (`idle` outside automatic turn detection). */
@@ -418,6 +433,12 @@ export class VoiceController {
 
   private globalListenersAttached = false;
   private midSpeechUnderruns = 0;
+  private gapTotalMs = 0;
+  private gapMaxMs = 0;
+  // True while a counted mid-speech underrun is waiting for audio to resume.
+  private openGapCounted = false;
+  private minQueueDepthFrames: number | null = null;
+  private workletQueueDrops = 0;
   // Generation of a cue whose playback.end(generated) arrived and whose queued audio
   // must keep draining if the next reply's playback.start follows immediately.
   private cueDrainGeneration = 0;
@@ -527,6 +548,12 @@ export class VoiceController {
       }
     );
     this.audioEngine.setUnderrunListener?.((generation) => this.handlePlaybackUnderrun(generation));
+    this.audioEngine.setGapListener?.((durationMs, generation) =>
+      this.handlePlaybackGap(durationMs, generation)
+    );
+    this.audioEngine.setQueueDropListener?.((total) => {
+      this.workletQueueDrops = total;
+    });
     this.diagnosticsStore.setActivationMode(this.isAutoTurnMode() ? 'hands_free' : 'manual');
     this.attachGlobalListeners();
   }
@@ -537,6 +564,23 @@ export class VoiceController {
    */
   get midSpeechUnderrunCount(): number {
     return this.midSpeechUnderruns;
+  }
+
+  /**
+   * Measured playback buffering metrics (content-free integers). Credit-starved vs
+   * network-starved causes are deliberately not derived: the browser cannot know the
+   * Hub's last-sent seq and the next frame may already be in flight.
+   */
+  playbackMetricsSnapshot(): VoicePlaybackMetrics {
+    return {
+      gapCount: this.midSpeechUnderruns,
+      gapTotalMs: this.gapTotalMs,
+      gapMaxMs: this.gapMaxMs,
+      negotiatedWindow: this.wsClient.creditWindow,
+      ackBatchSize: this.wsClient.ackBatchSize,
+      minQueueDepthFrames: this.minQueueDepthFrames,
+      workletQueueDrops: this.workletQueueDrops,
+    };
   }
 
   getState(): VoiceControllerState {
@@ -562,6 +606,7 @@ export class VoiceController {
       epoch: this.wsClient.currentEpoch,
       playbackActive: this.playbackActive,
       midSpeechUnderruns: this.midSpeechUnderruns,
+      playbackMetrics: this.playbackMetricsSnapshot(),
       inputMeter: this.inputMeterView,
       turnPhase: this.currentTurnPhase(),
       pendingTurns: this.pendingTurnCount(),
@@ -2720,6 +2765,7 @@ export class VoiceController {
     this.committedSeq = msg.start_seq - 1;
     this.bufferedSeq = msg.start_seq - 1;
     this.playbackEndReceived = false;
+    this.openGapCounted = false;
     this.playbackLastSentSeq = -1;
     this.playbackActive = true;
     this.playbackFirstFrameRecorded = false;
@@ -2757,7 +2803,8 @@ export class VoiceController {
         frame.sequence,
         frame.payload,
         this.wsClient.audioFormat,
-        (renderedGen, renderedSeq) => this.handleFrameRendered(playbackId, renderedGen, renderedSeq)
+        (renderedGen, renderedSeq, queueDepth) =>
+          this.handleFrameRendered(playbackId, renderedGen, renderedSeq, queueDepth)
       );
     } catch {
       this.handlePlaybackEnqueueRejected(playbackId, generation);
@@ -2838,13 +2885,26 @@ export class VoiceController {
     }
   }
 
-  private handleFrameRendered(playbackId: string, generation: number, seq: number): void {
+  private handleFrameRendered(
+    playbackId: string,
+    generation: number,
+    seq: number,
+    queueDepth?: number
+  ): void {
     if (
       !this.playbackActive ||
       playbackId !== this.activePlaybackId ||
       generation < this.activePlaybackGeneration
     ) {
       return;
+    }
+    // Cushion actually achieved while the Hub is still streaming; the natural drain
+    // after end-of-stream is excluded so the minimum stays meaningful.
+    if (queueDepth !== undefined && !this.playbackEndReceived) {
+      this.minQueueDepthFrames =
+        this.minQueueDepthFrames === null
+          ? queueDepth
+          : Math.min(this.minQueueDepthFrames, queueDepth);
     }
     if (this.activePlaybackKind === 'reply' && !this.activePlaybackFirstFrameAccepted) {
       if (this.settleCardPlayPlayingFromReplyStream()) {
@@ -2873,6 +2933,19 @@ export class VoiceController {
     if (generation !== undefined && generation !== this.activePlaybackGeneration) return;
     if (this.playbackEndReceived && this.committedSeq >= this.playbackLastSentSeq) return;
     this.midSpeechUnderruns++;
+    this.openGapCounted = true;
+    this.notify();
+  }
+
+  /** Audio resumed after an underrun; records the measured silent duration of counted gaps. */
+  private handlePlaybackGap(durationMs: number, generation?: number): void {
+    if (!this.openGapCounted) return;
+    this.openGapCounted = false;
+    if (!this.playbackActive) return;
+    if (generation !== undefined && generation !== this.activePlaybackGeneration) return;
+    const ms = Math.max(0, Math.round(durationMs));
+    this.gapTotalMs += ms;
+    if (ms > this.gapMaxMs) this.gapMaxMs = ms;
     this.notify();
   }
 

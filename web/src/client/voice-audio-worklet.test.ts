@@ -16,7 +16,14 @@
 
 import { beforeAll, describe, expect, it } from 'vitest';
 
-type Posted = { type: string; generation?: number; seq?: number };
+type Posted = {
+  type: string;
+  generation?: number;
+  seq?: number;
+  queueDepth?: number;
+  durationMs?: number;
+  total?: number;
+};
 interface PlaybackProcessor {
   port: { onmessage: ((e: MessageEvent) => void) | null; posted: Posted[] };
   process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean;
@@ -104,6 +111,92 @@ describe('scion-voice-playback underrun signal', () => {
     sendFrame(p, 1, 0);
     render(p, 10);
     expect(underruns(p)[0]).toEqual({ type: 'underrun', generation: 1 });
+  });
+});
+
+describe('scion-voice-playback full-window flush and metrics', () => {
+  const FULL_WINDOW = 64;
+
+  function renderOut(p: PlaybackProcessor, quanta: number): Float32Array {
+    const all = new Float32Array(quanta * QUANTUM);
+    for (let i = 0; i < quanta; i++) {
+      const out = new Float32Array(QUANTUM);
+      p.process([], [[out]]);
+      all.set(out, i * QUANTUM);
+    }
+    return all;
+  }
+
+  it('a flush with a full 64-frame queue silences the very next render quantum', () => {
+    const p = new PlaybackCtor();
+    for (let seq = 0; seq < FULL_WINDOW; seq++) sendFrame(p, 1, seq);
+    expect(renderOut(p, 2).some((v) => v !== 0)).toBe(true);
+    const renderedBefore = p.port.posted.filter((m) => m.type === 'rendered').length;
+    p.port.onmessage?.({ data: { type: 'flush', minGeneration: 2 } } as MessageEvent);
+    const after = renderOut(p, 40);
+    expect(after.every((v) => v === 0)).toBe(true);
+    expect(p.port.posted.filter((m) => m.type === 'rendered')).toHaveLength(renderedBefore);
+    expect(underruns(p)).toHaveLength(0);
+  });
+
+  it('plays zero stale frames that arrive after a flush, but plays the new generation', () => {
+    const p = new PlaybackCtor();
+    for (let seq = 0; seq < FULL_WINDOW; seq++) sendFrame(p, 1, seq);
+    renderOut(p, 1);
+    p.port.onmessage?.({ data: { type: 'flush', minGeneration: 2 } } as MessageEvent);
+    for (let seq = 10; seq < 30; seq++) sendFrame(p, 1, seq); // in-flight stale gen-1 frames
+    const stale = renderOut(p, 40);
+    expect(stale.every((v) => v === 0)).toBe(true);
+    expect(p.port.posted.filter((m) => m.type === 'rendered' && m.seq! >= 10)).toHaveLength(0);
+    sendFrame(p, 2, 0);
+    expect(renderOut(p, 4).some((v) => v !== 0)).toBe(true);
+  });
+
+  it('reports remaining queue depth on each rendered frame', () => {
+    const p = new PlaybackCtor();
+    for (let seq = 0; seq < 5; seq++) sendFrame(p, 1, seq);
+    render(p, 40);
+    expect(p.port.posted.filter((m) => m.type === 'rendered').map((m) => m.queueDepth)).toEqual([
+      4, 3, 2, 1, 0,
+    ]);
+  });
+
+  it('counts overflow drops of the 128-frame cap and reports a cumulative total', () => {
+    const p = new PlaybackCtor();
+    for (let seq = 0; seq < 130; seq++) sendFrame(p, 1, seq);
+    expect(p.port.posted.filter((m) => m.type === 'drop').map((m) => m.total)).toEqual([1, 2]);
+  });
+
+  it('64 immediate frames overflow nothing', () => {
+    const p = new PlaybackCtor();
+    for (let seq = 0; seq < FULL_WINDOW; seq++) sendFrame(p, 1, seq);
+    expect(p.port.posted.filter((m) => m.type === 'drop')).toHaveLength(0);
+  });
+
+  it('posts the measured silent duration once audio resumes after an underrun', () => {
+    const p = new PlaybackCtor();
+    sendFrame(p, 1, 0);
+    render(p, 8); // frame = 480 samples; underrun inside quantum 4
+    const gapQuanta = 10;
+    render(p, gapQuanta);
+    sendFrame(p, 1, 1);
+    render(p, 1);
+    const gaps = p.port.posted.filter((m) => m.type === 'gap');
+    expect(gaps).toHaveLength(1);
+    // 480-sample frame ends 32 samples into the 4th quantum, then 4 + 10 fully silent quanta.
+    const silentSamples = 4 * QUANTUM - FRAME_SAMPLES + (4 + gapQuanta) * QUANTUM;
+    expect(gaps[0].durationMs).toBe(Math.round((silentSamples / 24000) * 1000));
+    expect(gaps[0].generation).toBe(1);
+  });
+
+  it('a flush discards an open gap and a normal end never reports one', () => {
+    const p = new PlaybackCtor();
+    sendFrame(p, 1, 0);
+    render(p, 10);
+    p.port.onmessage?.({ data: { type: 'flush', minGeneration: 2 } } as MessageEvent);
+    sendFrame(p, 2, 0);
+    render(p, 3);
+    expect(p.port.posted.filter((m) => m.type === 'gap')).toHaveLength(0);
   });
 });
 
