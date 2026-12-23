@@ -1006,7 +1006,8 @@ func TestDelegateSource_AuthzAndNonEnumeration(t *testing.T) {
 		Slug:        "src-designer",
 		Name:        "Source Designer",
 		ProjectID:   projA.ID,
-		MessageMode: store.MessageModeDirect,
+		OwnerID:     alice.ID,
+		MessageMode: store.MessageModeProject,
 	}
 	require.NoError(t, s.CreateAgent(ctx, agentA))
 
