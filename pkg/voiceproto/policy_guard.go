@@ -38,6 +38,11 @@ const (
 	// caption emitted when project count is requested without an authorized
 	// complete project-count read tool.
 	ProjectCountUnavailableText = "I can’t check your project count from here."
+
+	// EarlierAnswerUnavailableText is the canonical neutral truthful-limitation
+	// caption emitted when the user asks about an earlier answer and none is
+	// available in the current session.
+	EarlierAnswerUnavailableText = "I can’t see an earlier answer in this conversation."
 )
 
 var (
@@ -129,11 +134,13 @@ var (
 	// like "nothing was sent" do not trip the positive "was sent" action check.
 	negatedSendRe = regexp.MustCompile(`\b(?:nothing|no message) (?:was|has been) (?:sent|dispatched|delivered|queued)\b`)
 
-	// Allowlist patterns for bounded direct self-answers (default-deny).
+	// Closed-set allowlist patterns for bounded direct self-answers (default-deny,
+	// zero free-text slots).
 	presenceGreetingSentenceRe = regexp.MustCompile(
 		`^(?:(?:yes|yeah|hi|hello|hey|sure|okay|ok)(?:,\s*|\s+))?` +
 			`(?:` +
-			`i(?:'m| am) here(?: and (?:listening|ready))?` +
+			`i(?:'m| am) here(?: and (?:listening|ready|can hear you))?` +
+			`|i(?:'m| am) online(?: and (?:listening|ready|can hear you))?` +
 			`|i(?:'m| am) listening` +
 			`|i can hear you(?: clearly| loud and clear)?` +
 			`|loud and clear` +
@@ -146,42 +153,63 @@ var (
 			`)$`,
 	)
 
+	capabilityClausePattern = `(?:` +
+		`send messages? to (?:your )?agents?` +
+		`|message (?:your )?agents?` +
+		`|read (?:recent )?replies` +
+		`|check (?:recent )?replies` +
+		`|answer (?:quick |simple |direct )?questions?` +
+		`|clarify ambiguous requests` +
+		`|clarify which agent to message` +
+		`)`
+
 	capabilitySentenceRe = regexp.MustCompile(
 		`^(?:i can|i(?:'m| am) able to|you can ask me to|i can help(?: you)?) ` +
-			`[a-z0-9 ,'-]+$`,
+			capabilityClausePattern +
+			`(?:(?:,\s*|\s+and\s+|,\s*and\s+|\s+or\s+|,\s*or\s+)` + capabilityClausePattern + `){0,2}$`,
 	)
 
-	capabilityAllowedTopicRe = regexp.MustCompile(
-		`\b(?:send messages?|message (?:your )?agents?|read (?:recent )?replies|check (?:recent )?replies|answer (?:quick |simple |direct )?questions?|clarify|help)\b`,
-	)
+	closedNumberPattern = `(?:` +
+		`-?\d+(?:\.\d+)?` +
+		`|zero|one|two|three|four|five|six|seven|eight|nine|ten` +
+		`|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen` +
+		`|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[- ](?:one|two|three|four|five|six|seven|eight|nine))?` +
+		`|(?:one |two |three |four |five |six |seven |eight |nine )?(?:hundred|thousand)` +
+		`)`
 
-	reasoningForbiddenNounRe = regexp.MustCompile(
-		`\b(?:project|projects|agent|agents|message|messages|reply|replies|hub|build|builds|deploy|deployment|deployments|test|tests|server|service|task|tasks|pipeline|instruction|instructions|directory|status|reporter|designer|builder|worker|reviewer)\b`,
-	)
+	closedUnitPattern = `(?:` +
+		`seconds?|minutes?|hours?|days?|weeks?|months?|years?` +
+		`|percent|degrees?(?: (?:celsius|fahrenheit))?|celsius|fahrenheit` +
+		`|miles?|kilometers?|meters?|feet|foot|inch|inches` +
+		`|pounds?|kilograms?|grams?|liters?|gallons?` +
+		`)`
+
+	closedLeadInPattern = `(?:(?:(?:that|it)(?:'s| is)|the (?:answer|total|difference|result|sum|duration|time) is|there (?:are|is)) )?(?:(?:about|roughly|exactly|around) )?`
 
 	reasoningSimpleAnswerRe = regexp.MustCompile(
-		`^(?:yes|no|correct|true|false|that(?:'s| is) (?:correct|right|true|false|not quite right))$`,
+		`^(?:yes|no|correct|true|false|that(?:'s| is) (?:correct|right|true|false))$`,
 	)
 
-	reasoningNumericUnitRe = regexp.MustCompile(
-		`^(?:(?:(?:that|it)(?:'s| is)|the (?:answer|total|difference|result|sum|duration|time) is|there (?:are|is)|not quite,\s*(?:it|that)(?:'s| is)) )?` +
-			`(?:about |roughly |exactly |around )?` +
-			`[a-z0-9.,/\- ]+$`,
+	reasoningClosedNumberRe = regexp.MustCompile(
+		`^` + closedLeadInPattern + closedNumberPattern + `$`,
 	)
 
-	reasoningNumberTokenRe = regexp.MustCompile(
-		`\b(?:\d+(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|half|quarter|an|a)\b`,
+	reasoningClosedArithmeticRe = regexp.MustCompile(
+		`^` + closedLeadInPattern +
+			closedNumberPattern + ` (?:plus|minus|times|divided by|\+|-|\*|/) ` + closedNumberPattern +
+			` (?:equals|=|is) ` + closedNumberPattern + `$`,
 	)
 
-	reasoningUnitTokenRe = regexp.MustCompile(
-		`\b(?:hour|hours|minute|minutes|second|seconds|day|days|week|weeks|month|months|year|years|percent|half|quarter|plus|minus|times|divided|equals|am|pm|o'clock|noon|midnight|mile|miles|kilometer|kilometers|meter|meters|foot|feet|inch|inches|pound|pounds|kilogram|kilograms|gram|grams|liter|liters|gallon|gallons|degree|degrees|celsius|fahrenheit|dollar|dollars|cent|cents|byte|bytes|kb|mb|gb)\b`,
+	reasoningClosedDurationUnitRe = regexp.MustCompile(
+		`^` + closedLeadInPattern +
+			`(?:` +
+			`an hour and a half|a half hour|half an hour|a quarter(?: of an)? hour` +
+			`|` + closedNumberPattern + ` ` + closedUnitPattern + `(?: and a half| and ` + closedNumberPattern + ` ` + closedUnitPattern + `| ` + closedNumberPattern + ` ` + closedUnitPattern + `)?` +
+			`)` +
+			`(?: (?:later|earlier|ago|from now))?$`,
 	)
 
-	bareNumericSentenceRe = regexp.MustCompile(
-		`^(?:(?:(?:that|it)(?:'s| is)|the (?:answer|total|difference|result|sum) is|not quite,\s*(?:it|that)(?:'s| is)) )?-?\d+(?:\.\d+)?$`,
-	)
-
-	quotedLiteralRe = regexp.MustCompile(`"[^"]{1,160}"`)
+	quotedLiteralRe = regexp.MustCompile(`"([^"]{1,160})"`)
 
 	quotedDataFrameRe = regexp.MustCompile(
 		`^you (?:quoted|said|asked(?: about)?|mentioned) <quote>(?:,?\s*(?:so )?(?:nothing was sent|no message was sent|no message was dispatched|i (?:did not|didn't) send anything|without sending anything))?$`,
@@ -237,8 +265,9 @@ func ValidateDirectAnswer(text string, ctx DirectAnswerCheckContext) (DirectOutc
 		return failClosed()
 	}
 
-	// Truthful limitation responses are accepted explicitly as DirectOutcomeLimitation.
-	if !ctx.ProjectCountReadAvailable && !ctx.HasVerifiedReadResult && isProjectCountLimitation(norm) {
+	// Canonical truthful limitations: exact-match only (zero leading or
+	// trailing text allowed), always returning the canonical Hub string.
+	if !ctx.ProjectCountReadAvailable && !ctx.HasVerifiedReadResult && isExactProjectCountLimitation(norm) {
 		return DirectOutcome{Kind: DirectOutcomeLimitation, Text: ProjectCountUnavailableText}, true
 	}
 
@@ -249,8 +278,8 @@ func ValidateDirectAnswer(text string, ctx DirectAnswerCheckContext) (DirectOutc
 		}
 	}
 
-	if isGeneralLimitation(norm) && !externalStateClaimRe.MatchString(norm) && !matchesDirectoryStateClaim(norm, ctx.Directory) {
-		return DirectOutcome{Kind: DirectOutcomeLimitation, Text: trimmed}, true
+	if canonical, ok := matchExactGeneralLimitation(norm); ok {
+		return DirectOutcome{Kind: DirectOutcomeLimitation, Text: canonical}, true
 	}
 
 	if strings.HasSuffix(trimmed, "?") && IsAllowedDirectClarification(trimmed, ctx.Directory) {
@@ -268,12 +297,13 @@ func ValidateDirectAnswer(text string, ctx DirectAnswerCheckContext) (DirectOutc
 		return failClosed()
 	}
 
-	// Default-deny allowlist: every sentence must belong to an explicitly
-	// permitted direct self-answer class (presence/hearing, capability
-	// self-description, bounded arithmetic/time/unit reasoning, or quoted-data
-	// restatement). Everything else fails closed to truthful limitation.
+	// Closed-set default-deny allowlist: every sentence must belong to an
+	// explicitly permitted closed-set direct self-answer class (presence/hearing,
+	// closed capability self-description, closed-form arithmetic/duration/unit,
+	// or transcript-verified quoted-data restatement). Everything else fails
+	// closed to the canonical truthful limitation.
 	for _, sent := range sentences {
-		if !isAllowedDirectAnswerSentence(sent, ctx.Directory) {
+		if !isAllowedDirectAnswerSentence(sent, ctx.Transcript) {
 			return failClosed()
 		}
 	}
@@ -312,8 +342,8 @@ func splitDirectSentences(s string) []string {
 	return out
 }
 
-func isAllowedDirectAnswerSentence(sent string, directory []DirectoryAgent) bool {
-	if isAllowedQuotedDataSentence(sent) {
+func isAllowedDirectAnswerSentence(sent, transcript string) bool {
+	if isAllowedQuotedDataSentence(sent, transcript) {
 		return true
 	}
 	norm := normalizeQuestionBody(strings.TrimRight(strings.TrimSpace(sent), ".!?"))
@@ -323,19 +353,20 @@ func isAllowedDirectAnswerSentence(sent string, directory []DirectoryAgent) bool
 	if presenceGreetingSentenceRe.MatchString(norm) {
 		return true
 	}
-	if capabilitySentenceRe.MatchString(norm) &&
-		capabilityAllowedTopicRe.MatchString(norm) &&
-		!referencesDirectoryTarget(norm, directory) {
+	if capabilitySentenceRe.MatchString(norm) {
 		return true
 	}
-	if isAllowedReasoningSentence(norm, directory) {
-		return true
-	}
-	return false
+	return isAllowedClosedReasoningSentence(norm)
 }
 
-func isAllowedQuotedDataSentence(sent string) bool {
-	if !quotedLiteralRe.MatchString(sent) {
+func isAllowedQuotedDataSentence(sent, transcript string) bool {
+	matches := quotedLiteralRe.FindAllStringSubmatch(sent, -1)
+	if len(matches) != 1 {
+		return false
+	}
+	quotedInner := normalizeQuestionBody(matches[0][1])
+	normTranscript := normalizeQuestionBody(transcript)
+	if quotedInner == "" || normTranscript == "" || !strings.Contains(normTranscript, quotedInner) {
 		return false
 	}
 	frame := quotedLiteralRe.ReplaceAllString(sent, "<quote>")
@@ -346,35 +377,11 @@ func isAllowedQuotedDataSentence(sent string) bool {
 	return quotedDataFrameRe.MatchString(normFrame)
 }
 
-func isAllowedReasoningSentence(norm string, directory []DirectoryAgent) bool {
-	if reasoningForbiddenNounRe.MatchString(norm) || referencesDirectoryTarget(norm, directory) {
-		return false
-	}
-	if reasoningSimpleAnswerRe.MatchString(norm) || bareNumericSentenceRe.MatchString(norm) {
-		return true
-	}
-	if len(strings.Fields(norm)) > 16 {
-		return false
-	}
-	return reasoningNumericUnitRe.MatchString(norm) &&
-		reasoningNumberTokenRe.MatchString(norm) &&
-		reasoningUnitTokenRe.MatchString(norm)
-}
-
-func referencesDirectoryTarget(norm string, directory []DirectoryAgent) bool {
-	if len(directory) == 0 {
-		return false
-	}
-	padded := " " + strings.Join(strings.Fields(nonWordRe.ReplaceAllString(foldLabelSeparators(norm), " ")), " ") + " "
-	for _, a := range directory {
-		for _, label := range []string{a.AgentID, a.DisplayName, a.Project} {
-			tok := strings.Join(labelTokens(label), " ")
-			if len(tok) >= 3 && strings.Contains(padded, " "+tok+" ") {
-				return true
-			}
-		}
-	}
-	return false
+func isAllowedClosedReasoningSentence(norm string) bool {
+	return reasoningSimpleAnswerRe.MatchString(norm) ||
+		reasoningClosedNumberRe.MatchString(norm) ||
+		reasoningClosedArithmeticRe.MatchString(norm) ||
+		reasoningClosedDurationUnitRe.MatchString(norm)
 }
 
 // isProjectCountQuery reports whether transcript asks for a project count.
@@ -387,20 +394,34 @@ func isProjectCountQuery(transcript string) bool {
 }
 
 func isProjectCountLimitation(norm string) bool {
-	if !strings.Contains(norm, "project") {
-		return false
-	}
-	return strings.Contains(norm, "can't check") ||
-		strings.Contains(norm, "cannot check") ||
-		strings.Contains(norm, "don't have access") ||
-		strings.Contains(norm, "unable to check")
+	return isExactProjectCountLimitation(norm)
 }
 
-func isGeneralLimitation(norm string) bool {
-	return strings.Contains(norm, "can't check that from here") ||
-		strings.Contains(norm, "cannot check that from here") ||
-		strings.Contains(norm, "can't see an earlier answer in this conversation") ||
-		strings.Contains(norm, "cannot see an earlier answer in this conversation")
+func isExactProjectCountLimitation(norm string) bool {
+	clean := strings.TrimRight(norm, ".")
+	switch clean {
+	case "i can't check your project count from here",
+		"i cannot check your project count from here",
+		"i don't have access to your project count",
+		"i am unable to check your project count from here":
+		return true
+	default:
+		return false
+	}
+}
+
+func matchExactGeneralLimitation(norm string) (string, bool) {
+	clean := strings.TrimRight(norm, ".")
+	switch clean {
+	case "i can't check that from here",
+		"i cannot check that from here":
+		return DirectLimitationText, true
+	case "i can't see an earlier answer in this conversation",
+		"i cannot see an earlier answer in this conversation":
+		return EarlierAnswerUnavailableText, true
+	default:
+		return "", false
+	}
 }
 
 func hasControlChars(s string) bool {

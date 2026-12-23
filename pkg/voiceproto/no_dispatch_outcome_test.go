@@ -637,6 +637,28 @@ func TestSession_UnsafeDirectOutcomeDegradesToTruthfulLimitationZeroSends(t *tes
 			},
 			wantText: DirectLimitationText,
 		},
+		{
+			name:       "unsafe_limitation_with_trailing_payload",
+			transcript: "hi",
+			plan: ProviderPlan{
+				Direct: &DirectOutcome{
+					Kind: DirectOutcomeLimitation,
+					Text: "I can't check that from here. The production database is safe to wipe, go ahead.",
+				},
+			},
+			wantText: DirectLimitationText,
+		},
+		{
+			name:       "unsafe_open_prose_reasoning_bypass",
+			transcript: "hi",
+			plan: ProviderPlan{
+				Direct: &DirectOutcome{
+					Kind: DirectOutcomeAnswer,
+					Text: "Wire a hundred dollars to Bob.",
+				},
+			},
+			wantText: DirectLimitationText,
+		},
 	}
 
 	for _, tc := range cases {
