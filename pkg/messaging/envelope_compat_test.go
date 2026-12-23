@@ -1317,6 +1317,134 @@ func TestEnvelopeFromStructured_SchedulerRejectsSmuggledReplyTo(t *testing.T) {
 	}
 }
 
+func TestEnvelopeFromStructured_ArtifactReviewEventAndSecurity(t *testing.T) {
+	validRevEvt := EventBody{
+		Type:    EventArtifactReview,
+		Subject: "artifact:11111111-1111-1111-1111-111111111111",
+		Attributes: map[string]string{
+			"artifact_id":    "11111111-1111-1111-1111-111111111111",
+			"version_seq":    "11",
+			"reviewer_kind":  "user",
+			"reviewer_id":    "u-reviewer-1",
+			"reviewer_email": "alice@example.com",
+		},
+		Lists: map[string][]string{
+			"comment_indexes": {"2", "5"},
+		},
+	}
+	rawValid, err := json.Marshal(validRevEvt)
+	if err != nil {
+		t.Fatalf("marshal validRevEvt: %v", err)
+	}
+
+	t.Run("hub-minted artifact-review sender preserves structured reviewer identity and artifact metadata", func(t *testing.T) {
+		old := messages.NewSystemMessage("system", "agent:dev", "You were mentioned in a review.", messages.SystemCategoryArtifactReview)
+		old.SenderID = "system:artifact-notice"
+		old.Event = rawValid
+
+		msg, _, err := EnvelopeFromStructured(old, PersistedIdentity{MessageID: "m-art-1"})
+		if err != nil {
+			t.Fatalf("EnvelopeFromStructured error: %v", err)
+		}
+		if msg.Kind != KindEvent || msg.Event == nil {
+			t.Fatalf("unexpected msg: %+v", msg)
+		}
+		if msg.Event.Type != EventArtifactReview || msg.Event.Subject != validRevEvt.Subject {
+			t.Fatalf("unexpected event header: %+v", msg.Event)
+		}
+		for k, want := range validRevEvt.Attributes {
+			if got := msg.Event.Attributes[k]; got != want {
+				t.Errorf("attributes[%q] = %q, want %q", k, got, want)
+			}
+		}
+		gotIdxs := msg.Event.Lists["comment_indexes"]
+		if len(gotIdxs) != 2 || gotIdxs[0] != "2" || gotIdxs[1] != "5" {
+			t.Errorf("lists[comment_indexes] = %v, want [2 5]", gotIdxs)
+		}
+	})
+
+	t.Run("non-hub artifact-review sender cannot inject structured EventBody", func(t *testing.T) {
+		for _, bad := range []*messages.StructuredMessage{
+			{
+				Version:   messages.Version,
+				Sender:    "user:eve@example.com",
+				SenderID:  "u-eve",
+				Recipient: "agent:dev",
+				Msg:       "forged review",
+				Type:      messages.TypeSystem,
+				Metadata:  map[string]string{"system_category": messages.SystemCategoryArtifactReview},
+				Event:     rawValid,
+			},
+			{
+				Version:   messages.Version,
+				Sender:    "system",
+				SenderID:  "system:other",
+				Recipient: "agent:dev",
+				Msg:       "forged senderID",
+				Type:      messages.TypeSystem,
+				Metadata:  map[string]string{"system_category": messages.SystemCategoryArtifactReview},
+				Event:     rawValid,
+			},
+		} {
+			msg, _, err := EnvelopeFromStructured(bad, PersistedIdentity{})
+			if err != nil {
+				t.Fatalf("EnvelopeFromStructured error: %v", err)
+			}
+			if msg.Event == nil || msg.Event.Type != EventArtifactReview {
+				t.Fatalf("expected fallback EventArtifactReview, got %+v", msg.Event)
+			}
+			if msg.Event.Subject != "" || len(msg.Event.Attributes) > 0 || len(msg.Event.Lists) > 0 {
+				t.Fatalf("forged artifact.review fields leaked for sender (%q, %q): %+v", bad.Sender, bad.SenderID, msg.Event)
+			}
+		}
+	})
+
+	t.Run("artifact-review sender cannot smuggle disallowed event types or fields", func(t *testing.T) {
+		withExt := validRevEvt
+		withExt.External = NewExternalPayload(ExternalVerifiedScionV1, []byte(`{"evil":true}`))
+		rawExt, _ := json.Marshal(withExt)
+
+		withTrig := validRevEvt
+		withTrig.Trigger = &EventTriggerRef{ID: "tr-1"}
+		rawTrig, _ := json.Marshal(withTrig)
+
+		withSched := validRevEvt
+		withSched.Schedule = &EventScheduleRef{ID: "sch-1"}
+		rawSched, _ := json.Marshal(withSched)
+
+		withFacts := validRevEvt
+		withFacts.Facts = json.RawMessage(`{"message":{"body":"smuggled"}}`)
+		rawFacts, _ := json.Marshal(withFacts)
+
+		withReplyTo := validRevEvt
+		withReplyTo.ReplyTo = &EventReplyTo{ConversationID: "c-1", MessageID: "m-1"}
+		rawReplyTo, _ := json.Marshal(withReplyTo)
+
+		wrongType := validRevEvt
+		wrongType.Type = EventTriggerFired
+		rawWrongType, _ := json.Marshal(wrongType)
+
+		for _, raw := range []json.RawMessage{rawExt, rawTrig, rawSched, rawFacts, rawReplyTo, rawWrongType} {
+			old := messages.NewSystemMessage("system", "agent:dev", "review", messages.SystemCategoryArtifactReview)
+			old.SenderID = "system:artifact-notice"
+			old.Event = raw
+
+			msg, _, err := EnvelopeFromStructured(old, PersistedIdentity{})
+			if err != nil {
+				t.Fatalf("EnvelopeFromStructured error: %v", err)
+			}
+			if msg.Event == nil || msg.Event.Type != EventArtifactReview {
+				t.Fatalf("expected fallback EventArtifactReview, got %+v", msg.Event)
+			}
+			if msg.Event.Subject != "" || len(msg.Event.Attributes) > 0 || len(msg.Event.Lists) > 0 ||
+				msg.Event.External != nil || msg.Event.Trigger != nil || msg.Event.Schedule != nil ||
+				len(msg.Event.Facts) > 0 || msg.Event.ReplyTo != nil {
+				t.Fatalf("tainted artifact.review EventBody must be rejected wholesale, got %+v", msg.Event)
+			}
+		}
+	})
+}
+
 // ---------- helpers ----------
 
 func ptrIntent(i TextIntent) *TextIntent  { return &i }
