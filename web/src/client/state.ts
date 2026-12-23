@@ -543,6 +543,7 @@ export type StateEventType =
   | 'chat-send-progress'
   | 'decision-updated'
   | 'message-action-updated'
+  | 'voice-memory-updated'
   | 'agent-created';
 
 /**
@@ -922,14 +923,10 @@ export class StateManager extends EventTarget {
       (scope.type === 'chat' ? scope.userId : '') ||
       (scope.type === 'profile' ? scope.userId || '' : '');
     if (userId) {
-      const own = `user.${userId}.chat.>`;
-      if (!subs.includes(own)) subs.push(own);
-      const ownNotifications = `user.${userId}.notification`;
-      if (!subs.includes(ownNotifications)) subs.push(ownNotifications);
-      const ownInbox = `user.${userId}.inbox`;
-      if (!subs.includes(ownInbox)) subs.push(ownInbox);
-      const ownProgress = `user.${userId}.send-progress`;
-      if (!subs.includes(ownProgress)) subs.push(ownProgress);
+      for (const s of ['chat.>', 'notification', 'inbox', 'send-progress', 'voice.memory']) {
+        const sub = `user.${userId}.${s}`;
+        if (!subs.includes(sub)) subs.push(sub);
+      }
     }
     return subs;
   }
@@ -983,6 +980,17 @@ export class StateManager extends EventTarget {
     // User-scoped inbox invalidation hints: user.{userId}.inbox.
     if (parts[0] === 'user' && parts.length === 3 && parts[2] === 'inbox') {
       this.notifyWithData('inbox-changed', data);
+      return;
+    }
+
+    // User-scoped voice memory invalidation hints: user.{userId}.voice.memory.
+    if (
+      parts[0] === 'user' &&
+      parts.length === 4 &&
+      parts[2] === 'voice' &&
+      parts[3] === 'memory'
+    ) {
+      this.notifyWithData('voice-memory-updated', data);
       return;
     }
 
