@@ -29,6 +29,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { apiFetch } from '../../client/api.js';
 import { MAX_DRAFT_BODY_BYTES, utf8ByteLength } from '../../client/voice-protocol.js';
 import type { VoiceComposerMachineState } from '../../client/voice-draft-reducer.js';
+import { formatNumber } from '../../utils/format-number.js';
 
 export interface ComposerAgentOption {
   readonly id: string;
@@ -421,7 +422,7 @@ export class ScionVoiceBlankComposer extends LitElement {
     }
     const bytes = utf8ByteLength(body);
     if (bytes > MAX_DRAFT_BODY_BYTES) {
-      this.validationNotice = `Message exceeds the ${MAX_DRAFT_BODY_BYTES.toLocaleString()}-byte limit (${bytes.toLocaleString()} / ${MAX_DRAFT_BODY_BYTES.toLocaleString()} bytes). Shorten the message before sending.`;
+      this.validationNotice = `Message exceeds the ${formatNumber(MAX_DRAFT_BODY_BYTES)}-byte limit (${formatNumber(bytes)} / ${formatNumber(MAX_DRAFT_BODY_BYTES)} bytes). Shorten the message before sending.`;
       return;
     }
     this.validationNotice = '';
@@ -540,9 +541,11 @@ export class ScionVoiceBlankComposer extends LitElement {
                   <option value="" ?selected=${this.selectedAgentId === ''}>
                     ${this.agentsState === 'loading'
                       ? 'Loading authorized agents…'
-                      : this.agents.length === 0 && this.agentsState === 'ready'
-                        ? 'No authorized agents available'
-                        : 'Choose an authorized agent…'}
+                      : this.agentsState === 'error'
+                        ? "Couldn't load authorized agents"
+                        : this.agents.length === 0 && this.agentsState === 'ready'
+                          ? 'No authorized agents available'
+                          : 'Choose an authorized agent…'}
                   </option>
                   ${this.agents.map(
                     (agent) => html`
@@ -590,7 +593,7 @@ export class ScionVoiceBlankComposer extends LitElement {
                     data-composer-byte-count
                     data-over-limit=${overLimit ? 'true' : 'false'}
                   >
-                    ${bytes.toLocaleString()} / ${MAX_DRAFT_BODY_BYTES.toLocaleString()} bytes
+                    ${formatNumber(bytes)} / ${formatNumber(MAX_DRAFT_BODY_BYTES)} bytes
                   </span>
                   ${selected
                     ? html`
@@ -605,8 +608,8 @@ export class ScionVoiceBlankComposer extends LitElement {
               ${overLimit
                 ? html`
                     <p class="composer-notice" data-tone="danger" role="alert" data-composer-error>
-                      Message exceeds the ${MAX_DRAFT_BODY_BYTES.toLocaleString()}-byte limit
-                      (${bytes.toLocaleString()} / ${MAX_DRAFT_BODY_BYTES.toLocaleString()} bytes).
+                      Message exceeds the ${formatNumber(MAX_DRAFT_BODY_BYTES)}-byte limit
+                      (${formatNumber(bytes)} / ${formatNumber(MAX_DRAFT_BODY_BYTES)} bytes).
                       Shorten the message before sending.
                     </p>
                   `

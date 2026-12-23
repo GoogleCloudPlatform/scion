@@ -183,6 +183,26 @@ describe('<scion-voice-blank-composer>', () => {
     expect(canceled).toHaveBeenCalledTimes(1);
   });
 
+  it('shows error placeholder in recipient select and recovers on Retry when agent load fails', async () => {
+    let shouldFail = true;
+    const el = await mountComposer({
+      loadAgents: () =>
+        shouldFail ? Promise.reject(new Error('network')) : Promise.resolve(SAMPLE_AGENTS),
+    });
+
+    await vi.waitFor(() =>
+      expect(el.shadowRoot!.querySelector('[data-composer-agents-error]')).not.toBeNull()
+    );
+    const select = el.shadowRoot!.querySelector<HTMLSelectElement>('[data-composer-recipient]')!;
+    expect(select.options.length).toBe(1);
+    expect(select.options[0].textContent?.trim()).toBe("Couldn't load authorized agents");
+
+    shouldFail = false;
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-composer-agents-retry]')!.click();
+    await vi.waitFor(() => expect(select.options.length).toBe(3));
+    expect(select.options[0].textContent?.trim()).toBe('Choose an authorized agent…');
+  });
+
   it('shows Open conversation and Dismiss on unconfirmed with zero Check status button', async () => {
     const el = await mountComposer();
     el.composer = {
