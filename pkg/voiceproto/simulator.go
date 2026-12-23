@@ -19,6 +19,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 	"slices"
 	"sort"
 	"strings"
@@ -54,6 +55,9 @@ type ProviderToolCall struct {
 type ProviderPlan struct {
 	ToolCall    *ProviderToolCall
 	DirectReply string
+	// ReadCall is a read-only read_context call. It is mutually exclusive with
+	// ToolCall: a lookup never carries or triggers a send.
+	ReadCall *recall.ReadCall
 }
 
 // SpokenResponse is the text and frame count a Provider produces after receiving
@@ -610,6 +614,9 @@ type SimProvider struct {
 	toolCallsCreated int
 	receiptsObserved []ToolResultMessage
 	maxHistory       int
+	readRoutes       map[string]ReadScript
+	readPlanned      map[string]ReadScript
+	readsObserved    []recall.Facts
 }
 
 // NewSimProvider creates a deterministic provider simulator.
@@ -687,6 +694,10 @@ func (p *SimProvider) PlanUtterance(_ context.Context, req UtteranceRequest) (Pr
 			}
 			return ProviderPlan{ToolCall: &call}, nil
 		}
+	}
+
+	if call, ok := p.planReadLocked(lower, req); ok {
+		return ProviderPlan{ReadCall: call}, nil
 	}
 
 	return ProviderPlan{

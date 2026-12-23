@@ -418,6 +418,48 @@ func (s *PersonalDelegateStore) ListDelegateCompletedReplies(ctx context.Context
 	return out, nil
 }
 
+// ListDelegateRepliesForRecall returns replies for delegateID in every state
+// created at or after since, newest first, optionally narrowed to one sender
+// agent. It performs no writes. It filters on delegate_id (and sender_agent_id)
+// and orders by created_at. Only the delegate_id prefix of the
+// (delegate_id, state, created_at) index applies, because state is not
+// constrained, so created_at ordering is a bounded sort of the delegate's rows
+// in the retention window (rows older than 7 days are pruned by the sweep) and
+// limit.
+func (s *PersonalDelegateStore) ListDelegateRepliesForRecall(ctx context.Context, delegateID, senderAgentID string, since time.Time, limit int) ([]store.DelegatePendingReply, error) {
+	delegateUID, err := parseUUID(delegateID)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 30
+	}
+	q := s.client.DelegatePendingReply.Query().
+		Where(delegatependingreply.DelegateIDEQ(delegateUID))
+	if senderAgentID != "" {
+		senderUID, perr := parseUUID(senderAgentID)
+		if perr != nil {
+			return nil, perr
+		}
+		q = q.Where(delegatependingreply.SenderAgentIDEQ(senderUID))
+	}
+	if !since.IsZero() {
+		q = q.Where(delegatependingreply.CreatedAtGTE(since.UTC().Truncate(time.Microsecond)))
+	}
+	entities, err := q.
+		Order(ent.Desc(delegatependingreply.FieldCreatedAt), ent.Desc(delegatependingreply.FieldID)).
+		Limit(limit).
+		All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := make([]store.DelegatePendingReply, 0, len(entities))
+	for _, e := range entities {
+		out = append(out, entDelegateReplyToStore(e))
+	}
+	return out, nil
+}
+
 // GetDelegatePendingReply returns a single delegate reply by ID, or
 // store.ErrNotFound if absent.
 func (s *PersonalDelegateStore) GetDelegatePendingReply(ctx context.Context, replyID string) (*store.DelegatePendingReply, error) {

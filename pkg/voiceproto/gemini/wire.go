@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
 
 const sendAgentMessageToolName = "send_agent_message"
@@ -254,7 +255,7 @@ func buildSetupEnvelope(cfg Config) setupEnvelope {
 			},
 			Tools: []wireTool{
 				{
-					FunctionDeclarations: []wireFunctionDeclaration{
+					FunctionDeclarations: appendRecallDeclaration(cfg, []wireFunctionDeclaration{
 						{
 							Name:        sendAgentMessageToolName,
 							Description: "Route a message to a Scion project agent through the Hub. The Hub is authoritative for resolution, authorization, and delivery receipts.",
@@ -277,7 +278,7 @@ func buildSetupEnvelope(cfg Config) setupEnvelope {
 								"required": []string{"target_hint", "body"},
 							},
 						},
-					},
+					}),
 				},
 			},
 			GenerationConfig: &wireGenerationConfig{
@@ -370,6 +371,10 @@ func buildSystemInstruction(cfg Config) string {
 	}
 	if p := strings.TrimSpace(cfg.DefaultProject); p != "" {
 		fmt.Fprintf(&b, "ActiveProjectContext: %s\n", p)
+	}
+	if cfg.RecallEnabled {
+		b.WriteString(recall.Instruction)
+		b.WriteByte('\n')
 	}
 	return b.String()
 }

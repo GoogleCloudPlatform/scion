@@ -20,6 +20,7 @@ import (
 	"sync"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
 
 var (
@@ -28,6 +29,7 @@ var (
 	_ voiceproto.Provider              = (*rateLimitedProvider)(nil)
 	_ voiceproto.LocalSpeechDiscarder  = (*rateLimitedProvider)(nil)
 	_ voiceproto.TranscriptSynthesizer = (*rateLimitedProvider)(nil)
+	_ voiceproto.RecallProvider        = (*rateLimitedProvider)(nil)
 )
 
 // localSpeechTaker is an optional internal interface implemented by provider
@@ -74,6 +76,21 @@ func (p *rateLimitedProvider) RespondToReceipt(ctx context.Context, providerTool
 	}
 	defer release()
 	return p.inner.RespondToReceipt(ctx, providerToolCallID, receipt)
+}
+
+// RespondToRead forwards the read-only recall round trip to the wrapped
+// provider under the same per-user turn limits as any other provider call.
+func (p *rateLimitedProvider) RespondToRead(ctx context.Context, providerToolCallID string, facts recall.Facts) (voiceproto.SpokenResponse, error) {
+	rp, ok := p.inner.(voiceproto.RecallProvider)
+	if !ok {
+		return voiceproto.SpokenResponse{}, errors.New("voice provider does not support recall")
+	}
+	release, err := p.acquireTurn(ctx)
+	if err != nil {
+		return voiceproto.SpokenResponse{}, err
+	}
+	defer release()
+	return rp.RespondToRead(ctx, providerToolCallID, facts)
 }
 
 func (p *rateLimitedProvider) SynthesizeSpeech(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, frameCount int) ([][]byte, error) {

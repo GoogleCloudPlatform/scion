@@ -121,6 +121,7 @@ func TestFrozenJSONExamplesRoundTripAndCoverage(t *testing.T) {
 		TypePlaybackEnd,
 		TypeCaptionUpdate,
 		TypeSessionError,
+		TypeAnswerSource,
 	}
 	for _, mt := range requiredTypes {
 		if seenTypes[mt] == 0 {

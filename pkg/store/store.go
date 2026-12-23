@@ -6642,6 +6642,16 @@ type PersonalDelegateStore interface {
 	// by limit.
 	ListDelegateCompletedReplies(ctx context.Context, delegateID string, since time.Time, limit int) ([]DelegatePendingReply, error)
 
+	// ListDelegateRepliesForRecall returns replies for delegateID in every
+	// state (pending, presented, acknowledged with any reason, revoked) created
+	// at or after since, newest first (created_at DESC, id DESC), capped by
+	// limit. A non-empty senderAgentID narrows the result to that agent. It is
+	// read-only: unlike the presentation path it never marks a row presented or
+	// acknowledged. A revoked row is a reply whose pending TTL expired unheard;
+	// access changes are never written to this table, they are re-authorized at
+	// read time by the caller.
+	ListDelegateRepliesForRecall(ctx context.Context, delegateID, senderAgentID string, since time.Time, limit int) ([]DelegatePendingReply, error)
+
 	// GetDelegatePendingReply returns a single delegate reply by ID, or
 	// ErrNotFound if absent.
 	GetDelegatePendingReply(ctx context.Context, replyID string) (*DelegatePendingReply, error)

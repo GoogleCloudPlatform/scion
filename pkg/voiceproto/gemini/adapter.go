@@ -245,6 +245,21 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 		}
 
 		if env.ToolCall != nil && len(env.ToolCall.FunctionCalls) > 0 {
+			if rc, isRead, err := a.extractReadCall(env.ToolCall.FunctionCalls, req.RequestID); isRead {
+				if err != nil {
+					a.resetConnLocked()
+					return voiceproto.ProviderPlan{}, err
+				}
+				// Quiet read: discard any buffered pre-call speech and mark the
+				// trailing empty turnComplete boundary like a send call.
+				audioBuf.Reset()
+				transcriptParts = nil
+				a.expectTrailingToolTurnComplete = true
+				a.stateMu.Lock()
+				a.stats.ToolCallsReceived++
+				a.stateMu.Unlock()
+				return voiceproto.ProviderPlan{ReadCall: rc}, nil
+			}
 			fc, err := extractSendToolCall(env.ToolCall.FunctionCalls)
 			if err != nil {
 				a.resetConnLocked()

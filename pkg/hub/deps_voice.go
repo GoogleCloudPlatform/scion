@@ -34,6 +34,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
 
 // voiceDeps implements hubvoice.Deps as a live view over *Server.
@@ -51,6 +52,22 @@ func (d voiceDeps) ExperimentEnabled() bool {
 // capability: both voice mode and automatic turn detection must be on.
 func (d voiceDeps) AutoTurnsEnabled() bool {
 	return d.s.experimentEnabled(experiments.VoiceMode) && d.s.experimentEnabled(experiments.VoiceAutoTurnDetection)
+}
+
+// RecallEnabled reports whether verified reply recall may be offered: both
+// voice mode and hub.voice_recall must be on.
+func (d voiceDeps) RecallEnabled() bool {
+	return d.s.experimentEnabled(experiments.VoiceMode) && d.s.experimentEnabled(experiments.VoiceRecall)
+}
+
+// ReadRecall forwards a read-only recall query to the delegate area after the
+// same live standing recheck sends use.
+func (d voiceDeps) ReadRecall(ctx context.Context, snap hubvoice.AuthSnapshot, q recall.Query) (recall.Facts, error) {
+	caller, ok := snap.Identity.(principal.Identity)
+	if !ok || caller == nil || d.RecheckStanding(ctx, snap) != hubvoice.StandingAllowed {
+		return recall.Facts{}, hubdelegate.ErrForbidden
+	}
+	return d.s.delegateArea().ReadRecall(ctx, caller, q)
 }
 
 func (d voiceDeps) CheckOrigin(r *http.Request) bool {
