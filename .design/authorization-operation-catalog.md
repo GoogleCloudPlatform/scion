@@ -618,6 +618,12 @@
 - [voice.catalog.read](#voicecatalogread) — Read sanitized preset voice options and effective voice resolution for the authenticated interactive human user; returns 404 while hub.voice_mode is off
 - [voice.proactive.read](#voiceproactiveread) — Read the authenticated interactive human user's proactive update preferences, per-browser-profile device permissions, or authorized proactive updates feed; returns 404 while hub.voice_mode is off
 - [voice.proactive.write](#voiceproactivewrite) — Update the authenticated interactive human user's proactive update preferences, per-browser-profile device permissions, or apply an item triage action with optimistic-concurrency revisioning; returns 404 while hub.voice_mode is off
+- [voice.memory.list](#voicememorylist) — List the authenticated human caller's non-expired personal Voice Mode memories and pause/version state with live project/agent authorization projection; returns 404 while hub.voice_memory or hub.voice_mode is off
+- [voice.memory.create](#voicememorycreate) — Create (or atomically replace at the 20-entry limit) a personal Voice Mode memory entry for the authenticated human caller, enforcing secret/approval validation, live project/agent read authorization, and proposal-bound source derivation; returns 404 while hub.voice_memory or hub.voice_mode is off
+- [voice.memory.update](#voicememoryupdate) — Update one of the authenticated human caller's personal Voice Mode memory entries with optimistic concurrency (expected_revision) and live project/agent read authorization; returns 404 while hub.voice_memory or hub.voice_mode is off
+- [voice.memory.delete](#voicememorydelete) — Forget one of the authenticated human caller's personal Voice Mode memory entries; returns 404 while hub.voice_memory or hub.voice_mode is off
+- [voice.memory.clear](#voicememoryclear) — Clear all personal Voice Mode memory entries owned by the authenticated human caller; returns 404 while hub.voice_memory or hub.voice_mode is off
+- [voice.memory.pause](#voicememorypause) — Pause or resume personal Voice Mode memory for the authenticated human caller; returns 404 while hub.voice_memory or hub.voice_mode is off
 
 ---
 
@@ -23585,6 +23591,249 @@
 ### Exemptions
 
 - **authentication_only:** Proactive update preference mutations, device permission mutations, and item triage actions apply only to the authenticated interactive human caller's own voice state with live source re-verification (scope: caller's own interactive voice proactive settings and updates) — waives: `base_permission`
+
+---
+
+## voice.memory.list
+
+**Domain:** voice
+
+**Description:** List the authenticated human caller's non-expired personal Voice Mode memories and pause/version state with live project/agent authorization projection; returns 404 while hub.voice_memory or hub.voice_mode is off
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/voice/memory` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `list-scoped`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestVoiceMemory_EndToEndAndSecurityInvariants`
+
+### Exemptions
+
+- **authentication_only:** Voice Mode personal memory is strictly owner-scoped to the authenticated human user; project and agent references are live-authorized per entry on read (scope: caller's own interactive voice memory) — waives: `base_permission`
+
+---
+
+## voice.memory.create
+
+**Domain:** voice
+
+**Description:** Create (or atomically replace at the 20-entry limit) a personal Voice Mode memory entry for the authenticated human caller, enforcing secret/approval validation, live project/agent read authorization, and proposal-bound source derivation; returns 404 while hub.voice_memory or hub.voice_mode is off
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/voice/memory` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `create-resource`
+
+### Audit
+
+- **Event Type:** `voice.memory.create`
+- **Context Fields:** actor_id, target_id
+- **After Fields:** scope, kind, revision, memory_version
+- **Atomic:** Yes
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestVoiceMemory_EndToEndAndSecurityInvariants`
+
+### Exemptions
+
+- **authentication_only:** Voice Mode personal memory is strictly owner-scoped to the authenticated human user; project and agent references are live-authorized on write (scope: caller's own interactive voice memory) — waives: `base_permission`
+
+---
+
+## voice.memory.update
+
+**Domain:** voice
+
+**Description:** Update one of the authenticated human caller's personal Voice Mode memory entries with optimistic concurrency (expected_revision) and live project/agent read authorization; returns 404 while hub.voice_memory or hub.voice_mode is off
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | PATCH | `/api/v1/voice/memory/{id}` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `update-resource`
+
+### Audit
+
+- **Event Type:** `voice.memory.update`
+- **Context Fields:** actor_id, target_id
+- **Before Fields:** scope, kind, revision
+- **After Fields:** scope, kind, revision, memory_version
+- **Atomic:** Yes
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestVoiceMemory_EndToEndAndSecurityInvariants`
+
+### Exemptions
+
+- **authentication_only:** Voice Mode personal memory is strictly owner-scoped to the authenticated human user; project and agent references are live-authorized on update (scope: caller's own interactive voice memory) — waives: `base_permission`
+
+---
+
+## voice.memory.delete
+
+**Domain:** voice
+
+**Description:** Forget one of the authenticated human caller's personal Voice Mode memory entries; returns 404 while hub.voice_memory or hub.voice_mode is off
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | DELETE | `/api/v1/voice/memory/{id}` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `delete-resource`
+
+### Audit
+
+- **Event Type:** `voice.memory.delete`
+- **Context Fields:** actor_id, target_id
+- **Before Fields:** scope, kind, revision
+- **After Fields:** memory_version
+- **Atomic:** Yes
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestVoiceMemory_EndToEndAndSecurityInvariants`
+
+### Exemptions
+
+- **authentication_only:** Voice Mode personal memory is strictly owner-scoped to the authenticated human user (scope: caller's own interactive voice memory) — waives: `base_permission`
+
+---
+
+## voice.memory.clear
+
+**Domain:** voice
+
+**Description:** Clear all personal Voice Mode memory entries owned by the authenticated human caller; returns 404 while hub.voice_memory or hub.voice_mode is off
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/voice/memory/clear` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `delete-resource`
+
+### Audit
+
+- **Event Type:** `voice.memory.delete`
+- **Context Fields:** actor_id, target_id
+- **Before Fields:** scope, kind, revision
+- **After Fields:** memory_version
+- **Atomic:** Yes
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestVoiceMemory_EndToEndAndSecurityInvariants`
+
+### Exemptions
+
+- **authentication_only:** Voice Mode personal memory is strictly owner-scoped to the authenticated human user (scope: caller's own interactive voice memory) — waives: `base_permission`
+
+---
+
+## voice.memory.pause
+
+**Domain:** voice
+
+**Description:** Pause or resume personal Voice Mode memory for the authenticated human caller; returns 404 while hub.voice_memory or hub.voice_mode is off
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | PUT | `/api/v1/voice/memory/pause` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `update-resource`
+
+### Audit
+
+- **Event Type:** `voice.memory.update`
+- **Context Fields:** actor_id, target_id
+- **Before Fields:** scope, kind, revision
+- **After Fields:** scope, kind, revision, memory_version
+- **Atomic:** Yes
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestVoiceMemory_EndToEndAndSecurityInvariants`
+
+### Exemptions
+
+- **authentication_only:** Voice Mode personal memory is strictly owner-scoped to the authenticated human user (scope: caller's own interactive voice memory) — waives: `base_permission`
 
 ---
 

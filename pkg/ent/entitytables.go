@@ -160,6 +160,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicecontinuation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicedevicepermission"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicememoryentry"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicememorystate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybackattempt"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybacklease"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactivepreference"
@@ -1122,6 +1124,18 @@ var EntityTables = []EntityTable{
 		Table:   voicedevicepermission.Table,
 		PK:      voicedevicepermission.FieldID,
 		Columns: voicedevicepermission.Columns,
+	},
+	{
+		Client:  "VoiceMemoryEntry",
+		Table:   voicememoryentry.Table,
+		PK:      voicememoryentry.FieldID,
+		Columns: voicememoryentry.Columns,
+	},
+	{
+		Client:  "VoiceMemoryState",
+		Table:   voicememorystate.Table,
+		PK:      voicememorystate.FieldID,
+		Columns: voicememorystate.Columns,
 	},
 	{
 		Client:  "VoicePlaybackAttempt",

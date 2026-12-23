@@ -17,6 +17,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/project"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectappbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/projectgitsshkey"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicememoryentry"
 	"github.com/google/uuid"
 )
 
@@ -382,6 +383,21 @@ func (_c *ProjectCreate) SetJiraLink(v *JiraProjectLink) *ProjectCreate {
 	return _c.SetJiraLinkID(v.ID)
 }
 
+// AddVoiceMemoryEntryIDs adds the "voice_memory_entries" edge to the VoiceMemoryEntry entity by IDs.
+func (_c *ProjectCreate) AddVoiceMemoryEntryIDs(ids ...uuid.UUID) *ProjectCreate {
+	_c.mutation.AddVoiceMemoryEntryIDs(ids...)
+	return _c
+}
+
+// AddVoiceMemoryEntries adds the "voice_memory_entries" edges to the VoiceMemoryEntry entity.
+func (_c *ProjectCreate) AddVoiceMemoryEntries(v ...*VoiceMemoryEntry) *ProjectCreate {
+	ids := make([]uuid.UUID, len(v))
+	for i := range v {
+		ids[i] = v[i].ID
+	}
+	return _c.AddVoiceMemoryEntryIDs(ids...)
+}
+
 // Mutation returns the ProjectMutation object of the builder.
 func (_c *ProjectCreate) Mutation() *ProjectMutation {
 	return _c.mutation
@@ -662,6 +678,22 @@ func (_c *ProjectCreate) createSpec() (*Project, *sqlgraph.CreateSpec) {
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(jiraprojectlink.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges = append(_spec.Edges, edge)
+	}
+	if nodes := _c.mutation.VoiceMemoryEntriesIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2M,
+			Inverse: false,
+			Table:   project.VoiceMemoryEntriesTable,
+			Columns: []string{project.VoiceMemoryEntriesColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(voicememoryentry.FieldID, field.TypeUUID),
 			},
 		}
 		for _, k := range nodes {

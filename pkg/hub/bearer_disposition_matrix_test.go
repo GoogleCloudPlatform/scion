@@ -668,6 +668,30 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route answers 404 while the hub.voice_mode experiment is off, as in this fixture, so the session-only probe gets 404 before the credential check. TestVoiceProactive_FirstProofAndHTTPContract enables hub.voice_mode and verifies human session admission and item actions",
 		Pin:    "TestVoiceProactive_FirstProofAndHTTPContract",
 	},
+	{OperationID: "voice.memory.list", Method: "GET", Pattern: "/api/v1/voice/memory"}: {
+		Reason: "the route answers 404 while the hub.voice_memory experiment is off, as in this fixture, so the session-only probe gets 404 before the credential check. TestVoiceMemory_EndToEndAndSecurityInvariants enables hub.voice_mode and hub.voice_memory and verifies human session admission and UAT/agent/non-human refusal",
+		Pin:    "TestVoiceMemory_EndToEndAndSecurityInvariants",
+	},
+	{OperationID: "voice.memory.create", Method: "POST", Pattern: "/api/v1/voice/memory"}: {
+		Reason: "the route answers 404 while the hub.voice_memory experiment is off, as in this fixture, so the session-only probe gets 404 before the credential check. TestVoiceMemory_EndToEndAndSecurityInvariants enables hub.voice_mode and hub.voice_memory and verifies human session admission and UAT/agent/non-human refusal",
+		Pin:    "TestVoiceMemory_EndToEndAndSecurityInvariants",
+	},
+	{OperationID: "voice.memory.update", Method: "PATCH", Pattern: "/api/v1/voice/memory/{id}"}: {
+		Reason: "the route answers 404 while the hub.voice_memory experiment is off, as in this fixture, so the session-only probe gets 404 before the credential check. TestVoiceMemory_EndToEndAndSecurityInvariants enables hub.voice_mode and hub.voice_memory and verifies human session admission and UAT/agent/non-human refusal",
+		Pin:    "TestVoiceMemory_EndToEndAndSecurityInvariants",
+	},
+	{OperationID: "voice.memory.delete", Method: "DELETE", Pattern: "/api/v1/voice/memory/{id}"}: {
+		Reason: "the route answers 404 while the hub.voice_memory experiment is off, as in this fixture, so the session-only probe gets 404 before the credential check. TestVoiceMemory_EndToEndAndSecurityInvariants enables hub.voice_mode and hub.voice_memory and verifies human session admission and UAT/agent/non-human refusal",
+		Pin:    "TestVoiceMemory_EndToEndAndSecurityInvariants",
+	},
+	{OperationID: "voice.memory.clear", Method: "POST", Pattern: "/api/v1/voice/memory/clear"}: {
+		Reason: "the route answers 404 while the hub.voice_memory experiment is off, as in this fixture, so the session-only probe gets 404 before the credential check. TestVoiceMemory_EndToEndAndSecurityInvariants enables hub.voice_mode and hub.voice_memory and verifies human session admission and UAT/agent/non-human refusal",
+		Pin:    "TestVoiceMemory_EndToEndAndSecurityInvariants",
+	},
+	{OperationID: "voice.memory.pause", Method: "PUT", Pattern: "/api/v1/voice/memory/pause"}: {
+		Reason: "the route answers 404 while the hub.voice_memory experiment is off, as in this fixture, so the session-only probe gets 404 before the credential check. TestVoiceMemory_EndToEndAndSecurityInvariants enables hub.voice_mode and hub.voice_memory and verifies human session admission and UAT/agent/non-human refusal",
+		Pin:    "TestVoiceMemory_EndToEndAndSecurityInvariants",
+	},
 	{OperationID: "chat.commandrequest.read", Method: "GET", Pattern: "/api/v1/command-requests/{id}"}: {
 		Reason: "the route answers 404 while the hub.command_requests experiment is off, as in this fixture, so the session-only probe gets 404 before the credential check. TestCommandRequests_EndToEnd enables the experiment and drives GET with a real CLI session token, real PAT through Handler(), real agent JWT through Handler(), visitor identity, federated identity, and non-recipient",
 		Pin:    "TestCommandRequests_EndToEnd",

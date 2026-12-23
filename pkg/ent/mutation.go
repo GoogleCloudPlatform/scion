@@ -172,6 +172,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicecontinuation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicedevicepermission"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicememoryentry"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicememorystate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybackattempt"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybacklease"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceproactivepreference"
@@ -350,6 +352,8 @@ const (
 	TypeUserTerminalWorkspace         = "UserTerminalWorkspace"
 	TypeVoiceContinuation             = "VoiceContinuation"
 	TypeVoiceDevicePermission         = "VoiceDevicePermission"
+	TypeVoiceMemoryEntry              = "VoiceMemoryEntry"
+	TypeVoiceMemoryState              = "VoiceMemoryState"
 	TypeVoicePlaybackAttempt          = "VoicePlaybackAttempt"
 	TypeVoicePlaybackLease            = "VoicePlaybackLease"
 	TypeVoiceProactivePreference      = "VoiceProactivePreference"
@@ -112268,6 +112272,9 @@ type ProjectMutation struct {
 	clearedapp_binding                 bool
 	jira_link                          *uuid.UUID
 	clearedjira_link                   bool
+	voice_memory_entries               map[uuid.UUID]struct{}
+	removedvoice_memory_entries        map[uuid.UUID]struct{}
+	clearedvoice_memory_entries        bool
 	done                               bool
 	oldValue                           func(context.Context) (*Project, error)
 	predicates                         []predicate.Project
@@ -113612,6 +113619,60 @@ func (m *ProjectMutation) ResetJiraLink() {
 	m.clearedjira_link = false
 }
 
+// AddVoiceMemoryEntryIDs adds the "voice_memory_entries" edge to the VoiceMemoryEntry entity by ids.
+func (m *ProjectMutation) AddVoiceMemoryEntryIDs(ids ...uuid.UUID) {
+	if m.voice_memory_entries == nil {
+		m.voice_memory_entries = make(map[uuid.UUID]struct{})
+	}
+	for i := range ids {
+		m.voice_memory_entries[ids[i]] = struct{}{}
+	}
+}
+
+// ClearVoiceMemoryEntries clears the "voice_memory_entries" edge to the VoiceMemoryEntry entity.
+func (m *ProjectMutation) ClearVoiceMemoryEntries() {
+	m.clearedvoice_memory_entries = true
+}
+
+// VoiceMemoryEntriesCleared reports if the "voice_memory_entries" edge to the VoiceMemoryEntry entity was cleared.
+func (m *ProjectMutation) VoiceMemoryEntriesCleared() bool {
+	return m.clearedvoice_memory_entries
+}
+
+// RemoveVoiceMemoryEntryIDs removes the "voice_memory_entries" edge to the VoiceMemoryEntry entity by IDs.
+func (m *ProjectMutation) RemoveVoiceMemoryEntryIDs(ids ...uuid.UUID) {
+	if m.removedvoice_memory_entries == nil {
+		m.removedvoice_memory_entries = make(map[uuid.UUID]struct{})
+	}
+	for i := range ids {
+		delete(m.voice_memory_entries, ids[i])
+		m.removedvoice_memory_entries[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedVoiceMemoryEntries returns the removed IDs of the "voice_memory_entries" edge to the VoiceMemoryEntry entity.
+func (m *ProjectMutation) RemovedVoiceMemoryEntriesIDs() (ids []uuid.UUID) {
+	for id := range m.removedvoice_memory_entries {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// VoiceMemoryEntriesIDs returns the "voice_memory_entries" edge IDs in the mutation.
+func (m *ProjectMutation) VoiceMemoryEntriesIDs() (ids []uuid.UUID) {
+	for id := range m.voice_memory_entries {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetVoiceMemoryEntries resets all changes to the "voice_memory_entries" edge.
+func (m *ProjectMutation) ResetVoiceMemoryEntries() {
+	m.voice_memory_entries = nil
+	m.clearedvoice_memory_entries = false
+	m.removedvoice_memory_entries = nil
+}
+
 // Where appends a list predicates to the ProjectMutation builder.
 func (m *ProjectMutation) Where(ps ...predicate.Project) {
 	m.predicates = append(m.predicates, ps...)
@@ -114234,7 +114295,7 @@ func (m *ProjectMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *ProjectMutation) AddedEdges() []string {
-	edges := make([]string, 0, 4)
+	edges := make([]string, 0, 5)
 	if m.agents != nil {
 		edges = append(edges, project.EdgeAgents)
 	}
@@ -114246,6 +114307,9 @@ func (m *ProjectMutation) AddedEdges() []string {
 	}
 	if m.jira_link != nil {
 		edges = append(edges, project.EdgeJiraLink)
+	}
+	if m.voice_memory_entries != nil {
+		edges = append(edges, project.EdgeVoiceMemoryEntries)
 	}
 	return edges
 }
@@ -114272,15 +114336,24 @@ func (m *ProjectMutation) AddedIDs(name string) []ent.Value {
 		if id := m.jira_link; id != nil {
 			return []ent.Value{*id}
 		}
+	case project.EdgeVoiceMemoryEntries:
+		ids := make([]ent.Value, 0, len(m.voice_memory_entries))
+		for id := range m.voice_memory_entries {
+			ids = append(ids, id)
+		}
+		return ids
 	}
 	return nil
 }
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *ProjectMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 4)
+	edges := make([]string, 0, 5)
 	if m.removedagents != nil {
 		edges = append(edges, project.EdgeAgents)
+	}
+	if m.removedvoice_memory_entries != nil {
+		edges = append(edges, project.EdgeVoiceMemoryEntries)
 	}
 	return edges
 }
@@ -114295,13 +114368,19 @@ func (m *ProjectMutation) RemovedIDs(name string) []ent.Value {
 			ids = append(ids, id)
 		}
 		return ids
+	case project.EdgeVoiceMemoryEntries:
+		ids := make([]ent.Value, 0, len(m.removedvoice_memory_entries))
+		for id := range m.removedvoice_memory_entries {
+			ids = append(ids, id)
+		}
+		return ids
 	}
 	return nil
 }
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *ProjectMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 4)
+	edges := make([]string, 0, 5)
 	if m.clearedagents {
 		edges = append(edges, project.EdgeAgents)
 	}
@@ -114313,6 +114392,9 @@ func (m *ProjectMutation) ClearedEdges() []string {
 	}
 	if m.clearedjira_link {
 		edges = append(edges, project.EdgeJiraLink)
+	}
+	if m.clearedvoice_memory_entries {
+		edges = append(edges, project.EdgeVoiceMemoryEntries)
 	}
 	return edges
 }
@@ -114329,6 +114411,8 @@ func (m *ProjectMutation) EdgeCleared(name string) bool {
 		return m.clearedapp_binding
 	case project.EdgeJiraLink:
 		return m.clearedjira_link
+	case project.EdgeVoiceMemoryEntries:
+		return m.clearedvoice_memory_entries
 	}
 	return false
 }
@@ -114365,6 +114449,9 @@ func (m *ProjectMutation) ResetEdge(name string) error {
 		return nil
 	case project.EdgeJiraLink:
 		m.ResetJiraLink()
+		return nil
+	case project.EdgeVoiceMemoryEntries:
+		m.ResetVoiceMemoryEntries()
 		return nil
 	}
 	return fmt.Errorf("unknown Project edge %s", name)
@@ -190058,6 +190145,11 @@ type UserMutation struct {
 	clearedexec_container           bool
 	test_identity_login_code        *uuid.UUID
 	clearedtest_identity_login_code bool
+	voice_memory_entries            map[uuid.UUID]struct{}
+	removedvoice_memory_entries     map[uuid.UUID]struct{}
+	clearedvoice_memory_entries     bool
+	voice_memory_state              *uuid.UUID
+	clearedvoice_memory_state       bool
 	done                            bool
 	oldValue                        func(context.Context) (*User, error)
 	predicates                      []predicate.User
@@ -191592,6 +191684,99 @@ func (m *UserMutation) ResetTestIdentityLoginCode() {
 	m.clearedtest_identity_login_code = false
 }
 
+// AddVoiceMemoryEntryIDs adds the "voice_memory_entries" edge to the VoiceMemoryEntry entity by ids.
+func (m *UserMutation) AddVoiceMemoryEntryIDs(ids ...uuid.UUID) {
+	if m.voice_memory_entries == nil {
+		m.voice_memory_entries = make(map[uuid.UUID]struct{})
+	}
+	for i := range ids {
+		m.voice_memory_entries[ids[i]] = struct{}{}
+	}
+}
+
+// ClearVoiceMemoryEntries clears the "voice_memory_entries" edge to the VoiceMemoryEntry entity.
+func (m *UserMutation) ClearVoiceMemoryEntries() {
+	m.clearedvoice_memory_entries = true
+}
+
+// VoiceMemoryEntriesCleared reports if the "voice_memory_entries" edge to the VoiceMemoryEntry entity was cleared.
+func (m *UserMutation) VoiceMemoryEntriesCleared() bool {
+	return m.clearedvoice_memory_entries
+}
+
+// RemoveVoiceMemoryEntryIDs removes the "voice_memory_entries" edge to the VoiceMemoryEntry entity by IDs.
+func (m *UserMutation) RemoveVoiceMemoryEntryIDs(ids ...uuid.UUID) {
+	if m.removedvoice_memory_entries == nil {
+		m.removedvoice_memory_entries = make(map[uuid.UUID]struct{})
+	}
+	for i := range ids {
+		delete(m.voice_memory_entries, ids[i])
+		m.removedvoice_memory_entries[ids[i]] = struct{}{}
+	}
+}
+
+// RemovedVoiceMemoryEntries returns the removed IDs of the "voice_memory_entries" edge to the VoiceMemoryEntry entity.
+func (m *UserMutation) RemovedVoiceMemoryEntriesIDs() (ids []uuid.UUID) {
+	for id := range m.removedvoice_memory_entries {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// VoiceMemoryEntriesIDs returns the "voice_memory_entries" edge IDs in the mutation.
+func (m *UserMutation) VoiceMemoryEntriesIDs() (ids []uuid.UUID) {
+	for id := range m.voice_memory_entries {
+		ids = append(ids, id)
+	}
+	return
+}
+
+// ResetVoiceMemoryEntries resets all changes to the "voice_memory_entries" edge.
+func (m *UserMutation) ResetVoiceMemoryEntries() {
+	m.voice_memory_entries = nil
+	m.clearedvoice_memory_entries = false
+	m.removedvoice_memory_entries = nil
+}
+
+// SetVoiceMemoryStateID sets the "voice_memory_state" edge to the VoiceMemoryState entity by id.
+func (m *UserMutation) SetVoiceMemoryStateID(id uuid.UUID) {
+	m.voice_memory_state = &id
+}
+
+// ClearVoiceMemoryState clears the "voice_memory_state" edge to the VoiceMemoryState entity.
+func (m *UserMutation) ClearVoiceMemoryState() {
+	m.clearedvoice_memory_state = true
+}
+
+// VoiceMemoryStateCleared reports if the "voice_memory_state" edge to the VoiceMemoryState entity was cleared.
+func (m *UserMutation) VoiceMemoryStateCleared() bool {
+	return m.clearedvoice_memory_state
+}
+
+// VoiceMemoryStateID returns the "voice_memory_state" edge ID in the mutation.
+func (m *UserMutation) VoiceMemoryStateID() (id uuid.UUID, exists bool) {
+	if m.voice_memory_state != nil {
+		return *m.voice_memory_state, true
+	}
+	return
+}
+
+// VoiceMemoryStateIDs returns the "voice_memory_state" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// VoiceMemoryStateID instead. It exists only for internal usage by the builders.
+func (m *UserMutation) VoiceMemoryStateIDs() (ids []uuid.UUID) {
+	if id := m.voice_memory_state; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetVoiceMemoryState resets all changes to the "voice_memory_state" edge.
+func (m *UserMutation) ResetVoiceMemoryState() {
+	m.voice_memory_state = nil
+	m.clearedvoice_memory_state = false
+}
+
 // Where appends a list predicates to the UserMutation builder.
 func (m *UserMutation) Where(ps ...predicate.User) {
 	m.predicates = append(m.predicates, ps...)
@@ -192230,7 +192415,7 @@ func (m *UserMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *UserMutation) AddedEdges() []string {
-	edges := make([]string, 0, 7)
+	edges := make([]string, 0, 9)
 	if m.owned_groups != nil {
 		edges = append(edges, user.EdgeOwnedGroups)
 	}
@@ -192251,6 +192436,12 @@ func (m *UserMutation) AddedEdges() []string {
 	}
 	if m.test_identity_login_code != nil {
 		edges = append(edges, user.EdgeTestIdentityLoginCode)
+	}
+	if m.voice_memory_entries != nil {
+		edges = append(edges, user.EdgeVoiceMemoryEntries)
+	}
+	if m.voice_memory_state != nil {
+		edges = append(edges, user.EdgeVoiceMemoryState)
 	}
 	return edges
 }
@@ -192295,13 +192486,23 @@ func (m *UserMutation) AddedIDs(name string) []ent.Value {
 		if id := m.test_identity_login_code; id != nil {
 			return []ent.Value{*id}
 		}
+	case user.EdgeVoiceMemoryEntries:
+		ids := make([]ent.Value, 0, len(m.voice_memory_entries))
+		for id := range m.voice_memory_entries {
+			ids = append(ids, id)
+		}
+		return ids
+	case user.EdgeVoiceMemoryState:
+		if id := m.voice_memory_state; id != nil {
+			return []ent.Value{*id}
+		}
 	}
 	return nil
 }
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *UserMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 7)
+	edges := make([]string, 0, 9)
 	if m.removedowned_groups != nil {
 		edges = append(edges, user.EdgeOwnedGroups)
 	}
@@ -192313,6 +192514,9 @@ func (m *UserMutation) RemovedEdges() []string {
 	}
 	if m.removedexternal_identities != nil {
 		edges = append(edges, user.EdgeExternalIdentities)
+	}
+	if m.removedvoice_memory_entries != nil {
+		edges = append(edges, user.EdgeVoiceMemoryEntries)
 	}
 	return edges
 }
@@ -192345,13 +192549,19 @@ func (m *UserMutation) RemovedIDs(name string) []ent.Value {
 			ids = append(ids, id)
 		}
 		return ids
+	case user.EdgeVoiceMemoryEntries:
+		ids := make([]ent.Value, 0, len(m.removedvoice_memory_entries))
+		for id := range m.removedvoice_memory_entries {
+			ids = append(ids, id)
+		}
+		return ids
 	}
 	return nil
 }
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *UserMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 7)
+	edges := make([]string, 0, 9)
 	if m.clearedowned_groups {
 		edges = append(edges, user.EdgeOwnedGroups)
 	}
@@ -192372,6 +192582,12 @@ func (m *UserMutation) ClearedEdges() []string {
 	}
 	if m.clearedtest_identity_login_code {
 		edges = append(edges, user.EdgeTestIdentityLoginCode)
+	}
+	if m.clearedvoice_memory_entries {
+		edges = append(edges, user.EdgeVoiceMemoryEntries)
+	}
+	if m.clearedvoice_memory_state {
+		edges = append(edges, user.EdgeVoiceMemoryState)
 	}
 	return edges
 }
@@ -192394,6 +192610,10 @@ func (m *UserMutation) EdgeCleared(name string) bool {
 		return m.clearedexec_container
 	case user.EdgeTestIdentityLoginCode:
 		return m.clearedtest_identity_login_code
+	case user.EdgeVoiceMemoryEntries:
+		return m.clearedvoice_memory_entries
+	case user.EdgeVoiceMemoryState:
+		return m.clearedvoice_memory_state
 	}
 	return false
 }
@@ -192410,6 +192630,9 @@ func (m *UserMutation) ClearEdge(name string) error {
 		return nil
 	case user.EdgeTestIdentityLoginCode:
 		m.ClearTestIdentityLoginCode()
+		return nil
+	case user.EdgeVoiceMemoryState:
+		m.ClearVoiceMemoryState()
 		return nil
 	}
 	return fmt.Errorf("unknown User unique edge %s", name)
@@ -192439,6 +192662,12 @@ func (m *UserMutation) ResetEdge(name string) error {
 		return nil
 	case user.EdgeTestIdentityLoginCode:
 		m.ResetTestIdentityLoginCode()
+		return nil
+	case user.EdgeVoiceMemoryEntries:
+		m.ResetVoiceMemoryEntries()
+		return nil
+	case user.EdgeVoiceMemoryState:
+		m.ResetVoiceMemoryState()
 		return nil
 	}
 	return fmt.Errorf("unknown User edge %s", name)
@@ -198588,6 +198817,1976 @@ func (m *VoiceDevicePermissionMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *VoiceDevicePermissionMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown VoiceDevicePermission edge %s", name)
+}
+
+// VoiceMemoryEntryMutation represents an operation that mutates the VoiceMemoryEntry nodes in the graph.
+type VoiceMemoryEntryMutation struct {
+	config
+	op               Op
+	typ              string
+	id               *uuid.UUID
+	scope_key        *string
+	kind             *voicememoryentry.Kind
+	normalized_key   *string
+	display_text     *string
+	normalized_value *string
+	ref_kind         *voicememoryentry.RefKind
+	ref_id           *uuid.UUID
+	source_kind      *voicememoryentry.SourceKind
+	pinned           *bool
+	expires_at       *time.Time
+	revision         *int64
+	addrevision      *int64
+	created_at       *time.Time
+	updated_at       *time.Time
+	clearedFields    map[string]struct{}
+	owner            *uuid.UUID
+	clearedowner     bool
+	project          *uuid.UUID
+	clearedproject   bool
+	done             bool
+	oldValue         func(context.Context) (*VoiceMemoryEntry, error)
+	predicates       []predicate.VoiceMemoryEntry
+}
+
+var _ ent.Mutation = (*VoiceMemoryEntryMutation)(nil)
+
+// voicememoryentryOption allows management of the mutation configuration using functional options.
+type voicememoryentryOption func(*VoiceMemoryEntryMutation)
+
+// newVoiceMemoryEntryMutation creates new mutation for the VoiceMemoryEntry entity.
+func newVoiceMemoryEntryMutation(c config, op Op, opts ...voicememoryentryOption) *VoiceMemoryEntryMutation {
+	m := &VoiceMemoryEntryMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeVoiceMemoryEntry,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withVoiceMemoryEntryID sets the ID field of the mutation.
+func withVoiceMemoryEntryID(id uuid.UUID) voicememoryentryOption {
+	return func(m *VoiceMemoryEntryMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *VoiceMemoryEntry
+		)
+		m.oldValue = func(ctx context.Context) (*VoiceMemoryEntry, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().VoiceMemoryEntry.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withVoiceMemoryEntry sets the old VoiceMemoryEntry of the mutation.
+func withVoiceMemoryEntry(node *VoiceMemoryEntry) voicememoryentryOption {
+	return func(m *VoiceMemoryEntryMutation) {
+		m.oldValue = func(context.Context) (*VoiceMemoryEntry, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m VoiceMemoryEntryMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m VoiceMemoryEntryMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of VoiceMemoryEntry entities.
+func (m *VoiceMemoryEntryMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *VoiceMemoryEntryMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *VoiceMemoryEntryMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().VoiceMemoryEntry.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetOwnerUserID sets the "owner_user_id" field.
+func (m *VoiceMemoryEntryMutation) SetOwnerUserID(u uuid.UUID) {
+	m.owner = &u
+}
+
+// OwnerUserID returns the value of the "owner_user_id" field in the mutation.
+func (m *VoiceMemoryEntryMutation) OwnerUserID() (r uuid.UUID, exists bool) {
+	v := m.owner
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOwnerUserID returns the old "owner_user_id" field's value of the VoiceMemoryEntry entity.
+// If the VoiceMemoryEntry object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceMemoryEntryMutation) OldOwnerUserID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOwnerUserID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOwnerUserID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOwnerUserID: %w", err)
+	}
+	return oldValue.OwnerUserID, nil
+}
+
+// ResetOwnerUserID resets all changes to the "owner_user_id" field.
+func (m *VoiceMemoryEntryMutation) ResetOwnerUserID() {
+	m.owner = nil
+}
+
+// SetProjectID sets the "project_id" field.
+func (m *VoiceMemoryEntryMutation) SetProjectID(u uuid.UUID) {
+	m.project = &u
+}
+
+// ProjectID returns the value of the "project_id" field in the mutation.
+func (m *VoiceMemoryEntryMutation) ProjectID() (r uuid.UUID, exists bool) {
+	v := m.project
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldProjectID returns the old "project_id" field's value of the VoiceMemoryEntry entity.
+// If the VoiceMemoryEntry object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceMemoryEntryMutation) OldProjectID(ctx context.Context) (v *uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldProjectID: %w", err)
+	}
+	return oldValue.ProjectID, nil
+}
+
+// ClearProjectID clears the value of the "project_id" field.
+func (m *VoiceMemoryEntryMutation) ClearProjectID() {
+	m.project = nil
+	m.clearedFields[voicememoryentry.FieldProjectID] = struct{}{}
+}
+
+// ProjectIDCleared returns if the "project_id" field was cleared in this mutation.
+func (m *VoiceMemoryEntryMutation) ProjectIDCleared() bool {
+	_, ok := m.clearedFields[voicememoryentry.FieldProjectID]
+	return ok
+}
+
+// ResetProjectID resets all changes to the "project_id" field.
+func (m *VoiceMemoryEntryMutation) ResetProjectID() {
+	m.project = nil
+	delete(m.clearedFields, voicememoryentry.FieldProjectID)
+}
+
+// SetScopeKey sets the "scope_key" field.
+func (m *VoiceMemoryEntryMutation) SetScopeKey(s string) {
+	m.scope_key = &s
+}
+
+// ScopeKey returns the value of the "scope_key" field in the mutation.
+func (m *VoiceMemoryEntryMutation) ScopeKey() (r string, exists bool) {
+	v := m.scope_key
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldScopeKey returns the old "scope_key" field's value of the VoiceMemoryEntry entity.
+// If the VoiceMemoryEntry object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceMemoryEntryMutation) OldScopeKey(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldScopeKey is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldScopeKey requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldScopeKey: %w", err)
+	}
+	return oldValue.ScopeKey, nil
+}
+
+// ResetScopeKey resets all changes to the "scope_key" field.
+func (m *VoiceMemoryEntryMutation) ResetScopeKey() {
+	m.scope_key = nil
+}
+
+// SetKind sets the "kind" field.
+func (m *VoiceMemoryEntryMutation) SetKind(v voicememoryentry.Kind) {
+	m.kind = &v
+}
+
+// Kind returns the value of the "kind" field in the mutation.
+func (m *VoiceMemoryEntryMutation) Kind() (r voicememoryentry.Kind, exists bool) {
+	v := m.kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldKind returns the old "kind" field's value of the VoiceMemoryEntry entity.
+// If the VoiceMemoryEntry object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceMemoryEntryMutation) OldKind(ctx context.Context) (v voicememoryentry.Kind, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldKind: %w", err)
+	}
+	return oldValue.Kind, nil
+}
+
+// ResetKind resets all changes to the "kind" field.
+func (m *VoiceMemoryEntryMutation) ResetKind() {
+	m.kind = nil
+}
+
+// SetNormalizedKey sets the "normalized_key" field.
+func (m *VoiceMemoryEntryMutation) SetNormalizedKey(s string) {
+	m.normalized_key = &s
+}
+
+// NormalizedKey returns the value of the "normalized_key" field in the mutation.
+func (m *VoiceMemoryEntryMutation) NormalizedKey() (r string, exists bool) {
+	v := m.normalized_key
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldNormalizedKey returns the old "normalized_key" field's value of the VoiceMemoryEntry entity.
+// If the VoiceMemoryEntry object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceMemoryEntryMutation) OldNormalizedKey(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldNormalizedKey is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldNormalizedKey requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldNormalizedKey: %w", err)
+	}
+	return oldValue.NormalizedKey, nil
+}
+
+// ResetNormalizedKey resets all changes to the "normalized_key" field.
+func (m *VoiceMemoryEntryMutation) ResetNormalizedKey() {
+	m.normalized_key = nil
+}
+
+// SetDisplayText sets the "display_text" field.
+func (m *VoiceMemoryEntryMutation) SetDisplayText(s string) {
+	m.display_text = &s
+}
+
+// DisplayText returns the value of the "display_text" field in the mutation.
+func (m *VoiceMemoryEntryMutation) DisplayText() (r string, exists bool) {
+	v := m.display_text
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDisplayText returns the old "display_text" field's value of the VoiceMemoryEntry entity.
+// If the VoiceMemoryEntry object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceMemoryEntryMutation) OldDisplayText(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDisplayText is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDisplayText requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDisplayText: %w", err)
+	}
+	return oldValue.DisplayText, nil
+}
+
+// ResetDisplayText resets all changes to the "display_text" field.
+func (m *VoiceMemoryEntryMutation) ResetDisplayText() {
+	m.display_text = nil
+}
+
+// SetNormalizedValue sets the "normalized_value" field.
+func (m *VoiceMemoryEntryMutation) SetNormalizedValue(s string) {
+	m.normalized_value = &s
+}
+
+// NormalizedValue returns the value of the "normalized_value" field in the mutation.
+func (m *VoiceMemoryEntryMutation) NormalizedValue() (r string, exists bool) {
+	v := m.normalized_value
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldNormalizedValue returns the old "normalized_value" field's value of the VoiceMemoryEntry entity.
+// If the VoiceMemoryEntry object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceMemoryEntryMutation) OldNormalizedValue(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldNormalizedValue is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldNormalizedValue requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldNormalizedValue: %w", err)
+	}
+	return oldValue.NormalizedValue, nil
+}
+
+// ResetNormalizedValue resets all changes to the "normalized_value" field.
+func (m *VoiceMemoryEntryMutation) ResetNormalizedValue() {
+	m.normalized_value = nil
+}
+
+// SetRefKind sets the "ref_kind" field.
+func (m *VoiceMemoryEntryMutation) SetRefKind(vk voicememoryentry.RefKind) {
+	m.ref_kind = &vk
+}
+
+// RefKind returns the value of the "ref_kind" field in the mutation.
+func (m *VoiceMemoryEntryMutation) RefKind() (r voicememoryentry.RefKind, exists bool) {
+	v := m.ref_kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRefKind returns the old "ref_kind" field's value of the VoiceMemoryEntry entity.
+// If the VoiceMemoryEntry object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceMemoryEntryMutation) OldRefKind(ctx context.Context) (v voicememoryentry.RefKind, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRefKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRefKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRefKind: %w", err)
+	}
+	return oldValue.RefKind, nil
+}
+
+// ResetRefKind resets all changes to the "ref_kind" field.
+func (m *VoiceMemoryEntryMutation) ResetRefKind() {
+	m.ref_kind = nil
+}
+
+// SetRefID sets the "ref_id" field.
+func (m *VoiceMemoryEntryMutation) SetRefID(u uuid.UUID) {
+	m.ref_id = &u
+}
+
+// RefID returns the value of the "ref_id" field in the mutation.
+func (m *VoiceMemoryEntryMutation) RefID() (r uuid.UUID, exists bool) {
+	v := m.ref_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRefID returns the old "ref_id" field's value of the VoiceMemoryEntry entity.
+// If the VoiceMemoryEntry object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceMemoryEntryMutation) OldRefID(ctx context.Context) (v *uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRefID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRefID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRefID: %w", err)
+	}
+	return oldValue.RefID, nil
+}
+
+// ClearRefID clears the value of the "ref_id" field.
+func (m *VoiceMemoryEntryMutation) ClearRefID() {
+	m.ref_id = nil
+	m.clearedFields[voicememoryentry.FieldRefID] = struct{}{}
+}
+
+// RefIDCleared returns if the "ref_id" field was cleared in this mutation.
+func (m *VoiceMemoryEntryMutation) RefIDCleared() bool {
+	_, ok := m.clearedFields[voicememoryentry.FieldRefID]
+	return ok
+}
+
+// ResetRefID resets all changes to the "ref_id" field.
+func (m *VoiceMemoryEntryMutation) ResetRefID() {
+	m.ref_id = nil
+	delete(m.clearedFields, voicememoryentry.FieldRefID)
+}
+
+// SetSourceKind sets the "source_kind" field.
+func (m *VoiceMemoryEntryMutation) SetSourceKind(vk voicememoryentry.SourceKind) {
+	m.source_kind = &vk
+}
+
+// SourceKind returns the value of the "source_kind" field in the mutation.
+func (m *VoiceMemoryEntryMutation) SourceKind() (r voicememoryentry.SourceKind, exists bool) {
+	v := m.source_kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSourceKind returns the old "source_kind" field's value of the VoiceMemoryEntry entity.
+// If the VoiceMemoryEntry object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceMemoryEntryMutation) OldSourceKind(ctx context.Context) (v voicememoryentry.SourceKind, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSourceKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSourceKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSourceKind: %w", err)
+	}
+	return oldValue.SourceKind, nil
+}
+
+// ResetSourceKind resets all changes to the "source_kind" field.
+func (m *VoiceMemoryEntryMutation) ResetSourceKind() {
+	m.source_kind = nil
+}
+
+// SetPinned sets the "pinned" field.
+func (m *VoiceMemoryEntryMutation) SetPinned(b bool) {
+	m.pinned = &b
+}
+
+// Pinned returns the value of the "pinned" field in the mutation.
+func (m *VoiceMemoryEntryMutation) Pinned() (r bool, exists bool) {
+	v := m.pinned
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPinned returns the old "pinned" field's value of the VoiceMemoryEntry entity.
+// If the VoiceMemoryEntry object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceMemoryEntryMutation) OldPinned(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPinned is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPinned requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPinned: %w", err)
+	}
+	return oldValue.Pinned, nil
+}
+
+// ResetPinned resets all changes to the "pinned" field.
+func (m *VoiceMemoryEntryMutation) ResetPinned() {
+	m.pinned = nil
+}
+
+// SetExpiresAt sets the "expires_at" field.
+func (m *VoiceMemoryEntryMutation) SetExpiresAt(t time.Time) {
+	m.expires_at = &t
+}
+
+// ExpiresAt returns the value of the "expires_at" field in the mutation.
+func (m *VoiceMemoryEntryMutation) ExpiresAt() (r time.Time, exists bool) {
+	v := m.expires_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldExpiresAt returns the old "expires_at" field's value of the VoiceMemoryEntry entity.
+// If the VoiceMemoryEntry object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceMemoryEntryMutation) OldExpiresAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldExpiresAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldExpiresAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExpiresAt: %w", err)
+	}
+	return oldValue.ExpiresAt, nil
+}
+
+// ClearExpiresAt clears the value of the "expires_at" field.
+func (m *VoiceMemoryEntryMutation) ClearExpiresAt() {
+	m.expires_at = nil
+	m.clearedFields[voicememoryentry.FieldExpiresAt] = struct{}{}
+}
+
+// ExpiresAtCleared returns if the "expires_at" field was cleared in this mutation.
+func (m *VoiceMemoryEntryMutation) ExpiresAtCleared() bool {
+	_, ok := m.clearedFields[voicememoryentry.FieldExpiresAt]
+	return ok
+}
+
+// ResetExpiresAt resets all changes to the "expires_at" field.
+func (m *VoiceMemoryEntryMutation) ResetExpiresAt() {
+	m.expires_at = nil
+	delete(m.clearedFields, voicememoryentry.FieldExpiresAt)
+}
+
+// SetRevision sets the "revision" field.
+func (m *VoiceMemoryEntryMutation) SetRevision(i int64) {
+	m.revision = &i
+	m.addrevision = nil
+}
+
+// Revision returns the value of the "revision" field in the mutation.
+func (m *VoiceMemoryEntryMutation) Revision() (r int64, exists bool) {
+	v := m.revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRevision returns the old "revision" field's value of the VoiceMemoryEntry entity.
+// If the VoiceMemoryEntry object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceMemoryEntryMutation) OldRevision(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRevision is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRevision requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRevision: %w", err)
+	}
+	return oldValue.Revision, nil
+}
+
+// AddRevision adds i to the "revision" field.
+func (m *VoiceMemoryEntryMutation) AddRevision(i int64) {
+	if m.addrevision != nil {
+		*m.addrevision += i
+	} else {
+		m.addrevision = &i
+	}
+}
+
+// AddedRevision returns the value that was added to the "revision" field in this mutation.
+func (m *VoiceMemoryEntryMutation) AddedRevision() (r int64, exists bool) {
+	v := m.addrevision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetRevision resets all changes to the "revision" field.
+func (m *VoiceMemoryEntryMutation) ResetRevision() {
+	m.revision = nil
+	m.addrevision = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *VoiceMemoryEntryMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *VoiceMemoryEntryMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the VoiceMemoryEntry entity.
+// If the VoiceMemoryEntry object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceMemoryEntryMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *VoiceMemoryEntryMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *VoiceMemoryEntryMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *VoiceMemoryEntryMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the VoiceMemoryEntry entity.
+// If the VoiceMemoryEntry object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceMemoryEntryMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *VoiceMemoryEntryMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// SetOwnerID sets the "owner" edge to the User entity by id.
+func (m *VoiceMemoryEntryMutation) SetOwnerID(id uuid.UUID) {
+	m.owner = &id
+}
+
+// ClearOwner clears the "owner" edge to the User entity.
+func (m *VoiceMemoryEntryMutation) ClearOwner() {
+	m.clearedowner = true
+	m.clearedFields[voicememoryentry.FieldOwnerUserID] = struct{}{}
+}
+
+// OwnerCleared reports if the "owner" edge to the User entity was cleared.
+func (m *VoiceMemoryEntryMutation) OwnerCleared() bool {
+	return m.clearedowner
+}
+
+// OwnerID returns the "owner" edge ID in the mutation.
+func (m *VoiceMemoryEntryMutation) OwnerID() (id uuid.UUID, exists bool) {
+	if m.owner != nil {
+		return *m.owner, true
+	}
+	return
+}
+
+// OwnerIDs returns the "owner" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// OwnerID instead. It exists only for internal usage by the builders.
+func (m *VoiceMemoryEntryMutation) OwnerIDs() (ids []uuid.UUID) {
+	if id := m.owner; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetOwner resets all changes to the "owner" edge.
+func (m *VoiceMemoryEntryMutation) ResetOwner() {
+	m.owner = nil
+	m.clearedowner = false
+}
+
+// ClearProject clears the "project" edge to the Project entity.
+func (m *VoiceMemoryEntryMutation) ClearProject() {
+	m.clearedproject = true
+	m.clearedFields[voicememoryentry.FieldProjectID] = struct{}{}
+}
+
+// ProjectCleared reports if the "project" edge to the Project entity was cleared.
+func (m *VoiceMemoryEntryMutation) ProjectCleared() bool {
+	return m.ProjectIDCleared() || m.clearedproject
+}
+
+// ProjectIDs returns the "project" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// ProjectID instead. It exists only for internal usage by the builders.
+func (m *VoiceMemoryEntryMutation) ProjectIDs() (ids []uuid.UUID) {
+	if id := m.project; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetProject resets all changes to the "project" edge.
+func (m *VoiceMemoryEntryMutation) ResetProject() {
+	m.project = nil
+	m.clearedproject = false
+}
+
+// Where appends a list predicates to the VoiceMemoryEntryMutation builder.
+func (m *VoiceMemoryEntryMutation) Where(ps ...predicate.VoiceMemoryEntry) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the VoiceMemoryEntryMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *VoiceMemoryEntryMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.VoiceMemoryEntry, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *VoiceMemoryEntryMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *VoiceMemoryEntryMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (VoiceMemoryEntry).
+func (m *VoiceMemoryEntryMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *VoiceMemoryEntryMutation) Fields() []string {
+	fields := make([]string, 0, 15)
+	if m.owner != nil {
+		fields = append(fields, voicememoryentry.FieldOwnerUserID)
+	}
+	if m.project != nil {
+		fields = append(fields, voicememoryentry.FieldProjectID)
+	}
+	if m.scope_key != nil {
+		fields = append(fields, voicememoryentry.FieldScopeKey)
+	}
+	if m.kind != nil {
+		fields = append(fields, voicememoryentry.FieldKind)
+	}
+	if m.normalized_key != nil {
+		fields = append(fields, voicememoryentry.FieldNormalizedKey)
+	}
+	if m.display_text != nil {
+		fields = append(fields, voicememoryentry.FieldDisplayText)
+	}
+	if m.normalized_value != nil {
+		fields = append(fields, voicememoryentry.FieldNormalizedValue)
+	}
+	if m.ref_kind != nil {
+		fields = append(fields, voicememoryentry.FieldRefKind)
+	}
+	if m.ref_id != nil {
+		fields = append(fields, voicememoryentry.FieldRefID)
+	}
+	if m.source_kind != nil {
+		fields = append(fields, voicememoryentry.FieldSourceKind)
+	}
+	if m.pinned != nil {
+		fields = append(fields, voicememoryentry.FieldPinned)
+	}
+	if m.expires_at != nil {
+		fields = append(fields, voicememoryentry.FieldExpiresAt)
+	}
+	if m.revision != nil {
+		fields = append(fields, voicememoryentry.FieldRevision)
+	}
+	if m.created_at != nil {
+		fields = append(fields, voicememoryentry.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, voicememoryentry.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *VoiceMemoryEntryMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case voicememoryentry.FieldOwnerUserID:
+		return m.OwnerUserID()
+	case voicememoryentry.FieldProjectID:
+		return m.ProjectID()
+	case voicememoryentry.FieldScopeKey:
+		return m.ScopeKey()
+	case voicememoryentry.FieldKind:
+		return m.Kind()
+	case voicememoryentry.FieldNormalizedKey:
+		return m.NormalizedKey()
+	case voicememoryentry.FieldDisplayText:
+		return m.DisplayText()
+	case voicememoryentry.FieldNormalizedValue:
+		return m.NormalizedValue()
+	case voicememoryentry.FieldRefKind:
+		return m.RefKind()
+	case voicememoryentry.FieldRefID:
+		return m.RefID()
+	case voicememoryentry.FieldSourceKind:
+		return m.SourceKind()
+	case voicememoryentry.FieldPinned:
+		return m.Pinned()
+	case voicememoryentry.FieldExpiresAt:
+		return m.ExpiresAt()
+	case voicememoryentry.FieldRevision:
+		return m.Revision()
+	case voicememoryentry.FieldCreatedAt:
+		return m.CreatedAt()
+	case voicememoryentry.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *VoiceMemoryEntryMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case voicememoryentry.FieldOwnerUserID:
+		return m.OldOwnerUserID(ctx)
+	case voicememoryentry.FieldProjectID:
+		return m.OldProjectID(ctx)
+	case voicememoryentry.FieldScopeKey:
+		return m.OldScopeKey(ctx)
+	case voicememoryentry.FieldKind:
+		return m.OldKind(ctx)
+	case voicememoryentry.FieldNormalizedKey:
+		return m.OldNormalizedKey(ctx)
+	case voicememoryentry.FieldDisplayText:
+		return m.OldDisplayText(ctx)
+	case voicememoryentry.FieldNormalizedValue:
+		return m.OldNormalizedValue(ctx)
+	case voicememoryentry.FieldRefKind:
+		return m.OldRefKind(ctx)
+	case voicememoryentry.FieldRefID:
+		return m.OldRefID(ctx)
+	case voicememoryentry.FieldSourceKind:
+		return m.OldSourceKind(ctx)
+	case voicememoryentry.FieldPinned:
+		return m.OldPinned(ctx)
+	case voicememoryentry.FieldExpiresAt:
+		return m.OldExpiresAt(ctx)
+	case voicememoryentry.FieldRevision:
+		return m.OldRevision(ctx)
+	case voicememoryentry.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case voicememoryentry.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown VoiceMemoryEntry field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *VoiceMemoryEntryMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case voicememoryentry.FieldOwnerUserID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOwnerUserID(v)
+		return nil
+	case voicememoryentry.FieldProjectID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetProjectID(v)
+		return nil
+	case voicememoryentry.FieldScopeKey:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetScopeKey(v)
+		return nil
+	case voicememoryentry.FieldKind:
+		v, ok := value.(voicememoryentry.Kind)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetKind(v)
+		return nil
+	case voicememoryentry.FieldNormalizedKey:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetNormalizedKey(v)
+		return nil
+	case voicememoryentry.FieldDisplayText:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDisplayText(v)
+		return nil
+	case voicememoryentry.FieldNormalizedValue:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetNormalizedValue(v)
+		return nil
+	case voicememoryentry.FieldRefKind:
+		v, ok := value.(voicememoryentry.RefKind)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRefKind(v)
+		return nil
+	case voicememoryentry.FieldRefID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRefID(v)
+		return nil
+	case voicememoryentry.FieldSourceKind:
+		v, ok := value.(voicememoryentry.SourceKind)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSourceKind(v)
+		return nil
+	case voicememoryentry.FieldPinned:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPinned(v)
+		return nil
+	case voicememoryentry.FieldExpiresAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetExpiresAt(v)
+		return nil
+	case voicememoryentry.FieldRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRevision(v)
+		return nil
+	case voicememoryentry.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case voicememoryentry.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown VoiceMemoryEntry field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *VoiceMemoryEntryMutation) AddedFields() []string {
+	var fields []string
+	if m.addrevision != nil {
+		fields = append(fields, voicememoryentry.FieldRevision)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *VoiceMemoryEntryMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case voicememoryentry.FieldRevision:
+		return m.AddedRevision()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *VoiceMemoryEntryMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case voicememoryentry.FieldRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRevision(v)
+		return nil
+	}
+	return fmt.Errorf("unknown VoiceMemoryEntry numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *VoiceMemoryEntryMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(voicememoryentry.FieldProjectID) {
+		fields = append(fields, voicememoryentry.FieldProjectID)
+	}
+	if m.FieldCleared(voicememoryentry.FieldRefID) {
+		fields = append(fields, voicememoryentry.FieldRefID)
+	}
+	if m.FieldCleared(voicememoryentry.FieldExpiresAt) {
+		fields = append(fields, voicememoryentry.FieldExpiresAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *VoiceMemoryEntryMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *VoiceMemoryEntryMutation) ClearField(name string) error {
+	switch name {
+	case voicememoryentry.FieldProjectID:
+		m.ClearProjectID()
+		return nil
+	case voicememoryentry.FieldRefID:
+		m.ClearRefID()
+		return nil
+	case voicememoryentry.FieldExpiresAt:
+		m.ClearExpiresAt()
+		return nil
+	}
+	return fmt.Errorf("unknown VoiceMemoryEntry nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *VoiceMemoryEntryMutation) ResetField(name string) error {
+	switch name {
+	case voicememoryentry.FieldOwnerUserID:
+		m.ResetOwnerUserID()
+		return nil
+	case voicememoryentry.FieldProjectID:
+		m.ResetProjectID()
+		return nil
+	case voicememoryentry.FieldScopeKey:
+		m.ResetScopeKey()
+		return nil
+	case voicememoryentry.FieldKind:
+		m.ResetKind()
+		return nil
+	case voicememoryentry.FieldNormalizedKey:
+		m.ResetNormalizedKey()
+		return nil
+	case voicememoryentry.FieldDisplayText:
+		m.ResetDisplayText()
+		return nil
+	case voicememoryentry.FieldNormalizedValue:
+		m.ResetNormalizedValue()
+		return nil
+	case voicememoryentry.FieldRefKind:
+		m.ResetRefKind()
+		return nil
+	case voicememoryentry.FieldRefID:
+		m.ResetRefID()
+		return nil
+	case voicememoryentry.FieldSourceKind:
+		m.ResetSourceKind()
+		return nil
+	case voicememoryentry.FieldPinned:
+		m.ResetPinned()
+		return nil
+	case voicememoryentry.FieldExpiresAt:
+		m.ResetExpiresAt()
+		return nil
+	case voicememoryentry.FieldRevision:
+		m.ResetRevision()
+		return nil
+	case voicememoryentry.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case voicememoryentry.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown VoiceMemoryEntry field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *VoiceMemoryEntryMutation) AddedEdges() []string {
+	edges := make([]string, 0, 2)
+	if m.owner != nil {
+		edges = append(edges, voicememoryentry.EdgeOwner)
+	}
+	if m.project != nil {
+		edges = append(edges, voicememoryentry.EdgeProject)
+	}
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *VoiceMemoryEntryMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case voicememoryentry.EdgeOwner:
+		if id := m.owner; id != nil {
+			return []ent.Value{*id}
+		}
+	case voicememoryentry.EdgeProject:
+		if id := m.project; id != nil {
+			return []ent.Value{*id}
+		}
+	}
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *VoiceMemoryEntryMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 2)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *VoiceMemoryEntryMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *VoiceMemoryEntryMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 2)
+	if m.clearedowner {
+		edges = append(edges, voicememoryentry.EdgeOwner)
+	}
+	if m.clearedproject {
+		edges = append(edges, voicememoryentry.EdgeProject)
+	}
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *VoiceMemoryEntryMutation) EdgeCleared(name string) bool {
+	switch name {
+	case voicememoryentry.EdgeOwner:
+		return m.clearedowner
+	case voicememoryentry.EdgeProject:
+		return m.clearedproject
+	}
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *VoiceMemoryEntryMutation) ClearEdge(name string) error {
+	switch name {
+	case voicememoryentry.EdgeOwner:
+		m.ClearOwner()
+		return nil
+	case voicememoryentry.EdgeProject:
+		m.ClearProject()
+		return nil
+	}
+	return fmt.Errorf("unknown VoiceMemoryEntry unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *VoiceMemoryEntryMutation) ResetEdge(name string) error {
+	switch name {
+	case voicememoryentry.EdgeOwner:
+		m.ResetOwner()
+		return nil
+	case voicememoryentry.EdgeProject:
+		m.ResetProject()
+		return nil
+	}
+	return fmt.Errorf("unknown VoiceMemoryEntry edge %s", name)
+}
+
+// VoiceMemoryStateMutation represents an operation that mutates the VoiceMemoryState nodes in the graph.
+type VoiceMemoryStateMutation struct {
+	config
+	op                Op
+	typ               string
+	id                *uuid.UUID
+	memory_version    *int64
+	addmemory_version *int64
+	paused            *bool
+	paused_at         *time.Time
+	updated_at        *time.Time
+	clearedFields     map[string]struct{}
+	owner             *uuid.UUID
+	clearedowner      bool
+	done              bool
+	oldValue          func(context.Context) (*VoiceMemoryState, error)
+	predicates        []predicate.VoiceMemoryState
+}
+
+var _ ent.Mutation = (*VoiceMemoryStateMutation)(nil)
+
+// voicememorystateOption allows management of the mutation configuration using functional options.
+type voicememorystateOption func(*VoiceMemoryStateMutation)
+
+// newVoiceMemoryStateMutation creates new mutation for the VoiceMemoryState entity.
+func newVoiceMemoryStateMutation(c config, op Op, opts ...voicememorystateOption) *VoiceMemoryStateMutation {
+	m := &VoiceMemoryStateMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeVoiceMemoryState,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withVoiceMemoryStateID sets the ID field of the mutation.
+func withVoiceMemoryStateID(id uuid.UUID) voicememorystateOption {
+	return func(m *VoiceMemoryStateMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *VoiceMemoryState
+		)
+		m.oldValue = func(ctx context.Context) (*VoiceMemoryState, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().VoiceMemoryState.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withVoiceMemoryState sets the old VoiceMemoryState of the mutation.
+func withVoiceMemoryState(node *VoiceMemoryState) voicememorystateOption {
+	return func(m *VoiceMemoryStateMutation) {
+		m.oldValue = func(context.Context) (*VoiceMemoryState, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m VoiceMemoryStateMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m VoiceMemoryStateMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of VoiceMemoryState entities.
+func (m *VoiceMemoryStateMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *VoiceMemoryStateMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *VoiceMemoryStateMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().VoiceMemoryState.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetOwnerUserID sets the "owner_user_id" field.
+func (m *VoiceMemoryStateMutation) SetOwnerUserID(u uuid.UUID) {
+	m.owner = &u
+}
+
+// OwnerUserID returns the value of the "owner_user_id" field in the mutation.
+func (m *VoiceMemoryStateMutation) OwnerUserID() (r uuid.UUID, exists bool) {
+	v := m.owner
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOwnerUserID returns the old "owner_user_id" field's value of the VoiceMemoryState entity.
+// If the VoiceMemoryState object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceMemoryStateMutation) OldOwnerUserID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOwnerUserID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOwnerUserID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOwnerUserID: %w", err)
+	}
+	return oldValue.OwnerUserID, nil
+}
+
+// ResetOwnerUserID resets all changes to the "owner_user_id" field.
+func (m *VoiceMemoryStateMutation) ResetOwnerUserID() {
+	m.owner = nil
+}
+
+// SetMemoryVersion sets the "memory_version" field.
+func (m *VoiceMemoryStateMutation) SetMemoryVersion(i int64) {
+	m.memory_version = &i
+	m.addmemory_version = nil
+}
+
+// MemoryVersion returns the value of the "memory_version" field in the mutation.
+func (m *VoiceMemoryStateMutation) MemoryVersion() (r int64, exists bool) {
+	v := m.memory_version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMemoryVersion returns the old "memory_version" field's value of the VoiceMemoryState entity.
+// If the VoiceMemoryState object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceMemoryStateMutation) OldMemoryVersion(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMemoryVersion is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMemoryVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMemoryVersion: %w", err)
+	}
+	return oldValue.MemoryVersion, nil
+}
+
+// AddMemoryVersion adds i to the "memory_version" field.
+func (m *VoiceMemoryStateMutation) AddMemoryVersion(i int64) {
+	if m.addmemory_version != nil {
+		*m.addmemory_version += i
+	} else {
+		m.addmemory_version = &i
+	}
+}
+
+// AddedMemoryVersion returns the value that was added to the "memory_version" field in this mutation.
+func (m *VoiceMemoryStateMutation) AddedMemoryVersion() (r int64, exists bool) {
+	v := m.addmemory_version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetMemoryVersion resets all changes to the "memory_version" field.
+func (m *VoiceMemoryStateMutation) ResetMemoryVersion() {
+	m.memory_version = nil
+	m.addmemory_version = nil
+}
+
+// SetPaused sets the "paused" field.
+func (m *VoiceMemoryStateMutation) SetPaused(b bool) {
+	m.paused = &b
+}
+
+// Paused returns the value of the "paused" field in the mutation.
+func (m *VoiceMemoryStateMutation) Paused() (r bool, exists bool) {
+	v := m.paused
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPaused returns the old "paused" field's value of the VoiceMemoryState entity.
+// If the VoiceMemoryState object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceMemoryStateMutation) OldPaused(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPaused is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPaused requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPaused: %w", err)
+	}
+	return oldValue.Paused, nil
+}
+
+// ResetPaused resets all changes to the "paused" field.
+func (m *VoiceMemoryStateMutation) ResetPaused() {
+	m.paused = nil
+}
+
+// SetPausedAt sets the "paused_at" field.
+func (m *VoiceMemoryStateMutation) SetPausedAt(t time.Time) {
+	m.paused_at = &t
+}
+
+// PausedAt returns the value of the "paused_at" field in the mutation.
+func (m *VoiceMemoryStateMutation) PausedAt() (r time.Time, exists bool) {
+	v := m.paused_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPausedAt returns the old "paused_at" field's value of the VoiceMemoryState entity.
+// If the VoiceMemoryState object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceMemoryStateMutation) OldPausedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPausedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPausedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPausedAt: %w", err)
+	}
+	return oldValue.PausedAt, nil
+}
+
+// ClearPausedAt clears the value of the "paused_at" field.
+func (m *VoiceMemoryStateMutation) ClearPausedAt() {
+	m.paused_at = nil
+	m.clearedFields[voicememorystate.FieldPausedAt] = struct{}{}
+}
+
+// PausedAtCleared returns if the "paused_at" field was cleared in this mutation.
+func (m *VoiceMemoryStateMutation) PausedAtCleared() bool {
+	_, ok := m.clearedFields[voicememorystate.FieldPausedAt]
+	return ok
+}
+
+// ResetPausedAt resets all changes to the "paused_at" field.
+func (m *VoiceMemoryStateMutation) ResetPausedAt() {
+	m.paused_at = nil
+	delete(m.clearedFields, voicememorystate.FieldPausedAt)
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *VoiceMemoryStateMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *VoiceMemoryStateMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the VoiceMemoryState entity.
+// If the VoiceMemoryState object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceMemoryStateMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *VoiceMemoryStateMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// SetOwnerID sets the "owner" edge to the User entity by id.
+func (m *VoiceMemoryStateMutation) SetOwnerID(id uuid.UUID) {
+	m.owner = &id
+}
+
+// ClearOwner clears the "owner" edge to the User entity.
+func (m *VoiceMemoryStateMutation) ClearOwner() {
+	m.clearedowner = true
+	m.clearedFields[voicememorystate.FieldOwnerUserID] = struct{}{}
+}
+
+// OwnerCleared reports if the "owner" edge to the User entity was cleared.
+func (m *VoiceMemoryStateMutation) OwnerCleared() bool {
+	return m.clearedowner
+}
+
+// OwnerID returns the "owner" edge ID in the mutation.
+func (m *VoiceMemoryStateMutation) OwnerID() (id uuid.UUID, exists bool) {
+	if m.owner != nil {
+		return *m.owner, true
+	}
+	return
+}
+
+// OwnerIDs returns the "owner" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// OwnerID instead. It exists only for internal usage by the builders.
+func (m *VoiceMemoryStateMutation) OwnerIDs() (ids []uuid.UUID) {
+	if id := m.owner; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetOwner resets all changes to the "owner" edge.
+func (m *VoiceMemoryStateMutation) ResetOwner() {
+	m.owner = nil
+	m.clearedowner = false
+}
+
+// Where appends a list predicates to the VoiceMemoryStateMutation builder.
+func (m *VoiceMemoryStateMutation) Where(ps ...predicate.VoiceMemoryState) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the VoiceMemoryStateMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *VoiceMemoryStateMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.VoiceMemoryState, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *VoiceMemoryStateMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *VoiceMemoryStateMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (VoiceMemoryState).
+func (m *VoiceMemoryStateMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *VoiceMemoryStateMutation) Fields() []string {
+	fields := make([]string, 0, 5)
+	if m.owner != nil {
+		fields = append(fields, voicememorystate.FieldOwnerUserID)
+	}
+	if m.memory_version != nil {
+		fields = append(fields, voicememorystate.FieldMemoryVersion)
+	}
+	if m.paused != nil {
+		fields = append(fields, voicememorystate.FieldPaused)
+	}
+	if m.paused_at != nil {
+		fields = append(fields, voicememorystate.FieldPausedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, voicememorystate.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *VoiceMemoryStateMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case voicememorystate.FieldOwnerUserID:
+		return m.OwnerUserID()
+	case voicememorystate.FieldMemoryVersion:
+		return m.MemoryVersion()
+	case voicememorystate.FieldPaused:
+		return m.Paused()
+	case voicememorystate.FieldPausedAt:
+		return m.PausedAt()
+	case voicememorystate.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *VoiceMemoryStateMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case voicememorystate.FieldOwnerUserID:
+		return m.OldOwnerUserID(ctx)
+	case voicememorystate.FieldMemoryVersion:
+		return m.OldMemoryVersion(ctx)
+	case voicememorystate.FieldPaused:
+		return m.OldPaused(ctx)
+	case voicememorystate.FieldPausedAt:
+		return m.OldPausedAt(ctx)
+	case voicememorystate.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown VoiceMemoryState field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *VoiceMemoryStateMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case voicememorystate.FieldOwnerUserID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOwnerUserID(v)
+		return nil
+	case voicememorystate.FieldMemoryVersion:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMemoryVersion(v)
+		return nil
+	case voicememorystate.FieldPaused:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPaused(v)
+		return nil
+	case voicememorystate.FieldPausedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPausedAt(v)
+		return nil
+	case voicememorystate.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown VoiceMemoryState field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *VoiceMemoryStateMutation) AddedFields() []string {
+	var fields []string
+	if m.addmemory_version != nil {
+		fields = append(fields, voicememorystate.FieldMemoryVersion)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *VoiceMemoryStateMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case voicememorystate.FieldMemoryVersion:
+		return m.AddedMemoryVersion()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *VoiceMemoryStateMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case voicememorystate.FieldMemoryVersion:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddMemoryVersion(v)
+		return nil
+	}
+	return fmt.Errorf("unknown VoiceMemoryState numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *VoiceMemoryStateMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(voicememorystate.FieldPausedAt) {
+		fields = append(fields, voicememorystate.FieldPausedAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *VoiceMemoryStateMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *VoiceMemoryStateMutation) ClearField(name string) error {
+	switch name {
+	case voicememorystate.FieldPausedAt:
+		m.ClearPausedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown VoiceMemoryState nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *VoiceMemoryStateMutation) ResetField(name string) error {
+	switch name {
+	case voicememorystate.FieldOwnerUserID:
+		m.ResetOwnerUserID()
+		return nil
+	case voicememorystate.FieldMemoryVersion:
+		m.ResetMemoryVersion()
+		return nil
+	case voicememorystate.FieldPaused:
+		m.ResetPaused()
+		return nil
+	case voicememorystate.FieldPausedAt:
+		m.ResetPausedAt()
+		return nil
+	case voicememorystate.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown VoiceMemoryState field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *VoiceMemoryStateMutation) AddedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.owner != nil {
+		edges = append(edges, voicememorystate.EdgeOwner)
+	}
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *VoiceMemoryStateMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case voicememorystate.EdgeOwner:
+		if id := m.owner; id != nil {
+			return []ent.Value{*id}
+		}
+	}
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *VoiceMemoryStateMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 1)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *VoiceMemoryStateMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *VoiceMemoryStateMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.clearedowner {
+		edges = append(edges, voicememorystate.EdgeOwner)
+	}
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *VoiceMemoryStateMutation) EdgeCleared(name string) bool {
+	switch name {
+	case voicememorystate.EdgeOwner:
+		return m.clearedowner
+	}
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *VoiceMemoryStateMutation) ClearEdge(name string) error {
+	switch name {
+	case voicememorystate.EdgeOwner:
+		m.ClearOwner()
+		return nil
+	}
+	return fmt.Errorf("unknown VoiceMemoryState unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *VoiceMemoryStateMutation) ResetEdge(name string) error {
+	switch name {
+	case voicememorystate.EdgeOwner:
+		m.ResetOwner()
+		return nil
+	}
+	return fmt.Errorf("unknown VoiceMemoryState edge %s", name)
 }
 
 // VoicePlaybackAttemptMutation represents an operation that mutates the VoicePlaybackAttempt nodes in the graph.

@@ -331,6 +331,9 @@ func (e *agentKeysEventSpy) PublishChatScheduledEvent(_ context.Context, _ strin
 func (e *agentKeysEventSpy) PublishChatStarsChanged(_ context.Context, _ string) {
 	e.record("PublishChatStarsChanged")
 }
+func (e *agentKeysEventSpy) PublishVoiceMemoryChanged(_ context.Context, _ string, _ int64, _ string) {
+	e.record("PublishVoiceMemoryChanged")
+}
 func (e *agentKeysEventSpy) PublishUserInboxHint(_ context.Context, _ string, _ InboxHint) {
 	e.record("PublishUserInboxHint")
 }

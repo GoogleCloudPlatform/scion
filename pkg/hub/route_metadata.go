@@ -622,6 +622,30 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "POST /api/v1/voice/updates/{id}/action", RouteID: "voice.updates.action",
 		Classification: RouteAuthenticated,
 	},
+	"GET /api/v1/voice/memory": {
+		Pattern: "GET /api/v1/voice/memory", RouteID: "voice.memory.list",
+		Classification: RouteAuthenticated,
+	},
+	"POST /api/v1/voice/memory": {
+		Pattern: "POST /api/v1/voice/memory", RouteID: "voice.memory.create",
+		Classification: RouteAuthenticated,
+	},
+	"PATCH /api/v1/voice/memory/{id}": {
+		Pattern: "PATCH /api/v1/voice/memory/{id}", RouteID: "voice.memory.update",
+		Classification: RouteAuthenticated,
+	},
+	"DELETE /api/v1/voice/memory/{id}": {
+		Pattern: "DELETE /api/v1/voice/memory/{id}", RouteID: "voice.memory.delete",
+		Classification: RouteAuthenticated,
+	},
+	"POST /api/v1/voice/memory/clear": {
+		Pattern: "POST /api/v1/voice/memory/clear", RouteID: "voice.memory.clear",
+		Classification: RouteAuthenticated,
+	},
+	"PUT /api/v1/voice/memory/pause": {
+		Pattern: "PUT /api/v1/voice/memory/pause", RouteID: "voice.memory.pause",
+		Classification: RouteAuthenticated,
+	},
 
 	"/api/v1/agents/": {
 		Pattern: "/api/v1/agents/", RouteID: "agents.byId",

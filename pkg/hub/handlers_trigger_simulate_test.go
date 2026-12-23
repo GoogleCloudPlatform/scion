@@ -2130,6 +2130,9 @@ func (p *spySimulateEventPublisher) PublishChatScheduledEvent(_ context.Context,
 func (p *spySimulateEventPublisher) PublishChatStarsChanged(_ context.Context, _ string) {
 	p.record("PublishChatStarsChanged")
 }
+func (p *spySimulateEventPublisher) PublishVoiceMemoryChanged(_ context.Context, _ string, _ int64, _ string) {
+	p.record("PublishVoiceMemoryChanged")
+}
 func (p *spySimulateEventPublisher) PublishUserInboxHint(_ context.Context, _ string, _ InboxHint) {
 	p.record("PublishUserInboxHint")
 }

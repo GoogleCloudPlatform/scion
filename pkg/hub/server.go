@@ -3631,12 +3631,14 @@ type Server struct {
 	// scimHandlers serves the /scim/v2/* provisioning endpoints (pkg/hub/scimserver).
 	scimHandlers *scimserver.SCIMHandlers
 	// voiceOnce / voiceHandler serve the shared Voice Mode WebSocket endpoint (pkg/hub/voice).
-	voiceOnce               sync.Once
-	voiceHandler            *hubvoice.Handler
-	voiceCatalogOnce        sync.Once
-	voiceCatalog            *hubvoice.VoiceCatalog
-	voiceConfigChangedMu    sync.RWMutex
-	voiceConfigChangedHooks []func()
+	voiceOnce                   sync.Once
+	voiceHandler                *hubvoice.Handler
+	voiceCatalogOnce            sync.Once
+	voiceCatalog                *hubvoice.VoiceCatalog
+	voiceMemoryStore            hubvoice.MemoryStore
+	voiceMemoryProposalVerifier hubvoice.ProposalVerifier
+	voiceConfigChangedMu        sync.RWMutex
+	voiceConfigChangedHooks     []func()
 	// scimRateLimiter enforces per-IP auth-failure and per-token RPM budgets
 	// on /scim/v2/* routes.
 	scimRateLimiter *scimRateLimiter
@@ -10131,6 +10133,17 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /api/v1/voice/proactive/devices/{installationId}", s.guarded("PUT /api/v1/voice/proactive/devices/{installationId}", s.requireExperiment(experiments.VoiceMode, s.handleVoiceProactiveDevice)))
 	s.mux.HandleFunc("GET /api/v1/voice/updates", s.guarded("GET /api/v1/voice/updates", s.requireExperiment(experiments.VoiceMode, s.handleVoiceUpdatesList)))
 	s.mux.HandleFunc("POST /api/v1/voice/updates/{id}/action", s.guarded("POST /api/v1/voice/updates/{id}/action", s.requireExperiment(experiments.VoiceMode, s.handleVoiceUpdateAction)))
+
+	// Voice Mode sparse long-term user memory endpoints (ptone/scion#12551).
+	// Gated behind hub.voice_memory (and hub.voice_mode) inside MemoryHandler;
+	// returns 404 experiment_disabled when disabled.
+	voiceMemH := newVoiceMemoryHandler(s)
+	s.mux.HandleFunc("GET /api/v1/voice/memory", s.guarded("GET /api/v1/voice/memory", voiceMemH.HandleList))
+	s.mux.HandleFunc("POST /api/v1/voice/memory", s.guarded("POST /api/v1/voice/memory", voiceMemH.HandleCreate))
+	s.mux.HandleFunc("PATCH /api/v1/voice/memory/{id}", s.guarded("PATCH /api/v1/voice/memory/{id}", voiceMemH.HandleUpdate))
+	s.mux.HandleFunc("DELETE /api/v1/voice/memory/{id}", s.guarded("DELETE /api/v1/voice/memory/{id}", voiceMemH.HandleDelete))
+	s.mux.HandleFunc("POST /api/v1/voice/memory/clear", s.guarded("POST /api/v1/voice/memory/clear", voiceMemH.HandleClear))
+	s.mux.HandleFunc("PUT /api/v1/voice/memory/pause", s.guarded("PUT /api/v1/voice/memory/pause", voiceMemH.HandlePause))
 
 	// Voice Mode Hub-admin provider configuration (ptone/scion#12328) & preset voice catalog (ptone/scion#12373).
 	// Reads require hub.config.read; writes require hub.config.update + interactive session.

@@ -68,6 +68,8 @@ const (
 	EdgeAppBinding = "app_binding"
 	// EdgeJiraLink holds the string denoting the jira_link edge name in mutations.
 	EdgeJiraLink = "jira_link"
+	// EdgeVoiceMemoryEntries holds the string denoting the voice_memory_entries edge name in mutations.
+	EdgeVoiceMemoryEntries = "voice_memory_entries"
 	// Table holds the table name of the project in the database.
 	Table = "projects"
 	// AgentsTable is the table that holds the agents relation/edge.
@@ -98,6 +100,13 @@ const (
 	JiraLinkInverseTable = "jira_project_links"
 	// JiraLinkColumn is the table column denoting the jira_link relation/edge.
 	JiraLinkColumn = "project_id"
+	// VoiceMemoryEntriesTable is the table that holds the voice_memory_entries relation/edge.
+	VoiceMemoryEntriesTable = "voice_memory_entries"
+	// VoiceMemoryEntriesInverseTable is the table name for the VoiceMemoryEntry entity.
+	// It exists in this package in order to avoid circular dependency with the "voicememoryentry" package.
+	VoiceMemoryEntriesInverseTable = "voice_memory_entries"
+	// VoiceMemoryEntriesColumn is the table column denoting the voice_memory_entries relation/edge.
+	VoiceMemoryEntriesColumn = "project_id"
 )
 
 // Columns holds all SQL columns for project fields.
@@ -320,6 +329,20 @@ func ByJiraLinkField(field string, opts ...sql.OrderTermOption) OrderOption {
 		sqlgraph.OrderByNeighborTerms(s, newJiraLinkStep(), sql.OrderByField(field, opts...))
 	}
 }
+
+// ByVoiceMemoryEntriesCount orders the results by voice_memory_entries count.
+func ByVoiceMemoryEntriesCount(opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborsCount(s, newVoiceMemoryEntriesStep(), opts...)
+	}
+}
+
+// ByVoiceMemoryEntries orders the results by voice_memory_entries terms.
+func ByVoiceMemoryEntries(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newVoiceMemoryEntriesStep(), append([]sql.OrderTerm{term}, terms...)...)
+	}
+}
 func newAgentsStep() *sqlgraph.Step {
 	return sqlgraph.NewStep(
 		sqlgraph.From(Table, FieldID),
@@ -346,5 +369,12 @@ func newJiraLinkStep() *sqlgraph.Step {
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(JiraLinkInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.O2O, false, JiraLinkTable, JiraLinkColumn),
+	)
+}
+func newVoiceMemoryEntriesStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(VoiceMemoryEntriesInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.O2M, false, VoiceMemoryEntriesTable, VoiceMemoryEntriesColumn),
 	)
 }

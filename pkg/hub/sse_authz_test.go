@@ -589,6 +589,58 @@ collect:
 		"only the caller's own star invalidation is delivered")
 }
 
+// TestSSE_VoiceMemorySubjectIsolation pins that a user's voice memory
+// invalidation (user.<id>.voice.memory, ptone/scion#12551) is authorized
+// exclusively for that user: another signed-in user cannot subscribe to it,
+// user.> expands only to the caller's own namespace, and the delivered payload
+// is strictly content-free.
+func TestSSE_VoiceMemorySubjectIsolation(t *testing.T) {
+	mockStore := &mockAuthzStore{}
+	ws := &WebServer{
+		store:        mockStore,
+		authzService: NewAuthzService(mockStore, nil),
+	}
+	req := httptest.NewRequest("GET", "/events", nil)
+	user := &webSessionUser{UserID: "user-1", Email: "a@b.com", Role: "user"}
+	req = req.WithContext(context.WithValue(req.Context(), webUserContextKey{}, user))
+
+	assert.Nil(t, ws.authorizeSSESubjects(req, []string{"user.user-1.voice.memory"}),
+		"a user may subscribe to its own voice memory invalidations")
+	assert.Equal(t, []string{"user.other-user.voice.memory"},
+		ws.authorizeSSESubjects(req, []string{"user.other-user.voice.memory"}),
+		"a user may not subscribe to another user's voice memory invalidations")
+
+	expanded := ws.expandSSEWildcards(req, []string{"user.>"})
+	require.Equal(t, []string{"user.user-1.>"}, expanded)
+	assert.Nil(t, ws.authorizeSSESubjects(req, expanded))
+
+	pub := NewChannelEventPublisher()
+	t.Cleanup(pub.Close)
+	ch, unsub := pub.Subscribe(expanded...)
+	defer unsub()
+	pub.PublishVoiceMemoryChanged(context.Background(), "other-user", 1, "created")
+	pub.PublishVoiceMemoryChanged(context.Background(), "user-1", 2, "updated")
+
+	var subjects []string
+	var payloads []string
+	timeout := time.After(200 * time.Millisecond)
+collect:
+	for {
+		select {
+		case evt := <-ch:
+			subjects = append(subjects, evt.Subject)
+			payloads = append(payloads, string(evt.Data))
+		case <-timeout:
+			break collect
+		}
+	}
+	assert.Equal(t, []string{"user.user-1.voice.memory"}, subjects,
+		"only the caller's own voice memory invalidation is delivered")
+	require.Len(t, payloads, 1)
+	assert.Contains(t, payloads[0], `"memory_version":2`)
+	assert.Contains(t, payloads[0], `"reason":"updated"`)
+}
+
 // TestSSE_ChatSendProgressSubjectIsolation pins that a sender's auto-resume
 // progress event (user.<id>.send-progress, ptone/scion#9015) reaches only
 // that user: another signed-in user may not subscribe to it explicitly,

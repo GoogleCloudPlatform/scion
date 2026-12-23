@@ -706,6 +706,14 @@ const VoiceRecall = "hub.voice_recall"
 // invokes any text-generation endpoint.
 const VoiceReplyRenderer = "hub.voice_reply_renderer"
 
+// VoiceMemory gates Voice Mode sparse long-term user memory
+// (ptone/scion#12551): /api/v1/voice/memory* REST endpoints, bounded
+// session-start memory hydration, voice-confirmed memory proposals, and the
+// Profile -> Voice -> Memory tab. Requires hub.voice_mode to be enabled as
+// well. Default off: while off, memory endpoints return 404 and no memory
+// hydration or UI is active.
+const VoiceMemory = "hub.voice_memory"
+
 // ImageTagVersionDefault gates the version default of image_tag
 // (ptone/scion#6625): while it is on and image_tag is unset, a release
 // build of the hub (vX.Y.Z, vX.Y.Z-preview.N or vX.Y.Z-rc.N) applies its
@@ -2205,6 +2213,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#12447",
 		Owner:       "voice-mode",
 		ReviewBy:    "2027-06-23",
+	},
+	{
+		Name:        VoiceMemory,
+		Title:       "Voice Mode personal memory",
+		Description: "Enables sparse user-confirmed personal memory for Voice Mode (/api/v1/voice/memory*, bounded startup hydration, cross-Hub invalidation, and Profile -> Voice -> Memory; ptone/scion#12551). Requires `hub.voice_mode`. While off, memory endpoints return 404 and no memory hydration or UI is active.",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#12551",
+		Owner:       "voice-mode",
+		ReviewBy:    "2027-06-22",
 	},
 }
 

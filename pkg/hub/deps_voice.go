@@ -26,6 +26,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/auditevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
 	hubdelegate "github.com/GoogleCloudPlatform/scion/pkg/hub/delegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
@@ -34,6 +35,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+	"github.com/GoogleCloudPlatform/scion/pkg/voicememory"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
@@ -2060,4 +2062,170 @@ func (s *Server) handleVoiceUpdateAction(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleAgentProactiveEligibility(w http.ResponseWriter, r *http.Request, id string) {
 	handleAgentProactiveEligibilityCore(s, w, r, id)
+}
+
+type voiceMemoryDeps struct {
+	s *Server
+}
+
+var _ hubvoice.MemoryHandlerDeps = voiceMemoryDeps{}
+
+func newVoiceMemoryHandler(s *Server) *hubvoice.MemoryHandler {
+	return hubvoice.NewMemoryHandler(voiceMemoryDeps{s: s})
+}
+
+func (d voiceMemoryDeps) Store() hubvoice.MemoryStore {
+	if d.s == nil {
+		return nil
+	}
+	if d.s.voiceMemoryStore != nil {
+		return d.s.voiceMemoryStore
+	}
+	if cs, ok := d.s.store.(*entadapter.CompositeStore); ok && cs != nil {
+		return cs.VoiceMemory()
+	}
+	d.s.mu.RLock()
+	client := d.s.entClient
+	d.s.mu.RUnlock()
+	if client != nil {
+		return entadapter.NewVoiceMemoryStore(client)
+	}
+	return nil
+}
+
+func (d voiceMemoryDeps) MemoryExperimentEnabled() bool {
+	if d.s == nil {
+		return false
+	}
+	return d.s.experimentEnabled(experiments.VoiceMode) && d.s.experimentEnabled(experiments.VoiceMemory)
+}
+
+func (d voiceMemoryDeps) AdmitUserRequest(r *http.Request) hubvoice.AdmitResult {
+	return voiceDeps(d).AdmitRequest(r)
+}
+
+func (d voiceMemoryDeps) CheckOrigin(r *http.Request) bool {
+	return checkVoiceOrigin(r)
+}
+
+func (d voiceMemoryDeps) RejectTestAdminWrite(w http.ResponseWriter, r *http.Request) bool {
+	return voiceAdminDeps(d).RejectTestAdminWrite(w, r)
+}
+
+func (d voiceMemoryDeps) AuditActor(r *http.Request, ownerUserID string) voicememory.AuditActor {
+	rec := &store.MutationAuditRecord{}
+	auditActorFromContext(r.Context()).ApplyActor(rec)
+	principalKind := rec.ActorPrincipalKind
+	principalID := rec.ActorPrincipalID
+	if principalKind == "" {
+		principalKind = "user"
+	}
+	if principalID == "" {
+		principalID = ownerUserID
+	}
+	return voicememory.AuditActor{
+		PrincipalKind:  principalKind,
+		PrincipalID:    principalID,
+		CredentialID:   rec.ActorCredentialID,
+		CredentialType: rec.ActorCredentialType,
+		CorrelationID:  rec.CorrelationID,
+		ExecutorKind:   "http",
+		ExecutorID:     "voice-memory",
+	}
+}
+
+func (d voiceMemoryDeps) CheckProjectRead(ctx context.Context, r *http.Request, projectID string) (bool, string) {
+	if d.s == nil || d.s.store == nil || d.s.authzService == nil {
+		return false, ""
+	}
+	caller := GetIdentityFromContext(r.Context())
+	if isNilIdentity(caller) {
+		return false, ""
+	}
+	proj, err := d.s.store.GetProject(ctx, projectID)
+	if err != nil || proj == nil {
+		return false, ""
+	}
+	if !d.s.authzService.CheckAccess(ctx, caller, projectResource(proj), ActionRead).Allowed {
+		return false, ""
+	}
+	label := proj.Name
+	if label == "" {
+		label = proj.Slug
+	}
+	return true, label
+}
+
+func (d voiceMemoryDeps) CheckAgentRead(ctx context.Context, r *http.Request, agentID string) (bool, string) {
+	if d.s == nil || d.s.store == nil || d.s.authzService == nil {
+		return false, ""
+	}
+	caller := GetIdentityFromContext(r.Context())
+	if isNilIdentity(caller) {
+		return false, ""
+	}
+	ag, err := d.s.store.GetAgent(ctx, agentID)
+	if err != nil || ag == nil || !ag.DeletedAt.IsZero() {
+		return false, ""
+	}
+	svc := d.s.authorizeSvc()
+	if allowed, _ := svc.AuthorizeUserToAgent(ctx, caller, ag); !allowed {
+		return false, ""
+	}
+	if !d.s.authzService.CheckAccess(ctx, caller, agentResource(ag), ActionRead).Allowed {
+		return false, ""
+	}
+	label := ag.Name
+	if label == "" {
+		label = ag.Slug
+	}
+	return true, label
+}
+
+func (d voiceMemoryDeps) ProposalVerifier() hubvoice.ProposalVerifier {
+	if d.s == nil {
+		return nil
+	}
+	return d.s.voiceMemoryProposalVerifier
+}
+
+func (d voiceMemoryDeps) PublishMemoryChanged(ctx context.Context, ownerUserID string, memoryVersion int64, reason string) {
+	if d.s == nil || d.s.events == nil {
+		return
+	}
+	d.s.events.PublishVoiceMemoryChanged(ctx, ownerUserID, memoryVersion, reason)
+}
+
+func (d voiceMemoryDeps) EmitAuditEvent(r *http.Request, evt hubvoice.MemoryAuditEvent) {
+	attrs := []any{
+		"schema_version", auditevent.SchemaVersion,
+		"phase", auditevent.PhaseCommit,
+		"outcome", auditevent.OutcomeSucceeded,
+		"severity", auditevent.SeverityInfo,
+		"action", evt.Action,
+		"actor", auditevent.IdentityRef{Kind: auditevent.IdentityUser, ID: evt.OwnerUserID},
+		"request", auditevent.RequestRef{Method: r.Method, Route: r.Pattern, Surface: "voice-memory"},
+		"target_id", evt.TargetID,
+		"memory_version", evt.MemoryVersion,
+	}
+	if evt.Scope != "" {
+		attrs = append(attrs, "scope", evt.Scope)
+	}
+	if evt.Kind != "" {
+		attrs = append(attrs, "kind", evt.Kind)
+	}
+	if evt.Revision > 0 {
+		attrs = append(attrs, "revision", evt.Revision)
+	}
+	if evt.DeletedCount > 0 {
+		attrs = append(attrs, "deleted_count", evt.DeletedCount)
+	}
+	if evt.Paused != nil {
+		attrs = append(attrs, "paused", *evt.Paused)
+	}
+	slog.InfoContext(r.Context(), auditevent.EventName, attrs...)
+}
+
+func (d voiceMemoryDeps) Now() time.Time {
+	return time.Now().UTC().Truncate(time.Microsecond)
 }

@@ -6601,6 +6601,90 @@ var (
 			},
 		},
 	}
+	// VoiceMemoryEntriesColumns holds the columns for the "voice_memory_entries" table.
+	VoiceMemoryEntriesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "scope_key", Type: field.TypeString, Size: 64, Default: ""},
+		{Name: "kind", Type: field.TypeEnum, Enums: []string{"alias", "preference", "fact"}},
+		{Name: "normalized_key", Type: field.TypeString, Size: 80},
+		{Name: "display_text", Type: field.TypeString, Size: 160},
+		{Name: "normalized_value", Type: field.TypeString, Size: 160},
+		{Name: "ref_kind", Type: field.TypeEnum, Enums: []string{"none", "project", "agent"}, Default: "none"},
+		{Name: "ref_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "source_kind", Type: field.TypeEnum, Enums: []string{"voice_confirmed", "web_manual"}},
+		{Name: "pinned", Type: field.TypeBool, Default: false},
+		{Name: "expires_at", Type: field.TypeTime, Nullable: true},
+		{Name: "revision", Type: field.TypeInt64, Default: 1},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+		{Name: "project_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "owner_user_id", Type: field.TypeUUID},
+	}
+	// VoiceMemoryEntriesTable holds the schema information for the "voice_memory_entries" table.
+	VoiceMemoryEntriesTable = &schema.Table{
+		Name:       "voice_memory_entries",
+		Columns:    VoiceMemoryEntriesColumns,
+		PrimaryKey: []*schema.Column{VoiceMemoryEntriesColumns[0]},
+		ForeignKeys: []*schema.ForeignKey{
+			{
+				Symbol:     "voice_memory_entries_projects_voice_memory_entries",
+				Columns:    []*schema.Column{VoiceMemoryEntriesColumns[14]},
+				RefColumns: []*schema.Column{ProjectsColumns[0]},
+				OnDelete:   schema.Cascade,
+			},
+			{
+				Symbol:     "voice_memory_entries_users_voice_memory_entries",
+				Columns:    []*schema.Column{VoiceMemoryEntriesColumns[15]},
+				RefColumns: []*schema.Column{UsersColumns[0]},
+				OnDelete:   schema.Cascade,
+			},
+		},
+		Indexes: []*schema.Index{
+			{
+				Name:    "voicememoryentry_owner_user_id_scope_key_kind_normalized_key",
+				Unique:  true,
+				Columns: []*schema.Column{VoiceMemoryEntriesColumns[15], VoiceMemoryEntriesColumns[1], VoiceMemoryEntriesColumns[2], VoiceMemoryEntriesColumns[3]},
+			},
+			{
+				Name:    "voicememoryentry_owner_user_id_pinned_updated_at",
+				Unique:  false,
+				Columns: []*schema.Column{VoiceMemoryEntriesColumns[15], VoiceMemoryEntriesColumns[9], VoiceMemoryEntriesColumns[13]},
+			},
+			{
+				Name:    "voicememoryentry_owner_user_id_project_id_updated_at",
+				Unique:  false,
+				Columns: []*schema.Column{VoiceMemoryEntriesColumns[15], VoiceMemoryEntriesColumns[14], VoiceMemoryEntriesColumns[13]},
+			},
+			{
+				Name:    "voicememoryentry_owner_user_id_expires_at",
+				Unique:  false,
+				Columns: []*schema.Column{VoiceMemoryEntriesColumns[15], VoiceMemoryEntriesColumns[10]},
+			},
+		},
+	}
+	// VoiceMemoryStatesColumns holds the columns for the "voice_memory_states" table.
+	VoiceMemoryStatesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "memory_version", Type: field.TypeInt64, Default: 1},
+		{Name: "paused", Type: field.TypeBool, Default: false},
+		{Name: "paused_at", Type: field.TypeTime, Nullable: true},
+		{Name: "updated_at", Type: field.TypeTime},
+		{Name: "owner_user_id", Type: field.TypeUUID, Unique: true},
+	}
+	// VoiceMemoryStatesTable holds the schema information for the "voice_memory_states" table.
+	VoiceMemoryStatesTable = &schema.Table{
+		Name:       "voice_memory_states",
+		Columns:    VoiceMemoryStatesColumns,
+		PrimaryKey: []*schema.Column{VoiceMemoryStatesColumns[0]},
+		ForeignKeys: []*schema.ForeignKey{
+			{
+				Symbol:     "voice_memory_states_users_voice_memory_state",
+				Columns:    []*schema.Column{VoiceMemoryStatesColumns[5]},
+				RefColumns: []*schema.Column{UsersColumns[0]},
+				OnDelete:   schema.Cascade,
+			},
+		},
+	}
 	// VoicePlaybackAttemptsColumns holds the columns for the "voice_playback_attempts" table.
 	VoicePlaybackAttemptsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -7093,6 +7177,8 @@ var (
 		UserTerminalWorkspacesTable,
 		VoiceContinuationsTable,
 		VoiceDevicePermissionsTable,
+		VoiceMemoryEntriesTable,
+		VoiceMemoryStatesTable,
 		VoicePlaybackAttemptsTable,
 		VoicePlaybackLeasesTable,
 		VoiceProactivePreferencesTable,
@@ -7553,6 +7639,15 @@ func init() {
 	}
 	VoiceDevicePermissionsTable.Annotation = &entsql.Annotation{
 		Table: "voice_device_permissions",
+	}
+	VoiceMemoryEntriesTable.ForeignKeys[0].RefTable = ProjectsTable
+	VoiceMemoryEntriesTable.ForeignKeys[1].RefTable = UsersTable
+	VoiceMemoryEntriesTable.Annotation = &entsql.Annotation{
+		Table: "voice_memory_entries",
+	}
+	VoiceMemoryStatesTable.ForeignKeys[0].RefTable = UsersTable
+	VoiceMemoryStatesTable.Annotation = &entsql.Annotation{
+		Table: "voice_memory_states",
 	}
 	VoicePlaybackAttemptsTable.Annotation = &entsql.Annotation{
 		Table: "voice_playback_attempts",

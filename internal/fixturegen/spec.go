@@ -2273,5 +2273,32 @@ func Spec() []TableFixture {
 				"claimed_at_ms":    baseTime.UnixMilli(),
 			},
 		}},
+		{Table: "voice_memory_states", Rows: []row{
+			{
+				"id":             "d1000000-0000-0000-0000-000000000001",
+				"owner_user_id":  userID,
+				"memory_version": 1,
+				"paused":         false,
+				"updated_at":     baseTime,
+			},
+		}},
+		{Table: "voice_memory_entries", Rows: []row{
+			{
+				"id":               "d2000000-0000-0000-0000-000000000001",
+				"owner_user_id":    userID,
+				"project_id":       projectID,
+				"scope_key":        projectID,
+				"kind":             "alias",
+				"normalized_key":   "release team",
+				"display_text":     "By release team I mean Atlas",
+				"normalized_value": "Atlas",
+				"ref_kind":         "none",
+				"source_kind":      "web_manual",
+				"pinned":           true,
+				"revision":         1,
+				"created_at":       baseTime,
+				"updated_at":       baseTime,
+			},
+		}},
 	}
 }

@@ -326,6 +326,10 @@ type Tx struct {
 	VoiceContinuation *VoiceContinuationClient
 	// VoiceDevicePermission is the client for interacting with the VoiceDevicePermission builders.
 	VoiceDevicePermission *VoiceDevicePermissionClient
+	// VoiceMemoryEntry is the client for interacting with the VoiceMemoryEntry builders.
+	VoiceMemoryEntry *VoiceMemoryEntryClient
+	// VoiceMemoryState is the client for interacting with the VoiceMemoryState builders.
+	VoiceMemoryState *VoiceMemoryStateClient
 	// VoicePlaybackAttempt is the client for interacting with the VoicePlaybackAttempt builders.
 	VoicePlaybackAttempt *VoicePlaybackAttemptClient
 	// VoicePlaybackLease is the client for interacting with the VoicePlaybackLease builders.
@@ -628,6 +632,8 @@ func (tx *Tx) init() {
 	tx.UserTerminalWorkspace = NewUserTerminalWorkspaceClient(tx.config)
 	tx.VoiceContinuation = NewVoiceContinuationClient(tx.config)
 	tx.VoiceDevicePermission = NewVoiceDevicePermissionClient(tx.config)
+	tx.VoiceMemoryEntry = NewVoiceMemoryEntryClient(tx.config)
+	tx.VoiceMemoryState = NewVoiceMemoryStateClient(tx.config)
 	tx.VoicePlaybackAttempt = NewVoicePlaybackAttemptClient(tx.config)
 	tx.VoicePlaybackLease = NewVoicePlaybackLeaseClient(tx.config)
 	tx.VoiceProactivePreference = NewVoiceProactivePreferenceClient(tx.config)

@@ -78,6 +78,7 @@ var funnelFuncs = []string{
 	"runSerializableEntTx",
 	"(*CompositeStore).RunSerializable",
 	"(*ConduitRegistryStore).begin",
+	"(*VoiceMemoryStore).begin",
 	"(*AgentStore).beginLaunchTx",
 }
 

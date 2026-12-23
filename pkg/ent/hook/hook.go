@@ -1893,6 +1893,30 @@ func (f VoiceDevicePermissionFunc) Mutate(ctx context.Context, m ent.Mutation) (
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.VoiceDevicePermissionMutation", m)
 }
 
+// The VoiceMemoryEntryFunc type is an adapter to allow the use of ordinary
+// function as VoiceMemoryEntry mutator.
+type VoiceMemoryEntryFunc func(context.Context, *ent.VoiceMemoryEntryMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f VoiceMemoryEntryFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.VoiceMemoryEntryMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.VoiceMemoryEntryMutation", m)
+}
+
+// The VoiceMemoryStateFunc type is an adapter to allow the use of ordinary
+// function as VoiceMemoryState mutator.
+type VoiceMemoryStateFunc func(context.Context, *ent.VoiceMemoryStateMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f VoiceMemoryStateFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.VoiceMemoryStateMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.VoiceMemoryStateMutation", m)
+}
+
 // The VoicePlaybackAttemptFunc type is an adapter to allow the use of ordinary
 // function as VoicePlaybackAttempt mutator.
 type VoicePlaybackAttemptFunc func(context.Context, *ent.VoicePlaybackAttemptMutation) (ent.Value, error)

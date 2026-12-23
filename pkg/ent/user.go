@@ -15,6 +15,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/user"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicememorystate"
 	"github.com/google/uuid"
 )
 
@@ -93,9 +94,13 @@ type UserEdges struct {
 	ExecContainer *UserExecContainer `json:"exec_container,omitempty"`
 	// TestIdentityLoginCode holds the value of the test_identity_login_code edge.
 	TestIdentityLoginCode *TestIdentityLoginCode `json:"test_identity_login_code,omitempty"`
+	// VoiceMemoryEntries holds the value of the voice_memory_entries edge.
+	VoiceMemoryEntries []*VoiceMemoryEntry `json:"voice_memory_entries,omitempty"`
+	// VoiceMemoryState holds the value of the voice_memory_state edge.
+	VoiceMemoryState *VoiceMemoryState `json:"voice_memory_state,omitempty"`
 	// loadedTypes holds the information for reporting if a
 	// type was loaded (or requested) in eager-loading or not.
-	loadedTypes [7]bool
+	loadedTypes [9]bool
 }
 
 // OwnedGroupsOrErr returns the OwnedGroups value or an error if the edge
@@ -165,6 +170,26 @@ func (e UserEdges) TestIdentityLoginCodeOrErr() (*TestIdentityLoginCode, error) 
 		return nil, &NotFoundError{label: testidentitylogincode.Label}
 	}
 	return nil, &NotLoadedError{edge: "test_identity_login_code"}
+}
+
+// VoiceMemoryEntriesOrErr returns the VoiceMemoryEntries value or an error if the edge
+// was not loaded in eager-loading.
+func (e UserEdges) VoiceMemoryEntriesOrErr() ([]*VoiceMemoryEntry, error) {
+	if e.loadedTypes[7] {
+		return e.VoiceMemoryEntries, nil
+	}
+	return nil, &NotLoadedError{edge: "voice_memory_entries"}
+}
+
+// VoiceMemoryStateOrErr returns the VoiceMemoryState value or an error if the edge
+// was not loaded in eager-loading, or loaded but was not found.
+func (e UserEdges) VoiceMemoryStateOrErr() (*VoiceMemoryState, error) {
+	if e.VoiceMemoryState != nil {
+		return e.VoiceMemoryState, nil
+	} else if e.loadedTypes[8] {
+		return nil, &NotFoundError{label: voicememorystate.Label}
+	}
+	return nil, &NotLoadedError{edge: "voice_memory_state"}
 }
 
 // scanValues returns the types for scanning values from sql.Rows.
@@ -411,6 +436,16 @@ func (_m *User) QueryExecContainer() *UserExecContainerQuery {
 // QueryTestIdentityLoginCode queries the "test_identity_login_code" edge of the User entity.
 func (_m *User) QueryTestIdentityLoginCode() *TestIdentityLoginCodeQuery {
 	return NewUserClient(_m.config).QueryTestIdentityLoginCode(_m)
+}
+
+// QueryVoiceMemoryEntries queries the "voice_memory_entries" edge of the User entity.
+func (_m *User) QueryVoiceMemoryEntries() *VoiceMemoryEntryQuery {
+	return NewUserClient(_m.config).QueryVoiceMemoryEntries(_m)
+}
+
+// QueryVoiceMemoryState queries the "voice_memory_state" edge of the User entity.
+func (_m *User) QueryVoiceMemoryState() *VoiceMemoryStateQuery {
+	return NewUserClient(_m.config).QueryVoiceMemoryState(_m)
 }
 
 // Update returns a builder for updating this User.
