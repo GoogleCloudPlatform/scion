@@ -33,6 +33,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/util/ssrfclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
 
 // Compile-time checks that Adapter satisfies voiceproto.Provider,
@@ -223,7 +224,7 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 		if err := a.writeJSONLocked(ctx, itemEv); err != nil {
 			return voiceproto.ProviderPlan{}, a.tagPlanPhase(ctx, voiceproto.PlanPhaseTextWrite, fmt.Errorf("openai realtime: send text item: %w", err))
 		}
-		if err := a.writeJSONLocked(ctx, buildPlanningResponseCreate()); err != nil {
+		if err := a.writeJSONLocked(ctx, buildPlanningResponseCreate(a.cfg)); err != nil {
 			return voiceproto.ProviderPlan{}, a.tagPlanPhase(ctx, voiceproto.PlanPhaseTextWrite, fmt.Errorf("openai realtime: send planning response.create: %w", err))
 		}
 	}
@@ -457,6 +458,19 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 
 	if len(callOrder) == 1 {
 		fc := callsByKey[callOrder[0]]
+		if fc.name == recall.ToolName && a.cfg.RecallEnabled {
+			rc, err := a.readCallFromPlan(fc.callID, fc.finalArgs, fc.hasFinal, fc.argsBuf.String(), req.RequestID)
+			if err != nil {
+				a.resetConnLocked()
+				return voiceproto.ProviderPlan{}, err
+			}
+			// Quiet read: any text emitted beside the call is discarded.
+			a.pendingToolCallID = rc.ProviderToolCallID
+			a.cacheMu.Lock()
+			a.metrics.ToolCallsReceived++
+			a.cacheMu.Unlock()
+			return voiceproto.ProviderPlan{ReadCall: rc}, nil
+		}
 		if fc.name != sendAgentMessageToolName {
 			a.resetConnLocked()
 			return voiceproto.ProviderPlan{}, fmt.Errorf("%w: unsupported tool name", voiceproto.ErrInvalidProviderResponse)
@@ -1204,7 +1218,7 @@ func (a *Adapter) sendAudioUtteranceLocked(ctx context.Context, pcm24k []byte) e
 	}); err != nil {
 		return err
 	}
-	return a.writeJSONLocked(ctx, buildPlanningResponseCreate())
+	return a.writeJSONLocked(ctx, buildPlanningResponseCreate(a.cfg))
 }
 
 func (a *Adapter) resetConnLocked() {
