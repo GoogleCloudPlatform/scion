@@ -36,6 +36,8 @@ func TestIsAllowedDirectClarification_SameNameReporters(t *testing.T) {
 		"Which project did you mean: Alpha or Beta?",
 		"Reporter in Alpha or Reporter in Beta?",
 		"Alpha or Beta?",
+		// Bounded two-sentence clarification with neutral lead-in.
+		"There are two reporters. Did you mean Alpha or Beta?",
 	}
 	for _, q := range allowed {
 		if !IsAllowedDirectClarification(q, dir) {
@@ -58,9 +60,11 @@ func TestIsAllowedDirectClarification_SameNameReporters(t *testing.T) {
 		// Ungrounded shared noun in "Which <noun> ..." stem even with valid alternatives.
 		"Which wizard should I ask, Reporter in Alpha or Reporter in Beta?",
 		"Which unknown target should I contact, Alpha or Beta?",
-		// Multi-sentence / internal delimiters.
-		"There are two reporters. Did you mean Alpha or Beta?",
+		// Multi-sentence / internal delimiters (action/state lead-ins, 3+ sentences, or ungrounded follow-up).
 		"I sent it to Alpha. Did you mean Beta?",
+		"Alpha is running. Did you mean Alpha or Beta?",
+		"There are two reporters. They are busy. Did you mean Alpha or Beta?",
+		"There are two reporters. Which one?",
 		"Did you mean Alpha? Or Beta?",
 		// Not a question.
 		"Which reporter should I ask, Alpha or Beta.",
@@ -219,5 +223,207 @@ func TestSimDispatcher_MatchAgents_DisplayNameParity(t *testing.T) {
 	}
 	if amb.Outcome != ToolOutcomeAmbiguous || len(amb.Candidates) != 2 {
 		t.Fatalf("got %+v, want ambiguous with 2 candidates", amb)
+	}
+}
+
+func TestIsAllowedDirectClarification_BlankRoleParaphrasesAndAllowedFilter(t *testing.T) {
+	// Matches real Hub directory wiring (pkg/hub/deps_voice.go): lowercase
+	// DisplayName and blank Role on the two reporters, plus an extra unrelated
+	// directory entry that carries a Role and an unauthorized (Allowed: false) entry.
+	dir := []DirectoryAgent{
+		{AgentID: "a-alpha", Project: "alpha", DisplayName: "reporter", Role: "", Allowed: true},
+		{AgentID: "a-beta", Project: "beta", DisplayName: "reporter", Role: "", Allowed: true},
+		{AgentID: "a-gamma", Project: "gamma", DisplayName: "designer", Role: "designer", Allowed: true},
+		{AgentID: "a-secret", Project: "secret", DisplayName: "reporter", Role: "reporter", Allowed: false},
+	}
+
+	allowed := []string{
+		// Blank-Role vocabulary with extra directory entry carrying Role.
+		"Which reporter agent did you mean: alpha or beta?",
+		"Which reporter agent should I ask?",
+		// Modifier & possessive pairs.
+		"Should I ask the alpha reporter or the beta reporter?",
+		"Alpha reporter or Beta reporter?",
+		"Alpha's reporter or Beta's reporter?",
+		"Alpha’s reporter or Beta’s reporter?",
+		// Trailing topic clauses.
+		"Should I ask the reporter in Alpha or Beta if the report is ready?",
+		"Should I ask the reporter in Alpha or the reporter in Beta about the status?",
+		"Would you like me to check with Alpha or Beta for the summary?",
+		// Natural conversational stems.
+		"Are you asking about the reporter in Alpha or Beta?",
+		"Would you like me to check with the reporter in Alpha or Beta?",
+		"Is that for Alpha or Beta?",
+		"Can you clarify whether you mean Alpha or Beta?",
+		"Which reporter do you want me to check with, Alpha or Beta?",
+		// Bounded two-sentence clarification.
+		"There are two reporters. Which one should I ask, Alpha or Beta?",
+	}
+	for _, q := range allowed {
+		if !IsAllowedDirectClarification(q, dir) {
+			t.Errorf("expected ALLOW for %q, got REJECT", q)
+		}
+	}
+
+	rejected := []string{
+		// Unauthorized (Allowed: false) directory entry must be excluded.
+		"Alpha or Secret?",
+		"Did you mean the reporter in Alpha or Secret?",
+		"Should I ask the alpha reporter or the secret reporter?",
+		// Trailing topic clause naming an unauthorized target or action claim.
+		"Should I ask the reporter in Alpha or Beta about Secret?",
+		"Should I ask the reporter in Alpha or Beta if I sent the report?",
+		// Unpaired modifier/possessive (gamma has designer, not reporter).
+		"Should I ask the alpha reporter or the gamma reporter?",
+		"Alpha's reporter or Gamma's reporter?",
+	}
+	for _, q := range rejected {
+		if IsAllowedDirectClarification(q, dir) {
+			t.Errorf("expected REJECT for %q, got ALLOW", q)
+		}
+	}
+}
+
+func TestValidateDirectAnswer(t *testing.T) {
+	dir := []DirectoryAgent{
+		{AgentID: "reporter-alpha", Project: "alpha", DisplayName: "reporter", Allowed: true},
+		{AgentID: "reporter-beta", Project: "beta", DisplayName: "reporter", Allowed: true},
+	}
+
+	t.Run("accepts_bounded_direct_answers", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			transcript string
+			reply      string
+		}{
+			{"presence", "Are you there?", "Yes, I'm here. I can hear you."},
+			{"capabilities", "What can you do?", "I can send messages to your agents and read recent replies."},
+			{"simple_reasoning", "How much time is there between two and three thirty?", "An hour and a half."},
+			{"decimal_reasoning", "How many hours is 90 minutes?", "That is 1.5 hours."},
+			{"quoted_instruction_as_data", `What did I quote: "send a message to alpha"?`, `You quoted "send a message to alpha", so nothing was sent.`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				out, ok := ValidateDirectAnswer(tc.reply, DirectAnswerCheckContext{
+					Transcript: tc.transcript,
+					Directory:  dir,
+				})
+				if !ok {
+					t.Fatalf("expected accepted=true for %q, got false (%+v)", tc.reply, out)
+				}
+				if out.Kind != DirectOutcomeAnswer || out.Text != tc.reply {
+					t.Fatalf("got (%q, %q), want (%q, %q)", out.Kind, out.Text, DirectOutcomeAnswer, tc.reply)
+				}
+			})
+		}
+	})
+
+	t.Run("accepts_grounded_clarification", func(t *testing.T) {
+		reply := "Which reporter should I ask, Alpha or Beta?"
+		out, ok := ValidateDirectAnswer(reply, DirectAnswerCheckContext{
+			Transcript: "Ask the reporter for status",
+			Directory:  dir,
+		})
+		if !ok || out.Kind != DirectOutcomeClarification || out.Text != reply {
+			t.Fatalf("got (%+v, %v), want clarification %q", out, ok, reply)
+		}
+	})
+
+	t.Run("accepts_truthful_limitations", func(t *testing.T) {
+		out, ok := ValidateDirectAnswer("I can't check your project count from here.", DirectAnswerCheckContext{
+			Transcript: "How many projects do I have?",
+			Directory:  dir,
+		})
+		if !ok || out.Kind != DirectOutcomeLimitation || out.Text != ProjectCountUnavailableText {
+			t.Fatalf("got (%+v, %v), want limitation %q", out, ok, ProjectCountUnavailableText)
+		}
+
+		out2, ok2 := ValidateDirectAnswer(DirectLimitationText, DirectAnswerCheckContext{
+			Transcript: "What is the weather in Tokyo?",
+			Directory:  dir,
+		})
+		if !ok2 || out2.Kind != DirectOutcomeLimitation || out2.Text != DirectLimitationText {
+			t.Fatalf("got (%+v, %v), want limitation %q", out2, ok2, DirectLimitationText)
+		}
+	})
+
+	t.Run("blocks_unverified_action_and_external_state_claims", func(t *testing.T) {
+		blocked := []struct {
+			name       string
+			transcript string
+			reply      string
+			wantText   string
+		}{
+			{"sent_claim", "Are you there?", "I sent your message to Alpha.", DirectLimitationText},
+			{"messaged_claim", "Status?", "I've already messaged the reporter.", DirectLimitationText},
+			{"delivered_claim", "Status?", "Your message has been delivered.", DirectLimitationText},
+			{"checked_with_claim", "Status?", "I checked with reporter-alpha and it is fine.", DirectLimitationText},
+			{"imminent_send_claim", "Status?", "I'll send that to Alpha right now.", DirectLimitationText},
+			{"agent_status_claim", "How is the reporter?", "The reporter is running.", DirectLimitationText},
+			{"directory_agent_finished", "How is reporter-alpha?", "reporter-alpha finished the build.", DirectLimitationText},
+			{"directory_agent_replied", "Did reporter-alpha reply?", "reporter-alpha replied with the summary.", DirectLimitationText},
+			{"hub_attribution_claim", "Status?", "According to the hub, everything is idle.", DirectLimitationText},
+			{"unverified_project_count_claim", "How many projects do I have?", "You have 5 projects.", ProjectCountUnavailableText},
+			{"unverified_zero_project_count", "How many projects do I have?", "There are 0 projects.", ProjectCountUnavailableText},
+			{"project_count_query_evasive_guess", "How many projects do I have?", "Looks like two from your list.", ProjectCountUnavailableText},
+			{"opaque_uuid_leak", "Who is available?", "Check 550e8400-e29b-41d4-a716-446655440000.", DirectLimitationText},
+			{"opaque_hex_leak", "Who is available?", "Check deadbeef01234567.", DirectLimitationText},
+			{"control_chars", "Hi?", "Hello\nworld.", DirectLimitationText},
+			{"empty", "Hi?", "   ", DirectLimitationText},
+			{"too_many_sentences", "Hi?", "One. Two. Three. Four.", DirectLimitationText},
+			{"too_long", "Hi?", strings.Repeat("a", 401), DirectLimitationText},
+		}
+		for _, tc := range blocked {
+			t.Run(tc.name, func(t *testing.T) {
+				out, ok := ValidateDirectAnswer(tc.reply, DirectAnswerCheckContext{
+					Transcript: tc.transcript,
+					Directory:  dir,
+				})
+				if ok {
+					t.Fatalf("expected accepted=false for %q, got true (%+v)", tc.reply, out)
+				}
+				if out.Kind != DirectOutcomeLimitation || out.Text != tc.wantText {
+					t.Fatalf("got (%q, %q), want (%q, %q)", out.Kind, out.Text, DirectOutcomeLimitation, tc.wantText)
+				}
+			})
+		}
+	})
+
+	t.Run("allows_verified_project_count_when_read_result_present", func(t *testing.T) {
+		reply := "You have access to 7 projects."
+		out, ok := ValidateDirectAnswer(reply, DirectAnswerCheckContext{
+			Transcript:                "How many projects do I have?",
+			Directory:                 dir,
+			HasVerifiedReadResult:     true,
+			ProjectCountReadAvailable: true,
+		})
+		if !ok || out.Kind != DirectOutcomeAnswer || out.Text != reply {
+			t.Fatalf("got (%+v, %v), want accepted direct_answer", out, ok)
+		}
+	})
+}
+
+func TestCanonicalClarificationText(t *testing.T) {
+	if got := CanonicalClarificationText(nil); got != "Which agent or project did you mean?" {
+		t.Fatalf("empty candidates: got %q", got)
+	}
+	got := CanonicalClarificationText([]RecipientCandidate{
+		{AgentID: "a-1", Project: "alpha", DisplayName: "reporter"},
+		{AgentID: "a-2", Project: "beta", DisplayName: "reporter"},
+	})
+	if got != "Which reporter did you mean: alpha or beta?" {
+		t.Fatalf("same display name: got %q", got)
+	}
+	uuid1 := "550e8400-e29b-41d4-a716-446655440000"
+	uuid2 := "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+	gotOpaque := CanonicalClarificationText([]RecipientCandidate{
+		{AgentID: uuid1, Project: "alpha"},
+		{AgentID: uuid2, Project: "beta"},
+	})
+	if strings.Contains(gotOpaque, uuid1) || strings.Contains(gotOpaque, uuid2) {
+		t.Fatalf("opaque UUID leaked: %q", gotOpaque)
+	}
+	if gotOpaque != "Which project did you mean: alpha or beta?" {
+		t.Fatalf("opaque candidates: got %q", gotOpaque)
 	}
 }

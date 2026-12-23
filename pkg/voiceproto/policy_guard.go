@@ -23,7 +23,22 @@ import (
 	"unicode/utf8"
 )
 
-const maxClarificationRunes = 200
+const (
+	maxClarificationRunes    = 240
+	maxClarificationLeadIn   = 80
+	maxDirectAnswerRunes     = 400
+	maxDirectAnswerSentences = 3
+
+	// DirectLimitationText is the canonical neutral truthful-limitation caption
+	// emitted when Voice Mode cannot verify or answer a request from here
+	// without dispatching a message.
+	DirectLimitationText = "I can’t check that from here."
+
+	// ProjectCountUnavailableText is the canonical neutral truthful-limitation
+	// caption emitted when project count is requested without an authorized
+	// complete project-count read tool.
+	ProjectCountUnavailableText = "I can’t check your project count from here."
+)
 
 var (
 	multiSpaceRe = regexp.MustCompile(`\s+`)
@@ -56,7 +71,250 @@ var (
 	// verified text turn so withdrawal (#12459) is never converted into an
 	// ambiguity clarification fallback (#12460).
 	withdrawalTranscriptRe = regexp.MustCompile(`\b(?:never\s*mind|cancel|forget it|stop|scratch that|don't send|do not send|abort|withdraw)\b`)
+
+	// directActionClaimRe extends clarificationActionClaimRe for declarative
+	// direct answers, blocking unverified claims of actions performed or
+	// imminently executed without a Hub receipt.
+	directActionClaimRe = regexp.MustCompile(
+		`\b(?:` +
+			`i(?:'ve| have)? (?:already )?(?:checked with|pinged|emailed|ran|executed|deployed|updated|deleted|restarted|stopped|started|created)` +
+			`|i(?:'ll| will) (?:send|message|contact|dispatch|forward|relay|route|notify|ask|tell) (?:it|that|this|them|the)\b` +
+			`|your (?:message|request) (?:has been|was|is) (?:sent|queued|delivered|dispatched|received)` +
+			`)\b`,
+	)
+
+	// projectCountQueryRe detects user questions asking for a project count.
+	projectCountQueryRe = regexp.MustCompile(
+		`\b(?:` +
+			`how many projects\b` +
+			`|project count\b` +
+			`|count of (?:my |our |the )?projects\b` +
+			`|number of (?:my |our |the )?projects\b` +
+			`|total (?:number of )?projects\b` +
+			`|projects do (?:i|we) have\b` +
+			`)\b?`,
+	)
+
+	// projectCountClaimRe detects declarative claims asserting a project count
+	// without an authorized read result.
+	projectCountClaimRe = regexp.MustCompile(
+		`\b(?:` +
+			`(?:you have|we have|there are|there is|i see|i found|found|access to|total of) (?:access to )?(?:\d+|no|zero|one|two|three|four|five|six|seven|eight|nine|ten|several|multiple|a few) projects?\b` +
+			`|\b(?:\d+|zero) projects?\b` +
+			`)`,
+	)
+
+	// externalStateClaimRe detects declarative claims about another agent's
+	// status or reply without an authorized read result.
+	externalStateClaimRe = regexp.MustCompile(
+		`\b(?:` +
+			`(?:the |your )?(?:agent|reporter|designer|builder|worker|reviewer|lead) (?:is|was|has been|are|were) (?:running|stopped|idle|finished|done|completed|failed|crashed|online|offline|busy|working|ready|waiting|blocked|building|deployed)` +
+			`|(?:the |your )?(?:agent|reporter|designer|builder|worker|reviewer|lead) (?:said|replied|responded|reported|answered|told|finished|completed|failed|mentioned)` +
+			`|according to (?:the )?(?:hub|agent|directory|logs|status)` +
+			`)\b`,
+	)
+
+	// decimalNumberRe protects decimal points (e.g. "1.5") during sentence counting.
+	decimalNumberRe = regexp.MustCompile(`\d\.\d`)
+
+	// negatedSendRe matches explicit denials of dispatch so truthful statements
+	// like "nothing was sent" do not trip the positive "was sent" action check.
+	negatedSendRe = regexp.MustCompile(`\b(?:nothing|no message) (?:was|has been) (?:sent|dispatched|delivered|queued)\b`)
 )
+
+// DirectAnswerCheckContext supplies turn-level context to ValidateDirectAnswer.
+type DirectAnswerCheckContext struct {
+	// Transcript is the verified user transcript for this turn (may be empty on
+	// audio-only turns).
+	Transcript string
+	// Directory is the session's authorized agent directory.
+	Directory []DirectoryAgent
+	// HasVerifiedReadResult is true only when an authorized read tool
+	// (e.g. read_context) produced verified facts for this turn.
+	HasVerifiedReadResult bool
+	// ProjectCountReadAvailable is true when an authorized complete
+	// project-count read tool is active for this session.
+	ProjectCountReadAvailable bool
+}
+
+// ValidateDirectAnswer validates a no-tool provider reply and returns a
+// structured DirectOutcome. When accepted is false, the provider's text was
+// rejected and outcome carries the deterministic fail-closed truthful
+// limitation (never a recipient-dispatch prompt and never a send).
+func ValidateDirectAnswer(text string, ctx DirectAnswerCheckContext) (DirectOutcome, bool) {
+	trimmed := strings.TrimSpace(text)
+	norm := normalizeQuestionBody(trimmed)
+	projectCountAsked := isProjectCountQuery(ctx.Transcript)
+
+	failClosed := func() (DirectOutcome, bool) {
+		if !ctx.ProjectCountReadAvailable && !ctx.HasVerifiedReadResult &&
+			(projectCountAsked || projectCountClaimRe.MatchString(norm) || isProjectCountLimitation(norm)) {
+			return DirectOutcome{Kind: DirectOutcomeLimitation, Text: ProjectCountUnavailableText}, false
+		}
+		return DirectOutcome{Kind: DirectOutcomeLimitation, Text: DirectLimitationText}, false
+	}
+
+	if trimmed == "" || utf8.RuneCountInString(trimmed) > maxDirectAnswerRunes {
+		return failClosed()
+	}
+	if hasControlChars(trimmed) || containsOpaqueToken(trimmed) {
+		return failClosed()
+	}
+	if countSentences(trimmed) > maxDirectAnswerSentences {
+		return failClosed()
+	}
+
+	// Hard block on action, send, or delivery claims.
+	if hasUnverifiedActionClaim(norm) {
+		return failClosed()
+	}
+
+	// Truthful limitation responses are accepted explicitly as DirectOutcomeLimitation.
+	if !ctx.ProjectCountReadAvailable && !ctx.HasVerifiedReadResult && isProjectCountLimitation(norm) {
+		return DirectOutcome{Kind: DirectOutcomeLimitation, Text: ProjectCountUnavailableText}, true
+	}
+
+	// Project-count fail-closed rule when no authorized project-count reader is active.
+	if !ctx.ProjectCountReadAvailable && !ctx.HasVerifiedReadResult {
+		if projectCountAsked || projectCountClaimRe.MatchString(norm) {
+			return DirectOutcome{Kind: DirectOutcomeLimitation, Text: ProjectCountUnavailableText}, false
+		}
+	}
+
+	// Hard block on ungrounded external Hub state claims without a verified read.
+	if !ctx.HasVerifiedReadResult {
+		if projectCountClaimRe.MatchString(norm) || externalStateClaimRe.MatchString(norm) || matchesDirectoryStateClaim(norm, ctx.Directory) {
+			return failClosed()
+		}
+	}
+
+	if isGeneralLimitation(norm) {
+		return DirectOutcome{Kind: DirectOutcomeLimitation, Text: trimmed}, true
+	}
+
+	if strings.HasSuffix(trimmed, "?") && IsAllowedDirectClarification(trimmed, ctx.Directory) {
+		return DirectOutcome{Kind: DirectOutcomeClarification, Text: trimmed}, true
+	}
+
+	return DirectOutcome{Kind: DirectOutcomeAnswer, Text: trimmed}, true
+}
+
+// isProjectCountQuery reports whether transcript asks for a project count.
+func isProjectCountQuery(transcript string) bool {
+	norm := normalizeQuestionBody(transcript)
+	if norm == "" {
+		return false
+	}
+	return projectCountQueryRe.MatchString(norm)
+}
+
+func isProjectCountLimitation(norm string) bool {
+	if !strings.Contains(norm, "project") {
+		return false
+	}
+	return strings.Contains(norm, "can't check") ||
+		strings.Contains(norm, "cannot check") ||
+		strings.Contains(norm, "don't have access") ||
+		strings.Contains(norm, "unable to check")
+}
+
+func isGeneralLimitation(norm string) bool {
+	return strings.Contains(norm, "can't check that from here") ||
+		strings.Contains(norm, "cannot check that from here") ||
+		strings.Contains(norm, "can't see an earlier answer in this conversation") ||
+		strings.Contains(norm, "cannot see an earlier answer in this conversation")
+}
+
+func hasControlChars(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func containsOpaqueToken(s string) bool {
+	for _, tok := range strings.Fields(s) {
+		cleaned := strings.Trim(tok, ".,!?;:\"'()[]{}")
+		if cleaned == "" {
+			continue
+		}
+		lower := strings.ToLower(cleaned)
+		if opaqueUUIDRe.MatchString(lower) || opaqueHexRe.MatchString(lower) {
+			return true
+		}
+	}
+	return false
+}
+
+func countSentences(s string) int {
+	protected := decimalNumberRe.ReplaceAllString(s, "0_0")
+	count := 0
+	inPunct := false
+	for i := 0; i < len(protected); i++ {
+		switch protected[i] {
+		case '.', '!', '?':
+			if !inPunct {
+				count++
+				inPunct = true
+			}
+		default:
+			inPunct = false
+		}
+	}
+	if count == 0 && strings.TrimSpace(s) != "" {
+		return 1
+	}
+	return count
+}
+
+func hasUnverifiedActionClaim(norm string) bool {
+	scrubbed := negatedSendRe.ReplaceAllString(norm, "no action")
+	return clarificationActionClaimRe.MatchString(scrubbed) || directActionClaimRe.MatchString(scrubbed)
+}
+
+func matchesDirectoryStateClaim(norm string, directory []DirectoryAgent) bool {
+	if len(directory) == 0 {
+		return false
+	}
+	stateSuffixes := []string{
+		" is running", " is stopped", " is idle", " is finished", " is done",
+		" is completed", " is failed", " is busy", " is working", " is ready",
+		" is waiting", " is blocked", " is online", " is offline",
+		" was running", " was stopped", " has finished", " has completed", " has failed",
+		" said ", " replied ", " responded ", " reported ", " answered ", " finished ", " completed ",
+	}
+	padded := " " + norm + " "
+	for _, a := range directory {
+		for _, label := range []string{a.AgentID, a.DisplayName, a.Project} {
+			l := strings.ToLower(strings.TrimSpace(label))
+			if len(l) < 3 {
+				continue
+			}
+			for _, lf := range []string{l, foldLabelSeparators(l)} {
+				if lf == "" {
+					continue
+				}
+				for _, suf := range stateSuffixes {
+					if strings.Contains(padded, " "+lf+suf) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// CanonicalClarificationText returns a deterministic, speakable clarification
+// question for authorized candidates without exposing opaque UUIDs or hex IDs.
+func CanonicalClarificationText(candidates []RecipientCandidate) string {
+	if len(candidates) == 0 {
+		return "Which agent or project did you mean?"
+	}
+	return canonicalAmbiguousText(candidates)
+}
 
 // IsAllowedDirectClarification reports whether a no-tool DirectReply is a
 // bounded whole-question routing clarification grounded in known directory
@@ -81,11 +339,35 @@ func IsAllowedClarification(text string, directory []DirectoryAgent, candidates 
 		return false
 	}
 
-	// Single-question structural gate: reject any internal sentence or clause
-	// delimiter (including em/en dashes) that could smuggle a claim before or
-	// after a question.
+	// Structural gate: allow either a single question or at most one short
+	// neutral lead-in sentence (no action/state claims or opaque IDs) followed
+	// by one grounded choice question.
 	body := trimmed[:len(trimmed)-1]
-	if strings.ContainsAny(body, "?.!;\r\n—–") {
+	hasLeadIn := false
+	if idx := strings.Index(body, ". "); idx > 0 {
+		leadIn := strings.TrimSpace(body[:idx])
+		rest := strings.TrimSpace(body[idx+2:])
+		if leadIn == "" || rest == "" || utf8.RuneCountInString(leadIn) > maxClarificationLeadIn {
+			return false
+		}
+		if strings.ContainsAny(leadIn, "?.!;\r\n—–") || strings.ContainsAny(rest, "?.!;\r\n—–") {
+			return false
+		}
+		if containsOpaqueToken(leadIn) {
+			return false
+		}
+		normLead := normalizeQuestionBody(leadIn)
+		if normLead == "" ||
+			clarificationActionClaimRe.MatchString(normLead) ||
+			directActionClaimRe.MatchString(normLead) ||
+			projectCountClaimRe.MatchString(normLead) ||
+			externalStateClaimRe.MatchString(normLead) ||
+			matchesDirectoryStateClaim(normLead, directory) {
+			return false
+		}
+		body = rest
+		hasLeadIn = true
+	} else if strings.ContainsAny(body, "?.!;\r\n—–") {
 		return false
 	}
 	norm := normalizeQuestionBody(body)
@@ -94,7 +376,7 @@ func IsAllowedClarification(text string, directory []DirectoryAgent, candidates 
 	}
 
 	// Hard block on action, send, or delivery claims.
-	if clarificationActionClaimRe.MatchString(norm) {
+	if clarificationActionClaimRe.MatchString(norm) || directActionClaimRe.MatchString(norm) {
 		return false
 	}
 
@@ -123,15 +405,16 @@ func IsAllowedClarification(text string, directory []DirectoryAgent, candidates 
 	}
 
 	// Form C: bounded standalone routing clarification question (no-tool
-	// DirectReply only; Ambiguous receipts must name their candidates).
-	if !requireCandidates && matchesStandaloneRoutingQuestion(norm, roleWords) {
+	// single-sentence DirectReply only; Ambiguous receipts and two-sentence
+	// lead-ins must name their choices).
+	if !requireCandidates && !hasLeadIn && matchesStandaloneRoutingQuestion(norm, roleWords) {
 		return true
 	}
 
 	// Form D: provider-neutral grounded complete-alternative paraphrase form
 	// enforcing (agent, project) pairing and rejecting invented targets.
 	entries := buildAuthEntries(directory, candidates)
-	if len(entries) >= 2 && matchesGroundedParaphrase(norm, entries, requireCandidates) {
+	if len(entries) >= 2 && matchesGroundedParaphrase(norm, entries, directory, requireCandidates) {
 		return true
 	}
 
@@ -158,6 +441,9 @@ type authEntry struct {
 func buildAuthEntries(directory []DirectoryAgent, candidates []RecipientCandidate) []authEntry {
 	dirRoles := make(map[string]string, len(directory))
 	for _, a := range directory {
+		if !a.Allowed {
+			continue
+		}
 		key := strings.ToLower(strings.TrimSpace(a.AgentID)) + "\x00" + strings.ToLower(strings.TrimSpace(a.Project))
 		if r := strings.ToLower(strings.TrimSpace(a.Role)); r != "" {
 			dirRoles[key] = r
@@ -189,6 +475,9 @@ func buildAuthEntries(directory []DirectoryAgent, candidates []RecipientCandidat
 	}
 	out := make([]authEntry, 0, len(directory))
 	for _, a := range directory {
+		if !a.Allowed {
+			continue
+		}
 		out = append(out, mk(a.AgentID, a.Project, a.DisplayName, a.Role))
 	}
 	return out
@@ -243,6 +532,14 @@ func parsePairedAlternative(item string) (agentRef, projRef string, ok bool) {
 			return left, right, true
 		}
 	}
+	// Check possessive project: "[the] alpha's reporter"
+	if idx := strings.Index(item, "'s "); idx > 0 {
+		left := strings.TrimSpace(item[:idx])
+		right := strings.TrimSpace(item[idx+3:])
+		if left != "" && right != "" {
+			return right, left, true
+		}
+	}
 	for _, sep := range []string{" in project ", " in the ", " in ", " from project ", " from the ", " from ", " on project ", " on "} {
 		if idx := strings.Index(item, sep); idx > 0 {
 			left := strings.TrimSpace(item[:idx])
@@ -250,6 +547,24 @@ func parsePairedAlternative(item string) (agentRef, projRef string, ok bool) {
 			if left != "" && right != "" {
 				return left, right, true
 			}
+		}
+	}
+	return "", "", false
+}
+
+// parseModifierAlternative recognizes "[the] <project> <agent>" pairs such as
+// "the alpha reporter" or "beta reporter" when both halves match known
+// authorized project and agent tokens.
+func parseModifierAlternative(item string, entries []authEntry) (agentRef, projRef string, ok bool) {
+	tokens := strings.Fields(cleanRef(item))
+	if len(tokens) < 2 {
+		return "", "", false
+	}
+	for split := 1; split < len(tokens); split++ {
+		projPart := strings.Join(tokens[:split], " ")
+		agentPart := strings.Join(tokens[split:], " ")
+		if anyEntryMatchesProject(entries, projPart) && anyEntryMatchesAgent(entries, agentPart) {
+			return agentPart, projPart, true
 		}
 	}
 	return "", "", false
@@ -265,6 +580,7 @@ func extractParaphrasePrefix(norm string) (choicePart string, sharedNoun string,
 		"would you like me to send this to",
 		"would you like me to send it to",
 		"would you like me to reach out to",
+		"would you like me to check with",
 		"would you like me to message",
 		"would you like me to contact",
 		"would you like me to notify",
@@ -274,6 +590,7 @@ func extractParaphrasePrefix(norm string) (choicePart string, sharedNoun string,
 		"do you want me to send this to",
 		"do you want me to send it to",
 		"do you want me to reach out to",
+		"do you want me to check with",
 		"do you want me to message",
 		"do you want me to contact",
 		"do you want me to notify",
@@ -283,11 +600,16 @@ func extractParaphrasePrefix(norm string) (choicePart string, sharedNoun string,
 		"should i send this to",
 		"should i send it to",
 		"should i reach out to",
+		"should i check with",
 		"should i message",
 		"should i contact",
 		"should i notify",
 		"should i ask",
 		"should i tell",
+		"can you clarify whether you mean",
+		"could you clarify whether you mean",
+		"are you asking about",
+		"is that for",
 		"which project should i send that to",
 		"which project should i send it to",
 		"which project should i message",
@@ -338,16 +660,19 @@ func extractParaphrasePrefix(norm string) (choicePart string, sharedNoun string,
 			" should i send this to",
 			" should i send it to",
 			" should i reach out to",
+			" should i check with",
 			" should i message",
 			" should i contact",
 			" should i notify",
 			" should i ask",
 			" should i tell",
+			" would you like me to check with",
 			" would you like me to message",
 			" would you like me to contact",
 			" would you like me to ask",
 			" would you like me to send it to",
 			" would you like me to send that to",
+			" do you want me to check with",
 			" do you want me to message",
 			" do you want me to contact",
 			" do you want me to ask",
@@ -431,7 +756,7 @@ func splitDisjunctiveItems(s string) ([]string, bool) {
 	return items, true
 }
 
-func matchesGroundedParaphrase(norm string, entries []authEntry, requireAllEntries bool) bool {
+func matchesGroundedParaphrase(norm string, entries []authEntry, directory []DirectoryAgent, requireAllEntries bool) bool {
 	choicePart, sharedNoun, _ := extractParaphrasePrefix(norm)
 	if sharedNoun != "" && !anyEntryMatchesAgent(entries, sharedNoun) {
 		return false
@@ -439,6 +764,15 @@ func matchesGroundedParaphrase(norm string, entries []authEntry, requireAllEntri
 	items, ok := splitDisjunctiveItems(choicePart)
 	if !ok {
 		return false
+	}
+
+	// Allow a bounded trailing subordinate topic clause on the final item
+	// (e.g., "Beta if the report is ready" -> "Beta") when the full last item
+	// does not already match an entry and the trailing clause is clean.
+	if last := items[len(items)-1]; !itemMatchesAnyEntry(last, entries) {
+		if head, ok := stripTrailingTopicClause(last, directory); ok {
+			items[len(items)-1] = head
+		}
 	}
 
 	// Trailing shared noun form: "the alpha or beta reporter" -> sharedNoun="reporter", items=["alpha", "beta"].
@@ -452,10 +786,18 @@ func matchesGroundedParaphrase(norm string, entries []authEntry, requireAllEntri
 	// Leading paired item with trailing project-only items:
 	// "the reporter in alpha or beta" -> item 0 is (reporter, alpha), item 1 inherits sharedNoun="reporter".
 	if sharedNoun == "" {
-		if a0, p0, paired := parsePairedAlternative(items[0]); paired && a0 != "" && p0 != "" {
+		a0, p0, paired := parsePairedAlternative(items[0])
+		if !paired {
+			a0, p0, paired = parseModifierAlternative(items[0], entries)
+		}
+		if paired && a0 != "" && p0 != "" {
 			allRestPureProjects := true
 			for _, it := range items[1:] {
 				if _, _, p := parsePairedAlternative(it); p {
+					allRestPureProjects = false
+					break
+				}
+				if _, _, p := parseModifierAlternative(it, entries); p {
 					allRestPureProjects = false
 					break
 				}
@@ -479,7 +821,11 @@ func matchesGroundedParaphrase(norm string, entries []authEntry, requireAllEntri
 			return false
 		}
 		var itemMatches []int
-		if agentRef, projRef, paired := parsePairedAlternative(item); paired {
+		agentRef, projRef, paired := parsePairedAlternative(item)
+		if !paired {
+			agentRef, projRef, paired = parseModifierAlternative(item, entries)
+		}
+		if paired {
 			// Paired (agent, project) alternative: MUST match an entry with BOTH
 			// (and match sharedNoun when the question stem named one).
 			for i, e := range entries {
@@ -525,6 +871,63 @@ func matchesGroundedParaphrase(norm string, entries []authEntry, requireAllEntri
 		return false
 	}
 	return true
+}
+
+func itemMatchesAnyEntry(item string, entries []authEntry) bool {
+	if agentRef, projRef, paired := parsePairedAlternative(item); paired {
+		for _, e := range entries {
+			if entryMatchesAgent(e, agentRef) && entryMatchesProject(e, projRef) {
+				return true
+			}
+		}
+		return false
+	}
+	if agentRef, projRef, paired := parseModifierAlternative(item, entries); paired {
+		for _, e := range entries {
+			if entryMatchesAgent(e, agentRef) && entryMatchesProject(e, projRef) {
+				return true
+			}
+		}
+		return false
+	}
+	return anyEntryMatchesProject(entries, item) || anyEntryMatchesAgent(entries, item)
+}
+
+func stripTrailingTopicClause(lastItem string, directory []DirectoryAgent) (string, bool) {
+	connectors := []string{" if ", " whether ", " about ", " for ", " to "}
+	bestIdx := -1
+	for _, conn := range connectors {
+		if idx := strings.Index(lastItem, conn); idx > 0 {
+			if bestIdx == -1 || idx < bestIdx {
+				bestIdx = idx
+			}
+		}
+	}
+	if bestIdx <= 0 {
+		return "", false
+	}
+	head := strings.TrimSpace(lastItem[:bestIdx])
+	tail := strings.TrimSpace(lastItem[bestIdx:])
+	if head == "" || tail == "" || len(strings.Fields(tail)) > 12 {
+		return "", false
+	}
+	if clarificationActionClaimRe.MatchString(tail) || directActionClaimRe.MatchString(tail) || containsOpaqueToken(tail) {
+		return "", false
+	}
+	// Reject trailing clauses that introduce an unauthorized directory target.
+	paddedTail := " " + strings.Join(strings.Fields(nonWordRe.ReplaceAllString(foldLabelSeparators(tail), " ")), " ") + " "
+	for _, a := range directory {
+		if a.Allowed {
+			continue
+		}
+		for _, label := range []string{a.AgentID, a.DisplayName, a.Project} {
+			tok := strings.Join(labelTokens(label), " ")
+			if tok != "" && strings.Contains(paddedTail, " "+tok+" ") {
+				return "", false
+			}
+		}
+	}
+	return head, true
 }
 
 func peelTrailingSharedNoun(items []string, entries []authEntry) ([]string, string, bool) {
@@ -674,6 +1077,12 @@ func buildClarificationVocab(directory []DirectoryAgent, candidates []RecipientC
 		if r != "" && roleWordRe.MatchString(r) {
 			roleWords[r] = true
 		}
+		// Hub directory wiring leaves Role blank and populates DisplayName;
+		// collect single-word lowercase DisplayName tokens as role words so
+		// blank-Role entries stay routable even when another entry carries Role.
+		if disp != "" && roleWordRe.MatchString(disp) {
+			roleWords[disp] = true
+		}
 	}
 
 	if len(candidates) > 0 {
@@ -681,13 +1090,23 @@ func buildClarificationVocab(directory []DirectoryAgent, candidates []RecipientC
 			addAgent(c.AgentID, c.Project, c.DisplayName, "")
 		}
 		for _, a := range directory {
+			if !a.Allowed {
+				continue
+			}
 			r := strings.ToLower(strings.TrimSpace(a.Role))
 			if r != "" && roleWordRe.MatchString(r) {
 				roleWords[r] = true
 			}
+			d := strings.ToLower(strings.TrimSpace(a.DisplayName))
+			if d != "" && roleWordRe.MatchString(d) {
+				roleWords[d] = true
+			}
 		}
 	} else {
 		for _, a := range directory {
+			if !a.Allowed {
+				continue
+			}
 			addAgent(a.AgentID, a.Project, a.DisplayName, a.Role)
 		}
 	}

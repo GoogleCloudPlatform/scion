@@ -700,6 +700,21 @@ const CapabilityDraft = "draft"
 // controls, negotiated orthogonally to auto_turns and draft.
 const CapabilityRecall = "recall"
 
+// CapabilityDirectAnswers is the session capability that enables structured
+// direct-answer, clarification, and truthful-limitation outcome metadata on
+// caption.update and assistant/hub answer.source frames.
+const CapabilityDirectAnswers = "direct_answers"
+
+// DirectOutcomeKind classifies a non-dispatch assistant caption outcome.
+type DirectOutcomeKind string
+
+const (
+	DirectOutcomeNone          DirectOutcomeKind = ""
+	DirectOutcomeAnswer        DirectOutcomeKind = "direct_answer"
+	DirectOutcomeClarification DirectOutcomeKind = "clarification"
+	DirectOutcomeLimitation    DirectOutcomeKind = "limitation"
+)
+
 // MaxHelloCapabilities and MaxCapabilityLen bound session.hello capabilities.
 const (
 	MaxHelloCapabilities = 8
@@ -789,6 +804,11 @@ type SessionReadyMessage struct {
 	// Capabilities optionally lists granted session capability names. Omitted
 	// unless populated so strict legacy v1 decoders never see unknown fields.
 	Capabilities []string `json:"capabilities,omitempty"`
+}
+
+// HasCapability reports whether the Hub granted the named capability.
+func (m SessionReadyMessage) HasCapability(name string) bool {
+	return slices.Contains(m.Capabilities, name)
 }
 
 func (m SessionReadyMessage) MessageType() MessageType { return TypeSessionReady }
@@ -1390,23 +1410,24 @@ func (m PlaybackEndMessage) Validate() error {
 // CaptionUpdateMessage streams live transcript captions.
 // Captions are informational only and never prove Hub message dispatch.
 type CaptionUpdateMessage struct {
-	V           int            `json:"v"`
-	Type        MessageType    `json:"type"`
-	Epoch       uint64         `json:"epoch"`
-	Speaker     CaptionSpeaker `json:"speaker"`
-	SpanID      string         `json:"span_id"`
-	Seq         uint64         `json:"seq"`
-	Text        string         `json:"text"`
-	Final       bool           `json:"final"`
-	Interrupted bool           `json:"interrupted,omitempty"`
-	PlaybackID  string         `json:"playback_id,omitempty"`
-	Generation  uint64         `json:"generation,omitempty"`
-	RequestID   string         `json:"request_id,omitempty"`
-	UtteranceID string         `json:"utterance_id,omitempty"`
-	OfferKind   PlaybackKind   `json:"offer_kind,omitempty"`
-	MessageIDs  []string       `json:"message_ids,omitempty"`
-	RecapID     string         `json:"recap_id,omitempty"`
-	RecapStatus string         `json:"recap_status,omitempty"`
+	V           int               `json:"v"`
+	Type        MessageType       `json:"type"`
+	Epoch       uint64            `json:"epoch"`
+	Speaker     CaptionSpeaker    `json:"speaker"`
+	SpanID      string            `json:"span_id"`
+	Seq         uint64            `json:"seq"`
+	Text        string            `json:"text"`
+	Final       bool              `json:"final"`
+	Interrupted bool              `json:"interrupted,omitempty"`
+	PlaybackID  string            `json:"playback_id,omitempty"`
+	Generation  uint64            `json:"generation,omitempty"`
+	RequestID   string            `json:"request_id,omitempty"`
+	UtteranceID string            `json:"utterance_id,omitempty"`
+	OfferKind   PlaybackKind      `json:"offer_kind,omitempty"`
+	MessageIDs  []string          `json:"message_ids,omitempty"`
+	RecapID     string            `json:"recap_id,omitempty"`
+	RecapStatus string            `json:"recap_status,omitempty"`
+	OutcomeKind DirectOutcomeKind `json:"outcome_kind,omitempty"`
 }
 
 func (m CaptionUpdateMessage) MessageType() MessageType { return TypeCaptionUpdate }
@@ -1443,6 +1464,11 @@ func (m CaptionUpdateMessage) Validate() error {
 	case "", RecapStatusPlaying, RecapStatusCompleted, RecapStatusStopped, RecapStatusInterrupted, RecapStatusCountOnly:
 	default:
 		return fmt.Errorf("invalid recap_status %q", m.RecapStatus)
+	}
+	switch m.OutcomeKind {
+	case DirectOutcomeNone, DirectOutcomeAnswer, DirectOutcomeClarification, DirectOutcomeLimitation:
+	default:
+		return fmt.Errorf("invalid outcome_kind %q", m.OutcomeKind)
 	}
 	if len(m.MessageIDs) > MaxCursorIDs {
 		return fmt.Errorf("message_ids length %d exceeds max %d", len(m.MessageIDs), MaxCursorIDs)
