@@ -760,8 +760,8 @@ func TestSession_Ambiguous_UnmutedClarification(t *testing.T) {
 				gotCaption = capMsg.Text
 			}
 		}
-		if !strings.Contains(gotCaption, "build-red or build-blue?") {
-			t.Fatalf("expected unmuted clarification caption, got %q", gotCaption)
+		if gotCaption != "Which agent should I contact: build-red (red) or build-blue (blue)?" {
+			t.Fatalf("expected Hub-rendered clarification caption, got %q", gotCaption)
 		}
 		frames := sess.OutboundFrames()
 		if len(frames) != 2 {
@@ -1430,8 +1430,10 @@ func TestSession_DirectReplyGating_SuppressesUnsupportedNoToolSpeech(t *testing.
 			}
 			hasAudio := len(sess.OutboundFrames()) > 0
 
-			if tc.wantAllowed && (!sawSuppressedCaption || !hasAudio) {
-				t.Fatalf("expected allowed clarification to emit caption (%v) and audio (%v)", sawSuppressedCaption, hasAudio)
+			if tc.wantAllowed {
+				if len(captions) != 1 || !strings.HasSuffix(captions[0].Text, "?") || !hasAudio {
+					t.Fatalf("expected allowed clarification to emit Hub-rendered canonical caption (%+v) and audio (%v)", captions, hasAudio)
+				}
 			}
 			if !tc.wantAllowed {
 				if sawSuppressedCaption || hasAudio {

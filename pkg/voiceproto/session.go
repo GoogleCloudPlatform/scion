@@ -3149,20 +3149,17 @@ func (s *Session) finishReceiptFallbackLocked(ctx context.Context, reqID, uttera
 // resolveDirectOutcome validates and normalizes a ProviderPlan's structured
 // Direct outcome (or legacy DirectReply) at the Session boundary.
 //
-// Candidate-backed clarifications (len(Candidates) >= 2) are validated against
-// IsAllowedClarification and fall back deterministically to Hub-rendered
-// CanonicalClarificationText. All other direct text is validated through
-// ValidateDirectAnswer; rejected text degrades to the deterministic truthful
-// limitation outcome with zero dispatches.
+// Zero model prose passes through on clarifications: candidate-backed
+// clarifications (len(Candidates) >= 2) always render Hub-authored
+// CanonicalClarificationText, and all other direct text is validated through
+// ValidateDirectAnswer (which Hub-renders canonical clarifications or degrades
+// rejected text to the deterministic truthful limitation with zero dispatches).
 func resolveDirectOutcome(plan ProviderPlan, transcript string, directory []DirectoryAgent) (DirectOutcome, bool) {
 	if plan.Direct != nil {
 		out := *plan.Direct
 		text := strings.TrimSpace(out.Text)
 		if out.Kind == DirectOutcomeClarification && len(out.Candidates) >= 2 {
-			if text == "" || !IsAllowedClarification(text, directory, out.Candidates) {
-				text = CanonicalClarificationText(out.Candidates)
-			}
-			out.Text = text
+			out.Text = CanonicalClarificationText(out.Candidates)
 			out.CitedAnswerID = ""
 			return out, true
 		}

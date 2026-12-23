@@ -638,8 +638,9 @@ func TestRecallWire_OpenAI_OlderPeerNotGrantedUnchanged(t *testing.T) {
 			}
 		}
 	}
-	if caption != wantClarify {
-		t.Fatalf("assistant caption = %q, want unchanged direct clarification %q", caption, wantClarify)
+	const wantCanonicalClarify = "Which agent should I contact: Designer (alpha) or Reporter (beta)?"
+	if caption != wantCanonicalClarify {
+		t.Fatalf("assistant caption = %q, want Hub-rendered canonical clarification %q", caption, wantCanonicalClarify)
 	}
 	if got := deps.readCount(); got != 0 {
 		t.Fatalf("ReadRecall calls = %d, want 0", got)

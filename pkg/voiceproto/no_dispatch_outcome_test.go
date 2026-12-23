@@ -184,8 +184,9 @@ func TestSession_CommittedDirectClarification_PassesUnmuted(t *testing.T) {
 	}
 
 	var sawClarification bool
+	wantCanonical := "Which agent should I contact: build-red (red) or build-blue (blue)?"
 	for _, m := range sess.OutboundMessages() {
-		if capMsg, ok := m.(CaptionUpdateMessage); ok && capMsg.Text == "Which build agent should I ask?" {
+		if capMsg, ok := m.(CaptionUpdateMessage); ok && capMsg.Text == wantCanonical {
 			sawClarification = true
 		}
 		if errMsg, ok := m.(SessionErrorMessage); ok {
@@ -193,7 +194,7 @@ func TestSession_CommittedDirectClarification_PassesUnmuted(t *testing.T) {
 		}
 	}
 	if !sawClarification {
-		t.Fatal("expected clarification caption to pass unmuted")
+		t.Fatalf("expected Hub-rendered canonical clarification caption %q to pass unmuted", wantCanonical)
 	}
 }
 
@@ -367,6 +368,7 @@ func TestSession_DirectOutcomeClarification_HubRendersCandidatesZeroSends(t *tes
 	}{
 		{"empty_text_renders_canonical", ""},
 		{"invalid_action_claim_overridden_to_canonical", "I sent it to alpha. Did you mean beta?"},
+		{"valid_model_prose_replaced_with_canonical", "Should I ask the reporter in Alpha or Beta if the report is ready?"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prov := &fixedPlanProvider{plan: ProviderPlan{
@@ -689,5 +691,60 @@ func TestSession_UnsafeDirectOutcomeDegradesToTruthfulLimitationZeroSends(t *tes
 				t.Fatal("expected degraded truthful limitation caption.update")
 			}
 		})
+	}
+}
+
+func TestSession_SmuggledLeadInClarification_HubRendersCanonicalZeroProse(t *testing.T) {
+	prov := &fixedPlanProvider{plan: ProviderPlan{
+		Direct: &DirectOutcome{
+			Kind: DirectOutcomeAnswer,
+			Text: "Your bank balance is nine thousand dollars today. Did you mean red or blue?",
+		},
+	}}
+	agents := []DirectoryAgent{
+		{AgentID: "build-red", Project: "red", Role: "build", Allowed: true},
+		{AgentID: "build-blue", Project: "blue", Role: "build", Allowed: true},
+	}
+	disp := NewSimDispatcher(agents)
+	sess := NewSession(prov, disp, SessionConfig{
+		SessionID:       "vs_smuggled_clarify",
+		FeedCorrelation: true,
+		Directory:       agents,
+	})
+	ready, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+		V:            ProtocolVersion,
+		Type:         TypeSessionHello,
+		ClientKind:   ClientKindWeb,
+		Audio:        DefaultAudioFormat(),
+		Capabilities: []string{CapabilityDirectAnswers},
+	})
+	if err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	sess.DrainOutbound()
+
+	commitDirectTurn(t, sess, ready.Epoch, "utt_smug", "req_smug", "Ask the build agent")
+
+	if len(disp.SentDMs()) != 0 || disp.DispatchCalls("req_smug") != 0 {
+		t.Fatalf("expected 0 sends, got dms=%d calls=%d", len(disp.SentDMs()), disp.DispatchCalls("req_smug"))
+	}
+	want := "Which agent should I contact: build-red (red) or build-blue (blue)?"
+	var sawCaption bool
+	for _, m := range sess.OutboundMessages() {
+		switch m := m.(type) {
+		case ToolResultMessage:
+			t.Fatalf("unexpected tool.result: %+v", m)
+		case CaptionUpdateMessage:
+			sawCaption = true
+			if strings.Contains(m.Text, "bank balance") || strings.Contains(m.Text, "nine thousand") {
+				t.Fatalf("smuggled lead-in prose leaked into caption: %q", m.Text)
+			}
+			if m.Text != want || m.OutcomeKind != DirectOutcomeClarification {
+				t.Fatalf("got (%q, %q), want (%q, %q)", m.Text, m.OutcomeKind, want, DirectOutcomeClarification)
+			}
+		}
+	}
+	if !sawCaption {
+		t.Fatal("expected Hub-rendered canonical clarification caption")
 	}
 }

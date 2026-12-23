@@ -283,7 +283,12 @@ func ValidateDirectAnswer(text string, ctx DirectAnswerCheckContext) (DirectOutc
 	}
 
 	if strings.HasSuffix(trimmed, "?") && IsAllowedDirectClarification(trimmed, ctx.Directory) {
-		return DirectOutcome{Kind: DirectOutcomeClarification, Text: trimmed}, true
+		matched := resolveClarificationCandidates(trimmed, ctx.Directory)
+		return DirectOutcome{
+			Kind:       DirectOutcomeClarification,
+			Text:       CanonicalClarificationText(matched),
+			Candidates: matched,
+		}, true
 	}
 
 	// Verified read results (produced by an authorized read_context call) pass
@@ -488,10 +493,151 @@ func matchesDirectoryStateClaim(norm string, directory []DirectoryAgent) bool {
 // CanonicalClarificationText returns a deterministic, speakable clarification
 // question for authorized candidates without exposing opaque UUIDs or hex IDs.
 func CanonicalClarificationText(candidates []RecipientCandidate) string {
-	if len(candidates) == 0 {
+	if len(candidates) < 2 {
 		return "Which agent or project did you mean?"
 	}
 	return canonicalAmbiguousText(candidates)
+}
+
+// resolveClarificationCandidates extracts the authorized directory candidates
+// referenced by the question body of a validated clarification (discarding any
+// lead-in sentence or trailing topic clause) so the Hub can render a
+// deterministic canonical question with zero model prose pass-through.
+func resolveClarificationCandidates(text string, directory []DirectoryAgent) []RecipientCandidate {
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasSuffix(trimmed, "?") || len(directory) == 0 {
+		return nil
+	}
+	body := trimmed[:len(trimmed)-1]
+	if idx := strings.Index(body, ". "); idx > 0 {
+		body = strings.TrimSpace(body[idx+2:])
+	}
+	norm := normalizeQuestionBody(body)
+	if norm == "" {
+		return nil
+	}
+
+	var authAgents []DirectoryAgent
+	for _, a := range directory {
+		if a.Allowed {
+			authAgents = append(authAgents, a)
+		}
+	}
+	if len(authAgents) < 2 {
+		return nil
+	}
+	entries := buildAuthEntries(authAgents, nil)
+
+	// Extract the choice list from the question body (stripping any stem and
+	// trailing topic clause) and match each item to authorized entries.
+	choicePart, sharedNoun, _ := extractParaphrasePrefix(norm)
+	if choicePart == norm {
+		_, _, roleWords := buildClarificationVocab(authAgents, nil)
+		if rest, ok := stripClarificationPrefix(norm, roleWords); ok {
+			choicePart = rest
+		}
+	}
+
+	matchedIdx := make(map[int]bool)
+	if items, ok := splitDisjunctiveItems(choicePart); ok {
+		if last := items[len(items)-1]; !itemMatchesAnyEntry(last, entries) {
+			if head, ok := stripTrailingTopicClause(last, directory); ok {
+				items[len(items)-1] = head
+			}
+		}
+		if sharedNoun == "" {
+			if peeledItems, peeledNoun, ok := peelTrailingSharedNoun(items, entries); ok {
+				items = peeledItems
+				sharedNoun = peeledNoun
+			}
+		}
+		if sharedNoun == "" {
+			a0, p0, paired := parsePairedAlternative(items[0])
+			if !paired {
+				a0, p0, paired = parseModifierAlternative(items[0], entries)
+			}
+			if paired && a0 != "" && p0 != "" {
+				allRestPureProjects := true
+				for _, it := range items[1:] {
+					if _, _, p := parsePairedAlternative(it); p {
+						allRestPureProjects = false
+						break
+					}
+					if _, _, p := parseModifierAlternative(it, entries); p {
+						allRestPureProjects = false
+						break
+					}
+					if !anyEntryMatchesProject(entries, it) || anyEntryMatchesAgent(entries, it) {
+						allRestPureProjects = false
+						break
+					}
+				}
+				if allRestPureProjects {
+					sharedNoun = a0
+				}
+			}
+		}
+		for _, rawItem := range items {
+			item := strings.TrimSpace(rawItem)
+			if item == "" {
+				continue
+			}
+			agentRef, projRef, paired := parsePairedAlternative(item)
+			if !paired {
+				agentRef, projRef, paired = parseModifierAlternative(item, entries)
+			}
+			if paired {
+				for i, e := range entries {
+					if entryMatchesAgent(e, agentRef) && entryMatchesProject(e, projRef) && (sharedNoun == "" || entryMatchesAgent(e, sharedNoun)) {
+						matchedIdx[i] = true
+					}
+				}
+			} else if sharedNoun != "" {
+				for i, e := range entries {
+					if entryMatchesAgent(e, sharedNoun) && entryMatchesProject(e, item) {
+						matchedIdx[i] = true
+					} else if entryMatchesAgent(e, item) && !entryMatchesProject(e, item) {
+						matchedIdx[i] = true
+					}
+				}
+			} else {
+				for i, e := range entries {
+					if entryMatchesAgent(e, item) || entryMatchesProject(e, item) {
+						matchedIdx[i] = true
+					}
+				}
+			}
+		}
+	}
+
+	// Standalone role routing question (e.g., "Which build agent should I ask?"):
+	// match authorized entries sharing that role/display word.
+	if len(matchedIdx) < 2 && strings.HasPrefix(norm, "which ") {
+		tokens := strings.Fields(norm)
+		if len(tokens) >= 3 && tokens[2] == "agent" {
+			roleTok := tokens[1]
+			for i, e := range entries {
+				if entryMatchesAgent(e, roleTok) {
+					matchedIdx[i] = true
+				}
+			}
+		}
+	}
+
+	if len(matchedIdx) < 2 {
+		return nil
+	}
+	out := make([]RecipientCandidate, 0, len(matchedIdx))
+	for i, a := range authAgents {
+		if matchedIdx[i] {
+			out = append(out, RecipientCandidate{
+				AgentID:     a.AgentID,
+				Project:     a.Project,
+				DisplayName: a.DisplayName,
+			})
+		}
+	}
+	return out
 }
 
 // IsAllowedDirectClarification reports whether a no-tool DirectReply is a

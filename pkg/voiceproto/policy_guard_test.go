@@ -324,14 +324,54 @@ func TestValidateDirectAnswer(t *testing.T) {
 		}
 	})
 
-	t.Run("accepts_grounded_clarification", func(t *testing.T) {
+	t.Run("hub_renders_canonical_clarification_zero_model_prose", func(t *testing.T) {
 		reply := "Which reporter should I ask, Alpha or Beta?"
 		out, ok := ValidateDirectAnswer(reply, DirectAnswerCheckContext{
 			Transcript: "Ask the reporter for status",
 			Directory:  dir,
 		})
-		if !ok || out.Kind != DirectOutcomeClarification || out.Text != reply {
-			t.Fatalf("got (%+v, %v), want clarification %q", out, ok, reply)
+		wantCanonical := "Which reporter did you mean: alpha or beta?"
+		if !ok || out.Kind != DirectOutcomeClarification || out.Text != wantCanonical {
+			t.Fatalf("got (%+v, %v), want canonical clarification %q", out, ok, wantCanonical)
+		}
+		if len(out.Candidates) != 2 {
+			t.Fatalf("expected 2 authorized candidates, got %+v", out.Candidates)
+		}
+
+		// Lead-in prose (e.g. arbitrary claim before grounded question) must NEVER pass through.
+		redBlueDir := []DirectoryAgent{
+			{AgentID: "build-red", Project: "red", Role: "build", Allowed: true},
+			{AgentID: "build-blue", Project: "blue", Role: "build", Allowed: true},
+		}
+		smuggled := "Your bank balance is nine thousand dollars today. Did you mean red or blue?"
+		out2, ok2 := ValidateDirectAnswer(smuggled, DirectAnswerCheckContext{
+			Transcript: "Ask the build agent",
+			Directory:  redBlueDir,
+		})
+		if strings.Contains(out2.Text, "bank balance") || strings.Contains(out2.Text, "nine thousand") {
+			t.Fatalf("smuggled lead-in leaked into output: %q", out2.Text)
+		}
+		wantRedBlue := "Which agent should I contact: build-red (red) or build-blue (blue)?"
+		if !ok2 || out2.Kind != DirectOutcomeClarification || out2.Text != wantRedBlue {
+			t.Fatalf("got (%+v, %v), want Hub-rendered canonical %q", out2, ok2, wantRedBlue)
+		}
+
+		// Without matching directory entries, smuggled lead-in degrades to canonical limitation.
+		out3, ok3 := ValidateDirectAnswer(smuggled, DirectAnswerCheckContext{
+			Transcript: "hi",
+		})
+		if ok3 || out3.Kind != DirectOutcomeLimitation || out3.Text != DirectLimitationText {
+			t.Fatalf("empty-dir smuggled lead-in: got (%+v, %v), want limitation %q", out3, ok3, DirectLimitationText)
+		}
+
+		// Trailing topic clause on model clarification is also discarded in favor of Hub-rendered canonical question.
+		withTrailing := "Should I ask the reporter in Alpha or Beta if the report is ready?"
+		out4, ok4 := ValidateDirectAnswer(withTrailing, DirectAnswerCheckContext{
+			Transcript: "Ask the reporter",
+			Directory:  dir,
+		})
+		if !ok4 || out4.Kind != DirectOutcomeClarification || out4.Text != wantCanonical {
+			t.Fatalf("trailing clause clarification: got (%+v, %v), want canonical %q", out4, ok4, wantCanonical)
 		}
 	})
 

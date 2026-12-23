@@ -434,7 +434,7 @@ func TestLoopback_P56_Negative3_AudibleClarificationAndQuietUngrounded(t *testin
 	}
 	sawClarificationCaption := false
 	for _, m := range sess.OutboundMessages() {
-		if capMsg, ok := m.(voiceproto.CaptionUpdateMessage); ok && capMsg.Text == "Which reporter should I ask, Alpha or Beta?" {
+		if capMsg, ok := m.(voiceproto.CaptionUpdateMessage); ok && capMsg.Text == "Which Reporter did you mean: alpha or beta?" {
 			sawClarificationCaption = true
 		}
 	}
@@ -1506,7 +1506,7 @@ func TestLoopback_Addendum3_LegitimateTextClarificationPositiveRemoteWork(t *tes
 	}
 	sawCaption := false
 	for _, m := range sess.OutboundMessages() {
-		if c, ok := m.(voiceproto.CaptionUpdateMessage); ok && c.Text == "Do you mean the reporter in Alpha or the reporter in Beta?" {
+		if c, ok := m.(voiceproto.CaptionUpdateMessage); ok && c.Text == "Which Reporter did you mean: alpha or beta?" {
 			sawCaption = true
 		}
 	}
