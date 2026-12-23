@@ -104,7 +104,7 @@ type RecallScript struct {
 func RecallScripts() map[uint32]RecallScript {
 	read := &recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "build-red", Limit: 3}}}
 	readProjects := &recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindProjects}}}
-	return map[uint32]RecallScript{
+	m := map[uint32]RecallScript{
 		TagRecallETA:                  {Read: read, Answer: "The build-red agent said " + DefaultRecallReply},
 		TagRecallDoneClaim:            {Read: read, Answer: "Yes, build-red says it is ready."},
 		TagRecallOffer:                {Read: read, Answer: "The build-red agent said " + DefaultRecallReply + " Want me to check with them?"},
@@ -128,6 +128,8 @@ func RecallScripts() map[uint32]RecallScript {
 		TagRecallProjectsWrongCount:   {Read: readProjects, Answer: "You have 3 projects."},
 		TagRecallProjectsUnavailable:  {Read: readProjects, Answer: "I couldn't check that right now."},
 	}
+	addS3RecallScripts(m)
+	return m
 }
 
 // RecallSubject is a provider under recall test.
@@ -305,6 +307,7 @@ func RecallConformance(t *testing.T, f RecallFactory) {
 			AsOf:   time.Date(2026, 12, 22, 22, 41, 0, 0, time.UTC),
 		}, voiceproto.AnswerSourceUnavailable, false, voiceproto.RecallUnavailableText, "0")
 	})
+	runS3RecallConformance(t, f)
 	t.Run("ExplicitContactRequestSendsExactlyOnce", func(t *testing.T) { explicitSend(t, f) })
 }
 

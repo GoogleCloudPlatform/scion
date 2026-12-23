@@ -787,6 +787,12 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 	// cancelled; emit authoritative tool.result if still connected on the
 	// same epoch.
 	if !s.connected || !s.reconciled || s.epoch != turnEpoch {
+		switch rec.Outcome {
+		case ToolOutcomeUnknown:
+			s.recordUnknownSendLocked(rec, pinnedAgentID, dispatchBody, dispatchTargetHint, dispatchProjectHint)
+		case ToolOutcomeAccepted:
+			s.clearUnknownSendLocked(rec.RequestID)
+		}
 		s.recordTimelineLocked(TimelineStaleRejected, s.generation, rec.MessageID, "", "stale_dispatch_result")
 		s.mu.Unlock()
 		return SendOutcome{Kind: SendOutcomeDispatched, RequestID: rec.RequestID, ActionID: in.ActionID, Verdict: verdict, Receipt: &rec, Stale: true}, nil
@@ -821,6 +827,12 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 	}
 	s.recordTimelineLocked(TimelineToolResult, s.generation, rec.MessageID, "", string(rec.Outcome))
 	s.noteSentRequestLocked(rec, dispatchBody)
+	switch rec.Outcome {
+	case ToolOutcomeUnknown:
+		s.recordUnknownSendLocked(rec, pinnedAgentID, dispatchBody, dispatchTargetHint, dispatchProjectHint)
+	case ToolOutcomeAccepted:
+		s.clearUnknownSendLocked(rec.RequestID)
+	}
 	notify := s.onOutboundReady
 	s.mu.Unlock()
 	if notify != nil {

@@ -43,8 +43,8 @@ func ToolSchema() map[string]any {
 					"properties": map[string]any{
 						"kind": map[string]any{
 							"type":        "string",
-							"enum":        []string{string(KindReplies), string(KindProjects)},
-							"description": "replies: what an agent said back to the user earlier. projects: the caller's complete authorized project count (including zero-agent projects) and bounded project names.",
+							"enum":        []string{string(KindReplies), string(KindSent), string(KindAgentStatus), string(KindProjects)},
+							"description": "replies: what an agent said back to the user earlier. sent: what the user asked an agent earlier and its delivery/receipt state. agent_status: read-only Hub lifecycle status of an agent (phase, activity, staleness; says nothing about whether a report or task is finished). projects: the caller's complete authorized project count (including zero-agent projects) and bounded project names.",
 						},
 						"target_hint": map[string]any{
 							"type":        "string",
@@ -70,8 +70,8 @@ func ToolSchema() map[string]any {
 }
 
 // ToolDescription is the function description shared by provider wire layers.
-const ToolDescription = "Read-only lookup of what agents said earlier or the caller's authorized projects. " +
-	"Use it to answer questions about earlier replies or project counts/names. " +
+const ToolDescription = "Read-only lookup of what agents said earlier, what the user asked an agent earlier, an agent's current Hub status, or the caller's authorized projects. " +
+	"Use it to answer questions about earlier replies, sent messages, agent lifecycle status, or project counts/names. " +
 	"It never contacts anyone and never performs anything."
 
 // ParseArgs validates untrusted read_context arguments decoded from JSON.

@@ -186,6 +186,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		s.mu.Unlock()
 		return nil
 	}
+	facts = s.mergeUnknownSendsLocked(call, facts)
 	s.mu.Unlock()
 
 	// 2. Return the facts to the model; the answer turn has tools disabled.
@@ -328,13 +329,7 @@ func (s *Session) readWithChecking(ctx context.Context, r Recaller, call *recall
 // offer, which asserts nothing.
 func decideRecallOutcome(spoken SpokenResponse, facts recall.Facts) recallOutcome {
 	text := strings.TrimSpace(spoken.Text)
-	out := recallOutcome{asOf: facts.AsOf, frames: spoken.FrameCount, answerKind: AnswerKindRecall}
-	switch {
-	case facts.Projects != nil && len(facts.Facts) == 0:
-		out.answerKind = AnswerKindStatus
-	case facts.Projects != nil && len(facts.Facts) > 0:
-		out.answerKind = AnswerKindMixed
-	}
+	out := recallOutcome{asOf: facts.AsOf, frames: spoken.FrameCount, answerKind: s3AnswerKind(facts)}
 	grounded := func() bool {
 		return text != "" && len(recall.ValidateGrounded(text, facts, recall.GroundingContext{})) == 0
 	}
@@ -388,6 +383,9 @@ func clarificationText(f recall.Facts) string {
 }
 
 func fallbackText(f recall.Facts) string {
+	if text, ok := s3FallbackText(f); ok {
+		return text
+	}
 	if len(f.Facts) > 0 && f.Facts[0].Speaker != "" {
 		return "I found a reply from " + title(f.Facts[0].Speaker) + ", but I can't repeat it reliably. The original is linked below."
 	}
@@ -425,7 +423,16 @@ func (s *Session) emitAnswerSourceLocked(utteranceID, reqID string, out recallOu
 func answerSourcesFromFacts(facts []recall.Fact) []AnswerSource {
 	var out []AnswerSource
 	for _, f := range facts {
-		if f.Kind != recall.FactReply || f.RecordedAt.IsZero() || f.Ref == "" || len(out) == MaxAnswerSources {
+		if len(out) == MaxAnswerSources {
+			break
+		}
+		if f.Kind != recall.FactReply {
+			if src, ok := s3AnswerSourceFromFact(f); ok {
+				out = append(out, src)
+			}
+			continue
+		}
+		if f.RecordedAt.IsZero() || f.Ref == "" {
 			continue
 		}
 		label := sourceLabel(f.Speaker, f.Project)

@@ -83,7 +83,7 @@ func foldExact(s string) string {
 func ungroundedRune(answer string, facts Facts) (rune, bool) {
 	citedRunes := map[rune]bool{}
 	for _, f := range facts.Facts {
-		if f.Kind != FactReply {
+		if f.Kind != FactReply && f.Kind != FactSent {
 			continue
 		}
 		for _, src := range append([]string{f.QuotedText}, f.Mentions...) {
@@ -158,6 +158,8 @@ func ValidateGrounded(answer string, facts Facts, _ GroundingContext) []Violatio
 		if !isGroundedProjectSummary(foldExact(text), facts.Projects) {
 			out = append(out, Violation{"V1", "answer does not match verified project summary"})
 		}
+	} else if hasNonReplyFacts(facts) {
+		out = append(out, validateS3Grounded(foldExact(text), facts)...)
 	} else if !isAttributedQuote(foldExact(text), facts) {
 		out = append(out, Violation{"V1", "answer is not an attributed quote of the whole cited reply"})
 	}

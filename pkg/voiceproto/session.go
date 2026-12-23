@@ -367,6 +367,7 @@ type Session struct {
 
 	replies                map[string]*ReplyRecord
 	sentRequests           []sentRequest
+	unknownSends           []unknownSendRecord
 	pendingOrder           []string
 	interruptedReplyID     string
 	returnedWithPending    bool
