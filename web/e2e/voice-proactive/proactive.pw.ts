@@ -225,7 +225,7 @@ test.describe('Voice proactive updates — Stage 1 card-only UX', () => {
     // Unmute, enable device permission, simulate connected session + sibling tab playback claim -> Listen here.
     await muteA.click();
     await expect(muteA).toHaveAttribute('aria-pressed', 'false');
-    await tabA.evaluate(async () => {
+    await tabA.evaluate(`(async () => {
       const [{ getVoiceProactiveStore }, { publishVoiceChromeSnapshot }] = await Promise.all([
         import('/src/client/voice-proactive.ts'),
         import('/src/client/voice-events.ts'),
@@ -251,7 +251,7 @@ test.describe('Voice proactive updates — Stage 1 card-only UX', () => {
         errorMessage: null,
       });
       st.setPlaybackOwnerElsewhere(true);
-    });
+    })()`);
     const listenHereBtn = tabA.locator('[data-voice-listen-here]');
     await expect(listenHereBtn).toBeVisible();
     await expect(listenHereBtn).toHaveText('Listen here');
