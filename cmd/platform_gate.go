@@ -258,6 +258,7 @@ var windowsAllowed = map[string]bool{
 	// no local writes. Not available in agent mode (cmd/cli_mode.go).
 	"project.app":          true,
 	"project.app.show":     true,
+	"project.app.attach":   true,
 	"project.app.upgrade":  true,
 	"project.app.rollback": true,
 	"project.app.detach":   true,

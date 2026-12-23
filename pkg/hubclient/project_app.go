@@ -40,10 +40,11 @@ type ProjectAppSnapshotRef struct {
 
 // ProjectAppItemChange describes one control-plane item diff between snapshots.
 type ProjectAppItemChange struct {
-	Kind    string `json:"kind"`
-	Slug    string `json:"slug"`
-	AppSlug string `json:"appSlug,omitempty"`
-	Op      string `json:"op"`
+	Kind       string `json:"kind"`
+	Slug       string `json:"slug"`
+	AppSlug    string `json:"appSlug,omitempty"`
+	Op         string `json:"op"`
+	Resolution string `json:"resolution,omitempty"`
 }
 
 // ProjectAppExecChange describes an executable content change requiring acknowledgement.
@@ -63,6 +64,7 @@ type ProjectAppSettingMerge struct {
 	Current    string `json:"current,omitempty"`
 	Outcome    string `json:"outcome"`
 	Effective  string `json:"effective,omitempty"`
+	Resolution string `json:"resolution,omitempty"`
 }
 
 // ProjectAppUpgradePlan is the diff and validation plan returned by app upgrade,
@@ -80,6 +82,20 @@ type ProjectAppUpgradePlan struct {
 	Warnings          []string                           `json:"warnings,omitempty"`
 	Shadowed          []string                           `json:"shadowed,omitempty"`
 	AffectedAgents    []string                           `json:"affectedAgents,omitempty"`
+}
+
+// ProjectAppAttachRequest is the JSON request body for
+// POST /api/v1/projects/{id}/app/attach.
+type ProjectAppAttachRequest struct {
+	SourceURL                    string            `json:"sourceUrl"`
+	SourceKind                   string            `json:"sourceKind,omitempty"`
+	Ref                          string            `json:"ref,omitempty"`
+	SubPath                      string            `json:"subPath,omitempty"`
+	DryRun                       bool              `json:"dryRun,omitempty"`
+	ExpectedDigest               string            `json:"expectedDigest,omitempty"`
+	ExpectedSourceCommit         string            `json:"expectedSourceCommit,omitempty"`
+	AcknowledgeExecutableContent bool              `json:"acknowledgeExecutableContent,omitempty"`
+	Resolutions                  map[string]string `json:"resolutions,omitempty"`
 }
 
 // ProjectAppUpgradeRequest is the JSON request body for
@@ -126,6 +142,19 @@ type ProjectAppSyncResponse struct {
 	SourceCommit   string                 `json:"sourceCommit,omitempty"`
 	Plan           *ProjectAppUpgradePlan `json:"plan"`
 	Binding        *ProjectAppBinding     `json:"binding,omitempty"`
+}
+
+// AttachApp previews or applies a late-bind attach of a Scion Application onto
+// an existing unbound project via POST /api/v1/projects/{id}/app/attach.
+func (s *projectService) AttachApp(ctx context.Context, projectID string, req *ProjectAppAttachRequest) (*ProjectAppUpgradeResponse, error) {
+	if req == nil {
+		req = &ProjectAppAttachRequest{}
+	}
+	resp, err := s.c.post(ctx, "/api/v1/projects/"+url.PathEscape(projectID)+"/app/attach", req, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[ProjectAppUpgradeResponse](resp)
 }
 
 // UpgradeApp previews or applies an upgrade of the project's bound Scion

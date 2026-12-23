@@ -152,3 +152,57 @@ func TestProjectService_UpgradeRollbackDetachApp(t *testing.T) {
 		t.Fatalf("unexpected detach round-trip: req=%+v resp=%+v", gotDetach, dtResp)
 	}
 }
+
+func TestProjectService_AttachApp(t *testing.T) {
+	const (
+		digest = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		commit = "abcdef1234567890abcdef1234567890abcdef12"
+	)
+	var gotAttach ProjectAppAttachRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/projects/proj-9/app/attach" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewDecoder(r.Body).Decode(&gotAttach)
+		_ = json.NewEncoder(w).Encode(ProjectAppUpgradeResponse{
+			DryRun:         gotAttach.DryRun,
+			SnapshotDigest: digest,
+			SourceCommit:   commit,
+			Plan: &ProjectAppUpgradePlan{
+				Items: []ProjectAppItemChange{
+					{Kind: "template", Slug: "worker", Op: "adopt", Resolution: "adopt"},
+				},
+			},
+			Binding: &ProjectAppBinding{ProjectID: "proj-9", Digest: digest, Commit: commit, Revision: 2, ApplyState: "ok"},
+		})
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.URL)
+	if err != nil {
+		t.Fatalf("hubclient.New: %v", err)
+	}
+
+	resp, err := c.Projects().AttachApp(context.Background(), "proj-9", &ProjectAppAttachRequest{
+		SourceURL:                    "https://github.com/org/my-app",
+		Ref:                          "v1.0.0",
+		SubPath:                      "apps/demo",
+		ExpectedDigest:               digest,
+		ExpectedSourceCommit:         commit,
+		AcknowledgeExecutableContent: true,
+		Resolutions:                  map[string]string{"template/worker": "adopt"},
+	})
+	if err != nil {
+		t.Fatalf("AttachApp: %v", err)
+	}
+	if gotAttach.SourceURL != "https://github.com/org/my-app" || gotAttach.Ref != "v1.0.0" || gotAttach.SubPath != "apps/demo" {
+		t.Fatalf("unexpected attach request: %+v", gotAttach)
+	}
+	if gotAttach.ExpectedDigest != digest || gotAttach.ExpectedSourceCommit != commit || !gotAttach.AcknowledgeExecutableContent {
+		t.Fatalf("unexpected attach pins/ack: %+v", gotAttach)
+	}
+	if resp.Binding == nil || resp.Binding.Revision != 2 || resp.SourceCommit != commit {
+		t.Fatalf("unexpected attach response: %+v", resp)
+	}
+}

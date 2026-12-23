@@ -276,8 +276,11 @@ func renderProjectAppUpgradeOutput(out io.Writer, resp *hubclient.ProjectAppUpgr
 		rev = resp.Binding.Revision
 	}
 	verb := "Upgraded"
-	if action == "rollback" {
+	switch action {
+	case "rollback":
 		verb = "Rolled back"
+	case "attach":
+		verb = "Attached"
 	}
 	_, _ = fmt.Fprintf(out, "%s application to snapshot %s (revision %d).\n", verb, safeLine(resp.SnapshotDigest), rev)
 	if resp.SourceCommit != "" {
