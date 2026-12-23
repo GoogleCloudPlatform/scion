@@ -710,20 +710,48 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 		}, nil
 	}
 
-	// No-tool DirectReply path: gate through shared provider-neutral clarification check.
+	// No-tool direct outcome path: gate through shared provider-neutral
+	// ValidateDirectAnswer (direct answers, Hub-rendered canonical
+	// clarifications, and truthful limitations).
 	replyText := strings.TrimSpace(textBuf.String())
 	if replyText == "" {
 		replyText = strings.TrimSpace(textDone)
 	}
-	if voiceproto.IsAllowedDirectClarification(replyText, a.cfg.Directory) {
-		return voiceproto.ProviderPlan{DirectReply: replyText}, nil
+	if outcome, ok := voiceproto.ValidateDirectAnswer(replyText, voiceproto.DirectAnswerCheckContext{
+		Transcript: req.Transcript,
+		Directory:  a.cfg.Directory,
+	}); ok {
+		outCopy := outcome
+		if outCopy.Kind == voiceproto.DirectOutcomeClarification && len(outCopy.Candidates) < 2 {
+			// Standalone routing questions (no named candidates) preserve the
+			// validated question text so Session's resolveDirectOutcome
+			// re-validates and Hub-renders CanonicalClarificationText(nil).
+			outCopy.Text = replyText
+		}
+		return voiceproto.ProviderPlan{
+			DirectReply: outCopy.Text,
+			Direct:      &outCopy,
+		}, nil
 	}
 
 	// Deterministic fallback ONLY for verified text turns that explicitly
 	// target an ambiguous authorized agent (never on audio-only turns or withdrawals).
 	if !hasAudio && hasTranscript {
 		if fallback := voiceproto.AmbiguousTranscriptFallback(req.Transcript, a.cfg.Directory); fallback != "" {
-			return voiceproto.ProviderPlan{DirectReply: fallback}, nil
+			out, _ := voiceproto.ValidateDirectAnswer(fallback, voiceproto.DirectAnswerCheckContext{
+				Transcript: req.Transcript,
+				Directory:  a.cfg.Directory,
+			})
+			if out.Kind != voiceproto.DirectOutcomeClarification {
+				out = voiceproto.DirectOutcome{
+					Kind: voiceproto.DirectOutcomeClarification,
+					Text: fallback,
+				}
+			}
+			return voiceproto.ProviderPlan{
+				DirectReply: out.Text,
+				Direct:      &out,
+			}, nil
 		}
 	}
 
