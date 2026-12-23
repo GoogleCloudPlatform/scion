@@ -35,10 +35,10 @@ import (
 )
 
 var (
-	reConnRef  = regexp.MustCompile(`^vref-[0-9a-hjkmnp-tv-z]{8}$`)
-	reTurnRef  = regexp.MustCompile(`^vt-[0-9a-hjkmnp-tv-z]{8}$`)
-	reReplyRef = regexp.MustCompile(`^vr-[0-9a-hjkmnp-tv-z]{8}$`)
-	rePlayRef  = regexp.MustCompile(`^vp-[0-9a-hjkmnp-tv-z]{8}$`)
+	reConnRef  = regexp.MustCompile(`^vref-[0-9a-hjkmnp-tv-z]{26}$`)
+	reTurnRef  = regexp.MustCompile(`^vt-[0-9a-hjkmnp-tv-z]{26}$`)
+	reReplyRef = regexp.MustCompile(`^vr-[0-9a-hjkmnp-tv-z]{26}$`)
+	rePlayRef  = regexp.MustCompile(`^vp-[0-9a-hjkmnp-tv-z]{26}$`)
 )
 
 type diagLogRecord map[string]any
@@ -104,7 +104,7 @@ func assertDiagBaseFields(t *testing.T, rec diagLogRecord, wantConnRef string) {
 	}
 	connRef, _ := rec["conn_ref"].(string)
 	if !reConnRef.MatchString(connRef) {
-		t.Errorf("conn_ref = %q, want vref-<8 crockford>", connRef)
+		t.Errorf("conn_ref = %q, want vref-<26 crockford>", connRef)
 	}
 	if wantConnRef != "" && connRef != wantConnRef {
 		t.Errorf("conn_ref = %q, want %q", connRef, wantConnRef)
@@ -376,7 +376,7 @@ func TestDiagnosticsPreUpgradeHTTPRejections(t *testing.T) {
 			}
 			ref := resp.Header.Get(VoiceRefHeader)
 			if !reConnRef.MatchString(ref) {
-				t.Fatalf("%s header = %q, want vref-<8>", VoiceRefHeader, ref)
+				t.Fatalf("%s header = %q, want vref-<26>", VoiceRefHeader, ref)
 			}
 
 			rec := waitForDiagRecord(t, buf, "voice.http.rejected", ref)
@@ -418,7 +418,7 @@ func TestDiagnosticsUpgradeFailureHeaderAndUnknownStatus(t *testing.T) {
 
 	ref := rr.Header().Get(VoiceRefHeader)
 	if !reConnRef.MatchString(ref) {
-		t.Fatalf("%s header = %q, want vref-<8>", VoiceRefHeader, ref)
+		t.Fatalf("%s header = %q, want vref-<26>", VoiceRefHeader, ref)
 	}
 	rec := waitForDiagRecord(t, buf, "voice.http.rejected", ref)
 	assertDiagBaseFields(t, rec, ref)
@@ -614,7 +614,7 @@ func TestDiagnosticsPreHelloRefusalsAndEarlyLookup(t *testing.T) {
 
 			ref := resp.Header.Get(VoiceRefHeader)
 			if !reConnRef.MatchString(ref) {
-				t.Fatalf("101 %s = %q, want vref-<8>", VoiceRefHeader, ref)
+				t.Fatalf("101 %s = %q, want vref-<26>", VoiceRefHeader, ref)
 			}
 
 			tc.clientFn(t, conn)

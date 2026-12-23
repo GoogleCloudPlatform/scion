@@ -16,6 +16,7 @@ package voice
 
 import (
 	"crypto/rand"
+	"encoding/base32"
 	"errors"
 	"io"
 	"log/slog"
@@ -33,29 +34,20 @@ import (
 // opaque connection reference on pre-upgrade rejections and 101 upgrades.
 const VoiceRefHeader = "X-Scion-Voice-Ref"
 
-// crockfordBase32 is the lowercase Crockford Base32 alphabet (32 unambiguous
+// crockfordBase32Encoding is unpadded lowercase Crockford Base32 (32 unambiguous
 // symbols; omits i, l, o, u).
-const crockfordBase32 = "0123456789abcdefghjkmnpqrstvwxyz"
+var crockfordBase32Encoding = base32.NewEncoding("0123456789abcdefghjkmnpqrstvwxyz").WithPadding(base32.NoPadding)
 
-// newOpaqueRef generates a short-lived, cryptographically random 40-bit
-// Crockford Base32 reference with the given prefix (e.g. "vref-", "vt-",
-// "vr-", "vp-"). It embeds no user ID, session ID, timestamp, or sequence.
+// newOpaqueRef generates a short-lived, cryptographically random 128-bit
+// Crockford Base32 reference (16 random bytes -> 26 unpadded lowercase chars)
+// with the given prefix (e.g. "vref-", "vt-", "vr-", "vp-"). It embeds no
+// user ID, session ID, timestamp, or sequence.
 func newOpaqueRef(prefix string) string {
-	var raw [5]byte
+	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
-		return prefix + "00000000"
+		return prefix + strings.Repeat("0", 26)
 	}
-	v := (uint64(raw[0]) << 32) |
-		(uint64(raw[1]) << 24) |
-		(uint64(raw[2]) << 16) |
-		(uint64(raw[3]) << 8) |
-		uint64(raw[4])
-
-	var out [8]byte
-	for i := range out {
-		out[i] = crockfordBase32[(v>>(35-5*uint(i)))&0x1f]
-	}
-	return prefix + string(out[:])
+	return prefix + crockfordBase32Encoding.EncodeToString(raw[:])
 }
 
 func newConnRef() string  { return newOpaqueRef("vref-") }

@@ -211,8 +211,9 @@ func TestDiagnosticsV1OptionalFields(t *testing.T) {
 		t.Fatalf("unset diag_v1 fields leaked into JSON: %s", raw)
 	}
 
+	const sampleRef = "vref-0123456789abcdefghjkmnpqrs"
 	ready.DiagV1 = true
-	ready.SupportRef = "vref-23456789"
+	ready.SupportRef = sampleRef
 	raw, err = MarshalMessage(ready)
 	if err != nil {
 		t.Fatalf("MarshalMessage(ready diag): %v", err)
@@ -221,7 +222,7 @@ func TestDiagnosticsV1OptionalFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UnmarshalMessage(ready diag): %v", err)
 	}
-	if got := gotReady.(SessionReadyMessage); !got.DiagV1 || got.SupportRef != "vref-23456789" {
+	if got := gotReady.(SessionReadyMessage); !got.DiagV1 || got.SupportRef != sampleRef {
 		t.Fatalf("round-trip ready = %+v", got)
 	}
 
@@ -232,7 +233,7 @@ func TestDiagnosticsV1OptionalFields(t *testing.T) {
 		Epoch:              1,
 		Code:               ErrCodePolicyViolation,
 		Message:            "limit exceeded",
-		SupportRef:         "vref-23456789",
+		SupportRef:         sampleRef,
 		CloseReason:        "size_limit",
 		SpeechFailedReason: "transcript_partial",
 	}
