@@ -750,6 +750,9 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	diag.LogReady(ready.Epoch, helloMsg.SessionID != "")
 
 	deliverResolvedReply := func(resolved ResolvedReply, trigger DeliveryTrigger) {
+		if resolved.Incoming.SenderAgentID == "" {
+			resolved.Incoming.SenderAgentID = resolved.SenderAgentID
+		}
 		rec.TrackReplyMeta(resolved.Incoming.MessageID, resolved.ReplyID, resolved.SenderAgentID)
 		rec.TrackReplyLink(resolved.Incoming.MessageID, resolved.Incoming.ReplyToMessageID)
 		replyRef := rec.EnsureReplyRef(resolved.Incoming.MessageID)
@@ -834,6 +837,9 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		var freshBatch []ResolvedReply
 		var backlogBatch []ResolvedReply
 		for _, r := range initialReplies {
+			if r.Incoming.SenderAgentID == "" {
+				r.Incoming.SenderAgentID = r.SenderAgentID
+			}
 			rec.TrackReplyMeta(r.Incoming.MessageID, r.ReplyID, r.SenderAgentID)
 			if r.Incoming.CreatedAt.Before(reconnectCutoffAt) {
 				backlogBatch = append(backlogBatch, r)
@@ -845,7 +851,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			if connCtx.Err() != nil {
 				return
 			}
-			deliverResolvedReply(r)
+			deliverResolvedReply(r, DeliveryTriggerCatchup)
 		}
 		if len(backlogBatch) == 0 || connCtx.Err() != nil {
 			return
