@@ -238,6 +238,37 @@ describe('VoiceController', () => {
     }
   });
 
+  describe('explicit disconnect', () => {
+    it('stops active capture, discards speech, keeps receipts and never reconnects', async () => {
+      const { controller, sockets } = createHarness();
+      await controller.beginPushToTalk();
+      expect(controller.getState().micState).not.toBe('mic_off');
+      controller.disconnect();
+      const state = controller.getState();
+      expect(state.micState).toBe('mic_off');
+      expect(state.connectionState).toBe('disconnected');
+      expect(state.error).toBeNull();
+      expect(sockets).toHaveLength(1);
+      const sent = sockets[0].sent
+        .filter((m): m is string => typeof m === 'string')
+        .map((m) => (JSON.parse(m) as { type: string }).type);
+      expect(sent).not.toContain('input.end');
+      expect(sent).toContain('session.close');
+    });
+
+    it('closes an idle connection with the microphone off, then reconnects without mic', async () => {
+      const { controller, audio, sockets } = createHarness();
+      await controller.connect();
+      expect(controller.getState().connectionState).toBe('connected');
+      controller.disconnect();
+      expect(controller.getState().connectionState).toBe('disconnected');
+      await controller.connect();
+      expect(controller.getState().connectionState).toBe('connected');
+      expect(sockets).toHaveLength(2);
+      expect(audio.streamsCreated).toHaveLength(0);
+    });
+  });
+
   describe('ordinary idle_timeout close', () => {
     const closeFrame = (reason?: string) =>
       JSON.stringify({

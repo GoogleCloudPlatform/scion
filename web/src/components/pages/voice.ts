@@ -30,7 +30,27 @@ import { LitElement, html, css, nothing, type PropertyValues, type TemplateResul
 import { customElement, property, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
 import type { PageData } from '../../shared/types.js';
-import { voiceMicStateLabel } from '../../client/voice-events.js';
+import {
+  getEffectiveVoiceMode,
+  getVoiceCapabilities,
+  getVoicePreferences,
+  setVoicePreferences,
+  voiceMicStateLabel,
+  VOICE_CAPABILITIES_CHANGED_EVENT,
+  VOICE_PREFERENCES_CHANGED_EVENT,
+  type VoiceActivationMode,
+  type VoiceChromeSnapshot,
+} from '../../client/voice-events.js';
+import { apiFetch, extractApiError } from '../../client/api.js';
+import {
+  getVoiceProviderStatus,
+  VOICE_PROVIDER_STATUS_CHANGED_EVENT,
+} from '../../client/voice-provider-status.js';
+import {
+  getVoiceToolbarPresentation,
+  VOICE_DOT_LEGEND,
+  VOICE_NO_PROVIDER_TEXT,
+} from '../shared/voice-mic-button.js';
 import {
   CARD_PLAY_DISCONNECTED_COPY,
   getVoiceController,
@@ -89,6 +109,12 @@ const EMPTY_DIAGNOSTICS: VoiceDiagnosticsSnapshot = {
   lastFailedAttempt: null,
   attempts: [],
   totalAttemptCount: 0,
+};
+
+const MODE_LABELS: Readonly<Record<VoiceActivationMode, string>> = {
+  push_to_talk: 'Press-to-talk',
+  toggle_talk: 'Press-to-toggle',
+  hotword: 'Hotword',
 };
 
 declare global {
@@ -198,6 +224,33 @@ export class ScionPageVoice extends LitElement {
   @state()
   private clipboardFallbackText: string | null = null;
 
+  /** Activation mode shown in the selector (saved value, or the one being saved). */
+  @state()
+  private modeSelection: VoiceActivationMode = getVoicePreferences().mode;
+
+  @state()
+  private modeSaving = false;
+
+  @state()
+  private modeError: string | null = null;
+
+  /** Polite status text for mode save results; changes only on a settled outcome. */
+  @state()
+  private modeLiveText = '';
+
+  /** Bumped when preferences, capabilities or provider status change outside this page's state. */
+  @state()
+  private controlsRevision = 0;
+
+  private modeQueued: VoiceActivationMode | null = null;
+  private modeSaveRunning = false;
+  private modeSaveEpoch = 0;
+
+  private readonly onVoiceSettingsChanged = (): void => {
+    if (!this.modeSaving) this.modeSelection = getVoicePreferences().mode;
+    this.controlsRevision++;
+  };
+
   private copyFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
   private lastPageUserId: string | null | undefined = undefined;
 
@@ -257,6 +310,151 @@ export class ScionPageVoice extends LitElement {
       padding: 1.25rem;
     }
 
+    .controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .connection-control {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .conn-sep {
+      color: var(--scion-text-muted);
+    }
+
+    .conn-pill {
+      font-weight: 600;
+      color: var(--scion-text);
+    }
+
+    .mode-control {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.875rem;
+      color: var(--scion-text);
+    }
+
+    .mode-select {
+      min-height: 2.25rem;
+      padding: 0.25rem 0.5rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+      color: var(--scion-text);
+      font: inherit;
+    }
+
+    .mode-note,
+    .mode-error {
+      margin: 0.5rem 0 0;
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted);
+    }
+
+    .mode-error {
+      color: var(--scion-danger-600);
+    }
+
+    .dot-key {
+      list-style: none;
+      margin: 0.75rem 0;
+      padding: 0;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 0.5rem;
+    }
+
+    .dot-key-item {
+      display: flex;
+      align-items: center;
+      gap: 0.375rem;
+      padding: 0.25rem 0.5rem;
+      border: 1px solid transparent;
+      border-radius: var(--scion-radius);
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted);
+    }
+
+    .dot-key-item[data-current='true'] {
+      border-color: var(--scion-text);
+      color: var(--scion-text);
+      font-weight: 600;
+    }
+
+    .key-marker {
+      margin-left: auto;
+      flex-shrink: 0;
+    }
+
+    .key-dot {
+      display: inline-block;
+      width: 0.625rem;
+      height: 0.625rem;
+      box-sizing: border-box;
+      border-radius: var(--scion-radius-full);
+      background: var(--scion-text-muted);
+      flex-shrink: 0;
+    }
+
+    .key-dot[data-dot-state='connected'] {
+      background: var(--scion-success-500);
+    }
+
+    .key-dot[data-dot-state='waiting'] {
+      background: transparent;
+      border: 2px solid var(--scion-warning-500);
+    }
+
+    .key-dot[data-dot-state='capturing'] {
+      background: var(--scion-danger-500);
+    }
+
+    @media (max-width: 480px) {
+      .controls-row {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        align-items: center;
+      }
+
+      .connection-control {
+        justify-content: flex-end;
+        flex-wrap: wrap;
+        gap: 0.25rem 0.375rem;
+        font-size: 0.8125rem;
+      }
+
+      .conn-sep {
+        display: none;
+      }
+
+      .connection-control .secondary-button {
+        padding: 0.375rem 0.625rem;
+        font-size: 0.8125rem;
+      }
+
+      .mode-control {
+        grid-column: 1 / -1;
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+      }
+
+      .mode-select {
+        width: 100%;
+      }
+
+      .dot-key {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
     .status-bar {
       display: flex;
       flex-wrap: wrap;
@@ -293,11 +491,6 @@ export class ScionPageVoice extends LitElement {
     .state-pill[data-state='sending'] {
       border-color: var(--scion-danger-500);
       color: var(--scion-danger-600);
-    }
-
-    .conn-pill {
-      font-size: 0.8125rem;
-      color: var(--scion-text-muted);
     }
 
     .secondary-button {
@@ -1181,6 +1374,10 @@ export class ScionPageVoice extends LitElement {
     });
     window.__scionVoiceStats = this.statsFn;
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFeatureFlagsChanged);
+    window.addEventListener(VOICE_PREFERENCES_CHANGED_EVENT, this.onVoiceSettingsChanged);
+    window.addEventListener(VOICE_CAPABILITIES_CHANGED_EVENT, this.onVoiceSettingsChanged);
+    window.addEventListener(VOICE_PROVIDER_STATUS_CHANGED_EVENT, this.onVoiceSettingsChanged);
+    this.modeSelection = getVoicePreferences().mode;
     this.debugTranscriptEnabled = voiceDebugTranscriptEnabled();
     if (this.debugTranscriptEnabled) {
       this.ensureDebugTranscriptPanelLoaded();
@@ -1194,6 +1391,13 @@ export class ScionPageVoice extends LitElement {
         this.activeController().clearDiagnosticsForAccountChange();
         this.clipboardFallbackText = null;
         this.copyFeedback = 'idle';
+        // Abandon any mode save for the previous account; its result must not apply here.
+        this.modeSaveEpoch++;
+        this.modeQueued = null;
+        this.modeSaving = false;
+        this.modeError = null;
+        this.modeLiveText = '';
+        this.modeSelection = getVoicePreferences().mode;
       }
       this.lastPageUserId = nextUserId;
     }
@@ -1205,6 +1409,9 @@ export class ScionPageVoice extends LitElement {
       this.copyFeedbackTimer = null;
     }
     window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFeatureFlagsChanged);
+    window.removeEventListener(VOICE_PREFERENCES_CHANGED_EVENT, this.onVoiceSettingsChanged);
+    window.removeEventListener(VOICE_CAPABILITIES_CHANGED_EVENT, this.onVoiceSettingsChanged);
+    window.removeEventListener(VOICE_PROVIDER_STATUS_CHANGED_EVENT, this.onVoiceSettingsChanged);
     this.unsubscribe?.();
     this.unsubscribe = null;
     // A newer page may already have replaced the hook; only remove our own.
@@ -1219,6 +1426,241 @@ export class ScionPageVoice extends LitElement {
     return card
       ? `Discussing: ${[card.sender, card.project].filter(Boolean).join(' · ')}`
       : 'Discussing the selected conversation';
+  }
+
+  private handleConnectClick(): void {
+    void this.activeController().connect();
+  }
+
+  private handleDisconnectClick(): void {
+    this.activeController().disconnect();
+  }
+
+  private handleModeChange(e: Event): void {
+    const value = (e.target as HTMLSelectElement).value;
+    if (value !== 'push_to_talk' && value !== 'toggle_talk' && value !== 'hotword') return;
+    this.modeError = null;
+    this.modeLiveText = '';
+    this.modeSelection = value;
+    this.modeQueued = value;
+    this.modeSaving = true;
+    void this.runModeSaves();
+  }
+
+  /**
+   * Saves activation mode requests one at a time so the server ends on the last
+   * choice; a request made mid-save replaces any earlier queued one. Only the
+   * `voiceMode` preference is sent: the Profile page's phrases, hands-free
+   * setting and presets are never written from here. Saving never touches the
+   * microphone or the connection.
+   */
+  private async runModeSaves(): Promise<void> {
+    if (this.modeSaveRunning) return;
+    this.modeSaveRunning = true;
+    const epoch = this.modeSaveEpoch;
+    const userId = this.pageData?.user?.id ?? null;
+    try {
+      while (this.modeQueued !== null && epoch === this.modeSaveEpoch) {
+        const mode = this.modeQueued;
+        this.modeQueued = null;
+        if (!userId) {
+          this.modeError = 'Sign in again to change the activation mode.';
+          continue;
+        }
+        if (mode === getVoicePreferences().mode) {
+          this.modeError = null;
+          continue;
+        }
+        let failure: string | null = null;
+        try {
+          const res = await apiFetch(`/api/v1/users/${encodeURIComponent(userId)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ preferences: { voiceMode: mode } }),
+          });
+          if (epoch !== this.modeSaveEpoch) return;
+          if (!res.ok) {
+            failure = await extractApiError(res, 'Failed to save the activation mode.');
+          }
+        } catch (err) {
+          if (epoch !== this.modeSaveEpoch) return;
+          failure = err instanceof Error ? err.message : 'Failed to save the activation mode.';
+        }
+        if (epoch !== this.modeSaveEpoch) return;
+        if (failure === null) {
+          setVoicePreferences({ mode });
+          this.modeError = null;
+          if (this.modeQueued === null) {
+            this.modeLiveText = `Activation mode saved: ${MODE_LABELS[mode]}.`;
+          }
+        } else {
+          this.modeError = `Activation mode not saved: ${failure}`;
+        }
+      }
+    } finally {
+      this.modeSaveRunning = false;
+      if (epoch === this.modeSaveEpoch) {
+        this.modeSaving = false;
+        // Show what is actually saved (reverts the selector after a failure).
+        this.modeSelection = getVoicePreferences().mode;
+      }
+    }
+  }
+
+  private currentChromeSnapshot(): VoiceChromeSnapshot {
+    const s = this.voiceState;
+    return {
+      micState: s.micState,
+      connectionState: s.connectionState,
+      localListening: s.localListening,
+      pendingReplyCount: 0,
+      playbackActive: s.playbackActive,
+      errorMessage: s.error?.message ?? null,
+      inputMeter: s.inputMeter,
+      turnPhase: s.turnPhase,
+      micOffReason: s.micOffReason,
+      longMessageWarning: s.longMessageWarning,
+    };
+  }
+
+  private renderModeLimit(): TemplateResult | typeof nothing {
+    const saved = getVoicePreferences().mode;
+    if (getEffectiveVoiceMode() !== null) return nothing;
+    const label = MODE_LABELS[saved];
+    return html`<p class="mode-note" data-mode-limit>
+      ${label} is unavailable in this browser. Your choice is saved and the microphone stays off.
+    </p>`;
+  }
+
+  private renderControls(): TemplateResult {
+    const { micState, connectionState, localListening } = this.voiceState;
+    const isMicActive = micState !== 'mic_off' || localListening;
+    const stateLabel = voiceMicStateLabel(micState, this.voiceState.turnPhase);
+    const providerStatus = getVoiceProviderStatus();
+    const caps = getVoiceCapabilities();
+    const present = getVoiceToolbarPresentation(
+      this.currentChromeSnapshot(),
+      getVoicePreferences(),
+      getEffectiveVoiceMode(),
+      providerStatus
+    );
+    const noProvider = providerStatus === 'unconfigured' && connectionState !== 'connected';
+    const connecting = connectionState === 'connecting';
+    const connected = connectionState === 'connected';
+    const unavailable = (mode: VoiceActivationMode): boolean =>
+      (mode === 'hotword' && !caps.hotwordAvailable) ||
+      (mode === 'toggle_talk' && !caps.toggleTalkAvailable);
+    const modeLabel = (mode: VoiceActivationMode): string =>
+      unavailable(mode) ? `${MODE_LABELS[mode]} (unavailable)` : MODE_LABELS[mode];
+
+    return html`
+      <div class="controls-row" data-voice-controls>
+        <span
+          class="state-pill"
+          data-state=${micState !== 'mic_off' && this.voiceState.turnPhase !== 'idle'
+            ? 'on_device'
+            : micState}
+          role="status"
+          aria-live="polite"
+        >
+          <sl-icon name=${isMicActive ? 'mic' : 'mic-mute'} aria-hidden="true"></sl-icon>
+          ${stateLabel}
+        </span>
+
+        <div class="connection-control" data-connection-control>
+          <span
+            class="conn-pill"
+            data-connection=${connectionState}
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            >${this.renderConnectionLabel()}</span
+          >
+          ${connecting
+            ? html`<span class="conn-sep" aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  class="secondary-button"
+                  data-voice-connection-action
+                  disabled
+                >
+                  Connecting…
+                </button>`
+            : connected
+              ? html`<span class="conn-sep" aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    class="secondary-button"
+                    data-voice-connection-action="disconnect"
+                    @click=${this.handleDisconnectClick}
+                  >
+                    Disconnect
+                  </button>`
+              : html`<span class="conn-sep" aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    class="secondary-button"
+                    data-voice-connection-action="connect"
+                    ?disabled=${noProvider}
+                    aria-describedby=${noProvider ? 'voice-connect-note' : nothing}
+                    @click=${this.handleConnectClick}
+                  >
+                    Connect
+                  </button>`}
+        </div>
+
+        <label class="mode-control">
+          <span class="mode-label">Activation mode</span>
+          <select
+            class="mode-select"
+            data-voice-mode-select
+            aria-busy=${this.modeSaving ? 'true' : 'false'}
+            .value=${this.modeSelection}
+            @change=${this.handleModeChange}
+          >
+            ${(['push_to_talk', 'toggle_talk', 'hotword'] as const).map(
+              (m) =>
+                html`<option value=${m} ?selected=${this.modeSelection === m}>
+                  ${modeLabel(m)}
+                </option>`
+            )}
+          </select>
+        </label>
+      </div>
+
+      ${noProvider
+        ? html`<p class="mode-note" id="voice-connect-note" data-no-provider-note>
+            ${VOICE_NO_PROVIDER_TEXT}
+          </p>`
+        : nothing}
+      ${this.renderModeLimit()}
+      ${this.modeError
+        ? html`<p class="mode-error" role="alert" data-mode-error>${this.modeError}</p>`
+        : nothing}
+
+      <ul class="dot-key" aria-label="Voice status key" data-voice-key>
+        ${VOICE_DOT_LEGEND.map((entry) => {
+          const current = entry.state === present.dotState;
+          return html`<li
+            class="dot-key-item"
+            data-dot-state=${entry.state}
+            data-current=${current ? 'true' : 'false'}
+            aria-current=${current ? 'true' : nothing}
+          >
+            <span class="key-dot" data-dot-state=${entry.state} aria-hidden="true"></span>
+            <span class="key-label">${entry.label}</span>
+            ${current
+              ? html`<sl-icon name="check-lg" class="key-marker" aria-hidden="true"></sl-icon
+                  ><span class="sr-only"> (current)</span>`
+              : nothing}
+          </li>`;
+        })}
+      </ul>
+
+      <div class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-mode-announcer>
+        ${this.modeLiveText}
+      </div>
+    `;
   }
 
   private renderConnectionLabel(): string {
@@ -2621,18 +3063,9 @@ export class ScionPageVoice extends LitElement {
   }
 
   override render(): TemplateResult {
-    const {
-      micState,
-      connectionState,
-      localListening,
-      error,
-      memoryStatus,
-      memoryProposals,
-      memoryAnnouncement,
-    } = this.voiceState;
+    const { error, connectionState, memoryStatus, memoryProposals, memoryAnnouncement } =
+      this.voiceState;
     const diagnostics = this.voiceState.diagnostics ?? EMPTY_DIAGNOSTICS;
-    const isMicActive = micState !== 'mic_off' || localListening;
-    const stateLabel = voiceMicStateLabel(micState, this.voiceState.turnPhase);
     const failedAttempt = diagnostics.lastFailedAttempt;
 
     return html`
@@ -2642,26 +3075,11 @@ export class ScionPageVoice extends LitElement {
 
       <div class="voice-layout" data-mid-speech-underruns=${this.voiceState.midSpeechUnderruns}>
         <section class="voice-card" aria-label="Voice status">
+          ${this.renderControls()}
           <div class="status-bar">
-            <div class="status-pills">
-              <span
-                class="state-pill"
-                data-state=${micState !== 'mic_off' && this.voiceState.turnPhase !== 'idle'
-                  ? 'on_device'
-                  : micState}
-                role="status"
-                aria-live="polite"
-              >
-                <sl-icon name=${isMicActive ? 'mic' : 'mic-mute'} aria-hidden="true"></sl-icon>
-                ${stateLabel}
-              </span>
-              <span class="conn-pill" data-connection=${connectionState}>
-                ${this.renderConnectionLabel()}
-              </span>
-              ${memoryStatus?.state === 'paused'
-                ? html`<span class="memory-pill" data-memory-status="paused">Memory paused</span>`
-                : nothing}
-            </div>
+            ${memoryStatus?.state === 'paused'
+              ? html`<span class="memory-pill" data-memory-status="paused">Memory paused</span>`
+              : nothing}
             <button
               type="button"
               class="secondary-button diag-copy-button"
@@ -2677,8 +3095,8 @@ export class ScionPageVoice extends LitElement {
           </div>
 
           <p class="hint-text">
-            Use the microphone button in the top toolbar to talk from any view. Voice connects
-            automatically when you activate the microphone.
+            Use the microphone button in the top toolbar to talk from any view. Connect here to
+            receive replies without turning on the microphone.
           </p>
           ${connectionState === 'connected' && !this.voiceState.draftGranted
             ? html`

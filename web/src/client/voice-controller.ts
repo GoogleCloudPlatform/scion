@@ -399,6 +399,8 @@ export class VoiceController {
 
   private micState: VoiceMicState = 'mic_off';
   private connectionState: VoiceConnectionState = 'disconnected';
+  /** Incremented by explicit disconnect() so pending connect() attempts end silently. */
+  private explicitDisconnectEpoch = 0;
   private localListening = false;
   private activeTrigger: InputTrigger | null = null;
   private playbackActive = false;
@@ -1141,9 +1143,12 @@ export class VoiceController {
     this.error = null;
     this.errorIsTransientPlayback = false;
     this.notify();
+    const disconnectEpoch = this.explicitDisconnectEpoch;
     try {
       await this.wsClient.connect(this.buildPlaybackCursor());
     } catch (err) {
+      // An explicit Disconnect while this attempt was pending is not a failure.
+      if (disconnectEpoch !== this.explicitDisconnectEpoch) return;
       if (!this.error) {
         this.error = {
           kind: 'transport',
@@ -1154,6 +1159,31 @@ export class VoiceController {
         this.notify();
       }
     }
+  }
+
+  /**
+   * Explicit Disconnect: ends Voice in this tab. Stops capture, local listening
+   * and playback, discards uncommitted speech, and closes the transport even
+   * with the microphone off. Keeps card history, diagnostics and uncertain
+   * delivery warnings. Never prompts for the microphone, sends, replays or
+   * reconnects; a connect attempt still pending is abandoned silently.
+   */
+  disconnect(): void {
+    this.explicitDisconnectEpoch++;
+    this.endLocalSessionActivity();
+    this.micOffNoticePending = false;
+    this.wsClient.close('client_exit', 'user_disconnect');
+    this.diagnosticsStore.recordClose({
+      code: 1000,
+      closeReason: undefined,
+      errorCode: undefined,
+      protocolCode: 'client_exit',
+      reason: 'user_disconnect',
+      supportRef: this.wsClient.currentSupportRef ?? undefined,
+      initiatingSide: 'client',
+      ordinaryIdle: false,
+    });
+    this.notify();
   }
 
   /**
@@ -3799,10 +3829,13 @@ export class VoiceController {
 
     this.notify();
   }
-  private handleTransportClose(info: VoiceCloseInfo): void {
-    // Transport loss stops capture & local listening immediately, discards
-    // outbound audio, preserves pending replies/cards (clearing stale 'playing'
-    // state), and never auto-restarts.
+
+  /**
+   * Shared by transport loss and explicit Disconnect: stops capture & local
+   * listening immediately, discards outbound audio, preserves pending
+   * replies/cards (clearing stale 'playing' state), and never auto-restarts.
+   */
+  private endLocalSessionActivity(): void {
     this.localListening = false;
     this.stopCapture('transport_lost', 'discard');
     this.handleAutoTransportLoss();
@@ -3852,6 +3885,10 @@ export class VoiceController {
       ])
     );
     this.dispatchDraftEvent({ kind: 'transport.close' });
+  }
+
+  private handleTransportClose(info: VoiceCloseInfo): void {
+    this.endLocalSessionActivity();
     if (info.ordinaryIdle) {
       // Neutral mic-off with reconnect guidance. An error already on screen
       // (for example one that preceded this close) stays visible.
