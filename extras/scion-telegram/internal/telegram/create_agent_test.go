@@ -19,10 +19,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 )
 
 func TestParseNewArgs(t *testing.T) {
@@ -158,4 +162,80 @@ func TestCheckRemovedTemplateProfiles(t *testing.T) {
 	assert.ErrorContains(t, checkRemovedTemplateProfiles(map[string]string{"template_profiles": "a=gpu"}), "template_profiles")
 	t.Setenv(removedTemplateProfilesEnv, "a=gpu")
 	assert.ErrorContains(t, checkRemovedTemplateProfiles(nil), "SCION_TELEGRAM_TEMPLATE_PROFILES")
+}
+
+func TestLeadTemplateFor(t *testing.T) {
+	spec := " alpha = lead-hub : lead-broker ,beta=lead2,bad,=x:y,gamma=:b"
+	for _, tc := range []struct {
+		project, tpl, broker string
+		ok                   bool
+	}{
+		{"alpha", "lead-hub", "lead-broker", true},
+		{"ALPHA", "lead-hub", "lead-broker", true},
+		{"beta", "lead2", "", true},
+		{"gamma", "", "b", false},
+		{"bad", "", "", false},
+		{"other", "", "", false},
+	} {
+		tpl, broker, ok := leadTemplateFor(spec, tc.project)
+		assert.Equal(t, tc.ok, ok, tc.project)
+		if ok {
+			assert.Equal(t, tc.tpl, tpl, tc.project)
+			assert.Equal(t, tc.broker, broker, tc.project)
+		}
+	}
+}
+
+func TestIsLeadTemplate(t *testing.T) {
+	spec := " alpha = lead-hub : b ,beta=lead2,bad,gamma=:b"
+	for tpl, want := range map[string]bool{
+		"lead-hub": true, "lead2": true, "": false, "b": false, "bad": false, "Lead2": false, "worker": false,
+	} {
+		assert.Equal(t, want, isLeadTemplate(spec, tpl), tpl)
+	}
+	assert.False(t, isLeadTemplate("", "lead"))
+}
+
+func TestResolveBotMode(t *testing.T) {
+	t.Run("config wins, each key falls back on its own", func(t *testing.T) {
+		t.Setenv(modeEnv, "lead")
+		t.Setenv(leadTemplatesEnv, "alpha=env-lead:b")
+		mode, lead, err := resolveBotMode(map[string]string{"mode": "main"})
+		require.NoError(t, err)
+		assert.Equal(t, modeMain, mode)
+		assert.Equal(t, "alpha=env-lead:b", lead, "lead_templates falls back even when mode comes from config")
+
+		mode, lead, err = resolveBotMode(map[string]string{"lead_templates": "alpha=cfg:b"})
+		require.NoError(t, err)
+		assert.Equal(t, modeLead, mode, "mode falls back even when lead_templates comes from config")
+		assert.Equal(t, "alpha=cfg:b", lead)
+	})
+	t.Run("invalid env mode", func(t *testing.T) {
+		for _, v := range []string{"Main", "laed", "full"} {
+			t.Setenv(modeEnv, v)
+			_, _, err := resolveBotMode(map[string]string{})
+			require.Error(t, err, v)
+			assert.Contains(t, err.Error(), modeEnv)
+		}
+	})
+	t.Run("invalid config mode", func(t *testing.T) {
+		t.Setenv(modeEnv, "")
+		_, _, err := resolveBotMode(map[string]string{"mode": "boss"})
+		assert.ErrorContains(t, err, "invalid mode")
+	})
+}
+
+func TestLeadAgentName(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	a, b := leadAgentName(now), leadAgentName(now)
+	assert.NotEqual(t, a, b, "names in the same second differ")
+	assert.True(t, strings.HasPrefix(a, "lead-"))
+	assert.Equal(t, a, api.Slugify(a), "the name is already a valid slug")
+}
+
+func TestLooksLikeUUID(t *testing.T) {
+	assert.True(t, looksLikeUUID("0b1e2c3d-4f50-6172-8394-a5b6c7d8e9f0"))
+	assert.False(t, looksLikeUUID("lead-hub"))
+	assert.False(t, looksLikeUUID("0b1e2c3d-4f50-6172-8394-a5b6c7d8e9fz"))
+	assert.False(t, looksLikeUUID("0b1e2c3d04f50-6172-8394-a5b6c7d8e9f0"))
 }
