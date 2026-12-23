@@ -75,6 +75,12 @@ export interface VoiceCloseInfo {
    * by the controller is kept regardless.
    */
   readonly ordinaryIdle?: boolean;
+  /** Optional additive support_ref observed before close (diag_v1). */
+  readonly supportRef?: string | undefined;
+  /** Optional additive safe close_reason enum observed before close (diag_v1). */
+  readonly closeReason?: string | undefined;
+  /** Best-effort initiating side attribution for diagnostics. */
+  readonly initiatingSide?: 'server' | 'client' | 'network' | 'unknown' | undefined;
 }
 
 /**
@@ -93,6 +99,15 @@ export interface VoiceTurnState {
 export interface VoiceWSClientCallbacks {
   getTurnState?: () => VoiceTurnState;
   onStateChange?: (state: VoiceConnectionState) => void;
+  onConnectAttempt?: (meta: {
+    resumed: boolean;
+    requestedCapabilities: readonly VoiceSessionCapability[];
+  }) => void;
+  onHelloSent?: (meta: {
+    subprotocol: string;
+    resumed: boolean;
+    requestedCapabilities: readonly VoiceSessionCapability[];
+  }) => void;
   onReady?: (ready: SessionReadyMessage) => void;
   onControlMessage?: (msg: ServerVoiceMessage) => void;
   onPlaybackFrame?: (frame: AudioFrame) => void;
@@ -449,6 +464,10 @@ export class VoiceWSClient {
   private autoTurns = false;
   private offerStatusV1 = false;
   private playRetryV1 = false;
+  private diagV1 = false;
+  private supportRef: string | null = null;
+  private lastCloseReason: string | undefined;
+  private clientInitiatedClose = false;
 
   private readyPromise: Promise<SessionReadyMessage> | null = null;
   private resolveReady: ((ready: SessionReadyMessage) => void) | null = null;
@@ -460,7 +479,7 @@ export class VoiceWSClient {
     this.explicitUrl = options.url;
     this.requestedCreditWindow = options.requestedCreditWindow ?? PREFERRED_CREDIT_WINDOW_FRAMES;
     this.preferredAudio = options.preferredAudio ?? defaultAudioFormat();
-    this.getCapabilities = options.getCapabilities ?? (() => ['offer_status_v1']);
+    this.getCapabilities = options.getCapabilities ?? (() => ['offer_status_v1', 'diag_v1']);
   }
 
   /** True only when the Hub echoed the automatic-turns capability for the current session. */
@@ -476,6 +495,16 @@ export class VoiceWSClient {
   /** True only when the Hub echoed the play_retry_v1 capability for the current session. */
   get playRetryNegotiated(): boolean {
     return this.playRetryV1;
+  }
+
+  /** True only when the Hub echoed the diag_v1 capability for the current session. */
+  get diagV1Granted(): boolean {
+    return this.diagV1;
+  }
+
+  /** Opaque support reference received from the Hub (vref-...), or null if unavailable. */
+  get currentSupportRef(): string | null {
+    return this.supportRef;
   }
 
   get connectionState(): VoiceConnectionState {
@@ -520,6 +549,8 @@ export class VoiceWSClient {
         reconciled: true,
         ...(this.autoTurns ? { auto_turns: true } : {}),
         ...(this.playRetryV1 ? { play_retry_v1: true } : {}),
+        ...(this.diagV1 ? { diag_v1: true } : {}),
+        ...(this.supportRef ? { support_ref: this.supportRef } : {}),
       });
     }
     if (this.readyPromise) {
@@ -529,6 +560,13 @@ export class VoiceWSClient {
     this.lastCloseProtocolCode = undefined;
     this.lastCloseProtocolReason = undefined;
     this.lastFatalError = undefined;
+    this.lastCloseReason = undefined;
+    this.diagV1 = false;
+    this.supportRef = null;
+    this.clientInitiatedClose = false;
+    const requestedCapabilities = this.getCapabilities();
+    const resumed = Boolean(this.sessionId);
+    this.callbacks.onConnectAttempt?.({ resumed, requestedCapabilities });
     this.setState('connecting');
 
     const readyPromise = new Promise<SessionReadyMessage>((resolve, reject) => {
@@ -555,6 +593,7 @@ export class VoiceWSClient {
     socket.onopen = () => {
       if (this.ws !== socket) return;
       this.negotiatedSubprotocol = typeof socket.protocol === 'string' ? socket.protocol : '';
+      const capabilities = this.getCapabilities();
       const hello: ClientVoiceMessage = {
         v: VOICE_PROTOCOL_VERSION,
         type: 'session.hello',
@@ -563,9 +602,14 @@ export class VoiceWSClient {
         requested_credit_window: this.requestedCreditWindow,
         ...(this.sessionId ? { session_id: this.sessionId } : {}),
         ...(cursor ? { cursor } : {}),
-        ...(this.getCapabilities().length > 0 ? { capabilities: this.getCapabilities() } : {}),
+        ...(capabilities.length > 0 ? { capabilities } : {}),
       };
       this.sendRawControl(hello);
+      this.callbacks.onHelloSent?.({
+        subprotocol: this.negotiatedSubprotocol,
+        resumed: Boolean(this.sessionId),
+        requestedCapabilities: capabilities,
+      });
     };
 
     socket.onmessage = (event: MessageEvent) => {
@@ -581,7 +625,7 @@ export class VoiceWSClient {
     socket.onclose = (event: CloseEvent) => {
       if (this.ws !== socket) return;
       this.ws = null;
-      const info = classifyVoiceClose(
+      const baseInfo = classifyVoiceClose(
         event.code,
         event.reason ?? '',
         this.lastCloseProtocolCode,
@@ -589,9 +633,32 @@ export class VoiceWSClient {
         this.lastCloseProtocolReason,
         this.callbacks.getTurnState?.()
       );
+      const initiatingSide: 'server' | 'client' | 'network' | 'unknown' = this.clientInitiatedClose
+        ? 'client'
+        : this.lastCloseProtocolCode !== undefined ||
+            this.lastFatalError !== undefined ||
+            event.code === 4401 ||
+            event.code === 4403 ||
+            event.code === 4404 ||
+            event.code === 1008 ||
+            event.code === 1002 ||
+            event.code === 1009 ||
+            event.code === 1011 ||
+            event.code === 1001 ||
+            (event.code === 1000 && Boolean(event.reason))
+          ? 'server'
+          : 'unknown';
+      const info: VoiceCloseInfo = {
+        ...baseInfo,
+        ...(this.supportRef ? { supportRef: this.supportRef } : {}),
+        ...(this.lastCloseReason ? { closeReason: this.lastCloseReason } : {}),
+        initiatingSide,
+      };
       this.lastCloseProtocolCode = undefined;
       this.lastCloseProtocolReason = undefined;
       this.lastFatalError = undefined;
+      this.lastCloseReason = undefined;
+      this.clientInitiatedClose = false;
       if (
         info.errorCode === 'session_not_found' ||
         info.errorCode === 'voice_config_changed' ||
@@ -604,6 +671,8 @@ export class VoiceWSClient {
       }
       this.pendingCreditGrant = 0;
       this.playRetryV1 = false;
+      this.diagV1 = false;
+      this.supportRef = null;
       this.setState('disconnected');
       this.failPendingReady(new Error(info.userMessage));
       this.callbacks.onClose?.(info);
@@ -621,6 +690,7 @@ export class VoiceWSClient {
     }
     this.lastCloseProtocolCode = code;
     this.lastCloseProtocolReason = reason;
+    this.clientInitiatedClose = true;
     if (socket.readyState === WebSocket.OPEN) {
       try {
         this.sendRawControl({
@@ -654,6 +724,10 @@ export class VoiceWSClient {
     this.activePlaybackId = null;
     this.activePlaybackGeneration = 0;
     this.playRetryV1 = false;
+    this.diagV1 = false;
+    this.supportRef = null;
+    this.lastCloseReason = undefined;
+    this.clientInitiatedClose = false;
   }
 
   sendInputStart(utteranceId: string, streamId: number, trigger: InputTrigger = 'ptt'): boolean {
@@ -888,6 +962,9 @@ export class VoiceWSClient {
       this.autoTurns = msg.auto_turns === true;
       this.offerStatusV1 = msg.offer_status_v1 === true;
       this.playRetryV1 = msg.play_retry_v1 === true;
+      this.diagV1 = msg.diag_v1 === true;
+      this.supportRef =
+        typeof msg.support_ref === 'string' && msg.support_ref.length > 0 ? msg.support_ref : null;
       this.lastFatalError = undefined;
       this.setState('connected');
       const resolve = this.resolveReady;
@@ -918,6 +995,12 @@ export class VoiceWSClient {
     }
 
     if (msg.type === 'session.error') {
+      if (typeof msg.support_ref === 'string' && msg.support_ref.length > 0) {
+        this.supportRef = msg.support_ref;
+      }
+      if (typeof msg.close_reason === 'string' && msg.close_reason.length > 0) {
+        this.lastCloseReason = msg.close_reason;
+      }
       const preReady = this.state !== 'connected';
       if (!msg.recoverable || preReady) {
         this.lastFatalError = { code: msg.code, preReady };

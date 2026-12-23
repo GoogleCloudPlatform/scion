@@ -354,7 +354,7 @@ export interface SessionHelloMessage {
 }
 
 /** Session capabilities a client may request in session.hello. */
-export type VoiceSessionCapability = 'auto_turns' | 'offer_status_v1' | 'play_retry_v1';
+export type VoiceSessionCapability = 'auto_turns' | 'offer_status_v1' | 'play_retry_v1' | 'diag_v1';
 
 /** Offer playback kinds that may attach to caption.update under offer_status_v1. */
 export type OfferKind = 'catchup_offer' | 'remainder_offer';
@@ -457,6 +457,10 @@ export interface SessionReadyMessage {
   offer_status_v1?: boolean;
   /** True only when the Hub granted the play_retry_v1 capability for this session. */
   play_retry_v1?: boolean;
+  /** True only when the Hub granted the diag_v1 capability for this session. */
+  diag_v1?: boolean;
+  /** Short-lived opaque support reference (vref-...) when diag_v1 is negotiated. */
+  support_ref?: string;
 }
 
 export interface ToolResultMessage {
@@ -488,6 +492,8 @@ export interface ReplyCardMessage {
   has_remainder?: boolean;
   /** Echoes CardActionMessage.attempt_id when play_retry_v1 is negotiated. */
   attempt_id?: string;
+  /** Closed-set diagnostic reason when playback_state is speech_failed and diag_v1 is negotiated. */
+  speech_failed_reason?: string;
 }
 
 /** Authorized parent dispatch metadata returned by GET /api/v1/delegate/replies. */
@@ -558,6 +564,8 @@ export interface PlaybackStartMessage {
   start_seq: number;
   /** Echoes CardActionMessage.attempt_id when play_retry_v1 is negotiated. */
   attempt_id?: string;
+  /** Closed-set diagnostic reason when playback_state is speech_failed and diag_v1 is negotiated. */
+  speech_failed_reason?: string;
 }
 
 export interface PlaybackEndMessage {
@@ -606,6 +614,12 @@ export interface SessionErrorMessage {
   message_id?: string;
   /** Echoes CardActionMessage.attempt_id; emitted only when play_retry_v1 is negotiated. */
   attempt_id?: string;
+  /** Short-lived opaque support reference; emitted only when diag_v1 is negotiated. */
+  support_ref?: string;
+  /** External safe close_reason enum; emitted only when diag_v1 is negotiated. */
+  close_reason?: string;
+  /** Closed-set speech_failed_reason enum; emitted only when diag_v1 is negotiated. */
+  speech_failed_reason?: string;
 }
 
 export type AnswerSourceState =
@@ -732,7 +746,10 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
       if (msg.capabilities && msg.capabilities.length > 0) {
         const filtered = msg.capabilities.filter(
           (c): c is VoiceSessionCapability =>
-            c === 'auto_turns' || c === 'offer_status_v1' || c === 'play_retry_v1'
+            c === 'auto_turns' ||
+            c === 'offer_status_v1' ||
+            c === 'play_retry_v1' ||
+            c === 'diag_v1'
         );
         if (filtered.length > 0) {
           out.capabilities = Array.from(new Set(filtered));
@@ -934,6 +951,15 @@ export function decodeServerMessage(raw: string): ServerVoiceMessage {
       if (m.play_retry_v1 !== undefined && typeof m.play_retry_v1 !== 'boolean') {
         throw new Error('session.ready invalid play_retry_v1');
       }
+      if (m.diag_v1 !== undefined && typeof m.diag_v1 !== 'boolean') {
+        throw new Error('session.ready invalid diag_v1');
+      }
+      if (
+        m.support_ref !== undefined &&
+        (typeof m.support_ref !== 'string' || m.support_ref.length > MAX_ID_LENGTH)
+      ) {
+        throw new Error('session.ready invalid support_ref');
+      }
       if (
         typeof m.credit_window_frames !== 'number' ||
         m.credit_window_frames < MIN_CREDIT_WINDOW_FRAMES ||
@@ -976,6 +1002,13 @@ export function decodeServerMessage(raw: string): ServerVoiceMessage {
       }
       if (obj.attempt_id !== undefined && typeof obj.attempt_id !== 'string') {
         throw new Error('reply.card invalid attempt_id');
+      }
+      if (
+        obj.speech_failed_reason !== undefined &&
+        (typeof obj.speech_failed_reason !== 'string' ||
+          obj.speech_failed_reason.length > MAX_ID_LENGTH)
+      ) {
+        throw new Error('reply.card invalid speech_failed_reason');
       }
       return m;
     }
@@ -1062,6 +1095,25 @@ export function decodeServerMessage(raw: string): ServerVoiceMessage {
       }
       if (obj.attempt_id !== undefined && typeof obj.attempt_id !== 'string') {
         throw new Error('session.error invalid attempt_id');
+      }
+      if (
+        obj.support_ref !== undefined &&
+        (typeof obj.support_ref !== 'string' || obj.support_ref.length > MAX_ID_LENGTH)
+      ) {
+        throw new Error('session.error invalid support_ref');
+      }
+      if (
+        obj.close_reason !== undefined &&
+        (typeof obj.close_reason !== 'string' || obj.close_reason.length > MAX_ID_LENGTH)
+      ) {
+        throw new Error('session.error invalid close_reason');
+      }
+      if (
+        obj.speech_failed_reason !== undefined &&
+        (typeof obj.speech_failed_reason !== 'string' ||
+          obj.speech_failed_reason.length > MAX_ID_LENGTH)
+      ) {
+        throw new Error('session.error invalid speech_failed_reason');
       }
       return m;
     }
