@@ -56,13 +56,18 @@ func (r *fakeRecaller) Read(ctx context.Context, _ recall.Query) (recall.Facts, 
 	return f, nil
 }
 
-func (r *fakeRecaller) CheckAccess(context.Context, []recall.Fact) (bool, error) {
+func (r *fakeRecaller) CheckAccess(_ context.Context, facts []recall.Fact) (bool, error) {
 	r.mu.Lock()
 	r.accessCalls++
 	allow, hook := r.allow, r.onAccess
 	r.mu.Unlock()
 	if hook != nil {
 		hook()
+	}
+	for _, f := range facts {
+		if f.AgentID == "" {
+			return false, nil
+		}
 	}
 	return allow, nil
 }

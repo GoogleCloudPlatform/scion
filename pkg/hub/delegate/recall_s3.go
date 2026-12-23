@@ -82,12 +82,15 @@ func (h *Handlers) recallSentFor(
 				break
 			}
 			// Fail-closed isolation: outbound body exposure is strictly limited
-			// to the owning delegate, the resolved authorized recipient, and
-			// the agent's own project.
+			// to the owning delegate, the resolved authorized recipient, a
+			// non-empty conversation thread, and the agent's own project.
 			if msg.SenderID != del.ID || msg.Sender != senderPrincipal {
 				continue
 			}
 			if msg.RecipientID != ag.ID {
+				continue
+			}
+			if msg.ConversationID == "" {
 				continue
 			}
 			if msg.ProjectID == "" || msg.ProjectID != ag.ProjectID {
@@ -177,10 +180,13 @@ func (h *Handlers) recallLifecycleFor(
 	}
 
 	phase := strings.TrimSpace(store.EffectiveRestingPhase(ag))
-	if phase == "" {
+	if phase == "" || !state.Phase(phase).IsValid() {
 		phase = "unknown"
 	}
 	activity := strings.TrimSpace(ag.Activity)
+	if activity != "" && !state.Activity(activity).IsValid() {
+		activity = ""
+	}
 	observedAt := ag.LastSeen.UTC()
 	stale := strings.EqualFold(activity, string(state.ActivityOffline)) ||
 		strings.EqualFold(activity, string(state.ActivityStalled)) ||
@@ -240,6 +246,9 @@ func (h *Handlers) recentSentCandidates(
 	var out []recall.Candidate
 	for _, msg := range res.Items {
 		if msg.SenderID != del.ID || msg.Sender != senderPrincipal || msg.CreatedAt.Before(since) {
+			continue
+		}
+		if msg.ConversationID == "" || msg.ProjectID == "" {
 			continue
 		}
 		a, ok := byID[msg.RecipientID]

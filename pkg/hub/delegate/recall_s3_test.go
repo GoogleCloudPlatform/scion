@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
@@ -74,11 +75,12 @@ func TestReadRecall_SentAllDeliveryStatesAndNewestFirst(t *testing.T) {
 	e.seedOutbound(conv, e.designer, "Retry the export.", store.MessageDispatchFailed, now.Add(-3*time.Hour), "", nil)
 	e.seedOutbound(conv, e.designer, "Check staging logs.", store.MessageDispatchPending, now.Add(-2*time.Hour), "", nil)
 	e.seedOutbound(conv, e.designer, "Ping ops if blocked.", store.MessageDispatchPartial, now.Add(-1*time.Hour), "", nil)
+	e.seedOutbound(conv, e.designer, "No receipt recorded.", store.MessageDispatchNotApplicable, now.Add(-30*time.Minute), "", nil)
 
 	got, err := e.read(recall.FactRequest{Kind: recall.KindSent, TargetHint: "designer", Limit: 5})
 	require.NoError(t, err)
 	require.Equal(t, recall.StatusOK, got.Status)
-	require.Len(t, got.Facts, 4)
+	require.Len(t, got.Facts, 5)
 
 	// Newest first with exact delivery states.
 	assert.Equal(t, recall.FactSent, got.Facts[0].Kind)
@@ -86,17 +88,24 @@ func TestReadRecall_SentAllDeliveryStatesAndNewestFirst(t *testing.T) {
 	assert.Equal(t, "designer", got.Facts[0].Recipient)
 	assert.Equal(t, "alpha", got.Facts[0].Project)
 	assert.Equal(t, recall.DeliveryUnknownNoReceipt, got.Facts[0].Delivery)
-	assert.Equal(t, "Ping ops if blocked.", got.Facts[0].QuotedText)
+	assert.Equal(t, "No receipt recorded.", got.Facts[0].QuotedText)
 
-	assert.Equal(t, recall.DeliveryPending, got.Facts[1].Delivery)
-	assert.Equal(t, "Check staging logs.", got.Facts[1].QuotedText)
+	assert.Equal(t, recall.DeliveryUnknownNoReceipt, got.Facts[1].Delivery)
+	assert.Equal(t, "Ping ops if blocked.", got.Facts[1].QuotedText)
 
-	assert.Equal(t, recall.DeliveryFailed, got.Facts[2].Delivery)
-	assert.Equal(t, "Retry the export.", got.Facts[2].QuotedText)
+	assert.Equal(t, recall.DeliveryPending, got.Facts[2].Delivery)
+	assert.Equal(t, "Check staging logs.", got.Facts[2].QuotedText)
 
-	assert.Equal(t, recall.DeliverySent, got.Facts[3].Delivery)
-	assert.Equal(t, "Draft the intro by three.", got.Facts[3].QuotedText)
-	assert.Equal(t, []string{"by three"}, got.Facts[3].Mentions)
+	assert.Equal(t, recall.DeliveryFailed, got.Facts[3].Delivery)
+	assert.Equal(t, "Retry the export.", got.Facts[3].QuotedText)
+
+	assert.Equal(t, recall.DeliverySent, got.Facts[4].Delivery)
+	assert.Equal(t, "Draft the intro by three.", got.Facts[4].QuotedText)
+	assert.Equal(t, []string{"by three"}, got.Facts[4].Mentions)
+
+	// Empty dispatch_state also maps to unknown_no_receipt (never "sent").
+	assert.Equal(t, recall.DeliveryUnknownNoReceipt, recallDeliveryState(store.Message{Type: messages.TypeInstruction, DispatchState: ""}))
+	assert.Equal(t, recall.DeliveryUnknownNoReceipt, recallDeliveryState(store.Message{Type: messages.TypeInstruction, DispatchState: store.MessageDispatchNotApplicable}))
 }
 
 func TestReadRecall_SentAuthorizationIsolationAndExpiry(t *testing.T) {
@@ -118,15 +127,25 @@ func TestReadRecall_SentAuthorizationIsolationAndExpiry(t *testing.T) {
 	otherProj, _ := e.agentIn("beta", "other")
 	e.seedOutbound(conv, e.designer, "WRONG-PROJECT-SECRET", store.MessageDispatchDispatched, now.Add(-15*time.Minute), otherProj.ID, e.del)
 
+	// Outbound message without ConversationID fails closed in both recallSentFor
+	// and recentSentCandidates (SEC-3).
+	e.seedOutbound("", e.designer, "NO-CONV-ID-SECRET", store.MessageDispatchDispatched, now.Add(-12*time.Minute), "", e.del)
+
 	// Expired message (8 days old, M22).
 	e.seedOutbound(conv, e.designer, "OLD-EXPIRED-OUTBOUND", store.MessageDispatchDispatched, now.Add(-8*24*time.Hour), "", e.del)
 
-	// None of the three should be visible; result is empty with window_limited.
+	// None of the four should be visible; result is empty with window_limited.
 	got, err := e.read(recall.FactRequest{Kind: recall.KindSent, TargetHint: "designer", Limit: 5})
 	require.NoError(t, err)
 	assert.Equal(t, recall.StatusEmpty, got.Status)
 	assert.Empty(t, got.Facts)
 	assert.Contains(t, got.Notes, recall.WindowLimitedNote)
+
+	// Unscoped sent query must not surface candidates from no-conv/wrong-project rows.
+	unscoped, err := e.read(recall.FactRequest{Kind: recall.KindSent, Limit: 5})
+	require.NoError(t, err)
+	assert.Equal(t, recall.StatusEmpty, unscoped.Status)
+	assert.Empty(t, unscoped.Candidates)
 
 	// Add a valid in-window outbound message for Alice.
 	e.seedOutbound(conv, e.designer, "Alice legitimate ask.", store.MessageDispatchDispatched, now.Add(-5*time.Minute), "", e.del)
@@ -268,6 +287,120 @@ func TestReadRecall_LifecycleFreshStaleCompletedAndAuthz(t *testing.T) {
 	require.Equal(t, recall.StatusOK, noDelGot.Status)
 	require.Len(t, noDelGot.Facts, 1)
 	assert.Equal(t, recall.FactLifecycle, noDelGot.Facts[0].Kind)
+
+	// 8. Invalid Phase/Activity values are enum-normalized (SEC-4).
+	e.deps.st = &invalidLifecycleOverlayStore{Store: origStore, agentID: e.designer.ID, phase: "bogus_phase", activity: "bogus_activity"}
+	invGot, err := e.read(recall.FactRequest{Kind: recall.KindAgentStatus, TargetHint: "designer", Limit: 1})
+	e.deps.st = origStore
+	require.NoError(t, err)
+	require.Equal(t, recall.StatusOK, invGot.Status)
+	require.Len(t, invGot.Facts, 1)
+	assert.Equal(t, "unknown", invGot.Facts[0].Lifecycle.Phase)
+	assert.Equal(t, "", invGot.Facts[0].Lifecycle.Activity)
+}
+
+// TestReadRecall_PerItemReauthzAndDeletedAfterListScan verifies that
+// recallSentFor and recallLifecycleFor re-authorize and check DeletedAt per
+// item even when the initial ListAuthorizedAgents scan saw the agent as
+// allowed and live.
+func TestReadRecall_PerItemReauthzAndDeletedAfterListScan(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	conv := uuid.NewString()
+
+	t.Run("LifecycleDeniedOnPerItemRecheck", func(t *testing.T) {
+		e := newRecallEnv(t)
+		require.NoError(t, e.st.UpdateAgentStatus(context.Background(), e.designer.ID, store.AgentStatusUpdate{
+			Phase: string(state.PhaseRunning), Activity: string(state.ActivityWorking),
+		}))
+		calls := 0
+		e.deps.authzFn = func(_ context.Context, _ principal.Identity, target *store.Agent) (bool, string) {
+			if target.ID == e.designer.ID {
+				calls++
+				return calls == 1, "allow list scan, deny per-item recheck"
+			}
+			return true, "ok"
+		}
+		got, err := e.read(recall.FactRequest{Kind: recall.KindAgentStatus, TargetHint: "designer", Limit: 1})
+		require.NoError(t, err)
+		unknown, err := e.read(recall.FactRequest{Kind: recall.KindAgentStatus, TargetHint: "ghost-agent", Limit: 1})
+		require.NoError(t, err)
+		assert.GreaterOrEqual(t, calls, 2)
+		assert.Equal(t, recall.StatusEmpty, got.Status)
+		assert.Empty(t, got.Facts)
+		assert.Equal(t, unknown.Status, got.Status)
+		assert.Equal(t, unknown.Notes, got.Notes)
+	})
+
+	t.Run("SentDeniedOnPerItemRecheck", func(t *testing.T) {
+		e := newRecallEnv(t)
+		e.seedOutbound(conv, e.designer, "Check logs.", store.MessageDispatchDispatched, now.Add(-5*time.Minute), "", nil)
+		calls := 0
+		e.deps.authzFn = func(_ context.Context, _ principal.Identity, target *store.Agent) (bool, string) {
+			if target.ID == e.designer.ID {
+				calls++
+				return calls == 1, "allow list scan, deny per-item recheck"
+			}
+			return true, "ok"
+		}
+		got, err := e.read(recall.FactRequest{Kind: recall.KindSent, TargetHint: "designer", Limit: 3})
+		require.NoError(t, err)
+		unknown, err := e.read(recall.FactRequest{Kind: recall.KindSent, TargetHint: "ghost-agent", Limit: 3})
+		require.NoError(t, err)
+		assert.GreaterOrEqual(t, calls, 2)
+		assert.Equal(t, recall.StatusEmpty, got.Status)
+		assert.Empty(t, got.Facts)
+		assert.Equal(t, unknown.Status, got.Status)
+		assert.Equal(t, unknown.Notes, got.Notes)
+	})
+
+	t.Run("DeletedBetweenListScanAndPerItemGetAgent", func(t *testing.T) {
+		e := newRecallEnv(t)
+		e.seedOutbound(conv, e.designer, "Check logs.", store.MessageDispatchDispatched, now.Add(-5*time.Minute), "", nil)
+		require.NoError(t, e.st.UpdateAgentStatus(context.Background(), e.designer.ID, store.AgentStatusUpdate{
+			Phase: string(state.PhaseRunning), Activity: string(state.ActivityWorking),
+		}))
+		// ListAgents returns the live agent, while GetAgent returns it soft-deleted.
+		e.deps.st = &deletedOnGetAgentStore{Store: e.st, agentID: e.designer.ID, deletedAt: now}
+
+		gotLifecycle, err := e.read(recall.FactRequest{Kind: recall.KindAgentStatus, TargetHint: "designer", Limit: 1})
+		require.NoError(t, err)
+		assert.Equal(t, recall.StatusEmpty, gotLifecycle.Status)
+		assert.Empty(t, gotLifecycle.Facts)
+
+		gotSent, err := e.read(recall.FactRequest{Kind: recall.KindSent, TargetHint: "designer", Limit: 3})
+		require.NoError(t, err)
+		assert.Equal(t, recall.StatusEmpty, gotSent.Status)
+		assert.Empty(t, gotSent.Facts)
+	})
+
+	t.Run("CrossProjectOutboundRowReachesProjectCheck", func(t *testing.T) {
+		e := newRecallEnv(t)
+		otherProj, _ := e.agentIn("beta", "other")
+		// Return a synthetic outbound message with a foreign ProjectID directly
+		// from ListMessages so the test proves recallSentFor's ProjectID check
+		// independently of store-level filtering.
+		e.deps.st = &crossProjectListMessagesStore{
+			Store: e.st,
+			msg: store.Message{
+				ID:             uuid.NewString(),
+				ProjectID:      otherProj.ID,
+				ConversationID: conv,
+				Sender:         PrincipalKind + ":" + e.del.ID,
+				SenderID:       e.del.ID,
+				Recipient:      "agent:" + e.designer.Slug,
+				RecipientID:    e.designer.ID,
+				Msg:            "CROSS-PROJECT-LEAK",
+				Type:           messages.TypeInstruction,
+				AgentID:        e.designer.ID,
+				DispatchState:  store.MessageDispatchDispatched,
+				CreatedAt:      now.Add(-5 * time.Minute),
+			},
+		}
+		got, err := e.read(recall.FactRequest{Kind: recall.KindSent, TargetHint: "designer", Limit: 3})
+		require.NoError(t, err)
+		assert.Equal(t, recall.StatusEmpty, got.Status)
+		assert.Empty(t, got.Facts)
+	})
 }
 
 func TestReadRecall_CombinedKindsAndZeroWrites(t *testing.T) {
@@ -319,6 +452,49 @@ func (s *resumePhaseOverlayStore) GetAgent(ctx context.Context, id string) (*sto
 		return &cp, nil
 	}
 	return ag, err
+}
+
+type invalidLifecycleOverlayStore struct {
+	store.Store
+	agentID  string
+	phase    string
+	activity string
+}
+
+func (s *invalidLifecycleOverlayStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
+	ag, err := s.Store.GetAgent(ctx, id)
+	if err == nil && ag != nil && ag.ID == s.agentID {
+		cp := *ag
+		cp.Phase = s.phase
+		cp.Activity = s.activity
+		return &cp, nil
+	}
+	return ag, err
+}
+
+type deletedOnGetAgentStore struct {
+	store.Store
+	agentID   string
+	deletedAt time.Time
+}
+
+func (s *deletedOnGetAgentStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
+	ag, err := s.Store.GetAgent(ctx, id)
+	if err == nil && ag != nil && ag.ID == s.agentID {
+		cp := *ag
+		cp.DeletedAt = s.deletedAt
+		return &cp, nil
+	}
+	return ag, err
+}
+
+type crossProjectListMessagesStore struct {
+	store.Store
+	msg store.Message
+}
+
+func (s *crossProjectListMessagesStore) ListMessages(_ context.Context, _ store.MessageFilter, _ store.ListOptions) (*store.ListResult[store.Message], error) {
+	return &store.ListResult[store.Message]{Items: []store.Message{s.msg}}, nil
 }
 
 type readOnlyRecallStore struct {

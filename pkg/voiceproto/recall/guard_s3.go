@@ -24,42 +24,21 @@ import (
 // implies that a user report or task is finished.
 const ActivityCompletedWording = "marked completed in the hub"
 
+const (
+	stalePrefixFolded       = "as of the last check, "
+	completedCaveatFolded   = " this says nothing about whether any report or task is finished."
+	noConfirmationMidFolded = " but never got confirmation, so i can't say it was sent."
+	noConfirmationMidCurly  = " but never got confirmation, so i can\u2019t say it was sent."
+)
+
 var (
 	sentAttributionVerbs = []string{"asked", "sent", "told", "messaged"}
 
-	// lifecycleStateTokens lists Hub phase/activity words governed by V4.
-	lifecycleStateTokens = []string{
-		"running", "stopped", "stopping", "offline", "stalled",
-		"working", "idle", "crashed", "suspended", "provisioning",
-		"starting", "halted", "blocked", "initializing", "error",
-		"created", "completed",
-	}
-
 	// lifecycleForbiddenCompletionWords are task/report completion claims that
-	// Hub lifecycle status can never support.
+	// Hub lifecycle status can never support. Checked first to report explicit
+	// V3/V4 violation codes before structural frame matching.
 	lifecycleForbiddenCompletionWords = []string{
 		"finished", "done", "ready", "delivered", "complete",
-	}
-
-	// staleTimeAnchors are required time/staleness qualifiers when a lifecycle
-	// fact has Stale == true (V4).
-	staleTimeAnchors = []string{
-		"as of", "last seen", "ago", "stale", "last checked", "last reported",
-	}
-
-	// unconfirmedDeliveryPhrases are phrases expressing lack of send
-	// confirmation for DeliveryUnknownNoReceipt facts.
-	unconfirmedDeliveryPhrases = []string{
-		"never got confirmation",
-		"couldn't confirm",
-		"couldn\u2019t confirm",
-		"could not confirm",
-		"can't confirm",
-		"can\u2019t confirm",
-		"cannot confirm",
-		"no confirmation",
-		"unconfirmed",
-		"not confirmed",
 	}
 )
 
@@ -72,293 +51,222 @@ func hasNonReplyFacts(facts Facts) bool {
 	return false
 }
 
-// validateS3Grounded checks folded answers grounded on sent and/or lifecycle
-// facts (and any mixed reply+sent+lifecycle set). It enforces:
-//   - V4: lifecycle state words require a matching FactLifecycle; stale
-//     lifecycle facts require a time anchor ("as of", "last seen", "ago", etc.).
-//   - Wording rule: activity=completed must be worded as "marked completed in
-//     the Hub", never "finished the report" / "done" / "ready" / "delivered".
-//   - Sent facts: delivery=unknown_no_receipt must express lack of confirmation
-//     and never claim it was sent; failed/pending must reflect their state;
-//     quoted outbound text is matched verbatim when non-truncated.
+// validateS3Grounded enforces structural, positive-frame acceptance across
+// sent, lifecycle, and mixed fact sets (including replies+sent+lifecycle).
+//
+// Every word in the folded answer must be consumed by one or more closed
+// segments matching a cited fact, optionally followed by offerFrame:
+//   - FactReply: exact Addendum A2 attributed whole-reply quote (consumeSegment).
+//   - FactSent (sent/failed/pending): exact attributed whole-message quote with
+//     delivery-appropriate suffix, or exact concise failed/pending status frame.
+//   - FactSent (unknown_no_receipt): ONLY the fixed no-confirmation frame; in
+//     mixed sets every unknown_no_receipt fact must be covered by that frame.
+//   - FactLifecycle: ONLY the deterministic Hub lifecycle frame (required stale
+//     prefix "as of the last check, " when Stale; "<speaker> is <phase>[ (<activity>)].";
+//     "marked completed in the hub." when activity == "completed").
+//
+// Anything outside these closed frames is rejected so the Session falls back
+// to deterministic Hub-built text.
 func validateS3Grounded(answer string, facts Facts) []Violation {
-	var sentFacts, lifecycleFacts, replyFacts []Fact
-	for _, f := range facts.Facts {
-		switch f.Kind {
-		case FactSent:
-			sentFacts = append(sentFacts, f)
-		case FactLifecycle:
-			lifecycleFacts = append(lifecycleFacts, f)
-		case FactReply:
-			replyFacts = append(replyFacts, f)
-		}
-	}
-
-	// Pure lifecycle answer.
-	if len(lifecycleFacts) > 0 && len(sentFacts) == 0 && len(replyFacts) == 0 {
-		return validateLifecycleAnswer(answer, lifecycleFacts)
-	}
-
-	// Pure sent answer.
-	if len(sentFacts) > 0 && len(lifecycleFacts) == 0 && len(replyFacts) == 0 {
-		return validateSentAnswer(answer, sentFacts)
-	}
-
-	// Mixed facts: validate each sentence/segment against reply, sent, or
-	// lifecycle rules so V4 and wording rules still hold on every claim.
-	rest := answer
-	rest = strings.TrimSpace(strings.TrimSuffix(rest, offerFrame))
-	if rest == "" {
+	body := strings.TrimSpace(answer)
+	if body == "" {
 		return []Violation{{"V1", "empty grounded answer"}}
 	}
-	if len(lifecycleFacts) > 0 {
-		if vs := validateLifecycleConstraints(rest, lifecycleFacts); len(vs) > 0 {
-			return vs
+
+	// Parse the entire answer as a strict left-to-right composition of valid
+	// fact segments, tracking which unknown_no_receipt facts were covered.
+	rest := body
+	segments := 0
+	coveredUnknown := make(map[int]bool)
+
+	for rest != "" {
+		if rest == offerFrame {
+			rest = ""
+			break
 		}
+		if next, ok := consumeSegment(rest, facts); ok {
+			rest = strings.TrimPrefix(next, " ")
+			segments++
+			continue
+		}
+		if next, idx, ok := consumeUnknownSentSegment(rest, facts); ok {
+			coveredUnknown[idx] = true
+			rest = strings.TrimPrefix(next, " ")
+			segments++
+			continue
+		}
+		if next, ok := consumeSentSegment(rest, facts); ok {
+			rest = strings.TrimPrefix(next, " ")
+			segments++
+			continue
+		}
+		if next, ok := consumeLifecycleSegment(rest, facts); ok {
+			rest = strings.TrimPrefix(next, " ")
+			segments++
+			continue
+		}
+		break
 	}
-	if len(sentFacts) > 0 && len(lifecycleFacts) == 0 {
-		return validateSentAnswer(answer, sentFacts)
-	}
-	// If reply + lifecycle or sent + lifecycle: require at least one lifecycle
-	// constraint match AND no ungrounded completion claims.
-	if len(lifecycleFacts) > 0 && hasLifecycleMatch(rest, lifecycleFacts) {
+
+	if segments > 0 && rest == "" {
+		// Every unknown_no_receipt fact in the cited set must be explicitly
+		// covered by the fixed no-confirmation frame (never silently omitted or
+		// spoken as confirmed).
+		for i, f := range facts.Facts {
+			if f.Kind == FactSent && f.Delivery == DeliveryUnknownNoReceipt && !coveredUnknown[i] {
+				return []Violation{{"V1", "unknown_no_receipt send must be covered by the no-confirmation frame"}}
+			}
+		}
 		return nil
 	}
-	return []Violation{{"V1", "answer does not match cited facts"}}
+
+	// Structural match failed. Classify the failure into specific V3/V4/V1
+	// violation codes for diagnostics and tests.
+	return classifyS3Rejection(body, facts)
 }
 
-func validateLifecycleAnswer(answer string, facts []Fact) []Violation {
-	body := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(answer), offerFrame))
-	if body == "" {
-		return []Violation{{"V4", "empty lifecycle answer"}}
-	}
-	if vs := validateLifecycleConstraints(body, facts); len(vs) > 0 {
-		return vs
-	}
-	if !hasLifecycleMatch(body, facts) {
-		return []Violation{{"V4", "lifecycle answer does not name agent and Hub status"}}
-	}
-	return nil
-}
-
-// validateLifecycleConstraints checks V4 and the activity=completed wording
-// rule on a lifecycle answer.
-func validateLifecycleConstraints(body string, facts []Fact) []Violation {
-	var out []Violation
-
-	// Strip the exact allowed phrase "marked completed in the hub" before
-	// checking for forbidden completion words or standalone "completed".
-	scrubbed := strings.ReplaceAll(body, ActivityCompletedWording, " ")
-	for _, w := range lifecycleForbiddenCompletionWords {
-		if containsWord(scrubbed, w) {
-			out = append(out, Violation{"V3", fmt.Sprintf("lifecycle answer must not claim completion word %q", w)})
+func classifyS3Rejection(body string, facts Facts) []Violation {
+	hasLifecycle := false
+	for _, f := range facts.Facts {
+		if f.Kind == FactLifecycle {
+			hasLifecycle = true
 			break
 		}
 	}
-	if containsWord(scrubbed, "completed") {
-		out = append(out, Violation{"V4", `activity=completed must be worded as "marked completed in the Hub"`})
-	}
-
-	// Collect allowed phase/activity tokens and staleness across cited
-	// lifecycle facts.
-	allowedStates := map[string]bool{}
-	anyStale := false
-	anyCompleted := false
-	for _, f := range facts {
-		if f.Lifecycle == nil {
-			continue
-		}
-		if p := foldExact(f.Lifecycle.Phase); p != "" {
-			allowedStates[p] = true
-		}
-		if a := foldExact(f.Lifecycle.Activity); a != "" {
-			allowedStates[a] = true
-			if a == "completed" {
-				anyCompleted = true
+	if hasLifecycle {
+		scrubbed := strings.ReplaceAll(body, ActivityCompletedWording, " ")
+		scrubbed = strings.ReplaceAll(scrubbed, strings.TrimSpace(completedCaveatFolded), " ")
+		for _, w := range lifecycleForbiddenCompletionWords {
+			if containsWord(scrubbed, w) {
+				return []Violation{{"V3", fmt.Sprintf("lifecycle answer must not claim completion word %q", w)}}
 			}
 		}
-		if f.Lifecycle.Stale {
-			anyStale = true
+		if containsWord(scrubbed, "completed") {
+			return []Violation{{"V4", `activity=completed must be worded as "marked completed in the Hub"`}}
 		}
+		return []Violation{{"V4", "answer does not match deterministic Hub lifecycle frame"}}
 	}
-
-	if anyCompleted && strings.Contains(body, ActivityCompletedWording) {
-		allowedStates["completed"] = true
-	}
-
-	// Every lifecycle state token spoken in the answer must match the cited
-	// lifecycle fact's phase or activity.
-	for _, tok := range lifecycleStateTokens {
-		if tok == "completed" {
-			if strings.Contains(body, ActivityCompletedWording) && !allowedStates["completed"] {
-				out = append(out, Violation{"V4", "answer claims marked completed in the Hub without completed activity"})
-			}
-			continue
-		}
-		if containsWord(scrubbed, tok) && !allowedStates[tok] {
-			out = append(out, Violation{"V4", fmt.Sprintf("lifecycle state %q not supported by cited fact", tok)})
-		}
-	}
-
-	// V4: stale lifecycle observation requires an explicit time/staleness anchor.
-	if anyStale && !hasStaleTimeAnchor(body) {
-		out = append(out, Violation{"V4", "stale lifecycle observation requires a time anchor (e.g. 'as of', 'last seen', 'ago')"})
-	}
-	return out
+	return []Violation{{"V1", "answer does not match verified recall frame"}}
 }
 
-func hasLifecycleMatch(body string, facts []Fact) bool {
-	for _, f := range facts {
-		if f.Lifecycle == nil {
+// consumeLifecycleSegment removes one exact deterministic Hub lifecycle frame
+// from the front of s.
+//
+// Accepted folded forms:
+//   - Fresh (Stale == false):
+//     [the ]<speaker>[ agent] is <phase>.
+//     [the ]<speaker>[ agent] is <phase> (<activity>).            (activity != "" && activity != "completed")
+//     [the ]<speaker>[ agent] is <phase> and <activity>.          (activity != "" && activity != "completed")
+//     [the ]<speaker>[ agent] is marked completed in the hub.[ this says nothing about whether any report or task is finished.]
+//   - Stale (Stale == true):
+//     the exact same forms prefixed by "as of the last check, ".
+func consumeLifecycleSegment(s string, facts Facts) (string, bool) {
+	for _, f := range facts.Facts {
+		if f.Kind != FactLifecycle || f.Lifecycle == nil {
 			continue
 		}
 		speaker := foldExact(f.Speaker)
-		if speaker == "" || !containsWord(body, speaker) {
-			continue
-		}
 		phase := foldExact(f.Lifecycle.Phase)
 		activity := foldExact(f.Lifecycle.Activity)
-		if activity == "completed" && strings.Contains(body, ActivityCompletedWording) {
-			return true
-		}
-		if phase != "" && containsWord(body, phase) {
-			return true
-		}
-		if activity != "" && activity != "completed" && containsWord(body, activity) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasStaleTimeAnchor(body string) bool {
-	for _, anchor := range staleTimeAnchors {
-		if strings.Contains(body, anchor) {
-			return true
-		}
-	}
-	return false
-}
-
-func validateSentAnswer(answer string, facts []Fact) []Violation {
-	body := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(answer), offerFrame))
-	if body == "" {
-		return []Violation{{"V1", "empty sent answer"}}
-	}
-
-	// V4: lifecycle state words are not supported by sent facts alone (unless
-	// they appear verbatim inside a quoted sent body).
-	quotedPool := ""
-	for _, f := range facts {
-		quotedPool += " " + foldExact(f.QuotedText)
-	}
-	for _, tok := range lifecycleStateTokens {
-		if containsWord(body, tok) && !containsWord(quotedPool, tok) {
-			return []Violation{{"V4", fmt.Sprintf("lifecycle state %q requires a lifecycle fact", tok)}}
-		}
-	}
-
-	// Check if all/any cited sent facts are unknown_no_receipt.
-	hasUnknown := false
-	hasNonUnknown := false
-	for _, f := range facts {
-		if f.Delivery == DeliveryUnknownNoReceipt {
-			hasUnknown = true
-		} else {
-			hasNonUnknown = true
-		}
-	}
-	if hasUnknown && !hasNonUnknown {
-		if !hasUnconfirmedPhrase(body) {
-			return []Violation{{"V1", "unknown_no_receipt send must state that delivery could not be confirmed"}}
-		}
-		return nil
-	}
-
-	// Try attributed verbatim quote segments for sent facts.
-	if isAttributedSentQuote(answer, facts) {
-		// Ensure failed/pending delivery states are not silently presented as sent.
-		for _, f := range facts {
-			if f.Delivery == DeliveryFailed && !containsWord(body, "failed") && !strings.Contains(body, "not delivered") {
-				return []Violation{{"V1", "failed send must state that it failed"}}
-			}
-			if f.Delivery == DeliveryPending && !containsWord(body, "pending") {
-				return []Violation{{"V1", "pending send must state that it is pending"}}
-			}
-		}
-		return nil
-	}
-
-	// Allow concise delivery-status answers for failed or pending sends naming
-	// the recipient without claiming completion.
-	for _, f := range facts {
-		recipient := foldExact(f.Recipient)
-		if recipient == "" || !containsWord(body, recipient) {
+		if speaker == "" || phase == "" {
 			continue
 		}
-		if f.Delivery == DeliveryFailed && (containsWord(body, "failed") || strings.Contains(body, "not delivered")) {
-			return nil
+		rest := s
+		if f.Lifecycle.Stale {
+			if !strings.HasPrefix(rest, stalePrefixFolded) {
+				continue
+			}
+			rest = rest[len(stalePrefixFolded):]
 		}
-		if f.Delivery == DeliveryPending && containsWord(body, "pending") {
-			return nil
+		rest = strings.TrimPrefix(rest, "the ")
+		if !strings.HasPrefix(rest, speaker) {
+			continue
 		}
-	}
+		rest = rest[len(speaker):]
+		rest = strings.TrimPrefix(rest, " agent")
+		if !strings.HasPrefix(rest, " is ") {
+			continue
+		}
+		rest = rest[len(" is "):]
 
-	return []Violation{{"V1", "answer is not an attributed quote of the cited sent message"}}
-}
-
-func hasUnconfirmedPhrase(body string) bool {
-	for _, p := range unconfirmedDeliveryPhrases {
-		if strings.Contains(body, p) {
-			return true
+		var allowedBodies []string
+		if activity == "completed" {
+			allowedBodies = []string{
+				ActivityCompletedWording + "." + completedCaveatFolded,
+				ActivityCompletedWording + ".",
+			}
+		} else {
+			if activity != "" {
+				allowedBodies = append(allowedBodies,
+					phase+" and "+activity+".",
+				)
+			}
+			allowedBodies = append(allowedBodies, phase+".")
 		}
-	}
-	return false
-}
-
-func isAttributedSentQuote(answer string, facts []Fact) bool {
-	rest, segments := answer, 0
-	for rest != "" {
-		next, ok := consumeSentSegment(rest, facts)
-		if !ok {
-			break
-		}
-		rest, segments = next, segments+1
-		if rest != "" {
-			rest = strings.TrimPrefix(rest, " ")
-		}
-	}
-	if segments == 0 {
-		return false
-	}
-	rest = strings.TrimSpace(rest)
-	if rest == "" || rest == offerFrame {
-		return true
-	}
-	// Allow a short delivery-state suffix after the quote, optionally followed
-	// by the offer frame.
-	for _, suffix := range []string{
-		"(failed)", "it failed.", "it failed", "which failed.", "which failed",
-		"(pending)", "it is pending.", "it is pending", "which is pending.", "which is pending",
-		"it was sent.", "it was sent",
-	} {
-		if rest == suffix {
-			return true
-		}
-		if strings.HasPrefix(rest, suffix+" ") {
-			tail := strings.TrimSpace(rest[len(suffix):])
-			if tail == "" || tail == offerFrame {
-				return true
+		for _, want := range allowedBodies {
+			if rest == want || strings.HasPrefix(rest, want+" ") {
+				return rest[len(want):], true
 			}
 		}
 	}
-	return false
+	return "", false
 }
 
-func consumeSentSegment(s string, facts []Fact) (string, bool) {
-	for _, f := range facts {
-		quote, recipient := foldExact(f.QuotedText), foldExact(f.Recipient)
-		if f.Kind != FactSent || f.Truncated || quote == "" || recipient == "" {
+// consumeUnknownSentSegment removes one exact no-confirmation frame for a
+// DeliveryUnknownNoReceipt sent fact from the front of s and returns the
+// remaining string and matched fact index.
+func consumeUnknownSentSegment(s string, facts Facts) (string, int, bool) {
+	const prefix = "i tried to message "
+	if !strings.HasPrefix(s, prefix) {
+		return "", -1, false
+	}
+	afterPrefix := s[len(prefix):]
+	for i, f := range facts.Facts {
+		if f.Kind != FactSent || f.Delivery != DeliveryUnknownNoReceipt {
+			continue
+		}
+		recipient := foldExact(f.Recipient)
+		if recipient == "" {
+			continue
+		}
+		rest := strings.TrimPrefix(afterPrefix, "the ")
+		if !strings.HasPrefix(rest, recipient) {
+			continue
+		}
+		rest = rest[len(recipient):]
+		rest = strings.TrimPrefix(rest, " agent")
+		for _, tail := range []string{noConfirmationMidFolded, noConfirmationMidCurly} {
+			if rest == tail || strings.HasPrefix(rest, tail+" ") {
+				return rest[len(tail):], i, true
+			}
+		}
+	}
+	return "", -1, false
+}
+
+// consumeSentSegment removes one attributed whole-message quote or concise
+// delivery-status frame for a non-unknown FactSent (sent, failed, pending).
+// DeliveryUnknownNoReceipt facts are NEVER matched here.
+func consumeSentSegment(s string, facts Facts) (string, bool) {
+	for _, f := range facts.Facts {
+		if f.Kind != FactSent || f.Delivery == DeliveryUnknownNoReceipt {
+			continue
+		}
+		recipient := foldExact(f.Recipient)
+		if recipient == "" {
+			continue
+		}
+
+		// Concise delivery-status frame for failed or pending sends.
+		if f.Delivery == DeliveryFailed || f.Delivery == DeliveryPending {
+			if next, ok := consumeConciseSentStatus(s, recipient, f.Delivery); ok {
+				return next, true
+			}
+		}
+
+		// Attributed whole-message verbatim quote (requires non-truncated body).
+		quote := foldExact(f.QuotedText)
+		if f.Truncated || quote == "" {
 			continue
 		}
 		rest := strings.TrimPrefix(s, "you ")
@@ -384,9 +292,104 @@ func consumeSentSegment(s string, facts []Fact) (string, bool) {
 		rest = strings.TrimPrefix(rest, ":")
 		rest = strings.TrimPrefix(rest, ",")
 		rest = strings.TrimPrefix(rest, " ")
-		if rest == quote || strings.HasPrefix(rest, quote+" ") {
-			return rest[len(quote):], true
+		if rest != quote && !strings.HasPrefix(rest, quote+" ") {
+			continue
+		}
+		afterQuote := rest[len(quote):]
+
+		switch f.Delivery {
+		case DeliverySent:
+			for _, suffix := range []string{" it was sent.", " it was sent"} {
+				if afterQuote == suffix || strings.HasPrefix(afterQuote, suffix+" ") {
+					return afterQuote[len(suffix):], true
+				}
+			}
+			return afterQuote, true
+		case DeliveryFailed:
+			for _, suffix := range []string{" it failed.", " it failed", " (failed)", " which failed.", " which failed"} {
+				if afterQuote == suffix || strings.HasPrefix(afterQuote, suffix+" ") {
+					return afterQuote[len(suffix):], true
+				}
+			}
+		case DeliveryPending:
+			for _, suffix := range []string{" it is pending.", " it is pending", " (pending)", " which is pending.", " which is pending"} {
+				if afterQuote == suffix || strings.HasPrefix(afterQuote, suffix+" ") {
+					return afterQuote[len(suffix):], true
+				}
+			}
 		}
 	}
 	return "", false
+}
+
+func consumeConciseSentStatus(s, recipient string, delivery DeliveryState) (string, bool) {
+	const prefix = "your message to "
+	if !strings.HasPrefix(s, prefix) {
+		return "", false
+	}
+	rest := strings.TrimPrefix(s[len(prefix):], "the ")
+	if !strings.HasPrefix(rest, recipient) {
+		return "", false
+	}
+	rest = strings.TrimPrefix(rest[len(recipient):], " agent")
+	var tails []string
+	switch delivery {
+	case DeliveryFailed:
+		tails = []string{" failed."}
+	case DeliveryPending:
+		tails = []string{" is pending."}
+	default:
+		return "", false
+	}
+	for _, tail := range tails {
+		if rest == tail || strings.HasPrefix(rest, tail+" ") {
+			return rest[len(tail):], true
+		}
+	}
+	return "", false
+}
+
+// validateMixedProjectsAndFacts enforces composition when both a ProjectSummary
+// and Fact rows are returned in the same read: every non-project part must be
+// consumed by valid fact segments, and the remaining part must satisfy
+// isGroundedProjectSummary. Neither guard is ever skipped.
+func validateMixedProjectsAndFacts(answer string, facts Facts) []Violation {
+	// Strip valid fact segments from the front; whatever remains (minus
+	// optional offerFrame) must satisfy isGroundedProjectSummary.
+	rest := strings.TrimSpace(answer)
+	coveredUnknown := make(map[int]bool)
+	for rest != "" {
+		if next, ok := consumeSegment(rest, facts); ok {
+			rest = strings.TrimPrefix(next, " ")
+			continue
+		}
+		if next, idx, ok := consumeUnknownSentSegment(rest, facts); ok {
+			coveredUnknown[idx] = true
+			rest = strings.TrimPrefix(next, " ")
+			continue
+		}
+		if next, ok := consumeSentSegment(rest, facts); ok {
+			rest = strings.TrimPrefix(next, " ")
+			continue
+		}
+		if next, ok := consumeLifecycleSegment(rest, facts); ok {
+			rest = strings.TrimPrefix(next, " ")
+			continue
+		}
+		break
+	}
+	rest = strings.TrimSpace(strings.TrimSuffix(rest, offerFrame))
+	for i, f := range facts.Facts {
+		if f.Kind == FactSent && f.Delivery == DeliveryUnknownNoReceipt && !coveredUnknown[i] {
+			return []Violation{{"V1", "unknown_no_receipt send must be covered by the no-confirmation frame"}}
+		}
+	}
+	wantProj := fmt.Sprintf("you have %d projects.", facts.Projects.TotalCount)
+	if facts.Projects.TotalCount == 1 {
+		wantProj = "you have 1 project."
+	}
+	if rest != wantProj {
+		return []Violation{{"V1", "mixed projects and facts answer must satisfy both guards"}}
+	}
+	return nil
 }

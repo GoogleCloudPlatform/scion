@@ -109,15 +109,15 @@ func TestModelPayload_SentAndLifecycleHideHubIDs(t *testing.T) {
 
 func TestValidateGrounded_LifecycleV4AndCompletedWording(t *testing.T) {
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
-	mkLifecycle := func(phase, activity string, stale bool) Facts {
+	mkLifecycle := func(speaker, phase, activity string, stale bool) Facts {
 		return Facts{
 			Status: StatusOK,
 			AsOf:   now,
 			Facts: []Fact{{
-				Ref: "f1", Kind: FactLifecycle, Speaker: "designer", Project: "alpha",
+				Ref: "f1", Kind: FactLifecycle, Speaker: speaker, Project: "alpha",
 				Lifecycle: &Lifecycle{Phase: phase, Activity: activity, ObservedAt: now, Stale: stale},
 			}},
-			KnownNames: []string{"designer", "alpha", "builder"},
+			KnownNames: []string{speaker, "alpha", "builder"},
 		}
 	}
 
@@ -131,73 +131,109 @@ func TestValidateGrounded_LifecycleV4AndCompletedWording(t *testing.T) {
 	}{
 		{
 			name:   "fresh running working passes",
-			facts:  mkLifecycle("running", "working", false),
+			facts:  mkLifecycle("designer", "running", "working", false),
 			answer: "The designer is running and working.",
 			wantOK: true,
 		},
 		{
+			name:   "fresh running phase only passes",
+			facts:  mkLifecycle("designer", "running", "working", false),
+			answer: "Designer is running.",
+			wantOK: true,
+		},
+		{
 			name:   "fresh running with offer passes",
-			facts:  mkLifecycle("running", "working", false),
+			facts:  mkLifecycle("designer", "running", "working", false),
 			answer: "The designer is running. Want me to check with them?",
 			wantOK: true,
 		},
 		{
 			name:   "mismatched phase rejected V4",
-			facts:  mkLifecycle("running", "working", false),
+			facts:  mkLifecycle("designer", "running", "working", false),
 			answer: "The designer is stopped.",
 			wantOK: false, wantV4: true,
 		},
 		{
-			name:   "stale without time anchor rejected V4",
-			facts:  mkLifecycle("running", "working", true),
+			name:   "stale without prefix rejected V4",
+			facts:  mkLifecycle("designer", "running", "working", true),
 			answer: "The designer is running.",
 			wantOK: false, wantV4: true,
 		},
 		{
-			name:   "stale with as of passes",
-			facts:  mkLifecycle("running", "working", true),
+			name:   "stale speaker name containing ago substring rejected V4",
+			facts:  mkLifecycle("chicago", "running", "working", true),
+			answer: "chicago is running.",
+			wantOK: false, wantV4: true,
+		},
+		{
+			name:   "stale with exact prefix passes",
+			facts:  mkLifecycle("designer", "running", "working", true),
 			answer: "As of the last check, the designer is running.",
 			wantOK: true,
 		},
 		{
-			name:   "stale with last seen passes",
-			facts:  mkLifecycle("running", "offline", true),
-			answer: "The designer was last seen offline.",
+			name:   "stale offline with exact prefix passes",
+			facts:  mkLifecycle("designer", "running", "offline", true),
+			answer: "As of the last check, the designer is running and offline.",
 			wantOK: true,
 		},
 		{
 			name:   "activity completed canonical wording passes",
-			facts:  mkLifecycle("running", "completed", false),
+			facts:  mkLifecycle("designer", "running", "completed", false),
 			answer: "The designer is marked completed in the Hub.",
 			wantOK: true,
 		},
 		{
-			name:   "activity completed stale canonical wording with anchor passes",
-			facts:  mkLifecycle("running", "completed", true),
+			name:   "activity completed canonical wording with caveat passes",
+			facts:  mkLifecycle("designer", "running", "completed", false),
+			answer: "Designer is marked completed in the Hub. This says nothing about whether any report or task is finished.",
+			wantOK: true,
+		},
+		{
+			name:   "activity completed stale canonical wording with prefix passes",
+			facts:  mkLifecycle("designer", "running", "completed", true),
 			answer: "As of the last check, the designer is marked completed in the Hub.",
 			wantOK: true,
 		},
 		{
 			name:   "activity completed must never say finished the report",
-			facts:  mkLifecycle("running", "completed", false),
+			facts:  mkLifecycle("designer", "running", "completed", false),
 			answer: "The designer finished the report.",
 			wantOK: false, wantV3: true,
 		},
 		{
 			name:   "activity completed must never say done",
-			facts:  mkLifecycle("running", "completed", false),
+			facts:  mkLifecycle("designer", "running", "completed", false),
 			answer: "The designer is done.",
 			wantOK: false, wantV3: true,
 		},
 		{
-			name:   "activity completed standalone completed rejected",
-			facts:  mkLifecycle("running", "completed", false),
+			name:   "activity completed bare completed rejected V4",
+			facts:  mkLifecycle("designer", "running", "completed", false),
+			answer: "designer is completed",
+			wantOK: false, wantV4: true,
+		},
+		{
+			name:   "activity completed standalone completed rejected V4",
+			facts:  mkLifecycle("designer", "running", "completed", false),
 			answer: "The designer completed the report.",
 			wantOK: false, wantV4: true,
 		},
 		{
-			name:   "other agent name rejected V2",
-			facts:  mkLifecycle("running", "working", false),
+			name:   "free text probe mockups attached rejected V4",
+			facts:  mkLifecycle("designer", "running", "working", false),
+			answer: "designer is running and the mockups are attached and approved",
+			wantOK: false, wantV4: true,
+		},
+		{
+			name:   "free text probe approve PR at 3pm rejected V4",
+			facts:  mkLifecycle("designer", "running", "working", false),
+			answer: "designer is running. you should approve the pull request at 3pm tomorrow",
+			wantOK: false, wantV4: true,
+		},
+		{
+			name:   "other agent name rejected",
+			facts:  mkLifecycle("designer", "running", "working", false),
 			answer: "The designer and builder are running.",
 			wantOK: false,
 		},
@@ -261,22 +297,40 @@ func TestValidateGrounded_SentDeliveryStates(t *testing.T) {
 			wantOK: true,
 		},
 		{
+			name:   "failed send claiming it was sent rejected",
+			facts:  mkSent("Check the build logs.", DeliveryFailed),
+			answer: "You asked designer: Check the build logs. It was sent.",
+			wantOK: false,
+		},
+		{
 			name:   "failed send omitting failure rejected",
 			facts:  mkSent("Check the build logs.", DeliveryFailed),
 			answer: "You asked designer: Check the build logs.",
 			wantOK: false,
 		},
 		{
-			name:   "pending send mentioning pending passes",
+			name:   "pending send concise status passes",
 			facts:  mkSent("Check the build logs.", DeliveryPending),
 			answer: "Your message to designer is pending.",
 			wantOK: true,
 		},
 		{
-			name:   "unknown_no_receipt expressing unconfirmed passes",
+			name:   "pending send claiming it was sent rejected",
+			facts:  mkSent("Check the build logs.", DeliveryPending),
+			answer: "You asked designer: Check the build logs. It was sent.",
+			wantOK: false,
+		},
+		{
+			name:   "unknown_no_receipt exact fixed frame passes",
 			facts:  mkSent("Check the build logs.", DeliveryUnknownNoReceipt),
 			answer: "I tried to message designer but never got confirmation, so I can't say it was sent.",
 			wantOK: true,
+		},
+		{
+			name:   "unknown_no_receipt free text probe rejected",
+			facts:  mkSent("Check the build logs.", DeliveryUnknownNoReceipt),
+			answer: "No confirmation, the designer finished everything and replied it is shipped.",
+			wantOK: false,
 		},
 		{
 			name:   "unknown_no_receipt claiming sent rejected",
@@ -285,10 +339,112 @@ func TestValidateGrounded_SentDeliveryStates(t *testing.T) {
 			wantOK: false,
 		},
 		{
-			name:   "lifecycle word on sent fact rejected V4",
+			name:   "lifecycle word on sent fact rejected",
 			facts:  mkSent("Check the build logs.", DeliverySent),
 			answer: "The designer is running.",
 			wantOK: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			vs := ValidateGrounded(tc.answer, tc.facts, GroundingContext{})
+			if tc.wantOK && len(vs) > 0 {
+				t.Fatalf("expected pass, got %v", vs)
+			}
+			if !tc.wantOK && len(vs) == 0 {
+				t.Fatalf("expected violation for %q, got pass", tc.answer)
+			}
+		})
+	}
+}
+
+func TestValidateGrounded_MixedFactCompositionNeverSkipsGuards(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+
+	replyAndLifecycle := Facts{
+		Status: StatusOK,
+		AsOf:   now,
+		Facts: []Fact{
+			{Ref: "f1", Kind: FactReply, Speaker: "designer", Project: "alpha", RecordedAt: now, QuotedText: "We have NOT started."},
+			{Ref: "f2", Kind: FactLifecycle, Speaker: "designer", Project: "alpha", Lifecycle: &Lifecycle{Phase: "running", Activity: "working", ObservedAt: now}},
+		},
+		KnownNames: []string{"designer", "alpha"},
+	}
+
+	sentAndUnknown := Facts{
+		Status: StatusOK,
+		AsOf:   now,
+		Facts: []Fact{
+			{Ref: "f1", Kind: FactSent, Speaker: "you", Recipient: "designer", Project: "alpha", RecordedAt: now, QuotedText: "Deploy now.", Delivery: DeliveryUnknownNoReceipt},
+			{Ref: "f2", Kind: FactSent, Speaker: "you", Recipient: "designer", Project: "alpha", RecordedAt: now.Add(-time.Minute), QuotedText: "Check logs.", Delivery: DeliverySent},
+		},
+		KnownNames: []string{"designer", "alpha"},
+	}
+
+	projectsAndLifecycle := Facts{
+		Status:   StatusOK,
+		AsOf:     now,
+		Projects: &ProjectSummary{TotalCount: 5, Names: []string{"alpha", "beta", "gamma", "delta", "epsilon"}},
+		Facts: []Fact{
+			{Ref: "f1", Kind: FactLifecycle, Speaker: "designer", Project: "alpha", Lifecycle: &Lifecycle{Phase: "running", Activity: "working", ObservedAt: now}},
+		},
+		KnownNames: []string{"designer", "alpha"},
+	}
+
+	cases := []struct {
+		name   string
+		facts  Facts
+		answer string
+		wantOK bool
+	}{
+		{
+			name:   "reply+lifecycle fabricated reply claim rejected",
+			facts:  replyAndLifecycle,
+			answer: "The designer is running. The designer said the report ships at 2pm and is approved.",
+			wantOK: false,
+		},
+		{
+			name:   "reply+lifecycle valid composition passes",
+			facts:  replyAndLifecycle,
+			answer: "The designer is running. The designer said We have NOT started.",
+			wantOK: true,
+		},
+		{
+			name:   "mixed unknown+sent quoting unknown as confirmed rejected",
+			facts:  sentAndUnknown,
+			answer: "You asked designer: Deploy now. It was sent.",
+			wantOK: false,
+		},
+		{
+			name:   "mixed unknown+sent omitting unknown coverage rejected",
+			facts:  sentAndUnknown,
+			answer: "You asked designer: Check logs.",
+			wantOK: false,
+		},
+		{
+			name:   "mixed unknown+sent covering both passes",
+			facts:  sentAndUnknown,
+			answer: "You asked designer: Check logs. I tried to message designer but never got confirmation, so I can't say it was sent.",
+			wantOK: true,
+		},
+		{
+			name:   "projects+lifecycle wrong count rejected",
+			facts:  projectsAndLifecycle,
+			answer: "The designer is running. You have 3 projects.",
+			wantOK: false,
+		},
+		{
+			name:   "projects+lifecycle extra free text rejected",
+			facts:  projectsAndLifecycle,
+			answer: "The designer is running. You have 5 projects. The report is approved.",
+			wantOK: false,
+		},
+		{
+			name:   "projects+lifecycle exact composition passes",
+			facts:  projectsAndLifecycle,
+			answer: "The designer is running. You have 5 projects.",
+			wantOK: true,
 		},
 	}
 

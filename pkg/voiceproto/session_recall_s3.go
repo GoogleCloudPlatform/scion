@@ -87,14 +87,25 @@ func (s *Session) clearUnknownSendLocked(requestID string) {
 	s.unknownSends = kept
 }
 
-// mergeUnknownSendsLocked merges session-local sends that ended without a
-// receipt into KindSent recall results as DeliveryUnknownNoReceipt.
-func (s *Session) mergeUnknownSendsLocked(call *recall.ReadCall, facts recall.Facts) recall.Facts {
+// unknownSendDedupeWindow bounds matching a session-local unknown send against
+// a Hub-recorded FactSent for the same agent and sanitized body when the store
+// row does not expose RequestID.
+const unknownSendDedupeWindow = 2 * time.Minute
+
+// candidateUnknownSendsLocked selects bounded session-local unknown sends that
+// match a KindSent request. Every candidate carries a non-empty Hub AgentID
+// (speech-origin sends without a resolved AgentID fail closed here), matches
+// strictly by Recipient name (never by AgentID), enforces ProjectHint even when
+// u.Project is empty, and deduplicates against Hub rows already in facts.
+//
+// Callers MUST re-authorize each returned candidate via Recaller.CheckAccess
+// before merging into facts or passing facts to RespondToRead.
+func (s *Session) candidateUnknownSendsLocked(call *recall.ReadCall, facts recall.Facts) []recall.Fact {
 	if call == nil || len(s.unknownSends) == 0 {
-		return facts
+		return nil
 	}
 	if facts.Status != recall.StatusOK && facts.Status != recall.StatusEmpty {
-		return facts
+		return nil
 	}
 	var sentReqs []recall.FactRequest
 	for _, fr := range call.Args.Facts {
@@ -103,7 +114,7 @@ func (s *Session) mergeUnknownSendsLocked(call *recall.ReadCall, facts recall.Fa
 		}
 	}
 	if len(sentReqs) == 0 {
-		return facts
+		return nil
 	}
 
 	seenReq := make(map[string]bool, len(facts.Facts))
@@ -113,34 +124,45 @@ func (s *Session) mergeUnknownSendsLocked(call *recall.ReadCall, facts recall.Fa
 		}
 	}
 
-	added := 0
+	var cands []recall.Fact
 	for _, fr := range sentReqs {
-		targetHint := strings.ToLower(strings.TrimSpace(fr.TargetHint))
-		projectHint := strings.ToLower(strings.TrimSpace(fr.ProjectHint))
+		targetHint := strings.TrimSpace(fr.TargetHint)
+		projectHint := strings.TrimSpace(fr.ProjectHint)
 		if targetHint == "" {
 			continue
 		}
+		addedForReq := 0
 		for i := len(s.unknownSends) - 1; i >= 0; i-- {
 			u := s.unknownSends[i]
+			// Fail closed: cannot re-authorize a session-local unknown send
+			// without a Hub AgentID (e.g. non-enforcing speech origin).
+			if u.AgentID == "" {
+				continue
+			}
 			if u.RequestID != "" && seenReq[u.RequestID] {
 				continue
 			}
-			if !strings.EqualFold(u.Recipient, targetHint) && !strings.EqualFold(u.AgentID, targetHint) {
+			// hint != id: match strictly on Recipient slug/name, never AgentID.
+			if !strings.EqualFold(u.Recipient, targetHint) {
 				continue
 			}
-			if projectHint != "" && u.Project != "" && !strings.EqualFold(u.Project, projectHint) {
+			// Fail closed when project_hint is supplied and u.Project is empty or mismatched.
+			if projectHint != "" && (u.Project == "" || !strings.EqualFold(u.Project, projectHint)) {
 				continue
 			}
 			text, truncated := recall.SanitizeQuoted(u.Body, recall.MaxQuotedTextBytes)
 			if text == "" {
 				text = "your message"
 			}
-			added++
+			if hubFactsContainSend(facts.Facts, u.AgentID, text, u.RecordedAt) {
+				continue
+			}
+			addedForReq++
 			if u.RequestID != "" {
 				seenReq[u.RequestID] = true
 			}
-			facts.Facts = append(facts.Facts, recall.Fact{
-				Ref:        "fu" + strconv.Itoa(added),
+			cands = append(cands, recall.Fact{
+				Ref:        "fu" + strconv.Itoa(len(cands)+1),
 				Kind:       recall.FactSent,
 				Speaker:    "you",
 				Recipient:  u.Recipient,
@@ -153,23 +175,48 @@ func (s *Session) mergeUnknownSendsLocked(call *recall.ReadCall, facts recall.Fa
 				RequestID:  u.RequestID,
 				AgentID:    u.AgentID,
 			})
-			if added >= fr.Limit {
+			if addedForReq >= fr.Limit {
 				break
 			}
 		}
 	}
+	return cands
+}
 
-	if added > 0 {
-		// Sort newest first by RecordedAt / Lifecycle.ObservedAt.
-		for i := 1; i < len(facts.Facts); i++ {
-			for j := i; j > 0 && recallFactTime(facts.Facts[j]).After(recallFactTime(facts.Facts[j-1])); j-- {
-				facts.Facts[j], facts.Facts[j-1] = facts.Facts[j-1], facts.Facts[j]
-			}
+func hubFactsContainSend(existing []recall.Fact, agentID, sanitizedBody string, recordedAt time.Time) bool {
+	for _, f := range existing {
+		if f.Kind != recall.FactSent || f.AgentID != agentID {
+			continue
 		}
-		facts.Status = recall.StatusOK
-		facts.Notes = nil
-		facts.Bound()
+		if f.QuotedText != sanitizedBody {
+			continue
+		}
+		diff := f.RecordedAt.Sub(recordedAt)
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff <= unknownSendDedupeWindow {
+			return true
+		}
 	}
+	return false
+}
+
+// mergeAuthorizedUnknownSends merges already-re-authorized session-local
+// unknown send facts into facts, sorting newest-first and enforcing MaxFactsBytes.
+func mergeAuthorizedUnknownSends(facts recall.Facts, authorized []recall.Fact) recall.Facts {
+	if len(authorized) == 0 {
+		return facts
+	}
+	facts.Facts = append(facts.Facts, authorized...)
+	for i := 1; i < len(facts.Facts); i++ {
+		for j := i; j > 0 && recallFactTime(facts.Facts[j]).After(recallFactTime(facts.Facts[j-1])); j-- {
+			facts.Facts[j], facts.Facts[j-1] = facts.Facts[j-1], facts.Facts[j]
+		}
+	}
+	facts.Status = recall.StatusOK
+	facts.Notes = nil
+	facts.Bound()
 	return facts
 }
 
@@ -225,7 +272,7 @@ func s3FallbackText(f recall.Facts) (string, bool) {
 			return fmt.Sprintf("%s%s is marked completed in the Hub. This says nothing about whether any report or task is finished.", prefix, who), true
 		}
 		if first.Lifecycle.Activity != "" {
-			return fmt.Sprintf("%s%s is %s (%s).", prefix, who, first.Lifecycle.Phase, first.Lifecycle.Activity), true
+			return fmt.Sprintf("%s%s is %s and %s.", prefix, who, first.Lifecycle.Phase, first.Lifecycle.Activity), true
 		}
 		return fmt.Sprintf("%s%s is %s.", prefix, who, first.Lifecycle.Phase), true
 	case recall.FactSent:

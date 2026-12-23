@@ -36,56 +36,53 @@ func (d *unknownSendDispatcher) Dispatch(ctx context.Context, req DispatchReques
 	return d.SimDispatcher.Dispatch(ctx, req)
 }
 
-func TestRecall_UnknownSendMergedIntoSentQuery(t *testing.T) {
-	sim := NewSimProvider()
-	sim.RegisterUtteranceRoute("tell designer to check logs", ProviderToolCall{
-		TargetHint: "designer", ProjectHint: "alpha", Body: "Check the build logs.",
-	})
-	sim.RegisterReadRoute("did my message to designer go through", ReadScript{
-		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindSent, TargetHint: "designer", Limit: 3}}},
-		Answer: func(f recall.Facts) (SpokenResponse, error) {
-			if len(f.Facts) != 1 || f.Facts[0].Delivery != recall.DeliveryUnknownNoReceipt {
-				t.Errorf("model expected 1 unknown_no_receipt fact, got %+v", f)
-			}
-			return SpokenResponse{
-				Text:       "I tried to message designer but never got confirmation, so I can't say it was sent.",
-				FrameCount: 4,
-			}, nil
-		},
-	})
-
-	baseDisp := NewSimDispatcher([]DirectoryAgent{{AgentID: "designer", Project: "alpha", Allowed: true}})
-	disp := &unknownSendDispatcher{SimDispatcher: baseDisp, forceUnknown: true}
+func TestRecall_UnknownSendPreReadAuthzIsolationAndDedupe(t *testing.T) {
 	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
-	sess := NewSession(sim, disp, SessionConfig{
-		SessionID:       "vs_unknown_send_s3",
-		Clock:           func() time.Time { return now },
-		FeedCorrelation: true,
-	})
-	// Hub returns empty (no durable receipt stored), so Session must merge unknownSends.
-	rec := &fakeRecaller{
-		facts: recall.Facts{Status: recall.StatusEmpty, AsOf: now, Notes: []string{recall.WindowLimitedNote}},
-		allow: true,
-	}
-	sess.SetRecall(rec, true)
-	sess.SetRecallTuning(0, time.Hour, 0)
-	ready, err := sess.HandleHello(context.Background(), SessionHelloMessage{
-		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sess.DrainOutbound()
 
-	commitTurn := func(utt, req, transcript string) ([]Message, []AudioFrame) {
+	newSess := func(t *testing.T, readReq recall.FactRequest, hubFacts recall.Facts, allow bool) (*Session, *SimProvider, *fakeRecaller, uint64) {
+		t.Helper()
+		sim := NewSimProvider()
+		sim.RegisterReadRoute("check sent", ReadScript{
+			Args: recall.ReadArgs{Facts: []recall.FactRequest{readReq}},
+			Answer: func(f recall.Facts) (SpokenResponse, error) {
+				if len(f.Facts) > 0 && f.Facts[0].Delivery == recall.DeliveryUnknownNoReceipt {
+					return SpokenResponse{
+						Text:       "I tried to message designer but never got confirmation, so I can't say it was sent.",
+						FrameCount: 4,
+					}, nil
+				}
+				return SpokenResponse{Text: RecallEmptyText, FrameCount: 2}, nil
+			},
+		})
+		disp := NewSimDispatcher([]DirectoryAgent{{AgentID: "ag-designer-uuid", Project: "alpha", Allowed: true}})
+		sess := NewSession(sim, disp, SessionConfig{
+			SessionID:       "vs_unknown_send_sec1",
+			Clock:           func() time.Time { return now },
+			FeedCorrelation: true,
+		})
+		rec := &fakeRecaller{facts: hubFacts, allow: allow}
+		sess.SetRecall(rec, true)
+		sess.SetRecallTuning(0, time.Hour, 0)
+		ready, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+			V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sess.DrainOutbound()
+		return sess, sim, rec, ready.Epoch
+	}
+
+	runAsk := func(t *testing.T, sess *Session, epoch uint64, utt string) ([]Message, []AudioFrame) {
+		t.Helper()
 		if err := sess.HandleInputStart(InputStartMessage{
-			V: ProtocolVersion, Type: TypeInputStart, Epoch: ready.Epoch, UtteranceID: utt,
+			V: ProtocolVersion, Type: TypeInputStart, Epoch: epoch, UtteranceID: utt,
 			StreamID: 1, Trigger: TriggerPTT, Audio: DefaultAudioFormat(),
-		}, req, transcript); err != nil {
+		}, "req_"+utt, "check sent"); err != nil {
 			t.Fatal(err)
 		}
 		if err := sess.HandleInputEnd(context.Background(), InputEndMessage{
-			V: ProtocolVersion, Type: TypeInputEnd, Epoch: ready.Epoch, UtteranceID: utt,
+			V: ProtocolVersion, Type: TypeInputEnd, Epoch: epoch, UtteranceID: utt,
 			StreamID: 1, Disposition: InputDispositionCommit, Reason: InputEndRelease,
 		}); err != nil {
 			var se *ProviderStageError
@@ -96,46 +93,159 @@ func TestRecall_UnknownSendMergedIntoSentQuery(t *testing.T) {
 		return sess.DrainOutbound()
 	}
 
-	// Turn 1: send ends without receipt -> ToolOutcomeUnknown.
-	msgs1, _ := commitTurn("utt_1", "req_1", "tell designer to check logs")
-	sawUnknown := false
-	for _, m := range msgs1 {
-		if tr, ok := m.(ToolResultMessage); ok && tr.Outcome == ToolOutcomeUnknown {
-			sawUnknown = true
+	emptyHub := recall.Facts{Status: recall.StatusEmpty, AsOf: now, Notes: []string{recall.WindowLimitedNote}}
+
+	t.Run("AuthorizedUnknownSendMergedAndSpoken", func(t *testing.T) {
+		sess, _, _, epoch := newSess(t, recall.FactRequest{Kind: recall.KindSent, TargetHint: "designer", Limit: 3}, emptyHub, true)
+		sess.mu.Lock()
+		sess.recordUnknownSendLocked(DispatchReceipt{RequestID: "req_s1", Outcome: ToolOutcomeUnknown, Recipient: "designer", Project: "alpha"}, "ag-designer-uuid", "Check the build logs.", "designer", "alpha")
+		sess.mu.Unlock()
+
+		msgs, frames := runAsk(t, sess, epoch, "u1")
+		srcs := answerSources(msgs)
+		if len(srcs) != 1 || srcs[0].State != AnswerSourceVerified {
+			t.Fatalf("answer.source = %+v, want verified", srcs)
 		}
-	}
-	if !sawUnknown {
-		t.Fatalf("expected ToolOutcomeUnknown from turn 1, got %+v", msgs1)
-	}
+		if err := srcs[0].Validate(); err != nil {
+			t.Fatalf("answer.source Validate: %v", err)
+		}
+		if len(srcs[0].Sources) != 1 || srcs[0].Sources[0].Delivery != DeliveryUnknownNoReceipt {
+			t.Fatalf("sources = %+v", srcs[0].Sources)
+		}
+		if len(frames) == 0 {
+			t.Fatal("expected spoken audio")
+		}
+	})
 
-	// Turn 2: recall kind="sent" merges unknownSends as unknown_no_receipt.
-	msgs2, frames2 := commitTurn("utt_2", "req_2", "did my message to designer go through")
-	srcs := answerSources(msgs2)
-	if len(srcs) != 1 || srcs[0].State != AnswerSourceVerified {
-		t.Fatalf("answer.source = %+v, want verified", srcs)
-	}
-	if err := srcs[0].Validate(); err != nil {
-		t.Fatalf("answer.source Validate failed: %v", err)
-	}
-	if len(srcs[0].Sources) != 1 || srcs[0].Sources[0].Kind != SourceKindSent ||
-		srcs[0].Sources[0].Delivery != DeliveryUnknownNoReceipt {
-		t.Fatalf("sources = %+v, want one sent unknown_no_receipt", srcs[0].Sources)
-	}
-	if len(frames2) == 0 {
-		t.Fatal("expected spoken audio for grounded unknown_no_receipt answer")
-	}
+	t.Run("RevokedUnknownSendDroppedBeforeProviderNoOracle", func(t *testing.T) {
+		// Revoked before read: CheckAccess drops the candidate BEFORE RespondToRead.
+		// Provider sees StatusEmpty (0 facts, no body leaked) and client sees
+		// RecallEmptyText (indistinguishable from non-existent agent, NOT access_changed).
+		sess, sim, _, epoch := newSess(t, recall.FactRequest{Kind: recall.KindSent, TargetHint: "designer", Limit: 3}, emptyHub, false)
+		sess.mu.Lock()
+		sess.recordUnknownSendLocked(DispatchReceipt{RequestID: "req_s1", Outcome: ToolOutcomeUnknown, Recipient: "designer", Project: "alpha"}, "ag-designer-uuid", "SECRET-REVOKED-BODY", "designer", "alpha")
+		sess.mu.Unlock()
 
-	// Turn 3: if CheckAccess revokes access before playback, even merged
-	// unknownSends are suppressed to access_changed.
-	rec.setAllow(false)
-	msgs3, frames3 := commitTurn("utt_3", "req_3", "did my message to designer go through")
-	srcs3 := answerSources(msgs3)
-	if len(srcs3) != 1 || srcs3[0].State != AnswerSourceAccessChanged || len(srcs3[0].Sources) != 0 {
-		t.Fatalf("revoked answer.source = %+v, want access_changed with no sources", srcs3)
-	}
-	if len(frames3) != 0 {
-		t.Fatal("revoked unknown send must not emit audio")
-	}
+		msgs, frames := runAsk(t, sess, epoch, "u1")
+		obs := sim.ReadsObserved()
+		if len(obs) != 1 || obs[0].Status != recall.StatusEmpty || len(obs[0].Facts) != 0 {
+			t.Fatalf("provider received revoked unknown send: %+v", obs)
+		}
+		srcs := answerSources(msgs)
+		if len(srcs) != 1 || srcs[0].State == AnswerSourceAccessChanged || len(srcs[0].Sources) != 0 {
+			t.Fatalf("revoked pre-read must not emit access_changed oracle: %+v", srcs)
+		}
+		caps := assistantCaptions(msgs)
+		if len(caps) != 1 || caps[0] != RecallEmptyText {
+			t.Fatalf("caption = %q, want %q", caps, RecallEmptyText)
+		}
+		if len(frames) != 0 {
+			t.Fatal("revoked pre-read must not emit audio")
+		}
+	})
+
+	t.Run("HintDoesNotMatchAgentID", func(t *testing.T) {
+		// Untrusted model target_hint equal to Hub AgentID must never match.
+		sess, sim, _, epoch := newSess(t, recall.FactRequest{Kind: recall.KindSent, TargetHint: "ag-designer-uuid", Limit: 3}, emptyHub, true)
+		sess.mu.Lock()
+		sess.recordUnknownSendLocked(DispatchReceipt{RequestID: "req_s1", Outcome: ToolOutcomeUnknown, Recipient: "designer", Project: "alpha"}, "ag-designer-uuid", "PRIVATE-BODY", "designer", "alpha")
+		sess.mu.Unlock()
+
+		runAsk(t, sess, epoch, "u1")
+		obs := sim.ReadsObserved()
+		if len(obs) != 1 || len(obs[0].Facts) != 0 {
+			t.Fatalf("target_hint matched AgentID directly: %+v", obs)
+		}
+	})
+
+	t.Run("ProjectHintFailsClosedWhenUnknownProjectEmpty", func(t *testing.T) {
+		sess, sim, _, epoch := newSess(t, recall.FactRequest{Kind: recall.KindSent, TargetHint: "designer", ProjectHint: "beta", Limit: 3}, emptyHub, true)
+		sess.mu.Lock()
+		sess.recordUnknownSendLocked(DispatchReceipt{RequestID: "req_s1", Outcome: ToolOutcomeUnknown, Recipient: "designer", Project: ""}, "ag-designer-uuid", "NO-PROJECT-BODY", "designer", "")
+		sess.mu.Unlock()
+
+		runAsk(t, sess, epoch, "u1")
+		obs := sim.ReadsObserved()
+		if len(obs) != 1 || len(obs[0].Facts) != 0 {
+			t.Fatalf("empty u.Project bled into project_hint=beta: %+v", obs)
+		}
+	})
+
+	t.Run("SpeechOriginEmptyAgentIDFailsClosedBeforeProvider", func(t *testing.T) {
+		// Non-enforcing speech-origin send records AgentID == "".
+		// It must fail closed before RespondToRead (no body leak, no access_changed).
+		sim := NewSimProvider()
+		sim.RegisterUtteranceRoute("tell designer to check logs", ProviderToolCall{
+			TargetHint: "designer", ProjectHint: "alpha", Body: "SPEECH-NO-ID-BODY",
+		})
+		sim.RegisterReadRoute("check sent", ReadScript{
+			Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindSent, TargetHint: "designer", Limit: 3}}},
+			Answer: func(f recall.Facts) (SpokenResponse, error) {
+				return SpokenResponse{Text: RecallEmptyText, FrameCount: 2}, nil
+			},
+		})
+		disp := &unknownSendDispatcher{
+			SimDispatcher: NewSimDispatcher([]DirectoryAgent{{AgentID: "designer", Project: "alpha", Allowed: true}}),
+			forceUnknown:  true,
+		}
+		sess := NewSession(sim, disp, SessionConfig{
+			SessionID: "vs_speech_empty_id", Clock: func() time.Time { return now }, FeedCorrelation: true,
+		})
+		rec := &fakeRecaller{facts: emptyHub, allow: true}
+		sess.SetRecall(rec, true)
+		sess.SetRecallTuning(0, time.Hour, 0)
+		ready, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+			V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sess.DrainOutbound()
+
+		// Turn 1: non-enforcing speech send fails -> ToolOutcomeUnknown with AgentID == "".
+		_ = sess.HandleInputStart(InputStartMessage{
+			V: ProtocolVersion, Type: TypeInputStart, Epoch: ready.Epoch, UtteranceID: "u_send",
+			StreamID: 1, Trigger: TriggerPTT, Audio: DefaultAudioFormat(),
+		}, "req_send", "tell designer to check logs")
+		_ = sess.HandleInputEnd(context.Background(), InputEndMessage{
+			V: ProtocolVersion, Type: TypeInputEnd, Epoch: ready.Epoch, UtteranceID: "u_send",
+			StreamID: 1, Disposition: InputDispositionCommit, Reason: InputEndRelease,
+		})
+		sess.DrainOutbound()
+
+		// Turn 2: recall fails closed without leaking body or emitting access_changed.
+		msgs, _ := runAsk(t, sess, ready.Epoch, "u_read")
+		obs := sim.ReadsObserved()
+		if len(obs) != 1 || len(obs[0].Facts) != 0 {
+			t.Fatalf("empty-AgentID unknown send must fail closed before provider: %+v", obs)
+		}
+		srcs := answerSources(msgs)
+		if len(srcs) != 1 || srcs[0].State == AnswerSourceAccessChanged {
+			t.Fatalf("unexpected access_changed on empty-AgentID unknown send: %+v", srcs)
+		}
+	})
+
+	t.Run("DeduplicatesAgainstHubRowForSameSend", func(t *testing.T) {
+		hubWithSend := recall.Facts{
+			Status: recall.StatusOK,
+			AsOf:   now,
+			Facts: []recall.Fact{{
+				Ref: "f1", Kind: recall.FactSent, Speaker: "you", Recipient: "designer", Project: "alpha",
+				RecordedAt: now.Add(-10 * time.Second), QuotedText: "Check the build logs.",
+				Delivery: recall.DeliverySent, MessageID: "msg-hub-1", AgentID: "ag-designer-uuid",
+			}},
+		}
+		sess, sim, _, epoch := newSess(t, recall.FactRequest{Kind: recall.KindSent, TargetHint: "designer", Limit: 3}, hubWithSend, true)
+		sess.mu.Lock()
+		sess.recordUnknownSendLocked(DispatchReceipt{RequestID: "req_s1", Outcome: ToolOutcomeUnknown, Recipient: "designer", Project: "alpha"}, "ag-designer-uuid", "Check the build logs.", "designer", "alpha")
+		sess.mu.Unlock()
+
+		runAsk(t, sess, epoch, "u1")
+		obs := sim.ReadsObserved()
+		if len(obs) != 1 || len(obs[0].Facts) != 1 || obs[0].Facts[0].Delivery != recall.DeliverySent {
+			t.Fatalf("expected Hub row without duplicate unknown_no_receipt, got %+v", obs)
+		}
+	})
 }
 
 func TestRecall_LifecycleAnswerSourceValidationAndRateLimit(t *testing.T) {

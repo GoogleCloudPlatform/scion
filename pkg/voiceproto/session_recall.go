@@ -186,8 +186,21 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		s.mu.Unlock()
 		return nil
 	}
-	facts = s.mergeUnknownSendsLocked(call, facts)
+	unknownCands := s.candidateUnknownSendsLocked(call, facts)
 	s.mu.Unlock()
+
+	// Re-authorize each session-local unknown send per item BEFORE sending
+	// facts to the provider, silently dropping unauthorized or deleted agents
+	// so they remain indistinguishable from empty with zero body leakage.
+	if len(unknownCands) > 0 && recaller != nil {
+		var authorized []recall.Fact
+		for _, cand := range unknownCands {
+			if ok, accessErr := recaller.CheckAccess(ctx, []recall.Fact{cand}); accessErr == nil && ok {
+				authorized = append(authorized, cand)
+			}
+		}
+		facts = mergeAuthorizedUnknownSends(facts, authorized)
+	}
 
 	// 2. Return the facts to the model; the answer turn has tools disabled.
 	spoken, err := rp.RespondToRead(ctx, call.ProviderToolCallID, facts)

@@ -158,6 +158,8 @@ func ValidateGrounded(answer string, facts Facts, _ GroundingContext) []Violatio
 		if !isGroundedProjectSummary(foldExact(text), facts.Projects) {
 			out = append(out, Violation{"V1", "answer does not match verified project summary"})
 		}
+	} else if facts.Projects != nil && len(facts.Facts) > 0 {
+		out = append(out, validateMixedProjectsAndFacts(foldExact(text), facts)...)
 	} else if hasNonReplyFacts(facts) {
 		out = append(out, validateS3Grounded(foldExact(text), facts)...)
 	} else if !isAttributedQuote(foldExact(text), facts) {
