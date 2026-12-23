@@ -42,6 +42,7 @@ import {
 import {
   FEATURE_FLAGS_CHANGED_EVENT,
   voiceAutoTurnDetectionEnabled,
+  voiceDebugTranscriptEnabled,
   voiceModeEnabled,
 } from '../../utils/feature-flags.js';
 import type {
@@ -126,6 +127,8 @@ export class ScionPageProfileVoice extends LitElement {
 
   @state() private capabilities: VoiceCapabilitiesState = getVoiceCapabilities();
   @state() private hubVoiceEnabled = voiceModeEnabled();
+  @state() private debugTranscriptEnabled = voiceDebugTranscriptEnabled();
+  @state() private debugTranscriptPrivacyLoaded = false;
 
   // Preset voice state (from /api/v1/voice/voices when hub.voice_mode is enabled)
   @state() private activeProvider = '';
@@ -143,6 +146,10 @@ export class ScionPageProfileVoice extends LitElement {
 
   private readonly onFeatureFlagsChanged = (): void => {
     this.autoTurnsOffered = voiceAutoTurnDetectionEnabled();
+    this.debugTranscriptEnabled = voiceDebugTranscriptEnabled();
+    if (this.debugTranscriptEnabled) {
+      this.ensureDebugTranscriptPrivacyLoaded();
+    }
     const nextEnabled = voiceModeEnabled();
     const wasEnabled = this.hubVoiceEnabled;
     this.hubVoiceEnabled = nextEnabled;
@@ -327,10 +334,20 @@ export class ScionPageProfileVoice extends LitElement {
     }
   `;
 
+  private ensureDebugTranscriptPrivacyLoaded(): void {
+    if (this.debugTranscriptPrivacyLoaded) return;
+    void import('../voice/voice-debug-transcript-privacy.js').then(() => {
+      this.debugTranscriptPrivacyLoaded = true;
+    });
+  }
+
   override connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener(VOICE_CAPABILITIES_CHANGED_EVENT, this.onCapabilitiesChanged);
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFeatureFlagsChanged);
+    if (this.debugTranscriptEnabled) {
+      this.ensureDebugTranscriptPrivacyLoaded();
+    }
     void this.loadPreferences();
   }
 
@@ -773,6 +790,9 @@ export class ScionPageProfileVoice extends LitElement {
       </div>
 
       ${this.renderPresetVoiceSection()}
+      ${this.debugTranscriptEnabled && this.debugTranscriptPrivacyLoaded
+        ? html`<scion-voice-debug-transcript-privacy></scion-voice-debug-transcript-privacy>`
+        : nothing}
 
       <div class="actions">
         <sl-button
