@@ -360,7 +360,7 @@ export class ScionVoiceUpdatesPanel extends LitElement {
       gap: 0.25rem;
       font-size: 0.8125rem;
       font-weight: 500;
-      color: var(--scion-primary-active);
+      color: var(--scion-badge-primary-text);
       text-decoration: none;
       padding: 0.375rem 0.5rem;
     }
