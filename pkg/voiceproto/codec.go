@@ -112,6 +112,15 @@ func UnmarshalMessage(data []byte) (Message, error) {
 	case TypeAnswerSource:
 		var m AnswerSourceMessage
 		return decodeAndValidate(data, &m)
+	case TypeMemoryStatus:
+		var m MemoryStatusMessage
+		return decodeAndValidate(data, &m)
+	case TypeMemoryProposal:
+		var m MemoryProposalMessage
+		return decodeAndValidate(data, &m)
+	case TypeMemoryInvalidated:
+		var m MemoryInvalidatedMessage
+		return decodeAndValidate(data, &m)
 	default:
 		return nil, fmt.Errorf("unknown message type %q", hdr.Type)
 	}

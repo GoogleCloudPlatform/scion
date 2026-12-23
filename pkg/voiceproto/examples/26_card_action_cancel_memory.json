@@ -1,0 +1,7 @@
+{
+  "v": 1,
+  "type": "card.action",
+  "epoch": 1,
+  "proposal_id": "prop_01",
+  "action": "cancel_memory"
+}

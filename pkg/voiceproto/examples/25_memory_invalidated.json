@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "type": "memory.invalidated",
+  "epoch": 1,
+  "utterance_id": "utt_02",
+  "memory_version": 4,
+  "invalidated_entry_ids": [
+    "entry_91"
+  ],
+  "reason": "forgotten"
+}

@@ -23,6 +23,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
@@ -88,16 +89,19 @@ const (
 	TypeSessionClose MessageType = "session.close"
 
 	// Hub -> Client control messages.
-	TypeSessionReady  MessageType = "session.ready"
-	TypeTurnCommitted MessageType = "turn.committed"
-	TypeToolResult    MessageType = "tool.result"
-	TypeReplyCard     MessageType = "reply.card"
-	TypeDraftUpdate   MessageType = "draft.update"
-	TypePlaybackStart MessageType = "playback.start"
-	TypePlaybackEnd   MessageType = "playback.end"
-	TypePlaybackLease MessageType = "playback.lease"
-	TypeCaptionUpdate MessageType = "caption.update"
-	TypeSessionError  MessageType = "session.error"
+	TypeSessionReady      MessageType = "session.ready"
+	TypeTurnCommitted     MessageType = "turn.committed"
+	TypeToolResult        MessageType = "tool.result"
+	TypeReplyCard         MessageType = "reply.card"
+	TypeDraftUpdate       MessageType = "draft.update"
+	TypePlaybackStart     MessageType = "playback.start"
+	TypePlaybackEnd       MessageType = "playback.end"
+	TypePlaybackLease     MessageType = "playback.lease"
+	TypeCaptionUpdate     MessageType = "caption.update"
+	TypeSessionError      MessageType = "session.error"
+	TypeMemoryStatus      MessageType = "memory.status"
+	TypeMemoryProposal    MessageType = "memory.proposal"
+	TypeMemoryInvalidated MessageType = "memory.invalidated"
 )
 
 // ClientKind identifies the connecting client surface.
@@ -262,10 +266,12 @@ const (
 type CardActionKind string
 
 const (
-	CardActionDisplayed CardActionKind = "displayed"
-	CardActionSelected  CardActionKind = "selected"
-	CardActionDismissed CardActionKind = "dismissed"
-	CardActionAskUpdate CardActionKind = "ask_update"
+	CardActionDisplayed    CardActionKind = "displayed"
+	CardActionSelected     CardActionKind = "selected"
+	CardActionDismissed    CardActionKind = "dismissed"
+	CardActionAskUpdate    CardActionKind = "ask_update"
+	CardActionCancelMemory CardActionKind = "cancel_memory"
+	CardActionRetryMemory  CardActionKind = "retry_memory"
 )
 
 // PresenceState represents client activity/presence for delayed-reply gating.
@@ -772,6 +778,11 @@ const CapabilityRecall = "recall"
 // caption.update and assistant/hub answer.source frames.
 const CapabilityDirectAnswers = "direct_answers"
 
+// CapabilityMemory is the session capability that enables Voice Mode personal
+// memory envelopes (memory.status, memory.proposal, memory.invalidated, and
+// memory card actions) under SubprotocolV1Ext.
+const CapabilityMemory = "memory"
+
 // DirectOutcomeKind classifies a non-dispatch assistant caption outcome.
 type DirectOutcomeKind string
 
@@ -1121,17 +1132,18 @@ func (m PlaybackAckMessage) Validate() error {
 	return nil
 }
 
-// CardActionMessage reports UI state changes on a reply card or triggers a
-// server-held answer action (ask_update).
+// CardActionMessage reports UI state changes on a reply card, triggers a
+// server-held answer action (ask_update), or acts on a memory card.
 // Displaying a card is strictly separate from playback completion.
 // For ask_update, the client sends only action_id (never message_id or any
 // destination); the Hub resolves the destination from its own AnswerRecord.
 type CardActionMessage struct {
-	V         int            `json:"v"`
-	Type      MessageType    `json:"type"`
-	Epoch     uint64         `json:"epoch"`
-	MessageID string         `json:"message_id,omitempty"`
-	Action    CardActionKind `json:"action"`
+	V          int            `json:"v"`
+	Type       MessageType    `json:"type"`
+	Epoch      uint64         `json:"epoch"`
+	MessageID  string         `json:"message_id,omitempty"`
+	ProposalID string         `json:"proposal_id,omitempty"`
+	Action     CardActionKind `json:"action"`
 	// AttemptID is an opaque client-generated token correlating a
 	// card.action("selected") attempt to its outcome frames. Sent only when
 	// play_retry_v1 was negotiated.
@@ -1161,6 +1173,9 @@ func (m CardActionMessage) Validate() error {
 		if m.ActionID != "" {
 			return fmt.Errorf("action_id is not allowed for card action %q", m.Action)
 		}
+		if m.ProposalID != "" {
+			return errors.New("proposal_id is only valid for cancel_memory card action")
+		}
 	case CardActionAskUpdate:
 		if m.ActionID == "" {
 			return errors.New("action_id is required for ask_update")
@@ -1170,6 +1185,27 @@ func (m CardActionMessage) Validate() error {
 		}
 		if m.MessageID != "" {
 			return errors.New("message_id is not allowed for ask_update")
+		}
+		if m.ProposalID != "" {
+			return errors.New("proposal_id is only valid for cancel_memory card action")
+		}
+	case CardActionCancelMemory:
+		if m.ProposalID == "" {
+			return errors.New("proposal_id is required for cancel_memory")
+		}
+		if len(m.ProposalID) > MaxIdentifierLen {
+			return fmt.Errorf("proposal_id exceeds max length %d", MaxIdentifierLen)
+		}
+		if m.MessageID != "" {
+			return errors.New("message_id must be empty for cancel_memory")
+		}
+		if m.ActionID != "" {
+			return fmt.Errorf("action_id is not allowed for card action %q", m.Action)
+		}
+	case CardActionRetryMemory:
+		if m.MessageID != "" || m.ProposalID != "" || m.ActionID != "" {
+			return errors.New("message_id, proposal_id, and action_id must be empty for retry_memory")
+		}
 		}
 	default:
 		return fmt.Errorf("invalid card action %q", m.Action)
@@ -1835,6 +1871,175 @@ func validateHeader(v int, got, want MessageType) error {
 	}
 	if got != want {
 		return fmt.Errorf("message type %q does not match %q", got, want)
+	}
+	return nil
+}
+
+// MemoryStatusMessage reports the current personal memory state for the
+// session epoch (emitted immediately after session.ready and after re-hydration
+// or invalidation when the "memory" capability is negotiated).
+type MemoryStatusMessage struct {
+	V                   int                `json:"v"`
+	Type                MessageType        `json:"type"`
+	Epoch               uint64             `json:"epoch"`
+	State               memory.MemoryState `json:"state"`
+	MemoryVersion       int64              `json:"memory_version"`
+	LoadedCount         int                `json:"loaded_count"`
+	SavedCount          int                `json:"saved_count"`
+	InvalidatedEntryIDs []string           `json:"invalidated_entry_ids,omitempty"`
+}
+
+func (m MemoryStatusMessage) MessageType() MessageType { return TypeMemoryStatus }
+func (m MemoryStatusMessage) Version() int             { return m.V }
+
+func (m MemoryStatusMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeMemoryStatus); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	if !m.State.Valid() {
+		return fmt.Errorf("invalid memory state %q", m.State)
+	}
+	if m.MemoryVersion < 0 {
+		return errors.New("memory_version must be >= 0")
+	}
+	if m.LoadedCount < 0 {
+		return errors.New("loaded_count must be >= 0")
+	}
+	if m.SavedCount < 0 {
+		return errors.New("saved_count must be >= 0")
+	}
+	if len(m.InvalidatedEntryIDs) > MaxCursorIDs {
+		return fmt.Errorf("invalidated_entry_ids exceeds max count %d", MaxCursorIDs)
+	}
+	for i, id := range m.InvalidatedEntryIDs {
+		if id == "" || len(id) > MaxIdentifierLen {
+			return fmt.Errorf("invalidated_entry_ids[%d] must be non-empty and <= %d bytes", i, MaxIdentifierLen)
+		}
+	}
+	return nil
+}
+
+// MemoryProposalMessage delivers a server-held confirmation preview card for a
+// voice-initiated propose_memory tool call. Zero DB writes occur until the user
+// explicitly confirms via POST /api/v1/voice/memory.
+type MemoryProposalMessage struct {
+	V                     int         `json:"v"`
+	Type                  MessageType `json:"type"`
+	Epoch                 uint64      `json:"epoch"`
+	UtteranceID           string      `json:"utterance_id"`
+	ProposalID            string      `json:"proposal_id"`
+	ProposalMemoryVersion int64       `json:"proposal_memory_version"`
+	Kind                  string      `json:"kind"`
+	Key                   string      `json:"key"`
+	Value                 string      `json:"value"`
+	DisplayText           string      `json:"display_text"`
+	Scope                 string      `json:"scope"`
+	ProjectID             string      `json:"project_id,omitempty"`
+	ProjectLabel          string      `json:"project_label,omitempty"`
+	AtLimit               bool        `json:"at_limit"`
+	ConflictExistingID    string      `json:"conflict_existing_id,omitempty"`
+}
+
+func (m MemoryProposalMessage) MessageType() MessageType { return TypeMemoryProposal }
+func (m MemoryProposalMessage) Version() int             { return m.V }
+
+func (m MemoryProposalMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeMemoryProposal); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	if m.UtteranceID == "" || len(m.UtteranceID) > MaxIdentifierLen {
+		return fmt.Errorf("utterance_id must be non-empty and <= %d bytes", MaxIdentifierLen)
+	}
+	if m.ProposalID == "" || len(m.ProposalID) > MaxIdentifierLen {
+		return fmt.Errorf("proposal_id must be non-empty and <= %d bytes", MaxIdentifierLen)
+	}
+	if m.ProposalMemoryVersion < 0 {
+		return errors.New("proposal_memory_version must be >= 0")
+	}
+	switch m.Kind {
+	case "alias", "preference", "fact":
+	default:
+		return fmt.Errorf("invalid memory proposal kind %q", m.Kind)
+	}
+	if m.Key == "" || m.Value == "" || m.DisplayText == "" {
+		return errors.New("key, value, and display_text are required")
+	}
+	switch m.Scope {
+	case "global":
+		if m.ProjectID != "" {
+			return errors.New("project_id must be empty when scope is global")
+		}
+	case "project":
+		if m.ProjectID == "" || len(m.ProjectID) > MaxIdentifierLen {
+			return fmt.Errorf("project_id must be non-empty and <= %d bytes when scope is project", MaxIdentifierLen)
+		}
+	default:
+		return fmt.Errorf("invalid memory proposal scope %q", m.Scope)
+	}
+	if len(m.ConflictExistingID) > MaxIdentifierLen {
+		return fmt.Errorf("conflict_existing_id exceeds max length %d", MaxIdentifierLen)
+	}
+	return nil
+}
+
+// MemoryInvalidatedReason classifies why active memory context was invalidated.
+type MemoryInvalidatedReason string
+
+const (
+	MemoryInvalidatedUpdated       MemoryInvalidatedReason = "updated"
+	MemoryInvalidatedForgotten     MemoryInvalidatedReason = "forgotten"
+	MemoryInvalidatedPaused        MemoryInvalidatedReason = "paused"
+	MemoryInvalidatedCleared       MemoryInvalidatedReason = "cleared"
+	MemoryInvalidatedAccessChanged MemoryInvalidatedReason = "access_changed"
+)
+
+// MemoryInvalidatedMessage notifies the client that saved memory or project
+// access changed, discarding any stale in-flight turn or invalidating visible
+// memory chips.
+type MemoryInvalidatedMessage struct {
+	V                   int                     `json:"v"`
+	Type                MessageType             `json:"type"`
+	Epoch               uint64                  `json:"epoch"`
+	UtteranceID         string                  `json:"utterance_id,omitempty"`
+	MemoryVersion       int64                   `json:"memory_version"`
+	InvalidatedEntryIDs []string                `json:"invalidated_entry_ids,omitempty"`
+	Reason              MemoryInvalidatedReason `json:"reason"`
+}
+
+func (m MemoryInvalidatedMessage) MessageType() MessageType { return TypeMemoryInvalidated }
+func (m MemoryInvalidatedMessage) Version() int             { return m.V }
+
+func (m MemoryInvalidatedMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeMemoryInvalidated); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	if len(m.UtteranceID) > MaxIdentifierLen {
+		return fmt.Errorf("utterance_id exceeds max length %d", MaxIdentifierLen)
+	}
+	if m.MemoryVersion < 0 {
+		return errors.New("memory_version must be >= 0")
+	}
+	if len(m.InvalidatedEntryIDs) > MaxCursorIDs {
+		return fmt.Errorf("invalidated_entry_ids exceeds max count %d", MaxCursorIDs)
+	}
+	for i, id := range m.InvalidatedEntryIDs {
+		if id == "" || len(id) > MaxIdentifierLen {
+			return fmt.Errorf("invalidated_entry_ids[%d] must be non-empty and <= %d bytes", i, MaxIdentifierLen)
+		}
+	}
+	switch m.Reason {
+	case MemoryInvalidatedUpdated, MemoryInvalidatedForgotten, MemoryInvalidatedPaused, MemoryInvalidatedCleared, MemoryInvalidatedAccessChanged:
+	default:
+		return fmt.Errorf("invalid memory invalidated reason %q", m.Reason)
 	}
 	return nil
 }

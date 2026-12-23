@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "type": "memory.status",
+  "epoch": 1,
+  "state": "active",
+  "memory_version": 3,
+  "loaded_count": 2,
+  "saved_count": 4
+}

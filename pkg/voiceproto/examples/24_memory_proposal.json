@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "type": "memory.proposal",
+  "epoch": 1,
+  "utterance_id": "utt_01",
+  "proposal_id": "prop_01",
+  "proposal_memory_version": 3,
+  "kind": "alias",
+  "key": "release team",
+  "value": "Atlas",
+  "display_text": "By release team I mean Atlas",
+  "scope": "global",
+  "at_limit": false
+}
