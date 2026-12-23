@@ -480,8 +480,10 @@ func splitOnWordAnd(s string) []string {
 }
 
 // maxInventedContentTokensPerClause bounds how many non-source, non-whitelist
-// content tokens may appear in a single bound claim clause.
-const maxInventedContentTokensPerClause = 1
+// content tokens may appear in a single bound claim clause. Set to 0 so single
+// fabricated qualifiers (for example "on staging", "for production", "twice")
+// fail closed.
+const maxInventedContentTokensPerClause = 0
 
 // claimConnectiveVerbs are common neutral reporting verbs and discourse
 // connectives permitted when paraphrasing an attributed reply without adding
@@ -491,6 +493,8 @@ var claimConnectiveVerbs = map[string]bool{
 	"reported": true, "noted": true, "mentioned": true, "answered": true,
 	"replied": true, "recommended": true, "suggested": true, "wants": true,
 	"needs": true, "also": true, "then": true, "next": true, "finally": true,
+	"gets": true, "got": true, "since": true, "because": true, "using": true,
+	"use": true, "uses": true,
 }
 
 func verifyBoundClaim(

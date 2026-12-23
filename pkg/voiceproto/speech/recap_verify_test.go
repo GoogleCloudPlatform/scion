@@ -347,4 +347,45 @@ func TestVerifyCatchupRecapTranscript_InventedContentModalsAndCrossGroupBleedRej
 			}
 		}
 	})
+
+	t.Run("single fabricated content qualifier rejected while glue-only paraphrase passes", func(t *testing.T) {
+		buildReq := CatchupRecapRequest{
+			Groups: []CatchupRecapGroup{{
+				Sender:  "planner",
+				Project: "core",
+				Items: []CatchupRecapItem{
+					{MessageID: "m1", Body: "The build passed."},
+					{MessageID: "m2", Body: "Tests failed."},
+				},
+			}},
+		}
+		for _, bad := range []string{
+			"Planner said the build passed on staging, tests failed.",
+			"Planner said the build passed twice, tests failed.",
+		} {
+			if got := VerifyCatchupRecapTranscript(buildReq, bad); got != VerifyMismatch {
+				t.Fatalf("expected VerifyMismatch for single fabricated qualifier %q, got %q", bad, got)
+			}
+		}
+
+		deployReq := CatchupRecapRequest{
+			Groups: []CatchupRecapGroup{{
+				Sender:  "planner",
+				Project: "core",
+				Items: []CatchupRecapItem{
+					{MessageID: "m1", Body: "The deploy is ready."},
+					{MessageID: "m2", Body: "Tests failed."},
+				},
+			}},
+		}
+		if got := VerifyCatchupRecapTranscript(deployReq, "Planner said the deploy is ready for production, tests failed."); got != VerifyMismatch {
+			t.Fatalf("expected VerifyMismatch for fabricated 'production' qualifier, got %q", got)
+		}
+
+		// Glue-only paraphrase positive control passes alongside natural garden positive control.
+		gardenReq := gardenRecapRequest()
+		if got := VerifyCatchupRecapTranscript(gardenReq, "The garden planner noted the window gets basil, the patio gets mint, and the border gets thyme."); got != VerifyOK {
+			t.Fatalf("expected VerifyOK for glue-only paraphrase positive control, got %q", got)
+		}
+	})
 }
