@@ -896,6 +896,20 @@ export function voiceAutoTurnDetectionEnabled(): boolean {
 }
 
 /**
+ * Voice debug transcript log (hub.voice_debug_transcript, ptone/scion#12597):
+ * gates the opt-in per-user Voice debug transcript controls on /voice and the
+ * read-only privacy statement section on /profile/voice. Presentation only:
+ * the hub enforces both `hub.voice_mode` and `hub.voice_debug_transcript` on
+ * `/api/v1/voice/debug-transcripts/*` (404 while off). Default OFF.
+ */
+export const VOICE_DEBUG_TRANSCRIPT_FLAG = 'hub.voice_debug_transcript';
+
+/** Whether the opt-in Voice debug transcript UI is enabled in this session. */
+export function voiceDebugTranscriptEnabled(): boolean {
+  return isFeatureEnabled(VOICE_DEBUG_TRANSCRIPT_FLAG);
+}
+
+/**
  * Voice Mode (hub.voice_mode, ptone/scion#12200): gates the push-to-talk
  * Voice view (/voice) and header mode switcher entry. Presentation only:
  * the hub enforces `hub.voice_mode` on GET /api/v1/voice/ws and on

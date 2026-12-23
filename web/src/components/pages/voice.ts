@@ -57,6 +57,10 @@ import type {
   ReplyCardMessage,
 } from '../../client/voice-protocol.js';
 import { formatSourceExactTime, formatSourceTime } from '../../client/voice-time.js';
+import {
+  FEATURE_FLAGS_CHANGED_EVENT,
+  voiceDebugTranscriptEnabled,
+} from '../../utils/feature-flags.js';
 import { formatInstant } from '../../utils/time.js';
 
 /** Content-free local readback: integer counters and sanitized diagnostics only (deviceLabel excluded). */
@@ -159,6 +163,26 @@ export class ScionPageVoice extends LitElement {
 
   private copyFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
   private lastPageUserId: string | null | undefined = undefined;
+
+  @state()
+  private debugTranscriptEnabled = voiceDebugTranscriptEnabled();
+
+  @state()
+  private debugTranscriptPanelLoaded = false;
+
+  private readonly onFeatureFlagsChanged = (): void => {
+    this.debugTranscriptEnabled = voiceDebugTranscriptEnabled();
+    if (this.debugTranscriptEnabled) {
+      this.ensureDebugTranscriptPanelLoaded();
+    }
+  };
+
+  private ensureDebugTranscriptPanelLoaded(): void {
+    if (this.debugTranscriptPanelLoaded) return;
+    void import('../voice/voice-debug-transcript-panel.js').then(() => {
+      this.debugTranscriptPanelLoaded = true;
+    });
+  }
 
   /** Utterances already announced; seeded on mount so restored answers stay silent. */
   private announcedAnswers = new Map<string, string>();
@@ -784,6 +808,11 @@ export class ScionPageVoice extends LitElement {
       diagnostics: ctrl.diagnosticsSnapshot,
     });
     window.__scionVoiceStats = this.statsFn;
+    window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFeatureFlagsChanged);
+    this.debugTranscriptEnabled = voiceDebugTranscriptEnabled();
+    if (this.debugTranscriptEnabled) {
+      this.ensureDebugTranscriptPanelLoaded();
+    }
   }
 
   override willUpdate(changed: PropertyValues<this>): void {
@@ -803,6 +832,7 @@ export class ScionPageVoice extends LitElement {
       clearTimeout(this.copyFeedbackTimer);
       this.copyFeedbackTimer = null;
     }
+    window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFeatureFlagsChanged);
     this.unsubscribe?.();
     this.unsubscribe = null;
     // A newer page may already have replaced the hook; only remove our own.
@@ -1784,7 +1814,6 @@ export class ScionPageVoice extends LitElement {
             Use the microphone button in the top toolbar to talk from any view. Voice connects
             automatically when you activate the microphone.
           </p>
-
           ${failedAttempt
             ? html`
                 <div
@@ -1843,6 +1872,14 @@ export class ScionPageVoice extends LitElement {
           >
             ${this.diagLiveText}
           </div>
+          ${this.debugTranscriptEnabled && this.debugTranscriptPanelLoaded
+            ? html`
+                <scion-voice-debug-transcript-panel
+                  .voiceController=${this.activeController()}
+                  .voiceState=${this.voiceState}
+                ></scion-voice-debug-transcript-panel>
+              `
+            : nothing}
         </section>
 
         ${error

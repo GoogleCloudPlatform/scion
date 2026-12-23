@@ -2118,6 +2118,7 @@ export class VoiceController {
     this.playbackActive = false;
 
     if (reason === 'account_teardown') {
+      notifyVoiceAccountTeardownListeners();
       this.hydrationToken++;
       this.historyHydrationToken++;
       this.providerHydrationToken++;
@@ -3357,3 +3358,23 @@ export function teardownVoiceController(reason: VoiceTeardownReason): void {
 }
 
 registerVoiceTeardownHandler(teardownVoiceController);
+
+const accountTeardownListeners = new Set<() => void>();
+
+/** Registers a listener invoked synchronously during VoiceController account teardown. */
+export function onVoiceAccountTeardown(listener: () => void): () => void {
+  accountTeardownListeners.add(listener);
+  return () => {
+    accountTeardownListeners.delete(listener);
+  };
+}
+
+function notifyVoiceAccountTeardownListeners(): void {
+  for (const listener of accountTeardownListeners) {
+    try {
+      listener();
+    } catch {
+      // Ignore teardown listener failures so remaining cleanup still runs.
+    }
+  }
+}

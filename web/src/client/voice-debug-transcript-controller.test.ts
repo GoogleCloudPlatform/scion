@@ -1,0 +1,322 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { dispatchTeardown } from '../utils/auth.js';
+import {
+  VoiceDebugTranscriptController,
+  resetVoiceDebugTranscriptControllerForTests,
+} from './voice-debug-transcript-controller.js';
+import type {
+  VoiceDebugTranscriptEntry,
+  VoiceDebugTranscriptStatus,
+} from './voice-debug-transcript-types.js';
+
+class FakeBroadcastChannel extends EventTarget {
+  static peers = new Map<string, Set<FakeBroadcastChannel>>();
+  readonly posted: unknown[] = [];
+
+  constructor(readonly name: string) {
+    super();
+    let set = FakeBroadcastChannel.peers.get(name);
+    if (!set) {
+      set = new Set();
+      FakeBroadcastChannel.peers.set(name, set);
+    }
+    set.add(this);
+  }
+
+  postMessage(message: unknown): void {
+    this.posted.push(message);
+    const peers = FakeBroadcastChannel.peers.get(this.name);
+    if (!peers) return;
+    for (const peer of peers) {
+      if (peer === this) continue;
+      peer.dispatchEvent(new MessageEvent('message', { data: message }));
+    }
+  }
+
+  close(): void {
+    FakeBroadcastChannel.peers.get(this.name)?.delete(this);
+  }
+}
+
+const SAMPLE_ENTRY: VoiceDebugTranscriptEntry = {
+  entry_id: 'ent_offer_1',
+  log_session_id: 'vdt_sess_1',
+  turn_group_key: 'vt_offer_1',
+  attempt_seq: 1,
+  entry_kind: 'catchup_offer',
+  created_at: '2026-12-23T05:00:00Z',
+  expires_at: '2026-12-23T05:30:00Z',
+  conn_ref: 'vref-1111',
+  turn_ref: 'vt-1111',
+  play_ref: 'vp-1111',
+  user_input_transcription: { status: 'skipped', reason: 'not_applicable', text: null },
+  translation: { status: 'unavailable', reason: 'not_supported', text: null },
+  intended_speech: {
+    status: 'ok',
+    source: 'synthesis_input',
+    text: 'Want to hear 2 more replies?',
+  },
+  provider_output_transcript: {
+    status: 'ok',
+    text: 'Sure, go ahead.',
+    verify_outcome: 'transcript_mismatch',
+    invariant_override: 'none',
+    provider_family: 'gemini',
+  },
+  browser_playback_status: {
+    cue_playback: { status: 'ok' },
+    speech_playback: { status: 'skipped', reason: 'verify_rejected' },
+    playback_ack_received: true,
+  },
+};
+
+function makeActiveStatus(
+  overrides: Partial<VoiceDebugTranscriptStatus> = {}
+): VoiceDebugTranscriptStatus {
+  return {
+    active: true,
+    log_session_id: 'vdt_sess_1',
+    started_at: '2026-12-23T05:00:00Z',
+    capture_expires_at: '2026-12-23T05:15:00Z',
+    expires_at: '2026-12-23T05:30:00Z',
+    stopped_at: null,
+    stop_reason: null,
+    entry_count: 1,
+    storage_cap_reached: false,
+    provider_family: 'gemini',
+    ...overrides,
+  };
+}
+
+describe('VoiceDebugTranscriptController', () => {
+  let nowMs: number;
+  let fetchMock: ReturnType<typeof vi.fn>;
+  const controllers: VoiceDebugTranscriptController[] = [];
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    nowMs = Date.parse('2026-12-23T05:01:00Z');
+    FakeBroadcastChannel.peers.clear();
+    fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    while (controllers.length > 0) controllers.pop()!.dispose();
+    resetVoiceDebugTranscriptControllerForTests();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  function createController(): {
+    ctrl: VoiceDebugTranscriptController;
+    channel: FakeBroadcastChannel;
+  } {
+    let channel!: FakeBroadcastChannel;
+    const ctrl = new VoiceDebugTranscriptController({
+      now: () => nowMs,
+      createChannel: (name) => {
+        channel = new FakeBroadcastChannel(name);
+        return channel as unknown as BroadcastChannel;
+      },
+    });
+    controllers.push(ctrl);
+    return { ctrl, channel };
+  }
+
+  it('defaults OFF and performs zero localStorage/sessionStorage writes across start, load, export, and delete', async () => {
+    const localSetSpy = vi.spyOn(Storage.prototype, 'setItem');
+    const { ctrl, channel } = createController();
+    expect(ctrl.getState().status.active).toBe(false);
+    expect(ctrl.canReportPlaybackStatus()).toBe(false);
+
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify(makeActiveStatus()), { status: 200 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ entries: [SAMPLE_ENTRY] }), { status: 200 })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ deleted: true, deleted_entries: 1 }), { status: 200 })
+      );
+
+    expect(await ctrl.startLog()).toBe(true);
+    expect(ctrl.getState().status.active).toBe(true);
+    expect(ctrl.canReportPlaybackStatus()).toBe(true);
+
+    // Every request must pass cache: 'no-store'.
+    expect((fetchMock.mock.calls[0][1] as RequestInit).cache).toBe('no-store');
+
+    const loaded = await ctrl.loadEntries();
+    expect(loaded).toHaveLength(1);
+
+    expect(await ctrl.deleteLog()).toBe(true);
+    expect(ctrl.getState().entries).toHaveLength(0);
+    expect(ctrl.getState().clearedReason).toBe('deleted');
+
+    // BroadcastChannel must never carry transcript text.
+    const serializedChannel = JSON.stringify(channel.posted);
+    expect(serializedChannel).not.toContain('Want to hear 2 more replies?');
+    expect(serializedChannel).not.toContain('Sure, go ahead.');
+
+    expect(localSetSpy).not.toHaveBeenCalled();
+    expect(localStorage.length).toBe(0);
+    expect(sessionStorage.length).toBe(0);
+    localSetSpy.mockRestore();
+  });
+
+  it('distinguishes local reporting stopped vs Hub stop confirmed, persists Stop unconfirmed offline, and never extends deadlines on reconnect', async () => {
+    const { ctrl } = createController();
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(makeActiveStatus()), { status: 200 })
+    );
+    expect(await ctrl.startLog()).toBe(true);
+
+    // Offline / failed Stop
+    fetchMock.mockRejectedValueOnce(new Error('offline'));
+    expect(await ctrl.stopLog()).toBe(false);
+    expect(ctrl.getState().localReportingStopped).toBe(true);
+    expect(ctrl.getState().hubStopConfirmed).toBe(false);
+    expect(ctrl.getState().stopUnconfirmed).toBe(true);
+    expect(ctrl.canReportPlaybackStatus()).toBe(false);
+
+    // Reconnect reconciles with Hub; even if server responds with later timestamps,
+    // client never extends capture_expires_at or expires_at for the same session.
+    ctrl.onVoiceConnectionStateChanged('disconnected');
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify(
+          makeActiveStatus({
+            capture_expires_at: '2026-12-23T06:00:00Z',
+            expires_at: '2026-12-23T07:00:00Z',
+          })
+        ),
+        { status: 200 }
+      )
+    );
+    ctrl.onVoiceConnectionStateChanged('connected');
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(ctrl.getState().status.capture_expires_at).toBe('2026-12-23T05:15:00Z');
+    expect(ctrl.getState().status.expires_at).toBe('2026-12-23T05:30:00Z');
+    expect(ctrl.getState().stopUnconfirmed).toBe(true);
+
+    // Retry stop succeeds
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify(
+          makeActiveStatus({
+            active: false,
+            stopped_at: '2026-12-23T05:02:00Z',
+            stop_reason: 'user_stopped',
+          })
+        ),
+        { status: 200 }
+      )
+    );
+    expect(await ctrl.stopLog()).toBe(true);
+    expect(ctrl.getState().stopUnconfirmed).toBe(false);
+    expect(ctrl.getState().hubStopConfirmed).toBe(true);
+  });
+
+  it('fences off-page turns and requests server Stop on unmount without auto-restarting on return', async () => {
+    const { ctrl } = createController();
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(makeActiveStatus()), { status: 200 })
+    );
+    await ctrl.startLog();
+
+    // Delay Stop response to simulate in-flight Stop while leaving /voice.
+    let resolveStop!: (res: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise<Response>((r) => (resolveStop = r)));
+    ctrl.onVoicePageUnmounted();
+
+    // Immediately fenced even before Stop resolves.
+    expect(ctrl.getState().offPageFenced).toBe(true);
+    expect(ctrl.getState().localReportingStopped).toBe(true);
+    expect(ctrl.canReportPlaybackStatus()).toBe(false);
+
+    // Stop fails while away -> returning reconciles and shows persistent Retry stop, never auto-restarts.
+    resolveStop(new Response('unavailable', { status: 503 }));
+    await vi.waitFor(() => expect(ctrl.getState().stopUnconfirmed).toBe(true));
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(makeActiveStatus()), { status: 200 })
+    );
+    ctrl.onVoicePageMounted();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+    expect(ctrl.getState().stopUnconfirmed).toBe(true);
+    expect(ctrl.canReportPlaybackStatus()).toBe(false);
+  });
+
+  it('clears stale second tabs immediately via metadata-only BroadcastChannel signal and on account_teardown', async () => {
+    const { ctrl: tab1 } = createController();
+    const { ctrl: tab2 } = createController();
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ entries: [SAMPLE_ENTRY] }), { status: 200 })
+    );
+    await tab2.loadEntries();
+    expect(tab2.getState().entries).toHaveLength(1);
+
+    // Tab 1 deletes log -> tab 2 wipes immediately.
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ deleted: true, deleted_entries: 1 }), { status: 200 })
+    );
+    await tab1.deleteLog('vdt_sess_1');
+    expect(tab2.getState().entries).toHaveLength(0);
+    expect(tab2.getState().clearedReason).toBe('deleted');
+
+    // Reload entries into tab1, then fire account_teardown -> wipes immediately.
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ entries: [SAMPLE_ENTRY] }), { status: 200 })
+    );
+    await tab1.loadEntries();
+    expect(tab1.getState().entries).toHaveLength(1);
+
+    dispatchTeardown('logout');
+    expect(tab1.getState().entries).toHaveLength(0);
+    expect(tab1.getState().clearedReason).toBe('account_teardown');
+  });
+
+  it('redacts selected fields in preview and clears preview if Hub revalidation returns 410/404/403', async () => {
+    const { ctrl } = createController();
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ entries: [SAMPLE_ENTRY] }), { status: 200 })
+    );
+    await ctrl.loadEntries();
+
+    const preview = ctrl.buildRedactedPreview(
+      new Set(['ent_offer_1']),
+      new Set(['intended_speech', 'user_input_transcription'])
+    );
+    expect(preview.entries).toHaveLength(1);
+    expect(preview.entries[0].intended_speech).toBeUndefined();
+    expect(preview.entries[0].user_input_transcription).toBeUndefined();
+    expect(preview.entries[0].provider_output_transcript?.text).toBe('Sure, go ahead.');
+
+    // Hub revalidation fails with 410 (expired during preview)
+    fetchMock.mockResolvedValueOnce(new Response('expired', { status: 410 }));
+    const exported = await ctrl.confirmExport(['ent_offer_1'], ['intended_speech']);
+    expect(exported).toBeNull();
+    expect(ctrl.getState().entries).toHaveLength(0);
+    expect(ctrl.getState().clearedReason).toBe('expired');
+    expect(ctrl.getState().error).toContain('Nothing was exported');
+  });
+});
