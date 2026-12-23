@@ -69,6 +69,8 @@ export interface VoiceDraftRecord {
   readonly expiresAt?: string;
   readonly actions: readonly DraftActionKind[];
   readonly token: string;
+  /** Per-revision token retained only while sending so Cancel stays available without restoring send authority. */
+  readonly cancelToken?: string | undefined;
   readonly requestId: string;
   readonly messageId?: string;
   readonly failureCode?: DraftFailureCode;

@@ -1753,4 +1753,115 @@ describe('<scion-page-voice>', () => {
       expect(root2.querySelector('[data-draft-item-id="dr_chunk_dismiss"]')).toBeNull()
     );
   });
+
+  it('wires Send from <scion-voice-draft-card> to draft.action(send), enforces single-flight, and settles on exact tool.result', async () => {
+    const { el, controller, sockets } = await mountPage();
+    const connectPromise = controller.connect();
+    await vi.waitFor(() => expect(sockets.length).toBeGreaterThan(0));
+    sockets[0].onopen?.(new Event('open'));
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_send_wire',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+        draft: true,
+      })
+    );
+    await connectPromise;
+
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'draft.update',
+        epoch: 1,
+        draft_id: 'dr_page_send',
+        revision: 1,
+        seq: 1,
+        state: 'draft',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'Deploy v3',
+        actions: ['send', 'edit', 'cancel'],
+        token: 'tok_page_send',
+        request_id: '',
+      })
+    );
+
+    const root = el.shadowRoot!;
+    await vi.waitFor(() => expect(root.querySelector('scion-voice-draft-card')).not.toBeNull());
+    const card = root.querySelector('scion-voice-draft-card')!;
+    await card.updateComplete;
+
+    const sendBtn = card.shadowRoot!.querySelector<HTMLButtonElement>('[data-draft-send]')!;
+    expect(sendBtn).not.toBeNull();
+    sendBtn.click();
+    sendBtn.click(); // double-tap must emit only one wire frame
+    await card.updateComplete;
+
+    const sentActions = sockets[0].sent
+      .filter((m): m is string => typeof m === 'string')
+      .map(
+        (s) =>
+          JSON.parse(s) as { type: string; action?: string; token?: string; action_id?: string }
+      )
+      .filter((m) => m.type === 'draft.action');
+    expect(sentActions).toHaveLength(1);
+    expect(sentActions[0]).toMatchObject({
+      type: 'draft.action',
+      action: 'send',
+      token: 'tok_page_send',
+    });
+
+    // Non-terminal sending(ok) captures request_id without settling.
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'draft.update',
+        epoch: 1,
+        draft_id: 'dr_page_send',
+        revision: 1,
+        seq: 2,
+        state: 'sending',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'Deploy v3',
+        actions: [],
+        token: '',
+        request_id: 'req_page_send',
+        last_action: { action_id: sentActions[0].action_id, outcome: 'ok' },
+      })
+    );
+    await el.updateComplete;
+    await card.updateComplete;
+    expect(
+      card.shadowRoot!.querySelector('[data-draft-card]')?.getAttribute('data-draft-state')
+    ).toBe('sending');
+
+    // Exact tool.result settles the card to accepted.
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_page_send',
+        action_id: sentActions[0].action_id,
+        outcome: 'accepted',
+        message_id: 'msg_page_send',
+      })
+    );
+    await el.updateComplete;
+    await card.updateComplete;
+    expect(
+      card.shadowRoot!.querySelector('[data-draft-card]')?.getAttribute('data-draft-state')
+    ).toBe('accepted');
+    expect(card.shadowRoot!.querySelector('[data-draft-heading]')?.textContent).toContain(
+      'Sent to Build · Atlas'
+    );
+  });
 });

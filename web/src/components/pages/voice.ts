@@ -1982,6 +1982,9 @@ export class ScionPageVoice extends LitElement {
           ? html`
               <scion-voice-draft-card
                 .draft=${item.draft}
+                @voice-draft-send=${(e: CustomEvent<DraftActionDetail>): void => {
+                  ctrl.sendDraft(e.detail.draftId);
+                }}
                 @voice-draft-cancel=${(e: CustomEvent<DraftActionDetail>): void => {
                   ctrl.cancelDraft(e.detail.draftId);
                 }}

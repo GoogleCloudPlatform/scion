@@ -19,7 +19,7 @@
  *
  * Loaded dynamically from <scion-page-voice> on first draft so assets/main.js
  * never grows. Displays exact destination, project, and message body from Hub
- * draft.update snapshots with Cancel, Check status, and Dismiss controls.
+ * draft.update snapshots with Send, Cancel, Check status, and Dismiss controls.
  */
 
 import { LitElement, html, css, nothing, type PropertyValues, type TemplateResult } from 'lit';
@@ -57,6 +57,7 @@ export class ScionVoiceDraftCard extends LitElement {
   private alertAnnouncement = '';
 
   private slowTimer: ReturnType<typeof setTimeout> | null = null;
+  private userInitiatedSend = false;
   private userInitiatedCancel = false;
   private focusWasInsideBeforeUpdate = false;
 
@@ -173,6 +174,12 @@ export class ScionVoiceDraftCard extends LitElement {
       cursor: not-allowed;
     }
 
+    .action-btn--primary {
+      background: var(--scion-primary);
+      border-color: var(--scion-primary);
+      color: var(--scion-primary-text);
+    }
+
     .draft-helper {
       margin: 0;
       font-size: 0.8125rem;
@@ -283,9 +290,11 @@ export class ScionVoiceDraftCard extends LitElement {
     const prev = changed.get('draft');
     const next = this.draft;
 
-    // Never steal focus on initial arrival; never move focus on Hub-initiated cancel/supersede/withdraw.
+    // Never steal focus on initial arrival; never move focus on Hub-initiated cancel/supersede/withdraw
+    // or disconnect/timeout transitions.
     const focusInside = this.focusWasInsideBeforeUpdate || this.isFocusInsideCard();
     if (next.inlineRejection && prev?.inlineRejection !== next.inlineRejection) {
+      this.userInitiatedSend = false;
       this.userInitiatedCancel = false;
       if (focusInside) {
         this.focusSelector('[data-draft-rejection]');
@@ -293,21 +302,40 @@ export class ScionVoiceDraftCard extends LitElement {
       return;
     }
 
-    if (prev && prev.state !== next.state && isTerminalState(next.state)) {
-      if (next.state === 'canceled') {
-        const isUserCancel =
-          this.userInitiatedCancel ||
-          next.cancelReason === 'user' ||
-          Object.values(prev.pendingActions).some((a) => a.action === 'cancel');
+    if (prev && prev.state !== next.state) {
+      if (next.state === 'delivery_unconfirmed') {
+        this.userInitiatedSend = false;
         this.userInitiatedCancel = false;
-        if (focusInside && isUserCancel) {
-          this.focusSelector('[data-draft-container]');
-        }
         return;
       }
-      this.userInitiatedCancel = false;
-      if (focusInside) {
-        this.focusSelector('[data-draft-container]');
+      if (isTerminalState(next.state)) {
+        if (next.state === 'canceled') {
+          const isUserCancel =
+            this.userInitiatedCancel ||
+            next.cancelReason === 'user' ||
+            Object.values(prev.pendingActions).some((a) => a.action === 'cancel');
+          this.userInitiatedSend = false;
+          this.userInitiatedCancel = false;
+          if (focusInside && isUserCancel) {
+            this.focusSelector('[data-draft-container]');
+          }
+          return;
+        }
+        if (next.state === 'accepted' || next.state === 'failed') {
+          const isUserSendOrCheck =
+            this.userInitiatedSend ||
+            Object.values(prev.pendingActions).some(
+              (a) => a.action === 'send' || a.action === 'check_status'
+            );
+          this.userInitiatedSend = false;
+          this.userInitiatedCancel = false;
+          if (focusInside && isUserSendOrCheck) {
+            this.focusSelector('[data-draft-container]');
+          }
+          return;
+        }
+        this.userInitiatedSend = false;
+        this.userInitiatedCancel = false;
       }
     }
   }
@@ -350,7 +378,7 @@ export class ScionVoiceDraftCard extends LitElement {
 
   private syncAnnouncement(prev: VoiceDraftRecord | undefined, next: VoiceDraftRecord): void {
     if (!prev && next.state === 'draft') {
-      this.politeAnnouncement = `Draft to ${next.recipientLabel} in ${next.projectLabel}. Not sent. Cancel or Dismiss available. Press Tab to review.`;
+      this.politeAnnouncement = `Draft to ${next.recipientLabel} in ${next.projectLabel}. Not sent. Send, Cancel, or Dismiss available. Press Tab to review.`;
       this.alertAnnouncement = '';
       return;
     }
@@ -397,10 +425,16 @@ export class ScionVoiceDraftCard extends LitElement {
   }
 
   private failureHeading(draft: VoiceDraftRecord): string {
-    if (draft.failureCode === 'rate_limited') {
-      return 'Not sent · Too many messages, try again shortly';
+    switch (draft.failureCode) {
+      case 'rate_limited':
+        return 'Not sent · Too many messages, try again shortly';
+      case 'stale_destination':
+        return 'Not sent · Recipient could not be matched';
+      case 'denied':
+        return 'Not sent · Send denied';
+      default:
+        return 'Not sent · Recipient unavailable';
     }
-    return 'Not sent · Recipient unavailable';
   }
 
   private statePresentation(draft: VoiceDraftRecord): {
@@ -471,10 +505,27 @@ export class ScionVoiceDraftCard extends LitElement {
     );
   }
 
+  private readonly handleSendClick = (): void => {
+    if (
+      this.draft.state !== 'draft' ||
+      !this.draft.actions.includes('send') ||
+      !this.draft.token ||
+      this.hasPendingKind(this.draft, 'send') ||
+      this.hasPendingKind(this.draft, 'cancel')
+    ) {
+      return;
+    }
+    this.userInitiatedSend = true;
+    this.emitAction('voice-draft-send');
+  };
+
   private readonly handleCancelClick = (): void => {
+    const hasCancelToken = Boolean(
+      this.draft.state === 'sending' ? this.draft.token || this.draft.cancelToken : this.draft.token
+    );
     if (
       (this.draft.state !== 'draft' && this.draft.state !== 'sending') ||
-      !this.draft.token ||
+      !hasCancelToken ||
       this.hasPendingKind(this.draft, 'cancel')
     ) {
       return;
@@ -509,8 +560,15 @@ export class ScionVoiceDraftCard extends LitElement {
     const isComposerOffer = draft.state === 'composer';
     const isTerminal = isTerminalState(draft.state);
     const hasSnapshot = Boolean(draft.recipientLabel || draft.projectLabel || draft.body);
-    const showCancel = (draft.state === 'draft' || isSending) && Boolean(draft.token);
+    const sendPending = this.hasPendingKind(draft, 'send');
     const cancelPending = this.hasPendingKind(draft, 'cancel');
+    const showSend =
+      (draft.state === 'draft' && draft.actions.includes('send') && Boolean(draft.token)) ||
+      (isSending && sendPending);
+    const sendDisabled = isSending || sendPending || cancelPending;
+    const showCancel =
+      (draft.state === 'draft' && Boolean(draft.token)) ||
+      (isSending && Boolean(draft.token || draft.cancelToken));
     const showCheckStatus =
       draft.state === 'delivery_unconfirmed' && draft.actions.includes('check_status');
     const checkStatusPending = this.hasPendingKind(draft, 'check_status');
@@ -562,6 +620,21 @@ export class ScionVoiceDraftCard extends LitElement {
         ${!isTerminal
           ? html`
               <div class="draft-actions">
+                ${showSend
+                  ? html`
+                      <button
+                        type="button"
+                        class="action-btn action-btn--primary"
+                        data-draft-send
+                        aria-disabled=${sendDisabled ? 'true' : nothing}
+                        @click=${this.handleSendClick}
+                      >
+                        ${isSending
+                          ? html`${this.slowSending ? 'Still sending…' : 'Sending…'}`
+                          : html`<sl-icon name="send" aria-hidden="true"></sl-icon> Send`}
+                      </button>
+                    `
+                  : nothing}
                 ${showCancel
                   ? html`
                       <button
@@ -610,7 +683,8 @@ export class ScionVoiceDraftCard extends LitElement {
         ${draft.state === 'draft'
           ? html`
               <p class="draft-helper" data-draft-helper>
-                Expires in about 2 minutes. Cancel if you do not want this draft.
+                Expires in about 2 minutes. Review the recipient, project, and message before
+                sending.
               </p>
             `
           : nothing}
