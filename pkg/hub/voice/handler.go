@@ -164,10 +164,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer h.registry.ReleaseConn(admit.Snapshot.UserID)
 
 	diag.SetStage(DiagStageWSUpgrade)
+	w.Header().Set(VoiceRefHeader, diag.ConnRef())
 	conn, err := h.upgraderFor().Upgrade(w, r, http.Header{VoiceRefHeader: {diag.ConnRef()}})
 	if err != nil {
 		// Upgrader already wrote the HTTP error response.
-		diag.LogHTTPRejected(DiagStageWSUpgrade, http.StatusBadRequest, CloseReasonHTTPUpgradeFailed)
+		diag.LogHTTPRejected(DiagStageWSUpgrade, 0, CloseReasonHTTPUpgradeFailed)
 		return
 	}
 	conn.SetReadLimit(h.cfg.MaxWSReadBytes)
@@ -392,11 +393,11 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		case StandingForbidden:
 			closeWithReason(epoch, stage, voiceproto.ErrCodeForbidden, "account access revoked", WSCloseForbidden, CloseReasonForbidden)
 		case StandingTokenExpired:
-			closeWithReason(epoch, stage, voiceproto.ErrCodeUnauthorized, "session token expired", WSCloseUnauthorized, CloseReasonExpired)
+			closeWithReason(epoch, stage, voiceproto.ErrCodeUnauthorized, "unauthorized", WSCloseUnauthorized, CloseReasonExpired)
 		case StandingRevoked:
-			closeWithReason(epoch, stage, voiceproto.ErrCodeUnauthorized, "session revoked", WSCloseUnauthorized, CloseReasonRevoked)
+			closeWithReason(epoch, stage, voiceproto.ErrCodeUnauthorized, "unauthorized", WSCloseUnauthorized, CloseReasonRevoked)
 		default:
-			closeWithReason(epoch, stage, voiceproto.ErrCodeUnauthorized, "standing verification failed", WSCloseUnauthorized, CloseReasonVerificationUnavailable)
+			closeWithReason(epoch, stage, voiceproto.ErrCodeUnauthorized, "unauthorized", WSCloseUnauthorized, CloseReasonVerificationUnavailable)
 		}
 		cancelConn()
 	}
@@ -541,8 +542,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		closeWithReason(0, DiagStageWSSessionAttach, voiceproto.ErrCodeInvalidMessage, "failed to attach session", websocket.CloseInternalServerErr, CloseReasonInternalError)
 		return
 	}
-	priorConnRef := rec.SwapConnRef(diag.ConnRef())
-	diag.SetSession(rec.SessionID, priorConnRef)
+	diag.SetSession(rec.SessionID, "")
 	// Refresh the live AuthSnapshot on the SessionRecord so reconnects to an
 	// existing session_id propagate updated token expiry, session generation,
 	// and identity caveats into the per-session delegate dispatcher.
@@ -608,6 +608,8 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		diag.RecordClose(DiagStageWSReadySent, wsCode, reason, side, false, false)
 		return
 	}
+	priorConnRef := rec.SwapConnRef(diag.ConnRef())
+	diag.SetSession(rec.SessionID, priorConnRef)
 	diag.LogReady(ready.Epoch, helloMsg.SessionID != "")
 
 	deliverResolvedReply := func(resolved ResolvedReply) {
@@ -709,6 +711,8 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		for {
 			select {
 			case <-connCtx.Done():
+				diag.RecordClose(DiagStageWSClosed, websocket.CloseGoingAway, CloseReasonServerShutdown, InitiatingSideServer, true, false)
+				closedByServer.Store(true)
 				_ = conn.Close()
 				return
 			case <-handle.supersedeCh:

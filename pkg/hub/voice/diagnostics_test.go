@@ -121,10 +121,11 @@ func assertDiagBaseFields(t *testing.T, rec diagLogRecord, wantConnRef string) {
 	}
 }
 
-func readErrorAndClose(t *testing.T, conn *websocket.Conn) (voiceproto.SessionErrorMessage, int, string) {
+func readRawErrorAndClose(t *testing.T, conn *websocket.Conn) (voiceproto.SessionErrorMessage, []byte, int, string) {
 	t.Helper()
 	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 	var gotErr voiceproto.SessionErrorMessage
+	var rawErr []byte
 	var hasErr bool
 	for {
 		mt, data, err := conn.ReadMessage()
@@ -134,7 +135,7 @@ func readErrorAndClose(t *testing.T, conn *websocket.Conn) (voiceproto.SessionEr
 				if !hasErr {
 					t.Fatalf("expected session.error before WS close %d (%q)", ce.Code, ce.Text)
 				}
-				return gotErr, ce.Code, ce.Text
+				return gotErr, rawErr, ce.Code, ce.Text
 			}
 			t.Fatalf("expected CloseError, got %v", err)
 		}
@@ -145,10 +146,17 @@ func readErrorAndClose(t *testing.T, conn *websocket.Conn) (voiceproto.SessionEr
 			}
 			if se, ok := msg.(voiceproto.SessionErrorMessage); ok {
 				gotErr = se
+				rawErr = append([]byte(nil), data...)
 				hasErr = true
 			}
 		}
 	}
+}
+
+func readErrorAndClose(t *testing.T, conn *websocket.Conn) (voiceproto.SessionErrorMessage, int, string) {
+	t.Helper()
+	se, _, code, text := readRawErrorAndClose(t, conn)
+	return se, code, text
 }
 
 func TestDiagnosticsOpaqueRefsAndEnums(t *testing.T) {
@@ -389,6 +397,45 @@ func TestDiagnosticsPreUpgradeHTTPRejections(t *testing.T) {
 				t.Errorf("user_id = %v, want %q", rec["user_id"], tc.wantUser)
 			}
 		})
+	}
+}
+
+func TestDiagnosticsUpgradeFailureHeaderAndUnknownStatus(t *testing.T) {
+	deps, buf := newJSONLogDeps(t)
+	cfg := DefaultConfig()
+	cfg.ProviderMode = ProviderModeSimulator
+	h := NewHandler(deps, cfg)
+
+	req := httptest.NewRequest(http.MethodGet, "http://localhost/api/v1/voice/ws", nil)
+	req.Header.Set("Authorization", "Bearer user:alice")
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Sec-WebSocket-Version", "99")
+	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+
+	ref := rr.Header().Get(VoiceRefHeader)
+	if !reConnRef.MatchString(ref) {
+		t.Fatalf("%s header = %q, want vref-<8>", VoiceRefHeader, ref)
+	}
+	rec := waitForDiagRecord(t, buf, "voice.http.rejected", ref)
+	assertDiagBaseFields(t, rec, ref)
+	if rec["stage"] != string(DiagStageWSUpgrade) {
+		t.Errorf("stage = %v, want %q", rec["stage"], DiagStageWSUpgrade)
+	}
+	if rec["close_reason"] != string(CloseReasonHTTPUpgradeFailed) {
+		t.Errorf("close_reason = %v, want %q", rec["close_reason"], CloseReasonHTTPUpgradeFailed)
+	}
+	if rec["http_status"] != "unknown" {
+		t.Errorf("http_status = %v, want unknown", rec["http_status"])
+	}
+	if rec["initiating_side"] != string(InitiatingSideServer) {
+		t.Errorf("initiating_side = %v, want server", rec["initiating_side"])
+	}
+	if rec["user_id"] != "alice" {
+		t.Errorf("user_id = %v, want alice", rec["user_id"])
 	}
 }
 
@@ -905,8 +952,9 @@ func TestDiagnosticsAllThree4401StandingPrivacy(t *testing.T) {
 		{"verification_unavailable", StandingError, CloseReasonVerificationUnavailable},
 	}
 
+	var diagWireErrors []voiceproto.SessionErrorMessage
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run("diag_v1_"+tc.name, func(t *testing.T) {
 			deps, buf := newJSONLogDeps(t)
 			cfg := DefaultConfig()
 			cfg.ProviderMode = ProviderModeSimulator
@@ -931,7 +979,7 @@ func TestDiagnosticsAllThree4401StandingPrivacy(t *testing.T) {
 
 			deps.SetStanding("alice", tc.standing)
 
-			se, code, reason := readErrorAndClose(t, conn)
+			se, _, code, reason := readRawErrorAndClose(t, conn)
 			if code != WSCloseUnauthorized {
 				t.Fatalf("WS close code = %d, want %d", code, WSCloseUnauthorized)
 			}
@@ -941,6 +989,9 @@ func TestDiagnosticsAllThree4401StandingPrivacy(t *testing.T) {
 			if se.Code != voiceproto.ErrCodeUnauthorized {
 				t.Fatalf("session.error code = %q, want unauthorized", se.Code)
 			}
+			if se.Message != "unauthorized" {
+				t.Fatalf("session.error message = %q, want unauthorized", se.Message)
+			}
 			// Privacy invariant: wire close_reason MUST always be "unauthorized".
 			if se.CloseReason != "unauthorized" {
 				t.Fatalf("session.error close_reason = %q, want unauthorized (must not leak %q)", se.CloseReason, tc.wantInternalCR)
@@ -948,6 +999,7 @@ func TestDiagnosticsAllThree4401StandingPrivacy(t *testing.T) {
 			if se.SupportRef != ref {
 				t.Fatalf("session.error support_ref = %q, want %q", se.SupportRef, ref)
 			}
+			diagWireErrors = append(diagWireErrors, se)
 
 			rec := waitForDiagRecord(t, buf, "voice.conn.closed", ref)
 			if rec["close_reason"] != string(tc.wantInternalCR) {
@@ -957,6 +1009,58 @@ func TestDiagnosticsAllThree4401StandingPrivacy(t *testing.T) {
 				t.Fatalf("initiating_side = %v, want server", rec["initiating_side"])
 			}
 		})
+	}
+
+	// For diag_v1 peers, only support_ref may differ across the three 4401 outcomes.
+	if len(diagWireErrors) == 3 {
+		base := diagWireErrors[0]
+		for i := 1; i < len(diagWireErrors); i++ {
+			other := diagWireErrors[i]
+			if other.Code != base.Code || other.Message != base.Message || other.CloseReason != base.CloseReason || other.Recoverable != base.Recoverable {
+				t.Fatalf("diag_v1 4401 wire errors differ beyond support_ref: [0]=%+v [%d]=%+v", base, i, other)
+			}
+		}
+	}
+
+	// For unnegotiated peers, raw wire session.error frames MUST be byte-identical across all three 4401 outcomes.
+	var unnegotiatedRaw [][]byte
+	for _, tc := range cases {
+		t.Run("legacy_identical_"+tc.name, func(t *testing.T) {
+			deps, _ := newJSONLogDeps(t)
+			cfg := DefaultConfig()
+			cfg.ProviderMode = ProviderModeSimulator
+			cfg.RecheckInterval = 20 * time.Millisecond
+			ts, _ := startTestServer(t, deps, cfg)
+
+			conn, _, err := websocket.DefaultDialer.Dial(wsURL(ts), http.Header{"Authorization": []string{"Bearer user:alice"}})
+			if err != nil {
+				t.Fatalf("Dial: %v", err)
+			}
+			defer func() { _ = conn.Close() }()
+
+			writeControl(t, conn, voiceproto.SessionHelloMessage{
+				V:          voiceproto.ProtocolVersion,
+				Type:       voiceproto.TypeSessionHello,
+				ClientKind: voiceproto.ClientKindCLI,
+				Audio:      voiceproto.DefaultAudioFormat(),
+			})
+			_ = readControl(t, conn).(voiceproto.SessionReadyMessage)
+
+			deps.SetStanding("alice", tc.standing)
+
+			se, raw, code, reason := readRawErrorAndClose(t, conn)
+			if code != WSCloseUnauthorized || reason != "unauthorized" || se.Message != "unauthorized" {
+				t.Fatalf("got err=%+v code=%d reason=%q", se, code, reason)
+			}
+			unnegotiatedRaw = append(unnegotiatedRaw, raw)
+		})
+	}
+	if len(unnegotiatedRaw) == 3 {
+		for i := 1; i < len(unnegotiatedRaw); i++ {
+			if !bytes.Equal(unnegotiatedRaw[0], unnegotiatedRaw[i]) {
+				t.Fatalf("unnegotiated 4401 wire frames are not byte-identical:\n[0]=%s\n[%d]=%s", unnegotiatedRaw[0], i, unnegotiatedRaw[i])
+			}
+		}
 	}
 }
 
@@ -1108,6 +1212,52 @@ func TestDiagnosticsInitiatingSides(t *testing.T) {
 		}
 		if rec["closed_by_server"] != true || rec["clean_close"] != false {
 			t.Fatalf("closed_by_server=%v clean_close=%v, want true/false", rec["closed_by_server"], rec["clean_close"])
+		}
+	})
+
+	t.Run("server_context_canceled", func(t *testing.T) {
+		deps, buf := newJSONLogDeps(t)
+		cfg := DefaultConfig()
+		cfg.ProviderMode = ProviderModeSimulator
+		h := NewHandler(deps, cfg)
+
+		reqCtx, cancelReq := context.WithCancel(context.Background())
+		defer cancelReq()
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.ServeHTTP(w, r.WithContext(reqCtx))
+		}))
+		defer ts.Close()
+
+		conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http"), http.Header{"Authorization": []string{"Bearer user:alice"}})
+		if err != nil {
+			t.Fatalf("Dial: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+		ref := resp.Header.Get(VoiceRefHeader)
+
+		writeControl(t, conn, voiceproto.SessionHelloMessage{
+			V:          voiceproto.ProtocolVersion,
+			Type:       voiceproto.TypeSessionHello,
+			ClientKind: voiceproto.ClientKindWeb,
+			Audio:      voiceproto.DefaultAudioFormat(),
+		})
+		_ = readControl(t, conn).(voiceproto.SessionReadyMessage)
+
+		// Cancel the Hub's request context while the connection is active.
+		cancelReq()
+
+		rec := waitForDiagRecord(t, buf, "voice.conn.closed", ref)
+		if rec["initiating_side"] != string(InitiatingSideServer) {
+			t.Fatalf("initiating_side = %v, want server", rec["initiating_side"])
+		}
+		if rec["close_reason"] != string(CloseReasonServerShutdown) {
+			t.Fatalf("close_reason = %v, want server_shutdown", rec["close_reason"])
+		}
+		if rec["closed_by_server"] != true {
+			t.Fatalf("closed_by_server = %v, want true", rec["closed_by_server"])
+		}
+		if got, _ := rec["ws_close_code"].(float64); int(got) != websocket.CloseGoingAway {
+			t.Fatalf("ws_close_code = %v, want 1001", rec["ws_close_code"])
 		}
 	})
 
@@ -1332,8 +1482,8 @@ func TestDiagnosticsSentinelLeakBoundary(t *testing.T) {
 	expectCloseCode(t, cInvalid, websocket.CloseProtocolError)
 	_ = cInvalid.Close()
 
-	// 3. Size-limit 1008 with sentinel audio PCM bytes.
-	cAudio, _, err := websocket.DefaultDialer.Dial(wsURL(ts), http.Header{"Authorization": []string{"Bearer user:alice"}})
+	// 3. Size-limit 1008 with sentinel audio PCM bytes (capture raw wire bytes).
+	cAudio, respAudio, err := websocket.DefaultDialer.Dial(wsURL(ts), http.Header{"Authorization": []string{"Bearer user:alice"}})
 	if err != nil {
 		t.Fatalf("dial audio: %v", err)
 	}
@@ -1363,11 +1513,18 @@ func TestDiagnosticsSentinelLeakBoundary(t *testing.T) {
 		Payload:  []byte("SENTINEL_AUDIO_PCM_991_extra_bytes"),
 	})
 	_ = cAudio.WriteMessage(websocket.BinaryMessage, frameBytes)
-	se, _, closeText := readErrorAndClose(t, cAudio)
+	se, rawWire1, _, closeText := readRawErrorAndClose(t, cAudio)
 	_ = cAudio.Close()
+	if se.CloseReason != string(CloseReasonSizeLimit) {
+		t.Fatalf("audio size limit close_reason = %q, want %q", se.CloseReason, CloseReasonSizeLimit)
+	}
+	audioRec := waitForDiagRecord(t, buf, "voice.conn.closed", respAudio.Header.Get(VoiceRefHeader))
+	if audioRec["close_reason"] != string(CloseReasonSizeLimit) {
+		t.Fatalf("audio log close_reason = %v, want %q", audioRec["close_reason"], CloseReasonSizeLimit)
+	}
 
-	// 4. Client WS close frame containing sentinel transcript.
-	cClose, _, err := websocket.DefaultDialer.Dial(wsURL(ts), http.Header{"Authorization": []string{"Bearer user:alice"}})
+	// 4. Client WS close frame containing sentinel transcript (flows through classifyReadClose).
+	cClose, respClose, err := websocket.DefaultDialer.Dial(wsURL(ts), http.Header{"Authorization": []string{"Bearer user:alice"}})
 	if err != nil {
 		t.Fatalf("dial client close: %v", err)
 	}
@@ -1384,15 +1541,18 @@ func TestDiagnosticsSentinelLeakBoundary(t *testing.T) {
 		time.Now().Add(time.Second),
 	)
 	_ = cClose.Close()
+	closeRec := waitForDiagRecord(t, buf, "voice.conn.closed", respClose.Header.Get(VoiceRefHeader))
+	if closeRec["close_reason"] != string(CloseReasonClientWSClose) {
+		t.Fatalf("client close log close_reason = %v, want %q", closeRec["close_reason"], CloseReasonClientWSClose)
+	}
 
-	// 5. Internal attach error containing sentinel provider URL, reply body, and raw error text.
+	// 5. Internal AttachOrCreate error containing sentinel provider URL, reply body, and raw error text.
 	depsErr, bufErr := newJSONLogDeps(t)
 	cfgErr := DefaultConfig()
 	cfgErr.ProviderMode = ProviderModeGemini
 	cfgErr.Gemini.CredentialLookup = func(context.Context) (string, error) { return "SENTINEL_API_KEY_996", nil }
 	cfgErr.Gemini.EndpointURL = "wss://SENTINEL_PROVIDER_URL_997.example.test/ws"
 	depsErr.admit = nil
-	// Force ListAuthorizedDirectory error via custom wrapper.
 	dirErrDeps := &dirFaultDeps{
 		fakeDeps: depsErr,
 		dirErr:   errors.New("SENTINEL_RAW_ERR_TEXT_998 SENTINEL_REPLY_BODY_994 SENTINEL_PROVIDER_URL_997"),
@@ -1409,22 +1569,34 @@ func TestDiagnosticsSentinelLeakBoundary(t *testing.T) {
 		Audio:        voiceproto.DefaultAudioFormat(),
 		Capabilities: []string{voiceproto.CapabilityDiagnosticsV1},
 	})
-	seErr, _, closeTextErr := readErrorAndClose(t, cErr)
+	seErr, rawWire2, _, closeTextErr := readRawErrorAndClose(t, cErr)
 	_ = cErr.Close()
-	_ = waitForDiagRecord(t, bufErr, "voice.conn.closed", respErr.Header.Get(VoiceRefHeader))
+	if seErr.CloseReason != string(CloseReasonInternalError) {
+		t.Fatalf("internal err wire close_reason = %q, want %q", seErr.CloseReason, CloseReasonInternalError)
+	}
+	errRec := waitForDiagRecord(t, bufErr, "voice.conn.closed", respErr.Header.Get(VoiceRefHeader))
+	if errRec["close_reason"] != string(CloseReasonInternalError) {
+		t.Fatalf("internal err log close_reason = %v, want %q", errRec["close_reason"], CloseReasonInternalError)
+	}
 
-	// Wait briefly for all deferred logs to flush.
-	time.Sleep(50 * time.Millisecond)
+	// 6. Verify classifyReadClose directly on sentinel-bearing transport and unmapped errors.
+	_, r1, _ := classifyReadClose(&net.OpError{Op: "read", Net: "tcp", Err: errors.New("SENTINEL_RAW_ERR_TEXT_998")})
+	if r1 != CloseReasonTransportError {
+		t.Fatalf("classifyReadClose(net.OpError) = %q, want %q", r1, CloseReasonTransportError)
+	}
+	_, r2, _ := classifyReadClose(errors.New("SENTINEL_RAW_ERR_TEXT_998"))
+	if r2 != CloseReasonUnknown {
+		t.Fatalf("classifyReadClose(unmapped) = %q, want %q", r2, CloseReasonUnknown)
+	}
 
-	wireBytes1, _ := voiceproto.MarshalMessage(se)
-	wireBytes2, _ := voiceproto.MarshalMessage(seErr)
 	combined := buf.String() + "\n" + bufErr.String() + "\n" +
-		string(wireBytes1) + "\n" + closeText + "\n" +
-		string(wireBytes2) + "\n" + closeTextErr
+		string(rawWire1) + "\n" + closeText + "\n" +
+		string(rawWire2) + "\n" + closeTextErr + "\n" +
+		string(r1) + "\n" + string(r2)
 
 	for _, canary := range sentinels {
 		if strings.Contains(combined, canary) {
-			t.Fatalf("sentinel leak detected: %q appeared in Hub logs or wire frames", canary)
+			t.Fatalf("sentinel leak detected: %q appeared in Hub logs or raw wire frames", canary)
 		}
 	}
 }

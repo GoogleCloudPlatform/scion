@@ -476,6 +476,11 @@ func (d *connDiagTracker) LogHTTPRejected(stage DiagStage, httpStatus int, reaso
 		outcome = DiagOutcomeFailed
 	}
 
+	httpStatusAttr := any("unknown")
+	if httpStatus > 0 {
+		httpStatusAttr = httpStatus
+	}
+
 	d.logger.Info("voice.http.rejected",
 		"schema_version", 1,
 		"source", "hub",
@@ -488,7 +493,7 @@ func (d *connDiagTracker) LogHTTPRejected(stage DiagStage, httpStatus int, reaso
 		"user_id", userID,
 		"stage", string(SanitizeDiagStage(stage)),
 		"outcome", string(outcome),
-		"http_status", httpStatus,
+		"http_status", httpStatusAttr,
 		"close_reason", string(SanitizeCloseReason(reason)),
 		"initiating_side", string(InitiatingSideServer),
 	)
