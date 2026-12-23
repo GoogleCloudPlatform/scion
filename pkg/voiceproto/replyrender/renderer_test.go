@@ -432,6 +432,9 @@ func TestRenderer_IntentPhrasesAndSummaryOverride(t *testing.T) {
 
 		for _, q := range []string{
 			"Tell me what they said",
+			"Tell me what they said about logistics",
+			"Tell me what they said about registration",
+			"What did they say about the registration exactly?",
 			"What did they say exactly?",
 			"What did they say?",
 			"Read it all",
@@ -469,6 +472,8 @@ func TestRenderer_IntentPhrasesAndSummaryOverride(t *testing.T) {
 			"Tell me what they said briefly",
 			"What did they say? tldr",
 			"Summarize what they said",
+			"Give me the gist",
+			"Tell me what they said, give me the gist",
 		} {
 			res := r.Render(context.Background(), "u1", Request{
 				Sender:         "designer",
@@ -481,8 +486,8 @@ func TestRenderer_IntentPhrasesAndSummaryOverride(t *testing.T) {
 				t.Errorf("q=%q: got outcome=%q isSummary=%v, want summarized/true", q, res.Outcome, res.IsSummary)
 			}
 		}
-		if fake.Calls() != 6 {
-			t.Fatalf("model calls = %d, want 6", fake.Calls())
+		if fake.Calls() != 8 {
+			t.Fatalf("model calls = %d, want 8", fake.Calls())
 		}
 	})
 

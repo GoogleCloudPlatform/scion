@@ -470,7 +470,8 @@ var summaryOverridePhrases = []string{
 	"tl;dr",
 	"tl dr",
 	"in brief",
-	"high level",
+	"high-level summary",
+	"high level summary",
 	"bottom line",
 	"gist",
 }
@@ -519,14 +520,48 @@ var verbatimPhrases = []string{
 func isVerbatimAsk(parentQ string) bool {
 	lower := strings.TrimSpace(reWhitespace.ReplaceAllString(strings.ToLower(parentQ), " "))
 	for _, phrase := range summaryOverridePhrases {
-		if strings.Contains(lower, phrase) {
+		if containsWordBoundedPhrase(lower, phrase) {
 			return false
 		}
 	}
 	for _, phrase := range verbatimPhrases {
-		if strings.Contains(lower, phrase) {
+		if containsWordBoundedPhrase(lower, phrase) {
 			return true
 		}
+	}
+	return false
+}
+
+// containsWordBoundedPhrase reports whether phrase appears in text bounded on
+// both sides by string edges or non-alphanumeric runes so short tokens like
+// "gist" never match inside unrelated words such as "logistics" or
+// "registration".
+func containsWordBoundedPhrase(text, phrase string) bool {
+	if phrase == "" || len(phrase) > len(text) {
+		return false
+	}
+	for offset := 0; offset <= len(text)-len(phrase); {
+		idx := strings.Index(text[offset:], phrase)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(phrase)
+
+		beforeOK := start == 0
+		if !beforeOK {
+			prev, _ := utf8.DecodeLastRuneInString(text[:start])
+			beforeOK = !unicode.IsLetter(prev) && !unicode.IsDigit(prev)
+		}
+		afterOK := end == len(text)
+		if !afterOK {
+			next, _ := utf8.DecodeRuneInString(text[end:])
+			afterOK = !unicode.IsLetter(next) && !unicode.IsDigit(next)
+		}
+		if beforeOK && afterOK {
+			return true
+		}
+		offset = start + 1
 	}
 	return false
 }
