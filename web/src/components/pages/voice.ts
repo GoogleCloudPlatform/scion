@@ -3906,6 +3906,7 @@ export class ScionPageVoice extends LitElement {
       activityItems = [],
       pendingCount = 0,
       pendingCountKnown = false,
+      activeReplayOnly = false,
       bulkDismissState = {
         inFlight: false,
         statusMessage: null,
@@ -3929,8 +3930,8 @@ export class ScionPageVoice extends LitElement {
         ? `Previously played (${previouslyPlayedItems.length})`
         : 'Previously played';
 
-    const showBulkSilenceDismiss = pendingCountKnown && pendingCount > 0;
-    const showSilenceOnly = !showBulkSilenceDismiss && playbackActive;
+    const showBulkSilenceDismiss = pendingCountKnown && pendingCount > 0 && !activeReplayOnly;
+    const showSilenceOnly = activeReplayOnly || (!showBulkSilenceDismiss && playbackActive);
 
     const catchupNotice =
       connectionState === 'connected' &&

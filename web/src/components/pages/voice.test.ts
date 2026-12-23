@@ -3526,4 +3526,130 @@ describe('<scion-page-voice>', () => {
     expect(root.querySelectorAll('[data-receipt-warning="req_multi_warn"]')).toHaveLength(1);
     expect(root.querySelectorAll('[data-receipt-warning="req_solo_warn"]')).toHaveLength(1);
   });
+
+  it('shows Silence alone during replay of a played card even when pending replies exist, without dismissing pending items', async () => {
+    repliesResponder = () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            delegateId: 'del-replay',
+            revision: 5,
+            total_pending_count: 2,
+            replies: [
+              {
+                id: 'rp-1',
+                messageId: 'm_pend_1',
+                senderAgentSlug: 'agent-1',
+                projectSlug: 'alpha',
+                body: 'Pending one',
+                state: 'pending',
+                createdAt: '2026-06-01T10:00:00Z',
+                created_revision: 4,
+              },
+              {
+                id: 'rp-2',
+                messageId: 'm_pend_2',
+                senderAgentSlug: 'agent-2',
+                projectSlug: 'alpha',
+                body: 'Pending two',
+                state: 'pending',
+                createdAt: '2026-06-01T10:01:00Z',
+                created_revision: 5,
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      );
+    interactionsResponder = () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            delegateId: 'del-replay',
+            revision: 5,
+            dispatches: [],
+            completedReplies: [
+              {
+                id: 'rc-1',
+                messageId: 'm_played_1',
+                senderAgentSlug: 'agent-done',
+                projectSlug: 'alpha',
+                body: 'Already played reply',
+                state: 'acknowledged',
+                ackReason: 'completed',
+                createdAt: '2026-06-01T09:50:00Z',
+                first_completed_at: '2026-06-01T09:51:00Z',
+                updated_revision: 2,
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      );
+
+    const { el, controller, sockets } = await mountPage();
+    const root = el.shadowRoot!;
+    await vi.waitFor(() =>
+      expect(root.querySelector('[data-pending-heading]')?.textContent?.trim()).toBe('Pending (2)')
+    );
+    await controller.connect();
+
+    // Normal playback of a pending card still shows the bulk Silence & dismiss all pending button.
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'playback.start',
+        epoch: 1,
+        playback_id: 'pb_pend_1',
+        stream_id: 1,
+        generation: 1,
+        kind: 'reply',
+        message_ids: ['m_pend_1'],
+        audio: defaultAudioFormat(),
+        start_seq: 0,
+      })
+    );
+    await el.updateComplete;
+    expect(root.querySelector('[data-silence-dismiss-all]')?.textContent?.trim()).toBe(
+      'Silence & dismiss all pending (2)'
+    );
+    expect(root.querySelector('[data-silence-only]')).toBeNull();
+
+    // Start replaying an already-played card while Pending (2) still exists -> Silence alone is shown.
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'playback.start',
+        epoch: 1,
+        playback_id: 'pb_replay_done',
+        stream_id: 2,
+        generation: 2,
+        kind: 'reply',
+        message_ids: ['m_played_1'],
+        audio: defaultAudioFormat(),
+        start_seq: 0,
+      })
+    );
+    await el.updateComplete;
+    expect(root.querySelector('[data-silence-only]')?.textContent?.trim()).toBe('Silence');
+    expect(root.querySelector('[data-silence-dismiss-all]')).toBeNull();
+
+    // Clicking Silence stops replay without dismissing pending items.
+    (root.querySelector('[data-silence-only]') as HTMLButtonElement).click();
+    await el.updateComplete;
+    expect(root.querySelector('[data-pending-heading]')?.textContent?.trim()).toBe('Pending (2)');
+    expect(root.querySelector('[data-reply-status="m_played_1"]')?.textContent?.trim()).toBe(
+      'Played · Replay interrupted'
+    );
+    expect(root.querySelector('[data-silence-dismiss-all]')?.textContent?.trim()).toBe(
+      'Silence & dismiss all pending (2)'
+    );
+    const silenceFrames = sockets[0].sent
+      .filter((s): s is string => typeof s === 'string')
+      .map((s) => JSON.parse(s) as { type: string; scope?: string })
+      .filter((m) => m.type === 'session.silence');
+    expect(silenceFrames).toEqual([
+      { v: 1, type: 'session.silence', epoch: 1, scope: 'audio_only' },
+    ]);
+  });
 });

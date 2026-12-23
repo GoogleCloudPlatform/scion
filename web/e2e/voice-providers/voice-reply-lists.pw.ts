@@ -818,7 +818,7 @@ test.describe('Voice page reply lists (ptone/scion#12643)', () => {
       hub.clientMessages.some((m) => m.type === 'session.silence' && m.scope === 'audio_only')
     ).toBe(true);
 
-    // Now test grouped catch-up recap + bulk silence/dismiss.
+    // Now test replay-only Silence when Pending (2) exists (must NOT require bulk dismiss, and reconnect must not dismiss).
     hub.pendingReplies = [defaults.pending[0], defaults.pending[1]];
     hub.revision = 5;
     ws.send(
@@ -851,21 +851,55 @@ test.describe('Voice page reply lists (ptone/scion#12643)', () => {
         created_revision: 4,
       })
     );
+    await expect(voice.locator('[data-pending-heading]')).toHaveText('Pending (2)');
+    await voice.locator('[data-reply-play-button="msg-c2"]').click();
     ws.send(
       JSON.stringify({
         v: 1,
         type: 'playback.start',
         epoch: 1,
-        playback_id: 'pb-recap',
+        playback_id: 'pb-replay-c2-with-pending',
         stream_id: 2,
-        generation: 3,
+        generation: 2,
+        kind: 'reply',
+        message_ids: ['msg-c2'],
+        audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
+        start_seq: 0,
+      })
+    );
+    await expect(voice.locator('[data-silence-only]')).toHaveText('Silence');
+    await expect(voice.locator('[data-silence-dismiss-all]')).toHaveCount(0);
+    await voice.locator('[data-silence-only]').click();
+    await expect(voice.locator('[data-reply-status="msg-c2"]')).toHaveText(
+      'Played · Replay interrupted'
+    );
+    await expect(voice.locator('[data-pending-heading]')).toHaveText('Pending (2)');
+    expect(hub.bulkDismissRequests).toHaveLength(0);
+
+    // Reconnect after replay-only Silence must keep all pending items untouched.
+    await ws.close({ code: 1006, reason: 'replay-reconnect-check' });
+    await voice.locator('[data-voice-reconnect]').click();
+    await expect(voice.locator('[data-connection="connected"]')).toBeVisible();
+    await expect(voice.locator('[data-pending-heading]')).toHaveText('Pending (2)');
+    expect(hub.bulkDismissRequests).toHaveLength(0);
+    const ws2 = Array.from(hub.activeSockets)[hub.activeSockets.size - 1];
+
+    // Now test grouped catch-up recap + bulk silence/dismiss.
+    ws2.send(
+      JSON.stringify({
+        v: 1,
+        type: 'playback.start',
+        epoch: 1,
+        playback_id: 'pb-recap',
+        stream_id: 3,
+        generation: 4,
         kind: 'catchup_recap',
         message_ids: ['msg-p1', 'msg-p2'],
         audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
         start_seq: 0,
       })
     );
-    ws.send(
+    ws2.send(
       JSON.stringify({
         v: 1,
         type: 'caption.update',
