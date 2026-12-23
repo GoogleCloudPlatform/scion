@@ -1025,6 +1025,93 @@ func TestRetiredExperimentOverrides_StoredAtStartup(t *testing.T) {
 	})
 }
 
+func TestVoiceAutoTurnConsolidation_ParentGatesAndMalformed(t *testing.T) {
+	reg := experiments.Default()
+
+	t.Run("clean install defaults hub.voice_mode and auto_turns off", func(t *testing.T) {
+		s := newBareTestStore(t)
+		srv := newTestServerFromStore(t, s, reg)
+		vd := voiceDeps{s: srv}
+		if vd.ExperimentEnabled() {
+			t.Error("expected hub.voice_mode default off on clean install")
+		}
+		if vd.AutoTurnsEnabled() {
+			t.Error("expected AutoTurnsEnabled() false on clean install")
+		}
+		if (voiceMemoryDeps{s: srv}).MemoryExperimentEnabled() {
+			t.Error("expected MemoryExperimentEnabled() false on clean install")
+		}
+	})
+
+	t.Run("parent off with stale child overrides keeps all Voice gates closed", func(t *testing.T) {
+		s := newBareTestStore(t)
+		overrides := map[string]bool{
+			experiments.VoiceMode:   false,
+			experiments.VoiceMemory: true,
+		}
+		for _, name := range reg.Retired() {
+			overrides[name] = true
+		}
+		seed, err := json.Marshal(map[string]interface{}{"overrides": overrides})
+		if err != nil {
+			t.Fatalf("marshal seed: %v", err)
+		}
+		if _, err := s.UpsertHubSetting(context.Background(), "experiments", seed, "seed", 0, "managed"); err != nil {
+			t.Fatalf("UpsertHubSetting: %v", err)
+		}
+		srv := newTestServerFromStore(t, s, reg)
+		vd := voiceDeps{s: srv}
+		if vd.ExperimentEnabled() {
+			t.Error("expected hub.voice_mode false even when child overrides are true")
+		}
+		if vd.AutoTurnsEnabled() {
+			t.Error("expected AutoTurnsEnabled() false when hub.voice_mode is off")
+		}
+		if (voiceMemoryDeps{s: srv}).MemoryExperimentEnabled() {
+			t.Error("expected MemoryExperimentEnabled() false when hub.voice_mode is off")
+		}
+	})
+
+	t.Run("parent on enables auto_turns even with stale retired false override", func(t *testing.T) {
+		s := newBareTestStore(t)
+		overrides := map[string]bool{
+			experiments.VoiceMode: true,
+		}
+		for _, name := range reg.Retired() {
+			overrides[name] = false
+		}
+		seed, err := json.Marshal(map[string]interface{}{"overrides": overrides})
+		if err != nil {
+			t.Fatalf("marshal seed: %v", err)
+		}
+		if _, err := s.UpsertHubSetting(context.Background(), "experiments", seed, "seed", 0, "managed"); err != nil {
+			t.Fatalf("UpsertHubSetting: %v", err)
+		}
+		srv := newTestServerFromStore(t, s, reg)
+		vd := voiceDeps{s: srv}
+		if !vd.ExperimentEnabled() {
+			t.Error("expected hub.voice_mode true")
+		}
+		if !vd.AutoTurnsEnabled() {
+			t.Error("expected AutoTurnsEnabled() true when hub.voice_mode is on")
+		}
+	})
+
+	t.Run("malformed experiments row keeps Voice gates closed", func(t *testing.T) {
+		srv, _ := newTestServerWithMalformedSection(t, reg, "experiments", json.RawMessage(`{invalid`))
+		vd := voiceDeps{s: srv}
+		if vd.ExperimentEnabled() {
+			t.Error("expected hub.voice_mode false with malformed experiments row")
+		}
+		if vd.AutoTurnsEnabled() {
+			t.Error("expected AutoTurnsEnabled() false with malformed experiments row")
+		}
+		if (voiceMemoryDeps{s: srv}).MemoryExperimentEnabled() {
+			t.Error("expected MemoryExperimentEnabled() false with malformed experiments row")
+		}
+	})
+}
+
 func TestHandleAdminExperiments_MalformedRow(t *testing.T) {
 	reg := testRegistry(t)
 	srv, wrapped := newTestServerWithMalformedSection(t, reg, "experiments", json.RawMessage(`not valid json`))

@@ -193,7 +193,7 @@ type AdmitResult struct {
 type Deps interface {
 	ExperimentEnabled() bool
 	// AutoTurnsEnabled reports whether the auto_turns session capability may be
-	// granted (hub.voice_auto_turn_detection, which requires voice mode).
+	// granted (governed by hub.voice_mode).
 	AutoTurnsEnabled() bool
 	CheckOrigin(r *http.Request) bool
 	AdmitRequest(r *http.Request) AdmitResult

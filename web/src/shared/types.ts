@@ -52,7 +52,7 @@ export interface UserPreferences {
   voiceHotwordPhrases?: string[] | undefined;
   /**
    * Toggle-talk turn boundaries (ptone/scion#12464). Absent means 'manual'.
-   * 'auto' only takes effect while hub.voice_auto_turn_detection is enabled.
+   * 'auto' only takes effect while hub.voice_mode is enabled.
    */
   voiceTurnDetection?: 'manual' | 'auto' | undefined;
   /**

@@ -6,12 +6,12 @@ description: Keep the microphone open in Voice Mode and let Scion end each messa
 By default, Voice Mode sends one message per microphone activation: you hold to talk (press-to-talk) or press to start and press again to stop and send (press-to-toggle). **Hands-free turn detection** is an opt-in experiment for press-to-toggle. You press the microphone once, keep talking in natural sentences, and Voice Mode ends each message when you pause. The microphone stays open for your next request.
 
 :::caution
-Hands-free turn detection is experimental and **off by default**. It is controlled by the `hub.voice_auto_turn_detection` experiment (which requires `hub.voice_mode`) and your own preference. See [Experiments](/scion/reference/experiments/).
+Hands-free turn detection is experimental and **off by default**. It is controlled by the `hub.voice_mode` experiment and your own preference. See [Experiments](/scion/reference/experiments/).
 :::
 
 ## Turn it on
 
-1. A Hub admin enables `hub.voice_auto_turn_detection` (and `hub.voice_mode`).
+1. A Hub admin enables `hub.voice_mode`.
 2. Open **Profile → Microphone / Voice**, set the activation mode to **Press-to-toggle**, and switch on **End my turn automatically when I pause**. The switch only appears while the experiment is on. Save your preferences.
 
 Saving preferences never opens the microphone. Hands-free mode applies only to press-to-toggle; press-to-talk and hotword mode are unchanged. If the experiment is off, or the Hub does not grant the capability for a session, Voice Mode behaves as a normal press-to-toggle.

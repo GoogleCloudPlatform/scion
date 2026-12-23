@@ -66,16 +66,9 @@ async function setupVoiceMockHub(page: Page, opts: SetupOptions = {}): Promise<v
   await installEventSourceStub(page);
 
   await page.addInitScript(
-    (cfg: {
-      draft: boolean;
-      recall: boolean;
-      autoTurns: boolean;
-      sessionId: string;
-      autoExp: boolean;
-    }) => {
+    (cfg: { draft: boolean; recall: boolean; autoTurns: boolean; sessionId: string }) => {
       window.__SCION_FEATURES__ = {
         'hub.voice_mode': true,
-        'hub.voice_auto_turn_detection': cfg.autoExp,
       };
 
       // Synthetic silent MediaStream so toolbar mic activation works in headless Chromium with zero real audio.
@@ -220,7 +213,6 @@ async function setupVoiceMockHub(page: Page, opts: SetupOptions = {}): Promise<v
       recall: recallGranted,
       autoTurns: autoTurnsGranted,
       sessionId,
-      autoExp: voiceTurnDetection === 'auto',
     }
   );
 
@@ -266,7 +258,6 @@ async function setupVoiceMockHub(page: Page, opts: SetupOptions = {}): Promise<v
         body: JSON.stringify({
           experiments: {
             'hub.voice_mode': true,
-            'hub.voice_auto_turn_detection': autoTurnsGranted,
           },
         }),
       });

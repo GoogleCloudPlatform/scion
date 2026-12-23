@@ -205,7 +205,6 @@ async function installCatchupHub(
       json: {
         experiments: {
           'hub.voice_mode': true,
-          'hub.voice_auto_turn_detection': false,
         },
       },
     })

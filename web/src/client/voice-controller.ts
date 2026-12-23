@@ -46,7 +46,7 @@ import {
   type VoiceMicState,
   type VoiceTurnPhase,
 } from './voice-events.js';
-import { voiceAutoTurnDetectionEnabled, voiceMemoryEnabled } from '../utils/feature-flags.js';
+import { voiceMemoryEnabled, voiceModeEnabled } from '../utils/feature-flags.js';
 import { VoiceEndpointer, type EndpointerEvent } from './voice-endpointer.js';
 import {
   UtteranceGate,
@@ -543,9 +543,10 @@ export class VoiceController {
 
   constructor(options: VoiceControllerOptions = {}) {
     this.audioEngine = options.audioEngine ?? new BrowserVoiceAudioEngine();
-    this.autoTurnsEnabled = options.autoTurnsEnabled ?? voiceAutoTurnDetectionEnabled;
+    this.autoTurnsEnabled = options.autoTurnsEnabled ?? voiceModeEnabled;
     this.cardPlayTimeoutMs = options.cardPlayTimeoutMs ?? CARD_PLAY_TIMEOUT_MS;
-    this.memoryEnabled = options.memoryEnabled ?? voiceMemoryEnabled;
+    this.memoryEnabled =
+      options.memoryEnabled ?? (() => voiceModeEnabled() && voiceMemoryEnabled());
     this.wsClient = new VoiceWSClient(
       {
         onStateChange: (state) => {

@@ -883,19 +883,6 @@ export const USER_DELETE_FORCE_CASCADE_FLAG = 'hub.user_delete_force_cascade';
 export const VIEW_AS_MEMBER_FLAG = 'hub.view_as_member';
 
 /**
- * Hands-free turn detection (hub.voice_auto_turn_detection, ptone/scion#12464):
- * lets Voice Mode end turns on natural pauses while the microphone stays open.
- * Presentation and capability request only: the hub grants the capability
- * per session and enforces the experiment. Default OFF.
- */
-export const VOICE_AUTO_TURN_DETECTION_FLAG = 'hub.voice_auto_turn_detection';
-
-/** Whether hands-free turn detection may be offered in this session. */
-export function voiceAutoTurnDetectionEnabled(): boolean {
-  return isFeatureEnabled(VOICE_AUTO_TURN_DETECTION_FLAG);
-}
-
-/**
  * Voice debug transcript log (hub.voice_debug_transcript, ptone/scion#12597):
  * gates the opt-in per-user Voice debug transcript controls on /voice and the
  * read-only privacy statement section on /profile/voice. Presentation only:

@@ -59,9 +59,9 @@ func (d voiceDeps) ExperimentEnabled() bool {
 }
 
 // AutoTurnsEnabled reports whether the Hub may grant the auto_turns session
-// capability: both voice mode and automatic turn detection must be on.
+// capability: governed by hub.voice_mode (ptone/scion#12668).
 func (d voiceDeps) AutoTurnsEnabled() bool {
-	return d.s.experimentEnabled(experiments.VoiceMode) && d.s.experimentEnabled(experiments.VoiceAutoTurnDetection)
+	return d.s.experimentEnabled(experiments.VoiceMode)
 }
 
 // RecallEnabled reports whether verified reply recall may be offered: both

@@ -340,7 +340,7 @@ describe('Voice Debug Transcript UI (#12597)', () => {
     ).toContain("Exported copies do not expire and leave Scion's retention and deletion control.");
   });
 
-  it('renders Debug transcript privacy section on /profile/voice ONLY when hub.voice_debug_transcript is enabled and never opens mic', async () => {
+  it('renders Debug transcript privacy section on /profile/voice ONLY when both hub.voice_mode and hub.voice_debug_transcript are enabled and never opens mic', async () => {
     const getUserMedia = vi.fn();
     Object.defineProperty(navigator, 'mediaDevices', {
       value: { getUserMedia },
@@ -357,8 +357,19 @@ describe('Voice Debug Transcript UI (#12597)', () => {
     await vi.waitFor(() => expect(page.shadowRoot?.querySelector('sl-radio-group')).toBeTruthy());
     expect(page.shadowRoot?.querySelector('scion-voice-debug-transcript-privacy')).toBeNull();
 
-    // Enable flag -> lazy-loaded privacy section appears without opening mic.
+    // Stale child flag while parent hub.voice_mode is off MUST keep privacy section hidden.
     setServerFlags({ [VOICE_MODE_FLAG]: false, [VOICE_DEBUG_TRANSCRIPT_FLAG]: true });
+    await page.updateComplete;
+    expect(page.shadowRoot?.querySelector('scion-voice-debug-transcript-privacy')).toBeNull();
+
+    // Enable both parent and child flags -> lazy-loaded privacy section appears without opening mic.
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ provider: 'gemini', status: 'ready', voices: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    setServerFlags({ [VOICE_MODE_FLAG]: true, [VOICE_DEBUG_TRANSCRIPT_FLAG]: true });
     await vi.waitFor(() => {
       const privacy = page.shadowRoot?.querySelector('scion-voice-debug-transcript-privacy');
       expect(privacy?.shadowRoot?.textContent).toContain('Debug transcript privacy');

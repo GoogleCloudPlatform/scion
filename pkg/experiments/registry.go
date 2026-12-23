@@ -677,20 +677,14 @@ const NeverSuspend = "lifecycle.never_suspend"
 const AgentVersionSkewVisibility = "hub.agent_version_skew_visibility"
 
 // VoiceMode gates the shared Hub WebSocket voice endpoint (/api/v1/voice/ws),
-// personal live-agent delegate principal and delegate DM routing, and Voice
-// Mode web UI surfaces (ptone/scion#12179, ptone/scion#12181, ptone/scion#12199).
-// Default off: while off, GET /api/v1/voice/ws returns 404 before upgrade,
-// active sessions close with 4404 if toggled off mid-stream, and delegate
-// endpoints and delegate DM routing fail closed.
+// personal live-agent delegate principal and delegate DM routing, hands-free
+// automatic turn detection (auto_turns session capability), and Voice Mode web
+// UI surfaces (ptone/scion#12179, ptone/scion#12181, ptone/scion#12199,
+// ptone/scion#12464, ptone/scion#12668). Default off: while off,
+// GET /api/v1/voice/ws returns 404 before upgrade, active sessions close with
+// 4404 if toggled off mid-stream, and delegate endpoints and delegate DM
+// routing fail closed.
 const VoiceMode = "hub.voice_mode"
-
-// VoiceAutoTurnDetection gates hands-free turn detection for Voice Mode
-// (ptone/scion#12464): the Hub grants the auto_turns session capability so one
-// listening session can commit several turns. Requires hub.voice_mode to be
-// enabled as well. Default off: while off, the Hub does not grant the
-// capability, keeps the single pending-turn slot and legacy error shapes, and
-// the web client stays in manual turn mode.
-const VoiceAutoTurnDetection = "hub.voice_auto_turn_detection"
 
 // VoiceRecall gates verified reply recall for Voice Mode (ptone/scion#12544):
 // the read-only read_context tool, the scion.voice.v1.recall subprotocol, and
@@ -2173,24 +2167,13 @@ var compiled = []Experiment{
 	{
 		Name:        VoiceMode,
 		Title:       "Voice Mode",
-		Description: "Enables the shared Hub WebSocket voice endpoint (/api/v1/voice/ws), user-owned personal live-agent delegate principal and delegate DM reply routing, and Voice Mode UI surfaces (ptone/scion#12179, ptone/scion#12181). While off, voice and delegate endpoints fail closed without affecting ordinary Chat or agent DMs.",
+		Description: "Enables the shared Hub WebSocket voice endpoint (/api/v1/voice/ws), user-owned personal live-agent delegate principal and delegate DM reply routing, hands-free automatic turn detection (auto_turns session capability), and Voice Mode UI surfaces (ptone/scion#12179, ptone/scion#12181, ptone/scion#12464, ptone/scion#12668). While off, voice and delegate endpoints fail closed without affecting ordinary Chat or agent DMs.",
 		Default:     false,
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#12179",
 		Owner:       "voice-mode",
 		ReviewBy:    "2027-06-19",
-	},
-	{
-		Name:        VoiceAutoTurnDetection,
-		Title:       "Voice Mode automatic turn detection",
-		Description: "Lets Voice Mode keep one listening session open across several spoken turns, with turn boundaries detected automatically from silence (ptone/scion#12464). Requires `hub.voice_mode`. While off, the Hub does not grant the auto_turns session capability and Voice Mode keeps its manual and push-to-talk turn behavior.",
-		Default:     false,
-		Layers:      []Layer{LayerServer, LayerWeb},
-		Stage:       StageAlpha,
-		Issue:       "ptone/scion#12464",
-		Owner:       "voice-mode",
-		ReviewBy:    "2027-06-22",
 	},
 	{
 		Name:        VoiceRecall,
@@ -2271,6 +2254,8 @@ var compiledRetired = []string{
 	"web.agents_column_picker",
 	// Retired: replaced by the server.hub.branding.agent_badges Appearance setting (ptone/scion#12252).
 	"web.agent_badges",
+	// Retired: consolidated into hub.voice_mode (ptone/scion#12668).
+	"hub.voice_auto_turn_detection",
 }
 
 // Registry is an immutable, validated set of experiments. It is the only way

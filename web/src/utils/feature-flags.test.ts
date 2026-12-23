@@ -149,6 +149,29 @@ describe('feature-flags: artifact_review_editor flag removed', () => {
   });
 });
 
+describe('feature-flags: voice_auto_turn_detection flag retired into hub.voice_mode', () => {
+  it('does not export VOICE_AUTO_TURN_DETECTION_FLAG or voiceAutoTurnDetectionEnabled', () => {
+    type HasFlag = 'VOICE_AUTO_TURN_DETECTION_FLAG' extends keyof typeof featureFlags
+      ? true
+      : false;
+    type HasHelper = 'voiceAutoTurnDetectionEnabled' extends keyof typeof featureFlags
+      ? true
+      : false;
+    const hasFlag: HasFlag = false;
+    const hasHelper: HasHelper = false;
+    expect(hasFlag).toBe(false);
+    expect(hasHelper).toBe(false);
+    expect(featureFlagExports.VOICE_AUTO_TURN_DETECTION_FLAG).toBeUndefined();
+    expect(featureFlagExports.voiceAutoTurnDetectionEnabled).toBeUndefined();
+  });
+
+  // The one allowed reference to the retired name outside compiledRetired
+  // (see the experiment-removal checklist).
+  it('the retired name resolves OFF by default (not in DEFAULT_ON_FLAGS)', () => {
+    expect(isFeatureEnabled('hub.voice_auto_turn_detection')).toBe(false);
+  });
+});
+
 describe('feature-flags: sse_hidden_tab_close flag removed', () => {
   it('does not export SSE_HIDDEN_TAB_CLOSE_FLAG', () => {
     type HasFlag = 'SSE_HIDDEN_TAB_CLOSE_FLAG' extends keyof typeof featureFlagExports
