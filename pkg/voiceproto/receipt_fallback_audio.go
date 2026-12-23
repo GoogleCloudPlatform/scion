@@ -38,6 +38,14 @@ var receiptFallbackPCM []byte
 // rate differs from the asset's. The final frame is zero-padded. It returns
 // nil when the format cannot carry the asset.
 func receiptFallbackFrames(format AudioFormat) [][]byte {
+	return pcmAssetFrames(receiptFallbackPCM, receiptFallbackAssetRateHz, format)
+}
+
+// pcmAssetFrames cuts embedded mono PCM16 little-endian audio recorded at
+// assetRateHz into frames of the session's playback format, resampling
+// (linear) when the rates differ. The final frame is zero-padded. It returns
+// nil when the format cannot carry the asset.
+func pcmAssetFrames(pcm []byte, assetRateHz int, format AudioFormat) [][]byte {
 	if format.Encoding != AudioEncodingPCM16 || format.Channels != 1 || format.SampleRateHz <= 0 {
 		return nil
 	}
@@ -45,16 +53,16 @@ func receiptFallbackFrames(format AudioFormat) [][]byte {
 	if perFrame <= 0 {
 		return nil
 	}
-	src := make([]int16, len(receiptFallbackPCM)/2)
+	src := make([]int16, len(pcm)/2)
 	for i := range src {
-		src[i] = int16(uint16(receiptFallbackPCM[2*i]) | uint16(receiptFallbackPCM[2*i+1])<<8)
+		src[i] = int16(uint16(pcm[2*i]) | uint16(pcm[2*i+1])<<8)
 	}
 	samples := src
-	if format.SampleRateHz != receiptFallbackAssetRateHz {
-		n := len(src) * format.SampleRateHz / receiptFallbackAssetRateHz
+	if format.SampleRateHz != assetRateHz {
+		n := len(src) * format.SampleRateHz / assetRateHz
 		samples = make([]int16, n)
 		for i := range samples {
-			pos := float64(i) * float64(receiptFallbackAssetRateHz) / float64(format.SampleRateHz)
+			pos := float64(i) * float64(assetRateHz) / float64(format.SampleRateHz)
 			j := int(pos)
 			frac := pos - float64(j)
 			a := float64(src[j])

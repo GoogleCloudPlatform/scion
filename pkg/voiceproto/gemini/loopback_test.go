@@ -1703,10 +1703,16 @@ func TestSession_TextOnlyAndMissingAudio_NoSyntheticCounterFrames(t *testing.T) 
 		if rec.PlaybackState != voiceproto.CardPlaybackSpeechFailed || !rec.CardPreserved {
 			t.Fatalf("expected CardPlaybackSpeechFailed with CardPreserved=true, got %+v", rec)
 		}
-		// Only the 1 local arrival cue frame should exist; zero synthetic reply frames.
+		// Only the local unavailable-speech cue (68 x 20 ms frames, all cue-flagged)
+		// should exist; zero synthetic reply frames.
 		frames := sess.OutboundFrames()
-		if len(frames) != 1 || frames[0].Flags&voiceproto.FrameFlagCue == 0 {
-			t.Fatalf("expected only arrival cue frame on missing delayed-reply audio, got %d frames", len(frames))
+		if len(frames) != 68 {
+			t.Fatalf("expected only the 68-frame fallback cue on missing delayed-reply audio, got %d frames", len(frames))
+		}
+		for i, f := range frames {
+			if f.Flags&voiceproto.FrameFlagCue == 0 || f.Sequence != uint64(i) {
+				t.Fatalf("frame %d: flags=%#x seq=%d, want cue-flagged in-order frame", i, f.Flags, f.Sequence)
+			}
 		}
 	})
 }
