@@ -29,3 +29,22 @@ func TestNewPluginLogger_HclogJSON(t *testing.T) {
 		assert.NotContains(t, line, k)
 	}
 }
+
+// The handler passes the caller's attributes through ReplaceAttr too: a
+// "time" attribute that is not a time.Time must not panic, and a "level"
+// attribute that is not a slog.Level keeps its value.
+func TestNewPluginLogger_CallerTimeAndLevelAttrs(t *testing.T) {
+	var buf bytes.Buffer
+	log := NewPluginLogger(&buf, slog.LevelDebug)
+	require.NotPanics(t, func() {
+		log.Info("retry", "time", "not-a-time", "level", 3)
+	})
+
+	var line map[string]any
+	require.NoError(t, json.Unmarshal(buf.Bytes(), &line))
+	assert.Equal(t, "info", line["@level"])
+	assert.Equal(t, "not-a-time", line["time"])
+	assert.EqualValues(t, 3, line["level"])
+	_, err := time.Parse(hclogTimeFormat, line["@timestamp"].(string))
+	assert.NoError(t, err)
+}
