@@ -27,6 +27,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
@@ -129,9 +130,9 @@ const SubprotocolV1FeedTimeZone = voiceproto.SubprotocolV1FeedTimeZone
 const SubprotocolV1Recall = voiceproto.SubprotocolV1Recall
 
 // SubprotocolV1Ext is the single shared additive WebSocket subprotocol for
-// composable session capabilities ("continuity", "recall", "auto_turns",
-// "diag_v1", "play_retry_v1", "catchup_recap_v1", etc.). It implies both
-// feed-correlation and time_zone support.
+// composable session capabilities ("continuity", "memory", "recall",
+// "auto_turns", "diag_v1", "play_retry_v1", "catchup_recap_v1", etc.). It
+// implies both feed-correlation and time_zone support.
 const SubprotocolV1Ext = voiceproto.SubprotocolV1Ext
 
 // ContinuityHint is a small content-free cross-Hub notification published on
@@ -223,6 +224,26 @@ type Deps interface {
 	ReplyRendererEnabled() bool
 }
 
+// MemoryWake is the content-free invalidation signal delivered on
+// user.<uid>.voice.memory over Hub events.
+type MemoryWake struct {
+	OwnerUserID   string
+	MemoryVersion int64
+	Reason        string
+}
+
+// MemoryDeps is an optional extension of Deps implemented by Hub voiceDeps to
+// supply personal memory store access, live project/agent authorization, and
+// cross-Hub invalidation subscriptions without requiring non-memory test fakes
+// to implement memory methods.
+type MemoryDeps interface {
+	MemoryExperimentEnabled() bool
+	MemoryStore() MemoryStore
+	CheckMemoryProjectRead(ctx context.Context, snap AuthSnapshot, projectID string) (allowed bool, label string)
+	CheckMemoryAgentRead(ctx context.Context, snap AuthSnapshot, agentID string) (allowed bool, label string)
+	SubscribeMemoryInvalidations(ownerUserID string) (<-chan MemoryWake, func())
+}
+
 // Config configures transport, rate, concurrency, provider mode, and memory
 // bounds for the Voice Mode WebSocket handler. Zero values fall back to
 // DefaultConfig().
@@ -267,6 +288,7 @@ type Config struct {
 	MaxQueuedTurnBytes int64
 	MaxTimelineEvents  int
 	MaxRetainedReplies int
+	MemoryConfig       memory.MemoryConfig
 	Clock              func() time.Time
 	SessionFactory     func(sessionID string, cfg voiceproto.SessionConfig) *voiceproto.Session
 	// EnforcePreSendGround enables pre-send grounding enforcement inside

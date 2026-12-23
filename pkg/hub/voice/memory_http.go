@@ -27,6 +27,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
 	"github.com/GoogleCloudPlatform/scion/pkg/voicememory"
 )
 
@@ -69,9 +70,16 @@ const (
 )
 
 // ProposalVerifier is the injectable seam used by POST /api/v1/voice/memory to
-// verify voice-initiated proposals before assigning source_kind="voice_confirmed".
+// atomically reserve voice-initiated proposals before assigning
+// source_kind="voice_confirmed". BeginSave transitions pending -> saving so
+// concurrent requests with the same proposal_id cannot both commit; MarkSaved
+// finalizes saving -> saved strictly after 201 Created; ReleaseSave reverts
+// saving -> pending on retryable at-limit/replace failures (only if the
+// proposal was not canceled/superseded/paused/expired while saving).
 type ProposalVerifier interface {
-	VerifyAndConsume(ctx context.Context, req ProposalVerifyRequest) ProposalVerifyOutcome
+	BeginSave(ctx context.Context, req ProposalVerifyRequest) ProposalVerifyOutcome
+	MarkSaved(ctx context.Context, ownerUserID, proposalID string)
+	ReleaseSave(ctx context.Context, ownerUserID, proposalID string)
 }
 
 // MemoryAuditEvent carries strictly content-free structured audit metadata for
@@ -258,17 +266,18 @@ func (h *MemoryHandler) gateRequest(w http.ResponseWriter, r *http.Request, isWr
 		if h.deps.RejectTestAdminWrite(w, r) {
 			return "", false
 		}
-		if r.Header.Get("Origin") != "" && !h.deps.CheckOrigin(r) {
-			writeJSONError(w, http.StatusForbidden, "origin_not_allowed", "cross-origin write rejected")
-			return "", false
+		if r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" || authctx.IsCookieBridged(r.Context()) {
+			if !h.deps.CheckOrigin(r) {
+				writeJSONError(w, http.StatusForbidden, "origin_not_allowed", "cross-origin write rejected")
+				return "", false
+			}
 		}
 		if requireJSONBody {
-			if ct := r.Header.Get("Content-Type"); ct != "" {
-				mt, _, err := mime.ParseMediaType(ct)
-				if err != nil || mt != "application/json" {
-					writeJSONError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json")
-					return "", false
-				}
+			ct := r.Header.Get("Content-Type")
+			mt, _, err := mime.ParseMediaType(ct)
+			if err != nil || mt != "application/json" {
+				writeJSONError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json")
+				return "", false
 			}
 		}
 	}
@@ -560,8 +569,14 @@ func (h *MemoryHandler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Proposal-bound Save seam: derive source_kind strictly on the Hub.
+	// Atomically reserve pending -> saving via BeginSave before persistence;
+	// finalize saving -> saved via MarkSaved strictly after 201 Created, or
+	// ReleaseSave on retryable at-limit/replace errors so replacement retries
+	// with the same proposal_id remain valid.
 	proposalID := strings.TrimSpace(req.ProposalID)
 	sourceKind := voicememory.SourceKindWebManual
+	var verifiedProposalVerifier ProposalVerifier
+	var expectedMemVer *int64
 	if proposalID == "" {
 		if req.ProposalMemoryVersion != nil {
 			writeJSONError(w, http.StatusUnprocessableEntity, "invalid_memory_entry", "proposal_memory_version requires proposal_id")
@@ -586,7 +601,7 @@ func (h *MemoryHandler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusConflict, "proposal_invalidated", "This preview expired. Ask Voice to remember it again.")
 			return
 		}
-		outcome := verifier.VerifyAndConsume(r.Context(), ProposalVerifyRequest{
+		outcome := verifier.BeginSave(r.Context(), ProposalVerifyRequest{
 			OwnerUserID:           ownerUserID,
 			ProposalID:            proposalID,
 			ProposalMemoryVersion: req.ProposalMemoryVersion,
@@ -596,6 +611,9 @@ func (h *MemoryHandler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 		switch outcome {
 		case ProposalValid:
 			sourceKind = voicememory.SourceKindVoiceConfirmed
+			verifiedProposalVerifier = verifier
+			v := st.MemoryVersion
+			expectedMemVer = &v
 		case ProposalPaused:
 			writeJSONError(w, http.StatusConflict, "memory_paused", "Memory is paused. Resume it in Profile -> Voice -> Memory to save new memories.")
 			return
@@ -606,24 +624,31 @@ func (h *MemoryHandler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	res, err := h.deps.Store().CreateVoiceMemoryEntry(r.Context(), voicememory.CreateInput{
-		OwnerUserID:     ownerUserID,
-		ProjectID:       projectID,
-		Kind:            kind,
-		NormalizedKey:   normKey,
-		DisplayText:     displayText,
-		NormalizedValue: normVal,
-		RefKind:         refKind,
-		RefID:           refID,
-		SourceKind:      sourceKind,
-		Pinned:          req.Pinned,
-		ExpiresAt:       expiresAt,
-		ReplaceEntryID:  replaceEntryID,
-		ReplaceRevision: req.ReplaceRevision,
-		Actor:           h.deps.AuditActor(r, ownerUserID),
+		OwnerUserID:           ownerUserID,
+		ProjectID:             projectID,
+		Kind:                  kind,
+		NormalizedKey:         normKey,
+		DisplayText:           displayText,
+		NormalizedValue:       normVal,
+		RefKind:               refKind,
+		RefID:                 refID,
+		SourceKind:            sourceKind,
+		Pinned:                req.Pinned,
+		ExpiresAt:             expiresAt,
+		ReplaceEntryID:        replaceEntryID,
+		ReplaceRevision:       req.ReplaceRevision,
+		ExpectedMemoryVersion: expectedMemVer,
+		Actor:                 h.deps.AuditActor(r, ownerUserID),
 	}, now)
 	if err != nil {
+		if verifiedProposalVerifier != nil && proposalID != "" && isRetryableProposalCreateError(err) {
+			verifiedProposalVerifier.ReleaseSave(r.Context(), ownerUserID, proposalID)
+		}
 		h.writeCreateError(w, r, err)
 		return
+	}
+	if verifiedProposalVerifier != nil && proposalID != "" {
+		verifiedProposalVerifier.MarkSaved(r.Context(), ownerUserID, proposalID)
 	}
 
 	h.deps.EmitAuditEvent(r, MemoryAuditEvent{
@@ -644,7 +669,24 @@ func (h *MemoryHandler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func isRetryableProposalCreateError(err error) bool {
+	var limitErr *voicememory.MemoryLimitReachedError
+	if errors.As(err, &limitErr) {
+		return true
+	}
+	var conflictErr *voicememory.VersionConflictError
+	if errors.As(err, &conflictErr) {
+		return true
+	}
+	var notFoundErr *voicememory.ReplaceTargetNotFoundError
+	return errors.As(err, &notFoundErr)
+}
+
 func (h *MemoryHandler) writeCreateError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, voicememory.ErrProposalInvalidated) {
+		writeJSONError(w, http.StatusConflict, "proposal_invalidated", "This preview expired. Ask Voice to remember it again.")
+		return
+	}
 	var limitErr *voicememory.MemoryLimitReachedError
 	if errors.As(err, &limitErr) {
 		writeMemoryErrorWithExtra(w, http.StatusConflict, "memory_limit_reached",
@@ -774,6 +816,48 @@ func (h *MemoryHandler) HandleUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	now := h.now()
+	// Check live access on the existing entry's project_id and (ref_kind, ref_id)
+	// before applying updates, and determine the entry's effective scope.
+	listed, err := h.deps.Store().ListVoiceMemory(r.Context(), ownerUserID, now)
+	if err != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "memory_unavailable", "Unable to update memory right now.")
+		return
+	}
+	var existing *voicememory.Entry
+	for i := range listed.Entries {
+		if listed.Entries[i].ID == entryID {
+			existing = &listed.Entries[i]
+			break
+		}
+	}
+	if existing == nil {
+		writeJSONError(w, http.StatusNotFound, "not_found", "This memory is no longer available.")
+		return
+	}
+
+	clearingToGlobal := req.Scope != nil && strings.TrimSpace(*req.Scope) == "global"
+	if !clearingToGlobal {
+		if existing.ProjectID != "" {
+			if allowed, _ := h.deps.CheckProjectRead(r.Context(), r, existing.ProjectID); !allowed {
+				writeJSONError(w, http.StatusNotFound, "not_found", "This memory is no longer available.")
+				return
+			}
+		}
+		if existing.RefKind == voicememory.RefKindProject && existing.RefID != "" {
+			if allowed, _ := h.deps.CheckProjectRead(r.Context(), r, existing.RefID); !allowed {
+				writeJSONError(w, http.StatusNotFound, "not_found", "This memory is no longer available.")
+				return
+			}
+		} else if existing.RefKind == voicememory.RefKindAgent && existing.RefID != "" {
+			if allowed, _ := h.deps.CheckAgentRead(r.Context(), r, existing.RefID); !allowed {
+				writeJSONError(w, http.StatusNotFound, "not_found", "This memory is no longer available.")
+				return
+			}
+		}
+	}
+
+	effectiveScope := existing.Scope()
 	droppedRefForGlobal := false
 	if req.Scope != nil {
 		scope := strings.TrimSpace(*req.Scope)
@@ -790,6 +874,7 @@ func (h *MemoryHandler) HandleUpdate(w http.ResponseWriter, r *http.Request) {
 			in.RefKind = voicememory.RefKindNone
 			in.RefID = ""
 			droppedRefForGlobal = true
+			effectiveScope = "global"
 		case "project":
 			pid := ""
 			if req.ProjectID != nil {
@@ -805,6 +890,7 @@ func (h *MemoryHandler) HandleUpdate(w http.ResponseWriter, r *http.Request) {
 			}
 			in.HasScope = true
 			in.ProjectID = pid
+			effectiveScope = "project"
 		default:
 			writeJSONError(w, http.StatusUnprocessableEntity, "invalid_memory_entry", "scope must be global or project")
 			return
@@ -818,6 +904,10 @@ func (h *MemoryHandler) HandleUpdate(w http.ResponseWriter, r *http.Request) {
 		rk := voicememory.RefKind(strings.TrimSpace(*req.RefKind))
 		if !rk.Valid() {
 			writeJSONError(w, http.StatusUnprocessableEntity, "invalid_memory_entry", "ref_kind must be none, project, or agent")
+			return
+		}
+		if effectiveScope == "global" && rk != voicememory.RefKindNone {
+			writeJSONError(w, http.StatusUnprocessableEntity, "invalid_memory_entry", "project or agent references are not allowed on global memories")
 			return
 		}
 		in.HasRef = true
@@ -854,7 +944,6 @@ func (h *MemoryHandler) HandleUpdate(w http.ResponseWriter, r *http.Request) {
 		in.Pinned = *req.Pinned
 	}
 
-	now := h.now()
 	if req.ClearExpiresAt {
 		in.HasExpiresAt = true
 		in.ExpiresAt = nil

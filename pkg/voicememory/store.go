@@ -151,20 +151,21 @@ type AuditActor struct {
 
 // CreateInput holds the validated fields for CreateVoiceMemoryEntry.
 type CreateInput struct {
-	OwnerUserID     string
-	ProjectID       string // empty for global scope
-	Kind            Kind
-	NormalizedKey   string
-	DisplayText     string
-	NormalizedValue string
-	RefKind         RefKind
-	RefID           string
-	SourceKind      SourceKind
-	Pinned          bool
-	ExpiresAt       *time.Time
-	ReplaceEntryID  string
-	ReplaceRevision *int64
-	Actor           AuditActor
+	OwnerUserID           string
+	ProjectID             string // empty for global scope
+	Kind                  Kind
+	NormalizedKey         string
+	DisplayText           string
+	NormalizedValue       string
+	RefKind               RefKind
+	RefID                 string
+	SourceKind            SourceKind
+	Pinned                bool
+	ExpiresAt             *time.Time
+	ReplaceEntryID        string
+	ReplaceRevision       *int64
+	ExpectedMemoryVersion *int64
+	Actor                 AuditActor
 }
 
 // UpdateInput holds the validated patch fields for UpdateVoiceMemoryEntry.
@@ -224,6 +225,7 @@ var (
 	ErrMemoryLimitReached      = errors.New("voice memory entry limit reached")
 	ErrAlreadyExists           = errors.New("voice memory entry already exists")
 	ErrMemoryPaused            = errors.New("voice memory is paused")
+	ErrProposalInvalidated     = errors.New("voice memory proposal invalidated")
 	ErrReplaceTargetNotFound   = errors.New("voice memory replace target not found")
 	ErrReplaceRevisionRequired = errors.New("replace_revision is required when replace_entry_id is set")
 )

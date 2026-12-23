@@ -31,13 +31,18 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/util/ssrfclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
-// Compile-time checks that Adapter satisfies voiceproto.Provider and LocalSpeechDiscarder.
+// Compile-time checks that Adapter satisfies voiceproto.Provider,
+// LocalSpeechDiscarder, memory.MemoryRefreshProvider, and
+// memory.MemoryLifecycleProvider.
 var (
 	_ voiceproto.Provider             = (*Adapter)(nil)
 	_ voiceproto.LocalSpeechDiscarder = (*Adapter)(nil)
+	_ memory.MemoryRefreshProvider    = (*Adapter)(nil)
+	_ memory.MemoryLifecycleProvider  = (*Adapter)(nil)
 )
 
 // AdapterStats exposes thread-safe counters for observability and offline verification.
@@ -81,6 +86,14 @@ type Adapter struct {
 
 	// synthSem bounds concurrent isolated delayed-reply synthesis connections.
 	synthSem chan struct{}
+
+	// memMu guards pending personal memory snapshot updates independently of
+	// turnMu so RefreshMemoryContext never blocks behind an in-flight provider
+	// turn and enforces monotonic version + paused-precedence ordering.
+	memMu         sync.Mutex
+	memorySnap    memory.Snapshot
+	memoryEnabled bool
+	memoryDirty   bool
 }
 
 // NewAdapter validates cfg and constructs a Gemini Live turn-based adapter.
@@ -109,6 +122,8 @@ func NewAdapter(cfg Config) (*Adapter, error) {
 	return &Adapter{
 		cfg:             norm,
 		dialer:          dialer,
+		memorySnap:      norm.Memory.Clone(),
+		memoryEnabled:   norm.MemoryEnabled,
 		audioCache:      make(map[string][]byte),
 		missingAudio:    make(map[string]error),
 		seenReceiptRefs: make(map[string]bool),
@@ -253,6 +268,12 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 					a.resetConnLocked()
 					return voiceproto.ProviderPlan{}, err
 				}
+				for _, fc := range env.ToolCall.FunctionCalls {
+					if fc.Name == proposeMemoryToolName {
+						a.resetConnLocked()
+						return voiceproto.ProviderPlan{}, fmt.Errorf("%w: gemini live emitted both read_context and propose_memory", voiceproto.ErrInvalidProviderResponse)
+					}
+				}
 				// Quiet read: discard any buffered pre-call speech and mark the
 				// trailing empty turnComplete boundary like a send call.
 				audioBuf.Reset()
@@ -263,7 +284,7 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 				a.stateMu.Unlock()
 				return voiceproto.ProviderPlan{ReadCall: rc}, nil
 			}
-			fc, err := extractSendToolCall(env.ToolCall.FunctionCalls)
+			fc, err := extractPlanToolCall(env.ToolCall.FunctionCalls, a.cfg.MemoryEnabled)
 			if err != nil {
 				a.resetConnLocked()
 				return voiceproto.ProviderPlan{}, err
@@ -274,17 +295,35 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 			audioBuf.Reset()
 			transcriptParts = nil
 
-			// Gemini Live may emit one trailing empty serverContent.turnComplete
-			// immediately after toolCall; mark the boundary so RespondToReceipt
-			// does not misattribute it as the toolResponse completion.
-			a.expectTrailingToolTurnComplete = true
-
 			a.stateMu.Lock()
 			a.stats.ToolCallsReceived++
 			if suppressed {
 				a.stats.SuppressedPreambles++
 			}
 			a.stateMu.Unlock()
+
+			if fc.Name == proposeMemoryToolName {
+				// Confirmation is asynchronous via the browser card (no immediate
+				// toolResponse on this upstream WebSocket), so reset the upstream
+				// connection cleanly for the next turn.
+				a.resetConnLocked()
+				return voiceproto.ProviderPlan{
+					ProposeMemoryCall: &memory.ProposeMemoryCall{
+						ProviderToolCallID: fc.ID,
+						RequestID:          req.RequestID,
+						Kind:               stringArg(fc.Args, "kind"),
+						Key:                stringArg(fc.Args, "key"),
+						Value:              stringArg(fc.Args, "value"),
+						DisplayText:        stringArg(fc.Args, "display_text"),
+						ScopeHint:          stringArg(fc.Args, "scope_hint"),
+					},
+				}, nil
+			}
+
+			// Gemini Live may emit one trailing empty serverContent.turnComplete
+			// immediately after toolCall; mark the boundary so RespondToReceipt
+			// does not misattribute it as the toolResponse completion.
+			a.expectTrailingToolTurnComplete = true
 
 			call := &voiceproto.ProviderToolCall{
 				ProviderToolCallID: fc.ID,
@@ -879,6 +918,7 @@ func (a *Adapter) ensureConnectedLocked(ctx context.Context) error {
 	if a.closed {
 		return errors.New("gemini live: adapter is closed")
 	}
+	a.applyPendingMemoryLocked()
 	if a.conn != nil {
 		return nil
 	}
@@ -924,6 +964,60 @@ func (a *Adapter) ensureConnectedLocked(ctx context.Context) error {
 		return errors.New("gemini live: expected setupComplete after setup handshake")
 	}
 	return nil
+}
+
+// RefreshMemoryContext records an updated personal memory snapshot for the
+// next provider turn without acquiring turnMu or blocking on in-flight wire
+// I/O. Monotonic version ordering and paused precedence prevent out-of-order
+// refreshes from resurrecting stale memory.
+func (a *Adapter) RefreshMemoryContext(snap memory.Snapshot) {
+	a.memMu.Lock()
+	defer a.memMu.Unlock()
+	if snap.Version < a.memorySnap.Version {
+		return
+	}
+	if snap.Version == a.memorySnap.Version && a.memorySnap.State == memory.StatePaused && snap.State != memory.StatePaused {
+		return
+	}
+	a.memorySnap = snap.Clone()
+	a.memoryDirty = true
+}
+
+// SetMemoryEnabled toggles whether personal memory instructions and the
+// propose_memory tool are advertised on subsequent turns without blocking on
+// turnMu.
+func (a *Adapter) SetMemoryEnabled(enabled bool) {
+	a.memMu.Lock()
+	defer a.memMu.Unlock()
+	if a.memoryEnabled == enabled {
+		return
+	}
+	a.memoryEnabled = enabled
+	a.memoryDirty = true
+}
+
+// ClearMemoryContext resets the adapter's stored memory snapshot, version (to 0),
+// and enabled flag so a non-memory reconnect never reuses retained memory and a
+// subsequent memory-enabled reconnect can re-hydrate cleanly from any version.
+func (a *Adapter) ClearMemoryContext() {
+	a.memMu.Lock()
+	defer a.memMu.Unlock()
+	a.memorySnap = memory.Snapshot{State: memory.StateEmpty, Version: 0}
+	a.memoryEnabled = false
+	a.memoryDirty = true
+}
+
+func (a *Adapter) applyPendingMemoryLocked() {
+	a.memMu.Lock()
+	if !a.memoryDirty {
+		a.memMu.Unlock()
+		return
+	}
+	a.cfg.Memory = a.memorySnap.Clone()
+	a.cfg.MemoryEnabled = a.memoryEnabled
+	a.memoryDirty = false
+	a.memMu.Unlock()
+	a.resetConnLocked()
 }
 
 func (a *Adapter) resetConnLocked() {
@@ -1225,14 +1319,41 @@ func appendServerContent(sc *serverContentPayload, audioBuf *bytes.Buffer, trans
 	return nil
 }
 
-func extractSendToolCall(calls []wireFunctionCall) (wireFunctionCall, error) {
-	for _, fc := range calls {
-		if fc.Name == sendAgentMessageToolName {
+func extractPlanToolCall(calls []wireFunctionCall, memoryEnabled bool) (wireFunctionCall, error) {
+	if len(calls) == 0 {
+		return wireFunctionCall{}, errors.New("gemini live: empty function calls")
+	}
+	var sendCall, proposeCall *wireFunctionCall
+	for i := range calls {
+		fc := &calls[i]
+		switch fc.Name {
+		case sendAgentMessageToolName:
 			if strings.TrimSpace(fc.ID) == "" {
 				return wireFunctionCall{}, errors.New("gemini live: toolCall missing function call id")
 			}
-			return fc, nil
+			if sendCall == nil {
+				sendCall = fc
+			}
+		case proposeMemoryToolName:
+			if !memoryEnabled {
+				return wireFunctionCall{}, fmt.Errorf("gemini live: unsupported function call %q", fc.Name)
+			}
+			if strings.TrimSpace(fc.ID) == "" {
+				return wireFunctionCall{}, errors.New("gemini live: toolCall missing function call id")
+			}
+			if proposeCall == nil {
+				proposeCall = fc
+			}
 		}
+	}
+	if sendCall != nil && proposeCall != nil {
+		return wireFunctionCall{}, fmt.Errorf("%w: gemini live emitted both send_agent_message and propose_memory", voiceproto.ErrInvalidProviderResponse)
+	}
+	if proposeCall != nil {
+		return *proposeCall, nil
+	}
+	if sendCall != nil {
+		return *sendCall, nil
 	}
 	return wireFunctionCall{}, fmt.Errorf("gemini live: unsupported function call %q", calls[0].Name)
 }

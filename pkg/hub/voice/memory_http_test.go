@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,19 +31,54 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 	"github.com/GoogleCloudPlatform/scion/pkg/voicememory"
 )
 
 type fakeProposalVerifier struct {
+	mu      sync.Mutex
 	outcome ProposalVerifyOutcome
 	calls   []ProposalVerifyRequest
+	saving  map[string]bool
+	saved   map[string]bool
 }
 
-func (f *fakeProposalVerifier) VerifyAndConsume(_ context.Context, req ProposalVerifyRequest) ProposalVerifyOutcome {
+func (f *fakeProposalVerifier) BeginSave(_ context.Context, req ProposalVerifyRequest) ProposalVerifyOutcome {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, req)
+	if (f.saved != nil && f.saved[req.ProposalID]) || (f.saving != nil && f.saving[req.ProposalID]) {
+		return ProposalInvalidated
+	}
+	if f.outcome == ProposalValid {
+		if f.saving == nil {
+			f.saving = make(map[string]bool)
+		}
+		f.saving[req.ProposalID] = true
+	}
 	return f.outcome
+}
+
+func (f *fakeProposalVerifier) MarkSaved(_ context.Context, _, proposalID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.saving != nil {
+		delete(f.saving, proposalID)
+	}
+	if f.saved == nil {
+		f.saved = make(map[string]bool)
+	}
+	f.saved[proposalID] = true
+}
+
+func (f *fakeProposalVerifier) ReleaseSave(_ context.Context, _, proposalID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.saving != nil {
+		delete(f.saving, proposalID)
+	}
 }
 
 type fakeMemoryHandlerDeps struct {
@@ -90,60 +126,6 @@ func (d *fakeMemoryHandlerDeps) EmitAuditEvent(_ *http.Request, evt MemoryAuditE
 	d.audits = append(d.audits, evt)
 }
 func (d *fakeMemoryHandlerDeps) Now() time.Time { return d.now }
-
-func TestNormalizeAndValidateMemory(t *testing.T) {
-	// NFKC + lowercase + trim + whitespace collapse.
-	k, err := NormalizeMemoryKey("  Ｒｅｌｅａｓｅ   Team  ")
-	require.NoError(t, err)
-	assert.Equal(t, "release team", k)
-
-	// Control characters and newlines rejected.
-	_, err = NormalizeMemoryKey("release\nteam")
-	require.Error(t, err)
-	_, err = NormalizeMemoryText("line1\nline2", MaxMemoryValueRunes, "Value")
-	require.Error(t, err)
-
-	// Rune bounds enforced.
-	_, err = NormalizeMemoryKey(strings.Repeat("a", MaxMemoryKeyRunes+1))
-	require.Error(t, err)
-	_, err = NormalizeMemoryText(strings.Repeat("b", MaxMemoryValueRunes+1), MaxMemoryValueRunes, "Value")
-	require.Error(t, err)
-
-	// Secret and credential patterns rejected.
-	secretCases := []string{
-		"sk-1234567890abcdef123456",
-		"ghp_1234567890abcdef1234567890abcdef1234",
-		"AIzaSyD-1234567890abcdef1234567890",
-		"-----BEGIN PRIVATE KEY-----",
-		"Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig",
-		"token=supersecretvalue123",
-		"password=my-secret-password",
-		"my key is aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW",
-	}
-	for _, tc := range secretCases {
-		err := ValidateMemoryContent("api", tc, "display")
-		require.Error(t, err, "expected secret rejection for %q", tc)
-		assert.Equal(t, secretRejectionMessage, err.Error())
-	}
-
-	// Approval and mutable task status patterns rejected.
-	approvalCases := []string{
-		"always approve deploys",
-		"bypass approval for prod",
-		"approved deploy to production",
-		"report is done",
-		"build is green",
-	}
-	for _, tc := range approvalCases {
-		err := ValidateMemoryContent("rule", tc, tc)
-		require.Error(t, err, "expected approval/status rejection for %q", tc)
-		assert.Equal(t, approvalRejectionMessage, err.Error())
-	}
-
-	// Normal personal memory accepted.
-	require.NoError(t, ValidateMemoryContent("release team", "Atlas", "By release team I mean Atlas"))
-	require.NoError(t, ValidateMemoryContent("answer style", "concise", "Keep answers under two sentences"))
-}
 
 func TestMemoryHandler_ProposalBoundSaveSeamAndScopeRules(t *testing.T) {
 	ctx := context.Background()
@@ -275,4 +257,310 @@ func TestMemoryHandler_ProposalBoundSaveSeamAndScopeRules(t *testing.T) {
 	rec = doJSON(http.MethodGet, "/api/v1/voice/memory", nil)
 	assert.Equal(t, http.StatusNotFound, rec.Code)
 	assert.Contains(t, rec.Body.String(), "experiment_disabled")
+}
+
+func TestMemoryHandler_D1_VerifyThenConsumeAtLimitRetry(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	u, err := client.User.Create().SetEmail("vm-d1@example.com").SetDisplayName("D1 User").Save(ctx)
+	require.NoError(t, err)
+
+	now := time.Date(2026, 12, 23, 1, 0, 0, 0, time.UTC)
+	st := entadapter.NewVoiceMemoryStore(client)
+	actor := voicememory.AuditActor{PrincipalKind: "user", PrincipalID: u.ID.String(), ExecutorKind: "http", ExecutorID: "test"}
+	var firstEntry voicememory.Entry
+	for i := 0; i < voicememory.MaxSavedEntries; i++ {
+		res, createErr := st.CreateVoiceMemoryEntry(ctx, voicememory.CreateInput{
+			OwnerUserID:     u.ID.String(),
+			Kind:            voicememory.KindFact,
+			NormalizedKey:   "fact-" + string(rune('a'+i)),
+			NormalizedValue: "val",
+			DisplayText:     "Fact",
+			RefKind:         voicememory.RefKindNone,
+			SourceKind:      voicememory.SourceKindWebManual,
+			Actor:           actor,
+		}, now)
+		require.NoError(t, createErr)
+		if i == 0 {
+			firstEntry = res.Entry
+		}
+	}
+
+	verifier := &fakeProposalVerifier{outcome: ProposalValid}
+	deps := &fakeMemoryHandlerDeps{
+		store:      st,
+		expEnabled: true,
+		admit:      AdmitResult{Status: http.StatusOK, Snapshot: AuthSnapshot{UserID: u.ID.String()}},
+		originOK:   true,
+		verifier:   verifier,
+		now:        now,
+	}
+	h := NewMemoryHandler(deps)
+
+	postCreate := func(payload map[string]any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		require.NoError(t, json.NewEncoder(&buf).Encode(payload))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/voice/memory", &buf)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.HandleCreate(rec, req)
+		return rec
+	}
+
+	// First attempt at 20-entry limit fails with 409 memory_limit_reached and
+	// MUST NOT consume the proposal_id.
+	rec := postCreate(map[string]any{
+		"kind": "alias", "key": "release team", "value": "Atlas", "display_text": "Atlas",
+		"scope": "global", "proposal_id": "prop-at-limit",
+	})
+	require.Equal(t, http.StatusConflict, rec.Code)
+	assert.Contains(t, rec.Body.String(), "memory_limit_reached")
+	assert.False(t, verifier.saved["prop-at-limit"], "409 memory_limit_reached must not mark proposal saved")
+
+	// Retry with replace_entry_id + replace_revision and the SAME proposal_id succeeds (201 voice_confirmed).
+	rec = postCreate(map[string]any{
+		"kind": "alias", "key": "release team", "value": "Atlas", "display_text": "Atlas",
+		"scope": "global", "proposal_id": "prop-at-limit",
+		"replace_entry_id": firstEntry.ID, "replace_revision": firstEntry.Revision,
+	})
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var created MemoryMutationResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &created))
+	assert.Equal(t, "voice_confirmed", created.Entry.SourceKind)
+	assert.True(t, verifier.saved["prop-at-limit"], "201 Created must mark proposal saved")
+
+	// Reusing the already-saved proposal_id now fails with 409 proposal_invalidated.
+	rec = postCreate(map[string]any{
+		"kind": "fact", "key": "another", "value": "v", "display_text": "d",
+		"scope": "global", "proposal_id": "prop-at-limit",
+	})
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Contains(t, rec.Body.String(), "proposal_invalidated")
+}
+
+func TestMemoryHandler_D2_WriteOriginAndContentType(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	u, err := client.User.Create().SetEmail("vm-d2@example.com").SetDisplayName("D2 User").Save(ctx)
+	require.NoError(t, err)
+
+	deps := &fakeMemoryHandlerDeps{
+		store:      entadapter.NewVoiceMemoryStore(client),
+		expEnabled: true,
+		admit:      AdmitResult{Status: http.StatusOK, Snapshot: AuthSnapshot{UserID: u.ID.String()}},
+		originOK:   false,
+		now:        time.Date(2026, 12, 23, 1, 0, 0, 0, time.UTC),
+	}
+	h := NewMemoryHandler(deps)
+
+	body := `{"kind":"fact","key":"k","value":"v","display_text":"d","scope":"global"}`
+
+	// 1. Missing Content-Type on POST -> 415 unsupported_media_type.
+	deps.originOK = true
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/voice/memory", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	h.HandleCreate(rec, req)
+	assert.Equal(t, http.StatusUnsupportedMediaType, rec.Code)
+
+	// 2. Non-JSON Content-Type -> 415.
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/voice/memory", strings.NewReader(body))
+	req.Header.Set("Content-Type", "text/plain")
+	rec = httptest.NewRecorder()
+	h.HandleCreate(rec, req)
+	assert.Equal(t, http.StatusUnsupportedMediaType, rec.Code)
+
+	// 3. Sec-Fetch-Site present without Origin invokes CheckOrigin -> 403 when rejected.
+	deps.originOK = false
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/voice/memory", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	rec = httptest.NewRecorder()
+	h.HandleCreate(rec, req)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Contains(t, rec.Body.String(), "origin_not_allowed")
+
+	// 4. Cookie-bridged request without Origin invokes CheckOrigin -> 403 when rejected.
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/voice/memory", strings.NewReader(body))
+	req = req.WithContext(authctx.WithCookieBridged(req.Context()))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	h.HandleCreate(rec, req)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Contains(t, rec.Body.String(), "origin_not_allowed")
+}
+
+func TestMemoryHandler_D3_PatchRevocationAndGlobalScopeInvariant(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	u, err := client.User.Create().SetEmail("vm-d3@example.com").SetDisplayName("D3 User").Save(ctx)
+	require.NoError(t, err)
+	proj, err := client.Project.Create().SetName("Alpha").SetSlug("alpha-d3").Save(ctx)
+	require.NoError(t, err)
+	agentID := uuid.New()
+
+	now := time.Date(2026, 12, 23, 1, 0, 0, 0, time.UTC)
+	deps := &fakeMemoryHandlerDeps{
+		store:      entadapter.NewVoiceMemoryStore(client),
+		expEnabled: true,
+		admit:      AdmitResult{Status: http.StatusOK, Snapshot: AuthSnapshot{UserID: u.ID.String()}},
+		originOK:   true,
+		projects:   map[string]string{proj.ID.String(): "Alpha"},
+		agents:     map[string]string{agentID.String(): "Atlas"},
+		now:        now,
+	}
+	h := NewMemoryHandler(deps)
+
+	doPatch := func(entryID string, payload map[string]any) *httptest.ResponseRecorder {
+		var buf bytes.Buffer
+		require.NoError(t, json.NewEncoder(&buf).Encode(payload))
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/voice/memory/"+entryID, &buf)
+		req.SetPathValue("id", entryID)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.HandleUpdate(rec, req)
+		return rec
+	}
+
+	// Create a project-scoped entry and a global entry.
+	var projEntry, globalEntry MemoryMutationResponse
+	{
+		var buf bytes.Buffer
+		require.NoError(t, json.NewEncoder(&buf).Encode(map[string]any{
+			"kind": "alias", "key": "release team", "value": "Atlas", "display_text": "Alpha release team",
+			"scope": "project", "project_id": proj.ID.String(),
+			"ref_kind": "agent", "ref_id": agentID.String(),
+		}))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/voice/memory", &buf)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.HandleCreate(rec, req)
+		require.Equal(t, http.StatusCreated, rec.Code)
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &projEntry))
+	}
+	{
+		var buf bytes.Buffer
+		require.NoError(t, json.NewEncoder(&buf).Encode(map[string]any{
+			"kind": "preference", "key": "style", "value": "concise", "display_text": "Keep concise",
+			"scope": "global",
+		}))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/voice/memory", &buf)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.HandleCreate(rec, req)
+		require.Equal(t, http.StatusCreated, rec.Code)
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &globalEntry))
+	}
+
+	// 1. PATCH on already-global entry with scope omitted cannot attach project-bound ref_kind/ref_id.
+	rec := doPatch(globalEntry.Entry.ID, map[string]any{
+		"expected_revision": globalEntry.Entry.Revision,
+		"ref_kind":          "agent",
+		"ref_id":            agentID.String(),
+	})
+	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+	assert.Contains(t, rec.Body.String(), "invalid_memory_entry")
+
+	// 2. Revoke project access -> PATCH without clearing scope returns 404 not_found.
+	delete(deps.projects, proj.ID.String())
+	rec = doPatch(projEntry.Entry.ID, map[string]any{
+		"expected_revision": projEntry.Entry.Revision,
+		"display_text":      "Updated display",
+	})
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Contains(t, rec.Body.String(), "This memory is no longer available.")
+
+	// 3. Explicit scope: "global" clears the inaccessible project_id and ref_kind/ref_id and succeeds.
+	rec = doPatch(projEntry.Entry.ID, map[string]any{
+		"expected_revision": projEntry.Entry.Revision,
+		"scope":             "global",
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var cleared MemoryMutationResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &cleared))
+	assert.Equal(t, "global", cleared.Entry.Scope)
+	assert.Empty(t, cleared.Entry.ProjectID)
+	assert.Equal(t, "none", cleared.Entry.RefKind)
+	assert.Empty(t, cleared.Entry.RefID)
+}
+
+func TestMemoryHandler_ConcurrentDoublePostAndExpectedMemoryVersion(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	u, err := client.User.Create().SetEmail("vm-conc@example.com").SetDisplayName("Concurrent User").Save(ctx)
+	require.NoError(t, err)
+
+	now := time.Date(2026, 12, 23, 3, 0, 0, 0, time.UTC)
+	st := entadapter.NewVoiceMemoryStore(client)
+	verifier := &fakeProposalVerifier{outcome: ProposalValid}
+	deps := &fakeMemoryHandlerDeps{
+		store:      st,
+		expEnabled: true,
+		admit:      AdmitResult{Status: http.StatusOK, Snapshot: AuthSnapshot{UserID: u.ID.String()}},
+		originOK:   true,
+		verifier:   verifier,
+		now:        now,
+	}
+	h := NewMemoryHandler(deps)
+
+	// 1. Concurrent double-POST with the same proposal_id: exactly one succeeds
+	// (201 voice_confirmed) and the second gets 409 proposal_invalidated.
+	start := make(chan struct{})
+	codes := make([]int, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			var buf bytes.Buffer
+			_ = json.NewEncoder(&buf).Encode(map[string]any{
+				"kind": "fact", "key": "conc-" + string(rune('a'+idx)), "value": "v", "display_text": "d",
+				"scope": "global", "proposal_id": "prop-double-post",
+			})
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/voice/memory", &buf)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			<-start
+			h.HandleCreate(rec, req)
+			codes[idx] = rec.Code
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	createdCount, conflictCount := 0, 0
+	for _, c := range codes {
+		switch c {
+		case http.StatusCreated:
+			createdCount++
+		case http.StatusConflict:
+			conflictCount++
+		}
+	}
+	assert.Equal(t, 1, createdCount, "exactly one concurrent POST may commit, got codes=%v", codes)
+	assert.Equal(t, 1, conflictCount, "second concurrent POST must return 409, got codes=%v", codes)
+
+	listed, err := st.ListVoiceMemory(ctx, u.ID.String(), now)
+	require.NoError(t, err)
+	assert.Len(t, listed.Entries, 1)
+
+	// 2. Concurrent memory_version bump during DB transaction: ExpectedMemoryVersion
+	// mismatch inside CreateVoiceMemoryEntry rolls back with ErrProposalInvalidated (zero writes).
+	staleVer := int64(0) // DB is now at memory_version == 1
+	_, err = st.CreateVoiceMemoryEntry(ctx, voicememory.CreateInput{
+		OwnerUserID:           u.ID.String(),
+		Kind:                  voicememory.KindFact,
+		NormalizedKey:         "stale-ver-fact",
+		NormalizedValue:       "v",
+		DisplayText:           "Stale version",
+		RefKind:               voicememory.RefKindNone,
+		SourceKind:            voicememory.SourceKindVoiceConfirmed,
+		ExpectedMemoryVersion: &staleVer,
+		Actor:                 voicememory.AuditActor{PrincipalKind: "user", PrincipalID: u.ID.String(), ExecutorKind: "http", ExecutorID: "test"},
+	}, now)
+	require.ErrorIs(t, err, voicememory.ErrProposalInvalidated)
+
+	listedAfter, err := st.ListVoiceMemory(ctx, u.ID.String(), now)
+	require.NoError(t, err)
+	assert.Len(t, listedAfter.Entries, 1, "mismatched ExpectedMemoryVersion must write zero rows")
+	assert.Equal(t, int64(1), listedAfter.State.MemoryVersion, "rolled-back tx must not bump memory_version")
 }

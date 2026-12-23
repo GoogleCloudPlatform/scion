@@ -434,6 +434,9 @@ func (s *VoiceMemoryStore) CreateVoiceMemoryEntry(ctx context.Context, in voicem
 	if paused {
 		return voicememory.MutationResult{}, voicememory.ErrMemoryPaused
 	}
+	if in.ExpectedMemoryVersion != nil && (memVer-1) != *in.ExpectedMemoryVersion {
+		return voicememory.MutationResult{}, voicememory.ErrProposalInvalidated
+	}
 
 	// Opportunistically purge expired rows for this owner so they never count
 	// against the 20-entry cap or block key reuse.

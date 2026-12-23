@@ -131,6 +131,9 @@ func TestFrozenJSONExamplesRoundTripAndCoverage(t *testing.T) {
 		TypeCaptionUpdate,
 		TypeSessionError,
 		TypeAnswerSource,
+		TypeMemoryStatus,
+		TypeMemoryProposal,
+		TypeMemoryInvalidated,
 	}
 	for _, mt := range requiredTypes {
 		if seenTypes[mt] == 0 {

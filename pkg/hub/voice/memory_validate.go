@@ -84,15 +84,18 @@ func NormalizeMemoryText(raw string, maxRunes int, fieldName string) (string, er
 
 // ValidateMemoryContent enforces server-side exclusion rules rejecting
 // secrets/credentials and approval/permission/mutable-status override patterns.
+// All fields are NFKC-normalized before regex matching so fullwidth/compatibility
+// homoglyphs cannot bypass detection.
 func ValidateMemoryContent(key, value, displayText string) error {
 	for _, field := range []string{key, value, displayText} {
 		if field == "" {
 			continue
 		}
-		if looksLikeSecret(field) {
+		normalized := norm.NFKC.String(field)
+		if looksLikeSecret(normalized) {
 			return &ValidationError{Message: secretRejectionMessage}
 		}
-		if looksLikeApprovalOrMutableStatus(field) {
+		if looksLikeApprovalOrMutableStatus(normalized) {
 			return &ValidationError{Message: approvalRejectionMessage}
 		}
 	}
@@ -101,7 +104,10 @@ func ValidateMemoryContent(key, value, displayText string) error {
 
 func containsControlChar(s string) bool {
 	for _, r := range s {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) ||
+			r == '\u2028' || r == '\u2029' ||
+			(r >= '\u202A' && r <= '\u202E') ||
+			(r >= '\u2066' && r <= '\u2069') {
 			return true
 		}
 	}
@@ -152,11 +158,14 @@ var (
 			`)\b`,
 	)
 
+	// Embedded URL credentials (http(s)://user:pass@host).
+	urlCredRe = regexp.MustCompile(`(?i)https?://[^/\s@]+:[^/\s@]+@`)
+
 	uuidTokenRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 )
 
 func looksLikeSecret(s string) bool {
-	if secretPrefixRe.MatchString(s) || secretAssignRe.MatchString(s) {
+	if secretPrefixRe.MatchString(s) || secretAssignRe.MatchString(s) || urlCredRe.MatchString(s) {
 		return true
 	}
 	for _, tok := range strings.FieldsFunc(s, func(r rune) bool {

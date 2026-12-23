@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
 	"github.com/GoogleCloudPlatform/scion/pkg/wsprotocol"
@@ -102,6 +103,24 @@ func (h *Handler) getReplyRenderer() replyrender.ReplyRenderer {
 		return h.replyRenderer
 	}
 	return nil
+}
+
+// InvalidateUserMemory dispatches a memory invalidation across every retained
+// session owned by userID on this Hub (Layer 1 fanout).
+func (h *Handler) InvalidateUserMemory(ctx context.Context, userID string, memoryVersion int64, reason string) {
+	memDeps, ok := h.deps.(MemoryDeps)
+	if !ok || memDeps == nil || !memDeps.MemoryExperimentEnabled() {
+		return
+	}
+	invReason := mapMemoryInvalidatedReason(reason)
+	h.registry.ForEachUserSession(userID, func(rec *SessionRecord) {
+		if rec.Session == nil || !rec.Session.MemoryNegotiated() {
+			return
+		}
+		snap := rec.CurrentAuthSnapshot()
+		newSnap := HydrateVoiceMemory(ctx, memDeps, snap, "", h.cfg.MemoryConfig, h.cfg.Clock())
+		rec.Session.InvalidateMemory(memoryVersion, invReason, nil, newSnap)
+	})
 }
 
 func (h *Handler) effectiveProvider() ProviderSelectionConfig {
@@ -226,7 +245,7 @@ func (h *Handler) buildSession(
 	recallNegotiated bool,
 	sessCfg voiceproto.SessionConfig,
 ) (*voiceproto.Session, func(), error) {
-	return h.buildSessionWithContinuity(ctx, snap, snapBox, nil, sessionID, recallNegotiated, sessCfg)
+	return h.buildSessionWithContinuity(ctx, snap, snapBox, nil, sessionID, recallNegotiated, sessCfg, false)
 }
 
 func (h *Handler) buildSessionWithContinuity(
@@ -237,12 +256,64 @@ func (h *Handler) buildSessionWithContinuity(
 	sessionID string,
 	recallNegotiated bool,
 	sessCfg voiceproto.SessionConfig,
+	memoryNegotiated bool,
 ) (*voiceproto.Session, func(), error) {
 	if snapBox != nil {
 		snapBox.Set(snap)
 	}
+
+	getSnap := func() AuthSnapshot {
+		if snapBox != nil {
+			return snapBox.Get()
+		}
+		return snap
+	}
+
+	var memSnap memory.MemorySnapshot
+	memDeps, hasMemDeps := h.deps.(MemoryDeps)
+	wireMemory := memoryNegotiated && hasMemDeps && memDeps.MemoryExperimentEnabled()
+	if wireMemory {
+		memSnap = HydrateVoiceMemory(ctx, memDeps, snap, "", h.cfg.MemoryConfig, h.cfg.Clock())
+		h.logger().Info("voice memory hydrated",
+			"session_id", sessionID,
+			"user_id", snap.UserID,
+			"state", string(memSnap.State),
+			"memory_version", memSnap.Version,
+			"loaded_count", memSnap.LoadedCount,
+			"saved_count", memSnap.SavedCount,
+			"estimated_tokens", memSnap.EstimatedTokens,
+			"serialized_bytes", memSnap.SerializedBytes,
+			"hydration_ms", memSnap.HydrationMs,
+		)
+	}
+
+	attachMemory := func(sess *voiceproto.Session) {
+		if sess == nil || !hasMemDeps || memDeps.MemoryStore() == nil {
+			return
+		}
+		if wireMemory {
+			sess.SetMemorySnapshot(memSnap)
+		}
+		// Install memory hooks unconditionally whenever MemoryDeps is available
+		// (Session gates proposal/card actions by memoryNegotiated and Layer-3
+		// VerifyBeforeEmit by active entries) so a retained session reattaching
+		// off -> on always has full Layer-3 live-authz fencing and proposal hooks.
+		sess.SetMemoryHooks(voiceproto.MemorySessionHooks{
+			PrepareProposal: func(pctx context.Context, call memory.ProposeMemoryCall) (voiceproto.MemoryProposalPrepareResult, error) {
+				return PrepareMemoryProposal(pctx, memDeps, getSnap(), "", call, h.cfg.Clock())
+			},
+			VerifyBeforeEmit: func(vctx context.Context, turnMemVer int64, turnSnap memory.MemorySnapshot) (bool, memory.MemorySnapshot, voiceproto.MemoryInvalidatedReason, []string) {
+				return VerifyTurnMemoryBeforeEmit(vctx, memDeps, getSnap(), "", h.cfg.MemoryConfig, h.cfg.Clock(), turnMemVer, turnSnap)
+			},
+			RetryHydrate: func(rctx context.Context) (memory.MemorySnapshot, error) {
+				return HydrateVoiceMemory(rctx, memDeps, getSnap(), "", h.cfg.MemoryConfig, h.cfg.Clock()), nil
+			},
+		})
+	}
+
 	if h.cfg.SessionFactory != nil {
 		sess := h.cfg.SessionFactory(sessionID, sessCfg)
+		attachMemory(sess)
 		return sess, func() {
 			if sess != nil {
 				sess.Close()
@@ -265,6 +336,7 @@ func (h *Handler) buildSessionWithContinuity(
 			return sess, sess.Close, nil
 		}
 		sess := NewDefaultSimSession(sessionID, sessCfg)
+		attachMemory(sess)
 		return sess, sess.Close, nil
 
 	case ProviderModeGemini:
@@ -292,6 +364,8 @@ func (h *Handler) buildSessionWithContinuity(
 			CredentialLookup: geminiCfg.CredentialLookup,
 			Directory:        dir,
 			RecallEnabled:    recallNegotiated,
+			MemoryEnabled:    wireMemory,
+			Memory:           memSnap,
 			RequireTLS:       !geminiCfg.AllowInsecureLoopbackWS,
 			TurnTimeout:      geminiCfg.TurnTimeout,
 		})
@@ -303,15 +377,10 @@ func (h *Handler) buildSessionWithContinuity(
 			registry: h.registry,
 			userID:   snap.UserID,
 		}
-		getSnap := func() AuthSnapshot {
-			if snapBox != nil {
-				return snapBox.Get()
-			}
-			return snap
-		}
 		disp := newDelegateDispatcher(h.deps, getSnap, sessionID).withContinuity(h.newContinuityHooks(contState))
 		sessCfg.Directory = dir
 		sess := voiceproto.NewSession(prov, disp, sessCfg)
+		attachMemory(sess)
 		onClose := func() {
 			sess.Close()
 			_ = adapter.Close()
@@ -356,15 +425,10 @@ func (h *Handler) buildSessionWithContinuity(
 			registry: h.registry,
 			userID:   snap.UserID,
 		}
-		getSnap := func() AuthSnapshot {
-			if snapBox != nil {
-				return snapBox.Get()
-			}
-			return snap
-		}
 		disp := newDelegateDispatcher(h.deps, getSnap, sessionID).withContinuity(h.newContinuityHooks(contState))
 		sessCfg.Directory = dir
 		sess := voiceproto.NewSession(prov, disp, sessCfg)
+		attachMemory(sess)
 		onClose := func() {
 			sess.Close()
 			_ = adapter.Close()
@@ -741,6 +805,9 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	}
 	feedCorrelation := voiceproto.SubprotocolSupportsFeed(conn.Subprotocol())
 	continuityNegotiated = extNegotiated && helloMsg.HasCapability(voiceproto.CapabilityContinuity)
+	memDeps, hasMemDeps := h.deps.(MemoryDeps)
+	memoryAllowed := hasMemDeps && memDeps.MemoryExperimentEnabled()
+	memoryNegotiated := extNegotiated && memoryAllowed && helloMsg.HasCapability(voiceproto.CapabilityMemory)
 
 	diag.SetStage(DiagStageWSSessionAttach)
 	handle := newConnHandle()
@@ -764,7 +831,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				MaxQueuedTurnBytes:   h.cfg.MaxQueuedTurnBytes,
 				EnforcePreSendGround: h.cfg.EnforcePreSendGround,
 				DraftSink:            h.cfg.DraftSink,
-			})
+			}, memoryNegotiated)
 		},
 	)
 	if err != nil {
@@ -869,6 +936,17 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	} else {
 		rec.Session.SetReplyRenderer(nil, "", false)
 	}
+	rec.Session.SetExtSubprotocol(extNegotiated)
+	rec.Session.SetMemoryAllowed(memoryAllowed)
+	if !memoryNegotiated {
+		rec.Session.ClearMemoryContext()
+	} else if helloMsg.SessionID != "" && hasMemDeps && memDeps.MemoryExperimentEnabled() {
+		// Retained-session reattach with memory negotiated: re-hydrate and
+		// enable provider memory context so off -> on and on -> off -> on
+		// transitions load current entries and advertise propose_memory.
+		memSnap := HydrateVoiceMemory(connCtx, memDeps, snap, "", h.cfg.MemoryConfig, h.cfg.Clock())
+		rec.Session.EnableMemoryContext(memSnap)
+	}
 	if prevSupersede != nil {
 		prevSupersede()
 	}
@@ -890,6 +968,18 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		}
 	}
 	reconnectCutoffAt := h.cfg.Clock()
+
+	// Layer 1 push invalidation: subscribe to user.<uid>.voice.memory when
+	// personal memory is negotiated.
+	var memWakeCh <-chan MemoryWake
+	memWakeUnsub := func() {}
+	if memoryNegotiated && hasMemDeps {
+		ch, unsub := memDeps.SubscribeMemoryInvalidations(snap.UserID)
+		memWakeCh = ch
+		if unsub != nil {
+			memWakeUnsub = unsub
+		}
+	}
 
 	unregisterOutbound := rec.Session.SetOnOutboundReady(func() {
 		select {
@@ -915,6 +1005,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		cancelConn()
 		replyWakeUnsub()
 		continuityHintUnsub()
+		memWakeUnsub()
 		monitorWG.Wait()
 		workerWG.Wait()
 		if leaseCtrl != nil && leaseCtrl.Enabled() && cleanClose {
@@ -1017,6 +1108,17 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			}
 			if rec.Session.Epoch() != t.Epoch {
 				return errTurnEpochChanged
+			}
+			// Layer 2 pre-turn DB version check: catch cross-Hub mutations even
+			// if a LISTEN/NOTIFY wake was missed during a reconnect gap.
+			if memoryNegotiated && hasMemDeps && memDeps.MemoryStore() != nil {
+				if st, err := memDeps.MemoryStore().GetVoiceMemoryVersion(ctx, snap.UserID); err == nil {
+					curSnap := rec.Session.MemorySnapshot()
+					if st.MemoryVersion != rec.Session.MemoryVersion() || (st.Paused && curSnap.State != memory.StatePaused) {
+						newSnap := HydrateVoiceMemory(ctx, memDeps, rec.CurrentAuthSnapshot(), "", h.cfg.MemoryConfig, h.cfg.Clock())
+						rec.Session.ApplyMemorySnapshot(newSnap, true)
+					}
+				}
 			}
 			return nil
 		}
@@ -1291,6 +1393,16 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				}
 				if resolved, allowed, err := h.deps.ResolvePendingReply(connCtx, snap, wake.ReplyID); err == nil && allowed && resolved != nil {
 					deliverResolvedReply(*resolved, DeliveryTriggerLiveWake)
+				}
+			case memWake, ok := <-memWakeCh:
+				if !ok {
+					memWakeCh = nil
+					continue
+				}
+				if memoryNegotiated && hasMemDeps {
+					newSnap := HydrateVoiceMemory(connCtx, memDeps, rec.CurrentAuthSnapshot(), "", h.cfg.MemoryConfig, h.cfg.Clock())
+					rec.Session.InvalidateMemory(memWake.MemoryVersion, mapMemoryInvalidatedReason(memWake.Reason), nil, newSnap)
+					_ = flushOutbound(rec)
 				}
 			case <-recheckTicker.C:
 				curSnap := rec.CurrentAuthSnapshot()
@@ -1611,6 +1723,20 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 						diag.BeginPlay(m.MessageID, playRef)
 						startedDiagPlay = true
 					}
+				}
+				if m.Action == voiceproto.CardActionCancelMemory || m.Action == voiceproto.CardActionRetryMemory {
+					if err := rec.Session.HandleMemoryCardAction(connCtx, m); err != nil {
+						_ = writeText(voiceproto.SessionErrorMessage{
+							V:           voiceproto.ProtocolVersion,
+							Type:        voiceproto.TypeSessionError,
+							Epoch:       rec.Session.Epoch(),
+							Code:        voiceproto.ErrCodeInvalidMessage,
+							Message:     err.Error(),
+							Recoverable: true,
+						})
+					}
+					_ = flushOutbound(rec)
+					continue
 				}
 				admitted, err := rec.Session.AdmitCardAction(m)
 				if err != nil {

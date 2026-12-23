@@ -25,6 +25,8 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
 )
 
 // UtteranceRequest is the Hub-internal input passed to a Provider for a committed utterance.
@@ -71,6 +73,8 @@ type DirectOutcome struct {
 }
 
 // ProviderPlan is the result of planning a user utterance.
+// ToolCall and ProposeMemoryCall are strictly mutually exclusive; setting both
+// is rejected with ErrInvalidProviderResponse.
 type ProviderPlan struct {
 	ToolCall    *ProviderToolCall
 	DirectReply string
@@ -79,12 +83,34 @@ type ProviderPlan struct {
 	// a dispatch or tool.result.
 	Direct *DirectOutcome
 	// ReadCall is a read-only read_context call. It is mutually exclusive with
-	// ToolCall: a lookup never carries or triggers a send.
+	// ToolCall and ProposeMemoryCall: a lookup never carries or triggers a send.
 	ReadCall *recall.ReadCall
+	// ProposeMemoryCall is a bounded propose_memory preview call. It is mutually
+	// exclusive with ToolCall and ReadCall.
+	ProposeMemoryCall *memory.ProposeMemoryCall
 	// Evidence holds optional independent user-input transcription collected by
 	// the provider adapter for this turn (strictly separate from ToolCall args).
 	// Lives only in memory and is zeroed when the turn completes.
 	Evidence *InputEvidence
+}
+
+// Validate checks ProviderPlan mutual-exclusion invariants across ToolCall,
+// ReadCall, and ProposeMemoryCall.
+func (p ProviderPlan) Validate() error {
+	count := 0
+	if p.ToolCall != nil {
+		count++
+	}
+	if p.ReadCall != nil {
+		count++
+	}
+	if p.ProposeMemoryCall != nil {
+		count++
+	}
+	if count > 1 {
+		return fmt.Errorf("%w: tool call, read_context call, and propose_memory call are mutually exclusive", ErrInvalidProviderResponse)
+	}
+	return nil
 }
 
 // SpokenResponse is the text and frame count a Provider produces after receiving
