@@ -1125,9 +1125,11 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 		"muted":               true,
 		"expected_revision":   curDev.Revision,
 	}, sameOriginHdrs).Code)
+	st3Row, err := cs.VoiceProactive().GetUpdate(ctx, alice.ID, st3UpdateID)
+	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, doBrowserReq(http.MethodPost, "/api/v1/voice/updates/"+st3UpdateID+"/action", map[string]any{
 		"action":            "mark_seen",
-		"expected_revision": 1,
+		"expected_revision": st3Row.Revision,
 	}, sameOriginHdrs).Code)
 }
 
