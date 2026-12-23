@@ -51,6 +51,10 @@ func TestHTMLReviewSkillProvisioningAndDisablement(t *testing.T) {
 			"html-review/scion-review-helper.js",
 			"html-review/scion-review.json",
 			"html-review/index.html",
+			"html-review/details.html",
+			"html-review/kits/report.css",
+			"html-review/kits/dashboard.css",
+			"html-review/kits/editorial.css",
 		} {
 			if _, err := os.Stat(filepath.Join(skillDir, rel)); err != nil {
 				t.Errorf("expected starter asset %s to exist: %v", rel, err)
@@ -70,8 +74,40 @@ func TestHTMLReviewSkillProvisioningAndDisablement(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read SKILL.md: %v", err)
 		}
-		if strings.Contains(string(raw), "Interactive reviews for HTML artifacts") {
-			t.Fatalf("SKILL.md should omit HTML review section when flag is off")
+		text := string(raw)
+		fm := parseSkillFrontmatter(raw)
+		if fm.Name != "scion-artifacts" || fm.Description == "" {
+			t.Fatalf("frontmatter name=%q description=%q; want valid frontmatter", fm.Name, fm.Description)
+		}
+		if strings.Contains(strings.ToLower(fm.Description), "review-ready") {
+			t.Errorf("SKILL.md description should not mention review-ready HTML when flag is off: %q", fm.Description)
+		}
+		for _, forbidden := range []string{
+			"experiment_descriptions",
+			"scion:experiment",
+			"scion:end-experiment",
+			"Interactive reviews for HTML artifacts",
+			"Review-ready HTML",
+			"html-review/",
+			"scion-review-helper.js",
+			"scion-review.json",
+			"data-review-id",
+			"references/html-review.md",
+		} {
+			if strings.Contains(text, forbidden) {
+				t.Errorf("SKILL.md should omit %q when hub.artifacts_html_reviews is off", forbidden)
+			}
+		}
+		// Ordinary HTML publishing guidance still works when reviews are off.
+		for _, want := range []string{
+			"--entry index.html",
+			"sandboxed frame",
+			"relative path",
+			"scion artifact view scion://artifact/<id> --check",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("SKILL.md should keep ordinary HTML publishing guidance %q when reviews are off", want)
+			}
 		}
 	})
 
@@ -88,8 +124,44 @@ func TestHTMLReviewSkillProvisioningAndDisablement(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read SKILL.md: %v", err)
 		}
-		if !strings.Contains(string(rawOn), "Interactive reviews for HTML artifacts") {
-			t.Fatalf("SKILL.md should include HTML review section when flag is on")
+		textOn := string(rawOn)
+		fm := parseSkillFrontmatter(rawOn)
+		if fm.Name != "scion-artifacts" || fm.Description == "" {
+			t.Fatalf("frontmatter name=%q description=%q; want valid frontmatter", fm.Name, fm.Description)
+		}
+		if !strings.Contains(strings.ToLower(fm.Description), "review-ready html") {
+			t.Errorf("SKILL.md description should mention review-ready HTML when flag is on: %q", fm.Description)
+		}
+		for _, forbidden := range []string{
+			"experiment_descriptions",
+			"scion:experiment",
+			"scion:end-experiment",
+			"resources/platform_skills/",
+			"pkg/artifacts/testdata/",
+			"web/src/",
+		} {
+			if strings.Contains(textOn, forbidden) {
+				t.Errorf("installed SKILL.md must not contain %q", forbidden)
+			}
+		}
+		normalized := strings.Join(strings.Fields(textOn), " ")
+		for _, want := range []string{
+			"Interactive reviews for HTML artifacts",
+			"html-review/",
+			"by default",
+			"view-only",
+			"./scion-review-helper.js",
+			"publish the whole folder",
+			"data-review-id",
+			"scion-review.json",
+			"follow elements across versions",
+			"scion-app-helper.js",
+			"never load both",
+			"references/html-review.md",
+		} {
+			if !strings.Contains(normalized, want) {
+				t.Errorf("installed SKILL.md (reviews on) missing %q", want)
+			}
 		}
 
 		// Disable flag and re-provision the same agent home.
