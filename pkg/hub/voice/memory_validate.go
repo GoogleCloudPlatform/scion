@@ -170,7 +170,8 @@ func looksLikeSecret(s string) bool {
 }
 
 func isHighEntropyToken(tok string) bool {
-	if len(tok) < 24 {
+	runeCount := utf8.RuneCountInString(tok)
+	if runeCount < 24 {
 		return false
 	}
 	if uuidTokenRe.MatchString(tok) {
@@ -183,7 +184,11 @@ func isHighEntropyToken(tok string) bool {
 		return false
 	}
 	var hasUpper, hasLower, hasDigit bool
+	asciiCount := 0
 	for _, r := range tok {
+		if r <= unicode.MaxASCII {
+			asciiCount++
+		}
 		switch {
 		case r >= 'A' && r <= 'Z':
 			hasUpper = true
@@ -192,6 +197,11 @@ func isHighEntropyToken(tok string) bool {
 		case r >= '0' && r <= '9':
 			hasDigit = true
 		}
+	}
+	// Non-ASCII natural-language tokens (such as CJK sentences written without
+	// spaces) are not high-entropy ASCII secrets.
+	if asciiCount < runeCount/2 {
+		return false
 	}
 	classes := 0
 	if hasUpper {
@@ -208,7 +218,7 @@ func isHighEntropyToken(tok string) bool {
 	if classes < 2 {
 		return false
 	}
-	if classes == 2 && len(tok) < 32 {
+	if classes == 2 && runeCount < 32 {
 		return false
 	}
 	return shannonEntropy(tok) >= 3.8
