@@ -143,25 +143,25 @@ func (a *Adapter) ProviderName() string { return "openai" }
 func (a *Adapter) ModelName() string    { return a.model }
 
 type responsesRequest struct {
-	Model           string   `json:"model"`
-	Instructions    string   `json:"instructions,omitempty"`
-	Input           string   `json:"input"`
-	Store           bool     `json:"store"`
-	Tools           []any    `json:"tools"`
-	ToolChoice      string   `json:"tool_choice"`
-	MaxOutputTokens int      `json:"max_output_tokens,omitempty"`
-	Temperature     float64  `json:"temperature"`
+	Model           string  `json:"model"`
+	Instructions    string  `json:"instructions,omitempty"`
+	Input           string  `json:"input"`
+	Store           bool    `json:"store"`
+	Tools           []any   `json:"tools"`
+	ToolChoice      string  `json:"tool_choice"`
+	MaxOutputTokens int     `json:"max_output_tokens,omitempty"`
+	Temperature     float64 `json:"temperature"`
 }
 
 type responsesResponse struct {
-	OutputText string               `json:"output_text,omitempty"`
+	OutputText string                `json:"output_text,omitempty"`
 	Output     []responsesOutputItem `json:"output,omitempty"`
-	Usage      *responsesUsage      `json:"usage,omitempty"`
+	Usage      *responsesUsage       `json:"usage,omitempty"`
 }
 
 type responsesOutputItem struct {
-	Type    string                   `json:"type"`
-	Content []responsesContentPart   `json:"content,omitempty"`
+	Type    string                 `json:"type"`
+	Content []responsesContentPart `json:"content,omitempty"`
 }
 
 type responsesContentPart struct {

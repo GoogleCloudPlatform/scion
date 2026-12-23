@@ -143,10 +143,10 @@ func (a *Adapter) ProviderName() string { return "gemini" }
 func (a *Adapter) ModelName() string    { return a.model }
 
 type generateContentRequest struct {
-	SystemInstruction *wireContent          `json:"systemInstruction,omitempty"`
-	Contents          []wireContent         `json:"contents"`
-	ToolConfig        wireToolConfig        `json:"toolConfig"`
-	GenerationConfig  wireGenerationConfig  `json:"generationConfig"`
+	SystemInstruction *wireContent         `json:"systemInstruction,omitempty"`
+	Contents          []wireContent        `json:"contents"`
+	ToolConfig        wireToolConfig       `json:"toolConfig"`
+	GenerationConfig  wireGenerationConfig `json:"generationConfig"`
 }
 
 type wireContent struct {
