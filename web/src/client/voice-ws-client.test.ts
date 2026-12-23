@@ -1082,4 +1082,80 @@ describe('VoiceWSClient', () => {
       'Voice Mode encountered an error. Please try again.'
     );
   });
+
+  it('negotiates play_retry_v1 and gates card.action attempt_id on negotiation', async () => {
+    const sockets: FakeWebSocket[] = [];
+    const client = new VoiceWSClient(
+      {},
+      {
+        url: 'ws://localhost:8080/api/v1/voice/ws',
+        getCapabilities: () => ['play_retry_v1'],
+        wsFactory: (url, protocols) => {
+          const s = new FakeWebSocket(url, protocols);
+          sockets.push(s);
+          return s as unknown as WebSocket;
+        },
+      }
+    );
+
+    // 1. Upgraded Hub echoes play_retry_v1: true -> attempt_id sent on selected only.
+    const p1 = client.connect();
+    sockets[0].triggerOpen();
+    expect(JSON.parse(sockets[0].sent[0] as string).capabilities).toEqual(['play_retry_v1']);
+    sockets[0].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_pr_1',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+        play_retry_v1: true,
+      })
+    );
+    await p1;
+    expect(client.playRetryNegotiated).toBe(true);
+
+    expect(client.sendCardAction('m1', 'selected', 'pa-1')).toBe(true);
+    expect(JSON.parse(sockets[0].sent.at(-1) as string)).toMatchObject({
+      type: 'card.action',
+      message_id: 'm1',
+      action: 'selected',
+      attempt_id: 'pa-1',
+    });
+
+    expect(client.sendCardAction('m1', 'dismissed', 'pa-ignored')).toBe(true);
+    expect(JSON.parse(sockets[0].sent.at(-1) as string)).not.toHaveProperty('attempt_id');
+
+    // Disconnect resets playRetryNegotiated.
+    sockets[0].triggerClose(1006, 'drop');
+    expect(client.playRetryNegotiated).toBe(false);
+
+    // 2. Older Hub omits play_retry_v1 -> attempt_id omitted on wire.
+    const p2 = client.connect();
+    sockets[1].triggerOpen();
+    sockets[1].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_pr_old',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+      })
+    );
+    await p2;
+    expect(client.playRetryNegotiated).toBe(false);
+
+    expect(client.sendCardAction('m1', 'selected', 'pa-2')).toBe(true);
+    const oldWire = JSON.parse(sockets[1].sent.at(-1) as string) as Record<string, unknown>;
+    expect(oldWire.action).toBe('selected');
+    expect(oldWire).not.toHaveProperty('attempt_id');
+  });
 });

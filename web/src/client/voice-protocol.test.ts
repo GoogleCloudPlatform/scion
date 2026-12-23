@@ -235,6 +235,14 @@ describe('voice-protocol JSON control envelopes', () => {
       JSON.parse(encodeClientMessage({ ...base, capabilities: ['offer_status_v1', 'auto_turns'] }))
         .capabilities
     ).toEqual(['offer_status_v1', 'auto_turns']);
+    expect(
+      JSON.parse(
+        encodeClientMessage({
+          ...base,
+          capabilities: ['auto_turns', 'play_retry_v1', 'play_retry_v1'],
+        })
+      ).capabilities
+    ).toEqual(['auto_turns', 'play_retry_v1']);
   });
 
   it('decodes optional offer_status_v1 on session.ready and offer_kind/message_ids on caption.update', () => {
@@ -314,6 +322,131 @@ describe('voice-protocol JSON control envelopes', () => {
     expect(() =>
       decodeServerMessage(JSON.stringify({ ...baseCaption, message_ids: [''] }))
     ).toThrow(/message_ids/);
+  });
+
+  it('encodes and decodes play_retry_v1 additive fields and rejects invalid attempt_id', () => {
+    const selectedWithAttempt = JSON.parse(
+      encodeClientMessage({
+        v: 1,
+        type: 'card.action',
+        epoch: 1,
+        message_id: 'm1',
+        action: 'selected',
+        attempt_id: 'pa-1',
+      })
+    );
+    expect(selectedWithAttempt).toEqual({
+      v: 1,
+      type: 'card.action',
+      epoch: 1,
+      message_id: 'm1',
+      action: 'selected',
+      attempt_id: 'pa-1',
+    });
+
+    expect(() =>
+      encodeClientMessage({
+        v: 1,
+        type: 'card.action',
+        epoch: 1,
+        message_id: 'm1',
+        action: 'dismissed',
+        attempt_id: 'pa-1',
+      })
+    ).toThrow(/only valid for selected/);
+
+    expect(() =>
+      encodeClientMessage({
+        v: 1,
+        type: 'card.action',
+        epoch: 1,
+        message_id: 'm1',
+        action: 'selected',
+        attempt_id: 'bad id!',
+      })
+    ).toThrow(/attempt_id/);
+
+    const ready = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_1',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+        play_retry_v1: true,
+      })
+    );
+    expect(ready.type === 'session.ready' && ready.play_retry_v1).toBe(true);
+    expect(() =>
+      decodeServerMessage(
+        JSON.stringify({
+          v: 1,
+          type: 'session.ready',
+          session_id: 'vs_1',
+          epoch: 1,
+          audio: defaultAudioFormat(),
+          credit_window_frames: 12,
+          idle_timeout_ms: 60000,
+          pending_count: 0,
+          reconciled: true,
+          play_retry_v1: 'yes',
+        })
+      )
+    ).toThrow(/play_retry_v1/);
+
+    const card = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'm1',
+        sender: 'agent',
+        project: 'proj',
+        summary: 'Summary',
+        arrival_seq: 1,
+        playback_state: 'speech_failed',
+        attempt_id: 'pa-1',
+      })
+    );
+    expect(card.type === 'reply.card' && card.attempt_id).toBe('pa-1');
+
+    const start = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'playback.start',
+        epoch: 1,
+        playback_id: 'pb-1',
+        stream_id: 1,
+        generation: 1,
+        message_ids: ['m1'],
+        kind: 'reply',
+        audio: defaultAudioFormat(),
+        start_seq: 0,
+        attempt_id: 'pa-2',
+      })
+    );
+    expect(start.type === 'playback.start' && start.attempt_id).toBe('pa-2');
+
+    const err = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        epoch: 1,
+        code: 'invalid_message',
+        stage: 'card_play_capture_active',
+        message: 'active capture',
+        recoverable: true,
+        message_id: 'm1',
+        attempt_id: 'pa-3',
+      })
+    );
+    expect(err.type === 'session.error' && err.message_id).toBe('m1');
+    expect(err.type === 'session.error' && err.attempt_id).toBe('pa-3');
+    expect(err.type === 'session.error' && err.stage).toBe('card_play_capture_active');
   });
 
   it('decodes optional auto_turns on session.ready and utterance_id on session.error', () => {
