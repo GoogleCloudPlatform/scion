@@ -1609,3 +1609,47 @@ type dirFaultDeps struct {
 func (d *dirFaultDeps) ListAuthorizedDirectory(_ context.Context, _ AuthSnapshot) ([]voiceproto.DirectoryAgent, error) {
 	return nil, d.dirErr
 }
+
+// TestConnDiagTracker_ConcurrentEmittersKeepSeqOrder guards against seq being
+// allocated before the log write is serialized: concurrent emitters must reach
+// the logger in strictly increasing seq order.
+func TestConnDiagTracker_ConcurrentEmittersKeepSeqOrder(t *testing.T) {
+	buf := &syncLogBuffer{}
+	logger := slog.New(slog.NewJSONHandler(buf, nil))
+	d := newConnDiagTracker(logger, nil)
+
+	const workers, perWorker = 8, 200
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < perWorker; i++ {
+				if i%2 == 0 {
+					d.LogTurnAdmitted("turn")
+				} else {
+					d.LogReplyWakeReceived("reply")
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	logs := parseDiagLogs(t, buf)
+	if len(logs) != workers*perWorker {
+		t.Fatalf("log count = %d, want %d", len(logs), workers*perWorker)
+	}
+	var prevSeq, prevElapsed float64
+	for _, r := range logs {
+		seq, _ := r["seq"].(float64)
+		if seq <= prevSeq {
+			t.Fatalf("non-monotonic seq: %v after %v", seq, prevSeq)
+		}
+		prevSeq = seq
+		if el, _ := r["elapsed_ms"].(float64); el < prevElapsed {
+			t.Fatalf("decreasing elapsed_ms: %v after %v", el, prevElapsed)
+		} else {
+			prevElapsed = el
+		}
+	}
+}

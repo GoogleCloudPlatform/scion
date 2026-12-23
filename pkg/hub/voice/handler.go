@@ -556,6 +556,12 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					m = typed
 				}
 			}
+			// Link the dispatch message_id to its turn_ref before the client can
+			// learn the id, so a prompt reply never resolves as linked_turn_ref=unknown.
+			if typed, ok := m.(voiceproto.ToolResultMessage); ok &&
+				typed.Outcome == voiceproto.ToolOutcomeAccepted && typed.RequestID != "" && typed.MessageID != "" {
+				rec.LinkDispatchMessage(typed.RequestID, typed.MessageID)
+			}
 			if err := writeText(m); err != nil {
 				return err
 			}
@@ -563,10 +569,6 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			case voiceproto.SessionErrorMessage:
 				if typed.Recoverable {
 					diag.LogRecoverableError(typed.Code, typed.Stage, SpeechFailedReason(typed.SpeechFailedReason), rec.TurnRefForRequest(typed.RequestID), "")
-				}
-			case voiceproto.ToolResultMessage:
-				if typed.Outcome == voiceproto.ToolOutcomeAccepted && typed.RequestID != "" && typed.MessageID != "" {
-					rec.LinkDispatchMessage(typed.RequestID, typed.MessageID)
 				}
 			case voiceproto.ReplyCardMessage:
 				replyRef := rec.EnsureReplyRef(typed.MessageID)

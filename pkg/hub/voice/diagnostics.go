@@ -570,7 +570,10 @@ func diagBuildID() string {
 // connDiagTracker maintains per-connection content-free diagnostic state and
 // emits structured slog events for a single WebSocket upgrade attempt.
 type connDiagTracker struct {
-	mu           sync.Mutex
+	mu sync.Mutex
+	// emitMu makes seq/timestamp allocation and the log write one critical
+	// section so lines reach the logger in seq order. Acquired before mu.
+	emitMu       sync.Mutex
 	logger       *slog.Logger
 	connRef      string
 	build        string
@@ -713,6 +716,8 @@ func (d *connDiagTracker) LogHTTPRejected(stage DiagStage, httpStatus int, reaso
 		httpStatusAttr = httpStatus
 	}
 
+	d.emitMu.Lock()
+	defer d.emitMu.Unlock()
 	d.logger.Info("voice.http.rejected",
 		"schema_version", 1,
 		"source", "hub",
@@ -743,6 +748,8 @@ func (d *connDiagTracker) LogReady(epoch uint64, resumed bool) {
 	d.stage = DiagStageWSReadySent
 	d.mu.Unlock()
 
+	d.emitMu.Lock()
+	defer d.emitMu.Unlock()
 	attrs := []any{
 		"schema_version", 1,
 		"source", "hub",
@@ -803,6 +810,8 @@ func (d *connDiagTracker) LogClose() {
 		outcome = DiagOutcomeTimeout
 	}
 
+	d.emitMu.Lock()
+	defer d.emitMu.Unlock()
 	attrs := []any{
 		"schema_version", 1,
 		"source", "hub",
@@ -924,6 +933,8 @@ func (d *connDiagTracker) baseAttrs(component string, stage DiagStage, outcome D
 // LogTurnAdmitted emits a structured content-free event when InputStartMessage
 // is admitted with a newly allocated 128-bit turn_ref.
 func (d *connDiagTracker) LogTurnAdmitted(turnRef string) {
+	d.emitMu.Lock()
+	defer d.emitMu.Unlock()
 	attrs := d.baseAttrs("voice.handler", DiagStageCaptureAdmitted, DiagOutcomeOK)
 	attrs = append(attrs, "turn_ref", turnRef)
 	d.logger.Info("voice.turn.admitted", attrs...)
@@ -932,6 +943,8 @@ func (d *connDiagTracker) LogTurnAdmitted(turnRef string) {
 // LogCatchupLoaded emits a structured content-free event after initial pending
 // replies are loaded on connect/reconnect.
 func (d *connDiagTracker) LogCatchupLoaded(pendingCount int) {
+	d.emitMu.Lock()
+	defer d.emitMu.Unlock()
 	attrs := d.baseAttrs("voice.handler", DiagStageReplyCatchupLoaded, DiagOutcomeOK)
 	attrs = append(attrs,
 		"delivery_trigger", string(DeliveryTriggerCatchup),
@@ -944,6 +957,8 @@ func (d *connDiagTracker) LogCatchupLoaded(pendingCount int) {
 // LogReplyWakeReceived emits a structured content-free event when a live wake
 // arrives on replyWakeCh.
 func (d *connDiagTracker) LogReplyWakeReceived(replyRef string) {
+	d.emitMu.Lock()
+	defer d.emitMu.Unlock()
 	attrs := d.baseAttrs("voice.handler", DiagStageReplyWakeReceived, DiagOutcomeOK)
 	attrs = append(attrs,
 		"delivery_trigger", string(DeliveryTriggerLiveWake),
@@ -963,6 +978,8 @@ func (d *connDiagTracker) LogReplyStage(
 	playRef string,
 	extra ...any,
 ) {
+	d.emitMu.Lock()
+	defer d.emitMu.Unlock()
 	attrs := d.baseAttrs(component, stage, outcome)
 	attrs = append(attrs, "delivery_trigger", string(SanitizeDeliveryTrigger(trigger)))
 	if replyRef != "" {
@@ -1043,6 +1060,8 @@ func (d *connDiagTracker) LogRecoverableError(
 	turnRef string,
 	replyRef string,
 ) {
+	d.emitMu.Lock()
+	defer d.emitMu.Unlock()
 	attrs := d.baseAttrs("voice.handler", DiagStageWSRecoverableError, DiagOutcomeFailed)
 	attrs = append(attrs,
 		"ws_closed", false,
