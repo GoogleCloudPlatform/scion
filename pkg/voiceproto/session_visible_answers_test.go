@@ -632,17 +632,16 @@ func TestSessionVisibleAnswers_UnavailableExclusionsAndAmbiguity(t *testing.T) {
 		prov := &priorAnswerCaptureProvider{SimProvider: sim}
 		sess, _, ready, _ := newVisibleAnswerTestSession(t, prov, true)
 
-		// Emit 25 caption-only turns to exceed MaxVisibleAnswers (20).
+		// Emit 25 valid direct-answer turns to exceed MaxVisibleAnswers (20).
 		for i := 1; i <= MaxVisibleAnswers+5; i++ {
 			prov.planFn = func(_ context.Context, _ UtteranceRequest) (ProviderPlan, error) {
 				return ProviderPlan{
 					Direct: &DirectOutcome{
 						Kind: DirectOutcomeAnswer,
-						Text: fmt.Sprintf("Yes, I'm here (%d).", i),
+						Text: "Yes, I'm here.",
 					},
 				}, nil
 			}
-			// Use away/active or simply complete playback each time.
 			msgs, _ := runVisibleTurn(t, sess, ready.Epoch, fmt.Sprintf("u_%d", i), fmt.Sprintf("r_%d", i), "Are you there?")
 			if ps, ok := firstPlaybackStart(msgs); ok {
 				_ = sess.HandlePlaybackAck(context.Background(), PlaybackAckMessage{
@@ -747,6 +746,90 @@ func TestSessionVisibleAnswers_UnavailableExclusionsAndAmbiguity(t *testing.T) {
 		}
 		if srcs := allAnswerSources(msgs2); len(srcs) != 0 {
 			t.Fatalf("invalid citation must not emit answer.source: %+v", srcs)
+		}
+	})
+
+	t.Run("repeat asks on empty ring stay unavailable without nesting", func(t *testing.T) {
+		prov := &priorAnswerCaptureProvider{SimProvider: NewSimProvider()}
+		sess, disp, ready, _ := newVisibleAnswerTestSession(t, prov, true)
+
+		// First ask on empty ring.
+		msgs1, _ := runVisibleTurn(t, sess, ready.Epoch, "u1", "r1", "What was the last thing you told me?")
+		assertZeroSendsAndNoToolResult(t, disp, msgs1)
+		caps1 := allCaptions(msgs1)
+		if len(caps1) != 1 || caps1[0].Text != EarlierAnswerUnavailableText {
+			t.Fatalf("turn 1 captions = %+v, want %q", caps1, EarlierAnswerUnavailableText)
+		}
+		if ps1, ok := firstPlaybackStart(msgs1); ok {
+			_ = sess.HandlePlaybackAck(context.Background(), PlaybackAckMessage{
+				V: ProtocolVersion, Type: TypePlaybackAck, Epoch: ready.Epoch,
+				PlaybackID: ps1.PlaybackID, Generation: ps1.Generation,
+				Seq: int64(ps1.TotalFrames - 1), Status: PlaybackAckCompleted,
+			})
+			sess.DrainOutbound()
+		}
+
+		// Second ask on empty ring must STILL return EarlierAnswerUnavailableText (never nested).
+		msgs2, _ := runVisibleTurn(t, sess, ready.Epoch, "u2", "r2", "What was the last thing you told me?")
+		assertZeroSendsAndNoToolResult(t, disp, msgs2)
+		caps2 := allCaptions(msgs2)
+		if len(caps2) != 1 || caps2[0].Text != EarlierAnswerUnavailableText {
+			t.Fatalf("turn 2 captions = %+v, want %q", caps2, EarlierAnswerUnavailableText)
+		}
+		if va := sess.VisibleAnswers(); len(va) != 0 {
+			t.Fatalf("limitations must not populate visibleAnswers, got %+v", va)
+		}
+	})
+
+	t.Run("repeat asks after caption-only answer never nest prefixes", func(t *testing.T) {
+		sim := NewSimProvider()
+		sim.RegisterDirectRoute("between two and three thirty", DirectOutcome{
+			Kind: DirectOutcomeAnswer,
+			Text: "An hour and a half.",
+		})
+		prov := &priorAnswerCaptureProvider{SimProvider: sim}
+		sess, disp, ready, _ := newVisibleAnswerTestSession(t, prov, true)
+
+		// Emit a single caption-only direct answer (user goes away before InputEnd).
+		if err := sess.HandleInputStart(InputStartMessage{
+			V: ProtocolVersion, Type: TypeInputStart, Epoch: ready.Epoch,
+			UtteranceID: "u1", StreamID: 1, Trigger: TriggerPTT, Audio: DefaultAudioFormat(),
+		}, "r1", "How much time is there between two and three thirty?"); err != nil {
+			t.Fatal(err)
+		}
+		if err := sess.HandleActivityUpdate(context.Background(), ActivityUpdateMessage{
+			V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: ready.Epoch, Presence: PresenceAway,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := sess.HandleInputEnd(context.Background(), InputEndMessage{
+			V: ProtocolVersion, Type: TypeInputEnd, Epoch: ready.Epoch,
+			UtteranceID: "u1", StreamID: 1, Disposition: InputDispositionCommit, Reason: InputEndRelease,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		msgs1, _ := sess.DrainOutbound()
+		assertZeroSendsAndNoToolResult(t, disp, msgs1)
+
+		// Ask three times in a row (caption-only and spoken): must stay un-nested every time.
+		for i := 2; i <= 4; i++ {
+			msgs, _ := runVisibleTurn(t, sess, ready.Epoch, fmt.Sprintf("u%d", i), fmt.Sprintf("r%d", i), "What was the last thing you told me?")
+			assertZeroSendsAndNoToolResult(t, disp, msgs)
+			caps := allCaptions(msgs)
+			if len(caps) != 1 || caps[0].Text != "My last written answer was: An hour and a half." {
+				t.Fatalf("repeat ask #%d captions = %+v, want %q", i-1, caps, "My last written answer was: An hour and a half.")
+			}
+			if ps, ok := firstPlaybackStart(msgs); ok {
+				_ = sess.HandlePlaybackAck(context.Background(), PlaybackAckMessage{
+					V: ProtocolVersion, Type: TypePlaybackAck, Epoch: ready.Epoch,
+					PlaybackID: ps.PlaybackID, Generation: ps.Generation,
+					Seq: int64(ps.TotalFrames - 1), Status: PlaybackAckCompleted,
+				})
+				sess.DrainOutbound()
+			}
+		}
+		if va := sess.VisibleAnswers(); len(va) != 1 || va[0].Text != "An hour and a half." {
+			t.Fatalf("restatements must not enter visibleAnswers, got %+v", va)
 		}
 	})
 }

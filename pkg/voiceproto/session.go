@@ -222,12 +222,13 @@ type SessionConfig struct {
 }
 
 type captionCorrelation struct {
-	RequestID   string
-	UtteranceID string
-	OutcomeKind DirectOutcomeKind
-	Rendition   RenditionKind
-	AttemptID   string
-	VisibleKind VisibleAnswerKind
+	RequestID         string
+	UtteranceID       string
+	OutcomeKind       DirectOutcomeKind
+	Rendition         RenditionKind
+	AttemptID         string
+	VisibleKind       VisibleAnswerKind
+	SkipVisibleRecord bool
 }
 
 type activeInputState struct {
@@ -1661,12 +1662,15 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 	}
 
 	var (
-		direct   DirectOutcome
-		citedRec *VisibleAnswerRecord
-		ok       bool
+		direct     DirectOutcome
+		citedRec   *VisibleAnswerRecord
+		skipRecord bool
+		ok         bool
 	)
 	if priorOut, rec, handled := s.enforcePriorAnswerOutcomeLocked(plan, in.Transcript, priorSnap); handled {
-		direct, citedRec, ok = priorOut, rec, true
+		// Prior-answer restatements, ambiguity clarifications, and unavailable
+		// limitations are meta-turns and must not re-enter visibleAnswers.
+		direct, citedRec, skipRecord, ok = priorOut, rec, true, true
 	} else {
 		direct, ok = resolveDirectOutcome(plan, in.Transcript, s.directory)
 	}
@@ -1690,7 +1694,7 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		if !s.speechAllowedForTurnLocked() {
 			discardLocalSpeech(provider, in.UtteranceID)
 			s.emitAssistantAnswerSourceLocked(in.UtteranceID, in.RequestID, citedRec)
-			s.emitTextReceiptWithOutcomeLocked("", in.UtteranceID, direct.Text, direct.Kind)
+			s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, direct.Text, direct.Kind, visibleAnswerKindForOutcome(direct.Kind), skipRecord)
 			s.mu.Unlock()
 			return nil
 		}
@@ -1705,7 +1709,7 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 					return nil
 				}
 				s.emitAssistantAnswerSourceLocked(in.UtteranceID, in.RequestID, citedRec)
-				s.emitTextReceiptWithOutcomeLocked("", in.UtteranceID, direct.Text, direct.Kind)
+				s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, direct.Text, direct.Kind, visibleAnswerKindForOutcome(direct.Kind), skipRecord)
 				s.mu.Unlock()
 				return nil
 			}
@@ -1722,13 +1726,14 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		s.emitAssistantAnswerSourceLocked(in.UtteranceID, in.RequestID, citedRec)
 		if !s.canEmitAudioLocked() || s.activePlayback != nil {
 			discardLocalSpeech(provider, in.UtteranceID)
-			s.emitTextReceiptWithOutcomeLocked("", in.UtteranceID, direct.Text, direct.Kind)
+			s.emitTextReceiptWithOptionsLocked("", in.UtteranceID, direct.Text, direct.Kind, visibleAnswerKindForOutcome(direct.Kind), skipRecord)
 			s.mu.Unlock()
 			return nil
 		}
 		if err := s.beginPlaybackWithFramesLocked(pbKind, nil, direct.Text, frames, captionCorrelation{
-			UtteranceID: in.UtteranceID,
-			OutcomeKind: direct.Kind,
+			UtteranceID:       in.UtteranceID,
+			OutcomeKind:       direct.Kind,
+			SkipVisibleRecord: skipRecord,
 		}); err != nil {
 			discardLocalSpeech(provider, in.UtteranceID)
 			s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageSpeechSynthesis, "speech synthesis failed", true, in.RequestID)
@@ -3299,7 +3304,7 @@ func (s *Session) beginPlaybackWithFramesWithAttemptLocked(kind PlaybackKind, me
 	}
 	pb.CaptionSpanID = captionMsg.SpanID
 	pb.CaptionCorr = corr
-	if kind == PlaybackKindReceipt || kind == PlaybackKindClarification {
+	if !corr.SkipVisibleRecord && (kind == PlaybackKindReceipt || kind == PlaybackKindClarification) {
 		s.recordVisibleAnswerLocked(corr.UtteranceID, captionMsg.SpanID, pb.PlaybackID, text, visibleAnswerKindForPlayback(kind, corr))
 	}
 
@@ -3589,9 +3594,7 @@ func (s *Session) emitNoDispatchLimitationLocked(utteranceID, transcript string)
 	if s.directAnswers {
 		captionMsg.OutcomeKind = DirectOutcomeLimitation
 	}
-	if err := s.emitMessageLocked(captionMsg); err == nil {
-		s.recordVisibleAnswerLocked(utteranceID, captionMsg.SpanID, "", text, VisibleAnswerLimitation)
-	}
+	_ = s.emitMessageLocked(captionMsg)
 	s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", utteranceID)
 }
 

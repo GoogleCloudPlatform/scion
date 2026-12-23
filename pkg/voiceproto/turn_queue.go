@@ -351,6 +351,10 @@ func (s *Session) emitTextReceiptWithOutcomeLocked(requestID, utteranceID, text 
 }
 
 func (s *Session) emitTextReceiptWithVisibleKindLocked(requestID, utteranceID, text string, outcomeKind DirectOutcomeKind, visibleKind VisibleAnswerKind) {
+	s.emitTextReceiptWithOptionsLocked(requestID, utteranceID, text, outcomeKind, visibleKind, false)
+}
+
+func (s *Session) emitTextReceiptWithOptionsLocked(requestID, utteranceID, text string, outcomeKind DirectOutcomeKind, visibleKind VisibleAnswerKind, skipRecord bool) {
 	if !s.connected || !s.reconciled || strings.TrimSpace(text) == "" {
 		return
 	}
@@ -372,7 +376,7 @@ func (s *Session) emitTextReceiptWithVisibleKindLocked(requestID, utteranceID, t
 	if s.directAnswers && outcomeKind != DirectOutcomeNone {
 		msg.OutcomeKind = outcomeKind
 	}
-	if err := s.emitMessageLocked(msg); err == nil {
+	if err := s.emitMessageLocked(msg); err == nil && !skipRecord {
 		s.recordVisibleAnswerLocked(utteranceID, msg.SpanID, "", text, visibleKind)
 	}
 }

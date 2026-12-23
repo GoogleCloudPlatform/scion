@@ -36,7 +36,7 @@ const (
 	// NoPriorAnswerText is the canonical Hub-rendered limitation when no prior
 	// visible assistant answer exists in the current conversation (e.g., start
 	// of session or after reload).
-	NoPriorAnswerText = "I can’t see an earlier answer in this conversation."
+	NoPriorAnswerText = EarlierAnswerUnavailableText
 )
 
 // VisibleDeliveryState tracks the observed delivery state of an assistant's
@@ -138,11 +138,12 @@ func visibleAnswerKindForPlayback(pbKind PlaybackKind, corr captionCorrelation) 
 }
 
 // recordVisibleAnswerLocked appends an assistant's own emitted visible answer
-// to the bounded in-session ring. Must be called under s.mu after the
+// to the bounded in-session ring. Limitations are excluded so unavailability
+// messages never become a "prior answer". Must be called under s.mu after the
 // corresponding caption.update has been emitted.
 func (s *Session) recordVisibleAnswerLocked(utteranceID, spanID, playbackID, text string, kind VisibleAnswerKind) {
 	trimmed := strings.TrimSpace(text)
-	if trimmed == "" || spanID == "" {
+	if trimmed == "" || spanID == "" || kind == VisibleAnswerLimitation {
 		return
 	}
 	if kind == "" {
