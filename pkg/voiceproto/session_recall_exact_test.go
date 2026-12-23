@@ -1,0 +1,331 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package voiceproto
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
+)
+
+type s5TestRecaller struct {
+	byMsgID     map[string]recall.Fact
+	defaultList []recall.Fact
+	queries     []recall.Query
+	revoked     map[string]bool
+	revokedAtCB map[string]bool
+}
+
+func (r *s5TestRecaller) Read(_ context.Context, q recall.Query) (recall.Facts, error) {
+	r.queries = append(r.queries, q)
+	now := time.Date(2026, 12, 23, 18, 0, 0, 0, time.UTC)
+	known := []string{"build-red", "build-blue", "red", "blue", "ops-admin"}
+	if q.SourceRef != nil {
+		if r.revoked[q.SourceRef.AgentID] {
+			return recall.Facts{Status: recall.StatusEmpty, AsOf: now, KnownNames: known}, nil
+		}
+		f, ok := r.byMsgID[q.SourceRef.MessageID]
+		if !ok || f.AgentID != q.SourceRef.AgentID {
+			return recall.Facts{Status: recall.StatusEmpty, AsOf: now, KnownNames: known}, nil
+		}
+		return recall.Facts{Status: recall.StatusOK, AsOf: now, Facts: []recall.Fact{f}, KnownNames: known}, nil
+	}
+	var out []recall.Fact
+	for _, f := range r.defaultList {
+		if !r.revoked[f.AgentID] {
+			out = append(out, f)
+		}
+	}
+	if len(out) == 0 {
+		return recall.Facts{Status: recall.StatusEmpty, AsOf: now, KnownNames: known}, nil
+	}
+	return recall.Facts{Status: recall.StatusOK, AsOf: now, Facts: out, KnownNames: known}, nil
+}
+
+func (r *s5TestRecaller) CheckAccess(_ context.Context, facts []recall.Fact) (bool, error) {
+	for _, f := range facts {
+		if r.revoked[f.AgentID] || r.revokedAtCB[f.AgentID] {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func s5SetupSession(t *testing.T, sim *SimProvider, disp *SimDispatcher, rec Recaller) (*Session, uint64) {
+	t.Helper()
+	s := NewSession(sim, disp, SessionConfig{SessionID: "vs_exact_" + t.Name(), FeedCorrelation: true})
+	s.SetRecall(rec, true)
+	s.SetRecallTuning(time.Second, time.Minute, 20)
+	ready, err := s.HandleHello(context.Background(), SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+	})
+	if err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	s.DrainOutbound()
+	return s, ready.Epoch
+}
+
+func s5CommitTurn(t *testing.T, s *Session, epoch uint64, seq int, transcript string) ([]AnswerSourceMessage, []CaptionUpdateMessage) {
+	t.Helper()
+	utt := "u_exact_" + string(rune('a'+seq))
+	req := "r_exact_" + string(rune('a'+seq))
+	stream := uint32(20 + seq)
+	if err := s.HandleInputStart(InputStartMessage{
+		V: ProtocolVersion, Type: TypeInputStart, Epoch: epoch,
+		UtteranceID: utt, StreamID: stream, Trigger: TriggerPTT,
+		Audio: DefaultAudioFormat(),
+	}, req, transcript); err != nil {
+		t.Fatalf("HandleInputStart: %v", err)
+	}
+	if err := s.HandleInputEnd(context.Background(), InputEndMessage{
+		V: ProtocolVersion, Type: TypeInputEnd, Epoch: epoch,
+		UtteranceID: utt, StreamID: stream, Disposition: InputDispositionCommit,
+		Reason: InputEndRelease,
+	}); err != nil {
+		t.Fatalf("HandleInputEnd: %v", err)
+	}
+	msgs, _ := s.DrainOutbound()
+	var srcs []AnswerSourceMessage
+	var caps []CaptionUpdateMessage
+	for _, m := range msgs {
+		switch v := m.(type) {
+		case AnswerSourceMessage:
+			srcs = append(srcs, v)
+		case CaptionUpdateMessage:
+			caps = append(caps, v)
+		case PlaybackStartMessage:
+			_ = s.HandleSessionCancel(SessionCancelMessage{
+				V: ProtocolVersion, Type: TypeSessionCancel, Epoch: epoch,
+				Generation: v.Generation, PlaybackID: v.PlaybackID, Reason: "test_done",
+			})
+			s.DrainOutbound()
+		}
+	}
+	return srcs, caps
+}
+
+func TestExactRead_NoFocusNeverSilentlyPicksNewestCard(t *testing.T) {
+	sim := NewSimProvider()
+	disp := NewSimDispatcher(nil)
+	rec := &s5TestRecaller{
+		defaultList: []recall.Fact{{
+			Ref: "f1", Kind: recall.FactReply, Speaker: "build-blue", Project: "blue",
+			RecordedAt: time.Date(2026, 12, 23, 17, 45, 0, 0, time.UTC),
+			QuotedText: "Build blue finished linting.", Verified: true,
+			MessageID: "msg-newest", AgentID: "agent-blue",
+		}},
+	}
+	s, epoch := s5SetupSession(t, sim, disp, rec)
+	var reasons []recall.FallbackReason
+	s.SetRecallFallbackObserver(func(r recall.FallbackReason) { reasons = append(reasons, r) })
+
+	// Newer card arrives (must NOT set focus!).
+	if err := s.DeliverDelayedReply(context.Background(), IncomingReply{
+		MessageID: "msg-newest", Sender: "build-blue", SenderAgentID: "agent-blue",
+		Project: "blue", Summary: "Build blue finished linting.", ParentVerified: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.DrainOutbound()
+	if got := s.FocusedAnswerSources(); len(got) != 0 {
+		t.Fatalf("arrival must never set focus, got %+v", got)
+	}
+
+	// Un-hinted exact read with no focus must NOT silently pick msg-newest.
+	sim.RegisterReadRoute("what did they say exactly", ReadScript{
+		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, Limit: 1, Exact: true}}},
+		Answer: func(f recall.Facts) (SpokenResponse, error) {
+			return SpokenResponse{Text: "The build-blue agent said Build blue finished linting.", FrameCount: 2}, nil
+		},
+	})
+	srcs, caps := s5CommitTurn(t, s, epoch, 1, "What did they say exactly?")
+	if len(rec.queries) != 0 {
+		t.Fatalf("unfocused exact read must not read durable store, got %d queries", len(rec.queries))
+	}
+	if len(srcs) == 0 || srcs[len(srcs)-1].State != AnswerSourceUnavailable {
+		t.Fatalf("sources = %+v, want unavailable", srcs)
+	}
+	if len(caps) == 0 || strings.Contains(caps[0].Text, "linting") {
+		t.Fatalf("unfocused exact read leaked newest card: %+v", caps)
+	}
+	if len(reasons) == 0 || reasons[len(reasons)-1] != recall.FallbackReasonOriginalUnavailable {
+		t.Fatalf("fallback reasons = %+v, want %q", reasons, recall.FallbackReasonOriginalUnavailable)
+	}
+	if len(disp.SentDMs()) != 0 {
+		t.Fatalf("expected 0 dispatches, got %d", len(disp.SentDMs()))
+	}
+}
+
+func TestExactRead_DeliberateCardSelectionSetsFocusAndSurvivesInterveningArrival(t *testing.T) {
+	const origBody = "First, I requested clarification. Second, I shared an earlier riddle. Third, I chose teal."
+	sim := NewSimProvider()
+	disp := NewSimDispatcher(nil)
+	rec := &s5TestRecaller{
+		byMsgID: map[string]recall.Fact{
+			"msg-focused": {
+				Ref: "f1", Kind: recall.FactReply, Speaker: "build-red", Project: "red",
+				RecordedAt: time.Date(2026, 12, 23, 17, 30, 0, 0, time.UTC),
+				QuotedText: origBody, Verified: true,
+				MessageID: "msg-focused", AgentID: "agent-red",
+			},
+			"msg-newer": {
+				Ref: "f2", Kind: recall.FactReply, Speaker: "build-blue", Project: "blue",
+				RecordedAt: time.Date(2026, 12, 23, 17, 45, 0, 0, time.UTC),
+				QuotedText: "Newer unrelated reply.", Verified: true,
+				MessageID: "msg-newer", AgentID: "agent-blue",
+			},
+		},
+	}
+	s, epoch := s5SetupSession(t, sim, disp, rec)
+
+	// Deliver focused card as backlog (must NOT set focus yet).
+	if err := s.DeliverInitialBacklog(context.Background(), []IncomingReply{{
+		MessageID: "msg-focused", Sender: "build-red", SenderAgentID: "agent-red",
+		Project: "red", Summary: origBody, ParentVerified: true,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, _ := s.DrainOutbound()
+	for _, m := range msgs {
+		if ps, ok := m.(PlaybackStartMessage); ok {
+			_ = s.HandleSessionCancel(SessionCancelMessage{
+				V: ProtocolVersion, Type: TypeSessionCancel, Epoch: epoch,
+				Generation: ps.Generation, PlaybackID: ps.PlaybackID, Reason: "test_done",
+			})
+			s.DrainOutbound()
+		}
+	}
+	if got := s.FocusedAnswerSources(); len(got) != 0 {
+		t.Fatalf("restored backlog card must never set focus, got %+v", got)
+	}
+
+	// User deliberately selects/plays msg-focused -> sets focus!
+	if err := s.HandleCardAction(context.Background(), CardActionMessage{
+		V: ProtocolVersion, Type: TypeCardAction, Epoch: epoch,
+		Action: CardActionSelected, MessageID: "msg-focused",
+	}); err != nil {
+		t.Fatalf("HandleCardAction(selected): %v", err)
+	}
+	msgs, _ = s.DrainOutbound()
+	for _, m := range msgs {
+		if ps, ok := m.(PlaybackStartMessage); ok {
+			_ = s.HandleSessionCancel(SessionCancelMessage{
+				V: ProtocolVersion, Type: TypeSessionCancel, Epoch: epoch,
+				Generation: ps.Generation, PlaybackID: ps.PlaybackID, Reason: "test_done",
+			})
+			s.DrainOutbound()
+		}
+	}
+
+	// Newer unrelated card arrives -> must NOT steal focus!
+	if err := s.DeliverDelayedReply(context.Background(), IncomingReply{
+		MessageID: "msg-newer", Sender: "build-blue", SenderAgentID: "agent-blue",
+		Project: "blue", Summary: "Newer unrelated reply.", ParentVerified: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, _ = s.DrainOutbound()
+	for _, m := range msgs {
+		if ps, ok := m.(PlaybackStartMessage); ok {
+			_ = s.HandleSessionCancel(SessionCancelMessage{
+				V: ProtocolVersion, Type: TypeSessionCancel, Epoch: epoch,
+				Generation: ps.Generation, PlaybackID: ps.PlaybackID, Reason: "test_done",
+			})
+			s.DrainOutbound()
+		}
+	}
+
+	// Exact follow-up ("read it all") binds strictly to msg-focused!
+	sim.RegisterReadRoute("read it all", ReadScript{
+		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, Limit: 1, Exact: true}}},
+		Answer: func(f recall.Facts) (SpokenResponse, error) {
+			return SpokenResponse{Text: "The build-red agent said " + origBody, FrameCount: 2}, nil
+		},
+	})
+	srcs, caps := s5CommitTurn(t, s, epoch, 1, "Read it all.")
+	if len(rec.queries) != 1 || !rec.queries[0].Exact || rec.queries[0].SourceRef == nil || rec.queries[0].SourceRef.MessageID != "msg-focused" {
+		t.Fatalf("queries = %+v, want Exact=true SourceRef.MessageID=msg-focused", rec.queries)
+	}
+	if len(srcs) == 0 || srcs[len(srcs)-1].State != AnswerSourceVerified {
+		t.Fatalf("sources = %+v, want verified", srcs)
+	}
+	if len(caps) == 0 || !strings.Contains(caps[0].Text, origBody) {
+		t.Fatalf("caption = %+v, want whole original", caps)
+	}
+	if len(disp.SentDMs()) != 0 {
+		t.Fatalf("expected 0 dispatches, got %d", len(disp.SentDMs()))
+	}
+}
+
+func TestExactRead_SameAgentMultiSourceAmbiguousAndSourceTextNeverForcesExact(t *testing.T) {
+	// Source text mentions "read it all" and a joke, but user asks for a recap -> NOT exact!
+	const bodyWithReadItAll = "I told an earlier joke and said read it all if you want the full log."
+	sim := NewSimProvider()
+	disp := NewSimDispatcher(nil)
+	rec := &s5TestRecaller{
+		defaultList: []recall.Fact{
+			{
+				Ref: "f1", Kind: recall.FactReply, Speaker: "build-red", Project: "red",
+				RecordedAt: time.Date(2026, 12, 23, 17, 30, 0, 0, time.UTC),
+				QuotedText: bodyWithReadItAll, Verified: true,
+				MessageID: "msg-r1", AgentID: "agent-red",
+			},
+			{
+				Ref: "f2", Kind: recall.FactReply, Speaker: "build-red", Project: "red",
+				RecordedAt: time.Date(2026, 12, 23, 17, 35, 0, 0, time.UTC),
+				QuotedText: "Second reply from build-red.", Verified: true,
+				MessageID: "msg-r2", AgentID: "agent-red",
+			},
+		},
+	}
+	s, epoch := s5SetupSession(t, sim, disp, rec)
+
+	// Turn 1: Recap mentioning a source that contains "read it all" -> Exact MUST be false.
+	sim.RegisterReadRoute("recap", ReadScript{
+		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "build-red", Limit: 2}}},
+		Answer: func(f recall.Facts) (SpokenResponse, error) {
+			return SpokenResponse{Text: "The build-red agent said " + bodyWithReadItAll, FrameCount: 2}, nil
+		},
+	})
+	_, _ = s5CommitTurn(t, s, epoch, 1, "Give me a recap of what build-red said.")
+	if len(rec.queries) != 1 || rec.queries[0].Exact {
+		t.Fatalf("recap turn must not enter exact mode even when source contains 'read it all': %+v", rec.queries)
+	}
+
+	// Turn 2: Focused answer cited 2 distinct replies from build-red -> ambiguous!
+	sim.RegisterReadRoute("tell me what they said", ReadScript{
+		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, Limit: 1, Exact: true}}},
+		Answer: func(f recall.Facts) (SpokenResponse, error) {
+			return SpokenResponse{Text: "Which reply?", FrameCount: 2}, nil
+		},
+	})
+	srcs, caps := s5CommitTurn(t, s, epoch, 2, "Tell me what they said.")
+	if len(rec.queries) != 1 {
+		t.Fatalf("same-agent multi-source ambiguity must not call Recaller.Read again, got %d", len(rec.queries))
+	}
+	if len(srcs) == 0 || srcs[len(srcs)-1].State != AnswerSourceUnavailable {
+		t.Fatalf("sources = %+v, want unavailable", srcs)
+	}
+	if len(caps) == 0 || caps[0].Text != RecallAmbiguousSourceText {
+		t.Fatalf("caption = %+v, want %q", caps, RecallAmbiguousSourceText)
+	}
+	if len(disp.SentDMs()) != 0 {
+		t.Fatalf("expected 0 dispatches, got %d", len(disp.SentDMs()))
+	}
+}

@@ -95,15 +95,17 @@ type answerRecord struct {
 }
 
 type recallState struct {
-	recaller      Recaller
-	enabled       bool
-	readTimeout   time.Duration
-	checkingDelay time.Duration
-	readsPerMin   int
-	reads         []time.Time
-	nextActionSeq uint64
-	answers       map[string]*answerRecord
-	answerOrder   []string
+	recaller         Recaller
+	enabled          bool
+	readTimeout      time.Duration
+	checkingDelay    time.Duration
+	readsPerMin      int
+	reads            []time.Time
+	nextActionSeq    uint64
+	answers          map[string]*answerRecord
+	answerOrder      []string
+	focus            *focusedAnswer
+	fallbackObserver func(recall.FallbackReason)
 }
 
 // SetRecall installs the Hub read seam and records whether the connection
@@ -156,14 +158,15 @@ func (s *Session) allowRecallReadLocked() bool {
 
 // recallOutcome is the decided presentation of one recall turn.
 type recallOutcome struct {
-	state      AnswerSourceState
-	answerKind AnswerKind
-	text       string
-	speak      bool
-	frames     int
-	cites      []recall.Fact
-	askUpdate  *AnswerAskUpdate
-	asOf       time.Time
+	state          AnswerSourceState
+	answerKind     AnswerKind
+	text           string
+	speak          bool
+	frames         int
+	cites          []recall.Fact
+	askUpdate      *AnswerAskUpdate
+	asOf           time.Time
+	fallbackReason recall.FallbackReason
 }
 
 // runRecallTurnLocked runs one bounded read round trip. It is entered with s.mu
@@ -191,7 +194,14 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	recaller := s.recall.recaller
 	enabled := s.recall.enabled
 	dispatcher := s.dispatcher
-	allowed := s.allowRecallReadLocked()
+	fallbackObserver := s.recall.fallbackObserver
+	utteranceText := utteranceTextForTurn(in, plan)
+	exactTurn, readIntent := recall.ResolveTurnExact(utteranceText, call.Args.Facts)
+	query, preResolved, preReason := s.buildRecallQueryLocked(call, exactTurn)
+	allowed := true
+	if preResolved == nil {
+		allowed = s.allowRecallReadLocked()
+	}
 	readTimeout := s.recall.readTimeout
 	if readTimeout <= 0 {
 		readTimeout = DefaultRecallReadTimeout
@@ -205,8 +215,10 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	// 1. Read durable facts. The checking state is shown only if the read is
 	// still outstanding after checkingDelay.
 	facts := recall.Facts{Status: recall.StatusUnavailable}
-	if recaller != nil && enabled && allowed {
-		facts = s.readWithChecking(ctx, recaller, call, in.UtteranceID, reqID, turnEpoch, turnID, readTimeout, checkingDelay)
+	if preResolved != nil {
+		facts = *preResolved
+	} else if recaller != nil && enabled && allowed {
+		facts = s.readWithChecking(ctx, recaller, query, in.UtteranceID, reqID, turnEpoch, turnID, readTimeout, checkingDelay)
 	}
 	if facts.AsOf.IsZero() {
 		facts.AsOf = s.clock().UTC()
@@ -249,13 +261,16 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		s.emitRecallTerminalLocked(in.UtteranceID, reqID, AnswerSourceUnavailable, RecallUnavailableText, nil, facts.AsOf)
 		notify := s.onOutboundReady
 		s.mu.Unlock()
+		if fallbackObserver != nil {
+			fallbackObserver(recall.FallbackReasonProviderError)
+		}
 		if notify != nil {
 			notify()
 		}
 		return &ProviderStageError{Stage: ErrorStageReceiptResponse, Err: err, Handled: true}
 	}
 
-	out := decideRecallOutcome(spoken, facts)
+	out := decideRecallOutcomeWithIntent(spoken, facts, exactTurn, readIntent, preReason)
 
 	// 3. Synthesize audio (releases and retakes s.mu), then re-authorize the
 	// cited sources immediately before anything is emitted, so a revocation
@@ -284,7 +299,12 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	if len(out.cites) > 0 && recaller != nil {
 		ok, accessErr := recaller.CheckAccess(ctx, out.cites)
 		if accessErr != nil || !ok {
-			out = recallOutcome{state: AnswerSourceAccessChanged, text: RecallAccessChangedText, asOf: facts.AsOf}
+			out = recallOutcome{
+				state:          AnswerSourceAccessChanged,
+				text:           RecallAccessChangedText,
+				asOf:           facts.AsOf,
+				fallbackReason: recall.FallbackReasonAccessRevoked,
+			}
 			frames = nil
 		}
 	}
@@ -313,6 +333,9 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		rec := s.recordAnswerLocked(in.UtteranceID, askAgentID, askFP, askLabel)
 		out.askUpdate = &AnswerAskUpdate{ActionID: rec.ActionID, Label: rec.Label}
 	}
+	if out.state.CarriesSources() && len(out.cites) > 0 {
+		s.recordFocusedSourcesLocked(in.UtteranceID, out.cites)
+	}
 	if s.activePlayback != nil {
 		frames = nil
 	}
@@ -323,6 +346,9 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 			VisibleKind: VisibleAnswerRecall,
 		}); err == nil {
 			s.mu.Unlock()
+			if out.fallbackReason != recall.FallbackReasonNone && fallbackObserver != nil {
+				fallbackObserver(out.fallbackReason)
+			}
 			return nil
 		}
 	}
@@ -336,12 +362,15 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		s.drainOrOfferCatchupLocked(ctx)
 	}
 	s.mu.Unlock()
+	if out.fallbackReason != recall.FallbackReasonNone && fallbackObserver != nil {
+		fallbackObserver(out.fallbackReason)
+	}
 	return nil
 }
 
 // readWithChecking calls the Hub read with a bounded timeout and emits a
 // checking state only if it is still outstanding after checkingDelay.
-func (s *Session) readWithChecking(ctx context.Context, r Recaller, call *recall.ReadCall, utteranceID, reqID string, turnEpoch, turnID uint64, timeout, checkingDelay time.Duration) recall.Facts {
+func (s *Session) readWithChecking(ctx context.Context, r Recaller, query recall.Query, utteranceID, reqID string, turnEpoch, turnID uint64, timeout, checkingDelay time.Duration) recall.Facts {
 	done := false
 	var timer *time.Timer
 	showChecking := func() {
@@ -367,7 +396,7 @@ func (s *Session) readWithChecking(ctx context.Context, r Recaller, call *recall
 	}
 
 	readCtx, cancel := context.WithTimeout(ctx, timeout)
-	facts, err := r.Read(readCtx, recall.Query{Requests: call.Args.Facts})
+	facts, err := r.Read(readCtx, query)
 	timedOut := errors.Is(readCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	cancel()
 

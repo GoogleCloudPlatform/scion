@@ -129,6 +129,7 @@ func RecallScripts() map[uint32]RecallScript {
 		TagRecallProjectsUnavailable:  {Read: readProjects, Answer: "I couldn't check that right now."},
 	}
 	addS3RecallScripts(m)
+	addS5RecallScripts(m)
 	return m
 }
 
@@ -308,6 +309,7 @@ func RecallConformance(t *testing.T, f RecallFactory) {
 		}, voiceproto.AnswerSourceUnavailable, false, voiceproto.RecallUnavailableText, "0")
 	})
 	runS3RecallConformance(t, f)
+	runS5ExactReadConformance(t, f)
 	t.Run("ExplicitContactRequestSendsExactlyOnce", func(t *testing.T) { explicitSend(t, f) })
 }
 

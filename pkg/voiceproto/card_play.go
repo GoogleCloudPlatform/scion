@@ -409,6 +409,7 @@ func (s *Session) runCardPlay(ctx context.Context, p *PendingCardPlay, gate Card
 		})
 		return nil
 	}
+	s.recordFocusedReplyLocked(rec)
 	if !s.canEmitAudioLocked() {
 		if s.talking || s.activeInput != nil {
 			s.emitCardPlayErrorLocked(ErrCodeInvalidMessage, ErrorStageCardPlayCaptureActive, "cannot play selected card while input capture is active", p.MessageID, p.AttemptID)

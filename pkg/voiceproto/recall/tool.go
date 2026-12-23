@@ -60,6 +60,10 @@ func ToolSchema() map[string]any {
 							"maximum":     MaxProjectNames,
 							"description": "How many recent replies (1-5, default 3) or project names (1-20, default 20) to return.",
 						},
+						"exact": map[string]any{
+							"type":        "boolean",
+							"description": "Set true ONLY when the user's current utterance explicitly asks for verbatim/exact wording (for example 'what did they say exactly?', 'tell me what they said', or 'read it all'). Omit or set false for recaps, fact-only questions, or summary requests ('in a nutshell', 'summarize').",
+						},
 					},
 					"required": []string{"kind"},
 				},
@@ -91,7 +95,7 @@ func ParseArgs(args map[string]any) (ReadArgs, error) {
 		}
 		for k := range m {
 			switch k {
-			case "kind", "target_hint", "project_hint", "limit":
+			case "kind", "target_hint", "project_hint", "limit", "exact":
 			default:
 				return ReadArgs{}, fmt.Errorf("recall: facts[%d] has unknown field %q", i, k)
 			}
@@ -121,6 +125,13 @@ func ParseArgs(args map[string]any) (ReadArgs, error) {
 				return ReadArgs{}, fmt.Errorf("recall: facts[%d] limit out of range", i)
 			}
 			fr.Limit = int(f)
+		}
+		if v, present := m["exact"]; present && v != nil {
+			b, isBool := v.(bool)
+			if !isBool {
+				return ReadArgs{}, fmt.Errorf("recall: facts[%d] exact must be a boolean", i)
+			}
+			fr.Exact = b
 		}
 		out.Facts = append(out.Facts, fr)
 	}

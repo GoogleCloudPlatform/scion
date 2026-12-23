@@ -65,6 +65,9 @@ func (h *Handlers) ReadRecall(ctx context.Context, caller principal.Identity, q 
 	}
 
 	now := time.Now().UTC()
+	if q.SourceRef != nil {
+		return h.readRecallSourceRef(ctx, caller, user, q.SourceRef, now)
+	}
 	out := recall.Facts{Status: recall.StatusEmpty, AsOf: now}
 	st := h.deps.Store()
 

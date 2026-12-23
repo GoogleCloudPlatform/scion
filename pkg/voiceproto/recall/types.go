@@ -67,6 +67,10 @@ type FactRequest struct {
 	TargetHint  string
 	ProjectHint string
 	Limit       int
+	// Exact is true only when the user's current utterance explicitly requests
+	// verbatim/exact wording (e.g. "what did they say exactly?", "tell me what
+	// they said", "read it all"). It is strictly per-turn and never sticky.
+	Exact bool
 }
 
 // ReadArgs are the validated arguments of a read_context call.
@@ -83,9 +87,12 @@ type ReadCall struct {
 }
 
 // Query is what the Session asks the Hub to read. It carries no identifiers
-// from the model; later slices add Session-resolved scope.
+// from the model; SourceRef is populated exclusively by the Session's
+// server-side focus ledger and re-authorized by the Hub at read time.
 type Query struct {
-	Requests []FactRequest
+	Requests  []FactRequest
+	SourceRef *SourceRef
+	Exact     bool
 }
 
 // Status is the outcome of a read.

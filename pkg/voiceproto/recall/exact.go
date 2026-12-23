@@ -1,0 +1,174 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package recall
+
+import (
+	"errors"
+	"regexp"
+	"strings"
+)
+
+// SourceRef identifies one durable source record bound by the Session's
+// server-side focus ledger. The model and client never supply these IDs
+// directly; the Hub re-authorizes ownership, agent access, isolation, and
+// parent verification at read time.
+type SourceRef struct {
+	MessageID string
+	AgentID   string
+	Kind      FactKind
+}
+
+// Validate checks that r names a well-formed durable reply or sent reference.
+func (r SourceRef) Validate() error {
+	if strings.TrimSpace(r.MessageID) == "" || strings.TrimSpace(r.AgentID) == "" {
+		return errors.New("recall: source_ref message_id and agent_id are required")
+	}
+	if r.Kind != "" && r.Kind != FactReply && r.Kind != FactSent {
+		return errors.New("recall: unsupported source_ref kind")
+	}
+	return nil
+}
+
+// ReadIntent classifies the user's current-turn wording preference from the
+// user's own utterance only (never from source reply text).
+type ReadIntent string
+
+const (
+	// ReadIntentDefault is a normal recall/fact-only turn (not exact mode).
+	ReadIntentDefault ReadIntent = "default"
+	// ReadIntentSummary is an explicit summary/recap override (e.g. "in a
+	// nutshell", "summarize", "recap"), which always overrides exact wording.
+	ReadIntentSummary ReadIntent = "summary"
+	// ReadIntentExact is an explicit per-turn request for verbatim/original
+	// wording (e.g. "what did they say exactly?", "tell me what they said",
+	// "read it all").
+	ReadIntentExact ReadIntent = "exact"
+)
+
+// FallbackReason is a closed, content-free category describing why a recall
+// turn degraded to a deterministic fallback, clarification, or unavailable
+// response. It never carries message text, agent names, or identifiers.
+// Metrics/counters consuming this seam belong to S7.
+type FallbackReason string
+
+const (
+	FallbackReasonNone                FallbackReason = ""
+	FallbackReasonGroundingFailed     FallbackReason = "grounding_failed"
+	FallbackReasonSummaryVerifyFailed FallbackReason = "summary_verify_failed"
+	FallbackReasonOriginalUnavailable FallbackReason = "original_unavailable"
+	FallbackReasonAccessRevoked       FallbackReason = "access_revoked"
+	FallbackReasonMissingParent       FallbackReason = "missing_parent"
+	FallbackReasonAmbiguousSource     FallbackReason = "ambiguous_source"
+	FallbackReasonLookupTimeout       FallbackReason = "lookup_timeout"
+	FallbackReasonLookupUnavailable   FallbackReason = "lookup_unavailable"
+	FallbackReasonProviderError       FallbackReason = "provider_error"
+)
+
+var (
+	// Positive structural patterns for explicit summary/recap overrides.
+	// Checked BEFORE exact patterns so "tell me what they said in a nutshell"
+	// or "summarize what they said" is always classified as ReadIntentSummary.
+	summaryOverrideRE = regexp.MustCompile(
+		`\b(?:in\s+a\s+nutshell|nutshell|summarize|summarise|summary|` +
+			`short\s+version|brief\s+version|quick\s+summary|briefly|in\s+brief|` +
+			`tl;?\s*dr|the\s+gist|gist|recap|overview|highlights|` +
+			`high[\s-]+level|main\s+points|key\s+points|bullet\s+points)\b`,
+	)
+
+	// Positive structural patterns for explicit exact-wording requests.
+	exactDirectPhraseRE = regexp.MustCompile(
+		`\b(?:exact\s+(?:wording|words|quote|text|message|reply)|` +
+			`verbatim|word[\s-]+for[\s-]+word|` +
+			`read\s+(?:it\s+all|all\s+of\s+it|everything|the\s+(?:whole|full|entire)|back\s+the\s+(?:whole|full|entire))|` +
+			`(?:full|whole|entire|original)\s+(?:reply|message|text|thing|response)|` +
+			`quote\s+(?:what\s+\w+\s+said|their|the\s+(?:reply|message|original)))\b`,
+	)
+
+	// "what did they say exactly", "what did build-red say exactly", "say it exactly"
+	exactAdverbWithSpeechRE = regexp.MustCompile(
+		`\b(?:say|said|write|wrote|reply|replied|tell|told|message|wording|words)\b.*\bexactly\b|` +
+			`\bexactly\s+what\b.*\b(?:say|said|write|wrote|reply|replied|tell|told)\b`,
+	)
+
+	// "tell me what they said" / "tell me what <agent> said" (only reached when
+	// no summary override like "in a nutshell" matched above).
+	tellMeWhatSaidRE = regexp.MustCompile(
+		`\btell\s+me\s+what\s+(?:they|he|she|[a-z0-9][a-z0-9._-]*(?:\s+[a-z0-9][a-z0-9._-]*)?)\s+(?:said|wrote|replied)\b`,
+	)
+)
+
+// ClassifyReadIntent classifies the user's current utterance into
+// ReadIntentSummary, ReadIntentExact, or ReadIntentDefault using positive
+// structural rules. Only the user's current utterance may be passed here;
+// source reply text must never be inspected by this function.
+func ClassifyReadIntent(utterance string) ReadIntent {
+	norm := strings.ToLower(strings.Join(strings.Fields(utterance), " "))
+	if norm == "" {
+		return ReadIntentDefault
+	}
+	if summaryOverrideRE.MatchString(norm) {
+		return ReadIntentSummary
+	}
+	if exactDirectPhraseRE.MatchString(norm) ||
+		exactAdverbWithSpeechRE.MatchString(norm) ||
+		tellMeWhatSaidRE.MatchString(norm) {
+		return ReadIntentExact
+	}
+	return ReadIntentDefault
+}
+
+// ResolveTurnExact decides whether the current turn is an exact-read turn.
+// Exact mode is strictly per-turn:
+//   - When user utterance text is present, ClassifyReadIntent is authoritative
+//     (so an explicit summary override like "tell me what they said in a
+//     nutshell" always overrides a stray model exact=true, and fact-only or
+//     recap turns never accidentally enter exact mode).
+//   - When no user utterance text is available (pure audio turn), model-supplied
+//     FactRequest.Exact selects exact mode for this turn only.
+func ResolveTurnExact(utterance string, reqs []FactRequest) (bool, ReadIntent) {
+	if strings.TrimSpace(utterance) != "" {
+		intent := ClassifyReadIntent(utterance)
+		return intent == ReadIntentExact, intent
+	}
+	for _, fr := range reqs {
+		if fr.Exact {
+			return true, ReadIntentExact
+		}
+	}
+	return false, ReadIntentDefault
+}
+
+// ValidateExactRead validates an exact-read answer using the existing
+// whole-quote verbatim validator (ValidateGrounded) plus exact-source
+// structural requirements:
+//   - facts must be StatusOK with at least one fact;
+//   - every cited reply fact must have a verified parent link (Verified == true);
+//   - no cited reply/sent fact may be truncated or empty;
+//   - ValidateGrounded must return zero violations (so a paraphrase or summary
+//     is never accepted as an exact quote).
+func ValidateExactRead(answer string, facts Facts, gctx GroundingContext) []Violation {
+	if facts.Status != StatusOK || len(facts.Facts) == 0 {
+		return []Violation{{Rule: "V1", Detail: "exact read requires verified source facts"}}
+	}
+	for _, f := range facts.Facts {
+		if f.Kind == FactReply && !f.Verified {
+			return []Violation{{Rule: "V1", Detail: "exact read source reply has unverified or missing parent"}}
+		}
+		if (f.Kind == FactReply || f.Kind == FactSent) && (f.Truncated || strings.TrimSpace(f.QuotedText) == "") {
+			return []Violation{{Rule: "V1", Detail: "exact read original text is truncated or unavailable"}}
+		}
+	}
+	return ValidateGrounded(answer, facts, gctx)
+}
