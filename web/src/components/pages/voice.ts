@@ -65,11 +65,18 @@ import type {
 } from '../../client/voice-protocol.js';
 import { formatSourceExactTime, formatSourceTime } from '../../client/voice-time.js';
 import {
+  getVoiceProactiveStore,
+  type VoiceProactiveChromeState,
+  type VoiceProactiveStore,
+} from '../../client/voice-proactive.js';
+import {
   FEATURE_FLAGS_CHANGED_EVENT,
   voiceDebugTranscriptEnabled,
+  voiceModeEnabled,
 } from '../../utils/feature-flags.js';
 import type { DraftActionDetail } from '../shared/voice-draft-card.js';
 import { formatInstant } from '../../utils/time.js';
+import '../shared/voice-updates-panel.js';
 
 /** Content-free local readback: integer counters and sanitized diagnostics only (deviceLabel excluded). */
 interface VoiceStats {
@@ -110,6 +117,18 @@ export class ScionPageVoice extends LitElement {
   /** Injectable lazy chunk loader seam for unit tests; defaults to dynamic import. */
   @property({ attribute: false })
   draftCardLoader: (() => Promise<unknown>) | null = null;
+
+  /** Injectable proactive store seam for unit tests; defaults to app singleton. */
+  @property({ attribute: false })
+  proactiveStore: VoiceProactiveStore | null = null;
+
+  @state()
+  private activeTab: 'requests' | 'updates' = 'requests';
+
+  @state()
+  private proactiveState: VoiceProactiveChromeState = getVoiceProactiveStore().getState();
+
+  private unsubscribeProactive: (() => void) | null = null;
 
   @state()
   private voiceState: VoiceControllerState = {
@@ -1147,14 +1166,146 @@ export class ScionPageVoice extends LitElement {
         transition-duration: 0.01ms !important;
       }
     }
+
+    .voice-toolbar-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      margin-top: 0.875rem;
+      padding-top: 0.875rem;
+      border-top: 1px solid var(--scion-border);
+      min-width: 0;
+    }
+
+    .toolbar-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+      padding: 0.25rem 0.625rem;
+      border-radius: var(--scion-radius-full);
+      border: 1px solid var(--scion-primary);
+      background: var(--scion-surface);
+      color: var(--scion-primary);
+      font-size: 0.8125rem;
+      font-weight: 600;
+      text-decoration: none;
+    }
+
+    .toolbar-badge:hover {
+      background: var(--scion-bg-subtle);
+    }
+
+    .output-select-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted);
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .output-select {
+      min-height: 2.25rem;
+      max-width: 14rem;
+      padding: 0.25rem 0.5rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+      color: var(--scion-text);
+      font-size: 0.8125rem;
+    }
+
+    .output-select:disabled {
+      opacity: 0.7;
+      cursor: not-allowed;
+    }
+
+    .secondary-button[aria-pressed='true'] {
+      border-color: var(--scion-warning-500);
+      color: var(--scion-warning-600);
+    }
+
+    .retry-sync-button {
+      border-color: var(--scion-warning-500);
+      color: var(--scion-warning-600);
+    }
+
+    .stop-button {
+      border-color: var(--scion-danger-500);
+      color: var(--scion-danger-600);
+      font-weight: 600;
+      margin-left: auto;
+    }
+
+    .voice-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    .voice-tab-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      min-height: 2.375rem;
+      padding: 0.5rem 1rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+      color: var(--scion-text-muted);
+      font-size: 0.875rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .voice-tab-btn[aria-selected='true'] {
+      border-color: var(--scion-primary);
+      color: var(--scion-primary);
+      background: var(--scion-bg-subtle);
+    }
+
+    @media (max-width: 640px) {
+      .voice-toolbar-strip .secondary-button,
+      .voice-toolbar-strip .toolbar-badge,
+      .voice-toolbar-strip .output-select,
+      .voice-tab-btn {
+        min-height: 44px;
+        min-width: 44px;
+      }
+
+      .output-select {
+        max-width: 100%;
+      }
+    }
   `;
 
   private activeController(): VoiceController {
     return this.controller ?? getVoiceController();
   }
 
+  private activeProactiveStore(): VoiceProactiveStore {
+    return this.proactiveStore ?? getVoiceProactiveStore();
+  }
+
   override connectedCallback(): void {
     super.connectedCallback();
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('tab') === 'updates') {
+        this.activeTab = 'updates';
+      }
+    }
+    const pStore = this.activeProactiveStore();
+    this.unsubscribeProactive = pStore.subscribe((next) => {
+      this.proactiveState = next;
+    });
+    if (voiceModeEnabled()) {
+      void pStore.hydrateDevicePermission();
+      void pStore.hydrateUnreadCount();
+      void pStore.refreshOutputDevices();
+    }
     const ctrl = this.activeController();
     this.unsubscribe = ctrl.subscribe((next) => {
       this.voiceState = next;
@@ -1207,6 +1358,8 @@ export class ScionPageVoice extends LitElement {
     window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFeatureFlagsChanged);
     this.unsubscribe?.();
     this.unsubscribe = null;
+    this.unsubscribeProactive?.();
+    this.unsubscribeProactive = null;
     // A newer page may already have replaced the hook; only remove our own.
     if (window.__scionVoiceStats === this.statsFn) delete window.__scionVoiceStats;
     this.statsFn = null;
@@ -2617,6 +2770,140 @@ export class ScionPageVoice extends LitElement {
     `;
   }
 
+  private handleToolbarStop(): void {
+    const ctrl = this.activeController() as VoiceController & { stopPlayback?: () => void };
+    ctrl.stopPlayback?.();
+    if (this.voiceState.micState !== 'mic_off' || this.voiceState.localListening) {
+      ctrl.cancelActiveInput('cancel');
+      ctrl.micOff();
+    }
+  }
+
+  private renderToolbarStrip(isMicActive: boolean): TemplateResult {
+    const proactive = this.proactiveState;
+    const showStop = this.voiceState.playbackActive || isMicActive;
+    const showListenHere =
+      this.voiceState.connectionState === 'connected' &&
+      proactive.allowAnnouncements &&
+      !proactive.muted &&
+      proactive.playbackOwnerElsewhere;
+    const countLabel =
+      proactive.unreadPendingCount === 1 ? '1 update' : `${proactive.unreadPendingCount} updates`;
+
+    return html`
+      <div class="voice-toolbar-strip" data-voice-toolbar-strip>
+        ${proactive.unreadPendingCount > 0
+          ? html`
+              <a
+                class="toolbar-badge"
+                href="/voice?tab=updates"
+                data-voice-strip-updates-badge
+                @click=${(): void => {
+                  this.activeTab = 'updates';
+                }}
+              >
+                <sl-icon name="bell" aria-hidden="true"></sl-icon>
+                ${countLabel}
+              </a>
+            `
+          : nothing}
+
+        <label class="output-select-wrap">
+          <span>Speaker</span>
+          ${proactive.setSinkIdSupported
+            ? html`
+                <select
+                  class="output-select"
+                  aria-label="Output device"
+                  data-voice-output-select
+                  .value=${proactive.selectedOutputSinkId}
+                  @change=${(e: Event): void =>
+                    this.activeProactiveStore().selectOutputSink(
+                      (e.target as HTMLSelectElement).value
+                    )}
+                >
+                  <option value="">System default output</option>
+                  ${proactive.outputDevices
+                    .filter((d) => d.deviceId !== 'default')
+                    .map(
+                      (d) =>
+                        html`<option
+                          value=${d.deviceId}
+                          ?selected=${proactive.selectedOutputSinkId === d.deviceId}
+                        >
+                          ${d.label}
+                        </option>`
+                    )}
+                </select>
+              `
+            : html`
+                <select
+                  class="output-select"
+                  aria-label="Output device"
+                  data-voice-output-select
+                  disabled
+                  title="This browser does not support selecting an audio output device."
+                >
+                  <option value="">System default output</option>
+                </select>
+              `}
+        </label>
+
+        <button
+          type="button"
+          class="secondary-button"
+          data-voice-strip-mute
+          aria-pressed=${proactive.muted ? 'true' : 'false'}
+          @click=${(): void => void this.activeProactiveStore().toggleLocalMute()}
+        >
+          <sl-icon
+            name=${proactive.muted ? 'volume-mute' : 'volume-up'}
+            aria-hidden="true"
+          ></sl-icon>
+          Mute updates on this device
+        </button>
+
+        ${proactive.muteSyncFailed
+          ? html`
+              <button
+                type="button"
+                class="secondary-button retry-sync-button"
+                data-voice-strip-retry-sync
+                @click=${(): void => void this.activeProactiveStore().retryMuteSync()}
+              >
+                Muted here · Retry sync
+              </button>
+            `
+          : nothing}
+        ${showListenHere
+          ? html`
+              <button
+                type="button"
+                class="secondary-button"
+                data-voice-strip-listen-here
+                @click=${(): void => this.activeProactiveStore().claimListenHere()}
+              >
+                Listen here
+              </button>
+            `
+          : nothing}
+        ${showStop
+          ? html`
+              <button
+                type="button"
+                class="secondary-button stop-button"
+                data-voice-strip-stop
+                @click=${(): void => this.handleToolbarStop()}
+              >
+                <sl-icon name="stop-circle" aria-hidden="true"></sl-icon>
+                Stop
+              </button>
+            `
+          : nothing}
+      </div>
+    `;
+  }
+
   override render(): TemplateResult {
     const {
       micState,
@@ -2631,6 +2918,7 @@ export class ScionPageVoice extends LitElement {
     const isMicActive = micState !== 'mic_off' || localListening;
     const stateLabel = voiceMicStateLabel(micState, this.voiceState.turnPhase);
     const failedAttempt = diagnostics.lastFailedAttempt;
+    const unreadCount = this.proactiveState.unreadPendingCount;
 
     return html`
       <div class="sr-only" role="status" aria-live="polite" data-voice-memory-live-region>
@@ -2750,6 +3038,8 @@ export class ScionPageVoice extends LitElement {
                 ></scion-voice-debug-transcript-panel>
               `
             : nothing}
+
+          ${this.renderToolbarStrip(isMicActive)}
         </section>
 
         ${memoryStatus?.state === 'unavailable'
@@ -2849,13 +3139,52 @@ export class ScionPageVoice extends LitElement {
           ${this.cardPlayLiveText}
         </div>
 
-        <section class="voice-card" aria-label="Interaction feed">
-          <h2 class="section-heading" tabindex="-1" data-feed-heading data-voice-feed-heading>
-            Interaction Feed
-            <span class="section-note">Dispatches, live captions, and correlated replies</span>
-          </h2>
-          ${this.renderUnifiedFeed()}
-        </section>
+        <div class="voice-tabs" role="tablist" aria-label="Voice views">
+          <button
+            type="button"
+            role="tab"
+            class="voice-tab-btn"
+            data-voice-tab="requests"
+            aria-selected=${this.activeTab === 'requests' ? 'true' : 'false'}
+            @click=${(): void => {
+              this.activeTab = 'requests';
+            }}
+          >
+            Requests
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="voice-tab-btn"
+            data-voice-tab="updates"
+            aria-selected=${this.activeTab === 'updates' ? 'true' : 'false'}
+            @click=${(): void => {
+              this.activeTab = 'updates';
+            }}
+          >
+            Updates${unreadCount > 0 ? ` (${unreadCount})` : ''}
+          </button>
+        </div>
+
+        ${this.activeTab === 'updates'
+          ? html`
+              <section class="voice-card" role="tabpanel" aria-label="Agent updates">
+                <scion-voice-updates-panel
+                  .store=${this.activeProactiveStore()}
+                ></scion-voice-updates-panel>
+              </section>
+            `
+          : html`
+              <section class="voice-card" role="tabpanel" aria-label="Interaction feed">
+                <h2 class="section-heading" tabindex="-1" data-feed-heading data-voice-feed-heading>
+                  Interaction Feed
+                  <span class="section-note"
+                    >Dispatches, live captions, and correlated replies</span
+                  >
+                </h2>
+                ${this.renderUnifiedFeed()}
+              </section>
+            `}
       </div>
     `;
   }

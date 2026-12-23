@@ -1,0 +1,247 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  resetVoiceProactiveStoreForTests,
+  VoiceProactiveStore,
+  type VoiceProactiveUpdate,
+} from '../../client/voice-proactive.js';
+import './voice-updates-panel.js';
+import type { ScionVoiceUpdatesPanel } from './voice-updates-panel.js';
+
+function makeUpdate(over: Partial<VoiceProactiveUpdate> = {}): VoiceProactiveUpdate {
+  return {
+    id: 'upd-1',
+    owner_user_id: 'user-1',
+    source_key: 'message:msg-1',
+    source_message_id: 'msg-1',
+    source_conversation_id: 'dm:agent:agent-1:user:user-1',
+    project_id: 'proj-1',
+    sender_agent_id: 'agent-1',
+    sender_agent_slug: 'Build',
+    project_slug: 'Atlas',
+    category: 'blocker',
+    topic_revision: 1,
+    topic_state: 'open',
+    summary: 'The release is blocked on a failing test.',
+    delivery_status: 'card_only',
+    snooze_next_session: false,
+    claimed_lease_gen: 0,
+    attempt_state: 'none',
+    cursor_seq: 10,
+    revision: 1,
+    created_at: '2026-12-23T09:42:00Z',
+    updated_at: '2026-12-23T09:42:00Z',
+    expires_at: '2026-12-30T09:42:00Z',
+    ...over,
+  };
+}
+
+function jsonRes(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('scion-voice-updates-panel', () => {
+  let el: ScionVoiceUpdatesPanel;
+  let store: VoiceProactiveStore;
+  let fetchMock: ReturnType<typeof vi.fn<(input: string, init?: RequestInit) => Promise<Response>>>;
+
+  beforeEach(() => {
+    resetVoiceProactiveStoreForTests();
+    store = new VoiceProactiveStore({ channel: null, setSinkIdSupported: false });
+    fetchMock = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    el?.remove();
+    store.dispose();
+    resetVoiceProactiveStoreForTests();
+    vi.unstubAllGlobals();
+  });
+
+  async function mountWithUpdates(
+    updates: VoiceProactiveUpdate[]
+  ): Promise<ScionVoiceUpdatesPanel> {
+    fetchMock.mockResolvedValueOnce(
+      jsonRes({
+        updates,
+        next_cursor: updates.reduce((m, u) => Math.max(m, u.cursor_seq), 0),
+        server_time: '2026-12-23T09:45:00Z',
+        unread_pending_count: updates.length,
+      })
+    );
+    el = document.createElement('scion-voice-updates-panel') as ScionVoiceUpdatesPanel;
+    el.store = store;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-voice-updates-list]')).toBeTruthy();
+    });
+    return el;
+  }
+
+  it('renders card heading, explicit text+icon state badge, Open thread with returnTo, and Review decision', async () => {
+    await mountWithUpdates([
+      makeUpdate({
+        id: 'upd-dec',
+        category: 'decision',
+        decision_id: 'dec-42',
+        delivery_status: 'pending',
+      }),
+    ]);
+
+    const card = el.shadowRoot!.querySelector('[data-update-card="upd-dec"]')!;
+    expect(card.querySelector('.card-heading')?.textContent).toContain('Build · Atlas');
+    expect(card.querySelector('.card-heading')?.textContent).toContain('Decision');
+    expect(card.querySelector('[data-update-status-badge]')?.textContent).toContain(
+      'Waiting until you finish'
+    );
+
+    const openThread = card.querySelector<HTMLAnchorElement>('[data-open-thread="upd-dec"]')!;
+    expect(openThread.getAttribute('href')).toContain('returnTo=%2Fvoice%3Ftab%3Dupdates');
+
+    const reviewDecision = card.querySelector<HTMLAnchorElement>(
+      '[data-review-decision="upd-dec"]'
+    )!;
+    expect(reviewDecision.getAttribute('href')).toContain('/projects/proj-1/decisions');
+    expect(reviewDecision.getAttribute('href')).toContain('decisionId=dec-42');
+  });
+
+  it('supports Dismiss + Undo restoring card to card_only without re-announcing', async () => {
+    const initial = makeUpdate({ id: 'upd-1', revision: 1 });
+    await mountWithUpdates([initial]);
+
+    fetchMock.mockResolvedValueOnce(
+      jsonRes({
+        update: makeUpdate({
+          id: 'upd-1',
+          delivery_status: 'dismissed',
+          revision: 2,
+          cursor_seq: 11,
+        }),
+      })
+    );
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-action-dismiss="upd-1"]')!.click();
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-dismiss-toast]')).toBeTruthy();
+    });
+    expect(el.shadowRoot!.querySelector('[data-update-card="upd-1"]')).toBeNull();
+
+    // Undo restores to card_only.
+    fetchMock.mockResolvedValueOnce(
+      jsonRes({
+        update: makeUpdate({
+          id: 'upd-1',
+          delivery_status: 'card_only',
+          revision: 3,
+          cursor_seq: 12,
+        }),
+      })
+    );
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-undo-dismiss]')!.click();
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-update-card="upd-1"]')).toBeTruthy();
+    });
+    expect(el.shadowRoot!.querySelector('[data-dismiss-toast]')).toBeNull();
+  });
+
+  it('retains loaded cards with Stale · Retry banner and disables fresh-state actions on refresh error', async () => {
+    await mountWithUpdates([makeUpdate({ id: 'upd-1' })]);
+
+    fetchMock.mockResolvedValueOnce(jsonRes({ error: { message: 'server down' } }, 503));
+    await el.loadUpdates(true);
+    await el.updateComplete;
+
+    expect(el.shadowRoot!.querySelector('[data-updates-stale-banner]')?.textContent).toContain(
+      'Stale'
+    );
+    // Previously loaded card is retained.
+    expect(el.shadowRoot!.querySelector('[data-update-card="upd-1"]')).toBeTruthy();
+    // Fresh-state actions are disabled.
+    expect(
+      el.shadowRoot!.querySelector<HTMLButtonElement>('[data-action-play="upd-1"]')!.disabled
+    ).toBe(true);
+    expect(
+      el.shadowRoot!.querySelector<HTMLButtonElement>('[data-later-trigger="upd-1"]')!.disabled
+    ).toBe(true);
+    expect(
+      el.shadowRoot!.querySelector<HTMLButtonElement>('[data-action-dismiss="upd-1"]')!.disabled
+    ).toBe(true);
+    expect(
+      el.shadowRoot!.querySelector<HTMLButtonElement>('[data-action-mute-source="upd-1"]')!.disabled
+    ).toBe(true);
+  });
+
+  it('refetches and announces updated state on 409 action_conflict', async () => {
+    await mountWithUpdates([makeUpdate({ id: 'upd-1', revision: 1 })]);
+
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonRes({ error: { code: 'action_conflict', message: 'already resolved' } }, 409)
+      )
+      .mockResolvedValueOnce(
+        jsonRes({
+          updates: [makeUpdate({ id: 'upd-1', delivery_status: 'resolved', revision: 2 })],
+          next_cursor: 12,
+          server_time: '2026-12-23T09:46:00Z',
+          unread_pending_count: 0,
+        })
+      );
+
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-action-dismiss="upd-1"]')!.click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-updates-conflict-notice]')?.textContent).toContain(
+        'Resolved'
+      );
+    });
+  });
+
+  it('announces only polite count changes on delta arrival without full summary or stealing focus', async () => {
+    await mountWithUpdates([makeUpdate({ id: 'upd-1', cursor_seq: 10 })]);
+
+    const refreshBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('[data-updates-refresh]')!;
+    refreshBtn.focus();
+
+    fetchMock.mockResolvedValueOnce(
+      jsonRes({
+        updates: [
+          makeUpdate({
+            id: 'upd-2',
+            summary: 'Secret detailed test output should not be spammed',
+            cursor_seq: 11,
+            created_at: '2026-12-23T09:44:00Z',
+          }),
+        ],
+        next_cursor: 11,
+        server_time: '2026-12-23T09:45:00Z',
+        unread_pending_count: 2,
+      })
+    );
+    await el.loadUpdates(true);
+    await el.updateComplete;
+
+    const live = el.shadowRoot!.querySelector('[data-updates-live-region]')!;
+    expect(live.textContent?.trim()).toBe('1 new agent update');
+    expect(live.textContent).not.toContain('Secret detailed test output');
+    expect(el.shadowRoot!.activeElement).toBe(refreshBtn);
+  });
+});

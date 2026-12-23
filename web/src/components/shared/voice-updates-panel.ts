@@ -1,0 +1,792 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/**
+ * Voice -> Updates view (`<scion-voice-updates-panel>`).
+ *
+ * Renders proactive agent update cards with explicit text + icon state badges,
+ * Play / Play again, Later (1 hour / Next session), Dismiss + Undo, Mute this
+ * source, Open thread (preserving return location), Review decision, stale-read
+ * fallback banner, 409 conflict refetch, and a polite count-only live region
+ * that never steals keyboard focus.
+ */
+
+import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
+import { buildAgentDMKey, chatConversationPath } from '../../client/chat-routes.js';
+import {
+  countUnreadPendingUpdates,
+  fetchProactiveUpdates,
+  getVoiceProactiveStore,
+  postProactiveUpdateAction,
+  reconcileProactiveUpdates,
+  VoiceProactiveApiError,
+  type ProactiveLaterMode,
+  type VoiceProactiveCategory,
+  type VoiceProactiveDeliveryStatus,
+  type VoiceProactiveStore,
+  type VoiceProactiveUpdate,
+} from '../../client/voice-proactive.js';
+import { formatInstant } from '../../utils/time.js';
+
+interface StatusBadgeSpec {
+  label: string;
+  icon: string;
+  tone: 'neutral' | 'info' | 'success' | 'warning';
+}
+
+export function getUpdateStatusBadge(status: VoiceProactiveDeliveryStatus): StatusBadgeSpec {
+  switch (status) {
+    case 'pending':
+      return { label: 'Waiting until you finish', icon: 'clock', tone: 'info' };
+    case 'claiming':
+      return { label: 'Playing', icon: 'volume-up', tone: 'info' };
+    case 'spoken':
+      return { label: 'Played', icon: 'check-circle', tone: 'success' };
+    case 'interrupted':
+      return { label: 'Interrupted', icon: 'exclamation-circle', tone: 'warning' };
+    case 'snoozed':
+      return { label: 'Snoozed', icon: 'hourglass-split', tone: 'neutral' };
+    case 'resolved':
+      return { label: 'Resolved', icon: 'check2-circle', tone: 'success' };
+    case 'dismissed':
+      return { label: 'Dismissed', icon: 'x-circle', tone: 'neutral' };
+    case 'superseded':
+      return { label: 'Superseded', icon: 'archive', tone: 'neutral' };
+    case 'expired':
+      return { label: 'Expired', icon: 'clock-history', tone: 'neutral' };
+    case 'card_only':
+    case 'catch_up':
+    default:
+      return { label: 'Cards only', icon: 'inbox', tone: 'neutral' };
+  }
+}
+
+export function formatCategoryLabel(category: VoiceProactiveCategory): string {
+  switch (category) {
+    case 'blocker':
+      return 'Blocker';
+    case 'completion':
+      return 'Completion';
+    case 'decision':
+      return 'Decision';
+  }
+}
+
+export function buildUpdateThreadHref(
+  update: VoiceProactiveUpdate,
+  returnPath = '/voice?tab=updates'
+): string {
+  let basePath: string | null = null;
+  if (update.source_conversation_id) {
+    basePath = chatConversationPath({
+      conversationKey: update.source_conversation_id,
+      projectId: update.project_id,
+    });
+  }
+  if (!basePath) {
+    const dmKey = buildAgentDMKey(update.sender_agent_id, update.owner_user_id);
+    if (dmKey) {
+      basePath = chatConversationPath({ conversationKey: dmKey });
+    }
+  }
+  if (!basePath) {
+    basePath = `/chat/dm/${encodeURIComponent(update.sender_agent_id || update.id)}`;
+  }
+  const params = new URLSearchParams();
+  if (update.source_message_id) {
+    params.set('messageId', update.source_message_id);
+  }
+  params.set('returnTo', returnPath);
+  return `${basePath}?${params.toString()}`;
+}
+
+export function buildUpdateDecisionHref(
+  update: VoiceProactiveUpdate,
+  returnPath = '/voice?tab=updates'
+): string {
+  const params = new URLSearchParams();
+  if (update.decision_id) {
+    params.set('decisionId', update.decision_id);
+  }
+  params.set('returnTo', returnPath);
+  return `/projects/${encodeURIComponent(update.project_id)}/decisions?${params.toString()}`;
+}
+
+function isActionableStatus(update: VoiceProactiveUpdate): boolean {
+  if (update.topic_state !== 'open') return false;
+  switch (update.delivery_status) {
+    case 'pending':
+    case 'claiming':
+    case 'catch_up':
+    case 'card_only':
+    case 'snoozed':
+    case 'spoken':
+    case 'interrupted':
+      return true;
+    default:
+      return false;
+  }
+}
+
+interface DismissedUndoRecord {
+  id: string;
+  revision: number;
+  sender: string;
+}
+
+@customElement('scion-voice-updates-panel')
+export class ScionVoiceUpdatesPanel extends LitElement {
+  /** Injectable proactive store seam for unit tests; defaults to app singleton. */
+  @property({ attribute: false })
+  store: VoiceProactiveStore | null = null;
+
+  @state() private updates: VoiceProactiveUpdate[] = [];
+  @state() private cursor = 0;
+  @state() private loading = true;
+  @state() private refreshing = false;
+  @state() private staleError: string | null = null;
+  @state() private actionBusyId: string | null = null;
+  @state() private openLaterMenuId: string | null = null;
+  @state() private dismissedUndo: DismissedUndoRecord | null = null;
+  @state() private conflictNotice: string | null = null;
+  @state() private countAnnouncement = '';
+
+  private knownUpdateIds = new Set<string>();
+  private hasInitialLoad = false;
+
+  static override styles = css`
+    :host {
+      display: block;
+    }
+
+    .updates-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-bottom: 0.875rem;
+    }
+
+    .section-heading {
+      margin: 0;
+      font-size: 0.9375rem;
+      font-weight: 600;
+      color: var(--scion-text);
+    }
+
+    .section-note {
+      font-size: 0.75rem;
+      font-weight: 400;
+      color: var(--scion-text-muted);
+      margin-left: 0.375rem;
+    }
+
+    .stale-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.75rem 1rem;
+      margin-bottom: 0.875rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-warning-500);
+      background: var(--scion-bg-subtle);
+      color: var(--scion-warning-600);
+      font-size: 0.875rem;
+    }
+
+    .undo-bar,
+    .conflict-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.625rem 0.875rem;
+      margin-bottom: 0.875rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-bg-subtle);
+      color: var(--scion-text);
+      font-size: 0.875rem;
+    }
+
+    .updates-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.875rem;
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+
+    .update-card {
+      padding: 1rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-bg-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 0.625rem;
+      min-width: 0;
+    }
+
+    .card-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    .card-heading {
+      margin: 0;
+      font-size: 0.9375rem;
+      font-weight: 600;
+      color: var(--scion-text);
+      overflow-wrap: anywhere;
+    }
+
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      padding: 0.1875rem 0.625rem;
+      border-radius: var(--scion-radius-full);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+      color: var(--scion-text);
+      font-size: 0.75rem;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .status-badge[data-tone='info'] {
+      border-color: var(--scion-primary);
+      color: var(--scion-primary);
+    }
+
+    .status-badge[data-tone='success'] {
+      border-color: var(--scion-success-500);
+      color: var(--scion-success-600);
+    }
+
+    .status-badge[data-tone='warning'] {
+      border-color: var(--scion-warning-500);
+      color: var(--scion-warning-600);
+    }
+
+    .card-summary {
+      margin: 0;
+      font-size: 0.875rem;
+      color: var(--scion-text);
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+
+    .card-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      margin-top: 0.125rem;
+    }
+
+    .later-wrapper {
+      position: relative;
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.375rem;
+    }
+
+    .later-menu {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.375rem;
+      padding: 0.25rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+    }
+
+    .action-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.375rem;
+      min-height: 2.25rem;
+      padding: 0.375rem 0.75rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+      color: var(--scion-text);
+      font-size: 0.8125rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition:
+        background 0.15s ease,
+        border-color 0.15s ease;
+    }
+
+    .action-btn:hover:not(:disabled) {
+      background: var(--scion-bg-subtle);
+      border-color: var(--scion-text-muted);
+    }
+
+    .action-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .card-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+      font-size: 0.8125rem;
+      font-weight: 500;
+      color: var(--scion-primary);
+      text-decoration: none;
+      padding: 0.375rem 0.5rem;
+    }
+
+    .card-link:hover {
+      text-decoration: underline;
+    }
+
+    .empty-note {
+      margin: 0;
+      font-size: 0.875rem;
+      color: var(--scion-text-muted);
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    @media (max-width: 640px) {
+      .action-btn,
+      .card-link {
+        min-height: 44px;
+        min-width: 44px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .action-btn {
+        transition: none;
+      }
+    }
+  `;
+
+  private activeStore(): VoiceProactiveStore {
+    return this.store ?? getVoiceProactiveStore();
+  }
+
+  override connectedCallback(): void {
+    super.connectedCallback();
+    void this.loadUpdates(false);
+  }
+
+  /**
+   * Loads initial updates or reconciles delta updates via cursor.
+   * Delta fetches (`cursor > 0`) automatically send `include_archived=true`.
+   * Never steals keyboard focus.
+   */
+  async loadUpdates(isDelta = false): Promise<void> {
+    if (isDelta) {
+      this.refreshing = true;
+    } else if (!this.hasInitialLoad) {
+      this.loading = true;
+    } else {
+      this.refreshing = true;
+    }
+
+    try {
+      const useCursor = isDelta && this.cursor > 0 ? this.cursor : 0;
+      const res = await fetchProactiveUpdates({
+        cursor: useCursor,
+        limit: 50,
+        includeArchived: useCursor > 0,
+      });
+
+      const merged =
+        useCursor > 0 ? reconcileProactiveUpdates(this.updates, res.updates) : res.updates;
+
+      // Announce polite count-only changes for newly arrived updates after initial load.
+      let newCount = 0;
+      for (const item of merged) {
+        if (!this.knownUpdateIds.has(item.id)) {
+          this.knownUpdateIds.add(item.id);
+          if (this.hasInitialLoad && item.delivery_status !== 'dismissed') {
+            newCount++;
+          }
+        }
+      }
+      if (newCount > 0) {
+        this.countAnnouncement =
+          newCount === 1 ? '1 new agent update' : `${newCount} new agent updates`;
+      }
+
+      this.updates = merged;
+      this.cursor = Math.max(this.cursor, res.next_cursor);
+      this.staleError = null;
+      this.hasInitialLoad = true;
+
+      const unreadCount =
+        useCursor > 0 ? countUnreadPendingUpdates(merged) : res.unread_pending_count;
+      this.activeStore().setUnreadPendingCount(unreadCount, true);
+    } catch (err) {
+      // Retain previously loaded authorized cards with a visible Stale · Retry banner.
+      this.staleError = err instanceof Error ? err.message : 'Unable to refresh agent updates.';
+    } finally {
+      this.loading = false;
+      this.refreshing = false;
+    }
+  }
+
+  private async runCardAction(
+    update: VoiceProactiveUpdate,
+    action: 'play' | 'later' | 'dismiss' | 'mute_source',
+    laterMode?: ProactiveLaterMode
+  ): Promise<void> {
+    if (this.actionBusyId || this.staleError) return;
+    this.actionBusyId = update.id;
+    this.conflictNotice = null;
+    if (action === 'later') {
+      this.openLaterMenuId = null;
+    }
+
+    try {
+      const res = await postProactiveUpdateAction(update.id, {
+        action,
+        ...(laterMode ? { later_mode: laterMode } : {}),
+        expected_revision: update.revision,
+      });
+      this.updates = reconcileProactiveUpdates(this.updates, [res.update]);
+      this.cursor = Math.max(this.cursor, res.update.cursor_seq);
+      this.activeStore().setUnreadPendingCount(countUnreadPendingUpdates(this.updates), true);
+
+      if (action === 'dismiss') {
+        this.dismissedUndo = {
+          id: res.update.id,
+          revision: res.update.revision,
+          sender: res.update.sender_agent_slug || 'Agent',
+        };
+      }
+    } catch (err) {
+      if (err instanceof VoiceProactiveApiError && err.isConflict) {
+        await this.handleConflictRefetch(update.id);
+      } else {
+        this.conflictNotice =
+          err instanceof Error ? err.message : 'Could not update this notice. Try again.';
+      }
+    } finally {
+      this.actionBusyId = null;
+    }
+  }
+
+  private async handleUndoDismiss(): Promise<void> {
+    const rec = this.dismissedUndo;
+    if (!rec || this.actionBusyId) return;
+    this.actionBusyId = rec.id;
+    this.conflictNotice = null;
+
+    try {
+      const res = await postProactiveUpdateAction(rec.id, {
+        action: 'undo_dismiss',
+        expected_revision: rec.revision,
+      });
+      this.updates = reconcileProactiveUpdates(this.updates, [res.update]);
+      this.cursor = Math.max(this.cursor, res.update.cursor_seq);
+      this.dismissedUndo = null;
+      this.activeStore().setUnreadPendingCount(countUnreadPendingUpdates(this.updates), true);
+    } catch (err) {
+      if (err instanceof VoiceProactiveApiError && err.isConflict) {
+        this.dismissedUndo = null;
+        await this.handleConflictRefetch(rec.id);
+      } else {
+        this.conflictNotice =
+          err instanceof Error ? err.message : 'Could not restore dismissed update.';
+      }
+    } finally {
+      this.actionBusyId = null;
+    }
+  }
+
+  private async handleConflictRefetch(updateId: string): Promise<void> {
+    try {
+      const res = await fetchProactiveUpdates({
+        cursor: 0,
+        limit: 50,
+        includeArchived: true,
+      });
+      this.updates = res.updates;
+      this.cursor = Math.max(this.cursor, res.next_cursor);
+      this.staleError = null;
+      this.activeStore().setUnreadPendingCount(countUnreadPendingUpdates(this.updates), true);
+      const refreshed = res.updates.find((u) => u.id === updateId);
+      if (refreshed) {
+        const badge = getUpdateStatusBadge(refreshed.delivery_status);
+        this.conflictNotice = `Update state changed: ${badge.label}.`;
+      } else {
+        this.conflictNotice = 'Update is no longer available and was refreshed.';
+      }
+    } catch {
+      this.staleError = 'Could not refresh updated state.';
+    }
+  }
+
+  private handleLaterKeyDown(e: KeyboardEvent, updateId: string): void {
+    if (e.key === 'Escape' && this.openLaterMenuId === updateId) {
+      e.preventDefault();
+      this.openLaterMenuId = null;
+      const trigger = this.renderRoot.querySelector<HTMLButtonElement>(
+        `[data-later-trigger="${CSS.escape(updateId)}"]`
+      );
+      trigger?.focus();
+    }
+  }
+
+  private renderUpdateCard(update: VoiceProactiveUpdate): TemplateResult {
+    const sender = update.sender_agent_slug || 'Agent';
+    const project = update.project_slug || 'Project';
+    const timeLabel = update.created_at ? formatInstant(update.created_at, 'time') : '';
+    const categoryLabel = formatCategoryLabel(update.category);
+    const heading = [sender, project, timeLabel, categoryLabel].filter(Boolean).join(' · ');
+    const badge = getUpdateStatusBadge(update.delivery_status);
+    const summaryText = update.summary?.trim() || 'There is a new update to review.';
+    const busy = this.actionBusyId === update.id;
+    const stale = Boolean(this.staleError);
+    const actionable = isActionableStatus(update);
+    const disableFreshActions = stale || busy || !actionable;
+    const playLabel =
+      update.delivery_status === 'spoken' || update.delivery_status === 'interrupted'
+        ? 'Play again'
+        : 'Play';
+    const laterOpen = this.openLaterMenuId === update.id;
+    const threadHref = buildUpdateThreadHref(update);
+    const decisionHref = update.category === 'decision' ? buildUpdateDecisionHref(update) : null;
+
+    return html`
+      <li
+        class="update-card"
+        data-update-card=${update.id}
+        data-delivery-status=${update.delivery_status}
+        data-category=${update.category}
+      >
+        <div class="card-top">
+          <h3 class="card-heading">${heading}</h3>
+          <span
+            class="status-badge"
+            data-update-status-badge
+            data-tone=${badge.tone}
+            data-status=${update.delivery_status}
+          >
+            <sl-icon name=${badge.icon} aria-hidden="true"></sl-icon>
+            ${badge.label}
+          </span>
+        </div>
+
+        <p class="card-summary">${summaryText}</p>
+
+        <div class="card-actions">
+          <button
+            type="button"
+            class="action-btn"
+            data-action-play=${update.id}
+            ?disabled=${disableFreshActions}
+            @click=${(): void => void this.runCardAction(update, 'play')}
+          >
+            <sl-icon name="play-circle" aria-hidden="true"></sl-icon>
+            ${playLabel}
+          </button>
+
+          <span
+            class="later-wrapper"
+            @keydown=${(e: KeyboardEvent): void => this.handleLaterKeyDown(e, update.id)}
+          >
+            <button
+              type="button"
+              class="action-btn"
+              data-later-trigger=${update.id}
+              aria-expanded=${laterOpen ? 'true' : 'false'}
+              ?disabled=${disableFreshActions}
+              @click=${(): void => {
+                this.openLaterMenuId = laterOpen ? null : update.id;
+              }}
+            >
+              <sl-icon name="clock" aria-hidden="true"></sl-icon>
+              Later
+            </button>
+            ${laterOpen
+              ? html`
+                  <span class="later-menu" role="group" aria-label="Snooze options">
+                    <button
+                      type="button"
+                      class="action-btn"
+                      data-later-1h=${update.id}
+                      ?disabled=${disableFreshActions}
+                      @click=${(): void => void this.runCardAction(update, 'later', '1h')}
+                    >
+                      1 hour
+                    </button>
+                    <button
+                      type="button"
+                      class="action-btn"
+                      data-later-next-session=${update.id}
+                      ?disabled=${disableFreshActions}
+                      @click=${(): void => void this.runCardAction(update, 'later', 'next_session')}
+                    >
+                      Next session
+                    </button>
+                  </span>
+                `
+              : nothing}
+          </span>
+
+          <button
+            type="button"
+            class="action-btn"
+            data-action-dismiss=${update.id}
+            ?disabled=${disableFreshActions}
+            @click=${(): void => void this.runCardAction(update, 'dismiss')}
+          >
+            <sl-icon name="x-circle" aria-hidden="true"></sl-icon>
+            Dismiss
+          </button>
+
+          <button
+            type="button"
+            class="action-btn"
+            data-action-mute-source=${update.id}
+            ?disabled=${stale || busy}
+            @click=${(): void => void this.runCardAction(update, 'mute_source')}
+          >
+            <sl-icon name="bell-slash" aria-hidden="true"></sl-icon>
+            Mute this source
+          </button>
+
+          ${decisionHref
+            ? html`
+                <a class="card-link" href=${decisionHref} data-review-decision=${update.id}>
+                  Review decision
+                </a>
+              `
+            : nothing}
+
+          <a class="card-link" href=${threadHref} data-open-thread=${update.id}>Open thread</a>
+        </div>
+      </li>
+    `;
+  }
+
+  override render(): TemplateResult {
+    const visibleUpdates = this.updates.filter((u) => u.delivery_status !== 'dismissed');
+
+    return html`
+      <div class="updates-header">
+        <h2 class="section-heading">
+          Updates
+          <span class="section-note">Proactive agent notices</span>
+        </h2>
+        <button
+          type="button"
+          class="action-btn"
+          data-updates-refresh
+          aria-disabled=${this.refreshing || this.loading ? 'true' : 'false'}
+          @click=${(): void => {
+            if (!this.refreshing && !this.loading) {
+              void this.loadUpdates(true);
+            }
+          }}
+        >
+          <sl-icon name="arrow-clockwise" aria-hidden="true"></sl-icon>
+          ${this.refreshing ? 'Refreshing…' : 'Refresh'}
+        </button>
+      </div>
+
+      <div
+        class="sr-only"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-updates-live-region
+      >
+        ${this.countAnnouncement}
+      </div>
+
+      ${this.staleError
+        ? html`
+            <div class="stale-banner" role="alert" data-updates-stale-banner>
+              <span>Stale · Could not refresh updates. Showing previously loaded items.</span>
+              <button
+                type="button"
+                class="action-btn"
+                data-updates-stale-retry
+                @click=${(): void => void this.loadUpdates(this.cursor > 0)}
+              >
+                Retry
+              </button>
+            </div>
+          `
+        : nothing}
+      ${this.conflictNotice
+        ? html`
+            <div class="conflict-banner" role="status" data-updates-conflict-notice>
+              <span>${this.conflictNotice}</span>
+            </div>
+          `
+        : nothing}
+      ${this.dismissedUndo
+        ? html`
+            <div class="undo-bar" role="status" data-dismiss-toast>
+              <span>Update dismissed</span>
+              <button
+                type="button"
+                class="action-btn"
+                data-undo-dismiss
+                ?disabled=${Boolean(this.actionBusyId)}
+                @click=${(): void => void this.handleUndoDismiss()}
+              >
+                Undo
+              </button>
+            </div>
+          `
+        : nothing}
+      ${this.loading && visibleUpdates.length === 0
+        ? html`<p class="empty-note" role="status" data-updates-loading>Loading agent updates…</p>`
+        : visibleUpdates.length === 0
+          ? html`<p class="empty-note" data-updates-empty>No agent updates right now.</p>`
+          : html`
+              <ul class="updates-list" data-voice-updates-list>
+                ${visibleUpdates.map((u) => this.renderUpdateCard(u))}
+              </ul>
+            `}
+    `;
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'scion-voice-updates-panel': ScionVoiceUpdatesPanel;
+  }
+}
