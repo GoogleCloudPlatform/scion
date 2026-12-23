@@ -125,7 +125,23 @@ func (s *VoiceContinuityStore) begin(ctx context.Context, readOnly bool) (*voice
 	if err != nil {
 		return nil, fmt.Errorf("voice continuity store: begin transaction: %w", err)
 	}
+	if !readOnly && dialectName != dialect.Postgres {
+		if err := acquireSQLiteWriteLock(ctx, tx); err != nil {
+			_ = tx.Rollback()
+			return nil, fmt.Errorf("voice continuity store: acquire sqlite write lock: %w", err)
+		}
+	}
 	return &voiceContTx{tx: tx, client: newTxClient(dialectName, tx)}, nil
+}
+
+// acquireSQLiteWriteLock upgrades a fresh SQLite transaction directly from
+// UNLOCKED to RESERVED before any SELECT runs so SQLite honors busy_timeout
+// instead of failing with SQLITE_BUSY_SNAPSHOT on a later SHARED->RESERVED
+// upgrade. Using a parameterized write with an impossible sentinel UUID
+// guarantees SQLite enters a write transaction without mutating any row.
+func acquireSQLiteWriteLock(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM voice_playback_leases WHERE owner_user_id = ?`, uuid.Nil)
+	return err
 }
 
 func voiceNowUTC() time.Time {
@@ -964,7 +980,8 @@ func (s *VoiceContinuityStore) VerifyPlaybackLease(ctx context.Context, ownerUse
 // VerifyLeaseInTx verifies that (ownerUserID, deviceID, generation) currently
 // holds a live playback lease inside a caller-owned SQL transaction.
 // On PostgreSQL it acquires a FOR UPDATE row lock on voice_playback_leases;
-// on SQLite the caller must have opened tx as a write transaction (BEGIN IMMEDIATE).
+// on SQLite it acquires the RESERVED write lock up front so subsequent writes
+// in the same transaction do not hit SQLITE_BUSY_SNAPSHOT.
 func (s *VoiceContinuityStore) VerifyLeaseInTx(ctx context.Context, tx *sql.Tx, ownerUserID, deviceID string, generation int64) error {
 	if tx == nil {
 		return errors.New("voice continuity store: tx is required")
@@ -972,6 +989,11 @@ func (s *VoiceContinuityStore) VerifyLeaseInTx(ctx context.Context, tx *sql.Tx, 
 	ownerUUID, err := uuid.Parse(ownerUserID)
 	if err != nil {
 		return fmt.Errorf("voice continuity store: invalid owner_user_id: %w", err)
+	}
+	if !s.isPG() {
+		if err := acquireSQLiteWriteLock(ctx, tx); err != nil {
+			return fmt.Errorf("voice continuity store: acquire sqlite write lock in tx: %w", err)
+		}
 	}
 	q := fmt.Sprintf(`SELECT device_id, generation, expires_at_ms
 FROM voice_playback_leases

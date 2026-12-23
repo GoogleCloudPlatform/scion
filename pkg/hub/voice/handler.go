@@ -782,21 +782,23 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	}
 	h.attachContinuation(connCtx, rec, snap, reqContToken, deviceID)
 	contSnap, _, _ := rec.continuityState().Snapshot()
-	leaseCtrl = newPlaybackLeaseController(
-		h.cfg.ContinuityStore,
-		snap.UserID,
-		deviceID,
-		strings.TrimSpace(helloMsg.InstallationID),
-		contSnap.ID,
-		h.cfg.HubInstanceID,
-		h.cfg.PlaybackLeaseTTL,
-		h.cfg.Clock,
-		h.cfg.PublishContinuityHint,
-		h.logger(),
-	)
-	leaseCtrl.InitOnHello(connCtx, extNegotiated, helloMsg.ClaimPlayback, helloMsg.Visible, helloMsg.AudioReady)
+	if continuityNegotiated && h.cfg.ContinuityStore != nil {
+		leaseCtrl = newPlaybackLeaseController(
+			h.cfg.ContinuityStore,
+			snap.UserID,
+			deviceID,
+			strings.TrimSpace(helloMsg.InstallationID),
+			contSnap.ID,
+			h.cfg.HubInstanceID,
+			h.cfg.PlaybackLeaseTTL,
+			h.cfg.Clock,
+			h.cfg.PublishContinuityHint,
+			h.logger(),
+		)
+		leaseCtrl.InitOnHello(connCtx, extNegotiated, helloMsg.ClaimPlayback, helloMsg.Visible, helloMsg.AudioReady)
+	}
 	rec.Session.SetExtSubprotocol(extNegotiated)
-	if leaseCtrl.Enabled() {
+	if leaseCtrl != nil && leaseCtrl.Enabled() {
 		rec.Session.SetPlaybackGate(func(ctx context.Context) bool {
 			ok, lostNow, gen, reason := leaseCtrl.VerifyForSynthesis(ctx)
 			if !ok && lostNow {
@@ -1216,11 +1218,15 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				}
 			case <-leaseRenewCh:
 				if leaseCtrl != nil {
-					if lost, gen, reason := leaseCtrl.Renew(connCtx); lost {
-						leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
-						rec.Session.InterruptActivePlayback("playback_lease_lost")
-						emitLeaseStatus(rec, false, gen, reason)
-						_ = flushOutbound(rec)
+					if owner, _, _ := leaseCtrl.Status(); owner {
+						if lost, gen, reason := leaseCtrl.Renew(connCtx); lost {
+							leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
+							rec.Session.InterruptActivePlayback("playback_lease_lost")
+							emitLeaseStatus(rec, false, gen, reason)
+							_ = flushOutbound(rec)
+						}
+					} else if acquired, gen := leaseCtrl.TryPassiveReclaim(connCtx); acquired {
+						emitLeaseStatus(rec, true, gen, "claimed")
 					}
 				}
 			case <-handle.supersedeCh:
@@ -1674,11 +1680,15 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 
 			case voiceproto.ActivityUpdateMessage:
 				_ = rec.Session.HandleActivityUpdate(connCtx, m)
-				if m.Presence == voiceproto.PresenceBackground && leaseCtrl != nil && leaseCtrl.Enabled() {
-					if gen, released := leaseCtrl.Release(connCtx); released {
-						leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
-						rec.Session.InterruptActivePlayback("page_hidden")
-						emitLeaseStatus(rec, false, gen, "released")
+				if leaseCtrl != nil && leaseCtrl.Enabled() {
+					if m.Presence == voiceproto.PresenceBackground {
+						if gen, released := leaseCtrl.Release(connCtx); released {
+							leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
+							rec.Session.InterruptActivePlayback("page_hidden")
+							emitLeaseStatus(rec, false, gen, "released")
+						}
+					} else if m.Presence == voiceproto.PresenceActive && helloMsg.AudioReady {
+						leaseCtrl.SetPassiveEligible(true)
 					}
 				}
 

@@ -843,14 +843,26 @@ func (m SessionHelloMessage) Validate() error {
 	if len(m.TimeZone) > speech.MaxTimeZoneLen {
 		return fmt.Errorf("time_zone exceeds max length %d", speech.MaxTimeZoneLen)
 	}
-	if len(m.ContinuationID) > MaxIdentifierLen {
-		return fmt.Errorf("continuation_id exceeds max length %d", MaxIdentifierLen)
+	if err := validateSafeWireIdentifier("continuation_id", m.ContinuationID); err != nil {
+		return err
 	}
-	if len(m.DeviceID) > MaxIdentifierLen {
-		return fmt.Errorf("device_id exceeds max length %d", MaxIdentifierLen)
+	if err := validateSafeWireIdentifier("device_id", m.DeviceID); err != nil {
+		return err
 	}
-	if len(m.InstallationID) > MaxIdentifierLen {
-		return fmt.Errorf("installation_id exceeds max length %d", MaxIdentifierLen)
+	if err := validateSafeWireIdentifier("installation_id", m.InstallationID); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateSafeWireIdentifier(field, value string) error {
+	if len(value) > MaxIdentifierLen {
+		return fmt.Errorf("%s exceeds max length %d", field, MaxIdentifierLen)
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < 0x20 || value[i] == 0x7f {
+			return fmt.Errorf("%s contains invalid control character", field)
+		}
 	}
 	return nil
 }

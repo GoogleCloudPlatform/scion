@@ -18,6 +18,8 @@ package entadapter
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,9 +30,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicecontinuation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybackattempt"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicesendintent"
+	"github.com/GoogleCloudPlatform/scion/pkg/observability/txdiag"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 )
@@ -681,4 +685,127 @@ func TestVoiceContinuityStore_UTF8SafeTrimToMaxLen(t *testing.T) {
 	assert.Equal(t, "aé", got, "must not split 4-byte rune at byte 4")
 	assert.Equal(t, "a", trimToMaxLen("aé", 2), "must not split 2-byte rune at byte 2")
 	assert.Equal(t, "", trimToMaxLen("🚀", 3))
+}
+
+func TestVoiceContinuityStore_SQLiteConcurrentWriteTxNoBusy(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "voice_continuity_concurrent.db")
+	dsn := "file:" + dbPath + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+	client, err := entc.OpenSQLite(dsn, entc.PoolConfig{MaxOpenConns: 4, MaxIdleConns: 4})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, entc.AutoMigrate(ctx, client))
+
+	st := NewVoiceContinuityStore(client)
+	drv, ok := entc.SQLDriver(client.Driver())
+	require.True(t, ok)
+
+	userA := uuid.NewString()
+	userB := uuid.NewString()
+	contA, err := st.AttachOrCreateContinuation(ctx, userA, "", "vd_a", "hub-a", time.Hour)
+	require.NoError(t, err)
+	leaseA, err := st.ClaimPlaybackLease(ctx, userA, "vd_a", contA.Continuation.ID, "hub-a", 30*time.Second, true)
+	require.NoError(t, err)
+	require.True(t, leaseA.Acquired)
+
+	const iters = 25
+	errCh := make(chan error, iters*4)
+	var wg sync.WaitGroup
+
+	// Goroutine 1: repeated StartPlaybackAttempt (SELECT lease + INSERT attempt) on userA.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := range iters {
+			iterCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			replyID := uuid.NewString()
+			_, err := st.StartPlaybackAttempt(iterCtx, store.StartPlaybackAttemptInput{
+				OwnerUserID:     userA,
+				ItemKind:        store.VoicePlaybackItemReply,
+				ItemID:          replyID,
+				ReplyID:         replyID,
+				MessageID:       uuid.NewString(),
+				DeviceID:        "vd_a",
+				LeaseGeneration: leaseA.Generation,
+			})
+			cancel()
+			if err != nil {
+				errCh <- fmt.Errorf("StartPlaybackAttempt[%d]: %w", i, err)
+			}
+		}
+	}()
+
+	// Goroutine 2: repeated ClaimPlaybackLease on userB (contending writer).
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := range iters {
+			iterCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			_, err := st.ClaimPlaybackLease(iterCtx, userB, "vd_b", "", "hub-a", 15*time.Second, true)
+			cancel()
+			if err != nil {
+				errCh <- fmt.Errorf("ClaimPlaybackLease[%d]: %w", i, err)
+			}
+		}
+	}()
+
+	// Goroutine 3: repeated CommitSendIntent (SELECT continuation + INSERT intent) on userA.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := range iters {
+			iterCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			_, err := st.CommitSendIntent(iterCtx, store.CommitSendIntentInput{
+				OwnerUserID:     userA,
+				ContinuationID:  contA.Continuation.ID,
+				RequestID:       fmt.Sprintf("req_conc_%d", i),
+				OwnerGeneration: contA.Continuation.TransportEpoch,
+			})
+			cancel()
+			if err != nil {
+				errCh <- fmt.Errorf("CommitSendIntent[%d]: %w", i, err)
+			}
+		}
+	}()
+
+	// Goroutine 4: caller-owned txdiag.BeginTx calling VerifyLeaseInTx then writing.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := range iters {
+			iterCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			tx, txErr := txdiag.BeginTx(iterCtx, drv.DB(), nil)
+			if txErr != nil {
+				cancel()
+				errCh <- fmt.Errorf("BeginTx[%d]: %w", i, txErr)
+				continue
+			}
+			vErr := st.VerifyLeaseInTx(iterCtx, tx, userA, "vd_a", leaseA.Generation)
+			if vErr != nil {
+				_ = tx.Rollback()
+				cancel()
+				errCh <- fmt.Errorf("VerifyLeaseInTx[%d]: %w", i, vErr)
+				continue
+			}
+			// Simulate a subsequent write inside the same caller-owned tx (#12549 seam).
+			if _, wErr := tx.ExecContext(iterCtx, `UPDATE voice_playback_leases SET renewed_at = ? WHERE owner_user_id = ?`, voiceNowUTC(), uuid.MustParse(userA)); wErr != nil {
+				_ = tx.Rollback()
+				cancel()
+				errCh <- fmt.Errorf("callerWriteAfterVerify[%d]: %w", i, wErr)
+				continue
+			}
+			if cErr := tx.Commit(); cErr != nil {
+				cancel()
+				errCh <- fmt.Errorf("Commit[%d]: %w", i, cErr)
+				continue
+			}
+			cancel()
+		}
+	}()
+
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Errorf("concurrent SQLite write-tx error (must not hit SQLITE_BUSY): %v", err)
+	}
 }

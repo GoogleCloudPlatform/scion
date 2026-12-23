@@ -393,6 +393,23 @@ func TestContinuityEnvelopes_CodecRoundTripAndBounds(t *testing.T) {
 		t.Fatal("expected validation failure for installation_id > 128 bytes")
 	}
 
+	// Reject control / NUL bytes in continuation_id, device_id, installation_id.
+	for _, tc := range []struct {
+		name string
+		mut  func(*SessionHelloMessage)
+	}{
+		{"continuation_id_nul", func(h *SessionHelloMessage) { h.ContinuationID = "vc_abc\x00def" }},
+		{"device_id_ctrl", func(h *SessionHelloMessage) { h.DeviceID = "vd_tab\n1" }},
+		{"installation_id_nul", func(h *SessionHelloMessage) { h.InstallationID = "inst_\x001" }},
+		{"installation_id_del", func(h *SessionHelloMessage) { h.InstallationID = "inst_\x7f1" }},
+	} {
+		h := hello
+		tc.mut(&h)
+		if err := h.Validate(); err == nil {
+			t.Errorf("%s: expected validation failure for control/NUL byte", tc.name)
+		}
+	}
+
 	// Round-trip TurnCommittedMessage, PlaybackClaimMessage, PlaybackLeaseMessage.
 	msgs := []Message{
 		TurnCommittedMessage{

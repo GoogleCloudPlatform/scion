@@ -540,4 +540,136 @@ func TestVoiceContinuityHTTP_StatusReconcileAndStorageUnavailable(t *testing.T) 
 	require.Equal(t, http.StatusServiceUnavailable, rr503.Code, rr503.Body.String())
 	assert.Contains(t, rr503.Body.String(), `"storage_unavailable"`)
 	assert.Contains(t, rr503.Body.String(), `"playback_lease"`)
+
+	// Control / NUL bytes in X-Voice-Continuation or X-Voice-Device-ID -> 400 (never 503).
+	for _, tc := range []struct {
+		name   string
+		header string
+		value  string
+	}{
+		{"continuation_nul", HeaderVoiceContinuation, "vc_abc\x00def"},
+		{"device_nul", HeaderVoiceDeviceID, "vd_tab\x001"},
+		{"device_ctrl", HeaderVoiceDeviceID, "vd_tab\x1f1"},
+	} {
+		badReq := httptest.NewRequest(http.MethodGet, "http://hub.local/api/v1/voice/continuity", nil)
+		badReq.Header.Set("Origin", "http://hub.local")
+		badReq.Header.Set("Authorization", "Bearer user:"+userID)
+		badReq.Header.Set(tc.header, tc.value)
+		rr400 := httptest.NewRecorder()
+		h.ServeContinuityHTTP(rr400, badReq)
+		assert.Equal(t, http.StatusBadRequest, rr400.Code, "%s must return 400, got %d: %s", tc.name, rr400.Code, rr400.Body.String())
+	}
+}
+
+func TestVoiceContinuity_LegacyDirtyReconnect_PreservesAudioPlayback(t *testing.T) {
+	st := newLeaseTestStore(t)
+	userID := uuid.NewString()
+	deps := newContinuityTestDeps()
+
+	// Seed an active lease held by another device (simulating a dirty disconnect
+	// within the 15s TTL where the prior lease has not expired yet).
+	_, err := st.ClaimPlaybackLease(context.Background(), userID, "vd_stale_dirty", "", "hub-a", 15*time.Second, true)
+	require.NoError(t, err)
+
+	cfg := DefaultConfig()
+	cfg.ProviderMode = ProviderModeSimulator
+	cfg.ContinuityStore = st
+	cfg.HubInstanceID = "hub-legacy"
+	h := NewHandler(deps, cfg)
+
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+
+	// 1. Legacy client connects on scion.voice.v1.feed and dirty-drops (no session.close).
+	c1 := dialExtVoiceWS(t, ts, userID, SubprotocolV1Feed, SubprotocolV1)
+	require.Equal(t, SubprotocolV1Feed, c1.Subprotocol())
+	writeLeaseWSControl(t, c1, voiceproto.SessionHelloMessage{
+		V:          voiceproto.ProtocolVersion,
+		Type:       voiceproto.TypeSessionHello,
+		ClientKind: voiceproto.ClientKindWeb,
+		Audio:      voiceproto.DefaultAudioFormat(),
+	})
+	_ = readLeaseUntilType[voiceproto.SessionReadyMessage](t, c1, voiceproto.TypeSessionReady)
+	_ = c1.Close()
+
+	// 2. Legacy client reconnects within the 15s TTL window.
+	c2 := dialExtVoiceWS(t, ts, userID, SubprotocolV1Feed, SubprotocolV1)
+	require.Equal(t, SubprotocolV1Feed, c2.Subprotocol())
+	writeLeaseWSControl(t, c2, voiceproto.SessionHelloMessage{
+		V:          voiceproto.ProtocolVersion,
+		Type:       voiceproto.TypeSessionHello,
+		ClientKind: voiceproto.ClientKindWeb,
+		Audio:      voiceproto.DefaultAudioFormat(),
+	})
+	ready2 := readLeaseUntilType[voiceproto.SessionReadyMessage](t, c2, voiceproto.TypeSessionReady)
+
+	// 3. Deliver a delayed reply to the legacy session and verify audio frames are released.
+	h.Registry().mu.Lock()
+	rec := h.Registry().bySessionID[ready2.SessionID]
+	h.Registry().mu.Unlock()
+	require.NotNil(t, rec)
+	require.NoError(t, rec.Session.DeliverDelayedReply(context.Background(), voiceproto.IncomingReply{
+		MessageID: "msg-legacy-1",
+		Sender:    "atlas",
+		Project:   "release",
+		Summary:   "Legacy audio check.",
+	}))
+
+	gotBinary := false
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		_ = c2.SetReadDeadline(deadline)
+		mt, _, readErr := c2.ReadMessage()
+		require.NoError(t, readErr)
+		if mt == websocket.BinaryMessage {
+			gotBinary = true
+			break
+		}
+	}
+	assert.True(t, gotBinary, "legacy client must receive audio frames after dirty reconnect within 15s TTL")
+}
+
+func TestVoiceContinuity_PassiveVisibleReadyTab_ReclaimsAfterExpiry(t *testing.T) {
+	st := newLeaseTestStore(t)
+	userID := uuid.NewString()
+	deps := newContinuityTestDeps()
+
+	cfg := DefaultConfig()
+	cfg.ProviderMode = ProviderModeSimulator
+	cfg.ContinuityStore = st
+	cfg.HubInstanceID = "hub-reclaim"
+	cfg.PlaybackLeaseTTL = 150 * time.Millisecond
+	cfg.PlaybackLeaseRenewInterval = 40 * time.Millisecond
+	h := NewHandler(deps, cfg)
+
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+
+	// Seed a short-lived lease owned by Tab A (which then goes silent / expires).
+	leaseA, err := st.ClaimPlaybackLease(context.Background(), userID, "vd_tab_a", "", "hub-reclaim", 120*time.Millisecond, true)
+	require.NoError(t, err)
+	require.True(t, leaseA.Acquired)
+
+	// Tab B connects passively with visible=true && audio_ready=true -> initially owner=false.
+	tabB := dialExtVoiceWS(t, ts, userID, SubprotocolV1Ext)
+	writeLeaseWSControl(t, tabB, voiceproto.SessionHelloMessage{
+		V:             voiceproto.ProtocolVersion,
+		Type:          voiceproto.TypeSessionHello,
+		ClientKind:    voiceproto.ClientKindWeb,
+		Audio:         voiceproto.DefaultAudioFormat(),
+		Capabilities:  []string{voiceproto.CapabilityContinuity},
+		DeviceID:      "vd_tab_b",
+		ClaimPlayback: false,
+		Visible:       true,
+		AudioReady:    true,
+	})
+	readyB := readLeaseUntilType[voiceproto.SessionReadyMessage](t, tabB, voiceproto.TypeSessionReady)
+	require.NotNil(t, readyB.PlaybackOwner)
+	assert.False(t, *readyB.PlaybackOwner)
+
+	// Once Tab A's 120ms lease expires, Tab B's renew ticker passively re-claims ownership.
+	leaseB := readLeaseUntilType[voiceproto.PlaybackLeaseMessage](t, tabB, voiceproto.TypePlaybackLease)
+	assert.True(t, leaseB.Owner)
+	assert.Greater(t, leaseB.Generation, leaseA.Generation)
+	assert.Equal(t, "claimed", leaseB.Reason)
 }

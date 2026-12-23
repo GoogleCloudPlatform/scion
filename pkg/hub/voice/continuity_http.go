@@ -56,6 +56,18 @@ type continuityUnavailableResponse struct {
 	DegradedFeatures []string `json:"degraded_features"`
 }
 
+func isSafeHeaderIdentifier(s string) bool {
+	if len(s) > voiceproto.MaxIdentifierLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 func writeContinuityStorageUnavailable(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -128,6 +140,14 @@ func (h *Handler) ServeContinuityHTTP(w http.ResponseWriter, r *http.Request) {
 
 	contToken := strings.TrimSpace(r.Header.Get(HeaderVoiceContinuation))
 	deviceID := strings.TrimSpace(r.Header.Get(HeaderVoiceDeviceID))
+	if !isSafeHeaderIdentifier(contToken) {
+		writeJSONError(w, http.StatusBadRequest, "invalid_request", "invalid X-Voice-Continuation header")
+		return
+	}
+	if !isSafeHeaderIdentifier(deviceID) {
+		writeJSONError(w, http.StatusBadRequest, "invalid_request", "invalid X-Voice-Device-ID header")
+		return
+	}
 
 	contVerified, err := h.cfg.ContinuityStore.VerifyContinuationToken(ctx, snap.UserID, contToken)
 	if err != nil {

@@ -46,6 +46,7 @@ type playbackLeaseController struct {
 	expiresAtMs        int64
 	degraded           bool
 	hintDirty          bool
+	passiveEligible    bool
 	activeAttemptID    string
 	activeAttemptMsgID string
 }
@@ -123,6 +124,10 @@ func (c *playbackLeaseController) InitOnHello(ctx context.Context, extNegotiated
 		c.mu.Unlock()
 		return true, 0, false
 	}
+
+	c.mu.Lock()
+	c.passiveEligible = visible && audioReady
+	c.mu.Unlock()
 
 	if claimPlayback {
 		acquired, gen, err := c.Claim(ctx, true)
@@ -240,6 +245,7 @@ func (c *playbackLeaseController) Release(ctx context.Context) (int64, bool) {
 	c.owner = false
 	c.expiresAtMs = 0
 	c.hintDirty = false
+	c.passiveEligible = false
 	c.mu.Unlock()
 
 	if !wasOwner {
@@ -259,6 +265,39 @@ func (c *playbackLeaseController) Release(ctx context.Context) (int64, bool) {
 		})
 	}
 	return gen, true
+}
+
+// SetPassiveEligible updates whether this connection is eligible to passively
+// claim an expired playback lease (requires visible && audio_ready).
+func (c *playbackLeaseController) SetPassiveEligible(eligible bool) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.passiveEligible = eligible
+	c.mu.Unlock()
+}
+
+// TryPassiveReclaim attempts a non-forced claim when the connection is not the
+// current owner but is visible and audio-ready, allowing a passive tab to
+// regain playback ownership after a prior holder's lease expires or is released.
+func (c *playbackLeaseController) TryPassiveReclaim(ctx context.Context) (bool, int64) {
+	if !c.Enabled() {
+		return false, 0
+	}
+	c.mu.Lock()
+	eligible := !c.owner && c.passiveEligible
+	gen := c.generation
+	c.mu.Unlock()
+	if !eligible {
+		return false, gen
+	}
+	acquired, newGen, err := c.Claim(ctx, false)
+	if err != nil || !acquired {
+		return false, newGen
+	}
+	c.abandonStaleAttempts(ctx, newGen)
+	return true, newGen
 }
 
 // Renew extends an active playback lease. Returns lost == true if ownership
