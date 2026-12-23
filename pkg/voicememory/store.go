@@ -151,16 +151,16 @@ type AuditActor struct {
 
 // CreateInput holds the validated fields for CreateVoiceMemoryEntry.
 type CreateInput struct {
-	OwnerUserID     string
-	ProjectID       string // empty for global scope
-	Kind            Kind
-	NormalizedKey   string
-	DisplayText     string
-	NormalizedValue string
-	RefKind         RefKind
-	RefID           string
-	SourceKind      SourceKind
-	Pinned          bool
+	OwnerUserID           string
+	ProjectID             string // empty for global scope
+	Kind                  Kind
+	NormalizedKey         string
+	DisplayText           string
+	NormalizedValue       string
+	RefKind               RefKind
+	RefID                 string
+	SourceKind            SourceKind
+	Pinned                bool
 	ExpiresAt             *time.Time
 	ReplaceEntryID        string
 	ReplaceRevision       *int64
