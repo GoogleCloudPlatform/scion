@@ -1206,7 +1206,6 @@ func (m CardActionMessage) Validate() error {
 		if m.MessageID != "" || m.ProposalID != "" || m.ActionID != "" {
 			return errors.New("message_id, proposal_id, and action_id must be empty for retry_memory")
 		}
-		}
 	default:
 		return fmt.Errorf("invalid card action %q", m.Action)
 	}
