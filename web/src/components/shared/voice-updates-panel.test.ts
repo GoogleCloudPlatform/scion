@@ -39,6 +39,7 @@ function makeUpdate(over: Partial<VoiceProactiveUpdate> = {}): VoiceProactiveUpd
     topic_state: 'open',
     summary: 'The release is blocked on a failing test.',
     delivery_status: 'card_only',
+    seen_at: '2026-12-23T09:42:30Z',
     snooze_next_session: false,
     claimed_lease_gen: 0,
     attempt_state: 'none',
@@ -143,6 +144,7 @@ describe('scion-voice-updates-panel', () => {
     await vi.waitFor(() => {
       expect(el.shadowRoot?.querySelector('[data-dismiss-toast]')).toBeTruthy();
     });
+    expect(el.shadowRoot!.querySelectorAll('[role="status"]')).toHaveLength(1);
     expect(el.shadowRoot!.querySelector('[data-update-card="upd-1"]')).toBeNull();
 
     // Undo restores to card_only.
@@ -209,9 +211,9 @@ describe('scion-voice-updates-panel', () => {
 
     el.shadowRoot!.querySelector<HTMLButtonElement>('[data-action-dismiss="upd-1"]')!.click();
     await vi.waitFor(() => {
-      expect(el.shadowRoot?.querySelector('[data-updates-conflict-notice]')?.textContent).toContain(
-        'Resolved'
-      );
+      const notice = el.shadowRoot?.querySelector('[data-updates-conflict-notice]');
+      expect(notice?.getAttribute('role')).toBe('alert');
+      expect(notice?.textContent).toContain('Resolved');
     });
   });
 
@@ -243,5 +245,60 @@ describe('scion-voice-updates-panel', () => {
     expect(live.textContent?.trim()).toBe('1 new agent update');
     expect(live.textContent).not.toContain('Secret detailed test output');
     expect(el.shadowRoot!.activeElement).toBe(refreshBtn);
+  });
+
+  it('sends mark_seen for unseen cards, drops unread count to 0, and keeps a single status region', async () => {
+    const unseen = makeUpdate({ id: 'upd-unseen', seen_at: null, revision: 1, cursor_seq: 10 });
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonRes({
+          updates: [unseen],
+          next_cursor: 10,
+          server_time: '2026-12-23T09:45:00Z',
+          unread_pending_count: 1,
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonRes({
+          update: makeUpdate({
+            id: 'upd-unseen',
+            seen_at: '2026-12-23T09:45:01Z',
+            revision: 2,
+            cursor_seq: 11,
+          }),
+        })
+      );
+
+    el = document.createElement('scion-voice-updates-panel') as ScionVoiceUpdatesPanel;
+    el.store = store;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+    const [url, init] = fetchMock.mock.calls[1]!;
+    expect(url).toBe('/api/v1/voice/updates/upd-unseen/action');
+    expect(JSON.parse(init?.body as string)).toEqual({
+      action: 'mark_seen',
+      expected_revision: 1,
+    });
+    await vi.waitFor(() => {
+      expect(store.getState().unreadPendingCount).toBe(0);
+    });
+    const statusRegions = el.shadowRoot!.querySelectorAll('[role="status"]');
+    expect(statusRegions).toHaveLength(1);
+    expect(statusRegions[0]?.textContent?.trim()).toBe('');
+  });
+
+  it('suppresses the empty-state note when initial load fails with stale error', async () => {
+    fetchMock.mockResolvedValueOnce(jsonRes({ error: { message: 'down' } }, 503));
+    el = document.createElement('scion-voice-updates-panel') as ScionVoiceUpdatesPanel;
+    el.store = store;
+    document.body.appendChild(el);
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-updates-stale-banner]')).toBeTruthy();
+    });
+    expect(el.shadowRoot!.querySelector('[data-updates-empty]')).toBeNull();
   });
 });

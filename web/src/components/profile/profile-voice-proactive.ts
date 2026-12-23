@@ -715,7 +715,7 @@ export class ScionProfileVoiceProactive extends LitElement {
     const st = this.activeStore();
     const installationId = st.getState().installationId;
     const expectedRevision = this.devicePerm?.revision ?? st.getState().deviceRevision;
-    const label = this.devicePerm?.device_label || 'This laptop';
+    const label = this.devicePerm?.device_label || 'This device';
 
     this.deviceAllowDraft = nextAllowed;
     this.deviceSaving = true;
@@ -777,7 +777,7 @@ export class ScionProfileVoiceProactive extends LitElement {
     }
     const allowed = this.devicePerm?.allow_announcements ?? false;
     if (allowed) {
-      const label = this.devicePerm?.device_label?.trim() || 'This laptop';
+      const label = this.devicePerm?.device_label?.trim() || 'This device';
       return html`
         <span class="status-badge" data-device-status-badge data-state="allowed">
           <sl-icon name="volume-up" aria-hidden="true"></sl-icon>

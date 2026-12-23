@@ -82,13 +82,13 @@ test.describe('Voice proactive updates — Stage 1 card-only UX', () => {
 
     // Enable This device permission independently and verify reload persistence.
     await page.locator('[data-device-allow-announcements]').click();
-    await expect(page.locator('[data-device-status-badge]')).toContainText('This laptop · Allowed');
+    await expect(page.locator('[data-device-status-badge]')).toContainText('This device · Allowed');
 
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.locator('scion-profile-voice-proactive').waitFor();
     await expect(page.locator('[data-proactive-enabled]')).toBeChecked();
     await expect(page.locator('[data-device-allow-announcements]')).toBeChecked();
-    await expect(page.locator('[data-device-status-badge]')).toContainText('This laptop · Allowed');
+    await expect(page.locator('[data-device-status-badge]')).toContainText('This device · Allowed');
   });
 
   test('Voice -> Updates: count badge, Later, Dismiss + Undo, Mute source, Open thread, Stale banner & 409 refetch', async ({
@@ -110,7 +110,8 @@ test.describe('Voice proactive updates — Stage 1 card-only UX', () => {
     const page = await context.newPage();
 
     await page.goto('/voice?tab=updates', { waitUntil: 'domcontentloaded' });
-    await page.locator('scion-voice-updates-panel').waitFor();
+    const panel = page.locator('scion-voice-updates-panel');
+    await panel.waitFor();
 
     // Zero horizontal overflow.
     const overflow = await page.evaluate(
@@ -118,8 +119,25 @@ test.describe('Voice proactive updates — Stage 1 card-only UX', () => {
     );
     expect(overflow).toBe(false);
 
-    // Count badge and card headings + explicit state badges.
-    await expect(page.locator('[data-voice-strip-updates-badge]')).toContainText('2 updates');
+    // Viewing unseen cards sends mark_seen, drops unread count badge to 0, and keeps strictly 1 status region.
+    await expect
+      .poll(() => hub.actionRequests.filter((r) => r.body.action === 'mark_seen').length)
+      .toBe(2);
+    await expect(page.locator('[data-voice-strip-updates-badge]')).toBeHidden();
+    await expect(panel.getByRole('status')).toHaveCount(1);
+    await expect(panel.getByRole('status')).toHaveText('');
+
+    // Tab keyboard accessibility: ArrowLeft switches to Requests, ArrowRight returns to Updates with ?tab=updates.
+    const updatesTab = page.getByRole('tab', { name: /^Updates/ });
+    const requestsTab = page.getByRole('tab', { name: 'Requests' });
+    await updatesTab.focus();
+    await page.keyboard.press('ArrowLeft');
+    await expect(requestsTab).toHaveAttribute('aria-selected', 'true');
+    await expect(requestsTab).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expect(updatesTab).toHaveAttribute('aria-selected', 'true');
+    await expect(page).toHaveURL(/tab=updates/);
+
     const blockerCard = page.locator('[data-update-card="11111111-1111-4111-8111-111111111111"]');
     await expect(blockerCard).toContainText('Build · Atlas');
     await expect(blockerCard).toContainText('Blocker');
@@ -145,9 +163,10 @@ test.describe('Voice proactive updates — Stage 1 card-only UX', () => {
     await blockerCard.locator('[data-later-1h]').click();
     await expect(blockerCard.locator('[data-update-status-badge]')).toContainText('Snoozed');
 
-    // Dismiss + Undo restores card to card_only.
+    // Dismiss + Undo restores card to card_only and keeps strictly 1 status region.
     await blockerCard.locator('[data-action-dismiss]').click();
     await expect(page.locator('[data-dismiss-toast]')).toContainText('Update dismissed');
+    await expect(panel.getByRole('status')).toHaveCount(1);
     await expect(blockerCard).toBeHidden();
     await page.locator('[data-undo-dismiss]').click();
     await expect(blockerCard).toBeVisible();
@@ -159,13 +178,13 @@ test.describe('Voice proactive updates — Stage 1 card-only UX', () => {
       .poll(() => hub.prefs.muted_agent_ids)
       .toContain('33333333-3333-4333-8333-333333333333');
 
-    // 409 conflict on action refetches and announces updated state.
+    // 409 conflict on action refetches and announces updated state via role="alert".
     const target = hub.updates.find((u) => u.id === '11111111-1111-4111-8111-111111111111')!;
     target.delivery_status = 'resolved';
     target.revision += 1;
     hub.failNextActionPostStatus = { status: 409, code: 'action_conflict' };
     await blockerCard.locator('[data-action-play]').click();
-    await expect(page.locator('[data-updates-conflict-notice]')).toContainText('Resolved');
+    await expect(panel.getByRole('alert')).toContainText('Resolved');
 
     // Failed refresh retains loaded cards with Stale · Retry banner and disables fresh-state actions.
     hub.failNextUpdatesGetStatus = 503;
@@ -204,12 +223,21 @@ test.describe('Voice proactive updates — Stage 1 card-only UX', () => {
 
     // Mute updates on this device syncs across tabs immediately; 500 shows "Muted here · Retry sync".
     hub.failNextDevicePutStatus = 500;
-    const muteA = tabA.locator('[data-voice-strip-mute]');
-    const muteB = tabB.locator('[data-voice-strip-mute]');
+    const muteA = tabA
+      .locator('[data-voice-toolbar-strip]')
+      .getByRole('button', { name: 'Mute updates on this device' });
     await muteA.click();
 
-    await expect(muteA).toHaveAttribute('aria-pressed', 'true');
-    await expect(muteB).toHaveAttribute('aria-pressed', 'true');
+    await expect(
+      tabA
+        .locator('[data-voice-toolbar-strip]')
+        .getByRole('button', { name: 'Mute updates on this device', pressed: true })
+    ).toBeVisible();
+    await expect(
+      tabB
+        .locator('[data-voice-toolbar-strip]')
+        .getByRole('button', { name: 'Mute updates on this device', pressed: true })
+    ).toBeVisible();
     await expect(tabA.locator('[data-voice-strip-retry-sync]')).toContainText(
       'Muted here · Retry sync'
     );
@@ -224,7 +252,11 @@ test.describe('Voice proactive updates — Stage 1 card-only UX', () => {
 
     // Unmute, enable device permission, simulate connected session + sibling tab playback claim -> Listen here.
     await muteA.click();
-    await expect(muteA).toHaveAttribute('aria-pressed', 'false');
+    await expect(
+      tabA
+        .locator('[data-voice-toolbar-strip]')
+        .getByRole('button', { name: 'Mute updates on this device', pressed: false })
+    ).toBeVisible();
     await tabA.evaluate(`(async () => {
       const [{ getVoiceProactiveStore }, { publishVoiceChromeSnapshot }] = await Promise.all([
         import('/src/client/voice-proactive.ts'),
@@ -235,7 +267,7 @@ test.describe('Voice proactive updates — Stage 1 card-only UX', () => {
         {
           owner_user_id: 'user-1',
           installation_id: st.getState().installationId,
-          device_label: 'This laptop',
+          device_label: 'This device',
           allow_announcements: true,
           muted: false,
           revision: st.getState().deviceRevision + 1,
@@ -258,7 +290,7 @@ test.describe('Voice proactive updates — Stage 1 card-only UX', () => {
     await listenHereBtn.click();
     await expect(listenHereBtn).toBeHidden();
 
-    // Incoming update announces polite count-only change without full summary or stealing focus.
+    // Incoming update via real SSE wake announces polite count-only change without full summary or stealing focus.
     const updatesTabBtn = tabA.locator('[data-voice-tab="updates"]');
     await updatesTabBtn.focus();
     await expect(updatesTabBtn).toBeFocused();
@@ -266,17 +298,12 @@ test.describe('Voice proactive updates — Stage 1 card-only UX', () => {
       sender_agent_slug: 'QA',
       summary: 'Do not spam this verbose summary into aria-live',
     });
-    await tabA.evaluate(async () => {
-      const voicePage = document.querySelector('scion-page-voice');
-      const panel = voicePage?.shadowRoot?.querySelector('scion-voice-updates-panel') as {
-        loadUpdates?: (isDelta: boolean) => Promise<void>;
-      } | null;
-      await panel?.loadUpdates?.(true);
-    });
+    await hub.emitSseWake(tabA, 'update_changed');
     const liveRegion = tabA.locator('[data-updates-live-region]');
     await expect(liveRegion).toHaveText('1 new agent update');
     await expect(liveRegion).not.toContainText('verbose summary');
     await expect(updatesTabBtn).toBeFocused();
+    await expect(tabA.locator('scion-voice-updates-panel').getByRole('status')).toHaveCount(1);
 
     await tabB.close();
   });

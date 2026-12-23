@@ -544,7 +544,8 @@ export type StateEventType =
   | 'decision-updated'
   | 'message-action-updated'
   | 'voice-memory-updated'
-  | 'agent-created';
+  | 'agent-created'
+  | 'voice-proactive-wake';
 
 /**
  * Per-ID summary of a delta for an agent not yet known to `state.agents`
@@ -923,7 +924,14 @@ export class StateManager extends EventTarget {
       (scope.type === 'chat' ? scope.userId : '') ||
       (scope.type === 'profile' ? scope.userId || '' : '');
     if (userId) {
-      for (const s of ['chat.>', 'notification', 'inbox', 'send-progress', 'voice.memory']) {
+      for (const s of [
+        'chat.>',
+        'notification',
+        'inbox',
+        'send-progress',
+        'voice.memory',
+        'voice.proactive',
+      ]) {
         const sub = `user.${userId}.${s}`;
         if (!subs.includes(sub)) subs.push(sub);
       }
@@ -983,6 +991,17 @@ export class StateManager extends EventTarget {
         this.notifyWithData(ev, data);
         return;
       }
+    }
+
+    // User-scoped Voice Mode proactive wake hints: user.{userId}.voice.proactive.
+    if (
+      parts[0] === 'user' &&
+      parts.length === 4 &&
+      parts[2] === 'voice' &&
+      parts[3] === 'proactive'
+    ) {
+      this.notifyWithData('voice-proactive-wake', data);
+      return;
     }
 
     // User-scoped chat events: user.{userId}.chat.{dm|typing|scheduled|stars|decision.updated|message.edited|message.deleted}

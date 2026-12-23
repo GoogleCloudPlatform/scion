@@ -21,7 +21,9 @@
  */
 
 import { apiFetch } from './api.js';
+import { stateManager } from './state.js';
 import { getLoadedVoiceControllerModule } from './voice-controller-loader.js';
+import { voiceModeEnabled } from '../utils/feature-flags.js';
 
 export const INSTALLATION_ID_STORAGE_KEY = 'scion:voice:installation-id';
 export const OUTPUT_SINK_STORAGE_KEY = 'scion:voice:output-sink-id';
@@ -549,20 +551,32 @@ type ProactiveBroadcastMessage =
       installationId: string;
     };
 
+export interface VoiceProactiveWakeDetail {
+  readonly kind?: 'update_changed' | 'device_changed' | 'prefs_changed' | 'visibility';
+  readonly cursor_seq?: number;
+  readonly installation_id?: string;
+}
+
 export type VoiceProactiveListener = (state: VoiceProactiveChromeState) => void;
+export type VoiceProactiveWakeListener = (detail: VoiceProactiveWakeDetail) => void;
 
 export class VoiceProactiveStore {
   private readonly tabId: string;
   private readonly storage: Storage | null;
   private channel: BroadcastChannel | null = null;
   private readonly listeners = new Set<VoiceProactiveListener>();
+  private readonly wakeListeners = new Set<VoiceProactiveWakeListener>();
   private state: VoiceProactiveChromeState;
   private muteSeq = 0;
+  private readonly onSseWake: (event: Event) => void;
+  private readonly onVisibilityChange: () => void;
+  private readonly liveListenersAttached: boolean;
 
   constructor(options?: {
     storage?: Storage | null;
     channel?: BroadcastChannel | null;
     setSinkIdSupported?: boolean;
+    attachLiveListeners?: boolean;
   }) {
     this.tabId = generateInstallationId();
     this.storage = options?.storage !== undefined ? options.storage : safeLocalStorage();
@@ -602,6 +616,26 @@ export class VoiceProactiveStore {
         this.handleBroadcast(event.data as ProactiveBroadcastMessage);
       };
     }
+
+    this.onSseWake = (event: Event): void => {
+      const custom = event as CustomEvent<{ data?: VoiceProactiveWakeDetail }>;
+      const detail: VoiceProactiveWakeDetail = custom.detail?.data ?? { kind: 'update_changed' };
+      this.handleLiveWake(detail);
+    };
+    this.onVisibilityChange = (): void => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        if (!voiceModeEnabled()) return;
+        this.handleLiveWake({ kind: 'visibility' });
+      }
+    };
+
+    this.liveListenersAttached = options?.attachLiveListeners ?? true;
+    if (this.liveListenersAttached) {
+      stateManager.addEventListener('voice-proactive-wake', this.onSseWake);
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', this.onVisibilityChange);
+      }
+    }
   }
 
   getState(): VoiceProactiveChromeState {
@@ -616,8 +650,35 @@ export class VoiceProactiveStore {
     };
   }
 
+  subscribeWake(listener: VoiceProactiveWakeListener): () => void {
+    this.wakeListeners.add(listener);
+    return () => {
+      this.wakeListeners.delete(listener);
+    };
+  }
+
+  private handleLiveWake(detail: VoiceProactiveWakeDetail): void {
+    if (detail.kind === 'device_changed' || detail.kind === 'visibility') {
+      void this.hydrateDevicePermission();
+    }
+    if (this.wakeListeners.size > 0) {
+      for (const listener of this.wakeListeners) {
+        listener(detail);
+      }
+    } else if (detail.kind !== 'device_changed') {
+      void this.hydrateUnreadCount();
+    }
+  }
+
   dispose(): void {
     this.listeners.clear();
+    this.wakeListeners.clear();
+    if (this.liveListenersAttached) {
+      stateManager.removeEventListener('voice-proactive-wake', this.onSseWake);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', this.onVisibilityChange);
+      }
+    }
     if (this.channel) {
       this.channel.onmessage = null;
       try {

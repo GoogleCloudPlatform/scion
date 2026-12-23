@@ -52,7 +52,7 @@ function makeDevicePerm(
   return {
     owner_user_id: 'user-1',
     installation_id: installationId,
-    device_label: 'This laptop',
+    device_label: 'This device',
     allow_announcements: false,
     muted: false,
     revision: 0,
@@ -224,7 +224,7 @@ describe('scion-profile-voice-proactive', () => {
 
     await vi.waitFor(() => {
       expect(el.shadowRoot?.querySelector('[data-device-status-badge]')?.textContent).toContain(
-        'This laptop · Allowed'
+        'This device · Allowed'
       );
     });
   });

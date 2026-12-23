@@ -64,6 +64,8 @@ import type {
   ReplyCardMessage,
 } from '../../client/voice-protocol.js';
 import { formatSourceExactTime, formatSourceTime } from '../../client/voice-time.js';
+import { replaceSearch } from '../../client/navigation.js';
+import { stateManager } from '../../client/state.js';
 import {
   getVoiceProactiveStore,
   type VoiceProactiveChromeState,
@@ -1302,6 +1304,8 @@ export class ScionPageVoice extends LitElement {
       this.proactiveState = next;
     });
     if (voiceModeEnabled()) {
+      const uid = this.pageData?.user?.id;
+      stateManager.setScope(uid ? { type: 'profile', userId: uid } : { type: 'profile' });
       void pStore.hydrateDevicePermission();
       void pStore.hydrateUnreadCount();
       void pStore.refreshOutputDevices();
@@ -2770,6 +2774,38 @@ export class ScionPageVoice extends LitElement {
     `;
   }
 
+  private selectTab(tab: 'requests' | 'updates', focusTab = false): void {
+    this.activeTab = tab;
+    if (typeof window !== 'undefined' && window.location.pathname === '/voice') {
+      const params = new URLSearchParams(window.location.search);
+      if (tab === 'updates') {
+        params.set('tab', 'updates');
+      } else {
+        params.delete('tab');
+      }
+      replaceSearch(params);
+    }
+    if (focusTab) {
+      void this.updateComplete.then(() => {
+        const el = this.renderRoot.querySelector<HTMLButtonElement>(`[data-voice-tab="${tab}"]`);
+        el?.focus();
+      });
+    }
+  }
+
+  private handleTabListKeyDown(e: KeyboardEvent): void {
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      this.selectTab(this.activeTab === 'requests' ? 'updates' : 'requests', true);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      this.selectTab('requests', true);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      this.selectTab('updates', true);
+    }
+  }
+
   private handleToolbarStop(): void {
     const ctrl = this.activeController() as VoiceController & { stopPlayback?: () => void };
     ctrl.stopPlayback?.();
@@ -2798,9 +2834,7 @@ export class ScionPageVoice extends LitElement {
                 class="toolbar-badge"
                 href="/voice?tab=updates"
                 data-voice-strip-updates-badge
-                @click=${(): void => {
-                  this.activeTab = 'updates';
-                }}
+                @click=${(): void => this.selectTab('updates')}
               >
                 <sl-icon name="bell" aria-hidden="true"></sl-icon>
                 ${countLabel}
@@ -3139,28 +3173,35 @@ export class ScionPageVoice extends LitElement {
           ${this.cardPlayLiveText}
         </div>
 
-        <div class="voice-tabs" role="tablist" aria-label="Voice views">
+        <div
+          class="voice-tabs"
+          role="tablist"
+          aria-label="Voice views"
+          @keydown=${(e: KeyboardEvent): void => this.handleTabListKeyDown(e)}
+        >
           <button
             type="button"
             role="tab"
+            id="voice-tab-requests"
             class="voice-tab-btn"
             data-voice-tab="requests"
+            aria-controls="voice-panel-requests"
             aria-selected=${this.activeTab === 'requests' ? 'true' : 'false'}
-            @click=${(): void => {
-              this.activeTab = 'requests';
-            }}
+            tabindex=${this.activeTab === 'requests' ? '0' : '-1'}
+            @click=${(): void => this.selectTab('requests')}
           >
             Requests
           </button>
           <button
             type="button"
             role="tab"
+            id="voice-tab-updates"
             class="voice-tab-btn"
             data-voice-tab="updates"
+            aria-controls="voice-panel-updates"
             aria-selected=${this.activeTab === 'updates' ? 'true' : 'false'}
-            @click=${(): void => {
-              this.activeTab = 'updates';
-            }}
+            tabindex=${this.activeTab === 'updates' ? '0' : '-1'}
+            @click=${(): void => this.selectTab('updates')}
           >
             Updates${unreadCount > 0 ? ` (${unreadCount})` : ''}
           </button>
@@ -3168,14 +3209,26 @@ export class ScionPageVoice extends LitElement {
 
         ${this.activeTab === 'updates'
           ? html`
-              <section class="voice-card" role="tabpanel" aria-label="Agent updates">
+              <section
+                id="voice-panel-updates"
+                class="voice-card"
+                role="tabpanel"
+                aria-label="Agent updates"
+                aria-labelledby="voice-tab-updates"
+              >
                 <scion-voice-updates-panel
                   .store=${this.activeProactiveStore()}
                 ></scion-voice-updates-panel>
               </section>
             `
           : html`
-              <section class="voice-card" role="tabpanel" aria-label="Interaction feed">
+              <section
+                id="voice-panel-requests"
+                class="voice-card"
+                role="tabpanel"
+                aria-label="Interaction feed"
+                aria-labelledby="voice-tab-requests"
+              >
                 <h2 class="section-heading" tabindex="-1" data-feed-heading data-voice-feed-heading>
                   Interaction Feed
                   <span class="section-note"

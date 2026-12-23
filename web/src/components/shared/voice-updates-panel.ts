@@ -160,6 +160,10 @@ export class ScionVoiceUpdatesPanel extends LitElement {
 
   private knownUpdateIds = new Set<string>();
   private hasInitialLoad = false;
+  private unsubscribeWake: (() => void) | null = null;
+  private markingSeenIds = new Set<string>();
+  private refreshInFlight = false;
+  private refreshQueued = false;
 
   static override styles = css`
     :host {
@@ -403,7 +407,19 @@ export class ScionVoiceUpdatesPanel extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    const store = this.activeStore();
+    this.unsubscribeWake = store.subscribeWake((detail) => {
+      if (detail.kind !== 'device_changed') {
+        void this.loadUpdates(true);
+      }
+    });
     void this.loadUpdates(false);
+  }
+
+  override disconnectedCallback(): void {
+    this.unsubscribeWake?.();
+    this.unsubscribeWake = null;
+    super.disconnectedCallback();
   }
 
   /**
@@ -412,6 +428,11 @@ export class ScionVoiceUpdatesPanel extends LitElement {
    * Never steals keyboard focus.
    */
   async loadUpdates(isDelta = false): Promise<void> {
+    if (this.refreshInFlight) {
+      this.refreshQueued = true;
+      return;
+    }
+    this.refreshInFlight = true;
     if (isDelta) {
       this.refreshing = true;
     } else if (!this.hasInitialLoad) {
@@ -454,12 +475,58 @@ export class ScionVoiceUpdatesPanel extends LitElement {
       const unreadCount =
         useCursor > 0 ? countUnreadPendingUpdates(merged) : res.unread_pending_count;
       this.activeStore().setUnreadPendingCount(unreadCount, true);
+
+      void this.markVisibleUnseenCards(merged);
     } catch (err) {
       // Retain previously loaded authorized cards with a visible Stale · Retry banner.
       this.staleError = err instanceof Error ? err.message : 'Unable to refresh agent updates.';
     } finally {
       this.loading = false;
       this.refreshing = false;
+      this.refreshInFlight = false;
+      if (this.refreshQueued) {
+        this.refreshQueued = false;
+        void this.loadUpdates(true);
+      }
+    }
+  }
+
+  private async markVisibleUnseenCards(items: readonly VoiceProactiveUpdate[]): Promise<void> {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      return;
+    }
+    const candidates = items.filter(
+      (u) =>
+        !u.seen_at &&
+        (u.delivery_status === 'pending' ||
+          u.delivery_status === 'card_only' ||
+          u.delivery_status === 'catch_up') &&
+        !this.markingSeenIds.has(u.id)
+    );
+    if (candidates.length === 0) return;
+
+    let needsRefetch = false;
+    for (const item of candidates) {
+      this.markingSeenIds.add(item.id);
+      try {
+        const res = await postProactiveUpdateAction(item.id, {
+          action: 'mark_seen',
+          expected_revision: item.revision,
+        });
+        if (!this.isConnected) return;
+        this.updates = reconcileProactiveUpdates(this.updates, [res.update]);
+        this.cursor = Math.max(this.cursor, res.update.cursor_seq);
+        this.activeStore().setUnreadPendingCount(countUnreadPendingUpdates(this.updates), true);
+      } catch (err) {
+        if (err instanceof VoiceProactiveApiError && err.isConflict) {
+          needsRefetch = true;
+        }
+      } finally {
+        this.markingSeenIds.delete(item.id);
+      }
+    }
+    if (needsRefetch && this.isConnected) {
+      void this.loadUpdates(true);
     }
   }
 
@@ -751,14 +818,14 @@ export class ScionVoiceUpdatesPanel extends LitElement {
         : nothing}
       ${this.conflictNotice
         ? html`
-            <div class="conflict-banner" role="status" data-updates-conflict-notice>
+            <div class="conflict-banner" role="alert" data-updates-conflict-notice>
               <span>${this.conflictNotice}</span>
             </div>
           `
         : nothing}
       ${this.dismissedUndo
         ? html`
-            <div class="undo-bar" role="status" data-dismiss-toast>
+            <div class="undo-bar" data-dismiss-toast>
               <span>Update dismissed</span>
               <button
                 type="button"
@@ -773,14 +840,16 @@ export class ScionVoiceUpdatesPanel extends LitElement {
           `
         : nothing}
       ${this.loading && visibleUpdates.length === 0
-        ? html`<p class="empty-note" role="status" data-updates-loading>Loading agent updates…</p>`
-        : visibleUpdates.length === 0
+        ? html`<p class="empty-note" data-updates-loading>Loading agent updates…</p>`
+        : visibleUpdates.length === 0 && !this.staleError
           ? html`<p class="empty-note" data-updates-empty>No agent updates right now.</p>`
-          : html`
-              <ul class="updates-list" data-voice-updates-list>
-                ${visibleUpdates.map((u) => this.renderUpdateCard(u))}
-              </ul>
-            `}
+          : visibleUpdates.length > 0
+            ? html`
+                <ul class="updates-list" data-voice-updates-list>
+                  ${visibleUpdates.map((u) => this.renderUpdateCard(u))}
+                </ul>
+              `
+            : nothing}
     `;
   }
 }

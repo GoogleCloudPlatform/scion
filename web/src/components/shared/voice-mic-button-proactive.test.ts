@@ -61,7 +61,7 @@ describe('<scion-voice-mic-button> proactive toolbar controls', () => {
         JSON.stringify({
           owner_user_id: 'user-1',
           installation_id: store.getState().installationId,
-          device_label: 'This laptop',
+          device_label: 'This device',
           allow_announcements: true,
           muted: false,
           revision: 1,

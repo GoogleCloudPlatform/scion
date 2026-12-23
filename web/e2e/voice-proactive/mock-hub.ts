@@ -20,7 +20,7 @@
  * BroadcastChannel('scion-voice-proactive'), and authoritative Hub revisions.
  */
 
-import type { BrowserContext, Route } from '@playwright/test';
+import type { BrowserContext, Page, Route } from '@playwright/test';
 import type {
   PutDevicePermissionRequest,
   PutProactivePreferencesRequest,
@@ -111,7 +111,7 @@ export class ProactiveMockHub {
       dev = {
         owner_user_id: 'user-1',
         installation_id: installationId,
-        device_label: 'This laptop',
+        device_label: 'This device',
         allow_announcements: false,
         muted: false,
         revision: 0,
@@ -133,6 +133,30 @@ export class ProactiveMockHub {
     });
     this.updates = [item, ...this.updates];
     return item;
+  }
+
+  async emitSseWake(
+    page: Page,
+    kind: 'update_changed' | 'device_changed' | 'prefs_changed' = 'update_changed'
+  ): Promise<void> {
+    await page.evaluate(
+      ({ wakeKind, seq }) => {
+        const w = window as unknown as {
+          __proactiveMockEventSources?: Array<{
+            dispatchEvent: (ev: Event) => boolean;
+          }>;
+        };
+        const sources = w.__proactiveMockEventSources ?? [];
+        const payload = JSON.stringify({
+          subject: 'user.user-1.voice.proactive',
+          data: { kind: wakeKind, cursor_seq: seq },
+        });
+        for (const es of sources) {
+          es.dispatchEvent(new MessageEvent('update', { data: payload }));
+        }
+      },
+      { wakeKind: kind, seq: this.cursorSeq }
+    );
   }
 
   private unreadPendingCount(): number {
@@ -401,7 +425,9 @@ export class ProactiveMockHub {
         cursor_seq: ++this.cursorSeq,
         updated_at: NOW,
       };
-      if (body.action === 'later') {
+      if (body.action === 'mark_seen') {
+        next.seen_at = NOW;
+      } else if (body.action === 'later') {
         next.delivery_status = 'snoozed';
         next.snooze_next_session = body.later_mode === 'next_session';
       } else if (body.action === 'dismiss') {
@@ -451,15 +477,23 @@ export async function installProactiveMockHub(
     ({ disableSetSinkId }) => {
       window.localStorage.setItem('scion-theme', 'light');
       window.__SCION_FEATURES__ = { 'hub.voice_mode': true };
+      const mockSources: EventTarget[] = [];
+      (
+        window as unknown as { __proactiveMockEventSources?: EventTarget[] }
+      ).__proactiveMockEventSources = mockSources;
       window.EventSource = class extends EventTarget {
         onopen: (() => void) | null = null;
         onerror: (() => void) | null = null;
         readyState = 1;
         constructor() {
           super();
+          mockSources.push(this);
           queueMicrotask(() => this.onopen?.());
         }
-        close(): void {}
+        close(): void {
+          const idx = mockSources.indexOf(this);
+          if (idx >= 0) mockSources.splice(idx, 1);
+        }
       } as unknown as typeof EventSource;
 
       if (disableSetSinkId) {
