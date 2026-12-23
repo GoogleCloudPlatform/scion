@@ -1821,10 +1821,77 @@ export class VoiceController {
     }
   }
 
-  /** Stops any active audio playback immediately without altering microphone state. */
+  /**
+   * Immediately stops active playback, interrupts in-flight card playback,
+   * and aborts any pending recall "checking" read via session.cancel.
+   * Never opens or activates the microphone.
+   */
   stopPlayback(reason = 'user_stop'): void {
-    if (!this.playbackActive) return;
-    this.interruptPlayback(reason);
+    let changed = false;
+    const hadPlayback = this.playbackActive;
+    if (this.playbackActive) {
+      this.interruptPlayback(reason, false);
+      changed = true;
+    }
+    if (this.interruptActiveCardPlays()) {
+      changed = true;
+    }
+    let hadChecking = false;
+    const nextAnswers: Record<string, VoiceAnswerSourceRecord> = {};
+    for (const [uttId, rec] of Object.entries(this.answerSources)) {
+      if (rec.message.state === 'checking') {
+        hadChecking = true;
+        const timer = this.checkingTimers.get(uttId);
+        if (timer) {
+          clearTimeout(timer);
+          this.checkingTimers.delete(uttId);
+        }
+        continue;
+      }
+      nextAnswers[uttId] = rec;
+    }
+    if (hadChecking) {
+      this.answerSources = nextAnswers;
+      if (!hadPlayback && this.connectionState === 'connected') {
+        this.wsClient.sendSessionCancel(Math.max(1, this.activePlaybackGeneration), reason);
+      }
+      changed = true;
+    }
+    if (changed) {
+      this.notify();
+    }
+  }
+
+  /**
+   * Card-local Stop: interrupts ONLY this reply card's playback.
+   * Never dismisses queued cards, never aborts unrelated recall lookups,
+   * and never changes microphone state.
+   */
+  stopCardPlayback(messageId: string, reason = 'user_stop'): void {
+    let changed = false;
+    if (
+      this.playbackActive &&
+      this.activePlaybackKind === 'reply' &&
+      this.activePlaybackMessageIds.includes(messageId)
+    ) {
+      this.interruptPlayback(reason, false);
+      changed = true;
+    }
+    const prev = this.cardPlayStates[messageId];
+    if (prev && (prev.phase === 'preparing' || prev.phase === 'playing')) {
+      this.clearCardPlayTimer(messageId);
+      this.setCardPlayState(messageId, {
+        phase: 'interrupted',
+        attemptId: null,
+        failureCount: prev.failureCount,
+        message: null,
+        canRetry: true,
+      });
+      changed = true;
+    }
+    if (changed) {
+      this.notify();
+    }
   }
 
   private async beginCapture(trigger: InputTrigger): Promise<void> {

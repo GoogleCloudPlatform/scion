@@ -636,4 +636,255 @@ test.describe('voice recall', () => {
     expect(hub.received.filter((m) => m.type === 'input.start')).toHaveLength(0);
     await expect(page.locator('[data-connection]')).toHaveAttribute('data-connection', 'connected');
   });
+
+  test('W3 Spoken summary + Read full reply S7 disclosure (textContent only, Esc/Close focus return, axe clean)', async ({
+    page,
+  }) => {
+    const xssBody =
+      '<script>window.__w3xss=1</script><img src=x onerror="window.__w3xss=2">Original verbatim reply: we chose teal.';
+    const hub = await installMockHub(page, {
+      sources: {
+        msg_9: {
+          status: 200,
+          body: {
+            messageId: 'msg_9',
+            kind: 'reply',
+            delegateId: 'd1',
+            conversationId: 'c1',
+            agentId: 'a1',
+            agentSlug: 'designer',
+            speaker: 'designer',
+            recipient: 'you',
+            projectSlug: 'alpha',
+            body: xssBody,
+            recordedAt: '2026-12-22T22:10:00Z',
+            heard: 'played',
+            replyState: 'acknowledged',
+            verifiedLink: true,
+            parentStatus: 'verified',
+          },
+        },
+      },
+    });
+    await openVoice(page, hub);
+    sendAnswer(hub);
+
+    // "Spoken summary" and matching caption render once.
+    const summaryItem = turn(page).locator('[data-spoken-summary]');
+    await expect(summaryItem).toHaveCount(1);
+    await expect(summaryItem).toContainText('Spoken summary');
+    await expect(summaryItem).toContainText(ANSWER);
+
+    const opener = block(page).getByRole('button', { name: 'Read full reply' });
+    await expect(opener).toBeVisible();
+    await opener.focus();
+    await page.keyboard.press('Enter');
+
+    const disclosure = page.getByRole('region', { name: 'Original reply' });
+    await expect(disclosure).toBeVisible();
+    const bodyEl = disclosure.locator('[data-source-disclosure-body]');
+    await expect(bodyEl).toHaveText(xssBody);
+    const childCount = await bodyEl.evaluate((el) => el.childElementCount);
+    expect(childCount).toBe(0);
+    await noHorizontalOverflow(page);
+
+    const openerBox = await opener.boundingBox();
+    expect(openerBox!.height).toBeGreaterThanOrEqual(44);
+    const closeBtn = disclosure.getByRole('button', { name: 'Close' });
+    const closeBox = await closeBtn.boundingBox();
+    expect(closeBox!.height).toBeGreaterThanOrEqual(44);
+
+    const axe = await new AxeBuilder({ page }).include('scion-page-voice').analyze();
+    expect(axe.passes.length).toBeGreaterThan(0);
+    expect(axe.violations.map((v) => v.id)).toEqual([]);
+
+    // Esc closes disclosure and restores focus to opener.
+    await page.keyboard.press('Escape');
+    await expect(disclosure).toHaveCount(0);
+    await expect(opener).toBeFocused();
+
+    // Reopen and Close button restores focus to opener.
+    await opener.click();
+    await expect(disclosure).toBeVisible();
+    await closeBtn.click();
+    await expect(disclosure).toHaveCount(0);
+    await expect(opener).toBeFocused();
+  });
+
+  test('W3 S7 unavailable (404), expired (410), and revoked/missing-parent states render clean copy', async ({
+    page,
+  }) => {
+    const hub = await installMockHub(page, {
+      sources: {
+        msg_unavail: {
+          status: 404,
+          body: { error: { code: 'source_unavailable', message: 'Source is not available' } },
+        },
+        msg_expired: {
+          status: 410,
+          body: { error: { code: 'source_expired', message: 'Source expired' } },
+        },
+        msg_revoked: {
+          status: 200,
+          body: {
+            messageId: 'msg_revoked',
+            kind: 'reply',
+            delegateId: 'd1',
+            conversationId: 'c1',
+            agentId: 'a1',
+            agentSlug: 'designer',
+            speaker: 'designer',
+            recipient: 'you',
+            projectSlug: 'alpha',
+            body: 'Status update: waiting on review.',
+            recordedAt: '2026-12-20T18:00:00Z',
+            heard: 'expired_unheard',
+            replyState: 'revoked',
+            revoked: true,
+            verifiedLink: false,
+            parentStatus: 'missing_parent',
+          },
+        },
+      },
+    });
+    await openVoice(page, hub);
+
+    hub.send(
+      answerSource('verified', {
+        utterance_id: 'utt_unavail',
+        sources: [
+          { ...REPLY_SOURCE, ref: 's_u', card_ref: { message_id: 'msg_unavail', kind: 'reply' } },
+        ],
+      })
+    );
+    hub.send(
+      answerSource('verified', {
+        utterance_id: 'utt_expired',
+        sources: [
+          { ...REPLY_SOURCE, ref: 's_e', card_ref: { message_id: 'msg_expired', kind: 'reply' } },
+        ],
+      })
+    );
+    hub.send(
+      answerSource('verified', {
+        utterance_id: 'utt_revoked',
+        sources: [
+          { ...REPLY_SOURCE, ref: 's_r', card_ref: { message_id: 'msg_revoked', kind: 'reply' } },
+        ],
+      })
+    );
+
+    await page.locator('[data-read-full-reply="msg_unavail"]').click();
+    await expect(page.locator('[data-source-disclosure-state="unavailable"]')).toContainText(
+      'That source is no longer available to you.'
+    );
+    await expect(page.locator('[data-source-disclosure-body]')).toHaveCount(0);
+
+    await page.locator('[data-read-full-reply="msg_expired"]').click();
+    await expect(page.locator('[data-source-disclosure-state="expired"]')).toContainText(
+      'The original is older than 7 days and is no longer kept.'
+    );
+    await expect(page.locator('[data-source-disclosure-body]')).toHaveCount(0);
+
+    await page.locator('[data-read-full-reply="msg_revoked"]').click();
+    await expect(page.locator('[data-source-disclosure-revoked]')).toContainText(
+      'Expired before you heard it'
+    );
+    await expect(page.locator('[data-source-disclosure-missing-parent]')).toContainText(
+      'Not linked to a request'
+    );
+    await expect(page.locator('[data-source-disclosure-body]')).toHaveText(
+      'Status update: waiting on review.'
+    );
+  });
+
+  test('W3 full read uses source card as visible transcript with playback indicator and immediate Stop; distinct speech stays accessible', async ({
+    page,
+  }) => {
+    const fullText = 'First we clarified scope, then shared a riddle, and chose teal.';
+    const hub = await installMockHub(page);
+    await openVoice(page, hub);
+
+    hub.send({
+      type: 'reply.card',
+      message_id: 'msg_live_1',
+      sender: 'designer',
+      project: 'alpha',
+      summary: fullText,
+      arrival_seq: 1,
+      playback_state: 'playing',
+    });
+    hub.send({
+      type: 'playback.start',
+      playback_id: 'pb_live_1',
+      stream_id: 1,
+      generation: 1,
+      message_ids: ['msg_live_1'],
+      kind: 'reply',
+      audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
+      start_seq: 1,
+    });
+    hub.send({
+      type: 'caption.update',
+      speaker: 'assistant',
+      span_id: 'sp_live_1',
+      seq: 1,
+      text: fullText,
+      final: true,
+      playback_id: 'pb_live_1',
+      generation: 1,
+    });
+
+    const card = page.locator('[data-reply-card="msg_live_1"]');
+    await expect(card.locator('[data-playback-transcript="source"]')).toHaveText(
+      'Playing original'
+    );
+    await expect(card.locator('.caption-item')).toHaveCount(0);
+    await expect(card.locator('[data-reply-body="msg_live_1"]')).toHaveText(fullText);
+
+    // Immediate Stop cancels playback without starting capture.
+    await card.locator('[data-reply-stop-button="msg_live_1"]').click();
+    await expect
+      .poll(() => hub.received.filter((m) => m.type === 'session.cancel').length)
+      .toBeGreaterThanOrEqual(1);
+    expect(hub.received.filter((m) => m.type === 'input.start')).toHaveLength(0);
+
+    // Distinct spoken summary on a second card stays accessible alongside preserved written card.
+    hub.send({
+      type: 'reply.card',
+      message_id: 'msg_live_2',
+      sender: 'reviewer',
+      project: 'beta',
+      summary: fullText,
+      arrival_seq: 2,
+      playback_state: 'completed',
+    });
+    hub.send({
+      type: 'playback.start',
+      playback_id: 'pb_live_2',
+      stream_id: 2,
+      generation: 2,
+      message_ids: ['msg_live_2'],
+      kind: 'reply',
+      audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
+      start_seq: 1,
+    });
+    hub.send({
+      type: 'caption.update',
+      speaker: 'assistant',
+      span_id: 'sp_live_2',
+      seq: 1,
+      text: 'Summary: clarified scope, riddle, teal.',
+      final: true,
+      playback_id: 'pb_live_2',
+      generation: 2,
+    });
+
+    const card2 = page.locator('[data-reply-card="msg_live_2"]');
+    await expect(card2.locator('[data-reply-body="msg_live_2"]')).toHaveText(fullText);
+    await expect(card2.locator('.caption-item')).toHaveCount(1);
+    await expect(card2.locator('.caption-item')).toContainText(
+      'Summary: clarified scope, riddle, teal.'
+    );
+  });
 });

@@ -97,6 +97,16 @@ import {
   type VoiceProactiveStore,
 } from '../../client/voice-proactive.js';
 import {
+  classifyReplyCardCaptions,
+  classifyStandaloneTurnRead,
+} from '../../client/voice-recall-presentation.js';
+import {
+  fetchDelegateSource,
+  type DelegateSourceErrorKind,
+  type DelegateSourceFetcher,
+  type DelegateSourceResponse,
+} from '../../client/voice-source-api.js';
+import {
   FEATURE_FLAGS_CHANGED_EVENT,
   voiceDebugTranscriptEnabled,
   voiceModeEnabled,
@@ -167,6 +177,10 @@ export class ScionPageVoice extends LitElement {
   private proactiveState: VoiceProactiveChromeState = getVoiceProactiveStore().getState();
 
   private unsubscribeProactive: (() => void) | null = null;
+
+  /** Injectable S7 source fetcher seam for unit tests; defaults to apiFetch via voice-source-api. */
+  @property({ attribute: false })
+  sourceFetcher: DelegateSourceFetcher | null = null;
 
   @state()
   private voiceState: VoiceControllerState = {
@@ -349,6 +363,24 @@ export class ScionPageVoice extends LitElement {
 
   @state()
   private composerLoadError = false;
+
+  @state()
+  private openDisclosure: {
+    readonly openerKey: string;
+    readonly utteranceId: string;
+    readonly messageId: string;
+    readonly status: 'loading' | 'loaded' | 'error';
+    readonly source?: DelegateSourceResponse;
+    readonly errorKind?: DelegateSourceErrorKind;
+    readonly errorMessage?: string;
+  } | null = null;
+
+  @state()
+  private highlightedOriginalCardId: string | null = null;
+
+  private highlightedOriginalOpenerKey: string | null = null;
+  private disclosureAbort: AbortController | null = null;
+  private disclosureRequestSeq = 0;
 
   private draftCardLoadPromise: Promise<void> | null = null;
   private composerLoadPromise: Promise<void> | null = null;
@@ -1486,6 +1518,102 @@ export class ScionPageVoice extends LitElement {
       gap: 0.5rem;
     }
 
+    .source-disclosure {
+      margin-top: 0.5rem;
+      padding: 0.75rem;
+      border-radius: var(--scion-radius-sm);
+      border: 1px solid var(--scion-border-active);
+      background: var(--scion-surface);
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .source-disclosure:focus {
+      outline: 2px solid var(--scion-primary);
+      outline-offset: 2px;
+    }
+
+    .source-disclosure-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    .source-disclosure-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.375rem;
+      font-size: 0.8125rem;
+      font-weight: 600;
+      color: var(--scion-text);
+      min-width: 0;
+    }
+
+    .source-disclosure-body {
+      margin: 0;
+      padding: 0.625rem 0.75rem;
+      border-left: 2px solid var(--scion-primary);
+      border-radius: var(--scion-radius-sm);
+      background: var(--scion-surface);
+      color: var(--scion-text);
+      font-size: 0.875rem;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+
+    .source-disclosure-error {
+      margin: 0;
+      font-size: 0.875rem;
+      color: var(--scion-text);
+      overflow-wrap: anywhere;
+    }
+
+    .original-marker,
+    .transcript-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.0625rem 0.5rem;
+      border-radius: var(--scion-radius-full);
+      border: 1px solid var(--scion-primary);
+      background: var(--scion-badge-primary-bg);
+      color: var(--scion-badge-primary-text);
+      font-size: 0.6875rem;
+      font-weight: 600;
+    }
+
+    .transcript-indicator {
+      margin: 0;
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted);
+      overflow-wrap: anywhere;
+    }
+
+    .reply-card[data-original-highlighted] {
+      border-color: var(--scion-border-active);
+      background: var(--scion-primary-tint);
+    }
+
+    .reply-card [data-reply-card-heading]:focus {
+      outline: 2px solid var(--scion-primary);
+      outline-offset: 2px;
+      border-radius: var(--scion-radius-sm);
+    }
+
+    .checking-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
     .answer-block .secondary-button,
     .card-actions .secondary-button {
       min-height: 44px;
@@ -1933,6 +2061,8 @@ export class ScionPageVoice extends LitElement {
   }
 
   override disconnectedCallback(): void {
+    this.disclosureAbort?.abort();
+    this.disclosureAbort = null;
     if (this.copyFeedbackTimer !== null) {
       clearTimeout(this.copyFeedbackTimer);
       this.copyFeedbackTimer = null;
@@ -2300,12 +2430,25 @@ export class ScionPageVoice extends LitElement {
         }
         continue;
       }
+      if (msg.state === 'access_changed') {
+        if (this.openDisclosure?.utteranceId === id) {
+          this.disclosureAbort?.abort();
+          this.disclosureAbort = null;
+          this.openDisclosure = null;
+        }
+      }
       if (this.announcedAnswers.has(id)) {
         // Access withdrawn after an announcement: replace the stale text.
         if (msg.state === 'access_changed' && this.announcedAnswers.get(id) !== 'access_changed') {
           this.announcedAnswers.set(id, 'access_changed');
           this.announcement = this.stateCopy(msg);
         }
+        continue;
+      }
+      const readMode = classifyStandaloneTurnRead(item, next.replyCards, next.playbackActive);
+      if (readMode.kind === 'full_read_in_feed') {
+        this.announcedAnswers.set(id, msg.state);
+        this.announcement = `Reading full reply from ${readMode.source.label}.`;
         continue;
       }
       const caption = this.answerCaptionText(item.captions, msg);
@@ -2423,7 +2566,235 @@ export class ScionPageVoice extends LitElement {
     this.announcement = 'Jumped to earlier answer.';
   }
 
-  private renderSource(src: AnswerSourceEntry, msg: AnswerSourceMessage): TemplateResult {
+  private async handleReadFullReply(
+    utteranceId: string,
+    src: AnswerSourceEntry,
+    openerKey: string
+  ): Promise<void> {
+    const messageId = src.card_ref?.message_id?.trim();
+    if (!messageId) return;
+
+    if (this.openDisclosure?.openerKey === openerKey) {
+      await this.closeSourceDisclosure();
+      return;
+    }
+
+    const selector =
+      src.card_ref?.kind === 'sent'
+        ? `[data-dispatch-message-id="${CSS.escape(messageId)}"]`
+        : `[data-reply-card="${CSS.escape(messageId)}"]`;
+    const existingCard = this.renderRoot.querySelector<HTMLElement>(selector);
+    if (existingCard) {
+      this.disclosureAbort?.abort();
+      this.disclosureAbort = null;
+      this.openDisclosure = null;
+      this.highlightedOriginalCardId = messageId;
+      this.highlightedOriginalOpenerKey = openerKey;
+      await this.updateComplete;
+      const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      existingCard.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'center' });
+      const heading =
+        existingCard.querySelector<HTMLElement>(
+          `[data-reply-card-heading="${CSS.escape(messageId)}"]`
+        ) ?? existingCard;
+      if (!heading.hasAttribute('tabindex')) heading.setAttribute('tabindex', '-1');
+      heading.focus({ preventScroll: true });
+      return;
+    }
+
+    this.disclosureAbort?.abort();
+    const ac = new AbortController();
+    this.disclosureAbort = ac;
+    const seq = ++this.disclosureRequestSeq;
+    this.highlightedOriginalCardId = null;
+    this.highlightedOriginalOpenerKey = null;
+    this.openDisclosure = {
+      openerKey,
+      utteranceId,
+      messageId,
+      status: 'loading',
+    };
+
+    try {
+      const result = await fetchDelegateSource(messageId, {
+        signal: ac.signal,
+        ...(this.sourceFetcher ? { fetcher: this.sourceFetcher } : {}),
+      });
+      if (seq !== this.disclosureRequestSeq || ac.signal.aborted) return;
+      if (result.ok) {
+        this.openDisclosure = {
+          openerKey,
+          utteranceId,
+          messageId,
+          status: 'loaded',
+          source: result.source,
+        };
+      } else {
+        this.openDisclosure = {
+          openerKey,
+          utteranceId,
+          messageId,
+          status: 'error',
+          errorKind: result.kind,
+          errorMessage: result.message,
+        };
+      }
+      await this.updateComplete;
+      const closeBtn = this.renderRoot.querySelector<HTMLElement>('[data-source-disclosure-close]');
+      closeBtn?.focus();
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (seq !== this.disclosureRequestSeq) return;
+      this.openDisclosure = {
+        openerKey,
+        utteranceId,
+        messageId,
+        status: 'error',
+        errorKind: 'lookup_failed',
+        errorMessage: "Couldn't check the Hub right now.",
+      };
+      await this.updateComplete;
+      const closeBtn = this.renderRoot.querySelector<HTMLElement>('[data-source-disclosure-close]');
+      closeBtn?.focus();
+    }
+  }
+
+  private async closeSourceDisclosure(): Promise<void> {
+    this.disclosureAbort?.abort();
+    this.disclosureAbort = null;
+    const openerKey = this.openDisclosure?.openerKey ?? null;
+    this.openDisclosure = null;
+    await this.updateComplete;
+    if (openerKey) {
+      this.renderRoot
+        .querySelector<HTMLElement>(`[data-source-opener="${CSS.escape(openerKey)}"]`)
+        ?.focus();
+    }
+  }
+
+  private async clearHighlightedOriginal(): Promise<void> {
+    const openerKey = this.highlightedOriginalOpenerKey;
+    this.highlightedOriginalCardId = null;
+    this.highlightedOriginalOpenerKey = null;
+    await this.updateComplete;
+    if (openerKey) {
+      this.renderRoot
+        .querySelector<HTMLElement>(`[data-source-opener="${CSS.escape(openerKey)}"]`)
+        ?.focus();
+    }
+  }
+
+  private async handleStopReplyCard(messageId: string): Promise<void> {
+    this.activeController().stopCardPlayback(messageId, 'user_stop');
+    await this.updateComplete;
+    const playBtn =
+      this.renderRoot.querySelector<HTMLElement>(
+        `[data-reply-play-button="${CSS.escape(messageId)}"]`
+      ) ??
+      this.renderRoot.querySelector<HTMLElement>(
+        `[data-reply-card-heading="${CSS.escape(messageId)}"]`
+      );
+    playBtn?.focus();
+  }
+
+  private renderSourceDisclosure(
+    disclosure: NonNullable<ScionPageVoice['openDisclosure']>
+  ): TemplateResult {
+    const src = disclosure.source;
+    const stateAttr =
+      disclosure.status === 'error' ? (disclosure.errorKind ?? 'lookup_failed') : disclosure.status;
+    const when = src?.recordedAt ? formatSourceTime(src.recordedAt) : '';
+    const attribution = src
+      ? [src.kind === 'sent' ? 'You asked' : src.speaker, src.projectSlug || '', when]
+          .filter(Boolean)
+          .join(' · ')
+      : 'Original reply';
+    const isRevokedRow = Boolean(
+      src &&
+      (src.revoked === true || src.replyState === 'revoked' || src.heard === 'expired_unheard')
+    );
+    const isMissingParent = Boolean(
+      src &&
+      src.kind === 'reply' &&
+      (src.verifiedLink === false ||
+        src.parentStatus === 'missing_parent' ||
+        src.parentStatus === 'unlinked')
+    );
+
+    return html`
+      <section
+        class="source-disclosure"
+        role="region"
+        aria-label="Original reply"
+        tabindex="-1"
+        data-source-disclosure=${disclosure.messageId}
+        data-source-disclosure-state=${stateAttr}
+        @keydown=${(e: KeyboardEvent): void => {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            void this.closeSourceDisclosure();
+          }
+        }}
+      >
+        <div class="source-disclosure-header">
+          <span class="source-disclosure-meta" data-source-disclosure-attribution
+            >${attribution}</span
+          >
+          <button
+            type="button"
+            class="secondary-button"
+            data-source-disclosure-close
+            @click=${(): void => {
+              void this.closeSourceDisclosure();
+            }}
+          >
+            Close
+          </button>
+        </div>
+        ${disclosure.status === 'loading'
+          ? html`<p class="muted" role="status">Loading original reply…</p>`
+          : disclosure.status === 'error'
+            ? html`<p class="source-disclosure-error" role="status" data-source-disclosure-error>
+                ${disclosure.errorMessage}
+              </p>`
+            : src
+              ? html`
+                  ${src.recordedAt
+                    ? html`<p class="muted">
+                        Exact time:
+                        <time datetime=${src.recordedAt}
+                          >${formatSourceExactTime(src.recordedAt)}</time
+                        >
+                      </p>`
+                    : nothing}
+                  ${isRevokedRow
+                    ? html`<span class="answer-badge" data-source-disclosure-revoked
+                        >Expired before you heard it</span
+                      >`
+                    : nothing}
+                  ${isMissingParent
+                    ? html`<span class="answer-badge" data-source-disclosure-missing-parent
+                        >Not linked to a request</span
+                      >`
+                    : nothing}
+                  ${src.body.length > 0
+                    ? html`<blockquote
+                        class="source-disclosure-body"
+                        data-source-disclosure-body
+                        .textContent=${src.body}
+                      ></blockquote>`
+                    : html`<p class="muted">No original text available.</p>`}
+                `
+              : nothing}
+      </section>
+    `;
+  }
+
+  private renderSource(
+    utteranceId: string,
+    src: AnswerSourceEntry,
+    msg: AnswerSourceMessage
+  ): TemplateResult {
     if (src.kind === 'assistant') {
       const line = this.formatAssistantSourceLine(src);
       const spanId = src.card_ref?.span_id ?? '';
@@ -2469,7 +2840,6 @@ export class ScionPageVoice extends LitElement {
         </li>
       `;
     }
-
     const when = src.recorded_at ? formatSourceTime(src.recorded_at) : '';
     const prefix = src.kind === 'sent' ? 'You asked' : src.kind === 'lifecycle' ? 'Hub status' : '';
     const line = [prefix, src.label, when].filter(Boolean).join(' · ');
@@ -2491,6 +2861,13 @@ export class ScionPageVoice extends LitElement {
           : src.delivery === 'unknown_no_receipt'
             ? 'No confirmation it was sent'
             : '';
+    const cardRefId = src.card_ref?.message_id?.trim() || '';
+    const openerKey = `${utteranceId}:${src.ref}`;
+    const isDisclosureOpen = this.openDisclosure?.openerKey === openerKey;
+    const readControlLabel =
+      src.kind === 'sent' || src.card_ref?.kind === 'sent'
+        ? 'Show what you sent'
+        : 'Read full reply';
     return html`
       <li data-answer-source=${src.ref} data-source-kind=${src.kind}>
         <p class="source-line">${line}</p>
@@ -2520,6 +2897,25 @@ export class ScionPageVoice extends LitElement {
           : nothing}
         ${src.kind === 'reply' && src.verified_link === false
           ? html`<span class="answer-badge">Not linked to a request</span>`
+          : nothing}
+        ${cardRefId
+          ? html`<div class="answer-actions">
+              <button
+                type="button"
+                class="secondary-button"
+                data-read-full-reply=${cardRefId}
+                data-source-opener=${openerKey}
+                aria-expanded=${isDisclosureOpen ? 'true' : 'false'}
+                @click=${(): void => {
+                  void this.handleReadFullReply(utteranceId, src, openerKey);
+                }}
+              >
+                ${readControlLabel}
+              </button>
+            </div>`
+          : nothing}
+        ${isDisclosureOpen && this.openDisclosure
+          ? this.renderSourceDisclosure(this.openDisclosure)
           : nothing}
       </li>
     `;
@@ -2598,7 +2994,17 @@ export class ScionPageVoice extends LitElement {
       const checkingCopy =
         msg.answer_kind === 'projects' ? 'Checking projects…' : 'Checking the Hub…';
       return html`<div class="answer-block" data-answer-state="checking">
-        <p><span class="checking-spinner" aria-hidden="true"></span>${checkingCopy}</p>
+        <div class="checking-row">
+          <p><span class="checking-spinner" aria-hidden="true"></span>${checkingCopy}</p>
+          <button
+            type="button"
+            class="secondary-button"
+            data-voice-stop
+            @click=${(): void => this.activeController().stopPlayback('user_stop')}
+          >
+            Stop
+          </button>
+        </div>
       </div>`;
     }
     const sources = msg.sources ?? [];
@@ -2614,7 +3020,7 @@ export class ScionPageVoice extends LitElement {
           : nothing}
         ${sources.length > 0
           ? html`<ul class="source-list">
-              ${sources.map((src) => this.renderSource(src, msg))}
+              ${sources.map((src) => this.renderSource(answer.utteranceId, src, msg))}
             </ul>`
           : msg.state === 'verified'
             ? html`<p class="muted">No saved source for this answer.</p>`
@@ -2946,7 +3352,11 @@ export class ScionPageVoice extends LitElement {
     return 'Final';
   }
 
-  private renderCaptionItem(c: VoiceCaptionEntry, isActivePlaying = false): TemplateResult {
+  private renderCaptionItem(
+    c: VoiceCaptionEntry,
+    assistantLabel = 'Assistant',
+    isActivePlaying = false
+  ): TemplateResult {
     const statusLabel = this.captionStatusLabel(c, isActivePlaying);
     if (c.rendition === 'summary' || c.rendition === 'full') {
       const isSummary = c.rendition === 'summary';
@@ -2957,6 +3367,7 @@ export class ScionPageVoice extends LitElement {
           data-caption-span=${c.spanId}
           data-caption-rendition=${c.rendition}
           data-caption-attempt=${c.attemptId ?? ''}
+          ?data-spoken-summary=${isSummary}
         >
           <div class="item-meta">
             <span
@@ -2970,6 +3381,7 @@ export class ScionPageVoice extends LitElement {
         </li>
       `;
     }
+    const isSpokenSummary = c.speaker === 'assistant' && assistantLabel === 'Spoken summary';
     return html`
       <li
         class="caption-item"
@@ -2977,9 +3389,10 @@ export class ScionPageVoice extends LitElement {
         data-caption-status=${statusLabel.toLowerCase()}
         data-outcome-kind=${c.outcomeKind ?? ''}
         ?data-highlighted=${this.highlightedSpanId === c.spanId}
+        ?data-spoken-summary=${isSpokenSummary}
       >
         <div class="item-meta">
-          <strong>${c.speaker === 'user' ? 'You' : 'Assistant'}</strong>
+          <strong>${c.speaker === 'user' ? 'You' : assistantLabel}</strong>
           <span>${statusLabel}</span>
         </div>
         <p class="item-body">${c.text}</p>
@@ -3073,10 +3486,6 @@ export class ScionPageVoice extends LitElement {
     await this.updateComplete;
     const pill = this.renderRoot.querySelector<HTMLElement>('[data-playback-pill]');
     pill?.focus();
-  };
-
-  private readonly handleStopVoice = (): void => {
-    this.activeController().micOff();
   };
 
   private renderContinuityIntents(): TemplateResult | typeof nothing {
@@ -3199,7 +3608,7 @@ export class ScionPageVoice extends LitElement {
       : isRetryFull
         ? 'Try again'
         : 'Read full reply';
-    const visibleCaptions = this.selectVisibleReplyCaptions(captions, card, playState);
+    const selectedCaptions = this.selectVisibleReplyCaptions(captions, card, playState);
     const statusId = `reply-play-status-${card.message_id}`;
     const hasInlineStatus =
       isPreparing ||
@@ -3209,6 +3618,26 @@ export class ScionPageVoice extends LitElement {
     const linkedTime = linkedQuestion?.dispatchedAt
       ? formatInstant(linkedQuestion.dispatchedAt, 'time')
       : '';
+    const isCardPlaying =
+      (playState?.phase === 'playing' || card.playback_state === 'playing') &&
+      this.voiceState.playbackActive;
+    const isFullReadTarget = this.voiceState.feedItems.some((item) => {
+      if (item.kind !== 'standalone_turn' || !item.answer) return false;
+      const mode = classifyStandaloneTurnRead(
+        item,
+        this.voiceState.replyCards,
+        this.voiceState.playbackActive
+      );
+      return mode.kind === 'full_read_in_feed' && mode.cardMessageId === card.message_id;
+    });
+    const captionPres = classifyReplyCardCaptions(card.summary, selectedCaptions, isCardPlaying, {
+      sender: card.sender,
+      project: card.project,
+    });
+    const useSourceAsTranscript = captionPres.useSourceAsTranscript || isFullReadTarget;
+    const isTranscriptPlaying =
+      isCardPlaying || (isFullReadTarget && this.voiceState.playbackActive);
+    const isHighlightedOriginal = this.highlightedOriginalCardId === card.message_id;
     return html`
       <div
         class="reply-card"
@@ -3219,11 +3648,28 @@ export class ScionPageVoice extends LitElement {
         ?data-replay-offered=${isReplayOffered}
         ?data-has-summary=${hasSummaryRendition}
         ?data-standalone-reply=${standalone}
+        ?data-history-readonly=${Boolean(historyOnly)}
+        ?data-original-highlighted=${isHighlightedOriginal}
+        ?data-source-transcript-active=${useSourceAsTranscript}
+        @keydown=${(e: KeyboardEvent): void => {
+          if (isHighlightedOriginal && e.key === 'Escape') {
+            e.preventDefault();
+            void this.clearHighlightedOriginal();
+          }
+        }}
       >
         <div class="item-meta">
           <span class="meta-left">
-            <strong>${card.sender}</strong>
+            <strong tabindex="-1" data-reply-card-heading=${card.message_id}>${card.sender}</strong>
             ${card.project ? html`<span>· ${card.project}</span>` : nothing}
+            ${isHighlightedOriginal
+              ? html`<span class="original-marker" data-original-marker>Original</span>`
+              : nothing}
+            ${useSourceAsTranscript
+              ? html`<span class="transcript-badge" data-playback-transcript="source">
+                  ${isTranscriptPlaying ? 'Playing original' : 'Original transcript'}
+                </span>`
+              : nothing}
             ${showSummarizedBadge
               ? html`<span class="recap-badge" data-recap-badge="summarized">Summarized</span>`
               : nothing}
@@ -3249,13 +3695,12 @@ export class ScionPageVoice extends LitElement {
               </p>
             `
           : nothing}
-        <p class="item-body" data-reply-original-body=${card.message_id}>${card.summary}</p>
+        <p class="item-body" data-reply-body=${card.message_id} data-reply-original-body=${card.message_id}>${card.summary}</p>
         ${isPreparing
           ? html`
               <div
                 id=${statusId}
                 class="play-status-inline"
-                role="status"
                 data-reply-play-status=${card.message_id}
                 data-play-phase="preparing"
                 data-play-attempt-seq=${playState.attemptSeq}
@@ -3269,7 +3714,6 @@ export class ScionPageVoice extends LitElement {
                 <div
                   id=${statusId}
                   class="scoped-warning"
-                  role="status"
                   data-reply-play-status=${card.message_id}
                   data-play-phase=${playState.phase}
                   data-play-attempt-seq=${playState.attemptSeq}
@@ -3284,7 +3728,6 @@ export class ScionPageVoice extends LitElement {
                   <div
                     id=${statusId}
                     class="scoped-warning"
-                    role="status"
                     data-reply-play-status=${card.message_id}
                     data-play-phase="idle"
                     data-reply-speech-failed=${card.message_id}
@@ -3300,10 +3743,12 @@ export class ScionPageVoice extends LitElement {
               </div>
             `
           : nothing}
-        ${visibleCaptions.length > 0
+        ${captionPres.visibleCaptions.length > 0
           ? html`
               <ul class="caption-list" aria-label="Reply captions">
-                ${visibleCaptions.map((c) => this.renderCaptionItem(c, isPlayingCard))}
+                ${captionPres.visibleCaptions.map((c) =>
+                  this.renderCaptionItem(c, 'Spoken summary', isPlayingCard)
+                )}
               </ul>
             `
           : nothing}
@@ -3398,6 +3843,20 @@ export class ScionPageVoice extends LitElement {
                     ${playButtonLabel}
                   </button>
                 `
+            : nothing}
+          ${isCardPlaying
+            ? html`
+                <button
+                  type="button"
+                  class="secondary-button reply-list-btn"
+                  data-reply-stop-button=${card.message_id}
+                  @click=${(): void => {
+                    void this.handleStopReplyCard(card.message_id);
+                  }}
+                >
+                  Stop
+                </button>
+              `
             : nothing}
           ${!isPlayed
             ? html`
@@ -3864,9 +4323,17 @@ export class ScionPageVoice extends LitElement {
   private renderStandaloneTurn(item: VoiceStandaloneTurnItem): TemplateResult {
     // Once access changed, the assistant's answer text is withheld with its source.
     const withheld = item.answer?.message.state === 'access_changed';
+    const readMode = classifyStandaloneTurnRead(
+      item,
+      this.voiceState.replyCards,
+      this.voiceState.playbackActive
+    );
     const visibleCaptions = withheld
       ? item.captions.filter((c) => c.speaker !== 'assistant')
-      : item.captions;
+      : readMode.kind === 'full_read_in_feed'
+        ? item.captions.filter((c) => c.speaker !== 'assistant')
+        : item.captions;
+    const assistantLabel = readMode.kind === 'spoken_summary' ? 'Spoken summary' : 'Assistant';
     return html`
       <li
         class="feed-standalone"
@@ -3876,8 +4343,15 @@ export class ScionPageVoice extends LitElement {
       >
         ${visibleCaptions.length > 0
           ? html`<ul class="caption-list" aria-label="Turn captions">
-              ${visibleCaptions.map((c) => this.renderCaptionItem(c))}
+              ${visibleCaptions.map((c) => this.renderCaptionItem(c, assistantLabel))}
             </ul>`
+          : nothing}
+        ${readMode.kind === 'full_read_in_feed'
+          ? html`<p class="transcript-indicator" data-full-read-indicator=${readMode.cardMessageId}>
+              ${this.voiceState.playbackActive
+                ? `Reading full reply from ${readMode.source.label} — shown on the reply card below.`
+                : `Read full reply from ${readMode.source.label} — shown on the reply card below.`}
+            </p>`
           : nothing}
         ${item.memoryUsed && item.memoryUsed.length > 0
           ? this.renderMemoryUsedBlock(item.memoryUsed)
@@ -4561,7 +5035,6 @@ export class ScionPageVoice extends LitElement {
       ((connectionState === 'connected' && this.voiceState.continuityGranted) ||
         playbackActiveElsewhere);
     const showListenHere = showPlaybackPill && !playbackOwner;
-    const showStopButton = this.voiceState.playbackActive || isMicActive;
 
     return html`
       <div class="sr-only" role="status" aria-live="polite" data-voice-memory-live-region>
@@ -4618,15 +5091,14 @@ export class ScionPageVoice extends LitElement {
                     </button>
                   `
                 : nothing}
-              ${showStopButton
+              ${this.voiceState.playbackActive
                 ? html`
                     <button
                       type="button"
                       class="secondary-button"
                       data-voice-stop
-                      @click=${this.handleStopVoice}
+                      @click=${(): void => this.activeController().stopPlayback('user_stop')}
                     >
-                      <sl-icon name="stop-circle" aria-hidden="true"></sl-icon>
                       Stop
                     </button>
                   `

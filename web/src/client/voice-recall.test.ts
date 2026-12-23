@@ -608,6 +608,23 @@ describe('VoiceController recall behaviour', () => {
     expect(s2.actions()).toHaveLength(0);
     expect(c.getState().focusedMessageId).toBeNull();
   });
+
+  it('stopPlayback immediately cancels active playback and pending checking lookups without starting capture', async () => {
+    const c = harness();
+    const s = await connect(c);
+    s.receive(answer('checking'));
+    vi.advanceTimersByTime(CHECKING_DEBOUNCE_MS + 1);
+    expect(turn(c)).toBeDefined();
+
+    c.stopPlayback('user_stop');
+    expect(turn(c)).toBeUndefined();
+    const cancels = s.sent
+      .map((raw) => JSON.parse(raw) as { type: string; reason?: string })
+      .filter((m) => m.type === 'session.cancel');
+    expect(cancels).toHaveLength(1);
+    expect(cancels[0]?.reason).toBe('user_stop');
+    expect(c.getState().micState).toBe('mic_off');
+  });
 });
 
 describe('formatSourceTime', () => {

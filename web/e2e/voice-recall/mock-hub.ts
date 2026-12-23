@@ -42,6 +42,8 @@ export interface MockHubOptions {
   /** Session capabilities echoed in session.ready.capabilities. */
   capabilities?: string[];
   completedReplies?: unknown[];
+  /** Mocked responses for GET /api/v1/delegate/sources/{message_id} (S7 contract). */
+  sources?: Record<string, { status: number; body: unknown }>;
 }
 
 export class MockHub {
@@ -155,6 +157,25 @@ export async function installMockHub(page: Page, opts: MockHubOptions = {}): Pro
       json: { dispatches: [], completedReplies: opts.completedReplies ?? [] },
     })
   );
+  await page.route('**/api/v1/delegate/sources/*', (route) => {
+    const url = new URL(route.request().url());
+    const id = decodeURIComponent(url.pathname.split('/').pop() ?? '');
+    const match = opts.sources?.[id];
+    if (match) {
+      return route.fulfill({
+        status: match.status,
+        contentType: 'application/json',
+        body: JSON.stringify(match.body),
+      });
+    }
+    return route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        error: { code: 'source_unavailable', message: 'Source is not available' },
+      }),
+    });
+  });
   await page.routeWebSocket('**/api/v1/voice/ws', (ws) => hub.attach(ws));
   return hub;
 }
