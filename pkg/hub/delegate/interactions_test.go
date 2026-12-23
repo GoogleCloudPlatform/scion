@@ -207,6 +207,7 @@ func TestHandleListInteractions_BoundsLookbackFiltersAndNoOutboundBody(t *testin
 	repDismissed, _ := seedReply("", delAlice.ID, aliceID, convAlice, agentA, "dismissed reply", newestDispID, now.Add(-20*time.Second))
 	require.NoError(t, st.AckDelegateReply(ctx, repDismissed.ID, now, store.DelegateReplyAckReasonDismissed))
 
+	// First completion is preserved even if a dismissal arrives later.
 	repCompThenDismissed, _ := seedReply("", delAlice.ID, aliceID, convAlice, agentA, "completed then dismissed", newestDispID, now.Add(-19*time.Second))
 	require.NoError(t, st.AckDelegateReply(ctx, repCompThenDismissed.ID, now, store.DelegateReplyAckReasonCompleted))
 	require.NoError(t, st.AckDelegateReply(ctx, repCompThenDismissed.ID, now, store.DelegateReplyAckReasonDismissed))
@@ -240,7 +241,7 @@ func TestHandleListInteractions_BoundsLookbackFiltersAndNoOutboundBody(t *testin
 	assert.NotContains(t, rec.Body.String(), secretOutboundBody, "messages.msg outbound body must never be returned")
 	assert.NotContains(t, rec.Body.String(), "bob private reply")
 	assert.NotContains(t, rec.Body.String(), "dismissed reply")
-	assert.NotContains(t, rec.Body.String(), "completed then dismissed")
+	assert.Contains(t, rec.Body.String(), "completed then dismissed")
 	assert.NotContains(t, rec.Body.String(), "legacy null ack")
 	assert.NotContains(t, rec.Body.String(), "old 8d completed")
 	assert.NotContains(t, rec.Body.String(), "deleted agent reply")
@@ -266,13 +267,15 @@ func TestHandleListInteractions_BoundsLookbackFiltersAndNoOutboundBody(t *testin
 	}
 
 	// Completed replies: newest first with stable ID tie-break + verified parent metadata.
-	assert.Equal(t, repNewest.ID, resp.CompletedReplies[0].ID)
+	assert.Equal(t, repCompThenDismissed.ID, resp.CompletedReplies[0].ID)
 	assert.Equal(t, store.DelegateReplyAckReasonCompleted, resp.CompletedReplies[0].AckReason)
-	assert.Equal(t, newestDispID, resp.CompletedReplies[0].ReplyToMessageID)
-	require.NotNil(t, resp.CompletedReplies[0].Parent)
-	assert.Equal(t, newestDispID, resp.CompletedReplies[0].Parent.MessageID)
-	assert.Equal(t, repHigh.ID, resp.CompletedReplies[1].ID)
-	assert.Equal(t, repLow.ID, resp.CompletedReplies[2].ID)
+	assert.Equal(t, repNewest.ID, resp.CompletedReplies[1].ID)
+	assert.Equal(t, store.DelegateReplyAckReasonCompleted, resp.CompletedReplies[1].AckReason)
+	assert.Equal(t, newestDispID, resp.CompletedReplies[1].ReplyToMessageID)
+	require.NotNil(t, resp.CompletedReplies[1].Parent)
+	assert.Equal(t, newestDispID, resp.CompletedReplies[1].Parent.MessageID)
+	assert.Equal(t, repHigh.ID, resp.CompletedReplies[2].ID)
+	assert.Equal(t, repLow.ID, resp.CompletedReplies[3].ID)
 
 	// Hard max enforced when requesting limit > 30; smaller limit respected.
 	recOver := httptest.NewRecorder()

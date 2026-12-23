@@ -162,6 +162,13 @@ func (d delegateDeps) PublishReplyWake(ownerUserID string, evt hubdelegate.Reply
 	d.s.events.PublishRaw("user."+ownerUserID+".delegate.reply", evt)
 }
 
+func (d delegateDeps) PublishReplyStateChanged(ownerUserID string, evt hubdelegate.ReplyStateChangedEvent) {
+	if d.s.events == nil || ownerUserID == "" {
+		return
+	}
+	d.s.events.PublishRaw("user."+ownerUserID+".delegate.reply_state", evt)
+}
+
 func (s *Server) ensureDelegateInitialized() {
 	s.delegateOnce.Do(func() {
 		if s.delegateHandlers == nil {

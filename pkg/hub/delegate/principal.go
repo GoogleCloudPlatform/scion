@@ -63,6 +63,25 @@ type ReplyWakeEvent struct {
 	SenderAgentSlug string `json:"senderAgentSlug"`
 }
 
+// ReplyStateChangedEvent is the content-free fan-out signal published to the
+// owning user's delegate reply_state subject after durable reply mutations
+// (dismiss, bulk dismiss, first completion, clear played).
+const (
+	ReplyStateChangeDismissed     = "dismissed"
+	ReplyStateChangeBulkDismissed = "bulk_dismissed"
+	ReplyStateChangeCompleted     = "completed"
+	ReplyStateChangePlayedCleared = "played_cleared"
+)
+
+type ReplyStateChangedEvent struct {
+	DelegateID              string   `json:"delegate_id"`
+	Revision                int64    `json:"revision"`
+	Kind                    string   `json:"kind"`
+	DismissedMessageIDs     []string `json:"dismissed_message_ids,omitempty"`
+	CompletedMessageIDs     []string `json:"completed_message_ids,omitempty"`
+	ClearedPlayedMessageIDs []string `json:"cleared_played_message_ids,omitempty"`
+}
+
 // ProjectListScope describes the caller's authorized scope for listing
 // projects, resolved from the Hub's existing "project.list" authorization
 // policy.
@@ -88,6 +107,7 @@ type Deps interface {
 	DispatchToAgent(ctx context.Context, storeMsg *store.Message, target *store.Agent, msg *messages.StructuredMessage) error
 	RecordAudit(ctx context.Context, ownerUserID, delegateID, action, targetType, targetID string, details map[string]any)
 	PublishReplyWake(ownerUserID string, evt ReplyWakeEvent)
+	PublishReplyStateChanged(ownerUserID string, evt ReplyStateChangedEvent)
 }
 
 // Handlers serves the Phase 1 personal delegate HTTP API.

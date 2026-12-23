@@ -9966,8 +9966,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/delegate", s.guarded("/api/v1/delegate", s.handleDelegateGet))
 	s.mux.HandleFunc("/api/v1/delegate/messages", s.guarded("/api/v1/delegate/messages", s.handleDelegateMessages))
 	s.mux.HandleFunc("/api/v1/delegate/replies", s.guarded("/api/v1/delegate/replies", s.handleDelegateReplies))
+	s.mux.HandleFunc("/api/v1/delegate/replies/bulk-dismiss", s.guarded("/api/v1/delegate/replies/bulk-dismiss", func(w http.ResponseWriter, r *http.Request) {
+		s.delegateArea().HandleBulkDismissReplies(w, r)
+	}))
 	s.mux.HandleFunc("/api/v1/delegate/replies/", s.guarded("/api/v1/delegate/replies/", s.handleDelegateReplySubroute))
 	s.mux.HandleFunc("/api/v1/delegate/interactions", s.guarded("/api/v1/delegate/interactions", s.handleDelegateInteractions))
+	s.mux.HandleFunc("/api/v1/delegate/interactions/clear-played", s.guarded("/api/v1/delegate/interactions/clear-played", func(w http.ResponseWriter, r *http.Request) {
+		s.delegateArea().HandleClearPlayedReplies(w, r)
+	}))
 
 	// Role management (PR-C1)
 	s.mux.HandleFunc("/api/v1/admin/roles", s.guarded("/api/v1/admin/roles", s.handleAdminRoles))
