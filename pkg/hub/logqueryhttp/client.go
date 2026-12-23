@@ -35,7 +35,7 @@ import (
 const (
 	// requestTimeout bounds a query or capabilities request, and the wait
 	// for a tail's response headers.
-	requestTimeout = 30 * time.Second
+	requestTimeout = 10 * time.Second
 	// capabilitiesTTL is how long a capabilities response is reused.
 	capabilitiesTTL = 5 * time.Minute
 	// maxResponseBytes bounds a query or capabilities response body.

@@ -239,8 +239,7 @@ func (s *Server) handleAgentCloudLogs(w http.ResponseWriter, r *http.Request, ag
 
 	lq := s.logQuery()
 	if lq == nil {
-		writeError(w, http.StatusNotImplemented, "not_implemented",
-			"Cloud Logging is not configured", nil)
+		writeError(w, http.StatusNotImplemented, "not_implemented", errMsgNoLogBackend, nil)
 		return
 	}
 
@@ -391,8 +390,7 @@ func (s *Server) handleAgentCloudLogsStream(w http.ResponseWriter, r *http.Reque
 
 	lq := s.logQuery()
 	if lq == nil {
-		writeError(w, http.StatusNotImplemented, "not_implemented",
-			"Cloud Logging is not configured", nil)
+		writeError(w, http.StatusNotImplemented, "not_implemented", errMsgNoLogBackend, nil)
 		return
 	}
 
@@ -513,8 +511,7 @@ func (s *Server) handleAgentMessageLogs(w http.ResponseWriter, r *http.Request, 
 
 	lq := s.logQuery()
 	if lq == nil {
-		writeError(w, http.StatusNotImplemented, "not_implemented",
-			"Cloud Logging is not configured", nil)
+		writeError(w, http.StatusNotImplemented, "not_implemented", errMsgNoLogBackend, nil)
 		return
 	}
 
@@ -610,8 +607,7 @@ func (s *Server) handleAgentMessageLogsStream(w http.ResponseWriter, r *http.Req
 
 	lq := s.logQuery()
 	if lq == nil {
-		writeError(w, http.StatusNotImplemented, "not_implemented",
-			"Cloud Logging is not configured", nil)
+		writeError(w, http.StatusNotImplemented, "not_implemented", errMsgNoLogBackend, nil)
 		return
 	}
 
@@ -735,8 +731,7 @@ func (s *Server) handleProjectMessageLogs(w http.ResponseWriter, r *http.Request
 
 	lq := s.logQuery()
 	if lq == nil {
-		writeError(w, http.StatusNotImplemented, "not_implemented",
-			"Cloud Logging is not configured", nil)
+		writeError(w, http.StatusNotImplemented, "not_implemented", errMsgNoLogBackend, nil)
 		return
 	}
 
@@ -821,8 +816,7 @@ func (s *Server) handleProjectMessageLogsStream(w http.ResponseWriter, r *http.R
 
 	lq := s.logQuery()
 	if lq == nil {
-		writeError(w, http.StatusNotImplemented, "not_implemented",
-			"Cloud Logging is not configured", nil)
+		writeError(w, http.StatusNotImplemented, "not_implemented", errMsgNoLogBackend, nil)
 		return
 	}
 
