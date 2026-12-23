@@ -381,3 +381,173 @@ func TestGeminiMemory_MidFlightInvalidationAndNextSetupOmitsForgotten(t *testing
 		t.Fatalf("setup 2 must omit forgotten memory: %s", setupInstructions[1])
 	}
 }
+
+func TestGeminiMemory_RefreshNonBlockingDuringBlockedTurn(t *testing.T) {
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	turnEntered := make(chan struct{})
+	releaseTurn := make(chan struct{})
+	defer close(releaseTurn)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+
+		var setup setupEnvelope
+		if err := conn.ReadJSON(&setup); err != nil {
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"setupComplete": map[string]any{}})
+		var req json.RawMessage
+		if err := conn.ReadJSON(&req); err != nil {
+			return
+		}
+		close(turnEntered)
+		<-releaseTurn
+	}))
+	defer srv.Close()
+
+	adapter, err := NewAdapter(Config{
+		EndpointURL:      "ws" + strings.TrimPrefix(srv.URL, "http"),
+		CredentialLookup: StaticCredentialLookup("test-key"),
+		MemoryEnabled:    true,
+		TurnTimeout:      10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+	defer func() { _ = adapter.Close() }()
+
+	turnCtx, cancelTurn := context.WithCancel(context.Background())
+	defer cancelTurn()
+	turnDone := make(chan error, 1)
+	go func() {
+		_, perr := adapter.PlanUtterance(turnCtx, voiceproto.UtteranceRequest{
+			SessionID:   "vs_nonblock",
+			UtteranceID: "utt_1",
+			RequestID:   "req_1",
+			Transcript:  "Hold turn",
+		})
+		turnDone <- perr
+	}()
+
+	<-turnEntered
+
+	// RefreshMemoryContext must return immediately without waiting on turnMu.
+	start := time.Now()
+	adapter.RefreshMemoryContext(memory.Snapshot{
+		State:   memory.StateActive,
+		Version: 2,
+		Entries: []memory.HydratedEntry{
+			{ID: "e1", Kind: "fact", Scope: "global", NormalizedKey: "k", NormalizedValue: "v", DisplayText: "d"},
+		},
+	})
+	if elapsed := time.Since(start); elapsed >= time.Second {
+		t.Fatalf("RefreshMemoryContext blocked for %v while turn was in flight; want < 1s", elapsed)
+	}
+
+	// Cancelling the turn must unblock promptly as well.
+	cancelStart := time.Now()
+	cancelTurn()
+	select {
+	case <-turnDone:
+		if elapsed := time.Since(cancelStart); elapsed >= time.Second {
+			t.Fatalf("turn cancellation took %v; want < 1s", elapsed)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancelled turn did not unblock within 1s")
+	}
+}
+
+func TestGeminiMemory_RefreshMonotonicVersionAndPausedPrecedence(t *testing.T) {
+	ctx := context.Background()
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+
+	var mu sync.Mutex
+	var setupInstr string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+
+		var setup setupEnvelope
+		if err := conn.ReadJSON(&setup); err != nil {
+			return
+		}
+		mu.Lock()
+		if setup.Setup.SystemInstruction != nil && len(setup.Setup.SystemInstruction.Parts) > 0 {
+			setupInstr = setup.Setup.SystemInstruction.Parts[0].Text
+		}
+		mu.Unlock()
+		_ = conn.WriteJSON(map[string]any{"setupComplete": map[string]any{}})
+		var req json.RawMessage
+		if err := conn.ReadJSON(&req); err != nil {
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{
+			"serverContent": map[string]any{
+				"outputTranscription": map[string]any{"text": "Which agent did you mean, Alpha or Beta?"},
+				"turnComplete":        true,
+			},
+		})
+	}))
+	defer srv.Close()
+
+	adapter, err := NewAdapter(Config{
+		EndpointURL:      "ws" + strings.TrimPrefix(srv.URL, "http"),
+		CredentialLookup: StaticCredentialLookup("test-key"),
+		MemoryEnabled:    true,
+		Memory: memory.Snapshot{
+			State:   memory.StateActive,
+			Version: 1,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewAdapter: %v", err)
+	}
+	defer func() { _ = adapter.Close() }()
+
+	// Authoritative Pause at V=4.
+	adapter.RefreshMemoryContext(memory.Snapshot{
+		State:   memory.StatePaused,
+		Version: 4,
+	})
+	// Out-of-order stale active refresh at V=3 must be ignored.
+	adapter.RefreshMemoryContext(memory.Snapshot{
+		State:       memory.StateActive,
+		Version:     3,
+		LoadedCount: 1,
+		Entries: []memory.HydratedEntry{
+			{ID: "e-stale", Kind: "alias", Scope: "global", ScopeLabel: "Global", NormalizedKey: "release team", NormalizedValue: "Atlas", DisplayText: "Stale V3"},
+		},
+	})
+	// Equal-version non-paused refresh at V=4 must also be ignored (paused precedence).
+	adapter.RefreshMemoryContext(memory.Snapshot{
+		State:       memory.StateActive,
+		Version:     4,
+		LoadedCount: 1,
+		Entries: []memory.HydratedEntry{
+			{ID: "e-stale4", Kind: "alias", Scope: "global", ScopeLabel: "Global", NormalizedKey: "release team", NormalizedValue: "Atlas", DisplayText: "Stale V4"},
+		},
+	})
+
+	_, err = adapter.PlanUtterance(ctx, voiceproto.UtteranceRequest{
+		SessionID:   "vs_mono",
+		UtteranceID: "utt_1",
+		RequestID:   "req_1",
+		Transcript:  "Hello",
+	})
+	if err != nil {
+		t.Fatalf("PlanUtterance: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Contains(setupInstr, "UserMemory:") || strings.Contains(setupInstr, "Stale V3") || strings.Contains(setupInstr, "Stale V4") {
+		t.Fatalf("setup must remain paused with 0 memory entries, got: %s", setupInstr)
+	}
+}

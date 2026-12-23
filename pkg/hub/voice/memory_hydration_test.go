@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//go:build !no_sqlite
+
 package voice
 
 import (
@@ -375,21 +377,26 @@ func TestVoiceHandlerMemory_EndToEndProposeCancelSaveAndAtLimitRetry(t *testing.
 		ProposalID: prop1.ProposalID,
 		Action:     voiceproto.CardActionCancelMemory,
 	})
-	// Wait briefly for server read loop to process cancel_memory.
+	// Wait deterministically for the WS read loop to process cancel_memory, then
+	// verify late Save returns 409 proposal_invalidated with 0 writes.
 	require.Eventually(t, func() bool {
-		return wsHandler.Registry().Verify(ctx, ProposalVerifyRequest{
-			OwnerUserID:          u.ID.String(),
-			ProposalID:           prop1.ProposalID,
-			CurrentMemoryVersion: 0,
-		}) == ProposalInvalidated
+		canceled := false
+		wsHandler.Registry().ForEachUserSession(u.ID.String(), func(srec *SessionRecord) {
+			if srec.Session != nil && srec.Session.ProposalState(prop1.ProposalID) == voiceproto.ProposalStateCanceled {
+				canceled = true
+			}
+		})
+		return canceled
 	}, 2*time.Second, 10*time.Millisecond)
-
 	rec := postMemory(map[string]any{
 		"kind": prop1.Kind, "key": prop1.Key, "value": prop1.Value, "display_text": prop1.DisplayText,
 		"scope": "global", "proposal_id": prop1.ProposalID, "proposal_memory_version": prop1.ProposalMemoryVersion,
 	})
 	assert.Equal(t, http.StatusConflict, rec.Code)
 	assert.Contains(t, rec.Body.String(), "proposal_invalidated")
+	listedAfterCancel, err := st.ListVoiceMemory(ctx, u.ID.String(), now)
+	require.NoError(t, err)
+	assert.Empty(t, listedAfterCancel.Entries, "canceled proposal must write zero rows")
 
 	// 2. Proposal 2 -> Save succeeds with 201 voice_confirmed.
 	prop2 := sendTurn("utt_2", 2)

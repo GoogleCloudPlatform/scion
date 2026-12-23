@@ -921,6 +921,9 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	}
 	rec.Session.SetExtSubprotocol(extNegotiated)
 	rec.Session.SetMemoryAllowed(memoryAllowed)
+	if !memoryNegotiated {
+		rec.Session.ClearMemoryContext()
+	}
 	if prevSupersede != nil {
 		prevSupersede()
 	}

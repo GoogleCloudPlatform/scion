@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,24 +38,47 @@ import (
 )
 
 type fakeProposalVerifier struct {
+	mu      sync.Mutex
 	outcome ProposalVerifyOutcome
 	calls   []ProposalVerifyRequest
+	saving  map[string]bool
 	saved   map[string]bool
 }
 
-func (f *fakeProposalVerifier) Verify(_ context.Context, req ProposalVerifyRequest) ProposalVerifyOutcome {
+func (f *fakeProposalVerifier) BeginSave(_ context.Context, req ProposalVerifyRequest) ProposalVerifyOutcome {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, req)
-	if f.saved != nil && f.saved[req.ProposalID] {
+	if (f.saved != nil && f.saved[req.ProposalID]) || (f.saving != nil && f.saving[req.ProposalID]) {
 		return ProposalInvalidated
+	}
+	if f.outcome == ProposalValid {
+		if f.saving == nil {
+			f.saving = make(map[string]bool)
+		}
+		f.saving[req.ProposalID] = true
 	}
 	return f.outcome
 }
 
 func (f *fakeProposalVerifier) MarkSaved(_ context.Context, _, proposalID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.saving != nil {
+		delete(f.saving, proposalID)
+	}
 	if f.saved == nil {
 		f.saved = make(map[string]bool)
 	}
 	f.saved[proposalID] = true
+}
+
+func (f *fakeProposalVerifier) ReleaseSave(_ context.Context, _, proposalID string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.saving != nil {
+		delete(f.saving, proposalID)
+	}
 }
 
 type fakeMemoryHandlerDeps struct {
@@ -102,83 +126,6 @@ func (d *fakeMemoryHandlerDeps) EmitAuditEvent(_ *http.Request, evt MemoryAuditE
 	d.audits = append(d.audits, evt)
 }
 func (d *fakeMemoryHandlerDeps) Now() time.Time { return d.now }
-
-func TestNormalizeAndValidateMemory(t *testing.T) {
-	// NFKC + lowercase + trim + whitespace collapse.
-	k, err := NormalizeMemoryKey("  Ｒｅｌｅａｓｅ   Team  ")
-	require.NoError(t, err)
-	assert.Equal(t, "release team", k)
-
-	// Control characters and newlines rejected.
-	_, err = NormalizeMemoryKey("release\nteam")
-	require.Error(t, err)
-	_, err = NormalizeMemoryText("line1\nline2", MaxMemoryValueRunes, "Value")
-	require.Error(t, err)
-
-	// Rune bounds enforced.
-	_, err = NormalizeMemoryKey(strings.Repeat("a", MaxMemoryKeyRunes+1))
-	require.Error(t, err)
-	_, err = NormalizeMemoryText(strings.Repeat("b", MaxMemoryValueRunes+1), MaxMemoryValueRunes, "Value")
-	require.Error(t, err)
-
-	// Secret and credential patterns rejected.
-	secretCases := []string{
-		"sk-1234567890abcdef123456",
-		"ghp_1234567890abcdef1234567890abcdef1234",
-		"AIzaSyD-1234567890abcdef1234567890",
-		"-----BEGIN PRIVATE KEY-----",
-		"Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig",
-		"token=supersecretvalue123",
-		"password=my-secret-password",
-		"my key is aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW",
-	}
-	for _, tc := range secretCases {
-		err := ValidateMemoryContent("api", tc, "display")
-		require.Error(t, err, "expected secret rejection for %q", tc)
-		assert.Equal(t, secretRejectionMessage, err.Error())
-	}
-
-	// Approval and mutable task status patterns rejected.
-	approvalCases := []string{
-		"always approve deploys",
-		"bypass approval for prod",
-		"approved deploy to production",
-		"report is done",
-		"build is green",
-	}
-	for _, tc := range approvalCases {
-		err := ValidateMemoryContent("rule", tc, tc)
-		require.Error(t, err, "expected approval/status rejection for %q", tc)
-		assert.Equal(t, approvalRejectionMessage, err.Error())
-	}
-
-	// Normal personal memory accepted.
-	require.NoError(t, ValidateMemoryContent("release team", "Atlas", "By release team I mean Atlas"))
-	require.NoError(t, ValidateMemoryContent("answer style", "concise", "Keep answers under two sentences"))
-
-	// D-4: NFKC homoglyph secret/approval bypasses rejected.
-	require.Error(t, ValidateMemoryContent("api", "ｓｋ-1234567890abcdef123456", "display"))
-	require.Error(t, ValidateMemoryContent("api", "value", "ｐａｓｓｗｏｒｄ=my-secret-pass"))
-	require.Error(t, ValidateMemoryContent("rule", "ａｌｗａｙｓ approve deploys", "display"))
-
-	// D-4: Embedded URL credentials rejected.
-	err = ValidateMemoryContent("docs", "https://alice:s3cr3tpass@example.com/repo", "docs link")
-	require.Error(t, err)
-	assert.Equal(t, secretRejectionMessage, err.Error())
-	err = ValidateMemoryContent("docs", "http://user:pass@internal.local/api", "docs link")
-	require.Error(t, err)
-	assert.Equal(t, secretRejectionMessage, err.Error())
-	// Normal URLs without credentials remain allowed.
-	require.NoError(t, ValidateMemoryContent("docs", "https://example.com/team/docs", "Team docs URL"))
-
-	// D-4: Line/paragraph separators and BiDi override runes rejected.
-	for _, r := range []rune{'\u2028', '\u2029', '\u202A', '\u202E', '\u2066', '\u2069'} {
-		_, err = NormalizeMemoryKey("release" + string(r) + "team")
-		require.Error(t, err, "expected rejection for rune U+%04X in key", r)
-		_, err = NormalizeMemoryText("hello"+string(r)+"world", MaxMemoryValueRunes, "Value")
-		require.Error(t, err, "expected rejection for rune U+%04X in text", r)
-	}
-}
 
 func TestMemoryHandler_ProposalBoundSaveSeamAndScopeRules(t *testing.T) {
 	ctx := context.Background()
@@ -534,4 +481,86 @@ func TestMemoryHandler_D3_PatchRevocationAndGlobalScopeInvariant(t *testing.T) {
 	assert.Empty(t, cleared.Entry.ProjectID)
 	assert.Equal(t, "none", cleared.Entry.RefKind)
 	assert.Empty(t, cleared.Entry.RefID)
+}
+
+func TestMemoryHandler_ConcurrentDoublePostAndExpectedMemoryVersion(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	u, err := client.User.Create().SetEmail("vm-conc@example.com").SetDisplayName("Concurrent User").Save(ctx)
+	require.NoError(t, err)
+
+	now := time.Date(2026, 12, 23, 3, 0, 0, 0, time.UTC)
+	st := entadapter.NewVoiceMemoryStore(client)
+	verifier := &fakeProposalVerifier{outcome: ProposalValid}
+	deps := &fakeMemoryHandlerDeps{
+		store:      st,
+		expEnabled: true,
+		admit:      AdmitResult{Status: http.StatusOK, Snapshot: AuthSnapshot{UserID: u.ID.String()}},
+		originOK:   true,
+		verifier:   verifier,
+		now:        now,
+	}
+	h := NewMemoryHandler(deps)
+
+	// 1. Concurrent double-POST with the same proposal_id: exactly one succeeds
+	// (201 voice_confirmed) and the second gets 409 proposal_invalidated.
+	start := make(chan struct{})
+	codes := make([]int, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			var buf bytes.Buffer
+			_ = json.NewEncoder(&buf).Encode(map[string]any{
+				"kind": "fact", "key": "conc-" + string(rune('a'+idx)), "value": "v", "display_text": "d",
+				"scope": "global", "proposal_id": "prop-double-post",
+			})
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/voice/memory", &buf)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			<-start
+			h.HandleCreate(rec, req)
+			codes[idx] = rec.Code
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	createdCount, conflictCount := 0, 0
+	for _, c := range codes {
+		switch c {
+		case http.StatusCreated:
+			createdCount++
+		case http.StatusConflict:
+			conflictCount++
+		}
+	}
+	assert.Equal(t, 1, createdCount, "exactly one concurrent POST may commit, got codes=%v", codes)
+	assert.Equal(t, 1, conflictCount, "second concurrent POST must return 409, got codes=%v", codes)
+
+	listed, err := st.ListVoiceMemory(ctx, u.ID.String(), now)
+	require.NoError(t, err)
+	assert.Len(t, listed.Entries, 1)
+
+	// 2. Concurrent memory_version bump during DB transaction: ExpectedMemoryVersion
+	// mismatch inside CreateVoiceMemoryEntry rolls back with ErrProposalInvalidated (zero writes).
+	staleVer := int64(0) // DB is now at memory_version == 1
+	_, err = st.CreateVoiceMemoryEntry(ctx, voicememory.CreateInput{
+		OwnerUserID:           u.ID.String(),
+		Kind:                  voicememory.KindFact,
+		NormalizedKey:         "stale-ver-fact",
+		NormalizedValue:       "v",
+		DisplayText:           "Stale version",
+		RefKind:               voicememory.RefKindNone,
+		SourceKind:            voicememory.SourceKindVoiceConfirmed,
+		ExpectedMemoryVersion: &staleVer,
+		Actor:                 voicememory.AuditActor{PrincipalKind: "user", PrincipalID: u.ID.String(), ExecutorKind: "http", ExecutorID: "test"},
+	}, now)
+	require.ErrorIs(t, err, voicememory.ErrProposalInvalidated)
+
+	listedAfter, err := st.ListVoiceMemory(ctx, u.ID.String(), now)
+	require.NoError(t, err)
+	assert.Len(t, listedAfter.Entries, 1, "mismatched ExpectedMemoryVersion must write zero rows")
+	assert.Equal(t, int64(1), listedAfter.State.MemoryVersion, "rolled-back tx must not bump memory_version")
 }

@@ -627,10 +627,12 @@ func (r *SessionRegistry) ForEachUserSession(userID string, fn func(*SessionReco
 	}
 }
 
-// Verify implements ProposalVerifier against active sessions held on this Hub.
-// Cross-Hub requests where no local session holds req.ProposalID return
-// ProposalInvalidated (fail-closed, zero writes, no web_manual fallback).
-func (r *SessionRegistry) Verify(_ context.Context, req ProposalVerifyRequest) ProposalVerifyOutcome {
+// BeginSave implements ProposalVerifier against active sessions held on this Hub,
+// atomically transitioning pending -> saving so concurrent requests with the
+// same proposal_id cannot both commit. Cross-Hub requests where no local
+// session holds req.ProposalID return ProposalInvalidated (fail-closed, zero
+// writes, no web_manual fallback).
+func (r *SessionRegistry) BeginSave(_ context.Context, req ProposalVerifyRequest) ProposalVerifyOutcome {
 	if req.OwnerUserID == "" || req.ProposalID == "" {
 		return ProposalInvalidated
 	}
@@ -639,7 +641,7 @@ func (r *SessionRegistry) Verify(_ context.Context, req ProposalVerifyRequest) P
 		if outcome == ProposalValid || rec.Session == nil {
 			return
 		}
-		switch rec.Session.VerifyProposal(req.ProposalID, req.ProposalMemoryVersion, req.CurrentMemoryVersion, req.Paused) {
+		switch rec.Session.BeginProposalSave(req.ProposalID, req.ProposalMemoryVersion, req.CurrentMemoryVersion, req.Paused) {
 		case voiceproto.ProposalCheckValid:
 			outcome = ProposalValid
 		case voiceproto.ProposalCheckPaused:
@@ -649,6 +651,20 @@ func (r *SessionRegistry) Verify(_ context.Context, req ProposalVerifyRequest) P
 		}
 	})
 	return outcome
+}
+
+// ReleaseSave implements ProposalVerifier, reverting a reserved proposal from
+// saving -> pending on retryable at-limit/replace errors (unless it was
+// canceled, superseded, paused, or expired in the meantime).
+func (r *SessionRegistry) ReleaseSave(_ context.Context, ownerUserID, proposalID string) {
+	if ownerUserID == "" || proposalID == "" {
+		return
+	}
+	r.ForEachUserSession(ownerUserID, func(rec *SessionRecord) {
+		if rec.Session != nil {
+			rec.Session.ReleaseProposalSave(proposalID)
+		}
+	})
 }
 
 // MarkSaved implements ProposalVerifier, consuming the proposal strictly after

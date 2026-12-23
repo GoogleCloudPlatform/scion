@@ -38,6 +38,7 @@ type ProposalState string
 
 const (
 	ProposalStatePending    ProposalState = "pending"
+	ProposalStateSaving     ProposalState = "saving"
 	ProposalStateSaved      ProposalState = "saved"
 	ProposalStateCanceled   ProposalState = "canceled"
 	ProposalStateSuperseded ProposalState = "superseded"
@@ -267,10 +268,30 @@ func (s *Session) InvalidateMemory(newVersion int64, reason MemoryInvalidatedRea
 	return true
 }
 
-// VerifyProposal checks whether proposalID is a live, pending server-held
-// proposal in this Session matching currentMemoryVersion (and not paused or
-// expired). Does NOT consume the proposal; call MarkProposalSaved after 201.
-func (s *Session) VerifyProposal(proposalID string, proposalMemoryVersion *int64, currentMemoryVersion int64, paused bool) ProposalCheckOutcome {
+// ClearMemoryContext resets the session's personal memory snapshot to empty,
+// supersedes any pending proposals, and clears the provider's memory context.
+// Used when reconnecting to a retained session after hub.voice_memory is disabled.
+func (s *Session) ClearMemoryContext() {
+	emptySnap := memory.MemorySnapshot{
+		State:   memory.StateEmpty,
+		Version: s.MemoryVersion(),
+	}
+	s.mu.Lock()
+	s.memorySnapshot = emptySnap.Clone()
+	s.supersedePendingProposalsLocked(ProposalStateSuperseded)
+	provider := s.provider
+	s.mu.Unlock()
+
+	if rp, ok := provider.(memory.MemoryRefreshProvider); ok && rp != nil {
+		rp.RefreshMemoryContext(emptySnap.Clone())
+	}
+}
+
+// BeginProposalSave atomically checks whether proposalID is a live, pending
+// server-held proposal in this Session matching currentMemoryVersion (and not
+// paused or expired) and transitions it from pending -> saving under s.mu so
+// concurrent POST requests with the same proposal_id cannot both proceed.
+func (s *Session) BeginProposalSave(proposalID string, proposalMemoryVersion *int64, currentMemoryVersion int64, paused bool) ProposalCheckOutcome {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -283,7 +304,7 @@ func (s *Session) VerifyProposal(proposalID string, proposalMemoryVersion *int64
 	}
 	now := s.clock()
 	if !now.Before(p.ExpiresAt) {
-		if p.State == ProposalStatePending {
+		if p.State == ProposalStatePending || p.State == ProposalStateSaving {
 			p.State = ProposalStateExpired
 		}
 		return ProposalCheckInvalidated
@@ -298,16 +319,46 @@ func (s *Session) VerifyProposal(proposalID string, proposalMemoryVersion *int64
 	if proposalMemoryVersion != nil && *proposalMemoryVersion != p.ProposalMemoryVersion {
 		return ProposalCheckInvalidated
 	}
+	p.State = ProposalStateSaving
 	return ProposalCheckValid
 }
 
-// MarkProposalSaved transitions a pending proposal to saved strictly after
-// POST /api/v1/voice/memory succeeds with 201 Created.
+// ReleaseProposalSave transitions a reserved proposal back from saving ->
+// pending so a retryable replacement flow (e.g. after 409 memory_limit_reached)
+// can reuse the same proposal_id. If the proposal was canceled, superseded,
+// paused, or expired while saving, it remains invalidated.
+func (s *Session) ReleaseProposalSave(proposalID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.proposals[proposalID]
+	if !ok || p.State != ProposalStateSaving {
+		return
+	}
+	if !s.clock().Before(p.ExpiresAt) {
+		p.State = ProposalStateExpired
+		return
+	}
+	p.State = ProposalStatePending
+}
+
+// ProposalState returns the current lifecycle state of proposalID, or "" if
+// not present in this session.
+func (s *Session) ProposalState(proposalID string) ProposalState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p, ok := s.proposals[proposalID]; ok {
+		return p.State
+	}
+	return ""
+}
+
+// MarkProposalSaved transitions a reserved proposal from saving -> saved
+// strictly after POST /api/v1/voice/memory succeeds with 201 Created.
 func (s *Session) MarkProposalSaved(proposalID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, ok := s.proposals[proposalID]
-	if !ok || p.State != ProposalStatePending {
+	if !ok || p.State != ProposalStateSaving {
 		return false
 	}
 	p.State = ProposalStateSaved
@@ -316,7 +367,7 @@ func (s *Session) MarkProposalSaved(proposalID string) bool {
 
 func (s *Session) supersedePendingProposalsLocked(newState ProposalState) {
 	for _, p := range s.proposals {
-		if p.State == ProposalStatePending {
+		if p.State == ProposalStatePending || p.State == ProposalStateSaving {
 			p.State = newState
 		}
 	}
@@ -482,7 +533,7 @@ func (s *Session) handleMemoryCardActionLocked(ctx context.Context, msg CardActi
 		if !s.memoryNegotiated {
 			return true, errors.New("memory capability is not negotiated")
 		}
-		if p, ok := s.proposals[msg.ProposalID]; ok && p.State == ProposalStatePending {
+		if p, ok := s.proposals[msg.ProposalID]; ok && (p.State == ProposalStatePending || p.State == ProposalStateSaving) {
 			p.State = ProposalStateCanceled
 		}
 		return true, nil

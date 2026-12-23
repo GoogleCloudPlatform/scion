@@ -84,6 +84,13 @@ type Adapter struct {
 
 	// synthSem bounds concurrent isolated delayed-reply synthesis connections.
 	synthSem chan struct{}
+
+	// memMu guards pending personal memory snapshot updates independently of
+	// turnMu so RefreshMemoryContext never blocks behind an in-flight provider
+	// turn and enforces monotonic version + paused-precedence ordering.
+	memMu       sync.Mutex
+	memorySnap  memory.Snapshot
+	memoryDirty bool
 }
 
 // NewAdapter validates cfg and constructs a Gemini Live turn-based adapter.
@@ -112,6 +119,7 @@ func NewAdapter(cfg Config) (*Adapter, error) {
 	return &Adapter{
 		cfg:             norm,
 		dialer:          dialer,
+		memorySnap:      norm.Memory.Clone(),
 		audioCache:      make(map[string][]byte),
 		missingAudio:    make(map[string]error),
 		seenReceiptRefs: make(map[string]bool),
@@ -906,6 +914,7 @@ func (a *Adapter) ensureConnectedLocked(ctx context.Context) error {
 	if a.closed {
 		return errors.New("gemini live: adapter is closed")
 	}
+	a.applyPendingMemoryLocked()
 	if a.conn != nil {
 		return nil
 	}
@@ -953,13 +962,32 @@ func (a *Adapter) ensureConnectedLocked(ctx context.Context) error {
 	return nil
 }
 
-// RefreshMemoryContext updates the adapter's injected personal memory snapshot
-// and resets the upstream Gemini Live WebSocket connection so the next turn
-// reconnects with fresh system instructions and zero stale conversation state.
+// RefreshMemoryContext records an updated personal memory snapshot for the
+// next provider turn without acquiring turnMu or blocking on in-flight wire
+// I/O. Monotonic version ordering and paused precedence prevent out-of-order
+// refreshes from resurrecting stale memory.
 func (a *Adapter) RefreshMemoryContext(snap memory.Snapshot) {
-	a.turnMu.Lock()
-	defer a.turnMu.Unlock()
-	a.cfg.Memory = snap.Clone()
+	a.memMu.Lock()
+	defer a.memMu.Unlock()
+	if snap.Version < a.memorySnap.Version {
+		return
+	}
+	if snap.Version == a.memorySnap.Version && a.memorySnap.State == memory.StatePaused && snap.State != memory.StatePaused {
+		return
+	}
+	a.memorySnap = snap.Clone()
+	a.memoryDirty = true
+}
+
+func (a *Adapter) applyPendingMemoryLocked() {
+	a.memMu.Lock()
+	if !a.memoryDirty {
+		a.memMu.Unlock()
+		return
+	}
+	a.cfg.Memory = a.memorySnap.Clone()
+	a.memoryDirty = false
+	a.memMu.Unlock()
 	a.resetConnLocked()
 }
 

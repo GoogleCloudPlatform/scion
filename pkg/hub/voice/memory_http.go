@@ -70,14 +70,16 @@ const (
 )
 
 // ProposalVerifier is the injectable seam used by POST /api/v1/voice/memory to
-// verify voice-initiated proposals before assigning source_kind="voice_confirmed".
-// Verify checks whether the proposal is currently valid without consuming it;
-// MarkSaved consumes the proposal strictly after the entry is persisted (201),
-// so a 409 memory_limit_reached replacement retry with the same proposal_id
-// succeeds.
+// atomically reserve voice-initiated proposals before assigning
+// source_kind="voice_confirmed". BeginSave transitions pending -> saving so
+// concurrent requests with the same proposal_id cannot both commit; MarkSaved
+// finalizes saving -> saved strictly after 201 Created; ReleaseSave reverts
+// saving -> pending on retryable at-limit/replace failures (only if the
+// proposal was not canceled/superseded/paused/expired while saving).
 type ProposalVerifier interface {
-	Verify(ctx context.Context, req ProposalVerifyRequest) ProposalVerifyOutcome
+	BeginSave(ctx context.Context, req ProposalVerifyRequest) ProposalVerifyOutcome
 	MarkSaved(ctx context.Context, ownerUserID, proposalID string)
+	ReleaseSave(ctx context.Context, ownerUserID, proposalID string)
 }
 
 // MemoryAuditEvent carries strictly content-free structured audit metadata for
@@ -567,12 +569,14 @@ func (h *MemoryHandler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Proposal-bound Save seam: derive source_kind strictly on the Hub.
-	// Verify before persistence and MarkSaved strictly after 201 Created so
-	// 409 memory_limit_reached replacement retries with the same proposal_id
-	// remain valid.
+	// Atomically reserve pending -> saving via BeginSave before persistence;
+	// finalize saving -> saved via MarkSaved strictly after 201 Created, or
+	// ReleaseSave on retryable at-limit/replace errors so replacement retries
+	// with the same proposal_id remain valid.
 	proposalID := strings.TrimSpace(req.ProposalID)
 	sourceKind := voicememory.SourceKindWebManual
 	var verifiedProposalVerifier ProposalVerifier
+	var expectedMemVer *int64
 	if proposalID == "" {
 		if req.ProposalMemoryVersion != nil {
 			writeJSONError(w, http.StatusUnprocessableEntity, "invalid_memory_entry", "proposal_memory_version requires proposal_id")
@@ -597,7 +601,7 @@ func (h *MemoryHandler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusConflict, "proposal_invalidated", "This preview expired. Ask Voice to remember it again.")
 			return
 		}
-		outcome := verifier.Verify(r.Context(), ProposalVerifyRequest{
+		outcome := verifier.BeginSave(r.Context(), ProposalVerifyRequest{
 			OwnerUserID:           ownerUserID,
 			ProposalID:            proposalID,
 			ProposalMemoryVersion: req.ProposalMemoryVersion,
@@ -608,6 +612,8 @@ func (h *MemoryHandler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 		case ProposalValid:
 			sourceKind = voicememory.SourceKindVoiceConfirmed
 			verifiedProposalVerifier = verifier
+			v := st.MemoryVersion
+			expectedMemVer = &v
 		case ProposalPaused:
 			writeJSONError(w, http.StatusConflict, "memory_paused", "Memory is paused. Resume it in Profile -> Voice -> Memory to save new memories.")
 			return
@@ -618,22 +624,26 @@ func (h *MemoryHandler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	res, err := h.deps.Store().CreateVoiceMemoryEntry(r.Context(), voicememory.CreateInput{
-		OwnerUserID:     ownerUserID,
-		ProjectID:       projectID,
-		Kind:            kind,
-		NormalizedKey:   normKey,
-		DisplayText:     displayText,
-		NormalizedValue: normVal,
-		RefKind:         refKind,
-		RefID:           refID,
-		SourceKind:      sourceKind,
-		Pinned:          req.Pinned,
-		ExpiresAt:       expiresAt,
-		ReplaceEntryID:  replaceEntryID,
-		ReplaceRevision: req.ReplaceRevision,
-		Actor:           h.deps.AuditActor(r, ownerUserID),
+		OwnerUserID:           ownerUserID,
+		ProjectID:             projectID,
+		Kind:                  kind,
+		NormalizedKey:         normKey,
+		DisplayText:           displayText,
+		NormalizedValue:       normVal,
+		RefKind:               refKind,
+		RefID:                 refID,
+		SourceKind:            sourceKind,
+		Pinned:                req.Pinned,
+		ExpiresAt:             expiresAt,
+		ReplaceEntryID:        replaceEntryID,
+		ReplaceRevision:       req.ReplaceRevision,
+		ExpectedMemoryVersion: expectedMemVer,
+		Actor:                 h.deps.AuditActor(r, ownerUserID),
 	}, now)
 	if err != nil {
+		if verifiedProposalVerifier != nil && proposalID != "" && isRetryableProposalCreateError(err) {
+			verifiedProposalVerifier.ReleaseSave(r.Context(), ownerUserID, proposalID)
+		}
 		h.writeCreateError(w, r, err)
 		return
 	}
@@ -659,7 +669,24 @@ func (h *MemoryHandler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func isRetryableProposalCreateError(err error) bool {
+	var limitErr *voicememory.MemoryLimitReachedError
+	if errors.As(err, &limitErr) {
+		return true
+	}
+	var conflictErr *voicememory.VersionConflictError
+	if errors.As(err, &conflictErr) {
+		return true
+	}
+	var notFoundErr *voicememory.ReplaceTargetNotFoundError
+	return errors.As(err, &notFoundErr)
+}
+
 func (h *MemoryHandler) writeCreateError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, voicememory.ErrProposalInvalidated) {
+		writeJSONError(w, http.StatusConflict, "proposal_invalidated", "This preview expired. Ask Voice to remember it again.")
+		return
+	}
 	var limitErr *voicememory.MemoryLimitReachedError
 	if errors.As(err, &limitErr) {
 		writeMemoryErrorWithExtra(w, http.StatusConflict, "memory_limit_reached",

@@ -1618,6 +1618,14 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		}); err != nil {
 			discardLocalSpeech(provider, reqID)
 			if errors.Is(err, errPlaybackSuperseded) {
+				if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+					if s.inFlightReceiptRequest == reqID {
+						s.inFlightReceiptRequest = ""
+					}
+					s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_superseded_receipt_caption")
+					s.mu.Unlock()
+					return nil
+				}
 				// Speech was pre-empted (for example by new user input) while
 				// synthesizing: keep the outcome visible as text.
 				if s.inFlightReceiptRequest == reqID {
@@ -1668,6 +1676,11 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		}); err != nil {
 			discardLocalSpeech(provider, in.UtteranceID)
 			if errors.Is(err, errPlaybackSuperseded) {
+				if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+					s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_superseded_direct_caption")
+					s.mu.Unlock()
+					return nil
+				}
 				s.emitTextReceiptWithOutcomeLocked("", in.UtteranceID, direct.Text, direct.Kind)
 				s.mu.Unlock()
 				return nil

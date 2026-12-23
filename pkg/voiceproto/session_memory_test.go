@@ -27,6 +27,7 @@ import (
 type memoryTestProvider struct {
 	mu         sync.Mutex
 	planFn     func(ctx context.Context, req UtteranceRequest) (ProviderPlan, error)
+	synthFn    func(ctx context.Context, refID string, text string, format AudioFormat, frameCount int) ([][]byte, error)
 	refreshed  []memory.MemorySnapshot
 	synthCalls int
 }
@@ -42,10 +43,14 @@ func (p *memoryTestProvider) RespondToReceipt(_ context.Context, _ string, _ Too
 	return SpokenResponse{Text: "Okay, I sent that.", FrameCount: 2}, nil
 }
 
-func (p *memoryTestProvider) SynthesizeSpeech(_ context.Context, _ string, _ string, format AudioFormat, frameCount int) ([][]byte, error) {
+func (p *memoryTestProvider) SynthesizeSpeech(ctx context.Context, refID string, text string, format AudioFormat, frameCount int) ([][]byte, error) {
 	p.mu.Lock()
 	p.synthCalls++
+	fn := p.synthFn
 	p.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, refID, text, format, frameCount)
+	}
 	if frameCount <= 0 {
 		frameCount = 2
 	}
@@ -202,7 +207,7 @@ func TestSessionMemory_ProposeMemoryLifecycleAndMutualExclusion(t *testing.T) {
 		}
 	}
 
-	// 3. Valid proposal emits memory.proposal; VerifyProposal -> Valid; Cancel -> Invalidated.
+	// 3. Valid proposal emits memory.proposal; BeginProposalSave -> Valid; ReleaseSave -> pending; Cancel -> Invalidated.
 	nextPlan = ProviderPlan{
 		ProposeMemoryCall: &memory.ProposeMemoryCall{Kind: "alias", Key: "release team", Value: "Atlas", DisplayText: "By release team I mean Atlas"},
 	}
@@ -222,11 +227,17 @@ func TestSessionMemory_ProposeMemoryLifecycleAndMutualExclusion(t *testing.T) {
 		t.Fatalf("expected memory.proposal in outbound messages, got %#v", items)
 	}
 	v2 := int64(2)
-	if got := sess.VerifyProposal(prop1.ProposalID, &v2, 2, false); got != ProposalCheckValid {
-		t.Fatalf("VerifyProposal = %v, want ProposalCheckValid", got)
+	if got := sess.BeginProposalSave(prop1.ProposalID, &v2, 2, false); got != ProposalCheckValid {
+		t.Fatalf("BeginProposalSave = %v, want ProposalCheckValid", got)
 	}
+	// Second concurrent BeginProposalSave while saving -> ProposalCheckInvalidated.
+	if got := sess.BeginProposalSave(prop1.ProposalID, &v2, 2, false); got != ProposalCheckInvalidated {
+		t.Fatalf("concurrent BeginProposalSave while saving = %v, want ProposalCheckInvalidated", got)
+	}
+	// ReleaseProposalSave reverts saving -> pending.
+	sess.ReleaseProposalSave(prop1.ProposalID)
 
-	// Cancel via card.action -> VerifyProposal becomes ProposalCheckInvalidated.
+	// Cancel via card.action -> BeginProposalSave becomes ProposalCheckInvalidated.
 	if err := sess.HandleCardAction(ctx, CardActionMessage{
 		V:          ProtocolVersion,
 		Type:       TypeCardAction,
@@ -236,11 +247,11 @@ func TestSessionMemory_ProposeMemoryLifecycleAndMutualExclusion(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("HandleCardAction cancel_memory: %v", err)
 	}
-	if got := sess.VerifyProposal(prop1.ProposalID, &v2, 2, false); got != ProposalCheckInvalidated {
-		t.Fatalf("VerifyProposal after cancel = %v, want ProposalCheckInvalidated", got)
+	if got := sess.BeginProposalSave(prop1.ProposalID, &v2, 2, false); got != ProposalCheckInvalidated {
+		t.Fatalf("BeginProposalSave after cancel = %v, want ProposalCheckInvalidated", got)
 	}
 
-	// 4. Second proposal saved via MarkProposalSaved cannot be reused.
+	// 4. Second proposal reserved via BeginProposalSave and saved via MarkProposalSaved cannot be reused.
 	if err := runTurn("utt_valid2"); err != nil {
 		t.Fatalf("runTurn valid2: %v", err)
 	}
@@ -254,11 +265,14 @@ func TestSessionMemory_ProposeMemoryLifecycleAndMutualExclusion(t *testing.T) {
 	if prop2.ProposalID == "" {
 		t.Fatal("expected second memory.proposal")
 	}
+	if got := sess.BeginProposalSave(prop2.ProposalID, &v2, 2, false); got != ProposalCheckValid {
+		t.Fatalf("BeginProposalSave prop2 = %v, want ProposalCheckValid", got)
+	}
 	if !sess.MarkProposalSaved(prop2.ProposalID) {
 		t.Fatal("expected MarkProposalSaved to return true")
 	}
-	if got := sess.VerifyProposal(prop2.ProposalID, &v2, 2, false); got != ProposalCheckInvalidated {
-		t.Fatalf("VerifyProposal after MarkProposalSaved = %v, want ProposalCheckInvalidated", got)
+	if got := sess.BeginProposalSave(prop2.ProposalID, &v2, 2, false); got != ProposalCheckInvalidated {
+		t.Fatalf("BeginProposalSave after MarkProposalSaved = %v, want ProposalCheckInvalidated", got)
 	}
 
 	// 5. Third proposal expires after ProposalTTL.
@@ -273,8 +287,8 @@ func TestSessionMemory_ProposeMemoryLifecycleAndMutualExclusion(t *testing.T) {
 		}
 	}
 	now = now.Add(ProposalTTL + time.Second)
-	if got := sess.VerifyProposal(prop3.ProposalID, &v2, 2, false); got != ProposalCheckInvalidated {
-		t.Fatalf("VerifyProposal after TTL = %v, want ProposalCheckInvalidated", got)
+	if got := sess.BeginProposalSave(prop3.ProposalID, &v2, 2, false); got != ProposalCheckInvalidated {
+		t.Fatalf("BeginProposalSave after TTL = %v, want ProposalCheckInvalidated", got)
 	}
 }
 
@@ -466,5 +480,97 @@ func TestSessionMemory_MidFlightInvalidationDiscardsStaleAnswer(t *testing.T) {
 	}
 	if last, ok := prov.lastRefreshed(); !ok || last.Version != 4 || len(last.Entries) != 0 {
 		t.Fatalf("expected provider refreshed with version 4 empty snapshot, got %#v", last)
+	}
+}
+
+func TestSessionMemory_MidSynthInvalidationDropsStaleCaption(t *testing.T) {
+	ctx := context.Background()
+	synthEntered := make(chan struct{})
+	releaseSynth := make(chan struct{})
+	const staleText = "Stale forgotten memory answer that must never leak as a caption."
+
+	prov := &memoryTestProvider{
+		planFn: func(_ context.Context, _ UtteranceRequest) (ProviderPlan, error) {
+			return ProviderPlan{DirectReply: staleText}, nil
+		},
+		synthFn: func(_ context.Context, _ string, _ string, format AudioFormat, frameCount int) ([][]byte, error) {
+			close(synthEntered)
+			<-releaseSynth
+			frames := make([][]byte, frameCount)
+			for i := range frames {
+				frames[i] = make([]byte, format.BytesPerFrame())
+			}
+			return frames, nil
+		},
+	}
+
+	sess := NewSession(prov, nil, SessionConfig{SessionID: "vs_midsynth"})
+	sess.SetExtSubprotocol(true)
+	sess.SetMemoryAllowed(true)
+	sess.SetMemorySnapshot(memory.MemorySnapshot{
+		State:       memory.StateActive,
+		Version:     3,
+		LoadedCount: 1,
+		SavedCount:  1,
+		Entries: []memory.HydratedEntry{
+			{ID: "e-alias", Kind: "alias", Scope: "global", NormalizedKey: "release team", NormalizedValue: "Atlas", DisplayText: "Atlas"},
+		},
+	})
+	sess.BeginTransportConnect()
+	ready, err := sess.HandleHello(ctx, SessionHelloMessage{
+		V:            ProtocolVersion,
+		Type:         TypeSessionHello,
+		ClientKind:   ClientKindWeb,
+		Audio:        DefaultAudioFormat(),
+		Capabilities: []string{CapabilityMemory},
+	})
+	if err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	sess.DrainOutboundOrdered()
+
+	turnDone := make(chan error, 1)
+	go func() {
+		turnDone <- sess.RunCommittedTurn(ctx, &CommittedTurn{
+			Epoch:       ready.Epoch,
+			TurnID:      1,
+			UtteranceID: "utt_midsynth",
+			RequestID:   "req_midsynth",
+			AudioFormat: DefaultAudioFormat(),
+			AdmittedAt:  time.Now(),
+		}, nil)
+	}()
+
+	// Wait until SynthesizeSpeech is running with s.mu released.
+	<-synthEntered
+
+	// InvalidateMemory fires mid-SynthesizeSpeech: cancels turn + bumps outputFence,
+	// causing synthesizeVerifiedLocked to return errPlaybackSuperseded.
+	sess.InvalidateMemory(4, MemoryInvalidatedForgotten, []string{"e-alias"}, memory.MemorySnapshot{
+		State:   memory.StateEmpty,
+		Version: 4,
+	})
+	close(releaseSynth)
+	if err := <-turnDone; err != nil {
+		t.Fatalf("RunCommittedTurn: %v", err)
+	}
+
+	items := sess.DrainOutboundOrdered()
+	sawInvalidated := false
+	for _, it := range items {
+		if it.Frame != nil {
+			t.Fatal("stale mid-synth turn must emit zero audio frames")
+		}
+		switch m := it.Message.(type) {
+		case MemoryInvalidatedMessage:
+			sawInvalidated = true
+		case CaptionUpdateMessage:
+			if m.Text == staleText {
+				t.Fatalf("stale answer leaked as caption.update after memory.invalidated: %q", m.Text)
+			}
+		}
+	}
+	if !sawInvalidated {
+		t.Fatal("expected memory.invalidated message")
 	}
 }
