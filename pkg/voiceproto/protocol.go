@@ -641,6 +641,11 @@ const CapabilityAutoTurns = "auto_turns"
 // remainder offers.
 const CapabilityOfferStatusV1 = "offer_status_v1"
 
+// CapabilityDiagnosticsV1 is the additive session capability that opts a client
+// into content-free diagnostic correlation fields (support_ref, close_reason,
+// speech_failed_reason) on Hub control envelopes.
+const CapabilityDiagnosticsV1 = "diag_v1"
+
 // MaxHelloCapabilities and MaxCapabilityLen bound session.hello capabilities.
 const (
 	MaxHelloCapabilities = 8
@@ -711,6 +716,10 @@ type SessionReadyMessage struct {
 	// OfferStatusV1 is true only when the client requested the offer_status_v1
 	// capability for this session epoch.
 	OfferStatusV1 bool `json:"offer_status_v1,omitempty"`
+	// DiagV1 and SupportRef are additive diagnostic fields populated only when
+	// the client advertised diag_v1 in session.hello.capabilities.
+	DiagV1     bool   `json:"diag_v1,omitempty"`
+	SupportRef string `json:"support_ref,omitempty"`
 }
 
 func (m SessionReadyMessage) MessageType() MessageType { return TypeSessionReady }
@@ -725,6 +734,9 @@ func (m SessionReadyMessage) Validate() error {
 	}
 	if len(m.SessionID) > MaxIdentifierLen {
 		return fmt.Errorf("session_id exceeds max length %d", MaxIdentifierLen)
+	}
+	if len(m.SupportRef) > MaxIdentifierLen {
+		return fmt.Errorf("support_ref exceeds max length %d", MaxIdentifierLen)
 	}
 	if m.Epoch == 0 {
 		return errors.New("epoch must be >= 1")
@@ -1097,6 +1109,9 @@ type ReplyCardMessage struct {
 	ArrivalSeq       uint64            `json:"arrival_seq"`
 	PlaybackState    CardPlaybackState `json:"playback_state"`
 	HasRemainder     bool              `json:"has_remainder,omitempty"`
+	// SpeechFailedReason is an additive diagnostic enum populated only when
+	// PlaybackState is speech_failed and the client advertised diag_v1.
+	SpeechFailedReason string `json:"speech_failed_reason,omitempty"`
 }
 
 func (m ReplyCardMessage) MessageType() MessageType { return TypeReplyCard }
@@ -1117,6 +1132,9 @@ func (m ReplyCardMessage) Validate() error {
 	}
 	if len(m.ReplyToMessageID) > MaxIdentifierLen {
 		return fmt.Errorf("reply_to_message_id exceeds max length %d", MaxIdentifierLen)
+	}
+	if len(m.SpeechFailedReason) > MaxIdentifierLen {
+		return fmt.Errorf("speech_failed_reason exceeds max length %d", MaxIdentifierLen)
 	}
 	if m.Sender == "" {
 		return errors.New("sender is required")
@@ -1307,6 +1325,11 @@ type SessionErrorMessage struct {
 	// UtteranceID correlates turn-scoped errors to the client's utterance. It
 	// is emitted only on sessions that negotiated auto_turns.
 	UtteranceID string `json:"utterance_id,omitempty"`
+	// SupportRef, CloseReason, and SpeechFailedReason are additive diagnostic
+	// fields populated only when the client advertised diag_v1.
+	SupportRef         string `json:"support_ref,omitempty"`
+	CloseReason        string `json:"close_reason,omitempty"`
+	SpeechFailedReason string `json:"speech_failed_reason,omitempty"`
 }
 
 func (m SessionErrorMessage) MessageType() MessageType { return TypeSessionError }
@@ -1330,6 +1353,15 @@ func (m SessionErrorMessage) Validate() error {
 	}
 	if len(m.UtteranceID) > MaxIdentifierLen {
 		return fmt.Errorf("utterance_id exceeds max length %d", MaxIdentifierLen)
+	}
+	if len(m.SupportRef) > MaxIdentifierLen {
+		return fmt.Errorf("support_ref exceeds max length %d", MaxIdentifierLen)
+	}
+	if len(m.CloseReason) > MaxIdentifierLen {
+		return fmt.Errorf("close_reason exceeds max length %d", MaxIdentifierLen)
+	}
+	if len(m.SpeechFailedReason) > MaxIdentifierLen {
+		return fmt.Errorf("speech_failed_reason exceeds max length %d", MaxIdentifierLen)
 	}
 	return nil
 }

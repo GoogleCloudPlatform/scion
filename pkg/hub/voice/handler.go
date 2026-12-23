@@ -100,21 +100,28 @@ func (h *Handler) logger() *slog.Logger {
 // strict same-origin, human-only principal admission, WebSocket upgrade &
 // subprotocol, and per-user concurrency limit) before upgrading to WebSocket.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	diag := newConnDiagTracker(h.logger(), h.cfg.Clock)
+	rejectHTTP := func(status int, code, msg string, reason CloseReason) {
+		w.Header().Set(VoiceRefHeader, diag.ConnRef())
+		writeJSONError(w, status, code, msg)
+		diag.LogHTTPRejected(DiagStageHTTPAdmit, status, reason)
+	}
+
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
-		writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "only GET is allowed on /api/v1/voice/ws")
+		rejectHTTP(http.StatusMethodNotAllowed, "method_not_allowed", "only GET is allowed on /api/v1/voice/ws", CloseReasonHTTPMethodNotAllowed)
 		return
 	}
 	if !h.deps.ExperimentEnabled() {
-		writeJSONError(w, http.StatusNotFound, "experiment_disabled", "voice mode is not enabled")
+		rejectHTTP(http.StatusNotFound, "experiment_disabled", "voice mode is not enabled", CloseReasonHTTPExperimentDisabled)
 		return
 	}
 	if r.URL.RawQuery != "" {
-		writeJSONError(w, http.StatusBadRequest, "invalid_request", "query parameters are not permitted on /api/v1/voice/ws")
+		rejectHTTP(http.StatusBadRequest, "invalid_request", "query parameters are not permitted on /api/v1/voice/ws", CloseReasonHTTPQueryRejected)
 		return
 	}
 	if !h.deps.CheckOrigin(r) {
-		writeJSONError(w, http.StatusForbidden, "origin_forbidden", "cross-origin or invalid origin WebSocket upgrade rejected")
+		rejectHTTP(http.StatusForbidden, "origin_forbidden", "cross-origin or invalid origin WebSocket upgrade rejected", CloseReasonHTTPOriginRejected)
 		return
 	}
 
@@ -132,33 +139,40 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if msg == "" {
 			msg = "voice endpoint access denied"
 		}
-		writeJSONError(w, status, code, msg)
+		reason := CloseReasonHTTPForbidden
+		if status == http.StatusUnauthorized {
+			reason = CloseReasonHTTPUnauthorized
+		}
+		rejectHTTP(status, code, msg, reason)
 		return
 	}
+	diag.SetUserID(admit.Snapshot.UserID)
 
 	if !websocket.IsWebSocketUpgrade(r) {
-		writeJSONError(w, http.StatusBadRequest, "invalid_request", "WebSocket upgrade required")
+		rejectHTTP(http.StatusBadRequest, "invalid_request", "WebSocket upgrade required", CloseReasonHTTPUpgradeRequired)
 		return
 	}
 	if protos := websocket.Subprotocols(r); len(protos) > 0 && !slices.Contains(protos, SubprotocolV1) && !slices.Contains(protos, SubprotocolV1Feed) && !slices.Contains(protos, SubprotocolV1FeedTimeZone) && !slices.Contains(protos, SubprotocolV1Recall) {
-		writeJSONError(w, http.StatusBadRequest, "unsupported_subprotocol", "Sec-WebSocket-Protocol must include scion.voice.v1")
+		rejectHTTP(http.StatusBadRequest, "unsupported_subprotocol", "Sec-WebSocket-Protocol must include scion.voice.v1", CloseReasonHTTPSubprotocolUnsupported)
 		return
 	}
 
 	if err := h.registry.AcquireConn(admit.Snapshot.UserID); err != nil {
-		writeJSONError(w, http.StatusTooManyRequests, "rate_limited", "concurrent voice connection limit exceeded")
+		rejectHTTP(http.StatusTooManyRequests, "rate_limited", "concurrent voice connection limit exceeded", CloseReasonHTTPConcurrencyLimit)
 		return
 	}
 	defer h.registry.ReleaseConn(admit.Snapshot.UserID)
 
-	conn, err := h.upgraderFor().Upgrade(w, r, nil)
+	diag.SetStage(DiagStageWSUpgrade)
+	conn, err := h.upgraderFor().Upgrade(w, r, http.Header{VoiceRefHeader: {diag.ConnRef()}})
 	if err != nil {
 		// Upgrader already wrote the HTTP error response.
+		diag.LogHTTPRejected(DiagStageWSUpgrade, http.StatusBadRequest, CloseReasonHTTPUpgradeFailed)
 		return
 	}
 	conn.SetReadLimit(h.cfg.MaxWSReadBytes)
 
-	h.serveConn(r.Context(), conn, admit.Snapshot)
+	h.serveConn(r.Context(), conn, admit.Snapshot, diag)
 }
 
 func (h *Handler) buildSession(
@@ -298,9 +312,15 @@ func (h *Handler) isSimulatorMode() bool {
 	return sel.Mode == ProviderModeSimulator || (sel.Mode == ProviderModeUnconfigured && h.cfg.SessionFactory != nil)
 }
 
-func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap AuthSnapshot) {
+func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap AuthSnapshot, diag *connDiagTracker) {
 	connCtx, cancelConn := context.WithCancel(reqCtx)
 	defer cancelConn()
+	if diag == nil {
+		diag = newConnDiagTracker(h.logger(), h.cfg.Clock)
+		diag.SetUserID(snap.UserID)
+	}
+	diag.SetSubprotocol(conn.Subprotocol())
+	defer diag.LogClose()
 
 	var writeMu sync.Mutex
 	var flushMu sync.Mutex
@@ -344,33 +364,39 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		})
 	}
 
-	closeWithError := func(epoch uint64, errCode voiceproto.ErrorCode, msg string, wsCode int) {
+	closeWithReason := func(epoch uint64, stage DiagStage, errCode voiceproto.ErrorCode, msg string, wsCode int, reason CloseReason) {
+		diag.RecordClose(stage, wsCode, reason, InitiatingSideServer, true, false)
 		if !closedByServer.Load() {
-			_ = writeText(voiceproto.SessionErrorMessage{
+			errMsg := voiceproto.SessionErrorMessage{
 				V:           voiceproto.ProtocolVersion,
 				Type:        voiceproto.TypeSessionError,
 				Epoch:       epoch,
 				Code:        errCode,
 				Message:     msg,
 				Recoverable: false,
-			})
+			}
+			if diag.DiagV1() {
+				errMsg.SupportRef = diag.ConnRef()
+				errMsg.CloseReason = ExternalCloseReason(reason)
+			}
+			_ = writeText(errMsg)
 		}
 		sendClose(wsCode, string(errCode))
 	}
 
-	closeForStanding := func(epoch uint64, res StandingResult) {
+	closeForStanding := func(epoch uint64, stage DiagStage, res StandingResult) {
 		evictOnExit.Store(true)
 		switch res {
 		case StandingExperimentDisabled:
-			closeWithError(epoch, voiceproto.ErrCodeExperimentDisabled, "voice mode disabled", WSCloseExperimentOff)
+			closeWithReason(epoch, stage, voiceproto.ErrCodeExperimentDisabled, "voice mode disabled", WSCloseExperimentOff, CloseReasonExperimentDisabled)
 		case StandingForbidden:
-			closeWithError(epoch, voiceproto.ErrCodeForbidden, "account access revoked", WSCloseForbidden)
+			closeWithReason(epoch, stage, voiceproto.ErrCodeForbidden, "account access revoked", WSCloseForbidden, CloseReasonForbidden)
 		case StandingTokenExpired:
-			closeWithError(epoch, voiceproto.ErrCodeUnauthorized, "session token expired", WSCloseUnauthorized)
+			closeWithReason(epoch, stage, voiceproto.ErrCodeUnauthorized, "session token expired", WSCloseUnauthorized, CloseReasonExpired)
 		case StandingRevoked:
-			closeWithError(epoch, voiceproto.ErrCodeUnauthorized, "session revoked", WSCloseUnauthorized)
+			closeWithReason(epoch, stage, voiceproto.ErrCodeUnauthorized, "session revoked", WSCloseUnauthorized, CloseReasonRevoked)
 		default:
-			closeWithError(epoch, voiceproto.ErrCodeUnauthorized, "standing verification failed", WSCloseUnauthorized)
+			closeWithReason(epoch, stage, voiceproto.ErrCodeUnauthorized, "standing verification failed", WSCloseUnauthorized, CloseReasonVerificationUnavailable)
 		}
 		cancelConn()
 	}
@@ -400,6 +426,19 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				continue
 			}
 			m := it.Message
+			if diag.DiagV1() {
+				switch typed := m.(type) {
+				case voiceproto.SessionReadyMessage:
+					typed.DiagV1 = true
+					typed.SupportRef = diag.ConnRef()
+					m = typed
+				case voiceproto.SessionErrorMessage:
+					if typed.SupportRef == "" {
+						typed.SupportRef = diag.ConnRef()
+					}
+					m = typed
+				}
+			}
 			if err := writeText(m); err != nil {
 				return err
 			}
@@ -416,50 +455,60 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	}
 
 	// Step 1: First message MUST be session.hello within HelloTimeout.
+	diag.SetStage(DiagStageWSHelloRead)
 	_ = conn.SetReadDeadline(time.Now().Add(h.cfg.HelloTimeout))
 	msgType, rawHello, err := conn.ReadMessage()
 	if err != nil {
 		if errors.Is(err, websocket.ErrReadLimit) {
+			diag.RecordClose(DiagStageWSHelloRead, websocket.CloseMessageTooBig, CloseReasonMessageTooBig, InitiatingSideServer, true, false)
 			sendClose(websocket.CloseMessageTooBig, "message_too_big")
 			return
 		}
 		var netErr net.Error
 		if errors.As(err, &netErr) && netErr.Timeout() {
+			diag.RecordClose(DiagStageWSHelloRead, websocket.CloseNormalClosure, CloseReasonHelloTimeout, InitiatingSideServer, true, false)
 			sendClose(websocket.CloseNormalClosure, "hello_timeout")
 			return
 		}
+		wsCode, reason, side := classifyReadClose(err)
+		diag.RecordClose(DiagStageWSHelloRead, wsCode, reason, side, false, false)
 		_ = conn.Close()
 		return
 	}
+	diag.SetStage(DiagStageWSHelloValidate)
 	if msgType != websocket.TextMessage {
-		closeWithError(0, voiceproto.ErrCodeInvalidMessage, "first message must be session.hello text frame", websocket.CloseProtocolError)
+		closeWithReason(0, DiagStageWSHelloValidate, voiceproto.ErrCodeInvalidMessage, "first message must be session.hello text frame", websocket.CloseProtocolError, CloseReasonProtocolError)
 		return
 	}
 	decodedHello, err := voiceproto.UnmarshalMessage(rawHello)
 	if err != nil {
-		closeWithError(0, voiceproto.ErrCodeInvalidMessage, "invalid session.hello message", websocket.CloseProtocolError)
+		closeWithReason(0, DiagStageWSHelloValidate, voiceproto.ErrCodeInvalidMessage, "invalid session.hello message", websocket.CloseProtocolError, CloseReasonProtocolError)
 		return
 	}
 	helloMsg, ok := decodedHello.(voiceproto.SessionHelloMessage)
 	if !ok {
-		closeWithError(0, voiceproto.ErrCodeInvalidMessage, "first message must be session.hello", websocket.CloseProtocolError)
+		closeWithReason(0, DiagStageWSHelloValidate, voiceproto.ErrCodeInvalidMessage, "first message must be session.hello", websocket.CloseProtocolError, CloseReasonProtocolError)
 		return
 	}
+	diag.SetHello(string(helloMsg.ClientKind), helloMsg.HasCapability(voiceproto.CapabilityDiagnosticsV1))
 
 	// Synchronous standing + experiment recheck before session.hello.
+	diag.SetStage(DiagStageWSStandingCheck)
 	if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
-		closeForStanding(0, res)
+		closeForStanding(0, DiagStageWSStandingCheck, res)
 		return
 	}
 
 	recallNegotiated := conn.Subprotocol() == SubprotocolV1Recall && h.recallGrantable()
 	timeZoneNegotiated := conn.Subprotocol() == SubprotocolV1FeedTimeZone || recallNegotiated
 	if helloMsg.TimeZone != "" && !timeZoneNegotiated {
-		closeWithError(0, voiceproto.ErrCodeInvalidMessage, "invalid session.hello message", websocket.CloseProtocolError)
+		diag.SetStage(DiagStageWSHelloValidate)
+		closeWithReason(0, DiagStageWSHelloValidate, voiceproto.ErrCodeInvalidMessage, "invalid session.hello message", websocket.CloseProtocolError, CloseReasonProtocolError)
 		return
 	}
 	feedCorrelation := conn.Subprotocol() == SubprotocolV1Feed || timeZoneNegotiated
 
+	diag.SetStage(DiagStageWSSessionAttach)
 	handle := newConnHandle()
 	rec, prevSupersede, err := h.registry.AttachOrCreate(
 		snap.UserID,
@@ -482,16 +531,18 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	)
 	if err != nil {
 		if errors.Is(err, ErrSessionNotFound) {
-			closeWithError(0, voiceproto.ErrCodeSessionNotFound, "session not found", websocket.ClosePolicyViolation)
+			closeWithReason(0, DiagStageWSSessionAttach, voiceproto.ErrCodeSessionNotFound, "session not found", websocket.ClosePolicyViolation, CloseReasonResumeMissing)
 			return
 		}
 		if errors.Is(err, ErrProviderNotConfigured) {
-			closeWithError(0, voiceproto.ErrCodeProviderError, "voice provider is not configured", websocket.ClosePolicyViolation)
+			closeWithReason(0, DiagStageWSSessionAttach, voiceproto.ErrCodeProviderError, "voice provider is not configured", websocket.ClosePolicyViolation, CloseReasonProviderUnavailable)
 			return
 		}
-		closeWithError(0, voiceproto.ErrCodeInvalidMessage, "failed to attach session", websocket.CloseInternalServerErr)
+		closeWithReason(0, DiagStageWSSessionAttach, voiceproto.ErrCodeInvalidMessage, "failed to attach session", websocket.CloseInternalServerErr, CloseReasonInternalError)
 		return
 	}
+	priorConnRef := rec.SwapConnRef(diag.ConnRef())
+	diag.SetSession(rec.SessionID, priorConnRef)
 	// Refresh the live AuthSnapshot on the SessionRecord so reconnects to an
 	// existing session_id propagate updated token expiry, session generation,
 	// and identity caveats into the per-session delegate dispatcher.
@@ -548,13 +599,16 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 
 	ready, err := rec.Session.HandleHello(connCtx, helloMsg)
 	if err != nil {
-		closeWithError(rec.Session.Epoch(), voiceproto.ErrCodeInvalidMessage, "failed to process session.hello", websocket.CloseProtocolError)
+		closeWithReason(rec.Session.Epoch(), DiagStageWSHelloValidate, voiceproto.ErrCodeInvalidMessage, "failed to process session.hello", websocket.CloseProtocolError, CloseReasonProtocolError)
 		return
 	}
 	flushReplyAcks(rec)
 	if err := flushOutbound(rec); err != nil {
+		wsCode, reason, side := classifyReadClose(err)
+		diag.RecordClose(DiagStageWSReadySent, wsCode, reason, side, false, false)
 		return
 	}
+	diag.LogReady(ready.Epoch, helloMsg.SessionID != "")
 
 	deliverResolvedReply := func(resolved ResolvedReply) {
 		rec.TrackReplyMeta(resolved.Incoming.MessageID, resolved.ReplyID, resolved.SenderAgentID)
@@ -587,7 +641,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		defer workerWG.Done()
 		execGate := func(ctx context.Context, t *voiceproto.CommittedTurn) error {
 			if res := h.deps.RecheckStanding(ctx, snap); res != StandingAllowed {
-				closeForStanding(t.Epoch, res)
+				closeForStanding(t.Epoch, DiagStageWSClosed, res)
 				return errTurnStandingDenied
 			}
 			if rec.Session.Epoch() != t.Epoch {
@@ -658,6 +712,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				_ = conn.Close()
 				return
 			case <-handle.supersedeCh:
+				diag.RecordClose(DiagStageWSClosed, websocket.CloseNormalClosure, CloseReasonSuperseded, InitiatingSideServer, true, false)
 				_ = writeText(voiceproto.SessionCloseMessage{
 					V:      voiceproto.ProtocolVersion,
 					Type:   voiceproto.TypeSessionClose,
@@ -682,7 +737,14 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				if errMsg == "" {
 					errMsg = "voice session closed due to hub configuration change"
 				}
-				closeWithError(rec.Session.Epoch(), errCode, errMsg, wsCode)
+				reason := CloseReasonConfigChanged
+				switch errCode {
+				case voiceproto.ErrCodeExperimentDisabled:
+					reason = CloseReasonExperimentDisabled
+				case voiceproto.ErrorCode("server_shutdown"):
+					reason = CloseReasonServerShutdown
+				}
+				closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, errCode, errMsg, wsCode, reason)
 				cancelConn()
 				return
 			case wake, ok := <-replyWakeCh:
@@ -691,7 +753,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					continue
 				}
 				if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
-					closeForStanding(rec.Session.Epoch(), res)
+					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
 					return
 				}
 				if resolved, allowed, err := h.deps.ResolvePendingReply(connCtx, snap, wake.ReplyID); err == nil && allowed && resolved != nil {
@@ -699,14 +761,16 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				}
 			case <-recheckTicker.C:
 				if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
-					closeForStanding(rec.Session.Epoch(), res)
+					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
 					return
 				}
 			case <-idleTicker.C:
 				if outcome := rec.Session.CheckIdleTimeoutOutcome(); outcome.TimedOut {
 					closeReason := string(voiceproto.CloseCodeIdleTimeout)
+					diagReason := CloseReasonIdleTimeout
 					if outcome.InterruptedInFlightTurn {
 						closeReason = voiceproto.CloseReasonIdleTimeoutInFlightTurn
+						diagReason = CloseReasonIdleTimeoutInFlightTurn
 						h.logger().Warn("voice session idle timeout interrupted in-flight turn",
 							"session_id", rec.SessionID,
 							"user_id", snap.UserID,
@@ -715,6 +779,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 							"interrupted_in_flight_turn", true,
 						)
 					}
+					diag.RecordClose(DiagStageWSClosed, websocket.CloseNormalClosure, diagReason, InitiatingSideServer, true, false)
 					_ = flushOutbound(rec)
 					sendClose(websocket.CloseNormalClosure, closeReason)
 					return
@@ -732,7 +797,11 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		mt, data, err := conn.ReadMessage()
 		if err != nil {
 			if errors.Is(err, websocket.ErrReadLimit) {
+				diag.RecordClose(DiagStageWSClosed, websocket.CloseMessageTooBig, CloseReasonMessageTooBig, InitiatingSideServer, true, false)
 				sendClose(websocket.CloseMessageTooBig, "message_too_big")
+			} else if !closedByServer.Load() {
+				wsCode, reason, side := classifyReadClose(err)
+				diag.RecordClose(DiagStageWSClosed, wsCode, reason, side, false, false)
 			}
 			return
 		}
@@ -741,42 +810,50 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		switch mt {
 		case websocket.BinaryMessage:
 			if !inputLimiter.Allow(now) {
-				closeWithError(rec.Session.Epoch(), voiceproto.ErrCodePolicyViolation, "input audio frame rate limit exceeded", websocket.ClosePolicyViolation)
+				closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodePolicyViolation, "input audio frame rate limit exceeded", websocket.ClosePolicyViolation, CloseReasonInputRateLimit)
 				return
 			}
 			frame, err := voiceproto.DecodeAudioFrame(data)
 			if err != nil {
-				closeWithError(rec.Session.Epoch(), voiceproto.ErrCodeInvalidMessage, "invalid binary audio frame", websocket.CloseProtocolError)
+				closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodeInvalidMessage, "invalid binary audio frame", websocket.CloseProtocolError, CloseReasonProtocolError)
 				return
 			}
 			if err := utterance.Add(now, int64(len(frame.Payload))); err != nil {
-				closeWithError(rec.Session.Epoch(), voiceproto.ErrCodePolicyViolation, err.Error(), websocket.ClosePolicyViolation)
+				reason := CloseReasonSizeLimit
+				if errors.Is(err, errUtteranceDurationExceeded) {
+					reason = CloseReasonDurationLimit
+				}
+				closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodePolicyViolation, err.Error(), websocket.ClosePolicyViolation, reason)
 				return
 			}
 			if err := rec.Session.HandleInputFrame(frame); err != nil {
 				_ = flushOutbound(rec)
-				closeWithError(rec.Session.Epoch(), voiceproto.ErrCodeInvalidMessage, "invalid input audio frame state", websocket.CloseProtocolError)
+				closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodeInvalidMessage, "invalid input audio frame state", websocket.CloseProtocolError, CloseReasonProtocolError)
 				return
 			}
 			if err := flushOutbound(rec); err != nil {
+				if !closedByServer.Load() {
+					wsCode, reason, side := classifyReadClose(err)
+					diag.RecordClose(DiagStageWSClosed, wsCode, reason, side, false, false)
+				}
 				return
 			}
 
 		case websocket.TextMessage:
 			if !controlLimiter.Allow(now) {
-				closeWithError(rec.Session.Epoch(), voiceproto.ErrCodePolicyViolation, "control message rate limit exceeded", websocket.ClosePolicyViolation)
+				closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodePolicyViolation, "control message rate limit exceeded", websocket.ClosePolicyViolation, CloseReasonControlRateLimit)
 				return
 			}
 			msg, err := voiceproto.UnmarshalMessage(data)
 			if err != nil {
-				closeWithError(rec.Session.Epoch(), voiceproto.ErrCodeInvalidMessage, "invalid control message", websocket.CloseProtocolError)
+				closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodeInvalidMessage, "invalid control message", websocket.CloseProtocolError, CloseReasonProtocolError)
 				return
 			}
 
 			switch m := msg.(type) {
 			case voiceproto.InputStartMessage:
 				if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
-					closeForStanding(rec.Session.Epoch(), res)
+					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
 					return
 				}
 				utterance.Start(now)
@@ -786,21 +863,21 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				}
 				if err := rec.Session.HandleInputStart(m, uuid.NewString(), prompt); err != nil {
 					_ = flushOutbound(rec)
-					closeWithError(rec.Session.Epoch(), voiceproto.ErrCodeInvalidMessage, "failed to start input", websocket.CloseProtocolError)
+					closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodeInvalidMessage, "failed to start input", websocket.CloseProtocolError, CloseReasonProtocolError)
 					return
 				}
 
 			case voiceproto.InputEndMessage:
 				if m.Disposition == voiceproto.InputDispositionCommit {
 					if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
-						closeForStanding(rec.Session.Epoch(), res)
+						closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
 						return
 					}
 					matchesActive := rec.Session.MatchesActiveInput(m.UtteranceID, m.StreamID)
 					if matchesActive {
 						if err := utterance.CheckDuration(now); err != nil {
 							utterance.Reset()
-							closeWithError(rec.Session.Epoch(), voiceproto.ErrCodePolicyViolation, err.Error(), websocket.ClosePolicyViolation)
+							closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodePolicyViolation, err.Error(), websocket.ClosePolicyViolation, CloseReasonDurationLimit)
 							return
 						}
 						utterance.Reset()
@@ -851,7 +928,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 
 			case voiceproto.CardActionMessage:
 				if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
-					closeForStanding(rec.Session.Epoch(), res)
+					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
 					return
 				}
 				if m.Action == voiceproto.CardActionSelected {
@@ -912,20 +989,25 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				_ = rec.Session.HandleClose(m)
 				_ = flushOutbound(rec)
 				cleanClose = true
+				diag.RecordClose(DiagStageWSClosed, websocket.CloseNormalClosure, CloseReasonClientClose, InitiatingSideClient, false, true)
 				sendClose(websocket.CloseNormalClosure, string(m.Code))
 				return
 
 			default:
-				closeWithError(rec.Session.Epoch(), voiceproto.ErrCodeInvalidMessage, "unexpected control message type", websocket.CloseProtocolError)
+				closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodeInvalidMessage, "unexpected control message type", websocket.CloseProtocolError, CloseReasonProtocolError)
 				return
 			}
 
 			if err := flushOutbound(rec); err != nil {
+				if !closedByServer.Load() {
+					wsCode, reason, side := classifyReadClose(err)
+					diag.RecordClose(DiagStageWSClosed, wsCode, reason, side, false, false)
+				}
 				return
 			}
 
 		default:
-			closeWithError(rec.Session.Epoch(), voiceproto.ErrCodeInvalidMessage, "unsupported WebSocket frame type", websocket.CloseProtocolError)
+			closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodeInvalidMessage, "unsupported WebSocket frame type", websocket.CloseProtocolError, CloseReasonProtocolError)
 			return
 		}
 	}

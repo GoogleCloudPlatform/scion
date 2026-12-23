@@ -186,3 +186,108 @@ func TestSessionListenerContextPrecedence(t *testing.T) {
 		t.Fatal("context must use the session clock")
 	}
 }
+
+func TestDiagnosticsV1OptionalFields(t *testing.T) {
+	if CapabilityDiagnosticsV1 != "diag_v1" || len(CapabilityDiagnosticsV1) > MaxCapabilityLen {
+		t.Fatalf("unexpected CapabilityDiagnosticsV1 = %q", CapabilityDiagnosticsV1)
+	}
+
+	// Unset optional fields must be omitted so strict legacy decoders never see them.
+	ready := SessionReadyMessage{
+		V:                  ProtocolVersion,
+		Type:               TypeSessionReady,
+		SessionID:          "vs_test",
+		Epoch:              1,
+		Audio:              DefaultAudioFormat(),
+		CreditWindowFrames: DefaultCreditWindowFrames,
+		IdleTimeoutMs:      DefaultIdleTimeoutMs,
+		Reconciled:         true,
+	}
+	raw, err := MarshalMessage(ready)
+	if err != nil {
+		t.Fatalf("MarshalMessage(ready): %v", err)
+	}
+	if strings.Contains(string(raw), "diag_v1") || strings.Contains(string(raw), "support_ref") {
+		t.Fatalf("unset diag_v1 fields leaked into JSON: %s", raw)
+	}
+
+	ready.DiagV1 = true
+	ready.SupportRef = "vref-23456789"
+	raw, err = MarshalMessage(ready)
+	if err != nil {
+		t.Fatalf("MarshalMessage(ready diag): %v", err)
+	}
+	gotReady, err := UnmarshalMessage(raw)
+	if err != nil {
+		t.Fatalf("UnmarshalMessage(ready diag): %v", err)
+	}
+	if got := gotReady.(SessionReadyMessage); !got.DiagV1 || got.SupportRef != "vref-23456789" {
+		t.Fatalf("round-trip ready = %+v", got)
+	}
+
+	// SessionErrorMessage optional diag fields.
+	se := SessionErrorMessage{
+		V:                  ProtocolVersion,
+		Type:               TypeSessionError,
+		Epoch:              1,
+		Code:               ErrCodePolicyViolation,
+		Message:            "limit exceeded",
+		SupportRef:         "vref-23456789",
+		CloseReason:        "size_limit",
+		SpeechFailedReason: "transcript_partial",
+	}
+	rawErr, err := MarshalMessage(se)
+	if err != nil {
+		t.Fatalf("MarshalMessage(error diag): %v", err)
+	}
+	gotErr, err := UnmarshalMessage(rawErr)
+	if err != nil {
+		t.Fatalf("UnmarshalMessage(error diag): %v", err)
+	}
+	if got := gotErr.(SessionErrorMessage); got.SupportRef != se.SupportRef || got.CloseReason != se.CloseReason || got.SpeechFailedReason != se.SpeechFailedReason {
+		t.Fatalf("round-trip error = %+v", got)
+	}
+
+	// ReplyCardMessage optional speech_failed_reason.
+	card := ReplyCardMessage{
+		V:                  ProtocolVersion,
+		Type:               TypeReplyCard,
+		Epoch:              1,
+		MessageID:          "msg-1",
+		Sender:             "build-agent",
+		Project:            "demo",
+		Summary:            "Done.",
+		ArrivalSeq:         1,
+		PlaybackState:      CardPlaybackSpeechFailed,
+		SpeechFailedReason: "transcript_partial",
+	}
+	rawCard, err := MarshalMessage(card)
+	if err != nil {
+		t.Fatalf("MarshalMessage(card diag): %v", err)
+	}
+	gotCard, err := UnmarshalMessage(rawCard)
+	if err != nil {
+		t.Fatalf("UnmarshalMessage(card diag): %v", err)
+	}
+	if got := gotCard.(ReplyCardMessage); got.SpeechFailedReason != "transcript_partial" {
+		t.Fatalf("round-trip card = %+v", got)
+	}
+
+	// Over-long fields rejected.
+	over := strings.Repeat("x", MaxIdentifierLen+1)
+	badReady := ready
+	badReady.SupportRef = over
+	if err := badReady.Validate(); err == nil {
+		t.Fatal("expected over-long support_ref to fail validation")
+	}
+	badErr := se
+	badErr.CloseReason = over
+	if err := badErr.Validate(); err == nil {
+		t.Fatal("expected over-long close_reason to fail validation")
+	}
+	badCard := card
+	badCard.SpeechFailedReason = over
+	if err := badCard.Validate(); err == nil {
+		t.Fatal("expected over-long speech_failed_reason to fail validation")
+	}
+}

@@ -117,6 +117,7 @@ type SessionRecord struct {
 	replyMetaMu        sync.Mutex
 	replyIDByMsgID     map[string]string
 	senderAgentByMsgID map[string]string
+	lastConnRef        string
 }
 
 // SetAuthSnapshot updates the live AuthSnapshot observed by the session's
@@ -162,6 +163,17 @@ func (r *SessionRecord) ReplyMeta(messageID string) (replyID string, senderAgent
 	rid, hasRID := r.replyIDByMsgID[messageID]
 	sid, hasSID := r.senderAgentByMsgID[messageID]
 	return rid, sid, hasRID || hasSID
+}
+
+// SwapConnRef records the current connection's opaque diagnostic reference on
+// the session and returns the previous connection's reference (empty on the
+// initial attach).
+func (r *SessionRecord) SwapConnRef(connRef string) string {
+	r.replyMetaMu.Lock()
+	defer r.replyMetaMu.Unlock()
+	prior := r.lastConnRef
+	r.lastConnRef = connRef
+	return prior
 }
 
 // SessionRegistry tracks per-user active WebSocket connections, per-user
