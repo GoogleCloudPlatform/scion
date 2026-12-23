@@ -1418,6 +1418,14 @@ func (s *Session) DeliverDelayedReply(ctx context.Context, reply IncomingReply) 
 	// Case 1: Present + quiet + connected (foreground or background) -> 1 card,
 	// 1 cue, 1 attributed summary without requiring a new user turn or tool call.
 	s.emitReplyCardLocked(rec)
+	// Flush the card to the transport before synthesis starts so a slow or
+	// stalled synthesis never delays the written card. The hook runs with s.mu
+	// released; playReplyWithCueLocked re-checks audio eligibility afterwards.
+	if notify := s.onOutboundReady; notify != nil {
+		s.mu.Unlock()
+		notify()
+		s.mu.Lock()
+	}
 	s.playReplyWithCueLocked(ctx, rec, "arrival_cue_"+reply.MessageID)
 	return nil
 }
