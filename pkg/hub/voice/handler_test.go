@@ -180,6 +180,10 @@ func (d *fakeDeps) AckPendingReply(_ context.Context, _ AuthSnapshot, _, _, _ st
 	return nil
 }
 
+func (d *fakeDeps) MarkRepliesRecapped(_ context.Context, _ AuthSnapshot, _ []string, _ string) error {
+	return nil
+}
+
 func (d *fakeDeps) RecallEnabled() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()

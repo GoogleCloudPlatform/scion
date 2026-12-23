@@ -42,7 +42,11 @@ type DelegatePendingReply struct {
 	PresentedAt *time.Time `json:"presented_at,omitempty"`
 	// AcknowledgedAt holds the value of the "acknowledged_at" field.
 	AcknowledgedAt *time.Time `json:"acknowledged_at,omitempty"`
-	selectValues   sql.SelectValues
+	// RecappedAt holds the value of the "recapped_at" field.
+	RecappedAt *time.Time `json:"recapped_at,omitempty"`
+	// RecapOutcome holds the value of the "recap_outcome" field.
+	RecapOutcome *string `json:"recap_outcome,omitempty"`
+	selectValues sql.SelectValues
 }
 
 // scanValues returns the types for scanning values from sql.Rows.
@@ -52,9 +56,9 @@ func (*DelegatePendingReply) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case delegatependingreply.FieldProjectID:
 			values[i] = &sql.NullScanner{S: new(uuid.UUID)}
-		case delegatependingreply.FieldSenderAgentSlug, delegatependingreply.FieldState, delegatependingreply.FieldAckReason:
+		case delegatependingreply.FieldSenderAgentSlug, delegatependingreply.FieldState, delegatependingreply.FieldAckReason, delegatependingreply.FieldRecapOutcome:
 			values[i] = new(sql.NullString)
-		case delegatependingreply.FieldCreatedAt, delegatependingreply.FieldPresentedAt, delegatependingreply.FieldAcknowledgedAt:
+		case delegatependingreply.FieldCreatedAt, delegatependingreply.FieldPresentedAt, delegatependingreply.FieldAcknowledgedAt, delegatependingreply.FieldRecappedAt:
 			values[i] = new(sql.NullTime)
 		case delegatependingreply.FieldID, delegatependingreply.FieldDelegateID, delegatependingreply.FieldOwnerUserID, delegatependingreply.FieldConversationID, delegatependingreply.FieldMessageID, delegatependingreply.FieldSenderAgentID:
 			values[i] = new(uuid.UUID)
@@ -155,6 +159,20 @@ func (_m *DelegatePendingReply) assignValues(columns []string, values []any) err
 				_m.AcknowledgedAt = new(time.Time)
 				*_m.AcknowledgedAt = value.Time
 			}
+		case delegatependingreply.FieldRecappedAt:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field recapped_at", values[i])
+			} else if value.Valid {
+				_m.RecappedAt = new(time.Time)
+				*_m.RecappedAt = value.Time
+			}
+		case delegatependingreply.FieldRecapOutcome:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field recap_outcome", values[i])
+			} else if value.Valid {
+				_m.RecapOutcome = new(string)
+				*_m.RecapOutcome = value.String
+			}
 		default:
 			_m.selectValues.Set(columns[i], values[i])
 		}
@@ -233,6 +251,16 @@ func (_m *DelegatePendingReply) String() string {
 	if v := _m.AcknowledgedAt; v != nil {
 		builder.WriteString("acknowledged_at=")
 		builder.WriteString(v.Format(time.ANSIC))
+	}
+	builder.WriteString(", ")
+	if v := _m.RecappedAt; v != nil {
+		builder.WriteString("recapped_at=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
+	builder.WriteString(", ")
+	if v := _m.RecapOutcome; v != nil {
+		builder.WriteString("recap_outcome=")
+		builder.WriteString(*v)
 	}
 	builder.WriteByte(')')
 	return builder.String()

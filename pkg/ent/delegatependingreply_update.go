@@ -143,6 +143,46 @@ func (_u *DelegatePendingReplyUpdate) ClearAcknowledgedAt() *DelegatePendingRepl
 	return _u
 }
 
+// SetRecappedAt sets the "recapped_at" field.
+func (_u *DelegatePendingReplyUpdate) SetRecappedAt(v time.Time) *DelegatePendingReplyUpdate {
+	_u.mutation.SetRecappedAt(v)
+	return _u
+}
+
+// SetNillableRecappedAt sets the "recapped_at" field if the given value is not nil.
+func (_u *DelegatePendingReplyUpdate) SetNillableRecappedAt(v *time.Time) *DelegatePendingReplyUpdate {
+	if v != nil {
+		_u.SetRecappedAt(*v)
+	}
+	return _u
+}
+
+// ClearRecappedAt clears the value of the "recapped_at" field.
+func (_u *DelegatePendingReplyUpdate) ClearRecappedAt() *DelegatePendingReplyUpdate {
+	_u.mutation.ClearRecappedAt()
+	return _u
+}
+
+// SetRecapOutcome sets the "recap_outcome" field.
+func (_u *DelegatePendingReplyUpdate) SetRecapOutcome(v string) *DelegatePendingReplyUpdate {
+	_u.mutation.SetRecapOutcome(v)
+	return _u
+}
+
+// SetNillableRecapOutcome sets the "recap_outcome" field if the given value is not nil.
+func (_u *DelegatePendingReplyUpdate) SetNillableRecapOutcome(v *string) *DelegatePendingReplyUpdate {
+	if v != nil {
+		_u.SetRecapOutcome(*v)
+	}
+	return _u
+}
+
+// ClearRecapOutcome clears the value of the "recap_outcome" field.
+func (_u *DelegatePendingReplyUpdate) ClearRecapOutcome() *DelegatePendingReplyUpdate {
+	_u.mutation.ClearRecapOutcome()
+	return _u
+}
+
 // Mutation returns the DelegatePendingReplyMutation object of the builder.
 func (_u *DelegatePendingReplyUpdate) Mutation() *DelegatePendingReplyMutation {
 	return _u.mutation
@@ -229,6 +269,18 @@ func (_u *DelegatePendingReplyUpdate) sqlSave(ctx context.Context) (_node int, e
 	}
 	if _u.mutation.AcknowledgedAtCleared() {
 		_spec.ClearField(delegatependingreply.FieldAcknowledgedAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.RecappedAt(); ok {
+		_spec.SetField(delegatependingreply.FieldRecappedAt, field.TypeTime, value)
+	}
+	if _u.mutation.RecappedAtCleared() {
+		_spec.ClearField(delegatependingreply.FieldRecappedAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.RecapOutcome(); ok {
+		_spec.SetField(delegatependingreply.FieldRecapOutcome, field.TypeString, value)
+	}
+	if _u.mutation.RecapOutcomeCleared() {
+		_spec.ClearField(delegatependingreply.FieldRecapOutcome, field.TypeString)
 	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
@@ -364,6 +416,46 @@ func (_u *DelegatePendingReplyUpdateOne) ClearAcknowledgedAt() *DelegatePendingR
 	return _u
 }
 
+// SetRecappedAt sets the "recapped_at" field.
+func (_u *DelegatePendingReplyUpdateOne) SetRecappedAt(v time.Time) *DelegatePendingReplyUpdateOne {
+	_u.mutation.SetRecappedAt(v)
+	return _u
+}
+
+// SetNillableRecappedAt sets the "recapped_at" field if the given value is not nil.
+func (_u *DelegatePendingReplyUpdateOne) SetNillableRecappedAt(v *time.Time) *DelegatePendingReplyUpdateOne {
+	if v != nil {
+		_u.SetRecappedAt(*v)
+	}
+	return _u
+}
+
+// ClearRecappedAt clears the value of the "recapped_at" field.
+func (_u *DelegatePendingReplyUpdateOne) ClearRecappedAt() *DelegatePendingReplyUpdateOne {
+	_u.mutation.ClearRecappedAt()
+	return _u
+}
+
+// SetRecapOutcome sets the "recap_outcome" field.
+func (_u *DelegatePendingReplyUpdateOne) SetRecapOutcome(v string) *DelegatePendingReplyUpdateOne {
+	_u.mutation.SetRecapOutcome(v)
+	return _u
+}
+
+// SetNillableRecapOutcome sets the "recap_outcome" field if the given value is not nil.
+func (_u *DelegatePendingReplyUpdateOne) SetNillableRecapOutcome(v *string) *DelegatePendingReplyUpdateOne {
+	if v != nil {
+		_u.SetRecapOutcome(*v)
+	}
+	return _u
+}
+
+// ClearRecapOutcome clears the value of the "recap_outcome" field.
+func (_u *DelegatePendingReplyUpdateOne) ClearRecapOutcome() *DelegatePendingReplyUpdateOne {
+	_u.mutation.ClearRecapOutcome()
+	return _u
+}
+
 // Mutation returns the DelegatePendingReplyMutation object of the builder.
 func (_u *DelegatePendingReplyUpdateOne) Mutation() *DelegatePendingReplyMutation {
 	return _u.mutation
@@ -480,6 +572,18 @@ func (_u *DelegatePendingReplyUpdateOne) sqlSave(ctx context.Context) (_node *De
 	}
 	if _u.mutation.AcknowledgedAtCleared() {
 		_spec.ClearField(delegatependingreply.FieldAcknowledgedAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.RecappedAt(); ok {
+		_spec.SetField(delegatependingreply.FieldRecappedAt, field.TypeTime, value)
+	}
+	if _u.mutation.RecappedAtCleared() {
+		_spec.ClearField(delegatependingreply.FieldRecappedAt, field.TypeTime)
+	}
+	if value, ok := _u.mutation.RecapOutcome(); ok {
+		_spec.SetField(delegatependingreply.FieldRecapOutcome, field.TypeString, value)
+	}
+	if _u.mutation.RecapOutcomeCleared() {
+		_spec.ClearField(delegatependingreply.FieldRecapOutcome, field.TypeString)
 	}
 	_node = &DelegatePendingReply{config: _u.config}
 	_spec.Assign = _node.assignValues

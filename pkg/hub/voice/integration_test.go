@@ -716,6 +716,25 @@ func (d *integratedHubDeps) AckPendingReply(ctx context.Context, snap AuthSnapsh
 	return nil
 }
 
+func (d *integratedHubDeps) MarkRepliesRecapped(ctx context.Context, snap AuthSnapshot, replyIDs []string, outcome string) error {
+	if len(replyIDs) == 0 {
+		return nil
+	}
+	owned := make([]string, 0, len(replyIDs))
+	for _, rid := range replyIDs {
+		rep, err := d.st.GetDelegatePendingReply(ctx, rid)
+		if err != nil || rep == nil || rep.OwnerUserID != snap.UserID {
+			continue
+		}
+		owned = append(owned, rep.ID)
+	}
+	if len(owned) == 0 {
+		return nil
+	}
+	_, err := d.st.MarkDelegateRepliesRecapped(ctx, owned, time.Now().UTC(), outcome)
+	return err
+}
+
 func seedIntEntity(t *testing.T, st store.Store, userID, projSlug, agentSlug string) (*store.User, *store.Project, *store.Agent) {
 	t.Helper()
 	ctx := context.Background()

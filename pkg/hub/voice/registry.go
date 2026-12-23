@@ -333,6 +333,7 @@ type SessionRegistry struct {
 	byUserID                   map[string][]*SessionRecord
 	activeConnsByUser          map[string]int
 	providerBucketsByUser      map[string]*tokenBucket
+	recapClaimByUser           map[string]string
 	providerTurnRatePerSec     float64
 	providerTurnBurst          float64
 	providerTurnSem            chan struct{}
@@ -350,6 +351,7 @@ func NewSessionRegistry(cfg Config) *SessionRegistry {
 		byUserID:                   make(map[string][]*SessionRecord),
 		activeConnsByUser:          make(map[string]int),
 		providerBucketsByUser:      make(map[string]*tokenBucket),
+		recapClaimByUser:           make(map[string]string),
 		providerTurnRatePerSec:     cfg.MaxProviderTurnsPerMinute / 60.0,
 		providerTurnBurst:          cfg.MaxProviderTurnsBurst,
 		providerTurnSem:            make(chan struct{}, cfg.MaxConcurrentProviderTurns),
@@ -394,6 +396,40 @@ func (r *SessionRegistry) ReleaseConn(userID string) {
 	} else {
 		r.activeConnsByUser[userID] = n - 1
 	}
+}
+
+// TryClaimRecap acquires an exclusive per-user grouped catch-up recap claim
+// for sessionID within this single Hub process so simultaneous tabs never
+// double-speak the same pending replies. Callers MUST hold the returned
+// release function through durable MarkDelegateRepliesRecapped completion (or
+// cancel/disconnect) and recheck persisted store state after acquiring.
+//
+// Single-Hub limitation (pre-ptone/scion#12550): this guard enforces exclusion
+// within one Hub replica only. Cross-replica multi-Hub exclusion requires
+// #12550's DB-backed ContinuityStore.VerifyLeaseInTx + voice_playback_attempts.
+func (r *SessionRegistry) TryClaimRecap(userID, sessionID string) (release func(), ok bool) {
+	if userID == "" || sessionID == "" {
+		return nil, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.recapClaimByUser == nil {
+		r.recapClaimByUser = make(map[string]string)
+	}
+	if existing, busy := r.recapClaimByUser[userID]; busy && existing != "" {
+		return nil, false
+	}
+	r.recapClaimByUser[userID] = sessionID
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			if r.recapClaimByUser[userID] == sessionID {
+				delete(r.recapClaimByUser, userID)
+			}
+		})
+	}, true
 }
 
 // AttachOrCreate attaches conn to an existing session owned by ownerUserID

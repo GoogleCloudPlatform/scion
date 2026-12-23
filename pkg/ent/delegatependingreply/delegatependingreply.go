@@ -39,6 +39,10 @@ const (
 	FieldPresentedAt = "presented_at"
 	// FieldAcknowledgedAt holds the string denoting the acknowledged_at field in the database.
 	FieldAcknowledgedAt = "acknowledged_at"
+	// FieldRecappedAt holds the string denoting the recapped_at field in the database.
+	FieldRecappedAt = "recapped_at"
+	// FieldRecapOutcome holds the string denoting the recap_outcome field in the database.
+	FieldRecapOutcome = "recap_outcome"
 	// Table holds the table name of the delegatependingreply in the database.
 	Table = "delegate_pending_replies"
 )
@@ -58,6 +62,8 @@ var Columns = []string{
 	FieldCreatedAt,
 	FieldPresentedAt,
 	FieldAcknowledgedAt,
+	FieldRecappedAt,
+	FieldRecapOutcome,
 }
 
 // ValidColumn reports if the column name is valid (part of the table columns).
@@ -173,4 +179,14 @@ func ByPresentedAt(opts ...sql.OrderTermOption) OrderOption {
 // ByAcknowledgedAt orders the results by the acknowledged_at field.
 func ByAcknowledgedAt(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldAcknowledgedAt, opts...).ToFunc()
+}
+
+// ByRecappedAt orders the results by the recapped_at field.
+func ByRecappedAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRecappedAt, opts...).ToFunc()
+}
+
+// ByRecapOutcome orders the results by the recap_outcome field.
+func ByRecapOutcome(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRecapOutcome, opts...).ToFunc()
 }

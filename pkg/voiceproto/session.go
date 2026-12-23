@@ -68,6 +68,13 @@ type IncomingReply struct {
 	Summary          string
 	Link             string
 	FrameCount       int
+	SenderAgentID    string
+	ProjectID        string
+	ParentVerified   bool
+	ParentLabel      string
+	CreatedAt        time.Time
+	Recapped         bool
+	RecapOutcome     string
 }
 
 // ReplyRecord tracks the durable state of a reply within the session.
@@ -82,6 +89,10 @@ type ReplyRecord struct {
 	AwaitExplicitSelection bool
 	Completed              bool
 	Dismissed              bool
+	IsBacklog              bool
+	Recapped               bool
+	RecapOutcome           string
+	RecapAttempted         bool
 }
 
 // DefaultMaxUtteranceBytes is the default in-memory PCM16 buffer cap per
@@ -236,6 +247,7 @@ type activePlaybackState struct {
 	GeneratedSent bool
 	FirstAudioLog bool
 	CaptionText   string
+	RecapID       string
 }
 
 type stopPlaybackOptions struct {
@@ -296,6 +308,7 @@ type Session struct {
 	autoTurns        bool
 	autoTurnsAllowed bool
 	offerStatusV1    bool
+	catchupRecapV1   bool
 	runnerActive     bool
 	runnerEpoch      uint64
 	runnerToken      uint64
@@ -368,6 +381,7 @@ type Session struct {
 	// outboundFrames: true marks a binary frame, false a control message.
 	outboundOrder        []bool
 	pendingReplyAcks     []ReplyAckEvent
+	pendingRecapAcks     []ReplyRecapAckEvent
 	timeline             []TimelineEvent
 	outboundHookID       uint64
 	onOutboundReady      func()
@@ -381,6 +395,12 @@ type Session struct {
 	replyDiagHookID      uint64
 	onReplyDiag          func(ReplyDiagEvent)
 	playbackStartCheck   func(PlaybackKind, []string) error
+
+	// Grouped catch-up recap hooks and active claim ownership.
+	accessChecker       func(ctx context.Context, senderAgentID string) bool
+	recapClaimer        func(ctx context.Context, messageIDs []string) ([]string, func(), bool)
+	activeRecapRelease  func()
+	activeRecapSynthIDs []string
 }
 
 // NewSession constructs a Hub voice session wired to a Provider and Dispatcher.
@@ -653,6 +673,14 @@ func (s *Session) Close() {
 	defer s.mu.Unlock()
 	s.cancelInFlightTurnLocked()
 	s.cancelInFlightSynthLocked()
+	s.releaseRecapClaimLocked()
+	for _, ev := range s.pendingRecapAcks {
+		if ev.Release != nil {
+			ev.Release()
+		}
+	}
+	s.pendingRecapAcks = nil
+	s.activeRecapSynthIDs = nil
 	s.clearActiveInputLocked()
 	s.clearTurnQueueLocked()
 	if s.activePlayback != nil {
@@ -729,6 +757,8 @@ func (s *Session) Disconnect() {
 	s.cancelInFlightTurnLocked()
 	s.cancelInFlightSynthLocked()
 	s.clearCardPlayLocked("disconnected")
+	s.releaseRecapClaimLocked()
+	s.activeRecapSynthIDs = nil
 	s.clearActiveInputLocked()
 	s.clearTurnQueueLocked()
 	if s.activePlayback != nil {
@@ -775,6 +805,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	s.offerStatusV1 = hello.HasCapability(CapabilityOfferStatusV1)
 	s.diagV1 = hello.HasCapability(CapabilityDiagnosticsV1)
 	s.playRetryV1 = hello.HasCapability(CapabilityPlayRetryV1)
+	s.catchupRecapV1 = hello.HasCapability(CapabilityCatchupRecapV1)
 	s.connected = true
 	s.reconciled = true
 	s.lastActivity = s.clock()
@@ -881,6 +912,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		AutoTurns:          s.autoTurns,
 		OfferStatusV1:      s.offerStatusV1,
 		PlayRetryV1:        s.playRetryV1,
+		CatchupRecapV1:     s.catchupRecapV1,
 	}
 	if err := s.emitMessageLocked(ready); err != nil {
 		return SessionReadyMessage{}, err
@@ -1677,6 +1709,35 @@ func (s *Session) HandleSessionCancel(msg SessionCancelMessage) error {
 		return fmt.Errorf("stale generation %d", msg.Generation)
 	}
 
+	if s.activePlayback.Kind == PlaybackKindCatchupRecap {
+		pb := s.activePlayback
+		recapID := pb.RecapID
+		msgIDs := slices.Clone(pb.MessageIDs)
+		captionText := pb.CaptionText
+		s.stopActivePlaybackLocked(stopPlaybackOptions{
+			emitCancel:     true,
+			cancelMessage:  msg.Reason,
+			timelineDetail: "recap_explicit_stop",
+			replyState:     CardPlaybackPending,
+			hasRemainder:   true,
+			emitCard:       true,
+		})
+		for _, mid := range msgIDs {
+			if rec, ok := s.replies[mid]; ok && !rec.Completed && !rec.Dismissed {
+				rec.Recapped = true
+				rec.RecapOutcome = RecapOutcomeStopped
+				rec.RecapAttempted = true
+			}
+		}
+		s.emitRecapStatusCaptionLocked(recapID, RecapStatusStopped, msgIDs, captionText, true)
+		s.pendingRecapAcks = append(s.pendingRecapAcks, ReplyRecapAckEvent{
+			MessageIDs: msgIDs,
+			Outcome:    RecapOutcomeStopped,
+			Release:    s.takeRecapClaimLocked(),
+		})
+		return nil
+	}
+
 	s.stopActivePlaybackLocked(stopPlaybackOptions{
 		emitCancel:     true,
 		cancelMessage:  msg.Reason,
@@ -1761,10 +1822,12 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 		finishedKind := pb.Kind
 		finishedMsgIDs := pb.MessageIDs
 		finishedLocalFallback := pb.LocalFallback
+		finishedRecapID := pb.RecapID
+		finishedCaptionText := pb.CaptionText
 		s.activePlayback = nil
 
 		// Only genuine completion of a reply's own playback consumes the reply card.
-		// Offer/cue/receipt streams reference replies without marking them heard.
+		// Offer/cue/receipt/catchup_recap streams reference replies without marking them heard.
 		if finishedKind == PlaybackKindReply {
 			for _, mid := range finishedMsgIDs {
 				if rec, ok := s.replies[mid]; ok {
@@ -1780,6 +1843,23 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 				}
 			}
 			s.pruneRetainedRepliesLocked()
+		} else if finishedKind == PlaybackKindCatchupRecap {
+			liveIDs := make([]string, 0, len(finishedMsgIDs))
+			for _, mid := range finishedMsgIDs {
+				if rec, ok := s.replies[mid]; ok && !rec.Completed && !rec.Dismissed {
+					rec.Recapped = true
+					rec.RecapOutcome = RecapOutcomeCompleted
+					rec.RecapAttempted = true
+					liveIDs = append(liveIDs, mid)
+					s.emitReplyCardLocked(rec)
+				}
+			}
+			s.emitRecapStatusCaptionLocked(finishedRecapID, RecapStatusCompleted, liveIDs, finishedCaptionText, false)
+			s.pendingRecapAcks = append(s.pendingRecapAcks, ReplyRecapAckEvent{
+				MessageIDs: liveIDs,
+				Outcome:    RecapOutcomeCompleted,
+				Release:    s.takeRecapClaimLocked(),
+			})
 		}
 
 		// Flush any deferred single return cue now that the output stream is free.
@@ -2007,6 +2087,20 @@ func (s *Session) stopActivePlaybackLocked(opts stopPlaybackOptions) {
 		})
 	}
 	s.recordTimelineLocked(TimelineStop, pb.Generation, firstID(pb.MessageIDs), pb.PlaybackID, opts.timelineDetail)
+	if pb.Kind == PlaybackKindCatchupRecap {
+		if opts.timelineDetail != "recap_item_dismissed" && opts.timelineDetail != "recap_access_revoked" {
+			for _, mid := range pb.MessageIDs {
+				if rec, ok := s.replies[mid]; ok && !rec.Completed && !rec.Dismissed {
+					rec.AwaitExplicitSelection = true
+					rec.RecapAttempted = true
+				}
+			}
+		}
+		if opts.timelineDetail != "recap_explicit_stop" && opts.timelineDetail != "recap_item_dismissed" && opts.timelineDetail != "recap_access_revoked" {
+			s.releaseRecapClaimLocked()
+			s.emitRecapStatusCaptionLocked(pb.RecapID, RecapStatusInterrupted, nil, "", true)
+		}
+	}
 	state := opts.replyState
 	if state == "" {
 		state = CardPlaybackPending
@@ -2601,7 +2695,13 @@ func (s *Session) maybeStartNextPendingReplyLocked(ctx context.Context) {
 		_ = s.emitCueLocked(ctx, "return_catchup_cue")
 	}
 	if rec := s.nextPlayableReplyLocked(); rec != nil {
-		s.playReplyWithCueLocked(ctx, rec, "queued_cue_"+rec.MessageID, "", false)
+		if !s.accessAllowedWithUnlockLocked(ctx, rec.SenderAgentID) {
+			rec.AwaitExplicitSelection = true
+			return
+		}
+		if !rec.Completed && !rec.Dismissed && s.canEmitAudioLocked() && s.activePlayback == nil && s.activeSynthID == 0 {
+			s.playReplyWithCueLocked(ctx, rec, "queued_cue_"+rec.MessageID, "", false)
+		}
 	}
 }
 
@@ -2854,6 +2954,10 @@ func (s *Session) emitReplyCardWithAttemptLocked(rec *ReplyRecord, attemptID str
 	if s.diagV1 && rec.PlaybackState == CardPlaybackSpeechFailed {
 		speechFailedReason = rec.SpeechFailedReason
 	}
+	var recapOutcome string
+	if s.catchupRecapV1 {
+		recapOutcome = rec.RecapOutcome
+	}
 	msg := ReplyCardMessage{
 		V:                  ProtocolVersion,
 		Type:               TypeReplyCard,
@@ -2868,6 +2972,7 @@ func (s *Session) emitReplyCardWithAttemptLocked(rec *ReplyRecord, attemptID str
 		PlaybackState:      rec.PlaybackState,
 		HasRemainder:       rec.HasRemainder,
 		SpeechFailedReason: speechFailedReason,
+		RecapOutcome:       recapOutcome,
 	}
 	if s.playRetryV1 && attemptID != "" {
 		msg.AttemptID = attemptID

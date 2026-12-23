@@ -30,13 +30,14 @@ const (
 	SynthesisPurposeDelayedReply  SynthesisPurpose = "delayed_reply"
 	SynthesisPurposeCue           SynthesisPurpose = "cue"
 	SynthesisPurposeOffer         SynthesisPurpose = "offer"
+	SynthesisPurposeCatchupRecap  SynthesisPurpose = "catchup_recap"
 )
 
 // IsFreshRemoteWork reports whether p positively identifies fresh remote speech
 // synthesis work rather than local-only receipt playback or cues.
 func (p SynthesisPurpose) IsFreshRemoteWork() bool {
 	switch p {
-	case SynthesisPurposeClarification, SynthesisPurposeDelayedReply, SynthesisPurposeOffer:
+	case SynthesisPurposeClarification, SynthesisPurposeDelayedReply, SynthesisPurposeOffer, SynthesisPurposeCatchupRecap:
 		return true
 	default:
 		return false

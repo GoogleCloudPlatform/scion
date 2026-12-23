@@ -26,10 +26,11 @@ import (
 var (
 	errProviderTurnRateLimited = errors.New("per-user voice provider turn rate limit exceeded")
 
-	_ voiceproto.Provider              = (*rateLimitedProvider)(nil)
-	_ voiceproto.LocalSpeechDiscarder  = (*rateLimitedProvider)(nil)
-	_ voiceproto.TranscriptSynthesizer = (*rateLimitedProvider)(nil)
-	_ voiceproto.RecallProvider        = (*rateLimitedProvider)(nil)
+	_ voiceproto.Provider                = (*rateLimitedProvider)(nil)
+	_ voiceproto.LocalSpeechDiscarder    = (*rateLimitedProvider)(nil)
+	_ voiceproto.TranscriptSynthesizer   = (*rateLimitedProvider)(nil)
+	_ voiceproto.CatchupRecapSynthesizer = (*rateLimitedProvider)(nil)
+	_ voiceproto.RecallProvider          = (*rateLimitedProvider)(nil)
 )
 
 // localSpeechTaker is an optional internal interface implemented by provider
@@ -104,6 +105,22 @@ func (p *rateLimitedProvider) SynthesizeSpeech(ctx context.Context, refID string
 // and local cache hits off the remote turn budget.
 func (p *rateLimitedProvider) SynthesizeSpeechWithTranscript(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, frameCount int) ([][]byte, string, error) {
 	return p.synthesizeSpeech(ctx, refID, text, format, frameCount, true)
+}
+
+// SynthesizeCatchupRecap implements voiceproto.CatchupRecapSynthesizer,
+// consuming one provider turn under the per-user turn limiter and Hub-wide
+// concurrency semaphore for the entire grouped recap rather than N turns.
+func (p *rateLimitedProvider) SynthesizeCatchupRecap(ctx context.Context, req voiceproto.CatchupRecapRequest, format voiceproto.AudioFormat) ([][]byte, string, error) {
+	synth, ok := p.inner.(voiceproto.CatchupRecapSynthesizer)
+	if !ok {
+		return nil, "", voiceproto.ErrSpeechUnavailable
+	}
+	release, err := p.acquireTurn(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	defer release()
+	return synth.SynthesizeCatchupRecap(ctx, req, format)
 }
 
 func (p *rateLimitedProvider) synthesizeSpeech(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, frameCount int, withTranscript bool) ([][]byte, string, error) {

@@ -6581,6 +6581,9 @@ const (
 	DelegateReplyAckReasonCompleted = "completed"
 	DelegateReplyAckReasonDismissed = "dismissed"
 
+	DelegateReplyRecapOutcomeCompleted = "completed"
+	DelegateReplyRecapOutcomeStopped   = "stopped"
+
 	// DefaultMaxDelegatePendingReplies bounds containerless pending reply
 	// queue depth per owner/delegate so a runaway agent cannot exhaust Hub
 	// storage or session buffers.
@@ -6624,6 +6627,8 @@ type DelegatePendingReply struct {
 	CreatedAt       time.Time  `json:"createdAt"`
 	PresentedAt     *time.Time `json:"presentedAt,omitempty"`
 	AcknowledgedAt  *time.Time `json:"acknowledgedAt,omitempty"`
+	RecappedAt      *time.Time `json:"recappedAt,omitempty"`
+	RecapOutcome    string     `json:"recapOutcome,omitempty"`
 }
 
 // PersonalDelegateStore persists user-owned personal delegates and their
@@ -6686,6 +6691,12 @@ type PersonalDelegateStore interface {
 	// acknowledged as completed; completed never overwrites dismissed; revoked
 	// rows are never overwritten and return ErrNotFound.
 	AckDelegateReply(ctx context.Context, replyID string, at time.Time, reason string) error
+
+	// MarkDelegateRepliesRecapped records recapped_at and recap_outcome
+	// ("completed" or "stopped") for active (pending or presented) rows whose
+	// recapped_at is still NULL. Never modifies state, ack_reason, acknowledged,
+	// or revoked rows; idempotent on retries.
+	MarkDelegateRepliesRecapped(ctx context.Context, replyIDs []string, at time.Time, outcome string) (int, error)
 
 	// PurgeDelegateRepliesByOwner deletes all pending/presented replies owned
 	// by ownerUserID (used on user suspension and deletion) and returns the

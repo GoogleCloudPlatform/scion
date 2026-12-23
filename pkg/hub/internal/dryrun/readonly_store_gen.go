@@ -4573,6 +4573,10 @@ func (r *ReadOnlyStore) MarkBrokerOffline(_ context.Context, _ string) error {
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) MarkDelegateRepliesRecapped(_ context.Context, _ []string, _ time.Time, _ string) (int, error) {
+	return 0, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) MarkDelegateReplyPresented(_ context.Context, _ string, _ time.Time) error {
 	return ErrReadOnly
 }

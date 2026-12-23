@@ -110,6 +110,16 @@ func AcknowledgedAt(v time.Time) predicate.DelegatePendingReply {
 	return predicate.DelegatePendingReply(sql.FieldEQ(FieldAcknowledgedAt, v))
 }
 
+// RecappedAt applies equality check predicate on the "recapped_at" field. It's identical to RecappedAtEQ.
+func RecappedAt(v time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldEQ(FieldRecappedAt, v))
+}
+
+// RecapOutcome applies equality check predicate on the "recap_outcome" field. It's identical to RecapOutcomeEQ.
+func RecapOutcome(v string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldEQ(FieldRecapOutcome, v))
+}
+
 // DelegateIDEQ applies the EQ predicate on the "delegate_id" field.
 func DelegateIDEQ(v uuid.UUID) predicate.DelegatePendingReply {
 	return predicate.DelegatePendingReply(sql.FieldEQ(FieldDelegateID, v))
@@ -668,6 +678,131 @@ func AcknowledgedAtIsNil() predicate.DelegatePendingReply {
 // AcknowledgedAtNotNil applies the NotNil predicate on the "acknowledged_at" field.
 func AcknowledgedAtNotNil() predicate.DelegatePendingReply {
 	return predicate.DelegatePendingReply(sql.FieldNotNull(FieldAcknowledgedAt))
+}
+
+// RecappedAtEQ applies the EQ predicate on the "recapped_at" field.
+func RecappedAtEQ(v time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldEQ(FieldRecappedAt, v))
+}
+
+// RecappedAtNEQ applies the NEQ predicate on the "recapped_at" field.
+func RecappedAtNEQ(v time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldNEQ(FieldRecappedAt, v))
+}
+
+// RecappedAtIn applies the In predicate on the "recapped_at" field.
+func RecappedAtIn(vs ...time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldIn(FieldRecappedAt, vs...))
+}
+
+// RecappedAtNotIn applies the NotIn predicate on the "recapped_at" field.
+func RecappedAtNotIn(vs ...time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldNotIn(FieldRecappedAt, vs...))
+}
+
+// RecappedAtGT applies the GT predicate on the "recapped_at" field.
+func RecappedAtGT(v time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldGT(FieldRecappedAt, v))
+}
+
+// RecappedAtGTE applies the GTE predicate on the "recapped_at" field.
+func RecappedAtGTE(v time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldGTE(FieldRecappedAt, v))
+}
+
+// RecappedAtLT applies the LT predicate on the "recapped_at" field.
+func RecappedAtLT(v time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldLT(FieldRecappedAt, v))
+}
+
+// RecappedAtLTE applies the LTE predicate on the "recapped_at" field.
+func RecappedAtLTE(v time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldLTE(FieldRecappedAt, v))
+}
+
+// RecappedAtIsNil applies the IsNil predicate on the "recapped_at" field.
+func RecappedAtIsNil() predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldIsNull(FieldRecappedAt))
+}
+
+// RecappedAtNotNil applies the NotNil predicate on the "recapped_at" field.
+func RecappedAtNotNil() predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldNotNull(FieldRecappedAt))
+}
+
+// RecapOutcomeEQ applies the EQ predicate on the "recap_outcome" field.
+func RecapOutcomeEQ(v string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldEQ(FieldRecapOutcome, v))
+}
+
+// RecapOutcomeNEQ applies the NEQ predicate on the "recap_outcome" field.
+func RecapOutcomeNEQ(v string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldNEQ(FieldRecapOutcome, v))
+}
+
+// RecapOutcomeIn applies the In predicate on the "recap_outcome" field.
+func RecapOutcomeIn(vs ...string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldIn(FieldRecapOutcome, vs...))
+}
+
+// RecapOutcomeNotIn applies the NotIn predicate on the "recap_outcome" field.
+func RecapOutcomeNotIn(vs ...string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldNotIn(FieldRecapOutcome, vs...))
+}
+
+// RecapOutcomeGT applies the GT predicate on the "recap_outcome" field.
+func RecapOutcomeGT(v string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldGT(FieldRecapOutcome, v))
+}
+
+// RecapOutcomeGTE applies the GTE predicate on the "recap_outcome" field.
+func RecapOutcomeGTE(v string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldGTE(FieldRecapOutcome, v))
+}
+
+// RecapOutcomeLT applies the LT predicate on the "recap_outcome" field.
+func RecapOutcomeLT(v string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldLT(FieldRecapOutcome, v))
+}
+
+// RecapOutcomeLTE applies the LTE predicate on the "recap_outcome" field.
+func RecapOutcomeLTE(v string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldLTE(FieldRecapOutcome, v))
+}
+
+// RecapOutcomeContains applies the Contains predicate on the "recap_outcome" field.
+func RecapOutcomeContains(v string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldContains(FieldRecapOutcome, v))
+}
+
+// RecapOutcomeHasPrefix applies the HasPrefix predicate on the "recap_outcome" field.
+func RecapOutcomeHasPrefix(v string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldHasPrefix(FieldRecapOutcome, v))
+}
+
+// RecapOutcomeHasSuffix applies the HasSuffix predicate on the "recap_outcome" field.
+func RecapOutcomeHasSuffix(v string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldHasSuffix(FieldRecapOutcome, v))
+}
+
+// RecapOutcomeIsNil applies the IsNil predicate on the "recap_outcome" field.
+func RecapOutcomeIsNil() predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldIsNull(FieldRecapOutcome))
+}
+
+// RecapOutcomeNotNil applies the NotNil predicate on the "recap_outcome" field.
+func RecapOutcomeNotNil() predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldNotNull(FieldRecapOutcome))
+}
+
+// RecapOutcomeEqualFold applies the EqualFold predicate on the "recap_outcome" field.
+func RecapOutcomeEqualFold(v string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldEqualFold(FieldRecapOutcome, v))
+}
+
+// RecapOutcomeContainsFold applies the ContainsFold predicate on the "recap_outcome" field.
+func RecapOutcomeContainsFold(v string) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldContainsFold(FieldRecapOutcome, v))
 }
 
 // And groups predicates with the AND operator between them.

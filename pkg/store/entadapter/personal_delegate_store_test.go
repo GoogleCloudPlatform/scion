@@ -438,3 +438,106 @@ func TestPersonalDelegateStore_AckReasonPrecedenceRacesAndCompletedList(t *testi
 	assert.Equal(t, rNewest.ID, capped[0].ID)
 	assert.Equal(t, rHigh.ID, capped[1].ID)
 }
+
+func TestPersonalDelegateStore_MarkDelegateRepliesRecapped(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	s := NewPersonalDelegateStore(client)
+
+	ownerID := uuid.NewString()
+	del, err := s.GetOrCreatePersonalDelegate(ctx, ownerID)
+	require.NoError(t, err)
+
+	base := time.Now().UTC().Truncate(time.Microsecond)
+	convID := uuid.NewString()
+	agentID := uuid.NewString()
+
+	enqueue := func(at time.Time) *store.DelegatePendingReply {
+		r := &store.DelegatePendingReply{
+			ID:              uuid.NewString(),
+			DelegateID:      del.ID,
+			OwnerUserID:     ownerID,
+			ConversationID:  convID,
+			MessageID:       uuid.NewString(),
+			SenderAgentID:   agentID,
+			SenderAgentSlug: "garden-planner",
+			CreatedAt:       at,
+		}
+		require.NoError(t, s.EnqueueDelegateReply(ctx, r, 100))
+		return r
+	}
+
+	rPending := enqueue(base.Add(-4 * time.Minute))
+	rPresented := enqueue(base.Add(-3 * time.Minute))
+	require.NoError(t, s.MarkDelegateReplyPresented(ctx, rPresented.ID, base.Add(-2*time.Minute)))
+	rStopped := enqueue(base.Add(-2 * time.Minute))
+	rAcked := enqueue(base.Add(-1 * time.Minute))
+	require.NoError(t, s.AckDelegateReply(ctx, rAcked.ID, base, store.DelegateReplyAckReasonCompleted))
+
+	// Invalid outcome rejected.
+	_, err = s.MarkDelegateRepliesRecapped(ctx, []string{rPending.ID}, base, "invalid")
+	assert.True(t, errors.Is(err, store.ErrInvalidInput))
+
+	// Empty list is a no-op.
+	n, err := s.MarkDelegateRepliesRecapped(ctx, nil, base, store.DelegateReplyRecapOutcomeCompleted)
+	require.NoError(t, err)
+	assert.Equal(t, 0, n)
+
+	// Mark pending + presented + already-acked: only active rows updated, state & ack_reason untouched.
+	recapTime := base.Add(10 * time.Second)
+	n, err = s.MarkDelegateRepliesRecapped(ctx, []string{rPending.ID, rPresented.ID, rAcked.ID, rPending.ID}, recapTime, store.DelegateReplyRecapOutcomeCompleted)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+
+	// Idempotent retry: recapped_at already set -> 0 rows updated, outcome preserved.
+	n, err = s.MarkDelegateRepliesRecapped(ctx, []string{rPending.ID, rPresented.ID}, recapTime.Add(time.Minute), store.DelegateReplyRecapOutcomeStopped)
+	require.NoError(t, err)
+	assert.Equal(t, 0, n)
+
+	// Explicit stopped outcome recorded separately.
+	n, err = s.MarkDelegateRepliesRecapped(ctx, []string{rStopped.ID}, recapTime, store.DelegateReplyRecapOutcomeStopped)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+
+	// ListDelegatePendingReplies still returns all 3 active rows with recapped_at & recap_outcome populated.
+	listed, err := s.ListDelegatePendingReplies(ctx, del.ID, 50)
+	require.NoError(t, err)
+	require.Len(t, listed, 3)
+
+	byID := make(map[string]store.DelegatePendingReply, len(listed))
+	for _, r := range listed {
+		byID[r.ID] = r
+	}
+	assert.Equal(t, store.DelegateReplyStatePending, byID[rPending.ID].State)
+	assert.Equal(t, "", byID[rPending.ID].AckReason)
+	require.NotNil(t, byID[rPending.ID].RecappedAt)
+	assert.Equal(t, store.DelegateReplyRecapOutcomeCompleted, byID[rPending.ID].RecapOutcome)
+
+	assert.Equal(t, store.DelegateReplyStatePresented, byID[rPresented.ID].State)
+	require.NotNil(t, byID[rPresented.ID].RecappedAt)
+	assert.Equal(t, store.DelegateReplyRecapOutcomeCompleted, byID[rPresented.ID].RecapOutcome)
+
+	assert.Equal(t, store.DelegateReplyStatePending, byID[rStopped.ID].State)
+	require.NotNil(t, byID[rStopped.ID].RecappedAt)
+	assert.Equal(t, store.DelegateReplyRecapOutcomeStopped, byID[rStopped.ID].RecapOutcome)
+
+	// MarkDelegateReplyPresented preserves recapped_at and recap_outcome.
+	require.NoError(t, s.MarkDelegateReplyPresented(ctx, rPending.ID, recapTime.Add(5*time.Second)))
+	gotPending, err := s.GetDelegatePendingReply(ctx, rPending.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.DelegateReplyStatePresented, gotPending.State)
+	require.NotNil(t, gotPending.RecappedAt)
+	assert.Equal(t, store.DelegateReplyRecapOutcomeCompleted, gotPending.RecapOutcome)
+
+	// Acknowledged row was not touched by MarkDelegateRepliesRecapped.
+	gotAcked, err := s.GetDelegatePendingReply(ctx, rAcked.ID)
+	require.NoError(t, err)
+	assert.Nil(t, gotAcked.RecappedAt)
+	assert.Equal(t, "", gotAcked.RecapOutcome)
+
+	// Recapped-only rows do NOT appear in ListDelegateCompletedReplies.
+	completed, err := s.ListDelegateCompletedReplies(ctx, del.ID, base.Add(-time.Hour), 30)
+	require.NoError(t, err)
+	require.Len(t, completed, 1)
+	assert.Equal(t, rAcked.ID, completed[0].ID)
+}

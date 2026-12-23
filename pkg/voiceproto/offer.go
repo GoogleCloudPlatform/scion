@@ -161,6 +161,11 @@ func (s *Session) drainOrOfferCatchupLocked(ctx context.Context) {
 		return
 	}
 	if s.catchupAfterNextTurn {
+		if s.catchupRecapV1 && len(s.eligibleCatchupRecapRecordsLocked()) >= 2 {
+			s.catchupAfterNextTurn = false
+			s.startGroupedCatchupLocked(ctx)
+			return
+		}
 		if s.awaitingSelectionCountLocked() > 0 {
 			s.startCatchupOfferLocked(ctx)
 			return
@@ -178,6 +183,11 @@ func (s *Session) maybeTriggerDeferredCatchupLocked(ctx context.Context) {
 		return
 	}
 	if s.nextPlayableReplyLocked() != nil {
+		return
+	}
+	if s.catchupRecapV1 && len(s.eligibleCatchupRecapRecordsLocked()) >= 2 {
+		s.catchupAfterNextTurn = false
+		s.startGroupedCatchupLocked(ctx)
 		return
 	}
 	if s.awaitingSelectionCountLocked() > 0 {

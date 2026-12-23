@@ -137,6 +137,24 @@ func (s *Session) AdmitCardAction(msg CardActionMessage) (admitted bool, err err
 				emitCard:       false,
 			})
 		}
+		// If a grouped catch-up recap covering this dismissed ID is
+		// synthesizing or playing, immediately stop it, release the claim,
+		// emit 0 further audio frames, and clear the stale combined recap text.
+		if slices.Contains(s.activeRecapSynthIDs, msg.MessageID) {
+			s.cancelInFlightSynthLocked()
+			s.activeRecapSynthIDs = nil
+			s.releaseRecapClaimLocked()
+		}
+		if pb := s.activePlayback; pb != nil && pb.Kind == PlaybackKindCatchupRecap && slices.Contains(pb.MessageIDs, msg.MessageID) {
+			recapID := pb.RecapID
+			s.stopActivePlaybackLocked(stopPlaybackOptions{
+				emitCancel:     true,
+				cancelMessage:  "included reply dismissed",
+				timelineDetail: "recap_item_dismissed",
+			})
+			s.releaseRecapClaimLocked()
+			s.emitRecapStatusCaptionLocked(recapID, RecapStatusInterrupted, nil, "", true)
+		}
 		s.pendingReplyAcks = append(s.pendingReplyAcks, ReplyAckEvent{
 			MessageID: msg.MessageID,
 			Action:    ReplyAckDismissed,
