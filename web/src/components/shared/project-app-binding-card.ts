@@ -238,10 +238,24 @@ export class ScionProjectAppBindingCard extends LitElement {
       this.binding = resp?.binding ?? null;
       this.snapshot = resp?.snapshot ?? null;
       this.latest = resp?.latest ?? null;
+      this.dispatchEvent(
+        new CustomEvent('app-binding-state', {
+          detail: { bound: Boolean(this.binding) },
+          bubbles: true,
+          composed: true,
+        })
+      );
     } catch (err) {
       if (gen !== this.loadGeneration) return;
       this.binding = null;
       this.loadError = err instanceof Error ? err.message : 'Failed to load application binding';
+      this.dispatchEvent(
+        new CustomEvent('app-binding-state', {
+          detail: { bound: false },
+          bubbles: true,
+          composed: true,
+        })
+      );
     }
   }
 
@@ -303,6 +317,13 @@ export class ScionProjectAppBindingCard extends LitElement {
       this.snapshot = null;
       this.latest = null;
       showToast(`Detached application ${detachedName}`, 'success');
+      this.dispatchEvent(
+        new CustomEvent('app-binding-state', {
+          detail: { bound: false },
+          bubbles: true,
+          composed: true,
+        })
+      );
       this.dispatchEvent(
         new CustomEvent('app-binding-changed', {
           bubbles: true,

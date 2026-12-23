@@ -27,12 +27,14 @@ import { LitElement, html, css, nothing, type PropertyValues, type TemplateResul
 import { customElement, property, state } from 'lit/decorators.js';
 
 import {
+  attachProjectApp,
   rollbackProjectApp,
   shortCommit,
   upgradeProjectApp,
   type AppBindingHistoryEntry,
   type ExecChange,
   type ItemChange,
+  type ProjectAppAttachRequest,
   type ProjectAppBinding,
   type ProjectAppUpgradeResponse,
   type SettingMerge,
@@ -42,7 +44,7 @@ import { shortDigest, validateBundleSlug } from '../../client/project-bundle.js'
 import { showToast } from '../../utils/toast.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
 
-export type AppDiffMode = 'upgrade' | 'rollback';
+export type AppDiffMode = 'upgrade' | 'rollback' | 'attach';
 
 @customElement('scion-project-app-diff-dialog')
 export class ScionProjectAppDiffDialog extends LitElement {
@@ -54,12 +56,16 @@ export class ScionProjectAppDiffDialog extends LitElement {
   @property({ attribute: false }) binding: ProjectAppBinding | null = null;
 
   @state() private targetRef = '';
+  @state() private attachRepoUrl = '';
+  @state() private attachRef = '';
+  @state() private attachSubPath = '';
   @state() private selectedDigest = '';
   @state() private loading = false;
   @state() private applying = false;
   @state() private error: string | null = null;
   @state() private dryRunResult: ProjectAppUpgradeResponse | null = null;
   @state() private acknowledged = false;
+  @state() private conflictActions: Record<string, string> = {};
   @state() private renameInputs: Record<string, string> = {};
   @state() private renameErrors: Record<string, string | null> = {};
 
@@ -399,11 +405,24 @@ export class ScionProjectAppDiffDialog extends LitElement {
     this.error = null;
     this.dryRunResult = null;
     this.acknowledged = false;
+    this.conflictActions = {};
     this.renameInputs = {};
     this.renameErrors = {};
+    this.attachRepoUrl = '';
+    this.attachRef = '';
+    this.attachSubPath = '';
     this.targetRef = this.binding?.ref ?? '';
     this.selectedDigest = this.binding?.history?.[0]?.digest ?? '';
-    void this.runDryRun();
+    if (this.mode !== 'attach') {
+      void this.runDryRun();
+    }
+  }
+
+  private invalidatePlan(): void {
+    this.planGeneration++;
+    this.loading = false;
+    this.dryRunResult = null;
+    this.acknowledged = false;
   }
 
   private get plan(): UpgradePlan | null {
@@ -416,6 +435,19 @@ export class ScionProjectAppDiffDialog extends LitElement {
 
   private get activeResolutions(): Record<string, string> | undefined {
     const out: Record<string, string> = {};
+    if (this.mode === 'attach') {
+      for (const [itemId, action] of Object.entries(this.conflictActions)) {
+        if (action === 'adopt' || action === 'replace' || action === 'keep') {
+          out[itemId] = action;
+        } else if (action === 'rename') {
+          const trimmed = (this.renameInputs[itemId] ?? '').trim();
+          if (trimmed && !this.renameErrors[itemId]) {
+            out[itemId] = `rename:${trimmed}`;
+          }
+        }
+      }
+      return Object.keys(out).length > 0 ? out : undefined;
+    }
     for (const [itemId, val] of Object.entries(this.renameInputs)) {
       const trimmed = val.trim();
       if (trimmed && !this.renameErrors[itemId]) {
@@ -434,6 +466,9 @@ export class ScionProjectAppDiffDialog extends LitElement {
     }
     const conflicts = this.plan.conflicts ?? [];
     if (conflicts.length > 0) {
+      if (this.mode === 'attach') {
+        return 'Resolve all conflicts and re-preview before applying';
+      }
       for (const c of conflicts) {
         const val = (this.renameInputs[c.itemId] ?? '').trim();
         if (!val || this.renameErrors[c.itemId]) {
@@ -448,7 +483,12 @@ export class ScionProjectAppDiffDialog extends LitElement {
   }
 
   private async runDryRun(): Promise<void> {
-    if (!this.projectId || !this.binding) return;
+    if (!this.projectId) return;
+    if (this.mode !== 'attach' && !this.binding) return;
+    if (this.mode === 'attach' && !this.attachRepoUrl.trim()) {
+      this.error = 'Repository URL is required.';
+      return;
+    }
     if (this.mode === 'rollback' && !this.selectedDigest) {
       this.error = 'No retained snapshot available for rollback.';
       return;
@@ -461,10 +501,22 @@ export class ScionProjectAppDiffDialog extends LitElement {
 
     try {
       let res: ProjectAppUpgradeResponse;
-      if (this.mode === 'upgrade') {
+      if (this.mode === 'attach') {
+        const req: ProjectAppAttachRequest = {
+          sourceUrl: this.attachRepoUrl.trim(),
+          dryRun: true,
+        };
+        const trimmedRef = this.attachRef.trim();
+        if (trimmedRef) req.ref = trimmedRef;
+        const trimmedSub = this.attachSubPath.trim();
+        if (trimmedSub) req.subPath = trimmedSub;
+        const resolutions = this.activeResolutions;
+        if (resolutions) req.resolutions = resolutions;
+        res = await attachProjectApp(this.projectId, req);
+      } else if (this.mode === 'upgrade') {
         const req: Parameters<typeof upgradeProjectApp>[1] = {
           dryRun: true,
-          expectedRevision: this.binding.revision,
+          expectedRevision: this.binding!.revision,
         };
         const trimmedRef = this.targetRef.trim();
         if (trimmedRef) req.ref = trimmedRef;
@@ -475,7 +527,7 @@ export class ScionProjectAppDiffDialog extends LitElement {
         res = await rollbackProjectApp(this.projectId, {
           toDigest: this.selectedDigest,
           dryRun: true,
-          expectedRevision: this.binding.revision,
+          expectedRevision: this.binding!.revision,
         });
       }
       if (gen !== this.planGeneration) return;
@@ -499,16 +551,34 @@ export class ScionProjectAppDiffDialog extends LitElement {
   }
 
   private async handleApply(): Promise<void> {
-    if (!this.projectId || !this.binding || !this.dryRunResult || this.applyBlockReason) return;
+    if (!this.projectId || !this.dryRunResult || this.applyBlockReason) return;
+    if (this.mode !== 'attach' && !this.binding) return;
     this.applying = true;
     this.error = null;
 
     try {
       let res: ProjectAppUpgradeResponse;
-      if (this.mode === 'upgrade') {
+      if (this.mode === 'attach') {
+        const req: ProjectAppAttachRequest = {
+          sourceUrl: this.attachRepoUrl.trim(),
+          dryRun: false,
+          expectedDigest: this.dryRunResult.snapshotDigest,
+          acknowledgeExecutableContent: this.requiresAcknowledgement ? this.acknowledged : false,
+        };
+        if (this.dryRunResult.sourceCommit) {
+          req.expectedSourceCommit = this.dryRunResult.sourceCommit;
+        }
+        const trimmedRef = this.attachRef.trim();
+        if (trimmedRef) req.ref = trimmedRef;
+        const trimmedSub = this.attachSubPath.trim();
+        if (trimmedSub) req.subPath = trimmedSub;
+        const resolutions = this.activeResolutions;
+        if (resolutions) req.resolutions = resolutions;
+        res = await attachProjectApp(this.projectId, req);
+      } else if (this.mode === 'upgrade') {
         const req: Parameters<typeof upgradeProjectApp>[1] = {
           dryRun: false,
-          expectedRevision: this.binding.revision,
+          expectedRevision: this.binding!.revision,
           expectedDigest: this.dryRunResult.snapshotDigest,
           acknowledgeExecutableContent: this.requiresAcknowledgement ? this.acknowledged : false,
         };
@@ -521,15 +591,19 @@ export class ScionProjectAppDiffDialog extends LitElement {
         res = await rollbackProjectApp(this.projectId, {
           toDigest: this.selectedDigest,
           dryRun: false,
-          expectedRevision: this.binding.revision,
+          expectedRevision: this.binding!.revision,
           acknowledgeExecutableContent: this.requiresAcknowledgement ? this.acknowledged : false,
         });
       }
 
+      const appLabel = res.binding?.name || this.binding?.name || 'Application';
+      const targetLabel = res.plan?.to?.version || shortDigest(res.snapshotDigest);
       showToast(
-        this.mode === 'upgrade'
-          ? `Upgraded ${this.binding.name} to ${res.plan?.to?.version || shortDigest(res.snapshotDigest)}`
-          : `Rolled back ${this.binding.name} to ${res.plan?.to?.version || shortDigest(res.snapshotDigest)}`,
+        this.mode === 'attach'
+          ? `Attached ${appLabel} (${targetLabel})`
+          : this.mode === 'upgrade'
+            ? `Upgraded ${appLabel} to ${targetLabel}`
+            : `Rolled back ${appLabel} to ${targetLabel}`,
         'success'
       );
 
@@ -574,15 +648,31 @@ export class ScionProjectAppDiffDialog extends LitElement {
     void this.runDryRun();
   }
 
+  private onConflictActionChange(itemId: string, action: string): void {
+    this.conflictActions = { ...this.conflictActions, [itemId]: action };
+    if (this.mode === 'attach') {
+      this.invalidatePlan();
+    }
+  }
+
   private onRenameInput(itemId: string, value: string): void {
     this.renameInputs = { ...this.renameInputs, [itemId]: value };
     this.renameErrors = { ...this.renameErrors, [itemId]: validateBundleSlug(value) };
+    if (this.mode === 'attach') {
+      this.invalidatePlan();
+    }
   }
 
   private renderItemOpBadge(op: ItemChange['op']): TemplateResult {
     switch (op) {
       case 'add':
         return html`<sl-badge variant="success" pill>+ add</sl-badge>`;
+      case 'adopt':
+        return html`<sl-badge variant="primary" pill>= adopt</sl-badge>`;
+      case 'replace':
+        return html`<sl-badge variant="warning" pill>! replace</sl-badge>`;
+      case 'keep':
+        return html`<sl-badge variant="neutral" pill>keep</sl-badge>`;
       case 'update':
         return html`<sl-badge variant="primary" pill>~ update</sl-badge>`;
       case 'remove':
@@ -770,34 +860,95 @@ export class ScionProjectAppDiffDialog extends LitElement {
               <div class="section-head">
                 <div class="section-title warning">
                   <sl-icon name="exclamation-triangle"></sl-icon>
-                  Slug Conflicts (${conflicts.length})
+                  Resource Conflicts (${conflicts.length})
                 </div>
-                <span class="section-sub"
-                  >Rename app items to avoid overwriting user-owned rows</span
-                >
+                <span class="section-sub">
+                  ${this.mode === 'attach'
+                    ? 'Choose how to resolve each conflict, then click Re-preview'
+                    : 'Rename app items to avoid overwriting user-owned rows'}
+                </span>
               </div>
-              ${conflicts.map(
-                (c) => html`
-                  <div class="conflict-row">
+              ${conflicts.map((c) => {
+                if (this.mode !== 'attach') {
+                  return html`
+                    <div class="conflict-row">
+                      <div>
+                        <div class="mono">${c.itemId}</div>
+                        <div class="section-sub">${c.reason}</div>
+                      </div>
+                      <sl-input
+                        size="small"
+                        label="Rename to"
+                        placeholder="${c.slug}-app"
+                        .value=${this.renameInputs[c.itemId] ?? ''}
+                        help-text=${this.renameErrors[c.itemId] ?? ''}
+                        @sl-input=${(e: Event) =>
+                          this.onRenameInput(
+                            c.itemId,
+                            (e.target as HTMLElement & { value: string }).value
+                          )}
+                      ></sl-input>
+                    </div>
+                  `;
+                }
+                const opts = c.options?.length ? c.options : ['replace', 'keep', 'rename'];
+                const selectedAction = this.conflictActions[c.itemId] ?? '';
+                return html`
+                  <div class="conflict-row" data-conflict-item=${c.itemId}>
                     <div>
                       <div class="mono">${c.itemId}</div>
                       <div class="section-sub">${c.reason}</div>
                     </div>
-                    <sl-input
-                      size="small"
-                      label="Rename to"
-                      placeholder="${c.slug}-app"
-                      .value=${this.renameInputs[c.itemId] ?? ''}
-                      help-text=${this.renameErrors[c.itemId] ?? ''}
-                      @sl-input=${(e: Event) =>
-                        this.onRenameInput(
-                          c.itemId,
-                          (e.target as HTMLElement & { value: string }).value
-                        )}
-                    ></sl-input>
+                    <div class="controls-row">
+                      <sl-select
+                        size="small"
+                        label="Resolution"
+                        placeholder="Select action"
+                        .value=${selectedAction}
+                        data-conflict-select=${c.itemId}
+                        @sl-change=${(e: Event) =>
+                          this.onConflictActionChange(
+                            c.itemId,
+                            (e.target as HTMLElement & { value: string }).value
+                          )}
+                      >
+                        ${opts.map((opt) => html`<sl-option value=${opt}>${opt}</sl-option>`)}
+                      </sl-select>
+                      ${selectedAction === 'rename'
+                        ? html`
+                            <sl-input
+                              size="small"
+                              label="Rename to"
+                              placeholder="${c.slug}-app"
+                              .value=${this.renameInputs[c.itemId] ?? ''}
+                              help-text=${this.renameErrors[c.itemId] ?? ''}
+                              data-conflict-rename=${c.itemId}
+                              @sl-input=${(e: Event) =>
+                                this.onRenameInput(
+                                  c.itemId,
+                                  (e.target as HTMLElement & { value: string }).value
+                                )}
+                            ></sl-input>
+                          `
+                        : nothing}
+                    </div>
                   </div>
-                `
-              )}
+                `;
+              })}
+              ${this.mode === 'attach'
+                ? html`
+                    <div style="margin-top: 0.5rem;">
+                      <sl-button
+                        size="small"
+                        ?loading=${this.loading}
+                        @click=${() => void this.runDryRun()}
+                        data-repreview-attach-btn
+                      >
+                        Re-preview
+                      </sl-button>
+                    </div>
+                  `
+                : nothing}
             </div>
           `
         : nothing}
@@ -865,9 +1016,11 @@ export class ScionProjectAppDiffDialog extends LitElement {
   override render() {
     const appName = this.binding?.name ?? 'Application';
     const title =
-      this.mode === 'upgrade'
-        ? `Upgrade Application — ${appName}`
-        : `Rollback Application — ${appName}`;
+      this.mode === 'attach'
+        ? 'Attach Application'
+        : this.mode === 'upgrade'
+          ? `Upgrade Application — ${appName}`
+          : `Rollback Application — ${appName}`;
     const history = this.binding?.history ?? [];
     const blockReason = this.applyBlockReason;
 
@@ -879,104 +1032,172 @@ export class ScionProjectAppDiffDialog extends LitElement {
         data-app-diff-dialog
       >
         <div class="body-stack">
-          ${this.mode === 'upgrade'
+          ${this.mode === 'attach'
             ? html`
-                <div class="section-box subtle">
+                <div class="section-box subtle" data-attach-source-form>
                   <div class="controls-row">
                     <sl-input
                       size="small"
-                      label="Target Ref"
-                      placeholder=${this.binding?.ref || 'main'}
-                      .value=${this.targetRef}
+                      label="Repository URL"
+                      placeholder="https://github.com/org/my-scion-app"
+                      .value=${this.attachRepoUrl}
                       @sl-input=${(e: Event) => {
-                        this.targetRef = (e.target as HTMLElement & { value: string }).value;
-                        this.planGeneration++;
-                        this.loading = false;
-                        this.dryRunResult = null;
-                        this.acknowledged = false;
+                        this.attachRepoUrl = (e.target as HTMLElement & { value: string }).value;
+                        this.invalidatePlan();
                       }}
-                      data-upgrade-ref-input
+                      data-attach-source-url-input
+                    ></sl-input>
+                    <sl-input
+                      size="small"
+                      label="Ref (optional)"
+                      placeholder="main"
+                      .value=${this.attachRef}
+                      @sl-input=${(e: Event) => {
+                        this.attachRef = (e.target as HTMLElement & { value: string }).value;
+                        this.invalidatePlan();
+                      }}
+                      data-attach-ref-input
+                    ></sl-input>
+                    <sl-input
+                      size="small"
+                      label="Sub-path (optional)"
+                      placeholder="apps/my-app"
+                      .value=${this.attachSubPath}
+                      @sl-input=${(e: Event) => {
+                        this.attachSubPath = (e.target as HTMLElement & { value: string }).value;
+                        this.invalidatePlan();
+                      }}
+                      data-attach-subpath-input
                     ></sl-input>
                     <sl-button
                       size="small"
+                      variant="primary"
                       ?loading=${this.loading}
+                      ?disabled=${!this.attachRepoUrl.trim()}
                       @click=${() => void this.runDryRun()}
-                      data-refresh-plan-btn
+                      data-preview-attach-btn
                     >
-                      Refresh Plan
+                      Preview Attach
                     </sl-button>
                   </div>
-                  ${this.plan
+                  ${this.dryRunResult
                     ? html`
                         <div class="snapshot-bar">
-                          <sl-badge variant="neutral" pill>
-                            ${this.plan.from.version || shortDigest(this.plan.from.digest)}
-                            ${this.plan.from.commit
-                              ? `· ${shortCommit(this.plan.from.commit)}`
+                          <sl-badge variant="primary" pill>
+                            ${this.plan?.to.version ||
+                            shortDigest(this.dryRunResult.snapshotDigest)}
+                            ${this.dryRunResult.sourceCommit
+                              ? `· ${shortCommit(this.dryRunResult.sourceCommit)}`
                               : ''}
                           </sl-badge>
-                          <span>&rarr;</span>
-                          <sl-badge variant="primary" pill>
-                            ${this.plan.to.version || shortDigest(this.plan.to.digest)}
-                            ${this.plan.to.commit ? `· ${shortCommit(this.plan.to.commit)}` : ''}
-                          </sl-badge>
-                          <span class="mono">${shortDigest(this.plan.to.digest)}</span>
+                          <span class="mono">${shortDigest(this.dryRunResult.snapshotDigest)}</span>
                         </div>
                       `
                     : nothing}
                 </div>
               `
-            : html`
-                <div class="section-box subtle">
-                  <div class="section-head">
-                    <div class="section-title">Select Retained Snapshot Target</div>
-                    <sl-badge variant="success" pill>No network fetch</sl-badge>
+            : this.mode === 'upgrade'
+              ? html`
+                  <div class="section-box subtle">
+                    <div class="controls-row">
+                      <sl-input
+                        size="small"
+                        label="Target Ref"
+                        placeholder=${this.binding?.ref || 'main'}
+                        .value=${this.targetRef}
+                        @sl-input=${(e: Event) => {
+                          this.targetRef = (e.target as HTMLElement & { value: string }).value;
+                          this.planGeneration++;
+                          this.loading = false;
+                          this.dryRunResult = null;
+                          this.acknowledged = false;
+                        }}
+                        data-upgrade-ref-input
+                      ></sl-input>
+                      <sl-button
+                        size="small"
+                        ?loading=${this.loading}
+                        @click=${() => void this.runDryRun()}
+                        data-refresh-plan-btn
+                      >
+                        Refresh Plan
+                      </sl-button>
+                    </div>
+                    ${this.plan
+                      ? html`
+                          <div class="snapshot-bar">
+                            <sl-badge variant="neutral" pill>
+                              ${this.plan.from.version || shortDigest(this.plan.from.digest)}
+                              ${this.plan.from.commit
+                                ? `· ${shortCommit(this.plan.from.commit)}`
+                                : ''}
+                            </sl-badge>
+                            <span>&rarr;</span>
+                            <sl-badge variant="primary" pill>
+                              ${this.plan.to.version || shortDigest(this.plan.to.digest)}
+                              ${this.plan.to.commit ? `· ${shortCommit(this.plan.to.commit)}` : ''}
+                            </sl-badge>
+                            <span class="mono">${shortDigest(this.plan.to.digest)}</span>
+                          </div>
+                        `
+                      : nothing}
                   </div>
-                  ${history.length === 0
-                    ? html`<div class="section-sub">No retained snapshots in binding history.</div>`
-                    : html`
-                        <div class="history-list">
-                          ${history.map(
-                            (entry, idx) => html`
-                              <button
-                                type="button"
-                                class="history-option ${this.selectedDigest === entry.digest
-                                  ? 'selected'
-                                  : ''}"
-                                aria-pressed=${this.selectedDigest === entry.digest
-                                  ? 'true'
-                                  : 'false'}
-                                data-history-digest=${entry.digest}
-                                @click=${() => this.onSelectHistory(entry)}
-                              >
-                                <div class="history-main">
-                                  <div class="history-top">
-                                    <strong>${entry.version || shortDigest(entry.digest)}</strong>
-                                    ${idx === 0
-                                      ? html`<sl-badge variant="primary" pill>Previous</sl-badge>`
-                                      : nothing}
-                                    ${entry.commit
-                                      ? html`<span class="mono">${shortCommit(entry.commit)}</span>`
-                                      : nothing}
-                                    <span class="section-sub">${shortDigest(entry.digest)}</span>
+                `
+              : html`
+                  <div class="section-box subtle">
+                    <div class="section-head">
+                      <div class="section-title">Select Retained Snapshot Target</div>
+                      <sl-badge variant="success" pill>No network fetch</sl-badge>
+                    </div>
+                    ${history.length === 0
+                      ? html`<div class="section-sub">
+                          No retained snapshots in binding history.
+                        </div>`
+                      : html`
+                          <div class="history-list">
+                            ${history.map(
+                              (entry, idx) => html`
+                                <button
+                                  type="button"
+                                  class="history-option ${this.selectedDigest === entry.digest
+                                    ? 'selected'
+                                    : ''}"
+                                  aria-pressed=${this.selectedDigest === entry.digest
+                                    ? 'true'
+                                    : 'false'}
+                                  data-history-digest=${entry.digest}
+                                  @click=${() => this.onSelectHistory(entry)}
+                                >
+                                  <div class="history-main">
+                                    <div class="history-top">
+                                      <strong>${entry.version || shortDigest(entry.digest)}</strong>
+                                      ${idx === 0
+                                        ? html`<sl-badge variant="primary" pill>Previous</sl-badge>`
+                                        : nothing}
+                                      ${entry.commit
+                                        ? html`<span class="mono"
+                                            >${shortCommit(entry.commit)}</span
+                                          >`
+                                        : nothing}
+                                      <span class="section-sub">${shortDigest(entry.digest)}</span>
+                                    </div>
+                                    <div class="history-meta">
+                                      Applied
+                                      ${entry.at}${entry.by ? ` by ${entry.by}` : ''}${entry.ref
+                                        ? ` · ref ${entry.ref}`
+                                        : ''}
+                                    </div>
                                   </div>
-                                  <div class="history-meta">
-                                    Applied
-                                    ${entry.at}${entry.by ? ` by ${entry.by}` : ''}${entry.ref
-                                      ? ` · ref ${entry.ref}`
-                                      : ''}
-                                  </div>
-                                </div>
-                                ${this.selectedDigest === entry.digest
-                                  ? html`<sl-badge variant="primary" pill>Selected</sl-badge>`
-                                  : nothing}
-                              </button>
-                            `
-                          )}
-                        </div>
-                      `}
-                </div>
-              `}
+                                  ${this.selectedDigest === entry.digest
+                                    ? html`<sl-badge variant="primary" pill>Selected</sl-badge>`
+                                    : nothing}
+                                </button>
+                              `
+                            )}
+                          </div>
+                        `}
+                  </div>
+                `}
           ${this.error
             ? html`
                 <sl-alert variant="danger" open>
@@ -1010,7 +1231,11 @@ export class ScionProjectAppDiffDialog extends LitElement {
               @click=${() => void this.handleApply()}
               data-confirm-app-diff-btn
             >
-              ${this.mode === 'upgrade' ? 'Apply Upgrade' : 'Apply Rollback'}
+              ${this.mode === 'attach'
+                ? 'Attach Application'
+                : this.mode === 'upgrade'
+                  ? 'Apply Upgrade'
+                  : 'Apply Rollback'}
             </sl-button>
           </div>
         </div>

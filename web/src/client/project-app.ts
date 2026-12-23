@@ -90,6 +90,7 @@ export interface ItemChange {
   slug: string;
   appSlug?: string;
   op: string;
+  resolution?: string;
 }
 
 export interface ExecChange {
@@ -107,6 +108,7 @@ export interface SettingMerge {
   current?: string;
   outcome: string;
   effective?: string;
+  resolution?: string;
 }
 
 export interface UpgradePlan {
@@ -122,6 +124,18 @@ export interface UpgradePlan {
   warnings?: string[];
   shadowed?: string[];
   affectedAgents?: string[];
+}
+
+export interface ProjectAppAttachRequest {
+  sourceUrl: string;
+  sourceKind?: 'scm' | 'local';
+  ref?: string;
+  subPath?: string;
+  dryRun?: boolean;
+  expectedDigest?: string;
+  expectedSourceCommit?: string;
+  acknowledgeExecutableContent?: boolean;
+  resolutions?: Record<string, string>;
 }
 
 export interface ProjectAppUpgradeRequest {
@@ -215,6 +229,22 @@ export async function fetchProjectApp(projectId: string): Promise<ProjectAppResp
     );
   }
   return (await res.json()) as ProjectAppResponse;
+}
+
+/** Runs a dry-run or real attach via POST /api/v1/projects/{id}/app/attach. */
+export async function attachProjectApp(
+  projectId: string,
+  req: ProjectAppAttachRequest
+): Promise<ProjectAppUpgradeResponse> {
+  const res = await apiFetch(`/api/v1/projects/${encodeURIComponent(projectId)}/app/attach`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+  });
+  if (!res.ok) {
+    throw new Error(await extractApiError(res, `Failed to attach application (${res.status})`));
+  }
+  return (await res.json()) as ProjectAppUpgradeResponse;
 }
 
 /** Runs a dry-run or real upgrade via POST /api/v1/projects/{id}/app/upgrade. */

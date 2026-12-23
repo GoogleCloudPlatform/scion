@@ -153,13 +153,26 @@ Secrets and sensitive environment variables are never stored in a bundle. After 
 
 When the `project.applications` [experiment](/scion/reference/experiments/) is enabled, a project imported with `--bind-app` (or imported from a reference-mode bundle) stays bound to its upstream Scion Application source so you can track and apply updates over time:
 
-- **Web UI:** Project Detail displays an application binding card with an update-available badge, a diff dialog that previews each change before applying, and **Upgrade**, **Rollback**, and **Detach** actions.
+- **Web UI:** Project Detail displays an application binding card with an update-available badge, a diff dialog that previews each change before applying, and **Upgrade**, **Rollback**, and **Detach** actions. For unbound projects, the Project Detail header Actions menu offers **Attach Application…** to late-bind an existing project to a Scion Application source.
 - **CLI (`scion project app`):**
   - `scion project app show` — inspect the binding's source URL, tracked ref, pinned commit, snapshot digest, read-only mount path, apply state, and latest-version check (`up to date` or `update available`).
+  - `scion project app attach <source> [--ref <ref>] [--path <subpath>] [--dry-run] [--resolve <item-id>=<action>] [--acknowledge-executable-content] [-y]` — late-bind an existing unbound project to a v1alpha2 Scion Application source (remote git URL, or a local directory on workstation Hubs).
   - `scion project app upgrade [--ref <ref>] [--dry-run] [--resolve <item-id>=<action>] [--acknowledge-executable-content] [-y]` — preview and apply an upgrade to a newer commit or ref.
   - `scion project app rollback [--to-digest <digest>] [--dry-run] [--acknowledge-executable-content] [-y]` — roll back to a retained snapshot (defaults to the most recent history entry).
   - `scion project app detach [-y]` — detach the application binding from the project.
   - `scion project app sync [-w|--watch]` — re-snapshot a workstation-local application from disk.
+
+### Attaching an Existing Project
+
+To attach an existing unbound project (or re-attach a previously detached project) to a Scion Application:
+
+1. **Preview the plan** with `scion project app attach <source> --dry-run` (or **Attach Application…** from the Project Detail header menu). The Hub computes the snapshot digest, resolves the git commit SHA, and lists any collisions with existing project-scoped resources.
+2. **Resolve resource collisions** using `--resolve <item-id>=<action>`:
+   - `adopt` — claims an existing user-owned template, harness config, skill, pre-start hook, or non-sensitive environment variable when its content hash already matches the target application (ideal for clean `detach` → re-`attach` round-trips).
+   - `replace` — overwrites the existing user-owned resource with the application's version and marks it `managed_by=app`.
+   - `keep` — preserves the existing user-owned resource untouched and skips installing the application's copy.
+   - `rename:<new-slug>` — installs the application's resource under `<new-slug>` alongside the existing user-owned row.
+3. **Confirm and apply** (pinning `expectedDigest` and `expectedSourceCommit` from the preview, and passing `--acknowledge-executable-content` when the application installs or activates executable content such as a pre-start hook or `bin/` tools). Running agents keep their current mount until their next restart.
 
 ## See Also
 
