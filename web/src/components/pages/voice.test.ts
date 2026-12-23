@@ -944,7 +944,15 @@ describe('<scion-page-voice>', () => {
       cardPlayAnnouncement: null,
       draftGranted: false,
       drafts: [],
-      actionCounters: { drafts: 0, cancellations: 0, dispatches: 0 },
+      composer: {
+        phase: 'closed',
+        agentId: '',
+        recipientLabel: '',
+        projectLabel: '',
+        body: '',
+      },
+      composerNotice: undefined,
+      actionCounters: { drafts: 0, userComposedSends: 0, cancellations: 0, dispatches: 0 },
       memoryStatus: null,
       memoryProposals: [],
       memoryAnnouncement: '',
@@ -2520,6 +2528,163 @@ describe('<scion-page-voice>', () => {
         cancellations: 0,
         dispatches: 1,
       });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('eviction by voice_config_changed / WS 1001 while draft card and blank composer are open leaves no send authority and fresh reconnect starts with no stale composer or draft', async () => {
+    const { el, controller, sockets } = await mountPage({ autoReady: false });
+    const root = el.shadowRoot!;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ agents: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+    );
+
+    try {
+      const connect1 = controller.connect();
+      await vi.waitFor(() => expect(sockets).toHaveLength(1));
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'session.ready',
+          session_id: 'vs_evict_1',
+          epoch: 1,
+          audio: defaultAudioFormat(),
+          credit_window_frames: 12,
+          idle_timeout_ms: 60000,
+          pending_count: 0,
+          reconciled: true,
+          draft: true,
+        })
+      );
+      await connect1;
+
+      // Deliver an active draft card AND a composer offer card, then open the blank composer.
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'draft.update',
+          epoch: 1,
+          draft_id: 'dr_evict_open',
+          revision: 1,
+          seq: 1,
+          state: 'draft',
+          recipient_label: 'Build',
+          project_label: 'Atlas',
+          body: 'Deploy build 42',
+          actions: ['send', 'cancel', 'dismiss'],
+          token: 'tok_evict_1',
+          request_id: 'req_evict_1',
+        })
+      );
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'draft.update',
+          epoch: 1,
+          draft_id: 'dr_evict_offer',
+          revision: 1,
+          seq: 1,
+          state: 'composer',
+          recipient_label: '',
+          project_label: '',
+          body: '',
+          reason_category: 'evidence_unavailable',
+          actions: ['compose', 'dismiss'],
+          token: '',
+          request_id: '',
+        })
+      );
+      await el.updateComplete;
+      await vi.waitFor(() =>
+        expect(
+          root.querySelector('[data-draft-item-id="dr_evict_offer"] scion-voice-draft-card')
+        ).not.toBeNull()
+      );
+      const offerCard = root.querySelector(
+        '[data-draft-item-id="dr_evict_offer"] scion-voice-draft-card'
+      )!;
+      await (offerCard as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+      offerCard.shadowRoot!.querySelector<HTMLButtonElement>('[data-draft-compose]')!.click();
+      await el.updateComplete;
+      await vi.waitFor(() =>
+        expect(root.querySelector('scion-voice-blank-composer')).not.toBeNull()
+      );
+      expect(controller.getState().composer.phase).toBe('open');
+      expect(controller.getState().composer.offerDraftId).toBe('dr_evict_offer');
+
+      // Hub evicts the session with session.error(voice_config_changed) + WS 1001.
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'session.error',
+          epoch: 1,
+          code: 'voice_config_changed',
+          message: 'voice session closed because hub voice configuration changed',
+          recoverable: false,
+        })
+      );
+      sockets[0].onclose?.({ code: 1001, reason: 'voice_config_changed' } as CloseEvent);
+      await el.updateComplete;
+
+      // Single error banner (no duplicate notice banner), composer closed, drafts unavailable with zero tokens/actions.
+      expect(root.querySelectorAll('.error-banner')).toHaveLength(1);
+      expect(root.querySelectorAll('[data-mic-off-notice]')).toHaveLength(0);
+      expect(controller.getState().composer.phase).toBe('closed');
+      expect(controller.getState().composer.offerDraftId).toBeUndefined();
+      expect(root.querySelector('scion-voice-blank-composer')).toBeNull();
+      const evictedDraft = controller.getState().drafts.find((d) => d.draftId === 'dr_evict_open')!;
+      expect(evictedDraft.state).toBe('unavailable');
+      expect(evictedDraft.token).toBe('');
+      expect(evictedDraft.actions).toEqual([]);
+      const evictedOffer = controller
+        .getState()
+        .drafts.find((d) => d.draftId === 'dr_evict_offer')!;
+      expect(evictedOffer.state).toBe('unavailable');
+      expect(evictedOffer.actions).toEqual([]);
+
+      // Attempting to send the evicted draft emits zero wire frames.
+      const sentBefore = sockets[0].sent.length;
+      controller.sendDraft('dr_evict_open');
+      expect(sockets[0].sent.length).toBe(sentBefore);
+
+      // Fresh reconnect opens a new session without stale session_id, with no stale open composer or sendable draft.
+      const connect2 = controller.connect();
+      await vi.waitFor(() => expect(sockets).toHaveLength(2));
+      sockets[1].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'session.ready',
+          session_id: 'vs_evict_2',
+          epoch: 1,
+          audio: defaultAudioFormat(),
+          credit_window_frames: 12,
+          idle_timeout_ms: 60000,
+          pending_count: 0,
+          reconciled: true,
+          draft: true,
+        })
+      );
+      await connect2;
+      await el.updateComplete;
+      const freshHello = JSON.parse(sockets[1].sent[0]) as Record<string, unknown>;
+      expect(freshHello.type).toBe('session.hello');
+      expect(freshHello.session_id).toBeUndefined();
+      expect(controller.getState().composer.phase).toBe('closed');
+      expect(root.querySelector('scion-voice-blank-composer')).toBeNull();
+      expect(
+        controller
+          .getState()
+          .drafts.every((d) => d.state === 'unavailable' && d.actions.length === 0)
+      ).toBe(true);
+      const freshSentBefore = sockets[1].sent.length;
+      controller.sendDraft('dr_evict_open');
+      expect(sockets[1].sent.length).toBe(freshSentBefore);
     } finally {
       fetchSpy.mockRestore();
     }

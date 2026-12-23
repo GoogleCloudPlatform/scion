@@ -4336,7 +4336,7 @@ export class VoiceController {
    * listening immediately, discards outbound audio, preserves pending
    * replies/cards (clearing stale 'playing' state), and never auto-restarts.
    */
-  private endLocalSessionActivity(): void {
+  private endLocalSessionActivity(sessionEvicted = false): void {
     this.localListening = false;
     this.stopCapture('transport_lost', 'discard');
     this.handleAutoTransportLoss();
@@ -4385,11 +4385,15 @@ export class VoiceController {
         a.status === 'pending' ? { status: 'unknown' as const } : a,
       ])
     );
-    this.dispatchDraftEvent({ kind: 'transport.close' });
+    this.dispatchDraftEvent({
+      kind: 'transport.close',
+      ...(sessionEvicted ? { sessionEvicted: true } : {}),
+    });
   }
 
   private handleTransportClose(info: VoiceCloseInfo): void {
-    this.endLocalSessionActivity();
+    const sessionEvicted = info.errorCode === 'voice_config_changed' || info.code === 1001;
+    this.endLocalSessionActivity(sessionEvicted);
     if (info.ordinaryIdle) {
       // Neutral mic-off with reconnect guidance. An error already on screen
       // (for example one that preceded this close) stays visible.
