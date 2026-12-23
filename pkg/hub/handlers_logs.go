@@ -237,7 +237,8 @@ func (s *Server) handleAgentCloudLogs(w http.ResponseWriter, r *http.Request, ag
 		return
 	}
 
-	if s.logQueryService == nil {
+	lq := s.logQuery()
+	if lq == nil {
 		writeError(w, http.StatusNotImplemented, "not_implemented",
 			"Cloud Logging is not configured", nil)
 		return
@@ -246,7 +247,7 @@ func (s *Server) handleAgentCloudLogs(w http.ResponseWriter, r *http.Request, ag
 	// Parse query parameters
 	opts := agentCloudLogListOptions(s.config.HubName, agent, severity, r.URL.Query())
 
-	result, err := s.logQueryService.Query(ctx, opts)
+	result, err := lq.Query(ctx, opts)
 	if err != nil {
 		if isClientCanceled(ctx, err) {
 			writeLogsClientCanceled(w, "cloud log query canceled", "agent_id", agentID, "project_id", agent.ProjectID, "error", err)
@@ -388,7 +389,8 @@ func (s *Server) handleAgentCloudLogsStream(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if s.logQueryService == nil {
+	lq := s.logQuery()
+	if lq == nil {
 		writeError(w, http.StatusNotImplemented, "not_implemented",
 			"Cloud Logging is not configured", nil)
 		return
@@ -416,7 +418,7 @@ func (s *Server) handleAgentCloudLogsStream(w http.ResponseWriter, r *http.Reque
 	flusher.Flush()
 
 	// Open a Tail stream via the Cloud Logging Tail API
-	tailCh, tailCancel, err := s.logQueryService.Tail(ctx, opts)
+	tailCh, tailCancel, err := lq.Tail(ctx, opts)
 	if err != nil {
 		if isClientCanceled(ctx, err) {
 			slog.Debug("cloud log tail stream canceled", "agent_id", agentID, "project_id", agent.ProjectID, "error", err)
@@ -509,7 +511,8 @@ func (s *Server) handleAgentMessageLogs(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	if s.logQueryService == nil {
+	lq := s.logQuery()
+	if lq == nil {
 		writeError(w, http.StatusNotImplemented, "not_implemented",
 			"Cloud Logging is not configured", nil)
 		return
@@ -543,7 +546,7 @@ func (s *Server) handleAgentMessageLogs(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 
-	result, err := s.logQueryService.Query(ctx, opts)
+	result, err := lq.Query(ctx, opts)
 	if err != nil {
 		if isClientCanceled(ctx, err) {
 			writeLogsClientCanceled(w, "message log query canceled", "agent_id", agentID, "project_id", agent.ProjectID, "error", err)
@@ -605,7 +608,8 @@ func (s *Server) handleAgentMessageLogsStream(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	if s.logQueryService == nil {
+	lq := s.logQuery()
+	if lq == nil {
 		writeError(w, http.StatusNotImplemented, "not_implemented",
 			"Cloud Logging is not configured", nil)
 		return
@@ -640,7 +644,7 @@ func (s *Server) handleAgentMessageLogsStream(w http.ResponseWriter, r *http.Req
 	w.Header().Set("X-Accel-Buffering", "no")
 	flusher.Flush()
 
-	tailCh, tailCancel, err := s.logQueryService.Tail(ctx, opts)
+	tailCh, tailCancel, err := lq.Tail(ctx, opts)
 	if err != nil {
 		if isClientCanceled(ctx, err) {
 			slog.Debug("message log tail stream canceled", "agent_id", agentID, "project_id", agent.ProjectID, "error", err)
@@ -729,7 +733,8 @@ func (s *Server) handleProjectMessageLogs(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if s.logQueryService == nil {
+	lq := s.logQuery()
+	if lq == nil {
 		writeError(w, http.StatusNotImplemented, "not_implemented",
 			"Cloud Logging is not configured", nil)
 		return
@@ -758,7 +763,7 @@ func (s *Server) handleProjectMessageLogs(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	result, err := s.logQueryService.Query(ctx, opts)
+	result, err := lq.Query(ctx, opts)
 	if err != nil {
 		if isClientCanceled(ctx, err) {
 			writeLogsClientCanceled(w, "project message log query canceled", "project_id", projectID, "error", err)
@@ -814,7 +819,8 @@ func (s *Server) handleProjectMessageLogsStream(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	if s.logQueryService == nil {
+	lq := s.logQuery()
+	if lq == nil {
 		writeError(w, http.StatusNotImplemented, "not_implemented",
 			"Cloud Logging is not configured", nil)
 		return
@@ -838,7 +844,7 @@ func (s *Server) handleProjectMessageLogsStream(w http.ResponseWriter, r *http.R
 	w.Header().Set("X-Accel-Buffering", "no")
 	flusher.Flush()
 
-	tailCh, tailCancel, err := s.logQueryService.Tail(ctx, opts)
+	tailCh, tailCancel, err := lq.Tail(ctx, opts)
 	if err != nil {
 		if isClientCanceled(ctx, err) {
 			slog.Debug("project message log tail stream canceled", "project_id", projectID, "error", err)

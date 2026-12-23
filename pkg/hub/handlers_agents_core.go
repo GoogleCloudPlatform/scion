@@ -5723,7 +5723,7 @@ func (s *Server) writeAgentResponse(w http.ResponseWriter, r *http.Request, agen
 		HarnessVendor:       harness.Vendor(resolvedHarness),
 		ModelSize:           effectiveAgentModelSize(agent, badgeHarness),
 		EffectiveConfig:     agentEffectiveConfigView(agent, canViewClusterIdentity),
-		CloudLogging:        s.logQueryService != nil,
+		CloudLogging:        s.logQuery() != nil,
 		SSHHostKey:          s.agentSSHHostKey(agent),
 		ActivitySince:       activitySince,
 		IdleSuspendAt:       idleSuspendAt,
