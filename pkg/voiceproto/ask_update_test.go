@@ -737,3 +737,80 @@ func TestAskUpdate_ProjectsAndMultiAgentOmitAskUpdate(t *testing.T) {
 		t.Fatalf("multi-agent answer must not carry ask_update: %+v", ansMulti.AskUpdate)
 	}
 }
+
+// TestAskUpdate_ConflictingTargetFingerprintsFailClosed verifies that multiple
+// cited facts for the same agent with differing non-empty TargetFingerprint
+// values fail closed and never offer ask_update, while matching or partially
+// populated fingerprints continue to resolve normally.
+func TestAskUpdate_ConflictingTargetFingerprintsFailClosed(t *testing.T) {
+	ts := time.Date(2026, 12, 22, 22, 10, 0, 0, time.UTC)
+	mkFact := func(ref, fp string) recall.Fact {
+		return recall.Fact{
+			Ref:               ref,
+			Kind:              recall.FactReply,
+			Speaker:           "designer",
+			Project:           "alpha",
+			RecordedAt:        ts,
+			QuotedText:        "By three.",
+			Heard:             recall.HeardPlayed,
+			Verified:          true,
+			MessageID:         "msg_" + ref,
+			AgentID:           "designer",
+			TargetFingerprint: fp,
+		}
+	}
+
+	cases := []struct {
+		name   string
+		fps    []string
+		wantOK bool
+		wantFP string
+	}{
+		{name: "conflicting_two", fps: []string{"fp-1", "fp-2"}, wantOK: false},
+		{name: "conflicting_third", fps: []string{"fp-1", "fp-1", "fp-2"}, wantOK: false},
+		{name: "empty_then_conflicting", fps: []string{"", "fp-1", "fp-2"}, wantOK: false},
+		{name: "matching_two", fps: []string{"fp-1", "fp-1"}, wantOK: true, wantFP: "fp-1"},
+		{name: "matching_trimmed", fps: []string{" fp-1 ", "fp-1"}, wantOK: true, wantFP: "fp-1"},
+		{name: "empty_then_nonempty", fps: []string{"", "fp-1"}, wantOK: true, wantFP: "fp-1"},
+		{name: "nonempty_then_empty", fps: []string{"fp-1", ""}, wantOK: true, wantFP: "fp-1"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cites := make([]recall.Fact, 0, len(tc.fps))
+			for i, fp := range tc.fps {
+				cites = append(cites, mkFact("f"+string(rune('1'+i)), fp))
+			}
+			agentID, fp, label, ok := singleAskUpdateTarget(recallOutcome{
+				state: AnswerSourceVerified,
+				cites: cites,
+			})
+			if ok != tc.wantOK {
+				t.Fatalf("singleAskUpdateTarget(%v) ok = %v, want %v (agentID=%q fp=%q label=%q)", tc.fps, ok, tc.wantOK, agentID, fp, label)
+			}
+			if tc.wantOK {
+				if agentID != "designer" || fp != tc.wantFP || label == "" {
+					t.Fatalf("singleAskUpdateTarget(%v) = (%q, %q, %q, true), want (designer, %q, non-empty, true)", tc.fps, agentID, fp, label, tc.wantFP)
+				}
+			}
+		})
+	}
+
+	// End-to-end session check: conflicting fingerprints on one agent omit ask_update.
+	rig := newAskUpdateRig(t, []DirectoryAgent{
+		{AgentID: "designer", DisplayName: "Designer", Project: "alpha", Allowed: true},
+	})
+	conflictFacts := recall.Facts{
+		Status:     recall.StatusOK,
+		AsOf:       time.Date(2026, 12, 22, 22, 41, 0, 0, time.UTC),
+		Facts:      []recall.Fact{mkFact("f1", "fp-1"), mkFact("f2", "fp-2")},
+		KnownNames: []string{"designer", "alpha"},
+	}
+	ans := rig.runRecall(t, "what did designer say", conflictFacts, "The designer said By three.")
+	if ans.AskUpdate != nil {
+		t.Fatalf("conflicting fingerprints must omit ask_update, got %+v", ans.AskUpdate)
+	}
+	if got := rig.disp.ResolveCalls("designer"); got != 0 {
+		t.Fatalf("conflicting fingerprints must fail closed without ResolveTarget fallback; ResolveCalls = %d, want 0", got)
+	}
+}

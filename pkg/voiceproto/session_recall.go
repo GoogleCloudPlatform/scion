@@ -477,7 +477,8 @@ func (s *Session) emitAnswerSourceLocked(utteranceID, reqID string, out recallOu
 
 // singleAskUpdateTarget extracts a single unambiguous destination from the
 // cited facts of a recall outcome. Answers with zero facts, multiple distinct
-// agents, or non-source-carrying states never offer ask_update.
+// agents, conflicting non-empty target fingerprints, or non-source-carrying
+// states never offer ask_update.
 func singleAskUpdateTarget(out recallOutcome) (agentID, fingerprint, label string, ok bool) {
 	if !out.state.CarriesSources() || len(out.cites) == 0 {
 		return "", "", "", false
@@ -493,8 +494,12 @@ func singleAskUpdateTarget(out recallOutcome) (agentID, fingerprint, label strin
 			label = sourceLabel(f.Speaker, f.Project)
 		} else if agentID != id {
 			return "", "", "", false
-		} else if fingerprint == "" && strings.TrimSpace(f.TargetFingerprint) != "" {
-			fingerprint = strings.TrimSpace(f.TargetFingerprint)
+		} else if fp := strings.TrimSpace(f.TargetFingerprint); fp != "" {
+			if fingerprint == "" {
+				fingerprint = fp
+			} else if fingerprint != fp {
+				return "", "", "", false
+			}
 		}
 	}
 	if agentID == "" || label == "" {
