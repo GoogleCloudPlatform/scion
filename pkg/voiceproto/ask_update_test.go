@@ -26,19 +26,36 @@ import (
 
 // gatedDispatcher wraps SimDispatcher so tests can pause specific dispatches
 // and release them in any order (e.g. M-R reversed-receipts and concurrent
-// double-click tests).
+// double-click tests), while also counting ResolveTarget calls.
 type gatedDispatcher struct {
 	*SimDispatcher
-	mu      sync.Mutex
-	onStart func(req DispatchRequest)
-	gates   map[string]chan struct{} // keyed by PinnedAgentID
+	mu           sync.Mutex
+	onStart      func(req DispatchRequest)
+	gates        map[string]chan struct{} // keyed by PinnedAgentID
+	resolveCalls map[string]int           // keyed by PinnedAgentID
 }
 
 func newGatedDispatcher(agents []DirectoryAgent) *gatedDispatcher {
 	return &gatedDispatcher{
 		SimDispatcher: NewSimDispatcher(agents),
 		gates:         make(map[string]chan struct{}),
+		resolveCalls:  make(map[string]int),
 	}
+}
+
+func (g *gatedDispatcher) ResolveTarget(ctx context.Context, req ResolveTargetRequest) (ResolveTargetResult, error) {
+	g.mu.Lock()
+	if req.PinnedAgentID != "" {
+		g.resolveCalls[req.PinnedAgentID]++
+	}
+	g.mu.Unlock()
+	return g.SimDispatcher.ResolveTarget(ctx, req)
+}
+
+func (g *gatedDispatcher) ResolveCalls(pinnedAgentID string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.resolveCalls[pinnedAgentID]
 }
 
 func (g *gatedDispatcher) Dispatch(ctx context.Context, req DispatchRequest) (DispatchReceipt, error) {
@@ -351,6 +368,8 @@ func TestAskUpdate_M27_DoubleClickAndReconnectRetry(t *testing.T) {
 		})
 		ans := rig.runRecall(t, "what did designer say", replyFact("designer", "designer", "alpha", "I expect it by three."), "The designer said I expect it by three.")
 		actID := ans.AskUpdate.ActionID
+		reqID := "req_ask_" + actID
+		resolvesBeforeClick := rig.disp.ResolveCalls("designer")
 
 		gate := make(chan struct{})
 		started := make(chan struct{}, 1)
@@ -375,18 +394,26 @@ func TestAskUpdate_M27_DoubleClickAndReconnectRetry(t *testing.T) {
 		}()
 		<-started
 
-		// Concurrent second click while first is in flight: must be a no-op.
+		// Concurrent second click while first is in flight: must short-circuit
+		// in answerRecordSending without re-entering GuardedSend/ResolveTarget.
 		if err := rig.sess.HandleCardAction(context.Background(), CardActionMessage{
 			V: ProtocolVersion, Type: TypeCardAction, Epoch: rig.epoch,
 			Action: CardActionAskUpdate, ActionID: actID,
 		}); err != nil {
 			t.Fatalf("concurrent double-click err: %v", err)
 		}
+		if got := rig.disp.ResolveCalls("designer") - resolvesBeforeClick; got != 1 {
+			t.Fatalf("ResolveTarget calls during concurrent double-click = %d, want 1", got)
+		}
 		close(gate)
 		wg.Wait()
 		rig.sess.DrainOutbound()
+		if got := rig.disp.DispatchCalls(reqID); got != 1 {
+			t.Fatalf("DispatchCalls(%q) after concurrent double-click = %d, want 1", reqID, got)
+		}
 
-		// Sequential double-click on same epoch: still 1 send.
+		// Sequential double-click on same epoch: still 1 dispatch call and NO
+		// duplicate tool.result or caption on the same epoch.
 		if err := rig.sess.HandleCardAction(context.Background(), CardActionMessage{
 			V: ProtocolVersion, Type: TypeCardAction, Epoch: rig.epoch,
 			Action: CardActionAskUpdate, ActionID: actID,
@@ -395,6 +422,17 @@ func TestAskUpdate_M27_DoubleClickAndReconnectRetry(t *testing.T) {
 		}
 		if len(rig.disp.SentDMs()) != 1 {
 			t.Fatalf("sent DMs after double-click = %d, want 1", len(rig.disp.SentDMs()))
+		}
+		if got := rig.disp.DispatchCalls(reqID); got != 1 {
+			t.Fatalf("DispatchCalls(%q) after sequential double-click = %d, want 1", reqID, got)
+		}
+		if dupMsgs, _ := rig.sess.DrainOutbound(); len(dupMsgs) != 0 {
+			for _, m := range dupMsgs {
+				if _, isTR := m.(ToolResultMessage); isTR {
+					t.Fatalf("same-epoch double-click emitted duplicate tool.result: %+v", m)
+				}
+			}
+			t.Fatalf("same-epoch double-click emitted unexpected messages: %#v", dupMsgs)
 		}
 
 		// Reconnect (new epoch on same session) and retry same action_id:
@@ -419,6 +457,9 @@ func TestAskUpdate_M27_DoubleClickAndReconnectRetry(t *testing.T) {
 		if len(rig.disp.SentDMs()) != 1 {
 			t.Fatalf("sent DMs after reconnect retry = %d, want 1", len(rig.disp.SentDMs()))
 		}
+		if got := rig.disp.DispatchCalls(reqID); got != 1 {
+			t.Fatalf("DispatchCalls(%q) after reconnect retry = %d, want 1", reqID, got)
+		}
 		msgs, _ := rig.sess.DrainOutbound()
 		var replayed *ToolResultMessage
 		for _, m := range msgs {
@@ -430,6 +471,21 @@ func TestAskUpdate_M27_DoubleClickAndReconnectRetry(t *testing.T) {
 		if replayed == nil || replayed.Epoch != rig.epoch || replayed.ActionID != actID || replayed.Outcome != ToolOutcomeAccepted {
 			t.Fatalf("expected replayed tool.result on epoch %d for %q, got %#v", rig.epoch, actID, msgs)
 		}
+
+		// A second click on the new epoch after replay must not emit another
+		// tool.result or dispatch again.
+		if err := rig.sess.HandleCardAction(context.Background(), CardActionMessage{
+			V: ProtocolVersion, Type: TypeCardAction, Epoch: rig.epoch,
+			Action: CardActionAskUpdate, ActionID: actID,
+		}); err != nil {
+			t.Fatalf("post-replay same-epoch click err: %v", err)
+		}
+		if got := rig.disp.DispatchCalls(reqID); got != 1 {
+			t.Fatalf("DispatchCalls(%q) after post-replay click = %d, want 1", reqID, got)
+		}
+		if dupMsgs, _ := rig.sess.DrainOutbound(); len(dupMsgs) != 0 {
+			t.Fatalf("post-replay same-epoch click emitted duplicate messages: %#v", dupMsgs)
+		}
 	})
 
 	t.Run("reconnect_during_in_flight_dispatch", func(t *testing.T) {
@@ -438,6 +494,7 @@ func TestAskUpdate_M27_DoubleClickAndReconnectRetry(t *testing.T) {
 		})
 		ans := rig.runRecall(t, "what did designer say", replyFact("designer", "designer", "alpha", "I expect it by three."), "The designer said I expect it by three.")
 		actID := ans.AskUpdate.ActionID
+		reqID := "req_ask_" + actID
 
 		gate := make(chan struct{})
 		started := make(chan struct{}, 1)
@@ -487,6 +544,9 @@ func TestAskUpdate_M27_DoubleClickAndReconnectRetry(t *testing.T) {
 		}
 		if len(rig.disp.SentDMs()) != 1 {
 			t.Fatalf("sent DMs = %d, want 1", len(rig.disp.SentDMs()))
+		}
+		if got := rig.disp.DispatchCalls(reqID); got != 1 {
+			t.Fatalf("DispatchCalls(%q) after in-flight reconnect retry = %d, want 1", reqID, got)
 		}
 		msgs, _ := rig.sess.DrainOutbound()
 		var tr *ToolResultMessage

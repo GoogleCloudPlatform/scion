@@ -245,9 +245,28 @@ func TestRecallWire_RecallSubprotocolAcceptsTimeZone(t *testing.T) {
 
 type gatedWireDispatcher struct {
 	*voiceproto.SimDispatcher
-	mu      sync.Mutex
-	onStart func(voiceproto.DispatchRequest)
-	gates   map[string]chan struct{}
+	mu           sync.Mutex
+	onStart      func(voiceproto.DispatchRequest)
+	gates        map[string]chan struct{}
+	resolveCalls map[string]int
+}
+
+func (g *gatedWireDispatcher) ResolveTarget(ctx context.Context, req voiceproto.ResolveTargetRequest) (voiceproto.ResolveTargetResult, error) {
+	g.mu.Lock()
+	if req.PinnedAgentID != "" {
+		if g.resolveCalls == nil {
+			g.resolveCalls = make(map[string]int)
+		}
+		g.resolveCalls[req.PinnedAgentID]++
+	}
+	g.mu.Unlock()
+	return g.SimDispatcher.ResolveTarget(ctx, req)
+}
+
+func (g *gatedWireDispatcher) ResolveCalls(pinnedAgentID string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.resolveCalls[pinnedAgentID]
 }
 
 func (g *gatedWireDispatcher) Dispatch(ctx context.Context, req voiceproto.DispatchRequest) (voiceproto.DispatchReceipt, error) {
@@ -483,6 +502,47 @@ func TestRecallWire_AskUpdate_ReversedReceiptsAndF8(t *testing.T) {
 	}
 	if len(disp.SentDMs()) != 2 {
 		t.Fatalf("WS sent DMs = %d, want 2", len(disp.SentDMs()))
+	}
+	if got := disp.DispatchCalls("req_ask_" + ans1.AskUpdate.ActionID); got != 1 {
+		t.Fatalf("WS DispatchCalls(ans1) = %d, want 1", got)
+	}
+	if got := disp.DispatchCalls("req_ask_" + ans2.AskUpdate.ActionID); got != 1 {
+		t.Fatalf("WS DispatchCalls(ans2) = %d, want 1", got)
+	}
+
+	// Same-epoch duplicate ask_update over WS must not re-dispatch or emit a
+	// duplicate tool.result. Follow immediately with a forged action_id as a
+	// fence so we prove no tool.result preceded the fence error.
+	writeControl(t, conn, voiceproto.CardActionMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeCardAction, Epoch: ready.Epoch,
+		Action: voiceproto.CardActionAskUpdate, ActionID: ans1.AskUpdate.ActionID,
+	})
+	writeControl(t, conn, voiceproto.CardActionMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeCardAction, Epoch: ready.Epoch,
+		Action: voiceproto.CardActionAskUpdate, ActionID: "act_fence_no_dup",
+	})
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		mt, data, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("ReadMessage(dup fence): %v", err)
+		}
+		if mt != websocket.TextMessage {
+			continue
+		}
+		msg, err := voiceproto.UnmarshalMessage(data)
+		if err != nil {
+			t.Fatalf("UnmarshalMessage: %v", err)
+		}
+		if tr, ok := msg.(voiceproto.ToolResultMessage); ok {
+			t.Fatalf("same-epoch duplicate ask_update over WS emitted duplicate tool.result: %+v", tr)
+		}
+		if _, ok := msg.(voiceproto.SessionErrorMessage); ok {
+			break
+		}
+	}
+	if got := disp.DispatchCalls("req_ask_" + ans1.AskUpdate.ActionID); got != 1 {
+		t.Fatalf("WS DispatchCalls(ans1) after same-epoch duplicate = %d, want 1", got)
 	}
 
 	// Experiment toggled off mid-session rejects ask_update with forbidden and 0 new sends.
