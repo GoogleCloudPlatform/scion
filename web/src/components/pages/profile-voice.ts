@@ -228,6 +228,25 @@ export class ScionPageProfileVoice extends LitElement {
       color: var(--scion-text-muted);
     }
 
+    .safari-mic-steps {
+      margin: 0.5rem 0 0 0;
+      padding-left: 1.25rem;
+      font-size: 0.875rem;
+      line-height: 1.5;
+      color: var(--scion-text);
+    }
+
+    .safari-mic-steps li + li {
+      margin-top: 0.375rem;
+    }
+
+    .safari-mic-note {
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted);
+      margin: 0.75rem 0 0 0;
+      line-height: 1.5;
+    }
+
     .phrase-form {
       display: flex;
       flex-wrap: wrap;
@@ -715,6 +734,34 @@ export class ScionPageProfileVoice extends LitElement {
             </div>
           </sl-radio>
         </sl-radio-group>
+      </div>
+
+      <div class="section-card" id="safari-mic-help">
+        <h2>Browser microphone permission</h2>
+        <p class="section-desc">
+          Voice Mode asks your browser for the microphone only when you start talking, never when
+          you open this page or save preferences.
+        </p>
+        <sl-details summary="Safari keeps asking for the microphone?">
+          <p class="section-desc">
+            Set Microphone to <strong>Allow</strong> for this site so Safari stops asking each time.
+          </p>
+          <ol class="safari-mic-steps">
+            <li>
+              <strong>Mac:</strong> With this site open, choose Safari &gt; Settings for This
+              Website, then set Microphone to Allow. You can also open Safari &gt; Settings &gt;
+              Websites &gt; Microphone and set this site to Allow.
+            </li>
+            <li>
+              <strong>iPhone or iPad:</strong> Tap the aA (or page settings) button in the address
+              bar, choose Website Settings, then set Microphone to Allow.
+            </li>
+          </ol>
+          <p class="safari-mic-note">
+            If you chose Don&rsquo;t Allow earlier, change the setting to Allow and reload this
+            page. Voice Mode releases the microphone when you stop talking.
+          </p>
+        </sl-details>
       </div>
 
       ${this.autoTurnsOffered

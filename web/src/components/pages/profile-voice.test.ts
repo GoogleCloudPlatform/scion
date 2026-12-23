@@ -724,4 +724,24 @@ describe('scion-page-profile-voice', () => {
     };
     expect(body.preferences).not.toHaveProperty('voicePresets');
   });
+
+  it('shows per-site Safari microphone guidance without requesting the microphone', async () => {
+    const getUserMedia = vi.fn();
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: { getUserMedia },
+      configurable: true,
+    });
+    await mountWithMe();
+    const details = el.shadowRoot?.querySelector('#safari-mic-help sl-details');
+    expect(details).toBeTruthy();
+    expect(details?.getAttribute('summary')).toContain('Safari');
+    const text = (el.shadowRoot?.querySelector('#safari-mic-help')?.textContent ?? '').replace(
+      /\s+/g,
+      ' '
+    );
+    expect(text).toContain('Set Microphone to Allow');
+    expect(text).toContain('Settings for This Website');
+    expect(text).toContain('Website Settings');
+    expect(getUserMedia).not.toHaveBeenCalled();
+  });
 });
