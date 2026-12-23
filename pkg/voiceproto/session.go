@@ -463,6 +463,12 @@ func NewSession(provider Provider, dispatcher Dispatcher, cfg SessionConfig) *Se
 	if draftTTL <= 0 {
 		draftTTL = DefaultDraftTTL
 	}
+	dir := slices.Clone(cfg.Directory)
+	if len(dir) == 0 {
+		if dp, ok := dispatcher.(interface{ Directory() []DirectoryAgent }); ok {
+			dir = dp.Directory()
+		}
+	}
 	return &Session{
 		sessionID:            sid,
 		userID:               cfg.UserID,
@@ -490,7 +496,7 @@ func NewSession(provider Provider, dispatcher Dispatcher, cfg SessionConfig) *Se
 		evidenceObserver:     cfg.EvidenceObserver,
 		enforcePreSendGround: cfg.EnforcePreSendGround,
 		draftSink:            cfg.DraftSink,
-		directory:            slices.Clone(cfg.Directory),
+		directory:            dir,
 		withdrawnTurns:       make(map[EvidenceTurnKey]struct{}),
 		sendingRequests:      make(map[string]struct{}),
 		userPresent:          true,
@@ -3140,11 +3146,14 @@ func (s *Session) finishReceiptFallbackLocked(ctx context.Context, reqID, uttera
 	return &ProviderStageError{Stage: stage, Err: cause, Handled: true}
 }
 
-// resolveDirectOutcome normalizes a ProviderPlan's structured Direct outcome
-// (or legacy DirectReply) into a canonical DirectOutcome. When a clarification
-// outcome carries authorized candidates and model text is missing or fails
-// IsAllowedClarification, the Hub renders CanonicalClarificationText
-// deterministically without leaking opaque IDs.
+// resolveDirectOutcome validates and normalizes a ProviderPlan's structured
+// Direct outcome (or legacy DirectReply) at the Session boundary.
+//
+// Candidate-backed clarifications (len(Candidates) >= 2) are validated against
+// IsAllowedClarification and fall back deterministically to Hub-rendered
+// CanonicalClarificationText. All other direct text is validated through
+// ValidateDirectAnswer; rejected text degrades to the deterministic truthful
+// limitation outcome with zero dispatches.
 func resolveDirectOutcome(plan ProviderPlan, transcript string, directory []DirectoryAgent) (DirectOutcome, bool) {
 	if plan.Direct != nil {
 		out := *plan.Direct
@@ -3153,33 +3162,25 @@ func resolveDirectOutcome(plan ProviderPlan, transcript string, directory []Dire
 			if text == "" || !IsAllowedClarification(text, directory, out.Candidates) {
 				text = CanonicalClarificationText(out.Candidates)
 			}
+			out.Text = text
+			out.CitedAnswerID = ""
+			return out, true
 		}
-		if out.Kind == DirectOutcomeLimitation && text == "" {
-			if isProjectCountQuery(transcript) {
-				text = ProjectCountUnavailableText
-			} else {
-				text = DirectLimitationText
-			}
+		validated, ok := ValidateDirectAnswer(text, DirectAnswerCheckContext{
+			Transcript: transcript,
+			Directory:  directory,
+		})
+		if ok && validated.Kind == DirectOutcomeAnswer {
+			validated.CitedAnswerID = out.CitedAnswerID
 		}
-		if text == "" {
-			return DirectOutcome{}, false
-		}
-		out.Text = text
-		if out.Kind == DirectOutcomeNone {
-			if strings.HasSuffix(text, "?") {
-				out.Kind = DirectOutcomeClarification
-			} else {
-				out.Kind = DirectOutcomeAnswer
-			}
-		}
-		return out, true
+		return validated, true
 	}
 	if text := strings.TrimSpace(plan.DirectReply); text != "" {
-		kind := DirectOutcomeAnswer
-		if strings.HasSuffix(text, "?") {
-			kind = DirectOutcomeClarification
-		}
-		return DirectOutcome{Kind: kind, Text: text}, true
+		validated, _ := ValidateDirectAnswer(text, DirectAnswerCheckContext{
+			Transcript: transcript,
+			Directory:  directory,
+		})
+		return validated, true
 	}
 	return DirectOutcome{}, false
 }

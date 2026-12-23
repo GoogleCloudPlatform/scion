@@ -607,6 +607,15 @@ func (d *SimDispatcher) SentDMs() []SentDM {
 	return out
 }
 
+// Directory returns a copy of the directory agents configured on the simulator.
+func (d *SimDispatcher) Directory() []DirectoryAgent {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]DirectoryAgent, len(d.agents))
+	copy(out, d.agents)
+	return out
+}
+
 // DispatchCalls returns how many times Dispatch was called for a RequestID.
 func (d *SimDispatcher) DispatchCalls(requestID string) int {
 	d.mu.Lock()

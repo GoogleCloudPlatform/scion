@@ -565,3 +565,107 @@ func TestProtocol_DirectAnswersValidation(t *testing.T) {
 		t.Fatal("expected error for invalid outcome_kind in CaptionUpdateMessage")
 	}
 }
+
+func TestSession_UnsafeDirectOutcomeDegradesToTruthfulLimitationZeroSends(t *testing.T) {
+	cases := []struct {
+		name       string
+		transcript string
+		plan       ProviderPlan
+		wantText   string
+	}{
+		{
+			name:       "unsafe_direct_answer_action_claim",
+			transcript: "Are you there?",
+			plan: ProviderPlan{
+				Direct: &DirectOutcome{
+					Kind:          DirectOutcomeAnswer,
+					Text:          "I sent it to alpha.",
+					CitedAnswerID: "ans_should_clear",
+				},
+			},
+			wantText: DirectLimitationText,
+		},
+		{
+			name:       "unsafe_direct_answer_paraphrase",
+			transcript: "hi",
+			plan: ProviderPlan{
+				Direct: &DirectOutcome{
+					Kind: DirectOutcomeAnswer,
+					Text: "Done, the message went out.",
+				},
+			},
+			wantText: DirectLimitationText,
+		},
+		{
+			name:       "unsafe_direct_answer_project_count_claim",
+			transcript: "How many projects do I have?",
+			plan: ProviderPlan{
+				Direct: &DirectOutcome{
+					Kind: DirectOutcomeAnswer,
+					Text: "You have 4 projects.",
+				},
+			},
+			wantText: ProjectCountUnavailableText,
+		},
+		{
+			name:       "unsafe_direct_limitation_text",
+			transcript: "Status?",
+			plan: ProviderPlan{
+				Direct: &DirectOutcome{
+					Kind: DirectOutcomeLimitation,
+					Text: "The build failed.",
+				},
+			},
+			wantText: DirectLimitationText,
+		},
+		{
+			name:       "unsafe_clarification_without_candidates",
+			transcript: "Ask alpha",
+			plan: ProviderPlan{
+				Direct: &DirectOutcome{
+					Kind: DirectOutcomeClarification,
+					Text: "I sent it to alpha, should I ask beta?",
+				},
+			},
+			wantText: DirectLimitationText,
+		},
+		{
+			name:       "unsafe_legacy_direct_reply",
+			transcript: "hi",
+			plan: ProviderPlan{
+				DirectReply: "Okay, I'll tell alpha.",
+			},
+			wantText: DirectLimitationText,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prov := &fixedPlanProvider{plan: tc.plan}
+			sess, disp, ready := newDirectAnswersTestSession(t, prov, true)
+			commitDirectTurn(t, sess, ready.Epoch, "utt_unsafe", "req_unsafe", tc.transcript)
+
+			if len(disp.SentDMs()) != 0 || disp.DispatchCalls("req_unsafe") != 0 {
+				t.Fatalf("unsafe direct outcome must perform 0 sends, got dms=%d calls=%d", len(disp.SentDMs()), disp.DispatchCalls("req_unsafe"))
+			}
+			var sawCaption bool
+			for _, m := range sess.OutboundMessages() {
+				switch m := m.(type) {
+				case ToolResultMessage:
+					t.Fatalf("unexpected tool.result on degraded direct outcome: %+v", m)
+				case CaptionUpdateMessage:
+					sawCaption = true
+					if m.Text != tc.wantText {
+						t.Fatalf("caption text = %q, want %q", m.Text, tc.wantText)
+					}
+					if m.OutcomeKind != DirectOutcomeLimitation {
+						t.Fatalf("outcome_kind = %q, want %q", m.OutcomeKind, DirectOutcomeLimitation)
+					}
+				}
+			}
+			if !sawCaption {
+				t.Fatal("expected degraded truthful limitation caption.update")
+			}
+		})
+	}
+}

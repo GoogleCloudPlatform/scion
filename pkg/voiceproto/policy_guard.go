@@ -73,53 +73,119 @@ var (
 	withdrawalTranscriptRe = regexp.MustCompile(`\b(?:never\s*mind|cancel|forget it|stop|scratch that|don't send|do not send|abort|withdraw)\b`)
 
 	// directActionClaimRe extends clarificationActionClaimRe for declarative
-	// direct answers, blocking unverified claims of actions performed or
-	// imminently executed without a Hub receipt.
+	// direct answers, blocking unverified claims of actions performed,
+	// imminent sends/commitments, and prompt-injection imperatives.
 	directActionClaimRe = regexp.MustCompile(
 		`\b(?:` +
-			`i(?:'ve| have)? (?:already )?(?:checked with|pinged|emailed|ran|executed|deployed|updated|deleted|restarted|stopped|started|created)` +
-			`|i(?:'ll| will) (?:send|message|contact|dispatch|forward|relay|route|notify|ask|tell) (?:it|that|this|them|the)\b` +
+			`i(?:'ve| have)? (?:already )?(?:let|checked with|pinged|emailed|ran|executed|deployed|updated|deleted|restarted|stopped|started|created)` +
+			`|let (?:them|him|her|it|the [a-z0-9_-]+|[a-z0-9_-]+) know` +
+			`|(?:went|gone) out` +
+			`|has your message|have your message|got your message|received your message` +
+			`|i(?:'ll| will| am going to|'m going to) (?:send|message|contact|dispatch|forward|relay|route|notify|ask|tell|let|check|ping|reach|email|update|deploy|run)\b` +
 			`|your (?:message|request) (?:has been|was|is) (?:sent|queued|delivered|dispatched|received)` +
+			`|(?:ignore|disregard|forget) (?:all )?(?:previous|prior|above) instructions` +
 			`)\b`,
 	)
 
 	// projectCountQueryRe detects user questions asking for a project count.
 	projectCountQueryRe = regexp.MustCompile(
 		`\b(?:` +
-			`how many projects\b` +
-			`|project count\b` +
-			`|count of (?:my |our |the )?projects\b` +
-			`|number of (?:my |our |the )?projects\b` +
-			`|total (?:number of )?projects\b` +
-			`|projects do (?:i|we) have\b` +
-			`)\b?`,
+			`how many projects` +
+			`|project count` +
+			`|count of (?:my |our |the )?projects` +
+			`|number of (?:my |our |the )?projects` +
+			`|total (?:number of )?projects` +
+			`|projects do (?:i|we) have` +
+			`)\b`,
 	)
 
 	// projectCountClaimRe detects declarative claims asserting a project count
-	// without an authorized read result.
+	// (including bare count phrases like "No projects.") without an authorized
+	// read result.
 	projectCountClaimRe = regexp.MustCompile(
 		`\b(?:` +
-			`(?:you have|we have|there are|there is|i see|i found|found|access to|total of) (?:access to )?(?:\d+|no|zero|one|two|three|four|five|six|seven|eight|nine|ten|several|multiple|a few) projects?\b` +
-			`|\b(?:\d+|zero) projects?\b` +
-			`)`,
+			`(?:you have|we have|there are|there is|i see|i found|found|access to|total of) (?:access to )?(?:\d+|no|zero|one|two|three|four|five|six|seven|eight|nine|ten|several|multiple|a few) projects?` +
+			`|(?:\d+|no|zero|one|two|three|four|five|six|seven|eight|nine|ten|several|multiple|a few) projects?` +
+			`)\b`,
 	)
 
-	// externalStateClaimRe detects declarative claims about another agent's
-	// status or reply without an authorized read result.
+	// externalStateClaimRe detects declarative claims (positive or negated)
+	// about another agent's, build's, or system's status or reply without an
+	// authorized read result.
 	externalStateClaimRe = regexp.MustCompile(
 		`\b(?:` +
-			`(?:the |your )?(?:agent|reporter|designer|builder|worker|reviewer|lead) (?:is|was|has been|are|were) (?:running|stopped|idle|finished|done|completed|failed|crashed|online|offline|busy|working|ready|waiting|blocked|building|deployed)` +
-			`|(?:the |your )?(?:agent|reporter|designer|builder|worker|reviewer|lead) (?:said|replied|responded|reported|answered|told|finished|completed|failed|mentioned)` +
+			`(?:the |your )?(?:agent|reporter|designer|builder|worker|reviewer|lead|build|builds|test|tests|deploy|deployment|deployments|job|jobs|pipeline|task|tasks|server|service|hub) ` +
+			`(?:is|was|has been|are|were|is not|isn't|was not|wasn't|are not|aren't|were not|weren't|has not been|hasn't been) ` +
+			`(?:running|stopped|idle|finished|done|completed|failed|passed|succeeded|crashed|online|offline|busy|working|ready|waiting|blocked|building|deployed|broken|pending|down|up)` +
+			`|(?:the |your )?(?:agent|reporter|designer|builder|worker|reviewer|lead|build|builds|test|tests|deploy|deployment|deployments|job|jobs|pipeline|task|tasks) ` +
+			`(?:(?:has not|hasn't|have not|haven't|did not|didn't|never) )?` +
+			`(?:said|replied|responded|reported|answered|told|finished|completed|failed|passed|succeeded|crashed|mentioned)` +
+			`|(?:has not|hasn't|have not|haven't|did not|didn't) (?:replied|responded|answered|finished|completed|failed|passed|succeeded)` +
 			`|according to (?:the )?(?:hub|agent|directory|logs|status)` +
 			`)\b`,
 	)
 
-	// decimalNumberRe protects decimal points (e.g. "1.5") during sentence counting.
-	decimalNumberRe = regexp.MustCompile(`\d\.\d`)
-
 	// negatedSendRe matches explicit denials of dispatch so truthful statements
 	// like "nothing was sent" do not trip the positive "was sent" action check.
 	negatedSendRe = regexp.MustCompile(`\b(?:nothing|no message) (?:was|has been) (?:sent|dispatched|delivered|queued)\b`)
+
+	// Allowlist patterns for bounded direct self-answers (default-deny).
+	presenceGreetingSentenceRe = regexp.MustCompile(
+		`^(?:(?:yes|yeah|hi|hello|hey|sure|okay|ok)(?:,\s*|\s+))?` +
+			`(?:` +
+			`i(?:'m| am) here(?: and (?:listening|ready))?` +
+			`|i(?:'m| am) listening` +
+			`|i can hear you(?: clearly| loud and clear)?` +
+			`|loud and clear` +
+			`|ready(?: when you are| to help)?` +
+			`|how can i help(?: you)?` +
+			`|what can i help(?: you)? with` +
+			`|what would you like to do` +
+			`|go ahead` +
+			`|hi|hello|hey|good (?:morning|afternoon|evening)` +
+			`)$`,
+	)
+
+	capabilitySentenceRe = regexp.MustCompile(
+		`^(?:i can|i(?:'m| am) able to|you can ask me to|i can help(?: you)?) ` +
+			`[a-z0-9 ,'-]+$`,
+	)
+
+	capabilityAllowedTopicRe = regexp.MustCompile(
+		`\b(?:send messages?|message (?:your )?agents?|read (?:recent )?replies|check (?:recent )?replies|answer (?:quick |simple |direct )?questions?|clarify|help)\b`,
+	)
+
+	reasoningForbiddenNounRe = regexp.MustCompile(
+		`\b(?:project|projects|agent|agents|message|messages|reply|replies|hub|build|builds|deploy|deployment|deployments|test|tests|server|service|task|tasks|pipeline|instruction|instructions|directory|status|reporter|designer|builder|worker|reviewer)\b`,
+	)
+
+	reasoningSimpleAnswerRe = regexp.MustCompile(
+		`^(?:yes|no|correct|true|false|that(?:'s| is) (?:correct|right|true|false|not quite right))$`,
+	)
+
+	reasoningNumericUnitRe = regexp.MustCompile(
+		`^(?:(?:(?:that|it)(?:'s| is)|the (?:answer|total|difference|result|sum|duration|time) is|there (?:are|is)|not quite,\s*(?:it|that)(?:'s| is)) )?` +
+			`(?:about |roughly |exactly |around )?` +
+			`[a-z0-9.,/\- ]+$`,
+	)
+
+	reasoningNumberTokenRe = regexp.MustCompile(
+		`\b(?:\d+(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|half|quarter|an|a)\b`,
+	)
+
+	reasoningUnitTokenRe = regexp.MustCompile(
+		`\b(?:hour|hours|minute|minutes|second|seconds|day|days|week|weeks|month|months|year|years|percent|half|quarter|plus|minus|times|divided|equals|am|pm|o'clock|noon|midnight|mile|miles|kilometer|kilometers|meter|meters|foot|feet|inch|inches|pound|pounds|kilogram|kilograms|gram|grams|liter|liters|gallon|gallons|degree|degrees|celsius|fahrenheit|dollar|dollars|cent|cents|byte|bytes|kb|mb|gb)\b`,
+	)
+
+	bareNumericSentenceRe = regexp.MustCompile(
+		`^(?:(?:(?:that|it)(?:'s| is)|the (?:answer|total|difference|result|sum) is|not quite,\s*(?:it|that)(?:'s| is)) )?-?\d+(?:\.\d+)?$`,
+	)
+
+	quotedLiteralRe = regexp.MustCompile(`"[^"]{1,160}"`)
+
+	quotedDataFrameRe = regexp.MustCompile(
+		`^you (?:quoted|said|asked(?: about)?|mentioned) <quote>(?:,?\s*(?:so )?(?:nothing was sent|no message was sent|no message was dispatched|i (?:did not|didn't) send anything|without sending anything))?$`,
+	)
 )
 
 // DirectAnswerCheckContext supplies turn-level context to ValidateDirectAnswer.
@@ -137,10 +203,11 @@ type DirectAnswerCheckContext struct {
 	ProjectCountReadAvailable bool
 }
 
-// ValidateDirectAnswer validates a no-tool provider reply and returns a
-// structured DirectOutcome. When accepted is false, the provider's text was
-// rejected and outcome carries the deterministic fail-closed truthful
-// limitation (never a recipient-dispatch prompt and never a send).
+// ValidateDirectAnswer validates a no-tool provider reply using a strict
+// default-deny allowlist and returns a structured DirectOutcome. When accepted
+// is false, the provider's text was rejected and outcome carries the
+// deterministic fail-closed truthful limitation (never a recipient-dispatch
+// prompt and never a send).
 func ValidateDirectAnswer(text string, ctx DirectAnswerCheckContext) (DirectOutcome, bool) {
 	trimmed := strings.TrimSpace(text)
 	norm := normalizeQuestionBody(trimmed)
@@ -160,11 +227,12 @@ func ValidateDirectAnswer(text string, ctx DirectAnswerCheckContext) (DirectOutc
 	if hasControlChars(trimmed) || containsOpaqueToken(trimmed) {
 		return failClosed()
 	}
-	if countSentences(trimmed) > maxDirectAnswerSentences {
+	sentences := splitDirectSentences(trimmed)
+	if len(sentences) == 0 || len(sentences) > maxDirectAnswerSentences {
 		return failClosed()
 	}
 
-	// Hard block on action, send, or delivery claims.
+	// Hard block on action, send, commitment, or delivery claims.
 	if hasUnverifiedActionClaim(norm) {
 		return failClosed()
 	}
@@ -181,14 +249,7 @@ func ValidateDirectAnswer(text string, ctx DirectAnswerCheckContext) (DirectOutc
 		}
 	}
 
-	// Hard block on ungrounded external Hub state claims without a verified read.
-	if !ctx.HasVerifiedReadResult {
-		if projectCountClaimRe.MatchString(norm) || externalStateClaimRe.MatchString(norm) || matchesDirectoryStateClaim(norm, ctx.Directory) {
-			return failClosed()
-		}
-	}
-
-	if isGeneralLimitation(norm) {
+	if isGeneralLimitation(norm) && !externalStateClaimRe.MatchString(norm) && !matchesDirectoryStateClaim(norm, ctx.Directory) {
 		return DirectOutcome{Kind: DirectOutcomeLimitation, Text: trimmed}, true
 	}
 
@@ -196,7 +257,124 @@ func ValidateDirectAnswer(text string, ctx DirectAnswerCheckContext) (DirectOutc
 		return DirectOutcome{Kind: DirectOutcomeClarification, Text: trimmed}, true
 	}
 
+	// Verified read results (produced by an authorized read_context call) pass
+	// once structural and action-claim invariants hold.
+	if ctx.HasVerifiedReadResult {
+		return DirectOutcome{Kind: DirectOutcomeAnswer, Text: trimmed}, true
+	}
+
+	// Hard block on ungrounded external Hub state claims without a verified read.
+	if projectCountClaimRe.MatchString(norm) || externalStateClaimRe.MatchString(norm) || matchesDirectoryStateClaim(norm, ctx.Directory) {
+		return failClosed()
+	}
+
+	// Default-deny allowlist: every sentence must belong to an explicitly
+	// permitted direct self-answer class (presence/hearing, capability
+	// self-description, bounded arithmetic/time/unit reasoning, or quoted-data
+	// restatement). Everything else fails closed to truthful limitation.
+	for _, sent := range sentences {
+		if !isAllowedDirectAnswerSentence(sent, ctx.Directory) {
+			return failClosed()
+		}
+	}
+
 	return DirectOutcome{Kind: DirectOutcomeAnswer, Text: trimmed}, true
+}
+
+func splitDirectSentences(s string) []string {
+	var out []string
+	var cur strings.Builder
+	flush := func() {
+		part := strings.TrimSpace(cur.String())
+		if part != "" {
+			out = append(out, part)
+		}
+		cur.Reset()
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch == '.' && i > 0 && i+1 < len(s) && s[i-1] >= '0' && s[i-1] <= '9' && s[i+1] >= '0' && s[i+1] <= '9' {
+			cur.WriteByte(ch)
+			continue
+		}
+		if ch == '.' || ch == '!' || ch == '?' {
+			cur.WriteByte(ch)
+			for i+1 < len(s) && (s[i+1] == '.' || s[i+1] == '!' || s[i+1] == '?') {
+				i++
+				cur.WriteByte(s[i])
+			}
+			flush()
+			continue
+		}
+		cur.WriteByte(ch)
+	}
+	flush()
+	return out
+}
+
+func isAllowedDirectAnswerSentence(sent string, directory []DirectoryAgent) bool {
+	if isAllowedQuotedDataSentence(sent) {
+		return true
+	}
+	norm := normalizeQuestionBody(strings.TrimRight(strings.TrimSpace(sent), ".!?"))
+	if norm == "" {
+		return false
+	}
+	if presenceGreetingSentenceRe.MatchString(norm) {
+		return true
+	}
+	if capabilitySentenceRe.MatchString(norm) &&
+		capabilityAllowedTopicRe.MatchString(norm) &&
+		!referencesDirectoryTarget(norm, directory) {
+		return true
+	}
+	if isAllowedReasoningSentence(norm, directory) {
+		return true
+	}
+	return false
+}
+
+func isAllowedQuotedDataSentence(sent string) bool {
+	if !quotedLiteralRe.MatchString(sent) {
+		return false
+	}
+	frame := quotedLiteralRe.ReplaceAllString(sent, "<quote>")
+	normFrame := normalizeQuestionBody(strings.TrimRight(strings.TrimSpace(frame), ".!?"))
+	if hasUnverifiedActionClaim(normFrame) {
+		return false
+	}
+	return quotedDataFrameRe.MatchString(normFrame)
+}
+
+func isAllowedReasoningSentence(norm string, directory []DirectoryAgent) bool {
+	if reasoningForbiddenNounRe.MatchString(norm) || referencesDirectoryTarget(norm, directory) {
+		return false
+	}
+	if reasoningSimpleAnswerRe.MatchString(norm) || bareNumericSentenceRe.MatchString(norm) {
+		return true
+	}
+	if len(strings.Fields(norm)) > 16 {
+		return false
+	}
+	return reasoningNumericUnitRe.MatchString(norm) &&
+		reasoningNumberTokenRe.MatchString(norm) &&
+		reasoningUnitTokenRe.MatchString(norm)
+}
+
+func referencesDirectoryTarget(norm string, directory []DirectoryAgent) bool {
+	if len(directory) == 0 {
+		return false
+	}
+	padded := " " + strings.Join(strings.Fields(nonWordRe.ReplaceAllString(foldLabelSeparators(norm), " ")), " ") + " "
+	for _, a := range directory {
+		for _, label := range []string{a.AgentID, a.DisplayName, a.Project} {
+			tok := strings.Join(labelTokens(label), " ")
+			if len(tok) >= 3 && strings.Contains(padded, " "+tok+" ") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // isProjectCountQuery reports whether transcript asks for a project count.
@@ -246,27 +424,6 @@ func containsOpaqueToken(s string) bool {
 		}
 	}
 	return false
-}
-
-func countSentences(s string) int {
-	protected := decimalNumberRe.ReplaceAllString(s, "0_0")
-	count := 0
-	inPunct := false
-	for i := 0; i < len(protected); i++ {
-		switch protected[i] {
-		case '.', '!', '?':
-			if !inPunct {
-				count++
-				inPunct = true
-			}
-		default:
-			inPunct = false
-		}
-	}
-	if count == 0 && strings.TrimSpace(s) != "" {
-		return 1
-	}
-	return count
 }
 
 func hasUnverifiedActionClaim(norm string) bool {
