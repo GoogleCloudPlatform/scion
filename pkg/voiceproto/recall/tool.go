@@ -43,22 +43,22 @@ func ToolSchema() map[string]any {
 					"properties": map[string]any{
 						"kind": map[string]any{
 							"type":        "string",
-							"enum":        []string{string(KindReplies)},
-							"description": "replies: what an agent said back to the user earlier.",
+							"enum":        []string{string(KindReplies), string(KindProjects)},
+							"description": "replies: what an agent said back to the user earlier. projects: the caller's complete authorized project count (including zero-agent projects) and bounded project names.",
 						},
 						"target_hint": map[string]any{
 							"type":        "string",
-							"description": "Agent name as the user said it. Omit when the user did not name one.",
+							"description": "Agent name as the user said it. Omit when the user did not name one or when kind is projects.",
 						},
 						"project_hint": map[string]any{
 							"type":        "string",
-							"description": "Project name as the user said it. Omit when not named.",
+							"description": "Project name as the user said it. Omit when not named or when kind is projects.",
 						},
 						"limit": map[string]any{
 							"type":        "integer",
 							"minimum":     1,
-							"maximum":     MaxFactLimit,
-							"description": "How many recent records to read. Default 3.",
+							"maximum":     MaxProjectNames,
+							"description": "How many recent replies (1-5, default 3) or project names (1-20, default 20) to return.",
 						},
 					},
 					"required": []string{"kind"},
@@ -70,7 +70,8 @@ func ToolSchema() map[string]any {
 }
 
 // ToolDescription is the function description shared by provider wire layers.
-const ToolDescription = "Read-only lookup of what agents said earlier. Use it to answer questions about earlier replies. " +
+const ToolDescription = "Read-only lookup of what agents said earlier or the caller's authorized projects. " +
+	"Use it to answer questions about earlier replies or project counts/names. " +
 	"It never contacts anyone and never performs anything."
 
 // ParseArgs validates untrusted read_context arguments decoded from JSON.
@@ -96,10 +97,17 @@ func ParseArgs(args map[string]any) (ReadArgs, error) {
 			}
 		}
 		kind, _ := m["kind"].(string)
-		fr := FactRequest{Kind: Kind(kind), Limit: DefaultFactLimit}
-		if !fr.Kind.Valid() {
+		k := Kind(kind)
+		if !k.Valid() {
 			return ReadArgs{}, fmt.Errorf("recall: facts[%d] has unsupported kind", i)
 		}
+		defaultLimit := DefaultFactLimit
+		maxLimit := MaxFactLimit
+		if k == KindProjects {
+			defaultLimit = MaxProjectNames
+			maxLimit = MaxProjectNames
+		}
+		fr := FactRequest{Kind: k, Limit: defaultLimit}
 		var err error
 		if fr.TargetHint, err = hint(m, "target_hint"); err != nil {
 			return ReadArgs{}, fmt.Errorf("recall: facts[%d]: %w", i, err)
@@ -109,7 +117,7 @@ func ParseArgs(args map[string]any) (ReadArgs, error) {
 		}
 		if v, present := m["limit"]; present {
 			f, isNum := v.(float64)
-			if !isNum || f != float64(int(f)) || f < 1 || f > MaxFactLimit {
+			if !isNum || f != float64(int(f)) || f < 1 || f > float64(maxLimit) {
 				return ReadArgs{}, fmt.Errorf("recall: facts[%d] limit out of range", i)
 			}
 			fr.Limit = int(f)
@@ -144,7 +152,11 @@ func (fr FactRequest) Validate() error {
 	if !fr.Kind.Valid() {
 		return errors.New("recall: unsupported kind")
 	}
-	if fr.Limit < 1 || fr.Limit > MaxFactLimit {
+	maxLimit := MaxFactLimit
+	if fr.Kind == KindProjects {
+		maxLimit = MaxProjectNames
+	}
+	if fr.Limit < 1 || fr.Limit > maxLimit {
 		return errors.New("recall: limit out of range")
 	}
 	for _, h := range []string{fr.TargetHint, fr.ProjectHint} {

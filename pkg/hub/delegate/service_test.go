@@ -40,13 +40,14 @@ func newTestUser(id, role string) principal.Identity {
 }
 
 type testDelegateDeps struct {
-	st            store.Store
-	experimentOn  bool
-	allowSend     bool
-	authzFn       func(ctx context.Context, caller principal.Identity, target *store.Agent) (bool, string)
-	dispatchFn    func(ctx context.Context, storeMsg *store.Message, target *store.Agent, msg *messages.StructuredMessage) error
-	dispatchCount atomic.Int32
-	auditCount    atomic.Int32
+	st             store.Store
+	experimentOn   bool
+	allowSend      bool
+	authzFn        func(ctx context.Context, caller principal.Identity, target *store.Agent) (bool, string)
+	projectScopeFn func(ctx context.Context, caller principal.Identity) (ProjectListScope, error)
+	dispatchFn     func(ctx context.Context, storeMsg *store.Message, target *store.Agent, msg *messages.StructuredMessage) error
+	dispatchCount  atomic.Int32
+	auditCount     atomic.Int32
 }
 
 func (d *testDelegateDeps) Store() store.Store                                  { return d.st }
@@ -65,6 +66,12 @@ func (d *testDelegateDeps) AuthorizeCallerToAgent(ctx context.Context, caller pr
 }
 func (d *testDelegateDeps) AuthorizeOwnerStandingForAgent(_ context.Context, _ *store.User, _ *store.Agent) (bool, string) {
 	return true, ""
+}
+func (d *testDelegateDeps) ResolveProjectListScope(ctx context.Context, caller principal.Identity) (ProjectListScope, error) {
+	if d.projectScopeFn != nil {
+		return d.projectScopeFn(ctx, caller)
+	}
+	return ProjectListScope{All: true}, nil
 }
 func (d *testDelegateDeps) DispatchToAgent(ctx context.Context, storeMsg *store.Message, target *store.Agent, msg *messages.StructuredMessage) error {
 	d.dispatchCount.Add(1)

@@ -30,17 +30,23 @@ import (
 type Kind string
 
 // KindReplies reads replies agents sent to the caller's personal delegate.
-// Further kinds (sent messages, agent status) are added by later slices.
-const KindReplies Kind = "replies"
+// KindProjects reads a bounded summary of the caller's authorized projects
+// (complete count including zero-agent projects, plus a capped name list).
+const (
+	KindReplies  Kind = "replies"
+	KindProjects Kind = "projects"
+)
 
 // Valid reports whether k is a kind this build can read.
-func (k Kind) Valid() bool { return k == KindReplies }
+func (k Kind) Valid() bool { return k == KindReplies || k == KindProjects }
 
 // Bounds shared by the tool schema, the Session and the Hub.
 const (
 	MaxFactRequests    = 3
 	DefaultFactLimit   = 3
 	MaxFactLimit       = 5
+	MaxProjectNames    = 20
+	MaxProjectNameLen  = 128
 	MaxHintLen         = 64
 	MaxQuotedTextBytes = 1200
 	MaxFactsBytes      = 6 * 1024
@@ -145,11 +151,23 @@ func (c Candidate) Label() string {
 	return c.Project
 }
 
+// ProjectSummary is a bounded, read-only summary of the caller's authorized
+// non-template projects. TotalCount is the complete authorized count
+// (including projects with zero agents); Names is capped at MaxProjectNames
+// and contains only sanitized project names/slugs, never agent or message
+// content or Hub IDs.
+type ProjectSummary struct {
+	TotalCount int
+	Names      []string
+	Truncated  bool
+}
+
 // Facts is the Hub's result for one Query.
 type Facts struct {
 	Status     Status
 	AsOf       time.Time
 	Facts      []Fact
+	Projects   *ProjectSummary
 	Candidates []Candidate
 	Notes      []string
 	// KnownNames lists every authorized agent and project name the Hub knows
@@ -159,7 +177,7 @@ type Facts struct {
 }
 
 // Participants returns the lower-cased agent and project names that the cited
-// facts and candidates legitimately name.
+// facts, project summary, and candidates legitimately name.
 func (f Facts) Participants() map[string]bool {
 	out := make(map[string]bool)
 	add := func(s string) {
@@ -170,6 +188,11 @@ func (f Facts) Participants() map[string]bool {
 	for _, x := range f.Facts {
 		add(x.Speaker)
 		add(x.Project)
+	}
+	if f.Projects != nil {
+		for _, name := range f.Projects.Names {
+			add(name)
+		}
 	}
 	for _, c := range f.Candidates {
 		add(c.Agent)

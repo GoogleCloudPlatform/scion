@@ -126,12 +126,13 @@ func (s *Session) allowRecallReadLocked() bool {
 
 // recallOutcome is the decided presentation of one recall turn.
 type recallOutcome struct {
-	state  AnswerSourceState
-	text   string
-	speak  bool
-	frames int
-	cites  []recall.Fact
-	asOf   time.Time
+	state      AnswerSourceState
+	answerKind AnswerKind
+	text       string
+	speak      bool
+	frames     int
+	cites      []recall.Fact
+	asOf       time.Time
 }
 
 // runRecallTurnLocked runs one bounded read round trip. It is entered with s.mu
@@ -327,7 +328,13 @@ func (s *Session) readWithChecking(ctx context.Context, r Recaller, call *recall
 // offer, which asserts nothing.
 func decideRecallOutcome(spoken SpokenResponse, facts recall.Facts) recallOutcome {
 	text := strings.TrimSpace(spoken.Text)
-	out := recallOutcome{asOf: facts.AsOf, frames: spoken.FrameCount}
+	out := recallOutcome{asOf: facts.AsOf, frames: spoken.FrameCount, answerKind: AnswerKindRecall}
+	switch {
+	case facts.Projects != nil && len(facts.Facts) == 0:
+		out.answerKind = AnswerKindStatus
+	case facts.Projects != nil && len(facts.Facts) > 0:
+		out.answerKind = AnswerKindMixed
+	}
 	grounded := func() bool {
 		return text != "" && len(recall.ValidateGrounded(text, facts, recall.GroundingContext{})) == 0
 	}
@@ -350,11 +357,23 @@ func decideRecallOutcome(spoken SpokenResponse, facts recall.Facts) recallOutcom
 		out.cites = facts.Facts
 		if grounded() {
 			out.state, out.text, out.speak = AnswerSourceVerified, text, true
+		} else if facts.Projects != nil && len(facts.Facts) == 0 {
+			out.state, out.text = AnswerSourceUnverifiedFallback, projectSummaryFallbackText(facts.Projects)
 		} else {
 			out.state, out.text = AnswerSourceUnverifiedFallback, fallbackText(facts)
 		}
 	}
 	return out
+}
+
+func projectSummaryFallbackText(p *recall.ProjectSummary) string {
+	if p == nil || p.TotalCount < 0 {
+		return RecallUnavailableText
+	}
+	if p.TotalCount == 1 {
+		return "You have 1 project."
+	}
+	return fmt.Sprintf("You have %d projects.", p.TotalCount)
 }
 
 func clarificationText(f recall.Facts) string {
@@ -388,10 +407,14 @@ func (s *Session) emitAnswerSourceLocked(utteranceID, reqID string, out recallOu
 	if !s.recall.enabled {
 		return
 	}
+	kind := out.answerKind
+	if kind == "" {
+		kind = AnswerKindRecall
+	}
 	msg := AnswerSourceMessage{
 		V: ProtocolVersion, Type: TypeAnswerSource, Epoch: s.epoch,
 		UtteranceID: utteranceID, RequestID: reqID, State: out.state,
-		AnswerKind: AnswerKindRecall, AsOf: out.asOf.UTC(),
+		AnswerKind: kind, AsOf: out.asOf.UTC(),
 	}
 	if out.state.CarriesSources() {
 		msg.Sources = answerSourcesFromFacts(out.cites)

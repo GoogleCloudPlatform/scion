@@ -19,6 +19,7 @@ package delegate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -568,4 +569,89 @@ func TestReadRecall_SubstringOnlyHintAsksForClarification(t *testing.T) {
 	assert.Equal(t, recall.StatusAmbiguous, got.Status)
 	assert.Empty(t, got.Facts)
 	assert.Equal(t, []recall.Candidate{{Agent: "designer", Project: "alpha"}}, got.Candidates)
+}
+
+func TestReadRecall_Projects_ZeroAgentCountedExcludedBoundedAndVerifiedZero(t *testing.T) {
+	e := newRecallEnv(t)
+	ctx := context.Background()
+
+	// e.projA already has 1 agent (designer). Add 2 more projects with agents
+	// and 2 projects with ZERO agents (total 5 authorized projects), plus 2
+	// unauthorized projects and 1 template project.
+	projB, _ := e.agentIn("beta", "worker-b")
+	projC, _ := e.agentIn("gamma", "worker-c")
+	empty1 := &store.Project{ID: uuid.NewString(), Name: "Empty One", Slug: "empty-one"}
+	require.NoError(t, e.st.CreateProject(ctx, empty1))
+	empty2 := &store.Project{ID: uuid.NewString(), Name: "Empty Two", Slug: "empty-two"}
+	require.NoError(t, e.st.CreateProject(ctx, empty2))
+	unauth1 := &store.Project{ID: uuid.NewString(), Name: "Secret One", Slug: "secret-one"}
+	require.NoError(t, e.st.CreateProject(ctx, unauth1))
+	unauth2 := &store.Project{ID: uuid.NewString(), Name: "Secret Two", Slug: "secret-two"}
+	require.NoError(t, e.st.CreateProject(ctx, unauth2))
+	tmpl := &store.Project{
+		ID:     uuid.NewString(),
+		Name:   "Template Proj",
+		Slug:   "template-proj",
+		Labels: map[string]string{store.LabelTemplate: "true"},
+	}
+	require.NoError(t, e.st.CreateProject(ctx, tmpl))
+
+	authorizedIDs := []string{e.projA.ID, projB.ID, projC.ID, empty1.ID, empty2.ID, tmpl.ID}
+	e.deps.projectScopeFn = func(_ context.Context, _ principal.Identity) (ProjectListScope, error) {
+		return ProjectListScope{AuthorizedIDs: authorizedIDs}, nil
+	}
+
+	got, err := e.read(recall.FactRequest{Kind: recall.KindProjects, Limit: recall.MaxProjectNames})
+	require.NoError(t, err)
+	assert.Equal(t, recall.StatusOK, got.Status)
+	require.NotNil(t, got.Projects)
+	assert.Equal(t, 5, got.Projects.TotalCount, "must count all 5 non-template authorized projects including 2 zero-agent projects")
+	assert.Len(t, got.Projects.Names, 5)
+	assert.False(t, got.Projects.Truncated)
+	assert.Contains(t, got.Projects.Names, "Empty One")
+	assert.Contains(t, got.Projects.Names, "Empty Two")
+	assert.NotContains(t, got.Projects.Names, "Secret One")
+	assert.NotContains(t, got.Projects.Names, "Secret Two")
+	assert.NotContains(t, got.Projects.Names, "Template Proj")
+	assert.Empty(t, got.Facts, "project summary must not include agent reply facts")
+	assert.Zero(t, e.deps.dispatchCount.Load(), "project summary read must never dispatch")
+
+	// Bounded name cap: TotalCount stays 5 while Names is capped at 2 and Truncated is true.
+	capped, err := e.read(recall.FactRequest{Kind: recall.KindProjects, Limit: 2})
+	require.NoError(t, err)
+	require.NotNil(t, capped.Projects)
+	assert.Equal(t, 5, capped.Projects.TotalCount)
+	assert.Len(t, capped.Projects.Names, 2)
+	assert.True(t, capped.Projects.Truncated)
+
+	// Verified zero for a user with no personal delegate row and None scope.
+	noDelUserID := uuid.NewString()
+	require.NoError(t, e.st.CreateUser(ctx, &store.User{
+		ID: noDelUserID, Email: "nodel@example.com", DisplayName: "No Del",
+		Status: store.UserStatusActive, Role: "member",
+	}))
+	e.deps.projectScopeFn = func(_ context.Context, _ principal.Identity) (ProjectListScope, error) {
+		return ProjectListScope{None: true}, nil
+	}
+	zeroGot, err := e.h.ReadRecall(ctx, newTestUser(noDelUserID, "member"), recall.Query{
+		Requests: []recall.FactRequest{{Kind: recall.KindProjects, Limit: recall.MaxProjectNames}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, recall.StatusOK, zeroGot.Status)
+	require.NotNil(t, zeroGot.Projects)
+	assert.Equal(t, 0, zeroGot.Projects.TotalCount)
+	assert.Empty(t, zeroGot.Projects.Names)
+	assert.False(t, zeroGot.Projects.Truncated)
+
+	// Scope resolution failure fails closed with error (never verified zero).
+	e.deps.projectScopeFn = func(_ context.Context, _ principal.Identity) (ProjectListScope, error) {
+		return ProjectListScope{}, errors.New("authz store error")
+	}
+	_, err = e.read(recall.FactRequest{Kind: recall.KindProjects, Limit: recall.MaxProjectNames})
+	require.Error(t, err)
+
+	// Experiment off fails closed.
+	e.deps.recallOn = false
+	_, err = e.read(recall.FactRequest{Kind: recall.KindProjects, Limit: recall.MaxProjectNames})
+	require.ErrorIs(t, err, ErrExperimentDisabled)
 }

@@ -440,6 +440,9 @@ func (d *integratedDelegateDeps) AuthorizeOwnerStandingForAgent(_ context.Contex
 	}
 	return false, "access denied"
 }
+func (d *integratedDelegateDeps) ResolveProjectListScope(_ context.Context, _ principal.Identity) (hubdelegate.ProjectListScope, error) {
+	return hubdelegate.ProjectListScope{All: true}, nil
+}
 func (d *integratedDelegateDeps) DispatchToAgent(_ context.Context, _ *store.Message, _ *store.Agent, msg *messages.StructuredMessage) error {
 	d.hub.mu.Lock()
 	defer d.hub.mu.Unlock()

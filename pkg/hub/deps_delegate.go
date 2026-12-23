@@ -17,6 +17,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
@@ -81,6 +82,29 @@ func (d delegateDeps) AuthorizeOwnerStandingForAgent(ctx context.Context, owner 
 	ownerIdent := NewAuthenticatedUser(owner.ID, owner.Email, owner.DisplayName, owner.Role, "")
 	svc := d.s.authorizeSvc()
 	return svc.AuthorizeUserToAgent(ctx, ownerIdent, target)
+}
+
+func (d delegateDeps) ResolveProjectListScope(ctx context.Context, caller principal.Identity) (hubdelegate.ProjectListScope, error) {
+	if caller == nil || d.s == nil || d.s.authzService == nil {
+		return hubdelegate.ProjectListScope{}, errors.New("authorization service unavailable")
+	}
+	res, err := d.s.authzService.ResolveListScopes(ctx, caller, "project.list")
+	if err != nil {
+		return hubdelegate.ProjectListScope{}, err
+	}
+	if res.Scopes.IsNone() {
+		return hubdelegate.ProjectListScope{None: true}, nil
+	}
+	out := hubdelegate.ProjectListScope{
+		All: res.Scopes.IsAll(),
+	}
+	if !out.All {
+		out.AuthorizedIDs = canonicalizeStringSlice(res.Scopes.ProjectIDs())
+	}
+	if len(res.ExcludedProjectIDs) > 0 {
+		out.ExcludedProjectIDs = canonicalizeStringSlice(append([]string{}, res.ExcludedProjectIDs...))
+	}
+	return out, nil
 }
 
 func (d delegateDeps) DispatchToAgent(ctx context.Context, storeMsg *store.Message, target *store.Agent, msg *messages.StructuredMessage) error {

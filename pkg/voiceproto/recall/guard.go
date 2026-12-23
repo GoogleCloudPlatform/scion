@@ -17,6 +17,8 @@ package recall
 import (
 	"fmt"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -90,6 +92,13 @@ func ungroundedRune(answer string, facts Facts) (rune, bool) {
 			}
 		}
 	}
+	if facts.Projects != nil {
+		for _, name := range facts.Projects.Names {
+			for _, r := range norm.NFC.String(name) {
+				citedRunes[r] = true
+			}
+		}
+	}
 	for _, r := range norm.NFC.String(answer) {
 		switch {
 		case unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) || unicode.IsSpace(r):
@@ -140,11 +149,16 @@ func ValidateGrounded(answer string, facts Facts, _ GroundingContext) []Violatio
 		out = append(out, Violation{"V5", "send claim " + fmt.Sprintf("%q", m)})
 	}
 
-	// V1 attributed whole-reply quote.
+	// V1 attributed whole-reply quote, or grounded project summary when the
+	// read returned a project summary without reply facts.
 	if r, bad := ungroundedRune(text, facts); bad {
-		out = append(out, Violation{"V1", "symbol not in the cited reply " + fmt.Sprintf("%q", r)})
+		out = append(out, Violation{"V1", "symbol not in the cited facts " + fmt.Sprintf("%q", r)})
 	}
-	if !isAttributedQuote(foldExact(text), facts) {
+	if facts.Projects != nil && len(facts.Facts) == 0 {
+		if !isGroundedProjectSummary(foldExact(text), facts.Projects) {
+			out = append(out, Violation{"V1", "answer does not match verified project summary"})
+		}
+	} else if !isAttributedQuote(foldExact(text), facts) {
 		out = append(out, Violation{"V1", "answer is not an attributed quote of the whole cited reply"})
 	}
 
@@ -237,4 +251,131 @@ func consumeSegment(s string, facts Facts) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+var (
+	integerTokenRE = regexp.MustCompile(`\b\d+\b`)
+	wordTokenRE    = regexp.MustCompile(`\b[a-z]+\b`)
+)
+
+var englishSmallNumbers = map[string]int{
+	"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+	"six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+	"eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
+	"sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20,
+}
+
+var englishCompoundOrLargeNumberWords = map[string]bool{
+	"thirty": true, "forty": true, "fifty": true, "sixty": true,
+	"seventy": true, "eighty": true, "ninety": true,
+	"hundred": true, "hundreds": true,
+	"thousand": true, "thousands": true,
+	"million": true, "millions": true,
+	"billion": true, "billions": true,
+	"trillion": true, "trillions": true,
+	"dozen": true, "dozens": true,
+}
+
+var zeroProjectPhrases = []string{
+	"no projects",
+	"zero projects",
+	"don't have any projects",
+	"do not have any projects",
+	"don’t have any projects",
+	"have no projects",
+	"access to no projects",
+}
+
+// isGroundedProjectSummary checks that a folded answer about the caller's
+// projects names "project"/"projects", states the exact TotalCount (or an
+// explicit zero-projects phrase when TotalCount == 0), and introduces no
+// conflicting integer or small number word outside the listed project names.
+func isGroundedProjectSummary(answer string, summary *ProjectSummary) bool {
+	if summary == nil || summary.TotalCount < 0 {
+		return false
+	}
+	if !strings.Contains(answer, "project") {
+		return false
+	}
+
+	// Strip known project names (longest first, whole-word boundaries only) so
+	// digits or number words inside project names (e.g. "project-2", "alpha one")
+	// are not treated as project counts, without allowing a short numeric name
+	// like "2" or "3" to strip digits from "12" or "30".
+	scrubbed := answer
+	if len(summary.Names) > 0 {
+		targetStr := strconv.Itoa(summary.TotalCount)
+		names := make([]string, 0, len(summary.Names))
+		for _, n := range summary.Names {
+			if fn := foldExact(n); fn != "" && fn != targetStr {
+				names = append(names, fn)
+			}
+		}
+		sort.Slice(names, func(i, j int) bool { return len(names[i]) > len(names[j]) })
+		for _, n := range names {
+			scrubbed = replaceWholeWord(scrubbed, n, " ")
+		}
+	}
+
+	matchedTarget := false
+	for _, tok := range integerTokenRE.FindAllString(scrubbed, -1) {
+		val, err := strconv.Atoi(tok)
+		if err != nil || val != summary.TotalCount {
+			return false
+		}
+		matchedTarget = true
+	}
+	for _, tok := range wordTokenRE.FindAllString(scrubbed, -1) {
+		if englishCompoundOrLargeNumberWords[tok] {
+			return false
+		}
+		if val, ok := englishSmallNumbers[tok]; ok {
+			if val != summary.TotalCount {
+				return false
+			}
+			matchedTarget = true
+		}
+	}
+	if matchedTarget {
+		return true
+	}
+	if summary.TotalCount == 0 {
+		for _, phrase := range zeroProjectPhrases {
+			if strings.Contains(scrubbed, phrase) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// replaceWholeWord replaces occurrences of needle in haystack only when bounded
+// on both sides by non-word runes (or string boundaries).
+func replaceWholeWord(haystack, needle, replacement string) string {
+	if needle == "" {
+		return haystack
+	}
+	isWordRune := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }
+	var b strings.Builder
+	for start := 0; start < len(haystack); {
+		idx := strings.Index(haystack[start:], needle)
+		if idx < 0 {
+			b.WriteString(haystack[start:])
+			break
+		}
+		pos := start + idx
+		end := pos + len(needle)
+		before, _ := utf8.DecodeLastRuneInString(haystack[:pos])
+		after, _ := utf8.DecodeRuneInString(haystack[end:])
+		if (pos == 0 || !isWordRune(before)) && (end == len(haystack) || !isWordRune(after)) {
+			b.WriteString(haystack[start:pos])
+			b.WriteString(replacement)
+			start = end
+			continue
+		}
+		_, size := utf8.DecodeRuneInString(haystack[pos:])
+		b.WriteString(haystack[start : pos+size])
+		start = pos + size
+	}
+	return b.String()
 }

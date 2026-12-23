@@ -68,9 +68,45 @@ func (h *Handlers) ReadRecall(ctx context.Context, caller principal.Identity, q 
 	out := recall.Facts{Status: recall.StatusEmpty, AsOf: now}
 	st := h.deps.Store()
 
+	var (
+		hasProjects  bool
+		projectLimit int
+		replyReqs    []recall.FactRequest
+	)
+	for _, fr := range q.Requests {
+		if fr.Kind == recall.KindProjects {
+			hasProjects = true
+			if fr.Limit > projectLimit {
+				projectLimit = fr.Limit
+			}
+			continue
+		}
+		replyReqs = append(replyReqs, fr)
+	}
+
+	if hasProjects {
+		summary, err := h.readProjectSummary(ctx, caller, projectLimit)
+		if err != nil {
+			return recall.Facts{}, err
+		}
+		out.Projects = summary
+	}
+
+	if len(replyReqs) == 0 {
+		if out.Projects != nil {
+			out.Status = recall.StatusOK
+			out.Bound()
+		}
+		return out, nil
+	}
+
 	del, err := st.GetPersonalDelegateByOwner(ctx, user.ID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
+			if out.Projects != nil {
+				out.Status = recall.StatusOK
+				out.Bound()
+			}
 			return out, nil
 		}
 		return recall.Facts{}, err
@@ -94,7 +130,7 @@ func (h *Handlers) ReadRecall(ctx context.Context, caller principal.Identity, q 
 	var ambiguous, needsTarget []recall.Candidate
 	refSeq := 0
 
-	for _, fr := range q.Requests {
+	for _, fr := range replyReqs {
 		var targets []AuthorizedAgent
 		if strings.TrimSpace(fr.TargetHint) == "" {
 			cands, err := h.recentReplyCandidates(ctx, del, byID, since)
@@ -139,7 +175,7 @@ func (h *Handlers) ReadRecall(ctx context.Context, caller principal.Identity, q 
 	}
 
 	switch {
-	case len(out.Facts) > 0:
+	case len(out.Facts) > 0 || out.Projects != nil:
 		sortFactsNewestFirst(out.Facts)
 		out.Status = recall.StatusOK
 		out.Bound()
@@ -153,6 +189,66 @@ func (h *Handlers) ReadRecall(ctx context.Context, caller principal.Identity, q 
 		out.Notes = []string{recall.WindowLimitedNote}
 	}
 	return out, nil
+}
+
+// readProjectSummary computes the caller's complete authorized non-template
+// project count (including zero-agent projects) and a bounded name list using
+// the same "project.list" scope resolution and store query as GET /api/v1/projects.
+func (h *Handlers) readProjectSummary(ctx context.Context, caller principal.Identity, nameLimit int) (*recall.ProjectSummary, error) {
+	if nameLimit <= 0 || nameLimit > recall.MaxProjectNames {
+		nameLimit = recall.MaxProjectNames
+	}
+	scope, err := h.deps.ResolveProjectListScope(ctx, caller)
+	if err != nil {
+		return nil, fmt.Errorf("recall: resolve project list scope: %w", err)
+	}
+	if scope.None {
+		return &recall.ProjectSummary{
+			TotalCount: 0,
+			Names:      []string{},
+			Truncated:  false,
+		}, nil
+	}
+	isTemplate := false
+	filter := store.ProjectFilter{
+		IsTemplate: &isTemplate,
+	}
+	if !scope.All {
+		if scope.AuthorizedIDs == nil {
+			filter.AuthorizedProjectIDs = []string{}
+		} else {
+			filter.AuthorizedProjectIDs = append([]string(nil), scope.AuthorizedIDs...)
+		}
+	}
+	if len(scope.ExcludedProjectIDs) > 0 {
+		filter.ExcludedProjectIDs = append([]string(nil), scope.ExcludedProjectIDs...)
+	}
+	res, err := h.deps.Store().ListProjectSummaries(ctx, filter, store.ListOptions{Limit: nameLimit})
+	if err != nil {
+		return nil, fmt.Errorf("recall: list projects: %w", err)
+	}
+	if res == nil || res.TotalCount < 0 || res.TotalCount < len(res.Items) {
+		return nil, errors.New("recall: incomplete project summary")
+	}
+	names := make([]string, 0, len(res.Items))
+	for _, p := range res.Items {
+		if len(names) >= nameLimit {
+			break
+		}
+		label := strings.TrimSpace(p.Name)
+		if label == "" {
+			label = strings.TrimSpace(p.Slug)
+		}
+		label, _ = recall.SanitizeQuoted(label, recall.MaxProjectNameLen)
+		if label != "" {
+			names = append(names, label)
+		}
+	}
+	return &recall.ProjectSummary{
+		TotalCount: res.TotalCount,
+		Names:      names,
+		Truncated:  res.TotalCount > len(names),
+	}, nil
 }
 
 // recallRepliesFor reads one authorized agent's replies in every state.

@@ -63,6 +63,16 @@ type ReplyWakeEvent struct {
 	SenderAgentSlug string `json:"senderAgentSlug"`
 }
 
+// ProjectListScope describes the caller's authorized scope for listing
+// projects, resolved from the Hub's existing "project.list" authorization
+// policy.
+type ProjectListScope struct {
+	All                bool
+	None               bool
+	AuthorizedIDs      []string
+	ExcludedProjectIDs []string
+}
+
 // Deps bridges pkg/hub/delegate to *hub.Server capabilities without importing
 // pkg/hub. Implemented solely by delegateDeps in pkg/hub/deps_delegate.go.
 type Deps interface {
@@ -74,6 +84,7 @@ type Deps interface {
 	AllowHumanSendCheck(ownerUserID string) bool
 	AuthorizeCallerToAgent(ctx context.Context, caller principal.Identity, target *store.Agent) (bool, string)
 	AuthorizeOwnerStandingForAgent(ctx context.Context, owner *store.User, target *store.Agent) (bool, string)
+	ResolveProjectListScope(ctx context.Context, caller principal.Identity) (ProjectListScope, error)
 	DispatchToAgent(ctx context.Context, storeMsg *store.Message, target *store.Agent, msg *messages.StructuredMessage) error
 	RecordAudit(ctx context.Context, ownerUserID, delegateID, action, targetType, targetID string, details map[string]any)
 	PublishReplyWake(ownerUserID string, evt ReplyWakeEvent)

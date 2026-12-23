@@ -585,3 +585,134 @@ func TestFallbackText_CapitalizesSpeaker(t *testing.T) {
 		t.Fatalf("fallbackText = %q", got)
 	}
 }
+
+func TestRecall_ProjectsSummaryVerifiedZeroAndUnavailable(t *testing.T) {
+	newProjRig := func(t *testing.T, facts recall.Facts, readErr error, answer string, negotiated bool) *recallRig {
+		t.Helper()
+		sim := NewSimProvider()
+		sim.RegisterReadRoute("how many projects do i have", ReadScript{
+			Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindProjects, Limit: recall.MaxProjectNames}}},
+			Answer: func(recall.Facts) (SpokenResponse, error) {
+				return SpokenResponse{Text: answer, FrameCount: 4}, nil
+			},
+		})
+		prov := &synthHookProvider{SimProvider: sim}
+		disp := NewSimDispatcher([]DirectoryAgent{{AgentID: "designer", Project: "alpha", Allowed: true}})
+		sess := NewSession(prov, disp, SessionConfig{SessionID: "vs_recall_proj_0001", FeedCorrelation: true})
+		rec := &fakeRecaller{facts: facts, readErr: readErr, allow: true}
+		sess.SetRecall(rec, negotiated)
+		sess.SetRecallTuning(0, time.Hour, 0)
+		ready, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+			V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sess.DrainOutbound()
+		return &recallRig{sess: sess, rec: rec, prov: prov, disp: disp, epoch: ready.Epoch}
+	}
+
+	t.Run("five projects including two zero-agent projects", func(t *testing.T) {
+		f := recall.Facts{
+			Status: recall.StatusOK,
+			AsOf:   time.Date(2026, 12, 22, 22, 41, 0, 0, time.UTC),
+			Projects: &recall.ProjectSummary{
+				TotalCount: 5,
+				Names:      []string{"alpha", "beta", "gamma", "empty-one", "empty-two"},
+			},
+		}
+		r := newProjRig(t, f, nil, "You have 5 projects.", true)
+		msgs, frames := r.ask(t, "how many projects do i have")
+		assertNoSendArtifacts(t, r, msgs)
+		if len(frames) == 0 {
+			t.Fatal("verified project count was not spoken")
+		}
+		if caps := assistantCaptions(msgs); len(caps) != 1 || caps[0] != "You have 5 projects." {
+			t.Fatalf("captions = %q, want [You have 5 projects.]", caps)
+		}
+		srcs := answerSources(msgs)
+		if len(srcs) != 1 || srcs[0].State != AnswerSourceVerified || srcs[0].AnswerKind != AnswerKindStatus || len(srcs[0].Sources) != 0 {
+			t.Fatalf("answer.source = %+v, want verified status without reply sources", srcs)
+		}
+	})
+
+	t.Run("verified zero distinct from unavailable", func(t *testing.T) {
+		f := recall.Facts{
+			Status: recall.StatusOK,
+			AsOf:   time.Date(2026, 12, 22, 22, 41, 0, 0, time.UTC),
+			Projects: &recall.ProjectSummary{
+				TotalCount: 0,
+				Names:      []string{},
+			},
+		}
+		r := newProjRig(t, f, nil, "You have 0 projects.", true)
+		msgs, frames := r.ask(t, "how many projects do i have")
+		assertNoSendArtifacts(t, r, msgs)
+		if len(frames) == 0 {
+			t.Fatal("verified zero project count was not spoken")
+		}
+		if caps := assistantCaptions(msgs); len(caps) != 1 || caps[0] != "You have 0 projects." {
+			t.Fatalf("captions = %q, want [You have 0 projects.]", caps)
+		}
+		srcs := answerSources(msgs)
+		if len(srcs) != 1 || srcs[0].State != AnswerSourceVerified || srcs[0].AnswerKind != AnswerKindStatus {
+			t.Fatalf("answer.source = %+v, want verified status", srcs)
+		}
+	})
+
+	t.Run("wrong count from model degrades to deterministic Hub count without speaking wrong audio", func(t *testing.T) {
+		f := recall.Facts{
+			Status: recall.StatusOK,
+			AsOf:   time.Date(2026, 12, 22, 22, 41, 0, 0, time.UTC),
+			Projects: &recall.ProjectSummary{
+				TotalCount: 5,
+				Names:      []string{"alpha", "beta", "gamma", "empty-one", "empty-two"},
+			},
+		}
+		r := newProjRig(t, f, nil, "You have 3 projects.", true)
+		msgs, frames := r.ask(t, "how many projects do i have")
+		assertNoSendArtifacts(t, r, msgs)
+		if len(frames) != 0 {
+			t.Fatalf("wrong-count model audio must not be spoken, got %d frames", len(frames))
+		}
+		if caps := assistantCaptions(msgs); len(caps) != 1 || caps[0] != "You have 5 projects." {
+			t.Fatalf("captions = %q, want [You have 5 projects.]", caps)
+		}
+		srcs := answerSources(msgs)
+		if len(srcs) != 1 || srcs[0].State != AnswerSourceUnverifiedFallback || srcs[0].AnswerKind != AnswerKindStatus {
+			t.Fatalf("answer.source = %+v, want unverified_fallback status", srcs)
+		}
+	})
+
+	t.Run("read error reports unavailable never zero", func(t *testing.T) {
+		r := newProjRig(t, recall.Facts{}, errors.New("store down"), "You have 0 projects.", true)
+		msgs, frames := r.ask(t, "how many projects do i have")
+		assertNoSendArtifacts(t, r, msgs)
+		if len(frames) != 0 {
+			t.Fatalf("unavailable outcome must not speak model audio, got %d frames", len(frames))
+		}
+		if caps := assistantCaptions(msgs); len(caps) != 1 || caps[0] != RecallUnavailableText {
+			t.Fatalf("captions = %q, want [%s]", caps, RecallUnavailableText)
+		}
+		srcs := answerSources(msgs)
+		if len(srcs) != 1 || srcs[0].State != AnswerSourceUnavailable {
+			t.Fatalf("answer.source = %+v, want unavailable", srcs)
+		}
+	})
+
+	t.Run("unnegotiated older peer never reads and emits no answer.source", func(t *testing.T) {
+		f := recall.Facts{
+			Status:   recall.StatusOK,
+			Projects: &recall.ProjectSummary{TotalCount: 5, Names: []string{"alpha"}},
+		}
+		r := newProjRig(t, f, nil, "You have 5 projects.", false)
+		msgs, _ := r.ask(t, "how many projects do i have")
+		assertNoSendArtifacts(t, r, msgs)
+		if r.rec.reads != 0 {
+			t.Fatalf("reads = %d, want 0 without negotiation", r.rec.reads)
+		}
+		if srcs := answerSources(msgs); len(srcs) != 0 {
+			t.Fatalf("unexpected answer.source on unnegotiated session: %+v", srcs)
+		}
+	})
+}

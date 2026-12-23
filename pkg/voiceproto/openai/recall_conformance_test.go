@@ -163,7 +163,14 @@ func startRecallRealtimeServer(t *testing.T, scripts map[uint32]providertest.Rec
 					name = recall.ToolName
 					facts := []any{}
 					for _, f := range sc.Read.Facts {
-						facts = append(facts, map[string]any{"kind": string(f.Kind), "target_hint": f.TargetHint, "limit": f.Limit})
+						item := map[string]any{"kind": string(f.Kind)}
+						if f.TargetHint != "" {
+							item["target_hint"] = f.TargetHint
+						}
+						if f.Limit > 0 {
+							item["limit"] = f.Limit
+						}
+						facts = append(facts, item)
 					}
 					argsJSON = string(mustMarshal(map[string]any{"facts": facts}))
 				} else {
@@ -252,6 +259,9 @@ func TestOpenAIRecallToolDeclaredOnlyWhenEnabled(t *testing.T) {
 		}
 		if enabled != strings.Contains(inst, "Recall rules (read_context)") {
 			t.Fatalf("enabled=%v recall rules present=%v", enabled, !enabled)
+		}
+		if enabled && !strings.Contains(inst, `kind "projects"`) {
+			t.Fatalf("enabled OpenAI instruction must mention kind projects: %s", inst)
 		}
 	}
 }

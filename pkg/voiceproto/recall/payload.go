@@ -56,29 +56,54 @@ func SanitizeQuoted(s string, max int) (string, bool) {
 // oldest first, until the payload fits MaxFactsBytes.
 func (f Facts) ModelPayload() map[string]any {
 	facts := f.Facts
+	var proj *ProjectSummary
+	if f.Projects != nil {
+		cp := *f.Projects
+		cp.Names = append([]string(nil), f.Projects.Names...)
+		proj = &cp
+	}
 	for {
-		payload := f.modelPayload(facts)
+		payload := f.modelPayload(facts, proj)
 		raw, err := json.Marshal(payload)
-		if err != nil || len(raw) <= MaxFactsBytes || len(facts) == 0 {
+		if err != nil || len(raw) <= MaxFactsBytes {
 			return payload
 		}
-		facts = facts[:len(facts)-1]
+		if len(facts) > 0 {
+			facts = facts[:len(facts)-1]
+			continue
+		}
+		if proj != nil && len(proj.Names) > 0 {
+			proj.Names = proj.Names[:len(proj.Names)-1]
+			proj.Truncated = proj.TotalCount > len(proj.Names)
+			continue
+		}
+		return payload
 	}
 }
 
-// Bound drops the oldest facts until the model payload fits MaxFactsBytes, so
-// a source is never cited that the model did not see.
+// Bound drops the oldest facts (and then tail project names, without altering
+// TotalCount) until the model payload fits MaxFactsBytes, so a source is never
+// cited that the model did not see.
 func (f *Facts) Bound() {
-	for len(f.Facts) > 0 {
-		raw, err := json.Marshal(f.modelPayload(f.Facts))
+	for {
+		raw, err := json.Marshal(f.modelPayload(f.Facts, f.Projects))
 		if err == nil && len(raw) <= MaxFactsBytes {
 			return
 		}
-		f.Facts = f.Facts[:len(f.Facts)-1]
+		if len(f.Facts) > 0 {
+			f.Facts = f.Facts[:len(f.Facts)-1]
+			continue
+		}
+		if f.Projects != nil && len(f.Projects.Names) > 0 {
+			f.Projects.Names = f.Projects.Names[:len(f.Projects.Names)-1]
+			f.Projects.Truncated = f.Projects.TotalCount > len(f.Projects.Names)
+			continue
+		}
+		return
 	}
 }
 
-func (f Facts) modelPayload(facts []Fact) map[string]any {
+func (f Facts) modelPayload(facts []Fact, proj *ProjectSummary) map[string]any {
 	items := make([]map[string]any, 0, len(facts))
 	for _, x := range facts {
 		item := map[string]any{
@@ -105,6 +130,18 @@ func (f Facts) modelPayload(facts []Fact) map[string]any {
 		"status":       string(f.Status),
 		"newest_first": true,
 		"facts":        items,
+	}
+	if proj != nil {
+		names := proj.Names
+		if names == nil {
+			names = []string{}
+		}
+		out["projects"] = map[string]any{
+			"total_count": proj.TotalCount,
+			"names":       names,
+			"truncated":   proj.Truncated,
+			"data":        true,
+		}
 	}
 	if len(f.Candidates) > 0 {
 		labels := make([]string, 0, len(f.Candidates))
