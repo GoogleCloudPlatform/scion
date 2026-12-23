@@ -307,4 +307,49 @@ test.describe('Voice proactive updates — Stage 1 card-only UX', () => {
 
     await tabB.close();
   });
+
+  test('Pagination: >50 non-archived rows display and count newest unseen row on initial load and SSE wake', async ({
+    context,
+  }) => {
+    const manyUpdates = Array.from({ length: 55 }, (_, i) => {
+      const n = i + 1;
+      return makeSampleUpdate({
+        id: `aaaa0000-0000-4000-8000-${String(n).padStart(12, '0')}`,
+        source_key: `message:bulk-${n}`,
+        source_message_id: `bulk-${n}`,
+        sender_agent_slug: `Build-${n}`,
+        summary: `Update summary #${n}`,
+        cursor_seq: n,
+        created_at: new Date(Date.UTC(2026, 11, 23, 13, 0, n)).toISOString(),
+        seen_at: n <= 50 ? '2026-12-23T13:00:00Z' : null,
+        delivery_status: 'card_only',
+      });
+    });
+
+    const hub = await installProactiveMockHub(context, { updates: manyUpdates });
+    hub.cursorSeq = 55;
+    const page = await context.newPage();
+
+    // Open /voice on Requests tab first so toolbar unread count reflects all 5 unseen rows past row 50.
+    await page.goto('/voice', { waitUntil: 'domcontentloaded' });
+    await page.locator('scion-page-voice').waitFor();
+    await expect(page.locator('[data-voice-strip-updates-badge]')).toContainText('5 updates');
+
+    // Switch to Updates tab: newest row (Build-55) is displayed at the top, and unseen rows get marked seen.
+    await page.getByRole('tab', { name: /^Updates/ }).click();
+    await page.locator('scion-voice-updates-panel').waitFor();
+    const newestCard = page.locator('[data-update-card="aaaa0000-0000-4000-8000-000000000055"]');
+    await expect(newestCard).toBeVisible();
+    await expect(newestCard).toContainText('Build-55');
+    await expect(page.locator('[data-voice-strip-updates-badge]')).toBeHidden();
+
+    // Push row 56 via real SSE wake: displayed immediately and polite count-only live region updates.
+    hub.pushNewUpdate({
+      sender_agent_slug: 'Build-56',
+      summary: 'Fresh update after multi-page load',
+    });
+    await hub.emitSseWake(page, 'update_changed');
+    await expect(page.locator('[data-voice-updates-list]')).toContainText('Build-56');
+    await expect(page.locator('[data-updates-live-region]')).toHaveText('1 new agent update');
+  });
 });

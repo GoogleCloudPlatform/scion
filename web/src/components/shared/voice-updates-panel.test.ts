@@ -81,14 +81,24 @@ describe('scion-voice-updates-panel', () => {
   async function mountWithUpdates(
     updates: VoiceProactiveUpdate[]
   ): Promise<ScionVoiceUpdatesPanel> {
-    fetchMock.mockResolvedValueOnce(
-      jsonRes({
-        updates,
-        next_cursor: updates.reduce((m, u) => Math.max(m, u.cursor_seq), 0),
-        server_time: '2026-12-23T09:45:00Z',
-        unread_pending_count: updates.length,
-      })
-    );
+    const lastCursor = updates.reduce((m, u) => Math.max(m, u.cursor_seq), 0);
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonRes({
+          updates,
+          next_cursor: lastCursor,
+          server_time: '2026-12-23T09:45:00Z',
+          unread_pending_count: updates.length,
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonRes({
+          updates: [],
+          next_cursor: lastCursor,
+          server_time: '2026-12-23T09:45:00Z',
+          unread_pending_count: 0,
+        })
+      );
     el = document.createElement('scion-voice-updates-panel') as ScionVoiceUpdatesPanel;
     el.store = store;
     document.body.appendChild(el);
@@ -207,6 +217,14 @@ describe('scion-voice-updates-panel', () => {
           server_time: '2026-12-23T09:46:00Z',
           unread_pending_count: 0,
         })
+      )
+      .mockResolvedValueOnce(
+        jsonRes({
+          updates: [],
+          next_cursor: 12,
+          server_time: '2026-12-23T09:46:00Z',
+          unread_pending_count: 0,
+        })
       );
 
     el.shadowRoot!.querySelector<HTMLButtonElement>('[data-action-dismiss="upd-1"]')!.click();
@@ -223,21 +241,30 @@ describe('scion-voice-updates-panel', () => {
     const refreshBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('[data-updates-refresh]')!;
     refreshBtn.focus();
 
-    fetchMock.mockResolvedValueOnce(
-      jsonRes({
-        updates: [
-          makeUpdate({
-            id: 'upd-2',
-            summary: 'Secret detailed test output should not be spammed',
-            cursor_seq: 11,
-            created_at: '2026-12-23T09:44:00Z',
-          }),
-        ],
-        next_cursor: 11,
-        server_time: '2026-12-23T09:45:00Z',
-        unread_pending_count: 2,
-      })
-    );
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonRes({
+          updates: [
+            makeUpdate({
+              id: 'upd-2',
+              summary: 'Secret detailed test output should not be spammed',
+              cursor_seq: 11,
+              created_at: '2026-12-23T09:44:00Z',
+            }),
+          ],
+          next_cursor: 11,
+          server_time: '2026-12-23T09:45:00Z',
+          unread_pending_count: 2,
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonRes({
+          updates: [],
+          next_cursor: 11,
+          server_time: '2026-12-23T09:45:00Z',
+          unread_pending_count: 0,
+        })
+      );
     await el.loadUpdates(true);
     await el.updateComplete;
 
@@ -260,6 +287,14 @@ describe('scion-voice-updates-panel', () => {
       )
       .mockResolvedValueOnce(
         jsonRes({
+          updates: [],
+          next_cursor: 10,
+          server_time: '2026-12-23T09:45:00Z',
+          unread_pending_count: 0,
+        })
+      )
+      .mockResolvedValueOnce(
+        jsonRes({
           update: makeUpdate({
             id: 'upd-unseen',
             seen_at: '2026-12-23T09:45:01Z',
@@ -274,9 +309,9 @@ describe('scion-voice-updates-panel', () => {
     document.body.appendChild(el);
 
     await vi.waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
     });
-    const [url, init] = fetchMock.mock.calls[1]!;
+    const [url, init] = fetchMock.mock.calls[2]!;
     expect(url).toBe('/api/v1/voice/updates/upd-unseen/action');
     expect(JSON.parse(init?.body as string)).toEqual({
       action: 'mark_seen',
@@ -300,5 +335,30 @@ describe('scion-voice-updates-panel', () => {
       expect(el.shadowRoot?.querySelector('[data-updates-stale-banner]')).toBeTruthy();
     });
     expect(el.shadowRoot!.querySelector('[data-updates-empty]')).toBeNull();
+  });
+
+  it('triggers a full refetch on 404 not_found card action so revoked rows disappear', async () => {
+    await mountWithUpdates([makeUpdate({ id: 'upd-revoked', revision: 1 })]);
+
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonRes({ error: { code: 'not_found', message: 'source no longer accessible' } }, 404)
+      )
+      .mockResolvedValueOnce(
+        jsonRes({
+          updates: [],
+          next_cursor: 10,
+          server_time: '2026-12-23T09:47:00Z',
+          unread_pending_count: 0,
+        })
+      );
+
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-action-dismiss="upd-revoked"]')!.click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-update-card="upd-revoked"]')).toBeNull();
+    });
+    const alert = el.shadowRoot!.querySelector('[data-updates-conflict-notice]')!;
+    expect(alert.getAttribute('role')).toBe('alert');
+    expect(alert.textContent).toContain('no longer available');
   });
 });

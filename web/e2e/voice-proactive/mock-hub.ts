@@ -159,16 +159,6 @@ export class ProactiveMockHub {
     );
   }
 
-  private unreadPendingCount(): number {
-    return this.updates.filter(
-      (u) =>
-        !u.seen_at &&
-        (u.delivery_status === 'pending' ||
-          u.delivery_status === 'card_only' ||
-          u.delivery_status === 'catch_up')
-    ).length;
-  }
-
   async handleRoute(route: Route): Promise<void> {
     const req = route.request();
     const url = new URL(req.url());
@@ -359,27 +349,39 @@ export class ProactiveMockHub {
         return;
       }
       const cursor = Number(url.searchParams.get('cursor') ?? '0');
+      const rawLimit = Number(url.searchParams.get('limit') ?? '50');
+      const limit =
+        Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 50;
       const includeArchived = url.searchParams.get('include_archived') === 'true';
-      const filtered = this.updates.filter((u) => {
-        if (cursor > 0 && u.cursor_seq <= cursor) return false;
-        if (
-          !includeArchived &&
-          (u.delivery_status === 'dismissed' ||
-            u.delivery_status === 'resolved' ||
-            u.delivery_status === 'superseded' ||
-            u.delivery_status === 'expired')
-        ) {
-          return false;
-        }
-        return true;
-      });
-      const nextCursor = this.updates.reduce((m, u) => Math.max(m, u.cursor_seq), cursor);
+      const filtered = this.updates
+        .filter((u) => {
+          if (cursor > 0 && u.cursor_seq <= cursor) return false;
+          if (
+            !includeArchived &&
+            (u.delivery_status === 'dismissed' ||
+              u.delivery_status === 'resolved' ||
+              u.delivery_status === 'superseded' ||
+              u.delivery_status === 'expired')
+          ) {
+            return false;
+          }
+          return true;
+        })
+        .sort((a, b) => a.cursor_seq - b.cursor_seq)
+        .slice(0, limit);
+      const nextCursor = filtered.reduce((m, u) => Math.max(m, u.cursor_seq), cursor);
       await route.fulfill({
         json: {
           updates: filtered,
           next_cursor: nextCursor,
           server_time: NOW,
-          unread_pending_count: this.unreadPendingCount(),
+          unread_pending_count: filtered.filter(
+            (u) =>
+              !u.seen_at &&
+              (u.delivery_status === 'pending' ||
+                u.delivery_status === 'card_only' ||
+                u.delivery_status === 'catch_up')
+          ).length,
         },
       });
       return;

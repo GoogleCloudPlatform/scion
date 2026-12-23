@@ -22,7 +22,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { buildAgentDMKey, chatConversationPath } from '../../client/chat-routes.js';
 import {
   countUnreadPendingUpdates,
-  fetchProactiveUpdates,
+  fetchAllProactiveUpdates,
   getVoiceProactiveStore,
   postProactiveUpdateAction,
   reconcileProactiveUpdates,
@@ -443,7 +443,7 @@ export class ScionVoiceUpdatesPanel extends LitElement {
 
     try {
       const useCursor = isDelta && this.cursor > 0 ? this.cursor : 0;
-      const res = await fetchProactiveUpdates({
+      const res = await fetchAllProactiveUpdates({
         cursor: useCursor,
         limit: 50,
         includeArchived: useCursor > 0,
@@ -560,7 +560,10 @@ export class ScionVoiceUpdatesPanel extends LitElement {
         };
       }
     } catch (err) {
-      if (err instanceof VoiceProactiveApiError && err.isConflict) {
+      if (
+        err instanceof VoiceProactiveApiError &&
+        (err.isConflict || err.status === 404 || err.code === 'not_found')
+      ) {
         await this.handleConflictRefetch(update.id);
       } else {
         this.conflictNotice =
@@ -601,7 +604,7 @@ export class ScionVoiceUpdatesPanel extends LitElement {
 
   private async handleConflictRefetch(updateId: string): Promise<void> {
     try {
-      const res = await fetchProactiveUpdates({
+      const res = await fetchAllProactiveUpdates({
         cursor: 0,
         limit: 50,
         includeArchived: true,

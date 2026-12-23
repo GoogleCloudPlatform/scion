@@ -457,6 +457,53 @@ export async function fetchProactiveUpdates(
   return (await res.json()) as ListProactiveUpdatesResponse;
 }
 
+export interface FetchAllProactiveUpdatesOptions extends FetchProactiveUpdatesOptions {
+  maxPages?: number;
+}
+
+/**
+ * Fetches all pages of proactive updates from `cursor` forward (following the
+ * Hub's `cursor_seq ASC LIMIT N` contract) until exhausted or `maxPages` is
+ * reached, merging pages and computing unread count across the full set.
+ */
+export async function fetchAllProactiveUpdates(
+  opts: FetchAllProactiveUpdatesOptions = {}
+): Promise<ListProactiveUpdatesResponse> {
+  const startCursor = opts.cursor ?? 0;
+  const limit = opts.limit ?? 50;
+  const includeArchived =
+    opts.includeArchived !== undefined ? opts.includeArchived : startCursor > 0;
+  const maxPages = Math.max(1, opts.maxPages ?? 20);
+
+  let currentCursor = startCursor;
+  let accumulated: VoiceProactiveUpdate[] = [];
+  let serverTime = '';
+
+  for (let page = 0; page < maxPages; page++) {
+    const res = await fetchProactiveUpdates({
+      cursor: currentCursor,
+      limit,
+      includeArchived,
+    });
+    serverTime = res.server_time;
+    if (res.updates.length > 0) {
+      accumulated = reconcileProactiveUpdates(accumulated, res.updates);
+    }
+    if (res.next_cursor <= currentCursor || res.updates.length === 0) {
+      currentCursor = Math.max(currentCursor, res.next_cursor);
+      break;
+    }
+    currentCursor = res.next_cursor;
+  }
+
+  return {
+    updates: accumulated,
+    next_cursor: currentCursor,
+    server_time: serverTime,
+    unread_pending_count: countUnreadPendingUpdates(accumulated),
+  };
+}
+
 export async function postProactiveUpdateAction(
   updateId: string,
   req: PostUpdateActionRequest
@@ -729,12 +776,7 @@ export class VoiceProactiveStore {
   }
 
   private silenceLocalPlayback(): void {
-    const mod = getLoadedVoiceControllerModule();
-    const ctrl = mod?.getVoiceController() as
-      | { stopPlayback?: () => void; discardLocalSpeech?: () => void }
-      | undefined;
-    ctrl?.stopPlayback?.();
-    ctrl?.discardLocalSpeech?.();
+    getLoadedVoiceControllerModule()?.getVoiceController().stopPlayback('device_muted');
   }
 
   async hydrateDevicePermission(): Promise<VoiceDevicePermission | null> {
@@ -763,7 +805,7 @@ export class VoiceProactiveStore {
 
   async hydrateUnreadCount(): Promise<number | null> {
     try {
-      const res = await fetchProactiveUpdates({ limit: 50, includeArchived: false });
+      const res = await fetchAllProactiveUpdates({ cursor: 0, limit: 50, includeArchived: false });
       this.setState({ unreadPendingCount: res.unread_pending_count });
       return res.unread_pending_count;
     } catch {

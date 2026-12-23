@@ -17,6 +17,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   countUnreadPendingUpdates,
+  fetchAllProactiveUpdates,
   fetchProactiveUpdates,
   formatMinutesToTimeInput,
   getOrCreateInstallationId,
@@ -29,6 +30,10 @@ import {
   VoiceProactiveStore,
   type VoiceProactiveUpdate,
 } from './voice-proactive.js';
+import * as voiceControllerMod from './voice-controller.js';
+import { VoiceController } from './voice-controller.js';
+import { loadVoiceController, resetVoiceLoaderForTests } from './voice-controller-loader.js';
+import type { VoiceAudioEngine } from './voice-audio.js';
 
 class MemoryStorage implements Storage {
   private map = new Map<string, string>();
@@ -125,6 +130,7 @@ describe('voice-proactive client state and API', () => {
 
   afterEach(() => {
     resetVoiceProactiveStoreForTests();
+    resetVoiceLoaderForTests();
     vi.unstubAllGlobals();
   });
 
@@ -288,5 +294,128 @@ describe('voice-proactive client state and API', () => {
 
     tabA.dispose();
     tabB.dispose();
+  });
+
+  it('paginates cursor_seq ASC LIMIT 50 across >50 rows so newest unseen rows are included and counted', async () => {
+    const allRows: VoiceProactiveUpdate[] = Array.from({ length: 55 }, (_, i) => {
+      const n = i + 1;
+      return makeUpdate({
+        id: `upd-${n}`,
+        sender_agent_slug: `Build-${n}`,
+        cursor_seq: n,
+        created_at: new Date(Date.UTC(2026, 11, 23, 9, 0, n)).toISOString(),
+        seen_at: n <= 50 ? '2026-12-23T09:00:00Z' : null,
+        delivery_status: 'card_only',
+      });
+    });
+
+    fetchMock.mockImplementation((input: string) => {
+      const url = new URL(input, 'http://localhost');
+      const cursor = Number(url.searchParams.get('cursor') ?? '0');
+      const limit = Number(url.searchParams.get('limit') ?? '50');
+      const page = allRows
+        .filter((u) => u.cursor_seq > cursor)
+        .sort((a, b) => a.cursor_seq - b.cursor_seq)
+        .slice(0, limit);
+      const nextCursor = page.reduce((m, u) => Math.max(m, u.cursor_seq), cursor);
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            updates: page,
+            next_cursor: nextCursor,
+            server_time: '2026-12-23T09:45:00Z',
+            unread_pending_count: page.filter((u) => !u.seen_at).length,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    });
+
+    const result = await fetchAllProactiveUpdates({ cursor: 0, limit: 50, includeArchived: false });
+    expect(result.updates).toHaveLength(55);
+    expect(result.updates[0]?.id).toBe('upd-55');
+    expect(result.next_cursor).toBe(55);
+    expect(result.unread_pending_count).toBe(5);
+
+    const store = new VoiceProactiveStore({
+      storage: new MemoryStorage(),
+      channel: null,
+      setSinkIdSupported: false,
+      attachLiveListeners: false,
+    });
+    const hydrated = await store.hydrateUnreadCount();
+    expect(hydrated).toBe(5);
+    expect(store.getState().unreadPendingCount).toBe(5);
+    store.dispose();
+  });
+
+  it('real VoiceController.stopPlayback flushes playback with mic off and mute silences active playback', async () => {
+    const flushPlayback = vi.fn();
+    const fakeAudioEngine: VoiceAudioEngine = {
+      acquireMicrophone: vi.fn(),
+      startCapture: vi.fn(),
+      stopCapture: vi.fn(),
+      ensurePlayback: vi.fn(),
+      enqueuePlaybackFrame: vi.fn(),
+      flushPlayback,
+      dispose: vi.fn(),
+    } as unknown as VoiceAudioEngine;
+    const realController = new VoiceController({ audioEngine: fakeAudioEngine });
+    await loadVoiceController(() =>
+      Promise.resolve({
+        ...voiceControllerMod,
+        getVoiceController: () => realController,
+      })
+    );
+
+    const internal = realController as unknown as {
+      playbackActive: boolean;
+      activePlaybackGeneration: number;
+      activePlaybackId: string | null;
+    };
+
+    // (a) Stop while playing with mic off flushes playback and clears playbackActive.
+    internal.playbackActive = true;
+    internal.activePlaybackGeneration = 1;
+    internal.activePlaybackId = 'pb-1';
+    expect(realController.getState().micState).toBe('mic_off');
+    expect(realController.getState().playbackActive).toBe(true);
+
+    realController.stopPlayback('user_stop');
+    expect(flushPlayback).toHaveBeenCalledTimes(1);
+    expect(flushPlayback).toHaveBeenCalledWith(2);
+    expect(realController.getState().playbackActive).toBe(false);
+    expect(realController.getState().micState).toBe('mic_off');
+
+    // (b) Toggling mute while playing stops playback via real VoiceController.stopPlayback.
+    internal.playbackActive = true;
+    internal.activePlaybackGeneration = 2;
+    internal.activePlaybackId = 'pb-2';
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          owner_user_id: 'user-1',
+          installation_id: 'vi_test',
+          device_label: 'This device',
+          allow_announcements: true,
+          muted: true,
+          revision: 1,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    const store = new VoiceProactiveStore({
+      storage: new MemoryStorage(),
+      channel: null,
+      setSinkIdSupported: false,
+      attachLiveListeners: false,
+    });
+    await store.toggleLocalMute();
+    expect(flushPlayback).toHaveBeenCalledTimes(2);
+    expect(flushPlayback).toHaveBeenCalledWith(3);
+    expect(realController.getState().playbackActive).toBe(false);
+
+    store.dispose();
+    realController.teardown();
   });
 });

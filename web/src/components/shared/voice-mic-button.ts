@@ -991,20 +991,13 @@ export class ScionVoiceMicButton extends LitElement {
 
   private readonly handleStopClick = (): void => {
     if (!this.canInteract()) return;
-    const mod = getLoadedVoiceControllerModule();
-    const ctrl = mod?.getVoiceController() as
-      | {
-          micOff?: () => void;
-          cancelActiveInput?: (reason: 'cancel') => void;
-          stopPlayback?: () => void;
-        }
-      | undefined;
-    ctrl?.stopPlayback?.();
+    const ctrl = getLoadedVoiceControllerModule()?.getVoiceController();
+    ctrl?.stopPlayback('user_stop');
     if (this.pttHeld) {
       this.finishPushToTalk('cancel', 'discard');
     } else if (this.voiceChrome.micState !== 'mic_off' || this.voiceChrome.localListening) {
-      ctrl?.cancelActiveInput?.('cancel');
-      ctrl?.micOff?.();
+      ctrl?.cancelActiveInput('cancel');
+      ctrl?.micOff();
     }
   };
 

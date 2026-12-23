@@ -2807,8 +2807,8 @@ export class ScionPageVoice extends LitElement {
   }
 
   private handleToolbarStop(): void {
-    const ctrl = this.activeController() as VoiceController & { stopPlayback?: () => void };
-    ctrl.stopPlayback?.();
+    const ctrl = this.activeController();
+    ctrl.stopPlayback('user_stop');
     if (this.voiceState.micState !== 'mic_off' || this.voiceState.localListening) {
       ctrl.cancelActiveInput('cancel');
       ctrl.micOff();
