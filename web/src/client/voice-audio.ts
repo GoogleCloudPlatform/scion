@@ -65,13 +65,20 @@ export interface VoiceAudioEngine {
     seq: number,
     pcm: Uint8Array,
     format: AudioFormat,
-    onRendered: (generation: number, seq: number) => void
+    onRendered: (generation: number, seq: number, queueDepth?: number) => void
   ): Promise<void>;
   /**
    * Optional: registers a payload-free callback fired when the playback queue runs
    * dry after audio was playing (includes normal end; the controller classifies it).
    */
   setUnderrunListener?(listener: ((generation?: number) => void) | null): void;
+  /**
+   * Optional: registers a payload-free callback fired when audio resumes after an
+   * underrun, with the measured silent duration (ms, render-quantum granularity).
+   */
+  setGapListener?(listener: ((durationMs: number, generation?: number) => void) | null): void;
+  /** Optional: fired with the cumulative worklet queue-overflow drop count. */
+  setQueueDropListener?(listener: ((totalDrops: number) => void) | null): void;
   /**
    * Optional: called synchronously inside a user gesture (e.g. a reply-card Play tap)
    * so the playback AudioContext is created/resumed while autoplay policy allows it.
@@ -130,7 +137,11 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
   private workletLoadPromise: Promise<void> | null = null;
   private playbackNode: AudioWorkletNode | null = null;
   private onUnderrunCallback: ((generation?: number) => void) | null = null;
-  private onRenderedCallback: ((generation: number, seq: number) => void) | null = null;
+  private onGapCallback: ((durationMs: number, generation?: number) => void) | null = null;
+  private onQueueDropCallback: ((totalDrops: number) => void) | null = null;
+  private onRenderedCallback:
+    | ((generation: number, seq: number, queueDepth?: number) => void)
+    | null = null;
 
   async acquireMicrophone(): Promise<MediaStream> {
     if (
@@ -227,7 +238,7 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
     seq: number,
     pcm: Uint8Array,
     format: AudioFormat,
-    onRendered: (generation: number, seq: number) => void
+    onRendered: (generation: number, seq: number, queueDepth?: number) => void
   ): Promise<void> {
     const ctx = await this.ensureAudioContextWithWorklet();
     this.onRenderedCallback = onRendered;
@@ -241,11 +252,22 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
         },
       });
       node.port.onmessage = (event: MessageEvent) => {
-        const msg = event.data as { type?: string; generation?: number; seq?: number };
+        const msg = event.data as {
+          type?: string;
+          generation?: number;
+          seq?: number;
+          queueDepth?: number;
+          durationMs?: number;
+          total?: number;
+        };
         if (msg?.type === 'rendered' && msg.generation !== undefined && msg.seq !== undefined) {
-          this.onRenderedCallback?.(msg.generation, msg.seq);
+          this.onRenderedCallback?.(msg.generation, msg.seq, msg.queueDepth);
         } else if (msg?.type === 'underrun') {
           this.onUnderrunCallback?.(msg.generation);
+        } else if (msg?.type === 'gap' && typeof msg.durationMs === 'number') {
+          this.onGapCallback?.(msg.durationMs, msg.generation);
+        } else if (msg?.type === 'drop' && typeof msg.total === 'number') {
+          this.onQueueDropCallback?.(msg.total);
         }
       };
       node.connect(ctx.destination);
@@ -285,6 +307,14 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
     this.onUnderrunCallback = listener;
   }
 
+  setGapListener(listener: ((durationMs: number, generation?: number) => void) | null): void {
+    this.onGapCallback = listener;
+  }
+
+  setQueueDropListener(listener: ((totalDrops: number) => void) | null): void {
+    this.onQueueDropCallback = listener;
+  }
+
   flushPlayback(minGeneration: number): void {
     if (!this.playbackNode) return;
     try {
@@ -312,6 +342,8 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
     this.resetPlaybackGraph();
     this.onRenderedCallback = null;
     this.onUnderrunCallback = null;
+    this.onGapCallback = null;
+    this.onQueueDropCallback = null;
     if (this.audioCtx) {
       const ctx = this.audioCtx;
       this.audioCtx = null;

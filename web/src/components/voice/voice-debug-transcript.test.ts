@@ -369,3 +369,33 @@ describe('Voice Debug Transcript UI (#12597)', () => {
     expect(getUserMedia).not.toHaveBeenCalled();
   });
 });
+
+describe('content-free diagnostics JSON playback metrics', () => {
+  it('includes measured playback metrics as integers only', () => {
+    const json = buildContentFreeDiagnosticsJson({
+      micState: 'mic_off',
+      connectionState: 'connected',
+      midSpeechUnderruns: 1,
+      inputMeter: null,
+      playbackMetrics: {
+        gapCount: 1,
+        gapTotalMs: 120,
+        gapMaxMs: 120,
+        negotiatedWindow: 64,
+        ackBatchSize: 4,
+        minQueueDepthFrames: 30,
+        workletQueueDrops: 0,
+      },
+    } as never);
+    expect(JSON.parse(json).playbackMetrics).toEqual({
+      gapCount: 1,
+      gapTotalMs: 120,
+      gapMaxMs: 120,
+      negotiatedWindow: 64,
+      ackBatchSize: 4,
+      minQueueDepthFrames: 30,
+      workletQueueDrops: 0,
+    });
+    expect(json).not.toMatch(/starved|rtt/i);
+  });
+});

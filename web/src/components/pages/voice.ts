@@ -39,6 +39,7 @@ import {
   type VoiceCatchupRecap,
   type VoiceController,
   type VoiceControllerState,
+  type VoicePlaybackMetrics,
   type VoiceDispatchGroupItem,
   type VoiceDraftFeedItem,
   type VoiceFeedItem,
@@ -72,6 +73,7 @@ import { formatInstant } from '../../utils/time.js';
 /** Content-free local readback: integer counters and sanitized diagnostics only (deviceLabel excluded). */
 interface VoiceStats {
   midSpeechUnderruns: number;
+  playbackMetrics: VoicePlaybackMetrics;
   inputMeter: SanitizedVoiceInputDiagnostics | null;
   diagnostics: VoiceDiagnosticsSnapshot;
   actionCounters: VoiceActionCounters;
@@ -130,6 +132,15 @@ export class ScionPageVoice extends LitElement {
     focusNotice: null,
     askUpdates: {},
     midSpeechUnderruns: 0,
+    playbackMetrics: {
+      gapCount: 0,
+      gapTotalMs: 0,
+      gapMaxMs: 0,
+      negotiatedWindow: 0,
+      ackBatchSize: 0,
+      minQueueDepthFrames: null,
+      workletQueueDrops: 0,
+    },
     inputMeter: null,
     turnPhase: 'idle',
     pendingTurns: 0,
@@ -1155,6 +1166,7 @@ export class ScionPageVoice extends LitElement {
     // Content-free readback for diagnostics: window.__scionVoiceStats?.().midSpeechUnderruns
     this.statsFn = () => ({
       midSpeechUnderruns: ctrl.midSpeechUnderrunCount,
+      playbackMetrics: ctrl.playbackMetricsSnapshot(),
       inputMeter: sanitizeVoiceInputDiagnostics(ctrl.inputDiagnostics),
       diagnostics: ctrl.diagnosticsSnapshot,
       actionCounters: ctrl.getActionCounters(),
@@ -2386,7 +2398,7 @@ export class ScionPageVoice extends LitElement {
 
   private readonly handleCopyDiagnostics = async (): Promise<void> => {
     const snapshot = this.voiceState.diagnostics ?? EMPTY_DIAGNOSTICS;
-    const text = formatVoiceDiagnosticsText(snapshot);
+    const text = formatVoiceDiagnosticsText(snapshot, this.voiceState.playbackMetrics);
     const clipboard =
       typeof navigator !== 'undefined' && navigator.clipboard ? navigator.clipboard : null;
 

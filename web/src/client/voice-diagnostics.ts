@@ -1008,7 +1008,32 @@ function formatLastFailedLine(failed: VoiceDiagnosticsAttempt | null): string {
  * Formats a sanitized VoiceDiagnosticsSnapshot into the compact, content-free
  * plain-text summary for clipboard copy (per frozen design contract §3.2).
  */
-export function formatVoiceDiagnosticsText(snapshot: VoiceDiagnosticsSnapshot): string {
+export function formatVoiceDiagnosticsText(
+  snapshot: VoiceDiagnosticsSnapshot,
+  playbackMetrics?: VoicePlaybackMetricsLike | null
+): string {
+  const text = formatVoiceDiagnosticsBase(snapshot);
+  return playbackMetrics ? `${text}\n${formatPlaybackMetricsLine(playbackMetrics)}` : text;
+}
+
+/** Structural copy of the controller's VoicePlaybackMetrics (avoids a circular import). */
+export interface VoicePlaybackMetricsLike {
+  readonly gapCount: number;
+  readonly gapTotalMs: number;
+  readonly gapMaxMs: number;
+  readonly negotiatedWindow: number;
+  readonly ackBatchSize: number;
+  readonly minQueueDepthFrames: number | null;
+  readonly workletQueueDrops: number;
+}
+
+/** Measured browser-side values only; causes (credit- vs network-starved) are not inferred. */
+export function formatPlaybackMetricsLine(m: VoicePlaybackMetricsLike): string {
+  const minDepth = m.minQueueDepthFrames === null ? 'unknown' : String(m.minQueueDepthFrames);
+  return `Playback (browser measured): gaps=${m.gapCount} gap_total=${m.gapTotalMs}ms gap_max=${m.gapMaxMs}ms window=${m.negotiatedWindow} ack_batch=${m.ackBatchSize} min_queue=${minDepth} queue_drops=${m.workletQueueDrops}`;
+}
+
+function formatVoiceDiagnosticsBase(snapshot: VoiceDiagnosticsSnapshot): string {
   const cur = snapshot.currentAttempt;
   const lines: string[] = ['Scion Voice Diagnostics (v1)'];
 

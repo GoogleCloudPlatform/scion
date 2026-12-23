@@ -92,7 +92,7 @@ class FakeAudioEngine implements VoiceAudioEngine {
   enqueuedFrames: Array<{ generation: number; seq: number }> = [];
   disposed = false;
   emitPcm: ((pcm: Uint8Array, meta?: { sourcePeak?: number }) => void) | null = null;
-  renderedCallback: ((generation: number, seq: number) => void) | null = null;
+  renderedCallback: ((generation: number, seq: number, queueDepth?: number) => void) | null = null;
   acquireImpl: (() => Promise<MediaStream>) | null = null;
 
   async acquireMicrophone(): Promise<MediaStream> {
@@ -128,7 +128,7 @@ class FakeAudioEngine implements VoiceAudioEngine {
     seq: number,
     _pcm: Uint8Array,
     _format: AudioFormat,
-    onRendered: (generation: number, seq: number) => void
+    onRendered: (generation: number, seq: number, queueDepth?: number) => void
   ): Promise<void> {
     this.enqueuedFrames.push({ generation, seq });
     this.renderedCallback = onRendered;
@@ -138,6 +138,16 @@ class FakeAudioEngine implements VoiceAudioEngine {
   underrunListener: ((generation?: number) => void) | null = null;
   setUnderrunListener(listener: ((generation?: number) => void) | null): void {
     this.underrunListener = listener;
+  }
+
+  gapListener: ((durationMs: number, generation?: number) => void) | null = null;
+  setGapListener(listener: ((durationMs: number, generation?: number) => void) | null): void {
+    this.gapListener = listener;
+  }
+
+  queueDropListener: ((total: number) => void) | null = null;
+  setQueueDropListener(listener: ((total: number) => void) | null): void {
+    this.queueDropListener = listener;
   }
 
   flushPlayback(minGeneration: number): void {
@@ -1982,6 +1992,65 @@ describe('VoiceController', () => {
       expect(controller.midSpeechUnderrunCount).toBe(1);
       audio.underrunListener?.();
       expect(controller.midSpeechUnderrunCount).toBe(2);
+    });
+
+    it('records measured gap total/max, min queue depth and worklet drops (no cause labels)', async () => {
+      const { controller, audio, send } = await startReply();
+      audio.renderedCallback?.(1, 0, 40);
+      audio.renderedCallback?.(1, 1, 12);
+      audio.renderedCallback?.(1, 2, 30);
+      audio.underrunListener?.(1);
+      audio.gapListener?.(120, 1);
+      audio.underrunListener?.(1);
+      audio.gapListener?.(300, 1);
+      audio.queueDropListener?.(3);
+      // A gap that closes without a counted underrun is ignored.
+      audio.gapListener?.(999, 1);
+      const m = controller.playbackMetricsSnapshot();
+      expect(m).toMatchObject({
+        gapCount: 2,
+        gapTotalMs: 420,
+        gapMaxMs: 300,
+        minQueueDepthFrames: 12,
+        workletQueueDrops: 3,
+        negotiatedWindow: expect.any(Number),
+        ackBatchSize: expect.any(Number),
+      });
+      expect(Object.keys(m).sort()).toEqual(
+        [
+          'ackBatchSize',
+          'gapCount',
+          'gapMaxMs',
+          'gapTotalMs',
+          'minQueueDepthFrames',
+          'negotiatedWindow',
+          'workletQueueDrops',
+        ].sort()
+      );
+      // Tail drain after end-of-stream must not lower the min depth.
+      send({
+        type: 'playback.end',
+        playback_id: 'pb_u',
+        generation: 1,
+        reason: 'generated',
+        last_sent_seq: FRAMES - 1,
+      });
+      audio.renderedCallback?.(1, 3, 0);
+      expect(controller.playbackMetricsSnapshot().minQueueDepthFrames).toBe(12);
+    });
+
+    it('a stale-generation gap does not clear the open gap before the matching gap lands', async () => {
+      const { controller, audio } = await startReply();
+      audio.renderedCallback?.(1, 0, 20);
+      audio.underrunListener?.(1);
+      audio.gapListener?.(500, 99); // stale/out-of-order gap from another generation
+      expect(controller.playbackMetricsSnapshot().gapTotalMs).toBe(0);
+      audio.gapListener?.(150, 1); // the real gap for the counted underrun
+      expect(controller.playbackMetricsSnapshot()).toMatchObject({
+        gapCount: 1,
+        gapTotalMs: 150,
+        gapMaxMs: 150,
+      });
     });
 
     it('does not count a normal end after every frame rendered', async () => {

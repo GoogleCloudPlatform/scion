@@ -22,7 +22,7 @@
  *    PCM16 sample rate and posts exact `samplesPerFrame` transferable ArrayBuffers.
  * 2. `scion-voice-playback`: maintains a bounded PCM16 -> Float32 ring buffer with
  *    immediate generation-fenced flush (silence within one 128-sample render quantum)
- *    and posts `{ type: 'rendered', generation, seq }` notifications for playback.ack, plus a
+ *    and posts `{ type: 'rendered', generation, seq, queueDepth }` notifications for playback.ack, plus a
  *    payload-free `{ type: 'underrun', generation }` when the queue runs dry after audio was playing.
  */
 
@@ -149,6 +149,11 @@ class ScionVoicePlaybackProcessor extends AudioWorkletProcessor {
   // Generation of the most recently rendered frame; tags underrun signals so the
   // controller can drop ones that arrive after a newer generation started.
   private lastRenderedGeneration = 0;
+  // Silent samples counted since the queue ran dry mid-stream; null when no gap is open.
+  // Posted as a payload-free `gap` (duration only) once audio resumes. Flush discards it.
+  private gapSamples: number | null = null;
+  // Cumulative count of frames dropped by the bounded-queue overflow guard.
+  private queueDrops = 0;
 
   constructor(options?: AudioWorkletNodeOptions) {
     super(options);
@@ -175,6 +180,7 @@ class ScionVoicePlaybackProcessor extends AudioWorkletProcessor {
         }
         this.queue = [];
         this.rendering = false;
+        this.gapSamples = null;
         this.lastRenderedGeneration = 0;
         return;
       }
@@ -187,6 +193,8 @@ class ScionVoicePlaybackProcessor extends AudioWorkletProcessor {
         if (this.queue.length >= MAX_PLAYBACK_QUEUE_FRAMES) {
           // Bounded ring buffer: drop oldest frame if producer ever overruns.
           this.queue.shift();
+          this.queueDrops++;
+          this.port.postMessage({ type: 'drop', total: this.queueDrops });
         }
         const int16 = new Int16Array(msg.pcm);
         const resampled = resamplePcm16ToDevice(int16, this.sourceSampleRateHz, sampleRate);
@@ -227,15 +235,30 @@ class ScionVoicePlaybackProcessor extends AudioWorkletProcessor {
           type: 'rendered',
           generation: head.generation,
           seq: head.seq,
+          // Frames still queued behind this one when it finished rendering.
+          queueDepth: this.queue.length,
         });
       }
     }
 
-    if (writeIdx > 0) this.rendering = true;
+    if (writeIdx > 0) {
+      if (this.gapSamples !== null) {
+        this.port.postMessage({
+          type: 'gap',
+          generation: this.lastRenderedGeneration,
+          durationMs: Math.round((this.gapSamples / sampleRate) * 1000),
+        });
+        this.gapSamples = null;
+      }
+      this.rendering = true;
+    } else if (this.gapSamples !== null) {
+      this.gapSamples += out.length;
+    }
     if (writeIdx < out.length && this.rendering) {
       // Queue ran dry after audio was playing. Payload-free signal: the
       // controller decides whether this was a normal end or a mid-speech gap.
       this.rendering = false;
+      this.gapSamples = out.length - writeIdx;
       this.port.postMessage({ type: 'underrun', generation: this.lastRenderedGeneration });
     }
 
