@@ -80,6 +80,8 @@ type IncomingReply struct {
 	CreatedAt      time.Time
 	Recapped       bool
 	RecapOutcome   string
+	ReplayOffered  bool
+	PriorAttempt   bool
 }
 
 // ReplyRecord tracks the durable state of a reply within the session.
@@ -437,6 +439,9 @@ type Session struct {
 	replyDiagHookID      uint64
 	onReplyDiag          func(ReplyDiagEvent)
 	playbackStartCheck   func(PlaybackKind, []string) error
+	extSubprotocol       bool
+	continuity           bool
+	playbackGate         func(ctx context.Context) bool
 
 	// Grouped catch-up recap hooks and active claim ownership.
 	accessChecker       func(ctx context.Context, senderAgentID string) bool
@@ -528,6 +533,56 @@ func (s *Session) SetFeedCorrelation(enabled bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.feedCorrelation = enabled
+}
+
+// SetExtSubprotocol records whether the connection negotiated the shared
+// additive subprotocol SubprotocolV1Ext ("scion.voice.v1.ext").
+func (s *Session) SetExtSubprotocol(enabled bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.extSubprotocol = enabled
+}
+
+// ContinuityNegotiated reports whether the "continuity" capability was granted
+// for the current session epoch over SubprotocolV1Ext.
+func (s *Session) ContinuityNegotiated() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.continuity
+}
+
+// SetPlaybackGate registers an optional callback consulted before automatic
+// playback synthesis begins. When fn returns false, automatic playback is
+// skipped (text cards only) without emitting speech_failed.
+func (s *Session) SetPlaybackGate(fn func(ctx context.Context) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.playbackGate = fn
+}
+
+// InterruptActivePlayback cancels any in-flight speech synthesis and stops
+// active playback (emitting playback.end with reason "cancelled") when the
+// session loses or releases its playback ownership lease.
+func (s *Session) InterruptActivePlayback(reason string) {
+	s.mu.Lock()
+	s.outputFence++
+	s.cancelInFlightSynthLocked()
+	s.cancelPendingCuesLocked(reason)
+	if s.activePlayback != nil {
+		s.stopActivePlaybackLocked(stopPlaybackOptions{
+			emitCancel:     true,
+			cancelMessage:  reason,
+			timelineDetail: reason,
+			replyState:     CardPlaybackInterrupted,
+			hasRemainder:   true,
+			emitCard:       true,
+		})
+	}
+	notify := s.onOutboundReady
+	s.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
 }
 
 // SetBrowserTimeZone records the validated browser IANA zone from a hello that
@@ -875,6 +930,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	s.recallNegotiated = s.recallAllowed && hello.HasCapability(CapabilityRecall)
 	s.directAnswers = hello.HasCapability(CapabilityDirectAnswers)
 	s.replyRendererV1 = s.replyRendererAllowed && hello.HasCapability(CapabilityReplyRendererV1)
+	s.continuity = s.extSubprotocol && hello.HasCapability(CapabilityContinuity)
 	s.connected = true
 	s.reconciled = true
 	s.lastActivity = s.clock()
@@ -990,6 +1046,40 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		Recall:             s.recallNegotiated,
 		Capabilities:       grantedCaps,
 		ReplyRendererV1:    s.replyRendererV1,
+	}
+	if s.extSubprotocol {
+		var granted []string
+		if s.autoTurns {
+			granted = append(granted, CapabilityAutoTurns)
+		}
+		if s.offerStatusV1 {
+			granted = append(granted, CapabilityOfferStatusV1)
+		}
+		if s.diagV1 {
+			granted = append(granted, CapabilityDiagnosticsV1)
+		}
+		if s.playRetryV1 {
+			granted = append(granted, CapabilityPlayRetryV1)
+		}
+		if s.catchupRecapV1 {
+			granted = append(granted, CapabilityCatchupRecapV1)
+		}
+		if s.draftNegotiated {
+			granted = append(granted, CapabilityDraft)
+		}
+		if s.directAnswers {
+			granted = append(granted, CapabilityDirectAnswers)
+		}
+		if s.replyRendererV1 {
+			granted = append(granted, CapabilityReplyRendererV1)
+		}
+		if s.continuity {
+			granted = append(granted, CapabilityContinuity)
+		}
+		if s.recall.enabled || s.recallNegotiated {
+			granted = append(granted, CapabilityRecall)
+		}
+		ready.Capabilities = granted
 	}
 	if err := s.emitMessageLocked(ready); err != nil {
 		return SessionReadyMessage{}, err
@@ -1644,6 +1734,17 @@ func (s *Session) DeliverDelayedReply(ctx context.Context, reply IncomingReply) 
 	s.pruneRetainedRepliesLocked()
 	s.recordTimelineLocked(TimelineArrival, s.generation, reply.MessageID, "", fmt.Sprintf("sender=%s project=%s", reply.Sender, reply.Project))
 
+	// Interrupted prior playback offers explicit "Play again" without surprise
+	// automatic replay.
+	if reply.ReplayOffered {
+		rec.AwaitExplicitSelection = true
+		s.returnedWithPending = true
+		if s.connected && s.reconciled {
+			s.emitReplyCardLocked(rec)
+		}
+		return nil
+	}
+
 	// Case 4: Away, disconnected, or not reconciled -> retain pending (held for
 	// explicit selection / catch-up on return), emit ZERO audio. If connected and
 	// reconciled while away, emit the card silently so the client can display it
@@ -1719,6 +1820,21 @@ func (s *Session) DeliverDelayedReply(ctx context.Context, reply IncomingReply) 
 
 	// Case 1: Present + quiet + connected (foreground or background) -> 1 card,
 	// 1 cue, 1 attributed summary without requiring a new user turn or tool call.
+	// If a playback lease gate is installed and this session does not currently
+	// own playback, deliver the text card only with zero audio.
+	if gate := s.playbackGate; gate != nil {
+		s.mu.Unlock()
+		owned := gate(ctx)
+		s.mu.Lock()
+		if !owned {
+			rec.AwaitExplicitSelection = true
+			s.emitReplyCardLocked(rec)
+			return nil
+		}
+		if rec.Completed || rec.Dismissed || !s.connected || !s.reconciled || !s.userPresent {
+			return nil
+		}
+	}
 	s.emitReplyDiagLocked(ReplyDiagEvent{
 		Stage:      "reply.queued_or_held",
 		Outcome:    "ok",
@@ -2274,6 +2390,7 @@ func (s *Session) synthesizeVerifiedLocked(ctx context.Context, refID, text stri
 		return nil, "", false, errors.New("voice provider is not configured")
 	}
 	provider := s.provider
+	gate := s.playbackGate
 	format := s.audioFormat
 	startEpoch := s.epoch
 	startFence := s.outputFence
@@ -2283,6 +2400,16 @@ func (s *Session) synthesizeVerifiedLocked(ctx context.Context, refID, text stri
 	s.activeSynthID = mySynthID
 	s.inFlightSynthCancel = cancelSynth
 	s.mu.Unlock()
+
+	if gate != nil && !gate(synthCtx) {
+		s.mu.Lock()
+		cancelSynth()
+		if s.activeSynthID == mySynthID {
+			s.activeSynthID = 0
+			s.inFlightSynthCancel = nil
+		}
+		return nil, "", false, errPlaybackSuperseded
+	}
 
 	if ts, ok := provider.(TranscriptSynthesizer); ok && verify {
 		checked = true
@@ -3162,6 +3289,10 @@ func (s *Session) emitReplyCardWithAttemptLocked(rec *ReplyRecord, attemptID str
 		HasRemainder:       rec.HasRemainder,
 		SpeechFailedReason: speechFailedReason,
 		RecapOutcome:       recapOutcome,
+	}
+	if s.continuity {
+		msg.ReplayOffered = rec.ReplayOffered
+		msg.PriorAttempt = rec.PriorAttempt
 	}
 	if s.playRetryV1 && attemptID != "" {
 		msg.AttemptID = attemptID

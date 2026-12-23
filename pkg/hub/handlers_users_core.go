@@ -284,6 +284,7 @@ func (s *Server) revokeUserSessions(w http.ResponseWriter, r *http.Request, id s
 	if userEmail != "" {
 		s.InvalidateProxyUserCache(userEmail)
 	}
+	clearOwnerVoiceContinuity(ctx, s, id)
 	s.publishConduitAuthzChanged(conduitAuthzMatch{UserID: id})
 	slog.Info("Admin revoked all sessions for user",
 		"user_id", id,
@@ -1289,6 +1290,9 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 
 	if needsPromote || needsSuspend {
 		s.publishConduitAuthzChanged(conduitAuthzMatch{UserID: user.ID})
+	}
+	if suspended {
+		clearOwnerVoiceContinuity(ctx, s, user.ID)
 	}
 	if needsPromote || needsSuspend || suspended || displayNameChanged || !strings.EqualFold(beforeEmail, user.Email) {
 		s.InvalidateProxyUserCache(beforeEmail, user.Email)

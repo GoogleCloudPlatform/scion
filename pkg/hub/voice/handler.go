@@ -27,6 +27,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
@@ -61,7 +62,7 @@ func NewHandler(deps Deps, cfg Config) *Handler {
 	h.upgrader = websocket.Upgrader{
 		ReadBufferSize:  4096,
 		WriteBufferSize: 4096,
-		Subprotocols:    []string{SubprotocolV1FeedTimeZone, SubprotocolV1Feed, SubprotocolV1},
+		Subprotocols:    []string{SubprotocolV1Ext, SubprotocolV1FeedTimeZone, SubprotocolV1Feed, SubprotocolV1},
 		CheckOrigin: func(r *http.Request) bool {
 			return deps.CheckOrigin(r)
 		},
@@ -179,7 +180,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rejectHTTP(http.StatusBadRequest, "invalid_request", "WebSocket upgrade required", CloseReasonHTTPUpgradeRequired)
 		return
 	}
-	if protos := websocket.Subprotocols(r); len(protos) > 0 && !slices.Contains(protos, SubprotocolV1) && !slices.Contains(protos, SubprotocolV1Feed) && !slices.Contains(protos, SubprotocolV1FeedTimeZone) && !slices.Contains(protos, SubprotocolV1Recall) {
+	if protos := websocket.Subprotocols(r); len(protos) > 0 && !slices.Contains(protos, SubprotocolV1) && !slices.Contains(protos, SubprotocolV1Feed) && !slices.Contains(protos, SubprotocolV1FeedTimeZone) && !slices.Contains(protos, SubprotocolV1Recall) && !slices.Contains(protos, SubprotocolV1Ext) {
 		rejectHTTP(http.StatusBadRequest, "unsupported_subprotocol", "Sec-WebSocket-Protocol must include scion.voice.v1", CloseReasonHTTPSubprotocolUnsupported)
 		return
 	}
@@ -212,6 +213,7 @@ func (h *Handler) newContinuityHooks(state *continuityState) *continuityHooks {
 		state:           state,
 		clock:           h.cfg.Clock,
 		reconcileWindow: h.cfg.ReconcileWindow,
+		publish:         h.cfg.PublishContinuityHint,
 		logger:          h.logger(),
 	}
 }
@@ -383,6 +385,10 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	var closeOnce sync.Once
 	var closedByServer atomic.Bool
 	var evictOnExit atomic.Bool
+	var leaseCtrl *playbackLeaseController
+	var extNegotiated bool
+	var continuityNegotiated bool
+	var readyUnresolvedIntents []voiceproto.UnresolvedIntentSummary
 
 	writeText := func(msg voiceproto.Message) error {
 		payload, err := voiceproto.MarshalMessage(msg)
@@ -457,6 +463,25 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		cancelConn()
 	}
 
+	emitLeaseStatus := func(rec *SessionRecord, owner bool, gen int64, reason string) {
+		if !continuityNegotiated || rec == nil {
+			return
+		}
+		var holderLabel string
+		if !owner && (reason == "taken_over" || reason == "active_elsewhere") {
+			holderLabel = "another tab or device"
+		}
+		_ = writeText(voiceproto.PlaybackLeaseMessage{
+			V:           voiceproto.ProtocolVersion,
+			Type:        voiceproto.TypePlaybackLease,
+			Epoch:       rec.Session.Epoch(),
+			Owner:       owner,
+			Generation:  gen,
+			Reason:      reason,
+			HolderLabel: holderLabel,
+		})
+	}
+
 	flushReplyAcks := func(rec *SessionRecord) {
 		for _, ack := range rec.Session.DrainReplyAcks() {
 			replyRef := rec.EnsureReplyRef(ack.MessageID)
@@ -467,6 +492,9 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				if err := h.deps.AckPendingReply(connCtx, snap, replyID, "acknowledged", string(ack.Action)); err == nil {
 					ackOutcome = ReplyAckOutcomeOK
 				}
+			}
+			if leaseCtrl != nil && leaseCtrl.Enabled() && string(ack.Action) == "completed" {
+				leaseCtrl.FinishActiveAttempt(connCtx, ack.MessageID, store.VoicePlaybackAttemptCompleted)
 			}
 			diag.LogReplyStage("voice.handler", DiagStageReplyAcknowledged, DiagOutcomeOK, trigger, replyRef, linkedTurnRef, "",
 				"reply_ack", string(ackOutcome),
@@ -520,11 +548,24 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		defer flushMu.Unlock()
 		// Write in emitted order so a cue's binary frames are never reordered
 		// past a following playback.start. Frames are still dropped while the
-		// user is speaking (barge-in).
+		// user is speaking (barge-in) or if playback lease ownership is lost.
+		var leaseLostDrop bool
 		for _, it := range rec.Session.DrainOutboundOrdered() {
 			if it.Frame != nil {
-				if rec.Session.HasActiveInput() {
+				if rec.Session.HasActiveInput() || leaseLostDrop {
 					continue
+				}
+				if leaseCtrl != nil && leaseCtrl.Enabled() {
+					ok, lostNow, gen, reason := leaseCtrl.VerifyForFrameRelease(connCtx)
+					if !ok {
+						leaseLostDrop = true
+						if lostNow {
+							leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
+							rec.Session.InterruptActivePlayback("playback_lease_lost")
+							emitLeaseStatus(rec, false, gen, reason)
+						}
+						continue
+					}
 				}
 				if err := writeBinary(*it.Frame); err != nil {
 					return err
@@ -532,6 +573,45 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				continue
 			}
 			m := it.Message
+			if pbStart, ok := m.(voiceproto.PlaybackStartMessage); ok && leaseCtrl != nil && leaseCtrl.Enabled() {
+				if pbStart.Kind == voiceproto.PlaybackKindReply && len(pbStart.MessageIDs) > 0 {
+					replyID, _, _ := rec.ReplyMeta(pbStart.MessageIDs[0])
+					if replyID != "" {
+						ok, lostNow, gen, reason := leaseCtrl.StartReplyAttempt(connCtx, replyID, pbStart.MessageIDs[0])
+						if !ok {
+							leaseLostDrop = true
+							rec.Session.InterruptActivePlayback("playback_lease_lost")
+							if lostNow {
+								emitLeaseStatus(rec, false, gen, reason)
+							}
+							continue
+						}
+					}
+				} else {
+					ok, lostNow, gen, reason := leaseCtrl.VerifyForFrameRelease(connCtx)
+					if !ok {
+						leaseLostDrop = true
+						rec.Session.InterruptActivePlayback("playback_lease_lost")
+						if lostNow {
+							emitLeaseStatus(rec, false, gen, reason)
+						}
+						continue
+					}
+				}
+			}
+			if sr, ok := m.(voiceproto.SessionReadyMessage); ok && continuityNegotiated {
+				cont, verified, contDegraded := rec.continuityState().Snapshot()
+				leaseOwner, leaseGen, leaseDegraded := leaseCtrl.Status()
+				sr.ContinuationID = cont.ContinuationToken
+				sr.ContinuationVerified = verified
+				sr.PlaybackOwner = &leaseOwner
+				sr.PlaybackLeaseGeneration = leaseGen
+				sr.ContinuityDegraded = contDegraded || leaseDegraded
+				if len(readyUnresolvedIntents) > 0 {
+					sr.UnresolvedIntents = readyUnresolvedIntents
+				}
+				m = sr
+			}
 			if diag.DiagV1() {
 				switch typed := m.(type) {
 				case voiceproto.SessionReadyMessage:
@@ -638,14 +718,16 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		return
 	}
 
-	recallNegotiated := conn.Subprotocol() == SubprotocolV1Recall && h.recallGrantable()
-	timeZoneNegotiated := conn.Subprotocol() == SubprotocolV1FeedTimeZone || recallNegotiated
-	if helloMsg.TimeZone != "" && !timeZoneNegotiated {
+	extNegotiated = conn.Subprotocol() == SubprotocolV1Ext
+	recallNegotiated := (conn.Subprotocol() == SubprotocolV1Recall || (extNegotiated && helloMsg.HasCapability(voiceproto.CapabilityRecall))) && h.recallGrantable()
+	timeZoneNegotiated := voiceproto.SubprotocolSupportsTimeZone(conn.Subprotocol())
+	if (helloMsg.TimeZone != "" && !timeZoneNegotiated) || (helloMsg.HasExtFields() && !extNegotiated) {
 		diag.SetStage(DiagStageWSHelloValidate)
 		closeWithReason(0, DiagStageWSHelloValidate, voiceproto.ErrCodeInvalidMessage, "invalid session.hello message", websocket.CloseProtocolError, CloseReasonProtocolError)
 		return
 	}
-	feedCorrelation := conn.Subprotocol() == SubprotocolV1Feed || timeZoneNegotiated
+	feedCorrelation := voiceproto.SubprotocolSupportsFeed(conn.Subprotocol())
+	continuityNegotiated = extNegotiated && helloMsg.HasCapability(voiceproto.CapabilityContinuity)
 
 	diag.SetStage(DiagStageWSSessionAttach)
 	handle := newConnHandle()
@@ -690,7 +772,41 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	// and identity caveats into the per-session delegate dispatcher.
 	rec.SetAuthSnapshot(snap)
 	rec.bindContinuity(pendingCont)
-	h.attachContinuation(connCtx, rec, snap)
+	deviceID := strings.TrimSpace(helloMsg.DeviceID)
+	if deviceID == "" {
+		deviceID = "vd_" + uuid.NewString()
+	}
+	reqContToken := ""
+	if extNegotiated {
+		reqContToken = strings.TrimSpace(helloMsg.ContinuationID)
+	}
+	h.attachContinuation(connCtx, rec, snap, reqContToken, deviceID)
+	contSnap, _, _ := rec.continuityState().Snapshot()
+	leaseCtrl = newPlaybackLeaseController(
+		h.cfg.ContinuityStore,
+		snap.UserID,
+		deviceID,
+		strings.TrimSpace(helloMsg.InstallationID),
+		contSnap.ID,
+		h.cfg.HubInstanceID,
+		h.cfg.PlaybackLeaseTTL,
+		h.cfg.Clock,
+		h.cfg.PublishContinuityHint,
+		h.logger(),
+	)
+	leaseCtrl.InitOnHello(connCtx, extNegotiated, helloMsg.ClaimPlayback, helloMsg.Visible, helloMsg.AudioReady)
+	rec.Session.SetExtSubprotocol(extNegotiated)
+	if leaseCtrl.Enabled() {
+		rec.Session.SetPlaybackGate(func(ctx context.Context) bool {
+			ok, lostNow, gen, reason := leaseCtrl.VerifyForSynthesis(ctx)
+			if !ok && lostNow {
+				emitLeaseStatus(rec, false, gen, reason)
+			}
+			return ok
+		})
+	} else {
+		rec.Session.SetPlaybackGate(nil)
+	}
 	rec.Session.SetFeedCorrelation(feedCorrelation)
 	rec.Session.SetRecall(newSessionRecaller(h.deps, rec.CurrentAuthSnapshot), recallNegotiated)
 	rec.Session.SetBrowserTimeZone(helloMsg.TimeZone)
@@ -749,6 +865,15 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	if replyWakeUnsub == nil {
 		replyWakeUnsub = func() {}
 	}
+	var continuityHintCh <-chan ContinuityHint
+	continuityHintUnsub := func() {}
+	if h.cfg.SubscribeContinuityHints != nil {
+		ch, unsub := h.cfg.SubscribeContinuityHints(snap.UserID)
+		continuityHintCh = ch
+		if unsub != nil {
+			continuityHintUnsub = unsub
+		}
+	}
 	reconnectCutoffAt := h.cfg.Clock()
 
 	unregisterOutbound := rec.Session.SetOnOutboundReady(func() {
@@ -774,8 +899,13 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		unregisterOutbound()
 		cancelConn()
 		replyWakeUnsub()
+		continuityHintUnsub()
 		monitorWG.Wait()
 		workerWG.Wait()
+		if leaseCtrl != nil && leaseCtrl.Enabled() && cleanClose {
+			leaseCtrl.FinishActiveAttempt(context.Background(), "", store.VoicePlaybackAttemptInterrupted)
+			leaseCtrl.Release(context.Background())
+		}
 		stillOwner := h.registry.Detach(rec.SessionID, handle)
 		if evictOnExit.Load() {
 			rec.Session.Disconnect()
@@ -793,6 +923,11 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		)
 	}()
 
+	if continuityNegotiated && h.cfg.ContinuityStore != nil {
+		if summaries, sumErr := h.BuildUnresolvedIntentSummaries(connCtx, snap.UserID); sumErr == nil {
+			readyUnresolvedIntents = summaries
+		}
+	}
 	ready, err := rec.Session.HandleHello(connCtx, helloMsg)
 	if err != nil {
 		closeWithReason(rec.Session.Epoch(), DiagStageWSHelloValidate, voiceproto.ErrCodeInvalidMessage, "failed to process session.hello", websocket.CloseProtocolError, CloseReasonProtocolError)
@@ -908,12 +1043,25 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		if listErr != nil || connCtx.Err() != nil {
 			return
 		}
+		var replayOfferedSet map[string]struct{}
+		if h.cfg.ContinuityStore != nil {
+			if offeredIDs, roErr := h.cfg.ContinuityStore.ListReplayOfferedReplyIDs(connCtx, snap.UserID); roErr == nil && len(offeredIDs) > 0 {
+				replayOfferedSet = make(map[string]struct{}, len(offeredIDs))
+				for _, rid := range offeredIDs {
+					replayOfferedSet[rid] = struct{}{}
+				}
+			}
+		}
 		diag.LogCatchupLoaded(len(initialReplies))
 		var freshBatch []ResolvedReply
 		var backlogBatch []ResolvedReply
 		for _, r := range initialReplies {
 			if r.Incoming.SenderAgentID == "" {
 				r.Incoming.SenderAgentID = r.SenderAgentID
+			}
+			if _, offered := replayOfferedSet[r.ReplyID]; offered {
+				r.Incoming.ReplayOffered = true
+				r.Incoming.PriorAttempt = true
 			}
 			rec.TrackReplyMeta(r.Incoming.MessageID, r.ReplyID, r.SenderAgentID)
 			if r.Incoming.CreatedAt.Before(reconnectCutoffAt) {
@@ -1038,6 +1186,12 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		defer recheckTicker.Stop()
 		idleTicker := time.NewTicker(idlePoll)
 		defer idleTicker.Stop()
+		var leaseRenewCh <-chan time.Time
+		if leaseCtrl != nil && leaseCtrl.Enabled() {
+			leaseRenewTicker := time.NewTicker(h.cfg.PlaybackLeaseRenewInterval)
+			defer leaseRenewTicker.Stop()
+			leaseRenewCh = leaseRenewTicker.C
+		}
 
 		for {
 			select {
@@ -1046,6 +1200,29 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				closedByServer.Store(true)
 				_ = conn.Close()
 				return
+			case hint, ok := <-continuityHintCh:
+				if !ok {
+					continuityHintCh = nil
+					continue
+				}
+				if hint.Kind == "lease_changed" && leaseCtrl != nil && leaseCtrl.MarkHintReceived(hint.Generation) {
+					ok, lostNow, gen, reason := leaseCtrl.VerifyForSynthesis(connCtx)
+					if !ok && lostNow {
+						leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
+						rec.Session.InterruptActivePlayback("playback_lease_lost")
+						emitLeaseStatus(rec, false, gen, reason)
+						_ = flushOutbound(rec)
+					}
+				}
+			case <-leaseRenewCh:
+				if leaseCtrl != nil {
+					if lost, gen, reason := leaseCtrl.Renew(connCtx); lost {
+						leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
+						rec.Session.InterruptActivePlayback("playback_lease_lost")
+						emitLeaseStatus(rec, false, gen, reason)
+						_ = flushOutbound(rec)
+					}
+				}
 			case <-handle.supersedeCh:
 				diag.RecordClose(DiagStageWSClosed, websocket.CloseNormalClosure, CloseReasonSuperseded, InitiatingSideServer, true, false)
 				_ = writeText(voiceproto.SessionCloseMessage{
@@ -1203,6 +1380,13 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
 					return
 				}
+				if leaseCtrl != nil && leaseCtrl.Enabled() {
+					if owner, _, _ := leaseCtrl.Status(); !owner {
+						if acquired, gen, err := leaseCtrl.Claim(connCtx, true); err == nil && acquired {
+							emitLeaseStatus(rec, true, gen, "claimed")
+						}
+					}
+				}
 				utterance.Start(now)
 				prompt := ""
 				if h.isSimulatorMode() {
@@ -1235,7 +1419,8 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 						utterance.Reset()
 						if m.Epoch == rec.Session.Epoch() {
 							reqID := rec.Session.ActiveInputRequestID()
-							if err := h.persistCommitIntent(connCtx, rec, snap, reqID, m.UtteranceID); err != nil {
+							committedIntent, intentPersisted, err := h.persistCommitIntent(connCtx, rec, snap, reqID, m.UtteranceID)
+							if err != nil {
 								rec.Session.DiscardActiveInput()
 								h.logger().Warn("voice pre-dispatch intent commit failed; refusing send",
 									"session_id", rec.SessionID,
@@ -1243,10 +1428,29 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 									"request_id", reqID,
 									"error", err,
 								)
-								_ = writeText(h.turnError(rec, rec.Session.Epoch(), voiceproto.ErrCodeProviderError, voiceproto.ErrorStageDispatch, "voice continuity storage is temporarily unavailable", reqID, m.UtteranceID))
+								errCode := voiceproto.ErrCodeProviderError
+								errStage := voiceproto.ErrorStageDispatch
+								if continuityNegotiated {
+									errCode = voiceproto.ErrCodeStorageUnavailable
+									errStage = voiceproto.ErrorStageCommit
+								}
+								_ = writeText(h.turnError(rec, rec.Session.Epoch(), errCode, errStage, "voice continuity storage is temporarily unavailable", reqID, m.UtteranceID))
 								continue
 							}
-							persistedReqID = reqID
+							if intentPersisted {
+								persistedReqID = reqID
+								if continuityNegotiated {
+									_ = writeText(voiceproto.TurnCommittedMessage{
+										V:           voiceproto.ProtocolVersion,
+										Type:        voiceproto.TypeTurnCommitted,
+										Epoch:       rec.Session.Epoch(),
+										RequestID:   reqID,
+										UtteranceID: m.UtteranceID,
+										Stage:       string(committedIntent.Stage),
+										CreatedAt:   committedIntent.CreatedAt.UTC().Format(time.RFC3339),
+									})
+								}
+							}
 						}
 					}
 					res, err := rec.Session.AdmitCommit(connCtx, m)
@@ -1298,7 +1502,42 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 
 			case voiceproto.PlaybackAckMessage:
 				_ = rec.Session.HandlePlaybackAck(connCtx, m)
+				if m.Status == voiceproto.PlaybackAckInterrupted && leaseCtrl != nil && leaseCtrl.Enabled() {
+					leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
+				}
 				flushReplyAcks(rec)
+
+			case voiceproto.PlaybackClaimMessage:
+				if !continuityNegotiated {
+					closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodeInvalidMessage, "playback.claim requires continuity capability", websocket.CloseProtocolError, CloseReasonProtocolError)
+					return
+				}
+				if m.Epoch != rec.Session.Epoch() {
+					_ = writeRecoverableError(rec, h.turnError(rec, rec.Session.Epoch(), voiceproto.ErrCodeStaleEpoch, "", "stale epoch on playback.claim", "", ""), "")
+					continue
+				}
+				if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
+					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
+					return
+				}
+				if leaseCtrl == nil || !leaseCtrl.Enabled() {
+					_ = writeRecoverableError(rec, h.turnError(rec, rec.Session.Epoch(), voiceproto.ErrCodeStorageUnavailable, "", "voice continuity storage is temporarily unavailable", "", ""), "")
+					continue
+				}
+				switch m.Action {
+				case voiceproto.PlaybackClaimActionClaim:
+					acquired, gen, err := leaseCtrl.Claim(connCtx, true)
+					if err != nil {
+						_ = writeRecoverableError(rec, h.turnError(rec, rec.Session.Epoch(), voiceproto.ErrCodeStorageUnavailable, "", "voice continuity storage is temporarily unavailable", "", ""), "")
+						continue
+					}
+					emitLeaseStatus(rec, acquired, gen, "claimed")
+				case voiceproto.PlaybackClaimActionRelease:
+					gen, _ := leaseCtrl.Release(connCtx)
+					leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
+					rec.Session.InterruptActivePlayback("playback_lease_released")
+					emitLeaseStatus(rec, false, gen, "released")
+				}
 
 			case voiceproto.CardActionMessage:
 				var playRef, playReplyRef, playLinkedTurnRef string
@@ -1327,6 +1566,13 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				}
 				startedDiagPlay := false
 				if m.Action == voiceproto.CardActionSelected {
+					if leaseCtrl != nil && leaseCtrl.Enabled() {
+						if owner, _, _ := leaseCtrl.Status(); !owner {
+							if acquired, gen, err := leaseCtrl.Claim(connCtx, true); err == nil && acquired {
+								emitLeaseStatus(rec, true, gen, "claimed")
+							}
+						}
+					}
 					if _, senderAgentID, ok := rec.ReplyMeta(m.MessageID); ok && senderAgentID != "" {
 						if !h.deps.CheckReplyAccess(connCtx, rec.CurrentAuthSnapshot(), senderAgentID) {
 							rec.Session.InterruptRecapOnAccessLoss(senderAgentID)
@@ -1428,6 +1674,13 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 
 			case voiceproto.ActivityUpdateMessage:
 				_ = rec.Session.HandleActivityUpdate(connCtx, m)
+				if m.Presence == voiceproto.PresenceBackground && leaseCtrl != nil && leaseCtrl.Enabled() {
+					if gen, released := leaseCtrl.Release(connCtx); released {
+						leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
+						rec.Session.InterruptActivePlayback("page_hidden")
+						emitLeaseStatus(rec, false, gen, "released")
+					}
+				}
 
 			case voiceproto.SessionCancelMessage:
 				_ = rec.Session.HandleSessionCancel(m)

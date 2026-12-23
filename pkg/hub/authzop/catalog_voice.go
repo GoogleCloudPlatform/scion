@@ -303,4 +303,29 @@ var voiceOperations = []OperationSpec{
 		}},
 		Bearer: SessionOnly(ReasonInteractiveState),
 	},
+	{
+		ID:          "voice.continuity.read",
+		Domain:      "voice",
+		Description: "Read owner-scoped Voice Mode continuity status (reconciled unresolved send intents, playback lease state, and replay-offered reply IDs) for the authenticated interactive human user; returns 404 while hub.voice_mode is off",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/voice/continuity", Method: "GET"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser},
+		Credentials:      []CredentialKind{CredentialSessionJWT},
+		ResourceResolver: "self-principal",
+		Effects:          []SecurityEffect{EffectReadOne},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialForbidden, DenialResourceNotFound},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub", Function: "TestVoiceContinuityHTTP_AuthorizationAndIsolation"},
+		},
+		Exemptions: []Exemption{{
+			Kind:   ExemptionAuthenticationOnly,
+			Reason: "Voice continuity status returns the caller's own reconciled voice send intents, playback lease status, and replay-offered reply IDs for their interactive human session; no project or agent permission applies",
+			Scope:  "caller's own interactive voice continuity state",
+			Waives: []WaivedObligation{WaiveBasePermission},
+		}},
+		Bearer: SessionOnly(ReasonInteractiveState),
+	},
 }

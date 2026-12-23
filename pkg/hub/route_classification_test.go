@@ -125,6 +125,7 @@ var routePermissionClassifications = map[string]string{
 	"/api/v1/users/me/messages/stream":                      "authenticated:user-messages-stream",
 	"/api/v1/voice/ws":                                      "authenticated:voice",
 	"GET /api/v1/voice/voices":                              "authenticated:voice",
+	"GET /api/v1/voice/continuity":                          "authenticated:voice",
 	"GET /api/v1/voice/proactive/preferences":               "authenticated:voice",
 	"PUT /api/v1/voice/proactive/preferences":               "authenticated:voice",
 	"GET /api/v1/voice/proactive/devices/{installationId}":  "authenticated:voice",

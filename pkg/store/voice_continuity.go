@@ -16,6 +16,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"time"
 )
@@ -28,6 +29,9 @@ var (
 	// ErrVoicePlaybackLeaseLost is returned when a playback lease renewal or
 	// fenced operation fails because the lease expired or was taken over.
 	ErrVoicePlaybackLeaseLost = errors.New("voice playback lease lost")
+	// ErrVoiceIntentExists is returned when committing a send intent with a
+	// (owner_user_id, request_id) that already exists.
+	ErrVoiceIntentExists = errors.New("voice send intent already exists")
 )
 
 // VoiceSendIntentStage is the lifecycle stage of a voice_send_intents row.
@@ -217,6 +221,7 @@ type VoiceContinuityPruneCounts struct {
 // for Voice Mode DB-backed continuity (ptone/scion#12550).
 type VoiceContinuityStore interface {
 	AttachOrCreateContinuation(ctx context.Context, ownerUserID, requestedToken, deviceID, hubInstanceID string, ttl time.Duration) (AttachContinuationResult, error)
+	VerifyContinuationToken(ctx context.Context, ownerUserID, token string) (bool, error)
 	UpdateContinuationFocus(ctx context.Context, ownerUserID, continuationID string, transportEpoch, expectedRevision int64, focusedConversationID, focusedProjectID string) (int64, error)
 
 	CommitSendIntent(ctx context.Context, in CommitSendIntentInput) (VoiceSendIntent, error)
@@ -229,6 +234,12 @@ type VoiceContinuityStore interface {
 	ClaimPlaybackLease(ctx context.Context, ownerUserID, deviceID, continuationID, hubInstanceID string, ttl time.Duration, forceTakeover bool) (ClaimPlaybackLeaseResult, error)
 	RenewPlaybackLease(ctx context.Context, ownerUserID, deviceID string, generation int64, ttl time.Duration) (int64, error)
 	VerifyPlaybackLease(ctx context.Context, ownerUserID, deviceID string, generation int64) (bool, error)
+	// VerifyLeaseInTx verifies that (ownerUserID, deviceID, generation) holds a
+	// live playback lease inside a caller-owned SQL transaction. On PostgreSQL
+	// it takes a FOR UPDATE row lock; on SQLite the caller must open tx as a
+	// write transaction (BEGIN IMMEDIATE). Returns ErrVoicePlaybackLeaseLost if
+	// the lease is missing, expired, or superseded.
+	VerifyLeaseInTx(ctx context.Context, tx *sql.Tx, ownerUserID, deviceID string, generation int64) error
 	ReleasePlaybackLease(ctx context.Context, ownerUserID, deviceID string, generation int64) error
 	GetPlaybackLeaseStatus(ctx context.Context, ownerUserID, deviceID string) (VoicePlaybackLeaseStatus, error)
 

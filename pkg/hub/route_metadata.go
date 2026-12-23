@@ -598,6 +598,10 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "GET /api/v1/voice/voices", RouteID: "voice.voices.list",
 		Classification: RouteAuthenticated,
 	},
+	"GET /api/v1/voice/continuity": {
+		Pattern: "GET /api/v1/voice/continuity", RouteID: "voice.continuity.read",
+		Classification: RouteAuthenticated,
+	},
 	"GET /api/v1/voice/proactive/preferences": {
 		Pattern: "GET /api/v1/voice/proactive/preferences", RouteID: "voice.proactive.preferences.get",
 		Classification: RouteAuthenticated,

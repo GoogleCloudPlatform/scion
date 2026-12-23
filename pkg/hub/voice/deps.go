@@ -128,6 +128,23 @@ const SubprotocolV1FeedTimeZone = voiceproto.SubprotocolV1FeedTimeZone
 // while hub.voice_recall is enabled and the provider supports recall.
 const SubprotocolV1Recall = voiceproto.SubprotocolV1Recall
 
+// SubprotocolV1Ext is the single shared additive WebSocket subprotocol for
+// composable session capabilities ("continuity", "recall", "auto_turns",
+// "diag_v1", "play_retry_v1", "catchup_recap_v1", etc.). It implies both
+// feed-correlation and time_zone support.
+const SubprotocolV1Ext = voiceproto.SubprotocolV1Ext
+
+// ContinuityHint is a small content-free cross-Hub notification published on
+// user.<id>.voice.continuity. Consumers treat hints as fast preemption cues
+// and always verify authoritative state against the database.
+type ContinuityHint struct {
+	Kind           string `json:"kind"`
+	Generation     int64  `json:"generation,omitempty"`
+	RequestID      string `json:"request_id,omitempty"`
+	Revision       int64  `json:"revision,omitempty"`
+	TransportEpoch int64  `json:"transport_epoch,omitempty"`
+}
+
 // Application-level WebSocket close codes for Voice Mode.
 const (
 	WSCloseUnauthorized  = 4401
@@ -266,10 +283,16 @@ type Config struct {
 	// ContinuityStore, when non-nil, enables DB-backed voice continuity
 	// (pre-dispatch send-intent persistence, CAS dispatch fencing, and
 	// reconnect reconciliation).
-	ContinuityStore ContinuityStore
-	HubInstanceID   string
-	ReconcileWindow time.Duration
-	ContinuationTTL time.Duration
+	ContinuityStore            ContinuityStore
+	HubInstanceID              string
+	ReconcileWindow            time.Duration
+	ContinuationTTL            time.Duration
+	PlaybackLeaseTTL           time.Duration
+	PlaybackLeaseRenewInterval time.Duration
+	// PublishContinuityHint and SubscribeContinuityHints wire optional
+	// content-free cross-Hub hints on user.<id>.voice.continuity.
+	PublishContinuityHint    func(ownerUserID string, hint ContinuityHint)
+	SubscribeContinuityHints func(ownerUserID string) (<-chan ContinuityHint, func())
 	// DeferSpeechCommitIntent skips pre-dispatch intent insertion at
 	// input.end(commit) for speech turns when pre-send grounding drafts speech
 	// turns instead of dispatching directly (ptone/scion#12555 Amendment 1).
@@ -308,6 +331,8 @@ func DefaultConfig() Config {
 		Clock:                       time.Now,
 		ReconcileWindow:             DefaultReconcileWindow,
 		ContinuationTTL:             DefaultContinuationTTL,
+		PlaybackLeaseTTL:            DefaultPlaybackLeaseTTL,
+		PlaybackLeaseRenewInterval:  DefaultPlaybackLeaseRenewInterval,
 	}
 }
 
@@ -396,6 +421,12 @@ func (c Config) withDefaults() Config {
 	}
 	if c.ContinuationTTL <= 0 {
 		c.ContinuationTTL = d.ContinuationTTL
+	}
+	if c.PlaybackLeaseTTL <= 0 {
+		c.PlaybackLeaseTTL = d.PlaybackLeaseTTL
+	}
+	if c.PlaybackLeaseRenewInterval <= 0 {
+		c.PlaybackLeaseRenewInterval = d.PlaybackLeaseRenewInterval
 	}
 	return c
 }

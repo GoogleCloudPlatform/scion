@@ -498,8 +498,8 @@ func TestRecallGrantable_ProviderEligibility(t *testing.T) {
 			if hasRecall != tc.wantGrantable {
 				t.Fatalf("upgraderFor().Subprotocols = %v (contains recall=%v), want %v", offered, hasRecall, tc.wantGrantable)
 			}
-			if tc.wantGrantable && offered[0] != SubprotocolV1Recall {
-				t.Fatalf("upgraderFor().Subprotocols[0] = %q, want %q", offered[0], SubprotocolV1Recall)
+			if tc.wantGrantable && slices.Index(offered, SubprotocolV1Recall) > slices.Index(offered, SubprotocolV1FeedTimeZone) {
+				t.Fatalf("upgraderFor().Subprotocols = %v, want %q ahead of %q", offered, SubprotocolV1Recall, SubprotocolV1FeedTimeZone)
 			}
 		})
 	}
