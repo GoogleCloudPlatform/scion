@@ -900,6 +900,8 @@ describe('<scion-page-voice>', () => {
       micOffReason:
         'Microphone stopped because the voice connection was lost. Select the microphone to listen again.',
       longMessageWarning: false,
+      cardPlayStates: {},
+      cardPlayAnnouncement: null,
     };
 
     const fakeController = {
@@ -1074,5 +1076,136 @@ describe('<scion-page-voice>', () => {
     dismissBtnB.click();
     await el.updateComplete;
     expect(root.querySelector('[data-offer-kind="catchup_offer"]')).toBeNull();
+  });
+
+  it('shows immediate Preparing audio… feedback, keeps focus stable via aria-disabled/aria-busy, and re-announces repeated failures', async () => {
+    const { el, controller, sockets, audio } = await mountPage();
+    await controller.connect();
+    const root = el.shadowRoot!;
+
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'm_fail_ui',
+        sender: 'build-agent',
+        project: 'demo',
+        summary: 'Synthetic reply text stays readable.',
+        arrival_seq: 1,
+        playback_state: 'speech_failed',
+      })
+    );
+    await el.updateComplete;
+
+    const playBtn = root.querySelector('[data-reply-play-button="m_fail_ui"]') as HTMLButtonElement;
+    expect(playBtn).not.toBeNull();
+    playBtn.focus();
+    playBtn.click();
+    await el.updateComplete;
+    await el.updateComplete;
+
+    // Immediately shows Preparing audio…, aria-disabled/aria-busy without native disabled, focus preserved.
+    expect(playBtn.disabled).toBe(false);
+    expect(playBtn.getAttribute('aria-disabled')).toBe('true');
+    expect(playBtn.getAttribute('aria-busy')).toBe('true');
+    expect(playBtn.textContent?.trim()).toBe('Preparing…');
+    expect(playBtn.getAttribute('aria-describedby')).toBe('reply-play-status-m_fail_ui');
+    expect(root.querySelector('[data-reply-play-status="m_fail_ui"]')?.textContent).toContain(
+      'Preparing audio…'
+    );
+    expect(root.querySelector('[data-card-play-announcer]')?.textContent?.trim()).toBe(
+      'Preparing audio…'
+    );
+    expect(audio.streams).toHaveLength(0);
+
+    // Repeat tap while preparing is ignored.
+    playBtn.click();
+    const selectedSent = sockets[0].sent
+      .filter((s): s is string => typeof s === 'string')
+      .map((s) => JSON.parse(s) as { type: string; action?: string; message_id?: string })
+      .filter((m) => m.type === 'card.action' && m.action === 'selected');
+    expect(selectedSent).toHaveLength(1);
+
+    // First failure -> exact copy + Try again + written reply preserved.
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'm_fail_ui',
+        sender: 'build-agent',
+        project: 'demo',
+        summary: 'Synthetic reply text stays readable.',
+        arrival_seq: 1,
+        playback_state: 'speech_failed',
+      })
+    );
+    await el.updateComplete;
+    await el.updateComplete;
+
+    expect(playBtn.textContent?.trim()).toBe('Try again');
+    expect(playBtn.getAttribute('aria-disabled')).toBe('false');
+    expect(playBtn.getAttribute('aria-busy')).toBe('false');
+    expect(root.querySelector('[data-reply-play-status="m_fail_ui"]')?.textContent?.trim()).toBe(
+      'Audio still unavailable. You can read the reply here.'
+    );
+    expect(root.querySelector('[data-reply-card="m_fail_ui"] .item-body')?.textContent).toBe(
+      'Synthetic reply text stays readable.'
+    );
+    expect(root.querySelector('[data-card-play-announcer]')?.textContent?.trim()).toBe(
+      'Audio still unavailable. You can read the reply here.'
+    );
+  });
+
+  it('offers a single mic-free Reconnect button above the feed when disconnected with live replies', async () => {
+    const { el, controller, sockets, audio } = await mountPage();
+    await controller.connect();
+    const root = el.shadowRoot!;
+
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'm_off_1',
+        sender: 'qa-agent',
+        project: 'demo',
+        summary: 'Synthetic offline reply.',
+        arrival_seq: 1,
+        playback_state: 'speech_failed',
+      })
+    );
+    await el.updateComplete;
+
+    // Drop transport -> offline notice with single Reconnect button; Play & Dismiss disabled.
+    sockets[0].onclose?.({ code: 1006, reason: 'network_drop' } as CloseEvent);
+    await el.updateComplete;
+
+    const reconnectBtns = root.querySelectorAll('[data-voice-reconnect]');
+    expect(reconnectBtns).toHaveLength(1);
+    expect(reconnectBtns[0].textContent?.trim()).toBe('Reconnect');
+    expect(root.querySelector('[data-reply-play-status="m_off_1"]')?.textContent?.trim()).toBe(
+      'Voice disconnected. Reconnect to play this reply.'
+    );
+    expect(
+      (root.querySelector('[data-reply-play-button="m_off_1"]') as HTMLButtonElement).disabled
+    ).toBe(true);
+    expect(
+      (root.querySelector('[data-reply-dismiss-button="m_off_1"]') as HTMLButtonElement).disabled
+    ).toBe(true);
+
+    // Click Reconnect -> reconnects WS with zero mic activation and zero auto-replay.
+    (reconnectBtns[0] as HTMLButtonElement).click();
+    await vi.waitFor(() => expect(controller.getState().connectionState).toBe('connected'));
+    await el.updateComplete;
+
+    expect(sockets).toHaveLength(2);
+    expect(audio.streams).toHaveLength(0);
+    expect(root.querySelector('[data-voice-reconnect]')).toBeNull();
+    const sent2 = sockets[1].sent
+      .filter((s): s is string => typeof s === 'string')
+      .map((s) => JSON.parse(s) as { type: string; action?: string });
+    expect(sent2.some((m) => m.type === 'card.action' && m.action === 'selected')).toBe(false);
   });
 });

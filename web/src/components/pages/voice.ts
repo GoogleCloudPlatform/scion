@@ -31,8 +31,10 @@ import { customElement, property, state } from 'lit/decorators.js';
 import type { PageData } from '../../shared/types.js';
 import { voiceMicStateLabel } from '../../client/voice-events.js';
 import {
+  CARD_PLAY_DISCONNECTED_COPY,
   getVoiceController,
   type VoiceCaptionEntry,
+  type VoiceCardPlayState,
   type VoiceController,
   type VoiceControllerState,
   type VoiceDispatchGroupItem,
@@ -102,16 +104,23 @@ export class ScionPageVoice extends LitElement {
     pendingTurns: 0,
     micOffReason: null,
     longMessageWarning: false,
+    cardPlayStates: {},
+    cardPlayAnnouncement: null,
   };
 
   /** Text of the single polite live region (answers and the debounced checking state). */
   @state()
   private announcement = '';
 
+  /** Text of the dedicated polite live region for card Play/Try again outcomes. */
+  @state()
+  private cardPlayLiveText = '';
+
   /** Utterances already announced; seeded on mount so restored answers stay silent. */
   private announcedAnswers = new Map<string, string>();
   private announcedChecking = new Set<string>();
   private firstSnapshot = true;
+  private lastCardPlayAnnouncementSeq = 0;
 
   private unsubscribe: (() => void) | null = null;
   private statsFn: (() => VoiceStats) | null = null;
@@ -197,6 +206,11 @@ export class ScionPageVoice extends LitElement {
     .secondary-button:disabled {
       opacity: 0.5;
       cursor: not-allowed;
+    }
+
+    .secondary-button[aria-disabled='true'][aria-busy='true'] {
+      opacity: 0.7;
+      cursor: progress;
     }
 
     .hint-text {
@@ -364,6 +378,60 @@ export class ScionPageVoice extends LitElement {
       background: var(--scion-surface);
       color: var(--scion-warning-600);
       font-size: 0.8125rem;
+      overflow-wrap: break-word;
+    }
+
+    .play-status-inline {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      padding: 0.5rem 0.75rem;
+      border-radius: var(--scion-radius-sm);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-bg-subtle);
+      color: var(--scion-text);
+      font-size: 0.8125rem;
+      overflow-wrap: break-word;
+    }
+
+    .play-progress-indicator {
+      display: inline-block;
+      width: 0.625rem;
+      height: 0.625rem;
+      border-radius: var(--scion-radius-full);
+      background: var(--scion-primary);
+      flex-shrink: 0;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .play-progress-indicator {
+        background: transparent;
+        border: 2px solid var(--scion-border);
+        border-top-color: var(--scion-primary);
+        width: 0.75rem;
+        height: 0.75rem;
+        animation: answer-spin 0.9s linear infinite;
+      }
+    }
+
+    .offline-feed-notice {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin: 0 0 0.75rem;
+      padding: 0.75rem 1rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-bg-subtle);
+      color: var(--scion-text);
+      font-size: 0.8125rem;
+      overflow-wrap: break-word;
+    }
+
+    .offline-feed-notice .secondary-button {
+      min-height: 44px;
     }
 
     .caption-list {
@@ -639,6 +707,20 @@ export class ScionPageVoice extends LitElement {
       ];
       this.announcement = parts.filter(Boolean).join(' ');
     }
+    if (next.cardPlayAnnouncement) {
+      if (this.firstSnapshot) {
+        this.lastCardPlayAnnouncementSeq = next.cardPlayAnnouncement.seq;
+      } else if (next.cardPlayAnnouncement.seq !== this.lastCardPlayAnnouncementSeq) {
+        const { seq, text } = next.cardPlayAnnouncement;
+        this.lastCardPlayAnnouncementSeq = seq;
+        this.cardPlayLiveText = '';
+        void this.updateComplete.then(() => {
+          if (this.lastCardPlayAnnouncementSeq === seq) {
+            this.cardPlayLiveText = text;
+          }
+        });
+      }
+    }
     this.firstSnapshot = false;
   }
 
@@ -828,7 +910,28 @@ export class ScionPageVoice extends LitElement {
     `;
   }
 
-  private renderCardStatusLabel(card: ReplyCardMessage, isConnected: boolean): string {
+  private renderCardStatusLabel(
+    card: ReplyCardMessage,
+    isConnected: boolean,
+    playState?: VoiceCardPlayState
+  ): string {
+    if (playState) {
+      switch (playState.phase) {
+        case 'preparing':
+          return 'Preparing audio…';
+        case 'playing':
+          return isConnected ? 'Playing' : 'Interrupted';
+        case 'disconnected':
+          return 'Disconnected';
+        case 'interrupted':
+          return 'Interrupted';
+        case 'failed':
+        case 'refused_forbidden':
+          return 'Audio unavailable';
+        default:
+          break;
+      }
+    }
     switch (card.playback_state) {
       case 'playing':
         return isConnected ? 'Playing' : 'Interrupted';
@@ -890,7 +993,8 @@ export class ScionPageVoice extends LitElement {
     const { card, captions, historyOnly } = entry;
     const safeLink = this.isSafeInAppLink(card.link) ? card.link : null;
     const isConnected = this.voiceState.connectionState === 'connected';
-    const statusLabel = this.renderCardStatusLabel(card, isConnected);
+    const playState = this.voiceState.cardPlayStates[card.message_id];
+    const statusLabel = this.renderCardStatusLabel(card, isConnected, playState);
     const showLiveActions = !historyOnly;
     const remainderNotice =
       isConnected &&
@@ -899,11 +1003,35 @@ export class ScionPageVoice extends LitElement {
       !this.isCardBlockedForRemainderNotice(card.message_id)
         ? this.voiceState.remainderNotices[card.message_id]
         : undefined;
+    const isPreparing = playState?.phase === 'preparing';
+    const isHardDisabled =
+      !isConnected ||
+      playState?.phase === 'refused_forbidden' ||
+      playState?.phase === 'refused_unavailable';
+    const playButtonLabel = isPreparing
+      ? 'Preparing…'
+      : playState?.phase === 'failed' ||
+          playState?.phase === 'refused_capture' ||
+          playState?.phase === 'refused_away'
+        ? 'Try again'
+        : 'Play';
+    const statusId = `reply-play-status-${card.message_id}`;
+    const showDisconnectedSpeechCopy =
+      !isConnected &&
+      showLiveActions &&
+      card.playback_state === 'speech_failed' &&
+      !playState?.message;
+    const hasInlineStatus =
+      isPreparing ||
+      Boolean(playState?.message) ||
+      showDisconnectedSpeechCopy ||
+      card.playback_state === 'speech_failed';
     return html`
       <div
         class="reply-card"
         data-reply-card=${card.message_id}
         data-playback-state=${card.playback_state}
+        data-play-phase=${playState?.phase ?? 'idle'}
         ?data-standalone-reply=${standalone}
         ?data-history-readonly=${Boolean(historyOnly)}
       >
@@ -912,16 +1040,67 @@ export class ScionPageVoice extends LitElement {
             <strong>${card.sender}</strong>
             ${standalone ? html`<span>· Standalone reply</span>` : nothing}
           </span>
-          <span>${card.project ? `${card.project} · ` : ''}${statusLabel}</span>
+          <span data-reply-status=${card.message_id}
+            >${card.project ? `${card.project} · ` : ''}${statusLabel}</span
+          >
         </div>
         <p class="item-body">${card.summary}</p>
-        ${card.playback_state === 'speech_failed'
+        ${isPreparing
           ? html`
-              <div class="scoped-warning" role="status" data-reply-speech-failed=${card.message_id}>
-                Unable to play audio for this reply. Text summary is preserved above.
+              <div
+                id=${statusId}
+                class="play-status-inline"
+                role="status"
+                data-reply-play-status=${card.message_id}
+                data-play-phase="preparing"
+                data-play-attempt-seq=${playState.attemptSeq}
+              >
+                <span class="play-progress-indicator" aria-hidden="true"></span>
+                <span>${playState.message}</span>
               </div>
             `
-          : nothing}
+          : playState?.message
+            ? html`
+                <div
+                  id=${statusId}
+                  class="scoped-warning"
+                  role="status"
+                  data-reply-play-status=${card.message_id}
+                  data-play-phase=${playState.phase}
+                  data-play-attempt-seq=${playState.attemptSeq}
+                  ?data-reply-speech-failed=${card.playback_state === 'speech_failed' ||
+                  playState.phase === 'failed'}
+                >
+                  ${playState.message}
+                </div>
+              `
+            : showDisconnectedSpeechCopy
+              ? html`
+                  <div
+                    id=${statusId}
+                    class="scoped-warning"
+                    role="status"
+                    data-reply-play-status=${card.message_id}
+                    data-play-phase="disconnected"
+                    data-reply-speech-failed=${card.message_id}
+                  >
+                    ${CARD_PLAY_DISCONNECTED_COPY}
+                  </div>
+                `
+              : card.playback_state === 'speech_failed'
+                ? html`
+                    <div
+                      id=${statusId}
+                      class="scoped-warning"
+                      role="status"
+                      data-reply-play-status=${card.message_id}
+                      data-play-phase="idle"
+                      data-reply-speech-failed=${card.message_id}
+                    >
+                      Unable to play audio for this reply. Text summary is preserved above.
+                    </div>
+                  `
+                : nothing}
         ${captions.length > 0
           ? html`
               <ul class="caption-list" aria-label="Reply captions">
@@ -952,14 +1131,24 @@ export class ScionPageVoice extends LitElement {
                       <button
                         type="button"
                         class="secondary-button"
-                        ?disabled=${!isConnected}
-                        @click=${(): void => this.activeController().selectCard(card.message_id)}
+                        data-reply-play-button=${card.message_id}
+                        data-play-phase=${playState?.phase ?? 'idle'}
+                        aria-disabled=${isPreparing || isHardDisabled ? 'true' : 'false'}
+                        aria-busy=${isPreparing ? 'true' : 'false'}
+                        aria-describedby=${hasInlineStatus ? statusId : nothing}
+                        ?disabled=${isHardDisabled}
+                        @click=${(): void => {
+                          if (!isPreparing && !isHardDisabled) {
+                            this.activeController().selectCard(card.message_id);
+                          }
+                        }}
                       >
-                        Play
+                        ${playButtonLabel}
                       </button>
                       <button
                         type="button"
                         class="secondary-button"
+                        data-reply-dismiss-button=${card.message_id}
                         ?disabled=${!isConnected}
                         @click=${(): void => this.activeController().dismissCard(card.message_id)}
                       >
@@ -1103,7 +1292,7 @@ export class ScionPageVoice extends LitElement {
   }
 
   private renderUnifiedFeed(): TemplateResult {
-    const { hydration, historyHydration, connectionState, feedItems, replyCards } = this.voiceState;
+    const { hydration, historyHydration, connectionState, feedItems } = this.voiceState;
     if (feedItems.length === 0) {
       if (hydration === 'loading' || historyHydration === 'loading') {
         return html`<p class="empty-note" data-pending-state="loading" role="status">
@@ -1129,7 +1318,11 @@ export class ScionPageVoice extends LitElement {
       return html`<p class="empty-note" data-pending-state="empty">No voice interactions yet.</p>`;
     }
 
-    const hasActionableReplies = replyCards.some((c) => c.playback_state !== 'completed');
+    const hasActionableReplies = feedItems.some((item) => {
+      if (item.kind === 'standalone_reply') return !item.reply.historyOnly;
+      if (item.kind === 'dispatch') return item.replies.some((r) => !r.historyOnly);
+      return false;
+    });
     const catchupNotice =
       connectionState === 'connected' &&
       this.voiceState.catchupNotice &&
@@ -1139,9 +1332,22 @@ export class ScionPageVoice extends LitElement {
 
     return html`
       ${hasActionableReplies && connectionState !== 'connected'
-        ? html`<p class="hint-text" data-pending-hint="offline">
-            Activate the microphone to connect before selecting or dismissing replies.
-          </p>`
+        ? html`
+            <div class="offline-feed-notice" data-pending-hint="offline" role="status">
+              <span>Voice disconnected. Reconnect to play or dismiss replies.</span>
+              <button
+                type="button"
+                class="secondary-button"
+                data-voice-reconnect
+                ?disabled=${connectionState === 'connecting'}
+                @click=${(): void => {
+                  void this.activeController().connect();
+                }}
+              >
+                ${connectionState === 'connecting' ? 'Connecting…' : 'Reconnect'}
+              </button>
+            </div>
+          `
         : nothing}
       ${catchupNotice
         ? html`
@@ -1237,6 +1443,16 @@ export class ScionPageVoice extends LitElement {
           data-voice-announcer
         >
           ${this.announcement}
+        </div>
+
+        <div
+          class="sr-only"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-card-play-announcer
+        >
+          ${this.cardPlayLiveText}
         </div>
 
         <section class="voice-card" aria-label="Interaction feed">

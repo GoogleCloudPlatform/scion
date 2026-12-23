@@ -123,6 +123,42 @@ export type VoiceErrorKind =
   | 'transport'
   | 'protocol';
 
+export type CardPlayPhase =
+  | 'idle'
+  | 'preparing'
+  | 'playing'
+  | 'failed'
+  | 'refused_capture'
+  | 'refused_away'
+  | 'refused_unavailable'
+  | 'refused_forbidden'
+  | 'disconnected'
+  | 'interrupted';
+
+export interface VoiceCardPlayState {
+  readonly phase: CardPlayPhase;
+  readonly attemptId: string | null;
+  readonly attemptSeq: number;
+  readonly failureCount: number;
+  readonly message: string | null;
+  readonly canRetry: boolean;
+}
+
+export interface VoiceCardPlayAnnouncement {
+  readonly seq: number;
+  readonly text: string;
+}
+
+export const CARD_PLAY_TIMEOUT_MS = 35_000;
+export const CARD_PLAY_PREPARING_COPY = 'Preparing audio…';
+export const CARD_PLAY_FAILED_COPY = 'Audio still unavailable. You can read the reply here.';
+export const CARD_PLAY_DISCONNECTED_COPY = 'Voice disconnected. Reconnect to play this reply.';
+export const CARD_PLAY_CAPTURE_ACTIVE_COPY = 'Finish speaking, then try again.';
+export const CARD_PLAY_AWAY_COPY = 'Return to Voice Mode, then try again.';
+export const CARD_PLAY_UNAVAILABLE_COPY = 'This reply is no longer available to play.';
+export const CARD_PLAY_FORBIDDEN_COPY =
+  'Audio unavailable for this reply. You can read the reply here.';
+
 /** Client-side lifecycle of one "Ask for an update" action (keyed by action_id). */
 export type VoiceAskUpdateStatus = 'pending' | 'requested' | 'failed' | 'unknown';
 
@@ -187,6 +223,10 @@ export interface VoiceControllerState {
   readonly micOffReason: string | null;
   /** True while a long uninterrupted message approaches the recording limit. */
   readonly longMessageWarning: boolean;
+  /** Per-card Play/Try again lifecycle state keyed by reply message_id. */
+  readonly cardPlayStates: Readonly<Record<string, VoiceCardPlayState>>;
+  /** Monotonic polite live-region trigger for card play progress and outcomes. */
+  readonly cardPlayAnnouncement: VoiceCardPlayAnnouncement | null;
 }
 
 export type VoiceHydrationState = 'idle' | 'loading' | 'ready' | 'error';
@@ -211,6 +251,8 @@ export interface VoiceControllerOptions {
   readonly wsOptions?: VoiceWSClientOptions;
   /** Whether hands-free turn detection may be requested; defaults to the experiment surface. */
   readonly autoTurnsEnabled?: () => boolean;
+  /** Client safety timeout (ms) for an unsettled card play attempt; defaults to 35s. */
+  readonly cardPlayTimeoutMs?: number;
 }
 
 /** Listening with no speech at all for this long turns the microphone off. */
@@ -359,10 +401,22 @@ export class VoiceController {
   // must keep draining if the next reply's playback.start follows immediately.
   private cueDrainGeneration = 0;
   private activePlaybackKind: string | null = null;
+  private activePlaybackMessageIds: readonly string[] = [];
+  private activePlaybackAttemptId: string | null = null;
+  private activePlaybackFirstFrameAccepted = false;
+
+  // Per-card Play/Try again attempt state
+  private readonly cardPlayTimeoutMs: number;
+  private cardPlayStates: Record<string, VoiceCardPlayState> = {};
+  private cardPlayTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private cardPlayAnnouncement: VoiceCardPlayAnnouncement | null = null;
+  private nextCardPlayAttemptCounter = 1;
+  private nextCardPlayAnnouncementSeq = 1;
 
   constructor(options: VoiceControllerOptions = {}) {
     this.audioEngine = options.audioEngine ?? new BrowserVoiceAudioEngine();
     this.autoTurnsEnabled = options.autoTurnsEnabled ?? voiceAutoTurnDetectionEnabled;
+    this.cardPlayTimeoutMs = options.cardPlayTimeoutMs ?? CARD_PLAY_TIMEOUT_MS;
     this.wsClient = new VoiceWSClient(
       {
         onStateChange: (state) => {
@@ -380,6 +434,7 @@ export class VoiceController {
           this.error = null;
           this.errorIsTransientPlayback = false;
           this.clearOfferNotices();
+          this.clearDisconnectedCardPlayStates();
           this.notify();
         },
         getTurnState: () => ({
@@ -407,7 +462,7 @@ export class VoiceController {
         getCapabilities:
           options.wsOptions?.getCapabilities ??
           (() => {
-            const caps: VoiceSessionCapability[] = ['offer_status_v1'];
+            const caps: VoiceSessionCapability[] = ['offer_status_v1', 'play_retry_v1'];
             if (this.autoTurnsEnabled()) {
               caps.push('auto_turns');
             }
@@ -470,6 +525,8 @@ export class VoiceController {
       focusedMessageId: this.focusedMessageId,
       focusNotice: this.focusNotice,
       askUpdates: this.askUpdates,
+      cardPlayStates: this.cardPlayStates,
+      cardPlayAnnouncement: this.cardPlayAnnouncement,
     };
   }
 
@@ -934,9 +991,10 @@ export class VoiceController {
     this.activeTrigger = trigger;
 
     // Barge-in: flush active playback immediately on user activation.
+    const interruptedCards = this.interruptActiveCardPlays();
     if (this.playbackActive && this.activePlaybackGeneration >= 1) {
       this.interruptPlayback(trigger === 'toggle' ? 'user_toggle_barge_in' : 'user_ptt_barge_in');
-    } else if (hadError) {
+    } else if (hadError || interruptedCards) {
       this.notify();
     }
 
@@ -1357,9 +1415,10 @@ export class VoiceController {
     const outbox = this.ensureOutbox();
     outbox.setReady(false);
 
+    const interruptedCards = this.interruptActiveCardPlays();
     if (this.playbackActive && this.activePlaybackGeneration >= 1) {
       this.interruptPlayback('user_toggle_barge_in');
-    } else if (hadError) {
+    } else if (hadError || interruptedCards) {
       this.notify();
     }
 
@@ -1515,6 +1574,7 @@ export class VoiceController {
     const gate = this.gate;
     if (!gate || gate.isOpen) return;
     this.clearSilentListeningTimer();
+    this.interruptActiveCardPlays();
     if (this.playbackActive && this.activePlaybackGeneration >= 1) {
       this.interruptPlayback('user_barge_in');
     }
@@ -1688,19 +1748,80 @@ export class VoiceController {
   }
 
   /**
-   * Selects a reply card: flushes local playback immediately so stale audio
-   * stops within one render quantum before sending card.action("selected").
+   * Selects a reply card for playback:
+   * - Guards repeat taps while preparing and enforces active-capture vs idle-mic rules.
+   * - Immediately transitions the card to "Preparing audio…" with a polite announcement.
+   * - Supersedes any other in-flight card play and flushes stale local playback.
+   * - Handles disconnected / write-false states promptly without activating the mic.
    */
   selectCard(messageId: string): void {
     if (this.hydratedHistoryReplyIds.has(messageId)) return;
-    const noticeChanged = this.removeCardFromOfferNotices(messageId);
-    const interrupted = this.playbackActive && this.activePlaybackGeneration >= 1;
-    if (interrupted) {
-      this.interruptPlayback('card_selected');
-    } else if (noticeChanged) {
-      this.notify();
+    if (this.dismissedCardIds.has(messageId)) return;
+
+    const existing = this.cardPlayStates[messageId];
+    if (existing?.phase === 'preparing') return;
+    if (existing?.phase === 'refused_forbidden' || existing?.phase === 'refused_unavailable') {
+      return;
     }
-    this.wsClient.sendCardAction(messageId, 'selected');
+
+    this.removeCardFromOfferNotices(messageId);
+
+    if (this.isCaptureBlockingPlayback()) {
+      this.setCardPlayState(messageId, {
+        phase: 'refused_capture',
+        attemptId: null,
+        failureCount: existing?.failureCount ?? 0,
+        message: CARD_PLAY_CAPTURE_ACTIVE_COPY,
+        canRetry: true,
+        announce: CARD_PLAY_CAPTURE_ACTIVE_COPY,
+      });
+      this.notify();
+      return;
+    }
+
+    if (this.connectionState !== 'connected') {
+      this.setCardPlayState(messageId, {
+        phase: 'disconnected',
+        attemptId: null,
+        failureCount: existing?.failureCount ?? 0,
+        message: CARD_PLAY_DISCONNECTED_COPY,
+        canRetry: false,
+        announce: CARD_PLAY_DISCONNECTED_COPY,
+      });
+      this.notify();
+      return;
+    }
+
+    this.interruptActiveCardPlays(messageId);
+    if (this.playbackActive && this.activePlaybackGeneration >= 1) {
+      this.interruptPlayback('card_selected', false);
+    }
+
+    const attemptId = `pa-${this.nextCardPlayAttemptCounter++}`;
+    const sent = this.wsClient.sendCardAction(messageId, 'selected', attemptId);
+    if (!sent) {
+      this.setCardPlayState(messageId, {
+        phase: 'disconnected',
+        attemptId: null,
+        failureCount: existing?.failureCount ?? 0,
+        message: CARD_PLAY_DISCONNECTED_COPY,
+        canRetry: false,
+        announce: CARD_PLAY_DISCONNECTED_COPY,
+      });
+      this.notify();
+      return;
+    }
+
+    this.setCardPlayState(messageId, {
+      phase: 'preparing',
+      attemptId,
+      failureCount: existing?.failureCount ?? 0,
+      message: CARD_PLAY_PREPARING_COPY,
+      canRetry: false,
+      announce: CARD_PLAY_PREPARING_COPY,
+    });
+    this.armCardPlayTimer(messageId, attemptId);
+    this.notify();
   }
 
   /** Dismisses a reply card only when the Hub transport can accept card.action("dismissed"). */
@@ -1709,10 +1830,190 @@ export class VoiceController {
     if (!this.wsClient.sendCardAction(messageId, 'dismissed')) {
       return;
     }
+    this.clearCardPlayTimer(messageId);
+    if (this.cardPlayStates[messageId]) {
+      const nextStates = { ...this.cardPlayStates };
+      delete nextStates[messageId];
+      this.cardPlayStates = nextStates;
+    }
     this.settledDuringHydration.add(messageId);
     this.dismissedCardIds.add(messageId);
     this.replyCards = this.replyCards.filter((c) => c.message_id !== messageId);
     this.removeCardFromOfferNotices(messageId);
+    this.notify();
+  }
+
+  private isCaptureBlockingPlayback(): boolean {
+    return this.micState === 'sending' || this.inputStartSent || (this.gate?.isOpen ?? false);
+  }
+
+  private clearCardPlayTimer(messageId: string): void {
+    const timer = this.cardPlayTimers.get(messageId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.cardPlayTimers.delete(messageId);
+    }
+  }
+
+  private clearAllCardPlayTimers(): void {
+    for (const timer of this.cardPlayTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.cardPlayTimers.clear();
+  }
+
+  private armCardPlayTimer(messageId: string, attemptId: string): void {
+    this.clearCardPlayTimer(messageId);
+    const timer = setTimeout(() => {
+      this.cardPlayTimers.delete(messageId);
+      const current = this.cardPlayStates[messageId];
+      if (!current || current.phase !== 'preparing' || current.attemptId !== attemptId) return;
+      this.setCardPlayState(messageId, {
+        phase: 'failed',
+        attemptId: null,
+        failureCount: current.failureCount + 1,
+        message: CARD_PLAY_FAILED_COPY,
+        canRetry: true,
+        announce: CARD_PLAY_FAILED_COPY,
+      });
+      this.notify();
+    }, this.cardPlayTimeoutMs);
+    this.cardPlayTimers.set(messageId, timer);
+  }
+
+  private setCardPlayState(
+    messageId: string,
+    next: Omit<VoiceCardPlayState, 'attemptSeq'> & { announce?: string | null }
+  ): void {
+    const prev = this.cardPlayStates[messageId];
+    const nextEntry: VoiceCardPlayState = {
+      phase: next.phase,
+      attemptId: next.attemptId,
+      attemptSeq: (prev?.attemptSeq ?? 0) + 1,
+      failureCount: next.failureCount,
+      message: next.message,
+      canRetry: next.canRetry,
+    };
+    this.cardPlayStates = {
+      ...this.cardPlayStates,
+      [messageId]: nextEntry,
+    };
+    if (next.announce) {
+      this.cardPlayAnnouncement = {
+        seq: this.nextCardPlayAnnouncementSeq++,
+        text: next.announce,
+      };
+    }
+  }
+
+  private interruptActiveCardPlays(excludeMessageId?: string): boolean {
+    let changed = false;
+    for (const [id, state] of Object.entries(this.cardPlayStates)) {
+      if (id === excludeMessageId) continue;
+      if (state.phase === 'preparing' || state.phase === 'playing') {
+        this.clearCardPlayTimer(id);
+        this.setCardPlayState(id, {
+          phase: 'interrupted',
+          attemptId: null,
+          failureCount: state.failureCount,
+          message: null,
+          canRetry: true,
+        });
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  private clearDisconnectedCardPlayStates(): void {
+    for (const [id, state] of Object.entries(this.cardPlayStates)) {
+      if (state.phase === 'disconnected') {
+        this.clearCardPlayTimer(id);
+        this.setCardPlayState(id, {
+          phase: 'idle',
+          attemptId: null,
+          failureCount: state.failureCount,
+          message: null,
+          canRetry: true,
+        });
+      }
+    }
+  }
+
+  private findSinglePreparingCardId(): string | null {
+    const preparing = Object.entries(this.cardPlayStates).filter(
+      ([, state]) => state.phase === 'preparing'
+    );
+    return preparing.length === 1 ? preparing[0][0] : null;
+  }
+
+  private settleCardPlayPlayingFromReplyStream(): boolean {
+    if (this.activePlaybackKind !== 'reply' || this.activePlaybackFirstFrameAccepted) {
+      return false;
+    }
+    this.activePlaybackFirstFrameAccepted = true;
+    let changed = false;
+    if (this.errorIsTransientPlayback) {
+      this.error = null;
+      this.errorIsTransientPlayback = false;
+      changed = true;
+    }
+    for (const msgId of this.activePlaybackMessageIds) {
+      if (this.dismissedCardIds.has(msgId)) continue;
+      const prev = this.cardPlayStates[msgId];
+      if (
+        this.activePlaybackAttemptId &&
+        prev?.attemptId &&
+        prev.attemptId !== this.activePlaybackAttemptId
+      ) {
+        continue;
+      }
+      this.clearCardPlayTimer(msgId);
+      this.setCardPlayState(msgId, {
+        phase: 'playing',
+        attemptId: prev?.attemptId ?? this.activePlaybackAttemptId,
+        failureCount: prev?.failureCount ?? 0,
+        message: null,
+        canRetry: true,
+      });
+      changed = true;
+    }
+    return changed;
+  }
+
+  private handlePlaybackEnqueueRejected(playbackId: string, generation: number): void {
+    if (
+      !this.playbackActive ||
+      playbackId !== this.activePlaybackId ||
+      generation < this.activePlaybackGeneration
+    ) {
+      return;
+    }
+    const targetIds = this.activePlaybackKind === 'reply' ? [...this.activePlaybackMessageIds] : [];
+    const nextMinGen = generation + 1;
+    this.audioEngine.flushPlayback(nextMinGen);
+    this.playbackActive = false;
+
+    this.wsClient.ackPlayback(playbackId, generation, this.lastAckedSeq, 'interrupted', 0);
+    this.wsClient.sendSessionCancel(generation, 'playback_error', playbackId);
+    this.wsClient.fencePlaybackGeneration(nextMinGen);
+    if (!this.supersededPlaybackIds.includes(playbackId)) {
+      this.supersededPlaybackIds.push(playbackId);
+    }
+
+    for (const msgId of targetIds) {
+      if (this.dismissedCardIds.has(msgId)) continue;
+      const prev = this.cardPlayStates[msgId];
+      this.clearCardPlayTimer(msgId);
+      this.setCardPlayState(msgId, {
+        phase: 'failed',
+        attemptId: null,
+        failureCount: (prev?.failureCount ?? 0) + 1,
+        message: CARD_PLAY_FAILED_COPY,
+        canRetry: true,
+        announce: CARD_PLAY_FAILED_COPY,
+      });
+    }
     this.notify();
   }
 
@@ -1751,6 +2052,9 @@ export class VoiceController {
       this.receiptWarnings = {};
       this.captions = [];
       this.resetRecallState();
+      this.clearAllCardPlayTimers();
+      this.cardPlayStates = {};
+      this.cardPlayAnnouncement = null;
       this.error = null;
       this.errorIsTransientPlayback = false;
       this.lastReadySessionId = null;
@@ -1788,7 +2092,7 @@ export class VoiceController {
     }
   }
 
-  private interruptPlayback(reason: string): void {
+  private interruptPlayback(reason: string, shouldNotify = true): void {
     const gen = this.activePlaybackGeneration;
     const playbackId = this.activePlaybackId;
     const nextMinGen = gen + 1;
@@ -1804,7 +2108,9 @@ export class VoiceController {
         this.supersededPlaybackIds.push(playbackId);
       }
     }
-    this.notify();
+    if (shouldNotify) {
+      this.notify();
+    }
   }
 
   private handleControlMessage(msg: ServerVoiceMessage): void {
@@ -1838,13 +2144,72 @@ export class VoiceController {
       }
 
       case 'reply.card': {
-        // Never resurrect a dismissed card or regress an already-completed card on WS resume.
+        // Never resurrect a dismissed card or mutate read-only hydrated history.
         if (this.dismissedCardIds.has(msg.message_id)) {
           break;
         }
-        if (this.completedCardIds.has(msg.message_id) && msg.playback_state !== 'completed') {
+        if (this.hydratedHistoryReplyIds.has(msg.message_id)) {
           break;
         }
+        const playState = this.cardPlayStates[msg.message_id];
+        const activeAttemptOnCard =
+          playState?.phase === 'preparing' || playState?.phase === 'playing';
+        // Never regress an already-completed card on unprompted WS resume,
+        // while still allowing explicit live replay attempts (Phase 1 Option 1).
+        if (
+          this.completedCardIds.has(msg.message_id) &&
+          msg.playback_state !== 'completed' &&
+          !activeAttemptOnCard
+        ) {
+          break;
+        }
+
+        const isStaleAttempt =
+          Boolean(msg.attempt_id) && (!playState || playState.attemptId !== msg.attempt_id);
+
+        if (!isStaleAttempt && playState) {
+          if (msg.playback_state === 'speech_failed' && playState.phase === 'preparing') {
+            this.clearCardPlayTimer(msg.message_id);
+            this.setCardPlayState(msg.message_id, {
+              phase: 'failed',
+              attemptId: null,
+              failureCount: playState.failureCount + 1,
+              message: CARD_PLAY_FAILED_COPY,
+              canRetry: true,
+              announce: CARD_PLAY_FAILED_COPY,
+            });
+          } else if (
+            msg.playback_state === 'completed' &&
+            (playState.phase === 'playing' || playState.phase === 'preparing')
+          ) {
+            this.clearCardPlayTimer(msg.message_id);
+            this.setCardPlayState(msg.message_id, {
+              phase: 'idle',
+              attemptId: null,
+              failureCount: playState.failureCount,
+              message: null,
+              canRetry: true,
+            });
+          } else if (
+            msg.playback_state === 'interrupted' &&
+            (playState.phase === 'playing' || playState.phase === 'preparing')
+          ) {
+            this.clearCardPlayTimer(msg.message_id);
+            this.setCardPlayState(msg.message_id, {
+              phase: 'interrupted',
+              attemptId: null,
+              failureCount: playState.failureCount,
+              message: null,
+              canRetry: true,
+            });
+          }
+        }
+
+        if (isStaleAttempt && activeAttemptOnCard) {
+          // Do not clobber a newer active attempt's card state with a late outcome.
+          break;
+        }
+
         if (msg.playback_state === 'completed') {
           this.settledDuringHydration.add(msg.message_id);
           this.completedCardIds.add(msg.message_id);
@@ -1902,6 +2267,128 @@ export class VoiceController {
           break;
         }
         const preReady = this.connectionState !== 'connected';
+
+        // Card-scoped errors (play_retry_v1): route directly to cardPlayStates without
+        // polluting the global error banner.
+        if (!preReady && msg.message_id) {
+          if (this.dismissedCardIds.has(msg.message_id)) {
+            break;
+          }
+          if (msg.stage === 'card_play_busy') {
+            // Server deduped a duplicate tap while the original attempt is still running.
+            break;
+          }
+          const playState = this.cardPlayStates[msg.message_id];
+          if (msg.attempt_id) {
+            if (
+              !playState ||
+              (playState.phase !== 'preparing' && playState.phase !== 'playing') ||
+              playState.attemptId !== msg.attempt_id
+            ) {
+              // Late/stale error for a superseded or timed-out attempt.
+              break;
+            }
+          }
+          this.clearCardPlayTimer(msg.message_id);
+          const prevFailures = playState?.failureCount ?? 0;
+          if (msg.stage === 'card_play_capture_active') {
+            this.setCardPlayState(msg.message_id, {
+              phase: 'refused_capture',
+              attemptId: null,
+              failureCount: prevFailures,
+              message: CARD_PLAY_CAPTURE_ACTIVE_COPY,
+              canRetry: true,
+              announce: CARD_PLAY_CAPTURE_ACTIVE_COPY,
+            });
+          } else if (msg.stage === 'card_play_away') {
+            this.setCardPlayState(msg.message_id, {
+              phase: 'refused_away',
+              attemptId: null,
+              failureCount: prevFailures,
+              message: CARD_PLAY_AWAY_COPY,
+              canRetry: true,
+              announce: CARD_PLAY_AWAY_COPY,
+            });
+          } else if (msg.stage === 'card_play_unavailable') {
+            this.setCardPlayState(msg.message_id, {
+              phase: 'refused_unavailable',
+              attemptId: null,
+              failureCount: prevFailures,
+              message: CARD_PLAY_UNAVAILABLE_COPY,
+              canRetry: false,
+              announce: CARD_PLAY_UNAVAILABLE_COPY,
+            });
+          } else if (msg.stage === 'card_play_forbidden' || msg.code === 'forbidden') {
+            this.setCardPlayState(msg.message_id, {
+              phase: 'refused_forbidden',
+              attemptId: null,
+              failureCount: prevFailures,
+              message: CARD_PLAY_FORBIDDEN_COPY,
+              canRetry: false,
+              announce: CARD_PLAY_FORBIDDEN_COPY,
+            });
+          } else {
+            this.setCardPlayState(msg.message_id, {
+              phase: 'failed',
+              attemptId: null,
+              failureCount: prevFailures + 1,
+              message: CARD_PLAY_FAILED_COPY,
+              canRetry: true,
+              announce: CARD_PLAY_FAILED_COPY,
+            });
+          }
+          this.notify();
+          break;
+        }
+
+        // Older-peer fallback (no play_retry_v1): settle a single preparing card on
+        // speech_failed, invalid_message, or forbidden without leaving it stuck.
+        if (!preReady && !this.wsClient.playRetryNegotiated) {
+          const preparingId = this.findSinglePreparingCardId();
+          if (preparingId) {
+            const playState = this.cardPlayStates[preparingId];
+            if (msg.code === 'speech_failed') {
+              this.clearCardPlayTimer(preparingId);
+              this.setCardPlayState(preparingId, {
+                phase: 'failed',
+                attemptId: null,
+                failureCount: (playState?.failureCount ?? 0) + 1,
+                message: CARD_PLAY_FAILED_COPY,
+                canRetry: true,
+                announce: CARD_PLAY_FAILED_COPY,
+              });
+              this.notify();
+              break;
+            }
+            if (msg.code === 'forbidden') {
+              this.clearCardPlayTimer(preparingId);
+              this.setCardPlayState(preparingId, {
+                phase: 'refused_forbidden',
+                attemptId: null,
+                failureCount: playState?.failureCount ?? 0,
+                message: CARD_PLAY_FORBIDDEN_COPY,
+                canRetry: false,
+                announce: CARD_PLAY_FORBIDDEN_COPY,
+              });
+              this.notify();
+              break;
+            }
+            if (msg.code === 'invalid_message') {
+              this.clearCardPlayTimer(preparingId);
+              this.setCardPlayState(preparingId, {
+                phase: 'failed',
+                attemptId: null,
+                failureCount: (playState?.failureCount ?? 0) + 1,
+                message: CARD_PLAY_FAILED_COPY,
+                canRetry: true,
+                announce: CARD_PLAY_FAILED_COPY,
+              });
+              this.notify();
+              break;
+            }
+          }
+        }
+
         const isReceiptWarningStage =
           !preReady &&
           msg.code === 'provider_error' &&
@@ -1993,6 +2480,10 @@ export class VoiceController {
     }
     this.cueDrainGeneration = 0;
     this.activePlaybackKind = msg.kind;
+    this.activePlaybackMessageIds =
+      msg.kind === 'reply' && Array.isArray(msg.message_ids) ? [...msg.message_ids] : [];
+    this.activePlaybackAttemptId = msg.kind === 'reply' ? (msg.attempt_id ?? null) : null;
+    this.activePlaybackFirstFrameAccepted = false;
     if (msg.kind === 'reply' && Array.isArray(msg.message_ids) && msg.message_ids.length > 0) {
       const nextMap: Record<string, readonly string[]> = {
         ...this.playbackMessageIds,
@@ -2017,7 +2508,9 @@ export class VoiceController {
       }
       this.offerPlaybackMeta = nextMeta;
     }
-    if (this.errorIsTransientPlayback) {
+    // Never clear transient playback errors on a cue alone; for replies, wait until
+    // the first reply audio frame is actually accepted/rendered.
+    if (this.errorIsTransientPlayback && msg.kind !== 'cue' && msg.kind !== 'reply') {
       this.error = null;
       this.errorIsTransientPlayback = false;
     }
@@ -2042,13 +2535,38 @@ export class VoiceController {
     const playbackId = this.activePlaybackId;
     if (!playbackId) return;
 
-    void this.audioEngine.enqueuePlaybackFrame(
-      frame.generation,
-      frame.sequence,
-      frame.payload,
-      this.wsClient.audioFormat,
-      (renderedGen, renderedSeq) => this.handleFrameRendered(playbackId, renderedGen, renderedSeq)
-    );
+    const generation = frame.generation;
+    let enqueueResult: Promise<void>;
+    try {
+      enqueueResult = this.audioEngine.enqueuePlaybackFrame(
+        generation,
+        frame.sequence,
+        frame.payload,
+        this.wsClient.audioFormat,
+        (renderedGen, renderedSeq) => this.handleFrameRendered(playbackId, renderedGen, renderedSeq)
+      );
+    } catch {
+      this.handlePlaybackEnqueueRejected(playbackId, generation);
+      return;
+    }
+    enqueueResult
+      .then(() => {
+        if (
+          !this.playbackActive ||
+          playbackId !== this.activePlaybackId ||
+          generation < this.activePlaybackGeneration
+        ) {
+          return;
+        }
+        if (this.activePlaybackKind === 'reply' && !this.activePlaybackFirstFrameAccepted) {
+          if (this.settleCardPlayPlayingFromReplyStream()) {
+            this.notify();
+          }
+        }
+      })
+      .catch(() => {
+        this.handlePlaybackEnqueueRejected(playbackId, generation);
+      });
   }
 
   private handlePlaybackEnd(msg: PlaybackEndMessage): void {
@@ -2061,6 +2579,31 @@ export class VoiceController {
     if (msg.reason !== 'generated') {
       this.audioEngine.flushPlayback(msg.generation + 1);
       this.playbackActive = false;
+      if (this.activePlaybackKind === 'reply') {
+        for (const msgId of this.activePlaybackMessageIds) {
+          const prev = this.cardPlayStates[msgId];
+          if (!prev || (prev.phase !== 'preparing' && prev.phase !== 'playing')) continue;
+          this.clearCardPlayTimer(msgId);
+          if (msg.reason === 'error') {
+            this.setCardPlayState(msgId, {
+              phase: 'failed',
+              attemptId: null,
+              failureCount: prev.failureCount + 1,
+              message: CARD_PLAY_FAILED_COPY,
+              canRetry: true,
+              announce: CARD_PLAY_FAILED_COPY,
+            });
+          } else {
+            this.setCardPlayState(msgId, {
+              phase: 'interrupted',
+              attemptId: null,
+              failureCount: prev.failureCount,
+              message: null,
+              canRetry: true,
+            });
+          }
+        }
+      }
       this.notify();
       return;
     }
@@ -2078,6 +2621,11 @@ export class VoiceController {
       generation < this.activePlaybackGeneration
     ) {
       return;
+    }
+    if (this.activePlaybackKind === 'reply' && !this.activePlaybackFirstFrameAccepted) {
+      if (this.settleCardPlayPlayingFromReplyStream()) {
+        this.notify();
+      }
     }
     if (seq > this.committedSeq) this.committedSeq = seq;
     if (seq > this.lastAckedSeq) this.lastAckedSeq = seq;
@@ -2110,6 +2658,21 @@ export class VoiceController {
       this.completedPlaybackIds.push(playbackId);
     }
     this.playbackActive = false;
+    if (this.activePlaybackKind === 'reply') {
+      for (const msgId of this.activePlaybackMessageIds) {
+        const prev = this.cardPlayStates[msgId];
+        if (prev && (prev.phase === 'playing' || prev.phase === 'preparing')) {
+          this.clearCardPlayTimer(msgId);
+          this.setCardPlayState(msgId, {
+            phase: 'idle',
+            attemptId: null,
+            failureCount: prev.failureCount,
+            message: null,
+            canRetry: true,
+          });
+        }
+      }
+    }
     if (this.errorIsTransientPlayback) {
       this.error = null;
       this.errorIsTransientPlayback = false;
@@ -2120,6 +2683,9 @@ export class VoiceController {
   private resetPlaybackTracking(): void {
     this.cueDrainGeneration = 0;
     this.activePlaybackKind = null;
+    this.activePlaybackMessageIds = [];
+    this.activePlaybackAttemptId = null;
+    this.activePlaybackFirstFrameAccepted = false;
     this.activePlaybackId = null;
     this.activePlaybackGeneration = 0;
     this.lastAckedSeq = -1;
@@ -2299,6 +2865,29 @@ export class VoiceController {
     this.playbackEndReceived = false;
     this.clearOfferNotices();
     this.transitionPlayingReplyCards('interrupted');
+    // End any in-flight card play attempts promptly on disconnect.
+    for (const [id, state] of Object.entries(this.cardPlayStates)) {
+      if (state.phase === 'preparing') {
+        this.clearCardPlayTimer(id);
+        this.setCardPlayState(id, {
+          phase: 'disconnected',
+          attemptId: null,
+          failureCount: state.failureCount,
+          message: CARD_PLAY_DISCONNECTED_COPY,
+          canRetry: false,
+          announce: CARD_PLAY_DISCONNECTED_COPY,
+        });
+      } else if (state.phase === 'playing') {
+        this.clearCardPlayTimer(id);
+        this.setCardPlayState(id, {
+          phase: 'interrupted',
+          attemptId: null,
+          failureCount: state.failureCount,
+          message: null,
+          canRetry: true,
+        });
+      }
+    }
     // The Hub-side focus is not assumed to survive; an ask whose send outcome is
     // unknown must never be resent, so it stays disabled as "unknown".
     this.focusedMessageId = null;

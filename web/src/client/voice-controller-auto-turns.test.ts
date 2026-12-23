@@ -881,12 +881,19 @@ describe('hands-free listening', () => {
     it('requests automatic turns in the hello only when the experiment is on', async () => {
       harness({ autoEnabled: true });
       await h.start();
-      expect(h.sockets[0].helloMessages[0].capabilities).toEqual(['offer_status_v1', 'auto_turns']);
+      expect(h.sockets[0].helloMessages[0].capabilities).toEqual([
+        'offer_status_v1',
+        'play_retry_v1',
+        'auto_turns',
+      ]);
 
       harness({ autoEnabled: false });
       await h.controller.connect();
       await vi.advanceTimersByTimeAsync(0);
-      expect(h.sockets[0].helloMessages[0].capabilities).toEqual(['offer_status_v1']);
+      expect(h.sockets[0].helloMessages[0].capabilities).toEqual([
+        'offer_status_v1',
+        'play_retry_v1',
+      ]);
     });
 
     it('stays in manual toggle behaviour while the experiment is off', async () => {

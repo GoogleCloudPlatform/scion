@@ -317,7 +317,12 @@ export type SessionErrorStage =
   | 'receipt_response'
   | 'speech_synthesis'
   | 'turn_busy'
-  | 'turn_not_executed';
+  | 'turn_not_executed'
+  | 'card_play_capture_active'
+  | 'card_play_away'
+  | 'card_play_busy'
+  | 'card_play_unavailable'
+  | 'card_play_forbidden';
 
 export interface PlaybackCursor {
   playback_id?: string;
@@ -349,7 +354,7 @@ export interface SessionHelloMessage {
 }
 
 /** Session capabilities a client may request in session.hello. */
-export type VoiceSessionCapability = 'auto_turns' | 'offer_status_v1';
+export type VoiceSessionCapability = 'auto_turns' | 'offer_status_v1' | 'play_retry_v1';
 
 /** Offer playback kinds that may attach to caption.update under offer_status_v1. */
 export type OfferKind = 'catchup_offer' | 'remainder_offer';
@@ -394,6 +399,8 @@ export interface CardActionMessage {
   action: CardActionKind;
   /** ask_update only; never carries a destination. */
   action_id?: string;
+  /** Opaque attempt correlation token; sent only for selected when play_retry_v1 is negotiated. */
+  attempt_id?: string;
 }
 
 export interface ActivityUpdateMessage {
@@ -448,6 +455,8 @@ export interface SessionReadyMessage {
   auto_turns?: boolean;
   /** True only when the Hub granted the offer_status_v1 capability for this session. */
   offer_status_v1?: boolean;
+  /** True only when the Hub granted the play_retry_v1 capability for this session. */
+  play_retry_v1?: boolean;
 }
 
 export interface ToolResultMessage {
@@ -477,6 +486,8 @@ export interface ReplyCardMessage {
   arrival_seq: number;
   playback_state: CardPlaybackState;
   has_remainder?: boolean;
+  /** Echoes CardActionMessage.attempt_id when play_retry_v1 is negotiated. */
+  attempt_id?: string;
 }
 
 /** Authorized parent dispatch metadata returned by GET /api/v1/delegate/replies. */
@@ -545,6 +556,8 @@ export interface PlaybackStartMessage {
   audio: AudioFormat;
   total_frames?: number;
   start_seq: number;
+  /** Echoes CardActionMessage.attempt_id when play_retry_v1 is negotiated. */
+  attempt_id?: string;
 }
 
 export interface PlaybackEndMessage {
@@ -589,6 +602,10 @@ export interface SessionErrorMessage {
   request_id?: string;
   /** Present only on sessions that negotiated automatic turns. */
   utterance_id?: string;
+  /** Card-scoped reply message_id; emitted only when play_retry_v1 is negotiated. */
+  message_id?: string;
+  /** Echoes CardActionMessage.attempt_id; emitted only when play_retry_v1 is negotiated. */
+  attempt_id?: string;
 }
 
 export type AnswerSourceState =
@@ -714,10 +731,11 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
       if (msg.cursor) out.cursor = sanitizeCursor(msg.cursor);
       if (msg.capabilities && msg.capabilities.length > 0) {
         const filtered = msg.capabilities.filter(
-          (c): c is VoiceSessionCapability => c === 'auto_turns' || c === 'offer_status_v1'
+          (c): c is VoiceSessionCapability =>
+            c === 'auto_turns' || c === 'offer_status_v1' || c === 'play_retry_v1'
         );
         if (filtered.length > 0) {
-          out.capabilities = filtered;
+          out.capabilities = Array.from(new Set(filtered));
         }
       }
       return JSON.stringify(out);
@@ -814,6 +832,15 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
         message_id: trimId(msg.message_id),
         action: msg.action,
       };
+      if (msg.attempt_id !== undefined && msg.attempt_id !== '') {
+        if (msg.action !== 'selected') {
+          throw new Error('attempt_id is only valid for selected card actions');
+        }
+        if (msg.attempt_id.length > MAX_ID_LENGTH || !/^[A-Za-z0-9_-]+$/.test(msg.attempt_id)) {
+          throw new Error('Invalid card.action attempt_id');
+        }
+        out.attempt_id = msg.attempt_id;
+      }
       return JSON.stringify(out);
     }
     case 'activity.update': {
@@ -904,6 +931,9 @@ export function decodeServerMessage(raw: string): ServerVoiceMessage {
       if (m.offer_status_v1 !== undefined && typeof m.offer_status_v1 !== 'boolean') {
         throw new Error('session.ready invalid offer_status_v1');
       }
+      if (m.play_retry_v1 !== undefined && typeof m.play_retry_v1 !== 'boolean') {
+        throw new Error('session.ready invalid play_retry_v1');
+      }
       if (
         typeof m.credit_window_frames !== 'number' ||
         m.credit_window_frames < MIN_CREDIT_WINDOW_FRAMES ||
@@ -944,6 +974,9 @@ export function decodeServerMessage(raw: string): ServerVoiceMessage {
       if (obj.reply_to_message_id !== undefined && typeof obj.reply_to_message_id !== 'string') {
         throw new Error('reply.card invalid reply_to_message_id');
       }
+      if (obj.attempt_id !== undefined && typeof obj.attempt_id !== 'string') {
+        throw new Error('reply.card invalid attempt_id');
+      }
       return m;
     }
     case 'playback.start': {
@@ -959,6 +992,9 @@ export function decodeServerMessage(raw: string): ServerVoiceMessage {
         throw new Error('playback.start missing required fields');
       }
       validateAudioFormat(m.audio);
+      if (obj.attempt_id !== undefined && typeof obj.attempt_id !== 'string') {
+        throw new Error('playback.start invalid attempt_id');
+      }
       return m;
     }
     case 'playback.end': {
@@ -1020,6 +1056,12 @@ export function decodeServerMessage(raw: string): ServerVoiceMessage {
       }
       if (obj.utterance_id !== undefined && typeof obj.utterance_id !== 'string') {
         throw new Error('session.error invalid utterance_id');
+      }
+      if (obj.message_id !== undefined && typeof obj.message_id !== 'string') {
+        throw new Error('session.error invalid message_id');
+      }
+      if (obj.attempt_id !== undefined && typeof obj.attempt_id !== 'string') {
+        throw new Error('session.error invalid attempt_id');
       }
       return m;
     }

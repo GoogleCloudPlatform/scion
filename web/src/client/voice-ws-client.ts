@@ -448,6 +448,7 @@ export class VoiceWSClient {
   private readonly getCapabilities: () => VoiceSessionCapability[];
   private autoTurns = false;
   private offerStatusV1 = false;
+  private playRetryV1 = false;
 
   private readyPromise: Promise<SessionReadyMessage> | null = null;
   private resolveReady: ((ready: SessionReadyMessage) => void) | null = null;
@@ -470,6 +471,11 @@ export class VoiceWSClient {
   /** True only when the Hub echoed the offer_status_v1 capability for the current session. */
   get offerStatusV1Granted(): boolean {
     return this.offerStatusV1;
+  }
+
+  /** True only when the Hub echoed the play_retry_v1 capability for the current session. */
+  get playRetryNegotiated(): boolean {
+    return this.playRetryV1;
   }
 
   get connectionState(): VoiceConnectionState {
@@ -512,6 +518,8 @@ export class VoiceWSClient {
         idle_timeout_ms: 60000,
         pending_count: 0,
         reconciled: true,
+        ...(this.autoTurns ? { auto_turns: true } : {}),
+        ...(this.playRetryV1 ? { play_retry_v1: true } : {}),
       });
     }
     if (this.readyPromise) {
@@ -595,6 +603,7 @@ export class VoiceWSClient {
         this.activePlaybackGeneration = 0;
       }
       this.pendingCreditGrant = 0;
+      this.playRetryV1 = false;
       this.setState('disconnected');
       this.failPendingReady(new Error(info.userMessage));
       this.callbacks.onClose?.(info);
@@ -644,6 +653,7 @@ export class VoiceWSClient {
     this.epoch = 0;
     this.activePlaybackId = null;
     this.activePlaybackGeneration = 0;
+    this.playRetryV1 = false;
   }
 
   sendInputStart(utteranceId: string, streamId: number, trigger: InputTrigger = 'ptt'): boolean {
@@ -714,14 +724,20 @@ export class VoiceWSClient {
     });
   }
 
-  sendCardAction(messageId: string, action: CardActionKind): boolean {
+  sendCardAction(messageId: string, action: CardActionKind, attemptId?: string): boolean {
     if (!this.isReady()) return false;
+    const includeAttempt =
+      action === 'selected' &&
+      this.playRetryV1 &&
+      typeof attemptId === 'string' &&
+      attemptId.length > 0;
     return this.sendRawControl({
       v: VOICE_PROTOCOL_VERSION,
       type: 'card.action',
       epoch: this.epoch,
       message_id: messageId,
       action,
+      ...(includeAttempt ? { attempt_id: attemptId } : {}),
     });
   }
 
@@ -871,6 +887,7 @@ export class VoiceWSClient {
       this.creditWindowFrames = msg.credit_window_frames;
       this.autoTurns = msg.auto_turns === true;
       this.offerStatusV1 = msg.offer_status_v1 === true;
+      this.playRetryV1 = msg.play_retry_v1 === true;
       this.lastFatalError = undefined;
       this.setState('connected');
       const resolve = this.resolveReady;
