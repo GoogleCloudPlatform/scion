@@ -941,7 +941,7 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
     }
     case 'card.action': {
       if (msg.action === 'ask_update') {
-        if (msg.epoch < 1 || !msg.action_id) {
+        if (msg.epoch < 1 || !msg.action_id || msg.message_id) {
           throw new Error('Invalid card.action parameters');
         }
         return JSON.stringify({
@@ -1243,6 +1243,14 @@ export function decodeServerMessage(
         throw new Error('tool.result missing request_id');
       }
       if (obj.action_id !== undefined && typeof obj.action_id !== 'string') {
+        throw new Error('tool.result invalid action_id');
+      }
+      if (
+        obj.action_id !== undefined &&
+        (typeof obj.action_id !== 'string' ||
+          obj.action_id.length === 0 ||
+          obj.action_id.length > MAX_ID_LENGTH)
+      ) {
         throw new Error('tool.result invalid action_id');
       }
       if (

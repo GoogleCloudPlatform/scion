@@ -223,7 +223,8 @@ test.describe('voice recall', () => {
 
     hub.send({
       type: 'tool.result',
-      request_id: 'req_ask',
+      request_id: 'req_ask_act_1',
+      action_id: 'act_1',
       outcome: 'accepted',
       message_id: 'msg_ask',
       recipient: 'designer',
@@ -240,6 +241,99 @@ test.describe('voice recall', () => {
       .click({ force: true });
     await page.getByRole('button', { name: 'View message' }).click();
     expect(hub.actions('ask_update')).toHaveLength(1);
+  });
+
+  test('Ask for an update: reversed receipts for two actions settle the correct buttons and missing action_id fails safe', async ({
+    page,
+  }) => {
+    const hub = await installMockHub(page);
+    await openVoice(page, hub);
+    hub.send(
+      answerSource('verified', {
+        utterance_id: 'utt_a',
+        sources: [REPLY_SOURCE],
+        ask_update: { action_id: 'act_a', label: 'Designer · Alpha' },
+      })
+    );
+    hub.send(
+      answerSource('verified', {
+        utterance_id: 'utt_b',
+        sources: [
+          {
+            ...REPLY_SOURCE,
+            ref: 's2',
+            label: 'Reviewer · Beta',
+            agent: 'reviewer',
+            project: 'beta',
+          },
+        ],
+        ask_update: { action_id: 'act_b', label: 'Reviewer · Beta' },
+      })
+    );
+
+    await page.locator('[data-ask-update="act_a"]').click();
+    await page.locator('[data-ask-update="act_b"]').click();
+    await expect.poll(() => hub.actions('ask_update').length).toBe(2);
+    await expect(page.locator('[data-ask-update="act_a"]')).toHaveAttribute(
+      'data-ask-state',
+      'pending'
+    );
+    await expect(page.locator('[data-ask-update="act_b"]')).toHaveAttribute(
+      'data-ask-state',
+      'pending'
+    );
+
+    // A receipt without action_id (older Hub or speech send) must not settle either button.
+    hub.send({
+      type: 'tool.result',
+      request_id: 'req_speech',
+      outcome: 'accepted',
+      message_id: 'msg_speech',
+      recipient: 'ops',
+      project: 'gamma',
+    });
+    await expect(page.locator('[data-ask-update="act_a"]')).toHaveAttribute(
+      'data-ask-state',
+      'pending'
+    );
+    await expect(page.locator('[data-ask-update="act_b"]')).toHaveAttribute(
+      'data-ask-state',
+      'pending'
+    );
+
+    // Second action's receipt arrives first.
+    hub.send({
+      type: 'tool.result',
+      request_id: 'req_ask_act_b',
+      action_id: 'act_b',
+      outcome: 'accepted',
+      message_id: 'msg_b',
+      recipient: 'reviewer',
+      project: 'beta',
+    });
+    await expect(page.locator('[data-ask-update="act_b"]')).toHaveAttribute(
+      'data-ask-state',
+      'requested'
+    );
+    await expect(page.locator('[data-ask-update="act_a"]')).toHaveAttribute(
+      'data-ask-state',
+      'pending'
+    );
+
+    // First action's receipt arrives second.
+    hub.send({
+      type: 'tool.result',
+      request_id: 'req_ask_act_a',
+      action_id: 'act_a',
+      outcome: 'accepted',
+      message_id: 'msg_a',
+      recipient: 'designer',
+      project: 'alpha',
+    });
+    await expect(page.locator('[data-ask-update="act_a"]')).toHaveAttribute(
+      'data-ask-state',
+      'requested'
+    );
   });
 
   test('Ask for an update: a reconnect after an unconfirmed send never resends', async ({
@@ -409,12 +503,16 @@ test.describe('voice recall', () => {
     await expect.poll(() => hub.actions('clear_focus').length).toBe(1);
     await expect(page.locator('[data-in-focus]')).toHaveCount(0);
 
-    // A Hub refusal resets focus with copy, without a global error banner.
+    // A Hub refusal resets focus with copy, without a global error banner, and can be dismissed.
     await discuss.click();
     hub.send({ type: 'session.error', code: 'focus_unavailable', message: 'x', recoverable: true });
     await expect(page.getByText('That conversation is no longer available.')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Discuss this', pressed: true })).toHaveCount(0);
     await expect(page.locator('.error-banner')).toHaveCount(0);
+    const clearActionsBefore = hub.actions('clear_focus').length;
+    await page.locator('[data-dismiss-focus-notice]').click();
+    await expect(page.getByText('That conversation is no longer available.')).toHaveCount(0);
+    expect(hub.actions('clear_focus')).toHaveLength(clearActionsBefore);
   });
 
   test('without the recall subprotocol the new controls never render', async ({ page }) => {
