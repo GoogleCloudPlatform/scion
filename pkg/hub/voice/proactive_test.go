@@ -121,6 +121,10 @@ func TestApplyProactiveUpdateAction_TransitionTable(t *testing.T) {
 		{"superseded", store.VoiceProactiveStatusSuperseded, store.VoiceProactiveTopicSuperseded, future},
 		{"expired_status", store.VoiceProactiveStatusExpired, store.VoiceProactiveTopicOpen, future},
 		{"past_expires_at", store.VoiceProactiveStatusPending, store.VoiceProactiveTopicOpen, past},
+		{"spoken_on_closed_resolved_topic", store.VoiceProactiveStatusSpoken, store.VoiceProactiveTopicResolved, future},
+		{"interrupted_on_closed_superseded_topic", store.VoiceProactiveStatusInterrupted, store.VoiceProactiveTopicSuperseded, future},
+		{"dismissed_on_closed_resolved_topic", store.VoiceProactiveStatusDismissed, store.VoiceProactiveTopicResolved, future},
+		{"dismissed_on_closed_superseded_topic", store.VoiceProactiveStatusDismissed, store.VoiceProactiveTopicSuperseded, future},
 	}
 
 	for _, tc := range terminalCases {

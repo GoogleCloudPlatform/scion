@@ -26,6 +26,10 @@ import (
 // and exposed via (*entadapter.CompositeStore).VoiceProactive() so it does not
 // bloat pkg/store/store.go.
 type ProactiveStore interface {
+	// Per-owner serialization lock (must be acquired first inside write
+	// transactions that check preferences/duplicates or allocate cursor_seq).
+	LockOwner(ctx context.Context, ownerUserID string) error
+
 	// Account-level preferences.
 	GetPreferences(ctx context.Context, ownerUserID string) (*store.VoiceProactivePreferences, error)
 	SavePreferences(ctx context.Context, prefs *store.VoiceProactivePreferences, expectedRevision int64) (*store.VoiceProactivePreferences, error)

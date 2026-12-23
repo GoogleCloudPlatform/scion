@@ -514,14 +514,15 @@ func isActiveProactiveDeliveryStatus(status string) bool {
 }
 
 // ApplyProactiveUpdateAction validates and computes the next state of an update
-// item according to the explicit delivery_status transition table:
+// item according to the explicit delivery_status and topic_state transition table:
 //   - later, dismiss, play: require an active status (pending, claiming,
-//     catch_up, card_only, snoozed, spoken, interrupted) and an unexpired row.
+//     catch_up, card_only, snoozed, spoken, interrupted), topic_state == "open",
+//     and an unexpired row.
 //   - undo_dismiss: requires dismissed, topic_state == "open", and an unexpired
 //     row; restores to card_only without re-announcing.
-//   - mark_seen, mute_source: permitted on active, dismissed, and terminal
-//     (resolved, superseded, expired) rows; neither mutates delivery_status on
-//     terminal or dismissed rows.
+//   - mark_seen, mute_source: permitted on active, dismissed, closed-topic, and
+//     terminal (resolved, superseded, expired) rows; neither mutates
+//     delivery_status on terminal, closed-topic, or dismissed rows.
 //
 // Any disallowed transition returns ErrProactiveActionConflict.
 func ApplyProactiveUpdateAction(existing *store.VoiceProactiveUpdate, action, laterMode string, now time.Time) (*store.VoiceProactiveUpdate, error) {
@@ -529,6 +530,7 @@ func ApplyProactiveUpdateAction(existing *store.VoiceProactiveUpdate, action, la
 		return nil, ErrProactiveActionConflict
 	}
 	expired := existing.DeliveryStatus == store.VoiceProactiveStatusExpired || (!existing.ExpiresAt.IsZero() && now.After(existing.ExpiresAt))
+	topicClosed := existing.TopicState != store.VoiceProactiveTopicOpen
 	effectiveStatus := existing.DeliveryStatus
 	if expired {
 		effectiveStatus = store.VoiceProactiveStatusExpired
@@ -544,13 +546,13 @@ func ApplyProactiveUpdateAction(existing *store.VoiceProactiveUpdate, action, la
 	case "mute_source":
 		ts := now
 		next.ActedOnAt = &ts
-		if !expired && (existing.DeliveryStatus == store.VoiceProactiveStatusPending || existing.DeliveryStatus == store.VoiceProactiveStatusClaiming) {
+		if !expired && !topicClosed && (existing.DeliveryStatus == store.VoiceProactiveStatusPending || existing.DeliveryStatus == store.VoiceProactiveStatusClaiming) {
 			next.DeliveryStatus = store.VoiceProactiveStatusCardOnly
 		}
 		return &next, nil
 
 	case "later":
-		if expired || !isActiveProactiveDeliveryStatus(effectiveStatus) {
+		if expired || topicClosed || !isActiveProactiveDeliveryStatus(effectiveStatus) {
 			return nil, ErrProactiveActionConflict
 		}
 		next.DeliveryStatus = store.VoiceProactiveStatusSnoozed
@@ -565,7 +567,7 @@ func ApplyProactiveUpdateAction(existing *store.VoiceProactiveUpdate, action, la
 		return &next, nil
 
 	case "dismiss":
-		if expired || !isActiveProactiveDeliveryStatus(effectiveStatus) {
+		if expired || topicClosed || !isActiveProactiveDeliveryStatus(effectiveStatus) {
 			return nil, ErrProactiveActionConflict
 		}
 		ts := now
@@ -574,7 +576,7 @@ func ApplyProactiveUpdateAction(existing *store.VoiceProactiveUpdate, action, la
 		return &next, nil
 
 	case "undo_dismiss":
-		if expired || effectiveStatus != store.VoiceProactiveStatusDismissed || existing.TopicState != store.VoiceProactiveTopicOpen {
+		if expired || topicClosed || effectiveStatus != store.VoiceProactiveStatusDismissed {
 			return nil, ErrProactiveActionConflict
 		}
 		next.DeliveryStatus = store.VoiceProactiveStatusCardOnly
@@ -582,7 +584,7 @@ func ApplyProactiveUpdateAction(existing *store.VoiceProactiveUpdate, action, la
 		return &next, nil
 
 	case "play":
-		if expired || !isActiveProactiveDeliveryStatus(effectiveStatus) {
+		if expired || topicClosed || !isActiveProactiveDeliveryStatus(effectiveStatus) {
 			return nil, ErrProactiveActionConflict
 		}
 		ts := now

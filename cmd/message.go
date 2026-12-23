@@ -1298,6 +1298,7 @@ func sendOutboundMessageViaHub(hubCtx *HubContext, userRecipient string, message
 	applySecretRequestsToOutbound(outMsg)
 	applyCommandRequestToOutbound(outMsg)
 	if strings.HasPrefix(userRecipient, "voice-delegate:") || msgProactiveKind != "" {
+		outMsg.Type = ""
 		summary := strings.TrimSpace(msgProactiveSummary)
 		if summary == "" {
 			summary = strings.TrimSpace(message)

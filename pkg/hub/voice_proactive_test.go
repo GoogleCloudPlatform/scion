@@ -52,6 +52,13 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 
 	wakeCh, wakeUnsub := pub.Subscribe("user." + alice.ID + ".voice.proactive")
 	defer wakeUnsub()
+	userMsgCh, userMsgUnsub := pub.Subscribe("user." + alice.ID + ".message")
+	defer userMsgUnsub()
+
+	// Initialize webChatStore so DM watermark updates are exercised end-to-end.
+	wcs := NewWebChatStore(cs.DB(), "sqlite")
+	require.NoError(t, wcs.Init())
+	srv.SetWebChatStore(wcs)
 
 	proj := &store.Project{ID: uuid.NewString(), Name: "Atlas", Slug: "atlas"}
 	require.NoError(t, s.CreateProject(ctx, proj))
@@ -204,7 +211,37 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 		assert.False(t, present, "outbound response must not contain %q", forbiddenKey)
 	}
 
-	// Repeat identical submission -> 200 OK, duplicate, 0 extra rows.
+	// Repeat identical submission -> 200 OK, duplicate, 0 extra rows, 0 extra user.<id>.message events.
+	// First drain the single user.<id>.message event from send1 and confirm its persisted message ID.
+	var sawUserMsgEvent bool
+	msgEventDeadline := time.After(2 * time.Second)
+	for !sawUserMsgEvent {
+		select {
+		case evt := <-userMsgCh:
+			var payload UserMessageEvent
+			if json.Unmarshal(evt.Data, &payload) == nil && payload.ID == msg1ID {
+				sawUserMsgEvent = true
+			}
+		case <-msgEventDeadline:
+			require.Fail(t, "expected user.<id>.message event with persisted message_id after recorded proactive send")
+		}
+	}
+
+	// Verify DM watermark reflects the persisted message.
+	dmKey, err := messages.DMConversationKey("agent", buildAgent.ID, "user", alice.ID)
+	require.NoError(t, err)
+	dms, err := wcs.ListDMs(ctx, alice.ID)
+	require.NoError(t, err)
+	var foundDM *WebChatDM
+	for i := range dms {
+		if dms[i].ConversationKey == dmKey {
+			foundDM = &dms[i]
+			break
+		}
+	}
+	require.NotNil(t, foundDM, "expected DM watermark row for proactive source message")
+	require.Equal(t, msg1ID, foundDM.LastMessageID)
+
 	send2Rec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+buildAgent.ID+"/outbound-message", agentTok, blockerReq)
 	require.Equal(t, http.StatusOK, send2Rec.Code, send2Rec.Body.String())
 	var send2Body map[string]any
@@ -212,6 +249,11 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 	require.Equal(t, msg1ID, send2Body["message_id"])
 	outcome2, _ := send2Body["update_outcome"].(map[string]any)
 	require.Equal(t, "duplicate", outcome2["status"])
+	select {
+	case extra := <-userMsgCh:
+		require.Failf(t, "duplicate proactive retry must emit 0 user.<id>.message events", "got %s", string(extra.Data))
+	default:
+	}
 
 	// Verify strictly 1 voice_proactive_updates row with source_key = "message:" + msg1ID.
 	updatesAfterFirstProof, err := cs.VoiceProactive().ListUpdates(ctx, alice.ID, store.VoiceProactiveUpdateListOptions{Cursor: 0, Limit: 50, IncludeArchived: true})
@@ -626,6 +668,217 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, len(toctouBeforeUpdates), len(toctouAfterUpdates), "in-tx eligibility refusal must write 0 proactive updates")
 	require.Equal(t, len(toctouBeforeMsgs.Items), len(toctouAfterMsgs.Items), "in-tx eligibility refusal must write 0 messages")
+
+	// 14. Unsupported companion payloads on voice-delegate:<user-id> are
+	// rejected with 400 validation_error and write 0 messages, 0 updates, and 0 decisions.
+	setServerExperimentDefault(t, srv, experiments.WebDecisions, true)
+	setServerExperimentDefault(t, srv, experiments.AgentSecrets, true)
+	setServerExperimentDefault(t, srv, experiments.CommandRequests, true)
+
+	prefsCompanion, err := cs.VoiceProactive().GetPreferences(ctx, alice.ID)
+	require.NoError(t, err)
+	prefsCompanion.Enabled = true
+	prefsCompanion.ProjectScope = store.VoiceProactiveProjectScopeSelected
+	prefsCompanion.AllowedProjectIDs = []string{proj.ID}
+	prefsCompanion.MutedAgentIDs = []string{}
+	_, err = cs.VoiceProactive().SavePreferences(ctx, prefsCompanion, prefsCompanion.Revision)
+	require.NoError(t, err)
+
+	compBeforeUpdates, err := cs.VoiceProactive().ListUpdates(ctx, alice.ID, store.VoiceProactiveUpdateListOptions{Cursor: 0, Limit: 200, IncludeArchived: true})
+	require.NoError(t, err)
+	compBeforeMsgs, err := s.ListMessages(ctx, store.MessageFilter{ProjectID: proj.ID}, store.ListOptions{Limit: 200})
+	require.NoError(t, err)
+
+	companionPayloads := []struct {
+		name string
+		req  OutboundMessageRequest
+	}{
+		{
+			name: "inline_decisions",
+			req: OutboundMessageRequest{
+				Recipient: "voice-delegate:" + alice.ID,
+				Msg:       "Inline decision",
+				Decisions: []messages.DecisionInput{{
+					ID:       "inline-dec",
+					Question: "Proceed?",
+					Choices:  messages.ChoiceInputList{{Label: "Yes"}, {Label: "No"}},
+				}},
+				Update: &hubvoice.ProactiveUpdateInput{Kind: "blocker", State: "open", Summary: "Inline decision"},
+			},
+		},
+		{
+			name: "inline_secret_requests",
+			req: OutboundMessageRequest{
+				Recipient: "voice-delegate:" + alice.ID,
+				Msg:       "Inline secret",
+				SecretRequests: []messages.SecretRequestInput{{
+					Key:         "API_TOKEN",
+					Description: "Token",
+				}},
+				Update: &hubvoice.ProactiveUpdateInput{Kind: "blocker", State: "open", Summary: "Inline secret"},
+			},
+		},
+		{
+			name: "inline_command_request",
+			req: OutboundMessageRequest{
+				Recipient: "voice-delegate:" + alice.ID,
+				Msg:       "Inline command",
+				CommandRequest: &messages.CommandRequestInput{
+					Key:     "run-check",
+					Command: "echo hi",
+				},
+				Update: &hubvoice.ProactiveUpdateInput{Kind: "blocker", State: "open", Summary: "Inline command"},
+			},
+		},
+		{
+			name: "inline_attachment_ids",
+			req: OutboundMessageRequest{
+				Recipient:     "voice-delegate:" + alice.ID,
+				Msg:           "With attachment id",
+				AttachmentIDs: []string{uuid.NewString()},
+				Update:        &hubvoice.ProactiveUpdateInput{Kind: "blocker", State: "open", Summary: "With attachment id"},
+			},
+		},
+		{
+			name: "inline_attachments",
+			req: OutboundMessageRequest{
+				Recipient:   "voice-delegate:" + alice.ID,
+				Msg:         "With attachment path",
+				Attachments: []string{"/workspace/report.txt"},
+				Update:      &hubvoice.ProactiveUpdateInput{Kind: "blocker", State: "open", Summary: "With attachment path"},
+			},
+		},
+		{
+			name: "custom_message_type",
+			req: OutboundMessageRequest{
+				Recipient: "voice-delegate:" + alice.ID,
+				Msg:       "With custom type",
+				Type:      "instruction",
+				Update:    &hubvoice.ProactiveUpdateInput{Kind: "blocker", State: "open", Summary: "With custom type"},
+			},
+		},
+	}
+
+	for _, tc := range companionPayloads {
+		rec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+buildAgent.ID+"/outbound-message", agentTok, tc.req)
+		require.Equal(t, http.StatusBadRequest, rec.Code, "companion case=%s body=%s", tc.name, rec.Body.String())
+	}
+
+	compAfterUpdates, err := cs.VoiceProactive().ListUpdates(ctx, alice.ID, store.VoiceProactiveUpdateListOptions{Cursor: 0, Limit: 200, IncludeArchived: true})
+	require.NoError(t, err)
+	compAfterMsgs, err := s.ListMessages(ctx, store.MessageFilter{ProjectID: proj.ID}, store.ListOptions{Limit: 200})
+	require.NoError(t, err)
+	require.Equal(t, len(compBeforeUpdates), len(compAfterUpdates), "rejected companion payloads must write 0 updates")
+	require.Equal(t, len(compBeforeMsgs.Items), len(compAfterMsgs.Items), "rejected companion payloads must write 0 messages")
+
+	// 15. Topic closure closes topic_state on already-dismissed and already-spoken
+	// prior rows while preserving their delivery_status and blocking undo_dismiss/play/later.
+	for _, closeState := range []string{"resolved", "superseded"} {
+		topicName := "dismiss-close-" + closeState
+		openRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+buildAgent.ID+"/outbound-message", agentTok, OutboundMessageRequest{
+			Recipient: "voice-delegate:" + alice.ID,
+			Msg:       "Open topic item",
+			Update: &hubvoice.ProactiveUpdateInput{
+				Kind:    "blocker",
+				Topic:   topicName,
+				State:   "open",
+				Summary: "Open topic item",
+			},
+		})
+		require.Equal(t, http.StatusOK, openRec.Code, openRec.Body.String())
+		var openBody map[string]any
+		require.NoError(t, json.Unmarshal(openRec.Body.Bytes(), &openBody))
+		uID := openBody["update_outcome"].(map[string]any)["update_id"].(string)
+
+		// Dismiss the open row.
+		dRec := doDelegateUserRequest(t, srv, http.MethodPost, "/api/v1/voice/updates/"+uID+"/action", alice, map[string]any{
+			"action":            "dismiss",
+			"expected_revision": 1,
+		})
+		require.Equal(t, http.StatusOK, dRec.Code, dRec.Body.String())
+
+		// Close the topic (resolved or superseded).
+		prevR := int64(1)
+		closeRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+buildAgent.ID+"/outbound-message", agentTok, OutboundMessageRequest{
+			Recipient: "voice-delegate:" + alice.ID,
+			Msg:       "Topic closed",
+			Update: &hubvoice.ProactiveUpdateInput{
+				Kind:             "blocker",
+				Topic:            topicName,
+				State:            closeState,
+				PreviousRevision: &prevR,
+				Summary:          "Topic closed",
+			},
+		})
+		require.Equal(t, http.StatusOK, closeRec.Code, closeRec.Body.String())
+
+		// Prior dismissed row preserves delivery_status=="dismissed" and now has closed topic_state.
+		closedPrior, err := cs.VoiceProactive().GetUpdate(ctx, alice.ID, uID)
+		require.NoError(t, err)
+		require.Equal(t, store.VoiceProactiveStatusDismissed, closedPrior.DeliveryStatus)
+		require.Equal(t, closeState, closedPrior.TopicState)
+
+		for _, disallowed := range []string{"undo_dismiss", "play", "later"} {
+			actRec := doDelegateUserRequest(t, srv, http.MethodPost, "/api/v1/voice/updates/"+uID+"/action", alice, map[string]any{
+				"action":            disallowed,
+				"expected_revision": closedPrior.Revision,
+			})
+			require.Equal(t, http.StatusConflict, actRec.Code, "action=%s on dismissed %s topic must 409", disallowed, closeState)
+		}
+		stillDismissed, err := cs.VoiceProactive().GetUpdate(ctx, alice.ID, uID)
+		require.NoError(t, err)
+		require.Equal(t, store.VoiceProactiveStatusDismissed, stillDismissed.DeliveryStatus)
+	}
+
+	// Seed a spoken row on a topic, resolve the topic, and verify spoken row
+	// keeps delivery_status=="spoken", closes topic_state=="resolved", and refuses
+	// later/dismiss/play/undo_dismiss with 409 action_conflict.
+	spokenTopic := "spoken-close-topic"
+	spokenOpenRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+buildAgent.ID+"/outbound-message", agentTok, OutboundMessageRequest{
+		Recipient: "voice-delegate:" + alice.ID,
+		Msg:       "Spoken item",
+		Update: &hubvoice.ProactiveUpdateInput{
+			Kind:    "blocker",
+			Topic:   spokenTopic,
+			State:   "open",
+			Summary: "Spoken item",
+		},
+	})
+	require.Equal(t, http.StatusOK, spokenOpenRec.Code, spokenOpenRec.Body.String())
+	var spokenOpenBody map[string]any
+	require.NoError(t, json.Unmarshal(spokenOpenRec.Body.Bytes(), &spokenOpenBody))
+	spokenUID := spokenOpenBody["update_outcome"].(map[string]any)["update_id"].(string)
+	spokenRow, err := cs.VoiceProactive().GetUpdate(ctx, alice.ID, spokenUID)
+	require.NoError(t, err)
+	spokenRow.DeliveryStatus = store.VoiceProactiveStatusSpoken
+	_, err = cs.VoiceProactive().UpdateItemCAS(ctx, spokenRow, spokenRow.Revision)
+	require.NoError(t, err)
+
+	spokenPrevR := int64(1)
+	spokenCloseRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+buildAgent.ID+"/outbound-message", agentTok, OutboundMessageRequest{
+		Recipient: "voice-delegate:" + alice.ID,
+		Msg:       "Spoken topic resolved",
+		Update: &hubvoice.ProactiveUpdateInput{
+			Kind:             "blocker",
+			Topic:            spokenTopic,
+			State:            "resolved",
+			PreviousRevision: &spokenPrevR,
+			Summary:          "Spoken topic resolved",
+		},
+	})
+	require.Equal(t, http.StatusOK, spokenCloseRec.Code, spokenCloseRec.Body.String())
+
+	spokenAfterClose, err := cs.VoiceProactive().GetUpdate(ctx, alice.ID, spokenUID)
+	require.NoError(t, err)
+	require.Equal(t, store.VoiceProactiveStatusSpoken, spokenAfterClose.DeliveryStatus)
+	require.Equal(t, store.VoiceProactiveTopicResolved, spokenAfterClose.TopicState)
+	for _, disallowed := range []string{"later", "dismiss", "play", "undo_dismiss"} {
+		actRec := doDelegateUserRequest(t, srv, http.MethodPost, "/api/v1/voice/updates/"+spokenUID+"/action", alice, map[string]any{
+			"action":            disallowed,
+			"expected_revision": spokenAfterClose.Revision,
+		})
+		require.Equal(t, http.StatusConflict, actRec.Code, "action=%s on spoken closed topic must 409", disallowed)
+	}
 }
 
 type toctouRevokeProactiveDeps struct {

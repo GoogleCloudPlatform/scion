@@ -137,6 +137,18 @@ func entVoiceProactiveUpdateToStore(e *ent.VoiceProactiveUpdate) *store.VoicePro
 	return out
 }
 
+// LockOwner acquires the per-owner serialization lock on the owner's
+// voice_proactive_preferences row (Postgres FOR UPDATE with idempotent
+// revision-0 anchor creation). Call as the first statement inside write
+// transactions that read preferences, check duplicates, or allocate cursor_seq.
+func (s *VoiceProactiveStore) LockOwner(ctx context.Context, ownerUserID string) error {
+	uid, err := parseUUID(ownerUserID)
+	if err != nil {
+		return err
+	}
+	return lockOwnerPrefsRow(ctx, s.client, uid)
+}
+
 // GetPreferences returns the persisted proactive preferences for ownerUserID,
 // or fail-closed defaults with Revision == 0 if no row exists yet.
 func (s *VoiceProactiveStore) GetPreferences(ctx context.Context, ownerUserID string) (*store.VoiceProactivePreferences, error) {
@@ -165,8 +177,17 @@ func (s *VoiceProactiveStore) SavePreferences(ctx context.Context, prefs *store.
 	now := time.Now().UTC().Truncate(time.Microsecond)
 
 	if expectedRevision == 0 {
-		created, err := s.client.VoiceProactivePreference.Create().
-			SetID(uid).
+		// Ensure a revision-0 anchor row idempotently without ever raising a
+		// constraint error (which would abort an enclosing Postgres transaction),
+		// then promote revision 0 -> 1 with CAS.
+		if err := ensureOwnerPrefsAnchor(ctx, s.client, uid, now); err != nil {
+			return nil, err
+		}
+		upd := s.client.VoiceProactivePreference.Update().
+			Where(
+				voiceproactivepreference.IDEQ(uid),
+				voiceproactivepreference.RevisionEQ(0),
+			).
 			SetEnabled(prefs.Enabled).
 			SetDeliveryMode(voiceproactivepreference.DeliveryMode(prefs.DeliveryMode)).
 			SetAllowedProjectIds(cloneStringSlice(prefs.AllowedProjectIDs)).
@@ -176,60 +197,31 @@ func (s *VoiceProactiveStore) SavePreferences(ctx context.Context, prefs *store.
 			SetMutedAgentIds(cloneStringSlice(prefs.MutedAgentIDs)).
 			SetAllowedCategories(cloneStringSlice(prefs.AllowedCategories)).
 			SetQuietHoursEnabled(prefs.QuietHoursEnabled).
-			SetNillableQuietStartMinute(prefs.QuietStartMinute).
-			SetNillableQuietEndMinute(prefs.QuietEndMinute).
 			SetQuietTimezone(prefs.QuietTimezone).
 			SetRevision(1).
-			SetUpdatedAt(now).
-			Save(ctx)
-		if err != nil {
-			if !ent.IsConstraintError(err) {
-				return nil, mapError(err)
-			}
-			// A revision-0 lock anchor row may already exist for cursor_seq
-			// serialization; promote it from revision 0 -> 1 if so, otherwise
-			// fail with ErrRevisionConflict.
-			upd := s.client.VoiceProactivePreference.Update().
-				Where(
-					voiceproactivepreference.IDEQ(uid),
-					voiceproactivepreference.RevisionEQ(0),
-				).
-				SetEnabled(prefs.Enabled).
-				SetDeliveryMode(voiceproactivepreference.DeliveryMode(prefs.DeliveryMode)).
-				SetAllowedProjectIds(cloneStringSlice(prefs.AllowedProjectIDs)).
-				SetProjectScope(voiceproactivepreference.ProjectScope(prefs.ProjectScope)).
-				SetAllowedAgentIds(cloneStringSlice(prefs.AllowedAgentIDs)).
-				SetAgentScope(voiceproactivepreference.AgentScope(prefs.AgentScope)).
-				SetMutedAgentIds(cloneStringSlice(prefs.MutedAgentIDs)).
-				SetAllowedCategories(cloneStringSlice(prefs.AllowedCategories)).
-				SetQuietHoursEnabled(prefs.QuietHoursEnabled).
-				SetQuietTimezone(prefs.QuietTimezone).
-				SetRevision(1).
-				SetUpdatedAt(now)
-			if prefs.QuietStartMinute != nil {
-				upd.SetQuietStartMinute(*prefs.QuietStartMinute)
-			} else {
-				upd.ClearQuietStartMinute()
-			}
-			if prefs.QuietEndMinute != nil {
-				upd.SetQuietEndMinute(*prefs.QuietEndMinute)
-			} else {
-				upd.ClearQuietEndMinute()
-			}
-			n, updErr := upd.Save(ctx)
-			if updErr != nil {
-				return nil, mapError(updErr)
-			}
-			if n == 0 {
-				return nil, store.ErrRevisionConflict
-			}
-			row, getErr := s.client.VoiceProactivePreference.Get(ctx, uid)
-			if getErr != nil {
-				return nil, mapError(getErr)
-			}
-			return entVoiceProactivePrefToStore(row), nil
+			SetUpdatedAt(now)
+		if prefs.QuietStartMinute != nil {
+			upd.SetQuietStartMinute(*prefs.QuietStartMinute)
+		} else {
+			upd.ClearQuietStartMinute()
 		}
-		return entVoiceProactivePrefToStore(created), nil
+		if prefs.QuietEndMinute != nil {
+			upd.SetQuietEndMinute(*prefs.QuietEndMinute)
+		} else {
+			upd.ClearQuietEndMinute()
+		}
+		n, updErr := upd.Save(ctx)
+		if updErr != nil {
+			return nil, mapError(updErr)
+		}
+		if n == 0 {
+			return nil, store.ErrRevisionConflict
+		}
+		row, getErr := s.client.VoiceProactivePreference.Get(ctx, uid)
+		if getErr != nil {
+			return nil, mapError(getErr)
+		}
+		return entVoiceProactivePrefToStore(row), nil
 	}
 
 	upd := s.client.VoiceProactivePreference.Update().
@@ -277,6 +269,13 @@ func (s *VoiceProactiveStore) SavePreferences(ctx context.Context, prefs *store.
 // MuteAgentSource atomically adds agentID to muted_agent_ids and increments
 // the preferences revision.
 func (s *VoiceProactiveStore) MuteAgentSource(ctx context.Context, ownerUserID, agentID string) (*store.VoiceProactivePreferences, error) {
+	uid, err := parseUUID(ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockOwnerPrefsRow(ctx, s.client, uid); err != nil {
+		return nil, err
+	}
 	for range 5 {
 		prefs, err := s.GetPreferences(ctx, ownerUserID)
 		if err != nil {
@@ -391,15 +390,10 @@ func (s *VoiceProactiveStore) TouchDeviceLastSeen(ctx context.Context, ownerUser
 	return mapError(err)
 }
 
-// lockOwnerPrefsRow acquires an exclusive row lock on the owner's
-// voice_proactive_preferences row on Postgres (creating a revision-0 anchor
-// row idempotently if absent) so per-owner cursor_seq allocation is strictly
-// serialized until transaction commit.
-func lockOwnerPrefsRow(ctx context.Context, client *ent.Client, ownerUID uuid.UUID) error {
-	if client.Driver().Dialect() != dialect.Postgres {
-		return nil
-	}
-	if err := client.VoiceProactivePreference.Create().
+func ensureOwnerPrefsAnchor(ctx context.Context, client *ent.Client, ownerUID uuid.UUID, now time.Time) error {
+	// Use CreateBulk (not single-row Create) so Ent does not scan RETURNING id
+	// and fail with sql.ErrNoRows when ON CONFLICT DO NOTHING skips the insert.
+	row := client.VoiceProactivePreference.Create().
 		SetID(ownerUID).
 		SetEnabled(false).
 		SetDeliveryMode(voiceproactivepreference.DeliveryModeCardsOnly).
@@ -412,11 +406,23 @@ func lockOwnerPrefsRow(ctx context.Context, client *ent.Client, ownerUID uuid.UU
 		SetQuietHoursEnabled(false).
 		SetQuietTimezone("").
 		SetRevision(0).
-		SetUpdatedAt(time.Now().UTC().Truncate(time.Microsecond)).
+		SetUpdatedAt(now.UTC().Truncate(time.Microsecond))
+	return mapError(client.VoiceProactivePreference.CreateBulk(row).
 		OnConflictColumns(voiceproactivepreference.FieldID).
 		DoNothing().
-		Exec(ctx); err != nil {
-		return mapError(err)
+		Exec(ctx))
+}
+
+// lockOwnerPrefsRow acquires an exclusive row lock on the owner's
+// voice_proactive_preferences row on Postgres (creating a revision-0 anchor
+// row idempotently if absent) so per-owner cursor_seq allocation and
+// preference/duplicate checks are strictly serialized until transaction commit.
+func lockOwnerPrefsRow(ctx context.Context, client *ent.Client, ownerUID uuid.UUID) error {
+	if client.Driver().Dialect() != dialect.Postgres {
+		return nil
+	}
+	if err := ensureOwnerPrefsAnchor(ctx, client, ownerUID, time.Now().UTC()); err != nil {
+		return err
 	}
 	_, err := client.VoiceProactivePreference.Query().
 		Where(voiceproactivepreference.IDEQ(ownerUID)).
@@ -592,9 +598,14 @@ func (s *VoiceProactiveStore) GetLatestTopicUpdate(ctx context.Context, ownerUse
 	return entVoiceProactiveUpdateToStore(row), nil
 }
 
-// SupersedeTopicUpdates transitions prior pending/snoozed/catch_up/card_only
-// rows for a topic to newStatus ("superseded" or "resolved") so queued speech
-// is cancelled on every device.
+// SupersedeTopicUpdates transitions every open prior row for a topic to the
+// new topic_state ("superseded" or "resolved"):
+//   - Active/queued rows (pending, claiming, snoozed, catch_up, card_only)
+//     transition both delivery_status and topic_state so queued speech is
+//     cancelled on every device.
+//   - Already-dismissed, spoken, or interrupted rows preserve their
+//     delivery_status while closing topic_state and advancing revision and
+//     cursor_seq so clients reconcile.
 func (s *VoiceProactiveStore) SupersedeTopicUpdates(ctx context.Context, ownerUserID, projectID, senderAgentID, topic, newStatus string, now time.Time) error {
 	ownerUID, err := parseUUID(ownerUserID)
 	if err != nil {
@@ -616,13 +627,7 @@ func (s *VoiceProactiveStore) SupersedeTopicUpdates(ctx context.Context, ownerUs
 				voiceproactiveupdate.ProjectIDEQ(projUID),
 				voiceproactiveupdate.SenderAgentIDEQ(senderUID),
 				voiceproactiveupdate.TopicEQ(topic),
-				voiceproactiveupdate.DeliveryStatusIn(
-					voiceproactiveupdate.DeliveryStatusPending,
-					voiceproactiveupdate.DeliveryStatusClaiming,
-					voiceproactiveupdate.DeliveryStatusSnoozed,
-					voiceproactiveupdate.DeliveryStatusCatchUp,
-					voiceproactiveupdate.DeliveryStatusCardOnly,
-				),
+				voiceproactiveupdate.TopicStateEQ(voiceproactiveupdate.TopicStateOpen),
 			).
 			All(ctx)
 		if err != nil {
@@ -636,13 +641,22 @@ func (s *VoiceProactiveStore) SupersedeTopicUpdates(ctx context.Context, ownerUs
 			return err
 		}
 		for _, r := range rows {
+			nextDelivery := r.DeliveryStatus
+			switch r.DeliveryStatus {
+			case voiceproactiveupdate.DeliveryStatusPending,
+				voiceproactiveupdate.DeliveryStatusClaiming,
+				voiceproactiveupdate.DeliveryStatusSnoozed,
+				voiceproactiveupdate.DeliveryStatusCatchUp,
+				voiceproactiveupdate.DeliveryStatusCardOnly:
+				nextDelivery = voiceproactiveupdate.DeliveryStatus(newStatus)
+			}
 			n, err := client.VoiceProactiveUpdate.Update().
 				Where(
 					voiceproactiveupdate.IDEQ(r.ID),
 					voiceproactiveupdate.OwnerUserIDEQ(ownerUID),
 					voiceproactiveupdate.RevisionEQ(r.Revision),
 				).
-				SetDeliveryStatus(voiceproactiveupdate.DeliveryStatus(newStatus)).
+				SetDeliveryStatus(nextDelivery).
 				SetTopicState(voiceproactiveupdate.TopicState(newStatus)).
 				SetRevision(r.Revision + 1).
 				SetCursorSeq(nextSeq).

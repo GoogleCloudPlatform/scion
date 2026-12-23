@@ -1280,6 +1280,7 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	req := payload.OutboundMessageRequest
+	rawReqType := req.Type
 
 	// decision-prompt and decision-response are minted by the hub only.
 	if rejectHubMintedType(w, req.Type) {
@@ -1362,11 +1363,31 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// Reject unsupported companion payloads for proactive updates before routing
+	// or any DB writes (no inline decisions, secret requests, command requests,
+	// attachments, or custom message types).
+	if strings.HasPrefix(req.Recipient, hubvoice.ProactiveRecipientPrefix) {
+		if decisionSend != nil || secretRequestSend != nil || commandRequestSend != nil ||
+			len(req.AttachmentIDs) > 0 || len(req.Attachments) > 0 ||
+			(rawReqType != "" && rawReqType != "input-needed") {
+			ValidationError(w, "proactive updates cannot carry inline decisions, secret requests, command requests, attachments, or a custom message type; use update.decision_id to reference an existing pending decision", nil)
+			return
+		}
+	}
+
 	// Call resolveOutboundRouting to handle all routing decisions (S1-S6).
 	result, err := s.resolveOutboundRouting(ctx, w, &req, agent)
 	if err != nil {
 		// resolveOutboundRouting already wrote the error response.
 		return
+	}
+	if result.DeliveryPath == deliveryProactiveUpdate {
+		if decisionSend != nil || secretRequestSend != nil || commandRequestSend != nil ||
+			len(req.AttachmentIDs) > 0 || len(req.Attachments) > 0 ||
+			(rawReqType != "" && rawReqType != "input-needed") {
+			ValidationError(w, "proactive updates cannot carry inline decisions, secret requests, command requests, attachments, or a custom message type; use update.decision_id to reference an existing pending decision", nil)
+			return
+		}
 	}
 
 	replyToMessageID := strings.TrimSpace(req.ReplyToMessageID)
@@ -1753,25 +1774,7 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 	// publishing SSE (covering deliveryUserDirect and the !persisting broker
 	// fallback, ptone/scion#9641).
 	var stampWatermarks func(context.Context, *store.Message)
-	storeOutboundRow := func(storeCtx context.Context) error {
-		if decisionSend != nil {
-			// The message and its decisions in one transaction.
-			if err := s.storeDecisionPrompt(storeCtx, decisionSend, agent, storeMsg, structuredMsg, outboundArtifactRefs); err != nil {
-				return err
-			}
-		} else if secretRequestSend != nil {
-			// The message and its secret requests in one transaction.
-			if err := s.storeSecretRequestPrompt(storeCtx, secretRequestSend, agent, storeMsg, structuredMsg); err != nil {
-				return err
-			}
-		} else if commandRequestSend != nil {
-			// The message and its command request in one transaction.
-			if err := s.storeCommandRequestPrompt(storeCtx, commandRequestSend, agent, storeMsg, structuredMsg); err != nil {
-				return err
-			}
-		} else if err := s.store.CreateMessage(storeCtx, storeMsg); err != nil {
-			return err
-		}
+	postPersistOutboundRow := func(storeCtx context.Context) {
 		// Attachments stored as artifacts are bound now that the row exists
 		// (ptone/scion#4596); one that cannot be bound is left out and
 		// reported back to the sender in attachment_warnings (ptone/scion#6766).
@@ -1817,6 +1820,27 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 			s.publishReplacedCommandRequest(storeCtx, commandRequestSend.result)
 			s.emitCommandRequestSendAudit(storeCtx, commandRequestSend.result)
 		}
+	}
+	storeOutboundRow := func(storeCtx context.Context) error {
+		if decisionSend != nil {
+			// The message and its decisions in one transaction.
+			if err := s.storeDecisionPrompt(storeCtx, decisionSend, agent, storeMsg, structuredMsg, outboundArtifactRefs); err != nil {
+				return err
+			}
+		} else if secretRequestSend != nil {
+			// The message and its secret requests in one transaction.
+			if err := s.storeSecretRequestPrompt(storeCtx, secretRequestSend, agent, storeMsg, structuredMsg); err != nil {
+				return err
+			}
+		} else if commandRequestSend != nil {
+			// The message and its command request in one transaction.
+			if err := s.storeCommandRequestPrompt(storeCtx, commandRequestSend, agent, storeMsg, structuredMsg); err != nil {
+				return err
+			}
+		} else if err := s.store.CreateMessage(storeCtx, storeMsg); err != nil {
+			return err
+		}
+		postPersistOutboundRow(storeCtx)
 		return nil
 	}
 
@@ -2010,6 +2034,7 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 		storeMsg.ID = subRes.MessageID
 		proactiveOutcome = &subRes.Outcome
 		primaryPersisted = primaryInParentConv()
+		postPersistOutboundRow(ctx)
 
 	case deliveryDelegateDirect:
 		// Containerless durable delivery to a user's personal delegate

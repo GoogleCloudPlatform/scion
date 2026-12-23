@@ -384,6 +384,13 @@ func (s *ProactiveService) SubmitUpdate(ctx context.Context, in SubmitUpdateInpu
 
 	var result *SubmitUpdateResult
 	err = s.deps.WithTx(ctx, func(txStore store.Store, txProactive ProactiveStore) error {
+		// Acquire the per-owner lock before reading preferences or checking
+		// duplicates so concurrent opt-out or duplicate submissions serialize
+		// cleanly under Postgres READ COMMITTED.
+		if err := txProactive.LockOwner(ctx, in.OwnerUserID); err != nil {
+			return err
+		}
+
 		// Re-verify account preferences inside the transaction to prevent
 		// TOCTOU writes after revocation or mute_source.
 		prefs, err := txProactive.GetPreferences(ctx, in.OwnerUserID)
