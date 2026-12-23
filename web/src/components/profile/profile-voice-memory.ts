@@ -303,8 +303,8 @@ export class ScionProfileVoiceMemory extends LitElement {
       }
 
       .native-btn.primary {
-        background: var(--scion-primary);
-        border-color: var(--scion-primary);
+        background: var(--scion-primary-600);
+        border-color: var(--scion-primary-600);
         color: var(--scion-primary-text);
       }
 
@@ -397,7 +397,7 @@ export class ScionProfileVoiceMemory extends LitElement {
         padding: 1rem;
         border: 1px solid var(--scion-border);
         border-radius: var(--scion-radius);
-        background: var(--scion-bg-subtle);
+        background: var(--scion-surface);
       }
 
       .entry-item.highlighted {
