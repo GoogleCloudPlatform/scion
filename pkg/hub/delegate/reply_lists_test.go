@@ -224,5 +224,88 @@ func TestHandleBulkDismissAndClearPlayed(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, r2Got.VoiceHistoryClearedAt)
 	assert.Equal(t, recall.HeardPlayed, heardState(*r2Got, now))
+
+	// 7. Empty dispatch wrapper exclusion after ClearPlayed vs unanswered & still-pending dispatches.
+	seedDispatch := func(body string, at time.Time) *store.Message {
+		d := &store.Message{
+			ID:             uuid.NewString(),
+			ConversationID: convAlice,
+			ProjectID:      projA.ID,
+			Sender:         PrincipalKind + ":" + delAlice.ID,
+			SenderID:       delAlice.ID,
+			Recipient:      "agent:" + agentA.Slug,
+			RecipientID:    agentA.ID,
+			Msg:            body,
+			Type:           "instruction",
+			DispatchState:  store.MessageDispatchDispatched,
+			CreatedAt:      at,
+		}
+		require.NoError(t, st.CreateMessage(ctx, d))
+		return d
+	}
+	dispCleared := seedDispatch("dispatch whose only reply is cleared", now.Add(-20*time.Second))
+	dispWithPending := seedDispatch("dispatch with cleared + pending sibling", now.Add(-15*time.Second))
+	dispUnanswered := seedDispatch("dispatch never answered", now.Add(-10*time.Second))
+
+	seedLinkedReply := func(parentID, body string, at time.Time) *store.DelegatePendingReply {
+		msgID := uuid.NewString()
+		m := &store.Message{
+			ID:               msgID,
+			ConversationID:   convAlice,
+			ProjectID:        projA.ID,
+			Sender:           "agent:" + agentA.Slug,
+			SenderID:         agentA.ID,
+			Recipient:        PrincipalKind + ":" + delAlice.ID,
+			RecipientID:      delAlice.ID,
+			ReplyToMessageID: parentID,
+			Msg:              body,
+			Type:             "instruction",
+			CreatedAt:        at,
+		}
+		require.NoError(t, st.CreateMessage(ctx, m))
+		rep := &store.DelegatePendingReply{
+			DelegateID:      delAlice.ID,
+			OwnerUserID:     aliceID,
+			ConversationID:  convAlice,
+			MessageID:       msgID,
+			SenderAgentID:   agentA.ID,
+			SenderAgentSlug: agentA.Slug,
+			ProjectID:       projA.ID,
+			CreatedAt:       at,
+		}
+		require.NoError(t, st.EnqueueDelegateReply(ctx, rep, 100))
+		return rep
+	}
+
+	repForCleared := seedLinkedReply(dispCleared.ID, "completed then cleared", now.Add(-19*time.Second))
+	repSibCleared := seedLinkedReply(dispWithPending.ID, "sibling cleared", now.Add(-14*time.Second))
+	_ = seedLinkedReply(dispWithPending.ID, "sibling still pending", now.Add(-13*time.Second))
+
+	require.NoError(t, st.AckDelegateReply(ctx, repForCleared.ID, now, store.DelegateReplyAckReasonCompleted))
+	require.NoError(t, st.AckDelegateReply(ctx, repSibCleared.ID, now, store.DelegateReplyAckReasonCompleted))
+
+	// Clear both completed replies using whitespace-padded explicit UUIDs (tests normalization too).
+	clearWrapReq, _ := json.Marshal(ClearPlayedRepliesRequest{
+		ActionID: "clr-wrap",
+		Mode:     "explicit_ids",
+		ReplyIDs: []string{"  " + repForCleared.ID + "  ", "\t" + repSibCleared.ID + "\n"},
+	})
+	clearWrapRec := httptest.NewRecorder()
+	h.HandleClearPlayedReplies(clearWrapRec, httptest.NewRequest(http.MethodPost, "/api/v1/delegate/interactions/clear-played", bytes.NewReader(clearWrapReq)))
+	require.Equal(t, http.StatusOK, clearWrapRec.Code)
+
+	// GET /api/v1/delegate/interactions must exclude dispCleared, but preserve dispWithPending and dispUnanswered.
+	intWrapRec := httptest.NewRecorder()
+	h.HandleListInteractions(intWrapRec, httptest.NewRequest(http.MethodGet, "/api/v1/delegate/interactions", nil))
+	require.Equal(t, http.StatusOK, intWrapRec.Code)
+	var intWrapResp ListInteractionsResponse
+	require.NoError(t, json.Unmarshal(intWrapRec.Body.Bytes(), &intWrapResp))
+	dispIDs := make([]string, 0, len(intWrapResp.Dispatches))
+	for _, d := range intWrapResp.Dispatches {
+		dispIDs = append(dispIDs, d.MessageID)
+	}
+	assert.NotContains(t, dispIDs, dispCleared.ID, "empty dispatch wrapper whose replies were all cleared must be hidden")
+	assert.Contains(t, dispIDs, dispWithPending.ID, "dispatch with a still-pending sibling reply must remain visible")
+	assert.Contains(t, dispIDs, dispUnanswered.ID, "unanswered dispatch must remain visible")
 	_ = projA
 }

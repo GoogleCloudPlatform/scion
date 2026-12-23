@@ -724,6 +724,54 @@ func (h *Handlers) HandleListInteractions(w http.ResponseWriter, r *http.Request
 		completedReplies = append(completedReplies, view)
 	}
 
+	// 3. Exclude empty outbound dispatch wrappers whose replies were all
+	//    cleared from Voice history while preserving unanswered dispatches and
+	//    dispatches with any remaining pending or uncleared completed reply.
+	if len(dispatches) > 0 {
+		dispatchIDSet := make(map[string]struct{}, len(dispatches))
+		for _, d := range dispatches {
+			dispatchIDSet[d.MessageID] = struct{}{}
+		}
+		if allReplies, rErr := st.ListDelegateRepliesForRecall(ctx, del.ID, "", cutoff, delegateHistoryReplyScanLimit); rErr == nil {
+			hasClearedParent := make(map[string]bool)
+			hasVisibleParent := make(map[string]bool)
+			for _, rep := range allReplies {
+				if rep.OwnerUserID != user.ID || rep.DelegateID != del.ID {
+					continue
+				}
+				isCleared := rep.VoiceHistoryClearedAt != nil
+				isVisible := !isCleared && (rep.State == store.DelegateReplyStatePending ||
+					rep.State == store.DelegateReplyStatePresented ||
+					rep.EffectiveFirstCompletedAt() != nil)
+				if !isCleared && !isVisible {
+					continue
+				}
+				msg, mErr := st.GetMessage(ctx, rep.MessageID)
+				if mErr != nil || msg == nil || msg.ReplyToMessageID == "" {
+					continue
+				}
+				if _, ok := dispatchIDSet[msg.ReplyToMessageID]; !ok {
+					continue
+				}
+				if isCleared {
+					hasClearedParent[msg.ReplyToMessageID] = true
+				} else if isVisible {
+					hasVisibleParent[msg.ReplyToMessageID] = true
+				}
+			}
+			if len(hasClearedParent) > 0 {
+				filtered := make([]PendingReplyParentView, 0, len(dispatches))
+				for _, d := range dispatches {
+					if hasClearedParent[d.MessageID] && !hasVisibleParent[d.MessageID] {
+						continue
+					}
+					filtered = append(filtered, d)
+				}
+				dispatches = filtered
+			}
+		}
+	}
+
 	writeJSON(w, http.StatusOK, ListInteractionsResponse{
 		DelegateID:       del.ID,
 		Revision:         del.ReplyStateRevision,
@@ -874,10 +922,12 @@ func validateReplyUUIDList(field string, ids []string) (string, bool) {
 	if len(ids) > maxReplyBatchIDs {
 		return field + " exceeds maximum length", false
 	}
-	for _, id := range ids {
-		if _, err := uuid.Parse(strings.TrimSpace(id)); err != nil {
+	for i, id := range ids {
+		trimmed := strings.TrimSpace(id)
+		if _, err := uuid.Parse(trimmed); err != nil {
 			return field + " must contain valid UUIDs", false
 		}
+		ids[i] = trimmed
 	}
 	return "", true
 }
