@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -608,6 +609,228 @@ func TestSession_ReplyRenderer_DismissalFlagOffUnchanged(t *testing.T) {
 		}
 		if !sawCancel {
 			t.Fatalf("flag-on dismissal did not emit playback.end(cancelled)")
+		}
+	})
+}
+
+func TestSession_ReplyRenderer_ManualPlaySupersededMidRenderEmitsTerminalDiag(t *testing.T) {
+	t.Run("rendition_switch_supersedes_blocked_summary_render", func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		gen := &replyrender.FakeGenerator{
+			Handler: func(ctx context.Context, _, _ string, _ int) (string, replyrender.Usage, error) {
+				close(started)
+				select {
+				case <-ctx.Done():
+					return "", replyrender.Usage{}, ctx.Err()
+				case <-release:
+					return "The coordinator says no agents are waiting for cleanup.", replyrender.Usage{}, nil
+				}
+			},
+		}
+		renderer := replyrender.NewRenderer(replyrender.Config{Generator: gen, Timeout: 2 * time.Second})
+		sess := NewSession(NewSimProvider(), NewSimDispatcher(nil), SessionConfig{
+			SessionID:       "vs_rr_diag_switch",
+			FeedCorrelation: true,
+		})
+		sess.SetReplyRenderer(renderer, "listener-1", true)
+		hello := SessionHelloMessage{
+			V:            ProtocolVersion,
+			Type:         TypeSessionHello,
+			ClientKind:   ClientKindWeb,
+			Audio:        DefaultAudioFormat(),
+			Capabilities: []string{CapabilityReplyRendererV1, CapabilityPlayRetryV1},
+		}
+		ready, err := sess.HandleHello(context.Background(), hello)
+		if err != nil {
+			t.Fatalf("HandleHello: %v", err)
+		}
+		// Deliver while away so the reply awaits explicit manual Play.
+		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+			MessageID:        "msg-switch-diag",
+			ReplyToMessageID: "req-1",
+			ParentQuestion:   "Anything pending cleanup?",
+			Sender:           "coordinator",
+			Project:          "scion",
+			Summary:          sessionNoCaveatTwinReply,
+			FrameCount:       4,
+		}); err != nil {
+			t.Fatalf("DeliverDelayedReply: %v", err)
+		}
+		if err := sess.HandleActivityUpdate(context.Background(), ActivityUpdateMessage{
+			V:        ProtocolVersion,
+			Type:     TypeActivityUpdate,
+			Epoch:    ready.Epoch,
+			Presence: PresenceActive,
+		}); err != nil {
+			t.Fatalf("HandleActivityUpdate: %v", err)
+		}
+		_ = sess.DrainOutboundOrdered()
+
+		var diagMu sync.Mutex
+		var terminals []ReplyDiagEvent
+		sess.SetOnReplyDiag(func(ev ReplyDiagEvent) {
+			if ev.Stage == "reply.play_terminal" {
+				diagMu.Lock()
+				terminals = append(terminals, ev)
+				diagMu.Unlock()
+			}
+		})
+
+		admitted, err := sess.AdmitCardAction(CardActionMessage{
+			V:         ProtocolVersion,
+			Type:      TypeCardAction,
+			Epoch:     ready.Epoch,
+			MessageID: "msg-switch-diag",
+			Action:    CardActionSelected,
+			Rendition: RenditionSummary,
+			AttemptID: "pa-1",
+		})
+		if err != nil || !admitted {
+			t.Fatalf("AdmitCardAction(summary) = (%v, %v), want (true, nil)", admitted, err)
+		}
+
+		runnerDone := make(chan struct{})
+		go func() {
+			defer close(runnerDone)
+			sess.RunPendingCardPlay(context.Background(), nil, nil)
+		}()
+
+		<-started
+		// Switch to explicit full read while summary render is blocked.
+		admitted2, err := sess.AdmitCardAction(CardActionMessage{
+			V:         ProtocolVersion,
+			Type:      TypeCardAction,
+			Epoch:     ready.Epoch,
+			MessageID: "msg-switch-diag",
+			Action:    CardActionSelected,
+			Rendition: RenditionFull,
+			AttemptID: "pa-2",
+		})
+		if err != nil || !admitted2 {
+			t.Fatalf("AdmitCardAction(full) = (%v, %v), want (true, nil)", admitted2, err)
+		}
+		close(release)
+		<-runnerDone
+
+		diagMu.Lock()
+		got := append([]ReplyDiagEvent(nil), terminals...)
+		diagMu.Unlock()
+		if len(got) != 2 {
+			t.Fatalf("reply.play_terminal count = %d, want 2: %+v", len(got), got)
+		}
+		if got[0].Outcome != "superseded" || !got[0].ManualPlay {
+			t.Errorf("first terminal diag = %+v, want outcome=superseded manualPlay=true", got[0])
+		}
+		if got[1].Outcome != "ok" || !got[1].ManualPlay {
+			t.Errorf("second terminal diag = %+v, want outcome=ok manualPlay=true", got[1])
+		}
+	})
+
+	t.Run("dismiss_mid_manual_render_emits_superseded_terminal_diag", func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		gen := &replyrender.FakeGenerator{
+			Handler: func(ctx context.Context, _, _ string, _ int) (string, replyrender.Usage, error) {
+				close(started)
+				select {
+				case <-ctx.Done():
+					return "", replyrender.Usage{}, ctx.Err()
+				case <-release:
+					return "The coordinator says no agents are waiting for cleanup.", replyrender.Usage{}, nil
+				}
+			},
+		}
+		renderer := replyrender.NewRenderer(replyrender.Config{Generator: gen, Timeout: 2 * time.Second})
+		sess := NewSession(NewSimProvider(), NewSimDispatcher(nil), SessionConfig{
+			SessionID:       "vs_rr_diag_dismiss",
+			FeedCorrelation: true,
+		})
+		sess.SetReplyRenderer(renderer, "listener-1", true)
+		hello := SessionHelloMessage{
+			V:            ProtocolVersion,
+			Type:         TypeSessionHello,
+			ClientKind:   ClientKindWeb,
+			Audio:        DefaultAudioFormat(),
+			Capabilities: []string{CapabilityReplyRendererV1, CapabilityPlayRetryV1},
+		}
+		ready, err := sess.HandleHello(context.Background(), hello)
+		if err != nil {
+			t.Fatalf("HandleHello: %v", err)
+		}
+		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+			MessageID:        "msg-dismiss-diag",
+			ReplyToMessageID: "req-1",
+			ParentQuestion:   "Anything pending cleanup?",
+			Sender:           "coordinator",
+			Project:          "scion",
+			Summary:          sessionNoCaveatTwinReply,
+			FrameCount:       4,
+		}); err != nil {
+			t.Fatalf("DeliverDelayedReply: %v", err)
+		}
+		if err := sess.HandleActivityUpdate(context.Background(), ActivityUpdateMessage{
+			V:        ProtocolVersion,
+			Type:     TypeActivityUpdate,
+			Epoch:    ready.Epoch,
+			Presence: PresenceActive,
+		}); err != nil {
+			t.Fatalf("HandleActivityUpdate: %v", err)
+		}
+		_ = sess.DrainOutboundOrdered()
+
+		var diagMu sync.Mutex
+		var terminals []ReplyDiagEvent
+		sess.SetOnReplyDiag(func(ev ReplyDiagEvent) {
+			if ev.Stage == "reply.play_terminal" {
+				diagMu.Lock()
+				terminals = append(terminals, ev)
+				diagMu.Unlock()
+			}
+		})
+
+		admitted, err := sess.AdmitCardAction(CardActionMessage{
+			V:         ProtocolVersion,
+			Type:      TypeCardAction,
+			Epoch:     ready.Epoch,
+			MessageID: "msg-dismiss-diag",
+			Action:    CardActionSelected,
+			Rendition: RenditionSummary,
+			AttemptID: "pa-3",
+		})
+		if err != nil || !admitted {
+			t.Fatalf("AdmitCardAction(summary) = (%v, %v), want (true, nil)", admitted, err)
+		}
+
+		runnerDone := make(chan struct{})
+		go func() {
+			defer close(runnerDone)
+			sess.RunPendingCardPlay(context.Background(), nil, nil)
+		}()
+
+		<-started
+		if _, err := sess.AdmitCardAction(CardActionMessage{
+			V:         ProtocolVersion,
+			Type:      TypeCardAction,
+			Epoch:     ready.Epoch,
+			MessageID: "msg-dismiss-diag",
+			Action:    CardActionDismissed,
+		}); err != nil {
+			t.Fatalf("AdmitCardAction(dismissed): %v", err)
+		}
+		close(release)
+		<-runnerDone
+
+		diagMu.Lock()
+		got := append([]ReplyDiagEvent(nil), terminals...)
+		diagMu.Unlock()
+		if len(got) != 1 || got[0].Outcome != "superseded" || !got[0].ManualPlay {
+			t.Fatalf("dismiss terminal diags = %+v, want 1 superseded manualPlay event", got)
+		}
+		for _, it := range sess.DrainOutboundOrdered() {
+			if card, ok := it.Message.(ReplyCardMessage); ok {
+				t.Fatalf("dismissal mid-render revived card: %+v", card)
+			}
 		}
 	})
 }

@@ -2562,10 +2562,33 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 		})
 	}
 	// Spoken rendition and caption only; rec.Summary (the written card) is untouched.
+	renderStart := time.Now()
 	summaryText, rendition, rerr := s.resolveReplySpeechLocked(ctx, rec, requestedRendition)
 	if rerr != nil {
 		if errors.Is(rerr, errPlaybackSuperseded) {
+			renderDurMs := max(time.Since(renderStart).Milliseconds(), 0)
+			s.emitReplyDiagLocked(ReplyDiagEvent{
+				Stage:         synthStage,
+				Outcome:       "superseded",
+				MessageID:     rec.MessageID,
+				PlaybackKind:  "reply",
+				DurationMs:    renderDurMs,
+				DurationState: "ok",
+				ManualPlay:    manualPlay,
+			})
 			restoreSuperseded()
+			if manualPlay {
+				termOutcome := "superseded"
+				if ctx.Err() != nil || !s.connected {
+					termOutcome = "disconnected"
+				}
+				s.emitReplyDiagLocked(ReplyDiagEvent{
+					Stage:      "reply.play_terminal",
+					Outcome:    termOutcome,
+					MessageID:  rec.MessageID,
+					ManualPlay: true,
+				})
+			}
 			return
 		}
 		spokenBody, _ := speech.CompactBody(rec.Summary)
