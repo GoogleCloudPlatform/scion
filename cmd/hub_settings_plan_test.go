@@ -596,3 +596,18 @@ func TestSettingsKeyIndex_SuggestSkipsFarKeys(t *testing.T) {
 	assert.True(t, suggestInRange("default_max_turn", "default_max_turns"), "control: a close key is compared")
 	assert.False(t, suggestInRange("default_max_turn", "default_max_turns_and_more"), "a key longer by more than 3 is skipped")
 }
+
+func TestMaskSensitiveSettings_LogDestinationHeaders(t *testing.T) {
+	got := maskSensitiveSettings(map[string]interface{}{
+		"telemetry": map[string]interface{}{"cloud": map[string]interface{}{"logs": map[string]interface{}{
+			"endpoint": "https://logs.example.com/otlp",
+			"headers":  map[string]interface{}{"Authorization": "Basic loki"},
+		}}},
+	})
+	b, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"telemetry": {"cloud": {"logs": {
+		"endpoint": "https://logs.example.com/otlp",
+		"headers": {"Authorization": "********"}
+	}}}}`, string(b))
+}
