@@ -1682,7 +1682,7 @@ func (d voiceProactiveDeps) PublishWake(_ context.Context, ownerUserID string, e
 }
 
 func (d voiceProactiveDeps) CheckAgentCanMessageUser(ctx context.Context, agent *store.Agent, userID string) (bool, error) {
-	if agent == nil || !agent.DeletedAt.IsZero() {
+	if agent == nil || !agent.DeletedAt.IsZero() || agent.ProjectID == "" || d.s.authzService == nil {
 		return false, nil
 	}
 	u, err := d.s.store.GetUser(ctx, userID)
@@ -1700,6 +1700,17 @@ func (d voiceProactiveDeps) CheckAgentCanMessageUser(ctx context.Context, agent 
 			return false, nil
 		}
 		return false, err
+	}
+	proj, err := d.s.store.GetProject(ctx, agent.ProjectID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	ownerIdent := NewAuthenticatedUser(u.ID, u.Email, u.DisplayName, u.Role, "")
+	if !d.s.authzService.CheckAccess(ctx, ownerIdent, projectResource(proj), ActionRead).Allowed {
+		return false, nil
 	}
 	return true, nil
 }

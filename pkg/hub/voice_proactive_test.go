@@ -1131,6 +1131,128 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 		"action":            "mark_seen",
 		"expected_revision": st3Row.Revision,
 	}, sameOriginHdrs).Code)
+
+	// 20. Project-read authorization enforcement:
+	//   (a) An agent in an unrelated project (where Alice has no membership) is
+	//       ineligible and refused even when Alice has enabled=true, project_scope="all".
+	//   (b) After removing Alice's role binding from an authorized project, that
+	//       project's agent is immediately ineligible and refused with 0 writes.
+	curPrefsAll, err := cs.VoiceProactive().GetPreferences(ctx, alice.ID)
+	require.NoError(t, err)
+	curPrefsAll.Enabled = true
+	curPrefsAll.ProjectScope = store.VoiceProactiveProjectScopeAll
+	curPrefsAll.AgentScope = store.VoiceProactiveAgentScopeAllInProjects
+	curPrefsAll.MutedAgentIDs = []string{}
+	_, err = cs.VoiceProactive().SavePreferences(ctx, curPrefsAll, curPrefsAll.Revision)
+	require.NoError(t, err)
+
+	projB := &store.Project{ID: uuid.NewString(), Name: "Project B", Slug: "project-b"}
+	require.NoError(t, s.CreateProject(ctx, projB))
+	agentB := &store.Agent{
+		ID:          uuid.NewString(),
+		Slug:        "agent-b",
+		Name:        "Agent B",
+		ProjectID:   projB.ID,
+		OwnerID:     uuid.NewString(),
+		MessageMode: store.MessageModeProject,
+	}
+	require.NoError(t, s.CreateAgent(ctx, agentB))
+	agentBTok, err := srv.GenerateAgentToken(agentB.ID, projB.ID, nil, AgentRoleFull, nil)
+	require.NoError(t, err)
+
+	unrelBeforeUpdates, err := cs.VoiceProactive().ListUpdates(ctx, alice.ID, store.VoiceProactiveUpdateListOptions{Cursor: 0, Limit: 200, IncludeArchived: true})
+	require.NoError(t, err)
+	unrelBeforeMsgsB, err := s.ListMessages(ctx, store.MessageFilter{ProjectID: projB.ID}, store.ListOptions{Limit: 200})
+	require.NoError(t, err)
+
+	unrelEligRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentB.ID+"/proactive-eligibility", agentBTok, map[string]any{
+		"recipient": "voice-delegate:" + alice.ID,
+		"category":  "blocker",
+	})
+	require.Equal(t, http.StatusOK, unrelEligRec.Code, unrelEligRec.Body.String())
+	var unrelElig map[string]any
+	require.NoError(t, json.Unmarshal(unrelEligRec.Body.Bytes(), &unrelElig))
+	require.Len(t, unrelElig, 1)
+	require.Equal(t, false, unrelElig["eligible"])
+
+	unrelSendRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentB.ID+"/outbound-message", agentBTok, OutboundMessageRequest{
+		Recipient: "voice-delegate:" + alice.ID,
+		Msg:       "Unrelated project proactive update",
+		Update: &hubvoice.ProactiveUpdateInput{
+			Kind:    "blocker",
+			State:   "open",
+			Summary: "Unrelated project proactive update",
+		},
+	})
+	require.Equal(t, http.StatusForbidden, unrelSendRec.Code, unrelSendRec.Body.String())
+
+	unrelAfterUpdates, err := cs.VoiceProactive().ListUpdates(ctx, alice.ID, store.VoiceProactiveUpdateListOptions{Cursor: 0, Limit: 200, IncludeArchived: true})
+	require.NoError(t, err)
+	unrelAfterMsgsB, err := s.ListMessages(ctx, store.MessageFilter{ProjectID: projB.ID}, store.ListOptions{Limit: 200})
+	require.NoError(t, err)
+	require.Equal(t, len(unrelBeforeUpdates), len(unrelAfterUpdates), "unrelated-project send must write 0 proactive updates")
+	require.Equal(t, len(unrelBeforeMsgsB.Items), len(unrelAfterMsgsB.Items), "unrelated-project send must write 0 messages")
+
+	// (b) Removed member: grant Alice membership on a new project C, verify
+	// eligible, remove the role binding, then verify ineligible and 403 with 0 writes.
+	projC := &store.Project{ID: uuid.NewString(), Name: "Project C", Slug: "project-c"}
+	require.NoError(t, s.CreateProject(ctx, projC))
+	aliceCBindingID := bindProjectRoleForDelegateTest(t, s, alice.ID, projC.ID, store.ProjectRoleMember)
+	agentC := &store.Agent{
+		ID:          uuid.NewString(),
+		Slug:        "agent-c",
+		Name:        "Agent C",
+		ProjectID:   projC.ID,
+		OwnerID:     alice.ID,
+		MessageMode: store.MessageModeProject,
+	}
+	require.NoError(t, s.CreateAgent(ctx, agentC))
+	agentCTok, err := srv.GenerateAgentToken(agentC.ID, projC.ID, nil, AgentRoleFull, nil)
+	require.NoError(t, err)
+
+	eligBeforeRemoveRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentC.ID+"/proactive-eligibility", agentCTok, map[string]any{
+		"recipient": "voice-delegate:" + alice.ID,
+		"category":  "blocker",
+	})
+	require.Equal(t, http.StatusOK, eligBeforeRemoveRec.Code, eligBeforeRemoveRec.Body.String())
+	var eligBeforeRemove map[string]any
+	require.NoError(t, json.Unmarshal(eligBeforeRemoveRec.Body.Bytes(), &eligBeforeRemove))
+	require.Equal(t, true, eligBeforeRemove["eligible"])
+
+	require.NoError(t, s.DeleteRoleBinding(ctx, aliceCBindingID))
+
+	remBeforeUpdates, err := cs.VoiceProactive().ListUpdates(ctx, alice.ID, store.VoiceProactiveUpdateListOptions{Cursor: 0, Limit: 200, IncludeArchived: true})
+	require.NoError(t, err)
+	remBeforeMsgsC, err := s.ListMessages(ctx, store.MessageFilter{ProjectID: projC.ID}, store.ListOptions{Limit: 200})
+	require.NoError(t, err)
+
+	eligAfterRemoveRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentC.ID+"/proactive-eligibility", agentCTok, map[string]any{
+		"recipient": "voice-delegate:" + alice.ID,
+		"category":  "blocker",
+	})
+	require.Equal(t, http.StatusOK, eligAfterRemoveRec.Code, eligAfterRemoveRec.Body.String())
+	var eligAfterRemove map[string]any
+	require.NoError(t, json.Unmarshal(eligAfterRemoveRec.Body.Bytes(), &eligAfterRemove))
+	require.Len(t, eligAfterRemove, 1)
+	require.Equal(t, false, eligAfterRemove["eligible"])
+
+	remSendRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+agentC.ID+"/outbound-message", agentCTok, OutboundMessageRequest{
+		Recipient: "voice-delegate:" + alice.ID,
+		Msg:       "Removed member proactive update",
+		Update: &hubvoice.ProactiveUpdateInput{
+			Kind:    "blocker",
+			State:   "open",
+			Summary: "Removed member proactive update",
+		},
+	})
+	require.Equal(t, http.StatusForbidden, remSendRec.Code, remSendRec.Body.String())
+
+	remAfterUpdates, err := cs.VoiceProactive().ListUpdates(ctx, alice.ID, store.VoiceProactiveUpdateListOptions{Cursor: 0, Limit: 200, IncludeArchived: true})
+	require.NoError(t, err)
+	remAfterMsgsC, err := s.ListMessages(ctx, store.MessageFilter{ProjectID: projC.ID}, store.ListOptions{Limit: 200})
+	require.NoError(t, err)
+	require.Equal(t, len(remBeforeUpdates), len(remAfterUpdates), "removed-member send must write 0 proactive updates")
+	require.Equal(t, len(remBeforeMsgsC.Items), len(remAfterMsgsC.Items), "removed-member send must write 0 messages")
 }
 
 type toctouRevokeProactiveDeps struct {
