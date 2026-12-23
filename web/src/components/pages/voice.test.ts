@@ -2035,6 +2035,36 @@ describe('<scion-page-voice>', () => {
       expect(getVoicePreferences().mode).toBe('push_to_talk');
     });
 
+    it('saves the new account choice when it is made while the old save is in flight', async () => {
+      const releases: Array<() => void> = [];
+      patchResponder = () =>
+        new Promise<Response>((r) => releases.push(() => r(new Response('{}', { status: 200 }))));
+      const { el } = await mountControls();
+      const pick = (v: string): void => {
+        const sel = el.shadowRoot!.querySelector<HTMLSelectElement>('[data-voice-mode-select]')!;
+        sel.value = v;
+        sel.dispatchEvent(new Event('change'));
+      };
+      pick('toggle_talk');
+      await vi.waitFor(() => expect(patchCalls).toHaveLength(1));
+      el.pageData = { user: { id: 'user-2' } } as unknown as ScionPageVoice['pageData'];
+      await el.updateComplete;
+      pick('hotword');
+      await vi.waitFor(() => expect(patchCalls).toHaveLength(2));
+      expect(patchCalls[1].url).toContain('/api/v1/users/user-2');
+      expect(patchCalls[1].body).toEqual({ preferences: { voiceMode: 'hotword' } });
+      // The old account's response lands late and must change nothing.
+      releases[0]();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(getVoicePreferences().mode).toBe('push_to_talk');
+      releases[1]();
+      await vi.waitFor(() => expect(getVoicePreferences().mode).toBe('hotword'));
+      await el.updateComplete;
+      expect(
+        el.shadowRoot!.querySelector('[data-voice-mode-select]')!.getAttribute('aria-busy')
+      ).toBe('false');
+    });
+
     it('explains a saved but unavailable mode without arming the microphone', async () => {
       setVoicePreferences({ mode: 'hotword' });
       const { el, audio } = await mountControls();

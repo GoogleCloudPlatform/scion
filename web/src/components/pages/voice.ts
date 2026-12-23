@@ -1394,6 +1394,7 @@ export class ScionPageVoice extends LitElement {
         // Abandon any mode save for the previous account; its result must not apply here.
         this.modeSaveEpoch++;
         this.modeQueued = null;
+        this.modeSaveRunning = false;
         this.modeSaving = false;
         this.modeError = null;
         this.modeLiveText = '';
@@ -1498,8 +1499,10 @@ export class ScionPageVoice extends LitElement {
         }
       }
     } finally {
-      this.modeSaveRunning = false;
+      // A run abandoned by an account switch must not touch state the new
+      // account's run owns (the switch already reset it).
       if (epoch === this.modeSaveEpoch) {
+        this.modeSaveRunning = false;
         this.modeSaving = false;
         // Show what is actually saved (reverts the selector after a failure).
         this.modeSelection = getVoicePreferences().mode;
