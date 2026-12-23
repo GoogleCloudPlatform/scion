@@ -50,6 +50,7 @@ import {
   type PlaybackClaimAction,
   type PlaybackCursor,
   type PresenceState,
+  type RenditionKind,
   type ServerVoiceMessage,
   type SessionCloseCode,
   type SessionErrorCode,
@@ -509,6 +510,7 @@ export class VoiceWSClient {
   private playRetryV1 = false;
   private diagV1 = false;
   private catchupRecapV1 = false;
+  private replyRendererV1 = false;
   private draft = false;
   private recall = false;
   private supportRef: string | null = null;
@@ -563,6 +565,11 @@ export class VoiceWSClient {
   /** True only when the Hub echoed the catchup_recap_v1 capability for this session. */
   get catchupRecapGranted(): boolean {
     return this.catchupRecapV1;
+  }
+
+  /** True only when the Hub echoed the reply_renderer_v1 capability for this session. */
+  get replyRendererNegotiated(): boolean {
+    return this.replyRendererV1;
   }
 
   /** True only when the Hub granted the draft capability for the current session. */
@@ -638,6 +645,8 @@ export class VoiceWSClient {
         ...(this.autoTurns ? { auto_turns: true } : {}),
         ...(this.playRetryV1 ? { play_retry_v1: true } : {}),
         ...(this.diagV1 ? { diag_v1: true } : {}),
+        ...(this.catchupRecapV1 ? { catchup_recap_v1: true } : {}),
+        ...(this.replyRendererV1 ? { reply_renderer_v1: true } : {}),
         ...(this.supportRef ? { support_ref: this.supportRef } : {}),
         ...(this.grantedCapabilities.length > 0
           ? { capabilities: [...this.grantedCapabilities] }
@@ -786,6 +795,7 @@ export class VoiceWSClient {
       this.draft = false;
       this.recall = false;
       this.playRetryV1 = false;
+      this.replyRendererV1 = false;
       this.diagV1 = false;
       this.supportRef = null;
       this.grantedCapabilities = [];
@@ -846,6 +856,7 @@ export class VoiceWSClient {
     this.activePlaybackId = null;
     this.activePlaybackGeneration = 0;
     this.playRetryV1 = false;
+    this.replyRendererV1 = false;
     this.diagV1 = false;
     this.supportRef = null;
     this.lastCloseReason = undefined;
@@ -931,13 +942,22 @@ export class VoiceWSClient {
     });
   }
 
-  sendCardAction(messageId: string, action: CardActionKind, attemptId?: string): boolean {
+  sendCardAction(
+    messageId: string,
+    action: CardActionKind,
+    attemptId?: string,
+    rendition?: RenditionKind
+  ): boolean {
     if (!this.isReady()) return false;
     const includeAttempt =
       action === 'selected' &&
       this.playRetryV1 &&
       typeof attemptId === 'string' &&
       attemptId.length > 0;
+    const includeRendition =
+      action === 'selected' &&
+      this.replyRendererV1 &&
+      (rendition === 'summary' || rendition === 'full');
     return this.sendRawControl({
       v: VOICE_PROTOCOL_VERSION,
       type: 'card.action',
@@ -945,6 +965,7 @@ export class VoiceWSClient {
       message_id: messageId,
       action,
       ...(includeAttempt ? { attempt_id: attemptId } : {}),
+      ...(includeRendition ? { rendition } : {}),
     });
   }
 
@@ -1141,6 +1162,8 @@ export class VoiceWSClient {
       this.playRetryV1 = msg.play_retry_v1 === true;
       this.diagV1 = msg.diag_v1 === true;
       this.catchupRecapV1 = msg.catchup_recap_v1 === true;
+      this.replyRendererV1 =
+        msg.reply_renderer_v1 === true || grantedCaps.includes('reply_renderer_v1');
       this.draft = msg.draft === true || grantedCaps.includes('draft');
       this.recall = msg.recall === true || grantedCaps.includes('recall');
       this.supportRef =
