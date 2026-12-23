@@ -171,3 +171,251 @@ func TestApplyExternalReplyStateChange_MarksBatchDismissedAndAdvancesLaterArriva
 	assert.False(t, s.replies["msg-3"].Dismissed)
 	s.mu.Unlock()
 }
+
+func TestDismissMidCardPlayAdvancesLaterArrival(t *testing.T) {
+	prov := newControllableSynthProvider()
+	sess, ep := newCardPlaySession(t, prov, true)
+	prov.setFailNext(2)
+	require.NoError(t, sess.DeliverDelayedReply(context.Background(), IncomingReply{
+		MessageID: "m_A", Sender: "a", Project: "p", Summary: "A", FrameCount: 2,
+	}))
+	sess.DrainOutboundOrdered()
+	prov.setFailNext(0)
+	for len(prov.entered) > 0 {
+		<-prov.entered
+	}
+
+	releaseA := prov.holdRef("m_A")
+	ok, err := sess.AdmitCardAction(CardActionMessage{
+		V: ProtocolVersion, Type: TypeCardAction, Epoch: ep, MessageID: "m_A", Action: CardActionSelected, AttemptID: "pa-1",
+	})
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		sess.RunPendingCardPlay(context.Background(), nil, nil)
+	}()
+	select {
+	case <-prov.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for m_A synthesis")
+	}
+
+	// Queue dismissed sibling m_B and non-dismissed later arrival m_C behind the manual play.
+	require.NoError(t, sess.DeliverDelayedReply(context.Background(), IncomingReply{
+		MessageID: "m_B", Sender: "b", Project: "p", Summary: "B", FrameCount: 2,
+	}))
+	require.NoError(t, sess.DeliverDelayedReply(context.Background(), IncomingReply{
+		MessageID: "m_C", Sender: "c", Project: "p", Summary: "C", FrameCount: 2,
+	}))
+	sess.DrainOutboundOrdered()
+
+	sess.ApplyExternalReplyStateChange(context.Background(), ExternalReplyStateChange{
+		Revision:            5,
+		Kind:                ReplyStateChangedBulkDismissed,
+		DismissedMessageIDs: []string{"m_A", "m_B"},
+	})
+	releaseA()
+	<-done
+
+	var started []string
+	for _, it := range sess.DrainOutboundOrdered() {
+		if m, ok := it.Message.(PlaybackStartMessage); ok && m.Kind == PlaybackKindReply {
+			started = append(started, m.MessageIDs...)
+		}
+	}
+	assert.Equal(t, []string{"m_C"}, started, "later arrival m_C must start once after mid-card-play dismiss unwinds; dismissed m_B must never start")
+}
+
+func TestDismissMidAutoSynthAdvancesLaterArrival(t *testing.T) {
+	prov := newControllableSynthProvider()
+	sess, _ := newCardPlaySession(t, prov, true)
+
+	releaseA := prov.holdRef("auto_A")
+	deliverDone := make(chan struct{})
+	go func() {
+		defer close(deliverDone)
+		_ = sess.DeliverDelayedReply(context.Background(), IncomingReply{
+			MessageID: "auto_A", Sender: "a", Project: "p", Summary: "Auto A", FrameCount: 2,
+		})
+	}()
+	select {
+	case <-prov.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for auto_A synthesis")
+	}
+
+	require.NoError(t, sess.DeliverDelayedReply(context.Background(), IncomingReply{
+		MessageID: "auto_C", Sender: "c", Project: "p", Summary: "Auto C", FrameCount: 2,
+	}))
+	sess.DrainOutboundOrdered()
+
+	sess.ApplyExternalReplyStateChange(context.Background(), ExternalReplyStateChange{
+		Revision:            6,
+		Kind:                ReplyStateChangedDismissed,
+		DismissedMessageIDs: []string{"auto_A"},
+	})
+	releaseA()
+	<-deliverDone
+
+	var started []string
+	for _, it := range sess.DrainOutboundOrdered() {
+		if m, ok := it.Message.(PlaybackStartMessage); ok && m.Kind == PlaybackKindReply {
+			started = append(started, m.MessageIDs...)
+		}
+	}
+	assert.Equal(t, []string{"auto_C"}, started, "later arrival auto_C must advance when in-flight auto-synth auto_A is dismissed")
+}
+
+func TestHandleSilence_AudioOnlyPreservesQueuedAndReleasesRecapClaim(t *testing.T) {
+	ctx := context.Background()
+	sim := NewSimProvider()
+	s := NewSession(sim, nil, SessionConfig{
+		SessionID:       "sess-audio-only",
+		FeedCorrelation: true,
+	})
+	_, err := s.HandleHello(ctx, SessionHelloMessage{
+		V:                     ProtocolVersion,
+		Type:                  TypeSessionHello,
+		ClientKind:            ClientKindWeb,
+		Audio:                 DefaultAudioFormat(),
+		RequestedCreditWindow: 8,
+	})
+	require.NoError(t, err)
+	_ = s.DrainOutboundOrdered()
+
+	released := false
+	s.mu.Lock()
+	s.activeRecapRelease = func() { released = true }
+	s.mu.Unlock()
+
+	require.NoError(t, s.DeliverDelayedReply(ctx, IncomingReply{
+		MessageID: "m1", Sender: "a", Project: "p", Summary: "One.", FrameCount: 4,
+	}))
+	require.NoError(t, s.DeliverDelayedReply(ctx, IncomingReply{
+		MessageID: "m2", Sender: "b", Project: "p", Summary: "Two.", FrameCount: 4,
+	}))
+	_ = s.DrainOutboundOrdered()
+
+	// audio_only stops active playback without marking queued m2 AwaitExplicitSelection.
+	require.NoError(t, s.HandleSilence(SessionSilenceMessage{
+		V:     ProtocolVersion,
+		Type:  TypeSessionSilence,
+		Epoch: s.Epoch(),
+		Scope: SilenceScopeAudioOnly,
+	}))
+	s.mu.Lock()
+	assert.Nil(t, s.activePlayback)
+	assert.False(t, s.replies["m2"].AwaitExplicitSelection, "audio_only silence must not hold unrelated queued replies")
+	s.mu.Unlock()
+
+	// all_pending releases recap claim.
+	require.NoError(t, s.HandleSilence(SessionSilenceMessage{
+		V:     ProtocolVersion,
+		Type:  TypeSessionSilence,
+		Epoch: s.Epoch(),
+		Scope: SilenceScopeAllPending,
+	}))
+	assert.True(t, released, "all_pending silence must release any held recap claim")
+}
+
+func TestApplyExternalReplyStateChange_CompletedStopsDuplicateAndSkipsSelfEchoReplay(t *testing.T) {
+	ctx := context.Background()
+	sim := NewSimProvider()
+	s := NewSession(sim, nil, SessionConfig{
+		SessionID:       "sess-completed-ext",
+		FeedCorrelation: true,
+	})
+	_, err := s.HandleHello(ctx, SessionHelloMessage{
+		V:                     ProtocolVersion,
+		Type:                  TypeSessionHello,
+		ClientKind:            ClientKindWeb,
+		Audio:                 DefaultAudioFormat(),
+		RequestedCreditWindow: 8,
+	})
+	require.NoError(t, err)
+	_ = s.DrainOutboundOrdered()
+
+	// 1. First read playing on this tab, completed externally on another tab -> stops duplicate playback.
+	require.NoError(t, s.DeliverDelayedReply(ctx, IncomingReply{
+		MessageID: "ext-1", Sender: "a", Project: "p", Summary: "First read.", FrameCount: 4,
+	}))
+	_ = s.DrainOutboundOrdered()
+
+	s.ApplyExternalReplyStateChange(ctx, ExternalReplyStateChange{
+		Revision:            11,
+		Kind:                ReplyStateChangedCompleted,
+		CompletedMessageIDs: []string{"ext-1"},
+	})
+	s.mu.Lock()
+	assert.Nil(t, s.activePlayback, "external completion must stop duplicate first-read playback")
+	assert.True(t, s.replies["ext-1"].Completed)
+	s.mu.Unlock()
+	_ = s.DrainOutboundOrdered()
+
+	// 2. Immediate replay of already-completed ext-1: async self-echo Completed event must NOT interrupt replay.
+	ok, err := s.AdmitCardAction(CardActionMessage{
+		V: ProtocolVersion, Type: TypeCardAction, Epoch: s.Epoch(), MessageID: "ext-1", Action: CardActionSelected,
+	})
+	require.NoError(t, err)
+	require.True(t, ok)
+	s.RunPendingCardPlay(ctx, nil, nil)
+	_ = s.DrainOutboundOrdered()
+
+	s.mu.Lock()
+	require.NotNil(t, s.activePlayback, "replay playback should be active")
+	s.mu.Unlock()
+
+	s.ApplyExternalReplyStateChange(ctx, ExternalReplyStateChange{
+		Revision:            12,
+		Kind:                ReplyStateChangedCompleted,
+		CompletedMessageIDs: []string{"ext-1"},
+	})
+	s.mu.Lock()
+	assert.NotNil(t, s.activePlayback, "self-echo Completed event must not interrupt an active replay")
+	s.mu.Unlock()
+}
+
+func TestApplyExternalReplyStateChange_ChunksOverMaxCursorIDs(t *testing.T) {
+	ctx := context.Background()
+	sim := NewSimProvider()
+	s := NewSession(sim, nil, SessionConfig{
+		SessionID:       "sess-chunk",
+		FeedCorrelation: true,
+	})
+	_, err := s.HandleHello(ctx, SessionHelloMessage{
+		V:                     ProtocolVersion,
+		Type:                  TypeSessionHello,
+		ClientKind:            ClientKindWeb,
+		Audio:                 DefaultAudioFormat(),
+		RequestedCreditWindow: 8,
+	})
+	require.NoError(t, err)
+	_ = s.DrainOutboundOrdered()
+
+	ids := make([]string, 300)
+	for i := range ids {
+		ids[i] = "msg-" + time.Duration(i).String()
+	}
+	s.ApplyExternalReplyStateChange(ctx, ExternalReplyStateChange{
+		Revision:                50,
+		Kind:                    ReplyStateChangedPlayedCleared,
+		ClearedPlayedMessageIDs: ids,
+	})
+
+	var chunks []ReplyStateChangedMessage
+	var total int
+	for _, it := range s.DrainOutboundOrdered() {
+		if m, ok := it.Message.(ReplyStateChangedMessage); ok {
+			require.NoError(t, m.Validate())
+			chunks = append(chunks, m)
+			total += len(m.ClearedPlayedMessageIDs)
+		}
+	}
+	require.Len(t, chunks, 2)
+	assert.Equal(t, MaxCursorIDs, len(chunks[0].ClearedPlayedMessageIDs))
+	assert.Equal(t, 300-MaxCursorIDs, len(chunks[1].ClearedPlayedMessageIDs))
+	assert.Equal(t, 300, total)
+}

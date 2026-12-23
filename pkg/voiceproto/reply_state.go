@@ -124,6 +124,7 @@ func (s *Session) ApplyExternalReplyStateChangeLocked(ctx context.Context, ev Ex
 		}
 		if s.activeCardPlay != nil && s.activeCardPlay.MessageID == mid {
 			s.cancelInFlightSynthLocked()
+			s.advanceAfterCardPlayCancel = true
 			cancelledActive = true
 		}
 		if s.activeSynthID != 0 && s.activeSynthRefID == mid {
@@ -162,21 +163,29 @@ func (s *Session) ApplyExternalReplyStateChangeLocked(ctx context.Context, ev Ex
 		}
 	}
 
-	// 2. Mark externally completed replies Completed and stop duplicate playback.
+	// 2. Mark externally completed replies Completed and stop duplicate first-read playback.
+	// If this session already recorded the reply as Completed, skip cancelling active
+	// playback or card play so an async self-echo does not interrupt an immediate replay.
 	for _, mid := range ev.CompletedMessageIDs {
 		if mid == "" {
 			continue
 		}
+		wasAlreadyCompleted := false
 		if rec, ok := s.replies[mid]; ok {
+			wasAlreadyCompleted = rec.Completed
 			rec.Completed = true
 			rec.PlaybackState = CardPlaybackCompleted
 		}
 		s.removePendingLocked(mid)
+		if wasAlreadyCompleted {
+			continue
+		}
 		if s.pendingCardPlay != nil && s.pendingCardPlay.MessageID == mid {
 			s.dropPendingCardPlayLocked("superseded")
 		}
 		if s.activeCardPlay != nil && s.activeCardPlay.MessageID == mid {
 			s.cancelInFlightSynthLocked()
+			s.advanceAfterCardPlayCancel = true
 			cancelledActive = true
 		}
 		if s.activeSynthID != 0 && s.activeSynthRefID == mid {
@@ -200,23 +209,65 @@ func (s *Session) ApplyExternalReplyStateChangeLocked(ctx context.Context, ev Ex
 
 	s.pruneRetainedRepliesLocked()
 
-	// 3. Emit reply.state_changed to the connected client.
+	// 3. Emit reply.state_changed to the connected client, chunking slices to
+	//    MaxCursorIDs so large batches are never rejected by envelope validation.
 	if s.connected && s.reconciled && s.epoch > 0 {
+		s.emitReplyStateChangedChunkedLocked(ev)
+	}
+
+	// 4. If an active dismissed/completed synthesis or playback was cancelled
+	//    and a non-dismissed later arrival is eligible, advance the queue now.
+	//    When activeCardPlay is unwinding, runCardPlay's defer performs the advance.
+	if cancelledActive && ctx != nil && s.activeCardPlay == nil {
+		s.maybeStartNextPendingReplyLocked(ctx)
+	}
+}
+
+func (s *Session) emitReplyStateChangedChunkedLocked(ev ExternalReplyStateChange) {
+	dismissed := ev.DismissedMessageIDs
+	completed := ev.CompletedMessageIDs
+	cleared := ev.ClearedPlayedMessageIDs
+
+	if len(dismissed) <= MaxCursorIDs && len(completed) <= MaxCursorIDs && len(cleared) <= MaxCursorIDs {
 		_ = s.emitMessageLocked(ReplyStateChangedMessage{
 			V:                       ProtocolVersion,
 			Type:                    TypeReplyStateChanged,
 			Epoch:                   s.epoch,
 			Revision:                ev.Revision,
 			Kind:                    ev.Kind,
-			DismissedMessageIDs:     slices.Clone(ev.DismissedMessageIDs),
-			CompletedMessageIDs:     slices.Clone(ev.CompletedMessageIDs),
-			ClearedPlayedMessageIDs: slices.Clone(ev.ClearedPlayedMessageIDs),
+			DismissedMessageIDs:     slices.Clone(dismissed),
+			CompletedMessageIDs:     slices.Clone(completed),
+			ClearedPlayedMessageIDs: slices.Clone(cleared),
 		})
+		return
 	}
 
-	// 4. If an active dismissed/completed synthesis or playback was cancelled
-	//    and a non-dismissed later arrival is eligible, advance the queue now.
-	if cancelledActive && ctx != nil {
-		s.maybeStartNextPendingReplyLocked(ctx)
+	for len(dismissed) > 0 || len(completed) > 0 || len(cleared) > 0 {
+		var dChunk, cChunk, clChunk []string
+		if len(dismissed) > 0 {
+			n := min(len(dismissed), MaxCursorIDs)
+			dChunk = slices.Clone(dismissed[:n])
+			dismissed = dismissed[n:]
+		}
+		if len(completed) > 0 {
+			n := min(len(completed), MaxCursorIDs)
+			cChunk = slices.Clone(completed[:n])
+			completed = completed[n:]
+		}
+		if len(cleared) > 0 {
+			n := min(len(cleared), MaxCursorIDs)
+			clChunk = slices.Clone(cleared[:n])
+			cleared = cleared[n:]
+		}
+		_ = s.emitMessageLocked(ReplyStateChangedMessage{
+			V:                       ProtocolVersion,
+			Type:                    TypeReplyStateChanged,
+			Epoch:                   s.epoch,
+			Revision:                ev.Revision,
+			Kind:                    ev.Kind,
+			DismissedMessageIDs:     dChunk,
+			CompletedMessageIDs:     cChunk,
+			ClearedPlayedMessageIDs: clChunk,
+		})
 	}
 }

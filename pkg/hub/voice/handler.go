@@ -583,7 +583,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			if replyID, _, ok := rec.ReplyMeta(ack.MessageID); ok && replyID != "" {
 				if err := h.deps.AckPendingReply(connCtx, snap, replyID, "acknowledged", string(ack.Action)); err == nil {
 					ackOutcome = ReplyAckOutcomeOK
-				} else {
+				} else if !errors.Is(err, store.ErrNotFound) {
 					_ = writeRecoverableError(rec, voiceproto.SessionErrorMessage{
 						V:           voiceproto.ProtocolVersion,
 						Type:        voiceproto.TypeSessionError,
@@ -1423,6 +1423,10 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				if !ok {
 					replyStateCh = nil
 					continue
+				}
+				if res := h.deps.RecheckStanding(connCtx, rec.CurrentAuthSnapshot()); res != StandingAllowed {
+					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
+					return
 				}
 				rec.Session.ApplyExternalReplyStateChange(connCtx, voiceproto.ExternalReplyStateChange{
 					Revision:                stateEvt.Revision,

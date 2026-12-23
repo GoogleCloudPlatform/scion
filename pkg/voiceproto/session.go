@@ -385,18 +385,19 @@ type Session struct {
 	// runningRequestID/runningUtteranceID identify the turn the serial runner
 	// is executing so its stage errors can carry the utterance on negotiated
 	// sessions.
-	runningRequestID     string
-	runningUtteranceID   string
-	inFlightCancel       context.CancelFunc
-	nextSynthID          uint64
-	activeSynthID        uint64
-	activeSynthMessageID string
-	activeSynthRefID     string
-	inFlightSynthCancel  context.CancelFunc
-	nextStreamID         uint32
-	nextPlaybackID       uint64
-	nextArrivalSeq       uint64
-	nextCaptionSeq       uint64
+	runningRequestID           string
+	runningUtteranceID         string
+	inFlightCancel             context.CancelFunc
+	nextSynthID                uint64
+	activeSynthID              uint64
+	activeSynthMessageID       string
+	activeSynthRefID           string
+	advanceAfterCardPlayCancel bool
+	inFlightSynthCancel        context.CancelFunc
+	nextStreamID               uint32
+	nextPlaybackID             uint64
+	nextArrivalSeq             uint64
+	nextCaptionSeq             uint64
 
 	// Transport state.
 	connected  bool
