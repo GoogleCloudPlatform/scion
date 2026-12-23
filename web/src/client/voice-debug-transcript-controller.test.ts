@@ -451,4 +451,229 @@ describe('VoiceDebugTranscriptController', () => {
     expect(tabB.getState().stopUnconfirmed).toBe(false);
     expect(tabB.canReportPlaybackStatus()).toBe(true);
   });
+
+  describe('page-lifecycle & stop-fencing transition matrix', () => {
+    interface MatrixCase {
+      readonly name: string;
+      readonly initialStatusOutcome:
+        | 'pending_active'
+        | 'pending_inactive'
+        | 'failed_then_active'
+        | 'failed_then_inactive'
+        | 'resolved_active'
+        | 'resolved_inactive';
+      readonly triggerPendingStart?: 'succeed' | 'fail';
+      readonly stopOutcome?: 'succeed' | 'fail';
+      readonly returnToPage: boolean;
+      readonly expectStopRequested: boolean;
+      readonly expectCanReport: boolean;
+      readonly expectStopUnconfirmed: boolean;
+      readonly expectLifecycle: string;
+    }
+
+    const cases: readonly MatrixCase[] = [
+      {
+        name: 'unmount before initial /status resolves (Hub active) -> requests /stop and holds fence',
+        initialStatusOutcome: 'pending_active',
+        stopOutcome: 'succeed',
+        returnToPage: false,
+        expectStopRequested: true,
+        expectCanReport: false,
+        expectStopUnconfirmed: false,
+        expectLifecycle: 'stop_confirmed',
+      },
+      {
+        name: 'unmount before initial /status resolves (Hub active, /stop fails) -> persists stopUnconfirmed on return',
+        initialStatusOutcome: 'pending_active',
+        stopOutcome: 'fail',
+        returnToPage: true,
+        expectStopRequested: true,
+        expectCanReport: false,
+        expectStopUnconfirmed: true,
+        expectLifecycle: 'stop_unconfirmed',
+      },
+      {
+        name: 'unmount before initial /status resolves (Hub inactive) -> no spurious /stop',
+        initialStatusOutcome: 'pending_inactive',
+        returnToPage: false,
+        expectStopRequested: false,
+        expectCanReport: false,
+        expectStopUnconfirmed: false,
+        expectLifecycle: 'inactive',
+      },
+      {
+        name: 'unmount while /status fails, then return and /status returns active -> requests /stop and never silently resumes',
+        initialStatusOutcome: 'failed_then_active',
+        stopOutcome: 'succeed',
+        returnToPage: true,
+        expectStopRequested: true,
+        expectCanReport: false,
+        expectStopUnconfirmed: false,
+        expectLifecycle: 'stop_confirmed',
+      },
+      {
+        name: 'unmount while /status fails, return and /status returns active + /stop fails -> stopUnconfirmed persists',
+        initialStatusOutcome: 'failed_then_active',
+        stopOutcome: 'fail',
+        returnToPage: true,
+        expectStopRequested: true,
+        expectCanReport: false,
+        expectStopUnconfirmed: true,
+        expectLifecycle: 'stop_unconfirmed',
+      },
+      {
+        name: 'unmount while /status fails, then return and /status returns inactive -> cleanly inactive',
+        initialStatusOutcome: 'failed_then_inactive',
+        returnToPage: true,
+        expectStopRequested: false,
+        expectCanReport: false,
+        expectStopUnconfirmed: false,
+        expectLifecycle: 'inactive',
+      },
+      {
+        name: 'mounted with active status, unmount with failing /stop, then return -> stopUnconfirmed persists',
+        initialStatusOutcome: 'resolved_active',
+        stopOutcome: 'fail',
+        returnToPage: true,
+        expectStopRequested: true,
+        expectCanReport: false,
+        expectStopUnconfirmed: true,
+        expectLifecycle: 'stop_unconfirmed',
+      },
+      {
+        name: 'unmount during pending /start (succeeds) -> requests /stop immediately',
+        initialStatusOutcome: 'resolved_inactive',
+        triggerPendingStart: 'succeed',
+        stopOutcome: 'succeed',
+        returnToPage: false,
+        expectStopRequested: true,
+        expectCanReport: false,
+        expectStopUnconfirmed: false,
+        expectLifecycle: 'stop_confirmed',
+      },
+      {
+        name: 'unmount during pending /start (fails) -> no spurious /stop',
+        initialStatusOutcome: 'resolved_inactive',
+        triggerPendingStart: 'fail',
+        returnToPage: false,
+        expectStopRequested: false,
+        expectCanReport: false,
+        expectStopUnconfirmed: false,
+        expectLifecycle: 'inactive',
+      },
+      {
+        name: 'unmount during pending /start (succeeds) + /stop fails -> stopUnconfirmed persists on return',
+        initialStatusOutcome: 'resolved_inactive',
+        triggerPendingStart: 'succeed',
+        stopOutcome: 'fail',
+        returnToPage: true,
+        expectStopRequested: true,
+        expectCanReport: false,
+        expectStopUnconfirmed: true,
+        expectLifecycle: 'stop_unconfirmed',
+      },
+    ];
+
+    for (const tc of cases) {
+      it(tc.name, async () => {
+        const { ctrl } = createController();
+        const inactiveResp = () =>
+          new Response(JSON.stringify({ active: false, log_session_id: null, entry_count: 0 }), {
+            status: 200,
+          });
+        const activeResp = () => new Response(JSON.stringify(makeActiveStatus()), { status: 200 });
+        const stopResp = () =>
+          tc.stopOutcome === 'fail'
+            ? new Response('unavailable', { status: 503 })
+            : new Response(
+                JSON.stringify(
+                  makeActiveStatus({
+                    active: false,
+                    stopped_at: '2026-12-23T05:02:00Z',
+                    stop_reason: 'user_stopped',
+                  })
+                ),
+                { status: 200 }
+              );
+
+        let resolveInitialStatus: ((res: Response) => void) | null = null;
+        if (
+          tc.initialStatusOutcome === 'pending_active' ||
+          tc.initialStatusOutcome === 'pending_inactive'
+        ) {
+          fetchMock.mockReturnValueOnce(new Promise<Response>((r) => (resolveInitialStatus = r)));
+          ctrl.onVoicePageMounted();
+          ctrl.onVoicePageUnmounted();
+          if (tc.initialStatusOutcome === 'pending_active') {
+            fetchMock.mockResolvedValueOnce(stopResp());
+          }
+          resolveInitialStatus!(
+            tc.initialStatusOutcome === 'pending_active' ? activeResp() : inactiveResp()
+          );
+          await vi.waitFor(() => expect(ctrl.getState().loadingStatus).toBe(false));
+        } else if (
+          tc.initialStatusOutcome === 'failed_then_active' ||
+          tc.initialStatusOutcome === 'failed_then_inactive'
+        ) {
+          fetchMock.mockRejectedValueOnce(new Error('network_down'));
+          ctrl.onVoicePageMounted();
+          ctrl.onVoicePageUnmounted();
+          await vi.waitFor(() => expect(ctrl.getState().loadingStatus).toBe(false));
+        } else {
+          fetchMock.mockResolvedValueOnce(
+            tc.initialStatusOutcome === 'resolved_active' ? activeResp() : inactiveResp()
+          );
+          ctrl.onVoicePageMounted();
+          await vi.waitFor(() => expect(ctrl.getState().statusLoaded).toBe(true));
+
+          if (tc.triggerPendingStart) {
+            let resolveStart!: (res: Response) => void;
+            fetchMock.mockReturnValueOnce(new Promise<Response>((r) => (resolveStart = r)));
+            const startPromise = ctrl.startLog();
+            ctrl.onVoicePageUnmounted();
+            if (tc.triggerPendingStart === 'succeed') {
+              fetchMock.mockResolvedValueOnce(stopResp());
+              resolveStart(activeResp());
+            } else {
+              resolveStart(new Response('encryption_unconfigured', { status: 503 }));
+            }
+            await startPromise;
+          } else {
+            fetchMock.mockResolvedValueOnce(stopResp());
+            ctrl.onVoicePageUnmounted();
+          }
+        }
+
+        if (tc.returnToPage) {
+          if (tc.initialStatusOutcome === 'failed_then_active') {
+            fetchMock.mockResolvedValueOnce(activeResp()).mockResolvedValueOnce(stopResp());
+          } else if (tc.initialStatusOutcome === 'failed_then_inactive') {
+            fetchMock.mockResolvedValueOnce(inactiveResp());
+          } else {
+            fetchMock.mockResolvedValueOnce(activeResp());
+          }
+          ctrl.onVoicePageMounted();
+        }
+
+        await vi.waitFor(() => {
+          const s = ctrl.getState();
+          expect(s.loadingStatus).toBe(false);
+          expect(s.stopping).toBe(false);
+          expect(s.lifecycle).toBe(tc.expectLifecycle);
+        });
+
+        const stopCalls = fetchMock.mock.calls.filter((call) =>
+          String(call[0]).includes('/api/v1/voice/debug-transcripts/stop')
+        );
+        expect(stopCalls.length > 0).toBe(tc.expectStopRequested);
+        expect(ctrl.canReportPlaybackStatus()).toBe(tc.expectCanReport);
+        expect(ctrl.getState().stopUnconfirmed).toBe(tc.expectStopUnconfirmed);
+        // Derived invariant: localReportingStopped is always lifecycle !== 'active'
+        expect(ctrl.getState().localReportingStopped).toBe(ctrl.getState().lifecycle !== 'active');
+        expect(ctrl.getState().hubStopConfirmed).toBe(
+          ctrl.getState().lifecycle === 'stop_confirmed'
+        );
+      });
+    }
+  });
 });

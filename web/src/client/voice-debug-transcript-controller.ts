@@ -21,14 +21,20 @@
  * - Volatile JS memory only: ZERO writes to localStorage, sessionStorage,
  *   IndexedDB, Cache API, or Service Workers.
  * - Default OFF on fresh load; active state is always Hub-authoritative.
+ * - Single explicit lifecycle state enum (`VoiceDebugLifecyclePhase`) + single
+ *   reconciliation choke point (`reconcileLifecycleState`) so UI booleans
+ *   (`localReportingStopped`, `hubStopConfirmed`, `stopUnconfirmed`,
+ *   `offPageFenced`) and `canReportPlaybackStatus()` are derived without
+ *   impossible flag combinations.
  * - Subscribes to `ACCOUNT_TEARDOWN_EVENT` and `VoiceController` lifecycle so
  *   account changes / sign-out / teardown immediately wipe all entries and views.
  * - Cross-tab `BroadcastChannel` sends metadata-only signals (`cleared` /
  *   `status_changed`) — NEVER transcript text.
  * - All API calls pass `cache: 'no-store'`.
  * - Leaving `/voice` immediately halts local playback reporting, fences
- *   subsequent off-page turns, and requests server Stop without touching the
- *   global microphone or ending the voice session.
+ *   subsequent off-page turns, and requests server Stop (including when
+ *   `/status` or `/start` is still in flight) without touching the global
+ *   microphone or ending the voice session.
  */
 
 import { apiFetch, extractApiError } from './api.js';
@@ -37,6 +43,7 @@ import {
   DEFAULT_VOICE_DEBUG_STATUS,
   EXPORT_NON_EXPIRY_NOTICE,
   type VoiceDebugClearedReason,
+  type VoiceDebugLifecyclePhase,
   type VoiceDebugTranscriptControllerState,
   type VoiceDebugTranscriptDeleteResponse,
   type VoiceDebugTranscriptEntriesResponse,
@@ -92,6 +99,11 @@ export class VoiceDebugTranscriptController {
   private readonly listeners = new Set<VoiceDebugTranscriptListener>();
   private readonly channel: BroadcastChannel | null;
 
+  /** Single authoritative lifecycle phase for capture & stop fencing. */
+  private lifecycle: VoiceDebugLifecyclePhase = 'inactive';
+  /** Whether the initiating `/voice` page is currently mounted. */
+  private pageMounted = true;
+
   private status: VoiceDebugTranscriptStatus = { ...DEFAULT_VOICE_DEBUG_STATUS };
   private statusLoaded = false;
   private entries: readonly VoiceDebugTranscriptEntry[] = [];
@@ -101,13 +113,6 @@ export class VoiceDebugTranscriptController {
   private loadingEntries = false;
   private deleting = false;
   private exporting = false;
-  private localReportingStopped = false;
-  private localStopRequested = false;
-  private hubStopConfirmed = false;
-  private stopUnconfirmed = false;
-  private offPageFenced = false;
-  private pageMounted = true;
-  private stopAfterStart = false;
   private error: string | null = null;
   private clearedReason: VoiceDebugClearedReason = null;
 
@@ -128,15 +133,21 @@ export class VoiceDebugTranscriptController {
       return;
     }
     if (data.type === 'status_changed') {
-      if (!data.active) {
-        this.localReportingStopped = true;
-      } else if (!data.stopUnconfirmed) {
-        this.localStopRequested = false;
-        this.localReportingStopped = false;
-        this.hubStopConfirmed = false;
-        this.clearedReason = null;
+      if (!this.pageMounted && data.active) {
+        // Ignore another tab starting a log while /voice is unmounted in this tab;
+        // returning to /voice reconciles via onVoicePageMounted().
+        return;
       }
-      this.stopUnconfirmed = Boolean(data.stopUnconfirmed);
+      if (!data.active) {
+        this.lifecycle = data.stoppedAt ? 'stop_confirmed' : 'inactive';
+      } else if (data.stopUnconfirmed) {
+        this.lifecycle = 'stop_unconfirmed';
+      } else {
+        this.clearedReason = null;
+        if (this.lifecycle === 'inactive' || this.lifecycle === 'stop_confirmed') {
+          this.lifecycle = 'active';
+        }
+      }
       this.notify();
       void this.fetchStatus();
     }
@@ -154,7 +165,17 @@ export class VoiceDebugTranscriptController {
   }
 
   getState(): VoiceDebugTranscriptControllerState {
+    const localReportingStopped = this.lifecycle !== 'active';
+    const hubStopConfirmed = this.lifecycle === 'stop_confirmed';
+    const stopUnconfirmed = this.lifecycle === 'stop_unconfirmed';
+    const offPageFenced =
+      !this.pageMounted ||
+      this.lifecycle === 'unmount_pending_stop' ||
+      this.lifecycle === 'stopping';
+
     return {
+      lifecycle: this.lifecycle,
+      pageMounted: this.pageMounted,
       status: this.status,
       statusLoaded: this.statusLoaded,
       entries: this.entries,
@@ -164,10 +185,10 @@ export class VoiceDebugTranscriptController {
       loadingEntries: this.loadingEntries,
       deleting: this.deleting,
       exporting: this.exporting,
-      localReportingStopped: this.localReportingStopped,
-      hubStopConfirmed: this.hubStopConfirmed,
-      stopUnconfirmed: this.stopUnconfirmed,
-      offPageFenced: this.offPageFenced,
+      localReportingStopped,
+      hubStopConfirmed,
+      stopUnconfirmed,
+      offPageFenced,
       error: this.error,
       clearedReason: this.clearedReason,
     };
@@ -182,13 +203,14 @@ export class VoiceDebugTranscriptController {
   }
 
   /**
-   * Returns true only when local browser playback-status reporting is permitted:
-   * Hub-authoritative lease is active, local reporting has not been halted,
-   * off-page fencing is not engaged, and capture_expires_at has not passed.
+   * Browser-side playback-status reporting fence hook (whose WS
+   * `debug.playback.status` sender wires in Slice 2 / integration).
+   *
+   * Returns true strictly when `/voice` is mounted, lifecycle is `'active'`,
+   * Hub status is active, and `capture_expires_at` has not passed.
    */
   canReportPlaybackStatus(): boolean {
-    if (!this.status.active) return false;
-    if (this.localReportingStopped || this.offPageFenced || this.stopUnconfirmed) return false;
+    if (!this.pageMounted || this.lifecycle !== 'active' || !this.status.active) return false;
     if (this.status.capture_expires_at) {
       const cutoff = Date.parse(this.status.capture_expires_at);
       if (Number.isFinite(cutoff) && this.now() >= cutoff) {
@@ -213,40 +235,46 @@ export class VoiceDebugTranscriptController {
   }
 
   /**
-   * Called when returning to `/voice`: clears off-page fencing for future
-   * user-initiated starts and reconciles Hub-authoritative status without ever
-   * auto-restarting capture.
+   * Called when mounting or returning to `/voice`.
+   * Never clears an in-flight, pending-unmount, or unconfirmed stop fence, and
+   * never auto-restarts logging.
    */
   onVoicePageMounted(): void {
     this.pageMounted = true;
-    this.offPageFenced = false;
+    this.notify();
     void this.fetchStatus();
   }
 
   /**
    * Called when navigating away from `/voice` (unmount).
    * Immediately halts local playback reporting, fences subsequent off-page
-   * turns (including in-flight turns), and requests server Stop without
+   * turns (including in-flight turns), and requests server Stop — or records
+   * `unmount_pending_stop` when `/status` or `/start` is still unresolved so
+   * the choke point stops as soon as active state is discovered — without
    * changing the global microphone or ending the voice session.
    */
   onVoicePageUnmounted(): void {
     this.pageMounted = false;
-    const wasActive = this.status.active || this.stopUnconfirmed;
-    this.localReportingStopped = true;
-    this.offPageFenced = true;
-    if (this.starting) {
-      this.stopAfterStart = true;
-      this.localStopRequested = true;
+
+    if (
+      this.status.active ||
+      this.lifecycle === 'active' ||
+      this.lifecycle === 'stopping' ||
+      this.lifecycle === 'stop_unconfirmed'
+    ) {
+      this.lifecycle = 'stopping';
+      this.notify();
+      void this.stopLog();
+      return;
+    }
+
+    if (this.starting || !this.statusLoaded || this.loadingStatus) {
+      this.lifecycle = 'unmount_pending_stop';
       this.notify();
       return;
     }
-    if (!wasActive) {
-      this.notify();
-      return;
-    }
-    this.localStopRequested = true;
+
     this.notify();
-    void this.stopLog();
   }
 
   /** Immediately wipes all volatile transcript state on sign-out / account change. */
@@ -265,6 +293,7 @@ export class VoiceDebugTranscriptController {
     const seq = ++this.requestSeq;
     this.loadingStatus = true;
     this.notify();
+    let triggerStop = false;
     try {
       const res = await apiFetch(`${BASE_PATH}/status`, {
         method: 'GET',
@@ -281,17 +310,20 @@ export class VoiceDebugTranscriptController {
         return null;
       }
       const next = (await res.json()) as VoiceDebugTranscriptStatus;
-      this.applyHubStatus(next);
+      triggerStop = this.reconcileLifecycleState(next);
       return next;
     } catch {
       if (seq !== this.requestSeq) return null;
-      // Preserve existing authoritative state (especially persistent stopUnconfirmed)
-      // when offline; do not fabricate or dismiss warnings.
+      // Preserve existing authoritative state (especially stop_unconfirmed and
+      // unmount_pending_stop) when offline; never fabricate or dismiss warnings.
       return null;
     } finally {
       if (seq === this.requestSeq) {
         this.loadingStatus = false;
         this.notify();
+      }
+      if (triggerStop) {
+        void this.stopLog();
       }
     }
   }
@@ -299,11 +331,14 @@ export class VoiceDebugTranscriptController {
   async startLog(): Promise<boolean> {
     if (this.starting) return false;
     this.starting = true;
-    this.stopAfterStart = false;
     this.error = null;
     this.clearedReason = null;
+    // Explicit user opt-in while mounted starts a fresh capture intent.
+    if (this.pageMounted && this.lifecycle !== 'unmount_pending_stop') {
+      this.lifecycle = 'inactive';
+    }
     this.notify();
-    let shouldTriggerStopAfterStart = false;
+    let triggerStop = false;
     try {
       const res = await apiFetch(`${BASE_PATH}/start`, {
         method: 'POST',
@@ -313,8 +348,9 @@ export class VoiceDebugTranscriptController {
         body: JSON.stringify({}),
       });
       if (!res.ok) {
-        this.stopAfterStart = false;
-        this.localStopRequested = false;
+        if (this.lifecycle === 'unmount_pending_stop') {
+          this.lifecycle = 'inactive';
+        }
         const fallback =
           res.status === 503
             ? 'Could not start transcript log: server storage encryption is unavailable.'
@@ -323,48 +359,26 @@ export class VoiceDebugTranscriptController {
         return false;
       }
       const next = (await res.json()) as VoiceDebugTranscriptStatus;
-      shouldTriggerStopAfterStart = this.stopAfterStart || !this.pageMounted;
-      this.stopAfterStart = false;
-      if (shouldTriggerStopAfterStart) {
-        this.localReportingStopped = true;
-        this.offPageFenced = true;
-        this.localStopRequested = true;
-        this.hubStopConfirmed = false;
-        this.applyHubStatus(next);
-        this.broadcast({
-          type: 'status_changed',
-          active: next.active,
-          logSessionId: next.log_session_id,
-          stoppedAt: next.stopped_at,
-          stopUnconfirmed: this.stopUnconfirmed,
-          senderId: this.senderId,
-        });
-        return false;
-      }
-      this.localReportingStopped = false;
-      this.localStopRequested = false;
-      this.hubStopConfirmed = false;
-      this.stopUnconfirmed = false;
-      this.offPageFenced = false;
-      this.applyHubStatus(next);
+      triggerStop = this.reconcileLifecycleState(next);
       this.broadcast({
         type: 'status_changed',
         active: next.active,
         logSessionId: next.log_session_id,
         stoppedAt: next.stopped_at,
-        stopUnconfirmed: false,
+        stopUnconfirmed: this.lifecycle === 'stop_unconfirmed',
         senderId: this.senderId,
       });
-      return true;
+      return !triggerStop && this.lifecycle === 'active';
     } catch {
-      this.stopAfterStart = false;
-      this.localStopRequested = false;
+      if (this.lifecycle === 'unmount_pending_stop') {
+        this.lifecycle = 'inactive';
+      }
       this.error = 'Connection failed. Could not start transcript log. Try again.';
       return false;
     } finally {
       this.starting = false;
       this.notify();
-      if (shouldTriggerStopAfterStart) {
+      if (triggerStop) {
         void this.stopLog();
       }
     }
@@ -372,9 +386,11 @@ export class VoiceDebugTranscriptController {
 
   async stopLog(): Promise<boolean> {
     // Immediately halt local browser playback-status reporting before network round-trip.
-    this.localReportingStopped = true;
-    this.localStopRequested = true;
-    if (this.stopping) return false;
+    this.lifecycle = 'stopping';
+    if (this.stopping) {
+      this.notify();
+      return false;
+    }
     this.stopping = true;
     this.error = null;
     this.notify();
@@ -387,8 +403,7 @@ export class VoiceDebugTranscriptController {
         body: JSON.stringify({}),
       });
       if (!res.ok) {
-        this.stopUnconfirmed = true;
-        this.hubStopConfirmed = false;
+        this.lifecycle = 'stop_unconfirmed';
         this.error = await extractApiError(
           res,
           'Local reporting stopped, but server stop is not yet confirmed.'
@@ -404,10 +419,8 @@ export class VoiceDebugTranscriptController {
         return false;
       }
       const next = (await res.json()) as VoiceDebugTranscriptStatus;
-      this.localStopRequested = false;
-      this.stopUnconfirmed = false;
-      this.hubStopConfirmed = true;
-      this.applyHubStatus(next);
+      this.lifecycle = 'stop_confirmed';
+      this.reconcileLifecycleState(next);
       this.broadcast({
         type: 'status_changed',
         active: false,
@@ -418,8 +431,7 @@ export class VoiceDebugTranscriptController {
       });
       return true;
     } catch {
-      this.stopUnconfirmed = true;
-      this.hubStopConfirmed = false;
+      this.lifecycle = 'stop_unconfirmed';
       this.error = 'Local reporting stopped, but server stop is not yet confirmed.';
       this.broadcast({
         type: 'status_changed',
@@ -650,7 +662,13 @@ export class VoiceDebugTranscriptController {
     this.listeners.clear();
   }
 
-  private applyHubStatus(next: VoiceDebugTranscriptStatus): void {
+  /**
+   * Single structural choke point reconciling Hub-authoritative status against
+   * page presence and the explicit lifecycle phase.
+   *
+   * Returns `true` when the caller must immediately invoke `stopLog()`.
+   */
+  private reconcileLifecycleState(next: VoiceDebugTranscriptStatus): boolean {
     // Reconnect/reconciliation must never extend capture_expires_at or expires_at
     // for the same log_session_id.
     const sameSession =
@@ -668,7 +686,7 @@ export class VoiceDebugTranscriptController {
     );
     if (expired) {
       this.wipeInMemory('expired', false);
-      return;
+      return false;
     }
 
     this.status = {
@@ -680,23 +698,31 @@ export class VoiceDebugTranscriptController {
     this.clearedReason = null;
 
     if (!next.active) {
-      this.localStopRequested = false;
-      this.stopUnconfirmed = false;
-      if (next.stopped_at) {
-        this.hubStopConfirmed = true;
-        this.localReportingStopped = true;
-      }
-    } else if (this.localStopRequested && !this.hubStopConfirmed) {
-      // Server still reports active after a local stop request: keep
-      // persistent Stop unconfirmed · Retry stop visible.
-      this.stopUnconfirmed = true;
-    } else if (!this.offPageFenced) {
-      this.localReportingStopped = false;
-      this.hubStopConfirmed = false;
-      this.stopUnconfirmed = false;
+      this.lifecycle = next.stopped_at ? 'stop_confirmed' : 'inactive';
+      this.scheduleTimers();
+      return false;
     }
 
+    // Hub reports active capture. Enforce the single page-scope stop invariant:
+    // if /voice is unmounted or an unmount-stop was queued while status/start
+    // was unresolved, never resume reporting — immediately transition to
+    // 'stopping' and request server Stop.
+    if (!this.pageMounted || this.lifecycle === 'unmount_pending_stop') {
+      this.lifecycle = 'stopping';
+      this.scheduleTimers();
+      return true;
+    }
+
+    // If a stop is already in flight or previously failed, preserve that phase
+    // so Retry stop stays visible and reporting stays fenced.
+    if (this.lifecycle === 'stopping' || this.lifecycle === 'stop_unconfirmed') {
+      this.scheduleTimers();
+      return false;
+    }
+
+    this.lifecycle = 'active';
     this.scheduleTimers();
+    return false;
   }
 
   private wipeInMemory(
@@ -707,12 +733,7 @@ export class VoiceDebugTranscriptController {
     this.entries = [];
     this.status = { ...DEFAULT_VOICE_DEBUG_STATUS };
     this.statusLoaded = true;
-    this.localReportingStopped = true;
-    this.localStopRequested = false;
-    this.hubStopConfirmed = false;
-    this.stopUnconfirmed = false;
-    this.offPageFenced = false;
-    this.stopAfterStart = false;
+    this.lifecycle = 'inactive';
     this.clearedReason = reason;
     this.notify();
     if (shouldBroadcast) {
@@ -740,9 +761,7 @@ export class VoiceDebugTranscriptController {
               stopped_at: this.status.capture_expires_at,
               stop_reason: 'capture_expired',
             };
-            this.localReportingStopped = true;
-            this.stopUnconfirmed = false;
-            this.hubStopConfirmed = true;
+            this.lifecycle = 'stop_confirmed';
             this.notify();
           }, delay);
         }

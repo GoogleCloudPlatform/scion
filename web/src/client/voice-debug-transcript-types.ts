@@ -159,7 +159,17 @@ export interface VoiceDebugTranscriptExportPayload {
 
 export type VoiceDebugClearedReason = 'deleted' | 'expired' | 'account_teardown' | null;
 
+export type VoiceDebugLifecyclePhase =
+  | 'inactive'
+  | 'active'
+  | 'unmount_pending_stop'
+  | 'stopping'
+  | 'stop_unconfirmed'
+  | 'stop_confirmed';
+
 export interface VoiceDebugTranscriptControllerState {
+  readonly lifecycle: VoiceDebugLifecyclePhase;
+  readonly pageMounted: boolean;
   readonly status: VoiceDebugTranscriptStatus;
   readonly statusLoaded: boolean;
   readonly entries: readonly VoiceDebugTranscriptEntry[];
@@ -169,13 +179,13 @@ export interface VoiceDebugTranscriptControllerState {
   readonly loadingEntries: boolean;
   readonly deleting: boolean;
   readonly exporting: boolean;
-  /** True as soon as local playback reporting is halted (Stop click or leaving /voice). */
+  /** Derived: true whenever lifecycle is not actively reporting (`lifecycle !== 'active'`). */
   readonly localReportingStopped: boolean;
-  /** True once Hub has confirmed server-side stop (`POST .../stop` 200 or status stopped). */
+  /** Derived: true once Hub has confirmed server-side stop (`lifecycle === 'stop_confirmed'`). */
   readonly hubStopConfirmed: boolean;
-  /** Persistent warning state when Stop failed or timed out offline. */
+  /** Derived: persistent warning state when Stop failed or server stayed active (`lifecycle === 'stop_unconfirmed'`). */
   readonly stopUnconfirmed: boolean;
-  /** True when leaving /voice fenced off-page turns against capture. */
+  /** Derived: true while off-page or awaiting/completing unmount stop. */
   readonly offPageFenced: boolean;
   readonly error: string | null;
   readonly clearedReason: VoiceDebugClearedReason;
