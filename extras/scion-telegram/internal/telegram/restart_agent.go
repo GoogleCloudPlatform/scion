@@ -168,7 +168,7 @@ func (h *CommandHandler) handleRestart(msg *TGMessage) {
 		return
 	}
 	if group {
-		agents = filterAgentsByTemplate(agents, groupTemplateOf(projectSlug, projectID)) // group template: only its agents
+		agents = filterAgentsByTemplate(agents, h.groupTemplates.of(projectID, projectSlug)) // group template: only its agents
 	}
 	var agentID string
 	for _, a := range agents {

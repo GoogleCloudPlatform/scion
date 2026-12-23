@@ -207,7 +207,7 @@ func TestV2_LeadTemplateCache_PrunedAndClearedOnConfigure(t *testing.T) {
 	b.leadTplWarn = map[string]bool{"old": true}
 	b.leadTplMu.Unlock()
 
-	b.fetchLeadTemplates(context.Background(), hub, modeMain, "new", "proj-1", "user:alice@example.com")
+	b.fetchLeadTemplates(context.Background(), hub, "new", "proj-1", "user:alice@example.com")
 	b.leadTplMu.Lock()
 	_, old := b.leadTplCache["old"]
 	_, oldWarn := b.leadTplWarn["old"]

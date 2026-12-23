@@ -16,19 +16,25 @@ package telegram
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"sort"
 	"strings"
 )
 
-// groupTemplatesEnv names the optional environment variable that fixes, per
+// groupTemplatesKey is the optional plugin config key that fixes, per
 // project, the Hub template of the agents a Telegram group may talk to:
-// "project=template,project2=template2". The key is the project slug (or ID).
-// For a group linked to a listed project, /new creates the agent with that
-// template (a template= argument is ignored) and a group message is delivered
-// only to an agent created from it, so a group never reaches somebody's
-// personal agent and its memory. Projects not listed, and direct messages,
-// are not affected.
-const groupTemplatesEnv = "SCION_TELEGRAM_GROUP_TEMPLATES"
+// "project=template,project2=template2". The key is the project's Hub slug
+// (or ID). For a group linked to a listed project, /new creates the agent with
+// that template (a template= argument is ignored) and a group message is
+// delivered only to an agent created from it, so a group never reaches
+// somebody's personal agent and its memory. Projects not listed, and direct
+// messages, are not affected. groupTemplatesEnv is read when the key is not
+// set.
+const (
+	groupTemplatesKey = "group_templates"
+	groupTemplatesEnv = "SCION_TELEGRAM_GROUP_TEMPLATES"
+)
 
 // groupTemplateHint is the reply to a group message addressed to an agent of
 // another template.
@@ -38,25 +44,93 @@ const groupTemplateHint = "This group can only talk to its group agent. Create o
 // agent cannot be determined (nothing is delivered then).
 const groupTemplateUnknownText = "Could not check the agent, please try again later."
 
-// groupTemplateFor parses a groupTemplatesEnv value and returns the group
-// template of the project (matched by slug or ID, case-insensitively), or ""
-// when the project has none.
-func groupTemplateFor(spec string, projectKeys ...string) string {
+// groupTemplateAnswerRefused answers a button pressed in a group for an agent
+// the group may not talk to (or whose template could not be checked).
+const groupTemplateAnswerRefused = "Not sent: this group can only answer its group agent. Try again later if it is one."
+
+// groupTemplates is the group_templates setting of one configuration, parsed
+// by Configure. A nil *groupTemplates means no project has a group template.
+// It is not changed after Configure, so readers need no lock.
+type groupTemplates struct {
+	byKey  map[string]string // lower-cased project slug or ID → template
+	slugOf map[string]string // project ID → Hub slug (project_slug_map)
+}
+
+// parseGroupTemplates parses a group_templates value. An entry that is not
+// project=template, or a project listed twice with different templates, is an
+// error: a mistyped rule must not silently leave a group unrestricted.
+func parseGroupTemplates(spec string) (*groupTemplates, error) {
+	gt := &groupTemplates{byKey: map[string]string{}}
 	for _, item := range strings.Split(spec, ",") {
-		k, v, ok := strings.Cut(strings.TrimSpace(item), "=")
-		k = strings.TrimSpace(k)
-		if !ok || k == "" {
+		item = strings.TrimSpace(item)
+		if item == "" {
 			continue
 		}
-		for _, pk := range projectKeys {
-			if pk != "" && strings.EqualFold(k, pk) {
-				if t := strings.TrimSpace(v); t != "" {
-					return t
-				}
-			}
+		k, v, ok := strings.Cut(item, "=")
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		if !ok || k == "" || v == "" {
+			return nil, fmt.Errorf("entry %q: want project=template", item)
+		}
+		lk := strings.ToLower(k)
+		if prev, dup := gt.byKey[lk]; dup && prev != v {
+			return nil, fmt.Errorf("project %q has two templates", k)
+		}
+		gt.byKey[lk] = v
+	}
+	if len(gt.byKey) == 0 {
+		return nil, nil
+	}
+	return gt, nil
+}
+
+// resolveGroupTemplates reads group_templates, or groupTemplatesEnv when the
+// key is not set. An invalid value is an error (Configure fails).
+func resolveGroupTemplates(config map[string]string) (*groupTemplates, error) {
+	spec, src := config[groupTemplatesKey], groupTemplatesKey
+	if strings.TrimSpace(spec) == "" {
+		spec, src = os.Getenv(groupTemplatesEnv), groupTemplatesEnv
+	}
+	gt, err := parseGroupTemplates(spec)
+	if err != nil {
+		return nil, fmt.Errorf("invalid %s: %w", src, err)
+	}
+	return gt, nil
+}
+
+// active reports whether some project has a group template.
+func (gt *groupTemplates) active() bool { return gt != nil && len(gt.byKey) > 0 }
+
+// of returns the group template of a project, or "" when it has none. The
+// project is matched by its Hub slug (from its ID), its ID, then the other
+// names given (the name a group link recorded, which /setup takes from the
+// project's display name), case-insensitively.
+func (gt *groupTemplates) of(projectID string, names ...string) string {
+	if !gt.active() {
+		return ""
+	}
+	keys := append([]string{gt.slugOf[projectID], projectID}, names...)
+	for _, k := range keys {
+		if k == "" {
+			continue
+		}
+		if t, ok := gt.byKey[strings.ToLower(k)]; ok {
+			return t
 		}
 	}
 	return ""
+}
+
+// String lists the rules, sorted, for the startup log.
+func (gt *groupTemplates) String() string {
+	if !gt.active() {
+		return ""
+	}
+	rules := make([]string, 0, len(gt.byKey))
+	for k, v := range gt.byKey {
+		rules = append(rules, k+"="+v)
+	}
+	sort.Strings(rules)
+	return strings.Join(rules, ",")
 }
 
 // filterGroupTargets keeps, among the agents a group message resolved to,
@@ -65,8 +139,8 @@ func groupTemplateFor(spec string, projectKeys ...string) string {
 // template of some agent could not be determined (such an agent is refused:
 // fail closed). Without a group template for the project the targets pass
 // unchanged.
-func (b *TelegramBrokerV2) filterGroupTargets(ctx context.Context, hub HubClient, projectID, projectSlug, principal string, targets []string) (allowed []string, refused int, unknown bool) {
-	want := groupTemplateFor(os.Getenv(groupTemplatesEnv), projectSlug, projectID)
+func (b *TelegramBrokerV2) filterGroupTargets(ctx context.Context, hub HubClient, gt *groupTemplates, projectID, projectSlug, principal string, targets []string) (allowed []string, refused int, unknown bool) {
+	want := gt.of(projectID, projectSlug)
 	if want == "" {
 		return targets, 0, false
 	}
@@ -82,12 +156,6 @@ func (b *TelegramBrokerV2) filterGroupTargets(ctx context.Context, hub HubClient
 		}
 	}
 	return allowed, refused, unknown
-}
-
-// groupTemplateOf returns the group template of a project (by slug or ID),
-// or "" when the project has none.
-func groupTemplateOf(projectSlug, projectID string) string {
-	return groupTemplateFor(os.Getenv(groupTemplatesEnv), projectSlug, projectID)
 }
 
 // filterAgentsByTemplate keeps the agents created from the group template.
@@ -111,11 +179,14 @@ func filterAgentsByTemplate(agents []AgentInfo, want string) []AgentInfo {
 // template, otherwise only when the agent was created from it. The template
 // is asked as principal, else as the user who linked the group, else as the
 // plugin itself; an unknown template is not allowed (fail closed).
-func (b *TelegramBrokerV2) groupAgentAllowed(ctx context.Context, store Store, hub HubClient, link *GroupLink, agentSlug, principal string) bool {
-	if link == nil {
+func (b *TelegramBrokerV2) groupAgentAllowed(ctx context.Context, store Store, hub HubClient, gt *groupTemplates, link *GroupLink, agentSlug, principal string) bool {
+	if !gt.active() {
 		return true
 	}
-	want := groupTemplateOf(link.ProjectSlug, link.ProjectID)
+	if link == nil {
+		return false // a group without a link: its project, so its rule, is unknown
+	}
+	want := gt.of(link.ProjectID, link.ProjectSlug)
 	if want == "" {
 		return true
 	}
@@ -133,9 +204,10 @@ func (b *TelegramBrokerV2) groupAgentAllowed(ctx context.Context, store Store, h
 
 // filterGroupChats drops, from the chats an agent message is about to be sent
 // to, the groups whose project has a group template that the agent does not
-// have. Direct chats and groups without a template are kept.
-func (b *TelegramBrokerV2) filterGroupChats(ctx context.Context, store Store, hub HubClient, chatIDs []int64, agentSlug, principal string) []int64 {
-	if store == nil || os.Getenv(groupTemplatesEnv) == "" {
+// have. Direct chats and groups without a template are kept; while some
+// project has a group template, a group without a link is dropped.
+func (b *TelegramBrokerV2) filterGroupChats(ctx context.Context, store Store, hub HubClient, gt *groupTemplates, chatIDs []int64, agentSlug, principal string) []int64 {
+	if store == nil || !gt.active() {
 		return chatIDs
 	}
 	out := make([]int64, 0, len(chatIDs))
@@ -149,7 +221,7 @@ func (b *TelegramBrokerV2) filterGroupChats(ctx context.Context, store Store, hu
 			b.log.Warn("Cannot check the group template of a chat", "chat_id", id, "error", err)
 			continue
 		}
-		if link == nil || b.groupAgentAllowed(ctx, store, hub, link, agentSlug, principal) {
+		if b.groupAgentAllowed(ctx, store, hub, gt, link, agentSlug, principal) {
 			out = append(out, id)
 			continue
 		}
@@ -161,12 +233,15 @@ func (b *TelegramBrokerV2) filterGroupChats(ctx context.Context, store Store, hu
 // restrictGroupRecipients is the last check before a group message is
 // delivered: it keeps, among the primary targets and the body-mentioned
 // agents, only those of the group template. dropped says that something was
-// removed.
-func (b *TelegramBrokerV2) restrictGroupRecipients(ctx context.Context, hub HubClient, projectID, projectSlug, principal string, targets []string, classified ClassifiedMentions) ([]string, ClassifiedMentions, bool) {
-	if groupTemplateOf(projectSlug, projectID) == "" {
-		return targets, classified, false
+// removed; onlyUnknown that everything removed was removed because its
+// template could not be determined (the Hub lookup failed), not because it
+// is another template.
+func (b *TelegramBrokerV2) restrictGroupRecipients(ctx context.Context, hub HubClient, gt *groupTemplates, projectID, projectSlug, principal string, targets []string, classified ClassifiedMentions) (_ []string, _ ClassifiedMentions, dropped, onlyUnknown bool) {
+	if gt.of(projectID, projectSlug) == "" {
+		return targets, classified, false, false
 	}
-	dropped := false
+	refusedAny := false
+	unknownAny := false
 	keep := func(ms []Mention) []Mention {
 		out := make([]Mention, 0, len(ms))
 		for _, m := range ms {
@@ -174,19 +249,21 @@ func (b *TelegramBrokerV2) restrictGroupRecipients(ctx context.Context, hub HubC
 				out = append(out, m)
 				continue
 			}
-			if ok, _, _ := b.filterGroupTargets(ctx, hub, projectID, projectSlug, principal, []string{m.Name}); len(ok) == 1 {
+			ok, refused, unknown := b.filterGroupTargets(ctx, hub, gt, projectID, projectSlug, principal, []string{m.Name})
+			if len(ok) == 1 {
 				out = append(out, m)
-			} else {
-				dropped = true
+				continue
 			}
+			refusedAny = refusedAny || refused > 0
+			unknownAny = unknownAny || unknown
 		}
 		return out
 	}
 	classified.StartMentions = keep(classified.StartMentions)
 	classified.BodyMentions = keep(classified.BodyMentions)
-	allowed, refused, unknown := b.filterGroupTargets(ctx, hub, projectID, projectSlug, principal, targets)
-	if refused > 0 || unknown {
-		dropped = true
-	}
-	return allowed, classified, dropped
+	allowed, refused, unknown := b.filterGroupTargets(ctx, hub, gt, projectID, projectSlug, principal, targets)
+	refusedAny = refusedAny || refused > 0
+	unknownAny = unknownAny || unknown
+	dropped = refusedAny || unknownAny
+	return allowed, classified, dropped, unknownAny && !refusedAny
 }

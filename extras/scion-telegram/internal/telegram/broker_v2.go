@@ -112,6 +112,8 @@ type TelegramBrokerV2 struct {
 	// from the plugin config keys mode and lead_templates.
 	mode          string
 	leadTemplates string
+	// groupTemplates is the parsed group_templates setting (nil: none).
+	groupTemplates *groupTemplates
 	// leadTplCache holds per-project agent templates for the lead/main
 	// notification split (see notify_lead_filter.go).
 	leadTplMu    sync.Mutex
@@ -191,6 +193,8 @@ type configGen struct {
 	// configuration (group_mention_only, dm_own_agents_only).
 	groupMentionOnly bool
 	dmOwnAgentsOnly  bool
+	// groupTemplates is the group_templates setting of this configuration.
+	groupTemplates *groupTemplates
 }
 
 // acquireGen registers a handler with the current configuration and returns
@@ -472,6 +476,10 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	if err != nil {
 		return nil, err
 	}
+	groupTpl, err := resolveGroupTemplates(config)
+	if err != nil {
+		return nil, err
+	}
 	if botMode != "" && strings.TrimSpace(leadTemplates) == "" {
 		b.log.Warn("mode is set but lead_templates is empty: the lead bot starts no agents, the main bot refuses none",
 			"mode", botMode)
@@ -609,6 +617,7 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 		agentCacheTTL:    agentCacheTTL,
 		groupMentionOnly: groupMentionOnly,
 		dmOwnAgentsOnly:  dmOwnAgentsOnly,
+		groupTemplates:   groupTpl,
 	}
 
 	b.clearDMTargets("")
@@ -621,6 +630,7 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	b.notifyFilter = notifyFilter
 	b.mode = botMode
 	b.leadTemplates = leadTemplates
+	b.groupTemplates = groupTpl
 	b.inboundMode = inboundMode
 	b.webhookURL = webhookURL
 	b.webhookSecret = webhookSecret
@@ -728,7 +738,9 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	}
 	b.gen.commands.templateBrokers = config["template_brokers"]
 	b.gen.commands.mode, b.gen.commands.leadTemplates = b.mode, b.leadTemplates
+	b.gen.commands.groupTemplates = groupTpl
 	b.gen.callbacks = NewCallbackHandler(b.store, b.api, b.hubClient, b.log)
+	b.gen.callbacks.groupTemplates = groupTpl
 	b.gen.registration = NewRegistrationHandler(b.store, b.api, b.hubURL, b.registerBaseURL, b.hmacKey, b.brokerID, b.httpClient, b.log)
 	b.gen.registration.onLinkChange = func(telegramUserID string) {
 		b.clearAgentListRefusals(telegramUserID)
@@ -760,6 +772,13 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 			b.gen.commands.SetProjects(projects)
 			b.gen.callbacks.SetProjects(projects)
 		}
+	}
+	if groupTpl.active() {
+		// Rules keyed by the Hub slug also match a group whose link recorded
+		// the project's display name.
+		groupTpl.slugOf = b.projectSlugMap
+		b.log.Info("Group templates active: groups of these projects reach only agents of the template",
+			"rules", groupTpl.String())
 	}
 
 	// After hub credentials are available, resolve any group link slugs that
@@ -1091,7 +1110,7 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 	hubClient := b.hubClient
 	sq := b.sendQueue
 	notifyFilter := b.notifyFilter
-	mode, leadTemplates := b.mode, b.leadTemplates
+	mode, leadTemplates, groupTpl := b.mode, b.leadTemplates, b.groupTemplates
 	g, release := b.acquireGenLocked()
 	if g != nil {
 		api = g.api
@@ -1123,6 +1142,14 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 
 	// Determine the project and agent from the topic.
 	projectID, agentSlug := parseTopicComponents(topic)
+	// The agent a message is from, for the group template checks: a
+	// user-scoped topic names no agent, the sender does.
+	fromAgent := agentSlug
+	if fromAgent == "" && msg != nil {
+		if s, ok := strings.CutPrefix(msg.Sender, "agent:"); ok {
+			fromAgent = s
+		}
+	}
 
 	// Notification statuses the project does not send to Telegram
 	// (project_notify_statuses) stay in the Hub's web inbox only.
@@ -1143,7 +1170,7 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 		if store != nil && projectID != "" {
 			links, _ := store.GetGroupLinksForProject(ctx, projectID)
 			for _, link := range links {
-				if link.Active && link.NotifyInGroup && b.groupAgentAllowed(ctx, store, hubClient, link, agentSlug, b.recipientPrincipal(ctx, store, msg.Recipient, msg.RecipientID)) {
+				if link.Active && link.NotifyInGroup && b.groupAgentAllowed(ctx, store, hubClient, groupTpl, link, fromAgent, b.recipientPrincipal(ctx, store, msg.Recipient, msg.RecipientID)) {
 					text := FormatSystemCard(msg)
 					if text != "" {
 						if sq != nil {
@@ -1171,7 +1198,7 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 		if store != nil && projectID != "" {
 			links, _ := store.GetGroupLinksForProject(ctx, projectID)
 			for _, link := range links {
-				if link.Active && link.NotifyInGroup && b.groupAgentAllowed(ctx, store, hubClient, link, agentSlug, b.recipientPrincipal(ctx, store, msg.Recipient, msg.RecipientID)) {
+				if link.Active && link.NotifyInGroup && b.groupAgentAllowed(ctx, store, hubClient, groupTpl, link, fromAgent, b.recipientPrincipal(ctx, store, msg.Recipient, msg.RecipientID)) {
 					text := FormatStateChangeCard(msg, agentSlug)
 					if text != "" {
 						if sq != nil {
@@ -1199,7 +1226,7 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 		if store != nil && projectID != "" {
 			links, _ := store.GetGroupLinksForProject(ctx, projectID)
 			for _, link := range links {
-				if link.Active && link.NotifyInGroup && b.groupAgentAllowed(ctx, store, hubClient, link, agentSlug, b.recipientPrincipal(ctx, store, msg.Recipient, msg.RecipientID)) {
+				if link.Active && link.NotifyInGroup && b.groupAgentAllowed(ctx, store, hubClient, groupTpl, link, fromAgent, b.recipientPrincipal(ctx, store, msg.Recipient, msg.RecipientID)) {
 					if err := b.publishInputNeeded(ctx, api, sq, store, []int64{link.ChatID}, msg, agentSlug, projectID); err != nil {
 						b.log.Warn("Failed to send input-needed group notification",
 							"chat_id", link.ChatID, "error", err)
@@ -1306,7 +1333,7 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 
 	// Groups of a project with a group template get only that template's agents.
 	if msg != nil {
-		chatIDs = b.filterGroupChats(ctx, store, hubClient, chatIDs, agentSlug, b.recipientPrincipal(ctx, store, msg.Recipient, msg.RecipientID))
+		chatIDs = b.filterGroupChats(ctx, store, hubClient, groupTpl, chatIDs, fromAgent, b.recipientPrincipal(ctx, store, msg.Recipient, msg.RecipientID))
 	}
 
 	if len(chatIDs) == 0 {
@@ -2715,10 +2742,10 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 		return
 	}
 
-	// A project with a group template (SCION_TELEGRAM_GROUP_TEMPLATES): the
+	// A project with a group template (group_templates): the
 	// message goes only to agents of that template, whichever route found
 	// them (mention, reply, default agent). Never to a personal agent.
-	if allowed, refused, unknown := b.filterGroupTargets(ctx, g.hubClient, link.ProjectID, link.ProjectSlug, senderLookup.principal, targets); len(allowed) < len(targets) {
+	if allowed, refused, unknown := b.filterGroupTargets(ctx, g.hubClient, g.groupTemplates, link.ProjectID, link.ProjectSlug, senderLookup.principal, targets); len(allowed) < len(targets) {
 		b.log.Info("Group message not delivered to agents of another template",
 			"chat_id", chatID, "project_id", link.ProjectID, "refused", refused, "unknown", unknown, "delivered", len(allowed))
 		if len(allowed) == 0 {
@@ -2830,11 +2857,15 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 	// body-mentioned agents and so the attachment recipients are only agents
 	// of the group template, however the default restore or the mention
 	// classification found them.
-	if r, c, dropped := b.restrictGroupRecipients(ctx, g.hubClient, link.ProjectID, link.ProjectSlug, senderLookup.principal, targets, classified); dropped {
+	if r, c, dropped, onlyUnknown := b.restrictGroupRecipients(ctx, g.hubClient, g.groupTemplates, link.ProjectID, link.ProjectSlug, senderLookup.principal, targets, classified); dropped {
 		targets, classified = r, c
 		if len(targets) == 0 && len(classified.BodyMentions) == 0 {
+			text := groupTemplateHint
+			if onlyUnknown {
+				text = groupTemplateUnknownText
+			}
 			if !b.shouldSuppressError(chatID, int(tgMsg.MessageThreadID), "group_template") {
-				api.SendMessageWithKeyboard(ctx, chatID, groupTemplateHint, "", nil, tgMsg.MessageID) //nolint:errcheck
+				api.SendMessageWithKeyboard(ctx, chatID, text, "", nil, tgMsg.MessageID) //nolint:errcheck
 			}
 			return
 		}
@@ -3214,26 +3245,6 @@ func (b *TelegramBrokerV2) handleCallbackQuery(ctx context.Context, g *configGen
 
 	if resp == nil {
 		return
-	}
-
-	// An answer from a group of a project with a group template is delivered
-	// only to an agent of that template.
-	if isGroupChat(resp.ChatID) {
-		link, lerr := g.store.GetGroupLink(ctx, resp.ChatID)
-		if lerr != nil {
-			b.log.Warn("Cannot check the group template for a callback", "chat_id", resp.ChatID, "error", lerr)
-			return
-		}
-		principal := ""
-		if cb.From != nil {
-			if m, merr := g.store.GetUserMapping(ctx, strconv.FormatInt(cb.From.ID, 10)); merr == nil {
-				principal = linkedUserPrincipal(m)
-			}
-		}
-		if link != nil && !b.groupAgentAllowed(ctx, g.store, g.hubClient, link, resp.AgentSlug, principal) {
-			b.log.Info("Callback answer not delivered to an agent of another template", "chat_id", resp.ChatID, "agent", resp.AgentSlug)
-			return
-		}
 	}
 
 	// Deliver the ask-user response to the hub.

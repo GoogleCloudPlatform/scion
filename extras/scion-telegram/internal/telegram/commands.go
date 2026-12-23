@@ -99,6 +99,10 @@ type CommandHandler struct {
 	mode          string
 	leadTemplates string
 
+	// groupTemplates is the group_templates setting (nil: none), set by
+	// Configure.
+	groupTemplates *groupTemplates
+
 	// memberCache remembers successful group-membership checks for /status,
 	// keyed by "userID:chatID".
 	memberCache   map[string]memberCacheEntry
@@ -359,7 +363,7 @@ func (h *CommandHandler) handleDefault(msg *TGMessage) {
 		h.reply(chatID, hubErrorText(err, mapping.ScionEmail, link.ProjectSlug, "Failed to fetch agents. Please try again later."))
 		return
 	}
-	agents = filterAgentsByTemplate(agents, groupTemplateOf(link.ProjectSlug, link.ProjectID)) // group template: only its agents
+	agents = filterAgentsByTemplate(agents, h.groupTemplates.of(link.ProjectID, link.ProjectSlug)) // group template: only its agents
 
 	if len(agents) == 0 {
 		h.reply(chatID, "No agents found for this project.")
@@ -423,7 +427,7 @@ func (h *CommandHandler) handleTerminal(msg *TGMessage) {
 		h.reply(chatID, hubErrorText(err, mapping.ScionEmail, link.ProjectSlug, "Failed to fetch agents. Please try again later."))
 		return
 	}
-	agents = filterAgentsByTemplate(agents, groupTemplateOf(link.ProjectSlug, link.ProjectID)) // group template: only its agents
+	agents = filterAgentsByTemplate(agents, h.groupTemplates.of(link.ProjectID, link.ProjectSlug)) // group template: only its agents
 
 	for _, agent := range agents {
 		if strings.EqualFold(agent.Slug, agentName) {
@@ -474,7 +478,7 @@ func (h *CommandHandler) handleAgents(msg *TGMessage) {
 		h.reply(chatID, hubErrorText(err, mapping.ScionEmail, link.ProjectSlug, "Failed to fetch agents. Please try again later."))
 		return
 	}
-	agents = filterAgentsByTemplate(agents, groupTemplateOf(link.ProjectSlug, link.ProjectID)) // group template: only its agents
+	agents = filterAgentsByTemplate(agents, h.groupTemplates.of(link.ProjectID, link.ProjectSlug)) // group template: only its agents
 
 	if len(agents) == 0 {
 		h.reply(chatID, "No agents found for this project.")

@@ -74,7 +74,7 @@ func (b *TelegramBrokerV2) notifyOtherBot(ctx context.Context, store Store, hub 
 		return false
 	}
 
-	tpl, known := b.agentTemplate(ctx, store, hub, mode, msg, projectID, agentSlug)
+	tpl, known := b.agentTemplate(ctx, store, hub, msg, projectID, agentSlug)
 	isLead := known && tpl == leadTpl
 	skip := isLead // main: unknown template fails open
 	if mode == modeLead {
@@ -124,20 +124,22 @@ func (b *TelegramBrokerV2) projectKeys(ctx context.Context, store Store, project
 // notification), as the user who linked one of the project's groups. known
 // is false when the template cannot be determined, including when no
 // principal is available (ListAgents is then not called).
-func (b *TelegramBrokerV2) agentTemplate(ctx context.Context, store Store, hub HubClient, mode string, msg *messages.StructuredMessage, projectID, slug string) (string, bool) {
+func (b *TelegramBrokerV2) agentTemplate(ctx context.Context, store Store, hub HubClient, msg *messages.StructuredMessage, projectID, slug string) (string, bool) {
 	principal := b.recipientPrincipal(ctx, store, msg.Recipient, msg.RecipientID)
 	if principal == "" {
 		principal = b.groupLinkerPrincipal(ctx, store, projectID)
-	}
-	if principal == "" {
-		return "", false
 	}
 	return b.agentTemplateAs(ctx, hub, projectID, principal, slug)
 }
 
 // agentTemplateAs is agentTemplate for a known principal (also used by the
-// group template check, which asks as the group message's sender).
+// group template check, which asks as the group message's sender). Without a
+// principal the template is unknown: the agent list is never read without
+// X-Scion-On-Behalf-Of.
 func (b *TelegramBrokerV2) agentTemplateAs(ctx context.Context, hub HubClient, projectID, principal, slug string) (string, bool) {
+	if principal == "" {
+		return "", false
+	}
 	key := projectID + "\x00" + principal
 	b.leadTplMu.Lock()
 	e, ok := b.leadTplCache[key]
@@ -153,7 +155,7 @@ func (b *TelegramBrokerV2) agentTemplateAs(ctx context.Context, hub HubClient, p
 			}
 		}
 	}
-	e = b.fetchLeadTemplates(ctx, hub, mode, key, projectID, principal)
+	e = b.fetchLeadTemplates(ctx, hub, key, projectID, principal)
 	if e.failed {
 		return "", false
 	}
@@ -184,7 +186,7 @@ func (b *TelegramBrokerV2) groupLinkerPrincipal(ctx context.Context, store Store
 	return ""
 }
 
-func (b *TelegramBrokerV2) fetchLeadTemplates(ctx context.Context, hub HubClient, mode, key, projectID, principal string) leadTplEntry {
+func (b *TelegramBrokerV2) fetchLeadTemplates(ctx context.Context, hub HubClient, key, projectID, principal string) leadTplEntry {
 	e := leadTplEntry{at: time.Now()}
 	var err error
 	if hub == nil {
@@ -214,8 +216,8 @@ func (b *TelegramBrokerV2) fetchLeadTemplates(ctx context.Context, hub HubClient
 		delete(b.leadTplWarn, key)
 	} else if !b.leadTplWarn[key] {
 		b.leadTplWarn[key] = true // log once per outage
-		b.log.Warn("Cannot determine agent template for the lead/main notification split",
-			"mode", mode, "project_id", projectID, "error", err)
+		b.log.Warn("Cannot determine agent templates of a project",
+			"project_id", projectID, "error", err)
 	}
 	return e
 }

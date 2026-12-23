@@ -460,6 +460,8 @@ func newTestBrokerV2WithHub(t *testing.T, tgSrv *fakeTGServerV2, hub *fakeHubCli
 	b.gen.hubClient = hub
 	b.gen.commands = NewCommandHandler(b.store, b.api, hub, b.botInfo.Username, b.log)
 	b.gen.callbacks = NewCallbackHandler(b.store, b.api, hub, b.log)
+	b.gen.commands.groupTemplates = b.gen.groupTemplates
+	b.gen.callbacks.groupTemplates = b.gen.groupTemplates
 	return b
 }
 

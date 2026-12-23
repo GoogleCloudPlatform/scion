@@ -41,6 +41,10 @@ type CallbackHandler struct {
 	hubClient HubClient
 	log       *slog.Logger
 
+	// groupTemplates is the group_templates setting (nil: none), set by
+	// Configure.
+	groupTemplates *groupTemplates
+
 	mu             sync.Mutex
 	pendingSetups  map[int64]*pendingSetup // chatID → setup state
 	cachedProjects []ProjectOption         // hub-injected project list
@@ -58,6 +62,7 @@ func (h *CallbackHandler) SetProjects(projects []ProjectOption) {
 type pendingSetup struct {
 	projectID   string
 	projectSlug string
+	hubSlug     string // the project's Hub slug, for group template rules
 	createdAt   time.Time
 }
 
@@ -205,9 +210,10 @@ func (h *CallbackHandler) handleSetupProject(ctx context.Context, cb *CallbackQu
 	h.mu.Lock()
 	cached := h.cachedProjects
 	h.mu.Unlock()
+	hubSlug := "" // the Hub slug, which group template rules use
 	for _, p := range cached {
 		if p.ID == projectID {
-			projectSlug = p.DisplayName()
+			projectSlug, hubSlug = p.DisplayName(), p.Slug
 			break
 		}
 	}
@@ -216,7 +222,7 @@ func (h *CallbackHandler) handleSetupProject(ctx context.Context, cb *CallbackQu
 		if fresh, err := h.hubClient.ListProjectsForUser(ctx, principal); err == nil {
 			for _, p := range fresh {
 				if p.ID == projectID {
-					projectSlug = p.DisplayName()
+					projectSlug, hubSlug = p.DisplayName(), p.Slug
 					break
 				}
 			}
@@ -224,13 +230,14 @@ func (h *CallbackHandler) handleSetupProject(ctx context.Context, cb *CallbackQu
 	}
 
 	// Group template: the default agent is offered among its agents only.
-	agentInfos = filterAgentsByTemplate(agentInfos, groupTemplateOf(projectSlug, projectID))
+	agentInfos = filterAgentsByTemplate(agentInfos, h.groupTemplates.of(projectID, projectSlug, hubSlug))
 	agents := agentSlugs(agentInfos)
 
 	h.mu.Lock()
 	h.pendingSetups[chatID] = &pendingSetup{
 		projectID:   projectID,
 		projectSlug: projectSlug,
+		hubSlug:     hubSlug,
 		createdAt:   time.Now(),
 	}
 	h.mu.Unlock()
@@ -271,7 +278,7 @@ func (h *CallbackHandler) handleSetupDefaultAgent(ctx context.Context, cb *Callb
 		return nil
 	}
 
-	if agentSlug != "" && !h.groupAgentAllowed(ctx, cb, setup.projectID, setup.projectSlug, agentSlug) {
+	if agentSlug != "" && !h.groupAgentAllowed(ctx, cb, agentSlug, setup.projectID, setup.projectSlug, setup.hubSlug) {
 		h.answerCallback(ctx, cb.ID, "In a group only the group agent can be the default.", true)
 		return nil
 	}
@@ -281,8 +288,8 @@ func (h *CallbackHandler) handleSetupDefaultAgent(ctx context.Context, cb *Callb
 // groupAgentAllowed reports whether the agent may be chosen in a group of the
 // project: always without a group template, else only an agent created from it
 // (asked as the user who pressed the button; unknown is refused).
-func (h *CallbackHandler) groupAgentAllowed(ctx context.Context, cb *CallbackQuery, projectID, projectSlug, agentSlug string) bool {
-	want := groupTemplateOf(projectSlug, projectID)
+func (h *CallbackHandler) groupAgentAllowed(ctx context.Context, cb *CallbackQuery, agentSlug, projectID string, projectNames ...string) bool {
+	want := h.groupTemplates.of(projectID, projectNames...)
 	if want == "" || agentSlug == "__none__" {
 		return true
 	}
@@ -423,7 +430,7 @@ func (h *CallbackHandler) handleDefaultCallback(ctx context.Context, cb *Callbac
 		return err
 	}
 
-	if !h.groupAgentAllowed(ctx, cb, link.ProjectID, link.ProjectSlug, agentSlug) {
+	if !h.groupAgentAllowed(ctx, cb, agentSlug, link.ProjectID, link.ProjectSlug) {
 		h.answerCallback(ctx, cb.ID, "In a group only the group agent can be the default.", true)
 		return nil
 	}
@@ -518,6 +525,23 @@ func (h *CallbackHandler) handleAskCallback(ctx context.Context, cb *CallbackQue
 		responseText = pending.Choices[idx]
 	default:
 		return nil, fmt.Errorf("unknown ask action: %s", action)
+	}
+
+	// An answer from a group of a project with a group template goes only to
+	// an agent of that template. Checked before the prompt is consumed, so a
+	// refused or failed check leaves the buttons usable.
+	if isGroupChat(pending.ChatID) && h.groupTemplates.active() {
+		link, lerr := h.store.GetGroupLink(ctx, pending.ChatID)
+		if lerr != nil {
+			h.log.Warn("Cannot check the group template for an answer", "chat_id", pending.ChatID, "error", lerr)
+			h.answerCallback(ctx, cb.ID, groupTemplateUnknownText, false)
+			return nil, nil
+		}
+		if link == nil || !h.groupAgentAllowed(ctx, cb, pending.AgentSlug, link.ProjectID, link.ProjectSlug) {
+			h.log.Info("Answer not delivered to an agent of another template", "chat_id", pending.ChatID, "agent", pending.AgentSlug)
+			h.answerCallback(ctx, cb.ID, groupTemplateAnswerRefused, true)
+			return nil, nil
+		}
 	}
 
 	if err := h.store.MarkPendingAskUserResponded(ctx, requestID); err != nil {

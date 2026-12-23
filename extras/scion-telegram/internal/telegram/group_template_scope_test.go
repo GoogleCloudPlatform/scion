@@ -75,8 +75,9 @@ func TestGroupTemplate_RestrictGroupRecipients(t *testing.T) {
 		StartMentions: []Mention{{Kind: "agent", Name: "coder"}},
 		BodyMentions:  []Mention{{Kind: "agent", Name: "coder"}, {Kind: "agent", Name: "reviewer"}, {Kind: "user", Name: "bob"}},
 	}
-	targets, c, dropped := b.restrictGroupRecipients(context.Background(), hub, "proj-1", "alpha", "user:alice@example.com", []string{"coder", "reviewer"}, classified)
+	targets, c, dropped, onlyUnknown := b.restrictGroupRecipients(context.Background(), hub, b.gen.groupTemplates, "proj-1", "alpha", "user:alice@example.com", []string{"coder", "reviewer"}, classified)
 	assert.True(t, dropped)
+	assert.False(t, onlyUnknown)
 	assert.Equal(t, []string{"reviewer"}, targets)
 	assert.Empty(t, c.StartMentions)
 	assert.Equal(t, []Mention{{Kind: "agent", Name: "reviewer"}, {Kind: "user", Name: "bob"}}, c.BodyMentions)
@@ -84,8 +85,7 @@ func TestGroupTemplate_RestrictGroupRecipients(t *testing.T) {
 	assert.Equal(t, []string{"reviewer"}, inboundRecipients(targets, c, false))
 
 	// a project without an entry: nothing changes
-	t.Setenv(groupTemplatesEnv, "beta="+grpTpl)
-	targets, c, dropped = b.restrictGroupRecipients(context.Background(), hub, "proj-1", "alpha", "user:alice@example.com", []string{"coder", "reviewer"}, classified)
+	targets, c, dropped, _ = b.restrictGroupRecipients(context.Background(), hub, testGroupTemplates(t, "beta="+grpTpl), "proj-1", "alpha", "user:alice@example.com", []string{"coder", "reviewer"}, classified)
 	assert.False(t, dropped)
 	assert.Equal(t, []string{"coder", "reviewer"}, targets)
 	assert.Len(t, c.BodyMentions, 3)
@@ -119,8 +119,8 @@ func groupCmd(text string) *TGMessage {
 }
 
 func TestGroupTemplate_DefaultOffersOnlyGroupAgents(t *testing.T) {
-	t.Setenv(groupTemplatesEnv, "alpha="+grpTpl)
 	h, tgSrv, hub := newGroupHandler(t)
+	h.groupTemplates = testGroupTemplates(t, "alpha="+grpTpl)
 	hub.agents["proj-1"] = groupAgents()
 	h.HandleCommand(groupCmd("/default"))
 	sent := tgSrv.getSentMessages()
@@ -132,8 +132,8 @@ func TestGroupTemplate_DefaultOffersOnlyGroupAgents(t *testing.T) {
 }
 
 func TestGroupTemplate_DefaultWithoutEntryOffersAll(t *testing.T) {
-	t.Setenv(groupTemplatesEnv, "beta="+grpTpl)
 	h, tgSrv, hub := newGroupHandler(t)
+	h.groupTemplates = testGroupTemplates(t, "beta="+grpTpl)
 	hub.agents["proj-1"] = groupAgents()
 	h.HandleCommand(groupCmd("/default"))
 	sent := tgSrv.getSentMessages()
@@ -144,8 +144,8 @@ func TestGroupTemplate_DefaultWithoutEntryOffersAll(t *testing.T) {
 }
 
 func TestGroupTemplate_AgentsListsOnlyGroupAgents(t *testing.T) {
-	t.Setenv(groupTemplatesEnv, "alpha="+grpTpl)
 	h, tgSrv, hub := newGroupHandler(t)
+	h.groupTemplates = testGroupTemplates(t, "alpha="+grpTpl)
 	hub.agents["proj-1"] = groupAgents()
 	h.HandleCommand(groupCmd("/agents"))
 	sent := tgSrv.getSentMessages()
@@ -155,8 +155,8 @@ func TestGroupTemplate_AgentsListsOnlyGroupAgents(t *testing.T) {
 }
 
 func TestGroupTemplate_TerminalOnlyGroupAgents(t *testing.T) {
-	t.Setenv(groupTemplatesEnv, "alpha="+grpTpl)
 	h, tgSrv, hub := newGroupHandler(t)
+	h.groupTemplates = testGroupTemplates(t, "alpha="+grpTpl)
 	hub.agents["proj-1"] = groupAgents()
 	h.HandleCommand(groupCmd("/terminal coder"))
 	h.HandleCommand(groupCmd("/terminal reviewer"))
@@ -167,8 +167,8 @@ func TestGroupTemplate_TerminalOnlyGroupAgents(t *testing.T) {
 }
 
 func TestGroupTemplate_RestartOnlyGroupAgents(t *testing.T) {
-	t.Setenv(groupTemplatesEnv, "alpha="+grpTpl)
 	h, tgSrv, hub, _ := newRestartingHandler(t)
+	h.groupTemplates = testGroupTemplates(t, "alpha="+grpTpl)
 	require.NoError(t, h.store.SaveGroupLink(context.Background(), &GroupLink{ChatID: -200, ProjectID: "proj-1", ProjectSlug: "alpha", LinkedAt: time.Now().UTC(), Active: true}))
 	hub.agents["proj-1"] = groupAgents()
 
@@ -201,8 +201,8 @@ func dflt(slug string) *CallbackQuery {
 }
 
 func TestGroupTemplate_DefaultCallbackAcceptsOnlyGroupAgents(t *testing.T) {
-	t.Setenv(groupTemplatesEnv, "alpha="+grpTpl)
 	h, _, hub, store := newTestCallbackHandler(t)
+	h.groupTemplates = testGroupTemplates(t, "alpha="+grpTpl)
 	linkTestUser(t, store, 456, "alice@example.com")
 	hub.agents["proj-1"] = groupAgents()
 	ctx := context.Background()
@@ -227,8 +227,8 @@ func TestGroupTemplate_DefaultCallbackAcceptsOnlyGroupAgents(t *testing.T) {
 }
 
 func TestGroupTemplate_SetupOffersAndAcceptsOnlyGroupAgents(t *testing.T) {
-	t.Setenv(groupTemplatesEnv, "p1="+grpTpl)
 	h, tgSrv, hub, store := newTestCallbackHandler(t)
+	h.groupTemplates = testGroupTemplates(t, "p1="+grpTpl)
 	linkTestUser(t, store, 42, "alice@example.com")
 	hub.agents["p1"] = groupAgents()
 	ctx := context.Background()
@@ -346,6 +346,128 @@ func TestGroupTemplate_AskCallbackFromGroupDeliveredOnlyToGroupAgents(t *testing
 			})
 			time.Sleep(100 * time.Millisecond)
 			assert.Equal(t, tc.want, n)
+			// A refused answer does not consume the prompt.
+			p, err := b.store.GetPendingAskUser(ctx, "req-1")
+			require.NoError(t, err)
+			require.NotNil(t, p)
+			assert.Equal(t, tc.want == 1, p.Responded)
 		})
 	}
+}
+
+// Review of #7682: the rule is keyed by the Hub slug, the group link recorded
+// the project's display name (as /setup does).
+func TestGroupTemplate_DisplayNameLinkMatchesSlugRule(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		slugMap map[string]string
+		want    int
+	}{
+		{"hub slug known: personal agent refused", map[string]string{"proj-1": "alpha"}, 0},
+		{"control: without the slug the rule does not match", nil, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, delivered, _ := groupTemplateBroker(t, "alpha="+grpTpl, mixedAgents)
+			ctx := context.Background()
+			require.NoError(t, b.store.SaveGroupLink(ctx, &GroupLink{
+				ChatID: -200, ProjectID: "proj-1", ProjectSlug: "Alpha Project", DefaultAgent: "coder", LinkedAt: time.Now().UTC(), Active: true,
+			}))
+			b.gen.groupTemplates.slugOf = tc.slugMap
+			b.handleGroupMessage(b.gen, replyToBot(b, "🤖 coder done"))
+			assert.Len(t, delivered(), tc.want)
+		})
+	}
+}
+
+func TestGroupTemplate_SetupMatchesHubSlugNotDisplayName(t *testing.T) {
+	h, tgSrv, hub, store := newTestCallbackHandler(t)
+	h.groupTemplates = testGroupTemplates(t, "alpha="+grpTpl)
+	h.SetProjects([]ProjectOption{{ID: "p1", Name: "Alpha Project", Slug: "alpha"}})
+	linkTestUser(t, store, 42, "alice@example.com")
+	hub.agents["p1"] = groupAgents()
+	ctx := context.Background()
+
+	_, err := h.HandleCallback(ctx, setupCallback("setup:proj:p1", 42))
+	require.NoError(t, err)
+	edited := tgSrv.getEditedTexts()
+	require.Len(t, edited, 1)
+	all := kbText(edited[0].ReplyMarkup)
+	assert.Contains(t, all, "reviewer")
+	assert.NotContains(t, all, "coder")
+
+	_, err = h.HandleCallback(ctx, setupCallback("setup:dflt:coder", 42))
+	require.NoError(t, err)
+	l, _ := store.GetGroupLink(ctx, -100)
+	assert.Nil(t, l, "a personal agent cannot become the default in setup")
+}
+
+func TestGroupTemplate_UnlinkedGroupFailsClosed(t *testing.T) {
+	b, _ := outboundBroker(t, "alpha="+grpTpl)
+	ctx := context.Background()
+	got := b.filterGroupChats(ctx, b.store, b.gen.hubClient, b.gen.groupTemplates, []int64{-200, -999, 456}, "reviewer", "user:alice@example.com")
+	assert.Equal(t, []int64{-200, 456}, got, "a group without a link is dropped while a rule is active")
+	got = b.filterGroupChats(ctx, b.store, b.gen.hubClient, nil, []int64{-200, -999, 456}, "coder", "")
+	assert.Equal(t, []int64{-200, -999, 456}, got, "no rules: unchanged")
+	assert.False(t, b.groupAgentAllowed(ctx, b.store, b.gen.hubClient, b.gen.groupTemplates, nil, "reviewer", "user:alice@example.com"))
+}
+
+func TestGroupTemplate_AskCallbackFromUnlinkedGroupRefused(t *testing.T) {
+	b, _ := outboundBroker(t, "alpha="+grpTpl)
+	ctx := context.Background()
+	require.NoError(t, b.store.SavePendingAskUser(ctx, &PendingAskUser{
+		RequestID: "req-1", MessageID: 50, ChatID: -999, AgentSlug: "reviewer", ProjectID: "proj-1",
+		Choices: []string{"Yes", "No"}, ExpiresAt: time.Now().Add(time.Hour).UTC(),
+	}))
+	n := 0
+	b.InboundHandler = func(string, *messages.StructuredMessage) { n++ }
+	b.handleCallbackQuery(ctx, b.gen, &CallbackQuery{
+		ID: "cb-1", From: &TGUser{ID: 456, Username: "alice"},
+		Message: &TGMessage{MessageID: 50, Chat: TGChat{ID: -999, Type: "group"}}, Data: "ask:yes:req-1",
+	})
+	time.Sleep(100 * time.Millisecond)
+	assert.Zero(t, n)
+	p, err := b.store.GetPendingAskUser(ctx, "req-1")
+	require.NoError(t, err)
+	assert.False(t, p.Responded)
+}
+
+// A notification on a user-scoped topic names its agent only in the sender.
+func TestGroupTemplate_UserTopicNotifyUsesSender(t *testing.T) {
+	for _, tc := range []struct {
+		sender string
+		want   int
+	}{{"agent:reviewer", 1}, {"agent:coder", 0}, {"user:bob@example.com", 0}} {
+		t.Run(tc.sender, func(t *testing.T) {
+			b, tgSrv := outboundBroker(t, "alpha="+grpTpl)
+			msg := &messages.StructuredMessage{Version: messages.Version, Sender: tc.sender, Recipient: "user:alice@example.com", Msg: "done", Type: messages.TypeStateChange, Status: "completed"}
+			require.NoError(t, b.Publish(context.Background(), "scion.project.proj-1.user.u-1.messages", msg))
+			n := 0
+			for _, m := range tgSrv.getSentMessages() {
+				if m.ChatID == -200 {
+					n++
+				}
+			}
+			assert.Equal(t, tc.want, n)
+		})
+	}
+}
+
+// Without a principal the agent list is not read (no X-Scion-On-Behalf-Of).
+func TestAgentTemplateAs_NoPrincipal(t *testing.T) {
+	b, _ := outboundBroker(t, "alpha="+grpTpl)
+	hub := &countingHub{fakeHubClient: newFakeHubClient()}
+	tpl, known := b.agentTemplateAs(context.Background(), hub, "proj-1", "", "reviewer")
+	assert.False(t, known)
+	assert.Empty(t, tpl)
+	assert.Zero(t, hub.listAgents)
+}
+
+type countingHub struct {
+	*fakeHubClient
+	listAgents int
+}
+
+func (h *countingHub) ListAgents(ctx context.Context, projectID, principal string) ([]AgentInfo, error) {
+	h.listAgents++
+	return h.fakeHubClient.ListAgents(ctx, projectID, principal)
 }

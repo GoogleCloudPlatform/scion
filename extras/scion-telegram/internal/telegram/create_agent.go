@@ -218,7 +218,7 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 			h.reply(chatID, newUsageFor(mode, isGroupChat(chatID)))
 			return
 		}
-		if groupTemplateFor(os.Getenv(groupTemplatesEnv), projectSlug, projectID) != "" && isGroupChat(chatID) {
+		if h.groupTemplates.of(projectID, projectSlug) != "" && isGroupChat(chatID) {
 			h.reply(chatID, groupTemplateHint)
 			return
 		}
@@ -242,7 +242,7 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 		}
 		// A group of a project with a group template creates only that
 		// template, whatever the user asked for.
-		if gt := groupTemplateFor(os.Getenv(groupTemplatesEnv), projectSlug, projectID); gt != "" && isGroupChat(chatID) {
+		if gt := h.groupTemplates.of(projectID, projectSlug); gt != "" && isGroupChat(chatID) {
 			template = gt
 		}
 		if mode == modeMain && isLeadTemplate(leadSpec, template) {

@@ -16,6 +16,8 @@ package telegram
 
 import (
 	"context"
+	"log/slog"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -30,26 +32,93 @@ const (
 	perTpl = "personal-agent-template"
 )
 
-func TestGroupTemplateFor(t *testing.T) {
+func TestGroupTemplates_Of(t *testing.T) {
 	for _, tc := range []struct {
 		name, spec string
-		keys       []string
+		id         string
+		names      []string
 		want       string
 	}{
-		{"empty", "", []string{"alpha"}, ""},
-		{"slug", "alpha=" + grpTpl, []string{"alpha", "proj-1"}, grpTpl},
-		{"id", "proj-1=" + grpTpl, []string{"alpha", "proj-1"}, grpTpl},
-		{"case and spaces", " Alpha = " + grpTpl + " , beta=x", []string{"alpha"}, grpTpl},
-		{"second entry", "beta=x,alpha=" + grpTpl, []string{"alpha"}, grpTpl},
-		{"other project", "beta=x", []string{"alpha", "proj-1"}, ""},
-		{"empty value", "alpha=", []string{"alpha"}, ""},
-		{"malformed", "alpha,=x", []string{"alpha"}, ""},
-		{"empty key never matches", "alpha=" + grpTpl, []string{"", ""}, ""},
+		{"empty", "", "proj-1", []string{"alpha"}, ""},
+		{"slug", "alpha=" + grpTpl, "proj-1", []string{"alpha"}, grpTpl},
+		{"id", "proj-1=" + grpTpl, "proj-1", []string{"alpha"}, grpTpl},
+		{"case and spaces", " Alpha = " + grpTpl + " , beta=x", "proj-1", []string{"alpha"}, grpTpl},
+		{"second entry", "beta=x,alpha=" + grpTpl, "proj-1", []string{"alpha"}, grpTpl},
+		{"other project", "beta=x", "proj-1", []string{"alpha"}, ""},
+		{"hub slug when the link recorded the display name", "alpha=" + grpTpl, "proj-1", []string{"Alpha Project"}, grpTpl},
+		{"empty keys never match", "alpha=" + grpTpl, "", []string{""}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, groupTemplateFor(tc.spec, tc.keys...))
+			gt, err := parseGroupTemplates(tc.spec)
+			require.NoError(t, err)
+			if gt != nil {
+				gt.slugOf = map[string]string{"proj-1": "alpha"}
+			}
+			assert.Equal(t, tc.want, gt.of(tc.id, tc.names...))
 		})
 	}
+}
+
+func TestParseGroupTemplates_Invalid(t *testing.T) {
+	for _, spec := range []string{"alpha", "alpha=", "=x", "alpha,beta=x", "alpha=x,ALPHA=y"} {
+		_, err := parseGroupTemplates(spec)
+		assert.Error(t, err, spec)
+	}
+	gt, err := parseGroupTemplates(" , ")
+	require.NoError(t, err)
+	assert.False(t, gt.active())
+	gt, err = parseGroupTemplates("alpha=x,ALPHA=x")
+	require.NoError(t, err, "the same rule twice is not a conflict")
+	assert.Equal(t, "alpha=x", gt.String())
+}
+
+func TestV2_Configure_GroupTemplates(t *testing.T) {
+	for _, tc := range []struct {
+		name, key, env string
+		wantErr        bool
+		want           string
+	}{
+		{"none", "", "", false, ""},
+		{"config key", "alpha=" + grpTpl, "", false, "alpha=" + grpTpl},
+		{"env fallback", "", "alpha=" + grpTpl, false, "alpha=" + grpTpl},
+		{"config key wins", "beta=x", "alpha=" + grpTpl, false, "beta=x"},
+		{"invalid key fails closed", "alpha", "", true, ""},
+		{"invalid env fails closed", "", "alpha=", true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(groupTemplatesEnv, tc.env)
+			tgSrv := newFakeTGServerV2(t)
+			b := NewV2(slog.Default())
+			t.Cleanup(func() { b.Close() })
+			err := b.Configure(map[string]string{
+				"bot_token":        "test-token",
+				"api_base_url":     tgSrv.srv.URL,
+				"db_path":          filepath.Join(t.TempDir(), "test.db"),
+				"project_slug_map": `{"proj-1":"alpha"}`,
+				groupTemplatesKey:  tc.key,
+			})
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "invalid ")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, b.gen.groupTemplates.String())
+			assert.Same(t, b.gen.groupTemplates, b.gen.commands.groupTemplates)
+			assert.Same(t, b.gen.groupTemplates, b.gen.callbacks.groupTemplates)
+			if tc.want == "alpha="+grpTpl {
+				assert.Equal(t, grpTpl, b.gen.groupTemplates.of("proj-1", "Alpha Project"), "matched by the Hub slug")
+			}
+		})
+	}
+}
+
+// testGroupTemplates parses a group_templates value for a handler test.
+func testGroupTemplates(t *testing.T, spec string) *groupTemplates {
+	t.Helper()
+	gt, err := parseGroupTemplates(spec)
+	require.NoError(t, err)
+	return gt
 }
 
 // newGroupHandler is newCreatingHandler plus a group (-200) linked to alpha.
@@ -80,9 +149,9 @@ func TestNew_GroupTemplate_Table(t *testing.T) {
 		{"dm: unchanged, default", "alpha=" + grpTpl, TGChat{ID: 456, Type: "private"}, "/new alpha bug do it", "dev-template", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(groupTemplatesEnv, tc.env)
 			t.Setenv(newAgentDefaultsEnv, "alpha=dev-template:gpu")
 			h, _, hub := newGroupHandler(t)
+			h.groupTemplates = testGroupTemplates(t, tc.env)
 			h.HandleCommand(&TGMessage{Text: tc.text, Chat: tc.chat, From: &TGUser{ID: 456}})
 			c := waitCreation(t, hub)
 			assert.Equal(t, tc.wantTpl, c.req.Template)
@@ -92,10 +161,9 @@ func TestNew_GroupTemplate_Table(t *testing.T) {
 }
 
 func TestNew_GroupTemplate_LeadModeRefusedInGroup(t *testing.T) {
-	t.Setenv(modeEnv, modeLead)
-	t.Setenv(leadTemplatesEnv, "alpha=lead:lead-broker")
-	t.Setenv(groupTemplatesEnv, "alpha="+grpTpl)
 	h, tgSrv, hub := newGroupHandler(t)
+	h.mode, h.leadTemplates = modeLead, "alpha=lead:lead-broker"
+	h.groupTemplates = testGroupTemplates(t, "alpha="+grpTpl)
 	h.HandleCommand(&TGMessage{Text: "/new do it", Chat: TGChat{ID: -200, Type: "group"}, From: &TGUser{ID: 456}})
 	time.Sleep(50 * time.Millisecond)
 	assert.Empty(t, hub.created)
