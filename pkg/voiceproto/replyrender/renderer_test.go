@@ -370,9 +370,13 @@ func TestRenderer_PrunesStaleUserBuckets(t *testing.T) {
 	}
 	r.mu.Lock()
 	gotBuckets := len(r.userBuckets)
+	gotLedger := len(r.ledger)
 	r.mu.Unlock()
 	if gotBuckets != 1 {
 		t.Fatalf("userBuckets len = %d after stale prune, want 1", gotBuckets)
+	}
+	if gotLedger != 0 {
+		t.Fatalf("ledger len = %d when budget caps disabled, want 0", gotLedger)
 	}
 }
 

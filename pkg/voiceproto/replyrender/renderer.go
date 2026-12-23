@@ -77,6 +77,7 @@ type Renderer struct {
 	ledger           []budgetEntry
 	reservedTokens   int
 	reservedMicroUSD int64
+	lastPrune        time.Time
 }
 
 type tokenBucket struct {
@@ -268,6 +269,7 @@ func fallbackResult(req Request, compactBody string, technicalOmitted bool, outc
 const (
 	userBucketStaleAfter  = 2 * time.Minute
 	userBucketPruneThresh = 64
+	userBucketPruneEvery  = time.Minute
 )
 
 func estimatePromptTokens(sysInst, payload string) int {
@@ -340,6 +342,10 @@ func (r *Renderer) pruneUserBucketsLocked(now time.Time) {
 	if len(r.userBuckets) <= userBucketPruneThresh {
 		return
 	}
+	if !r.lastPrune.IsZero() && now.Sub(r.lastPrune) < userBucketPruneEvery {
+		return
+	}
+	r.lastPrune = now
 	cutoff := now.Add(-userBucketStaleAfter)
 	for uid, b := range r.userBuckets {
 		if b.last.Before(cutoff) {
@@ -352,15 +358,16 @@ func (r *Renderer) reconcileUsage(estTokens int, estMicroUSD int64, actualTokens
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if r.budgetMicroUSD > 0 || r.budgetTokens > 0 {
-		r.reservedTokens -= estTokens
-		if r.reservedTokens < 0 {
-			r.reservedTokens = 0
-		}
-		r.reservedMicroUSD -= estMicroUSD
-		if r.reservedMicroUSD < 0 {
-			r.reservedMicroUSD = 0
-		}
+	if r.budgetMicroUSD <= 0 && r.budgetTokens <= 0 {
+		return
+	}
+	r.reservedTokens -= estTokens
+	if r.reservedTokens < 0 {
+		r.reservedTokens = 0
+	}
+	r.reservedMicroUSD -= estMicroUSD
+	if r.reservedMicroUSD < 0 {
+		r.reservedMicroUSD = 0
 	}
 	if actualTokens > 0 || actualMicroUSD > 0 {
 		now := r.now()
