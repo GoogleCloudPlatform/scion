@@ -27,6 +27,12 @@
 import { apiFetch } from './api.js';
 import { ACCOUNT_TEARDOWN_EVENT } from '../utils/auth.js';
 import { VoiceDiagnosticsStore, type VoiceDiagnosticsSnapshot } from './voice-diagnostics.js';
+import { stateManager } from './state.js';
+import {
+  createVoiceMemory,
+  isVoiceMemoryApiError,
+  type VoiceMemoryEntry,
+} from './voice-memory-api.js';
 import {
   VOICE_CAPABILITIES_CHANGED_EVENT,
   VOICE_EXPERIMENT_CHANGED_EVENT,
@@ -40,7 +46,7 @@ import {
   type VoiceMicState,
   type VoiceTurnPhase,
 } from './voice-events.js';
-import { voiceAutoTurnDetectionEnabled } from '../utils/feature-flags.js';
+import { voiceAutoTurnDetectionEnabled, voiceMemoryEnabled } from '../utils/feature-flags.js';
 import { VoiceEndpointer, type EndpointerEvent } from './voice-endpointer.js';
 import {
   UtteranceGate,
@@ -82,6 +88,10 @@ import type {
   InputTrigger,
   ListInteractionsResponse,
   OfferKind,
+  MemoryInvalidatedMessage,
+  MemoryProposalMessage,
+  MemoryStatusMessage,
+  MemoryStatusState,
   PendingReplyParentView,
   PendingReplyView,
   PlaybackCursor,
@@ -114,6 +124,7 @@ import {
   type VoiceDraftFeedItem,
   type VoiceDraftRecord,
   type VoiceFeedItem,
+  type VoiceFeedMemoryUsedEntry,
   type VoiceFeedReplyEntry,
   type VoicePendingDraftAction,
   type VoiceReceiptRecord,
@@ -131,6 +142,7 @@ export type {
   VoiceDraftFeedItem,
   VoiceDraftRecord,
   VoiceFeedItem,
+  VoiceFeedMemoryUsedEntry,
   VoiceFeedReplyEntry,
   VoicePendingDraftAction,
   VoiceReceiptWarning,
@@ -140,6 +152,32 @@ export type {
 
 export { PENDING_ACTION_TIMEOUT_MS };
 export type { VoiceActionCounters };
+
+export interface VoiceMemoryStatusView {
+  readonly state: MemoryStatusState;
+  readonly memoryVersion: number;
+  readonly loadedCount: number;
+  readonly savedCount: number;
+  readonly retrying: boolean;
+}
+
+export type VoiceMemoryProposalStatus =
+  | 'pending'
+  | 'saving'
+  | 'saved'
+  | 'canceled'
+  | 'expired'
+  | 'paused'
+  | 'error';
+
+export interface VoiceMemoryProposalView {
+  readonly proposal: MemoryProposalMessage;
+  readonly selectedScope: 'global' | 'project';
+  readonly status: VoiceMemoryProposalStatus;
+  readonly statusMessage?: string | undefined;
+  readonly savedEntryId?: string | undefined;
+  readonly limitCandidates?: readonly VoiceMemoryEntry[] | undefined;
+}
 
 export type VoiceErrorKind =
   | 'permission_denied'
@@ -268,6 +306,12 @@ export interface VoiceControllerState {
   readonly drafts: readonly VoiceDraftRecord[];
   /** Separate counts for drafts, cancellations, and dispatches. */
   readonly actionCounters: VoiceActionCounters;
+  /** Personal memory session status (null when hub.voice_memory is inactive). */
+  readonly memoryStatus: VoiceMemoryStatusView | null;
+  /** Voice-initiated save preview cards (`memory.proposal`). */
+  readonly memoryProposals: readonly VoiceMemoryProposalView[];
+  /** Polite screen-reader announcement for memory actions. */
+  readonly memoryAnnouncement: string;
 }
 
 export type VoiceHydrationState = 'idle' | 'loading' | 'ready' | 'error';
@@ -294,6 +338,8 @@ export interface VoiceControllerOptions {
   readonly autoTurnsEnabled?: () => boolean;
   /** Client safety timeout (ms) for an unsettled card play attempt; defaults to 35s. */
   readonly cardPlayTimeoutMs?: number;
+  /** Whether personal voice memory capability may be requested; defaults to hub.voice_memory. */
+  readonly memoryEnabled?: () => boolean;
 }
 
 /** Listening with no speech at all for this long turns the microphone off. */
@@ -415,7 +461,14 @@ export class VoiceController {
 
   // Hands-free turn detection (listening lifetime is separate from each utterance).
   private readonly autoTurnsEnabled: () => boolean;
+  private readonly memoryEnabled: () => boolean;
   private autoListening = false;
+
+  // Voice memory state (ptone/scion#12551)
+  private memoryStatus: VoiceMemoryStatusView | null = null;
+  private memoryProposals: VoiceMemoryProposalView[] = [];
+  private memoryAnnouncement = '';
+  private invalidatedMemoryEntryIds = new Set<string>();
   private autoSession = false;
   private endpointer: VoiceEndpointer | null = null;
   private gate: UtteranceGate | null = null;
@@ -471,6 +524,7 @@ export class VoiceController {
     this.audioEngine = options.audioEngine ?? new BrowserVoiceAudioEngine();
     this.autoTurnsEnabled = options.autoTurnsEnabled ?? voiceAutoTurnDetectionEnabled;
     this.cardPlayTimeoutMs = options.cardPlayTimeoutMs ?? CARD_PLAY_TIMEOUT_MS;
+    this.memoryEnabled = options.memoryEnabled ?? voiceMemoryEnabled;
     this.wsClient = new VoiceWSClient(
       {
         onStateChange: (state) => {
@@ -552,6 +606,9 @@ export class VoiceController {
             if (this.autoTurnsEnabled()) {
               caps.push('auto_turns');
             }
+            if (this.memoryEnabled()) {
+              caps.push('memory');
+            }
             return caps;
           }),
       }
@@ -583,6 +640,7 @@ export class VoiceController {
       playbackMessageIds: this.playbackMessageIds,
       receiptWarnings: this.receiptWarnings,
       answerSources: this.answerSources,
+      invalidatedMemoryEntryIds: this.invalidatedMemoryEntryIds,
     });
     return {
       micState: this.micState,
@@ -601,6 +659,9 @@ export class VoiceController {
       draftGranted: this.wsClient.draftGranted,
       drafts: this.draftMachine.drafts,
       actionCounters: this.getActionCounters(),
+      memoryStatus: this.memoryStatus,
+      memoryProposals: this.memoryProposals,
+      memoryAnnouncement: this.memoryAnnouncement,
       error: this.error,
       replyCards: this.replyCards,
       hydration: this.hydration,
@@ -2363,6 +2424,10 @@ export class VoiceController {
       this.cardPlayStates = {};
       this.cardPlayAnnouncement = null;
       this.dispatchDraftEvent({ kind: 'session.teardown' });
+      this.memoryStatus = null;
+      this.memoryProposals = [];
+      this.memoryAnnouncement = '';
+      this.invalidatedMemoryEntryIds.clear();
       this.error = null;
       this.errorIsTransientPlayback = false;
       this.lastReadySessionId = null;
@@ -2375,6 +2440,301 @@ export class VoiceController {
       this.audioEngine.dispose();
     }
   }
+
+  /** Updates the selected scope on a pending voice save preview card before Save. */
+  setMemoryProposalScope(proposalId: string, scope: 'global' | 'project'): void {
+    const idx = this.memoryProposals.findIndex((p) => p.proposal.proposal_id === proposalId);
+    if (idx < 0) return;
+    const target = this.memoryProposals[idx];
+    if (target.status !== 'pending' && target.status !== 'error') return;
+    const next = [...this.memoryProposals];
+    next[idx] = { ...target, selectedScope: scope };
+    this.memoryProposals = next;
+    this.notify();
+  }
+
+  /** Cancels a pending voice save preview card without performing any REST write. */
+  cancelMemoryProposal(proposalId: string): void {
+    const idx = this.memoryProposals.findIndex((p) => p.proposal.proposal_id === proposalId);
+    if (idx < 0) return;
+    this.wsClient.sendCancelMemory(proposalId);
+    const next = [...this.memoryProposals];
+    next[idx] = {
+      ...next[idx],
+      status: 'canceled',
+      statusMessage: 'Not saved — canceled.',
+      limitCandidates: undefined,
+    };
+    this.memoryProposals = next;
+    this.notify();
+  }
+
+  /**
+   * Saves a voice-initiated memory proposal via POST /api/v1/voice/memory.
+   * Never falls back to a manual Profile save without `proposal_id` when the
+   * server returns `409 proposal_invalidated` or `409 memory_paused`.
+   */
+  async saveMemoryProposal(
+    proposalId: string,
+    replaceTarget?: { id: string; revision: number }
+  ): Promise<void> {
+    const idx = this.memoryProposals.findIndex((p) => p.proposal.proposal_id === proposalId);
+    if (idx < 0) return;
+    const current = this.memoryProposals[idx];
+    if (
+      current.status === 'saving' ||
+      current.status === 'saved' ||
+      current.status === 'canceled'
+    ) {
+      return;
+    }
+
+    this.updateProposal(proposalId, { status: 'saving', statusMessage: undefined });
+
+    const scope = current.selectedScope;
+    const p = current.proposal;
+    try {
+      const resp = await createVoiceMemory({
+        kind: p.kind,
+        key: p.key,
+        value: p.value,
+        display_text: p.display_text,
+        scope,
+        ...(scope === 'project' && p.project_id ? { project_id: p.project_id } : {}),
+        proposal_id: p.proposal_id,
+        proposal_memory_version: p.proposal_memory_version,
+        ...(replaceTarget
+          ? { replace_entry_id: replaceTarget.id, replace_revision: replaceTarget.revision }
+          : {}),
+      });
+      this.updateProposal(proposalId, {
+        status: 'saved',
+        savedEntryId: resp.entry.id,
+        statusMessage: undefined,
+        limitCandidates: undefined,
+      });
+      if (this.memoryStatus && resp.memory_version >= this.memoryStatus.memoryVersion) {
+        this.memoryStatus = {
+          ...this.memoryStatus,
+          memoryVersion: resp.memory_version,
+        };
+      }
+      this.memoryAnnouncement = 'Saved to personal memory.';
+      this.notify();
+    } catch (err) {
+      if (isVoiceMemoryApiError(err)) {
+        if (err.code === 'proposal_invalidated') {
+          // NEVER fall back to a manual Profile save (zero fallback writes).
+          this.updateProposal(proposalId, {
+            status: 'expired',
+            statusMessage: 'This preview expired. Ask Voice to remember it again.',
+            limitCandidates: undefined,
+          });
+          return;
+        }
+        if (err.code === 'memory_paused') {
+          this.updateProposal(proposalId, {
+            status: 'paused',
+            statusMessage:
+              'Memory is paused. Resume it in Profile → Voice → Memory to save new memories.',
+            limitCandidates: undefined,
+          });
+          this.applyPausedPrecedence(this.memoryStatus?.memoryVersion ?? 0);
+          return;
+        }
+        if (err.code === 'memory_limit_reached') {
+          this.updateProposal(proposalId, {
+            status: 'pending',
+            statusMessage:
+              "You've reached the 20-memory limit. Choose an entry to replace, or cancel.",
+            limitCandidates: err.entries ?? [],
+          });
+          return;
+        }
+        if (err.code === 'version_conflict' || err.code === 'replace_target_not_found') {
+          this.updateProposal(proposalId, {
+            status: 'pending',
+            statusMessage: err.message,
+            limitCandidates: err.entries ?? current.limitCandidates,
+          });
+          return;
+        }
+        this.updateProposal(proposalId, {
+          status: 'error',
+          statusMessage: err.message,
+        });
+        return;
+      }
+      this.updateProposal(proposalId, {
+        status: 'error',
+        statusMessage: 'Unable to save memory right now.',
+      });
+    }
+  }
+
+  /**
+   * Triggers in-session memory re-hydration when `degraded_slow`.
+   * Never replays a request or activates the microphone. If memory is already
+   * paused, preserves the paused state.
+   */
+  retryMemory(): void {
+    if (this.memoryStatus?.state === 'paused') {
+      return;
+    }
+    if (!this.wsClient.sendRetryMemory()) {
+      return;
+    }
+    if (this.memoryStatus) {
+      this.memoryStatus = { ...this.memoryStatus, retrying: true };
+      this.notify();
+    }
+  }
+
+  private updateProposal(proposalId: string, patch: Partial<VoiceMemoryProposalView>): void {
+    const idx = this.memoryProposals.findIndex((p) => p.proposal.proposal_id === proposalId);
+    if (idx < 0) return;
+    const next = [...this.memoryProposals];
+    next[idx] = { ...next[idx], ...patch };
+    this.memoryProposals = next;
+    this.notify();
+  }
+
+  private applyPausedPrecedence(version: number): void {
+    const nextVersion = Math.max(this.memoryStatus?.memoryVersion ?? 0, version);
+    this.memoryStatus = {
+      state: 'paused',
+      memoryVersion: nextVersion,
+      loadedCount: 0,
+      savedCount: this.memoryStatus?.savedCount ?? 0,
+      retrying: false,
+    };
+    this.markPendingProposals(
+      'paused',
+      'Memory is paused. Resume it in Profile → Voice → Memory to save new memories.'
+    );
+    this.notify();
+  }
+
+  private markPendingProposals(status: 'expired' | 'paused', message: string): void {
+    let changed = false;
+    const next = this.memoryProposals.map((item) => {
+      if (item.status === 'pending') {
+        changed = true;
+        return { ...item, status, statusMessage: message, limitCandidates: undefined };
+      }
+      return item;
+    });
+    if (changed) {
+      this.memoryProposals = next;
+    }
+  }
+
+  private invalidateAllVisibleMemoryChips(): void {
+    for (const rec of Object.values(this.answerSources)) {
+      const used = rec.message.memory_used;
+      if (!used) continue;
+      for (const ref of used) {
+        this.invalidatedMemoryEntryIds.add(ref.entry_id);
+      }
+    }
+  }
+
+  private handleMemoryStatus(msg: MemoryStatusMessage): void {
+    if (msg.invalidated_entry_ids) {
+      for (const id of msg.invalidated_entry_ids) {
+        this.invalidatedMemoryEntryIds.add(id);
+      }
+    }
+    // Monotonic memory_version + paused-precedence ordering:
+    // discard stale responses with a lower version, and discard non-paused
+    // responses at equal version when Pause has already won.
+    if (this.memoryStatus !== null) {
+      if (msg.memory_version < this.memoryStatus.memoryVersion) {
+        this.notify();
+        return;
+      }
+      if (
+        msg.memory_version === this.memoryStatus.memoryVersion &&
+        this.memoryStatus.state === 'paused' &&
+        msg.state !== 'paused'
+      ) {
+        this.notify();
+        return;
+      }
+    }
+    this.memoryStatus = {
+      state: msg.state,
+      memoryVersion: msg.memory_version,
+      loadedCount: msg.loaded_count,
+      savedCount: msg.saved_count,
+      retrying: false,
+    };
+    if (msg.state === 'paused') {
+      this.markPendingProposals(
+        'paused',
+        'Memory is paused. Resume it in Profile → Voice → Memory to save new memories.'
+      );
+    }
+    this.notify();
+  }
+
+  private handleMemoryProposal(msg: MemoryProposalMessage): void {
+    this.markPendingProposals('expired', 'This preview expired. Ask Voice to remember it again.');
+    const view: VoiceMemoryProposalView = {
+      proposal: msg,
+      selectedScope: msg.scope,
+      status: 'pending',
+    };
+    this.memoryProposals = [view, ...this.memoryProposals].slice(0, 10);
+    this.notify();
+  }
+
+  private handleMemoryInvalidated(msg: MemoryInvalidatedMessage): void {
+    if (msg.invalidated_entry_ids) {
+      for (const id of msg.invalidated_entry_ids) {
+        this.invalidatedMemoryEntryIds.add(id);
+      }
+    }
+    if (msg.reason === 'cleared') {
+      this.invalidateAllVisibleMemoryChips();
+    }
+    const currentVersion = this.memoryStatus?.memoryVersion ?? 0;
+    if (msg.memory_version >= currentVersion) {
+      if (msg.reason === 'paused') {
+        this.applyPausedPrecedence(msg.memory_version);
+        return;
+      }
+      if (this.memoryStatus) {
+        this.memoryStatus = {
+          ...this.memoryStatus,
+          memoryVersion: msg.memory_version,
+        };
+      }
+      this.markPendingProposals('expired', 'This preview expired. Ask Voice to remember it again.');
+    }
+    this.notify();
+  }
+
+  private readonly handleSseVoiceMemoryUpdated = (e: Event): void => {
+    const detail = (e as CustomEvent<Record<string, unknown>>).detail;
+    if (!detail || typeof detail !== 'object') return;
+    const version = typeof detail.memory_version === 'number' ? detail.memory_version : 0;
+    const reason = typeof detail.reason === 'string' ? detail.reason : '';
+    const entryId = typeof detail.entry_id === 'string' ? detail.entry_id : '';
+    if (entryId) {
+      this.invalidatedMemoryEntryIds.add(entryId);
+    }
+    if (reason === 'cleared') {
+      this.invalidateAllVisibleMemoryChips();
+    }
+    if (reason === 'paused') {
+      this.applyPausedPrecedence(version);
+      return;
+    }
+    if (entryId || reason === 'cleared') {
+      this.notify();
+    }
+  };
 
   /** Removes global window/document listeners (used in unit tests). */
   destroyForTests(): void {
@@ -2575,6 +2935,17 @@ export class VoiceController {
         this.handleCaptionUpdate(msg);
         break;
 
+      case 'memory.status':
+        this.handleMemoryStatus(msg);
+        break;
+
+      case 'memory.proposal':
+        this.handleMemoryProposal(msg);
+        break;
+
+      case 'memory.invalidated':
+        this.handleMemoryInvalidated(msg);
+        break;
       case 'answer.source':
         this.handleAnswerSource(msg);
         break;
@@ -3636,6 +4007,7 @@ export class VoiceController {
     window.addEventListener(VOICE_CAPABILITIES_CHANGED_EVENT, this.handleCapabilitiesChanged);
     window.addEventListener(VOICE_EXPERIMENT_CHANGED_EVENT, this.handleExperimentChanged);
     window.addEventListener(ACCOUNT_TEARDOWN_EVENT, this.handleAccountTeardownEvent);
+    stateManager.addEventListener('voice-memory-updated', this.handleSseVoiceMemoryUpdated);
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.handleVisibilityChange);
     }
@@ -3651,6 +4023,7 @@ export class VoiceController {
     window.removeEventListener(VOICE_CAPABILITIES_CHANGED_EVENT, this.handleCapabilitiesChanged);
     window.removeEventListener(VOICE_EXPERIMENT_CHANGED_EVENT, this.handleExperimentChanged);
     window.removeEventListener(ACCOUNT_TEARDOWN_EVENT, this.handleAccountTeardownEvent);
+    stateManager.removeEventListener('voice-memory-updated', this.handleSseVoiceMemoryUpdated);
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     }

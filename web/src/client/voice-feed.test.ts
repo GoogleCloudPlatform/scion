@@ -837,4 +837,79 @@ describe('Voice interaction feed correlation, hydration, and failure scoping', (
       'You have 1 reply waiting. Select a reply to play it.'
     );
   });
+
+  it('9. attaches answer.source.memory_used only when non-empty and marks invalidated chips without dropping dated sources', async () => {
+    const { controller, sockets } = createHarness();
+    await controller.connect();
+
+    sockets[0].receive({
+      v: 1,
+      type: 'caption.update',
+      epoch: 1,
+      speaker: 'assistant',
+      span_id: 'cap_recall',
+      seq: 1,
+      text: 'Atlas said the report is due by three.',
+      final: true,
+      utterance_id: 'utt_recall',
+    });
+    sockets[0].receive({
+      v: 1,
+      type: 'answer.source',
+      epoch: 1,
+      utterance_id: 'utt_recall',
+      state: 'verified',
+      answer_kind: 'recall',
+      as_of: '2026-12-22T14:15:00Z',
+      sources: [
+        {
+          ref: 's1',
+          kind: 'reply',
+          label: 'Atlas · Alpha',
+          agent: 'Atlas',
+          project: 'Alpha',
+          recorded_at: '2026-12-22T14:10:00Z',
+        },
+      ],
+      memory_used: [
+        {
+          entry_id: 'e-91',
+          kind: 'alias',
+          key: 'release team',
+          value: 'Atlas',
+          scope: 'global',
+          scope_label: 'Global',
+          display_label: 'release team → Atlas',
+        },
+      ],
+    });
+
+    let turn = controller
+      .getState()
+      .feedItems.find(
+        (i): i is VoiceStandaloneTurnItem =>
+          i.kind === 'standalone_turn' && i.utteranceId === 'utt_recall'
+      );
+    expect(turn?.memoryUsed).toHaveLength(1);
+    expect(turn?.memoryUsed?.[0].invalidated).toBe(false);
+    expect(turn?.answer?.message.sources).toHaveLength(1);
+
+    // Forget e-91 -> chip becomes invalidated while dated source stays intact
+    sockets[0].receive({
+      v: 1,
+      type: 'memory.invalidated',
+      epoch: 1,
+      memory_version: 2,
+      invalidated_entry_ids: ['e-91'],
+      reason: 'forgotten',
+    });
+    turn = controller
+      .getState()
+      .feedItems.find(
+        (i): i is VoiceStandaloneTurnItem =>
+          i.kind === 'standalone_turn' && i.utteranceId === 'utt_recall'
+      );
+    expect(turn?.memoryUsed?.[0].invalidated).toBe(true);
+    expect(turn?.answer?.message.sources).toHaveLength(1);
+  });
 });

@@ -153,6 +153,7 @@ class MockSocket {
   static readonly CLOSED = 3;
   binaryType: BinaryType = 'arraybuffer';
   readyState = MockSocket.OPEN;
+  protocols: string[] = [];
   sent: Array<string | ArrayBuffer> = [];
   onopen: ((ev: Event) => void) | null = null;
   onmessage: ((ev: MessageEvent) => void) | null = null;
@@ -199,15 +200,17 @@ class MockSocket {
 describe('VoiceController', () => {
   const controllers: VoiceController[] = [];
 
-  function createHarness() {
+  function createHarness(opts: { memoryEnabled?: () => boolean } = {}) {
     const audio = new FakeAudioEngine();
     const sockets: MockSocket[] = [];
     const controller = new VoiceController({
       audioEngine: audio,
+      ...(opts.memoryEnabled ? { memoryEnabled: opts.memoryEnabled } : {}),
       wsOptions: {
         url: 'ws://localhost:8080/api/v1/voice/ws',
-        wsFactory: () => {
+        wsFactory: (_url, protocols) => {
           const s = new MockSocket();
+          s.protocols = [...protocols];
           sockets.push(s);
           queueMicrotask(() => s.completeHandshake());
           return s as unknown as WebSocket;
@@ -3179,6 +3182,244 @@ describe('VoiceController', () => {
         true
       );
       controller.destroyForTests();
+    });
+  });
+
+  describe('personal voice memory (ptone/scion#12551)', () => {
+    it('negotiates scion.voice.v1.ext with capabilities: ["memory"] when memoryEnabled() is true', async () => {
+      const { controller, sockets } = createHarness({
+        memoryEnabled: () => true,
+      });
+      await controller.connect();
+      expect(sockets[0].protocols[0]).toBe('scion.voice.v1.ext');
+      expect(sockets[0].protocols).not.toContain('scion.voice.v1.memory');
+      const hello = JSON.parse(sockets[0].sent[0] as string) as { capabilities?: string[] };
+      expect(hello.capabilities).toContain('memory');
+    });
+
+    it('MANDATORY #1: never falls back to manual Profile save on 409 proposal_invalidated and shows exact expiry copy', async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 'proposal_invalidated',
+              message: 'This preview expired. Ask Voice to remember it again.',
+            },
+          }),
+          { status: 409, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+      vi.stubGlobal('fetch', fetchMock);
+
+      const { controller, sockets } = createHarness({ memoryEnabled: () => true });
+      await controller.connect();
+
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'memory.proposal',
+          epoch: 1,
+          utterance_id: 'utt_mem_1',
+          proposal_id: 'prop-cross-hub',
+          proposal_memory_version: 3,
+          kind: 'alias',
+          key: 'release team',
+          value: 'Atlas',
+          display_text: 'By release team I mean Atlas',
+          scope: 'global',
+          at_limit: false,
+        })
+      );
+
+      await controller.saveMemoryProposal('prop-cross-hub');
+
+      // Assert zero fallback writes: fetch called exactly ONCE with proposal_id
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      const sentBody = JSON.parse(init.body as string) as Record<string, unknown>;
+      expect(sentBody.proposal_id).toBe('prop-cross-hub');
+      expect(sentBody.proposal_memory_version).toBe(3);
+
+      const proposalView = controller.getState().memoryProposals[0];
+      expect(proposalView.status).toBe('expired');
+      expect(proposalView.statusMessage).toBe(
+        'This preview expired. Ask Voice to remember it again.'
+      );
+
+      vi.unstubAllGlobals();
+    });
+
+    it('MANDATORY #2: discards late Retry memory response when Pause wins (higher version or paused at equal version)', async () => {
+      const { controller, sockets } = createHarness({ memoryEnabled: () => true });
+      await controller.connect();
+
+      // Start in degraded_slow at version 4
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'memory.status',
+          epoch: 1,
+          state: 'degraded_slow',
+          memory_version: 4,
+          loaded_count: 0,
+          saved_count: 2,
+        })
+      );
+      expect(controller.getState().memoryStatus?.state).toBe('degraded_slow');
+
+      // User clicks Retry memory (in-flight)
+      controller.retryMemory();
+      expect(controller.getState().memoryStatus?.retrying).toBe(true);
+      const sentRetry = sockets[0].sent
+        .filter((m): m is string => typeof m === 'string')
+        .map((m) => JSON.parse(m) as { type: string; action?: string })
+        .find((m) => m.type === 'card.action' && m.action === 'retry_memory');
+      expect(sentRetry).toBeDefined();
+
+      // Pause wins at version 5 while Retry is in flight
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'memory.status',
+          epoch: 1,
+          state: 'paused',
+          memory_version: 5,
+          loaded_count: 0,
+          saved_count: 2,
+        })
+      );
+      expect(controller.getState().memoryStatus?.state).toBe('paused');
+      expect(controller.getState().memoryStatus?.retrying).toBe(false);
+
+      // Late Retry response arrives with stale version 4 -> discarded!
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'memory.status',
+          epoch: 1,
+          state: 'active',
+          memory_version: 4,
+          loaded_count: 2,
+          saved_count: 2,
+        })
+      );
+      expect(controller.getState().memoryStatus?.state).toBe('paused');
+
+      // Late Retry response arrives at equal version 5 -> Pause still wins!
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'memory.status',
+          epoch: 1,
+          state: 'active',
+          memory_version: 5,
+          loaded_count: 2,
+          saved_count: 2,
+        })
+      );
+      expect(controller.getState().memoryStatus?.state).toBe('paused');
+    });
+
+    it('cancels memory proposal with zero REST writes and supports limit replacement with same proposal_id', async () => {
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+
+      const { controller, sockets } = createHarness({ memoryEnabled: () => true });
+      await controller.connect();
+
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'memory.proposal',
+          epoch: 1,
+          proposal_id: 'prop-cancel',
+          proposal_memory_version: 1,
+          kind: 'alias',
+          key: 'ops',
+          value: 'Nova',
+          display_text: 'By ops I mean Nova',
+          scope: 'global',
+          at_limit: false,
+        })
+      );
+      controller.cancelMemoryProposal('prop-cancel');
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(controller.getState().memoryProposals[0].status).toBe('canceled');
+      expect(controller.getState().memoryProposals[0].statusMessage).toBe('Not saved — canceled.');
+
+      // Limit replacement preserves the same proposal_id
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'memory.proposal',
+          epoch: 1,
+          proposal_id: 'prop-limit',
+          proposal_memory_version: 2,
+          kind: 'alias',
+          key: 'release team',
+          value: 'Atlas',
+          display_text: 'By release team I mean Atlas',
+          scope: 'project',
+          project_id: 'proj-1',
+          project_label: 'Alpha',
+          at_limit: true,
+        })
+      );
+      controller.setMemoryProposalScope('prop-limit', 'global');
+
+      fetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: { code: 'memory_limit_reached', message: 'Limit reached' },
+            limit: 20,
+            entries: [
+              {
+                id: 'old-1',
+                scope: 'global',
+                scope_label: 'Global',
+                kind: 'alias',
+                key: 'old',
+                value: 'OldVal',
+                display_text: 'old',
+                ref_kind: 'none',
+                source_kind: 'web_manual',
+                pinned: false,
+                revision: 2,
+                access_status: 'active',
+                created_at: '2026-12-22T00:00:00Z',
+                updated_at: '2026-12-22T00:00:00Z',
+              },
+            ],
+          }),
+          { status: 409, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+      await controller.saveMemoryProposal('prop-limit');
+      expect(controller.getState().memoryProposals[0].limitCandidates).toHaveLength(1);
+
+      fetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            entry: { id: 'new-1', revision: 1 },
+            memory_version: 3,
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+      await controller.saveMemoryProposal('prop-limit', { id: 'old-1', revision: 2 });
+
+      const secondBody = JSON.parse(
+        (fetchMock.mock.calls[1][1] as RequestInit).body as string
+      ) as Record<string, unknown>;
+      expect(secondBody.proposal_id).toBe('prop-limit');
+      expect(secondBody.scope).toBe('global');
+      expect(secondBody.project_id).toBeUndefined();
+      expect(secondBody.replace_entry_id).toBe('old-1');
+      expect(secondBody.replace_revision).toBe(2);
+      expect(controller.getState().memoryProposals[0].status).toBe('saved');
+      expect(controller.getState().memoryAnnouncement).toBe('Saved to personal memory.');
+
+      vi.unstubAllGlobals();
     });
   });
 });

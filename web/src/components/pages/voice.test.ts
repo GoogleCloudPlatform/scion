@@ -927,6 +927,9 @@ describe('<scion-page-voice>', () => {
       draftGranted: false,
       drafts: [],
       actionCounters: { drafts: 0, cancellations: 0, dispatches: 0 },
+      memoryStatus: null,
+      memoryProposals: [],
+      memoryAnnouncement: '',
     };
 
     const fakeController = {
@@ -1402,5 +1405,245 @@ describe('<scion-page-voice>', () => {
     const ctor = customElements.get('scion-page-voice') as typeof ScionPageVoice;
     expect(String(ctor.styles)).toContain('prefers-reduced-motion: reduce');
     controller.destroyForTests();
+  });
+
+  it('renders Voice memory status states, save preview card, and separate Used memory chip with invalidation', async () => {
+    const listeners = new Set<(next: ReturnType<VoiceController['getState']>) => void>();
+    const retryMemory = vi.fn();
+    const cancelMemoryProposal = vi.fn();
+    const saveMemoryProposal = vi.fn();
+    const setMemoryProposalScope = vi.fn();
+
+    const makeState = (
+      overrides: Partial<ReturnType<VoiceController['getState']>> = {}
+    ): ReturnType<VoiceController['getState']> => ({
+      micState: 'mic_off',
+      connectionState: 'connected',
+      localListening: false,
+      activeTrigger: null,
+      sessionId: 'vs_mem',
+      epoch: 1,
+      playbackActive: false,
+      error: null,
+      replyCards: [],
+      hydration: 'ready',
+      historyHydration: 'ready',
+      receipts: [],
+      captions: [],
+      receiptWarnings: {},
+      playbackMessageIds: {},
+      catchupNotice: null,
+      remainderNotices: {},
+      catchupRecap: null,
+      recallNegotiated: true,
+      focusedMessageId: null,
+      focusNotice: null,
+      askUpdates: {},
+      cardPlayStates: {},
+      cardPlayAnnouncement: null,
+      draftGranted: false,
+      drafts: [],
+      actionCounters: { drafts: 0, cancellations: 0, dispatches: 0 },
+      diagnostics: {
+        schema_version: 1,
+        build: 'test',
+        provider_family: 'simulator',
+        activation_mode: 'manual',
+        currentAttempt: null,
+        lastFailedAttempt: null,
+        attempts: [],
+        totalAttemptCount: 0,
+      },
+      feedItems: [
+        {
+          kind: 'standalone_turn',
+          id: 'turn:utt_1',
+          utteranceId: 'utt_1',
+          captions: [
+            {
+              epoch: 1,
+              spanId: 'cap_1',
+              speaker: 'assistant',
+              text: 'Atlas said the report is ready.',
+              final: true,
+              interrupted: false,
+              seq: 1,
+              utteranceId: 'utt_1',
+            },
+          ],
+          memoryUsed: [
+            {
+              ref: {
+                entry_id: 'e-91',
+                kind: 'alias',
+                key: 'release team',
+                value: 'Atlas',
+                scope: 'global',
+                scope_label: 'Global',
+                display_label: 'release team → Atlas',
+              },
+              invalidated: false,
+            },
+          ],
+          answer: {
+            utteranceId: 'utt_1',
+            checkingVisible: false,
+            receivedAtMs: 1000,
+            orderSeq: 1,
+            message: {
+              v: 1,
+              type: 'answer.source',
+              epoch: 1,
+              utterance_id: 'utt_1',
+              state: 'verified',
+              answer_kind: 'recall',
+              as_of: '2026-12-22T14:15:00Z',
+              sources: [
+                {
+                  ref: 's1',
+                  kind: 'reply',
+                  label: 'Atlas · Alpha',
+                  agent: 'Atlas',
+                  project: 'Alpha',
+                  recorded_at: '2026-12-22T14:10:00Z',
+                },
+              ],
+            },
+          },
+          sortTimestampMs: 1000,
+          sortOrderSeq: 1,
+        },
+      ],
+      midSpeechUnderruns: 0,
+      inputMeter: null,
+      turnPhase: 'idle',
+      pendingTurns: 0,
+      micOffReason: null,
+      longMessageWarning: false,
+      memoryStatus: {
+        state: 'degraded_slow',
+        memoryVersion: 2,
+        loadedCount: 0,
+        savedCount: 3,
+        retrying: false,
+      },
+      memoryProposals: [
+        {
+          proposal: {
+            v: 1,
+            type: 'memory.proposal',
+            epoch: 1,
+            proposal_id: 'prop-1',
+            proposal_memory_version: 2,
+            kind: 'alias',
+            key: 'release team',
+            value: 'Atlas',
+            display_text: 'By release team I mean Atlas',
+            scope: 'project',
+            project_id: 'proj-1',
+            project_label: 'Alpha',
+            at_limit: false,
+          },
+          selectedScope: 'project',
+          status: 'pending',
+        },
+      ],
+      memoryAnnouncement: '',
+      ...overrides,
+    });
+
+    const fakeController = {
+      subscribe: (cb: (next: ReturnType<VoiceController['getState']>) => void) => {
+        listeners.add(cb);
+        cb(makeState());
+        return () => listeners.delete(cb);
+      },
+      hydratePendingReplies: () => Promise.resolve(),
+      hydrateInteractionHistory: () => Promise.resolve(),
+      markCardDisplayed: vi.fn(),
+      retryMemory,
+      cancelMemoryProposal,
+      saveMemoryProposal,
+      setMemoryProposalScope,
+      midSpeechUnderrunCount: 0,
+      inputDiagnostics: null,
+    } as unknown as VoiceController;
+
+    const el = document.createElement('scion-page-voice') as ScionPageVoice;
+    el.controller = fakeController;
+    document.body.appendChild(el);
+    mounted.push(el);
+    await el.updateComplete;
+
+    const root = el.shadowRoot!;
+    // Slow read banner + Retry memory
+    expect(root.querySelector('[data-memory-status="degraded_slow"]')?.textContent).toContain(
+      'Memory took too long to load. This session is running without saved memory.'
+    );
+    (root.querySelector('[data-retry-memory]') as HTMLButtonElement).click();
+    expect(retryMemory).toHaveBeenCalledTimes(1);
+
+    // Save preview card + scope switch + save/cancel
+    const proposalCard = root.querySelector('[data-memory-proposal="prop-1"]');
+    expect(proposalCard?.textContent).toContain('Remember ‘release team’ as Atlas?');
+    (proposalCard?.querySelector('[data-proposal-scope-switch]') as HTMLButtonElement).click();
+    expect(setMemoryProposalScope).toHaveBeenCalledWith('prop-1', 'global');
+    (proposalCard?.querySelector('[data-proposal-save]') as HTMLButtonElement).click();
+    expect(saveMemoryProposal).toHaveBeenCalledWith('prop-1');
+
+    // Separate Used memory chip above Source block
+    const chip = root.querySelector('[data-used-memory-chip="e-91"]') as HTMLAnchorElement;
+    expect(chip.tagName).toBe('A');
+    expect(chip.getAttribute('href')).toBe('/profile/voice?tab=memory&entry=e-91');
+    expect(chip.getAttribute('aria-label')).toBe(
+      'Used memory: release team means Atlas. Edit in Profile.'
+    );
+    expect(chip.textContent?.trim()).toBe('Used memory · release team → Atlas');
+    expect(root.querySelector('.answer-block')?.textContent).toContain('Atlas');
+
+    // Emit paused status + invalidated chip -> chip becomes muted non-clickable span while Source stays intact
+    for (const cb of listeners) {
+      cb(
+        makeState({
+          memoryStatus: {
+            state: 'paused',
+            memoryVersion: 3,
+            loadedCount: 0,
+            savedCount: 3,
+            retrying: false,
+          },
+          feedItems: [
+            {
+              ...(makeState().feedItems[0] as Extract<
+                ReturnType<VoiceController['getState']>['feedItems'][number],
+                { kind: 'standalone_turn' }
+              >),
+              memoryUsed: [
+                {
+                  ref: {
+                    entry_id: 'e-91',
+                    kind: 'alias',
+                    key: 'release team',
+                    value: 'Atlas',
+                    scope: 'global',
+                    scope_label: 'Global',
+                    display_label: 'release team → Atlas',
+                  },
+                  invalidated: true,
+                },
+              ],
+            },
+          ],
+        })
+      );
+    }
+    await el.updateComplete;
+    expect(root.querySelector('[data-memory-status="paused"]')?.textContent?.trim()).toBe(
+      'Memory paused'
+    );
+    const invalidatedChip = root.querySelector('[data-used-memory-chip="e-91"]') as HTMLElement;
+    expect(invalidatedChip.tagName).toBe('SPAN');
+    expect(invalidatedChip.textContent?.trim()).toBe('Memory no longer available');
+    expect(root.querySelector('.answer-block')?.textContent).toContain('Atlas');
   });
 });

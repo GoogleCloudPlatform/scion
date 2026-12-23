@@ -42,7 +42,9 @@ import {
   type VoiceDispatchGroupItem,
   type VoiceDraftFeedItem,
   type VoiceFeedItem,
+  type VoiceFeedMemoryUsedEntry,
   type VoiceFeedReplyEntry,
+  type VoiceMemoryProposalView,
   type VoiceStandaloneReplyItem,
   type VoiceStandaloneTurnItem,
 } from '../../client/voice-controller.js';
@@ -152,7 +154,13 @@ export class ScionPageVoice extends LitElement {
       cancellations: 0,
       dispatches: 0,
     },
+    memoryStatus: null,
+    memoryProposals: [],
+    memoryAnnouncement: '',
   };
+
+  @state()
+  private replaceSelections: Record<string, string> = {};
 
   /** Text of the single polite live region (answers and the debounced checking state). */
   @state()
@@ -943,6 +951,181 @@ export class ScionPageVoice extends LitElement {
       .secondary-button {
         min-height: 44px;
         justify-content: center;
+      }
+    }
+
+    .memory-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.25rem 0.625rem;
+      border-radius: var(--scion-radius-full);
+      border: 1px solid var(--scion-warning-500);
+      background: var(--scion-badge-warning-bg);
+      color: var(--scion-badge-warning-text);
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+
+    .memory-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.875rem 1rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-warning-500);
+      background: var(--scion-badge-warning-bg);
+      color: var(--scion-badge-warning-text);
+      font-size: 0.875rem;
+      overflow-wrap: break-word;
+    }
+
+    .memory-proposal-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+
+    .memory-proposal-card {
+      padding: 1rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+      display: flex;
+      flex-direction: column;
+      gap: 0.625rem;
+    }
+
+    .memory-proposal-title {
+      margin: 0;
+      font-size: 0.9375rem;
+      font-weight: 600;
+      color: var(--scion-text);
+    }
+
+    .memory-proposal-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.8125rem;
+      color: var(--scion-text-muted);
+    }
+
+    .memory-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+      padding: 0.5rem 0.875rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+      color: var(--scion-text);
+      font-size: 0.875rem;
+      font-weight: 500;
+      font-family: inherit;
+      cursor: pointer;
+    }
+
+    .memory-btn.primary {
+      background: var(--scion-primary);
+      border-color: var(--scion-primary);
+      color: var(--scion-primary-text);
+    }
+
+    .memory-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .memory-btn:focus-visible,
+    .memory-chip:focus-visible {
+      outline: 2px solid var(--scion-primary);
+      outline-offset: 2px;
+    }
+
+    .memory-used-block {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .memory-chip {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      padding: 0.375rem 0.75rem;
+      border-radius: var(--scion-radius-full);
+      border: 1px solid var(--scion-primary);
+      background: var(--scion-primary-tint);
+      color: var(--scion-text);
+      font-size: 0.8125rem;
+      font-weight: 500;
+      text-decoration: none;
+      overflow-wrap: anywhere;
+    }
+
+    .memory-chip.invalidated {
+      border-color: var(--scion-border);
+      background: var(--scion-bg-subtle);
+      color: var(--scion-text-muted);
+    }
+
+    .answer-source-block {
+      padding: 0.625rem 0.75rem;
+      border-radius: var(--scion-radius-sm);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+      display: flex;
+      flex-direction: column;
+      gap: 0.375rem;
+      font-size: 0.8125rem;
+    }
+
+    .replace-radio-list {
+      list-style: none;
+      margin: 0.5rem 0 0 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .replace-radio-option {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.5rem;
+      padding: 0.5rem 0.75rem;
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius-sm);
+      background: var(--scion-bg-subtle);
+      min-height: 44px;
+      box-sizing: border-box;
+      cursor: pointer;
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
       }
     }
   `;
@@ -1856,6 +2039,202 @@ export class ScionPageVoice extends LitElement {
     `;
   }
 
+  private renderMemoryUsedBlock(entries: readonly VoiceFeedMemoryUsedEntry[]): TemplateResult {
+    return html`
+      <div class="memory-used-block" data-used-memory-block>
+        ${entries.map((entry) =>
+          entry.invalidated
+            ? html`
+                <span
+                  class="memory-chip invalidated"
+                  data-used-memory-chip=${entry.ref.entry_id}
+                  data-used-memory-invalidated="true"
+                >
+                  Memory no longer available
+                </span>
+              `
+            : html`
+                <a
+                  class="memory-chip"
+                  data-used-memory-chip=${entry.ref.entry_id}
+                  href=${`/profile/voice?tab=memory&entry=${encodeURIComponent(entry.ref.entry_id)}`}
+                  aria-label=${`Used memory: ${entry.ref.key} means ${entry.ref.value}. Edit in Profile.`}
+                >
+                  Used memory · ${entry.ref.display_label}
+                </a>
+              `
+        )}
+      </div>
+    `;
+  }
+
+  private renderMemoryProposalCard(view: VoiceMemoryProposalView): TemplateResult {
+    const p = view.proposal;
+    const scopeLabel =
+      view.selectedScope === 'project' ? `Project · ${p.project_label || 'Project'}` : 'Global';
+    const canSwitchScope =
+      Boolean(p.project_id) && (view.status === 'pending' || view.status === 'error');
+    const selectedReplaceId = this.replaceSelections[p.proposal_id] ?? '';
+
+    return html`
+      <div
+        class="memory-proposal-card"
+        data-memory-proposal=${p.proposal_id}
+        data-proposal-status=${view.status}
+      >
+        <p class="memory-proposal-title">Remember ‘${p.key}’ as ${p.value}?</p>
+
+        ${view.status === 'saved'
+          ? html`
+              <p class="item-body" data-proposal-saved>
+                Saved · ${p.key} → ${p.value} (${scopeLabel})
+              </p>
+              <div class="card-actions">
+                <a
+                  class="card-link"
+                  data-proposal-edit-link
+                  href=${view.savedEntryId
+                    ? `/profile/voice?tab=memory&entry=${encodeURIComponent(view.savedEntryId)}`
+                    : '/profile/voice?tab=memory'}
+                >
+                  Edit in Profile
+                </a>
+              </div>
+            `
+          : view.status === 'canceled'
+            ? html`<p class="empty-note" data-proposal-canceled>Not saved — canceled.</p>`
+            : view.status === 'expired'
+              ? html`
+                  <div class="error-banner" role="alert" data-proposal-expired>
+                    ${view.statusMessage || 'This preview expired. Ask Voice to remember it again.'}
+                  </div>
+                `
+              : view.status === 'paused'
+                ? html`
+                    <div class="notice-banner" role="status" data-proposal-paused>
+                      ${view.statusMessage ||
+                      'Memory is paused. Resume it in Profile → Voice → Memory to save new memories.'}
+                    </div>
+                  `
+                : html`
+                    <div class="memory-proposal-meta">
+                      <span data-proposal-scope>Scope: ${scopeLabel}</span>
+                      ${canSwitchScope
+                        ? html`
+                            <button
+                              type="button"
+                              class="memory-btn"
+                              data-proposal-scope-switch
+                              @click=${(): void => {
+                                this.activeController().setMemoryProposalScope(
+                                  p.proposal_id,
+                                  view.selectedScope === 'project' ? 'global' : 'project'
+                                );
+                              }}
+                            >
+                              ${view.selectedScope === 'project'
+                                ? 'Change to: Global'
+                                : `Change to: Project · ${p.project_label || 'Project'}`}
+                            </button>
+                          `
+                        : nothing}
+                      <span>Source: Voice confirmation · Not saved yet</span>
+                    </div>
+
+                    ${view.statusMessage
+                      ? html`<div class="error-banner" role="alert">${view.statusMessage}</div>`
+                      : nothing}
+                    ${view.limitCandidates && view.limitCandidates.length > 0
+                      ? html`
+                          <div data-proposal-limit-replace>
+                            <ul class="replace-radio-list">
+                              ${view.limitCandidates.map(
+                                (c) => html`
+                                  <li>
+                                    <label class="replace-radio-option">
+                                      <input
+                                        type="radio"
+                                        name=${`replace-${p.proposal_id}`}
+                                        .value=${c.id}
+                                        .checked=${selectedReplaceId === c.id}
+                                        @change=${(): void => {
+                                          this.replaceSelections = {
+                                            ...this.replaceSelections,
+                                            [p.proposal_id]: c.id,
+                                          };
+                                        }}
+                                      />
+                                      <span>
+                                        <strong>${c.key} → ${c.value}</strong>
+                                        ${c.pinned ? html` <span>(Pinned)</span>` : nothing}
+                                      </span>
+                                    </label>
+                                  </li>
+                                `
+                              )}
+                            </ul>
+                            <div class="card-actions">
+                              <button
+                                type="button"
+                                class="memory-btn"
+                                data-proposal-cancel
+                                @click=${(): void =>
+                                  this.activeController().cancelMemoryProposal(p.proposal_id)}
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                class="memory-btn primary"
+                                data-proposal-replace-confirm
+                                ?disabled=${!selectedReplaceId || view.status === 'saving'}
+                                @click=${(): void => {
+                                  const target = view.limitCandidates?.find(
+                                    (c) => c.id === selectedReplaceId
+                                  );
+                                  if (target) {
+                                    void this.activeController().saveMemoryProposal(p.proposal_id, {
+                                      id: target.id,
+                                      revision: target.revision,
+                                    });
+                                  }
+                                }}
+                              >
+                                ${view.status === 'saving' ? 'Saving…' : 'Replace selected'}
+                              </button>
+                            </div>
+                          </div>
+                        `
+                      : html`
+                          <div class="card-actions">
+                            <button
+                              type="button"
+                              class="memory-btn"
+                              data-proposal-cancel
+                              ?disabled=${view.status === 'saving'}
+                              @click=${(): void =>
+                                this.activeController().cancelMemoryProposal(p.proposal_id)}
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              class="memory-btn primary"
+                              data-proposal-save
+                              ?disabled=${view.status === 'saving'}
+                              @click=${(): void => {
+                                void this.activeController().saveMemoryProposal(p.proposal_id);
+                              }}
+                            >
+                              ${view.status === 'saving' ? 'Saving…' : 'Save memory'}
+                            </button>
+                          </div>
+                        `}
+                  `}
+      </div>
+    `;
+  }
+
   private renderStandaloneTurn(item: VoiceStandaloneTurnItem): TemplateResult {
     // Once access changed, the assistant's answer text is withheld with its source.
     const withheld = item.answer?.message.state === 'access_changed';
@@ -1872,6 +2251,9 @@ export class ScionPageVoice extends LitElement {
           ? html`<ul class="caption-list" aria-label="Turn captions">
               ${visibleCaptions.map((c) => this.renderCaptionItem(c))}
             </ul>`
+          : nothing}
+        ${item.memoryUsed && item.memoryUsed.length > 0
+          ? this.renderMemoryUsedBlock(item.memoryUsed)
           : nothing}
         ${this.renderAnswerBlock(item)}
       </li>
@@ -2169,13 +2551,25 @@ export class ScionPageVoice extends LitElement {
   }
 
   override render(): TemplateResult {
-    const { micState, connectionState, localListening, error } = this.voiceState;
+    const {
+      micState,
+      connectionState,
+      localListening,
+      error,
+      memoryStatus,
+      memoryProposals,
+      memoryAnnouncement,
+    } = this.voiceState;
     const diagnostics = this.voiceState.diagnostics ?? EMPTY_DIAGNOSTICS;
     const isMicActive = micState !== 'mic_off' || localListening;
     const stateLabel = voiceMicStateLabel(micState, this.voiceState.turnPhase);
     const failedAttempt = diagnostics.lastFailedAttempt;
 
     return html`
+      <div class="sr-only" role="status" aria-live="polite" data-voice-memory-live-region>
+        ${memoryAnnouncement}
+      </div>
+
       <div class="voice-layout" data-mid-speech-underruns=${this.voiceState.midSpeechUnderruns}>
         <section class="voice-card" aria-label="Voice status">
           <div class="status-bar">
@@ -2194,6 +2588,9 @@ export class ScionPageVoice extends LitElement {
               <span class="conn-pill" data-connection=${connectionState}>
                 ${this.renderConnectionLabel()}
               </span>
+              ${memoryStatus?.state === 'paused'
+                ? html`<span class="memory-pill" data-memory-status="paused">Memory paused</span>`
+                : nothing}
             </div>
             <button
               type="button"
@@ -2288,6 +2685,42 @@ export class ScionPageVoice extends LitElement {
             : nothing}
         </section>
 
+        ${memoryStatus?.state === 'unavailable'
+          ? html`
+              <div class="error-banner" role="alert" data-memory-status="unavailable">
+                <span>
+                  Saved memory is unavailable right now. This session is running without saved
+                  memory.
+                </span>
+              </div>
+            `
+          : memoryStatus?.state === 'degraded_slow'
+            ? html`
+                <div class="memory-banner" role="status" data-memory-status="degraded_slow">
+                  <span>
+                    Memory took too long to load. This session is running without saved memory.
+                  </span>
+                  <button
+                    type="button"
+                    class="memory-btn"
+                    data-retry-memory
+                    ?disabled=${memoryStatus.retrying}
+                    @click=${(): void => this.activeController().retryMemory()}
+                  >
+                    ${memoryStatus.retrying ? 'Retrying…' : 'Retry memory'}
+                  </button>
+                </div>
+              `
+            : nothing}
+        ${memoryProposals.length > 0
+          ? html`
+              <section class="voice-card" aria-label="Memory save previews">
+                <div class="memory-proposal-list">
+                  ${memoryProposals.map((view) => this.renderMemoryProposalCard(view))}
+                </div>
+              </section>
+            `
+          : nothing}
         ${error
           ? html`
               <div class="error-banner" role="alert" data-error-kind=${error.kind}>

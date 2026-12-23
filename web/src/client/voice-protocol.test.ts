@@ -21,7 +21,10 @@ import {
   FrameKind,
   MAX_AUDIO_FRAME_PAYLOAD_BYTES,
   MAX_CURSOR_IDS,
+  MAX_HELLO_CAPABILITIES,
   VOICE_PROTOCOL_VERSION,
+  VOICE_WS_EXT_SUBPROTOCOL,
+  VOICE_WS_EXT_SUBPROTOCOLS,
   bytesPerFrame,
   decodeAudioFrame,
   decodeServerMessage,
@@ -903,5 +906,139 @@ describe('voice-protocol JSON control envelopes', () => {
       })
     );
     expect(dismissWithoutToken).not.toHaveProperty('token');
+  });
+
+  it('negotiates scion.voice.v1.ext with memory capability and decodes memory/answer.source envelopes', () => {
+    expect(VOICE_WS_EXT_SUBPROTOCOL).toBe('scion.voice.v1.ext');
+    expect(VOICE_WS_EXT_SUBPROTOCOLS[0]).toBe('scion.voice.v1.ext');
+    expect(VOICE_WS_EXT_SUBPROTOCOLS).not.toContain('scion.voice.v1.memory');
+    expect(MAX_HELLO_CAPABILITIES).toBe(8);
+
+    const hello = JSON.parse(
+      encodeClientMessage({
+        v: 1,
+        type: 'session.hello',
+        client_kind: 'web',
+        audio: defaultAudioFormat(),
+        capabilities: ['memory', 'auto_turns', 'memory'],
+      })
+    ) as { capabilities: string[] };
+    expect(hello.capabilities).toEqual(['memory', 'auto_turns']);
+
+    const ready = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_mem',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+        capabilities: ['memory'],
+      })
+    );
+    expect(ready.type).toBe('session.ready');
+    if (ready.type === 'session.ready') {
+      expect(ready.capabilities).toEqual(['memory']);
+    }
+
+    const status = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'memory.status',
+        epoch: 1,
+        state: 'degraded_slow',
+        memory_version: 4,
+        loaded_count: 0,
+        saved_count: 3,
+      })
+    );
+    expect(status.type).toBe('memory.status');
+
+    const proposal = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'memory.proposal',
+        epoch: 1,
+        utterance_id: 'utt_1',
+        proposal_id: 'prop_1',
+        proposal_memory_version: 4,
+        kind: 'alias',
+        key: 'release team',
+        value: 'Atlas',
+        display_text: 'By release team I mean Atlas',
+        scope: 'global',
+        at_limit: false,
+      })
+    );
+    expect(proposal.type).toBe('memory.proposal');
+
+    const invalidated = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'memory.invalidated',
+        epoch: 1,
+        memory_version: 5,
+        invalidated_entry_ids: ['e-91'],
+        reason: 'forgotten',
+      })
+    );
+    expect(invalidated.type).toBe('memory.invalidated');
+
+    const answerSource = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'answer.source',
+        epoch: 1,
+        utterance_id: 'utt_2',
+        state: 'verified',
+        as_of: '2026-12-22T14:15:00Z',
+        sources: [
+          {
+            ref: 's1',
+            kind: 'reply',
+            label: 'Atlas · Alpha',
+            agent: 'Atlas',
+            project: 'Alpha',
+            recorded_at: '2026-12-22T14:10:00Z',
+          },
+        ],
+        memory_used: [
+          {
+            entry_id: 'e-91',
+            kind: 'alias',
+            key: 'release team',
+            value: 'Atlas',
+            scope: 'global',
+            scope_label: 'Global',
+            display_label: 'release team → Atlas',
+          },
+        ],
+      })
+    );
+    expect(answerSource.type).toBe('answer.source');
+
+    const cancelMsg = JSON.parse(
+      encodeClientMessage({
+        v: 1,
+        type: 'card.action',
+        epoch: 1,
+        action: 'cancel_memory',
+        proposal_id: 'prop_1',
+      })
+    ) as { action: string; proposal_id: string };
+    expect(cancelMsg).toMatchObject({ action: 'cancel_memory', proposal_id: 'prop_1' });
+
+    const retryMsg = JSON.parse(
+      encodeClientMessage({
+        v: 1,
+        type: 'card.action',
+        epoch: 1,
+        action: 'retry_memory',
+      })
+    ) as { action: string };
+    expect(retryMsg.action).toBe('retry_memory');
   });
 });
