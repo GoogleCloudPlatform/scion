@@ -671,3 +671,102 @@ func TestProviderLimiter_TranscriptSynthesizerForwardingAndBudget(t *testing.T) 
 		}
 	})
 }
+
+func TestProviderLimiter_NonTranscriptProviderSuppressesOfferAudio(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	reg := NewSessionRegistry(Config{
+		MaxProviderTurnsPerMinute: 60,
+		MaxProviderTurnsBurst:     10,
+		Clock:                     func() time.Time { return now },
+	})
+	sim := voiceproto.NewSimProvider()
+	sim.RegisterUtteranceRoute("red build", voiceproto.ProviderToolCall{TargetHint: "build-red", ProjectHint: "red"})
+	wrapped := &rateLimitedProvider{
+		inner:    sim,
+		registry: reg,
+		userID:   "user-offer-unverified",
+	}
+	disp := voiceproto.NewSimDispatcher([]voiceproto.DirectoryAgent{
+		{AgentID: "build-red", Project: "red", DisplayName: "Build Red", Role: "build", Allowed: true},
+	})
+	sess := voiceproto.NewSession(wrapped, disp, voiceproto.SessionConfig{
+		SessionID:          "vs_limiter_offer",
+		CreditWindowFrames: voiceproto.DefaultCreditWindowFrames,
+		IdleTimeout:        30 * time.Second,
+		Clock:              func() time.Time { return now },
+	})
+	ctx := context.Background()
+	ready, err := sess.HandleHello(ctx, voiceproto.SessionHelloMessage{
+		V:                     voiceproto.ProtocolVersion,
+		Type:                  voiceproto.TypeSessionHello,
+		ClientKind:            voiceproto.ClientKindWeb,
+		Audio:                 voiceproto.DefaultAudioFormat(),
+		RequestedCreditWindow: voiceproto.DefaultCreditWindowFrames,
+		Capabilities:          []string{voiceproto.CapabilityOfferStatusV1},
+	})
+	if err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	if err := sess.HandleActivityUpdate(ctx, voiceproto.ActivityUpdateMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeActivityUpdate, Epoch: ready.Epoch, Presence: voiceproto.PresenceAway,
+	}); err != nil {
+		t.Fatalf("away: %v", err)
+	}
+	if err := sess.DeliverDelayedReply(ctx, voiceproto.IncomingReply{
+		MessageID: "b1", Sender: "build-red", Project: "red", Summary: "Build finished.", FrameCount: 4,
+	}); err != nil {
+		t.Fatalf("deliver b1: %v", err)
+	}
+	if err := sess.HandleActivityUpdate(ctx, voiceproto.ActivityUpdateMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeActivityUpdate, Epoch: ready.Epoch, Presence: voiceproto.PresenceActive,
+	}); err != nil {
+		t.Fatalf("active: %v", err)
+	}
+	if err := sess.HandleInputStart(voiceproto.InputStartMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputStart, Epoch: ready.Epoch,
+		UtteranceID: "u1", StreamID: 1, Trigger: voiceproto.TriggerPTT, Audio: voiceproto.DefaultAudioFormat(),
+	}, "req_1", "Ask red build for status"); err != nil {
+		t.Fatalf("input start: %v", err)
+	}
+	if err := sess.HandleInputEnd(ctx, voiceproto.InputEndMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputEnd, Epoch: ready.Epoch,
+		UtteranceID: "u1", StreamID: 1, Disposition: voiceproto.InputDispositionCommit, Reason: voiceproto.InputEndRelease,
+	}); err != nil {
+		t.Fatalf("input end: %v", err)
+	}
+	var receiptPB *voiceproto.PlaybackStartMessage
+	for _, m := range sess.OutboundMessages() {
+		if pb, ok := m.(voiceproto.PlaybackStartMessage); ok && pb.Kind == voiceproto.PlaybackKindReceipt {
+			cp := pb
+			receiptPB = &cp
+		}
+	}
+	if receiptPB == nil {
+		t.Fatalf("expected receipt playback")
+	}
+	msgsBefore := len(sess.OutboundMessages())
+	framesBefore := len(sess.OutboundFrames())
+	if err := sess.HandlePlaybackAck(ctx, voiceproto.PlaybackAckMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypePlaybackAck, Epoch: ready.Epoch,
+		PlaybackID: receiptPB.PlaybackID, Generation: receiptPB.Generation,
+		Seq: int64(receiptPB.TotalFrames - 1), Status: voiceproto.PlaybackAckCompleted,
+	}); err != nil {
+		t.Fatalf("complete receipt: %v", err)
+	}
+	if len(sess.OutboundFrames()) != framesBefore {
+		t.Fatalf("wrapped non-TranscriptSynthesizer must emit 0 offer audio frames, got %d", len(sess.OutboundFrames())-framesBefore)
+	}
+	var fallback *voiceproto.CaptionUpdateMessage
+	for _, m := range sess.OutboundMessages()[msgsBefore:] {
+		if pb, ok := m.(voiceproto.PlaybackStartMessage); ok && pb.Kind == voiceproto.PlaybackKindCatchupOffer {
+			t.Fatalf("wrapped non-TranscriptSynthesizer must not start catchup offer playback: %+v", pb)
+		}
+		if c, ok := m.(voiceproto.CaptionUpdateMessage); ok && c.OfferKind == voiceproto.PlaybackKindCatchupOffer {
+			cp := c
+			fallback = &cp
+		}
+	}
+	if fallback == nil || fallback.Text != "You have 1 reply waiting. Select a reply to play it." {
+		t.Fatalf("expected quiet fallback caption for wrapped non-TranscriptSynthesizer, got %+v", fallback)
+	}
+}

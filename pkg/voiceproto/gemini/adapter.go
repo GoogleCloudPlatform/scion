@@ -31,6 +31,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/util/ssrfclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
 // Compile-time checks that Adapter satisfies voiceproto.Provider and LocalSpeechDiscarder.
@@ -671,7 +672,15 @@ func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format vo
 	defer func() { _ = conn.Close() }()
 	conn.SetReadLimit(a.cfg.MaxWSReadBytes)
 
-	if err := a.writeJSONConn(ctx, conn, buildSynthesisSetupEnvelope(a.cfg)); err != nil {
+	isOffer := voiceproto.SynthesisPurposeFromContext(ctx) == voiceproto.SynthesisPurposeOffer
+	setupEnvReq := buildSynthesisSetupEnvelope(a.cfg)
+	turnText := text
+	if isOffer {
+		setupEnvReq = buildOfferSynthesisSetupEnvelope(a.cfg)
+		turnText = speech.FormatOfferReadAloudPrompt(text)
+	}
+
+	if err := a.writeJSONConn(ctx, conn, setupEnvReq); err != nil {
 		return nil, "", fmt.Errorf("gemini live: send synthesis setup: %s", redactSecret(err.Error(), secret))
 	}
 	setupEnv, err := a.readEnvelopeConn(ctx, conn)
@@ -687,7 +696,7 @@ func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format vo
 			Turns: []wireContent{
 				{
 					Role:  "user",
-					Parts: []wirePart{{Text: text}},
+					Parts: []wirePart{{Text: turnText}},
 				},
 			},
 			TurnComplete: true,

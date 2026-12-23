@@ -17,6 +17,7 @@ package openai
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -1884,3 +1885,254 @@ func TestLoopback_TranscriptSynthesizer_DonePrecedenceAndDeltaFallback(t *testin
 }
 
 func ptrString(s string) *string { return &s }
+
+func extractOpenAIOfferJSONPayload(promptText string) (string, bool) {
+	idx := strings.IndexByte(promptText, '\n')
+	if idx < 0 {
+		return "", false
+	}
+	var decoded string
+	if err := json.Unmarshal([]byte(promptText[idx+1:]), &decoded); err != nil {
+		return "", false
+	}
+	return decoded, true
+}
+
+func TestLoopback_OfferVerification_CatchupAndRemainder(t *testing.T) {
+	dir := []voiceproto.DirectoryAgent{
+		{AgentID: "build-red", Project: "red", DisplayName: "Build Red", Role: "build", Allowed: true},
+		{AgentID: "build-blue", Project: "blue", DisplayName: "Build Blue", Role: "build", Allowed: true},
+	}
+
+	cases := []struct {
+		name      string
+		remainder bool
+		answer    func(promptText string) string
+		wantPlay  bool
+	}{
+		{
+			name:      "catchup_invented_assent_suppressed",
+			remainder: false,
+			answer: func(promptText string) string {
+				if _, ok := extractOpenAIOfferJSONPayload(promptText); ok {
+					return "Yes, let's hear them now."
+				}
+				return promptText
+			},
+			wantPlay: false,
+		},
+		{
+			name:      "catchup_positive_control_plays",
+			remainder: false,
+			answer: func(promptText string) string {
+				if payload, ok := extractOpenAIOfferJSONPayload(promptText); ok {
+					return payload
+				}
+				return promptText
+			},
+			wantPlay: true,
+		},
+		{
+			name:      "remainder_invented_assent_suppressed",
+			remainder: true,
+			answer: func(promptText string) string {
+				if _, ok := extractOpenAIOfferJSONPayload(promptText); ok {
+					return "Sure, playing the rest right now."
+				}
+				return promptText
+			},
+			wantPlay: false,
+		},
+		{
+			name:      "remainder_positive_control_plays",
+			remainder: true,
+			answer: func(promptText string) string {
+				if payload, ok := extractOpenAIOfferJSONPayload(promptText); ok {
+					return payload
+				}
+				return promptText
+			},
+			wantPlay: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var offerInstructions []string
+			var offerPrompts []string
+
+			sw := startScriptedWS(t, func(_ int, conn *websocket.Conn) {
+				if err := conn.WriteJSON(map[string]any{"type": "session.created"}); err != nil {
+					return
+				}
+				var update sessionUpdateEvent
+				if err := conn.ReadJSON(&update); err != nil {
+					return
+				}
+				if err := conn.WriteJSON(map[string]any{
+					"type": "session.updated",
+					"session": map[string]any{
+						"audio": map[string]any{
+							"input": map[string]any{
+								"turn_detection": nil,
+								"format":         map[string]any{"type": "audio/pcm", "rate": 24000},
+							},
+						},
+					},
+				}); err != nil {
+					return
+				}
+				spokenText, err := readSynthesisTextUntilResponseCreate(conn)
+				if err != nil {
+					return
+				}
+				if _, isOffer := extractOpenAIOfferJSONPayload(spokenText); isOffer {
+					mu.Lock()
+					offerInstructions = append(offerInstructions, update.Session.Instructions)
+					offerPrompts = append(offerPrompts, spokenText)
+					mu.Unlock()
+				}
+				pcm := makeDeterministicPCM(0xCAFE0001, voiceproto.DefaultAudioFormat(), 3)
+				_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "resp_offer"}})
+				_ = conn.WriteJSON(map[string]any{
+					"type":        "response.output_audio.delta",
+					"response_id": "resp_offer",
+					"delta":       base64.StdEncoding.EncodeToString(pcm),
+				})
+				_ = conn.WriteJSON(map[string]any{
+					"type":        "response.output_audio_transcript.done",
+					"response_id": "resp_offer",
+					"transcript":  tc.answer(spokenText),
+				})
+				_ = conn.WriteJSON(map[string]any{"type": "response.done", "response": map[string]any{"id": "resp_offer", "status": "completed"}})
+			})
+
+			adapter, err := NewAdapter(Config{
+				EndpointURL:      sw.url,
+				CredentialLookup: StaticCredentialLookup("test-key"),
+				Directory:        dir,
+			})
+			if err != nil {
+				t.Fatalf("NewAdapter: %v", err)
+			}
+			defer func() { _ = adapter.Close() }()
+
+			ctx := context.Background()
+			sess := voiceproto.NewSession(adapter, voiceproto.NewSimDispatcher(dir), voiceproto.SessionConfig{
+				SessionID:          "vs_openai_offer",
+				CreditWindowFrames: voiceproto.DefaultCreditWindowFrames,
+			})
+			ready, err := sess.HandleHello(ctx, voiceproto.SessionHelloMessage{
+				V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionHello,
+				ClientKind: voiceproto.ClientKindWeb, Audio: voiceproto.DefaultAudioFormat(),
+				RequestedCreditWindow: voiceproto.DefaultCreditWindowFrames,
+				Capabilities:          []string{voiceproto.CapabilityOfferStatusV1},
+			})
+			if err != nil {
+				t.Fatalf("HandleHello: %v", err)
+			}
+
+			var wantKind voiceproto.PlaybackKind
+			var msgsBefore, framesBefore int
+			if !tc.remainder {
+				wantKind = voiceproto.PlaybackKindCatchupOffer
+				_ = sess.HandleActivityUpdate(ctx, voiceproto.ActivityUpdateMessage{
+					V: voiceproto.ProtocolVersion, Type: voiceproto.TypeActivityUpdate, Epoch: ready.Epoch, Presence: voiceproto.PresenceAway,
+				})
+				_ = sess.DeliverDelayedReply(ctx, voiceproto.IncomingReply{
+					MessageID: "b1", Sender: "build-red", Project: "red", Summary: "Pending update one.", FrameCount: 3,
+				})
+				_ = sess.HandleActivityUpdate(ctx, voiceproto.ActivityUpdateMessage{
+					V: voiceproto.ProtocolVersion, Type: voiceproto.TypeActivityUpdate, Epoch: ready.Epoch, Presence: voiceproto.PresenceActive,
+				})
+				_ = sess.DeliverDelayedReply(ctx, voiceproto.IncomingReply{
+					MessageID: "r_trigger", Sender: "build-blue", Project: "blue", Summary: "Build green.", FrameCount: 3,
+				})
+				var pbTrigger voiceproto.PlaybackStartMessage
+				for _, m := range sess.OutboundMessages() {
+					if pb, ok := m.(voiceproto.PlaybackStartMessage); ok && pb.Kind == voiceproto.PlaybackKindReply {
+						pbTrigger = pb
+					}
+				}
+				msgsBefore = len(sess.OutboundMessages())
+				framesBefore = len(sess.OutboundFrames())
+				if err := sess.HandlePlaybackAck(ctx, voiceproto.PlaybackAckMessage{
+					V: voiceproto.ProtocolVersion, Type: voiceproto.TypePlaybackAck, Epoch: ready.Epoch,
+					PlaybackID: pbTrigger.PlaybackID, Generation: pbTrigger.Generation,
+					Seq: int64(pbTrigger.TotalFrames - 1), Status: voiceproto.PlaybackAckCompleted,
+				}); err != nil {
+					t.Fatalf("complete trigger reply: %v", err)
+				}
+			} else {
+				wantKind = voiceproto.PlaybackKindRemainderOffer
+				_ = sess.DeliverDelayedReply(ctx, voiceproto.IncomingReply{
+					MessageID: "r1", Sender: "build-red", Project: "red", Summary: "First reply.", FrameCount: 3,
+				})
+				_ = sess.DeliverDelayedReply(ctx, voiceproto.IncomingReply{
+					MessageID: "r2", Sender: "build-blue", Project: "blue", Summary: "Second reply.", FrameCount: 3,
+				})
+				_ = sess.HandleCardAction(ctx, voiceproto.CardActionMessage{
+					V: voiceproto.ProtocolVersion, Type: voiceproto.TypeCardAction, Epoch: ready.Epoch,
+					MessageID: "r2", Action: voiceproto.CardActionSelected,
+				})
+				var pb2 voiceproto.PlaybackStartMessage
+				for _, m := range sess.OutboundMessages() {
+					if pb, ok := m.(voiceproto.PlaybackStartMessage); ok && pb.Kind == voiceproto.PlaybackKindReply && len(pb.MessageIDs) == 1 && pb.MessageIDs[0] == "r2" {
+						pb2 = pb
+					}
+				}
+				msgsBefore = len(sess.OutboundMessages())
+				framesBefore = len(sess.OutboundFrames())
+				if err := sess.HandlePlaybackAck(ctx, voiceproto.PlaybackAckMessage{
+					V: voiceproto.ProtocolVersion, Type: voiceproto.TypePlaybackAck, Epoch: ready.Epoch,
+					PlaybackID: pb2.PlaybackID, Generation: pb2.Generation,
+					Seq: int64(pb2.TotalFrames - 1), Status: voiceproto.PlaybackAckCompleted,
+				}); err != nil {
+					t.Fatalf("complete r2: %v", err)
+				}
+			}
+
+			mu.Lock()
+			gotInstr := append([]string(nil), offerInstructions...)
+			gotPrompts := append([]string(nil), offerPrompts...)
+			mu.Unlock()
+			if len(gotInstr) != 1 || !strings.Contains(gotInstr[0], "verbatim speech renderer") {
+				t.Fatalf("expected 1 offer-specific verbatim session.update instruction, got %q", gotInstr)
+			}
+			if len(gotPrompts) != 1 {
+				t.Fatalf("expected 1 JSON-wrapped offer prompt, got %q", gotPrompts)
+			}
+
+			newMsgs := sess.OutboundMessages()[msgsBefore:]
+			newFrames := sess.OutboundFrames()[framesBefore:]
+			var offerStarts int
+			var offerCap *voiceproto.CaptionUpdateMessage
+			for _, m := range newMsgs {
+				switch msg := m.(type) {
+				case voiceproto.PlaybackStartMessage:
+					if msg.Kind == wantKind {
+						offerStarts++
+					}
+				case voiceproto.CaptionUpdateMessage:
+					if msg.OfferKind == wantKind {
+						cp := msg
+						offerCap = &cp
+					}
+				}
+			}
+			if tc.wantPlay {
+				if offerStarts != 1 || len(newFrames) == 0 {
+					t.Fatalf("expected verified offer playback: starts=%d frames=%d", offerStarts, len(newFrames))
+				}
+			} else {
+				if offerStarts != 0 || len(newFrames) != 0 {
+					t.Fatalf("expected 0 offer audio frames on invented assent: starts=%d frames=%d", offerStarts, len(newFrames))
+				}
+				if offerCap == nil || offerCap.PlaybackID != "" {
+					t.Fatalf("expected quiet fallback caption on suppressed offer, got %+v", offerCap)
+				}
+			}
+		})
+	}
+}

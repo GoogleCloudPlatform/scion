@@ -636,6 +636,11 @@ func (m SessionHelloMessage) WithNegotiatedTimeZone(negotiatedSubprotocol, zone 
 // several turns over one listening session (automatic turn boundaries).
 const CapabilityAutoTurns = "auto_turns"
 
+// CapabilityOfferStatusV1 is the session capability that enables additive
+// offer_kind and message_ids fields on caption.update for catch-up and
+// remainder offers.
+const CapabilityOfferStatusV1 = "offer_status_v1"
+
 // MaxHelloCapabilities and MaxCapabilityLen bound session.hello capabilities.
 const (
 	MaxHelloCapabilities = 8
@@ -703,6 +708,9 @@ type SessionReadyMessage struct {
 	// AutoTurns is true only when the client requested and the Hub granted the
 	// auto_turns capability for this session epoch.
 	AutoTurns bool `json:"auto_turns,omitempty"`
+	// OfferStatusV1 is true only when the client requested the offer_status_v1
+	// capability for this session epoch.
+	OfferStatusV1 bool `json:"offer_status_v1,omitempty"`
 }
 
 func (m SessionReadyMessage) MessageType() MessageType { return TypeSessionReady }
@@ -1244,6 +1252,8 @@ type CaptionUpdateMessage struct {
 	Generation  uint64         `json:"generation,omitempty"`
 	RequestID   string         `json:"request_id,omitempty"`
 	UtteranceID string         `json:"utterance_id,omitempty"`
+	OfferKind   PlaybackKind   `json:"offer_kind,omitempty"`
+	MessageIDs  []string       `json:"message_ids,omitempty"`
 }
 
 func (m CaptionUpdateMessage) MessageType() MessageType { return TypeCaptionUpdate }
@@ -1267,6 +1277,19 @@ func (m CaptionUpdateMessage) Validate() error {
 	}
 	if len(m.UtteranceID) > MaxIdentifierLen {
 		return fmt.Errorf("utterance_id exceeds max length %d", MaxIdentifierLen)
+	}
+	switch m.OfferKind {
+	case "", PlaybackKindCatchupOffer, PlaybackKindRemainderOffer:
+	default:
+		return fmt.Errorf("invalid offer_kind %q", m.OfferKind)
+	}
+	if len(m.MessageIDs) > MaxCursorIDs {
+		return fmt.Errorf("message_ids length %d exceeds max %d", len(m.MessageIDs), MaxCursorIDs)
+	}
+	for i, id := range m.MessageIDs {
+		if id == "" || len(id) > MaxIdentifierLen {
+			return fmt.Errorf("message_ids[%d] must be non-empty and <= %d bytes", i, MaxIdentifierLen)
+		}
 	}
 	return nil
 }
