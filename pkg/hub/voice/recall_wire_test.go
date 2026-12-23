@@ -242,3 +242,338 @@ func TestRecallWire_RecallSubprotocolAcceptsTimeZone(t *testing.T) {
 		t.Fatal("recall subprotocol must accept time_zone like feed.tz")
 	}
 }
+
+type gatedWireDispatcher struct {
+	*voiceproto.SimDispatcher
+	mu           sync.Mutex
+	onStart      func(voiceproto.DispatchRequest)
+	gates        map[string]chan struct{}
+	resolveCalls map[string]int
+}
+
+func (g *gatedWireDispatcher) ResolveTarget(ctx context.Context, req voiceproto.ResolveTargetRequest) (voiceproto.ResolveTargetResult, error) {
+	g.mu.Lock()
+	if req.PinnedAgentID != "" {
+		if g.resolveCalls == nil {
+			g.resolveCalls = make(map[string]int)
+		}
+		g.resolveCalls[req.PinnedAgentID]++
+	}
+	g.mu.Unlock()
+	return g.SimDispatcher.ResolveTarget(ctx, req)
+}
+
+func (g *gatedWireDispatcher) ResolveCalls(pinnedAgentID string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.resolveCalls[pinnedAgentID]
+}
+
+func (g *gatedWireDispatcher) Dispatch(ctx context.Context, req voiceproto.DispatchRequest) (voiceproto.DispatchReceipt, error) {
+	g.mu.Lock()
+	cb := g.onStart
+	ch := g.gates[req.PinnedAgentID]
+	g.mu.Unlock()
+	if cb != nil {
+		cb(req)
+	}
+	if ch != nil {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return voiceproto.DispatchReceipt{}, ctx.Err()
+		}
+	}
+	return g.SimDispatcher.Dispatch(ctx, req)
+}
+
+func TestRecallWire_AskUpdate_ReversedReceiptsAndF8(t *testing.T) {
+	deps := newFakeDeps()
+	deps.recallOn = true
+	var callMu sync.Mutex
+	readCall := 0
+	deps.readRecall = func(context.Context, AuthSnapshot, recall.Query) (recall.Facts, error) {
+		callMu.Lock()
+		readCall++
+		n := readCall
+		callMu.Unlock()
+		if n == 1 {
+			body := "I expect it by three."
+			return recall.Facts{
+				Status: recall.StatusOK,
+				AsOf:   time.Date(2026, 12, 22, 22, 41, 0, 0, time.UTC),
+				Facts: []recall.Fact{{
+					Ref: "f1", Kind: recall.FactReply, Speaker: "designer", Project: "alpha",
+					RecordedAt: time.Date(2026, 12, 22, 22, 10, 0, 0, time.UTC),
+					QuotedText: body, Mentions: recall.ExtractMentions(body), Heard: recall.HeardPlayed, Verified: true,
+					MessageID: "msg-designer", AgentID: "designer",
+				}},
+				KnownNames: []string{"designer", "alpha"},
+			}, nil
+		}
+		body := "Build is green."
+		return recall.Facts{
+			Status: recall.StatusOK,
+			AsOf:   time.Date(2026, 12, 22, 22, 42, 0, 0, time.UTC),
+			Facts: []recall.Fact{{
+				Ref: "f1", Kind: recall.FactReply, Speaker: "builder", Project: "beta",
+				RecordedAt: time.Date(2026, 12, 22, 22, 11, 0, 0, time.UTC),
+				QuotedText: body, Heard: recall.HeardPlayed, Verified: true,
+				MessageID: "msg-builder", AgentID: "builder",
+			}},
+			KnownNames: []string{"builder", "beta"},
+		}, nil
+	}
+
+	prov := voiceproto.NewSimProvider()
+	prov.RegisterReadRoute(DefaultSimPrompt, voiceproto.ReadScript{
+		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "designer", Limit: 3}}},
+		Answer: func(f recall.Facts) (voiceproto.SpokenResponse, error) {
+			if len(f.Facts) > 0 && f.Facts[0].Speaker == "builder" {
+				return voiceproto.SpokenResponse{Text: "The builder said Build is green.", FrameCount: 2}, nil
+			}
+			return voiceproto.SpokenResponse{Text: "The designer said I expect it by three.", FrameCount: 2}, nil
+		},
+	})
+	disp := &gatedWireDispatcher{
+		SimDispatcher: voiceproto.NewSimDispatcher([]voiceproto.DirectoryAgent{
+			{AgentID: "designer", DisplayName: "Designer", Project: "alpha", Allowed: true},
+			{AgentID: "builder", DisplayName: "Builder", Project: "beta", Allowed: true},
+		}),
+		gates: make(map[string]chan struct{}),
+	}
+	cfg := DefaultConfig()
+	cfg.SessionFactory = func(_ string, sc voiceproto.SessionConfig) *voiceproto.Session {
+		return voiceproto.NewSession(prov, disp, sc)
+	}
+	ts, _ := startTestServer(t, deps, cfg)
+
+	d := websocket.Dialer{Subprotocols: []string{SubprotocolV1Recall, SubprotocolV1}}
+	conn, _, err := d.Dial(wsURL(ts), http.Header{"Authorization": []string{"Bearer user:alice"}})
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	writeControl(t, conn, voiceproto.SessionHelloMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeSessionHello,
+		ClientKind: voiceproto.ClientKindWeb, Audio: voiceproto.DefaultAudioFormat(),
+	})
+	ready := readControl(t, conn).(voiceproto.SessionReadyMessage)
+
+	readUntilCaption := func(utt string, stream uint32) voiceproto.AnswerSourceMessage {
+		writeControl(t, conn, voiceproto.InputStartMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputStart, Epoch: ready.Epoch,
+			UtteranceID: utt, StreamID: stream, Trigger: voiceproto.TriggerPTT, Audio: voiceproto.DefaultAudioFormat(),
+		})
+		writeControl(t, conn, voiceproto.InputEndMessage{
+			V: voiceproto.ProtocolVersion, Type: voiceproto.TypeInputEnd, Epoch: ready.Epoch,
+			UtteranceID: utt, StreamID: stream, Disposition: voiceproto.InputDispositionCommit, Reason: voiceproto.InputEndRelease,
+		})
+		var ans *voiceproto.AnswerSourceMessage
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		for {
+			mt, data, err := conn.ReadMessage()
+			if err != nil {
+				t.Fatalf("ReadMessage(%s): %v", utt, err)
+			}
+			if mt != websocket.TextMessage {
+				continue
+			}
+			msg, err := voiceproto.UnmarshalMessage(data)
+			if err != nil {
+				t.Fatalf("UnmarshalMessage: %v", err)
+			}
+			switch v := msg.(type) {
+			case voiceproto.AnswerSourceMessage:
+				if v.State.Terminal() {
+					cp := v
+					ans = &cp
+				}
+			case voiceproto.CaptionUpdateMessage:
+				if v.Speaker == voiceproto.CaptionSpeakerAssistant && ans != nil {
+					return *ans
+				}
+			}
+		}
+	}
+
+	ans1 := readUntilCaption("u_ask_1", 1)
+	ans2 := readUntilCaption("u_ask_2", 2)
+	if ans1.AskUpdate == nil || ans2.AskUpdate == nil {
+		t.Fatalf("expected ask_update on both answers: %+v / %+v", ans1.AskUpdate, ans2.AskUpdate)
+	}
+
+	// F8: forged action_id over WebSocket yields session.error and 0 sends.
+	writeControl(t, conn, voiceproto.CardActionMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeCardAction, Epoch: ready.Epoch,
+		Action: voiceproto.CardActionAskUpdate, ActionID: "act_forged_ws",
+	})
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		mt, data, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("ReadMessage(forged): %v", err)
+		}
+		if mt != websocket.TextMessage {
+			continue
+		}
+		msg, err := voiceproto.UnmarshalMessage(data)
+		if err != nil {
+			t.Fatalf("UnmarshalMessage: %v", err)
+		}
+		if se, ok := msg.(voiceproto.SessionErrorMessage); ok {
+			if !se.Recoverable {
+				t.Fatalf("expected recoverable error for forged action_id, got %+v", se)
+			}
+			break
+		}
+	}
+	if len(disp.SentDMs()) != 0 {
+		t.Fatalf("forged action_id sent %d DMs", len(disp.SentDMs()))
+	}
+
+	// M-R over WebSocket: gate action 1, send action 1 then action 2, expect
+	// action 2's tool.result first and action 1's tool.result second.
+	gate1 := make(chan struct{})
+	started1 := make(chan struct{}, 1)
+	disp.mu.Lock()
+	disp.gates["designer"] = gate1
+	disp.onStart = func(req voiceproto.DispatchRequest) {
+		if req.PinnedAgentID == "designer" {
+			select {
+			case started1 <- struct{}{}:
+			default:
+			}
+		}
+	}
+	disp.mu.Unlock()
+
+	writeControl(t, conn, voiceproto.CardActionMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeCardAction, Epoch: ready.Epoch,
+		Action: voiceproto.CardActionAskUpdate, ActionID: ans1.AskUpdate.ActionID,
+	})
+	select {
+	case <-started1:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for WS action 1 to enter Dispatch")
+	}
+
+	writeControl(t, conn, voiceproto.CardActionMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeCardAction, Epoch: ready.Epoch,
+		Action: voiceproto.CardActionAskUpdate, ActionID: ans2.AskUpdate.ActionID,
+	})
+
+	var results []voiceproto.ToolResultMessage
+	var captions []voiceproto.CaptionUpdateMessage
+	released := false
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for len(results) < 2 || len(captions) < 2 {
+		mt, data, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("ReadMessage(M-R) after %d results, %d captions: %v", len(results), len(captions), err)
+		}
+		if mt != websocket.TextMessage {
+			continue
+		}
+		msg, err := voiceproto.UnmarshalMessage(data)
+		if err != nil {
+			t.Fatalf("UnmarshalMessage: %v", err)
+		}
+		switch v := msg.(type) {
+		case voiceproto.ToolResultMessage:
+			results = append(results, v)
+			if len(results) == 1 && !released {
+				released = true
+				close(gate1)
+			}
+		case voiceproto.CaptionUpdateMessage:
+			if v.Speaker == voiceproto.CaptionSpeakerAssistant {
+				captions = append(captions, v)
+			}
+		}
+	}
+
+	if results[0].ActionID != ans2.AskUpdate.ActionID || results[0].Recipient != "builder" {
+		t.Fatalf("first WS tool.result = %+v, want action_id=%q (builder)", results[0], ans2.AskUpdate.ActionID)
+	}
+	if results[1].ActionID != ans1.AskUpdate.ActionID || results[1].Recipient != "designer" {
+		t.Fatalf("second WS tool.result = %+v, want action_id=%q (designer)", results[1], ans1.AskUpdate.ActionID)
+	}
+	if len(disp.SentDMs()) != 2 {
+		t.Fatalf("WS sent DMs = %d, want 2", len(disp.SentDMs()))
+	}
+	if got := disp.DispatchCalls("req_ask_" + ans1.AskUpdate.ActionID); got != 1 {
+		t.Fatalf("WS DispatchCalls(ans1) = %d, want 1", got)
+	}
+	if got := disp.DispatchCalls("req_ask_" + ans2.AskUpdate.ActionID); got != 1 {
+		t.Fatalf("WS DispatchCalls(ans2) = %d, want 1", got)
+	}
+
+	// Same-epoch duplicate ask_update over WS must not re-dispatch or emit a
+	// duplicate tool.result. Follow immediately with a forged action_id as a
+	// fence so we prove no tool.result preceded the fence error.
+	writeControl(t, conn, voiceproto.CardActionMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeCardAction, Epoch: ready.Epoch,
+		Action: voiceproto.CardActionAskUpdate, ActionID: ans1.AskUpdate.ActionID,
+	})
+	writeControl(t, conn, voiceproto.CardActionMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeCardAction, Epoch: ready.Epoch,
+		Action: voiceproto.CardActionAskUpdate, ActionID: "act_fence_no_dup",
+	})
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		mt, data, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("ReadMessage(dup fence): %v", err)
+		}
+		if mt != websocket.TextMessage {
+			continue
+		}
+		msg, err := voiceproto.UnmarshalMessage(data)
+		if err != nil {
+			t.Fatalf("UnmarshalMessage: %v", err)
+		}
+		if tr, ok := msg.(voiceproto.ToolResultMessage); ok {
+			t.Fatalf("same-epoch duplicate ask_update over WS emitted duplicate tool.result: %+v", tr)
+		}
+		if _, ok := msg.(voiceproto.SessionErrorMessage); ok {
+			break
+		}
+	}
+	if got := disp.DispatchCalls("req_ask_" + ans1.AskUpdate.ActionID); got != 1 {
+		t.Fatalf("WS DispatchCalls(ans1) after same-epoch duplicate = %d, want 1", got)
+	}
+
+	// Experiment toggled off mid-session rejects ask_update with forbidden and 0 new sends.
+	deps.mu.Lock()
+	deps.recallOn = false
+	deps.mu.Unlock()
+	writeControl(t, conn, voiceproto.CardActionMessage{
+		V: voiceproto.ProtocolVersion, Type: voiceproto.TypeCardAction, Epoch: ready.Epoch,
+		Action: voiceproto.CardActionAskUpdate, ActionID: ans1.AskUpdate.ActionID,
+	})
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		mt, data, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("ReadMessage(experiment off): %v", err)
+		}
+		if mt != websocket.TextMessage {
+			continue
+		}
+		msg, err := voiceproto.UnmarshalMessage(data)
+		if err != nil {
+			t.Fatalf("UnmarshalMessage: %v", err)
+		}
+		if se, ok := msg.(voiceproto.SessionErrorMessage); ok {
+			if se.Code != voiceproto.ErrCodeForbidden {
+				t.Fatalf("expected forbidden error when experiment off, got %+v", se)
+			}
+			break
+		}
+	}
+	if len(disp.SentDMs()) != 2 {
+		t.Fatalf("experiment-off ask_update dispatched extra DM; total = %d, want 2", len(disp.SentDMs()))
+	}
+}

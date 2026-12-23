@@ -16,6 +16,7 @@ package voice
 
 import (
 	"context"
+	"sync"
 
 	"github.com/gorilla/websocket"
 
@@ -102,3 +103,62 @@ func (r *sessionRecaller) CheckAccess(ctx context.Context, facts []recall.Fact) 
 }
 
 var _ voiceproto.Recaller = (*sessionRecaller)(nil)
+
+// handleAskUpdateCardAction routes card.action(ask_update) through
+// Session.HandleCardAction -> Session.GuardedSend asynchronously on workerWG so
+// concurrent ask_update actions can settle independently (including out of
+// order by action_id/request_id) without blocking the WebSocket read loop.
+func (h *Handler) handleAskUpdateCardAction(
+	connCtx context.Context,
+	rec *SessionRecord,
+	m voiceproto.CardActionMessage,
+	workerWG *sync.WaitGroup,
+	flushMu *sync.Mutex,
+	writeText func(voiceproto.Message) error,
+	writeBinary func(voiceproto.AudioFrame) error,
+) {
+	if !h.deps.RecallEnabled() {
+		_ = writeText(voiceproto.SessionErrorMessage{
+			V:           voiceproto.ProtocolVersion,
+			Type:        voiceproto.TypeSessionError,
+			Epoch:       rec.Session.Epoch(),
+			Code:        voiceproto.ErrCodeForbidden,
+			Message:     "voice recall is disabled",
+			Recoverable: true,
+		})
+		return
+	}
+	workerWG.Add(1)
+	go func() {
+		defer workerWG.Done()
+		err := rec.Session.HandleCardAction(connCtx, m)
+		flushMu.Lock()
+		hasErr := false
+		for _, it := range rec.Session.DrainOutboundOrdered() {
+			var werr error
+			if it.Frame != nil {
+				werr = writeBinary(*it.Frame)
+			} else {
+				if it.Message.MessageType() == voiceproto.TypeSessionError {
+					hasErr = true
+				}
+				werr = writeText(it.Message)
+			}
+			if werr != nil {
+				flushMu.Unlock()
+				return
+			}
+		}
+		flushMu.Unlock()
+		if err != nil && !hasErr {
+			_ = writeText(voiceproto.SessionErrorMessage{
+				V:           voiceproto.ProtocolVersion,
+				Type:        voiceproto.TypeSessionError,
+				Epoch:       rec.Session.Epoch(),
+				Code:        voiceproto.ErrCodeInvalidMessage,
+				Message:     "unknown or ineligible ask_update action",
+				Recoverable: true,
+			})
+		}
+	}()
+}

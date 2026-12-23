@@ -1291,6 +1291,10 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
 					return
 				}
+				if m.Action == voiceproto.CardActionAskUpdate {
+					h.handleAskUpdateCardAction(connCtx, rec, m, &workerWG, &flushMu, writeText, writeBinary)
+					continue
+				}
 				startedDiagPlay := false
 				if m.Action == voiceproto.CardActionSelected {
 					if _, senderAgentID, ok := rec.ReplyMeta(m.MessageID); ok && senderAgentID != "" {

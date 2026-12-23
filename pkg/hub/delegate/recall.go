@@ -296,17 +296,18 @@ func (h *Handlers) recallRepliesFor(ctx context.Context, del *store.PersonalDele
 			speaker = rep.SenderAgentSlug
 		}
 		facts = append(facts, recall.Fact{
-			Kind:       recall.FactReply,
-			Speaker:    speaker,
-			Project:    target.ProjectSlug,
-			RecordedAt: recorded,
-			QuotedText: text,
-			Truncated:  truncated,
-			Mentions:   recall.ExtractMentions(text),
-			Heard:      heardState(rep, now),
-			Verified:   verified,
-			MessageID:  msg.ID,
-			AgentID:    target.Agent.ID,
+			Kind:              recall.FactReply,
+			Speaker:           speaker,
+			Project:           target.ProjectSlug,
+			RecordedAt:        recorded,
+			QuotedText:        text,
+			Truncated:         truncated,
+			Mentions:          recall.ExtractMentions(text),
+			Heard:             heardState(rep, now),
+			Verified:          verified,
+			MessageID:         msg.ID,
+			AgentID:           target.Agent.ID,
+			TargetFingerprint: TargetFingerprint(target),
 		})
 	}
 	return facts, nil

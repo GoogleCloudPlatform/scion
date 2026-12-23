@@ -262,6 +262,7 @@ const (
 	CardActionDisplayed CardActionKind = "displayed"
 	CardActionSelected  CardActionKind = "selected"
 	CardActionDismissed CardActionKind = "dismissed"
+	CardActionAskUpdate CardActionKind = "ask_update"
 )
 
 // PresenceState represents client activity/presence for delayed-reply gating.
@@ -969,18 +970,22 @@ func (m PlaybackAckMessage) Validate() error {
 	return nil
 }
 
-// CardActionMessage reports UI state changes on a reply card.
+// CardActionMessage reports UI state changes on a reply card or triggers a
+// server-held answer action (ask_update).
 // Displaying a card is strictly separate from playback completion.
+// For ask_update, the client sends only action_id (never message_id or any
+// destination); the Hub resolves the destination from its own AnswerRecord.
 type CardActionMessage struct {
 	V         int            `json:"v"`
 	Type      MessageType    `json:"type"`
 	Epoch     uint64         `json:"epoch"`
-	MessageID string         `json:"message_id"`
+	MessageID string         `json:"message_id,omitempty"`
 	Action    CardActionKind `json:"action"`
 	// AttemptID is an opaque client-generated token correlating a
 	// card.action("selected") attempt to its outcome frames. Sent only when
 	// play_retry_v1 was negotiated.
 	AttemptID string `json:"attempt_id,omitempty"`
+	ActionID  string `json:"action_id,omitempty"`
 }
 
 func (m CardActionMessage) MessageType() MessageType { return TypeCardAction }
@@ -993,14 +998,27 @@ func (m CardActionMessage) Validate() error {
 	if m.Epoch == 0 {
 		return errors.New("epoch must be >= 1")
 	}
-	if m.MessageID == "" {
-		return errors.New("message_id is required")
-	}
-	if len(m.MessageID) > MaxIdentifierLen {
-		return fmt.Errorf("message_id exceeds max length %d", MaxIdentifierLen)
-	}
 	switch m.Action {
 	case CardActionDisplayed, CardActionSelected, CardActionDismissed:
+		if m.MessageID == "" {
+			return errors.New("message_id is required")
+		}
+		if len(m.MessageID) > MaxIdentifierLen {
+			return fmt.Errorf("message_id exceeds max length %d", MaxIdentifierLen)
+		}
+		if m.ActionID != "" {
+			return fmt.Errorf("action_id is not allowed for card action %q", m.Action)
+		}
+	case CardActionAskUpdate:
+		if m.ActionID == "" {
+			return errors.New("action_id is required for ask_update")
+		}
+		if len(m.ActionID) > MaxIdentifierLen {
+			return fmt.Errorf("action_id exceeds max length %d", MaxIdentifierLen)
+		}
+		if m.MessageID != "" {
+			return errors.New("message_id is not allowed for ask_update")
+		}
 	default:
 		return fmt.Errorf("invalid card action %q", m.Action)
 	}

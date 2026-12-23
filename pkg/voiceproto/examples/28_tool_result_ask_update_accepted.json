@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "type": "tool.result",
+  "epoch": 1,
+  "request_id": "req_ask_act_01JANS00000000000000000001",
+  "action_id": "act_01JANS00000000000000000001",
+  "outcome": "accepted",
+  "message_id": "msg_01JMSG00000000000000000009",
+  "recipient": "designer",
+  "project": "alpha"
+}

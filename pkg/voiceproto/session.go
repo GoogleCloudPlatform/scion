@@ -1722,12 +1722,19 @@ func (s *Session) DeliverDelayedReply(ctx context.Context, reply IncomingReply) 
 	return nil
 }
 
-// HandleCardAction handles client card.action events (displayed, selected, dismissed).
-// For card.action("selected"), it admits the request via AdmitCardAction and
-// synchronously drains RunPendingCardPlay for direct callers. Transport handlers
-// that must keep their read loop non-blocking should call AdmitCardAction and
-// drain RunPendingCardPlay from a worker goroutine.
+// HandleCardAction handles client card.action events (displayed, selected,
+// dismissed, ask_update). For card.action("selected"), it admits the request
+// via AdmitCardAction and synchronously drains RunPendingCardPlay for direct
+// callers. Transport handlers that must keep their read loop non-blocking
+// should call AdmitCardAction and drain RunPendingCardPlay from a worker
+// goroutine.
 func (s *Session) HandleCardAction(ctx context.Context, msg CardActionMessage) error {
+	if msg.Action == CardActionAskUpdate {
+		if err := msg.Validate(); err != nil {
+			return err
+		}
+		return s.handleAskUpdateAction(ctx, msg)
+	}
 	admitted, err := s.AdmitCardAction(msg)
 	if err != nil {
 		return err
