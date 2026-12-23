@@ -7540,6 +7540,13 @@ func (s *Server) handleAgentAction(w http.ResponseWriter, r *http.Request, id, a
 				})
 			return
 		}
+		senderClass := chatSenderHuman
+		if _, ok := identity.(AgentIdentity); ok {
+			senderClass = chatSenderAgent
+		}
+		if !s.allowChatSend(w, identity.ID(), senderClass) {
+			return
+		}
 		agentinterrupt.Handle(w, r, targetAgent, agentInterruptDeps(s))
 		return
 	}
@@ -8817,8 +8824,11 @@ func brokerHostSARecord(rows []store.GCPServiceAccount, email, brokerID string) 
 // without adding new (*Server) methods to top-level pkg/hub.
 func agentInterruptDeps(s *Server) agentinterrupt.Deps {
 	return agentinterrupt.Deps{
-		Store:            s.store,
-		IsManagedRuntime: isManagedAgentRuntime,
+		Store:                   s.store,
+		IsManagedRuntime:        isManagedAgentRuntime,
+		IsShellAgent:            isShellAgent,
+		IsReincarnationInFlight: reincarnationInFlight,
+		IsAgentHeld:             s.agentHeld,
 		ResolveHarness: func(ctx context.Context, agent *store.Agent) string {
 			return s.effectiveAgentHarnessTypeMemo(ctx, agent, newHarnessTypeMemo())
 		},
@@ -8843,6 +8853,26 @@ func agentInterruptDeps(s *Server) agentinterrupt.Deps {
 			}
 			s.clearNotReadyBackoff(updated.ID)
 			s.scheduleHeldMessageRedrive(updated.ID)
+		},
+		RecordAudit: func(ctx context.Context, evt agentinterrupt.AuditEvent) {
+			afterJSON, _ := json.Marshal(map[string]any{
+				"project_id":       evt.ProjectID,
+				"outcome":          evt.Outcome,
+				"force_idle":       evt.ForceIdle,
+				"activity_updated": evt.ActivityUpdated,
+			})
+			rec := &store.MutationAuditRecord{
+				MutationType: "agent_interrupted",
+				TargetType:   "agent",
+				TargetID:     evt.AgentID,
+				AfterSummary: string(afterJSON),
+				Timestamp:    time.Now().UTC(),
+			}
+			auditActorFromContext(ctx).ApplyActor(rec)
+			if err := s.store.CreateMutationAudit(ctx, rec); err != nil {
+				slog.Warn("failed to record mutation audit for agent interrupt",
+					"agent_id", evt.AgentID, "project_id", evt.ProjectID, "error", err)
+			}
 		},
 	}
 }

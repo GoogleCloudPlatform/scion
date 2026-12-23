@@ -262,6 +262,28 @@ func TestAgentInterruptRoute_EndToEndAndAuthzParity(t *testing.T) {
 	assert.False(t, byIDDelegated)
 	_, projDelegated := agentDelegationAdmissionFor(http.MethodPost, DelegatedRouteID(ProjectAgentRouteActionInterrupt))
 	assert.False(t, projDelegated)
+
+	// 11. Structured Hub audit record is persisted for interrupt invocations.
+	assert.GreaterOrEqual(t, countAudits(t, s, "agent_interrupted", runningAgent.ID), 1,
+		"expected agent_interrupted mutation audit record")
+
+	// 12. Per-caller rate limiting returns 429 without dispatching to broker.
+	require.NoError(t, s.UpdateAgentStatus(ctx, runningAgent.ID, store.AgentStatusUpdate{
+		Activity: string(state.ActivityWorking),
+	}))
+	srv.chatSendLimiter = newChatSendLimiterWithRates(map[chatSenderClass]float64{
+		chatSenderHuman: 1,
+		chatSenderAgent: 1,
+	})
+	beforeRL := len(disp.calls)
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+runningAgent.ID+"/interrupt", map[string]any{})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Len(t, disp.calls, beforeRL+1)
+
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+runningAgent.ID+"/interrupt", map[string]any{})
+	assert.Equal(t, http.StatusTooManyRequests, rec.Code, rec.Body.String())
+	assert.NotEmpty(t, rec.Header().Get("Retry-After"))
+	assert.Len(t, disp.calls, beforeRL+1, "rate-limited interrupt must not dispatch to broker")
 }
 
 func TestSpaceMembers_CanInterruptSerialization(t *testing.T) {

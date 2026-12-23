@@ -358,4 +358,145 @@ func TestHandle(t *testing.T) {
 			t.Errorf("response = %+v, want activity=completed activityUpdated=false", resp)
 		}
 	})
+
+	t.Run("pre-dispatch target state guards reject with zero broker dispatches", func(t *testing.T) {
+		leaseFuture := time.Now().UTC().Add(time.Minute)
+		cases := []struct {
+			name       string
+			mutate     func(*store.Agent)
+			deps       func(*Deps)
+			wantStatus int
+			wantAudit  string
+		}{
+			{
+				name: "shell agent returns 422",
+				deps: func(d *Deps) {
+					d.IsShellAgent = func(*store.Agent) bool { return true }
+				},
+				wantStatus: http.StatusUnprocessableEntity,
+				wantAudit:  "unsupported",
+			},
+			{
+				name: "reincarnation in flight returns 409",
+				deps: func(d *Deps) {
+					d.IsReincarnationInFlight = func(*store.Agent) bool { return true }
+				},
+				wantStatus: http.StatusConflict,
+				wantAudit:  "conflict",
+			},
+			{
+				name: "deletion holds row returns 409",
+				mutate: func(a *store.Agent) {
+					a.DeletionState = "deleting"
+					a.DeletionLeaseAt = &leaseFuture
+				},
+				wantStatus: http.StatusConflict,
+				wantAudit:  "conflict",
+			},
+			{
+				name: "agent held returns 409",
+				deps: func(d *Deps) {
+					d.IsAgentHeld = func(context.Context, string) (bool, error) { return true, nil }
+				},
+				wantStatus: http.StatusConflict,
+				wantAudit:  "conflict",
+			},
+			{
+				name: "agent hold lookup error fails closed with 409",
+				deps: func(d *Deps) {
+					d.IsAgentHeld = func(context.Context, string) (bool, error) { return false, errors.New("db error") }
+				},
+				wantStatus: http.StatusConflict,
+				wantAudit:  "conflict",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				ag := runningAgent()
+				if tc.mutate != nil {
+					tc.mutate(ag)
+				}
+				dispatched := false
+				var gotAudit []AuditEvent
+				deps := Deps{
+					Store:          &fakeStatusStore{agent: ag},
+					ResolveHarness: func(context.Context, *store.Agent) string { return "claude" },
+					DispatchInterrupt: func(context.Context, *store.Agent, bool) error {
+						dispatched = true
+						return nil
+					},
+					RecordAudit: func(_ context.Context, evt AuditEvent) {
+						gotAudit = append(gotAudit, evt)
+					},
+				}
+				if tc.deps != nil {
+					tc.deps(&deps)
+				}
+				rec := httptest.NewRecorder()
+				Handle(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("{}")), ag, deps)
+				if rec.Code != tc.wantStatus {
+					t.Fatalf("status = %d, want %d; body = %s", rec.Code, tc.wantStatus, rec.Body.String())
+				}
+				if dispatched {
+					t.Errorf("DispatchInterrupt must not be called when pre-dispatch guard rejects")
+				}
+				if len(gotAudit) != 1 || gotAudit[0].Outcome != tc.wantAudit || gotAudit[0].AgentID != ag.ID || gotAudit[0].ProjectID != ag.ProjectID {
+					t.Errorf("unexpected audit events: %+v", gotAudit)
+				}
+			})
+		}
+	})
+
+	t.Run("records audit callback on success and dispatch failure", func(t *testing.T) {
+		ag := runningAgent()
+		st := &fakeStatusStore{agent: ag}
+		var events []AuditEvent
+
+		rec := httptest.NewRecorder()
+		Handle(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader("{}")), ag, Deps{
+			Store:             st,
+			ResolveHarness:    func(context.Context, *store.Agent) string { return "claude" },
+			DispatchInterrupt: func(context.Context, *store.Agent, bool) error { return nil },
+			RecordAudit: func(_ context.Context, evt AuditEvent) {
+				events = append(events, evt)
+			},
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		if len(events) != 1 || events[0] != (AuditEvent{
+			ProjectID:       "proj-1",
+			AgentID:         "agent-1",
+			Outcome:         "interrupted",
+			ForceIdle:       true,
+			ActivityUpdated: true,
+		}) {
+			t.Fatalf("unexpected success audit event: %+v", events)
+		}
+
+		events = nil
+		ag2 := runningAgent()
+		rec = httptest.NewRecorder()
+		Handle(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"forceIdle":false}`)), ag2, Deps{
+			Store:             &fakeStatusStore{agent: ag2},
+			ResolveHarness:    func(context.Context, *store.Agent) string { return "claude" },
+			DispatchInterrupt: func(context.Context, *store.Agent, bool) error { return errors.New("boom") },
+			RecordAudit: func(_ context.Context, evt AuditEvent) {
+				events = append(events, evt)
+			},
+		})
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("status = %d, want 502", rec.Code)
+		}
+		if len(events) != 1 || events[0] != (AuditEvent{
+			ProjectID:       "proj-1",
+			AgentID:         "agent-1",
+			Outcome:         "delivery_failed",
+			ForceIdle:       false,
+			ActivityUpdated: false,
+		}) {
+			t.Fatalf("unexpected failure audit event: %+v", events)
+		}
+	})
 }

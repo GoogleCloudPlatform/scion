@@ -24,6 +24,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
@@ -38,6 +39,7 @@ const MaxRequestBodyBytes = 4096
 const (
 	ErrCodeInterruptUnsupported = "interrupt_unsupported"
 	ErrCodeAgentNotRunning      = "agent_not_running"
+	ErrCodeInvalidState         = "invalid_state"
 	ErrCodeBrokerUnavailable    = "broker_unavailable"
 	ErrCodeDeliveryFailed       = "delivery_failed"
 )
@@ -73,13 +75,26 @@ type StatusStore interface {
 	GetAgent(ctx context.Context, id string) (*store.Agent, error)
 }
 
+// AuditEvent describes one interrupt invocation outcome for structured Hub auditing.
+type AuditEvent struct {
+	ProjectID       string
+	AgentID         string
+	Outcome         string
+	ForceIdle       bool
+	ActivityUpdated bool
+}
+
 // Deps supplies the Hub dependencies required by Handle.
 type Deps struct {
-	Store             StatusStore
-	IsManagedRuntime  func(runtime string) bool
-	ResolveHarness    func(ctx context.Context, agent *store.Agent) string
-	DispatchInterrupt func(ctx context.Context, agent *store.Agent, cancelStatusRelay bool) error
-	PublishStatus     func(ctx context.Context, priorActivity string, updated *store.Agent)
+	Store                   StatusStore
+	IsManagedRuntime        func(runtime string) bool
+	IsShellAgent            func(agent *store.Agent) bool
+	IsReincarnationInFlight func(agent *store.Agent) bool
+	IsAgentHeld             func(ctx context.Context, agentID string) (bool, error)
+	ResolveHarness          func(ctx context.Context, agent *store.Agent) string
+	DispatchInterrupt       func(ctx context.Context, agent *store.Agent, cancelStatusRelay bool) error
+	PublishStatus           func(ctx context.Context, priorActivity string, updated *store.Agent)
+	RecordAudit             func(ctx context.Context, evt AuditEvent)
 }
 
 // IsHarnessInterruptible reports whether the named harness supports
@@ -124,9 +139,29 @@ func Handle(w http.ResponseWriter, r *http.Request, target *store.Agent, deps De
 		forceIdle = *req.ForceIdle
 	}
 
+	recordAudit := func(outcome string, activityUpdated bool) {
+		if deps.RecordAudit != nil {
+			deps.RecordAudit(ctx, AuditEvent{
+				ProjectID:       target.ProjectID,
+				AgentID:         target.ID,
+				Outcome:         outcome,
+				ForceIdle:       forceIdle,
+				ActivityUpdated: activityUpdated,
+			})
+		}
+	}
+
 	if deps.IsManagedRuntime != nil && deps.IsManagedRuntime(target.Runtime) {
+		recordAudit("unsupported", false)
 		apierr.WriteError(w, http.StatusUnprocessableEntity, ErrCodeInterruptUnsupported,
 			"Managed runtime agents do not support interrupt", nil)
+		return
+	}
+
+	if deps.IsShellAgent != nil && deps.IsShellAgent(target) {
+		recordAudit("unsupported", false)
+		apierr.WriteError(w, http.StatusUnprocessableEntity, ErrCodeInterruptUnsupported,
+			"Shell agents do not support interrupt", nil)
 		return
 	}
 
@@ -135,6 +170,7 @@ func Handle(w http.ResponseWriter, r *http.Request, target *store.Agent, deps De
 		resolvedHarness = deps.ResolveHarness(ctx, target)
 	}
 	if !IsHarnessInterruptible(resolvedHarness) {
+		recordAudit("unsupported", false)
 		apierr.WriteError(w, http.StatusUnprocessableEntity, ErrCodeInterruptUnsupported,
 			"Agent harness does not support interrupt", nil)
 		return
@@ -143,12 +179,38 @@ func Handle(w http.ResponseWriter, r *http.Request, target *store.Agent, deps De
 	if !target.DeletedAt.IsZero() ||
 		target.Phase != string(state.PhaseRunning) ||
 		target.Activity == string(state.ActivityInitializing) {
+		recordAudit("conflict", false)
 		apierr.WriteError(w, http.StatusConflict, ErrCodeAgentNotRunning,
 			"Agent must be running and initialized to be interrupted", nil)
 		return
 	}
 
+	if deps.IsReincarnationInFlight != nil && deps.IsReincarnationInFlight(target) {
+		recordAudit("conflict", false)
+		apierr.WriteError(w, http.StatusConflict, ErrCodeInvalidState,
+			"Agent reincarnation is in flight", nil)
+		return
+	}
+
+	if target.DeletionHoldsRow(time.Now()) {
+		recordAudit("conflict", false)
+		apierr.WriteError(w, http.StatusConflict, ErrCodeInvalidState,
+			"Agent deletion is in progress", nil)
+		return
+	}
+
+	if deps.IsAgentHeld != nil {
+		held, err := deps.IsAgentHeld(ctx, target.ID)
+		if err != nil || held {
+			recordAudit("conflict", false)
+			apierr.WriteError(w, http.StatusConflict, ErrCodeInvalidState,
+				"Agent is currently held", nil)
+			return
+		}
+	}
+
 	if deps.DispatchInterrupt == nil {
+		recordAudit("broker_unavailable", false)
 		apierr.WriteError(w, http.StatusServiceUnavailable, ErrCodeBrokerUnavailable,
 			"Runtime broker dispatcher is unavailable", nil)
 		return
@@ -159,15 +221,19 @@ func Handle(w http.ResponseWriter, r *http.Request, target *store.Agent, deps De
 	if err := deps.DispatchInterrupt(ctx, target, shouldForceIdle); err != nil {
 		switch {
 		case errors.Is(err, ErrUnsupported):
+			recordAudit("unsupported", false)
 			apierr.WriteError(w, http.StatusUnprocessableEntity, ErrCodeInterruptUnsupported,
 				"Agent harness does not support interrupt", nil)
 		case errors.Is(err, context.DeadlineExceeded):
+			recordAudit("timeout", false)
 			apierr.WriteError(w, http.StatusGatewayTimeout, ErrCodeDeliveryFailed,
 				"Timed out delivering interrupt to agent", nil)
 		case errors.Is(err, ErrBrokerUnavailable):
+			recordAudit("broker_unavailable", false)
 			apierr.WriteError(w, http.StatusServiceUnavailable, ErrCodeBrokerUnavailable,
 				"Runtime broker is unavailable", nil)
 		default:
+			recordAudit("delivery_failed", false)
 			slog.Warn("agent interrupt delivery failed",
 				"agent_id", target.ID,
 				"project_id", target.ProjectID,
@@ -216,6 +282,8 @@ func Handle(w http.ResponseWriter, r *http.Request, target *store.Agent, deps De
 			}
 		}
 	}
+
+	recordAudit("interrupted", activityUpdated)
 
 	apierr.WriteJSON(w, http.StatusOK, Response{
 		Status:          "interrupted",

@@ -4078,6 +4078,13 @@ func (s *Server) handleProjectAgentAction(w http.ResponseWriter, r *http.Request
 				"Message delivery denied", nil)
 			return
 		}
+		senderClass := chatSenderHuman
+		if _, ok := identity.(AgentIdentity); ok {
+			senderClass = chatSenderAgent
+		}
+		if !s.allowChatSend(w, identity.ID(), senderClass) {
+			return
+		}
 		agentinterrupt.Handle(w, r, agent, agentInterruptDeps(s))
 		return
 	}
