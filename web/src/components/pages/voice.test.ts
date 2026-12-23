@@ -137,6 +137,11 @@ describe('<scion-page-voice>', () => {
         if (url.includes('/api/v1/delegate/interactions')) {
           return interactionsResponder();
         }
+        if (url.includes('/api/v1/voice/voices')) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ provider: 'gemini', voices: [] }), { status: 200 })
+          );
+        }
         return repliesResponder();
       })
     );
@@ -258,7 +263,15 @@ describe('<scion-page-voice>', () => {
     const { el, controller, audio, sockets } = await mountPage();
     const root = () => el.shadowRoot!.querySelector('.voice-layout')!;
     expect(root().getAttribute('data-mid-speech-underruns')).toBe('0');
-    expect(window.__scionVoiceStats?.()).toEqual({ midSpeechUnderruns: 0, inputMeter: null });
+    expect(window.__scionVoiceStats?.()).toMatchObject({
+      midSpeechUnderruns: 0,
+      inputMeter: null,
+      diagnostics: {
+        schema_version: 1,
+        currentAttempt: null,
+        lastFailedAttempt: null,
+      },
+    });
 
     void controller.connect();
     await vi.waitFor(() => expect(sockets).toHaveLength(1));
@@ -281,7 +294,13 @@ describe('<scion-page-voice>', () => {
     audio.underrunListener?.(1);
     await el.updateComplete;
     expect(root().getAttribute('data-mid-speech-underruns')).toBe('1');
-    expect(window.__scionVoiceStats?.()).toEqual({ midSpeechUnderruns: 1, inputMeter: null });
+    expect(window.__scionVoiceStats?.()).toMatchObject({
+      midSpeechUnderruns: 1,
+      inputMeter: null,
+      diagnostics: {
+        schema_version: 1,
+      },
+    });
 
     el.remove();
     expect(window.__scionVoiceStats).toBeUndefined();

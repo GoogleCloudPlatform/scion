@@ -25,6 +25,8 @@
  */
 
 import { apiFetch } from './api.js';
+import { ACCOUNT_TEARDOWN_EVENT } from '../utils/auth.js';
+import { VoiceDiagnosticsStore, type VoiceDiagnosticsSnapshot } from './voice-diagnostics.js';
 import {
   VOICE_CAPABILITIES_CHANGED_EVENT,
   VOICE_EXPERIMENT_CHANGED_EVENT,
@@ -227,6 +229,8 @@ export interface VoiceControllerState {
   readonly cardPlayStates: Readonly<Record<string, VoiceCardPlayState>>;
   /** Monotonic polite live-region trigger for card play progress and outcomes. */
   readonly cardPlayAnnouncement: VoiceCardPlayAnnouncement | null;
+  /** Bounded, content-free diagnostics snapshot (tab memory only). */
+  readonly diagnostics: VoiceDiagnosticsSnapshot;
 }
 
 export type VoiceHydrationState = 'idle' | 'loading' | 'ready' | 'error';
@@ -310,6 +314,8 @@ export class VoiceController {
   /** Invalidates in-flight hydration on account change or experiment disable. */
   private hydrationToken = 0;
   private historyHydrationToken = 0;
+  private providerHydrationToken = 0;
+  private providerHydrationInFlight = false;
   /** Message ids completed or dismissed since the in-flight hydration began. */
   private settledDuringHydration = new Set<string>();
   /** Message ids explicitly dismissed during this session (never resurrected by late HTTP or WS). */
@@ -413,6 +419,10 @@ export class VoiceController {
   private nextCardPlayAttemptCounter = 1;
   private nextCardPlayAnnouncementSeq = 1;
 
+  // Bounded content-free diagnostics store (tab memory only).
+  private readonly diagnosticsStore = new VoiceDiagnosticsStore();
+  private playbackFirstFrameRecorded = false;
+
   constructor(options: VoiceControllerOptions = {}) {
     this.audioEngine = options.audioEngine ?? new BrowserVoiceAudioEngine();
     this.autoTurnsEnabled = options.autoTurnsEnabled ?? voiceAutoTurnDetectionEnabled;
@@ -423,7 +433,27 @@ export class VoiceController {
           this.connectionState = state;
           this.notify();
         },
+        onConnectAttempt: ({ resumed, requestedCapabilities }) => {
+          const autoRequested = requestedCapabilities.includes('auto_turns');
+          const offered = this.autoTurnsEnabled() ? 'yes' : 'no';
+          this.diagnosticsStore.beginConnect({
+            resumed,
+            autoTurnsRequested: autoRequested,
+            autoTurnsOffered: offered,
+            activationMode: this.isAutoTurnMode() ? 'hands_free' : 'manual',
+          });
+          this.notify();
+        },
+        onHelloSent: ({ subprotocol, requestedCapabilities }) => {
+          this.diagnosticsStore.recordHelloSent({
+            subprotocol,
+            autoTurnsRequested: requestedCapabilities.includes('auto_turns'),
+          });
+          this.notify();
+        },
         onReady: (ready) => {
+          const resumed =
+            this.lastReadySessionId !== null && ready.session_id === this.lastReadySessionId;
           if (this.lastReadySessionId !== null && ready.session_id !== this.lastReadySessionId) {
             this.resetPlaybackTracking();
           }
@@ -431,6 +461,12 @@ export class VoiceController {
           if (Number.isFinite(ready.idle_timeout_ms) && ready.idle_timeout_ms >= 1000) {
             this.idleTimeoutMs = ready.idle_timeout_ms;
           }
+          this.diagnosticsStore.recordReady({
+            diagV1: ready.diag_v1 === true,
+            supportRef: ready.support_ref,
+            autoTurnsGranted: ready.auto_turns === true,
+            resumed,
+          });
           this.error = null;
           this.errorIsTransientPlayback = false;
           this.clearOfferNotices();
@@ -462,7 +498,7 @@ export class VoiceController {
         getCapabilities:
           options.wsOptions?.getCapabilities ??
           (() => {
-            const caps: VoiceSessionCapability[] = ['offer_status_v1', 'play_retry_v1'];
+            const caps: VoiceSessionCapability[] = ['offer_status_v1', 'play_retry_v1', 'diag_v1'];
             if (this.autoTurnsEnabled()) {
               caps.push('auto_turns');
             }
@@ -471,6 +507,7 @@ export class VoiceController {
       }
     );
     this.audioEngine.setUnderrunListener?.((generation) => this.handlePlaybackUnderrun(generation));
+    this.diagnosticsStore.setActivationMode(this.isAutoTurnMode() ? 'hands_free' : 'manual');
     this.attachGlobalListeners();
   }
 
@@ -527,7 +564,46 @@ export class VoiceController {
       askUpdates: this.askUpdates,
       cardPlayStates: this.cardPlayStates,
       cardPlayAnnouncement: this.cardPlayAnnouncement,
+      diagnostics: this.diagnosticsStore.snapshot(),
     };
+  }
+
+  /** Content-free diagnostics snapshot (tab memory only; zero side effects). */
+  get diagnosticsSnapshot(): VoiceDiagnosticsSnapshot {
+    return this.diagnosticsStore.snapshot();
+  }
+
+  /**
+   * Silently hydrates the active voice provider family from GET /api/v1/voice/voices
+   * for content-free diagnostics. Never touches the microphone, AudioContext, or WebSocket.
+   */
+  async hydrateVoiceProvider(): Promise<void> {
+    if (this.providerHydrationInFlight) return;
+    this.providerHydrationInFlight = true;
+    const token = ++this.providerHydrationToken;
+    try {
+      const res = await apiFetch('/api/v1/voice/voices', { suppressAccessDeniedToast: true });
+      if (token !== this.providerHydrationToken || !res.ok) return;
+      const body = (await res.json()) as { provider?: unknown } | null;
+      if (token !== this.providerHydrationToken) return;
+      if (body && typeof body.provider === 'string') {
+        const trimmed = body.provider.trim();
+        this.diagnosticsStore.setProviderFamily(trimmed === '' ? 'none' : trimmed);
+        this.notify();
+      }
+    } catch {
+      // Best-effort diagnostics metadata; keep 'unknown' on fetch failure.
+    } finally {
+      this.providerHydrationInFlight = false;
+    }
+  }
+
+  /** Clears bounded tab diagnostics on account change / sign-out. */
+  clearDiagnosticsForAccountChange(): void {
+    this.providerHydrationToken++;
+    this.diagnosticsStore.clear();
+    this.diagnosticsStore.setProviderFamily('unknown');
+    this.notify();
   }
 
   private recallNegotiated(): boolean {
@@ -1033,6 +1109,7 @@ export class VoiceController {
     this.activeStream = stream;
     this.attachTrackEndedListeners(stream, token);
     this.micState = 'on_device';
+    this.diagnosticsStore.recordMicGesture();
     this.notify();
 
     // 2. Start capture worklet (buffering into bounded local PCM ring buffer)
@@ -1054,6 +1131,7 @@ export class VoiceController {
         this.wsClient.audioFormat,
         (pcm, meta) => {
           if (token !== this.captureToken) return;
+          this.diagnosticsStore.recordFirstCaptureFrame();
           this.inputMeter.onFrame(pcm, meta?.sourcePeak);
           if (this.micState === 'sending' && this.inputStartSent) {
             const sent = this.wsClient.sendInputFrame(
@@ -1211,6 +1289,7 @@ export class VoiceController {
       const effectiveDisposition: InputDisposition = reason === 'cancel' ? 'discard' : disposition;
       const sent = this.wsClient.sendInputEnd(utteranceId, streamId, effectiveDisposition, reason);
       if (sent && effectiveDisposition === 'commit') {
+        this.diagnosticsStore.recordCaptureCommit();
         this.uncertainUtteranceIds = [...this.uncertainUtteranceIds, utteranceId].slice(
           -MAX_RECEIPTS
         );
@@ -1473,6 +1552,7 @@ export class VoiceController {
         this.wsClient.audioFormat,
         (pcm, meta) => {
           if (token !== this.captureToken) return;
+          this.diagnosticsStore.recordFirstCaptureFrame();
           this.inputMeter.onFrame(pcm, meta?.sourcePeak);
           this.processListeningFrame(pcm);
         }
@@ -1744,6 +1824,7 @@ export class VoiceController {
     // Only remember the card once the Hub accepted it; a disconnected page retries on connect.
     if (this.wsClient.sendCardAction(messageId, 'displayed')) {
       this.displayedCardIds.add(messageId);
+      this.diagnosticsStore.recordReplyCardRendered();
     }
   }
 
@@ -1799,6 +1880,7 @@ export class VoiceController {
 
     const attemptId = `pa-${this.nextCardPlayAttemptCounter++}`;
     const sent = this.wsClient.sendCardAction(messageId, 'selected', attemptId);
+    this.diagnosticsStore.recordPlayActionWritten(sent ? 'ok' : 'failed');
     if (!sent) {
       this.setCardPlayState(messageId, {
         phase: 'disconnected',
@@ -1990,6 +2072,16 @@ export class VoiceController {
       return;
     }
     const targetIds = this.activePlaybackKind === 'reply' ? [...this.activePlaybackMessageIds] : [];
+    const diagKind =
+      this.activePlaybackKind === 'cue' ||
+      this.activePlaybackKind === 'reply' ||
+      this.activePlaybackKind === 'receipt'
+        ? this.activePlaybackKind
+        : 'none';
+    this.diagnosticsStore.recordPlaybackEnded(diagKind, 'failed');
+    if (diagKind === 'reply') {
+      this.diagnosticsStore.recordSpeechFailed('browser_playback_failed', 'browser');
+    }
     const nextMinGen = generation + 1;
     this.audioEngine.flushPlayback(nextMinGen);
     this.playbackActive = false;
@@ -2028,6 +2120,7 @@ export class VoiceController {
     if (reason === 'account_teardown') {
       this.hydrationToken++;
       this.historyHydrationToken++;
+      this.providerHydrationToken++;
       this.hydration = 'idle';
       this.historyHydration = 'idle';
       this.settledDuringHydration.clear();
@@ -2058,6 +2151,8 @@ export class VoiceController {
       this.error = null;
       this.errorIsTransientPlayback = false;
       this.lastReadySessionId = null;
+      this.diagnosticsStore.clear();
+      this.diagnosticsStore.setProviderFamily('unknown');
       this.resetPlaybackTracking();
       this.notify();
     } else {
@@ -2238,6 +2333,11 @@ export class VoiceController {
         }
         next.sort((a, b) => a.arrival_seq - b.arrival_seq);
         this.replyCards = next;
+        this.diagnosticsStore.recordReplyCardReceived(
+          msg.playback_state === 'speech_failed'
+            ? (msg.speech_failed_reason ?? 'unknown')
+            : undefined
+        );
         this.notify();
         break;
       }
@@ -2259,6 +2359,15 @@ export class VoiceController {
         break;
 
       case 'session.error': {
+        if (msg.recoverable) {
+          this.diagnosticsStore.recordRecoverableError({
+            code: msg.code,
+            supportRef: msg.support_ref,
+            speechFailedReason: msg.speech_failed_reason,
+          });
+        } else if (msg.code === 'speech_failed' || msg.speech_failed_reason) {
+          this.diagnosticsStore.recordSpeechFailed(msg.speech_failed_reason ?? 'unknown', 'hub');
+        }
         if (msg.code === 'focus_unavailable') {
           // Focus request refused: nothing is focused and nothing else is affected.
           this.focusedMessageId = null;
@@ -2522,6 +2631,10 @@ export class VoiceController {
     this.playbackEndReceived = false;
     this.playbackLastSentSeq = -1;
     this.playbackActive = true;
+    this.playbackFirstFrameRecorded = false;
+    const diagKind =
+      msg.kind === 'cue' || msg.kind === 'reply' || msg.kind === 'receipt' ? msg.kind : 'none';
+    this.diagnosticsStore.recordPlaybackStarted(diagKind);
     this.notify();
   }
 
@@ -2534,6 +2647,16 @@ export class VoiceController {
     }
     const playbackId = this.activePlaybackId;
     if (!playbackId) return;
+    if (!this.playbackFirstFrameRecorded) {
+      this.playbackFirstFrameRecorded = true;
+      const diagKind =
+        this.activePlaybackKind === 'cue' ||
+        this.activePlaybackKind === 'reply' ||
+        this.activePlaybackKind === 'receipt'
+          ? this.activePlaybackKind
+          : 'none';
+      this.diagnosticsStore.recordPlaybackFirstFrame(diagKind);
+    }
 
     const generation = frame.generation;
     let enqueueResult: Promise<void>;
@@ -2579,6 +2702,16 @@ export class VoiceController {
     if (msg.reason !== 'generated') {
       this.audioEngine.flushPlayback(msg.generation + 1);
       this.playbackActive = false;
+      const diagKind =
+        this.activePlaybackKind === 'cue' ||
+        this.activePlaybackKind === 'reply' ||
+        this.activePlaybackKind === 'receipt'
+          ? this.activePlaybackKind
+          : 'none';
+      this.diagnosticsStore.recordPlaybackEnded(
+        diagKind,
+        msg.reason === 'error' ? 'failed' : 'interrupted'
+      );
       if (this.activePlaybackKind === 'reply') {
         for (const msgId of this.activePlaybackMessageIds) {
           const prev = this.cardPlayStates[msgId];
@@ -2658,6 +2791,13 @@ export class VoiceController {
       this.completedPlaybackIds.push(playbackId);
     }
     this.playbackActive = false;
+    const diagKind =
+      this.activePlaybackKind === 'cue' ||
+      this.activePlaybackKind === 'reply' ||
+      this.activePlaybackKind === 'receipt'
+        ? this.activePlaybackKind
+        : 'none';
+    this.diagnosticsStore.recordPlaybackEnded(diagKind, 'ok');
     if (this.activePlaybackKind === 'reply') {
       for (const msgId of this.activePlaybackMessageIds) {
         const prev = this.cardPlayStates[msgId];
@@ -2912,6 +3052,19 @@ export class VoiceController {
       };
       this.errorIsTransientPlayback = false;
     }
+    if (info.errorCode === 'voice_config_changed') {
+      this.diagnosticsStore.setProviderFamily('unknown');
+    }
+    this.diagnosticsStore.recordClose({
+      code: info.code,
+      closeReason: info.closeReason,
+      errorCode: info.errorCode,
+      protocolCode: info.protocolCode,
+      reason: info.reason,
+      supportRef: info.supportRef,
+      initiatingSide: info.initiatingSide,
+      ordinaryIdle: info.ordinaryIdle,
+    });
     this.notify();
   }
 
@@ -2997,11 +3150,14 @@ export class VoiceController {
   private readonly handlePreferencesChanged = (): void => {
     // Switching activation mode stops active capture and local detection,
     // discards unsent input, releases the device, and never auto-restarts.
+    this.diagnosticsStore.setActivationMode(this.isAutoTurnMode() ? 'hands_free' : 'manual');
     const hadLocal = this.localListening;
     this.localListening = false;
     const wasActive = this.micState !== 'mic_off' || this.acquiringMic;
     this.stopCapture('stop', 'discard');
     if (hadLocal && !wasActive) {
+      this.notify();
+    } else if (!wasActive) {
       this.notify();
     }
   };
@@ -3141,6 +3297,13 @@ export class VoiceController {
     this.detachTrackEndedListeners = [];
   }
 
+  private readonly handleAccountTeardownEvent = (): void => {
+    this.providerHydrationToken++;
+    this.diagnosticsStore.clear();
+    this.diagnosticsStore.setProviderFamily('unknown');
+    this.notify();
+  };
+
   private attachGlobalListeners(): void {
     if (this.globalListenersAttached || typeof window === 'undefined') return;
     this.globalListenersAttached = true;
@@ -3150,6 +3313,7 @@ export class VoiceController {
     window.addEventListener(VOICE_PREFERENCES_CHANGED_EVENT, this.handlePreferencesChanged);
     window.addEventListener(VOICE_CAPABILITIES_CHANGED_EVENT, this.handleCapabilitiesChanged);
     window.addEventListener(VOICE_EXPERIMENT_CHANGED_EVENT, this.handleExperimentChanged);
+    window.addEventListener(ACCOUNT_TEARDOWN_EVENT, this.handleAccountTeardownEvent);
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.handleVisibilityChange);
     }
@@ -3164,6 +3328,7 @@ export class VoiceController {
     window.removeEventListener(VOICE_PREFERENCES_CHANGED_EVENT, this.handlePreferencesChanged);
     window.removeEventListener(VOICE_CAPABILITIES_CHANGED_EVENT, this.handleCapabilitiesChanged);
     window.removeEventListener(VOICE_EXPERIMENT_CHANGED_EVENT, this.handleExperimentChanged);
+    window.removeEventListener(ACCOUNT_TEARDOWN_EVENT, this.handleAccountTeardownEvent);
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     }

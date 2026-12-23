@@ -26,7 +26,7 @@
  *   view does not cancel an active toggle-talk turn.
  */
 
-import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
+import { LitElement, html, css, nothing, type PropertyValues, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import type { PageData } from '../../shared/types.js';
 import { voiceMicStateLabel } from '../../client/voice-events.js';
@@ -43,20 +43,39 @@ import {
   type VoiceStandaloneReplyItem,
   type VoiceStandaloneTurnItem,
 } from '../../client/voice-controller.js';
+import {
+  formatDiagTiming,
+  formatVoiceDiagnosticsText,
+  sanitizeVoiceInputDiagnostics,
+  type SanitizedVoiceInputDiagnostics,
+  type VoiceDiagnosticsAttempt,
+  type VoiceDiagnosticsSnapshot,
+} from '../../client/voice-diagnostics.js';
 import type {
   AnswerSourceEntry,
   AnswerSourceMessage,
   ReplyCardMessage,
 } from '../../client/voice-protocol.js';
 import { formatSourceExactTime, formatSourceTime } from '../../client/voice-time.js';
-import type { VoiceInputDiagnostics } from '../../client/voice-input-meter.js';
 import { formatInstant } from '../../utils/time.js';
 
-/** Content-free local readback: integer counters and local input-level enums/numbers only. */
+/** Content-free local readback: integer counters and sanitized diagnostics only (deviceLabel excluded). */
 interface VoiceStats {
   midSpeechUnderruns: number;
-  inputMeter: VoiceInputDiagnostics | null;
+  inputMeter: SanitizedVoiceInputDiagnostics | null;
+  diagnostics: VoiceDiagnosticsSnapshot;
 }
+
+const EMPTY_DIAGNOSTICS: VoiceDiagnosticsSnapshot = {
+  schema_version: 1,
+  build: 'unknown',
+  provider_family: 'unknown',
+  activation_mode: 'manual',
+  currentAttempt: null,
+  lastFailedAttempt: null,
+  attempts: [],
+  totalAttemptCount: 0,
+};
 
 declare global {
   interface Window {
@@ -106,6 +125,16 @@ export class ScionPageVoice extends LitElement {
     longMessageWarning: false,
     cardPlayStates: {},
     cardPlayAnnouncement: null,
+    diagnostics: {
+      schema_version: 1,
+      build: 'unknown',
+      provider_family: 'unknown',
+      activation_mode: 'manual',
+      currentAttempt: null,
+      lastFailedAttempt: null,
+      attempts: [],
+      totalAttemptCount: 0,
+    },
   };
 
   /** Text of the single polite live region (answers and the debounced checking state). */
@@ -115,6 +144,21 @@ export class ScionPageVoice extends LitElement {
   /** Text of the dedicated polite live region for card Play/Try again outcomes. */
   @state()
   private cardPlayLiveText = '';
+
+  /** Text of the dedicated polite live region for diagnostics copy feedback. */
+  @state()
+  private diagLiveText = '';
+
+  /** Brief visual confirmation state on the Copy diagnostics button. */
+  @state()
+  private copyFeedback: 'idle' | 'copied' = 'idle';
+
+  /** Populated when navigator.clipboard.writeText is unavailable or rejects. */
+  @state()
+  private clipboardFallbackText: string | null = null;
+
+  private copyFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastPageUserId: string | null | undefined = undefined;
 
   /** Utterances already announced; seeded on mount so restored answers stay silent. */
   private announcedAnswers = new Map<string, string>();
@@ -213,6 +257,110 @@ export class ScionPageVoice extends LitElement {
       cursor: progress;
     }
 
+    .diag-copy-button {
+      flex-shrink: 0;
+    }
+
+    .diag-failed-warning {
+      margin-top: 0.75rem;
+    }
+
+    .diag-disclosure {
+      margin-top: 0.75rem;
+      border-top: 1px solid var(--scion-border);
+      padding-top: 0.625rem;
+      font-size: 0.8125rem;
+    }
+
+    .diag-disclosure > summary {
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--scion-text);
+      list-style-position: inside;
+      padding: 0.25rem 0;
+    }
+
+    .diag-details-body {
+      margin-top: 0.5rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      min-width: 0;
+    }
+
+    .diag-summary-line {
+      margin: 0;
+      color: var(--scion-text);
+      overflow-wrap: anywhere;
+    }
+
+    .diag-grid {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      gap: 0.25rem 0.75rem;
+      margin: 0;
+    }
+
+    .diag-grid dt {
+      font-weight: 600;
+      color: var(--scion-text-muted);
+    }
+
+    .diag-grid dd {
+      margin: 0;
+      color: var(--scion-text);
+      overflow-wrap: anywhere;
+    }
+
+    .diag-last-failed {
+      padding: 0.5rem 0.75rem;
+      border-radius: var(--scion-radius-sm);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-bg-subtle);
+      overflow-wrap: anywhere;
+    }
+
+    .diag-fallback-panel {
+      margin-top: 0.75rem;
+      padding: 0.75rem;
+      border-radius: var(--scion-radius-sm);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-bg-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .diag-fallback-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      font-size: 0.8125rem;
+      font-weight: 600;
+    }
+
+    .diag-fallback-textarea {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 0.5rem;
+      border-radius: var(--scion-radius-sm);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+      color: var(--scion-text);
+      font-family: var(--scion-font-mono);
+      font-size: 0.75rem;
+      line-height: 1.4;
+      resize: vertical;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .diag-copy-button {
+        transition: none;
+      }
+    }
+
     .hint-text {
       margin: 0.75rem 0 0;
       font-size: 0.8125rem;
@@ -273,9 +421,20 @@ export class ScionPageVoice extends LitElement {
         padding: 1rem;
       }
 
-      .card-actions .secondary-button {
+      .card-actions .secondary-button,
+      .diag-copy-button,
+      .diag-fallback-panel .secondary-button {
         min-height: 44px;
         min-width: 44px;
+      }
+
+      .diag-grid {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 0.125rem;
+      }
+
+      .diag-grid dd {
+        margin-bottom: 0.375rem;
       }
     }
 
@@ -617,15 +776,33 @@ export class ScionPageVoice extends LitElement {
     });
     void ctrl.hydratePendingReplies();
     void ctrl.hydrateInteractionHistory();
+    void ctrl.hydrateVoiceProvider?.();
     // Content-free readback for diagnostics: window.__scionVoiceStats?.().midSpeechUnderruns
     this.statsFn = () => ({
       midSpeechUnderruns: ctrl.midSpeechUnderrunCount,
-      inputMeter: ctrl.inputDiagnostics,
+      inputMeter: sanitizeVoiceInputDiagnostics(ctrl.inputDiagnostics),
+      diagnostics: ctrl.diagnosticsSnapshot,
     });
     window.__scionVoiceStats = this.statsFn;
   }
 
+  override willUpdate(changed: PropertyValues<this>): void {
+    if (changed.has('pageData')) {
+      const nextUserId = this.pageData?.user?.id ?? null;
+      if (this.lastPageUserId && this.lastPageUserId !== nextUserId) {
+        this.activeController().clearDiagnosticsForAccountChange();
+        this.clipboardFallbackText = null;
+        this.copyFeedback = 'idle';
+      }
+      this.lastPageUserId = nextUserId;
+    }
+  }
+
   override disconnectedCallback(): void {
+    if (this.copyFeedbackTimer !== null) {
+      clearTimeout(this.copyFeedbackTimer);
+      this.copyFeedbackTimer = null;
+    }
     this.unsubscribe?.();
     this.unsubscribe = null;
     // A newer page may already have replaced the hook; only remove our own.
@@ -1369,10 +1546,205 @@ export class ScionPageVoice extends LitElement {
     `;
   }
 
+  private formatModeLabel(mode: string): string {
+    if (mode === 'hands_free') return 'Hands-free';
+    if (mode === 'manual') return 'Manual';
+    return 'Unknown';
+  }
+
+  private diagCopyAnnouncement(snapshot: VoiceDiagnosticsSnapshot): string {
+    const cur = snapshot.currentAttempt;
+    const failed = snapshot.lastFailedAttempt;
+    if (!cur) {
+      return 'Copied diagnostics (no voice connection yet).';
+    }
+    if (cur.status === 'ready') {
+      if (failed && failed.attempt_index !== cur.attempt_index) {
+        return 'Diagnostics copied (includes current session and last failed attempt).';
+      }
+      if (cur.support_ref !== 'unknown') {
+        return `Diagnostics copied. Support reference ${cur.support_ref}.`;
+      }
+      return 'Diagnostics copied. Support reference unavailable.';
+    }
+    if (cur.support_ref === 'unknown') {
+      return 'Diagnostics copied. No server reference was received before disconnect.';
+    }
+    return `Diagnostics copied for last failed attempt (${cur.support_ref}).`;
+  }
+
+  private readonly handleCopyDiagnostics = async (): Promise<void> => {
+    const snapshot = this.voiceState.diagnostics ?? EMPTY_DIAGNOSTICS;
+    const text = formatVoiceDiagnosticsText(snapshot);
+    const clipboard =
+      typeof navigator !== 'undefined' && navigator.clipboard ? navigator.clipboard : null;
+
+    if (clipboard && typeof clipboard.writeText === 'function') {
+      try {
+        await clipboard.writeText(text);
+        this.clipboardFallbackText = null;
+        this.copyFeedback = 'copied';
+        this.diagLiveText = this.diagCopyAnnouncement(snapshot);
+        if (this.copyFeedbackTimer !== null) clearTimeout(this.copyFeedbackTimer);
+        this.copyFeedbackTimer = setTimeout(() => {
+          this.copyFeedback = 'idle';
+          this.copyFeedbackTimer = null;
+        }, 2000);
+        return;
+      } catch {
+        // Fall through to manual-copy recovery panel.
+      }
+    }
+
+    this.copyFeedback = 'idle';
+    this.clipboardFallbackText = text;
+    this.diagLiveText =
+      'Clipboard unavailable. Diagnostics text is selected below for manual copy.';
+    await this.updateComplete;
+    const textarea = this.renderRoot.querySelector<HTMLTextAreaElement>(
+      '[data-diag-fallback-textarea]'
+    );
+    if (textarea) {
+      textarea.focus();
+      textarea.select();
+    }
+  };
+
+  private readonly closeClipboardFallback = async (): Promise<void> => {
+    if (this.clipboardFallbackText === null) return;
+    this.clipboardFallbackText = null;
+    await this.updateComplete;
+    const btn = this.renderRoot.querySelector<HTMLButtonElement>('[data-copy-diagnostics]');
+    btn?.focus();
+  };
+
+  private readonly handleFallbackKeydown = (e: KeyboardEvent): void => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      void this.closeClipboardFallback();
+    }
+  };
+
+  private renderDiagSummaryLine(snapshot: VoiceDiagnosticsSnapshot): string {
+    const cur = snapshot.currentAttempt;
+    if (!cur) {
+      return `Ref: none yet · Mode: ${this.formatModeLabel(snapshot.activation_mode)} · Status: Idle`;
+    }
+    if (cur.status === 'ready') {
+      const refText = cur.support_ref !== 'unknown' ? cur.support_ref : 'unavailable';
+      return `Ref: ${refText} · Mode: ${this.formatModeLabel(cur.activation_mode)} · Status: Connected`;
+    }
+    if (cur.status === 'connecting') {
+      return `Ref: pending · Mode: ${this.formatModeLabel(cur.activation_mode)} · Status: Connecting`;
+    }
+    if (cur.support_ref === 'unknown') {
+      return `Ref: unavailable (disconnected before ready) · Code: ${cur.ws_close_code ?? 'unknown'} · Side: ${cur.initiating_side ?? 'unknown'}`;
+    }
+    if (cur.status === 'failed') {
+      return `Ref: ${cur.support_ref} · Last failure: ${cur.close_reason ?? 'unknown'} (code ${cur.ws_close_code ?? 'unknown'})`;
+    }
+    return `Ref: ${cur.support_ref} · Mode: ${this.formatModeLabel(cur.activation_mode)} · Status: Disconnected`;
+  }
+
+  private renderLastFailedSummary(failed: VoiceDiagnosticsAttempt): string {
+    const refText = failed.support_ref !== 'unknown' ? failed.support_ref : 'unavailable';
+    const parts = [
+      `Ref: ${refText}`,
+      `Reason: ${failed.close_reason ?? 'unknown'}`,
+      `Code: ${failed.ws_close_code ?? 'unknown'}`,
+      `Side: ${failed.initiating_side ?? 'unknown'}`,
+    ];
+    if (failed.latest_stage) {
+      parts.push(`Stage: ${failed.latest_stage.stage} (${failed.latest_stage.elapsed_ms}ms)`);
+    }
+    return parts.join(' · ');
+  }
+
+  private renderDiagnosticsDisclosure(snapshot: VoiceDiagnosticsSnapshot): TemplateResult {
+    const cur = snapshot.currentAttempt;
+    const failed = snapshot.lastFailedAttempt;
+    const showSeparateLastFailed =
+      failed !== null && (cur === null || failed.attempt_index !== cur.attempt_index);
+
+    return html`
+      <details class="diag-disclosure" data-diag-disclosure>
+        <summary>Diagnostics details</summary>
+        <div class="diag-details-body">
+          <p class="diag-summary-line" data-diag-summary>${this.renderDiagSummaryLine(snapshot)}</p>
+          ${cur
+            ? html`
+                <dl class="diag-grid">
+                  <dt>Support ref</dt>
+                  <dd data-diag-ref>
+                    ${cur.support_ref !== 'unknown'
+                      ? cur.support_ref
+                      : 'unavailable (early disconnect or older server)'}
+                  </dd>
+                  <dt>Provider</dt>
+                  <dd>${cur.provider_family}</dd>
+                  <dt>Mode</dt>
+                  <dd>
+                    ${this.formatModeLabel(cur.activation_mode)} (auto-turns:
+                    req=${cur.auto_turns.requested}, off=${cur.auto_turns.offered},
+                    grant=${cur.auto_turns.granted})
+                  </dd>
+                  <dt>Latest stage</dt>
+                  <dd>
+                    ${cur.latest_stage
+                      ? `${cur.latest_stage.stage} (${cur.latest_stage.outcome}, ${cur.latest_stage.elapsed_ms}ms)`
+                      : 'none'}
+                  </dd>
+                  <dt>Timings (ms)</dt>
+                  <dd>
+                    connect=${formatDiagTiming(cur.timings.connect)},
+                    mic_to_frame=${formatDiagTiming(cur.timings.mic_to_frame)},
+                    card_render=${formatDiagTiming(cur.timings.card_render)}
+                  </dd>
+                  <dt>Playback</dt>
+                  <dd>Cue: ${cur.browser_cue_playback} · Reply: ${cur.browser_reply_playback}</dd>
+                  ${cur.speech_failed_reason
+                    ? html`
+                        <dt>Speech failed</dt>
+                        <dd>${cur.speech_failed_reason}</dd>
+                      `
+                    : nothing}
+                  ${cur.recoverable_errors.length > 0
+                    ? html`
+                        <dt>Recoverable errors</dt>
+                        <dd>
+                          ${cur.recoverable_errors
+                            .map((e) => `${e.error_code} (ws_closed=false, ${e.elapsed_ms}ms)`)
+                            .join(', ')}
+                        </dd>
+                      `
+                    : nothing}
+                  ${cur.approx_client_utc
+                    ? html`
+                        <dt>Approx UTC</dt>
+                        <dd>${cur.approx_client_utc} (approx_for_log_search_only)</dd>
+                      `
+                    : nothing}
+                </dl>
+              `
+            : nothing}
+          ${showSeparateLastFailed
+            ? html`
+                <div class="diag-last-failed" data-diag-last-failed>
+                  <strong>Last failed attempt:</strong> ${this.renderLastFailedSummary(failed)}
+                </div>
+              `
+            : nothing}
+        </div>
+      </details>
+    `;
+  }
+
   override render(): TemplateResult {
     const { micState, connectionState, localListening, error } = this.voiceState;
+    const diagnostics = this.voiceState.diagnostics ?? EMPTY_DIAGNOSTICS;
     const isMicActive = micState !== 'mic_off' || localListening;
     const stateLabel = voiceMicStateLabel(micState, this.voiceState.turnPhase);
+    const failedAttempt = diagnostics.lastFailedAttempt;
 
     return html`
       <div class="voice-layout" data-mid-speech-underruns=${this.voiceState.midSpeechUnderruns}>
@@ -1394,12 +1766,83 @@ export class ScionPageVoice extends LitElement {
                 ${this.renderConnectionLabel()}
               </span>
             </div>
+            <button
+              type="button"
+              class="secondary-button diag-copy-button"
+              data-copy-diagnostics
+              @click=${this.handleCopyDiagnostics}
+            >
+              <sl-icon
+                name=${this.copyFeedback === 'copied' ? 'check' : 'clipboard'}
+                aria-hidden="true"
+              ></sl-icon>
+              ${this.copyFeedback === 'copied' ? 'Copied' : 'Copy diagnostics'}
+            </button>
           </div>
 
           <p class="hint-text">
             Use the microphone button in the top toolbar to talk from any view. Voice connects
             automatically when you activate the microphone.
           </p>
+
+          ${failedAttempt
+            ? html`
+                <div
+                  class="scoped-warning diag-failed-warning"
+                  role="status"
+                  data-diag-failed-warning
+                  data-attempt-index=${failedAttempt.attempt_index}
+                >
+                  Last failed attempt: ${failedAttempt.close_reason ?? 'unknown'} (code
+                  ${failedAttempt.ws_close_code ?? 'unknown'}) ·
+                  ${failedAttempt.support_ref !== 'unknown'
+                    ? `Ref: ${failedAttempt.support_ref}`
+                    : 'Ref: unavailable'}
+                </div>
+              `
+            : nothing}
+          ${this.clipboardFallbackText !== null
+            ? html`
+                <div
+                  class="diag-fallback-panel"
+                  role="region"
+                  aria-label="Diagnostics text"
+                  data-diag-fallback
+                  @keydown=${this.handleFallbackKeydown}
+                >
+                  <div class="diag-fallback-header">
+                    <span>Clipboard unavailable. Copy diagnostics text below:</span>
+                    <button
+                      type="button"
+                      class="secondary-button"
+                      data-diag-fallback-close
+                      @click=${this.closeClipboardFallback}
+                    >
+                      Close
+                    </button>
+                  </div>
+                  <textarea
+                    class="diag-fallback-textarea"
+                    readonly
+                    rows="6"
+                    aria-label="Diagnostics text"
+                    data-diag-fallback-textarea
+                    .value=${this.clipboardFallbackText}
+                  ></textarea>
+                </div>
+              `
+            : nothing}
+          ${this.renderDiagnosticsDisclosure(diagnostics)}
+
+          <div
+            class="sr-only"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            data-diag-announcer
+          >
+            ${this.diagLiveText}
+          </div>
         </section>
 
         ${error
