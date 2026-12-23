@@ -17,6 +17,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   VOICE_WS_FEED_SUBPROTOCOL,
+  VOICE_WS_RECALL_SUBPROTOCOL,
   VOICE_WS_SUBPROTOCOL,
   decodeServerMessage,
   defaultAudioFormat,
@@ -601,8 +602,12 @@ describe('Voice interaction feed correlation, hydration, and failure scoping', (
     const { controller, sockets } = createHarness(VOICE_WS_SUBPROTOCOL);
     await controller.connect();
 
-    // Offered both subprotocols; old Hub selected scion.voice.v1.
-    expect(sockets[0].protocols).toEqual([VOICE_WS_FEED_SUBPROTOCOL, VOICE_WS_SUBPROTOCOL]);
+    // Offered all subprotocols; old Hub selected scion.voice.v1.
+    expect(sockets[0].protocols).toEqual([
+      VOICE_WS_RECALL_SUBPROTOCOL,
+      VOICE_WS_FEED_SUBPROTOCOL,
+      VOICE_WS_SUBPROTOCOL,
+    ]);
     expect(sockets[0].protocol).toBe(VOICE_WS_SUBPROTOCOL);
 
     // Old Hub emits standard v1 envelopes without reply_to_message_id / request_id / utterance_id.

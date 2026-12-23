@@ -26,7 +26,12 @@ import type { VoiceMicState } from './voice-events.js';
 export const VOICE_PROTOCOL_VERSION = 1;
 export const VOICE_WS_SUBPROTOCOL = 'scion.voice.v1';
 export const VOICE_WS_FEED_SUBPROTOCOL = 'scion.voice.v1.feed';
-export const VOICE_WS_SUBPROTOCOLS = [VOICE_WS_FEED_SUBPROTOCOL, VOICE_WS_SUBPROTOCOL] as const;
+export const VOICE_WS_RECALL_SUBPROTOCOL = 'scion.voice.v1.recall';
+export const VOICE_WS_SUBPROTOCOLS = [
+  VOICE_WS_RECALL_SUBPROTOCOL,
+  VOICE_WS_FEED_SUBPROTOCOL,
+  VOICE_WS_SUBPROTOCOL,
+] as const;
 
 export const BINARY_FRAME_HEADER_SIZE = 36;
 export const MAX_AUDIO_FRAME_PAYLOAD_BYTES = 64 * 1024;
@@ -260,7 +265,15 @@ export type InputEndReason =
   | 'eof'
   | 'transport_lost';
 export type PlaybackAckStatus = 'progress' | 'completed' | 'interrupted';
-export type CardActionKind = 'displayed' | 'selected' | 'dismissed';
+export type CardActionKind =
+  | 'displayed'
+  | 'selected'
+  | 'dismissed'
+  /** Recall subprotocol only: set or clear deliberate Hub-side focus (no playback, no ack). */
+  | 'focus'
+  | 'clear_focus'
+  /** Recall subprotocol only: ask for an update; the Hub holds the destination. */
+  | 'ask_update';
 export type PresenceState = 'active' | 'talking' | 'away' | 'background';
 export type ToolOutcome = 'accepted' | 'denied' | 'unknown' | 'ambiguous';
 export type CardPlaybackState =
@@ -295,7 +308,8 @@ export type SessionErrorCode =
   | 'policy_violation'
   | 'unauthorized'
   | 'forbidden'
-  | 'experiment_disabled';
+  | 'experiment_disabled'
+  | 'focus_unavailable';
 
 export type SessionErrorStage =
   | 'planning'
@@ -372,8 +386,11 @@ export interface CardActionMessage {
   v: 1;
   type: 'card.action';
   epoch: number;
-  message_id: string;
+  /** Absent for clear_focus and ask_update. */
+  message_id?: string;
   action: CardActionKind;
+  /** ask_update only; never carries a destination. */
+  action_id?: string;
 }
 
 export interface ActivityUpdateMessage {
@@ -565,7 +582,55 @@ export interface SessionErrorMessage {
   utterance_id?: string;
 }
 
+export type AnswerSourceState =
+  | 'checking'
+  | 'verified'
+  | 'unverified_fallback'
+  | 'unavailable'
+  | 'access_changed'
+  | 'lookup_timeout';
+export type AnswerKind = 'recall' | 'status' | 'mixed';
+export type AnswerSourceKind = 'reply' | 'sent' | 'lifecycle';
+export type AnswerHeard = 'played' | 'unheard' | 'dismissed' | 'expired_unheard';
+export type AnswerDelivery = 'sent' | 'failed' | 'pending' | 'unknown_no_receipt';
+
+export interface AnswerSourceLifecycle {
+  phase: string;
+  activity?: string;
+  observed_at?: string;
+  stale?: boolean;
+}
+
+export interface AnswerSourceEntry {
+  ref: string;
+  kind: AnswerSourceKind;
+  label: string;
+  agent?: string;
+  project?: string;
+  recorded_at?: string;
+  mentions?: string[];
+  lifecycle?: AnswerSourceLifecycle;
+  delivery?: AnswerDelivery;
+  heard?: AnswerHeard;
+  verified_link?: boolean;
+  card_ref?: { message_id: string; kind: 'reply' | 'sent' };
+}
+
+export interface AnswerSourceMessage {
+  v: 1;
+  type: 'answer.source';
+  epoch: number;
+  utterance_id: string;
+  request_id?: string;
+  state: AnswerSourceState;
+  answer_kind?: AnswerKind;
+  sources?: AnswerSourceEntry[];
+  ask_update?: { action_id: string; label: string };
+  as_of?: string;
+}
+
 export type ServerVoiceMessage =
+  | AnswerSourceMessage
   | SessionReadyMessage
   | ToolResultMessage
   | ReplyCardMessage
@@ -704,6 +769,27 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
       return JSON.stringify(out);
     }
     case 'card.action': {
+      if (msg.action === 'ask_update') {
+        if (msg.epoch < 1 || !msg.action_id) {
+          throw new Error('Invalid card.action parameters');
+        }
+        return JSON.stringify({
+          v: VOICE_PROTOCOL_VERSION,
+          type: 'card.action',
+          epoch: msg.epoch,
+          action: 'ask_update',
+          action_id: trimId(msg.action_id),
+        } satisfies CardActionMessage);
+      }
+      if (msg.action === 'clear_focus') {
+        if (msg.epoch < 1) throw new Error('Invalid card.action parameters');
+        return JSON.stringify({
+          v: VOICE_PROTOCOL_VERSION,
+          type: 'card.action',
+          epoch: msg.epoch,
+          action: 'clear_focus',
+        } satisfies CardActionMessage);
+      }
       if (msg.epoch < 1 || !msg.message_id) {
         throw new Error('Invalid card.action parameters');
       }
@@ -764,6 +850,7 @@ const KNOWN_SERVER_TYPES = new Set<string>([
   'playback.start',
   'playback.end',
   'caption.update',
+  'answer.source',
   'session.error',
   'session.close',
 ]);
@@ -887,6 +974,8 @@ export function decodeServerMessage(raw: string): ServerVoiceMessage {
       }
       return m;
     }
+    case 'answer.source':
+      return decodeAnswerSource(obj);
     case 'session.error': {
       const m = obj as unknown as SessionErrorMessage;
       if (typeof m.code !== 'string' || !m.code || typeof m.message !== 'string') {
@@ -910,4 +999,239 @@ export function decodeServerMessage(raw: string): ServerVoiceMessage {
     default:
       throw new Error(`Unhandled voice control message type: ${String(obj.type)}`);
   }
+}
+
+const ANSWER_SOURCE_STATES: ReadonlySet<string> = new Set([
+  'checking',
+  'verified',
+  'unverified_fallback',
+  'unavailable',
+  'access_changed',
+  'lookup_timeout',
+]);
+const ANSWER_KINDS: ReadonlySet<string> = new Set(['recall', 'status', 'mixed']);
+const ANSWER_SOURCE_KINDS: ReadonlySet<string> = new Set(['reply', 'sent', 'lifecycle']);
+const ANSWER_HEARD: ReadonlySet<string> = new Set([
+  'played',
+  'unheard',
+  'dismissed',
+  'expired_unheard',
+]);
+const ANSWER_DELIVERY: ReadonlySet<string> = new Set([
+  'sent',
+  'failed',
+  'pending',
+  'unknown_no_receipt',
+]);
+
+const MAX_ANSWER_SOURCES = 5;
+const MAX_SOURCE_LABEL_LEN = 200;
+const MAX_SOURCE_MENTIONS = 8;
+const MAX_SOURCE_MENTION_LEN = 80;
+const MAX_SOURCE_LIFECYCLE_LEN = 64;
+const MAX_SOURCE_REF_LEN = 32;
+const MAX_SOURCE_NAME_LEN = 128;
+
+function allowKeys(obj: Record<string, unknown>, allowed: readonly string[], what: string): void {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.includes(key)) throw new Error(`${what} has unknown field: ${key}`);
+  }
+}
+
+function optString(v: unknown, what: string, max: number): string | undefined {
+  if (v === undefined) return undefined;
+  if (typeof v !== 'string' || v.length > max) throw new Error(`${what} invalid`);
+  return v;
+}
+
+function reqString(v: unknown, what: string, max: number): string {
+  if (typeof v !== 'string' || !v || v.length > max) throw new Error(`${what} invalid`);
+  return v;
+}
+
+function optTime(v: unknown, what: string): string | undefined {
+  if (v === undefined) return undefined;
+  if (typeof v !== 'string' || !Number.isFinite(Date.parse(v))) {
+    throw new Error(`${what} invalid`);
+  }
+  return v;
+}
+
+function asRecord(v: unknown, what: string): Record<string, unknown> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error(`${what} invalid`);
+  return v as Record<string, unknown>;
+}
+
+function decodeAnswerSourceEntry(raw: unknown): AnswerSourceEntry {
+  const o = asRecord(raw, 'answer.source source');
+  allowKeys(
+    o,
+    [
+      'ref',
+      'kind',
+      'label',
+      'agent',
+      'project',
+      'recorded_at',
+      'mentions',
+      'lifecycle',
+      'delivery',
+      'heard',
+      'verified_link',
+      'card_ref',
+    ],
+    'answer.source source'
+  );
+  const ref = reqString(o.ref, 'answer.source source ref', MAX_SOURCE_REF_LEN);
+  if (typeof o.kind !== 'string' || !ANSWER_SOURCE_KINDS.has(o.kind)) {
+    throw new Error('answer.source source kind invalid');
+  }
+  const kind = o.kind as AnswerSourceKind;
+  const label = reqString(o.label, 'answer.source source label', MAX_SOURCE_LABEL_LEN);
+  const out: AnswerSourceEntry = { ref, kind, label };
+  const agent = optString(o.agent, 'answer.source source agent', MAX_SOURCE_NAME_LEN);
+  if (agent) out.agent = agent;
+  const project = optString(o.project, 'answer.source source project', MAX_SOURCE_NAME_LEN);
+  if (project) out.project = project;
+  const recordedAt = optTime(o.recorded_at, 'answer.source source recorded_at');
+  if (kind !== 'lifecycle' && !recordedAt) {
+    throw new Error('answer.source source recorded_at required for reply and sent');
+  }
+  if (recordedAt) out.recorded_at = recordedAt;
+  if (o.mentions !== undefined) {
+    if (!Array.isArray(o.mentions) || o.mentions.length > MAX_SOURCE_MENTIONS) {
+      throw new Error('answer.source source mentions invalid');
+    }
+    out.mentions = o.mentions.map((m) =>
+      reqString(m, 'answer.source source mention', MAX_SOURCE_MENTION_LEN)
+    );
+  }
+  if ((kind === 'lifecycle') !== (o.lifecycle !== undefined)) {
+    throw new Error('answer.source lifecycle is required for, and only for, lifecycle sources');
+  }
+  if (o.lifecycle !== undefined) {
+    const l = asRecord(o.lifecycle, 'answer.source lifecycle');
+    allowKeys(l, ['phase', 'activity', 'observed_at', 'stale'], 'answer.source lifecycle');
+    const lifecycle: AnswerSourceLifecycle = {
+      phase: reqString(l.phase, 'answer.source lifecycle phase', MAX_SOURCE_LIFECYCLE_LEN),
+    };
+    const activity = optString(
+      l.activity,
+      'answer.source lifecycle activity',
+      MAX_SOURCE_LIFECYCLE_LEN
+    );
+    if (activity) lifecycle.activity = activity;
+    const observedAt = optTime(l.observed_at, 'answer.source lifecycle observed_at');
+    if (observedAt) lifecycle.observed_at = observedAt;
+    if (l.stale !== undefined) {
+      if (typeof l.stale !== 'boolean') throw new Error('answer.source lifecycle stale invalid');
+      lifecycle.stale = l.stale;
+    }
+    out.lifecycle = lifecycle;
+  }
+  if (o.heard !== undefined) {
+    if (typeof o.heard !== 'string' || !ANSWER_HEARD.has(o.heard) || kind !== 'reply') {
+      throw new Error('answer.source source heard invalid');
+    }
+    out.heard = o.heard as AnswerHeard;
+  }
+  if (o.delivery !== undefined) {
+    if (typeof o.delivery !== 'string' || !ANSWER_DELIVERY.has(o.delivery) || kind !== 'sent') {
+      throw new Error('answer.source source delivery invalid');
+    }
+    out.delivery = o.delivery as AnswerDelivery;
+  }
+  if (o.verified_link !== undefined) {
+    if (typeof o.verified_link !== 'boolean' || (o.verified_link && kind !== 'reply')) {
+      throw new Error('answer.source source verified_link invalid');
+    }
+    out.verified_link = o.verified_link;
+  }
+  if (o.card_ref !== undefined) {
+    const c = asRecord(o.card_ref, 'answer.source card_ref');
+    allowKeys(c, ['message_id', 'kind'], 'answer.source card_ref');
+    const messageId = reqString(c.message_id, 'answer.source card_ref message_id', MAX_ID_LENGTH);
+    if (c.kind !== 'reply' && c.kind !== 'sent') {
+      throw new Error('answer.source card_ref kind invalid');
+    }
+    out.card_ref = { message_id: messageId, kind: c.kind };
+  }
+  return out;
+}
+
+/**
+ * Strict decoder for the frozen answer.source envelope (Go: voiceproto
+ * AnswerSourceMessage.Validate). Unknown fields are rejected, only verified
+ * and unverified_fallback may carry sources, terminal states require as_of,
+ * and ask_update is never allowed while checking.
+ */
+function decodeAnswerSource(obj: Record<string, unknown>): AnswerSourceMessage {
+  allowKeys(
+    obj,
+    [
+      'v',
+      'type',
+      'epoch',
+      'utterance_id',
+      'request_id',
+      'state',
+      'answer_kind',
+      'sources',
+      'ask_update',
+      'as_of',
+    ],
+    'answer.source'
+  );
+  if (typeof obj.epoch !== 'number' || !Number.isInteger(obj.epoch) || obj.epoch < 1) {
+    throw new Error('answer.source invalid epoch');
+  }
+  const utteranceId = reqString(obj.utterance_id, 'answer.source utterance_id', MAX_ID_LENGTH);
+  if (typeof obj.state !== 'string' || !ANSWER_SOURCE_STATES.has(obj.state)) {
+    throw new Error('answer.source invalid state');
+  }
+  const state = obj.state as AnswerSourceState;
+  const out: AnswerSourceMessage = {
+    v: VOICE_PROTOCOL_VERSION,
+    type: 'answer.source',
+    epoch: obj.epoch,
+    utterance_id: utteranceId,
+    state,
+  };
+  const requestId = optString(obj.request_id, 'answer.source request_id', MAX_ID_LENGTH);
+  if (requestId) out.request_id = requestId;
+  if (obj.answer_kind !== undefined) {
+    if (typeof obj.answer_kind !== 'string' || !ANSWER_KINDS.has(obj.answer_kind)) {
+      throw new Error('answer.source invalid answer_kind');
+    }
+    out.answer_kind = obj.answer_kind as AnswerKind;
+  }
+  const asOf = optTime(obj.as_of, 'answer.source as_of');
+  if (state !== 'checking' && !asOf) throw new Error('answer.source as_of required');
+  if (asOf) out.as_of = asOf;
+  if (obj.sources !== undefined) {
+    if (!Array.isArray(obj.sources) || obj.sources.length > MAX_ANSWER_SOURCES) {
+      throw new Error('answer.source invalid sources');
+    }
+    if (obj.sources.length > 0 && state !== 'verified' && state !== 'unverified_fallback') {
+      throw new Error(`answer.source state ${state} must not carry sources`);
+    }
+    const seen = new Set<string>();
+    out.sources = obj.sources.map((raw) => {
+      const entry = decodeAnswerSourceEntry(raw);
+      if (seen.has(entry.ref)) throw new Error('answer.source duplicate source ref');
+      seen.add(entry.ref);
+      return entry;
+    });
+  }
+  if (obj.ask_update !== undefined) {
+    if (state === 'checking')
+      throw new Error('answer.source ask_update not allowed while checking');
+    const a = asRecord(obj.ask_update, 'answer.source ask_update');
+    allowKeys(a, ['action_id', 'label'], 'answer.source ask_update');
+    out.ask_update = {
+      action_id: reqString(a.action_id, 'answer.source ask_update action_id', MAX_ID_LENGTH),
+      label: reqString(a.label, 'answer.source ask_update label', MAX_SOURCE_LABEL_LEN),
+    };
+  }
+  return out;
 }

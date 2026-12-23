@@ -709,6 +709,40 @@ export class VoiceWSClient {
     });
   }
 
+  /** Recall subprotocol: deliberate focus on a card (Hub resolves and authorizes the id). */
+  sendFocus(messageId: string): boolean {
+    if (!this.isReady()) return false;
+    return this.sendRawControl({
+      v: VOICE_PROTOCOL_VERSION,
+      type: 'card.action',
+      epoch: this.epoch,
+      message_id: messageId,
+      action: 'focus',
+    });
+  }
+
+  sendClearFocus(): boolean {
+    if (!this.isReady()) return false;
+    return this.sendRawControl({
+      v: VOICE_PROTOCOL_VERSION,
+      type: 'card.action',
+      epoch: this.epoch,
+      action: 'clear_focus',
+    });
+  }
+
+  /** Recall subprotocol: ask for an update. The Hub holds the destination; none is sent. */
+  sendAskUpdate(actionId: string): boolean {
+    if (!this.isReady()) return false;
+    return this.sendRawControl({
+      v: VOICE_PROTOCOL_VERSION,
+      type: 'card.action',
+      epoch: this.epoch,
+      action: 'ask_update',
+      action_id: actionId,
+    });
+  }
+
   sendSessionCancel(generation: number, reason: string, playbackId?: string): boolean {
     if (!this.isReady() || generation < 1) return false;
     if (generation >= this.activePlaybackGeneration) {

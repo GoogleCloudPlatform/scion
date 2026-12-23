@@ -71,6 +71,7 @@ import {
   type VoiceWSClientOptions,
 } from './voice-ws-client.js';
 import type {
+  AnswerSourceMessage,
   AudioFrame,
   CaptionUpdateMessage,
   CompletedReplyView,
@@ -87,8 +88,10 @@ import type {
   ServerVoiceMessage,
   ToolResultMessage,
 } from './voice-protocol.js';
+import { VOICE_WS_RECALL_SUBPROTOCOL } from './voice-protocol.js';
 import {
   buildVoiceFeed,
+  type VoiceAnswerSourceRecord,
   type VoiceCaptionEntry,
   type VoiceCaptionMeta,
   type VoiceDispatchGroupItem,
@@ -102,6 +105,7 @@ import {
 } from './voice-feed.js';
 
 export type {
+  VoiceAnswerSourceRecord,
   VoiceCaptionEntry,
   VoiceDispatchGroupItem,
   VoiceFeedItem,
@@ -116,6 +120,15 @@ export type VoiceErrorKind =
   | 'unsupported_hardware'
   | 'transport'
   | 'protocol';
+
+/** Client-side lifecycle of one "Ask for an update" action (keyed by action_id). */
+export type VoiceAskUpdateStatus = 'pending' | 'requested' | 'failed' | 'unknown';
+
+export interface VoiceAskUpdateRecord {
+  readonly status: VoiceAskUpdateStatus;
+  /** Message id of the accepted dispatch the Hub reported, when known. */
+  readonly messageId?: string;
+}
 
 export interface VoiceErrorBanner {
   readonly kind: VoiceErrorKind;
@@ -143,6 +156,13 @@ export interface VoiceControllerState {
   readonly receiptWarnings: Readonly<Record<string, VoiceReceiptWarning>>;
   readonly playbackMessageIds: Readonly<Record<string, readonly string[]>>;
   readonly feedItems: readonly VoiceFeedItem[];
+  /** True when the recall subprotocol is negotiated on the live connection. */
+  readonly recallNegotiated: boolean;
+  /** Message id the user deliberately focused with "Discuss this" (never set by restore). */
+  readonly focusedMessageId: string | null;
+  /** Set when the Hub could not resolve the requested focus. */
+  readonly focusNotice: string | null;
+  readonly askUpdates: Readonly<Record<string, VoiceAskUpdateRecord>>;
   /** Integer count of mid-speech playback underruns (no audio or content). */
   readonly midSpeechUnderruns: number;
   /** Browser-local input meter; null unless a capture is active. Never sent off-device. */
@@ -194,6 +214,12 @@ const MIC_OFF_REASON_TEXT: Partial<Record<GateSource, string>> = {
 };
 
 const MAX_CAPTIONS = 30;
+const MAX_ANSWER_SOURCES = 30;
+/** A read faster than this never shows "Checking the Hub". */
+export const CHECKING_DEBOUNCE_MS = 300;
+/** A pending ask with no receipt this long becomes unknown (disabled, never resent). */
+export const ASK_PENDING_TIMEOUT_MS = 15_000;
+export const FOCUS_UNAVAILABLE_NOTICE = 'That conversation is no longer available.';
 const MAX_RECEIPTS = 30;
 const MAX_PLAYBACK_MESSAGE_IDS = 100;
 /** Bounded local PCM ring buffer (~5s at 20ms/frame) during WS connect setup. */
@@ -242,6 +268,12 @@ export class VoiceController {
   private receiptWarnings: Record<string, VoiceReceiptWarning> = {};
   private feedOrderCounter = 1;
   private captions: VoiceCaptionEntry[] = [];
+  private answerSources: Record<string, VoiceAnswerSourceRecord> = {};
+  private checkingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private focusedMessageId: string | null = null;
+  private focusNotice: string | null = null;
+  private askUpdates: Record<string, VoiceAskUpdateRecord> = {};
+  private askTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   // Capture tracking
   private captureToken = 0;
@@ -372,6 +404,7 @@ export class VoiceController {
       captionMeta: this.captionMeta,
       playbackMessageIds: this.playbackMessageIds,
       receiptWarnings: this.receiptWarnings,
+      answerSources: this.answerSources,
     });
     return {
       micState: this.micState,
@@ -396,7 +429,155 @@ export class VoiceController {
       receiptWarnings: this.receiptWarnings,
       playbackMessageIds: this.playbackMessageIds,
       feedItems,
+      recallNegotiated: this.recallNegotiated(),
+      focusedMessageId: this.focusedMessageId,
+      focusNotice: this.focusNotice,
+      askUpdates: this.askUpdates,
     };
+  }
+
+  private recallNegotiated(): boolean {
+    return (
+      this.connectionState === 'connected' &&
+      this.wsClient.subprotocol === VOICE_WS_RECALL_SUBPROTOCOL
+    );
+  }
+
+  /**
+   * Deliberate focus on a card ("Discuss this"). Silent: no playback, no ack.
+   * Restoring, hydrating or receiving a card never calls this.
+   */
+  focusCard(messageId: string): void {
+    if (!this.recallNegotiated()) return;
+    if (!this.wsClient.sendFocus(messageId)) return;
+    this.focusedMessageId = messageId;
+    this.focusNotice = null;
+    this.notify();
+  }
+
+  clearFocus(): void {
+    this.focusNotice = null;
+    if (this.focusedMessageId !== null && this.recallNegotiated()) {
+      this.wsClient.sendClearFocus();
+    }
+    this.focusedMessageId = null;
+    this.notify();
+  }
+
+  /**
+   * "Ask for an update": exactly one send per action_id. The guard is
+   * synchronous, so a double click, or a click after a reconnect while the
+   * outcome is unknown, never sends twice. Only a request that was never sent
+   * ('failed') may be repeated. Nothing is replayed on reconnect.
+   */
+  askForUpdate(actionId: string): void {
+    if (!actionId || !this.recallNegotiated()) return;
+    const existing = this.askUpdates[actionId];
+    if (existing && existing.status !== 'failed') return;
+    if (Object.values(this.askUpdates).some((a) => a.status === 'pending')) return;
+    const sent = this.wsClient.sendAskUpdate(actionId);
+    this.askUpdates = {
+      ...this.askUpdates,
+      [actionId]: { status: sent ? 'pending' : 'failed' },
+    };
+    if (sent) {
+      this.askTimers.set(
+        actionId,
+        setTimeout(() => {
+          this.askTimers.delete(actionId);
+          if (this.askUpdates[actionId]?.status !== 'pending') return;
+          this.askUpdates = { ...this.askUpdates, [actionId]: { status: 'unknown' } };
+          this.notify();
+        }, ASK_PENDING_TIMEOUT_MS)
+      );
+    }
+    this.notify();
+  }
+
+  /**
+   * Settles the single pending ask from the next accepted dispatch receipt (W1
+   * correlation; the wire has no action_id echo). Any other receipt is
+   * unrelated evidence and never re-enables the button: the ask stays pending
+   * until it is accepted or times out to "unknown", both of which refuse a resend.
+   */
+  private settlePendingAsk(receipt: ToolResultMessage): void {
+    if (receipt.outcome !== 'accepted') return;
+    const pending = Object.entries(this.askUpdates).find(([, a]) => a.status === 'pending');
+    if (!pending) return;
+    const [actionId] = pending;
+    const timer = this.askTimers.get(actionId);
+    if (timer) clearTimeout(timer);
+    this.askTimers.delete(actionId);
+    this.askUpdates = {
+      ...this.askUpdates,
+      [actionId]: {
+        status: 'requested',
+        ...(receipt.message_id ? { messageId: receipt.message_id } : {}),
+      },
+    };
+  }
+
+  private handleAnswerSource(msg: AnswerSourceMessage): void {
+    const existing = this.answerSources[msg.utterance_id];
+    // A terminal state is final per utterance; a late checking or repeat is stale.
+    // The one exception is access_changed, which fails closed: it replaces an
+    // earlier terminal state so stale source details and answer text are withdrawn.
+    if (
+      existing &&
+      existing.message.state !== 'checking' &&
+      !(msg.state === 'access_changed' && existing.message.state !== 'access_changed')
+    ) {
+      return;
+    }
+    if (existing && msg.state === 'checking') return;
+    const prevTimer = this.checkingTimers.get(msg.utterance_id);
+    if (prevTimer) {
+      clearTimeout(prevTimer);
+      this.checkingTimers.delete(msg.utterance_id);
+    }
+    this.answerSources = {
+      ...this.answerSources,
+      [msg.utterance_id]: {
+        utteranceId: msg.utterance_id,
+        message: msg,
+        checkingVisible: false,
+        receivedAtMs: existing?.receivedAtMs ?? Date.now(),
+        orderSeq: existing?.orderSeq ?? this.feedOrderCounter++,
+      },
+    };
+    const ids = Object.keys(this.answerSources);
+    if (ids.length > MAX_ANSWER_SOURCES) {
+      const keep: Record<string, VoiceAnswerSourceRecord> = {};
+      for (const id of ids.slice(-MAX_ANSWER_SOURCES)) keep[id] = this.answerSources[id]!;
+      this.answerSources = keep;
+    }
+    if (msg.state === 'checking') {
+      this.checkingTimers.set(
+        msg.utterance_id,
+        setTimeout(() => {
+          this.checkingTimers.delete(msg.utterance_id);
+          const cur = this.answerSources[msg.utterance_id];
+          if (!cur || cur.message.state !== 'checking') return;
+          this.answerSources = {
+            ...this.answerSources,
+            [msg.utterance_id]: { ...cur, checkingVisible: true },
+          };
+          this.notify();
+        }, CHECKING_DEBOUNCE_MS)
+      );
+    }
+    this.notify();
+  }
+
+  private resetRecallState(): void {
+    for (const t of this.checkingTimers.values()) clearTimeout(t);
+    this.checkingTimers.clear();
+    this.answerSources = {};
+    this.focusedMessageId = null;
+    this.focusNotice = null;
+    this.askUpdates = {};
+    for (const t of this.askTimers.values()) clearTimeout(t);
+    this.askTimers.clear();
   }
 
   subscribe(listener: VoiceControllerListener): () => void {
@@ -1526,6 +1707,7 @@ export class VoiceController {
       this.playbackMessageIds = {};
       this.receiptWarnings = {};
       this.captions = [];
+      this.resetRecallState();
       this.error = null;
       this.errorIsTransientPlayback = false;
       this.lastReadySessionId = null;
@@ -1606,6 +1788,7 @@ export class VoiceController {
           this.receiptRecords = [record, ...this.receiptRecords].slice(0, MAX_RECEIPTS);
         }
         this.receipts = this.receiptRecords.map((r) => r.receipt);
+        this.settlePendingAsk(msg);
         this.resolveCommittedTurn(msg);
         this.notify();
         break;
@@ -1662,7 +1845,18 @@ export class VoiceController {
         this.handleCaptionUpdate(msg);
         break;
 
+      case 'answer.source':
+        this.handleAnswerSource(msg);
+        break;
+
       case 'session.error': {
+        if (msg.code === 'focus_unavailable') {
+          // Focus request refused: nothing is focused and nothing else is affected.
+          this.focusedMessageId = null;
+          this.focusNotice = FOCUS_UNAVAILABLE_NOTICE;
+          this.notify();
+          break;
+        }
         const preReady = this.connectionState !== 'connected';
         const isReceiptWarningStage =
           !preReady &&
@@ -1934,6 +2128,15 @@ export class VoiceController {
     }
     this.playbackEndReceived = false;
     this.transitionPlayingReplyCards('interrupted');
+    // The Hub-side focus is not assumed to survive; an ask whose send outcome is
+    // unknown must never be resent, so it stays disabled as "unknown".
+    this.focusedMessageId = null;
+    this.askUpdates = Object.fromEntries(
+      Object.entries(this.askUpdates).map(([id, a]) => [
+        id,
+        a.status === 'pending' ? { status: 'unknown' as const } : a,
+      ])
+    );
     if (info.protocolCode !== 'client_exit') {
       const providerUnconfigured = info.errorCode === 'provider_error' && info.terminal;
       this.error = {

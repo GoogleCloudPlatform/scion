@@ -1,0 +1,452 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/**
+ * Voice Mode recall browser acceptance (design §8.8; B1 plus the mandatory
+ * send-guard and revocation-race cases). Provider = simulator only: every
+ * server message is scripted by mock-hub.ts. Evidence is DOM text and
+ * counters; no screenshots, raw conversation or audio are captured.
+ */
+
+import { AxeBuilder } from '@axe-core/playwright';
+import { expect, test, type Page } from '@playwright/test';
+import {
+  ASK,
+  FEED_SUBPROTOCOL,
+  REPLY_SOURCE,
+  answerSource,
+  caption,
+  connectVoice,
+  installMockHub,
+  openVoice,
+  type MockHub,
+} from './mock-hub.js';
+
+const QUESTION = 'When did the designer say the report would be ready?';
+const ANSWER = 'The designer expected it by three.';
+
+const turn = (page: Page) => page.locator('[data-feed-item="standalone-turn"]');
+const block = (page: Page) => page.getByRole('group', { name: 'Answer source' });
+
+function sendAnswer(hub: MockHub, extra: Record<string, unknown> = {}): void {
+  hub.send(caption('user', QUESTION, 'sp_user'));
+  hub.send(
+    answerSource('verified', {
+      answer_kind: 'recall',
+      sources: [REPLY_SOURCE],
+      ask_update: ASK,
+      ...extra,
+    })
+  );
+  hub.send(caption('assistant', ANSWER, 'sp_asst'));
+}
+
+async function noHorizontalOverflow(page: Page): Promise<void> {
+  const overflow = await page.evaluate(() => {
+    const host = document.querySelector('scion-page-voice');
+    const root = host?.shadowRoot;
+    const group = root?.querySelector('[data-answer-state]') as HTMLElement | null;
+    const vw = document.documentElement.clientWidth;
+    const rect = group?.getBoundingClientRect();
+    return {
+      docScroll: document.documentElement.scrollWidth - vw,
+      right: rect ? rect.right - vw : 0,
+      inner: group ? group.scrollWidth - group.clientWidth : 0,
+    };
+  });
+  expect(overflow.docScroll).toBeLessThanOrEqual(0);
+  expect(overflow.right).toBeLessThanOrEqual(0);
+  expect(overflow.inner).toBeLessThanOrEqual(0);
+}
+
+test.describe('voice recall', () => {
+  test('B1 verified answer: caption, source line, listener time, mentions, no send card', async ({
+    page,
+  }) => {
+    const hub = await installMockHub(page);
+    await openVoice(page, hub);
+    sendAnswer(hub);
+
+    await expect(turn(page).getByText(ANSWER)).toBeVisible();
+    await expect(block(page)).toBeVisible();
+    // Reply time is rendered in the listener's zone (America/New_York): 22:10Z.
+    await expect(block(page).locator('.source-line')).toHaveText(
+      'Designer · Alpha · today at 17:10'
+    );
+    await expect(block(page).locator('[data-source-exact-time]')).toContainText(
+      'Dec 22, 2026, 17:10 (America/New_York)'
+    );
+    // Mentioned time is shown separately, as their words.
+    await expect(block(page).locator('[data-source-mentions]')).toContainText('“by three”');
+    await expect(block(page).locator('[data-source-mentions]')).toContainText('not checked');
+    await expect(
+      block(page).getByRole('button', { name: 'Ask Designer · Alpha for an update' })
+    ).toBeEnabled();
+
+    // A direct answer is never a send: no dispatch/receipt card, nothing sent.
+    await expect(page.locator('[data-feed-item="dispatch"]')).toHaveCount(0);
+    await expect(page.getByText(/Accepted|Sent to/i)).toHaveCount(0);
+    expect(
+      hub.received.filter((m) => m.type === 'card.action' && m.action === 'ask_update')
+    ).toHaveLength(0);
+    await noHorizontalOverflow(page);
+  });
+
+  test('checking appears only for a delayed read and is replaced by the answer', async ({
+    page,
+  }) => {
+    const hub = await installMockHub(page);
+    await openVoice(page, hub);
+
+    // A fast read never shows "Checking the Hub".
+    hub.send(answerSource('checking', { utterance_id: 'utt_fast' }));
+    hub.send(answerSource('verified', { utterance_id: 'utt_fast', sources: [REPLY_SOURCE] }));
+    await page.waitForTimeout(600);
+    await expect(page.getByText('Checking the Hub…')).toHaveCount(0);
+
+    // A slow read shows it after the debounce, announced once in the live region.
+    hub.send(answerSource('checking'));
+    await expect(page.getByText('Checking the Hub…')).toBeVisible();
+    await expect(page.locator('[data-voice-announcer]')).toHaveText('Checking the Hub');
+    hub.send(answerSource('verified', { sources: [REPLY_SOURCE] }));
+    await expect(page.getByText('Checking the Hub…')).toHaveCount(0);
+    await expect(block(page).first()).toBeVisible();
+  });
+
+  test('terminal state is final: late checking and a later verified are ignored', async ({
+    page,
+  }) => {
+    const hub = await installMockHub(page);
+    await openVoice(page, hub);
+    hub.send(answerSource('unavailable'));
+    hub.send(answerSource('checking'));
+    hub.send(answerSource('verified', { sources: [REPLY_SOURCE] }));
+    await page.waitForTimeout(500);
+    await expect(page.locator('[data-answer-state="unavailable"]')).toBeVisible();
+    await expect(page.locator('[data-answer-state="checking"]')).toHaveCount(0);
+    await expect(page.locator('[data-answer-source]')).toHaveCount(0);
+  });
+
+  test('access changed: stale source details and answer text are not shown (revocation race)', async ({
+    page,
+  }) => {
+    const hub = await installMockHub(page);
+    await openVoice(page, hub);
+    hub.send(caption('user', QUESTION, 'sp_user'));
+    hub.send(answerSource('checking'));
+    hub.send(answerSource('access_changed', { answer_kind: 'recall' }));
+    // Late frames of the same utterance that lost the race on the Hub side.
+    hub.send(answerSource('verified', { sources: [REPLY_SOURCE], ask_update: ASK }));
+    hub.send(caption('assistant', ANSWER, 'sp_asst'));
+
+    await expect(block(page)).toContainText('That source is no longer available to you.');
+    await expect(turn(page).getByText(QUESTION)).toBeVisible();
+    await expect(page.getByText(ANSWER)).toHaveCount(0);
+    await expect(page.getByText('Designer · Alpha')).toHaveCount(0);
+    await expect(page.getByText('by three')).toHaveCount(0);
+    await expect(page.locator('[data-ask-update]')).toHaveCount(0);
+    await expect(page.locator('[data-voice-announcer]')).toHaveText(
+      'That source is no longer available to you.'
+    );
+  });
+
+  test('verified answer then access changed: source text and caption are withdrawn', async ({
+    page,
+  }) => {
+    const hub = await installMockHub(page);
+    await openVoice(page, hub);
+    sendAnswer(hub);
+    await expect(block(page)).toContainText('Designer · Alpha');
+    hub.send(answerSource('access_changed'));
+    await expect(block(page)).toContainText('That source is no longer available to you.');
+    await expect(page.getByText(ANSWER)).toHaveCount(0);
+    await expect(page.getByText('Designer · Alpha')).toHaveCount(0);
+    await expect(page.getByText('by three')).toHaveCount(0);
+    await expect(page.locator('[data-ask-update]')).toHaveCount(0);
+  });
+
+  test('timeout and fallback states keep the answer text and offer Ask', async ({ page }) => {
+    const hub = await installMockHub(page);
+    await openVoice(page, hub);
+    hub.send(caption('assistant', 'That is taking too long.', 'sp_t'));
+    hub.send(answerSource('lookup_timeout', { ask_update: ASK }));
+    await expect(
+      turn(page).locator('.item-body', { hasText: 'That is taking too long.' })
+    ).toBeVisible();
+    await expect(block(page)).toContainText("Couldn't check the Hub right now.");
+    await expect(
+      page.getByRole('button', { name: /Ask Designer · Alpha for an update/ })
+    ).toBeVisible();
+
+    hub.send(
+      answerSource('unverified_fallback', {
+        utterance_id: 'utt_2',
+        sources: [{ ...REPLY_SOURCE, heard: 'unheard' }],
+      })
+    );
+    await expect(page.getByText('Summary unavailable')).toBeVisible();
+    await expect(page.getByText('Not heard yet')).toBeVisible();
+  });
+
+  test('Ask for an update: double click sends exactly once and settles on the receipt', async ({
+    page,
+  }) => {
+    const hub = await installMockHub(page);
+    await openVoice(page, hub);
+    sendAnswer(hub);
+    const ask = page.getByRole('button', { name: 'Ask Designer · Alpha for an update' });
+    await ask.dblclick();
+    await expect.poll(() => hub.actions('ask_update').length).toBe(1);
+    expect(hub.actions('ask_update')[0]).toMatchObject({ action_id: 'act_1' });
+    // The client never supplies a destination.
+    expect(Object.keys(hub.actions('ask_update')[0]).sort()).toEqual([
+      'action',
+      'action_id',
+      'epoch',
+      'type',
+      'v',
+    ]);
+    await expect(page.getByRole('button', { name: 'Asking Designer · Alpha…' })).toBeVisible();
+
+    hub.send({
+      type: 'tool.result',
+      request_id: 'req_ask',
+      outcome: 'accepted',
+      message_id: 'msg_ask',
+      recipient: 'designer',
+      project: 'alpha',
+    });
+    await expect(
+      page.getByRole('button', { name: 'Update requested from Designer · Alpha' })
+    ).toBeVisible();
+    await expect(
+      page.locator('[data-feed-item="dispatch"][data-dispatch-message-id="msg_ask"]')
+    ).toBeVisible();
+    await page
+      .getByRole('button', { name: 'Update requested from Designer · Alpha' })
+      .click({ force: true });
+    await page.getByRole('button', { name: 'View message' }).click();
+    expect(hub.actions('ask_update')).toHaveLength(1);
+  });
+
+  test('Ask for an update: a reconnect after an unconfirmed send never resends', async ({
+    page,
+  }) => {
+    const hub = await installMockHub(page);
+    await openVoice(page, hub);
+    sendAnswer(hub);
+    await page.getByRole('button', { name: 'Ask Designer · Alpha for an update' }).click();
+    await expect.poll(() => hub.actions('ask_update').length).toBe(1);
+
+    hub.drop();
+    await expect(
+      page.getByRole('button', { name: "Couldn't confirm the request was sent" })
+    ).toBeVisible();
+    await connectVoice(page, hub);
+    await expect.poll(() => hub.sockets.length).toBe(2);
+    const unknown = page.getByRole('button', { name: "Couldn't confirm the request was sent" });
+    await unknown.click({ force: true });
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(300);
+    expect(hub.actions('ask_update')).toHaveLength(1);
+  });
+
+  test('Ask for an update is disabled offline and sends nothing on reconnect', async ({
+    page,
+    context,
+  }) => {
+    const hub = await installMockHub(page);
+    await openVoice(page, hub);
+    sendAnswer(hub);
+    hub.drop();
+    await expect(page.locator('[data-ask-offline]')).toHaveText('Reconnect to ask');
+    await expect(page.locator('[data-ask-update]')).toBeDisabled();
+    await context.setOffline(true);
+    await context.setOffline(false);
+    await connectVoice(page, hub);
+    await expect(page.locator('[data-ask-update]')).toBeEnabled();
+    expect(hub.actions('ask_update')).toHaveLength(0);
+  });
+
+  test('keyboard only: Ask reachable and operable, focus stays on the control', async ({
+    page,
+  }) => {
+    const hub = await installMockHub(page);
+    await openVoice(page, hub);
+    sendAnswer(hub);
+    const ask = page.getByRole('button', { name: 'Ask Designer · Alpha for an update' });
+    await ask.focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => hub.actions('ask_update').length).toBe(1);
+    await expect(page.getByRole('button', { name: 'Asking Designer · Alpha…' })).toBeFocused();
+  });
+
+  test('live region announces a live answer once; accessibility scan is clean', async ({
+    page,
+  }) => {
+    const hub = await installMockHub(page);
+    await openVoice(page, hub);
+    await expect(page.locator('[data-voice-announcer]')).toHaveCount(1);
+    sendAnswer(hub);
+    await expect(page.locator('[data-voice-announcer]')).toHaveText(
+      `Answer: ${ANSWER}. Source: Designer · Alpha, today at 17:10.`
+    );
+    const results = await new AxeBuilder({ page }).include('scion-page-voice').analyze();
+    expect(results.passes.length).toBeGreaterThan(0);
+    expect(results.violations.map((v) => v.id)).toEqual([]);
+  });
+
+  test('reduced motion: no spinner', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const hub = await installMockHub(page);
+    await openVoice(page, hub);
+    hub.send(answerSource('checking'));
+    await expect(page.getByText('Checking the Hub…')).toBeVisible();
+    await expect(page.locator('.checking-spinner')).toBeHidden();
+  });
+
+  test('narrow widths: answer block fits and controls are touch sized', async ({ page }) => {
+    const hub = await installMockHub(page);
+    await openVoice(page, hub);
+    sendAnswer(hub, {
+      sources: [
+        {
+          ...REPLY_SOURCE,
+          label: 'A-very-long-agent-name-designer-team · Alpha-project-with-long-name',
+          mentions: ['by three o’clock tomorrow afternoon latest'],
+        },
+      ],
+      ask_update: { action_id: 'act_1', label: 'A-very-long-agent-name-designer-team · Alpha' },
+    });
+    await expect(block(page)).toBeVisible();
+    await noHorizontalOverflow(page);
+    const box = await page.locator('[data-ask-update]').boundingBox();
+    expect(box!.height).toBeGreaterThanOrEqual(44);
+  });
+
+  test('reload: answer blocks are gone, nothing autoplays or takes focus, restored cards are inert', async ({
+    page,
+  }) => {
+    const completed = [
+      {
+        messageId: 'msg_hist_1',
+        senderAgentSlug: 'designer',
+        projectSlug: 'alpha',
+        body: 'Report will be ready by three.',
+        state: 'acknowledged',
+        ackReason: 'completed',
+        createdAt: '2026-12-22T22:10:00Z',
+      },
+    ];
+    const hub = await installMockHub(page, { completedReplies: completed });
+    await openVoice(page, hub);
+    sendAnswer(hub);
+    await expect(block(page)).toBeVisible();
+
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.locator('scion-page-voice').waitFor();
+    await expect(page.locator('[data-reply-card="msg_hist_1"]')).toBeVisible();
+    await expect(page.locator('[data-answer-state]')).toHaveCount(0);
+    await expect(page.locator('[data-in-focus]')).toHaveCount(0);
+    // Not connected: no Discuss control yet, and no live-region announcement.
+    await expect(page.locator('[data-discuss]')).toHaveCount(0);
+    await expect(page.locator('[data-voice-announcer]')).toHaveText('');
+
+    const before = hub.received.length;
+    await connectVoice(page, hub);
+    await expect(page.locator('[data-discuss="msg_hist_1"]')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Discuss this', pressed: true })).toHaveCount(0);
+    await expect(page.locator('[data-in-focus]')).toHaveCount(0);
+    // Restoration and connect alone send no focus, select or playback ack.
+    const sentSince = hub.received.slice(before).map((m) => `${m.type}:${m.action ?? ''}`);
+    expect(sentSince.filter((s) => /focus|selected|playback\.ack|input\./.test(s))).toEqual([]);
+  });
+
+  test('Discuss this on a restored history card focuses silently and can be cleared', async ({
+    page,
+  }) => {
+    const hub = await installMockHub(page, {
+      completedReplies: [
+        {
+          messageId: 'msg_hist_1',
+          senderAgentSlug: 'designer',
+          projectSlug: 'alpha',
+          body: 'Report will be ready by three.',
+          state: 'acknowledged',
+          ackReason: 'completed',
+          createdAt: '2026-12-22T22:10:00Z',
+        },
+      ],
+    });
+    await openVoice(page, hub);
+    const discuss = page.getByRole('button', { name: 'Discuss this' });
+    await discuss.focus();
+    await page.keyboard.press('Enter');
+    await expect.poll(() => hub.actions('focus').length).toBe(1);
+    expect(hub.actions('focus')[0]).toMatchObject({ message_id: 'msg_hist_1' });
+    await expect(page.getByRole('button', { name: 'Discuss this', pressed: true })).toBeVisible();
+    await expect(page.locator('[data-in-focus]')).toHaveText('In focus');
+    await expect(page.locator('[data-focus-bar]')).toContainText('Discussing: designer · alpha');
+    // Silent: no playback or selection traffic.
+    expect(
+      hub.received.filter((m) => m.type === 'playback.ack' || m.action === 'selected')
+    ).toHaveLength(0);
+
+    await page.getByRole('button', { name: 'Clear focus' }).click();
+    await expect.poll(() => hub.actions('clear_focus').length).toBe(1);
+    await expect(page.locator('[data-in-focus]')).toHaveCount(0);
+
+    // A Hub refusal resets focus with copy, without a global error banner.
+    await discuss.click();
+    hub.send({ type: 'session.error', code: 'focus_unavailable', message: 'x', recoverable: true });
+    await expect(page.getByText('That conversation is no longer available.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Discuss this', pressed: true })).toHaveCount(0);
+    await expect(page.locator('.error-banner')).toHaveCount(0);
+  });
+
+  test('without the recall subprotocol the new controls never render', async ({ page }) => {
+    const hub = await installMockHub(page, {
+      subprotocol: FEED_SUBPROTOCOL,
+      completedReplies: [
+        {
+          messageId: 'msg_hist_1',
+          senderAgentSlug: 'designer',
+          body: 'x',
+          state: 'acknowledged',
+          ackReason: 'completed',
+          createdAt: '2026-12-22T22:10:00Z',
+        },
+      ],
+    });
+    await openVoice(page, hub);
+    await expect(page.locator('[data-reply-card="msg_hist_1"]')).toBeVisible();
+    await expect(page.locator('[data-discuss]')).toHaveCount(0);
+    sendAnswer(hub);
+    await expect(page.locator('[data-ask-update]')).toBeDisabled();
+    await page.locator('[data-ask-update]').click({ force: true });
+    expect(hub.actions('ask_update')).toHaveLength(0);
+  });
+
+  test('microphone is never started by the new controls', async ({ page }) => {
+    const hub = await installMockHub(page);
+    await openVoice(page, hub);
+    sendAnswer(hub);
+    await page.getByRole('button', { name: 'Ask Designer · Alpha for an update' }).click();
+    await expect.poll(() => hub.actions('ask_update').length).toBe(1);
+    expect(hub.received.filter((m) => m.type === 'input.start')).toHaveLength(0);
+    await expect(page.locator('[data-connection]')).toHaveAttribute('data-connection', 'connected');
+  });
+});

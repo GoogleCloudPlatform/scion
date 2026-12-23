@@ -18,6 +18,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   FrameKind,
   VOICE_WS_FEED_SUBPROTOCOL,
+  VOICE_WS_RECALL_SUBPROTOCOL,
   VOICE_WS_SUBPROTOCOL,
   defaultAudioFormat,
   encodeAudioFrame,
@@ -108,7 +109,11 @@ describe('VoiceWSClient', () => {
 
     const connectPromise = client.connect();
     expect(createdSocket).not.toBeNull();
-    expect(createdSocket!.protocols).toEqual([VOICE_WS_FEED_SUBPROTOCOL, VOICE_WS_SUBPROTOCOL]);
+    expect(createdSocket!.protocols).toEqual([
+      VOICE_WS_RECALL_SUBPROTOCOL,
+      VOICE_WS_FEED_SUBPROTOCOL,
+      VOICE_WS_SUBPROTOCOL,
+    ]);
     expect(createdSocket!.binaryType).toBe('arraybuffer');
 
     createdSocket!.triggerOpen();
@@ -156,7 +161,11 @@ describe('VoiceWSClient', () => {
     );
 
     const connectPromise = client.connect();
-    expect(createdSocket!.protocols).toEqual([VOICE_WS_FEED_SUBPROTOCOL, VOICE_WS_SUBPROTOCOL]);
+    expect(createdSocket!.protocols).toEqual([
+      VOICE_WS_RECALL_SUBPROTOCOL,
+      VOICE_WS_FEED_SUBPROTOCOL,
+      VOICE_WS_SUBPROTOCOL,
+    ]);
     createdSocket!.triggerOpen();
     expect(client.subprotocol).toBe(VOICE_WS_SUBPROTOCOL);
 

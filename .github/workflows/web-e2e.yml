@@ -233,6 +233,7 @@ jobs:
           - terminal-pane
           - terminal-workspace
           - test-hub-banner
+          - voice-recall
           - broker-area
           - test-identity-session
           - page-policy
