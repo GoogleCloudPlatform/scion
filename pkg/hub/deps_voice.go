@@ -720,6 +720,53 @@ func (d voiceDeps) SubscribeReplyWakes(ownerUserID string) (<-chan hubvoice.Repl
 	}
 }
 
+func (d voiceDeps) SubscribeReplyStateChanges(ownerUserID string) (<-chan hubvoice.ReplyStateChanged, func()) {
+	if d.s == nil || d.s.events == nil || ownerUserID == "" {
+		return nil, func() {}
+	}
+	subject := "user." + ownerUserID + ".delegate.reply_state"
+	rawCh, unsub := d.s.events.Subscribe(subject)
+	out := make(chan hubvoice.ReplyStateChanged, 32)
+	done := make(chan struct{})
+	go func() {
+		defer close(out)
+		for {
+			select {
+			case <-done:
+				return
+			case evt, ok := <-rawCh:
+				if !ok {
+					return
+				}
+				var stateEvt hubdelegate.ReplyStateChangedEvent
+				if err := json.Unmarshal(evt.Data, &stateEvt); err != nil || stateEvt.Kind == "" {
+					continue
+				}
+				select {
+				case out <- hubvoice.ReplyStateChanged{
+					DelegateID:              stateEvt.DelegateID,
+					Revision:                stateEvt.Revision,
+					Kind:                    stateEvt.Kind,
+					DismissedMessageIDs:     stateEvt.DismissedMessageIDs,
+					CompletedMessageIDs:     stateEvt.CompletedMessageIDs,
+					ClearedPlayedMessageIDs: stateEvt.ClearedPlayedMessageIDs,
+				}:
+				case <-done:
+					return
+				}
+			}
+		}
+	}()
+	return out, func() {
+		select {
+		case <-done:
+		default:
+			close(done)
+		}
+		unsub()
+	}
+}
+
 func (d voiceDeps) resolveSinglePendingReply(ctx context.Context, snap hubvoice.AuthSnapshot, del *store.PersonalDelegate, rep store.DelegatePendingReply) (*hubvoice.ResolvedReply, bool) {
 	if rep.OwnerUserID != snap.UserID || rep.DelegateID != del.ID {
 		return nil, false
@@ -785,6 +832,8 @@ func (d voiceDeps) resolveSinglePendingReply(ctx context.Context, snap hubvoice.
 			CreatedAt:        rep.CreatedAt,
 			Recapped:         rep.RecappedAt != nil,
 			RecapOutcome:     rep.RecapOutcome,
+			Revision:         del.ReplyStateRevision,
+			CreatedRevision:  rep.CreatedRevision,
 		},
 	}, true
 }
@@ -873,14 +922,35 @@ func (d voiceDeps) AckPendingReply(ctx context.Context, snap hubvoice.AuthSnapsh
 		if detail == store.DelegateReplyAckReasonCompleted || detail == store.DelegateReplyAckReasonDismissed {
 			reason = detail
 		}
-		if err := d.s.store.AckDelegateReply(ctx, rep.ID, now, reason); err != nil {
+		ackRes, err := d.s.store.AckDelegateReplyWithResult(ctx, rep.ID, now, reason)
+		if err != nil {
 			return err
 		}
 		delegateDeps(d).RecordAudit(ctx, snap.UserID, del.ID, "delegate.replies.ack", "delegate_pending_reply", rep.ID, map[string]any{
-			"state":      store.DelegateReplyStateAcknowledged,
-			"message_id": rep.MessageID,
+			"state":      ackRes.State,
+			"message_id": ackRes.MessageID,
 			"detail":     detail,
+			"outcome":    string(ackRes.Outcome),
+			"revision":   ackRes.Revision,
 		})
+		if ackRes.Mutated {
+			switch ackRes.Outcome {
+			case store.DelegateReplyAckOutcomeDismissed:
+				delegateDeps(d).PublishReplyStateChanged(snap.UserID, hubdelegate.ReplyStateChangedEvent{
+					DelegateID:          del.ID,
+					Revision:            ackRes.Revision,
+					Kind:                hubdelegate.ReplyStateChangeDismissed,
+					DismissedMessageIDs: []string{ackRes.MessageID},
+				})
+			case store.DelegateReplyAckOutcomeCompleted:
+				delegateDeps(d).PublishReplyStateChanged(snap.UserID, hubdelegate.ReplyStateChangedEvent{
+					DelegateID:          del.ID,
+					Revision:            ackRes.Revision,
+					Kind:                hubdelegate.ReplyStateChangeCompleted,
+					CompletedMessageIDs: []string{ackRes.MessageID},
+				})
+			}
+		}
 	}
 	return nil
 }

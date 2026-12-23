@@ -68,21 +68,23 @@ type IncomingReply struct {
 	// ParentQuestion carries an authorized, bounded, ID-scrubbed snippet of
 	// the originating user question in-memory from Hub to Session only.
 	// It is NEVER serialized onto ReplyCardMessage or HTTP history responses.
-	ParentQuestion string
-	Sender         string
-	Project        string
-	Summary        string
-	Link           string
-	FrameCount     int
-	SenderAgentID  string
-	ProjectID      string
-	ParentVerified bool
-	ParentLabel    string
-	CreatedAt      time.Time
-	Recapped       bool
-	RecapOutcome   string
-	ReplayOffered  bool
-	PriorAttempt   bool
+	ParentQuestion  string
+	Sender          string
+	Project         string
+	Summary         string
+	Link            string
+	FrameCount      int
+	SenderAgentID   string
+	ProjectID       string
+	ParentVerified  bool
+	ParentLabel     string
+	CreatedAt       time.Time
+	Recapped        bool
+	RecapOutcome    string
+	ReplayOffered   bool
+	PriorAttempt    bool
+	Revision        int64
+	CreatedRevision int64
 }
 
 // ReplyRecord tracks the durable state of a reply within the session.
@@ -389,6 +391,7 @@ type Session struct {
 	nextSynthID          uint64
 	activeSynthID        uint64
 	activeSynthMessageID string
+	activeSynthRefID     string
 	inFlightSynthCancel  context.CancelFunc
 	nextStreamID         uint32
 	nextPlaybackID       uint64
@@ -2320,6 +2323,7 @@ func (s *Session) cancelInFlightSynthLocked() {
 	s.outputFence++
 	s.activeSynthID = 0
 	s.activeSynthMessageID = ""
+	s.activeSynthRefID = ""
 	if s.inFlightSynthCancel != nil {
 		s.inFlightSynthCancel()
 		s.inFlightSynthCancel = nil
@@ -2470,6 +2474,7 @@ func (s *Session) synthesizeVerifiedLocked(ctx context.Context, refID, text stri
 	mySynthID := s.nextSynthID
 	synthCtx, cancelSynth := context.WithCancel(ctx)
 	s.activeSynthID = mySynthID
+	s.activeSynthRefID = refID
 	s.inFlightSynthCancel = cancelSynth
 	s.mu.Unlock()
 
@@ -2494,6 +2499,7 @@ func (s *Session) synthesizeVerifiedLocked(ctx context.Context, refID, text stri
 	cancelSynth()
 	if s.activeSynthID == mySynthID {
 		s.activeSynthID = 0
+		s.activeSynthRefID = ""
 		s.inFlightSynthCancel = nil
 	}
 	if !s.canEmitAudioLocked() || s.epoch != startEpoch || s.outputFence != startFence || s.activePlayback != nil {
@@ -3365,6 +3371,10 @@ func (s *Session) emitReplyCardWithAttemptLocked(rec *ReplyRecord, attemptID str
 	if s.continuity {
 		msg.ReplayOffered = rec.ReplayOffered
 		msg.PriorAttempt = rec.PriorAttempt
+	}
+	if s.feedCorrelation {
+		msg.Revision = rec.Revision
+		msg.CreatedRevision = rec.CreatedRevision
 	}
 	if s.playRetryV1 && attemptID != "" {
 		msg.AttemptID = attemptID

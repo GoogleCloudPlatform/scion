@@ -143,6 +143,10 @@ func (d *replyDiagDeps) SubscribeReplyWakes(_ string) (<-chan ReplyWake, func())
 	return d.wakeCh, func() {}
 }
 
+func (d *replyDiagDeps) SubscribeReplyStateChanges(_ string) (<-chan ReplyStateChanged, func()) {
+	return nil, func() {}
+}
+
 func (d *replyDiagDeps) ListPendingReplies(_ context.Context, _ AuthSnapshot) ([]ResolvedReply, error) {
 	d.rmu.Lock()
 	defer d.rmu.Unlock()

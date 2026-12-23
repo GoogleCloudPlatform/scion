@@ -339,6 +339,7 @@ type integratedHubDeps struct {
 	standing      map[string]StandingResult
 	allowed       map[string]map[string]bool // userID -> agentID -> bool
 	wakeSubs      map[string][]chan ReplyWake
+	stateSubs     map[string][]chan ReplyStateChanged
 	unsubCount    atomic.Int32
 	dispatched    []*messages.StructuredMessage
 	dispatchSnaps []AuthSnapshot
@@ -350,11 +351,12 @@ func newIntegratedHubDeps(t *testing.T) *integratedHubDeps {
 	client := enttest.NewClient(t)
 	st := entadapter.NewCompositeStore(client)
 	d := &integratedHubDeps{
-		st:       st,
-		enabled:  true,
-		standing: make(map[string]StandingResult),
-		allowed:  make(map[string]map[string]bool),
-		wakeSubs: make(map[string][]chan ReplyWake),
+		st:        st,
+		enabled:   true,
+		standing:  make(map[string]StandingResult),
+		allowed:   make(map[string]map[string]bool),
+		wakeSubs:  make(map[string][]chan ReplyWake),
+		stateSubs: make(map[string][]chan ReplyStateChanged),
 	}
 	d.delegateH = hubdelegate.NewHandlers(&integratedDelegateDeps{hub: d})
 	return d
@@ -402,6 +404,26 @@ func (d *integratedHubDeps) publishWake(ownerUserID string, evt hubdelegate.Repl
 	for _, ch := range subs {
 		select {
 		case ch <- w:
+		default:
+		}
+	}
+}
+
+func (d *integratedHubDeps) publishStateChanged(ownerUserID string, evt hubdelegate.ReplyStateChangedEvent) {
+	d.mu.Lock()
+	subs := append([]chan ReplyStateChanged(nil), d.stateSubs[ownerUserID]...)
+	d.mu.Unlock()
+	sc := ReplyStateChanged{
+		DelegateID:              evt.DelegateID,
+		Revision:                evt.Revision,
+		Kind:                    evt.Kind,
+		DismissedMessageIDs:     evt.DismissedMessageIDs,
+		CompletedMessageIDs:     evt.CompletedMessageIDs,
+		ClearedPlayedMessageIDs: evt.ClearedPlayedMessageIDs,
+	}
+	for _, ch := range subs {
+		select {
+		case ch <- sc:
 		default:
 		}
 	}
@@ -457,6 +479,9 @@ func (d *integratedDelegateDeps) RecordAudit(_ context.Context, _, _, _, _, _ st
 }
 func (d *integratedDelegateDeps) PublishReplyWake(ownerUserID string, evt hubdelegate.ReplyWakeEvent) {
 	d.hub.publishWake(ownerUserID, evt)
+}
+func (d *integratedDelegateDeps) PublishReplyStateChanged(ownerUserID string, evt hubdelegate.ReplyStateChangedEvent) {
+	d.hub.publishStateChanged(ownerUserID, evt)
 }
 
 // Implement voice.Deps on *integratedHubDeps.
@@ -646,6 +671,27 @@ func (d *integratedHubDeps) SubscribeReplyWakes(ownerUserID string) (<-chan Repl
 		})
 	}
 }
+func (d *integratedHubDeps) SubscribeReplyStateChanges(ownerUserID string) (<-chan ReplyStateChanged, func()) {
+	ch := make(chan ReplyStateChanged, 16)
+	d.mu.Lock()
+	d.stateSubs[ownerUserID] = append(d.stateSubs[ownerUserID], ch)
+	d.mu.Unlock()
+	var once sync.Once
+	return ch, func() {
+		once.Do(func() {
+			d.mu.Lock()
+			list := d.stateSubs[ownerUserID]
+			for i, c := range list {
+				if c == ch {
+					d.stateSubs[ownerUserID] = append(list[:i], list[i+1:]...)
+					break
+				}
+			}
+			d.mu.Unlock()
+		})
+	}
+}
+
 func (d *integratedHubDeps) ListPendingReplies(ctx context.Context, snap AuthSnapshot) ([]ResolvedReply, error) {
 	del, err := d.st.GetPersonalDelegateByOwner(ctx, snap.UserID)
 	if err != nil {

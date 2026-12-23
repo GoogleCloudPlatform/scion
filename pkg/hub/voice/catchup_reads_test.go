@@ -55,6 +55,10 @@ func (d *catchupFakeDeps) SubscribeReplyWakes(_ string) (<-chan ReplyWake, func(
 	return d.wakeCh, func() {}
 }
 
+func (d *catchupFakeDeps) SubscribeReplyStateChanges(_ string) (<-chan ReplyStateChanged, func()) {
+	return nil, func() {}
+}
+
 func (d *catchupFakeDeps) ListPendingReplies(_ context.Context, _ AuthSnapshot) ([]ResolvedReply, error) {
 	d.replyMu.Lock()
 	defer d.replyMu.Unlock()
