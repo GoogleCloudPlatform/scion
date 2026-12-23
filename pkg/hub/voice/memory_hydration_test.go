@@ -860,58 +860,54 @@ func TestVoiceHandlerMemory_ReconnectOnOffOnRestoresMemoryAtSameVersion(t *testi
 	assert.Contains(t, lastSetup, "propose_memory")
 }
 
+type countingMemoryDeps struct {
+	*fakeVoiceMemoryDeps
+	projCalls  int
+	agentCalls int
+}
+
+func (c *countingMemoryDeps) CheckMemoryProjectRead(ctx context.Context, snap AuthSnapshot, projectID string) (bool, string) {
+	c.projCalls++
+	return c.fakeVoiceMemoryDeps.CheckMemoryProjectRead(ctx, snap, projectID)
+}
+
+func (c *countingMemoryDeps) CheckMemoryAgentRead(ctx context.Context, snap AuthSnapshot, agentID string) (bool, string) {
+	c.agentCalls++
+	return c.fakeVoiceMemoryDeps.CheckMemoryAgentRead(ctx, snap, agentID)
+}
+
 func TestHydrateVoiceMemory_DeduplicatesAuthzLookups(t *testing.T) {
 	ctx := context.Background()
-	client := enttest.NewClient(t)
-	st := entadapter.NewVoiceMemoryStore(client)
-	u := client.User.Create().SetEmail("hyd-dedup@example.com").SetDisplayName("Dedup").SaveX(ctx)
-	g := client.Grove.Create().SetName("Alpha").SetSlug("alpha-dedup").SaveX(ctx)
-
 	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
-	for i := 0; i < 3; i++ {
-		_, _, err := st.CreateVoiceMemoryEntry(ctx, u.ID.String(), voicememory.CreateInput{
-			Kind:            voicememory.KindAlias,
-			ProjectID:       g.ID.String(),
-			NormalizedKey:   fmt.Sprintf("alias %d", i),
-			NormalizedValue: "AgentOne",
-			DisplayText:     fmt.Sprintf("Alias %d -> AgentOne", i),
-			RefKind:         voicememory.RefKindAgent,
-			RefID:           "agent-1",
-			Source:          voicememory.SourceVoiceConfirmed,
-			Now:             now.Add(time.Duration(i) * time.Minute),
-		})
-		require.NoError(t, err)
-	}
-	_, _, err := st.CreateVoiceMemoryEntry(ctx, u.ID.String(), voicememory.CreateInput{
-		Kind:            voicememory.KindFact,
-		NormalizedKey:   "main repo",
-		NormalizedValue: "Alpha",
-		DisplayText:     "Main repo is Alpha",
-		RefKind:         voicememory.RefKindProject,
-		RefID:           g.ID.String(),
-		Source:          voicememory.SourceVoiceConfirmed,
-		Now:             now.Add(5 * time.Minute),
-	})
-	require.NoError(t, err)
+	projectID := uuid.NewString()
+	agentID := uuid.NewString()
 
-	var projCalls, agentCalls int
-	deps := &fakeVoiceMemoryDeps{
-		fakeDeps:   newFakeDeps(),
-		memEnabled: true,
-		memStore:   st,
-		checkProjRead: func(projectID string) (bool, string) {
-			projCalls++
-			return projectID == g.ID.String(), "Alpha"
-		},
-		checkAgentRead: func(agentID string) (bool, string) {
-			agentCalls++
-			return agentID == "agent-1", "AgentOne"
+	entries := []voicememory.Entry{
+		{ID: "e-1", ProjectID: projectID, ScopeKey: projectID, Kind: voicememory.KindAlias, NormalizedKey: "alias 0", NormalizedValue: "AgentOne", DisplayText: "Alias 0 -> AgentOne", RefKind: voicememory.RefKindAgent, RefID: agentID, UpdatedAt: now},
+		{ID: "e-2", ProjectID: projectID, ScopeKey: projectID, Kind: voicememory.KindAlias, NormalizedKey: "alias 1", NormalizedValue: "AgentOne", DisplayText: "Alias 1 -> AgentOne", RefKind: voicememory.RefKindAgent, RefID: agentID, UpdatedAt: now.Add(time.Minute)},
+		{ID: "e-3", ProjectID: projectID, ScopeKey: projectID, Kind: voicememory.KindAlias, NormalizedKey: "alias 2", NormalizedValue: "AgentOne", DisplayText: "Alias 2 -> AgentOne", RefKind: voicememory.RefKindAgent, RefID: agentID, UpdatedAt: now.Add(2 * time.Minute)},
+		{ID: "e-4", Kind: voicememory.KindFact, NormalizedKey: "main repo", NormalizedValue: "Alpha", DisplayText: "Main repo is Alpha", RefKind: voicememory.RefKindProject, RefID: projectID, UpdatedAt: now.Add(3 * time.Minute)},
+	}
+
+	deps := &countingMemoryDeps{
+		fakeVoiceMemoryDeps: &fakeVoiceMemoryDeps{
+			memEnabled: true,
+			memStore: &stubMemoryStore{
+				listFn: func(_ context.Context, _ string, _ time.Time) (voicememory.ListResult, error) {
+					return voicememory.ListResult{
+						State:   voicememory.State{OwnerUserID: "user-1", MemoryVersion: 4},
+						Entries: entries,
+					}, nil
+				},
+			},
+			projects: map[string]string{projectID: "Alpha"},
+			agents:   map[string]string{agentID: "AgentOne"},
 		},
 	}
 
-	snap := HydrateVoiceMemory(ctx, deps, AuthSnapshot{UserID: u.ID.String()}, g.ID.String(), DefaultHydrationConfig())
+	snap := HydrateVoiceMemory(ctx, deps, AuthSnapshot{UserID: "user-1"}, projectID, memory.DefaultConfig(), now)
 	assert.Equal(t, memory.StateActive, snap.State)
 	assert.Equal(t, 4, snap.LoadedCount)
-	assert.Equal(t, 1, projCalls, "expected project authz to be called once per unique project ID")
-	assert.Equal(t, 1, agentCalls, "expected agent authz to be called once per unique agent ID")
+	assert.Equal(t, 1, deps.projCalls, "expected project authz to be called once per unique project ID")
+	assert.Equal(t, 1, deps.agentCalls, "expected agent authz to be called once per unique agent ID")
 }
