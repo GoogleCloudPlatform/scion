@@ -1,6 +1,8 @@
 ---
 name: scion-artifacts
 description: Use when publishing a document, report, folder or small HTML site for others to read or review, adding a version, reviewing an artifact with CriticMarkup, fetching or listing artifacts, or sending a scion://artifact reference in a message. Covers scion artifact publish, get, versions, comments, list and view, scion message --artifact, and what agents cannot do.
+experiment_descriptions:
+  hub.artifacts_html_reviews: "Includes the default bundled review kit for building review-ready HTML artifacts with inline comments."
 ---
 
 # Scion Artifacts
@@ -56,6 +58,12 @@ https://hub.example.com/projects/<project-id>/artifacts/5f1c2d3e-6b1a-4c55-9f3e-
   and script in the bundle and link it by a relative path; remote images do not
   load and scripts cannot reach the network. Publishing warns about remote
   images.
+<!-- scion:experiment hub.artifacts_html_reviews -->
+- **Review-ready HTML (default):** when creating or updating an HTML artifact,
+  use the bundled `html-review/` starter kit in this skill directory by default
+  unless the user asks for a view-only page (see *Interactive reviews for HTML
+  artifacts* below).
+<!-- scion:end-experiment -->
 - By default a file may be up to 32 MiB, and a version up to 256 MiB and 200
   files; the Hub may set other limits.
 
@@ -221,13 +229,20 @@ applying `--accept` blindly.
 <!-- scion:experiment hub.artifacts_html_reviews -->
 ### Interactive reviews for HTML artifacts
 
-When `hub.artifacts_html_reviews` is enabled, reviewers can post element-anchored
-comment threads on published HTML artifacts without creating a new version. Copy
-the starter assets from `html-review/` (`scion-review.css`,
-`scion-review-helper.js`, `scion-review.json`, and `index.html`), tag meaningful
-elements with unique `data-review-id` attributes, and read or reply to comments
-using `scion artifact comments --html scion://artifact/<id>@<seq>` (see
-`references/html-review.md`).
+When creating or updating an HTML artifact, **use the bundled `html-review/`
+review kit from this skill directory by default** unless the user asks for a
+view-only page. Reviewers can then post element-anchored comment threads in
+Scion's Review mode without creating a new version.
+
+- **Ordinary HTML pages:** copy the starter assets from `html-review/`
+  (`scion-review.css`, `scion-review-helper.js`, `scion-review.json`, and
+  `index.html`), load the local `./scion-review-helper.js` on each HTML page,
+  and publish the whole folder. The helper enables selection and inline
+  commenting, while stable unique `data-review-id` attributes paired with a
+  matching `scion-review.json` let discussions follow elements across versions.
+- **Reading and replying:** use
+  `scion artifact comments --html scion://artifact/<id>@<seq>` (see
+  `references/html-review.md`).
 <!-- scion:end-experiment -->
 
 <!-- scion:experiment hub.artifacts_apps -->
@@ -260,7 +275,9 @@ network calls or storage access):
    seconds, forwards typed `propose` messages over the strict 6-key
    `scion.app.v1` envelope (`<= 32 KiB`), and multiplexes unchanged flat
    `scion.review.v1` messages (no `channel` or `correlationId` fields on review
-   messages) when Review is enabled. Keep the helper inert outside Scion. See
+   messages) when Review is enabled — load only this combined
+   `scion-app-helper.js` and never load `scion-review-helper.js` alongside it.
+   Keep the helper inert outside Scion. See
    `references/interactive-app.md` for the full `scion.app.v1` wire protocol
    (`ready`/`propose`, `setTheme`/`accepted`/`declined`/`failed`/`completed`,
    and no `"result"` payload returned to the iframe).

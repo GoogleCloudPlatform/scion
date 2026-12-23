@@ -23,6 +23,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/resources"
+	"gopkg.in/yaml.v3"
 )
 
 var (
@@ -48,8 +49,19 @@ func TestDispatchExperimentNames_CoverPlatformSkillGates(t *testing.T) {
 		content := strings.ReplaceAll(string(data), "\r\n", "\n")
 		if front, ok := strings.CutPrefix(content, "---\n"); ok {
 			if end := strings.Index(front, "\n---"); end >= 0 {
-				for _, m := range skillFrontmatterExperimentRe.FindAllStringSubmatch(front[:end+1], -1) {
+				frontRaw := front[:end+1]
+				for _, m := range skillFrontmatterExperimentRe.FindAllStringSubmatch(frontRaw, -1) {
 					refs[m[1]] = append(refs[m[1]], p)
+				}
+				var fm struct {
+					ExperimentDescriptions map[string]string `yaml:"experiment_descriptions"`
+				}
+				if err := yaml.Unmarshal([]byte(frontRaw), &fm); err == nil {
+					for id := range fm.ExperimentDescriptions {
+						if strings.TrimSpace(id) != "" {
+							refs[id] = append(refs[id], p)
+						}
+					}
 				}
 			}
 		}

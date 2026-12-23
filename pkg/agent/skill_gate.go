@@ -27,6 +27,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"gopkg.in/yaml.v3"
 )
 
 // Experiment-gated platform skill content (ptone/scion#7830, which also
@@ -71,13 +72,15 @@ var (
 
 // gateMarkdown applies the experiment gates of one Markdown file. It
 // reports keep=false when the file's frontmatter names an experiment that
-// is off. Otherwise it returns the content with every gated block
-// resolved; content without block markers is returned unchanged, byte for
+// is off. Otherwise it returns the content with every frontmatter
+// experiment_descriptions entry and gated block resolved; content without
+// experiment_descriptions or block markers is returned unchanged, byte for
 // byte. Line endings (LF or CRLF) are preserved.
 func gateMarkdown(name string, data []byte, isOn func(string) bool) (out []byte, keep bool) {
 	if id := parseSkillFrontmatter(data).Experiment; id != "" && !isOn(id) {
 		return nil, false
 	}
+	data = applyExperimentDescriptions(name, data, isOn)
 	if !bytes.Contains(data, []byte("scion:")) {
 		return data, true
 	}
@@ -121,6 +124,135 @@ func gateMarkdown(name string, data []byte, isOn func(string) bool) (out []byte,
 		return data, true
 	}
 	return buf.Bytes(), true
+}
+
+// applyExperimentDescriptions resolves optional YAML frontmatter
+// experiment_descriptions entries in a Markdown file: for each entry whose
+// experiment is on, its text is appended (space-separated, in document order)
+// to frontmatter description, and the experiment_descriptions key is removed
+// from the output. Files without experiment_descriptions are returned unchanged.
+func applyExperimentDescriptions(name string, data []byte, isOn func(string) bool) []byte {
+	if !bytes.Contains(data, []byte("experiment_descriptions")) {
+		return data
+	}
+	var nl []byte
+	var prefixLen int
+	switch {
+	case bytes.HasPrefix(data, []byte("---\r\n")):
+		nl = []byte("\r\n")
+		prefixLen = 5
+	case bytes.HasPrefix(data, []byte("---\n")):
+		nl = []byte("\n")
+		prefixLen = 4
+	default:
+		return data
+	}
+	// Locate the closing "---" line of the frontmatter.
+	pos := prefixLen
+	closeStart := -1
+	for pos < len(data) {
+		lineEnd := bytes.IndexByte(data[pos:], '\n')
+		var line []byte
+		nextPos := len(data)
+		if lineEnd >= 0 {
+			line = data[pos : pos+lineEnd]
+			nextPos = pos + lineEnd + 1
+		} else {
+			line = data[pos:]
+		}
+		if bytes.Equal(bytes.TrimRight(line, "\r"), []byte("---")) {
+			closeStart = pos
+			break
+		}
+		pos = nextPos
+	}
+	if closeStart < 0 {
+		return data
+	}
+	fmRaw := data[prefixLen:closeStart]
+	rest := data[closeStart:]
+
+	var doc yaml.Node
+	if err := yaml.Unmarshal(fmRaw, &doc); err != nil || doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		slog.Warn("platform skill has invalid frontmatter for experiment_descriptions; leaving unchanged", "file", name, "err", err)
+		return data
+	}
+	mapping := doc.Content[0]
+	expDescIdx := -1
+	descIdx := -1
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		switch mapping.Content[i].Value {
+		case "experiment_descriptions":
+			expDescIdx = i
+		case "description":
+			if mapping.Content[i+1].Kind == yaml.ScalarNode {
+				descIdx = i
+			}
+		}
+	}
+	if expDescIdx < 0 {
+		return data
+	}
+
+	var additions []string
+	expDescNode := mapping.Content[expDescIdx+1]
+	if expDescNode.Kind != yaml.MappingNode {
+		slog.Warn("platform skill experiment_descriptions must be a mapping; ignoring", "file", name)
+	} else {
+		for i := 0; i+1 < len(expDescNode.Content); i += 2 {
+			ek, ev := expDescNode.Content[i], expDescNode.Content[i+1]
+			if ek.Kind != yaml.ScalarNode || ev.Kind != yaml.ScalarNode {
+				slog.Warn("platform skill experiment_descriptions entry must map string to string; ignoring", "file", name)
+				continue
+			}
+			id := strings.TrimSpace(ek.Value)
+			suffix := strings.TrimSpace(ev.Value)
+			if id == "" || suffix == "" {
+				continue
+			}
+			if isOn(id) {
+				additions = append(additions, suffix)
+			}
+		}
+	}
+
+	if len(additions) > 0 {
+		if descIdx >= 0 {
+			descNode := mapping.Content[descIdx+1]
+			base := strings.TrimSpace(descNode.Value)
+			if base != "" {
+				descNode.Value = base + " " + strings.Join(additions, " ")
+			} else {
+				descNode.Value = strings.Join(additions, " ")
+			}
+			descNode.Style = 0
+		} else {
+			mapping.Content = append(mapping.Content,
+				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "description"},
+				&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: strings.Join(additions, " ")},
+			)
+		}
+	}
+
+	// Remove experiment_descriptions from the emitted frontmatter.
+	mapping.Content = append(mapping.Content[:expDescIdx], mapping.Content[expDescIdx+2:]...)
+
+	marshaled, err := yaml.Marshal(mapping)
+	if err != nil {
+		slog.Warn("platform skill failed to marshal frontmatter after applying experiment_descriptions", "file", name, "err", err)
+		return data
+	}
+	if bytes.Equal(nl, []byte("\r\n")) {
+		marshaled = bytes.ReplaceAll(marshaled, []byte("\n"), []byte("\r\n"))
+	}
+
+	var out bytes.Buffer
+	out.Grow(prefixLen + len(marshaled) + len(rest))
+	out.WriteString("---")
+	out.Write(nl)
+	out.Write(marshaled)
+	out.Write(rest)
+	return out.Bytes()
 }
 
 // gatedView returns a read-only view of fsys with every experiment gate of

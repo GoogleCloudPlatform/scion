@@ -3365,6 +3365,9 @@ type skillFrontmatter struct {
 	// Experiment names the experiment this file requires (skill_gate.go):
 	// on SKILL.md it gates the whole skill, on any other *.md the file.
 	Experiment string `yaml:"experiment"`
+	// ExperimentDescriptions maps experiment IDs to description suffixes
+	// appended to Description at install time when that experiment is on.
+	ExperimentDescriptions map[string]string `yaml:"experiment_descriptions"`
 }
 
 // parseSkillFrontmatter extracts YAML frontmatter from a SKILL.md file.

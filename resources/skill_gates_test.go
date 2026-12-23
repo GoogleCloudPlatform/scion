@@ -55,10 +55,11 @@ type gatedLine struct {
 
 // skillMarkdown is a parsed platform skill Markdown file.
 type skillMarkdown struct {
-	name     string
-	fileGate string
-	lines    []gatedLine
-	problems []string
+	name             string
+	fileGate         string
+	descriptionGates map[string]string
+	lines            []gatedLine
+	problems         []string
 }
 
 func parseSkillMarkdown(name, raw string) skillMarkdown {
@@ -90,12 +91,24 @@ func parseSkillMarkdown(name, raw string) skillMarkdown {
 		// (pkg/agent parseSkillFrontmatter), which ignores the whole
 		// frontmatter on a parse error: the gate would silently vanish.
 		var fm struct {
-			Experiment string `yaml:"experiment"`
+			Experiment             string            `yaml:"experiment"`
+			ExperimentDescriptions map[string]string `yaml:"experiment_descriptions"`
 		}
 		if err := yaml.Unmarshal([]byte(strings.Join(lines[1:start-1], "\n")), &fm); err != nil {
 			bad(1, "frontmatter is not valid YAML (the runtime would ignore its experiment: gate): %v", err)
-		} else if fm.Experiment != sm.fileGate {
-			bad(1, "frontmatter experiment parses as %q in YAML but reads as %q line by line", fm.Experiment, sm.fileGate)
+		} else {
+			if fm.Experiment != sm.fileGate {
+				bad(1, "frontmatter experiment parses as %q in YAML but reads as %q line by line", fm.Experiment, sm.fileGate)
+			}
+			for id, desc := range fm.ExperimentDescriptions {
+				if strings.TrimSpace(id) == "" {
+					bad(1, "empty experiment ID in frontmatter experiment_descriptions")
+				}
+				if strings.TrimSpace(desc) == "" {
+					bad(1, "empty description text for experiment %q in frontmatter experiment_descriptions", id)
+				}
+			}
+			sm.descriptionGates = fm.ExperimentDescriptions
 		}
 	}
 	open, openAt := "", 0
@@ -165,6 +178,11 @@ func TestPlatformSkillGates_WellFormed(t *testing.T) {
 		if sm.fileGate != "" {
 			ids[sm.fileGate] = true
 		}
+		for id := range sm.descriptionGates {
+			if strings.TrimSpace(id) != "" {
+				ids[id] = true
+			}
+		}
 		for _, l := range sm.lines {
 			if l.gate != "" {
 				ids[l.gate] = true
@@ -183,13 +201,14 @@ func TestPlatformSkillGates_WellFormed(t *testing.T) {
 // TestParseSkillMarkdown_RejectsMalformedGates checks the checker itself.
 func TestParseSkillMarkdown_RejectsMalformedGates(t *testing.T) {
 	for name, raw := range map[string]string{
-		"unclosed":    "a\n<!-- scion:experiment web.decisions -->\nb\n",
-		"nested":      "<!-- scion:experiment web.decisions -->\n<!-- scion:experiment web.decisions -->\n<!-- scion:end-experiment -->\n",
-		"stray end":   "a\n<!-- scion:end-experiment -->\n",
-		"inline":      "text <!-- scion:experiment web.decisions --> more\n",
-		"frontmatter": "---\nname: x\n<!-- scion:experiment web.decisions -->\n---\n",
-		"empty id":    "---\nexperiment:\n---\nbody\n",
-		"bad yaml":    "---\nexperiment: web.decisions\ndescription: a: b\n---\nbody\n",
+		"unclosed":          "a\n<!-- scion:experiment web.decisions -->\nb\n",
+		"nested":            "<!-- scion:experiment web.decisions -->\n<!-- scion:experiment web.decisions -->\n<!-- scion:end-experiment -->\n",
+		"stray end":         "a\n<!-- scion:end-experiment -->\n",
+		"inline":            "text <!-- scion:experiment web.decisions --> more\n",
+		"frontmatter":       "---\nname: x\n<!-- scion:experiment web.decisions -->\n---\n",
+		"empty id":          "---\nexperiment:\n---\nbody\n",
+		"empty desc suffix": "---\nexperiment_descriptions:\n  web.decisions: \"\"\n---\nbody\n",
+		"bad yaml":          "---\nexperiment: web.decisions\ndescription: a: b\n---\nbody\n",
 	} {
 		if got := parseSkillMarkdown(name, raw); len(got.problems) == 0 {
 			t.Errorf("%s: no problem reported for %q", name, raw)
@@ -430,6 +449,41 @@ func TestPlatformSkillsFS_ScionArtifacts(t *testing.T) {
 		t.Errorf("scion-messaging/SKILL.md does not point to the scion-artifacts skill")
 	}
 
+	// HTML review default guidance must be gated on hub.artifacts_html_reviews
+	// in both frontmatter experiment_descriptions and body blocks.
+	htmlDesc, ok := skill.descriptionGates[experiments.ArtifactsHTMLReviews]
+	if !ok || !strings.Contains(strings.ToLower(htmlDesc), "review-ready html") {
+		t.Errorf("scion-artifacts/SKILL.md experiment_descriptions[%q] = %q, want mention of review-ready HTML", experiments.ArtifactsHTMLReviews, htmlDesc)
+	}
+	var htmlGatedLines []string
+	for _, l := range skill.lines {
+		if l.gate == experiments.ArtifactsHTMLReviews {
+			htmlGatedLines = append(htmlGatedLines, l.text)
+		}
+	}
+	if len(htmlGatedLines) == 0 {
+		t.Fatalf("scion-artifacts/SKILL.md has no lines gated on %s", experiments.ArtifactsHTMLReviews)
+	}
+	htmlSection := strings.Join(strings.Fields(strings.Join(htmlGatedLines, "\n")), " ")
+	for _, want := range []string{
+		"html-review/",
+		"by default unless the user asks for a view-only page",
+		"by default** unless the user asks for a view-only page",
+		"./scion-review-helper.js",
+		"publish the whole folder",
+		"data-review-id",
+		"scion-review.json",
+		"follow elements across versions",
+		"references/html-review.md",
+	} {
+		if !strings.Contains(htmlSection, want) {
+			t.Errorf("%s section in scion-artifacts/SKILL.md does not contain %q", experiments.ArtifactsHTMLReviews, want)
+		}
+	}
+	if strings.Contains(htmlSection, "scion-app-helper.js") {
+		t.Errorf("%s section in scion-artifacts/SKILL.md must not mention scion-app-helper.js (apps may be disabled)", experiments.ArtifactsHTMLReviews)
+	}
+
 	// Interactive artifact apps section must be gated on hub.artifacts_apps
 	// and cover explicit --app publishing plus untrusted-input / respond rules.
 	var appGatedLines []string
@@ -446,6 +500,7 @@ func TestPlatformSkillsFS_ScionArtifacts(t *testing.T) {
 		"--app",
 		"scion-app.json",
 		"interactive-app/scion-app-helper.js",
+		"load only this combined `scion-app-helper.js` and never load `scion-review-helper.js` alongside it",
 		"references/interactive-app.md",
 		"scion artifact app get <artifact-id> <request-id>",
 		"untrusted data",

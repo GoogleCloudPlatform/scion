@@ -137,6 +137,95 @@ func TestGateMarkdown_UngatedIsSameBytes(t *testing.T) {
 	}
 }
 
+func TestGateMarkdown_ExperimentDescriptions(t *testing.T) {
+	t.Run("enabled appends to description and strips key", func(t *testing.T) {
+		in := "---\nname: demo\ndescription: Base description.\nexperiment_descriptions:\n  " + gateTestOn + ": \"Extra enabled note.\"\n  " + gateTestOff + ": \"Extra disabled note.\"\n---\n# Body\n"
+		got, keep := gateMarkdown("SKILL.md", []byte(in), onlyOn(gateTestOn))
+		if !keep {
+			t.Fatal("keep = false, want true")
+		}
+		if strings.Contains(string(got), "experiment_descriptions") {
+			t.Errorf("installed SKILL.md still contains experiment_descriptions:\n%s", got)
+		}
+		fm := parseSkillFrontmatter(got)
+		wantDesc := "Base description. Extra enabled note."
+		if fm.Description != wantDesc {
+			t.Errorf("description = %q, want %q", fm.Description, wantDesc)
+		}
+		if fm.Name != "demo" {
+			t.Errorf("name = %q, want demo", fm.Name)
+		}
+		if !strings.HasSuffix(string(got), "---\n# Body\n") {
+			t.Errorf("body was modified:\n%s", got)
+		}
+	})
+
+	t.Run("disabled leaves description unchanged and strips key", func(t *testing.T) {
+		in := "---\nname: demo\ndescription: Base description.\nexperiment_descriptions:\n  " + gateTestOff + ": \"Extra disabled note.\"\n---\n# Body\n"
+		got, keep := gateMarkdown("SKILL.md", []byte(in), onlyOn())
+		if !keep {
+			t.Fatal("keep = false, want true")
+		}
+		if strings.Contains(string(got), "experiment_descriptions") {
+			t.Errorf("installed SKILL.md still contains experiment_descriptions:\n%s", got)
+		}
+		fm := parseSkillFrontmatter(got)
+		if fm.Description != "Base description." {
+			t.Errorf("description = %q, want %q", fm.Description, "Base description.")
+		}
+	})
+
+	t.Run("preserves CRLF line endings", func(t *testing.T) {
+		in := "---\r\nname: demo\r\ndescription: Base.\r\nexperiment_descriptions:\r\n  " + gateTestOn + ": \"Added.\"\r\n---\r\n# Body\r\n"
+		got, keep := gateMarkdown("SKILL.md", []byte(in), onlyOn(gateTestOn))
+		if !keep {
+			t.Fatal("keep = false, want true")
+		}
+		if strings.Contains(strings.ReplaceAll(string(got), "\r\n", ""), "\n") {
+			t.Errorf("CRLF not preserved:\n%q", string(got))
+		}
+		fm := parseSkillFrontmatter(got)
+		if fm.Description != "Base. Added." {
+			t.Errorf("description = %q, want %q", fm.Description, "Base. Added.")
+		}
+	})
+
+	t.Run("unknown experiment fails closed", func(t *testing.T) {
+		logs := captureWarnings(t)
+		in := "---\nname: demo\ndescription: Base.\nexperiment_descriptions:\n  hub.no_such_experiment: \"Should not appear.\"\n---\n# Body\n"
+		got, keep := gateMarkdown("SKILL.md", []byte(in), skillExperimentGate(func(string) bool { return true }))
+		if !keep {
+			t.Fatal("keep = false, want true")
+		}
+		fm := parseSkillFrontmatter(got)
+		if fm.Description != "Base." {
+			t.Errorf("description = %q, want %q", fm.Description, "Base.")
+		}
+		if !strings.Contains(logs(), "hub.no_such_experiment") {
+			t.Errorf("expected warning for unknown experiment, got %q", logs())
+		}
+	})
+
+	t.Run("malformed experiment_descriptions fails closed with warning", func(t *testing.T) {
+		logs := captureWarnings(t)
+		in := "---\nname: demo\ndescription: Base.\nexperiment_descriptions: not-a-map\n---\n# Body\n"
+		got, keep := gateMarkdown("SKILL.md", []byte(in), onlyOn(gateTestOn))
+		if !keep {
+			t.Fatal("keep = false, want true")
+		}
+		if strings.Contains(string(got), "experiment_descriptions") {
+			t.Errorf("malformed experiment_descriptions key should be stripped:\n%s", got)
+		}
+		fm := parseSkillFrontmatter(got)
+		if fm.Description != "Base." {
+			t.Errorf("description = %q, want %q", fm.Description, "Base.")
+		}
+		if !strings.Contains(logs(), "experiment_descriptions must be a mapping") {
+			t.Errorf("expected warning for malformed experiment_descriptions, got %q", logs())
+		}
+	})
+}
+
 func TestSkillExperimentGate_UnknownIsOffWithWarning(t *testing.T) {
 	logs := captureWarnings(t)
 	gate := skillExperimentGate(func(string) bool { return true })
@@ -419,7 +508,8 @@ func TestInjectPlatformSkills_EmbeddedUngatedSkillsByteIdentical(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if strings.HasSuffix(p, ".md") && (bytes.Contains(raw, []byte("scion:experiment")) || parseSkillFrontmatter(raw).Experiment != "") {
+				fm := parseSkillFrontmatter(raw)
+				if strings.HasSuffix(p, ".md") && (bytes.Contains(raw, []byte("scion:experiment")) || fm.Experiment != "" || len(fm.ExperimentDescriptions) > 0) {
 					return nil
 				}
 				got, err := os.ReadFile(filepath.Join(home, filepath.FromSlash(skillsDir), filepath.FromSlash(p)))
