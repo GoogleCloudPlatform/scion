@@ -191,9 +191,10 @@ var routeAuthzManifest = map[string]string{
 	"/api/v1/users/me/inbox/summary":   "authenticated", // GET: caller's inbox summary across categories; session or UAT with inbox:read
 	"/api/v1/users/me/messages/stream": "authenticated", // GET (SSE): caller's best-effort inbox message stream; session, UAT (inbox:read + REST conversation scopes), or project visitor (federation.project_visitors); gated by hub.mcp_server
 
-	// ── Voice Mode WebSocket, user preset voice catalog, proactive & memory APIs ──
+	// ── Voice Mode WebSocket, user preset voice catalog, continuity, proactive & memory APIs ──
 	"/api/v1/voice/ws":                                     "authenticated", // GET (WebSocket): interactive human session only; strict same-origin check; gated by hub.voice_mode
 	"GET /api/v1/voice/voices":                             "authenticated", // GET: interactive human session only; sanitized preset voice catalog; gated by hub.voice_mode
+	"GET /api/v1/voice/continuity":                         "authenticated", // GET: interactive human session only; owner-scoped voice continuity status; gated by hub.voice_mode
 	"GET /api/v1/voice/proactive/preferences":              "authenticated", // GET: interactive human session only; proactive update preferences; gated by hub.voice_mode
 	"PUT /api/v1/voice/proactive/preferences":              "authenticated", // PUT: interactive human session only; revisioned proactive update preferences; gated by hub.voice_mode
 	"GET /api/v1/voice/proactive/devices/{installationId}": "authenticated", // GET: interactive human session only; per-browser-profile proactive device permission; gated by hub.voice_mode

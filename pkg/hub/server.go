@@ -8685,15 +8685,19 @@ func (s *Server) registerSchedulerHandlers() {
 	// Hourly: bounded retention sweeps for inactive SA assignments, released
 	// usage reservations, converted session metrics, and terminal leaf
 	// delegation edges (ptone/scion#12276).
+	tableSweepHandler := tablesweep.NewHandler(s.store, time.Now, tablesweep.Config{
+		SessionMetricsRetentionDays: func() int {
+			return s.usageRetentionConfig().DailyRollupsDays
+		},
+	})
 	s.scheduler.RegisterRecurringSingleton(
 		tablesweep.JobName,
 		tablesweep.SweepIntervalMinutes,
 		store.LockTableRetentionSweep,
-		tablesweep.NewHandler(s.store, time.Now, tablesweep.Config{
-			SessionMetricsRetentionDays: func() int {
-				return s.usageRetentionConfig().DailyRollupsDays
-			},
-		}),
+		func(ctx context.Context) {
+			tableSweepHandler(ctx)
+			pruneVoiceContinuity(ctx, s)
+		},
 	)
 	// Hourly: a pending secret past its expiry is already treated as gone
 	// on every path; this deletes its row and releases its held value.
@@ -10127,6 +10131,7 @@ func (s *Server) registerRoutes() {
 	// Gated behind hub.voice_mode; returns 404 when disabled.
 	s.mux.HandleFunc("/api/v1/voice/ws", s.guarded("/api/v1/voice/ws", s.requireExperiment(experiments.VoiceMode, s.handleVoiceWS)))
 	s.mux.HandleFunc("GET /api/v1/voice/voices", s.guarded("GET /api/v1/voice/voices", s.requireExperiment(experiments.VoiceMode, s.handleUserVoiceCatalog)))
+	s.mux.HandleFunc("GET /api/v1/voice/continuity", s.guarded("GET /api/v1/voice/continuity", s.requireExperiment(experiments.VoiceMode, s.handleVoiceContinuity)))
 	s.mux.HandleFunc("GET /api/v1/voice/proactive/preferences", s.guarded("GET /api/v1/voice/proactive/preferences", s.requireExperiment(experiments.VoiceMode, s.handleVoiceProactivePreferences)))
 	s.mux.HandleFunc("PUT /api/v1/voice/proactive/preferences", s.guarded("PUT /api/v1/voice/proactive/preferences", s.requireExperiment(experiments.VoiceMode, s.handleVoiceProactivePreferences)))
 	s.mux.HandleFunc("GET /api/v1/voice/proactive/devices/{installationId}", s.guarded("GET /api/v1/voice/proactive/devices/{installationId}", s.requireExperiment(experiments.VoiceMode, s.handleVoiceProactiveDevice)))

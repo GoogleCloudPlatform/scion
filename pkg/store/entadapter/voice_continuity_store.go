@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"entgo.io/ent/dialect"
 	"github.com/google/uuid"
@@ -124,7 +125,23 @@ func (s *VoiceContinuityStore) begin(ctx context.Context, readOnly bool) (*voice
 	if err != nil {
 		return nil, fmt.Errorf("voice continuity store: begin transaction: %w", err)
 	}
+	if !readOnly && dialectName != dialect.Postgres {
+		if err := acquireSQLiteWriteLock(ctx, tx); err != nil {
+			_ = tx.Rollback()
+			return nil, fmt.Errorf("voice continuity store: acquire sqlite write lock: %w", err)
+		}
+	}
 	return &voiceContTx{tx: tx, client: newTxClient(dialectName, tx)}, nil
+}
+
+// acquireSQLiteWriteLock upgrades a fresh SQLite transaction directly from
+// UNLOCKED to RESERVED before any SELECT runs so SQLite honors busy_timeout
+// instead of failing with SQLITE_BUSY_SNAPSHOT on a later SHARED->RESERVED
+// upgrade. Using a parameterized write with an impossible sentinel UUID
+// guarantees SQLite enters a write transaction without mutating any row.
+func acquireSQLiteWriteLock(ctx context.Context, tx *sql.Tx) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM voice_playback_leases WHERE owner_user_id = ?`, uuid.Nil)
+	return err
 }
 
 func voiceNowUTC() time.Time {
@@ -140,8 +157,14 @@ func mintContinuationToken() (string, error) {
 }
 
 func trimToMaxLen(s string, maxLen int) string {
+	if maxLen <= 0 {
+		return ""
+	}
 	if len(s) <= maxLen {
 		return s
+	}
+	for maxLen > 0 && !utf8.RuneStart(s[maxLen]) {
+		maxLen--
 	}
 	return s[:maxLen]
 }
@@ -345,6 +368,31 @@ func (s *VoiceContinuityStore) AttachOrCreateContinuation(
 	}, nil
 }
 
+// VerifyContinuationToken reports whether token matches an unexpired
+// continuation owned by ownerUserID without mutating transport_epoch.
+// Missing, expired, unknown, and cross-user tokens all return (false, nil).
+func (s *VoiceContinuityStore) VerifyContinuationToken(ctx context.Context, ownerUserID, token string) (bool, error) {
+	ownerUUID, err := uuid.Parse(ownerUserID)
+	if err != nil {
+		return false, fmt.Errorf("voice continuity store: invalid owner_user_id: %w", err)
+	}
+	token = strings.TrimSpace(token)
+	if token == "" || len(token) > maxVoiceContinuationTokenLen {
+		return false, nil
+	}
+	exists, err := s.client.VoiceContinuation.Query().
+		Where(
+			voicecontinuation.ContinuationToken(token),
+			voicecontinuation.OwnerUserID(ownerUUID),
+			voicecontinuation.ExpiresAtGT(voiceNowUTC()),
+		).
+		Exist(ctx)
+	if err != nil {
+		return false, fmt.Errorf("voice continuity store: verify continuation token: %w", err)
+	}
+	return exists, nil
+}
+
 // UpdateContinuationFocus updates focused_conversation_id and focused_project_id
 // fenced by (id, owner_user_id, transport_epoch, revision).
 func (s *VoiceContinuityStore) UpdateContinuationFocus(
@@ -427,7 +475,34 @@ func (s *VoiceContinuityStore) CommitSendIntent(ctx context.Context, in store.Co
 	}
 	now := voiceNowUTC()
 
-	row, err := s.client.VoiceSendIntent.Create().
+	t, err := s.begin(ctx, false)
+	if err != nil {
+		return store.VoiceSendIntent{}, err
+	}
+	defer t.rollback()
+
+	// Verify the continuation exists, is unexpired, belongs to ownerUUID, and
+	// still matches ownerGen (transport_epoch) in the database so a superseded
+	// session cannot commit a new intent.
+	contCheckQ := fmt.Sprintf(`SELECT 1 FROM voice_continuations
+WHERE id = %s
+  AND owner_user_id = %s
+  AND transport_epoch = %s
+  AND expires_at > %s`,
+		s.ph(1), s.ph(2), s.ph(3), s.ph(4),
+	)
+	if s.isPG() {
+		contCheckQ += " FOR SHARE"
+	}
+	var one int
+	if err := t.tx.QueryRowContext(ctx, contCheckQ, contUUID, ownerUUID, ownerGen, now).Scan(&one); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return store.VoiceSendIntent{}, store.ErrVoiceContinuityStale
+		}
+		return store.VoiceSendIntent{}, fmt.Errorf("voice continuity store: verify continuation epoch on commit: %w", err)
+	}
+
+	row, err := t.client.VoiceSendIntent.Create().
 		SetOwnerUserID(ownerUUID).
 		SetContinuationID(contUUID).
 		SetRequestID(reqID).
@@ -440,7 +515,13 @@ func (s *VoiceContinuityStore) CommitSendIntent(ctx context.Context, in store.Co
 		SetReconcileDeadlineAt(now.Add(window)).
 		Save(ctx)
 	if err != nil {
+		if ent.IsConstraintError(err) {
+			return store.VoiceSendIntent{}, fmt.Errorf("%w: %v", store.ErrVoiceIntentExists, err)
+		}
 		return store.VoiceSendIntent{}, fmt.Errorf("voice continuity store: commit send intent: %w", err)
+	}
+	if err := t.commit(); err != nil {
+		return store.VoiceSendIntent{}, fmt.Errorf("voice continuity store: commit send intent tx: %w", err)
 	}
 	return entToVoiceSendIntent(row), nil
 }
@@ -476,6 +557,30 @@ func (s *VoiceContinuityStore) ClaimIntentForDispatch(
 		return store.VoiceSendIntent{}, false, err
 	}
 	defer t.rollback()
+
+	// Ensure the owning continuation still matches ownerGeneration (transport_epoch)
+	// and has not expired in the database before claiming the intent for dispatch.
+	epochCheckQ := fmt.Sprintf(`SELECT 1 FROM voice_send_intents i
+INNER JOIN voice_continuations c ON c.id = i.continuation_id
+WHERE i.owner_user_id = %s
+  AND i.request_id = %s
+  AND i.stage = 'committed'
+  AND i.owner_generation = %s
+  AND c.owner_user_id = %s
+  AND c.transport_epoch = %s
+  AND c.expires_at > %s`,
+		s.ph(1), s.ph(2), s.ph(3), s.ph(4), s.ph(5), s.ph(6),
+	)
+	if s.isPG() {
+		epochCheckQ += " FOR UPDATE OF i"
+	}
+	var one int
+	if err := t.tx.QueryRowContext(ctx, epochCheckQ, ownerUUID, reqID, ownerGeneration, ownerUUID, ownerGeneration, now).Scan(&one); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return store.VoiceSendIntent{}, false, nil
+		}
+		return store.VoiceSendIntent{}, false, fmt.Errorf("voice continuity store: verify continuation epoch on claim: %w", err)
+	}
 
 	upd := t.client.VoiceSendIntent.Update().
 		Where(
@@ -872,6 +977,50 @@ func (s *VoiceContinuityStore) VerifyPlaybackLease(ctx context.Context, ownerUse
 	return ok, nil
 }
 
+// VerifyLeaseInTx verifies that (ownerUserID, deviceID, generation) currently
+// holds a live playback lease inside a caller-owned SQL transaction.
+// On PostgreSQL it acquires a FOR UPDATE row lock on voice_playback_leases;
+// on SQLite it acquires the RESERVED write lock up front so subsequent writes
+// in the same transaction do not hit SQLITE_BUSY_SNAPSHOT.
+func (s *VoiceContinuityStore) VerifyLeaseInTx(ctx context.Context, tx *sql.Tx, ownerUserID, deviceID string, generation int64) error {
+	if tx == nil {
+		return errors.New("voice continuity store: tx is required")
+	}
+	ownerUUID, err := uuid.Parse(ownerUserID)
+	if err != nil {
+		return fmt.Errorf("voice continuity store: invalid owner_user_id: %w", err)
+	}
+	if !s.isPG() {
+		if err := acquireSQLiteWriteLock(ctx, tx); err != nil {
+			return fmt.Errorf("voice continuity store: acquire sqlite write lock in tx: %w", err)
+		}
+	}
+	q := fmt.Sprintf(`SELECT device_id, generation, expires_at_ms
+FROM voice_playback_leases
+WHERE owner_user_id = %s
+  AND device_id = %s
+  AND generation = %s
+  AND expires_at_ms > %s`,
+		s.ph(1), s.ph(2), s.ph(3), s.dbNowMsExpr(),
+	)
+	if s.isPG() {
+		q += " FOR UPDATE"
+	}
+	var (
+		gotDevice string
+		gotGen    int64
+		gotExpMs  int64
+	)
+	err = tx.QueryRowContext(ctx, q, ownerUUID, deviceID, generation).Scan(&gotDevice, &gotGen, &gotExpMs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return store.ErrVoicePlaybackLeaseLost
+	}
+	if err != nil {
+		return fmt.Errorf("voice continuity store: verify playback lease in tx: %w", err)
+	}
+	return nil
+}
+
 func (s *VoiceContinuityStore) verifyLeaseTx(ctx context.Context, tx *sql.Tx, ownerUUID uuid.UUID, deviceID string, generation int64) (bool, error) {
 	q := fmt.Sprintf(`SELECT 1 FROM voice_playback_leases
 WHERE owner_user_id = %s
@@ -1016,12 +1165,8 @@ func (s *VoiceContinuityStore) StartPlaybackAttempt(
 	}
 	defer t.rollback()
 
-	ok, err := s.verifyLeaseTx(ctx, t.tx, ownerUUID, deviceID, in.LeaseGeneration)
-	if err != nil {
+	if err := s.VerifyLeaseInTx(ctx, t.tx, in.OwnerUserID, deviceID, in.LeaseGeneration); err != nil {
 		return store.VoicePlaybackAttempt{}, err
-	}
-	if !ok {
-		return store.VoicePlaybackAttempt{}, store.ErrVoicePlaybackLeaseLost
 	}
 
 	now := voiceNowUTC()
@@ -1113,7 +1258,8 @@ func (s *VoiceContinuityStore) AbandonStalePlaybackAttempts(ctx context.Context,
 }
 
 // ListReplayOfferedItemIDs returns distinct item IDs of itemKind owned by
-// ownerUserID that have an interrupted or abandoned attempt and no completed attempt.
+// ownerUserID that have an interrupted or abandoned attempt and no completed
+// attempt, bounded by store.DefaultMaxDelegatePendingReplies at the SQL layer.
 func (s *VoiceContinuityStore) ListReplayOfferedItemIDs(ctx context.Context, ownerUserID string, itemKind store.VoicePlaybackItemKind) ([]string, error) {
 	ownerUUID, err := uuid.Parse(ownerUserID)
 	if err != nil {
@@ -1127,37 +1273,47 @@ func (s *VoiceContinuityStore) ListReplayOfferedItemIDs(ctx context.Context, own
 	default:
 		return nil, fmt.Errorf("voice continuity store: invalid item_kind %q", itemKind)
 	}
-	rows, err := s.client.VoicePlaybackAttempt.Query().
-		Where(
-			voiceplaybackattempt.OwnerUserID(ownerUUID),
-			voiceplaybackattempt.ItemKindEQ(voiceplaybackattempt.ItemKind(itemKind)),
-		).
-		Order(ent.Asc(voiceplaybackattempt.FieldStartedAt)).
-		All(ctx)
+	q := fmt.Sprintf(`SELECT DISTINCT a.item_id
+FROM voice_playback_attempts a
+WHERE a.owner_user_id = %s
+  AND a.item_kind = %s
+  AND a.state IN ('interrupted', 'abandoned')
+  AND NOT EXISTS (
+    SELECT 1 FROM voice_playback_attempts c
+    WHERE c.owner_user_id = a.owner_user_id
+      AND c.item_kind = a.item_kind
+      AND c.item_id = a.item_id
+      AND c.state = 'completed'
+  )
+ORDER BY a.item_id
+LIMIT %s`,
+		s.ph(1), s.ph(2), s.ph(3),
+	)
+	t, err := s.begin(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	defer t.rollback()
+
+	rows, err := t.tx.QueryContext(ctx, q, ownerUUID, string(itemKind), store.DefaultMaxDelegatePendingReplies)
 	if err != nil {
 		return nil, fmt.Errorf("voice continuity store: list replay offered items: %w", err)
 	}
-	completed := make(map[string]struct{})
-	for _, r := range rows {
-		if r.State == voiceplaybackattempt.StateCompleted {
-			completed[r.ItemID.String()] = struct{}{}
-		}
-	}
-	seen := make(map[string]struct{})
+	defer func() { _ = rows.Close() }()
+
 	var out []string
-	for _, r := range rows {
-		if r.State != voiceplaybackattempt.StateInterrupted && r.State != voiceplaybackattempt.StateAbandoned {
-			continue
+	for rows.Next() {
+		var itemID uuid.UUID
+		if err := rows.Scan(&itemID); err != nil {
+			return nil, fmt.Errorf("voice continuity store: scan replay offered item: %w", err)
 		}
-		iid := r.ItemID.String()
-		if _, done := completed[iid]; done {
-			continue
-		}
-		if _, dup := seen[iid]; dup {
-			continue
-		}
-		seen[iid] = struct{}{}
-		out = append(out, iid)
+		out = append(out, itemID.String())
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("voice continuity store: iterate replay offered items: %w", err)
+	}
+	if err := t.commit(); err != nil {
+		return nil, fmt.Errorf("voice continuity store: list replay offered items commit: %w", err)
 	}
 	return out, nil
 }

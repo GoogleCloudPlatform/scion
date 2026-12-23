@@ -64,6 +64,9 @@ func UnmarshalMessage(data []byte) (Message, error) {
 	case TypePlaybackAck:
 		var m PlaybackAckMessage
 		return decodeAndValidate(data, &m)
+	case TypePlaybackClaim:
+		var m PlaybackClaimMessage
+		return decodeAndValidate(data, &m)
 	case TypeCardAction:
 		var m CardActionMessage
 		return decodeAndValidate(data, &m)
@@ -82,6 +85,9 @@ func UnmarshalMessage(data []byte) (Message, error) {
 	case TypeToolResult:
 		var m ToolResultMessage
 		return decodeAndValidate(data, &m)
+	case TypeTurnCommitted:
+		var m TurnCommittedMessage
+		return decodeAndValidate(data, &m)
 	case TypeReplyCard:
 		var m ReplyCardMessage
 		return decodeAndValidate(data, &m)
@@ -93,6 +99,9 @@ func UnmarshalMessage(data []byte) (Message, error) {
 		return decodeAndValidate(data, &m)
 	case TypePlaybackEnd:
 		var m PlaybackEndMessage
+		return decodeAndValidate(data, &m)
+	case TypePlaybackLease:
+		var m PlaybackLeaseMessage
 		return decodeAndValidate(data, &m)
 	case TypeCaptionUpdate:
 		var m CaptionUpdateMessage

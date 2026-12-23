@@ -624,6 +624,7 @@
 - [voice.memory.delete](#voicememorydelete) — Forget one of the authenticated human caller's personal Voice Mode memory entries; returns 404 while hub.voice_memory or hub.voice_mode is off
 - [voice.memory.clear](#voicememoryclear) — Clear all personal Voice Mode memory entries owned by the authenticated human caller; returns 404 while hub.voice_memory or hub.voice_mode is off
 - [voice.memory.pause](#voicememorypause) — Pause or resume personal Voice Mode memory for the authenticated human caller; returns 404 while hub.voice_memory or hub.voice_mode is off
+- [voice.continuity.read](#voicecontinuityread) — Read owner-scoped Voice Mode continuity status (reconciled unresolved send intents, playback lease state, and replay-offered reply IDs) for the authenticated interactive human user; returns 404 while hub.voice_mode is off
 
 ---
 
@@ -23834,6 +23835,40 @@
 ### Exemptions
 
 - **authentication_only:** Voice Mode personal memory is strictly owner-scoped to the authenticated human user (scope: caller's own interactive voice memory) — waives: `base_permission`
+
+---
+
+## voice.continuity.read
+
+**Domain:** voice
+
+**Description:** Read owner-scoped Voice Mode continuity status (reconciled unresolved send intents, playback lease state, and replay-offered reply IDs) for the authenticated interactive human user; returns 404 while hub.voice_mode is off
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/voice/continuity` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestVoiceContinuityHTTP_AuthorizationAndIsolation`
+
+### Exemptions
+
+- **authentication_only:** Voice continuity status returns the caller's own reconciled voice send intents, playback lease status, and replay-offered reply IDs for their interactive human session; no project or agent permission applies (scope: caller's own interactive voice continuity state) — waives: `base_permission`
 
 ---
 

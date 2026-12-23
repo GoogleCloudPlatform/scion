@@ -749,8 +749,8 @@ func TestVoiceContinuity_ClaimForDispatch_NilStateSafe(t *testing.T) {
 		RequestID:  "req_nil_state",
 		TargetHint: "atlas",
 	})
-	require.NoError(t, err)
-	assert.True(t, won)
+	assert.ErrorIs(t, err, store.ErrVoiceContinuityStale)
+	assert.False(t, won)
 }
 
 type testDraftSink struct {

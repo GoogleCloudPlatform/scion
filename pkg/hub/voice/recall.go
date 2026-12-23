@@ -58,10 +58,11 @@ func (h *Handler) recallGrantable() bool {
 // subprotocol and never sees recall.
 func (h *Handler) upgraderFor() *websocket.Upgrader {
 	up := h.upgrader
-	protos := []string{SubprotocolV1FeedTimeZone, SubprotocolV1Feed, SubprotocolV1}
+	protos := []string{SubprotocolV1Ext}
 	if h.recallGrantable() {
-		protos = append([]string{SubprotocolV1Recall}, protos...)
+		protos = append(protos, SubprotocolV1Recall)
 	}
+	protos = append(protos, SubprotocolV1FeedTimeZone, SubprotocolV1Feed, SubprotocolV1)
 	up.Subprotocols = protos
 	return &up
 }

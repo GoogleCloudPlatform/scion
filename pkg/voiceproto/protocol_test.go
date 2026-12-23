@@ -292,3 +292,158 @@ func TestDiagnosticsV1OptionalFields(t *testing.T) {
 		t.Fatal("expected over-long speech_failed_reason to fail validation")
 	}
 }
+
+func TestSubprotocolPredicates_AndWithNegotiatedTimeZone(t *testing.T) {
+	for _, tc := range []struct {
+		proto    string
+		wantFeed bool
+		wantTZ   bool
+	}{
+		{SubprotocolV1, false, false},
+		{SubprotocolV1Feed, true, false},
+		{SubprotocolV1FeedTimeZone, true, true},
+		{SubprotocolV1Recall, true, true},
+		{SubprotocolV1Ext, true, true},
+		{"scion.voice.unknown", false, false},
+	} {
+		if got := SubprotocolSupportsFeed(tc.proto); got != tc.wantFeed {
+			t.Errorf("SubprotocolSupportsFeed(%q) = %v, want %v", tc.proto, got, tc.wantFeed)
+		}
+		if got := SubprotocolSupportsTimeZone(tc.proto); got != tc.wantTZ {
+			t.Errorf("SubprotocolSupportsTimeZone(%q) = %v, want %v", tc.proto, got, tc.wantTZ)
+		}
+		h := SessionHelloMessage{
+			V:          ProtocolVersion,
+			Type:       TypeSessionHello,
+			ClientKind: ClientKindWeb,
+			Audio:      DefaultAudioFormat(),
+		}.WithNegotiatedTimeZone(tc.proto, "America/Los_Angeles")
+		if tc.wantTZ && h.TimeZone != "America/Los_Angeles" {
+			t.Errorf("WithNegotiatedTimeZone(%q) = %q, want America/Los_Angeles", tc.proto, h.TimeZone)
+		}
+		if !tc.wantTZ && h.TimeZone != "" {
+			t.Errorf("WithNegotiatedTimeZone(%q) = %q, want empty", tc.proto, h.TimeZone)
+		}
+	}
+}
+
+func TestErrorStageCommit_Valid(t *testing.T) {
+	if !ErrorStageCommit.Valid() {
+		t.Fatal("ErrorStageCommit must be valid")
+	}
+	errMsg := SessionErrorMessage{
+		V:           ProtocolVersion,
+		Type:        TypeSessionError,
+		Epoch:       1,
+		Code:        ErrCodeStorageUnavailable,
+		Stage:       ErrorStageCommit,
+		Message:     "voice continuity storage is temporarily unavailable",
+		Recoverable: true,
+		RequestID:   "req-1",
+	}
+	raw, err := MarshalMessage(errMsg)
+	if err != nil {
+		t.Fatalf("MarshalMessage: %v", err)
+	}
+	dec, err := UnmarshalMessage(raw)
+	if err != nil {
+		t.Fatalf("UnmarshalMessage: %v", err)
+	}
+	got, ok := dec.(SessionErrorMessage)
+	if !ok || got.Code != ErrCodeStorageUnavailable || got.Stage != ErrorStageCommit {
+		t.Fatalf("unexpected decoded error message: %#v", dec)
+	}
+}
+
+func TestContinuityEnvelopes_CodecRoundTripAndBounds(t *testing.T) {
+	hello := SessionHelloMessage{
+		V:              ProtocolVersion,
+		Type:           TypeSessionHello,
+		ClientKind:     ClientKindWeb,
+		Audio:          DefaultAudioFormat(),
+		Capabilities:   []string{CapabilityContinuity, CapabilityRecall, CapabilityAutoTurns, CapabilityDiagnosticsV1, CapabilityPlayRetryV1, CapabilityCatchupRecapV1},
+		TimeZone:       "UTC",
+		ContinuationID: "vc_token123",
+		DeviceID:       "vd_tab1",
+		InstallationID: "inst_browser1",
+		ClaimPlayback:  true,
+		Visible:        true,
+		AudioReady:     true,
+	}
+	if !hello.HasExtFields() {
+		t.Fatal("expected HasExtFields() == true")
+	}
+	raw, err := MarshalMessage(hello)
+	if err != nil {
+		t.Fatalf("MarshalMessage(hello): %v", err)
+	}
+	dec, err := UnmarshalMessage(raw)
+	if err != nil {
+		t.Fatalf("UnmarshalMessage(hello): %v", err)
+	}
+	gotHello := dec.(SessionHelloMessage)
+	if gotHello.InstallationID != "inst_browser1" || gotHello.DeviceID != "vd_tab1" || !gotHello.Visible || !gotHello.AudioReady {
+		t.Fatalf("round-trip mismatch: %#v", gotHello)
+	}
+
+	// Reject installation_id > 128 bytes (#12549 Ask #1).
+	badHello := hello
+	badHello.InstallationID = string(make([]byte, MaxIdentifierLen+1))
+	if err := badHello.Validate(); err == nil {
+		t.Fatal("expected validation failure for installation_id > 128 bytes")
+	}
+
+	// Reject control / NUL bytes in continuation_id, device_id, installation_id.
+	for _, tc := range []struct {
+		name string
+		mut  func(*SessionHelloMessage)
+	}{
+		{"continuation_id_nul", func(h *SessionHelloMessage) { h.ContinuationID = "vc_abc\x00def" }},
+		{"device_id_ctrl", func(h *SessionHelloMessage) { h.DeviceID = "vd_tab\n1" }},
+		{"installation_id_nul", func(h *SessionHelloMessage) { h.InstallationID = "inst_\x001" }},
+		{"installation_id_del", func(h *SessionHelloMessage) { h.InstallationID = "inst_\x7f1" }},
+	} {
+		h := hello
+		tc.mut(&h)
+		if err := h.Validate(); err == nil {
+			t.Errorf("%s: expected validation failure for control/NUL byte", tc.name)
+		}
+	}
+
+	// Round-trip TurnCommittedMessage, PlaybackClaimMessage, PlaybackLeaseMessage.
+	msgs := []Message{
+		TurnCommittedMessage{
+			V:           ProtocolVersion,
+			Type:        TypeTurnCommitted,
+			Epoch:       1,
+			RequestID:   "req-1",
+			UtteranceID: "utt-1",
+			Stage:       "committed",
+			CreatedAt:   "2026-12-23T12:00:00Z",
+		},
+		PlaybackClaimMessage{
+			V:      ProtocolVersion,
+			Type:   TypePlaybackClaim,
+			Epoch:  1,
+			Action: PlaybackClaimActionClaim,
+		},
+		PlaybackLeaseMessage{
+			V:           ProtocolVersion,
+			Type:        TypePlaybackLease,
+			Epoch:       1,
+			Owner:       false,
+			Generation:  3,
+			Reason:      "taken_over",
+			HolderLabel: "another tab or device",
+		},
+	}
+	for _, m := range msgs {
+		b, err := MarshalMessage(m)
+		if err != nil {
+			t.Fatalf("MarshalMessage(%s): %v", m.MessageType(), err)
+		}
+		if _, err := UnmarshalMessage(b); err != nil {
+			t.Fatalf("UnmarshalMessage(%s): %v", m.MessageType(), err)
+		}
+	}
+}

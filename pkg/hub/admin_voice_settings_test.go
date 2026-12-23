@@ -1449,3 +1449,106 @@ func TestAdminVoiceSettings_OpenAIIsolationReservedSecretAndEviction(t *testing.
 	assert.Equal(t, "coral", catResp.HubDefaultVoice)
 	assert.True(t, catResp.HubVoiceCompatible)
 }
+
+func TestVoiceContinuityHTTP_AuthorizationAndIsolation(t *testing.T) {
+	ctx := context.Background()
+	srv, s, admin, member := voiceAdminTestServer(t)
+
+	const continuityPath = "/api/v1/voice/continuity"
+
+	// 1. hub.voice_mode off -> 404.
+	assert.Equal(t, http.StatusNotFound, doRequestAsUser(t, srv, member, http.MethodGet, continuityPath, nil).Code)
+
+	// Enable hub.voice_mode.
+	setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
+
+	// 2. Unauthenticated -> 401.
+	assert.Equal(t, http.StatusUnauthorized, doRequestNoAuth(t, srv, http.MethodGet, continuityPath, nil).Code)
+
+	// 3. Scoped UAT -> 403.
+	memberUAT := mintHubConfigToken(t, srv, member.ID, hubBoundary(), "user:read")
+	assert.Equal(t, http.StatusForbidden, doRequestWithToken(t, srv, memberUAT, http.MethodGet, continuityPath, nil).Code)
+
+	// 4. Agent, Broker, Visitor, Federated -> 403.
+	nonHumanIdents := []Identity{
+		NewFederatedAgentIdentity("https://issuer.example", "agent-1", "proj-1", "agent-1", "", nil, nil),
+		NewBrokerIdentity("broker-1"),
+		NewVisitorIdentity("visitor-1", "https://issuer.example", "sub-vis", "vis@example.com", "Visitor"),
+		NewFederatedUserIdentity("https://issuer.example", "sub-1", "fed@example.com", "Fed", store.UserRoleMember, nil),
+	}
+	for _, ident := range nonHumanIdents {
+		r := httptest.NewRequest(http.MethodGet, continuityPath, nil)
+		rCtx := contextWithIdentity(r.Context(), ident)
+		rCtx = contextWithCredentialContext(rCtx, credentialContextForIdentity(ident))
+		rr := httptest.NewRecorder()
+		srv.mux.ServeHTTP(rr, r.WithContext(rCtx))
+		assert.Equal(t, http.StatusForbidden, rr.Code, "identity %T must be 403", ident)
+	}
+
+	doUserReq := func(user *store.User, req *http.Request) *httptest.ResponseRecorder {
+		t.Helper()
+		token, _, _, err := srv.userTokenService.GenerateTokenPair(
+			user.ID, user.Email, user.DisplayName, user.Role, ClientTypeWeb,
+		)
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, req)
+		return rr
+	}
+
+	// 5. Query parameters rejected with 400.
+	qReq := httptest.NewRequest(http.MethodGet, continuityPath+"?user_id="+admin.ID, nil)
+	assert.Equal(t, http.StatusBadRequest, doUserReq(member, qReq).Code)
+
+	// 6. Cross-origin rejected with 403.
+	xOriginReq := httptest.NewRequest(http.MethodGet, "http://hub.example"+continuityPath, nil)
+	xOriginReq.Header.Set("Origin", "https://evil.example")
+	assert.Equal(t, http.StatusForbidden, doUserReq(member, xOriginReq).Code)
+
+	// 7. Seed continuity state for admin; verify admin sees it and member cannot probe it.
+	contStore := voiceContinuityStoreFromServer(srv)
+	require.NotNil(t, contStore)
+	adminCont, err := contStore.AttachOrCreateContinuation(ctx, admin.ID, "", "vd_admin", srv.InstanceID(), time.Hour)
+	require.NoError(t, err)
+	_, err = contStore.ClaimPlaybackLease(ctx, admin.ID, "vd_admin", adminCont.Continuation.ID, srv.InstanceID(), 15*time.Second, true)
+	require.NoError(t, err)
+
+	// Admin reads own continuity -> 200, continuation_verified == true, playback_lease.owner == true.
+	adminReq := httptest.NewRequest(http.MethodGet, continuityPath, nil)
+	adminReq.Header.Set(hubvoice.HeaderVoiceContinuation, adminCont.Continuation.ContinuationToken)
+	adminReq.Header.Set(hubvoice.HeaderVoiceDeviceID, "vd_admin")
+	adminRec := doUserReq(admin, adminReq)
+	require.Equal(t, http.StatusOK, adminRec.Code, adminRec.Body.String())
+	var adminResp hubvoice.ContinuityStatusResponse
+	require.NoError(t, json.Unmarshal(adminRec.Body.Bytes(), &adminResp))
+	assert.False(t, adminResp.Degraded)
+	assert.True(t, adminResp.ContinuationVerified)
+	assert.True(t, adminResp.PlaybackLease.Owner)
+	assert.Equal(t, int64(1), adminResp.PlaybackLease.Generation)
+
+	// Member presenting admin's continuation token -> 200, continuation_verified == false (non-oracle), zero admin lease.
+	memberReq := httptest.NewRequest(http.MethodGet, continuityPath, nil)
+	memberReq.Header.Set(hubvoice.HeaderVoiceContinuation, adminCont.Continuation.ContinuationToken)
+	memberReq.Header.Set(hubvoice.HeaderVoiceDeviceID, "vd_member")
+	memberRec := doUserReq(member, memberReq)
+	require.Equal(t, http.StatusOK, memberRec.Code, memberRec.Body.String())
+	var memberResp hubvoice.ContinuityStatusResponse
+	require.NoError(t, json.Unmarshal(memberRec.Body.Bytes(), &memberResp))
+	assert.False(t, memberResp.Degraded)
+	assert.False(t, memberResp.ContinuationVerified)
+	assert.False(t, memberResp.PlaybackLease.Owner)
+	assert.False(t, memberResp.PlaybackLease.ActiveElsewhere)
+	assert.Equal(t, int64(0), memberResp.PlaybackLease.Generation)
+
+	// 8. ClearOwnerVoiceContinuity clears admin's continuation and expires lease while preserving generation.
+	clearOwnerVoiceContinuity(ctx, srv, admin.ID)
+	adminAfter := doUserReq(admin, adminReq)
+	require.Equal(t, http.StatusOK, adminAfter.Code)
+	var adminAfterResp hubvoice.ContinuityStatusResponse
+	require.NoError(t, json.Unmarshal(adminAfter.Body.Bytes(), &adminAfterResp))
+	assert.False(t, adminAfterResp.ContinuationVerified)
+	assert.False(t, adminAfterResp.PlaybackLease.Owner)
+	assert.Equal(t, int64(1), adminAfterResp.PlaybackLease.Generation)
+	_ = s
+}

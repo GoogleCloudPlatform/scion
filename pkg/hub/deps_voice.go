@@ -1283,7 +1283,99 @@ func resolveHubVoiceConfig(s *Server, cfg *hubvoice.Config) hubvoice.Config {
 			return resolveSessionEffectiveVoice(ctx, s, userID, provider, model)
 		}
 	}
+	if out.PublishContinuityHint == nil && s != nil {
+		out.PublishContinuityHint = func(ownerUserID string, hint hubvoice.ContinuityHint) {
+			publishVoiceContinuityHint(s, ownerUserID, hint)
+		}
+	}
+	if out.SubscribeContinuityHints == nil && s != nil {
+		out.SubscribeContinuityHints = func(ownerUserID string) (<-chan hubvoice.ContinuityHint, func()) {
+			return subscribeVoiceContinuityHints(s, ownerUserID)
+		}
+	}
 	return out
+}
+
+func publishVoiceContinuityHint(s *Server, ownerUserID string, hint hubvoice.ContinuityHint) {
+	if s == nil || s.events == nil || ownerUserID == "" {
+		return
+	}
+	s.events.PublishRaw("user."+ownerUserID+".voice.continuity", hint)
+}
+
+func subscribeVoiceContinuityHints(s *Server, ownerUserID string) (<-chan hubvoice.ContinuityHint, func()) {
+	if s == nil || s.events == nil || ownerUserID == "" {
+		return nil, func() {}
+	}
+	subject := "user." + ownerUserID + ".voice.continuity"
+	rawCh, unsub := s.events.Subscribe(subject)
+	out := make(chan hubvoice.ContinuityHint, 32)
+	done := make(chan struct{})
+	go func() {
+		defer close(out)
+		for {
+			select {
+			case <-done:
+				return
+			case evt, ok := <-rawCh:
+				if !ok {
+					return
+				}
+				var hint hubvoice.ContinuityHint
+				if err := json.Unmarshal(evt.Data, &hint); err != nil || hint.Kind == "" {
+					continue
+				}
+				select {
+				case out <- hint:
+				case <-done:
+					return
+				}
+			}
+		}
+	}()
+	return out, func() {
+		select {
+		case <-done:
+		default:
+			close(done)
+		}
+		unsub()
+	}
+}
+
+func pruneVoiceContinuity(ctx context.Context, s *Server) {
+	st := voiceContinuityStoreFromServer(s)
+	if st == nil {
+		return
+	}
+	counts, err := st.PruneVoiceContinuity(ctx, time.Now().UTC(), store.DefaultDelegateSettledReplyRetention)
+	if err != nil {
+		slog.WarnContext(ctx, "voice continuity retention prune failed", "error", err)
+		return
+	}
+	if counts.Continuations+counts.SendIntents+counts.PlaybackAttempts > 0 {
+		slog.InfoContext(ctx, "voice continuity retention prune completed",
+			"continuations_deleted", counts.Continuations,
+			"send_intents_deleted", counts.SendIntents,
+			"playback_attempts_deleted", counts.PlaybackAttempts,
+		)
+	}
+}
+
+func clearOwnerVoiceContinuity(ctx context.Context, s *Server, userID string) {
+	if userID == "" {
+		return
+	}
+	st := voiceContinuityStoreFromServer(s)
+	if st == nil {
+		return
+	}
+	if err := st.ClearOwnerVoiceContinuity(ctx, userID); err != nil {
+		slog.WarnContext(ctx, "failed to clear owner voice continuity on revocation/suspension",
+			"user_id", userID,
+			"error", err,
+		)
+	}
 }
 
 // checkAdminVoiceWriteOriginAndContentType enforces strict application/json
@@ -1790,6 +1882,10 @@ func (s *Server) voiceArea() *hubvoice.Handler {
 
 func (s *Server) handleVoiceWS(w http.ResponseWriter, r *http.Request) {
 	s.voiceArea().ServeHTTP(w, r)
+}
+
+func (s *Server) handleVoiceContinuity(w http.ResponseWriter, r *http.Request) {
+	s.voiceArea().ServeContinuityHTTP(w, r)
 }
 
 func (s *Server) handleAdminVoice(w http.ResponseWriter, r *http.Request) {

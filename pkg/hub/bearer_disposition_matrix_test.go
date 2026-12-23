@@ -692,6 +692,10 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route answers 404 while the hub.voice_memory experiment is off, as in this fixture, so the session-only probe gets 404 before the credential check. TestVoiceMemory_EndToEndAndSecurityInvariants enables hub.voice_mode and hub.voice_memory and verifies human session admission and UAT/agent/non-human refusal",
 		Pin:    "TestVoiceMemory_EndToEndAndSecurityInvariants",
 	},
+	{OperationID: "voice.continuity.read", Method: "GET", Pattern: "/api/v1/voice/continuity"}: {
+		Reason: "the route answers 404 while the hub.voice_mode experiment is off, as in this fixture, so the session-only probe gets 404 before the credential check. TestVoiceContinuityHTTP_AuthorizationAndIsolation enables hub.voice_mode and verifies human session admission, UAT/agent/visitor refusal, same-origin enforcement, and cross-user isolation",
+		Pin:    "TestVoiceContinuityHTTP_AuthorizationAndIsolation",
+	},
 	{OperationID: "chat.commandrequest.read", Method: "GET", Pattern: "/api/v1/command-requests/{id}"}: {
 		Reason: "the route answers 404 while the hub.command_requests experiment is off, as in this fixture, so the session-only probe gets 404 before the credential check. TestCommandRequests_EndToEnd enables the experiment and drives GET with a real CLI session token, real PAT through Handler(), real agent JWT through Handler(), visitor identity, federated identity, and non-recipient",
 		Pin:    "TestCommandRequests_EndToEnd",

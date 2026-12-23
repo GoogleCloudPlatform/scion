@@ -78,6 +78,7 @@ const (
 	TypeInputStart     MessageType = "input.start"
 	TypeInputEnd       MessageType = "input.end"
 	TypePlaybackAck    MessageType = "playback.ack"
+	TypePlaybackClaim  MessageType = "playback.claim"
 	TypeCardAction     MessageType = "card.action"
 	TypeDraftAction    MessageType = "draft.action"
 	TypeActivityUpdate MessageType = "activity.update"
@@ -88,11 +89,13 @@ const (
 
 	// Hub -> Client control messages.
 	TypeSessionReady  MessageType = "session.ready"
+	TypeTurnCommitted MessageType = "turn.committed"
 	TypeToolResult    MessageType = "tool.result"
 	TypeReplyCard     MessageType = "reply.card"
 	TypeDraftUpdate   MessageType = "draft.update"
 	TypePlaybackStart MessageType = "playback.start"
 	TypePlaybackEnd   MessageType = "playback.end"
+	TypePlaybackLease MessageType = "playback.lease"
 	TypeCaptionUpdate MessageType = "caption.update"
 	TypeSessionError  MessageType = "session.error"
 )
@@ -391,6 +394,8 @@ const (
 	ErrCodeUnauthorized       ErrorCode = "unauthorized"
 	ErrCodeForbidden          ErrorCode = "forbidden"
 	ErrCodeExperimentDisabled ErrorCode = "experiment_disabled"
+	ErrCodeStorageUnavailable ErrorCode = "storage_unavailable"
+	ErrCodePlaybackLeaseLost  ErrorCode = "playback_lease_lost"
 )
 
 // ErrorStage classifies the allowlisted processing stage where a post-ready
@@ -399,6 +404,7 @@ const (
 type ErrorStage string
 
 const (
+	ErrorStageCommit          ErrorStage = "commit"
 	ErrorStagePlanning        ErrorStage = "planning"
 	ErrorStageDispatch        ErrorStage = "dispatch"
 	ErrorStageReceiptResponse ErrorStage = "receipt_response"
@@ -418,7 +424,8 @@ const (
 // Valid reports whether s is a recognized allowlisted ErrorStage.
 func (s ErrorStage) Valid() bool {
 	switch s {
-	case ErrorStagePlanning,
+	case ErrorStageCommit,
+		ErrorStagePlanning,
 		ErrorStageDispatch,
 		ErrorStageReceiptResponse,
 		ErrorStageSpeechSynthesis,
@@ -643,11 +650,26 @@ type SessionHelloMessage struct {
 	// Unknown values are ignored by the Hub.
 	Capabilities []string `json:"capabilities,omitempty"`
 	// TimeZone is the browser's IANA zone. It is additive: Hubs that predate
-	// it reject the unknown field, so a client must send it only after the
-	// SubprotocolV1FeedTimeZone WebSocket subprotocol was negotiated, and the
+	// it reject the unknown field, so a client must send it only after a
+	// subprotocol satisfying SubprotocolSupportsTimeZone was negotiated, and the
 	// Hub rejects it from a peer that did not negotiate it.
 	TimeZone string `json:"time_zone,omitempty"`
+	// Continuity and playback-lease fields are additive under SubprotocolV1Ext
+	// ("scion.voice.v1.ext"). The Hub rejects them if SubprotocolV1Ext was not
+	// negotiated so strict legacy peers never see unknown fields.
+	ContinuationID string `json:"continuation_id,omitempty"`
+	DeviceID       string `json:"device_id,omitempty"`
+	InstallationID string `json:"installation_id,omitempty"`
+	ClaimPlayback  bool   `json:"claim_playback,omitempty"`
+	Visible        bool   `json:"visible,omitempty"`
+	AudioReady     bool   `json:"audio_ready,omitempty"`
 }
+
+// SubprotocolV1 is the base v1 Voice Mode WebSocket subprotocol.
+const SubprotocolV1 = "scion.voice.v1"
+
+// SubprotocolV1Feed enables additive feed-correlation fields.
+const SubprotocolV1Feed = "scion.voice.v1.feed"
 
 // SubprotocolV1FeedTimeZone is the WebSocket subprotocol a client advertises
 // (ahead of "scion.voice.v1.feed" and "scion.voice.v1") to signal that it can
@@ -656,12 +678,51 @@ type SessionHelloMessage struct {
 // subprotocol, and the client then omits time_zone.
 const SubprotocolV1FeedTimeZone = "scion.voice.v1.feed.tz"
 
+// SubprotocolV1Ext is the single shared additive WebSocket subprotocol for
+// composable session capabilities (such as "continuity", "recall", "draft",
+// "memory", "auto_turns", "diag_v1", "play_retry_v1", "catchup_recap_v1").
+// It implies both feed-correlation and time_zone support.
+const SubprotocolV1Ext = "scion.voice.v1.ext"
+
+// SubprotocolSupportsFeed reports whether subprotocol includes additive
+// feed-correlation fields.
+func SubprotocolSupportsFeed(subprotocol string) bool {
+	switch subprotocol {
+	case SubprotocolV1Feed, SubprotocolV1FeedTimeZone, SubprotocolV1Recall, SubprotocolV1Ext:
+		return true
+	default:
+		return false
+	}
+}
+
+// SubprotocolSupportsTimeZone reports whether subprotocol permits the optional
+// session.hello time_zone field.
+func SubprotocolSupportsTimeZone(subprotocol string) bool {
+	switch subprotocol {
+	case SubprotocolV1FeedTimeZone, SubprotocolV1Recall, SubprotocolV1Ext:
+		return true
+	default:
+		return false
+	}
+}
+
+// HasExtFields reports whether the hello carries any additive field that
+// requires SubprotocolV1Ext ("scion.voice.v1.ext").
+func (m SessionHelloMessage) HasExtFields() bool {
+	return m.ContinuationID != "" ||
+		m.DeviceID != "" ||
+		m.InstallationID != "" ||
+		m.ClaimPlayback ||
+		m.Visible ||
+		m.AudioReady
+}
+
 // WithNegotiatedTimeZone returns a copy of the hello carrying zone only when
-// the connection's negotiated WebSocket subprotocol is
-// SubprotocolV1FeedTimeZone; otherwise the field stays empty so peers that did
-// not negotiate it never see an unknown JSON field.
+// the connection's negotiated WebSocket subprotocol satisfies
+// SubprotocolSupportsTimeZone; otherwise the field stays empty so peers that
+// did not negotiate it never see an unknown JSON field.
 func (m SessionHelloMessage) WithNegotiatedTimeZone(negotiatedSubprotocol, zone string) SessionHelloMessage {
-	if negotiatedSubprotocol == SubprotocolV1FeedTimeZone {
+	if SubprotocolSupportsTimeZone(negotiatedSubprotocol) {
 		m.TimeZone = zone
 	}
 	return m
@@ -696,8 +757,14 @@ const CapabilityCatchupRecapV1 = "catchup_recap_v1"
 // user-initiated blank composer path.
 const CapabilityDraft = "draft"
 
+// CapabilityContinuity is the session capability that enables DB-backed voice
+// continuity envelopes (turn.committed, playback.lease, playback.claim,
+// session.ready continuity fields, and reply.card replay_offered/prior_attempt)
+// over SubprotocolV1Ext.
+const CapabilityContinuity = "continuity"
+
 // CapabilityRecall is the independent session capability for voice recall
-// controls, negotiated orthogonally to auto_turns and draft.
+// controls, negotiated orthogonally to auto_turns, draft, and continuity.
 const CapabilityRecall = "recall"
 
 // CapabilityDirectAnswers is the session capability that enables structured
@@ -776,12 +843,46 @@ func (m SessionHelloMessage) Validate() error {
 	if len(m.TimeZone) > speech.MaxTimeZoneLen {
 		return fmt.Errorf("time_zone exceeds max length %d", speech.MaxTimeZoneLen)
 	}
+	if err := validateSafeWireIdentifier("continuation_id", m.ContinuationID); err != nil {
+		return err
+	}
+	if err := validateSafeWireIdentifier("device_id", m.DeviceID); err != nil {
+		return err
+	}
+	if err := validateSafeWireIdentifier("installation_id", m.InstallationID); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateSafeWireIdentifier(field, value string) error {
+	if len(value) > MaxIdentifierLen {
+		return fmt.Errorf("%s exceeds max length %d", field, MaxIdentifierLen)
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < 0x20 || value[i] == 0x7f {
+			return fmt.Errorf("%s contains invalid control character", field)
+		}
+	}
 	return nil
 }
 
 // HasCapability reports whether the hello requested the named capability.
 func (m SessionHelloMessage) HasCapability(name string) bool {
 	return slices.Contains(m.Capabilities, name)
+}
+
+// UnresolvedIntentSummary summarizes one unresolved or recently reconciled
+// voice send intent on session.ready and GET /api/v1/voice/continuity.
+type UnresolvedIntentSummary struct {
+	RequestID           string `json:"request_id"`
+	UtteranceID         string `json:"utterance_id,omitempty"`
+	Stage               string `json:"stage"`
+	TargetAgentSlug     string `json:"target_agent_slug,omitempty"`
+	TargetProjectSlug   string `json:"target_project_slug,omitempty"`
+	MessageID           string `json:"message_id,omitempty"`
+	CreatedAt           string `json:"created_at"`
+	ReconcileDeadlineAt string `json:"reconcile_deadline_at"`
 }
 
 // SessionReadyMessage is sent by the Hub after reconciling session.hello.
@@ -819,12 +920,21 @@ type SessionReadyMessage struct {
 	// Recall is true only when the client requested and the Hub granted the
 	// recall capability for this session epoch.
 	Recall bool `json:"recall,omitempty"`
-	// Capabilities optionally lists granted session capability names. Omitted
-	// unless populated so strict legacy v1 decoders never see unknown fields.
+	// Capabilities optionally lists granted session capability names (including
+	// under SubprotocolV1Ext). Omitted unless populated so strict legacy v1
+	// decoders never see unknown fields.
 	Capabilities []string `json:"capabilities,omitempty"`
 	// ReplyRendererV1 is true only when the client requested reply_renderer_v1
 	// and the Hub experiment hub.voice_reply_renderer is enabled.
 	ReplyRendererV1 bool `json:"reply_renderer_v1,omitempty"`
+	// Continuity fields are populated only when SubprotocolV1Ext and the
+	// "continuity" capability are negotiated.
+	ContinuationID          string                    `json:"continuation_id,omitempty"`
+	ContinuationVerified    bool                      `json:"continuation_verified,omitempty"`
+	PlaybackOwner           *bool                     `json:"playback_owner,omitempty"`
+	PlaybackLeaseGeneration int64                     `json:"playback_lease_generation,omitempty"`
+	UnresolvedIntents       []UnresolvedIntentSummary `json:"unresolved_intents,omitempty"`
+	ContinuityDegraded      bool                      `json:"continuity_degraded,omitempty"`
 }
 
 // HasCapability reports whether the Hub granted the named capability.
@@ -1277,6 +1387,10 @@ type ReplyCardMessage struct {
 	RecapOutcome    string        `json:"recap_outcome,omitempty"`
 	HasSummary      bool          `json:"has_summary,omitempty"`
 	ActiveRendition RenditionKind `json:"active_rendition,omitempty"`
+	// ReplayOffered and PriorAttempt are additive continuity fields populated
+	// only when the "continuity" capability is negotiated on SubprotocolV1Ext.
+	ReplayOffered bool `json:"replay_offered,omitempty"`
+	PriorAttempt  bool `json:"prior_attempt,omitempty"`
 }
 
 func (m ReplyCardMessage) MessageType() MessageType { return TypeReplyCard }
@@ -1590,6 +1704,113 @@ func (m SessionErrorMessage) Validate() error {
 		if err := validateAttemptID(m.AttemptID); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// PlaybackClaimAction identifies the action requested by playback.claim.
+type PlaybackClaimAction string
+
+const (
+	PlaybackClaimActionClaim   PlaybackClaimAction = "claim"
+	PlaybackClaimActionRelease PlaybackClaimAction = "release"
+)
+
+// PlaybackClaimMessage is sent by the client to explicitly claim (take over)
+// or release the per-user playback ownership lease.
+type PlaybackClaimMessage struct {
+	V      int                 `json:"v"`
+	Type   MessageType         `json:"type"`
+	Epoch  uint64              `json:"epoch"`
+	Action PlaybackClaimAction `json:"action"`
+}
+
+func (m PlaybackClaimMessage) MessageType() MessageType { return TypePlaybackClaim }
+func (m PlaybackClaimMessage) Version() int             { return m.V }
+
+func (m PlaybackClaimMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypePlaybackClaim); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	switch m.Action {
+	case PlaybackClaimActionClaim, PlaybackClaimActionRelease:
+		return nil
+	default:
+		return fmt.Errorf("invalid playback claim action %q", m.Action)
+	}
+}
+
+// PlaybackLeaseMessage notifies the client of a change in single-device
+// playback ownership for this session.
+type PlaybackLeaseMessage struct {
+	V           int         `json:"v"`
+	Type        MessageType `json:"type"`
+	Epoch       uint64      `json:"epoch"`
+	Owner       bool        `json:"owner"`
+	Generation  int64       `json:"generation"`
+	Reason      string      `json:"reason,omitempty"`
+	HolderLabel string      `json:"holder_label,omitempty"`
+}
+
+func (m PlaybackLeaseMessage) MessageType() MessageType { return TypePlaybackLease }
+func (m PlaybackLeaseMessage) Version() int             { return m.V }
+
+func (m PlaybackLeaseMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypePlaybackLease); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	if m.Generation < 0 {
+		return errors.New("generation must be >= 0")
+	}
+	if len(m.Reason) > MaxIdentifierLen {
+		return fmt.Errorf("reason exceeds max length %d", MaxIdentifierLen)
+	}
+	if len(m.HolderLabel) > MaxIdentifierLen {
+		return fmt.Errorf("holder_label exceeds max length %d", MaxIdentifierLen)
+	}
+	return nil
+}
+
+// TurnCommittedMessage is emitted by the Hub immediately after persisting a
+// pre-dispatch voice_send_intents row so the client can correlate request_id
+// and utterance_id before tool.result arrives.
+type TurnCommittedMessage struct {
+	V           int         `json:"v"`
+	Type        MessageType `json:"type"`
+	Epoch       uint64      `json:"epoch"`
+	RequestID   string      `json:"request_id"`
+	UtteranceID string      `json:"utterance_id,omitempty"`
+	Stage       string      `json:"stage"`
+	CreatedAt   string      `json:"created_at"`
+}
+
+func (m TurnCommittedMessage) MessageType() MessageType { return TypeTurnCommitted }
+func (m TurnCommittedMessage) Version() int             { return m.V }
+
+func (m TurnCommittedMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeTurnCommitted); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	if m.RequestID == "" || len(m.RequestID) > MaxIdentifierLen {
+		return fmt.Errorf("request_id must be 1-%d bytes", MaxIdentifierLen)
+	}
+	if len(m.UtteranceID) > MaxIdentifierLen {
+		return fmt.Errorf("utterance_id exceeds max length %d", MaxIdentifierLen)
+	}
+	if m.Stage == "" || len(m.Stage) > MaxIdentifierLen {
+		return fmt.Errorf("stage must be 1-%d bytes", MaxIdentifierLen)
+	}
+	if m.CreatedAt == "" {
+		return errors.New("created_at is required")
 	}
 	return nil
 }
