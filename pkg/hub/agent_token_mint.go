@@ -78,6 +78,10 @@ type agentTokenIssueError struct {
 	// Standing is set when the agent is held or not in good standing
 	// (ptone/scion#3433): 409 with the suspended message.
 	Standing bool
+	// ChainBroken is set with Standing when the refusal is a broken,
+	// deleted or missing delegation chain rather than a hold or a root user
+	// that is not in good standing.
+	ChainBroken bool
 	// Suspended is set when token refresh is refused because the agent is
 	// in PhaseSuspended.
 	Suspended bool
@@ -288,6 +292,7 @@ func authorizeAgentTokenAt(ctx context.Context, gen AgentTokenGenerator, st stor
 	issueErr := &agentTokenIssueError{Site: site, Err: err}
 	if errors.Is(err, authz.ErrAgentNotInStanding) {
 		issueErr.Standing = true
+		issueErr.ChainBroken = standingChainBroken(err)
 	} else if cause, structural := ceilingDenyCauseForError(err); structural {
 		issueErr.Cause = cause
 		issueErr.OwnEdgeMissing = errors.Is(err, authz.ErrOwnEdgeMissing)
@@ -394,13 +399,26 @@ func writeAgentTokenIssueError(w http.ResponseWriter, err error) bool {
 		return false
 	}
 	switch {
+	case e.Standing && e.ChainBroken && e.Site == mintSiteRefresh:
+		// A broken chain tells the agent only that the chain is broken and
+		// how it is repaired: no ancestor, and nothing about holds or the
+		// root user.
+		writeChainBrokenForbidden(w, agentChainBrokenMessage)
+		return true
 	case e.Standing && e.Site == mintSiteRefresh:
 		// The agent refreshing its own token gets the generic refusal,
 		// the same answer an agent with no access gets.
 		Forbidden(w)
 		return true
+	case e.Standing && e.ChainBroken:
+		writeError(w, http.StatusConflict, ErrCodeConflict, agentChainBrokenMessage,
+			map[string]interface{}{"reason": DelegationChainBrokenReason})
+		return true
 	case e.Standing:
 		writeError(w, http.StatusConflict, ErrCodeConflict, agentSuspendedConflictMessage, nil)
+		return true
+	case e.Cause != "" && ceilingCauseChainBroken(e.Cause):
+		writeChainBrokenForbidden(w, agentTokenDenialMessage(e.Cause, e.OwnEdgeMissing))
 		return true
 	case e.Cause != "":
 		writeForbiddenDenial(w, agentTokenDenialMessage(e.Cause, e.OwnEdgeMissing), DeniedByDelegationCeiling)
@@ -412,6 +430,26 @@ func writeAgentTokenIssueError(w http.ResponseWriter, err error) bool {
 	default:
 		return false
 	}
+}
+
+// ceilingCauseChainBroken reports whether cause is a structural outcome of a
+// delegation chain that is orphaned, missing a record, or ambiguous.
+func ceilingCauseChainBroken(cause DenyCause) bool {
+	switch cause {
+	case DenyCauseCeilingOrphaned, DenyCauseCeilingProvenanceMissing, DenyCauseCeilingProvenanceAmbiguous:
+		return true
+	}
+	return false
+}
+
+// writeChainBrokenForbidden writes the 403 of a mint refused because the
+// agent's delegation chain is broken: denied_by delegation_ceiling and the
+// stable reason code. message names no ancestor.
+func writeChainBrokenForbidden(w http.ResponseWriter, message string) {
+	writeError(w, http.StatusForbidden, ErrCodeForbidden, message, map[string]interface{}{
+		"denied_by": string(DeniedByDelegationCeiling),
+		"reason":    DelegationChainBrokenReason,
+	})
 }
 
 // agentTokenDenialMessage is the neutral response message for a mint that
@@ -426,6 +464,8 @@ func agentTokenDenialMessage(cause DenyCause, ownEdgeMissing bool) string {
 		return "The agent's delegation record names a source that is not accepted on this server"
 	case ownEdgeMissing:
 		return agentTokenOwnEdgeMissingMessage
+	case ceilingCauseChainBroken(cause):
+		return agentChainBrokenMessage
 	default:
 		return "The agent's delegation record is missing or inconsistent; " +
 			"have an authorized user reincarnate this agent, or recreate it directly (not from another agent)"
@@ -434,7 +474,7 @@ func agentTokenDenialMessage(cause DenyCause, ownEdgeMissing bool) string {
 
 // agentTokenOwnEdgeMissingMessage is agentTokenDenialMessage's message for
 // an agent with no delegation edge of its own.
-const agentTokenOwnEdgeMissingMessage = "The agent's delegation record is missing; " +
+const agentTokenOwnEdgeMissingMessage = "This agent lost authority because its delegation record is missing; " +
 	"have an authorized user reincarnate this agent, or recreate it directly (not from another agent)"
 
 // presentedAgentTokenRunID returns the run the request's agent token was

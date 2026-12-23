@@ -52,7 +52,7 @@ describe('scion-authority-badge', () => {
     expect(badge?.getAttribute('variant')).toBe('warning');
     const tip = el.shadowRoot?.querySelector('sl-tooltip')?.getAttribute('content') ?? '';
     expect(tip).toContain('agent a-1, which was deleted');
-    expect(tip).toContain('Stop or delete this agent');
+    expect(tip).toContain('reincarnate this agent');
   });
 
   it('renders Revoked with a danger badge and updates when the state clears', async () => {

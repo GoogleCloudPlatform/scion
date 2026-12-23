@@ -235,7 +235,8 @@ func (s *Server) softDeleteAgentTx(ctx context.Context, tx store.Store, a *store
 		OpID                   string `json:"op_id"`
 		EdgesDeactivated       int    `json:"edges_deactivated"`
 		AssignmentsDeactivated int    `json:"assignments_deactivated"`
-	}{opID, n, assignments})
+		Slug                   string `json:"slug,omitempty"`
+	}{opID, n, assignments, row.Slug})
 	if err != nil {
 		return err
 	}
@@ -357,7 +358,8 @@ func (s *Server) hardDeleteAgentTx(ctx context.Context, tx store.Store, a *store
 		IncompleteCreate       bool               `json:"incomplete_create,omitempty"`
 		SoftDeleteOpID         string             `json:"soft_delete_op_id,omitempty"`
 		ProvenanceBasis        *fixturePurgeBasis `json:"provenance_basis,omitempty"`
-	}{opID, n, assignments, a.IsIncompleteCreate(), a.SoftDeleteOpID, basis})
+		Slug                   string             `json:"slug,omitempty"`
+	}{opID, n, assignments, a.IsIncompleteCreate(), a.SoftDeleteOpID, basis, a.Slug})
 	if err != nil {
 		return err
 	}

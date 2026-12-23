@@ -16,6 +16,8 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -61,6 +63,7 @@ type agentAuthorityReader struct {
 
 	userIDsVisible *bool
 	agentVisible   map[string]bool
+	agentSlugs     map[string]string
 }
 
 func (s *Server) newAgentAuthorityReader(identity Identity) *agentAuthorityReader {
@@ -69,6 +72,7 @@ func (s *Server) newAgentAuthorityReader(identity Identity) *agentAuthorityReade
 		identity:     identity,
 		res:          newAgentAuthorityResolver(s.authzService),
 		agentVisible: map[string]bool{},
+		agentSlugs:   map[string]string{},
 	}
 }
 
@@ -85,8 +89,55 @@ func (r *agentAuthorityReader) authority(ctx context.Context, agent *store.Agent
 		p := *out.Principal
 		p.ID = ""
 		out.Principal = &p
+	} else if out.Principal != nil && out.Principal.ID != "" && out.Principal.Kind == store.DelegationPrincipalAgent {
+		p := *out.Principal
+		p.Slug = r.agentSlug(ctx, p.ID)
+		out.Principal = &p
 	}
 	return &out
+}
+
+// agentSlug returns the slug of agent id for a reader already entitled to
+// the agent: the row's slug while the row exists (soft-deleted included),
+// else the slug recorded when the agent was deleted. "" when unknown.
+func (r *agentAuthorityReader) agentSlug(ctx context.Context, id string) string {
+	if v, ok := r.agentSlugs[id]; ok {
+		return v
+	}
+	slug := ""
+	if ag, err := r.res.GetAgent(ctx, id); err == nil {
+		slug = ag.Slug
+	} else if errors.Is(err, store.ErrNotFound) {
+		slug = historicalAgentSlug(ctx, r.s.store, id)
+	}
+	r.agentSlugs[id] = slug
+	return slug
+}
+
+// historicalAgentSlug returns the slug recorded in the mutation audit when
+// agent id was deleted, or "" when no record carries one (for example a
+// delete from before the slug was recorded) or the lookup fails.
+func historicalAgentSlug(ctx context.Context, st store.Store, id string) string {
+	for _, mutationType := range []string{mutationTypeAgentHardDelete, mutationTypeAgentSoftDelete} {
+		records, _, err := st.ListMutationAudits(ctx, store.MutationAuditFilter{
+			MutationType: mutationType,
+			TargetType:   "agent",
+			TargetID:     id,
+			Limit:        5,
+		})
+		if err != nil {
+			return ""
+		}
+		for _, rec := range records {
+			var summary struct {
+				Slug string `json:"slug"`
+			}
+			if json.Unmarshal([]byte(rec.AfterSummary), &summary) == nil && summary.Slug != "" {
+				return summary.Slug
+			}
+		}
+	}
+	return ""
 }
 
 // withheldScopes returns the ceiling-optional role scopes that agent's
@@ -107,6 +158,12 @@ func (r *agentAuthorityReader) withheldScopes(ctx context.Context, agent *store.
 // same project, because every hop of a chain is scoped to that project.
 func (r *agentAuthorityReader) principalVisible(ctx context.Context, agent *store.Agent, p api.AgentAuthorityPrincipal) bool {
 	if r.identity == nil {
+		return false
+	}
+	// An agent identity never receives the ID of a principal on its own
+	// chain, whatever it holds on the project: a repair pointer is all it
+	// may learn about a broken chain.
+	if r.identity.Type() == "agent" || GetAgentIdentityFromContext(ctx) != nil {
 		return false
 	}
 	switch p.Kind {

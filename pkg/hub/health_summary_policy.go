@@ -100,6 +100,11 @@ const HealthAttentionAgentReadiness = "agent_readiness"
 // hubclient.HealthAttentionAgentImageSkew.
 const HealthAttentionAgentImageSkew = "agent_image_version_mismatch"
 
+// HealthAttentionAgentAuthority is the kind of a warning about a running
+// agent that lost authority because its delegation chain is broken. It is
+// caller-scoped and never degrades the overall status.
+const HealthAttentionAgentAuthority = "agent_authority"
+
 // Attention subject types.
 const (
 	HealthSubjectHub         = "hub"
@@ -353,6 +358,7 @@ func deriveHealthSummaryStatus(resp *HealthSummaryResponse) (string, []HealthAtt
 
 	items = append(items, readinessStreakAttention(resp.ReadinessStreaks)...)
 	items = append(items, agentVersionSkewAttention(resp.AgentVersionSkew)...)
+	items = append(items, agentAuthorityAttention(resp.AgentAuthority)...)
 	items = append(items, scheduleAttention(resp.Schedules)...)
 	items = append(items, triggerAttention(resp.Triggers)...)
 
@@ -645,6 +651,69 @@ func agentVersionSkewAttention(sec *HealthSummaryAgentVersionSkew) []HealthAtten
 			Kind:     HealthAttentionAgentImageSkew,
 			Subject:  HealthAttentionSubject{Type: HealthSubjectAgents},
 			Message:  msg,
+		})
+	}
+	return out
+}
+
+// agentAuthorityAttention returns warning attention items for running agents
+// that lost authority. The section is caller-scoped and warning-only.
+func agentAuthorityAttention(sec *HealthSummaryAgentAuthority) []HealthAttentionItem {
+	if sec == nil {
+		return nil
+	}
+	subjects := HealthAttentionSubject{Type: HealthSubjectAgents}
+	if sec.Unavailable {
+		return []HealthAttentionItem{{
+			Severity: HealthAttentionWarning, Kind: HealthAttentionAgentAuthority, Subject: subjects,
+			Message: "Agent authority data not available",
+		}}
+	}
+	out := make([]HealthAttentionItem, 0, len(sec.Items)+1)
+	for _, it := range sec.Items {
+		label := it.AgentSlug
+		if label == "" {
+			label = it.AgentName
+		}
+		if label == "" {
+			label = it.AgentID
+		}
+		if it.ProjectSlug != "" {
+			label = it.ProjectSlug + " / " + label
+		}
+		detail := "delegation chain broken"
+		if it.AncestorID != "" {
+			who := it.AncestorKind + " " + it.AncestorID
+			if it.AncestorSlug != "" {
+				who = it.AncestorKind + " " + it.AncestorSlug + " (" + it.AncestorID + ")"
+			}
+			if it.AncestorDeleted {
+				who += " deleted"
+			}
+			detail += ": " + who
+		}
+		out = append(out, HealthAttentionItem{
+			Severity: HealthAttentionWarning,
+			Kind:     HealthAttentionAgentAuthority,
+			Subject: HealthAttentionSubject{
+				Type: HealthSubjectAgent, ID: it.AgentID, Name: it.AgentName, ProjectID: it.ProjectID,
+			},
+			Message: fmt.Sprintf("Agent %s lost authority (%s). Have an authorized user reincarnate it, or recreate it.", label, detail),
+		})
+	}
+	more := sec.Total - len(sec.Items)
+	msg := ""
+	switch {
+	case more > 0 && sec.ScanLimited:
+		msg = "At least " + pluralCount(more, "more running agent has", "more running agents have") + " lost authority"
+	case more > 0:
+		msg = pluralCount(more, "more running agent has", "more running agents have") + " lost authority"
+	case sec.ScanLimited:
+		msg = "More running agents may have lost authority"
+	}
+	if msg != "" {
+		out = append(out, HealthAttentionItem{
+			Severity: HealthAttentionWarning, Kind: HealthAttentionAgentAuthority, Subject: subjects, Message: msg,
 		})
 	}
 	return out

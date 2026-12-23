@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"sync"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -40,18 +41,21 @@ import (
 // Standing reason codes. They appear in logs and audit records only, never
 // in a response body.
 const (
-	standingReasonAgentMissing    = "agent_missing"
-	standingReasonAgentDeleted    = "agent_deleted"
-	standingReasonAgentHeld       = "agent_held"
-	standingReasonChainHeld       = "chain_agent_held"
-	standingReasonChainDeleted    = "chain_agent_deleted"
-	standingReasonChainBroken     = "chain_broken"
-	standingReasonChainTooDeep    = "chain_too_deep"
-	standingReasonNoRoot          = "no_resolvable_root"
-	standingReasonRootMissing     = "root_user_missing"
-	standingReasonRootInactive    = "root_user_inactive"
-	standingReasonRootNotAdmitted = "root_user_not_admitted"
-	standingReasonNoProject       = "agent_has_no_project"
+	standingReasonAgentMissing = "agent_missing"
+	standingReasonAgentDeleted = "agent_deleted"
+	standingReasonAgentHeld    = "agent_held"
+	standingReasonChainHeld    = "chain_agent_held"
+	standingReasonChainDeleted = "chain_agent_deleted"
+	// standingReasonChainAncestorMissing: an agent on the chain is
+	// hard-deleted (its row no longer exists).
+	standingReasonChainAncestorMissing = "chain_agent_missing"
+	standingReasonChainBroken          = "chain_broken"
+	standingReasonChainTooDeep         = "chain_too_deep"
+	standingReasonNoRoot               = "no_resolvable_root"
+	standingReasonRootMissing          = "root_user_missing"
+	standingReasonRootInactive         = "root_user_inactive"
+	standingReasonRootNotAdmitted      = "root_user_not_admitted"
+	standingReasonNoProject            = "agent_has_no_project"
 )
 
 // standingDenial is the error agentStanding returns for a policy refusal.
@@ -60,6 +64,12 @@ type standingDenial struct {
 	Reason  string
 	AgentID string
 	RootID  string
+	// AncestorID and AncestorDepth name the chain agent that broke the
+	// chain (depth 1 is the agent's direct delegator) for the missing,
+	// deleted and edge-less cases. They are internal: only a reader entitled
+	// to see the ancestor may be shown AncestorID.
+	AncestorID    string
+	AncestorDepth int
 }
 
 func (d *standingDenial) Error() string {
@@ -70,6 +80,12 @@ func (d *standingDenial) Unwrap() error { return authz.ErrAgentNotInStanding }
 
 func denyStanding(reason, agentID, rootID string) error {
 	return &standingDenial{Reason: reason, AgentID: agentID, RootID: rootID}
+}
+
+// denyStandingAncestor is denyStanding for a refusal caused by the chain
+// agent ancestorID, depth hops above the agent.
+func denyStandingAncestor(reason, agentID, ancestorID string, depth int) error {
+	return &standingDenial{Reason: reason, AgentID: agentID, AncestorID: ancestorID, AncestorDepth: depth}
 }
 
 // standingReason returns the reason code of a standing refusal, "fault" for
@@ -421,7 +437,7 @@ func (s *Server) resolveChainRoot(ctx context.Context, st store.Store, agent *st
 				return "", denyStanding(standingReasonChainHeld, agent.ID, "")
 			}
 			if !current.DeletedAt.IsZero() {
-				return "", denyStanding(standingReasonChainDeleted, agent.ID, "")
+				return "", denyStandingAncestor(standingReasonChainDeleted, agent.ID, current.ID, depth)
 			}
 		}
 
@@ -442,7 +458,7 @@ func (s *Server) resolveChainRoot(ctx context.Context, st store.Store, agent *st
 			return "", denyStanding(standingReasonChainBroken, agent.ID, "")
 		case len(active) == 0:
 			if !edgeOptional {
-				return "", denyStanding(standingReasonChainBroken, agent.ID, "")
+				return "", denyStandingAncestor(standingReasonChainBroken, agent.ID, current.ID, depth)
 			}
 			useStoredLinks = true
 		case isMigrationSentinel(active[0]):
@@ -455,7 +471,7 @@ func (s *Server) resolveChainRoot(ctx context.Context, st store.Store, agent *st
 			case store.DelegationPrincipalUser:
 				return edge.DelegatorID, nil
 			case store.DelegationPrincipalAgent:
-				parent, err := s.standingChainAgent(ctx, st, edge.DelegatorID, projectID, agent.ID)
+				parent, err := s.standingChainAgent(ctx, st, edge.DelegatorID, projectID, agent.ID, depth+1)
 				if err != nil {
 					return "", err
 				}
@@ -479,11 +495,11 @@ func (s *Server) resolveChainRoot(ctx context.Context, st store.Store, agent *st
 
 // standingChainAgent loads an agent named on the chain of origAgentID. A
 // missing agent, or one outside the project, breaks the chain.
-func (s *Server) standingChainAgent(ctx context.Context, st store.Store, id, projectID, origAgentID string) (*store.Agent, error) {
+func (s *Server) standingChainAgent(ctx context.Context, st store.Store, id, projectID, origAgentID string, depth int) (*store.Agent, error) {
 	a, err := st.GetAgent(ctx, id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return nil, denyStanding(standingReasonChainBroken, origAgentID, "")
+			return nil, denyStandingAncestor(standingReasonChainAncestorMissing, origAgentID, id, depth)
 		}
 		return nil, fmt.Errorf("agent standing: chain agent lookup: %w", err)
 	}
@@ -586,12 +602,60 @@ func agentSuspendedRefusal(agentID string) *startRefusal {
 	}
 }
 
+// DelegationChainBrokenReason is the details.reason of a refusal caused by
+// a broken, deleted or missing delegation chain. It is a stable,
+// non-sensitive code: it names no ancestor.
+const DelegationChainBrokenReason = "delegation_chain_broken"
+
+// agentChainBrokenMessage is the refusal text for an agent that lost
+// authority because its delegation chain is broken. It is safe for the
+// agent itself to read.
+const agentChainBrokenMessage = "This agent lost authority because its delegation chain is broken; " +
+	"have an authorized user reincarnate this agent, or recreate it directly (not from another agent)."
+
+// standingChainBroken reports whether err is a standing refusal caused by
+// the delegation chain being broken, deleted or missing, as distinct from a
+// hold or a root user that is not in good standing. Holds and root-user
+// refusals keep the suspended answer so a removed member and a
+// never-member stay indistinguishable.
+func standingChainBroken(err error) bool {
+	if !errors.Is(err, authz.ErrAgentNotInStanding) {
+		return false
+	}
+	switch standingReason(err) {
+	case standingReasonChainAncestorMissing, standingReasonChainDeleted, standingReasonChainBroken,
+		standingReasonChainTooDeep, standingReasonNoRoot:
+		return true
+	}
+	return false
+}
+
+// agentChainBrokenRefusal is the startGate refusal for an agent whose
+// delegation chain is broken. It carries no ancestor.
+func agentChainBrokenRefusal(agentID string) *startRefusal {
+	return &startRefusal{
+		HTTPStatus: http.StatusConflict,
+		Code:       ErrCodeConflict,
+		Message:    agentChainBrokenMessage,
+		Details: map[string]interface{}{
+			"agentId": agentID,
+			"reason":  DelegationChainBrokenReason,
+		},
+		StandingRefused: true,
+	}
+}
+
 // standingStartRefusal maps an agentStanding result to a startGate refusal:
-// nil for good standing, the suspended conflict for a policy refusal, and an
-// internal error for a lookup fault.
+// nil for good standing, the broken-chain conflict for a broken, deleted or
+// missing chain, the suspended conflict for any other policy refusal, and an
+// internal error for a lookup fault. It never names an ancestor; see
+// operatorChainRefusal.
 func standingStartRefusal(agentID string, err error) *startRefusal {
 	if err == nil {
 		return nil
+	}
+	if standingChainBroken(err) {
+		return agentChainBrokenRefusal(agentID)
 	}
 	if errors.Is(err, authz.ErrAgentNotInStanding) {
 		return agentSuspendedRefusal(agentID)
@@ -601,6 +665,30 @@ func standingStartRefusal(agentID string, err error) *startRefusal {
 		Code:       ErrCodeInternalError,
 		Message:    "could not verify the agent's standing",
 	}
+}
+
+// operatorChainRefusal is standingStartRefusal for the caller of ctx: when
+// the refusal is a broken chain whose missing or deleted ancestor the
+// caller may read (agentAuthorityReader.principalVisible), the refusal also
+// names that ancestor in details.missingAncestorId and, when known,
+// details.missingAncestorSlug. An agent caller, or one not entitled to the
+// ancestor, gets the generic refusal.
+func operatorChainRefusal(ctx context.Context, s *Server, agent *store.Agent, err error) *startRefusal {
+	refusal := standingStartRefusal(agent.ID, err)
+	var d *standingDenial
+	if refusal == nil || !standingChainBroken(err) || !errors.As(err, &d) || d.AncestorID == "" || s == nil {
+		return refusal
+	}
+	reader := s.newAgentAuthorityReader(GetIdentityFromContext(ctx))
+	p := api.AgentAuthorityPrincipal{Kind: store.DelegationPrincipalAgent, ID: d.AncestorID, Deleted: true}
+	if !reader.principalVisible(ctx, agent, p) {
+		return refusal
+	}
+	refusal.Details["missingAncestorId"] = d.AncestorID
+	if slug := reader.agentSlug(ctx, d.AncestorID); slug != "" {
+		refusal.Details["missingAncestorSlug"] = slug
+	}
+	return refusal
 }
 
 // ErrAgentNotInStanding is returned by the dispatcher when the standing
@@ -727,8 +815,8 @@ func (s *Server) agentSuspensionViews(ctx context.Context, agents []store.Agent)
 // missing or broken link has no authority).
 func standingRefusalLeftToItems(err error) bool {
 	switch standingReason(err) {
-	case standingReasonChainHeld, standingReasonChainDeleted, standingReasonChainBroken,
-		standingReasonChainTooDeep, standingReasonRootMissing:
+	case standingReasonChainHeld, standingReasonChainDeleted, standingReasonChainAncestorMissing,
+		standingReasonChainBroken, standingReasonChainTooDeep, standingReasonRootMissing:
 		return true
 	}
 	return false

@@ -18,6 +18,7 @@
 # package move adds its new package here in the same PR (its zz_alias_*.go file
 # in pkg/hub must import only declared packages).
 
+leaf        agentauthority          # health summary agent_authority section
 leaf        apierr                  # imports internal/principal
 leaf        auditevent
 leaf        auth

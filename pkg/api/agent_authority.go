@@ -69,8 +69,12 @@ type AgentAuthority struct {
 
 // AgentAuthorityPrincipal is the principal an AgentAuthority cause names.
 type AgentAuthorityPrincipal struct {
-	Kind    string `json:"kind"` // "user" or "agent"
-	ID      string `json:"id,omitempty"`
+	Kind string `json:"kind"` // "user" or "agent"
+	ID   string `json:"id,omitempty"`
+	// Slug is the slug of an agent principal, set only for a reader who
+	// may read that principal (a hard-deleted agent's slug is its recorded
+	// historical slug, when the hub has one).
+	Slug    string `json:"slug,omitempty"`
 	Deleted bool   `json:"deleted"`
 }
 

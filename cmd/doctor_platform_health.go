@@ -199,6 +199,9 @@ func renderDoctorHealthSummary(summary *hubclient.HealthSummary, verbose bool) [
 	if vs := s.AgentVersionSkew; vs != nil && (vs.Unavailable || vs.Total > 0 || vs.ScanLimited) {
 		info("agent-version-skew", healthSummaryAgentVersionSkewLine(vs, verbose))
 	}
+	if aa := s.AgentAuthority; aa != nil && (aa.Unavailable || aa.Total > 0 || aa.ScanLimited) {
+		info("agent-authority", healthSummaryAgentAuthorityLine(aa, verbose))
+	}
 	if sa := s.ServiceAccountCheck; sa != nil {
 		msg := "The service account assignment check cannot run"
 		if sa.Cause != "" {
@@ -522,6 +525,40 @@ func healthSummaryReadinessStreaksLine(rs *hubclient.HealthSummaryReadinessStrea
 			parts = append(parts, it.Remedy)
 		}
 		line += "\n    " + strings.Join(parts, "; ")
+	}
+	return line
+}
+
+func healthSummaryAgentAuthorityLine(aa *hubclient.HealthSummaryAgentAuthority, verbose bool) string {
+	if aa.Unavailable {
+		return "Agent authority data not available"
+	}
+	line := fmt.Sprintf("%d running agent(s) lost authority (delegation chain broken); have an authorized user reincarnate or recreate them", aa.Total)
+	if aa.Truncated {
+		line += " (list truncated)"
+	}
+	if !verbose {
+		return line
+	}
+	for _, it := range aa.Items {
+		label := it.AgentSlug
+		if label == "" {
+			label = it.AgentName
+		}
+		if label == "" {
+			label = it.AgentID
+		}
+		if it.ProjectSlug != "" {
+			label = it.ProjectSlug + " / " + label
+		}
+		line += "\n  " + label + ": " + it.State
+		if it.AncestorID != "" {
+			who := it.AncestorKind + " " + it.AncestorID
+			if it.AncestorSlug != "" {
+				who = it.AncestorKind + " " + it.AncestorSlug + " (" + it.AncestorID + ")"
+			}
+			line += " (" + who + ")"
+		}
 	}
 	return line
 }

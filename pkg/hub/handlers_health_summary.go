@@ -25,6 +25,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/agentauthority"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/versionskew"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -101,6 +102,11 @@ type HealthSummaryResponse struct {
 	// when the experiment is off. See pkg/hub/versionskew/health_summary.go.
 	AgentVersionSkew *HealthSummaryAgentVersionSkew `json:"agent_version_skew,omitempty"`
 
+	// AgentAuthority lists running agents that lost authority (orphaned or
+	// revoked) among agents the caller may read. It is warning-only. See
+	// pkg/hub/agentauthority/health_summary.go.
+	AgentAuthority *HealthSummaryAgentAuthority `json:"agent_authority,omitempty"`
+
 	// Links holds operator-configured links for the Health page. It is
 	// omitted when no link is configured. The route requires
 	// hub.health.read, so only those callers receive it.
@@ -114,6 +120,10 @@ type HealthSummaryAgentVersionSkew = versionskew.HealthSummaryAgentVersionSkew
 // HealthAgentVersionSkew aliases versionskew.HealthAgentVersionSkew for one
 // skewed running agent in the health summary.
 type HealthAgentVersionSkew = versionskew.HealthAgentVersionSkew
+
+// HealthSummaryAgentAuthority aliases agentauthority.HealthSummary for the
+// health summary wire response.
+type HealthSummaryAgentAuthority = agentauthority.HealthSummary
 
 // HealthSummaryLinks holds the operator-configured Health page links.
 type HealthSummaryLinks struct {
@@ -489,6 +499,7 @@ func (s *Server) handleHealthSummary(w http.ResponseWriter, r *http.Request) {
 		Triggers:            s.healthSummaryTriggerSection(r),
 		ReadinessStreaks:    s.healthSummaryReadinessStreakSection(r),
 		AgentVersionSkew:    healthSummaryAgentVersionSkewSection(s, r, hubSummary.Version, brokerList),
+		AgentAuthority:      healthSummaryAgentAuthoritySection(s, r),
 		Links:               s.healthSummaryLinks(),
 	}
 	// The policy sees the full integration list, so the status does not
@@ -845,6 +856,36 @@ func healthSummaryAgentVersionSkewSection(s *Server, r *http.Request, hubVersion
 	if err != nil {
 		slog.Error("health summary: failed to list running agents for version skew", "error", err)
 		return &HealthSummaryAgentVersionSkew{Unavailable: true}
+	}
+	return sec
+}
+
+// healthSummaryAgentAuthoritySection builds the caller-scoped agent_authority
+// section: running agents the caller may read whose authority is orphaned or
+// revoked. The ancestor a cause names is shown only to a caller who may read
+// it (agentAuthorityReader.principalVisible).
+func healthSummaryAgentAuthoritySection(s *Server, r *http.Request) *HealthSummaryAgentAuthority {
+	ctx := r.Context()
+	identity := GetIdentityFromContext(ctx)
+	if identity == nil || GetAgentIdentityFromContext(ctx) != nil || identity.Type() == "agent" {
+		return &HealthSummaryAgentAuthority{Items: []agentauthority.HealthAgent{}}
+	}
+	reader := s.newAgentAuthorityReader(identity)
+	sec, err := agentauthority.Build(ctx, agentauthority.Input{
+		ListRunningAgents: func(ctx context.Context, opts store.ListOptions) (*store.ListResult[store.Agent], error) {
+			return s.store.ListAgents(ctx, store.AgentFilter{Phase: string(state.PhaseRunning)}, opts)
+		},
+		FilterReadable: func(ctx context.Context, agents []store.Agent) ([]store.Agent, error) {
+			return s.readableAgentRows(ctx, identity, agents)
+		},
+		Authority: reader.authority,
+		ResolveProjectSlugs: func(ctx context.Context, projectIDs []string) map[string]string {
+			return s.healthSummaryProjectSlugs(ctx, projectIDs)
+		},
+	})
+	if err != nil {
+		slog.Error("health summary: failed to list running agents for agent authority", "error", err)
+		return &HealthSummaryAgentAuthority{Unavailable: true}
 	}
 	return sec
 }

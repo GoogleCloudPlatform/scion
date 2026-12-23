@@ -251,7 +251,7 @@ func (s *Server) startGate(ctx context.Context, a *store.Agent, entry startEntry
 					s.agentLifecycleLog.Info("start gate: agent not in good standing",
 						"agent_id", a.ID, "entry", string(entry), "reason", standingReason(err))
 				}
-				return standingStartRefusal(a.ID, err)
+				return operatorChainRefusal(ctx, s, a, err)
 			}
 		}
 	}
@@ -263,7 +263,7 @@ func (s *Server) startGate(ctx context.Context, a *store.Agent, entry startEntry
 // reincarnateRepairableStanding reports whether err is a standing policy
 // denial that a user-initiated reincarnate can repair by replacing the
 // agent's delegation edge with a user-rooted edge: a broken ancestor chain
-// or a soft-deleted ancestor agent. Direct holds (agent_held), held
+// a soft-deleted ancestor agent, or a hard-deleted one. Direct holds (agent_held), held
 // ancestors (chain_agent_held), missing agent/project, root admission
 // denials, and lookup faults are never repairable here.
 func reincarnateRepairableStanding(err error) bool {
@@ -271,7 +271,7 @@ func reincarnateRepairableStanding(err error) bool {
 		return false
 	}
 	switch standingReason(err) {
-	case standingReasonChainBroken, standingReasonChainDeleted:
+	case standingReasonChainBroken, standingReasonChainDeleted, standingReasonChainAncestorMissing:
 		return true
 	default:
 		return false

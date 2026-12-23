@@ -77,6 +77,10 @@ type HealthSummary struct {
 	// is off or the hub predates version-skew visibility.
 	AgentVersionSkew *HealthSummaryAgentVersionSkew `json:"agent_version_skew,omitempty"`
 
+	// AgentAuthority lists running agents that lost authority (orphaned or
+	// revoked) among agents the caller may read.
+	AgentAuthority *HealthSummaryAgentAuthority `json:"agent_authority,omitempty"`
+
 	// Raw is the response body exactly as the hub sent it, so callers can
 	// pass the summary through without dropping fields this client does
 	// not model.
@@ -523,6 +527,32 @@ type HealthAgentVersionSkew struct {
 	ImageRevision    string   `json:"image_revision,omitempty"`
 	SciontoolVersion string   `json:"sciontool_version,omitempty"`
 	MismatchedFields []string `json:"mismatched_fields"`
+}
+
+// HealthSummaryAgentAuthority is the caller-scoped agent authority section
+// of the health summary: running agents whose delegation chain is broken.
+type HealthSummaryAgentAuthority struct {
+	Unavailable bool                   `json:"unavailable,omitempty"`
+	Items       []HealthAgentAuthority `json:"items"`
+	Total       int                    `json:"total"`
+	Truncated   bool                   `json:"truncated"`
+	ScanLimited bool                   `json:"scan_limited"`
+}
+
+// HealthAgentAuthority is one running agent that lost authority. The
+// ancestor fields are set only when the caller may read the ancestor.
+type HealthAgentAuthority struct {
+	AgentID         string `json:"agent_id"`
+	AgentName       string `json:"agent_name"`
+	AgentSlug       string `json:"agent_slug"`
+	ProjectID       string `json:"project_id"`
+	ProjectSlug     string `json:"project_slug"`
+	State           string `json:"state"`
+	Cause           string `json:"cause,omitempty"`
+	AncestorKind    string `json:"ancestor_kind,omitempty"`
+	AncestorID      string `json:"ancestor_id,omitempty"`
+	AncestorSlug    string `json:"ancestor_slug,omitempty"`
+	AncestorDeleted bool   `json:"ancestor_deleted,omitempty"`
 }
 
 // HealthSummary fetches GET /api/v1/admin/health/summary. A 403 (caller
