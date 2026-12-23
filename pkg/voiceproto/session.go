@@ -2526,7 +2526,7 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 				ManualPlay:         true,
 			})
 		}
-		s.maybeTriggerDeferredCatchupLocked(ctx)
+		s.advanceAfterSpeechFailureLocked(ctx)
 		return
 	}
 	s.emitReplyDiagLocked(ReplyDiagEvent{
@@ -2598,7 +2598,7 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 					ManualPlay:         true,
 				})
 			}
-			s.maybeTriggerDeferredCatchupLocked(ctx)
+			s.advanceAfterSpeechFailureLocked(ctx)
 			return
 		}
 		s.emitReplyDiagLocked(ReplyDiagEvent{
@@ -2649,7 +2649,7 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 				ManualPlay:         true,
 			})
 		}
-		s.maybeTriggerDeferredCatchupLocked(ctx)
+		s.advanceAfterSpeechFailureLocked(ctx)
 		return
 	}
 	s.emitReplyDiagLocked(ReplyDiagEvent{
@@ -2684,6 +2684,17 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 
 func (s *Session) playReplyLocked(ctx context.Context, rec *ReplyRecord) {
 	s.playReplyWithCueLocked(ctx, rec, "", "", false)
+}
+
+// advanceAfterSpeechFailureLocked runs once a reply's speech attempt has
+// terminally failed (synthesis, transcript verification or playback start).
+// The failed card is skipped by nextPlayableReplyLocked and is never retried
+// here; held (AwaitExplicitSelection) replies are not drained. Any reply that
+// arrived while the failed attempt owned the synth slot is queued with nothing
+// else scheduled to start it, so advance to the next eligible reply.
+func (s *Session) advanceAfterSpeechFailureLocked(ctx context.Context) {
+	s.maybeTriggerDeferredCatchupLocked(ctx)
+	s.maybeStartNextPendingReplyLocked(ctx)
 }
 
 func (s *Session) maybeStartNextPendingReplyLocked(ctx context.Context) {
