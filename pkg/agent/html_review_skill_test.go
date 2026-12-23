@@ -148,20 +148,21 @@ func TestHTMLReviewSkillProvisioningAndDisablement(t *testing.T) {
 		for _, want := range []string{
 			"Interactive reviews for HTML artifacts",
 			"html-review/",
-			"by default",
-			"view-only",
+			"by default unless the user asks for a view-only page",
+			"by default** unless the user asks for a view-only page",
 			"./scion-review-helper.js",
 			"publish the whole folder",
 			"data-review-id",
 			"scion-review.json",
 			"follow elements across versions",
-			"scion-app-helper.js",
-			"never load both",
 			"references/html-review.md",
 		} {
 			if !strings.Contains(normalized, want) {
 				t.Errorf("installed SKILL.md (reviews on) missing %q", want)
 			}
+		}
+		if strings.Contains(textOn, "scion-app-helper.js") {
+			t.Errorf("installed SKILL.md must not mention scion-app-helper.js when hub.artifacts_apps is off")
 		}
 
 		// Disable flag and re-provision the same agent home.
@@ -174,6 +175,89 @@ func TestHTMLReviewSkillProvisioningAndDisablement(t *testing.T) {
 			t.Fatalf("expected previously installed references/html-review.md to remain on existing home: %v", err)
 		}
 	})
+}
+
+func TestHTMLReviewSkillProvisioning_FlagCombinations(t *testing.T) {
+	const skillsDir = ".claude/skills"
+	combos := []struct {
+		name      string
+		reviewsOn bool
+		appsOn    bool
+	}{
+		{"reviews-off_apps-off", false, false},
+		{"reviews-on_apps-off", true, false},
+		{"reviews-off_apps-on", false, true},
+		{"reviews-on_apps-on", true, true},
+	}
+
+	for _, tc := range combos {
+		t.Run(tc.name, func(t *testing.T) {
+			var enabled []string
+			if tc.reviewsOn {
+				enabled = append(enabled, experiments.ArtifactsHTMLReviews)
+			}
+			if tc.appsOn {
+				enabled = append(enabled, experiments.ArtifactsApps)
+			}
+			home := t.TempDir()
+			if err := injectPlatformSkills(
+				resources.PlatformSkillsFS(),
+				home,
+				skillsDir,
+				workspaceSkillsInjectionContext{ExperimentOn: onlyOn(enabled...)},
+			); err != nil {
+				t.Fatalf("injectPlatformSkills(%s): %v", tc.name, err)
+			}
+			raw, err := os.ReadFile(filepath.Join(home, skillsDir, "scion-artifacts", "SKILL.md"))
+			if err != nil {
+				t.Fatalf("read SKILL.md: %v", err)
+			}
+			text := string(raw)
+			normalized := strings.Join(strings.Fields(text), " ")
+
+			// Verify no empty list items or orphan bullets in any combination.
+			lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+			inFence := false
+			for i, line := range lines {
+				trimmed := strings.TrimSpace(line)
+				if strings.HasPrefix(trimmed, "```") {
+					inFence = !inFence
+					continue
+				}
+				if inFence {
+					continue
+				}
+				if trimmed == "-" || trimmed == "*" || trimmed == "+" {
+					t.Errorf("line %d is an empty list item: %q", i+1, line)
+				}
+			}
+
+			if tc.reviewsOn {
+				if !strings.Contains(normalized, "by default** unless the user asks for a view-only page") {
+					t.Errorf("expected default review framing when reviews are on")
+				}
+			} else {
+				if strings.Contains(text, "Interactive reviews for HTML artifacts") || strings.Contains(text, "Review-ready HTML (default)") {
+					t.Errorf("unexpected HTML review instructions when reviews are off")
+				}
+			}
+
+			if tc.appsOn {
+				for _, want := range []string{
+					"Interactive artifact apps",
+					"load only this combined `scion-app-helper.js` and never load `scion-review-helper.js` alongside it",
+				} {
+					if !strings.Contains(normalized, want) {
+						t.Errorf("expected %q when apps are on", want)
+					}
+				}
+			} else {
+				if strings.Contains(text, "scion-app-helper.js") || strings.Contains(text, "Interactive artifact apps") {
+					t.Errorf("unexpected interactive app instructions when apps are off")
+				}
+			}
+		})
+	}
 }
 
 func TestHTMLReviewTestdataMatchesEmbeddedKit(t *testing.T) {

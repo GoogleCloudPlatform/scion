@@ -61,8 +61,8 @@ https://hub.example.com/projects/<project-id>/artifacts/5f1c2d3e-6b1a-4c55-9f3e-
 <!-- scion:experiment hub.artifacts_html_reviews -->
 - **Review-ready HTML (default):** when creating or updating an HTML artifact,
   use the bundled `html-review/` starter kit in this skill directory by default
-  unless the user explicitly asks for a view-only page (see *Interactive reviews
-  for HTML artifacts* below).
+  unless the user asks for a view-only page (see *Interactive reviews for HTML
+  artifacts* below).
 <!-- scion:end-experiment -->
 - By default a file may be up to 32 MiB, and a version up to 256 MiB and 200
   files; the Hub may set other limits.
@@ -240,10 +240,6 @@ Scion's Review mode without creating a new version.
   and publish the whole folder. The helper enables selection and inline
   commenting, while stable unique `data-review-id` attributes paired with a
   matching `scion-review.json` let discussions follow elements across versions.
-- **Interactive apps:** load only the combined
-  `interactive-app/scion-app-helper.js` (which already multiplexes review
-  messages) — never load both `scion-review-helper.js` and
-  `scion-app-helper.js`.
 - **Reading and replying:** use
   `scion artifact comments --html scion://artifact/<id>@<seq>` (see
   `references/html-review.md`).
@@ -279,8 +275,9 @@ network calls or storage access):
    seconds, forwards typed `propose` messages over the strict 6-key
    `scion.app.v1` envelope (`<= 32 KiB`), and multiplexes unchanged flat
    `scion.review.v1` messages (no `channel` or `correlationId` fields on review
-   messages) when Review is enabled — never load `scion-review-helper.js`
-   alongside it. Keep the helper inert outside Scion. See
+   messages) when Review is enabled — load only this combined
+   `scion-app-helper.js` and never load `scion-review-helper.js` alongside it.
+   Keep the helper inert outside Scion. See
    `references/interactive-app.md` for the full `scion.app.v1` wire protocol
    (`ready`/`propose`, `setTheme`/`accepted`/`declined`/`failed`/`completed`,
    and no `"result"` payload returned to the iframe).

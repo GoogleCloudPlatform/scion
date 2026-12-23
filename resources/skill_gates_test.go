@@ -467,20 +467,21 @@ func TestPlatformSkillsFS_ScionArtifacts(t *testing.T) {
 	htmlSection := strings.Join(strings.Fields(strings.Join(htmlGatedLines, "\n")), " ")
 	for _, want := range []string{
 		"html-review/",
-		"by default",
-		"view-only",
+		"by default unless the user asks for a view-only page",
+		"by default** unless the user asks for a view-only page",
 		"./scion-review-helper.js",
 		"publish the whole folder",
 		"data-review-id",
 		"scion-review.json",
 		"follow elements across versions",
-		"scion-app-helper.js",
-		"never load both",
 		"references/html-review.md",
 	} {
 		if !strings.Contains(htmlSection, want) {
 			t.Errorf("%s section in scion-artifacts/SKILL.md does not contain %q", experiments.ArtifactsHTMLReviews, want)
 		}
+	}
+	if strings.Contains(htmlSection, "scion-app-helper.js") {
+		t.Errorf("%s section in scion-artifacts/SKILL.md must not mention scion-app-helper.js (apps may be disabled)", experiments.ArtifactsHTMLReviews)
 	}
 
 	// Interactive artifact apps section must be gated on hub.artifacts_apps
@@ -499,6 +500,7 @@ func TestPlatformSkillsFS_ScionArtifacts(t *testing.T) {
 		"--app",
 		"scion-app.json",
 		"interactive-app/scion-app-helper.js",
+		"load only this combined `scion-app-helper.js` and never load `scion-review-helper.js` alongside it",
 		"references/interactive-app.md",
 		"scion artifact app get <artifact-id> <request-id>",
 		"untrusted data",
