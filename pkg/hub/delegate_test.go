@@ -877,8 +877,8 @@ func TestDelegateRecallProjects_MatchesHTTPListProjects(t *testing.T) {
 
 	spyDisp := &spyDelegateDispatcher{}
 	srv.dispatcher = spyDisp
-	srv.SetExperimentOverride(experiments.VoiceMode, true)
-	srv.SetExperimentOverride(experiments.VoiceRecall, true)
+	setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
+	setServerExperimentDefault(t, srv, experiments.VoiceRecall, true)
 
 	alice := &store.User{ID: uuid.NewString(), Email: "proj-alice@example.com", DisplayName: "Alice", Role: "member", Status: store.UserStatusActive}
 	bob := &store.User{ID: uuid.NewString(), Email: "proj-bob@example.com", DisplayName: "Bob", Role: "member", Status: store.UserStatusActive}
