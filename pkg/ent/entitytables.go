@@ -158,6 +158,10 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletionagent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicecontinuation"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybackattempt"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybacklease"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicesendintent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/webhookendpoint"
 )
 
@@ -1102,6 +1106,30 @@ var EntityTables = []EntityTable{
 		Table:   userterminalworkspace.Table,
 		PK:      userterminalworkspace.FieldID,
 		Columns: userterminalworkspace.Columns,
+	},
+	{
+		Client:  "VoiceContinuation",
+		Table:   voicecontinuation.Table,
+		PK:      voicecontinuation.FieldID,
+		Columns: voicecontinuation.Columns,
+	},
+	{
+		Client:  "VoicePlaybackAttempt",
+		Table:   voiceplaybackattempt.Table,
+		PK:      voiceplaybackattempt.FieldID,
+		Columns: voiceplaybackattempt.Columns,
+	},
+	{
+		Client:  "VoicePlaybackLease",
+		Table:   voiceplaybacklease.Table,
+		PK:      voiceplaybacklease.FieldID,
+		Columns: voiceplaybacklease.Columns,
+	},
+	{
+		Client:  "VoiceSendIntent",
+		Table:   voicesendintent.Table,
+		PK:      voicesendintent.FieldID,
+		Columns: voicesendintent.Columns,
 	},
 	{
 		Client:  "WebhookEndpoint",

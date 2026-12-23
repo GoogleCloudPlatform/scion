@@ -170,6 +170,10 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletionagent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicecontinuation"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybackattempt"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybacklease"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicesendintent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/webhookendpoint"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -340,6 +344,10 @@ const (
 	TypeUserDeletionAgent             = "UserDeletionAgent"
 	TypeUserExecContainer             = "UserExecContainer"
 	TypeUserTerminalWorkspace         = "UserTerminalWorkspace"
+	TypeVoiceContinuation             = "VoiceContinuation"
+	TypeVoicePlaybackAttempt          = "VoicePlaybackAttempt"
+	TypeVoicePlaybackLease            = "VoicePlaybackLease"
+	TypeVoiceSendIntent               = "VoiceSendIntent"
 	TypeWebhookEndpoint               = "WebhookEndpoint"
 )
 
@@ -196638,6 +196646,4161 @@ func (m *UserTerminalWorkspaceMutation) ResetEdge(name string) error {
 		return nil
 	}
 	return fmt.Errorf("unknown UserTerminalWorkspace edge %s", name)
+}
+
+// VoiceContinuationMutation represents an operation that mutates the VoiceContinuation nodes in the graph.
+type VoiceContinuationMutation struct {
+	config
+	op                      Op
+	typ                     string
+	id                      *uuid.UUID
+	owner_user_id           *uuid.UUID
+	continuation_token      *string
+	transport_epoch         *int64
+	addtransport_epoch      *int64
+	owner_hub_instance      *string
+	active_device_id        *string
+	focused_conversation_id *uuid.UUID
+	focused_project_id      *uuid.UUID
+	revision                *int64
+	addrevision             *int64
+	created_at              *time.Time
+	updated_at              *time.Time
+	expires_at              *time.Time
+	clearedFields           map[string]struct{}
+	done                    bool
+	oldValue                func(context.Context) (*VoiceContinuation, error)
+	predicates              []predicate.VoiceContinuation
+}
+
+var _ ent.Mutation = (*VoiceContinuationMutation)(nil)
+
+// voicecontinuationOption allows management of the mutation configuration using functional options.
+type voicecontinuationOption func(*VoiceContinuationMutation)
+
+// newVoiceContinuationMutation creates new mutation for the VoiceContinuation entity.
+func newVoiceContinuationMutation(c config, op Op, opts ...voicecontinuationOption) *VoiceContinuationMutation {
+	m := &VoiceContinuationMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeVoiceContinuation,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withVoiceContinuationID sets the ID field of the mutation.
+func withVoiceContinuationID(id uuid.UUID) voicecontinuationOption {
+	return func(m *VoiceContinuationMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *VoiceContinuation
+		)
+		m.oldValue = func(ctx context.Context) (*VoiceContinuation, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().VoiceContinuation.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withVoiceContinuation sets the old VoiceContinuation of the mutation.
+func withVoiceContinuation(node *VoiceContinuation) voicecontinuationOption {
+	return func(m *VoiceContinuationMutation) {
+		m.oldValue = func(context.Context) (*VoiceContinuation, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m VoiceContinuationMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m VoiceContinuationMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of VoiceContinuation entities.
+func (m *VoiceContinuationMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *VoiceContinuationMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *VoiceContinuationMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().VoiceContinuation.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetOwnerUserID sets the "owner_user_id" field.
+func (m *VoiceContinuationMutation) SetOwnerUserID(u uuid.UUID) {
+	m.owner_user_id = &u
+}
+
+// OwnerUserID returns the value of the "owner_user_id" field in the mutation.
+func (m *VoiceContinuationMutation) OwnerUserID() (r uuid.UUID, exists bool) {
+	v := m.owner_user_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOwnerUserID returns the old "owner_user_id" field's value of the VoiceContinuation entity.
+// If the VoiceContinuation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceContinuationMutation) OldOwnerUserID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOwnerUserID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOwnerUserID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOwnerUserID: %w", err)
+	}
+	return oldValue.OwnerUserID, nil
+}
+
+// ResetOwnerUserID resets all changes to the "owner_user_id" field.
+func (m *VoiceContinuationMutation) ResetOwnerUserID() {
+	m.owner_user_id = nil
+}
+
+// SetContinuationToken sets the "continuation_token" field.
+func (m *VoiceContinuationMutation) SetContinuationToken(s string) {
+	m.continuation_token = &s
+}
+
+// ContinuationToken returns the value of the "continuation_token" field in the mutation.
+func (m *VoiceContinuationMutation) ContinuationToken() (r string, exists bool) {
+	v := m.continuation_token
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldContinuationToken returns the old "continuation_token" field's value of the VoiceContinuation entity.
+// If the VoiceContinuation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceContinuationMutation) OldContinuationToken(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldContinuationToken is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldContinuationToken requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldContinuationToken: %w", err)
+	}
+	return oldValue.ContinuationToken, nil
+}
+
+// ResetContinuationToken resets all changes to the "continuation_token" field.
+func (m *VoiceContinuationMutation) ResetContinuationToken() {
+	m.continuation_token = nil
+}
+
+// SetTransportEpoch sets the "transport_epoch" field.
+func (m *VoiceContinuationMutation) SetTransportEpoch(i int64) {
+	m.transport_epoch = &i
+	m.addtransport_epoch = nil
+}
+
+// TransportEpoch returns the value of the "transport_epoch" field in the mutation.
+func (m *VoiceContinuationMutation) TransportEpoch() (r int64, exists bool) {
+	v := m.transport_epoch
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTransportEpoch returns the old "transport_epoch" field's value of the VoiceContinuation entity.
+// If the VoiceContinuation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceContinuationMutation) OldTransportEpoch(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTransportEpoch is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTransportEpoch requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTransportEpoch: %w", err)
+	}
+	return oldValue.TransportEpoch, nil
+}
+
+// AddTransportEpoch adds i to the "transport_epoch" field.
+func (m *VoiceContinuationMutation) AddTransportEpoch(i int64) {
+	if m.addtransport_epoch != nil {
+		*m.addtransport_epoch += i
+	} else {
+		m.addtransport_epoch = &i
+	}
+}
+
+// AddedTransportEpoch returns the value that was added to the "transport_epoch" field in this mutation.
+func (m *VoiceContinuationMutation) AddedTransportEpoch() (r int64, exists bool) {
+	v := m.addtransport_epoch
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetTransportEpoch resets all changes to the "transport_epoch" field.
+func (m *VoiceContinuationMutation) ResetTransportEpoch() {
+	m.transport_epoch = nil
+	m.addtransport_epoch = nil
+}
+
+// SetOwnerHubInstance sets the "owner_hub_instance" field.
+func (m *VoiceContinuationMutation) SetOwnerHubInstance(s string) {
+	m.owner_hub_instance = &s
+}
+
+// OwnerHubInstance returns the value of the "owner_hub_instance" field in the mutation.
+func (m *VoiceContinuationMutation) OwnerHubInstance() (r string, exists bool) {
+	v := m.owner_hub_instance
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOwnerHubInstance returns the old "owner_hub_instance" field's value of the VoiceContinuation entity.
+// If the VoiceContinuation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceContinuationMutation) OldOwnerHubInstance(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOwnerHubInstance is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOwnerHubInstance requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOwnerHubInstance: %w", err)
+	}
+	return oldValue.OwnerHubInstance, nil
+}
+
+// ClearOwnerHubInstance clears the value of the "owner_hub_instance" field.
+func (m *VoiceContinuationMutation) ClearOwnerHubInstance() {
+	m.owner_hub_instance = nil
+	m.clearedFields[voicecontinuation.FieldOwnerHubInstance] = struct{}{}
+}
+
+// OwnerHubInstanceCleared returns if the "owner_hub_instance" field was cleared in this mutation.
+func (m *VoiceContinuationMutation) OwnerHubInstanceCleared() bool {
+	_, ok := m.clearedFields[voicecontinuation.FieldOwnerHubInstance]
+	return ok
+}
+
+// ResetOwnerHubInstance resets all changes to the "owner_hub_instance" field.
+func (m *VoiceContinuationMutation) ResetOwnerHubInstance() {
+	m.owner_hub_instance = nil
+	delete(m.clearedFields, voicecontinuation.FieldOwnerHubInstance)
+}
+
+// SetActiveDeviceID sets the "active_device_id" field.
+func (m *VoiceContinuationMutation) SetActiveDeviceID(s string) {
+	m.active_device_id = &s
+}
+
+// ActiveDeviceID returns the value of the "active_device_id" field in the mutation.
+func (m *VoiceContinuationMutation) ActiveDeviceID() (r string, exists bool) {
+	v := m.active_device_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldActiveDeviceID returns the old "active_device_id" field's value of the VoiceContinuation entity.
+// If the VoiceContinuation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceContinuationMutation) OldActiveDeviceID(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldActiveDeviceID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldActiveDeviceID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldActiveDeviceID: %w", err)
+	}
+	return oldValue.ActiveDeviceID, nil
+}
+
+// ClearActiveDeviceID clears the value of the "active_device_id" field.
+func (m *VoiceContinuationMutation) ClearActiveDeviceID() {
+	m.active_device_id = nil
+	m.clearedFields[voicecontinuation.FieldActiveDeviceID] = struct{}{}
+}
+
+// ActiveDeviceIDCleared returns if the "active_device_id" field was cleared in this mutation.
+func (m *VoiceContinuationMutation) ActiveDeviceIDCleared() bool {
+	_, ok := m.clearedFields[voicecontinuation.FieldActiveDeviceID]
+	return ok
+}
+
+// ResetActiveDeviceID resets all changes to the "active_device_id" field.
+func (m *VoiceContinuationMutation) ResetActiveDeviceID() {
+	m.active_device_id = nil
+	delete(m.clearedFields, voicecontinuation.FieldActiveDeviceID)
+}
+
+// SetFocusedConversationID sets the "focused_conversation_id" field.
+func (m *VoiceContinuationMutation) SetFocusedConversationID(u uuid.UUID) {
+	m.focused_conversation_id = &u
+}
+
+// FocusedConversationID returns the value of the "focused_conversation_id" field in the mutation.
+func (m *VoiceContinuationMutation) FocusedConversationID() (r uuid.UUID, exists bool) {
+	v := m.focused_conversation_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFocusedConversationID returns the old "focused_conversation_id" field's value of the VoiceContinuation entity.
+// If the VoiceContinuation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceContinuationMutation) OldFocusedConversationID(ctx context.Context) (v *uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFocusedConversationID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFocusedConversationID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFocusedConversationID: %w", err)
+	}
+	return oldValue.FocusedConversationID, nil
+}
+
+// ClearFocusedConversationID clears the value of the "focused_conversation_id" field.
+func (m *VoiceContinuationMutation) ClearFocusedConversationID() {
+	m.focused_conversation_id = nil
+	m.clearedFields[voicecontinuation.FieldFocusedConversationID] = struct{}{}
+}
+
+// FocusedConversationIDCleared returns if the "focused_conversation_id" field was cleared in this mutation.
+func (m *VoiceContinuationMutation) FocusedConversationIDCleared() bool {
+	_, ok := m.clearedFields[voicecontinuation.FieldFocusedConversationID]
+	return ok
+}
+
+// ResetFocusedConversationID resets all changes to the "focused_conversation_id" field.
+func (m *VoiceContinuationMutation) ResetFocusedConversationID() {
+	m.focused_conversation_id = nil
+	delete(m.clearedFields, voicecontinuation.FieldFocusedConversationID)
+}
+
+// SetFocusedProjectID sets the "focused_project_id" field.
+func (m *VoiceContinuationMutation) SetFocusedProjectID(u uuid.UUID) {
+	m.focused_project_id = &u
+}
+
+// FocusedProjectID returns the value of the "focused_project_id" field in the mutation.
+func (m *VoiceContinuationMutation) FocusedProjectID() (r uuid.UUID, exists bool) {
+	v := m.focused_project_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFocusedProjectID returns the old "focused_project_id" field's value of the VoiceContinuation entity.
+// If the VoiceContinuation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceContinuationMutation) OldFocusedProjectID(ctx context.Context) (v *uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFocusedProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFocusedProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFocusedProjectID: %w", err)
+	}
+	return oldValue.FocusedProjectID, nil
+}
+
+// ClearFocusedProjectID clears the value of the "focused_project_id" field.
+func (m *VoiceContinuationMutation) ClearFocusedProjectID() {
+	m.focused_project_id = nil
+	m.clearedFields[voicecontinuation.FieldFocusedProjectID] = struct{}{}
+}
+
+// FocusedProjectIDCleared returns if the "focused_project_id" field was cleared in this mutation.
+func (m *VoiceContinuationMutation) FocusedProjectIDCleared() bool {
+	_, ok := m.clearedFields[voicecontinuation.FieldFocusedProjectID]
+	return ok
+}
+
+// ResetFocusedProjectID resets all changes to the "focused_project_id" field.
+func (m *VoiceContinuationMutation) ResetFocusedProjectID() {
+	m.focused_project_id = nil
+	delete(m.clearedFields, voicecontinuation.FieldFocusedProjectID)
+}
+
+// SetRevision sets the "revision" field.
+func (m *VoiceContinuationMutation) SetRevision(i int64) {
+	m.revision = &i
+	m.addrevision = nil
+}
+
+// Revision returns the value of the "revision" field in the mutation.
+func (m *VoiceContinuationMutation) Revision() (r int64, exists bool) {
+	v := m.revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRevision returns the old "revision" field's value of the VoiceContinuation entity.
+// If the VoiceContinuation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceContinuationMutation) OldRevision(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRevision is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRevision requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRevision: %w", err)
+	}
+	return oldValue.Revision, nil
+}
+
+// AddRevision adds i to the "revision" field.
+func (m *VoiceContinuationMutation) AddRevision(i int64) {
+	if m.addrevision != nil {
+		*m.addrevision += i
+	} else {
+		m.addrevision = &i
+	}
+}
+
+// AddedRevision returns the value that was added to the "revision" field in this mutation.
+func (m *VoiceContinuationMutation) AddedRevision() (r int64, exists bool) {
+	v := m.addrevision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetRevision resets all changes to the "revision" field.
+func (m *VoiceContinuationMutation) ResetRevision() {
+	m.revision = nil
+	m.addrevision = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *VoiceContinuationMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *VoiceContinuationMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the VoiceContinuation entity.
+// If the VoiceContinuation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceContinuationMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *VoiceContinuationMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *VoiceContinuationMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *VoiceContinuationMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the VoiceContinuation entity.
+// If the VoiceContinuation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceContinuationMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *VoiceContinuationMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// SetExpiresAt sets the "expires_at" field.
+func (m *VoiceContinuationMutation) SetExpiresAt(t time.Time) {
+	m.expires_at = &t
+}
+
+// ExpiresAt returns the value of the "expires_at" field in the mutation.
+func (m *VoiceContinuationMutation) ExpiresAt() (r time.Time, exists bool) {
+	v := m.expires_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldExpiresAt returns the old "expires_at" field's value of the VoiceContinuation entity.
+// If the VoiceContinuation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceContinuationMutation) OldExpiresAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldExpiresAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldExpiresAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExpiresAt: %w", err)
+	}
+	return oldValue.ExpiresAt, nil
+}
+
+// ResetExpiresAt resets all changes to the "expires_at" field.
+func (m *VoiceContinuationMutation) ResetExpiresAt() {
+	m.expires_at = nil
+}
+
+// Where appends a list predicates to the VoiceContinuationMutation builder.
+func (m *VoiceContinuationMutation) Where(ps ...predicate.VoiceContinuation) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the VoiceContinuationMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *VoiceContinuationMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.VoiceContinuation, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *VoiceContinuationMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *VoiceContinuationMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (VoiceContinuation).
+func (m *VoiceContinuationMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *VoiceContinuationMutation) Fields() []string {
+	fields := make([]string, 0, 11)
+	if m.owner_user_id != nil {
+		fields = append(fields, voicecontinuation.FieldOwnerUserID)
+	}
+	if m.continuation_token != nil {
+		fields = append(fields, voicecontinuation.FieldContinuationToken)
+	}
+	if m.transport_epoch != nil {
+		fields = append(fields, voicecontinuation.FieldTransportEpoch)
+	}
+	if m.owner_hub_instance != nil {
+		fields = append(fields, voicecontinuation.FieldOwnerHubInstance)
+	}
+	if m.active_device_id != nil {
+		fields = append(fields, voicecontinuation.FieldActiveDeviceID)
+	}
+	if m.focused_conversation_id != nil {
+		fields = append(fields, voicecontinuation.FieldFocusedConversationID)
+	}
+	if m.focused_project_id != nil {
+		fields = append(fields, voicecontinuation.FieldFocusedProjectID)
+	}
+	if m.revision != nil {
+		fields = append(fields, voicecontinuation.FieldRevision)
+	}
+	if m.created_at != nil {
+		fields = append(fields, voicecontinuation.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, voicecontinuation.FieldUpdatedAt)
+	}
+	if m.expires_at != nil {
+		fields = append(fields, voicecontinuation.FieldExpiresAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *VoiceContinuationMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case voicecontinuation.FieldOwnerUserID:
+		return m.OwnerUserID()
+	case voicecontinuation.FieldContinuationToken:
+		return m.ContinuationToken()
+	case voicecontinuation.FieldTransportEpoch:
+		return m.TransportEpoch()
+	case voicecontinuation.FieldOwnerHubInstance:
+		return m.OwnerHubInstance()
+	case voicecontinuation.FieldActiveDeviceID:
+		return m.ActiveDeviceID()
+	case voicecontinuation.FieldFocusedConversationID:
+		return m.FocusedConversationID()
+	case voicecontinuation.FieldFocusedProjectID:
+		return m.FocusedProjectID()
+	case voicecontinuation.FieldRevision:
+		return m.Revision()
+	case voicecontinuation.FieldCreatedAt:
+		return m.CreatedAt()
+	case voicecontinuation.FieldUpdatedAt:
+		return m.UpdatedAt()
+	case voicecontinuation.FieldExpiresAt:
+		return m.ExpiresAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *VoiceContinuationMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case voicecontinuation.FieldOwnerUserID:
+		return m.OldOwnerUserID(ctx)
+	case voicecontinuation.FieldContinuationToken:
+		return m.OldContinuationToken(ctx)
+	case voicecontinuation.FieldTransportEpoch:
+		return m.OldTransportEpoch(ctx)
+	case voicecontinuation.FieldOwnerHubInstance:
+		return m.OldOwnerHubInstance(ctx)
+	case voicecontinuation.FieldActiveDeviceID:
+		return m.OldActiveDeviceID(ctx)
+	case voicecontinuation.FieldFocusedConversationID:
+		return m.OldFocusedConversationID(ctx)
+	case voicecontinuation.FieldFocusedProjectID:
+		return m.OldFocusedProjectID(ctx)
+	case voicecontinuation.FieldRevision:
+		return m.OldRevision(ctx)
+	case voicecontinuation.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case voicecontinuation.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	case voicecontinuation.FieldExpiresAt:
+		return m.OldExpiresAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown VoiceContinuation field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *VoiceContinuationMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case voicecontinuation.FieldOwnerUserID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOwnerUserID(v)
+		return nil
+	case voicecontinuation.FieldContinuationToken:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetContinuationToken(v)
+		return nil
+	case voicecontinuation.FieldTransportEpoch:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTransportEpoch(v)
+		return nil
+	case voicecontinuation.FieldOwnerHubInstance:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOwnerHubInstance(v)
+		return nil
+	case voicecontinuation.FieldActiveDeviceID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetActiveDeviceID(v)
+		return nil
+	case voicecontinuation.FieldFocusedConversationID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFocusedConversationID(v)
+		return nil
+	case voicecontinuation.FieldFocusedProjectID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFocusedProjectID(v)
+		return nil
+	case voicecontinuation.FieldRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRevision(v)
+		return nil
+	case voicecontinuation.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case voicecontinuation.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	case voicecontinuation.FieldExpiresAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetExpiresAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown VoiceContinuation field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *VoiceContinuationMutation) AddedFields() []string {
+	var fields []string
+	if m.addtransport_epoch != nil {
+		fields = append(fields, voicecontinuation.FieldTransportEpoch)
+	}
+	if m.addrevision != nil {
+		fields = append(fields, voicecontinuation.FieldRevision)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *VoiceContinuationMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case voicecontinuation.FieldTransportEpoch:
+		return m.AddedTransportEpoch()
+	case voicecontinuation.FieldRevision:
+		return m.AddedRevision()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *VoiceContinuationMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case voicecontinuation.FieldTransportEpoch:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddTransportEpoch(v)
+		return nil
+	case voicecontinuation.FieldRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRevision(v)
+		return nil
+	}
+	return fmt.Errorf("unknown VoiceContinuation numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *VoiceContinuationMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(voicecontinuation.FieldOwnerHubInstance) {
+		fields = append(fields, voicecontinuation.FieldOwnerHubInstance)
+	}
+	if m.FieldCleared(voicecontinuation.FieldActiveDeviceID) {
+		fields = append(fields, voicecontinuation.FieldActiveDeviceID)
+	}
+	if m.FieldCleared(voicecontinuation.FieldFocusedConversationID) {
+		fields = append(fields, voicecontinuation.FieldFocusedConversationID)
+	}
+	if m.FieldCleared(voicecontinuation.FieldFocusedProjectID) {
+		fields = append(fields, voicecontinuation.FieldFocusedProjectID)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *VoiceContinuationMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *VoiceContinuationMutation) ClearField(name string) error {
+	switch name {
+	case voicecontinuation.FieldOwnerHubInstance:
+		m.ClearOwnerHubInstance()
+		return nil
+	case voicecontinuation.FieldActiveDeviceID:
+		m.ClearActiveDeviceID()
+		return nil
+	case voicecontinuation.FieldFocusedConversationID:
+		m.ClearFocusedConversationID()
+		return nil
+	case voicecontinuation.FieldFocusedProjectID:
+		m.ClearFocusedProjectID()
+		return nil
+	}
+	return fmt.Errorf("unknown VoiceContinuation nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *VoiceContinuationMutation) ResetField(name string) error {
+	switch name {
+	case voicecontinuation.FieldOwnerUserID:
+		m.ResetOwnerUserID()
+		return nil
+	case voicecontinuation.FieldContinuationToken:
+		m.ResetContinuationToken()
+		return nil
+	case voicecontinuation.FieldTransportEpoch:
+		m.ResetTransportEpoch()
+		return nil
+	case voicecontinuation.FieldOwnerHubInstance:
+		m.ResetOwnerHubInstance()
+		return nil
+	case voicecontinuation.FieldActiveDeviceID:
+		m.ResetActiveDeviceID()
+		return nil
+	case voicecontinuation.FieldFocusedConversationID:
+		m.ResetFocusedConversationID()
+		return nil
+	case voicecontinuation.FieldFocusedProjectID:
+		m.ResetFocusedProjectID()
+		return nil
+	case voicecontinuation.FieldRevision:
+		m.ResetRevision()
+		return nil
+	case voicecontinuation.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case voicecontinuation.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	case voicecontinuation.FieldExpiresAt:
+		m.ResetExpiresAt()
+		return nil
+	}
+	return fmt.Errorf("unknown VoiceContinuation field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *VoiceContinuationMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *VoiceContinuationMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *VoiceContinuationMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *VoiceContinuationMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *VoiceContinuationMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *VoiceContinuationMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *VoiceContinuationMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown VoiceContinuation unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *VoiceContinuationMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown VoiceContinuation edge %s", name)
+}
+
+// VoicePlaybackAttemptMutation represents an operation that mutates the VoicePlaybackAttempt nodes in the graph.
+type VoicePlaybackAttemptMutation struct {
+	config
+	op                  Op
+	typ                 string
+	id                  *uuid.UUID
+	owner_user_id       *uuid.UUID
+	item_kind           *voiceplaybackattempt.ItemKind
+	item_id             *uuid.UUID
+	reply_id            *uuid.UUID
+	message_id          *uuid.UUID
+	lease_generation    *int64
+	addlease_generation *int64
+	device_id           *string
+	state               *voiceplaybackattempt.State
+	started_at          *time.Time
+	ended_at            *time.Time
+	clearedFields       map[string]struct{}
+	done                bool
+	oldValue            func(context.Context) (*VoicePlaybackAttempt, error)
+	predicates          []predicate.VoicePlaybackAttempt
+}
+
+var _ ent.Mutation = (*VoicePlaybackAttemptMutation)(nil)
+
+// voiceplaybackattemptOption allows management of the mutation configuration using functional options.
+type voiceplaybackattemptOption func(*VoicePlaybackAttemptMutation)
+
+// newVoicePlaybackAttemptMutation creates new mutation for the VoicePlaybackAttempt entity.
+func newVoicePlaybackAttemptMutation(c config, op Op, opts ...voiceplaybackattemptOption) *VoicePlaybackAttemptMutation {
+	m := &VoicePlaybackAttemptMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeVoicePlaybackAttempt,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withVoicePlaybackAttemptID sets the ID field of the mutation.
+func withVoicePlaybackAttemptID(id uuid.UUID) voiceplaybackattemptOption {
+	return func(m *VoicePlaybackAttemptMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *VoicePlaybackAttempt
+		)
+		m.oldValue = func(ctx context.Context) (*VoicePlaybackAttempt, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().VoicePlaybackAttempt.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withVoicePlaybackAttempt sets the old VoicePlaybackAttempt of the mutation.
+func withVoicePlaybackAttempt(node *VoicePlaybackAttempt) voiceplaybackattemptOption {
+	return func(m *VoicePlaybackAttemptMutation) {
+		m.oldValue = func(context.Context) (*VoicePlaybackAttempt, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m VoicePlaybackAttemptMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m VoicePlaybackAttemptMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of VoicePlaybackAttempt entities.
+func (m *VoicePlaybackAttemptMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *VoicePlaybackAttemptMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *VoicePlaybackAttemptMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().VoicePlaybackAttempt.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetOwnerUserID sets the "owner_user_id" field.
+func (m *VoicePlaybackAttemptMutation) SetOwnerUserID(u uuid.UUID) {
+	m.owner_user_id = &u
+}
+
+// OwnerUserID returns the value of the "owner_user_id" field in the mutation.
+func (m *VoicePlaybackAttemptMutation) OwnerUserID() (r uuid.UUID, exists bool) {
+	v := m.owner_user_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOwnerUserID returns the old "owner_user_id" field's value of the VoicePlaybackAttempt entity.
+// If the VoicePlaybackAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoicePlaybackAttemptMutation) OldOwnerUserID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOwnerUserID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOwnerUserID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOwnerUserID: %w", err)
+	}
+	return oldValue.OwnerUserID, nil
+}
+
+// ResetOwnerUserID resets all changes to the "owner_user_id" field.
+func (m *VoicePlaybackAttemptMutation) ResetOwnerUserID() {
+	m.owner_user_id = nil
+}
+
+// SetItemKind sets the "item_kind" field.
+func (m *VoicePlaybackAttemptMutation) SetItemKind(vk voiceplaybackattempt.ItemKind) {
+	m.item_kind = &vk
+}
+
+// ItemKind returns the value of the "item_kind" field in the mutation.
+func (m *VoicePlaybackAttemptMutation) ItemKind() (r voiceplaybackattempt.ItemKind, exists bool) {
+	v := m.item_kind
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldItemKind returns the old "item_kind" field's value of the VoicePlaybackAttempt entity.
+// If the VoicePlaybackAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoicePlaybackAttemptMutation) OldItemKind(ctx context.Context) (v voiceplaybackattempt.ItemKind, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldItemKind is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldItemKind requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldItemKind: %w", err)
+	}
+	return oldValue.ItemKind, nil
+}
+
+// ResetItemKind resets all changes to the "item_kind" field.
+func (m *VoicePlaybackAttemptMutation) ResetItemKind() {
+	m.item_kind = nil
+}
+
+// SetItemID sets the "item_id" field.
+func (m *VoicePlaybackAttemptMutation) SetItemID(u uuid.UUID) {
+	m.item_id = &u
+}
+
+// ItemID returns the value of the "item_id" field in the mutation.
+func (m *VoicePlaybackAttemptMutation) ItemID() (r uuid.UUID, exists bool) {
+	v := m.item_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldItemID returns the old "item_id" field's value of the VoicePlaybackAttempt entity.
+// If the VoicePlaybackAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoicePlaybackAttemptMutation) OldItemID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldItemID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldItemID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldItemID: %w", err)
+	}
+	return oldValue.ItemID, nil
+}
+
+// ResetItemID resets all changes to the "item_id" field.
+func (m *VoicePlaybackAttemptMutation) ResetItemID() {
+	m.item_id = nil
+}
+
+// SetReplyID sets the "reply_id" field.
+func (m *VoicePlaybackAttemptMutation) SetReplyID(u uuid.UUID) {
+	m.reply_id = &u
+}
+
+// ReplyID returns the value of the "reply_id" field in the mutation.
+func (m *VoicePlaybackAttemptMutation) ReplyID() (r uuid.UUID, exists bool) {
+	v := m.reply_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldReplyID returns the old "reply_id" field's value of the VoicePlaybackAttempt entity.
+// If the VoicePlaybackAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoicePlaybackAttemptMutation) OldReplyID(ctx context.Context) (v *uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldReplyID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldReplyID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldReplyID: %w", err)
+	}
+	return oldValue.ReplyID, nil
+}
+
+// ClearReplyID clears the value of the "reply_id" field.
+func (m *VoicePlaybackAttemptMutation) ClearReplyID() {
+	m.reply_id = nil
+	m.clearedFields[voiceplaybackattempt.FieldReplyID] = struct{}{}
+}
+
+// ReplyIDCleared returns if the "reply_id" field was cleared in this mutation.
+func (m *VoicePlaybackAttemptMutation) ReplyIDCleared() bool {
+	_, ok := m.clearedFields[voiceplaybackattempt.FieldReplyID]
+	return ok
+}
+
+// ResetReplyID resets all changes to the "reply_id" field.
+func (m *VoicePlaybackAttemptMutation) ResetReplyID() {
+	m.reply_id = nil
+	delete(m.clearedFields, voiceplaybackattempt.FieldReplyID)
+}
+
+// SetMessageID sets the "message_id" field.
+func (m *VoicePlaybackAttemptMutation) SetMessageID(u uuid.UUID) {
+	m.message_id = &u
+}
+
+// MessageID returns the value of the "message_id" field in the mutation.
+func (m *VoicePlaybackAttemptMutation) MessageID() (r uuid.UUID, exists bool) {
+	v := m.message_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMessageID returns the old "message_id" field's value of the VoicePlaybackAttempt entity.
+// If the VoicePlaybackAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoicePlaybackAttemptMutation) OldMessageID(ctx context.Context) (v *uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMessageID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMessageID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMessageID: %w", err)
+	}
+	return oldValue.MessageID, nil
+}
+
+// ClearMessageID clears the value of the "message_id" field.
+func (m *VoicePlaybackAttemptMutation) ClearMessageID() {
+	m.message_id = nil
+	m.clearedFields[voiceplaybackattempt.FieldMessageID] = struct{}{}
+}
+
+// MessageIDCleared returns if the "message_id" field was cleared in this mutation.
+func (m *VoicePlaybackAttemptMutation) MessageIDCleared() bool {
+	_, ok := m.clearedFields[voiceplaybackattempt.FieldMessageID]
+	return ok
+}
+
+// ResetMessageID resets all changes to the "message_id" field.
+func (m *VoicePlaybackAttemptMutation) ResetMessageID() {
+	m.message_id = nil
+	delete(m.clearedFields, voiceplaybackattempt.FieldMessageID)
+}
+
+// SetLeaseGeneration sets the "lease_generation" field.
+func (m *VoicePlaybackAttemptMutation) SetLeaseGeneration(i int64) {
+	m.lease_generation = &i
+	m.addlease_generation = nil
+}
+
+// LeaseGeneration returns the value of the "lease_generation" field in the mutation.
+func (m *VoicePlaybackAttemptMutation) LeaseGeneration() (r int64, exists bool) {
+	v := m.lease_generation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLeaseGeneration returns the old "lease_generation" field's value of the VoicePlaybackAttempt entity.
+// If the VoicePlaybackAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoicePlaybackAttemptMutation) OldLeaseGeneration(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLeaseGeneration is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLeaseGeneration requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLeaseGeneration: %w", err)
+	}
+	return oldValue.LeaseGeneration, nil
+}
+
+// AddLeaseGeneration adds i to the "lease_generation" field.
+func (m *VoicePlaybackAttemptMutation) AddLeaseGeneration(i int64) {
+	if m.addlease_generation != nil {
+		*m.addlease_generation += i
+	} else {
+		m.addlease_generation = &i
+	}
+}
+
+// AddedLeaseGeneration returns the value that was added to the "lease_generation" field in this mutation.
+func (m *VoicePlaybackAttemptMutation) AddedLeaseGeneration() (r int64, exists bool) {
+	v := m.addlease_generation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetLeaseGeneration resets all changes to the "lease_generation" field.
+func (m *VoicePlaybackAttemptMutation) ResetLeaseGeneration() {
+	m.lease_generation = nil
+	m.addlease_generation = nil
+}
+
+// SetDeviceID sets the "device_id" field.
+func (m *VoicePlaybackAttemptMutation) SetDeviceID(s string) {
+	m.device_id = &s
+}
+
+// DeviceID returns the value of the "device_id" field in the mutation.
+func (m *VoicePlaybackAttemptMutation) DeviceID() (r string, exists bool) {
+	v := m.device_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDeviceID returns the old "device_id" field's value of the VoicePlaybackAttempt entity.
+// If the VoicePlaybackAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoicePlaybackAttemptMutation) OldDeviceID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDeviceID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDeviceID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDeviceID: %w", err)
+	}
+	return oldValue.DeviceID, nil
+}
+
+// ResetDeviceID resets all changes to the "device_id" field.
+func (m *VoicePlaybackAttemptMutation) ResetDeviceID() {
+	m.device_id = nil
+}
+
+// SetState sets the "state" field.
+func (m *VoicePlaybackAttemptMutation) SetState(v voiceplaybackattempt.State) {
+	m.state = &v
+}
+
+// State returns the value of the "state" field in the mutation.
+func (m *VoicePlaybackAttemptMutation) State() (r voiceplaybackattempt.State, exists bool) {
+	v := m.state
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldState returns the old "state" field's value of the VoicePlaybackAttempt entity.
+// If the VoicePlaybackAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoicePlaybackAttemptMutation) OldState(ctx context.Context) (v voiceplaybackattempt.State, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldState is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldState requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldState: %w", err)
+	}
+	return oldValue.State, nil
+}
+
+// ResetState resets all changes to the "state" field.
+func (m *VoicePlaybackAttemptMutation) ResetState() {
+	m.state = nil
+}
+
+// SetStartedAt sets the "started_at" field.
+func (m *VoicePlaybackAttemptMutation) SetStartedAt(t time.Time) {
+	m.started_at = &t
+}
+
+// StartedAt returns the value of the "started_at" field in the mutation.
+func (m *VoicePlaybackAttemptMutation) StartedAt() (r time.Time, exists bool) {
+	v := m.started_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStartedAt returns the old "started_at" field's value of the VoicePlaybackAttempt entity.
+// If the VoicePlaybackAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoicePlaybackAttemptMutation) OldStartedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStartedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStartedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStartedAt: %w", err)
+	}
+	return oldValue.StartedAt, nil
+}
+
+// ResetStartedAt resets all changes to the "started_at" field.
+func (m *VoicePlaybackAttemptMutation) ResetStartedAt() {
+	m.started_at = nil
+}
+
+// SetEndedAt sets the "ended_at" field.
+func (m *VoicePlaybackAttemptMutation) SetEndedAt(t time.Time) {
+	m.ended_at = &t
+}
+
+// EndedAt returns the value of the "ended_at" field in the mutation.
+func (m *VoicePlaybackAttemptMutation) EndedAt() (r time.Time, exists bool) {
+	v := m.ended_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEndedAt returns the old "ended_at" field's value of the VoicePlaybackAttempt entity.
+// If the VoicePlaybackAttempt object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoicePlaybackAttemptMutation) OldEndedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEndedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEndedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEndedAt: %w", err)
+	}
+	return oldValue.EndedAt, nil
+}
+
+// ClearEndedAt clears the value of the "ended_at" field.
+func (m *VoicePlaybackAttemptMutation) ClearEndedAt() {
+	m.ended_at = nil
+	m.clearedFields[voiceplaybackattempt.FieldEndedAt] = struct{}{}
+}
+
+// EndedAtCleared returns if the "ended_at" field was cleared in this mutation.
+func (m *VoicePlaybackAttemptMutation) EndedAtCleared() bool {
+	_, ok := m.clearedFields[voiceplaybackattempt.FieldEndedAt]
+	return ok
+}
+
+// ResetEndedAt resets all changes to the "ended_at" field.
+func (m *VoicePlaybackAttemptMutation) ResetEndedAt() {
+	m.ended_at = nil
+	delete(m.clearedFields, voiceplaybackattempt.FieldEndedAt)
+}
+
+// Where appends a list predicates to the VoicePlaybackAttemptMutation builder.
+func (m *VoicePlaybackAttemptMutation) Where(ps ...predicate.VoicePlaybackAttempt) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the VoicePlaybackAttemptMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *VoicePlaybackAttemptMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.VoicePlaybackAttempt, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *VoicePlaybackAttemptMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *VoicePlaybackAttemptMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (VoicePlaybackAttempt).
+func (m *VoicePlaybackAttemptMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *VoicePlaybackAttemptMutation) Fields() []string {
+	fields := make([]string, 0, 10)
+	if m.owner_user_id != nil {
+		fields = append(fields, voiceplaybackattempt.FieldOwnerUserID)
+	}
+	if m.item_kind != nil {
+		fields = append(fields, voiceplaybackattempt.FieldItemKind)
+	}
+	if m.item_id != nil {
+		fields = append(fields, voiceplaybackattempt.FieldItemID)
+	}
+	if m.reply_id != nil {
+		fields = append(fields, voiceplaybackattempt.FieldReplyID)
+	}
+	if m.message_id != nil {
+		fields = append(fields, voiceplaybackattempt.FieldMessageID)
+	}
+	if m.lease_generation != nil {
+		fields = append(fields, voiceplaybackattempt.FieldLeaseGeneration)
+	}
+	if m.device_id != nil {
+		fields = append(fields, voiceplaybackattempt.FieldDeviceID)
+	}
+	if m.state != nil {
+		fields = append(fields, voiceplaybackattempt.FieldState)
+	}
+	if m.started_at != nil {
+		fields = append(fields, voiceplaybackattempt.FieldStartedAt)
+	}
+	if m.ended_at != nil {
+		fields = append(fields, voiceplaybackattempt.FieldEndedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *VoicePlaybackAttemptMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case voiceplaybackattempt.FieldOwnerUserID:
+		return m.OwnerUserID()
+	case voiceplaybackattempt.FieldItemKind:
+		return m.ItemKind()
+	case voiceplaybackattempt.FieldItemID:
+		return m.ItemID()
+	case voiceplaybackattempt.FieldReplyID:
+		return m.ReplyID()
+	case voiceplaybackattempt.FieldMessageID:
+		return m.MessageID()
+	case voiceplaybackattempt.FieldLeaseGeneration:
+		return m.LeaseGeneration()
+	case voiceplaybackattempt.FieldDeviceID:
+		return m.DeviceID()
+	case voiceplaybackattempt.FieldState:
+		return m.State()
+	case voiceplaybackattempt.FieldStartedAt:
+		return m.StartedAt()
+	case voiceplaybackattempt.FieldEndedAt:
+		return m.EndedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *VoicePlaybackAttemptMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case voiceplaybackattempt.FieldOwnerUserID:
+		return m.OldOwnerUserID(ctx)
+	case voiceplaybackattempt.FieldItemKind:
+		return m.OldItemKind(ctx)
+	case voiceplaybackattempt.FieldItemID:
+		return m.OldItemID(ctx)
+	case voiceplaybackattempt.FieldReplyID:
+		return m.OldReplyID(ctx)
+	case voiceplaybackattempt.FieldMessageID:
+		return m.OldMessageID(ctx)
+	case voiceplaybackattempt.FieldLeaseGeneration:
+		return m.OldLeaseGeneration(ctx)
+	case voiceplaybackattempt.FieldDeviceID:
+		return m.OldDeviceID(ctx)
+	case voiceplaybackattempt.FieldState:
+		return m.OldState(ctx)
+	case voiceplaybackattempt.FieldStartedAt:
+		return m.OldStartedAt(ctx)
+	case voiceplaybackattempt.FieldEndedAt:
+		return m.OldEndedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown VoicePlaybackAttempt field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *VoicePlaybackAttemptMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case voiceplaybackattempt.FieldOwnerUserID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOwnerUserID(v)
+		return nil
+	case voiceplaybackattempt.FieldItemKind:
+		v, ok := value.(voiceplaybackattempt.ItemKind)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetItemKind(v)
+		return nil
+	case voiceplaybackattempt.FieldItemID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetItemID(v)
+		return nil
+	case voiceplaybackattempt.FieldReplyID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetReplyID(v)
+		return nil
+	case voiceplaybackattempt.FieldMessageID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMessageID(v)
+		return nil
+	case voiceplaybackattempt.FieldLeaseGeneration:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLeaseGeneration(v)
+		return nil
+	case voiceplaybackattempt.FieldDeviceID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDeviceID(v)
+		return nil
+	case voiceplaybackattempt.FieldState:
+		v, ok := value.(voiceplaybackattempt.State)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetState(v)
+		return nil
+	case voiceplaybackattempt.FieldStartedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStartedAt(v)
+		return nil
+	case voiceplaybackattempt.FieldEndedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEndedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown VoicePlaybackAttempt field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *VoicePlaybackAttemptMutation) AddedFields() []string {
+	var fields []string
+	if m.addlease_generation != nil {
+		fields = append(fields, voiceplaybackattempt.FieldLeaseGeneration)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *VoicePlaybackAttemptMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case voiceplaybackattempt.FieldLeaseGeneration:
+		return m.AddedLeaseGeneration()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *VoicePlaybackAttemptMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case voiceplaybackattempt.FieldLeaseGeneration:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddLeaseGeneration(v)
+		return nil
+	}
+	return fmt.Errorf("unknown VoicePlaybackAttempt numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *VoicePlaybackAttemptMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(voiceplaybackattempt.FieldReplyID) {
+		fields = append(fields, voiceplaybackattempt.FieldReplyID)
+	}
+	if m.FieldCleared(voiceplaybackattempt.FieldMessageID) {
+		fields = append(fields, voiceplaybackattempt.FieldMessageID)
+	}
+	if m.FieldCleared(voiceplaybackattempt.FieldEndedAt) {
+		fields = append(fields, voiceplaybackattempt.FieldEndedAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *VoicePlaybackAttemptMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *VoicePlaybackAttemptMutation) ClearField(name string) error {
+	switch name {
+	case voiceplaybackattempt.FieldReplyID:
+		m.ClearReplyID()
+		return nil
+	case voiceplaybackattempt.FieldMessageID:
+		m.ClearMessageID()
+		return nil
+	case voiceplaybackattempt.FieldEndedAt:
+		m.ClearEndedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown VoicePlaybackAttempt nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *VoicePlaybackAttemptMutation) ResetField(name string) error {
+	switch name {
+	case voiceplaybackattempt.FieldOwnerUserID:
+		m.ResetOwnerUserID()
+		return nil
+	case voiceplaybackattempt.FieldItemKind:
+		m.ResetItemKind()
+		return nil
+	case voiceplaybackattempt.FieldItemID:
+		m.ResetItemID()
+		return nil
+	case voiceplaybackattempt.FieldReplyID:
+		m.ResetReplyID()
+		return nil
+	case voiceplaybackattempt.FieldMessageID:
+		m.ResetMessageID()
+		return nil
+	case voiceplaybackattempt.FieldLeaseGeneration:
+		m.ResetLeaseGeneration()
+		return nil
+	case voiceplaybackattempt.FieldDeviceID:
+		m.ResetDeviceID()
+		return nil
+	case voiceplaybackattempt.FieldState:
+		m.ResetState()
+		return nil
+	case voiceplaybackattempt.FieldStartedAt:
+		m.ResetStartedAt()
+		return nil
+	case voiceplaybackattempt.FieldEndedAt:
+		m.ResetEndedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown VoicePlaybackAttempt field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *VoicePlaybackAttemptMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *VoicePlaybackAttemptMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *VoicePlaybackAttemptMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *VoicePlaybackAttemptMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *VoicePlaybackAttemptMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *VoicePlaybackAttemptMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *VoicePlaybackAttemptMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown VoicePlaybackAttempt unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *VoicePlaybackAttemptMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown VoicePlaybackAttempt edge %s", name)
+}
+
+// VoicePlaybackLeaseMutation represents an operation that mutates the VoicePlaybackLease nodes in the graph.
+type VoicePlaybackLeaseMutation struct {
+	config
+	op               Op
+	typ              string
+	id               *uuid.UUID
+	device_id        *string
+	continuation_id  *uuid.UUID
+	hub_instance_id  *string
+	generation       *int64
+	addgeneration    *int64
+	acquired_at      *time.Time
+	renewed_at       *time.Time
+	expires_at       *time.Time
+	expires_at_ms    *int64
+	addexpires_at_ms *int64
+	clearedFields    map[string]struct{}
+	done             bool
+	oldValue         func(context.Context) (*VoicePlaybackLease, error)
+	predicates       []predicate.VoicePlaybackLease
+}
+
+var _ ent.Mutation = (*VoicePlaybackLeaseMutation)(nil)
+
+// voiceplaybackleaseOption allows management of the mutation configuration using functional options.
+type voiceplaybackleaseOption func(*VoicePlaybackLeaseMutation)
+
+// newVoicePlaybackLeaseMutation creates new mutation for the VoicePlaybackLease entity.
+func newVoicePlaybackLeaseMutation(c config, op Op, opts ...voiceplaybackleaseOption) *VoicePlaybackLeaseMutation {
+	m := &VoicePlaybackLeaseMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeVoicePlaybackLease,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withVoicePlaybackLeaseID sets the ID field of the mutation.
+func withVoicePlaybackLeaseID(id uuid.UUID) voiceplaybackleaseOption {
+	return func(m *VoicePlaybackLeaseMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *VoicePlaybackLease
+		)
+		m.oldValue = func(ctx context.Context) (*VoicePlaybackLease, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().VoicePlaybackLease.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withVoicePlaybackLease sets the old VoicePlaybackLease of the mutation.
+func withVoicePlaybackLease(node *VoicePlaybackLease) voiceplaybackleaseOption {
+	return func(m *VoicePlaybackLeaseMutation) {
+		m.oldValue = func(context.Context) (*VoicePlaybackLease, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m VoicePlaybackLeaseMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m VoicePlaybackLeaseMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of VoicePlaybackLease entities.
+func (m *VoicePlaybackLeaseMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *VoicePlaybackLeaseMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *VoicePlaybackLeaseMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().VoicePlaybackLease.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetDeviceID sets the "device_id" field.
+func (m *VoicePlaybackLeaseMutation) SetDeviceID(s string) {
+	m.device_id = &s
+}
+
+// DeviceID returns the value of the "device_id" field in the mutation.
+func (m *VoicePlaybackLeaseMutation) DeviceID() (r string, exists bool) {
+	v := m.device_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDeviceID returns the old "device_id" field's value of the VoicePlaybackLease entity.
+// If the VoicePlaybackLease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoicePlaybackLeaseMutation) OldDeviceID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDeviceID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDeviceID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDeviceID: %w", err)
+	}
+	return oldValue.DeviceID, nil
+}
+
+// ResetDeviceID resets all changes to the "device_id" field.
+func (m *VoicePlaybackLeaseMutation) ResetDeviceID() {
+	m.device_id = nil
+}
+
+// SetContinuationID sets the "continuation_id" field.
+func (m *VoicePlaybackLeaseMutation) SetContinuationID(u uuid.UUID) {
+	m.continuation_id = &u
+}
+
+// ContinuationID returns the value of the "continuation_id" field in the mutation.
+func (m *VoicePlaybackLeaseMutation) ContinuationID() (r uuid.UUID, exists bool) {
+	v := m.continuation_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldContinuationID returns the old "continuation_id" field's value of the VoicePlaybackLease entity.
+// If the VoicePlaybackLease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoicePlaybackLeaseMutation) OldContinuationID(ctx context.Context) (v *uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldContinuationID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldContinuationID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldContinuationID: %w", err)
+	}
+	return oldValue.ContinuationID, nil
+}
+
+// ClearContinuationID clears the value of the "continuation_id" field.
+func (m *VoicePlaybackLeaseMutation) ClearContinuationID() {
+	m.continuation_id = nil
+	m.clearedFields[voiceplaybacklease.FieldContinuationID] = struct{}{}
+}
+
+// ContinuationIDCleared returns if the "continuation_id" field was cleared in this mutation.
+func (m *VoicePlaybackLeaseMutation) ContinuationIDCleared() bool {
+	_, ok := m.clearedFields[voiceplaybacklease.FieldContinuationID]
+	return ok
+}
+
+// ResetContinuationID resets all changes to the "continuation_id" field.
+func (m *VoicePlaybackLeaseMutation) ResetContinuationID() {
+	m.continuation_id = nil
+	delete(m.clearedFields, voiceplaybacklease.FieldContinuationID)
+}
+
+// SetHubInstanceID sets the "hub_instance_id" field.
+func (m *VoicePlaybackLeaseMutation) SetHubInstanceID(s string) {
+	m.hub_instance_id = &s
+}
+
+// HubInstanceID returns the value of the "hub_instance_id" field in the mutation.
+func (m *VoicePlaybackLeaseMutation) HubInstanceID() (r string, exists bool) {
+	v := m.hub_instance_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldHubInstanceID returns the old "hub_instance_id" field's value of the VoicePlaybackLease entity.
+// If the VoicePlaybackLease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoicePlaybackLeaseMutation) OldHubInstanceID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldHubInstanceID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldHubInstanceID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldHubInstanceID: %w", err)
+	}
+	return oldValue.HubInstanceID, nil
+}
+
+// ResetHubInstanceID resets all changes to the "hub_instance_id" field.
+func (m *VoicePlaybackLeaseMutation) ResetHubInstanceID() {
+	m.hub_instance_id = nil
+}
+
+// SetGeneration sets the "generation" field.
+func (m *VoicePlaybackLeaseMutation) SetGeneration(i int64) {
+	m.generation = &i
+	m.addgeneration = nil
+}
+
+// Generation returns the value of the "generation" field in the mutation.
+func (m *VoicePlaybackLeaseMutation) Generation() (r int64, exists bool) {
+	v := m.generation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGeneration returns the old "generation" field's value of the VoicePlaybackLease entity.
+// If the VoicePlaybackLease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoicePlaybackLeaseMutation) OldGeneration(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGeneration is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGeneration requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGeneration: %w", err)
+	}
+	return oldValue.Generation, nil
+}
+
+// AddGeneration adds i to the "generation" field.
+func (m *VoicePlaybackLeaseMutation) AddGeneration(i int64) {
+	if m.addgeneration != nil {
+		*m.addgeneration += i
+	} else {
+		m.addgeneration = &i
+	}
+}
+
+// AddedGeneration returns the value that was added to the "generation" field in this mutation.
+func (m *VoicePlaybackLeaseMutation) AddedGeneration() (r int64, exists bool) {
+	v := m.addgeneration
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetGeneration resets all changes to the "generation" field.
+func (m *VoicePlaybackLeaseMutation) ResetGeneration() {
+	m.generation = nil
+	m.addgeneration = nil
+}
+
+// SetAcquiredAt sets the "acquired_at" field.
+func (m *VoicePlaybackLeaseMutation) SetAcquiredAt(t time.Time) {
+	m.acquired_at = &t
+}
+
+// AcquiredAt returns the value of the "acquired_at" field in the mutation.
+func (m *VoicePlaybackLeaseMutation) AcquiredAt() (r time.Time, exists bool) {
+	v := m.acquired_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAcquiredAt returns the old "acquired_at" field's value of the VoicePlaybackLease entity.
+// If the VoicePlaybackLease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoicePlaybackLeaseMutation) OldAcquiredAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAcquiredAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAcquiredAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAcquiredAt: %w", err)
+	}
+	return oldValue.AcquiredAt, nil
+}
+
+// ResetAcquiredAt resets all changes to the "acquired_at" field.
+func (m *VoicePlaybackLeaseMutation) ResetAcquiredAt() {
+	m.acquired_at = nil
+}
+
+// SetRenewedAt sets the "renewed_at" field.
+func (m *VoicePlaybackLeaseMutation) SetRenewedAt(t time.Time) {
+	m.renewed_at = &t
+}
+
+// RenewedAt returns the value of the "renewed_at" field in the mutation.
+func (m *VoicePlaybackLeaseMutation) RenewedAt() (r time.Time, exists bool) {
+	v := m.renewed_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRenewedAt returns the old "renewed_at" field's value of the VoicePlaybackLease entity.
+// If the VoicePlaybackLease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoicePlaybackLeaseMutation) OldRenewedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRenewedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRenewedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRenewedAt: %w", err)
+	}
+	return oldValue.RenewedAt, nil
+}
+
+// ResetRenewedAt resets all changes to the "renewed_at" field.
+func (m *VoicePlaybackLeaseMutation) ResetRenewedAt() {
+	m.renewed_at = nil
+}
+
+// SetExpiresAt sets the "expires_at" field.
+func (m *VoicePlaybackLeaseMutation) SetExpiresAt(t time.Time) {
+	m.expires_at = &t
+}
+
+// ExpiresAt returns the value of the "expires_at" field in the mutation.
+func (m *VoicePlaybackLeaseMutation) ExpiresAt() (r time.Time, exists bool) {
+	v := m.expires_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldExpiresAt returns the old "expires_at" field's value of the VoicePlaybackLease entity.
+// If the VoicePlaybackLease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoicePlaybackLeaseMutation) OldExpiresAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldExpiresAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldExpiresAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExpiresAt: %w", err)
+	}
+	return oldValue.ExpiresAt, nil
+}
+
+// ResetExpiresAt resets all changes to the "expires_at" field.
+func (m *VoicePlaybackLeaseMutation) ResetExpiresAt() {
+	m.expires_at = nil
+}
+
+// SetExpiresAtMs sets the "expires_at_ms" field.
+func (m *VoicePlaybackLeaseMutation) SetExpiresAtMs(i int64) {
+	m.expires_at_ms = &i
+	m.addexpires_at_ms = nil
+}
+
+// ExpiresAtMs returns the value of the "expires_at_ms" field in the mutation.
+func (m *VoicePlaybackLeaseMutation) ExpiresAtMs() (r int64, exists bool) {
+	v := m.expires_at_ms
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldExpiresAtMs returns the old "expires_at_ms" field's value of the VoicePlaybackLease entity.
+// If the VoicePlaybackLease object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoicePlaybackLeaseMutation) OldExpiresAtMs(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldExpiresAtMs is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldExpiresAtMs requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldExpiresAtMs: %w", err)
+	}
+	return oldValue.ExpiresAtMs, nil
+}
+
+// AddExpiresAtMs adds i to the "expires_at_ms" field.
+func (m *VoicePlaybackLeaseMutation) AddExpiresAtMs(i int64) {
+	if m.addexpires_at_ms != nil {
+		*m.addexpires_at_ms += i
+	} else {
+		m.addexpires_at_ms = &i
+	}
+}
+
+// AddedExpiresAtMs returns the value that was added to the "expires_at_ms" field in this mutation.
+func (m *VoicePlaybackLeaseMutation) AddedExpiresAtMs() (r int64, exists bool) {
+	v := m.addexpires_at_ms
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetExpiresAtMs resets all changes to the "expires_at_ms" field.
+func (m *VoicePlaybackLeaseMutation) ResetExpiresAtMs() {
+	m.expires_at_ms = nil
+	m.addexpires_at_ms = nil
+}
+
+// Where appends a list predicates to the VoicePlaybackLeaseMutation builder.
+func (m *VoicePlaybackLeaseMutation) Where(ps ...predicate.VoicePlaybackLease) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the VoicePlaybackLeaseMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *VoicePlaybackLeaseMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.VoicePlaybackLease, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *VoicePlaybackLeaseMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *VoicePlaybackLeaseMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (VoicePlaybackLease).
+func (m *VoicePlaybackLeaseMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *VoicePlaybackLeaseMutation) Fields() []string {
+	fields := make([]string, 0, 8)
+	if m.device_id != nil {
+		fields = append(fields, voiceplaybacklease.FieldDeviceID)
+	}
+	if m.continuation_id != nil {
+		fields = append(fields, voiceplaybacklease.FieldContinuationID)
+	}
+	if m.hub_instance_id != nil {
+		fields = append(fields, voiceplaybacklease.FieldHubInstanceID)
+	}
+	if m.generation != nil {
+		fields = append(fields, voiceplaybacklease.FieldGeneration)
+	}
+	if m.acquired_at != nil {
+		fields = append(fields, voiceplaybacklease.FieldAcquiredAt)
+	}
+	if m.renewed_at != nil {
+		fields = append(fields, voiceplaybacklease.FieldRenewedAt)
+	}
+	if m.expires_at != nil {
+		fields = append(fields, voiceplaybacklease.FieldExpiresAt)
+	}
+	if m.expires_at_ms != nil {
+		fields = append(fields, voiceplaybacklease.FieldExpiresAtMs)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *VoicePlaybackLeaseMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case voiceplaybacklease.FieldDeviceID:
+		return m.DeviceID()
+	case voiceplaybacklease.FieldContinuationID:
+		return m.ContinuationID()
+	case voiceplaybacklease.FieldHubInstanceID:
+		return m.HubInstanceID()
+	case voiceplaybacklease.FieldGeneration:
+		return m.Generation()
+	case voiceplaybacklease.FieldAcquiredAt:
+		return m.AcquiredAt()
+	case voiceplaybacklease.FieldRenewedAt:
+		return m.RenewedAt()
+	case voiceplaybacklease.FieldExpiresAt:
+		return m.ExpiresAt()
+	case voiceplaybacklease.FieldExpiresAtMs:
+		return m.ExpiresAtMs()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *VoicePlaybackLeaseMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case voiceplaybacklease.FieldDeviceID:
+		return m.OldDeviceID(ctx)
+	case voiceplaybacklease.FieldContinuationID:
+		return m.OldContinuationID(ctx)
+	case voiceplaybacklease.FieldHubInstanceID:
+		return m.OldHubInstanceID(ctx)
+	case voiceplaybacklease.FieldGeneration:
+		return m.OldGeneration(ctx)
+	case voiceplaybacklease.FieldAcquiredAt:
+		return m.OldAcquiredAt(ctx)
+	case voiceplaybacklease.FieldRenewedAt:
+		return m.OldRenewedAt(ctx)
+	case voiceplaybacklease.FieldExpiresAt:
+		return m.OldExpiresAt(ctx)
+	case voiceplaybacklease.FieldExpiresAtMs:
+		return m.OldExpiresAtMs(ctx)
+	}
+	return nil, fmt.Errorf("unknown VoicePlaybackLease field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *VoicePlaybackLeaseMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case voiceplaybacklease.FieldDeviceID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDeviceID(v)
+		return nil
+	case voiceplaybacklease.FieldContinuationID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetContinuationID(v)
+		return nil
+	case voiceplaybacklease.FieldHubInstanceID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetHubInstanceID(v)
+		return nil
+	case voiceplaybacklease.FieldGeneration:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGeneration(v)
+		return nil
+	case voiceplaybacklease.FieldAcquiredAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAcquiredAt(v)
+		return nil
+	case voiceplaybacklease.FieldRenewedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRenewedAt(v)
+		return nil
+	case voiceplaybacklease.FieldExpiresAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetExpiresAt(v)
+		return nil
+	case voiceplaybacklease.FieldExpiresAtMs:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetExpiresAtMs(v)
+		return nil
+	}
+	return fmt.Errorf("unknown VoicePlaybackLease field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *VoicePlaybackLeaseMutation) AddedFields() []string {
+	var fields []string
+	if m.addgeneration != nil {
+		fields = append(fields, voiceplaybacklease.FieldGeneration)
+	}
+	if m.addexpires_at_ms != nil {
+		fields = append(fields, voiceplaybacklease.FieldExpiresAtMs)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *VoicePlaybackLeaseMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case voiceplaybacklease.FieldGeneration:
+		return m.AddedGeneration()
+	case voiceplaybacklease.FieldExpiresAtMs:
+		return m.AddedExpiresAtMs()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *VoicePlaybackLeaseMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case voiceplaybacklease.FieldGeneration:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddGeneration(v)
+		return nil
+	case voiceplaybacklease.FieldExpiresAtMs:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddExpiresAtMs(v)
+		return nil
+	}
+	return fmt.Errorf("unknown VoicePlaybackLease numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *VoicePlaybackLeaseMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(voiceplaybacklease.FieldContinuationID) {
+		fields = append(fields, voiceplaybacklease.FieldContinuationID)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *VoicePlaybackLeaseMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *VoicePlaybackLeaseMutation) ClearField(name string) error {
+	switch name {
+	case voiceplaybacklease.FieldContinuationID:
+		m.ClearContinuationID()
+		return nil
+	}
+	return fmt.Errorf("unknown VoicePlaybackLease nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *VoicePlaybackLeaseMutation) ResetField(name string) error {
+	switch name {
+	case voiceplaybacklease.FieldDeviceID:
+		m.ResetDeviceID()
+		return nil
+	case voiceplaybacklease.FieldContinuationID:
+		m.ResetContinuationID()
+		return nil
+	case voiceplaybacklease.FieldHubInstanceID:
+		m.ResetHubInstanceID()
+		return nil
+	case voiceplaybacklease.FieldGeneration:
+		m.ResetGeneration()
+		return nil
+	case voiceplaybacklease.FieldAcquiredAt:
+		m.ResetAcquiredAt()
+		return nil
+	case voiceplaybacklease.FieldRenewedAt:
+		m.ResetRenewedAt()
+		return nil
+	case voiceplaybacklease.FieldExpiresAt:
+		m.ResetExpiresAt()
+		return nil
+	case voiceplaybacklease.FieldExpiresAtMs:
+		m.ResetExpiresAtMs()
+		return nil
+	}
+	return fmt.Errorf("unknown VoicePlaybackLease field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *VoicePlaybackLeaseMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *VoicePlaybackLeaseMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *VoicePlaybackLeaseMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *VoicePlaybackLeaseMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *VoicePlaybackLeaseMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *VoicePlaybackLeaseMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *VoicePlaybackLeaseMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown VoicePlaybackLease unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *VoicePlaybackLeaseMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown VoicePlaybackLease edge %s", name)
+}
+
+// VoiceSendIntentMutation represents an operation that mutates the VoiceSendIntent nodes in the graph.
+type VoiceSendIntentMutation struct {
+	config
+	op                    Op
+	typ                   string
+	id                    *uuid.UUID
+	owner_user_id         *uuid.UUID
+	continuation_id       *uuid.UUID
+	request_id            *string
+	utterance_id          *string
+	stage                 *voicesendintent.Stage
+	owner_generation      *int64
+	addowner_generation   *int64
+	revision              *int64
+	addrevision           *int64
+	target_agent_id       *uuid.UUID
+	target_agent_slug     *string
+	target_project_id     *uuid.UUID
+	target_project_slug   *string
+	message_id            *uuid.UUID
+	outcome_reason        *string
+	created_at            *time.Time
+	updated_at            *time.Time
+	reconcile_deadline_at *time.Time
+	settled_at            *time.Time
+	clearedFields         map[string]struct{}
+	done                  bool
+	oldValue              func(context.Context) (*VoiceSendIntent, error)
+	predicates            []predicate.VoiceSendIntent
+}
+
+var _ ent.Mutation = (*VoiceSendIntentMutation)(nil)
+
+// voicesendintentOption allows management of the mutation configuration using functional options.
+type voicesendintentOption func(*VoiceSendIntentMutation)
+
+// newVoiceSendIntentMutation creates new mutation for the VoiceSendIntent entity.
+func newVoiceSendIntentMutation(c config, op Op, opts ...voicesendintentOption) *VoiceSendIntentMutation {
+	m := &VoiceSendIntentMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeVoiceSendIntent,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withVoiceSendIntentID sets the ID field of the mutation.
+func withVoiceSendIntentID(id uuid.UUID) voicesendintentOption {
+	return func(m *VoiceSendIntentMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *VoiceSendIntent
+		)
+		m.oldValue = func(ctx context.Context) (*VoiceSendIntent, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().VoiceSendIntent.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withVoiceSendIntent sets the old VoiceSendIntent of the mutation.
+func withVoiceSendIntent(node *VoiceSendIntent) voicesendintentOption {
+	return func(m *VoiceSendIntentMutation) {
+		m.oldValue = func(context.Context) (*VoiceSendIntent, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m VoiceSendIntentMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m VoiceSendIntentMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of VoiceSendIntent entities.
+func (m *VoiceSendIntentMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *VoiceSendIntentMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *VoiceSendIntentMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().VoiceSendIntent.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetOwnerUserID sets the "owner_user_id" field.
+func (m *VoiceSendIntentMutation) SetOwnerUserID(u uuid.UUID) {
+	m.owner_user_id = &u
+}
+
+// OwnerUserID returns the value of the "owner_user_id" field in the mutation.
+func (m *VoiceSendIntentMutation) OwnerUserID() (r uuid.UUID, exists bool) {
+	v := m.owner_user_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOwnerUserID returns the old "owner_user_id" field's value of the VoiceSendIntent entity.
+// If the VoiceSendIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceSendIntentMutation) OldOwnerUserID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOwnerUserID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOwnerUserID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOwnerUserID: %w", err)
+	}
+	return oldValue.OwnerUserID, nil
+}
+
+// ResetOwnerUserID resets all changes to the "owner_user_id" field.
+func (m *VoiceSendIntentMutation) ResetOwnerUserID() {
+	m.owner_user_id = nil
+}
+
+// SetContinuationID sets the "continuation_id" field.
+func (m *VoiceSendIntentMutation) SetContinuationID(u uuid.UUID) {
+	m.continuation_id = &u
+}
+
+// ContinuationID returns the value of the "continuation_id" field in the mutation.
+func (m *VoiceSendIntentMutation) ContinuationID() (r uuid.UUID, exists bool) {
+	v := m.continuation_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldContinuationID returns the old "continuation_id" field's value of the VoiceSendIntent entity.
+// If the VoiceSendIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceSendIntentMutation) OldContinuationID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldContinuationID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldContinuationID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldContinuationID: %w", err)
+	}
+	return oldValue.ContinuationID, nil
+}
+
+// ResetContinuationID resets all changes to the "continuation_id" field.
+func (m *VoiceSendIntentMutation) ResetContinuationID() {
+	m.continuation_id = nil
+}
+
+// SetRequestID sets the "request_id" field.
+func (m *VoiceSendIntentMutation) SetRequestID(s string) {
+	m.request_id = &s
+}
+
+// RequestID returns the value of the "request_id" field in the mutation.
+func (m *VoiceSendIntentMutation) RequestID() (r string, exists bool) {
+	v := m.request_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRequestID returns the old "request_id" field's value of the VoiceSendIntent entity.
+// If the VoiceSendIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceSendIntentMutation) OldRequestID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRequestID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRequestID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRequestID: %w", err)
+	}
+	return oldValue.RequestID, nil
+}
+
+// ResetRequestID resets all changes to the "request_id" field.
+func (m *VoiceSendIntentMutation) ResetRequestID() {
+	m.request_id = nil
+}
+
+// SetUtteranceID sets the "utterance_id" field.
+func (m *VoiceSendIntentMutation) SetUtteranceID(s string) {
+	m.utterance_id = &s
+}
+
+// UtteranceID returns the value of the "utterance_id" field in the mutation.
+func (m *VoiceSendIntentMutation) UtteranceID() (r string, exists bool) {
+	v := m.utterance_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUtteranceID returns the old "utterance_id" field's value of the VoiceSendIntent entity.
+// If the VoiceSendIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceSendIntentMutation) OldUtteranceID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUtteranceID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUtteranceID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUtteranceID: %w", err)
+	}
+	return oldValue.UtteranceID, nil
+}
+
+// ClearUtteranceID clears the value of the "utterance_id" field.
+func (m *VoiceSendIntentMutation) ClearUtteranceID() {
+	m.utterance_id = nil
+	m.clearedFields[voicesendintent.FieldUtteranceID] = struct{}{}
+}
+
+// UtteranceIDCleared returns if the "utterance_id" field was cleared in this mutation.
+func (m *VoiceSendIntentMutation) UtteranceIDCleared() bool {
+	_, ok := m.clearedFields[voicesendintent.FieldUtteranceID]
+	return ok
+}
+
+// ResetUtteranceID resets all changes to the "utterance_id" field.
+func (m *VoiceSendIntentMutation) ResetUtteranceID() {
+	m.utterance_id = nil
+	delete(m.clearedFields, voicesendintent.FieldUtteranceID)
+}
+
+// SetStage sets the "stage" field.
+func (m *VoiceSendIntentMutation) SetStage(v voicesendintent.Stage) {
+	m.stage = &v
+}
+
+// Stage returns the value of the "stage" field in the mutation.
+func (m *VoiceSendIntentMutation) Stage() (r voicesendintent.Stage, exists bool) {
+	v := m.stage
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStage returns the old "stage" field's value of the VoiceSendIntent entity.
+// If the VoiceSendIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceSendIntentMutation) OldStage(ctx context.Context) (v voicesendintent.Stage, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStage is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStage requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStage: %w", err)
+	}
+	return oldValue.Stage, nil
+}
+
+// ResetStage resets all changes to the "stage" field.
+func (m *VoiceSendIntentMutation) ResetStage() {
+	m.stage = nil
+}
+
+// SetOwnerGeneration sets the "owner_generation" field.
+func (m *VoiceSendIntentMutation) SetOwnerGeneration(i int64) {
+	m.owner_generation = &i
+	m.addowner_generation = nil
+}
+
+// OwnerGeneration returns the value of the "owner_generation" field in the mutation.
+func (m *VoiceSendIntentMutation) OwnerGeneration() (r int64, exists bool) {
+	v := m.owner_generation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOwnerGeneration returns the old "owner_generation" field's value of the VoiceSendIntent entity.
+// If the VoiceSendIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceSendIntentMutation) OldOwnerGeneration(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOwnerGeneration is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOwnerGeneration requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOwnerGeneration: %w", err)
+	}
+	return oldValue.OwnerGeneration, nil
+}
+
+// AddOwnerGeneration adds i to the "owner_generation" field.
+func (m *VoiceSendIntentMutation) AddOwnerGeneration(i int64) {
+	if m.addowner_generation != nil {
+		*m.addowner_generation += i
+	} else {
+		m.addowner_generation = &i
+	}
+}
+
+// AddedOwnerGeneration returns the value that was added to the "owner_generation" field in this mutation.
+func (m *VoiceSendIntentMutation) AddedOwnerGeneration() (r int64, exists bool) {
+	v := m.addowner_generation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetOwnerGeneration resets all changes to the "owner_generation" field.
+func (m *VoiceSendIntentMutation) ResetOwnerGeneration() {
+	m.owner_generation = nil
+	m.addowner_generation = nil
+}
+
+// SetRevision sets the "revision" field.
+func (m *VoiceSendIntentMutation) SetRevision(i int64) {
+	m.revision = &i
+	m.addrevision = nil
+}
+
+// Revision returns the value of the "revision" field in the mutation.
+func (m *VoiceSendIntentMutation) Revision() (r int64, exists bool) {
+	v := m.revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRevision returns the old "revision" field's value of the VoiceSendIntent entity.
+// If the VoiceSendIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceSendIntentMutation) OldRevision(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRevision is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRevision requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRevision: %w", err)
+	}
+	return oldValue.Revision, nil
+}
+
+// AddRevision adds i to the "revision" field.
+func (m *VoiceSendIntentMutation) AddRevision(i int64) {
+	if m.addrevision != nil {
+		*m.addrevision += i
+	} else {
+		m.addrevision = &i
+	}
+}
+
+// AddedRevision returns the value that was added to the "revision" field in this mutation.
+func (m *VoiceSendIntentMutation) AddedRevision() (r int64, exists bool) {
+	v := m.addrevision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetRevision resets all changes to the "revision" field.
+func (m *VoiceSendIntentMutation) ResetRevision() {
+	m.revision = nil
+	m.addrevision = nil
+}
+
+// SetTargetAgentID sets the "target_agent_id" field.
+func (m *VoiceSendIntentMutation) SetTargetAgentID(u uuid.UUID) {
+	m.target_agent_id = &u
+}
+
+// TargetAgentID returns the value of the "target_agent_id" field in the mutation.
+func (m *VoiceSendIntentMutation) TargetAgentID() (r uuid.UUID, exists bool) {
+	v := m.target_agent_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTargetAgentID returns the old "target_agent_id" field's value of the VoiceSendIntent entity.
+// If the VoiceSendIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceSendIntentMutation) OldTargetAgentID(ctx context.Context) (v *uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTargetAgentID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTargetAgentID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTargetAgentID: %w", err)
+	}
+	return oldValue.TargetAgentID, nil
+}
+
+// ClearTargetAgentID clears the value of the "target_agent_id" field.
+func (m *VoiceSendIntentMutation) ClearTargetAgentID() {
+	m.target_agent_id = nil
+	m.clearedFields[voicesendintent.FieldTargetAgentID] = struct{}{}
+}
+
+// TargetAgentIDCleared returns if the "target_agent_id" field was cleared in this mutation.
+func (m *VoiceSendIntentMutation) TargetAgentIDCleared() bool {
+	_, ok := m.clearedFields[voicesendintent.FieldTargetAgentID]
+	return ok
+}
+
+// ResetTargetAgentID resets all changes to the "target_agent_id" field.
+func (m *VoiceSendIntentMutation) ResetTargetAgentID() {
+	m.target_agent_id = nil
+	delete(m.clearedFields, voicesendintent.FieldTargetAgentID)
+}
+
+// SetTargetAgentSlug sets the "target_agent_slug" field.
+func (m *VoiceSendIntentMutation) SetTargetAgentSlug(s string) {
+	m.target_agent_slug = &s
+}
+
+// TargetAgentSlug returns the value of the "target_agent_slug" field in the mutation.
+func (m *VoiceSendIntentMutation) TargetAgentSlug() (r string, exists bool) {
+	v := m.target_agent_slug
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTargetAgentSlug returns the old "target_agent_slug" field's value of the VoiceSendIntent entity.
+// If the VoiceSendIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceSendIntentMutation) OldTargetAgentSlug(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTargetAgentSlug is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTargetAgentSlug requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTargetAgentSlug: %w", err)
+	}
+	return oldValue.TargetAgentSlug, nil
+}
+
+// ClearTargetAgentSlug clears the value of the "target_agent_slug" field.
+func (m *VoiceSendIntentMutation) ClearTargetAgentSlug() {
+	m.target_agent_slug = nil
+	m.clearedFields[voicesendintent.FieldTargetAgentSlug] = struct{}{}
+}
+
+// TargetAgentSlugCleared returns if the "target_agent_slug" field was cleared in this mutation.
+func (m *VoiceSendIntentMutation) TargetAgentSlugCleared() bool {
+	_, ok := m.clearedFields[voicesendintent.FieldTargetAgentSlug]
+	return ok
+}
+
+// ResetTargetAgentSlug resets all changes to the "target_agent_slug" field.
+func (m *VoiceSendIntentMutation) ResetTargetAgentSlug() {
+	m.target_agent_slug = nil
+	delete(m.clearedFields, voicesendintent.FieldTargetAgentSlug)
+}
+
+// SetTargetProjectID sets the "target_project_id" field.
+func (m *VoiceSendIntentMutation) SetTargetProjectID(u uuid.UUID) {
+	m.target_project_id = &u
+}
+
+// TargetProjectID returns the value of the "target_project_id" field in the mutation.
+func (m *VoiceSendIntentMutation) TargetProjectID() (r uuid.UUID, exists bool) {
+	v := m.target_project_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTargetProjectID returns the old "target_project_id" field's value of the VoiceSendIntent entity.
+// If the VoiceSendIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceSendIntentMutation) OldTargetProjectID(ctx context.Context) (v *uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTargetProjectID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTargetProjectID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTargetProjectID: %w", err)
+	}
+	return oldValue.TargetProjectID, nil
+}
+
+// ClearTargetProjectID clears the value of the "target_project_id" field.
+func (m *VoiceSendIntentMutation) ClearTargetProjectID() {
+	m.target_project_id = nil
+	m.clearedFields[voicesendintent.FieldTargetProjectID] = struct{}{}
+}
+
+// TargetProjectIDCleared returns if the "target_project_id" field was cleared in this mutation.
+func (m *VoiceSendIntentMutation) TargetProjectIDCleared() bool {
+	_, ok := m.clearedFields[voicesendintent.FieldTargetProjectID]
+	return ok
+}
+
+// ResetTargetProjectID resets all changes to the "target_project_id" field.
+func (m *VoiceSendIntentMutation) ResetTargetProjectID() {
+	m.target_project_id = nil
+	delete(m.clearedFields, voicesendintent.FieldTargetProjectID)
+}
+
+// SetTargetProjectSlug sets the "target_project_slug" field.
+func (m *VoiceSendIntentMutation) SetTargetProjectSlug(s string) {
+	m.target_project_slug = &s
+}
+
+// TargetProjectSlug returns the value of the "target_project_slug" field in the mutation.
+func (m *VoiceSendIntentMutation) TargetProjectSlug() (r string, exists bool) {
+	v := m.target_project_slug
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTargetProjectSlug returns the old "target_project_slug" field's value of the VoiceSendIntent entity.
+// If the VoiceSendIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceSendIntentMutation) OldTargetProjectSlug(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTargetProjectSlug is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTargetProjectSlug requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTargetProjectSlug: %w", err)
+	}
+	return oldValue.TargetProjectSlug, nil
+}
+
+// ClearTargetProjectSlug clears the value of the "target_project_slug" field.
+func (m *VoiceSendIntentMutation) ClearTargetProjectSlug() {
+	m.target_project_slug = nil
+	m.clearedFields[voicesendintent.FieldTargetProjectSlug] = struct{}{}
+}
+
+// TargetProjectSlugCleared returns if the "target_project_slug" field was cleared in this mutation.
+func (m *VoiceSendIntentMutation) TargetProjectSlugCleared() bool {
+	_, ok := m.clearedFields[voicesendintent.FieldTargetProjectSlug]
+	return ok
+}
+
+// ResetTargetProjectSlug resets all changes to the "target_project_slug" field.
+func (m *VoiceSendIntentMutation) ResetTargetProjectSlug() {
+	m.target_project_slug = nil
+	delete(m.clearedFields, voicesendintent.FieldTargetProjectSlug)
+}
+
+// SetMessageID sets the "message_id" field.
+func (m *VoiceSendIntentMutation) SetMessageID(u uuid.UUID) {
+	m.message_id = &u
+}
+
+// MessageID returns the value of the "message_id" field in the mutation.
+func (m *VoiceSendIntentMutation) MessageID() (r uuid.UUID, exists bool) {
+	v := m.message_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMessageID returns the old "message_id" field's value of the VoiceSendIntent entity.
+// If the VoiceSendIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceSendIntentMutation) OldMessageID(ctx context.Context) (v *uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMessageID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMessageID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMessageID: %w", err)
+	}
+	return oldValue.MessageID, nil
+}
+
+// ClearMessageID clears the value of the "message_id" field.
+func (m *VoiceSendIntentMutation) ClearMessageID() {
+	m.message_id = nil
+	m.clearedFields[voicesendintent.FieldMessageID] = struct{}{}
+}
+
+// MessageIDCleared returns if the "message_id" field was cleared in this mutation.
+func (m *VoiceSendIntentMutation) MessageIDCleared() bool {
+	_, ok := m.clearedFields[voicesendintent.FieldMessageID]
+	return ok
+}
+
+// ResetMessageID resets all changes to the "message_id" field.
+func (m *VoiceSendIntentMutation) ResetMessageID() {
+	m.message_id = nil
+	delete(m.clearedFields, voicesendintent.FieldMessageID)
+}
+
+// SetOutcomeReason sets the "outcome_reason" field.
+func (m *VoiceSendIntentMutation) SetOutcomeReason(s string) {
+	m.outcome_reason = &s
+}
+
+// OutcomeReason returns the value of the "outcome_reason" field in the mutation.
+func (m *VoiceSendIntentMutation) OutcomeReason() (r string, exists bool) {
+	v := m.outcome_reason
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOutcomeReason returns the old "outcome_reason" field's value of the VoiceSendIntent entity.
+// If the VoiceSendIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceSendIntentMutation) OldOutcomeReason(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOutcomeReason is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOutcomeReason requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOutcomeReason: %w", err)
+	}
+	return oldValue.OutcomeReason, nil
+}
+
+// ClearOutcomeReason clears the value of the "outcome_reason" field.
+func (m *VoiceSendIntentMutation) ClearOutcomeReason() {
+	m.outcome_reason = nil
+	m.clearedFields[voicesendintent.FieldOutcomeReason] = struct{}{}
+}
+
+// OutcomeReasonCleared returns if the "outcome_reason" field was cleared in this mutation.
+func (m *VoiceSendIntentMutation) OutcomeReasonCleared() bool {
+	_, ok := m.clearedFields[voicesendintent.FieldOutcomeReason]
+	return ok
+}
+
+// ResetOutcomeReason resets all changes to the "outcome_reason" field.
+func (m *VoiceSendIntentMutation) ResetOutcomeReason() {
+	m.outcome_reason = nil
+	delete(m.clearedFields, voicesendintent.FieldOutcomeReason)
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *VoiceSendIntentMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *VoiceSendIntentMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the VoiceSendIntent entity.
+// If the VoiceSendIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceSendIntentMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *VoiceSendIntentMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *VoiceSendIntentMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *VoiceSendIntentMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the VoiceSendIntent entity.
+// If the VoiceSendIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceSendIntentMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *VoiceSendIntentMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// SetReconcileDeadlineAt sets the "reconcile_deadline_at" field.
+func (m *VoiceSendIntentMutation) SetReconcileDeadlineAt(t time.Time) {
+	m.reconcile_deadline_at = &t
+}
+
+// ReconcileDeadlineAt returns the value of the "reconcile_deadline_at" field in the mutation.
+func (m *VoiceSendIntentMutation) ReconcileDeadlineAt() (r time.Time, exists bool) {
+	v := m.reconcile_deadline_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldReconcileDeadlineAt returns the old "reconcile_deadline_at" field's value of the VoiceSendIntent entity.
+// If the VoiceSendIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceSendIntentMutation) OldReconcileDeadlineAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldReconcileDeadlineAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldReconcileDeadlineAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldReconcileDeadlineAt: %w", err)
+	}
+	return oldValue.ReconcileDeadlineAt, nil
+}
+
+// ResetReconcileDeadlineAt resets all changes to the "reconcile_deadline_at" field.
+func (m *VoiceSendIntentMutation) ResetReconcileDeadlineAt() {
+	m.reconcile_deadline_at = nil
+}
+
+// SetSettledAt sets the "settled_at" field.
+func (m *VoiceSendIntentMutation) SetSettledAt(t time.Time) {
+	m.settled_at = &t
+}
+
+// SettledAt returns the value of the "settled_at" field in the mutation.
+func (m *VoiceSendIntentMutation) SettledAt() (r time.Time, exists bool) {
+	v := m.settled_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSettledAt returns the old "settled_at" field's value of the VoiceSendIntent entity.
+// If the VoiceSendIntent object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *VoiceSendIntentMutation) OldSettledAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSettledAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSettledAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSettledAt: %w", err)
+	}
+	return oldValue.SettledAt, nil
+}
+
+// ClearSettledAt clears the value of the "settled_at" field.
+func (m *VoiceSendIntentMutation) ClearSettledAt() {
+	m.settled_at = nil
+	m.clearedFields[voicesendintent.FieldSettledAt] = struct{}{}
+}
+
+// SettledAtCleared returns if the "settled_at" field was cleared in this mutation.
+func (m *VoiceSendIntentMutation) SettledAtCleared() bool {
+	_, ok := m.clearedFields[voicesendintent.FieldSettledAt]
+	return ok
+}
+
+// ResetSettledAt resets all changes to the "settled_at" field.
+func (m *VoiceSendIntentMutation) ResetSettledAt() {
+	m.settled_at = nil
+	delete(m.clearedFields, voicesendintent.FieldSettledAt)
+}
+
+// Where appends a list predicates to the VoiceSendIntentMutation builder.
+func (m *VoiceSendIntentMutation) Where(ps ...predicate.VoiceSendIntent) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the VoiceSendIntentMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *VoiceSendIntentMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.VoiceSendIntent, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *VoiceSendIntentMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *VoiceSendIntentMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (VoiceSendIntent).
+func (m *VoiceSendIntentMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *VoiceSendIntentMutation) Fields() []string {
+	fields := make([]string, 0, 17)
+	if m.owner_user_id != nil {
+		fields = append(fields, voicesendintent.FieldOwnerUserID)
+	}
+	if m.continuation_id != nil {
+		fields = append(fields, voicesendintent.FieldContinuationID)
+	}
+	if m.request_id != nil {
+		fields = append(fields, voicesendintent.FieldRequestID)
+	}
+	if m.utterance_id != nil {
+		fields = append(fields, voicesendintent.FieldUtteranceID)
+	}
+	if m.stage != nil {
+		fields = append(fields, voicesendintent.FieldStage)
+	}
+	if m.owner_generation != nil {
+		fields = append(fields, voicesendintent.FieldOwnerGeneration)
+	}
+	if m.revision != nil {
+		fields = append(fields, voicesendintent.FieldRevision)
+	}
+	if m.target_agent_id != nil {
+		fields = append(fields, voicesendintent.FieldTargetAgentID)
+	}
+	if m.target_agent_slug != nil {
+		fields = append(fields, voicesendintent.FieldTargetAgentSlug)
+	}
+	if m.target_project_id != nil {
+		fields = append(fields, voicesendintent.FieldTargetProjectID)
+	}
+	if m.target_project_slug != nil {
+		fields = append(fields, voicesendintent.FieldTargetProjectSlug)
+	}
+	if m.message_id != nil {
+		fields = append(fields, voicesendintent.FieldMessageID)
+	}
+	if m.outcome_reason != nil {
+		fields = append(fields, voicesendintent.FieldOutcomeReason)
+	}
+	if m.created_at != nil {
+		fields = append(fields, voicesendintent.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, voicesendintent.FieldUpdatedAt)
+	}
+	if m.reconcile_deadline_at != nil {
+		fields = append(fields, voicesendintent.FieldReconcileDeadlineAt)
+	}
+	if m.settled_at != nil {
+		fields = append(fields, voicesendintent.FieldSettledAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *VoiceSendIntentMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case voicesendintent.FieldOwnerUserID:
+		return m.OwnerUserID()
+	case voicesendintent.FieldContinuationID:
+		return m.ContinuationID()
+	case voicesendintent.FieldRequestID:
+		return m.RequestID()
+	case voicesendintent.FieldUtteranceID:
+		return m.UtteranceID()
+	case voicesendintent.FieldStage:
+		return m.Stage()
+	case voicesendintent.FieldOwnerGeneration:
+		return m.OwnerGeneration()
+	case voicesendintent.FieldRevision:
+		return m.Revision()
+	case voicesendintent.FieldTargetAgentID:
+		return m.TargetAgentID()
+	case voicesendintent.FieldTargetAgentSlug:
+		return m.TargetAgentSlug()
+	case voicesendintent.FieldTargetProjectID:
+		return m.TargetProjectID()
+	case voicesendintent.FieldTargetProjectSlug:
+		return m.TargetProjectSlug()
+	case voicesendintent.FieldMessageID:
+		return m.MessageID()
+	case voicesendintent.FieldOutcomeReason:
+		return m.OutcomeReason()
+	case voicesendintent.FieldCreatedAt:
+		return m.CreatedAt()
+	case voicesendintent.FieldUpdatedAt:
+		return m.UpdatedAt()
+	case voicesendintent.FieldReconcileDeadlineAt:
+		return m.ReconcileDeadlineAt()
+	case voicesendintent.FieldSettledAt:
+		return m.SettledAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *VoiceSendIntentMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case voicesendintent.FieldOwnerUserID:
+		return m.OldOwnerUserID(ctx)
+	case voicesendintent.FieldContinuationID:
+		return m.OldContinuationID(ctx)
+	case voicesendintent.FieldRequestID:
+		return m.OldRequestID(ctx)
+	case voicesendintent.FieldUtteranceID:
+		return m.OldUtteranceID(ctx)
+	case voicesendintent.FieldStage:
+		return m.OldStage(ctx)
+	case voicesendintent.FieldOwnerGeneration:
+		return m.OldOwnerGeneration(ctx)
+	case voicesendintent.FieldRevision:
+		return m.OldRevision(ctx)
+	case voicesendintent.FieldTargetAgentID:
+		return m.OldTargetAgentID(ctx)
+	case voicesendintent.FieldTargetAgentSlug:
+		return m.OldTargetAgentSlug(ctx)
+	case voicesendintent.FieldTargetProjectID:
+		return m.OldTargetProjectID(ctx)
+	case voicesendintent.FieldTargetProjectSlug:
+		return m.OldTargetProjectSlug(ctx)
+	case voicesendintent.FieldMessageID:
+		return m.OldMessageID(ctx)
+	case voicesendintent.FieldOutcomeReason:
+		return m.OldOutcomeReason(ctx)
+	case voicesendintent.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case voicesendintent.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	case voicesendintent.FieldReconcileDeadlineAt:
+		return m.OldReconcileDeadlineAt(ctx)
+	case voicesendintent.FieldSettledAt:
+		return m.OldSettledAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown VoiceSendIntent field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *VoiceSendIntentMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case voicesendintent.FieldOwnerUserID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOwnerUserID(v)
+		return nil
+	case voicesendintent.FieldContinuationID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetContinuationID(v)
+		return nil
+	case voicesendintent.FieldRequestID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRequestID(v)
+		return nil
+	case voicesendintent.FieldUtteranceID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUtteranceID(v)
+		return nil
+	case voicesendintent.FieldStage:
+		v, ok := value.(voicesendintent.Stage)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStage(v)
+		return nil
+	case voicesendintent.FieldOwnerGeneration:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOwnerGeneration(v)
+		return nil
+	case voicesendintent.FieldRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRevision(v)
+		return nil
+	case voicesendintent.FieldTargetAgentID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTargetAgentID(v)
+		return nil
+	case voicesendintent.FieldTargetAgentSlug:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTargetAgentSlug(v)
+		return nil
+	case voicesendintent.FieldTargetProjectID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTargetProjectID(v)
+		return nil
+	case voicesendintent.FieldTargetProjectSlug:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTargetProjectSlug(v)
+		return nil
+	case voicesendintent.FieldMessageID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMessageID(v)
+		return nil
+	case voicesendintent.FieldOutcomeReason:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOutcomeReason(v)
+		return nil
+	case voicesendintent.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case voicesendintent.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	case voicesendintent.FieldReconcileDeadlineAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetReconcileDeadlineAt(v)
+		return nil
+	case voicesendintent.FieldSettledAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSettledAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown VoiceSendIntent field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *VoiceSendIntentMutation) AddedFields() []string {
+	var fields []string
+	if m.addowner_generation != nil {
+		fields = append(fields, voicesendintent.FieldOwnerGeneration)
+	}
+	if m.addrevision != nil {
+		fields = append(fields, voicesendintent.FieldRevision)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *VoiceSendIntentMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case voicesendintent.FieldOwnerGeneration:
+		return m.AddedOwnerGeneration()
+	case voicesendintent.FieldRevision:
+		return m.AddedRevision()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *VoiceSendIntentMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case voicesendintent.FieldOwnerGeneration:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddOwnerGeneration(v)
+		return nil
+	case voicesendintent.FieldRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRevision(v)
+		return nil
+	}
+	return fmt.Errorf("unknown VoiceSendIntent numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *VoiceSendIntentMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(voicesendintent.FieldUtteranceID) {
+		fields = append(fields, voicesendintent.FieldUtteranceID)
+	}
+	if m.FieldCleared(voicesendintent.FieldTargetAgentID) {
+		fields = append(fields, voicesendintent.FieldTargetAgentID)
+	}
+	if m.FieldCleared(voicesendintent.FieldTargetAgentSlug) {
+		fields = append(fields, voicesendintent.FieldTargetAgentSlug)
+	}
+	if m.FieldCleared(voicesendintent.FieldTargetProjectID) {
+		fields = append(fields, voicesendintent.FieldTargetProjectID)
+	}
+	if m.FieldCleared(voicesendintent.FieldTargetProjectSlug) {
+		fields = append(fields, voicesendintent.FieldTargetProjectSlug)
+	}
+	if m.FieldCleared(voicesendintent.FieldMessageID) {
+		fields = append(fields, voicesendintent.FieldMessageID)
+	}
+	if m.FieldCleared(voicesendintent.FieldOutcomeReason) {
+		fields = append(fields, voicesendintent.FieldOutcomeReason)
+	}
+	if m.FieldCleared(voicesendintent.FieldSettledAt) {
+		fields = append(fields, voicesendintent.FieldSettledAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *VoiceSendIntentMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *VoiceSendIntentMutation) ClearField(name string) error {
+	switch name {
+	case voicesendintent.FieldUtteranceID:
+		m.ClearUtteranceID()
+		return nil
+	case voicesendintent.FieldTargetAgentID:
+		m.ClearTargetAgentID()
+		return nil
+	case voicesendintent.FieldTargetAgentSlug:
+		m.ClearTargetAgentSlug()
+		return nil
+	case voicesendintent.FieldTargetProjectID:
+		m.ClearTargetProjectID()
+		return nil
+	case voicesendintent.FieldTargetProjectSlug:
+		m.ClearTargetProjectSlug()
+		return nil
+	case voicesendintent.FieldMessageID:
+		m.ClearMessageID()
+		return nil
+	case voicesendintent.FieldOutcomeReason:
+		m.ClearOutcomeReason()
+		return nil
+	case voicesendintent.FieldSettledAt:
+		m.ClearSettledAt()
+		return nil
+	}
+	return fmt.Errorf("unknown VoiceSendIntent nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *VoiceSendIntentMutation) ResetField(name string) error {
+	switch name {
+	case voicesendintent.FieldOwnerUserID:
+		m.ResetOwnerUserID()
+		return nil
+	case voicesendintent.FieldContinuationID:
+		m.ResetContinuationID()
+		return nil
+	case voicesendintent.FieldRequestID:
+		m.ResetRequestID()
+		return nil
+	case voicesendintent.FieldUtteranceID:
+		m.ResetUtteranceID()
+		return nil
+	case voicesendintent.FieldStage:
+		m.ResetStage()
+		return nil
+	case voicesendintent.FieldOwnerGeneration:
+		m.ResetOwnerGeneration()
+		return nil
+	case voicesendintent.FieldRevision:
+		m.ResetRevision()
+		return nil
+	case voicesendintent.FieldTargetAgentID:
+		m.ResetTargetAgentID()
+		return nil
+	case voicesendintent.FieldTargetAgentSlug:
+		m.ResetTargetAgentSlug()
+		return nil
+	case voicesendintent.FieldTargetProjectID:
+		m.ResetTargetProjectID()
+		return nil
+	case voicesendintent.FieldTargetProjectSlug:
+		m.ResetTargetProjectSlug()
+		return nil
+	case voicesendintent.FieldMessageID:
+		m.ResetMessageID()
+		return nil
+	case voicesendintent.FieldOutcomeReason:
+		m.ResetOutcomeReason()
+		return nil
+	case voicesendintent.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case voicesendintent.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	case voicesendintent.FieldReconcileDeadlineAt:
+		m.ResetReconcileDeadlineAt()
+		return nil
+	case voicesendintent.FieldSettledAt:
+		m.ResetSettledAt()
+		return nil
+	}
+	return fmt.Errorf("unknown VoiceSendIntent field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *VoiceSendIntentMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *VoiceSendIntentMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *VoiceSendIntentMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *VoiceSendIntentMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *VoiceSendIntentMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *VoiceSendIntentMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *VoiceSendIntentMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown VoiceSendIntent unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *VoiceSendIntentMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown VoiceSendIntent edge %s", name)
 }
 
 // WebhookEndpointMutation represents an operation that mutates the WebhookEndpoint nodes in the graph.

@@ -6536,6 +6536,160 @@ var (
 			},
 		},
 	}
+	// VoiceContinuationsColumns holds the columns for the "voice_continuations" table.
+	VoiceContinuationsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "owner_user_id", Type: field.TypeUUID},
+		{Name: "continuation_token", Type: field.TypeString, Unique: true, Size: 96},
+		{Name: "transport_epoch", Type: field.TypeInt64, Default: 1},
+		{Name: "owner_hub_instance", Type: field.TypeString, Nullable: true, Size: 128},
+		{Name: "active_device_id", Type: field.TypeString, Nullable: true, Size: 128},
+		{Name: "focused_conversation_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "focused_project_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "revision", Type: field.TypeInt64, Default: 1},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+		{Name: "expires_at", Type: field.TypeTime},
+	}
+	// VoiceContinuationsTable holds the schema information for the "voice_continuations" table.
+	VoiceContinuationsTable = &schema.Table{
+		Name:       "voice_continuations",
+		Columns:    VoiceContinuationsColumns,
+		PrimaryKey: []*schema.Column{VoiceContinuationsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "voicecontinuation_owner_user_id_updated_at",
+				Unique:  false,
+				Columns: []*schema.Column{VoiceContinuationsColumns[1], VoiceContinuationsColumns[10]},
+			},
+			{
+				Name:    "voicecontinuation_expires_at",
+				Unique:  false,
+				Columns: []*schema.Column{VoiceContinuationsColumns[11]},
+			},
+		},
+	}
+	// VoicePlaybackAttemptsColumns holds the columns for the "voice_playback_attempts" table.
+	VoicePlaybackAttemptsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "owner_user_id", Type: field.TypeUUID},
+		{Name: "item_kind", Type: field.TypeEnum, Enums: []string{"reply", "proactive_update", "proactive_digest"}, Default: "reply"},
+		{Name: "item_id", Type: field.TypeUUID},
+		{Name: "reply_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "message_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "lease_generation", Type: field.TypeInt64},
+		{Name: "device_id", Type: field.TypeString, Size: 128},
+		{Name: "state", Type: field.TypeEnum, Enums: []string{"started", "completed", "interrupted", "abandoned"}, Default: "started"},
+		{Name: "started_at", Type: field.TypeTime},
+		{Name: "ended_at", Type: field.TypeTime, Nullable: true},
+	}
+	// VoicePlaybackAttemptsTable holds the schema information for the "voice_playback_attempts" table.
+	VoicePlaybackAttemptsTable = &schema.Table{
+		Name:       "voice_playback_attempts",
+		Columns:    VoicePlaybackAttemptsColumns,
+		PrimaryKey: []*schema.Column{VoicePlaybackAttemptsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "voiceplaybackattempt_owner_user_id_item_kind_item_id_lease_generation",
+				Unique:  false,
+				Columns: []*schema.Column{VoicePlaybackAttemptsColumns[1], VoicePlaybackAttemptsColumns[2], VoicePlaybackAttemptsColumns[3], VoicePlaybackAttemptsColumns[6]},
+			},
+			{
+				Name:    "voiceplaybackattempt_owner_user_id_reply_id_lease_generation",
+				Unique:  false,
+				Columns: []*schema.Column{VoicePlaybackAttemptsColumns[1], VoicePlaybackAttemptsColumns[4], VoicePlaybackAttemptsColumns[6]},
+			},
+			{
+				Name:    "voiceplaybackattempt_owner_user_id_message_id_started_at",
+				Unique:  false,
+				Columns: []*schema.Column{VoicePlaybackAttemptsColumns[1], VoicePlaybackAttemptsColumns[5], VoicePlaybackAttemptsColumns[9]},
+			},
+			{
+				Name:    "voiceplaybackattempt_started_at",
+				Unique:  false,
+				Columns: []*schema.Column{VoicePlaybackAttemptsColumns[9]},
+			},
+		},
+	}
+	// VoicePlaybackLeasesColumns holds the columns for the "voice_playback_leases" table.
+	VoicePlaybackLeasesColumns = []*schema.Column{
+		{Name: "owner_user_id", Type: field.TypeUUID},
+		{Name: "device_id", Type: field.TypeString, Size: 128},
+		{Name: "continuation_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "hub_instance_id", Type: field.TypeString, Size: 128},
+		{Name: "generation", Type: field.TypeInt64, Default: 1},
+		{Name: "acquired_at", Type: field.TypeTime},
+		{Name: "renewed_at", Type: field.TypeTime},
+		{Name: "expires_at", Type: field.TypeTime},
+		{Name: "expires_at_ms", Type: field.TypeInt64},
+	}
+	// VoicePlaybackLeasesTable holds the schema information for the "voice_playback_leases" table.
+	VoicePlaybackLeasesTable = &schema.Table{
+		Name:       "voice_playback_leases",
+		Columns:    VoicePlaybackLeasesColumns,
+		PrimaryKey: []*schema.Column{VoicePlaybackLeasesColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "voiceplaybacklease_expires_at_ms",
+				Unique:  false,
+				Columns: []*schema.Column{VoicePlaybackLeasesColumns[8]},
+			},
+		},
+	}
+	// VoiceSendIntentsColumns holds the columns for the "voice_send_intents" table.
+	VoiceSendIntentsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "owner_user_id", Type: field.TypeUUID},
+		{Name: "continuation_id", Type: field.TypeUUID},
+		{Name: "request_id", Type: field.TypeString, Size: 128},
+		{Name: "utterance_id", Type: field.TypeString, Nullable: true, Size: 128, Default: ""},
+		{Name: "stage", Type: field.TypeEnum, Enums: []string{"committed", "dispatching", "accepted", "failed", "unconfirmed", "denied"}, Default: "committed"},
+		{Name: "owner_generation", Type: field.TypeInt64, Default: 1},
+		{Name: "revision", Type: field.TypeInt64, Default: 1},
+		{Name: "target_agent_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "target_agent_slug", Type: field.TypeString, Nullable: true, Size: 128, Default: ""},
+		{Name: "target_project_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "target_project_slug", Type: field.TypeString, Nullable: true, Size: 128, Default: ""},
+		{Name: "message_id", Type: field.TypeUUID, Nullable: true},
+		{Name: "outcome_reason", Type: field.TypeString, Nullable: true, Size: 256, Default: ""},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+		{Name: "reconcile_deadline_at", Type: field.TypeTime},
+		{Name: "settled_at", Type: field.TypeTime, Nullable: true},
+	}
+	// VoiceSendIntentsTable holds the schema information for the "voice_send_intents" table.
+	VoiceSendIntentsTable = &schema.Table{
+		Name:       "voice_send_intents",
+		Columns:    VoiceSendIntentsColumns,
+		PrimaryKey: []*schema.Column{VoiceSendIntentsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "voicesendintent_owner_user_id_request_id",
+				Unique:  true,
+				Columns: []*schema.Column{VoiceSendIntentsColumns[1], VoiceSendIntentsColumns[3]},
+			},
+			{
+				Name:    "voicesendintent_owner_user_id_stage_updated_at",
+				Unique:  false,
+				Columns: []*schema.Column{VoiceSendIntentsColumns[1], VoiceSendIntentsColumns[5], VoiceSendIntentsColumns[15]},
+			},
+			{
+				Name:    "voicesendintent_continuation_id_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{VoiceSendIntentsColumns[2], VoiceSendIntentsColumns[14]},
+			},
+			{
+				Name:    "voicesendintent_owner_user_id_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{VoiceSendIntentsColumns[1], VoiceSendIntentsColumns[14]},
+			},
+			{
+				Name:    "voicesendintent_reconcile_deadline_at",
+				Unique:  false,
+				Columns: []*schema.Column{VoiceSendIntentsColumns[16]},
+			},
+		},
+	}
 	// WebhookEndpointsColumns holds the columns for the "webhook_endpoints" table.
 	WebhookEndpointsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -6778,6 +6932,10 @@ var (
 		UserDeletionAgentsTable,
 		UserExecContainersTable,
 		UserTerminalWorkspacesTable,
+		VoiceContinuationsTable,
+		VoicePlaybackAttemptsTable,
+		VoicePlaybackLeasesTable,
+		VoiceSendIntentsTable,
 		WebhookEndpointsTable,
 		GroupChildGroupsTable,
 	}
@@ -7226,6 +7384,18 @@ func init() {
 	UserTerminalWorkspacesTable.ForeignKeys[0].RefTable = UsersTable
 	UserTerminalWorkspacesTable.Annotation = &entsql.Annotation{
 		Table: "user_terminal_workspaces",
+	}
+	VoiceContinuationsTable.Annotation = &entsql.Annotation{
+		Table: "voice_continuations",
+	}
+	VoicePlaybackAttemptsTable.Annotation = &entsql.Annotation{
+		Table: "voice_playback_attempts",
+	}
+	VoicePlaybackLeasesTable.Annotation = &entsql.Annotation{
+		Table: "voice_playback_leases",
+	}
+	VoiceSendIntentsTable.Annotation = &entsql.Annotation{
+		Table: "voice_send_intents",
 	}
 	WebhookEndpointsTable.Annotation = &entsql.Annotation{
 		Table: "webhook_endpoints",

@@ -322,6 +322,14 @@ type Tx struct {
 	UserExecContainer *UserExecContainerClient
 	// UserTerminalWorkspace is the client for interacting with the UserTerminalWorkspace builders.
 	UserTerminalWorkspace *UserTerminalWorkspaceClient
+	// VoiceContinuation is the client for interacting with the VoiceContinuation builders.
+	VoiceContinuation *VoiceContinuationClient
+	// VoicePlaybackAttempt is the client for interacting with the VoicePlaybackAttempt builders.
+	VoicePlaybackAttempt *VoicePlaybackAttemptClient
+	// VoicePlaybackLease is the client for interacting with the VoicePlaybackLease builders.
+	VoicePlaybackLease *VoicePlaybackLeaseClient
+	// VoiceSendIntent is the client for interacting with the VoiceSendIntent builders.
+	VoiceSendIntent *VoiceSendIntentClient
 	// WebhookEndpoint is the client for interacting with the WebhookEndpoint builders.
 	WebhookEndpoint *WebhookEndpointClient
 
@@ -610,6 +618,10 @@ func (tx *Tx) init() {
 	tx.UserDeletionAgent = NewUserDeletionAgentClient(tx.config)
 	tx.UserExecContainer = NewUserExecContainerClient(tx.config)
 	tx.UserTerminalWorkspace = NewUserTerminalWorkspaceClient(tx.config)
+	tx.VoiceContinuation = NewVoiceContinuationClient(tx.config)
+	tx.VoicePlaybackAttempt = NewVoicePlaybackAttemptClient(tx.config)
+	tx.VoicePlaybackLease = NewVoicePlaybackLeaseClient(tx.config)
+	tx.VoiceSendIntent = NewVoiceSendIntentClient(tx.config)
 	tx.WebhookEndpoint = NewWebhookEndpointClient(tx.config)
 }
 
