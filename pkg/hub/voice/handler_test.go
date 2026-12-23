@@ -38,13 +38,14 @@ import (
 )
 
 type fakeDeps struct {
-	mu          sync.Mutex
-	enabled     bool
-	autoTurns   bool
-	standing    map[string]StandingResult
-	checkOrigin func(r *http.Request) bool
-	admit       func(r *http.Request) AdmitResult
-	logger      *slog.Logger
+	mu            sync.Mutex
+	enabled       bool
+	autoTurns     bool
+	replyRenderer bool
+	standing      map[string]StandingResult
+	checkOrigin   func(r *http.Request) bool
+	admit         func(r *http.Request) AdmitResult
+	logger        *slog.Logger
 
 	// recallOn and readRecall script the recall seam. readRecall may be nil,
 	// in which case a read reports unavailable. recallReads counts reads.
@@ -66,6 +67,12 @@ func (d *fakeDeps) AutoTurnsEnabled() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.autoTurns
+}
+
+func (d *fakeDeps) ReplyRendererEnabled() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.enabled && d.replyRenderer
 }
 
 func (d *fakeDeps) ExperimentEnabled() bool {

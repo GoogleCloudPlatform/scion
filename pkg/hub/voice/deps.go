@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
 )
 
 // ProviderMode explicitly selects the Hub's Voice Mode session backend.
@@ -200,6 +201,9 @@ type Deps interface {
 	// ReadRecall builds read-only facts from durable records for the caller,
 	// re-authorized per item. It never writes.
 	ReadRecall(ctx context.Context, snap AuthSnapshot, q recall.Query) (recall.Facts, error)
+	// ReplyRendererEnabled reports whether hub.voice_reply_renderer (and voice
+	// mode) allow single-reply summary rendering and reply_renderer_v1.
+	ReplyRendererEnabled() bool
 }
 
 // Config configures transport, rate, concurrency, provider mode, and memory
@@ -212,6 +216,12 @@ type Config struct {
 	// ProviderConfig, when non-nil, resolves the live effective provider
 	// selection for each new session instead of freezing the startup snapshot.
 	ProviderConfig func() ProviderSelectionConfig
+	// ReplyRenderer, when non-nil, injects a prebuilt ReplyRenderer (primarily
+	// for offline tests). Never invoked unless Deps.ReplyRendererEnabled() is true.
+	ReplyRenderer replyrender.ReplyRenderer
+	// ReplyRendererConfig, when non-nil, resolves the live effective isolated
+	// ReplyRenderer configuration when Deps.ReplyRendererEnabled() is true.
+	ReplyRendererConfig func() ReplyRendererConfig
 	// ResolveEffectiveVoice, when non-nil, resolves the effective preset voice
 	// for userID once at session creation without blocking on upstream fetches.
 	ResolveEffectiveVoice       func(ctx context.Context, userID string, provider ProviderMode, model string) EffectiveVoiceResolution

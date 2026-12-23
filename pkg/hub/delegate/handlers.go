@@ -23,6 +23,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -32,6 +34,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
 const (
@@ -865,7 +869,7 @@ func (h *Handlers) ResolveAuthorizedParent(
 	replyMsg *store.Message,
 	lookupProjectSlug func(projectID string) string,
 ) (*PendingReplyParentView, bool) {
-	view, _, ok := h.ResolveAuthorizedParentWithLabel(ctx, del, senderAgent, rep, replyMsg, lookupProjectSlug)
+	view, _, ok := h.resolveAuthorizedParentMessage(ctx, del, senderAgent, rep, replyMsg, lookupProjectSlug)
 	return view, ok
 }
 
@@ -882,34 +886,87 @@ func (h *Handlers) ResolveAuthorizedParentWithLabel(
 	replyMsg *store.Message,
 	lookupProjectSlug func(projectID string) string,
 ) (*PendingReplyParentView, string, bool) {
-	if del == nil || senderAgent == nil || replyMsg == nil || replyMsg.ReplyToMessageID == "" {
+	view, parentMsg, ok := h.resolveAuthorizedParentMessage(ctx, del, senderAgent, rep, replyMsg, lookupProjectSlug)
+	if !ok {
 		return nil, "", false
 	}
-	if rep.OwnerUserID != del.OwnerUserID || rep.DelegateID != del.ID {
+	return view, voiceproto.RequestLabel(parentMsg.Msg), true
+}
+
+// ResolveAuthorizedParentWithQuestion enforces the same fail-closed parent
+// authorization checks as ResolveAuthorizedParent and additionally returns a
+// bounded, ID-scrubbed snippet of the originating user question for in-memory
+// Hub->Session single-reply rendering only. The question snippet is NEVER
+// placed on PendingReplyParentView or HTTP history responses.
+func (h *Handlers) ResolveAuthorizedParentWithQuestion(
+	ctx context.Context,
+	del *store.PersonalDelegate,
+	senderAgent *store.Agent,
+	rep store.DelegatePendingReply,
+	replyMsg *store.Message,
+	lookupProjectSlug func(projectID string) string,
+) (*PendingReplyParentView, string, bool) {
+	view, parentMsg, ok := h.resolveAuthorizedParentMessage(ctx, del, senderAgent, rep, replyMsg, lookupProjectSlug)
+	if !ok {
 		return nil, "", false
+	}
+	return view, sanitizeAuthorizedParentQuestion(parentMsg.Msg), true
+}
+
+// ResolveAuthorizedParentWithLabelAndQuestion performs a single fail-closed
+// parent lookup returning both the spoken catch-up request label and the
+// bounded, ID-scrubbed parent question snippet for in-memory Hub->Session use.
+func (h *Handlers) ResolveAuthorizedParentWithLabelAndQuestion(
+	ctx context.Context,
+	del *store.PersonalDelegate,
+	senderAgent *store.Agent,
+	rep store.DelegatePendingReply,
+	replyMsg *store.Message,
+	lookupProjectSlug func(projectID string) string,
+) (*PendingReplyParentView, string, string, bool) {
+	view, parentMsg, ok := h.resolveAuthorizedParentMessage(ctx, del, senderAgent, rep, replyMsg, lookupProjectSlug)
+	if !ok {
+		return nil, "", "", false
+	}
+	return view, voiceproto.RequestLabel(parentMsg.Msg), sanitizeAuthorizedParentQuestion(parentMsg.Msg), true
+}
+
+func (h *Handlers) resolveAuthorizedParentMessage(
+	ctx context.Context,
+	del *store.PersonalDelegate,
+	senderAgent *store.Agent,
+	rep store.DelegatePendingReply,
+	replyMsg *store.Message,
+	lookupProjectSlug func(projectID string) string,
+) (*PendingReplyParentView, *store.Message, bool) {
+	if del == nil || senderAgent == nil || replyMsg == nil || replyMsg.ReplyToMessageID == "" {
+		return nil, nil, false
+	}
+	if rep.OwnerUserID != del.OwnerUserID || rep.DelegateID != del.ID {
+		return nil, nil, false
 	}
 	st := h.deps.Store()
 	if st == nil {
-		return nil, "", false
+		return nil, nil, false
 	}
 	parentMsg, err := st.GetMessage(ctx, replyMsg.ReplyToMessageID)
 	if err != nil || parentMsg == nil {
-		return nil, "", false
+		return nil, nil, false
 	}
 	if parentMsg.ConversationID == "" || parentMsg.ConversationID != rep.ConversationID {
-		return nil, "", false
+		return nil, nil, false
 	}
 	if parentMsg.SenderID != del.ID || parentMsg.Sender != PrincipalKind+":"+del.ID {
-		return nil, "", false
+		return nil, nil, false
 	}
 	if parentMsg.RecipientID != senderAgent.ID {
-		return nil, "", false
+		return nil, nil, false
 	}
 	if parentMsg.ProjectID != senderAgent.ProjectID {
-		return nil, "", false
+		return nil, nil, false
 	}
 	if statusFromDispatchState(parentMsg.DispatchState) != "sent" {
-		return nil, "", false
+		return nil, nil, false
 	}
 	dispatchedAt := parentMsg.CreatedAt.UTC()
 	if parentMsg.DispatchedAt != nil && !parentMsg.DispatchedAt.IsZero() {
@@ -934,5 +991,29 @@ func (h *Handlers) ResolveAuthorizedParentWithLabel(
 		ProjectID:     parentMsg.ProjectID,
 		ProjectSlug:   projectSlug,
 		Accepted:      true,
-	}, voiceproto.RequestLabel(parentMsg.Msg), true
+	}, parentMsg, true
+}
+
+func sanitizeAuthorizedParentQuestion(raw string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if (r >= '\uE000' && r <= '\uF8FF') || (unicode.IsControl(r) && r != '\n' && r != '\t') {
+			return -1
+		}
+		return r
+	}, raw)
+	cleaned = strings.TrimSpace(cleaned)
+	if cleaned == "" {
+		return ""
+	}
+	if utf8.RuneCountInString(cleaned) > replyrender.DefaultMaxParentQuestionRunes {
+		cleaned = strings.TrimSpace(string([]rune(cleaned)[:replyrender.DefaultMaxParentQuestionRunes]))
+	}
+	compact, _ := speech.CompactBody(cleaned)
+	if compact == speech.FallbackEmpty {
+		return ""
+	}
+	if utf8.RuneCountInString(compact) > replyrender.DefaultMaxParentQuestionRunes {
+		compact = strings.TrimSpace(string([]rune(compact)[:replyrender.DefaultMaxParentQuestionRunes]))
+	}
+	return compact
 }

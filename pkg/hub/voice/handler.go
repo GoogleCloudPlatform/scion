@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
 	"github.com/GoogleCloudPlatform/scion/pkg/wsprotocol"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
@@ -37,10 +38,12 @@ import (
 
 // Handler serves GET /api/v1/voice/ws.
 type Handler struct {
-	deps     Deps
-	cfg      Config
-	registry *SessionRegistry
-	upgrader websocket.Upgrader
+	deps            Deps
+	cfg             Config
+	registry        *SessionRegistry
+	upgrader        websocket.Upgrader
+	replyRendererMu sync.Mutex
+	replyRenderer   replyrender.ReplyRenderer
 }
 
 var errCardPlayForbidden = errors.New("card play reply access revoked")
@@ -75,7 +78,29 @@ func (h *Handler) Registry() *SessionRegistry {
 // evicts all retained voice sessions (used when hub.voice_mode is disabled or
 // Hub Voice provider/endpoint/credential settings change).
 func (h *Handler) CloseAndEvictAll(wsCode int, errCode, errMsg string) int {
+	h.replyRendererMu.Lock()
+	h.replyRenderer = nil
+	h.replyRendererMu.Unlock()
 	return h.registry.CloseAndEvictAll(wsCode, errCode, errMsg)
+}
+
+func (h *Handler) getReplyRenderer() replyrender.ReplyRenderer {
+	if !h.deps.ReplyRendererEnabled() {
+		return nil
+	}
+	if h.cfg.ReplyRenderer != nil {
+		return h.cfg.ReplyRenderer
+	}
+	h.replyRendererMu.Lock()
+	defer h.replyRendererMu.Unlock()
+	if h.replyRenderer != nil {
+		return h.replyRenderer
+	}
+	if h.cfg.ReplyRendererConfig != nil {
+		h.replyRenderer = BuildReplyRenderer(h.cfg.ReplyRendererConfig())
+		return h.replyRenderer
+	}
+	return nil
 }
 
 func (h *Handler) effectiveProvider() ProviderSelectionConfig {
@@ -708,6 +733,11 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		}
 		return live, release, true
 	})
+	if h.deps.ReplyRendererEnabled() {
+		rec.Session.SetReplyRenderer(h.getReplyRenderer(), snap.UserID, true)
+	} else {
+		rec.Session.SetReplyRenderer(nil, "", false)
+	}
 	if prevSupersede != nil {
 		prevSupersede()
 	}

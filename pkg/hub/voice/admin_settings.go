@@ -77,9 +77,13 @@ type AdminSettingsDeps interface {
 	HasVoiceSystemSecret(ctx context.Context, provider string) bool
 	SetVoiceSystemSecret(ctx context.Context, provider, value string) error
 	DeleteVoiceSystemSecret(ctx context.Context, provider string) error
+	HasReplyRendererSystemSecret(ctx context.Context, provider string) bool
+	SetReplyRendererSystemSecret(ctx context.Context, provider, value string) error
+	DeleteReplyRendererSystemSecret(ctx context.Context, provider string) error
 	HasHubCredentialRef(ctx context.Context, refName string) bool
 	AuditVoiceSettingsChange(ctx context.Context, mutation string, beforeSummary, afterSummary string) error
 	ExperimentEnabled() bool
+	ReplyRendererExperimentEnabled() bool
 	OnConfigChanged(wsCode int, errCode, errMsg string)
 	RejectTestAdminWrite(w http.ResponseWriter, r *http.Request) bool
 	ValidateWriteOriginAndContentType(r *http.Request) (status int, code, msg string)
@@ -322,61 +326,88 @@ func ResolveEffectiveVoiceSnapshot(
 // AdminVoiceResponse is the JSON payload returned by GET/PUT/DELETE /api/v1/admin/voice.
 // It exposes only non-secret configuration metadata and credential status/source.
 type AdminVoiceResponse struct {
-	Provider                     string   `json:"provider"`
-	EffectiveProvider            string   `json:"effective_provider"`
-	ProviderSource               string   `json:"provider_source"`
-	GeminiModel                  string   `json:"gemini_model"`
-	EffectiveGeminiModel         string   `json:"effective_gemini_model"`
-	GeminiModelSource            string   `json:"gemini_model_source"`
-	DefaultGeminiModel           string   `json:"default_gemini_model"`
-	GeminiVoice                  string   `json:"gemini_voice"`
-	EffectiveGeminiVoice         string   `json:"effective_gemini_voice"`
-	GeminiVoiceSource            string   `json:"gemini_voice_source"`
-	EffectiveGeminiEndpoint      string   `json:"effective_gemini_endpoint"`
-	GeminiEndpointSource         string   `json:"gemini_endpoint_source"`
-	DefaultGeminiEndpoint        string   `json:"default_gemini_endpoint"`
-	OpenAIModel                  string   `json:"openai_model"`
-	EffectiveOpenAIModel         string   `json:"effective_openai_model"`
-	OpenAIModelSource            string   `json:"openai_model_source"`
-	DefaultOpenAIModel           string   `json:"default_openai_model"`
-	OpenAIVoice                  string   `json:"openai_voice"`
-	EffectiveOpenAIVoice         string   `json:"effective_openai_voice"`
-	OpenAIVoiceSource            string   `json:"openai_voice_source"`
-	EffectiveOpenAIEndpoint      string   `json:"effective_openai_endpoint"`
-	OpenAIEndpointSource         string   `json:"openai_endpoint_source"`
-	DefaultOpenAIEndpoint        string   `json:"default_openai_endpoint"`
-	CustomEndpointOperatorOnly   bool     `json:"custom_endpoint_operator_only"`
-	CredentialStatus             string   `json:"credential_status"`
-	CredentialConfigured         bool     `json:"credential_configured"`
-	SystemSecretConfigured       bool     `json:"system_secret_configured"`
-	GeminiCredentialSource       string   `json:"gemini_credential_source"`
-	GeminiCredentialRef          string   `json:"gemini_credential_ref"`
-	EffectiveCredentialRef       string   `json:"effective_gemini_credential_ref"`
-	OpenAICredentialStatus       string   `json:"openai_credential_status"`
-	OpenAICredentialConfigured   bool     `json:"openai_credential_configured"`
-	OpenAISystemSecretConfigured bool     `json:"openai_system_secret_configured"`
-	OpenAICredentialSource       string   `json:"openai_credential_source"`
-	CredentialConfigRevision     string   `json:"credential_config_revision"`
-	ExperimentEnabled            bool     `json:"experiment_enabled"`
-	Revision                     int64    `json:"revision"`
-	RestartRequired              bool     `json:"restart_required"`
-	StartupOnlyNotes             []string `json:"startup_only_notes"`
+	Provider                                  string   `json:"provider"`
+	EffectiveProvider                         string   `json:"effective_provider"`
+	ProviderSource                            string   `json:"provider_source"`
+	GeminiModel                               string   `json:"gemini_model"`
+	EffectiveGeminiModel                      string   `json:"effective_gemini_model"`
+	GeminiModelSource                         string   `json:"gemini_model_source"`
+	DefaultGeminiModel                        string   `json:"default_gemini_model"`
+	GeminiVoice                               string   `json:"gemini_voice"`
+	EffectiveGeminiVoice                      string   `json:"effective_gemini_voice"`
+	GeminiVoiceSource                         string   `json:"gemini_voice_source"`
+	EffectiveGeminiEndpoint                   string   `json:"effective_gemini_endpoint"`
+	GeminiEndpointSource                      string   `json:"gemini_endpoint_source"`
+	DefaultGeminiEndpoint                     string   `json:"default_gemini_endpoint"`
+	OpenAIModel                               string   `json:"openai_model"`
+	EffectiveOpenAIModel                      string   `json:"effective_openai_model"`
+	OpenAIModelSource                         string   `json:"openai_model_source"`
+	DefaultOpenAIModel                        string   `json:"default_openai_model"`
+	OpenAIVoice                               string   `json:"openai_voice"`
+	EffectiveOpenAIVoice                      string   `json:"effective_openai_voice"`
+	OpenAIVoiceSource                         string   `json:"openai_voice_source"`
+	EffectiveOpenAIEndpoint                   string   `json:"effective_openai_endpoint"`
+	OpenAIEndpointSource                      string   `json:"openai_endpoint_source"`
+	DefaultOpenAIEndpoint                     string   `json:"default_openai_endpoint"`
+	CustomEndpointOperatorOnly                bool     `json:"custom_endpoint_operator_only"`
+	CredentialStatus                          string   `json:"credential_status"`
+	CredentialConfigured                      bool     `json:"credential_configured"`
+	SystemSecretConfigured                    bool     `json:"system_secret_configured"`
+	GeminiCredentialSource                    string   `json:"gemini_credential_source"`
+	GeminiCredentialRef                       string   `json:"gemini_credential_ref"`
+	EffectiveCredentialRef                    string   `json:"effective_gemini_credential_ref"`
+	OpenAICredentialStatus                    string   `json:"openai_credential_status"`
+	OpenAICredentialConfigured                bool     `json:"openai_credential_configured"`
+	OpenAISystemSecretConfigured              bool     `json:"openai_system_secret_configured"`
+	OpenAICredentialSource                    string   `json:"openai_credential_source"`
+	CredentialConfigRevision                  string   `json:"credential_config_revision"`
+	ExperimentEnabled                         bool     `json:"experiment_enabled"`
+	ReplyRendererExperimentEnabled            bool     `json:"reply_renderer_experiment_enabled,omitempty"`
+	ReplyRendererProvider                     string   `json:"reply_renderer_provider,omitempty"`
+	EffectiveReplyRendererProvider            string   `json:"effective_reply_renderer_provider,omitempty"`
+	ReplyRendererProviderSource               string   `json:"reply_renderer_provider_source,omitempty"`
+	ReplyRendererGeminiModel                  string   `json:"reply_renderer_gemini_model,omitempty"`
+	EffectiveReplyRendererGeminiModel         string   `json:"effective_reply_renderer_gemini_model,omitempty"`
+	ReplyRendererGeminiModelSource            string   `json:"reply_renderer_gemini_model_source,omitempty"`
+	EffectiveReplyRendererGeminiEndpoint      string   `json:"effective_reply_renderer_gemini_endpoint,omitempty"`
+	ReplyRendererGeminiEndpointSource         string   `json:"reply_renderer_gemini_endpoint_source,omitempty"`
+	ReplyRendererGeminiCredentialConfigured   bool     `json:"reply_renderer_gemini_credential_configured,omitempty"`
+	ReplyRendererGeminiSystemSecretConfigured bool     `json:"reply_renderer_gemini_system_secret_configured,omitempty"`
+	ReplyRendererGeminiCredentialSource       string   `json:"reply_renderer_gemini_credential_source,omitempty"`
+	ReplyRendererOpenAIModel                  string   `json:"reply_renderer_openai_model,omitempty"`
+	EffectiveReplyRendererOpenAIModel         string   `json:"effective_reply_renderer_openai_model,omitempty"`
+	ReplyRendererOpenAIModelSource            string   `json:"reply_renderer_openai_model_source,omitempty"`
+	EffectiveReplyRendererOpenAIEndpoint      string   `json:"effective_reply_renderer_openai_endpoint,omitempty"`
+	ReplyRendererOpenAIEndpointSource         string   `json:"reply_renderer_openai_endpoint_source,omitempty"`
+	ReplyRendererOpenAICredentialConfigured   bool     `json:"reply_renderer_openai_credential_configured,omitempty"`
+	ReplyRendererOpenAISystemSecretConfigured bool     `json:"reply_renderer_openai_system_secret_configured,omitempty"`
+	ReplyRendererOpenAICredentialSource       string   `json:"reply_renderer_openai_credential_source,omitempty"`
+	Revision                                  int64    `json:"revision"`
+	RestartRequired                           bool     `json:"restart_required"`
+	StartupOnlyNotes                          []string `json:"startup_only_notes"`
 }
 
 // AdminVoicePutRequest is the request body for PUT /api/v1/admin/voice.
 // Unknown fields (such as legacy gemini_credential_ref or custom endpoint_url) are rejected.
 type AdminVoicePutRequest struct {
-	Provider            *string `json:"provider,omitempty"`
-	GeminiModel         *string `json:"gemini_model,omitempty"`
-	GeminiVoice         *string `json:"gemini_voice,omitempty"`
-	GeminiAPIKey        *string `json:"gemini_api_key,omitempty"`
-	ClearGeminiAPIKey   bool    `json:"clear_gemini_api_key,omitempty"`
-	OpenAIModel         *string `json:"openai_model,omitempty"`
-	OpenAIVoice         *string `json:"openai_voice,omitempty"`
-	OpenAIAPIKey        *string `json:"openai_api_key,omitempty"`
-	ClearOpenAIAPIKey   bool    `json:"clear_openai_api_key,omitempty"`
-	ConfirmSecretChange bool    `json:"confirm_secret_change,omitempty"`
-	ExpectedRevision    *int64  `json:"expected_revision"`
+	Provider                       *string `json:"provider,omitempty"`
+	GeminiModel                    *string `json:"gemini_model,omitempty"`
+	GeminiVoice                    *string `json:"gemini_voice,omitempty"`
+	GeminiAPIKey                   *string `json:"gemini_api_key,omitempty"`
+	ClearGeminiAPIKey              bool    `json:"clear_gemini_api_key,omitempty"`
+	OpenAIModel                    *string `json:"openai_model,omitempty"`
+	OpenAIVoice                    *string `json:"openai_voice,omitempty"`
+	OpenAIAPIKey                   *string `json:"openai_api_key,omitempty"`
+	ClearOpenAIAPIKey              bool    `json:"clear_openai_api_key,omitempty"`
+	ReplyRendererProvider          *string `json:"reply_renderer_provider,omitempty"`
+	ReplyRendererGeminiModel       *string `json:"reply_renderer_gemini_model,omitempty"`
+	ReplyRendererGeminiAPIKey      *string `json:"reply_renderer_gemini_api_key,omitempty"`
+	ClearReplyRendererGeminiAPIKey bool    `json:"clear_reply_renderer_gemini_api_key,omitempty"`
+	ReplyRendererOpenAIModel       *string `json:"reply_renderer_openai_model,omitempty"`
+	ReplyRendererOpenAIAPIKey      *string `json:"reply_renderer_openai_api_key,omitempty"`
+	ClearReplyRendererOpenAIAPIKey bool    `json:"clear_reply_renderer_openai_api_key,omitempty"`
+	ConfirmSecretChange            bool    `json:"confirm_secret_change,omitempty"`
+	ExpectedRevision               *int64  `json:"expected_revision"`
 }
 
 // AdminVoiceDeleteRequest is the request body for DELETE /api/v1/admin/voice.
@@ -432,7 +463,7 @@ func (h *AdminSettingsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request)
 
 func (h *AdminSettingsHandler) buildResponse(ctx context.Context, stored opsettings.VoiceSettings, rev int64) AdminVoiceResponse {
 	snap := ResolveEffectiveVoiceSnapshot(ctx, stored, h.deps.HasVoiceSystemSecret, h.deps.HasHubCredentialRef)
-	return AdminVoiceResponse{
+	resp := AdminVoiceResponse{
 		Provider:                     stored.Provider,
 		EffectiveProvider:            string(snap.EffectiveProvider),
 		ProviderSource:               snap.ProviderSource,
@@ -476,6 +507,30 @@ func (h *AdminSettingsHandler) buildResponse(ctx context.Context, stored opsetti
 			"Deploy-time environment variables (SCION_HUB_VOICE_PROVIDER, SCION_HUB_VOICE_GEMINI_ENDPOINT, SCION_HUB_VOICE_GEMINI_MODEL, GEMINI_API_KEY, SCION_HUB_VOICE_OPENAI_ENDPOINT, SCION_HUB_VOICE_OPENAI_MODEL, OPENAI_API_KEY) are startup-only and require a Hub restart to change.",
 		},
 	}
+	if h.deps.ReplyRendererExperimentEnabled() {
+		rrSnap := ResolveEffectiveReplyRendererSnapshot(ctx, stored, h.deps.HasReplyRendererSystemSecret)
+		resp.ReplyRendererExperimentEnabled = true
+		resp.ReplyRendererProvider = stored.ReplyRendererProvider
+		resp.EffectiveReplyRendererProvider = rrSnap.EffectiveProvider
+		resp.ReplyRendererProviderSource = rrSnap.ProviderSource
+		resp.ReplyRendererGeminiModel = stored.ReplyRendererGeminiModel
+		resp.EffectiveReplyRendererGeminiModel = rrSnap.EffectiveGeminiModel
+		resp.ReplyRendererGeminiModelSource = rrSnap.GeminiModelSource
+		resp.EffectiveReplyRendererGeminiEndpoint = rrSnap.EffectiveGeminiEndpoint
+		resp.ReplyRendererGeminiEndpointSource = rrSnap.GeminiEndpointSource
+		resp.ReplyRendererGeminiCredentialConfigured = rrSnap.GeminiCredentialConfigured
+		resp.ReplyRendererGeminiSystemSecretConfigured = rrSnap.GeminiSystemSecretConfigured
+		resp.ReplyRendererGeminiCredentialSource = rrSnap.GeminiCredentialSource
+		resp.ReplyRendererOpenAIModel = stored.ReplyRendererOpenAIModel
+		resp.EffectiveReplyRendererOpenAIModel = rrSnap.EffectiveOpenAIModel
+		resp.ReplyRendererOpenAIModelSource = rrSnap.OpenAIModelSource
+		resp.EffectiveReplyRendererOpenAIEndpoint = rrSnap.EffectiveOpenAIEndpoint
+		resp.ReplyRendererOpenAIEndpointSource = rrSnap.OpenAIEndpointSource
+		resp.ReplyRendererOpenAICredentialConfigured = rrSnap.OpenAICredentialConfigured
+		resp.ReplyRendererOpenAISystemSecretConfigured = rrSnap.OpenAISystemSecretConfigured
+		resp.ReplyRendererOpenAICredentialSource = rrSnap.OpenAICredentialSource
+	}
+	return resp
 }
 
 func (h *AdminSettingsHandler) handleGet(w http.ResponseWriter, r *http.Request) {
@@ -556,6 +611,21 @@ func (h *AdminSettingsHandler) handlePut(w http.ResponseWriter, r *http.Request)
 	} else if _, ok := presence["openai_voice"]; ok {
 		next.OpenAIVoice = ""
 	}
+	if body.ReplyRendererProvider != nil {
+		next.ReplyRendererProvider = *body.ReplyRendererProvider
+	} else if _, ok := presence["reply_renderer_provider"]; ok {
+		next.ReplyRendererProvider = ""
+	}
+	if body.ReplyRendererGeminiModel != nil {
+		next.ReplyRendererGeminiModel = *body.ReplyRendererGeminiModel
+	} else if _, ok := presence["reply_renderer_gemini_model"]; ok {
+		next.ReplyRendererGeminiModel = ""
+	}
+	if body.ReplyRendererOpenAIModel != nil {
+		next.ReplyRendererOpenAIModel = *body.ReplyRendererOpenAIModel
+	} else if _, ok := presence["reply_renderer_openai_model"]; ok {
+		next.ReplyRendererOpenAIModel = ""
+	}
 
 	validated, err := next.Validate()
 	if err != nil {
@@ -593,34 +663,76 @@ func (h *AdminSettingsHandler) handlePut(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	rawRRGeminiKey := ""
+	if body.ReplyRendererGeminiAPIKey != nil {
+		rawRRGeminiKey = *body.ReplyRendererGeminiAPIKey
+	}
+	if strings.ContainsAny(rawRRGeminiKey, "\r\n\x00") {
+		writeJSONError(w, http.StatusBadRequest, "validation_failed", invalidVoiceSecretMsg)
+		return
+	}
+	hasRRGeminiKeyInput := strings.TrimSpace(rawRRGeminiKey) != ""
+	if hasRRGeminiKeyInput && body.ClearReplyRendererGeminiAPIKey {
+		writeJSONError(w, http.StatusBadRequest, "validation_failed",
+			"Cannot set and clear reply_renderer_gemini_api_key in the same request")
+		return
+	}
+
+	rawRROpenAIKey := ""
+	if body.ReplyRendererOpenAIAPIKey != nil {
+		rawRROpenAIKey = *body.ReplyRendererOpenAIAPIKey
+	}
+	if strings.ContainsAny(rawRROpenAIKey, "\r\n\x00") {
+		writeJSONError(w, http.StatusBadRequest, "validation_failed", invalidVoiceSecretMsg)
+		return
+	}
+	hasRROpenAIKeyInput := strings.TrimSpace(rawRROpenAIKey) != ""
+	if hasRROpenAIKeyInput && body.ClearReplyRendererOpenAIAPIKey {
+		writeJSONError(w, http.StatusBadRequest, "validation_failed",
+			"Cannot set and clear reply_renderer_openai_api_key in the same request")
+		return
+	}
+
 	mutatesGeminiKey := hasGeminiKeyInput || body.ClearGeminiAPIKey
 	mutatesOpenAIKey := hasOpenAIKeyInput || body.ClearOpenAIAPIKey
-	if mutatesGeminiKey && mutatesOpenAIKey {
+	mutatesRRGeminiKey := hasRRGeminiKeyInput || body.ClearReplyRendererGeminiAPIKey
+	mutatesRROpenAIKey := hasRROpenAIKeyInput || body.ClearReplyRendererOpenAIAPIKey
+	secretMutations := 0
+	for _, m := range []bool{mutatesGeminiKey, mutatesOpenAIKey, mutatesRRGeminiKey, mutatesRROpenAIKey} {
+		if m {
+			secretMutations++
+		}
+	}
+	if secretMutations > 1 {
 		writeJSONError(w, http.StatusBadRequest, "validation_failed",
-			"Cannot modify both gemini_api_key and openai_api_key in the same request")
+			"Cannot modify multiple provider API keys in the same request")
 		return
 	}
 
 	var trimmedKey string
-	if hasGeminiKeyInput {
+	switch {
+	case hasGeminiKeyInput:
 		trimmedKey, err = ValidateVoiceProviderSecret(rawGeminiKey)
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, "validation_failed", err.Error())
-			return
-		}
-	} else if hasOpenAIKeyInput {
+	case hasOpenAIKeyInput:
 		trimmedKey, err = ValidateVoiceProviderSecret(rawOpenAIKey)
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, "validation_failed", err.Error())
-			return
-		}
+	case hasRRGeminiKeyInput:
+		trimmedKey, err = ValidateVoiceProviderSecret(rawRRGeminiKey)
+	case hasRROpenAIKeyInput:
+		trimmedKey, err = ValidateVoiceProviderSecret(rawRROpenAIKey)
+	}
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "validation_failed", err.Error())
+		return
 	}
 
 	ctx := r.Context()
 	hadGeminiSecret := h.deps.HasVoiceSystemSecret(ctx, opsettings.VoiceProviderGemini)
 	hadOpenAISecret := h.deps.HasVoiceSystemSecret(ctx, opsettings.VoiceProviderOpenAI)
+	hadRRGeminiSecret := h.deps.HasReplyRendererSystemSecret(ctx, opsettings.VoiceProviderGemini)
+	hadRROpenAISecret := h.deps.HasReplyRendererSystemSecret(ctx, opsettings.VoiceProviderOpenAI)
 
 	secretProvider := ""
+	secretIsReplyRenderer := false
 	secretAction := "none"
 	switch {
 	case hasGeminiKeyInput:
@@ -647,6 +759,34 @@ func (h *AdminSettingsHandler) handlePut(w http.ResponseWriter, r *http.Request)
 			secretProvider = opsettings.VoiceProviderOpenAI
 			secretAction = "clear"
 		}
+	case hasRRGeminiKeyInput:
+		secretProvider = opsettings.VoiceProviderGemini
+		secretIsReplyRenderer = true
+		if hadRRGeminiSecret {
+			secretAction = "replace"
+		} else {
+			secretAction = "set"
+		}
+	case body.ClearReplyRendererGeminiAPIKey:
+		if hadRRGeminiSecret {
+			secretProvider = opsettings.VoiceProviderGemini
+			secretIsReplyRenderer = true
+			secretAction = "clear"
+		}
+	case hasRROpenAIKeyInput:
+		secretProvider = opsettings.VoiceProviderOpenAI
+		secretIsReplyRenderer = true
+		if hadRROpenAISecret {
+			secretAction = "replace"
+		} else {
+			secretAction = "set"
+		}
+	case body.ClearReplyRendererOpenAIAPIKey:
+		if hadRROpenAISecret {
+			secretProvider = opsettings.VoiceProviderOpenAI
+			secretIsReplyRenderer = true
+			secretAction = "clear"
+		}
 	}
 
 	if (secretAction == "replace" || secretAction == "clear") && !body.ConfirmSecretChange {
@@ -669,11 +809,13 @@ func (h *AdminSettingsHandler) handlePut(w http.ResponseWriter, r *http.Request)
 
 	willHaveGeminiSecret := hadGeminiSecret
 	willHaveOpenAISecret := hadOpenAISecret
-	switch secretProvider {
-	case opsettings.VoiceProviderGemini:
-		willHaveGeminiSecret = secretAction == "set" || secretAction == "replace"
-	case opsettings.VoiceProviderOpenAI:
-		willHaveOpenAISecret = secretAction == "set" || secretAction == "replace"
+	if !secretIsReplyRenderer {
+		switch secretProvider {
+		case opsettings.VoiceProviderGemini:
+			willHaveGeminiSecret = secretAction == "set" || secretAction == "replace"
+		case opsettings.VoiceProviderOpenAI:
+			willHaveOpenAISecret = secretAction == "set" || secretAction == "replace"
+		}
 	}
 
 	beforeHasSys := func(_ context.Context, p string) bool {
@@ -727,9 +869,17 @@ func (h *AdminSettingsHandler) handlePut(w http.ResponseWriter, r *http.Request)
 		var secErr error
 		switch secretAction {
 		case "set", "replace":
-			secErr = h.deps.SetVoiceSystemSecret(ctx, secretProvider, trimmedKey)
+			if secretIsReplyRenderer {
+				secErr = h.deps.SetReplyRendererSystemSecret(ctx, secretProvider, trimmedKey)
+			} else {
+				secErr = h.deps.SetVoiceSystemSecret(ctx, secretProvider, trimmedKey)
+			}
 		case "clear":
-			secErr = h.deps.DeleteVoiceSystemSecret(ctx, secretProvider)
+			if secretIsReplyRenderer {
+				secErr = h.deps.DeleteReplyRendererSystemSecret(ctx, secretProvider)
+			} else {
+				secErr = h.deps.DeleteVoiceSystemSecret(ctx, secretProvider)
+			}
 		}
 		if secErr != nil {
 			_, _ = h.deps.UpdateStoredSettings(ctx, cur, newRev)
@@ -748,6 +898,9 @@ func (h *AdminSettingsHandler) handlePut(w http.ResponseWriter, r *http.Request)
 		validated.GeminiModel != cur.GeminiModel ||
 		validated.GeminiCredentialRef != cur.GeminiCredentialRef ||
 		validated.OpenAIModel != cur.OpenAIModel ||
+		validated.ReplyRendererProvider != cur.ReplyRendererProvider ||
+		validated.ReplyRendererGeminiModel != cur.ReplyRendererGeminiModel ||
+		validated.ReplyRendererOpenAIModel != cur.ReplyRendererOpenAIModel ||
 		secretAction != "none"
 	if egressOrCredentialChanged {
 		h.deps.OnConfigChanged(websocket.CloseGoingAway, string(voiceproto.ErrCodeConfigChanged),
