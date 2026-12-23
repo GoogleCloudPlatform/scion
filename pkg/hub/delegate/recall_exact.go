@@ -283,3 +283,30 @@ func (h *Handlers) recallExactSentByID(
 		TargetFingerprint: TargetFingerprint(target),
 	}, true, nil
 }
+
+// resolveExactCandidateFacts selects the single reply/sent fact matching an
+// unfocused exact read. When topicTerms are provided, only facts matching at
+// least one term are eligible (0 matches => nil/empty, never silently the
+// newest unrelated reply). When multiple eligible facts remain, isAmbiguous is
+// true so the caller clarifies instead of guessing.
+func resolveExactCandidateFacts(facts []recall.Fact, topicTerms []string) (matched []recall.Fact, isAmbiguous bool) {
+	if len(facts) == 0 {
+		return nil, false
+	}
+	candidates := facts
+	if len(topicTerms) > 0 {
+		candidates = nil
+		for _, f := range facts {
+			if recall.FactMatchesTopic(f, topicTerms) {
+				candidates = append(candidates, f)
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, false
+	}
+	if len(candidates) > 1 {
+		return nil, true
+	}
+	return candidates, false
+}

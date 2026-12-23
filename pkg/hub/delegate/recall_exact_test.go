@@ -417,3 +417,70 @@ func TestReadRecall_SourceRefMessageIDOnlyDurableFocus(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, recall.StatusEmpty, factsRevoked.Status)
 }
+
+func TestReadRecall_ExactFirstTurnTopicResolution(t *testing.T) {
+	env := newRecallEnv(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	// Seed Holly with an earlier poll reply AND a newer unrelated CSS reply.
+	_, holly := env.agentIn("gamma", "holly")
+	conv := uuid.NewString()
+	p1 := env.dispatch(conv, holly, now.Add(-12*time.Minute))
+	repPoll := env.reply(replySeed{
+		conv: conv, body: "I voted for Tuesday afternoon on the poll.", replyTo: p1,
+		agent: holly, at: now.Add(-10 * time.Minute),
+	})
+	p2 := env.dispatch(conv, holly, now.Add(-6*time.Minute))
+	env.reply(replySeed{
+		conv: conv, body: "Finished updating the CSS layout.", replyTo: p2,
+		agent: holly, at: now.Add(-4 * time.Minute),
+	})
+
+	// 1. Exact read with topic "poll" (even with Limit=1!) selects ONLY the poll reply,
+	//    NEVER the newer unrelated CSS reply.
+	factsPoll, err := env.h.ReadRecall(ctx, env.alice, recall.Query{
+		Requests:   []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "holly", Limit: 1, Exact: true}},
+		Exact:      true,
+		TopicTerms: []string{"poll"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, recall.StatusOK, factsPoll.Status)
+	require.Len(t, factsPoll.Facts, 1)
+	assert.Equal(t, repPoll.MessageID, factsPoll.Facts[0].MessageID)
+	assert.Contains(t, factsPoll.Facts[0].QuotedText, "Tuesday afternoon")
+
+	// 2. Topic that matches 0 replies ("budget") returns StatusEmpty (never silently newest).
+	factsNone, err := env.h.ReadRecall(ctx, env.alice, recall.Query{
+		Requests:   []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "holly", Limit: 1, Exact: true}},
+		Exact:      true,
+		TopicTerms: []string{"budget"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, recall.StatusEmpty, factsNone.Status)
+	assert.Empty(t, factsNone.Facts)
+
+	// 3. No topic with 2 replies returns StatusAmbiguous (never silently newest).
+	factsNoTopic, err := env.h.ReadRecall(ctx, env.alice, recall.Query{
+		Requests: []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "holly", Limit: 1, Exact: true}},
+		Exact:    true,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, recall.StatusAmbiguous, factsNoTopic.Status)
+	assert.Empty(t, factsNoTopic.Facts)
+
+	// 4. Two replies matching topic "poll" returns StatusAmbiguous (clarify, no content).
+	p3 := env.dispatch(conv, holly, now.Add(-3*time.Minute))
+	env.reply(replySeed{
+		conv: conv, body: "Actually Wednesday works on the poll too.", replyTo: p3,
+		agent: holly, at: now.Add(-2 * time.Minute),
+	})
+	factsAmbigPoll, err := env.h.ReadRecall(ctx, env.alice, recall.Query{
+		Requests:   []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "holly", Limit: 1, Exact: true}},
+		Exact:      true,
+		TopicTerms: []string{"poll"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, recall.StatusAmbiguous, factsAmbigPoll.Status)
+	assert.Empty(t, factsAmbigPoll.Facts)
+}

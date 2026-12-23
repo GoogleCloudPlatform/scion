@@ -960,7 +960,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	s.catchupRecapV1 = hello.HasCapability(CapabilityCatchupRecapV1)
 	s.draftNegotiated = s.draftAllowed && hello.HasCapability(CapabilityDraft)
 	s.recallNegotiated = s.recallAllowed && hello.HasCapability(CapabilityRecall)
-	s.recallFocusV1 = (s.recall.enabled || s.recallNegotiated) && hello.HasCapability(CapabilityRecallFocusV1)
+	s.recallFocusV1 = s.recall.enabled && hello.HasCapability(CapabilityRecallFocusV1)
 	s.directAnswers = hello.HasCapability(CapabilityDirectAnswers)
 	s.replyRendererV1 = s.replyRendererAllowed && hello.HasCapability(CapabilityReplyRendererV1)
 	s.continuity = s.extSubprotocol && hello.HasCapability(CapabilityContinuity)

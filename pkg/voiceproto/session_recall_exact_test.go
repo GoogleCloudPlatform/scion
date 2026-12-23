@@ -670,6 +670,7 @@ type durableFocusRecaller struct {
 
 func (d *durableFocusRecaller) Read(ctx context.Context, q recall.Query) (recall.Facts, error) {
 	if q.SourceRef != nil && q.SourceRef.AgentID == "" {
+		d.inner.queries = append(d.inner.queries, q)
 		if f, ok := d.inner.byMsgID[q.SourceRef.MessageID]; ok && !d.inner.revoked[f.AgentID] {
 			return recall.Facts{Status: recall.StatusOK, AsOf: time.Now().UTC(), Facts: []recall.Fact{f}}, nil
 		}
@@ -770,5 +771,167 @@ func TestExactRead_FirstTurnDirectExplicitExactAndFactQuestionWithExactly(t *tes
 	}
 	if len(disp.SentDMs()) != 0 {
 		t.Fatalf("expected 0 dispatches, got %d", len(disp.SentDMs()))
+	}
+}
+
+func TestFocusCardAction_LiveReplyRevokedDeniedAndDurableRateLimited(t *testing.T) {
+	sim := NewSimProvider()
+	disp := NewSimDispatcher(nil)
+	rec := &s5TestRecaller{
+		byMsgID: map[string]recall.Fact{},
+		revoked: map[string]bool{},
+	}
+	durableRec := &durableFocusRecaller{inner: rec}
+	s, epoch := s5SetupSession(t, sim, disp, durableRec)
+
+	// Deliver a live reply into s.replies.
+	if err := s.DeliverDelayedReply(context.Background(), IncomingReply{
+		MessageID: "msg-live-1", Sender: "build-red", SenderAgentID: "agent-red",
+		Project: "red", Summary: "Live reply body.", ParentVerified: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, _ := s.DrainOutbound()
+	for _, m := range msgs {
+		if ps, ok := m.(PlaybackStartMessage); ok {
+			_ = s.HandleSessionCancel(SessionCancelMessage{
+				V: ProtocolVersion, Type: TypeSessionCancel, Epoch: epoch,
+				Generation: ps.Generation, PlaybackID: ps.PlaybackID, Reason: "test_done",
+			})
+			s.DrainOutbound()
+		}
+	}
+
+	// Revoke agent-red AFTER delivery, then send CardActionFocus on live reply.
+	rec.revoked["agent-red"] = true
+	if err := s.HandleCardAction(context.Background(), CardActionMessage{
+		V: ProtocolVersion, Type: TypeCardAction, Epoch: epoch,
+		Action: CardActionFocus, MessageID: "msg-live-1",
+	}); err != nil {
+		t.Fatalf("HandleCardAction(focus revoked live): %v", err)
+	}
+	msgs, _ = s.DrainOutbound()
+	var sawUnavailable bool
+	for _, m := range msgs {
+		if e, ok := m.(SessionErrorMessage); ok && e.Code == ErrCodeFocusUnavailable && e.Recoverable {
+			sawUnavailable = true
+		}
+	}
+	if !sawUnavailable {
+		t.Fatalf("expected recoverable focus_unavailable for revoked live reply, got %+v", msgs)
+	}
+	if got := s.FocusedAnswerSources(); len(got) != 0 {
+		t.Fatalf("revoked live reply must not set focus, got %+v", got)
+	}
+
+	// Durable focus lookup rate limit: with readsPerMinute=1, second durable
+	// lookup must be rejected without calling Recaller.Read.
+	s.SetRecallTuning(time.Second, time.Minute, 1)
+	_ = s.HandleCardAction(context.Background(), CardActionMessage{
+		V: ProtocolVersion, Type: TypeCardAction, Epoch: epoch,
+		Action: CardActionFocus, MessageID: "msg-durable-1",
+	})
+	s.DrainOutbound()
+	readsAfterFirst := len(rec.queries)
+	_ = s.HandleCardAction(context.Background(), CardActionMessage{
+		V: ProtocolVersion, Type: TypeCardAction, Epoch: epoch,
+		Action: CardActionFocus, MessageID: "msg-durable-2",
+	})
+	msgs, _ = s.DrainOutbound()
+	if len(rec.queries) != readsAfterFirst {
+		t.Fatalf("rate-limited durable focus must not call Recaller.Read: before=%d after=%d", readsAfterFirst, len(rec.queries))
+	}
+	sawUnavailable = false
+	for _, m := range msgs {
+		if e, ok := m.(SessionErrorMessage); ok && e.Code == ErrCodeFocusUnavailable && e.Recoverable {
+			sawUnavailable = true
+		}
+	}
+	if !sawUnavailable {
+		t.Fatalf("expected recoverable focus_unavailable when durable focus rate-limited, got %+v", msgs)
+	}
+}
+
+func TestExactRead_UnfocusedFiltersSecondaryRequestsAndPassesTopicTerms(t *testing.T) {
+	const hollyBody = "I voted for Tuesday on the poll."
+	sim := NewSimProvider()
+	disp := NewSimDispatcher(nil)
+	rec := &s5TestRecaller{
+		defaultList: []recall.Fact{{
+			Ref: "f1", Kind: recall.FactReply, Speaker: "holly", Project: "alpha",
+			RecordedAt: time.Date(2026, 12, 23, 17, 30, 0, 0, time.UTC),
+			QuotedText: hollyBody, Verified: true, MessageID: "msg-holly-poll", AgentID: "agent-holly",
+		}},
+	}
+	s, epoch := s5SetupSession(t, sim, disp, rec)
+
+	// Hostile/confused model emits two FactRequests (holly + unmentioned other).
+	sim.RegisterReadRoute("holly say on the poll", ReadScript{
+		Args: recall.ReadArgs{Facts: []recall.FactRequest{
+			{Kind: recall.KindReplies, TargetHint: "holly", Limit: 1, Exact: true},
+			{Kind: recall.KindReplies, TargetHint: "other-agent", Limit: 1, Exact: true},
+		}},
+		Answer: func(f recall.Facts) (SpokenResponse, error) {
+			return SpokenResponse{Text: "The holly agent said " + hollyBody, FrameCount: 2}, nil
+		},
+	})
+	_, _ = s5CommitTurn(t, s, epoch, 1, "What exactly did Holly say on the poll?")
+	if len(rec.queries) != 1 {
+		t.Fatalf("expected 1 query, got %d", len(rec.queries))
+	}
+	q := rec.queries[0]
+	if len(q.Requests) != 1 || q.Requests[0].TargetHint != "holly" {
+		t.Fatalf("unmentioned secondary FactRequest was not filtered: %+v", q.Requests)
+	}
+	if len(q.TopicTerms) != 1 || q.TopicTerms[0] != "poll" {
+		t.Fatalf("TopicTerms = %v, want [poll]", q.TopicTerms)
+	}
+}
+
+func TestSessionHello_AllDefinedCapabilitiesWithinMaxHelloCapabilities(t *testing.T) {
+	allCaps := []string{
+		CapabilityAutoTurns,
+		CapabilityOfferStatusV1,
+		CapabilityDiagnosticsV1,
+		CapabilityPlayRetryV1,
+		CapabilityCatchupRecapV1,
+		CapabilityDraft,
+		CapabilityContinuity,
+		CapabilityRecall,
+		CapabilityRecallFocusV1,
+		CapabilityDirectAnswers,
+		CapabilityReplyRendererV1,
+	}
+	sim := NewSimProvider()
+	disp := NewSimDispatcher(nil)
+	s := NewSession(sim, disp, SessionConfig{
+		SessionID:     "vs_all_caps",
+		RecallAllowed: true,
+	})
+	s.SetExtSubprotocol(true)
+	s.SetAutoTurnsAllowed(true)
+	s.SetRecall(&s5TestRecaller{}, true)
+	ready, err := s.HandleHello(context.Background(), SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb,
+		Audio: DefaultAudioFormat(), Capabilities: allCaps,
+	})
+	if err != nil {
+		t.Fatalf("HandleHello with all %d capabilities failed: %v", len(allCaps), err)
+	}
+	if !ready.HasCapability(CapabilityRecallFocusV1) {
+		t.Fatalf("ready.Capabilities = %v, want %q", ready.Capabilities, CapabilityRecallFocusV1)
+	}
+
+	// Exceeding MaxHelloCapabilities must still be rejected.
+	tooMany := make([]string, MaxHelloCapabilities+1)
+	for i := range tooMany {
+		tooMany[i] = "cap_" + string(rune('a'+(i%26))) + string(rune('0'+(i/26)))
+	}
+	badHello := SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb,
+		Audio: DefaultAudioFormat(), Capabilities: tooMany,
+	}
+	if err := badHello.Validate(); err == nil {
+		t.Fatalf("expected error for %d capabilities (> %d)", len(tooMany), MaxHelloCapabilities)
 	}
 }

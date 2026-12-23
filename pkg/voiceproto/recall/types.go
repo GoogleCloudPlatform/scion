@@ -89,10 +89,14 @@ type ReadCall struct {
 // Query is what the Session asks the Hub to read. It carries no identifiers
 // from the model; SourceRef is populated exclusively by the Session's
 // server-side focus ledger and re-authorized by the Hub at read time.
+// TopicTerms carries bounded content words extracted from the user's current
+// utterance on unfocused exact reads so the Hub can match the topic rather
+// than silently selecting the newest reply.
 type Query struct {
-	Requests  []FactRequest
-	SourceRef *SourceRef
-	Exact     bool
+	Requests   []FactRequest
+	SourceRef  *SourceRef
+	Exact      bool
+	TopicTerms []string
 }
 
 // Status is the outcome of a read.

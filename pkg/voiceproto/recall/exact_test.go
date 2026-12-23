@@ -57,6 +57,9 @@ func TestClassifyReadIntent(t *testing.T) {
 		// Fact-only / normal questions -> ReadIntentDefault.
 		{"fact only color", "What color did they pick?", ReadIntentDefault},
 		{"fact only how many votes exactly", "How many votes exactly?", ReadIntentDefault},
+		{"fact only tell me how many votes exactly", "Tell me how many votes there were exactly", ReadIntentDefault},
+		{"fact only did holly reply with exactly five votes", "Did Holly reply with exactly five votes?", ReadIntentDefault},
+		{"fact only what exactly is the deadline in message", "What exactly is the deadline Holly gave in her message?", ReadIntentDefault},
 		{"fact only eta", "When did the designer say it would be ready?", ReadIntentDefault},
 		{"status check", "Is build-red running?", ReadIntentDefault},
 		{"empty", "   ", ReadIntentDefault},
@@ -184,5 +187,23 @@ func TestExactQuoteExceedsSpeechLimit(t *testing.T) {
 	}
 	if !ExactQuoteExceedsSpeechLimit(longFacts) {
 		t.Fatal("520-char reply must report ExactQuoteExceedsSpeechLimit=true")
+	}
+}
+
+func TestExtractTopicTermsAndMatch(t *testing.T) {
+	terms := ExtractTopicTerms("What exactly did Holly say on the poll?", "holly", "")
+	if len(terms) != 1 || terms[0] != "poll" {
+		t.Fatalf("ExtractTopicTerms = %v, want [poll]", terms)
+	}
+	if none := ExtractTopicTerms("What did build-red say exactly?", "build-red", ""); len(none) != 0 {
+		t.Fatalf("ExtractTopicTerms without topic = %v, want empty", none)
+	}
+	pollFact := Fact{Kind: FactReply, Speaker: "holly", Project: "alpha", QuotedText: "I voted for Tuesday on the poll."}
+	cssFact := Fact{Kind: FactReply, Speaker: "holly", Project: "alpha", QuotedText: "Finished updating the CSS layout."}
+	if !FactMatchesTopic(pollFact, terms) {
+		t.Fatal("pollFact must match [poll]")
+	}
+	if FactMatchesTopic(cssFact, terms) {
+		t.Fatal("cssFact must not match [poll]")
 	}
 }

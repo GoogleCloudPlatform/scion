@@ -165,6 +165,13 @@ func (s *Session) HandleFocusCardAction(ctx context.Context, msg CardActionMessa
 
 	readTimeout := DefaultRecallReadTimeout
 	s.mu.Lock()
+	if !s.allowRecallReadLocked() {
+		if s.connected && s.reconciled && s.epoch == epoch {
+			s.emitErrorLocked(ErrCodeFocusUnavailable, FocusUnavailableMessage, true, "")
+		}
+		s.mu.Unlock()
+		return nil
+	}
 	if s.recall.readTimeout > 0 {
 		readTimeout = s.recall.readTimeout
 	}
@@ -421,8 +428,28 @@ func (s *Session) buildRecallQueryLocked(call *recall.ReadCall, exact bool, utte
 	}
 
 	// Direct exact read for an explicit target named by the user (or when no
-	// focus is active): Hub resolves targetHint strictly and rechecks access
-	// and parent verification.
+	// focus is active): keep only the confirmed matching FactRequest so extra
+	// unmentioned secondary requests cannot inject an unrelated agent's reply,
+	// and pass extracted topic terms so the Hub resolves the requested topic
+	// rather than silently returning the newest reply.
+	var filtered []recall.FactRequest
+	for _, fr := range call.Args.Facts {
+		if fr.Kind != recall.KindReplies && fr.Kind != recall.KindSent {
+			continue
+		}
+		if targetHint != "" && !hintMatches(fr.TargetHint, targetHint) {
+			continue
+		}
+		if projectHint != "" && fr.ProjectHint != "" && !hintMatches(fr.ProjectHint, projectHint) {
+			continue
+		}
+		filtered = append(filtered, fr)
+		break
+	}
+	if len(filtered) > 0 {
+		q.Requests = filtered
+	}
+	q.TopicTerms = recall.ExtractTopicTerms(utterance, targetHint, projectHint)
 	return q, nil, recall.FallbackReasonNone, nil
 }
 

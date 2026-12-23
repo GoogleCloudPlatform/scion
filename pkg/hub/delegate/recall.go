@@ -193,14 +193,22 @@ func (h *Handlers) ReadRecall(ctx context.Context, caller principal.Identity, q 
 			}
 			seenAgents[sk] = true
 			var facts []recall.Fact
+			limit := fr.Limit
+			if q.Exact && (fr.Kind == recall.KindReplies || fr.Kind == recall.KindSent) && limit < recall.MaxFactLimit {
+				// On unfocused exact reads, scan up to MaxFactLimit recent
+				// records so topic filtering or multi-reply ambiguity detection
+				// never silently returns the newest unrelated reply when the
+				// model passed limit=1.
+				limit = recall.MaxFactLimit
+			}
 			switch fr.Kind {
 			case recall.KindSent:
-				facts, err = h.recallSentFor(ctx, caller, del, target, since, fr.Limit)
+				facts, err = h.recallSentFor(ctx, caller, del, target, since, limit)
 			case recall.KindAgentStatus:
 				facts, err = h.recallLifecycleFor(ctx, caller, target, now)
 			default:
 				if del != nil {
-					facts, err = h.recallRepliesFor(ctx, del, target, lookupProjectSlug, since, now, fr.Limit)
+					facts, err = h.recallRepliesFor(ctx, del, target, lookupProjectSlug, since, now, limit)
 				} else {
 					err = nil
 				}
@@ -209,6 +217,14 @@ func (h *Handlers) ReadRecall(ctx context.Context, caller principal.Identity, q 
 				// A failed lookup is not an empty result: the session reports
 				// the read as unavailable instead of a verified "nothing".
 				return recall.Facts{}, err
+			}
+			if q.Exact && (fr.Kind == recall.KindReplies || fr.Kind == recall.KindSent) {
+				matched, isAmbiguous := resolveExactCandidateFacts(facts, q.TopicTerms)
+				if isAmbiguous {
+					ambiguous = append(ambiguous, recall.Candidate{Agent: target.Agent.Slug, Project: target.ProjectSlug})
+					continue
+				}
+				facts = matched
 			}
 			for _, f := range facts {
 				refSeq++

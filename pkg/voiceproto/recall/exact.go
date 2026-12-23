@@ -110,12 +110,19 @@ var (
 			`quote\s+(?:what\s+\w+\s+said|their|the\s+(?:reply|message|original)))\b`,
 	)
 
-	// "what did they say exactly", "what exactly/specifically did Holly say", "exactly what they said"
-	// Note: requires a speech/reply verb so fact questions like "How many votes exactly?"
-	// do NOT trigger exact-read wording mode.
+	// Positive structural wording-request forms about what a speaker said/wrote:
+	//   - "what exactly/specifically did/does/do <speaker> say/write/reply"
+	//   - "exactly/specifically what <speaker> said/wrote/replied"
+	//   - "what did/does/do <speaker> say/write/reply ... exactly/specifically"
+	//   - "say/said/wrote/replied it/that exactly/specifically"
+	// Fact questions such as "How many votes exactly?", "Tell me how many votes
+	// there were exactly", "Did Holly reply with exactly five votes?", and
+	// "What exactly is the deadline Holly gave in her message?" do NOT match.
 	exactAdverbWithSpeechRE = regexp.MustCompile(
-		`\b(?:say|said|write|wrote|reply|replied|tell|told|message|wording|words)\b.*\b(?:exactly|specifically)\b|` +
-			`\b(?:what\s+(?:exactly|specifically)|(?:exactly|specifically)\s+what)\b.*\b(?:say|said|write|wrote|reply|replied|tell|told|message)\b`,
+		`\bwhat\s+(?:exactly|specifically)\s+(?:did|does|do)\s+[^?.!]{1,40}\b(?:say|write|reply)\b|` +
+			`\b(?:exactly|specifically)\s+what\s+[^?.!]{1,40}\b(?:said|wrote|replied|say|write|reply)\b|` +
+			`\bwhat\s+(?:did|does|do)\s+[^?.!]{1,40}\b(?:say|write|reply)\b[^?.!]{0,25}\b(?:exactly|specifically)\b|` +
+			`\b(?:say|said|wrote|replied)\s+(?:it|that)\s+(?:exactly|specifically)\b`,
 	)
 
 	// "tell me what they said" / "tell me what <agent> said" (only reached when
@@ -187,6 +194,74 @@ func ExactQuoteExceedsSpeechLimit(facts Facts) bool {
 			minFrame = len("you asked ") + len([]rune(f.Recipient)) + len(": ") + len([]rune(f.QuotedText))
 		}
 		if minFrame > MaxAnswerRunes {
+			return true
+		}
+	}
+	return false
+}
+
+// MaxTopicTerms bounds the number of content words extracted from a user's
+// utterance for topic matching on unfocused exact reads.
+const MaxTopicTerms = 8
+
+var topicWordRE = regexp.MustCompile(`[a-z0-9]+`)
+
+var topicStopWords = map[string]bool{
+	"what": true, "did": true, "does": true, "the": true, "and": true,
+	"for": true, "with": true, "from": true, "about": true, "that": true,
+	"this": true, "they": true, "them": true, "their": true, "she": true,
+	"her": true, "his": true, "say": true, "said": true, "write": true,
+	"wrote": true, "reply": true, "replied": true, "tell": true, "told": true,
+	"read": true, "all": true, "exact": true, "exactly": true, "specifically": true,
+	"word": true, "words": true, "wording": true, "verbatim": true, "quote": true,
+	"full": true, "whole": true, "entire": true, "original": true, "message": true,
+	"please": true, "can": true, "you": true, "give": true, "was": true,
+	"were": true, "are": true, "has": true, "have": true, "had": true,
+	"how": true, "many": true, "when": true, "where": true, "who": true,
+	"which": true, "there": true, "here": true, "into": true, "onto": true,
+	"over": true, "under": true, "just": true, "only": true, "back": true,
+	"thing": true, "again": true, "agent": true, "sent": true, "response": true,
+}
+
+// ExtractTopicTerms extracts bounded lowercase content tokens (>= 3 chars)
+// from a user's current utterance, excluding question/wording boilerplate and
+// tokens already belonging to excludeHints (such as target_hint or project_hint).
+func ExtractTopicTerms(utterance string, excludeHints ...string) []string {
+	excluded := make(map[string]bool)
+	for _, h := range excludeHints {
+		for _, tok := range topicWordRE.FindAllString(strings.ToLower(h), -1) {
+			excluded[tok] = true
+		}
+	}
+	seen := make(map[string]bool)
+	var out []string
+	for _, tok := range topicWordRE.FindAllString(strings.ToLower(utterance), -1) {
+		if len(tok) < 3 || topicStopWords[tok] || excluded[tok] || seen[tok] {
+			continue
+		}
+		seen[tok] = true
+		out = append(out, tok)
+		if len(out) == MaxTopicTerms {
+			break
+		}
+	}
+	return out
+}
+
+// FactMatchesTopic reports whether f matches at least one topic term in its
+// quoted body or project label (whole-word case-insensitive match).
+func FactMatchesTopic(f Fact, terms []string) bool {
+	if len(terms) == 0 {
+		return true
+	}
+	bodyLower := strings.ToLower(f.QuotedText)
+	projLower := strings.ToLower(f.Project)
+	for _, term := range terms {
+		t := strings.ToLower(strings.TrimSpace(term))
+		if t == "" {
+			continue
+		}
+		if containsWord(bodyLower, t) || containsWord(projLower, t) {
 			return true
 		}
 	}
