@@ -27,6 +27,12 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/logqueryhttp"
 )
 
+// Messages of the 501 responses when no log backend serves a request.
+const (
+	errMsgNoLogBackend            = "No log backend is configured"
+	errMsgNoDiagnosticsLogBackend = "No log backend is configured. For Cloud Logging, set SCION_CLOUD_LOGGING=true and configure a GCP project ID. For a log query adapter, set SCION_LOG_QUERY_URL and SCION_LOG_QUERY_TOKEN and enable the " + experiments.LogQueryHTTP + " experiment."
+)
+
 // logQuery returns the log query service the log handlers read from, or nil
 // when there is none: the configured adapter while its experiment is on,
 // else Cloud Logging. Handlers call it once per request, so an experiment

@@ -18,7 +18,8 @@
  * Diagnostics page component.
  *
  * Provides a system-wide admin view for unified log streaming from all
- * Scion components (hub, broker, agent, messages) via Cloud Logging.
+ * Scion components (hub, broker, agent, messages) from the
+ * hub's log backend.
  * Includes a status banner and the unified log viewer.
  */
 
@@ -338,7 +339,7 @@ export class ScionPageDiagnostics extends LitElement {
             : nothing}
           <span class="status-separator">|</span>
           <span class="status-item">
-            Cloud Logging:
+            Logs:
             <span class="status-dot ${cloudStatus}"></span>
             ${cloudLabel}
           </span>
@@ -381,17 +382,25 @@ export class ScionPageDiagnostics extends LitElement {
       <div class="degradation-panel">
         <h3>
           <sl-icon name="exclamation-triangle"></sl-icon>
-          Cloud Logging is not configured
+          No log backend is configured
         </h3>
         <p>
-          The diagnostics log viewer requires Google Cloud Logging to aggregate logs from hub,
-          broker, and agent components.
+          The diagnostics log viewer reads the logs of hub, broker, and agent components from Google
+          Cloud Logging or from a log query adapter.
         </p>
-        <p>To enable:</p>
+        <p>To use Google Cloud Logging:</p>
         <ol>
           <li>Set <code>SCION_CLOUD_LOGGING=true</code></li>
           <li>Configure <code>SCION_GCP_PROJECT_ID</code> or <code>GOOGLE_CLOUD_PROJECT</code></li>
           <li>Ensure the service account has <code>roles/logging.viewer</code></li>
+        </ol>
+        <p>To use a log query adapter, for example for Grafana Loki:</p>
+        <ol>
+          <li>
+            Start the hub with <code>SCION_LOG_QUERY_URL</code> and
+            <code>SCION_LOG_QUERY_TOKEN</code>
+          </li>
+          <li>Enable the <code>hub.log_query_http</code> experiment</li>
         </ol>
         <p class="degradation-note">
           Individual agent logs are still available on each agent's detail page via the broker log

@@ -35,8 +35,7 @@ func (s *Server) handleDiagnosticsLogs(w http.ResponseWriter, r *http.Request) {
 
 	lq := s.logQuery()
 	if lq == nil {
-		writeError(w, http.StatusNotImplemented, "not_implemented",
-			"Cloud Logging is not configured. Set SCION_CLOUD_LOGGING=true and configure a GCP project ID.", nil)
+		writeError(w, http.StatusNotImplemented, "not_implemented", errMsgNoDiagnosticsLogBackend, nil)
 		return
 	}
 
@@ -122,8 +121,7 @@ func (s *Server) handleDiagnosticsLogsStream(w http.ResponseWriter, r *http.Requ
 
 	lq := s.logQuery()
 	if lq == nil {
-		writeError(w, http.StatusNotImplemented, "not_implemented",
-			"Cloud Logging is not configured. Set SCION_CLOUD_LOGGING=true and configure a GCP project ID.", nil)
+		writeError(w, http.StatusNotImplemented, "not_implemented", errMsgNoDiagnosticsLogBackend, nil)
 		return
 	}
 

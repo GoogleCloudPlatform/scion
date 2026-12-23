@@ -24,7 +24,8 @@ the adapter; the hub never sees them.
 Every request carries `Authorization: Bearer <token>`. Success is status 200.
 The hub does not follow redirects. Any other status carries
 `{"error": {"code": "...", "message": "..."}}`; the hub logs it and does not
-show it to the user.
+show it to the user. The hub waits up to 10 seconds for a query, and for the
+response headers of a tail.
 
 ### `GET /v1/capabilities`
 
