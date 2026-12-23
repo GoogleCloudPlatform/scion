@@ -201,3 +201,7 @@ func (s *Server) handleDelegateInteractions(w http.ResponseWriter, r *http.Reque
 func (s *Server) handleDelegateReplySubroute(w http.ResponseWriter, r *http.Request) {
 	s.delegateArea().HandleReplySubroute(w, r)
 }
+
+func (s *Server) handleDelegateSource(w http.ResponseWriter, r *http.Request) {
+	s.delegateArea().HandleGetSource(w, r)
+}

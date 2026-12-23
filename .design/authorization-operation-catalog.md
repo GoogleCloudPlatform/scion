@@ -264,6 +264,7 @@
 - [delegate.replies.bulkdismiss](#delegaterepliesbulkdismiss) — Bulk-dismiss snapshot-scoped or explicit pending containerless delegate replies for the caller without overwriting completed replies or later arrivals (behind hub.voice_mode)
 - [delegate.interactions.list](#delegateinteractionslist) — List bounded 7-day read-only reload history (accepted dispatches without outbound body and explicitly completed replies) for the caller's personal delegate, rechecking live owner standing and target access per item (behind hub.voice_mode)
 - [delegate.interactions.clearplayed](#delegateinteractionsclearplayed) — Hide previously played containerless delegate replies from Voice history without deleting messages or completion records (behind hub.voice_mode)
+- [delegate.sources.get](#delegatesourcesget) — Reopen a single authorized delegate reply or outbound message source with verbatim body after live owner standing, ownership, and target-agent authorization recheck (behind hub.voice_mode and hub.voice_recall)
 - [chat.prefs.read](#chatprefsread) — Read the caller's visibility preference for an agent's chat thread. Needs agent:read on the agent; a token also needs inbox:read for the agent's project
 - [chat.prefs.update](#chatprefsupdate) — Write the caller's visibility preference for an agent's chat thread. Needs agent:read on the agent; a token also needs inbox:write for the agent's project
 - [chat.space.list](#chatspacelist) — List the chat spaces: the projects the caller can read. A project token lists only its boundary project; the caller's rail preferences need inbox:read on a hub boundary
@@ -10549,6 +10550,40 @@
 ### Exemptions
 
 - **authentication_only:** The path names no user; each candidate reply is live-rechecked against AuthorizeUserToAgent and owner/delegate isolation (scope: caller's completed delegate interaction history) — waives: `base_permission`
+
+---
+
+## delegate.sources.get
+
+**Domain:** delegate
+
+**Description:** Reopen a single authorized delegate reply or outbound message source with verbatim body after live owner standing, ownership, and target-agent authorization recheck (behind hub.voice_mode and hub.voice_recall)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/delegate/sources/{message_id}` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `INTERACTIVE_STATE`)
+
+**Resource Resolver:** self-principal
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`, `not_found`
+
+### Tests
+
+- `pkg/hub:TestDelegateSource_AuthzAndNonEnumeration`
+
+### Exemptions
+
+- **authentication_only:** The path names only a message_id hint; ownership and live AuthorizeCallerToAgent are verified before any retention check or body is returned, and unauthorized/deleted/cross-user requests collapse to 404 source_unavailable (scope: caller's own reopened delegate source message) — waives: `base_permission`
 
 ---
 
