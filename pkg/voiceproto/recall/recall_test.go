@@ -243,6 +243,20 @@ func TestValidateGrounded_ProjectSummary(t *testing.T) {
 			Names:      []string{"app-42", "beta"},
 		},
 	}
+	three := Facts{
+		Status: StatusOK,
+		Projects: &ProjectSummary{
+			TotalCount: 3,
+			Names:      []string{"alpha", "beta", "gamma"},
+		},
+	}
+	numericName := Facts{
+		Status: StatusOK,
+		Projects: &ProjectSummary{
+			TotalCount: 1,
+			Names:      []string{"2"},
+		},
+	}
 	cases := []struct {
 		name   string
 		answer string
@@ -252,6 +266,14 @@ func TestValidateGrounded_ProjectSummary(t *testing.T) {
 		{"exact digit count", "You have 5 projects.", five, ""},
 		{"exact count with names", "You have access to 5 projects: alpha and beta.", five, ""},
 		{"exact english word count", "You have five projects.", five, ""},
+		{"exact count three digits", "You have 3 projects.", three, ""},
+		{"exact count three word", "You have three projects.", three, ""},
+		{"compound thirty-three rejected", "You have thirty-three projects.", three, "V1"},
+		{"compound twenty-three rejected", "You have twenty-three projects.", three, "V1"},
+		{"large hundred and three rejected", "You have a hundred and three projects.", three, "V1"},
+		{"large three hundred rejected", "You have three hundred projects.", three, "V1"},
+		{"large three thousand rejected", "You have three thousand projects.", three, "V1"},
+		{"large three dozen rejected", "You have three dozen projects.", three, "V1"},
 		{"wrong count from directory", "You have 3 projects.", five, "V1"},
 		{"wrong word count", "You have three projects.", five, "V1"},
 		{"extra conflicting number", "You have 5 projects and 2 agents.", five, "V1"},
@@ -263,6 +285,9 @@ func TestValidateGrounded_ProjectSummary(t *testing.T) {
 		{"verified zero contraction", "You don't have any projects.", zero, ""},
 		{"verified zero wrong count", "You have 1 project.", zero, "V1"},
 		{"digit inside project name", "You have 2 projects: app-42 and beta.", withDigits, ""},
+		{"numeric project name exact count allowed", "You have 1 project: 2.", numericName, ""},
+		{"numeric project name does not strip digits from 12", "You have 12 projects.", numericName, "V1"},
+		{"numeric project name does not strip digits from 20", "You have 20 projects.", numericName, "V1"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -265,6 +265,17 @@ var englishSmallNumbers = map[string]int{
 	"sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20,
 }
 
+var englishCompoundOrLargeNumberWords = map[string]bool{
+	"thirty": true, "forty": true, "fifty": true, "sixty": true,
+	"seventy": true, "eighty": true, "ninety": true,
+	"hundred": true, "hundreds": true,
+	"thousand": true, "thousands": true,
+	"million": true, "millions": true,
+	"billion": true, "billions": true,
+	"trillion": true, "trillions": true,
+	"dozen": true, "dozens": true,
+}
+
 var zeroProjectPhrases = []string{
 	"no projects",
 	"zero projects",
@@ -287,20 +298,22 @@ func isGroundedProjectSummary(answer string, summary *ProjectSummary) bool {
 		return false
 	}
 
-	// Strip known project names (longest first) so digits or number words
-	// inside project names (e.g. "project-2", "alpha one") are not treated
-	// as project counts.
+	// Strip known project names (longest first, whole-word boundaries only) so
+	// digits or number words inside project names (e.g. "project-2", "alpha one")
+	// are not treated as project counts, without allowing a short numeric name
+	// like "2" or "3" to strip digits from "12" or "30".
 	scrubbed := answer
 	if len(summary.Names) > 0 {
+		targetStr := strconv.Itoa(summary.TotalCount)
 		names := make([]string, 0, len(summary.Names))
 		for _, n := range summary.Names {
-			if fn := foldExact(n); fn != "" {
+			if fn := foldExact(n); fn != "" && fn != targetStr {
 				names = append(names, fn)
 			}
 		}
 		sort.Slice(names, func(i, j int) bool { return len(names[i]) > len(names[j]) })
 		for _, n := range names {
-			scrubbed = strings.ReplaceAll(scrubbed, n, " ")
+			scrubbed = replaceWholeWord(scrubbed, n, " ")
 		}
 	}
 
@@ -313,6 +326,9 @@ func isGroundedProjectSummary(answer string, summary *ProjectSummary) bool {
 		matchedTarget = true
 	}
 	for _, tok := range wordTokenRE.FindAllString(scrubbed, -1) {
+		if englishCompoundOrLargeNumberWords[tok] {
+			return false
+		}
 		if val, ok := englishSmallNumbers[tok]; ok {
 			if val != summary.TotalCount {
 				return false
@@ -331,4 +347,35 @@ func isGroundedProjectSummary(answer string, summary *ProjectSummary) bool {
 		}
 	}
 	return false
+}
+
+// replaceWholeWord replaces occurrences of needle in haystack only when bounded
+// on both sides by non-word runes (or string boundaries).
+func replaceWholeWord(haystack, needle, replacement string) string {
+	if needle == "" {
+		return haystack
+	}
+	isWordRune := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }
+	var b strings.Builder
+	for start := 0; start < len(haystack); {
+		idx := strings.Index(haystack[start:], needle)
+		if idx < 0 {
+			b.WriteString(haystack[start:])
+			break
+		}
+		pos := start + idx
+		end := pos + len(needle)
+		before, _ := utf8.DecodeLastRuneInString(haystack[:pos])
+		after, _ := utf8.DecodeRuneInString(haystack[end:])
+		if (pos == 0 || !isWordRune(before)) && (end == len(haystack) || !isWordRune(after)) {
+			b.WriteString(haystack[start:pos])
+			b.WriteString(replacement)
+			start = end
+			continue
+		}
+		_, size := utf8.DecodeRuneInString(haystack[pos:])
+		b.WriteString(haystack[start : pos+size])
+		start = pos + size
+	}
+	return b.String()
 }
