@@ -584,6 +584,27 @@ test.describe('Voice Mode Grouped Spoken Catch-up (ptone/scion#12600, offline si
     await expect(page.locator('[data-reply-card="msg-garden-window"]')).toHaveCount(0);
     await expect(page.locator('scion-page-voice')).not.toContainText('Basil for the window.');
 
+    // Out-of-order late playing/completed captions for the dismissed recap must not resurrect it or mark cards Summarized.
+    for (const lateStatus of ['playing', 'completed'] as const) {
+      ws.send(
+        JSON.stringify({
+          v: 1,
+          type: 'caption.update',
+          epoch: 1,
+          speaker: 'assistant',
+          span_id: `cap_dismiss_late_${lateStatus}`,
+          seq: 10,
+          text: 'The garden planner picked basil for the window, mint for the patio, and thyme for the border.',
+          final: true,
+          recap_id: 'recap_dismiss_1',
+          recap_status: lateStatus,
+          message_ids: ['msg-garden-window', 'msg-garden-patio', 'msg-garden-border'],
+        })
+      );
+    }
+    await expect(page.locator('[data-catchup-recap]')).toHaveCount(0);
+    await expect(page.locator('[data-recap-badge="summarized"]')).toHaveCount(0);
+
     const focusedCardId = await page.evaluate(() => {
       const host = document.querySelector('scion-page-voice');
       const active = host?.shadowRoot?.activeElement as HTMLElement | null;

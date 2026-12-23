@@ -3014,5 +3014,171 @@ describe('VoiceController', () => {
       expect(st.replyCards.every((c) => c.recap_outcome === undefined)).toBe(true);
       controller.destroyForTests();
     });
+
+    it('drops out-of-order late playing and completed captions after source dismiss, Stop, or Hide', async () => {
+      const { sock, controller, connectP } = setupConnected();
+      await connectP;
+      sendGardenCards(sock);
+
+      // 1. Dismiss a source during playing -> late playing & completed captions for that recap_id stay dropped.
+      sendMsg(sock, {
+        v: 1,
+        type: 'playback.start',
+        epoch: 1,
+        playback_id: 'pb_recap_late_1',
+        stream_id: 1,
+        generation: 1,
+        kind: 'catchup_recap',
+        message_ids: ['msg_w', 'msg_p', 'msg_b'],
+        audio: defaultAudioFormat(),
+        total_frames: 4,
+        start_seq: 0,
+      });
+      sendMsg(sock, {
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_late_1',
+        seq: 1,
+        text: 'The garden planner picked basil for the window, mint for the patio, and thyme for the border.',
+        final: true,
+        recap_id: 'recap_late_dismiss',
+        recap_status: 'playing',
+        message_ids: ['msg_w', 'msg_p', 'msg_b'],
+      });
+      controller.dismissCard('msg_w');
+      expect(controller.getState().catchupRecap).toBeNull();
+
+      // Deliver late in-flight playing and completed captions for the dismissed recap_id (and a new id intersecting dismissed msg_w).
+      sendMsg(sock, {
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_late_2',
+        seq: 2,
+        text: 'The garden planner picked basil for the window, mint for the patio, and thyme for the border.',
+        final: true,
+        recap_id: 'recap_late_dismiss',
+        recap_status: 'playing',
+        message_ids: ['msg_w', 'msg_p', 'msg_b'],
+      });
+      sendMsg(sock, {
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_late_3',
+        seq: 3,
+        text: 'The garden planner picked basil for the window, mint for the patio, and thyme for the border.',
+        final: true,
+        recap_id: 'recap_late_dismiss',
+        recap_status: 'completed',
+        message_ids: ['msg_w', 'msg_p', 'msg_b'],
+      });
+      sendMsg(sock, {
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_late_3b',
+        seq: 4,
+        text: 'Stale combined text referencing dismissed basil.',
+        final: true,
+        recap_id: 'recap_late_other_intersect',
+        recap_status: 'completed',
+        message_ids: ['msg_w', 'msg_p'],
+      });
+      expect(controller.getState().catchupRecap).toBeNull();
+      expect(controller.getState().replyCards.every((c) => c.recap_outcome === undefined)).toBe(
+        true
+      );
+
+      // 2. Press Stop -> late playing & completed captions for the same recap_id leave status Stopped with zero Summarized badges.
+      sendMsg(sock, {
+        v: 1,
+        type: 'playback.start',
+        epoch: 1,
+        playback_id: 'pb_recap_late_2',
+        stream_id: 2,
+        generation: 3,
+        kind: 'catchup_recap',
+        message_ids: ['msg_p', 'msg_b'],
+        audio: defaultAudioFormat(),
+        total_frames: 4,
+        start_seq: 0,
+      });
+      sendMsg(sock, {
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_late_4',
+        seq: 5,
+        text: 'Mint for the patio and thyme for the border.',
+        final: true,
+        recap_id: 'recap_late_stop',
+        recap_status: 'playing',
+        message_ids: ['msg_p', 'msg_b'],
+      });
+      controller.stopCatchupRecap();
+      expect(controller.getState().catchupRecap?.status).toBe('stopped');
+
+      sendMsg(sock, {
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_late_5',
+        seq: 6,
+        text: 'Mint for the patio and thyme for the border.',
+        final: true,
+        recap_id: 'recap_late_stop',
+        recap_status: 'playing',
+        message_ids: ['msg_p', 'msg_b'],
+      });
+      sendMsg(sock, {
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_late_6',
+        seq: 7,
+        text: 'Mint for the patio and thyme for the border.',
+        final: true,
+        recap_id: 'recap_late_stop',
+        recap_status: 'completed',
+        message_ids: ['msg_p', 'msg_b'],
+      });
+      expect(controller.getState().catchupRecap?.status).toBe('stopped');
+      expect(controller.getState().replyCards.every((c) => c.recap_outcome === undefined)).toBe(
+        true
+      );
+
+      // 3. Press Hide -> late playing, stopped, and completed captions stay hidden/absent.
+      controller.hideCatchupRecap();
+      expect(controller.getState().catchupRecap).toBeNull();
+      for (const lateStatus of ['playing', 'stopped', 'completed'] as const) {
+        sendMsg(sock, {
+          v: 1,
+          type: 'caption.update',
+          epoch: 1,
+          speaker: 'assistant',
+          span_id: `cap_late_hide_${lateStatus}`,
+          seq: 8,
+          text: 'Mint for the patio and thyme for the border.',
+          final: true,
+          recap_id: 'recap_late_stop',
+          recap_status: lateStatus,
+          message_ids: ['msg_p', 'msg_b'],
+        });
+      }
+      expect(controller.getState().catchupRecap).toBeNull();
+      expect(controller.getState().replyCards.every((c) => c.recap_outcome === undefined)).toBe(
+        true
+      );
+      controller.destroyForTests();
+    });
   });
 });

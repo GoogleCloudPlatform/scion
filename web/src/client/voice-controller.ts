@@ -353,6 +353,10 @@ export class VoiceController {
   private offerNoticeSeq = 1;
   private receiptWarnings: Record<string, VoiceReceiptWarning> = {};
   private catchupRecap: VoiceCatchupRecap | null = null;
+  /** Recap IDs locally dismissed, hidden, or invalidated so late captions cannot resurrect them. */
+  private clearedRecapIds = new Set<string>();
+  /** Recap IDs explicitly stopped so late playing/completed captions cannot regress or mark cards summarized. */
+  private stoppedRecapIds = new Set<string>();
   private feedOrderCounter = 1;
   private captions: VoiceCaptionEntry[] = [];
   private answerSources: Record<string, VoiceAnswerSourceRecord> = {};
@@ -1866,6 +1870,7 @@ export class VoiceController {
     }
 
     if (this.catchupRecap?.status === 'playing') {
+      this.clearedRecapIds.add(this.catchupRecap.recapId);
       this.catchupRecap = null;
     }
 
@@ -1937,6 +1942,7 @@ export class VoiceController {
    */
   stopCatchupRecap(): void {
     if (!this.catchupRecap) return;
+    this.stoppedRecapIds.add(this.catchupRecap.recapId);
     if (
       this.playbackActive &&
       this.activePlaybackKind === 'catchup_recap' &&
@@ -1964,6 +1970,7 @@ export class VoiceController {
    */
   hideCatchupRecap(): void {
     if (!this.catchupRecap || this.catchupRecap.status === 'playing') return;
+    this.clearedRecapIds.add(this.catchupRecap.recapId);
     this.catchupRecap = null;
     this.notify();
   }
@@ -1995,6 +2002,7 @@ export class VoiceController {
         this.wsClient.fencePlaybackGeneration(nextMinGen);
         this.playbackActive = false;
       }
+      this.clearedRecapIds.add(this.catchupRecap.recapId);
       this.catchupRecap = null;
     }
     this.notify();
@@ -2258,6 +2266,8 @@ export class VoiceController {
       this.clearOfferNotices();
       this.receiptWarnings = {};
       this.catchupRecap = null;
+      this.clearedRecapIds.clear();
+      this.stoppedRecapIds.clear();
       this.captions = [];
       this.resetRecallState();
       this.clearAllCardPlayTimers();
@@ -3113,10 +3123,15 @@ export class VoiceController {
   private handleRecapCaptionUpdate(msg: CaptionUpdateMessage): void {
     const status = msg.recap_status;
     if (!status) return;
+    const recapId = msg.recap_id ?? this.catchupRecap?.recapId ?? msg.span_id;
+    if (this.clearedRecapIds.has(recapId)) {
+      return;
+    }
     const text = msg.text.trim();
     if (status === 'interrupted' && text.length === 0) {
       // Mid-playback dismissal, access loss, or involuntary interruption:
       // clear stale combined recap text completely with no automatic retry.
+      this.clearedRecapIds.add(recapId);
       if (
         this.playbackActive &&
         this.activePlaybackKind === 'catchup_recap' &&
@@ -3132,13 +3147,32 @@ export class VoiceController {
       return;
     }
 
-    const recapId = msg.recap_id ?? this.catchupRecap?.recapId ?? msg.span_id;
-    const messageIds = Array.isArray(msg.message_ids)
-      ? msg.message_ids.filter((id) => !this.dismissedCardIds.has(id))
-      : this.catchupRecap?.messageIds
+    if (this.stoppedRecapIds.has(recapId) && (status === 'playing' || status === 'completed')) {
+      return;
+    }
+
+    const rawMessageIds = Array.isArray(msg.message_ids)
+      ? msg.message_ids
+      : this.catchupRecap && this.catchupRecap.recapId === recapId
         ? [...this.catchupRecap.messageIds]
         : [];
-    const resolvedText = text || this.catchupRecap?.text || '';
+    // Never render combined recap prose that covered a dismissed item or has no live items.
+    if (rawMessageIds.length === 0 || rawMessageIds.some((id) => this.dismissedCardIds.has(id))) {
+      this.clearedRecapIds.add(recapId);
+      if (this.catchupRecap?.recapId === recapId) {
+        this.catchupRecap = null;
+        this.notify();
+      }
+      return;
+    }
+
+    if (status === 'stopped') {
+      this.stoppedRecapIds.add(recapId);
+    }
+
+    const messageIds = [...rawMessageIds];
+    const resolvedText =
+      text || (this.catchupRecap?.recapId === recapId ? this.catchupRecap.text : '');
 
     this.catchupRecap = {
       recapId,
@@ -3183,7 +3217,10 @@ export class VoiceController {
     }
     this.playbackEndReceived = false;
     this.clearOfferNotices();
-    this.catchupRecap = null;
+    if (this.catchupRecap) {
+      this.clearedRecapIds.add(this.catchupRecap.recapId);
+      this.catchupRecap = null;
+    }
     this.transitionPlayingReplyCards('interrupted');
     // End any in-flight card play attempts promptly on disconnect.
     for (const [id, state] of Object.entries(this.cardPlayStates)) {
@@ -3383,7 +3420,10 @@ export class VoiceController {
       this.playbackEndReceived = false;
       const clearedOffers = this.clearOfferNotices();
       const hadRecap = this.catchupRecap !== null;
-      this.catchupRecap = null;
+      if (this.catchupRecap) {
+        this.clearedRecapIds.add(this.catchupRecap.recapId);
+        this.catchupRecap = null;
+      }
       const clearedCards = this.transitionPlayingReplyCards('interrupted');
       this.wsClient.close('client_exit', 'experiment_disabled');
       if (hadLocal || hadPlayback || clearedCards || clearedOffers || hadRecap) {
