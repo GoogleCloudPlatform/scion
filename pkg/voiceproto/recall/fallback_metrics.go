@@ -25,6 +25,7 @@ const (
 	FallbackOriginalUnavailable       FallbackReason = "original_unavailable"
 	FallbackSourceExpired             FallbackReason = "source_expired"
 	FallbackMissingParent             FallbackReason = "missing_parent"
+	FallbackAccessDenied              FallbackReason = "access_denied"
 	FallbackRevoked                   FallbackReason = "revoked"
 	FallbackAmbiguous                 FallbackReason = "ambiguous"
 	FallbackNeedsTarget               FallbackReason = "needs_target"
@@ -43,6 +44,7 @@ var allFallbackReasons = [...]FallbackReason{
 	FallbackOriginalUnavailable,
 	FallbackSourceExpired,
 	FallbackMissingParent,
+	FallbackAccessDenied,
 	FallbackRevoked,
 	FallbackAmbiguous,
 	FallbackNeedsTarget,
@@ -62,24 +64,26 @@ func fallbackReasonSlot(r FallbackReason) (int, bool) {
 		return 1, true
 	case FallbackMissingParent:
 		return 2, true
-	case FallbackRevoked:
+	case FallbackAccessDenied:
 		return 3, true
-	case FallbackAmbiguous:
+	case FallbackRevoked:
 		return 4, true
-	case FallbackNeedsTarget:
+	case FallbackAmbiguous:
 		return 5, true
-	case FallbackSummaryVerificationFailed:
+	case FallbackNeedsTarget:
 		return 6, true
-	case FallbackWindowLimited:
+	case FallbackSummaryVerificationFailed:
 		return 7, true
-	case FallbackLookupTimeout:
+	case FallbackWindowLimited:
 		return 8, true
-	case FallbackLookupFailed:
+	case FallbackLookupTimeout:
 		return 9, true
-	case FallbackRateLimited:
+	case FallbackLookupFailed:
 		return 10, true
-	case FallbackProviderError:
+	case FallbackRateLimited:
 		return 11, true
+	case FallbackProviderError:
+		return 12, true
 	default:
 		return -1, false
 	}

@@ -522,6 +522,31 @@ func (s *PersonalDelegateStore) GetDelegatePendingReply(ctx context.Context, rep
 	return &out, nil
 }
 
+// GetDelegatePendingReplyByMessageID returns the single delegate reply row
+// matching (delegateID, messageID), or store.ErrNotFound if absent. Uses the
+// unique message_id index and performs no writes.
+func (s *PersonalDelegateStore) GetDelegatePendingReplyByMessageID(ctx context.Context, delegateID, messageID string) (*store.DelegatePendingReply, error) {
+	delegateUID, err := parseUUID(delegateID)
+	if err != nil {
+		return nil, err
+	}
+	msgUID, err := parseUUID(messageID)
+	if err != nil {
+		return nil, err
+	}
+	e, err := s.client.DelegatePendingReply.Query().
+		Where(
+			delegatependingreply.DelegateIDEQ(delegateUID),
+			delegatependingreply.MessageIDEQ(msgUID),
+		).
+		Only(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := entDelegateReplyToStore(e)
+	return &out, nil
+}
+
 // MarkDelegateReplyPresented transitions a pending reply to presented.
 func (s *PersonalDelegateStore) MarkDelegateReplyPresented(ctx context.Context, replyID string, at time.Time) error {
 	uid, err := parseUUID(replyID)

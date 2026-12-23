@@ -99,25 +99,19 @@ func (h *Handlers) writeLookupFailed(w http.ResponseWriter) {
 // HandleGetSource handles GET /api/v1/delegate/sources/{message_id}.
 //
 // Enforcement order (fail-closed, zero writes, no body before authz):
-//  1. Path shape & HTTP method check (405 on unsupported methods).
-//  2. Experiment gate (hub.voice_mode && hub.voice_recall -> 404 experiment_disabled).
-//  3. Interactive session credential (RequireSessionCredential).
-//  4. Live active user standing (requireActiveUser).
-//  5. Strict delegate ownership + direction + non-deleted agent + project match
+//  1. Set Cache-Control: no-store on every response (200 and errors).
+//  2. HTTP method check (405 on unsupported methods).
+//  3. Experiment gate (hub.voice_mode && hub.voice_recall -> 404 experiment_disabled).
+//  4. Interactive session credential (RequireSessionCredential).
+//  5. Live active user standing (requireActiveUser).
+//  6. Path shape & UUID validation (404 source_unavailable).
+//  7. Strict delegate ownership + direction + non-deleted agent + project match
 //     + live AuthorizeCallerToAgent (any failure -> identical 404 source_unavailable).
-//  6. Retention check (7 days -> 410 source_expired, strictly post-authz).
-//  7. Clean disclosure of reply heard/revoked state and missing/unlinked parent.
+//  8. Retention check (7 days -> 410 source_expired, strictly post-authz).
+//  9. Point lookup of reply metadata by (delegate_id, message_id) and clean
+//     disclosure of revoked (expired-unheard) and missing/unlinked parent.
 func (h *Handlers) HandleGetSource(w http.ResponseWriter, r *http.Request) {
-	const prefix = "/api/v1/delegate/sources/"
-	if !strings.HasPrefix(r.URL.Path, prefix) {
-		h.writeSourceUnavailable(w, recall.FallbackOriginalUnavailable)
-		return
-	}
-	rest := strings.TrimPrefix(r.URL.Path, prefix)
-	if rest == "" || strings.Contains(rest, "/") {
-		h.writeSourceUnavailable(w, recall.FallbackOriginalUnavailable)
-		return
-	}
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet {
 		apierr.MethodNotAllowed(w, r.Method, http.MethodGet)
 		return
@@ -132,6 +126,17 @@ func (h *Handlers) HandleGetSource(w http.ResponseWriter, r *http.Request) {
 	}
 	callerIdent, user, ok := h.requireActiveUser(w, r)
 	if !ok {
+		return
+	}
+
+	const prefix = "/api/v1/delegate/sources/"
+	if !strings.HasPrefix(r.URL.Path, prefix) {
+		h.writeSourceUnavailable(w, recall.FallbackOriginalUnavailable)
+		return
+	}
+	rest := strings.TrimPrefix(r.URL.Path, prefix)
+	if rest == "" || strings.Contains(rest, "/") {
+		h.writeSourceUnavailable(w, recall.FallbackOriginalUnavailable)
 		return
 	}
 
@@ -214,7 +219,7 @@ func (h *Handlers) HandleGetSource(w http.ResponseWriter, r *http.Request) {
 	}
 	allowed, _ := h.deps.AuthorizeCallerToAgent(ctx, callerIdent, ag)
 	if !allowed {
-		h.writeSourceUnavailable(w, recall.FallbackRevoked)
+		h.writeSourceUnavailable(w, recall.FallbackAccessDenied)
 		return
 	}
 
@@ -281,13 +286,14 @@ func (h *Handlers) HandleGetSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Inbound reply: look up durable DelegatePendingReply metadata (read-only)
-	// and disclose revoked (expired-unheard) and parent-link verification cleanly.
+	// Inbound reply: point-lookup durable DelegatePendingReply metadata by
+	// (delegate_id, message_id) so high-volume agents (>120 replies in 7d)
+	// never degrade heard/revoked disclosure. Read-only.
 	resp.Speaker = agentSlug
 	resp.Recipient = "you"
 
-	rows, err := st.ListDelegateRepliesForRecall(ctx, del.ID, ag.ID, cutoff, delegateHistoryReplyScanLimit)
-	if err != nil {
+	repPtr, err := st.GetDelegatePendingReplyByMessageID(ctx, del.ID, msg.ID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		h.writeLookupFailed(w)
 		return
 	}
@@ -295,15 +301,13 @@ func (h *Handlers) HandleGetSource(w http.ResponseWriter, r *http.Request) {
 		matchedRep store.DelegatePendingReply
 		foundRep   bool
 	)
-	for _, rep := range rows {
-		if rep.MessageID == msg.ID &&
-			rep.OwnerUserID == user.ID &&
-			rep.DelegateID == del.ID &&
-			rep.ConversationID == msg.ConversationID {
-			matchedRep = rep
-			foundRep = true
-			break
-		}
+	if err == nil && repPtr != nil &&
+		repPtr.MessageID == msg.ID &&
+		repPtr.OwnerUserID == user.ID &&
+		repPtr.DelegateID == del.ID &&
+		repPtr.ConversationID == msg.ConversationID {
+		matchedRep = *repPtr
+		foundRep = true
 	}
 
 	if foundRep {
@@ -314,6 +318,9 @@ func (h *Handlers) HandleGetSource(w http.ResponseWriter, r *http.Request) {
 			h.fallbackCounters.Inc(recall.FallbackRevoked)
 		}
 	} else {
+		// No matching reply-state row (e.g. pruned or absent): omit heard,
+		// replyState, and revoked rather than fabricating a state, while still
+		// verifying any parent link against the durable message record.
 		matchedRep = store.DelegatePendingReply{
 			DelegateID:      del.ID,
 			OwnerUserID:     user.ID,
@@ -323,11 +330,6 @@ func (h *Handlers) HandleGetSource(w http.ResponseWriter, r *http.Request) {
 			SenderAgentSlug: agentSlug,
 			ProjectID:       ag.ProjectID,
 			CreatedAt:       msg.CreatedAt,
-		}
-		if msg.CreatedAt.UTC().Before(now.Add(-store.DefaultDelegatePendingReplyTTL)) {
-			resp.Heard = string(recall.HeardExpiredUnheard)
-		} else {
-			resp.Heard = string(recall.HeardUnheard)
 		}
 	}
 

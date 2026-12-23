@@ -172,7 +172,7 @@ func TestSession_RecallFallbackCounters_CategoriesAndContentFree(t *testing.T) {
 	runCase(t, "revoked_before_emit", &fakeRecaller{
 		facts: recall.Facts{Status: recall.StatusOK, Facts: []recall.Fact{replyFact(true)}, AsOf: now},
 		allow: false,
-	}, "The designer said "+sentinelBody, nil, 0, 1, recall.FallbackRevoked)
+	}, "The designer said "+sentinelBody, nil, 0, 1, recall.FallbackAccessDenied)
 
 	runCase(t, "lookup_timeout", &fakeRecaller{
 		facts:     recall.Facts{Status: recall.StatusOK, AsOf: now},
@@ -194,4 +194,58 @@ func TestSession_RecallFallbackCounters_CategoriesAndContentFree(t *testing.T) {
 		facts: recall.Facts{Status: recall.StatusOK, Facts: []recall.Fact{replyFact(true)}, AsOf: now},
 		allow: true,
 	}, "The designer said "+sentinelBody, nil, 1, 2, recall.FallbackRateLimited)
+
+	// Explicitly verify rate_limited does NOT double-count lookup_failed (one reason per turn).
+	t.Run("rate_limited_no_double_count", func(t *testing.T) {
+		sim := NewSimProvider()
+		sim.RegisterReadRoute(sentinelUserText, ReadScript{
+			Args: recall.ReadArgs{
+				Facts: []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "designer", Limit: 3}},
+			},
+			Answer: func(recall.Facts) (SpokenResponse, error) {
+				return SpokenResponse{Text: "The designer said " + sentinelBody, FrameCount: 2}, nil
+			},
+		})
+		disp := NewSimDispatcher([]DirectoryAgent{{AgentID: "designer", Project: "alpha", Allowed: true}})
+		sess := NewSession(sim, disp, SessionConfig{
+			SessionID:       "vs_metrics_rl_single",
+			FeedCorrelation: true,
+			Clock:           func() time.Time { return now },
+		})
+		sess.SetRecall(&fakeRecaller{
+			facts: recall.Facts{Status: recall.StatusOK, Facts: []recall.Fact{replyFact(true)}, AsOf: now},
+			allow: true,
+		}, true)
+		sess.SetRecallTuning(200*time.Millisecond, time.Hour, 1)
+		ready, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+			V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+		})
+		if err != nil {
+			t.Fatalf("HandleHello: %v", err)
+		}
+		sess.DrainOutbound()
+		for i := 0; i < 2; i++ {
+			utt := "utt_rl_" + string(rune('a'+i))
+			if err := sess.HandleInputStart(InputStartMessage{
+				V: ProtocolVersion, Type: TypeInputStart, Epoch: ready.Epoch, UtteranceID: utt,
+				StreamID: uint32(i + 1), Trigger: TriggerPTT, Audio: DefaultAudioFormat(),
+			}, "req_"+utt, sentinelUserText); err != nil {
+				t.Fatalf("HandleInputStart(%d): %v", i, err)
+			}
+			if err := sess.HandleInputEnd(context.Background(), InputEndMessage{
+				V: ProtocolVersion, Type: TypeInputEnd, Epoch: ready.Epoch, UtteranceID: utt,
+				StreamID: uint32(i + 1), Disposition: InputDispositionCommit, Reason: InputEndRelease,
+			}); err != nil {
+				t.Fatalf("HandleInputEnd(%d): %v", i, err)
+			}
+			sess.DrainOutbound()
+		}
+		snap := sess.RecallFallbackCounters()
+		if snap[recall.FallbackRateLimited] != 1 {
+			t.Fatalf("FallbackRateLimited = %d, want 1 (snap=%+v)", snap[recall.FallbackRateLimited], snap)
+		}
+		if snap[recall.FallbackLookupFailed] != 0 {
+			t.Fatalf("FallbackLookupFailed = %d, want 0 on rate-limited turn (snap=%+v)", snap[recall.FallbackLookupFailed], snap)
+		}
+	})
 }

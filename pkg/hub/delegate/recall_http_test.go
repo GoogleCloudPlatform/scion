@@ -73,10 +73,12 @@ func (d *sourceTestDeps) Store() store.Store {
 
 type faultSourceStore struct {
 	store.Store
-	failGetDelegate bool
-	failGetMessage  bool
-	failGetAgent    bool
-	failListReplies bool
+	failGetDelegate  bool
+	failGetMessage   bool
+	failGetAgent     bool
+	failGetReplyByID bool
+	agentOverride    func(ctx context.Context, id string) (*store.Agent, error)
+	replyOverride    func(ctx context.Context, delegateID, messageID string) (*store.DelegatePendingReply, error)
 }
 
 func (f *faultSourceStore) GetPersonalDelegateByOwner(ctx context.Context, ownerUserID string) (*store.PersonalDelegate, error) {
@@ -97,14 +99,20 @@ func (f *faultSourceStore) GetAgent(ctx context.Context, id string) (*store.Agen
 	if f.failGetAgent {
 		return nil, errors.New("synthetic agent lookup error")
 	}
+	if f.agentOverride != nil {
+		return f.agentOverride(ctx, id)
+	}
 	return f.Store.GetAgent(ctx, id)
 }
 
-func (f *faultSourceStore) ListDelegateRepliesForRecall(ctx context.Context, delegateID, senderAgentID string, since time.Time, limit int) ([]store.DelegatePendingReply, error) {
-	if f.failListReplies {
-		return nil, errors.New("synthetic reply list error")
+func (f *faultSourceStore) GetDelegatePendingReplyByMessageID(ctx context.Context, delegateID, messageID string) (*store.DelegatePendingReply, error) {
+	if f.failGetReplyByID {
+		return nil, errors.New("synthetic reply lookup error")
 	}
-	return f.Store.ListDelegateRepliesForRecall(ctx, delegateID, senderAgentID, since, limit)
+	if f.replyOverride != nil {
+		return f.replyOverride(ctx, delegateID, messageID)
+	}
+	return f.Store.GetDelegatePendingReplyByMessageID(ctx, delegateID, messageID)
 }
 
 func decodeAPIError(t *testing.T, rec *httptest.ResponseRecorder) apierr.APIError {
@@ -359,31 +367,51 @@ func TestHandleGetSource_AuthzTableNonEnumerationDisclosuresAndCounters(t *testi
 	recPost := httptest.NewRecorder()
 	h.HandleGetSource(recPost, httptest.NewRequest(http.MethodPost, "/api/v1/delegate/sources/"+replyMsg.ID, nil))
 	assert.Equal(t, http.StatusMethodNotAllowed, recPost.Code)
+	assert.Equal(t, "no-store", recPost.Header().Get("Cache-Control"))
 
-	// --- Experiment gate (404 experiment_disabled, no body leaked) ---
-	recRecallOff := doGet("/api/v1/delegate/sources/" + replyMsg.ID)
-	assert.Equal(t, http.StatusNotFound, recRecallOff.Code)
-	assert.Equal(t, apierr.ErrCodeExperimentDisabled, decodeAPIError(t, recRecallOff).Code)
-	assert.NotContains(t, recRecallOff.Body.String(), secretReplyBody)
+	// --- Experiment gate (404 experiment_disabled, no body leaked, before sub-path validation & counters) ---
+	for _, p := range []string{
+		"/api/v1/delegate/sources/" + replyMsg.ID,
+		"/api/v1/delegate/sources/",
+		"/api/v1/delegate/sources/a/b",
+	} {
+		recRecallOff := doGet(p)
+		assert.Equal(t, http.StatusNotFound, recRecallOff.Code, "path=%s", p)
+		assert.Equal(t, "no-store", recRecallOff.Header().Get("Cache-Control"), "path=%s", p)
+		assert.Equal(t, apierr.ErrCodeExperimentDisabled, decodeAPIError(t, recRecallOff).Code, "path=%s", p)
+		assert.NotContains(t, recRecallOff.Body.String(), secretReplyBody)
+	}
+	assert.Empty(t, h.RecallFallbackCounters(), "pre-experiment probes must not increment fallback counters")
 
 	deps.voiceRecallOn = true
 	deps.voiceModeOn = false
 	recModeOff := doGet("/api/v1/delegate/sources/" + replyMsg.ID)
 	assert.Equal(t, http.StatusNotFound, recModeOff.Code)
+	assert.Equal(t, "no-store", recModeOff.Header().Get("Cache-Control"))
 	assert.Equal(t, apierr.ErrCodeExperimentDisabled, decodeAPIError(t, recModeOff).Code)
 	deps.voiceModeOn = true
 
-	// --- Session credential gate ---
+	// --- Session credential gate (runs before sub-path validation & counters) ---
 	deps.sessionCredOK = false
-	recNoSess := doGet("/api/v1/delegate/sources/" + replyMsg.ID)
-	assert.Equal(t, http.StatusForbidden, recNoSess.Code)
-	assert.NotContains(t, recNoSess.Body.String(), secretReplyBody)
+	for _, p := range []string{
+		"/api/v1/delegate/sources/" + replyMsg.ID,
+		"/api/v1/delegate/sources/",
+		"/api/v1/delegate/sources/a/b",
+	} {
+		recNoSess := doGet(p)
+		assert.Equal(t, http.StatusForbidden, recNoSess.Code, "path=%s", p)
+		assert.Equal(t, "no-store", recNoSess.Header().Get("Cache-Control"), "path=%s", p)
+		assert.NotContains(t, recNoSess.Body.String(), secretReplyBody)
+	}
+	assert.Empty(t, h.RecallFallbackCounters(), "non-session probes must not increment fallback counters")
 	deps.sessionCredOK = true
 
 	// --- Unauthenticated caller ---
 	deps.caller = nil
 	recUnauth := doGet("/api/v1/delegate/sources/" + replyMsg.ID)
 	assert.Equal(t, http.StatusUnauthorized, recUnauth.Code)
+	assert.Equal(t, "no-store", recUnauth.Header().Get("Cache-Control"))
+	assert.Empty(t, h.RecallFallbackCounters(), "unauthenticated probes must not increment fallback counters")
 	deps.caller = alice
 
 	// --- Authz table & strict byte-for-byte non-enumeration (404 source_unavailable) ---
@@ -461,6 +489,7 @@ func TestHandleGetSource_AuthzTableNonEnumerationDisclosuresAndCounters(t *testi
 			tc.setup()
 			rec := doGet(tc.path)
 			assert.Equal(t, http.StatusNotFound, rec.Code)
+			assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 			apiErr := decodeAPIError(t, rec)
 			assert.Equal(t, ErrCodeSourceUnavailable, apiErr.Code)
 			for _, secret := range []string{
@@ -484,12 +513,14 @@ func TestHandleGetSource_AuthzTableNonEnumerationDisclosuresAndCounters(t *testi
 	// --- Expired (410 source_expired) strictly AFTER authz ---
 	recExpired := doGet("/api/v1/delegate/sources/" + expiredMsg.ID)
 	assert.Equal(t, http.StatusGone, recExpired.Code)
+	assert.Equal(t, "no-store", recExpired.Header().Get("Cache-Control"))
 	assert.Equal(t, ErrCodeSourceExpired, decodeAPIError(t, recExpired).Code)
 	assert.NotContains(t, recExpired.Body.String(), secretExpiredBody)
 
 	// --- Happy path: authorized reply with verified parent ---
 	recReply := doGet("/api/v1/delegate/sources/" + replyMsg.ID)
 	require.Equal(t, http.StatusOK, recReply.Code)
+	assert.Equal(t, "no-store", recReply.Header().Get("Cache-Control"))
 	var replyResp SourceViewResponse
 	require.NoError(t, json.Unmarshal(recReply.Body.Bytes(), &replyResp))
 	assert.Equal(t, replyMsg.ID, replyResp.MessageID)
@@ -556,13 +587,14 @@ func TestHandleGetSource_AuthzTableNonEnumerationDisclosuresAndCounters(t *testi
 		{"delegate_lookup", &faultSourceStore{Store: st, failGetDelegate: true}},
 		{"message_lookup", &faultSourceStore{Store: st, failGetMessage: true}},
 		{"agent_lookup", &faultSourceStore{Store: st, failGetAgent: true}},
-		{"reply_list", &faultSourceStore{Store: st, failListReplies: true}},
+		{"reply_lookup", &faultSourceStore{Store: st, failGetReplyByID: true}},
 	} {
 		t.Run("fault_"+fault.name, func(t *testing.T) {
 			deps.storeOverride = fault.store
 			defer func() { deps.storeOverride = nil }()
 			rec := doGet("/api/v1/delegate/sources/" + replyMsg.ID)
 			assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+			assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 			assert.Equal(t, ErrCodeLookupFailed, decodeAPIError(t, rec).Code)
 			assert.NotContains(t, rec.Body.String(), secretReplyBody)
 		})
@@ -571,7 +603,8 @@ func TestHandleGetSource_AuthzTableNonEnumerationDisclosuresAndCounters(t *testi
 	// --- Content-free fallback-reason category counters assertion ---
 	snap := h.RecallFallbackCounters()
 	assert.GreaterOrEqual(t, snap[recall.FallbackOriginalUnavailable], int64(1))
-	assert.GreaterOrEqual(t, snap[recall.FallbackRevoked], int64(1))
+	assert.GreaterOrEqual(t, snap[recall.FallbackAccessDenied], int64(3))
+	assert.Equal(t, int64(1), snap[recall.FallbackRevoked], "revoked counts only expired-unheard reply disclosure, separate from access_denied")
 	assert.GreaterOrEqual(t, snap[recall.FallbackSourceExpired], int64(1))
 	assert.GreaterOrEqual(t, snap[recall.FallbackMissingParent], int64(1))
 	assert.GreaterOrEqual(t, snap[recall.FallbackLookupFailed], int64(4))
@@ -588,4 +621,301 @@ func TestHandleGetSource_AuthzTableNonEnumerationDisclosuresAndCounters(t *testi
 	} {
 		assert.False(t, strings.Contains(encoded, forbidden), "fallback counters must never contain %q: %s", forbidden, encoded)
 	}
+}
+
+func TestHandleGetSource_HighVolumeRepliesBeyond120PreserveHeardAndRevoked(t *testing.T) {
+	ctx := context.Background()
+	st := newTestDelegateStore(t)
+
+	aliceID := uuid.NewString()
+	_, projA, agentA := seedUserProjectAgent(t, st, aliceID, "alpha", "designer")
+	alice := newTestUser(aliceID, "member")
+
+	deps := &sourceTestDeps{
+		callerAwareDelegateDeps: callerAwareDelegateDeps{
+			testDelegateDeps: testDelegateDeps{
+				st:           st,
+				experimentOn: true,
+				allowSend:    true,
+				authzFn: func(_ context.Context, _ principal.Identity, target *store.Agent) (bool, string) {
+					return target.ID == agentA.ID, "authz"
+				},
+			},
+			caller: alice,
+		},
+		voiceModeOn:   true,
+		voiceRecallOn: true,
+		sessionCredOK: true,
+	}
+
+	fixedNow := time.Date(2026, 12, 23, 20, 0, 0, 0, time.UTC)
+	h := NewHandlers(deps)
+	h.nowFn = func() time.Time { return fixedNow }
+
+	delAlice, err := st.GetOrCreatePersonalDelegate(ctx, aliceID)
+	require.NoError(t, err)
+	convID := uuid.NewString()
+
+	seedReply := func(body string, createdAt time.Time, ackReason string, sweepToRevoked bool) string {
+		msg := &store.Message{
+			ID:             uuid.NewString(),
+			ProjectID:      projA.ID,
+			ConversationID: convID,
+			Sender:         "agent:" + agentA.Slug,
+			SenderID:       agentA.ID,
+			Recipient:      PrincipalKind + ":" + delAlice.ID,
+			RecipientID:    delAlice.ID,
+			Msg:            body,
+			Type:           "instruction",
+			CreatedAt:      createdAt,
+		}
+		require.NoError(t, st.CreateMessage(ctx, msg))
+		rep := &store.DelegatePendingReply{
+			DelegateID:      delAlice.ID,
+			OwnerUserID:     aliceID,
+			ConversationID:  convID,
+			MessageID:       msg.ID,
+			SenderAgentID:   agentA.ID,
+			SenderAgentSlug: agentA.Slug,
+			ProjectID:       projA.ID,
+			CreatedAt:       createdAt,
+		}
+		require.NoError(t, st.EnqueueDelegateReply(ctx, rep, 0))
+		if ackReason != "" {
+			require.NoError(t, st.AckDelegateReply(ctx, rep.ID, createdAt.Add(time.Minute), ackReason))
+		}
+		if sweepToRevoked {
+			_, _, err := st.SweepDelegateReplies(ctx, delAlice.ID, fixedNow, store.DefaultDelegatePendingReplyTTL, store.DefaultDelegateSettledReplyRetention)
+			require.NoError(t, err)
+		}
+		return msg.ID
+	}
+
+	// Seed 3 older replies (played, dismissed, revoked) well before 125 newer replies.
+	olderPlayedID := seedReply("older played reply", fixedNow.Add(-48*time.Hour), store.DelegateReplyAckReasonCompleted, false)
+	olderDismissedID := seedReply("older dismissed reply", fixedNow.Add(-47*time.Hour), store.DelegateReplyAckReasonDismissed, false)
+	olderRevokedID := seedReply("older revoked reply", fixedNow.Add(-46*time.Hour), "", true)
+
+	// Seed 125 newer replies from the same agent so the 3 older rows fall outside a 120-row scan.
+	for i := 0; i < 125; i++ {
+		seedReply("newer reply", fixedNow.Add(-time.Duration(125-i)*time.Minute), store.DelegateReplyAckReasonCompleted, false)
+	}
+
+	// Seed one message with NO DelegatePendingReply row at all: heard must be omitted (not fabricated).
+	noRowMsg := &store.Message{
+		ID:             uuid.NewString(),
+		ProjectID:      projA.ID,
+		ConversationID: convID,
+		Sender:         "agent:" + agentA.Slug,
+		SenderID:       agentA.ID,
+		Recipient:      PrincipalKind + ":" + delAlice.ID,
+		RecipientID:    delAlice.ID,
+		Msg:            "no pending reply row",
+		Type:           "instruction",
+		CreatedAt:      fixedNow.Add(-30 * time.Minute),
+	}
+	require.NoError(t, st.CreateMessage(ctx, noRowMsg))
+
+	getSource := func(id string) SourceViewResponse {
+		rec := httptest.NewRecorder()
+		h.HandleGetSource(rec, httptest.NewRequest(http.MethodGet, "/api/v1/delegate/sources/"+id, nil))
+		require.Equal(t, http.StatusOK, rec.Code, "id=%s body=%s", id, rec.Body.String())
+		assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+		var resp SourceViewResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		return resp
+	}
+
+	playedResp := getSource(olderPlayedID)
+	assert.Equal(t, string(recall.HeardPlayed), playedResp.Heard)
+	assert.Equal(t, store.DelegateReplyStateAcknowledged, playedResp.ReplyState)
+	assert.False(t, playedResp.Revoked)
+
+	dismissedResp := getSource(olderDismissedID)
+	assert.Equal(t, string(recall.HeardDismissed), dismissedResp.Heard)
+	assert.Equal(t, store.DelegateReplyStateAcknowledged, dismissedResp.ReplyState)
+	assert.False(t, dismissedResp.Revoked)
+
+	revokedResp := getSource(olderRevokedID)
+	assert.Equal(t, string(recall.HeardExpiredUnheard), revokedResp.Heard)
+	assert.Equal(t, store.DelegateReplyStateRevoked, revokedResp.ReplyState)
+	assert.True(t, revokedResp.Revoked)
+
+	noRowResp := getSource(noRowMsg.ID)
+	assert.Empty(t, noRowResp.Heard, "missing reply-state row must omit heard rather than fabricating unheard")
+	assert.Empty(t, noRowResp.ReplyState)
+	assert.False(t, noRowResp.Revoked)
+}
+
+func TestHandleGetSource_IsolatedDefenseInDepthGuards(t *testing.T) {
+	ctx := context.Background()
+	st := newTestDelegateStore(t)
+
+	aliceID := uuid.NewString()
+	_, projA, agentA := seedUserProjectAgent(t, st, aliceID, "alpha", "designer")
+	alice := newTestUser(aliceID, "member")
+
+	deps := &sourceTestDeps{
+		callerAwareDelegateDeps: callerAwareDelegateDeps{
+			testDelegateDeps: testDelegateDeps{
+				st:           st,
+				experimentOn: true,
+				allowSend:    true,
+				// Deliberately allow every agent so we isolate the handler's own guards.
+				authzFn: func(_ context.Context, _ principal.Identity, _ *store.Agent) (bool, string) {
+					return true, "allowed"
+				},
+			},
+			caller: alice,
+		},
+		voiceModeOn:   true,
+		voiceRecallOn: true,
+		sessionCredOK: true,
+	}
+
+	fixedNow := time.Date(2026, 12, 23, 20, 0, 0, 0, time.UTC)
+	h := NewHandlers(deps)
+	h.nowFn = func() time.Time { return fixedNow }
+
+	delAlice, err := st.GetOrCreatePersonalDelegate(ctx, aliceID)
+	require.NoError(t, err)
+	convID := uuid.NewString()
+
+	replyMsg := &store.Message{
+		ID:             uuid.NewString(),
+		ProjectID:      projA.ID,
+		ConversationID: convID,
+		Sender:         "agent:" + agentA.Slug,
+		SenderID:       agentA.ID,
+		Recipient:      PrincipalKind + ":" + delAlice.ID,
+		RecipientID:    delAlice.ID,
+		Msg:            "isolated guard reply",
+		Type:           "instruction",
+		CreatedAt:      fixedNow.Add(-10 * time.Minute),
+	}
+	require.NoError(t, st.CreateMessage(ctx, replyMsg))
+
+	// 1. Deleted agent guard isolated: fake store returns agent with DeletedAt != 0 and authz returns true.
+	t.Run("deleted_agent_with_allowed_true", func(t *testing.T) {
+		deletedCopy := *agentA
+		deletedCopy.DeletedAt = fixedNow.Add(-5 * time.Minute)
+		deps.storeOverride = &faultSourceStore{
+			Store: st,
+			agentOverride: func(_ context.Context, _ string) (*store.Agent, error) {
+				return &deletedCopy, nil
+			},
+		}
+		defer func() { deps.storeOverride = nil }()
+
+		rec := httptest.NewRecorder()
+		h.HandleGetSource(rec, httptest.NewRequest(http.MethodGet, "/api/v1/delegate/sources/"+replyMsg.ID, nil))
+		assert.Equal(t, http.StatusNotFound, rec.Code)
+		assert.Equal(t, ErrCodeSourceUnavailable, decodeAPIError(t, rec).Code)
+		assert.NotContains(t, rec.Body.String(), "isolated guard reply")
+	})
+
+	// 2. Reply row ConversationID mismatch isolated: mismatched row metadata must be ignored.
+	t.Run("reply_row_conversation_mismatch", func(t *testing.T) {
+		deps.storeOverride = &faultSourceStore{
+			Store: st,
+			replyOverride: func(_ context.Context, _, _ string) (*store.DelegatePendingReply, error) {
+				return &store.DelegatePendingReply{
+					ID:             uuid.NewString(),
+					DelegateID:     delAlice.ID,
+					OwnerUserID:    aliceID,
+					ConversationID: uuid.NewString(), // mismatched!
+					MessageID:      replyMsg.ID,
+					SenderAgentID:  agentA.ID,
+					State:          store.DelegateReplyStateRevoked,
+					CreatedAt:      fixedNow.Add(-10 * time.Minute),
+				}, nil
+			},
+		}
+		defer func() { deps.storeOverride = nil }()
+
+		rec := httptest.NewRecorder()
+		h.HandleGetSource(rec, httptest.NewRequest(http.MethodGet, "/api/v1/delegate/sources/"+replyMsg.ID, nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		var resp SourceViewResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Empty(t, resp.Heard)
+		assert.Empty(t, resp.ReplyState)
+		assert.False(t, resp.Revoked)
+	})
+
+	// 3. Reply row OwnerUserID mismatch isolated: mismatched row metadata must be ignored.
+	t.Run("reply_row_owner_mismatch", func(t *testing.T) {
+		deps.storeOverride = &faultSourceStore{
+			Store: st,
+			replyOverride: func(_ context.Context, _, _ string) (*store.DelegatePendingReply, error) {
+				return &store.DelegatePendingReply{
+					ID:             uuid.NewString(),
+					DelegateID:     delAlice.ID,
+					OwnerUserID:    uuid.NewString(), // mismatched!
+					ConversationID: convID,
+					MessageID:      replyMsg.ID,
+					SenderAgentID:  agentA.ID,
+					State:          store.DelegateReplyStateRevoked,
+					CreatedAt:      fixedNow.Add(-10 * time.Minute),
+				}, nil
+			},
+		}
+		defer func() { deps.storeOverride = nil }()
+
+		rec := httptest.NewRecorder()
+		h.HandleGetSource(rec, httptest.NewRequest(http.MethodGet, "/api/v1/delegate/sources/"+replyMsg.ID, nil))
+		require.Equal(t, http.StatusOK, rec.Code)
+		var resp SourceViewResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.Empty(t, resp.Heard)
+		assert.Empty(t, resp.ReplyState)
+		assert.False(t, resp.Revoked)
+	})
+
+	// 4. Outbound message with CreatedAt > 7d and fresh DispatchedAt -> 410 source_expired.
+	t.Run("outbound_created_at_expired_dispatched_at_fresh", func(t *testing.T) {
+		freshDispatch := fixedNow.Add(-1 * time.Hour)
+		oldSent := &store.Message{
+			ID:             uuid.NewString(),
+			ProjectID:      projA.ID,
+			ConversationID: convID,
+			Sender:         PrincipalKind + ":" + delAlice.ID,
+			SenderID:       delAlice.ID,
+			Recipient:      "agent:" + agentA.Slug,
+			RecipientID:    agentA.ID,
+			Msg:            "old created fresh dispatched",
+			Type:           "instruction",
+			DispatchState:  store.MessageDispatchDispatched,
+			DispatchedAt:   &freshDispatch,
+			CreatedAt:      fixedNow.Add(-8 * 24 * time.Hour),
+		}
+		require.NoError(t, st.CreateMessage(ctx, oldSent))
+
+		rec := httptest.NewRecorder()
+		h.HandleGetSource(rec, httptest.NewRequest(http.MethodGet, "/api/v1/delegate/sources/"+oldSent.ID, nil))
+		assert.Equal(t, http.StatusGone, rec.Code)
+		assert.Equal(t, ErrCodeSourceExpired, decodeAPIError(t, rec).Code)
+	})
+
+	// 5. Sender principal mismatch: SenderID == del.ID but Sender != "delegate:"+del.ID -> 404.
+	t.Run("sender_principal_mismatch", func(t *testing.T) {
+		badSender := &store.Message{
+			ID:             uuid.NewString(),
+			ProjectID:      projA.ID,
+			ConversationID: convID,
+			Sender:         "user:" + delAlice.ID,
+			SenderID:       delAlice.ID,
+			Recipient:      "agent:" + agentA.Slug,
+			RecipientID:    agentA.ID,
+			Msg:            "spoofed sender principal",
+			Type:           "instruction",
+			CreatedAt:      fixedNow.Add(-5 * time.Minute),
+		}
+		require.NoError(t, st.CreateMessage(ctx, badSender))
+
+		rec := httptest.NewRecorder()
+		h.HandleGetSource(rec, httptest.NewRequest(http.MethodGet, "/api/v1/delegate/sources/"+badSender.ID, nil))
+		assert.Equal(t, http.StatusNotFound, rec.Code)
+		assert.Equal(t, ErrCodeSourceUnavailable, decodeAPIError(t, rec).Code)
+	})
 }

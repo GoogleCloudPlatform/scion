@@ -28,6 +28,7 @@ func TestFallbackCounters_ClosedSetAndContentFree(t *testing.T) {
 		FallbackOriginalUnavailable,
 		FallbackSourceExpired,
 		FallbackMissingParent,
+		FallbackAccessDenied,
 		FallbackRevoked,
 		FallbackAmbiguous,
 		FallbackNeedsTarget,

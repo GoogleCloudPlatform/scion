@@ -1071,11 +1071,13 @@ func TestDelegateSource_AuthzAndNonEnumeration(t *testing.T) {
 	// 1. Experiment OFF: GET returns 404 experiment_disabled, POST returns 405.
 	recOff := doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/sources/"+replyMsg.ID, alice, nil)
 	assert.Equal(t, http.StatusNotFound, recOff.Code)
+	assert.Equal(t, "no-store", recOff.Header().Get("Cache-Control"))
 	assert.Contains(t, recOff.Body.String(), "experiment_disabled")
 	assert.NotContains(t, recOff.Body.String(), replyBody)
 
 	recPost := doDelegateUserRequest(t, srv, http.MethodPost, "/api/v1/delegate/sources/"+replyMsg.ID, alice, nil)
 	assert.Equal(t, http.StatusMethodNotAllowed, recPost.Code)
+	assert.Equal(t, "no-store", recPost.Header().Get("Cache-Control"))
 
 	// Enable hub.voice_mode only -> still 404 experiment_disabled (hub.voice_recall required).
 	setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
@@ -1095,6 +1097,7 @@ func TestDelegateSource_AuthzAndNonEnumeration(t *testing.T) {
 	// 3. Authorized Alice reads reply and outbound source -> 200 OK with verbatim body.
 	recReply := doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/sources/"+replyMsg.ID, alice, nil)
 	require.Equal(t, http.StatusOK, recReply.Code, "body=%s", recReply.Body.String())
+	assert.Equal(t, "no-store", recReply.Header().Get("Cache-Control"))
 	var replyResp hubdelegate.SourceViewResponse
 	require.NoError(t, json.Unmarshal(recReply.Body.Bytes(), &replyResp))
 	assert.Equal(t, "reply", replyResp.Kind)
