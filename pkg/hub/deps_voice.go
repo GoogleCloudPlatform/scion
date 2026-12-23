@@ -1466,6 +1466,24 @@ func resolveHubVoiceConfig(s *Server, cfg *hubvoice.Config) hubvoice.Config {
 			return subscribeVoiceContinuityHints(s, ownerUserID)
 		}
 	}
+	if out.ProactiveStore == nil && s != nil {
+		out.ProactiveStore = proactiveStoreFrom(s.store)
+	}
+	if out.ProactiveUpdatesEnabled == nil && s != nil {
+		out.ProactiveUpdatesEnabled = func() bool {
+			return s.experimentEnabled(experiments.VoiceMode) && s.experimentEnabled(experiments.VoiceProactiveUpdates)
+		}
+	}
+	if out.VerifyProactiveSourceAccess == nil && s != nil {
+		out.VerifyProactiveSourceAccess = func(ctx context.Context, snap hubvoice.AuthSnapshot, u *store.VoiceProactiveUpdate) (hubvoice.SourceAccessResult, error) {
+			return voiceProactiveDeps{s}.VerifyUpdateSourceAccess(ctx, snap, u)
+		}
+	}
+	if out.SubscribeProactiveWakes == nil && s != nil {
+		out.SubscribeProactiveWakes = func(ownerUserID string) (<-chan hubvoice.ProactiveWakeEvent, func()) {
+			return subscribeVoiceProactiveWakes(s, ownerUserID)
+		}
+	}
 	return out
 }
 
@@ -1516,7 +1534,50 @@ func subscribeVoiceContinuityHints(s *Server, ownerUserID string) (<-chan hubvoi
 	}
 }
 
+func subscribeVoiceProactiveWakes(s *Server, ownerUserID string) (<-chan hubvoice.ProactiveWakeEvent, func()) {
+	if s == nil || s.events == nil || ownerUserID == "" {
+		return nil, func() {}
+	}
+	subject := "user." + ownerUserID + ".voice.proactive"
+	rawCh, unsub := s.events.Subscribe(subject)
+	out := make(chan hubvoice.ProactiveWakeEvent, 32)
+	done := make(chan struct{})
+	go func() {
+		defer close(out)
+		for {
+			select {
+			case <-done:
+				return
+			case evt, ok := <-rawCh:
+				if !ok {
+					return
+				}
+				var wake hubvoice.ProactiveWakeEvent
+				if err := json.Unmarshal(evt.Data, &wake); err != nil || wake.Kind == "" {
+					continue
+				}
+				select {
+				case out <- wake:
+				case <-done:
+					return
+				}
+			}
+		}
+	}()
+	return out, func() {
+		select {
+		case <-done:
+		default:
+			close(done)
+		}
+		unsub()
+	}
+}
+
 func pruneVoiceContinuity(ctx context.Context, s *Server) {
+	if ps := proactiveStoreFrom(s.store); ps != nil {
+		_, _ = ps.PruneRateEvents(ctx, time.Now().UTC())
+	}
 	st := voiceContinuityStoreFromServer(s)
 	if st == nil {
 		return

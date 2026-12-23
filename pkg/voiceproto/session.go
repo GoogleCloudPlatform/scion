@@ -476,6 +476,14 @@ type Session struct {
 	recapClaimer        func(ctx context.Context, messageIDs []string) ([]string, func(), bool)
 	activeRecapRelease  func()
 	activeRecapSynthIDs []string
+
+	proactiveAllowed     bool
+	proactiveNegotiated  bool
+	visible              bool
+	audioReady           bool
+	userHesitating       bool
+	foregroundClearAt    time.Time
+	pendingProactiveAcks []ProactiveAckEvent
 }
 
 // NewSession constructs a Hub voice session wired to a Provider and Dispatcher.
@@ -963,9 +971,19 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	s.replyRendererV1 = s.replyRendererAllowed && hello.HasCapability(CapabilityReplyRendererV1)
 	s.continuity = s.extSubprotocol && hello.HasCapability(CapabilityContinuity)
 	s.memoryNegotiated = s.extSubprotocol && s.memoryAllowed && hello.HasCapability(CapabilityMemory)
+	s.proactiveNegotiated = s.extSubprotocol && s.proactiveAllowed && hello.HasCapability(CapabilityProactive)
+	if s.extSubprotocol {
+		s.visible = hello.Visible
+		s.audioReady = hello.AudioReady
+	} else {
+		s.visible = true
+		s.audioReady = true
+	}
+	s.userHesitating = false
 	s.connected = true
 	s.reconciled = true
 	s.lastActivity = s.clock()
+	s.refreshForegroundClearLocked()
 	s.audioFormat = hello.Audio
 
 	if hello.RequestedCreditWindow > 0 {
@@ -1111,6 +1129,9 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		if s.continuity {
 			granted = append(granted, CapabilityContinuity)
 		}
+		if s.proactiveNegotiated {
+			granted = append(granted, CapabilityProactive)
+		}
 		if s.recall.enabled || s.recallNegotiated {
 			granted = append(granted, CapabilityRecall)
 		}
@@ -1153,6 +1174,7 @@ func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMe
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.refreshForegroundClearLocked()
 
 	if err := s.requireEpochAndReconciledLocked(msg.Epoch); err != nil {
 		return err
@@ -1160,6 +1182,28 @@ func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMe
 	s.lastActivity = s.clock()
 	if msg.ActiveView != "" {
 		s.activeView = msg.ActiveView
+	}
+	if msg.Visible != nil {
+		s.visible = *msg.Visible
+	}
+	if msg.AudioReady != nil {
+		s.audioReady = *msg.AudioReady
+	}
+	if msg.UserHesitating != nil {
+		s.userHesitating = *msg.UserHesitating
+	}
+	if !s.visible || !s.audioReady {
+		s.cancelInFlightSynthLocked()
+		if s.activePlayback != nil && s.activePlayback.Kind == PlaybackKindProactiveUpdate {
+			s.stopActivePlaybackLocked(stopPlaybackOptions{
+				emitCancel:     true,
+				cancelMessage:  "stopped because device became ineligible",
+				timelineDetail: "proactive_ineligible",
+				replyState:     CardPlaybackInterrupted,
+				hasRemainder:   false,
+				emitCard:       false,
+			})
+		}
 	}
 
 	switch msg.Presence {
@@ -1191,6 +1235,18 @@ func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMe
 	case PresenceBackground:
 		// View change only: preserve last confirmed userPresent, talking, and activeInput.
 		s.inBackground = true
+		s.visible = false
+		if s.activePlayback != nil && s.activePlayback.Kind == PlaybackKindProactiveUpdate {
+			s.cancelInFlightSynthLocked()
+			s.stopActivePlaybackLocked(stopPlaybackOptions{
+				emitCancel:     true,
+				cancelMessage:  "stopped because tab moved to background",
+				timelineDetail: "page_hidden",
+				replyState:     CardPlaybackInterrupted,
+				hasRemainder:   false,
+				emitCard:       false,
+			})
+		}
 		return nil
 
 	case PresenceTalking:
@@ -2217,9 +2273,15 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 				Outcome:    RecapOutcomeCompleted,
 				Release:    s.takeRecapClaimLocked(),
 			})
+		} else if finishedKind == PlaybackKindProactiveUpdate {
+			for _, uid := range finishedMsgIDs {
+				s.pendingProactiveAcks = append(s.pendingProactiveAcks, ProactiveAckEvent{
+					UpdateID: uid,
+					Status:   PlaybackAckCompleted,
+				})
+			}
 		}
-
-		// Flush any deferred single return cue now that the output stream is free.
+		s.refreshForegroundClearLocked()
 		if s.returnCuePending && s.canEmitAudioLocked() {
 			s.returnCuePending = false
 			_ = s.emitCueLocked(ctx, "return_catchup_cue")
@@ -2488,6 +2550,16 @@ func (s *Session) stopActivePlaybackLocked(opts stopPlaybackOptions) {
 			s.emitRecapStatusCaptionLocked(pb.RecapID, RecapStatusInterrupted, nil, "", true)
 		}
 	}
+	if pb.Kind == PlaybackKindProactiveUpdate {
+		for _, uid := range pb.MessageIDs {
+			s.pendingProactiveAcks = append(s.pendingProactiveAcks, ProactiveAckEvent{
+				UpdateID: uid,
+				Status:   PlaybackAckInterrupted,
+				Reason:   opts.timelineDetail,
+			})
+		}
+	}
+	s.refreshForegroundClearLocked()
 	state := opts.replyState
 	if state == "" {
 		state = CardPlaybackPending

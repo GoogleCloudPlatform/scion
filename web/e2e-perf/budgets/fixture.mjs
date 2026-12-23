@@ -220,6 +220,7 @@ export function buildFixture() {
           'hub.view_as_member': false,
           'hub.voice_memory': false,
           'hub.voice_mode': false,
+          'hub.voice_proactive_updates': false,
           'hub.welcome_project': false,
           'hub.workspace_migration': false,
           'lifecycle.idle_suspend': true,

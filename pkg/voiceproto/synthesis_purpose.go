@@ -24,20 +24,21 @@ import "context"
 type SynthesisPurpose string
 
 const (
-	SynthesisPurposeUnspecified   SynthesisPurpose = ""
-	SynthesisPurposeReceipt       SynthesisPurpose = "receipt"
-	SynthesisPurposeClarification SynthesisPurpose = "clarification"
-	SynthesisPurposeDelayedReply  SynthesisPurpose = "delayed_reply"
-	SynthesisPurposeCue           SynthesisPurpose = "cue"
-	SynthesisPurposeOffer         SynthesisPurpose = "offer"
-	SynthesisPurposeCatchupRecap  SynthesisPurpose = "catchup_recap"
+	SynthesisPurposeUnspecified     SynthesisPurpose = ""
+	SynthesisPurposeReceipt         SynthesisPurpose = "receipt"
+	SynthesisPurposeClarification   SynthesisPurpose = "clarification"
+	SynthesisPurposeDelayedReply    SynthesisPurpose = "delayed_reply"
+	SynthesisPurposeCue             SynthesisPurpose = "cue"
+	SynthesisPurposeOffer           SynthesisPurpose = "offer"
+	SynthesisPurposeCatchupRecap    SynthesisPurpose = "catchup_recap"
+	SynthesisPurposeProactiveUpdate SynthesisPurpose = "proactive_update"
 )
 
 // IsFreshRemoteWork reports whether p positively identifies fresh remote speech
 // synthesis work rather than local-only receipt playback or cues.
 func (p SynthesisPurpose) IsFreshRemoteWork() bool {
 	switch p {
-	case SynthesisPurposeClarification, SynthesisPurposeDelayedReply, SynthesisPurposeOffer, SynthesisPurposeCatchupRecap:
+	case SynthesisPurposeClarification, SynthesisPurposeDelayedReply, SynthesisPurposeOffer, SynthesisPurposeCatchupRecap, SynthesisPurposeProactiveUpdate:
 		return true
 	default:
 		return false

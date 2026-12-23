@@ -86,6 +86,7 @@
         "experiments.hub.view_as_member:boolean",
         "experiments.hub.voice_memory:boolean",
         "experiments.hub.voice_mode:boolean",
+        "experiments.hub.voice_proactive_updates:boolean",
         "experiments.hub.welcome_project:boolean",
         "experiments.hub.workspace_migration:boolean",
         "experiments.lifecycle.idle_suspend:boolean",

@@ -50,6 +50,19 @@ type ProactiveStore interface {
 	UpdateItemCAS(ctx context.Context, u *store.VoiceProactiveUpdate, expectedRevision int64) (*store.VoiceProactiveUpdate, error)
 	CancelPendingSpeechForUser(ctx context.Context, ownerUserID string, now time.Time) error
 
+	// Stage 2 speech scheduling, atomic lease + rate-budget claim, attempt
+	// settlement, catch-up window, and retention sweepers.
+	ListPendingUpdatesForSpeech(ctx context.Context, ownerUserID string, limit int) ([]*store.VoiceProactiveUpdate, error)
+	CountActionableUpdates(ctx context.Context, ownerUserID string) (int, error)
+	ClaimForSpeech(ctx context.Context, in store.VoiceProactiveSpeechClaimInput) (*store.VoiceProactiveSpeechClaimResult, error)
+	CompleteSpeechAttempt(ctx context.Context, ownerUserID, updateID, attemptID string, leaseGen int64, now time.Time) (*store.VoiceProactiveUpdate, error)
+	InterruptSpeechAttempt(ctx context.Context, ownerUserID, updateID, attemptID string, leaseGen int64, now time.Time) (*store.VoiceProactiveUpdate, error)
+	AbandonStaleSpeechAttempt(ctx context.Context, ownerUserID string, beforeLeaseGen int64, now time.Time) (int, error)
+	MarkUpdateCardOnly(ctx context.Context, ownerUserID, updateID string, now time.Time) (*store.VoiceProactiveUpdate, error)
+	MoveExpiredPendingToCatchUp(ctx context.Context, ownerUserID string, cutoff time.Time, now time.Time) (int, error)
+	PruneRateEvents(ctx context.Context, now time.Time) (int, error)
+	SweepExpiredUpdates(ctx context.Context, ownerUserID string, now time.Time) (int, error)
+
 	// Cleanup.
 	DeleteUserProactiveData(ctx context.Context, ownerUserID string) error
 }
