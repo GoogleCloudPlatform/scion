@@ -349,7 +349,10 @@ export interface SessionHelloMessage {
 }
 
 /** Session capabilities a client may request in session.hello. */
-export type VoiceSessionCapability = 'auto_turns';
+export type VoiceSessionCapability = 'auto_turns' | 'offer_status_v1';
+
+/** Offer playback kinds that may attach to caption.update under offer_status_v1. */
+export type OfferKind = 'catchup_offer' | 'remainder_offer';
 
 export interface InputStartMessage {
   v: 1;
@@ -443,6 +446,8 @@ export interface SessionReadyMessage {
   resume_from_seq?: number;
   /** True only when the Hub granted the automatic-turns capability for this session. */
   auto_turns?: boolean;
+  /** True only when the Hub granted the offer_status_v1 capability for this session. */
+  offer_status_v1?: boolean;
 }
 
 export interface ToolResultMessage {
@@ -567,6 +572,10 @@ export interface CaptionUpdateMessage {
   generation?: number;
   request_id?: string;
   utterance_id?: string;
+  /** Present only when offer_status_v1 is negotiated and the caption is a catch-up or remainder offer. */
+  offer_kind?: OfferKind;
+  /** Live pending reply IDs referenced by an offer caption (offer_status_v1). */
+  message_ids?: string[];
 }
 
 export interface SessionErrorMessage {
@@ -704,7 +713,12 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
       }
       if (msg.cursor) out.cursor = sanitizeCursor(msg.cursor);
       if (msg.capabilities && msg.capabilities.length > 0) {
-        out.capabilities = msg.capabilities.filter((c) => c === 'auto_turns');
+        const filtered = msg.capabilities.filter(
+          (c): c is VoiceSessionCapability => c === 'auto_turns' || c === 'offer_status_v1'
+        );
+        if (filtered.length > 0) {
+          out.capabilities = filtered;
+        }
       }
       return JSON.stringify(out);
     }
@@ -887,6 +901,9 @@ export function decodeServerMessage(raw: string): ServerVoiceMessage {
       if (m.auto_turns !== undefined && typeof m.auto_turns !== 'boolean') {
         throw new Error('session.ready invalid auto_turns');
       }
+      if (m.offer_status_v1 !== undefined && typeof m.offer_status_v1 !== 'boolean') {
+        throw new Error('session.ready invalid offer_status_v1');
+      }
       if (
         typeof m.credit_window_frames !== 'number' ||
         m.credit_window_frames < MIN_CREDIT_WINDOW_FRAMES ||
@@ -971,6 +988,23 @@ export function decodeServerMessage(raw: string): ServerVoiceMessage {
       }
       if (obj.utterance_id !== undefined && typeof obj.utterance_id !== 'string') {
         throw new Error('caption.update invalid utterance_id');
+      }
+      if (
+        obj.offer_kind !== undefined &&
+        obj.offer_kind !== 'catchup_offer' &&
+        obj.offer_kind !== 'remainder_offer'
+      ) {
+        throw new Error('caption.update invalid offer_kind');
+      }
+      if (obj.message_ids !== undefined) {
+        if (!Array.isArray(obj.message_ids) || obj.message_ids.length > MAX_CURSOR_IDS) {
+          throw new Error('caption.update invalid message_ids');
+        }
+        for (const id of obj.message_ids) {
+          if (typeof id !== 'string' || id.length === 0 || id.length > MAX_ID_LENGTH) {
+            throw new Error('caption.update invalid message_ids entry');
+          }
+        }
       }
       return m;
     }

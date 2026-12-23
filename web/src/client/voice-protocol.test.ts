@@ -231,6 +231,89 @@ describe('voice-protocol JSON control envelopes', () => {
     expect(
       JSON.parse(encodeClientMessage({ ...base, capabilities: ['auto_turns'] })).capabilities
     ).toEqual(['auto_turns']);
+    expect(
+      JSON.parse(encodeClientMessage({ ...base, capabilities: ['offer_status_v1', 'auto_turns'] }))
+        .capabilities
+    ).toEqual(['offer_status_v1', 'auto_turns']);
+  });
+
+  it('decodes optional offer_status_v1 on session.ready and offer_kind/message_ids on caption.update', () => {
+    const ready = {
+      v: 1,
+      type: 'session.ready',
+      session_id: 'vs_1',
+      epoch: 1,
+      audio: defaultAudioFormat(),
+      credit_window_frames: 12,
+      idle_timeout_ms: 60000,
+      pending_count: 0,
+      reconciled: true,
+    };
+    expect(
+      (
+        decodeServerMessage(JSON.stringify({ ...ready, offer_status_v1: true })) as {
+          offer_status_v1?: boolean;
+        }
+      ).offer_status_v1
+    ).toBe(true);
+    expect(
+      (decodeServerMessage(JSON.stringify(ready)) as { offer_status_v1?: boolean }).offer_status_v1
+    ).toBeUndefined();
+    expect(() =>
+      decodeServerMessage(JSON.stringify({ ...ready, offer_status_v1: 'yes' }))
+    ).toThrow();
+
+    const baseCaption = {
+      v: 1,
+      type: 'caption.update',
+      epoch: 1,
+      speaker: 'assistant',
+      span_id: 'cap_1',
+      seq: 1,
+      text: 'You have 2 replies waiting. Select a reply to play it.',
+      final: true,
+    };
+    // Older Hub without offer_status_v1 fields decodes cleanly.
+    const plain = decodeServerMessage(JSON.stringify(baseCaption)) as {
+      offer_kind?: string;
+      message_ids?: string[];
+    };
+    expect(plain.offer_kind).toBeUndefined();
+    expect(plain.message_ids).toBeUndefined();
+
+    // New Hub with offer_status_v1 fields decodes cleanly.
+    const withOffer = decodeServerMessage(
+      JSON.stringify({
+        ...baseCaption,
+        offer_kind: 'catchup_offer',
+        message_ids: ['msg_a', 'msg_b'],
+      })
+    ) as { offer_kind?: string; message_ids?: string[] };
+    expect(withOffer.offer_kind).toBe('catchup_offer');
+    expect(withOffer.message_ids).toEqual(['msg_a', 'msg_b']);
+
+    // Remainder offer decodes cleanly.
+    const withRemainder = decodeServerMessage(
+      JSON.stringify({
+        ...baseCaption,
+        text: 'Playback paused. Select Play to hear the reply from build red again.',
+        offer_kind: 'remainder_offer',
+        message_ids: ['msg_a'],
+      })
+    ) as { offer_kind?: string; message_ids?: string[] };
+    expect(withRemainder.offer_kind).toBe('remainder_offer');
+    expect(withRemainder.message_ids).toEqual(['msg_a']);
+
+    // Rejects invalid offer_kind or malformed message_ids.
+    expect(() =>
+      decodeServerMessage(JSON.stringify({ ...baseCaption, offer_kind: 'reply' }))
+    ).toThrow(/offer_kind/);
+    expect(() =>
+      decodeServerMessage(JSON.stringify({ ...baseCaption, message_ids: 'not-an-array' }))
+    ).toThrow(/message_ids/);
+    expect(() =>
+      decodeServerMessage(JSON.stringify({ ...baseCaption, message_ids: [''] }))
+    ).toThrow(/message_ids/);
   });
 
   it('decodes optional auto_turns on session.ready and utterance_id on session.error', () => {

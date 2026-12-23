@@ -890,6 +890,8 @@ describe('<scion-page-voice>', () => {
       captions: [],
       receiptWarnings: {},
       playbackMessageIds: {},
+      catchupNotice: null,
+      remainderNotices: {},
       feedItems: [],
       midSpeechUnderruns: 0,
       inputMeter: null,
@@ -958,5 +960,119 @@ describe('<scion-page-voice>', () => {
     const noticeBlock = cssText.match(/\.notice-banner\s*\{[^}]*\}/)?.[0] ?? '';
     expect(noticeBlock).toContain('var(--scion-text)');
     expect(noticeBlock).not.toContain('var(--scion-text-muted)');
+
+    const offerBlock = cssText.match(/\.offer-status\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(offerBlock).toContain('var(--scion-text)');
+    expect(offerBlock).toContain('var(--scion-bg-subtle)');
+    expect(offerBlock).not.toContain('var(--scion-error');
+    expect(offerBlock).not.toContain('animation');
+  });
+
+  it('renders quiet role="status" catch-up and remainder offer notices without role="alert" or caption duplication', async () => {
+    const { el, controller, sockets } = await mountPage();
+    const connectP = controller.connect();
+    sockets[0].ready();
+    await connectP;
+
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'msg_offer_a',
+        sender: 'build-red',
+        project: 'alpha',
+        summary: 'Synthetic reply A.',
+        arrival_seq: 1,
+        playback_state: 'interrupted',
+      })
+    );
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'msg_offer_b',
+        sender: 'build-blue',
+        project: 'alpha',
+        summary: 'Synthetic reply B.',
+        arrival_seq: 2,
+        playback_state: 'pending',
+      })
+    );
+
+    // Suppressed catch-up offer -> quiet inline role="status" above feed, no role="alert".
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_cu_ui',
+        seq: 1,
+        text: 'You have 2 replies waiting. Select a reply to play it.',
+        final: true,
+        offer_kind: 'catchup_offer',
+        message_ids: ['msg_offer_a', 'msg_offer_b'],
+      })
+    );
+    await el.updateComplete;
+
+    const root = el.shadowRoot!;
+    const catchupEl = root.querySelector('[data-offer-kind="catchup_offer"]');
+    expect(catchupEl).not.toBeNull();
+    expect(catchupEl?.getAttribute('role')).toBe('status');
+    expect(catchupEl?.getAttribute('aria-live')).toBe('polite');
+    expect(catchupEl?.textContent?.trim()).toBe(
+      'You have 2 replies waiting. Select a reply to play it.'
+    );
+    expect(root.querySelector('.error-banner')).toBeNull();
+    expect(root.querySelector('[role="alert"]')).toBeNull();
+    expect(root.querySelectorAll('ul[aria-label="Reply captions"]')).toHaveLength(0);
+
+    // Suppressed remainder offer -> quiet inline role="status" inside card A above actions.
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_rem_ui',
+        seq: 2,
+        text: 'Playback paused. Select Play to hear the reply from build red again.',
+        final: true,
+        offer_kind: 'remainder_offer',
+        message_ids: ['msg_offer_a'],
+      })
+    );
+    await el.updateComplete;
+
+    const cardA = root.querySelector('[data-reply-card="msg_offer_a"]')!;
+    const remainderEl = cardA.querySelector('[data-offer-kind="remainder_offer"]');
+    expect(remainderEl).not.toBeNull();
+    expect(remainderEl?.getAttribute('role')).toBe('status');
+    expect(remainderEl?.getAttribute('aria-live')).toBe('polite');
+    expect(remainderEl?.textContent?.trim()).toBe(
+      'Playback paused. Select Play to hear the reply from build red again.'
+    );
+    // Play button remains enabled while connected; no false speech_failed state.
+    const playBtnA = cardA.querySelector('button.secondary-button') as HTMLButtonElement;
+    expect(playBtnA.disabled).toBe(false);
+    expect(cardA.querySelector('[data-reply-speech-failed]')).toBeNull();
+
+    // Clicking Play on card A clears remainder notice and updates catch-up count 2 -> 1.
+    playBtnA.click();
+    await el.updateComplete;
+    expect(cardA.querySelector('[data-offer-kind="remainder_offer"]')).toBeNull();
+    expect(root.querySelector('[data-offer-kind="catchup_offer"]')?.textContent?.trim()).toBe(
+      'You have 1 reply waiting. Select a reply to play it.'
+    );
+
+    // Clicking Dismiss on card B clears catch-up notice completely.
+    const cardB = root.querySelector('[data-reply-card="msg_offer_b"]')!;
+    const dismissBtnB = cardB.querySelectorAll('button.secondary-button')[1] as HTMLButtonElement;
+    dismissBtnB.click();
+    await el.updateComplete;
+    expect(root.querySelector('[data-offer-kind="catchup_offer"]')).toBeNull();
   });
 });
