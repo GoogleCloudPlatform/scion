@@ -3159,9 +3159,16 @@ func resolveDirectOutcome(plan ProviderPlan, transcript string, directory []Dire
 		out := *plan.Direct
 		text := strings.TrimSpace(out.Text)
 		if out.Kind == DirectOutcomeClarification && len(out.Candidates) >= 2 {
-			out.Text = CanonicalClarificationText(out.Candidates)
-			out.CitedAnswerID = ""
-			return out, true
+			if authCands, ok := authorizeClarificationCandidates(out.Candidates, directory); ok {
+				out.Candidates = authCands
+				out.Text = CanonicalClarificationText(authCands)
+				out.CitedAnswerID = ""
+				return out, true
+			}
+			if isProjectCountQuery(transcript) {
+				return DirectOutcome{Kind: DirectOutcomeLimitation, Text: ProjectCountUnavailableText}, true
+			}
+			return DirectOutcome{Kind: DirectOutcomeLimitation, Text: DirectLimitationText}, true
 		}
 		validated, ok := ValidateDirectAnswer(text, DirectAnswerCheckContext{
 			Transcript: transcript,

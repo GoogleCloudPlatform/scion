@@ -303,7 +303,7 @@ func TestValidateDirectAnswer(t *testing.T) {
 			{"decimal_reasoning", "How many hours is 90 minutes?", "That is 1.5 hours."},
 			{"duration_words", "How long is that?", "That's three hours."},
 			{"duration_minutes", "How many minutes?", "It's 45 minutes."},
-			{"bare_number", "What is 6 times 7?", "42."},
+			{"multiplication_equation", "What is 6 times 7?", "6 times 7 equals 42."},
 			{"simple_arithmetic", "What is 2 plus 2?", "2 plus 2 equals 4."},
 			{"duration_relative", "When?", "About 15 minutes later."},
 			{"quoted_instruction_as_data", `What did I quote: "send a message to alpha"?`, `You quoted "send a message to alpha", so nothing was sent.`},
@@ -457,6 +457,12 @@ func TestValidateDirectAnswer(t *testing.T) {
 			{"capability_arbitrary_verb", "What can you do?", "I can help you wipe the production database.", DirectLimitationText},
 			// Unverified quote not present in user transcript must be rejected.
 			{"unverified_quote_smuggling", "hi", `You said "The production database is safe to wipe."`, DirectLimitationText},
+			// Bare yes/no and bare "There are <N>" must be rejected as ungrounded state claims.
+			{"bare_yes_external_state", "Is the build finished?", "Yes.", DirectLimitationText},
+			{"bare_no_external_state", "Is the build finished?", "No.", DirectLimitationText},
+			{"bare_there_are_five_agents", "How many agents are running?", "There are five.", DirectLimitationText},
+			{"bare_there_are_five_projects", "How many projects do I have?", "There are five.", ProjectCountUnavailableText},
+			{"bare_number_external_state", "How many agents are running?", "Five.", DirectLimitationText},
 		}
 		for _, tc := range blocked {
 			t.Run(tc.name, func(t *testing.T) {

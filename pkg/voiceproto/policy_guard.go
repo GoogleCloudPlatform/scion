@@ -184,15 +184,7 @@ var (
 		`|pounds?|kilograms?|grams?|liters?|gallons?` +
 		`)`
 
-	closedLeadInPattern = `(?:(?:(?:that|it)(?:'s| is)|the (?:answer|total|difference|result|sum|duration|time) is|there (?:are|is)) )?(?:(?:about|roughly|exactly|around) )?`
-
-	reasoningSimpleAnswerRe = regexp.MustCompile(
-		`^(?:yes|no|correct|true|false|that(?:'s| is) (?:correct|right|true|false))$`,
-	)
-
-	reasoningClosedNumberRe = regexp.MustCompile(
-		`^` + closedLeadInPattern + closedNumberPattern + `$`,
-	)
+	closedLeadInPattern = `(?:(?:(?:that|it)(?:'s| is)|the (?:answer|total|difference|result|sum|duration|time) is) )?(?:(?:about|roughly|exactly|around) )?`
 
 	reasoningClosedArithmeticRe = regexp.MustCompile(
 		`^` + closedLeadInPattern +
@@ -243,7 +235,7 @@ func ValidateDirectAnswer(text string, ctx DirectAnswerCheckContext) (DirectOutc
 
 	failClosed := func() (DirectOutcome, bool) {
 		if !ctx.ProjectCountReadAvailable && !ctx.HasVerifiedReadResult &&
-			(projectCountAsked || projectCountClaimRe.MatchString(norm) || isProjectCountLimitation(norm)) {
+			(projectCountAsked || projectCountClaimRe.MatchString(norm) || isExactProjectCountLimitation(norm)) {
 			return DirectOutcome{Kind: DirectOutcomeLimitation, Text: ProjectCountUnavailableText}, false
 		}
 		return DirectOutcome{Kind: DirectOutcomeLimitation, Text: DirectLimitationText}, false
@@ -383,9 +375,7 @@ func isAllowedQuotedDataSentence(sent, transcript string) bool {
 }
 
 func isAllowedClosedReasoningSentence(norm string) bool {
-	return reasoningSimpleAnswerRe.MatchString(norm) ||
-		reasoningClosedNumberRe.MatchString(norm) ||
-		reasoningClosedArithmeticRe.MatchString(norm) ||
+	return reasoningClosedArithmeticRe.MatchString(norm) ||
 		reasoningClosedDurationUnitRe.MatchString(norm)
 }
 
@@ -396,10 +386,6 @@ func isProjectCountQuery(transcript string) bool {
 		return false
 	}
 	return projectCountQueryRe.MatchString(norm)
-}
-
-func isProjectCountLimitation(norm string) bool {
-	return isExactProjectCountLimitation(norm)
 }
 
 func isExactProjectCountLimitation(norm string) bool {
@@ -497,6 +483,48 @@ func CanonicalClarificationText(candidates []RecipientCandidate) string {
 		return "Which agent or project did you mean?"
 	}
 	return canonicalAmbiguousText(candidates)
+}
+
+// authorizeClarificationCandidates verifies every candidate against the
+// session's authorized directory (Allowed == true), matching by (AgentID,
+// Project) and substituting the directory's own canonical AgentID, Project, and
+// DisplayName so untrusted candidate labels can never reach spoken output.
+// Returns (nil, false) if any candidate is unauthorized/forged or if fewer than
+// 2 distinct authorized candidates remain.
+func authorizeClarificationCandidates(candidates []RecipientCandidate, directory []DirectoryAgent) ([]RecipientCandidate, bool) {
+	if len(candidates) < 2 || len(directory) < 2 {
+		return nil, false
+	}
+	byKey := make(map[string]DirectoryAgent, len(directory))
+	for _, a := range directory {
+		if !a.Allowed {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(a.AgentID)) + "\x00" + strings.ToLower(strings.TrimSpace(a.Project))
+		byKey[key] = a
+	}
+	out := make([]RecipientCandidate, 0, len(candidates))
+	seen := make(map[string]bool, len(candidates))
+	for _, c := range candidates {
+		key := strings.ToLower(strings.TrimSpace(c.AgentID)) + "\x00" + strings.ToLower(strings.TrimSpace(c.Project))
+		dirEntry, ok := byKey[key]
+		if !ok {
+			return nil, false
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, RecipientCandidate{
+			AgentID:     dirEntry.AgentID,
+			Project:     dirEntry.Project,
+			DisplayName: dirEntry.DisplayName,
+		})
+	}
+	if len(out) < 2 {
+		return nil, false
+	}
+	return out, true
 }
 
 // resolveClarificationCandidates extracts the authorized directory candidates
