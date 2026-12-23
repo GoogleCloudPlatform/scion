@@ -15,11 +15,11 @@
  */
 
 /**
- * Lazy-loaded read-only Voice Mode Draft card (<scion-voice-draft-card>).
+ * Lazy-loaded Voice Mode Draft card (<scion-voice-draft-card>).
  *
  * Loaded dynamically from <scion-page-voice> on first draft so assets/main.js
  * never grows. Displays exact destination, project, and message body from Hub
- * draft.update snapshots with Cancel and Dismiss controls only.
+ * draft.update snapshots with Cancel, Check status, and Dismiss controls.
  */
 
 import { LitElement, html, css, nothing, type PropertyValues, type TemplateResult } from 'lit';
@@ -189,6 +189,16 @@ export class ScionVoiceDraftCard extends LitElement {
       font-size: 0.8125rem;
     }
 
+    .draft-status-notice {
+      margin: 0;
+      padding: 0.5rem 0.75rem;
+      border-radius: var(--scion-radius-sm);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-bg-subtle);
+      color: var(--scion-text);
+      font-size: 0.8125rem;
+    }
+
     .draft-rejection:focus {
       outline: 2px solid var(--scion-primary);
       outline-offset: 2px;
@@ -263,6 +273,8 @@ export class ScionVoiceDraftCard extends LitElement {
       this.syncSlowTimer(next);
     } else if (prev?.inlineRejection !== next.inlineRejection && next.inlineRejection) {
       this.politeAnnouncement = next.inlineRejection;
+    } else if (prev?.statusNotice !== next.statusNotice && next.statusNotice) {
+      this.politeAnnouncement = next.statusNotice;
     }
   }
 
@@ -471,6 +483,17 @@ export class ScionVoiceDraftCard extends LitElement {
     this.emitAction('voice-draft-cancel');
   };
 
+  private readonly handleCheckStatusClick = (): void => {
+    if (
+      this.draft.state !== 'delivery_unconfirmed' ||
+      !this.draft.actions.includes('check_status') ||
+      this.hasPendingKind(this.draft, 'check_status')
+    ) {
+      return;
+    }
+    this.emitAction('voice-draft-check-status');
+  };
+
   private readonly handleDismissClick = (): void => {
     if (isTerminalState(this.draft.state)) return;
     this.emitAction('voice-draft-dismiss');
@@ -485,8 +508,12 @@ export class ScionVoiceDraftCard extends LitElement {
     const isSending = draft.state === 'sending';
     const isComposerOffer = draft.state === 'composer';
     const isTerminal = isTerminalState(draft.state);
+    const hasSnapshot = Boolean(draft.recipientLabel || draft.projectLabel || draft.body);
     const showCancel = (draft.state === 'draft' || isSending) && Boolean(draft.token);
     const cancelPending = this.hasPendingKind(draft, 'cancel');
+    const showCheckStatus =
+      draft.state === 'delivery_unconfirmed' && draft.actions.includes('check_status');
+    const checkStatusPending = this.hasPendingKind(draft, 'check_status');
 
     return html`
       <div
@@ -501,29 +528,37 @@ export class ScionVoiceDraftCard extends LitElement {
       >
         <div class="draft-header" id=${headingId} data-tone=${pres.tone} data-draft-heading>
           ${isSending
-            ? html`<span class="sending-spinner" aria-hidden="true"></span>`
+            ? html`<span class="sending-spinner" data-draft-spinner aria-hidden="true"></span>`
             : html`<sl-icon name=${pres.icon} aria-hidden="true"></sl-icon>`}
           <span>${pres.label}</span>
         </div>
 
         ${isComposerOffer
           ? html`<p class="draft-helper" data-draft-composer-offer-note>Nothing was sent.</p>`
-          : html`
-              <div class="draft-meta">
-                <span data-draft-recipient>
-                  <span class="draft-field-label">To:</span>
-                  <strong>${draft.recipientLabel}</strong>
-                </span>
-                <span data-draft-project>
-                  <span class="draft-field-label">Project:</span>
-                  <span>${draft.projectLabel}</span>
-                </span>
-              </div>
+          : !hasSnapshot
+            ? html`
+                <p class="draft-helper" data-draft-generic-notice>
+                  ${draft.state === 'delivery_unconfirmed'
+                    ? 'Message details are unavailable in this session.'
+                    : 'Message details are no longer available.'}
+                </p>
+              `
+            : html`
+                <div class="draft-meta">
+                  <span data-draft-recipient>
+                    <span class="draft-field-label">To:</span>
+                    <strong>${draft.recipientLabel}</strong>
+                  </span>
+                  <span data-draft-project>
+                    <span class="draft-field-label">Project:</span>
+                    <span>${draft.projectLabel}</span>
+                  </span>
+                </div>
 
-              <p class="draft-body" data-draft-body>
-                <span class="draft-field-label">Message:</span> ${draft.body}
-              </p>
-            `}
+                <p class="draft-body" data-draft-body>
+                  <span class="draft-field-label">Message:</span> ${draft.body}
+                </p>
+              `}
         ${!isTerminal
           ? html`
               <div class="draft-actions">
@@ -537,6 +572,27 @@ export class ScionVoiceDraftCard extends LitElement {
                         @click=${this.handleCancelClick}
                       >
                         ${cancelPending ? 'Canceling…' : 'Cancel'}
+                      </button>
+                    `
+                  : nothing}
+                ${showCheckStatus
+                  ? html`
+                      <button
+                        type="button"
+                        class="action-btn"
+                        data-draft-check-status
+                        aria-disabled=${checkStatusPending ? 'true' : nothing}
+                        @click=${this.handleCheckStatusClick}
+                      >
+                        ${checkStatusPending
+                          ? html`<span
+                                class="sending-spinner"
+                                data-draft-spinner
+                                aria-hidden="true"
+                              ></span>
+                              Checking…`
+                          : html`<sl-icon name="arrow-clockwise" aria-hidden="true"></sl-icon>
+                              ${draft.statusNotice ? 'Check again' : 'Check status'}`}
                       </button>
                     `
                   : nothing}
@@ -562,6 +618,18 @@ export class ScionVoiceDraftCard extends LitElement {
           ? html`
               <p class="draft-helper" data-draft-expired-note>
                 Nothing was sent. Ask again by voice.
+              </p>
+            `
+          : nothing}
+        ${draft.statusNotice
+          ? html`
+              <p
+                class="draft-status-notice"
+                data-draft-status-notice
+                role="status"
+                aria-live="polite"
+              >
+                ${draft.statusNotice}
               </p>
             `
           : nothing}

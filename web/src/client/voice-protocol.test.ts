@@ -764,7 +764,7 @@ describe('voice-protocol JSON control envelopes', () => {
     expect(oldPeer).not.toHaveProperty('recall');
   });
 
-  it('encodes only cancel/dismiss draft.action and decodes draft.update only when draft is granted (B19)', () => {
+  it('encodes cancel/check_status/dismiss draft.action and decodes draft.update only when draft is granted (B19)', () => {
     const cancelFrame = JSON.parse(
       encodeClientMessage({
         v: 1,
@@ -788,6 +788,29 @@ describe('voice-protocol JSON control envelopes', () => {
       action: 'cancel',
     });
 
+    // check_status requires draft_id, revision >= 1, action_id and omits token on the wire.
+    const checkFrame = JSON.parse(
+      encodeClientMessage({
+        v: 1,
+        type: 'draft.action',
+        epoch: 1,
+        draft_id: 'dr_1',
+        revision: 1,
+        token: 'tok_should_be_omitted',
+        action_id: 'act_chk_1',
+        action: 'check_status',
+      })
+    );
+    expect(checkFrame).toEqual({
+      v: 1,
+      type: 'draft.action',
+      epoch: 1,
+      draft_id: 'dr_1',
+      revision: 1,
+      action_id: 'act_chk_1',
+      action: 'check_status',
+    });
+
     expect(() =>
       encodeClientMessage({
         v: 1,
@@ -800,8 +823,8 @@ describe('voice-protocol JSON control envelopes', () => {
       })
     ).toThrow(/requires non-empty token/);
 
-    // Removed client actions (send, edit, check_status, compose) are rejected on encode.
-    for (const removed of ['send', 'edit', 'check_status', 'compose'] as const) {
+    // Out-of-scope client actions (send, edit, compose) remain rejected on encode.
+    for (const removed of ['send', 'edit', 'compose'] as const) {
       expect(() =>
         encodeClientMessage({
           v: 1,

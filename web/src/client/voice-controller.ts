@@ -2414,6 +2414,33 @@ export class VoiceController {
     return effects.some((e) => e.kind === 'send_draft_action') ? actionId : null;
   }
 
+  /**
+   * Requests read-only reconciliation for a delivery_unconfirmed draft.
+   * Never re-dispatches or restores send authority.
+   */
+  checkDraftStatus(draftId: string): string | null {
+    const actionId = this.nextActionId();
+    const effects = this.dispatchDraftEvent({
+      kind: 'user.check_status',
+      draftId,
+      actionId,
+      nowMs: Date.now(),
+      connected: this.connectionState === 'connected',
+      draftGranted: this.wsClient.draftGranted,
+    });
+    return effects.some((e) => e.kind === 'send_draft_action') ? actionId : null;
+  }
+
+  /** Clears preserved draft snapshots when the signed-in identity changes. */
+  notifyIdentityChanged(userId?: string): void {
+    this.dispatchDraftEvent({ kind: 'session.identity_changed', userId });
+  }
+
+  /** Clears preserved draft snapshots when session access is lost. */
+  notifyAccessLost(reason?: string): void {
+    this.dispatchDraftEvent({ kind: 'session.access_lost', reason });
+  }
+
   /** Dismisses a non-terminal draft card and clears any pending actions on it. */
   dismissDraft(draftId: string): void {
     this.dispatchDraftEvent({

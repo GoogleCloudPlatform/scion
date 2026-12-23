@@ -28,6 +28,7 @@
 
 import { LitElement, html, css, nothing, type PropertyValues, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { repeat } from 'lit/directives/repeat.js';
 import type { PageData } from '../../shared/types.js';
 import { voiceMicStateLabel } from '../../client/voice-events.js';
 import {
@@ -105,6 +106,10 @@ export class ScionPageVoice extends LitElement {
   /** Injectable controller seam for unit tests; defaults to app-shell singleton. */
   @property({ attribute: false })
   controller: VoiceController | null = null;
+
+  /** Injectable lazy chunk loader seam for unit tests; defaults to dynamic import. */
+  @property({ attribute: false })
+  draftCardLoader: (() => Promise<unknown>) | null = null;
 
   @state()
   private voiceState: VoiceControllerState = {
@@ -204,6 +209,9 @@ export class ScionPageVoice extends LitElement {
 
   @state()
   private draftCardLoaded = false;
+
+  @state()
+  private draftCardLoadError = false;
 
   private draftCardLoadPromise: Promise<void> | null = null;
   private readonly onFeatureFlagsChanged = (): void => {
@@ -1944,11 +1952,26 @@ export class ScionPageVoice extends LitElement {
   private ensureDraftCardLoaded(): Promise<void> {
     if (this.draftCardLoaded) return Promise.resolve();
     if (!this.draftCardLoadPromise) {
-      this.draftCardLoadPromise = import('../shared/voice-draft-card.js').then(() => {
-        this.draftCardLoaded = true;
-      });
+      this.draftCardLoadError = false;
+      const load = this.draftCardLoader ?? (() => import('../shared/voice-draft-card.js'));
+      this.draftCardLoadPromise = load()
+        .then(() => {
+          this.draftCardLoaded = true;
+          this.draftCardLoadError = false;
+        })
+        .catch(() => {
+          this.draftCardLoadPromise = null;
+          this.draftCardLoadError = true;
+        });
     }
     return this.draftCardLoadPromise;
+  }
+
+  private dismissDraftItem(draftId: string): void {
+    this.activeController().dismissDraft(draftId);
+    void this.updateComplete.then(() => {
+      this.shadowRoot?.querySelector<HTMLElement>('[data-voice-feed-heading]')?.focus();
+    });
   }
 
   private renderDraftFeedItem(item: VoiceDraftFeedItem): TemplateResult {
@@ -1962,17 +1985,45 @@ export class ScionPageVoice extends LitElement {
                 @voice-draft-cancel=${(e: CustomEvent<DraftActionDetail>): void => {
                   ctrl.cancelDraft(e.detail.draftId);
                 }}
+                @voice-draft-check-status=${(e: CustomEvent<DraftActionDetail>): void => {
+                  ctrl.checkDraftStatus(e.detail.draftId);
+                }}
                 @voice-draft-dismiss=${(e: CustomEvent<DraftActionDetail>): void => {
-                  ctrl.dismissDraft(e.detail.draftId);
-                  void this.updateComplete.then(() => {
-                    this.shadowRoot
-                      ?.querySelector<HTMLElement>('[data-voice-feed-heading]')
-                      ?.focus();
-                  });
+                  this.dismissDraftItem(e.detail.draftId);
                 }}
               ></scion-voice-draft-card>
             `
-          : html`<p class="empty-note" role="status">Loading draft…</p>`}
+          : this.draftCardLoadError
+            ? html`
+                <div class="scoped-warning" role="alert" data-draft-load-error>
+                  <p class="item-body">
+                    Couldn't load the draft card. You can retry or dismiss it.
+                  </p>
+                  <div class="card-actions">
+                    <button
+                      type="button"
+                      class="secondary-button"
+                      data-draft-load-retry
+                      @click=${(): void => {
+                        void this.ensureDraftCardLoaded();
+                      }}
+                    >
+                      Retry
+                    </button>
+                    <button
+                      type="button"
+                      class="secondary-button"
+                      data-draft-load-dismiss
+                      @click=${(): void => {
+                        this.dismissDraftItem(item.draft.draftId);
+                      }}
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              `
+            : html`<p class="empty-note" role="status">Loading draft…</p>`}
       </li>
     `;
   }
@@ -2362,7 +2413,11 @@ export class ScionPageVoice extends LitElement {
       ${feedItems.length > 0
         ? html`
             <ul class="feed-list" data-voice-feed>
-              ${feedItems.map((item) => this.renderFeedItem(item))}
+              ${repeat(
+                feedItems,
+                (item) => item.id,
+                (item) => this.renderFeedItem(item)
+              )}
             </ul>
           `
         : nothing}

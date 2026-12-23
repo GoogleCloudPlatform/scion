@@ -1646,4 +1646,111 @@ describe('<scion-page-voice>', () => {
     expect(invalidatedChip.textContent?.trim()).toBe('Memory no longer available');
     expect(root.querySelector('.answer-block')?.textContent).toContain('Atlas');
   });
+
+  it('shows an honest failure state with Retry and Dismiss when the lazy draft card chunk fails to load', async () => {
+    let shouldFail = true;
+    const { el, sockets } = await mountPage();
+    el.draftCardLoader = () =>
+      shouldFail
+        ? Promise.reject(new Error('ChunkLoadError'))
+        : import('../shared/voice-draft-card.js');
+
+    // Connect with draft capability granted and emit a draft.update.
+    const connectPromise = el.controller!.connect();
+    await vi.waitFor(() => expect(sockets.length).toBeGreaterThan(0));
+    sockets[0].onopen?.(new Event('open'));
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_chunk_err',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+        draft: true,
+      })
+    );
+    await connectPromise;
+
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'draft.update',
+        epoch: 1,
+        draft_id: 'dr_chunk_fail',
+        revision: 1,
+        seq: 1,
+        state: 'delivery_unconfirmed',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'Status check',
+        actions: ['check_status', 'dismiss'],
+        token: '',
+        request_id: 'req_chunk_fail',
+      })
+    );
+
+    const root = el.shadowRoot!;
+    await vi.waitFor(() => expect(root.querySelector('[data-draft-load-error]')).not.toBeNull());
+    expect(root.textContent).not.toContain('Loading draft…');
+    expect(root.querySelector('[data-draft-load-retry]')).not.toBeNull();
+    expect(root.querySelector('[data-draft-load-dismiss]')).not.toBeNull();
+
+    // Clicking Retry when the chunk becomes available recovers and renders the card.
+    shouldFail = false;
+    root.querySelector<HTMLButtonElement>('[data-draft-load-retry]')!.click();
+    await vi.waitFor(() => expect(root.querySelector('scion-voice-draft-card')).not.toBeNull());
+    expect(root.querySelector('[data-draft-load-error]')).toBeNull();
+
+    // Fresh page with failing chunk: clicking Dismiss removes the draft item cleanly.
+    shouldFail = true;
+    const { el: el2, sockets: sockets2 } = await mountPage();
+    el2.draftCardLoader = () => Promise.reject(new Error('ChunkLoadError'));
+    const connectPromise2 = el2.controller!.connect();
+    await vi.waitFor(() => expect(sockets2.length).toBeGreaterThan(0));
+    sockets2[0].onopen?.(new Event('open'));
+    sockets2[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_chunk_err_2',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+        draft: true,
+      })
+    );
+    await connectPromise2;
+
+    sockets2[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'draft.update',
+        epoch: 1,
+        draft_id: 'dr_chunk_dismiss',
+        revision: 1,
+        seq: 1,
+        state: 'delivery_unconfirmed',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'Dismiss on error',
+        actions: ['check_status', 'dismiss'],
+        token: '',
+        request_id: 'req_chunk_dismiss',
+      })
+    );
+
+    const root2 = el2.shadowRoot!;
+    await vi.waitFor(() => expect(root2.querySelector('[data-draft-load-dismiss]')).not.toBeNull());
+    root2.querySelector<HTMLButtonElement>('[data-draft-load-dismiss]')!.click();
+    await vi.waitFor(() =>
+      expect(root2.querySelector('[data-draft-item-id="dr_chunk_dismiss"]')).toBeNull()
+    );
+  });
 });
