@@ -55,6 +55,7 @@ import {
   type SessionCloseCode,
   type SessionErrorCode,
   type SessionReadyMessage,
+  type SilenceScope,
   type ToolResultMessage,
   type VoiceSessionCapability,
 } from './voice-protocol.js';
@@ -270,6 +271,8 @@ export function formatSessionErrorMessage(
       return 'Voice continuity storage is temporarily unavailable. Sending messages and automatic audio playback are paused until storage recovers.';
     case 'playback_lease_lost':
       return 'Audio playback moved to another tab or device.';
+    case 'ack_failed':
+      return 'Unable to save reply dismissal. Please try again.';
     case 'idle_timeout':
       return 'Voice session timed out while idle. Use the toolbar microphone to talk again.';
     case 'policy_violation':
@@ -1074,6 +1077,16 @@ export class VoiceWSClient {
       generation,
       reason,
       ...(playbackId ? { playback_id: playbackId } : {}),
+    });
+  }
+
+  sendSessionSilence(scope: SilenceScope): boolean {
+    if (!this.isReady()) return false;
+    return this.sendRawControl({
+      v: VOICE_PROTOCOL_VERSION,
+      type: 'session.silence',
+      epoch: this.epoch,
+      scope,
     });
   }
 

@@ -343,7 +343,11 @@ export type SessionErrorCode =
   | 'experiment_disabled'
   | 'focus_unavailable'
   | 'storage_unavailable'
-  | 'playback_lease_lost';
+  | 'playback_lease_lost'
+  | 'ack_failed';
+
+export type SilenceScope = 'audio_only' | 'all_pending';
+export type ReplyStateChangedKind = 'dismissed' | 'bulk_dismissed' | 'completed' | 'played_cleared';
 
 export type SessionErrorStage =
   | 'commit'
@@ -555,6 +559,13 @@ export interface SessionCancelMessage {
   reason: string;
 }
 
+export interface SessionSilenceMessage {
+  v: 1;
+  type: 'session.silence';
+  epoch: number;
+  scope: SilenceScope;
+}
+
 export interface SessionCloseMessage {
   v: 1;
   type: 'session.close';
@@ -582,6 +593,7 @@ export type ClientVoiceMessage =
   | DraftActionMessage
   | ActivityUpdateMessage
   | SessionCancelMessage
+  | SessionSilenceMessage
   | SessionCloseMessage;
 
 export interface UnresolvedIntentSummary {
@@ -732,6 +744,21 @@ export interface ReplyCardMessage {
   has_summary?: boolean;
   /** Rendition associated with the current playback_state (reply_renderer_v1). */
   active_rendition?: RenditionKind;
+  /** Monotonic per-delegate revision when emitted on scion.voice.v1.feed or newer with reply_state_v1. */
+  revision?: number;
+  /** Per-delegate revision at which this pending reply was created. */
+  created_revision?: number;
+}
+
+export interface ReplyStateChangedMessage {
+  v: 1;
+  type: 'reply.state_changed';
+  epoch: number;
+  revision: number;
+  kind: ReplyStateChangedKind;
+  dismissed_message_ids?: string[];
+  completed_message_ids?: string[];
+  cleared_played_message_ids?: string[];
 }
 
 /** Authorized parent dispatch metadata returned by GET /api/v1/delegate/replies. */
@@ -760,8 +787,18 @@ export interface PendingReplyView {
   presentedAt?: string;
   recappedAt?: string;
   recapOutcome?: RecapOutcome;
+  created_revision?: number;
+  updated_revision?: number;
   replyToMessageId?: string;
   parent?: PendingReplyParentView;
+}
+
+/** Response returned by GET /api/v1/delegate/replies. */
+export interface ListRepliesResponse {
+  delegateId?: string;
+  revision?: number;
+  total_pending_count?: number;
+  replies?: PendingReplyView[] | null;
 }
 
 /** One element of GET /api/v1/delegate/interactions completedReplies. */
@@ -779,6 +816,8 @@ export interface CompletedReplyView {
   ackReason?: 'completed';
   createdAt?: string;
   acknowledgedAt?: string;
+  first_completed_at?: string;
+  updated_revision?: number;
   replyToMessageId?: string;
   parent?: PendingReplyParentView;
 }
@@ -786,8 +825,62 @@ export interface CompletedReplyView {
 /** Response returned by GET /api/v1/delegate/interactions. */
 export interface ListInteractionsResponse {
   delegateId?: string;
+  revision?: number;
   dispatches?: PendingReplyParentView[] | null;
   completedReplies?: CompletedReplyView[] | null;
+}
+
+export type AckReplyOutcome = 'dismissed' | 'already_completed' | 'already_dismissed' | 'completed';
+
+/** Response returned by POST /api/v1/delegate/replies/{id}/ack. */
+export interface AckReplyResponse {
+  id: string;
+  message_id?: string;
+  state: string;
+  outcome?: AckReplyOutcome;
+  first_completed_at?: string;
+  revision?: number;
+}
+
+export type ReplyBatchMode = 'snapshot' | 'explicit_ids';
+
+/** Request payload for POST /api/v1/delegate/replies/bulk-dismiss. */
+export interface BulkDismissRepliesRequest {
+  action_id?: string;
+  mode: ReplyBatchMode;
+  as_of_revision: number;
+  known_reply_ids?: string[];
+  reply_ids?: string[];
+}
+
+/** Response returned by POST /api/v1/delegate/replies/bulk-dismiss. */
+export interface BulkDismissRepliesResponse {
+  action_id?: string;
+  revision: number;
+  dismissed_ids: string[];
+  dismissed_message_ids: string[];
+  already_completed_ids: string[];
+  already_completed_message_ids: string[];
+  already_dismissed_ids: string[];
+  unconfirmed_ids: string[];
+}
+
+/** Request payload for POST /api/v1/delegate/interactions/clear-played. */
+export interface ClearPlayedRepliesRequest {
+  action_id?: string;
+  mode: ReplyBatchMode;
+  as_of_revision: number;
+  known_reply_ids?: string[];
+  reply_ids?: string[];
+}
+
+/** Response returned by POST /api/v1/delegate/interactions/clear-played. */
+export interface ClearPlayedRepliesResponse {
+  action_id?: string;
+  revision: number;
+  cleared_ids: string[];
+  cleared_message_ids: string[];
+  unconfirmed_ids: string[];
 }
 
 export interface PlaybackStartMessage {
@@ -982,6 +1075,7 @@ export type ServerVoiceMessage =
   | ToolResultMessage
   | DraftUpdateMessage
   | ReplyCardMessage
+  | ReplyStateChangedMessage
   | PlaybackStartMessage
   | PlaybackEndMessage
   | PlaybackLeaseMessage
@@ -1378,6 +1472,21 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
       if (msg.playback_id) out.playback_id = trimId(msg.playback_id);
       return JSON.stringify(out);
     }
+    case 'session.silence': {
+      if (msg.epoch < 1) {
+        throw new Error('Invalid session.silence epoch');
+      }
+      if (msg.scope !== 'audio_only' && msg.scope !== 'all_pending') {
+        throw new Error(`Invalid session.silence scope: ${String(msg.scope)}`);
+      }
+      const out: SessionSilenceMessage = {
+        v: VOICE_PROTOCOL_VERSION,
+        type: 'session.silence',
+        epoch: msg.epoch,
+        scope: msg.scope,
+      };
+      return JSON.stringify(out);
+    }
     case 'session.close': {
       const out: SessionCloseMessage = {
         v: VOICE_PROTOCOL_VERSION,
@@ -1435,6 +1544,7 @@ const KNOWN_SERVER_TYPES = new Set<string>([
   'tool.result',
   'draft.update',
   'reply.card',
+  'reply.state_changed',
   'playback.start',
   'playback.end',
   'playback.lease',
@@ -1770,6 +1880,55 @@ export function decodeServerMessage(
         obj.active_rendition !== 'full'
       ) {
         throw new Error('reply.card invalid active_rendition');
+      }
+      if (
+        obj.revision !== undefined &&
+        (typeof obj.revision !== 'number' || !Number.isInteger(obj.revision) || obj.revision < 0)
+      ) {
+        throw new Error('reply.card invalid revision');
+      }
+      if (
+        obj.created_revision !== undefined &&
+        (typeof obj.created_revision !== 'number' ||
+          !Number.isInteger(obj.created_revision) ||
+          obj.created_revision < 0)
+      ) {
+        throw new Error('reply.card invalid created_revision');
+      }
+      return m;
+    }
+    case 'reply.state_changed': {
+      const m = obj as unknown as ReplyStateChangedMessage;
+      if (typeof m.epoch !== 'number' || !Number.isInteger(m.epoch) || m.epoch < 1) {
+        throw new Error('reply.state_changed invalid epoch');
+      }
+      if (typeof m.revision !== 'number' || !Number.isInteger(m.revision) || m.revision < 0) {
+        throw new Error('reply.state_changed invalid revision');
+      }
+      if (
+        m.kind !== 'dismissed' &&
+        m.kind !== 'bulk_dismissed' &&
+        m.kind !== 'completed' &&
+        m.kind !== 'played_cleared'
+      ) {
+        throw new Error(`reply.state_changed invalid kind: ${String(m.kind)}`);
+      }
+      for (const field of [
+        'dismissed_message_ids',
+        'completed_message_ids',
+        'cleared_played_message_ids',
+      ] as const) {
+        const list = obj[field];
+        if (list !== undefined) {
+          if (!Array.isArray(list) || list.length > MAX_CURSOR_IDS) {
+            throw new Error(`reply.state_changed invalid ${field}`);
+          }
+          for (const id of list) {
+            if (typeof id !== 'string' || id.length === 0 || id.length > MAX_ID_LENGTH) {
+              throw new Error(`reply.state_changed invalid ${field} entry`);
+            }
+          }
+        }
       }
       return m;
     }
