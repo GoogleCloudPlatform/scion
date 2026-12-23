@@ -16,6 +16,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  VOICE_WS_EXT_SUBPROTOCOL,
   VOICE_WS_FEED_SUBPROTOCOL,
   VOICE_WS_RECALL_SUBPROTOCOL,
   VOICE_WS_SUBPROTOCOL,
@@ -602,8 +603,9 @@ describe('Voice interaction feed correlation, hydration, and failure scoping', (
     const { controller, sockets } = createHarness(VOICE_WS_SUBPROTOCOL);
     await controller.connect();
 
-    // Offered all subprotocols; old Hub selected scion.voice.v1.
+    // Offered all subprotocols (ext first for continuity, then legacy fallbacks); old Hub selected scion.voice.v1.
     expect(sockets[0].protocols).toEqual([
+      VOICE_WS_EXT_SUBPROTOCOL,
       VOICE_WS_RECALL_SUBPROTOCOL,
       VOICE_WS_FEED_SUBPROTOCOL,
       VOICE_WS_SUBPROTOCOL,
