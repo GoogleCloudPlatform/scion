@@ -645,7 +645,16 @@ func TestSession_ReplyRenderer_ManualPlaySupersededMidRenderEmitsTerminalDiag(t 
 		if err != nil {
 			t.Fatalf("HandleHello: %v", err)
 		}
-		// Deliver while away so the reply awaits explicit manual Play.
+		// Mark user away so the reply arrives held for explicit manual Play
+		// without invoking ReplyRenderer automatically.
+		if err := sess.HandleActivityUpdate(context.Background(), ActivityUpdateMessage{
+			V:        ProtocolVersion,
+			Type:     TypeActivityUpdate,
+			Epoch:    ready.Epoch,
+			Presence: PresenceAway,
+		}); err != nil {
+			t.Fatalf("HandleActivityUpdate(away): %v", err)
+		}
 		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
 			MessageID:        "msg-switch-diag",
 			ReplyToMessageID: "req-1",
@@ -663,17 +672,24 @@ func TestSession_ReplyRenderer_ManualPlaySupersededMidRenderEmitsTerminalDiag(t 
 			Epoch:    ready.Epoch,
 			Presence: PresenceActive,
 		}); err != nil {
-			t.Fatalf("HandleActivityUpdate: %v", err)
+			t.Fatalf("HandleActivityUpdate(active): %v", err)
+		}
+		if gen.Calls() != 0 {
+			t.Fatalf("auto delivery unexpectedly invoked renderer before manual Play: calls=%d", gen.Calls())
 		}
 		_ = sess.DrainOutboundOrdered()
 
 		var diagMu sync.Mutex
+		var resynthSuperseded int
 		var terminals []ReplyDiagEvent
 		sess.SetOnReplyDiag(func(ev ReplyDiagEvent) {
+			diagMu.Lock()
+			defer diagMu.Unlock()
+			if ev.Stage == "reply.play_resynth" && ev.Outcome == "superseded" && ev.ManualPlay {
+				resynthSuperseded++
+			}
 			if ev.Stage == "reply.play_terminal" {
-				diagMu.Lock()
 				terminals = append(terminals, ev)
-				diagMu.Unlock()
 			}
 		})
 
@@ -714,8 +730,12 @@ func TestSession_ReplyRenderer_ManualPlaySupersededMidRenderEmitsTerminalDiag(t 
 		<-runnerDone
 
 		diagMu.Lock()
+		gotResynth := resynthSuperseded
 		got := append([]ReplyDiagEvent(nil), terminals...)
 		diagMu.Unlock()
+		if gotResynth != 1 {
+			t.Fatalf("reply.play_resynth(superseded) count = %d, want 1", gotResynth)
+		}
 		if len(got) != 2 {
 			t.Fatalf("reply.play_terminal count = %d, want 2: %+v", len(got), got)
 		}
@@ -758,6 +778,14 @@ func TestSession_ReplyRenderer_ManualPlaySupersededMidRenderEmitsTerminalDiag(t 
 		if err != nil {
 			t.Fatalf("HandleHello: %v", err)
 		}
+		if err := sess.HandleActivityUpdate(context.Background(), ActivityUpdateMessage{
+			V:        ProtocolVersion,
+			Type:     TypeActivityUpdate,
+			Epoch:    ready.Epoch,
+			Presence: PresenceAway,
+		}); err != nil {
+			t.Fatalf("HandleActivityUpdate(away): %v", err)
+		}
 		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
 			MessageID:        "msg-dismiss-diag",
 			ReplyToMessageID: "req-1",
@@ -775,17 +803,24 @@ func TestSession_ReplyRenderer_ManualPlaySupersededMidRenderEmitsTerminalDiag(t 
 			Epoch:    ready.Epoch,
 			Presence: PresenceActive,
 		}); err != nil {
-			t.Fatalf("HandleActivityUpdate: %v", err)
+			t.Fatalf("HandleActivityUpdate(active): %v", err)
+		}
+		if gen.Calls() != 0 {
+			t.Fatalf("auto delivery unexpectedly invoked renderer before manual Play: calls=%d", gen.Calls())
 		}
 		_ = sess.DrainOutboundOrdered()
 
 		var diagMu sync.Mutex
+		var resynthSuperseded int
 		var terminals []ReplyDiagEvent
 		sess.SetOnReplyDiag(func(ev ReplyDiagEvent) {
+			diagMu.Lock()
+			defer diagMu.Unlock()
+			if ev.Stage == "reply.play_resynth" && ev.Outcome == "superseded" && ev.ManualPlay {
+				resynthSuperseded++
+			}
 			if ev.Stage == "reply.play_terminal" {
-				diagMu.Lock()
 				terminals = append(terminals, ev)
-				diagMu.Unlock()
 			}
 		})
 
@@ -822,8 +857,12 @@ func TestSession_ReplyRenderer_ManualPlaySupersededMidRenderEmitsTerminalDiag(t 
 		<-runnerDone
 
 		diagMu.Lock()
+		gotResynth := resynthSuperseded
 		got := append([]ReplyDiagEvent(nil), terminals...)
 		diagMu.Unlock()
+		if gotResynth != 1 {
+			t.Fatalf("reply.play_resynth(superseded) count = %d, want 1", gotResynth)
+		}
 		if len(got) != 1 || got[0].Outcome != "superseded" || !got[0].ManualPlay {
 			t.Fatalf("dismiss terminal diags = %+v, want 1 superseded manualPlay event", got)
 		}
