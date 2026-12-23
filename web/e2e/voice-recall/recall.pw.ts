@@ -847,7 +847,7 @@ test.describe('voice recall', () => {
 
     const card = page.locator('[data-reply-card="msg_live_1"]');
     await expect(card.locator('[data-playback-transcript="source"]')).toHaveText(
-      'Playing original'
+      'Original transcript'
     );
     await expect(card.locator('.caption-item')).toHaveCount(0);
     await expect(card.locator('[data-reply-body="msg_live_1"]')).toHaveText(fullText);
