@@ -32,7 +32,10 @@ import (
 
 // PersonalDelegateStore implements store.PersonalDelegateStore using Ent.
 type PersonalDelegateStore struct {
-	client *ent.Client
+	client                *ent.Client
+	testBeforeAckUpdate   func(txClient *ent.Client)
+	testBeforeBulkUpdate  func(txClient *ent.Client)
+	testBeforeClearUpdate func(txClient *ent.Client)
 }
 
 // NewPersonalDelegateStore constructs a new PersonalDelegateStore.
@@ -596,12 +599,12 @@ func (s *PersonalDelegateStore) AckDelegateReplyWithResult(ctx context.Context, 
 		return nil, store.ErrNotFound
 	}
 
-	nonMutatedResult := func(cur *ent.DelegatePendingReply) (*store.DelegateReplyAckResult, error) {
+	nonMutatedResultWithClient := func(client *ent.Client, cur *ent.DelegatePendingReply) (*store.DelegateReplyAckResult, error) {
 		if cur.State == delegatependingreply.StateRevoked {
 			return nil, store.ErrNotFound
 		}
 		rep := entDelegateReplyToStore(cur)
-		rev, rErr := readDelegateReplyStateRevision(ctx, txClient, cur.DelegateID)
+		rev, rErr := readDelegateReplyStateRevision(ctx, client, cur.DelegateID)
 		if rErr != nil {
 			return nil, mapError(rErr)
 		}
@@ -624,10 +627,14 @@ func (s *PersonalDelegateStore) AckDelegateReplyWithResult(ctx context.Context, 
 
 	rep := entDelegateReplyToStore(e)
 	if rep.EffectiveFirstCompletedAt() != nil {
-		return nonMutatedResult(e)
+		return nonMutatedResultWithClient(txClient, e)
 	}
 	if e.State == delegatependingreply.StateAcknowledged {
-		return nonMutatedResult(e)
+		return nonMutatedResultWithClient(txClient, e)
+	}
+
+	if s.testBeforeAckUpdate != nil {
+		s.testBeforeAckUpdate(txClient)
 	}
 
 	// Row is pending or presented and has never been completed.
@@ -697,12 +704,18 @@ func (s *PersonalDelegateStore) AckDelegateReplyWithResult(ctx context.Context, 
 	}
 	if n == 0 {
 		// Concurrent transition settled the row before our conditional UPDATE.
-		// Roll back the revision bump (if ownTx) and read the winning state.
-		cur, gErr := txClient.DelegatePendingReply.Get(ctx, uid)
+		// Roll back the uncommitted revision bump before reading the persisted
+		// state and revision so callers never observe a phantom revision.
+		readClient := txClient
+		if ownTx {
+			_ = tx.Rollback()
+			readClient = s.client
+		}
+		cur, gErr := readClient.DelegatePendingReply.Get(ctx, uid)
 		if gErr != nil {
 			return nil, mapError(gErr)
 		}
-		return nonMutatedResult(cur)
+		return nonMutatedResultWithClient(readClient, cur)
 	}
 
 	if ownTx {
@@ -886,6 +899,10 @@ func (s *PersonalDelegateStore) BulkDismissDelegateReplies(ctx context.Context, 
 		}
 		res.Revision = rev
 		return res, nil
+	}
+
+	if s.testBeforeBulkUpdate != nil {
+		s.testBeforeBulkUpdate(txClient)
 	}
 
 	rev, err := bumpDelegateReplyStateRevisionTx(ctx, txClient, delegateUID)
@@ -1088,6 +1105,10 @@ func (s *PersonalDelegateStore) ClearPlayedDelegateReplies(ctx context.Context, 
 		}
 		res.Revision = rev
 		return res, nil
+	}
+
+	if s.testBeforeClearUpdate != nil {
+		s.testBeforeClearUpdate(txClient)
 	}
 
 	rev, err := bumpDelegateReplyStateRevisionTx(ctx, txClient, delegateUID)

@@ -27,6 +27,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/ent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegatependingreply"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
@@ -623,6 +625,108 @@ func TestPersonalDelegateStore_BulkDismissAndClearPlayed(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, alicePending, 1)
 	assert.Equal(t, r4.ID, alicePending[0].ID)
+}
+
+func TestPersonalDelegateStore_AckRaceNoPhantomRevisionAndConcurrentBatchRereads(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	s := NewCompositeStore(client)
+
+	ownerID := uuid.NewString()
+	del, err := s.GetOrCreatePersonalDelegate(ctx, ownerID)
+	require.NoError(t, err)
+	convID := uuid.NewString()
+	agentID := uuid.NewString()
+	base := time.Now().UTC().Truncate(time.Microsecond)
+
+	enqueue := func(offset time.Duration) *store.DelegatePendingReply {
+		r := &store.DelegatePendingReply{
+			DelegateID:      del.ID,
+			OwnerUserID:     ownerID,
+			ConversationID:  convID,
+			MessageID:       uuid.NewString(),
+			SenderAgentID:   agentID,
+			SenderAgentSlug: "agent-a",
+			CreatedAt:       base.Add(offset),
+		}
+		require.NoError(t, s.EnqueueDelegateReply(ctx, r, 100))
+		return r
+	}
+
+	// 1. AckDelegateReplyWithResult n==0 path: when the conditional UPDATE
+	//    affects 0 rows, the uncommitted revision bump is rolled back and the
+	//    persisted revision (never phantom R+1) is returned.
+	rAckRace := enqueue(-5 * time.Minute)
+	delBefore, err := s.GetPersonalDelegateByOwner(ctx, ownerID)
+	require.NoError(t, err)
+	preRev := delBefore.ReplyStateRevision
+
+	rAckUID := uuid.MustParse(rAckRace.ID)
+	s.PersonalDelegateStore.testBeforeAckUpdate = func(txClient *ent.Client) {
+		s.PersonalDelegateStore.testBeforeAckUpdate = nil
+		_, uErr := txClient.DelegatePendingReply.UpdateOneID(rAckUID).
+			SetState(delegatependingreply.StateAcknowledged).
+			SetAckReason(store.DelegateReplyAckReasonCompleted).
+			SetFirstCompletedAt(base).
+			Save(ctx)
+		require.NoError(t, uErr)
+	}
+	raceRes, err := s.AckDelegateReplyWithResult(ctx, rAckRace.ID, base.Add(time.Second), store.DelegateReplyAckReasonDismissed)
+	require.NoError(t, err)
+	assert.False(t, raceRes.Mutated)
+	delAfter, err := s.GetPersonalDelegateByOwner(ctx, ownerID)
+	require.NoError(t, err)
+	assert.Equal(t, preRev, delAfter.ReplyStateRevision, "uncommitted revision bump must be rolled back on n==0")
+	assert.Equal(t, preRev, raceRes.Revision, "n==0 result must return persisted revision, never phantom R+1")
+
+	// 2. BulkDismissDelegateReplies concurrent re-read branch (updatedTotal != len(toDismissRows)).
+	rBulk1 := enqueue(-4 * time.Minute)
+	rBulk2 := enqueue(-3 * time.Minute)
+	rBulk2UID := uuid.MustParse(rBulk2.ID)
+	s.PersonalDelegateStore.testBeforeBulkUpdate = func(txClient *ent.Client) {
+		s.PersonalDelegateStore.testBeforeBulkUpdate = nil
+		_, uErr := txClient.DelegatePendingReply.UpdateOneID(rBulk2UID).
+			SetState(delegatependingreply.StateAcknowledged).
+			SetAckReason(store.DelegateReplyAckReasonCompleted).
+			SetFirstCompletedAt(base).
+			Save(ctx)
+		require.NoError(t, uErr)
+	}
+	bulkRes, err := s.BulkDismissDelegateReplies(ctx, store.BulkDismissDelegateRepliesInput{
+		OwnerUserID:  ownerID,
+		DelegateID:   del.ID,
+		AsOfRevision: rBulk2.CreatedRevision,
+		At:           base,
+	})
+	require.NoError(t, err)
+	assert.Contains(t, bulkRes.DismissedIDs, rBulk1.ID)
+	assert.NotContains(t, bulkRes.DismissedIDs, rBulk2.ID)
+	assert.Equal(t, []string{rBulk2.ID}, bulkRes.AlreadyCompletedIDs)
+
+	// 3. ClearPlayedDelegateReplies concurrent re-read branch (n != len(candidates)).
+	rClr1 := enqueue(-2 * time.Minute)
+	rClr2 := enqueue(-1 * time.Minute)
+	_, err = s.AckDelegateReplyWithResult(ctx, rClr1.ID, base, store.DelegateReplyAckReasonCompleted)
+	require.NoError(t, err)
+	clr2Ack, err := s.AckDelegateReplyWithResult(ctx, rClr2.ID, base, store.DelegateReplyAckReasonCompleted)
+	require.NoError(t, err)
+	rClr2UID := uuid.MustParse(rClr2.ID)
+	s.PersonalDelegateStore.testBeforeClearUpdate = func(txClient *ent.Client) {
+		s.PersonalDelegateStore.testBeforeClearUpdate = nil
+		_, uErr := txClient.DelegatePendingReply.UpdateOneID(rClr2UID).
+			SetVoiceHistoryClearedAt(base).
+			Save(ctx)
+		require.NoError(t, uErr)
+	}
+	clrRes, err := s.ClearPlayedDelegateReplies(ctx, store.ClearPlayedDelegateRepliesInput{
+		OwnerUserID:  ownerID,
+		DelegateID:   del.ID,
+		AsOfRevision: clr2Ack.Revision,
+		At:           base.Add(time.Second),
+	})
+	require.NoError(t, err)
+	assert.Contains(t, clrRes.ClearedIDs, rClr1.ID)
+	assert.NotContains(t, clrRes.ClearedIDs, rClr2.ID)
 }
 
 func TestPersonalDelegateStore_MarkDelegateRepliesRecapped(t *testing.T) {
