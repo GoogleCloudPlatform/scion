@@ -187,7 +187,7 @@ class MockSocket {
     this.readyState = MockSocket.CLOSED;
     this.onclose?.({ code, reason } as CloseEvent);
   }
-  ready(sessionId = 'vs_1'): void {
+  ready(sessionId = 'vs_1', capabilities?: string[]): void {
     this.onopen?.(new Event('open'));
     this.receive({
       v: 1,
@@ -199,6 +199,7 @@ class MockSocket {
       idle_timeout_ms: 60000,
       pending_count: 0,
       reconciled: true,
+      ...(capabilities !== undefined ? { capabilities } : {}),
     });
   }
   receive(o: unknown): void {
@@ -250,10 +251,10 @@ describe('VoiceController recall behaviour', () => {
     return c;
   }
 
-  async function connect(c: VoiceController): Promise<MockSocket> {
+  async function connect(c: VoiceController, capabilities?: string[]): Promise<MockSocket> {
     const p = c.connect();
     const s = sockets[sockets.length - 1]!;
-    s.ready(`vs_${sockets.length}`);
+    s.ready(`vs_${sockets.length}`, capabilities);
     await p;
     return s;
   }
@@ -502,9 +503,43 @@ describe('VoiceController recall behaviour', () => {
     expect(c.getState().recallNegotiated).toBe(false);
   });
 
-  it('focuses only on a gesture and resets on focus_unavailable', async () => {
+  it('requests recall_focus_v1 in session.hello and blocks focus when Hub does not echo it', async () => {
     const c = harness();
     const s = await connect(c);
+    const hello = JSON.parse(s.sent[0]!) as { type: string; capabilities?: string[] };
+    expect(hello.type).toBe('session.hello');
+    expect(hello.capabilities).toContain('recall_focus_v1');
+
+    expect(c.getState().recallNegotiated).toBe(true);
+    expect(c.getState().recallFocusGranted).toBe(false);
+
+    s.receive({
+      v: 1,
+      type: 'reply.card',
+      epoch: 1,
+      message_id: 'm1',
+      sender: 'designer',
+      project: 'alpha',
+      summary: 's',
+      arrival_seq: 1,
+      playback_state: 'pending',
+    });
+    const sentBefore = s.sent.length;
+    c.focusCard('m1');
+    c.clearFocus();
+
+    expect(s.sent).toHaveLength(sentBefore);
+    expect(s.actions()).toHaveLength(0);
+    expect(c.getState().focusedMessageId).toBeNull();
+    expect(c.getState().focusNotice).toBeNull();
+    expect(c.getState().micState).toBe('mic_off');
+    expect(c.getState().playbackActive).toBe(false);
+  });
+
+  it('focuses only on a gesture when recall_focus_v1 is echoed and resets on focus_unavailable', async () => {
+    const c = harness();
+    const s = await connect(c, ['recall_focus_v1']);
+    expect(c.getState().recallFocusGranted).toBe(true);
     s.receive({
       v: 1,
       type: 'reply.card',
@@ -534,6 +569,44 @@ describe('VoiceController recall behaviour', () => {
     c.clearFocus();
     expect(c.getState().focusNotice).toBeNull();
     expect(s.actions()).toHaveLength(actionsBeforeDismiss);
+  });
+
+  it('clears stale focus state and notice when reconnecting without recall_focus_v1', async () => {
+    const c = harness();
+    const s1 = await connect(c, ['recall_focus_v1']);
+    c.focusCard('m1');
+    expect(c.getState().focusedMessageId).toBe('m1');
+    expect(s1.actions()).toHaveLength(1);
+
+    // Also set a focusNotice via Hub refusal on the first session.
+    s1.receive({
+      v: 1,
+      type: 'session.error',
+      code: 'focus_unavailable',
+      message: 'x',
+      recoverable: true,
+    });
+    expect(c.getState().focusNotice).toContain('no longer available');
+
+    // Focus another card so focusedMessageId is active right before drop.
+    c.focusCard('m2');
+    expect(c.getState().focusedMessageId).toBe('m2');
+
+    // Drop and reconnect to a Hub that does not echo recall_focus_v1.
+    s1.close(1006, 'drop');
+    expect(c.getState().recallFocusGranted).toBe(false);
+    expect(c.getState().focusedMessageId).toBeNull();
+
+    const s2 = await connect(c, []);
+    expect(c.getState().recallFocusGranted).toBe(false);
+    expect(c.getState().focusedMessageId).toBeNull();
+    expect(c.getState().focusNotice).toBeNull();
+
+    // Subsequent focus/clearFocus attempts emit nothing.
+    c.focusCard('m2');
+    c.clearFocus();
+    expect(s2.actions()).toHaveLength(0);
+    expect(c.getState().focusedMessageId).toBeNull();
   });
 });
 

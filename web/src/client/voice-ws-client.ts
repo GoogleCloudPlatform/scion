@@ -544,6 +544,11 @@ export class VoiceWSClient {
     return this.grantedCapabilities.includes('memory');
   }
 
+  /** True only when the Hub echoed the recall_focus_v1 capability in session.ready.capabilities. */
+  get recallFocusGranted(): boolean {
+    return this.grantedCapabilities.includes('recall_focus_v1');
+  }
+
   get connectionState(): VoiceConnectionState {
     return this.state;
   }
@@ -593,6 +598,9 @@ export class VoiceWSClient {
         ...(this.playRetryV1 ? { play_retry_v1: true } : {}),
         ...(this.diagV1 ? { diag_v1: true } : {}),
         ...(this.supportRef ? { support_ref: this.supportRef } : {}),
+        ...(this.grantedCapabilities.length > 0
+          ? { capabilities: [...this.grantedCapabilities] }
+          : {}),
       });
     }
     if (this.readyPromise) {
@@ -722,6 +730,7 @@ export class VoiceWSClient {
       this.playRetryV1 = false;
       this.diagV1 = false;
       this.supportRef = null;
+      this.grantedCapabilities = [];
       this.setState('disconnected');
       this.failPendingReady(new Error(info.userMessage));
       this.callbacks.onClose?.(info);
@@ -759,6 +768,7 @@ export class VoiceWSClient {
     this.autoTurns = false;
     this.draft = false;
     this.recall = false;
+    this.grantedCapabilities = [];
     this.setState('disconnected');
     this.failPendingReady(new Error('Voice session closed'));
     try {
@@ -870,7 +880,7 @@ export class VoiceWSClient {
 
   /** Recall subprotocol: deliberate focus on a card (Hub resolves and authorizes the id). */
   sendFocus(messageId: string): boolean {
-    if (!this.isReady()) return false;
+    if (!this.isReady() || !this.recallFocusGranted) return false;
     return this.sendRawControl({
       v: VOICE_PROTOCOL_VERSION,
       type: 'card.action',
@@ -881,7 +891,7 @@ export class VoiceWSClient {
   }
 
   sendClearFocus(): boolean {
-    if (!this.isReady()) return false;
+    if (!this.isReady() || !this.recallFocusGranted) return false;
     return this.sendRawControl({
       v: VOICE_PROTOCOL_VERSION,
       type: 'card.action',

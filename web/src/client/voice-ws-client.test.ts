@@ -1241,4 +1241,83 @@ describe('VoiceWSClient', () => {
     expect(oldWire.action).toBe('selected');
     expect(oldWire).not.toHaveProperty('attempt_id');
   });
+
+  it('gates sendFocus and sendClearFocus on session.ready capabilities echoing recall_focus_v1', async () => {
+    const sockets: FakeWebSocket[] = [];
+    const client = new VoiceWSClient(
+      {},
+      {
+        url: 'ws://localhost:8080/api/v1/voice/ws',
+        wsFactory: (url, protocols) => {
+          const sock = new FakeWebSocket(url, protocols);
+          sockets.push(sock);
+          return sock as unknown as WebSocket;
+        },
+        getCapabilities: () => ['recall_focus_v1'],
+      }
+    );
+
+    // 1. Hub does not echo recall_focus_v1 -> focus/clear_focus blocked.
+    const p1 = client.connect();
+    sockets[0].triggerOpen();
+    expect(JSON.parse(sockets[0].sent[0] as string)).toMatchObject({
+      type: 'session.hello',
+      capabilities: ['recall_focus_v1'],
+    });
+    sockets[0].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_rf_none',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+      })
+    );
+    await p1;
+    sockets[0].sent = [];
+
+    expect(client.recallFocusGranted).toBe(false);
+    expect(client.sendFocus('m1')).toBe(false);
+    expect(client.sendClearFocus()).toBe(false);
+    expect(sockets[0].sent).toHaveLength(0);
+
+    sockets[0].triggerClose(1006, 'drop');
+
+    // 2. Hub echoes recall_focus_v1 -> focus/clear_focus sent normally.
+    const p2 = client.connect();
+    sockets[1].triggerOpen();
+    sockets[1].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_rf_yes',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+        capabilities: ['recall_focus_v1'],
+      })
+    );
+    await p2;
+    sockets[1].sent = [];
+
+    expect(client.recallFocusGranted).toBe(true);
+    expect(client.sendFocus('m1')).toBe(true);
+    expect(client.sendClearFocus()).toBe(true);
+    expect(sockets[1].sent.map((raw) => JSON.parse(raw as string))).toEqual([
+      { v: 1, type: 'card.action', epoch: 1, message_id: 'm1', action: 'focus' },
+      { v: 1, type: 'card.action', epoch: 1, action: 'clear_focus' },
+    ]);
+
+    // Disconnect resets recallFocusGranted.
+    client.close('client_exit');
+    expect(client.recallFocusGranted).toBe(false);
+    expect(client.sendFocus('m1')).toBe(false);
+  });
 });

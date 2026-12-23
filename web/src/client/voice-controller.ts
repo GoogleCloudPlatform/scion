@@ -290,6 +290,8 @@ export interface VoiceControllerState {
   readonly feedItems: readonly VoiceFeedItem[];
   /** True when the recall subprotocol is negotiated on the live connection. */
   readonly recallNegotiated: boolean;
+  /** True when the Hub echoed recall_focus_v1 in session.ready.capabilities on the live connection. */
+  readonly recallFocusGranted: boolean;
   /** Message id the user deliberately focused with "Discuss this" (never set by restore). */
   readonly focusedMessageId: string | null;
   /** Set when the Hub could not resolve the requested focus. */
@@ -591,6 +593,10 @@ export class VoiceController {
           });
           this.error = null;
           this.errorIsTransientPlayback = false;
+          if (!this.recallFocusNegotiated()) {
+            this.focusedMessageId = null;
+            this.focusNotice = null;
+          }
           this.clearOfferNotices();
           this.clearDisconnectedCardPlayStates();
           this.notify();
@@ -626,6 +632,7 @@ export class VoiceController {
               'play_retry_v1',
               'diag_v1',
               'catchup_recap_v1',
+              'recall_focus_v1',
             ];
             if (this.autoTurnsEnabled()) {
               caps.push('auto_turns');
@@ -723,8 +730,9 @@ export class VoiceController {
       catchupRecap: this.catchupRecap,
       feedItems,
       recallNegotiated: this.recallNegotiated(),
-      focusedMessageId: this.focusedMessageId,
-      focusNotice: this.focusNotice,
+      recallFocusGranted: this.recallFocusNegotiated(),
+      focusedMessageId: this.recallFocusNegotiated() ? this.focusedMessageId : null,
+      focusNotice: this.recallFocusNegotiated() ? this.focusNotice : null,
       askUpdates: this.askUpdates,
       cardPlayStates: this.cardPlayStates,
       cardPlayAnnouncement: this.cardPlayAnnouncement,
@@ -777,12 +785,16 @@ export class VoiceController {
     );
   }
 
+  private recallFocusNegotiated(): boolean {
+    return this.connectionState === 'connected' && this.wsClient.recallFocusGranted;
+  }
+
   /**
    * Deliberate focus on a card ("Discuss this"). Silent: no playback, no ack.
    * Restoring, hydrating or receiving a card never calls this.
    */
   focusCard(messageId: string): void {
-    if (!this.recallNegotiated()) return;
+    if (!this.recallFocusNegotiated()) return;
     if (!this.wsClient.sendFocus(messageId)) return;
     this.focusedMessageId = messageId;
     this.focusNotice = null;
@@ -791,7 +803,7 @@ export class VoiceController {
 
   clearFocus(): void {
     this.focusNotice = null;
-    if (this.focusedMessageId !== null && this.recallNegotiated()) {
+    if (this.focusedMessageId !== null && this.recallFocusNegotiated()) {
       this.wsClient.sendClearFocus();
     }
     this.focusedMessageId = null;

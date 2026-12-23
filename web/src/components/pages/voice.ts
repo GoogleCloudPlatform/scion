@@ -159,6 +159,7 @@ export class ScionPageVoice extends LitElement {
     catchupRecap: null,
     feedItems: [],
     recallNegotiated: false,
+    recallFocusGranted: false,
     focusedMessageId: null,
     focusNotice: null,
     askUpdates: {},
@@ -2329,7 +2330,7 @@ export class ScionPageVoice extends LitElement {
               </div>
             `
           : nothing}
-        ${showLiveActions || safeLink || this.voiceState.recallNegotiated
+        ${showLiveActions || safeLink || this.voiceState.recallFocusGranted
           ? html`
               <div class="card-actions">
                 ${showLiveActions
@@ -2374,7 +2375,7 @@ export class ScionPageVoice extends LitElement {
   }
 
   private renderDiscussButton(messageId: string): TemplateResult | typeof nothing {
-    if (!this.voiceState.recallNegotiated) return nothing;
+    if (!this.voiceState.recallFocusGranted) return nothing;
     const focused = this.voiceState.focusedMessageId === messageId;
     return html`
       <button
@@ -3230,7 +3231,8 @@ export class ScionPageVoice extends LitElement {
                 </div>
               `
             : nothing}
-        ${this.voiceState.focusedMessageId || this.voiceState.focusNotice
+        ${this.voiceState.recallFocusGranted &&
+        (this.voiceState.focusedMessageId || this.voiceState.focusNotice)
           ? html`<div class="focus-bar" data-focus-bar>
               ${this.voiceState.focusedMessageId
                 ? html`<span>${this.focusLabel()}</span>

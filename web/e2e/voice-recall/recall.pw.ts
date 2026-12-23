@@ -445,7 +445,10 @@ test.describe('voice recall', () => {
         createdAt: '2026-12-22T22:10:00Z',
       },
     ];
-    const hub = await installMockHub(page, { completedReplies: completed });
+    const hub = await installMockHub(page, {
+      capabilities: ['recall_focus_v1'],
+      completedReplies: completed,
+    });
     await openVoice(page, hub);
     sendAnswer(hub);
     await expect(block(page)).toBeVisible();
@@ -473,6 +476,7 @@ test.describe('voice recall', () => {
     page,
   }) => {
     const hub = await installMockHub(page, {
+      capabilities: ['recall_focus_v1'],
       completedReplies: [
         {
           messageId: 'msg_hist_1',
@@ -536,6 +540,91 @@ test.describe('voice recall', () => {
     await expect(page.locator('[data-ask-update]')).toBeDisabled();
     await page.locator('[data-ask-update]').click({ force: true });
     expect(hub.actions('ask_update')).toHaveLength(0);
+  });
+
+  test('without recall_focus_v1 capability: focus control is hidden and activation sends no traffic', async ({
+    page,
+  }) => {
+    const hub = await installMockHub(page, {
+      completedReplies: [
+        {
+          messageId: 'msg_hist_1',
+          senderAgentSlug: 'designer',
+          projectSlug: 'alpha',
+          body: 'Report will be ready by three.',
+          state: 'acknowledged',
+          ackReason: 'completed',
+          createdAt: '2026-12-22T22:10:00Z',
+        },
+      ],
+    });
+    await openVoice(page, hub);
+    await expect(page.locator('[data-reply-card="msg_hist_1"]')).toBeVisible();
+    await expect(page.locator('[data-discuss]')).toHaveCount(0);
+    await expect(page.locator('[data-in-focus]')).toHaveCount(0);
+    await expect(page.locator('[data-focus-bar]')).toHaveCount(0);
+
+    const before = hub.received.length;
+    await page.evaluate(
+      "import('/src/client/voice-controller.ts').then((m) => { const c = m.getVoiceController(); c.focusCard('msg_hist_1'); c.clearFocus(); })"
+    );
+    await expect(page.locator('[data-in-focus]')).toHaveCount(0);
+    await expect(page.locator('[data-focus-bar]')).toHaveCount(0);
+    expect(hub.received.slice(before)).toEqual([]);
+    expect(hub.actions('focus')).toHaveLength(0);
+    expect(hub.actions('clear_focus')).toHaveLength(0);
+    expect(
+      hub.received.filter(
+        (m) =>
+          m.type === 'playback.ack' ||
+          m.type === 'input.start' ||
+          m.type === 'draft.action' ||
+          m.action === 'selected' ||
+          m.action === 'ask_update'
+      )
+    ).toHaveLength(0);
+  });
+
+  test('reconnect without recall_focus_v1 clears stale focus state and hides focus controls', async ({
+    page,
+  }) => {
+    const hub = await installMockHub(page, {
+      capabilities: ['recall_focus_v1'],
+      completedReplies: [
+        {
+          messageId: 'msg_hist_1',
+          senderAgentSlug: 'designer',
+          projectSlug: 'alpha',
+          body: 'Report will be ready by three.',
+          state: 'acknowledged',
+          ackReason: 'completed',
+          createdAt: '2026-12-22T22:10:00Z',
+        },
+      ],
+    });
+    await openVoice(page, hub);
+    const discuss = page.getByRole('button', { name: 'Discuss this' });
+    await discuss.click();
+    await expect.poll(() => hub.actions('focus').length).toBe(1);
+    await expect(page.locator('[data-in-focus]')).toHaveText('In focus');
+    await expect(page.locator('[data-focus-bar]')).toContainText('Discussing: designer · alpha');
+
+    hub.setCapabilities([]);
+    hub.drop();
+    await connectVoice(page, hub);
+
+    await expect(page.locator('[data-discuss]')).toHaveCount(0);
+    await expect(page.locator('[data-in-focus]')).toHaveCount(0);
+    await expect(page.locator('[data-focus-bar]')).toHaveCount(0);
+
+    const focusBefore = hub.actions('focus').length;
+    const clearBefore = hub.actions('clear_focus').length;
+    await page.evaluate(
+      "import('/src/client/voice-controller.ts').then((m) => { const c = m.getVoiceController(); c.focusCard('msg_hist_1'); c.clearFocus(); })"
+    );
+    await expect(page.locator('[data-in-focus]')).toHaveCount(0);
+    expect(hub.actions('focus')).toHaveLength(focusBefore);
+    expect(hub.actions('clear_focus')).toHaveLength(clearBefore);
   });
 
   test('microphone is never started by the new controls', async ({ page }) => {

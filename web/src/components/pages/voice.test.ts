@@ -1440,6 +1440,7 @@ describe('<scion-page-voice>', () => {
       remainderNotices: {},
       catchupRecap: null,
       recallNegotiated: true,
+      recallFocusGranted: false,
       focusedMessageId: null,
       focusNotice: null,
       askUpdates: {},
@@ -2073,5 +2074,75 @@ describe('<scion-page-voice>', () => {
       );
       expect(audio.streams).toHaveLength(0);
     });
+  });
+
+  it('hides Discuss this and In focus when recall_focus_v1 is not echoed and shows them when echoed', async () => {
+    const { el, sockets } = await mountPage();
+    const connectPromise = el.controller!.connect();
+    await vi.waitFor(() => expect(sockets.length).toBeGreaterThan(0));
+    sockets[0].onopen?.(new Event('open'));
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_no_focus_cap',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+      })
+    );
+    await connectPromise;
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'msg_focus_1',
+        sender: 'designer',
+        project: 'alpha',
+        summary: 'Ready by three.',
+        arrival_seq: 1,
+        playback_state: 'pending',
+      })
+    );
+
+    const root = el.shadowRoot!;
+    await vi.waitFor(() =>
+      expect(root.querySelector('[data-reply-card="msg_focus_1"]')).not.toBeNull()
+    );
+    expect(root.querySelector('[data-discuss="msg_focus_1"]')).toBeNull();
+    expect(root.querySelector('[data-in-focus]')).toBeNull();
+    expect(root.querySelector('[data-focus-bar]')).toBeNull();
+
+    // Reconnect with recall_focus_v1 echoed -> Discuss this appears and toggles In focus.
+    sockets[0].close(1006, 'drop');
+    const connectPromise2 = el.controller!.connect();
+    await vi.waitFor(() => expect(sockets.length).toBe(2));
+    sockets[1].onopen?.(new Event('open'));
+    sockets[1].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_with_focus_cap',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+        capabilities: ['recall_focus_v1'],
+      })
+    );
+    await connectPromise2;
+
+    await vi.waitFor(() =>
+      expect(root.querySelector('[data-discuss="msg_focus_1"]')).not.toBeNull()
+    );
+    root.querySelector<HTMLButtonElement>('[data-discuss="msg_focus_1"]')!.click();
+    await vi.waitFor(() => expect(root.querySelector('[data-in-focus]')).not.toBeNull());
+    expect(root.querySelector('[data-focus-bar]')).not.toBeNull();
   });
 });
