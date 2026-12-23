@@ -1976,14 +1976,14 @@ func (s *Session) consumeCueAckLocked(ack PlaybackAckMessage) bool {
 // emitCueFramesLocked emits a cue as its own stream: every frame is sent at
 // once (a cue is short and bounded, so no credit pacing is needed) followed by
 // playback.end(generated). A multi-frame cue replaces any multi-frame cue still
-// playing, so repeated cues never stack.
+// playing (whatever the newer cue's length), so cues never stack.
 func (s *Session) emitCueFramesLocked(refID string, frames [][]byte) error {
 	if len(frames) == 0 {
 		return errors.New("cue has no frames")
 	}
-	if len(frames) > 1 {
-		s.cancelPendingCuesLocked("superseded by a newer cue")
-	}
+	// Cancel before this stream's playback.start: the client ignores a cancel
+	// for an older generation once a newer stream has started.
+	s.cancelPendingCuesLocked("superseded by a newer cue")
 	last := len(frames) - 1
 	s.generation++
 	s.nextStreamID++
@@ -2099,7 +2099,7 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 		}
 		if cueRefID != "" {
 			// Unavailable delayed speech: a soft local blown-bottle cue
-			// replaces the provider cue. Needs no provider call.
+			// replaces the provider cue (already synthesized above and discarded).
 			if bottle := speechUnavailableCueFrames(s.audioFormat); len(bottle) > 0 {
 				_ = s.emitCueFramesLocked(cueRefID, bottle)
 			}

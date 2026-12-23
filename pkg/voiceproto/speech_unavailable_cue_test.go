@@ -363,4 +363,49 @@ func TestSpeechUnavailableCueInterruptionAndNoStacking(t *testing.T) {
 			t.Fatalf("cancel idx %d must precede reply start idx %d", cancelIdx, replyIdx)
 		}
 	})
+	// A newer single-frame cue (arrival cue or return catch-up cue) must cancel
+	// the bottle before its own playback.start, or the client ignores the cancel.
+	assertCancelPrecedesLaterStarts := func(t *testing.T, sess *Session) {
+		t.Helper()
+		bottle := cueStreams(sess)[0]
+		cancelIdx := -1
+		for i, m := range sess.OutboundMessages() {
+			switch v := m.(type) {
+			case PlaybackEndMessage:
+				if v.Reason == PlaybackEndCancelled && v.PlaybackID == bottle.start.PlaybackID {
+					cancelIdx = i
+				}
+			case PlaybackStartMessage:
+				if v.PlaybackID != bottle.start.PlaybackID && cancelIdx < 0 {
+					t.Fatalf("playback.start %s (gen %d) precedes the bottle's cancel", v.PlaybackID, v.Generation)
+				}
+			}
+		}
+		if cancelIdx < 0 {
+			t.Fatal("bottle was never cancelled")
+		}
+	}
+
+	t.Run("newer_arrival_cue_cancels_cue_first", func(t *testing.T) {
+		sess, prov, _, _ := newConnectedSimSession(t, newFakeClock())
+		failDelayedSpeech(t, sess, prov, "msg_fail_1")
+		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+			MessageID: "msg_ok", Sender: "build-red", Project: "red", Summary: "Build green.", FrameCount: 8,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		assertCancelPrecedesLaterStarts(t, sess)
+	})
+
+	t.Run("newer_return_catchup_cue_cancels_cue_first", func(t *testing.T) {
+		sess, prov, _, _ := newConnectedSimSession(t, newFakeClock())
+		failDelayedSpeech(t, sess, prov, "msg_fail_1")
+		sess.mu.Lock()
+		err := sess.emitCueLocked(context.Background(), "return_catchup_cue")
+		sess.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertCancelPrecedesLaterStarts(t, sess)
+	})
 }
