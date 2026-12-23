@@ -37,6 +37,7 @@ import (
 	hubdelegate "github.com/GoogleCloudPlatform/scion/pkg/hub/delegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
 
 type spyDelegateDispatcher struct {
@@ -868,4 +869,102 @@ func TestDelegate_ReplyCorrelationParentAuthzAndOldCLICompat(t *testing.T) {
 	require.NoError(t, json.Unmarshal(revokedInterRec.Body.Bytes(), &revokedInterResp))
 	assert.Empty(t, revokedInterResp.Dispatches)
 	assert.Empty(t, revokedInterResp.CompletedReplies)
+}
+
+func TestDelegateRecallProjects_MatchesHTTPListProjects(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+
+	spyDisp := &spyDelegateDispatcher{}
+	srv.dispatcher = spyDisp
+	srv.SetExperimentOverride(experiments.VoiceMode, true)
+	srv.SetExperimentOverride(experiments.VoiceRecall, true)
+
+	alice := &store.User{ID: uuid.NewString(), Email: "proj-alice@example.com", DisplayName: "Alice", Role: "member", Status: store.UserStatusActive}
+	bob := &store.User{ID: uuid.NewString(), Email: "proj-bob@example.com", DisplayName: "Bob", Role: "member", Status: store.UserStatusActive}
+	carol := &store.User{ID: uuid.NewString(), Email: "proj-carol@example.com", DisplayName: "Carol", Role: "member", Status: store.UserStatusActive}
+	require.NoError(t, s.CreateUser(ctx, alice))
+	require.NoError(t, s.CreateUser(ctx, bob))
+	require.NoError(t, s.CreateUser(ctx, carol))
+	bindPricingTestSystemRole(t, s, alice.ID, store.SystemRoleHubMember)
+	bindPricingTestSystemRole(t, s, bob.ID, store.SystemRoleHubMember)
+	bindPricingTestSystemRole(t, s, carol.ID, store.SystemRoleHubMember)
+
+	// Alice sees 5 non-template projects: 3 with agents and 2 with ZERO agents.
+	for i, name := range []string{"Alpha", "Beta", "Gamma", "Zero Agent One", "Zero Agent Two"} {
+		slug := "alice-proj-" + string(rune('a'+i))
+		p := &store.Project{ID: uuid.NewString(), Name: name, Slug: slug}
+		require.NoError(t, s.CreateProject(ctx, p))
+		bindProjectRoleForDelegateTest(t, s, alice.ID, p.ID, store.ProjectRoleMember)
+		if i < 3 {
+			require.NoError(t, s.CreateAgent(ctx, &store.Agent{
+				ID:          uuid.NewString(),
+				Slug:        "worker-" + string(rune('a'+i)),
+				Name:        "Worker " + name,
+				ProjectID:   p.ID,
+				MessageMode: store.MessageModeDirect,
+			}))
+		}
+	}
+
+	// Template project authorized to Alice must be excluded just like GET /api/v1/projects.
+	tmpl := &store.Project{
+		ID:     uuid.NewString(),
+		Name:   "Alice Template",
+		Slug:   "alice-template",
+		Labels: map[string]string{store.LabelTemplate: "true"},
+	}
+	require.NoError(t, s.CreateProject(ctx, tmpl))
+	bindProjectRoleForDelegateTest(t, s, alice.ID, tmpl.ID, store.ProjectRoleMember)
+
+	// Bob's 2 projects are unauthorized to Alice.
+	for i, name := range []string{"Bob Private One", "Bob Private Two"} {
+		p := &store.Project{ID: uuid.NewString(), Name: name, Slug: "bob-priv-" + string(rune('a'+i))}
+		require.NoError(t, s.CreateProject(ctx, p))
+		bindProjectRoleForDelegateTest(t, s, bob.ID, p.ID, store.ProjectRoleMember)
+	}
+
+	// Verify HTTP GET /api/v1/projects returns TotalCount == 5 for Alice.
+	httpRec := doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/projects", alice, nil)
+	require.Equal(t, http.StatusOK, httpRec.Code)
+	var httpResp ListProjectsResponse
+	require.NoError(t, json.Unmarshal(httpRec.Body.Bytes(), &httpResp))
+	require.Equal(t, 5, httpResp.TotalCount)
+
+	// Verify live delegate ReadRecall(KindProjects) matches HTTP TotalCount == 5.
+	aliceIdent := NewAuthenticatedUser(alice.ID, alice.Email, alice.DisplayName, alice.Role, string(ClientTypeWeb))
+	facts, err := srv.delegateArea().ReadRecall(ctx, aliceIdent, recall.Query{
+		Requests: []recall.FactRequest{{Kind: recall.KindProjects, Limit: recall.MaxProjectNames}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, recall.StatusOK, facts.Status)
+	require.NotNil(t, facts.Projects)
+	assert.Equal(t, httpResp.TotalCount, facts.Projects.TotalCount)
+	assert.Len(t, facts.Projects.Names, 5)
+	assert.Contains(t, facts.Projects.Names, "Zero Agent One")
+	assert.Contains(t, facts.Projects.Names, "Zero Agent Two")
+	assert.NotContains(t, facts.Projects.Names, "Bob Private One")
+	assert.NotContains(t, facts.Projects.Names, "Bob Private Two")
+	assert.NotContains(t, facts.Projects.Names, "Alice Template")
+	assert.Empty(t, facts.Facts)
+	assert.Zero(t, spyDisp.count(), "project summary read must never dispatch")
+
+	// Carol has 0 authorized projects (and no personal delegate row): both HTTP and ReadRecall return verified 0.
+	carolHTTPRec := doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/projects", carol, nil)
+	require.Equal(t, http.StatusOK, carolHTTPRec.Code)
+	var carolHTTPResp ListProjectsResponse
+	require.NoError(t, json.Unmarshal(carolHTTPRec.Body.Bytes(), &carolHTTPResp))
+	require.Equal(t, 0, carolHTTPResp.TotalCount)
+
+	carolIdent := NewAuthenticatedUser(carol.ID, carol.Email, carol.DisplayName, carol.Role, string(ClientTypeWeb))
+	carolFacts, err := srv.delegateArea().ReadRecall(ctx, carolIdent, recall.Query{
+		Requests: []recall.FactRequest{{Kind: recall.KindProjects, Limit: recall.MaxProjectNames}},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, recall.StatusOK, carolFacts.Status)
+	require.NotNil(t, carolFacts.Projects)
+	assert.Equal(t, 0, carolFacts.Projects.TotalCount)
+	assert.Empty(t, carolFacts.Projects.Names)
+	assert.False(t, carolFacts.Projects.Truncated)
+	assert.Zero(t, spyDisp.count())
 }
