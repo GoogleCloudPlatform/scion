@@ -1485,14 +1485,26 @@ func TestVoiceContinuityHTTP_AuthorizationAndIsolation(t *testing.T) {
 		assert.Equal(t, http.StatusForbidden, rr.Code, "identity %T must be 403", ident)
 	}
 
+	doUserReq := func(user *store.User, req *http.Request) *httptest.ResponseRecorder {
+		t.Helper()
+		token, _, _, err := srv.userTokenService.GenerateTokenPair(
+			user.ID, user.Email, user.DisplayName, user.Role, ClientTypeWeb,
+		)
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, req)
+		return rr
+	}
+
 	// 5. Query parameters rejected with 400.
 	qReq := httptest.NewRequest(http.MethodGet, continuityPath+"?user_id="+admin.ID, nil)
-	assert.Equal(t, http.StatusBadRequest, doRequestAsUserRaw(t, srv, member, qReq).Code)
+	assert.Equal(t, http.StatusBadRequest, doUserReq(member, qReq).Code)
 
 	// 6. Cross-origin rejected with 403.
 	xOriginReq := httptest.NewRequest(http.MethodGet, "http://hub.example"+continuityPath, nil)
 	xOriginReq.Header.Set("Origin", "https://evil.example")
-	assert.Equal(t, http.StatusForbidden, doRequestAsUserRaw(t, srv, member, xOriginReq).Code)
+	assert.Equal(t, http.StatusForbidden, doUserReq(member, xOriginReq).Code)
 
 	// 7. Seed continuity state for admin; verify admin sees it and member cannot probe it.
 	contStore := voiceContinuityStoreFromServer(srv)
@@ -1506,7 +1518,7 @@ func TestVoiceContinuityHTTP_AuthorizationAndIsolation(t *testing.T) {
 	adminReq := httptest.NewRequest(http.MethodGet, continuityPath, nil)
 	adminReq.Header.Set(hubvoice.HeaderVoiceContinuation, adminCont.Continuation.ContinuationToken)
 	adminReq.Header.Set(hubvoice.HeaderVoiceDeviceID, "vd_admin")
-	adminRec := doRequestAsUserRaw(t, srv, admin, adminReq)
+	adminRec := doUserReq(admin, adminReq)
 	require.Equal(t, http.StatusOK, adminRec.Code, adminRec.Body.String())
 	var adminResp hubvoice.ContinuityStatusResponse
 	require.NoError(t, json.Unmarshal(adminRec.Body.Bytes(), &adminResp))
@@ -1519,7 +1531,7 @@ func TestVoiceContinuityHTTP_AuthorizationAndIsolation(t *testing.T) {
 	memberReq := httptest.NewRequest(http.MethodGet, continuityPath, nil)
 	memberReq.Header.Set(hubvoice.HeaderVoiceContinuation, adminCont.Continuation.ContinuationToken)
 	memberReq.Header.Set(hubvoice.HeaderVoiceDeviceID, "vd_member")
-	memberRec := doRequestAsUserRaw(t, srv, member, memberReq)
+	memberRec := doUserReq(member, memberReq)
 	require.Equal(t, http.StatusOK, memberRec.Code, memberRec.Body.String())
 	var memberResp hubvoice.ContinuityStatusResponse
 	require.NoError(t, json.Unmarshal(memberRec.Body.Bytes(), &memberResp))
@@ -1531,7 +1543,7 @@ func TestVoiceContinuityHTTP_AuthorizationAndIsolation(t *testing.T) {
 
 	// 8. ClearOwnerVoiceContinuity clears admin's continuation and expires lease while preserving generation.
 	clearOwnerVoiceContinuity(ctx, srv, admin.ID)
-	adminAfter := doRequestAsUserRaw(t, srv, admin, adminReq)
+	adminAfter := doUserReq(admin, adminReq)
 	require.Equal(t, http.StatusOK, adminAfter.Code)
 	var adminAfterResp hubvoice.ContinuityStatusResponse
 	require.NoError(t, json.Unmarshal(adminAfter.Body.Bytes(), &adminAfterResp))
