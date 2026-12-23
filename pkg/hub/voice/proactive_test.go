@@ -46,11 +46,11 @@ func TestParseProactiveRecipient(t *testing.T) {
 }
 
 func TestSanitizeProactiveSummary(t *testing.T) {
-	got, err := SanitizeProactiveSummary("  Build failed\non\ttest\uE000\x07  ")
+	got, err := SanitizeProactiveSummary("  Build failed\non\ttest\uE000\x07\u202E\u2066\u2069\u200B  ")
 	require.NoError(t, err)
 	require.Equal(t, "Build failed on test", got)
 
-	_, err = SanitizeProactiveSummary("   \x00\uE001  ")
+	_, err = SanitizeProactiveSummary("   \x00\uE001\u202E\u200B  ")
 	require.ErrorIs(t, err, ErrProactiveInvalidInput)
 
 	_, err = SanitizeProactiveSummary(strings.Repeat("a", 181))
@@ -59,6 +59,28 @@ func TestSanitizeProactiveSummary(t *testing.T) {
 	exact, err := SanitizeProactiveSummary(strings.Repeat("a", 180))
 	require.NoError(t, err)
 	require.Len(t, exact, 180)
+}
+
+func TestValidateProactiveInput_RejectsDecisionIDOnNonDecisionAndStripsTopicFormatChars(t *testing.T) {
+	for _, kind := range []string{store.VoiceProactiveCategoryBlocker, store.VoiceProactiveCategoryCompletion} {
+		_, err := ValidateProactiveInput(&ProactiveUpdateInput{
+			Kind:       kind,
+			State:      store.VoiceProactiveTopicOpen,
+			Summary:    "Done",
+			DecisionID: uuid.NewString(),
+		})
+		require.ErrorIs(t, err, ErrProactiveInvalidInput, "kind=%s must reject decision_id", kind)
+	}
+
+	cleaned, err := ValidateProactiveInput(&ProactiveUpdateInput{
+		Kind:    store.VoiceProactiveCategoryBlocker,
+		Topic:   "rel\u202Eease-\u2066block\u200Ber",
+		State:   store.VoiceProactiveTopicOpen,
+		Summary: "Blocked\u202E on tests",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "release-blocker", cleaned.Topic)
+	require.Equal(t, "Blocked on tests", cleaned.Summary)
 }
 
 func TestEvaluatePreferencesEligibility(t *testing.T) {

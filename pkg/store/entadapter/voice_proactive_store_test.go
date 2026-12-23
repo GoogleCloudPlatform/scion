@@ -301,3 +301,75 @@ func TestVoiceProactiveStore_ConcurrentCursorSeqAllocation(t *testing.T) {
 	_, err = vp.SavePreferences(ctx, prefs, 0)
 	require.ErrorIs(t, err, store.ErrRevisionConflict)
 }
+
+func TestVoiceProactiveStore_StandaloneRetryWindowAndSeenBounds(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := entadapter.NewCompositeStore(client)
+	vp := cs.VoiceProactive()
+
+	ownerID := uuid.NewString()
+	projID := uuid.NewString()
+	agentID := uuid.NewString()
+	convID := uuid.NewString()
+
+	// Fresh pending unseen standalone update matches immediate retry.
+	msg1ID := uuid.NewString()
+	fresh, err := vp.CreateUpdate(ctx, &store.VoiceProactiveUpdate{
+		OwnerUserID:          ownerID,
+		SourceKey:            "message:" + msg1ID,
+		SourceMessageID:      msg1ID,
+		SourceConversationID: convID,
+		ProjectID:            projID,
+		SenderAgentID:        agentID,
+		SenderAgentSlug:      "build",
+		ProjectSlug:          "atlas",
+		Category:             store.VoiceProactiveCategoryCompletion,
+		TopicRevision:        1,
+		TopicState:           store.VoiceProactiveTopicOpen,
+		Summary:              "Build green.",
+		DeliveryStatus:       store.VoiceProactiveStatusPending,
+		AttemptState:         store.VoiceProactiveAttemptNone,
+	})
+	require.NoError(t, err)
+
+	dup, err := vp.FindDuplicateUpdate(ctx, ownerID, projID, agentID, store.VoiceProactiveCategoryCompletion, "", "", nil, store.VoiceProactiveTopicOpen, "Build green.")
+	require.NoError(t, err)
+	require.NotNil(t, dup)
+	require.Equal(t, fresh.ID, dup.ID)
+
+	// Once seen_at is set, standalone no-key retry no longer deduplicates.
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	fresh.SeenAt = &now
+	_, err = vp.UpdateItemCAS(ctx, fresh, fresh.Revision)
+	require.NoError(t, err)
+
+	dupAfterSeen, err := vp.FindDuplicateUpdate(ctx, ownerID, projID, agentID, store.VoiceProactiveCategoryCompletion, "", "", nil, store.VoiceProactiveTopicOpen, "Build green.")
+	require.NoError(t, err)
+	require.Nil(t, dupAfterSeen)
+
+	// A pending unseen row older than 2 minutes does not match standalone no-key retry.
+	msg2ID := uuid.NewString()
+	_, err = vp.CreateUpdate(ctx, &store.VoiceProactiveUpdate{
+		OwnerUserID:          ownerID,
+		SourceKey:            "message:" + msg2ID,
+		SourceMessageID:      msg2ID,
+		SourceConversationID: convID,
+		ProjectID:            projID,
+		SenderAgentID:        agentID,
+		SenderAgentSlug:      "build",
+		ProjectSlug:          "atlas",
+		Category:             store.VoiceProactiveCategoryCompletion,
+		TopicRevision:        1,
+		TopicState:           store.VoiceProactiveTopicOpen,
+		Summary:              "Old build green.",
+		DeliveryStatus:       store.VoiceProactiveStatusPending,
+		AttemptState:         store.VoiceProactiveAttemptNone,
+		CreatedAt:            now.Add(-5 * time.Minute),
+	})
+	require.NoError(t, err)
+
+	dupOld, err := vp.FindDuplicateUpdate(ctx, ownerID, projID, agentID, store.VoiceProactiveCategoryCompletion, "", "", nil, store.VoiceProactiveTopicOpen, "Old build green.")
+	require.NoError(t, err)
+	require.Nil(t, dupOld)
+}

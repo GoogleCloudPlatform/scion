@@ -879,6 +879,152 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 		})
 		require.Equal(t, http.StatusConflict, actRec.Code, "action=%s on spoken closed topic must 409", disallowed)
 	}
+
+	// 16. Reject decision_id on non-decision kinds (nonexistent UUID and
+	// foreign-project pending decision_id) with 400 and 0 writes.
+	foreignProj := &store.Project{ID: uuid.NewString(), Name: "Foreign", Slug: "foreign"}
+	require.NoError(t, s.CreateProject(ctx, foreignProj))
+	foreignAgent := &store.Agent{
+		ID:          uuid.NewString(),
+		Slug:        "foreign-build",
+		Name:        "Foreign Build",
+		ProjectID:   foreignProj.ID,
+		OwnerID:     alice.ID,
+		MessageMode: store.MessageModeProject,
+	}
+	require.NoError(t, s.CreateAgent(ctx, foreignAgent))
+	foreignDecRes, err := s.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
+		Message: &store.Message{
+			ID:          uuid.NewString(),
+			ProjectID:   foreignProj.ID,
+			Sender:      "agent:" + foreignAgent.Slug,
+			SenderID:    foreignAgent.ID,
+			Recipient:   "user:" + alice.Email,
+			RecipientID: alice.ID,
+			Msg:         "Foreign decision",
+			Type:        messages.TypeDecisionPrompt,
+			AgentID:     foreignAgent.ID,
+		},
+		Intro:          "Foreign decision",
+		AskerAgentID:   foreignAgent.ID,
+		AskerAgentName: foreignAgent.Name,
+		Decisions: []messages.Decision{{
+			Key:      "foreign-dec",
+			Question: "Foreign question?",
+			Choices: []messages.Choice{
+				{ID: "a", Label: "A"},
+				{ID: "b", Label: "B"},
+			},
+		}},
+	})
+	require.NoError(t, err)
+	foreignDecID := foreignDecRes.Decisions[0].RowID
+
+	decGuardBeforeUpdates, err := cs.VoiceProactive().ListUpdates(ctx, alice.ID, store.VoiceProactiveUpdateListOptions{Cursor: 0, Limit: 200, IncludeArchived: true})
+	require.NoError(t, err)
+	decGuardBeforeMsgs, err := s.ListMessages(ctx, store.MessageFilter{ProjectID: proj.ID}, store.ListOptions{Limit: 200})
+	require.NoError(t, err)
+
+	for _, kind := range []string{"completion", "blocker"} {
+		for _, decID := range []string{uuid.NewString(), foreignDecID} {
+			rec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+buildAgent.ID+"/outbound-message", agentTok, OutboundMessageRequest{
+				Recipient: "voice-delegate:" + alice.ID,
+				Msg:       "Non-decision with decision_id",
+				Update: &hubvoice.ProactiveUpdateInput{
+					Kind:       kind,
+					State:      "open",
+					Summary:    "Non-decision with decision_id",
+					DecisionID: decID,
+				},
+			})
+			require.Equal(t, http.StatusBadRequest, rec.Code, "kind=%s decID=%s must 400", kind, decID)
+		}
+	}
+
+	// 17. Reject conflicting addressing fields combined with voice-delegate:.
+	for _, tc := range []struct {
+		name string
+		req  OutboundMessageRequest
+	}{
+		{
+			name: "with_recipient_id",
+			req: OutboundMessageRequest{
+				Recipient:   "voice-delegate:" + alice.ID,
+				RecipientID: alice.ID,
+				Msg:         "Conflict",
+				Update:      &hubvoice.ProactiveUpdateInput{Kind: "blocker", State: "open", Summary: "Conflict"},
+			},
+		},
+		{
+			name: "with_conversation_id",
+			req: OutboundMessageRequest{
+				Recipient:      "voice-delegate:" + alice.ID,
+				ConversationID: uuid.NewString(),
+				Msg:            "Conflict",
+				Update:         &hubvoice.ProactiveUpdateInput{Kind: "blocker", State: "open", Summary: "Conflict"},
+			},
+		},
+		{
+			name: "with_conversation_ref",
+			req: OutboundMessageRequest{
+				Recipient:       "voice-delegate:" + alice.ID,
+				ConversationRef: "conv:" + uuid.NewString(),
+				Msg:             "Conflict",
+				Update:          &hubvoice.ProactiveUpdateInput{Kind: "blocker", State: "open", Summary: "Conflict"},
+			},
+		},
+	} {
+		rec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+buildAgent.ID+"/outbound-message", agentTok, tc.req)
+		require.Equal(t, http.StatusBadRequest, rec.Code, "address conflict case=%s must 400", tc.name)
+	}
+
+	decGuardAfterUpdates, err := cs.VoiceProactive().ListUpdates(ctx, alice.ID, store.VoiceProactiveUpdateListOptions{Cursor: 0, Limit: 200, IncludeArchived: true})
+	require.NoError(t, err)
+	decGuardAfterMsgs, err := s.ListMessages(ctx, store.MessageFilter{ProjectID: proj.ID}, store.ListOptions{Limit: 200})
+	require.NoError(t, err)
+	require.Equal(t, len(decGuardBeforeUpdates), len(decGuardAfterUpdates), "rejected decision_id/address-conflict sends must write 0 updates")
+	require.Equal(t, len(decGuardBeforeMsgs.Items), len(decGuardAfterMsgs.Items), "rejected decision_id/address-conflict sends must write 0 messages")
+
+	// 18. Standalone no-key retry deduplicates immediately, and after mark_seen
+	// a second identical standalone summary creates a second message and update row.
+	standaloneReq := OutboundMessageRequest{
+		Recipient: "voice-delegate:" + alice.ID,
+		Msg:       "Nightly build green.",
+		Update: &hubvoice.ProactiveUpdateInput{
+			Kind:    "completion",
+			State:   "open",
+			Summary: "Nightly build green.",
+		},
+	}
+	st1Rec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+buildAgent.ID+"/outbound-message", agentTok, standaloneReq)
+	require.Equal(t, http.StatusOK, st1Rec.Code, st1Rec.Body.String())
+	var st1Body map[string]any
+	require.NoError(t, json.Unmarshal(st1Rec.Body.Bytes(), &st1Body))
+	st1MsgID := st1Body["message_id"].(string)
+	st1UpdateID := st1Body["update_outcome"].(map[string]any)["update_id"].(string)
+
+	// Immediate repeat deduplicates.
+	st2Rec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+buildAgent.ID+"/outbound-message", agentTok, standaloneReq)
+	require.Equal(t, http.StatusOK, st2Rec.Code, st2Rec.Body.String())
+	var st2Body map[string]any
+	require.NoError(t, json.Unmarshal(st2Rec.Body.Bytes(), &st2Body))
+	require.Equal(t, st1MsgID, st2Body["message_id"])
+	require.Equal(t, "duplicate", st2Body["update_outcome"].(map[string]any)["status"])
+
+	// Mark the first row seen, then send the identical standalone summary again -> fresh message & update.
+	markSeenRec := doDelegateUserRequest(t, srv, http.MethodPost, "/api/v1/voice/updates/"+st1UpdateID+"/action", alice, map[string]any{
+		"action":            "mark_seen",
+		"expected_revision": 1,
+	})
+	require.Equal(t, http.StatusOK, markSeenRec.Code, markSeenRec.Body.String())
+
+	st3Rec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+buildAgent.ID+"/outbound-message", agentTok, standaloneReq)
+	require.Equal(t, http.StatusOK, st3Rec.Code, st3Rec.Body.String())
+	var st3Body map[string]any
+	require.NoError(t, json.Unmarshal(st3Rec.Body.Bytes(), &st3Body))
+	require.NotEqual(t, st1MsgID, st3Body["message_id"])
+	require.Equal(t, "recorded", st3Body["update_outcome"].(map[string]any)["status"])
+	require.NotEqual(t, st1UpdateID, st3Body["update_outcome"].(map[string]any)["update_id"])
 }
 
 type toctouRevokeProactiveDeps struct {

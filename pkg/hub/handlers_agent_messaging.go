@@ -1363,10 +1363,13 @@ func (s *Server) handleAgentOutboundMessage(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Reject unsupported companion payloads for proactive updates before routing
-	// or any DB writes (no inline decisions, secret requests, command requests,
-	// attachments, or custom message types).
+	// Reject conflicting addressing fields and unsupported companion payloads
+	// for proactive updates before routing or any DB writes.
 	if strings.HasPrefix(req.Recipient, hubvoice.ProactiveRecipientPrefix) {
+		if req.RecipientID != "" || req.ConversationID != "" || req.ConversationRef != "" {
+			ValidationError(w, "voice-delegate recipient cannot be combined with recipient_id, conversation_id, or conversation_ref", nil)
+			return
+		}
 		if decisionSend != nil || secretRequestSend != nil || commandRequestSend != nil ||
 			len(req.AttachmentIDs) > 0 || len(req.Attachments) > 0 ||
 			(rawReqType != "" && rawReqType != "input-needed") {

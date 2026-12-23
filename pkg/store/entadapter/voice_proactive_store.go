@@ -536,8 +536,10 @@ func (s *VoiceProactiveStore) FindDuplicateUpdate(
 		return nil, nil
 	}
 
-	// Standalone exact retry: match latest active row with identical sender,
-	// project, category, topic="", state, and summary.
+	// Standalone exact retry without idempotency_key: bound to a short 2-minute
+	// retry window and still-pending, unseen rows so deliberate later updates
+	// with the same summary are recorded as fresh updates.
+	retryCutoff := time.Now().UTC().Add(-2 * time.Minute)
 	row, err := s.client.VoiceProactiveUpdate.Query().
 		Where(
 			voiceproactiveupdate.OwnerUserIDEQ(ownerUID),
@@ -547,12 +549,9 @@ func (s *VoiceProactiveStore) FindDuplicateUpdate(
 			voiceproactiveupdate.CategoryEQ(voiceproactiveupdate.Category(category)),
 			voiceproactiveupdate.TopicStateEQ(voiceproactiveupdate.TopicState(topicState)),
 			voiceproactiveupdate.SummaryEQ(summary),
-			voiceproactiveupdate.DeliveryStatusNotIn(
-				voiceproactiveupdate.DeliveryStatusDismissed,
-				voiceproactiveupdate.DeliveryStatusResolved,
-				voiceproactiveupdate.DeliveryStatusSuperseded,
-				voiceproactiveupdate.DeliveryStatusExpired,
-			),
+			voiceproactiveupdate.DeliveryStatusEQ(voiceproactiveupdate.DeliveryStatusPending),
+			voiceproactiveupdate.SeenAtIsNil(),
+			voiceproactiveupdate.CreatedAtGTE(retryCutoff),
 		).
 		Order(ent.Desc(voiceproactiveupdate.FieldCreatedAt)).
 		First(ctx)

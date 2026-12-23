@@ -175,17 +175,17 @@ func IsValidProactiveTopicState(st string) bool {
 	}
 }
 
-// SanitizeProactiveSummary strips control and private-use runes, normalizes
-// whitespace, and validates the 1..180 rune bound.
-func SanitizeProactiveSummary(raw string) (string, error) {
+func stripControlAndFormatRunes(raw string, replaceNewlines bool) string {
 	var b strings.Builder
 	b.Grow(len(raw))
 	for _, r := range raw {
-		if unicode.Is(unicode.Co, r) {
+		if unicode.Is(unicode.Co, r) || unicode.Is(unicode.Cf, r) {
 			continue
 		}
 		if r == '\n' || r == '\r' || r == '\t' {
-			b.WriteByte(' ')
+			if replaceNewlines {
+				b.WriteByte(' ')
+			}
 			continue
 		}
 		if unicode.IsControl(r) {
@@ -193,7 +193,13 @@ func SanitizeProactiveSummary(raw string) (string, error) {
 		}
 		b.WriteRune(r)
 	}
-	cleaned := strings.TrimSpace(b.String())
+	return strings.TrimSpace(b.String())
+}
+
+// SanitizeProactiveSummary strips control, format (bidi/zero-width), and
+// private-use runes, normalizes whitespace, and validates the 1..180 rune bound.
+func SanitizeProactiveSummary(raw string) (string, error) {
+	cleaned := stripControlAndFormatRunes(raw, true)
 	n := utf8.RuneCountInString(cleaned)
 	if n == 0 || n > store.VoiceProactiveMaxSummaryRunes {
 		return "", fmt.Errorf("%w: summary must be 1..%d characters", ErrProactiveInvalidInput, store.VoiceProactiveMaxSummaryRunes)
@@ -216,7 +222,7 @@ func ValidateProactiveInput(in *ProactiveUpdateInput) (*ProactiveUpdateInput, er
 	if err != nil {
 		return nil, err
 	}
-	topic := strings.TrimSpace(in.Topic)
+	topic := stripControlAndFormatRunes(in.Topic, false)
 	if utf8.RuneCountInString(topic) > maxProactiveTopicRunes {
 		return nil, fmt.Errorf("%w: topic exceeds %d characters", ErrProactiveInvalidInput, maxProactiveTopicRunes)
 	}
@@ -235,11 +241,7 @@ func ValidateProactiveInput(in *ProactiveUpdateInput) (*ProactiveUpdateInput, er
 		}
 		decID = uid.String()
 	} else if decID != "" {
-		uid, err := uuid.Parse(decID)
-		if err != nil {
-			return nil, fmt.Errorf("%w: decision_id must be a valid UUID", ErrProactiveInvalidInput)
-		}
-		decID = uid.String()
+		return nil, fmt.Errorf("%w: decision_id is only allowed when kind is decision", ErrProactiveInvalidInput)
 	}
 
 	out := &ProactiveUpdateInput{
