@@ -23,9 +23,11 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   canShowPushNotification,
   enablePushWithPermission,
+  isIOSPlatform,
   isPushOptedIn,
   LEGACY_PUSH_STORAGE_KEY,
   migrateLegacyPushPreference,
+  needsHomeScreenForNotifications,
   PUSH_PREFERENCE_EVENT,
   PUSH_STORAGE_KEYS,
   setPushOptIn,
@@ -124,5 +126,232 @@ describe('per-category opt-in', () => {
     FakeNotification.permission = 'denied';
     expect(await enablePushWithPermission('agent')).toBe('denied');
     expect(isPushOptedIn('agent')).toBe(false);
+  });
+});
+
+describe('isIOSPlatform', () => {
+  function fakeNav(props: {
+    platform?: string;
+    userAgent?: string;
+    maxTouchPoints?: number;
+    standalone?: boolean;
+  }): Navigator {
+    const nav: Record<string, unknown> = {
+      platform: props.platform ?? '',
+      userAgent: props.userAgent ?? '',
+      maxTouchPoints: props.maxTouchPoints ?? 0,
+    };
+    if (props.standalone !== undefined) {
+      nav.standalone = props.standalone;
+    }
+    return nav as unknown as Navigator;
+  }
+
+  it('detects iOS Safari via boolean navigator.standalone capability', () => {
+    expect(isIOSPlatform(fakeNav({ platform: '', userAgent: '', standalone: false }))).toBe(true);
+    expect(isIOSPlatform(fakeNav({ platform: '', userAgent: '', standalone: true }))).toBe(true);
+  });
+
+  it('detects Chrome and other WKWebView browsers on iOS where navigator.standalone is absent', () => {
+    expect(
+      isIOSPlatform(
+        fakeNav({
+          platform: 'iPhone',
+          userAgent:
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/123.0.0.0 Mobile/15E148 Safari/604.1',
+          maxTouchPoints: 5,
+        })
+      )
+    ).toBe(true);
+  });
+
+  it('detects iPadOS reporting a desktop macOS user agent via Mac platform + maxTouchPoints > 1', () => {
+    expect(
+      isIOSPlatform(
+        fakeNav({
+          platform: 'MacIntel',
+          userAgent:
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15',
+          maxTouchPoints: 5,
+        })
+      )
+    ).toBe(true);
+  });
+
+  it('returns false for desktop macOS, Linux, and Windows (including touch laptops)', () => {
+    expect(
+      isIOSPlatform(
+        fakeNav({
+          platform: 'MacIntel',
+          userAgent:
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15',
+          maxTouchPoints: 0,
+        })
+      )
+    ).toBe(false);
+    expect(
+      isIOSPlatform(
+        fakeNav({
+          platform: 'Win32',
+          userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+          maxTouchPoints: 10,
+        })
+      )
+    ).toBe(false);
+    expect(
+      isIOSPlatform(
+        fakeNav({
+          platform: 'Linux x86_64',
+          userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/120.0',
+          maxTouchPoints: 5,
+        })
+      )
+    ).toBe(false);
+  });
+
+  it('returns false without throwing when navigator is unavailable, without falling back to global navigator', () => {
+    const originalPlatform = Object.getOwnPropertyDescriptor(window.navigator, 'platform');
+    Object.defineProperty(window.navigator, 'platform', {
+      value: 'iPhone',
+      configurable: true,
+    });
+    try {
+      expect(isIOSPlatform(undefined)).toBe(false);
+    } finally {
+      if (originalPlatform) {
+        Object.defineProperty(window.navigator, 'platform', originalPlatform);
+      }
+    }
+  });
+});
+
+describe('needsHomeScreenForNotifications', () => {
+  function fakeWindow(opts: {
+    hasNotification?: boolean;
+    displayModeStandalone?: boolean;
+    standalone?: boolean;
+    platform?: string;
+    userAgent?: string;
+    maxTouchPoints?: number;
+  }): Window {
+    const nav: Record<string, unknown> = {
+      platform: opts.platform ?? '',
+      userAgent: opts.userAgent ?? '',
+      maxTouchPoints: opts.maxTouchPoints ?? 0,
+    };
+    if (opts.standalone !== undefined) {
+      nav.standalone = opts.standalone;
+    }
+    const win: Record<string, unknown> = {
+      navigator: nav,
+      matchMedia: (query: string) => ({
+        matches: query === '(display-mode: standalone)' && opts.displayModeStandalone === true,
+      }),
+    };
+    if (opts.hasNotification) {
+      win.Notification = FakeNotification;
+    }
+    return win as unknown as Window;
+  }
+
+  it('is true for iOS Safari in a regular browser tab', () => {
+    expect(
+      needsHomeScreenForNotifications(
+        fakeWindow({
+          hasNotification: false,
+          standalone: false,
+          platform: 'iPhone',
+          maxTouchPoints: 5,
+        })
+      )
+    ).toBe(true);
+  });
+
+  it('is true for Chrome on iOS in a regular tab without navigator.standalone', () => {
+    expect(
+      needsHomeScreenForNotifications(
+        fakeWindow({
+          hasNotification: false,
+          platform: 'iPhone',
+          userAgent:
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 CriOS/123.0.0.0 Mobile/15E148 Safari/604.1',
+          maxTouchPoints: 5,
+        })
+      )
+    ).toBe(true);
+  });
+
+  it('is true for iPadOS desktop-UA in a regular tab', () => {
+    expect(
+      needsHomeScreenForNotifications(
+        fakeWindow({
+          hasNotification: false,
+          platform: 'MacIntel',
+          userAgent:
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15',
+          maxTouchPoints: 5,
+        })
+      )
+    ).toBe(true);
+  });
+
+  it('is false when Notification is supported (including iOS 16.4+ standalone)', () => {
+    expect(
+      needsHomeScreenForNotifications(
+        fakeWindow({
+          hasNotification: true,
+          standalone: true,
+          displayModeStandalone: true,
+          platform: 'iPhone',
+          maxTouchPoints: 5,
+        })
+      )
+    ).toBe(false);
+  });
+
+  it('is false when already running in standalone mode even if Notification is absent', () => {
+    expect(
+      needsHomeScreenForNotifications(
+        fakeWindow({
+          hasNotification: false,
+          standalone: true,
+          platform: 'iPhone',
+          maxTouchPoints: 5,
+        })
+      )
+    ).toBe(false);
+    expect(
+      needsHomeScreenForNotifications(
+        fakeWindow({
+          hasNotification: false,
+          displayModeStandalone: true,
+          platform: 'iPhone',
+          maxTouchPoints: 5,
+        })
+      )
+    ).toBe(false);
+  });
+
+  it('is false for unsupported desktop browsers', () => {
+    expect(
+      needsHomeScreenForNotifications(
+        fakeWindow({
+          hasNotification: false,
+          platform: 'Linux x86_64',
+          userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/120.0',
+          maxTouchPoints: 0,
+        })
+      )
+    ).toBe(false);
+    expect(
+      needsHomeScreenForNotifications(
+        fakeWindow({
+          hasNotification: false,
+          platform: 'MacIntel',
+          userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+          maxTouchPoints: 0,
+        })
+      )
+    ).toBe(false);
   });
 });
