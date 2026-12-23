@@ -224,6 +224,117 @@ describe('VoiceController', () => {
     }
   });
 
+  describe('ordinary idle_timeout close', () => {
+    const closeFrame = (reason?: string) =>
+      JSON.stringify({
+        v: 1,
+        type: 'session.close',
+        epoch: 1,
+        code: 'idle_timeout',
+        ...(reason ? { reason } : {}),
+      });
+
+    it('returns to neutral mic-off with reconnect guidance and no error', async () => {
+      const { controller, sockets } = createHarness();
+      await controller.beginPushToTalk();
+      controller.endPushToTalk('release', 'discard');
+      sockets[0].receive(closeFrame());
+      sockets[0].drop(1000, '');
+      const state = controller.getState();
+      expect(state.error).toBeNull();
+      expect(state.micState).toBe('mic_off');
+      expect(state.connectionState).toBe('disconnected');
+      expect(state.micOffReason).toBe(
+        'Voice session timed out while idle. Select the microphone to reconnect.'
+      );
+      expect(sockets).toHaveLength(1);
+    });
+
+    it('keeps an accepted receipt while showing the neutral state', async () => {
+      const { controller, sockets } = createHarness();
+      await controller.beginPushToTalk();
+      controller.endPushToTalk('release', 'commit');
+      const utt = sockets[0].sent
+        .filter((m): m is string => typeof m === 'string')
+        .map((m) => JSON.parse(m) as { type: string; utterance_id?: string })
+        .find((m) => m.type === 'input.start')!.utterance_id;
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'tool.result',
+          epoch: 1,
+          request_id: 'req_i',
+          utterance_id: utt,
+          outcome: 'accepted',
+          message_id: 'msg_i',
+        })
+      );
+      sockets[0].receive(closeFrame());
+      sockets[0].drop(1000, '');
+      const state = controller.getState();
+      expect(state.error).toBeNull();
+      expect(state.receipts).toHaveLength(1);
+    });
+
+    it('keeps an actionable error that preceded the close', async () => {
+      const { controller, sockets } = createHarness();
+      await controller.beginPushToTalk();
+      controller.endPushToTalk('release', 'discard');
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'session.error',
+          epoch: 1,
+          code: 'provider_error',
+          message: 'upstream failed',
+          recoverable: false,
+        })
+      );
+      const before = controller.getState().error?.message;
+      expect(before).toBeTruthy();
+      sockets[0].receive(closeFrame());
+      sockets[0].drop(1000, '');
+      expect(controller.getState().error?.message).toBe(before);
+    });
+
+    it('does not treat a session.error idle_timeout as an error', async () => {
+      const { controller, sockets } = createHarness();
+      await controller.beginPushToTalk();
+      controller.endPushToTalk('release', 'discard');
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'session.error',
+          epoch: 1,
+          code: 'idle_timeout',
+          message: 'idle',
+          recoverable: true,
+        })
+      );
+      expect(controller.getState().error).toBeNull();
+    });
+
+    it('warns about uncertain delivery instead of neutral idle copy', async () => {
+      const { controller, sockets } = createHarness();
+      await controller.beginPushToTalk();
+      controller.endPushToTalk('release', 'commit');
+      sockets[0].receive(closeFrame());
+      sockets[0].drop(1000, '');
+      const state = controller.getState();
+      expect(state.error?.message).toContain('confirm delivery before trying again');
+      expect(state.micOffReason ?? '').not.toContain('timed out while idle');
+    });
+
+    it('warns when idle_timeout interrupts an in-flight turn', async () => {
+      const { controller, sockets } = createHarness();
+      await controller.beginPushToTalk();
+      controller.endPushToTalk('release', 'discard');
+      sockets[0].receive(closeFrame('idle_timeout_in_flight_turn'));
+      sockets[0].drop(1000, 'idle_timeout_in_flight_turn');
+      expect(controller.getState().error?.message).toMatch(/receipt/i);
+    });
+  });
+
   describe('default disconnect copy follows turn and receipt state', () => {
     const toolResult = (utterance: string, request: string, outcome = 'accepted') =>
       JSON.stringify({

@@ -132,6 +132,8 @@ interface MockHubController {
   releaseDelayedGeminiCatalog: (() => void) | null;
   evictionMode: 'voice_config_changed' | 'legacy_provider_error';
   evictAll: () => void;
+  /** Sends session.close(idle_timeout) then closes with 1000; optionally preceded by session.error. */
+  idleCloseAll: (opts?: { reason?: string; errorFirst?: boolean }) => void;
 }
 
 async function captureVisual(page: Page, filename: string): Promise<void> {
@@ -201,6 +203,33 @@ async function installMockHub(context: BrowserContext): Promise<MockHubControlle
     delayNextGeminiCatalog: false,
     releaseDelayedGeminiCatalog: null,
     evictionMode: 'voice_config_changed',
+    idleCloseAll(opts = {}): void {
+      for (const ws of Array.from(state.activeSockets)) {
+        if (opts.errorFirst) {
+          ws.send(
+            JSON.stringify({
+              v: 1,
+              type: 'session.error',
+              epoch: 1,
+              code: 'provider_error',
+              message: 'upstream failed',
+              recoverable: false,
+            })
+          );
+        }
+        ws.send(
+          JSON.stringify({
+            v: 1,
+            type: 'session.close',
+            epoch: 1,
+            code: 'idle_timeout',
+            ...(opts.reason ? { reason: opts.reason } : {}),
+          })
+        );
+        void ws.close({ code: 1000, reason: opts.reason ?? '' });
+        state.activeSockets.delete(ws);
+      }
+    },
     evictAll(): void {
       for (const ws of Array.from(state.activeSockets)) {
         const code =
@@ -1038,3 +1067,57 @@ test.describe('Multi-Provider Voice Mode (Gemini -> OpenAI -> Gemini)', () => {
     });
   }
 });
+
+for (const viewport of [
+  { name: 'desktop', width: 1280, height: 800 },
+  { name: 'narrow', width: 390, height: 800 },
+]) {
+  test.describe(`Voice idle_timeout presentation (${viewport.name})`, () => {
+    const IDLE_COPY = 'Voice session timed out while idle. Select the microphone to reconnect.';
+
+    async function openConnected(context: BrowserContext) {
+      const hub = await installMockHub(context);
+      const page = await context.newPage();
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await page.goto('/voice', { waitUntil: 'domcontentloaded' });
+      const micBtn = page.locator('scion-voice-mic-button button.voice-mic-btn').first();
+      await micBtn.click();
+      await expect(page.locator('[data-connection="connected"]')).toBeVisible();
+      await micBtn.click();
+      return { hub, page, micBtn };
+    }
+
+    test('ordinary idle_timeout is neutral, shows guidance once, and reconnects', async ({
+      context,
+    }) => {
+      const { hub, page, micBtn } = await openConnected(context);
+      hub.idleCloseAll();
+      await expect(page.locator('[data-mic-off-notice]')).toHaveCount(1);
+      await expect(page.locator('[data-mic-off-notice]')).toHaveText(IDLE_COPY);
+      await expect(page.locator('.error-banner')).toHaveCount(0);
+      await expect(page.locator('[role="alert"]')).toHaveCount(0);
+      await captureVisual(page, `idle-timeout-neutral-${viewport.name}.png`);
+
+      await micBtn.click();
+      await expect(page.locator('[data-connection="connected"]')).toBeVisible();
+      await expect(page.locator('[data-mic-off-notice]')).toHaveCount(0);
+      expect(hub.hellos).toHaveLength(2);
+    });
+
+    test('an error before the close stays visible', async ({ context }) => {
+      const { hub, page } = await openConnected(context);
+      hub.idleCloseAll({ errorFirst: true });
+      await expect(page.locator('.error-banner')).toHaveCount(1);
+      await expect(page.locator('.error-banner')).not.toContainText('timed out while idle');
+      await captureVisual(page, `idle-timeout-error-then-close-${viewport.name}.png`);
+    });
+
+    test('an interrupted in-flight turn keeps its warning', async ({ context }) => {
+      const { hub, page } = await openConnected(context);
+      hub.idleCloseAll({ reason: 'idle_timeout_in_flight_turn' });
+      await expect(page.locator('.error-banner')).toHaveCount(1);
+      await expect(page.locator('.error-banner')).toContainText('Check the receipt');
+      await captureVisual(page, `idle-timeout-in-flight-${viewport.name}.png`);
+    });
+  });
+}

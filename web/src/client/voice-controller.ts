@@ -213,6 +213,9 @@ const MIC_OFF_REASON_TEXT: Partial<Record<GateSource, string>> = {
     'Microphone stopped because audio could not be sent fast enough. The last message was not sent.',
 };
 
+const IDLE_TIMEOUT_RECONNECT_TEXT =
+  'Voice session timed out while idle. Select the microphone to reconnect.';
+
 const MAX_CAPTIONS = 30;
 const MAX_ANSWER_SOURCES = 30;
 /** A read faster than this never shows "Checking the Hub". */
@@ -1904,6 +1907,15 @@ export class VoiceController {
           this.syncAutoSession();
         }
 
+        if (
+          msg.code === 'idle_timeout' &&
+          !msg.utterance_id &&
+          this.uncertainUtteranceIds.length === 0
+        ) {
+          // Ordinary idle expiry is not an error; the close shows reconnect guidance.
+          break;
+        }
+
         const providerUnconfigured = preReady && msg.code === 'provider_error';
         this.error = {
           kind: 'protocol',
@@ -2137,7 +2149,12 @@ export class VoiceController {
         a.status === 'pending' ? { status: 'unknown' as const } : a,
       ])
     );
-    if (info.protocolCode !== 'client_exit') {
+    if (info.ordinaryIdle) {
+      // Neutral mic-off with reconnect guidance. An error already on screen
+      // (for example one that preceded this close) stays visible.
+      if (!this.error) this.micOffReason = IDLE_TIMEOUT_RECONNECT_TEXT;
+      this.micOffNoticePending = false;
+    } else if (info.protocolCode !== 'client_exit') {
       const providerUnconfigured = info.errorCode === 'provider_error' && info.terminal;
       this.error = {
         kind: 'transport',
