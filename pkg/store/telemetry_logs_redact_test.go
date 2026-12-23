@@ -15,6 +15,8 @@
 package store
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -54,5 +56,43 @@ func TestRedactTelemetryForResponse_LogsHeaders(t *testing.T) {
 	*shown.Cloud.Logs.Insecure = false
 	if src.Cloud.Logs.Headers["Authorization"] != "Basic loki" || !*src.Cloud.Logs.Insecure {
 		t.Error("the response must not alias the input's log destination")
+	}
+}
+
+// TestAgentPendingConfig_RedactsLogsHeaders checks that a pending config
+// edit hides the log destination's headers like the cloud destination's.
+func TestAgentPendingConfig_RedactsLogsHeaders(t *testing.T) {
+	p := &AgentPendingConfig{Config: map[string]json.RawMessage{
+		"telemetry": json.RawMessage(`{"Cloud":{"LOGS":{"endpoint":"https://logs.example.com/otlp","Headers":{"Authorization":"Basic loki"}}}}`),
+	}}
+
+	hidden, err := json.Marshal(p.ResponseView(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(hidden), "Basic loki") {
+		t.Fatalf("log headers leaked without attach access: %s", hidden)
+	}
+	if !strings.Contains(string(hidden), "logs.example.com") {
+		t.Errorf("the other log destination fields must be kept: %s", hidden)
+	}
+
+	shown, err := json.Marshal(p.ResponseView(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(shown), "Basic loki") {
+		t.Errorf("log headers must be present with attach access: %s", shown)
+	}
+
+	malformed := &AgentPendingConfig{Config: map[string]json.RawMessage{
+		"telemetry": json.RawMessage(`{"cloud":{"logs":"Basic loki"}}`),
+	}}
+	out, err := json.Marshal(malformed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "Basic loki") {
+		t.Errorf("a malformed log destination must be dropped: %s", out)
 	}
 }

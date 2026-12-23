@@ -20,6 +20,15 @@ Scion release notes are published for each preview and stable release. Earlier n
 - [v0.3.0-preview.7](/scion/release-notes/v0-3-0-preview-7/)
 - [v0.3.0-preview.6](/scion/release-notes/v0-3-0-preview-6/)
 
+## Log export to any OTLP receiver
+
+The hub, the broker and the agents can send their logs to a log-only OTLP destination, such as an OpenTelemetry Collector or Grafana Loki:
+
+- **Server:** `SCION_OTEL_LOG_ENDPOINT`, `SCION_OTEL_LOG_PROTOCOL` (`grpc` or `http`), `SCION_OTEL_LOG_HEADERS` and `SCION_OTEL_LOG_INSECURE` cover the server, message and artifact logs. The shared `SCION_OTEL_ENDPOINT` stays with Hub metrics.
+- **Agents:** the new `telemetry.cloud.logs` setting takes their logs in place of the cloud destination; traces and metrics keep `telemetry.cloud`.
+
+See [Observability — Exporting Logs over OTLP](/scion/hosted/single-node/observability/#exporting-logs-over-otlp).
+
 ## Hub-managed plugins start with a minimal explicit environment
 
 Hub-managed message-broker plugin subprocesses (`mode: plugin`) no longer inherit the Hub process's full environment. They now receive only `go-plugin`'s handshake variables plus a minimal base set when present in the Hub process (`PATH`, `HOME`, `TMPDIR`, `TZ`, `LANG`, `LC_ALL`, `LC_CTYPE`, `SSL_CERT_FILE`, `SSL_CERT_DIR`); plugin configuration continues to be delivered through the `Configure` RPC.

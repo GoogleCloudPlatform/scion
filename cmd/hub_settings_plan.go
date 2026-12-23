@@ -609,7 +609,8 @@ func settingsSensitiveName(name string) bool {
 // maskSensitiveSettings returns a copy of a request body with every value
 // under a sensitive key replaced by settingsMaskedValue, and also every value
 // the Hub itself masks on GET whatever its name: server.database.url,
-// telemetry.cloud.headers values and notification channel params. Strings
+// telemetry.cloud.headers and telemetry.cloud.logs.headers values and
+// notification channel params. Strings
 // (except empty ones) and numbers are masked, since a secret can be typed as
 // a number; booleans, nulls and the structure are kept, so a dry run still
 // shows which keys would be sent and on/off switches stay readable.
@@ -683,7 +684,8 @@ func maskNotificationChannelMap(ch map[string]interface{}) map[string]interface{
 
 // settingsHubMaskedPaths are the body paths whose values the Hub masks on
 // GET by position rather than name (pkg/hub maskSensitiveFields): the
-// database URL (a DSN can carry a password), telemetry.cloud.headers, and
+// database URL (a DSN can carry a password), the telemetry.cloud and
+// telemetry.cloud.logs headers, and
 // sensitive params of each notification channel (server.notification_channels[*]
 // .params, selectively masked via maskNotificationChannelMap; list positions
 // are not part of the path). Every other field the Hub masks has a
@@ -691,6 +693,7 @@ func maskNotificationChannelMap(ch map[string]interface{}) map[string]interface{
 var settingsHubMaskedPaths = map[string]bool{
 	"server.database.url":                 true,
 	"telemetry.cloud.headers":             true,
+	"telemetry.cloud.logs.headers":        true,
 	"server.notification_channels.params": true,
 }
 
