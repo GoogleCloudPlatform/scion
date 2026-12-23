@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -245,9 +246,8 @@ func TestPublish_DisableOutboundAttachments(t *testing.T) {
 	}
 
 	tgSrv := newFakeTGServerV2(t)
-	b := newTestBrokerV2(t, tgSrv)
+	b := newTestBrokerV2WithConfig(t, tgSrv, map[string]string{configKeyDisableOutboundAttachments: "true"})
 	b.projectSlugMap = map[string]string{sharedDirTestProjectID: "my-project"}
-	b.disableOutboundAttachments = true
 
 	// distinct texts: the broker drops a message equal to the previous one (msgDedupKey)
 	for i, m := range []func(*messages.StructuredMessage){
@@ -269,6 +269,118 @@ func TestPublish_DisableOutboundAttachments(t *testing.T) {
 	for _, s := range sent {
 		assert.Contains(t, s.Text, "report attached")
 	}
+}
+
+// newTestBrokerV2WithConfig is newTestBrokerV2 with extra config keys, set
+// through Configure.
+func newTestBrokerV2WithConfig(t *testing.T, tgSrv *fakeTGServerV2, extra map[string]string) *TelegramBrokerV2 {
+	t.Helper()
+	b := NewV2(slog.Default())
+	t.Cleanup(func() { b.Close() })
+	require.NoError(t, b.Configure(testV2Config(t, tgSrv, extra)))
+	return b
+}
+
+func testV2Config(t *testing.T, tgSrv *fakeTGServerV2, extra map[string]string) map[string]string {
+	t.Helper()
+	cfg := map[string]string{
+		"bot_token":    "test-token",
+		"api_base_url": tgSrv.srv.URL,
+		"hub_url":      "http://hub.test",
+		"broker_id":    "broker-test",
+		"db_path":      filepath.Join(t.TempDir(), "test.db"),
+	}
+	for k, v := range extra {
+		cfg[k] = v
+	}
+	return cfg
+}
+
+func TestV2_Configure_DisableOutboundAttachments(t *testing.T) {
+	for _, tc := range []struct {
+		value   string
+		want    bool
+		wantErr bool
+	}{
+		{"", false, false},
+		{"false", false, false},
+		{"true", true, false},
+		{" TRUE ", true, false},
+		{"1", true, false},
+		{"ture", false, true},
+		{"yes", false, true},
+	} {
+		t.Run(fmt.Sprintf("%q", tc.value), func(t *testing.T) {
+			tgSrv := newFakeTGServerV2(t)
+			b := NewV2(slog.Default())
+			t.Cleanup(func() { b.Close() })
+			err := b.Configure(testV2Config(t, tgSrv, map[string]string{configKeyDisableOutboundAttachments: tc.value}))
+			if tc.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), configKeyDisableOutboundAttachments)
+				return
+			}
+			require.NoError(t, err)
+			b.mu.RLock()
+			defer b.mu.RUnlock()
+			assert.Equal(t, tc.want, b.disableOutboundAttachments)
+		})
+	}
+}
+
+// A failed reconfigure with an invalid value keeps the running setting.
+func TestV2_Configure_InvalidDisableOutboundAttachmentsKeepsSetting(t *testing.T) {
+	tgSrv := newFakeTGServerV2(t)
+	b := newTestBrokerV2WithConfig(t, tgSrv, map[string]string{configKeyDisableOutboundAttachments: "true"})
+	require.Error(t, b.Configure(testV2Config(t, tgSrv, map[string]string{configKeyDisableOutboundAttachments: "nope"})))
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	assert.True(t, b.disableOutboundAttachments)
+}
+
+// A message whose only content was a dropped attachment says so.
+func TestPublish_DisableOutboundAttachments_AttachmentOnlyMessage(t *testing.T) {
+	tgSrv := newFakeTGServerV2(t)
+	b := newTestBrokerV2WithConfig(t, tgSrv, map[string]string{configKeyDisableOutboundAttachments: "true"})
+	var opened []string
+	orig := openAttachmentFile
+	t.Cleanup(func() { openAttachmentFile = orig })
+	openAttachmentFile = func(name string) (*os.File, error) {
+		opened = append(opened, name)
+		return orig(name)
+	}
+
+	msg := messages.NewInstruction("agent:coder", "user:alice", "")
+	msg.Metadata = map[string]string{"telegram_chat_id": "-300"}
+	msg.Attachments = []string{"/workspace/report.txt"}
+	require.NoError(t, b.Publish(context.Background(), "scion.project.proj-1.agent.coder.messages", msg))
+
+	assert.Empty(t, opened)
+	sent := tgSrv.getSentMessages()
+	require.Len(t, sent, 1)
+	assert.Contains(t, sent[0].Text, outboundAttachmentOmitted)
+	assert.Empty(t, msg.Msg, "the caller's message is not changed")
+}
+
+// Publish reads disable_outbound_attachments while Configure changes it;
+// run with -race.
+func TestV2_PublishDuringConfigure_DisableOutboundAttachments(t *testing.T) {
+	tgSrv := newFakeTGServerV2(t)
+	b := newTestBrokerV2WithConfig(t, tgSrv, nil)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 5; i++ {
+			_ = b.Configure(testV2Config(t, tgSrv, map[string]string{configKeyDisableOutboundAttachments: fmt.Sprint(i%2 == 0)}))
+		}
+	}()
+	for i := 0; i < 20; i++ {
+		msg := messages.NewInstruction("agent:coder", "user:alice", fmt.Sprintf("report %d", i))
+		msg.Metadata = map[string]string{"telegram_chat_id": "-300"}
+		msg.Attachments = []string{"/workspace/missing.txt"}
+		_ = b.Publish(context.Background(), "scion.project.proj-1.agent.coder.messages", msg)
+	}
+	<-done
 }
 
 // TestHandleGroupMessage_AttachmentErrorTextHasNoDetails checks that a

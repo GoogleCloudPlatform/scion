@@ -319,7 +319,7 @@ var standaloneEnvKeys = []string{
 	"bot_token", "webhook_url", "webhook_secret", "webhook_listen",
 	"hub_url", "hmac_key", "broker_id",
 	"api_base_url", "agent_cache_ttl", "send_queue_size",
-	"send_min_delay", "project_notify_statuses",
+	"send_min_delay", "project_notify_statuses", "disable_outbound_attachments",
 	"transport_mode", "transport_audience",
 }
 
