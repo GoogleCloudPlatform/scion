@@ -485,6 +485,17 @@ func (s *Session) MatchesActiveInput(utteranceID string, streamID uint32) bool {
 	return s.activeInput != nil && s.activeInput.UtteranceID == utteranceID && s.activeInput.StreamID == streamID
 }
 
+// ActiveInputRequestID returns the request_id of the currently open input
+// utterance stream, or "" if no input stream is open.
+func (s *Session) ActiveInputRequestID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.activeInput == nil {
+		return ""
+	}
+	return s.activeInput.RequestID
+}
+
 // DiscardActiveInput immediately zeroes and drops any buffered PCM16 audio
 // for an open input stream and releases active capture state.
 func (s *Session) DiscardActiveInput() {
@@ -1400,6 +1411,13 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 // ReconcileUnknown reconciles a previously unknown delivery without blind retry
 // and emits the updated tool.result to the client.
 func (s *Session) ReconcileUnknown(ctx context.Context, requestID string) (ToolResultMessage, error) {
+	return s.ReconcileUnknownWithUtterance(ctx, requestID, "")
+}
+
+// ReconcileUnknownWithUtterance reconciles a previously unknown delivery
+// without blind retry and emits the updated tool.result to the client,
+// preserving utteranceID correlation when known.
+func (s *Session) ReconcileUnknownWithUtterance(ctx context.Context, requestID, utteranceID string) (ToolResultMessage, error) {
 	s.mu.Lock()
 	dispatcher := s.dispatcher
 	if dispatcher == nil {
@@ -1419,16 +1437,17 @@ func (s *Session) ReconcileUnknown(ctx context.Context, requestID string) (ToolR
 	var notify func()
 	s.mu.Lock()
 	toolMsg := ToolResultMessage{
-		V:          ProtocolVersion,
-		Type:       TypeToolResult,
-		Epoch:      s.epoch,
-		RequestID:  rec.RequestID,
-		Outcome:    rec.Outcome,
-		MessageID:  rec.MessageID,
-		Recipient:  rec.Recipient,
-		Project:    rec.Project,
-		Candidates: rec.Candidates,
-		Reason:     rec.Reason,
+		V:           ProtocolVersion,
+		Type:        TypeToolResult,
+		Epoch:       s.epoch,
+		RequestID:   rec.RequestID,
+		UtteranceID: utteranceID,
+		Outcome:     rec.Outcome,
+		MessageID:   rec.MessageID,
+		Recipient:   rec.Recipient,
+		Project:     rec.Project,
+		Candidates:  rec.Candidates,
+		Reason:      rec.Reason,
 	}
 	if s.connected && s.reconciled {
 		if err := toolMsg.Validate(); err != nil {

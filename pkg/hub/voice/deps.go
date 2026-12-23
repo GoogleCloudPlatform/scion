@@ -252,6 +252,17 @@ type Config struct {
 	// DraftSink optionally receives grounded Draft verdicts when
 	// EnforcePreSendGround is true (G3b implements this seam).
 	DraftSink voiceproto.DraftSink
+	// ContinuityStore, when non-nil, enables DB-backed voice continuity
+	// (pre-dispatch send-intent persistence, CAS dispatch fencing, and
+	// reconnect reconciliation).
+	ContinuityStore ContinuityStore
+	HubInstanceID   string
+	ReconcileWindow time.Duration
+	ContinuationTTL time.Duration
+	// DeferSpeechCommitIntent skips pre-dispatch intent insertion at
+	// input.end(commit) for speech turns when pre-send grounding drafts speech
+	// turns instead of dispatching directly (ptone/scion#12555 Amendment 1).
+	DeferSpeechCommitIntent bool
 }
 
 // DefaultConfig returns the locked Phase 1 production bounds.
@@ -284,6 +295,8 @@ func DefaultConfig() Config {
 		MaxTimelineEvents:           256,
 		MaxRetainedReplies:          128,
 		Clock:                       time.Now,
+		ReconcileWindow:             DefaultReconcileWindow,
+		ContinuationTTL:             DefaultContinuationTTL,
 	}
 }
 
@@ -366,6 +379,12 @@ func (c Config) withDefaults() Config {
 	}
 	if c.Clock == nil {
 		c.Clock = d.Clock
+	}
+	if c.ReconcileWindow <= 0 {
+		c.ReconcileWindow = d.ReconcileWindow
+	}
+	if c.ContinuationTTL <= 0 {
+		c.ContinuationTTL = d.ContinuationTTL
 	}
 	return c
 }

@@ -31,6 +31,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	hubvoice "github.com/GoogleCloudPlatform/scion/pkg/hub/voice"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
@@ -1004,16 +1005,40 @@ func resolveLiveHubVoiceProvider(s *Server) hubvoice.ProviderSelectionConfig {
 	}
 }
 
+func voiceContinuityStoreFromServer(s *Server) hubvoice.ContinuityStore {
+	if s == nil {
+		return nil
+	}
+	if cs, ok := s.store.(*entadapter.CompositeStore); ok && cs != nil {
+		return cs.VoiceContinuity()
+	}
+	s.mu.RLock()
+	client := s.entClient
+	s.mu.RUnlock()
+	if client != nil {
+		return entadapter.NewVoiceContinuityStore(client)
+	}
+	return nil
+}
+
 func resolveHubVoiceConfig(s *Server, cfg *hubvoice.Config) hubvoice.Config {
+	var out hubvoice.Config
 	if cfg != nil {
-		return *cfg
+		out = *cfg
+	} else {
+		out = hubvoice.DefaultConfig()
+		out.ProviderConfig = func() hubvoice.ProviderSelectionConfig {
+			return resolveLiveHubVoiceProvider(s)
+		}
+		out.ResolveEffectiveVoice = func(ctx context.Context, userID string, provider hubvoice.ProviderMode, model string) hubvoice.EffectiveVoiceResolution {
+			return resolveSessionEffectiveVoice(ctx, s, userID, provider, model)
+		}
 	}
-	out := hubvoice.DefaultConfig()
-	out.ProviderConfig = func() hubvoice.ProviderSelectionConfig {
-		return resolveLiveHubVoiceProvider(s)
+	if out.ContinuityStore == nil {
+		out.ContinuityStore = voiceContinuityStoreFromServer(s)
 	}
-	out.ResolveEffectiveVoice = func(ctx context.Context, userID string, provider hubvoice.ProviderMode, model string) hubvoice.EffectiveVoiceResolution {
-		return resolveSessionEffectiveVoice(ctx, s, userID, provider, model)
+	if out.HubInstanceID == "" && s != nil {
+		out.HubInstanceID = s.InstanceID()
 	}
 	return out
 }

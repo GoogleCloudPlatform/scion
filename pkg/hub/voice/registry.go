@@ -114,6 +114,8 @@ type SessionRecord struct {
 	OnClose func()
 
 	authSnap           *authSnapshotBox
+	continuityMu       sync.Mutex
+	continuity         *continuityState
 	replyMetaMu        sync.Mutex
 	replyIDByMsgID     map[string]string
 	senderAgentByMsgID map[string]string
@@ -128,6 +130,23 @@ type SessionRecord struct {
 }
 
 const maxDiagCorrEntries = 256
+
+func (r *SessionRecord) bindContinuity(c *continuityState) *continuityState {
+	r.continuityMu.Lock()
+	defer r.continuityMu.Unlock()
+	if r.continuity == nil {
+		if c != nil {
+			r.continuity = c
+		} else {
+			r.continuity = &continuityState{}
+		}
+	}
+	return r.continuity
+}
+
+func (r *SessionRecord) continuityState() *continuityState {
+	return r.bindContinuity(nil)
+}
 
 // SetAuthSnapshot updates the live AuthSnapshot observed by the session's
 // dispatcher on reconnect.
