@@ -238,3 +238,330 @@ func TestSession_InputEndDiscard_StaysQuietWithZeroDispatchOrError(t *testing.T)
 		t.Fatalf("expected 0 outbound messages on discard, got %+v", msgs)
 	}
 }
+
+func newDirectAnswersTestSession(t *testing.T, prov Provider, advertiseDirectAnswers bool) (*Session, *SimDispatcher, SessionReadyMessage) {
+	t.Helper()
+	agents := []DirectoryAgent{
+		{AgentID: "a-alpha", Project: "alpha", DisplayName: "reporter", Allowed: true},
+		{AgentID: "a-beta", Project: "beta", DisplayName: "reporter", Allowed: true},
+	}
+	disp := NewSimDispatcher(agents)
+	sess := NewSession(prov, disp, SessionConfig{
+		SessionID:       "vs_direct_0001",
+		FeedCorrelation: true,
+		Directory:       agents,
+	})
+	var caps []string
+	if advertiseDirectAnswers {
+		caps = []string{CapabilityDirectAnswers}
+	}
+	ready, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+		V:            ProtocolVersion,
+		Type:         TypeSessionHello,
+		ClientKind:   ClientKindWeb,
+		Audio:        DefaultAudioFormat(),
+		Capabilities: caps,
+	})
+	if err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	sess.DrainOutbound()
+	return sess, disp, ready
+}
+
+func commitDirectTurn(t *testing.T, sess *Session, epoch uint64, uttID, reqID, transcript string) {
+	t.Helper()
+	if err := sess.HandleInputStart(InputStartMessage{
+		V:           ProtocolVersion,
+		Type:        TypeInputStart,
+		Epoch:       epoch,
+		UtteranceID: uttID,
+		StreamID:    1,
+		Trigger:     TriggerPTT,
+		Audio:       DefaultAudioFormat(),
+	}, reqID, transcript); err != nil {
+		t.Fatalf("HandleInputStart: %v", err)
+	}
+	if err := sess.HandleInputEnd(context.Background(), InputEndMessage{
+		V:           ProtocolVersion,
+		Type:        TypeInputEnd,
+		Epoch:       epoch,
+		UtteranceID: uttID,
+		StreamID:    1,
+		Disposition: InputDispositionCommit,
+		Reason:      InputEndRelease,
+	}); err != nil {
+		t.Fatalf("HandleInputEnd: %v", err)
+	}
+}
+
+func TestSession_DirectAnswersCapabilityNegotiation(t *testing.T) {
+	t.Run("advertised_direct_answers_is_echoed", func(t *testing.T) {
+		prov := &fixedPlanProvider{plan: ProviderPlan{
+			Direct: &DirectOutcome{Kind: DirectOutcomeAnswer, Text: "An hour and a half."},
+		}}
+		sess, disp, ready := newDirectAnswersTestSession(t, prov, true)
+		if !ready.HasCapability(CapabilityDirectAnswers) {
+			t.Fatalf("expected ready.Capabilities to include %q, got %v", CapabilityDirectAnswers, ready.Capabilities)
+		}
+		commitDirectTurn(t, sess, ready.Epoch, "utt_da_1", "req_da_1", "How much time is there between two and three thirty?")
+
+		if len(disp.SentDMs()) != 0 || disp.DispatchCalls("req_da_1") != 0 {
+			t.Fatalf("direct answer must perform 0 sends, got dms=%d calls=%d", len(disp.SentDMs()), disp.DispatchCalls("req_da_1"))
+		}
+		if len(sess.OutboundFrames()) == 0 {
+			t.Fatal("expected spoken audio frames for direct answer")
+		}
+		var sawCaption bool
+		for _, m := range sess.OutboundMessages() {
+			switch m := m.(type) {
+			case ToolResultMessage:
+				t.Fatalf("unexpected tool.result on direct answer: %+v", m)
+			case CaptionUpdateMessage:
+				sawCaption = true
+				if m.Text != "An hour and a half." {
+					t.Fatalf("caption text = %q, want %q", m.Text, "An hour and a half.")
+				}
+				if m.OutcomeKind != DirectOutcomeAnswer {
+					t.Fatalf("outcome_kind = %q, want %q", m.OutcomeKind, DirectOutcomeAnswer)
+				}
+			}
+		}
+		if !sawCaption {
+			t.Fatal("expected caption.update for direct answer")
+		}
+	})
+
+	t.Run("unupgraded_client_omits_outcome_kind", func(t *testing.T) {
+		prov := &fixedPlanProvider{plan: ProviderPlan{
+			Direct: &DirectOutcome{Kind: DirectOutcomeAnswer, Text: "Yes, I'm here."},
+		}}
+		sess, disp, ready := newDirectAnswersTestSession(t, prov, false)
+		if ready.HasCapability(CapabilityDirectAnswers) || len(ready.Capabilities) != 0 {
+			t.Fatalf("unupgraded client should not receive capabilities, got %v", ready.Capabilities)
+		}
+		commitDirectTurn(t, sess, ready.Epoch, "utt_da_legacy", "req_da_legacy", "Are you there?")
+
+		if len(disp.SentDMs()) != 0 {
+			t.Fatalf("expected 0 sends, got %d", len(disp.SentDMs()))
+		}
+		for _, m := range sess.OutboundMessages() {
+			if capMsg, ok := m.(CaptionUpdateMessage); ok {
+				if capMsg.OutcomeKind != DirectOutcomeNone {
+					t.Fatalf("unupgraded client must omit outcome_kind, got %q", capMsg.OutcomeKind)
+				}
+			}
+		}
+	})
+}
+
+func TestSession_DirectOutcomeClarification_HubRendersCandidatesZeroSends(t *testing.T) {
+	candidates := []RecipientCandidate{
+		{AgentID: "a-alpha", Project: "alpha", DisplayName: "reporter"},
+		{AgentID: "a-beta", Project: "beta", DisplayName: "reporter"},
+	}
+
+	for _, tc := range []struct {
+		name      string
+		modelText string
+	}{
+		{"empty_text_renders_canonical", ""},
+		{"invalid_action_claim_overridden_to_canonical", "I sent it to alpha. Did you mean beta?"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prov := &fixedPlanProvider{plan: ProviderPlan{
+				Direct: &DirectOutcome{
+					Kind:       DirectOutcomeClarification,
+					Text:       tc.modelText,
+					Candidates: candidates,
+				},
+			}}
+			sess, disp, ready := newDirectAnswersTestSession(t, prov, true)
+			commitDirectTurn(t, sess, ready.Epoch, "utt_clar_cand", "req_clar_cand", "Ask the reporter")
+
+			if len(disp.SentDMs()) != 0 || disp.DispatchCalls("req_clar_cand") != 0 {
+				t.Fatalf("clarification must perform 0 sends")
+			}
+			var sawCaption, sawPlaybackStart bool
+			for _, m := range sess.OutboundMessages() {
+				switch m := m.(type) {
+				case ToolResultMessage:
+					t.Fatalf("unexpected tool.result on clarification: %+v", m)
+				case PlaybackStartMessage:
+					sawPlaybackStart = true
+					if m.Kind != PlaybackKindClarification {
+						t.Fatalf("playback kind = %q, want %q", m.Kind, PlaybackKindClarification)
+					}
+				case CaptionUpdateMessage:
+					sawCaption = true
+					want := "Which reporter did you mean: alpha or beta?"
+					if m.Text != want {
+						t.Fatalf("caption text = %q, want %q", m.Text, want)
+					}
+					if m.OutcomeKind != DirectOutcomeClarification {
+						t.Fatalf("outcome_kind = %q, want %q", m.OutcomeKind, DirectOutcomeClarification)
+					}
+				}
+			}
+			if !sawCaption || !sawPlaybackStart {
+				t.Fatalf("expected caption=%v playback_start=%v", sawCaption, sawPlaybackStart)
+			}
+		})
+	}
+}
+
+func TestSession_TruthfulLimitation_ReplacesRecipientPromptWithZeroSends(t *testing.T) {
+	t.Run("empty_plan_general_emits_direct_limitation", func(t *testing.T) {
+		prov := &fixedPlanProvider{plan: ProviderPlan{}}
+		sess, disp, ready := newDirectAnswersTestSession(t, prov, true)
+		commitDirectTurn(t, sess, ready.Epoch, "utt_lim_1", "req_lim_1", "What is the weather?")
+
+		if len(disp.SentDMs()) != 0 || disp.DispatchCalls("req_lim_1") != 0 {
+			t.Fatalf("expected 0 sends")
+		}
+		if len(sess.OutboundFrames()) != 0 {
+			t.Fatalf("empty plan must remain caption-only (0 frames), got %d", len(sess.OutboundFrames()))
+		}
+		var capMsg CaptionUpdateMessage
+		var count int
+		for _, m := range sess.OutboundMessages() {
+			if c, ok := m.(CaptionUpdateMessage); ok {
+				capMsg = c
+				count++
+			}
+			if tr, ok := m.(ToolResultMessage); ok {
+				t.Fatalf("unexpected tool.result: %+v", tr)
+			}
+		}
+		if count != 1 {
+			t.Fatalf("expected 1 caption, got %d", count)
+		}
+		if capMsg.Text != DirectLimitationText {
+			t.Fatalf("caption text = %q, want %q", capMsg.Text, DirectLimitationText)
+		}
+		if capMsg.OutcomeKind != DirectOutcomeLimitation {
+			t.Fatalf("outcome_kind = %q, want %q", capMsg.OutcomeKind, DirectOutcomeLimitation)
+		}
+	})
+
+	t.Run("empty_plan_project_count_emits_project_count_limitation", func(t *testing.T) {
+		prov := &fixedPlanProvider{plan: ProviderPlan{}}
+		sess, disp, ready := newDirectAnswersTestSession(t, prov, true)
+		commitDirectTurn(t, sess, ready.Epoch, "utt_lim_pc", "req_lim_pc", "How many projects do I have?")
+
+		if len(disp.SentDMs()) != 0 || disp.DispatchCalls("req_lim_pc") != 0 {
+			t.Fatalf("expected 0 sends")
+		}
+		for _, m := range sess.OutboundMessages() {
+			if c, ok := m.(CaptionUpdateMessage); ok {
+				if c.Text != ProjectCountUnavailableText {
+					t.Fatalf("caption text = %q, want %q", c.Text, ProjectCountUnavailableText)
+				}
+				if c.OutcomeKind != DirectOutcomeLimitation {
+					t.Fatalf("outcome_kind = %q, want %q", c.OutcomeKind, DirectOutcomeLimitation)
+				}
+			}
+		}
+	})
+
+	t.Run("explicit_limitation_outcome_speaks_and_captions_zero_sends", func(t *testing.T) {
+		prov := &fixedPlanProvider{plan: ProviderPlan{
+			Direct: &DirectOutcome{
+				Kind: DirectOutcomeLimitation,
+				Text: ProjectCountUnavailableText,
+			},
+		}}
+		sess, disp, ready := newDirectAnswersTestSession(t, prov, true)
+		commitDirectTurn(t, sess, ready.Epoch, "utt_lim_spoken", "req_lim_spoken", "How many projects do I have?")
+
+		if len(disp.SentDMs()) != 0 || disp.DispatchCalls("req_lim_spoken") != 0 {
+			t.Fatalf("expected 0 sends")
+		}
+		if len(sess.OutboundFrames()) == 0 {
+			t.Fatal("expected spoken audio frames for explicit limitation outcome")
+		}
+		var sawCaption bool
+		for _, m := range sess.OutboundMessages() {
+			if tr, ok := m.(ToolResultMessage); ok {
+				t.Fatalf("unexpected tool.result: %+v", tr)
+			}
+			if c, ok := m.(CaptionUpdateMessage); ok {
+				sawCaption = true
+				if c.Text != ProjectCountUnavailableText || c.OutcomeKind != DirectOutcomeLimitation {
+					t.Fatalf("got caption (%q, %q), want (%q, %q)", c.Text, c.OutcomeKind, ProjectCountUnavailableText, DirectOutcomeLimitation)
+				}
+			}
+		}
+		if !sawCaption {
+			t.Fatal("expected caption.update for limitation outcome")
+		}
+	})
+}
+
+func TestSession_ExplicitSendPreservedWithDirectAnswersCapability(t *testing.T) {
+	prov := &fixedPlanProvider{plan: ProviderPlan{
+		ToolCall: &ProviderToolCall{
+			ProviderToolCallID: "call_1",
+			RequestID:          "req_send_1",
+			TargetHint:         "reporter",
+			ProjectHint:        "alpha",
+			Body:               "Please share status",
+		},
+	}}
+	sess, disp, ready := newDirectAnswersTestSession(t, prov, true)
+	commitDirectTurn(t, sess, ready.Epoch, "utt_send_1", "req_send_1", "Ask the reporter in alpha to share status")
+
+	if len(disp.SentDMs()) != 1 {
+		t.Fatalf("explicit send dispatched %d DMs, want 1", len(disp.SentDMs()))
+	}
+	var sawToolResult bool
+	for _, m := range sess.OutboundMessages() {
+		if tr, ok := m.(ToolResultMessage); ok && tr.Outcome == ToolOutcomeAccepted {
+			sawToolResult = true
+		}
+	}
+	if !sawToolResult {
+		t.Fatal("expected tool.result(accepted) for explicit send")
+	}
+}
+
+func TestProtocol_DirectAnswersValidation(t *testing.T) {
+	ready := SessionReadyMessage{
+		V:                  ProtocolVersion,
+		Type:               TypeSessionReady,
+		SessionID:          "vs_1",
+		Epoch:              1,
+		Audio:              DefaultAudioFormat(),
+		CreditWindowFrames: 12,
+		IdleTimeoutMs:      60000,
+		Capabilities:       []string{CapabilityDirectAnswers},
+	}
+	if err := ready.Validate(); err != nil {
+		t.Fatalf("valid SessionReadyMessage failed: %v", err)
+	}
+	badReady := ready
+	badReady.Capabilities = []string{""}
+	if err := badReady.Validate(); err == nil {
+		t.Fatal("expected error for empty capability in SessionReadyMessage")
+	}
+
+	capMsg := CaptionUpdateMessage{
+		V:           ProtocolVersion,
+		Type:        TypeCaptionUpdate,
+		Epoch:       1,
+		Speaker:     CaptionSpeakerAssistant,
+		SpanID:      "cap_1",
+		Seq:         1,
+		Text:        DirectLimitationText,
+		Final:       true,
+		OutcomeKind: DirectOutcomeLimitation,
+	}
+	if err := capMsg.Validate(); err != nil {
+		t.Fatalf("valid CaptionUpdateMessage failed: %v", err)
+	}
+	badCap := capMsg
+	badCap.OutcomeKind = DirectOutcomeKind("bogus")
+	if err := badCap.Validate(); err == nil {
+		t.Fatal("expected error for invalid outcome_kind in CaptionUpdateMessage")
+	}
+}
