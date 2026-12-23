@@ -1721,7 +1721,7 @@ func (d voiceProactiveDeps) VerifyPendingDecision(ctx context.Context, decisionI
 	if dec.ConversationID != "" && conversationID != "" && dec.ConversationID != conversationID {
 		// Verify owner has access to the decision's conversation if different.
 		conv, convErr := d.s.store.GetConversation(ctx, dec.ConversationID)
-		if convErr != nil || !conv.DeletedAt.IsZero() {
+		if convErr != nil || (conv.DeletedAt != nil && !conv.DeletedAt.IsZero()) {
 			return false, nil
 		}
 		if conv.Kind == "direct" && strings.HasPrefix(conv.ExternalRef, "dm:") {
@@ -1786,7 +1786,7 @@ func (d voiceProactiveDeps) VerifyUpdateSourceAccess(ctx context.Context, snap h
 		}
 		return hubvoice.SourceAccessResult{Allowed: false}, err
 	}
-	if !conv.DeletedAt.IsZero() {
+	if conv.DeletedAt != nil && !conv.DeletedAt.IsZero() {
 		return hubvoice.SourceAccessResult{Allowed: false}, nil
 	}
 	if conv.Kind == "direct" && strings.HasPrefix(conv.ExternalRef, "dm:") {

@@ -278,17 +278,14 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 		Type:        messages.TypeDecisionPrompt,
 		AgentID:     buildAgent.ID,
 	}
-	require.NoError(t, s.CreateMessage(ctx, promptMsg))
-	decRes, err := s.CreateDecisionPrompt(ctx, store.CreateDecisionPromptInput{
-		ProjectID:      proj.ID,
-		MessageID:      promptMsg.ID,
+	decRes, err := s.CreateDecisionPrompt(ctx, &store.DecisionPromptInput{
+		Message:        promptMsg,
+		Intro:          "Choose deploy target",
 		AskerAgentID:   buildAgent.ID,
 		AskerAgentName: buildAgent.Name,
-		Decisions: []store.CreateDecisionItem{{
-			Key:       "deploy-target",
-			KeyNorm:   "deploy-target",
-			KeySource: store.DecisionKeySourceAgent,
-			Question:  "Where to deploy?",
+		Decisions: []messages.Decision{{
+			Key:      "deploy-target",
+			Question: "Where to deploy?",
 			Choices: []messages.Choice{
 				{ID: "staging", Label: "Staging"},
 				{ID: "canary", Label: "Canary"},
@@ -359,23 +356,25 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 	// 9. validateDelegateDMReply remains untouched: unsolicited delegate DM still 403.
 	del, err := s.GetPersonalDelegateByOwner(ctx, alice.ID)
 	require.NoError(t, err)
+	projIDPtr := proj.ID
 	unsolicitedConv := &store.Conversation{
 		ID:          uuid.NewString(),
 		ExternalRef: "dm:agent:" + buildAgent.ID + ":delegate:" + del.ID,
 		Kind:        "direct",
-		ProjectID:   proj.ID,
+		Surface:     "native",
+		ProjectID:   &projIDPtr,
 	}
 	require.NoError(t, s.CreateConversation(ctx, unsolicitedConv))
 	unsolicitedRec := doDelegateAgentRequest(t, srv, http.MethodPost, "/api/v1/agents/"+buildAgent.ID+"/outbound-message", agentTok, OutboundMessageRequest{
-		ConversationID: unsolicitedConv.ID,
-		Msg:            "Unsolicited delegate DM",
+		ConversationRef: "conv:" + unsolicitedConv.ID,
+		Msg:             "Unsolicited delegate DM",
 	})
 	require.Equal(t, http.StatusForbidden, unsolicitedRec.Code, unsolicitedRec.Body.String())
 
 	// 10. Revoked opt-in between discovery and send -> 403, ZERO writes, ZERO fallback DM.
 	beforeCount, err := cs.VoiceProactive().ListUpdates(ctx, alice.ID, store.VoiceProactiveUpdateListOptions{Cursor: 0, Limit: 200, IncludeArchived: true})
 	require.NoError(t, err)
-	msgsBefore, err := s.ListMessages(ctx, store.MessageFilter{ProjectID: proj.ID, Limit: 200})
+	msgsBefore, err := s.ListMessages(ctx, store.MessageFilter{ProjectID: proj.ID}, store.ListOptions{Limit: 200})
 	require.NoError(t, err)
 
 	revokeRec := doDelegateUserRequest(t, srv, http.MethodPut, "/api/v1/voice/proactive/preferences", alice, map[string]any{
@@ -402,10 +401,10 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 
 	afterCount, err := cs.VoiceProactive().ListUpdates(ctx, alice.ID, store.VoiceProactiveUpdateListOptions{Cursor: 0, Limit: 200, IncludeArchived: true})
 	require.NoError(t, err)
-	msgsAfter, err := s.ListMessages(ctx, store.MessageFilter{ProjectID: proj.ID, Limit: 200})
+	msgsAfter, err := s.ListMessages(ctx, store.MessageFilter{ProjectID: proj.ID}, store.ListOptions{Limit: 200})
 	require.NoError(t, err)
 	require.Equal(t, len(beforeCount), len(afterCount), "revoked opt-in must write 0 proactive updates")
-	require.Equal(t, len(msgsBefore), len(msgsAfter), "revoked opt-in must write 0 messages and no fallback DM")
+	require.Equal(t, len(msgsBefore.Items), len(msgsAfter.Items), "revoked opt-in must write 0 messages and no fallback DM")
 
 	// 11. Re-enable and test mute_source blocks subsequent sends.
 	reEnableRec := doDelegateUserRequest(t, srv, http.MethodPut, "/api/v1/voice/proactive/preferences", alice, map[string]any{
