@@ -86,9 +86,7 @@ export function pushPermission(): PushPermissionState {
  * - `Mac` platform (or `Macintosh` UA) combined with `navigator.maxTouchPoints > 1`
  *   catches iPadOS 13+, which reports a desktop macOS user agent and platform.
  */
-export function isIOSPlatform(
-  nav: Navigator | undefined = typeof navigator !== 'undefined' ? navigator : undefined
-): boolean {
+export function isIOSPlatform(nav: Navigator | undefined): boolean {
   if (!nav) return false;
   if (typeof (nav as Navigator & { standalone?: unknown }).standalone === 'boolean') {
     return true;

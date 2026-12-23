@@ -209,8 +209,19 @@ describe('isIOSPlatform', () => {
     ).toBe(false);
   });
 
-  it('returns false without throwing when navigator is unavailable', () => {
-    expect(isIOSPlatform(undefined)).toBe(false);
+  it('returns false without throwing when navigator is unavailable, without falling back to global navigator', () => {
+    const originalPlatform = Object.getOwnPropertyDescriptor(window.navigator, 'platform');
+    Object.defineProperty(window.navigator, 'platform', {
+      value: 'iPhone',
+      configurable: true,
+    });
+    try {
+      expect(isIOSPlatform(undefined)).toBe(false);
+    } finally {
+      if (originalPlatform) {
+        Object.defineProperty(window.navigator, 'platform', originalPlatform);
+      }
+    }
   });
 });
 
