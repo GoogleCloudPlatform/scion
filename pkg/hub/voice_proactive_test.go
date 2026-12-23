@@ -671,7 +671,7 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 
 	// 14. Unsupported companion payloads on voice-delegate:<user-id> are
 	// rejected with 400 validation_error and write 0 messages, 0 updates, and 0 decisions.
-	setServerExperimentDefault(t, srv, experiments.WebDecisions, true)
+	setServerExperimentDefault(t, srv, experiments.Decisions, true)
 	setServerExperimentDefault(t, srv, experiments.AgentSecrets, true)
 	setServerExperimentDefault(t, srv, experiments.CommandRequests, true)
 
@@ -701,7 +701,7 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 				Decisions: []messages.DecisionInput{{
 					ID:       "inline-dec",
 					Question: "Proceed?",
-					Choices:  messages.ChoiceInputList{{Label: "Yes"}, {Label: "No"}},
+					Choices:  []messages.ChoiceInput{{Label: "Yes"}, {Label: "No"}},
 				}},
 				Update: &hubvoice.ProactiveUpdateInput{Kind: "blocker", State: "open", Summary: "Inline decision"},
 			},
@@ -724,8 +724,8 @@ func TestVoiceProactive_FirstProofAndHTTPContract(t *testing.T) {
 				Recipient: "voice-delegate:" + alice.ID,
 				Msg:       "Inline command",
 				CommandRequest: &messages.CommandRequestInput{
-					Key:     "run-check",
-					Command: "echo hi",
+					Key:    "run-check",
+					Script: "echo hi",
 				},
 				Update: &hubvoice.ProactiveUpdateInput{Kind: "blocker", State: "open", Summary: "Inline command"},
 			},
