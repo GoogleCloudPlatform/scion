@@ -28,6 +28,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/version"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
 	"github.com/gorilla/websocket"
 )
 
@@ -233,6 +234,7 @@ const (
 	DiagStageReplyPresentedWritten  DiagStage = "reply.presented_written"
 	DiagStageReplyCueSynth          DiagStage = "reply.cue_synth"
 	DiagStageReplyCueEmitted        DiagStage = "reply.cue_emitted"
+	DiagStageReplyRender            DiagStage = "reply.render"
 	DiagStageReplySpeechSynth       DiagStage = "reply.speech_synth"
 	DiagStageReplyTranscriptVerify  DiagStage = "reply.transcript_verify"
 	DiagStageReplyPlaybackStart     DiagStage = "reply.playback_start"
@@ -269,6 +271,7 @@ func SanitizeDiagStage(s DiagStage) DiagStage {
 		DiagStageReplyPresentedWritten,
 		DiagStageReplyCueSynth,
 		DiagStageReplyCueEmitted,
+		DiagStageReplyRender,
 		DiagStageReplySpeechSynth,
 		DiagStageReplyTranscriptVerify,
 		DiagStageReplyPlaybackStart,
@@ -284,6 +287,28 @@ func SanitizeDiagStage(s DiagStage) DiagStage {
 		return s
 	default:
 		return DiagStageUnknown
+	}
+}
+
+// SanitizeRenderOutcome returns outcome if it is one of the closed
+// replyrender.Outcome categories, and "unknown" otherwise so free-form text can
+// never enter Hub structured logs.
+func SanitizeRenderOutcome(outcome string) string {
+	switch replyrender.Outcome(outcome) {
+	case replyrender.OutcomeSummarized,
+		replyrender.OutcomeBypassedMissingLink,
+		replyrender.OutcomeBypassedFullRead,
+		replyrender.OutcomeBypassedVerbatimAsk,
+		replyrender.OutcomeBypassedShortReply,
+		replyrender.OutcomeFallbackUnconfigured,
+		replyrender.OutcomeFallbackTimeout,
+		replyrender.OutcomeFallbackRateLimited,
+		replyrender.OutcomeFallbackBudgetCap,
+		replyrender.OutcomeFallbackProviderErr,
+		replyrender.OutcomeFallbackUnsafeOutput:
+		return outcome
+	default:
+		return "unknown"
 	}
 }
 
@@ -1030,6 +1055,16 @@ func (d *connDiagTracker) LogSessionReplyEvent(ev voiceproto.ReplyDiagEvent, rep
 	}
 	if ev.PlayRefusalReason != "" {
 		extra = append(extra, "play_refusal_reason", string(SanitizePlayRefusalReason(PlayRefusalReason(ev.PlayRefusalReason))))
+	}
+	if stage == DiagStageReplyRender {
+		extra = append(extra,
+			"render_outcome", SanitizeRenderOutcome(ev.RenderOutcome),
+			"model_invoked", ev.RenderModelInvoked,
+			"prompt_tokens", ev.RenderPromptTokens,
+			"output_tokens", ev.RenderOutputTokens,
+			"total_tokens", ev.RenderTotalTokens,
+			"estimated_cost_micro_usd", ev.RenderEstimatedCostMicroUSD,
+		)
 	}
 	switch ev.DurationState {
 	case "ok":

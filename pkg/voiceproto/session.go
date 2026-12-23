@@ -168,6 +168,15 @@ type ReplyDiagEvent struct {
 	DurationMs         int64
 	DurationState      string
 	ManualPlay         bool
+
+	// Content-free single-reply renderer metrics (populated only on Stage "reply.render").
+	// Never carries reply text, question text, or raw IDs.
+	RenderOutcome               string
+	RenderModelInvoked          bool
+	RenderPromptTokens          int
+	RenderOutputTokens          int
+	RenderTotalTokens           int
+	RenderEstimatedCostMicroUSD int64
 }
 
 // SessionConfig configures a deterministic Hub Voice Session.
@@ -2762,7 +2771,7 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 	}
 	// Spoken rendition and caption only; rec.Summary (the written card) is untouched.
 	renderStart := time.Now()
-	summaryText, rendition, rerr := s.resolveReplySpeechLocked(ctx, rec, requestedRendition)
+	summaryText, rendition, rerr := s.resolveReplySpeechLocked(ctx, rec, requestedRendition, manualPlay)
 	if rerr != nil {
 		if errors.Is(rerr, errPlaybackSuperseded) {
 			renderDurMs := max(time.Since(renderStart).Milliseconds(), 0)
