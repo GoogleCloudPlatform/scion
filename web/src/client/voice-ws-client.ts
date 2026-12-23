@@ -69,6 +69,12 @@ export interface VoiceCloseInfo {
   readonly errorCode?: SessionErrorCode | undefined;
   readonly terminal: boolean;
   readonly userMessage: string;
+  /**
+   * True only for an idle_timeout close that interrupted no work: no in-flight
+   * turn, no uncertain delivery and no unsent capture. An error already shown
+   * by the controller is kept regardless.
+   */
+  readonly ordinaryIdle?: boolean;
 }
 
 /**
@@ -373,6 +379,7 @@ export function classifyVoiceClose(
         };
       }
       if (protocolCode === 'idle_timeout' || reason === IDLE_TIMEOUT_IN_FLIGHT_TURN_REASON) {
+        const uncertainOrUnsent = Boolean(turnState?.uncertainCommit || turnState?.unsentCapture);
         const interruptedInFlightTurn =
           protocolReason === IDLE_TIMEOUT_IN_FLIGHT_TURN_REASON ||
           reason === IDLE_TIMEOUT_IN_FLIGHT_TURN_REASON;
@@ -383,7 +390,10 @@ export function classifyVoiceClose(
           terminal: false,
           userMessage: interruptedInFlightTurn
             ? IDLE_TIMEOUT_IN_FLIGHT_TURN_MESSAGE
-            : 'Voice session timed out while idle. Use the toolbar microphone to talk again.',
+            : uncertainOrUnsent
+              ? formatConnectionLostMessage(turnState)
+              : 'Voice session timed out while idle. Use the toolbar microphone to talk again.',
+          ...(!interruptedInFlightTurn && !uncertainOrUnsent ? { ordinaryIdle: true } : {}),
         };
       }
       return {
