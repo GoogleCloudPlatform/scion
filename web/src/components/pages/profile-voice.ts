@@ -43,8 +43,10 @@ import {
   FEATURE_FLAGS_CHANGED_EVENT,
   voiceAutoTurnDetectionEnabled,
   voiceDebugTranscriptEnabled,
+  voiceMemoryEnabled,
   voiceModeEnabled,
 } from '../../utils/feature-flags.js';
+import type { VoiceMemoryCountDetail } from '../profile/profile-voice-memory.js';
 import type {
   EffectiveVoiceSource,
   PresetVoice,
@@ -129,6 +131,13 @@ export class ScionPageProfileVoice extends LitElement {
   @state() private hubVoiceEnabled = voiceModeEnabled();
   @state() private debugTranscriptEnabled = voiceDebugTranscriptEnabled();
   @state() private debugTranscriptPrivacyLoaded = false;
+  @state() private memoryTabEnabled = voiceMemoryEnabled();
+  @state() private activeTab: 'settings' | 'memory' = 'settings';
+  @state() private deepLinkEntryId = '';
+  @state() private memoryTabReady = false;
+  @state() private memoryCount: number | null = null;
+  @state() private memoryLimit = 20;
+  private memoryImportPromise: Promise<unknown> | null = null;
 
   // Preset voice state (from /api/v1/voice/voices when hub.voice_mode is enabled)
   @state() private activeProvider = '';
@@ -149,6 +158,13 @@ export class ScionPageProfileVoice extends LitElement {
     this.debugTranscriptEnabled = voiceDebugTranscriptEnabled();
     if (this.debugTranscriptEnabled) {
       this.ensureDebugTranscriptPrivacyLoaded();
+    }
+    const nextMemoryEnabled = voiceMemoryEnabled();
+    this.memoryTabEnabled = nextMemoryEnabled;
+    if (!nextMemoryEnabled && this.activeTab === 'memory') {
+      this.activeTab = 'settings';
+    } else if (nextMemoryEnabled) {
+      this.syncTabFromLocation();
     }
     const nextEnabled = voiceModeEnabled();
     const wasEnabled = this.hubVoiceEnabled;
@@ -351,6 +367,41 @@ export class ScionPageProfileVoice extends LitElement {
       color: var(--scion-text-muted);
       padding: 0.5rem 0;
     }
+
+    .voice-tablist {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-bottom: 1.25rem;
+      border-bottom: 1px solid var(--scion-border);
+      padding-bottom: 0.5rem;
+    }
+
+    .voice-tab {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      padding: 0.5rem 1rem;
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      background: var(--scion-surface);
+      color: var(--scion-text-muted);
+      font-size: 0.875rem;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+    }
+
+    .voice-tab[aria-selected='true'] {
+      border-color: var(--scion-primary);
+      background: var(--scion-primary-tint);
+      color: var(--scion-text);
+    }
+
+    .voice-tab:focus-visible {
+      outline: 2px solid var(--scion-primary);
+      outline-offset: 2px;
+    }
   `;
 
   private ensureDebugTranscriptPrivacyLoaded(): void {
@@ -367,8 +418,67 @@ export class ScionPageProfileVoice extends LitElement {
     if (this.debugTranscriptEnabled) {
       this.ensureDebugTranscriptPrivacyLoaded();
     }
+    this.syncTabFromLocation();
     void this.loadPreferences();
   }
+
+  private syncTabFromLocation(): void {
+    if (!this.memoryTabEnabled || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get('tab');
+    const entryParam = params.get('entry')?.trim() ?? '';
+    const hash = window.location.hash.replace(/^#/, '').toLowerCase();
+    if (tabParam === 'memory' || hash === 'memory') {
+      this.activeTab = 'memory';
+      this.deepLinkEntryId = entryParam;
+      void this.ensureMemoryTabLoaded();
+    }
+  }
+
+  private async ensureMemoryTabLoaded(): Promise<void> {
+    if (this.memoryTabReady) return;
+    if (!this.memoryImportPromise) {
+      this.memoryImportPromise = import('../profile/profile-voice-memory.js');
+    }
+    try {
+      await this.memoryImportPromise;
+      this.memoryTabReady = true;
+    } catch {
+      this.memoryImportPromise = null;
+    }
+  }
+
+  private selectTab(tab: 'settings' | 'memory'): void {
+    this.activeTab = tab;
+    if (tab === 'memory') {
+      void this.ensureMemoryTabLoaded();
+    }
+  }
+
+  private handleTabKeyDown(e: KeyboardEvent): void {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') {
+      return;
+    }
+    e.preventDefault();
+    const nextTab: 'settings' | 'memory' =
+      e.key === 'Home'
+        ? 'settings'
+        : e.key === 'End'
+          ? 'memory'
+          : this.activeTab === 'settings'
+            ? 'memory'
+            : 'settings';
+    this.selectTab(nextTab);
+    void this.updateComplete.then(() => {
+      const btn = this.renderRoot.querySelector<HTMLButtonElement>(`#voice-tab-${nextTab}`);
+      btn?.focus();
+    });
+  }
+
+  private readonly handleMemoryCountChanged = (e: CustomEvent<VoiceMemoryCountDetail>): void => {
+    this.memoryCount = e.detail.count;
+    this.memoryLimit = e.detail.limit || 20;
+  };
 
   override disconnectedCallback(): void {
     window.removeEventListener(VOICE_CAPABILITIES_CHANGED_EVENT, this.onCapabilitiesChanged);
@@ -661,196 +771,261 @@ export class ScionPageProfileVoice extends LitElement {
         </p>
       </div>
 
-      ${this.loadError
-        ? html`<sl-alert variant="danger" open>${this.loadError}</sl-alert>`
-        : nothing}
-      ${!this.hubVoiceEnabled
+      ${this.memoryTabEnabled
         ? html`
-            <sl-alert variant="neutral" open>
-              Voice Mode is currently disabled on this Hub. Your preferences are saved and preserved
-              here, and remain inactive while Hub Voice Mode is off.
-            </sl-alert>
-          `
-        : nothing}
-      ${this.saveError
-        ? html`<sl-alert variant="danger" open>${this.saveError}</sl-alert>`
-        : nothing}
-      ${this.saveSuccess
-        ? html`<sl-alert variant="success" open>Voice preferences saved.</sl-alert>`
-        : nothing}
-
-      <div class="section-card">
-        <h2>Activation Mode</h2>
-        <p class="section-desc">
-          Select how you prefer to trigger voice requests. Press-to-talk is the default when no
-          preference is set.
-        </p>
-
-        <sl-radio-group
-          label="Voice activation mode"
-          .value=${this.mode}
-          @sl-change=${this.handleModeChange}
-        >
-          <sl-radio value="push_to_talk">
-            <div class="mode-option">
-              <span class="mode-title">Press-to-talk</span>
-              <span class="mode-help">
-                Hold the microphone control while speaking and release to send.
-              </span>
-            </div>
-          </sl-radio>
-
-          <sl-radio value="toggle_talk">
-            <div class="mode-option">
-              <span class="mode-title">
-                Press-to-toggle
-                ${!this.capabilities.toggleTalkAvailable
-                  ? html`<sl-badge variant="neutral">Unavailable</sl-badge>`
-                  : nothing}
-              </span>
-              <span class="mode-help">
-                Press once to start capturing and press again to stop and send.
-                ${!this.capabilities.toggleTalkAvailable
-                  ? 'Currently unavailable in this client; your saved choice is preserved.'
-                  : ''}
-              </span>
-            </div>
-          </sl-radio>
-
-          <sl-radio value="hotword">
-            <div class="mode-option">
-              <span class="mode-title">
-                Hotword
-                ${!this.capabilities.hotwordAvailable
-                  ? html`<sl-badge variant="neutral">Unavailable</sl-badge>`
-                  : nothing}
-              </span>
-              <span class="mode-help">
-                Listen locally for one of your hotword phrases before sending audio.
-                ${!this.capabilities.hotwordAvailable
-                  ? 'Local hotword detection is not yet available; your selection and phrase list are preserved without activating the microphone.'
-                  : ''}
-              </span>
-            </div>
-          </sl-radio>
-        </sl-radio-group>
-      </div>
-
-      <div class="section-card" id="safari-mic-help">
-        <h2>Browser microphone permission</h2>
-        <p class="section-desc">
-          Voice Mode asks your browser for the microphone only when you start talking, never when
-          you open this page or save preferences.
-        </p>
-        <sl-details summary="Safari keeps asking for the microphone?">
-          <p class="section-desc">
-            Set Microphone to <strong>Allow</strong> for this site so Safari stops asking each time.
-          </p>
-          <ol class="safari-mic-steps">
-            <li>
-              <strong>Mac:</strong> With this site open, choose Safari &gt; Settings for This
-              Website, then set Microphone to Allow. You can also open Safari &gt; Settings &gt;
-              Websites &gt; Microphone and set this site to Allow.
-            </li>
-            <li>
-              <strong>iPhone or iPad:</strong> Tap the aA (or page settings) button in the address
-              bar, choose Website Settings, then set Microphone to Allow.
-            </li>
-          </ol>
-          <p class="safari-mic-note">
-            If you chose Don&rsquo;t Allow earlier, change the setting to Allow and reload this
-            page. Voice Mode releases the microphone when you stop talking.
-          </p>
-        </sl-details>
-      </div>
-
-      ${this.autoTurnsOffered
-        ? html`
-            <div class="section-card">
-              <h2>Hands-free turn detection</h2>
-              <p class="section-desc">
-                Experimental. With Press-to-toggle, keep the microphone open and let Voice Mode end
-                each message after a natural pause. Use the Finish button to send and stop, or
-                Cancel to discard and stop. Headphones are recommended. Off by default.
-              </p>
-              <sl-switch
-                id="turn-detection-auto"
-                .checked=${this.turnDetection === 'auto'}
-                @sl-change=${this.handleTurnDetectionChange}
+            <div
+              class="voice-tablist"
+              role="tablist"
+              aria-label="Voice profile sections"
+              @keydown=${this.handleTabKeyDown}
+            >
+              <button
+                type="button"
+                role="tab"
+                id="voice-tab-settings"
+                class="voice-tab"
+                aria-selected=${this.activeTab === 'settings' ? 'true' : 'false'}
+                aria-controls="voice-panel-settings"
+                tabindex=${this.activeTab === 'settings' ? '0' : '-1'}
+                @click=${(): void => this.selectTab('settings')}
               >
-                End my turn automatically when I pause
-              </sl-switch>
+                Voice settings
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="voice-tab-memory"
+                class="voice-tab"
+                aria-selected=${this.activeTab === 'memory' ? 'true' : 'false'}
+                aria-controls="voice-panel-memory"
+                tabindex=${this.activeTab === 'memory' ? '0' : '-1'}
+                @click=${(): void => this.selectTab('memory')}
+              >
+                ${this.memoryCount !== null
+                  ? `Memory (${this.memoryCount} / ${this.memoryLimit})`
+                  : 'Memory'}
+              </button>
             </div>
           `
         : nothing}
-
-      <div class="section-card">
-        <h2>Hotword Phrases</h2>
-        <p class="section-desc">
-          Manage your personal hotword phrases. Your phrase list is preserved even when you switch
-          activation modes.
-        </p>
-
-        <div class="phrase-form">
-          <sl-input
-            label="Add hotword phrase"
-            placeholder="e.g. Hey Scion"
-            .value=${this.newPhrase}
-            @sl-input=${this.handleNewPhraseInput}
-            @keydown=${this.handlePhraseKeyDown}
-          ></sl-input>
-          <sl-button variant="default" @click=${this.handleAddPhrase}>
-            <sl-icon slot="prefix" name="plus-lg"></sl-icon>
-            Add phrase
-          </sl-button>
-        </div>
-
-        ${this.phraseError
-          ? html`<sl-alert variant="warning" open>${this.phraseError}</sl-alert>`
-          : nothing}
-        ${this.hotwordPhrases.length === 0
-          ? html`<p class="empty-phrases">No hotword phrases saved yet.</p>`
-          : html`
-              <ul class="phrase-list">
-                ${this.hotwordPhrases.map(
-                  (phrase, idx) => html`
-                    <li class="phrase-item">
-                      <span class="phrase-text">${phrase}</span>
-                      <sl-button
-                        size="small"
-                        variant="text"
-                        @click=${() => this.handleRemovePhrase(idx)}
-                      >
-                        Remove
-                      </sl-button>
-                    </li>
+      ${this.memoryTabEnabled && this.activeTab === 'memory'
+        ? html`
+            <div role="tabpanel" id="voice-panel-memory" aria-labelledby="voice-tab-memory">
+              ${this.memoryTabReady
+                ? html`
+                    <scion-profile-voice-memory
+                      .focusedEntryId=${this.deepLinkEntryId}
+                      @voice-memory-count-changed=${this.handleMemoryCountChanged}
+                    ></scion-profile-voice-memory>
                   `
-                )}
-              </ul>
-            `}
+                : html`
+                    <div class="loading-state" role="status">
+                      <sl-spinner></sl-spinner>
+                      <span>Loading personal memory…</span>
+                    </div>
+                  `}
+            </div>
+          `
+        : html`
+            <div
+              role=${this.memoryTabEnabled ? 'tabpanel' : nothing}
+              id=${this.memoryTabEnabled ? 'voice-panel-settings' : nothing}
+              aria-labelledby=${this.memoryTabEnabled ? 'voice-tab-settings' : nothing}
+            >
+              ${this.loadError
+                ? html`<sl-alert variant="danger" open>${this.loadError}</sl-alert>`
+                : nothing}
+              ${!this.hubVoiceEnabled
+                ? html`
+                    <sl-alert variant="neutral" open>
+                      Voice Mode is currently disabled on this Hub. Your preferences are saved and
+                      preserved here, and remain inactive while Hub Voice Mode is off.
+                    </sl-alert>
+                  `
+                : nothing}
+              ${this.saveError
+                ? html`<sl-alert variant="danger" open>${this.saveError}</sl-alert>`
+                : nothing}
+              ${this.saveSuccess
+                ? html`<sl-alert variant="success" open>Voice preferences saved.</sl-alert>`
+                : nothing}
 
-        <p class="bounds-note">
-          Up to ${VOICE_MAX_HOTWORD_PHRASES} phrases, max ${VOICE_MAX_HOTWORD_PHRASE_LENGTH}
-          characters each. Leading and trailing whitespace is trimmed; empty, duplicate, and control
-          characters are rejected.
-        </p>
-      </div>
+              <div class="section-card">
+                <h2>Activation Mode</h2>
+                <p class="section-desc">
+                  Select how you prefer to trigger voice requests. Press-to-talk is the default when
+                  no preference is set.
+                </p>
 
-      ${this.renderPresetVoiceSection()}
-      ${this.debugTranscriptEnabled && this.debugTranscriptPrivacyLoaded
-        ? html`<scion-voice-debug-transcript-privacy></scion-voice-debug-transcript-privacy>`
-        : nothing}
+                <sl-radio-group
+                  label="Voice activation mode"
+                  .value=${this.mode}
+                  @sl-change=${this.handleModeChange}
+                >
+                  <sl-radio value="push_to_talk">
+                    <div class="mode-option">
+                      <span class="mode-title">Press-to-talk</span>
+                      <span class="mode-help">
+                        Hold the microphone control while speaking and release to send.
+                      </span>
+                    </div>
+                  </sl-radio>
 
-      <div class="actions">
-        <sl-button
-          variant="primary"
-          ?loading=${this.saving}
-          ?disabled=${this.saving || !this.userId}
-          @click=${this.handleSave}
-        >
-          Save preferences
-        </sl-button>
-      </div>
+                  <sl-radio value="toggle_talk">
+                    <div class="mode-option">
+                      <span class="mode-title">
+                        Press-to-toggle
+                        ${!this.capabilities.toggleTalkAvailable
+                          ? html`<sl-badge variant="neutral">Unavailable</sl-badge>`
+                          : nothing}
+                      </span>
+                      <span class="mode-help">
+                        Press once to start capturing and press again to stop and send.
+                        ${!this.capabilities.toggleTalkAvailable
+                          ? 'Currently unavailable in this client; your saved choice is preserved.'
+                          : ''}
+                      </span>
+                    </div>
+                  </sl-radio>
+
+                  <sl-radio value="hotword">
+                    <div class="mode-option">
+                      <span class="mode-title">
+                        Hotword
+                        ${!this.capabilities.hotwordAvailable
+                          ? html`<sl-badge variant="neutral">Unavailable</sl-badge>`
+                          : nothing}
+                      </span>
+                      <span class="mode-help">
+                        Listen locally for one of your hotword phrases before sending audio.
+                        ${!this.capabilities.hotwordAvailable
+                          ? 'Local hotword detection is not yet available; your selection and phrase list are preserved without activating the microphone.'
+                          : ''}
+                      </span>
+                    </div>
+                  </sl-radio>
+                </sl-radio-group>
+              </div>
+
+              <div class="section-card" id="safari-mic-help">
+                <h2>Browser microphone permission</h2>
+                <p class="section-desc">
+                  Voice Mode asks your browser for the microphone only when you start talking, never
+                  when you open this page or save preferences.
+                </p>
+                <sl-details summary="Safari keeps asking for the microphone?">
+                  <p class="section-desc">
+                    Set Microphone to <strong>Allow</strong> for this site so Safari stops asking
+                    each time.
+                  </p>
+                  <ol class="safari-mic-steps">
+                    <li>
+                      <strong>Mac:</strong> With this site open, choose Safari &gt; Settings for
+                      This Website, then set Microphone to Allow. You can also open Safari &gt;
+                      Settings &gt; Websites &gt; Microphone and set this site to Allow.
+                    </li>
+                    <li>
+                      <strong>iPhone or iPad:</strong> Tap the aA (or page settings) button in the
+                      address bar, choose Website Settings, then set Microphone to Allow.
+                    </li>
+                  </ol>
+                  <p class="safari-mic-note">
+                    If you chose Don&rsquo;t Allow earlier, change the setting to Allow and reload
+                    this page. Voice Mode releases the microphone when you stop talking.
+                  </p>
+                </sl-details>
+              </div>
+
+              ${this.autoTurnsOffered
+                ? html`
+                    <div class="section-card">
+                      <h2>Hands-free turn detection</h2>
+                      <p class="section-desc">
+                        Experimental. With Press-to-toggle, keep the microphone open and let Voice
+                        Mode end each message after a natural pause. Use the Finish button to send
+                        and stop, or Cancel to discard and stop. Headphones are recommended. Off by
+                        default.
+                      </p>
+                      <sl-switch
+                        id="turn-detection-auto"
+                        .checked=${this.turnDetection === 'auto'}
+                        @sl-change=${this.handleTurnDetectionChange}
+                      >
+                        End my turn automatically when I pause
+                      </sl-switch>
+                    </div>
+                  `
+                : nothing}
+
+              <div class="section-card">
+                <h2>Hotword Phrases</h2>
+                <p class="section-desc">
+                  Manage your personal hotword phrases. Your phrase list is preserved even when you
+                  switch activation modes.
+                </p>
+
+                <div class="phrase-form">
+                  <sl-input
+                    label="Add hotword phrase"
+                    placeholder="e.g. Hey Scion"
+                    .value=${this.newPhrase}
+                    @sl-input=${this.handleNewPhraseInput}
+                    @keydown=${this.handlePhraseKeyDown}
+                  ></sl-input>
+                  <sl-button variant="default" @click=${this.handleAddPhrase}>
+                    <sl-icon slot="prefix" name="plus-lg"></sl-icon>
+                    Add phrase
+                  </sl-button>
+                </div>
+
+                ${this.phraseError
+                  ? html`<sl-alert variant="warning" open>${this.phraseError}</sl-alert>`
+                  : nothing}
+                ${this.hotwordPhrases.length === 0
+                  ? html`<p class="empty-phrases">No hotword phrases saved yet.</p>`
+                  : html`
+                      <ul class="phrase-list">
+                        ${this.hotwordPhrases.map(
+                          (phrase, idx) => html`
+                            <li class="phrase-item">
+                              <span class="phrase-text">${phrase}</span>
+                              <sl-button
+                                size="small"
+                                variant="text"
+                                @click=${() => this.handleRemovePhrase(idx)}
+                              >
+                                Remove
+                              </sl-button>
+                            </li>
+                          `
+                        )}
+                      </ul>
+                    `}
+
+                <p class="bounds-note">
+                  Up to ${VOICE_MAX_HOTWORD_PHRASES} phrases, max ${VOICE_MAX_HOTWORD_PHRASE_LENGTH}
+                  characters each. Leading and trailing whitespace is trimmed; empty, duplicate, and
+                  control characters are rejected.
+                </p>
+              </div>
+
+              ${this.renderPresetVoiceSection()}
+              ${this.debugTranscriptEnabled && this.debugTranscriptPrivacyLoaded
+                ? html`<scion-voice-debug-transcript-privacy></scion-voice-debug-transcript-privacy>`
+                : nothing}
+
+              <div class="actions">
+                <sl-button
+                  variant="primary"
+                  ?loading=${this.saving}
+                  ?disabled=${this.saving || !this.userId}
+                  @click=${this.handleSave}
+                >
+                  Save preferences
+                </sl-button>
+              </div>
+            </div>
+          `}
     `;
   }
 

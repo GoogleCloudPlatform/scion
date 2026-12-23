@@ -27,7 +27,14 @@ export const VOICE_PROTOCOL_VERSION = 1;
 export const VOICE_WS_SUBPROTOCOL = 'scion.voice.v1';
 export const VOICE_WS_FEED_SUBPROTOCOL = 'scion.voice.v1.feed';
 export const VOICE_WS_RECALL_SUBPROTOCOL = 'scion.voice.v1.recall';
+export const VOICE_WS_EXT_SUBPROTOCOL = 'scion.voice.v1.ext';
 export const VOICE_WS_SUBPROTOCOLS = [
+  VOICE_WS_RECALL_SUBPROTOCOL,
+  VOICE_WS_FEED_SUBPROTOCOL,
+  VOICE_WS_SUBPROTOCOL,
+] as const;
+export const VOICE_WS_EXT_SUBPROTOCOLS = [
+  VOICE_WS_EXT_SUBPROTOCOL,
   VOICE_WS_RECALL_SUBPROTOCOL,
   VOICE_WS_FEED_SUBPROTOCOL,
   VOICE_WS_SUBPROTOCOL,
@@ -284,7 +291,18 @@ export type CardActionKind =
   | 'focus'
   | 'clear_focus'
   /** Recall subprotocol only: ask for an update; the Hub holds the destination. */
-  | 'ask_update';
+  | 'ask_update'
+  | 'cancel_memory'
+  | 'retry_memory';
+export type MemoryStatusState = 'active' | 'paused' | 'empty' | 'degraded_slow' | 'unavailable';
+export type MemoryInvalidatedReason =
+  | 'updated'
+  | 'forgotten'
+  | 'paused'
+  | 'cleared'
+  | 'access_changed';
+export type MemoryEntryKind = 'alias' | 'preference' | 'fact';
+export type MemoryEntryScope = 'global' | 'project';
 export type PresenceState = 'active' | 'talking' | 'away' | 'background';
 export type ToolOutcome = 'accepted' | 'denied' | 'unknown' | 'ambiguous';
 export type CardPlaybackState =
@@ -377,7 +395,8 @@ export type VoiceSessionCapability =
   | 'offer_status_v1'
   | 'play_retry_v1'
   | 'diag_v1'
-  | 'catchup_recap_v1';
+  | 'catchup_recap_v1'
+  | 'memory';
 
 export const KNOWN_SESSION_CAPABILITIES: ReadonlySet<VoiceSessionCapability> = new Set([
   'auto_turns',
@@ -387,6 +406,7 @@ export const KNOWN_SESSION_CAPABILITIES: ReadonlySet<VoiceSessionCapability> = n
   'play_retry_v1',
   'diag_v1',
   'catchup_recap_v1',
+  'memory',
 ]);
 
 /** Offer playback kinds that may attach to caption.update under offer_status_v1. */
@@ -471,8 +491,9 @@ export interface CardActionMessage {
   v: 1;
   type: 'card.action';
   epoch: number;
-  /** Absent for clear_focus and ask_update. */
+  /** Absent for clear_focus, ask_update, cancel_memory, and retry_memory. */
   message_id?: string;
+  proposal_id?: string;
   action: CardActionKind;
   /** ask_update only; never carries a destination. */
   action_id?: string;
@@ -545,7 +566,7 @@ export interface SessionReadyMessage {
   draft?: boolean;
   /** True only when the Hub granted the recall capability for this session. */
   recall?: boolean;
-  /** Optional list of granted capabilities echoed by the Hub. */
+  /** Optional list of granted capabilities echoed by the Hub under scion.voice.v1.ext. */
   capabilities?: string[];
 }
 
@@ -781,6 +802,56 @@ export interface AnswerSourceMessage {
   sources?: AnswerSourceEntry[];
   ask_update?: { action_id: string; label: string };
   as_of?: string;
+  memory_used?: MemoryUsedRef[];
+}
+
+export interface MemoryStatusMessage {
+  v: 1;
+  type: 'memory.status';
+  epoch: number;
+  state: MemoryStatusState;
+  memory_version: number;
+  loaded_count: number;
+  saved_count: number;
+  invalidated_entry_ids?: string[];
+}
+
+export interface MemoryProposalMessage {
+  v: 1;
+  type: 'memory.proposal';
+  epoch: number;
+  utterance_id?: string;
+  proposal_id: string;
+  proposal_memory_version: number;
+  kind: MemoryEntryKind;
+  key: string;
+  value: string;
+  display_text: string;
+  scope: MemoryEntryScope;
+  project_id?: string;
+  project_label?: string;
+  at_limit: boolean;
+  conflict_existing_id?: string;
+}
+
+export interface MemoryInvalidatedMessage {
+  v: 1;
+  type: 'memory.invalidated';
+  epoch: number;
+  utterance_id?: string;
+  memory_version: number;
+  invalidated_entry_ids?: string[];
+  reason: MemoryInvalidatedReason;
+}
+
+export interface MemoryUsedRef {
+  entry_id: string;
+  kind: MemoryEntryKind;
+  key: string;
+  value: string;
+  scope: MemoryEntryScope;
+  scope_label: string;
+  display_label: string;
 }
 
 export type ServerVoiceMessage =
@@ -793,7 +864,10 @@ export type ServerVoiceMessage =
   | PlaybackEndMessage
   | CaptionUpdateMessage
   | SessionErrorMessage
-  | SessionCloseMessage;
+  | SessionCloseMessage
+  | MemoryStatusMessage
+  | MemoryProposalMessage
+  | MemoryInvalidatedMessage;
 
 function trimId(id: string): string {
   return id.length > MAX_ID_LENGTH ? id.slice(0, MAX_ID_LENGTH) : id;
@@ -940,6 +1014,9 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
       return JSON.stringify(out);
     }
     case 'card.action': {
+      if (msg.epoch < 1) {
+        throw new Error('Invalid card.action parameters');
+      }
       if (msg.action === 'ask_update') {
         if (msg.epoch < 1 || !msg.action_id || msg.message_id) {
           throw new Error('Invalid card.action parameters');
@@ -953,7 +1030,6 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
         } satisfies CardActionMessage);
       }
       if (msg.action === 'clear_focus') {
-        if (msg.epoch < 1) throw new Error('Invalid card.action parameters');
         return JSON.stringify({
           v: VOICE_PROTOCOL_VERSION,
           type: 'card.action',
@@ -961,7 +1037,29 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
           action: 'clear_focus',
         } satisfies CardActionMessage);
       }
-      if (msg.epoch < 1 || !msg.message_id) {
+      if (msg.action === 'cancel_memory') {
+        if (!msg.proposal_id) {
+          throw new Error('card.action cancel_memory requires proposal_id');
+        }
+        const out: CardActionMessage = {
+          v: VOICE_PROTOCOL_VERSION,
+          type: 'card.action',
+          epoch: msg.epoch,
+          proposal_id: trimId(msg.proposal_id),
+          action: msg.action,
+        };
+        return JSON.stringify(out);
+      }
+      if (msg.action === 'retry_memory') {
+        const out: CardActionMessage = {
+          v: VOICE_PROTOCOL_VERSION,
+          type: 'card.action',
+          epoch: msg.epoch,
+          action: msg.action,
+        };
+        return JSON.stringify(out);
+      }
+      if (!msg.message_id) {
         throw new Error('Invalid card.action parameters');
       }
       const out: CardActionMessage = {
@@ -1095,6 +1193,27 @@ const KNOWN_SERVER_TYPES = new Set<string>([
   'answer.source',
   'session.error',
   'session.close',
+  'memory.status',
+  'memory.proposal',
+  'memory.invalidated',
+]);
+
+const VALID_MEMORY_STATUS_STATES = new Set<string>([
+  'active',
+  'paused',
+  'empty',
+  'degraded_slow',
+  'unavailable',
+]);
+
+const VALID_MEMORY_KINDS = new Set<string>(['alias', 'preference', 'fact']);
+const VALID_MEMORY_SCOPES = new Set<string>(['global', 'project']);
+const VALID_MEMORY_INVALIDATED_REASONS = new Set<string>([
+  'updated',
+  'forgotten',
+  'paused',
+  'cleared',
+  'access_changed',
 ]);
 
 export interface DecodeServerMessageOptions {
@@ -1163,6 +1282,12 @@ export function decodeServerMessage(
       }
       if (m.recall !== undefined && typeof m.recall !== 'boolean') {
         throw new Error('session.ready invalid recall');
+      }
+      if (
+        m.capabilities !== undefined &&
+        (!Array.isArray(m.capabilities) || !m.capabilities.every((c) => typeof c === 'string'))
+      ) {
+        throw new Error('session.ready invalid capabilities');
       }
       if (
         m.capabilities !== undefined &&
@@ -1423,6 +1548,65 @@ export function decodeServerMessage(
       }
       return m;
     }
+    case 'memory.status': {
+      const m = obj as unknown as MemoryStatusMessage;
+      if (
+        typeof m.state !== 'string' ||
+        !VALID_MEMORY_STATUS_STATES.has(m.state) ||
+        typeof m.memory_version !== 'number' ||
+        m.memory_version < 0 ||
+        typeof m.loaded_count !== 'number' ||
+        typeof m.saved_count !== 'number'
+      ) {
+        throw new Error('memory.status missing or invalid required fields');
+      }
+      if (
+        m.invalidated_entry_ids !== undefined &&
+        (!Array.isArray(m.invalidated_entry_ids) ||
+          !m.invalidated_entry_ids.every((id) => typeof id === 'string'))
+      ) {
+        throw new Error('memory.status invalid invalidated_entry_ids');
+      }
+      return m;
+    }
+    case 'memory.proposal': {
+      const m = obj as unknown as MemoryProposalMessage;
+      if (
+        typeof m.proposal_id !== 'string' ||
+        !m.proposal_id ||
+        typeof m.proposal_memory_version !== 'number' ||
+        !VALID_MEMORY_KINDS.has(m.kind) ||
+        typeof m.key !== 'string' ||
+        !m.key ||
+        typeof m.value !== 'string' ||
+        !m.value ||
+        typeof m.display_text !== 'string' ||
+        !VALID_MEMORY_SCOPES.has(m.scope) ||
+        typeof m.at_limit !== 'boolean'
+      ) {
+        throw new Error('memory.proposal missing or invalid required fields');
+      }
+      return m;
+    }
+    case 'memory.invalidated': {
+      const m = obj as unknown as MemoryInvalidatedMessage;
+      if (
+        typeof m.memory_version !== 'number' ||
+        m.memory_version < 0 ||
+        typeof m.reason !== 'string' ||
+        !VALID_MEMORY_INVALIDATED_REASONS.has(m.reason)
+      ) {
+        throw new Error('memory.invalidated missing or invalid required fields');
+      }
+      if (
+        m.invalidated_entry_ids !== undefined &&
+        (!Array.isArray(m.invalidated_entry_ids) ||
+          !m.invalidated_entry_ids.every((id) => typeof id === 'string'))
+      ) {
+        throw new Error('memory.invalidated invalid invalidated_entry_ids');
+      }
+      return m;
+    }
     default:
       throw new Error(`Unhandled voice control message type: ${String(obj.type)}`);
   }
@@ -1606,6 +1790,7 @@ function decodeAnswerSource(obj: Record<string, unknown>): AnswerSourceMessage {
       'sources',
       'ask_update',
       'as_of',
+      'memory_used',
     ],
     'answer.source'
   );
@@ -1659,6 +1844,23 @@ function decodeAnswerSource(obj: Record<string, unknown>): AnswerSourceMessage {
       action_id: reqString(a.action_id, 'answer.source ask_update action_id', MAX_ID_LENGTH),
       label: reqString(a.label, 'answer.source ask_update label', MAX_SOURCE_LABEL_LEN),
     };
+  }
+  if (obj.memory_used !== undefined) {
+    if (
+      !Array.isArray(obj.memory_used) ||
+      !obj.memory_used.every(
+        (u) =>
+          u &&
+          typeof u === 'object' &&
+          typeof (u as Record<string, unknown>).entry_id === 'string' &&
+          typeof (u as Record<string, unknown>).key === 'string' &&
+          typeof (u as Record<string, unknown>).value === 'string' &&
+          typeof (u as Record<string, unknown>).display_label === 'string'
+      )
+    ) {
+      throw new Error('answer.source invalid memory_used');
+    }
+    out.memory_used = obj.memory_used as MemoryUsedRef[];
   }
   return out;
 }

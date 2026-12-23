@@ -30,6 +30,7 @@ import {
   FrameFlags,
   FrameKind,
   VOICE_PROTOCOL_VERSION,
+  VOICE_WS_EXT_SUBPROTOCOLS,
   VOICE_WS_SUBPROTOCOLS,
   decodeAudioFrame,
   decodeServerMessage,
@@ -472,6 +473,7 @@ export class VoiceWSClient {
   private supportRef: string | null = null;
   private lastCloseReason: string | undefined;
   private clientInitiatedClose = false;
+  private grantedCapabilities: string[] = [];
 
   private readyPromise: Promise<SessionReadyMessage> | null = null;
   private resolveReady: ((ready: SessionReadyMessage) => void) | null = null;
@@ -524,6 +526,11 @@ export class VoiceWSClient {
   /** Opaque support reference received from the Hub (vref-...), or null if unavailable. */
   get currentSupportRef(): string | null {
     return this.supportRef;
+  }
+
+  /** True only when the Hub echoed the memory capability in session.ready.capabilities. */
+  get memoryGranted(): boolean {
+    return this.grantedCapabilities.includes('memory');
   }
 
   get connectionState(): VoiceConnectionState {
@@ -595,9 +602,13 @@ export class VoiceWSClient {
     this.readyPromise = readyPromise;
 
     const url = this.explicitUrl ?? buildVoiceWebSocketUrl();
+    const requestedCaps = this.getCapabilities();
+    const subprotocols = requestedCaps.includes('memory')
+      ? [...VOICE_WS_EXT_SUBPROTOCOLS]
+      : [...VOICE_WS_SUBPROTOCOLS];
     let socket: WebSocket;
     try {
-      socket = this.wsFactory(url, [...VOICE_WS_SUBPROTOCOLS]);
+      socket = this.wsFactory(url, subprotocols);
     } catch (err) {
       const error = err instanceof Error ? err : new Error(String(err));
       this.failPendingReady(error);
@@ -753,6 +764,7 @@ export class VoiceWSClient {
     this.supportRef = null;
     this.lastCloseReason = undefined;
     this.clientInitiatedClose = false;
+    this.grantedCapabilities = [];
   }
 
   sendInputStart(utteranceId: string, streamId: number, trigger: InputTrigger = 'ptt'): boolean {
@@ -894,6 +906,27 @@ export class VoiceWSClient {
     });
   }
 
+  sendCancelMemory(proposalId: string): boolean {
+    if (!this.isReady() || !proposalId) return false;
+    return this.sendRawControl({
+      v: VOICE_PROTOCOL_VERSION,
+      type: 'card.action',
+      epoch: this.epoch,
+      proposal_id: proposalId,
+      action: 'cancel_memory',
+    });
+  }
+
+  sendRetryMemory(): boolean {
+    if (!this.isReady()) return false;
+    return this.sendRawControl({
+      v: VOICE_PROTOCOL_VERSION,
+      type: 'card.action',
+      epoch: this.epoch,
+      action: 'retry_memory',
+    });
+  }
+
   sendSessionCancel(generation: number, reason: string, playbackId?: string): boolean {
     if (!this.isReady() || generation < 1) return false;
     if (generation >= this.activePlaybackGeneration) {
@@ -1014,6 +1047,7 @@ export class VoiceWSClient {
       this.recall = msg.recall === true || grantedCaps.includes('recall');
       this.supportRef =
         typeof msg.support_ref === 'string' && msg.support_ref.length > 0 ? msg.support_ref : null;
+      this.grantedCapabilities = Array.isArray(msg.capabilities) ? [...msg.capabilities] : [];
       this.lastFatalError = undefined;
       this.setState('connected');
       const resolve = this.resolveReady;

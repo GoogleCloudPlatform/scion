@@ -37,6 +37,7 @@ import type {
   DraftFailureCode,
   DraftLastAction,
   DraftState,
+  MemoryUsedRef,
   PendingReplyParentView,
   RecipientCandidate,
   ReplyCardMessage,
@@ -166,6 +167,11 @@ export interface VoiceStandaloneReplyItem {
   readonly sortOrderSeq: number;
 }
 
+export interface VoiceFeedMemoryUsedEntry {
+  readonly ref: MemoryUsedRef;
+  readonly invalidated: boolean;
+}
+
 export interface VoiceStandaloneTurnItem {
   readonly kind: 'standalone_turn';
   readonly id: string;
@@ -173,6 +179,7 @@ export interface VoiceStandaloneTurnItem {
   readonly captions: readonly VoiceCaptionEntry[];
   /** Source attribution for a direct (recall) answer in this turn. */
   readonly answer?: VoiceAnswerSourceRecord;
+  readonly memoryUsed?: readonly VoiceFeedMemoryUsedEntry[];
   readonly sortTimestampMs: number;
   readonly sortOrderSeq: number;
 }
@@ -204,6 +211,7 @@ export interface VoiceFeedInput {
   readonly playbackMessageIds: Readonly<Record<string, readonly string[]>>;
   readonly receiptWarnings: Readonly<Record<string, VoiceReceiptWarning>>;
   readonly answerSources?: Readonly<Record<string, VoiceAnswerSourceRecord>>;
+  readonly invalidatedMemoryEntryIds?: ReadonlySet<string>;
 }
 
 function parseIsoMs(iso: string | undefined): number {
@@ -254,6 +262,7 @@ export function buildVoiceFeed(input: VoiceFeedInput): VoiceFeedItem[] {
     captionMeta,
     playbackMessageIds,
     receiptWarnings,
+    invalidatedMemoryEntryIds,
   } = input;
   const answerSources = input.answerSources ?? {};
 
@@ -505,12 +514,20 @@ export function buildVoiceFeed(input: VoiceFeedInput): VoiceFeedItem[] {
 
   for (const turn of standaloneTurnsByUtterance.values()) {
     const answer = turn.utteranceId ? answerSources[turn.utteranceId] : undefined;
+    const memoryUsed: VoiceFeedMemoryUsedEntry[] | undefined =
+      answer?.message.memory_used && answer.message.memory_used.length > 0
+        ? answer.message.memory_used.map((ref) => ({
+            ref,
+            invalidated: Boolean(invalidatedMemoryEntryIds?.has(ref.entry_id)),
+          }))
+        : undefined;
     feedItems.push({
       kind: 'standalone_turn',
       id: turn.id,
       ...(turn.utteranceId ? { utteranceId: turn.utteranceId } : {}),
       captions: turn.captions,
       ...(answer ? { answer } : {}),
+      ...(memoryUsed ? { memoryUsed } : {}),
       sortTimestampMs: turn.sortTimestampMs,
       sortOrderSeq: turn.sortOrderSeq,
     });
