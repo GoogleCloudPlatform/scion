@@ -319,4 +319,136 @@ describe('VoiceDebugTranscriptController', () => {
     expect(ctrl.getState().clearedReason).toBe('expired');
     expect(ctrl.getState().error).toContain('Nothing was exported');
   });
+
+  it('requests Stop immediately and keeps fences engaged when unmounting during a pending Start that succeeds', async () => {
+    const { ctrl } = createController();
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ active: false, log_session_id: null, entry_count: 0 }), {
+        status: 200,
+      })
+    );
+    ctrl.onVoicePageMounted();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    let resolveStart!: (res: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise<Response>((r) => (resolveStart = r)));
+    const startPromise = ctrl.startLog();
+
+    // User leaves /voice while /start is still in flight.
+    ctrl.onVoicePageUnmounted();
+    expect(ctrl.getState().offPageFenced).toBe(true);
+    expect(ctrl.getState().localReportingStopped).toBe(true);
+    expect(ctrl.canReportPlaybackStatus()).toBe(false);
+
+    // /start resolves after unmount -> Stop must be requested immediately and fences must stay on.
+    fetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify(
+          makeActiveStatus({
+            active: false,
+            stopped_at: '2026-12-23T05:02:00Z',
+            stop_reason: 'user_stopped',
+          })
+        ),
+        { status: 200 }
+      )
+    );
+    resolveStart(new Response(JSON.stringify(makeActiveStatus()), { status: 200 }));
+    expect(await startPromise).toBe(false);
+
+    await vi.waitFor(() => expect(ctrl.getState().hubStopConfirmed).toBe(true));
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(String(fetchMock.mock.calls[2][0])).toContain('/api/v1/voice/debug-transcripts/stop');
+    expect(ctrl.getState().offPageFenced).toBe(true);
+    expect(ctrl.getState().localReportingStopped).toBe(true);
+    expect(ctrl.canReportPlaybackStatus()).toBe(false);
+  });
+
+  it('does not request a spurious Stop when unmounting during a pending Start that fails', async () => {
+    const { ctrl } = createController();
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ active: false, log_session_id: null, entry_count: 0 }), {
+        status: 200,
+      })
+    );
+    ctrl.onVoicePageMounted();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    let resolveStart!: (res: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise<Response>((r) => (resolveStart = r)));
+    const startPromise = ctrl.startLog();
+
+    ctrl.onVoicePageUnmounted();
+    resolveStart(new Response('encryption_unconfigured', { status: 503 }));
+    expect(await startPromise).toBe(false);
+
+    // Only /status and /start were called — no /stop call.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(ctrl.getState().stopUnconfirmed).toBe(false);
+    expect(ctrl.getState().status.active).toBe(false);
+  });
+
+  it('persists stopUnconfirmed on return to /voice when Start succeeds after unmount and the follow-up Stop fails', async () => {
+    const { ctrl } = createController();
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ active: false, log_session_id: null, entry_count: 0 }), {
+        status: 200,
+      })
+    );
+    ctrl.onVoicePageMounted();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    let resolveStart!: (res: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise<Response>((r) => (resolveStart = r)));
+    const startPromise = ctrl.startLog();
+
+    ctrl.onVoicePageUnmounted();
+
+    // Follow-up /stop fails (503).
+    fetchMock.mockResolvedValueOnce(new Response('unavailable', { status: 503 }));
+    resolveStart(new Response(JSON.stringify(makeActiveStatus()), { status: 200 }));
+    await startPromise;
+
+    await vi.waitFor(() => expect(ctrl.getState().stopUnconfirmed).toBe(true));
+
+    // User returns to /voice -> /status reports active, stopUnconfirmed persists for Retry stop.
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify(makeActiveStatus()), { status: 200 })
+    );
+    ctrl.onVoicePageMounted();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
+    expect(ctrl.getState().stopUnconfirmed).toBe(true);
+    expect(ctrl.canReportPlaybackStatus()).toBe(false);
+  });
+
+  it('reconciles a second tab cleanly after wipe when another tab starts a fresh log', async () => {
+    const { ctrl: tabA } = createController();
+    const { ctrl: tabB } = createController();
+
+    // Tab B loads entries, then Tab A deletes the session -> Tab B wipes.
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ entries: [SAMPLE_ENTRY] }), { status: 200 })
+    );
+    await tabB.loadEntries();
+    expect(tabB.getState().entries).toHaveLength(1);
+
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ deleted: true, deleted_entries: 1 }), { status: 200 })
+    );
+    await tabA.deleteLog('vdt_sess_1');
+    expect(tabB.getState().clearedReason).toBe('deleted');
+    expect(tabB.getState().stopUnconfirmed).toBe(false);
+
+    // Tab A starts a fresh log -> Tab B receives status_changed and fetches fresh active status.
+    const freshStatus = makeActiveStatus({ log_session_id: 'vdt_sess_2' });
+    fetchMock
+      .mockResolvedValueOnce(new Response(JSON.stringify(freshStatus), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(freshStatus), { status: 200 }));
+    expect(await tabA.startLog()).toBe(true);
+
+    await vi.waitFor(() => expect(tabB.getState().status.log_session_id).toBe('vdt_sess_2'));
+    expect(tabB.getState().status.active).toBe(true);
+    expect(tabB.getState().stopUnconfirmed).toBe(false);
+    expect(tabB.canReportPlaybackStatus()).toBe(true);
+  });
 });

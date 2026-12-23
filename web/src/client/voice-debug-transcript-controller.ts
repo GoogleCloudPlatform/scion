@@ -102,9 +102,12 @@ export class VoiceDebugTranscriptController {
   private deleting = false;
   private exporting = false;
   private localReportingStopped = false;
+  private localStopRequested = false;
   private hubStopConfirmed = false;
   private stopUnconfirmed = false;
   private offPageFenced = false;
+  private pageMounted = true;
+  private stopAfterStart = false;
   private error: string | null = null;
   private clearedReason: VoiceDebugClearedReason = null;
 
@@ -127,6 +130,11 @@ export class VoiceDebugTranscriptController {
     if (data.type === 'status_changed') {
       if (!data.active) {
         this.localReportingStopped = true;
+      } else if (!data.stopUnconfirmed) {
+        this.localStopRequested = false;
+        this.localReportingStopped = false;
+        this.hubStopConfirmed = false;
+        this.clearedReason = null;
       }
       this.stopUnconfirmed = Boolean(data.stopUnconfirmed);
       this.notify();
@@ -210,6 +218,7 @@ export class VoiceDebugTranscriptController {
    * auto-restarting capture.
    */
   onVoicePageMounted(): void {
+    this.pageMounted = true;
     this.offPageFenced = false;
     void this.fetchStatus();
   }
@@ -221,13 +230,21 @@ export class VoiceDebugTranscriptController {
    * changing the global microphone or ending the voice session.
    */
   onVoicePageUnmounted(): void {
+    this.pageMounted = false;
     const wasActive = this.status.active || this.stopUnconfirmed;
     this.localReportingStopped = true;
     this.offPageFenced = true;
+    if (this.starting) {
+      this.stopAfterStart = true;
+      this.localStopRequested = true;
+      this.notify();
+      return;
+    }
     if (!wasActive) {
       this.notify();
       return;
     }
+    this.localStopRequested = true;
     this.notify();
     void this.stopLog();
   }
@@ -282,9 +299,11 @@ export class VoiceDebugTranscriptController {
   async startLog(): Promise<boolean> {
     if (this.starting) return false;
     this.starting = true;
+    this.stopAfterStart = false;
     this.error = null;
     this.clearedReason = null;
     this.notify();
+    let shouldTriggerStopAfterStart = false;
     try {
       const res = await apiFetch(`${BASE_PATH}/start`, {
         method: 'POST',
@@ -294,6 +313,8 @@ export class VoiceDebugTranscriptController {
         body: JSON.stringify({}),
       });
       if (!res.ok) {
+        this.stopAfterStart = false;
+        this.localStopRequested = false;
         const fallback =
           res.status === 503
             ? 'Could not start transcript log: server storage encryption is unavailable.'
@@ -302,7 +323,26 @@ export class VoiceDebugTranscriptController {
         return false;
       }
       const next = (await res.json()) as VoiceDebugTranscriptStatus;
+      shouldTriggerStopAfterStart = this.stopAfterStart || !this.pageMounted;
+      this.stopAfterStart = false;
+      if (shouldTriggerStopAfterStart) {
+        this.localReportingStopped = true;
+        this.offPageFenced = true;
+        this.localStopRequested = true;
+        this.hubStopConfirmed = false;
+        this.applyHubStatus(next);
+        this.broadcast({
+          type: 'status_changed',
+          active: next.active,
+          logSessionId: next.log_session_id,
+          stoppedAt: next.stopped_at,
+          stopUnconfirmed: this.stopUnconfirmed,
+          senderId: this.senderId,
+        });
+        return false;
+      }
       this.localReportingStopped = false;
+      this.localStopRequested = false;
       this.hubStopConfirmed = false;
       this.stopUnconfirmed = false;
       this.offPageFenced = false;
@@ -317,17 +357,23 @@ export class VoiceDebugTranscriptController {
       });
       return true;
     } catch {
+      this.stopAfterStart = false;
+      this.localStopRequested = false;
       this.error = 'Connection failed. Could not start transcript log. Try again.';
       return false;
     } finally {
       this.starting = false;
       this.notify();
+      if (shouldTriggerStopAfterStart) {
+        void this.stopLog();
+      }
     }
   }
 
   async stopLog(): Promise<boolean> {
     // Immediately halt local browser playback-status reporting before network round-trip.
     this.localReportingStopped = true;
+    this.localStopRequested = true;
     if (this.stopping) return false;
     this.stopping = true;
     this.error = null;
@@ -358,6 +404,7 @@ export class VoiceDebugTranscriptController {
         return false;
       }
       const next = (await res.json()) as VoiceDebugTranscriptStatus;
+      this.localStopRequested = false;
       this.stopUnconfirmed = false;
       this.hubStopConfirmed = true;
       this.applyHubStatus(next);
@@ -633,15 +680,20 @@ export class VoiceDebugTranscriptController {
     this.clearedReason = null;
 
     if (!next.active) {
+      this.localStopRequested = false;
       this.stopUnconfirmed = false;
       if (next.stopped_at) {
         this.hubStopConfirmed = true;
         this.localReportingStopped = true;
       }
-    } else if (this.localReportingStopped && !this.hubStopConfirmed) {
-      // Server still reports active after local stop / off-page navigation: keep
+    } else if (this.localStopRequested && !this.hubStopConfirmed) {
+      // Server still reports active after a local stop request: keep
       // persistent Stop unconfirmed · Retry stop visible.
       this.stopUnconfirmed = true;
+    } else if (!this.offPageFenced) {
+      this.localReportingStopped = false;
+      this.hubStopConfirmed = false;
+      this.stopUnconfirmed = false;
     }
 
     this.scheduleTimers();
@@ -656,9 +708,11 @@ export class VoiceDebugTranscriptController {
     this.status = { ...DEFAULT_VOICE_DEBUG_STATUS };
     this.statusLoaded = true;
     this.localReportingStopped = true;
+    this.localStopRequested = false;
     this.hubStopConfirmed = false;
     this.stopUnconfirmed = false;
     this.offPageFenced = false;
+    this.stopAfterStart = false;
     this.clearedReason = reason;
     this.notify();
     if (shouldBroadcast) {
