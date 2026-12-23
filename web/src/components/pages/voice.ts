@@ -776,6 +776,7 @@ export class ScionPageVoice extends LitElement {
     });
     void ctrl.hydratePendingReplies();
     void ctrl.hydrateInteractionHistory();
+    void ctrl.hydrateVoiceProvider?.();
     // Content-free readback for diagnostics: window.__scionVoiceStats?.().midSpeechUnderruns
     this.statsFn = () => ({
       midSpeechUnderruns: ctrl.midSpeechUnderrunCount,

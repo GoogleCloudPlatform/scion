@@ -27,6 +27,8 @@
 
 import type { VoiceInputDiagnostics } from './voice-input-meter.js';
 
+declare const __SCION_WEB_BUILD__: string | undefined;
+
 export const DIAG_SCHEMA_VERSION = 1;
 export const MAX_DIAG_ATTEMPTS = 10;
 export const MAX_DIAG_STAGES_PER_ATTEMPT = 40;
@@ -220,7 +222,9 @@ export function sanitizeVoiceInputDiagnostics(
   };
 }
 
-const SUPPORT_REF_RE = /^(?:vref|vt|vr|vp)-[0-9a-hjkmnp-tv-z]{6,16}$/i;
+// Matches Hub newOpaqueRef (26-char unpadded Crockford Base32) and compact 8+ char refs;
+// strictly rejects i/l/o/u, spaces, punctuation, and oversized strings.
+const SUPPORT_REF_RE = /^(?:vref|vt|vr|vp)-[0-9a-hjkmnp-tv-z]{8,32}$/i;
 const BUILD_ID_RE = /^[0-9a-zA-Z._-]{4,32}$/;
 
 const ALLOWED_PROVIDER_FAMILIES: ReadonlySet<string> = new Set<DiagProviderFamily>([
@@ -304,6 +308,10 @@ export function sanitizeBuildId(raw: unknown): string {
   if (typeof raw !== 'string') return 'unknown';
   const trimmed = raw.trim();
   return BUILD_ID_RE.test(trimmed) ? trimmed : 'unknown';
+}
+
+export function resolveDefaultWebBuildId(): string {
+  return typeof __SCION_WEB_BUILD__ === 'string' ? sanitizeBuildId(__SCION_WEB_BUILD__) : 'unknown';
 }
 
 export function sanitizeProviderFamily(raw: unknown): DiagProviderFamily {
@@ -467,15 +475,12 @@ export class VoiceDiagnosticsStore {
   private totalAttemptCount = 0;
 
   constructor(options: VoiceDiagnosticsStoreOptions = {}) {
-    this.build = sanitizeBuildId(options.build);
+    this.build =
+      options.build !== undefined ? sanitizeBuildId(options.build) : resolveDefaultWebBuildId();
     this.nowMono =
       options.nowMono ??
       (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
     this.nowWall = options.nowWall ?? (() => Date.now());
-  }
-
-  setBuild(build: unknown): void {
-    this.build = sanitizeBuildId(build);
   }
 
   setProviderFamily(provider: unknown): void {

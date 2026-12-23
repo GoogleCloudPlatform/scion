@@ -58,7 +58,7 @@ async function captureVisual(page: Page, filename: string): Promise<void> {
 async function installMockDiagHub(context: BrowserContext): Promise<MockDiagHub> {
   const state: MockDiagHub = {
     nextMode: 'ready',
-    nextRef: 'vref-9k4m2p7q',
+    nextRef: 'vref-0123456789abcdefghjkmnpqrs',
     hellos: [],
     wsCount: 0,
     activeSockets: new Set<WebSocketRoute>(),
@@ -214,6 +214,9 @@ async function installMockDiagHub(context: BrowserContext): Promise<MockDiagHub>
     if (path.endsWith('/delegate/interactions')) {
       return route.fulfill({ json: { dispatches: [], completedReplies: [] } });
     }
+    if (path.endsWith('/voice/voices')) {
+      return route.fulfill({ json: { provider: 'gemini', voices: [] } });
+    }
     if (path.endsWith('/system/status')) {
       return route.fulfill({ json: { complete: true } });
     }
@@ -292,18 +295,20 @@ test.describe('Voice Mode Copy diagnostics UX (ptone/scion#12589)', () => {
     expect(freshCopied[0]).toContain('Scion Voice Diagnostics (v1)');
     expect(freshCopied[0]).toContain('Ref: none');
 
-    // 2. Failed 1008 attempt -> one scoped warning per failed attempt
+    // 2. Failed 1008 attempt -> one scoped warning per failed attempt (26-char Hub ref)
+    const failedRef = 'vref-4f7h1008567890abcdefghjkmn';
+    const readyRef = 'vref-9g8d9012345678abcdefghjkmn';
     hub.nextMode = 'fail_1008';
-    hub.nextRef = 'vref-4f7h1008';
+    hub.nextRef = failedRef;
     await triggerMicToggle(page);
     const failedWarning = page.locator('scion-page-voice [data-diag-failed-warning]');
     await expect(failedWarning).toHaveCount(1);
     await expect(failedWarning).toContainText('provider_unavailable');
-    await expect(failedWarning).toContainText('vref-4f7h1008');
+    await expect(failedWarning).toContainText(failedRef);
 
     // 3. Reconnect with diag_v1 negotiated -> lastFailedAttempt preserved alongside new healthy session
     hub.nextMode = 'ready';
-    hub.nextRef = 'vref-9g8d9012';
+    hub.nextRef = readyRef;
     await triggerMicToggle(page);
     await expect(page.locator('scion-page-voice .conn-pill')).toHaveText('Connected');
 
@@ -328,13 +333,11 @@ test.describe('Voice Mode Copy diagnostics UX (ptone/scion#12589)', () => {
       })
     );
 
-    // Expand Diagnostics details and verify vref- + Last failed attempt row
+    // Expand Diagnostics details and verify 26-char vref-, provider, and Last failed attempt row
     await disclosure.locator('summary').click();
     await expect(disclosure).toHaveAttribute('open', '');
-    await expect(page.locator('scion-page-voice [data-diag-ref]')).toContainText('vref-9g8d9012');
-    await expect(page.locator('scion-page-voice [data-diag-last-failed]')).toContainText(
-      'vref-4f7h1008'
-    );
+    await expect(page.locator('scion-page-voice [data-diag-ref]')).toContainText(readyRef);
+    await expect(page.locator('scion-page-voice [data-diag-last-failed]')).toContainText(failedRef);
     await captureVisual(page, '01-desktop-connected-details.png');
 
     await copyBtn.click();
@@ -343,8 +346,9 @@ test.describe('Voice Mode Copy diagnostics UX (ptone/scion#12589)', () => {
     );
     const copiedAll = await getCopiedTexts(page);
     const reconnectText = copiedAll[copiedAll.length - 1];
-    expect(reconnectText).toContain('Ref: vref-9g8d9012');
-    expect(reconnectText).toContain('Last failed attempt: Ref=vref-4f7h1008');
+    expect(reconnectText).toContain(`Ref: ${readyRef}`);
+    expect(reconnectText).toMatch(/Build: [0-9a-f]{8}(-dirty)? \| Provider: gemini/);
+    expect(reconnectText).toContain(`Last failed attempt: Ref=${failedRef}`);
     expect(reconnectText).toContain('Speech failed: transcript_partial');
     expect(reconnectText).not.toContain(DEVICE_LABEL_SENTINEL);
     expect(reconnectText).not.toContain(REPLY_BODY_SENTINEL);
@@ -355,7 +359,7 @@ test.describe('Voice Mode Copy diagnostics UX (ptone/scion#12589)', () => {
       const fn = (window as unknown as { __scionVoiceStats?: () => unknown }).__scionVoiceStats;
       return JSON.stringify(fn ? fn() : null);
     });
-    expect(statsJson).toContain('vref-9g8d9012');
+    expect(statsJson).toContain(readyRef);
     expect(statsJson).not.toContain(DEVICE_LABEL_SENTINEL);
     expect(statsJson).not.toContain('deviceLabel');
     expect(statsJson).not.toContain(REPLY_BODY_SENTINEL);
@@ -422,7 +426,7 @@ test.describe('Voice Mode Copy diagnostics UX (ptone/scion#12589)', () => {
   }) => {
     const hub = await installMockDiagHub(context);
     hub.nextMode = 'ready';
-    hub.nextRef = 'vref-3n4r5w77';
+    hub.nextRef = 'vref-3n4r5w77345678abcdefghjkmn';
     const page = await context.newPage();
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto('/voice', { waitUntil: 'domcontentloaded' });

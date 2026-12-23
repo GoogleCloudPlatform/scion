@@ -129,12 +129,23 @@ describe('<scion-page-voice> Copy diagnostics UI & accessibility', () => {
     });
     controllers.push(controller);
 
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ replies: [], dispatches: [], completedReplies: [] }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    );
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/api/v1/voice/voices')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ provider: 'gemini', voices: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ replies: [], dispatches: [], completedReplies: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+    });
 
     const el = document.createElement('scion-page-voice') as ScionPageVoice;
     el.controller = controller;
@@ -235,7 +246,9 @@ describe('<scion-page-voice> Copy diagnostics UI & accessibility', () => {
       user: { id: 'user-a', email: 'a@example.com', name: 'A', role: 'member' },
     });
 
-    // Attempt 1 fails with 1008 + vref-4f7h1234
+    // Attempt 1 fails with 1008 + 26-char Hub support_ref
+    const failedRef = 'vref-4f7h1234567890abcdefghjkmn';
+    const readyRef = 'vref-9g8d9012345678abcdefghjkmn';
     void controller.connect();
     await vi.waitFor(() => expect(sockets).toHaveLength(1));
     sockets[0].open();
@@ -246,7 +259,7 @@ describe('<scion-page-voice> Copy diagnostics UI & accessibility', () => {
         code: 'provider_error',
         message: 'unconfigured',
         recoverable: false,
-        support_ref: 'vref-4f7h1234',
+        support_ref: failedRef,
         close_reason: 'provider_unavailable',
       })
     );
@@ -256,9 +269,9 @@ describe('<scion-page-voice> Copy diagnostics UI & accessibility', () => {
     const warnings = el.shadowRoot!.querySelectorAll('[data-diag-failed-warning]');
     expect(warnings).toHaveLength(1);
     expect(warnings[0].textContent).toContain('provider_unavailable');
-    expect(warnings[0].textContent).toContain('vref-4f7h1234');
+    expect(warnings[0].textContent).toContain(failedRef);
 
-    // Attempt 2 reconnects cleanly with vref-9g8d9012
+    // Attempt 2 reconnects cleanly with 26-char Hub support_ref
     const p2 = controller.connect();
     await vi.waitFor(() => expect(sockets).toHaveLength(2));
     sockets[1].open();
@@ -274,7 +287,7 @@ describe('<scion-page-voice> Copy diagnostics UI & accessibility', () => {
         pending_count: 0,
         reconciled: true,
         diag_v1: true,
-        support_ref: 'vref-9g8d9012',
+        support_ref: readyRef,
       })
     );
     await p2;
@@ -284,12 +297,14 @@ describe('<scion-page-voice> Copy diagnostics UI & accessibility', () => {
     expect(el.shadowRoot!.querySelectorAll('[data-diag-failed-warning]')).toHaveLength(1);
     const lastFailedRow = el.shadowRoot!.querySelector('[data-diag-last-failed]');
     expect(lastFailedRow).not.toBeNull();
-    expect(lastFailedRow!.textContent).toContain('vref-4f7h1234');
+    expect(lastFailedRow!.textContent).toContain(failedRef);
 
     const copyBtn = el.shadowRoot!.querySelector<HTMLButtonElement>('[data-copy-diagnostics]')!;
     copyBtn.click();
     await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
     await el.updateComplete;
+    expect(writeText.mock.calls[0][0] as string).toContain('Provider: gemini');
+    expect(writeText.mock.calls[0][0] as string).toContain(`Ref: ${readyRef}`);
     expect(el.shadowRoot!.querySelector('[data-diag-announcer]')!.textContent?.trim()).toBe(
       'Diagnostics copied (includes current session and last failed attempt).'
     );

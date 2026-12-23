@@ -23,6 +23,7 @@ import {
   VoiceDiagnosticsStore,
   formatDiagTiming,
   formatVoiceDiagnosticsText,
+  sanitizeBuildId,
   sanitizeCloseReason,
   sanitizeSupportRef,
   sanitizeVoiceInputDiagnostics,
@@ -176,13 +177,13 @@ describe('VoiceDiagnosticsStore & protocol diag_v1', () => {
         pending_count: 0,
         reconciled: true,
         diag_v1: true,
-        support_ref: 'vref-9k4m2p7q',
+        support_ref: 'vref-0123456789abcdefghjkmnpqrs',
       })
     );
     expect(readyNew.type).toBe('session.ready');
     if (readyNew.type === 'session.ready') {
       expect(readyNew.diag_v1).toBe(true);
-      expect(readyNew.support_ref).toBe('vref-9k4m2p7q');
+      expect(readyNew.support_ref).toBe('vref-0123456789abcdefghjkmnpqrs');
     }
 
     // Old peer omits diag_v1 & support_ref
@@ -260,7 +261,7 @@ describe('VoiceDiagnosticsStore & protocol diag_v1', () => {
       store.recordHelloSent({ subprotocol: 'scion.voice.v1.feed', autoTurnsRequested: true });
       store.recordReady({
         diagV1: true,
-        supportRef: `vref-9k4m2p${String(i).padStart(2, '0')}`,
+        supportRef: `vref-0123456789abcdefghjkmnpq${String(i).padStart(2, '0')}`,
         autoTurnsGranted: true,
       });
       for (let s = 0; s < 55; s++) {
@@ -277,6 +278,81 @@ describe('VoiceDiagnosticsStore & protocol diag_v1', () => {
     }
     expect(JSON.stringify(snap).length).toBeLessThan(64 * 1024);
     expect(localSet).not.toHaveBeenCalled();
+  });
+
+  it('accepts 26-char Crockford Base32 refs and rejects invalid, non-Crockford, oversized, or injected refs and builds', () => {
+    expect(sanitizeSupportRef('vref-0123456789abcdefghjkmnpqrs')).toBe(
+      'vref-0123456789abcdefghjkmnpqrs'
+    );
+    expect(sanitizeSupportRef('vt-0123456789abcdefghjkmnpqrs')).toBe(
+      'vt-0123456789abcdefghjkmnpqrs'
+    );
+    expect(sanitizeSupportRef('vr-0123456789abcdefghjkmnpqrs')).toBe(
+      'vr-0123456789abcdefghjkmnpqrs'
+    );
+    expect(sanitizeSupportRef('vp-0123456789abcdefghjkmnpqrs')).toBe(
+      'vp-0123456789abcdefghjkmnpqrs'
+    );
+    // Rejects non-Crockford letters (i, l, o, u)
+    expect(sanitizeSupportRef('vref-0123456789abcdefghi0000000')).toBe('unknown');
+    expect(sanitizeSupportRef('vref-0123456789abcdefghl0000000')).toBe('unknown');
+    expect(sanitizeSupportRef('vref-0123456789abcdefgho0000000')).toBe('unknown');
+    expect(sanitizeSupportRef('vref-0123456789abcdefghu0000000')).toBe('unknown');
+    // Rejects too-short (<8) and over-long (>32)
+    expect(sanitizeSupportRef('vref-1234567')).toBe('unknown');
+    expect(sanitizeSupportRef(`vref-${'a'.repeat(33)}`)).toBe('unknown');
+    // Rejects garbage, unknown prefix, and injection strings
+    expect(sanitizeSupportRef('sess-0123456789abcdefghjkmnpqrs')).toBe('unknown');
+    expect(sanitizeSupportRef('vref-01234567\nRef: injected')).toBe('unknown');
+    expect(sanitizeSupportRef('https://evil.example/vref-01234567')).toBe('unknown');
+
+    // Build sanitizer accepts short commit SHAs and rejects URLs/paths/spaces
+    expect(sanitizeBuildId('bfbe8cb7')).toBe('bfbe8cb7');
+    expect(sanitizeBuildId('bfbe8cb7-dirty')).toBe('bfbe8cb7-dirty');
+    expect(sanitizeBuildId('https://example.com/secret')).toBe('unknown');
+    expect(sanitizeBuildId('bad build with spaces')).toBe('unknown');
+  });
+
+  it('hydrates provider_family from /api/v1/voice/voices through VoiceController', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ provider: 'gemini', voices: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ provider: '' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ provider: 'SENTINEL_PROVIDER_URL_997' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+
+    const controller = new VoiceController({
+      audioEngine: new FakeAudioEngine(),
+      wsOptions: { wsFactory: () => new MockSocket() as unknown as WebSocket },
+    });
+    controllers.push(controller);
+
+    await controller.hydrateVoiceProvider();
+    expect(controller.diagnosticsSnapshot.provider_family).toBe('gemini');
+    expect(formatVoiceDiagnosticsText(controller.diagnosticsSnapshot)).toContain(
+      'Provider: gemini'
+    );
+
+    await controller.hydrateVoiceProvider();
+    expect(controller.diagnosticsSnapshot.provider_family).toBe('none');
+
+    await controller.hydrateVoiceProvider();
+    expect(controller.diagnosticsSnapshot.provider_family).toBe('unknown');
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
   });
 
   it('preserves lastFailedAttempt across reconnect and keeps 4401 internal details private', () => {
@@ -302,7 +378,7 @@ describe('VoiceDiagnosticsStore & protocol diag_v1', () => {
     store.recordClose({
       code: 1008,
       closeReason: 'provider_unavailable',
-      supportRef: 'vref-4f7h1234',
+      supportRef: 'vref-4f7h1234567890abcdefghjkmn',
       initiatingSide: 'server',
     });
 
@@ -315,21 +391,21 @@ describe('VoiceDiagnosticsStore & protocol diag_v1', () => {
     });
     store.recordReady({
       diagV1: true,
-      supportRef: 'vref-9g8d9012',
+      supportRef: 'vref-9g8d9012345678abcdefghjkmn',
       autoTurnsGranted: true,
     });
 
     const snap = store.snapshot();
-    expect(snap.currentAttempt?.support_ref).toBe('vref-9g8d9012');
+    expect(snap.currentAttempt?.support_ref).toBe('vref-9g8d9012345678abcdefghjkmn');
     expect(snap.currentAttempt?.status).toBe('ready');
-    expect(snap.lastFailedAttempt?.support_ref).toBe('vref-4f7h1234');
+    expect(snap.lastFailedAttempt?.support_ref).toBe('vref-4f7h1234567890abcdefghjkmn');
     expect(snap.lastFailedAttempt?.close_reason).toBe('provider_unavailable');
     expect(snap.lastFailedAttempt?.ws_close_code).toBe(1008);
 
     const text = formatVoiceDiagnosticsText(snap);
-    expect(text).toContain('Ref: vref-9g8d9012');
+    expect(text).toContain('Ref: vref-9g8d9012345678abcdefghjkmn');
     expect(text).toContain(
-      'Last failed attempt: Ref=vref-4f7h1234, code=1008, reason=provider_unavailable, side=server'
+      'Last failed attempt: Ref=vref-4f7h1234567890abcdefghjkmn, code=1008, reason=provider_unavailable, side=server'
     );
   });
 

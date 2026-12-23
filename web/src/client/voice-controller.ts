@@ -314,6 +314,8 @@ export class VoiceController {
   /** Invalidates in-flight hydration on account change or experiment disable. */
   private hydrationToken = 0;
   private historyHydrationToken = 0;
+  private providerHydrationToken = 0;
+  private providerHydrationInFlight = false;
   /** Message ids completed or dismissed since the in-flight hydration began. */
   private settledDuringHydration = new Set<string>();
   /** Message ids explicitly dismissed during this session (never resurrected by late HTTP or WS). */
@@ -465,6 +467,9 @@ export class VoiceController {
             autoTurnsGranted: ready.auto_turns === true,
             resumed,
           });
+          if (this.diagnosticsStore.snapshot().provider_family === 'unknown') {
+            void this.hydrateVoiceProvider();
+          }
           this.error = null;
           this.errorIsTransientPlayback = false;
           this.clearOfferNotices();
@@ -505,6 +510,7 @@ export class VoiceController {
       }
     );
     this.audioEngine.setUnderrunListener?.((generation) => this.handlePlaybackUnderrun(generation));
+    this.diagnosticsStore.setActivationMode(this.isAutoTurnMode() ? 'hands_free' : 'manual');
     this.attachGlobalListeners();
   }
 
@@ -570,15 +576,36 @@ export class VoiceController {
     return this.diagnosticsStore.snapshot();
   }
 
-  /** Updates the known provider family for diagnostics without triggering network I/O. */
-  setDiagnosticsProviderFamily(provider: unknown): void {
-    this.diagnosticsStore.setProviderFamily(provider);
-    this.notify();
+  /**
+   * Silently hydrates the active voice provider family from GET /api/v1/voice/voices
+   * for content-free diagnostics. Never touches the microphone, AudioContext, or WebSocket.
+   */
+  async hydrateVoiceProvider(): Promise<void> {
+    if (this.providerHydrationInFlight) return;
+    this.providerHydrationInFlight = true;
+    const token = ++this.providerHydrationToken;
+    try {
+      const res = await apiFetch('/api/v1/voice/voices', { suppressAccessDeniedToast: true });
+      if (token !== this.providerHydrationToken || !res.ok) return;
+      const body = (await res.json()) as { provider?: unknown } | null;
+      if (token !== this.providerHydrationToken) return;
+      if (body && typeof body.provider === 'string') {
+        const trimmed = body.provider.trim();
+        this.diagnosticsStore.setProviderFamily(trimmed === '' ? 'none' : trimmed);
+        this.notify();
+      }
+    } catch {
+      // Best-effort diagnostics metadata; keep 'unknown' on fetch failure.
+    } finally {
+      this.providerHydrationInFlight = false;
+    }
   }
 
   /** Clears bounded tab diagnostics on account change / sign-out. */
   clearDiagnosticsForAccountChange(): void {
+    this.providerHydrationToken++;
     this.diagnosticsStore.clear();
+    this.diagnosticsStore.setProviderFamily('unknown');
     this.notify();
   }
 
@@ -2096,6 +2123,7 @@ export class VoiceController {
     if (reason === 'account_teardown') {
       this.hydrationToken++;
       this.historyHydrationToken++;
+      this.providerHydrationToken++;
       this.hydration = 'idle';
       this.historyHydration = 'idle';
       this.settledDuringHydration.clear();
@@ -2127,6 +2155,7 @@ export class VoiceController {
       this.errorIsTransientPlayback = false;
       this.lastReadySessionId = null;
       this.diagnosticsStore.clear();
+      this.diagnosticsStore.setProviderFamily('unknown');
       this.resetPlaybackTracking();
       this.notify();
     } else {
@@ -3026,6 +3055,9 @@ export class VoiceController {
       };
       this.errorIsTransientPlayback = false;
     }
+    if (info.errorCode === 'voice_config_changed') {
+      this.diagnosticsStore.setProviderFamily('unknown');
+    }
     this.diagnosticsStore.recordClose({
       code: info.code,
       closeReason: info.closeReason,
@@ -3121,11 +3153,14 @@ export class VoiceController {
   private readonly handlePreferencesChanged = (): void => {
     // Switching activation mode stops active capture and local detection,
     // discards unsent input, releases the device, and never auto-restarts.
+    this.diagnosticsStore.setActivationMode(this.isAutoTurnMode() ? 'hands_free' : 'manual');
     const hadLocal = this.localListening;
     this.localListening = false;
     const wasActive = this.micState !== 'mic_off' || this.acquiringMic;
     this.stopCapture('stop', 'discard');
     if (hadLocal && !wasActive) {
+      this.notify();
+    } else if (!wasActive) {
       this.notify();
     }
   };
@@ -3266,7 +3301,9 @@ export class VoiceController {
   }
 
   private readonly handleAccountTeardownEvent = (): void => {
+    this.providerHydrationToken++;
     this.diagnosticsStore.clear();
+    this.diagnosticsStore.setProviderFamily('unknown');
     this.notify();
   };
 
