@@ -415,7 +415,7 @@ func TestPersonalDelegateStore_AckReasonPrecedenceRacesAndCompletedList(t *testi
 	// 5. Concurrent race between completed and dismissed: whichever commits first
 	// wins cleanly without corrupting state; completed preserves first_completed_at.
 	for i := 0; i < 8; i++ {
-		rRace := enqueue(uuid.NewString(), base.Add(-time.Duration(20+i)*time.Second))
+		rRace := enqueue(uuid.NewString(), base.Add(-time.Duration(300+i)*time.Second))
 		var wg sync.WaitGroup
 		wg.Add(2)
 		go func() {
