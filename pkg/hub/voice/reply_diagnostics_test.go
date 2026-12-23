@@ -1032,19 +1032,24 @@ func TestReplyDiagnostics_PairedSpeechFailedProof_GeminiAndOpenAI(t *testing.T) 
 									}
 									return false
 								})
-								var sawCue, sawReply bool
-								for _, m := range msgs {
+								var cueIdx, replyIdx = -1, -1
+								var cueTotalFrames int
+								for i, m := range msgs {
+									if se, ok := m.msg.(voiceproto.SessionErrorMessage); ok {
+										t.Errorf("unexpected session.error on accepted transcript: %+v", se)
+									}
 									if pb, ok := m.msg.(voiceproto.PlaybackStartMessage); ok {
-										if pb.Kind == voiceproto.PlaybackKindCue {
-											sawCue = true
+										if pb.Kind == voiceproto.PlaybackKindCue && cueIdx < 0 {
+											cueIdx = i
+											cueTotalFrames = pb.TotalFrames
 										}
-										if pb.Kind == voiceproto.PlaybackKindReply {
-											sawReply = true
+										if pb.Kind == voiceproto.PlaybackKindReply && replyIdx < 0 {
+											replyIdx = i
 										}
 									}
 								}
-								if !sawCue || !sawReply {
-									t.Fatalf("expected both cue and reply playback: cue=%t reply=%t", sawCue, sawReply)
+								if cueIdx < 0 || replyIdx < 0 || cueIdx >= replyIdx || cueTotalFrames != 1 {
+									t.Fatalf("expected 1-frame arrival cue before reply playback: cueIdx=%d replyIdx=%d cueFrames=%d", cueIdx, replyIdx, cueTotalFrames)
 								}
 								waitForStageLog(t, buf, string(DiagStageReplyFirstFrameSent), func(r diagLogRecord) bool {
 									return r["playback_kind"] == "reply" && r["outcome"] == "ok"
@@ -1062,9 +1067,12 @@ func TestReplyDiagnostics_PairedSpeechFailedProof_GeminiAndOpenAI(t *testing.T) 
 								return false
 							})
 
-							// Assert exactly one preserved speech_failed card and exact wire speech_failed_reason.
+							// Assert exactly one preserved speech_failed card, exact wire speech_failed_reason,
+							// structured session.error(speech_failed), and failure cue vs arrival cue.
 							sfCards := 0
 							var sawCue, sawReply bool
+							var cueTotalFrames int
+							var gotErr *voiceproto.SessionErrorMessage
 							for _, m := range msgs {
 								if card, ok := m.msg.(voiceproto.ReplyCardMessage); ok && card.MessageID == msgID && card.PlaybackState == voiceproto.CardPlaybackSpeechFailed {
 									sfCards++
@@ -1072,9 +1080,14 @@ func TestReplyDiagnostics_PairedSpeechFailedProof_GeminiAndOpenAI(t *testing.T) 
 										t.Errorf("wire reply.card speech_failed_reason = %q, want %q", card.SpeechFailedReason, tc.wantSpeechFailed)
 									}
 								}
+								if se, ok := m.msg.(voiceproto.SessionErrorMessage); ok && se.Code == voiceproto.ErrCodeSpeechFailed {
+									sec := se
+									gotErr = &sec
+								}
 								if pb, ok := m.msg.(voiceproto.PlaybackStartMessage); ok {
 									if pb.Kind == voiceproto.PlaybackKindCue {
 										sawCue = true
+										cueTotalFrames = pb.TotalFrames
 									}
 									if pb.Kind == voiceproto.PlaybackKindReply {
 										sawReply = true
@@ -1084,8 +1097,26 @@ func TestReplyDiagnostics_PairedSpeechFailedProof_GeminiAndOpenAI(t *testing.T) 
 							if sfCards != 1 {
 								t.Fatalf("speech_failed reply.card count = %d, want 1", sfCards)
 							}
+							if gotErr == nil {
+								t.Fatalf("expected session.error(speech_failed) on %s, got none", tc.wantSpeechFailed)
+							}
+							if !gotErr.Recoverable || gotErr.SpeechFailedReason != string(tc.wantSpeechFailed) || gotErr.SupportRef != ready.SupportRef {
+								t.Errorf("session.error = %+v, want recoverable=true reason=%q support_ref=%q", gotErr, tc.wantSpeechFailed, ready.SupportRef)
+							}
+							if strings.Contains(gotErr.Message, rep.summary) {
+								t.Errorf("session.error message leaked reply content: %q", gotErr.Message)
+							}
 							if !sawCue {
 								t.Errorf("expected cue playback to be recorded separately")
+							}
+							if tc.wantSpeechFailed == SpeechFailedPlaybackStartFailed {
+								if cueTotalFrames != 1 {
+									t.Errorf("playback_start_failed cue total_frames = %d, want 1 (arrival cue after verify)", cueTotalFrames)
+								}
+							} else {
+								if cueTotalFrames != 68 {
+									t.Errorf("%s cue total_frames = %d, want 68 (local failure cue, no prior 1-frame arrival cue)", tc.wantSpeechFailed, cueTotalFrames)
+								}
 							}
 							if sawReply {
 								t.Errorf("spoken reply playback must NOT be emitted on %s", tc.wantSpeechFailed)
@@ -1104,10 +1135,27 @@ func TestReplyDiagnostics_PairedSpeechFailedProof_GeminiAndOpenAI(t *testing.T) 
 							waitForStageLog(t, buf, string(DiagStageReplyCardWritten), func(r diagLogRecord) bool {
 								return r["playback_state"] == "speech_failed" && r["speech_failed_reason"] == string(tc.wantSpeechFailed)
 							})
+							waitForStageLog(t, buf, string(DiagStageWSRecoverableError), func(r diagLogRecord) bool {
+								return r["error_code"] == string(voiceproto.ErrCodeSpeechFailed) && r["speech_failed_reason"] == string(tc.wantSpeechFailed)
+							})
 							logs := parseDiagLogs(t, buf)
 							cueLogs := filterLogsByStage(logs, string(DiagStageReplyCueEmitted))
 							if len(cueLogs) == 0 || cueLogs[0]["playback_kind"] != "cue" {
 								t.Errorf("expected separate reply.cue_emitted(playback_kind=cue) log")
+							}
+							if strings.HasPrefix(string(tc.wantSpeechFailed), "transcript_") {
+								verifyIdx, cueIdx := -1, -1
+								for i, r := range logs {
+									if r["stage"] == string(DiagStageReplyTranscriptVerify) && r["outcome"] == "failed" && verifyIdx < 0 {
+										verifyIdx = i
+									}
+									if r["stage"] == string(DiagStageReplyCueEmitted) && cueIdx < 0 {
+										cueIdx = i
+									}
+								}
+								if verifyIdx < 0 || cueIdx < 0 || verifyIdx >= cueIdx {
+									t.Errorf("expected reply.transcript_verify(failed) before reply.cue_emitted: verifyIdx=%d cueIdx=%d", verifyIdx, cueIdx)
+								}
 							}
 							if firstFrame := filterLogsByStage(logs, string(DiagStageReplyFirstFrameSent)); len(firstFrame) != 0 {
 								t.Errorf("unexpected reply.first_frame_sent on %s: %v", tc.wantSpeechFailed, firstFrame)

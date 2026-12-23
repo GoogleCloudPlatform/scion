@@ -2381,6 +2381,35 @@ func (s *Session) cancelPendingCuesLocked(message string) {
 	}
 }
 
+func (s *Session) emitSpeechUnavailableCueLocked(cueRefID, messageID string, manualPlay bool) {
+	cueEmitted := false
+	if cueRefID != "" {
+		// Unavailable delayed speech: a soft local blown-bottle cue
+		// replaces the provider cue (already synthesized above and discarded).
+		if bottle := speechUnavailableCueFrames(s.audioFormat); len(bottle) > 0 {
+			_ = s.emitCueFramesLocked(cueRefID, bottle)
+			cueEmitted = true
+			s.emitReplyDiagLocked(ReplyDiagEvent{
+				Stage:        "reply.cue_emitted",
+				Outcome:      "ok",
+				MessageID:    messageID,
+				PlaybackKind: "cue",
+				ManualPlay:   manualPlay,
+			})
+		}
+	}
+	if !cueEmitted && !manualPlay {
+		s.emitReplyDiagLocked(ReplyDiagEvent{
+			Stage:         "reply.cue_emitted",
+			Outcome:       "skipped",
+			MessageID:     messageID,
+			PlaybackKind:  "cue",
+			DurationState: "skipped",
+			ManualPlay:    false,
+		})
+	}
+}
+
 func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, cueRefID string, attemptID string, manualPlay bool) {
 	if !s.canEmitAudioLocked() || s.activePlayback != nil || s.activeSynthID != 0 {
 		if manualPlay {
@@ -2529,32 +2558,7 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 			DurationState:      "ok",
 			ManualPlay:         manualPlay,
 		})
-		cueEmitted := false
-		if cueRefID != "" {
-			// Unavailable delayed speech: a soft local blown-bottle cue
-			// replaces the provider cue (already synthesized above and discarded).
-			if bottle := speechUnavailableCueFrames(s.audioFormat); len(bottle) > 0 {
-				_ = s.emitCueFramesLocked(cueRefID, bottle)
-				cueEmitted = true
-				s.emitReplyDiagLocked(ReplyDiagEvent{
-					Stage:        "reply.cue_emitted",
-					Outcome:      "ok",
-					MessageID:    rec.MessageID,
-					PlaybackKind: "cue",
-					ManualPlay:   manualPlay,
-				})
-			}
-		}
-		if !cueEmitted && !manualPlay {
-			s.emitReplyDiagLocked(ReplyDiagEvent{
-				Stage:         "reply.cue_emitted",
-				Outcome:       "skipped",
-				MessageID:     rec.MessageID,
-				PlaybackKind:  "cue",
-				DurationState: "skipped",
-				ManualPlay:    false,
-			})
-		}
+		s.emitSpeechUnavailableCueLocked(cueRefID, rec.MessageID, manualPlay)
 		// Card MUST be preserved if speech synthesis fails.
 		rec.PlaybackState = CardPlaybackSpeechFailed
 		rec.SpeechFailedReason = "synthesis_failed"
@@ -2595,29 +2599,12 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 	if rec.Dismissed {
 		return
 	}
-	if len(cueFrames) > 0 {
-		_ = s.emitCueFramesLocked(cueRefID, cueFrames)
-		s.emitReplyDiagLocked(ReplyDiagEvent{
-			Stage:        "reply.cue_emitted",
-			Outcome:      "ok",
-			MessageID:    rec.MessageID,
-			PlaybackKind: "cue",
-			ManualPlay:   manualPlay,
-		})
-	} else if !manualPlay {
-		s.emitReplyDiagLocked(ReplyDiagEvent{
-			Stage:         "reply.cue_emitted",
-			Outcome:       "skipped",
-			MessageID:     rec.MessageID,
-			PlaybackKind:  "cue",
-			DurationState: "skipped",
-			ManualPlay:    false,
-		})
-	}
-	// Fail closed: never release buffered speech whose transcript is missing,
-	// partial, dense or mismatched. No retry and no further provider call;
-	// the already-buffered frames are dropped and the written card remains.
-	// The reason is a fixed code; transcript text is never logged.
+	// Fail closed: never release buffered speech (or emit the prior arrival cue)
+	// when the transcript is missing, partial, dense or mismatched. No retry and
+	// no further provider call; the already-buffered frames are dropped, the
+	// local speech-unavailable cue replaces any arrival cue on automatic delayed
+	// speech, session.error(speech_failed) is emitted, and the written card
+	// remains. The reason is a fixed code; transcript text is never logged.
 	if checked {
 		verifyStart := time.Now()
 		reason := speech.VerifyTranscript(summaryText, transcript)
@@ -2633,13 +2620,15 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 				DurationState:      "ok",
 				ManualPlay:         manualPlay,
 			})
+			s.emitSpeechUnavailableCueLocked(cueRefID, rec.MessageID, manualPlay)
 			rec.PlaybackState = CardPlaybackSpeechFailed
 			rec.SpeechFailedReason = string(reason)
 			rec.CardPreserved = true
-			if manualPlay && s.playRetryV1 {
+			if manualPlay {
 				s.emitCardPlaySpeechFailedErrorLocked("speech synthesis failed", string(reason), rec.MessageID, attemptID)
 				s.emitReplyCardWithAttemptLocked(rec, attemptID)
 			} else {
+				s.emitSpeechFailedErrorLocked("speech synthesis failed", string(reason))
 				s.emitReplyCardLocked(rec)
 			}
 			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, rec.MessageID, "", string(reason))
@@ -2672,6 +2661,25 @@ func (s *Session) playReplyWithCueLocked(ctx context.Context, rec *ReplyRecord, 
 			PlaybackKind:  "reply",
 			DurationState: "skipped",
 			ManualPlay:    manualPlay,
+		})
+	}
+	if len(cueFrames) > 0 {
+		_ = s.emitCueFramesLocked(cueRefID, cueFrames)
+		s.emitReplyDiagLocked(ReplyDiagEvent{
+			Stage:        "reply.cue_emitted",
+			Outcome:      "ok",
+			MessageID:    rec.MessageID,
+			PlaybackKind: "cue",
+			ManualPlay:   manualPlay,
+		})
+	} else if !manualPlay {
+		s.emitReplyDiagLocked(ReplyDiagEvent{
+			Stage:         "reply.cue_emitted",
+			Outcome:       "skipped",
+			MessageID:     rec.MessageID,
+			PlaybackKind:  "cue",
+			DurationState: "skipped",
+			ManualPlay:    false,
 		})
 	}
 	if err := s.beginPlaybackWithFramesWithAttemptLocked(PlaybackKindReply, []string{rec.MessageID}, summaryText, replyFrames, captionCorrelation{}, attemptID); err != nil {
