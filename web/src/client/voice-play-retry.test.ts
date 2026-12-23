@@ -671,9 +671,51 @@ describe('VoiceController play retry (ptone/scion#12590)', () => {
     expect(controller.getState().cardPlayStates.m1?.phase).toBe('failed');
     expect(controller.getState().cardPlayStates.m1?.message).toBe(CARD_PLAY_FAILED_COPY);
 
-    // Dismissing m2 while preparing removes it and ignores late reply.card.
+    // Dismissing m2 while preparing removes it after HTTP ack and ignores late reply.card.
+    const prevFetch = globalThis.fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/ack')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                id: 'rep-m2',
+                message_id: 'm2',
+                state: 'acknowledged',
+                outcome: 'dismissed',
+                revision: 2,
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              revision: 1,
+              total_pending_count: 1,
+              replies: [
+                {
+                  id: 'rep-m2',
+                  messageId: 'm2',
+                  senderAgentSlug: 'agent-2',
+                  body: 'Two',
+                  state: 'pending',
+                  createdAt: '2026-06-01T10:00:00Z',
+                },
+              ],
+            }),
+            { status: 200 }
+          )
+        );
+      })
+    );
     controller.selectCard('m2');
-    controller.dismissCard('m2');
+    await controller.dismissCard('m2');
+    vi.stubGlobal('fetch', prevFetch);
     expect(controller.getState().replyCards.some((c) => c.message_id === 'm2')).toBe(false);
     expect(controller.getState().cardPlayStates.m2).toBeUndefined();
     sock.receive(

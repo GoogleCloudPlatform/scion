@@ -1658,7 +1658,7 @@ describe('VoiceController', () => {
 
     // Selecting or dismissing while disconnected must not auto-connect, send anything, or desync local cards
     controller.selectCard('msg_replay_1');
-    controller.dismissCard('msg_replay_1');
+    void controller.dismissCard('msg_replay_1');
     expect(sockets).toHaveLength(1);
     expect(controller.getState().replyCards).toHaveLength(1);
 
@@ -2684,8 +2684,58 @@ describe('VoiceController', () => {
       expect(controller.getState().error).toBeNull();
       expect(audio.enqueuedFrames).toHaveLength(0);
 
-      // Dismissing msg_a shrinks count 2 -> 1 immediately.
-      controller.dismissCard('msg_a');
+      // Dismissing msg_a shrinks count 2 -> 1 after HTTP ack.
+      const prevFetch = globalThis.fetch;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL) => {
+          const url =
+            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          if (url.includes('/ack')) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  id: 'rep_a',
+                  message_id: 'msg_a',
+                  state: 'acknowledged',
+                  outcome: 'dismissed',
+                  revision: 2,
+                }),
+                { status: 200 }
+              )
+            );
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                revision: 1,
+                total_pending_count: 2,
+                replies: [
+                  {
+                    id: 'rep_a',
+                    messageId: 'msg_a',
+                    senderAgentSlug: 'agent-a',
+                    body: 'A',
+                    state: 'pending',
+                    createdAt: '2026-06-01T10:00:00Z',
+                  },
+                  {
+                    id: 'rep_b',
+                    messageId: 'msg_b',
+                    senderAgentSlug: 'agent-b',
+                    body: 'B',
+                    state: 'pending',
+                    createdAt: '2026-06-01T10:01:00Z',
+                  },
+                ],
+              }),
+              { status: 200 }
+            )
+          );
+        })
+      );
+      await controller.dismissCard('msg_a');
+      vi.stubGlobal('fetch', prevFetch);
       expect(controller.getState().catchupNotice).toMatchObject({
         messageIds: ['msg_b'],
         text: 'You have 1 reply waiting. Select a reply to play it.',
@@ -2710,7 +2760,34 @@ describe('VoiceController', () => {
       });
 
       // Dismissing msg_b clears catchupNotice to null (1 -> 0).
-      controller.dismissCard('msg_b');
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL) => {
+          const url =
+            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          if (url.includes('/ack')) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  id: 'rep_b',
+                  message_id: 'msg_b',
+                  state: 'acknowledged',
+                  outcome: 'dismissed',
+                  revision: 3,
+                }),
+                { status: 200 }
+              )
+            );
+          }
+          return Promise.resolve(
+            new Response(JSON.stringify({ revision: 2, total_pending_count: 1, replies: [] }), {
+              status: 200,
+            })
+          );
+        })
+      );
+      await controller.dismissCard('msg_b');
+      vi.stubGlobal('fetch', prevFetch);
       expect(controller.getState().catchupNotice).toBeNull();
 
       // Late offer after all cards dismissed drops silently (no stale prompt, no mic, no audio).
@@ -3037,7 +3114,49 @@ describe('VoiceController', () => {
         message_ids: ['msg_w', 'msg_p', 'msg_b'],
       });
 
-      controller.dismissCard('msg_w');
+      const prevFetch = globalThis.fetch;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL) => {
+          const url =
+            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          if (url.includes('/ack')) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  id: 'rep_w',
+                  message_id: 'msg_w',
+                  state: 'acknowledged',
+                  outcome: 'dismissed',
+                  revision: 2,
+                }),
+                { status: 200 }
+              )
+            );
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                revision: 1,
+                total_pending_count: 3,
+                replies: [
+                  {
+                    id: 'rep_w',
+                    messageId: 'msg_w',
+                    senderAgentSlug: 'garden-planner',
+                    body: 'W',
+                    state: 'pending',
+                    createdAt: '2026-06-01T10:00:00Z',
+                  },
+                ],
+              }),
+              { status: 200 }
+            )
+          );
+        })
+      );
+      await controller.dismissCard('msg_w');
+      vi.stubGlobal('fetch', prevFetch);
       expect(audio.flushedMinGenerations).toContain(2);
       expect(controller.getState().playbackActive).toBe(false);
       expect(controller.getState().catchupRecap).toBeNull();
@@ -3151,7 +3270,49 @@ describe('VoiceController', () => {
         recap_status: 'playing',
         message_ids: ['msg_w', 'msg_p', 'msg_b'],
       });
-      controller.dismissCard('msg_w');
+      const prevFetchLate = globalThis.fetch;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL) => {
+          const url =
+            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          if (url.includes('/ack')) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  id: 'rep_w',
+                  message_id: 'msg_w',
+                  state: 'acknowledged',
+                  outcome: 'dismissed',
+                  revision: 2,
+                }),
+                { status: 200 }
+              )
+            );
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                revision: 1,
+                total_pending_count: 3,
+                replies: [
+                  {
+                    id: 'rep_w',
+                    messageId: 'msg_w',
+                    senderAgentSlug: 'garden-planner',
+                    body: 'W',
+                    state: 'pending',
+                    createdAt: '2026-06-01T10:00:00Z',
+                  },
+                ],
+              }),
+              { status: 200 }
+            )
+          );
+        })
+      );
+      await controller.dismissCard('msg_w');
+      vi.stubGlobal('fetch', prevFetchLate);
       expect(controller.getState().catchupRecap).toBeNull();
 
       // Deliver late in-flight playing and completed captions for the dismissed recap_id (and a new id intersecting dismissed msg_w).
@@ -3911,6 +4072,318 @@ describe('VoiceController', () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+  });
+
+  describe('reply lists: silence, bulk dismiss, clear played, and cross-tab sync (ptone/scion#12643)', () => {
+    it('stops audio locally in 0ms on silenceAudioOnly without triggering bulk dismiss on reconnect', async () => {
+      const audio = new FakeAudioEngine();
+      const sockets: MockSocket[] = [];
+      const controller = new VoiceController({
+        audioEngine: audio,
+        wsOptions: {
+          wsFactory: () => {
+            const s = new MockSocket();
+            sockets.push(s);
+            queueMicrotask(() => s.completeHandshake(1, 'vs_rl_1'));
+            return s as unknown as WebSocket;
+          },
+        },
+        autoTurnsEnabled: () => false,
+      });
+      await controller.connect();
+
+      // Completed card being replayed.
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'reply.card',
+          epoch: 1,
+          message_id: 'm_played',
+          sender: 'builder',
+          project: 'demo',
+          summary: 'Already played.',
+          arrival_seq: 1,
+          playback_state: 'completed',
+          revision: 5,
+        })
+      );
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'playback.start',
+          epoch: 1,
+          playback_id: 'pb_replay_1',
+          stream_id: 1,
+          generation: 1,
+          kind: 'reply',
+          message_ids: ['m_played'],
+          audio: defaultAudioFormat(),
+          start_seq: 0,
+        })
+      );
+      expect(controller.getState().playbackActive).toBe(true);
+      expect(controller.getState().activeReplayOnly).toBe(true);
+
+      controller.silenceAudioOnly();
+      expect(audio.flushedMinGenerations).toContain(2);
+      expect(controller.getState().playbackActive).toBe(false);
+      // Stays in Previously played with interrupted replay state.
+      expect(controller.getState().previouslyPlayedItems.map((e) => e.card.message_id)).toEqual([
+        'm_played',
+      ]);
+      expect(controller.getState().cardPlayStates['m_played']?.phase).toBe('interrupted');
+      expect(controller.getState().bulkDismissState.retryScope).toBeNull();
+      const silenceSent = sockets[0].sent
+        .filter((s): s is string => typeof s === 'string')
+        .map((s) => JSON.parse(s) as { type: string; scope?: string })
+        .filter((m) => m.type === 'session.silence');
+      expect(silenceSent).toEqual([
+        { v: 1, type: 'session.silence', epoch: 1, scope: 'audio_only' },
+      ]);
+      controller.destroyForTests();
+    });
+
+    it('handles partial bulk-dismiss failure and retries ONLY unresolved original scope', async () => {
+      const audio = new FakeAudioEngine();
+      const sockets: MockSocket[] = [];
+      const controller = new VoiceController({
+        audioEngine: audio,
+        wsOptions: {
+          wsFactory: () => {
+            const s = new MockSocket();
+            sockets.push(s);
+            queueMicrotask(() => s.completeHandshake(1, 'vs_rl_2'));
+            return s as unknown as WebSocket;
+          },
+        },
+        autoTurnsEnabled: () => false,
+      });
+
+      const bulkBodies: Array<Record<string, unknown>> = [];
+      let bulkCall = 0;
+      const prevFetch = globalThis.fetch;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const url =
+            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          if (url.includes('/api/v1/delegate/replies/bulk-dismiss')) {
+            bulkCall++;
+            bulkBodies.push(
+              JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as Record<
+                string,
+                unknown
+              >
+            );
+            if (bulkCall === 1) {
+              return Promise.resolve(
+                new Response(
+                  JSON.stringify({
+                    action_id: 'act-1',
+                    revision: 11,
+                    dismissed_ids: ['r1', 'r2'],
+                    dismissed_message_ids: ['m1', 'm2'],
+                    already_completed_ids: [],
+                    already_completed_message_ids: [],
+                    already_dismissed_ids: [],
+                    unconfirmed_ids: ['r3'],
+                  }),
+                  { status: 200 }
+                )
+              );
+            }
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  action_id: 'act-1',
+                  revision: 13,
+                  dismissed_ids: ['r3'],
+                  dismissed_message_ids: ['m3'],
+                  already_completed_ids: [],
+                  already_completed_message_ids: [],
+                  already_dismissed_ids: [],
+                  unconfirmed_ids: [],
+                }),
+                { status: 200 }
+              )
+            );
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                delegateId: 'del-1',
+                revision: 10,
+                total_pending_count: 3,
+                replies: [
+                  {
+                    id: 'r1',
+                    messageId: 'm1',
+                    senderAgentSlug: 'a1',
+                    body: 'One',
+                    state: 'pending',
+                    createdAt: '2026-06-01T10:00:00Z',
+                    created_revision: 8,
+                  },
+                  {
+                    id: 'r2',
+                    messageId: 'm2',
+                    senderAgentSlug: 'a2',
+                    body: 'Two',
+                    state: 'pending',
+                    createdAt: '2026-06-01T10:01:00Z',
+                    created_revision: 9,
+                  },
+                  {
+                    id: 'r3',
+                    messageId: 'm3',
+                    senderAgentSlug: 'a3',
+                    body: 'Three',
+                    state: 'pending',
+                    createdAt: '2026-06-01T10:02:00Z',
+                    created_revision: 10,
+                  },
+                ],
+              }),
+              { status: 200 }
+            )
+          );
+        })
+      );
+
+      await controller.hydratePendingReplies();
+      await controller.connect();
+      await controller.silenceAndDismissAllPending();
+
+      expect(bulkBodies[0]).toMatchObject({
+        mode: 'snapshot',
+        as_of_revision: 10,
+        known_reply_ids: ['r1', 'r2', 'r3'],
+      });
+      expect(controller.getState().pendingItems.map((e) => e.card.message_id)).toEqual(['m3']);
+      expect(controller.getState().bulkDismissState.statusMessage).toBe(
+        'Audio stopped. 2 dismissed. 1 dismissal unconfirmed.'
+      );
+      expect(controller.getState().bulkDismissState.canRetry).toBe(true);
+
+      // Fresh arrival m4 arrives before retry.
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'reply.card',
+          epoch: 1,
+          message_id: 'm4',
+          sender: 'a4',
+          project: 'demo',
+          summary: 'Fresh arrival',
+          arrival_seq: 10,
+          playback_state: 'pending',
+          revision: 12,
+          created_revision: 12,
+        })
+      );
+
+      await controller.retryBulkDismiss();
+      vi.stubGlobal('fetch', prevFetch);
+
+      // Retry submitted ONLY the unconfirmed original scope ['r3'], protecting fresh m4!
+      expect(bulkBodies[1]).toMatchObject({
+        mode: 'explicit_ids',
+        reply_ids: ['r3'],
+      });
+      expect(controller.getState().pendingItems.map((e) => e.card.message_id)).toEqual(['m4']);
+      expect(controller.getState().bulkDismissState.statusMessage).toBeNull();
+      controller.destroyForTests();
+    });
+
+    it('clears played replies independently without touching pending replies', async () => {
+      const controller = new VoiceController({
+        audioEngine: new FakeAudioEngine(),
+        wsOptions: { wsFactory: () => new MockSocket() as unknown as WebSocket },
+        autoTurnsEnabled: () => false,
+      });
+
+      const prevFetch = globalThis.fetch;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL) => {
+          const url =
+            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          if (url.includes('/clear-played')) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  action_id: 'cp-1',
+                  revision: 21,
+                  cleared_ids: ['r_p1'],
+                  cleared_message_ids: ['m_p1'],
+                  unconfirmed_ids: [],
+                }),
+                { status: 200 }
+              )
+            );
+          }
+          if (url.includes('/interactions')) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  delegateId: 'del-1',
+                  revision: 20,
+                  dispatches: [],
+                  completedReplies: [
+                    {
+                      id: 'r_p1',
+                      messageId: 'm_p1',
+                      senderAgentSlug: 'builder',
+                      body: 'Done',
+                      state: 'acknowledged',
+                      ackReason: 'completed',
+                      createdAt: '2026-06-01T10:00:00Z',
+                      first_completed_at: '2026-06-01T10:01:00Z',
+                      updated_revision: 19,
+                    },
+                  ],
+                }),
+                { status: 200 }
+              )
+            );
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                delegateId: 'del-1',
+                revision: 20,
+                total_pending_count: 1,
+                replies: [
+                  {
+                    id: 'r_u1',
+                    messageId: 'm_u1',
+                    senderAgentSlug: 'qa',
+                    body: 'Still pending',
+                    state: 'pending',
+                    createdAt: '2026-06-01T10:02:00Z',
+                    created_revision: 20,
+                  },
+                ],
+              }),
+              { status: 200 }
+            )
+          );
+        })
+      );
+
+      await controller.hydratePendingReplies();
+      await controller.hydrateInteractionHistory();
+      expect(controller.getState().pendingItems).toHaveLength(1);
+      expect(controller.getState().previouslyPlayedItems).toHaveLength(1);
+
+      await controller.clearPlayed();
+      vi.stubGlobal('fetch', prevFetch);
+
+      expect(controller.getState().previouslyPlayedItems).toHaveLength(0);
+      expect(controller.getState().pendingItems.map((e) => e.card.message_id)).toEqual(['m_u1']);
+      expect(controller.getState().maxSeenRevision).toBe(21);
+      controller.destroyForTests();
     });
   });
 });

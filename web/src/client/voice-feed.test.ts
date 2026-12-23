@@ -323,7 +323,7 @@ describe('Voice interaction feed correlation, hydration, and failure scoping', (
 
     // Dismiss reply_no_parent, then a late HTTP response returns both reply_old_1 (pending)
     // and reply_no_parent (pending): neither completed nor dismissed state can regress.
-    controller.dismissCard('reply_no_parent');
+    void controller.dismissCard('reply_no_parent');
     const lateHttp = deferred<Response>();
     vi.stubGlobal(
       'fetch',
@@ -459,10 +459,54 @@ describe('Voice interaction feed correlation, hydration, and failure scoping', (
     expect(group.replies[0].captions).toHaveLength(0);
     expect(group.replies[1].captions.map((c) => c.spanId)).toEqual(['cap_reply_2']);
 
-    // Dismissing reply_1 leaves reply_2 intact under the same dispatch group.
-    controller.dismissCard('reply_1');
-    const afterDismiss = controller.getState().feedItems[0] as VoiceDispatchGroupItem;
-    expect(afterDismiss.replies.map((r) => r.card.message_id)).toEqual(['reply_2']);
+    // Dismissing pending reply_2 via HTTP ack leaves completed reply_1 intact under the same dispatch group.
+    const prevFetch = globalThis.fetch;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/ack')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                id: 'rep-2',
+                message_id: 'reply_2',
+                state: 'acknowledged',
+                outcome: 'dismissed',
+                revision: 2,
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              revision: 1,
+              total_pending_count: 1,
+              replies: [
+                {
+                  id: 'rep-2',
+                  messageId: 'reply_2',
+                  senderAgentSlug: 'build-agent',
+                  body: 'Second reply',
+                  state: 'pending',
+                  createdAt: '2026-06-01T10:01:00Z',
+                },
+              ],
+            }),
+            { status: 200 }
+          )
+        );
+      })
+    );
+    await controller.dismissCard('reply_2');
+    vi.stubGlobal('fetch', prevFetch);
+    const afterDismiss = controller
+      .getState()
+      .feedItems.find((item): item is VoiceDispatchGroupItem => item.kind === 'dispatch')!;
+    expect(afterDismiss.replies.map((r) => r.card.message_id)).toEqual(['reply_1']);
   });
 
   it('4. scopes receipt and reply speech failures to their items and leaves no stale global banner across Chat -> Voice', async () => {
@@ -1003,5 +1047,94 @@ describe('Voice interaction feed correlation, hydration, and failure scoping', (
     expect(hasRenderedCaptionSpan(items, 'sp_never_rendered')).toBe(false);
     // Assistant caption withheld by access_changed is not treated as rendered.
     expect(hasRenderedCaptionSpan(items, 'sp_withheld')).toBe(false);
+  });
+
+  it('splits Pending and Previously played without duplication while preserving linked questions, captions, and send warnings', async () => {
+    const { controller, sockets } = createHarness();
+    await controller.connect();
+
+    // Unrelated send warning on a separate dispatch.
+    sockets[0].receive({
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_unrelated_warn',
+      outcome: 'accepted',
+      message_id: 'disp_warn',
+      recipient: 'ops-agent',
+      project: 'infra',
+    });
+    sockets[0].receive({
+      v: 1,
+      type: 'session.error',
+      epoch: 1,
+      code: 'provider_error',
+      stage: 'speech_synthesis',
+      request_id: 'req_unrelated_warn',
+      message: 'Receipt audio failed',
+      recoverable: true,
+    });
+
+    // Correlated dispatch with two replies: one completed (Played), one still Pending.
+    sockets[0].receive({
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_split',
+      outcome: 'accepted',
+      message_id: 'disp_split',
+      recipient: 'garden-planner',
+      project: 'yard',
+    });
+    sockets[0].receive({
+      v: 1,
+      type: 'reply.card',
+      epoch: 1,
+      message_id: 'rep_played',
+      reply_to_message_id: 'disp_split',
+      sender: 'garden-planner',
+      project: 'yard',
+      summary: 'Basil is planted.',
+      link: '/projects/yard/conversations/c1#rep_played',
+      arrival_seq: 1,
+      playback_state: 'completed',
+    });
+    sockets[0].receive({
+      v: 1,
+      type: 'reply.card',
+      epoch: 1,
+      message_id: 'rep_pending',
+      reply_to_message_id: 'disp_split',
+      sender: 'garden-planner',
+      project: 'yard',
+      summary: 'Mint is next.',
+      link: '/projects/yard/conversations/c1#rep_pending',
+      arrival_seq: 2,
+      playback_state: 'queued',
+    });
+
+    const state = controller.getState();
+    expect(state.pendingItems.map((e) => e.card.message_id)).toEqual(['rep_pending']);
+    expect(state.previouslyPlayedItems.map((e) => e.card.message_id)).toEqual(['rep_played']);
+
+    // Both split cards retain their linked question and source link.
+    expect(state.pendingItems[0].linkedQuestion?.messageId).toBe('disp_split');
+    expect(state.pendingItems[0].card.link).toBe('/projects/yard/conversations/c1#rep_pending');
+    expect(state.previouslyPlayedItems[0].linkedQuestion?.messageId).toBe('disp_split');
+    expect(state.previouslyPlayedItems[0].card.link).toBe(
+      '/projects/yard/conversations/c1#rep_played'
+    );
+
+    // Unrelated send warning remains visible in activityItems with zero duplicated reply cards.
+    const warnItem = state.activityItems.find(
+      (i) => i.kind === 'dispatch' && i.requestId === 'req_unrelated_warn'
+    );
+    expect(warnItem).toBeDefined();
+    expect(warnItem?.kind === 'dispatch' && warnItem.warning?.requestId).toBe('req_unrelated_warn');
+    for (const item of state.activityItems) {
+      if (item.kind === 'dispatch') {
+        expect(item.replies).toHaveLength(0);
+      }
+    }
   });
 });

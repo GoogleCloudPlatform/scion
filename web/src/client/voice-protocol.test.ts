@@ -1464,4 +1464,119 @@ describe('voice-protocol JSON control envelopes', () => {
       )
     ).toThrow(/recorded_at/);
   });
+
+  it('encodes session.silence and decodes reply.state_changed and revisioned reply.card', () => {
+    const audioOnly = JSON.parse(
+      encodeClientMessage({
+        v: 1,
+        type: 'session.silence',
+        epoch: 2,
+        scope: 'audio_only',
+      })
+    );
+    expect(audioOnly).toEqual({
+      v: 1,
+      type: 'session.silence',
+      epoch: 2,
+      scope: 'audio_only',
+    });
+
+    const allPending = JSON.parse(
+      encodeClientMessage({
+        v: 1,
+        type: 'session.silence',
+        epoch: 3,
+        scope: 'all_pending',
+      })
+    );
+    expect(allPending).toEqual({
+      v: 1,
+      type: 'session.silence',
+      epoch: 3,
+      scope: 'all_pending',
+    });
+
+    expect(() =>
+      encodeClientMessage({
+        v: 1,
+        type: 'session.silence',
+        epoch: 0,
+        scope: 'audio_only',
+      })
+    ).toThrow(/epoch/);
+
+    const changed = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.state_changed',
+        epoch: 1,
+        revision: 44,
+        kind: 'bulk_dismissed',
+        dismissed_message_ids: ['m1', 'm2'],
+        completed_message_ids: ['m3'],
+      })
+    );
+    expect(changed.type).toBe('reply.state_changed');
+    if (changed.type === 'reply.state_changed') {
+      expect(changed.revision).toBe(44);
+      expect(changed.kind).toBe('bulk_dismissed');
+      expect(changed.dismissed_message_ids).toEqual(['m1', 'm2']);
+      expect(changed.completed_message_ids).toEqual(['m3']);
+    }
+
+    expect(() =>
+      decodeServerMessage(
+        JSON.stringify({
+          v: 1,
+          type: 'reply.state_changed',
+          epoch: 1,
+          revision: -1,
+          kind: 'dismissed',
+        })
+      )
+    ).toThrow(/revision/);
+
+    expect(() =>
+      decodeServerMessage(
+        JSON.stringify({
+          v: 1,
+          type: 'reply.state_changed',
+          epoch: 1,
+          revision: 2,
+          kind: 'invalid_kind',
+        })
+      )
+    ).toThrow(/kind/);
+
+    const revCard = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'm_rev',
+        sender: 'builder',
+        project: 'demo',
+        summary: 'Revisioned card',
+        arrival_seq: 1,
+        playback_state: 'pending',
+        revision: 12,
+        created_revision: 11,
+      })
+    );
+    expect(revCard.type === 'reply.card' && revCard.revision).toBe(12);
+    expect(revCard.type === 'reply.card' && revCard.created_revision).toBe(11);
+
+    const ackErr = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        epoch: 1,
+        code: 'ack_failed',
+        message: 'ack failed',
+        recoverable: true,
+        message_id: 'm_rev',
+      })
+    );
+    expect(ackErr.type === 'session.error' && ackErr.code).toBe('ack_failed');
+  });
 });
