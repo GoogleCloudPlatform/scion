@@ -2694,6 +2694,11 @@ func (s *Session) playReplyLocked(ctx context.Context, rec *ReplyRecord) {
 // else scheduled to start it, so advance to the next eligible reply.
 func (s *Session) advanceAfterSpeechFailureLocked(ctx context.Context) {
 	s.maybeTriggerDeferredCatchupLocked(ctx)
+	// A cancelled context would fail the next synthesis immediately and
+	// cascade speech_failed across the queue; leave replies queued instead.
+	if ctx.Err() != nil {
+		return
+	}
 	s.maybeStartNextPendingReplyLocked(ctx)
 }
 
