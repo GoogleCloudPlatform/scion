@@ -653,12 +653,12 @@ export class ScionVoiceMicButton extends LitElement {
   };
 
   private readonly handleProviderRefreshRequested = (): void => {
-    this.checkProvider(true);
+    void this.checkProvider(true);
   };
 
   private readonly handleProviderRecheck = (): void => {
     if (document.visibilityState === 'hidden') return;
-    this.checkProvider(false);
+    void this.checkProvider(false);
   };
 
   private readonly handleDocumentPointerDown = (e: PointerEvent): void => {
