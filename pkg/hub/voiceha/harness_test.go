@@ -187,7 +187,7 @@ func (b DBBackend) OpenCompositeStore(t *testing.T) (*entadapter.CompositeStore,
 	if b.IsPostgres() {
 		client, err = entc.OpenPostgres(b.PGURL, entc.PoolConfig{})
 	} else {
-		client, err = entc.OpenSQLite(b.DBPath, entc.PoolConfig{MaxOpenConns: 1})
+		client, err = entc.OpenSQLite(b.DBPath+"?_pragma=busy_timeout(15000)&_pragma=journal_mode(WAL)", entc.PoolConfig{MaxOpenConns: 1})
 	}
 	if err != nil {
 		t.Fatalf("open ent client (%s): %v", b.Dialect, err)
