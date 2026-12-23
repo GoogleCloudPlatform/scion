@@ -407,10 +407,36 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 
 	flushReplyAcks := func(rec *SessionRecord) {
 		for _, ack := range rec.Session.DrainReplyAcks() {
+			replyRef := rec.EnsureReplyRef(ack.MessageID)
+			linkedTurnRef := rec.LinkedTurnRefForReply(ack.MessageID)
+			trigger := diag.ReplyTrigger(ack.MessageID)
+			ackOutcome := ReplyAckOutcomeUnknown
 			if replyID, _, ok := rec.ReplyMeta(ack.MessageID); ok && replyID != "" {
-				_ = h.deps.AckPendingReply(connCtx, snap, replyID, "acknowledged", string(ack.Action))
+				if err := h.deps.AckPendingReply(connCtx, snap, replyID, "acknowledged", string(ack.Action)); err == nil {
+					ackOutcome = ReplyAckOutcomeOK
+				}
 			}
+			diag.LogReplyStage("voice.handler", DiagStageReplyAcknowledged, DiagOutcomeOK, trigger, replyRef, linkedTurnRef, "",
+				"reply_ack", string(ackOutcome),
+			)
 		}
+	}
+
+	writeRecoverableError := func(rec *SessionRecord, errMsg voiceproto.SessionErrorMessage, replyRef string) error {
+		if diag.DiagV1() {
+			if errMsg.SupportRef == "" {
+				errMsg.SupportRef = diag.ConnRef()
+			}
+		} else {
+			errMsg.SupportRef = ""
+			errMsg.CloseReason = ""
+			errMsg.SpeechFailedReason = ""
+		}
+		err := writeText(errMsg)
+		if err == nil && errMsg.Recoverable {
+			diag.LogRecoverableError(errMsg.Code, errMsg.Stage, SpeechFailedReason(errMsg.SpeechFailedReason), rec.TurnRefForRequest(errMsg.RequestID), replyRef)
+		}
+		return err
 	}
 
 	flushOutbound := func(rec *SessionRecord) error {
@@ -442,16 +468,49 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					}
 					m = typed
 				}
+			} else {
+				switch typed := m.(type) {
+				case voiceproto.SessionErrorMessage:
+					typed.SupportRef = ""
+					typed.CloseReason = ""
+					typed.SpeechFailedReason = ""
+					m = typed
+				case voiceproto.ReplyCardMessage:
+					typed.SpeechFailedReason = ""
+					m = typed
+				}
 			}
 			if err := writeText(m); err != nil {
 				return err
 			}
-			// Mark presented strictly after a successful card write. Presented
-			// rows remain recoverable in ListDelegatePendingReplies until
-			// explicit terminal ack (completed playback or explicit dismissal).
-			if card, ok := m.(voiceproto.ReplyCardMessage); ok {
-				if replyID, _, has := rec.ReplyMeta(card.MessageID); has && replyID != "" {
-					_ = h.deps.AckPendingReply(connCtx, snap, replyID, "presented", "card_written")
+			switch typed := m.(type) {
+			case voiceproto.SessionErrorMessage:
+				if typed.Recoverable {
+					diag.LogRecoverableError(typed.Code, typed.Stage, SpeechFailedReason(typed.SpeechFailedReason), rec.TurnRefForRequest(typed.RequestID), "")
+				}
+			case voiceproto.ToolResultMessage:
+				if typed.Outcome == voiceproto.ToolOutcomeAccepted && typed.RequestID != "" && typed.MessageID != "" {
+					rec.LinkDispatchMessage(typed.RequestID, typed.MessageID)
+				}
+			case voiceproto.ReplyCardMessage:
+				replyRef := rec.EnsureReplyRef(typed.MessageID)
+				linkedTurnRef := rec.LinkedTurnRefForReply(typed.MessageID)
+				trigger := diag.ReplyTrigger(typed.MessageID)
+				cardAttrs := []any{"playback_state", SanitizeCardPlaybackState(typed.PlaybackState)}
+				if typed.PlaybackState == voiceproto.CardPlaybackSpeechFailed && typed.SpeechFailedReason != "" {
+					cardAttrs = append(cardAttrs, "speech_failed_reason", string(SanitizeSpeechFailedReason(SpeechFailedReason(typed.SpeechFailedReason))))
+				}
+				diag.LogReplyStage("voice.handler", DiagStageReplyCardWritten, DiagOutcomeOK, trigger, replyRef, linkedTurnRef, "", cardAttrs...)
+				// Mark presented strictly after a successful card write. Presented
+				// rows remain recoverable in ListDelegatePendingReplies until
+				// explicit terminal ack (completed playback or explicit dismissal).
+				if replyID, _, has := rec.ReplyMeta(typed.MessageID); has && replyID != "" {
+					ackErr := h.deps.AckPendingReply(connCtx, snap, replyID, "presented", "card_written")
+					outcome := DiagOutcomeOK
+					if ackErr != nil {
+						outcome = DiagOutcomeFailed
+					}
+					diag.LogReplyStage("voice.handler", DiagStageReplyPresentedWritten, outcome, trigger, replyRef, linkedTurnRef, "")
 				}
 			}
 		}
@@ -577,11 +636,17 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		}
 		_ = flushOutbound(rec)
 	})
+	unregisterReplyDiag := rec.Session.SetOnReplyDiag(func(ev voiceproto.ReplyDiagEvent) {
+		replyRef := rec.EnsureReplyRef(ev.MessageID)
+		linkedTurnRef := rec.LinkedTurnRefForReply(ev.MessageID)
+		diag.LogSessionReplyEvent(ev, replyRef, linkedTurnRef)
+	})
 
 	var monitorWG sync.WaitGroup
 	var workerWG sync.WaitGroup
 	cleanClose := false
 	defer func() {
+		unregisterReplyDiag()
 		unregisterOutbound()
 		cancelConn()
 		replyWakeUnsub()
@@ -617,8 +682,13 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	diag.SetSession(rec.SessionID, priorConnRef)
 	diag.LogReady(ready.Epoch, helloMsg.SessionID != "")
 
-	deliverResolvedReply := func(resolved ResolvedReply) {
+	deliverResolvedReply := func(resolved ResolvedReply, trigger DeliveryTrigger) {
 		rec.TrackReplyMeta(resolved.Incoming.MessageID, resolved.ReplyID, resolved.SenderAgentID)
+		rec.TrackReplyLink(resolved.Incoming.MessageID, resolved.Incoming.ReplyToMessageID)
+		replyRef := rec.EnsureReplyRef(resolved.Incoming.MessageID)
+		linkedTurnRef := rec.LinkedTurnRefForReply(resolved.Incoming.MessageID)
+		diag.SetReplyTrigger(resolved.Incoming.MessageID, trigger)
+		diag.LogReplyStage("voice.handler", DiagStageReplyResolved, DiagOutcomeOK, trigger, replyRef, linkedTurnRef, "")
 		if err := rec.Session.DeliverDelayedReply(connCtx, resolved.Incoming); err != nil {
 			return
 		}
@@ -687,11 +757,12 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		if listErr != nil {
 			return
 		}
+		diag.LogCatchupLoaded(len(initialReplies))
 		for _, r := range initialReplies {
 			if connCtx.Err() != nil {
 				return
 			}
-			deliverResolvedReply(r)
+			deliverResolvedReply(r, DeliveryTriggerCatchup)
 		}
 	}()
 
@@ -761,12 +832,14 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					replyWakeCh = nil
 					continue
 				}
+				wakeReplyRef := rec.EnsureReplyRef(wake.MessageID)
+				diag.LogReplyWakeReceived(wakeReplyRef)
 				if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
 					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
 					return
 				}
 				if resolved, allowed, err := h.deps.ResolvePendingReply(connCtx, snap, wake.ReplyID); err == nil && allowed && resolved != nil {
-					deliverResolvedReply(*resolved)
+					deliverResolvedReply(*resolved, DeliveryTriggerLiveWake)
 				}
 			case <-recheckTicker.C:
 				if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
@@ -870,11 +943,15 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				if h.isSimulatorMode() {
 					prompt = DefaultSimPrompt
 				}
-				if err := rec.Session.HandleInputStart(m, uuid.NewString(), prompt); err != nil {
+				reqID := uuid.NewString()
+				turnRef := newTurnRef()
+				rec.TrackTurnRef(reqID, turnRef)
+				if err := rec.Session.HandleInputStart(m, reqID, prompt); err != nil {
 					_ = flushOutbound(rec)
 					closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodeInvalidMessage, "failed to start input", websocket.CloseProtocolError, CloseReasonProtocolError)
 					return
 				}
+				diag.LogTurnAdmitted(turnRef)
 
 			case voiceproto.InputEndMessage:
 				if m.Disposition == voiceproto.InputDispositionCommit {
@@ -903,12 +980,12 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 							"has_active_input", rec.Session.HasActiveInput(),
 						)
 						_ = flushOutbound(rec)
-						_ = writeText(h.turnError(rec, m.Epoch, voiceproto.ErrCodeInvalidMessage, "", "voice input did not match an active recording", "", m.UtteranceID))
+						_ = writeRecoverableError(rec, h.turnError(rec, m.Epoch, voiceproto.ErrCodeInvalidMessage, "", "voice input did not match an active recording", "", m.UtteranceID), "")
 					case err != nil:
 						_ = flushOutbound(rec)
 					case res.Outcome == voiceproto.AdmitRejectedBusy:
 						h.logProviderError(rec.SessionID, snap.UserID, rec.Session.Epoch(), voiceproto.ErrorStageTurnBusy, errTurnBusy)
-						_ = writeText(h.turnError(rec, rec.Session.Epoch(), voiceproto.ErrCodeProviderError, voiceproto.ErrorStageTurnBusy, "voice turn already in progress", res.RequestID, res.UtteranceID))
+						_ = writeRecoverableError(rec, h.turnError(rec, rec.Session.Epoch(), voiceproto.ErrCodeProviderError, voiceproto.ErrorStageTurnBusy, "voice turn already in progress", res.RequestID, res.UtteranceID), "")
 					}
 					continue
 				}
@@ -936,26 +1013,58 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				flushReplyAcks(rec)
 
 			case voiceproto.CardActionMessage:
+				var playRef, playReplyRef, playLinkedTurnRef string
+				if m.Action == voiceproto.CardActionSelected {
+					playRef = newPlayRef()
+					playReplyRef = rec.EnsureReplyRef(m.MessageID)
+					playLinkedTurnRef = rec.LinkedTurnRefForReply(m.MessageID)
+					diag.LogReplyStage("voice.handler", DiagStageReplyPlayActionWritten, DiagOutcomeOK, DeliveryTriggerManualPlay, playReplyRef, playLinkedTurnRef, playRef)
+				}
 				if res := h.deps.RecheckStanding(connCtx, snap); res != StandingAllowed {
+					if m.Action == voiceproto.CardActionSelected {
+						diag.LogReplyStage("voice.handler", DiagStageReplyPlayEligibility, DiagOutcomeRefused, DeliveryTriggerManualPlay, playReplyRef, playLinkedTurnRef, playRef,
+							"play_refusal_reason", string(PlayRefusalStandingDenied),
+						)
+						diag.LogReplyStage("voice.handler", DiagStageReplyPlayTerminal, DiagOutcomeRefused, DeliveryTriggerManualPlay, playReplyRef, playLinkedTurnRef, playRef,
+							"play_refusal_reason", string(PlayRefusalStandingDenied),
+							"reply_ack", string(ReplyAckOutcomeUnknown),
+						)
+					}
 					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
 					return
 				}
 				if m.Action == voiceproto.CardActionSelected {
 					if _, senderAgentID, ok := rec.ReplyMeta(m.MessageID); ok && senderAgentID != "" {
 						if !h.deps.CheckReplyAccess(connCtx, snap, senderAgentID) {
-							_ = writeText(voiceproto.SessionErrorMessage{
+							diag.LogReplyStage("voice.handler", DiagStageReplyPlayEligibility, DiagOutcomeRefused, DeliveryTriggerManualPlay, playReplyRef, playLinkedTurnRef, playRef,
+								"play_refusal_reason", string(PlayRefusalStandingDenied),
+							)
+							diag.LogReplyStage("voice.handler", DiagStageReplyPlayTerminal, DiagOutcomeRefused, DeliveryTriggerManualPlay, playReplyRef, playLinkedTurnRef, playRef,
+								"play_refusal_reason", string(PlayRefusalStandingDenied),
+								"reply_ack", string(ReplyAckOutcomeUnknown),
+							)
+							_ = writeRecoverableError(rec, voiceproto.SessionErrorMessage{
 								V:           voiceproto.ProtocolVersion,
 								Type:        voiceproto.TypeSessionError,
 								Epoch:       rec.Session.Epoch(),
 								Code:        voiceproto.ErrCodeForbidden,
 								Message:     "access to replying agent has been revoked",
 								Recoverable: true,
-							})
+							}, playReplyRef)
 							continue
 						}
 					}
+					diag.BeginPlay(m.MessageID, playRef)
 				}
 				if err := rec.Session.HandleCardAction(connCtx, m); err != nil {
+					if m.Action == voiceproto.CardActionSelected {
+						_, termLogged := diag.EndPlay(m.MessageID)
+						if !termLogged && connCtx.Err() != nil {
+							diag.LogReplyStage("voice.handler", DiagStageReplyPlayTerminal, DiagOutcomeDisconnected, DeliveryTriggerManualPlay, playReplyRef, playLinkedTurnRef, playRef,
+								"reply_ack", string(ReplyAckOutcomeUnknown),
+							)
+						}
+					}
 					flushMu.Lock()
 					hasErr := false
 					for _, it := range rec.Session.DrainOutboundOrdered() {
@@ -963,10 +1072,13 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 						if it.Frame != nil {
 							werr = writeBinary(*it.Frame)
 						} else {
-							if it.Message.MessageType() == voiceproto.TypeSessionError {
+							outMsg := it.Message
+							if se, ok := outMsg.(voiceproto.SessionErrorMessage); ok {
 								hasErr = true
+								werr = writeRecoverableError(rec, se, playReplyRef)
+							} else {
+								werr = writeText(outMsg)
 							}
-							werr = writeText(it.Message)
 						}
 						if werr != nil {
 							flushMu.Unlock()
@@ -975,18 +1087,35 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					}
 					flushMu.Unlock()
 					if !hasErr {
-						_ = writeText(voiceproto.SessionErrorMessage{
+						_ = writeRecoverableError(rec, voiceproto.SessionErrorMessage{
 							V:           voiceproto.ProtocolVersion,
 							Type:        voiceproto.TypeSessionError,
 							Epoch:       rec.Session.Epoch(),
 							Code:        voiceproto.ErrCodeInvalidMessage,
 							Message:     "unknown or ineligible reply card",
 							Recoverable: true,
-						})
+						}, playReplyRef)
 					}
 					continue
 				}
 				flushReplyAcks(rec)
+				if m.Action == voiceproto.CardActionSelected {
+					flushErr := flushOutbound(rec)
+					_, termLogged := diag.EndPlay(m.MessageID)
+					if !termLogged {
+						diag.LogReplyStage("voice.handler", DiagStageReplyPlayTerminal, DiagOutcomeDisconnected, DeliveryTriggerManualPlay, playReplyRef, playLinkedTurnRef, playRef,
+							"reply_ack", string(ReplyAckOutcomeUnknown),
+						)
+					}
+					if flushErr != nil {
+						if !closedByServer.Load() {
+							wsCode, reason, side := classifyReadClose(flushErr)
+							diag.RecordClose(DiagStageWSClosed, wsCode, reason, side, false, false)
+						}
+						return
+					}
+					continue
+				}
 
 			case voiceproto.ActivityUpdateMessage:
 				_ = rec.Session.HandleActivityUpdate(connCtx, m)

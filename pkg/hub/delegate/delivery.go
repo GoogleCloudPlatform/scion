@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
@@ -85,6 +86,7 @@ func (h *Handlers) DeliverReply(ctx context.Context, in DeliverReplyInput) (*sto
 		ProjectID:       in.SenderAgent.ProjectID,
 		CreatedAt:       time.Now().UTC(),
 	}
+	txStart := time.Now()
 	if err := st.WithTx(ctx, func(tx store.Store) error {
 		if err := tx.CreateMessage(ctx, in.Message); err != nil {
 			return err
@@ -102,6 +104,18 @@ func (h *Handlers) DeliverReply(ctx context.Context, in DeliverReplyInput) (*sto
 	}); err != nil {
 		return nil, err
 	}
+	txDurMs := max(time.Since(txStart).Milliseconds(), 0)
+	slog.Default().Info("voice.reply.durable_created",
+		"schema_version", 1,
+		"source", "hub",
+		"component", "voice.delegate",
+		"ts_utc", time.Now().UTC().Format(time.RFC3339Nano),
+		"user_id", owner.ID,
+		"stage", "reply.durable_created",
+		"outcome", "ok",
+		"stage_duration_state", "ok",
+		"stage_duration_ms", txDurMs,
+	)
 
 	// Record distinct audit attribution (owning user + delegate principal +
 	// replying agent).
