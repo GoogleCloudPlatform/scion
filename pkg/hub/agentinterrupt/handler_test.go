@@ -255,4 +255,107 @@ func TestHandle(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("forced idle transitions active-work states only and preserves sticky/error/idle states", func(t *testing.T) {
+		cases := []struct {
+			activity      state.Activity
+			wantForceIdle bool
+			wantActivity  string
+		}{
+			{state.ActivityWorking, true, string(state.ActivityIdle)},
+			{state.ActivityThinking, true, string(state.ActivityIdle)},
+			{state.ActivityExecuting, true, string(state.ActivityIdle)},
+			{state.ActivityStalled, true, string(state.ActivityIdle)},
+			{state.ActivityIdle, false, string(state.ActivityIdle)},
+			{state.ActivityWaitingForInput, false, string(state.ActivityWaitingForInput)},
+			{state.ActivityBlocked, false, string(state.ActivityBlocked)},
+			{state.ActivityCompleted, false, string(state.ActivityCompleted)},
+			{state.ActivityLimitsExceeded, false, string(state.ActivityLimitsExceeded)},
+			{state.ActivityQuotaExhausted, false, string(state.ActivityQuotaExhausted)},
+			{state.ActivityHarnessError, false, string(state.ActivityHarnessError)},
+			{state.ActivityDegenerateOutput, false, string(state.ActivityDegenerateOutput)},
+			{state.ActivityCrashed, false, string(state.ActivityCrashed)},
+			{state.ActivityOffline, false, string(state.ActivityOffline)},
+		}
+
+		for _, tc := range cases {
+			t.Run(string(tc.activity), func(t *testing.T) {
+				ag := runningAgent()
+				ag.Activity = string(tc.activity)
+				st := &fakeStatusStore{agent: ag}
+				var gotCancel bool
+				published := false
+
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/agent-1/interrupt", strings.NewReader("{}"))
+				rec := httptest.NewRecorder()
+				Handle(rec, req, ag, Deps{
+					Store:          st,
+					ResolveHarness: func(context.Context, *store.Agent) string { return "claude" },
+					DispatchInterrupt: func(_ context.Context, _ *store.Agent, cancel bool) error {
+						gotCancel = cancel
+						return nil
+					},
+					PublishStatus: func(context.Context, string, *store.Agent) {
+						published = true
+					},
+				})
+
+				if rec.Code != http.StatusOK {
+					t.Fatalf("status = %d, want 200; body = %s", rec.Code, rec.Body.String())
+				}
+				if gotCancel != tc.wantForceIdle {
+					t.Errorf("cancelStatusRelay = %v, want %v", gotCancel, tc.wantForceIdle)
+				}
+				if st.updateCalled != tc.wantForceIdle {
+					t.Errorf("UpdateAgentStatus called = %v, want %v", st.updateCalled, tc.wantForceIdle)
+				}
+				if published != tc.wantForceIdle {
+					t.Errorf("PublishStatus called = %v, want %v", published, tc.wantForceIdle)
+				}
+				var resp Response
+				if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+					t.Fatalf("decode response: %v", err)
+				}
+				if resp.ActivityUpdated != tc.wantForceIdle || resp.Activity != tc.wantActivity {
+					t.Errorf("response = %+v, want activity=%q activityUpdated=%v", resp, tc.wantActivity, tc.wantForceIdle)
+				}
+			})
+		}
+	})
+
+	t.Run("skips forced idle if agent transitioned to sticky state during broker dispatch", func(t *testing.T) {
+		ag := runningAgent()
+		storedCopy := *ag
+		st := &fakeStatusStore{agent: &storedCopy}
+		published := false
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/agent-1/interrupt", strings.NewReader("{}"))
+		rec := httptest.NewRecorder()
+		Handle(rec, req, ag, Deps{
+			Store:          st,
+			ResolveHarness: func(context.Context, *store.Agent) string { return "claude" },
+			DispatchInterrupt: func(_ context.Context, _ *store.Agent, _ bool) error {
+				storedCopy.Activity = string(state.ActivityCompleted)
+				return nil
+			},
+			PublishStatus: func(context.Context, string, *store.Agent) {
+				published = true
+			},
+		})
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		if st.updateCalled {
+			t.Errorf("UpdateAgentStatus should not be called when agent became completed mid-dispatch")
+		}
+		if published {
+			t.Errorf("PublishStatus should not be called when forced idle was skipped")
+		}
+		var resp Response
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		if resp.ActivityUpdated || resp.Activity != string(state.ActivityCompleted) {
+			t.Errorf("response = %+v, want activity=completed activityUpdated=false", resp)
+		}
+	})
 }

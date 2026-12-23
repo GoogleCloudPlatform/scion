@@ -28,6 +28,7 @@
 - [agent.metrics.read](#agentmetricsread) — Read an agent's aggregate or individual session metrics
 - [agent.lifecycle.keys](#agentlifecyclekeys) — Send keystrokes to an agent's session
 - [agent.action.message](#agentactionmessage) — Send a message to an agent through its message action. A user's post into a thread by thread key also needs the post action of chat-thread-access on the agent's project (project:read, then project.chat_post; 403 chat_post_denied with reason read_only), decided before any wake or row
+- [agent.action.interrupt](#agentactioninterrupt) — Send a message-free interrupt signal to a running agent using its harness-configured interrupt key or sequence. Shares authorizeAgentMessage policy for regular users and agents, but explicitly rejects federation visitors and delegated agent credentials.
 - [agent.attach](#agentattach) — Attach to an agent session via WebSocket. A session opened by a token closes with 4401 once the token stops validating and 4403 once it loses agent.attach
 - [agent.portaccess](#agentportaccess) — Access forwarded ports on an agent
 - [agent.port.list](#agentportlist) — List an agent's exposed ports
@@ -1492,8 +1493,6 @@
 |------|--------|---------|
 | http_route | POST | `/api/v1/agents/{id}/message` |
 | http_route | POST | `/api/v1/projects/{projectId}/agents/{id}/message` |
-| http_route | POST | `/api/v1/agents/{id}/interrupt` |
-| http_route | POST | `/api/v1/projects/{projectId}/agents/{id}/interrupt` |
 
 **Principals:** `user`, `agent`, `agent_delegated`
 
@@ -1521,6 +1520,55 @@
 - **Failure Mode:** `log_and_continue`
 - **Idempotency:** message ID
 - **Retry:** no retry for user-sent messages
+- **Auth Before Emit:** Yes
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestBearerDispositionMatrix_CatalogEntryPoints`
+
+---
+
+## agent.action.interrupt
+
+**Domain:** agent
+
+**Description:** Send a message-free interrupt signal to a running agent using its harness-configured interrupt key or sequence. Shares authorizeAgentMessage policy for regular users and agents, but explicitly rejects federation visitors and delegated agent credentials.
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | POST | `/api/v1/agents/{id}/interrupt` |
+| http_route | POST | `/api/v1/projects/{projectId}/agents/{id}/interrupt` |
+
+**Principals:** `user`, `agent`
+
+**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
+
+**Bearer:** `admit` (target `agent_record`; boundaries `project`, `hub`)
+
+**Base Permission:** `agent.message`
+
+**Resource Resolver:** agent-from-url
+
+**Effects:** `emit-external-effect`
+
+### Audit
+
+- **Event Type:** `agent.message.send`
+- **Context Fields:** actor_id, project_id
+- **After Fields:** target_agent_id
+- **Atomic:** No
+- **Non-Atomic Justification:** Interrupt dispatch is fire-and-forget; authorization checked before dispatch
+
+### External Effect Policy
+
+- **Delivery:** `fire_and_forget`
+- **Failure Mode:** `log_and_continue`
+- **Idempotency:** delivery ID
+- **Retry:** no retry for user-sent interrupts
 - **Auth Before Emit:** Yes
 
 **Denial Codes:** `forbidden`

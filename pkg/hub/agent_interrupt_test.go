@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -168,6 +169,68 @@ func TestAgentInterruptRoute_EndToEndAndAuthzParity(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	recMsg := doRequestAsUser(t, srv, outsider, http.MethodPost, "/api/v1/agents/"+runningAgent.ID+"/message", map[string]any{"message": "hi"})
 	assert.Equal(t, recMsg.Code, rec.Code, "interrupt authz status must match /message")
+
+	// 8. Sticky/error activity is preserved (not overwritten to idle) on interrupt.
+	require.NoError(t, s.UpdateAgentStatus(ctx, runningAgent.ID, store.AgentStatusUpdate{
+		Activity: string(state.ActivityCompleted),
+	}))
+	rec = doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+runningAgent.ID+"/interrupt", map[string]any{})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	assert.False(t, resp.ActivityUpdated)
+	assert.Equal(t, string(state.ActivityCompleted), resp.Activity)
+	require.Len(t, disp.calls, 3)
+	assert.False(t, disp.calls[2].cancelStatusRelay)
+	stillCompleted, err := s.GetAgent(ctx, runningAgent.ID)
+	require.NoError(t, err)
+	assert.Equal(t, string(state.ActivityCompleted), stillCompleted.Activity)
+
+	// 9. Federation visitors are rejected on both top-level and project-scoped interrupt routes.
+	visitor := NewVisitorIdentity(tid("visitor-int"), "https://issuer.example.com", "sub-vis-int", "vis@example.com", "Visitor")
+	for _, path := range []string{
+		"/api/v1/agents/" + runningAgent.ID + "/interrupt",
+		"/api/v1/projects/" + proj.ID + "/agents/" + runningAgent.ID + "/interrupt",
+	} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}"))
+		req = req.WithContext(contextWithIdentity(req.Context(), visitor))
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+		assert.Equal(t, http.StatusForbidden, w.Code, "visitor must be rejected on %s: %s", path, w.Body.String())
+	}
+	assert.Len(t, disp.calls, 3, "visitor requests must never dispatch interrupt")
+
+	// 10. Delegated agent credentials are rejected on both top-level and project-scoped interrupt routes.
+	delegated := NewDelegatedAgentIdentity(
+		&store.AgentDelegatedCredential{
+			ID:                        tid("cred-int"),
+			ExchangeAgentCredentialID: "agent-cred-int",
+			CeilingPermissionIDs:      []string{"agent.message"},
+		},
+		&store.AgentDelegationGrant{
+			ID:             tid("grant-int"),
+			AgentID:        runningAgent.ID,
+			AgentProjectID: proj.ID,
+			IssuerUserID:   tid("issuer-int"),
+			BoundaryKind:   string(BoundaryKindHub),
+		},
+	)
+	for _, path := range []string{
+		"/api/v1/agents/" + runningAgent.ID + "/interrupt",
+		"/api/v1/projects/" + proj.ID + "/agents/" + runningAgent.ID + "/interrupt",
+	} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}"))
+		req = req.WithContext(contextWithIdentity(req.Context(), delegated))
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+		assert.Equal(t, http.StatusForbidden, w.Code, "delegated agent must be rejected on %s: %s", path, w.Body.String())
+	}
+	assert.Len(t, disp.calls, 3, "delegated agent requests must never dispatch interrupt")
+
+	// Verify both routes are absent from visitor and delegated-agent admission tables.
+	_, byIDDelegated := agentDelegationAdmissionFor(http.MethodPost, DelegatedRouteID(AgentRouteActionInterrupt))
+	assert.False(t, byIDDelegated)
+	_, projDelegated := agentDelegationAdmissionFor(http.MethodPost, DelegatedRouteID(ProjectAgentRouteActionInterrupt))
+	assert.False(t, projDelegated)
 }
 
 func TestSpaceMembers_CanInterruptSerialization(t *testing.T) {

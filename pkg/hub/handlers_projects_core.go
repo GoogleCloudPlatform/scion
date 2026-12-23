@@ -4045,7 +4045,7 @@ func (s *Server) handleProjectAgentAction(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Interrupt action: exact authorization parity with /message.
+	// Interrupt action: authorizeAgentMessage parity, excluding visitors and delegated agents.
 	if action == api.AgentActionInterrupt {
 		identity := GetIdentityFromContext(r.Context())
 		if identity == nil {
@@ -4053,14 +4053,16 @@ func (s *Server) handleProjectAgentAction(w http.ResponseWriter, r *http.Request
 				"This action requires user or agent authentication", nil)
 			return
 		}
-		if !admitDelegatedAgentHandler(w, r, opAgentActionMessage, agent) {
-			return
-		}
-		allowed, reason, decision := s.authorizeAgentMessage(r.Context(), identity, agent, false)
-		if !allowed && isVisitorIdentity(identity) {
+		if isVisitorIdentity(identity) {
 			writeVisitorRefusal(w)
 			return
 		}
+		if isDelegatedAgentIdentity(identity) {
+			writeError(w, http.StatusForbidden, ErrCodeForbidden,
+				"Delegated agent credentials cannot interrupt agents", nil)
+			return
+		}
+		allowed, reason, decision := s.authorizeAgentMessage(r.Context(), identity, agent, false)
 		if !allowed {
 			denialCode := ErrCodeForbidden
 			if decision != nil && decision.Code != "" {

@@ -7495,11 +7495,19 @@ func (s *Server) handleAgentAction(w http.ResponseWriter, r *http.Request, id, a
 		goto actionDispatch
 	}
 
-	// --- Interrupt action: exact authorization parity with /message ---
+	// --- Interrupt action: authorizeAgentMessage parity, excluding visitors and delegated agents ---
 	if action == api.AgentActionInterrupt {
 		identity := GetIdentityFromContext(r.Context())
 		if identity == nil {
 			writeError(w, http.StatusForbidden, ErrCodeForbidden, "This action requires user or agent authentication", nil)
+			return
+		}
+		if isVisitorIdentity(identity) {
+			writeVisitorRefusal(w)
+			return
+		}
+		if isDelegatedAgentIdentity(identity) {
+			writeError(w, http.StatusForbidden, ErrCodeForbidden, "Delegated agent credentials cannot interrupt agents", nil)
 			return
 		}
 		targetAgent, err := s.store.GetAgent(r.Context(), id)
@@ -7508,21 +7516,10 @@ func (s *Server) handleAgentAction(w http.ResponseWriter, r *http.Request, id, a
 			err = store.ErrNotFound
 		}
 		if err != nil {
-			if isVisitorIdentity(identity) && errors.Is(err, store.ErrNotFound) {
-				writeVisitorRefusal(w)
-				return
-			}
 			writeErrorFromErr(w, err, "")
 			return
 		}
-		if !admitDelegatedAgentHandler(w, r, opAgentActionMessage, targetAgent) {
-			return
-		}
 		allowed, reason, decision := s.authorizeAgentMessage(r.Context(), identity, targetAgent, false)
-		if !allowed && isVisitorIdentity(identity) {
-			writeVisitorRefusal(w)
-			return
-		}
 		if !allowed {
 			denialCode := mapReasonToCode(reason)
 			if decision != nil && decision.Code != "" {

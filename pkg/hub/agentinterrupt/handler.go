@@ -97,10 +97,21 @@ func IsHarnessInterruptible(resolvedHarness string) bool {
 	return len(h.GetInterruptSequence()) > 0 || h.GetInterruptKey() != ""
 }
 
+// isActiveWorkActivity reports whether activity is an active-work state that
+// forced-idle may transition to idle without clobbering sticky, terminal,
+// error, or already-idle states.
+func isActiveWorkActivity(activity string) bool {
+	switch state.Activity(activity) {
+	case state.ActivityWorking, state.ActivityThinking, state.ActivityExecuting, state.ActivityStalled:
+		return true
+	default:
+		return false
+	}
+}
+
 // Handle executes an authorized POST .../interrupt request for target.
-// Caller authorization (authorizeAgentMessage + delegated-agent admission +
-// soft-deleted target redaction) must have already succeeded before calling
-// Handle.
+// Caller authorization (authorizeAgentMessage + soft-deleted target redaction)
+// must have already succeeded before calling Handle.
 func Handle(w http.ResponseWriter, r *http.Request, target *store.Agent, deps Deps) {
 	ctx := r.Context()
 
@@ -143,7 +154,9 @@ func Handle(w http.ResponseWriter, r *http.Request, target *store.Agent, deps De
 		return
 	}
 
-	if err := deps.DispatchInterrupt(ctx, target, forceIdle); err != nil {
+	shouldForceIdle := forceIdle && isActiveWorkActivity(target.Activity)
+
+	if err := deps.DispatchInterrupt(ctx, target, shouldForceIdle); err != nil {
 		switch {
 		case errors.Is(err, ErrUnsupported):
 			apierr.WriteError(w, http.StatusUnprocessableEntity, ErrCodeInterruptUnsupported,
@@ -167,27 +180,38 @@ func Handle(w http.ResponseWriter, r *http.Request, target *store.Agent, deps De
 
 	activity := target.Activity
 	activityUpdated := false
-	if forceIdle && deps.Store != nil {
-		priorActivity := target.Activity
-		err := deps.Store.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
-			Activity:           string(state.ActivityIdle),
-			ToolName:           "",
-			IfPhase:            string(state.PhaseRunning),
-			IfRunID:            target.RunID,
-			GuardReincarnation: true,
-		})
-		if err != nil {
-			slog.Warn("forced idle after interrupt skipped",
-				"agent_id", target.ID,
-				"project_id", target.ProjectID,
-				"error", err)
-		} else {
-			activity = string(state.ActivityIdle)
-			activityUpdated = true
-			if deps.PublishStatus != nil {
-				if updated, gerr := deps.Store.GetAgent(ctx, target.ID); gerr == nil && updated != nil {
-					activity = updated.Activity
-					deps.PublishStatus(ctx, priorActivity, updated)
+	if shouldForceIdle && deps.Store != nil {
+		// Re-check current activity before writing idle so a sticky/error
+		// transition reported while the broker call was in flight is preserved.
+		canApply := true
+		if current, gerr := deps.Store.GetAgent(ctx, target.ID); gerr == nil && current != nil {
+			if !isActiveWorkActivity(current.Activity) {
+				activity = current.Activity
+				canApply = false
+			}
+		}
+		if canApply {
+			priorActivity := target.Activity
+			err := deps.Store.UpdateAgentStatus(ctx, target.ID, store.AgentStatusUpdate{
+				Activity:           string(state.ActivityIdle),
+				ToolName:           "",
+				IfPhase:            string(state.PhaseRunning),
+				IfRunID:            target.RunID,
+				GuardReincarnation: true,
+			})
+			if err != nil {
+				slog.Warn("forced idle after interrupt skipped",
+					"agent_id", target.ID,
+					"project_id", target.ProjectID,
+					"error", err)
+			} else {
+				activity = string(state.ActivityIdle)
+				activityUpdated = true
+				if deps.PublishStatus != nil {
+					if updated, gerr := deps.Store.GetAgent(ctx, target.ID); gerr == nil && updated != nil {
+						activity = updated.Activity
+						deps.PublishStatus(ctx, priorActivity, updated)
+					}
 				}
 			}
 		}

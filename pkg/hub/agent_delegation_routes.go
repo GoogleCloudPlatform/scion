@@ -111,8 +111,6 @@ var agentDelegationAdmittedRoutes = []AgentDelegationAdmission{
 	{Method: http.MethodGet, RouteID: projectResourceRouteID, Operation: opProjectRead},
 	{Method: http.MethodPost, RouteID: DelegatedRouteID(AgentRouteActionMessage), Operation: opAgentActionMessage},
 	{Method: http.MethodPost, RouteID: DelegatedRouteID(ProjectAgentRouteActionMessage), Operation: opAgentActionMessage},
-	{Method: http.MethodPost, RouteID: DelegatedRouteID(AgentRouteActionInterrupt), Operation: opAgentActionMessage},
-	{Method: http.MethodPost, RouteID: DelegatedRouteID(ProjectAgentRouteActionInterrupt), Operation: opAgentActionMessage},
 	// The PTY WebSocket handshake. The lifecycle operations that share
 	// agent.attach (exec, env, resetauth, keys) are not admitted.
 	{Method: http.MethodGet, RouteID: DelegatedRouteID(AgentRoutePTY), Operation: opAgentAttach},
