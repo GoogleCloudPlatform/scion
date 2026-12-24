@@ -493,14 +493,16 @@ describe('VoiceController recall behaviour', () => {
     expect(again?.kind === 'standalone_turn' && again.answer?.message.state).toBe('access_changed');
   });
 
-  it('does not send when the recall subprotocol is not negotiated', async () => {
+  it('does not send focus, clear_focus, or ask_update when recall is not negotiated (mixed-version)', async () => {
     protocol = 'scion.voice.v1.feed';
     const c = harness();
     const s = await connect(c);
     c.askForUpdate('a1');
     c.focusCard('m1');
+    c.clearFocus();
     expect(s.actions()).toHaveLength(0);
     expect(c.getState().recallNegotiated).toBe(false);
+    expect(c.getState().focusedMessageId).toBeNull();
   });
 
   it('requests recall_focus_v1 in session.hello and blocks focus when Hub does not echo it', async () => {
@@ -563,8 +565,13 @@ describe('VoiceController recall behaviour', () => {
       recoverable: true,
     });
     expect(c.getState().focusedMessageId).toBeNull();
-    expect(c.getState().focusNotice).toContain('no longer available');
+    expect(c.getState().focusNotice).toBe("Couldn't use this reply.");
     expect(c.getState().error).toBeNull();
+    expect(c.getState().connectionState).toBe('connected');
+    expect(c.getState().playbackActive).toBe(false);
+    expect(c.getState().micState).toBe('mic_off');
+    const sentTypes = s.sent.map((raw) => (JSON.parse(raw) as { type: string }).type);
+    expect(sentTypes.filter((t) => t === 'input.start' || t === 'playback.ack')).toHaveLength(0);
     const actionsBeforeDismiss = s.actions().length;
     c.clearFocus();
     expect(c.getState().focusNotice).toBeNull();
@@ -586,7 +593,7 @@ describe('VoiceController recall behaviour', () => {
       message: 'x',
       recoverable: true,
     });
-    expect(c.getState().focusNotice).toContain('no longer available');
+    expect(c.getState().focusNotice).toBe("Couldn't use this reply.");
 
     // Focus another card so focusedMessageId is active right before drop.
     c.focusCard('m2');
@@ -607,6 +614,85 @@ describe('VoiceController recall behaviour', () => {
     c.clearFocus();
     expect(s2.actions()).toHaveLength(0);
     expect(c.getState().focusedMessageId).toBeNull();
+  });
+
+  it('stopAllCardAndCheckingActivity cancels pending checking lookups without starting capture while stopPlayback remains audio-only', async () => {
+    const c = harness();
+    const s = await connect(c);
+    s.receive(answer('checking'));
+    vi.advanceTimersByTime(CHECKING_DEBOUNCE_MS + 1);
+    expect(turn(c)).toBeDefined();
+
+    // Audio-only stopPlayback (e.g. device mute) must not abort pending recall checking.
+    c.stopPlayback('device_muted');
+    expect(turn(c)).toBeDefined();
+    expect(
+      s.sent
+        .map((raw) => JSON.parse(raw) as { type: string })
+        .filter((m) => m.type === 'session.cancel')
+    ).toHaveLength(0);
+
+    c.stopAllCardAndCheckingActivity('user_stop');
+    expect(turn(c)).toBeUndefined();
+    const cancels = s.sent
+      .map((raw) => JSON.parse(raw) as { type: string; reason?: string })
+      .filter((m) => m.type === 'session.cancel');
+    expect(cancels).toHaveLength(1);
+    expect(cancels[0]?.reason).toBe('user_stop');
+    expect(c.getState().micState).toBe('mic_off');
+  });
+
+  it('stopAllCardAndCheckingActivity supersedes stopped checking lookups so late answer.source does not resurrect them', async () => {
+    const c = harness();
+    const s = await connect(c);
+
+    // 1. Checking-row Stop path (playbackWasStopped = false): late verified / unverified_fallback discarded.
+    s.receive(answer('checking', { utterance_id: 'utt_stop_check', answer_kind: 'projects' }));
+    vi.advanceTimersByTime(CHECKING_DEBOUNCE_MS + 1);
+    expect(turn(c)).toBeDefined();
+
+    c.stopAllCardAndCheckingActivity('user_stop');
+    expect(turn(c)).toBeUndefined();
+
+    s.receive(
+      answer('verified', {
+        utterance_id: 'utt_stop_check',
+        answer_kind: 'projects',
+        sources: [{ ref: 'h1', kind: 'hub', label: 'Hub' }],
+      })
+    );
+    s.receive(answer('unverified_fallback', { utterance_id: 'utt_stop_check' }));
+    expect(turn(c)).toBeUndefined();
+
+    // 2. Toolbar Stop path (playbackWasStopped = true): late verified also discarded.
+    s.receive(answer('checking', { utterance_id: 'utt_toolbar_stop', answer_kind: 'projects' }));
+    vi.advanceTimersByTime(CHECKING_DEBOUNCE_MS + 1);
+    expect(turn(c)).toBeDefined();
+
+    c.stopAllCardAndCheckingActivity('user_stop', true);
+    expect(turn(c)).toBeUndefined();
+
+    s.receive(
+      answer('verified', {
+        utterance_id: 'utt_toolbar_stop',
+        answer_kind: 'projects',
+        sources: [{ ref: 'h2', kind: 'hub', label: 'Hub' }],
+      })
+    );
+    expect(turn(c)).toBeUndefined();
+
+    // 3. A fresh utterance still renders normally.
+    s.receive(
+      answer('verified', {
+        utterance_id: 'utt_fresh',
+        answer_kind: 'projects',
+        sources: [{ ref: 'h3', kind: 'hub', label: 'Hub' }],
+      })
+    );
+    const fresh = turn(c);
+    expect(fresh?.kind === 'standalone_turn' ? fresh.answer?.utteranceId : undefined).toBe(
+      'utt_fresh'
+    );
   });
 });
 

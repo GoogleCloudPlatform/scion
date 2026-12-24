@@ -1285,10 +1285,14 @@ describe('<scion-page-voice>', () => {
     expect(root.querySelector('[data-reply-play-status="m_fail_ui"]')?.textContent?.trim()).toBe(
       'Audio still unavailable. You can read the reply here.'
     );
+    expect(root.querySelector('[data-reply-play-status="m_fail_ui"]')?.getAttribute('role')).toBe(
+      'status'
+    );
     expect(root.querySelector('[data-reply-card="m_fail_ui"] .item-body')?.textContent).toBe(
       'Synthetic reply text stays readable.'
     );
-    expect(root.querySelector('[data-card-play-announcer]')?.textContent?.trim()).toBe(
+    // Failure copy is owned by the inline role="status" element and not duplicated in [data-card-play-announcer].
+    expect(root.querySelector('[data-card-play-announcer]')?.textContent?.trim()).not.toBe(
       'Audio still unavailable. You can read the reply here.'
     );
   });

@@ -303,6 +303,7 @@ export interface VoiceCardPlayState {
 export interface VoiceCardPlayAnnouncement {
   readonly seq: number;
   readonly text: string;
+  readonly phase?: CardPlayPhase;
 }
 
 export const CARD_PLAY_TIMEOUT_MS = 35_000;
@@ -368,6 +369,8 @@ export interface VoiceControllerState {
   readonly sessionId: string | null;
   readonly epoch: number;
   readonly playbackActive: boolean;
+  /** Reply message_ids currently playing when playbackActive && activePlaybackKind === 'reply'. */
+  readonly activeReplyPlaybackMessageIds?: readonly string[];
   readonly error: VoiceErrorBanner | null;
   readonly replyCards: readonly ReplyCardMessage[];
   /** Pending-backlog hydration status: distinguishes loading / true empty / error. */
@@ -548,7 +551,7 @@ const MAX_ANSWER_SOURCES = 30;
 export const CHECKING_DEBOUNCE_MS = 300;
 /** A pending ask with no receipt this long becomes unknown (disabled, never resent). */
 export const ASK_PENDING_TIMEOUT_MS = 15_000;
-export const FOCUS_UNAVAILABLE_NOTICE = 'That conversation is no longer available.';
+export const FOCUS_UNAVAILABLE_NOTICE = "Couldn't use this reply.";
 const MAX_RECEIPTS = 30;
 const MAX_PLAYBACK_MESSAGE_IDS = 100;
 /** Bounded local PCM ring buffer (~5s at 20ms/frame) during WS connect setup. */
@@ -959,6 +962,10 @@ export class VoiceController {
       sessionId: this.wsClient.currentSessionId,
       epoch: this.wsClient.currentEpoch,
       playbackActive: this.playbackActive,
+      activeReplyPlaybackMessageIds:
+        this.playbackActive && this.activePlaybackKind === 'reply'
+          ? this.activePlaybackMessageIds
+          : [],
       midSpeechUnderruns: this.midSpeechUnderruns,
       playbackMetrics: this.playbackMetricsSnapshot(),
       inputMeter: this.inputMeterView,
@@ -1824,6 +1831,59 @@ export class VoiceController {
   stopPlayback(reason = 'user_stop'): void {
     if (!this.playbackActive) return;
     this.interruptPlayback(reason);
+  }
+
+  /**
+   * Interrupts in-flight card playback and aborts any pending recall "checking"
+   * reads via session.cancel. Never opens or activates the microphone.
+   */
+  stopAllCardAndCheckingActivity(reason = 'user_stop', playbackWasStopped = false): void {
+    let changed = false;
+    if (this.interruptActiveCardPlays()) {
+      changed = true;
+    }
+    if (this.supersedeCheckingLookups()) {
+      if (!playbackWasStopped && !this.playbackActive && this.connectionState === 'connected') {
+        this.wsClient.sendSessionCancel(Math.max(1, this.activePlaybackGeneration), reason);
+      }
+      changed = true;
+    }
+    if (changed) {
+      this.notify();
+    }
+  }
+
+  /**
+   * Card-local Stop: interrupts ONLY this reply card's active reply playback.
+   * Never interrupts unrelated playback, never dismisses queued cards, never aborts
+   * unrelated recall lookups, and never changes microphone state.
+   */
+  stopCardPlayback(messageId: string, reason = 'user_stop'): void {
+    let changed = false;
+    if (
+      this.playbackActive &&
+      this.activePlaybackKind === 'reply' &&
+      this.activePlaybackMessageIds.includes(messageId)
+    ) {
+      this.interruptPlayback(reason, false);
+      changed = true;
+    }
+    const prev = this.cardPlayStates[messageId];
+    if (prev && (prev.phase === 'preparing' || prev.phase === 'playing')) {
+      this.markAttemptSuperseded(prev.attemptId);
+      this.clearCardPlayTimer(messageId);
+      this.setCardPlayState(messageId, {
+        phase: 'interrupted',
+        attemptId: null,
+        failureCount: prev.failureCount,
+        message: null,
+        canRetry: true,
+      });
+      changed = true;
+    }
+    if (changed) {
+      this.notify();
+    }
   }
 
   private async beginCapture(trigger: InputTrigger): Promise<void> {
@@ -3701,6 +3761,7 @@ export class VoiceController {
       this.cardPlayAnnouncement = {
         seq: this.nextCardPlayAnnouncementSeq++,
         text: next.announce,
+        phase: next.phase,
       };
     }
   }
@@ -5483,7 +5544,6 @@ export class VoiceController {
         }
       }
     }
-
     const idx = this.captions.findIndex((c) => c.spanId === msg.span_id);
     const prev = idx >= 0 ? this.captions[idx] : undefined;
     if (!this.captionMeta[msg.span_id]) {

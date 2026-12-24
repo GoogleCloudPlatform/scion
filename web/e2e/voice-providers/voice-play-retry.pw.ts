@@ -414,9 +414,11 @@ test.describe('Voice Mode Play after unavailable speech (#12590)', () => {
       });
 
       await expect(status1).toHaveText('Audio still unavailable. You can read the reply here.');
+      await expect(status1).toHaveAttribute('role', 'status');
       await expect(playBtn1).toHaveText('Try again');
       await expect(playBtn1).toBeFocused();
-      await expect(announcer).toHaveText('Audio still unavailable. You can read the reply here.');
+      // Inline role="status" owns failure copy; the card-play announcer only announces start/playing.
+      await expect(announcer).not.toContainText('Audio still unavailable');
       await expect(
         page.locator('scion-page-voice [data-reply-card="reply-1"] .item-body')
       ).toHaveText('Synthetic reply 1: all unit checks completed with zero errors.');
@@ -442,9 +444,10 @@ test.describe('Voice Mode Play after unavailable speech (#12590)', () => {
         attempt_id: attempt2,
       });
       await expect(status1).toHaveText('Audio still unavailable. You can read the reply here.');
+      await expect(status1).toHaveAttribute('role', 'status');
       const seqAfterFail2 = Number(await status1.getAttribute('data-play-attempt-seq'));
       expect(seqAfterFail2).toBeGreaterThan(seqAfterFail1);
-      await expect(announcer).toHaveText('Audio still unavailable. You can read the reply here.');
+      await expect(announcer).not.toContainText('Audio still unavailable');
 
       // 5. Switch from reply-1 to reply-2 while reply-1 is preparing + late reply-1 failure ignored.
       await playBtn1.click();
