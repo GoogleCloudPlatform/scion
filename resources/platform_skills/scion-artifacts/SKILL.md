@@ -337,10 +337,18 @@ publish, or attachment references.
 
 #### Common validation and runtime errors
 
-- **`missing_scope` / `403` on publish:** Your token needs both
-  `project:artifact:app:publish` and `project:artifact:app:respond` (check
+- **`missing_scope` / `403` on publish (`Withheld Scopes`):** Your token needs
+  both `project:artifact:app:publish` and `project:artifact:app:respond` (check
   `scion whoami --full`), and you must be the artifact's owning agent in the
-  home project.
+  home project. Even when `hub.artifacts_apps` is enabled, these scopes may
+  appear under **`Withheld Scopes`** on existing delegation edges whose parent
+  or agent was created before the scopes were granted — refreshing the token or
+  recreating the agent from the same parent will not add them. Ask a Hub
+  super-admin to re-issue scopes top-down (parents before children) with
+  `scion reset-auth --all --reissue-scopes --apply` (or
+  `scion reset-auth <agent> --reissue-scopes` per chain), or in the Web UI
+  under **Admin → Maintenance → Re-issue scopes**; the updated scopes take
+  effect immediately without restarting the agent.
 - **`invalid app manifest` on publish:** Check that `scion-app.json` is at the
   bundle root, `<= 64 KiB`, has `schemaVersion: 1`, `entry` matches `--entry`,
   no unknown or duplicate keys exist, and every field uses one of the four

@@ -147,6 +147,7 @@ func TestArtifactPublishApp_FinalizeOptIn(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			var createBody string
 			var finalizeBody string
 			var finalizeCalled bool
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -155,6 +156,8 @@ func TestArtifactPublishApp_FinalizeOptIn(t *testing.T) {
 				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/artifacts/"+testAppArtifactID:
 					_, _ = io.WriteString(w, `{"artifact":{"id":"`+testAppArtifactID+`","scopeRef":"proj-1","currentSeq":1},"version":{"seq":1,"entry":"index.html","files":[]}}`)
 				case r.Method == http.MethodPost && (r.URL.Path == "/api/v1/artifacts" || r.URL.Path == "/api/v1/artifacts/"+testAppArtifactID+"/versions"):
+					b, _ := io.ReadAll(r.Body)
+					createBody = string(b)
 					_, _ = io.WriteString(w, `{"artifact":{"id":"`+testAppArtifactID+`","scopeRef":"proj-1","currentSeq":1},"version":{"seq":2},"upload":{"required":["index.html","scion-app.json"]}}`)
 				case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/artifacts/"+testAppArtifactID+"/versions/2/files/"):
 					w.WriteHeader(http.StatusNoContent)
@@ -184,6 +187,14 @@ func TestArtifactPublishApp_FinalizeOptIn(t *testing.T) {
 				err = publishBundle(context.Background(), c.Artifacts(), &out, &errOut, srv.URL, dir, opts)
 			}
 			require.NoError(t, err)
+			var createMap map[string]any
+			require.NoError(t, json.Unmarshal([]byte(createBody), &createMap))
+			if tc.appFlag {
+				assert.Equal(t, true, createMap["app"], "CreateVersion must send app:true when --app is set")
+			} else {
+				_, hasApp := createMap["app"]
+				assert.False(t, hasApp, "CreateVersion must omit app when --app is false")
+			}
 			assert.True(t, finalizeCalled, "expected finalize endpoint to be called")
 			if tc.wantFinalize == "" {
 				assert.Empty(t, finalizeBody, "finalize body must be empty when --app is false")
@@ -426,6 +437,127 @@ func TestArtifactPublishApp_PreValidatesManifestLocally(t *testing.T) {
 	t.Run("discardReasonText describes invalid_app_manifest", func(t *testing.T) {
 		got := discardReasonText(artifacts.FailReasonInvalidAppManifest)
 		assert.Contains(t, got, "scion-app.json")
+	})
+}
+
+func TestArtifactPublishApp_PreflightFailsBeforeUpload(t *testing.T) {
+	dir := writeTestAppBundle(t)
+
+	t.Run("publishBundle 403 missing_scope skips upload and cites reissue command", func(t *testing.T) {
+		t.Setenv("SCION_AGENT_SLUG", "ia-todo-agent")
+		var uploads, finalizes int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/artifacts":
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"error":{"code":"missing_scope","message":"the credential does not carry the project:artifact:app:publish and project:artifact:app:respond scopes needed to publish interactive artifact apps","details":{"scope":"project:artifact:app:publish","scopes":["project:artifact:app:publish","project:artifact:app:respond"]}}}`)
+			case r.Method == http.MethodPut:
+				uploads++
+				w.WriteHeader(http.StatusNoContent)
+			case strings.HasSuffix(r.URL.Path, "/finalize"):
+				finalizes++
+				w.WriteHeader(http.StatusOK)
+			default:
+				http.Error(w, "unexpected route "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		c, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+
+		var out, errOut bytes.Buffer
+		err = publishBundle(context.Background(), c.Artifacts(), &out, &errOut, srv.URL, dir, bundlePublishOptions{
+			Title: "Todo",
+			Key:   "todo-app",
+			Scope: "proj-1",
+			App:   true,
+		})
+		require.Error(t, err)
+		assert.Zero(t, uploads, "must not upload files when CreateVersion preflight fails")
+		assert.Zero(t, finalizes, "must not finalize when CreateVersion preflight fails")
+		assert.Contains(t, err.Error(), "project:artifact:app:publish")
+		assert.Contains(t, err.Error(), "project:artifact:app:respond")
+		assert.Contains(t, err.Error(), "scion reset-auth ia-todo-agent --reissue-scopes")
+		assert.NotContains(t, err.Error(), "You may not publish artifacts in this project")
+	})
+
+	t.Run("publishBundle 403 forbidden app mode gives accurate app hint", func(t *testing.T) {
+		var uploads, finalizes int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/artifacts":
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"error":{"code":"forbidden","message":"app mode requires project:artifact:app:publish and project:artifact:app:respond scopes"}}`)
+			case r.Method == http.MethodPut:
+				uploads++
+				w.WriteHeader(http.StatusNoContent)
+			case strings.HasSuffix(r.URL.Path, "/finalize"):
+				finalizes++
+				w.WriteHeader(http.StatusOK)
+			default:
+				http.Error(w, "unexpected route "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		c, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+
+		var out, errOut bytes.Buffer
+		err = publishBundle(context.Background(), c.Artifacts(), &out, &errOut, srv.URL, dir, bundlePublishOptions{
+			Title: "Todo",
+			Key:   "todo-app",
+			Scope: "proj-1",
+			App:   true,
+		})
+		require.Error(t, err)
+		assert.Zero(t, uploads)
+		assert.Zero(t, finalizes)
+		assert.Contains(t, err.Error(), "project:artifact:app:publish")
+		assert.Contains(t, err.Error(), "project:artifact:app:respond")
+		assert.Contains(t, err.Error(), "scion whoami --full")
+		assert.NotContains(t, err.Error(), "You may not publish artifacts in this project")
+	})
+
+	t.Run("publishVersionOf 403 missing_scope skips upload", func(t *testing.T) {
+		var uploads, finalizes int
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/artifacts/"+testAppArtifactID:
+				_, _ = io.WriteString(w, `{"artifact":{"id":"`+testAppArtifactID+`","scopeRef":"proj-1","currentSeq":1},"version":{"seq":1,"entry":"index.html","files":[]}}`)
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/artifacts/"+testAppArtifactID+"/versions":
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"error":{"code":"missing_scope","message":"the credential does not carry the project:artifact:app:publish and project:artifact:app:respond scopes needed to publish interactive artifact apps","details":{"scope":"project:artifact:app:publish","scopes":["project:artifact:app:publish","project:artifact:app:respond"]}}}`)
+			case r.Method == http.MethodPut:
+				uploads++
+				w.WriteHeader(http.StatusNoContent)
+			case strings.HasSuffix(r.URL.Path, "/finalize"):
+				finalizes++
+				w.WriteHeader(http.StatusOK)
+			default:
+				http.Error(w, "unexpected route "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		c, err := hubclient.New(srv.URL)
+		require.NoError(t, err)
+
+		var out, errOut bytes.Buffer
+		err = publishVersionOf(context.Background(), c.Artifacts(), &out, &errOut, srv.URL, dir, artifacts.FormatRef(testAppArtifactID, 0), bundlePublishOptions{
+			Scope: "proj-1",
+			App:   true,
+		})
+		require.Error(t, err)
+		assert.Zero(t, uploads)
+		assert.Zero(t, finalizes)
+		assert.Contains(t, err.Error(), "project:artifact:app:publish")
+		assert.Contains(t, err.Error(), "project:artifact:app:respond")
+		assert.NotContains(t, err.Error(), "You may not publish artifacts in this project")
 	})
 }
 

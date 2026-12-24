@@ -170,7 +170,7 @@ func publishBundle(ctx context.Context, svc hubclient.ArtifactService, out, errO
 			return err
 		}
 	}
-	req := &hubclient.CreateVersionRequest{Title: opts.Title, Key: opts.Key, Scope: opts.Scope, Entry: entry, Note: opts.Note, ExpiresIn: opts.ExpiresIn}
+	req := &hubclient.CreateVersionRequest{Title: opts.Title, Key: opts.Key, Scope: opts.Scope, Entry: entry, Note: opts.Note, ExpiresIn: opts.ExpiresIn, App: opts.App}
 	byPath := make(map[string]*localFile, len(files))
 	for i := range files {
 		f := &files[i]

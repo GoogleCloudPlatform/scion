@@ -215,6 +215,7 @@ type CreateVersionRequest struct {
 	Note      string         `json:"note,omitempty"`
 	Files     []ManifestFile `json:"files"`
 	ExpiresIn string         `json:"expiresIn,omitempty"`
+	App       bool           `json:"app,omitempty"`
 }
 
 // ManifestFile is one file of a version manifest.

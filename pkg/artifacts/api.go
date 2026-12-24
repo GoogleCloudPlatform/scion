@@ -250,6 +250,12 @@ type CreateVersionRequest struct {
 	// (e.g. "720h", "30d", or "never"). Applied when creating an artifact
 	// or publishing a new version by key (ptone/scion#8155).
 	ExpiresIn string `json:"expiresIn,omitempty"`
+	// App, when true, declares that the version is being published as an
+	// interactive artifact app. The server preflights app feature
+	// availability, owning-agent identity, and app scopes before creating an
+	// artifact or allocating a version number; finalize still enforces the
+	// same checks when {"app":true} is sent.
+	App bool `json:"app,omitempty"`
 }
 
 // FinalizeRequest is the optional JSON body of a finalize request.
