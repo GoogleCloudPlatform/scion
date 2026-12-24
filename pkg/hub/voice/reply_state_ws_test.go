@@ -19,6 +19,7 @@ package voice
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -48,6 +49,16 @@ func (d *ackFailDeps) AckPendingReply(ctx context.Context, snap AuthSnapshot, re
 }
 
 func TestVoiceWS_FlushReplyAcksErrorSurfacesAndCrossTabStateFanOut(t *testing.T) {
+	runReplyStateWS(t, true)
+}
+
+// A client that does not negotiate reply_state_v1 must never receive
+// reply.state_changed, session.error(ack_failed) or reply.card revision fields.
+func TestVoiceWS_ReplyStateV1NotNegotiatedSuppressesWireAdditions(t *testing.T) {
+	runReplyStateWS(t, false)
+}
+
+func runReplyStateWS(t *testing.T, negotiated bool) {
 	ctx := context.Background()
 	base := newIntegratedHubDeps(t)
 	deps := &ackFailDeps{integratedHubDeps: base, ackErr: errors.New("simulated store failure")}
@@ -110,12 +121,17 @@ func TestVoiceWS_FlushReplyAcksErrorSurfacesAndCrossTabStateFanOut(t *testing.T)
 	defer func() { _ = conn.Close() }()
 
 	// Handshake.
+	var helloCaps []string
+	if negotiated {
+		helloCaps = []string{voiceproto.CapabilityReplyStateV1}
+	}
 	helloBytes, err := voiceproto.MarshalMessage(voiceproto.SessionHelloMessage{
 		V:                     voiceproto.ProtocolVersion,
 		Type:                  voiceproto.TypeSessionHello,
 		ClientKind:            voiceproto.ClientKindWeb,
 		Audio:                 voiceproto.DefaultAudioFormat(),
 		RequestedCreditWindow: 8,
+		Capabilities:          helloCaps,
 	})
 	require.NoError(t, err)
 	require.NoError(t, conn.WriteMessage(websocket.TextMessage, helloBytes))
@@ -136,9 +152,14 @@ func TestVoiceWS_FlushReplyAcksErrorSurfacesAndCrossTabStateFanOut(t *testing.T)
 		switch typed := m.(type) {
 		case voiceproto.SessionReadyMessage:
 			epoch = typed.Epoch
+			assert.Equal(t, negotiated, typed.HasCapability(voiceproto.CapabilityReplyStateV1))
 		case voiceproto.ReplyCardMessage:
 			if typed.MessageID == msg.ID {
 				sawCard = true
+				if !negotiated {
+					assert.Zero(t, typed.Revision)
+					assert.Zero(t, typed.CreatedRevision)
+				}
 			}
 		}
 	}
@@ -158,9 +179,15 @@ func TestVoiceWS_FlushReplyAcksErrorSurfacesAndCrossTabStateFanOut(t *testing.T)
 
 	sawAckFailed := false
 	deadline = time.Now().Add(5 * time.Second)
+	if !negotiated {
+		deadline = time.Now().Add(1 * time.Second)
+	}
 	for time.Now().Before(deadline) && !sawAckFailed {
 		_ = conn.SetReadDeadline(deadline)
 		mt, data, rErr := conn.ReadMessage()
+		if !negotiated && isTimeout(rErr) {
+			break
+		}
 		require.NoError(t, rErr)
 		if mt != websocket.TextMessage {
 			continue
@@ -173,7 +200,11 @@ func TestVoiceWS_FlushReplyAcksErrorSurfacesAndCrossTabStateFanOut(t *testing.T)
 			sawAckFailed = true
 		}
 	}
-	require.True(t, sawAckFailed, "expected recoverable session.error(ack_failed) when AckPendingReply fails")
+	if !negotiated {
+		require.False(t, sawAckFailed, "ack_failed must not be sent without reply_state_v1")
+	} else {
+		require.True(t, sawAckFailed, "expected recoverable session.error(ack_failed) when AckPendingReply fails")
+	}
 
 	// 2. Publish external ReplyStateChangedEvent -> expect reply.state_changed over WS.
 	base.publishStateChanged(userID, hubdelegate.ReplyStateChangedEvent{
@@ -185,9 +216,15 @@ func TestVoiceWS_FlushReplyAcksErrorSurfacesAndCrossTabStateFanOut(t *testing.T)
 
 	sawStateChanged := false
 	deadline = time.Now().Add(5 * time.Second)
+	if !negotiated {
+		deadline = time.Now().Add(1 * time.Second)
+	}
 	for time.Now().Before(deadline) && !sawStateChanged {
 		_ = conn.SetReadDeadline(deadline)
 		mt, data, rErr := conn.ReadMessage()
+		if !negotiated && isTimeout(rErr) {
+			break
+		}
 		require.NoError(t, rErr)
 		if mt != websocket.TextMessage {
 			continue
@@ -201,7 +238,11 @@ func TestVoiceWS_FlushReplyAcksErrorSurfacesAndCrossTabStateFanOut(t *testing.T)
 			sawStateChanged = true
 		}
 	}
-	require.True(t, sawStateChanged, "expected reply.state_changed frame pushed to connected WS session")
+	if !negotiated {
+		require.False(t, sawStateChanged, "reply.state_changed must not be sent without reply_state_v1")
+	} else {
+		require.True(t, sawStateChanged, "expected reply.state_changed frame pushed to connected WS session")
+	}
 
 	// 3. Revoked standing before replyStateCh closes the WS instead of applying state change.
 	base.setStanding(userID, StandingForbidden)
@@ -229,6 +270,11 @@ func TestVoiceWS_FlushReplyAcksErrorSurfacesAndCrossTabStateFanOut(t *testing.T)
 		}
 	}
 	assert.True(t, closedOnRevoke, "expected WS close after standing revoked on replyStateCh")
+}
+
+func isTimeout(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
 }
 
 func TestVoiceWS_FlushReplyAcksIgnoresBenignNotFound(t *testing.T) {

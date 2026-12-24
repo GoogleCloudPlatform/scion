@@ -43,6 +43,14 @@ func (s *Session) PlayRetryNegotiated() bool {
 	return s.playRetryV1
 }
 
+// ReplyStateNegotiated reports whether the current epoch negotiated
+// reply_state_v1.
+func (s *Session) ReplyStateNegotiated() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.replyStateV1
+}
+
 // CardPlayReady returns a capacity-1 channel signalled whenever a
 // card.action("selected") request is admitted into the single-slot worker
 // queue. Signals coalesce; consumers must drain with RunPendingCardPlay.

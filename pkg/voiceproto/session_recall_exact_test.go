@@ -901,6 +901,7 @@ func TestSessionHello_AllDefinedCapabilitiesWithinMaxHelloCapabilities(t *testin
 		CapabilityRecallFocusV1,
 		CapabilityDirectAnswers,
 		CapabilityReplyRendererV1,
+		CapabilityReplyStateV1,
 	}
 	sim := NewSimProvider()
 	disp := NewSimDispatcher(nil)

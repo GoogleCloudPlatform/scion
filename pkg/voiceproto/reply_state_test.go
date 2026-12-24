@@ -123,6 +123,7 @@ func TestApplyExternalReplyStateChange_MarksBatchDismissedAndAdvancesLaterArriva
 		ClientKind:            ClientKindWeb,
 		Audio:                 DefaultAudioFormat(),
 		RequestedCreditWindow: 8,
+		Capabilities:          []string{CapabilityReplyStateV1},
 	})
 	require.NoError(t, err)
 	_ = s.DrainOutboundOrdered()
@@ -391,6 +392,7 @@ func TestApplyExternalReplyStateChange_ChunksOverMaxCursorIDs(t *testing.T) {
 		ClientKind:            ClientKindWeb,
 		Audio:                 DefaultAudioFormat(),
 		RequestedCreditWindow: 8,
+		Capabilities:          []string{CapabilityReplyStateV1},
 	})
 	require.NoError(t, err)
 	_ = s.DrainOutboundOrdered()
@@ -418,4 +420,92 @@ func TestApplyExternalReplyStateChange_ChunksOverMaxCursorIDs(t *testing.T) {
 	assert.Equal(t, MaxCursorIDs, len(chunks[0].ClearedPlayedMessageIDs))
 	assert.Equal(t, 300-MaxCursorIDs, len(chunks[1].ClearedPlayedMessageIDs))
 	assert.Equal(t, 300, total)
+}
+
+func TestApplyExternalReplyStateChange_NotNegotiatedSuppressesWireButCancelsState(t *testing.T) {
+	ctx := context.Background()
+	s := NewSession(NewSimProvider(), nil, SessionConfig{
+		SessionID:       "sess-pre-p2",
+		FeedCorrelation: true,
+	})
+	ready, err := s.HandleHello(ctx, SessionHelloMessage{
+		V:                     ProtocolVersion,
+		Type:                  TypeSessionHello,
+		ClientKind:            ClientKindWeb,
+		Audio:                 DefaultAudioFormat(),
+		RequestedCreditWindow: 8,
+	})
+	require.NoError(t, err)
+	assert.False(t, ready.HasCapability(CapabilityReplyStateV1))
+	assert.False(t, s.ReplyStateNegotiated())
+	_ = s.DrainOutboundOrdered()
+
+	for _, id := range []string{"msg-1", "msg-2", "msg-3"} {
+		require.NoError(t, s.DeliverDelayedReply(ctx, IncomingReply{
+			MessageID: id, Sender: "agent-a", Project: "proj", Summary: "Reply " + id + ".", FrameCount: 4, CreatedAt: time.Now().UTC(),
+			Revision: 7, CreatedRevision: 5,
+		}))
+	}
+	for _, it := range s.DrainOutboundOrdered() {
+		if card, ok := it.Message.(ReplyCardMessage); ok {
+			assert.Zero(t, card.Revision)
+			assert.Zero(t, card.CreatedRevision)
+		}
+	}
+
+	ids := make([]string, 300)
+	for i := range ids {
+		ids[i] = "other-" + time.Duration(i).String()
+	}
+	s.ApplyExternalReplyStateChange(ctx, ExternalReplyStateChange{
+		Revision:            10,
+		Kind:                ReplyStateChangedBulkDismissed,
+		DismissedMessageIDs: append([]string{"msg-1", "msg-2"}, ids...),
+	})
+
+	var started []string
+	for _, it := range s.DrainOutboundOrdered() {
+		switch m := it.Message.(type) {
+		case ReplyStateChangedMessage:
+			t.Fatalf("unexpected reply.state_changed without reply_state_v1: %+v", m)
+		case PlaybackStartMessage:
+			started = append(started, m.MessageIDs...)
+		}
+	}
+	assert.Equal(t, []string{"msg-3"}, started, "server-side cancellation and queue advance must still run")
+	s.mu.Lock()
+	assert.True(t, s.replies["msg-1"].Dismissed)
+	assert.True(t, s.replies["msg-2"].Dismissed)
+	s.mu.Unlock()
+}
+
+func TestReplyCard_RevisionFieldsRequireReplyStateV1(t *testing.T) {
+	ctx := context.Background()
+	s := NewSession(NewSimProvider(), nil, SessionConfig{
+		SessionID:       "sess-card-rev",
+		FeedCorrelation: true,
+	})
+	_, err := s.HandleHello(ctx, SessionHelloMessage{
+		V:                     ProtocolVersion,
+		Type:                  TypeSessionHello,
+		ClientKind:            ClientKindWeb,
+		Audio:                 DefaultAudioFormat(),
+		RequestedCreditWindow: 8,
+		Capabilities:          []string{CapabilityReplyStateV1},
+	})
+	require.NoError(t, err)
+	_ = s.DrainOutboundOrdered()
+	require.NoError(t, s.DeliverDelayedReply(ctx, IncomingReply{
+		MessageID: "msg-1", Sender: "agent-a", Project: "proj", Summary: "Reply one.", FrameCount: 4,
+		CreatedAt: time.Now().UTC(), Revision: 7, CreatedRevision: 5,
+	}))
+	var saw bool
+	for _, it := range s.DrainOutboundOrdered() {
+		if card, ok := it.Message.(ReplyCardMessage); ok {
+			saw = true
+			assert.Equal(t, int64(7), card.Revision)
+			assert.Equal(t, int64(5), card.CreatedRevision)
+		}
+	}
+	assert.True(t, saw)
 }

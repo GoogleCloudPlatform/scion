@@ -586,7 +586,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			if replyID, _, ok := rec.ReplyMeta(ack.MessageID); ok && replyID != "" {
 				if err := h.deps.AckPendingReply(connCtx, snap, replyID, "acknowledged", string(ack.Action)); err == nil {
 					ackOutcome = ReplyAckOutcomeOK
-				} else if !errors.Is(err, store.ErrNotFound) {
+				} else if !errors.Is(err, store.ErrNotFound) && rec.Session.ReplyStateNegotiated() {
 					_ = writeRecoverableError(rec, voiceproto.SessionErrorMessage{
 						V:           voiceproto.ProtocolVersion,
 						Type:        voiceproto.TypeSessionError,

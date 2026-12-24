@@ -768,6 +768,12 @@ const CapabilityPlayRetryV1 = "play_retry_v1"
 // caption.update, and recap_outcome on reply.card).
 const CapabilityCatchupRecapV1 = "catchup_recap_v1"
 
+// CapabilityReplyStateV1 is the session capability that opts a client into
+// reply.state_changed frames, session.error(ack_failed) and reply.card
+// revision/created_revision fields. Clients that do not negotiate it never see
+// these wire additions; server-side reply state handling is unaffected.
+const CapabilityReplyStateV1 = "reply_state_v1"
+
 // CapabilityDraft is the independent session capability (O5) that negotiates
 // server-authoritative draft.update / draft.action envelopes and the
 // user-initiated blank composer path.
