@@ -34,6 +34,7 @@ var ErrDowngradeRefused = errors.New("downgrade refused")
 // UpdateOptions configures an Updater.Run or Updater.Rollback invocation.
 type UpdateOptions struct {
 	CurrentVersion string
+	CurrentDate    time.Time // optional build/publish timestamp for cross-channel ordering
 	Config         *EffectiveConfig
 	Source         UpdateSource // optional; derived from Config when nil
 	UpdateDir      string       // ~/.scion/update
@@ -66,6 +67,7 @@ type Result struct {
 	Channel         string   `json:"channel,omitempty"`
 	CurrentVersion  string   `json:"currentVersion"`
 	TargetVersion   string   `json:"targetVersion,omitempty"`
+	CompareClass    string   `json:"compareClass,omitempty"`
 	UpdateAvailable bool     `json:"updateAvailable"`
 	Applied         bool     `json:"applied"`
 	DryRun          bool     `json:"dryRun,omitempty"`
@@ -108,14 +110,15 @@ func Check(ctx context.Context, opts UpdateOptions) (*Result, error) {
 		return nil, err
 	}
 
-	cls := update.Compare(opts.CurrentVersion, rel.Tag)
+	cls := compareRelease(opts, rel)
 	res := &Result{
 		Action:          "check",
 		Source:          rel.Source,
 		Channel:         rel.Channel,
 		CurrentVersion:  opts.CurrentVersion,
 		TargetVersion:   rel.Tag,
-		UpdateAvailable: cls == update.ClassUpgrade || (opts.Config.Version != "" && cls != update.ClassSame) || (opts.Config.Pin != "" && cls != update.ClassSame),
+		CompareClass:    string(cls),
+		UpdateAvailable: isUpdateAvailable(cls, opts.Config),
 		ReleaseURL:      rel.ReleaseURL,
 		Signed:          false,
 	}
@@ -178,7 +181,7 @@ func Run(ctx context.Context, opts UpdateOptions) (*Result, error) {
 		return nil, err
 	}
 
-	cls := update.Compare(opts.CurrentVersion, rel.Tag)
+	cls := compareRelease(opts, rel)
 	if cls == update.ClassSame && !opts.DryRun {
 		return &Result{
 			Action:          "up-to-date",
@@ -186,15 +189,16 @@ func Run(ctx context.Context, opts UpdateOptions) (*Result, error) {
 			Channel:         rel.Channel,
 			CurrentVersion:  opts.CurrentVersion,
 			TargetVersion:   rel.Tag,
+			CompareClass:    string(cls),
 			UpdateAvailable: false,
 			Applied:         false,
 			Signed:          false,
 		}, nil
 	}
 
-	// Downgrade guard: --yes alone MUST NOT bypass --allow-downgrade.
-	if cls.IsDowngrade() {
-		if err := checkDowngradeAllowed(opts, rel.Tag); err != nil {
+	// Downgrade and unknown-order guard: --yes alone MUST NOT bypass --allow-downgrade.
+	if cls.IsDowngrade() || cls == update.ClassUnknown {
+		if err := checkDowngradeAllowed(opts, rel.Tag, cls); err != nil {
 			return nil, err
 		}
 	}
@@ -244,7 +248,8 @@ func Run(ctx context.Context, opts UpdateOptions) (*Result, error) {
 		Channel:         rel.Channel,
 		CurrentVersion:  opts.CurrentVersion,
 		TargetVersion:   rel.Tag,
-		UpdateAvailable: cls != update.ClassSame,
+		CompareClass:    string(cls),
+		UpdateAvailable: isUpdateAvailable(cls, opts.Config),
 		DryRun:          opts.DryRun,
 		Verified:        "sha256",
 		Signed:          verified.Signed,
@@ -404,12 +409,28 @@ func resolveUpdateSource(opts UpdateOptions) (UpdateSource, error) {
 	return NewSource(opts.Config)
 }
 
-func checkDowngradeAllowed(opts UpdateOptions, targetTag string) error {
+func compareRelease(opts UpdateOptions, rel *ResolvedRelease) update.Class {
+	return update.CompareRefs(
+		update.Ref{Version: opts.CurrentVersion, Date: opts.CurrentDate},
+		update.Ref{Version: rel.Tag, Date: rel.PublishedAt},
+	)
+}
+
+func isUpdateAvailable(cls update.Class, cfg *EffectiveConfig) bool {
+	explicitTarget := cfg != nil && (cfg.Version != "" || cfg.Pin != "")
+	return cls == update.ClassUpgrade || cls == update.ClassSwitchNewer || cls == update.ClassUnknown || (explicitTarget && cls != update.ClassSame)
+}
+
+func checkDowngradeAllowed(opts UpdateOptions, targetTag string, cls update.Class) error {
 	if opts.AllowDowngrade {
 		return nil
 	}
 	// --yes alone MUST NOT bypass --allow-downgrade.
 	if opts.Yes || opts.ConfirmDowngrade == nil {
+		if cls == update.ClassUnknown {
+			return fmt.Errorf("%w: cannot determine version order between current %s and target %s; pass --allow-downgrade to permit replacing",
+				ErrDowngradeRefused, SanitizeVersionForDisplay(opts.CurrentVersion), SanitizeVersionForDisplay(targetTag))
+		}
 		return fmt.Errorf("%w: target %s is older than current %s; pass --allow-downgrade to permit downgrading",
 			ErrDowngradeRefused, SanitizeVersionForDisplay(targetTag), SanitizeVersionForDisplay(opts.CurrentVersion))
 	}
@@ -418,7 +439,7 @@ func checkDowngradeAllowed(opts UpdateOptions, targetTag string) error {
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("%w: downgrade from %s to %s declined",
+		return fmt.Errorf("%w: version change from %s to %s declined",
 			ErrDowngradeRefused, SanitizeVersionForDisplay(opts.CurrentVersion), SanitizeVersionForDisplay(targetTag))
 	}
 	return nil

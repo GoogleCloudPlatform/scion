@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/cliupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
@@ -134,6 +135,7 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 
 	opts := cliupdate.UpdateOptions{
 		CurrentVersion: version.Version,
+		CurrentDate:    parseCurrentBuildDate(),
 		Config:         cfg,
 		UpdateDir:      updateDir,
 		CheckOnly:      updateCheck,
@@ -205,6 +207,13 @@ func printUpdateResult(res *cliupdate.Result) error {
 
 func isInteractiveStdin() bool {
 	return term.IsTerminal(int(os.Stdin.Fd()))
+}
+
+func parseCurrentBuildDate() time.Time {
+	if t, err := time.Parse(time.RFC3339, version.GetBuildTime()); err == nil {
+		return t
+	}
+	return time.Time{}
 }
 
 func promptYesNo(prompt string) (bool, error) {

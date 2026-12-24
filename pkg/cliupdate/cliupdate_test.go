@@ -30,9 +30,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/privatefs"
+	"github.com/GoogleCloudPlatform/scion/pkg/version/update"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -708,4 +710,135 @@ func TestRun_ConfirmApplyCancelLeavesTargetUntouched(t *testing.T) {
 	got, rerr := os.ReadFile(targetPath)
 	require.NoError(t, rerr)
 	assert.Equal(t, origBytes, got)
+}
+
+func TestCrossChannelAndDevBuild_FailClosedDowngradeGuardAndCheckConsistency(t *testing.T) {
+	archiveBytes := buildTarGz(t, []struct {
+		hdr  tar.Header
+		body []byte
+	}{
+		{hdr: tar.Header{Name: "scion", Mode: 0o755}, body: []byte("new-binary")},
+	})
+	archiveHash := sha256Hex(archiveBytes)
+
+	makeSource := func(tag, channel string, publishedAt time.Time) *staticUpdateSource {
+		return &staticUpdateSource{
+			rel: &ResolvedRelease{
+				Source:      SourceGitHub,
+				Origin:      "github",
+				Tag:         tag,
+				Channel:     channel,
+				PublishedAt: publishedAt,
+				AssetName:   "scion-linux-amd64.tar.gz",
+			},
+			sums:    []byte(archiveHash + "  scion-linux-amd64.tar.gz\n"),
+			archive: archiveBytes,
+		}
+	}
+
+	// 1. Stable -> older-dated nightly (PublishedAt < CurrentDate) with --yes and no --allow-downgrade -> refused.
+	t.Run("stable to older-dated nightly refused without allow-downgrade", func(t *testing.T) {
+		targetPath := filepath.Join(t.TempDir(), "scion")
+		origBytes := []byte("stable-binary")
+		require.NoError(t, os.WriteFile(targetPath, origBytes, 0o755))
+
+		src := makeSource("nightly-20260101.1", "nightly", time.Date(2026, 1, 1, 3, 0, 0, 0, time.UTC))
+		cfg := &EffectiveConfig{Source: SourceGitHub, Channel: "nightly", GitHubRepo: DefaultGitHubRepo}
+		_, err := Run(context.Background(), UpdateOptions{
+			CurrentVersion: "v1.2.0",
+			CurrentDate:    time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
+			Config:         cfg,
+			Source:         src,
+			UpdateDir:      filepath.Join(t.TempDir(), "update"),
+			TargetPath:     targetPath,
+			GOOS:           "linux",
+			GOARCH:         "amd64",
+			Yes:            true,
+			AllowDowngrade: false,
+			Verifier:       &Verifier{SelfCheckFn: func(context.Context, string, string) error { return nil }},
+		})
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrDowngradeRefused)
+
+		got, rerr := os.ReadFile(targetPath)
+		require.NoError(t, rerr)
+		assert.Equal(t, origBytes, got, "target binary must remain untouched")
+	})
+
+	// 2. Stable -> cross-channel preview without dates (ClassUnknown) refused fail-closed, allowed with --allow-downgrade.
+	t.Run("stable to cross-channel preview ClassUnknown fail-closed and allowed with flag", func(t *testing.T) {
+		targetPath := filepath.Join(t.TempDir(), "scion")
+		origBytes := []byte("stable-binary")
+		require.NoError(t, os.WriteFile(targetPath, origBytes, 0o755))
+
+		src := makeSource("v1.1.0-preview.3", "preview", time.Time{})
+		cfg := &EffectiveConfig{Source: SourceGitHub, Channel: "preview", GitHubRepo: DefaultGitHubRepo}
+		baseOpts := UpdateOptions{
+			CurrentVersion: "v1.2.0",
+			Config:         cfg,
+			Source:         src,
+			UpdateDir:      filepath.Join(t.TempDir(), "update"),
+			TargetPath:     targetPath,
+			GOOS:           "linux",
+			GOARCH:         "amd64",
+			DryRun:         true,
+			Yes:            true,
+			Verifier:       &Verifier{SelfCheckFn: func(context.Context, string, string) error { return nil }},
+		}
+
+		// Refused without --allow-downgrade even when --yes is set.
+		_, err := Run(context.Background(), baseOpts)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrDowngradeRefused)
+
+		// Allowed with --allow-downgrade; Check and Run(DryRun) report consistent availability & class.
+		baseOpts.AllowDowngrade = true
+		dryRes, err := Run(context.Background(), baseOpts)
+		require.NoError(t, err)
+		assert.Equal(t, string(update.ClassUnknown), dryRes.CompareClass)
+		assert.True(t, dryRes.UpdateAvailable)
+
+		checkRes, err := Check(context.Background(), baseOpts)
+		require.NoError(t, err)
+		assert.Equal(t, dryRes.CompareClass, checkRes.CompareClass)
+		assert.Equal(t, dryRes.UpdateAvailable, checkRes.UpdateAvailable)
+	})
+
+	// 3. Dev / empty build -> release refused fail-closed without --allow-downgrade, allowed with --allow-downgrade; Check and Run(DryRun) consistent.
+	for _, devVer := range []string{"", "dev"} {
+		t.Run("dev build ("+devVer+") fail-closed and Check/DryRun consistent", func(t *testing.T) {
+			targetPath := filepath.Join(t.TempDir(), "scion")
+			require.NoError(t, os.WriteFile(targetPath, []byte("dev-binary"), 0o755))
+
+			src := makeSource("v1.2.0", "stable", time.Time{})
+			cfg := &EffectiveConfig{Source: SourceGitHub, Channel: "stable", GitHubRepo: DefaultGitHubRepo}
+			opts := UpdateOptions{
+				CurrentVersion: devVer,
+				Config:         cfg,
+				Source:         src,
+				UpdateDir:      filepath.Join(t.TempDir(), "update"),
+				TargetPath:     targetPath,
+				GOOS:           "linux",
+				GOARCH:         "amd64",
+				DryRun:         true,
+				Yes:            true,
+				Verifier:       &Verifier{SelfCheckFn: func(context.Context, string, string) error { return nil }},
+			}
+
+			_, err := Run(context.Background(), opts)
+			require.Error(t, err)
+			assert.ErrorIs(t, err, ErrDowngradeRefused)
+
+			opts.AllowDowngrade = true
+			dryRes, err := Run(context.Background(), opts)
+			require.NoError(t, err)
+			assert.Equal(t, string(update.ClassUnknown), dryRes.CompareClass)
+			assert.True(t, dryRes.UpdateAvailable)
+
+			checkRes, err := Check(context.Background(), opts)
+			require.NoError(t, err)
+			assert.Equal(t, dryRes.CompareClass, checkRes.CompareClass)
+			assert.Equal(t, dryRes.UpdateAvailable, checkRes.UpdateAvailable)
+		})
+	}
 }

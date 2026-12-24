@@ -70,6 +70,7 @@ var versionCmd = &cobra.Command{
 				} else {
 					checkRes, updateErr = cliupdate.Check(cmd.Context(), cliupdate.UpdateOptions{
 						CurrentVersion: version.Version,
+						CurrentDate:    parseCurrentBuildDate(),
 						Config:         effCfg,
 						CheckOnly:      true,
 					})
