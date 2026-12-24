@@ -47,6 +47,10 @@ export class ScionVoiceDraftCard extends LitElement {
   @property({ attribute: false })
   draft!: VoiceDraftRecord;
 
+  /** When true (continuity negotiated and not degraded), uses the unified post-30s unconfirmed copy. */
+  @property({ type: Boolean })
+  continuityActive = false;
+
   @state()
   private slowSending = false;
 
@@ -402,7 +406,9 @@ export class ScionVoiceDraftCard extends LitElement {
         this.politeAnnouncement = 'Sent.';
         break;
       case 'delivery_unconfirmed':
-        this.alertAnnouncement = 'Delivery unconfirmed. It may or may not have been sent.';
+        this.alertAnnouncement = this.continuityActive
+          ? 'Delivery unconfirmed. It may or may not have been sent. Check the conversation before sending again.'
+          : 'Delivery unconfirmed. It may or may not have been sent.';
         break;
       case 'canceled':
         this.politeAnnouncement =
@@ -467,7 +473,9 @@ export class ScionVoiceDraftCard extends LitElement {
         };
       case 'delivery_unconfirmed':
         return {
-          label: 'Delivery unconfirmed. It may or may not have been sent.',
+          label: this.continuityActive
+            ? 'Delivery unconfirmed. It may or may not have been sent. Check the conversation before sending again.'
+            : 'Delivery unconfirmed. It may or may not have been sent.',
           icon: 'exclamation-triangle',
           tone: 'danger',
         };

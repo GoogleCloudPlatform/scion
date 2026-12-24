@@ -78,11 +78,16 @@ import {
   type VoiceCloseInfo,
   type VoiceWSClientOptions,
 } from './voice-ws-client.js';
+import {
+  VoiceContinuityStorage,
+  type VoiceContinuityStorageOptions,
+} from './voice-continuity-storage.js';
 import type {
   AnswerSourceMessage,
   AudioFrame,
   CaptionUpdateMessage,
   CompletedReplyView,
+  ContinuityStatusResponse,
   InputDisposition,
   InputEndReason,
   InputTrigger,
@@ -96,11 +101,15 @@ import type {
   PendingReplyView,
   PlaybackCursor,
   PlaybackEndMessage,
+  PlaybackLeaseMessage,
   PlaybackStartMessage,
   RecapStatus,
   ReplyCardMessage,
   ServerVoiceMessage,
+  SessionReadyMessage,
   ToolResultMessage,
+  TurnCommittedMessage,
+  UnresolvedIntentSummary,
   VoiceSessionCapability,
 } from './voice-protocol.js';
 import { VOICE_WS_RECALL_SUBPROTOCOL } from './voice-protocol.js';
@@ -329,6 +338,26 @@ export interface VoiceControllerState {
   readonly memoryProposals: readonly VoiceMemoryProposalView[];
   /** Polite screen-reader announcement for memory actions. */
   readonly memoryAnnouncement: string;
+  /** True only when the Hub granted the "continuity" capability for the current session. */
+  readonly continuityGranted: boolean;
+  /** True when continuity DB storage is unavailable (send & auto-playback paused). */
+  readonly continuityDegraded: boolean;
+  /** True when the tab's continuation token was verified by the Hub. */
+  readonly continuationVerified: boolean;
+  /** True when this tab owns automatic audio playback (defaults to true on legacy sessions). */
+  readonly playbackOwner: boolean;
+  /** True when another tab or device currently holds the active playback lease. */
+  readonly playbackActiveElsewhere: boolean;
+  /** Monotonic playback lease generation from the Hub (0 when unavailable). */
+  readonly playbackLeaseGeneration: number;
+  /** Polite screen-reader announcement for playback ownership changes. */
+  readonly playbackLeaseAnnouncement: string;
+  /** Unresolved or unconfirmed send intents tracked for continuity reconciliation. */
+  readonly unresolvedIntents: readonly UnresolvedIntentSummary[];
+  /** Reply message IDs interrupted mid-playback before ack that offer "Play again". */
+  readonly replayOfferedReplyIds: readonly string[];
+  /** True when an unconfirmed send exists within the 5-minute duplicate-send lookback. */
+  readonly duplicateSendWarning: boolean;
 }
 
 export type VoiceHydrationState = 'idle' | 'loading' | 'ready' | 'error';
@@ -357,7 +386,21 @@ export interface VoiceControllerOptions {
   readonly cardPlayTimeoutMs?: number;
   /** Whether personal voice memory capability may be requested; defaults to hub.voice_memory. */
   readonly memoryEnabled?: () => boolean;
+  /** Optional injected continuity storage (primarily for unit tests). */
+  readonly continuityStorage?: VoiceContinuityStorage;
+  /** Optional options when constructing the default VoiceContinuityStorage. */
+  readonly continuityStorageOptions?: VoiceContinuityStorageOptions;
 }
+
+export const CONTINUITY_RECONCILE_WINDOW_MS = 30_000;
+export const CONTINUITY_DUPLICATE_WARNING_LOOKBACK_MS = 5 * 60_000;
+export const CONTINUITY_CHECKING_COPY = 'Still checking delivery';
+export const CONTINUITY_UNCONFIRMED_COPY =
+  'Delivery unconfirmed. It may or may not have been sent. Check the conversation before sending again.';
+export const CONTINUITY_DUPLICATE_WARNING_COPY =
+  'A previous message may have already been sent. Check the conversation to avoid duplicates.';
+export const CONTINUITY_STORAGE_UNAVAILABLE_COPY =
+  'Voice continuity storage is temporarily unavailable. Sending messages and automatic audio playback are paused until storage recovers.';
 
 /** Listening with no speech at all for this long turns the microphone off. */
 const SILENT_LISTENING_LIMIT_MS = 5 * 60_000;
@@ -545,12 +588,30 @@ export class VoiceController {
   private readonly diagnosticsStore = new VoiceDiagnosticsStore();
   private playbackFirstFrameRecorded = false;
 
+  // Continuity state (ptone/scion#12550)
+  private readonly continuityStorage: VoiceContinuityStorage;
+  private lastSessionContinuityActive = false;
+  private continuityDegraded = false;
+  private continuationVerified = false;
+  private playbackOwner = true;
+  private playbackActiveElsewhere = false;
+  private playbackLeaseGeneration = 0;
+  private playbackLeaseAnnouncement = '';
+  private unresolvedIntents: UnresolvedIntentSummary[] = [];
+  private replayOfferedReplyIds = new Set<string>();
+  private nextConnectClaimPlayback = false;
+  private audioReady = false;
+  private reconcileDeadlineTimer: ReturnType<typeof setTimeout> | null = null;
+  private continuityFetchToken = 0;
+
   constructor(options: VoiceControllerOptions = {}) {
     this.audioEngine = options.audioEngine ?? new BrowserVoiceAudioEngine();
     this.autoTurnsEnabled = options.autoTurnsEnabled ?? voiceModeEnabled;
     this.cardPlayTimeoutMs = options.cardPlayTimeoutMs ?? CARD_PLAY_TIMEOUT_MS;
     this.memoryEnabled =
       options.memoryEnabled ?? (() => voiceModeEnabled() && voiceMemoryEnabled());
+    this.continuityStorage =
+      options.continuityStorage ?? new VoiceContinuityStorage(options.continuityStorageOptions);
     this.wsClient = new VoiceWSClient(
       {
         onStateChange: (state) => {
@@ -591,6 +652,8 @@ export class VoiceController {
             autoTurnsGranted: ready.auto_turns === true,
             resumed,
           });
+          this.handleContinuityReady(ready);
+          this.dispatchDraftEvent({ kind: 'session.ready', sessionId: ready.session_id });
           this.error = null;
           this.errorIsTransientPlayback = false;
           if (!this.recallFocusNegotiated()) {
@@ -607,6 +670,7 @@ export class VoiceController {
             (this.inputStartSent && this.activeUtteranceId !== null) ||
             (this.gate?.isOpen ?? false),
           acceptedReceipt: this.lastTurnAccepted,
+          continuityActive: this.wsClient.continuityGranted && !this.continuityDegraded,
         }),
         onControlMessage: (msg) => this.handleControlMessage(msg),
         onPlaybackFrame: (frame) => this.handlePlaybackFrame(frame),
@@ -627,6 +691,7 @@ export class VoiceController {
           options.wsOptions?.getCapabilities ??
           (() => {
             const caps: VoiceSessionCapability[] = [
+              'continuity',
               'draft',
               'offer_status_v1',
               'play_retry_v1',
@@ -641,6 +706,22 @@ export class VoiceController {
               caps.push('memory');
             }
             return caps;
+          }),
+        getContinuityHello:
+          options.wsOptions?.getContinuityHello ??
+          (() => {
+            const visible =
+              typeof document !== 'undefined' ? document.visibilityState === 'visible' : true;
+            const claimPlayback = this.nextConnectClaimPlayback;
+            this.nextConnectClaimPlayback = false;
+            return {
+              continuation_id: this.continuityStorage.getContinuationId() ?? undefined,
+              device_id: this.continuityStorage.getDeviceId(),
+              installation_id: this.continuityStorage.getInstallationId(),
+              claim_playback: claimPlayback,
+              visible,
+              audio_ready: visible && (this.audioReady || claimPlayback),
+            };
           }),
       }
     );
@@ -717,6 +798,16 @@ export class VoiceController {
       memoryStatus: this.memoryStatus,
       memoryProposals: this.memoryProposals,
       memoryAnnouncement: this.memoryAnnouncement,
+      continuityGranted: this.wsClient.continuityGranted,
+      continuityDegraded: this.continuityDegraded,
+      continuationVerified: this.continuationVerified,
+      playbackOwner: this.playbackOwner,
+      playbackActiveElsewhere: this.playbackActiveElsewhere,
+      playbackLeaseGeneration: this.playbackLeaseGeneration,
+      playbackLeaseAnnouncement: this.playbackLeaseAnnouncement,
+      unresolvedIntents: this.unresolvedIntents,
+      replayOfferedReplyIds: Array.from(this.replayOfferedReplyIds),
+      duplicateSendWarning: this.hasRecentUnconfirmedIntent(),
       error: this.error,
       replyCards: this.replyCards,
       hydration: this.hydration,
@@ -781,7 +872,7 @@ export class VoiceController {
   private recallNegotiated(): boolean {
     return (
       this.connectionState === 'connected' &&
-      this.wsClient.subprotocol === VOICE_WS_RECALL_SUBPROTOCOL
+      (this.wsClient.subprotocol === VOICE_WS_RECALL_SUBPROTOCOL || this.wsClient.recallGranted)
     );
   }
 
@@ -1152,7 +1243,11 @@ export class VoiceController {
   }
 
   /** Connects (or reconnects) the WebSocket without starting microphone capture. */
-  async connect(): Promise<void> {
+  async connect(opts: { claimPlayback?: boolean } = {}): Promise<void> {
+    this.nextConnectClaimPlayback = Boolean(opts.claimPlayback);
+    if (opts.claimPlayback) {
+      this.audioReady = true;
+    }
     this.error = null;
     this.errorIsTransientPlayback = false;
     this.notify();
@@ -1197,6 +1292,67 @@ export class VoiceController {
       ordinaryIdle: false,
     });
     this.notify();
+  }
+
+  /**
+   * Explicitly claims single-device playback ownership for this tab ("Listen here").
+   * Never steals focus on remote tabs; if disconnected, opens a session claiming playback.
+   */
+  claimPlayback(): void {
+    this.audioReady = true;
+    this.audioEngine.unlockPlayback?.();
+    if (this.connectionState === 'connected' && this.wsClient.continuityGranted) {
+      this.wsClient.sendPlaybackClaim('claim');
+      return;
+    }
+    if (this.connectionState === 'disconnected') {
+      void this.connect({ claimPlayback: true });
+    }
+  }
+
+  /** Explicitly releases single-device playback ownership and stops local audio. */
+  releasePlayback(): void {
+    if (this.playbackActive) {
+      this.interruptPlayback('playback_lease_released', false);
+    }
+    if (this.connectionState === 'connected' && this.wsClient.continuityGranted) {
+      this.wsClient.sendPlaybackClaim('release');
+    }
+    this.notify();
+  }
+
+  /**
+   * Fetches continuity status from GET /api/v1/voice/continuity (with optional
+   * X-Voice-Continuation and X-Voice-Device-ID headers). Safe to call on /voice
+   * load/reload and immediately after unexpected WS disconnect.
+   */
+  async refreshContinuityStatus(): Promise<void> {
+    const token = ++this.continuityFetchToken;
+    const headers: Record<string, string> = {};
+    const contId = this.continuityStorage.getContinuationId();
+    const deviceId = this.continuityStorage.getDeviceId();
+    if (contId) headers['X-Voice-Continuation'] = contId;
+    if (deviceId) headers['X-Voice-Device-ID'] = deviceId;
+    try {
+      const res = await apiFetch('/api/v1/voice/continuity', {
+        method: 'GET',
+        headers,
+        suppressAccessDeniedToast: true,
+      });
+      if (token !== this.continuityFetchToken) return;
+      if (res.status === 503) {
+        this.continuityDegraded = true;
+        this.playbackOwner = false;
+        this.notify();
+        return;
+      }
+      if (!res.ok) return;
+      const body = (await res.json()) as ContinuityStatusResponse | null;
+      if (token !== this.continuityFetchToken || !body || typeof body !== 'object') return;
+      this.applyContinuityStatusResponse(body);
+    } catch {
+      // Best-effort status check; never crash Voice Mode on transient fetch failure.
+    }
   }
 
   /**
@@ -1289,6 +1445,8 @@ export class VoiceController {
     if (this.micState !== 'mic_off' || this.acquiringMic) return;
 
     const token = ++this.captureToken;
+    this.audioReady = true;
+    this.nextConnectClaimPlayback = true;
     const hadError = this.error !== null;
     this.error = null;
     this.micOffReason = null;
@@ -1712,6 +1870,8 @@ export class VoiceController {
     if (this.micState !== 'mic_off' || this.acquiringMic || this.autoListening) return;
 
     const token = ++this.captureToken;
+    this.audioReady = true;
+    this.nextConnectClaimPlayback = true;
     const hadError = this.error !== null;
     this.error = null;
     this.errorIsTransientPlayback = false;
@@ -2084,7 +2244,15 @@ export class VoiceController {
 
     // Mic-off replay has no capture path that created the AudioContext inside this
     // gesture; unlock it now, before the reply frames arrive seconds later.
+    this.audioReady = true;
     this.audioEngine.unlockPlayback?.();
+    if (
+      this.connectionState === 'connected' &&
+      this.wsClient.continuityGranted &&
+      !this.playbackOwner
+    ) {
+      this.wsClient.sendPlaybackClaim('claim');
+    }
 
     if (this.isCaptureBlockingPlayback()) {
       this.setCardPlayState(messageId, {
@@ -2187,6 +2355,7 @@ export class VoiceController {
 
   /** Dismisses a reply card only when the Hub transport can accept card.action("dismissed"). */
   dismissCard(messageId: string): void {
+    this.replayOfferedReplyIds.delete(messageId);
     if (this.hydratedHistoryReplyIds.has(messageId)) return;
     if (!this.wsClient.sendCardAction(messageId, 'dismissed')) {
       return;
@@ -2566,6 +2735,20 @@ export class VoiceController {
       this.memoryProposals = [];
       this.memoryAnnouncement = '';
       this.invalidatedMemoryEntryIds.clear();
+      this.continuityStorage.clearContinuationId();
+      this.lastSessionContinuityActive = false;
+      this.continuityDegraded = false;
+      this.continuationVerified = false;
+      this.playbackOwner = true;
+      this.playbackActiveElsewhere = false;
+      this.playbackLeaseGeneration = 0;
+      this.playbackLeaseAnnouncement = '';
+      this.unresolvedIntents = [];
+      this.replayOfferedReplyIds.clear();
+      this.nextConnectClaimPlayback = false;
+      this.audioReady = false;
+      this.continuityFetchToken++;
+      this.clearReconcileDeadlineTimer();
       this.error = null;
       this.errorIsTransientPlayback = false;
       this.lastReadySessionId = null;
@@ -2886,6 +3069,7 @@ export class VoiceController {
   /** Removes global window/document listeners (used in unit tests). */
   destroyForTests(): void {
     this.teardown('account_teardown');
+    this.continuityStorage.destroy();
     this.detachGlobalListeners();
   }
 
@@ -2898,6 +3082,18 @@ export class VoiceController {
 
   /** Settles the committed turn a receipt belongs to; the oldest pending turn when it names none. */
   private resolveCommittedTurn(msg: ToolResultMessage): void {
+    // C3 post-W6 guard: non-speech receipts (draft confirmations, composer dispatches,
+    // or ask_update carrying action_id or drf_/cmp_req_ request_id) must never pop an
+    // unrelated speech utterance from uncertainUtteranceIds when utterance_id is absent.
+    if (!msg.utterance_id) {
+      if (
+        msg.action_id ||
+        msg.request_id.startsWith('drf_') ||
+        msg.request_id.startsWith('cmp_req_')
+      ) {
+        return;
+      }
+    }
     const idx = msg.utterance_id ? this.uncertainUtteranceIds.indexOf(msg.utterance_id) : 0;
     if (idx < 0 || this.uncertainUtteranceIds.length === 0) return;
     const settledId = this.uncertainUtteranceIds[idx];
@@ -2932,7 +3128,20 @@ export class VoiceController {
 
   private handleControlMessage(msg: ServerVoiceMessage): void {
     switch (msg.type) {
+      case 'turn.committed': {
+        this.handleTurnCommitted(msg);
+        this.notify();
+        break;
+      }
+
+      case 'playback.lease': {
+        this.handlePlaybackLease(msg);
+        this.notify();
+        break;
+      }
+
       case 'tool.result': {
+        const matchedIntent = this.findUnresolvedIntent(msg.request_id, msg.utterance_id);
         const existingIdx = this.receiptRecords.findIndex(
           (r) => r.receipt.request_id === msg.request_id
         );
@@ -2945,15 +3154,20 @@ export class VoiceController {
           this.receiptRecords = nextRecords;
         } else {
           const now = Date.now();
+          const dispatchedAt =
+            matchedIntent?.created_at && Number.isFinite(Date.parse(matchedIntent.created_at))
+              ? matchedIntent.created_at
+              : new Date(now).toISOString();
           const record: VoiceReceiptRecord = {
             receipt: msg,
             receivedAtMs: now,
-            dispatchedAt: new Date(now).toISOString(),
+            dispatchedAt,
             orderSeq: this.feedOrderCounter++,
           };
           this.receiptRecords = [record, ...this.receiptRecords].slice(0, MAX_RECEIPTS);
         }
         this.receipts = this.receiptRecords.map((r) => r.receipt);
+        this.settleUnresolvedIntentFromToolResult(msg);
         this.settlePendingAsk(msg);
         this.dispatchDraftEvent({ kind: 'wire.tool_result', msg });
         this.resolveCommittedTurn(msg);
@@ -3033,7 +3247,11 @@ export class VoiceController {
           break;
         }
 
+        if (msg.replay_offered === true) {
+          this.replayOfferedReplyIds.add(msg.message_id);
+        }
         if (msg.playback_state === 'completed') {
+          this.replayOfferedReplyIds.delete(msg.message_id);
           this.settledDuringHydration.add(msg.message_id);
           this.completedCardIds.add(msg.message_id);
           this.removeCardFromOfferNotices(msg.message_id);
@@ -3266,8 +3484,25 @@ export class VoiceController {
           break;
         }
 
+        if (msg.code === 'storage_unavailable') {
+          this.continuityDegraded = true;
+          this.playbackOwner = false;
+          if (msg.stage === 'commit' && msg.utterance_id) {
+            this.markUnsent(msg.utterance_id);
+            this.syncAutoSession();
+          }
+        } else if (msg.code === 'playback_lease_lost') {
+          this.playbackOwner = false;
+          this.playbackActiveElsewhere = true;
+          this.playbackLeaseAnnouncement = 'Audio moved to another tab or device.';
+          if (this.playbackActive) {
+            this.interruptPlayback('playback_lease_lost', false);
+          }
+        }
+
         if (msg.utterance_id) {
           if (
+            msg.stage === 'commit' ||
             msg.stage === 'turn_busy' ||
             msg.stage === 'turn_not_executed' ||
             msg.stage === 'planning'
@@ -3926,6 +4161,14 @@ export class VoiceController {
     if (info.errorCode === 'voice_config_changed') {
       this.diagnosticsStore.setProviderFamily('unknown');
     }
+    if (
+      info.protocolCode !== 'client_exit' &&
+      !info.terminal &&
+      (this.lastSessionContinuityActive || this.unresolvedIntents.length > 0) &&
+      (this.uncertainUtteranceIds.length > 0 || this.unresolvedIntents.length > 0)
+    ) {
+      void this.refreshContinuityStatus();
+    }
     this.diagnosticsStore.recordClose({
       code: info.code,
       closeReason: info.closeReason,
@@ -4194,6 +4437,274 @@ export class VoiceController {
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.handleVisibilityChange);
     }
+  }
+
+  private handleContinuityReady(ready: SessionReadyMessage): void {
+    if (ready.continuation_id) {
+      this.continuityStorage.setContinuationId(ready.continuation_id);
+    }
+    this.continuationVerified = ready.continuation_verified === true;
+    this.continuityDegraded = ready.continuity_degraded === true;
+
+    if (this.wsClient.continuityGranted) {
+      this.lastSessionContinuityActive = !this.continuityDegraded;
+      this.playbackOwner =
+        typeof ready.playback_owner === 'boolean' ? ready.playback_owner : !this.continuityDegraded;
+      this.playbackActiveElsewhere = !this.playbackOwner && !this.continuityDegraded;
+      this.playbackLeaseGeneration = ready.playback_lease_generation ?? 0;
+    } else {
+      this.playbackOwner = true;
+      this.playbackActiveElsewhere = false;
+      this.playbackLeaseGeneration = 0;
+    }
+
+    if (Array.isArray(ready.unresolved_intents)) {
+      this.applyUnresolvedIntents(ready.unresolved_intents);
+    }
+  }
+
+  private handleTurnCommitted(msg: TurnCommittedMessage): void {
+    const createdMs = Date.parse(msg.created_at);
+    const deadlineMs = Number.isFinite(createdMs)
+      ? createdMs + CONTINUITY_RECONCILE_WINDOW_MS
+      : Date.now() + CONTINUITY_RECONCILE_WINDOW_MS;
+    const summary: UnresolvedIntentSummary = {
+      request_id: msg.request_id,
+      ...(msg.utterance_id ? { utterance_id: msg.utterance_id } : {}),
+      stage: msg.stage,
+      created_at: msg.created_at,
+      reconcile_deadline_at: new Date(deadlineMs).toISOString(),
+    };
+    const existingIdx = this.unresolvedIntents.findIndex((i) => i.request_id === msg.request_id);
+    if (existingIdx >= 0) {
+      const next = [...this.unresolvedIntents];
+      next[existingIdx] = { ...next[existingIdx], ...summary };
+      this.unresolvedIntents = next;
+    } else {
+      this.unresolvedIntents = [summary, ...this.unresolvedIntents].slice(0, MAX_RECEIPTS);
+    }
+    this.scheduleReconcileDeadlineTimer();
+  }
+
+  private handlePlaybackLease(msg: PlaybackLeaseMessage): void {
+    const wasOwner = this.playbackOwner;
+    this.playbackOwner = msg.owner;
+    if (msg.generation > this.playbackLeaseGeneration) {
+      this.playbackLeaseGeneration = msg.generation;
+    }
+    this.playbackActiveElsewhere = !msg.owner && msg.reason !== 'released';
+    if (!msg.owner) {
+      if (this.playbackActive) {
+        this.interruptPlayback('playback_lease_lost', false);
+      }
+      if (wasOwner || msg.reason === 'taken_over') {
+        this.playbackLeaseAnnouncement = 'Audio moved to another tab or device.';
+      }
+    } else if (!wasOwner || msg.reason === 'claimed') {
+      this.playbackLeaseAnnouncement = 'Audio active on this tab.';
+    }
+  }
+
+  private applyContinuityStatusResponse(body: ContinuityStatusResponse): void {
+    this.continuityDegraded = body.degraded === true;
+    this.continuationVerified = body.continuation_verified === true;
+    if (body.playback_lease) {
+      this.playbackOwner = body.degraded ? false : body.playback_lease.owner === true;
+      this.playbackActiveElsewhere = body.degraded
+        ? false
+        : body.playback_lease.active_elsewhere === true;
+      if (typeof body.playback_lease.generation === 'number') {
+        this.playbackLeaseGeneration = Math.max(
+          this.playbackLeaseGeneration,
+          body.playback_lease.generation
+        );
+      }
+    }
+    if (Array.isArray(body.unresolved_intents)) {
+      this.applyUnresolvedIntents(body.unresolved_intents);
+    }
+    if (Array.isArray(body.replay_offered_reply_ids)) {
+      const nextSet = new Set(this.replayOfferedReplyIds);
+      for (const id of body.replay_offered_reply_ids) {
+        if (typeof id === 'string' && id && !this.dismissedCardIds.has(id)) {
+          nextSet.add(id);
+        }
+      }
+      this.replayOfferedReplyIds = nextSet;
+      if (nextSet.size > 0 && this.replyCards.length > 0) {
+        let changed = false;
+        const nextCards = this.replyCards.map((c) => {
+          if (nextSet.has(c.message_id) && !c.replay_offered) {
+            changed = true;
+            return { ...c, replay_offered: true, prior_attempt: true };
+          }
+          return c;
+        });
+        if (changed) this.replyCards = nextCards;
+      }
+    }
+    this.notify();
+  }
+
+  private applyUnresolvedIntents(intents: readonly UnresolvedIntentSummary[]): void {
+    const now = Date.now();
+    const active: UnresolvedIntentSummary[] = [];
+    for (const item of intents) {
+      if (!item || !item.request_id) continue;
+      if (item.stage === 'accepted' || item.stage === 'failed' || item.stage === 'denied') {
+        // Reconciled terminal intent: surface receipt if not already present and settle pending turn.
+        const outcome: ToolResultMessage['outcome'] =
+          item.stage === 'accepted' ? 'accepted' : 'denied';
+        const synthReceipt: ToolResultMessage = {
+          v: 1,
+          type: 'tool.result',
+          epoch: Math.max(1, this.wsClient.currentEpoch),
+          request_id: item.request_id,
+          ...(item.utterance_id ? { utterance_id: item.utterance_id } : {}),
+          outcome,
+          ...(item.message_id ? { message_id: item.message_id } : {}),
+          ...(item.target_agent_slug ? { recipient: item.target_agent_slug } : {}),
+          ...(item.target_project_slug ? { project: item.target_project_slug } : {}),
+        };
+        const existingIdx = this.receiptRecords.findIndex(
+          (r) => r.receipt.request_id === item.request_id
+        );
+        if (existingIdx >= 0) {
+          const nextRecords = [...this.receiptRecords];
+          nextRecords[existingIdx] = {
+            ...nextRecords[existingIdx],
+            receipt: synthReceipt,
+          };
+          this.receiptRecords = nextRecords;
+        } else {
+          const dispatchedAt =
+            item.created_at && Number.isFinite(Date.parse(item.created_at))
+              ? item.created_at
+              : new Date(now).toISOString();
+          this.receiptRecords = [
+            {
+              receipt: synthReceipt,
+              receivedAtMs: now,
+              dispatchedAt,
+              orderSeq: this.feedOrderCounter++,
+            },
+            ...this.receiptRecords,
+          ].slice(0, MAX_RECEIPTS);
+        }
+        this.receipts = this.receiptRecords.map((r) => r.receipt);
+        this.resolveCommittedTurn(synthReceipt);
+        continue;
+      }
+
+      const deadlineMs = Date.parse(item.reconcile_deadline_at);
+      const effectiveStage =
+        (item.stage === 'committed' || item.stage === 'dispatching') &&
+        Number.isFinite(deadlineMs) &&
+        now >= deadlineMs
+          ? 'unconfirmed'
+          : item.stage;
+      active.push({ ...item, stage: effectiveStage });
+    }
+    this.unresolvedIntents = active.slice(0, MAX_RECEIPTS);
+    this.scheduleReconcileDeadlineTimer();
+  }
+
+  private findUnresolvedIntent(
+    requestId: string,
+    utteranceId?: string
+  ): UnresolvedIntentSummary | undefined {
+    return this.unresolvedIntents.find(
+      (i) => i.request_id === requestId || (Boolean(utteranceId) && i.utterance_id === utteranceId)
+    );
+  }
+
+  private settleUnresolvedIntentFromToolResult(msg: ToolResultMessage): void {
+    if (msg.outcome === 'accepted' || msg.outcome === 'denied') {
+      const next = this.unresolvedIntents.filter(
+        (i) =>
+          i.request_id !== msg.request_id &&
+          !(msg.utterance_id && i.utterance_id === msg.utterance_id)
+      );
+      if (next.length !== this.unresolvedIntents.length) {
+        this.unresolvedIntents = next;
+        this.scheduleReconcileDeadlineTimer();
+      }
+      return;
+    }
+    if (msg.outcome === 'unknown') {
+      const now = Date.now();
+      let changed = false;
+      const next = this.unresolvedIntents.map((i) => {
+        if (
+          i.request_id === msg.request_id ||
+          (msg.utterance_id && i.utterance_id === msg.utterance_id)
+        ) {
+          const deadlineMs = Date.parse(i.reconcile_deadline_at);
+          if (Number.isFinite(deadlineMs) && now >= deadlineMs && i.stage !== 'unconfirmed') {
+            changed = true;
+            return { ...i, stage: 'unconfirmed' };
+          }
+        }
+        return i;
+      });
+      if (changed) {
+        this.unresolvedIntents = next;
+      }
+    }
+  }
+
+  private hasRecentUnconfirmedIntent(nowMs = Date.now()): boolean {
+    for (const intent of this.unresolvedIntents) {
+      if (intent.stage !== 'unconfirmed') continue;
+      const createdMs = Date.parse(intent.created_at);
+      if (
+        !Number.isFinite(createdMs) ||
+        nowMs - createdMs <= CONTINUITY_DUPLICATE_WARNING_LOOKBACK_MS
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private clearReconcileDeadlineTimer(): void {
+    if (this.reconcileDeadlineTimer !== null) {
+      clearTimeout(this.reconcileDeadlineTimer);
+      this.reconcileDeadlineTimer = null;
+    }
+  }
+
+  private scheduleReconcileDeadlineTimer(): void {
+    this.clearReconcileDeadlineTimer();
+    const now = Date.now();
+    let earliestMs = Infinity;
+    for (const intent of this.unresolvedIntents) {
+      if (intent.stage !== 'committed' && intent.stage !== 'dispatching') continue;
+      const deadlineMs = Date.parse(intent.reconcile_deadline_at);
+      if (Number.isFinite(deadlineMs) && deadlineMs < earliestMs) {
+        earliestMs = deadlineMs;
+      }
+    }
+    if (!Number.isFinite(earliestMs)) return;
+    const delay = Math.max(0, earliestMs - now + 20);
+    this.reconcileDeadlineTimer = setTimeout(() => {
+      this.reconcileDeadlineTimer = null;
+      const currentNow = Date.now();
+      let changed = false;
+      this.unresolvedIntents = this.unresolvedIntents.map((intent) => {
+        if (intent.stage !== 'committed' && intent.stage !== 'dispatching') return intent;
+        const deadlineMs = Date.parse(intent.reconcile_deadline_at);
+        if (Number.isFinite(deadlineMs) && currentNow >= deadlineMs) {
+          changed = true;
+          return { ...intent, stage: 'unconfirmed' };
+        }
+        return intent;
+      });
+      if (changed) {
+        this.notify();
+      }
+      this.scheduleReconcileDeadlineTimer();
+    }, delay);
   }
 
   private detachGlobalListeners(): void {
