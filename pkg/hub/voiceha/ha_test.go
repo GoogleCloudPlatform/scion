@@ -196,32 +196,12 @@ func runVoiceContinuityScenarios(t *testing.T, c *haCluster) {
 		require.NotNil(t, readyA.PlaybackOwner)
 		assert.True(t, *readyA.PlaybackOwner)
 
-		// Exercise live input.start + input.end(commit) on Hub A -> turn.committed.
-		wsA.SendControl(voiceproto.InputStartMessage{
-			V:           voiceproto.ProtocolVersion,
-			Type:        voiceproto.TypeInputStart,
-			Epoch:       readyA.Epoch,
-			UtteranceID: "utt-live-commit",
-			StreamID:    1,
-			Trigger:     voiceproto.TriggerPTT,
-			Audio:       voiceproto.DefaultAudioFormat(),
-		})
-		wsA.SendControl(voiceproto.InputEndMessage{
-			V:           voiceproto.ProtocolVersion,
-			Type:        voiceproto.TypeInputEnd,
-			Epoch:       readyA.Epoch,
-			UtteranceID: "utt-live-commit",
-			StreamID:    1,
-			Disposition: voiceproto.InputDispositionCommit,
-			Reason:      voiceproto.InputEndRelease,
-		})
-		tcMsg := ReadUntilType[voiceproto.TurnCommittedMessage](t, wsA, voiceproto.TypeTurnCommitted, 5*time.Second)
-		assert.Equal(t, "utt-live-commit", tcMsg.UtteranceID)
-		assert.Equal(t, "committed", tcMsg.Stage)
-		assert.NotEmpty(t, tcMsg.RequestID)
-
-		// Commit a deterministic pre-dispatch intent under the live continuation
-		// (simulating crash right after commit, before any delegate send starts).
+		// Under default pre-send grounding enforcement, bare speech
+		// input.end(commit) does not persist a send intent (sends commit
+		// inside Session.guardedSend on explicit draft confirmation or
+		// composer submission). Commit a deterministic pre-dispatch intent
+		// under the live continuation attached on Hub A (simulating a crash
+		// right after commit, before any delegate send starts).
 		contRow, err := c.contStore.AttachOrCreateContinuation(ctx, c.userA.ID, readyA.ContinuationID, "vd_case1_a", "hub-A", time.Hour)
 		require.NoError(t, err)
 		require.True(t, contRow.Verified)
@@ -683,8 +663,12 @@ func runVoiceContinuityScenarios(t *testing.T, c *haCluster) {
 		}
 
 		ws := DialVoiceWS(t, targetHub, c.userA.Token)
-		ready := ws.Hello("", "vd_case7_outage", true, true, true)
+		ready := ws.HelloWithCapabilities("", "vd_case7_outage", true, true, true, []string{
+			voiceproto.CapabilityContinuity,
+			voiceproto.CapabilityDraft,
+		})
 		require.NotEmpty(t, ready.ContinuationID)
+		require.True(t, ready.Draft, "Hub must grant draft capability when EnforcePreSendGround is enabled")
 
 		var totalMsgsBefore int
 		require.NoError(t, c.sqlDB.QueryRow("SELECT COUNT(*) FROM messages").Scan(&totalMsgsBefore))
@@ -704,23 +688,17 @@ func runVoiceContinuityScenarios(t *testing.T, c *haCluster) {
 			})
 		}
 
-		ws.SendControl(voiceproto.InputStartMessage{
-			V:           voiceproto.ProtocolVersion,
-			Type:        voiceproto.TypeInputStart,
-			Epoch:       ready.Epoch,
-			UtteranceID: "utt-case7-outage",
-			StreamID:    1,
-			Trigger:     voiceproto.TriggerPTT,
-			Audio:       voiceproto.DefaultAudioFormat(),
-		})
-		ws.SendControl(voiceproto.InputEndMessage{
-			V:           voiceproto.ProtocolVersion,
-			Type:        voiceproto.TypeInputEnd,
-			Epoch:       ready.Epoch,
-			UtteranceID: "utt-case7-outage",
-			StreamID:    1,
-			Disposition: voiceproto.InputDispositionCommit,
-			Reason:      voiceproto.InputEndRelease,
+		// Under default pre-send grounding enforcement, sends commit their
+		// continuity intent inside Session.guardedSend (draft_confirmed or
+		// ui_gesture). Exercise the live ui_gesture compose path.
+		ws.SendControl(voiceproto.DraftActionMessage{
+			V:        voiceproto.ProtocolVersion,
+			Type:     voiceproto.TypeDraftAction,
+			Epoch:    ready.Epoch,
+			Action:   voiceproto.DraftActionCompose,
+			ActionID: "act_case7_outage",
+			AgentID:  "sim-agent",
+			Body:     "deploy release",
 		})
 
 		errMsg := ReadUntilType[voiceproto.SessionErrorMessage](t, ws, voiceproto.TypeSessionError, 10*time.Second)

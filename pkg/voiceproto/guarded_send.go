@@ -513,13 +513,19 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 		if (in.Origin == ground.OriginDraftConfirmed || in.Origin == ground.OriginUIGesture) && intentCommitter != nil {
 			if err := intentCommitter.EnsureCommittedIntent(ctx, dispatchReqID, in.UtteranceID); err != nil {
 				s.mu.Lock()
-				s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageDispatch, "voice continuity storage is temporarily unavailable", true, in.RequestID)
+				errCode := ErrCodeProviderError
+				errStage := ErrorStageDispatch
+				if s.continuity {
+					errCode = ErrCodeStorageUnavailable
+					errStage = ErrorStageCommit
+				}
+				s.emitErrorWithStageLocked(errCode, errStage, "voice continuity storage is temporarily unavailable", true, in.RequestID)
 				notify := s.onOutboundReady
 				s.mu.Unlock()
 				if notify != nil {
 					notify()
 				}
-				return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID}, &ProviderStageError{Stage: ErrorStageDispatch, Err: err}
+				return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID}, &ProviderStageError{Stage: errStage, Err: err}
 			}
 			intentCommitted = true
 			committedReqID = dispatchReqID
@@ -570,13 +576,19 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 					if err := intentCommitter.EnsureCommittedIntent(ctx, rk, in.UtteranceID); err != nil {
 						settleConsumedDraft(DraftOutcomeFailed, nil, "continuity_storage_unavailable")
 						s.mu.Lock()
-						s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStageDispatch, "voice continuity storage is temporarily unavailable", true, in.RequestID)
+						errCode := ErrCodeProviderError
+						errStage := ErrorStageDispatch
+						if s.continuity {
+							errCode = ErrCodeStorageUnavailable
+							errStage = ErrorStageCommit
+						}
+						s.emitErrorWithStageLocked(errCode, errStage, "voice continuity storage is temporarily unavailable", true, in.RequestID)
 						notify := s.onOutboundReady
 						s.mu.Unlock()
 						if notify != nil {
 							notify()
 						}
-						return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID}, &ProviderStageError{Stage: ErrorStageDispatch, Err: err}
+						return SendOutcome{Kind: SendOutcomeBlocked, RequestID: in.RequestID, ActionID: in.ActionID}, &ProviderStageError{Stage: errStage, Err: err}
 					}
 					intentCommitted = true
 					committedReqID = rk

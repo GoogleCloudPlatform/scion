@@ -1911,3 +1911,108 @@ func TestGuardedSend_ConsumedDraftIDRevisionMismatchRejected(t *testing.T) {
 		})
 	}
 }
+
+type failingIntentCommitterDispatcher struct {
+	*SimDispatcher
+	commitErr error
+}
+
+func (d *failingIntentCommitterDispatcher) EnsureCommittedIntent(_ context.Context, _, _ string) error {
+	return d.commitErr
+}
+
+func (d *failingIntentCommitterDispatcher) SettleAbortedIntent(_ context.Context, _, _ string) {}
+
+func TestGuardedSend_StorageUnavailableErrorCodeByContinuityCapability(t *testing.T) {
+	dir := []DirectoryAgent{
+		{AgentID: "build", Project: "atlas", DisplayName: "Build", Role: "build", Allowed: true},
+	}
+	fpBuild := computeSimFingerprint(dir[0])
+
+	for _, tc := range []struct {
+		name        string
+		extSubproto bool
+		caps        []string
+		wantCode    ErrorCode
+		wantStage   ErrorStage
+	}{
+		{
+			name:        "continuity_negotiated_emits_storage_unavailable_commit",
+			extSubproto: true,
+			caps:        []string{CapabilityContinuity, CapabilityDraft},
+			wantCode:    ErrCodeStorageUnavailable,
+			wantStage:   ErrorStageCommit,
+		},
+		{
+			name:        "legacy_client_without_continuity_emits_provider_error_dispatch",
+			extSubproto: false,
+			caps:        []string{CapabilityDraft},
+			wantCode:    ErrCodeProviderError,
+			wantStage:   ErrorStageDispatch,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			disp := &failingIntentCommitterDispatcher{
+				SimDispatcher: NewSimDispatcher(dir),
+				commitErr:     fmt.Errorf("db down"),
+			}
+			sess := NewSession(NewSimProvider(), disp, SessionConfig{
+				SessionID:            "vs_storage_outage_test",
+				EnforcePreSendGround: true,
+				Directory:            dir,
+			})
+			sess.SetExtSubprotocol(tc.extSubproto)
+			ready, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+				V:            ProtocolVersion,
+				Type:         TypeSessionHello,
+				ClientKind:   ClientKindWeb,
+				Audio:        DefaultAudioFormat(),
+				Capabilities: tc.caps,
+			})
+			if err != nil {
+				t.Fatalf("HandleHello: %v", err)
+			}
+			in, err := NewUIGestureSendInput(UIGestureSendRequest{
+				TurnEpoch:         ready.Epoch,
+				RequestID:         "cmp_req_outage_1",
+				ActionID:          "act_outage_1",
+				PinnedAgentID:     "build",
+				PinnedFingerprint: fpBuild,
+				Body:              "deploy release",
+			})
+			if err != nil {
+				t.Fatalf("NewUIGestureSendInput: %v", err)
+			}
+			out, sendErr := sess.GuardedSend(context.Background(), in)
+			if sendErr == nil {
+				t.Fatal("expected error from GuardedSend on continuity storage outage")
+			}
+			if out.Kind != SendOutcomeBlocked {
+				t.Fatalf("expected SendOutcomeBlocked, got %+v", out)
+			}
+			var gotErr *SessionErrorMessage
+			msgs, _ := sess.DrainOutbound()
+			for _, m := range msgs {
+				if em, ok := m.(SessionErrorMessage); ok {
+					copyEm := em
+					gotErr = &copyEm
+				}
+			}
+			if gotErr == nil {
+				t.Fatal("expected SessionErrorMessage in outbound queue")
+			}
+			if gotErr.Code != tc.wantCode {
+				t.Fatalf("error code = %q, want %q", gotErr.Code, tc.wantCode)
+			}
+			if gotErr.Stage != tc.wantStage {
+				t.Fatalf("error stage = %q, want %q", gotErr.Stage, tc.wantStage)
+			}
+			if !gotErr.Recoverable {
+				t.Fatalf("expected recoverable=true, got %+v", gotErr)
+			}
+			if gotErr.RequestID != "cmp_req_outage_1" {
+				t.Fatalf("request_id = %q, want cmp_req_outage_1", gotErr.RequestID)
+			}
+		})
+	}
+}
