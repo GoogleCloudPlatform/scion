@@ -557,6 +557,23 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		})
 	}
 
+	writeRecoverableError := func(rec *SessionRecord, errMsg voiceproto.SessionErrorMessage, replyRef string) error {
+		if diag.DiagV1() {
+			if errMsg.SupportRef == "" {
+				errMsg.SupportRef = diag.ConnRef()
+			}
+		} else {
+			errMsg.SupportRef = ""
+			errMsg.CloseReason = ""
+			errMsg.SpeechFailedReason = ""
+		}
+		err := writeText(errMsg)
+		if err == nil && errMsg.Recoverable {
+			diag.LogRecoverableError(errMsg.Code, errMsg.Stage, SpeechFailedReason(errMsg.SpeechFailedReason), rec.TurnRefForRequest(errMsg.RequestID), replyRef)
+		}
+		return err
+	}
+
 	flushReplyAcks := func(rec *SessionRecord) {
 		for _, ack := range rec.Session.DrainReplyAcks() {
 			replyRef := rec.EnsureReplyRef(ack.MessageID)
@@ -566,6 +583,16 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			if replyID, _, ok := rec.ReplyMeta(ack.MessageID); ok && replyID != "" {
 				if err := h.deps.AckPendingReply(connCtx, snap, replyID, "acknowledged", string(ack.Action)); err == nil {
 					ackOutcome = ReplyAckOutcomeOK
+				} else if !errors.Is(err, store.ErrNotFound) {
+					_ = writeRecoverableError(rec, voiceproto.SessionErrorMessage{
+						V:           voiceproto.ProtocolVersion,
+						Type:        voiceproto.TypeSessionError,
+						Epoch:       rec.Session.Epoch(),
+						Code:        voiceproto.ErrCodeAckFailed,
+						Message:     "failed to persist reply acknowledgement",
+						Recoverable: true,
+						MessageID:   ack.MessageID,
+					}, replyRef)
 				}
 			}
 			if leaseCtrl != nil && leaseCtrl.Enabled() && string(ack.Action) == "completed" {
@@ -599,23 +626,6 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				}
 			}(recapAck)
 		}
-	}
-
-	writeRecoverableError := func(rec *SessionRecord, errMsg voiceproto.SessionErrorMessage, replyRef string) error {
-		if diag.DiagV1() {
-			if errMsg.SupportRef == "" {
-				errMsg.SupportRef = diag.ConnRef()
-			}
-		} else {
-			errMsg.SupportRef = ""
-			errMsg.CloseReason = ""
-			errMsg.SpeechFailedReason = ""
-		}
-		err := writeText(errMsg)
-		if err == nil && errMsg.Recoverable {
-			diag.LogRecoverableError(errMsg.Code, errMsg.Stage, SpeechFailedReason(errMsg.SpeechFailedReason), rec.TurnRefForRequest(errMsg.RequestID), replyRef)
-		}
-		return err
 	}
 
 	flushOutbound := func(rec *SessionRecord) error {
@@ -967,6 +977,10 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			continuityHintUnsub = unsub
 		}
 	}
+	replyStateCh, replyStateUnsub := h.deps.SubscribeReplyStateChanges(snap.UserID)
+	if replyStateUnsub == nil {
+		replyStateUnsub = func() {}
+	}
 	reconnectCutoffAt := h.cfg.Clock()
 
 	// Layer 1 push invalidation: subscribe to user.<uid>.voice.memory when
@@ -1006,6 +1020,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		replyWakeUnsub()
 		continuityHintUnsub()
 		memWakeUnsub()
+		replyStateUnsub()
 		monitorWG.Wait()
 		workerWG.Wait()
 		if leaseCtrl != nil && leaseCtrl.Enabled() && cleanClose {
@@ -1404,6 +1419,23 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					rec.Session.InvalidateMemory(memWake.MemoryVersion, mapMemoryInvalidatedReason(memWake.Reason), nil, newSnap)
 					_ = flushOutbound(rec)
 				}
+			case stateEvt, ok := <-replyStateCh:
+				if !ok {
+					replyStateCh = nil
+					continue
+				}
+				if res := h.deps.RecheckStanding(connCtx, rec.CurrentAuthSnapshot()); res != StandingAllowed {
+					closeForStanding(rec.Session.Epoch(), DiagStageWSClosed, res)
+					return
+				}
+				rec.Session.ApplyExternalReplyStateChange(connCtx, voiceproto.ExternalReplyStateChange{
+					Revision:                stateEvt.Revision,
+					Kind:                    stateEvt.Kind,
+					DismissedMessageIDs:     stateEvt.DismissedMessageIDs,
+					CompletedMessageIDs:     stateEvt.CompletedMessageIDs,
+					ClearedPlayedMessageIDs: stateEvt.ClearedPlayedMessageIDs,
+				})
+				_ = flushOutbound(rec)
 			case <-recheckTicker.C:
 				curSnap := rec.CurrentAuthSnapshot()
 				if res := h.deps.RecheckStanding(connCtx, curSnap); res != StandingAllowed {
@@ -1833,6 +1865,10 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 
 			case voiceproto.SessionCancelMessage:
 				_ = rec.Session.HandleSessionCancel(m)
+				flushReplyAcks(rec)
+
+			case voiceproto.SessionSilenceMessage:
+				_ = rec.Session.HandleSilence(m)
 				flushReplyAcks(rec)
 
 			case voiceproto.SessionCloseMessage:

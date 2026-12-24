@@ -43,6 +43,14 @@ const (
 	FieldRecappedAt = "recapped_at"
 	// FieldRecapOutcome holds the string denoting the recap_outcome field in the database.
 	FieldRecapOutcome = "recap_outcome"
+	// FieldFirstCompletedAt holds the string denoting the first_completed_at field in the database.
+	FieldFirstCompletedAt = "first_completed_at"
+	// FieldVoiceHistoryClearedAt holds the string denoting the voice_history_cleared_at field in the database.
+	FieldVoiceHistoryClearedAt = "voice_history_cleared_at"
+	// FieldCreatedRevision holds the string denoting the created_revision field in the database.
+	FieldCreatedRevision = "created_revision"
+	// FieldUpdatedRevision holds the string denoting the updated_revision field in the database.
+	FieldUpdatedRevision = "updated_revision"
 	// Table holds the table name of the delegatependingreply in the database.
 	Table = "delegate_pending_replies"
 )
@@ -64,6 +72,10 @@ var Columns = []string{
 	FieldAcknowledgedAt,
 	FieldRecappedAt,
 	FieldRecapOutcome,
+	FieldFirstCompletedAt,
+	FieldVoiceHistoryClearedAt,
+	FieldCreatedRevision,
+	FieldUpdatedRevision,
 }
 
 // ValidColumn reports if the column name is valid (part of the table columns).
@@ -81,6 +93,10 @@ var (
 	DefaultSenderAgentSlug string
 	// DefaultCreatedAt holds the default value on creation for the "created_at" field.
 	DefaultCreatedAt func() time.Time
+	// DefaultCreatedRevision holds the default value on creation for the "created_revision" field.
+	DefaultCreatedRevision int64
+	// DefaultUpdatedRevision holds the default value on creation for the "updated_revision" field.
+	DefaultUpdatedRevision int64
 	// DefaultID holds the default value on creation for the "id" field.
 	DefaultID func() uuid.UUID
 )
@@ -189,4 +205,24 @@ func ByRecappedAt(opts ...sql.OrderTermOption) OrderOption {
 // ByRecapOutcome orders the results by the recap_outcome field.
 func ByRecapOutcome(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldRecapOutcome, opts...).ToFunc()
+}
+
+// ByFirstCompletedAt orders the results by the first_completed_at field.
+func ByFirstCompletedAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldFirstCompletedAt, opts...).ToFunc()
+}
+
+// ByVoiceHistoryClearedAt orders the results by the voice_history_cleared_at field.
+func ByVoiceHistoryClearedAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldVoiceHistoryClearedAt, opts...).ToFunc()
+}
+
+// ByCreatedRevision orders the results by the created_revision field.
+func ByCreatedRevision(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldCreatedRevision, opts...).ToFunc()
+}
+
+// ByUpdatedRevision orders the results by the updated_revision field.
+func ByUpdatedRevision(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldUpdatedRevision, opts...).ToFunc()
 }

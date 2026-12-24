@@ -1897,6 +1897,10 @@ var (
 		{Name: "acknowledged_at", Type: field.TypeTime, Nullable: true},
 		{Name: "recapped_at", Type: field.TypeTime, Nullable: true},
 		{Name: "recap_outcome", Type: field.TypeString, Nullable: true},
+		{Name: "first_completed_at", Type: field.TypeTime, Nullable: true},
+		{Name: "voice_history_cleared_at", Type: field.TypeTime, Nullable: true},
+		{Name: "created_revision", Type: field.TypeInt64, Default: 0},
+		{Name: "updated_revision", Type: field.TypeInt64, Default: 0},
 	}
 	// DelegatePendingRepliesTable holds the schema information for the "delegate_pending_replies" table.
 	DelegatePendingRepliesTable = &schema.Table{
@@ -1908,6 +1912,11 @@ var (
 				Name:    "delegatependingreply_delegate_id_state_created_at",
 				Unique:  false,
 				Columns: []*schema.Column{DelegatePendingRepliesColumns[1], DelegatePendingRepliesColumns[8], DelegatePendingRepliesColumns[10]},
+			},
+			{
+				Name:    "delegatependingreply_delegate_id_voice_history_cleared_at_created_at",
+				Unique:  false,
+				Columns: []*schema.Column{DelegatePendingRepliesColumns[1], DelegatePendingRepliesColumns[16], DelegatePendingRepliesColumns[10]},
 			},
 			{
 				Name:    "delegatependingreply_owner_user_id_state",
@@ -3805,6 +3814,7 @@ var (
 		{Name: "kind", Type: field.TypeEnum, Enums: []string{"live_agent"}, Default: "live_agent"},
 		{Name: "display_name", Type: field.TypeString, Nullable: true, Default: "Live Agent"},
 		{Name: "config", Type: field.TypeJSON, Nullable: true},
+		{Name: "reply_state_revision", Type: field.TypeInt64, Default: 0},
 		{Name: "created_at", Type: field.TypeTime},
 		{Name: "updated_at", Type: field.TypeTime},
 	}

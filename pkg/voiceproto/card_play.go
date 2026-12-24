@@ -362,8 +362,16 @@ func (s *Session) RunPendingCardPlay(ctx context.Context, gate CardPlayGate, onR
 func (s *Session) runCardPlay(ctx context.Context, p *PendingCardPlay, gate CardPlayGate) error {
 	defer func() {
 		s.mu.Lock()
+		shouldAdvance := false
 		if s.activeCardPlay == p {
 			s.activeCardPlay = nil
+			if s.advanceAfterCardPlayCancel {
+				s.advanceAfterCardPlayCancel = false
+				shouldAdvance = true
+			}
+		}
+		if shouldAdvance && ctx != nil && ctx.Err() == nil {
+			s.maybeStartNextPendingReplyLocked(ctx)
 		}
 		s.mu.Unlock()
 	}()

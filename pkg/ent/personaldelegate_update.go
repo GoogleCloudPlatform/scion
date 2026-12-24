@@ -74,6 +74,27 @@ func (_u *PersonalDelegateUpdate) ClearConfig() *PersonalDelegateUpdate {
 	return _u
 }
 
+// SetReplyStateRevision sets the "reply_state_revision" field.
+func (_u *PersonalDelegateUpdate) SetReplyStateRevision(v int64) *PersonalDelegateUpdate {
+	_u.mutation.ResetReplyStateRevision()
+	_u.mutation.SetReplyStateRevision(v)
+	return _u
+}
+
+// SetNillableReplyStateRevision sets the "reply_state_revision" field if the given value is not nil.
+func (_u *PersonalDelegateUpdate) SetNillableReplyStateRevision(v *int64) *PersonalDelegateUpdate {
+	if v != nil {
+		_u.SetReplyStateRevision(*v)
+	}
+	return _u
+}
+
+// AddReplyStateRevision adds value to the "reply_state_revision" field.
+func (_u *PersonalDelegateUpdate) AddReplyStateRevision(v int64) *PersonalDelegateUpdate {
+	_u.mutation.AddReplyStateRevision(v)
+	return _u
+}
+
 // SetUpdatedAt sets the "updated_at" field.
 func (_u *PersonalDelegateUpdate) SetUpdatedAt(v time.Time) *PersonalDelegateUpdate {
 	_u.mutation.SetUpdatedAt(v)
@@ -158,6 +179,12 @@ func (_u *PersonalDelegateUpdate) sqlSave(ctx context.Context) (_node int, err e
 	if _u.mutation.ConfigCleared() {
 		_spec.ClearField(personaldelegate.FieldConfig, field.TypeJSON)
 	}
+	if value, ok := _u.mutation.ReplyStateRevision(); ok {
+		_spec.SetField(personaldelegate.FieldReplyStateRevision, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedReplyStateRevision(); ok {
+		_spec.AddField(personaldelegate.FieldReplyStateRevision, field.TypeInt64, value)
+	}
 	if value, ok := _u.mutation.UpdatedAt(); ok {
 		_spec.SetField(personaldelegate.FieldUpdatedAt, field.TypeTime, value)
 	}
@@ -224,6 +251,27 @@ func (_u *PersonalDelegateUpdateOne) SetConfig(v map[string]string) *PersonalDel
 // ClearConfig clears the value of the "config" field.
 func (_u *PersonalDelegateUpdateOne) ClearConfig() *PersonalDelegateUpdateOne {
 	_u.mutation.ClearConfig()
+	return _u
+}
+
+// SetReplyStateRevision sets the "reply_state_revision" field.
+func (_u *PersonalDelegateUpdateOne) SetReplyStateRevision(v int64) *PersonalDelegateUpdateOne {
+	_u.mutation.ResetReplyStateRevision()
+	_u.mutation.SetReplyStateRevision(v)
+	return _u
+}
+
+// SetNillableReplyStateRevision sets the "reply_state_revision" field if the given value is not nil.
+func (_u *PersonalDelegateUpdateOne) SetNillableReplyStateRevision(v *int64) *PersonalDelegateUpdateOne {
+	if v != nil {
+		_u.SetReplyStateRevision(*v)
+	}
+	return _u
+}
+
+// AddReplyStateRevision adds value to the "reply_state_revision" field.
+func (_u *PersonalDelegateUpdateOne) AddReplyStateRevision(v int64) *PersonalDelegateUpdateOne {
+	_u.mutation.AddReplyStateRevision(v)
 	return _u
 }
 
@@ -340,6 +388,12 @@ func (_u *PersonalDelegateUpdateOne) sqlSave(ctx context.Context) (_node *Person
 	}
 	if _u.mutation.ConfigCleared() {
 		_spec.ClearField(personaldelegate.FieldConfig, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.ReplyStateRevision(); ok {
+		_spec.SetField(personaldelegate.FieldReplyStateRevision, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedReplyStateRevision(); ok {
+		_spec.AddField(personaldelegate.FieldReplyStateRevision, field.TypeInt64, value)
 	}
 	if value, ok := _u.mutation.UpdatedAt(); ok {
 		_spec.SetField(personaldelegate.FieldUpdatedAt, field.TypeTime, value)

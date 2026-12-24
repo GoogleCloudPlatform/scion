@@ -180,6 +180,62 @@ func (_c *DelegatePendingReplyCreate) SetNillableRecapOutcome(v *string) *Delega
 	return _c
 }
 
+// SetFirstCompletedAt sets the "first_completed_at" field.
+func (_c *DelegatePendingReplyCreate) SetFirstCompletedAt(v time.Time) *DelegatePendingReplyCreate {
+	_c.mutation.SetFirstCompletedAt(v)
+	return _c
+}
+
+// SetNillableFirstCompletedAt sets the "first_completed_at" field if the given value is not nil.
+func (_c *DelegatePendingReplyCreate) SetNillableFirstCompletedAt(v *time.Time) *DelegatePendingReplyCreate {
+	if v != nil {
+		_c.SetFirstCompletedAt(*v)
+	}
+	return _c
+}
+
+// SetVoiceHistoryClearedAt sets the "voice_history_cleared_at" field.
+func (_c *DelegatePendingReplyCreate) SetVoiceHistoryClearedAt(v time.Time) *DelegatePendingReplyCreate {
+	_c.mutation.SetVoiceHistoryClearedAt(v)
+	return _c
+}
+
+// SetNillableVoiceHistoryClearedAt sets the "voice_history_cleared_at" field if the given value is not nil.
+func (_c *DelegatePendingReplyCreate) SetNillableVoiceHistoryClearedAt(v *time.Time) *DelegatePendingReplyCreate {
+	if v != nil {
+		_c.SetVoiceHistoryClearedAt(*v)
+	}
+	return _c
+}
+
+// SetCreatedRevision sets the "created_revision" field.
+func (_c *DelegatePendingReplyCreate) SetCreatedRevision(v int64) *DelegatePendingReplyCreate {
+	_c.mutation.SetCreatedRevision(v)
+	return _c
+}
+
+// SetNillableCreatedRevision sets the "created_revision" field if the given value is not nil.
+func (_c *DelegatePendingReplyCreate) SetNillableCreatedRevision(v *int64) *DelegatePendingReplyCreate {
+	if v != nil {
+		_c.SetCreatedRevision(*v)
+	}
+	return _c
+}
+
+// SetUpdatedRevision sets the "updated_revision" field.
+func (_c *DelegatePendingReplyCreate) SetUpdatedRevision(v int64) *DelegatePendingReplyCreate {
+	_c.mutation.SetUpdatedRevision(v)
+	return _c
+}
+
+// SetNillableUpdatedRevision sets the "updated_revision" field if the given value is not nil.
+func (_c *DelegatePendingReplyCreate) SetNillableUpdatedRevision(v *int64) *DelegatePendingReplyCreate {
+	if v != nil {
+		_c.SetUpdatedRevision(*v)
+	}
+	return _c
+}
+
 // SetID sets the "id" field.
 func (_c *DelegatePendingReplyCreate) SetID(v uuid.UUID) *DelegatePendingReplyCreate {
 	_c.mutation.SetID(v)
@@ -241,6 +297,14 @@ func (_c *DelegatePendingReplyCreate) defaults() {
 		v := delegatependingreply.DefaultCreatedAt()
 		_c.mutation.SetCreatedAt(v)
 	}
+	if _, ok := _c.mutation.CreatedRevision(); !ok {
+		v := delegatependingreply.DefaultCreatedRevision
+		_c.mutation.SetCreatedRevision(v)
+	}
+	if _, ok := _c.mutation.UpdatedRevision(); !ok {
+		v := delegatependingreply.DefaultUpdatedRevision
+		_c.mutation.SetUpdatedRevision(v)
+	}
 	if _, ok := _c.mutation.ID(); !ok {
 		v := delegatependingreply.DefaultID()
 		_c.mutation.SetID(v)
@@ -274,6 +338,12 @@ func (_c *DelegatePendingReplyCreate) check() error {
 	}
 	if _, ok := _c.mutation.CreatedAt(); !ok {
 		return &ValidationError{Name: "created_at", err: errors.New(`ent: missing required field "DelegatePendingReply.created_at"`)}
+	}
+	if _, ok := _c.mutation.CreatedRevision(); !ok {
+		return &ValidationError{Name: "created_revision", err: errors.New(`ent: missing required field "DelegatePendingReply.created_revision"`)}
+	}
+	if _, ok := _c.mutation.UpdatedRevision(); !ok {
+		return &ValidationError{Name: "updated_revision", err: errors.New(`ent: missing required field "DelegatePendingReply.updated_revision"`)}
 	}
 	return nil
 }
@@ -366,6 +436,22 @@ func (_c *DelegatePendingReplyCreate) createSpec() (*DelegatePendingReply, *sqlg
 	if value, ok := _c.mutation.RecapOutcome(); ok {
 		_spec.SetField(delegatependingreply.FieldRecapOutcome, field.TypeString, value)
 		_node.RecapOutcome = &value
+	}
+	if value, ok := _c.mutation.FirstCompletedAt(); ok {
+		_spec.SetField(delegatependingreply.FieldFirstCompletedAt, field.TypeTime, value)
+		_node.FirstCompletedAt = &value
+	}
+	if value, ok := _c.mutation.VoiceHistoryClearedAt(); ok {
+		_spec.SetField(delegatependingreply.FieldVoiceHistoryClearedAt, field.TypeTime, value)
+		_node.VoiceHistoryClearedAt = &value
+	}
+	if value, ok := _c.mutation.CreatedRevision(); ok {
+		_spec.SetField(delegatependingreply.FieldCreatedRevision, field.TypeInt64, value)
+		_node.CreatedRevision = value
+	}
+	if value, ok := _c.mutation.UpdatedRevision(); ok {
+		_spec.SetField(delegatependingreply.FieldUpdatedRevision, field.TypeInt64, value)
+		_node.UpdatedRevision = value
 	}
 	return _node, _spec
 }
@@ -554,6 +640,78 @@ func (u *DelegatePendingReplyUpsert) UpdateRecapOutcome() *DelegatePendingReplyU
 // ClearRecapOutcome clears the value of the "recap_outcome" field.
 func (u *DelegatePendingReplyUpsert) ClearRecapOutcome() *DelegatePendingReplyUpsert {
 	u.SetNull(delegatependingreply.FieldRecapOutcome)
+	return u
+}
+
+// SetFirstCompletedAt sets the "first_completed_at" field.
+func (u *DelegatePendingReplyUpsert) SetFirstCompletedAt(v time.Time) *DelegatePendingReplyUpsert {
+	u.Set(delegatependingreply.FieldFirstCompletedAt, v)
+	return u
+}
+
+// UpdateFirstCompletedAt sets the "first_completed_at" field to the value that was provided on create.
+func (u *DelegatePendingReplyUpsert) UpdateFirstCompletedAt() *DelegatePendingReplyUpsert {
+	u.SetExcluded(delegatependingreply.FieldFirstCompletedAt)
+	return u
+}
+
+// ClearFirstCompletedAt clears the value of the "first_completed_at" field.
+func (u *DelegatePendingReplyUpsert) ClearFirstCompletedAt() *DelegatePendingReplyUpsert {
+	u.SetNull(delegatependingreply.FieldFirstCompletedAt)
+	return u
+}
+
+// SetVoiceHistoryClearedAt sets the "voice_history_cleared_at" field.
+func (u *DelegatePendingReplyUpsert) SetVoiceHistoryClearedAt(v time.Time) *DelegatePendingReplyUpsert {
+	u.Set(delegatependingreply.FieldVoiceHistoryClearedAt, v)
+	return u
+}
+
+// UpdateVoiceHistoryClearedAt sets the "voice_history_cleared_at" field to the value that was provided on create.
+func (u *DelegatePendingReplyUpsert) UpdateVoiceHistoryClearedAt() *DelegatePendingReplyUpsert {
+	u.SetExcluded(delegatependingreply.FieldVoiceHistoryClearedAt)
+	return u
+}
+
+// ClearVoiceHistoryClearedAt clears the value of the "voice_history_cleared_at" field.
+func (u *DelegatePendingReplyUpsert) ClearVoiceHistoryClearedAt() *DelegatePendingReplyUpsert {
+	u.SetNull(delegatependingreply.FieldVoiceHistoryClearedAt)
+	return u
+}
+
+// SetCreatedRevision sets the "created_revision" field.
+func (u *DelegatePendingReplyUpsert) SetCreatedRevision(v int64) *DelegatePendingReplyUpsert {
+	u.Set(delegatependingreply.FieldCreatedRevision, v)
+	return u
+}
+
+// UpdateCreatedRevision sets the "created_revision" field to the value that was provided on create.
+func (u *DelegatePendingReplyUpsert) UpdateCreatedRevision() *DelegatePendingReplyUpsert {
+	u.SetExcluded(delegatependingreply.FieldCreatedRevision)
+	return u
+}
+
+// AddCreatedRevision adds v to the "created_revision" field.
+func (u *DelegatePendingReplyUpsert) AddCreatedRevision(v int64) *DelegatePendingReplyUpsert {
+	u.Add(delegatependingreply.FieldCreatedRevision, v)
+	return u
+}
+
+// SetUpdatedRevision sets the "updated_revision" field.
+func (u *DelegatePendingReplyUpsert) SetUpdatedRevision(v int64) *DelegatePendingReplyUpsert {
+	u.Set(delegatependingreply.FieldUpdatedRevision, v)
+	return u
+}
+
+// UpdateUpdatedRevision sets the "updated_revision" field to the value that was provided on create.
+func (u *DelegatePendingReplyUpsert) UpdateUpdatedRevision() *DelegatePendingReplyUpsert {
+	u.SetExcluded(delegatependingreply.FieldUpdatedRevision)
+	return u
+}
+
+// AddUpdatedRevision adds v to the "updated_revision" field.
+func (u *DelegatePendingReplyUpsert) AddUpdatedRevision(v int64) *DelegatePendingReplyUpsert {
+	u.Add(delegatependingreply.FieldUpdatedRevision, v)
 	return u
 }
 
@@ -781,6 +939,90 @@ func (u *DelegatePendingReplyUpsertOne) UpdateRecapOutcome() *DelegatePendingRep
 func (u *DelegatePendingReplyUpsertOne) ClearRecapOutcome() *DelegatePendingReplyUpsertOne {
 	return u.Update(func(s *DelegatePendingReplyUpsert) {
 		s.ClearRecapOutcome()
+	})
+}
+
+// SetFirstCompletedAt sets the "first_completed_at" field.
+func (u *DelegatePendingReplyUpsertOne) SetFirstCompletedAt(v time.Time) *DelegatePendingReplyUpsertOne {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.SetFirstCompletedAt(v)
+	})
+}
+
+// UpdateFirstCompletedAt sets the "first_completed_at" field to the value that was provided on create.
+func (u *DelegatePendingReplyUpsertOne) UpdateFirstCompletedAt() *DelegatePendingReplyUpsertOne {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.UpdateFirstCompletedAt()
+	})
+}
+
+// ClearFirstCompletedAt clears the value of the "first_completed_at" field.
+func (u *DelegatePendingReplyUpsertOne) ClearFirstCompletedAt() *DelegatePendingReplyUpsertOne {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.ClearFirstCompletedAt()
+	})
+}
+
+// SetVoiceHistoryClearedAt sets the "voice_history_cleared_at" field.
+func (u *DelegatePendingReplyUpsertOne) SetVoiceHistoryClearedAt(v time.Time) *DelegatePendingReplyUpsertOne {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.SetVoiceHistoryClearedAt(v)
+	})
+}
+
+// UpdateVoiceHistoryClearedAt sets the "voice_history_cleared_at" field to the value that was provided on create.
+func (u *DelegatePendingReplyUpsertOne) UpdateVoiceHistoryClearedAt() *DelegatePendingReplyUpsertOne {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.UpdateVoiceHistoryClearedAt()
+	})
+}
+
+// ClearVoiceHistoryClearedAt clears the value of the "voice_history_cleared_at" field.
+func (u *DelegatePendingReplyUpsertOne) ClearVoiceHistoryClearedAt() *DelegatePendingReplyUpsertOne {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.ClearVoiceHistoryClearedAt()
+	})
+}
+
+// SetCreatedRevision sets the "created_revision" field.
+func (u *DelegatePendingReplyUpsertOne) SetCreatedRevision(v int64) *DelegatePendingReplyUpsertOne {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.SetCreatedRevision(v)
+	})
+}
+
+// AddCreatedRevision adds v to the "created_revision" field.
+func (u *DelegatePendingReplyUpsertOne) AddCreatedRevision(v int64) *DelegatePendingReplyUpsertOne {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.AddCreatedRevision(v)
+	})
+}
+
+// UpdateCreatedRevision sets the "created_revision" field to the value that was provided on create.
+func (u *DelegatePendingReplyUpsertOne) UpdateCreatedRevision() *DelegatePendingReplyUpsertOne {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.UpdateCreatedRevision()
+	})
+}
+
+// SetUpdatedRevision sets the "updated_revision" field.
+func (u *DelegatePendingReplyUpsertOne) SetUpdatedRevision(v int64) *DelegatePendingReplyUpsertOne {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.SetUpdatedRevision(v)
+	})
+}
+
+// AddUpdatedRevision adds v to the "updated_revision" field.
+func (u *DelegatePendingReplyUpsertOne) AddUpdatedRevision(v int64) *DelegatePendingReplyUpsertOne {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.AddUpdatedRevision(v)
+	})
+}
+
+// UpdateUpdatedRevision sets the "updated_revision" field to the value that was provided on create.
+func (u *DelegatePendingReplyUpsertOne) UpdateUpdatedRevision() *DelegatePendingReplyUpsertOne {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.UpdateUpdatedRevision()
 	})
 }
 
@@ -1175,6 +1417,90 @@ func (u *DelegatePendingReplyUpsertBulk) UpdateRecapOutcome() *DelegatePendingRe
 func (u *DelegatePendingReplyUpsertBulk) ClearRecapOutcome() *DelegatePendingReplyUpsertBulk {
 	return u.Update(func(s *DelegatePendingReplyUpsert) {
 		s.ClearRecapOutcome()
+	})
+}
+
+// SetFirstCompletedAt sets the "first_completed_at" field.
+func (u *DelegatePendingReplyUpsertBulk) SetFirstCompletedAt(v time.Time) *DelegatePendingReplyUpsertBulk {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.SetFirstCompletedAt(v)
+	})
+}
+
+// UpdateFirstCompletedAt sets the "first_completed_at" field to the value that was provided on create.
+func (u *DelegatePendingReplyUpsertBulk) UpdateFirstCompletedAt() *DelegatePendingReplyUpsertBulk {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.UpdateFirstCompletedAt()
+	})
+}
+
+// ClearFirstCompletedAt clears the value of the "first_completed_at" field.
+func (u *DelegatePendingReplyUpsertBulk) ClearFirstCompletedAt() *DelegatePendingReplyUpsertBulk {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.ClearFirstCompletedAt()
+	})
+}
+
+// SetVoiceHistoryClearedAt sets the "voice_history_cleared_at" field.
+func (u *DelegatePendingReplyUpsertBulk) SetVoiceHistoryClearedAt(v time.Time) *DelegatePendingReplyUpsertBulk {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.SetVoiceHistoryClearedAt(v)
+	})
+}
+
+// UpdateVoiceHistoryClearedAt sets the "voice_history_cleared_at" field to the value that was provided on create.
+func (u *DelegatePendingReplyUpsertBulk) UpdateVoiceHistoryClearedAt() *DelegatePendingReplyUpsertBulk {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.UpdateVoiceHistoryClearedAt()
+	})
+}
+
+// ClearVoiceHistoryClearedAt clears the value of the "voice_history_cleared_at" field.
+func (u *DelegatePendingReplyUpsertBulk) ClearVoiceHistoryClearedAt() *DelegatePendingReplyUpsertBulk {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.ClearVoiceHistoryClearedAt()
+	})
+}
+
+// SetCreatedRevision sets the "created_revision" field.
+func (u *DelegatePendingReplyUpsertBulk) SetCreatedRevision(v int64) *DelegatePendingReplyUpsertBulk {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.SetCreatedRevision(v)
+	})
+}
+
+// AddCreatedRevision adds v to the "created_revision" field.
+func (u *DelegatePendingReplyUpsertBulk) AddCreatedRevision(v int64) *DelegatePendingReplyUpsertBulk {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.AddCreatedRevision(v)
+	})
+}
+
+// UpdateCreatedRevision sets the "created_revision" field to the value that was provided on create.
+func (u *DelegatePendingReplyUpsertBulk) UpdateCreatedRevision() *DelegatePendingReplyUpsertBulk {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.UpdateCreatedRevision()
+	})
+}
+
+// SetUpdatedRevision sets the "updated_revision" field.
+func (u *DelegatePendingReplyUpsertBulk) SetUpdatedRevision(v int64) *DelegatePendingReplyUpsertBulk {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.SetUpdatedRevision(v)
+	})
+}
+
+// AddUpdatedRevision adds v to the "updated_revision" field.
+func (u *DelegatePendingReplyUpsertBulk) AddUpdatedRevision(v int64) *DelegatePendingReplyUpsertBulk {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.AddUpdatedRevision(v)
+	})
+}
+
+// UpdateUpdatedRevision sets the "updated_revision" field to the value that was provided on create.
+func (u *DelegatePendingReplyUpsertBulk) UpdateUpdatedRevision() *DelegatePendingReplyUpsertBulk {
+	return u.Update(func(s *DelegatePendingReplyUpsert) {
+		s.UpdateUpdatedRevision()
 	})
 }
 

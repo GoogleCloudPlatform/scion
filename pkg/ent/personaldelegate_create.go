@@ -64,6 +64,20 @@ func (_c *PersonalDelegateCreate) SetConfig(v map[string]string) *PersonalDelega
 	return _c
 }
 
+// SetReplyStateRevision sets the "reply_state_revision" field.
+func (_c *PersonalDelegateCreate) SetReplyStateRevision(v int64) *PersonalDelegateCreate {
+	_c.mutation.SetReplyStateRevision(v)
+	return _c
+}
+
+// SetNillableReplyStateRevision sets the "reply_state_revision" field if the given value is not nil.
+func (_c *PersonalDelegateCreate) SetNillableReplyStateRevision(v *int64) *PersonalDelegateCreate {
+	if v != nil {
+		_c.SetReplyStateRevision(*v)
+	}
+	return _c
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (_c *PersonalDelegateCreate) SetCreatedAt(v time.Time) *PersonalDelegateCreate {
 	_c.mutation.SetCreatedAt(v)
@@ -149,6 +163,10 @@ func (_c *PersonalDelegateCreate) defaults() {
 		v := personaldelegate.DefaultDisplayName
 		_c.mutation.SetDisplayName(v)
 	}
+	if _, ok := _c.mutation.ReplyStateRevision(); !ok {
+		v := personaldelegate.DefaultReplyStateRevision
+		_c.mutation.SetReplyStateRevision(v)
+	}
 	if _, ok := _c.mutation.CreatedAt(); !ok {
 		v := personaldelegate.DefaultCreatedAt()
 		_c.mutation.SetCreatedAt(v)
@@ -175,6 +193,9 @@ func (_c *PersonalDelegateCreate) check() error {
 		if err := personaldelegate.KindValidator(v); err != nil {
 			return &ValidationError{Name: "kind", err: fmt.Errorf(`ent: validator failed for field "PersonalDelegate.kind": %w`, err)}
 		}
+	}
+	if _, ok := _c.mutation.ReplyStateRevision(); !ok {
+		return &ValidationError{Name: "reply_state_revision", err: errors.New(`ent: missing required field "PersonalDelegate.reply_state_revision"`)}
 	}
 	if _, ok := _c.mutation.CreatedAt(); !ok {
 		return &ValidationError{Name: "created_at", err: errors.New(`ent: missing required field "PersonalDelegate.created_at"`)}
@@ -233,6 +254,10 @@ func (_c *PersonalDelegateCreate) createSpec() (*PersonalDelegate, *sqlgraph.Cre
 	if value, ok := _c.mutation.Config(); ok {
 		_spec.SetField(personaldelegate.FieldConfig, field.TypeJSON, value)
 		_node.Config = value
+	}
+	if value, ok := _c.mutation.ReplyStateRevision(); ok {
+		_spec.SetField(personaldelegate.FieldReplyStateRevision, field.TypeInt64, value)
+		_node.ReplyStateRevision = value
 	}
 	if value, ok := _c.mutation.CreatedAt(); ok {
 		_spec.SetField(personaldelegate.FieldCreatedAt, field.TypeTime, value)
@@ -339,6 +364,24 @@ func (u *PersonalDelegateUpsert) UpdateConfig() *PersonalDelegateUpsert {
 // ClearConfig clears the value of the "config" field.
 func (u *PersonalDelegateUpsert) ClearConfig() *PersonalDelegateUpsert {
 	u.SetNull(personaldelegate.FieldConfig)
+	return u
+}
+
+// SetReplyStateRevision sets the "reply_state_revision" field.
+func (u *PersonalDelegateUpsert) SetReplyStateRevision(v int64) *PersonalDelegateUpsert {
+	u.Set(personaldelegate.FieldReplyStateRevision, v)
+	return u
+}
+
+// UpdateReplyStateRevision sets the "reply_state_revision" field to the value that was provided on create.
+func (u *PersonalDelegateUpsert) UpdateReplyStateRevision() *PersonalDelegateUpsert {
+	u.SetExcluded(personaldelegate.FieldReplyStateRevision)
+	return u
+}
+
+// AddReplyStateRevision adds v to the "reply_state_revision" field.
+func (u *PersonalDelegateUpsert) AddReplyStateRevision(v int64) *PersonalDelegateUpsert {
+	u.Add(personaldelegate.FieldReplyStateRevision, v)
 	return u
 }
 
@@ -461,6 +504,27 @@ func (u *PersonalDelegateUpsertOne) UpdateConfig() *PersonalDelegateUpsertOne {
 func (u *PersonalDelegateUpsertOne) ClearConfig() *PersonalDelegateUpsertOne {
 	return u.Update(func(s *PersonalDelegateUpsert) {
 		s.ClearConfig()
+	})
+}
+
+// SetReplyStateRevision sets the "reply_state_revision" field.
+func (u *PersonalDelegateUpsertOne) SetReplyStateRevision(v int64) *PersonalDelegateUpsertOne {
+	return u.Update(func(s *PersonalDelegateUpsert) {
+		s.SetReplyStateRevision(v)
+	})
+}
+
+// AddReplyStateRevision adds v to the "reply_state_revision" field.
+func (u *PersonalDelegateUpsertOne) AddReplyStateRevision(v int64) *PersonalDelegateUpsertOne {
+	return u.Update(func(s *PersonalDelegateUpsert) {
+		s.AddReplyStateRevision(v)
+	})
+}
+
+// UpdateReplyStateRevision sets the "reply_state_revision" field to the value that was provided on create.
+func (u *PersonalDelegateUpsertOne) UpdateReplyStateRevision() *PersonalDelegateUpsertOne {
+	return u.Update(func(s *PersonalDelegateUpsert) {
+		s.UpdateReplyStateRevision()
 	})
 }
 
@@ -752,6 +816,27 @@ func (u *PersonalDelegateUpsertBulk) UpdateConfig() *PersonalDelegateUpsertBulk 
 func (u *PersonalDelegateUpsertBulk) ClearConfig() *PersonalDelegateUpsertBulk {
 	return u.Update(func(s *PersonalDelegateUpsert) {
 		s.ClearConfig()
+	})
+}
+
+// SetReplyStateRevision sets the "reply_state_revision" field.
+func (u *PersonalDelegateUpsertBulk) SetReplyStateRevision(v int64) *PersonalDelegateUpsertBulk {
+	return u.Update(func(s *PersonalDelegateUpsert) {
+		s.SetReplyStateRevision(v)
+	})
+}
+
+// AddReplyStateRevision adds v to the "reply_state_revision" field.
+func (u *PersonalDelegateUpsertBulk) AddReplyStateRevision(v int64) *PersonalDelegateUpsertBulk {
+	return u.Update(func(s *PersonalDelegateUpsert) {
+		s.AddReplyStateRevision(v)
+	})
+}
+
+// UpdateReplyStateRevision sets the "reply_state_revision" field to the value that was provided on create.
+func (u *PersonalDelegateUpsertBulk) UpdateReplyStateRevision() *PersonalDelegateUpsertBulk {
+	return u.Update(func(s *PersonalDelegateUpsert) {
+		s.UpdateReplyStateRevision()
 	})
 }
 

@@ -193,7 +193,9 @@ func TestDelegate_EndToEndAndSecurityInvariants(t *testing.T) {
 		"message": "ping",
 	}).Code)
 	assert.Equal(t, http.StatusNotFound, doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/replies", alice, nil).Code)
+	assert.Equal(t, http.StatusNotFound, doDelegateUserRequest(t, srv, http.MethodPost, "/api/v1/delegate/replies/bulk-dismiss", alice, map[string]any{"mode": "snapshot"}).Code)
 	assert.Equal(t, http.StatusNotFound, doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/interactions", alice, nil).Code)
+	assert.Equal(t, http.StatusNotFound, doDelegateUserRequest(t, srv, http.MethodPost, "/api/v1/delegate/interactions/clear-played", alice, map[string]any{"mode": "snapshot"}).Code)
 
 	// Enable hub.voice_mode.
 	setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
@@ -500,6 +502,8 @@ func TestDelegate_ExplicitRecipientGuardsSessionOnlyDispatchAndLifecycle(t *test
 	assert.Equal(t, http.StatusForbidden, doDelegateBearerRequest(t, srv, http.MethodGet, "/api/v1/delegate/replies", uatProjAMsg, nil).Code)
 	assert.Equal(t, http.StatusForbidden, doDelegateBearerRequest(t, srv, http.MethodGet, "/api/v1/delegate/interactions", uatProjAMsg, nil).Code)
 	assert.Equal(t, http.StatusForbidden, doDelegateBearerRequest(t, srv, http.MethodPost, "/api/v1/delegate/replies/"+uuid.NewString()+"/ack", uatProjAMsg, map[string]any{"action": "acknowledged"}).Code)
+	assert.Equal(t, http.StatusForbidden, doDelegateBearerRequest(t, srv, http.MethodPost, "/api/v1/delegate/replies/bulk-dismiss", uatProjAMsg, map[string]any{"mode": "snapshot"}).Code)
+	assert.Equal(t, http.StatusForbidden, doDelegateBearerRequest(t, srv, http.MethodPost, "/api/v1/delegate/interactions/clear-played", uatProjAMsg, map[string]any{"mode": "snapshot"}).Code)
 
 	// On POST /api/v1/delegate/messages, UAT without agent:message or scoped to another project is denied;
 	// UAT scoped to projA with agent:message succeeds.
@@ -836,7 +840,8 @@ func TestDelegate_ReplyCorrelationParentAuthzAndOldCLICompat(t *testing.T) {
 	assert.Equal(t, corrView.ID, interResp.CompletedReplies[0].ID)
 	assert.Equal(t, send2.MessageID, interResp.CompletedReplies[0].ReplyToMessageID)
 
-	// Dismissing after completion hides it from GET /api/v1/delegate/interactions.
+	// Dismissing after completion preserves first_completed_at and keeps it in GET /api/v1/delegate/interactions;
+	// Clear played hides it from GET /api/v1/delegate/interactions without deleting messages.
 	ackDismissRec := doDelegateUserRequest(t, srv, http.MethodPost, "/api/v1/delegate/replies/"+corrView.ID+"/ack", alice, map[string]any{
 		"action": "acknowledged",
 		"reason": "dismissed",
@@ -846,7 +851,19 @@ func TestDelegate_ReplyCorrelationParentAuthzAndOldCLICompat(t *testing.T) {
 	require.Equal(t, http.StatusOK, interAfterDismissRec.Code)
 	var interAfterDismiss hubdelegate.ListInteractionsResponse
 	require.NoError(t, json.Unmarshal(interAfterDismissRec.Body.Bytes(), &interAfterDismiss))
-	assert.Empty(t, interAfterDismiss.CompletedReplies, "dismissed reply must stay hidden even after prior completion")
+	require.Len(t, interAfterDismiss.CompletedReplies, 1, "completed reply must be preserved after later dismiss")
+	assert.Equal(t, corrView.ID, interAfterDismiss.CompletedReplies[0].ID)
+
+	clearRec := doDelegateUserRequest(t, srv, http.MethodPost, "/api/v1/delegate/interactions/clear-played", alice, map[string]any{
+		"mode":           "snapshot",
+		"as_of_revision": interAfterDismiss.Revision,
+	})
+	require.Equal(t, http.StatusOK, clearRec.Code)
+	interAfterClearRec := doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/interactions", alice, nil)
+	require.Equal(t, http.StatusOK, interAfterClearRec.Code)
+	var interAfterClear hubdelegate.ListInteractionsResponse
+	require.NoError(t, json.Unmarshal(interAfterClearRec.Body.Bytes(), &interAfterClear))
+	assert.Empty(t, interAfterClear.CompletedReplies, "cleared played reply must be hidden from interactions")
 
 	// Admin in view_as_member mode without project membership sees empty interactions.
 	require.NoError(t, s.DeleteRoleBinding(ctx, aliceBinding))

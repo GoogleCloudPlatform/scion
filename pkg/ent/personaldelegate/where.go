@@ -65,6 +65,11 @@ func DisplayName(v string) predicate.PersonalDelegate {
 	return predicate.PersonalDelegate(sql.FieldEQ(FieldDisplayName, v))
 }
 
+// ReplyStateRevision applies equality check predicate on the "reply_state_revision" field. It's identical to ReplyStateRevisionEQ.
+func ReplyStateRevision(v int64) predicate.PersonalDelegate {
+	return predicate.PersonalDelegate(sql.FieldEQ(FieldReplyStateRevision, v))
+}
+
 // CreatedAt applies equality check predicate on the "created_at" field. It's identical to CreatedAtEQ.
 func CreatedAt(v time.Time) predicate.PersonalDelegate {
 	return predicate.PersonalDelegate(sql.FieldEQ(FieldCreatedAt, v))
@@ -218,6 +223,46 @@ func ConfigIsNil() predicate.PersonalDelegate {
 // ConfigNotNil applies the NotNil predicate on the "config" field.
 func ConfigNotNil() predicate.PersonalDelegate {
 	return predicate.PersonalDelegate(sql.FieldNotNull(FieldConfig))
+}
+
+// ReplyStateRevisionEQ applies the EQ predicate on the "reply_state_revision" field.
+func ReplyStateRevisionEQ(v int64) predicate.PersonalDelegate {
+	return predicate.PersonalDelegate(sql.FieldEQ(FieldReplyStateRevision, v))
+}
+
+// ReplyStateRevisionNEQ applies the NEQ predicate on the "reply_state_revision" field.
+func ReplyStateRevisionNEQ(v int64) predicate.PersonalDelegate {
+	return predicate.PersonalDelegate(sql.FieldNEQ(FieldReplyStateRevision, v))
+}
+
+// ReplyStateRevisionIn applies the In predicate on the "reply_state_revision" field.
+func ReplyStateRevisionIn(vs ...int64) predicate.PersonalDelegate {
+	return predicate.PersonalDelegate(sql.FieldIn(FieldReplyStateRevision, vs...))
+}
+
+// ReplyStateRevisionNotIn applies the NotIn predicate on the "reply_state_revision" field.
+func ReplyStateRevisionNotIn(vs ...int64) predicate.PersonalDelegate {
+	return predicate.PersonalDelegate(sql.FieldNotIn(FieldReplyStateRevision, vs...))
+}
+
+// ReplyStateRevisionGT applies the GT predicate on the "reply_state_revision" field.
+func ReplyStateRevisionGT(v int64) predicate.PersonalDelegate {
+	return predicate.PersonalDelegate(sql.FieldGT(FieldReplyStateRevision, v))
+}
+
+// ReplyStateRevisionGTE applies the GTE predicate on the "reply_state_revision" field.
+func ReplyStateRevisionGTE(v int64) predicate.PersonalDelegate {
+	return predicate.PersonalDelegate(sql.FieldGTE(FieldReplyStateRevision, v))
+}
+
+// ReplyStateRevisionLT applies the LT predicate on the "reply_state_revision" field.
+func ReplyStateRevisionLT(v int64) predicate.PersonalDelegate {
+	return predicate.PersonalDelegate(sql.FieldLT(FieldReplyStateRevision, v))
+}
+
+// ReplyStateRevisionLTE applies the LTE predicate on the "reply_state_revision" field.
+func ReplyStateRevisionLTE(v int64) predicate.PersonalDelegate {
+	return predicate.PersonalDelegate(sql.FieldLTE(FieldReplyStateRevision, v))
 }
 
 // CreatedAtEQ applies the EQ predicate on the "created_at" field.

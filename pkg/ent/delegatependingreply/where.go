@@ -120,6 +120,26 @@ func RecapOutcome(v string) predicate.DelegatePendingReply {
 	return predicate.DelegatePendingReply(sql.FieldEQ(FieldRecapOutcome, v))
 }
 
+// FirstCompletedAt applies equality check predicate on the "first_completed_at" field. It's identical to FirstCompletedAtEQ.
+func FirstCompletedAt(v time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldEQ(FieldFirstCompletedAt, v))
+}
+
+// VoiceHistoryClearedAt applies equality check predicate on the "voice_history_cleared_at" field. It's identical to VoiceHistoryClearedAtEQ.
+func VoiceHistoryClearedAt(v time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldEQ(FieldVoiceHistoryClearedAt, v))
+}
+
+// CreatedRevision applies equality check predicate on the "created_revision" field. It's identical to CreatedRevisionEQ.
+func CreatedRevision(v int64) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldEQ(FieldCreatedRevision, v))
+}
+
+// UpdatedRevision applies equality check predicate on the "updated_revision" field. It's identical to UpdatedRevisionEQ.
+func UpdatedRevision(v int64) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldEQ(FieldUpdatedRevision, v))
+}
+
 // DelegateIDEQ applies the EQ predicate on the "delegate_id" field.
 func DelegateIDEQ(v uuid.UUID) predicate.DelegatePendingReply {
 	return predicate.DelegatePendingReply(sql.FieldEQ(FieldDelegateID, v))
@@ -803,6 +823,186 @@ func RecapOutcomeEqualFold(v string) predicate.DelegatePendingReply {
 // RecapOutcomeContainsFold applies the ContainsFold predicate on the "recap_outcome" field.
 func RecapOutcomeContainsFold(v string) predicate.DelegatePendingReply {
 	return predicate.DelegatePendingReply(sql.FieldContainsFold(FieldRecapOutcome, v))
+}
+
+// FirstCompletedAtEQ applies the EQ predicate on the "first_completed_at" field.
+func FirstCompletedAtEQ(v time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldEQ(FieldFirstCompletedAt, v))
+}
+
+// FirstCompletedAtNEQ applies the NEQ predicate on the "first_completed_at" field.
+func FirstCompletedAtNEQ(v time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldNEQ(FieldFirstCompletedAt, v))
+}
+
+// FirstCompletedAtIn applies the In predicate on the "first_completed_at" field.
+func FirstCompletedAtIn(vs ...time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldIn(FieldFirstCompletedAt, vs...))
+}
+
+// FirstCompletedAtNotIn applies the NotIn predicate on the "first_completed_at" field.
+func FirstCompletedAtNotIn(vs ...time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldNotIn(FieldFirstCompletedAt, vs...))
+}
+
+// FirstCompletedAtGT applies the GT predicate on the "first_completed_at" field.
+func FirstCompletedAtGT(v time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldGT(FieldFirstCompletedAt, v))
+}
+
+// FirstCompletedAtGTE applies the GTE predicate on the "first_completed_at" field.
+func FirstCompletedAtGTE(v time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldGTE(FieldFirstCompletedAt, v))
+}
+
+// FirstCompletedAtLT applies the LT predicate on the "first_completed_at" field.
+func FirstCompletedAtLT(v time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldLT(FieldFirstCompletedAt, v))
+}
+
+// FirstCompletedAtLTE applies the LTE predicate on the "first_completed_at" field.
+func FirstCompletedAtLTE(v time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldLTE(FieldFirstCompletedAt, v))
+}
+
+// FirstCompletedAtIsNil applies the IsNil predicate on the "first_completed_at" field.
+func FirstCompletedAtIsNil() predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldIsNull(FieldFirstCompletedAt))
+}
+
+// FirstCompletedAtNotNil applies the NotNil predicate on the "first_completed_at" field.
+func FirstCompletedAtNotNil() predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldNotNull(FieldFirstCompletedAt))
+}
+
+// VoiceHistoryClearedAtEQ applies the EQ predicate on the "voice_history_cleared_at" field.
+func VoiceHistoryClearedAtEQ(v time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldEQ(FieldVoiceHistoryClearedAt, v))
+}
+
+// VoiceHistoryClearedAtNEQ applies the NEQ predicate on the "voice_history_cleared_at" field.
+func VoiceHistoryClearedAtNEQ(v time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldNEQ(FieldVoiceHistoryClearedAt, v))
+}
+
+// VoiceHistoryClearedAtIn applies the In predicate on the "voice_history_cleared_at" field.
+func VoiceHistoryClearedAtIn(vs ...time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldIn(FieldVoiceHistoryClearedAt, vs...))
+}
+
+// VoiceHistoryClearedAtNotIn applies the NotIn predicate on the "voice_history_cleared_at" field.
+func VoiceHistoryClearedAtNotIn(vs ...time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldNotIn(FieldVoiceHistoryClearedAt, vs...))
+}
+
+// VoiceHistoryClearedAtGT applies the GT predicate on the "voice_history_cleared_at" field.
+func VoiceHistoryClearedAtGT(v time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldGT(FieldVoiceHistoryClearedAt, v))
+}
+
+// VoiceHistoryClearedAtGTE applies the GTE predicate on the "voice_history_cleared_at" field.
+func VoiceHistoryClearedAtGTE(v time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldGTE(FieldVoiceHistoryClearedAt, v))
+}
+
+// VoiceHistoryClearedAtLT applies the LT predicate on the "voice_history_cleared_at" field.
+func VoiceHistoryClearedAtLT(v time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldLT(FieldVoiceHistoryClearedAt, v))
+}
+
+// VoiceHistoryClearedAtLTE applies the LTE predicate on the "voice_history_cleared_at" field.
+func VoiceHistoryClearedAtLTE(v time.Time) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldLTE(FieldVoiceHistoryClearedAt, v))
+}
+
+// VoiceHistoryClearedAtIsNil applies the IsNil predicate on the "voice_history_cleared_at" field.
+func VoiceHistoryClearedAtIsNil() predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldIsNull(FieldVoiceHistoryClearedAt))
+}
+
+// VoiceHistoryClearedAtNotNil applies the NotNil predicate on the "voice_history_cleared_at" field.
+func VoiceHistoryClearedAtNotNil() predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldNotNull(FieldVoiceHistoryClearedAt))
+}
+
+// CreatedRevisionEQ applies the EQ predicate on the "created_revision" field.
+func CreatedRevisionEQ(v int64) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldEQ(FieldCreatedRevision, v))
+}
+
+// CreatedRevisionNEQ applies the NEQ predicate on the "created_revision" field.
+func CreatedRevisionNEQ(v int64) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldNEQ(FieldCreatedRevision, v))
+}
+
+// CreatedRevisionIn applies the In predicate on the "created_revision" field.
+func CreatedRevisionIn(vs ...int64) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldIn(FieldCreatedRevision, vs...))
+}
+
+// CreatedRevisionNotIn applies the NotIn predicate on the "created_revision" field.
+func CreatedRevisionNotIn(vs ...int64) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldNotIn(FieldCreatedRevision, vs...))
+}
+
+// CreatedRevisionGT applies the GT predicate on the "created_revision" field.
+func CreatedRevisionGT(v int64) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldGT(FieldCreatedRevision, v))
+}
+
+// CreatedRevisionGTE applies the GTE predicate on the "created_revision" field.
+func CreatedRevisionGTE(v int64) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldGTE(FieldCreatedRevision, v))
+}
+
+// CreatedRevisionLT applies the LT predicate on the "created_revision" field.
+func CreatedRevisionLT(v int64) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldLT(FieldCreatedRevision, v))
+}
+
+// CreatedRevisionLTE applies the LTE predicate on the "created_revision" field.
+func CreatedRevisionLTE(v int64) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldLTE(FieldCreatedRevision, v))
+}
+
+// UpdatedRevisionEQ applies the EQ predicate on the "updated_revision" field.
+func UpdatedRevisionEQ(v int64) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldEQ(FieldUpdatedRevision, v))
+}
+
+// UpdatedRevisionNEQ applies the NEQ predicate on the "updated_revision" field.
+func UpdatedRevisionNEQ(v int64) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldNEQ(FieldUpdatedRevision, v))
+}
+
+// UpdatedRevisionIn applies the In predicate on the "updated_revision" field.
+func UpdatedRevisionIn(vs ...int64) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldIn(FieldUpdatedRevision, vs...))
+}
+
+// UpdatedRevisionNotIn applies the NotIn predicate on the "updated_revision" field.
+func UpdatedRevisionNotIn(vs ...int64) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldNotIn(FieldUpdatedRevision, vs...))
+}
+
+// UpdatedRevisionGT applies the GT predicate on the "updated_revision" field.
+func UpdatedRevisionGT(v int64) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldGT(FieldUpdatedRevision, v))
+}
+
+// UpdatedRevisionGTE applies the GTE predicate on the "updated_revision" field.
+func UpdatedRevisionGTE(v int64) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldGTE(FieldUpdatedRevision, v))
+}
+
+// UpdatedRevisionLT applies the LT predicate on the "updated_revision" field.
+func UpdatedRevisionLT(v int64) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldLT(FieldUpdatedRevision, v))
+}
+
+// UpdatedRevisionLTE applies the LTE predicate on the "updated_revision" field.
+func UpdatedRevisionLTE(v int64) predicate.DelegatePendingReply {
+	return predicate.DelegatePendingReply(sql.FieldLTE(FieldUpdatedRevision, v))
 }
 
 // And groups predicates with the AND operator between them.

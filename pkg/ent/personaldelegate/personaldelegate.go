@@ -23,6 +23,8 @@ const (
 	FieldDisplayName = "display_name"
 	// FieldConfig holds the string denoting the config field in the database.
 	FieldConfig = "config"
+	// FieldReplyStateRevision holds the string denoting the reply_state_revision field in the database.
+	FieldReplyStateRevision = "reply_state_revision"
 	// FieldCreatedAt holds the string denoting the created_at field in the database.
 	FieldCreatedAt = "created_at"
 	// FieldUpdatedAt holds the string denoting the updated_at field in the database.
@@ -38,6 +40,7 @@ var Columns = []string{
 	FieldKind,
 	FieldDisplayName,
 	FieldConfig,
+	FieldReplyStateRevision,
 	FieldCreatedAt,
 	FieldUpdatedAt,
 }
@@ -55,6 +58,8 @@ func ValidColumn(column string) bool {
 var (
 	// DefaultDisplayName holds the default value on creation for the "display_name" field.
 	DefaultDisplayName string
+	// DefaultReplyStateRevision holds the default value on creation for the "reply_state_revision" field.
+	DefaultReplyStateRevision int64
 	// DefaultCreatedAt holds the default value on creation for the "created_at" field.
 	DefaultCreatedAt func() time.Time
 	// DefaultUpdatedAt holds the default value on creation for the "updated_at" field.
@@ -111,6 +116,11 @@ func ByKind(opts ...sql.OrderTermOption) OrderOption {
 // ByDisplayName orders the results by the display_name field.
 func ByDisplayName(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldDisplayName, opts...).ToFunc()
+}
+
+// ByReplyStateRevision orders the results by the reply_state_revision field.
+func ByReplyStateRevision(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldReplyStateRevision, opts...).ToFunc()
 }
 
 // ByCreatedAt orders the results by the created_at field.

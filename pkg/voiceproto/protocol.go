@@ -84,6 +84,7 @@ const (
 	TypeDraftAction    MessageType = "draft.action"
 	TypeActivityUpdate MessageType = "activity.update"
 	TypeSessionCancel  MessageType = "session.cancel"
+	TypeSessionSilence MessageType = "session.silence"
 
 	// Bidirectional control messages.
 	TypeSessionClose MessageType = "session.close"
@@ -94,6 +95,7 @@ const (
 	TypeToolResult        MessageType = "tool.result"
 	TypeReplyCard         MessageType = "reply.card"
 	TypeDraftUpdate       MessageType = "draft.update"
+	TypeReplyStateChanged MessageType = "reply.state_changed"
 	TypePlaybackStart     MessageType = "playback.start"
 	TypePlaybackEnd       MessageType = "playback.end"
 	TypePlaybackLease     MessageType = "playback.lease"
@@ -402,6 +404,7 @@ const (
 	ErrCodeExperimentDisabled ErrorCode = "experiment_disabled"
 	ErrCodeStorageUnavailable ErrorCode = "storage_unavailable"
 	ErrCodePlaybackLeaseLost  ErrorCode = "playback_lease_lost"
+	ErrCodeAckFailed          ErrorCode = "ack_failed"
 )
 
 // ErrorStage classifies the allowlisted processing stage where a post-ready
@@ -1424,8 +1427,10 @@ type ReplyCardMessage struct {
 	ActiveRendition RenditionKind `json:"active_rendition,omitempty"`
 	// ReplayOffered and PriorAttempt are additive continuity fields populated
 	// only when the "continuity" capability is negotiated on SubprotocolV1Ext.
-	ReplayOffered bool `json:"replay_offered,omitempty"`
-	PriorAttempt  bool `json:"prior_attempt,omitempty"`
+	ReplayOffered   bool  `json:"replay_offered,omitempty"`
+	PriorAttempt    bool  `json:"prior_attempt,omitempty"`
+	Revision        int64 `json:"revision,omitempty"`
+	CreatedRevision int64 `json:"created_revision,omitempty"`
 }
 
 func (m ReplyCardMessage) MessageType() MessageType { return TypeReplyCard }
@@ -2039,6 +2044,103 @@ func (m MemoryInvalidatedMessage) Validate() error {
 	case MemoryInvalidatedUpdated, MemoryInvalidatedForgotten, MemoryInvalidatedPaused, MemoryInvalidatedCleared, MemoryInvalidatedAccessChanged:
 	default:
 		return fmt.Errorf("invalid memory invalidated reason %q", m.Reason)
+	}
+	return nil
+}
+
+// SilenceScope selects whether session.silence stops only active audio or also
+// suppresses queued pending auto-play while a bulk dismissal is in flight.
+type SilenceScope string
+
+const (
+	SilenceScopeAudioOnly  SilenceScope = "audio_only"
+	SilenceScopeAllPending SilenceScope = "all_pending"
+)
+
+// SessionSilenceMessage requests immediate server-side silence of active
+// playback, cues, synthesis, and (when scope is all_pending) pending queue
+// auto-advancement.
+type SessionSilenceMessage struct {
+	V     int          `json:"v"`
+	Type  MessageType  `json:"type"`
+	Epoch uint64       `json:"epoch"`
+	Scope SilenceScope `json:"scope"`
+}
+
+func (m SessionSilenceMessage) MessageType() MessageType { return TypeSessionSilence }
+func (m SessionSilenceMessage) Version() int             { return m.V }
+
+func (m SessionSilenceMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeSessionSilence); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	switch m.Scope {
+	case SilenceScopeAudioOnly, SilenceScopeAllPending:
+		return nil
+	default:
+		return fmt.Errorf("invalid silence scope %q", m.Scope)
+	}
+}
+
+// ReplyStateChangedKind classifies a durable reply state transition fanned out
+// to connected Voice Mode sessions.
+const (
+	ReplyStateChangedDismissed     = "dismissed"
+	ReplyStateChangedBulkDismissed = "bulk_dismissed"
+	ReplyStateChangedCompleted     = "completed"
+	ReplyStateChangedPlayedCleared = "played_cleared"
+)
+
+// ReplyStateChangedMessage notifies connected clients of a durable reply state
+// transition (dismissal, bulk dismissal, first completion, or Clear played).
+type ReplyStateChangedMessage struct {
+	V                       int         `json:"v"`
+	Type                    MessageType `json:"type"`
+	Epoch                   uint64      `json:"epoch"`
+	Revision                int64       `json:"revision"`
+	Kind                    string      `json:"kind"`
+	DismissedMessageIDs     []string    `json:"dismissed_message_ids,omitempty"`
+	CompletedMessageIDs     []string    `json:"completed_message_ids,omitempty"`
+	ClearedPlayedMessageIDs []string    `json:"cleared_played_message_ids,omitempty"`
+}
+
+func (m ReplyStateChangedMessage) MessageType() MessageType { return TypeReplyStateChanged }
+func (m ReplyStateChangedMessage) Version() int             { return m.V }
+
+func (m ReplyStateChangedMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeReplyStateChanged); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	if m.Revision < 0 {
+		return errors.New("revision must be >= 0")
+	}
+	switch m.Kind {
+	case ReplyStateChangedDismissed, ReplyStateChangedBulkDismissed, ReplyStateChangedCompleted, ReplyStateChangedPlayedCleared:
+	default:
+		return fmt.Errorf("invalid reply state change kind %q", m.Kind)
+	}
+	for _, list := range []struct {
+		name string
+		ids  []string
+	}{
+		{"dismissed_message_ids", m.DismissedMessageIDs},
+		{"completed_message_ids", m.CompletedMessageIDs},
+		{"cleared_played_message_ids", m.ClearedPlayedMessageIDs},
+	} {
+		if len(list.ids) > MaxCursorIDs {
+			return fmt.Errorf("%s length %d exceeds max %d", list.name, len(list.ids), MaxCursorIDs)
+		}
+		for i, id := range list.ids {
+			if id == "" || len(id) > MaxIdentifierLen {
+				return fmt.Errorf("%s[%d] must be non-empty and <= %d bytes", list.name, i, MaxIdentifierLen)
+			}
+		}
 	}
 	return nil
 }

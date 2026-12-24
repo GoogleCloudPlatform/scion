@@ -66,6 +66,17 @@ type ReplyWake struct {
 	SenderAgentSlug string
 }
 
+// ReplyStateChanged is the content-free fan-out signal delivered on the owning
+// user's delegate reply_state subject after durable reply mutations.
+type ReplyStateChanged struct {
+	DelegateID              string
+	Revision                int64
+	Kind                    string
+	DismissedMessageIDs     []string
+	CompletedMessageIDs     []string
+	ClearedPlayedMessageIDs []string
+}
+
 // ResolvedReply binds a live-authorized pending delegate reply to its
 // voiceproto.IncomingReply presentation payload.
 type ResolvedReply struct {
@@ -207,6 +218,7 @@ type Deps interface {
 	DispatchDelegate(ctx context.Context, snap AuthSnapshot, req voiceproto.DispatchRequest) (voiceproto.DispatchReceipt, error)
 	ReconcileDelegate(ctx context.Context, snap AuthSnapshot, requestID string) (voiceproto.DispatchReceipt, error)
 	SubscribeReplyWakes(ownerUserID string) (<-chan ReplyWake, func())
+	SubscribeReplyStateChanges(ownerUserID string) (<-chan ReplyStateChanged, func())
 	ListPendingReplies(ctx context.Context, snap AuthSnapshot) ([]ResolvedReply, error)
 	ResolvePendingReply(ctx context.Context, snap AuthSnapshot, replyID string) (*ResolvedReply, bool, error)
 	CheckReplyAccess(ctx context.Context, snap AuthSnapshot, senderAgentID string) bool

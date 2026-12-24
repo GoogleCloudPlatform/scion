@@ -6602,33 +6602,116 @@ const (
 // PersonalDelegate represents a user-owned, containerless personal delegate
 // principal (one stable record per owning user).
 type PersonalDelegate struct {
-	ID          string            `json:"id"`
-	OwnerUserID string            `json:"ownerUserId"`
-	Kind        string            `json:"kind"`
-	DisplayName string            `json:"displayName"`
-	Config      map[string]string `json:"config,omitempty"`
-	CreatedAt   time.Time         `json:"createdAt"`
-	UpdatedAt   time.Time         `json:"updatedAt"`
+	ID                 string            `json:"id"`
+	OwnerUserID        string            `json:"ownerUserId"`
+	Kind               string            `json:"kind"`
+	DisplayName        string            `json:"displayName"`
+	Config             map[string]string `json:"config,omitempty"`
+	ReplyStateRevision int64             `json:"replyStateRevision"`
+	CreatedAt          time.Time         `json:"createdAt"`
+	UpdatedAt          time.Time         `json:"updatedAt"`
 }
 
 // DelegatePendingReply represents an agent reply durably persisted for
 // containerless delivery to a user's personal delegate.
 type DelegatePendingReply struct {
-	ID              string     `json:"id"`
-	DelegateID      string     `json:"delegateId"`
-	OwnerUserID     string     `json:"ownerUserId"`
-	ConversationID  string     `json:"conversationId"`
-	MessageID       string     `json:"messageId"`
-	SenderAgentID   string     `json:"senderAgentId"`
-	SenderAgentSlug string     `json:"senderAgentSlug"`
-	ProjectID       string     `json:"projectId,omitempty"`
-	State           string     `json:"state"`
-	AckReason       string     `json:"ackReason,omitempty"`
-	CreatedAt       time.Time  `json:"createdAt"`
-	PresentedAt     *time.Time `json:"presentedAt,omitempty"`
-	AcknowledgedAt  *time.Time `json:"acknowledgedAt,omitempty"`
-	RecappedAt      *time.Time `json:"recappedAt,omitempty"`
-	RecapOutcome    string     `json:"recapOutcome,omitempty"`
+	ID                    string     `json:"id"`
+	DelegateID            string     `json:"delegateId"`
+	OwnerUserID           string     `json:"ownerUserId"`
+	ConversationID        string     `json:"conversationId"`
+	MessageID             string     `json:"messageId"`
+	SenderAgentID         string     `json:"senderAgentId"`
+	SenderAgentSlug       string     `json:"senderAgentSlug"`
+	ProjectID             string     `json:"projectId,omitempty"`
+	State                 string     `json:"state"`
+	AckReason             string     `json:"ackReason,omitempty"`
+	CreatedAt             time.Time  `json:"createdAt"`
+	PresentedAt           *time.Time `json:"presentedAt,omitempty"`
+	AcknowledgedAt        *time.Time `json:"acknowledgedAt,omitempty"`
+	RecappedAt            *time.Time `json:"recappedAt,omitempty"`
+	RecapOutcome          string     `json:"recapOutcome,omitempty"`
+	FirstCompletedAt      *time.Time `json:"firstCompletedAt,omitempty"`
+	VoiceHistoryClearedAt *time.Time `json:"voiceHistoryClearedAt,omitempty"`
+	CreatedRevision       int64      `json:"createdRevision"`
+	UpdatedRevision       int64      `json:"updatedRevision"`
+}
+
+// EffectiveFirstCompletedAt returns the write-once first completed playback
+// timestamp, falling back to legacy completed rows whose first_completed_at
+// column predated the additive migration.
+func (r DelegatePendingReply) EffectiveFirstCompletedAt() *time.Time {
+	if r.FirstCompletedAt != nil {
+		return r.FirstCompletedAt
+	}
+	if r.State == DelegateReplyStateAcknowledged && r.AckReason == DelegateReplyAckReasonCompleted {
+		if r.AcknowledgedAt != nil {
+			return r.AcknowledgedAt
+		}
+		t := r.CreatedAt
+		return &t
+	}
+	return nil
+}
+
+// DelegateReplyAckOutcome classifies the durable outcome of an ack mutation.
+type DelegateReplyAckOutcome string
+
+const (
+	DelegateReplyAckOutcomeCompleted        DelegateReplyAckOutcome = "completed"
+	DelegateReplyAckOutcomeDismissed        DelegateReplyAckOutcome = "dismissed"
+	DelegateReplyAckOutcomeAcknowledged     DelegateReplyAckOutcome = "acknowledged"
+	DelegateReplyAckOutcomeAlreadyCompleted DelegateReplyAckOutcome = "already_completed"
+	DelegateReplyAckOutcomeAlreadyDismissed DelegateReplyAckOutcome = "already_dismissed"
+)
+
+// DelegateReplyAckResult captures the post-mutation state of a single reply ack.
+type DelegateReplyAckResult struct {
+	ReplyID          string
+	MessageID        string
+	State            string
+	Outcome          DelegateReplyAckOutcome
+	FirstCompletedAt *time.Time
+	Revision         int64
+	Mutated          bool
+}
+
+// BulkDismissDelegateRepliesInput scopes a snapshot or explicit-ID bulk dismiss.
+type BulkDismissDelegateRepliesInput struct {
+	OwnerUserID      string
+	DelegateID       string
+	AllowedReplyIDs  []string
+	AsOfRevision     int64
+	KnownReplyIDs    []string
+	ExplicitReplyIDs []string
+	At               time.Time
+}
+
+// BulkDismissDelegateRepliesResult reports the durable outcome of a bulk dismiss.
+type BulkDismissDelegateRepliesResult struct {
+	Revision                   int64
+	DismissedIDs               []string
+	DismissedMessageIDs        []string
+	AlreadyCompletedIDs        []string
+	AlreadyCompletedMessageIDs []string
+	AlreadyDismissedIDs        []string
+}
+
+// ClearPlayedDelegateRepliesInput scopes a snapshot or explicit-ID clear-played mutation.
+type ClearPlayedDelegateRepliesInput struct {
+	OwnerUserID      string
+	DelegateID       string
+	AllowedReplyIDs  []string
+	AsOfRevision     int64
+	KnownReplyIDs    []string
+	ExplicitReplyIDs []string
+	At               time.Time
+}
+
+// ClearPlayedDelegateRepliesResult reports the durable outcome of clearing played history.
+type ClearPlayedDelegateRepliesResult struct {
+	Revision          int64
+	ClearedIDs        []string
+	ClearedMessageIDs []string
 }
 
 // PersonalDelegateStore persists user-owned personal delegates and their
@@ -6687,10 +6770,24 @@ type PersonalDelegateStore interface {
 
 	// AckDelegateReply transitions a pending or presented reply to acknowledged
 	// and records acknowledged_at and optional ack_reason ("completed" or
-	// "dismissed"). Dismissal always wins even when the reply was already
-	// acknowledged as completed; completed never overwrites dismissed; revoked
+	// "dismissed"). First completion (first_completed_at / completed) is never
+	// overwritten by dismissal; completed never overwrites dismissed; revoked
 	// rows are never overwritten and return ErrNotFound.
 	AckDelegateReply(ctx context.Context, replyID string, at time.Time, reason string) error
+
+	// AckDelegateReplyWithResult performs the same transition as AckDelegateReply
+	// and returns the resulting outcome, first_completed_at, and delegate revision.
+	AckDelegateReplyWithResult(ctx context.Context, replyID string, at time.Time, reason string) (*DelegateReplyAckResult, error)
+
+	// BulkDismissDelegateReplies dismisses authorized pending/presented replies
+	// within a snapshot (created_revision <= as_of_revision OR id IN known_reply_ids)
+	// or explicit retry set without touching already-completed rows or later arrivals.
+	BulkDismissDelegateReplies(ctx context.Context, in BulkDismissDelegateRepliesInput) (*BulkDismissDelegateRepliesResult, error)
+
+	// ClearPlayedDelegateReplies hides already-completed replies from Voice
+	// history by setting voice_history_cleared_at without modifying messages,
+	// first_completed_at, state, ack_reason, or pending/presented rows.
+	ClearPlayedDelegateReplies(ctx context.Context, in ClearPlayedDelegateRepliesInput) (*ClearPlayedDelegateRepliesResult, error)
 
 	// MarkDelegateRepliesRecapped records recapped_at and recap_outcome
 	// ("completed" or "stopped") for active (pending or presented) rows whose

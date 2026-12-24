@@ -40,19 +40,21 @@ func newTestUser(id, role string) principal.Identity {
 }
 
 type testDelegateDeps struct {
-	st             store.Store
-	experimentOn   bool
-	allowSend      bool
-	authzFn        func(ctx context.Context, caller principal.Identity, target *store.Agent) (bool, string)
-	projectScopeFn func(ctx context.Context, caller principal.Identity) (ProjectListScope, error)
-	dispatchFn     func(ctx context.Context, storeMsg *store.Message, target *store.Agent, msg *messages.StructuredMessage) error
-	dispatchCount  atomic.Int32
-	auditCount     atomic.Int32
+	st                 store.Store
+	experimentOn       bool
+	allowSend          bool
+	authzFn            func(ctx context.Context, caller principal.Identity, target *store.Agent) (bool, string)
+	projectScopeFn     func(ctx context.Context, caller principal.Identity) (ProjectListScope, error)
+	dispatchFn         func(ctx context.Context, storeMsg *store.Message, target *store.Agent, msg *messages.StructuredMessage) error
+	dispatchCount      atomic.Int32
+	auditCount         atomic.Int32
+	caller             principal.Identity
+	stateChangedEvents []ReplyStateChangedEvent
 }
 
 func (d *testDelegateDeps) Store() store.Store                                  { return d.st }
 func (d *testDelegateDeps) ExperimentEnabled(_ string) bool                     { return d.experimentOn }
-func (d *testDelegateDeps) CallerIdentity(_ context.Context) principal.Identity { return nil }
+func (d *testDelegateDeps) CallerIdentity(_ context.Context) principal.Identity { return d.caller }
 func (d *testDelegateDeps) RequireSessionCredential(_ http.ResponseWriter, _ context.Context) bool {
 	return true
 }
@@ -84,6 +86,9 @@ func (d *testDelegateDeps) RecordAudit(_ context.Context, _, _, _, _, _ string, 
 	d.auditCount.Add(1)
 }
 func (d *testDelegateDeps) PublishReplyWake(_ string, _ ReplyWakeEvent) {}
+func (d *testDelegateDeps) PublishReplyStateChanged(_ string, evt ReplyStateChangedEvent) {
+	d.stateChangedEvents = append(d.stateChangedEvents, evt)
+}
 
 func newTestDelegateStore(t *testing.T) store.Store {
 	t.Helper()

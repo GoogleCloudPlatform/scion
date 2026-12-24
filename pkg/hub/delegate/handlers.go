@@ -105,14 +105,18 @@ type PendingReplyView struct {
 	PresentedAt      *time.Time              `json:"presentedAt,omitempty"`
 	RecappedAt       *time.Time              `json:"recappedAt,omitempty"`
 	RecapOutcome     string                  `json:"recapOutcome,omitempty"`
+	CreatedRevision  int64                   `json:"created_revision"`
+	UpdatedRevision  int64                   `json:"updated_revision"`
 	ReplyToMessageID string                  `json:"replyToMessageId,omitempty"`
 	Parent           *PendingReplyParentView `json:"parent,omitempty"`
 }
 
 // ListRepliesResponse is returned by GET /api/v1/delegate/replies.
 type ListRepliesResponse struct {
-	DelegateID string             `json:"delegateId,omitempty"`
-	Replies    []PendingReplyView `json:"replies"`
+	DelegateID        string             `json:"delegateId,omitempty"`
+	Revision          int64              `json:"revision"`
+	TotalPendingCount int                `json:"total_pending_count"`
+	Replies           []PendingReplyView `json:"replies"`
 }
 
 // CompletedReplyView is one authorized completed reply returned by
@@ -131,6 +135,8 @@ type CompletedReplyView struct {
 	AckReason        string                  `json:"ackReason"`
 	CreatedAt        time.Time               `json:"createdAt"`
 	AcknowledgedAt   *time.Time              `json:"acknowledgedAt,omitempty"`
+	FirstCompletedAt *time.Time              `json:"first_completed_at,omitempty"`
+	UpdatedRevision  int64                   `json:"updated_revision"`
 	ReplyToMessageID string                  `json:"replyToMessageId,omitempty"`
 	Parent           *PendingReplyParentView `json:"parent,omitempty"`
 }
@@ -139,6 +145,7 @@ type CompletedReplyView struct {
 // Dispatches carry minimal metadata only (outbound message bodies are omitted).
 type ListInteractionsResponse struct {
 	DelegateID       string                   `json:"delegateId,omitempty"`
+	Revision         int64                    `json:"revision"`
 	Dispatches       []PendingReplyParentView `json:"dispatches"`
 	CompletedReplies []CompletedReplyView     `json:"completedReplies"`
 }
@@ -151,8 +158,57 @@ type AckReplyRequest struct {
 
 // AckReplyResponse is returned by POST /api/v1/delegate/replies/{id}/ack.
 type AckReplyResponse struct {
-	ID    string `json:"id"`
-	State string `json:"state"`
+	ID               string     `json:"id"`
+	MessageID        string     `json:"message_id,omitempty"`
+	State            string     `json:"state"`
+	Outcome          string     `json:"outcome,omitempty"`
+	FirstCompletedAt *time.Time `json:"first_completed_at,omitempty"`
+	Revision         int64      `json:"revision"`
+}
+
+const (
+	replyBatchModeSnapshot    = "snapshot"
+	replyBatchModeExplicitIDs = "explicit_ids"
+	maxReplyBatchIDs          = 200
+)
+
+// BulkDismissRepliesRequest is the payload for POST /api/v1/delegate/replies/bulk-dismiss.
+type BulkDismissRepliesRequest struct {
+	ActionID      string   `json:"action_id,omitempty"`
+	Mode          string   `json:"mode,omitempty"`
+	AsOfRevision  int64    `json:"as_of_revision"`
+	KnownReplyIDs []string `json:"known_reply_ids,omitempty"`
+	ReplyIDs      []string `json:"reply_ids,omitempty"`
+}
+
+// BulkDismissRepliesResponse is returned by POST /api/v1/delegate/replies/bulk-dismiss.
+type BulkDismissRepliesResponse struct {
+	ActionID                   string   `json:"action_id,omitempty"`
+	Revision                   int64    `json:"revision"`
+	DismissedIDs               []string `json:"dismissed_ids"`
+	DismissedMessageIDs        []string `json:"dismissed_message_ids"`
+	AlreadyCompletedIDs        []string `json:"already_completed_ids"`
+	AlreadyCompletedMessageIDs []string `json:"already_completed_message_ids"`
+	AlreadyDismissedIDs        []string `json:"already_dismissed_ids"`
+	UnconfirmedIDs             []string `json:"unconfirmed_ids"`
+}
+
+// ClearPlayedRepliesRequest is the payload for POST /api/v1/delegate/interactions/clear-played.
+type ClearPlayedRepliesRequest struct {
+	ActionID      string   `json:"action_id,omitempty"`
+	Mode          string   `json:"mode,omitempty"`
+	AsOfRevision  int64    `json:"as_of_revision"`
+	KnownReplyIDs []string `json:"known_reply_ids,omitempty"`
+	ReplyIDs      []string `json:"reply_ids,omitempty"`
+}
+
+// ClearPlayedRepliesResponse is returned by POST /api/v1/delegate/interactions/clear-played.
+type ClearPlayedRepliesResponse struct {
+	ActionID          string   `json:"action_id,omitempty"`
+	Revision          int64    `json:"revision"`
+	ClearedIDs        []string `json:"cleared_ids"`
+	ClearedMessageIDs []string `json:"cleared_message_ids"`
+	UnconfirmedIDs    []string `json:"unconfirmed_ids"`
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -430,6 +486,8 @@ func (h *Handlers) HandleListReplies(w http.ResponseWriter, r *http.Request) {
 			PresentedAt:     rep.PresentedAt,
 			RecappedAt:      rep.RecappedAt,
 			RecapOutcome:    rep.RecapOutcome,
+			CreatedRevision: rep.CreatedRevision,
+			UpdatedRevision: rep.UpdatedRevision,
 		}
 		if parentView, ok := h.ResolveAuthorizedParent(ctx, del, senderAgent, rep, msg, lookupProjectSlug); ok {
 			view.ReplyToMessageID = parentView.MessageID
@@ -439,8 +497,10 @@ func (h *Handlers) HandleListReplies(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, ListRepliesResponse{
-		DelegateID: del.ID,
-		Replies:    views,
+		DelegateID:        del.ID,
+		Revision:          del.ReplyStateRevision,
+		TotalPendingCount: len(views),
+		Replies:           views,
 	})
 }
 
@@ -616,7 +676,8 @@ func (h *Handlers) HandleListInteractions(w http.ResponseWriter, r *http.Request
 		if rep.OwnerUserID != user.ID || rep.DelegateID != del.ID {
 			continue
 		}
-		if rep.State != store.DelegateReplyStateAcknowledged || rep.AckReason != store.DelegateReplyAckReasonCompleted {
+		firstCompletedAt := rep.EffectiveFirstCompletedAt()
+		if firstCompletedAt == nil {
 			continue
 		}
 		senderAgent, allowed := lookupAuthorizedAgent(rep.SenderAgentID)
@@ -635,20 +696,26 @@ func (h *Handlers) HandleListInteractions(w http.ResponseWriter, r *http.Request
 		if senderSlug == "" {
 			senderSlug = senderAgent.Slug
 		}
+		ackReason := rep.AckReason
+		if ackReason == "" {
+			ackReason = store.DelegateReplyAckReasonCompleted
+		}
 		view := CompletedReplyView{
-			ID:              rep.ID,
-			DelegateID:      rep.DelegateID,
-			ConversationID:  rep.ConversationID,
-			MessageID:       rep.MessageID,
-			SenderAgentID:   rep.SenderAgentID,
-			SenderAgentSlug: senderSlug,
-			ProjectID:       projectID,
-			ProjectSlug:     lookupProjectSlug(projectID),
-			Body:            msg.Msg,
-			State:           rep.State,
-			AckReason:       rep.AckReason,
-			CreatedAt:       rep.CreatedAt,
-			AcknowledgedAt:  rep.AcknowledgedAt,
+			ID:               rep.ID,
+			DelegateID:       rep.DelegateID,
+			ConversationID:   rep.ConversationID,
+			MessageID:        rep.MessageID,
+			SenderAgentID:    rep.SenderAgentID,
+			SenderAgentSlug:  senderSlug,
+			ProjectID:        projectID,
+			ProjectSlug:      lookupProjectSlug(projectID),
+			Body:             msg.Msg,
+			State:            rep.State,
+			AckReason:        ackReason,
+			CreatedAt:        rep.CreatedAt,
+			AcknowledgedAt:   rep.AcknowledgedAt,
+			FirstCompletedAt: firstCompletedAt,
+			UpdatedRevision:  rep.UpdatedRevision,
 		}
 		if parentView, parentOK := h.ResolveAuthorizedParent(ctx, del, senderAgent, rep, msg, lookupProjectSlug); parentOK {
 			view.ReplyToMessageID = parentView.MessageID
@@ -657,8 +724,57 @@ func (h *Handlers) HandleListInteractions(w http.ResponseWriter, r *http.Request
 		completedReplies = append(completedReplies, view)
 	}
 
+	// 3. Exclude empty outbound dispatch wrappers whose replies were all
+	//    cleared from Voice history while preserving unanswered dispatches and
+	//    dispatches with any remaining pending or uncleared completed reply.
+	if len(dispatches) > 0 {
+		dispatchIDSet := make(map[string]struct{}, len(dispatches))
+		for _, d := range dispatches {
+			dispatchIDSet[d.MessageID] = struct{}{}
+		}
+		if allReplies, rErr := st.ListDelegateRepliesForRecall(ctx, del.ID, "", cutoff, delegateHistoryReplyScanLimit); rErr == nil {
+			hasClearedParent := make(map[string]bool)
+			hasVisibleParent := make(map[string]bool)
+			for _, rep := range allReplies {
+				if rep.OwnerUserID != user.ID || rep.DelegateID != del.ID {
+					continue
+				}
+				isCleared := rep.VoiceHistoryClearedAt != nil
+				isVisible := !isCleared && (rep.State == store.DelegateReplyStatePending ||
+					rep.State == store.DelegateReplyStatePresented ||
+					rep.EffectiveFirstCompletedAt() != nil)
+				if !isCleared && !isVisible {
+					continue
+				}
+				msg, mErr := st.GetMessage(ctx, rep.MessageID)
+				if mErr != nil || msg == nil || msg.ReplyToMessageID == "" {
+					continue
+				}
+				if _, ok := dispatchIDSet[msg.ReplyToMessageID]; !ok {
+					continue
+				}
+				if isCleared {
+					hasClearedParent[msg.ReplyToMessageID] = true
+				} else if isVisible {
+					hasVisibleParent[msg.ReplyToMessageID] = true
+				}
+			}
+			if len(hasClearedParent) > 0 {
+				filtered := make([]PendingReplyParentView, 0, len(dispatches))
+				for _, d := range dispatches {
+					if hasClearedParent[d.MessageID] && !hasVisibleParent[d.MessageID] {
+						continue
+					}
+					filtered = append(filtered, d)
+				}
+				dispatches = filtered
+			}
+		}
+	}
+
 	writeJSON(w, http.StatusOK, ListInteractionsResponse{
 		DelegateID:       del.ID,
+		Revision:         del.ReplyStateRevision,
 		Dispatches:       dispatches,
 		CompletedReplies: completedReplies,
 	})
@@ -750,23 +866,448 @@ func (h *Handlers) HandleReplySubroute(w http.ResponseWriter, r *http.Request) {
 			"state":      store.DelegateReplyStatePresented,
 			"message_id": rep.MessageID,
 		})
-		writeJSON(w, http.StatusOK, AckReplyResponse{ID: rep.ID, State: store.DelegateReplyStatePresented})
+		writeJSON(w, http.StatusOK, AckReplyResponse{
+			ID:        rep.ID,
+			MessageID: rep.MessageID,
+			State:     store.DelegateReplyStatePresented,
+			Revision:  del.ReplyStateRevision,
+		})
 		return
 	}
 
-	if err := st.AckDelegateReply(ctx, rep.ID, now, req.Reason); err != nil {
+	ackRes, err := st.AckDelegateReplyWithResult(ctx, rep.ID, now, req.Reason)
+	if err != nil {
 		apierr.NotFound(w, "DelegateReply")
 		return
 	}
 	auditDetails := map[string]any{
-		"state":      store.DelegateReplyStateAcknowledged,
-		"message_id": rep.MessageID,
+		"state":      ackRes.State,
+		"message_id": ackRes.MessageID,
+		"outcome":    string(ackRes.Outcome),
+		"revision":   ackRes.Revision,
 	}
 	if req.Reason != "" {
 		auditDetails["reason"] = req.Reason
 	}
 	h.deps.RecordAudit(ctx, user.ID, del.ID, "delegate.replies.ack", "delegate_pending_reply", rep.ID, auditDetails)
-	writeJSON(w, http.StatusOK, AckReplyResponse{ID: rep.ID, State: store.DelegateReplyStateAcknowledged})
+	if ackRes.Mutated {
+		switch ackRes.Outcome {
+		case store.DelegateReplyAckOutcomeDismissed:
+			h.deps.PublishReplyStateChanged(user.ID, ReplyStateChangedEvent{
+				DelegateID:          del.ID,
+				Revision:            ackRes.Revision,
+				Kind:                ReplyStateChangeDismissed,
+				DismissedMessageIDs: []string{ackRes.MessageID},
+			})
+		case store.DelegateReplyAckOutcomeCompleted:
+			h.deps.PublishReplyStateChanged(user.ID, ReplyStateChangedEvent{
+				DelegateID:          del.ID,
+				Revision:            ackRes.Revision,
+				Kind:                ReplyStateChangeCompleted,
+				CompletedMessageIDs: []string{ackRes.MessageID},
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, AckReplyResponse{
+		ID:               ackRes.ReplyID,
+		MessageID:        ackRes.MessageID,
+		State:            ackRes.State,
+		Outcome:          string(ackRes.Outcome),
+		FirstCompletedAt: ackRes.FirstCompletedAt,
+		Revision:         ackRes.Revision,
+	})
+}
+
+func validateReplyUUIDList(field string, ids []string) (string, bool) {
+	if len(ids) > maxReplyBatchIDs {
+		return field + " exceeds maximum length", false
+	}
+	for i, id := range ids {
+		trimmed := strings.TrimSpace(id)
+		if _, err := uuid.Parse(trimmed); err != nil {
+			return field + " must contain valid UUIDs", false
+		}
+		ids[i] = trimmed
+	}
+	return "", true
+}
+
+func (h *Handlers) filterAuthorizedReplyIDs(ctx context.Context, callerIdent principal.Identity, userID, delegateID string, rows []store.DelegatePendingReply) []string {
+	st := h.deps.Store()
+	allowed := make([]string, 0, len(rows))
+	seen := make(map[string]struct{}, len(rows))
+	agentAuth := make(map[string]bool)
+	for _, rep := range rows {
+		if rep.OwnerUserID != userID || rep.DelegateID != delegateID {
+			continue
+		}
+		if _, dup := seen[rep.ID]; dup {
+			continue
+		}
+		seen[rep.ID] = struct{}{}
+		ok, cached := agentAuth[rep.SenderAgentID]
+		if !cached {
+			ag, agErr := st.GetAgent(ctx, rep.SenderAgentID)
+			if agErr == nil && ag != nil && ag.DeletedAt.IsZero() {
+				ok, _ = h.deps.AuthorizeCallerToAgent(ctx, callerIdent, ag)
+			}
+			agentAuth[rep.SenderAgentID] = ok
+		}
+		if ok {
+			allowed = append(allowed, rep.ID)
+		}
+	}
+	return allowed
+}
+
+// HandleBulkDismissReplies handles POST /api/v1/delegate/replies/bulk-dismiss.
+func (h *Handlers) HandleBulkDismissReplies(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		apierr.MethodNotAllowed(w, r.Method, http.MethodPost)
+		return
+	}
+	if !h.deps.ExperimentEnabled(experiments.VoiceMode) {
+		apierr.WriteError(w, http.StatusNotFound, apierr.ErrCodeExperimentDisabled,
+			"Voice mode is not enabled on this hub", nil)
+		return
+	}
+	if !h.deps.RequireSessionCredential(w, r.Context()) {
+		return
+	}
+	callerIdent, user, ok := h.requireActiveUser(w, r)
+	if !ok {
+		return
+	}
+
+	var req BulkDismissRepliesRequest
+	if r.Body != nil {
+		dec := json.NewDecoder(io.LimitReader(r.Body, maxDelegateBodyBytes+1))
+		if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			apierr.ValidationError(w, "Invalid JSON request body", nil)
+			return
+		}
+	}
+	req.ActionID = strings.TrimSpace(req.ActionID)
+	if len(req.ActionID) > 128 {
+		apierr.ValidationError(w, "action_id exceeds maximum length", map[string]any{"field": "action_id"})
+		return
+	}
+	if req.Mode == "" {
+		req.Mode = replyBatchModeSnapshot
+	}
+	if req.Mode != replyBatchModeSnapshot && req.Mode != replyBatchModeExplicitIDs {
+		apierr.ValidationError(w, "mode must be snapshot or explicit_ids", map[string]any{"field": "mode"})
+		return
+	}
+	if req.AsOfRevision < 0 {
+		apierr.ValidationError(w, "as_of_revision must be non-negative", map[string]any{"field": "as_of_revision"})
+		return
+	}
+	if msg, valid := validateReplyUUIDList("known_reply_ids", req.KnownReplyIDs); !valid {
+		apierr.ValidationError(w, msg, map[string]any{"field": "known_reply_ids"})
+		return
+	}
+	if msg, valid := validateReplyUUIDList("reply_ids", req.ReplyIDs); !valid {
+		apierr.ValidationError(w, msg, map[string]any{"field": "reply_ids"})
+		return
+	}
+	if req.Mode == replyBatchModeExplicitIDs && len(req.ReplyIDs) == 0 {
+		apierr.ValidationError(w, "reply_ids is required for explicit_ids mode", map[string]any{"field": "reply_ids"})
+		return
+	}
+
+	ctx := r.Context()
+	st := h.deps.Store()
+	del, err := st.GetPersonalDelegateByOwner(ctx, user.ID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeJSON(w, http.StatusOK, BulkDismissRepliesResponse{
+				ActionID:                   req.ActionID,
+				Revision:                   0,
+				DismissedIDs:               []string{},
+				DismissedMessageIDs:        []string{},
+				AlreadyCompletedIDs:        []string{},
+				AlreadyCompletedMessageIDs: []string{},
+				AlreadyDismissedIDs:        []string{},
+				UnconfirmedIDs:             []string{},
+			})
+			return
+		}
+		apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
+			"Failed to look up personal delegate", nil)
+		return
+	}
+
+	var candidates []store.DelegatePendingReply
+	seenCandidate := make(map[string]struct{})
+	if req.Mode == replyBatchModeSnapshot {
+		pending, listErr := st.ListDelegatePendingReplies(ctx, del.ID, store.DefaultMaxDelegatePendingReplies)
+		if listErr != nil {
+			apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
+				"Failed to list pending delegate replies", nil)
+			return
+		}
+		for _, rep := range pending {
+			candidates = append(candidates, rep)
+			seenCandidate[rep.ID] = struct{}{}
+		}
+		for _, id := range req.KnownReplyIDs {
+			id = strings.TrimSpace(id)
+			if _, ok := seenCandidate[id]; ok {
+				continue
+			}
+			rep, gErr := st.GetDelegatePendingReply(ctx, id)
+			if gErr != nil {
+				if errors.Is(gErr, store.ErrNotFound) {
+					continue
+				}
+				apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
+					"Failed to look up delegate reply", nil)
+				return
+			}
+			if rep != nil {
+				candidates = append(candidates, *rep)
+				seenCandidate[rep.ID] = struct{}{}
+			}
+		}
+	} else {
+		for _, id := range req.ReplyIDs {
+			id = strings.TrimSpace(id)
+			if _, ok := seenCandidate[id]; ok {
+				continue
+			}
+			rep, gErr := st.GetDelegatePendingReply(ctx, id)
+			if gErr != nil {
+				if errors.Is(gErr, store.ErrNotFound) {
+					continue
+				}
+				apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
+					"Failed to look up delegate reply", nil)
+				return
+			}
+			if rep != nil {
+				candidates = append(candidates, *rep)
+				seenCandidate[rep.ID] = struct{}{}
+			}
+		}
+	}
+
+	allowedIDs := h.filterAuthorizedReplyIDs(ctx, callerIdent, user.ID, del.ID, candidates)
+	in := store.BulkDismissDelegateRepliesInput{
+		OwnerUserID:     user.ID,
+		DelegateID:      del.ID,
+		AllowedReplyIDs: allowedIDs,
+		AsOfRevision:    req.AsOfRevision,
+		KnownReplyIDs:   req.KnownReplyIDs,
+		At:              time.Now().UTC(),
+	}
+	if req.Mode == replyBatchModeExplicitIDs {
+		in.ExplicitReplyIDs = req.ReplyIDs
+	}
+
+	res, err := st.BulkDismissDelegateReplies(ctx, in)
+	if err != nil {
+		apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
+			"Failed to dismiss pending delegate replies", nil)
+		return
+	}
+
+	if len(res.DismissedIDs) > 0 {
+		h.deps.RecordAudit(ctx, user.ID, del.ID, "delegate.replies.bulk_dismiss", "personal_delegate", del.ID, map[string]any{
+			"dismissed_count": len(res.DismissedIDs),
+			"revision":        res.Revision,
+			"action_id":       req.ActionID,
+		})
+		h.deps.PublishReplyStateChanged(user.ID, ReplyStateChangedEvent{
+			DelegateID:          del.ID,
+			Revision:            res.Revision,
+			Kind:                ReplyStateChangeBulkDismissed,
+			DismissedMessageIDs: res.DismissedMessageIDs,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, BulkDismissRepliesResponse{
+		ActionID:                   req.ActionID,
+		Revision:                   res.Revision,
+		DismissedIDs:               res.DismissedIDs,
+		DismissedMessageIDs:        res.DismissedMessageIDs,
+		AlreadyCompletedIDs:        res.AlreadyCompletedIDs,
+		AlreadyCompletedMessageIDs: res.AlreadyCompletedMessageIDs,
+		AlreadyDismissedIDs:        res.AlreadyDismissedIDs,
+		UnconfirmedIDs:             []string{},
+	})
+}
+
+// HandleClearPlayedReplies handles POST /api/v1/delegate/interactions/clear-played.
+func (h *Handlers) HandleClearPlayedReplies(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		apierr.MethodNotAllowed(w, r.Method, http.MethodPost)
+		return
+	}
+	if !h.deps.ExperimentEnabled(experiments.VoiceMode) {
+		apierr.WriteError(w, http.StatusNotFound, apierr.ErrCodeExperimentDisabled,
+			"Voice mode is not enabled on this hub", nil)
+		return
+	}
+	if !h.deps.RequireSessionCredential(w, r.Context()) {
+		return
+	}
+	callerIdent, user, ok := h.requireActiveUser(w, r)
+	if !ok {
+		return
+	}
+
+	var req ClearPlayedRepliesRequest
+	if r.Body != nil {
+		dec := json.NewDecoder(io.LimitReader(r.Body, maxDelegateBodyBytes+1))
+		if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			apierr.ValidationError(w, "Invalid JSON request body", nil)
+			return
+		}
+	}
+	req.ActionID = strings.TrimSpace(req.ActionID)
+	if len(req.ActionID) > 128 {
+		apierr.ValidationError(w, "action_id exceeds maximum length", map[string]any{"field": "action_id"})
+		return
+	}
+	if req.Mode == "" {
+		req.Mode = replyBatchModeSnapshot
+	}
+	if req.Mode != replyBatchModeSnapshot && req.Mode != replyBatchModeExplicitIDs {
+		apierr.ValidationError(w, "mode must be snapshot or explicit_ids", map[string]any{"field": "mode"})
+		return
+	}
+	if req.AsOfRevision < 0 {
+		apierr.ValidationError(w, "as_of_revision must be non-negative", map[string]any{"field": "as_of_revision"})
+		return
+	}
+	if msg, valid := validateReplyUUIDList("known_reply_ids", req.KnownReplyIDs); !valid {
+		apierr.ValidationError(w, msg, map[string]any{"field": "known_reply_ids"})
+		return
+	}
+	if msg, valid := validateReplyUUIDList("reply_ids", req.ReplyIDs); !valid {
+		apierr.ValidationError(w, msg, map[string]any{"field": "reply_ids"})
+		return
+	}
+	if req.Mode == replyBatchModeExplicitIDs && len(req.ReplyIDs) == 0 {
+		apierr.ValidationError(w, "reply_ids is required for explicit_ids mode", map[string]any{"field": "reply_ids"})
+		return
+	}
+
+	ctx := r.Context()
+	st := h.deps.Store()
+	del, err := st.GetPersonalDelegateByOwner(ctx, user.ID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeJSON(w, http.StatusOK, ClearPlayedRepliesResponse{
+				ActionID:          req.ActionID,
+				Revision:          0,
+				ClearedIDs:        []string{},
+				ClearedMessageIDs: []string{},
+				UnconfirmedIDs:    []string{},
+			})
+			return
+		}
+		apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
+			"Failed to look up personal delegate", nil)
+		return
+	}
+
+	var candidates []store.DelegatePendingReply
+	seenCandidate := make(map[string]struct{})
+	if req.Mode == replyBatchModeSnapshot {
+		completed, listErr := st.ListDelegateCompletedReplies(ctx, del.ID, time.Time{}, delegateHistoryReplyScanLimit)
+		if listErr != nil {
+			apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
+				"Failed to list completed delegate replies", nil)
+			return
+		}
+		for _, rep := range completed {
+			candidates = append(candidates, rep)
+			seenCandidate[rep.ID] = struct{}{}
+		}
+		for _, id := range req.KnownReplyIDs {
+			id = strings.TrimSpace(id)
+			if _, ok := seenCandidate[id]; ok {
+				continue
+			}
+			rep, gErr := st.GetDelegatePendingReply(ctx, id)
+			if gErr != nil {
+				if errors.Is(gErr, store.ErrNotFound) {
+					continue
+				}
+				apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
+					"Failed to look up delegate reply", nil)
+				return
+			}
+			if rep != nil {
+				candidates = append(candidates, *rep)
+				seenCandidate[rep.ID] = struct{}{}
+			}
+		}
+	} else {
+		for _, id := range req.ReplyIDs {
+			id = strings.TrimSpace(id)
+			if _, ok := seenCandidate[id]; ok {
+				continue
+			}
+			rep, gErr := st.GetDelegatePendingReply(ctx, id)
+			if gErr != nil {
+				if errors.Is(gErr, store.ErrNotFound) {
+					continue
+				}
+				apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
+					"Failed to look up delegate reply", nil)
+				return
+			}
+			if rep != nil {
+				candidates = append(candidates, *rep)
+				seenCandidate[rep.ID] = struct{}{}
+			}
+		}
+	}
+
+	allowedIDs := h.filterAuthorizedReplyIDs(ctx, callerIdent, user.ID, del.ID, candidates)
+	in := store.ClearPlayedDelegateRepliesInput{
+		OwnerUserID:     user.ID,
+		DelegateID:      del.ID,
+		AllowedReplyIDs: allowedIDs,
+		AsOfRevision:    req.AsOfRevision,
+		KnownReplyIDs:   req.KnownReplyIDs,
+		At:              time.Now().UTC(),
+	}
+	if req.Mode == replyBatchModeExplicitIDs {
+		in.ExplicitReplyIDs = req.ReplyIDs
+	}
+
+	res, err := st.ClearPlayedDelegateReplies(ctx, in)
+	if err != nil {
+		apierr.WriteError(w, http.StatusInternalServerError, apierr.ErrCodeInternalError,
+			"Failed to clear played delegate replies", nil)
+		return
+	}
+
+	if len(res.ClearedIDs) > 0 {
+		h.deps.RecordAudit(ctx, user.ID, del.ID, "delegate.interactions.clear_played", "personal_delegate", del.ID, map[string]any{
+			"cleared_count": len(res.ClearedIDs),
+			"revision":      res.Revision,
+			"action_id":     req.ActionID,
+		})
+		h.deps.PublishReplyStateChanged(user.ID, ReplyStateChangedEvent{
+			DelegateID:              del.ID,
+			Revision:                res.Revision,
+			Kind:                    ReplyStateChangePlayedCleared,
+			ClearedPlayedMessageIDs: res.ClearedMessageIDs,
+		})
+	}
+
+	writeJSON(w, http.StatusOK, ClearPlayedRepliesResponse{
+		ActionID:          req.ActionID,
+		Revision:          res.Revision,
+		ClearedIDs:        res.ClearedIDs,
+		ClearedMessageIDs: res.ClearedMessageIDs,
+		UnconfirmedIDs:    []string{},
+	})
 }
 
 // sanitizeDelegateOutboundMetadata strips all reserved metadata keys and keeps

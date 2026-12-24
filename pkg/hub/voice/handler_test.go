@@ -165,6 +165,10 @@ func (d *fakeDeps) SubscribeReplyWakes(_ string) (<-chan ReplyWake, func()) {
 	return nil, func() {}
 }
 
+func (d *fakeDeps) SubscribeReplyStateChanges(_ string) (<-chan ReplyStateChanged, func()) {
+	return nil, func() {}
+}
+
 func (d *fakeDeps) ListPendingReplies(_ context.Context, _ AuthSnapshot) ([]ResolvedReply, error) {
 	return nil, nil
 }

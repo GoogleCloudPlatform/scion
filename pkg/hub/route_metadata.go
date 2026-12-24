@@ -420,12 +420,20 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "/api/v1/delegate/replies", RouteID: "delegate.replies.list",
 		Classification: RouteAuthenticated,
 	},
+	"/api/v1/delegate/replies/bulk-dismiss": {
+		Pattern: "/api/v1/delegate/replies/bulk-dismiss", RouteID: "delegate.replies.bulkDismiss",
+		Classification: RouteAuthenticated,
+	},
 	"/api/v1/delegate/replies/": {
 		Pattern: "/api/v1/delegate/replies/", RouteID: "delegate.replies.ack",
 		Classification: RouteAuthenticated,
 	},
 	"/api/v1/delegate/interactions": {
 		Pattern: "/api/v1/delegate/interactions", RouteID: "delegate.interactions.list",
+		Classification: RouteAuthenticated,
+	},
+	"/api/v1/delegate/interactions/clear-played": {
+		Pattern: "/api/v1/delegate/interactions/clear-played", RouteID: "delegate.interactions.clearPlayed",
 		Classification: RouteAuthenticated,
 	},
 	"/api/v1/users/me/decisions": {

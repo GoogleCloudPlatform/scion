@@ -1876,6 +1876,14 @@ func init() {
 	delegatependingreplyDescCreatedAt := delegatependingreplyFields[10].Descriptor()
 	// delegatependingreply.DefaultCreatedAt holds the default value on creation for the created_at field.
 	delegatependingreply.DefaultCreatedAt = delegatependingreplyDescCreatedAt.Default.(func() time.Time)
+	// delegatependingreplyDescCreatedRevision is the schema descriptor for created_revision field.
+	delegatependingreplyDescCreatedRevision := delegatependingreplyFields[17].Descriptor()
+	// delegatependingreply.DefaultCreatedRevision holds the default value on creation for the created_revision field.
+	delegatependingreply.DefaultCreatedRevision = delegatependingreplyDescCreatedRevision.Default.(int64)
+	// delegatependingreplyDescUpdatedRevision is the schema descriptor for updated_revision field.
+	delegatependingreplyDescUpdatedRevision := delegatependingreplyFields[18].Descriptor()
+	// delegatependingreply.DefaultUpdatedRevision holds the default value on creation for the updated_revision field.
+	delegatependingreply.DefaultUpdatedRevision = delegatependingreplyDescUpdatedRevision.Default.(int64)
 	// delegatependingreplyDescID is the schema descriptor for id field.
 	delegatependingreplyDescID := delegatependingreplyFields[0].Descriptor()
 	// delegatependingreply.DefaultID holds the default value on creation for the id field.
@@ -3697,12 +3705,16 @@ func init() {
 	personaldelegateDescDisplayName := personaldelegateFields[3].Descriptor()
 	// personaldelegate.DefaultDisplayName holds the default value on creation for the display_name field.
 	personaldelegate.DefaultDisplayName = personaldelegateDescDisplayName.Default.(string)
+	// personaldelegateDescReplyStateRevision is the schema descriptor for reply_state_revision field.
+	personaldelegateDescReplyStateRevision := personaldelegateFields[5].Descriptor()
+	// personaldelegate.DefaultReplyStateRevision holds the default value on creation for the reply_state_revision field.
+	personaldelegate.DefaultReplyStateRevision = personaldelegateDescReplyStateRevision.Default.(int64)
 	// personaldelegateDescCreatedAt is the schema descriptor for created_at field.
-	personaldelegateDescCreatedAt := personaldelegateFields[5].Descriptor()
+	personaldelegateDescCreatedAt := personaldelegateFields[6].Descriptor()
 	// personaldelegate.DefaultCreatedAt holds the default value on creation for the created_at field.
 	personaldelegate.DefaultCreatedAt = personaldelegateDescCreatedAt.Default.(func() time.Time)
 	// personaldelegateDescUpdatedAt is the schema descriptor for updated_at field.
-	personaldelegateDescUpdatedAt := personaldelegateFields[6].Descriptor()
+	personaldelegateDescUpdatedAt := personaldelegateFields[7].Descriptor()
 	// personaldelegate.DefaultUpdatedAt holds the default value on creation for the updated_at field.
 	personaldelegate.DefaultUpdatedAt = personaldelegateDescUpdatedAt.Default.(func() time.Time)
 	// personaldelegate.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.

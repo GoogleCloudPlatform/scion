@@ -55126,27 +55126,33 @@ func (m *DecisionRetentionRunMutation) ResetEdge(name string) error {
 // DelegatePendingReplyMutation represents an operation that mutates the DelegatePendingReply nodes in the graph.
 type DelegatePendingReplyMutation struct {
 	config
-	op                Op
-	typ               string
-	id                *uuid.UUID
-	delegate_id       *uuid.UUID
-	owner_user_id     *uuid.UUID
-	conversation_id   *uuid.UUID
-	message_id        *uuid.UUID
-	sender_agent_id   *uuid.UUID
-	sender_agent_slug *string
-	project_id        *uuid.UUID
-	state             *delegatependingreply.State
-	ack_reason        *string
-	created_at        *time.Time
-	presented_at      *time.Time
-	acknowledged_at   *time.Time
-	recapped_at       *time.Time
-	recap_outcome     *string
-	clearedFields     map[string]struct{}
-	done              bool
-	oldValue          func(context.Context) (*DelegatePendingReply, error)
-	predicates        []predicate.DelegatePendingReply
+	op                       Op
+	typ                      string
+	id                       *uuid.UUID
+	delegate_id              *uuid.UUID
+	owner_user_id            *uuid.UUID
+	conversation_id          *uuid.UUID
+	message_id               *uuid.UUID
+	sender_agent_id          *uuid.UUID
+	sender_agent_slug        *string
+	project_id               *uuid.UUID
+	state                    *delegatependingreply.State
+	ack_reason               *string
+	created_at               *time.Time
+	presented_at             *time.Time
+	acknowledged_at          *time.Time
+	recapped_at              *time.Time
+	recap_outcome            *string
+	first_completed_at       *time.Time
+	voice_history_cleared_at *time.Time
+	created_revision         *int64
+	addcreated_revision      *int64
+	updated_revision         *int64
+	addupdated_revision      *int64
+	clearedFields            map[string]struct{}
+	done                     bool
+	oldValue                 func(context.Context) (*DelegatePendingReply, error)
+	predicates               []predicate.DelegatePendingReply
 }
 
 var _ ent.Mutation = (*DelegatePendingReplyMutation)(nil)
@@ -55848,6 +55854,216 @@ func (m *DelegatePendingReplyMutation) ResetRecapOutcome() {
 	delete(m.clearedFields, delegatependingreply.FieldRecapOutcome)
 }
 
+// SetFirstCompletedAt sets the "first_completed_at" field.
+func (m *DelegatePendingReplyMutation) SetFirstCompletedAt(t time.Time) {
+	m.first_completed_at = &t
+}
+
+// FirstCompletedAt returns the value of the "first_completed_at" field in the mutation.
+func (m *DelegatePendingReplyMutation) FirstCompletedAt() (r time.Time, exists bool) {
+	v := m.first_completed_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFirstCompletedAt returns the old "first_completed_at" field's value of the DelegatePendingReply entity.
+// If the DelegatePendingReply object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DelegatePendingReplyMutation) OldFirstCompletedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFirstCompletedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFirstCompletedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFirstCompletedAt: %w", err)
+	}
+	return oldValue.FirstCompletedAt, nil
+}
+
+// ClearFirstCompletedAt clears the value of the "first_completed_at" field.
+func (m *DelegatePendingReplyMutation) ClearFirstCompletedAt() {
+	m.first_completed_at = nil
+	m.clearedFields[delegatependingreply.FieldFirstCompletedAt] = struct{}{}
+}
+
+// FirstCompletedAtCleared returns if the "first_completed_at" field was cleared in this mutation.
+func (m *DelegatePendingReplyMutation) FirstCompletedAtCleared() bool {
+	_, ok := m.clearedFields[delegatependingreply.FieldFirstCompletedAt]
+	return ok
+}
+
+// ResetFirstCompletedAt resets all changes to the "first_completed_at" field.
+func (m *DelegatePendingReplyMutation) ResetFirstCompletedAt() {
+	m.first_completed_at = nil
+	delete(m.clearedFields, delegatependingreply.FieldFirstCompletedAt)
+}
+
+// SetVoiceHistoryClearedAt sets the "voice_history_cleared_at" field.
+func (m *DelegatePendingReplyMutation) SetVoiceHistoryClearedAt(t time.Time) {
+	m.voice_history_cleared_at = &t
+}
+
+// VoiceHistoryClearedAt returns the value of the "voice_history_cleared_at" field in the mutation.
+func (m *DelegatePendingReplyMutation) VoiceHistoryClearedAt() (r time.Time, exists bool) {
+	v := m.voice_history_cleared_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldVoiceHistoryClearedAt returns the old "voice_history_cleared_at" field's value of the DelegatePendingReply entity.
+// If the DelegatePendingReply object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DelegatePendingReplyMutation) OldVoiceHistoryClearedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldVoiceHistoryClearedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldVoiceHistoryClearedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldVoiceHistoryClearedAt: %w", err)
+	}
+	return oldValue.VoiceHistoryClearedAt, nil
+}
+
+// ClearVoiceHistoryClearedAt clears the value of the "voice_history_cleared_at" field.
+func (m *DelegatePendingReplyMutation) ClearVoiceHistoryClearedAt() {
+	m.voice_history_cleared_at = nil
+	m.clearedFields[delegatependingreply.FieldVoiceHistoryClearedAt] = struct{}{}
+}
+
+// VoiceHistoryClearedAtCleared returns if the "voice_history_cleared_at" field was cleared in this mutation.
+func (m *DelegatePendingReplyMutation) VoiceHistoryClearedAtCleared() bool {
+	_, ok := m.clearedFields[delegatependingreply.FieldVoiceHistoryClearedAt]
+	return ok
+}
+
+// ResetVoiceHistoryClearedAt resets all changes to the "voice_history_cleared_at" field.
+func (m *DelegatePendingReplyMutation) ResetVoiceHistoryClearedAt() {
+	m.voice_history_cleared_at = nil
+	delete(m.clearedFields, delegatependingreply.FieldVoiceHistoryClearedAt)
+}
+
+// SetCreatedRevision sets the "created_revision" field.
+func (m *DelegatePendingReplyMutation) SetCreatedRevision(i int64) {
+	m.created_revision = &i
+	m.addcreated_revision = nil
+}
+
+// CreatedRevision returns the value of the "created_revision" field in the mutation.
+func (m *DelegatePendingReplyMutation) CreatedRevision() (r int64, exists bool) {
+	v := m.created_revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedRevision returns the old "created_revision" field's value of the DelegatePendingReply entity.
+// If the DelegatePendingReply object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DelegatePendingReplyMutation) OldCreatedRevision(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedRevision is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedRevision requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedRevision: %w", err)
+	}
+	return oldValue.CreatedRevision, nil
+}
+
+// AddCreatedRevision adds i to the "created_revision" field.
+func (m *DelegatePendingReplyMutation) AddCreatedRevision(i int64) {
+	if m.addcreated_revision != nil {
+		*m.addcreated_revision += i
+	} else {
+		m.addcreated_revision = &i
+	}
+}
+
+// AddedCreatedRevision returns the value that was added to the "created_revision" field in this mutation.
+func (m *DelegatePendingReplyMutation) AddedCreatedRevision() (r int64, exists bool) {
+	v := m.addcreated_revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCreatedRevision resets all changes to the "created_revision" field.
+func (m *DelegatePendingReplyMutation) ResetCreatedRevision() {
+	m.created_revision = nil
+	m.addcreated_revision = nil
+}
+
+// SetUpdatedRevision sets the "updated_revision" field.
+func (m *DelegatePendingReplyMutation) SetUpdatedRevision(i int64) {
+	m.updated_revision = &i
+	m.addupdated_revision = nil
+}
+
+// UpdatedRevision returns the value of the "updated_revision" field in the mutation.
+func (m *DelegatePendingReplyMutation) UpdatedRevision() (r int64, exists bool) {
+	v := m.updated_revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedRevision returns the old "updated_revision" field's value of the DelegatePendingReply entity.
+// If the DelegatePendingReply object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *DelegatePendingReplyMutation) OldUpdatedRevision(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedRevision is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedRevision requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedRevision: %w", err)
+	}
+	return oldValue.UpdatedRevision, nil
+}
+
+// AddUpdatedRevision adds i to the "updated_revision" field.
+func (m *DelegatePendingReplyMutation) AddUpdatedRevision(i int64) {
+	if m.addupdated_revision != nil {
+		*m.addupdated_revision += i
+	} else {
+		m.addupdated_revision = &i
+	}
+}
+
+// AddedUpdatedRevision returns the value that was added to the "updated_revision" field in this mutation.
+func (m *DelegatePendingReplyMutation) AddedUpdatedRevision() (r int64, exists bool) {
+	v := m.addupdated_revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetUpdatedRevision resets all changes to the "updated_revision" field.
+func (m *DelegatePendingReplyMutation) ResetUpdatedRevision() {
+	m.updated_revision = nil
+	m.addupdated_revision = nil
+}
+
 // Where appends a list predicates to the DelegatePendingReplyMutation builder.
 func (m *DelegatePendingReplyMutation) Where(ps ...predicate.DelegatePendingReply) {
 	m.predicates = append(m.predicates, ps...)
@@ -55882,7 +56098,7 @@ func (m *DelegatePendingReplyMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *DelegatePendingReplyMutation) Fields() []string {
-	fields := make([]string, 0, 14)
+	fields := make([]string, 0, 18)
 	if m.delegate_id != nil {
 		fields = append(fields, delegatependingreply.FieldDelegateID)
 	}
@@ -55925,6 +56141,18 @@ func (m *DelegatePendingReplyMutation) Fields() []string {
 	if m.recap_outcome != nil {
 		fields = append(fields, delegatependingreply.FieldRecapOutcome)
 	}
+	if m.first_completed_at != nil {
+		fields = append(fields, delegatependingreply.FieldFirstCompletedAt)
+	}
+	if m.voice_history_cleared_at != nil {
+		fields = append(fields, delegatependingreply.FieldVoiceHistoryClearedAt)
+	}
+	if m.created_revision != nil {
+		fields = append(fields, delegatependingreply.FieldCreatedRevision)
+	}
+	if m.updated_revision != nil {
+		fields = append(fields, delegatependingreply.FieldUpdatedRevision)
+	}
 	return fields
 }
 
@@ -55961,6 +56189,14 @@ func (m *DelegatePendingReplyMutation) Field(name string) (ent.Value, bool) {
 		return m.RecappedAt()
 	case delegatependingreply.FieldRecapOutcome:
 		return m.RecapOutcome()
+	case delegatependingreply.FieldFirstCompletedAt:
+		return m.FirstCompletedAt()
+	case delegatependingreply.FieldVoiceHistoryClearedAt:
+		return m.VoiceHistoryClearedAt()
+	case delegatependingreply.FieldCreatedRevision:
+		return m.CreatedRevision()
+	case delegatependingreply.FieldUpdatedRevision:
+		return m.UpdatedRevision()
 	}
 	return nil, false
 }
@@ -55998,6 +56234,14 @@ func (m *DelegatePendingReplyMutation) OldField(ctx context.Context, name string
 		return m.OldRecappedAt(ctx)
 	case delegatependingreply.FieldRecapOutcome:
 		return m.OldRecapOutcome(ctx)
+	case delegatependingreply.FieldFirstCompletedAt:
+		return m.OldFirstCompletedAt(ctx)
+	case delegatependingreply.FieldVoiceHistoryClearedAt:
+		return m.OldVoiceHistoryClearedAt(ctx)
+	case delegatependingreply.FieldCreatedRevision:
+		return m.OldCreatedRevision(ctx)
+	case delegatependingreply.FieldUpdatedRevision:
+		return m.OldUpdatedRevision(ctx)
 	}
 	return nil, fmt.Errorf("unknown DelegatePendingReply field %s", name)
 }
@@ -56105,6 +56349,34 @@ func (m *DelegatePendingReplyMutation) SetField(name string, value ent.Value) er
 		}
 		m.SetRecapOutcome(v)
 		return nil
+	case delegatependingreply.FieldFirstCompletedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFirstCompletedAt(v)
+		return nil
+	case delegatependingreply.FieldVoiceHistoryClearedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetVoiceHistoryClearedAt(v)
+		return nil
+	case delegatependingreply.FieldCreatedRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedRevision(v)
+		return nil
+	case delegatependingreply.FieldUpdatedRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedRevision(v)
+		return nil
 	}
 	return fmt.Errorf("unknown DelegatePendingReply field %s", name)
 }
@@ -56112,13 +56384,26 @@ func (m *DelegatePendingReplyMutation) SetField(name string, value ent.Value) er
 // AddedFields returns all numeric fields that were incremented/decremented during
 // this mutation.
 func (m *DelegatePendingReplyMutation) AddedFields() []string {
-	return nil
+	var fields []string
+	if m.addcreated_revision != nil {
+		fields = append(fields, delegatependingreply.FieldCreatedRevision)
+	}
+	if m.addupdated_revision != nil {
+		fields = append(fields, delegatependingreply.FieldUpdatedRevision)
+	}
+	return fields
 }
 
 // AddedField returns the numeric value that was incremented/decremented on a field
 // with the given name. The second boolean return value indicates that this field
 // was not set, or was not defined in the schema.
 func (m *DelegatePendingReplyMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case delegatependingreply.FieldCreatedRevision:
+		return m.AddedCreatedRevision()
+	case delegatependingreply.FieldUpdatedRevision:
+		return m.AddedUpdatedRevision()
+	}
 	return nil, false
 }
 
@@ -56127,6 +56412,20 @@ func (m *DelegatePendingReplyMutation) AddedField(name string) (ent.Value, bool)
 // type.
 func (m *DelegatePendingReplyMutation) AddField(name string, value ent.Value) error {
 	switch name {
+	case delegatependingreply.FieldCreatedRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCreatedRevision(v)
+		return nil
+	case delegatependingreply.FieldUpdatedRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddUpdatedRevision(v)
+		return nil
 	}
 	return fmt.Errorf("unknown DelegatePendingReply numeric field %s", name)
 }
@@ -56155,6 +56454,12 @@ func (m *DelegatePendingReplyMutation) ClearedFields() []string {
 	}
 	if m.FieldCleared(delegatependingreply.FieldRecapOutcome) {
 		fields = append(fields, delegatependingreply.FieldRecapOutcome)
+	}
+	if m.FieldCleared(delegatependingreply.FieldFirstCompletedAt) {
+		fields = append(fields, delegatependingreply.FieldFirstCompletedAt)
+	}
+	if m.FieldCleared(delegatependingreply.FieldVoiceHistoryClearedAt) {
+		fields = append(fields, delegatependingreply.FieldVoiceHistoryClearedAt)
 	}
 	return fields
 }
@@ -56190,6 +56495,12 @@ func (m *DelegatePendingReplyMutation) ClearField(name string) error {
 		return nil
 	case delegatependingreply.FieldRecapOutcome:
 		m.ClearRecapOutcome()
+		return nil
+	case delegatependingreply.FieldFirstCompletedAt:
+		m.ClearFirstCompletedAt()
+		return nil
+	case delegatependingreply.FieldVoiceHistoryClearedAt:
+		m.ClearVoiceHistoryClearedAt()
 		return nil
 	}
 	return fmt.Errorf("unknown DelegatePendingReply nullable field %s", name)
@@ -56240,6 +56551,18 @@ func (m *DelegatePendingReplyMutation) ResetField(name string) error {
 		return nil
 	case delegatependingreply.FieldRecapOutcome:
 		m.ResetRecapOutcome()
+		return nil
+	case delegatependingreply.FieldFirstCompletedAt:
+		m.ResetFirstCompletedAt()
+		return nil
+	case delegatependingreply.FieldVoiceHistoryClearedAt:
+		m.ResetVoiceHistoryClearedAt()
+		return nil
+	case delegatependingreply.FieldCreatedRevision:
+		m.ResetCreatedRevision()
+		return nil
+	case delegatependingreply.FieldUpdatedRevision:
+		m.ResetUpdatedRevision()
 		return nil
 	}
 	return fmt.Errorf("unknown DelegatePendingReply field %s", name)
@@ -108124,19 +108447,21 @@ func (m *PendingSecretHeldRefMutation) ResetEdge(name string) error {
 // PersonalDelegateMutation represents an operation that mutates the PersonalDelegate nodes in the graph.
 type PersonalDelegateMutation struct {
 	config
-	op            Op
-	typ           string
-	id            *uuid.UUID
-	owner_user_id *uuid.UUID
-	kind          *personaldelegate.Kind
-	display_name  *string
-	_config       *map[string]string
-	created_at    *time.Time
-	updated_at    *time.Time
-	clearedFields map[string]struct{}
-	done          bool
-	oldValue      func(context.Context) (*PersonalDelegate, error)
-	predicates    []predicate.PersonalDelegate
+	op                      Op
+	typ                     string
+	id                      *uuid.UUID
+	owner_user_id           *uuid.UUID
+	kind                    *personaldelegate.Kind
+	display_name            *string
+	_config                 *map[string]string
+	reply_state_revision    *int64
+	addreply_state_revision *int64
+	created_at              *time.Time
+	updated_at              *time.Time
+	clearedFields           map[string]struct{}
+	done                    bool
+	oldValue                func(context.Context) (*PersonalDelegate, error)
+	predicates              []predicate.PersonalDelegate
 }
 
 var _ ent.Mutation = (*PersonalDelegateMutation)(nil)
@@ -108413,6 +108738,62 @@ func (m *PersonalDelegateMutation) ResetConfig() {
 	delete(m.clearedFields, personaldelegate.FieldConfig)
 }
 
+// SetReplyStateRevision sets the "reply_state_revision" field.
+func (m *PersonalDelegateMutation) SetReplyStateRevision(i int64) {
+	m.reply_state_revision = &i
+	m.addreply_state_revision = nil
+}
+
+// ReplyStateRevision returns the value of the "reply_state_revision" field in the mutation.
+func (m *PersonalDelegateMutation) ReplyStateRevision() (r int64, exists bool) {
+	v := m.reply_state_revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldReplyStateRevision returns the old "reply_state_revision" field's value of the PersonalDelegate entity.
+// If the PersonalDelegate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PersonalDelegateMutation) OldReplyStateRevision(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldReplyStateRevision is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldReplyStateRevision requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldReplyStateRevision: %w", err)
+	}
+	return oldValue.ReplyStateRevision, nil
+}
+
+// AddReplyStateRevision adds i to the "reply_state_revision" field.
+func (m *PersonalDelegateMutation) AddReplyStateRevision(i int64) {
+	if m.addreply_state_revision != nil {
+		*m.addreply_state_revision += i
+	} else {
+		m.addreply_state_revision = &i
+	}
+}
+
+// AddedReplyStateRevision returns the value that was added to the "reply_state_revision" field in this mutation.
+func (m *PersonalDelegateMutation) AddedReplyStateRevision() (r int64, exists bool) {
+	v := m.addreply_state_revision
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetReplyStateRevision resets all changes to the "reply_state_revision" field.
+func (m *PersonalDelegateMutation) ResetReplyStateRevision() {
+	m.reply_state_revision = nil
+	m.addreply_state_revision = nil
+}
+
 // SetCreatedAt sets the "created_at" field.
 func (m *PersonalDelegateMutation) SetCreatedAt(t time.Time) {
 	m.created_at = &t
@@ -108519,7 +108900,7 @@ func (m *PersonalDelegateMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *PersonalDelegateMutation) Fields() []string {
-	fields := make([]string, 0, 6)
+	fields := make([]string, 0, 7)
 	if m.owner_user_id != nil {
 		fields = append(fields, personaldelegate.FieldOwnerUserID)
 	}
@@ -108531,6 +108912,9 @@ func (m *PersonalDelegateMutation) Fields() []string {
 	}
 	if m._config != nil {
 		fields = append(fields, personaldelegate.FieldConfig)
+	}
+	if m.reply_state_revision != nil {
+		fields = append(fields, personaldelegate.FieldReplyStateRevision)
 	}
 	if m.created_at != nil {
 		fields = append(fields, personaldelegate.FieldCreatedAt)
@@ -108554,6 +108938,8 @@ func (m *PersonalDelegateMutation) Field(name string) (ent.Value, bool) {
 		return m.DisplayName()
 	case personaldelegate.FieldConfig:
 		return m.Config()
+	case personaldelegate.FieldReplyStateRevision:
+		return m.ReplyStateRevision()
 	case personaldelegate.FieldCreatedAt:
 		return m.CreatedAt()
 	case personaldelegate.FieldUpdatedAt:
@@ -108575,6 +108961,8 @@ func (m *PersonalDelegateMutation) OldField(ctx context.Context, name string) (e
 		return m.OldDisplayName(ctx)
 	case personaldelegate.FieldConfig:
 		return m.OldConfig(ctx)
+	case personaldelegate.FieldReplyStateRevision:
+		return m.OldReplyStateRevision(ctx)
 	case personaldelegate.FieldCreatedAt:
 		return m.OldCreatedAt(ctx)
 	case personaldelegate.FieldUpdatedAt:
@@ -108616,6 +109004,13 @@ func (m *PersonalDelegateMutation) SetField(name string, value ent.Value) error 
 		}
 		m.SetConfig(v)
 		return nil
+	case personaldelegate.FieldReplyStateRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetReplyStateRevision(v)
+		return nil
 	case personaldelegate.FieldCreatedAt:
 		v, ok := value.(time.Time)
 		if !ok {
@@ -108637,13 +109032,21 @@ func (m *PersonalDelegateMutation) SetField(name string, value ent.Value) error 
 // AddedFields returns all numeric fields that were incremented/decremented during
 // this mutation.
 func (m *PersonalDelegateMutation) AddedFields() []string {
-	return nil
+	var fields []string
+	if m.addreply_state_revision != nil {
+		fields = append(fields, personaldelegate.FieldReplyStateRevision)
+	}
+	return fields
 }
 
 // AddedField returns the numeric value that was incremented/decremented on a field
 // with the given name. The second boolean return value indicates that this field
 // was not set, or was not defined in the schema.
 func (m *PersonalDelegateMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case personaldelegate.FieldReplyStateRevision:
+		return m.AddedReplyStateRevision()
+	}
 	return nil, false
 }
 
@@ -108652,6 +109055,13 @@ func (m *PersonalDelegateMutation) AddedField(name string) (ent.Value, bool) {
 // type.
 func (m *PersonalDelegateMutation) AddField(name string, value ent.Value) error {
 	switch name {
+	case personaldelegate.FieldReplyStateRevision:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddReplyStateRevision(v)
+		return nil
 	}
 	return fmt.Errorf("unknown PersonalDelegate numeric field %s", name)
 }
@@ -108705,6 +109115,9 @@ func (m *PersonalDelegateMutation) ResetField(name string) error {
 		return nil
 	case personaldelegate.FieldConfig:
 		m.ResetConfig()
+		return nil
+	case personaldelegate.FieldReplyStateRevision:
+		m.ResetReplyStateRevision()
 		return nil
 	case personaldelegate.FieldCreatedAt:
 		m.ResetCreatedAt()

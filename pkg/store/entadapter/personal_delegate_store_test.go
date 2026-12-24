@@ -27,6 +27,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/ent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegatependingreply"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
@@ -331,25 +333,51 @@ func TestPersonalDelegateStore_AckReasonPrecedenceRacesAndCompletedList(t *testi
 		return r
 	}
 
-	// 1. completed -> dismissed: dismissal wins even AFTER completion.
+	// 1. completed -> dismissed: first completion is write-once and NEVER overwritten by dismissal.
 	rCompThenDismiss := enqueue(uuid.NewString(), base.Add(-10*time.Minute))
-	require.NoError(t, s.AckDelegateReply(ctx, rCompThenDismiss.ID, base.Add(-9*time.Minute), store.DelegateReplyAckReasonCompleted))
+	compAt := base.Add(-9 * time.Minute)
+	compRes, err := s.AckDelegateReplyWithResult(ctx, rCompThenDismiss.ID, compAt, store.DelegateReplyAckReasonCompleted)
+	require.NoError(t, err)
+	assert.Equal(t, store.DelegateReplyAckOutcomeCompleted, compRes.Outcome)
+	assert.True(t, compRes.Mutated)
+	require.NotNil(t, compRes.FirstCompletedAt)
+	assert.True(t, compRes.FirstCompletedAt.Equal(compAt))
+
 	got, err := s.GetDelegatePendingReply(ctx, rCompThenDismiss.ID)
 	require.NoError(t, err)
 	assert.Equal(t, store.DelegateReplyStateAcknowledged, got.State)
 	assert.Equal(t, store.DelegateReplyAckReasonCompleted, got.AckReason)
+	require.NotNil(t, got.FirstCompletedAt)
+	assert.True(t, got.FirstCompletedAt.Equal(compAt))
 
-	require.NoError(t, s.AckDelegateReply(ctx, rCompThenDismiss.ID, base.Add(-8*time.Minute), store.DelegateReplyAckReasonDismissed))
+	dismissRes, err := s.AckDelegateReplyWithResult(ctx, rCompThenDismiss.ID, base.Add(-8*time.Minute), store.DelegateReplyAckReasonDismissed)
+	require.NoError(t, err)
+	assert.Equal(t, store.DelegateReplyAckOutcomeAlreadyCompleted, dismissRes.Outcome)
+	assert.False(t, dismissRes.Mutated)
+	require.NotNil(t, dismissRes.FirstCompletedAt)
+	assert.True(t, dismissRes.FirstCompletedAt.Equal(compAt))
+
 	got, err = s.GetDelegatePendingReply(ctx, rCompThenDismiss.ID)
 	require.NoError(t, err)
 	assert.Equal(t, store.DelegateReplyStateAcknowledged, got.State)
-	assert.Equal(t, store.DelegateReplyAckReasonDismissed, got.AckReason)
+	assert.Equal(t, store.DelegateReplyAckReasonCompleted, got.AckReason)
+	require.NotNil(t, got.FirstCompletedAt)
+	assert.True(t, got.FirstCompletedAt.Equal(compAt))
 
-	// Duplicate dismissal is idempotent.
-	require.NoError(t, s.AckDelegateReply(ctx, rCompThenDismiss.ID, base.Add(-7*time.Minute), store.DelegateReplyAckReasonDismissed))
-	got, err = s.GetDelegatePendingReply(ctx, rCompThenDismiss.ID)
+	// Duplicate dismissal on a dismissed row is idempotent.
+	rDismissedOnly := enqueue(uuid.NewString(), base.Add(-9*time.Minute-30*time.Second))
+	d1, err := s.AckDelegateReplyWithResult(ctx, rDismissedOnly.ID, base.Add(-8*time.Minute), store.DelegateReplyAckReasonDismissed)
+	require.NoError(t, err)
+	assert.Equal(t, store.DelegateReplyAckOutcomeDismissed, d1.Outcome)
+	assert.True(t, d1.Mutated)
+	d2, err := s.AckDelegateReplyWithResult(ctx, rDismissedOnly.ID, base.Add(-7*time.Minute), store.DelegateReplyAckReasonDismissed)
+	require.NoError(t, err)
+	assert.Equal(t, store.DelegateReplyAckOutcomeAlreadyDismissed, d2.Outcome)
+	assert.False(t, d2.Mutated)
+	got, err = s.GetDelegatePendingReply(ctx, rDismissedOnly.ID)
 	require.NoError(t, err)
 	assert.Equal(t, store.DelegateReplyAckReasonDismissed, got.AckReason)
+	assert.Nil(t, got.FirstCompletedAt)
 
 	// 2. dismissed -> completed: completed NEVER overwrites dismissed.
 	rDismissThenComp := enqueue(uuid.NewString(), base.Add(-9*time.Minute))
@@ -386,9 +414,10 @@ func TestPersonalDelegateStore_AckReasonPrecedenceRacesAndCompletedList(t *testi
 	err = s.AckDelegateReply(ctx, rLegacyNull.ID, base, "bogus")
 	assert.True(t, errors.Is(err, store.ErrInvalidInput))
 
-	// 5. Concurrent race between completed and dismissed: dismissal always wins.
+	// 5. Concurrent race between completed and dismissed: whichever commits first
+	// wins cleanly without corrupting state; completed preserves first_completed_at.
 	for i := 0; i < 8; i++ {
-		rRace := enqueue(uuid.NewString(), base.Add(-time.Duration(20+i)*time.Second))
+		rRace := enqueue(uuid.NewString(), base.Add(-time.Duration(300+i)*time.Second))
 		var wg sync.WaitGroup
 		wg.Add(2)
 		go func() {
@@ -403,7 +432,12 @@ func TestPersonalDelegateStore_AckReasonPrecedenceRacesAndCompletedList(t *testi
 		gotRace, gErr := s.GetDelegatePendingReply(ctx, rRace.ID)
 		require.NoError(t, gErr)
 		assert.Equal(t, store.DelegateReplyStateAcknowledged, gotRace.State)
-		assert.Equal(t, store.DelegateReplyAckReasonDismissed, gotRace.AckReason, "dismissed must win concurrent race iteration %d", i)
+		assert.Contains(t, []string{store.DelegateReplyAckReasonCompleted, store.DelegateReplyAckReasonDismissed}, gotRace.AckReason)
+		if gotRace.AckReason == store.DelegateReplyAckReasonCompleted {
+			assert.NotNil(t, gotRace.FirstCompletedAt, "completed winner must persist first_completed_at")
+		} else {
+			assert.Nil(t, gotRace.FirstCompletedAt, "dismissed winner must not set first_completed_at")
+		}
 	}
 
 	// 6. ListDelegateCompletedReplies: explicit completed only, newest first with stable ID tie-break, respects since & limit.
@@ -426,10 +460,22 @@ func TestPersonalDelegateStore_AckReasonPrecedenceRacesAndCompletedList(t *testi
 
 	completed, err := s.ListDelegateCompletedReplies(ctx, del.ID, base.Add(-7*24*time.Hour), 30)
 	require.NoError(t, err)
-	require.Len(t, completed, 3, "only explicit completed replies within 7d window must be returned")
+	// rNewest, rHigh, rLow, rCompThenDismiss (plus any completed winners from rRace).
+	require.GreaterOrEqual(t, len(completed), 4, "completed replies within 7d window must include rCompThenDismiss")
 	assert.Equal(t, rNewest.ID, completed[0].ID)
 	assert.Equal(t, rHigh.ID, completed[1].ID, "equal created_at must tie-break by ID DESC")
 	assert.Equal(t, rLow.ID, completed[2].ID)
+	var foundCompThenDismiss bool
+	for _, c := range completed {
+		if c.ID == rCompThenDismiss.ID {
+			foundCompThenDismiss = true
+		}
+		assert.NotEqual(t, rDismissedOnly.ID, c.ID)
+		assert.NotEqual(t, rDismissThenComp.ID, c.ID)
+		assert.NotEqual(t, rLegacyNull.ID, c.ID)
+		assert.NotEqual(t, rOldOutsideWindow.ID, c.ID)
+	}
+	assert.True(t, foundCompThenDismiss, "completed->dismissed row must remain in completed list")
 
 	// Limit respected.
 	capped, err := s.ListDelegateCompletedReplies(ctx, del.ID, base.Add(-7*24*time.Hour), 2)
@@ -437,6 +483,250 @@ func TestPersonalDelegateStore_AckReasonPrecedenceRacesAndCompletedList(t *testi
 	require.Len(t, capped, 2)
 	assert.Equal(t, rNewest.ID, capped[0].ID)
 	assert.Equal(t, rHigh.ID, capped[1].ID)
+}
+
+func TestPersonalDelegateStore_BulkDismissAndClearPlayed(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	s := NewCompositeStore(client)
+
+	aliceID := uuid.NewString()
+	bobID := uuid.NewString()
+	delAlice, err := s.GetOrCreatePersonalDelegate(ctx, aliceID)
+	require.NoError(t, err)
+	delBob, err := s.GetOrCreatePersonalDelegate(ctx, bobID)
+	require.NoError(t, err)
+
+	convAlice := uuid.NewString()
+	convBob := uuid.NewString()
+	agentID := uuid.NewString()
+	base := time.Now().UTC().Truncate(time.Microsecond)
+
+	enqueue := func(delID, ownerID, convID string, createdAt time.Time) *store.DelegatePendingReply {
+		r := &store.DelegatePendingReply{
+			DelegateID:      delID,
+			OwnerUserID:     ownerID,
+			ConversationID:  convID,
+			MessageID:       uuid.NewString(),
+			SenderAgentID:   agentID,
+			SenderAgentSlug: "agent-a",
+			CreatedAt:       createdAt,
+		}
+		require.NoError(t, s.EnqueueDelegateReply(ctx, r, 100))
+		return r
+	}
+
+	// Enqueue 3 replies for Alice and 1 for Bob.
+	r1 := enqueue(delAlice.ID, aliceID, convAlice, base.Add(-5*time.Minute))
+	r2 := enqueue(delAlice.ID, aliceID, convAlice, base.Add(-4*time.Minute))
+	r3 := enqueue(delAlice.ID, aliceID, convAlice, base.Add(-3*time.Minute))
+	rBob := enqueue(delBob.ID, bobID, convBob, base.Add(-3*time.Minute))
+
+	assert.Greater(t, r1.CreatedRevision, int64(0))
+	assert.Greater(t, r2.CreatedRevision, r1.CreatedRevision)
+	assert.Greater(t, r3.CreatedRevision, r2.CreatedRevision)
+
+	// Capture snapshot revision at r3.
+	delSnap, err := s.GetPersonalDelegateByOwner(ctx, aliceID)
+	require.NoError(t, err)
+	asOfRev := delSnap.ReplyStateRevision
+	assert.Equal(t, r3.CreatedRevision, asOfRev)
+
+	// Concurrent first completion of r2 before bulk dismiss commits.
+	compAt := base.Add(-2 * time.Minute)
+	compRes, err := s.AckDelegateReplyWithResult(ctx, r2.ID, compAt, store.DelegateReplyAckReasonCompleted)
+	require.NoError(t, err)
+	assert.Equal(t, store.DelegateReplyAckOutcomeCompleted, compRes.Outcome)
+
+	// Fresh arrival r4 AFTER snapshot revision.
+	r4 := enqueue(delAlice.ID, aliceID, convAlice, base.Add(-1*time.Minute))
+	assert.Greater(t, r4.CreatedRevision, asOfRev)
+
+	// Snapshot bulk dismiss at asOfRev (even passing Bob's ID in KnownReplyIDs).
+	bulkRes, err := s.BulkDismissDelegateReplies(ctx, store.BulkDismissDelegateRepliesInput{
+		OwnerUserID:   aliceID,
+		DelegateID:    delAlice.ID,
+		AsOfRevision:  asOfRev,
+		KnownReplyIDs: []string{r1.ID, r2.ID, rBob.ID}, // r3 is offscreen/unlisted, still <= asOfRev
+		At:            base,
+	})
+	require.NoError(t, err)
+	assert.Greater(t, bulkRes.Revision, r4.CreatedRevision)
+	assert.ElementsMatch(t, []string{r1.ID, r3.ID}, bulkRes.DismissedIDs, "offscreen r3 <= asOfRev must be dismissed; later arrival r4 must be protected")
+	assert.ElementsMatch(t, []string{r1.MessageID, r3.MessageID}, bulkRes.DismissedMessageIDs)
+	assert.Equal(t, []string{r2.ID}, bulkRes.AlreadyCompletedIDs, "concurrently completed r2 must be preserved")
+	assert.Equal(t, []string{r2.MessageID}, bulkRes.AlreadyCompletedMessageIDs)
+
+	// Verify r4 and Bob's reply remain pending.
+	alicePending, err := s.ListDelegatePendingReplies(ctx, delAlice.ID, 100)
+	require.NoError(t, err)
+	require.Len(t, alicePending, 1)
+	assert.Equal(t, r4.ID, alicePending[0].ID)
+
+	bobPending, err := s.ListDelegatePendingReplies(ctx, delBob.ID, 100)
+	require.NoError(t, err)
+	require.Len(t, bobPending, 1)
+	assert.Equal(t, rBob.ID, bobPending[0].ID)
+
+	// Retry of identical snapshot is idempotent and does not bump revision or touch r4.
+	retryRes, err := s.BulkDismissDelegateReplies(ctx, store.BulkDismissDelegateRepliesInput{
+		OwnerUserID:   aliceID,
+		DelegateID:    delAlice.ID,
+		AsOfRevision:  asOfRev,
+		KnownReplyIDs: []string{r1.ID, r2.ID},
+		At:            base.Add(time.Second),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, bulkRes.Revision, retryRes.Revision)
+	assert.Empty(t, retryRes.DismissedIDs)
+	assert.Equal(t, []string{r2.ID}, retryRes.AlreadyCompletedIDs)
+	assert.Equal(t, []string{r1.ID}, retryRes.AlreadyDismissedIDs)
+
+	// ClearPlayed snapshot at bulkRes.Revision: clears r2, leaves r4 (pending) untouched.
+	// First enqueue and complete r5 AFTER bulkRes.Revision to verify snapshot boundary protects r5.
+	r5 := enqueue(delAlice.ID, aliceID, convAlice, base.Add(2*time.Second))
+	_, err = s.AckDelegateReplyWithResult(ctx, r5.ID, base.Add(3*time.Second), store.DelegateReplyAckReasonCompleted)
+	require.NoError(t, err)
+
+	clearRes, err := s.ClearPlayedDelegateReplies(ctx, store.ClearPlayedDelegateRepliesInput{
+		OwnerUserID:  aliceID,
+		DelegateID:   delAlice.ID,
+		AsOfRevision: bulkRes.Revision,
+		At:           base.Add(4 * time.Second),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{r2.ID}, clearRes.ClearedIDs, "only completed rows with updated_revision <= asOfRevision cleared")
+	assert.Equal(t, []string{r2.MessageID}, clearRes.ClearedMessageIDs)
+
+	// ListDelegateCompletedReplies now excludes r2, keeps r5.
+	completed, err := s.ListDelegateCompletedReplies(ctx, delAlice.ID, base.Add(-time.Hour), 30)
+	require.NoError(t, err)
+	require.Len(t, completed, 1)
+	assert.Equal(t, r5.ID, completed[0].ID)
+
+	// Recall still sees r2 with FirstCompletedAt intact!
+	recallRows, err := s.ListDelegateRepliesForRecall(ctx, delAlice.ID, "", base.Add(-time.Hour), 30)
+	require.NoError(t, err)
+	var foundR2 *store.DelegatePendingReply
+	for i := range recallRows {
+		if recallRows[i].ID == r2.ID {
+			foundR2 = &recallRows[i]
+			break
+		}
+	}
+	require.NotNil(t, foundR2)
+	require.NotNil(t, foundR2.FirstCompletedAt)
+	assert.True(t, foundR2.FirstCompletedAt.Equal(compAt))
+	require.NotNil(t, foundR2.VoiceHistoryClearedAt)
+	assert.Equal(t, store.DelegateReplyAckReasonCompleted, foundR2.AckReason)
+
+	// Pending r4 still intact after ClearPlayed.
+	alicePending, err = s.ListDelegatePendingReplies(ctx, delAlice.ID, 100)
+	require.NoError(t, err)
+	require.Len(t, alicePending, 1)
+	assert.Equal(t, r4.ID, alicePending[0].ID)
+}
+
+func TestPersonalDelegateStore_AckRaceNoPhantomRevisionAndConcurrentBatchRereads(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	s := NewCompositeStore(client)
+
+	ownerID := uuid.NewString()
+	del, err := s.GetOrCreatePersonalDelegate(ctx, ownerID)
+	require.NoError(t, err)
+	convID := uuid.NewString()
+	agentID := uuid.NewString()
+	base := time.Now().UTC().Truncate(time.Microsecond)
+
+	enqueue := func(offset time.Duration) *store.DelegatePendingReply {
+		r := &store.DelegatePendingReply{
+			DelegateID:      del.ID,
+			OwnerUserID:     ownerID,
+			ConversationID:  convID,
+			MessageID:       uuid.NewString(),
+			SenderAgentID:   agentID,
+			SenderAgentSlug: "agent-a",
+			CreatedAt:       base.Add(offset),
+		}
+		require.NoError(t, s.EnqueueDelegateReply(ctx, r, 100))
+		return r
+	}
+
+	// 1. AckDelegateReplyWithResult n==0 path: when the conditional UPDATE
+	//    affects 0 rows, the uncommitted revision bump is rolled back and the
+	//    persisted revision (never phantom R+1) is returned.
+	rAckRace := enqueue(-5 * time.Minute)
+	delBefore, err := s.GetPersonalDelegateByOwner(ctx, ownerID)
+	require.NoError(t, err)
+	preRev := delBefore.ReplyStateRevision
+
+	rAckUID := uuid.MustParse(rAckRace.ID)
+	s.testBeforeAckUpdate = func(txClient *ent.Client) {
+		s.testBeforeAckUpdate = nil
+		_, uErr := txClient.DelegatePendingReply.UpdateOneID(rAckUID).
+			SetState(delegatependingreply.StateAcknowledged).
+			SetAckReason(store.DelegateReplyAckReasonCompleted).
+			SetFirstCompletedAt(base).
+			Save(ctx)
+		require.NoError(t, uErr)
+	}
+	raceRes, err := s.AckDelegateReplyWithResult(ctx, rAckRace.ID, base.Add(time.Second), store.DelegateReplyAckReasonDismissed)
+	require.NoError(t, err)
+	assert.False(t, raceRes.Mutated)
+	delAfter, err := s.GetPersonalDelegateByOwner(ctx, ownerID)
+	require.NoError(t, err)
+	assert.Equal(t, preRev, delAfter.ReplyStateRevision, "uncommitted revision bump must be rolled back on n==0")
+	assert.Equal(t, preRev, raceRes.Revision, "n==0 result must return persisted revision, never phantom R+1")
+
+	// 2. BulkDismissDelegateReplies concurrent re-read branch (updatedTotal != len(toDismissRows)).
+	rBulk1 := enqueue(-4 * time.Minute)
+	rBulk2 := enqueue(-3 * time.Minute)
+	rBulk2UID := uuid.MustParse(rBulk2.ID)
+	s.testBeforeBulkUpdate = func(txClient *ent.Client) {
+		s.testBeforeBulkUpdate = nil
+		_, uErr := txClient.DelegatePendingReply.UpdateOneID(rBulk2UID).
+			SetState(delegatependingreply.StateAcknowledged).
+			SetAckReason(store.DelegateReplyAckReasonCompleted).
+			SetFirstCompletedAt(base).
+			Save(ctx)
+		require.NoError(t, uErr)
+	}
+	bulkRes, err := s.BulkDismissDelegateReplies(ctx, store.BulkDismissDelegateRepliesInput{
+		OwnerUserID:  ownerID,
+		DelegateID:   del.ID,
+		AsOfRevision: rBulk2.CreatedRevision,
+		At:           base,
+	})
+	require.NoError(t, err)
+	assert.Contains(t, bulkRes.DismissedIDs, rBulk1.ID)
+	assert.NotContains(t, bulkRes.DismissedIDs, rBulk2.ID)
+	assert.Equal(t, []string{rBulk2.ID}, bulkRes.AlreadyCompletedIDs)
+
+	// 3. ClearPlayedDelegateReplies concurrent re-read branch (n != len(candidates)).
+	rClr1 := enqueue(-2 * time.Minute)
+	rClr2 := enqueue(-1 * time.Minute)
+	_, err = s.AckDelegateReplyWithResult(ctx, rClr1.ID, base, store.DelegateReplyAckReasonCompleted)
+	require.NoError(t, err)
+	clr2Ack, err := s.AckDelegateReplyWithResult(ctx, rClr2.ID, base, store.DelegateReplyAckReasonCompleted)
+	require.NoError(t, err)
+	rClr2UID := uuid.MustParse(rClr2.ID)
+	s.testBeforeClearUpdate = func(txClient *ent.Client) {
+		s.testBeforeClearUpdate = nil
+		_, uErr := txClient.DelegatePendingReply.UpdateOneID(rClr2UID).
+			SetVoiceHistoryClearedAt(base).
+			Save(ctx)
+		require.NoError(t, uErr)
+	}
+	clrRes, err := s.ClearPlayedDelegateReplies(ctx, store.ClearPlayedDelegateRepliesInput{
+		OwnerUserID:  ownerID,
+		DelegateID:   del.ID,
+		AsOfRevision: clr2Ack.Revision,
+		At:           base.Add(time.Second),
+	})
+	require.NoError(t, err)
+	assert.Contains(t, clrRes.ClearedIDs, rClr1.ID)
+	assert.NotContains(t, clrRes.ClearedIDs, rClr2.ID)
 }
 
 func TestPersonalDelegateStore_MarkDelegateRepliesRecapped(t *testing.T) {

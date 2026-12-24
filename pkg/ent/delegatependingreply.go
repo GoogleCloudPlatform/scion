@@ -46,7 +46,15 @@ type DelegatePendingReply struct {
 	RecappedAt *time.Time `json:"recapped_at,omitempty"`
 	// RecapOutcome holds the value of the "recap_outcome" field.
 	RecapOutcome *string `json:"recap_outcome,omitempty"`
-	selectValues sql.SelectValues
+	// FirstCompletedAt holds the value of the "first_completed_at" field.
+	FirstCompletedAt *time.Time `json:"first_completed_at,omitempty"`
+	// VoiceHistoryClearedAt holds the value of the "voice_history_cleared_at" field.
+	VoiceHistoryClearedAt *time.Time `json:"voice_history_cleared_at,omitempty"`
+	// CreatedRevision holds the value of the "created_revision" field.
+	CreatedRevision int64 `json:"created_revision,omitempty"`
+	// UpdatedRevision holds the value of the "updated_revision" field.
+	UpdatedRevision int64 `json:"updated_revision,omitempty"`
+	selectValues    sql.SelectValues
 }
 
 // scanValues returns the types for scanning values from sql.Rows.
@@ -56,9 +64,11 @@ func (*DelegatePendingReply) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case delegatependingreply.FieldProjectID:
 			values[i] = &sql.NullScanner{S: new(uuid.UUID)}
+		case delegatependingreply.FieldCreatedRevision, delegatependingreply.FieldUpdatedRevision:
+			values[i] = new(sql.NullInt64)
 		case delegatependingreply.FieldSenderAgentSlug, delegatependingreply.FieldState, delegatependingreply.FieldAckReason, delegatependingreply.FieldRecapOutcome:
 			values[i] = new(sql.NullString)
-		case delegatependingreply.FieldCreatedAt, delegatependingreply.FieldPresentedAt, delegatependingreply.FieldAcknowledgedAt, delegatependingreply.FieldRecappedAt:
+		case delegatependingreply.FieldCreatedAt, delegatependingreply.FieldPresentedAt, delegatependingreply.FieldAcknowledgedAt, delegatependingreply.FieldRecappedAt, delegatependingreply.FieldFirstCompletedAt, delegatependingreply.FieldVoiceHistoryClearedAt:
 			values[i] = new(sql.NullTime)
 		case delegatependingreply.FieldID, delegatependingreply.FieldDelegateID, delegatependingreply.FieldOwnerUserID, delegatependingreply.FieldConversationID, delegatependingreply.FieldMessageID, delegatependingreply.FieldSenderAgentID:
 			values[i] = new(uuid.UUID)
@@ -173,6 +183,32 @@ func (_m *DelegatePendingReply) assignValues(columns []string, values []any) err
 				_m.RecapOutcome = new(string)
 				*_m.RecapOutcome = value.String
 			}
+		case delegatependingreply.FieldFirstCompletedAt:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field first_completed_at", values[i])
+			} else if value.Valid {
+				_m.FirstCompletedAt = new(time.Time)
+				*_m.FirstCompletedAt = value.Time
+			}
+		case delegatependingreply.FieldVoiceHistoryClearedAt:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field voice_history_cleared_at", values[i])
+			} else if value.Valid {
+				_m.VoiceHistoryClearedAt = new(time.Time)
+				*_m.VoiceHistoryClearedAt = value.Time
+			}
+		case delegatependingreply.FieldCreatedRevision:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field created_revision", values[i])
+			} else if value.Valid {
+				_m.CreatedRevision = value.Int64
+			}
+		case delegatependingreply.FieldUpdatedRevision:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field updated_revision", values[i])
+			} else if value.Valid {
+				_m.UpdatedRevision = value.Int64
+			}
 		default:
 			_m.selectValues.Set(columns[i], values[i])
 		}
@@ -262,6 +298,22 @@ func (_m *DelegatePendingReply) String() string {
 		builder.WriteString("recap_outcome=")
 		builder.WriteString(*v)
 	}
+	builder.WriteString(", ")
+	if v := _m.FirstCompletedAt; v != nil {
+		builder.WriteString("first_completed_at=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
+	builder.WriteString(", ")
+	if v := _m.VoiceHistoryClearedAt; v != nil {
+		builder.WriteString("voice_history_cleared_at=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
+	builder.WriteString(", ")
+	builder.WriteString("created_revision=")
+	builder.WriteString(fmt.Sprintf("%v", _m.CreatedRevision))
+	builder.WriteString(", ")
+	builder.WriteString("updated_revision=")
+	builder.WriteString(fmt.Sprintf("%v", _m.UpdatedRevision))
 	builder.WriteByte(')')
 	return builder.String()
 }
