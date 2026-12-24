@@ -50,8 +50,6 @@ func podGoldenCases() []struct {
 		},
 	}
 
-	// userVolumes: every `volumes:` shape on a pod (ptone/scion#5837):
-	// gcs volumes become CSI volume mounts, the others are skipped.
 	userVolumes := RunConfig{
 		Name:         "test-agent",
 		Image:        "test:latest",
@@ -61,6 +59,15 @@ func podGoldenCases() []struct {
 			{Source: "/host/data", Target: "/local"},
 			{Type: "nfs", Server: "10.0.0.2", Source: "/export/x", Target: "/nfs"},
 			{Type: "gcs", Bucket: "b2", Target: "~/gcs"},
+		},
+	}
+
+	mixed := RunConfig{
+		Name: "test-agent", Image: "test:latest", UnixUsername: "scion",
+		Kubernetes: &api.KubernetesConfig{ImagePullPolicy: "Always", ServiceAccountName: "agent-pulls"},
+		Volumes: []api.VolumeMount{
+			{Type: "image", Source: ociImageTestRef, Target: "/opt/tools/", ReadOnly: true},
+			{Type: "gcs", Bucket: "data-bucket", Target: "/data"},
 		},
 	}
 
@@ -79,6 +86,7 @@ func podGoldenCases() []struct {
 		{"gke-csi", true, gke},
 		{"volumes", false, volumes},
 		{"volumes-user", false, userVolumes},
+		{"volumes-oci-gcs", false, mixed},
 		{"minimal", false, minimal},
 	}
 }

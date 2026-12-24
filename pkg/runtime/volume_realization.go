@@ -39,9 +39,11 @@ const (
 	// RealizeCSI means a GCS volume mounted via the GKE GCS FUSE CSI
 	// driver (kubernetes).
 	RealizeCSI
-	// RealizeUnsupported means the runtime cannot realize this volume type
-	// and must refuse it (on bind runtimes) or skip it (on runtimes that
-	// do not realize configured volumes of that type).
+	// RealizeOCIImage means a read-only OCI image or artifact mounted via
+	// Kubernetes ImageVolumeSource (KEP-4639; kubernetes only).
+	RealizeOCIImage
+	// RealizeUnsupported requires refusal on bind runtimes and for OCI
+	// image volumes everywhere. Non-bind runtimes may skip legacy types.
 	RealizeUnsupported
 )
 
@@ -56,6 +58,8 @@ func (r VolumeRealization) String() string {
 		return "fuse"
 	case RealizeCSI:
 		return "csi"
+	case RealizeOCIImage:
+		return "image"
 	case RealizeUnsupported:
 		return "unsupported"
 	default:
@@ -175,15 +179,16 @@ func isNonBindRuntime(runtimeKind string) bool {
 // "" and "local" mean a host bind (or a daemon named volume when Source is a
 // valid named volume).
 //
-// On bind runtimes (docker, podman, container, apple-container, or any
-// non-k8s/cloudrun/substrate kind such as "", "local", "auto"):
+// On bind runtimes (docker, podman, docker-sandbox, container, apple-container,
+// or any non-k8s/cloudrun/substrate kind such as "", "local", "auto"):
 //   - "", "local" → RealizeNamed (if isNamedVolume(v.Source)) or RealizeHostBind
 //   - "nfs" → RealizeHostBind (host path to an NFS mount)
 //   - "gcs" → RealizeFUSE (gcsfuse inside the container)
-//   - "cloudrun-volume", "gke-shared-volume", and unknown types → RealizeUnsupported
+//   - "cloudrun-volume", "gke-shared-volume", "image", and unknown types → RealizeUnsupported
 //
 // On kubernetes ("kubernetes", "k8s", "remote"):
 //   - "gcs" → RealizeCSI
+//   - "image" → RealizeOCIImage
 //   - all other types → RealizeUnsupported
 //
 // On cloudrun (cloudrun, cloudrun-instances, cloudrun-sandbox) and substrate:
@@ -194,12 +199,13 @@ func RealizeVolume(v api.VolumeMount, runtimeKind string) VolumeRealization {
 
 	switch {
 	case isKubernetesRuntimeKind(rt):
-		switch volType {
-		case "gcs":
-			return RealizeCSI
-		default:
-			return RealizeUnsupported
+		if v.IsOCIImage() {
+			return RealizeOCIImage
 		}
+		if volType == "gcs" {
+			return RealizeCSI
+		}
+		return RealizeUnsupported
 	case isCloudRunOrSubstrateRuntimeKind(rt):
 		return RealizeUnsupported
 	default:
@@ -214,7 +220,6 @@ func RealizeVolume(v api.VolumeMount, runtimeKind string) VolumeRealization {
 		case "gcs":
 			return RealizeFUSE
 		default:
-			// Includes cloudrun-volume, gke-shared-volume, and unknown types.
 			return RealizeUnsupported
 		}
 	}

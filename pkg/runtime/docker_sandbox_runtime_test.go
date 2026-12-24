@@ -567,3 +567,29 @@ func TestExecCLI(t *testing.T) {
 		t.Errorf("ExecCLI(podman) = %q", got)
 	}
 }
+
+func TestDockerSandboxRun_RefusesOCIImageVolume(t *testing.T) {
+	m := newMockSbx(t, "")
+	rt := m.runtime(t)
+	cfg := sandboxRunConfig(t)
+	cfg.Volumes = append(cfg.Volumes, api.VolumeMount{
+		Type:     "image",
+		Source:   "us-east4-docker.pkg.dev/proj/repo/cli-bundle@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		Target:   "/opt/scion-cli",
+		ReadOnly: true,
+	})
+	_, err := rt.Run(context.Background(), cfg)
+	if !errors.Is(err, ErrUnsupportedVolumeType) {
+		t.Fatalf("Run(image) = %v, want ErrUnsupportedVolumeType", err)
+	}
+	var lf *LaunchFailure
+	if !errors.As(err, &lf) {
+		t.Fatalf("Run(image) = %T (%v), want *LaunchFailure", err, err)
+	}
+	if lf.Code != api.LaunchCodeUnsupportedVolumeType {
+		t.Errorf("LaunchFailure.Code = %q, want %q", lf.Code, api.LaunchCodeUnsupportedVolumeType)
+	}
+	if calls := m.calls(t); len(calls) != 0 {
+		t.Errorf("refused image start invoked sbx: %v", calls)
+	}
+}

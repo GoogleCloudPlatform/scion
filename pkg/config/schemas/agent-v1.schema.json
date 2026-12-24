@@ -281,18 +281,52 @@
     }
   },
   "$defs": {
+    "ociImageVolumeType": {
+      "type": "string",
+      "examples": ["image"],
+      "pattern": "^\\s*[Ii][Mm][Aa][Gg][Ee]\\s*$"
+    },
     "volumeMount": {
       "type": "object",
       "required": ["target"],
       "properties": {
         "source": { "type": "string" },
         "target": { "type": "string" },
-        "read_only": { "type": "boolean", "default": false },
-        "type": { "type": "string", "enum": ["local", "gcs"], "default": "local" },
+        "read_only": { "type": "boolean" },
+        "type": {
+          "type": "string",
+          "anyOf": [{ "enum": ["local", "gcs", "image"] }, { "$ref": "#/$defs/ociImageVolumeType" }],
+          "default": "local"
+        },
         "bucket": { "type": "string" },
         "prefix": { "type": "string" },
-        "mode": { "type": "string" }
-      }
+        "mode": { "type": "string" },
+        "pull_policy": {
+          "type": "string",
+          "enum": ["Always", "IfNotPresent", "Never"],
+          "description": "Kubernetes image pull policy for type 'image' (inherits the container pull policy when omitted)."
+        }
+      },
+      "if": {
+        "required": ["type"],
+        "properties": { "type": { "$ref": "#/$defs/ociImageVolumeType" } }
+      },
+      "then": {
+        "required": ["source"],
+        "properties": {
+          "read_only": { "const": true, "default": true },
+          "source": {
+            "description": "Image name with optional tag and optional @sha256 digest (64 lowercase hex digits).",
+            "pattern": "^([A-Za-z0-9]+([.-][A-Za-z0-9]+)*(:[0-9]+)?/)?[a-z0-9]+(([/._]|__|-+)[a-z0-9]+)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[a-f0-9]{64})?$"
+          },
+          "target": {
+            "description": "Absolute path without control characters or parent traversal; cannot replace / or /workspace.",
+            "pattern": "^/",
+            "not": { "pattern": "[\\x00-\\x1f\\x7f-\\x9f]|/\\.\\.(/|$)|^(/+\\.)*(/+workspace(/+\\.)*)?/*$" }
+          }
+        }
+      },
+      "else": { "properties": { "pull_policy": false, "read_only": { "default": false } } }
     },
     "resourceSpec": {
       "type": "object",

@@ -1,0 +1,119 @@
+{
+  "metadata": {
+    "name": "test-agent",
+    "namespace": "default",
+    "annotations": {
+      "gke-gcsfuse/volumes": "true",
+      "scion.gcs_volumes": "W3sic291cmNlIjoiIiwidGFyZ2V0IjoiL2RhdGEiLCJidWNrZXQiOiJkYXRhLWJ1Y2tldCIsInByZWZpeCI6IiJ9XQ=="
+    }
+  },
+  "spec": {
+    "volumes": [
+      {
+        "name": "workspace",
+        "emptyDir": {}
+      },
+      {
+        "name": "oci-img-vol-0",
+        "image": {
+          "reference": "us-east4-docker.pkg.dev/proj/repo/cli@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+          "pullPolicy": "Always"
+        }
+      },
+      {
+        "name": "gcs-vol-1",
+        "csi": {
+          "driver": "gcsfuse.csi.storage.gke.io",
+          "volumeAttributes": {
+            "bucketName": "data-bucket",
+            "mountOptions": "implicit-dirs"
+          }
+        }
+      }
+    ],
+    "containers": [
+      {
+        "name": "agent",
+        "image": "test:latest",
+        "command": [
+          "sh",
+          "-c",
+          "while [ ! -f /tmp/.scion-home-ready ]; do sleep 0.2; done; exec sciontool init -- sh \"$SCION_START_CMD\""
+        ],
+        "workingDir": "/workspace",
+        "env": [
+          {
+            "name": "SCION_START_CMD",
+            "value": "/home/scion/.scion/start-cmd"
+          },
+          {
+            "name": "SCION_HOST_UID",
+            "value": "HOST_UID"
+          },
+          {
+            "name": "SCION_HOST_GID",
+            "value": "HOST_GID"
+          },
+          {
+            "name": "HOME",
+            "value": "/home/scion"
+          },
+          {
+            "name": "USER",
+            "value": "scion"
+          },
+          {
+            "name": "LOGNAME",
+            "value": "scion"
+          }
+        ],
+        "resources": {
+          "requests": {
+            "cpu": "250m",
+            "ephemeral-storage": "10Gi",
+            "memory": "512Mi"
+          }
+        },
+        "volumeMounts": [
+          {
+            "name": "workspace",
+            "mountPath": "/workspace"
+          },
+          {
+            "name": "oci-img-vol-0",
+            "readOnly": true,
+            "mountPath": "/opt/tools"
+          },
+          {
+            "name": "gcs-vol-1",
+            "mountPath": "/data"
+          }
+        ],
+        "imagePullPolicy": "Always",
+        "securityContext": {
+          "capabilities": {
+            "drop": [
+              "ALL"
+            ]
+          },
+          "allowPrivilegeEscalation": false
+        },
+        "stdin": true,
+        "tty": true
+      }
+    ],
+    "restartPolicy": "Never",
+    "serviceAccountName": "agent-pulls",
+    "automountServiceAccountToken": false,
+    "securityContext": {
+      "runAsUser": 1000,
+      "runAsGroup": 1000,
+      "runAsNonRoot": true,
+      "fsGroup": -1,
+      "seccompProfile": {
+        "type": "RuntimeDefault"
+      }
+    }
+  },
+  "status": {}
+}

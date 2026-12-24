@@ -2550,3 +2550,60 @@ runtimes:
 		})
 	}
 }
+
+func TestValidateSchemas_OCIImageVolume(t *testing.T) {
+	const base = `type: image, source: ghcr.io/team/cli:v1, target: /opt/cli, read_only: true`
+	for _, tc := range []struct {
+		volume string
+		valid  bool
+	}{
+		{base, true},
+		{"source: /host, target: /mnt", true},
+		{"type: image, source: cli, target: /workspace/tools, read_only: true", true},
+		{"type: image, source: localhost:5000/org/cli:V2, target: /opt/cli, read_only: true", true},
+		{base + ", pull_policy: Always", true},
+		{base + ", pull_policy: Never", true},
+		{base + ", pull_policy: IfNotPresent", true},
+		{strings.Replace(base, "image", `" IMAGE "`, 1), true},
+		{strings.Replace(base, ":v1", "@sha256:"+strings.Repeat("0123456789abcdef", 4), 1), true},
+		{strings.Replace(base, "source: ghcr.io/team/cli:v1, ", "", 1), false},
+		{strings.Replace(base, "target: /opt/cli, ", "", 1), false},
+		{strings.Replace(base, ", read_only: true", "", 1), true},
+		{strings.Replace(base, "image", "oci-image", 1), false},
+		{strings.Replace(base, "true", "null", 1), false},
+		{strings.Replace(base, "true", "false", 1), false},
+		{base + ", pull_policy: always", false},
+		{"type: gcs, bucket: data, target: /mnt, pull_policy: Always", false},
+		{"source: /host, target: /mnt, pull_policy: Always", false},
+	} {
+		checkOCIVolume(t, tc.volume, tc.valid)
+	}
+	for _, source := range []string{"", "a b", "a\u00a0b", "a\n", "/host/path", "../cli", "https://registry/cli", "cli:", "cli@sha256:abc", "cli@sha256:" + strings.Repeat("g", 64)} {
+		checkOCIVolume(t, strings.Replace(base, "ghcr.io/team/cli:v1", fmt.Sprintf("%q", source), 1), false)
+	}
+	for _, target := range []string{"", "cli", "/opt/../cli", "/opt/cli\x00", "/", "//./", "/workspace", "//./workspace/./"} {
+		checkOCIVolume(t, strings.Replace(base, "/opt/cli", fmt.Sprintf("%q", target), 1), false)
+	}
+}
+
+func checkOCIVolume(t *testing.T, fields string, valid bool) {
+	t.Helper()
+	volume := "{" + fields + "}"
+	var v api.VolumeMount
+	require.NoError(t, yaml.Unmarshal([]byte(volume), &v))
+	apiErr := v.Validate()
+	assert.Equal(t, valid, apiErr == nil, "api: %s: %v", volume, apiErr)
+	defaults := validateInstanceAgentDefaults("instance.agent_defaults", &V1InstanceAgentDefaults{Volumes: []api.VolumeMount{v}})
+	assert.Equal(t, valid, len(defaults) == 0, "operator defaults: %s: %v", volume, defaults)
+	agent, err := ValidateAgentConfig([]byte(`schema_version: "1"
+volumes: [`+volume+`]`), "1")
+	require.NoError(t, err)
+	assert.Equal(t, valid, len(agent) == 0, "agent: %s: %v", volume, agent)
+	settings, err := ValidateSettings([]byte(`schema_version: "1"
+profiles:
+  test:
+    runtime: kubernetes
+    volumes: [`+volume+`]`), "1")
+	require.NoError(t, err)
+	assert.Equal(t, valid, len(settings) == 0, "settings: %s: %v", volume, settings)
+}

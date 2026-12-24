@@ -316,7 +316,7 @@ func (st *legacyLayerState) touch(keys ...string) {
 // It is an error when the legacy shape cannot decode the file.
 func convertLegacySettingsLayer(fk, lower *koanf.Koanf) (converted map[string]interface{}, warnings []string, err error) {
 	legacy := &Settings{}
-	if err := fk.Unmarshal("", legacy); err != nil {
+	if err := decodeSettings(fk, legacy, nil); err != nil {
 		return nil, nil, fmt.Errorf("decoding legacy settings: %w", err)
 	}
 	vs, warnings := AdaptLegacySettings(legacy)

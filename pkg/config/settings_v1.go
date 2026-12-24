@@ -5185,7 +5185,7 @@ func unmarshalVersionedSettings(k *koanf.Koanf, settings *VersionedSettings) err
 			return err
 		}
 	}
-	err := k.Unmarshal("", settings)
+	err := decodeSettings(k, settings, nil)
 	if err != nil {
 		err = unmarshalSkippingBadSettings(k, settings)
 	}
@@ -5237,7 +5237,7 @@ func unmarshalSkippingBadSettings(k *koanf.Koanf, settings *VersionedSettings) e
 		HarnessConfigs: make(map[string]HarnessConfigEntry),
 		Profiles:       make(map[string]V1ProfileConfig),
 	}
-	if err := k.Unmarshal("", settings); err != nil {
+	if err := decodeSettings(k, settings, nil); err != nil {
 		return errSettingsDoNotDecode
 	}
 	return nil
@@ -5299,7 +5299,7 @@ func undecodableSettingsKeys(k *koanf.Koanf) []string {
 			bad = append(bad, key)
 			continue
 		}
-		if err := probe.Unmarshal("", &VersionedSettings{}); err != nil {
+		if err := decodeSettings(probe, &VersionedSettings{}, nil); err != nil {
 			bad = append(bad, key)
 		}
 	}
