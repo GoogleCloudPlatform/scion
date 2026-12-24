@@ -612,7 +612,7 @@ func TestCreateAgent_TwoPhaseWorkspaceBootstrap(t *testing.T) {
 				srv, s, project, disp := setupRemoteBrokerWorkspaceServer(t)
 				require.Empty(t, project.GitRemote, "fixture check: non-git project")
 				markLinkedOrigin(t, s, project)
-				srv.config.ProjectStorageConfig = ProjectStorageConfig{Backend: "nfs"}
+				srv.config.ProjectStorageConfig = projectStorageFromWorkspace(nfsConfig(t.TempDir()))
 				setBrokerWorkspaceStorage(t, s, project.DefaultRuntimeBrokerID, &api.BrokerWorkspaceStorage{Backend: "nfs"})
 
 				req := tc.req
@@ -633,7 +633,7 @@ func TestCreateAgent_TwoPhaseWorkspaceBootstrap(t *testing.T) {
 		srv, s, project, disp := setupRemoteBrokerWorkspaceServer(t)
 		require.Empty(t, project.GitRemote, "fixture check: non-git project")
 		markLinkedOrigin(t, s, project)
-		srv.config.ProjectStorageConfig = ProjectStorageConfig{Backend: "nfs"}
+		srv.config.ProjectStorageConfig = projectStorageFromWorkspace(nfsConfig(t.TempDir()))
 
 		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
 			Name:                      "shared-mismatch",
