@@ -148,7 +148,7 @@ func TestMultiIdentityP2_ListSetPrimaryUnlink_ImmediateSessionInvalidationAndD1D
 	require.NoError(t, err)
 
 	// Mint a profile-scoped PAT (D5: must survive unlinking an identity).
-	patValue, _, err := srv.userAccessTokenService.CreateToken(ctx, alice.ID, "ci-token", store.UATBoundaryHub, "", []string{"user:read"}, nil)
+	patValue, _, err := srv.uatService.CreateToken(ctx, alice.ID, "ci-token", "", []string{"user:read"}, nil)
 	require.NoError(t, err)
 
 	// Subscribe to membership-changed events to verify SEC-4 SSE invalidation signal.
