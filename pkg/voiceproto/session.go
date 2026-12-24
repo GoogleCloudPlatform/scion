@@ -172,7 +172,7 @@ type ReplyDiagEvent struct {
 	// TranscriptShape is the content-free delta shape of the provider
 	// transcript (counts only), set on transcript verification stages when
 	// the provider reports it.
-	TranscriptShape *TranscriptShape
+	TranscriptShape   *TranscriptShape
 	PlayRefusalReason string
 	DurationMs        int64
 	DurationState     string

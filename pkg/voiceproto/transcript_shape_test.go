@@ -33,6 +33,8 @@ func TestShapeOfTranscriptDeltas(t *testing.T) {
 		{"whole words without spaces", []string{"Here's", "what", "said."}, 0, TranscriptShape{Deltas: 3, TightBoundaries: 2}},
 		{"mid word split", []string{"Do", "ne."}, 0, TranscriptShape{Deltas: 2, TightBoundaries: 1}},
 		{"sentence chunks joined by the assembler", []string{"It works.", "Ship it."}, 0, TranscriptShape{Deltas: 2}},
+		{"late count above length is clamped", []string{"A", "b"}, 5, TranscriptShape{Deltas: 2, LateDeltas: 2, TightBoundaries: 1}},
+		{"negative late count is clamped", []string{"A", " b"}, -3, TranscriptShape{Deltas: 2, SpacedDeltas: 1}},
 		{"late deltas", []string{"A", " b", " c"}, 2, TranscriptShape{Deltas: 3, LateDeltas: 2, SpacedDeltas: 2}},
 	}
 	for _, tc := range tests {
@@ -45,7 +47,9 @@ func TestShapeOfTranscriptDeltas(t *testing.T) {
 }
 
 func TestTranscriptShapeSink(t *testing.T) {
-	// No sink: reporting is a no-op.
+	// No sink or nil context: reporting is a no-op.
+	//nolint:staticcheck // nil context is the case under test
+	ReportTranscriptShape(nil, TranscriptShape{Deltas: 1})
 	ReportTranscriptShape(context.Background(), TranscriptShape{Deltas: 1})
 
 	var sink TranscriptShape

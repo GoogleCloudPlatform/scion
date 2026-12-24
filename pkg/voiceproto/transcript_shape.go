@@ -43,6 +43,7 @@ type TranscriptShape struct {
 func ShapeOfTranscriptDeltas(deltas []string, lateDeltas int) TranscriptShape {
 	var sh TranscriptShape
 	var last rune
+	lateDeltas = max(0, min(lateDeltas, len(deltas)))
 	for i, d := range deltas {
 		if d == "" {
 			continue
@@ -77,6 +78,9 @@ func WithTranscriptShapeSink(ctx context.Context, sink *TranscriptShape) context
 
 // ReportTranscriptShape stores sh in the sink attached to ctx, if any.
 func ReportTranscriptShape(ctx context.Context, sh TranscriptShape) {
+	if ctx == nil {
+		return
+	}
 	if sink, ok := ctx.Value(transcriptShapeSinkKey{}).(*TranscriptShape); ok && sink != nil {
 		*sink = sh
 	}
