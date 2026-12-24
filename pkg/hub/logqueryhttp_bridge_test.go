@@ -17,11 +17,14 @@
 package hub
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/logqueryhttp"
@@ -120,5 +123,68 @@ func TestNewLogQueryAdapter_InvalidConfig(t *testing.T) {
 		if q := newLogQueryAdapter(cfg); q != nil {
 			t.Errorf("newLogQueryAdapter(%+v) = %v, want nil", cfg, q)
 		}
+	}
+}
+
+// lateTailQuerier is a log backend whose tail delivers one entry after delay.
+type lateTailQuerier struct {
+	fakeLogQuerier
+	delay time.Duration
+}
+
+func (q *lateTailQuerier) Tail(ctx context.Context, _ LogQueryOptions) (<-chan CloudLogEntry, func(), error) {
+	ch := make(chan CloudLogEntry)
+	go func() {
+		defer close(ch)
+		select {
+		case <-time.After(q.delay):
+		case <-ctx.Done():
+			return
+		}
+		select {
+		case ch <- CloudLogEntry{InsertID: "late", Message: "late entry"}:
+		case <-ctx.Done():
+		}
+	}()
+	return ch, func() {}, nil
+}
+
+// TestLogStreams_OutliveWriteTimeout checks that the server's WriteTimeout
+// does not cut the log streams.
+func TestLogStreams_OutliveWriteTimeout(t *testing.T) {
+	srv, s := testServer(t)
+	agent := createTestAgent(t, s)
+	const writeTimeout = 200 * time.Millisecond
+	srv.logQueryService = &lateTailQuerier{delay: 3 * writeTimeout}
+
+	ts := httptest.NewUnstartedServer(srv.Handler())
+	ts.Config.WriteTimeout = writeTimeout
+	ts.Start()
+	defer ts.Close()
+
+	for _, path := range []string{
+		"/api/v1/agents/" + agent.ID + "/cloud-logs/stream",
+		"/api/v1/agents/" + agent.ID + "/message-logs/stream",
+		"/api/v1/projects/" + agent.ProjectID + "/message-logs/stream",
+		"/api/v1/admin/diagnostics/logs/stream",
+	} {
+		t.Run(path, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+testDevToken)
+			resp, err := ts.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			body, err := io.ReadAll(resp.Body)
+			if err != nil || resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "late entry") {
+				t.Errorf("stream = %d %q (%v), want the entry sent after the write timeout", resp.StatusCode, body, err)
+			}
+		})
 	}
 }

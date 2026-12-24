@@ -408,12 +408,7 @@ func (s *Server) handleAgentCloudLogsStream(w http.ResponseWriter, r *http.Reque
 		recheckAction, recheckPermission = ActionAttach, "agent.attach"
 	}
 
-	// Set SSE headers
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-	flusher.Flush()
+	rc := startLogStream(w, flusher)
 
 	// Open a Tail stream via the Cloud Logging Tail API
 	tailCh, tailCancel, err := lq.Tail(ctx, opts)
@@ -423,8 +418,7 @@ func (s *Server) handleAgentCloudLogsStream(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		slog.Error("failed to open tail stream", "agent_id", agentID, "project_id", agent.ProjectID, "error", err)
-		_, _ = fmt.Fprintf(w, "event: error\ndata: {\"message\":\"failed to open log stream\"}\n\n")
-		flusher.Flush()
+		_, _ = writeSSEFrame(w, flusher, rc, "event: error\ndata: {\"message\":\"failed to open log stream\"}\n\n")
 		return
 	}
 	defer tailCancel()
@@ -450,24 +444,41 @@ func (s *Server) handleAgentCloudLogsStream(w http.ResponseWriter, r *http.Reque
 			if err != nil {
 				continue
 			}
-			_, _ = fmt.Fprintf(w, "event: log\ndata: %s\n\n", data)
-			flusher.Flush()
+			if _, err := writeSSEFrame(w, flusher, rc, fmt.Sprintf("event: log\ndata: %s\n\n", data)); err != nil {
+				return
+			}
 		case <-heartbeat.C:
-			_, _ = fmt.Fprintf(w, ":heartbeat %d\n\n", time.Now().UnixMilli())
-			flusher.Flush()
+			if _, err := writeSSEFrame(w, flusher, rc, fmt.Sprintf(":heartbeat %d\n\n", time.Now().UnixMilli())); err != nil {
+				return
+			}
 		case <-recheck:
 			if !s.streamTokenStillAuthorized(ctx, agentResource(agent), recheckAction, recheckPermission) {
 				endStreamForCredential(ctx, w, flusher)
 				return
 			}
 		case <-timeout.C:
-			_, _ = fmt.Fprintf(w, "event: timeout\ndata: {\"message\":\"stream timeout, please reconnect\"}\n\n")
-			flusher.Flush()
+			_, _ = writeSSEFrame(w, flusher, rc, "event: timeout\ndata: {\"message\":\"stream timeout, please reconnect\"}\n\n")
 			return
 		case <-ctx.Done():
 			return
 		}
 	}
+}
+
+// startLogStream sends the SSE headers of a log stream and clears the
+// server's WriteTimeout, which would otherwise cut the stream after 60
+// seconds. Write the frames with writeSSEFrame, which bounds each write.
+func startLogStream(w http.ResponseWriter, flusher http.Flusher) *http.ResponseController {
+	rc := http.NewResponseController(w)
+	if err := rc.SetWriteDeadline(time.Time{}); err != nil {
+		slog.Debug("failed to clear the write deadline of a log stream", "error", err)
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	flusher.Flush()
+	return rc
 }
 
 // handleAgentMessageLogs handles GET /api/v1/agents/{id}/message-logs
@@ -634,11 +645,7 @@ func (s *Server) handleAgentMessageLogsStream(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-	flusher.Flush()
+	rc := startLogStream(w, flusher)
 
 	tailCh, tailCancel, err := lq.Tail(ctx, opts)
 	if err != nil {
@@ -647,8 +654,7 @@ func (s *Server) handleAgentMessageLogsStream(w http.ResponseWriter, r *http.Req
 			return
 		}
 		slog.Error("failed to open message log tail stream", "agent_id", agentID, "project_id", agent.ProjectID, "error", err)
-		_, _ = fmt.Fprintf(w, "event: error\ndata: {\"message\":\"failed to open message log stream\"}\n\n")
-		flusher.Flush()
+		_, _ = writeSSEFrame(w, flusher, rc, "event: error\ndata: {\"message\":\"failed to open message log stream\"}\n\n")
 		return
 	}
 	defer tailCancel()
@@ -672,19 +678,20 @@ func (s *Server) handleAgentMessageLogsStream(w http.ResponseWriter, r *http.Req
 			if err != nil {
 				continue
 			}
-			_, _ = fmt.Fprintf(w, "event: log\ndata: %s\n\n", data)
-			flusher.Flush()
+			if _, err := writeSSEFrame(w, flusher, rc, fmt.Sprintf("event: log\ndata: %s\n\n", data)); err != nil {
+				return
+			}
 		case <-heartbeat.C:
-			_, _ = fmt.Fprintf(w, ":heartbeat %d\n\n", time.Now().UnixMilli())
-			flusher.Flush()
+			if _, err := writeSSEFrame(w, flusher, rc, fmt.Sprintf(":heartbeat %d\n\n", time.Now().UnixMilli())); err != nil {
+				return
+			}
 		case <-recheck:
 			if !s.streamTokenStillAuthorized(ctx, res, recheckAction, recheckPermission) {
 				endStreamForCredential(ctx, w, flusher)
 				return
 			}
 		case <-timeout.C:
-			_, _ = fmt.Fprintf(w, "event: timeout\ndata: {\"message\":\"stream timeout, please reconnect\"}\n\n")
-			flusher.Flush()
+			_, _ = writeSSEFrame(w, flusher, rc, "event: timeout\ndata: {\"message\":\"stream timeout, please reconnect\"}\n\n")
 			return
 		case <-ctx.Done():
 			return
@@ -832,11 +839,7 @@ func (s *Server) handleProjectMessageLogsStream(w http.ResponseWriter, r *http.R
 		LogID:     logging.MessageLogID,
 	}
 
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-	flusher.Flush()
+	rc := startLogStream(w, flusher)
 
 	tailCh, tailCancel, err := lq.Tail(ctx, opts)
 	if err != nil {
@@ -845,8 +848,7 @@ func (s *Server) handleProjectMessageLogsStream(w http.ResponseWriter, r *http.R
 			return
 		}
 		slog.Error("failed to open project message log tail stream", "project_id", projectID, "error", err)
-		_, _ = fmt.Fprintf(w, "event: error\ndata: {\"message\":\"failed to open message log stream\"}\n\n")
-		flusher.Flush()
+		_, _ = writeSSEFrame(w, flusher, rc, "event: error\ndata: {\"message\":\"failed to open message log stream\"}\n\n")
 		return
 	}
 	defer tailCancel()
@@ -870,19 +872,20 @@ func (s *Server) handleProjectMessageLogsStream(w http.ResponseWriter, r *http.R
 			if err != nil {
 				continue
 			}
-			_, _ = fmt.Fprintf(w, "event: log\ndata: %s\n\n", data)
-			flusher.Flush()
+			if _, err := writeSSEFrame(w, flusher, rc, fmt.Sprintf("event: log\ndata: %s\n\n", data)); err != nil {
+				return
+			}
 		case <-heartbeat.C:
-			_, _ = fmt.Fprintf(w, ":heartbeat %d\n\n", time.Now().UnixMilli())
-			flusher.Flush()
+			if _, err := writeSSEFrame(w, flusher, rc, fmt.Sprintf(":heartbeat %d\n\n", time.Now().UnixMilli())); err != nil {
+				return
+			}
 		case <-recheck:
 			if !s.streamTokenStillAuthorized(ctx, projectResource(project), ActionRead, "project.read") {
 				endStreamForCredential(ctx, w, flusher)
 				return
 			}
 		case <-timeout.C:
-			_, _ = fmt.Fprintf(w, "event: timeout\ndata: {\"message\":\"stream timeout, please reconnect\"}\n\n")
-			flusher.Flush()
+			_, _ = writeSSEFrame(w, flusher, rc, "event: timeout\ndata: {\"message\":\"stream timeout, please reconnect\"}\n\n")
 			return
 		case <-ctx.Done():
 			return
