@@ -349,10 +349,11 @@ func TestCapabilityNegotiation_O5Matrix(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			da := tc.draftAllowed
 			sess := NewSession(NewSimProvider(), newDraftTestDispatcher(nil), SessionConfig{
-				SessionID:       "vs_cap_" + tc.name,
-				FeedCorrelation: tc.feedCorr,
-				DraftAllowed:    &da,
-				RecallAllowed:   tc.recallAllowed,
+				SessionID:            "vs_cap_" + tc.name,
+				FeedCorrelation:      tc.feedCorr,
+				EnforcePreSendGround: true,
+				DraftAllowed:         &da,
+				RecallAllowed:        tc.recallAllowed,
 			})
 			sess.SetAutoTurnsAllowed(tc.autoAllowed)
 			if tc.timeZone != "" {
@@ -391,6 +392,98 @@ func TestCapabilityNegotiation_O5Matrix(t *testing.T) {
 			}
 			if !tc.wantRecall && strings.Contains(string(raw), `"recall"`) {
 				t.Fatalf("ungranted recall leaked into session.ready JSON: %s", raw)
+			}
+		})
+	}
+}
+
+// TestDiscrepancy5_DraftCapabilityAlignedWithEnforcePreSendGround verifies
+// that SessionReadyMessage.Draft and SessionReadyMessage.Capabilities align
+// with EnforcePreSendGround at runtime: a non-enforcing Hub never grants
+// "draft" (even if the client requests it or DraftAllowed is set), while an
+// enforcing Hub grants "draft" to capable clients and preserves O5 old-peer
+// negotiation (no grant + no-send legacy guidance) when the client omits it.
+func TestDiscrepancy5_DraftCapabilityAlignedWithEnforcePreSendGround(t *testing.T) {
+	trueVal := true
+	cases := []struct {
+		name         string
+		enforce      bool
+		draftAllowed *bool
+		extSubproto  bool
+		helloCaps    []string
+		wantDraft    bool
+		wantCapToken bool
+	}{
+		{
+			name:         "non_enforcing_hub_never_grants_draft_default",
+			enforce:      false,
+			draftAllowed: nil,
+			extSubproto:  true,
+			helloCaps:    []string{CapabilityDraft, CapabilityAutoTurns},
+			wantDraft:    false,
+			wantCapToken: false,
+		},
+		{
+			name:         "non_enforcing_hub_never_grants_draft_even_with_override",
+			enforce:      false,
+			draftAllowed: &trueVal,
+			extSubproto:  true,
+			helloCaps:    []string{CapabilityDraft},
+			wantDraft:    false,
+			wantCapToken: false,
+		},
+		{
+			name:         "enforcing_hub_grants_draft_to_capable_client_ext",
+			enforce:      true,
+			draftAllowed: nil,
+			extSubproto:  true,
+			helloCaps:    []string{CapabilityDraft},
+			wantDraft:    true,
+			wantCapToken: true,
+		},
+		{
+			name:         "enforcing_hub_grants_draft_to_capable_client_v1",
+			enforce:      true,
+			draftAllowed: nil,
+			extSubproto:  false,
+			helloCaps:    []string{CapabilityDraft},
+			wantDraft:    true,
+			wantCapToken: false,
+		},
+		{
+			name:         "enforcing_hub_preserves_o5_old_peer_without_draft_cap",
+			enforce:      true,
+			draftAllowed: nil,
+			extSubproto:  true,
+			helloCaps:    []string{CapabilityAutoTurns},
+			wantDraft:    false,
+			wantCapToken: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sess := NewSession(NewSimProvider(), newDraftTestDispatcher(nil), SessionConfig{
+				SessionID:            "vs_d5_" + tc.name,
+				EnforcePreSendGround: tc.enforce,
+				DraftAllowed:         tc.draftAllowed,
+			})
+			sess.SetExtSubprotocol(tc.extSubproto)
+			ready, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+				V:            ProtocolVersion,
+				Type:         TypeSessionHello,
+				ClientKind:   ClientKindWeb,
+				Audio:        DefaultAudioFormat(),
+				Capabilities: tc.helloCaps,
+			})
+			if err != nil {
+				t.Fatalf("HandleHello: %v", err)
+			}
+			if ready.Draft != tc.wantDraft || sess.DraftNegotiated() != tc.wantDraft {
+				t.Fatalf("draft ready=%v sess=%v, want %v", ready.Draft, sess.DraftNegotiated(), tc.wantDraft)
+			}
+			if ready.HasCapability(CapabilityDraft) != tc.wantCapToken {
+				t.Fatalf("ready.HasCapability(draft)=%v (caps=%v), want %v", ready.HasCapability(CapabilityDraft), ready.Capabilities, tc.wantCapToken)
 			}
 		})
 	}

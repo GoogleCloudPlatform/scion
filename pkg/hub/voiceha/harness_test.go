@@ -666,12 +666,19 @@ func (c *VoiceWSClient) SendControl(msg voiceproto.Message) {
 // Hello sends session.hello with capability "continuity" and returns session.ready.
 func (c *VoiceWSClient) Hello(continuationID, deviceID string, claimPlayback, visible, audioReady bool) voiceproto.SessionReadyMessage {
 	c.t.Helper()
+	return c.HelloWithCapabilities(continuationID, deviceID, claimPlayback, visible, audioReady, []string{voiceproto.CapabilityContinuity})
+}
+
+// HelloWithCapabilities sends session.hello with caller-specified capabilities
+// and returns session.ready.
+func (c *VoiceWSClient) HelloWithCapabilities(continuationID, deviceID string, claimPlayback, visible, audioReady bool, capabilities []string) voiceproto.SessionReadyMessage {
+	c.t.Helper()
 	c.SendControl(voiceproto.SessionHelloMessage{
 		V:              voiceproto.ProtocolVersion,
 		Type:           voiceproto.TypeSessionHello,
 		ClientKind:     voiceproto.ClientKindWeb,
 		Audio:          voiceproto.DefaultAudioFormat(),
-		Capabilities:   []string{voiceproto.CapabilityContinuity},
+		Capabilities:   capabilities,
 		ContinuationID: continuationID,
 		DeviceID:       deviceID,
 		ClaimPlayback:  claimPlayback,

@@ -333,7 +333,9 @@ func expectCloseCode(t *testing.T, conn *websocket.Conn, wantCode int) {
 
 func TestVoiceWS_SimulatedRoundTrip_WebAndCLI(t *testing.T) {
 	deps := newFakeDeps()
-	ts, _ := startTestServer(t, deps, DefaultConfig())
+	cfg := DefaultConfig()
+	cfg.EnforcePreSendGround = false // exercises WS auth/framing round-trip with ungrounded SimProvider
+	ts, _ := startTestServer(t, deps, cfg)
 
 	cases := []struct {
 		name       string
@@ -1153,7 +1155,9 @@ func TestVoiceWS_LogHygiene(t *testing.T) {
 	var logBuf syncBuffer
 	deps := newFakeDeps()
 	deps.logger = slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	ts, _ := startTestServer(t, deps, DefaultConfig())
+	cfg := DefaultConfig()
+	cfg.EnforcePreSendGround = false // exercises log redaction on direct SimProvider round-trip
+	ts, _ := startTestServer(t, deps, cfg)
 
 	const (
 		secretBearer  = "eyJ.SENSITIVE-TOKEN-998877.sig"
@@ -1629,6 +1633,7 @@ func TestVoiceWS_IdleTimeout_NormalVsInterruptedInFlightTurn(t *testing.T) {
 		base := time.Date(2026, 12, 20, 2, 0, 0, 0, time.UTC)
 		now.Store(base.UnixNano())
 		cfg := DefaultConfig()
+		cfg.EnforcePreSendGround = false // stub provider has no input transcription
 		cfg.IdleTimeout = time.Second
 		cfg.Clock = func() time.Time { return time.Unix(0, now.Load()) }
 		cfg.SessionFactory = func(_ string, sc voiceproto.SessionConfig) *voiceproto.Session {

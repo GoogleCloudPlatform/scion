@@ -1389,3 +1389,137 @@ func TestOpenAIEvidence_ReaderOverflowFailsClosed(t *testing.T) {
 		}
 	})
 }
+
+func TestOpenAIEvidence_DrainErrorHandling(t *testing.T) {
+	dir := []voiceproto.DirectoryAgent{
+		{AgentID: "build", Project: "atlas", DisplayName: "Build", Role: "build", Allowed: true},
+	}
+	pcm := makeDeterministicPCM(0x44556677, voiceproto.DefaultAudioFormat(), 2)
+	argsJSON := `{"target_hint":"build","project_hint":"atlas","body":"the test passed"}`
+
+	startServer := func(t *testing.T, postResponseDone func(conn *websocket.Conn)) string {
+		t.Helper()
+		upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			_ = conn.WriteJSON(map[string]any{"type": "session.created", "session": map[string]any{"id": "s_err"}})
+			for {
+				var msg map[string]any
+				if err := conn.ReadJSON(&msg); err != nil {
+					return
+				}
+				switch msg["type"] {
+				case "session.update":
+					_ = conn.WriteJSON(map[string]any{"type": "session.updated"})
+				case "input_audio_buffer.commit":
+					_ = conn.WriteJSON(map[string]any{"type": "input_audio_buffer.committed", "item_id": "item_err_1"})
+				case "response.create":
+					_ = conn.WriteJSON(map[string]any{"type": "response.created", "response": map[string]any{"id": "resp_err_1"}})
+					_ = conn.WriteJSON(map[string]any{
+						"type": "response.done",
+						"response": map[string]any{
+							"id": "resp_err_1", "status": "completed",
+							"output": []map[string]any{{
+								"id": "item_fc_err", "type": "function_call", "call_id": "call_err_1",
+								"name": sendAgentMessageToolName, "arguments": argsJSON,
+							}},
+						},
+					})
+					postResponseDone(conn)
+					return
+				}
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return "ws" + strings.TrimPrefix(srv.URL, "http")
+	}
+
+	t.Run("ws_close_during_drain_returns_error", func(t *testing.T) {
+		wsURL := startServer(t, func(conn *websocket.Conn) {
+			_ = conn.Close()
+		})
+		adapter, err := NewAdapter(Config{
+			EndpointURL:         wsURL,
+			CredentialLookup:    StaticCredentialLookup("test-key"),
+			Directory:           dir,
+			EvidenceWaitTimeout: 150 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		defer func() { _ = adapter.Close() }()
+
+		_, err = adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u_eof", RequestID: "r_eof", AudioPCM16: pcm, AudioFormat: voiceproto.DefaultAudioFormat(),
+		})
+		if err == nil || !errors.Is(err, voiceproto.ErrProviderUnavailable) {
+			t.Fatalf("PlanUtterance err = %v, want ErrProviderUnavailable on drain EOF", err)
+		}
+	})
+
+	t.Run("upstream_error_event_during_drain_returns_error", func(t *testing.T) {
+		wsURL := startServer(t, func(conn *websocket.Conn) {
+			_ = conn.WriteJSON(map[string]any{
+				"type":  "error",
+				"error": map[string]any{"type": "server_error", "message": "upstream failure"},
+			})
+			time.Sleep(50 * time.Millisecond)
+		})
+		adapter, err := NewAdapter(Config{
+			EndpointURL:         wsURL,
+			CredentialLookup:    StaticCredentialLookup("test-key"),
+			Directory:           dir,
+			EvidenceWaitTimeout: 150 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		defer func() { _ = adapter.Close() }()
+
+		_, err = adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u_upstream_err", RequestID: "r_upstream_err", AudioPCM16: pcm, AudioFormat: voiceproto.DefaultAudioFormat(),
+		})
+		if err == nil || !errors.Is(err, voiceproto.ErrProviderUnavailable) {
+			t.Fatalf("PlanUtterance err = %v, want ErrProviderUnavailable on upstream error event", err)
+		}
+	})
+
+	t.Run("transcription_failed_event_marks_unavailable_and_exits_early", func(t *testing.T) {
+		wsURL := startServer(t, func(conn *websocket.Conn) {
+			_ = conn.WriteJSON(map[string]any{
+				"type":    "conversation.item.input_audio_transcription.failed",
+				"item_id": "item_err_1",
+			})
+			time.Sleep(500 * time.Millisecond)
+		})
+		adapter, err := NewAdapter(Config{
+			EndpointURL:         wsURL,
+			CredentialLookup:    StaticCredentialLookup("test-key"),
+			Directory:           dir,
+			EvidenceWaitTimeout: 500 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("NewAdapter: %v", err)
+		}
+		defer func() { _ = adapter.Close() }()
+
+		start := time.Now()
+		plan, err := adapter.PlanUtterance(context.Background(), voiceproto.UtteranceRequest{
+			UtteranceID: "u_tr_fail", RequestID: "r_tr_fail", AudioPCM16: pcm, AudioFormat: voiceproto.DefaultAudioFormat(),
+		})
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("PlanUtterance: %v", err)
+		}
+		if plan.Evidence == nil || !plan.Evidence.Unavailable || plan.Evidence.Final {
+			t.Fatalf("Evidence = %+v, want Unavailable=true Final=false", plan.Evidence)
+		}
+		if elapsed > 250*time.Millisecond {
+			t.Fatalf("drain took %v, expected early exit on transcription.failed", elapsed)
+		}
+	})
+}

@@ -517,8 +517,9 @@ func TestCatalog_NewBrowserToOldEightTokenHubCompatibility(t *testing.T) {
 	prov := &catalogStubProvider{}
 	disp := NewSimDispatcher(nil)
 	sess := NewSession(prov, disp, SessionConfig{
-		SessionID:     "vs_old_8tok_hub",
-		RecallAllowed: true,
+		SessionID:            "vs_old_8tok_hub",
+		EnforcePreSendGround: true,
+		RecallAllowed:        true,
 	})
 	ready := helloForCatalogTest(sess, eightTokenCaps, true)
 	if ready.Help != nil {

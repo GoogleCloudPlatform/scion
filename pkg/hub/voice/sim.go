@@ -51,6 +51,19 @@ func (d *simContinuityDispatcher) Reconcile(ctx context.Context, requestID strin
 	return d.SimDispatcher.Reconcile(ctx, requestID)
 }
 
+func (d *simContinuityDispatcher) EnsureCommittedIntent(ctx context.Context, requestID, utteranceID string) error {
+	if ic, ok := d.reconciler.(voiceproto.IntentCommitter); ok {
+		return ic.EnsureCommittedIntent(ctx, requestID, utteranceID)
+	}
+	return nil
+}
+
+func (d *simContinuityDispatcher) SettleAbortedIntent(ctx context.Context, requestID, reason string) {
+	if ic, ok := d.reconciler.(voiceproto.IntentCommitter); ok {
+		ic.SettleAbortedIntent(ctx, requestID, reason)
+	}
+}
+
 // NewDefaultSimSession constructs a deterministic, zero-network, zero-API-key
 // voiceproto.Session seeded with DefaultSimAgentID in DefaultSimProject.
 func NewDefaultSimSession(sessionID string, cfg voiceproto.SessionConfig) *voiceproto.Session {

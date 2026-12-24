@@ -564,7 +564,11 @@ func (d *integratedHubDeps) ResolveDelegateTarget(ctx context.Context, snap Auth
 		err      error
 	)
 	if req.PinnedAgentID != "" {
-		resolved, err = d.delegateH.VerifyPinnedTarget(ctx, caller, req.PinnedAgentID, req.PinnedFingerprint)
+		if strings.TrimSpace(req.PinnedFingerprint) == "" {
+			resolved, err = d.delegateH.LookupAuthorizedAgent(ctx, caller, req.PinnedAgentID)
+		} else {
+			resolved, err = d.delegateH.VerifyPinnedTarget(ctx, caller, req.PinnedAgentID, req.PinnedFingerprint)
+		}
 	} else {
 		resolved, err = d.delegateH.ResolveAuthorizedTargetWithOptions(ctx, caller, req.TargetHint, req.ProjectHint, hubdelegate.ResolveOptions{Voice: true})
 	}
@@ -997,6 +1001,7 @@ func TestIntegration_TwoAudioPayloadsBothOrdersDiscardDeniedAmbiguous(t *testing
 	})
 
 	cfg := DefaultConfig()
+	cfg.EnforcePreSendGround = false // exercises direct Gemini audio routing/discard/denied/ambiguous transport
 	cfg.ProviderMode = ProviderModeGemini
 	cfg.MaxProviderTurnsPerMinute = 120
 	cfg.MaxProviderTurnsBurst = 30
@@ -1312,6 +1317,7 @@ func TestIntegration_ReconnectRefreshesDispatcherAuthSnapshot(t *testing.T) {
 	mock.registerPCMRoute(pcmAlpha, mockRoute{targetHint: "agent-alpha", projectHint: "alpha", body: "ping alpha"})
 
 	cfg := DefaultConfig()
+	cfg.EnforcePreSendGround = false // exercises direct Gemini audio routing/discard/denied/ambiguous transport
 	cfg.ProviderMode = ProviderModeGemini
 	cfg.MaxProviderTurnsPerMinute = 120
 	cfg.MaxProviderTurnsBurst = 30
@@ -1435,6 +1441,7 @@ func TestIntegration_GeminiAndOpenAI_SameNameReportersAndDelayedReply(t *testing
 
 	// 1. OpenAI session via Handler.buildSession + ProviderConfig.
 	oaCfg := DefaultConfig()
+	oaCfg.EnforcePreSendGround = false // exercises cross-provider routing & delayed reply transport
 	oaCfg.MaxProviderTurnsPerMinute = 120
 	oaCfg.MaxProviderTurnsBurst = 30
 	oaCfg.ProviderConfig = func() ProviderSelectionConfig {
@@ -1610,6 +1617,7 @@ func TestIntegration_GeminiAndOpenAI_SameNameReportersAndDelayedReply(t *testing
 
 	// 2. Gemini session via Handler.buildSession + ProviderConfig resolves the exact same target.
 	gemCfg := DefaultConfig()
+	gemCfg.EnforcePreSendGround = false // exercises cross-provider routing & delayed reply transport
 	gemCfg.MaxProviderTurnsPerMinute = 120
 	gemCfg.MaxProviderTurnsBurst = 30
 	gemCfg.ProviderConfig = func() ProviderSelectionConfig {
@@ -1696,6 +1704,7 @@ func TestIntegration_OperatorSelection_BrowserProtocolParityAndProviderSwitchEvi
 	adminHandler := NewAdminSettingsHandler(hDeps)
 
 	cfg := DefaultConfig()
+	cfg.EnforcePreSendGround = false // exercises operator provider switching & eviction transport
 	cfg.MaxProviderTurnsPerMinute = 120
 	cfg.MaxProviderTurnsBurst = 30
 	cfg.ProviderConfig = func() ProviderSelectionConfig {

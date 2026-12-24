@@ -330,3 +330,167 @@ func TestHubWS_Gemini_BlankComposerOfferAndSubmit(t *testing.T) {
 	assert.Equal(t, uint64(0), c.DraftsCreated)
 	assert.Equal(t, uint64(0), c.DraftsSent)
 }
+
+// TestHubWS_DefaultConfig_EnforcesBothProvidersAndDiscrepancy5 verifies the
+// G4/G5 production default without manually setting EnforcePreSendGround=true:
+//   - DefaultConfig() enforces pre-send grounding on Gemini (unbound ->
+//     Unavailable -> blank composer offer for capable clients, legacy no-send
+//     guidance for old peers, 0 dispatches until explicit user compose).
+//   - DefaultConfig() enforces pre-send grounding on OpenAI (grounded speech ->
+//     draft-confirm only, 0 dispatches until explicit Send; ungrounded -> 0
+//     dispatches, 0 drafts).
+//   - Discrepancy 5: SessionReadyMessage.Draft aligns with EnforcePreSendGround
+//     at runtime (true when enforcing + client requests draft; false when
+//     EnforcePreSendGround=false even if client requests draft; false for old
+//     peers omitting draft).
+func TestHubWS_DefaultConfig_EnforcesBothProvidersAndDiscrepancy5(t *testing.T) {
+	t.Run("gemini_default_config_enforces_and_preserves_o5", func(t *testing.T) {
+		hub := newIntegratedHubDeps(t)
+		aliceID := uuid.NewString()
+		_, _, agBuild := seedIntEntity(t, hub.st, aliceID, "atlas", "build")
+		hub.setAllowed(aliceID, agBuild.ID, true)
+		mock := newMockGeminiServer(t)
+		pcmGemini := []byte{0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8, 0x05, 0x06}
+		mock.registerPCMRoute(pcmGemini, mockRoute{
+			targetHint:      "build",
+			projectHint:     "atlas",
+			body:            "Model guessed body",
+			inputTranscript: "Tell Build in Atlas hello",
+			evidenceMode:    providertest.EvidenceBeforeTool,
+		})
+
+		// Use DefaultConfig() verbatim — do NOT set EnforcePreSendGround manually.
+		cfg := DefaultConfig()
+		cfg.ProviderMode = ProviderModeGemini
+		cfg.Gemini = GeminiProviderConfig{
+			EndpointURL:             mock.wsURL(),
+			Model:                   gemini.DefaultModel,
+			AllowInsecureLoopbackWS: true,
+			CredentialLookup:        func(context.Context) (string, error) { return "test-gemini-key", nil },
+		}
+		h := NewHandler(hub, cfg)
+		srv := httptest.NewServer(h)
+		defer srv.Close()
+
+		// Capable client: gets Draft=true, composer offer, 0 dispatches.
+		connCap, readyCap := dialVoiceWSWithCaps(t, srv.URL, aliceID, "", []string{voiceproto.CapabilityDraft})
+		require.True(t, readyCap.Draft, "enforcing Hub must grant draft to capable client")
+		commitAudioTurnWS(t, connCap, readyCap.Epoch, "utt_def_gem_1", 1, pcmGemini)
+		offer, _ := readUntilDraftState(t, connCap, voiceproto.DraftStateComposer, 5*time.Second)
+		assert.Empty(t, offer.RecipientLabel)
+		assert.Empty(t, offer.Body)
+		assert.Empty(t, hub.dispatched, "unbound Gemini turn must produce 0 dispatches under DefaultConfig()")
+
+		// Old peer (O5: no CapabilityDraft): gets Draft=false, legacy no-send clarification, 0 draft.update, 0 dispatches.
+		connOld, readyOld := dialVoiceWSWithCaps(t, srv.URL, aliceID, "", nil)
+		require.False(t, readyOld.Draft, "O5: old peer without draft cap must not receive draft grant")
+		commitAudioTurnWS(t, connOld, readyOld.Epoch, "utt_def_gem_old", 1, pcmGemini)
+		seenCaption := false
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			_ = connOld.SetReadDeadline(deadline)
+			mt, data, err := connOld.ReadMessage()
+			if err != nil {
+				break
+			}
+			if mt != websocket.TextMessage {
+				continue
+			}
+			m, err := voiceproto.UnmarshalMessage(data)
+			require.NoError(t, err)
+			if _, isDraft := m.(voiceproto.DraftUpdateMessage); isDraft {
+				t.Fatalf("old peer must never receive draft.update")
+			}
+			if capMsg, ok := m.(voiceproto.CaptionUpdateMessage); ok && strings.Contains(capMsg.Text, "Nothing sent") {
+				seenCaption = true
+				break
+			}
+		}
+		assert.True(t, seenCaption, "old peer must receive legacy no-send clarification")
+		assert.Empty(t, hub.dispatched)
+	})
+
+	t.Run("openai_default_config_draft_confirm_only", func(t *testing.T) {
+		hub := newIntegratedHubDeps(t)
+		aliceID := uuid.NewString()
+		_, _, agBuild := seedIntEntity(t, hub.st, aliceID, "atlas", "build")
+		hub.setAllowed(aliceID, agBuild.ID, true)
+		mock := newMockOpenAIServer(t)
+		pcmClear := []byte{0xE1, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0x07, 0x08}
+		pcmUngrounded := []byte{0xE9, 0xEA, 0xEB, 0xEC, 0xED, 0xEE, 0xEF, 0xF0, 0x09, 0x0A}
+		mock.registerPCMRoute(pcmClear, mockOpenAIRoute{
+			targetHint:      "build",
+			projectHint:     "atlas",
+			body:            "the test passed",
+			inputTranscript: "Tell Build in Atlas the test passed",
+			evidenceMode:    providertest.EvidenceBeforeTool,
+		})
+		mock.registerPCMRoute(pcmUngrounded, mockOpenAIRoute{
+			targetHint:      "build",
+			projectHint:     "atlas",
+			body:            "hallucinated send",
+			inputTranscript: "what a nice day",
+			evidenceMode:    providertest.EvidenceBeforeTool,
+		})
+
+		// Use DefaultConfig() verbatim — do NOT set EnforcePreSendGround manually.
+		cfg := DefaultConfig()
+		cfg.ProviderMode = ProviderModeOpenAI
+		cfg.OpenAI = OpenAIProviderConfig{
+			EndpointURL:             mock.wsURL(),
+			Model:                   openai.DefaultModel,
+			AllowInsecureLoopbackWS: true,
+			CredentialLookup:        func(context.Context) (string, error) { return "test-openai-key", nil },
+		}
+		h := NewHandler(hub, cfg)
+		srv := httptest.NewServer(h)
+		defer srv.Close()
+
+		// Ungrounded speech -> 0 dispatches, 0 drafts.
+		connUngrounded, readyUngrounded := dialVoiceWSWithCaps(t, srv.URL, aliceID, "", []string{voiceproto.CapabilityDraft})
+		require.True(t, readyUngrounded.Draft)
+		commitAudioTurnWS(t, connUngrounded, readyUngrounded.Epoch, "utt_def_oa_ungrounded", 1, pcmUngrounded)
+		_ = drainWSForBlockedTurn(t, connUngrounded, 200*time.Millisecond)
+		assert.Empty(t, hub.dispatched)
+
+		// Grounded speech -> draft-confirm only (0 dispatches until explicit Send).
+		conn, ready := dialVoiceWSWithCaps(t, srv.URL, aliceID, "", []string{voiceproto.CapabilityDraft})
+		require.True(t, ready.Draft)
+		commitAudioTurnWS(t, conn, ready.Epoch, "utt_def_oa_clear", 1, pcmClear)
+		d, _ := readUntilDraftState(t, conn, voiceproto.DraftStateDraft, 5*time.Second)
+		assert.Empty(t, hub.dispatched, "grounded speech must draft, never auto-dispatch")
+		assert.Equal(t, agBuild.Name, d.RecipientLabel)
+
+		// Explicit Send -> exactly 1 dispatch.
+		sendWSControl(t, conn, voiceproto.DraftActionMessage{
+			V:        voiceproto.ProtocolVersion,
+			Type:     voiceproto.TypeDraftAction,
+			Epoch:    ready.Epoch,
+			DraftID:  d.DraftID,
+			Revision: d.Revision,
+			Token:    d.Token,
+			ActionID: "act_def_oa_send",
+			Action:   voiceproto.DraftActionSend,
+		})
+		accepted, _ := readUntilDraftState(t, conn, voiceproto.DraftStateAccepted, 5*time.Second)
+		assert.Equal(t, "act_def_oa_send", accepted.LastAction.ActionID)
+		require.Len(t, hub.dispatched, 1)
+	})
+
+	t.Run("discrepancy5_non_enforcing_hub_never_grants_draft", func(t *testing.T) {
+		hub := newIntegratedHubDeps(t)
+		aliceID := uuid.NewString()
+		_, _, agBuild := seedIntEntity(t, hub.st, aliceID, "atlas", "build")
+		hub.setAllowed(aliceID, agBuild.ID, true)
+		cfg := DefaultConfig()
+		cfg.EnforcePreSendGround = false
+		cfg.ProviderMode = ProviderModeSimulator
+		h := NewHandler(hub, cfg)
+		srv := httptest.NewServer(h)
+		defer srv.Close()
+
+		_, ready := dialVoiceWSWithCaps(t, srv.URL, aliceID, "", []string{voiceproto.CapabilityDraft, voiceproto.CapabilityAutoTurns})
+		assert.False(t, ready.Draft, "non-enforcing Hub must never grant draft capability in session.ready")
+		assert.False(t, ready.HasCapability(voiceproto.CapabilityDraft), "non-enforcing Hub must not include draft in capabilities")
+	})
+}

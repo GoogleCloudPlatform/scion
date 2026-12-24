@@ -1184,6 +1184,7 @@ func TestReplyDiagnostics_OverlappingTurnsAndOutOfOrderReplies(t *testing.T) {
 	prov.planHolds[1] = plan1Hold
 
 	cfg := DefaultConfig()
+	cfg.EnforcePreSendGround = false // scripted stub provider has no input transcription
 	cfg.SessionFactory = func(_ string, sc voiceproto.SessionConfig) *voiceproto.Session {
 		return voiceproto.NewSession(prov, &delegateTestDispatcher{deps: deps}, sc)
 	}
@@ -1690,6 +1691,7 @@ func TestReplyDiagnostics_ThreePendingRepliesReconnectProof(t *testing.T) {
 	}
 
 	cfg := DefaultConfig()
+	cfg.EnforcePreSendGround = false // scripted stub provider has no input transcription
 	cfg.SessionFactory = func(_ string, sc voiceproto.SessionConfig) *voiceproto.Session {
 		return voiceproto.NewSession(prov, &delegateTestDispatcher{deps: deps}, sc)
 	}
