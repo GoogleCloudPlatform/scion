@@ -1492,10 +1492,12 @@ func (s *Service) handleAppRespondRequest(w http.ResponseWriter, r *http.Request
 				writeError(w, http.StatusBadRequest, "invalid_state", "response state failed state schema validation")
 				return
 			}
-			stateWrite = &AppStateWrite{
-				Scope:              contract.State.Scope,
-				CanonicalStateJSON: canonicalState,
-				ExpectedVersionID:  existing.VersionID,
+			if !IsAppSelfTestViewer(existing.ViewerID) {
+				stateWrite = &AppStateWrite{
+					Scope:              contract.State.Scope,
+					CanonicalStateJSON: canonicalState,
+					ExpectedVersionID:  existing.VersionID,
+				}
 			}
 		}
 	}

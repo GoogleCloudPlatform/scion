@@ -522,4 +522,65 @@ func TestDispatcher_ExecRouting_CrashTimeoutBusyAndNoLLMFallback(t *testing.T) {
 			t.Fatalf("got = (%q, %q), want (failed, cannot_answer)", got.State, got.ErrorCode)
 		}
 	})
+
+	// Subtest 6: Self-test whose handler was deleted before claim cancels instead of falling back to LLM delivery.
+	t.Run("self_test_deleted_handler_cancels_without_llm_fallback", func(t *testing.T) {
+		st := openTestArtifactStore(t)
+		artID, verID := seedAppArtifact(t, st, now)
+		snapJSON, _ := json.Marshal(artifacts.AppAuthoritySnapshot{
+			PrincipalKind:  artifacts.PrincipalKindAgent,
+			PrincipalID:    "agent-1",
+			CredentialKind: artifacts.AppCredentialKindSelfTest,
+			ProjectID:      "proj-1",
+		})
+		req, _, err := st.AdmitAppRequest(ctx, artifacts.AdmitAppRequestInput{
+			ArtifactID:        artID,
+			VersionID:         verID,
+			Seq:               1,
+			ProjectID:         "proj-1",
+			ViewerID:          artifacts.AppSelfTestViewerPrefix + "agent-1",
+			TargetAgentID:     "agent-1",
+			ManifestDigest:    "digest-1",
+			AuthoritySnapshot: string(snapJSON),
+			OperationID:       "00000000-0000-4000-8000-000000000100",
+			IntentDigest:      "intent-self-test-deleted",
+			Action:            "explainVariance",
+			InputJSON:         `{"quarter":"Q4"}`,
+			Now:               now,
+		})
+		if err != nil {
+			t.Fatalf("AdmitAppRequest: %v", err)
+		}
+
+		refTransport := &fakeTransport{
+			placement: TargetPlacement{AgentID: "agent-1", ProjectID: "proj-1", RunID: "run-1", BrokerID: "broker-1", Running: true, Compatible: true},
+		}
+		execTransport := &fakeExecTransport{
+			placement: TargetPlacement{AgentID: "agent-1", ProjectID: "proj-1", RunID: "run-1", BrokerID: "broker-1", Running: true, Compatible: true},
+		}
+		disp := NewDispatcher(Deps{
+			ArtifactStore:  func() artifacts.Store { return st },
+			FeatureEnabled: func() bool { return true },
+			Transport:      refTransport,
+			ExecTransport:  execTransport,
+			RevalidateViewer: func(_ context.Context, projectID, ownerAgentID string, snap artifacts.AppAuthoritySnapshot) (bool, error) {
+				return snap.CredentialKind == artifacts.AppCredentialKindSelfTest && snap.PrincipalID == ownerAgentID && snap.ProjectID == projectID, nil
+			},
+			Now: func() time.Time { return now },
+		})
+
+		if err := disp.DispatchTargetOnce(ctx, "agent-1"); err != nil {
+			t.Fatalf("DispatchTargetOnce: %v", err)
+		}
+		if len(refTransport.dispatched) != 0 {
+			t.Fatal("self-test request must never fall back to LLM reference delivery when handler is missing")
+		}
+		got, err := st.GetAppRequest(ctx, artID, req.ID)
+		if err != nil {
+			t.Fatalf("GetAppRequest: %v", err)
+		}
+		if got.State != artifacts.AppRequestStateCanceled || got.ErrorCode != artifacts.AppErrorAppInvalidated {
+			t.Fatalf("got = (%q, %q), want (canceled, app_invalidated)", got.State, got.ErrorCode)
+		}
+	})
 }

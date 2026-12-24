@@ -484,6 +484,13 @@ func (d *Dispatcher) DispatchTargetOnce(ctx context.Context, targetAgentID strin
 	if execHandler != nil {
 		return d.dispatchExecHandler(ctx, st, req, appVer, placement, execHandler)
 	}
+	if snap.CredentialKind == artifacts.AppCredentialKindSelfTest {
+		// Owner self-tests must never fall back to LLM reference delivery if
+		// the handler was deleted between admission and claim.
+		_, _ = st.FailOrCancelAppRequest(ctx, req.ID, req.Revision, artifacts.AppRequestStateCanceled, artifacts.AppErrorAppInvalidated, d.now())
+		d.notifyChanged(req.ID)
+		return nil
+	}
 
 	expiresAt := req.Deadline
 	if req.LeaseUntil != nil && req.LeaseUntil.Before(expiresAt) {

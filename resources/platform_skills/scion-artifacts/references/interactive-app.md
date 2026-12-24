@@ -302,6 +302,11 @@ scion artifact app handler test <artifact-id> --action toggle --input '{"id":1}'
   its answer with `scion artifact app respond "$ARTIFACT_ID" "$REQUEST_ID"`.
 - **Timeout:** `30s` default, `60s` maximum. Handler failures fail the request
   promptly without falling back to the LLM harness.
+- **Self-test (`handler test`):** Runs the registered handler through real Hub
+  Conduit dispatch and validates both action input and returned output/state
+  schemas, exiting non-zero on failure. Any returned `state` is schema-validated
+  without persisting to Hub app state; the handler command itself still executes
+  locally inside the container, so any local file side effects are real.
 - **Concurrent local-state writes:** Multiple confirmed invocations (from rapid
   manual-confirm clicks or multiple viewers on a `shared`-scope app) can execute
   your handler in parallel. If a handler mutates local files in agent-private

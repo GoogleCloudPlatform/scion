@@ -52,17 +52,27 @@ func IsAppSelfTestViewer(viewerID string) bool {
 }
 
 type appSelfTestError struct {
-	code   string
-	detail string
+	code       string
+	detail     string
+	recordedAt time.Time
 }
 
+const appSelfTestErrorMaxAge = time.Duration(MaxAppHandlerTimeoutS)*time.Second + 30*time.Second
+
 func (s *Service) recordAppSelfTestError(requestID, code, detail string) {
+	now := time.Now().UTC()
 	s.appSelfTestMu.Lock()
 	defer s.appSelfTestMu.Unlock()
 	if s.appSelfTestErrors == nil {
 		s.appSelfTestErrors = make(map[string]appSelfTestError)
 	}
-	s.appSelfTestErrors[requestID] = appSelfTestError{code: code, detail: detail}
+	cutoff := now.Add(-appSelfTestErrorMaxAge)
+	for id, entry := range s.appSelfTestErrors {
+		if entry.recordedAt.Before(cutoff) {
+			delete(s.appSelfTestErrors, id)
+		}
+	}
+	s.appSelfTestErrors[requestID] = appSelfTestError{code: code, detail: detail, recordedAt: now}
 }
 
 func (s *Service) consumeAppSelfTestError(requestID string) (appSelfTestError, bool) {
