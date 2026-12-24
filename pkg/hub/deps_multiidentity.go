@@ -115,11 +115,11 @@ func (d multiIdentityDeps) RequireAdminRead(w http.ResponseWriter, r *http.Reque
 		Principal:  principalContextForIdentity(identity),
 		Credential: credentialContextForIdentity(identity),
 		Resource:   hubScopedResource("user", "*"),
-		Action:     ActionRead,
-		Permission: "user.read",
+		Action:     ActionUpdate,
+		Permission: "user.update",
 	})
 	if !dec.Allowed {
-		writeForbiddenStructured(w, "requires user.read permission", "user", ActionRead)
+		writeForbiddenStructured(w, "requires user.update permission", "user", ActionUpdate)
 		return nil, false
 	}
 	return user, true

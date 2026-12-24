@@ -1210,7 +1210,7 @@ var routeMetadataTable = map[string]RouteMetadata{
 	"/api/v1/admin/users/{userId}/identities": {
 		Pattern: "/api/v1/admin/users/{userId}/identities", RouteID: "admin.users.identities.list",
 		Classification: RouteHubAdmin,
-		Permission:     "user.read", Resource: "user", Action: "read",
+		Permission:     "user.update", Resource: "user", Action: "update",
 		BearerTarget: "hub_instance",
 	},
 	"/api/v1/admin/users/{userId}/identities/{id}": {
