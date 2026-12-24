@@ -3165,13 +3165,19 @@ export class ScionPageVoice extends LitElement {
         ${msg.state === 'unverified_fallback'
           ? html`<span class="answer-badge">Summary unavailable</span>`
           : nothing}
-        ${sources.length > 0
-          ? html`<ul class="source-list">
-              ${sources.map((src) => this.renderSource(answer.utteranceId, src, msg))}
-            </ul>`
-          : msg.state === 'verified'
-            ? html`<p class="muted">No saved source for this answer.</p>`
-            : html`<p data-answer-copy>${this.stateCopy(msg)}</p>`}
+        ${msg.answer_kind === 'inbox' && msg.inbox
+          ? (this.ensureInboxCardLoaded(),
+            html`<scion-voice-inbox-card
+              .inbox=${msg.inbox}
+              .accountId=${this.pageData?.user?.id ?? null}
+            ></scion-voice-inbox-card>`)
+          : sources.length > 0
+            ? html`<ul class="source-list">
+                ${sources.map((src) => this.renderSource(answer.utteranceId, src, msg))}
+              </ul>`
+            : msg.state === 'verified'
+              ? html`<p class="muted">No saved source for this answer.</p>`
+              : html`<p data-answer-copy>${this.stateCopy(msg)}</p>`}
         ${msg.as_of
           ? html`<p class="muted" data-answer-as-of>
               Checked <time datetime=${msg.as_of}>${formatSourceTime(msg.as_of)}</time>
@@ -4067,6 +4073,17 @@ export class ScionPageVoice extends LitElement {
             </button>`
         : nothing}
     `;
+  }
+
+  private inboxCardRequested = false;
+
+  /** Lazy-loads <scion-voice-inbox-card>; the element upgrades in place when ready. */
+  private ensureInboxCardLoaded(): void {
+    if (this.inboxCardRequested) return;
+    this.inboxCardRequested = true;
+    void import('../shared/voice-inbox-card.js').catch(() => {
+      this.inboxCardRequested = false;
+    });
   }
 
   private ensureDraftCardLoaded(): Promise<void> {

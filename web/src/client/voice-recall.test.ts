@@ -511,6 +511,9 @@ describe('VoiceController recall behaviour', () => {
     const hello = JSON.parse(s.sent[0]!) as { type: string; capabilities?: string[] };
     expect(hello.type).toBe('session.hello');
     expect(hello.capabilities).toContain('recall_focus_v1');
+    // The Hub grants the inbox kind only to an ext session that asked for both.
+    expect(hello.capabilities).toContain('recall');
+    expect(hello.capabilities).toContain('inbox_read_v1');
 
     expect(c.getState().recallNegotiated).toBe(true);
     expect(c.getState().recallFocusGranted).toBe(false);

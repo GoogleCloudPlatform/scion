@@ -416,7 +416,8 @@ export type VoiceSessionCapability =
   | 'memory'
   | 'reply_renderer_v1'
   | 'reply_state_v1'
-  | 'help_catalog_v1';
+  | 'help_catalog_v1'
+  | 'inbox_read_v1';
 
 /** Spoken rendition kind for single-reply playback and captions (reply_renderer_v1). */
 export type RenditionKind = 'summary' | 'full';
@@ -436,6 +437,7 @@ export const KNOWN_SESSION_CAPABILITIES: ReadonlySet<VoiceSessionCapability> = n
   'reply_renderer_v1',
   'reply_state_v1',
   'help_catalog_v1',
+  'inbox_read_v1',
 ]);
 
 /** Non-dispatch assistant caption outcome classification when direct_answers is negotiated. */
@@ -1008,6 +1010,34 @@ export type AnswerSourceState =
   | 'access_changed'
   | 'lookup_timeout';
 export type AnswerKind = 'recall' | 'status' | 'mixed' | 'direct' | 'projects' | 'inbox';
+/** Closed refinement of an unavailable answer.source (inbox_read_v1). */
+export type AnswerReason = 'unavailable_here' | 'read_failed' | 'ambiguous';
+export type InboxGroupId =
+  | 'decisions'
+  | 'reviews_to_address'
+  | 'reviews_requested'
+  | 'agent_questions'
+  | 'agent_secrets'
+  | 'pending_secrets'
+  | 'agent_commands'
+  | 'unread_conversations';
+export type InboxGroupState = 'ok' | 'not_enabled' | 'unavailable' | 'timed_out' | 'failed';
+export interface InboxGroupCount {
+  id: InboxGroupId;
+  state: InboxGroupState;
+  count: number;
+  capped: boolean;
+}
+/** Closed Inbox projection carried by answer.source (answer_kind "inbox"). */
+export interface AnswerInbox {
+  generated_at: string;
+  partial: boolean;
+  complete: boolean;
+  total: number;
+  total_capped: boolean;
+  href: '/profile/inbox';
+  groups: InboxGroupCount[];
+}
 export type AnswerSourceKind = 'reply' | 'sent' | 'lifecycle' | 'assistant' | 'hub';
 export type AnswerHeard = 'played' | 'unheard' | 'dismissed' | 'expired_unheard';
 export type AnswerDelivery = 'sent' | 'failed' | 'pending' | 'unknown_no_receipt';
@@ -1052,6 +1082,8 @@ export interface AnswerSourceMessage {
   ask_update?: { action_id: string; label: string };
   as_of?: string;
   memory_used?: MemoryUsedRef[];
+  reason?: AnswerReason;
+  inbox?: AnswerInbox;
 }
 
 export interface MemoryStatusMessage {
@@ -2251,6 +2283,30 @@ const ANSWER_KINDS: ReadonlySet<string> = new Set([
   'projects',
   'inbox',
 ]);
+const ANSWER_REASONS: ReadonlySet<string> = new Set([
+  'unavailable_here',
+  'read_failed',
+  'ambiguous',
+]);
+export const INBOX_GROUP_IDS: readonly InboxGroupId[] = [
+  'decisions',
+  'reviews_to_address',
+  'reviews_requested',
+  'agent_questions',
+  'agent_secrets',
+  'pending_secrets',
+  'agent_commands',
+  'unread_conversations',
+];
+const INBOX_GROUP_STATES: ReadonlySet<string> = new Set([
+  'ok',
+  'not_enabled',
+  'unavailable',
+  'timed_out',
+  'failed',
+]);
+const MAX_INBOX_COUNT = 1_000_000;
+const INBOX_HREF = '/profile/inbox';
 const ANSWER_SOURCE_KINDS: ReadonlySet<string> = new Set([
   'reply',
   'sent',
@@ -2420,6 +2476,60 @@ function decodeAnswerSourceEntry(raw: unknown): AnswerSourceEntry {
   return out;
 }
 
+/** Strict decoder for the closed Inbox object (Go: voiceproto AnswerInbox.validate). */
+function decodeAnswerInbox(raw: unknown): AnswerInbox {
+  const o = asRecord(raw, 'answer.source inbox');
+  allowKeys(
+    o,
+    ['generated_at', 'partial', 'complete', 'total', 'total_capped', 'href', 'groups'],
+    'answer.source inbox'
+  );
+  const generatedAt = optTime(o.generated_at, 'answer.source inbox generated_at');
+  if (!generatedAt) throw new Error('answer.source inbox generated_at required');
+  if (typeof o.partial !== 'boolean' || typeof o.complete !== 'boolean') {
+    throw new Error('answer.source inbox invalid flags');
+  }
+  if (typeof o.total_capped !== 'boolean')
+    throw new Error('answer.source inbox invalid total_capped');
+  if (!isInboxCount(o.total)) throw new Error('answer.source inbox total out of range');
+  if (o.href !== INBOX_HREF) throw new Error('answer.source inbox invalid href');
+  if (!Array.isArray(o.groups) || o.groups.length !== INBOX_GROUP_IDS.length) {
+    throw new Error('answer.source inbox groups must hold exactly 8 entries');
+  }
+  const groups = o.groups.map((raw, i): InboxGroupCount => {
+    const g = asRecord(raw, 'answer.source inbox group');
+    allowKeys(g, ['id', 'state', 'count', 'capped'], 'answer.source inbox group');
+    if (g.id !== INBOX_GROUP_IDS[i]) throw new Error('answer.source inbox group unexpected id');
+    if (typeof g.state !== 'string' || !INBOX_GROUP_STATES.has(g.state)) {
+      throw new Error('answer.source inbox group invalid state');
+    }
+    if (!isInboxCount(g.count)) throw new Error('answer.source inbox group count out of range');
+    if (typeof g.capped !== 'boolean') throw new Error('answer.source inbox group invalid capped');
+    if (g.state !== 'ok' && (g.count !== 0 || g.capped)) {
+      throw new Error('answer.source inbox group that was not checked carries no count');
+    }
+    return {
+      id: g.id as InboxGroupId,
+      state: g.state as InboxGroupState,
+      count: g.count,
+      capped: g.capped,
+    };
+  });
+  return {
+    generated_at: generatedAt,
+    partial: o.partial,
+    complete: o.complete,
+    total: o.total,
+    total_capped: o.total_capped,
+    href: INBOX_HREF,
+    groups,
+  };
+}
+
+function isInboxCount(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= MAX_INBOX_COUNT;
+}
+
 /**
  * Strict decoder for the frozen answer.source envelope (Go: voiceproto
  * AnswerSourceMessage.Validate). Unknown fields are rejected, only verified
@@ -2441,6 +2551,8 @@ function decodeAnswerSource(obj: Record<string, unknown>): AnswerSourceMessage {
       'ask_update',
       'as_of',
       'memory_used',
+      'reason',
+      'inbox',
     ],
     'answer.source'
   );
@@ -2466,6 +2578,25 @@ function decodeAnswerSource(obj: Record<string, unknown>): AnswerSourceMessage {
       throw new Error('answer.source invalid answer_kind');
     }
     out.answer_kind = obj.answer_kind as AnswerKind;
+  }
+  if (obj.reason !== undefined) {
+    if (typeof obj.reason !== 'string' || !ANSWER_REASONS.has(obj.reason)) {
+      throw new Error('answer.source invalid reason');
+    }
+    if (state !== 'unavailable')
+      throw new Error(`answer.source state ${state} must not carry a reason`);
+    out.reason = obj.reason as AnswerReason;
+  }
+  if (obj.inbox !== undefined) {
+    if (out.answer_kind !== 'inbox' || (state !== 'verified' && state !== 'unverified_fallback')) {
+      throw new Error('answer.source inbox is only valid for a verified inbox answer');
+    }
+    out.inbox = decodeAnswerInbox(obj.inbox);
+  } else if (
+    out.answer_kind === 'inbox' &&
+    (state === 'verified' || state === 'unverified_fallback')
+  ) {
+    throw new Error('answer.source inbox answer requires an inbox object');
   }
   const asOf = optTime(obj.as_of, 'answer.source as_of');
   if (state !== 'checking' && !asOf) throw new Error('answer.source as_of required');
