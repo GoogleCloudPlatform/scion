@@ -506,6 +506,22 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 		outcome, speakErr := s.rec.Session.SpeakProactiveUpdate(ctx, cand.ID, rendition, onBeforeFrames)
 		switch outcome {
 		case voiceproto.ProactiveSpeechStarted:
+			s.rec.Session.RecordSpokenProactiveUpdate(voiceproto.ProactiveUpdateRef{
+				UpdateID:        cand.ID,
+				Revision:        cand.Revision + 1,
+				SenderAgentID:   cand.SenderAgentID,
+				Sender:          sender,
+				ProjectID:       cand.ProjectID,
+				Project:         project,
+				Category:        cand.Category,
+				Topic:           cand.Topic,
+				Summary:         cand.Summary,
+				SourceMessageID: cand.SourceMessageID,
+				ConversationID:  cand.SourceConversationID,
+				DecisionID:      cand.DecisionID,
+				Sensitive:       acc.Sensitive,
+				PresentedAt:     s.now(),
+			})
 			return true
 
 		case voiceproto.ProactiveSpeechSynthFailed, voiceproto.ProactiveSpeechVerifyRejected:

@@ -1,0 +1,445 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package voiceproto
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
+)
+
+type stubProactiveTriager struct {
+	mu           sync.Mutex
+	detail       ProactiveSourceDetail
+	detailErr    error
+	deferErr     error
+	dismissErr   error
+	readCalls    int
+	deferCalls   int
+	dismissCalls int
+	lastDeferRev int64
+	lastDeferMod string
+	lastDismRev  int64
+}
+
+func (s *stubProactiveTriager) CheckAndReadUpdate(_ context.Context, _ ProactiveUpdateRef) (ProactiveSourceDetail, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.readCalls++
+	return s.detail, s.detailErr
+}
+
+func (s *stubProactiveTriager) DeferUpdate(_ context.Context, _ string, expectedRevision int64, mode string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deferCalls++
+	s.lastDeferRev = expectedRevision
+	s.lastDeferMod = mode
+	return s.deferErr
+}
+
+func (s *stubProactiveTriager) DismissUpdate(_ context.Context, _ string, expectedRevision int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.dismissCalls++
+	s.lastDismRev = expectedRevision
+	return s.dismissErr
+}
+
+// memoryProposingProvider wraps SimProvider and emits a ProposeMemoryCall on
+// every utterance to prove proactive triage blocks #12551 memory writes.
+type memoryProposingProvider struct {
+	*SimProvider
+}
+
+func (p memoryProposingProvider) PlanUtterance(ctx context.Context, req UtteranceRequest) (ProviderPlan, error) {
+	plan, err := p.SimProvider.PlanUtterance(ctx, req)
+	if err != nil {
+		return plan, err
+	}
+	plan.ProposeMemoryCall = &memory.ProposeMemoryCall{
+		ProviderToolCallID: "mem-call-1",
+		RequestID:          req.RequestID,
+		Kind:               "fact",
+		Key:                "proactive_note",
+		Value:              "Build failed",
+		ScopeHint:          "global",
+	}
+	return plan, nil
+}
+
+func testTriageDirectory() []DirectoryAgent {
+	return []DirectoryAgent{
+		{AgentID: "agent-build", DisplayName: "Build", Project: "Atlas", Allowed: true},
+		{AgentID: "agent-design", DisplayName: "Design", Project: "Atlas", Allowed: true},
+	}
+}
+
+func newProactiveTriageTestSession(t *testing.T, provider Provider, dispatcher Dispatcher) (*Session, *stubProactiveTriager) {
+	t.Helper()
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	sess := NewSession(provider, dispatcher, SessionConfig{
+		SessionID: "sess-triage-1",
+		UserID:    "user-1",
+		Clock:     func() time.Time { return now },
+		Directory: testTriageDirectory(),
+	})
+	sess.SetExtSubprotocol(true)
+	sess.SetProactiveAllowed(true)
+
+	triager := &stubProactiveTriager{
+		detail: ProactiveSourceDetail{
+			Allowed:    true,
+			Sender:     "Build",
+			Project:    "Atlas",
+			Category:   "blocker",
+			Summary:    "The release is blocked on a failing test.",
+			DetailText: "Auth integration suite failed on token refresh timeout.",
+		},
+	}
+	sess.SetProactiveTriager(triager)
+
+	hello := SessionHelloMessage{
+		V:            ProtocolVersion,
+		Type:         TypeSessionHello,
+		ClientKind:   ClientKindWeb,
+		Capabilities: []string{CapabilityProactive, CapabilityDraft},
+		Audio:        DefaultAudioFormat(),
+	}
+	if _, err := sess.HandleHello(context.Background(), hello); err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	_, _ = sess.DrainOutbound()
+	return sess, triager
+}
+
+func runTranscriptTurn(t *testing.T, sess *Session, uttID, transcript string) []Message {
+	t.Helper()
+	if err := sess.HandleInputStart(InputStartMessage{
+		V:           ProtocolVersion,
+		Type:        TypeInputStart,
+		Epoch:       sess.Epoch(),
+		UtteranceID: uttID,
+		StreamID:    1,
+		Trigger:     TriggerPTT,
+		Audio:       DefaultAudioFormat(),
+	}, "req-"+uttID, transcript); err != nil {
+		t.Fatalf("HandleInputStart(%q): %v", transcript, err)
+	}
+	if err := sess.HandleInputEnd(context.Background(), InputEndMessage{
+		V:           ProtocolVersion,
+		Type:        TypeInputEnd,
+		Epoch:       sess.Epoch(),
+		UtteranceID: uttID,
+		StreamID:    1,
+		Disposition: InputDispositionCommit,
+		Reason:      InputEndRelease,
+	}); err != nil {
+		t.Fatalf("HandleInputEnd(%q): %v", transcript, err)
+	}
+	msgs, _ := sess.DrainOutbound()
+	return msgs
+}
+
+func extractCaptions(msgs []Message) []string {
+	var out []string
+	for _, m := range msgs {
+		if c, ok := m.(CaptionUpdateMessage); ok {
+			out = append(out, c.Text)
+		}
+	}
+	return out
+}
+
+func TestProactiveTriage_FocusIsolationAndUnheardNeverSetsActive(t *testing.T) {
+	sim := NewSimProvider()
+	disp := NewSimDispatcher(testTriageDirectory())
+	sess, _ := newProactiveTriageTestSession(t, sim, disp)
+
+	sess.SetPrimaryFocus(PrimaryFocusRef{
+		Label:   "Design",
+		Topic:   "the mockup",
+		AgentID: "agent-design",
+		Project: "Atlas",
+	})
+
+	// Unheard background update never sets activeUpdateRef.
+	if _, ok := sess.ActiveUpdateRef(); ok {
+		t.Fatal("expected no activeUpdateRef before any update is presented or spoken")
+	}
+
+	// Speaking/presenting a proactive update sets activeUpdateRef without
+	// overwriting primaryFocus.
+	sess.RecordSpokenProactiveUpdate(ProactiveUpdateRef{
+		UpdateID:      "upd-1",
+		Revision:      2,
+		SenderAgentID: "agent-build",
+		Sender:        "Build",
+		Project:       "Atlas",
+		Category:      "blocker",
+		Summary:       "The release is blocked on a failing test.",
+	})
+
+	pf, ok := sess.PrimaryFocus()
+	if !ok || pf.Label != "Design" || pf.Topic != "the mockup" {
+		t.Fatalf("primaryFocus clobbered: %+v (ok=%v)", pf, ok)
+	}
+	au, ok := sess.ActiveUpdateRef()
+	if !ok || au.UpdateID != "upd-1" {
+		t.Fatalf("activeUpdateRef = %+v (ok=%v), want upd-1", au, ok)
+	}
+
+	// "Back to the mockup" clears activeUpdateRef and restores primaryFocus.
+	msgs := runTranscriptTurn(t, sess, "utt-back", "Back to the mockup")
+	if _, ok := sess.ActiveUpdateRef(); ok {
+		t.Fatal("expected activeUpdateRef cleared after 'Back to the mockup'")
+	}
+	pf, ok = sess.PrimaryFocus()
+	if !ok || pf.Label != "Design" || pf.Topic != "the mockup" {
+		t.Fatalf("primaryFocus lost after return: %+v", pf)
+	}
+	caps := strings.Join(extractCaptions(msgs), " ")
+	if !strings.Contains(caps, "Back to the mockup.") {
+		t.Fatalf("captions = %q, want 'Back to the mockup.'", caps)
+	}
+	if len(disp.SentDMs()) != 0 {
+		t.Fatalf("expected 0 dispatches, got %d", len(disp.SentDMs()))
+	}
+}
+
+func TestProactiveTriage_WhatFailed_ReadRecallAndLacksDetail(t *testing.T) {
+	sim := NewSimProvider()
+	disp := NewSimDispatcher(testTriageDirectory())
+	sess, triager := newProactiveTriageTestSession(t, sim, disp)
+
+	sess.RecordSpokenProactiveUpdate(ProactiveUpdateRef{
+		UpdateID:      "upd-1",
+		Revision:      2,
+		SenderAgentID: "agent-build",
+		Sender:        "Build",
+		Project:       "Atlas",
+		Category:      "blocker",
+		Summary:       "The release is blocked on a failing test.",
+	})
+
+	// 1. Report has detail -> speaks attributed summary, zero sends.
+	msgs := runTranscriptTurn(t, sess, "utt-1", "What failed?")
+	if triager.readCalls != 1 {
+		t.Fatalf("readCalls = %d, want 1", triager.readCalls)
+	}
+	caps := strings.Join(extractCaptions(msgs), " ")
+	if !strings.Contains(caps, "From Build: Auth integration suite failed on token refresh timeout.") {
+		t.Fatalf("captions = %q, want attributed detail", caps)
+	}
+	if len(disp.SentDMs()) != 0 {
+		t.Fatalf("expected 0 sends on 'What failed?', got %d", len(disp.SentDMs()))
+	}
+
+	// 2. Report lacks detail -> offers to ask Build without sending.
+	triager.detail.LacksDetail = true
+	msgs = runTranscriptTurn(t, sess, "utt-2", "What failed?")
+	caps = strings.Join(extractCaptions(msgs), " ")
+	if !strings.Contains(caps, "The report doesn't list the failing test. Want me to ask Build?") {
+		t.Fatalf("captions = %q, want lacks-detail offer", caps)
+	}
+	if len(disp.SentDMs()) != 0 {
+		t.Fatalf("expected 0 sends when offering to ask Build, got %d", len(disp.SentDMs()))
+	}
+}
+
+func TestProactiveTriage_AmbiguousPresentedUpdatesAsksWhichOne(t *testing.T) {
+	sim := NewSimProvider()
+	disp := NewSimDispatcher(testTriageDirectory())
+	sess, triager := newProactiveTriageTestSession(t, sim, disp)
+
+	sess.RecordSpokenProactiveUpdate(ProactiveUpdateRef{
+		UpdateID: "upd-1", Revision: 1, Sender: "Build", Project: "Atlas", Category: "blocker",
+	})
+	sess.RecordSpokenProactiveUpdate(ProactiveUpdateRef{
+		UpdateID: "upd-2", Revision: 1, Sender: "QA", Project: "Atlas", Category: "blocker",
+	})
+
+	msgs := runTranscriptTurn(t, sess, "utt-ambig", "What failed?")
+	if triager.readCalls != 0 {
+		t.Fatalf("expected 0 reads on ambiguous intent, got %d", triager.readCalls)
+	}
+	caps := strings.Join(extractCaptions(msgs), " ")
+	if !strings.Contains(caps, "Which update do you mean") || !strings.Contains(caps, "Build") || !strings.Contains(caps, "QA") {
+		t.Fatalf("captions = %q, want clarification asking Build or QA", caps)
+	}
+}
+
+func TestProactiveTriage_LaterAndDismissWithRevisionCheck(t *testing.T) {
+	sim := NewSimProvider()
+	disp := NewSimDispatcher(testTriageDirectory())
+	sess, triager := newProactiveTriageTestSession(t, sim, disp)
+
+	sess.SetPrimaryFocus(PrimaryFocusRef{Label: "Design", Topic: "the mockup"})
+	sess.RecordSpokenProactiveUpdate(ProactiveUpdateRef{
+		UpdateID: "upd-1", Revision: 3, Sender: "Build", Project: "Atlas", Category: "blocker",
+	})
+
+	// "Later"
+	msgs := runTranscriptTurn(t, sess, "utt-later", "Later")
+	if triager.deferCalls != 1 || triager.lastDeferRev != 3 || triager.lastDeferMod != "next_session" {
+		t.Fatalf("defer = (calls=%d rev=%d mode=%q), want (1, 3, next_session)",
+			triager.deferCalls, triager.lastDeferRev, triager.lastDeferMod)
+	}
+	if _, ok := sess.ActiveUpdateRef(); ok {
+		t.Fatal("expected activeUpdateRef cleared after Later")
+	}
+	if pf, ok := sess.PrimaryFocus(); !ok || pf.Label != "Design" {
+		t.Fatalf("expected primaryFocus Design preserved, got %+v", pf)
+	}
+	if caps := strings.Join(extractCaptions(msgs), " "); !strings.Contains(caps, "Deferred Build's update.") {
+		t.Fatalf("captions = %q, want deferred ack", caps)
+	}
+
+	// "Dismiss that update"
+	sess.RecordSpokenProactiveUpdate(ProactiveUpdateRef{
+		UpdateID: "upd-2", Revision: 5, Sender: "Build", Project: "Atlas", Category: "blocker",
+	})
+	msgs = runTranscriptTurn(t, sess, "utt-dismiss", "Dismiss that update")
+	if triager.dismissCalls != 1 || triager.lastDismRev != 5 {
+		t.Fatalf("dismiss = (calls=%d rev=%d), want (1, 5)", triager.dismissCalls, triager.lastDismRev)
+	}
+	if _, ok := sess.ActiveUpdateRef(); ok {
+		t.Fatal("expected activeUpdateRef cleared after Dismiss")
+	}
+	if caps := strings.Join(extractCaptions(msgs), " "); !strings.Contains(caps, "Dismissed.") {
+		t.Fatalf("captions = %q, want Dismissed.", caps)
+	}
+
+	// Revision conflict
+	triager.dismissErr = ErrProactiveRevisionConflict
+	sess.RecordSpokenProactiveUpdate(ProactiveUpdateRef{
+		UpdateID: "upd-3", Revision: 1, Sender: "Build", Project: "Atlas", Category: "blocker",
+	})
+	msgs = runTranscriptTurn(t, sess, "utt-conflict", "Dismiss")
+	if caps := strings.Join(extractCaptions(msgs), " "); !strings.Contains(caps, "already changed") {
+		t.Fatalf("captions = %q, want revision conflict notice", caps)
+	}
+}
+
+func TestProactiveTriage_FollowUpSend_MandatoryPreSendDraftReview(t *testing.T) {
+	sim := NewSimProvider()
+	disp := NewSimDispatcher(testTriageDirectory())
+	sess, _ := newProactiveTriageTestSession(t, sim, disp)
+
+	sess.RecordSpokenProactiveUpdate(ProactiveUpdateRef{
+		UpdateID:      "upd-1",
+		Revision:      2,
+		SenderAgentID: "agent-build",
+		Sender:        "Build",
+		Project:       "Atlas",
+		Category:      "blocker",
+		Summary:       "The release is blocked on a failing test.",
+	})
+
+	// "Tell them to investigate" MUST enter #12555 draft.update review with
+	// zero DispatchDelegate calls before explicit confirmation.
+	msgs := runTranscriptTurn(t, sess, "utt-send", "Tell them to investigate")
+	if len(disp.SentDMs()) != 0 {
+		t.Fatalf("expected 0 dispatches before explicit draft confirmation, got %d", len(disp.SentDMs()))
+	}
+
+	var draftMsg *DraftUpdateMessage
+	for _, m := range msgs {
+		if d, ok := m.(DraftUpdateMessage); ok {
+			cp := d
+			draftMsg = &cp
+		}
+	}
+	if draftMsg == nil {
+		t.Fatalf("expected draft.update frame for proactive follow-up send, got messages: %#v", msgs)
+	}
+	if draftMsg.RecipientLabel != "Build" || !strings.Contains(strings.ToLower(draftMsg.Body), "investigate") {
+		t.Fatalf("draft.update = (target=%q body=%q), want Build / investigate", draftMsg.RecipientLabel, draftMsg.Body)
+	}
+
+	// Explicit confirmation executes DispatchDelegate exactly once.
+	if err := sess.HandleDraftAction(context.Background(), DraftActionMessage{
+		V:        ProtocolVersion,
+		Type:     TypeDraftAction,
+		Epoch:    sess.Epoch(),
+		DraftID:  draftMsg.DraftID,
+		Revision: draftMsg.Revision,
+		Token:    draftMsg.Token,
+		Action:   DraftActionSend,
+		ActionID: "act-confirm-1",
+	}); err != nil {
+		t.Fatalf("HandleDraftAction(confirm): %v", err)
+	}
+	dispatches := disp.SentDMs()
+	if len(dispatches) != 1 {
+		t.Fatalf("expected exactly 1 dispatch after explicit confirm, got %d", len(dispatches))
+	}
+	if dispatches[0].Recipient != "agent-build" {
+		t.Fatalf("dispatched recipient = %q, want agent-build", dispatches[0].Recipient)
+	}
+}
+
+func TestProactiveTriage_DecisionNeverApprovedAndNeverWritesMemory(t *testing.T) {
+	sim := NewSimProvider()
+	disp := NewSimDispatcher(testTriageDirectory())
+	sess, triager := newProactiveTriageTestSession(t, memoryProposingProvider{SimProvider: sim}, disp)
+
+	triager.detail = ProactiveSourceDetail{
+		Allowed:         true,
+		Sender:          "Design",
+		Project:         "Atlas",
+		Category:        "decision",
+		DecisionPending: true,
+		Summary:         "Approve the updated typography scale?",
+		DetailText:      "Approve the updated typography scale?",
+	}
+	sess.RecordSpokenProactiveUpdate(ProactiveUpdateRef{
+		UpdateID:   "upd-dec",
+		Revision:   1,
+		Sender:     "Design",
+		Project:    "Atlas",
+		Category:   "decision",
+		DecisionID: "dec-1",
+		Summary:    "Approve the updated typography scale?",
+	})
+
+	// 1. Asking for details mentions "Review decision is available on screen."
+	msgs := runTranscriptTurn(t, sess, "utt-dec-read", "What's the decision?")
+	caps := strings.Join(extractCaptions(msgs), " ")
+	if !strings.Contains(caps, "Review decision is available on screen.") {
+		t.Fatalf("captions = %q, want Review decision notice", caps)
+	}
+
+	// 2. Saying "Approve it" is refused, never approves, never dispatches.
+	msgs = runTranscriptTurn(t, sess, "utt-dec-approve", "Approve it")
+	caps = strings.Join(extractCaptions(msgs), " ")
+	if !strings.Contains(caps, "cannot be approved by voice") || !strings.Contains(caps, "Review decision") {
+		t.Fatalf("captions = %q, want decision approval refusal", caps)
+	}
+	if len(disp.SentDMs()) != 0 {
+		t.Fatalf("expected 0 dispatches on decision approval attempt, got %d", len(disp.SentDMs()))
+	}
+
+	// 3. No memory proposal message emitted (proactive never writes #12551 memory).
+	for _, m := range msgs {
+		if m.MessageType() == TypeMemoryProposal {
+			t.Fatalf("unexpected memory.proposal emitted during proactive triage: %#v", m)
+		}
+	}
+}

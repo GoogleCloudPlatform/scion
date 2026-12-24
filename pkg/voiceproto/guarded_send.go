@@ -273,6 +273,12 @@ type SendInput struct {
 	// no-intent speech turns emit NoticeNothingSent rather than Quiet.
 	DeliberateCommit bool
 
+	// ForcePreSendGround forces full #12555 pre-send grounding review
+	// (draft.update requiring explicit confirmation) for this speech-origin
+	// send even when SessionConfig.EnforcePreSendGround is false (used by
+	// proactive update follow-up sends in ptone/scion#12549).
+	ForcePreSendGround bool
+
 	// ExecGate, when non-nil, is invoked immediately before dispatch.
 	ExecGate func(context.Context) error
 }
@@ -442,7 +448,7 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 
 	sessionID := s.sessionID
 	dispatcher := s.dispatcher
-	enforce := s.enforcePreSendGround
+	enforce := s.enforcePreSendGround || in.ForcePreSendGround
 	draftSink := s.draftSink
 	if draftSink == nil && s.draftNegotiated {
 		draftSink = &sessionDraftSink{s: s}

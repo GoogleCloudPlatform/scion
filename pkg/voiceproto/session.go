@@ -523,6 +523,16 @@ type Session struct {
 	catalog       catalog.Snapshot
 	helpCatalogV1 bool
 	catalogDiag   CatalogDiagnostics
+
+	// Stage 3 hands-free proactive triage focus isolation (ptone/scion#12549):
+	// primaryFocus holds the user's original conversation focus (e.g. Design /
+	// mockup) completely separate from activeUpdateRef, which is set ONLY when
+	// a proactive update was spoken or explicitly presented/opened in this
+	// session (never for unheard background updates).
+	primaryFocus     *PrimaryFocusRef
+	activeUpdateRef  *ProactiveUpdateRef
+	presentedUpdates []ProactiveUpdateRef
+	proactiveTriager ProactiveTriager
 }
 
 // NewSession constructs a Hub voice session wired to a Provider and Dispatcher.
@@ -1676,6 +1686,18 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		s.emitErrorWithStageLocked(ErrCodeProviderError, ErrorStagePlanning, "voice provider returned mutually exclusive tool calls", true, in.RequestID)
 		s.mu.Unlock()
 		return &ProviderStageError{Stage: ErrorStagePlanning, Err: err}
+	}
+
+	// Stage 3 hands-free proactive triage: when an active proactive update was
+	// spoken or explicitly presented in this session, intercept hands-free
+	// triage intents ("What failed?", "Later", "Dismiss that update", "Back to
+	// the mockup", decision-approval refusal, and follow-up sends routed
+	// exclusively through #12555 guardedSend / draft.update). Proactive turns
+	// never write #12551 personal memory and never approve decisions.
+	if s.activeUpdateRef != nil {
+		if handled, triageErr := s.tryHandleProactiveTriageLocked(turnCtx, in, turnEpoch, turnID, plan, sealedEv, evKey, gate); handled {
+			return triageErr
+		}
 	}
 
 	if plan.RequestHelpCall != nil {
