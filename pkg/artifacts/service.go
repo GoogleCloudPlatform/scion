@@ -157,6 +157,12 @@ type Service struct {
 	// appHost provides Hub-owned interactive artifact app hooks (apps.go).
 	appHost  AppHost
 	appWaits *appWaitTracker
+
+	// appSelfTestMu guards appSelfTestErrors, an ephemeral map recording
+	// response schema-validation errors for in-flight owner self-test
+	// requests (apps_handlers.go).
+	appSelfTestMu     sync.Mutex
+	appSelfTestErrors map[string]appSelfTestError
 }
 
 // SetAppHost wires the Hub-owned interactive artifact app host hooks.
@@ -784,6 +790,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		default:
 			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead, http.MethodPut)
 		}
+	case len(segs) == 4 && segs[1] == appSegment && segs[2] == "handlers" && segs[3] == "test" && r.Method == http.MethodPost:
+		if r.Method != http.MethodPost {
+			writeMethodNotAllowed(w, http.MethodPost)
+			return
+		}
+		s.handleApp(w, r, id, segs[2:])
 	case len(segs) == 4 && segs[1] == appSegment && segs[2] == "handlers":
 		if r.Method != http.MethodDelete {
 			writeMethodNotAllowed(w, http.MethodDelete)

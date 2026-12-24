@@ -433,4 +433,93 @@ func TestDispatcher_ExecRouting_CrashTimeoutBusyAndNoLLMFallback(t *testing.T) {
 			t.Fatal("must not dispatch exec when hub.artifacts_apps is off")
 		}
 	})
+
+	// Subtest 5: Self-test request dispatches via StartExec without calling EvaluatePolicy or BrokerTransport.
+	t.Run("self_test_dispatches_via_exec_and_skips_viewer_policy", func(t *testing.T) {
+		st := openTestArtifactStore(t)
+		artID, verID := seedAppArtifact(t, st, now)
+		argv := []string{"/home/scion/handlers/todo.sh"}
+		argvDigest := agentcontrol.ExecArgvDigest(argv)
+		_, err := st.UpsertAppHandler(ctx, artifacts.UpsertAppHandlerInput{
+			ArtifactID: artID, Action: "explainVariance", OwnerAgentID: "agent-1", ProjectID: "proj-1",
+			Argv: argv, ArgvDigest: argvDigest, Workdir: "~", TimeoutS: 30, Now: now,
+		})
+		if err != nil {
+			t.Fatalf("UpsertAppHandler: %v", err)
+		}
+		snapJSON, _ := json.Marshal(artifacts.AppAuthoritySnapshot{
+			PrincipalKind:  artifacts.PrincipalKindAgent,
+			PrincipalID:    "agent-1",
+			CredentialKind: artifacts.AppCredentialKindSelfTest,
+			ProjectID:      "proj-1",
+		})
+		req, _, err := st.AdmitAppRequest(ctx, artifacts.AdmitAppRequestInput{
+			ArtifactID:        artID,
+			VersionID:         verID,
+			Seq:               1,
+			ProjectID:         "proj-1",
+			ViewerID:          artifacts.AppSelfTestViewerPrefix + "agent-1",
+			TargetAgentID:     "agent-1",
+			ManifestDigest:    "digest-1",
+			AuthoritySnapshot: string(snapJSON),
+			OperationID:       "00000000-0000-4000-8000-000000000099",
+			IntentDigest:      "intent-self-test",
+			Action:            "explainVariance",
+			InputJSON:         `{"quarter":"Q4"}`,
+			Now:               now,
+		})
+		if err != nil {
+			t.Fatalf("AdmitAppRequest: %v", err)
+		}
+
+		policyCalled := false
+		execTransport := &fakeExecTransport{
+			placement: TargetPlacement{AgentID: "agent-1", ProjectID: "proj-1", RunID: "run-1", BrokerID: "broker-1", Running: true, Compatible: true},
+			pollFn: func(context.Context, string, string, string) (AppExecStatusResult, error) {
+				ec := 1
+				return AppExecStatusResult{Finished: true, Outcome: "exit_nonzero", ExitCode: &ec, DurationMS: 42}, nil
+			},
+		}
+		refTransport := &fakeTransport{
+			placement: TargetPlacement{AgentID: "agent-1", ProjectID: "proj-1", RunID: "run-1", BrokerID: "broker-1", Running: true, Compatible: true},
+		}
+		disp := NewDispatcher(Deps{
+			ArtifactStore:  func() artifacts.Store { return st },
+			FeatureEnabled: func() bool { return true },
+			Transport:      refTransport,
+			ExecTransport:  execTransport,
+			RevalidateViewer: func(_ context.Context, projectID, ownerAgentID string, snap artifacts.AppAuthoritySnapshot) (bool, error) {
+				return snap.CredentialKind == artifacts.AppCredentialKindSelfTest && snap.PrincipalID == ownerAgentID && snap.ProjectID == projectID, nil
+			},
+			EvaluatePolicy: func(context.Context, string, string, string, string, artifacts.AppAuthoritySnapshot) error {
+				policyCalled = true
+				return artifacts.ErrAppPolicyDenied
+			},
+			Now: func() time.Time { return now },
+		})
+
+		if err := disp.DispatchTargetOnce(ctx, "agent-1"); err != nil {
+			t.Fatalf("DispatchTargetOnce: %v", err)
+		}
+		if policyCalled {
+			t.Fatal("EvaluatePolicy must not be called for owner self-test requests")
+		}
+		if len(refTransport.dispatched) != 0 {
+			t.Fatal("BrokerTransport must not be called for self-test exec handler")
+		}
+		if len(execTransport.starts) != 1 || execTransport.starts[0].RequestID != req.ID {
+			t.Fatalf("expected 1 StartExec for %s, got %+v", req.ID, execTransport.starts)
+		}
+		// PollSentExecOnce detects non-zero exit without response and marks failed/cannot_answer.
+		if err := disp.PollSentExecOnce(ctx); err != nil {
+			t.Fatalf("PollSentExecOnce: %v", err)
+		}
+		got, err := st.GetAppRequest(ctx, artID, req.ID)
+		if err != nil {
+			t.Fatalf("GetAppRequest: %v", err)
+		}
+		if got.State != artifacts.AppRequestStateFailed || got.ErrorCode != artifacts.AppErrorCannotAnswer {
+			t.Fatalf("got = (%q, %q), want (failed, cannot_answer)", got.State, got.ErrorCode)
+		}
+	})
 }

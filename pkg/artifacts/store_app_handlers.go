@@ -420,3 +420,18 @@ func (s *sqlStore) ListSentExecAppRequests(ctx context.Context, limit int) ([]Ap
 	}
 	return out, nil
 }
+
+// DeleteSelfTestAppRequest implements Store. It deletes an ephemeral owner
+// self-test request row so self-tests leave no viewer-visible history or quota
+// residue. Refuses to delete rows whose viewerID is not a self-test sentinel.
+func (s *sqlStore) DeleteSelfTestAppRequest(ctx context.Context, artifactID, requestID, viewerID string) error {
+	if !IsAppSelfTestViewer(viewerID) {
+		return errors.New("artifacts: refusing to delete non-self-test app request")
+	}
+	if _, err := s.db.ExecContext(ctx, s.rebind(`DELETE FROM artifact_app_requests
+		WHERE artifact_id = ? AND id = ? AND viewer_id = ?`),
+		artifactID, requestID, viewerID); err != nil {
+		return fmt.Errorf("artifacts: delete self-test app request: %w", err)
+	}
+	return nil
+}

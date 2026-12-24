@@ -2796,11 +2796,12 @@ var projectOperations = []OperationSpec{
 	{
 		ID:          "artifact.app.handlers",
 		Domain:      "artifact",
-		Description: "Register, list (argvDigest only, never raw argv), or clear owner-private deterministic exec action handlers for an interactive artifact app (ptone/scion#12474); 404 while hub.artifacts_apps is off; owning agent in original project with artifact.app.publish and artifact.app.respond only",
+		Description: "Register, list (argvDigest only, never raw argv), clear, or self-test owner-private deterministic exec action handlers for an interactive artifact app (ptone/scion#12474, ptone/scion#12748); 404 while hub.artifacts_apps is off; owning agent in original project with artifact.app.publish and artifact.app.respond only",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/artifacts/{id}/app/handlers", Method: "PUT"},
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/artifacts/{id}/app/handlers", Method: "GET"},
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/artifacts/{id}/app/handlers/{action}", Method: "DELETE"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/artifacts/{id}/app/handlers/test", Method: "POST"},
 		},
 		Principals:       []PrincipalKind{PrincipalAgent},
 		Credentials:      []CredentialKind{CredentialAgentJWT},

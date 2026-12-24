@@ -454,3 +454,249 @@ func TestAppHandlers_CRUDAndAuthz(t *testing.T) {
 		})
 	}
 }
+
+type selfTestAppHost struct {
+	stubExecAppHost
+	onNotify func(targetAgentID string)
+}
+
+func (h *selfTestAppHost) NotifyAppRequestAdmitted(targetAgentID string) {
+	h.stubExecAppHost.NotifyAppRequestAdmitted(targetAgentID)
+	if h.onNotify != nil {
+		h.onNotify(targetAgentID)
+	}
+}
+
+func TestAppHandlers_SelfTest(t *testing.T) {
+	for _, tb := range testBackends() {
+		t.Run(tb.name, func(t *testing.T) {
+			ctx := context.Background()
+			db, _ := tb.open(t)
+			st := NewStore(db, tb.driver)
+			if err := st.Init(ctx); err != nil {
+				t.Fatalf("Init: %v", err)
+			}
+
+			artID, verID, _ := createTestAppArtifactWithActions(t, ctx, st, "proj-1", "agent-owner", []string{"toggle", "test"})
+
+			host := &appTestHost{
+				kind: PrincipalKindAgent,
+				ref:  "agent-owner",
+				home: "proj-1",
+				perms: map[string]bool{
+					PermissionRead:       true,
+					PermissionAppPublish: true,
+					PermissionAppRespond: true,
+					PermissionAppInvoke:  true,
+				},
+			}
+			local, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, Bucket: "b", LocalPath: t.TempDir()})
+			if err != nil {
+				t.Fatalf("storage.NewLocal: %v", err)
+			}
+			svc := NewService(host)
+			svc.SetStore(st)
+			svc.SetBlobStorage(local, "hub-1")
+			appPurpose := keyring.NewPurpose("artifact_app_binding_signing_key", func(s []byte) []byte {
+				sum := sha256.Sum256(append([]byte("app:"), s...))
+				return sum[:]
+			})
+			ring := keyring.Legacy("super-secret-ring-material-32bytes").Signing()
+			ah := &selfTestAppHost{
+				stubExecAppHost: stubExecAppHost{
+					stubAppHost: stubAppHost{
+						enabled:         true,
+						keys:            AppBindingKeys{Ring: ring, Purpose: appPurpose},
+						deferredAllowed: true,
+					},
+				},
+			}
+			svc.SetAppHost(ah)
+			h := svc.Handler()
+
+			// Register deterministic handler for "toggle" and for an action named "test".
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, RouteByID+artID+"/app/handlers",
+				bytes.NewBufferString(`{"action":"toggle","argv":["/home/scion/handlers/todo.sh"],"workdir":"~","timeoutS":10}`)))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PUT toggle handler = %d %s, want 200", rec.Code, rec.Body.String())
+			}
+			rec = httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, RouteByID+artID+"/app/handlers",
+				bytes.NewBufferString(`{"action":"test","argv":["/home/scion/handlers/test.sh"],"workdir":"~","timeoutS":10}`)))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PUT test handler = %d %s, want 200", rec.Code, rec.Body.String())
+			}
+
+			// 1. Non-owner / human / missing-permission refusals (403).
+			for _, tc := range []struct {
+				name  string
+				kind  string
+				ref   string
+				perms map[string]bool
+			}{
+				{"human", PrincipalKindUser, "user-ada", map[string]bool{PermissionRead: true, PermissionAppPublish: true, PermissionAppRespond: true}},
+				{"sibling_agent", PrincipalKindAgent, "agent-sibling", map[string]bool{PermissionRead: true, PermissionAppPublish: true, PermissionAppRespond: true}},
+				{"missing_publish", PrincipalKindAgent, "agent-owner", map[string]bool{PermissionRead: true, PermissionAppRespond: true}},
+				{"missing_respond", PrincipalKindAgent, "agent-owner", map[string]bool{PermissionRead: true, PermissionAppPublish: true}},
+			} {
+				host.kind, host.ref, host.perms = tc.kind, tc.ref, tc.perms
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, RouteByID+artID+"/app/handlers/test",
+					bytes.NewBufferString(`{"action":"toggle","input":{"q":"hello"}}`)))
+				if rec.Code != http.StatusForbidden {
+					t.Fatalf("%s POST /app/handlers/test = %d %s, want 403", tc.name, rec.Code, rec.Body.String())
+				}
+			}
+			host.kind, host.ref = PrincipalKindAgent, "agent-owner"
+			host.perms = map[string]bool{PermissionRead: true, PermissionAppPublish: true, PermissionAppRespond: true, PermissionAppInvoke: true}
+
+			// 2. Unknown action -> 400 unknown_action.
+			rec = httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, RouteByID+artID+"/app/handlers/test",
+				bytes.NewBufferString(`{"action":"nope","input":{}}`)))
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "unknown_action") {
+				t.Fatalf("unknown action = %d %s, want 400 unknown_action", rec.Code, rec.Body.String())
+			}
+
+			// 3. Input schema validation error -> 400 invalid_input with field detail.
+			rec = httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, RouteByID+artID+"/app/handlers/test",
+				bytes.NewBufferString(`{"action":"toggle","input":{"q":123}}`)))
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid_input") || !strings.Contains(rec.Body.String(), `field \"q\" must be a string`) {
+				t.Fatalf("invalid input = %d %s, want 400 invalid_input naming field q", rec.Code, rec.Body.String())
+			}
+
+			// 4. Exec target unavailable -> 503 agent_temporarily_unavailable.
+			ah.execTargetErr = ErrAppAgentTemporarilyUnavailable
+			rec = httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, RouteByID+artID+"/app/handlers/test",
+				bytes.NewBufferString(`{"action":"toggle","input":{"q":"hi"}}`)))
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("exec unavailable = %d %s, want 503", rec.Code, rec.Body.String())
+			}
+			ah.execTargetErr = nil
+
+			// 5. Happy path: simulates real dispatch (claim -> GET -> POST response -> cleanup).
+			var capturedReqID string
+			ah.onNotify = func(targetAgentID string) {
+				go func() {
+					claimed, err := st.ClaimNextAppRequest(ctx, targetAgentID, "run-1", "broker-1", AppRequestLeaseTTL, time.Now().UTC())
+					if err != nil || claimed == nil {
+						return
+					}
+					capturedReqID = claimed.ID
+					// Handler fetches request via GET /app/requests/{reqID}.
+					getRec := httptest.NewRecorder()
+					h.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, RouteByID+artID+"/app/requests/"+claimed.ID, nil))
+					if getRec.Code != http.StatusOK {
+						return
+					}
+					// Handler responds via POST /app/requests/{reqID}/response.
+					respRec := httptest.NewRecorder()
+					h.ServeHTTP(respRec, httptest.NewRequest(http.MethodPost, RouteByID+artID+"/app/requests/"+claimed.ID+"/response",
+						bytes.NewBufferString(`{"result":{"ok":true}}`)))
+				}()
+			}
+
+			rec = httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, RouteByID+artID+"/app/handlers/test",
+				bytes.NewBufferString(`{"action":"toggle","input":{"q":"hello"}}`)))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("happy path self-test = %d %s, want 200", rec.Code, rec.Body.String())
+			}
+			var testResp appHandlerTestResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &testResp); err != nil {
+				t.Fatalf("decode testResp: %v", err)
+			}
+			if testResp.State != AppRequestStateCompleted || string(testResp.Result) != `{"ok":true}` {
+				t.Fatalf("testResp = %+v, want completed with {\"ok\":true}", testResp)
+			}
+			if testResp.ArgvDigest == "" || testResp.Action != "toggle" {
+				t.Fatalf("unexpected metadata: %+v", testResp)
+			}
+			// Ephemeral self-test request row must be cleaned up (zero DB/viewer history residue).
+			if _, err := st.GetAppRequest(ctx, artID, capturedReqID); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("expected self-test row to be deleted, got err=%v", err)
+			}
+			rows, _, err := st.ListViewerAppRequests(ctx, artID, verID, "user-ada", 20, nil, "")
+			if err != nil || len(rows) != 0 {
+				t.Fatalf("expected zero viewer history rows, got len=%d err=%v", len(rows), err)
+			}
+
+			// 6. Output schema validation error captured and returned with detail.
+			ah.onNotify = func(targetAgentID string) {
+				go func() {
+					claimed, err := st.ClaimNextAppRequest(ctx, targetAgentID, "run-1", "broker-1", AppRequestLeaseTTL, time.Now().UTC())
+					if err != nil || claimed == nil {
+						return
+					}
+					getRec := httptest.NewRecorder()
+					h.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, RouteByID+artID+"/app/requests/"+claimed.ID, nil))
+					// Handler submits invalid output (unknown field) -> 400, then exits non-zero (PollSentExecOnce fails it).
+					respRec := httptest.NewRecorder()
+					h.ServeHTTP(respRec, httptest.NewRequest(http.MethodPost, RouteByID+artID+"/app/requests/"+claimed.ID+"/response",
+						bytes.NewBufferString(`{"result":{"wrong":true}}`)))
+					_, _ = st.FailOrCancelAppRequest(ctx, claimed.ID, 0, AppRequestStateFailed, AppErrorCannotAnswer, time.Now().UTC())
+					svc.NotifyAppRequestChanged(claimed.ID)
+				}()
+			}
+
+			rec = httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, RouteByID+artID+"/app/handlers/test",
+				bytes.NewBufferString(`{"action":"toggle","input":{"q":"hello"}}`)))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("invalid output self-test = %d %s, want 200", rec.Code, rec.Body.String())
+			}
+			var badOutResp appHandlerTestResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &badOutResp); err != nil {
+				t.Fatalf("decode badOutResp: %v", err)
+			}
+			if badOutResp.State != AppRequestStateFailed || badOutResp.Error != "invalid_output" || !strings.Contains(badOutResp.Detail, "wrong") {
+				t.Fatalf("badOutResp = %+v, want failed/invalid_output mentioning wrong", badOutResp)
+			}
+
+			// 7. Handler submits bounded cannot_answer error -> state=failed, error=cannot_answer.
+			ah.onNotify = func(targetAgentID string) {
+				go func() {
+					claimed, err := st.ClaimNextAppRequest(ctx, targetAgentID, "run-1", "broker-1", AppRequestLeaseTTL, time.Now().UTC())
+					if err != nil || claimed == nil {
+						return
+					}
+					getRec := httptest.NewRecorder()
+					h.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, RouteByID+artID+"/app/requests/"+claimed.ID, nil))
+					respRec := httptest.NewRecorder()
+					h.ServeHTTP(respRec, httptest.NewRequest(http.MethodPost, RouteByID+artID+"/app/requests/"+claimed.ID+"/response",
+						bytes.NewBufferString(`{"error":"cannot_answer"}`)))
+				}()
+			}
+			rec = httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, RouteByID+artID+"/app/handlers/test",
+				bytes.NewBufferString(`{"action":"toggle","input":{"q":"hello"}}`)))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("cannot_answer self-test = %d %s, want 200", rec.Code, rec.Body.String())
+			}
+			var cannotResp appHandlerTestResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &cannotResp); err != nil {
+				t.Fatalf("decode cannotResp: %v", err)
+			}
+			if cannotResp.State != AppRequestStateFailed || cannotResp.Error != AppErrorCannotAnswer {
+				t.Fatalf("cannotResp = %+v, want failed/cannot_answer", cannotResp)
+			}
+
+			// 8. Action literally named "test" can still be deleted via DELETE /app/handlers/test,
+			// and afterward POST /app/handlers/test for "test" returns 404 handler_not_found.
+			rec = httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, RouteByID+artID+"/app/handlers/test", nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("DELETE /app/handlers/test = %d %s, want 200", rec.Code, rec.Body.String())
+			}
+			rec = httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, RouteByID+artID+"/app/handlers/test",
+				bytes.NewBufferString(`{"action":"test","input":{"q":"hello"}}`)))
+			if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "handler_not_found") {
+				t.Fatalf("missing handler self-test = %d %s, want 404 handler_not_found", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}

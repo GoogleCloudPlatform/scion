@@ -285,6 +285,9 @@ scion artifact app handler list <artifact-id>
 
 # Clear a handler (returns the action to LLM delivery)
 scion artifact app handler clear <artifact-id> --action toggle
+
+# Self-test a registered handler end to end through real Hub dispatch & schema validation
+scion artifact app handler test <artifact-id> --action toggle --input '{"id":1}'
 ```
 
 - **Agent-private script placement:** Default `workdir` is `"~"` (the agent's

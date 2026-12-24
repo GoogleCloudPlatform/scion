@@ -169,6 +169,9 @@ func (d *Dispatcher) NotifyChanged(requestID string) {
 }
 
 func (d *Dispatcher) auditLog(ctx context.Context, principalID, operation, action, disposition string) {
+	if artifacts.IsAppSelfTestViewer(principalID) {
+		return
+	}
 	log := d.deps.Logger
 	if log == nil {
 		log = slog.Default()
@@ -185,6 +188,9 @@ func (d *Dispatcher) auditLog(ctx context.Context, principalID, operation, actio
 }
 
 func (d *Dispatcher) auditExecLog(ctx context.Context, principalID, operation, action, argvDigest, execOutcome string, exitCode *int, durationMS int64, disposition string) {
+	if artifacts.IsAppSelfTestViewer(principalID) {
+		return
+	}
 	log := d.deps.Logger
 	if log == nil {
 		log = slog.Default()
@@ -460,8 +466,9 @@ func (d *Dispatcher) DispatchTargetOnce(ctx context.Context, targetAgentID strin
 		}
 	}
 
-	// Re-evaluate project message policies before dispatching.
-	if d.deps.EvaluatePolicy != nil {
+	// Re-evaluate project message policies before dispatching (skipped for
+	// owner-initiated handler self-tests, which have no viewer message).
+	if d.deps.EvaluatePolicy != nil && snap.CredentialKind != artifacts.AppCredentialKindSelfTest {
 		if perr := d.deps.EvaluatePolicy(ctx, appVer.ProjectID, targetAgentID, req.Action, req.InputJSON, snap); perr != nil {
 			if errors.Is(perr, artifacts.ErrAppPolicyDenied) {
 				_, _ = st.FailOrCancelAppRequest(ctx, req.ID, req.Revision, artifacts.AppRequestStateFailed, artifacts.AppErrorPolicyDenied, d.now())

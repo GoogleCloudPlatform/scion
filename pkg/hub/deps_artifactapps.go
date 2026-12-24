@@ -282,6 +282,24 @@ func revalidateDeferredAppViewer(ctx context.Context, s *Server, projectID, owne
 	if s == nil || s.store == nil || s.authzService == nil {
 		return false, nil
 	}
+	// Owner-initiated handler self-test requests (ptone/scion#12748) carry an
+	// agent-owned self_test authority snapshot rather than a human viewer.
+	if snap.CredentialKind == artifacts.AppCredentialKindSelfTest {
+		if snap.PrincipalKind != artifacts.PrincipalKindAgent || snap.PrincipalID != ownerAgentID || snap.ProjectID != projectID {
+			return false, nil
+		}
+		targetAgent, err := s.store.GetAgent(ctx, ownerAgentID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return false, nil
+			}
+			return false, err
+		}
+		if targetAgent.ProjectID != projectID || !targetAgent.DeletedAt.IsZero() {
+			return false, nil
+		}
+		return true, nil
+	}
 	if snap.PrincipalKind != artifacts.PrincipalKindUser || snap.PrincipalID == "" || snap.ProjectID != projectID {
 		return false, nil
 	}

@@ -184,6 +184,7 @@ type ArtifactService interface {
 	SetAppHandler(ctx context.Context, id string, req *SetAppHandlerRequest) (*ArtifactAppHandler, error)
 	ListAppHandlers(ctx context.Context, id string) (*ListAppHandlersResponse, error)
 	DeleteAppHandler(ctx context.Context, id, action string) (*DeleteAppHandlerResponse, error)
+	TestAppHandler(ctx context.Context, id string, req *TestAppHandlerRequest) (*TestAppHandlerResponse, error)
 }
 
 // ArtifactLink describes a share link. It never carries the token.
