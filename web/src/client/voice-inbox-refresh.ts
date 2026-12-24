@@ -69,9 +69,22 @@ export function summarizeInbox(inbox: AnswerInbox): string {
   }
   const out: string[] = [];
   if (parts.length > 0) out.push(`${parts.join(', ')}.`);
-  else if (inbox.complete && inbox.total === 0 && !inbox.total_capped) out.push('Nothing pending.');
+  else if (isClear(inbox)) out.push('Nothing pending.');
   if (gaps.length > 0) out.push(`Couldn't check ${gaps.join(', ')}.`);
   return out.join(' ');
+}
+
+/**
+ * Only a complete read in which every checked group is zero and uncapped is
+ * clear (Go: InboxSummary.Clear). A row or total that disagrees is never clear.
+ */
+export function isClear(inbox: AnswerInbox): boolean {
+  return (
+    inbox.complete &&
+    inbox.total === 0 &&
+    !inbox.total_capped &&
+    inbox.groups.every((g) => g.state !== 'ok' || (g.count === 0 && !g.capped))
+  );
 }
 
 function anyOk(inbox: AnswerInbox): boolean {
@@ -89,12 +102,12 @@ export class InboxRefreshModel {
   private disposed = false;
 
   constructor(
-    initial: AnswerInbox,
+    initial: AnswerInbox | null,
     private readonly ownerId: string | null,
     private readonly deps: InboxRefreshDeps
   ) {
     this.state = {
-      phase: 'ready',
+      phase: initial ? 'ready' : 'unavailable',
       inbox: initial,
       earlier: false,
       notice: '',

@@ -1273,6 +1273,23 @@ export class VoiceController {
     return changed;
   }
 
+  /**
+   * Drops the Inbox figures of an answered turn once its card was cleared by
+   * lost access or an account change, so re-entering the page cannot bring
+   * them back. The turn itself and its caption are left as delivered.
+   */
+  withdrawInboxFigures(utteranceId: string): void {
+    const rec = this.answerSources[utteranceId];
+    if (!rec || !rec.message.inbox) return;
+    const { inbox: _figures, ...rest } = rec.message;
+    void _figures;
+    this.answerSources = {
+      ...this.answerSources,
+      [utteranceId]: { ...rec, message: rest },
+    };
+    this.notify();
+  }
+
   private resetRecallState(): void {
     for (const t of this.checkingTimers.values()) clearTimeout(t);
     this.checkingTimers.clear();

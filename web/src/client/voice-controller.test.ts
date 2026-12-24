@@ -4076,6 +4076,58 @@ describe('VoiceController', () => {
     });
   });
 
+  describe('inbox figures withdrawal', () => {
+    const groups = [
+      'decisions',
+      'reviews_to_address',
+      'reviews_requested',
+      'agent_questions',
+      'agent_secrets',
+      'pending_secrets',
+      'agent_commands',
+      'unread_conversations',
+    ].map((id) => ({ id, state: 'ok', count: id === 'decisions' ? 2 : 0, capped: false }));
+
+    it('drops the stored figures but keeps the turn once the card was cleared', async () => {
+      const { controller, sockets } = createHarness();
+      await controller.connect();
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'answer.source',
+          epoch: 1,
+          utterance_id: 'utt_inbox',
+          state: 'verified',
+          answer_kind: 'inbox',
+          as_of: '2026-12-24T22:14:03Z',
+          sources: [
+            { ref: 'i', kind: 'hub', label: 'Scion Inbox', recorded_at: '2026-12-24T22:14:03Z' },
+          ],
+          inbox: {
+            generated_at: '2026-12-24T22:14:03Z',
+            partial: false,
+            complete: true,
+            total: 2,
+            total_capped: false,
+            href: '/profile/inbox',
+            groups,
+          },
+        })
+      );
+      const find = (): { inbox?: unknown; answer_kind?: string } | undefined => {
+        const item = controller
+          .getState()
+          .feedItems.find((i) => i.kind === 'standalone_turn' && i.utteranceId === 'utt_inbox');
+        return item?.kind === 'standalone_turn' ? item.answer?.message : undefined;
+      };
+      expect(find()?.inbox).toBeDefined();
+      controller.withdrawInboxFigures('utt_inbox');
+      expect(find()?.inbox).toBeUndefined();
+      expect(find()?.answer_kind).toBe('inbox');
+      controller.withdrawInboxFigures('missing');
+    });
+  });
+
   describe('reply lists: silence, bulk dismiss, clear played, and cross-tab sync (ptone/scion#12643)', () => {
     it('stops audio locally in 0ms on silenceAudioOnly without triggering bulk dismiss on reconnect', async () => {
       const audio = new FakeAudioEngine();

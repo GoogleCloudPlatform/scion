@@ -59,9 +59,11 @@ function rawSummary(o: {
   const toAddress = o.toAddress ?? 1;
   const requested = o.requested ?? 1;
   const chat = typeof o.chat === 'object' ? o.chat : cat(o.chat ?? 3);
+  const decisionCount = o.decisionsCat ? Number(o.decisionsCat.count) : (o.decisions ?? 2);
+  const chatCount = Number(chat.state === 'ok' ? chat.count : 0);
   return {
     generatedAt: o.generatedAt,
-    total: 0,
+    total: decisionCount + toAddress + requested + chatCount,
     totalCapped: false,
     categories: {
       decisions: o.decisionsCat ?? cat(o.decisions ?? 2, { nextExpiresAt: '2026-12-23T00:00:00Z' }),
@@ -142,7 +144,9 @@ async function shot(page: Page, name: string): Promise<void> {
   if (!EVIDENCE) return;
   mkdirSync(EVIDENCE, { recursive: true });
   const project = test.info().project.name;
-  await region(page).screenshot({ path: resolve(EVIDENCE, `${project}-${name}-card.png`) });
+  if ((await region(page).count()) > 0) {
+    await region(page).screenshot({ path: resolve(EVIDENCE, `${project}-${name}-card.png`) });
+  }
   await page.screenshot({ path: resolve(EVIDENCE, `${project}-${name}-page.png`) });
 }
 
@@ -165,6 +169,25 @@ async function storageKeys(page: Page): Promise<string[]> {
     const dbs = (await indexedDB.databases?.()) ?? [];
     return [...keys, ...dbs.map((d) => `i:${d.name}`)].sort();
   });
+}
+
+/** Rows, total, clear state, checked time and live text must always agree. */
+async function expectFigures(
+  page: Page,
+  f: { rows: Record<string, string>; total: string; clear: boolean; checked: string; live?: string }
+): Promise<void> {
+  for (const [label, value] of Object.entries(f.rows)) {
+    await expect(region(page).locator(`dt:text-is("${label}") + dd`)).toHaveText(value);
+  }
+  await expect(region(page).locator('[data-inbox-total]')).toHaveText(f.total);
+  await expect(region(page).locator('[data-inbox-clear]')).toHaveCount(f.clear ? 1 : 0);
+  await expect(region(page).locator('time')).toHaveAttribute('datetime', f.checked);
+  // One checked time only: no footer under the card.
+  await expect(page.locator('[data-answer-as-of]')).toHaveCount(0);
+  if (f.live !== undefined) {
+    await expect(live(page)).toContainText(f.live);
+    if (!f.clear) await expect(live(page)).not.toContainText(/clear|Nothing pending/i);
+  }
 }
 
 async function setup(page: Page): Promise<MockHub> {
@@ -284,11 +307,14 @@ test.describe('voice inbox card', () => {
     await btn.focus();
     await btn.press('Enter');
 
-    await expect(region(page).locator('dt:text-is("Unread conversations") + dd')).toHaveText('5');
-    await expect(region(page).locator('dt:text-is("Decisions") + dd')).toHaveText('0');
-    await expect(region(page).locator('time')).toHaveAttribute('datetime', LATER);
+    await expectFigures(page, {
+      rows: { Decisions: '0', 'Reviews to address': '0', 'Unread conversations': '5' },
+      total: '5',
+      clear: false,
+      checked: LATER,
+      live: '5 unread conversations.',
+    });
     await expect(live(page)).toContainText('Scion Inbox refreshed, checked');
-    await expect(live(page)).toContainText('5 unread conversations.');
     expect(seen).toHaveLength(1);
     expect(seen[0]?.method).toBe('GET');
     expect(new URL(seen[0]?.url ?? '').searchParams.get('previews')).toBe('0');
@@ -330,7 +356,13 @@ test.describe('voice inbox card', () => {
     await page.waitForTimeout(300);
     const sockets = hub.sockets.length;
     await refreshBtn(page).click();
-    await expect(region(page).locator('dt:text-is("Decisions") + dd')).toHaveText('4');
+    await expectFigures(page, {
+      rows: { Decisions: '4', 'Reviews to address': '1', 'Unread conversations': '3' },
+      total: '9',
+      clear: false,
+      checked: LATER,
+      live: '4 decisions',
+    });
     await page.waitForTimeout(500);
     expect(hub.sockets.length).toBe(sockets);
     await expect(page.getByLabel('Turn captions').getByText(SPOKEN)).toBeVisible();
@@ -389,7 +421,7 @@ test.describe('voice inbox card', () => {
     release();
     await page.waitForTimeout(300);
     await expect(region(page)).toHaveCount(0);
-    await expect(page.getByText('9')).toHaveCount(0);
+    await expect(page.getByText('9', { exact: true })).toHaveCount(0);
   });
 
   test('old peer without inbox_read_v1: recall answers unchanged, no Inbox UI', async ({
@@ -490,6 +522,114 @@ test.describe('voice inbox card', () => {
   });
 });
 
+test.describe('voice inbox card consistency and copy', () => {
+  test('a genuine zero refresh is clear; one non-zero row is never clear', async ({ page }) => {
+    const hub = await setup(page);
+    let n = 0;
+    trackSummary(page, (route) => {
+      n++;
+      return route.fulfill({
+        json:
+          n === 1
+            ? rawSummary({ generatedAt: LATER, decisions: 0, toAddress: 0, requested: 0, chat: 0 })
+            : rawSummary({
+                generatedAt: '2026-12-22T22:45:00Z',
+                decisions: 0,
+                toAddress: 0,
+                requested: 0,
+                chat: 1,
+              }),
+      });
+    });
+    sendInbox(hub, SEEDED);
+    await refreshBtn(page).click();
+    await expectFigures(page, {
+      rows: { Decisions: '0', 'Unread conversations': '0' },
+      total: '0',
+      clear: true,
+      checked: LATER,
+      live: 'Nothing pending.',
+    });
+    await shot(page, '13-genuine-zero');
+    await refreshBtn(page).click();
+    await expectFigures(page, {
+      rows: { Decisions: '0', 'Unread conversations': '1' },
+      total: '1',
+      clear: false,
+      checked: '2026-12-22T22:45:00Z',
+      live: '1 unread conversation.',
+    });
+  });
+
+  test('inconsistent data (total 0 but a non-zero row) is never shown as clear', async ({
+    page,
+  }) => {
+    const hub = await setup(page);
+    sendInbox(
+      hub,
+      wireInbox(groupsWith({ unread_conversations: { count: 5 } }), { complete: true, total: 0 })
+    );
+    await expect(region(page).locator('dt:text-is("Unread conversations") + dd')).toHaveText('5');
+    await expect(region(page).locator('[data-inbox-clear]')).toHaveCount(0);
+  });
+
+  test('unavailable and read-failed Inbox answers use reason copy, not the generic source line', async ({
+    page,
+  }) => {
+    const hub = await setup(page);
+    hub.send(caption('user', QUESTION, 'sp_u1'));
+    hub.send(
+      answerSource('unavailable', {
+        utterance_id: 'u_a',
+        answer_kind: 'inbox',
+        reason: 'unavailable_here',
+      })
+    );
+    hub.send(
+      answerSource('unavailable', {
+        utterance_id: 'u_b',
+        answer_kind: 'inbox',
+        reason: 'read_failed',
+      })
+    );
+    await expect(
+      page.locator('[data-answer-copy]', { hasText: "I can't access your Scion Inbox here." })
+    ).toBeVisible();
+    await expect(
+      page.locator('[data-answer-copy]', { hasText: "I couldn't load your Inbox just now." })
+    ).toBeVisible();
+    await expect(page.getByText(/No source you can view/)).toHaveCount(0);
+    await shot(page, '14-unavailable');
+  });
+
+  test('a generic unavailable event is never read as an Inbox answer', async ({ page }) => {
+    const hub = await setup(page);
+    hub.send(answerSource('unavailable', { reason: 'unavailable_here' }));
+    await expect(
+      page.locator('[data-answer-copy]', {
+        hasText: 'No source you can view is available for this answer.',
+      })
+    ).toBeVisible();
+    await expect(
+      page.locator('scion-voice-inbox-card, [data-answer-copy]', { hasText: /Scion Inbox/ })
+    ).toHaveCount(0);
+  });
+
+  test('access loss keeps the original caption and a single unavailable card', async ({ page }) => {
+    const hub = await setup(page);
+    trackSummary(page, (route) => route.fulfill({ status: 403, json: {} }));
+    sendInbox(hub, SEEDED);
+    await refreshBtn(page).click();
+    await expect(region(page).locator('[data-inbox-unavailable]')).toBeVisible();
+    await expect(page.locator('[data-answer-as-of]')).toHaveCount(0);
+    await expect(page.getByLabel('Turn captions').getByText(SPOKEN)).toBeVisible();
+    // The withdrawn state survives a re-render of the turn.
+    hub.send(caption('user', 'Another question', 'sp_user2'));
+    await expect(region(page).locator('[data-inbox-unavailable]')).toBeVisible();
+    await expect(region(page).locator('dl')).toHaveCount(0);
+  });
+});
+
 test.describe('voice inbox card touch', () => {
   test.use({ hasTouch: true });
   test('tap Refresh and Open Inbox', async ({ page }) => {
@@ -499,7 +639,13 @@ test.describe('voice inbox card touch', () => {
     );
     sendInbox(hub, SEEDED);
     await refreshBtn(page).tap();
-    await expect(region(page).locator('dt:text-is("Decisions") + dd')).toHaveText('6');
+    await expectFigures(page, {
+      rows: { Decisions: '6', 'Reviews requested from you': '1', 'Unread conversations': '3' },
+      total: '11',
+      clear: false,
+      checked: LATER,
+      live: '6 decisions',
+    });
     await shot(page, '12-touch-refreshed');
   });
 });

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AnswerInbox } from '../../client/voice-protocol.js';
 import type { InboxFetchResult } from '../../client/voice-inbox-refresh.js';
 import './voice-inbox-card.js';
@@ -72,6 +72,15 @@ describe('<scion-voice-inbox-card>', () => {
     expect(root.querySelector('[data-inbox-open]')).toBeNull();
     expect(root.querySelector('[data-inbox-unavailable]')).not.toBeNull();
     expect(calls).toBe(0);
+  });
+
+  it('tells the page once when figures are cleared so they cannot be restored', async () => {
+    const el = await mount('u1', () => Promise.resolve({ status: 403 }));
+    let events = 0;
+    el.addEventListener('inbox-withdrawn', () => events++);
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-inbox-refresh]')!.click();
+    await vi.waitFor(() => expect(events).toBe(1));
+    expect(el.shadowRoot!.querySelector('[data-inbox-unavailable]')).not.toBeNull();
   });
 
   it('renders nothing for a signed-out page and never fetches', async () => {

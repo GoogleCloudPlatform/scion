@@ -31,6 +31,7 @@ import { fullPageUrl } from '../../client/navigation.js';
 import {
   INBOX_UNAVAILABLE_COPY,
   InboxRefreshModel,
+  isClear,
   type InboxCardState,
   type InboxFetchResult,
 } from '../../client/voice-inbox-refresh.js';
@@ -78,7 +79,7 @@ async function fetchInboxSummary(signal: AbortSignal): Promise<InboxFetchResult>
 export class ScionVoiceInboxCard extends LitElement {
   /** The projection delivered by the Hub with the spoken answer. */
   @property({ attribute: false })
-  inbox!: AnswerInbox;
+  inbox: AnswerInbox | undefined;
 
   /** Signed-in account now (null when signed out). */
   @property({ attribute: false })
@@ -219,10 +220,11 @@ export class ScionVoiceInboxCard extends LitElement {
       if (this.ownerId === null && this.model === null) this.ownerId = this.accountId;
       this.model?.checkAccount();
     }
-    if (this.model === null && this.inbox) {
+    // No figures (withdrawn earlier) starts in the unavailable state.
+    if (this.model === null) {
       if (this.ownerId === null) this.ownerId = this.accountId;
       this.currentAccount = this.accountId;
-      this.model = new InboxRefreshModel(this.inbox, this.ownerId, {
+      this.model = new InboxRefreshModel(this.inbox ?? null, this.ownerId, {
         fetchSummary: (signal) => (this.fetcher ?? fetchInboxSummary)(signal),
         currentAccountId: () => this.currentAccount,
         formatTime: (iso) => formatSourceTime(iso),
@@ -249,7 +251,11 @@ export class ScionVoiceInboxCard extends LitElement {
     }
     const wantFocus = next.needsHeadingFocus && !this.card?.needsHeadingFocus;
     const hadFocusInside = Boolean(this.renderRoot.querySelector('.btn:focus, .btn:focus-within'));
+    const withdrawn = next.phase === 'unavailable' && this.card?.phase !== 'unavailable';
     this.card = next;
+    if (withdrawn) {
+      this.dispatchEvent(new CustomEvent('inbox-withdrawn', { bubbles: true, composed: true }));
+    }
     if (wantFocus && hadFocusInside) {
       void this.updateComplete.then(() => {
         this.renderRoot.querySelector<HTMLElement>('h3')?.focus();
@@ -329,7 +335,7 @@ export class ScionVoiceInboxCard extends LitElement {
   private renderBody(inbox: AnswerInbox): TemplateResult {
     const checked = inbox.groups.filter((g) => g.state !== 'not_enabled');
     const disabled = inbox.groups.filter((g) => g.state === 'not_enabled');
-    const clear = inbox.complete && inbox.total === 0 && !inbox.total_capped;
+    const clear = isClear(inbox);
     return html`
       ${clear ? html`<p data-inbox-clear>Your Scion Inbox is clear.</p>` : nothing}
       <dl>

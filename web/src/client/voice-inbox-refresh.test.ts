@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import {
   INBOX_UNAVAILABLE_COPY,
   InboxRefreshModel,
+  isClear,
   summarizeInbox,
   type InboxFetchResult,
 } from './voice-inbox-refresh.js';
@@ -198,5 +199,26 @@ describe('summarizeInbox', () => {
     expect(summarizeInbox(projectInboxSummary(rawOf('all_zero_complete_is_clear')))).toBe(
       'Nothing pending.'
     );
+  });
+});
+
+describe('isClear', () => {
+  it('requires every checked row to be zero as well as the total', () => {
+    const clear = projectInboxSummary(rawOf('all_zero_complete_is_clear'));
+    expect(isClear(clear)).toBe(true);
+    // Hub total says 0 but a row has items: never clear.
+    const lying = {
+      ...clear,
+      groups: clear.groups.map((g, i) => (i === 7 ? { ...g, count: 5 } : g)),
+    };
+    expect(isClear(lying)).toBe(false);
+    expect(summarizeInbox(lying)).toBe('5 unread conversations.');
+    expect(
+      isClear({
+        ...clear,
+        groups: clear.groups.map((g, i) => (i === 0 ? { ...g, state: 'failed' as const } : g)),
+        complete: false,
+      })
+    ).toBe(false);
   });
 });
