@@ -860,21 +860,111 @@ describe('voice-protocol JSON control envelopes', () => {
       })
     ).toThrow(/requires non-empty token/);
 
-    // Out-of-scope client actions (edit, compose) remain rejected on encode.
-    for (const removed of ['edit', 'compose'] as const) {
-      expect(() =>
-        encodeClientMessage({
-          v: 1,
-          type: 'draft.action',
-          epoch: 1,
-          draft_id: 'dr_1',
-          revision: 1,
-          token: 'tok_1',
-          action_id: `act_${removed}`,
-          action: removed as unknown as 'cancel',
-        })
-      ).toThrow(/Unsupported client draft\.action kind/);
-    }
+    // Out-of-scope client action (edit) remains rejected on encode.
+    expect(() =>
+      encodeClientMessage({
+        v: 1,
+        type: 'draft.action',
+        epoch: 1,
+        draft_id: 'dr_1',
+        revision: 1,
+        token: 'tok_1',
+        action_id: 'act_edit',
+        action: 'edit' as unknown as 'cancel',
+      })
+    ).toThrow(/Unsupported client draft\.action kind/);
+
+    // W4 compose action encodes strictly with agent_id, body, optional draft_id, and NO token/revision.
+    const encodedCompose = JSON.parse(
+      encodeClientMessage({
+        v: 1,
+        type: 'draft.action',
+        epoch: 2,
+        draft_id: 'dr_offer_1',
+        action_id: 'act_comp_1',
+        action: 'compose',
+        agent_id: '11111111-1111-1111-1111-111111111111',
+        body: 'Check deploy logs',
+      })
+    ) as Record<string, unknown>;
+    expect(encodedCompose).toEqual({
+      v: 1,
+      type: 'draft.action',
+      epoch: 2,
+      draft_id: 'dr_offer_1',
+      action_id: 'act_comp_1',
+      action: 'compose',
+      agent_id: '11111111-1111-1111-1111-111111111111',
+      body: 'Check deploy logs',
+    });
+    expect(encodedCompose.token).toBeUndefined();
+    expect(encodedCompose.revision).toBeUndefined();
+
+    // Compose without offer draft_id omits draft_id (never synthesizes one).
+    const encodedStandaloneCompose = JSON.parse(
+      encodeClientMessage({
+        v: 1,
+        type: 'draft.action',
+        epoch: 2,
+        action_id: 'act_comp_2',
+        action: 'compose',
+        agent_id: '11111111-1111-1111-1111-111111111111',
+        body: 'a'.repeat(4096),
+      })
+    ) as Record<string, unknown>;
+    expect(encodedStandaloneCompose.draft_id).toBeUndefined();
+    expect((encodedStandaloneCompose.body as string).length).toBe(4096);
+
+    // Compose rejects token, empty agent_id, empty body, and >4096 UTF-8 bytes with zero silent truncation.
+    expect(() =>
+      encodeClientMessage({
+        v: 1,
+        type: 'draft.action',
+        epoch: 1,
+        action_id: 'act_comp_tok',
+        action: 'compose',
+        token: 'tok_forbidden',
+        agent_id: 'agent_1',
+        body: 'hello',
+      })
+    ).toThrow(/must not carry token/);
+
+    expect(() =>
+      encodeClientMessage({
+        v: 1,
+        type: 'draft.action',
+        epoch: 1,
+        action_id: 'act_comp_noagent',
+        action: 'compose',
+        agent_id: '   ',
+        body: 'hello',
+      })
+    ).toThrow(/requires non-empty agent_id/);
+
+    expect(() =>
+      encodeClientMessage({
+        v: 1,
+        type: 'draft.action',
+        epoch: 1,
+        action_id: 'act_comp_nobody',
+        action: 'compose',
+        agent_id: 'agent_1',
+        body: '   ',
+      })
+    ).toThrow(/requires non-empty body/);
+
+    // 1025 4-byte emoji = 4100 UTF-8 bytes (> 4096) even though JS .length is 2050.
+    expect(() =>
+      encodeClientMessage({
+        v: 1,
+        type: 'draft.action',
+        epoch: 1,
+        action_id: 'act_comp_utf8',
+        action: 'compose',
+        agent_id: 'agent_1',
+        body: '😀'.repeat(1025),
+      })
+    ).toThrow(/4096 UTF-8 bytes/);
 
     const rawDraft = JSON.stringify({
       v: 1,

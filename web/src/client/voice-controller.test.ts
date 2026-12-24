@@ -3624,4 +3624,165 @@ describe('VoiceController', () => {
       expect(controller.getState().memoryStatus?.memoryVersion).toBe(5);
     });
   });
+
+  describe('blank composer session eviction', () => {
+    async function openComposerHarness() {
+      const audio = new FakeAudioEngine();
+      const sockets: MockSocket[] = [];
+      const controller = new VoiceController({
+        audioEngine: audio,
+        wsOptions: {
+          url: 'ws://localhost:8080/api/v1/voice/ws',
+          wsFactory: (_url, protocols) => {
+            const s = new MockSocket();
+            s.protocols = [...protocols];
+            sockets.push(s);
+            return s as unknown as WebSocket;
+          },
+        },
+      });
+      controllers.push(controller);
+
+      const connectReady = async (socketIndex: number, sessionId: string) => {
+        const p = controller.connect();
+        await vi.waitFor(() => expect(sockets.length).toBeGreaterThan(socketIndex));
+        sockets[socketIndex].readyState = MockSocket.OPEN;
+        sockets[socketIndex].onopen?.(new Event('open'));
+        sockets[socketIndex].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'session.ready',
+            session_id: sessionId,
+            epoch: 1,
+            audio: defaultAudioFormat(),
+            credit_window_frames: 12,
+            idle_timeout_ms: 60000,
+            pending_count: 0,
+            reconciled: true,
+            draft: true,
+          })
+        );
+        await p;
+      };
+
+      await connectReady(0, 'vs_evict_ctrl_1');
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'draft.update',
+          epoch: 1,
+          draft_id: 'dr_ctrl_offer',
+          revision: 1,
+          seq: 1,
+          state: 'composer',
+          recipient_label: '',
+          project_label: '',
+          body: '',
+          reason_category: 'evidence_unavailable',
+          actions: ['compose', 'dismiss'],
+          token: '',
+          request_id: '',
+        })
+      );
+      controller.openComposer('dr_ctrl_offer');
+      expect(controller.getState().composer.phase).toBe('open');
+      expect(controller.getState().composer.offerDraftId).toBe('dr_ctrl_offer');
+      return { controller, sockets, connectReady };
+    }
+
+    it('closes an open blank composer on WS close 1001 without preceding session.error and keeps fresh reconnect clean', async () => {
+      const { controller, sockets, connectReady } = await openComposerHarness();
+
+      sockets[0].drop(1001, '');
+
+      expect(controller.getState().composer.phase).toBe('closed');
+      expect(controller.getState().composer.offerDraftId).toBeUndefined();
+      const offer = controller.getState().drafts.find((d) => d.draftId === 'dr_ctrl_offer')!;
+      expect(offer.state).toBe('unavailable');
+      expect(offer.actions).toEqual([]);
+
+      await connectReady(1, 'vs_evict_ctrl_2');
+      const hello = JSON.parse(sockets[1].sent[0] as string) as Record<string, unknown>;
+      expect(hello.type).toBe('session.hello');
+      expect(hello.session_id).toBeUndefined();
+      expect(controller.getState().composer.phase).toBe('closed');
+      controller.openComposer('dr_ctrl_offer');
+      expect(controller.getState().composer.phase).toBe('closed');
+    });
+
+    it('closes an open blank composer on WS close 1001(voice_config_changed) without preceding session.error', async () => {
+      const { controller, sockets, connectReady } = await openComposerHarness();
+
+      sockets[0].drop(1001, 'voice_config_changed');
+
+      expect(controller.getState().composer.phase).toBe('closed');
+      expect(controller.getState().composer.offerDraftId).toBeUndefined();
+      expect(controller.getState().drafts[0].state).toBe('unavailable');
+
+      await connectReady(1, 'vs_evict_ctrl_3');
+      const hello = JSON.parse(sockets[1].sent[0] as string) as Record<string, unknown>;
+      expect(hello.session_id).toBeUndefined();
+      expect(controller.getState().composer.phase).toBe('closed');
+    });
+
+    it('closes an open blank composer on session.error(voice_config_changed) before transport close arrives', async () => {
+      const { controller, sockets } = await openComposerHarness();
+
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'session.error',
+          epoch: 1,
+          code: 'voice_config_changed',
+          message: 'voice session closed because hub voice configuration changed',
+          recoverable: false,
+        })
+      );
+
+      expect(controller.getState().composer.phase).toBe('closed');
+      expect(controller.getState().composer.offerDraftId).toBeUndefined();
+    });
+
+    it('keeps an in-flight submitting composer fail-closed as unconfirmed on WS close 1001 without claiming Sent', async () => {
+      const { controller, sockets } = await openComposerHarness();
+
+      const actionId = controller.submitComposedMessage({
+        agentId: 'agent_1',
+        body: 'Check deployment',
+        recipientLabel: 'Build',
+        projectLabel: 'Atlas',
+        offerDraftId: 'dr_ctrl_offer',
+      });
+      expect(actionId).not.toBeNull();
+      expect(controller.getState().composer.phase).toBe('submitting');
+
+      sockets[0].drop(1001, 'voice_config_changed');
+
+      expect(controller.getState().composer.phase).toBe('unconfirmed');
+      expect(controller.getState().composer.errorCode).toBe('delivery_unconfirmed');
+      expect(controller.getState().composerNotice).toBeNull();
+    });
+
+    it('keeps an open blank composer open on explicit disconnect() without eviction while revoking send authority', async () => {
+      const { controller, sockets } = await openComposerHarness();
+
+      controller.disconnect();
+
+      expect(controller.getState().composer.phase).toBe('open');
+      expect(controller.getState().composer.offerDraftId).toBe('dr_ctrl_offer');
+      expect(controller.getState().drafts[0].state).toBe('unavailable');
+      expect(controller.getState().drafts[0].actions).toEqual([]);
+
+      const sentBefore = sockets[0].sent.length;
+      const actionId = controller.submitComposedMessage({
+        agentId: 'agent_1',
+        body: 'Should not send',
+        recipientLabel: 'Build',
+        projectLabel: 'Atlas',
+        offerDraftId: 'dr_ctrl_offer',
+      });
+      expect(actionId).toBeNull();
+      expect(sockets[0].sent.length).toBe(sentBefore);
+    });
+  });
 });

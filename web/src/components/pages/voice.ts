@@ -102,6 +102,7 @@ import {
   voiceModeEnabled,
 } from '../../utils/feature-flags.js';
 import type { DraftActionDetail } from '../shared/voice-draft-card.js';
+import type { ComposerSubmitDetail } from '../shared/voice-blank-composer.js';
 import { formatInstant } from '../../utils/time.js';
 import '../shared/voice-updates-panel.js';
 
@@ -150,6 +151,10 @@ export class ScionPageVoice extends LitElement {
   /** Injectable lazy chunk loader seam for unit tests; defaults to dynamic import. */
   @property({ attribute: false })
   draftCardLoader: (() => Promise<unknown>) | null = null;
+
+  /** Injectable lazy chunk loader seam for blank composer unit tests; defaults to dynamic import. */
+  @property({ attribute: false })
+  composerLoader: (() => Promise<unknown>) | null = null;
 
   /** Injectable proactive store seam for unit tests; defaults to app singleton. */
   @property({ attribute: false })
@@ -219,8 +224,17 @@ export class ScionPageVoice extends LitElement {
     },
     draftGranted: false,
     drafts: [],
+    composer: {
+      phase: 'closed',
+      agentId: '',
+      recipientLabel: '',
+      projectLabel: '',
+      body: '',
+    },
+    composerNotice: null,
     actionCounters: {
       drafts: 0,
+      userComposedSends: 0,
       cancellations: 0,
       dispatches: 0,
     },
@@ -304,7 +318,15 @@ export class ScionPageVoice extends LitElement {
   @state()
   private draftCardLoadError = false;
 
+  @state()
+  private composerLoaded = false;
+
+  @state()
+  private composerLoadError = false;
+
   private draftCardLoadPromise: Promise<void> | null = null;
+  private composerLoadPromise: Promise<void> | null = null;
+  private localComposeActive = false;
   private readonly onFeatureFlagsChanged = (): void => {
     this.debugTranscriptEnabled = voiceDebugTranscriptEnabled();
     if (this.debugTranscriptEnabled) {
@@ -1105,6 +1127,15 @@ export class ScionPageVoice extends LitElement {
       min-height: 44px;
     }
 
+    .composer-status-notice {
+      padding: 0.5rem 0.75rem;
+      border-radius: var(--scion-radius-sm);
+      border: 1px solid var(--scion-success-500);
+      background: var(--scion-surface);
+      color: var(--scion-text);
+      font-size: 0.8125rem;
+    }
+
     .caption-list {
       display: flex;
       flex-direction: column;
@@ -1634,10 +1665,28 @@ export class ScionPageVoice extends LitElement {
     }
     const ctrl = this.activeController();
     this.unsubscribe = ctrl.subscribe((next) => {
+      const prevPhase = this.voiceState.composer.phase;
+      const nextPhase = next.composer.phase;
+      const shouldRestoreFocusOnAccept =
+        prevPhase === 'submitting' &&
+        nextPhase === 'closed' &&
+        this.localComposeActive &&
+        this.isFocusInsideComposer();
+      if (prevPhase === 'submitting' && nextPhase !== 'submitting') {
+        this.localComposeActive = false;
+      }
       this.voiceState = next;
       this.updateAnnouncement(next);
       if ((next.drafts?.length ?? 0) > 0 && !this.draftCardLoaded) {
         void this.ensureDraftCardLoaded();
+      }
+      if (next.composer.phase !== 'closed' && !this.composerLoaded) {
+        void this.ensureComposerLoaded();
+      }
+      if (shouldRestoreFocusOnAccept) {
+        void this.updateComplete.then(() => {
+          this.shadowRoot?.querySelector<HTMLElement>('[data-voice-feed-heading]')?.focus();
+        });
       }
       for (const card of next.replyCards) {
         if (card.playback_state !== 'completed') {
@@ -2952,6 +3001,59 @@ export class ScionPageVoice extends LitElement {
     return this.draftCardLoadPromise;
   }
 
+  private ensureComposerLoaded(): Promise<void> {
+    if (this.composerLoaded) return Promise.resolve();
+    if (!this.composerLoadPromise) {
+      this.composerLoadError = false;
+      const load = this.composerLoader ?? (() => import('../shared/voice-blank-composer.js'));
+      this.composerLoadPromise = load()
+        .then(() => {
+          this.composerLoaded = true;
+          this.composerLoadError = false;
+        })
+        .catch(() => {
+          this.composerLoadPromise = null;
+          this.composerLoadError = true;
+        });
+    }
+    return this.composerLoadPromise;
+  }
+
+  private isFocusInsideComposer(): boolean {
+    const composerEl = this.shadowRoot?.querySelector('scion-voice-blank-composer');
+    if (!composerEl) return false;
+    try {
+      if (this.shadowRoot?.activeElement === composerEl) return true;
+      if ((composerEl.shadowRoot?.activeElement ?? null) !== null) return true;
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
+  private openComposer(offerDraftId: string): void {
+    this.activeController().openComposer(offerDraftId);
+    void this.ensureComposerLoaded();
+  }
+
+  private handleComposerSubmit(detail: ComposerSubmitDetail): void {
+    const actionId = this.activeController().submitComposedMessage(detail);
+    if (actionId !== null) {
+      this.localComposeActive = true;
+    }
+  }
+
+  private handleComposerCancel(): void {
+    const shouldRestoreFocus = this.isFocusInsideComposer();
+    this.localComposeActive = false;
+    this.activeController().cancelComposer();
+    if (shouldRestoreFocus) {
+      void this.updateComplete.then(() => {
+        this.shadowRoot?.querySelector<HTMLElement>('[data-voice-feed-heading]')?.focus();
+      });
+    }
+  }
+
   private dismissDraftItem(draftId: string): void {
     this.activeController().dismissDraft(draftId);
     void this.updateComplete.then(() => {
@@ -2978,6 +3080,9 @@ export class ScionPageVoice extends LitElement {
                 }}
                 @voice-draft-check-status=${(e: CustomEvent<DraftActionDetail>): void => {
                   ctrl.checkDraftStatus(e.detail.draftId);
+                }}
+                @voice-draft-compose=${(e: CustomEvent<DraftActionDetail>): void => {
+                  this.openComposer(e.detail.draftId);
                 }}
                 @voice-draft-dismiss=${(e: CustomEvent<DraftActionDetail>): void => {
                   this.dismissDraftItem(e.detail.draftId);
@@ -4061,6 +4166,67 @@ export class ScionPageVoice extends LitElement {
                       Dismiss
                     </button>`}
             </div>`
+          : nothing}
+        ${this.voiceState.composerNotice
+          ? html`
+              <div
+                class=${this.voiceState.composerNotice.startsWith('Message sent')
+                  ? 'composer-status-notice'
+                  : 'scoped-warning'}
+                role="status"
+                aria-live="polite"
+                data-composer-status-notice
+              >
+                ${this.voiceState.composerNotice}
+              </div>
+            `
+          : nothing}
+        ${this.voiceState.composer.phase !== 'closed'
+          ? this.composerLoaded
+            ? html`
+                <scion-voice-blank-composer
+                  .composer=${this.voiceState.composer}
+                  .connected=${connectionState === 'connected'}
+                  .draftGranted=${this.voiceState.draftGranted}
+                  @voice-composer-submit=${(e: CustomEvent<ComposerSubmitDetail>): void => {
+                    this.handleComposerSubmit(e.detail);
+                  }}
+                  @voice-composer-cancel=${(): void => {
+                    this.handleComposerCancel();
+                  }}
+                ></scion-voice-blank-composer>
+              `
+            : this.composerLoadError
+              ? html`
+                  <div class="scoped-warning" role="alert" data-composer-load-error>
+                    <p class="item-body">
+                      Couldn't load the blank composer. You can retry or close it.
+                    </p>
+                    <div class="card-actions">
+                      <button
+                        type="button"
+                        class="secondary-button"
+                        data-composer-load-retry
+                        @click=${(): void => {
+                          void this.ensureComposerLoaded();
+                        }}
+                      >
+                        Retry
+                      </button>
+                      <button
+                        type="button"
+                        class="secondary-button"
+                        data-composer-load-dismiss
+                        @click=${(): void => {
+                          this.handleComposerCancel();
+                        }}
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                `
+              : html`<p class="empty-note" role="status">Loading composer…</p>`
           : nothing}
 
         <div

@@ -1004,22 +1004,26 @@ export class VoiceWSClient {
   }
 
   sendDraftAction(params: {
-    draftId: string;
-    revision: number;
+    draftId?: string;
+    revision?: number;
     token?: string;
     actionId: string;
     action: ClientDraftActionKind;
+    agentId?: string;
+    body?: string;
   }): boolean {
     if (!this.isReady() || !this.draft) return false;
     return this.sendRawControl({
       v: VOICE_PROTOCOL_VERSION,
       type: 'draft.action',
       epoch: this.epoch,
-      draft_id: params.draftId,
-      revision: params.revision,
+      ...(params.draftId !== undefined ? { draft_id: params.draftId } : {}),
+      ...(params.revision !== undefined ? { revision: params.revision } : {}),
       ...(params.token !== undefined ? { token: params.token } : {}),
       action_id: params.actionId,
       action: params.action,
+      ...(params.agentId !== undefined ? { agent_id: params.agentId } : {}),
+      ...(params.body !== undefined ? { body: params.body } : {}),
     });
   }
 

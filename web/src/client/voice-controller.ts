@@ -120,6 +120,8 @@ import {
   reduceVoiceDraftState,
   selectActionCounters,
   type VoiceActionCounters,
+  type VoiceComposerMachineState,
+  type VoiceComposerPhase,
   type VoiceDraftEffect,
   type VoiceDraftEvent,
   type VoiceDraftMachineState,
@@ -161,7 +163,7 @@ export type {
 };
 
 export { PENDING_ACTION_TIMEOUT_MS };
-export type { VoiceActionCounters };
+export type { VoiceActionCounters, VoiceComposerMachineState, VoiceComposerPhase };
 
 export interface VoiceMemoryStatusView {
   readonly state: MemoryStatusState;
@@ -335,7 +337,11 @@ export interface VoiceControllerState {
   readonly draftGranted: boolean;
   /** Session-scoped draft cards (never restored across reconnect/reload). */
   readonly drafts: readonly VoiceDraftRecord[];
-  /** Separate counts for drafts, cancellations, and dispatches. */
+  /** User-initiated blank composer state (never auto-opened by Hub events). */
+  readonly composer: VoiceComposerMachineState;
+  /** Truthful status notice emitted after stopping wait on an in-flight compose. */
+  readonly composerNotice: string | null;
+  /** Separate counts for drafts, user-composed sends, cancellations, and dispatches. */
   readonly actionCounters: VoiceActionCounters;
   /** Personal memory session status (null when hub.voice_memory is inactive). */
   readonly memoryStatus: VoiceMemoryStatusView | null;
@@ -805,6 +811,8 @@ export class VoiceController {
       longMessageWarning: this.longMessageWarning,
       draftGranted: this.wsClient.draftGranted,
       drafts: this.draftMachine.drafts,
+      composer: this.draftMachine.composer,
+      composerNotice: this.draftMachine.composerNotice ?? null,
       actionCounters: this.getActionCounters(),
       memoryStatus: this.memoryStatus,
       memoryProposals: this.memoryProposals,
@@ -2773,6 +2781,55 @@ export class VoiceController {
     });
   }
 
+  /**
+   * Opens the blank composer on explicit user gesture from a current Hub
+   * composer offer when connected with the draft grant.
+   */
+  openComposer(offerDraftId: string): void {
+    if (this.connectionState !== 'connected' || !this.wsClient.draftGranted || !offerDraftId) {
+      return;
+    }
+    this.dispatchDraftEvent({
+      kind: 'user.composer_open',
+      offerDraftId,
+    });
+  }
+
+  /**
+   * Submits a user-composed message strictly via WebSocket draft.action(compose).
+   * Single-flight: repeat submissions while submitting are ignored.
+   */
+  submitComposedMessage(params: {
+    readonly agentId: string;
+    readonly body: string;
+    readonly recipientLabel: string;
+    readonly projectLabel?: string;
+    readonly offerDraftId?: string;
+  }): string | null {
+    const actionId = this.nextActionId();
+    const effects = this.dispatchDraftEvent({
+      kind: 'user.composer_submit',
+      actionId,
+      agentId: params.agentId,
+      body: params.body,
+      recipientLabel: params.recipientLabel,
+      ...(params.projectLabel !== undefined ? { projectLabel: params.projectLabel } : {}),
+      ...(params.offerDraftId !== undefined ? { offerDraftId: params.offerDraftId } : {}),
+      nowMs: Date.now(),
+      connected: this.connectionState === 'connected',
+      draftGranted: this.wsClient.draftGranted,
+    });
+    return effects.some((e) => e.kind === 'send_draft_action') ? actionId : null;
+  }
+
+  /**
+   * Cancels or dismisses the blank composer, or stops waiting mid-submit truthfully
+   * without claiming an already-transmitted message was canceled.
+   */
+  cancelComposer(): void {
+    this.dispatchDraftEvent({ kind: 'user.composer_cancel' });
+  }
+
   /** Tears down controller on logout/auth-expiry or tab unload. */
   teardown(reason: VoiceTeardownReason): void {
     this.localListening = false;
@@ -4279,7 +4336,7 @@ export class VoiceController {
    * listening immediately, discards outbound audio, preserves pending
    * replies/cards (clearing stale 'playing' state), and never auto-restarts.
    */
-  private endLocalSessionActivity(): void {
+  private endLocalSessionActivity(sessionEvicted = false): void {
     this.localListening = false;
     this.stopCapture('transport_lost', 'discard');
     this.handleAutoTransportLoss();
@@ -4328,11 +4385,15 @@ export class VoiceController {
         a.status === 'pending' ? { status: 'unknown' as const } : a,
       ])
     );
-    this.dispatchDraftEvent({ kind: 'transport.close' });
+    this.dispatchDraftEvent({
+      kind: 'transport.close',
+      ...(sessionEvicted ? { sessionEvicted: true } : {}),
+    });
   }
 
   private handleTransportClose(info: VoiceCloseInfo): void {
-    this.endLocalSessionActivity();
+    const sessionEvicted = info.errorCode === 'voice_config_changed' || info.code === 1001;
+    this.endLocalSessionActivity(sessionEvicted);
     if (info.ordinaryIdle) {
       // Neutral mic-off with reconnect guidance. An error already on screen
       // (for example one that preceded this close) stays visible.
