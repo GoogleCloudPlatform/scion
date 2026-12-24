@@ -474,6 +474,9 @@ func (h *Handler) buildSessionWithContinuity(
 			Catalog:          &catSnap,
 			RequireTLS:       !openaiCfg.AllowInsecureLoopbackWS,
 			TurnTimeout:      openaiCfg.TurnTimeout,
+			// Bound to the current turn: a late final transcript is awaited
+			// instead of sealing empty evidence at response.done.
+			EvidenceWaitTimeout: openai.DefaultEvidenceWaitTimeout,
 		})
 		if err != nil {
 			return nil, nil, ErrProviderNotConfigured

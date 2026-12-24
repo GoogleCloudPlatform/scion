@@ -70,6 +70,12 @@ const (
 	// DefaultTurnTimeout bounds a single turn-based provider round-trip.
 	DefaultTurnTimeout = 30 * time.Second
 
+	// DefaultEvidenceWaitTimeout is the production post-response.done wait for
+	// the current turn's input transcription. The wait ends at once when the
+	// final transcript arrives, the transcription fails, or the turn context
+	// is canceled; it only runs its full length when no evidence arrives.
+	DefaultEvidenceWaitTimeout = 300 * time.Millisecond
+
 	// DefaultMaxWSReadBytes caps individual WebSocket messages read from upstream.
 	DefaultMaxWSReadBytes int64 = 4 * 1024 * 1024
 
