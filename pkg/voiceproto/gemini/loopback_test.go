@@ -162,6 +162,11 @@ func clientContentText(raw map[string]any) string {
 	}
 	part, _ := parts[0].(map[string]any)
 	text, _ := part["text"].(string)
+	// Delayed replies carry the approved text as a JSON-quoted string; a
+	// faithful provider speaks the decoded text.
+	if payload, ok := extractOfferJSONPayload(text); ok {
+		return payload
+	}
 	return text
 }
 

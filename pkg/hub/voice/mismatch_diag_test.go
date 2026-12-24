@@ -58,3 +58,37 @@ func TestLogSessionReplyEvent_MismatchSubreasonAndFeedbackElapsed(t *testing.T) 
 		t.Fatalf("unsanitized subreason leaked: %v", b)
 	}
 }
+
+func TestLogSessionReplyEvent_TranscriptShapeIsCountsOnly(t *testing.T) {
+	var buf bytes.Buffer
+	tracker := newConnDiagTracker(slog.New(slog.NewJSONHandler(&buf, nil)), time.Now)
+
+	tracker.LogSessionReplyEvent(voiceproto.ReplyDiagEvent{
+		Stage: "reply.transcript_verify", Outcome: "failed", MessageID: "msg-opaque",
+		SpeechFailedReason: "transcript_mismatch", MismatchSubreason: "divergent",
+		TranscriptShape: &voiceproto.TranscriptShape{Deltas: 5, LateDeltas: 1, SpacedDeltas: 0, TightBoundaries: 3},
+	}, "vr-1", "vt-1")
+	tracker.LogSessionReplyEvent(voiceproto.ReplyDiagEvent{
+		Stage: "reply.transcript_verify", Outcome: "failed", MessageID: "msg-opaque",
+		SpeechFailedReason: "transcript_mismatch",
+	}, "vr-1", "vt-1")
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("got %d lines: %s", len(lines), buf.String())
+	}
+	var a, b map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &a); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &b); err != nil {
+		t.Fatal(err)
+	}
+	if a["transcript_deltas"] != float64(5) || a["transcript_late_deltas"] != float64(1) ||
+		a["transcript_spaced_deltas"] != float64(0) || a["transcript_tight_boundaries"] != float64(3) {
+		t.Fatalf("shape fields = %v", a)
+	}
+	if _, ok := b["transcript_deltas"]; ok {
+		t.Fatalf("shape fields present without a reported shape: %v", b)
+	}
+}

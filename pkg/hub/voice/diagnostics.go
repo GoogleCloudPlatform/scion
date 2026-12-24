@@ -1078,6 +1078,14 @@ func (d *connDiagTracker) LogSessionReplyEvent(ev voiceproto.ReplyDiagEvent, rep
 	if ev.MismatchSubreason != "" {
 		extra = append(extra, "mismatch_subreason", string(SanitizeMismatchSubreason(ev.MismatchSubreason)))
 	}
+	if sh := ev.TranscriptShape; sh != nil {
+		extra = append(extra,
+			"transcript_deltas", sh.Deltas,
+			"transcript_late_deltas", sh.LateDeltas,
+			"transcript_spaced_deltas", sh.SpacedDeltas,
+			"transcript_tight_boundaries", sh.TightBoundaries,
+		)
+	}
 	if ev.PlayRefusalReason != "" {
 		extra = append(extra, "play_refusal_reason", string(SanitizePlayRefusalReason(PlayRefusalReason(ev.PlayRefusalReason))))
 	}

@@ -170,6 +170,10 @@ type ReplyDiagEvent struct {
 	// MismatchSubreason is a fixed content-free code (speech.MismatchSubreason)
 	// set only when SpeechFailedReason is transcript_mismatch or transcript_partial.
 	MismatchSubreason string
+	// TranscriptShape is the content-free delta shape of the provider
+	// transcript (counts only), set on transcript verification stages when
+	// the provider reports it.
+	TranscriptShape   *TranscriptShape
 	PlayRefusalReason string
 	DurationMs        int64
 	DurationState     string
@@ -3076,7 +3080,8 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 		frameCount = 16
 	}
 	synthStart := time.Now()
-	replyFrames, transcript, checked, err := s.synthesizeVerifiedLocked(WithSynthesisPurpose(ctx, SynthesisPurposeDelayedReply), rec.MessageID, summaryText, frameCount, true)
+	var shape TranscriptShape
+	replyFrames, transcript, checked, err := s.synthesizeVerifiedLocked(WithTranscriptShapeSink(WithSynthesisPurpose(ctx, SynthesisPurposeDelayedReply), &shape), rec.MessageID, summaryText, frameCount, true)
 	synthDurMs := max(time.Since(synthStart).Milliseconds(), 0)
 	if err != nil {
 		if errors.Is(err, errPlaybackSuperseded) {
@@ -3186,6 +3191,7 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 				PlaybackKind:       "reply",
 				SpeechFailedReason: string(reason),
 				MismatchSubreason:  subreason,
+				TranscriptShape:    shapeForDiag(shape),
 				DurationMs:         verifyDurMs,
 				DurationState:      "ok",
 				ManualPlay:         manualPlay,
@@ -4002,4 +4008,13 @@ func firstID(ids []string) string {
 		return ""
 	}
 	return ids[0]
+}
+
+// shapeForDiag returns a pointer to sh, or nil when the provider reported no
+// transcript deltas.
+func shapeForDiag(sh TranscriptShape) *TranscriptShape {
+	if sh.Deltas == 0 {
+		return nil
+	}
+	return &sh
 }
