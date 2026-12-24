@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/agentsort"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
 
 const (
@@ -402,17 +403,95 @@ func (s *Server) buildInboxSummary(ctx context.Context, v inboxViewer, previews 
 	ctx, cancel := context.WithTimeout(ctx, s.chatSearchTimeout())
 	defer cancel()
 
-	categories := make(map[string]InboxCategory, 7)
-	for _, src := range s.inboxSources() {
-		cctx, ccancel := context.WithTimeout(ctx, inboxCategoryTimeout)
-		cat := src.run(cctx, v, previews, chatFilter)
-		ccancel()
-		if cat.Previews == nil {
-			cat.Previews = []any{}
+	categories := runInboxSources(ctx, s.inboxSources(), v, inboxRunOpts{previews: previews, chatFilter: chatFilter})
+	return finishInboxSummary(categories)
+}
+
+// inboxRunOpts configures runInboxSources. The zero value is the sequential
+// HTTP behavior.
+type inboxRunOpts struct {
+	previews   int
+	chatFilter string
+	// concurrent runs every source in its own goroutine and stops waiting at
+	// overall; sources not finished by then are reported as timed out.
+	concurrent bool
+	overall    time.Duration
+}
+
+// runInboxSources runs each source under its per-category timeout and returns
+// the categories keyed by source. Sequential mode is exactly what the HTTP
+// summary has always done. Concurrent mode (Voice) returns by opts.overall at
+// the latest: each result goes to its own buffered slot so a late source never
+// blocks or writes into the returned map, and the per-call child context is
+// cancelled on return so source goroutines stop with the call.
+func runInboxSources(ctx context.Context, sources []inboxSourceEntry, v inboxViewer, opts inboxRunOpts) map[string]InboxCategory {
+	categories := make(map[string]InboxCategory, len(sources))
+	if !opts.concurrent {
+		for _, src := range sources {
+			cctx, ccancel := context.WithTimeout(ctx, inboxCategoryTimeout)
+			cat := src.run(cctx, v, opts.previews, opts.chatFilter)
+			ccancel()
+			if cat.Previews == nil {
+				cat.Previews = []any{}
+			}
+			categories[src.key] = cat
 		}
-		categories[src.key] = cat
+		return categories
 	}
 
+	rctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type result struct {
+		key string
+		cat InboxCategory
+	}
+	results := make(chan result, len(sources))
+	for _, src := range sources {
+		go func() {
+			cctx, ccancel := context.WithTimeout(rctx, inboxCategoryTimeout)
+			defer ccancel()
+			defer func() {
+				if r := recover(); r != nil {
+					results <- result{key: src.key, cat: InboxCategory{State: InboxStateError, ErrorCode: InboxErrorInternal}}
+				}
+			}()
+			results <- result{key: src.key, cat: src.run(cctx, v, opts.previews, opts.chatFilter)}
+		}()
+	}
+	var deadline <-chan time.Time
+	if opts.overall > 0 {
+		timer := time.NewTimer(opts.overall)
+		defer timer.Stop()
+		deadline = timer.C
+	}
+collect:
+	for len(categories) < len(sources) {
+		select {
+		case r := <-results:
+			categories[r.key] = r.cat
+		case <-deadline:
+			break collect
+		case <-ctx.Done():
+			break collect
+		}
+	}
+	for _, src := range sources {
+		if _, ok := categories[src.key]; !ok {
+			categories[src.key] = InboxCategory{State: InboxStateError, ErrorCode: InboxErrorTimeout}
+		}
+	}
+	for k, cat := range categories {
+		if cat.Previews == nil {
+			cat.Previews = []any{}
+			categories[k] = cat
+		}
+	}
+	return categories
+}
+
+// finishInboxSummary derives the cross-category fields and totals from the
+// per-source categories.
+func finishInboxSummary(categories map[string]InboxCategory) InboxSummaryResponse {
 	if asCat, ok := categories[InboxCategoryAgentSecrets]; ok && asCat.State == InboxStateOK {
 		union := make(map[string]struct{}, len(asCat.projectIDSet))
 		for pid := range asCat.projectIDSet {
@@ -928,4 +1007,75 @@ func (s *Server) inboxDecisionsCategory(ctx context.Context, v inboxViewer, prev
 			InboxBreakdownProjects: res.projects,
 		},
 	}
+}
+
+// voiceInboxOverallTimeout bounds a Voice Inbox read. It is under the
+// Session's 3 s read deadline so a slow source yields a partial read rather
+// than a lookup timeout, leaving headroom for the pre-playback access check.
+const voiceInboxOverallTimeout = 2200 * time.Millisecond
+
+// buildVoiceInboxRaw aggregates the Inbox for a Voice read: previews off,
+// every chat conversation counted, sources run concurrently under the overall
+// deadline, and no singleflight (a Voice read is live per ask and never shares
+// a result across callers or past a revocation). The authorization and chat
+// membership memos are request-scoped and goroutine-safe, so the sources share
+// them exactly as the sequential HTTP path does. It copies named fields into
+// the closed recall input; nothing else of a category crosses.
+func buildVoiceInboxRaw(ctx context.Context, s *Server, v inboxViewer) recall.InboxRaw {
+	ctx = withAuthzInputMemo(ctx)
+	ctx = withChatMemberProjectIDsMemo(ctx)
+	categories := runInboxSources(ctx, s.inboxSources(), v, inboxRunOpts{
+		previews:   0,
+		chatFilter: InboxChatFilterAll,
+		concurrent: true,
+		overall:    voiceInboxOverallTimeout,
+	})
+	return projectInboxRaw(finishInboxSummary(categories))
+}
+
+// projectInboxRaw is the structural allowlist: it names, field by field, what
+// of an InboxSummaryResponse may reach the Voice projection. agentIds,
+// nextExpiresAt, previews, hrefs, countsTowardTotal, drafts and every
+// non-additive breakdown key are not copied because recall.InboxSource has no
+// field for them.
+func projectInboxRaw(resp InboxSummaryResponse) recall.InboxRaw {
+	raw := recall.InboxRaw{
+		Total:       resp.Total,
+		TotalCapped: resp.TotalCapped,
+		Sources:     make(map[string]recall.InboxSource, len(resp.Categories)),
+	}
+	if t, err := time.Parse(time.RFC3339, resp.GeneratedAt); err == nil {
+		raw.GeneratedAt = t
+	} else {
+		raw.GeneratedAt = time.Now().UTC()
+	}
+	keys := map[string]string{
+		InboxCategoryDecisions:       recall.InboxSrcDecisions,
+		InboxCategoryAgentSecrets:    recall.InboxSrcAgentSecrets,
+		InboxCategoryAgentExecutions: recall.InboxSrcAgentExecutions,
+		InboxCategoryWaiting:         recall.InboxSrcWaiting,
+		InboxCategoryReviews:         recall.InboxSrcReviews,
+		InboxCategoryPendingSecrets:  recall.InboxSrcPendingSecrets,
+		InboxCategoryChat:            recall.InboxSrcChat,
+	}
+	for hubKey, key := range keys {
+		cat, ok := resp.Categories[hubKey]
+		if !ok {
+			continue
+		}
+		src := recall.InboxSource{
+			State:    cat.State,
+			TimedOut: cat.State == InboxStateError && cat.ErrorCode == InboxErrorTimeout,
+			Count:    cat.Count,
+			Capped:   cat.Capped,
+		}
+		if hubKey == InboxCategoryReviews {
+			src.ToAddress, src.HasToAddress = cat.Breakdown[InboxBreakdownToAddress]
+			src.ToAddressCapped = cat.Breakdown[InboxBreakdownToAddressCapped] == 1
+			src.Requested, src.HasRequested = cat.Breakdown[InboxBreakdownRequested]
+			src.RequestedCapped = cat.Breakdown[InboxBreakdownRequestedCapped] == 1
+		}
+		raw.Sources[key] = src
+	}
+	return raw
 }

@@ -54,6 +54,7 @@ type voiceDeps struct {
 var (
 	_ hubvoice.Deps       = voiceDeps{}
 	_ hubvoice.MemoryDeps = voiceDeps{}
+	_ hubvoice.InboxDeps  = voiceDeps{}
 )
 
 func (d voiceDeps) ExperimentEnabled() bool {
@@ -82,11 +83,104 @@ func (d voiceDeps) ReplyRendererEnabled() bool {
 // ReadRecall forwards a read-only recall query to the delegate area after the
 // same live standing recheck sends use.
 func (d voiceDeps) ReadRecall(ctx context.Context, snap hubvoice.AuthSnapshot, q recall.Query) (recall.Facts, error) {
+	if isInboxQuery(q) {
+		return d.readInbox(ctx, snap, q)
+	}
 	caller, ok := snap.Identity.(principal.Identity)
 	if !ok || caller == nil || d.RecheckStanding(ctx, snap) != hubvoice.StandingAllowed {
 		return recall.Facts{}, hubdelegate.ErrForbidden
 	}
 	return d.s.delegateArea().ReadRecall(ctx, caller, q)
+}
+
+// isInboxQuery reports whether q asks for the Inbox. Such a query is routed
+// before the personal-delegate seam (it needs no delegate row and no
+// hub.voice_recall); any other query that merely contains an inbox request is
+// refused by the delegate area, never silently split.
+func isInboxQuery(q recall.Query) bool {
+	for _, fr := range q.Requests {
+		if fr.Kind == recall.KindInbox {
+			return true
+		}
+	}
+	return false
+}
+
+// InboxReadAllowed is the single per-read Inbox predicate, called by the read
+// and by the pre-playback access check: live standing (hub.voice_mode, token
+// expiry, active human account, session generation), a human identity of
+// exactly the dev or interactive type, a recorded credential kind that matches
+// it, and web.inbox_dashboard. A zero or mismatched credential kind denies; it
+// is never derived from the identity.
+func (d voiceDeps) InboxReadAllowed(ctx context.Context, snap hubvoice.AuthSnapshot) bool {
+	if d.RecheckStanding(ctx, snap) != hubvoice.StandingAllowed {
+		return false
+	}
+	switch snap.Identity.(type) {
+	case *DevUser:
+		if snap.CredentialKind != hubvoice.CredentialKindDev {
+			return false
+		}
+	case *AuthenticatedUser:
+		if snap.CredentialKind != hubvoice.CredentialKindInteractive {
+			return false
+		}
+	default:
+		return false
+	}
+	if id, ok := snap.Identity.(principal.Identity); !ok || isDelegatedAgentIdentity(id) {
+		return false
+	}
+	return d.s.experimentEnabled(experiments.InboxDashboard)
+}
+
+// readInbox answers a solo inbox query as the human caller only. Any failed
+// term of InboxReadAllowed is the fixed unavailable-here result with no counts
+// and no source detail.
+func (d voiceDeps) readInbox(ctx context.Context, snap hubvoice.AuthSnapshot, q recall.Query) (recall.Facts, error) {
+	if len(q.Requests) != 1 || q.Requests[0].Kind != recall.KindInbox || q.ValidateForKinds(recall.CanonicalKinds()) != nil {
+		return recall.Facts{}, hubdelegate.ErrInvalidSendInput
+	}
+	now := time.Now().UTC()
+	denied := recall.Facts{Status: recall.StatusUnavailable, Reason: "unavailable_here", AsOf: now}
+	if !d.InboxReadAllowed(ctx, snap) {
+		return denied, nil
+	}
+	user, ok := snap.Identity.(UserIdentity)
+	if !ok {
+		return denied, nil
+	}
+	ictx := voiceInboxContext(ctx, snap)
+	// The Inbox classifies the credential from the context; it must read as an
+	// interactive session or dev credential, never a token.
+	if cls, _ := inboxCredentialOf(ictx); cls != inboxCredentialSession {
+		return denied, nil
+	}
+	summary := recall.ProjectInbox(buildVoiceInboxRaw(ictx, d.s, inboxViewer{userID: user.ID(), user: user}))
+	return recall.Facts{Status: recall.StatusOK, AsOf: now, Inbox: &summary}, nil
+}
+
+// voiceInboxContext is the only place a Voice read context is bound to an
+// identity and credential. It derives a child of the turn context (so
+// cancellation and deadlines propagate), sets the admitted snapshot's exact
+// identity, then records the credential kind: ContextWithCredentialContext
+// captures the identity current at that moment, so RequestCredentialBindsIdentity
+// holds by construction. No scopes, boundary, project or token caveats are set.
+// It has a single caller (readInbox); a source-scan test enforces that.
+func voiceInboxContext(parent context.Context, snap hubvoice.AuthSnapshot) context.Context {
+	id, _ := snap.Identity.(principal.Identity)
+	ctx := contextWithIdentity(parent, id)
+	return contextWithCredentialContext(ctx, principal.CredentialContext{Kind: principalKindFromSnapshot(snap.CredentialKind)})
+}
+
+func principalKindFromSnapshot(k hubvoice.CredentialKind) principal.CredentialKind {
+	switch k {
+	case hubvoice.CredentialKindDev:
+		return CredentialKindDev
+	case hubvoice.CredentialKindInteractive:
+		return CredentialKindInteractive
+	}
+	return ""
 }
 
 func (d voiceDeps) CheckOrigin(r *http.Request) bool {
@@ -147,9 +241,10 @@ func (d voiceDeps) AdmitRequest(r *http.Request) hubvoice.AdmitResult {
 		return hubvoice.AdmitResult{
 			Status: http.StatusOK,
 			Snapshot: hubvoice.AuthSnapshot{
-				UserID:    u.ID(),
-				Identity:  u,
-				IsDevUser: true,
+				UserID:         u.ID(),
+				Identity:       u,
+				IsDevUser:      true,
+				CredentialKind: voiceCredentialKind(ctx, identity),
 			},
 		}
 
@@ -200,6 +295,7 @@ func (d voiceDeps) AdmitRequest(r *http.Request) hubvoice.AdmitResult {
 			Snapshot: hubvoice.AuthSnapshot{
 				UserID:               u.ID(),
 				Identity:             u,
+				CredentialKind:       voiceCredentialKind(ctx, identity),
 				HasSessionGeneration: hasGen,
 				SessionGeneration:    gen,
 				HasTokenExpiry:       hasExp,
@@ -217,6 +313,27 @@ func (d voiceDeps) AdmitRequest(r *http.Request) hubvoice.AdmitResult {
 			Message: "voice mode requires an interactive human user session",
 		}
 	}
+}
+
+// voiceCredentialKind records the kind of the credential that authenticated the
+// upgrade, only when the authentication middleware recorded one and it pairs
+// with the identity type (*DevUser with dev, *AuthenticatedUser with
+// interactive). It never falls back to deriving a kind from the identity: an
+// unrecorded or mismatched credential leaves the zero value, which denies the
+// Inbox read (legacy voice behavior is unchanged).
+func voiceCredentialKind(ctx context.Context, identity Identity) hubvoice.CredentialKind {
+	kind := GetCredentialContextFromContext(ctx).Kind
+	switch identity.(type) {
+	case *DevUser:
+		if kind == CredentialKindDev {
+			return hubvoice.CredentialKindDev
+		}
+	case *AuthenticatedUser:
+		if kind == CredentialKindInteractive {
+			return hubvoice.CredentialKindInteractive
+		}
+	}
+	return ""
 }
 
 func (d voiceDeps) RecheckStanding(ctx context.Context, snap hubvoice.AuthSnapshot) hubvoice.StandingResult {

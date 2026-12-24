@@ -1,0 +1,1692 @@
+{
+  "description": "Shared Go/TS golden fixtures: a Hub GET /api/v1/users/me/inbox/summary body (input) and the closed Inbox projection (expected). Hand-written; neither side computes the other's expectation.",
+  "cases": [
+    {
+      "name": "seeded_2_decisions_1_review_1_requested_3_unread",
+      "input": {
+        "generatedAt": "2026-12-24T22:14:03Z",
+        "total": 7,
+        "totalCapped": false,
+        "categories": {
+          "decisions": {
+            "state": "ok",
+            "count": 2,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "agent_secrets": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "agent_executions": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "waiting": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "agentIds": []
+          },
+          "reviews": {
+            "state": "ok",
+            "count": 2,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "breakdown": {
+              "toAddress": 1,
+              "toAddressCapped": 0,
+              "requested": 1,
+              "requestedCapped": 0,
+              "drafts": 4,
+              "draftsCapped": 0
+            }
+          },
+          "pending_secrets": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "chat": {
+            "state": "ok",
+            "count": 3,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "breakdown": {
+              "unreadConversations": 3,
+              "dms": 2,
+              "mentions": 1,
+              "starredMessages": 9,
+              "starredMessagesCapped": 0
+            }
+          }
+        }
+      },
+      "expected": {
+        "generated_at": "2026-12-24T22:14:03Z",
+        "partial": false,
+        "complete": true,
+        "total": 7,
+        "total_capped": false,
+        "href": "/profile/inbox",
+        "groups": [
+          {
+            "id": "decisions",
+            "state": "ok",
+            "count": 2,
+            "capped": false
+          },
+          {
+            "id": "reviews_to_address",
+            "state": "ok",
+            "count": 1,
+            "capped": false
+          },
+          {
+            "id": "reviews_requested",
+            "state": "ok",
+            "count": 1,
+            "capped": false
+          },
+          {
+            "id": "agent_questions",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_secrets",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "pending_secrets",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_commands",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "unread_conversations",
+            "state": "ok",
+            "count": 3,
+            "capped": false
+          }
+        ],
+        "summary": [
+          "Two decisions need you.",
+          "One review needs your response.",
+          "You've been asked to review one item.",
+          "Three unread conversations."
+        ]
+      }
+    },
+    {
+      "name": "leak_probe_agent_ids_expiry_previews_subcounts_never_projected",
+      "input": {
+        "generatedAt": "2026-12-24T22:14:03Z",
+        "total": 5,
+        "totalCapped": false,
+        "categories": {
+          "decisions": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "agent_secrets": {
+            "state": "ok",
+            "count": 1,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [
+              {
+                "body": "SECRET BODY"
+              }
+            ],
+            "nextExpiresAt": "2026-12-25T01:02:03Z",
+            "breakdown": {
+              "secretsProjects": 3,
+              "agents": 2,
+              "projects": 2
+            }
+          },
+          "agent_executions": {
+            "state": "ok",
+            "count": 1,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [
+              {
+                "command": "rm -rf"
+              }
+            ]
+          },
+          "waiting": {
+            "state": "ok",
+            "count": 1,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "agentIds": [
+              "agent-SECRET-1"
+            ]
+          },
+          "reviews": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "breakdown": {
+              "toAddress": 0,
+              "toAddressCapped": 0,
+              "requested": 0,
+              "requestedCapped": 0,
+              "drafts": 4,
+              "draftsCapped": 0
+            }
+          },
+          "pending_secrets": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "chat": {
+            "state": "ok",
+            "count": 2,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "breakdown": {
+              "unreadConversations": 2,
+              "dms": 1,
+              "mentions": 1,
+              "starredMessages": 7,
+              "starredMessagesCapped": 0
+            }
+          }
+        }
+      },
+      "expected": {
+        "generated_at": "2026-12-24T22:14:03Z",
+        "partial": false,
+        "complete": true,
+        "total": 5,
+        "total_capped": false,
+        "href": "/profile/inbox",
+        "groups": [
+          {
+            "id": "decisions",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "reviews_to_address",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "reviews_requested",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_questions",
+            "state": "ok",
+            "count": 1,
+            "capped": false
+          },
+          {
+            "id": "agent_secrets",
+            "state": "ok",
+            "count": 1,
+            "capped": false
+          },
+          {
+            "id": "pending_secrets",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_commands",
+            "state": "ok",
+            "count": 1,
+            "capped": false
+          },
+          {
+            "id": "unread_conversations",
+            "state": "ok",
+            "count": 2,
+            "capped": false
+          }
+        ],
+        "summary": [
+          "One agent is waiting for your input.",
+          "One agent secret request needs you.",
+          "One command request needs you.",
+          "Two unread conversations."
+        ]
+      }
+    },
+    {
+      "name": "chat_timed_out_rest_zero_is_partial_never_clear",
+      "input": {
+        "generatedAt": "2026-12-24T22:14:03Z",
+        "total": 0,
+        "totalCapped": false,
+        "categories": {
+          "decisions": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "agent_secrets": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "agent_executions": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "waiting": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "agentIds": []
+          },
+          "reviews": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "breakdown": {
+              "toAddress": 0,
+              "toAddressCapped": 0,
+              "requested": 0,
+              "requestedCapped": 0,
+              "drafts": 4,
+              "draftsCapped": 0
+            }
+          },
+          "pending_secrets": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "chat": {
+            "state": "error",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "errorCode": "timeout"
+          }
+        }
+      },
+      "expected": {
+        "generated_at": "2026-12-24T22:14:03Z",
+        "partial": true,
+        "complete": false,
+        "total": 0,
+        "total_capped": false,
+        "href": "/profile/inbox",
+        "groups": [
+          {
+            "id": "decisions",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "reviews_to_address",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "reviews_requested",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_questions",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_secrets",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "pending_secrets",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_commands",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "unread_conversations",
+            "state": "timed_out",
+            "count": 0,
+            "capped": false
+          }
+        ],
+        "summary": [
+          "I couldn't check chat.",
+          "Nothing else is pending."
+        ]
+      }
+    },
+    {
+      "name": "decisions_two_chat_failed",
+      "input": {
+        "generatedAt": "2026-12-24T22:14:03Z",
+        "total": 2,
+        "totalCapped": false,
+        "categories": {
+          "decisions": {
+            "state": "ok",
+            "count": 2,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "agent_secrets": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "agent_executions": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "waiting": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "agentIds": []
+          },
+          "reviews": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "breakdown": {
+              "toAddress": 0,
+              "toAddressCapped": 0,
+              "requested": 0,
+              "requestedCapped": 0,
+              "drafts": 4,
+              "draftsCapped": 0
+            }
+          },
+          "pending_secrets": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "chat": {
+            "state": "error",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "errorCode": "internal"
+          }
+        }
+      },
+      "expected": {
+        "generated_at": "2026-12-24T22:14:03Z",
+        "partial": true,
+        "complete": false,
+        "total": 2,
+        "total_capped": false,
+        "href": "/profile/inbox",
+        "groups": [
+          {
+            "id": "decisions",
+            "state": "ok",
+            "count": 2,
+            "capped": false
+          },
+          {
+            "id": "reviews_to_address",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "reviews_requested",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_questions",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_secrets",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "pending_secrets",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_commands",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "unread_conversations",
+            "state": "failed",
+            "count": 0,
+            "capped": false
+          }
+        ],
+        "summary": [
+          "Two decisions need you.",
+          "I couldn't check chat."
+        ]
+      }
+    },
+    {
+      "name": "capped_decisions_and_reviews_to_address",
+      "input": {
+        "generatedAt": "2026-12-24T22:14:03Z",
+        "total": 213,
+        "totalCapped": true,
+        "categories": {
+          "decisions": {
+            "state": "ok",
+            "count": 200,
+            "capped": true,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "agent_secrets": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "agent_executions": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "waiting": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "agentIds": []
+          },
+          "reviews": {
+            "state": "ok",
+            "count": 13,
+            "capped": true,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "breakdown": {
+              "toAddress": 12,
+              "toAddressCapped": 1,
+              "requested": 1,
+              "requestedCapped": 0,
+              "drafts": 4,
+              "draftsCapped": 0
+            }
+          },
+          "pending_secrets": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "chat": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "breakdown": {
+              "unreadConversations": 0,
+              "dms": 0,
+              "mentions": 0,
+              "starredMessages": 0,
+              "starredMessagesCapped": 0
+            }
+          }
+        }
+      },
+      "expected": {
+        "generated_at": "2026-12-24T22:14:03Z",
+        "partial": false,
+        "complete": true,
+        "total": 213,
+        "total_capped": true,
+        "href": "/profile/inbox",
+        "groups": [
+          {
+            "id": "decisions",
+            "state": "ok",
+            "count": 200,
+            "capped": true
+          },
+          {
+            "id": "reviews_to_address",
+            "state": "ok",
+            "count": 12,
+            "capped": true
+          },
+          {
+            "id": "reviews_requested",
+            "state": "ok",
+            "count": 1,
+            "capped": false
+          },
+          {
+            "id": "agent_questions",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_secrets",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "pending_secrets",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_commands",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "unread_conversations",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          }
+        ],
+        "summary": [
+          "At least 200 decisions need you.",
+          "At least 12 reviews need your response.",
+          "You've been asked to review one item."
+        ]
+      }
+    },
+    {
+      "name": "all_zero_complete_is_clear",
+      "input": {
+        "generatedAt": "2026-12-24T22:14:03Z",
+        "total": 0,
+        "totalCapped": false,
+        "categories": {
+          "decisions": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "agent_secrets": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "agent_executions": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "waiting": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "agentIds": []
+          },
+          "reviews": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "breakdown": {
+              "toAddress": 0,
+              "toAddressCapped": 0,
+              "requested": 0,
+              "requestedCapped": 0,
+              "drafts": 4,
+              "draftsCapped": 0
+            }
+          },
+          "pending_secrets": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "chat": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "breakdown": {
+              "unreadConversations": 0,
+              "dms": 0,
+              "mentions": 0,
+              "starredMessages": 0,
+              "starredMessagesCapped": 0
+            }
+          }
+        }
+      },
+      "expected": {
+        "generated_at": "2026-12-24T22:14:03Z",
+        "partial": false,
+        "complete": true,
+        "total": 0,
+        "total_capped": false,
+        "href": "/profile/inbox",
+        "groups": [
+          {
+            "id": "decisions",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "reviews_to_address",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "reviews_requested",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_questions",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_secrets",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "pending_secrets",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_commands",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "unread_conversations",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          }
+        ],
+        "summary": [
+          "Your Scion Inbox is clear."
+        ]
+      }
+    },
+    {
+      "name": "clear_with_disabled_chat",
+      "input": {
+        "generatedAt": "2026-12-24T22:14:03Z",
+        "total": 0,
+        "totalCapped": false,
+        "categories": {
+          "decisions": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "agent_secrets": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "agent_executions": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "waiting": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "agentIds": []
+          },
+          "reviews": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "breakdown": {
+              "toAddress": 0,
+              "toAddressCapped": 0,
+              "requested": 0,
+              "requestedCapped": 0,
+              "drafts": 4,
+              "draftsCapped": 0
+            }
+          },
+          "pending_secrets": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "chat": {
+            "state": "disabled",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": false,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          }
+        }
+      },
+      "expected": {
+        "generated_at": "2026-12-24T22:14:03Z",
+        "partial": false,
+        "complete": true,
+        "total": 0,
+        "total_capped": false,
+        "href": "/profile/inbox",
+        "groups": [
+          {
+            "id": "decisions",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "reviews_to_address",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "reviews_requested",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_questions",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_secrets",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "pending_secrets",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_commands",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "unread_conversations",
+            "state": "not_enabled",
+            "count": 0,
+            "capped": false
+          }
+        ],
+        "summary": [
+          "Your Scion Inbox is clear."
+        ]
+      }
+    },
+    {
+      "name": "every_category_disabled_has_nothing_to_say",
+      "input": {
+        "generatedAt": "2026-12-24T22:14:03Z",
+        "total": 0,
+        "totalCapped": false,
+        "categories": {
+          "decisions": {
+            "state": "disabled",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": false,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "agent_secrets": {
+            "state": "disabled",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": false,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "agent_executions": {
+            "state": "disabled",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": false,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "waiting": {
+            "state": "disabled",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": false,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "reviews": {
+            "state": "disabled",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": false,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "pending_secrets": {
+            "state": "disabled",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": false,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "chat": {
+            "state": "disabled",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": false,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          }
+        }
+      },
+      "expected": {
+        "generated_at": "2026-12-24T22:14:03Z",
+        "partial": false,
+        "complete": false,
+        "total": 0,
+        "total_capped": false,
+        "href": "/profile/inbox",
+        "groups": [
+          {
+            "id": "decisions",
+            "state": "not_enabled",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "reviews_to_address",
+            "state": "not_enabled",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "reviews_requested",
+            "state": "not_enabled",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_questions",
+            "state": "not_enabled",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_secrets",
+            "state": "not_enabled",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "pending_secrets",
+            "state": "not_enabled",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_commands",
+            "state": "not_enabled",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "unread_conversations",
+            "state": "not_enabled",
+            "count": 0,
+            "capped": false
+          }
+        ],
+        "summary": []
+      }
+    },
+    {
+      "name": "reviews_missing_breakdown_fail_never_default_zero",
+      "input": {
+        "generatedAt": "2026-12-24T22:14:03Z",
+        "total": 0,
+        "totalCapped": false,
+        "categories": {
+          "decisions": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "agent_secrets": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "agent_executions": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "waiting": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "agentIds": []
+          },
+          "reviews": {
+            "state": "ok",
+            "count": 3,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "pending_secrets": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "chat": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "breakdown": {
+              "unreadConversations": 0,
+              "dms": 0,
+              "mentions": 0,
+              "starredMessages": 0,
+              "starredMessagesCapped": 0
+            }
+          }
+        }
+      },
+      "expected": {
+        "generated_at": "2026-12-24T22:14:03Z",
+        "partial": true,
+        "complete": false,
+        "total": 0,
+        "total_capped": false,
+        "href": "/profile/inbox",
+        "groups": [
+          {
+            "id": "decisions",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "reviews_to_address",
+            "state": "failed",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "reviews_requested",
+            "state": "failed",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_questions",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_secrets",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "pending_secrets",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_commands",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "unread_conversations",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          }
+        ],
+        "summary": [
+          "I couldn't check reviews.",
+          "Nothing else is pending."
+        ]
+      }
+    },
+    {
+      "name": "non_ok_count_forced_to_zero",
+      "input": {
+        "generatedAt": "2026-12-24T22:14:03Z",
+        "total": 0,
+        "totalCapped": false,
+        "categories": {
+          "decisions": {
+            "state": "unavailable",
+            "count": 9,
+            "capped": true,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "agent_secrets": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "agent_executions": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "waiting": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "agentIds": []
+          },
+          "reviews": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "breakdown": {
+              "toAddress": 0,
+              "toAddressCapped": 0,
+              "requested": 0,
+              "requestedCapped": 0,
+              "drafts": 4,
+              "draftsCapped": 0
+            }
+          },
+          "pending_secrets": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "chat": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "breakdown": {
+              "unreadConversations": 0,
+              "dms": 0,
+              "mentions": 0,
+              "starredMessages": 0,
+              "starredMessagesCapped": 0
+            }
+          }
+        }
+      },
+      "expected": {
+        "generated_at": "2026-12-24T22:14:03Z",
+        "partial": true,
+        "complete": false,
+        "total": 0,
+        "total_capped": false,
+        "href": "/profile/inbox",
+        "groups": [
+          {
+            "id": "decisions",
+            "state": "unavailable",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "reviews_to_address",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "reviews_requested",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_questions",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_secrets",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "pending_secrets",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_commands",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "unread_conversations",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          }
+        ],
+        "summary": [
+          "I couldn't check decisions.",
+          "Nothing else is pending."
+        ]
+      }
+    },
+    {
+      "name": "eleven_is_digits_absent_category_is_failed",
+      "input": {
+        "generatedAt": "2026-12-24T22:14:03Z",
+        "total": 11,
+        "totalCapped": false,
+        "categories": {
+          "decisions": {
+            "state": "ok",
+            "count": 11,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "agent_secrets": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "waiting": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "agentIds": []
+          },
+          "reviews": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "breakdown": {
+              "toAddress": 0,
+              "toAddressCapped": 0,
+              "requested": 0,
+              "requestedCapped": 0,
+              "drafts": 4,
+              "draftsCapped": 0
+            }
+          },
+          "pending_secrets": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "chat": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "breakdown": {
+              "unreadConversations": 0,
+              "dms": 0,
+              "mentions": 0,
+              "starredMessages": 0,
+              "starredMessagesCapped": 0
+            }
+          }
+        }
+      },
+      "expected": {
+        "generated_at": "2026-12-24T22:14:03Z",
+        "partial": true,
+        "complete": false,
+        "total": 11,
+        "total_capped": false,
+        "href": "/profile/inbox",
+        "groups": [
+          {
+            "id": "decisions",
+            "state": "ok",
+            "count": 11,
+            "capped": false
+          },
+          {
+            "id": "reviews_to_address",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "reviews_requested",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_questions",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_secrets",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "pending_secrets",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_commands",
+            "state": "failed",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "unread_conversations",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          }
+        ],
+        "summary": [
+          "11 decisions need you.",
+          "I couldn't check command requests."
+        ]
+      }
+    },
+    {
+      "name": "three_gaps_joined",
+      "input": {
+        "generatedAt": "2026-12-24T22:14:03Z",
+        "total": 1,
+        "totalCapped": false,
+        "categories": {
+          "decisions": {
+            "state": "ok",
+            "count": 1,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "agent_secrets": {
+            "state": "unavailable",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "agent_executions": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "waiting": {
+            "state": "error",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "errorCode": "timeout"
+          },
+          "reviews": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "breakdown": {
+              "toAddress": 0,
+              "toAddressCapped": 0,
+              "requested": 0,
+              "requestedCapped": 0,
+              "drafts": 4,
+              "draftsCapped": 0
+            }
+          },
+          "pending_secrets": {
+            "state": "ok",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": []
+          },
+          "chat": {
+            "state": "error",
+            "count": 0,
+            "capped": false,
+            "countsTowardTotal": true,
+            "href": "/profile/inbox?x=1",
+            "previews": [],
+            "errorCode": "timeout"
+          }
+        }
+      },
+      "expected": {
+        "generated_at": "2026-12-24T22:14:03Z",
+        "partial": true,
+        "complete": false,
+        "total": 1,
+        "total_capped": false,
+        "href": "/profile/inbox",
+        "groups": [
+          {
+            "id": "decisions",
+            "state": "ok",
+            "count": 1,
+            "capped": false
+          },
+          {
+            "id": "reviews_to_address",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "reviews_requested",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_questions",
+            "state": "timed_out",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_secrets",
+            "state": "unavailable",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "pending_secrets",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "agent_commands",
+            "state": "ok",
+            "count": 0,
+            "capped": false
+          },
+          {
+            "id": "unread_conversations",
+            "state": "timed_out",
+            "count": 0,
+            "capped": false
+          }
+        ],
+        "summary": [
+          "One decision needs you.",
+          "I couldn't check agent questions, agent secrets, and chat."
+        ]
+      }
+    }
+  ]
+}
