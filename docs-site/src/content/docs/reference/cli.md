@@ -1035,7 +1035,9 @@ per agent) is still printed on stdout, and no separate error message is added.
     - `--stopped`: Delete all agents with stopped containers.
     - `--cleanup-only`: Remove only the agent's local files: its worktree, its agent directory and, unless `--preserve-branch` is given, its git branch. Use it when a delete went through on the Hub but the local cleanup failed. It refuses while the Hub still has the agent (run `scion delete <agent-name>` instead); an agent the Hub no longer has, or has only soft-deleted, is cleaned up. When the Hub cannot be checked (unreachable, or no Hub in use) it refuses unless `--force` is given, which removes the local files without checking. Cannot be combined with `--stopped`. When a Hub delete succeeds but its local cleanup fails, `scion delete` prints the `--cleanup-only` command to retry.
     - `--self`: Allow deleting the current agent. Inside an agent container, if one of the named agents is the agent the CLI runs in, `scion delete` refuses, deletes none of the named agents, and exits 1 with a message that `--self` is required. That agent is matched by name, slug or agent ID within its own project. Deleting the current agent removes its files and branch and ends its session. With `--self` the delete goes ahead as usual; to use it after a refusal, re-run the same command with `--self` added. Other agents are deleted as usual. Outside an agent container `--self` has no effect. Also applies with `--cleanup-only`.
-    - `-f, --force`: Remove the agent from the Hub even when its Runtime Broker cannot be reached or cannot resolve it. A forced delete is permanent: it skips soft-delete retention, so the agent cannot be restored. Runtime resources on the Runtime Broker (containers, worktrees) may need separate cleanup on that Runtime Broker. `--force` does not purge an agent that is already soft-deleted. Applies to every named agent; it cannot be combined with `--stopped` (name the agents to force-delete instead). When the Runtime Broker holds a different run of the agent than the Hub recorded, `--force` deletes the run it holds and then removes the agent; if the reported run is not a valid run ID, or that delete fails for any reason, including yet another run holding the agent by then (`409 conflict`), the Hub keeps the agent (see [`DELETE /agents/:id`](/scion/reference/api/)).
+    - `-f, --force`: Remove the agent from the Hub even when its Runtime Broker cannot be reached or cannot resolve it, or when deleting the agent would break the authority chain of live descendant agents. A forced delete is permanent: it skips soft-delete retention, so the agent cannot be restored. Runtime resources on the Runtime Broker (containers, worktrees) may need separate cleanup on that Runtime Broker. `--force` does not override an inconsistent saved placement, and does not purge an agent that is already soft-deleted. Applies to every named agent; it cannot be combined with `--stopped` (name the agents to force-delete instead). When the Runtime Broker holds a different run of the agent than the Hub recorded, `--force` deletes the run it holds and then removes the agent; if the reported run is not a valid run ID, or that delete fails for any reason, including yet another run holding the agent by then (`409 conflict`), the Hub keeps the agent (see [`DELETE /agents/:id`](/scion/reference/api/)).
+
+If the agent's delegation chain still anchors live (non-deleted) descendant agents in the same project, the Hub refuses the delete with `409 agent_has_live_descendants` rather than breaking those descendants' authority chains and token refresh. The CLI lists the affected live descendants (and with `--format json`, adds `"code": "agent_has_live_descendants"`, `"descendants"`, and `"truncated"` when the list is capped) and advises deleting the descendants first or re-running with `scion delete --force <agent-name>`. This check applies to multi-agent deletes and `--stopped` cleanup as well (each affected agent fails individually; `--force` cannot be combined with `--stopped`).
 
 The Hub may answer `202` when teardown is still running (see [`DELETE /agents/:id`](/scion/reference/api/)). The CLI then polls the agent every 2 seconds for up to 180 seconds. It removes the local worktree only after the Hub confirms the delete:
 - **Delete failed:** the worktree is kept and the command exits non-zero.
@@ -1191,22 +1193,29 @@ delegator (refused with `403` if you descend from the agent, since that would cl
 loop). If you are an agent, the agent then depends on your delegation chain, so prefer a user for role
 changes on long-lived agents.
 
-One exception repairs agents left without recorded provenance, for example after a hub upgrade. When
-a user reincarnates an agent without changing its role, and the agent's own delegation edge is
-missing or has no recorded provenance, or an edge further up its chain has no recorded provenance
-and every edge between it and the agent is accepted on this hub, the user becomes the agent's
-recorded delegator. This clears the
-`ceiling_unrecorded` denial, which blocks service-account assignment among other actions. If the
-agent has an assigned GCP service account, the same reincarnation also records the user as the source
-of that assignment, provided the user passes the same access checks as `scion create --service-account`
-for the account. If the user does not, the reincarnation repairs the delegation all the same, the agent
-keeps its existing assignment, and the plan carries a warning. The
-**Reincarnate** button in the web UI does the same. A reincarnation by the agent itself or by another
-agent keeps the edge, and so does a user's reincarnation of an agent whose chain is fully recorded,
-or whose first problem walking up from the agent is an edge this hub does not accept (for example
-one recorded with local development credentials on a hub without dev auth); recreate such an agent.
-An agent whose chain has a missing ancestor edge or a loop is suspended, and a reincarnation of it is
-refused with `409`.
+One exception repairs agents left without recorded provenance (for example after a hub upgrade) or
+whose delegation chain is broken because an ancestor or creator agent was deleted. When a user with
+`agent.lifecycle` and delegation rights for the agent's role reincarnates an agent without changing
+its role, and either:
+- the agent's own delegation edge is missing or has no recorded provenance, or an edge further up
+  its chain has no recorded provenance and every edge between it and the agent is accepted on this
+  hub, **or**
+- the agent's delegation chain is broken (`chain_broken`), or an ancestor or creator agent was
+  soft-deleted (`chain_agent_deleted`) or hard-deleted/missing (`chain_ancestor_missing`),
+
+the user becomes the agent's recorded delegator, replacing the broken or unrecorded link with one
+rooted at that user. This clears `ceiling_unrecorded` denials (which block service-account
+assignment among other actions) and restores standing for agents orphaned by a forced parent delete.
+If the agent has an assigned GCP service account, the same reincarnation also records the user as
+the source of that assignment, provided the user passes the same access checks as
+`scion create --service-account` for the account. If the user does not, the reincarnation repairs
+the delegation all the same, the agent keeps its existing assignment, and the plan carries a warning.
+The **Reincarnate** button in the web UI does the same. A reincarnation by the agent itself or by
+another agent keeps the edge, and so does a user's reincarnation of an agent whose chain is intact
+and fully recorded, or whose first problem walking up from the agent is an edge this hub does not
+accept (for example one recorded with local development credentials on a hub without dev auth);
+recreate such an agent. Direct holds (`agent_held`), held ancestors (`chain_agent_held`), root
+admission denials, and delegation loops are not repaired by reincarnation and remain refused.
 
 An agent whose delegator was changed by an earlier reincarnation by another agent (for example, one
 that now gets `403` when creating agents) is not repaired by this rule, because its chain is
@@ -1258,7 +1267,7 @@ Requires a Hub connection with an interactive session or dev credential (user ac
 
 ### `scion live`
 
-Starts an interactive push-to-talk Voice Mode session connected to the Hub (`/api/v1/voice/ws`). Voice turns route through Gemini Live and replies arrive in your direct messages. Requires the `hub.voice_mode` [experiment](/scion/reference/experiments/#server-experiments-with-notes) on the target Hub and an authenticated human session (`scion login`). Human-mode only (not available in agent mode, and not available on Windows).
+Starts an interactive push-to-talk Voice Mode session connected to the Hub (`/api/v1/voice/ws`). Voice turns route through the Hub's configured voice provider (Gemini Live or OpenAI Realtime) and replies arrive in your direct messages. Requires the `hub.voice_mode` [experiment](/scion/reference/experiments/#server-experiments-with-notes) on the target Hub and an authenticated human session (`scion login`). Human-mode only (not available in agent mode, and not available on Windows).
 
 **Usage:** `scion live [flags]`
 

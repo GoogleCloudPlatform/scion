@@ -456,17 +456,26 @@ The `mcp` Layer-1 operational settings section (`pkg/config/opsettings/mcp.go`) 
 
 ## Voice Mode (`voice`)
 
-When the [`hub.voice_mode`](/scion/reference/experiments/#server-experiments-with-notes) experiment is enabled, the DB-only `voice` operational settings section (`pkg/config/opsettings/voice.go`) stores Hub-level Voice Mode provider configuration. It has no `settings.yaml` representation and is managed exclusively through `/api/v1/admin/voice` (and **Admin → Voice** in the Web UI). Absent or unconfigured settings fail voice session creation closed.
+When the [`hub.voice_mode`](/scion/reference/experiments/#server-experiments-with-notes) experiment is enabled, the DB-only `voice` operational settings section (`pkg/config/opsettings/voice.go`) stores Hub-level Voice Mode multi-provider configuration for **Gemini Live** and **OpenAI Realtime** (including the optional reply renderer). It has no `settings.yaml` representation and is managed exclusively through `/api/v1/admin/voice` (and **Admin → Voice** in the Web UI). Absent or unconfigured settings fail voice session creation closed.
 
 | Key | Type | Notes |
 |-----|------|-------|
-| `provider` | string | `""` (unconfigured, fail-closed) or `"gemini"` (Gemini Live turn-based provider). |
-| `gemini_model` | string | Optional Gemini Live model identifier (up to 128 ASCII identifier characters `[A-Za-z0-9._:-]`). |
-| `gemini_voice` | string | Optional default preset voice identifier (up to 64 ASCII identifier characters `[A-Za-z0-9._-]`). Preset catalog is served at `GET /api/v1/admin/voice/voices` (force refresh via `POST /api/v1/admin/voice/voices/refresh`) and `GET /api/v1/voice/voices` for signed-in users. |
-| `gemini_credential_ref` | string | Name of a Hub-scoped secret (`^[A-Za-z_][A-Za-z0-9_]{0,127}$`) holding the provider API key. Raw API keys are rejected; the Admin UI manages the underlying provider secret as write-only. |
+| `provider` | string | Active voice provider: `""` (unconfigured, fail-closed), `"gemini"` (Gemini Live), or `"openai"` (OpenAI Realtime). Falls back to `SCION_HUB_VOICE_PROVIDER` when unset in DB. |
+| `gemini_model` | string | Optional Gemini Live model identifier (up to 128 ASCII identifier characters `[A-Za-z0-9._:-]`). Falls back to `SCION_HUB_VOICE_GEMINI_MODEL`, then the built-in default. |
+| `gemini_voice` | string | Optional Hub default Gemini preset voice identifier (up to 64 ASCII identifier characters `[A-Za-z0-9._-]`). |
+| `gemini_credential_ref` | string | Legacy Hub-scoped secret reference name (`^[A-Za-z_][A-Za-z0-9_]{0,127}$`) for Gemini. Raw API keys are rejected. New writes manage isolated write-only system secrets via `PUT /api/v1/admin/voice` (`gemini_api_key` / `clear_gemini_api_key`), which take precedence over `gemini_credential_ref` and `GEMINI_API_KEY`. |
+| `openai_model` | string | Optional OpenAI Realtime model identifier (up to 128 ASCII identifier characters `[A-Za-z0-9._:-]`). Falls back to `SCION_HUB_VOICE_OPENAI_MODEL`, then the built-in default. |
+| `openai_voice` | string | Optional Hub default OpenAI Realtime preset voice identifier (up to 64 ASCII identifier characters `[A-Za-z0-9._-]`). |
+| `reply_renderer_provider` | string | Optional reply renderer provider (`""`, `"gemini"`, or `"openai"`) for the Voice Mode reply renderer. |
+| `reply_renderer_gemini_model` | string | Optional Gemini text model identifier for the reply renderer (up to 128 ASCII identifier characters `[A-Za-z0-9._:-]`). |
+| `reply_renderer_openai_model` | string | Optional OpenAI text model identifier for the reply renderer (up to 128 ASCII identifier characters `[A-Za-z0-9._:-]`). |
+| `credential_version` | integer | Monotonic non-negative counter incremented automatically whenever a provider or reply-renderer API key is set, replaced, or cleared. |
 
-- **Permissions and credentials:** `PUT /api/v1/admin/voice`, `DELETE /api/v1/admin/voice`, and `POST /api/v1/admin/voice/voices/refresh` require an interactive Hub administrator session; user access tokens are refused.
-- **User preferences:** Individual users configure their microphone and voice preferences in their **Profile** settings, and can start push-to-talk sessions from the Web UI Voice page, the toolbar mic control, or [`scion live`](/scion/reference/cli/#scion-live).
+- **Isolated multi-provider credentials:** Gemini and OpenAI API keys are stored as separate, write-only system-owned Hub secrets (never returned by `GET /api/v1/admin/voice` or generic secret APIs). On `PUT /api/v1/admin/voice`, pass `gemini_api_key` / `clear_gemini_api_key`, `openai_api_key` / `clear_openai_api_key`, or the corresponding `reply_renderer_*_api_key` / `clear_reply_renderer_*_api_key` fields. Replacing or clearing an existing key requires `"confirm_secret_change": true`. Precedence is: dedicated system-owned secret → (for Gemini only) legacy `gemini_credential_ref` Hub secret → deploy-time environment variable (`GEMINI_API_KEY` or `OPENAI_API_KEY`) → unconfigured. Custom provider endpoint overrides (`SCION_HUB_VOICE_GEMINI_ENDPOINT`, `SCION_HUB_VOICE_OPENAI_ENDPOINT`) are deploy-time operator-only and cannot be written via the API.
+- **Preset voice catalog routes:** `GET /api/v1/admin/voice/voices` (optional query params `provider`, `model`, `q`) lists available preset voices for the selected provider/model; `POST /api/v1/admin/voice/voices/refresh` (JSON body `{"provider", "model"}`) forces a rate-limited, audited refresh; `GET /api/v1/voice/voices` (optional `q`) serves a sanitized catalog for signed-in users.
+- **Live session reconnect on config change:** Saving a change to the provider, model, reply renderer provider/model, or credentials immediately evicts active WebSocket voice sessions with close code `1001` (`config_changed`) and invalidates the voice catalog cache so clients reconnect with the new configuration. Changing only the default preset voice takes effect at the next voice session without disrupting active turns.
+- **Permissions:** `PUT /api/v1/admin/voice`, `DELETE /api/v1/admin/voice`, and `POST /api/v1/admin/voice/voices/refresh` require an interactive Hub administrator session; user access tokens and test-admin identities are refused.
+- **User preferences:** Individual users configure their microphone, turn detection, and per-provider voice preferences in their **Profile** settings, and can start voice sessions from the Web UI Voice page, the toolbar mic control, or [`scion live`](/scion/reference/cli/#scion-live).
 
 ## HA Bootstrap Guidance
 
