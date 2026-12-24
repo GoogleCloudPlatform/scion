@@ -15,6 +15,8 @@
 package transfer
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -414,5 +416,101 @@ func TestBuildManifest_Empty(t *testing.T) {
 
 	if len(manifest.Files) != 0 {
 		t.Errorf("expected 0 files, got %d", len(manifest.Files))
+	}
+}
+
+func TestManifestBuilder_MaxFiles_AbortsBeforeHashingExcess(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < 10; i++ {
+		name := fmt.Sprintf("file-%02d.txt", i)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("hello"), 0644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	// Excluded entries must not count toward MaxFiles.
+	if err := os.MkdirAll(filepath.Join(dir, ".scion"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".scion", "settings.yaml"), []byte("x: 1\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("exact limit succeeds", func(t *testing.T) {
+		builder := NewManifestBuilder(dir)
+		builder.MaxFiles = 10
+		files, err := builder.CollectFiles()
+		if err != nil {
+			t.Fatalf("expected success at exact MaxFiles=10, got: %v", err)
+		}
+		if len(files) != 10 {
+			t.Fatalf("expected 10 files, got %d", len(files))
+		}
+	})
+
+	t.Run("over limit aborts before hashing excess files", func(t *testing.T) {
+		hashCalls := 0
+		builder := NewManifestBuilder(dir)
+		builder.MaxFiles = 3
+		builder.hashFileFn = func(p string) (string, error) {
+			hashCalls++
+			return HashFile(p)
+		}
+		files, err := builder.CollectFiles()
+		if err == nil {
+			t.Fatalf("expected error, got %d files", len(files))
+		}
+		if !errors.Is(err, ErrManifestLimitExceeded) {
+			t.Fatalf("expected ErrManifestLimitExceeded, got: %v", err)
+		}
+		var limitErr *ManifestLimitError
+		if !errors.As(err, &limitErr) {
+			t.Fatalf("expected *ManifestLimitError, got %T", err)
+		}
+		if limitErr.MaxFiles != 3 || limitErr.FilesSeen != 4 {
+			t.Errorf("unexpected ManifestLimitError: %+v", limitErr)
+		}
+		if hashCalls != 3 {
+			t.Errorf("expected exactly 3 files hashed before abort, got %d", hashCalls)
+		}
+	})
+}
+
+func TestManifestBuilder_MaxEstimatedManifestBytes_AbortsBeforeHashingExcess(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < 10; i++ {
+		name := fmt.Sprintf("file-%02d.txt", i)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("hello"), 0644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	perFile := estimateFileInfoJSONBytes("file-00.txt", 5)
+	// Allow wrapper + exactly 2 files, so the 3rd file trips the cap before hashing.
+	limit := int64(manifestWrapperOverheadBytes) + 2*perFile
+
+	hashCalls := 0
+	builder := NewManifestBuilder(dir)
+	builder.MaxEstimatedManifestBytes = limit
+	builder.hashFileFn = func(p string) (string, error) {
+		hashCalls++
+		return HashFile(p)
+	}
+
+	files, err := builder.CollectFiles()
+	if err == nil {
+		t.Fatalf("expected error, got %d files", len(files))
+	}
+	if !errors.Is(err, ErrManifestLimitExceeded) {
+		t.Fatalf("expected ErrManifestLimitExceeded, got: %v", err)
+	}
+	var limitErr *ManifestLimitError
+	if !errors.As(err, &limitErr) {
+		t.Fatalf("expected *ManifestLimitError, got %T", err)
+	}
+	if limitErr.MaxEstimatedManifestBytes != limit || limitErr.FilesSeen != 3 {
+		t.Errorf("unexpected ManifestLimitError: %+v", limitErr)
+	}
+	if hashCalls != 2 {
+		t.Errorf("expected exactly 2 files hashed before abort, got %d", hashCalls)
 	}
 }
