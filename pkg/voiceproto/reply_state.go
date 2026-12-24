@@ -211,7 +211,7 @@ func (s *Session) ApplyExternalReplyStateChangeLocked(ctx context.Context, ev Ex
 
 	// 3. Emit reply.state_changed to the connected client, chunking slices to
 	//    MaxCursorIDs so large batches are never rejected by envelope validation.
-	if s.connected && s.reconciled && s.epoch > 0 {
+	if s.replyStateV1 && s.connected && s.reconciled && s.epoch > 0 {
 		s.emitReplyStateChangedChunkedLocked(ev)
 	}
 

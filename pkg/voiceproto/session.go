@@ -356,6 +356,7 @@ type Session struct {
 	autoTurnsAllowed bool
 	offerStatusV1    bool
 	catchupRecapV1   bool
+	replyStateV1     bool
 	draftAllowed     bool
 	draftNegotiated  bool
 	recallAllowed    bool
@@ -967,6 +968,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	s.diagV1 = hello.HasCapability(CapabilityDiagnosticsV1)
 	s.playRetryV1 = hello.HasCapability(CapabilityPlayRetryV1)
 	s.catchupRecapV1 = hello.HasCapability(CapabilityCatchupRecapV1)
+	s.replyStateV1 = hello.HasCapability(CapabilityReplyStateV1)
 	s.draftNegotiated = s.draftAllowed && hello.HasCapability(CapabilityDraft)
 	s.recallNegotiated = s.recallAllowed && hello.HasCapability(CapabilityRecall)
 	s.recallFocusV1 = s.recall.enabled && hello.HasCapability(CapabilityRecallFocusV1)
@@ -1085,6 +1087,9 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	if s.recallFocusV1 {
 		grantedCaps = append(grantedCaps, CapabilityRecallFocusV1)
 	}
+	if s.replyStateV1 {
+		grantedCaps = append(grantedCaps, CapabilityReplyStateV1)
+	}
 	pendingCount := s.pendingCountLocked()
 	ready := SessionReadyMessage{
 		V:                  ProtocolVersion,
@@ -1122,6 +1127,9 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		}
 		if s.catchupRecapV1 {
 			granted = append(granted, CapabilityCatchupRecapV1)
+		}
+		if s.replyStateV1 {
+			granted = append(granted, CapabilityReplyStateV1)
 		}
 		if s.draftNegotiated {
 			granted = append(granted, CapabilityDraft)
@@ -3559,7 +3567,7 @@ func (s *Session) emitReplyCardWithAttemptLocked(rec *ReplyRecord, attemptID str
 		msg.ReplayOffered = rec.ReplayOffered
 		msg.PriorAttempt = rec.PriorAttempt
 	}
-	if s.feedCorrelation {
+	if s.feedCorrelation && s.replyStateV1 {
 		msg.Revision = rec.Revision
 		msg.CreatedRevision = rec.CreatedRevision
 	}
