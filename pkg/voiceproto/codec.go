@@ -133,6 +133,12 @@ func UnmarshalMessage(data []byte) (Message, error) {
 	case TypeProactiveDigest:
 		var m ProactiveDigestMessage
 		return decodeAndValidate(data, &m)
+	case TypeDebugTranscriptState:
+		var m DebugTranscriptStateMessage
+		return decodeAndValidate(data, &m)
+	case TypeDebugPlaybackStatus:
+		var m DebugPlaybackStatusMessage
+		return decodeAndValidate(data, &m)
 	default:
 		return nil, fmt.Errorf("unknown message type %q", hdr.Type)
 	}

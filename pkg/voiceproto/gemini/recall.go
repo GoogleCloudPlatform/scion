@@ -177,10 +177,10 @@ func (a *Adapter) RespondToRead(ctx context.Context, providerToolCallID string, 
 	a.resetConnLocked()
 	if audioBuf.Len() == 0 {
 		a.markMissingAudio(providerToolCallID, ErrReceiptAudioMissing)
-		return voiceproto.SpokenResponse{Text: text, FrameCount: 1}, nil
+		return voiceproto.SpokenResponse{Text: text, FrameCount: 1, RawProviderTranscript: text}, nil
 	}
 	rawPCM := audioBuf.Bytes()
-	a.putCachedAudio(providerToolCallID, rawPCM)
+	a.putCachedAudioWithTranscript(providerToolCallID, rawPCM, text)
 	frameCount := 1
 	if bpf := a.cfg.AudioFormat.BytesPerFrame(); bpf > 0 {
 		frameCount = (len(rawPCM) + bpf - 1) / bpf
@@ -188,5 +188,5 @@ func (a *Adapter) RespondToRead(ctx context.Context, providerToolCallID string, 
 			frameCount = 1
 		}
 	}
-	return voiceproto.SpokenResponse{Text: text, FrameCount: frameCount}, nil
+	return voiceproto.SpokenResponse{Text: text, FrameCount: frameCount, RawProviderTranscript: text}, nil
 }

@@ -136,6 +136,13 @@ func (p ProviderPlan) Validate() error {
 type SpokenResponse struct {
 	Text       string
 	FrameCount int
+	// RawProviderTranscript is the raw output-audio transcript reported by the
+	// provider before any receipt-invariant override. Empty when the provider
+	// did not report one; never inferred from Text.
+	RawProviderTranscript string
+	// InvariantOverridden is true when EnforceReceiptInvariantWithDirectory
+	// replaced RawProviderTranscript with safe canonical Text.
+	InvariantOverridden bool
 }
 
 // Provider defines the minimal provider-independent interface for Voice Mode.
@@ -730,6 +737,9 @@ func NewSimProvider() *SimProvider {
 		maxHistory:       DefaultMaxSimHistory,
 	}
 }
+
+// ProviderFamily implements ProviderFamilyReporter.
+func (*SimProvider) ProviderFamily() string { return "simulator" }
 
 // SetMaxHistory overrides the maximum number of observed receipts retained in memory.
 // Values <= 0 reset to DefaultMaxSimHistory.

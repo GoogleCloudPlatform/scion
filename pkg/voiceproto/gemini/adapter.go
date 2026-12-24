@@ -78,6 +78,7 @@ type Adapter struct {
 	// on wire I/O.
 	stateMu              sync.Mutex
 	audioCache           map[string][]byte
+	audioTranscripts     map[string]string
 	audioCacheOrder      []string
 	audioCacheBytes      int
 	missingAudio         map[string]error
@@ -122,16 +123,20 @@ func NewAdapter(cfg Config) (*Adapter, error) {
 		dialer.NetDialContext = transport.DialContext
 	}
 	return &Adapter{
-		cfg:             norm,
-		dialer:          dialer,
-		memorySnap:      norm.Memory.Clone(),
-		memoryEnabled:   norm.MemoryEnabled,
-		audioCache:      make(map[string][]byte),
-		missingAudio:    make(map[string]error),
-		seenReceiptRefs: make(map[string]bool),
-		synthSem:        make(chan struct{}, norm.MaxConcurrentSyntheses),
+		cfg:              norm,
+		dialer:           dialer,
+		memorySnap:       norm.Memory.Clone(),
+		memoryEnabled:    norm.MemoryEnabled,
+		audioCache:       make(map[string][]byte),
+		audioTranscripts: make(map[string]string),
+		missingAudio:     make(map[string]error),
+		seenReceiptRefs:  make(map[string]bool),
+		synthSem:         make(chan struct{}, norm.MaxConcurrentSyntheses),
 	}, nil
 }
+
+// ProviderFamily implements voiceproto.ProviderFamilyReporter.
+func (*Adapter) ProviderFamily() string { return "gemini" }
 
 // Stats returns a point-in-time snapshot of adapter counters.
 func (a *Adapter) Stats() AdapterStats {
@@ -383,7 +388,7 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 			if ok {
 				if req.UtteranceID != "" {
 					if audioBuf.Len() > 0 {
-						a.putCachedAudio(req.UtteranceID, audioBuf.Bytes())
+						a.putCachedAudioWithTranscript(req.UtteranceID, audioBuf.Bytes(), replyText)
 					} else {
 						a.markMissingAudio(req.UtteranceID, ErrReceiptAudioMissing)
 					}
@@ -541,8 +546,10 @@ func (a *Adapter) RespondToReceipt(ctx context.Context, providerToolCallID strin
 		// use CanonicalSynthesizer for safeText or return ErrSpeechUnavailable.
 		a.markMissingAudio(receipt.RequestID, &ReceiptInvariantError{Reason: invReason})
 		return voiceproto.SpokenResponse{
-			Text:       safeText,
-			FrameCount: 1,
+			Text:                  safeText,
+			FrameCount:            1,
+			RawProviderTranscript: rawText,
+			InvariantOverridden:   true,
 		}, nil
 	}
 
@@ -550,13 +557,14 @@ func (a *Adapter) RespondToReceipt(ctx context.Context, providerToolCallID strin
 		// Text-only provider output: never fabricate synthetic counter frames.
 		a.markMissingAudio(receipt.RequestID, ErrReceiptAudioMissing)
 		return voiceproto.SpokenResponse{
-			Text:       safeText,
-			FrameCount: 1,
+			Text:                  safeText,
+			FrameCount:            1,
+			RawProviderTranscript: rawText,
 		}, nil
 	}
 
 	rawPCM := audioBuf.Bytes()
-	a.putCachedAudio(receipt.RequestID, rawPCM)
+	a.putCachedAudioWithTranscript(receipt.RequestID, rawPCM, rawText)
 	frameCount := 1
 	if bpf := a.cfg.AudioFormat.BytesPerFrame(); bpf > 0 {
 		frameCount = (len(rawPCM) + bpf - 1) / bpf
@@ -566,8 +574,9 @@ func (a *Adapter) RespondToReceipt(ctx context.Context, providerToolCallID strin
 	}
 
 	return voiceproto.SpokenResponse{
-		Text:       safeText,
-		FrameCount: frameCount,
+		Text:                  safeText,
+		FrameCount:            frameCount,
+		RawProviderTranscript: rawText,
 	}, nil
 }
 
@@ -585,6 +594,7 @@ func (a *Adapter) DiscardLocalSpeech(refID string) {
 		a.audioCacheBytes -= len(pcm)
 		clear(pcm)
 		delete(a.audioCache, refID)
+		delete(a.audioTranscripts, refID)
 		a.audioCacheOrder = removeOrderKey(a.audioCacheOrder, refID)
 	}
 	if _, ok := a.missingAudio[refID]; ok {
@@ -615,15 +625,20 @@ func (a *Adapter) DiscardLocalSpeech(refID string) {
 // Receipt playback (SynthesisPurposeReceipt) ALWAYS stays local even after
 // history eviction.
 func (a *Adapter) TryTakeLocalSpeech(ctx context.Context, refID, text string, format voiceproto.AudioFormat) ([][]byte, bool, error) {
+	frames, _, handled, err := a.tryTakeLocalSpeechWithTranscript(ctx, refID, text, format)
+	return frames, handled, err
+}
+
+func (a *Adapter) tryTakeLocalSpeechWithTranscript(ctx context.Context, refID, text string, format voiceproto.AudioFormat) ([][]byte, string, bool, error) {
 	if err := format.Validate(); err != nil {
-		return nil, true, fmt.Errorf("gemini live: invalid audio format: %w", err)
+		return nil, "", true, fmt.Errorf("gemini live: invalid audio format: %w", err)
 	}
 
 	purpose := voiceproto.SynthesisPurposeFromContext(ctx)
 
 	// 1. Non-verbal cues are generated locally with zero provider round-trips.
 	if purpose == voiceproto.SynthesisPurposeCue || voiceproto.IsCueRequest(refID, text) {
-		return [][]byte{GenerateWaitingCuePCM(format)}, true, nil
+		return [][]byte{GenerateWaitingCuePCM(format)}, "", true, nil
 	}
 
 	a.stateMu.Lock()
@@ -635,6 +650,7 @@ func (a *Adapter) TryTakeLocalSpeech(ctx context.Context, refID, text string, fo
 				a.audioCacheBytes -= len(pcm)
 				clear(pcm)
 				delete(a.audioCache, refID)
+				delete(a.audioTranscripts, refID)
 				a.audioCacheOrder = removeOrderKey(a.audioCacheOrder, refID)
 			}
 			if _, ok := a.missingAudio[refID]; ok {
@@ -643,19 +659,21 @@ func (a *Adapter) TryTakeLocalSpeech(ctx context.Context, refID, text string, fo
 			}
 		}
 		a.stateMu.Unlock()
-		return nil, true, err
+		return nil, "", true, err
 	}
 
 	// 3. Single-use cached provider audio produced during PlanUtterance or RespondToReceipt.
 	if refID != "" {
 		if pcm, ok := a.audioCache[refID]; ok {
+			transcript := a.audioTranscripts[refID]
 			a.audioCacheBytes -= len(pcm)
 			delete(a.audioCache, refID)
+			delete(a.audioTranscripts, refID)
 			a.audioCacheOrder = removeOrderKey(a.audioCacheOrder, refID)
 			a.stateMu.Unlock()
 			frames, err := framePCM16(pcm, format)
 			clear(pcm)
-			return frames, true, err
+			return frames, transcript, true, err
 		}
 
 		// 4. Missing-audio marker (overridden or text-only turn).
@@ -664,7 +682,7 @@ func (a *Adapter) TryTakeLocalSpeech(ctx context.Context, refID, text string, fo
 				// Keep network-capable CanonicalSynthesizer outside the
 				// local-only path so it remains subject to rate-limiter budget.
 				a.stateMu.Unlock()
-				return nil, false, nil
+				return nil, "", false, nil
 			}
 			delete(a.missingAudio, refID)
 			a.missingAudioOrder = removeOrderKey(a.missingAudioOrder, refID)
@@ -672,24 +690,24 @@ func (a *Adapter) TryTakeLocalSpeech(ctx context.Context, refID, text string, fo
 			if reason == nil {
 				reason = ErrSpeechUnavailable
 			}
-			return nil, true, reason
+			return nil, "", true, reason
 		}
 
 		// 5. Stale/evicted/already-consumed receipt guard.
 		if a.seenReceiptRefs[refID] {
 			a.stateMu.Unlock()
-			return nil, true, ErrSpeechUnavailable
+			return nil, "", true, ErrSpeechUnavailable
 		}
 	}
 	a.stateMu.Unlock()
 
 	// 6. Receipt playback ALWAYS stays local even after history eviction.
 	if purpose == voiceproto.SynthesisPurposeReceipt {
-		return nil, true, ErrSpeechUnavailable
+		return nil, "", true, ErrSpeechUnavailable
 	}
 
 	// 7. Explicit miss: caller may proceed to budgeted remote synthesis.
-	return nil, false, nil
+	return nil, "", false, nil
 }
 
 // SynthesizeSpeech returns framed PCM16 audio for refID.
@@ -721,9 +739,9 @@ func (a *Adapter) SynthesizeCatchupRecap(ctx context.Context, req voiceproto.Cat
 }
 
 func (a *Adapter) synthesizeSpeech(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, _ int) ([][]byte, string, error) {
-	frames, handled, err := a.TryTakeLocalSpeech(ctx, refID, text, format)
+	frames, transcript, handled, err := a.tryTakeLocalSpeechWithTranscript(ctx, refID, text, format)
 	if handled {
-		return frames, "", err
+		return frames, transcript, err
 	}
 
 	// Budgeted CanonicalSynthesizer fallback for missing/overridden receipt audio.
@@ -1236,6 +1254,7 @@ func (a *Adapter) clearCaches() {
 		clear(pcm)
 		delete(a.audioCache, k)
 	}
+	clear(a.audioTranscripts)
 	a.audioCacheOrder = nil
 	a.audioCacheBytes = 0
 	clear(a.missingAudio)
@@ -1247,6 +1266,10 @@ func removeOrderKey(order []string, key string) []string {
 }
 
 func (a *Adapter) putCachedAudio(refID string, pcm []byte) {
+	a.putCachedAudioWithTranscript(refID, pcm, "")
+}
+
+func (a *Adapter) putCachedAudioWithTranscript(refID string, pcm []byte, transcript string) {
 	if refID == "" || len(pcm) == 0 {
 		return
 	}
@@ -1268,6 +1291,14 @@ func (a *Adapter) putCachedAudio(refID string, pcm []byte) {
 		a.audioCacheOrder = append(a.audioCacheOrder, refID)
 	}
 	a.audioCache[refID] = cp
+	if a.audioTranscripts == nil {
+		a.audioTranscripts = make(map[string]string)
+	}
+	if transcript != "" {
+		a.audioTranscripts[refID] = transcript
+	} else {
+		delete(a.audioTranscripts, refID)
+	}
 	a.audioCacheBytes += len(cp)
 
 	for len(a.audioCacheOrder) > 0 &&
@@ -1278,6 +1309,7 @@ func (a *Adapter) putCachedAudio(refID string, pcm []byte) {
 			a.audioCacheBytes -= len(victim)
 			clear(victim)
 			delete(a.audioCache, oldest)
+			delete(a.audioTranscripts, oldest)
 		}
 	}
 }
@@ -1311,6 +1343,7 @@ func (a *Adapter) takeCachedAudio(refID string) ([]byte, bool) {
 	if ok {
 		a.audioCacheBytes -= len(pcm)
 		delete(a.audioCache, refID)
+		delete(a.audioTranscripts, refID)
 		a.audioCacheOrder = removeOrderKey(a.audioCacheOrder, refID)
 	}
 	return pcm, ok
@@ -1328,6 +1361,7 @@ func (a *Adapter) markMissingAudio(refID string, reason error) {
 		a.audioCacheBytes -= len(prev)
 		clear(prev)
 		delete(a.audioCache, refID)
+		delete(a.audioTranscripts, refID)
 		a.audioCacheOrder = removeOrderKey(a.audioCacheOrder, refID)
 	}
 	if _, exists := a.missingAudio[refID]; !exists {

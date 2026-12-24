@@ -203,6 +203,7 @@ type Adapter struct {
 	// independently so TryTakeLocalSpeech and Metrics reads do not block on I/O.
 	cacheMu              sync.Mutex
 	audioCache           map[string][]byte
+	audioTranscripts     map[string]string
 	audioCacheOrder      []string
 	audioCacheBytes      int
 	missingAudio         map[string]error
@@ -252,6 +253,7 @@ func NewAdapter(cfg Config) (*Adapter, error) {
 		synthCtx:         synthCtx,
 		synthCancel:      synthCancel,
 		audioCache:       make(map[string][]byte),
+		audioTranscripts: make(map[string]string),
 		missingAudio:     make(map[string]error),
 		seenReceiptRefs:  make(map[string]bool),
 		synthSem:         make(chan struct{}, norm.MaxConcurrentSyntheses),
@@ -259,6 +261,9 @@ func NewAdapter(cfg Config) (*Adapter, error) {
 		memoryEnabled:    norm.MemoryEnabled,
 	}, nil
 }
+
+// ProviderFamily implements voiceproto.ProviderFamilyReporter.
+func (*Adapter) ProviderFamily() string { return "openai" }
 
 // Metrics returns a point-in-time snapshot of adapter counters.
 func (a *Adapter) Metrics() Metrics {
@@ -1017,21 +1022,24 @@ func (a *Adapter) RespondToReceipt(ctx context.Context, providerToolCallID strin
 		a.cacheMu.Unlock()
 		a.markMissingAudio(receipt.RequestID, &voiceproto.ReceiptInvariantError{Reason: invReason})
 		return voiceproto.SpokenResponse{
-			Text:       safeText,
-			FrameCount: 1,
+			Text:                  safeText,
+			FrameCount:            1,
+			RawProviderTranscript: rawText,
+			InvariantOverridden:   true,
 		}, nil
 	}
 
 	if audioBuf.Len() == 0 {
 		a.markMissingAudio(receipt.RequestID, voiceproto.ErrReceiptAudioMissing)
 		return voiceproto.SpokenResponse{
-			Text:       safeText,
-			FrameCount: 1,
+			Text:                  safeText,
+			FrameCount:            1,
+			RawProviderTranscript: rawText,
 		}, nil
 	}
 
 	rawPCM := audioBuf.Bytes()
-	a.putCachedAudio(receipt.RequestID, rawPCM)
+	a.putCachedAudioWithTranscript(receipt.RequestID, rawPCM, rawText)
 
 	frameCount := 1
 	if bpf := a.cfg.AudioFormat.BytesPerFrame(); bpf > 0 {
@@ -1047,8 +1055,9 @@ func (a *Adapter) RespondToReceipt(ctx context.Context, providerToolCallID strin
 	}
 
 	return voiceproto.SpokenResponse{
-		Text:       safeText,
-		FrameCount: frameCount,
+		Text:                  safeText,
+		FrameCount:            frameCount,
+		RawProviderTranscript: rawText,
 	}, nil
 }
 
@@ -1066,6 +1075,7 @@ func (a *Adapter) DiscardLocalSpeech(refID string) {
 		a.audioCacheBytes -= len(pcm)
 		clear(pcm)
 		delete(a.audioCache, refID)
+		delete(a.audioTranscripts, refID)
 		a.audioCacheOrder = removeOrderKey(a.audioCacheOrder, refID)
 	}
 	if _, ok := a.missingAudio[refID]; ok {
@@ -1098,15 +1108,20 @@ func (a *Adapter) DiscardLocalSpeech(refID string) {
 // on a local cache miss; receipt playback ALWAYS stays local even after
 // history eviction.
 func (a *Adapter) TryTakeLocalSpeech(ctx context.Context, refID, text string, format voiceproto.AudioFormat) ([][]byte, bool, error) {
+	frames, _, handled, err := a.tryTakeLocalSpeechWithTranscript(ctx, refID, text, format)
+	return frames, handled, err
+}
+
+func (a *Adapter) tryTakeLocalSpeechWithTranscript(ctx context.Context, refID, text string, format voiceproto.AudioFormat) ([][]byte, string, bool, error) {
 	if err := format.Validate(); err != nil {
-		return nil, true, fmt.Errorf("%w: invalid audio format: %v", voiceproto.ErrInvalidConfig, err)
+		return nil, "", true, fmt.Errorf("%w: invalid audio format: %v", voiceproto.ErrInvalidConfig, err)
 	}
 
 	purpose := voiceproto.SynthesisPurposeFromContext(ctx)
 
 	// 1. Local non-verbal cues: zero network, zero budget.
 	if purpose == voiceproto.SynthesisPurposeCue || voiceproto.IsCueRequest(refID, text) {
-		return [][]byte{voiceproto.GenerateWaitingCuePCM(format)}, true, nil
+		return [][]byte{voiceproto.GenerateWaitingCuePCM(format)}, "", true, nil
 	}
 
 	a.cacheMu.Lock()
@@ -1118,6 +1133,7 @@ func (a *Adapter) TryTakeLocalSpeech(ctx context.Context, refID, text string, fo
 				a.audioCacheBytes -= len(pcm)
 				clear(pcm)
 				delete(a.audioCache, refID)
+				delete(a.audioTranscripts, refID)
 				a.audioCacheOrder = removeOrderKey(a.audioCacheOrder, refID)
 			}
 			if _, ok := a.missingAudio[refID]; ok {
@@ -1126,19 +1142,21 @@ func (a *Adapter) TryTakeLocalSpeech(ctx context.Context, refID, text string, fo
 			}
 		}
 		a.cacheMu.Unlock()
-		return nil, true, err
+		return nil, "", true, err
 	}
 
 	if refID != "" {
 		// 3. Single-use audio cache hit.
 		if pcm, ok := a.audioCache[refID]; ok {
+			transcript := a.audioTranscripts[refID]
 			a.audioCacheBytes -= len(pcm)
 			delete(a.audioCache, refID)
+			delete(a.audioTranscripts, refID)
 			a.audioCacheOrder = removeOrderKey(a.audioCacheOrder, refID)
 			a.cacheMu.Unlock()
 			frames, err := FrameOpenAIPCM(pcm, format)
 			clear(pcm)
-			return frames, true, err
+			return frames, transcript, true, err
 		}
 
 		// 4. Missing-audio marker.
@@ -1147,7 +1165,7 @@ func (a *Adapter) TryTakeLocalSpeech(ctx context.Context, refID, text string, fo
 				// Keep network-capable CanonicalSynthesizer outside the
 				// local-only path so it remains subject to rate-limiter budget.
 				a.cacheMu.Unlock()
-				return nil, false, nil
+				return nil, "", false, nil
 			}
 			delete(a.missingAudio, refID)
 			a.missingAudioOrder = removeOrderKey(a.missingAudioOrder, refID)
@@ -1155,13 +1173,13 @@ func (a *Adapter) TryTakeLocalSpeech(ctx context.Context, refID, text string, fo
 			if reason == nil {
 				reason = voiceproto.ErrSpeechUnavailable
 			}
-			return nil, true, reason
+			return nil, "", true, reason
 		}
 
 		// 5. Stale/evicted/already-consumed receipt guard.
 		if a.seenReceiptRefs[refID] {
 			a.cacheMu.Unlock()
-			return nil, true, voiceproto.ErrSpeechUnavailable
+			return nil, "", true, voiceproto.ErrSpeechUnavailable
 		}
 	}
 	a.cacheMu.Unlock()
@@ -1171,10 +1189,10 @@ func (a *Adapter) TryTakeLocalSpeech(ctx context.Context, refID, text string, fo
 	//    synthesis. Receipt playback and untagged calls always stay local even
 	//    after history eviction.
 	if !purpose.IsFreshRemoteWork() {
-		return nil, true, voiceproto.ErrSpeechUnavailable
+		return nil, "", true, voiceproto.ErrSpeechUnavailable
 	}
 
-	return nil, false, nil
+	return nil, "", false, nil
 }
 
 // SynthesizeSpeech returns framed PCM16 audio for refID, consuming local
@@ -1209,9 +1227,9 @@ func (a *Adapter) SynthesizeCatchupRecap(ctx context.Context, req voiceproto.Cat
 }
 
 func (a *Adapter) synthesizeSpeech(ctx context.Context, refID string, text string, format voiceproto.AudioFormat, _ int) ([][]byte, string, error) {
-	frames, handled, err := a.TryTakeLocalSpeech(ctx, refID, text, format)
+	frames, transcript, handled, err := a.tryTakeLocalSpeechWithTranscript(ctx, refID, text, format)
 	if handled {
-		return frames, "", err
+		return frames, transcript, err
 	}
 
 	// Budgeted CanonicalSynthesizer fallback for missing/overridden receipt audio.
@@ -1904,6 +1922,7 @@ func (a *Adapter) clearCaches() {
 		clear(pcm)
 		delete(a.audioCache, k)
 	}
+	clear(a.audioTranscripts)
 	a.audioCacheOrder = nil
 	a.audioCacheBytes = 0
 	clear(a.missingAudio)
@@ -1932,6 +1951,10 @@ func (a *Adapter) recordSeenReceiptRef(refID string) {
 }
 
 func (a *Adapter) putCachedAudio(refID string, pcm []byte) {
+	a.putCachedAudioWithTranscript(refID, pcm, "")
+}
+
+func (a *Adapter) putCachedAudioWithTranscript(refID string, pcm []byte, transcript string) {
 	if refID == "" || len(pcm) == 0 {
 		return
 	}
@@ -1953,6 +1976,14 @@ func (a *Adapter) putCachedAudio(refID string, pcm []byte) {
 		a.audioCacheOrder = append(a.audioCacheOrder, refID)
 	}
 	a.audioCache[refID] = cp
+	if a.audioTranscripts == nil {
+		a.audioTranscripts = make(map[string]string)
+	}
+	if transcript != "" {
+		a.audioTranscripts[refID] = transcript
+	} else {
+		delete(a.audioTranscripts, refID)
+	}
 	a.audioCacheBytes += len(cp)
 
 	for len(a.audioCacheOrder) > 0 &&
@@ -1963,6 +1994,7 @@ func (a *Adapter) putCachedAudio(refID string, pcm []byte) {
 			a.audioCacheBytes -= len(victim)
 			clear(victim)
 			delete(a.audioCache, oldest)
+			delete(a.audioTranscripts, oldest)
 		}
 	}
 }
@@ -1977,6 +2009,7 @@ func (a *Adapter) markMissingAudio(refID string, reason error) {
 		a.audioCacheBytes -= len(prev)
 		clear(prev)
 		delete(a.audioCache, refID)
+		delete(a.audioTranscripts, refID)
 		a.audioCacheOrder = removeOrderKey(a.audioCacheOrder, refID)
 	}
 	if _, exists := a.missingAudio[refID]; !exists {

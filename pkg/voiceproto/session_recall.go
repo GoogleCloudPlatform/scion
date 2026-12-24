@@ -339,14 +339,16 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	// cited sources immediately before anything is emitted, so a revocation
 	// during synthesis suppresses source details, caption and audio.
 	var frames [][]byte
+	var recallTranscript string
 	if out.speak && s.speechAllowedForTurnLocked() {
 		fc := out.frames
 		if fc <= 0 {
 			fc = 4
 		}
-		f, synthErr := s.synthesizeLocked(ctx, call.ProviderToolCallID, out.text, fc)
+		f, tr, _, synthErr := s.synthesizeVerifiedLocked(ctx, call.ProviderToolCallID, out.text, fc, false)
 		if synthErr == nil {
 			frames = f
+			recallTranscript = tr
 		}
 		if !s.isTurnCurrentLocked(turnEpoch, turnID, ctx) {
 			s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_recall_synthesis")
@@ -423,16 +425,30 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		frames = nil
 	}
 	s.emitAnswerSourceLocked(in.UtteranceID, reqID, out)
+	rawRecallTr := recallTranscript
+	if rawRecallTr == "" {
+		rawRecallTr = spoken.RawProviderTranscript
+	}
 	if len(frames) > 0 && s.canEmitAudioLocked() {
 		if err := s.beginPlaybackWithFramesLocked(PlaybackKindReceipt, nil, out.text, frames, captionCorrelation{
 			UtteranceID: in.UtteranceID,
 			VisibleKind: VisibleAnswerRecall,
 		}); err == nil {
+			s.recordDebugPlaybackStartedLocked(PlaybackKindReceipt, nil, out.text, rawRecallTr, captionCorrelation{
+				RequestID:   reqID,
+				UtteranceID: in.UtteranceID,
+			}, debugPlaybackMeta{
+				entryKind:             DebugEntryRecallTurn,
+				turnID:                turnID,
+				rawProviderTranscript: rawRecallTr,
+				hasRawTranscript:      rawRecallTr != "",
+			})
 			s.mu.Unlock()
 			s.recordAndObserveRecallFallback(fallbackObserver, facts, out, !allowed)
 			return nil
 		}
 	}
+	s.recordDebugTextTurnLocked(DebugEntryRecallTurn, turnID, reqID, in.UtteranceID, out.text, rawRecallTr, false, DebugReasonTextOnlyFallback)
 	s.emitTextReceiptWithVisibleKindLocked("", in.UtteranceID, out.text, DirectOutcomeNone, VisibleAnswerRecall)
 	s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", in.UtteranceID)
 	if s.inFlightTurnID == turnID {

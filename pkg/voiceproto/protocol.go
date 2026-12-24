@@ -981,6 +981,9 @@ type SessionReadyMessage struct {
 	DeviceAnnouncementsAllowed *bool  `json:"device_announcements_allowed,omitempty"`
 	DeviceMuted                *bool  `json:"device_muted,omitempty"`
 	ProactivePendingCount      *int   `json:"proactive_pending_count,omitempty"`
+	// DebugTranscriptV1 is true only when the client requested and the Hub
+	// granted the debug_transcript_v1 capability for this session epoch.
+	DebugTranscriptV1 bool `json:"debug_transcript_v1,omitempty"`
 }
 
 // HasCapability reports whether the Hub granted the named capability.
