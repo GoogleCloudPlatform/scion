@@ -494,8 +494,12 @@ func (s *Session) resolvePresentedTargetLocked(utterance string) (target Proacti
 	}
 
 	// Multiple presented updates and utterance didn't name one uniquely.
-	seen := make(map[string]bool, len(s.presentedUpdates))
-	for _, u := range s.presentedUpdates {
+	candidates := s.presentedUpdates
+	if len(matched) > 1 {
+		candidates = matched
+	}
+	seen := make(map[string]bool, len(candidates))
+	for _, u := range candidates {
 		lbl := speech.Label(u.Sender, speech.GenericSender)
 		if !seen[lbl] {
 			seen[lbl] = true

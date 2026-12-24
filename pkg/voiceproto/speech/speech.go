@@ -130,8 +130,10 @@ func ProactiveUpdate(sender, project, category, summary string) Rendition {
 	if redacted || text == FallbackEmpty || text == FallbackTechnical || text == FallbackID || text == FallbackTime {
 		return Rendition{Spoken: generic, Caption: generic, Redacted: true}
 	}
-	if last := text[len(text)-1]; last != '.' && last != '!' && last != '?' {
-		text += "."
+	if len(text) > 0 {
+		if last := text[len(text)-1]; last != '.' && last != '!' && last != '?' {
+			text += "."
+		}
 	}
 	s := fmt.Sprintf("Quick heads-up from %s. %s", cleanSender, text)
 	return Rendition{Spoken: s, Caption: s, Redacted: false}
@@ -176,8 +178,10 @@ func ProactiveDetail(sender, detail string) Rendition {
 	if text == FallbackEmpty || text == FallbackTechnical || text == FallbackID || text == FallbackTime {
 		return Rendition{Spoken: generic, Caption: generic, Redacted: true}
 	}
-	if last := text[len(text)-1]; last != '.' && last != '!' && last != '?' {
-		text += "."
+	if len(text) > 0 {
+		if last := text[len(text)-1]; last != '.' && last != '!' && last != '?' {
+			text += "."
+		}
 	}
 	s := fmt.Sprintf("From %s: %s", cleanSender, text)
 	return Rendition{Spoken: s, Caption: s, Redacted: redacted}

@@ -895,6 +895,7 @@ describe('hands-free listening', () => {
         'reply_state_v1',
         'help_catalog_v1',
         'inbox_read_v1',
+        'proactive',
         'auto_turns',
       ]);
 
@@ -915,6 +916,7 @@ describe('hands-free listening', () => {
         'reply_state_v1',
         'help_catalog_v1',
         'inbox_read_v1',
+        'proactive',
       ]);
     });
 
