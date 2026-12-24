@@ -21,6 +21,7 @@ import {
   FrameKind,
   MAX_AUDIO_FRAME_PAYLOAD_BYTES,
   MAX_CURSOR_IDS,
+  KNOWN_SESSION_CAPABILITIES,
   MAX_HELLO_CAPABILITIES,
   VOICE_PROTOCOL_VERSION,
   VOICE_WS_EXT_SUBPROTOCOL,
@@ -967,11 +968,28 @@ describe('voice-protocol JSON control envelopes', () => {
     expect(dismissWithoutToken).not.toHaveProperty('token');
   });
 
+  it('keeps every known capability in session.hello, including the ninth (Go parity cap)', () => {
+    const all = [...KNOWN_SESSION_CAPABILITIES];
+    expect(all.length).toBeGreaterThan(8);
+    expect(all.length).toBeLessThanOrEqual(MAX_HELLO_CAPABILITIES);
+    const hello = JSON.parse(
+      encodeClientMessage({
+        v: 1,
+        type: 'session.hello',
+        client_kind: 'web',
+        audio: defaultAudioFormat(),
+        capabilities: all,
+      })
+    ) as { capabilities: string[] };
+    expect(hello.capabilities).toEqual(all);
+    expect(hello.capabilities).toContain('memory');
+  });
+
   it('negotiates scion.voice.v1.ext with memory capability and decodes memory/answer.source envelopes', () => {
     expect(VOICE_WS_EXT_SUBPROTOCOL).toBe('scion.voice.v1.ext');
     expect(VOICE_WS_EXT_SUBPROTOCOLS[0]).toBe('scion.voice.v1.ext');
     expect(VOICE_WS_EXT_SUBPROTOCOLS).not.toContain('scion.voice.v1.memory');
-    expect(MAX_HELLO_CAPABILITIES).toBe(8);
+    expect(MAX_HELLO_CAPABILITIES).toBe(16);
 
     const hello = JSON.parse(
       encodeClientMessage({
