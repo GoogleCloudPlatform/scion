@@ -45,7 +45,7 @@ export const MAX_AUDIO_FRAME_PAYLOAD_BYTES = 64 * 1024;
 export const MAX_CURSOR_IDS = 256;
 export const MAX_ID_LENGTH = 128;
 export const MAX_REASON_LENGTH = 512;
-export const MAX_HELLO_CAPABILITIES = 16;
+export const MAX_HELLO_CAPABILITIES = 24;
 export const MAX_CAPABILITY_LENGTH = 32;
 /** Matches the Hub wire contract maximum body size in UTF-8 bytes. */
 export const MAX_DRAFT_BODY_BYTES = 4096;
@@ -404,6 +404,7 @@ export type VoiceSessionCapability =
   | 'draft'
   | 'recall'
   | 'recall_focus_v1'
+  | 'direct_answers'
   | 'offer_status_v1'
   | 'play_retry_v1'
   | 'diag_v1'
@@ -420,6 +421,7 @@ export const KNOWN_SESSION_CAPABILITIES: ReadonlySet<VoiceSessionCapability> = n
   'draft',
   'recall',
   'recall_focus_v1',
+  'direct_answers',
   'offer_status_v1',
   'play_retry_v1',
   'diag_v1',
@@ -427,6 +429,9 @@ export const KNOWN_SESSION_CAPABILITIES: ReadonlySet<VoiceSessionCapability> = n
   'memory',
   'reply_renderer_v1',
 ]);
+
+/** Non-dispatch assistant caption outcome classification when direct_answers is negotiated. */
+export type DirectOutcomeKind = 'direct_answer' | 'clarification' | 'limitation';
 
 /** Offer playback kinds that may attach to caption.update under offer_status_v1. */
 export type OfferKind = 'catchup_offer' | 'remainder_offer';
@@ -840,6 +845,8 @@ export interface CaptionUpdateMessage {
   rendition?: RenditionKind;
   /** Echoes CardActionMessage.attempt_id for reply captions (reply_renderer_v1). */
   attempt_id?: string;
+  /** Present only when direct_answers is negotiated on non-dispatch assistant captions. */
+  outcome_kind?: DirectOutcomeKind;
 }
 
 export interface SessionErrorMessage {
@@ -872,8 +879,8 @@ export type AnswerSourceState =
   | 'unavailable'
   | 'access_changed'
   | 'lookup_timeout';
-export type AnswerKind = 'recall' | 'status' | 'mixed';
-export type AnswerSourceKind = 'reply' | 'sent' | 'lifecycle';
+export type AnswerKind = 'recall' | 'status' | 'mixed' | 'direct' | 'projects';
+export type AnswerSourceKind = 'reply' | 'sent' | 'lifecycle' | 'assistant' | 'hub';
 export type AnswerHeard = 'played' | 'unheard' | 'dismissed' | 'expired_unheard';
 export type AnswerDelivery = 'sent' | 'failed' | 'pending' | 'unknown_no_receipt';
 
@@ -882,6 +889,12 @@ export interface AnswerSourceLifecycle {
   activity?: string;
   observed_at?: string;
   stale?: boolean;
+}
+
+export interface AnswerSourceCardRef {
+  message_id?: string;
+  span_id?: string;
+  kind: 'reply' | 'sent' | 'assistant';
 }
 
 export interface AnswerSourceEntry {
@@ -896,7 +909,7 @@ export interface AnswerSourceEntry {
   delivery?: AnswerDelivery;
   heard?: AnswerHeard;
   verified_link?: boolean;
-  card_ref?: { message_id: string; kind: 'reply' | 'sent' };
+  card_ref?: AnswerSourceCardRef;
 }
 
 export interface AnswerSourceMessage {
@@ -1829,6 +1842,14 @@ export function decodeServerMessage(
       ) {
         throw new Error('caption.update invalid recap_status');
       }
+      if (
+        obj.outcome_kind !== undefined &&
+        obj.outcome_kind !== 'direct_answer' &&
+        obj.outcome_kind !== 'clarification' &&
+        obj.outcome_kind !== 'limitation'
+      ) {
+        throw new Error('caption.update invalid outcome_kind');
+      }
       if (obj.message_ids !== undefined) {
         if (!Array.isArray(obj.message_ids) || obj.message_ids.length > MAX_CURSOR_IDS) {
           throw new Error('caption.update invalid message_ids');
@@ -1969,8 +1990,20 @@ const ANSWER_SOURCE_STATES: ReadonlySet<string> = new Set([
   'access_changed',
   'lookup_timeout',
 ]);
-const ANSWER_KINDS: ReadonlySet<string> = new Set(['recall', 'status', 'mixed']);
-const ANSWER_SOURCE_KINDS: ReadonlySet<string> = new Set(['reply', 'sent', 'lifecycle']);
+const ANSWER_KINDS: ReadonlySet<string> = new Set([
+  'recall',
+  'status',
+  'mixed',
+  'direct',
+  'projects',
+]);
+const ANSWER_SOURCE_KINDS: ReadonlySet<string> = new Set([
+  'reply',
+  'sent',
+  'lifecycle',
+  'assistant',
+  'hub',
+]);
 const ANSWER_HEARD: ReadonlySet<string> = new Set([
   'played',
   'unheard',
@@ -2054,8 +2087,8 @@ function decodeAnswerSourceEntry(raw: unknown): AnswerSourceEntry {
   const project = optString(o.project, 'answer.source source project', MAX_SOURCE_NAME_LEN);
   if (project) out.project = project;
   const recordedAt = optTime(o.recorded_at, 'answer.source source recorded_at');
-  if (kind !== 'lifecycle' && !recordedAt) {
-    throw new Error('answer.source source recorded_at required for reply and sent');
+  if ((kind === 'reply' || kind === 'sent' || kind === 'assistant') && !recordedAt) {
+    throw new Error('answer.source source recorded_at required for reply, sent, and assistant');
   }
   if (recordedAt) out.recorded_at = recordedAt;
   if (o.mentions !== undefined) {
@@ -2109,12 +2142,26 @@ function decodeAnswerSourceEntry(raw: unknown): AnswerSourceEntry {
   }
   if (o.card_ref !== undefined) {
     const c = asRecord(o.card_ref, 'answer.source card_ref');
-    allowKeys(c, ['message_id', 'kind'], 'answer.source card_ref');
-    const messageId = reqString(c.message_id, 'answer.source card_ref message_id', MAX_ID_LENGTH);
-    if (c.kind !== 'reply' && c.kind !== 'sent') {
+    allowKeys(c, ['message_id', 'span_id', 'kind'], 'answer.source card_ref');
+    if (c.kind === 'assistant') {
+      const spanId = reqString(c.span_id, 'answer.source card_ref span_id', MAX_ID_LENGTH);
+      const messageId = optString(c.message_id, 'answer.source card_ref message_id', MAX_ID_LENGTH);
+      out.card_ref = {
+        kind: 'assistant',
+        span_id: spanId,
+        ...(messageId ? { message_id: messageId } : {}),
+      };
+    } else if (c.kind === 'reply' || c.kind === 'sent') {
+      const messageId = reqString(c.message_id, 'answer.source card_ref message_id', MAX_ID_LENGTH);
+      const spanId = optString(c.span_id, 'answer.source card_ref span_id', MAX_ID_LENGTH);
+      out.card_ref = {
+        kind: c.kind,
+        message_id: messageId,
+        ...(spanId ? { span_id: spanId } : {}),
+      };
+    } else {
       throw new Error('answer.source card_ref kind invalid');
     }
-    out.card_ref = { message_id: messageId, kind: c.kind };
   }
   return out;
 }

@@ -3785,4 +3785,132 @@ describe('VoiceController', () => {
       expect(sockets[0].sent.length).toBe(sentBefore);
     });
   });
+
+  describe('direct answers, stale lookup interruption & disconnected-before-render (ptone/scion#12460)', () => {
+    it('advertises direct_answers in session.hello and tracks directAnswersNegotiated', async () => {
+      const { controller, sockets } = createHarness();
+      await controller.connect();
+      const hello = JSON.parse(sockets[0].sent[0] as string) as { capabilities?: string[] };
+      expect(hello.capabilities).toContain('direct_answers');
+      expect(hello.capabilities!.length).toBeLessThanOrEqual(24);
+
+      // Default harness session.ready does not echo direct_answers.
+      expect(controller.getState().directAnswersNegotiated).toBe(false);
+
+      // Re-emit session.ready with direct_answers granted.
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'session.ready',
+          session_id: 'vs_da',
+          epoch: 2,
+          audio: defaultAudioFormat(),
+          credit_window_frames: 12,
+          idle_timeout_ms: 60000,
+          pending_count: 0,
+          reconciled: true,
+          capabilities: ['draft', 'direct_answers'],
+        })
+      );
+      expect(controller.getState().directAnswersNegotiated).toBe(true);
+    });
+
+    it('preserves outcome_kind across interrupted caption updates', async () => {
+      const { controller, sockets } = createHarness();
+      await controller.connect();
+
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'caption.update',
+          epoch: 1,
+          speaker: 'assistant',
+          span_id: 'sp_int',
+          seq: 1,
+          text: 'An hour and a half.',
+          final: false,
+          playback_id: 'pb_int',
+          utterance_id: 'utt_int',
+          outcome_kind: 'direct_answer',
+        })
+      );
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'caption.update',
+          epoch: 1,
+          speaker: 'assistant',
+          span_id: 'sp_int',
+          seq: 2,
+          text: 'An hour and a half.',
+          final: true,
+          interrupted: true,
+          playback_id: 'pb_int',
+          utterance_id: 'utt_int',
+        })
+      );
+
+      const cap = controller.getState().captions.find((c) => c.spanId === 'sp_int');
+      expect(cap?.interrupted).toBe(true);
+      expect(cap?.outcomeKind).toBe('direct_answer');
+    });
+
+    it('clears in-flight project lookup on interruption and ignores stale late answer.source', async () => {
+      vi.useFakeTimers();
+      try {
+        const { controller, sockets } = createHarness();
+        await controller.connect();
+
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'answer.source',
+            epoch: 1,
+            utterance_id: 'utt_proj_stale',
+            state: 'checking',
+            answer_kind: 'projects',
+          })
+        );
+        vi.advanceTimersByTime(450);
+
+        const before = controller
+          .getState()
+          .feedItems.find(
+            (i) => i.kind === 'standalone_turn' && i.utteranceId === 'utt_proj_stale'
+          );
+        expect(before?.kind === 'standalone_turn' && before.answer?.checkingVisible).toBe(true);
+
+        // User stops/interrupts while lookup is in flight.
+        controller.micOff();
+        const afterStop = controller
+          .getState()
+          .feedItems.find(
+            (i) => i.kind === 'standalone_turn' && i.utteranceId === 'utt_proj_stale'
+          );
+        expect(afterStop).toBeUndefined();
+
+        // Late terminal response for the superseded lookup is discarded cleanly.
+        sockets[0].receive(
+          JSON.stringify({
+            v: 1,
+            type: 'answer.source',
+            epoch: 1,
+            utterance_id: 'utt_proj_stale',
+            state: 'verified',
+            answer_kind: 'projects',
+            as_of: '2026-12-22T22:12:00Z',
+            sources: [{ ref: 'h1', kind: 'hub', label: 'Hub' }],
+          })
+        );
+        const afterLate = controller
+          .getState()
+          .feedItems.find(
+            (i) => i.kind === 'standalone_turn' && i.utteranceId === 'utt_proj_stale'
+          );
+        expect(afterLate).toBeUndefined();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
 });

@@ -884,6 +884,7 @@ describe('hands-free listening', () => {
       expect(h.sockets[0].helloMessages[0].capabilities).toEqual([
         'continuity',
         'draft',
+        'direct_answers',
         'offer_status_v1',
         'play_retry_v1',
         'diag_v1',
@@ -899,6 +900,7 @@ describe('hands-free listening', () => {
       expect(h.sockets[0].helloMessages[0].capabilities).toEqual([
         'continuity',
         'draft',
+        'direct_answers',
         'offer_status_v1',
         'play_retry_v1',
         'diag_v1',

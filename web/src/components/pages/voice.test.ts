@@ -2838,4 +2838,358 @@ describe('<scion-page-voice>', () => {
       fetchSpy.mockRestore();
     }
   });
+
+  it('renders direct answers, truthful limitations, project checking, and verified vs unrendered assistant source links', async () => {
+    const listeners = new Set<(next: ReturnType<VoiceController['getState']>) => void>();
+    const makeState = (
+      overrides: Partial<ReturnType<VoiceController['getState']>> = {}
+    ): ReturnType<VoiceController['getState']> => ({
+      micState: 'mic_off',
+      connectionState: 'connected',
+      localListening: false,
+      activeTrigger: null,
+      sessionId: 'vs_da',
+      epoch: 1,
+      playbackActive: false,
+      error: null,
+      replyCards: [],
+      hydration: 'ready',
+      historyHydration: 'ready',
+      receipts: [],
+      captions: [],
+      receiptWarnings: {},
+      playbackMessageIds: {},
+      catchupNotice: null,
+      remainderNotices: {},
+      catchupRecap: null,
+      feedItems: [],
+      recallNegotiated: true,
+      recallFocusGranted: false,
+      replyRendererNegotiated: false,
+      directAnswersNegotiated: true,
+      focusedMessageId: null,
+      focusNotice: null,
+      askUpdates: {},
+      midSpeechUnderruns: 0,
+      playbackMetrics: {
+        gapCount: 0,
+        gapTotalMs: 0,
+        gapMaxMs: 0,
+        negotiatedWindow: 12,
+        ackBatchSize: 1,
+        minQueueDepthFrames: null,
+        workletQueueDrops: 0,
+      },
+      inputMeter: null,
+      turnPhase: 'idle',
+      pendingTurns: 0,
+      micOffReason: null,
+      longMessageWarning: false,
+      cardPlayStates: {},
+      cardPlayAnnouncement: null,
+      diagnostics: {
+        schema_version: 1,
+        build: 'test',
+        provider_family: 'simulator',
+        activation_mode: 'manual',
+        currentAttempt: null,
+        lastFailedAttempt: null,
+        attempts: [],
+        totalAttemptCount: 0,
+      },
+      draftGranted: false,
+      drafts: [],
+      composer: {
+        phase: 'closed',
+        agentId: '',
+        recipientLabel: '',
+        projectLabel: '',
+        body: '',
+      },
+      composerNotice: null,
+      actionCounters: {
+        drafts: 0,
+        userComposedSends: 0,
+        cancellations: 0,
+        dispatches: 0,
+      },
+      memoryStatus: null,
+      memoryProposals: [],
+      memoryAnnouncement: '',
+      ...overrides,
+    });
+
+    const fakeController = {
+      subscribe: (cb: (next: ReturnType<VoiceController['getState']>) => void) => {
+        listeners.add(cb);
+        cb(makeState());
+        return () => listeners.delete(cb);
+      },
+      hydratePendingReplies: () => Promise.resolve(),
+      hydrateInteractionHistory: () => Promise.resolve(),
+      markCardDisplayed: vi.fn(),
+      midSpeechUnderrunCount: 0,
+      inputDiagnostics: null,
+    } as unknown as VoiceController;
+
+    const el = document.createElement('scion-page-voice') as ScionPageVoice;
+    el.controller = fakeController;
+    document.body.appendChild(el);
+    mounted.push(el);
+    await el.updateComplete;
+
+    const push = (state: ReturnType<VoiceController['getState']>) => {
+      for (const cb of listeners) cb(state);
+    };
+
+    // 1. Simple reasoning + truthful limitation + caption-only & interrupted badges (no cards, no alerts).
+    push(
+      makeState({
+        feedItems: [
+          {
+            kind: 'standalone_turn',
+            id: 'turn:utt_lim',
+            utteranceId: 'utt_lim',
+            outcomeKind: 'limitation',
+            captions: [
+              {
+                epoch: 1,
+                spanId: 'sp_lim',
+                speaker: 'assistant',
+                text: 'I can’t check your project count from here.',
+                final: true,
+                interrupted: false,
+                seq: 2,
+                utteranceId: 'utt_lim',
+                outcomeKind: 'limitation',
+              },
+            ],
+            sortTimestampMs: 2000,
+            sortOrderSeq: 2,
+          },
+          {
+            kind: 'standalone_turn',
+            id: 'turn:utt_reason',
+            utteranceId: 'utt_reason',
+            outcomeKind: 'direct_answer',
+            captions: [
+              {
+                epoch: 1,
+                spanId: 'sp_reason',
+                speaker: 'assistant',
+                text: 'An hour and a half.',
+                final: true,
+                interrupted: false,
+                seq: 1,
+                playbackId: 'pb_1',
+                playbackCompleted: true,
+                utteranceId: 'utt_reason',
+                outcomeKind: 'direct_answer',
+              },
+            ],
+            sortTimestampMs: 1000,
+            sortOrderSeq: 1,
+          },
+        ],
+      })
+    );
+    await el.updateComplete;
+
+    const root = el.shadowRoot!;
+    expect(root.querySelectorAll('[data-feed-item="dispatch"]')).toHaveLength(0);
+    expect(root.querySelectorAll('[role="alert"]')).toHaveLength(0);
+    expect(root.querySelectorAll('.answer-block')).toHaveLength(0);
+    expect(root.querySelector('[data-caption-span="sp_reason"]')?.textContent).toContain('Spoken');
+    expect(root.querySelector('[data-caption-span="sp_lim"]')?.textContent).toContain('Written');
+    expect(root.querySelector('[data-voice-announcer]')?.textContent?.trim()).toBe(
+      'An hour and a half.'
+    );
+
+    // 2. Project checking shows "Checking projects…" and announces "Checking projects".
+    push(
+      makeState({
+        feedItems: [
+          {
+            kind: 'standalone_turn',
+            id: 'turn:utt_proj',
+            utteranceId: 'utt_proj',
+            captions: [],
+            answer: {
+              utteranceId: 'utt_proj',
+              checkingVisible: true,
+              receivedAtMs: 3000,
+              orderSeq: 3,
+              message: {
+                v: 1,
+                type: 'answer.source',
+                epoch: 1,
+                utterance_id: 'utt_proj',
+                state: 'checking',
+                answer_kind: 'projects',
+              },
+            },
+            sortTimestampMs: 3000,
+            sortOrderSeq: 3,
+          },
+        ],
+      })
+    );
+    await el.updateComplete;
+    expect(root.querySelector('[data-answer-state="checking"]')?.textContent).toContain(
+      'Checking projects…'
+    );
+    expect(root.querySelector('[data-voice-announcer]')?.textContent?.trim()).toBe(
+      'Checking projects'
+    );
+
+    // 3. Prior assistant answer: rendered span renders clickable button; unrendered (disconnected-before-render) span omits link.
+    push(
+      makeState({
+        feedItems: [
+          {
+            kind: 'standalone_turn',
+            id: 'turn:utt_prior_missing',
+            utteranceId: 'utt_prior_missing',
+            outcomeKind: 'direct_answer',
+            captions: [
+              {
+                epoch: 1,
+                spanId: 'sp_prior_missing_ans',
+                speaker: 'assistant',
+                text: 'My last written answer was: Hello.',
+                final: true,
+                interrupted: false,
+                seq: 5,
+                utteranceId: 'utt_prior_missing',
+                outcomeKind: 'direct_answer',
+              },
+            ],
+            answer: {
+              utteranceId: 'utt_prior_missing',
+              checkingVisible: false,
+              receivedAtMs: 5000,
+              orderSeq: 5,
+              message: {
+                v: 1,
+                type: 'answer.source',
+                epoch: 1,
+                utterance_id: 'utt_prior_missing',
+                state: 'verified',
+                answer_kind: 'direct',
+                as_of: '2026-12-22T22:15:00Z',
+                sources: [
+                  {
+                    ref: 'a2',
+                    kind: 'assistant',
+                    label: 'Assistant',
+                    recorded_at: '2026-12-22T22:10:00Z',
+                    card_ref: { kind: 'assistant', span_id: 'sp_disconnected_never_rendered' },
+                  },
+                ],
+              },
+            },
+            sortTimestampMs: 5000,
+            sortOrderSeq: 5,
+          },
+          {
+            kind: 'standalone_turn',
+            id: 'turn:utt_prior_ok',
+            utteranceId: 'utt_prior_ok',
+            outcomeKind: 'direct_answer',
+            captions: [
+              {
+                epoch: 1,
+                spanId: 'sp_prior_ok_ans',
+                speaker: 'assistant',
+                text: 'My last spoken answer was: An hour and a half.',
+                final: true,
+                interrupted: false,
+                seq: 4,
+                playbackId: 'pb_2',
+                playbackCompleted: true,
+                utteranceId: 'utt_prior_ok',
+                outcomeKind: 'direct_answer',
+              },
+            ],
+            answer: {
+              utteranceId: 'utt_prior_ok',
+              checkingVisible: false,
+              receivedAtMs: 4000,
+              orderSeq: 4,
+              message: {
+                v: 1,
+                type: 'answer.source',
+                epoch: 1,
+                utterance_id: 'utt_prior_ok',
+                state: 'verified',
+                answer_kind: 'direct',
+                as_of: '2026-12-22T22:12:00Z',
+                sources: [
+                  {
+                    ref: 'a1',
+                    kind: 'assistant',
+                    label: 'Assistant',
+                    recorded_at: '2026-12-22T22:10:00Z',
+                    card_ref: { kind: 'assistant', span_id: 'sp_orig' },
+                  },
+                ],
+              },
+            },
+            sortTimestampMs: 4000,
+            sortOrderSeq: 4,
+          },
+          {
+            kind: 'standalone_turn',
+            id: 'turn:utt_orig',
+            utteranceId: 'utt_orig',
+            outcomeKind: 'direct_answer',
+            captions: [
+              {
+                epoch: 1,
+                spanId: 'sp_orig',
+                speaker: 'assistant',
+                text: 'An hour and a half.',
+                final: true,
+                interrupted: false,
+                seq: 1,
+                playbackId: 'pb_1',
+                playbackCompleted: true,
+                utteranceId: 'utt_orig',
+                outcomeKind: 'direct_answer',
+              },
+            ],
+            sortTimestampMs: 1000,
+            sortOrderSeq: 1,
+          },
+        ],
+      })
+    );
+    await el.updateComplete;
+
+    // Rendered span -> clickable source link button.
+    const linkBtn = root.querySelector(
+      '[data-source-span-link="sp_orig"]'
+    ) as HTMLButtonElement | null;
+    expect(linkBtn).not.toBeNull();
+    expect(linkBtn?.textContent?.trim()).toContain('Assistant ·');
+
+    // Unrendered span (disconnected before render) -> no broken link button, graceful unavailable note.
+    expect(
+      root.querySelector('[data-source-span-link="sp_disconnected_never_rendered"]')
+    ).toBeNull();
+    expect(root.querySelector('[data-source-unavailable-link]')?.textContent?.trim()).toBe(
+      'Earlier answer is not available in this view.'
+    );
+
+    // Clicking the valid source link highlights the original span and announces politely.
+    const origEl = root.querySelector('[data-caption-span="sp_orig"]') as HTMLElement;
+    origEl.scrollIntoView = vi.fn();
+    linkBtn!.click();
+    await el.updateComplete;
+    expect(origEl.scrollIntoView).toHaveBeenCalledTimes(1);
+    expect(origEl.hasAttribute('data-highlighted')).toBe(true);
+    expect(root.querySelector('[data-voice-announcer]')?.textContent?.trim()).toBe(
+      'Jumped to earlier answer.'
+    );
+  });
 });

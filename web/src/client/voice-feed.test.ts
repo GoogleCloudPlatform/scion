@@ -23,6 +23,7 @@ import {
   decodeServerMessage,
   defaultAudioFormat,
 } from './voice-protocol.js';
+import { buildVoiceFeed, hasRenderedCaptionSpan } from './voice-feed.js';
 import type { VoiceAudioEngine } from './voice-audio.js';
 import {
   VoiceController,
@@ -913,5 +914,94 @@ describe('Voice interaction feed correlation, hydration, and failure scoping', (
       );
     expect(turn?.memoryUsed?.[0].invalidated).toBe(true);
     expect(turn?.answer?.message.sources).toHaveLength(1);
+  });
+
+  it('10. preserves outcomeKind, playbackCompleted, and verifies rendered caption spans via hasRenderedCaptionSpan', () => {
+    const items = buildVoiceFeed({
+      receipts: [],
+      hydratedParents: {},
+      replyCards: [],
+      replyMeta: {},
+      captions: [
+        {
+          epoch: 1,
+          spanId: 'sp_spoken',
+          speaker: 'assistant',
+          text: 'An hour and a half.',
+          final: true,
+          interrupted: false,
+          seq: 1,
+          playbackId: 'pb_1',
+          utteranceId: 'utt_1',
+          outcomeKind: 'direct_answer',
+        },
+        {
+          epoch: 1,
+          spanId: 'sp_written',
+          speaker: 'assistant',
+          text: 'I can’t check your project count from here.',
+          final: true,
+          interrupted: false,
+          seq: 2,
+          utteranceId: 'utt_2',
+          outcomeKind: 'limitation',
+        },
+        {
+          epoch: 1,
+          spanId: 'sp_withheld',
+          speaker: 'assistant',
+          text: 'Revoked text',
+          final: true,
+          interrupted: false,
+          seq: 3,
+          utteranceId: 'utt_3',
+          outcomeKind: 'direct_answer',
+        },
+      ],
+      captionMeta: {
+        sp_spoken: { receivedAtMs: 1000, orderSeq: 1 },
+        sp_written: { receivedAtMs: 2000, orderSeq: 2 },
+        sp_withheld: { receivedAtMs: 3000, orderSeq: 3 },
+      },
+      playbackMessageIds: {},
+      receiptWarnings: {},
+      answerSources: {
+        utt_3: {
+          utteranceId: 'utt_3',
+          checkingVisible: false,
+          receivedAtMs: 3000,
+          orderSeq: 3,
+          message: {
+            v: 1,
+            type: 'answer.source',
+            epoch: 1,
+            utterance_id: 'utt_3',
+            state: 'access_changed',
+            as_of: '2026-12-22T22:15:00Z',
+          },
+        },
+      },
+      completedPlaybackIds: new Set(['pb_1']),
+    });
+
+    expect(items.filter((i) => i.kind === 'dispatch')).toHaveLength(0);
+    const spokenTurn = items.find(
+      (i): i is VoiceStandaloneTurnItem => i.kind === 'standalone_turn' && i.utteranceId === 'utt_1'
+    )!;
+    expect(spokenTurn.outcomeKind).toBe('direct_answer');
+    expect(spokenTurn.captions[0].playbackCompleted).toBe(true);
+
+    const writtenTurn = items.find(
+      (i): i is VoiceStandaloneTurnItem => i.kind === 'standalone_turn' && i.utteranceId === 'utt_2'
+    )!;
+    expect(writtenTurn.outcomeKind).toBe('limitation');
+    expect(writtenTurn.captions[0].playbackCompleted).toBeUndefined();
+
+    expect(hasRenderedCaptionSpan(items, 'sp_spoken')).toBe(true);
+    expect(hasRenderedCaptionSpan(items, 'sp_written')).toBe(true);
+    // Disconnected-before-render span is never in the feed.
+    expect(hasRenderedCaptionSpan(items, 'sp_never_rendered')).toBe(false);
+    // Assistant caption withheld by access_changed is not treated as rendered.
+    expect(hasRenderedCaptionSpan(items, 'sp_withheld')).toBe(false);
   });
 });

@@ -308,6 +308,8 @@ export interface VoiceControllerState {
   readonly recallFocusGranted: boolean;
   /** True when reply_renderer_v1 is negotiated on the live connection. */
   readonly replyRendererNegotiated: boolean;
+  /** True when the Hub granted the direct_answers capability for the active session. */
+  readonly directAnswersNegotiated?: boolean;
   /** Message id the user deliberately focused with "Discuss this" (never set by restore). */
   readonly focusedMessageId: string | null;
   /** Set when the Hub could not resolve the requested focus. */
@@ -506,6 +508,8 @@ export class VoiceController {
   private captions: VoiceCaptionEntry[] = [];
   private answerSources: Record<string, VoiceAnswerSourceRecord> = {};
   private checkingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Utterance IDs whose in-flight checking lookups were superseded by user interruption. */
+  private supersededLookupUtteranceIds = new Set<string>();
   private focusedMessageId: string | null = null;
   private focusNotice: string | null = null;
   private askUpdates: Record<string, VoiceAskUpdateRecord> = {};
@@ -709,6 +713,7 @@ export class VoiceController {
             const caps: VoiceSessionCapability[] = [
               'continuity',
               'draft',
+              'direct_answers',
               'offer_status_v1',
               'play_retry_v1',
               'diag_v1',
@@ -793,6 +798,7 @@ export class VoiceController {
       receiptWarnings: this.receiptWarnings,
       answerSources: this.answerSources,
       invalidatedMemoryEntryIds: this.invalidatedMemoryEntryIds,
+      completedPlaybackIds: new Set(this.completedPlaybackIds),
     });
     return {
       micState: this.micState,
@@ -842,6 +848,7 @@ export class VoiceController {
       recallNegotiated: this.recallNegotiated(),
       recallFocusGranted: this.recallFocusNegotiated(),
       replyRendererNegotiated: this.wsClient.replyRendererNegotiated,
+      directAnswersNegotiated: this.wsClient.directAnswersGranted,
       focusedMessageId: this.recallFocusNegotiated() ? this.focusedMessageId : null,
       focusNotice: this.recallFocusNegotiated() ? this.focusNotice : null,
       askUpdates: this.askUpdates,
@@ -983,6 +990,10 @@ export class VoiceController {
   }
 
   private handleAnswerSource(msg: AnswerSourceMessage): void {
+    // Discard late checking or terminal updates for lookups superseded by user interruption.
+    if (this.supersededLookupUtteranceIds.has(msg.utterance_id)) {
+      return;
+    }
     const existing = this.answerSources[msg.utterance_id];
     // A terminal state is final per utterance; a late checking or repeat is stale.
     // The one exception is access_changed, which fails closed: it replaces an
@@ -1034,9 +1045,43 @@ export class VoiceController {
     this.notify();
   }
 
+  /**
+   * Cancels any in-flight `checking` lookups when the user interrupts or starts
+   * a new turn so stale "Checking projects…" / "Checking the Hub…" indicators
+   * clear immediately and late results for the superseded utterance are ignored.
+   */
+  private supersedeCheckingLookups(): boolean {
+    let changed = false;
+    const next: Record<string, VoiceAnswerSourceRecord> = {};
+    for (const [id, rec] of Object.entries(this.answerSources)) {
+      if (rec.message.state === 'checking') {
+        const timer = this.checkingTimers.get(id);
+        if (timer) {
+          clearTimeout(timer);
+          this.checkingTimers.delete(id);
+        }
+        this.supersededLookupUtteranceIds.add(id);
+        if (this.supersededLookupUtteranceIds.size > 64) {
+          for (const oldest of this.supersededLookupUtteranceIds) {
+            this.supersededLookupUtteranceIds.delete(oldest);
+            break;
+          }
+        }
+        changed = true;
+      } else {
+        next[id] = rec;
+      }
+    }
+    if (changed) {
+      this.answerSources = next;
+    }
+    return changed;
+  }
+
   private resetRecallState(): void {
     for (const t of this.checkingTimers.values()) clearTimeout(t);
     this.checkingTimers.clear();
+    this.supersededLookupUtteranceIds.clear();
     this.answerSources = {};
     this.focusedMessageId = null;
     this.focusNotice = null;
@@ -1447,9 +1492,10 @@ export class VoiceController {
     const hadLocal = this.localListening;
     this.localListening = false;
     this.stopCapture('stop', 'discard');
+    const clearedLookup = this.supersedeCheckingLookups();
     if (this.playbackActive) {
       this.interruptPlayback('mic_off');
-    } else if (hadLocal) {
+    } else if (hadLocal || clearedLookup) {
       this.notify();
     }
   }
@@ -1477,9 +1523,10 @@ export class VoiceController {
 
     // Barge-in: flush active playback immediately on user activation.
     const interruptedCards = this.interruptActiveCardPlays();
+    const clearedLookup = this.supersedeCheckingLookups();
     if (this.playbackActive && this.activePlaybackGeneration >= 1) {
       this.interruptPlayback(trigger === 'toggle' ? 'user_toggle_barge_in' : 'user_ptt_barge_in');
-    } else if (hadError || interruptedCards) {
+    } else if (hadError || interruptedCards || clearedLookup) {
       this.notify();
     }
 
@@ -1906,9 +1953,10 @@ export class VoiceController {
     outbox.setReady(false);
 
     const interruptedCards = this.interruptActiveCardPlays();
+    const clearedLookup = this.supersedeCheckingLookups();
     if (this.playbackActive && this.activePlaybackGeneration >= 1) {
       this.interruptPlayback('user_toggle_barge_in');
-    } else if (hadError || interruptedCards) {
+    } else if (hadError || interruptedCards || clearedLookup) {
       this.notify();
     }
 
@@ -2066,6 +2114,7 @@ export class VoiceController {
     if (!gate || gate.isOpen) return;
     this.clearSilentListeningTimer();
     this.interruptActiveCardPlays();
+    this.supersedeCheckingLookups();
     if (this.playbackActive && this.activePlaybackGeneration >= 1) {
       this.interruptPlayback('user_barge_in');
     }
@@ -4236,12 +4285,14 @@ export class VoiceController {
     }
 
     const idx = this.captions.findIndex((c) => c.spanId === msg.span_id);
+    const prev = idx >= 0 ? this.captions[idx] : undefined;
     if (!this.captionMeta[msg.span_id]) {
       this.captionMeta[msg.span_id] = {
         receivedAtMs: Date.now(),
         orderSeq: this.feedOrderCounter++,
       };
     }
+    const outcomeKind = msg.outcome_kind ?? prev?.outcomeKind;
     const entry: VoiceCaptionEntry = {
       epoch: msg.epoch,
       spanId: msg.span_id,
@@ -4256,6 +4307,7 @@ export class VoiceController {
       ...(msg.utterance_id !== undefined ? { utteranceId: msg.utterance_id } : {}),
       ...(resolvedRendition !== undefined ? { rendition: resolvedRendition } : {}),
       ...(resolvedAttemptId !== undefined ? { attemptId: resolvedAttemptId } : {}),
+      ...(outcomeKind !== undefined ? { outcomeKind } : {}),
     };
     const next = [...this.captions];
     if (idx >= 0) {

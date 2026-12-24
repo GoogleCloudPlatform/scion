@@ -245,6 +245,7 @@ export default defineConfig([
       'e2e/tokens/*.ts',
       'e2e/voice-continuity/*.ts',
       'e2e/voice-debug-transcript/*.ts',
+      'e2e/voice-direct-answers/*.ts',
       'e2e/voice-memory/*.ts',
       'e2e/voice-recall/*.ts',
     ],
