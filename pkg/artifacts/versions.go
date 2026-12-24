@@ -71,6 +71,10 @@ func (s *Service) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.FromAttachment != "" {
+		if req.App {
+			writeError(w, http.StatusBadRequest, "invalid_app_opt_in", "app mode cannot be used with fromAttachment")
+			return
+		}
 		s.handlePublishFromAttachment(w, r, req)
 		return
 	}
@@ -149,6 +153,11 @@ func (s *Service) handleCreate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if req.App {
+		if !s.authorizeAppOptIn(w, r, nil, nil, versionKind(req.Kind), scope) {
+			return
+		}
+	}
 	if req.Kind == VersionKindReview {
 		writeError(w, http.StatusConflict, CodeNothingToReview, "a review needs an artifact with a published version")
 		return
@@ -271,6 +280,11 @@ func (s *Service) appendVersionWithExpiry(w http.ResponseWriter, r *http.Request
 		}
 		if kind == PrincipalKindAgent && defaultRetention > 0 && expiryLengthens(a.ExpiresAt, expiresAt) {
 			writeError(w, http.StatusBadRequest, "bad_request", "cannot lengthen an artifact's expiry when the hub has a default retention")
+			return
+		}
+	}
+	if req.App {
+		if !s.authorizeAppOptIn(w, r, a, nil, versionKind(req.Kind), a.ScopeRef) {
 			return
 		}
 	}
@@ -835,23 +849,7 @@ func (s *Service) handleFinalize(w http.ResponseWriter, r *http.Request, id stri
 	}
 	var appDecl *AppVersionDecl
 	if freq.App {
-		if !s.appFeatureEnabled(ctx) {
-			writeError(w, http.StatusNotFound, "experiment_disabled", "interactive artifact apps are not enabled")
-			return
-		}
-		if v.Kind != VersionKindPublish {
-			writeError(w, http.StatusBadRequest, "invalid_app_opt_in", "app mode cannot be enabled on review versions")
-			return
-		}
-		callerKind, callerRef, callerHome, ok := s.host.Principal(ctx)
-		if !ok || a.ScopeKind != ScopeKindProject || a.OwnerKind != PrincipalKindAgent ||
-			callerKind != PrincipalKindAgent || callerRef != a.OwnerRef || callerHome != a.ScopeRef ||
-			v.CreatedByKind != PrincipalKindAgent || v.CreatedByRef != a.OwnerRef {
-			writeError(w, http.StatusForbidden, "forbidden", "app mode requires the owning agent publishing into its own project")
-			return
-		}
-		if !s.host.Authorize(ctx, a.ScopeRef, PermissionAppPublish) || !s.host.Authorize(ctx, a.ScopeRef, PermissionAppRespond) {
-			writeError(w, http.StatusForbidden, "forbidden", "app mode requires artifact.app.publish and artifact.app.respond permissions")
+		if !s.authorizeAppOptIn(w, r, a, v, v.Kind, a.ScopeRef) {
 			return
 		}
 	}
@@ -1037,6 +1035,49 @@ func (s *Service) handleFinalize(w http.ResponseWriter, r *http.Request, id stri
 
 // maxFinalizeBodyBytes caps the JSON body of a finalize request.
 const maxFinalizeBodyBytes = 16 << 10
+
+// authorizeAppOptIn enforces the interactive app opt-in gates (experiment
+// enabled, publish version kind, owning agent in its home project, and both
+// app scopes). When a is nil (new artifact creation), scope is the target
+// project scope; when v is non-nil (finalize), the version's creator must
+// also match the owning agent.
+func (s *Service) authorizeAppOptIn(w http.ResponseWriter, r *http.Request, a *Artifact, v *Version, vKind, scope string) bool {
+	ctx := r.Context()
+	if !s.appFeatureEnabled(ctx) {
+		writeError(w, http.StatusNotFound, "experiment_disabled", "interactive artifact apps are not enabled")
+		return false
+	}
+	if vKind != VersionKindPublish {
+		writeError(w, http.StatusBadRequest, "invalid_app_opt_in", "app mode cannot be enabled on review versions")
+		return false
+	}
+	callerKind, callerRef, callerHome, ok := s.host.Principal(ctx)
+	ownerOK := ok && callerKind == PrincipalKindAgent && callerHome == scope
+	if a != nil {
+		ownerOK = ownerOK &&
+			a.ScopeKind == ScopeKindProject &&
+			a.OwnerKind == PrincipalKindAgent &&
+			callerRef == a.OwnerRef &&
+			callerHome == a.ScopeRef
+	}
+	if v != nil && a != nil {
+		ownerOK = ownerOK &&
+			v.CreatedByKind == PrincipalKindAgent &&
+			v.CreatedByRef == a.OwnerRef
+	}
+	if !ownerOK {
+		writeError(w, http.StatusForbidden, "forbidden", "app mode requires the owning agent publishing into its own project")
+		return false
+	}
+	if !s.host.Authorize(ctx, scope, PermissionAppPublish) || !s.host.Authorize(ctx, scope, PermissionAppRespond) {
+		if (!s.host.Permits(ctx, scope, PermissionAppPublish) || !s.host.Permits(ctx, scope, PermissionAppRespond)) && s.writeMissingAppScopes(w, r) {
+			return false
+		}
+		writeError(w, http.StatusForbidden, "forbidden", "app mode requires project:artifact:app:publish and project:artifact:app:respond scopes")
+		return false
+	}
+	return true
+}
 
 // finalizeAppManifest validates a claimed interactive app version's HTML entry
 // and scion-app.json manifest. Versions rejected for manifest or entry defects

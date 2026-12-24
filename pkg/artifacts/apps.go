@@ -965,7 +965,7 @@ func (s *Service) authorizeAppOwnerAgent(w http.ResponseWriter, r *http.Request,
 		return backend{}, nil, false
 	}
 	if !s.host.Authorize(ctx, a.ScopeRef, PermissionRead) || !s.host.Authorize(ctx, a.ScopeRef, PermissionAppRespond) {
-		writeError(w, http.StatusForbidden, "forbidden", "missing artifact.app.respond permission")
+		writeError(w, http.StatusForbidden, "forbidden", "missing project:artifact:app:respond scope")
 		return backend{}, nil, false
 	}
 	return b, a, true

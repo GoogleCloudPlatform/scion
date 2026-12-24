@@ -667,10 +667,22 @@ func artifactErrorHint(err error, publishing bool) string {
 			"or (for an agent) the token lacks the project:artifact:read scope."
 	case apiErr.StatusCode == http.StatusNotFound:
 		return "\nThe hub has no artifact service or artifacts are disabled on this hub."
+	case apiErr.StatusCode == http.StatusForbidden && publishing && isAppModeForbidden(apiErr):
+		return "\nInteractive app publish (--app) requires the owning agent in its home project with the " +
+			"project:artifact:app:publish and project:artifact:app:respond scopes (check 'scion whoami --full')."
 	case apiErr.StatusCode == http.StatusForbidden && publishing:
 		return "\nYou may not publish artifacts in this project, or may not add versions to this artifact."
 	}
 	return ""
+}
+
+// isAppModeForbidden reports whether a 403 publishing error is an interactive
+// app opt-in refusal rather than an ordinary project publish refusal.
+func isAppModeForbidden(apiErr *apiclient.APIError) bool {
+	msg := strings.ToLower(apiErr.Message)
+	return strings.Contains(msg, "app mode") ||
+		strings.Contains(msg, "artifact:app:") ||
+		strings.Contains(msg, "artifact.app.")
 }
 
 // isArtifactRouteNotFound reports whether apiErr is the route-level 404 from

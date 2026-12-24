@@ -76,7 +76,7 @@ func (s *Service) authorizeAppHandlerOwner(w http.ResponseWriter, r *http.Reques
 		return backend{}, nil, false
 	}
 	if !s.host.Authorize(r.Context(), a.ScopeRef, PermissionAppPublish) {
-		writeError(w, http.StatusForbidden, "forbidden", "missing artifact.app.publish permission")
+		writeError(w, http.StatusForbidden, "forbidden", "missing project:artifact:app:publish scope")
 		return backend{}, nil, false
 	}
 	return b, a, true

@@ -1586,3 +1586,212 @@ func TestAppFinalize_InvalidManifestDiscardsPendingVersion(t *testing.T) {
 		})
 	}
 }
+
+type appExplainingTestHost struct {
+	*appTestHost
+	missing map[string][]string
+}
+
+func (h *appExplainingTestHost) MissingScopes(_ context.Context, permission string) []string {
+	return h.missing[permission]
+}
+
+func TestAppCreatePreflight_MissingScopesFailsWithoutBurningVersion(t *testing.T) {
+	validHTML := []byte("<!doctype html><html><body>App</body></html>")
+	validManifest := []byte(`{"schemaVersion":1,"entry":"index.html","actions":[{"name":"ping","label":"Ping","mode":"typed","input":{},"output":{"ok":{"type":"boolean"}}}]}`)
+	makeFiles := func() []ManifestFile {
+		htmlSum := sha256.Sum256(validHTML)
+		manSum := sha256.Sum256(validManifest)
+		return []ManifestFile{
+			{Path: "index.html", Size: int64(len(validHTML)), SHA256: hex.EncodeToString(htmlSum[:])},
+			{Path: AppManifestFilename, Size: int64(len(validManifest)), SHA256: hex.EncodeToString(manSum[:])},
+		}
+	}
+
+	for _, tb := range testBackends() {
+		t.Run(tb.name, func(t *testing.T) {
+			ctx := context.Background()
+			db, _ := tb.open(t)
+			st := NewStore(db, tb.driver)
+			if err := st.Init(ctx); err != nil {
+				t.Fatalf("Init: %v", err)
+			}
+
+			baseHost := &appTestHost{
+				kind: PrincipalKindAgent,
+				ref:  "agent-1",
+				home: "proj-1",
+				perms: map[string]bool{
+					PermissionCreate:     true,
+					PermissionRead:       true,
+					PermissionAppPublish: false,
+					PermissionAppRespond: false,
+				},
+			}
+			explainerHost := &appExplainingTestHost{
+				appTestHost: baseHost,
+				missing: map[string][]string{
+					PermissionAppPublish: {"project:artifact:app:publish"},
+					PermissionAppRespond: {"project:artifact:app:respond"},
+				},
+			}
+			local, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, Bucket: "b", LocalPath: t.TempDir()})
+			if err != nil {
+				t.Fatalf("storage.NewLocal: %v", err)
+			}
+			svc := NewService(explainerHost)
+			svc.SetStore(st)
+			svc.SetBlobStorage(local, "hub-1")
+			appHost := &stubAppHost{enabled: true}
+			svc.SetAppHost(appHost)
+			h := svc.Handler()
+
+			postJSON := func(path string, body any) *httptest.ResponseRecorder {
+				t.Helper()
+				raw, err := json.Marshal(body)
+				if err != nil {
+					t.Fatalf("marshal: %v", err)
+				}
+				req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+				return rec
+			}
+
+			const key = "preflight-todo"
+			createReq := CreateVersionRequest{
+				Title: "Todo App",
+				Key:   key,
+				Scope: "proj-1",
+				Entry: "index.html",
+				Files: makeFiles(),
+				App:   true,
+			}
+
+			// 1. Both app scopes missing on POST /api/v1/artifacts -> 403 missing_scope,
+			// citing canonical scope names, and no artifact/version created.
+			rec := postJSON(RouteCollection, createReq)
+			if rec.Code != http.StatusForbidden || errCode(t, rec) != CodeMissingScope {
+				t.Fatalf("both scopes missing: status=%d code=%q body=%s, want 403 %q", rec.Code, errCode(t, rec), rec.Body.String(), CodeMissingScope)
+			}
+			body := rec.Body.String()
+			if !strings.Contains(body, "project:artifact:app:publish") || !strings.Contains(body, "project:artifact:app:respond") {
+				t.Fatalf("missing canonical scope names in body: %s", body)
+			}
+			if strings.Contains(body, "artifact.app.publish") || strings.Contains(body, "artifact.app.respond") {
+				t.Fatalf("legacy dot-style permission names leaked in body: %s", body)
+			}
+			if _, err := st.GetArtifactByKey(ctx, ScopeKindProject, "proj-1", PrincipalKindAgent, "agent-1", key); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("artifact must not be created on preflight failure, got err=%v", err)
+			}
+
+			// 2. Single scope missing (only respond) -> 403 missing_scope naming only respond.
+			baseHost.perms[PermissionAppPublish] = true
+			explainerHost.missing[PermissionAppPublish] = nil
+			rec = postJSON(RouteCollection, createReq)
+			if rec.Code != http.StatusForbidden || errCode(t, rec) != CodeMissingScope {
+				t.Fatalf("respond scope missing: status=%d code=%q body=%s", rec.Code, errCode(t, rec), rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), "project:artifact:app:respond") || strings.Contains(rec.Body.String(), "project:artifact:app:publish") {
+				t.Fatalf("expected only respond scope in body: %s", rec.Body.String())
+			}
+
+			// 3. Non-explaining host -> 403 forbidden with canonical scope names (no artifact created).
+			svc.host = baseHost
+			rec = postJSON(RouteCollection, createReq)
+			if rec.Code != http.StatusForbidden || errCode(t, rec) != "forbidden" {
+				t.Fatalf("non-explaining host: status=%d code=%q body=%s", rec.Code, errCode(t, rec), rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), "project:artifact:app:publish") || !strings.Contains(rec.Body.String(), "project:artifact:app:respond") {
+				t.Fatalf("expected canonical scope names in forbidden body: %s", rec.Body.String())
+			}
+			svc.host = explainerHost
+
+			// 4. Experiment disabled -> 404 experiment_disabled (no artifact created).
+			appHost.enabled = false
+			rec = postJSON(RouteCollection, createReq)
+			if rec.Code != http.StatusNotFound || errCode(t, rec) != "experiment_disabled" {
+				t.Fatalf("experiment disabled: status=%d code=%q body=%s", rec.Code, errCode(t, rec), rec.Body.String())
+			}
+			appHost.enabled = true
+
+			// 5. Grant both app scopes: first successful publish gets v1 (not v2!).
+			baseHost.perms[PermissionAppPublish] = true
+			baseHost.perms[PermissionAppRespond] = true
+			explainerHost.missing[PermissionAppPublish] = nil
+			explainerHost.missing[PermissionAppRespond] = nil
+
+			rec = postJSON(RouteCollection, createReq)
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("create with scopes: status=%d body=%s, want 201", rec.Code, rec.Body.String())
+			}
+			var pend PendingVersionResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &pend); err != nil {
+				t.Fatalf("decode pending: %v", err)
+			}
+			if pend.Version == nil || pend.Version.Seq != 1 {
+				t.Fatalf("first publish seq = %+v, want 1 (no burned v1)", pend.Version)
+			}
+			artID := pend.Artifact.ID
+			for name, data := range map[string][]byte{"index.html": validHTML, AppManifestFilename: validManifest} {
+				putReq := httptest.NewRequest(http.MethodPut, RouteByID+artID+"/versions/1/files/"+name, bytes.NewReader(data))
+				putRec := httptest.NewRecorder()
+				h.ServeHTTP(putRec, putReq)
+				if putRec.Code != http.StatusNoContent {
+					t.Fatalf("PUT %s: %d %s", name, putRec.Code, putRec.Body.String())
+				}
+			}
+			finRec := postJSON(RouteByID+artID+"/versions/1/finalize", FinalizeRequest{App: true})
+			if finRec.Code != http.StatusOK {
+				t.Fatalf("finalize v1: %d %s", finRec.Code, finRec.Body.String())
+			}
+
+			// 6. Revoke app scopes and attempt POST /{id}/versions with App: true -> 403 missing_scope,
+			// no v2 allocated.
+			baseHost.perms[PermissionAppPublish] = false
+			baseHost.perms[PermissionAppRespond] = false
+			explainerHost.missing[PermissionAppPublish] = []string{"project:artifact:app:publish"}
+			explainerHost.missing[PermissionAppRespond] = []string{"project:artifact:app:respond"}
+
+			verReq := CreateVersionRequest{
+				Entry: "index.html",
+				Files: makeFiles(),
+				App:   true,
+			}
+			rec = postJSON(RouteByID+artID+"/versions", verReq)
+			if rec.Code != http.StatusForbidden || errCode(t, rec) != CodeMissingScope {
+				t.Fatalf("append version without app scopes: status=%d code=%q body=%s", rec.Code, errCode(t, rec), rec.Body.String())
+			}
+			if _, err := st.GetVersion(ctx, artID, 2); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("v2 must not be allocated when append preflight fails, got err=%v", err)
+			}
+
+			// 7. Direct caller that omits App: true on CreateVersion is still blocked at finalize
+			// (server-side finalize check remains intact).
+			verReqNoApp := CreateVersionRequest{
+				Entry: "index.html",
+				Files: makeFiles(),
+				App:   false,
+			}
+			rec = postJSON(RouteByID+artID+"/versions", verReqNoApp)
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("append non-app version: status=%d body=%s", rec.Code, rec.Body.String())
+			}
+			var pend2 PendingVersionResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &pend2); err != nil {
+				t.Fatalf("decode pend2: %v", err)
+			}
+			if pend2.Version == nil || pend2.Version.Seq != 2 {
+				t.Fatalf("expected seq=2 after failed preflight, got %+v", pend2.Version)
+			}
+			finRec2 := postJSON(RouteByID+artID+"/versions/2/finalize", FinalizeRequest{App: true})
+			if finRec2.Code != http.StatusForbidden || errCode(t, finRec2) != CodeMissingScope {
+				t.Fatalf("finalize without app scopes: status=%d code=%q body=%s, want 403 %q", finRec2.Code, errCode(t, finRec2), finRec2.Body.String(), CodeMissingScope)
+			}
+			if !strings.Contains(finRec2.Body.String(), "project:artifact:app:publish") || !strings.Contains(finRec2.Body.String(), "project:artifact:app:respond") {
+				t.Fatalf("finalize error missing canonical scope names: %s", finRec2.Body.String())
+			}
+		})
+	}
+}

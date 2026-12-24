@@ -80,7 +80,7 @@ func publishToArtifact(ctx context.Context, svc hubclient.ArtifactService, out, 
 	if err != nil {
 		return err
 	}
-	req := &hubclient.CreateVersionRequest{Kind: kind, Note: opts.Note}
+	req := &hubclient.CreateVersionRequest{Kind: kind, Note: opts.Note, App: opts.App}
 	if info.Mode().IsRegular() {
 		if opts.Entry != "" {
 			return errors.New("--entry applies to a folder; a single file replaces the entry file")

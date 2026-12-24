@@ -773,6 +773,35 @@ func (s *Service) writeMissingScope(w http.ResponseWriter, r *http.Request) bool
 	return true
 }
 
+// writeMissingAppScopes answers 403 missing_scope when the host reports that
+// the caller's credential lacks interactive app publishing scopes
+// (project:artifact:app:publish and/or project:artifact:app:respond). It
+// reports whether it wrote the response.
+func (s *Service) writeMissingAppScopes(w http.ResponseWriter, r *http.Request) bool {
+	ctx := r.Context()
+	var scopes []string
+	for _, perm := range []string{PermissionAppPublish, PermissionAppRespond} {
+		for _, sc := range s.missingScopes(ctx, perm) {
+			if sc != "" && !slices.Contains(scopes, sc) {
+				scopes = append(scopes, sc)
+			}
+		}
+	}
+	if len(scopes) == 0 {
+		return false
+	}
+	noun := "scope"
+	if len(scopes) > 1 {
+		noun = "scopes"
+	}
+	writeJSON(w, http.StatusForbidden, errorResponse{Error: errorBody{
+		Code:    CodeMissingScope,
+		Message: "the credential does not carry the " + strings.Join(scopes, " and ") + " " + noun + " needed to publish interactive artifact apps",
+		Details: map[string]any{"scope": scopes[0], "scopes": scopes},
+	}})
+	return true
+}
+
 // putBlob stores the spooled body at its content address (see storeBlob).
 func (s *Service) putBlob(ctx context.Context, b backend, sp *spooled, mediaType string) error {
 	return storeBlob(ctx, b, sp.digest, mediaType, sp.size, func() (io.Reader, error) {
