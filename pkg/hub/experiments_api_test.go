@@ -31,14 +31,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	hubdelegate "github.com/GoogleCloudPlatform/scion/pkg/hub/delegate"
+	hubvoice "github.com/GoogleCloudPlatform/scion/pkg/hub/voice"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
 )
 
 // failingUpsertStore wraps a real store.Store and forces UpsertHubSetting to
@@ -1190,6 +1194,235 @@ func TestVoiceRecallConsolidation_ParentGatesAndMalformed(t *testing.T) {
 	t.Run("malformed experiments row keeps recall closed", func(t *testing.T) {
 		srv, _ := newTestServerWithMalformedSection(t, reg, "experiments", json.RawMessage(`{invalid`))
 		assertRecallClosed(t, srv, "malformed experiments row")
+	})
+}
+
+func TestVoiceReplyRendererConsolidation_ParentGatesAndConfigSafety(t *testing.T) {
+	reg := experiments.Default()
+
+	assertRendererClosed := func(t *testing.T, srv *Server, label string) {
+		t.Helper()
+		if (voiceDeps{s: srv}).ReplyRendererEnabled() {
+			t.Errorf("%s: expected voiceDeps.ReplyRendererEnabled() false", label)
+		}
+		if (voiceAdminDeps{s: srv}).ReplyRendererExperimentEnabled() {
+			t.Errorf("%s: expected voiceAdminDeps.ReplyRendererExperimentEnabled() false", label)
+		}
+	}
+
+	t.Run("clean install keeps reply renderer closed", func(t *testing.T) {
+		s := newBareTestStore(t)
+		srv := newTestServerFromStore(t, s, reg)
+		assertRendererClosed(t, srv, "clean install")
+	})
+
+	t.Run("parent off with stale retired true overrides keeps reply renderer closed", func(t *testing.T) {
+		s := newBareTestStore(t)
+		overrides := map[string]bool{
+			experiments.VoiceMode: false,
+		}
+		for _, name := range reg.Retired() {
+			overrides[name] = true
+		}
+		seed, err := json.Marshal(map[string]interface{}{"overrides": overrides})
+		if err != nil {
+			t.Fatalf("marshal seed: %v", err)
+		}
+		if _, err := s.UpsertHubSetting(context.Background(), "experiments", seed, "seed", 0, "managed"); err != nil {
+			t.Fatalf("UpsertHubSetting: %v", err)
+		}
+		srv := newTestServerFromStore(t, s, reg)
+		assertRendererClosed(t, srv, "parent off with stale retired true")
+	})
+
+	t.Run("malformed experiments row keeps reply renderer closed", func(t *testing.T) {
+		srv, _ := newTestServerWithMalformedSection(t, reg, "experiments", json.RawMessage(`{invalid`))
+		assertRendererClosed(t, srv, "malformed experiments row")
+	})
+
+	t.Run("parent on with missing provider model or reserved key never falls back to live voice key", func(t *testing.T) {
+		// Populate live Voice env vars to prove ReplyRenderer never borrows them.
+		t.Setenv("GEMINI_API_KEY", "live-voice-gemini-key-must-never-be-used")
+		t.Setenv("OPENAI_API_KEY", "live-voice-openai-key-must-never-be-used")
+		t.Setenv(hubvoice.EnvReplyRendererProvider, "")
+		t.Setenv(hubvoice.EnvReplyRendererGeminiModel, "")
+		t.Setenv(hubvoice.EnvReplyRendererGeminiEndpoint, "")
+		t.Setenv(hubvoice.EnvReplyRendererGeminiAPIKey, "")
+		t.Setenv(hubvoice.EnvReplyRendererOpenAIModel, "")
+		t.Setenv(hubvoice.EnvReplyRendererOpenAIEndpoint, "")
+		t.Setenv(hubvoice.EnvReplyRendererOpenAIAPIKey, "")
+
+		var hits atomic.Int64
+		textSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer textSrv.Close()
+		t.Setenv(hubvoice.EnvReplyRendererGeminiEndpoint, textSrv.URL)
+
+		cases := []struct {
+			name         string
+			voiceCfg     opsettings.VoiceSettings
+			storeRRKey   bool
+			storeLiveKey bool
+		}{
+			{
+				name: "missing_provider",
+				voiceCfg: opsettings.VoiceSettings{
+					Provider:                 opsettings.VoiceProviderGemini,
+					ReplyRendererGeminiModel: "gemini-2.5-flash-lite",
+				},
+				storeRRKey:   true,
+				storeLiveKey: true,
+			},
+			{
+				name: "missing_model",
+				voiceCfg: opsettings.VoiceSettings{
+					Provider:              opsettings.VoiceProviderGemini,
+					ReplyRendererProvider: opsettings.VoiceProviderGemini,
+				},
+				storeRRKey:   true,
+				storeLiveKey: true,
+			},
+			{
+				name: "missing_reserved_key_with_live_key_present",
+				voiceCfg: opsettings.VoiceSettings{
+					Provider:                 opsettings.VoiceProviderGemini,
+					ReplyRendererProvider:    opsettings.VoiceProviderGemini,
+					ReplyRendererGeminiModel: "gemini-2.5-flash-lite",
+				},
+				storeRRKey:   false,
+				storeLiveKey: true,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				s := newBareTestStore(t)
+				overrides := map[string]bool{experiments.VoiceMode: true}
+				for _, name := range reg.Retired() {
+					overrides[name] = false
+				}
+				expSeed, err := json.Marshal(map[string]interface{}{"overrides": overrides})
+				if err != nil {
+					t.Fatalf("marshal experiments: %v", err)
+				}
+				if _, err := s.UpsertHubSetting(context.Background(), "experiments", expSeed, "seed", 0, "managed"); err != nil {
+					t.Fatalf("UpsertHubSetting(experiments): %v", err)
+				}
+				voiceSeed, err := json.Marshal(tc.voiceCfg)
+				if err != nil {
+					t.Fatalf("marshal voice: %v", err)
+				}
+				if _, err := s.UpsertHubSetting(context.Background(), opsettings.VoiceSectionName, voiceSeed, "seed", 0, "managed"); err != nil {
+					t.Fatalf("UpsertHubSetting(voice): %v", err)
+				}
+				srv := newTestServerFromStore(t, s, reg)
+				if tc.storeLiveKey {
+					if err := setVoiceSystemSecret(context.Background(), srv, opsettings.VoiceProviderGemini, "live-voice-system-secret", "admin-1"); err != nil {
+						t.Fatalf("setVoiceSystemSecret: %v", err)
+					}
+				}
+				if tc.storeRRKey {
+					if err := setVoiceReplyRendererSystemSecret(context.Background(), srv, opsettings.VoiceProviderGemini, "dedicated-rr-secret", "admin-1"); err != nil {
+						t.Fatalf("setVoiceReplyRendererSystemSecret: %v", err)
+					}
+				}
+				if !(voiceDeps{s: srv}).ReplyRendererEnabled() {
+					t.Fatal("expected voiceDeps.ReplyRendererEnabled() true when hub.voice_mode is on")
+				}
+				if !(voiceAdminDeps{s: srv}).ReplyRendererExperimentEnabled() {
+					t.Fatal("expected voiceAdminDeps.ReplyRendererExperimentEnabled() true when hub.voice_mode is on")
+				}
+				cfg := resolveLiveHubReplyRendererConfig(srv)
+				cfg.AllowInsecureLoopbackForTest = true
+				r := hubvoice.BuildReplyRenderer(cfg)
+				res := r.Render(context.Background(), "u1", replyrender.Request{
+					Sender:         "coordinator",
+					Project:        "scion",
+					ParentQuestion: "Anything pending cleanup?",
+					ReplyBody: "No agents are waiting for cleanup. Historical agents from earlier runs: " +
+						"`garden-planner` (2026-12-20T14:00:00Z, id 37a7a707-8a8a-48f6-9328-1596f072ef78, /workspace/runs/2026-12-20/log.txt), " +
+						"`patio-scheduler` (commit a8b4c9d), and `border-helper` (id 9f8e7d6c-5b4a-3210-fedc-ba9876543210).",
+					Mode: replyrender.ModeLinkedSummary,
+				})
+				if res.Outcome != replyrender.OutcomeFallbackUnconfigured || res.IsSummary {
+					t.Fatalf("got outcome=%q isSummary=%v, want fallback_unconfigured/false", res.Outcome, res.IsSummary)
+				}
+				if hits.Load() != 0 {
+					t.Fatalf("unexpected HTTP calls = %d, want 0", hits.Load())
+				}
+			})
+		}
+	})
+
+	t.Run("parent on with explicit provider model and reserved key activates offline with no retired override", func(t *testing.T) {
+		t.Setenv(hubvoice.EnvReplyRendererProvider, "")
+		t.Setenv(hubvoice.EnvReplyRendererGeminiModel, "")
+		t.Setenv(hubvoice.EnvReplyRendererGeminiAPIKey, "")
+
+		var hits atomic.Int64
+		var gotAPIKey string
+		textSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			gotAPIKey = r.Header.Get("x-goog-api-key")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[{"text":"The coordinator says no agents are waiting for cleanup."}]}}],"usageMetadata":{"promptTokenCount":80,"candidatesTokenCount":12,"totalTokenCount":92}}`))
+		}))
+		defer textSrv.Close()
+		t.Setenv(hubvoice.EnvReplyRendererGeminiEndpoint, textSrv.URL)
+
+		s := newBareTestStore(t)
+		// Only hub.voice_mode is set; no retired child override.
+		expSeed, err := json.Marshal(map[string]interface{}{
+			"overrides": map[string]bool{experiments.VoiceMode: true},
+		})
+		if err != nil {
+			t.Fatalf("marshal experiments: %v", err)
+		}
+		if _, err := s.UpsertHubSetting(context.Background(), "experiments", expSeed, "seed", 0, "managed"); err != nil {
+			t.Fatalf("UpsertHubSetting(experiments): %v", err)
+		}
+		voiceSeed, err := json.Marshal(opsettings.VoiceSettings{
+			Provider:                 opsettings.VoiceProviderGemini,
+			ReplyRendererProvider:    opsettings.VoiceProviderGemini,
+			ReplyRendererGeminiModel: "gemini-2.5-flash-lite",
+		})
+		if err != nil {
+			t.Fatalf("marshal voice: %v", err)
+		}
+		if _, err := s.UpsertHubSetting(context.Background(), opsettings.VoiceSectionName, voiceSeed, "seed", 0, "managed"); err != nil {
+			t.Fatalf("UpsertHubSetting(voice): %v", err)
+		}
+		srv := newTestServerFromStore(t, s, reg)
+		if err := setVoiceReplyRendererSystemSecret(context.Background(), srv, opsettings.VoiceProviderGemini, "dedicated-offline-rr-key", "admin-1"); err != nil {
+			t.Fatalf("setVoiceReplyRendererSystemSecret: %v", err)
+		}
+
+		if !(voiceDeps{s: srv}).ReplyRendererEnabled() {
+			t.Fatal("expected voiceDeps.ReplyRendererEnabled() true when hub.voice_mode is on")
+		}
+		cfg := resolveLiveHubReplyRendererConfig(srv)
+		cfg.AllowInsecureLoopbackForTest = true
+		r := hubvoice.BuildReplyRenderer(cfg)
+		res := r.Render(context.Background(), "u1", replyrender.Request{
+			Sender:         "coordinator",
+			Project:        "scion",
+			ParentQuestion: "Anything pending cleanup?",
+			ReplyBody: "No agents are waiting for cleanup. Historical agents from earlier runs: " +
+				"`garden-planner` (2026-12-20T14:00:00Z, id 37a7a707-8a8a-48f6-9328-1596f072ef78, /workspace/runs/2026-12-20/log.txt), " +
+				"`patio-scheduler` (commit a8b4c9d), and `border-helper` (id 9f8e7d6c-5b4a-3210-fedc-ba9876543210).",
+			Mode: replyrender.ModeLinkedSummary,
+		})
+		if res.Outcome != replyrender.OutcomeSummarized || !res.IsSummary {
+			t.Fatalf("got outcome=%q isSummary=%v, want summarized/true", res.Outcome, res.IsSummary)
+		}
+		if hits.Load() != 1 {
+			t.Fatalf("HTTP hits = %d, want 1", hits.Load())
+		}
+		if gotAPIKey != "dedicated-offline-rr-key" {
+			t.Fatalf("sent API key = %q, want dedicated-offline-rr-key", gotAPIKey)
+		}
 	})
 }
 

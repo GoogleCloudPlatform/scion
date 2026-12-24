@@ -73,10 +73,10 @@ func (d voiceDeps) RecallEnabled() bool {
 }
 
 // ReplyRendererEnabled reports whether optional single-reply summary rendering
-// and reply_renderer_v1 may be offered: both voice mode and
-// hub.voice_reply_renderer must be on.
+// and reply_renderer_v1 may be offered: governed by hub.voice_mode
+// (ptone/scion#12668).
 func (d voiceDeps) ReplyRendererEnabled() bool {
-	return d.s.experimentEnabled(experiments.VoiceMode) && d.s.experimentEnabled(experiments.VoiceReplyRenderer)
+	return d.s.experimentEnabled(experiments.VoiceMode)
 }
 
 // ReadRecall forwards a read-only recall query to the delegate area after the
@@ -2079,7 +2079,7 @@ func (d voiceAdminDeps) ExperimentEnabled() bool {
 }
 
 func (d voiceAdminDeps) ReplyRendererExperimentEnabled() bool {
-	return d.s.experimentEnabled(experiments.VoiceMode) && d.s.experimentEnabled(experiments.VoiceReplyRenderer)
+	return d.s.experimentEnabled(experiments.VoiceMode)
 }
 
 func (d voiceAdminDeps) OnConfigChanged(wsCode int, errCode, errMsg string) {
