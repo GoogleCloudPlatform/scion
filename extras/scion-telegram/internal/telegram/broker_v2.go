@@ -108,6 +108,15 @@ type TelegramBrokerV2 struct {
 	// notifyFilter limits, per project, the notification statuses sent to
 	// Telegram (project_notify_statuses). Nil sends every status.
 	notifyFilter projectNotifyFilter
+	// mode ("main", "lead" or "") and leadTemplates are the /new bot mode
+	// from the plugin config keys mode and lead_templates.
+	mode          string
+	leadTemplates string
+	// leadTplCache holds per-project agent templates for the lead/main
+	// notification split (see notify_lead_filter.go).
+	leadTplMu    sync.Mutex
+	leadTplCache map[string]leadTplEntry
+	leadTplWarn  map[string]bool
 
 	// Webhook mode fields.
 	inboundMode   string // "poll" (default) or "webhook"
@@ -177,6 +186,11 @@ type configGen struct {
 	commands      *CommandHandler
 	callbacks     *CallbackHandler
 	registration  *RegistrationHandler
+
+	// groupMentionOnly and dmOwnAgentsOnly are the routing settings of this
+	// configuration (group_mention_only, dm_own_agents_only).
+	groupMentionOnly bool
+	dmOwnAgentsOnly  bool
 }
 
 // acquireGen registers a handler with the current configuration and returns
@@ -392,6 +406,16 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	}
 
 	botToken := config["bot_token"]
+	if f := config["bot_token_file"]; f != "" {
+		// A second bot instance keeps its token in a file. The file wins over
+		// bot_token (the Hub may fill that from the main bot's env secret)
+		// and an unreadable, empty or malformed file fails closed.
+		tok, err := readBotTokenFile(f, b.log)
+		if err != nil {
+			return nil, err
+		}
+		botToken = tok
+	}
 	if botToken == "" {
 		return nil, fmt.Errorf("bot_token is required")
 	}
@@ -434,6 +458,23 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	if unknown := notifyFilter.unknownStatuses(); len(unknown) > 0 {
 		b.log.Warn("Unrecognized status in "+configKeyProjectNotifyStatuses+": notifications with it are sent only if the Hub uses this exact status",
 			"statuses", strings.Join(unknown, ","))
+	}
+
+	botMode, leadTemplates, err := resolveBotMode(config)
+	if err != nil {
+		return nil, err
+	}
+	groupMentionOnly, err := configBool(config, configKeyGroupMentionOnly, envGroupMentionOnly)
+	if err != nil {
+		return nil, err
+	}
+	dmOwnAgentsOnly, err := configBool(config, configKeyDMOwnAgentsOnly, envDMOwnAgentsOnly)
+	if err != nil {
+		return nil, err
+	}
+	if botMode != "" && strings.TrimSpace(leadTemplates) == "" {
+		b.log.Warn("mode is set but lead_templates is empty: the lead bot starts no agents, the main bot refuses none",
+			"mode", botMode)
 	}
 
 	webhookURL := config["webhook_url"]
@@ -562,19 +603,24 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 	}
 	b.lastRetired = retired.done
 	b.gen = &configGen{
-		api:           api,
-		botID:         bot.ID,
-		store:         store,
-		agentCacheTTL: agentCacheTTL,
+		api:              api,
+		botID:            bot.ID,
+		store:            store,
+		agentCacheTTL:    agentCacheTTL,
+		groupMentionOnly: groupMentionOnly,
+		dmOwnAgentsOnly:  dmOwnAgentsOnly,
 	}
 
 	b.clearDMTargets("")
+	b.clearLeadTemplates()
 
 	b.api = api
 	b.store = store
 	b.botInfo = bot
 	b.agentCacheTTL = agentCacheTTL
 	b.notifyFilter = notifyFilter
+	b.mode = botMode
+	b.leadTemplates = leadTemplates
 	b.inboundMode = inboundMode
 	b.webhookURL = webhookURL
 	b.webhookSecret = webhookSecret
@@ -681,6 +727,7 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 		return gen.active.Done
 	}
 	b.gen.commands.templateBrokers = config["template_brokers"]
+	b.gen.commands.mode, b.gen.commands.leadTemplates = b.mode, b.leadTemplates
 	b.gen.callbacks = NewCallbackHandler(b.store, b.api, b.hubClient, b.log)
 	b.gen.registration = NewRegistrationHandler(b.store, b.api, b.hubURL, b.registerBaseURL, b.hmacKey, b.brokerID, b.httpClient, b.log)
 	b.gen.registration.onLinkChange = func(telegramUserID string) {
@@ -845,7 +892,7 @@ func (b *TelegramBrokerV2) registerBotCommands(ctx context.Context) {
 		{Command: "unregister", Description: "Remove your Telegram account link"},
 		{Command: "restart", Description: "Restart an agent: /restart <project> <agent>"},
 		{Command: "projects", Description: "List the projects you can use"},
-		{Command: "new", Description: "Create an agent: /new <project> <name> [template=<t>] <task>"},
+		{Command: "new", Description: newCommandDescription(b.mode, false)},
 		{Command: "status", Description: "Show linked groups and registration status"},
 		{Command: "notifications", Description: "Manage agent notification subscriptions"},
 		{Command: "help", Description: "Show available commands"},
@@ -854,7 +901,7 @@ func (b *TelegramBrokerV2) registerBotCommands(ctx context.Context) {
 		{Command: "setup", Description: "Link this group to a scion project"},
 		{Command: "agents", Description: "List agents in the linked project"},
 		{Command: "restart", Description: "Restart an agent: /restart <agent>"},
-		{Command: "new", Description: "Create an agent: /new <name> [template=<t>] <task>"},
+		{Command: "new", Description: newCommandDescription(b.mode, true)},
 		{Command: "default", Description: "Set the default agent"},
 		{Command: "settings", Description: "Configure group settings (observer mode, notifications)"},
 		{Command: "unlink", Description: "Unlink this group from its project"},
@@ -1044,6 +1091,7 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 	hubClient := b.hubClient
 	sq := b.sendQueue
 	notifyFilter := b.notifyFilter
+	mode, leadTemplates := b.mode, b.leadTemplates
 	g, release := b.acquireGenLocked()
 	if g != nil {
 		api = g.api
@@ -1079,6 +1127,12 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 	// Notification statuses the project does not send to Telegram
 	// (project_notify_statuses) stay in the Hub's web inbox only.
 	if b.notifySuppressed(ctx, store, notifyFilter, msg, projectID, agentSlug) {
+		return nil
+	}
+
+	// Lead and main bots share a project: a lead agent's notifications go
+	// to the lead bot only.
+	if b.notifyOtherBot(ctx, store, hubClient, mode, leadTemplates, msg, projectID, agentSlug) {
 		return nil
 	}
 
@@ -2494,7 +2548,13 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 	senderLookup := b.lookupSender(ctx, g.store, tgMsg.From)
 	if senderLookup.err != nil {
 		b.log.Debug("Message from unresolved sender not routed", "chat_id", chatID, "reason", senderLookup.err)
-		b.replyUnresolvedSender(ctx, api, tgMsg, botUsername, effectiveDefault, senderLookup.err)
+		unresolvedDefault := effectiveDefault
+		if g.groupMentionOnly {
+			// Unaddressed text reaches no agent in mention-only mode, so it
+			// gets no reply either.
+			unresolvedDefault = ""
+		}
+		b.replyUnresolvedSender(ctx, api, tgMsg, botUsername, unresolvedDefault, senderLookup.err)
 		return
 	}
 
@@ -2564,7 +2624,9 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 	// Telegram user — that's a user-to-user message. Mentions embedded
 	// later (offset>0) do not block default routing; resolveUserMentions
 	// injects the resolved scion identity for those.
-	if len(targets) == 0 && effectiveDefault != "" {
+	// Skipped in mention-only mode (groupMentionOnly): unaddressed text is
+	// then ignored without a reply.
+	if len(targets) == 0 && effectiveDefault != "" && !g.groupMentionOnly {
 		hasAttachment := tgMsg.Photo != nil || tgMsg.Document != nil || tgMsg.Audio != nil || tgMsg.Video != nil
 		text := strings.TrimSpace(tgMsg.Text)
 		textRoutes := text != "" && !strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "@") && !hasNonBotUserMention(tgMsg, botUsername, agents)
@@ -2730,7 +2792,7 @@ func (b *TelegramBrokerV2) handleGroupMessage(g *configGen, tgMsg *TGMessage) {
 		}
 
 		// If body-mention filter emptied targets, restore default agent so instruction is delivered.
-		if len(targets) == 0 && len(classified.StartMentions) == 0 && effectiveDefault != "" {
+		if len(targets) == 0 && len(classified.StartMentions) == 0 && effectiveDefault != "" && !g.groupMentionOnly {
 			hasAttachment := tgMsg.Photo != nil || tgMsg.Document != nil || tgMsg.Audio != nil || tgMsg.Video != nil
 			text := strings.TrimSpace(tgMsg.Text)
 			textRoutes := text != "" && !strings.HasPrefix(text, "/") && !hasNonBotUserMention(tgMsg, botUsername, agents)
