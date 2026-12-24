@@ -57,15 +57,17 @@ const CanonicalInboxUnavailableText = "I can’t access your Scion Inbox here."
 const CanonicalInboxAmbiguousText = "Your Scion Inbox or unplayed Voice replies?"
 
 var (
-	// Explicit consolidated Scion Inbox asks (outside quoted spans).
+	// Explicit consolidated Scion Inbox asks where the Inbox is the request
+	// object (outside quoted spans). Bare topic mentions like "about the inbox
+	// redesign" or "what Holly said about my inbox" intentionally do not match.
 	unambiguousInboxRe = regexp.MustCompile(
-		`\b(?:` +
-			`(?:my |the )?(?:scion )?inbox` +
-			`|what needs my attention` +
-			`|anything need(?:ing|s) my attention` +
-			`|what(?:'s| is) in (?:my |the )?(?:scion )?inbox` +
-			`|check (?:my |the )?(?:scion )?inbox` +
-			`)\b`,
+		`^(?:` +
+			`(?:please )?(?:check|show(?: me)?|read(?: me)?|summarize|open|review|get) (?:my |the )?(?:scion )?inbox` +
+			`|(?:what(?:'s| is)|anything|is anything|do i have anything) (?:in |waiting in )?(?:my |the )?(?:scion )?inbox` +
+			`|(?:my |the )?scion inbox(?: summary| status)?` +
+			`|(?:what needs|anything need(?:ing|s)|does anything need) my attention` +
+			`|(?:please )?(?:check|show(?: me)?|tell me) what needs my attention` +
+			`)$`,
 	)
 
 	// Explicit unplayed Voice replies / specific agent reply asks (outside quoted spans).
@@ -104,10 +106,14 @@ func ClassifySourceMismatch(transcript string, reqs []recall.FactRequest, snap S
 
 	hasReplies := false
 	hasInbox := false
+	repliesNamesHintInUtterance := false
 	for _, fr := range reqs {
 		switch fr.Kind {
 		case recall.KindReplies:
 			hasReplies = true
+			if hintInUtterance(unquoted, fr.TargetHint) || hintInUtterance(unquoted, fr.ProjectHint) {
+				repliesNamesHintInUtterance = true
+			}
 		case recall.KindInbox:
 			hasInbox = true
 		}
@@ -124,8 +130,9 @@ func ClassifySourceMismatch(transcript string, reqs []recall.FactRequest, snap S
 	}
 
 	// Forward mismatch: trusted transcript unambiguously asks for consolidated
-	// Scion Inbox while model proposed KindReplies (without KindInbox).
-	if asksInbox && !asksVoiceReplies && hasReplies && !hasInbox {
+	// Scion Inbox as the request object while model proposed KindReplies
+	// (without KindInbox) and without a transcript-confirmed agent/project hint.
+	if asksInbox && !asksVoiceReplies && !repliesNamesHintInUtterance && hasReplies && !hasInbox {
 		if snap.InboxReadAvailable() {
 			return SourceMismatchRewriteInbox, ""
 		}
@@ -142,4 +149,13 @@ func ClassifySourceMismatch(transcript string, reqs []recall.FactRequest, snap S
 	}
 
 	return SourceMismatchNone, ""
+}
+
+func hintInUtterance(normUtterance, hint string) bool {
+	h := normalizeUtterance(hint)
+	if h == "" {
+		return false
+	}
+	return strings.Contains(" "+normUtterance+" ", " "+h+" ") ||
+		strings.Contains(normUtterance, h+"'s")
 }

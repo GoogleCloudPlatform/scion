@@ -225,13 +225,39 @@ func TestClassifySourceMismatch(t *testing.T) {
 	repliesReq := []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "holly"}}
 	inboxReq := []recall.FactRequest{{Kind: recall.KindInbox}}
 
-	// Forward: unambiguous Inbox ask + replies call -> rewrite when Inbox available.
+	// Forward: unambiguous Inbox ask + stray replies call (hint not in transcript) -> rewrite when Inbox available.
 	if act, _ := ClassifySourceMismatch("What needs my attention?", repliesReq, bothSnap); act != SourceMismatchRewriteInbox {
 		t.Fatalf("got %q, want rewrite_inbox", act)
+	}
+	if act, _ := ClassifySourceMismatch("What's in my inbox?", repliesReq, bothSnap); act != SourceMismatchRewriteInbox {
+		t.Fatalf("bare inbox ask with stray target_hint got %q, want rewrite_inbox", act)
 	}
 	// Forward: unambiguous Inbox ask + replies call -> unavailable_here when Inbox off.
 	if act, text := ClassifySourceMismatch("What's in my inbox?", repliesReq, noInboxSnap); act != SourceMismatchInboxUnavailable || text != CanonicalInboxUnavailableText {
 		t.Fatalf("got (%q, %q), want (%q, %q)", act, text, SourceMismatchInboxUnavailable, CanonicalInboxUnavailableText)
+	}
+	// Negative controls: named-agent replies queries mentioning "inbox" as a topic must NOT rewrite to inbox.
+	topicCases := []struct {
+		utterance string
+		reqs      []recall.FactRequest
+	}{
+		{
+			utterance: "Catch me up on Holly's last three messages about the inbox redesign",
+			reqs:      []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "holly", Limit: 3}},
+		},
+		{
+			utterance: "Did Holly reply about the scion inbox bug?",
+			reqs:      []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "holly"}},
+		},
+		{
+			utterance: "Tell me what the reporter said about my inbox",
+			reqs:      []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "reporter"}},
+		},
+	}
+	for _, tc := range topicCases {
+		if act, _ := ClassifySourceMismatch(tc.utterance, tc.reqs, bothSnap); act != SourceMismatchNone {
+			t.Fatalf("topic-mention utterance %q must not rewrite to inbox, got %q", tc.utterance, act)
+		}
 	}
 	// Reverse: model proposes inbox while trusted transcript names unplayed Voice replies.
 	if act, _ := ClassifySourceMismatch("Which voice replies haven't played?", inboxReq, bothSnap); act != SourceMismatchRejectInboxForReplies {

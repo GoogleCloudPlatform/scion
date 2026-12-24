@@ -117,4 +117,62 @@ describe('help_catalog_v1 & 6-way outcome wire protocol', () => {
       expect(decoded.type).toBe('caption.update');
     }
   });
+
+  it('documents and verifies new-browser to old 8-token Hub handshake compatibility', () => {
+    const OLD_HUB_MAX_HELLO_CAPABILITIES = 8;
+    const validateOldEightTokenHub = (caps: string[]): { ok: boolean; error?: string } => {
+      if (caps.length > OLD_HUB_MAX_HELLO_CAPABILITIES) {
+        return {
+          ok: false,
+          error: `capabilities exceeds max count ${OLD_HUB_MAX_HELLO_CAPABILITIES}`,
+        };
+      }
+      return { ok: true };
+    };
+
+    // 1. An 8-token browser hello fits within an old 8-token Hub's cap,
+    //    produces zero protocol closure, preserves all existing grants, and
+    //    decodes session.ready without help so /voice renders the unsupported-Hub note.
+    const eightTokenHelloCaps = [
+      'continuity',
+      'draft',
+      'direct_answers',
+      'offer_status_v1',
+      'play_retry_v1',
+      'diag_v1',
+      'catchup_recap_v1',
+      'recall_focus_v1',
+    ];
+    expect(validateOldEightTokenHub(eightTokenHelloCaps)).toEqual({ ok: true });
+    const oldHubReady = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_old_hub',
+        epoch: 1,
+        audio: baseAudio,
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+        draft: true,
+        capabilities: eightTokenHelloCaps,
+      })
+    ) as SessionReadyMessage;
+    expect(oldHubReady.help).toBeUndefined();
+    expect(oldHubReady.capabilities).toEqual(eightTokenHelloCaps);
+    expect(oldHubReady.capabilities?.includes('help_catalog_v1')).toBe(false);
+
+    // 2. Current browsers on main (MAX_HELLO_CAPABILITIES = 24) advertise 10–12
+    //    tokens including help_catalog_v1; an unupgraded 8-token Hub returns a
+    //    validation error rather than crashing, while any 24-token Hub without
+    //    help_catalog_v1 accepts the handshake and omits help cleanly.
+    const currentBrowserHelloCaps = [
+      ...eightTokenHelloCaps,
+      'reply_renderer_v1',
+      'help_catalog_v1',
+    ];
+    expect(currentBrowserHelloCaps.length).toBeLessThanOrEqual(MAX_HELLO_CAPABILITIES);
+    expect(validateOldEightTokenHub(currentBrowserHelloCaps).ok).toBe(false);
+  });
 });

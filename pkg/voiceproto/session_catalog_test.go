@@ -484,3 +484,52 @@ func TestCatalog_OldBrowserToNewHubOmitsHelpField(t *testing.T) {
 		}
 	}
 }
+
+func TestCatalog_NewBrowserToOldEightTokenHubCompatibility(t *testing.T) {
+	const oldHubMaxHelloCaps = 8
+	eightTokenCaps := []string{
+		CapabilityContinuity,
+		CapabilityDraft,
+		CapabilityDirectAnswers,
+		CapabilityOfferStatusV1,
+		CapabilityPlayRetryV1,
+		CapabilityDiagnosticsV1,
+		CapabilityCatchupRecapV1,
+		CapabilityRecallFocusV1,
+	}
+	if len(eightTokenCaps) != oldHubMaxHelloCaps {
+		t.Fatalf("expected exactly %d tokens, got %d", oldHubMaxHelloCaps, len(eightTokenCaps))
+	}
+
+	hello := SessionHelloMessage{
+		V:            ProtocolVersion,
+		Type:         TypeSessionHello,
+		ClientKind:   ClientKindWeb,
+		Audio:        DefaultAudioFormat(),
+		Capabilities: eightTokenCaps,
+	}
+	if err := hello.Validate(); err != nil {
+		t.Fatalf("8-token hello failed validation: %v", err)
+	}
+
+	// Simulate an older Hub without help_catalog_v1 support: accepts an 8-token
+	// hello cleanly with zero closure, preserves existing grants, and omits help.
+	prov := &catalogStubProvider{}
+	disp := NewSimDispatcher(nil)
+	sess := NewSession(prov, disp, SessionConfig{
+		SessionID:     "vs_old_8tok_hub",
+		RecallAllowed: true,
+	})
+	ready := helloForCatalogTest(sess, eightTokenCaps, true)
+	if ready.Help != nil {
+		t.Fatalf("older Hub without help_catalog_v1 must omit session.ready.help, got %+v", ready.Help)
+	}
+	if ready.HasCapability(CapabilityHelpCatalogV1) {
+		t.Fatalf("older Hub must not grant help_catalog_v1: %v", ready.Capabilities)
+	}
+	for _, want := range []string{CapabilityContinuity, CapabilityDraft, CapabilityDirectAnswers} {
+		if !ready.HasCapability(want) {
+			t.Fatalf("existing grant %q dropped on older Hub: %v", want, ready.Capabilities)
+		}
+	}
+}
