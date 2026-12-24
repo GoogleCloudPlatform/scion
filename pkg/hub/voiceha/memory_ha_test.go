@@ -466,7 +466,6 @@ func enableVoiceMemoryExperiments(t *testing.T, hubA, hubB *HubProc) {
 		"expected_revision": expState["revision"],
 		"overrides": map[string]any{
 			"hub.voice_mode":   true,
-			"hub.voice_recall": true,
 			"hub.voice_memory": true,
 		},
 	})
@@ -484,25 +483,22 @@ func enableVoiceMemoryExperiments(t *testing.T, hubA, hubB *HubProc) {
 					} `json:"experiments"`
 				}
 				if json.Unmarshal(body, &state) == nil {
-					var vm, vr, mem bool
+					var vm, mem bool
 					for _, e := range state.Experiments {
 						if e.Name == "hub.voice_mode" && e.Enabled {
 							vm = true
-						}
-						if e.Name == "hub.voice_recall" && e.Enabled {
-							vr = true
 						}
 						if e.Name == "hub.voice_memory" && e.Enabled {
 							mem = true
 						}
 					}
-					if vm && vr && mem {
+					if vm && mem {
 						break
 					}
 				}
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("%s did not observe hub.voice_mode + hub.voice_recall + hub.voice_memory enabled within 30s", h.Name)
+				t.Fatalf("%s did not observe hub.voice_mode + hub.voice_memory enabled within 30s", h.Name)
 			}
 			time.Sleep(150 * time.Millisecond)
 		}
