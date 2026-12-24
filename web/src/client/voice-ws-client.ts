@@ -518,6 +518,7 @@ export class VoiceWSClient {
   private draft = false;
   private recall = false;
   private directAnswers = false;
+  private helpCatalogV1 = false;
   private supportRef: string | null = null;
   private lastCloseReason: string | undefined;
   private clientInitiatedClose = false;
@@ -595,6 +596,11 @@ export class VoiceWSClient {
   /** True only when the Hub granted the direct_answers capability for the current session. */
   get directAnswersGranted(): boolean {
     return this.directAnswers;
+  }
+
+  /** True only when the Hub granted the help_catalog_v1 capability for the current session. */
+  get helpCatalogGranted(): boolean {
+    return this.helpCatalogV1;
   }
 
   /** Opaque support reference received from the Hub (vref-...), or null if unavailable. */
@@ -1207,6 +1213,7 @@ export class VoiceWSClient {
       this.draft = msg.draft === true || grantedCaps.includes('draft');
       this.recall = msg.recall === true || grantedCaps.includes('recall');
       this.directAnswers = grantedCaps.includes('direct_answers');
+      this.helpCatalogV1 = grantedCaps.includes('help_catalog_v1');
       this.supportRef =
         typeof msg.support_ref === 'string' && msg.support_ref.length > 0 ? msg.support_ref : null;
       this.grantedCapabilities = Array.isArray(msg.capabilities) ? [...msg.capabilities] : [];
