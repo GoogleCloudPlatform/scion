@@ -772,6 +772,11 @@ export class VoiceWSClient {
       if (
         info.errorCode === 'session_not_found' ||
         info.errorCode === 'voice_config_changed' ||
+        // Standing closes (expired/revoked/forbidden/experiment off) evict the
+        // server session, so a retained id would only yield 1008 resume_missing.
+        event.code === 4401 ||
+        event.code === 4403 ||
+        event.code === 4404 ||
         event.code === 1001
       ) {
         this.sessionId = null;
