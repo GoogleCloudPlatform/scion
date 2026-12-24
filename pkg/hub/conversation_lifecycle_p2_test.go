@@ -1062,7 +1062,7 @@ func TestConversationLifecycle_AgentArchiveUnarchive_AuthzMatrix(t *testing.T) {
 		// Broker-OBO credential -> 403.
 		userIdent := NewAuthenticatedUser(alice.ID, alice.Email, alice.DisplayName, alice.Role, "session")
 		oboCtx := contextWithCredentialContext(contextWithIdentity(ctx, userIdent), CredentialContext{
-			Kind: CredentialKindBrokerOBO,
+			Kind: CredentialKindBroker,
 			ID:   "broker-obo-1",
 		})
 		oboReq := httptest.NewRequest(http.MethodPost, path, nil).WithContext(oboCtx)
