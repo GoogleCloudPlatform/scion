@@ -310,7 +310,7 @@ export const CARD_PLAY_PREPARING_COPY = 'Preparing audio…';
 export const CARD_PLAY_FAILED_COPY = 'Audio still unavailable. You can read the reply here.';
 export const CARD_PLAY_DISCONNECTED_COPY = 'Voice disconnected. Reconnect to play this reply.';
 export const CARD_PLAY_CAPTURE_ACTIVE_COPY = 'Finish speaking, then try again.';
-export const CARD_PLAY_AWAY_COPY = 'Return to Voice Mode, then try again.';
+export const CARD_PLAY_AWAY_COPY = 'Return to Live, then try again.';
 export const CARD_PLAY_UNAVAILABLE_COPY = 'This reply is no longer available to play.';
 export const CARD_PLAY_FORBIDDEN_COPY =
   'Audio unavailable for this reply. You can read the reply here.';

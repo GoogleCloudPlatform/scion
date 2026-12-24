@@ -1028,17 +1028,17 @@ export class ScionHeader extends LitElement {
           : ''}
         ${voiceEnabled
           ? html`
-              <sl-tooltip content="Voice">
+              <sl-tooltip content="Live Assistant">
                 <button
                   class=${isVoice ? 'active' : ''}
                   data-mode="voice"
                   @click=${(): void => {
                     void this.handleModeSwitch('voice');
                   }}
-                  aria-label="Voice"
+                  aria-label="Live Assistant"
                 >
                   <sl-icon name="voice-head"></sl-icon>
-                  <span class="mode-label">Voice</span>
+                  <span class="mode-label">Live</span>
                 </button>
               </sl-tooltip>
             `
@@ -1218,7 +1218,7 @@ export class ScionHeader extends LitElement {
             ? html`
                 <sl-menu-item type="checkbox" value="voice" ?checked=${isVoice}>
                   <sl-icon slot="prefix" name="voice-head"></sl-icon>
-                  Voice
+                  Live
                 </sl-menu-item>
               `
             : ''}
@@ -1271,7 +1271,7 @@ export class ScionHeader extends LitElement {
   /** Icon and label for the currently active mode. */
   private getCurrentMode(): { icon: string; label: string } {
     if (this.isChatView()) return { icon: 'chat-dots', label: 'Chat' };
-    if (this.isVoiceView()) return { icon: 'voice-head', label: 'Voice' };
+    if (this.isVoiceView()) return { icon: 'voice-head', label: 'Live' };
     if (this.isTerminalView()) return { icon: 'terminal', label: 'Terminals' };
     return { icon: 'grid-1x2', label: 'Console' };
   }
