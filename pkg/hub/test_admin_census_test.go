@@ -389,7 +389,7 @@ var testAdminRoleAdminCensus = map[string]string{
 	"federation_auth.go:extractUserClaims":                                "federation: a federated identity is never admin (coerced to viewer); federation is off while the tier is on",
 	"handlers_test_admin_identities.go:canIssueTestAdmin":                 "issuer check: the issuer's stored role, read from its row",
 	"handlers_test_admin_identities.go:recheckTestAdminDelegationGrantor": "issuer check: a workload delegation grantor's stored role, read from its row through the issuance transaction (X4); its kind must be human first",
-	"handlers_auth.go:determineUserRole":                                  "sign-in: test identities never sign in",
+	"handlers_auth.go:determineUserRoleForEmails":                         "sign-in: test identities never sign in",
 	"handlers_auth.go:getUserRole":                                        "sign-in: test identities never sign in",
 	"handlers_auth.go:handleAuthRefresh":                                  "sign-in: test identities get no refresh token",
 	"handlers_auth.go:provisionUser":                                      "sign-in: test identities never sign in",
