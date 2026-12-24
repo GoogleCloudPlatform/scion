@@ -62,6 +62,17 @@ import { voiceModeEnabled } from '../../utils/feature-flags.js';
  */
 export type VoiceDotState = 'disconnected' | 'connected' | 'waiting' | 'capturing';
 
+/**
+ * Labels for the four toolbar dot meanings, in key order. The Voice page key
+ * renders this list and marks the entry `getVoiceToolbarPresentation` reports.
+ */
+export const VOICE_DOT_LEGEND: ReadonlyArray<{ readonly state: VoiceDotState; label: string }> = [
+  { state: 'disconnected', label: 'Disconnected' },
+  { state: 'connected', label: 'Connected' },
+  { state: 'waiting', label: 'Listening' },
+  { state: 'capturing', label: 'Sending audio' },
+];
+
 /** Exact tooltip and accessible description for a confirmed unconfigured provider. */
 export const VOICE_NO_PROVIDER_TEXT = 'No voice provider is configured.';
 

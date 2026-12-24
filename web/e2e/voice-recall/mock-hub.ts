@@ -161,6 +161,15 @@ export async function openVoice(page: Page, hub: MockHub): Promise<void> {
  * route-aware WebSocket, which is why it runs here and not in an init script.
  */
 export async function connectVoice(page: Page, hub: MockHub): Promise<void> {
+  await patchSubprotocol(page, hub);
+  // The Vite dev server serves the same module instance the page imports.
+  await page.evaluate(
+    "import('/src/client/voice-controller.ts').then((m) => m.getVoiceController().connect())"
+  );
+}
+
+/** Makes routed sockets report the simulated Hub's selected subprotocol (no connect). */
+export async function patchSubprotocol(page: Page, hub: MockHub): Promise<void> {
   await page.evaluate((negotiated) => {
     const w = window as unknown as { __recallProtocolPatched?: boolean };
     if (w.__recallProtocolPatched) return;
@@ -180,10 +189,6 @@ export async function connectVoice(page: Page, hub: MockHub): Promise<void> {
       },
     });
   }, hub.subprotocol);
-  // The Vite dev server serves the same module instance the page imports.
-  await page.evaluate(
-    "import('/src/client/voice-controller.ts').then((m) => m.getVoiceController().connect())"
-  );
 }
 
 export const answerSource = (

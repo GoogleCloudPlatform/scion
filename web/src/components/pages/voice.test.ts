@@ -20,7 +20,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defaultAudioFormat, type AudioFormat } from '../../client/voice-protocol.js';
 import type { VoiceAudioCaptureSession, VoiceAudioEngine } from '../../client/voice-audio.js';
 import { VoiceController } from '../../client/voice-controller.js';
-import { resetVoiceEventsStateForTests, setVoicePreferences } from '../../client/voice-events.js';
+import {
+  getVoicePreferences,
+  resetVoiceEventsStateForTests,
+  setVoicePreferences,
+} from '../../client/voice-events.js';
 import { UNTRUSTED_VIEW_SANDBOX } from '../shared/untrusted-view-frame.js';
 import { PREVIEW_SANDBOX } from '../../client/artifact-preview.js';
 import './voice.js';
@@ -1863,5 +1867,211 @@ describe('<scion-page-voice>', () => {
     expect(card.shadowRoot!.querySelector('[data-draft-heading]')?.textContent).toContain(
       'Sent to Build · Atlas'
     );
+  });
+
+  describe('page controls', () => {
+    const patchCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    let patchResponder: () => Promise<Response> = () =>
+      Promise.resolve(new Response('{}', { status: 200 }));
+
+    async function mountControls() {
+      const result = await mountPage();
+      const base = vi.mocked(fetch).getMockImplementation()!;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          if (init?.method === 'PATCH') {
+            const url =
+              typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+            patchCalls.push({
+              url,
+              body: JSON.parse(init.body as string) as Record<string, unknown>,
+            });
+            return patchResponder();
+          }
+          return base(input, init);
+        })
+      );
+      result.el.pageData = { user: { id: 'user-1' } } as unknown as ScionPageVoice['pageData'];
+      await result.el.updateComplete;
+      return result;
+    }
+
+    afterEach(() => {
+      patchCalls.length = 0;
+      patchResponder = () => Promise.resolve(new Response('{}', { status: 200 }));
+    });
+
+    const action = (el: ScionPageVoice) =>
+      el.shadowRoot!.querySelector<HTMLButtonElement>('[data-voice-connection-action]')!;
+    const current = (el: ScionPageVoice) =>
+      Array.from(el.shadowRoot!.querySelectorAll('[data-voice-key] [data-current="true"]')).map(
+        (n) => n.getAttribute('data-dot-state')
+      );
+
+    it('shows the four-entry key with exactly one current marker', async () => {
+      const { el } = await mountControls();
+      const items = el.shadowRoot!.querySelectorAll('[data-voice-key] li');
+      expect(Array.from(items).map((i) => i.querySelector('.key-label')!.textContent)).toEqual([
+        'Disconnected',
+        'Connected',
+        'Listening',
+        'Sending audio',
+      ]);
+      expect(current(el)).toEqual(['disconnected']);
+      expect(el.shadowRoot!.querySelector('[data-current="true"] .sr-only')?.textContent).toContain(
+        'current'
+      );
+      expect(el.shadowRoot!.querySelector('[data-copy-diagnostics]')).not.toBeNull();
+    });
+
+    it('connects and disconnects with the microphone off and no permission request', async () => {
+      const { el, controller, audio, sockets } = await mountControls();
+      expect(action(el).textContent?.trim()).toBe('Connect');
+      action(el).click();
+      await vi.waitFor(() => expect(controller.getState().connectionState).toBe('connected'));
+      await el.updateComplete;
+      expect(action(el).textContent?.trim()).toBe('Disconnect');
+      expect(current(el)).toEqual(['connected']);
+
+      action(el).click();
+      await el.updateComplete;
+      expect(controller.getState().connectionState).toBe('disconnected');
+      expect(action(el).textContent?.trim()).toBe('Connect');
+      expect(current(el)).toEqual(['disconnected']);
+      expect(sockets).toHaveLength(1);
+      expect(audio.streams).toHaveLength(0);
+      expect(
+        sockets[0].sent.every((m) => typeof m !== 'string' || !m.includes('input.start'))
+      ).toBe(true);
+      expect(el.shadowRoot!.querySelector('.error-banner')).toBeNull();
+    });
+
+    it('treats Disconnect during a pending connect as silent', async () => {
+      const { controller } = await mountControls();
+      const pending = new VoiceController({
+        audioEngine: new StubAudioEngine(),
+        wsOptions: {
+          url: 'ws://localhost:8080/api/v1/voice/ws',
+          wsFactory: () => new StubSocket() as unknown as WebSocket,
+        },
+      });
+      controllers.push(pending);
+      const attempt = pending.connect();
+      expect(pending.getState().connectionState).toBe('connecting');
+      pending.disconnect();
+      await attempt;
+      expect(pending.getState().connectionState).toBe('disconnected');
+      expect(pending.getState().error).toBeNull();
+      expect(controller.getState().error).toBeNull();
+    });
+
+    it('saves only the activation mode and updates both surfaces', async () => {
+      const { el } = await mountControls();
+      const select = el.shadowRoot!.querySelector<HTMLSelectElement>('[data-voice-mode-select]')!;
+      select.value = 'toggle_talk';
+      select.dispatchEvent(new Event('change'));
+      await vi.waitFor(() => expect(getVoicePreferences().mode).toBe('toggle_talk'));
+      expect(patchCalls).toHaveLength(1);
+      expect(patchCalls[0].url).toContain('/api/v1/users/user-1');
+      expect(patchCalls[0].body).toEqual({ preferences: { voiceMode: 'toggle_talk' } });
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('[data-mode-announcer]')?.textContent).toContain(
+        'Press-to-toggle'
+      );
+    });
+
+    it('reverts the selector and reports a failed save', async () => {
+      patchResponder = () =>
+        Promise.resolve(
+          new Response(JSON.stringify({ error: { message: 'nope' } }), { status: 500 })
+        );
+      const { el } = await mountControls();
+      const select = el.shadowRoot!.querySelector<HTMLSelectElement>('[data-voice-mode-select]')!;
+      select.value = 'hotword';
+      select.dispatchEvent(new Event('change'));
+      await vi.waitFor(() =>
+        expect(el.shadowRoot!.querySelector('[data-mode-error]')).not.toBeNull()
+      );
+      await el.updateComplete;
+      expect(getVoicePreferences().mode).toBe('push_to_talk');
+      expect(
+        el.shadowRoot!.querySelector<HTMLSelectElement>('[data-voice-mode-select]')!.value
+      ).toBe('push_to_talk');
+    });
+
+    it('serializes rapid changes so the last choice wins', async () => {
+      const releases: Array<() => void> = [];
+      patchResponder = () =>
+        new Promise<Response>((r) => releases.push(() => r(new Response('{}', { status: 200 }))));
+      const { el } = await mountControls();
+      const select = el.shadowRoot!.querySelector<HTMLSelectElement>('[data-voice-mode-select]')!;
+      for (const v of ['toggle_talk', 'hotword', 'toggle_talk', 'push_to_talk']) {
+        select.value = v;
+        select.dispatchEvent(new Event('change'));
+      }
+      await vi.waitFor(() => expect(patchCalls).toHaveLength(1));
+      expect(patchCalls[0].body).toEqual({ preferences: { voiceMode: 'toggle_talk' } });
+      releases.shift()!();
+      await vi.waitFor(() => expect(patchCalls).toHaveLength(2));
+      expect(patchCalls[1].body).toEqual({ preferences: { voiceMode: 'push_to_talk' } });
+      releases.shift()!();
+      await vi.waitFor(() => expect(getVoicePreferences().mode).toBe('push_to_talk'));
+    });
+
+    it('ignores a save result that lands after an account switch', async () => {
+      let release!: () => void;
+      patchResponder = () =>
+        new Promise<Response>((r) => (release = () => r(new Response('{}', { status: 200 }))));
+      const { el } = await mountControls();
+      const select = el.shadowRoot!.querySelector<HTMLSelectElement>('[data-voice-mode-select]')!;
+      select.value = 'toggle_talk';
+      select.dispatchEvent(new Event('change'));
+      await vi.waitFor(() => expect(patchCalls).toHaveLength(1));
+      el.pageData = { user: { id: 'user-2' } } as unknown as ScionPageVoice['pageData'];
+      await el.updateComplete;
+      release();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(getVoicePreferences().mode).toBe('push_to_talk');
+    });
+
+    it('saves the new account choice when it is made while the old save is in flight', async () => {
+      const releases: Array<() => void> = [];
+      patchResponder = () =>
+        new Promise<Response>((r) => releases.push(() => r(new Response('{}', { status: 200 }))));
+      const { el } = await mountControls();
+      const pick = (v: string): void => {
+        const sel = el.shadowRoot!.querySelector<HTMLSelectElement>('[data-voice-mode-select]')!;
+        sel.value = v;
+        sel.dispatchEvent(new Event('change'));
+      };
+      pick('toggle_talk');
+      await vi.waitFor(() => expect(patchCalls).toHaveLength(1));
+      el.pageData = { user: { id: 'user-2' } } as unknown as ScionPageVoice['pageData'];
+      await el.updateComplete;
+      pick('hotword');
+      await vi.waitFor(() => expect(patchCalls).toHaveLength(2));
+      expect(patchCalls[1].url).toContain('/api/v1/users/user-2');
+      expect(patchCalls[1].body).toEqual({ preferences: { voiceMode: 'hotword' } });
+      // The old account's response lands late and must change nothing.
+      releases[0]();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(getVoicePreferences().mode).toBe('push_to_talk');
+      releases[1]();
+      await vi.waitFor(() => expect(getVoicePreferences().mode).toBe('hotword'));
+      await el.updateComplete;
+      expect(
+        el.shadowRoot!.querySelector('[data-voice-mode-select]')!.getAttribute('aria-busy')
+      ).toBe('false');
+    });
+
+    it('explains a saved but unavailable mode without arming the microphone', async () => {
+      setVoicePreferences({ mode: 'hotword' });
+      const { el, audio } = await mountControls();
+      expect(el.shadowRoot!.querySelector('[data-mode-limit]')?.textContent).toContain(
+        'Hotword is unavailable'
+      );
+      expect(audio.streams).toHaveLength(0);
+    });
   });
 });
