@@ -271,3 +271,199 @@ func (w *parityPlanWrapper) SynthesizeSpeechWithTranscript(ctx context.Context, 
 	frames, err := w.SynthesizeSpeech(ctx, refID, text, format, frameCount)
 	return frames, text, err
 }
+
+// TestProactiveTriage_FullLiveLifecycleSettlementThenLaterAndDismiss exercises
+// the full live scheduler lifecycle (pending -> ClaimForSpeech -> playback ->
+// FlushAcks -> CompleteSpeechAttempt) without pre-seeding a spoken row, then
+// verifies:
+//  1. "Later" succeeds against the settled revision (DB status -> snoozed),
+//  2. "Dismiss that update" succeeds against the settled revision (DB status -> dismissed),
+//  3. A concurrent topic resolution arriving before "Later" refuses cleanly and
+//     leaves the DB row resolved.
+func TestProactiveTriage_FullLiveLifecycleSettlementThenLaterAndDismiss(t *testing.T) {
+	ctx := context.Background()
+
+	runLiveLifecycle := func(t *testing.T, topic string) (*parityHarness, *store.VoiceProactiveUpdate, func(uttID, text string) []voiceproto.Message) {
+		t.Helper()
+		h := newParityHarness(t, "gemini", false, "")
+
+		// Rebuild Session with parityPlanWrapper so PlanUtterance returns the
+		// turn transcript while SynthesizeSpeechWithTranscript hits the real
+		// Gemini loopback server, wired to the exact same store, leaseCtrl,
+		// and ProactiveScheduler.
+		wrappedProv := &parityPlanWrapper{Provider: h.mock.provider}
+		disp := voiceproto.NewSimDispatcher([]voiceproto.DirectoryAgent{
+			{AgentID: h.agentID, DisplayName: "Build", Project: "Atlas", Allowed: true},
+		})
+		sess := voiceproto.NewSession(wrappedProv, disp, voiceproto.SessionConfig{
+			SessionID: "sess-live-" + topic,
+			UserID:    h.ownerID,
+			Clock:     h.clock,
+			Directory: []voiceproto.DirectoryAgent{
+				{AgentID: h.agentID, DisplayName: "Build", Project: "Atlas", Allowed: true},
+			},
+		})
+		sess.SetExtSubprotocol(true)
+		sess.SetProactiveAllowed(true)
+		_, err := sess.HandleHello(ctx, voiceproto.SessionHelloMessage{
+			V:              voiceproto.ProtocolVersion,
+			Type:           voiceproto.TypeSessionHello,
+			ClientKind:     voiceproto.ClientKindWeb,
+			Capabilities:   []string{voiceproto.CapabilityContinuity, voiceproto.CapabilityProactive, voiceproto.CapabilityDraft},
+			Audio:          voiceproto.DefaultAudioFormat(),
+			DeviceID:       h.deviceID,
+			InstallationID: h.installationID,
+			Visible:        true,
+			AudioReady:     true,
+		})
+		require.NoError(t, err)
+		_, _ = sess.DrainOutbound()
+		h.rec.Session = sess
+		h.sched = NewProactiveScheduler(ProactiveSchedulerConfig{
+			Store:          h.ps,
+			LeaseCtrl:      h.leaseCtrl,
+			SessionRec:     h.rec,
+			UserID:         h.ownerID,
+			InstallationID: h.installationID,
+			Enabled:        func() bool { return true },
+			VerifyAccess: func(_ context.Context, _ AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
+				return SourceAccessResult{
+					Allowed:         true,
+					SenderAgentSlug: u.SenderAgentSlug,
+					ProjectSlug:     u.ProjectSlug,
+				}, nil
+			},
+			Clock: h.clock,
+		})
+		sess.SetProactiveTriager(NewHubProactiveTriager(HubProactiveTriagerConfig{
+			Store:  h.ps,
+			Deps:   newFakeDeps(),
+			UserID: h.ownerID,
+			Snapshot: func() AuthSnapshot {
+				return h.rec.CurrentAuthSnapshot()
+			},
+			VerifyAccess: func(_ context.Context, _ AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
+				return SourceAccessResult{
+					Allowed:         true,
+					SenderAgentSlug: u.SenderAgentSlug,
+					ProjectSlug:     u.ProjectSlug,
+				}, nil
+			},
+			Clock: h.clock,
+		}))
+
+		upd := h.seedUpdateWithTopic(topic, "The release is blocked on a failing test.", h.clock())
+		// Wait past 1.5s quiet gate so scheduler claims and speaks.
+		h.advance(2 * time.Second)
+		require.True(t, h.sched.EvaluateAndSpeak(ctx), "expected scheduler to claim and start playback")
+
+		// Drain outbound frames to get playback_id/generation/final frame seq and send completed ack.
+		msgs, frames := sess.DrainOutbound()
+		var pbStart *voiceproto.PlaybackStartMessage
+		for _, m := range msgs {
+			if p, ok := m.(voiceproto.PlaybackStartMessage); ok {
+				cp := p
+				pbStart = &cp
+			}
+		}
+		require.NotNil(t, pbStart, "expected playback.start for proactive update")
+		lastSeq := pbStart.StartSeq + int64(len(frames)) - 1
+		if lastSeq < pbStart.StartSeq {
+			lastSeq = pbStart.StartSeq
+		}
+
+		require.NoError(t, sess.HandlePlaybackAck(ctx, voiceproto.PlaybackAckMessage{
+			V:          voiceproto.ProtocolVersion,
+			Type:       voiceproto.TypePlaybackAck,
+			Epoch:      sess.Epoch(),
+			PlaybackID: pbStart.PlaybackID,
+			Generation: pbStart.Generation,
+			Seq:        lastSeq,
+			Status:     voiceproto.PlaybackAckCompleted,
+		}))
+		// FlushAcks runs CompleteSpeechAttempt (bumping Revision from R+1 to R+2)
+		// and propagates R+2 onto Session's activeUpdateRef.
+		h.sched.FlushAcks(ctx)
+
+		settled, err := h.ps.GetUpdate(ctx, h.ownerID, upd.ID)
+		require.NoError(t, err)
+		require.Equal(t, store.VoiceProactiveStatusSpoken, settled.DeliveryStatus)
+		require.Equal(t, upd.Revision+2, settled.Revision)
+
+		runTurn := func(uttID, text string) []voiceproto.Message {
+			require.NoError(t, sess.HandleInputStart(voiceproto.InputStartMessage{
+				V:           voiceproto.ProtocolVersion,
+				Type:        voiceproto.TypeInputStart,
+				Epoch:       sess.Epoch(),
+				UtteranceID: uttID,
+				StreamID:    1,
+				Trigger:     voiceproto.TriggerPTT,
+				Audio:       voiceproto.DefaultAudioFormat(),
+			}, "req-"+uttID, text))
+			require.NoError(t, sess.HandleInputEnd(ctx, voiceproto.InputEndMessage{
+				V:           voiceproto.ProtocolVersion,
+				Type:        voiceproto.TypeInputEnd,
+				Epoch:       sess.Epoch(),
+				UtteranceID: uttID,
+				StreamID:    1,
+				Disposition: voiceproto.InputDispositionCommit,
+				Reason:      voiceproto.InputEndRelease,
+			}))
+			out, _ := sess.DrainOutbound()
+			return out
+		}
+		return h, settled, runTurn
+	}
+
+	t.Run("later after live settlement transitions DB to snoozed", func(t *testing.T) {
+		h, settled, runTurn := runLiveLifecycle(t, "release-later")
+		msgs := runTurn("utt-later", "Later")
+		got, err := h.ps.GetUpdate(ctx, h.ownerID, settled.ID)
+		require.NoError(t, err)
+		require.Equal(t, store.VoiceProactiveStatusSnoozed, got.DeliveryStatus)
+		var sawAck bool
+		for _, m := range msgs {
+			if c, ok := m.(voiceproto.CaptionUpdateMessage); ok && strings.Contains(c.Text, "Deferred Build's update.") {
+				sawAck = true
+			}
+		}
+		require.True(t, sawAck, "expected Deferred ack after live settlement")
+	})
+
+	t.Run("dismiss after live settlement transitions DB to dismissed", func(t *testing.T) {
+		h, settled, runTurn := runLiveLifecycle(t, "release-dismiss")
+		msgs := runTurn("utt-dismiss", "Dismiss that update")
+		got, err := h.ps.GetUpdate(ctx, h.ownerID, settled.ID)
+		require.NoError(t, err)
+		require.Equal(t, store.VoiceProactiveStatusDismissed, got.DeliveryStatus)
+		var sawAck bool
+		for _, m := range msgs {
+			if c, ok := m.(voiceproto.CaptionUpdateMessage); ok && strings.Contains(c.Text, "Dismissed.") {
+				sawAck = true
+			}
+		}
+		require.True(t, sawAck, "expected Dismissed ack after live settlement")
+	})
+
+	t.Run("concurrent topic resolution before Later refuses cleanly", func(t *testing.T) {
+		h, settled, runTurn := runLiveLifecycle(t, "release-resolved")
+		// Simulate topic resolving concurrently before the user says "Later".
+		resolvedRow := *settled
+		resolvedRow.TopicState = store.VoiceProactiveTopicResolved
+		resolvedRow.DeliveryStatus = store.VoiceProactiveStatusResolved
+		_, err := h.ps.UpdateItemCAS(ctx, &resolvedRow, settled.Revision)
+		require.NoError(t, err)
+
+		msgs := runTurn("utt-later-stale", "Later")
+		got, err := h.ps.GetUpdate(ctx, h.ownerID, settled.ID)
+		require.NoError(t, err)
+		require.Equal(t, store.VoiceProactiveStatusResolved, got.DeliveryStatus)
+		var sawConflict bool
+		for _, m := range msgs {
+			if c, ok := m.(voiceproto.CaptionUpdateMessage); ok && strings.Contains(c.Text, "already changed") {
+				sawConflict = true
+			}
+		}
+		require.True(t, sawConflict, "expected revision conflict notice when topic resolved concurrently")
+	})
+}

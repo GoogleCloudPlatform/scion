@@ -909,6 +909,9 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 	}
 	s.recordTimelineLocked(TimelineToolResult, s.generation, rec.MessageID, "", string(rec.Outcome))
 	s.noteSentRequestLocked(rec, dispatchBody)
+	if rec.Outcome == ToolOutcomeAccepted {
+		s.noteForegroundPrimaryFocusLocked(pinnedAgentID, firstNonEmpty(dispatchTargetHint, rec.Recipient), firstNonEmpty(rec.Project, dispatchProjectHint), "")
+	}
 	switch rec.Outcome {
 	case ToolOutcomeUnknown:
 		s.recordUnknownSendLocked(rec, pinnedAgentID, dispatchBody, dispatchTargetHint, dispatchProjectHint)

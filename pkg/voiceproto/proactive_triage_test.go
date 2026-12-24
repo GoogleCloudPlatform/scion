@@ -443,3 +443,149 @@ func TestProactiveTriage_DecisionNeverApprovedAndNeverWritesMemory(t *testing.T)
 		}
 	}
 }
+
+func TestProactiveTriage_PrimaryFocusWiredFromNormalForegroundActivity(t *testing.T) {
+	sim := NewSimProvider()
+	sim.RegisterUtteranceRoute("Ask Design to check the header spacing", ProviderToolCall{
+		TargetHint:  "Design",
+		ProjectHint: "Atlas",
+		Body:        "check the header spacing",
+	})
+	disp := NewSimDispatcher(testTriageDirectory())
+	sess, triager := newProactiveTriageTestSession(t, sim, disp)
+
+	// Normal foreground turn targeting Design sets primaryFocus automatically
+	// (no manual SetPrimaryFocus call).
+	_ = runTranscriptTurn(t, sess, "utt-fg-1", "Ask Design to check the header spacing")
+	pf, ok := sess.PrimaryFocus()
+	if !ok || pf.Label != "Design" {
+		t.Fatalf("expected primaryFocus automatically set to Design from foreground turn, got %+v (ok=%v)", pf, ok)
+	}
+
+	// Proactive update spoken from Build sets activeUpdateRef without
+	// overwriting Design primaryFocus.
+	sess.RecordSpokenProactiveUpdate(ProactiveUpdateRef{
+		UpdateID:      "upd-1",
+		Revision:      2,
+		SenderAgentID: "agent-build",
+		Sender:        "Build",
+		Project:       "Atlas",
+		Category:      "blocker",
+		Summary:       "The release is blocked on a failing test.",
+	})
+
+	// "What failed?" -> verified recall detail, primaryFocus still Design.
+	msgs := runTranscriptTurn(t, sess, "utt-details", "What failed?")
+	if triager.readCalls != 1 {
+		t.Fatalf("readCalls = %d, want 1", triager.readCalls)
+	}
+	if caps := strings.Join(extractCaptions(msgs), " "); !strings.Contains(caps, "From Build:") {
+		t.Fatalf("captions = %q, want attributed Build detail", caps)
+	}
+
+	// "Back to Design" -> speaks "Back to Design." and preserves primaryFocus.
+	msgs = runTranscriptTurn(t, sess, "utt-return", "Back to Design")
+	if caps := strings.Join(extractCaptions(msgs), " "); !strings.Contains(caps, "Back to Design.") {
+		t.Fatalf("captions = %q, want 'Back to Design.'", caps)
+	}
+	if _, hasActive := sess.ActiveUpdateRef(); hasActive {
+		t.Fatal("expected activeUpdateRef cleared after returning to Design")
+	}
+	if pf, ok := sess.PrimaryFocus(); !ok || pf.Label != "Design" {
+		t.Fatalf("primaryFocus lost: %+v (ok=%v)", pf, ok)
+	}
+}
+
+func TestProactiveTriage_UnrelatedMemoryProposalAndCommandsNotHijacked(t *testing.T) {
+	// (a) Unrelated "Remember that I prefer concise summaries" must NOT be
+	// silently swallowed; it exits triage and proceeds through normal memory
+	// proposal handling.
+	sim := NewSimProvider()
+	disp := NewSimDispatcher(testTriageDirectory())
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	sess := NewSession(memoryProposingProvider{SimProvider: sim}, disp, SessionConfig{
+		SessionID: "sess-mem-unblocked",
+		UserID:    "user-1",
+		Clock:     func() time.Time { return now },
+		Directory: testTriageDirectory(),
+	})
+	sess.SetExtSubprotocol(true)
+	sess.SetProactiveAllowed(true)
+	sess.SetMemoryAllowed(true)
+	_, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+		V:            ProtocolVersion,
+		Type:         TypeSessionHello,
+		ClientKind:   ClientKindWeb,
+		Capabilities: []string{CapabilityProactive, CapabilityDraft, CapabilityMemory},
+		Audio:        DefaultAudioFormat(),
+	})
+	if err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	_, _ = sess.DrainOutbound()
+
+	sess.RecordSpokenProactiveUpdate(ProactiveUpdateRef{
+		UpdateID: "upd-1", Revision: 1, Sender: "Build", Project: "Atlas", Category: "blocker",
+	})
+
+	msgs := runTranscriptTurn(t, sess, "utt-mem", "Remember that I prefer concise summaries")
+	if _, hasActive := sess.ActiveUpdateRef(); hasActive {
+		t.Fatal("expected non-triage turn to clear activeUpdateRef")
+	}
+	var sawMemoryProposal bool
+	for _, m := range msgs {
+		if m.MessageType() == TypeMemoryProposal {
+			sawMemoryProposal = true
+		}
+	}
+	if !sawMemoryProposal {
+		t.Fatalf("expected unrelated memory turn to reach normal memory.proposal flow, got %#v", msgs)
+	}
+
+	// (b) Unrelated utterances containing "later" or "back to the" are NOT
+	// hijacked as proactive triage.
+	sim2 := NewSimProvider()
+	dir2 := append(testTriageDirectory(), DirectoryAgent{
+		AgentID: "agent-bob", DisplayName: "Bob", Project: "Atlas", Allowed: true,
+	})
+	disp2 := NewSimDispatcher(dir2)
+	sess2, triager2 := newProactiveTriageTestSession(t, sim2, disp2)
+
+	sess2.RecordSpokenProactiveUpdate(ProactiveUpdateRef{
+		UpdateID: "upd-2", Revision: 1, Sender: "Build", Project: "Atlas", Category: "blocker",
+	})
+	_ = runTranscriptTurn(t, sess2, "utt-later-bob", "later today tell Bob hello")
+	if triager2.deferCalls != 0 {
+		t.Fatalf("unrelated 'later today tell Bob hello' hijacked as defer: deferCalls=%d", triager2.deferCalls)
+	}
+	if _, hasActive := sess2.ActiveUpdateRef(); hasActive {
+		t.Fatal("expected non-triage utterance to exit activeUpdateRef")
+	}
+
+	sess2.RecordSpokenProactiveUpdate(ProactiveUpdateRef{
+		UpdateID: "upd-3", Revision: 1, Sender: "Build", Project: "Atlas", Category: "blocker",
+	})
+	msgs = runTranscriptTurn(t, sess2, "utt-repo", "go back to the repo and run tests")
+	if caps := strings.Join(extractCaptions(msgs), " "); strings.Contains(caps, "Back to ") {
+		t.Fatalf("unrelated 'go back to the repo and run tests' hijacked as ReturnPrimary: %q", caps)
+	}
+	if _, hasActive := sess2.ActiveUpdateRef(); hasActive {
+		t.Fatal("expected non-triage utterance to exit activeUpdateRef")
+	}
+
+	// (c) Fail closed when triager is nil: Later and Details never claim
+	// success or return cached summary without live verification.
+	sess2.SetProactiveTriager(nil)
+	sess2.RecordSpokenProactiveUpdate(ProactiveUpdateRef{
+		UpdateID: "upd-4", Revision: 1, Sender: "Build", Project: "Atlas", Category: "blocker",
+		Summary: "Cached secret summary",
+	})
+	msgs = runTranscriptTurn(t, sess2, "utt-nil-details", "What failed?")
+	if caps := strings.Join(extractCaptions(msgs), " "); strings.Contains(caps, "Cached secret summary") || !strings.Contains(caps, "couldn't check") {
+		t.Fatalf("expected fail-closed details when triager==nil, got %q", caps)
+	}
+	msgs = runTranscriptTurn(t, sess2, "utt-nil-later", "Later")
+	if caps := strings.Join(extractCaptions(msgs), " "); strings.Contains(caps, "Deferred") || !strings.Contains(caps, "couldn't defer") {
+		t.Fatalf("expected fail-closed later when triager==nil, got %q", caps)
+	}
+}

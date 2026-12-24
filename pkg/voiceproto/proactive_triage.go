@@ -25,7 +25,12 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
-const maxPresentedProactiveUpdates = 16
+const (
+	maxPresentedProactiveUpdates = 16
+	// DefaultActiveUpdateTTL bounds how long a presented proactive update
+	// remains eligible for implicit hands-free triage without explicit mention.
+	DefaultActiveUpdateTTL = 2 * time.Minute
+)
 
 // ErrProactiveRevisionConflict is returned by ProactiveTriager when a live
 // revision check detects that the target update was modified concurrently.
@@ -102,6 +107,43 @@ func (s *Session) SetPrimaryFocus(ref PrimaryFocusRef) {
 	s.primaryFocus = &cp
 }
 
+// noteForegroundPrimaryFocusLocked updates primaryFocus from normal
+// (non-proactive) foreground activity such as an accepted dispatch or focused
+// recall source. Never overwrites primaryFocus while proactive triage is active.
+func (s *Session) noteForegroundPrimaryFocusLocked(agentID, label, project, conversationID string) {
+	if s.activeUpdateRef != nil {
+		return
+	}
+	resolvedLabel := strings.TrimSpace(label)
+	if agentID != "" {
+		for _, a := range s.directory {
+			if a.AgentID == agentID && strings.TrimSpace(a.DisplayName) != "" {
+				resolvedLabel = strings.TrimSpace(a.DisplayName)
+				if project == "" {
+					project = a.Project
+				}
+				break
+			}
+		}
+	}
+	if resolvedLabel == "" && agentID == "" && conversationID == "" {
+		return
+	}
+	prevTopic := ""
+	if s.primaryFocus != nil &&
+		((agentID != "" && s.primaryFocus.AgentID == agentID) ||
+			(resolvedLabel != "" && strings.EqualFold(s.primaryFocus.Label, resolvedLabel))) {
+		prevTopic = s.primaryFocus.Topic
+	}
+	s.primaryFocus = &PrimaryFocusRef{
+		Label:          resolvedLabel,
+		Topic:          prevTopic,
+		AgentID:        agentID,
+		ConversationID: conversationID,
+		Project:        project,
+	}
+}
+
 // PrimaryFocus returns the current primary conversation focus, if set.
 func (s *Session) PrimaryFocus() (PrimaryFocusRef, bool) {
 	s.mu.Lock()
@@ -127,6 +169,26 @@ func (s *Session) RecordSpokenProactiveUpdate(ref ProactiveUpdateRef) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.recordPresentedUpdateLocked(ref)
+}
+
+// UpdateActiveUpdateRevision propagates a settled store revision (e.g. after
+// CompleteSpeechAttempt / InterruptSpeechAttempt) onto activeUpdateRef and the
+// presentedUpdates list so subsequent hands-free CAS actions ("Later",
+// "Dismiss") pass the current revision instead of a stale pre-settlement one.
+func (s *Session) UpdateActiveUpdateRevision(updateID string, revision int64) {
+	if strings.TrimSpace(updateID) == "" || revision <= 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.activeUpdateRef != nil && s.activeUpdateRef.UpdateID == updateID && revision > s.activeUpdateRef.Revision {
+		s.activeUpdateRef.Revision = revision
+	}
+	for i := range s.presentedUpdates {
+		if s.presentedUpdates[i].UpdateID == updateID && revision > s.presentedUpdates[i].Revision {
+			s.presentedUpdates[i].Revision = revision
+		}
+	}
 }
 
 func (s *Session) recordPresentedUpdateLocked(ref ProactiveUpdateRef) {
@@ -184,93 +246,156 @@ const (
 	proactiveIntentDecisionApproveRefusal
 )
 
-func classifyProactiveTriageIntent(utterance string, active *ProactiveUpdateRef, primary *PrimaryFocusRef, hasToolCall bool) (proactiveTriageIntent, string) {
-	norm := strings.TrimSpace(strings.ToLower(utterance))
+func trimTriagePunct(s string) string {
+	return strings.TrimSpace(strings.TrimRight(strings.TrimSpace(s), ".!?"))
+}
+
+func classifyProactiveTriageIntent(utterance string, active *ProactiveUpdateRef, primary *PrimaryFocusRef, tc *ProviderToolCall) (proactiveTriageIntent, string) {
+	norm := trimTriagePunct(strings.ToLower(utterance))
 	if norm == "" {
-		if hasToolCall {
-			return proactiveIntentFollowUpSend, ""
+		if tc != nil && toolCallTargetsActiveUpdate(tc, active) {
+			return proactiveIntentFollowUpSend, strings.TrimSpace(tc.Body)
 		}
 		return proactiveIntentNone, ""
 	}
 
-	// 1. Return to primary topic ("Back to the mockup", "Back to Design", etc.).
-	if strings.HasPrefix(norm, "back to ") ||
-		strings.Contains(norm, "back to the ") ||
-		strings.HasPrefix(norm, "return to ") ||
-		(primary != nil && primary.Topic != "" && strings.Contains(norm, strings.ToLower(primary.Topic)) && (strings.Contains(norm, "back") || strings.Contains(norm, "return"))) ||
-		(primary != nil && primary.Label != "" && strings.Contains(norm, strings.ToLower(primary.Label)) && (strings.Contains(norm, "back") || strings.Contains(norm, "return"))) {
+	// 1. Return to primary topic: tightly anchored phrases only (never hijack
+	// multi-clause commands like "go back to the repo and run tests").
+	if isReturnPrimaryPhrase(norm, primary) {
 		return proactiveIntentReturnPrimary, ""
 	}
 
-	// 2. Defer ("Later", "Remind me later", "Defer that", "Snooze").
-	if norm == "later" ||
-		norm == "later." ||
-		strings.HasPrefix(norm, "later ") ||
-		strings.Contains(norm, "remind me later") ||
-		strings.Contains(norm, "defer that") ||
-		strings.Contains(norm, "defer it") ||
-		strings.Contains(norm, "snooze") ||
-		norm == "not now" ||
-		norm == "not now." {
-		mode := "next_session"
-		if strings.Contains(norm, "hour") || strings.Contains(norm, "1h") {
-			mode = "1h"
-		}
+	// 2. Defer: whole-utterance or tightly bounded defer phrases only (never
+	// hijack "later today tell Bob hello").
+	if mode, ok := matchDeferPhrase(norm); ok {
 		return proactiveIntentLater, mode
 	}
 
-	// 3. Dismiss ("Dismiss", "Dismiss that update", "Dismiss it").
-	if norm == "dismiss" ||
-		norm == "dismiss." ||
-		strings.HasPrefix(norm, "dismiss ") ||
-		strings.Contains(norm, "dismiss that") ||
-		strings.Contains(norm, "dismiss the update") ||
-		strings.Contains(norm, "clear that update") {
+	// 3. Dismiss: tightly bounded dismiss phrases only.
+	if isDismissPhrase(norm) {
 		return proactiveIntentDismiss, ""
 	}
 
 	// 4. Decision voice-approval refusal (hard safety invariant).
-	if active != nil && strings.EqualFold(active.Category, "decision") {
-		if norm == "approve" ||
-			norm == "approve." ||
-			strings.HasPrefix(norm, "approve ") ||
-			strings.Contains(norm, "approve it") ||
-			strings.Contains(norm, "approve that") ||
-			strings.Contains(norm, "approve the decision") ||
-			strings.Contains(norm, "yes approve") ||
-			strings.Contains(norm, "yes, approve") {
-			return proactiveIntentDecisionApproveRefusal, ""
-		}
+	if active != nil && strings.EqualFold(active.Category, "decision") && isDecisionApprovePhrase(norm) {
+		return proactiveIntentDecisionApproveRefusal, ""
 	}
 
-	// 5. Follow-up send ("Tell them to investigate", "Ask them to...", or model tool call).
-	if hasToolCall ||
-		strings.HasPrefix(norm, "tell them ") ||
-		strings.HasPrefix(norm, "ask them ") ||
-		strings.HasPrefix(norm, "reply to them ") ||
-		strings.HasPrefix(norm, "send them ") ||
-		(active != nil && active.Sender != "" &&
-			(strings.HasPrefix(norm, "tell "+strings.ToLower(active.Sender)+" ") ||
-				strings.HasPrefix(norm, "ask "+strings.ToLower(active.Sender)+" "))) {
+	// 5. Follow-up send: only when explicitly addressing the presented update
+	// sender by pronoun ("tell them ...") or sender name, or when a model tool
+	// call targets the active update sender (never hijack sends to another agent).
+	if isPronounOrActiveSenderFollowUp(norm, active) {
 		return proactiveIntentFollowUpSend, extractFollowUpBody(utterance, active)
 	}
+	if tc != nil && toolCallTargetsActiveUpdate(tc, active) {
+		return proactiveIntentFollowUpSend, strings.TrimSpace(tc.Body)
+	}
 
-	// 6. Details / recall ("What failed?", "What happened?", "Tell me more", etc.).
-	if strings.Contains(norm, "what failed") ||
-		strings.Contains(norm, "what broke") ||
-		strings.Contains(norm, "what happened") ||
-		strings.Contains(norm, "tell me more") ||
-		strings.Contains(norm, "more details") ||
-		strings.Contains(norm, "what are the details") ||
-		strings.Contains(norm, "read the report") ||
-		strings.Contains(norm, "what's the decision") ||
-		strings.Contains(norm, "what is the decision") ||
-		strings.Contains(norm, "what do they need") ||
-		strings.Contains(norm, "what did they say") {
+	// 6. Details / recall: tightly bounded detail questions only.
+	if isDetailsQuestion(norm, active) {
 		return proactiveIntentDetails, ""
 	}
 
 	return proactiveIntentNone, ""
+}
+
+func isReturnPrimaryPhrase(norm string, primary *PrimaryFocusRef) bool {
+	// Strip optional polite lead-in ("okay, ", "never mind, ", "let's go ").
+	clean := norm
+	for _, lead := range []string{"okay, ", "okay ", "ok, ", "ok ", "never mind, ", "never mind ", "nevermind, ", "nevermind ", "let's go ", "lets go "} {
+		if strings.HasPrefix(clean, lead) {
+			clean = strings.TrimSpace(clean[len(lead):])
+			break
+		}
+	}
+	switch clean {
+	case "back to the mockup", "back to mockup", "back to what i was doing", "back to what we were doing", "return to the mockup":
+		return true
+	}
+	if primary != nil {
+		if topic := trimTriagePunct(strings.ToLower(primary.Topic)); topic != "" {
+			if clean == "back to "+topic || clean == "return to "+topic || clean == "back to the "+topic || clean == "return to the "+topic {
+				return true
+			}
+		}
+		if label := trimTriagePunct(strings.ToLower(primary.Label)); label != "" {
+			if clean == "back to "+label || clean == "return to "+label {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func matchDeferPhrase(norm string) (string, bool) {
+	switch norm {
+	case "later", "not now", "remind me later", "defer", "defer that", "defer it", "defer that update", "defer the update", "snooze", "snooze that", "snooze it", "snooze that update", "snooze the update", "later next session":
+		return "next_session", true
+	case "later in an hour", "remind me in an hour", "remind me in 1 hour", "snooze for an hour", "snooze for 1 hour", "snooze 1 hour", "snooze 1h", "later 1h":
+		return "1h", true
+	}
+	return "", false
+}
+
+func isDismissPhrase(norm string) bool {
+	switch norm {
+	case "dismiss", "dismiss it", "dismiss that", "dismiss that update", "dismiss the update", "clear that update", "clear the update":
+		return true
+	}
+	return false
+}
+
+func isDecisionApprovePhrase(norm string) bool {
+	switch norm {
+	case "approve", "approve it", "approve that", "approve the decision", "yes approve", "yes, approve", "yes approve it", "yes, approve it":
+		return true
+	}
+	return false
+}
+
+func isPronounOrActiveSenderFollowUp(norm string, active *ProactiveUpdateRef) bool {
+	for _, p := range []string{"tell them ", "ask them ", "reply to them ", "send them "} {
+		if strings.HasPrefix(norm, p) {
+			return true
+		}
+	}
+	if active != nil && strings.TrimSpace(active.Sender) != "" {
+		sLower := strings.ToLower(strings.TrimSpace(active.Sender))
+		for _, p := range []string{"tell " + sLower + " ", "ask " + sLower + " ", "reply to " + sLower + " "} {
+			if strings.HasPrefix(norm, p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func toolCallTargetsActiveUpdate(tc *ProviderToolCall, active *ProactiveUpdateRef) bool {
+	if tc == nil || active == nil {
+		return false
+	}
+	th := strings.TrimSpace(tc.TargetHint)
+	if th == "" || strings.EqualFold(th, "them") {
+		return true
+	}
+	return active.Sender != "" && strings.EqualFold(th, strings.TrimSpace(active.Sender))
+}
+
+func isDetailsQuestion(norm string, active *ProactiveUpdateRef) bool {
+	switch norm {
+	case "what failed", "what broke", "what happened", "tell me more", "more details",
+		"what are the details", "read the report", "what's the decision",
+		"what is the decision", "what do they need", "what did they say",
+		"what's the update", "what is the update":
+		return true
+	}
+	if active != nil && strings.TrimSpace(active.Sender) != "" {
+		sLower := strings.ToLower(strings.TrimSpace(active.Sender))
+		if norm == "what did "+sLower+" say" || norm == "what failed in "+sLower || norm == "tell me more about "+sLower {
+			return true
+		}
+	}
+	return false
 }
 
 func extractFollowUpBody(utterance string, active *ProactiveUpdateRef) string {
@@ -291,6 +416,7 @@ func extractFollowUpBody(utterance string, active *ProactiveUpdateRef) string {
 			"tell "+sLower+" ",
 			"ask "+sLower+" to ",
 			"ask "+sLower+" ",
+			"reply to "+sLower+" ",
 		)
 	}
 	for _, p := range prefixes {
@@ -364,28 +490,26 @@ func (s *Session) tryHandleProactiveTriageLocked(
 		return false, nil
 	}
 
-	// Hard invariant: proactive updates never write #12551 personal memory.
-	if plan.ProposeMemoryCall != nil {
-		utterance := utteranceTextForTurn(in, plan)
-		if utterance == "" {
-			s.mu.Unlock()
-			return true, nil
-		}
-	}
-
-	utterance := utteranceTextForTurn(in, plan)
-	intent, detailArg := classifyProactiveTriageIntent(utterance, s.activeUpdateRef, s.primaryFocus, plan.ToolCall != nil)
-	if intent == proactiveIntentNone {
-		// If the provider proposed a memory write while activeUpdateRef is set
-		// on a proactive turn, block the memory write silently.
-		if plan.ProposeMemoryCall != nil {
-			s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", "proactive_memory_write_blocked")
-			s.mu.Unlock()
-			return true, nil
-		}
+	// Bound activeUpdateRef lifetime: expire after DefaultActiveUpdateTTL so a
+	// user who moved on is never trapped in triage mode.
+	if !s.activeUpdateRef.PresentedAt.IsZero() && s.clock().UTC().Sub(s.activeUpdateRef.PresentedAt) > DefaultActiveUpdateTTL {
+		s.activeUpdateRef = nil
 		return false, nil
 	}
 
+	utterance := utteranceTextForTurn(in, plan)
+	intent, detailArg := classifyProactiveTriageIntent(utterance, s.activeUpdateRef, s.primaryFocus, plan.ToolCall)
+	if intent == proactiveIntentNone {
+		// Non-triage foreground turn: exit temporary triage focus cleanly and
+		// let normal turn handling (including unrelated memory proposals or
+		// sends to other agents) proceed unobstructed.
+		s.activeUpdateRef = nil
+		return false, nil
+	}
+
+	// On any actual proactive triage turn, never write #12551 personal memory
+	// (we handle the triage intent below and return without invoking
+	// handleProposeMemoryTurnLocked).
 	active := *s.activeUpdateRef
 	var primary *PrimaryFocusRef
 	if s.primaryFocus != nil {
@@ -396,6 +520,10 @@ func (s *Session) tryHandleProactiveTriageLocked(
 
 	switch intent {
 	case proactiveIntentReturnPrimary:
+		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+			s.mu.Unlock()
+			return true, nil
+		}
 		s.activeUpdateRef = nil
 		var text string
 		if primary != nil && strings.TrimSpace(primary.Topic) != "" {
@@ -416,11 +544,12 @@ func (s *Session) tryHandleProactiveTriageLocked(
 		if mode == "" {
 			mode = "next_session"
 		}
-		s.mu.Unlock()
-		var actionErr error
-		if triager != nil {
-			actionErr = triager.DeferUpdate(turnCtx, active.UpdateID, active.Revision, mode)
+		if triager == nil {
+			// Fail closed: never claim an update was deferred without persisting.
+			return true, s.speakProactiveTriageLocked(turnCtx, in, turnEpoch, turnID, speech.ProactiveTriage("I couldn't defer that update right now."))
 		}
+		s.mu.Unlock()
+		actionErr := triager.DeferUpdate(turnCtx, active.UpdateID, active.Revision, mode)
 		s.mu.Lock()
 		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
 			s.mu.Unlock()
@@ -438,11 +567,12 @@ func (s *Session) tryHandleProactiveTriageLocked(
 		return true, s.speakProactiveTriageLocked(turnCtx, in, turnEpoch, turnID, speech.ProactiveTriage(text))
 
 	case proactiveIntentDismiss:
-		s.mu.Unlock()
-		var actionErr error
-		if triager != nil {
-			actionErr = triager.DismissUpdate(turnCtx, active.UpdateID, active.Revision)
+		if triager == nil {
+			// Fail closed: never claim an update was dismissed without persisting.
+			return true, s.speakProactiveTriageLocked(turnCtx, in, turnEpoch, turnID, speech.ProactiveTriage("I couldn't dismiss that update right now."))
 		}
+		s.mu.Unlock()
+		actionErr := triager.DismissUpdate(turnCtx, active.UpdateID, active.Revision)
 		s.mu.Lock()
 		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
 			s.mu.Unlock()
@@ -467,27 +597,16 @@ func (s *Session) tryHandleProactiveTriageLocked(
 			text := formatAmbiguousUpdateQuestion(candLabels)
 			return true, s.speakProactiveTriageLocked(turnCtx, in, turnEpoch, turnID, speech.ProactiveTriage(text))
 		}
+		if triager == nil {
+			// Fail closed: never bypass live access checks via cached summary.
+			return true, s.speakProactiveTriageLocked(turnCtx, in, turnEpoch, turnID, speech.ProactiveTriage("I couldn't check that update right now."))
+		}
 		// Focus the resolved target update while preserving primaryFocus.
 		cp := target
 		s.activeUpdateRef = &cp
 		s.mu.Unlock()
 
-		var detail ProactiveSourceDetail
-		var readErr error
-		if triager != nil {
-			detail, readErr = triager.CheckAndReadUpdate(turnCtx, target)
-		} else {
-			detail = ProactiveSourceDetail{
-				Allowed:     true,
-				Sender:      target.Sender,
-				Project:     target.Project,
-				Category:    target.Category,
-				Sensitive:   target.Sensitive,
-				Summary:     target.Summary,
-				DetailText:  target.Summary,
-				LacksDetail: strings.TrimSpace(target.Summary) == "",
-			}
-		}
+		detail, readErr := triager.CheckAndReadUpdate(turnCtx, target)
 
 		s.mu.Lock()
 		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
