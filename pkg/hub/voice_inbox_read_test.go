@@ -318,33 +318,30 @@ func TestVoiceInbox_BinderHasSingleConstructionSiteAndCaller(t *testing.T) {
 	credCall := regexp.MustCompile(`(?i)contextWithCredentialContext\(|principal\.ContextWithCredentialContext\(`)
 	binderCall := regexp.MustCompile(`\bvoiceInboxContext\(`)
 	var credSites, binderCalls []string
-	scan := func(dir string) {
-		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	// pkgmove:scan-covers guardScanSubdirs
+	// scanned through guardScanSubdirs: pkg/hub and every area moved out of it.
+	files, err := globGuardScanDirs(".", "*.go")
+	require.NoError(t, err)
+	for _, path := range files {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		raw, err := os.ReadFile(path)
 		require.NoError(t, err)
-		for _, path := range files {
-			if strings.HasSuffix(path, "_test.go") {
+		base := filepath.Base(path)
+		isVoice := strings.Contains(base, "voice") || strings.Contains(filepath.Dir(path), "voice") || strings.Contains(filepath.Dir(path), "delegate")
+		for i, line := range strings.Split(string(raw), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "//") {
 				continue
 			}
-			raw, err := os.ReadFile(path)
-			require.NoError(t, err)
-			base := filepath.Base(path)
-			isVoice := strings.Contains(base, "voice") || strings.Contains(dir, "voice") || strings.Contains(dir, "delegate")
-			for i, line := range strings.Split(string(raw), "\n") {
-				if strings.HasPrefix(strings.TrimSpace(line), "//") {
-					continue
-				}
-				if isVoice && credCall.MatchString(line) {
-					credSites = append(credSites, base+":"+string(rune('0'+i%10)))
-				}
-				if binderCall.MatchString(line) && !strings.Contains(line, "func voiceInboxContext(") {
-					binderCalls = append(binderCalls, base)
-				}
+			if isVoice && credCall.MatchString(line) {
+				credSites = append(credSites, base+":"+string(rune('0'+i%10)))
+			}
+			if binderCall.MatchString(line) && !strings.Contains(line, "func voiceInboxContext(") {
+				binderCalls = append(binderCalls, base)
 			}
 		}
 	}
-	scan(".")
-	scan("voice")
-	scan("delegate")
 	assert.Len(t, credSites, 1, "credential context may be built in one voice site only: %v", credSites)
 	assert.Equal(t, []string{"deps_voice.go"}, binderCalls, "voiceInboxContext must have exactly one caller")
 }
