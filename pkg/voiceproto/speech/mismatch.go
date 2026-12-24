@@ -89,6 +89,11 @@ func ClassifyRejection(approved, transcript string) MismatchSubreason {
 		return ClassifyMismatch(approved, transcript)
 	case VerifyPartial:
 		want, got := tokenize(approved), tokenize(transcript)
+		if len(want) == 0 || len(got) == 0 {
+			// Unreachable today (VerifyPartial needs both non-empty); kept so
+			// a future verifier change cannot turn a diagnostic into a panic.
+			return MismatchOther
+		}
 		headSame, tailSame := got[0] == want[0], got[len(got)-1] == want[len(want)-1]
 		switch {
 		case !headSame && !slices.Contains(want, got[0]):

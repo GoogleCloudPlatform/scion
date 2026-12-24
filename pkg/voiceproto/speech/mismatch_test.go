@@ -142,3 +142,18 @@ func TestClassifyRejectionPartial(t *testing.T) {
 		}
 	}
 }
+
+// TestClassifyRejectionEmptyAfterTokenize guards the classifier against inputs
+// that are empty once tokenized (punctuation-only or blank): it must never
+// panic and must keep the verifier's rejection.
+func TestClassifyRejectionEmptyAfterTokenize(t *testing.T) {
+	for _, in := range [][2]string{
+		{"", ""}, {"hi", ""}, {"", "hi"}, {"!!!", "hi"}, {"hi", "???"}, {"…", "…"},
+	} {
+		if v := VerifyTranscript(in[0], in[1]); v == VerifyOK {
+			t.Fatalf("%q accepted", in)
+		}
+		_ = ClassifyRejection(in[0], in[1])
+		_ = ClassifyMismatch(in[0], in[1])
+	}
+}
