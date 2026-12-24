@@ -431,6 +431,7 @@ export class ScionPageVoice extends LitElement {
     }
 
     .dot-key-item {
+      min-width: 0;
       display: flex;
       align-items: center;
       gap: 0.375rem;
@@ -445,6 +446,11 @@ export class ScionPageVoice extends LitElement {
       border-color: var(--scion-text);
       color: var(--scion-text);
       font-weight: 600;
+    }
+
+    .key-label {
+      min-width: 0;
+      overflow-wrap: anywhere;
     }
 
     .key-marker {
@@ -511,6 +517,13 @@ export class ScionPageVoice extends LitElement {
 
       .dot-key {
         grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      /* Reserve room for the current-state check inside its outline. */
+      .dot-key-item {
+        gap: 0.25rem;
+        padding: 0.25rem 0.375rem;
+        font-size: 0.75rem;
       }
     }
 
@@ -1120,10 +1133,6 @@ export class ScionPageVoice extends LitElement {
       color: var(--scion-text);
       font-size: 0.8125rem;
       overflow-wrap: break-word;
-    }
-
-    .offline-feed-notice .secondary-button {
-      min-height: 44px;
     }
 
     .composer-status-notice {
@@ -1764,11 +1773,33 @@ export class ScionPageVoice extends LitElement {
       : 'Discussing the selected conversation';
   }
 
+  /**
+   * The connection control swaps elements as the state changes (Connect,
+   * Connecting, Disconnect). A keyboard activation keeps focus on the control.
+   */
+  private keepConnectionFocus = 0;
+
+  override updated(): void {
+    if (!this.keepConnectionFocus) return;
+    if (Date.now() - this.keepConnectionFocus > 10_000) {
+      this.keepConnectionFocus = 0;
+      return;
+    }
+    const btn = this.renderRoot.querySelector<HTMLButtonElement>(
+      '[data-voice-connection-action]:not([disabled])'
+    );
+    if (!btn) return;
+    this.keepConnectionFocus = 0;
+    btn.focus();
+  }
+
   private handleConnectClick(): void {
+    this.keepConnectionFocus = Date.now();
     void this.activeController().connect();
   }
 
   private handleDisconnectClick(): void {
+    this.keepConnectionFocus = Date.now();
     this.activeController().disconnect();
   }
 
@@ -1870,6 +1901,15 @@ export class ScionPageVoice extends LitElement {
     </p>`;
   }
 
+  /** Live (not history-only) replies are waiting, so a dropped connection needs recovery. */
+  private hasActionableReplies(): boolean {
+    return this.voiceState.feedItems.some((item) => {
+      if (item.kind === 'standalone_reply') return !item.reply.historyOnly;
+      if (item.kind === 'dispatch') return item.replies.some((r) => !r.historyOnly);
+      return false;
+    });
+  }
+
   private renderControls(): TemplateResult {
     const { micState, connectionState, localListening } = this.voiceState;
     const isMicActive = micState !== 'mic_off' || localListening;
@@ -1885,6 +1925,8 @@ export class ScionPageVoice extends LitElement {
     const noProvider = providerStatus === 'unconfigured' && connectionState !== 'connected';
     const connecting = connectionState === 'connecting';
     const connected = connectionState === 'connected';
+    // The top control is the sole recovery action; the feed only points to it.
+    const recovering = !connected && this.hasActionableReplies();
     const unavailable = (mode: VoiceActivationMode): boolean =>
       (mode === 'hotword' && !caps.hotwordAvailable) ||
       (mode === 'toggle_talk' && !caps.toggleTalkAvailable);
@@ -1939,11 +1981,12 @@ export class ScionPageVoice extends LitElement {
                     type="button"
                     class="secondary-button"
                     data-voice-connection-action="connect"
+                    data-voice-reconnect=${recovering ? '' : nothing}
                     ?disabled=${noProvider}
                     aria-describedby=${noProvider ? 'voice-connect-note' : nothing}
                     @click=${this.handleConnectClick}
                   >
-                    Connect
+                    ${recovering ? 'Reconnect' : 'Connect'}
                   </button>`}
         </div>
 
@@ -3459,18 +3502,10 @@ export class ScionPageVoice extends LitElement {
       ${hasActionableReplies && connectionState !== 'connected'
         ? html`
             <div class="offline-feed-notice" data-pending-hint="offline" role="status">
-              <span>Voice disconnected. Reconnect to play or dismiss replies.</span>
-              <button
-                type="button"
-                class="secondary-button"
-                data-voice-reconnect
-                ?disabled=${connectionState === 'connecting'}
-                @click=${(): void => {
-                  void this.activeController().connect();
-                }}
+              <span
+                >Voice disconnected. Use Reconnect in the controls above to play or dismiss
+                replies.</span
               >
-                ${connectionState === 'connecting' ? 'Connecting…' : 'Reconnect'}
-              </button>
             </div>
           `
         : nothing}

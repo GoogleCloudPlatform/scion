@@ -49,6 +49,7 @@ interface Hub {
   hellos: number;
   cardActions: Array<Record<string, unknown>>;
   inputStarts: number;
+  types: string[];
   provider: string;
   card: (id: string, seq: number, state: string) => void;
 }
@@ -59,6 +60,7 @@ async function installHub(context: BrowserContext): Promise<Hub> {
     hellos: 0,
     cardActions: [],
     inputStarts: 0,
+    types: [],
     provider: '',
     card(id, seq, state) {
       hub.sockets[hub.sockets.length - 1].send(
@@ -87,22 +89,40 @@ async function installHub(context: BrowserContext): Promise<Hub> {
       }
       close(): void {}
     } as unknown as typeof EventSource;
-    const w = window as unknown as { __gum: number };
+    // Controlled microphone: silence by default, a tone while __setSpeech(true).
+    // Stands in for a real device so pauses between turns are deterministic.
+    const w = window as unknown as {
+      __gum: number;
+      __setSpeech: (on: boolean) => void;
+    };
     w.__gum = 0;
+    let gain: GainNode | null = null;
     const md = navigator.mediaDevices;
-    if (md?.getUserMedia) {
-      const real = md.getUserMedia.bind(md);
-      md.getUserMedia = (c?: MediaStreamConstraints) => {
+    if (md) {
+      md.getUserMedia = async () => {
         w.__gum++;
-        return real(c);
+        const ac = new AudioContext();
+        await ac.resume();
+        const osc = ac.createOscillator();
+        osc.frequency.value = 220;
+        gain = ac.createGain();
+        gain.gain.value = 0;
+        const dest = ac.createMediaStreamDestination();
+        osc.connect(gain).connect(dest);
+        osc.start();
+        return dest.stream;
       };
     }
+    w.__setSpeech = (on: boolean) => {
+      if (gain) gain.gain.value = on ? 0.5 : 0;
+    };
   });
   await context.routeWebSocket('**/api/v1/voice/ws', (ws) => {
     hub.sockets.push(ws);
     ws.onMessage((msg) => {
       if (typeof msg !== 'string') return;
       const m = JSON.parse(msg) as Record<string, unknown>;
+      hub.types.push(String(m.type));
       if (m.type === 'session.hello') {
         hub.hellos++;
         const caps = Array.isArray(m.capabilities) ? (m.capabilities as string[]) : [];
@@ -173,6 +193,57 @@ async function ctrl(page: Page, fn: 'connect' | 'disconnect'): Promise<void> {
   }, fn);
 }
 
+async function checkToolbarGeometry(page: Page, tag: string): Promise<void> {
+  const geo = await page.evaluate(() => {
+    const find = (root: ParentNode, sel: string): Element | null => {
+      const hit = root.querySelector(sel);
+      if (hit) return hit;
+      for (const el of Array.from(root.querySelectorAll('*'))) {
+        if (el.shadowRoot) {
+          const inner = find(el.shadowRoot, sel);
+          if (inner) return inner;
+        }
+      }
+      return null;
+    };
+    const header = find(document, 'scion-header') as HTMLElement;
+    const root = header.shadowRoot!;
+    const rect = (el: Element | null) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { l: r.left, t: r.top, r: r.right, b: r.bottom };
+    };
+    const logo = root.querySelector('.logo');
+    const mark = root.querySelector('.logo-icon, .brand-logo-wrap');
+    const text = root.querySelector('.logo-text strong');
+    const micHost = root.querySelector('scion-voice-mic-button');
+    return {
+      logo: rect(logo),
+      mark: rect(mark),
+      text: rect(text),
+      textClipped: text
+        ? (text as HTMLElement).scrollWidth > (text as HTMLElement).clientWidth
+        : false,
+      mic: rect(micHost?.shadowRoot?.querySelector('button') ?? micHost),
+      vw: window.innerWidth,
+    };
+  });
+  const overlap = (
+    a: { l: number; t: number; r: number; b: number } | null,
+    b: { l: number; t: number; r: number; b: number } | null
+  ): boolean =>
+    !!a && !!b && a.l < b.r - 0.5 && b.l < a.r - 0.5 && a.t < b.b - 0.5 && b.t < a.b - 0.5;
+  console.log(`GEOMETRY ${tag} ${JSON.stringify(geo)}`);
+  expect(geo.mic).not.toBeNull();
+  expect(overlap(geo.mic, geo.logo)).toBe(false);
+  expect(overlap(geo.mic, geo.mark)).toBe(false);
+  // The visible brand never touches the mic; at 320px the wordmark text is
+  // replaced by the mark alone instead of truncating to a single letter.
+  expect(geo.mic!.l - geo.mark!.r).toBeGreaterThanOrEqual(8);
+  if (!geo.textClipped) expect(overlap(geo.mic, geo.text)).toBe(false);
+  expect(geo.mic!.r).toBeLessThanOrEqual(geo.vw);
+}
+
 const VIEWPORTS = [
   { label: 'desktop-1280', width: 1280, height: 800, touch: false },
   { label: 'narrow-375', width: 375, height: 812, touch: true },
@@ -207,55 +278,26 @@ for (const vp of VIEWPORTS) {
         expect(hintText).not.toMatch(/connect|talk|activate/i);
         await shot(page, `${tag}-01-no-provider.png`);
 
-        const geo = await page.evaluate(() => {
-          const find = (root: ParentNode, sel: string): Element | null => {
-            const hit = root.querySelector(sel);
-            if (hit) return hit;
-            for (const el of Array.from(root.querySelectorAll('*'))) {
-              if (el.shadowRoot) {
-                const inner = find(el.shadowRoot, sel);
-                if (inner) return inner;
-              }
-            }
-            return null;
-          };
-          const header = find(document, 'scion-header') as HTMLElement;
-          const root = header.shadowRoot!;
-          const rect = (el: Element | null) => {
-            if (!el) return null;
-            const r = el.getBoundingClientRect();
-            return { l: r.left, t: r.top, r: r.right, b: r.bottom };
-          };
-          const logo = root.querySelector('.logo');
-          const mark = root.querySelector('.logo-icon, .brand-logo-wrap');
-          const text = root.querySelector('.logo-text strong');
-          const micHost = root.querySelector('scion-voice-mic-button');
-          return {
-            logo: rect(logo),
-            mark: rect(mark),
-            text: rect(text),
-            textClipped: text
-              ? (text as HTMLElement).scrollWidth > (text as HTMLElement).clientWidth
-              : false,
-            mic: rect(micHost?.shadowRoot?.querySelector('button') ?? micHost),
-            vw: window.innerWidth,
-          };
-        });
-        const overlap = (
-          a: { l: number; t: number; r: number; b: number } | null,
-          b: { l: number; t: number; r: number; b: number } | null
-        ): boolean =>
-          !!a && !!b && a.l < b.r - 0.5 && b.l < a.r - 0.5 && a.t < b.b - 0.5 && b.t < a.b - 0.5;
-        console.log(`GEOMETRY ${tag} ${JSON.stringify(geo)}`);
-        expect(geo.mic).not.toBeNull();
-        expect(overlap(geo.mic, geo.logo)).toBe(false);
-        expect(overlap(geo.mic, geo.mark)).toBe(false);
-        // The visible brand never touches the mic; at 320px the wordmark text is
-        // replaced by the mark alone instead of truncating to a single letter.
-        expect(geo.mic!.l - geo.mark!.r).toBeGreaterThanOrEqual(8);
-        if (!geo.textClipped) expect(overlap(geo.mic, geo.text)).toBe(false);
-        expect(geo.mic!.r).toBeLessThanOrEqual(geo.vw);
+        await checkToolbarGeometry(page, tag);
         void hub;
+      });
+
+      test('Profile microphone help: approved copy and Chrome on iPhone steps', async ({
+        context,
+      }) => {
+        await installHub(context);
+        const page = await context.newPage();
+        await page.goto('/profile/voice', { waitUntil: 'domcontentloaded' });
+        const help = page.locator('scion-page-profile-voice #safari-mic-help');
+        await expect(help).toBeVisible();
+        await expect(help).toContainText('In hands-free mode it stays on between turns.');
+        await help
+          .locator('sl-details')
+          .evaluate((el) => ((el as HTMLElement & { open: boolean }).open = true));
+        await expect(help).toContainText('Chrome on iPhone');
+        await help.scrollIntoViewIfNeeded();
+        await shot(page, `${tag}-10-profile-mic-privacy-help.png`);
+        expect(await gum(page)).toBe(0);
       });
 
       test('combined flow and three failed cards with one reconnect', async ({ context }) => {
@@ -282,22 +324,47 @@ for (const vp of VIEWPORTS) {
         expect(hub.inputStarts).toBe(0);
         await shot(page, `${tag}-03-connected-mic-off.png`);
 
-        // Explicit capture: hands-free keeps the mic on between turns.
+        // Explicit capture. Controlled silence: orange Listening, mic still on.
+        const keyState = feed.locator('[data-voice-key] [data-current="true"]');
+        const pill = feed.locator('.state-pill');
         await mic.click();
         await expect.poll(() => gum(page)).toBeGreaterThan(0);
         await expect(mic).toHaveAttribute('aria-pressed', 'true');
-        await shot(page, `${tag}-04-capturing.png`);
+        await expect(keyState).toHaveAttribute('data-dot-state', 'waiting');
+        await expect(keyState).toContainText('Listening');
+        await expect(pill).toContainText('Mic on');
+        await shot(page, `${tag}-04-capturing-listening.png`);
         const gumAfterCapture = await gum(page);
         await page.waitForTimeout(1500); // pause between turns
         await expect(mic).toHaveAttribute('aria-pressed', 'true');
+        await expect(keyState).toHaveAttribute('data-dot-state', 'waiting');
+        await expect(pill).toContainText('Mic on');
         expect(await gum(page)).toBe(gumAfterCapture);
-        await shot(page, `${tag}-05-hands-free-pause.png`);
+        await shot(page, `${tag}-05-hands-free-pause-listening.png`);
+        await checkToolbarGeometry(page, `${tag}-during-pause`);
 
-        // Keyboard focus + accessible status.
+        // Resume speech: red Sending audio, then back to Listening after silence.
+        await page.evaluate(() =>
+          (window as unknown as { __setSpeech: (on: boolean) => void }).__setSpeech(true)
+        );
+        await expect(keyState).toHaveAttribute('data-dot-state', 'capturing');
+        await expect(pill).toContainText('Mic on');
+        await shot(page, `${tag}-05b-hands-free-resumed-speech.png`);
+        await checkToolbarGeometry(page, `${tag}-during-speech`);
+        await page.evaluate(() =>
+          (window as unknown as { __setSpeech: (on: boolean) => void }).__setSpeech(false)
+        );
+        await expect(keyState).toHaveAttribute('data-dot-state', 'waiting', { timeout: 15_000 });
+        expect(await gum(page)).toBe(gumAfterCapture);
+
+        // Visible keyboard focus on the toolbar mic.
+        await page.keyboard.press('Shift+Tab');
+        await page.keyboard.press('Tab');
         await mic.focus();
         await expect(mic).toBeFocused();
+        await expect(mic).toHaveCSS('outline-style', /solid|auto/);
         await expect(feed.locator('[role="status"]').first()).toBeAttached();
-        await shot(page, `${tag}-06-keyboard-focus.png`);
+        await shot(page, `${tag}-06-keyboard-focus-visible.png`);
 
         // Turn the mic off, then three failed cards.
         await mic.click();
@@ -305,41 +372,79 @@ for (const vp of VIEWPORTS) {
         for (let i = 1; i <= 3; i++) hub.card(`r${i}`, i, 'speech_failed');
         await expect(feed.locator('[data-reply-card]')).toHaveCount(3);
 
-        // Disconnect.
+        // Disconnect with three failed cards.
         const gumBefore = await gum(page);
         const startsBefore = hub.inputStarts;
         void hub.sockets[hub.sockets.length - 1].close({ code: 1006, reason: 'drop' });
-        const reconnect = feed.locator('[data-voice-reconnect]');
-        await expect(reconnect).toHaveCount(1);
         await expect(feed.locator('[data-connection="disconnected"]')).toBeVisible();
+        await expect(feed.locator('.offline-feed-notice')).toBeVisible();
+
+        // Exactly one recovery action on the whole page, labelled Reconnect.
+        const recovery = feed.locator('[data-voice-connection-action="connect"]');
+        await expect(recovery).toHaveCount(1);
+        await expect(recovery).toHaveText('Reconnect');
+        const labels = await page.evaluate(() => {
+          const out: string[] = [];
+          const walk = (root: ParentNode): void => {
+            for (const el of Array.from(root.querySelectorAll('*'))) {
+              if (el.tagName === 'BUTTON' || el.getAttribute('role') === 'button') {
+                const t = (el.textContent ?? '').trim();
+                if (/^(re)?connect$/i.test(t)) out.push(t);
+              }
+              if (el.shadowRoot) walk(el.shadowRoot);
+            }
+          };
+          walk(document);
+          return out;
+        });
+        console.log(`RECOVERY_LABELS ${tag} ${JSON.stringify(labels)}`);
+        expect(labels).toEqual(['Reconnect']);
+        await expect(feed.locator('.offline-feed-notice button')).toHaveCount(0);
+        await expect(feed.locator('.offline-feed-notice')).toContainText(
+          'Reconnect in the controls'
+        );
+        // The current-state check stays inside its outline.
+        const keyFit = await feed.locator('.dot-key-item').evaluateAll((items) =>
+          items.map((item) => {
+            const box = item.getBoundingClientRect();
+            return Array.from(item.children).every((c) => {
+              const r = c.getBoundingClientRect();
+              return r.left >= box.left - 0.5 && r.right <= box.right + 0.5;
+            });
+          })
+        );
+        expect(keyFit).toEqual([true, true, true, true]);
         await shot(page, `${tag}-07-three-failed-disconnected.png`);
 
         const text = await feed.evaluate((el) => (el as HTMLElement).shadowRoot!.textContent ?? '');
         const offlineMentions = (text.match(/Voice disconnected/g) ?? []).length;
-        console.log(
-          `OFFLINE_MENTIONS ${tag} ${offlineMentions} reconnectButtons=${await reconnect.count()}`
-        );
         const perCard = await feed
           .locator('[data-reply-card] [data-reply-play-status]')
           .allTextContents();
-        console.log(`PER_CARD_STATUS ${tag} ${JSON.stringify(perCard)}`);
-        const alerts = await feed.locator('[role="alert"], [aria-live="assertive"]').count();
-        console.log(
-          `ALERTS ${tag} ${alerts} ${JSON.stringify(await feed.locator('[role="alert"]').allTextContents())}`
-        );
         expect(offlineMentions).toBe(1);
         for (const t of perCard) expect(t).not.toMatch(/disconnected|reconnect/i);
         expect(perCard).toHaveLength(3);
+        // Delivery uncertainty stays visible when a send was in flight.
+        console.log(
+          `ALERTS ${tag} ${JSON.stringify(await feed.locator('[role="alert"]').allTextContents())}`
+        );
 
-        // Reconnect with the single action; mic stays off.
-        await reconnect.click();
+        // Keyboard recovery: focus the single control, press Enter; focus is kept.
+        const typesBefore = hub.types.length;
+        await recovery.focus();
+        await expect(recovery).toBeFocused();
+        await page.keyboard.press('Enter');
         await expect(feed.locator('[data-connection="connected"]')).toBeVisible();
+        await expect(feed.locator('[data-voice-connection-action]')).toBeFocused();
+        await expect(feed.locator('[data-voice-connection-action]')).toHaveText('Disconnect');
         for (let i = 1; i <= 3; i++) hub.card(`r${i}`, i, 'speech_failed');
         await expect(feed.locator('[data-reply-card]')).toHaveCount(3);
         expect(await gum(page)).toBe(gumBefore);
         expect(hub.inputStarts).toBe(startsBefore);
+        // Zero sends: the reconnect wrote only the session hello.
+        expect(hub.types.slice(typesBefore)).toEqual(['session.hello']);
         await expect(mic).toHaveAttribute('aria-pressed', 'false');
-        await shot(page, `${tag}-08-reconnected-mic-off.png`);
+        await shot(page, `${tag}-08-reconnected-mic-off-focus.png`);
 
         // Play sends exactly one selection, no capture.
         const play = feed.locator('[data-reply-play-button="r1"]');
@@ -349,6 +454,7 @@ for (const vp of VIEWPORTS) {
           .toBe(1);
         expect(await gum(page)).toBe(gumBefore);
         expect(hub.inputStarts).toBe(startsBefore);
+        expect(hub.types.slice(typesBefore).filter((t) => t === 'card.action')).toHaveLength(1);
         await shot(page, `${tag}-09-play-no-capture.png`);
       });
     });

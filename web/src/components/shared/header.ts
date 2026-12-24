@@ -814,6 +814,11 @@ export class ScionHeader extends LitElement {
        wordmark, which would truncate to a single letter beside the mic. Keep
        the mark and expose the name to assistive tech instead. */
     @media (max-width: 360px) {
+      /* The active mic also shows its status dot, which needs this room to
+         keep clear of the brand mark. */
+      .header-right {
+        gap: 0.125rem;
+      }
       .logo-text {
         position: absolute;
         width: 1px;

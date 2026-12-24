@@ -1256,6 +1256,14 @@ describe('<scion-page-voice>', () => {
     const reconnectBtns = root.querySelectorAll('[data-voice-reconnect]');
     expect(reconnectBtns).toHaveLength(1);
     expect(reconnectBtns[0].textContent?.trim()).toBe('Reconnect');
+    // The top control is the only connection action; the feed notice only points to it.
+    expect(
+      Array.from(root.querySelectorAll('button')).filter((b) =>
+        /^(re)?connect$/i.test(b.textContent?.trim() ?? '')
+      )
+    ).toHaveLength(1);
+    expect(root.querySelector('.offline-feed-notice button')).toBeNull();
+    expect(root.querySelector('.offline-feed-notice')?.textContent).toContain('Reconnect');
     // The connection state is announced once in the feed notice, not per failed card.
     expect(root.querySelector('[data-reply-play-status="m_off_1"]')?.textContent?.trim()).toBe(
       'Unable to play audio for this reply. Text summary is preserved above.'

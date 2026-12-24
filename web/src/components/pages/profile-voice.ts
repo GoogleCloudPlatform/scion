@@ -916,14 +916,14 @@ export class ScionPageProfileVoice extends LitElement {
                 </p>
                 <sl-details summary="Safari or Chrome keeps asking for the microphone?">
                   <p class="section-desc">
-                    Set Microphone to <strong>Allow</strong> for this site so your browser stops
+                    Set Microphone to <strong>Allow</strong> for this site so your browser may stop
                     asking each time.
                   </p>
                   <ol class="safari-mic-steps">
                     <li>
-                      <strong>Mac:</strong> With this site open, choose Safari &gt; Settings for
-                      This Website, then set Microphone to Allow. You can also open Safari &gt;
-                      Settings &gt; Websites &gt; Microphone and set this site to Allow.
+                      <strong>Safari on Mac:</strong> With this site open, choose Safari &gt;
+                      Settings for This Website, then set Microphone to Allow. You can also open
+                      Safari &gt; Settings &gt; Websites &gt; Microphone and set this site to Allow.
                     </li>
                     <li>
                       <strong>Chrome on iPhone:</strong> Open the iPhone Settings app, choose
