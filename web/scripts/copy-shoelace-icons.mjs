@@ -22,7 +22,7 @@
  *
  * To add a new icon: add its Bootstrap Icons name to the USED_ICONS array below,
  * then run `npm run copy:shoelace-icons`. Icons that Bootstrap Icons lacks live as
- * SVG files in web/icons/ and are copied automatically (e.g. `voice-head`).
+ * SVG files in web/icons/ and are copied automatically (e.g. `voice-cadence`).
  */
 
 import { cpSync, mkdirSync, existsSync, readdirSync } from 'fs';
