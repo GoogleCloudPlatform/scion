@@ -397,6 +397,29 @@ type WebChatMessageExt struct {
 // webchat_user_prefs, webchat_dm)
 // ---------------------------------------------------------------------------
 
+// Topic creator principal kinds persisted in webchat_topic.created_by_kind.
+const (
+	TopicCreatorUser    = "user"
+	TopicCreatorAgent   = "agent"
+	TopicCreatorUnknown = "unknown"
+)
+
+func normalizeTopicCreatorKind(kind string) string {
+	switch kind {
+	case TopicCreatorUser, TopicCreatorAgent:
+		return kind
+	default:
+		return TopicCreatorUnknown
+	}
+}
+
+func generalTopicCreatorKind(createdBy string) string {
+	if createdBy != "" && createdBy != "system" {
+		return TopicCreatorUser
+	}
+	return TopicCreatorUnknown
+}
+
 // WebChatTopic represents a shared thread entity within a space (project).
 // One row per thread; the #general topic has IsGeneral = true.
 type WebChatTopic struct {
@@ -407,6 +430,7 @@ type WebChatTopic struct {
 	DefaultAgent   string     `json:"defaultAgent,omitempty"`   // empty = no default
 	ConversationID string     `json:"conversationId,omitempty"` // reverse pointer to conversations.id
 	CreatedBy      string     `json:"createdBy"`
+	CreatedByKind  string     `json:"createdByKind,omitempty"`
 	CreatedAt      time.Time  `json:"createdAt"`
 	LastMessageID  string     `json:"lastMessageId,omitempty"`
 	LastActivityAt time.Time  `json:"lastActivityAt"`
@@ -677,6 +701,7 @@ CREATE TABLE IF NOT EXISTS webchat_topic (
     default_agent TEXT,
     conversation_id TEXT,
     created_by    TEXT NOT NULL,
+    created_by_kind TEXT NOT NULL DEFAULT 'unknown',
     created_at    TEXT NOT NULL,
     last_message_id TEXT,
     last_activity_at TEXT,
@@ -993,10 +1018,11 @@ func (s *SqliteWebChatStore) CreateTopic(ctx context.Context, topic WebChatTopic
 	defer tx.Rollback() //nolint:errcheck
 
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO webchat_topic (id, project_id, name, is_general, default_agent, conversation_id, created_by, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO webchat_topic (id, project_id, name, is_general, default_agent, conversation_id, created_by, created_by_kind, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		topic.ID, topic.ProjectID, topic.Name, isGeneral,
 		NullableString(topic.DefaultAgent), topic.ConversationID, topic.CreatedBy,
+		normalizeTopicCreatorKind(topic.CreatedByKind),
 		topic.CreatedAt.UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return fmt.Errorf("webchat store: create topic: %w", err)
@@ -1030,7 +1056,7 @@ func (s *SqliteWebChatStore) GetTopic(ctx context.Context, topicID string) (*Web
 		const query = `
 SELECT t.id, t.project_id, t.name, t.is_general, COALESCE(t.default_agent, ''),
        COALESCE(t.conversation_id, ''),
-       t.created_by, t.created_at, COALESCE(t.last_message_id, ''),
+       t.created_by, t.created_by_kind, t.created_at, COALESCE(t.last_message_id, ''),
        COALESCE(t.last_activity_at, ''), t.deleted_at, c.archived_at
   FROM webchat_topic t
   LEFT JOIN conversations c ON c.id = t.conversation_id
@@ -1044,7 +1070,7 @@ SELECT t.id, t.project_id, t.name, t.is_general, COALESCE(t.default_agent, ''),
 		err := s.db.QueryRowContext(ctx, query, topicID).Scan(
 			&t.ID, &t.ProjectID, &t.Name, &isGeneral, &t.DefaultAgent,
 			&t.ConversationID,
-			&t.CreatedBy, &createdAtStr, &t.LastMessageID, &activityStr, &deletedAtStr, &archivedAtRaw)
+			&t.CreatedBy, &t.CreatedByKind, &createdAtStr, &t.LastMessageID, &activityStr, &deletedAtStr, &archivedAtRaw)
 		if err != nil {
 			if err == sql.ErrNoRows {
 				return nil, nil
@@ -1069,7 +1095,7 @@ SELECT t.id, t.project_id, t.name, t.is_general, COALESCE(t.default_agent, ''),
 	const query = `
 SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
        COALESCE(conversation_id, ''),
-       created_by, created_at, COALESCE(last_message_id, ''),
+       created_by, created_by_kind, created_at, COALESCE(last_message_id, ''),
        COALESCE(last_activity_at, ''), deleted_at
   FROM webchat_topic
  WHERE id = ? AND deleted_at IS NULL
@@ -1081,7 +1107,7 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 	err := s.db.QueryRowContext(ctx, query, topicID).Scan(
 		&t.ID, &t.ProjectID, &t.Name, &isGeneral, &t.DefaultAgent,
 		&t.ConversationID,
-		&t.CreatedBy, &createdAtStr, &t.LastMessageID, &activityStr, &deletedAtStr)
+		&t.CreatedBy, &t.CreatedByKind, &createdAtStr, &t.LastMessageID, &activityStr, &deletedAtStr)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
@@ -1104,7 +1130,7 @@ func (s *SqliteWebChatStore) GetTopicIncludingDeleted(ctx context.Context, topic
 	const query = `
 SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
        COALESCE(conversation_id, ''),
-       created_by, created_at, COALESCE(last_message_id, ''),
+       created_by, created_by_kind, created_at, COALESCE(last_message_id, ''),
        COALESCE(last_activity_at, ''), deleted_at
   FROM webchat_topic
  WHERE id = ?
@@ -1116,7 +1142,7 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 	err := s.db.QueryRowContext(ctx, query, topicID).Scan(
 		&t.ID, &t.ProjectID, &t.Name, &isGeneral, &t.DefaultAgent,
 		&t.ConversationID,
-		&t.CreatedBy, &createdAtStr, &t.LastMessageID, &activityStr, &deletedAtStr)
+		&t.CreatedBy, &t.CreatedByKind, &createdAtStr, &t.LastMessageID, &activityStr, &deletedAtStr)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
@@ -1206,7 +1232,7 @@ func (s *SqliteWebChatStore) ListTopicsIncludingDeletedForProjects(ctx context.C
 		query := fmt.Sprintf(`
 SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
        COALESCE(conversation_id, ''),
-       created_by, created_at, COALESCE(last_message_id, ''),
+       created_by, created_by_kind, created_at, COALESCE(last_message_id, ''),
        COALESCE(last_activity_at, ''), deleted_at
   FROM webchat_topic
  WHERE project_id IN (%s)
@@ -1223,7 +1249,7 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 			var deletedAtStr *string
 			if err := rows.Scan(&t.ID, &t.ProjectID, &t.Name, &isGeneral, &t.DefaultAgent,
 				&t.ConversationID,
-				&t.CreatedBy, &createdAtStr, &t.LastMessageID, &activityStr, &deletedAtStr); err != nil {
+				&t.CreatedBy, &t.CreatedByKind, &createdAtStr, &t.LastMessageID, &activityStr, &deletedAtStr); err != nil {
 				_ = rows.Close()
 				return nil, fmt.Errorf("webchat store: scan topic: %w", err)
 			}
@@ -1254,7 +1280,7 @@ func (s *SqliteWebChatStore) listTopics(ctx context.Context, projectID string, i
 		query := `
 SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
        COALESCE(conversation_id, ''),
-       created_by, created_at, COALESCE(last_message_id, ''),
+       created_by, created_by_kind, created_at, COALESCE(last_message_id, ''),
        COALESCE(last_activity_at, ''), deleted_at
   FROM webchat_topic
  WHERE project_id = ? AND deleted_at IS NULL
@@ -1264,7 +1290,7 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 			query = `
 SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
        COALESCE(conversation_id, ''),
-       created_by, created_at, COALESCE(last_message_id, ''),
+       created_by, created_by_kind, created_at, COALESCE(last_message_id, ''),
        COALESCE(last_activity_at, ''), deleted_at
   FROM webchat_topic
  WHERE project_id = ?
@@ -1285,7 +1311,7 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 			var deletedAtStr *string
 			if err := rows.Scan(&t.ID, &t.ProjectID, &t.Name, &isGeneral, &t.DefaultAgent,
 				&t.ConversationID,
-				&t.CreatedBy, &createdAtStr, &t.LastMessageID, &activityStr, &deletedAtStr); err != nil {
+				&t.CreatedBy, &t.CreatedByKind, &createdAtStr, &t.LastMessageID, &activityStr, &deletedAtStr); err != nil {
 				return nil, fmt.Errorf("webchat store: scan topic: %w", err)
 			}
 			t.IsGeneral = isGeneral != 0
@@ -1310,7 +1336,7 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 	query := `
 SELECT t.id, t.project_id, t.name, t.is_general, COALESCE(t.default_agent, ''),
        COALESCE(t.conversation_id, ''),
-       t.created_by, t.created_at, COALESCE(t.last_message_id, ''),
+       t.created_by, t.created_by_kind, t.created_at, COALESCE(t.last_message_id, ''),
        COALESCE(t.last_activity_at, ''), t.deleted_at, c.archived_at
   FROM webchat_topic t
   LEFT JOIN conversations c ON c.id = t.conversation_id
@@ -1332,7 +1358,7 @@ SELECT t.id, t.project_id, t.name, t.is_general, COALESCE(t.default_agent, ''),
 		var archivedAtRaw any
 		if err := rows.Scan(&t.ID, &t.ProjectID, &t.Name, &isGeneral, &t.DefaultAgent,
 			&t.ConversationID,
-			&t.CreatedBy, &createdAtStr, &t.LastMessageID, &activityStr, &deletedAtStr, &archivedAtRaw); err != nil {
+			&t.CreatedBy, &t.CreatedByKind, &createdAtStr, &t.LastMessageID, &activityStr, &deletedAtStr, &archivedAtRaw); err != nil {
 			return nil, fmt.Errorf("webchat store: scan topic: %w", err)
 		}
 		t.IsGeneral = isGeneral != 0
@@ -1382,7 +1408,7 @@ func (s *SqliteWebChatStore) ListTopicsByProjectsWithFilter(ctx context.Context,
 		query := fmt.Sprintf(`
 SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
        COALESCE(conversation_id, ''),
-       created_by, created_at, COALESCE(last_message_id, ''),
+       created_by, created_by_kind, created_at, COALESCE(last_message_id, ''),
        COALESCE(last_activity_at, ''), deleted_at
   FROM webchat_topic
  WHERE project_id IN (%s) AND deleted_at IS NULL
@@ -1402,7 +1428,7 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 			var deletedAtStr *string
 			if err := rows.Scan(&t.ID, &t.ProjectID, &t.Name, &isGeneral, &t.DefaultAgent,
 				&t.ConversationID,
-				&t.CreatedBy, &createdAtStr, &t.LastMessageID, &activityStr, &deletedAtStr); err != nil {
+				&t.CreatedBy, &t.CreatedByKind, &createdAtStr, &t.LastMessageID, &activityStr, &deletedAtStr); err != nil {
 				return nil, fmt.Errorf("webchat store: scan topic: %w", err)
 			}
 			t.IsGeneral = isGeneral != 0
@@ -1419,7 +1445,7 @@ SELECT id, project_id, name, is_general, COALESCE(default_agent, ''),
 	query := fmt.Sprintf(`
 SELECT t.id, t.project_id, t.name, t.is_general, COALESCE(t.default_agent, ''),
        COALESCE(t.conversation_id, ''),
-       t.created_by, t.created_at, COALESCE(t.last_message_id, ''),
+       t.created_by, t.created_by_kind, t.created_at, COALESCE(t.last_message_id, ''),
        COALESCE(t.last_activity_at, ''), t.deleted_at, c.archived_at
   FROM webchat_topic t
   LEFT JOIN conversations c ON c.id = t.conversation_id
@@ -1441,7 +1467,7 @@ SELECT t.id, t.project_id, t.name, t.is_general, COALESCE(t.default_agent, ''),
 		var archivedAtRaw any
 		if err := rows.Scan(&t.ID, &t.ProjectID, &t.Name, &isGeneral, &t.DefaultAgent,
 			&t.ConversationID,
-			&t.CreatedBy, &createdAtStr, &t.LastMessageID, &activityStr, &deletedAtStr, &archivedAtRaw); err != nil {
+			&t.CreatedBy, &t.CreatedByKind, &createdAtStr, &t.LastMessageID, &activityStr, &deletedAtStr, &archivedAtRaw); err != nil {
 			return nil, fmt.Errorf("webchat store: scan topic: %w", err)
 		}
 		t.IsGeneral = isGeneral != 0
@@ -1809,22 +1835,23 @@ func (s *SqliteWebChatStore) EnsureGeneralTopic(ctx context.Context, projectID, 
 	}
 	defer tx.Rollback() //nolint:errcheck
 
+	creatorKind := generalTopicCreatorKind(createdBy)
 	var insert string
 	if hasConvTable {
-		insert = `INSERT INTO webchat_topic (id, project_id, name, is_general, conversation_id, created_by, created_at)
-VALUES (?, ?, 'general', 1, ?, ?, ?)
+		insert = `INSERT INTO webchat_topic (id, project_id, name, is_general, conversation_id, created_by, created_by_kind, created_at)
+VALUES (?, ?, 'general', 1, ?, ?, ?, ?)
 ON CONFLICT DO NOTHING`
 	} else {
-		insert = `INSERT INTO webchat_topic (id, project_id, name, is_general, created_by, created_at)
-VALUES (?, ?, 'general', 1, ?, ?)
+		insert = `INSERT INTO webchat_topic (id, project_id, name, is_general, created_by, created_by_kind, created_at)
+VALUES (?, ?, 'general', 1, ?, ?, ?)
 ON CONFLICT DO NOTHING`
 	}
 
 	var res sql.Result
 	if hasConvTable {
-		res, err = tx.ExecContext(ctx, insert, newID, projectID, convID, createdBy, now)
+		res, err = tx.ExecContext(ctx, insert, newID, projectID, convID, createdBy, creatorKind, now)
 	} else {
-		res, err = tx.ExecContext(ctx, insert, newID, projectID, createdBy, now)
+		res, err = tx.ExecContext(ctx, insert, newID, projectID, createdBy, creatorKind, now)
 	}
 	if err != nil {
 		return "", false, fmt.Errorf("webchat store: ensure general topic: %w", err)
@@ -2443,6 +2470,9 @@ func (s *SqliteWebChatStore) runMigrations() error {
 	if err := s.addTopicConversationID(); err != nil {
 		return fmt.Errorf("topic conversation_id: %w", err)
 	}
+	if err := s.addTopicCreatedByKind(); err != nil {
+		return fmt.Errorf("topic created_by_kind: %w", err)
+	}
 	if err := s.backfillTopicConversations(); err != nil {
 		return fmt.Errorf("topic conversation backfill: %w", err)
 	}
@@ -2534,6 +2564,25 @@ func (s *SqliteWebChatStore) addTopicConversationID() error {
 	}
 
 	return s.markMigrationCompleted("topic_conversation_id")
+}
+
+// addTopicCreatedByKind adds the created_by_kind column to webchat_topic for
+// existing databases. Pre-existing rows receive the 'unknown' default.
+func (s *SqliteWebChatStore) addTopicCreatedByKind() error {
+	done, err := s.migrationCompleted("topic_created_by_kind")
+	if err != nil {
+		return err
+	}
+	if done {
+		return nil
+	}
+
+	_, err = s.db.Exec(`ALTER TABLE webchat_topic ADD COLUMN created_by_kind TEXT NOT NULL DEFAULT 'unknown'`)
+	if err != nil && !strings.Contains(err.Error(), "duplicate column") {
+		return err
+	}
+
+	return s.markMigrationCompleted("topic_created_by_kind")
 }
 
 // backfillTopicConversations creates conversation rows for existing webchat_topic
@@ -3593,13 +3642,14 @@ func (s *SqliteWebChatStore) PromoteDM(ctx context.Context, topic WebChatTopic, 
 	if topic.IsGeneral {
 		isGeneral = 1
 	}
+	topic.CreatedByKind = normalizeTopicCreatorKind(topic.CreatedByKind)
 	_, err = tx.ExecContext(ctx,
 		`INSERT INTO webchat_topic (id, project_id, name, is_general, default_agent,
-		 conversation_id, created_by, created_at, last_activity_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 conversation_id, created_by, created_by_kind, created_at, last_activity_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		topic.ID, topic.ProjectID, topic.Name, isGeneral,
 		NullableString(topic.DefaultAgent), NullableString(topic.ConversationID),
-		topic.CreatedBy,
+		topic.CreatedBy, topic.CreatedByKind,
 		topic.CreatedAt.UTC().Format(time.RFC3339Nano),
 		topic.LastActivityAt.UTC().Format(time.RFC3339Nano))
 	if err != nil {
