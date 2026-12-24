@@ -513,3 +513,63 @@ agent_policy:
 	assert.NotContains(t, pe.PublicMessage(), "pw")
 	assert.NotContains(t, pe.PublicMessage(), "user:")
 }
+
+func TestImageVolumeRegistryResolution(t *testing.T) {
+	const digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	images := volumeImageSettings{registry: "registry.example.org/team/", tag: "v9", digests: map[string]string{"scion-tools": digest}}
+	policy := &config.V1AgentPolicy{AllowedImagePrefixes: []string{images.registry}}
+	for _, tc := range []struct{ source, want string }{
+		{"cli:2", images.registry + "cli:2"},
+		{"scion-tools:latest", images.registry + "scion-tools@" + digest},
+		{"scion-extra", images.registry + "scion-extra:v9"},
+		{"scion-extra@" + digest, images.registry + "scion-extra@" + digest},
+		{"registry.example.org/team/tools:3", "registry.example.org/team/tools:3"},
+	} {
+		in := []api.VolumeMount{{Type: "image", Source: tc.source, Target: "/opt/tools", ReadOnly: true}}
+		for _, p := range []*config.V1AgentPolicy{nil, policy} {
+			got, err := checkAgentPolicyVolumes(p, "a", in, images)
+			require.NoError(t, err, tc.source)
+			assert.Equal(t, tc.want, got[0].Source)
+			assert.Equal(t, tc.source, in[0].Source)
+		}
+	}
+	vol := []api.VolumeMount{{Type: "image", Source: "other.example.org/team/cli:v2", Target: "/opt/tools", ReadOnly: true}}
+	got, err := checkAgentPolicyVolumes(nil, "a", vol, images)
+	require.NoError(t, err)
+	assert.Equal(t, "other.example.org/team/cli:v2", got[0].Source)
+	_, err = checkAgentPolicyVolumes(policy, "a", vol, images)
+	require.ErrorIs(t, err, ErrAgentPolicy)
+	assert.NotContains(t, err.Error(), vol[0].Source)
+}
+
+func TestCheckAgentPolicyVolumes_OCIImage(t *testing.T) {
+	p := &config.V1AgentPolicy{AllowedImagePrefixes: []string{"myorg/", "registry.example.org/approved/"}}
+	const digestRef = "registry.example.org/approved/cli@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	vols := []api.VolumeMount{
+		{Type: "gcs", Bucket: "b", Target: "/mnt/gcs"},
+		{Type: " IMAGE ", Source: "myorg/tool:v2", Target: "/opt/tool", ReadOnly: true},
+		{Type: "image", Source: digestRef, Target: "/opt/cli", ReadOnly: true},
+	}
+	cfg := runtime.RunConfig{Image: "myorg/base:v1", Volumes: vols}
+	require.NoError(t, enforceAgentPolicy(p, "a", "kubernetes", &cfg, volumeImageSettings{}))
+	assert.Equal(t, "docker.io/myorg/base:v1", cfg.Image)
+	assert.Equal(t, vols[0], cfg.Volumes[0])
+	assert.Equal(t, "docker.io/myorg/tool:v2", cfg.Volumes[1].Source)
+	assert.Equal(t, digestRef, cfg.Volumes[2].Source)
+	assert.Equal(t, "myorg/tool:v2", vols[1].Source)
+	for _, src := range []string{"registry.example.org/approved-elsewhere/cli:v1", "myorg-other/tool:1", "", "private.example.org/tools:v2"} {
+		vols[2].Source = src
+		bad := runtime.RunConfig{Image: "myorg/base:v1", Volumes: vols}
+		err := enforceAgentPolicy(p, "a", "kubernetes", &bad, volumeImageSettings{})
+		var refusal *AgentPolicyError
+		require.ErrorAs(t, err, &refusal)
+		assert.ErrorIs(t, err, ErrAgentPolicy)
+		assert.Equal(t, "volumes[2].source", refusal.Field)
+		assert.Equal(t, "agent_policy.allowed_image_prefixes", refusal.Setting)
+		if src != "" {
+			assert.NotContains(t, refusal.PublicMessage(), src)
+		}
+		assert.Equal(t, "myorg/base:v1", bad.Image)
+		assert.Equal(t, "myorg/tool:v2", bad.Volumes[1].Source)
+	}
+}

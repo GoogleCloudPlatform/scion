@@ -833,7 +833,7 @@ func (r *KubernetesRuntime) createPodWithTerminationWait(ctx context.Context, na
 			return createdPod, nil
 		}
 		if !k8serrors.IsAlreadyExists(err) {
-			return nil, fmt.Errorf("failed to create pod: %w", err)
+			return nil, podCreateError(pod, err)
 		}
 		existing, gerr := pods.Get(ctx, pod.Name, metav1.GetOptions{})
 		if k8serrors.IsNotFound(gerr) {

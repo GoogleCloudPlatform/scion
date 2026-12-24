@@ -17,6 +17,7 @@ package runtime
 import (
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	corev1 "k8s.io/api/core/v1"
 )
 
@@ -52,6 +53,15 @@ func TestBuildPod_AgentPodPrivileges(t *testing.T) {
 	}{
 		"local workspace": {cfg: RunConfig{
 			Name: "agent-local", Image: "test:latest", UnixUsername: "scion",
+		}},
+		"image volume": {cfg: RunConfig{
+			Name: "agent-oci-vol", Image: "test:latest", UnixUsername: "scion",
+			Volumes: []api.VolumeMount{{
+				Type:     "image",
+				Source:   ociImageTestRef,
+				Target:   "/opt/scion-cli",
+				ReadOnly: true,
+			}},
 		}},
 		"nfs workspace": {cfg: RunConfig{
 			Name: "agent-nfs", Image: "test:latest", UnixUsername: "scion",

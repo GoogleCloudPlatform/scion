@@ -1633,25 +1633,58 @@
       },
       "additionalProperties": false
     },
+    "ociImageVolumeType": {
+      "type": "string",
+      "examples": ["image"],
+      "pattern": "^\\s*[Ii][Mm][Aa][Gg][Ee]\\s*$"
+    },
     "volumeMount": {
       "type": "object",
       "required": ["target"],
       "properties": {
         "source": { "type": "string" },
         "target": { "type": "string" },
-        "read_only": { "type": "boolean", "default": false },
+        "read_only": { "type": "boolean" },
         "type": {
           "type": "string",
-          "description": "Volume kind: 'local' (host bind mount; needs source), 'gcs' (GCS FUSE mount; needs bucket), 'nfs' (NFS mount; needs server and source, the export path), 'cloudrun-volume' (Cloud Run managed volume; needs volume_name) or 'gke-shared-volume' (GKE-provided shared volume such as a Filestore CSI PVC; needs volume_name).",
-          "enum": ["local", "gcs", "nfs", "cloudrun-volume", "gke-shared-volume"],
+          "description": "Volume kind: 'local' (host bind mount; needs source), 'gcs' (GCS FUSE mount; needs bucket), 'nfs' (NFS mount; needs server and source, the export path), 'cloudrun-volume' (Cloud Run managed volume; needs volume_name), 'gke-shared-volume' (GKE-provided shared volume such as a Filestore CSI PVC; needs volume_name), or 'image' (Kubernetes read-only OCI image volume, KEP-4639; needs source; read_only defaults to true and cannot be false).",
+          "anyOf": [
+            { "enum": ["local", "gcs", "nfs", "cloudrun-volume", "gke-shared-volume", "image"] },
+            { "$ref": "#/$defs/ociImageVolumeType" }
+          ],
           "default": "local"
         },
         "bucket": { "type": "string" },
         "prefix": { "type": "string" },
         "mode": { "type": "string" },
         "server": { "type": "string", "description": "NFS server host or IP. Required when type is 'nfs'." },
-        "volume_name": { "type": "string", "description": "Cloud Run or GKE volume name. Required when type is 'cloudrun-volume' or 'gke-shared-volume'." }
-      }
+        "volume_name": { "type": "string", "description": "Cloud Run or GKE volume name. Required when type is 'cloudrun-volume' or 'gke-shared-volume'." },
+        "pull_policy": {
+          "type": "string",
+          "enum": ["Always", "IfNotPresent", "Never"],
+          "description": "Kubernetes image pull policy for type 'image' (inherits the container pull policy when omitted)."
+        }
+      },
+      "if": {
+        "required": ["type"],
+        "properties": { "type": { "$ref": "#/$defs/ociImageVolumeType" } }
+      },
+      "then": {
+        "required": ["source"],
+        "properties": {
+          "read_only": { "const": true, "default": true },
+          "source": {
+            "description": "Image name with optional tag and optional @sha256 digest (64 lowercase hex digits).",
+            "pattern": "^([A-Za-z0-9]+([.-][A-Za-z0-9]+)*(:[0-9]+)?/)?[a-z0-9]+(([/._]|__|-+)[a-z0-9]+)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[a-f0-9]{64})?$"
+          },
+          "target": {
+            "description": "Absolute path without control characters or parent traversal; cannot replace / or /workspace.",
+            "pattern": "^/",
+            "not": { "pattern": "[\\x00-\\x1f\\x7f-\\x9f]|/\\.\\.(/|$)|^(/+\\.)*(/+workspace(/+\\.)*)?/*$" }
+          }
+        }
+      },
+      "else": { "properties": { "pull_policy": false, "read_only": { "default": false } } }
     },
     "resourceSpec": {
       "type": "object",

@@ -160,6 +160,9 @@ const UATSecretReadSelector = "hub.uat_secret_read_selector"
 // docker-sandbox runtime while it is off.
 const DockerSandboxRuntime = "broker.docker_sandbox_runtime"
 
+// K8sOCIImageVolumes gates operator-supplied OCI mounts on each agent start.
+const K8sOCIImageVolumes = "broker.k8s_oci_image_volumes"
+
 // K8sWorkloadIdentitySetup gates the hub's Workload Identity setup for the
 // GCP service accounts it mints (ptone/scion#3329 phase 5): at mint, the hub
 // grants roles/iam.workloadIdentityUser on the new account to the
@@ -2116,6 +2119,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#10857",
 		Owner:       "workspace",
 		ReviewBy:    "2027-03-04",
+	},
+	{
+		Name:        K8sOCIImageVolumes,
+		Title:       "Kubernetes OCI image volumes",
+		Description: "Lets Kubernetes agents mount read-only OCI images as volumes. Requires node runtime support and cluster admission. When off, brokers refuse new starts and restarts requesting these volumes; running agents are unchanged.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "GoogleCloudPlatform/scion#7849",
+		Owner:       "runtime-broker",
+		ReviewBy:    "2027-03-24",
 	},
 	{
 		Name:        DockerSandboxRuntime,

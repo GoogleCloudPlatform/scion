@@ -151,12 +151,12 @@ type KubernetesRuntime struct {
 	claimEventsFallbackLogged atomic.Bool
 
 	// mountFailGrace and mountEventReadInterval, when non-zero, replace
-	// the NFS mount check's 60s grace and 10s Events read interval (see
+	// the mount check's 60s grace and 10s Events read interval (see
 	// k8s_mount_check.go). Tests shorten them.
 	mountFailGrace         time.Duration
 	mountEventReadInterval time.Duration
 
-	// mountEventsFallbackLogged makes the NFS mount check of
+	// mountEventsFallbackLogged makes the mount check of
 	// waitForPodReady log only once per runtime that it cannot read
 	// events, and so waits as it would without the check.
 	mountEventsFallbackLogged atomic.Bool
@@ -678,6 +678,9 @@ func filterDescriptiveLabels(agentName string, labels map[string]string) map[str
 }
 
 func (r *KubernetesRuntime) Run(ctx context.Context, config RunConfig) (podName string, err error) {
+	if err := checkImageVolumeLaunch(config.Volumes, r.Name()); err != nil {
+		return "", err
+	}
 	// Refuse, at the single production entry point for every start / restart /
 	// wake / reincarnate, the Kubernetes shapes where agents in a project would
 	// share one repository (its .git) on the NFS export. Run is the only
@@ -1049,9 +1052,12 @@ func (r *KubernetesRuntime) Run(ctx context.Context, config RunConfig) (podName 
 	runtimeLog().Info("Pod created", "agent", config.Name, "namespace", namespace,
 		"phase", "pod-create", "elapsed_ms", time.Since(podCreateStart).Milliseconds())
 
-	// Wait for Ready
+	watch := newPodMountWatch(pod, config)
+	if err := watch.verifyImageSources(createdPod); err != nil {
+		return createdPod.Name, err
+	}
 	runtimeLog().Info("Waiting for pod ready", "agent", config.Name, "namespace", namespace, "phase", "wait-schedule")
-	if err := r.waitForPodReady(ctx, namespace, createdPod.Name, hooks, newPodMountWatch(pod, config)); err != nil {
+	if err := r.waitForPodReady(ctx, namespace, createdPod.Name, hooks, watch); err != nil {
 		return createdPod.Name, err
 	}
 
@@ -1071,7 +1077,7 @@ func (r *KubernetesRuntime) Run(ctx context.Context, config RunConfig) (podName 
 	// starts. Like the exec wait above, this runs for every pod this
 	// function creates, so a restart, resume or wake checks again (see
 	// k8s_volume_health.go).
-	if err := r.checkPodVolumeHealth(ctx, namespace, createdPod.Name, config.Name, volumeHealthTargets(pod, newPodMountWatch(pod, config))); err != nil {
+	if err := r.checkPodVolumeHealth(ctx, namespace, createdPod.Name, config.Name, volumeHealthTargets(pod, watch)); err != nil {
 		return createdPod.Name, err
 	}
 
@@ -2495,6 +2501,9 @@ func k8sStartCommand(config RunConfig) (string, error) {
 }
 
 func (r *KubernetesRuntime) buildPod(namespace string, config RunConfig) (*corev1.Pod, error) {
+	if err := checkImageVolumeLaunch(config.Volumes, r.Name()); err != nil {
+		return nil, err
+	}
 	// The pod's annotations start from a copy, so the annotations added
 	// below do not modify the caller's config.Annotations.
 	config.Annotations = maps.Clone(config.Annotations)
@@ -3504,8 +3513,8 @@ func (r *KubernetesRuntime) buildPod(namespace string, config RunConfig) (*corev
 		})
 	}
 
-	// Process Volumes
 	var gcsVolumes []gcsVolumeInfo
+	var imageTargets []string
 
 	for i, v := range config.Volumes {
 		switch RealizeVolume(v, r.Name()) {
@@ -3550,6 +3559,12 @@ func (r *KubernetesRuntime) buildPod(namespace string, config RunConfig) (*corev
 				Bucket: v.Bucket,
 				Prefix: v.Prefix,
 			})
+		case RealizeOCIImage:
+			target, err := addOCIImagePodVolume(pod, i, v)
+			if err != nil {
+				return nil, newLaunchFailure(api.LaunchCodeContainerConfig, api.LaunchStepPodCreate, "", err)
+			}
+			imageTargets = append(imageTargets, target)
 		default:
 			// Skip shared dir volumes — they are handled via PVCs above.
 			if sharedDirTargets[v.Target] {
@@ -3564,6 +3579,10 @@ func (r *KubernetesRuntime) buildPod(namespace string, config RunConfig) (*corev
 			runtimeLog().Warn("Volume type not supported on Kubernetes runtime, skipping",
 				"type", volType, "source", v.Source, "target", v.Target)
 		}
+	}
+
+	if err := checkOCIImageTargets(pod.Spec.Containers[0].VolumeMounts, imageTargets); err != nil {
+		return nil, newLaunchFailure(api.LaunchCodeContainerConfig, api.LaunchStepPodCreate, "", err)
 	}
 
 	if len(gcsVolumes) > 0 {
@@ -3952,7 +3971,7 @@ func logPodLifecycleTimings(namespace, podName string, waitMs int64, t podLifecy
 // receives a progress step (podLaunchStep) each time the step changes.
 // Terminal failures are *LaunchFailure errors; so is the end of its own time
 // budget while ctx is still live (launch_timeout, in the last step seen).
-// watch is the pod's NFS volumes: a mount failure on one of them that lasts
+// watch is the pod's NFS and image volumes: a mount failure on one of them that lasts
 // fails the start with volume_mount_failed (checkMounts). A zero watch
 // reads no Events.
 func (r *KubernetesRuntime) waitForPodReady(ctx context.Context, namespace, podName string, hooks launchHooks, watch podMountWatch) error {
@@ -4077,8 +4096,14 @@ func (r *KubernetesRuntime) waitForPodReady(ctx context.Context, namespace, podN
 			if containerStatus != nil && containerStatus.State.Waiting != nil {
 				reason := containerStatus.State.Waiting.Reason
 				message := containerStatus.State.Waiting.Message
+				if err := watch.imageWaitingError(reason, message); err != nil {
+					return err
+				}
 				switch reason {
 				case "ImagePullBackOff", "ErrImagePull":
+					if r.volumePullEvent(ctx, namespace, pod, watch, message) {
+						return imageMountError(api.ImageVolumePullFailed)
+					}
 					runtimeLog().Error("Image pull failed", "pod", podName, "reason", reason, "message", message, "phase", "image-pull")
 					return classifyTerminalWaitingReason(podName, "", reason, message)
 				case "InvalidImageName":
@@ -4140,7 +4165,7 @@ func (r *KubernetesRuntime) waitForPodReady(ctx context.Context, namespace, podN
 			}
 
 			// A pod still waiting for its volumes: fail a lasting mount
-			// failure on an NFS volume now rather than at the timeout.
+			// failure now rather than at the timeout.
 			if err := r.checkMounts(ctx, namespace, mounts, pod); err != nil {
 				return err
 			}

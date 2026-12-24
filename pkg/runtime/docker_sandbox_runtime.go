@@ -259,6 +259,9 @@ func (r *DockerSandboxRuntime) store() (*sbxRecordStore, error) {
 // Run creates and starts the agent's sandbox and returns its name, which is
 // the handle every other method takes.
 func (r *DockerSandboxRuntime) Run(ctx context.Context, cfg RunConfig) (string, error) {
+	if err := checkImageVolumeLaunch(cfg.Volumes, r.Name()); err != nil {
+		return "", err
+	}
 	if hasGitSSH(cfg.GitSSH) {
 		return "", newGitSSHUnsupportedByRuntimeFailure(dockerSandboxRuntimeName)
 	}

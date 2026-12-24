@@ -27,9 +27,90 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtimebroker"
 )
+
+func TestK8sOCIImageVolumes_Dispatch(t *testing.T) {
+	const name = experiments.K8sOCIImageVolumes
+	exp, ok := experiments.Default().Lookup(name)
+	require.True(t, ok)
+	require.False(t, exp.Default)
+	require.Equal(t, []experiments.Layer{experiments.LayerServer}, exp.Layers)
+	require.False(t, testAdminExperimentAllowed(name))
+	for _, tc := range []struct {
+		overrides string
+		want      bool
+	}{
+		{"", false},
+		{`{"overrides":{"` + name + `":true}}`, true},
+		{`{"overrides":{"` + name + `":false}}`, false},
+	} {
+		d := dispatchExperimentsServer(t, tc.overrides).CreateAuthenticatedDispatcher()
+		req, err := d.buildCreateRequest(t.Context(), hubDefaultsDispatchAgent(), "test")
+		require.NoError(t, err)
+		require.NotNil(t, req.Config)
+		defaults := req.Config.HubAgentDefaults
+		assert.Equal(t, tc.want, defaults != nil && slices.Contains(defaults.Experiments, name), tc.overrides)
+		start := startHubAgentDefaults(d.hubAgentDefaults(), d.autoExposePortsDefault(), d.dispatchExperiments(), nil)
+		assert.Equal(t, tc.want, start != nil && slices.Contains(start.Experiments, name), tc.overrides)
+	}
+}
+
+func TestK8sOCIImageVolumes_Relay(t *testing.T) {
+	for _, tc := range []struct {
+		status     int
+		code, flag string
+		relay      bool
+	}{
+		{http.StatusPreconditionFailed, ErrCodeExperimentDisabled, experiments.K8sOCIImageVolumes, true},
+		{http.StatusPreconditionFailed, ErrCodeExperimentDisabled, "unknown", false},
+		{http.StatusBadRequest, api.LaunchCodeUnsupportedVolumeType, "", true},
+	} {
+		body, err := json.Marshal(map[string]any{"error": map[string]any{
+			"code": tc.code, "message": "private broker message",
+			"details": map[string]string{"experiment": tc.flag, "path": "private directory"},
+		}})
+		require.NoError(t, err)
+		w := httptest.NewRecorder()
+		got := relayBrokerRefusal(w, &brokerStatusError{StatusCode: tc.status, Body: string(body)})
+		require.Equal(t, tc.relay, got, tc.code)
+		assert.NotContains(t, w.Body.String(), "private")
+		if got {
+			assert.Equal(t, tc.status, w.Code)
+			assert.Contains(t, w.Body.String(), tc.code)
+			if tc.flag != "" {
+				assert.Contains(t, w.Body.String(), tc.flag)
+			}
+		}
+	}
+}
+
+func TestK8sOCIImageVolumes_Diagnostics(t *testing.T) {
+	for _, tc := range []struct{ code, reason, want string }{
+		{api.LaunchCodeContainerConfig, api.ImageVolumeRejected, "admission"},
+		{api.LaunchCodeVolumeMountFailed, api.ImageVolumePullFailed, "imagePullSecrets"},
+		{api.LaunchCodeVolumeMountFailed, api.ImageVolumeMountFailed, "node runtime"},
+		{api.LaunchCodeVolumeMountFailed, api.ImageVolumeRejected, ""},
+		{api.LaunchCodeContainerConfig, "unknown", ""},
+	} {
+		body, err := json.Marshal(map[string]any{"error": map[string]any{
+			"code": tc.code, "message": "private response",
+			"details": map[string]string{api.BrokerErrDetailReason: tc.reason, "source": "private registry"},
+		}})
+		require.NoError(t, err)
+		w := httptest.NewRecorder()
+		relayed := relayBrokerRefusal(w, &brokerStatusError{StatusCode: http.StatusUnprocessableEntity, Body: string(body)})
+		require.Equal(t, tc.want != "", relayed, tc.reason)
+		assert.NotContains(t, w.Body.String(), "private")
+		if relayed {
+			assert.Equal(t, http.StatusUnprocessableEntity, w.Code)
+			assert.Contains(t, w.Body.String(), tc.reason)
+			assert.Contains(t, w.Body.String(), tc.want)
+		}
+	}
+}
 
 // The NFS home experiment is registered as a server-layer experiment, on
 // by default.

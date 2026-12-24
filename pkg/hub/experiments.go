@@ -219,6 +219,7 @@ var dispatchExperimentNames = []string{
 	experiments.CloudRunEphemeralAgents,
 	experiments.BrokerLayoutRepair,
 	experiments.DockerSandboxRuntime,
+	experiments.K8sOCIImageVolumes,
 	experiments.Decisions,
 	experiments.MessagePolicies,
 	experiments.CodeSpanMentions,

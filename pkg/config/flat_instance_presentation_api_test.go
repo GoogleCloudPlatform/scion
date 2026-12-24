@@ -119,7 +119,7 @@ var presentationNeverKeys = []string{
 	"block_service_account", "blockServiceAccount",
 	"assignable_service_accounts", "assignableServiceAccounts",
 	"network", "subnetwork",
-	"source", "bucket", "prefix", "server", "mode", "volume_name", "volumeName",
+	"source", "bucket", "prefix", "server", "mode", "volume_name", "volumeName", "pull_policy", "pullPolicy",
 	"alternative_env_keys", "alternativeEnvKeys", "env",
 }
 
@@ -210,8 +210,8 @@ func TestPresentation_NeverFieldsAbsent(t *testing.T) {
 	}
 	// The source holds every withheld value (TestPresentInstance_RedactsEveryFC4aRow
 	// counts them), so the checks above are not vacuous.
-	if src, _ := json.Marshal(inst); strings.Count(string(src), "NEVER-") != 29 {
-		t.Fatalf("the source does not hold the 29 never-published values: %s", src)
+	if src, _ := json.Marshal(inst); strings.Count(string(src), "NEVER-") != withheldInstanceValues {
+		t.Fatalf("the source does not hold the %d never-published values: %s", withheldInstanceValues, src)
 	}
 }
 

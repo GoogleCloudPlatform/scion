@@ -19,6 +19,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestAgentInfo_JSON(t *testing.T) {
@@ -270,6 +272,68 @@ func TestVolumeMountValidate(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestVolumeMountValidateOCIImage(t *testing.T) {
+	v := VolumeMount{Type: " IMAGE ", Source: "localhost:5000/team/cli:v1", Target: "/opt/cli", ReadOnly: true}
+	if !v.IsOCIImage() {
+		t.Fatal("padded upper-case OCI type not recognized")
+	}
+	for _, policy := range []string{"", "Always", "IfNotPresent", "Never"} {
+		v.PullPolicy = policy
+		if err := v.Validate(); err != nil {
+			t.Errorf("pull_policy %q: %v", policy, err)
+		}
+	}
+	v.Type = "local"
+	if v.IsOCIImage() || v.Validate() == nil {
+		t.Error("local volume accepted an OCI policy")
+	}
+	v.Type, v.PullPolicy = " local ", ""
+	if v.Validate() == nil {
+		t.Error("padded local type accepted")
+	}
+}
+
+func TestImageVolumeReadOnlyRoundTrip(t *testing.T) {
+	for _, codec := range []struct {
+		name   string
+		encode func(any) ([]byte, error)
+		decode func([]byte, any) error
+	}{
+		{"json", json.Marshal, json.Unmarshal},
+		{"yaml", yaml.Marshal, yaml.Unmarshal},
+	} {
+		for _, tc := range []struct {
+			kind, field     string
+			readOnly, valid bool
+		}{
+			{"image", "", true, true},
+			{" IMAGE ", `,"read_only":true`, true, true},
+			{"image", `,"read_only":false`, false, false},
+			{"image", `,"read_only":null`, false, false},
+			{"local", "", false, true},
+			{"local", `,"read_only":false`, false, true},
+			{"local", `,"read_only":true`, true, true},
+		} {
+			doc := `{"type":"` + tc.kind + `","source":"cli:v1","target":"/opt/cli"` + tc.field + `}`
+			var v, again VolumeMount
+			if err := codec.decode([]byte(doc), &v); err != nil || v.ReadOnly != tc.readOnly || (v.Validate() == nil) != tc.valid {
+				t.Fatalf("%s: decode %s = %+v; err=%v validate=%v", codec.name, doc, v, err, v.Validate())
+			}
+			data, err := codec.encode(v)
+			if err != nil || strings.Contains(string(data), "read_only") != (v.IsOCIImage() || v.ReadOnly) {
+				t.Fatalf("%s: encoding %s = %s: %v", codec.name, doc, data, err)
+			}
+			if err := codec.decode(data, &again); err != nil || v != again {
+				t.Fatalf("%s: round trip %s = %+v, want %+v: %v", codec.name, data, again, v, err)
+			}
+		}
+	}
+	var folded VolumeMount
+	if err := json.Unmarshal([]byte(`{"TYPE":"image","READ_ONLY":false,"source":"cli","target":"/opt"}`), &folded); err != nil || folded.Validate() == nil {
+		t.Fatalf("case-folded false did not reach validation: %+v, %v", folded, err)
 	}
 }
 

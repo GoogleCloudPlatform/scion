@@ -643,6 +643,9 @@ var errEmptyPerAgentSubstrate = errors.New("substrate: \"Empty directory per age
 	"which does not mount the agent's workspace directory; use a Docker, Podman, Apple or Kubernetes broker for this project")
 
 func (r *SubstrateRuntime) Run(ctx context.Context, cfg RunConfig) (string, error) {
+	if err := checkImageVolumeLaunch(cfg.Volumes, r.Name()); err != nil {
+		return "", err
+	}
 	// Project SSH git keys cannot be delivered strictly in-memory on substrate
 	// (bootstrap files are written to persistent actor storage). Fail fast with
 	// a typed failure before any control-plane call or file write.

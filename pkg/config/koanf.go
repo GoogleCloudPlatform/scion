@@ -19,13 +19,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	goruntime "runtime"
 	"sort"
 	"strings"
 	"sync"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
 	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	mapstructure "github.com/go-viper/mapstructure/v2"
@@ -667,23 +670,53 @@ func unmarshalWithUnusedKeyCheck(k *koanf.Koanf, target interface{}, label strin
 	return nil
 }
 
+// imageVolumeDefaultHook defaults read_only to true for type "image" volumes
+// when the key is omitted, leaving explicit false or null for validation.
+func imageVolumeDefaultHook(_ reflect.Type, to reflect.Type, value any) (any, error) {
+	fields, ok := value.(map[string]any)
+	if !ok || to != reflect.TypeFor[api.VolumeMount]() {
+		return value, nil
+	}
+	var mount api.VolumeMount
+	for key, val := range fields {
+		switch {
+		case strings.EqualFold(key, "read_only"):
+			return value, nil
+		case strings.EqualFold(key, "type"):
+			mount.Type, _ = val.(string)
+		}
+	}
+	if !mount.IsOCIImage() {
+		return value, nil
+	}
+	fields = maps.Clone(fields)
+	fields["read_only"] = true
+	return fields, nil
+}
+
+// decodeSettings unmarshals settings through Koanf with the shared decode hooks;
+// md != nil enables metadata collection and Squashes embedded fields.
+func decodeSettings(k *koanf.Koanf, target any, md *mapstructure.Metadata) error {
+	return k.UnmarshalWithConf("", target, koanf.UnmarshalConf{
+		DecoderConfig: &mapstructure.DecoderConfig{
+			DecodeHook: mapstructure.ComposeDecodeHookFunc(
+				mapstructure.StringToTimeDurationHookFunc(),
+				mapstructure.TextUnmarshallerHookFunc(),
+				imageVolumeDefaultHook,
+			),
+			Metadata:         md,
+			WeaklyTypedInput: true,
+			Squash:           md != nil,
+		},
+	})
+}
+
 // decodeCollectingUnused decodes the koanf instance into target and returns
 // the set of keys mapstructure could not match to a struct field (via
 // mapstructure.Metadata), without treating that as a decode error.
 func decodeCollectingUnused(k *koanf.Koanf, target interface{}) ([]string, error) {
 	var md mapstructure.Metadata
-	conf := koanf.UnmarshalConf{
-		DecoderConfig: &mapstructure.DecoderConfig{
-			DecodeHook: mapstructure.ComposeDecodeHookFunc(
-				mapstructure.StringToTimeDurationHookFunc(),
-				mapstructure.TextUnmarshallerHookFunc(),
-			),
-			Metadata:         &md,
-			WeaklyTypedInput: true,
-			Squash:           true,
-		},
-	}
-	if err := k.UnmarshalWithConf("", target, conf); err != nil {
+	if err := decodeSettings(k, target, &md); err != nil {
 		return nil, err
 	}
 	return md.Unused, nil

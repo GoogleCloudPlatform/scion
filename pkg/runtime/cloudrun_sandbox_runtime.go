@@ -2389,6 +2389,9 @@ var sandboxLaunchReturnedHook func(name string)
 var sandboxAfterLaunchHook func(name string)
 
 func (r *CloudRunSandboxRuntime) Run(ctx context.Context, cfg RunConfig) (string, error) {
+	if err := checkImageVolumeLaunch(cfg.Volumes, r.Name()); err != nil {
+		return "", err
+	}
 	// Project SSH git keys cannot be delivered strictly in-memory on
 	// cloudrun-sandbox (no tmpfs volume; env is passed via CLI flags).
 	// Fail fast with a typed failure before locking, state writes, or launch.

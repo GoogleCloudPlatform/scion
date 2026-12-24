@@ -348,6 +348,8 @@ since ptone/scion#1799 it outranks an inline value too, and only the user's expl
 Precedence](/scion/reference/settings-precedence/#container-image-and-kubernetes-image-pull-policy--a-separate-chain-from-b1)
 for the full chain.
 
+On Kubernetes, a harness can mount a separate read-only OCI bundle in `volumes` with `type: image`. Its `pull_policy` defaults to the container's resolved policy. See the [operator example with `PATH`](/scion/hosted/ha/kubernetes/#image-volumes).
+
 ### Thinking Level Map (`thinking`)
 
 Scion carries the thinking level as a harness-agnostic integer from 0 to 100 (`--thinking-level` on

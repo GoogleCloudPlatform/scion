@@ -25,8 +25,59 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 )
+
+func TestStart_OCIImageVolumeExperiment(t *testing.T) {
+	project, _ := envFixture(t, envSettingsV1)
+	defaults := &config.V1InstanceAgentDefaults{
+		ImageRegistry: "registry.example.org/team",
+		Volumes:       []api.VolumeMount{{Type: "image", Source: "tools:1", Target: "/opt/tools", ReadOnly: true}},
+	}
+	base := config.WithFlatInstancePolicy(t.Context(), config.NewFlatInstancePolicy(config.V1RuntimeBrokerInstanceConfig{
+		Key: "k8s-1", Name: "k8s-1", RuntimeTarget: &config.V1RuntimeTargetConfig{Type: "kubernetes"}, AgentDefaults: defaults,
+	}))
+	var runs int
+	m := NewManager(&runtime.MockRuntime{
+		NameFunc: func() string { return "kubernetes" },
+		RunFunc: func(_ context.Context, cfg runtime.RunConfig) (string, error) {
+			runs++
+			vols := volumesAt(cfg.Volumes, "/opt/tools")
+			if cfg.Image != "registry.example.org/team/settings-image:v1" {
+				t.Fatalf("agent image = %q, want the operator registry", cfg.Image)
+			}
+			if len(vols) != 1 || !vols[0].IsOCIImage() || !vols[0].ReadOnly || vols[0].Source != "registry.example.org/team/tools:1" {
+				t.Fatalf("operator volumes = %+v, want one read-only image from the same registry", vols)
+			}
+			return "mock-id", nil
+		},
+	})
+	opts := api.StartOptions{
+		Name: "env-agent", ProjectPath: project, BrokerMode: true, NoAuth: true,
+		ResolvedPlacement: &api.ResolvedPlacement{OperatorOwned: true}, PlacementResolved: true,
+	}
+	on := api.ContextWithHubAgentDefaults(base, &api.HubAgentDefaults{Experiments: []string{experiments.K8sOCIImageVolumes}})
+	off := api.ContextWithHubAgentDefaults(base, &api.HubAgentDefaults{Experiments: []string{experiments.K8sNFSHome}})
+	for _, dispatch := range []struct {
+		name     string
+		ctx      context.Context
+		wantErr  error
+		wantRuns int
+	}{
+		{"missing flag", base, ErrOCIImageVolumesDisabled, 0},
+		{"enabled", on, nil, 1},
+		{"disabled on restart", off, ErrOCIImageVolumesDisabled, 1},
+	} {
+		_, err := m.Start(dispatch.ctx, opts)
+		if !errors.Is(err, dispatch.wantErr) || runs != dispatch.wantRuns {
+			t.Fatalf("%s: runs=%d err=%v, want runs=%d err=%v", dispatch.name, runs, err, dispatch.wantRuns, dispatch.wantErr)
+		}
+	}
+	if defaults.Volumes[0].Source != "tools:1" {
+		t.Fatal("a per-dispatch registry rewrite mutated operator settings")
+	}
+}
 
 func TestExtractWorkspaceFromVolumes(t *testing.T) {
 	tests := []struct {
@@ -63,6 +114,14 @@ func TestExtractWorkspaceFromVolumes(t *testing.T) {
 				{Source: "/second/workspace", Target: "/workspace"},
 			},
 			expected: "/first/workspace",
+		},
+		{
+			name: "ignores image volume targeting /workspace",
+			volumes: []api.VolumeMount{
+				{Type: "image", Source: "ghcr.io/org/cli:v1", Target: "/workspace", ReadOnly: true},
+				{Source: "/real/workspace", Target: "/workspace"},
+			},
+			expected: "/real/workspace",
 		},
 	}
 
