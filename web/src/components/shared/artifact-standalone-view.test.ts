@@ -22,6 +22,7 @@ import {
   setFeatureFlag,
 } from '../../utils/feature-flags.js';
 import { APP_BRIDGE_PROTOCOL } from '../artifact-app/app-bridge.js';
+import { ArtifactAppController } from '../artifact-app/app-controller.js';
 import './artifact-standalone-view.js';
 import type {
   ScionArtifactStandaloneView,
@@ -46,6 +47,7 @@ describe('scion-artifact-standalone-view', () => {
   afterEach(() => {
     document.body.innerHTML = '';
     delete window.__SCION_FEATURES__;
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -203,6 +205,8 @@ describe('scion-artifact-standalone-view', () => {
     const iframe = el.shadowRoot!.querySelector('.untrusted iframe') as HTMLIFrameElement;
     expect(iframe.getAttribute('sandbox')).toBe('allow-scripts');
 
+    const mountSpy = vi.spyOn(ArtifactAppController.prototype, 'mount');
+    const invalidateSpy = vi.spyOn(ArtifactAppController.prototype, 'invalidate');
     const postMessageSpy = vi.fn();
     Object.defineProperty(iframe, 'contentWindow', {
       value: { postMessage: postMessageSpy },
@@ -214,6 +218,16 @@ describe('scion-artifact-standalone-view', () => {
     await vi.waitFor(() => {
       expect(postMessageSpy).toHaveBeenCalled();
     });
+    expect(mountSpy).toHaveBeenCalledWith(
+      iframe,
+      expect.objectContaining({
+        artifactId: 'a-app',
+        seq: 2,
+        isCurrentVersion: true,
+        reviewBridge: null,
+        reviewEnabled: false,
+      })
+    );
     await vi.waitFor(() => {
       const toggle = el.shadowRoot!.querySelector('.app-mode-toggle');
       expect(toggle).not.toBeNull();
@@ -265,13 +279,148 @@ describe('scion-artifact-standalone-view', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     expect(closed).not.toHaveBeenCalled();
 
+    // Closing the viewer (target = null) invalidates the controller and clears chrome.
+    invalidateSpy.mockClear();
+    el.target = null;
+    await el.updateComplete;
+    expect(invalidateSpy).toHaveBeenCalledWith('target_change');
+    expect(el.shadowRoot!.querySelector('scion-app-panel')).toBeNull();
+    expect(el.shadowRoot!.querySelector('scion-app-confirm-dialog')).toBeNull();
+
     port.close();
+  });
+
+  it('invalidates previous app controller on target switch and on element unmount', async () => {
+    setFeatureFlag(ARTIFACTS_APPS_FLAG, true);
+    const makeLoadResp = (seq: number, owner: string) => ({
+      seq,
+      ownerDisplayName: owner,
+      digest: `sha256-${owner}`,
+      actions: [
+        {
+          name: 'ping',
+          label: 'Ping',
+          mode: 'typed',
+          input: {},
+          output: { ok: { kind: 'boolean' } },
+        },
+      ],
+      enabled: true,
+      binding: `binding-${owner}`,
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/a-one/app/load')) {
+          return Promise.resolve(
+            new Response(JSON.stringify(makeLoadResp(1, 'Agent One')), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          );
+        }
+        if (url.includes('/a-two/app/load')) {
+          return Promise.resolve(
+            new Response(JSON.stringify(makeLoadResp(4, 'Agent Two')), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            })
+          );
+        }
+        return Promise.resolve(new Response('{}', { status: 200 }));
+      })
+    );
+
+    const events: string[] = [];
+    const origMount = ArtifactAppController.prototype.mount;
+    const origInvalidate = ArtifactAppController.prototype.invalidate;
+    vi.spyOn(ArtifactAppController.prototype, 'mount').mockImplementation(function (
+      this: ArtifactAppController,
+      frame,
+      opts
+    ) {
+      events.push(`mount:${opts.artifactId}`);
+      return origMount.call(this, frame, opts);
+    });
+    vi.spyOn(ArtifactAppController.prototype, 'invalidate').mockImplementation(function (
+      this: ArtifactAppController,
+      reason
+    ) {
+      events.push(`invalidate:${reason}`);
+      return origInvalidate.call(this, reason);
+    });
+
+    const el = mount({
+      kind: 'html',
+      title: 'App One',
+      path: 'index.html',
+      url: 'https://view.example.test/api/v1/artifacts/view/cap-1/index.html',
+      owner: 'Agent One',
+      app: {
+        artifactId: 'a-one',
+        seq: 1,
+        isCurrentVersion: true,
+        viewerId: 'u-1',
+        allowedFiles: ['index.html'],
+      },
+    });
+    await el.updateComplete;
+
+    const frameA = el.shadowRoot!.querySelector('.untrusted iframe') as HTMLIFrameElement;
+    Object.defineProperty(frameA, 'contentWindow', {
+      value: { postMessage: vi.fn() },
+      configurable: true,
+    });
+    frameA.dispatchEvent(new Event('load'));
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('.app-mode-toggle')).not.toBeNull();
+    });
+
+    // Switch to artifact B: A's controller must invalidate before B mounts, with no stale chrome.
+    events.length = 0;
+    el.target = {
+      kind: 'html',
+      title: 'App Two',
+      path: 'index.html',
+      url: 'https://view.example.test/api/v1/artifacts/view/cap-2/index.html',
+      owner: 'Agent Two',
+      app: {
+        artifactId: 'a-two',
+        seq: 4,
+        isCurrentVersion: true,
+        viewerId: 'u-1',
+        allowedFiles: ['index.html'],
+      },
+    };
+    await el.updateComplete;
+    expect(events).toEqual(['invalidate:target_change']);
+    expect(el.shadowRoot!.querySelector('.app-mode-toggle')).toBeNull();
+
+    const frameB = el.shadowRoot!.querySelector('.untrusted iframe') as HTMLIFrameElement;
+    Object.defineProperty(frameB, 'contentWindow', {
+      value: { postMessage: vi.fn() },
+      configurable: true,
+    });
+    frameB.dispatchEvent(new Event('load'));
+    await vi.waitFor(() => {
+      expect(events).toContain('mount:a-two');
+    });
+    expect(events.indexOf('invalidate:target_change')).toBeLessThan(events.indexOf('mount:a-two'));
+
+    // Removing the element from the DOM must invalidate with 'unmount'.
+    events.length = 0;
+    el.remove();
+    expect(events).toContain('invalidate:unmount');
   });
 
   it('does not mount ArtifactAppController when ARTIFACTS_APPS_FLAG is disabled', async () => {
     setFeatureFlag(ARTIFACTS_APPS_FLAG, false);
     const fetchSpy = vi.fn();
     vi.stubGlobal('fetch', fetchSpy);
+    const mountSpy = vi.spyOn(ArtifactAppController.prototype, 'mount');
 
     const el = mount({
       kind: 'html',
@@ -290,9 +439,16 @@ describe('scion-artifact-standalone-view', () => {
     await el.updateComplete;
 
     const iframe = el.shadowRoot!.querySelector('.untrusted iframe') as HTMLIFrameElement;
+    const postMessageSpy = vi.fn();
+    Object.defineProperty(iframe, 'contentWindow', {
+      value: { postMessage: postMessageSpy },
+      configurable: true,
+    });
     iframe.dispatchEvent(new Event('load'));
     await new Promise((r) => setTimeout(r, 30));
 
+    expect(mountSpy).not.toHaveBeenCalled();
+    expect(postMessageSpy).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(el.shadowRoot!.querySelector('.app-mode-toggle')).toBeNull();
     expect(el.shadowRoot!.querySelector('scion-app-panel')).toBeNull();
