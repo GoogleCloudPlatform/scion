@@ -26,6 +26,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 
@@ -839,16 +841,18 @@ func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format vo
 			}
 			// Only the provider's audio transcription counts as a transcript;
 			// model text parts are not evidence of what was spoken.
-			if ot := env.ServerContent.OutputTranscription; ot != nil {
-				if t := strings.TrimSpace(ot.Text); t != "" {
-					transcriptParts = append(transcriptParts, t)
-				}
+			if ot := env.ServerContent.OutputTranscription; ot != nil && ot.Text != "" {
+				transcriptParts = append(transcriptParts, ot.Text)
 			}
 			if env.ServerContent.TurnComplete {
 				break
 			}
 		}
 	}
+	// The provider may deliver output transcription deltas after turnComplete.
+	// Collect trailing ones on the same connection for a short, bounded grace
+	// period; this never issues another synthesis.
+	transcriptParts = a.drainTrailingTranscript(ctx, conn, transcriptParts)
 
 	if audioBuf.Len() == 0 {
 		return nil, "", ErrSpeechUnavailable
@@ -862,8 +866,52 @@ func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format vo
 	if err != nil {
 		return nil, "", err
 	}
-	// Faithful provider transcript only; empty when none was reported.
-	return frames, strings.TrimSpace(strings.Join(transcriptParts, " ")), nil
+	// Faithful provider transcript only; empty when none was reported. Deltas
+	// are raw text slices (possibly mid-word) and are concatenated verbatim.
+	return frames, joinTranscriptDeltas(transcriptParts), nil
+}
+
+// joinTranscriptDeltas concatenates raw deltas verbatim. A space is added only
+// where a sentence-final mark directly meets the next word, so whole-sentence
+// chunks stay separate while mid-word fragments ("Do", "ne") rejoin.
+func joinTranscriptDeltas(parts []string) string {
+	var b strings.Builder
+	for _, p := range parts {
+		if b.Len() > 0 && p != "" {
+			prev, _ := utf8.DecodeLastRuneInString(b.String())
+			next, _ := utf8.DecodeRuneInString(p)
+			if strings.ContainsRune(".!?", prev) && (unicode.IsLetter(next) || unicode.IsDigit(next)) {
+				b.WriteByte(' ')
+			}
+		}
+		b.WriteString(p)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// trailingTranscriptGrace bounds how long synthesis waits after turnComplete
+// for late output transcription deltas.
+const trailingTranscriptGrace = 400 * time.Millisecond
+
+func (a *Adapter) drainTrailingTranscript(ctx context.Context, conn *websocket.Conn, parts []string) []string {
+	grace := trailingTranscriptGrace
+	if a.cfg.TurnTimeout > 0 && a.cfg.TurnTimeout < grace {
+		grace = a.cfg.TurnTimeout
+	}
+	deadline := time.Now().Add(grace)
+	for ctx.Err() == nil {
+		if err := conn.SetReadDeadline(deadline); err != nil {
+			break
+		}
+		var env serverEnvelope
+		if err := conn.ReadJSON(&env); err != nil {
+			break
+		}
+		if sc := env.ServerContent; sc != nil && sc.OutputTranscription != nil && sc.OutputTranscription.Text != "" {
+			parts = append(parts, sc.OutputTranscription.Text)
+		}
+	}
+	return parts
 }
 
 func (a *Adapter) sendAudioUtteranceLocked(ctx context.Context, pcm []byte, format voiceproto.AudioFormat) error {
