@@ -1,6 +1,6 @@
 # Release Notes (2026-12-23)
 
-This day's changes were dominated by voice mode. It gained personal memory, proactive updates, drafts with ask-for-an-update, grouped spoken catch-up, session continuity across Hub replicas, and a new reply renderer. Outside voice, existing projects can now attach to a Scion Application, agents can hand artifacts to their children, and broken delegation chains are reported more precisely.
+This day's changes were dominated by voice mode. It gained personal memory, proactive updates, drafts with ask-for-an-update, grouped spoken catch-up, session continuity across Hub replicas, and a new reply renderer. Outside of voice mode, existing projects can now attach to a Scion Application, agents can hand artifacts to their children, and broken delegation chains are reported more precisely.
 
 ## 🚀 Features
 * **Voice memory, proactive updates and drafts (experimental)** (#7766, #7819, #7840, #7816, #7791, #7799, #7837, #7796, #7820, #7828, #7832, #7805, #7818, #7788): Under the `hub.voice_mode` experiment, voice adds the following:
