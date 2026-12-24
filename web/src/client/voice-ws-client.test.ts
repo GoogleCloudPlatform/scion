@@ -688,6 +688,53 @@ describe('VoiceWSClient', () => {
     expect(ready.session_id).toBe('vs_fresh_2');
   });
 
+  it.each([4401, 4403, 4404])(
+    'clears the stale session_id on terminal standing close %i so the next explicit connect sends a fresh hello',
+    async (closeCode) => {
+      const onClose = vi.fn<(info: VoiceCloseInfo) => void>();
+      const sockets: FakeWebSocket[] = [];
+      const client = new VoiceWSClient(
+        { onClose },
+        {
+          url: 'ws://localhost:8080/api/v1/voice/ws',
+          wsFactory: (url, protocols) => {
+            const s = new FakeWebSocket(url, protocols);
+            sockets.push(s);
+            return s as unknown as WebSocket;
+          },
+        }
+      );
+      const first = client.connect();
+      sockets[0].triggerOpen();
+      sockets[0].triggerMessage(
+        JSON.stringify({
+          v: 1,
+          type: 'session.ready',
+          session_id: 'vs_standing_1',
+          epoch: 1,
+          audio: defaultAudioFormat(),
+          credit_window_frames: 12,
+          idle_timeout_ms: 60000,
+          pending_count: 0,
+          reconciled: true,
+        })
+      );
+      await first;
+      sockets[0].triggerClose(closeCode, 'unauthorized');
+
+      expect(onClose.mock.calls.at(-1)![0].terminal).toBe(true);
+      expect(client.currentSessionId).toBeNull();
+      // No automatic reconnect: only the explicit connect below opens a socket.
+      expect(sockets).toHaveLength(1);
+
+      const second = client.connect();
+      sockets[1].triggerOpen();
+      const hello = JSON.parse(sockets[1].sent[0] as string) as { session_id?: string };
+      expect(hello.session_id).toBeUndefined();
+      second.catch(() => undefined);
+    }
+  );
+
   it('falls back safely to the generic policy message for unknown 1008 closes and clears prior fatal error on retry', async () => {
     const onClose = vi.fn<(info: VoiceCloseInfo) => void>();
     const sockets: FakeWebSocket[] = [];
