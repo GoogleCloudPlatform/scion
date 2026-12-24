@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AnswerInbox } from '../../client/voice-protocol.js';
 import type { InboxFetchResult } from '../../client/voice-inbox-refresh.js';
-import './voice-inbox-card.js';
+import { fetchInboxSummary } from './voice-inbox-card.js';
 import type { ScionVoiceInboxCard } from './voice-inbox-card.js';
 
 const ids = [
@@ -45,6 +45,17 @@ async function mount(
 
 afterEach(() => {
   document.body.innerHTML = '';
+});
+
+describe('fetchInboxSummary', () => {
+  it('throws AbortError at once for an already-aborted signal and sends no request', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const ctl = new AbortController();
+    ctl.abort();
+    await expect(fetchInboxSummary(ctl.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
 });
 
 describe('<scion-voice-inbox-card> reparenting', () => {

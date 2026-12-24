@@ -54,7 +54,9 @@ const GROUP_LABELS: Record<InboxGroupId, string> = {
 };
 
 /** One GET, abortable and time-boxed; the body is read only for a 200. */
-async function fetchInboxSummary(signal: AbortSignal): Promise<InboxFetchResult> {
+export async function fetchInboxSummary(signal: AbortSignal): Promise<InboxFetchResult> {
+  // An abort listener never fires on a signal that is already aborted.
+  if (signal.aborted) throw new DOMException('The operation was aborted.', 'AbortError');
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), REFRESH_TIMEOUT_MS);
   const relay = (): void => ctl.abort();
