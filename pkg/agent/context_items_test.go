@@ -30,10 +30,6 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 )
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 func TestStageAndAggregateContexts_TextAndMount(t *testing.T) {
 	homeDir := t.TempDir()
 	home, err := agenthome.OpenCreate(homeDir, 0o755)

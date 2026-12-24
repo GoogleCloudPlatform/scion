@@ -313,7 +313,16 @@ func writeContextManifest(agentHome *agenthome.Home, mounted []string) error {
 	if err != nil {
 		return fmt.Errorf("marshal context manifest: %w", err)
 	}
-	return agentHome.WriteFile(contextManifestRel, data, 0o644)
+	return writeContextFile(agentHome, contextManifestRel, data, 0o644)
+}
+
+func writeContextFile(agentHome *agenthome.Home, rel string, data []byte, mode os.FileMode) error {
+	if dir := path.Dir(rel); dir != "." && dir != "" {
+		if err := agentHome.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	return agentHome.WriteFile(rel, data, mode)
 }
 
 func pruneRemovedContextMounts(agentHome *agenthome.Home, prevMounted, newMounted []string) error {
@@ -394,7 +403,7 @@ func stageMountedContextItem(ctx context.Context, agentHome *agenthome.Home, src
 	switch item.Type {
 	case api.ContextTypeText:
 		data := []byte(item.Text)
-		if err := agentHome.WriteFile(cleanMount, data, mode); err != nil {
+		if err := writeContextFile(agentHome, cleanMount, data, mode); err != nil {
 			return 0, fmt.Errorf("failed to write mount_path %q: %w", cleanMount, err)
 		}
 		return int64(len(data)), nil
@@ -404,7 +413,7 @@ func stageMountedContextItem(ctx context.Context, agentHome *agenthome.Home, src
 		if err != nil {
 			return 0, err
 		}
-		if err := agentHome.WriteFile(cleanMount, data, mode); err != nil {
+		if err := writeContextFile(agentHome, cleanMount, data, mode); err != nil {
 			return 0, fmt.Errorf("failed to write mount_path %q: %w", cleanMount, err)
 		}
 		return int64(len(data)), nil
@@ -463,7 +472,7 @@ func stageMountedContextItem(ctx context.Context, agentHome *agenthome.Home, src
 		if item.FileMode == nil {
 			writeMode = agenthome.CopyFileMode(srcMode)
 		}
-		if err := agentHome.WriteFile(cleanMount, data, writeMode); err != nil {
+		if err := writeContextFile(agentHome, cleanMount, data, writeMode); err != nil {
 			return 0, fmt.Errorf("failed to write mount_path %q: %w", cleanMount, err)
 		}
 		return int64(len(data)), nil
