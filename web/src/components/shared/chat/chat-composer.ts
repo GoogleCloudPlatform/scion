@@ -1404,6 +1404,7 @@ export class ScionChatComposer extends LitElement {
               <scion-mention-autocomplete
                 .agents=${this.mentionAgents ?? this.agents}
                 .members=${this.mentionMembers ?? this.members}
+                .excludedAgent=${this.excludedMentionAgent()}
                 @mention-accept=${this.handleMentionAccept}
               ></scion-mention-autocomplete>
               <sl-textarea
@@ -1725,6 +1726,18 @@ export class ScionChatComposer extends LitElement {
   private defaultAgentMember(): MemberInfo | undefined {
     const agents = this.members.filter((m) => m.kind === 'agent');
     return findDefaultAgent(this.defaultAgent, agents, (m) => m.name);
+  }
+
+  /**
+   * Default agent reference to omit from `@`-mention suggestions in group
+   * conversations, where the default recipient already receives the message.
+   * Direct conversations and threads with no default return empty.
+   */
+  private excludedMentionAgent(): string {
+    if (this.conversationMode !== 'thread' || this.isDirectMessage()) {
+      return '';
+    }
+    return this.defaultAgent;
   }
 
   /**
