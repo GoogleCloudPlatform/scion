@@ -189,6 +189,27 @@
       },
       "x-since": "1"
     },
+    "contexts": {
+      "type": "array",
+      "description": "Additional context items (inline text, template-relative files, runtime metadata) merged across the template chain and inline config (experiment hub.context_system).",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-z0-9][a-z0-9._-]*$" },
+          "description": { "type": "string" },
+          "type": { "type": "string", "enum": ["text", "file", "runtime"] },
+          "text": { "type": "string" },
+          "path": { "type": "string", "minLength": 1 },
+          "mount_path": { "type": "string", "minLength": 1 },
+          "file_mode": { "type": "integer", "minimum": 0, "maximum": 511 },
+          "optional": { "type": "boolean" },
+          "scope": { "type": "string" }
+        },
+        "required": ["name", "type"],
+        "additionalProperties": false
+      },
+      "x-since": "1"
+    },
     "avatar": {
       "type": "object",
       "description": "Optional template-level agent avatar: either a pinned installed pack entry (family, optional version, body, palette) or a bundled single-portrait manifest (portrait).",

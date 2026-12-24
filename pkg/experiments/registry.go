@@ -425,6 +425,11 @@ const FederationProjectVisitors = "federation.project_visitors"
 // removes Scion-installed plugins at the next start.
 const AgentPlugins = "hub.agent_plugins"
 
+// ContextSystem gates declarative ContextItem entries (contexts) in
+// scion-agent.yaml and inline agent config (GoogleCloudPlatform/scion#625).
+// Default off; while off, contexts are ignored with a start warning.
+const ContextSystem = "hub.context_system"
+
 // MessageDeliveryStatus gates GET /api/v1/messages/{id}/delivery and
 // `scion message status` (ptone/scion#10318, #4484).
 const MessageDeliveryStatus = "hub.message_delivery_status"
@@ -1631,6 +1636,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#4933",
 		Owner:       "harness",
 		ReviewBy:    "2027-01-13",
+	},
+	{
+		Name:        ContextSystem,
+		Title:       "Flexible Context System",
+		Description: "Merges declarative context items (inline text, template files, runtime metadata) across the template chain and inline config. Items without mount_path are appended as XML-tagged blocks to agent instructions; items with mount_path are staged into the agent home.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "GoogleCloudPlatform/scion#625",
+		Owner:       "harness",
+		ReviewBy:    "2027-06-30",
 	},
 	{
 		Name:        SecretRotation,

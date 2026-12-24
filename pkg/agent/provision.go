@@ -2978,8 +2978,31 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 		}
 	}
 
+	// Step 3d: Stage and aggregate declarative contexts (hub.context_system;
+	// GoogleCloudPlatform/scion#625). Items with mount_path are written
+	// confined to agentHome; items without mount_path are appended to the
+	// rendered agent instructions in Step 4.
+	var aggregatedContext []byte
+	if hasContextItems(chain, inlineCfg) {
+		if !contextSystemEnabled(ctx, settings) {
+			addStartWarning(ctx, "contexts: ignored: experiment hub.context_system is off")
+		} else if harnessConfigName == config.ShellHarnessConfigName {
+			addStartWarning(ctx, "contexts: ignored: shell harness does not accept context items")
+		} else {
+			aggregatedContext, err = stageAndAggregateContexts(ctx, agentHomeDir, chain, inlineCfg, contextRuntimeMetadata{
+				AgentName:         agentName,
+				ProjectDir:        projectDir,
+				TemplateName:      templateName,
+				HarnessConfigName: harnessConfigName,
+			})
+			if err != nil {
+				return "", "", nil, err
+			}
+		}
+	}
+
 	// Steps 4 and 5: inject the agent instructions and the system prompt.
-	systemPromptRendered, err := injectPromptFiles(h, agentHome, chain, finalScionCfg, inlineCfg, injCtx.ExperimentOn)
+	systemPromptRendered, err := injectPromptFilesWithContext(h, agentHome, chain, finalScionCfg, inlineCfg, injCtx.ExperimentOn, aggregatedContext)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -5497,6 +5520,10 @@ func worktreeInPlace(path string) bool {
 // the preamble's experiment gates (experimentOn; nil: every gate off). It
 // reports whether a system prompt was rendered.
 func injectPromptFiles(h api.Harness, agentHome string, chain []*config.Template, finalScionCfg, inlineCfg *api.ScionConfig, isOn func(string) bool) (systemPromptRendered bool, err error) {
+	return injectPromptFilesWithContext(h, agentHome, chain, finalScionCfg, inlineCfg, isOn, nil)
+}
+
+func injectPromptFilesWithContext(h api.Harness, agentHome string, chain []*config.Template, finalScionCfg, inlineCfg *api.ScionConfig, isOn func(string) bool, aggregatedContext []byte) (systemPromptRendered bool, err error) {
 	// Load mandatory preamble — prepended to all agent instructions.
 	mandatoryPreamble, err := loadMandatoryPreamble(resources.MandatoryBoilerplateFS(), isOn)
 	if err != nil {
@@ -5539,7 +5566,7 @@ func injectPromptFiles(h api.Harness, agentHome string, chain []*config.Template
 					return false, fmt.Errorf("failed to resolve agent_instructions: %w", err)
 				}
 			}
-			composed := composeInstructions(mandatoryPreamble, content)
+			composed := appendAggregatedContext(composeInstructions(mandatoryPreamble, content), aggregatedContext)
 			if composed != nil {
 				util.Debugf("ProvisionAgent: injecting agent instructions (%d bytes) into %s", len(composed), agentHome)
 				if err := h.InjectAgentInstructions(agentHome, composed); err != nil {
@@ -5548,9 +5575,10 @@ func injectPromptFiles(h api.Harness, agentHome string, chain []*config.Template
 			} else {
 				util.Debugf("ProvisionAgent: both mandatory preamble and template content are nil, skipping injection")
 			}
-		} else if len(mandatoryPreamble) > 0 {
-			util.Debugf("ProvisionAgent: no agent_instructions configured; injecting mandatory preamble only (%d bytes)", len(mandatoryPreamble))
-			if err := h.InjectAgentInstructions(agentHome, mandatoryPreamble); err != nil {
+		} else if len(mandatoryPreamble) > 0 || len(bytes.TrimSpace(aggregatedContext)) > 0 {
+			composed := appendAggregatedContext(mandatoryPreamble, aggregatedContext)
+			util.Debugf("ProvisionAgent: no agent_instructions configured; injecting mandatory preamble/context (%d bytes)", len(composed))
+			if err := h.InjectAgentInstructions(agentHome, composed); err != nil {
 				return false, fmt.Errorf("failed to inject agent instructions: %w", err)
 			}
 		} else {
@@ -5601,14 +5629,15 @@ func injectPromptFiles(h api.Harness, agentHome string, chain []*config.Template
 		// No template chain, but inline config may have content fields
 		if finalScionCfg.AgentInstructions != "" {
 			content := []byte(finalScionCfg.AgentInstructions)
-			composed := composeInstructions(mandatoryPreamble, content)
+			composed := appendAggregatedContext(composeInstructions(mandatoryPreamble, content), aggregatedContext)
 			util.Debugf("ProvisionAgent: injecting inline agent_instructions (%d bytes, no template)", len(composed))
 			if err := h.InjectAgentInstructions(agentHome, composed); err != nil {
 				return false, fmt.Errorf("failed to inject agent instructions: %w", err)
 			}
-		} else if len(mandatoryPreamble) > 0 {
-			util.Debugf("ProvisionAgent: injecting mandatory preamble only (%d bytes, no template, no inline instructions)", len(mandatoryPreamble))
-			if err := h.InjectAgentInstructions(agentHome, mandatoryPreamble); err != nil {
+		} else if len(mandatoryPreamble) > 0 || len(bytes.TrimSpace(aggregatedContext)) > 0 {
+			composed := appendAggregatedContext(mandatoryPreamble, aggregatedContext)
+			util.Debugf("ProvisionAgent: injecting mandatory preamble/context only (%d bytes, no template, no inline instructions)", len(composed))
+			if err := h.InjectAgentInstructions(agentHome, composed); err != nil {
 				return false, fmt.Errorf("failed to inject agent instructions: %w", err)
 			}
 		}

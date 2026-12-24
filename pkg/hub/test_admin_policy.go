@@ -475,6 +475,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.AgentEditHeld:                        testAdminPolicyDeny,
 	experiments.AttachmentArtifacts:                  testAdminPolicyDeny,
 	experiments.AgentPlugins:                         testAdminPolicyDeny,
+	experiments.ContextSystem:                        testAdminPolicyDeny,
 	experiments.PortView:                             testAdminPolicyDeny,
 	experiments.ProfileDisplayName:                   testAdminPolicyDeny,
 	experiments.TerminalKeyBar:                       testAdminPolicyDeny,

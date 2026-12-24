@@ -649,6 +649,11 @@ type ScionConfig struct {
 	// template-relative paths.
 	AgentPlugins []AgentPluginReference `json:"agent_plugins,omitempty" yaml:"agent_plugins,omitempty" koanf:"agent_plugins"`
 
+	// Contexts declares additional context items (inline text, template files,
+	// runtime metadata) merged across the template chain and inline config
+	// (experiment hub.context_system; GoogleCloudPlatform/scion#625).
+	Contexts []ContextItem `json:"contexts,omitempty" yaml:"contexts,omitempty" koanf:"contexts"`
+
 	// Avatar declares an optional template-level agent avatar: either a pinned
 	// installed pack entry or a bundled single-portrait manifest. Resolved by
 	// the Hub at agent creation when Hub agent avatars are enabled (Off wins

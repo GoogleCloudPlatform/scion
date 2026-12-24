@@ -1739,7 +1739,40 @@ func MergeScionConfig(base, override *api.ScionConfig) *api.ScionConfig {
 		result.AgentPlugins = dedupeAgentPluginRefs(merged)
 	}
 
+	// Contexts: append across template chain and inline overrides, annotate
+	// empty Scope with "template", then dedupe by normalized Name (last wins),
+	// mirroring Skills and AgentPlugins (GoogleCloudPlatform/scion#625).
+	if len(override.Contexts) > 0 {
+		merged := make([]api.ContextItem, 0, len(base.Contexts)+len(override.Contexts))
+		for _, item := range base.Contexts {
+			merged = append(merged, cloneContextItem(item))
+		}
+		for _, item := range override.Contexts {
+			cp := cloneContextItem(item)
+			if cp.Scope == "" {
+				cp.Scope = "template"
+			}
+			merged = append(merged, cp)
+		}
+		result.Contexts = api.DedupeContextItems(merged)
+	} else if len(result.Contexts) > 0 {
+		cloned := make([]api.ContextItem, len(result.Contexts))
+		for i, item := range result.Contexts {
+			cloned[i] = cloneContextItem(item)
+		}
+		result.Contexts = cloned
+	}
+
 	return &result
+}
+
+func cloneContextItem(item api.ContextItem) api.ContextItem {
+	cp := item
+	if item.FileMode != nil {
+		mode := *item.FileMode
+		cp.FileMode = &mode
+	}
+	return cp
 }
 
 // dedupeAgentPluginRefs drops every entry whose path (ignoring a leading
