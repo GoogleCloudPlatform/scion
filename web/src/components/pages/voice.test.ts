@@ -2697,4 +2697,118 @@ describe('<scion-page-voice>', () => {
       fetchSpy.mockRestore();
     }
   });
+
+  it('WS 1001 close without preceding session.error closes an open blank composer and leaves fresh reconnect with no stale composer or offer', async () => {
+    const { el, controller, sockets } = await mountPage({ autoReady: false });
+    const root = el.shadowRoot!;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ agents: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      )
+    );
+
+    try {
+      const connect1 = controller.connect();
+      await vi.waitFor(() => expect(sockets).toHaveLength(1));
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'session.ready',
+          session_id: 'vs_ws1001_1',
+          epoch: 1,
+          audio: defaultAudioFormat(),
+          credit_window_frames: 12,
+          idle_timeout_ms: 60000,
+          pending_count: 0,
+          reconciled: true,
+          draft: true,
+        })
+      );
+      await connect1;
+
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'draft.update',
+          epoch: 1,
+          draft_id: 'dr_ws1001_offer',
+          revision: 1,
+          seq: 1,
+          state: 'composer',
+          recipient_label: '',
+          project_label: '',
+          body: '',
+          reason_category: 'evidence_unavailable',
+          actions: ['compose', 'dismiss'],
+          token: '',
+          request_id: '',
+        })
+      );
+      await el.updateComplete;
+      await vi.waitFor(() =>
+        expect(
+          root.querySelector('[data-draft-item-id="dr_ws1001_offer"] scion-voice-draft-card')
+        ).not.toBeNull()
+      );
+      const offerCard = root.querySelector(
+        '[data-draft-item-id="dr_ws1001_offer"] scion-voice-draft-card'
+      )!;
+      await (offerCard as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+      offerCard.shadowRoot!.querySelector<HTMLButtonElement>('[data-draft-compose]')!.click();
+      await el.updateComplete;
+      await vi.waitFor(() =>
+        expect(root.querySelector('scion-voice-blank-composer')).not.toBeNull()
+      );
+      expect(controller.getState().composer.phase).toBe('open');
+      expect(controller.getState().composer.offerDraftId).toBe('dr_ws1001_offer');
+
+      // Deliver ONLY WS close 1001 (no preceding session.error).
+      sockets[0].onclose?.({ code: 1001, reason: '' } as CloseEvent);
+      await el.updateComplete;
+
+      expect(controller.getState().composer.phase).toBe('closed');
+      expect(controller.getState().composer.offerDraftId).toBeUndefined();
+      expect(root.querySelector('scion-voice-blank-composer')).toBeNull();
+      const evictedOffer = controller
+        .getState()
+        .drafts.find((d) => d.draftId === 'dr_ws1001_offer')!;
+      expect(evictedOffer.state).toBe('unavailable');
+      expect(evictedOffer.actions).toEqual([]);
+
+      // Fresh reconnect starts without stale session_id, composer, or sendable offer.
+      const connect2 = controller.connect();
+      await vi.waitFor(() => expect(sockets).toHaveLength(2));
+      sockets[1].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'session.ready',
+          session_id: 'vs_ws1001_2',
+          epoch: 1,
+          audio: defaultAudioFormat(),
+          credit_window_frames: 12,
+          idle_timeout_ms: 60000,
+          pending_count: 0,
+          reconciled: true,
+          draft: true,
+        })
+      );
+      await connect2;
+      await el.updateComplete;
+      const freshHello = JSON.parse(sockets[1].sent[0]) as Record<string, unknown>;
+      expect(freshHello.type).toBe('session.hello');
+      expect(freshHello.session_id).toBeUndefined();
+      expect(controller.getState().composer.phase).toBe('closed');
+      expect(root.querySelector('scion-voice-blank-composer')).toBeNull();
+      expect(
+        controller
+          .getState()
+          .drafts.every((d) => d.state === 'unavailable' && d.actions.length === 0)
+      ).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });

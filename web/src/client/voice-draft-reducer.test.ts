@@ -2458,4 +2458,136 @@ describe('W4 Blank Composer transitions, fixtures, races, timeout, reconnect, an
     expect(lateAccepted.state.composerNotice).toBeUndefined();
     expect(selectActionCounters(lateAccepted.state).userComposedSends).toBe(2);
   });
+
+  it('closes an open composer on evicted transport.close, preserves it on non-evicted close, and transitions submitting to unconfirmed fail-closed', () => {
+    let base = createInitialVoiceDraftMachineState(1, 'usr_1');
+    base = reduceVoiceDraftState(base, {
+      kind: 'wire.draft_update',
+      msg: makeDraftUpdate({
+        draft_id: 'dr_offer_evict_1',
+        seq: 1,
+        state: 'composer',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        actions: ['compose', 'dismiss'],
+        token: '',
+      }),
+      nowMs: 1000,
+    }).state;
+    const open = reduceVoiceDraftState(base, {
+      kind: 'user.composer_open',
+      offerDraftId: 'dr_offer_evict_1',
+    }).state;
+    expect(open.composer.phase).toBe('open');
+    expect(open.composer.offerDraftId).toBe('dr_offer_evict_1');
+
+    // Non-evicted transport.close keeps the open composer intact while revoking offer actions.
+    const nonEvicted = reduceVoiceDraftState(open, { kind: 'transport.close' });
+    expect(nonEvicted.state.composer.phase).toBe('open');
+    expect(nonEvicted.state.composer.offerDraftId).toBe('dr_offer_evict_1');
+    expect(nonEvicted.state.drafts[0].state).toBe('unavailable');
+    expect(nonEvicted.state.drafts[0].actions).toEqual([]);
+
+    // Evicted transport.close closes the open composer and clears offerDraftId.
+    const evicted = reduceVoiceDraftState(open, {
+      kind: 'transport.close',
+      sessionEvicted: true,
+    });
+    expect(evicted.state.composer.phase).toBe('closed');
+    expect(evicted.state.composer.offerDraftId).toBeUndefined();
+    expect(evicted.state.composer.agentId).toBe('');
+    expect(evicted.state.composer.body).toBe('');
+    expect(evicted.state.drafts[0].state).toBe('unavailable');
+    expect(evicted.state.drafts[0].actions).toEqual([]);
+
+    // Submitting + evicted transport.close stays fail-closed as unconfirmed (no Sent claim).
+    const submitting = reduceVoiceDraftState(open, {
+      kind: 'user.composer_submit',
+      actionId: 'act_evict_sub_1',
+      agentId: 'agent_1',
+      body: 'In-flight message',
+      recipientLabel: 'Build',
+      projectLabel: 'Atlas',
+      offerDraftId: 'dr_offer_evict_1',
+      nowMs: 1100,
+      connected: true,
+      draftGranted: true,
+    }).state;
+    const evictedSubmitting = reduceVoiceDraftState(submitting, {
+      kind: 'transport.close',
+      sessionEvicted: true,
+    });
+    expect(evictedSubmitting.state.composer.phase).toBe('unconfirmed');
+    expect(evictedSubmitting.state.composer.errorCode).toBe('delivery_unconfirmed');
+    expect(evictedSubmitting.state.composer.activeActionId).toBeUndefined();
+    expect(evictedSubmitting.state.composerNotice).toBeUndefined();
+    expect(evictedSubmitting.effects).toEqual([
+      { kind: 'clear_timer', actionId: 'act_evict_sub_1' },
+    ]);
+  });
+
+  it('closes an open composer on wire.session_error(voice_config_changed) while leaving submitting fail-closed and non-eviction errors open', () => {
+    let base = createInitialVoiceDraftMachineState(1, 'usr_1');
+    base = reduceVoiceDraftState(base, {
+      kind: 'wire.draft_update',
+      msg: makeDraftUpdate({
+        draft_id: 'dr_offer_err_1',
+        seq: 1,
+        state: 'composer',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        actions: ['compose', 'dismiss'],
+        token: '',
+      }),
+      nowMs: 1000,
+    }).state;
+    const open = reduceVoiceDraftState(base, {
+      kind: 'user.composer_open',
+      offerDraftId: 'dr_offer_err_1',
+    }).state;
+
+    // Non-eviction session.error leaves open composer open.
+    const otherErr = reduceVoiceDraftState(open, {
+      kind: 'wire.session_error',
+      code: 'provider_error',
+    });
+    expect(otherErr.state.composer.phase).toBe('open');
+    expect(otherErr.state.composer.offerDraftId).toBe('dr_offer_err_1');
+
+    // voice_config_changed closes an open composer immediately.
+    const evictedErr = reduceVoiceDraftState(open, {
+      kind: 'wire.session_error',
+      code: 'voice_config_changed',
+    });
+    expect(evictedErr.state.composer.phase).toBe('closed');
+    expect(evictedErr.state.composer.offerDraftId).toBeUndefined();
+
+    // Submitting composer stays submitting on voice_config_changed until transport.close marks it unconfirmed.
+    const submitting = reduceVoiceDraftState(open, {
+      kind: 'user.composer_submit',
+      actionId: 'act_err_sub_1',
+      agentId: 'agent_1',
+      body: 'In-flight message',
+      recipientLabel: 'Build',
+      projectLabel: 'Atlas',
+      offerDraftId: 'dr_offer_err_1',
+      nowMs: 1100,
+      connected: true,
+      draftGranted: true,
+    }).state;
+    const afterErr = reduceVoiceDraftState(submitting, {
+      kind: 'wire.session_error',
+      code: 'voice_config_changed',
+    });
+    expect(afterErr.state.composer.phase).toBe('submitting');
+    expect(afterErr.state.composerNotice).toBeUndefined();
+    const afterClose = reduceVoiceDraftState(afterErr.state, {
+      kind: 'transport.close',
+      sessionEvicted: true,
+    });
+    expect(afterClose.state.composer.phase).toBe('unconfirmed');
+    expect(afterClose.state.composerNotice).toBeUndefined();
+  });
 });
