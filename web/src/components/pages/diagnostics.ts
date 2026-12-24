@@ -172,8 +172,8 @@ export class ScionPageDiagnostics extends LitElement {
 
     /* Degradation UI */
     .degradation-panel {
-      background: var(--scion-warning-50, #fffbeb);
-      border: 1px solid var(--scion-warning-200, #fde68a);
+      background: var(--scion-warning-bg, #fffbeb);
+      border: 1px solid var(--scion-warning-border, #fcd34d);
       border-radius: var(--sl-border-radius-medium, 0.5rem);
       padding: 1.5rem 2rem;
       margin-bottom: 1rem;
@@ -182,7 +182,7 @@ export class ScionPageDiagnostics extends LitElement {
     .degradation-panel h3 {
       margin: 0 0 0.75rem;
       font-size: 1rem;
-      color: var(--scion-warning-800, #92400e);
+      color: var(--scion-warning-text, #92400e);
       display: flex;
       align-items: center;
       gap: 0.5rem;
