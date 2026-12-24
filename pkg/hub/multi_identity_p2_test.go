@@ -150,7 +150,10 @@ func TestMultiIdentityP2_ListSetPrimaryUnlink_ImmediateSessionInvalidationAndD1D
 	require.NoError(t, err)
 
 	// Mint a profile-scoped PAT (D5: must survive unlinking an identity).
-	aliceCtx := contextWithIdentity(ctx, NewAuthenticatedUser(alice.ID, alice.Email, alice.DisplayName, store.UserRoleAdmin, string(ClientTypeWeb)))
+	aliceCtx := contextWithCredentialKind(
+		contextWithIdentity(ctx, NewAuthenticatedUser(alice.ID, alice.Email, alice.DisplayName, store.UserRoleAdmin, string(ClientTypeWeb))),
+		CredentialKindInteractive,
+	)
 	patValue, _, err := srv.uatService.CreateToken(aliceCtx, alice.ID, "ci-token", "", []string{"user:read"}, nil)
 	require.NoError(t, err)
 
