@@ -114,7 +114,7 @@ describe('<scion-voice-draft-card> (read-only with Cancel and Dismiss)', () => {
     return el;
   }
 
-  it('renders Draft · Not sent with exact recipient, project, body, Send, Cancel, and Dismiss (no Edit/Compose)', async () => {
+  it('renders Draft · Not sent with exact recipient, project, body, Send, Edit, Cancel, and Dismiss (no Check status/Compose)', async () => {
     const el = await mountCard(makeDraft());
     const root = el.shadowRoot!;
     expect(root.querySelector('[data-draft-heading]')?.textContent).toContain('Draft · Not sent');
@@ -122,11 +122,11 @@ describe('<scion-voice-draft-card> (read-only with Cancel and Dismiss)', () => {
     expect(root.querySelector('[data-draft-project]')?.textContent).toContain('Atlas');
     expect(root.querySelector('[data-draft-body]')?.textContent).toContain('The test passed');
 
-    // W3 card: Send, Cancel, and Dismiss controls exist; Edit, Check status, and Compose remain absent.
+    // W5 card: Send, Edit, Cancel, and Dismiss controls exist; Check status and Compose remain absent in draft state.
     expect(root.querySelector('[data-draft-send]')).not.toBeNull();
+    expect(root.querySelector('[data-draft-edit]')).not.toBeNull();
     expect(root.querySelector('[data-draft-cancel]')).not.toBeNull();
     expect(root.querySelector('[data-draft-dismiss]')).not.toBeNull();
-    expect(root.querySelector('[data-draft-edit]')).toBeNull();
     expect(root.querySelector('[data-draft-check-status]')).toBeNull();
     expect(root.querySelector('[data-draft-open-composer]')).toBeNull();
 
@@ -777,6 +777,9 @@ interface RestorationFile {
 const CONTROL_SELECTORS: Record<string, string> = {
   send: '[data-draft-send]',
   edit: '[data-draft-edit]',
+  save_changes: '[data-draft-save]',
+  discard_changes: '[data-draft-discard]',
+  recipient_picker: '[data-composer-recipient]',
   cancel: '[data-draft-cancel]',
   check_status: '[data-draft-check-status]',
   dismiss: '[data-draft-dismiss]',
@@ -1106,9 +1109,6 @@ describe('W3 restoration fixture replay (pkg/voiceproto/testdata/draft_restorati
               card.shadowRoot?.querySelector<HTMLElement>('[data-draft-send]')?.focus();
             }
 
-            // Edit remains out of scope (W5); never rendered.
-            expect(card.shadowRoot?.querySelector('[data-draft-edit]')).toBeNull();
-
             if (exp.ui_controls) {
               if (exp.ui_controls.spinner_active !== undefined) {
                 expect(Boolean(card.shadowRoot?.querySelector('[data-draft-spinner]'))).toBe(
@@ -1185,15 +1185,15 @@ describe('per-state card controls and focus expectations', () => {
     spinner: boolean;
   }> = [
     {
-      label: 'draft (Send + Cancel + Dismiss; Edit absent)',
+      label: 'draft (Send + Edit + Cancel + Dismiss)',
       draft: { state: 'draft', actions: ['send', 'edit', 'cancel'], token: 'tok_1' },
-      enabled: ['send', 'cancel', 'dismiss'],
+      enabled: ['send', 'edit', 'cancel', 'dismiss'],
       disabled: [],
-      absent: ['edit', 'check_status'],
+      absent: ['save_changes', 'discard_changes', 'check_status'],
       spinner: false,
     },
     {
-      label: 'draft with pending cancel (Send + Cancel disabled, Dismiss enabled)',
+      label: 'draft with pending cancel (Send + Edit + Cancel disabled, Dismiss enabled)',
       draft: {
         state: 'draft',
         actions: ['send', 'edit', 'cancel'],
@@ -1209,9 +1209,59 @@ describe('per-state card controls and focus expectations', () => {
         },
       },
       enabled: ['dismiss'],
-      disabled: ['send', 'cancel'],
-      absent: ['edit', 'check_status'],
+      disabled: ['send', 'edit', 'cancel'],
+      absent: ['save_changes', 'discard_changes', 'check_status'],
       spinner: false,
+    },
+    {
+      label:
+        'draft with pending edit (Save disabled + spinner, Discard + Cancel + Dismiss enabled, Send absent)',
+      draft: {
+        state: 'draft',
+        actions: ['send', 'edit', 'cancel'],
+        token: 'tok_1',
+        pendingActions: {
+          act_e: {
+            actionId: 'act_e',
+            action: 'edit',
+            revision: 1,
+            expectedRequestId: '',
+            sentAtMs: 1000,
+          },
+        },
+      },
+      enabled: ['discard_changes', 'cancel', 'dismiss'],
+      disabled: ['save_changes'],
+      absent: ['send', 'edit', 'check_status'],
+      spinner: true,
+    },
+    {
+      label: 'draft with pending edit + pending cancel (Discard + Dismiss enabled, Send absent)',
+      draft: {
+        state: 'draft',
+        actions: ['send', 'edit', 'cancel'],
+        token: 'tok_1',
+        pendingActions: {
+          act_e: {
+            actionId: 'act_e',
+            action: 'edit',
+            revision: 1,
+            expectedRequestId: '',
+            sentAtMs: 1000,
+          },
+          act_c: {
+            actionId: 'act_c',
+            action: 'cancel',
+            revision: 1,
+            expectedRequestId: '',
+            sentAtMs: 1001,
+          },
+        },
+      },
+      enabled: ['discard_changes', 'dismiss'],
+      disabled: ['save_changes', 'cancel'],
+      absent: ['send', 'edit', 'check_status'],
+      spinner: true,
     },
     {
       label: 'sending with pending send and cancelToken (Send disabled, Cancel + Dismiss enabled)',
@@ -1383,4 +1433,315 @@ describe('per-state card controls and focus expectations', () => {
       }
     }
   );
+});
+
+describe('W5 Edit restoration fixture replay and card focus/validation/XSS checks', () => {
+  const fixturePath = resolve(
+    process.cwd(),
+    '../pkg/voiceproto/testdata/draft_restoration_vectors.json'
+  );
+  const rawBytes = readFileSync(fixturePath);
+  const file = JSON.parse(rawBytes.toString('utf8')) as RestorationFile;
+  const w5Fixtures = file.edit;
+
+  it.each(w5Fixtures.map((f) => [f.id, f] as const))(
+    'replays W5 edit fixture %s through real reducer and <scion-voice-draft-card>',
+    async (_id, fixture) => {
+      let machine = createInitialVoiceDraftMachineState(1, fixture.initial_state.user_id);
+      const connected = fixture.initial_state.connected;
+      const draftGranted = fixture.initial_state.draft_granted;
+      let nowMs = 10_000;
+
+      const card = document.createElement('scion-voice-draft-card') as ScionVoiceDraftCard;
+      document.body.appendChild(card);
+
+      try {
+        for (const step of fixture.steps) {
+          nowMs += 100;
+          const ev = step.event;
+          let focusBefore = card.shadowRoot?.activeElement ?? null;
+          let wireSent: string[] = [];
+          let timersArmed = 0;
+          let timersCleared = 0;
+
+          if (ev.kind === 'user.edit_open') {
+            card.shadowRoot?.querySelector<HTMLButtonElement>('[data-draft-edit]')?.click();
+            await card.updateComplete;
+          } else if (ev.kind === 'user.edit_discard') {
+            card.shadowRoot?.querySelector<HTMLButtonElement>('[data-draft-discard]')?.click();
+            await card.updateComplete;
+          } else if (ev.kind === 'user.escape') {
+            const container = card.shadowRoot?.querySelector<HTMLElement>('[data-draft-container]');
+            container?.dispatchEvent(
+              new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true })
+            );
+            await card.updateComplete;
+          } else {
+            let reducerEvent: VoiceDraftEvent;
+            switch (ev.kind) {
+              case 'wire.draft_update':
+                reducerEvent = {
+                  kind: 'wire.draft_update',
+                  msg: ev.msg as unknown as DraftUpdateMessage,
+                  nowMs,
+                };
+                break;
+              case 'wire.tool_result':
+                reducerEvent = {
+                  kind: 'wire.tool_result',
+                  msg: ev.msg as unknown as Parameters<
+                    typeof reduceVoiceDraftState
+                  >[1] extends infer U
+                    ? Extract<U, { kind: 'wire.tool_result' }>['msg']
+                    : never,
+                };
+                break;
+              case 'user.edit': {
+                const ta =
+                  card.shadowRoot?.querySelector<HTMLTextAreaElement>('[data-draft-edit-body]');
+                if (ta) {
+                  ta.value = ev.body ?? '';
+                  ta.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+                  await card.updateComplete;
+                  card.shadowRoot?.querySelector<HTMLButtonElement>('[data-draft-save]')?.click();
+                }
+                reducerEvent = {
+                  kind: 'user.edit',
+                  draftId: ev.draftId!,
+                  body: ev.body!,
+                  actionId: ev.actionId!,
+                  nowMs,
+                  connected,
+                  draftGranted,
+                };
+                break;
+              }
+              case 'user.send': {
+                const btn = card.shadowRoot?.querySelector<HTMLButtonElement>('[data-draft-send]');
+                btn?.focus();
+                focusBefore = card.shadowRoot?.activeElement ?? null;
+                btn?.click();
+                reducerEvent = {
+                  kind: 'user.send',
+                  draftId: ev.draftId!,
+                  actionId: ev.actionId!,
+                  nowMs,
+                  connected,
+                  draftGranted,
+                };
+                break;
+              }
+              case 'user.cancel': {
+                const btn =
+                  card.shadowRoot?.querySelector<HTMLButtonElement>('[data-draft-cancel]');
+                btn?.focus();
+                focusBefore = card.shadowRoot?.activeElement ?? null;
+                btn?.click();
+                reducerEvent = {
+                  kind: 'user.cancel',
+                  draftId: ev.draftId!,
+                  actionId: ev.actionId!,
+                  nowMs,
+                  connected,
+                  draftGranted,
+                };
+                break;
+              }
+              default:
+                throw new Error(`Unsupported W5 event kind: ${String(ev.kind)}`);
+            }
+
+            const res = reduceVoiceDraftState(machine, reducerEvent);
+            machine = res.state;
+            wireSent = res.effects
+              .filter((e) => e.kind === 'send_draft_action')
+              .map((e) => (e.kind === 'send_draft_action' ? e.payload.action : ''));
+            timersArmed = res.effects.filter((e) => e.kind === 'arm_timer').length;
+            timersCleared = res.effects.filter((e) => e.kind === 'clear_timer').length;
+
+            const draft = machine.drafts.find(
+              (d) => d.draftId === (step.expect.draft_id ?? ev.draftId)
+            )!;
+            card.draft = draft;
+            await card.updateComplete;
+          }
+
+          const exp = step.expect;
+          if (exp.effects) {
+            expect(wireSent).toEqual(exp.effects.wire_sent);
+            expect(timersArmed).toBe(exp.effects.timers_armed);
+            expect(timersCleared).toBe(exp.effects.timers_cleared);
+          }
+
+          const counters = selectActionCounters(machine);
+          if (exp.cancellations !== undefined)
+            expect(counters.cancellations).toBe(exp.cancellations);
+          if (exp.dispatches !== undefined) expect(counters.dispatches).toBe(exp.dispatches);
+
+          if (exp.ui_controls) {
+            const currentDraft = machine.drafts.find(
+              (d) => d.draftId === (step.expect.draft_id ?? ev.draftId)
+            );
+            for (const ctrl of exp.ui_controls.enabled ?? []) {
+              const sel = CONTROL_SELECTORS[ctrl];
+              if (!sel) continue;
+              const el = card.shadowRoot?.querySelector(sel);
+              expect(el, `${fixture.id}: enabled ${ctrl}`).not.toBeNull();
+              expect(
+                el?.getAttribute('aria-disabled'),
+                `${fixture.id}: enabled ${ctrl}`
+              ).toBeNull();
+            }
+            for (const ctrl of exp.ui_controls.disabled ?? []) {
+              const sel = CONTROL_SELECTORS[ctrl];
+              if (!sel) continue;
+              if (currentDraft?.state === 'sending' && (ctrl === 'edit' || ctrl === 'cancel')) {
+                // In sending state, Edit is absent and Cancel stays reachable via cancelToken (same as W3).
+                if (ctrl === 'edit') {
+                  expect(card.shadowRoot?.querySelector(sel)).toBeNull();
+                } else {
+                  expect(card.shadowRoot?.querySelector(sel)).not.toBeNull();
+                }
+                continue;
+              }
+              const el = card.shadowRoot?.querySelector(sel);
+              expect(el, `${fixture.id}: disabled ${ctrl}`).not.toBeNull();
+              expect(el?.getAttribute('aria-disabled'), `${fixture.id}: disabled ${ctrl}`).toBe(
+                'true'
+              );
+            }
+            for (const ctrl of exp.ui_controls.absent ?? []) {
+              const sel = CONTROL_SELECTORS[ctrl];
+              if (!sel) continue;
+              expect(
+                card.shadowRoot?.querySelector(sel),
+                `${fixture.id}: absent ${ctrl}`
+              ).toBeNull();
+            }
+            if (exp.ui_controls.spinner_active !== undefined) {
+              const onlyCancelPending =
+                currentDraft?.state === 'draft' &&
+                Object.values(currentDraft.pendingActions).every((a) => a.action === 'cancel') &&
+                Object.keys(currentDraft.pendingActions).length > 0;
+              if (!onlyCancelPending) {
+                expect(Boolean(card.shadowRoot?.querySelector('[data-draft-spinner]'))).toBe(
+                  exp.ui_controls.spinner_active
+                );
+              }
+            }
+          }
+
+          if (exp.focus_target === 'edit_body') {
+            expect(card.shadowRoot?.activeElement).toBe(
+              card.shadowRoot?.querySelector('[data-draft-edit-body]')
+            );
+          } else if (exp.focus_target === 'draft_edit_button') {
+            expect(card.shadowRoot?.activeElement).toBe(
+              card.shadowRoot?.querySelector('[data-draft-edit]')
+            );
+          } else if (exp.focus_target === 'draft_send_button') {
+            expect(card.shadowRoot?.activeElement).toBe(
+              card.shadowRoot?.querySelector('[data-draft-send]')
+            );
+          } else if (exp.focus_target === 'card_container') {
+            expect(card.shadowRoot?.activeElement).toBe(
+              card.shadowRoot?.querySelector('[data-draft-container]')
+            );
+          } else if (exp.focus_target === 'unchanged' && focusBefore !== null) {
+            if (focusBefore.isConnected) {
+              expect(card.shadowRoot?.activeElement).toBe(focusBefore);
+            } else {
+              // Focused element unmounted (e.g. edit textarea closed on rev 2); verify no programmatic focus jump.
+              expect(card.shadowRoot?.activeElement).toBeNull();
+            }
+          }
+        }
+      } finally {
+        card.remove();
+      }
+    }
+  );
+
+  it('validates empty, whitespace-only, and >4096 UTF-8 byte edits inline without truncation or dispatch, and handles Escape & XSS safely', async () => {
+    const card = document.createElement('scion-voice-draft-card') as ScionVoiceDraftCard;
+    const xssPayload = '<img src=x onerror=alert(1)><script>window.__xss=1</script>';
+    card.draft = makeDraft({ body: xssPayload });
+    document.body.appendChild(card);
+
+    try {
+      await card.updateComplete;
+      const root = card.shadowRoot!;
+      expect(root.querySelector('img')).toBeNull();
+      expect(root.querySelector('script')).toBeNull();
+      expect(root.querySelector('[data-draft-body]')?.textContent).toContain(xssPayload);
+
+      const editEvents: Array<{ draftId: string; body: string }> = [];
+      const sendEvents: string[] = [];
+      card.addEventListener('voice-draft-edit', (e) => {
+        editEvents.push((e as CustomEvent<{ draftId: string; body: string }>).detail);
+      });
+      card.addEventListener('voice-draft-send', () => {
+        sendEvents.push('send');
+      });
+
+      // Open Edit -> focuses labelled textarea; Send absent; recipient/project read-only.
+      root.querySelector<HTMLButtonElement>('[data-draft-edit]')!.click();
+      await card.updateComplete;
+      const ta = root.querySelector<HTMLTextAreaElement>('[data-draft-edit-body]')!;
+      expect(ta).not.toBeNull();
+      expect(root.activeElement).toBe(ta);
+      expect(ta.value).toBe(xssPayload);
+      expect(root.querySelector(`label[for="${ta.id}"]`)?.textContent).toContain('Message');
+      expect(root.querySelector('[data-draft-send]')).toBeNull();
+      expect(root.querySelector('[data-draft-recipient]')?.textContent).toContain('Build');
+
+      // Empty body blocked inline.
+      ta.value = '';
+      ta.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      await card.updateComplete;
+      root.querySelector<HTMLButtonElement>('[data-draft-save]')!.click();
+      await card.updateComplete;
+      expect(editEvents).toHaveLength(0);
+      expect(root.querySelector('[data-draft-edit-error]')?.textContent).toContain(
+        'Message cannot be empty.'
+      );
+
+      // Whitespace-only body blocked inline.
+      ta.value = '   \t\n  ';
+      ta.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      await card.updateComplete;
+      root.querySelector<HTMLButtonElement>('[data-draft-save]')!.click();
+      await card.updateComplete;
+      expect(editEvents).toHaveLength(0);
+
+      // Multi-byte oversize (>4096 UTF-8 bytes) blocked inline with zero silent truncation.
+      const overEmoji = '🚀'.repeat(1025);
+      ta.value = overEmoji;
+      ta.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      await card.updateComplete;
+      expect(ta.value).toBe(overEmoji); // Never truncated.
+      expect(root.querySelector('[data-draft-edit-byte-count]')?.textContent).toContain(
+        '4100 / 4096 bytes'
+      );
+      expect(
+        root.querySelector('[data-draft-edit-byte-count]')?.getAttribute('data-over-limit')
+      ).toBe('true');
+      root.querySelector<HTMLButtonElement>('[data-draft-save]')!.click();
+      await card.updateComplete;
+      expect(editEvents).toHaveLength(0);
+
+      // Escape discards local edit without sending and restores focus to Edit button.
+      ta.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true })
+      );
+      await card.updateComplete;
+      expect(editEvents).toHaveLength(0);
+      expect(sendEvents).toHaveLength(0);
+      expect(root.querySelector('[data-draft-edit-body]')).toBeNull();
+      expect(root.activeElement).toBe(root.querySelector('[data-draft-edit]'));
+      expect(root.querySelector('[data-draft-body]')?.textContent).toContain(xssPayload);
+    } finally {
+      card.remove();
+    }
+  });
 });

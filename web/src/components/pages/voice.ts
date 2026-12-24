@@ -101,7 +101,7 @@ import {
   voiceDebugTranscriptEnabled,
   voiceModeEnabled,
 } from '../../utils/feature-flags.js';
-import type { DraftActionDetail } from '../shared/voice-draft-card.js';
+import type { DraftActionDetail, DraftEditDetail } from '../shared/voice-draft-card.js';
 import type { ComposerSubmitDetail } from '../shared/voice-blank-composer.js';
 import { formatInstant } from '../../utils/time.js';
 import '../shared/voice-updates-panel.js';
@@ -3074,6 +3074,9 @@ export class ScionPageVoice extends LitElement {
                 )}
                 @voice-draft-send=${(e: CustomEvent<DraftActionDetail>): void => {
                   ctrl.sendDraft(e.detail.draftId);
+                }}
+                @voice-draft-edit=${(e: CustomEvent<DraftEditDetail>): void => {
+                  ctrl.editDraft(e.detail.draftId, e.detail.body);
                 }}
                 @voice-draft-cancel=${(e: CustomEvent<DraftActionDetail>): void => {
                   ctrl.cancelDraft(e.detail.draftId);

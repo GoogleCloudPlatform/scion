@@ -20,6 +20,8 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   COLD_UNCONFIRMED_NOTICE,
+  EDIT_EMPTY_BODY_NOTICE,
+  EDIT_TOO_LONG_NOTICE,
   NO_RESPONSE_NOTICE,
   STILL_UNCONFIRMED_NOTICE,
   createInitialVoiceDraftMachineState,
@@ -30,6 +32,7 @@ import {
   type VoiceDraftMachineState,
 } from './voice-draft-reducer.js';
 import {
+  MAX_DRAFT_BODY_BYTES,
   decodeServerMessage,
   type DraftUpdateMessage,
   type ToolResultMessage,
@@ -63,7 +66,6 @@ interface ConformanceFile {
 
 const DEFERRED_CLIENT_EVENTS = new Set([
   'user.send',
-  'user.edit',
   'user.check_status',
   'user.composer_open',
   'user.composer_submit',
@@ -218,6 +220,17 @@ describe('shared cross-language conformance vectors (pkg/voiceproto/testdata/dra
             event = { kind: 'wire.tool_result', msg: decoded };
             break;
           }
+          case 'user.edit':
+            event = {
+              kind: 'user.edit',
+              draftId: String(ev.draftId),
+              body: String(ev.body),
+              actionId: String(ev.actionId),
+              nowMs,
+              connected: true,
+              draftGranted: true,
+            };
+            break;
           case 'user.cancel':
             event = {
               kind: 'user.cancel',
@@ -2589,5 +2602,574 @@ describe('W4 Blank Composer transitions, fixtures, races, timeout, reconnect, an
     });
     expect(afterClose.state.composer.phase).toBe('unconfirmed');
     expect(afterClose.state.composerNotice).toBeUndefined();
+  });
+});
+
+describe('W5 Edit transitions, fixtures, validation, races, timeout, reconnect, and two-tab behavior', () => {
+  const fixturePath = resolve(
+    process.cwd(),
+    '../pkg/voiceproto/testdata/draft_restoration_vectors.json'
+  );
+  const rawBytes = readFileSync(fixturePath);
+  const restorationFile = JSON.parse(rawBytes.toString('utf8')) as {
+    edit: Array<{
+      id: string;
+      slice: string;
+      initial_state: { connected: boolean; draft_granted: boolean; user_id: string };
+      steps: Array<{
+        event: {
+          kind: string;
+          msg?: Record<string, unknown>;
+          draftId?: string;
+          actionId?: string;
+          body?: string;
+        };
+        expect: {
+          draft_id?: string;
+          draft_state?: string;
+          revision?: number;
+          recipient_label?: string;
+          project_label?: string;
+          body?: string;
+          token_present?: boolean;
+          pending_count?: number;
+          active_timers?: number;
+          cancellations?: number;
+          dispatches?: number;
+          effects: {
+            wire_sent: string[];
+            timers_armed: number;
+            timers_cleared: number;
+          };
+        };
+      }>;
+    }>;
+  };
+
+  it('replays every W5 edit-group fixture from draft_restoration_vectors.json verbatim', () => {
+    const sha256 = createHash('sha256').update(rawBytes).digest('hex');
+    expect(sha256).toBe('2ec4324d2899525bbffe1543f5897d3fc83ab09e6a167254f8e6e675aaa911fe');
+    expect(restorationFile.edit).toHaveLength(3);
+
+    for (const fx of restorationFile.edit) {
+      let state = createInitialVoiceDraftMachineState(1, fx.initial_state.user_id);
+      const terminals = new Map<string, VoiceDraftDisplayState>();
+
+      for (let i = 0; i < fx.steps.length; i++) {
+        const step = fx.steps[i];
+        const ev = step.event;
+        const nowMs = 10_000 + i * 100;
+        let result: ReturnType<typeof reduceVoiceDraftState>;
+
+        switch (ev.kind) {
+          case 'wire.draft_update':
+            result = reduceVoiceDraftState(state, {
+              kind: 'wire.draft_update',
+              msg: decodeServerMessage(JSON.stringify(ev.msg), {
+                draftGranted: true,
+              }) as DraftUpdateMessage,
+              nowMs,
+            });
+            break;
+          case 'wire.tool_result':
+            result = reduceVoiceDraftState(state, {
+              kind: 'wire.tool_result',
+              msg: decodeServerMessage(JSON.stringify(ev.msg), {
+                draftGranted: true,
+              }) as ToolResultMessage,
+            });
+            break;
+          case 'user.edit':
+            result = reduceVoiceDraftState(state, {
+              kind: 'user.edit',
+              draftId: ev.draftId!,
+              body: ev.body!,
+              actionId: ev.actionId!,
+              nowMs,
+              connected: fx.initial_state.connected,
+              draftGranted: fx.initial_state.draft_granted,
+            });
+            break;
+          case 'user.send':
+            result = reduceVoiceDraftState(state, {
+              kind: 'user.send',
+              draftId: ev.draftId!,
+              actionId: ev.actionId!,
+              nowMs,
+              connected: fx.initial_state.connected,
+              draftGranted: fx.initial_state.draft_granted,
+            });
+            break;
+          case 'user.cancel':
+            result = reduceVoiceDraftState(state, {
+              kind: 'user.cancel',
+              draftId: ev.draftId!,
+              actionId: ev.actionId!,
+              nowMs,
+              connected: fx.initial_state.connected,
+              draftGranted: fx.initial_state.draft_granted,
+            });
+            break;
+          case 'user.edit_open':
+          case 'user.edit_discard':
+          case 'user.escape':
+            // Purely local card UI state transitions; zero reducer/wire effects.
+            result = { state, effects: [] };
+            break;
+          default:
+            throw new Error(`Unexpected W5 fixture event kind: ${ev.kind}`);
+        }
+
+        state = result.state;
+        assertInvariants(state, terminals);
+        const exp = step.expect;
+        if (exp.draft_id !== undefined) {
+          const d = state.drafts.find((x) => x.draftId === exp.draft_id);
+          expect(d, `${fx.id} step ${i}`).toBeDefined();
+          if (exp.draft_state !== undefined) expect(d!.state).toBe(exp.draft_state);
+          if (exp.revision !== undefined) expect(d!.revision).toBe(exp.revision);
+          if (exp.recipient_label !== undefined)
+            expect(d!.recipientLabel).toBe(exp.recipient_label);
+          if (exp.project_label !== undefined) expect(d!.projectLabel).toBe(exp.project_label);
+          if (exp.body !== undefined) expect(d!.body).toBe(exp.body);
+          if (exp.token_present !== undefined) expect(Boolean(d!.token)).toBe(exp.token_present);
+          if (exp.pending_count !== undefined) {
+            expect(Object.keys(d!.pendingActions)).toHaveLength(exp.pending_count);
+          }
+        }
+        if (exp.active_timers !== undefined) {
+          expect(Object.keys(state.activeTimerIds)).toHaveLength(exp.active_timers);
+        }
+        const counters = selectActionCounters(state);
+        if (exp.cancellations !== undefined) expect(counters.cancellations).toBe(exp.cancellations);
+        if (exp.dispatches !== undefined) expect(counters.dispatches).toBe(exp.dispatches);
+
+        const wireSent = result.effects
+          .filter((e) => e.kind === 'send_draft_action')
+          .map((e) => (e.kind === 'send_draft_action' ? e.payload.action : ''));
+        expect(wireSent, `${fx.id} step ${i} wire`).toEqual(exp.effects.wire_sent);
+        expect(
+          result.effects.filter((e) => e.kind === 'arm_timer'),
+          `${fx.id} step ${i} arm`
+        ).toHaveLength(exp.effects.timers_armed);
+        expect(
+          result.effects.filter((e) => e.kind === 'clear_timer'),
+          `${fx.id} step ${i} clear`
+        ).toHaveLength(exp.effects.timers_cleared);
+      }
+    }
+  });
+
+  const ALL_STATES: readonly VoiceDraftDisplayState[] = [
+    'draft',
+    'composer',
+    'sending',
+    'delivery_unconfirmed',
+    'accepted',
+    'canceled',
+    'expired',
+    'failed',
+    'unavailable',
+  ];
+
+  function draftInState(st: VoiceDraftDisplayState): VoiceDraftMachineState {
+    let m = createInitialVoiceDraftMachineState(1, 'usr_1');
+    if (st === 'unavailable') {
+      m = reduceVoiceDraftState(m, {
+        kind: 'wire.draft_update',
+        msg: makeDraftUpdate({ draft_id: 'dr_s', state: 'draft', seq: 1 }),
+        nowMs: 1000,
+      }).state;
+      return reduceVoiceDraftState(m, { kind: 'transport.close' }).state;
+    }
+    return reduceVoiceDraftState(m, {
+      kind: 'wire.draft_update',
+      msg: makeDraftUpdate({
+        draft_id: 'dr_s',
+        state: st,
+        seq: 1,
+        recipient_label: st === 'composer' ? '' : 'Build',
+        project_label: st === 'composer' ? '' : 'Atlas',
+        body: st === 'composer' ? '' : 'Body',
+        token: st === 'draft' ? 'tok_s1' : '',
+        actions:
+          st === 'draft'
+            ? ['send', 'edit', 'cancel']
+            : st === 'delivery_unconfirmed'
+              ? ['check_status', 'dismiss']
+              : st === 'composer'
+                ? ['compose', 'dismiss']
+                : [],
+        ...(st === 'accepted' ? { message_id: 'msg_s' } : {}),
+        ...(st === 'canceled' ? { cancel_reason: 'user' as const } : {}),
+        ...(st === 'failed' ? { failure_code: 'unavailable' as const } : {}),
+      }),
+      nowMs: 1000,
+    }).state;
+  }
+
+  it.each(ALL_STATES)('exhaustive state x user.edit in %s state', (st) => {
+    const initial = draftInState(st);
+    const res = reduceVoiceDraftState(initial, {
+      kind: 'user.edit',
+      draftId: 'dr_s',
+      body: 'Edited text',
+      actionId: 'act_edit_ex',
+      nowMs: 2000,
+      connected: true,
+      draftGranted: true,
+    });
+    if (st === 'draft') {
+      expect(res.effects).toEqual([
+        {
+          kind: 'send_draft_action',
+          payload: {
+            draftId: 'dr_s',
+            revision: 1,
+            token: 'tok_s1',
+            actionId: 'act_edit_ex',
+            action: 'edit',
+            body: 'Edited text',
+          },
+        },
+        { kind: 'arm_timer', actionId: 'act_edit_ex', scope: 'draft', draftId: 'dr_s' },
+      ]);
+      expect(res.state.drafts[0].body).toBe('Body'); // Client never mutates body before Hub confirms.
+      expect(Object.keys(res.state.drafts[0].pendingActions)).toEqual(['act_edit_ex']);
+      expect(res.state.activeTimerIds['act_edit_ex']).toBe('draft');
+    } else {
+      expect(res.state).toBe(initial);
+      expect(res.effects).toEqual([]);
+    }
+  });
+
+  it('validates empty, whitespace-only, exact 4096-byte multibyte boundary, and oversize bodies with zero silent truncation', () => {
+    const initial = draftInState('draft');
+
+    // Empty body rejected with truthful inline notice and zero wire/timer effects.
+    const emptyRes = reduceVoiceDraftState(initial, {
+      kind: 'user.edit',
+      draftId: 'dr_s',
+      body: '',
+      actionId: 'act_empty',
+      nowMs: 2000,
+      connected: true,
+      draftGranted: true,
+    });
+    expect(emptyRes.effects).toEqual([]);
+    expect(emptyRes.state.drafts[0].inlineRejection).toBe(EDIT_EMPTY_BODY_NOTICE);
+    expect(Object.keys(emptyRes.state.activeTimerIds)).toHaveLength(0);
+
+    // Whitespace-only body rejected.
+    const wsRes = reduceVoiceDraftState(initial, {
+      kind: 'user.edit',
+      draftId: 'dr_s',
+      body: '   \n\t  ',
+      actionId: 'act_ws',
+      nowMs: 2000,
+      connected: true,
+      draftGranted: true,
+    });
+    expect(wsRes.effects).toEqual([]);
+    expect(wsRes.state.drafts[0].inlineRejection).toBe(EDIT_EMPTY_BODY_NOTICE);
+
+    // 4097 ASCII bytes rejected (zero silent truncation).
+    const overAscii = reduceVoiceDraftState(initial, {
+      kind: 'user.edit',
+      draftId: 'dr_s',
+      body: 'x'.repeat(MAX_DRAFT_BODY_BYTES + 1),
+      actionId: 'act_over_ascii',
+      nowMs: 2000,
+      connected: true,
+      draftGranted: true,
+    });
+    expect(overAscii.effects).toEqual([]);
+    expect(overAscii.state.drafts[0].inlineRejection).toBe(EDIT_TOO_LONG_NOTICE);
+
+    // Multi-byte UTF-8: 1025 * 4-byte emoji = 4100 bytes (> 4096) rejected even though .length === 2050.
+    const overEmoji = reduceVoiceDraftState(initial, {
+      kind: 'user.edit',
+      draftId: 'dr_s',
+      body: '🚀'.repeat(1025),
+      actionId: 'act_over_emoji',
+      nowMs: 2000,
+      connected: true,
+      draftGranted: true,
+    });
+    expect(overEmoji.effects).toEqual([]);
+    expect(overEmoji.state.drafts[0].inlineRejection).toBe(EDIT_TOO_LONG_NOTICE);
+
+    // Exact 4096 UTF-8 bytes (1024 * 4-byte emoji) accepted untruncated.
+    const exactEmoji = '🚀'.repeat(1024);
+    const exactRes = reduceVoiceDraftState(initial, {
+      kind: 'user.edit',
+      draftId: 'dr_s',
+      body: exactEmoji,
+      actionId: 'act_exact_emoji',
+      nowMs: 2000,
+      connected: true,
+      draftGranted: true,
+    });
+    expect(exactRes.effects).toHaveLength(2);
+    expect(exactRes.effects[0]).toEqual({
+      kind: 'send_draft_action',
+      payload: {
+        draftId: 'dr_s',
+        revision: 1,
+        token: 'tok_s1',
+        actionId: 'act_exact_emoji',
+        action: 'edit',
+        body: exactEmoji,
+      },
+    });
+  });
+
+  it('blocks Send and double-submit Edit during pending Edit, while allowing Cancel and Dismiss', () => {
+    const initial = draftInState('draft');
+    const editing = reduceVoiceDraftState(initial, {
+      kind: 'user.edit',
+      draftId: 'dr_s',
+      body: 'New body',
+      actionId: 'act_edit_1',
+      nowMs: 2000,
+      connected: true,
+      draftGranted: true,
+    }).state;
+
+    // Send during pending Edit MUST NOT send the old body!
+    const sendDuringEdit = reduceVoiceDraftState(editing, {
+      kind: 'user.send',
+      draftId: 'dr_s',
+      actionId: 'act_send_race',
+      nowMs: 2100,
+      connected: true,
+      draftGranted: true,
+    });
+    expect(sendDuringEdit.state).toBe(editing);
+    expect(sendDuringEdit.effects).toEqual([]);
+
+    // Second Edit while first Edit is pending is blocked (single-flight).
+    const secondEdit = reduceVoiceDraftState(editing, {
+      kind: 'user.edit',
+      draftId: 'dr_s',
+      body: 'Another body',
+      actionId: 'act_edit_2',
+      nowMs: 2200,
+      connected: true,
+      draftGranted: true,
+    });
+    expect(secondEdit.state).toBe(editing);
+    expect(secondEdit.effects).toEqual([]);
+
+    // Cancel during pending Edit is ALLOWED and keeps both pending actions & timers.
+    const cancelDuringEdit = reduceVoiceDraftState(editing, {
+      kind: 'user.cancel',
+      draftId: 'dr_s',
+      actionId: 'act_cancel_1',
+      nowMs: 2300,
+      connected: true,
+      draftGranted: true,
+    });
+    expect(Object.keys(cancelDuringEdit.state.drafts[0].pendingActions)).toEqual([
+      'act_edit_1',
+      'act_cancel_1',
+    ]);
+    expect(Object.keys(cancelDuringEdit.state.activeTimerIds)).toHaveLength(2);
+
+    // Dismiss during pending Edit + Cancel clears ALL pending timers immediately.
+    const dismissDuringEdit = reduceVoiceDraftState(cancelDuringEdit.state, {
+      kind: 'user.dismiss',
+      draftId: 'dr_s',
+      actionId: 'act_dismiss_1',
+      connected: true,
+      draftGranted: true,
+    });
+    expect(dismissDuringEdit.state.drafts[0].dismissed).toBe(true);
+    expect(Object.keys(dismissDuringEdit.state.activeTimerIds)).toHaveLength(0);
+    expect(dismissDuringEdit.effects.filter((e) => e.kind === 'clear_timer')).toHaveLength(2);
+  });
+
+  it('rejects reordered, duplicate, replayed, stale-revision, other-draft, and tool.result receipts against pending Edit', () => {
+    const initial = reduceVoiceDraftState(createInitialVoiceDraftMachineState(1, 'usr_1'), {
+      kind: 'wire.draft_update',
+      msg: makeDraftUpdate({
+        draft_id: 'dr_r',
+        revision: 1,
+        seq: 2,
+        state: 'draft',
+        token: 'tok_r1',
+        request_id: 'req_r1',
+      }),
+      nowMs: 1000,
+    }).state;
+
+    const pending = reduceVoiceDraftState(initial, {
+      kind: 'user.edit',
+      draftId: 'dr_r',
+      body: 'Edited',
+      actionId: 'act_edit_r',
+      nowMs: 1100,
+      connected: true,
+      draftGranted: true,
+    }).state;
+
+    // 1. tool.result even with matching action_id + request_id MUST NOT settle pending edit.
+    const strayToolResult = reduceVoiceDraftState(pending, {
+      kind: 'wire.tool_result',
+      msg: {
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_r1',
+        action_id: 'act_edit_r',
+        outcome: 'accepted',
+        message_id: 'msg_stray',
+      },
+    });
+    expect(Object.keys(strayToolResult.state.drafts[0].pendingActions)).toEqual(['act_edit_r']);
+    expect(strayToolResult.state.activeTimerIds['act_edit_r']).toBe('draft');
+    expect(selectActionCounters(strayToolResult.state).dispatches).toBe(0);
+
+    // 2. Older seq draft.update ignored.
+    const olderSeq = reduceVoiceDraftState(pending, {
+      kind: 'wire.draft_update',
+      msg: makeDraftUpdate({
+        draft_id: 'dr_r',
+        revision: 2,
+        seq: 1,
+        state: 'draft',
+        body: 'Out of order',
+        token: 'tok_ooo',
+      }),
+      nowMs: 1200,
+    });
+    expect(olderSeq.state.drafts[0].revision).toBe(1);
+    expect(Object.keys(olderSeq.state.drafts[0].pendingActions)).toEqual(['act_edit_r']);
+
+    // 3. Other draft update never touches dr_r's pending edit.
+    const otherDraft = reduceVoiceDraftState(pending, {
+      kind: 'wire.draft_update',
+      msg: makeDraftUpdate({
+        draft_id: 'dr_other',
+        revision: 2,
+        seq: 3,
+        state: 'draft',
+        body: 'Other',
+        token: 'tok_other',
+        last_action: { action_id: 'act_edit_r', outcome: 'ok' },
+      }),
+      nowMs: 1300,
+    });
+    const drR = otherDraft.state.drafts.find((d) => d.draftId === 'dr_r')!;
+    expect(Object.keys(drR.pendingActions)).toEqual(['act_edit_r']);
+
+    // 4. Advance to revision 2 with new token; then replay rev-1 snapshot — rev-1 never restores old token.
+    const rev2 = reduceVoiceDraftState(pending, {
+      kind: 'wire.draft_update',
+      msg: makeDraftUpdate({
+        draft_id: 'dr_r',
+        revision: 2,
+        seq: 3,
+        state: 'draft',
+        body: 'Edited',
+        token: 'tok_r2',
+        last_action: { action_id: 'act_edit_r', outcome: 'ok' },
+      }),
+      nowMs: 1400,
+    });
+    expect(rev2.state.drafts[0].revision).toBe(2);
+    expect(rev2.state.drafts[0].token).toBe('tok_r2');
+    expect(rev2.state.drafts[0].body).toBe('Edited');
+    expect(Object.keys(rev2.state.activeTimerIds)).toHaveLength(0);
+
+    const staleRev1 = reduceVoiceDraftState(rev2.state, {
+      kind: 'wire.draft_update',
+      msg: makeDraftUpdate({
+        draft_id: 'dr_r',
+        revision: 1,
+        seq: 4,
+        state: 'draft',
+        body: 'Original',
+        token: 'tok_r1',
+      }),
+      nowMs: 1500,
+    });
+    expect(staleRev1.state.drafts[0].revision).toBe(2);
+    expect(staleRev1.state.drafts[0].token).toBe('tok_r2');
+    expect(staleRev1.state.drafts[0].body).toBe('Edited');
+
+    // Sending now uses rev 2 and tok_r2 (never tok_r1).
+    const sendRev2 = reduceVoiceDraftState(staleRev1.state, {
+      kind: 'user.send',
+      draftId: 'dr_r',
+      actionId: 'act_send_r2',
+      nowMs: 1600,
+      connected: true,
+      draftGranted: true,
+    });
+    expect(sendRev2.effects[0]).toEqual({
+      kind: 'send_draft_action',
+      payload: {
+        draftId: 'dr_r',
+        revision: 2,
+        token: 'tok_r2',
+        actionId: 'act_send_r2',
+        action: 'send',
+      },
+    });
+  });
+
+  it('handles edit timeout, transport disconnect, and two-tab concurrent edit/cancel cleanly with zero auto-resend', () => {
+    const initial = draftInState('draft');
+    const pending = reduceVoiceDraftState(initial, {
+      kind: 'user.edit',
+      draftId: 'dr_s',
+      body: 'Edited',
+      actionId: 'act_edit_t',
+      nowMs: 2000,
+      connected: true,
+      draftGranted: true,
+    }).state;
+
+    // 1. Timeout clears pending edit & timer, sets NO_RESPONSE_NOTICE, zero auto-resend.
+    const timedOut = reduceVoiceDraftState(pending, {
+      kind: 'timer.timeout',
+      actionId: 'act_edit_t',
+    });
+    expect(timedOut.effects).toEqual([]);
+    expect(timedOut.state.drafts[0].state).toBe('draft');
+    expect(Object.keys(timedOut.state.drafts[0].pendingActions)).toHaveLength(0);
+    expect(Object.keys(timedOut.state.activeTimerIds)).toHaveLength(0);
+    expect(timedOut.state.drafts[0].inlineRejection).toBe(NO_RESPONSE_NOTICE);
+
+    // 2. Transport close while edit is pending degrades draft to unavailable and clears timer.
+    const disconnected = reduceVoiceDraftState(pending, { kind: 'transport.close' });
+    expect(disconnected.state.drafts[0].state).toBe('unavailable');
+    expect(disconnected.state.drafts[0].token).toBe('');
+    expect(Object.keys(disconnected.state.activeTimerIds)).toHaveLength(0);
+    expect(disconnected.effects).toEqual([{ kind: 'clear_timer', actionId: 'act_edit_t' }]);
+
+    // 3. Two tabs: Tab B edits to rev 2 while Tab A has rev-1 edit pending -> Tab A clears stale edit & timer and shows Tab B's Hub snapshot.
+    const tabBEdit = reduceVoiceDraftState(pending, {
+      kind: 'wire.draft_update',
+      msg: makeDraftUpdate({
+        draft_id: 'dr_s',
+        revision: 2,
+        seq: 2,
+        state: 'draft',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'Edited from Tab B',
+        token: 'tok_tab_b_r2',
+        last_action: { action_id: 'act_tab_b', outcome: 'ok' },
+      }),
+      nowMs: 2500,
+    });
+    expect(tabBEdit.state.drafts[0].revision).toBe(2);
+    expect(tabBEdit.state.drafts[0].body).toBe('Edited from Tab B');
+    expect(tabBEdit.state.drafts[0].token).toBe('tok_tab_b_r2');
+    expect(Object.keys(tabBEdit.state.drafts[0].pendingActions)).toHaveLength(0);
+    expect(Object.keys(tabBEdit.state.activeTimerIds)).toHaveLength(0);
+    expect(tabBEdit.effects).toEqual([{ kind: 'clear_timer', actionId: 'act_edit_t' }]);
   });
 });

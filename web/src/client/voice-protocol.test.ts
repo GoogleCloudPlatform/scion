@@ -860,7 +860,64 @@ describe('voice-protocol JSON control envelopes', () => {
       })
     ).toThrow(/requires non-empty token/);
 
-    // Out-of-scope client action (edit) remains rejected on encode.
+    // W5 edit action encodes strictly with draft_id, revision >= 1, token, action_id, body, and NO agent_id.
+    const encodedEdit = JSON.parse(
+      encodeClientMessage({
+        v: 1,
+        type: 'draft.action',
+        epoch: 1,
+        draft_id: 'dr_1',
+        revision: 1,
+        token: 'tok_1',
+        action_id: 'act_edit_1',
+        action: 'edit',
+        body: 'Updated message',
+      })
+    ) as Record<string, unknown>;
+    expect(encodedEdit).toEqual({
+      v: 1,
+      type: 'draft.action',
+      epoch: 1,
+      draft_id: 'dr_1',
+      revision: 1,
+      token: 'tok_1',
+      action_id: 'act_edit_1',
+      action: 'edit',
+      body: 'Updated message',
+    });
+    expect(encodedEdit.agent_id).toBeUndefined();
+
+    // Exact 4096 UTF-8 bytes (multi-byte 4-byte emoji * 1024) passes with zero truncation.
+    const emoji4096 = '🚀'.repeat(1024);
+    const encodedEmojiEdit = JSON.parse(
+      encodeClientMessage({
+        v: 1,
+        type: 'draft.action',
+        epoch: 1,
+        draft_id: 'dr_1',
+        revision: 1,
+        token: 'tok_1',
+        action_id: 'act_edit_emoji',
+        action: 'edit',
+        body: emoji4096,
+      })
+    ) as Record<string, unknown>;
+    expect(encodedEmojiEdit.body).toBe(emoji4096);
+
+    // Edit rejects missing token, empty/whitespace body, >4096 UTF-8 bytes, and agent_id.
+    expect(() =>
+      encodeClientMessage({
+        v: 1,
+        type: 'draft.action',
+        epoch: 1,
+        draft_id: 'dr_1',
+        revision: 1,
+        action_id: 'act_edit_notok',
+        action: 'edit',
+        body: 'Hello',
+      })
+    ).toThrow(/requires non-empty token/);
+
     expect(() =>
       encodeClientMessage({
         v: 1,
@@ -869,8 +926,65 @@ describe('voice-protocol JSON control envelopes', () => {
         draft_id: 'dr_1',
         revision: 1,
         token: 'tok_1',
-        action_id: 'act_edit',
-        action: 'edit' as unknown as 'cancel',
+        action_id: 'act_edit_empty',
+        action: 'edit',
+        body: '   \t\n  ',
+      })
+    ).toThrow(/requires non-empty body/);
+
+    expect(() =>
+      encodeClientMessage({
+        v: 1,
+        type: 'draft.action',
+        epoch: 1,
+        draft_id: 'dr_1',
+        revision: 1,
+        token: 'tok_1',
+        action_id: 'act_edit_big_ascii',
+        action: 'edit',
+        body: 'a'.repeat(4097),
+      })
+    ).toThrow(/4096 UTF-8 bytes/);
+
+    expect(() =>
+      encodeClientMessage({
+        v: 1,
+        type: 'draft.action',
+        epoch: 1,
+        draft_id: 'dr_1',
+        revision: 1,
+        token: 'tok_1',
+        action_id: 'act_edit_big_emoji',
+        action: 'edit',
+        body: '🚀'.repeat(1025),
+      })
+    ).toThrow(/4096 UTF-8 bytes/);
+
+    expect(() =>
+      encodeClientMessage({
+        v: 1,
+        type: 'draft.action',
+        epoch: 1,
+        draft_id: 'dr_1',
+        revision: 1,
+        token: 'tok_1',
+        action_id: 'act_edit_agent',
+        action: 'edit',
+        agent_id: 'agent_1',
+        body: 'Hello',
+      })
+    ).toThrow(/must not carry agent_id/);
+
+    expect(() =>
+      encodeClientMessage({
+        v: 1,
+        type: 'draft.action',
+        epoch: 1,
+        draft_id: 'dr_1',
+        revision: 1,
+        token: 'tok_1',
+        action_id: 'act_unknown',
+        action: 'bogus' as unknown as 'cancel',
       })
     ).toThrow(/Unsupported client draft\.action kind/);
 
