@@ -1595,6 +1595,7 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		if errors.As(err, &rd) && rd.Kind == recall.KindInbox {
 			out.answerKind, out.reason, out.text = AnswerKindInbox, AnswerReasonUnavailableHere, InboxUnavailableHereText
 		}
+		out = s.legacyShapedOutcomeLocked(out)
 		s.emitAnswerSourceLocked(in.UtteranceID, reqID, out)
 		s.emitTextReceiptWithVisibleKindLocked("", in.UtteranceID, out.text, DirectOutcomeNone, VisibleAnswerRecall)
 		notify := s.onOutboundReady

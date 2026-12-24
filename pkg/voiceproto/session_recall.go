@@ -415,7 +415,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 
 	var out recallOutcome
 	if isInbox {
-		out = decideInboxOutcome(spoken, facts, mismatch)
+		out = s.legacyShapedOutcomeLocked(decideInboxOutcome(spoken, facts, mismatch))
 	} else {
 		out = decideRecallOutcomeWithIntent(spoken, facts, exactTurn, readIntent, preReason)
 	}
@@ -784,10 +784,25 @@ func (s *Session) emitRecallTerminalLocked(utteranceID, reqID string, state Answ
 
 // emitAnswerSourceLocked emits the terminal answer.source for an outcome. Only
 // verified and fallback outcomes carry source details.
+// legacyShapedOutcomeLocked keeps every Inbox-shaped field away from a peer
+// that did not negotiate inbox_read_v1. When a model calls the inbox kind on
+// such a session, the answer is the plain legacy unavailable outcome: no
+// answer_kind "inbox", no reason, no inbox payload, and the legacy caption.
+func (s *Session) legacyShapedOutcomeLocked(out recallOutcome) recallOutcome {
+	if s.inboxReadV1 {
+		return out
+	}
+	if out.answerKind != AnswerKindInbox && out.reason == "" && out.inbox == nil {
+		return out
+	}
+	return recallOutcome{state: AnswerSourceUnavailable, text: RecallUnavailableText, asOf: out.asOf}
+}
+
 func (s *Session) emitAnswerSourceLocked(utteranceID, reqID string, out recallOutcome) {
 	if !s.recall.enabled {
 		return
 	}
+	out = s.legacyShapedOutcomeLocked(out)
 	kind := out.answerKind
 	if kind == "" {
 		kind = AnswerKindRecall

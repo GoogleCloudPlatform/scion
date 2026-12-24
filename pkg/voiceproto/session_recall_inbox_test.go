@@ -400,7 +400,7 @@ func TestInbox_AdapterRefusalIsReadDisabledAnswer(t *testing.T) {
 }
 
 func TestInbox_LegacyKindRefusedWhenOnlyInboxEnabled(t *testing.T) {
-	// hub.voice_recall off, inbox on: the reply kinds never read.
+	// Only the inbox kind enabled: the reply kinds never read.
 	r := newInboxRig(t, seededInbox(t), inboxOnly())
 	msgs, _ := r.ask(t, "replies from designer please")
 	if r.rec.reads != 0 {
@@ -433,7 +433,7 @@ func TestInbox_OldPeersAndNonExtNeverSeeInbox(t *testing.T) {
 				t.Fatalf("reads=%d frames=%d", r.rec.reads, len(frames))
 			}
 			for _, a := range answerSources(msgs) {
-				if a.Inbox != nil || (a.AnswerKind == AnswerKindInbox && a.State.CarriesSources()) {
+				if a.Inbox != nil || a.AnswerKind == AnswerKindInbox || a.Reason != "" {
 					t.Fatalf("old peer received an inbox answer: %+v", a)
 				}
 			}
@@ -560,5 +560,53 @@ func TestInbox_ExactPhrasingDoesNotRouteThroughFocusedReplyBinding(t *testing.T)
 	}
 	if r.rec.reads != 1 || r.rec.queries[0].Exact {
 		t.Fatalf("reads=%d queries=%+v", r.rec.reads, r.rec.queries)
+	}
+}
+
+// A peer that did not negotiate inbox_read_v1 never receives an Inbox-shaped
+// frame, even when the model calls the inbox kind anyway: the answer is the
+// plain legacy unavailable outcome with the legacy caption.
+func TestInbox_UnnegotiatedPeersGetLegacyShapedUnavailable(t *testing.T) {
+	peers := map[string]inboxRigOpts{
+		"ext without inbox_read_v1": {ext: true, kinds: recall.LegacyKinds(), negotiated: true},
+		"non-ext recall peer":       {ext: false, helloCaps: []string{CapabilityInboxReadV1}, kinds: recall.LegacyKinds(), negotiated: true},
+	}
+	paths := map[string]func(*inboxRig){
+		"session kind gate": func(*inboxRig) {},
+		"adapter refusal":   func(r *inboxRig) { r.sim.SetReadKinds([]recall.Kind{recall.KindReplies}) },
+	}
+	for peer, o := range peers {
+		for path, setup := range paths {
+			t.Run(peer+"/"+path, func(t *testing.T) {
+				r := newInboxRig(t, seededInbox(t), o)
+				if r.ready.HasCapability(CapabilityInboxReadV1) {
+					t.Fatal("inbox_read_v1 must not be echoed")
+				}
+				setup(r)
+				msgs, frames := r.ask(t, "what needs my attention")
+				srcs := answerSources(msgs)
+				if len(srcs) != 1 || srcs[0].State != AnswerSourceUnavailable {
+					t.Fatalf("answer.source = %+v", srcs)
+				}
+				raw, err := json.Marshal(srcs[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, banned := range []string{`"inbox"`, `"reason"`} {
+					if strings.Contains(string(raw), banned) {
+						t.Fatalf("frame leaks %s to an un-negotiated peer: %s", banned, raw)
+					}
+				}
+				if srcs[0].AnswerKind == AnswerKindInbox || srcs[0].Inbox != nil || srcs[0].Reason != "" {
+					t.Fatalf("answer.source = %+v", srcs[0])
+				}
+				if got := assistantCaptions(msgs); len(got) != 1 || got[0] != RecallUnavailableText {
+					t.Fatalf("captions = %q", got)
+				}
+				if r.rec.reads != 0 || len(frames) != 0 {
+					t.Fatalf("reads=%d frames=%d", r.rec.reads, len(frames))
+				}
+			})
+		}
 	}
 }

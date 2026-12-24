@@ -50,7 +50,7 @@ func (k Kind) Valid() bool {
 	return k == KindReplies || k == KindSent || k == KindAgentStatus || k == KindProjects || k == KindInbox
 }
 
-// LegacyKinds returns the four reply-history kinds gated by hub.voice_recall,
+// LegacyKinds returns the four reply-history kinds gated by the legacy recall gate (hub.voice_mode),
 // in canonical order.
 func LegacyKinds() []Kind {
 	return []Kind{KindReplies, KindSent, KindAgentStatus, KindProjects}
