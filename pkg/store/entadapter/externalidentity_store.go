@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	entsql "entgo.io/ent/dialect/sql"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/externalidentity"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -266,18 +267,30 @@ func (s *ExternalIdentityStore) DeleteExternalIdentity(ctx context.Context, id s
 }
 
 // BackfillPrimaryExternalIdentities idempotently normalizes pre-existing
-// mixed-case external_identities.email values to lowercase and marks one
-// Google binding as is_primary=true for every user that has at least one
-// provider="google" binding and no current primary binding (preferring the
+// mixed-case or untrimmed external_identities.email values to lowercase and
+// marks one Google binding as is_primary=true for every user that has at least
+// one provider="google" binding and no current primary binding (preferring the
 // row matching lower(email) == lower(users.email), else earliest created_at).
+//
+// Both queries filter server-side so steady-state startups (where all emails
+// are already normalized and every Google user already has a primary binding)
+// load zero rows.
 func (s *ExternalIdentityStore) BackfillPrimaryExternalIdentities(ctx context.Context) (int, error) {
-	allEntities, err := s.client.ExternalIdentity.Query().
-		Order(ent.Asc(externalidentity.FieldCreatedAt)).
+	mixedCase, err := s.client.ExternalIdentity.Query().
+		Where(func(sel *entsql.Selector) {
+			col := sel.C(externalidentity.FieldEmail)
+			sel.Where(entsql.And(
+				entsql.NotNull(col),
+				entsql.P(func(b *entsql.Builder) {
+					b.Ident(col).WriteString(" <> LOWER(TRIM(").Ident(col).WriteString("))")
+				}),
+			))
+		}).
 		All(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("query external identities for email normalization: %w", err)
 	}
-	for _, e := range allEntities {
+	for _, e := range mixedCase {
 		normalized := strings.ToLower(strings.TrimSpace(e.Email))
 		if normalized != e.Email {
 			if err := s.client.ExternalIdentity.UpdateOneID(e.ID).
@@ -289,7 +302,19 @@ func (s *ExternalIdentityStore) BackfillPrimaryExternalIdentities(ctx context.Co
 	}
 
 	entities, err := s.client.ExternalIdentity.Query().
-		Where(externalidentity.ProviderEQ("google")).
+		Where(
+			externalidentity.ProviderEQ("google"),
+			func(sel *entsql.Selector) {
+				t := entsql.Table(externalidentity.Table).As("ei_primary")
+				sub := entsql.Select(t.C(externalidentity.FieldID)).From(t).Where(
+					entsql.And(
+						entsql.ColumnsEQ(t.C(externalidentity.FieldUserID), sel.C(externalidentity.FieldUserID)),
+						entsql.EQ(t.C(externalidentity.FieldIsPrimary), true),
+					),
+				)
+				sel.Where(entsql.Not(entsql.Exists(sub)))
+			},
+		).
 		WithUser().
 		Order(ent.Asc(externalidentity.FieldCreatedAt)).
 		All(ctx)

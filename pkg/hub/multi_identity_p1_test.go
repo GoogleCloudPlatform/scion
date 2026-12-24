@@ -1185,3 +1185,61 @@ func TestMultiIdentityP1_RA1_HandleOAuthCallback_FlagOnAndOff(t *testing.T) {
 		assert.Empty(t, sessionString(sess, sessKeyLoginIdentityID), "flag OFF must not mint resolver lid")
 	})
 }
+
+func TestMultiIdentityP1_ResolverLastLoginAtThrottledRefresh(t *testing.T) {
+	ctx := context.Background()
+	_, st := testServer(t)
+
+	u := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "lastlogin@gmail.com",
+		DisplayName: "LastLogin User",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	require.NoError(t, st.CreateUser(ctx, u))
+
+	staleTime := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Microsecond)
+	bindingID := uuid.NewString()
+	require.NoError(t, st.CreateExternalIdentity(ctx, &store.ExternalIdentityBinding{
+		ID:            bindingID,
+		Provider:      "google",
+		Issuer:        googleCanonicalIssuer,
+		Subject:       "sub-lastlogin",
+		UserID:        u.ID,
+		Email:         "lastlogin@gmail.com",
+		EmailVerified: true,
+		DisplayName:   "LastLogin User",
+		IsPrimary:     true,
+		LastLoginAt:   &staleTime,
+	}))
+
+	resolver := NewGoogleIdentityResolver(st, st, func(context.Context, string) bool { return true }, func(context.Context, string) string { return store.UserRoleMember }, nil)
+	id := &ValidatedGoogleIdentity{
+		Subject:     "sub-lastlogin",
+		Issuer:      googleCanonicalIssuer,
+		Email:       "lastlogin@gmail.com",
+		DisplayName: "LastLogin User",
+	}
+
+	// 1. Stale (>1h) LastLoginAt is refreshed.
+	before := time.Now().UTC().Add(-time.Second)
+	_, _, err := resolver.ResolveWithBinding(ctx, id, ResolvePolicy{})
+	require.NoError(t, err)
+	got1, err := st.GetExternalIdentityByID(ctx, bindingID)
+	require.NoError(t, err)
+	require.NotNil(t, got1.LastLoginAt)
+	assert.True(t, got1.LastLoginAt.After(before), "stale LastLoginAt (>1h) must be refreshed")
+
+	// 2. Fresh (<1h) LastLoginAt is NOT rewritten on subsequent requests.
+	freshTime := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Microsecond)
+	got1.LastLoginAt = &freshTime
+	require.NoError(t, st.UpdateExternalIdentity(ctx, got1))
+
+	_, _, err = resolver.ResolveWithBinding(ctx, id, ResolvePolicy{})
+	require.NoError(t, err)
+	got2, err := st.GetExternalIdentityByID(ctx, bindingID)
+	require.NoError(t, err)
+	require.NotNil(t, got2.LastLoginAt)
+	assert.Equal(t, freshTime.UnixMicro(), got2.LastLoginAt.UTC().UnixMicro(), "fresh LastLoginAt (<1h) must not trigger write amplification")
+}

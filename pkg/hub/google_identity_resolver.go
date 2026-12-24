@@ -405,9 +405,12 @@ func (r *GoogleIdentityResolver) ResolveWithBinding(ctx context.Context, identit
 			_ = r.extIDs.UpdateExternalIdentityEmail(ctx, binding.ID, normalizedEmail)
 			binding.Email = normalizedEmail
 		}
+		const lastLoginRefreshInterval = time.Hour
 		now := time.Now().UTC().Truncate(time.Microsecond)
 		sanitizedAvatar := sanitizeAvatarURL(identity.AvatarURL)
+		lastLoginStale := binding.LastLoginAt == nil || now.Sub(*binding.LastLoginAt) > lastLoginRefreshInterval
 		if !binding.EmailVerified ||
+			lastLoginStale ||
 			(normalizedHD != "" && binding.HostedDomain != normalizedHD) ||
 			(identity.DisplayName != "" && binding.DisplayName == "") ||
 			(sanitizedAvatar != "" && binding.AvatarURL == "") {
