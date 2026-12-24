@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -736,15 +737,6 @@ func TestMultiIdentityP1_SECM1_ProxyHeaderLoginRefusesMergedUser(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 }
 
-type failingExtIDStoreWrapper struct {
-	store.Store
-	err error
-}
-
-func (f *failingExtIDStoreWrapper) GetExternalIdentitiesByUserID(context.Context, string) ([]*store.ExternalIdentityBinding, error) {
-	return nil, f.err
-}
-
 func TestMultiIdentityP1_SECL1_ReconcileSuppressesDemotionOnExtIDError(t *testing.T) {
 	ctx := context.Background()
 	_, st := testServer(t)
@@ -758,9 +750,11 @@ func TestMultiIdentityP1_SECL1_ReconcileSuppressesDemotionOnExtIDError(t *testin
 	}
 	require.NoError(t, st.CreateUser(ctx, admin))
 
-	wrapped := &failingExtIDStoreWrapper{
+	wrapped := &hubstorefakes.HookStore{
 		Store: st,
-		err:   assert.AnError,
+		OnGetExternalIdentitiesByUserID: func(context.Context, string) ([]*store.ExternalIdentityBinding, error) {
+			return nil, assert.AnError
+		},
 	}
 	demotionSafe, err := ReconcileSuperAdminBindings(ctx, wrapped, []string{"corp-admin@corp.example"}, store.UserRoleMember)
 	require.NoError(t, err)
@@ -911,15 +905,6 @@ func TestMultiIdentityP1_RA1_SessionToBearerMiddleware_PreservesLoginIdentity(t 
 	})
 }
 
-type failingGetExtIDByIDStore struct {
-	store.Store
-	err error
-}
-
-func (f *failingGetExtIDByIDStore) GetExternalIdentityByID(context.Context, string) (*store.ExternalIdentityBinding, error) {
-	return nil, f.err
-}
-
 func TestMultiIdentityP1_RA1_ProxyAuthMiddleware_SessionPath_UnlinkAndRoleRemint(t *testing.T) {
 	ctx := context.Background()
 	srv, st := testServer(t)
@@ -1017,7 +1002,12 @@ func TestMultiIdentityP1_RA1_ProxyAuthMiddleware_SessionPath_UnlinkAndRoleRemint
 	assert.Equal(t, origAuthTime, claims.AuthTime)
 
 	// 3. Lookup fault on GetExternalIdentityByID fails closed with 500.
-	ws.SetStore(&failingGetExtIDByIDStore{Store: st, err: assert.AnError})
+	ws.SetStore(&hubstorefakes.HookStore{
+		Store: st,
+		OnGetExternalIdentityByID: func(context.Context, string) (*store.ExternalIdentityBinding, error) {
+			return nil, assert.AnError
+		},
+	})
 	reachedNext = false
 	reqFault := httptest.NewRequest(http.MethodGet, "/", nil)
 	for _, c := range cookies {
