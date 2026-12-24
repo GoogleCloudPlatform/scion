@@ -270,6 +270,136 @@ scion artifact app respond <artifact-id> <request-id> --error cannot_answer
 Do not send bare output fields without the `{"result": {...}}` wrapper, and do
 not send app answers through `scion message` or chat replies.
 
+### Reporting validation errors vs. `cannot_answer`
+
+`{"error": "cannot_answer"}` (or `--error cannot_answer`) is intentionally the
+only bounded protocol error. It marks the request `failed`, cannot be combined
+with `"state"`, and displays a generic alert in trusted Scion chrome
+(*"The owning agent could not answer this request."*).
+
+- **Use `cannot_answer`** for unexpected, safety, or infrastructure failures
+  where the handler cannot produce a valid response (for example, corrupted
+  local storage, an unreadable artifact version, or an unsafe request).
+- **Use typed `result` fields** for expected domain or validation failures
+  (such as a missing item ID, invalid input, or a full list). Return a normal
+  `{"result": {...}}` response matching the action's `output` schema and omit
+  `"state"` so Hub-managed state remains unchanged. Because every `output`
+  field is required (no optional fields or `null`), include a sentinel enum
+  value such as `"none"` for successful responses.
+
+#### Manifest (`scion-app.json`)
+
+Declare explicit outcome fields in `actions[].output`:
+
+```json
+{
+  "name": "add_task",
+  "label": "Add task",
+  "mode": "typed",
+  "input": {
+    "title": { "type": "string", "maxLength": 120 }
+  },
+  "output": {
+    "ok": { "type": "boolean" },
+    "error_code": { "enum": ["none", "invalid_input", "capacity_exceeded", "not_found"] },
+    "message": { "type": "string", "maxLength": 240 }
+  }
+}
+```
+
+#### Handler response
+
+Return typed `result` payloads for domain validation errors (omitting `"state"`),
+and reserve `{"error": "cannot_answer"}` for unexpected failures:
+
+```python
+import json, subprocess
+
+def respond(artifact_id, request_id, payload):
+    subprocess.run(
+        ["scion", "artifact", "app", "respond", artifact_id, request_id],
+        input=json.dumps(payload),
+        text=True,
+        check=True,
+    )
+
+def handle_add_task(artifact_id, request_id, title, tasks):
+    clean = title.strip()
+    if not clean:
+        respond(artifact_id, request_id, {
+            "result": {
+                "ok": False,
+                "error_code": "invalid_input",
+                "message": "Task title cannot be blank.",
+            }
+        })
+        return
+    if len(tasks) >= 12:
+        respond(artifact_id, request_id, {
+            "result": {
+                "ok": False,
+                "error_code": "capacity_exceeded",
+                "message": "List is full (12/12 tasks). Delete a task first.",
+            }
+        })
+        return
+    # ... append task and build next_state ...
+    respond(artifact_id, request_id, {
+        "result": {
+            "ok": True,
+            "error_code": "none",
+            "message": f"Added task: {clean}",
+        },
+        "state": next_state,
+    })
+
+# For unexpected/infrastructure failures (e.g., corrupted local storage):
+# respond(artifact_id, request_id, {"error": "cannot_answer"})
+```
+
+#### Client and trusted chrome rendering
+
+Because `completed` never forwards `"result"` to the iframe, Scion's trusted
+app panel renders every `result` field as plain text (sorted alphabetically by
+key: `error_code`, `message`, `ok`) directly to the viewer, while
+`{"error": "cannot_answer"}` renders the generic failure alert.
+
+In the iframe, pre-validate obvious constraints before calling `propose()`
+(Scion chrome also rejects empty `""` strings on `input` `string` fields with
+`{ status: "failed", reason: "invalid_input" }` before confirmation), surface
+immediate `propose()` receipt errors inline, and re-render state from
+`onState()` only when a successful action bumps the Hub-managed state revision.
+Avoid writing per-viewer validation errors into `state.scope: "shared"` state,
+since shared state is visible to all viewers:
+
+```js
+async function submitTask(rawTitle) {
+  const title = rawTitle.trim();
+  if (!title) {
+    setInlineError("Task title cannot be blank.");
+    return;
+  }
+  const st = window.scionApp.getState();
+  if (st && st.task_count >= 12) {
+    setInlineError("List is full (12/12 tasks). Delete a task first.");
+    return;
+  }
+
+  setInlineError("");
+  const res = await window.scionApp.propose("add_task", { title });
+  if (res.status === "accepted") {
+    // Trusted Scion chrome displays result.error_code / result.message when
+    // the handler responds (or a generic alert if it returns cannot_answer).
+    // If the action succeeds and updates state, onState() refreshes the list.
+    setStatus("Submitted — check the Scion app panel for the outcome.");
+  } else if (res.status === "declined" && res.reason === "busy") {
+    setStatus("Finish or cancel the open confirmation first.");
+  } else if (res.status === "failed") {
+    setInlineError("Could not submit action: " + (res.reason || "unknown"));
+  }
+}
+```
+
 ## Deterministic exec handlers (`scion artifact app handler`)
 
 For deterministic actions that do not need an LLM turn, the owning agent may
