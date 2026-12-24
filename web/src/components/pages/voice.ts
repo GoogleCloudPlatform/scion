@@ -1781,7 +1781,7 @@ export class ScionPageVoice extends LitElement {
 
   override updated(): void {
     if (!this.keepConnectionFocus) return;
-    if (Date.now() - this.keepConnectionFocus > 10_000) {
+    if (performance.now() - this.keepConnectionFocus > 10_000) {
       this.keepConnectionFocus = 0;
       return;
     }
@@ -1794,12 +1794,12 @@ export class ScionPageVoice extends LitElement {
   }
 
   private handleConnectClick(): void {
-    this.keepConnectionFocus = Date.now();
+    this.keepConnectionFocus = performance.now();
     void this.activeController().connect();
   }
 
   private handleDisconnectClick(): void {
-    this.keepConnectionFocus = Date.now();
+    this.keepConnectionFocus = performance.now();
     this.activeController().disconnect();
   }
 
@@ -1903,11 +1903,13 @@ export class ScionPageVoice extends LitElement {
 
   /** Live (not history-only) replies are waiting, so a dropped connection needs recovery. */
   private hasActionableReplies(): boolean {
-    return this.voiceState.feedItems.some((item) => {
-      if (item.kind === 'standalone_reply') return !item.reply.historyOnly;
-      if (item.kind === 'dispatch') return item.replies.some((r) => !r.historyOnly);
-      return false;
-    });
+    return (
+      this.voiceState.feedItems?.some((item) => {
+        if (item.kind === 'standalone_reply') return !item.reply.historyOnly;
+        if (item.kind === 'dispatch') return item.replies.some((r) => !r.historyOnly);
+        return false;
+      }) ?? false
+    );
   }
 
   private renderControls(): TemplateResult {

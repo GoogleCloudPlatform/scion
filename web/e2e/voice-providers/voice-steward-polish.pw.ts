@@ -335,7 +335,10 @@ for (const vp of VIEWPORTS) {
         await expect(pill).toContainText('Mic on');
         await shot(page, `${tag}-04-capturing-listening.png`);
         const gumAfterCapture = await gum(page);
-        await page.waitForTimeout(1500); // pause between turns
+        // Hold the pause for ~90 animation frames (no wall-clock sleep).
+        await page.evaluate(async () => {
+          for (let i = 0; i < 90; i++) await new Promise((r) => requestAnimationFrame(r));
+        });
         await expect(mic).toHaveAttribute('aria-pressed', 'true');
         await expect(keyState).toHaveAttribute('data-dot-state', 'waiting');
         await expect(pill).toContainText('Mic on');

@@ -303,9 +303,7 @@ export class ScionHeader extends LitElement {
       border-bottom: 1px solid var(--scion-border, #e2e8f0);
     }
 
-    /* ------------------------------------------------------------------ */
     /* Left column                                                         */
-    /* ------------------------------------------------------------------ */
     .header-left {
       display: flex;
       align-items: center;
@@ -490,9 +488,7 @@ export class ScionHeader extends LitElement {
       pointer-events: none;
     }
 
-    /* ------------------------------------------------------------------ */
     /* Right column                                                        */
-    /* ------------------------------------------------------------------ */
     .header-right {
       display: flex;
       align-items: center;
@@ -810,12 +806,7 @@ export class ScionHeader extends LitElement {
       }
     }
 
-    /* Very narrow (<=360px): the toolbar controls leave no room for the
-       wordmark, which would truncate to a single letter beside the mic. Keep
-       the mark and expose the name to assistive tech instead. */
     @media (max-width: 360px) {
-      /* The active mic also shows its status dot, which needs this room to
-         keep clear of the brand mark. */
       .header-right {
         gap: 0.125rem;
       }
@@ -825,7 +816,6 @@ export class ScionHeader extends LitElement {
         height: 1px;
         overflow: hidden;
         clip-path: inset(50%);
-        white-space: nowrap;
       }
     }
   `;
