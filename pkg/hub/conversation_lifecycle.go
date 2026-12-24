@@ -16,15 +16,24 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/webchat"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
+
+type conversationArchiveAuditSummary struct {
+	Action    string `json:"action,omitempty"`
+	Archived  bool   `json:"archived"`
+	ProjectID string `json:"project_id,omitempty"`
+	TopicID   string `json:"topic_id,omitempty"`
+}
 
 // conversationLifecycle implements conversation delete, archive, unarchive,
 // and topic deletion behind one service boundary so canonical
@@ -209,27 +218,15 @@ func (l *conversationLifecycle) setArchived(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// 2. User principal only.
+	// 2. Principal and credential extraction.
 	user := GetUserIdentityFromContext(ctx)
-	if user == nil {
+	agent := GetAgentIdentityFromContext(ctx)
+	if user == nil && agent == nil {
 		Forbidden(w)
 		return
 	}
 	cls, token, ok := requireInboxCredential(w, r)
 	if !ok {
-		return
-	}
-
-	// 3. Resolve conversation and check read visibility.
-	conv, ok := l.resolveVisibleConversation(w, r, user, id)
-	if !ok {
-		return
-	}
-
-	// 4. Surface gate.
-	if conv.Surface != "native" {
-		writeError(w, http.StatusConflict, "unsupported_surface",
-			"conversation lifecycle actions are only supported for native conversations", nil)
 		return
 	}
 
@@ -241,37 +238,35 @@ func (l *conversationLifecycle) setArchived(w http.ResponseWriter, r *http.Reque
 		action = "archived"
 	}
 
-	var updated *store.Conversation
-	switch conv.Kind {
-	case "direct":
-		// 5. UAT write scope.
-		if cls == inboxCredentialToken && !l.authorizeTokenConversationWrite(w, r, token, conv) {
-			return
-		}
-		// 6. Canonical participation verified in step 3.
-		var err error
-		updated, err = l.s.store.SetConversationArchived(ctx, conv.ID, at, store.ArchivePredicate{})
-		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				NotFound(w, "Conversation")
-				return
-			}
-			writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to update conversation archive state", nil)
-			return
-		}
-		l.s.events.PublishChatDMLifecycleEvent(ctx, conv.ExternalRef, action, updated.ID)
+	var (
+		caller  Identity
+		conv    *store.Conversation
+		updated *store.Conversation
+		topicID string
+	)
 
-	case "group":
-		project, ok := l.authorizeGroupLifecycle(w, r, user, cls, token, conv, ChatActionArchive)
+	if user != nil {
+		caller = user
+		// 3. Resolve conversation and check read visibility.
+		conv, ok = l.resolveVisibleConversation(w, r, user, id)
 		if !ok {
 			return
 		}
-		l.s.mu.RLock()
-		wcs := l.s.webChatStore
-		l.s.mu.RUnlock()
-		if wcs == nil {
-			// Reachable only when web chat is disabled (e.g. minimal hub tests)
-			// where no webchat_topic rows exist, so the last-thread rule does not apply.
+
+		// 4. Surface gate.
+		if conv.Surface != "native" {
+			writeError(w, http.StatusConflict, "unsupported_surface",
+				"conversation lifecycle actions are only supported for native conversations", nil)
+			return
+		}
+
+		switch conv.Kind {
+		case "direct":
+			// 5. UAT write scope.
+			if cls == inboxCredentialToken && !l.authorizeTokenConversationWrite(w, r, token, conv) {
+				return
+			}
+			// 6. Canonical participation verified in step 3.
 			var err error
 			updated, err = l.s.store.SetConversationArchived(ctx, conv.ID, at, store.ArchivePredicate{})
 			if err != nil {
@@ -282,54 +277,217 @@ func (l *conversationLifecycle) setArchived(w http.ResponseWriter, r *http.Reque
 				writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to update conversation archive state", nil)
 				return
 			}
-		} else {
-			topic, ok := l.resolveLinkedTopic(w, ctx, wcs, project.ID, conv)
+			l.s.events.PublishChatDMLifecycleEvent(ctx, conv.ExternalRef, action, updated.ID)
+
+		case "group":
+			project, ok := l.authorizeGroupLifecycle(w, r, user, cls, token, conv, ChatActionArchive)
 			if !ok {
 				return
 			}
-			if err := wcs.ArchiveTopicGuarded(ctx, topic.ID, at, nil); err != nil {
-				switch {
-				case errors.Is(err, ErrLastThread):
-					writeError(w, http.StatusConflict, "last_thread", "cannot archive the last active thread", nil)
-				case errors.Is(err, ErrConversationNotLinked):
-					writeError(w, http.StatusConflict, "conversation_not_linked",
-						"thread is not linked to a conversation", nil)
-				case errors.Is(err, store.ErrNotFound):
-					NotFound(w, "Conversation")
-				default:
+			l.s.mu.RLock()
+			wcs := l.s.webChatStore
+			l.s.mu.RUnlock()
+			if wcs == nil {
+				// Reachable only when web chat is disabled (e.g. minimal hub tests)
+				// where no webchat_topic rows exist, so the last-thread rule does not apply.
+				var err error
+				updated, err = l.s.store.SetConversationArchived(ctx, conv.ID, at, store.ArchivePredicate{})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						NotFound(w, "Conversation")
+						return
+					}
 					writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to update conversation archive state", nil)
-				}
-				return
-			}
-			var err error
-			updated, err = l.s.store.GetConversation(ctx, conv.ID)
-			if err != nil {
-				if errors.Is(err, store.ErrNotFound) {
-					NotFound(w, "Conversation")
 					return
 				}
-				writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to reload conversation", nil)
-				return
-			}
-			// Reload topic so ArchivedAt reflects the persisted value.
-			updatedTopic, tErr := wcs.GetTopic(ctx, topic.ID)
-			if tErr == nil && updatedTopic != nil {
-				l.s.events.PublishChatTopicEvent(ctx, updatedTopic.ProjectID, action, *updatedTopic)
 			} else {
-				topic.ArchivedAt = updated.ArchivedAt
-				l.s.events.PublishChatTopicEvent(ctx, topic.ProjectID, action, *topic)
+				topic, ok := l.resolveLinkedTopic(w, ctx, wcs, project.ID, conv)
+				if !ok {
+					return
+				}
+				topicID = topic.ID
+				updated, ok = l.archiveLinkedTopic(w, ctx, wcs, conv, topic, at, action)
+				if !ok {
+					return
+				}
 			}
+
+		default:
+			writeError(w, http.StatusConflict, "unsupported_conversation",
+				"conversation lifecycle actions are not supported for this conversation kind", nil)
+			return
+		}
+	} else {
+		caller = agent
+		// 3a. Agent credential class guard.
+		if cls != inboxCredentialAgent {
+			Forbidden(w)
+			return
 		}
 
-	default:
-		writeError(w, http.StatusConflict, "unsupported_conversation",
-			"conversation lifecycle actions are not supported for this conversation kind", nil)
-		return
+		// 3b. Load conversation and check read visibility without leaking existence.
+		var err error
+		conv, err = l.s.store.GetConversation(ctx, id)
+		if err != nil {
+			writeStoreErr(w, err, "Conversation")
+			return
+		}
+		switch conv.Kind {
+		case "direct":
+			if !authorizeDMRead(conv, agent.Type(), agent.ID()) {
+				NotFound(w, "Conversation")
+				return
+			}
+			Forbidden(w)
+			return
+		case "group":
+			canRead, readErr := l.s.canReadGroupConversation(ctx, agent, conv)
+			if readErr != nil {
+				writeErrorFromErr(w, readErr, "")
+				return
+			}
+			if !canRead {
+				NotFound(w, "Conversation")
+				return
+			}
+		default:
+			NotFound(w, "Conversation")
+			return
+		}
+
+		// 3c. Surface gate.
+		if conv.Surface != "native" {
+			writeError(w, http.StatusConflict, "unsupported_surface",
+				"conversation lifecycle actions are only supported for native conversations", nil)
+			return
+		}
+
+		// 3d. Project and WebChatStore requirement (fail closed).
+		if conv.ProjectID == nil || *conv.ProjectID == "" {
+			writeError(w, http.StatusConflict, "unsupported_conversation",
+				"group conversation has no project", nil)
+			return
+		}
+		if agent.ProjectID() == "" || agent.ProjectID() != *conv.ProjectID {
+			NotFound(w, "Conversation")
+			return
+		}
+		l.s.mu.RLock()
+		wcs := l.s.webChatStore
+		l.s.mu.RUnlock()
+		if wcs == nil {
+			Forbidden(w)
+			return
+		}
+
+		// 3e. Linked topic resolution.
+		topic, ok := l.resolveLinkedTopic(w, ctx, wcs, *conv.ProjectID, conv)
+		if !ok {
+			return
+		}
+		topicID = topic.ID
+
+		// 3f. #general topic guard.
+		if topic.IsGeneral {
+			Forbidden(w)
+			return
+		}
+
+		// 3g. Creator provenance check.
+		if topic.CreatedByKind != webchat.TopicCreatorAgent || topic.CreatedBy == "" || agent.ID() == "" || topic.CreatedBy != agent.ID() {
+			Forbidden(w)
+			return
+		}
+
+		// 3h. Active participant check.
+		isPart, partErr := isConversationParticipant(ctx, l.s.store, conv.ID, "agent", agent.ID())
+		if partErr != nil {
+			writeErrorFromErr(w, partErr, "")
+			return
+		}
+		if !isPart {
+			Forbidden(w)
+			return
+		}
+
+		// 3i. Guarded mutation and SSE event publish.
+		updated, ok = l.archiveLinkedTopic(w, ctx, wcs, conv, topic, at, action)
+		if !ok {
+			return
+		}
 	}
 
+	var projectID string
+	if updated.ProjectID != nil {
+		projectID = *updated.ProjectID
+	}
+	beforeJSON, _ := json.Marshal(conversationArchiveAuditSummary{
+		Archived:  conv.ArchivedAt != nil,
+		ProjectID: projectID,
+		TopicID:   topicID,
+	})
+	afterJSON, _ := json.Marshal(conversationArchiveAuditSummary{
+		Action:    action,
+		Archived:  updated.ArchivedAt != nil,
+		ProjectID: projectID,
+		TopicID:   topicID,
+	})
+	l.s.emitMutationAudit(ctx, &store.MutationAuditRecord{
+		MutationType:  "inbox.conversation.archive",
+		TargetType:    "conversation",
+		TargetID:      updated.ID,
+		BeforeSummary: string(beforeJSON),
+		AfterSummary:  string(afterJSON),
+	})
+
 	resp := []conversationResponse{{Conversation: *updated}}
-	l.s.labelListedConversations(ctx, resp, normalizeFeedPrincipalKind(user.Type()), user.ID())
+	l.s.labelListedConversations(ctx, resp, normalizeFeedPrincipalKind(caller.Type()), caller.ID())
 	writeJSON(w, http.StatusOK, map[string]any{"conversation": resp[0]})
+}
+
+// archiveLinkedTopic executes ArchiveTopicGuarded, reloads the conversation
+// and topic, and publishes the topic lifecycle SSE event.
+func (l *conversationLifecycle) archiveLinkedTopic(
+	w http.ResponseWriter,
+	ctx context.Context,
+	wcs WebChatStore,
+	conv *store.Conversation,
+	topic *WebChatTopic,
+	at *time.Time,
+	action string,
+) (*store.Conversation, bool) {
+	if err := wcs.ArchiveTopicGuarded(ctx, topic.ID, at, nil); err != nil {
+		switch {
+		case errors.Is(err, ErrLastThread):
+			writeError(w, http.StatusConflict, "last_thread", "cannot archive the last active thread", nil)
+		case errors.Is(err, ErrConversationNotLinked):
+			writeError(w, http.StatusConflict, "conversation_not_linked",
+				"thread is not linked to a conversation", nil)
+		case errors.Is(err, store.ErrNotFound):
+			NotFound(w, "Conversation")
+		default:
+			writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to update conversation archive state", nil)
+		}
+		return nil, false
+	}
+	updated, err := l.s.store.GetConversation(ctx, conv.ID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			NotFound(w, "Conversation")
+			return nil, false
+		}
+		writeError(w, http.StatusInternalServerError, "INTERNAL", "failed to reload conversation", nil)
+		return nil, false
+	}
+	// Reload topic so ArchivedAt reflects the persisted value.
+	updatedTopic, tErr := wcs.GetTopic(ctx, topic.ID)
+	if tErr == nil && updatedTopic != nil {
+		l.s.events.PublishChatTopicEvent(ctx, updatedTopic.ProjectID, action, *updatedTopic)
+	} else {
+		topic.ArchivedAt = updated.ArchivedAt
+		l.s.events.PublishChatTopicEvent(ctx, topic.ProjectID, action, *topic)
+	}
+	return updated, true
 }
 
 // DeleteTopicRoute implements DELETE /api/v1/chat/topics/{topicId}. It remains

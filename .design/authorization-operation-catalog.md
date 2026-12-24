@@ -238,7 +238,7 @@
 - [inbox.conversation.participant.remove](#inboxconversationparticipantremove) — Remove an agent participant from a group conversation. Human callers only (session or scoped UAT with inbox:write); agents are refused with 403. Caller must be an active participant and hold project:read on the conversation's project (otherwise 404 Conversation), plus the remove_participant action of chat-thread-access (project.chat_post on the account; 403 chat_post_denied with details.chat_action remove_participant and reason read_only without it). Target validation runs only after conversation authz; only principalKind "agent" is allowed (400 otherwise), and unknown, cross-project, or non-participating targets all answer 404 participant not found. Clears default_agent if the removed agent was the group's default agent
 - [inbox.conversation.leave](#inboxconversationleave) — Leave a conversation the caller takes part in. A token needs inbox:write for the conversation
 - [inbox.conversation.delete](#inboxconversationdelete) — Soft-delete a native DM (both participants) or project group thread (delegating to DeleteTopic with last-active-thread protection) behind hub.conversation_lifecycle. Human callers only (session or scoped UAT with inbox:write, plus agent:read on the DM peer or project.chat_post on a group); agents are refused with 403 and invisible conversations get 404
-- [inbox.conversation.archive](#inboxconversationarchive) — Archive or unarchive a native DM or project group thread behind hub.conversation_lifecycle (idempotent; enforces last-active-thread protection on group archive). Human callers only (session or scoped UAT with inbox:write, plus agent:read on the DM peer or project.chat_post on a group); agents are refused with 403 and invisible conversations get 404
+- [inbox.conversation.archive](#inboxconversationarchive) — Archive or unarchive a native DM or project group thread behind hub.conversation_lifecycle (idempotent; enforces last-active-thread protection on group archive). Human callers (session or scoped UAT with inbox:write, plus agent:read on the DM peer or project.chat_post on a group) may archive or unarchive their DMs and project group threads; agent callers (agent JWT) are admitted only for same-project non-#general native group threads they created (created_by_kind == agent and created_by == agent.ID) where they remain an active participant. Other agent requests (DMs, #general, other creators' or unknown-creator threads, threads the agent left) are refused with 403 and invisible or cross-project conversations get 404
 - [inbox.conversation.bulk](#inboxconversationbulk) — Preview (default dryRun=true) or execute bulk archive or soft-delete of inactive native DMs or project group threads behind hub.conversation_lifecycle. Human callers only (session or scoped UAT with inbox:write; group kinds also require project:read, project-scoped inbox:write, and project.chat_post). Never acts outside the caller's DMs or the named project, re-checks inactivity inside each item's transaction, and enforces last-active-thread protection per group item
 - [inbox.conversation.resolve](#inboxconversationresolve) — Resolve a conversation reference. A group reference needs project:read on its project and an agent reference needs agent:read on the agent, for every user caller; a token also needs inbox:read for the result
 - [project.threadgroup.list](#projectthreadgrouplist) — List a project's chat thread groups. Needs project:read on the project; an agent must belong to it
@@ -9629,7 +9629,7 @@
 
 **Domain:** inbox
 
-**Description:** Archive or unarchive a native DM or project group thread behind hub.conversation_lifecycle (idempotent; enforces last-active-thread protection on group archive). Human callers only (session or scoped UAT with inbox:write, plus agent:read on the DM peer or project.chat_post on a group); agents are refused with 403 and invisible conversations get 404
+**Description:** Archive or unarchive a native DM or project group thread behind hub.conversation_lifecycle (idempotent; enforces last-active-thread protection on group archive). Human callers (session or scoped UAT with inbox:write, plus agent:read on the DM peer or project.chat_post on a group) may archive or unarchive their DMs and project group threads; agent callers (agent JWT) are admitted only for same-project non-#general native group threads they created (created_by_kind == agent and created_by == agent.ID) where they remain an active participant. Other agent requests (DMs, #general, other creators' or unknown-creator threads, threads the agent left) are refused with 403 and invisible or cross-project conversations get 404
 
 ### Entry Points
 
@@ -9638,9 +9638,9 @@
 | http_route | POST | `/api/v1/conversations/{id}/archive` |
 | http_route | POST | `/api/v1/conversations/{id}/unarchive` |
 
-**Principals:** `user`
+**Principals:** `user`, `agent`
 
-**Credentials:** `session_jwt`, `scoped_uat`
+**Credentials:** `session_jwt`, `scoped_uat`, `agent_jwt`
 
 **Bearer:** `admit` (target `self_record`; boundaries `project`, `hub`)
 
@@ -9650,11 +9650,20 @@
 
 **Effects:** `update-resource`
 
+### Audit
+
+- **Event Type:** `inbox.conversation.archive`
+- **Context Fields:** actor_id
+- **Before Fields:** conversation_id
+- **Atomic:** No
+- **Non-Atomic Justification:** Archive/unarchive commits conversations.archived_at in one transaction (guarded for group threads) and emits a best-effort mutation audit record and lifecycle SSE event post-commit
+
 **Denial Codes:** `forbidden`, `not_found`
 
 ### Tests
 
 - `pkg/hub:TestConversationLifecycle_ArchiveUnarchive_AuthzMatrix`
+- `pkg/hub:TestConversationLifecycle_AgentArchiveUnarchive_AuthzMatrix`
 
 ---
 

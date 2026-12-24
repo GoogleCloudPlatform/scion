@@ -28,6 +28,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/webchat"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -576,12 +577,26 @@ func (s *Server) handleGetConversation(w http.ResponseWriter, r *http.Request, i
 		}
 	}
 
+	var createdBy, createdByKind string
+	if conv.Kind == "group" && conv.Surface == "native" {
+		topic, topicErr := s.linkedTopic(ctx, conv)
+		if topicErr != nil {
+			slog.DebugContext(ctx, "handleGetConversation: linked topic lookup failed",
+				"conversationID", conv.ID, "error", topicErr)
+		} else if topic != nil {
+			createdBy = topic.CreatedBy
+			createdByKind = topic.CreatedByKind
+		}
+	}
+
 	writeJSON(w, http.StatusOK, conversationGetResponse{
-		Conversation: *conv,
-		Participants: s.conversationParticipantViews(ctx, conv, participants),
-		DMPeer:       labeled[0].DMPeer,
-		ThreadName:   labeled[0].ThreadName,
-		Capabilities: caps,
+		Conversation:  *conv,
+		Participants:  s.conversationParticipantViews(ctx, conv, participants),
+		DMPeer:        labeled[0].DMPeer,
+		ThreadName:    labeled[0].ThreadName,
+		CreatedBy:     createdBy,
+		CreatedByKind: createdByKind,
+		Capabilities:  caps,
 	})
 }
 
@@ -1011,14 +1026,23 @@ func (s *Server) handleCreateConversation(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	createdByKind := webchat.TopicCreatorUnknown
+	switch {
+	case GetAgentIdentityFromContext(ctx) != nil:
+		createdByKind = webchat.TopicCreatorAgent
+	case GetUserIdentityFromContext(ctx) != nil:
+		createdByKind = webchat.TopicCreatorUser
+	}
+
 	// kind == "group" from here (direct was rejected above). Route creation
 	// through the same atomic topic-creation path every other native group
 	// mint site uses (design doc: chat-thread-bridge §3), instead of a bare
 	// store.CreateConversation that never mints a topic or an external_ref.
 	conv, apiErr := s.createGroupConversation(ctx, "native", createGroupParams{
-		ProjectID:   req.ProjectID,
-		DisplayName: req.DisplayName,
-		CreatedBy:   identity.ID(),
+		ProjectID:     req.ProjectID,
+		DisplayName:   req.DisplayName,
+		CreatedBy:     identity.ID(),
+		CreatedByKind: createdByKind,
 	})
 	if apiErr != nil {
 		apiErr.write(w)
@@ -1091,8 +1115,10 @@ func (s *Server) handleCreateConversation(w http.ResponseWriter, r *http.Request
 	}
 
 	writeJSON(w, http.StatusCreated, conversationGetResponse{
-		Conversation: *conv,
-		Participants: s.conversationParticipantViews(ctx, conv, participants),
+		Conversation:  *conv,
+		Participants:  s.conversationParticipantViews(ctx, conv, participants),
+		CreatedBy:     identity.ID(),
+		CreatedByKind: createdByKind,
 	})
 }
 
