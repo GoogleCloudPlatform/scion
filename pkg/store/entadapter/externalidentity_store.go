@@ -265,11 +265,29 @@ func (s *ExternalIdentityStore) DeleteExternalIdentity(ctx context.Context, id s
 	return nil
 }
 
-// BackfillPrimaryExternalIdentities idempotently marks one Google binding as
-// is_primary=true for every user that has at least one provider="google"
-// binding and no current primary binding (preferring the row matching
-// lower(email) == lower(users.email), else earliest created_at).
+// BackfillPrimaryExternalIdentities idempotently normalizes pre-existing
+// mixed-case external_identities.email values to lowercase and marks one
+// Google binding as is_primary=true for every user that has at least one
+// provider="google" binding and no current primary binding (preferring the
+// row matching lower(email) == lower(users.email), else earliest created_at).
 func (s *ExternalIdentityStore) BackfillPrimaryExternalIdentities(ctx context.Context) (int, error) {
+	allEntities, err := s.client.ExternalIdentity.Query().
+		Order(ent.Asc(externalidentity.FieldCreatedAt)).
+		All(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("query external identities for email normalization: %w", err)
+	}
+	for _, e := range allEntities {
+		normalized := strings.ToLower(strings.TrimSpace(e.Email))
+		if normalized != e.Email {
+			if err := s.client.ExternalIdentity.UpdateOneID(e.ID).
+				SetEmail(normalized).
+				Exec(ctx); err != nil {
+				return 0, fmt.Errorf("normalize external identity email %s: %w", e.ID, err)
+			}
+		}
+	}
+
 	entities, err := s.client.ExternalIdentity.Query().
 		Where(externalidentity.ProviderEQ("google")).
 		WithUser().

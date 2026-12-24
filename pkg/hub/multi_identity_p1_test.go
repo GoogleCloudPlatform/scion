@@ -154,6 +154,7 @@ func TestMultiIdentityP1_UnifiedAuthMiddleware_LiveOverlayAndUnlinkRevocation(t 
 func TestMultiIdentityP1_HandleAuthRefresh_StrictUserID_D1_Unlink_Merged(t *testing.T) {
 	ctx := context.Background()
 	srv, st := testServer(t)
+	setServerExperimentDefault(t, srv, experiments.HubMultiIdentity, true)
 	srv.config.AdminEmails = []string{"alice@corp.example"}
 	srv.demotionSafe.Store(true)
 
@@ -517,6 +518,7 @@ func TestMultiIdentityP1_V2_2_MergedRefusalAndSecondaryDriftAndSAExclusion(t *te
 func TestMultiIdentityP1_SubjectFirstInteractiveGoogleOAuth(t *testing.T) {
 	ctx := context.Background()
 	srv, st := testServer(t)
+	setServerExperimentDefault(t, srv, experiments.HubMultiIdentity, true)
 
 	// Provision user via first Google identity (authoritative gmail.com).
 	u1, b1, err := provisionInteractiveOAuthUser(ctx, srv, &OAuthUserInfo{
@@ -649,4 +651,122 @@ func TestMultiIdentityP1_V2_1_ViewAsMemberPreservesLoginIdentity(t *testing.T) {
 	assert.Equal(t, "admin@corp.example", claims.LoginEmail)
 	assert.Equal(t, "corp.example", claims.LoginHostedDomain)
 	assert.Equal(t, origAuthTime, claims.AuthTime)
+}
+
+func TestMultiIdentityP1_R2_ExperimentGatingAndBindingConflict(t *testing.T) {
+	ctx := context.Background()
+	srv, st := testServer(t)
+
+	// Existing user with an existing Google binding for sub-original.
+	u := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "conflict-user@gmail.com",
+		DisplayName: "Conflict User",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	require.NoError(t, st.CreateUser(ctx, u))
+	require.NoError(t, st.CreateExternalIdentity(ctx, &store.ExternalIdentityBinding{
+		ID:            uuid.NewString(),
+		Provider:      "google",
+		Issuer:        googleCanonicalIssuer,
+		Subject:       "sub-original",
+		UserID:        u.ID,
+		Email:         "conflict-user@gmail.com",
+		EmailVerified: true,
+		IsPrimary:     true,
+	}))
+
+	differentSubInfo := &OAuthUserInfo{
+		ID:            "sub-different",
+		Email:         "conflict-user@gmail.com",
+		EmailVerified: true,
+		DisplayName:   "Conflict User",
+		Provider:      "google",
+	}
+
+	// Flag OFF (default): legacy email-based path preserves existing behavior
+	// and succeeds without creating a conflicting binding.
+	gotOff, bindingOff, err := provisionInteractiveOAuthUser(ctx, srv, differentSubInfo)
+	require.NoError(t, err)
+	assert.Equal(t, u.ID, gotOff.ID)
+	assert.Nil(t, bindingOff)
+
+	// Flag ON: subject-first resolver detects conflicting Google sub for this
+	// user and returns errBindingConflict, mapped to HTTP 403 (never 500).
+	setServerExperimentDefault(t, srv, experiments.HubMultiIdentity, true)
+	_, _, err = provisionInteractiveOAuthUser(ctx, srv, differentSubInfo)
+	require.ErrorIs(t, err, errBindingConflict)
+
+	rec := httptest.NewRecorder()
+	handled := writeInteractiveOAuthProvisionError(rec, err)
+	assert.True(t, handled)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Contains(t, rec.Body.String(), "identity_binding_conflict")
+}
+
+func TestMultiIdentityP1_SECM1_ProxyHeaderLoginRefusesMergedUser(t *testing.T) {
+	ctx := context.Background()
+	_, st := testServer(t)
+
+	merged := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "proxy-merged@example.com",
+		DisplayName: "Proxy Merged",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	require.NoError(t, st.CreateUser(ctx, merged))
+	require.NoError(t, st.MarkUserMerged(ctx, merged.ID))
+
+	ws := newTestWebServer(t, WebServerConfig{
+		AuthMode: "proxy",
+		ProxyAuthenticator: &mockProxyAuthenticator{user: &ProxyUserInfo{
+			Subject:     "sub-proxy-merged",
+			Email:       "proxy-merged@example.com",
+			DisplayName: "Proxy Merged",
+			Domain:      "example.com",
+		}},
+	})
+	ws.SetStore(st)
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	ws.Handler().ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+}
+
+type failingExtIDStoreWrapper struct {
+	store.Store
+	err error
+}
+
+func (f *failingExtIDStoreWrapper) GetExternalIdentitiesByUserID(context.Context, string) ([]*store.ExternalIdentityBinding, error) {
+	return nil, f.err
+}
+
+func TestMultiIdentityP1_SECL1_ReconcileSuppressesDemotionOnExtIDError(t *testing.T) {
+	ctx := context.Background()
+	_, st := testServer(t)
+
+	admin := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "personal-admin@gmail.com",
+		DisplayName: "Personal Admin",
+		Role:        store.UserRoleAdmin,
+		Status:      store.UserStatusActive,
+	}
+	require.NoError(t, st.CreateUser(ctx, admin))
+
+	wrapped := &failingExtIDStoreWrapper{
+		Store: st,
+		err:   assert.AnError,
+	}
+	demotionSafe, err := ReconcileSuperAdminBindings(ctx, wrapped, []string{"corp-admin@corp.example"}, store.UserRoleMember)
+	require.NoError(t, err)
+	assert.False(t, demotionSafe, "transient external_identities lookup error must suppress batch demotions")
+
+	got, err := st.GetUser(ctx, admin.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.UserRoleAdmin, got.Role, "admin must not be demoted when external_identities lookup fails")
 }

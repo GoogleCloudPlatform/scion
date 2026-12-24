@@ -1992,29 +1992,31 @@ func reconcileSkipsUser(u *store.User) bool {
 // userMatchesAdminSet reports whether u matches adminSet via either their
 // primary users.email or any verified Google external_identities binding
 // (D1 = profile-wide-admin). Non-human GCP service accounts (*.gserviceaccount.com)
-// are never eligible for admin_emails promotion.
-func userMatchesAdminSet(ctx context.Context, s store.Store, u *store.User, adminSet map[string]bool) bool {
+// are never eligible for admin_emails promotion. Returns a non-nil error if
+// external_identities could not be queried so callers can suppress demotion
+// instead of treating a transient store error as a non-match.
+func userMatchesAdminSet(ctx context.Context, s store.Store, u *store.User, adminSet map[string]bool) (bool, error) {
 	if len(adminSet) == 0 || u == nil {
-		return false
+		return false, nil
 	}
 	if !isGoogleServiceAccount(u.Email) && adminSet[strings.ToLower(u.Email)] {
-		return true
+		return true, nil
 	}
 	if s == nil {
-		return false
+		return false, nil
 	}
 	bindings, err := s.GetExternalIdentitiesByUserID(ctx, u.ID)
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, b := range bindings {
 		if b.Provider == "google" && b.EmailVerified && b.Email != "" && !isGoogleServiceAccount(b.Email) {
 			if adminSet[strings.ToLower(b.Email)] {
-				return true
+				return true, nil
 			}
 		}
 	}
-	return false
+	return false, nil
 }
 
 // ReconcileSuperAdminBindings ensures bidirectional consistency between
@@ -2104,7 +2106,14 @@ func reconcileSuperAdminBindings(ctx context.Context, s store.Store, adminEmails
 				if reconcileSkipsUser(&users.Items[i]) {
 					continue
 				}
-				if userMatchesAdminSet(ctx, s, &users.Items[i], adminSet) {
+				matched, matchErr := userMatchesAdminSet(ctx, s, &users.Items[i], adminSet)
+				if matchErr != nil {
+					slog.Warn("super-admin reconciliation pre-scan: external identity lookup failed; suppressing batch demotions",
+						"user_id", users.Items[i].ID, "error", matchErr)
+					canDemote = false
+					break
+				}
+				if matched {
 					intendedAdminCount++
 					continue
 				}
@@ -2123,7 +2132,7 @@ func reconcileSuperAdminBindings(ctx context.Context, s store.Store, adminEmails
 					}
 				}
 			}
-			if users.NextCursor == "" {
+			if !canDemote || users.NextCursor == "" {
 				break
 			}
 			preCursor = users.NextCursor
@@ -2167,7 +2176,12 @@ func reconcileSuperAdminBindings(ctx context.Context, s store.Store, adminEmails
 		}
 		for i := range users.Items {
 			u := &users.Items[i]
-			inAdminList := userMatchesAdminSet(ctx, s, u, adminSet)
+			inAdminList, matchErr := userMatchesAdminSet(ctx, s, u, adminSet)
+			if matchErr != nil {
+				slog.Warn("super-admin reconciliation: external identity lookup failed; skipping user to prevent spurious demotion",
+					"user_id", u.ID, "error", matchErr)
+				continue
+			}
 			// A hub test identity of any kind is neither promoted (even if
 			// an operator lists its address in admin_emails) nor demoted:
 			// its role and its expiring bindings are fixed at issuance. A

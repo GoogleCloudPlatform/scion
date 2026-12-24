@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/googleid"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
@@ -353,17 +354,12 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Provision user (subject-first for Google OAuth, email fallback otherwise)
+	// Provision user (subject-first for Google OAuth when hub.multi_identity is
+	// enabled, email fallback otherwise)
 	ctx := r.Context()
 	user, binding, err := provisionInteractiveOAuthUser(ctx, s, userInfo)
 	if err != nil {
-		if errors.Is(err, ErrAccessDenied) {
-			writeSignInDenied(w, err)
-			return
-		}
-		if errors.Is(err, ErrUserSuspended) {
-			writeError(w, http.StatusForbidden, "user_suspended",
-				"your account has been suspended", nil)
+		if writeInteractiveOAuthProvisionError(w, err) {
 			return
 		}
 		InternalError(w)
@@ -475,16 +471,11 @@ func (s *Server) handleAuthToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Provision user (subject-first for Google OAuth, email fallback otherwise)
+	// Provision user (subject-first for Google OAuth when hub.multi_identity is
+	// enabled, email fallback otherwise)
 	user, binding, err := provisionInteractiveOAuthUser(ctx, s, userInfo)
 	if err != nil {
-		if errors.Is(err, ErrAccessDenied) {
-			writeSignInDenied(w, err)
-			return
-		}
-		if errors.Is(err, ErrUserSuspended) {
-			writeError(w, http.StatusForbidden, "user_suspended",
-				"your account has been suspended", nil)
+		if writeInteractiveOAuthProvisionError(w, err) {
 			return
 		}
 		InternalError(w)
@@ -763,22 +754,28 @@ func (s *Server) handleAuthValidate(w http.ResponseWriter, r *http.Request) {
 	respDisplayName := claims.DisplayName
 	respRole := claims.Role
 	if s.store != nil {
-		u, uErr := checkUserAccount(r.Context(), s.store, PrincipalContext{Kind: PrincipalKindUser, ID: claims.UserID})
-		switch refusal := classifyUserAccount(u, uErr); refusal {
-		case accountAllowed:
-			respEmail = u.Email
-			respDisplayName = u.DisplayName
-			respRole = u.Role
-		case accountLookupFault:
+		u, uErr := s.store.GetUser(r.Context(), claims.UserID)
+		switch {
+		case errors.Is(uErr, store.ErrNotFound):
+			writeJSON(w, http.StatusOK, AuthValidateResponse{Valid: false})
+			return
+		case uErr != nil:
 			slog.Error("Auth validate: user store lookup failed",
 				"user_id", claims.UserID, "error", uErr)
 			writeError(w, http.StatusServiceUnavailable, "store_error",
 				"unable to verify user status", nil)
 			return
-		default:
+		case u == nil:
+			// No user record and no error: treated as not found.
+			writeJSON(w, http.StatusOK, AuthValidateResponse{Valid: false})
+			return
+		case !userAccountActive(u):
 			writeJSON(w, http.StatusOK, AuthValidateResponse{Valid: false})
 			return
 		}
+		respEmail = u.Email
+		respDisplayName = u.DisplayName
+		respRole = u.Role
 		if testFixtureRejection(u, s.testIdentities.enabled, s.testIdentities.clock()) != "" {
 			// Same test-identity rule as the middleware's row block.
 			writeJSON(w, http.StatusOK, AuthValidateResponse{Valid: false})
@@ -1636,16 +1633,11 @@ func (s *Server) handleCLIAuthToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Provision user (subject-first for Google OAuth, email fallback otherwise)
+	// Provision user (subject-first for Google OAuth when hub.multi_identity is
+	// enabled, email fallback otherwise)
 	user, binding, err := provisionInteractiveOAuthUser(ctx, s, userInfo)
 	if err != nil {
-		if errors.Is(err, ErrAccessDenied) {
-			writeSignInDenied(w, err)
-			return
-		}
-		if errors.Is(err, ErrUserSuspended) {
-			writeError(w, http.StatusForbidden, "user_suspended",
-				"your account has been suspended", nil)
+		if writeInteractiveOAuthProvisionError(w, err) {
 			return
 		}
 		InternalError(w)
@@ -1869,16 +1861,11 @@ func (s *Server) getDeviceFlowUserInfo(ctx context.Context, provider, accessToke
 func (s *Server) completeOAuthLogin(w http.ResponseWriter, r *http.Request, userInfo *OAuthUserInfo) {
 	ctx := r.Context()
 
-	// Provision user (subject-first for Google OAuth, email fallback otherwise)
+	// Provision user (subject-first for Google OAuth when hub.multi_identity is
+	// enabled, email fallback otherwise)
 	user, binding, err := provisionInteractiveOAuthUser(ctx, s, userInfo)
 	if err != nil {
-		if errors.Is(err, ErrAccessDenied) {
-			writeSignInDenied(w, err)
-			return
-		}
-		if errors.Is(err, ErrUserSuspended) {
-			writeError(w, http.StatusForbidden, "user_suspended",
-				"your account has been suspended", nil)
+		if writeInteractiveOAuthProvisionError(w, err) {
 			return
 		}
 		InternalError(w)
@@ -2022,8 +2009,11 @@ func (s *Server) signInPolicyDeps() signInPolicyDeps {
 			if uiPromoted {
 				activation = currentRole
 			}
-			emails, complete := collectVerifiedUserEmails(ctx, s.store, userID, email)
-			return determineUserRoleForEmails(emails, s.AdminEmails(), activation, s.demotionSafe.Load() && complete, uiPromoted, s.DefaultUserRole())
+			if s.experimentEnabled(experiments.HubMultiIdentity) {
+				emails, complete := collectVerifiedUserEmails(ctx, s.store, userID, email)
+				return determineUserRoleForEmails(emails, s.AdminEmails(), activation, s.demotionSafe.Load() && complete, uiPromoted, s.DefaultUserRole())
+			}
+			return determineUserRole(email, s.AdminEmails(), activation, s.demotionSafe.Load(), uiPromoted, s.DefaultUserRole())
 		},
 		roleFor: func(ctx context.Context, email, currentRole, userID string) string {
 			// Re-evaluate admin status on every sign-in.
@@ -2280,11 +2270,37 @@ func loginIdentityFieldsFromBinding(binding *store.ExternalIdentityBinding, fall
 	return "", strings.ToLower(strings.TrimSpace(fallbackEmail)), ""
 }
 
+// writeInteractiveOAuthProvisionError maps known sign-in and identity-binding
+// errors from provisionInteractiveOAuthUser to explicit 4xx HTTP responses.
+// Returns true if a response was written.
+func writeInteractiveOAuthProvisionError(w http.ResponseWriter, err error) bool {
+	switch {
+	case errors.Is(err, ErrAccessDenied):
+		writeSignInDenied(w, err)
+		return true
+	case errors.Is(err, ErrUserSuspended):
+		writeError(w, http.StatusForbidden, "user_suspended",
+			"your account has been suspended", nil)
+		return true
+	case errors.Is(err, errBindingConflict):
+		writeError(w, http.StatusForbidden, "identity_binding_conflict",
+			"this Google account conflicts with an existing identity binding", nil)
+		return true
+	case errors.Is(err, errNonAuthoritativeEmail):
+		writeError(w, http.StatusForbidden, "non_authoritative_email",
+			"automatic account linkage is not available for this email domain", nil)
+		return true
+	default:
+		return false
+	}
+}
+
 // provisionInteractiveOAuthUser resolves an interactive OAuth user: for Google
-// OAuth with a subject ID, it performs subject-first resolution via
-// GoogleIdentityResolver (refusing *.gserviceaccount.com and only auto-creating
-// bindings for authoritative human domains); otherwise it falls back to
-// Server.provisionUser.
+// OAuth with a subject ID when hub.multi_identity is enabled, it performs
+// subject-first resolution via GoogleIdentityResolver (refusing
+// *.gserviceaccount.com and only auto-creating bindings for authoritative human
+// domains); otherwise it falls back to Server.provisionUser so flag-off hubs
+// preserve existing interactive sign-in behavior.
 func provisionInteractiveOAuthUser(ctx context.Context, s *Server, userInfo *OAuthUserInfo) (*store.User, *store.ExternalIdentityBinding, error) {
 	if userInfo == nil {
 		return nil, nil, fmt.Errorf("oauth user info is nil")
@@ -2293,7 +2309,7 @@ func provisionInteractiveOAuthUser(ctx context.Context, s *Server, userInfo *OAu
 		if isGoogleServiceAccount(userInfo.Email) {
 			return nil, nil, ErrAccessDenied
 		}
-		if userInfo.ID != "" && s.store != nil {
+		if s.experimentEnabled(experiments.HubMultiIdentity) && userInfo.ID != "" && s.store != nil {
 			hasExistingBinding := false
 			if _, bErr := s.store.GetExternalIdentity(ctx, "google", googleid.GoogleCanonicalIssuer, userInfo.ID); bErr == nil {
 				hasExistingBinding = true
@@ -2363,8 +2379,11 @@ func (s *Server) getUserRole(ctx context.Context, email, currentRole, userID str
 	if currentRole == "admin" && userID != "" {
 		uiPromoted = hasUIPromotedBinding(ctx, s.store, userID)
 	}
-	emails, complete := collectVerifiedUserEmails(ctx, s.store, userID, email)
-	return determineUserRoleForEmails(emails, s.AdminEmails(), currentRole, s.demotionSafe.Load() && complete, uiPromoted, s.DefaultUserRole())
+	if s.experimentEnabled(experiments.HubMultiIdentity) {
+		emails, complete := collectVerifiedUserEmails(ctx, s.store, userID, email)
+		return determineUserRoleForEmails(emails, s.AdminEmails(), currentRole, s.demotionSafe.Load() && complete, uiPromoted, s.DefaultUserRole())
+	}
+	return determineUserRole(email, s.AdminEmails(), currentRole, s.demotionSafe.Load(), uiPromoted, s.DefaultUserRole())
 }
 
 // hasUIPromotedBinding reports whether the user has a system-scoped super-admin

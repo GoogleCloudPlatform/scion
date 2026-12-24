@@ -606,9 +606,24 @@ func TestExternalIdentityStore_BackfillPrimaryExternalIdentities(t *testing.T) {
 		Email:    "u3@fed.invalid",
 	}))
 
+	// Pre-PR-1 mixed-case email stored directly in DB (bypassing CreateExternalIdentity normalization).
+	u4 := seedUser(t, ctx, s, "mixedcase@corp.example")
+	u4UID, err := uuid.Parse(u4)
+	require.NoError(t, err)
+	u4BindID := uuid.New()
+	_, err = s.client.ExternalIdentity.Create().
+		SetID(u4BindID).
+		SetProvider("google").
+		SetIssuer("https://accounts.google.com").
+		SetSubject("u4-mixed-sub").
+		SetUserID(u4UID).
+		SetEmail("MixedCase@Corp.Example").
+		Save(ctx)
+	require.NoError(t, err)
+
 	promoted, err := s.BackfillPrimaryExternalIdentities(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 1, promoted)
+	assert.Equal(t, 2, promoted)
 
 	gotU1Match, err := s.GetExternalIdentityByID(ctx, u1MatchID)
 	require.NoError(t, err)
@@ -617,6 +632,13 @@ func TestExternalIdentityStore_BackfillPrimaryExternalIdentities(t *testing.T) {
 	gotU3Fed, err := s.GetExternalIdentityByID(ctx, u3FedID)
 	require.NoError(t, err)
 	assert.False(t, gotU3Fed.IsPrimary)
+
+	byEmail, err := s.GetExternalIdentitiesByEmail(ctx, "mixedcase@corp.example")
+	require.NoError(t, err)
+	require.Len(t, byEmail, 1)
+	assert.Equal(t, u4BindID.String(), byEmail[0].ID)
+	assert.Equal(t, "mixedcase@corp.example", byEmail[0].Email)
+	assert.True(t, byEmail[0].IsPrimary)
 
 	// Running backfill a second time is idempotent (0 promoted).
 	promoted2, err := s.BackfillPrimaryExternalIdentities(ctx)

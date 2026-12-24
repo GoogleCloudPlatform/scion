@@ -137,6 +137,17 @@ func sessionLoginFields(session *sessions.Session) (loginID, loginEmail, loginHD
 	return loginID, loginEmail, loginHD, authTime
 }
 
+// webMultiIdentityEnabled reports whether hub.multi_identity is enabled on the
+// Hub backing ws. Defaults to false (fail-closed) when no experiment provider
+// is configured.
+func webMultiIdentityEnabled(ws *WebServer) bool {
+	if ws == nil {
+		return false
+	}
+	p, ok := ws.accessSettings.(experimentEnabledProvider)
+	return ok && p.experimentEnabled(experiments.HubMultiIdentity)
+}
+
 // webUserContextKey is the key for storing the web session user in the request context.
 type webUserContextKey struct{}
 
@@ -4254,8 +4265,13 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 				if storedRole == "admin" && ws.store != nil {
 					uiPromoted = hasUIPromotedBinding(r.Context(), ws.store, uid)
 				}
-				verifiedEmails, complete := collectVerifiedUserEmails(r.Context(), ws.store, uid, email)
-				expectedRole := determineUserRoleForEmails(verifiedEmails, ws.adminEmails(), storedRole, ws.isDemotionSafe() && complete, uiPromoted, ws.defaultUserRole())
+				var expectedRole string
+				if webMultiIdentityEnabled(ws) {
+					verifiedEmails, complete := collectVerifiedUserEmails(r.Context(), ws.store, uid, email)
+					expectedRole = determineUserRoleForEmails(verifiedEmails, ws.adminEmails(), storedRole, ws.isDemotionSafe() && complete, uiPromoted, ws.defaultUserRole())
+				} else {
+					expectedRole = determineUserRole(email, ws.adminEmails(), storedRole, ws.isDemotionSafe(), uiPromoted, ws.defaultUserRole())
+				}
 				if currentRole == expectedRole {
 					// Role unchanged — inject user into context and proceed
 					// without saving session (avoids redundant write).
@@ -4404,10 +4420,15 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 				ensureSuperAdminRoleBinding(ctx, ws.store, user.ID)
 			}
 		} else {
-			// Reject suspended users
+			// Reject suspended or non-eligible (e.g. merged) users
 			if user.Status == "suspended" {
 				ws.logger().Warn("Proxy auth: user is suspended", "user_id", user.ID)
 				ws.serveSuspendedResponse(w, r, proxyUser.Email)
+				return
+			}
+			if user.Status != store.UserStatusActive && user.Status != store.UserStatusInvited {
+				ws.logger().Warn("Proxy auth: user status not eligible", "user_id", user.ID, "status", user.Status)
+				http.Error(w, "access denied", http.StatusForbidden)
 				return
 			}
 
@@ -4437,7 +4458,12 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 				if user.Role == store.UserRoleAdmin && proxyUIPromoted {
 					activationRole = user.Role
 				}
-				user.Role = determineUserRole(proxyUser.Email, ws.adminEmails(), activationRole, ws.isDemotionSafe(), proxyUIPromoted, ws.defaultUserRole())
+				if webMultiIdentityEnabled(ws) {
+					emails, complete := collectVerifiedUserEmails(ctx, ws.store, user.ID, proxyUser.Email)
+					user.Role = determineUserRoleForEmails(emails, ws.adminEmails(), activationRole, ws.isDemotionSafe() && complete, proxyUIPromoted, ws.defaultUserRole())
+				} else {
+					user.Role = determineUserRole(proxyUser.Email, ws.adminEmails(), activationRole, ws.isDemotionSafe(), proxyUIPromoted, ws.defaultUserRole())
+				}
 				if oldRole == "admin" && user.Role != "admin" {
 					bindingSuperAdmin = "delete"
 				} else if user.Role == "admin" {
@@ -4451,7 +4477,14 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 				}
 				// Re-evaluate admin status on every login (matches handleOAuthCallback / provisionUser)
 				proxyUIPromoted := hasUIPromotedBinding(ctx, ws.store, user.ID)
-				if newRole := determineUserRole(proxyUser.Email, ws.adminEmails(), user.Role, ws.isDemotionSafe(), proxyUIPromoted, ws.defaultUserRole()); user.Role != newRole {
+				var newRole string
+				if webMultiIdentityEnabled(ws) {
+					emails, complete := collectVerifiedUserEmails(ctx, ws.store, user.ID, proxyUser.Email)
+					newRole = determineUserRoleForEmails(emails, ws.adminEmails(), user.Role, ws.isDemotionSafe() && complete, proxyUIPromoted, ws.defaultUserRole())
+				} else {
+					newRole = determineUserRole(proxyUser.Email, ws.adminEmails(), user.Role, ws.isDemotionSafe(), proxyUIPromoted, ws.defaultUserRole())
+				}
+				if user.Role != newRole {
 					oldRole := user.Role
 					ws.logger().Info("User role changed on proxy login", "user_id", user.ID, "old_role", oldRole, "new_role", newRole)
 					user.Role = newRole
@@ -4484,6 +4517,9 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 				if fresh.Status == store.UserStatusSuspended {
 					return ErrUserSuspended
 				}
+				if fresh.Status != store.UserStatusActive && fresh.Status != store.UserStatusInvited {
+					return ErrAccessDenied
+				}
 				applySignInUserPatch(fresh, patch)
 				if err := tx.UpdateUser(ctx, fresh); err != nil {
 					return err
@@ -4494,6 +4530,11 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 			if errors.Is(txErr, ErrUserSuspended) {
 				ws.logger().Warn("Proxy auth: user is suspended", "user_id", user.ID)
 				ws.serveSuspendedResponse(w, r, proxyUser.Email)
+				return
+			}
+			if errors.Is(txErr, ErrAccessDenied) {
+				ws.logger().Warn("Proxy auth: user status not eligible", "user_id", user.ID)
+				http.Error(w, "access denied", http.StatusForbidden)
 				return
 			}
 			if txErr != nil {
@@ -4909,11 +4950,12 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 		binding *store.ExternalIdentityBinding
 	)
 
-	// Subject-first resolution for Google OAuth when a subject ID is present
-	// and either a binding already exists or the email domain is authoritative
-	// (gmail.com or matching Workspace hd).
+	// Subject-first resolution for Google OAuth when hub.multi_identity is
+	// enabled, a subject ID is present, and either a binding already exists or
+	// the email domain is authoritative (gmail.com or matching Workspace hd).
+	multiIdentityOn := webMultiIdentityEnabled(ws)
 	useSubjectResolver := false
-	if provider == "google" && userInfo.ID != "" {
+	if multiIdentityOn && provider == "google" && userInfo.ID != "" {
 		if _, bErr := ws.store.GetExternalIdentity(ctx, "google", googleid.GoogleCanonicalIssuer, userInfo.ID); bErr == nil {
 			useSubjectResolver = true
 		} else if !errors.Is(bErr, store.ErrNotFound) {
@@ -5000,6 +5042,12 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 				}
 				ws.logger().Warn("Unauthorized user", "reason", denial)
 				http.Redirect(w, r, "/login?error="+url.QueryEscape(denial), http.StatusFound)
+			case errors.Is(resolveErr, errBindingConflict):
+				ws.logger().Warn("OAuth callback: identity binding conflict")
+				http.Redirect(w, r, "/login?error=identity_binding_conflict", http.StatusFound)
+			case errors.Is(resolveErr, errNonAuthoritativeEmail):
+				ws.logger().Warn("OAuth callback: non-authoritative email domain")
+				http.Redirect(w, r, "/login?error=non_authoritative_email", http.StatusFound)
 			default:
 				ws.logger().Error("OAuth callback: Google identity resolution failed", "error", resolveErr)
 				http.Redirect(w, r, "/login?error=user_create_failed", http.StatusFound)
@@ -5090,8 +5138,12 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 				if user.Role == store.UserRoleAdmin && oauthUIPromoted {
 					activationRole = user.Role
 				}
-				emails, complete := collectVerifiedUserEmails(ctx, ws.store, user.ID, userInfo.Email)
-				user.Role = determineUserRoleForEmails(emails, ws.adminEmails(), activationRole, ws.isDemotionSafe() && complete, oauthUIPromoted, ws.defaultUserRole())
+				if multiIdentityOn {
+					emails, complete := collectVerifiedUserEmails(ctx, ws.store, user.ID, userInfo.Email)
+					user.Role = determineUserRoleForEmails(emails, ws.adminEmails(), activationRole, ws.isDemotionSafe() && complete, oauthUIPromoted, ws.defaultUserRole())
+				} else {
+					user.Role = determineUserRole(userInfo.Email, ws.adminEmails(), activationRole, ws.isDemotionSafe(), oauthUIPromoted, ws.defaultUserRole())
+				}
 				if oldRole == "admin" && user.Role != "admin" {
 					bindingSuperAdmin = "delete"
 				} else if user.Role == "admin" {
@@ -5110,8 +5162,13 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 				}
 				// Re-evaluate admin status on every login
 				oauthUIPromoted := hasUIPromotedBinding(ctx, ws.store, user.ID)
-				emails, complete := collectVerifiedUserEmails(ctx, ws.store, user.ID, userInfo.Email)
-				newRole := determineUserRoleForEmails(emails, ws.adminEmails(), user.Role, ws.isDemotionSafe() && complete, oauthUIPromoted, ws.defaultUserRole())
+				var newRole string
+				if multiIdentityOn {
+					emails, complete := collectVerifiedUserEmails(ctx, ws.store, user.ID, userInfo.Email)
+					newRole = determineUserRoleForEmails(emails, ws.adminEmails(), user.Role, ws.isDemotionSafe() && complete, oauthUIPromoted, ws.defaultUserRole())
+				} else {
+					newRole = determineUserRole(userInfo.Email, ws.adminEmails(), user.Role, ws.isDemotionSafe(), oauthUIPromoted, ws.defaultUserRole())
+				}
 				if user.Role != newRole {
 					oldRole := user.Role
 					ws.logger().Info("User role changed on login", "user_id", user.ID, "old_role", oldRole, "new_role", newRole)
