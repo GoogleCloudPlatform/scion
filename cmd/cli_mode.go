@@ -97,6 +97,10 @@ func warnRemovedMode(source string) {
 // Deliberately absent: "live" (ptone/scion#12198). Human-mode only: interactive
 // Voice Mode push-to-talk terminal client connecting to the user's personal
 // Hub voice session; agents inside containers must never invoke it.
+//
+// Deliberately absent: "update" (ptone/scion#12743). Human-mode only: container
+// images are broker/image-managed; agents inside containers must never replace
+// the scion binary. cmd/platform_gate.go allows it on Windows.
 var agentAllowed = map[string]bool{
 	"create":                      true,
 	"delete":                      true,

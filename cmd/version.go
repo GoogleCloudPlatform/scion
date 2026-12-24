@@ -21,13 +21,18 @@ import (
 	"os"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/cliupdate"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/GoogleCloudPlatform/scion/pkg/version"
 	"github.com/GoogleCloudPlatform/scion/pkg/version/update"
 	"github.com/spf13/cobra"
 )
 
-var checkUpdate bool
+var (
+	checkUpdate         bool
+	versionUpdateSource string
+)
 
 // versionCmd represents the version command
 var versionCmd = &cobra.Command{
@@ -36,11 +41,40 @@ var versionCmd = &cobra.Command{
 	Long:  `All software has versions. This is scion's`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		var (
-			info      *update.UpdateInfo
+			checkRes  *cliupdate.Result
 			updateErr error
+			devBuild  bool
 		)
 		if checkUpdate {
-			info, updateErr = update.CheckForUpdate(cmd.Context(), version.Version)
+			globalCfg, warnings, cfgErr := config.LoadGlobalCLIUpdateConfig()
+			for _, w := range warnings {
+				fmt.Fprintln(os.Stderr, cliupdate.StripControlChars(w))
+			}
+			if cfgErr != nil {
+				updateErr = cfgErr
+			} else {
+				effCfg, resolveErr := cliupdate.ResolveConfig(
+					version.Version,
+					cliupdate.FlagOverrides{Source: versionUpdateSource},
+					os.Getenv,
+					globalCfg,
+				)
+				if resolveErr != nil {
+					updateErr = resolveErr
+				} else if update.DetectChannel(version.Version) == "" && effCfg.Pin == "" && effCfg.Source == cliupdate.SourceGitHub {
+					devBuild = true
+					checkRes = &cliupdate.Result{
+						Source:         effCfg.Source,
+						CurrentVersion: version.Version,
+					}
+				} else {
+					checkRes, updateErr = cliupdate.Check(cmd.Context(), cliupdate.UpdateOptions{
+						CurrentVersion: version.Version,
+						Config:         effCfg,
+						CheckOnly:      true,
+					})
+				}
+			}
 		}
 
 		if isJSONOutput() {
@@ -48,12 +82,13 @@ var versionCmd = &cobra.Command{
 
 			if checkUpdate {
 				if updateErr != nil {
-					result["updateError"] = updateErr.Error()
-				} else {
-					result["channel"] = info.Channel
-					result["updateAvailable"] = info.UpdateAvailable
-					result["latestVersion"] = info.LatestVersion
-					result["releaseUrl"] = info.ReleaseURL
+					result["updateError"] = cliupdate.StripControlChars(updateErr.Error())
+				} else if checkRes != nil {
+					result["source"] = checkRes.Source
+					result["channel"] = checkRes.Channel
+					result["updateAvailable"] = checkRes.UpdateAvailable
+					result["latestVersion"] = cliupdate.SanitizeVersionForDisplay(checkRes.TargetVersion)
+					result["releaseUrl"] = checkRes.ReleaseURL
 				}
 			}
 
@@ -66,14 +101,19 @@ var versionCmd = &cobra.Command{
 
 		if checkUpdate {
 			if updateErr != nil {
-				fmt.Fprintf(os.Stderr, "\nCould not check for updates: %v\n", updateErr)
-			} else if info.UpdateAvailable {
-				fmt.Printf("\nUpdate available: %s\n", info.LatestVersion)
-				if info.ReleaseURL != "" {
-					fmt.Printf("  %s\n", info.ReleaseURL)
+				fmt.Fprintf(os.Stderr, "\nCould not check for updates: %s\n", cliupdate.StripControlChars(updateErr.Error()))
+			} else if devBuild {
+				fmt.Println("\nUpdate checking is not supported for development or unknown builds.")
+			} else if checkRes != nil && checkRes.UpdateAvailable {
+				fmt.Printf("\nUpdate available: %s (source: %s)\n",
+					cliupdate.SanitizeVersionForDisplay(checkRes.TargetVersion),
+					checkRes.Source,
+				)
+				if checkRes.ReleaseURL != "" {
+					fmt.Printf("  %s\n", cliupdate.RedactURL(checkRes.ReleaseURL))
 				}
-			} else if info.Channel != "" {
-				fmt.Printf("\nYou are running the latest %s version.\n", info.Channel)
+			} else if checkRes != nil && checkRes.Channel != "" {
+				fmt.Printf("\nYou are running the latest %s version (source: %s).\n", checkRes.Channel, checkRes.Source)
 			} else {
 				fmt.Println("\nUpdate checking is not supported for development or unknown builds.")
 			}
@@ -122,6 +162,7 @@ func formatRootVersionOutput() string {
 func init() {
 	rootCmd.AddCommand(versionCmd)
 	versionCmd.Flags().BoolVar(&checkUpdate, "check", false, "Check for available updates")
+	versionCmd.Flags().StringVar(&versionUpdateSource, "source", "", "Override update source for --check (github, hub, custom_url)")
 
 	rootCmd.Version = version.Get()
 	cobra.AddTemplateFunc("scionVersionOutput", formatRootVersionOutput)

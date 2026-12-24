@@ -49,6 +49,7 @@ func setVersionTestState(t *testing.T, currentVersion, format string) {
 	originalBuildTime := version.BuildTime
 	originalFormat := outputFormat
 	originalCheckUpdate := checkUpdate
+	originalSource := versionUpdateSource
 	originalHTTPClient := http.DefaultClient
 	t.Cleanup(func() {
 		version.Version = originalVersion
@@ -56,6 +57,7 @@ func setVersionTestState(t *testing.T, currentVersion, format string) {
 		version.BuildTime = originalBuildTime
 		outputFormat = originalFormat
 		checkUpdate = originalCheckUpdate
+		versionUpdateSource = originalSource
 		http.DefaultClient = originalHTTPClient
 	})
 
@@ -64,7 +66,13 @@ func setVersionTestState(t *testing.T, currentVersion, format string) {
 	version.BuildTime = "2026-09-15T00:00:00Z"
 	outputFormat = format
 	checkUpdate = true
+	versionUpdateSource = ""
 	t.Setenv("SCION_CLI_MODE", "agent")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("SCION_CLI_UPDATE_SOURCE", "")
+	t.Setenv("SCION_CLI_UPDATE_CHANNEL", "")
+	t.Setenv("SCION_CLI_UPDATE_PIN", "")
+	t.Setenv("SCION_CLI_UPDATE_GITHUB_REPO", "")
 }
 
 func TestVersionCheckFlag(t *testing.T) {
@@ -97,6 +105,7 @@ func TestVersionCheckJSONIncludesUpdateInfo(t *testing.T) {
 
 	var result map[string]interface{}
 	require.NoError(t, json.Unmarshal([]byte(output), &result))
+	assert.Equal(t, "github", result["source"])
 	assert.Equal(t, "preview", result["channel"])
 	assert.Equal(t, true, result["updateAvailable"])
 	assert.Equal(t, "v0.3.0-preview.3", result["latestVersion"])
@@ -117,7 +126,7 @@ func TestVersionCheckTextReportsAvailableUpdate(t *testing.T) {
 		require.NoError(t, runVersionCommand())
 	})
 
-	assert.Equal(t, "scion v0.3.0-preview.2 (commit abc12345)\n\nUpdate available: v0.3.0-preview.3\n  https://example.com/release\n", output)
+	assert.Equal(t, "scion v0.3.0-preview.2 (commit abc12345)\n\nUpdate available: v0.3.0-preview.3 (source: github)\n  https://example.com/release\n", output)
 }
 
 func TestVersionCheckTextReportsLatestVersion(t *testing.T) {
@@ -134,7 +143,7 @@ func TestVersionCheckTextReportsLatestVersion(t *testing.T) {
 		require.NoError(t, runVersionCommand())
 	})
 
-	assert.Equal(t, "scion v0.3.0-preview.3 (commit abc12345)\n\nYou are running the latest preview version.\n", output)
+	assert.Equal(t, "scion v0.3.0-preview.3 (commit abc12345)\n\nYou are running the latest preview version (source: github).\n", output)
 }
 
 func TestVersionCheckTextReportsErrorToStderr(t *testing.T) {
@@ -151,7 +160,7 @@ func TestVersionCheckTextReportsErrorToStderr(t *testing.T) {
 	})
 
 	assert.Equal(t, "scion v1.0.0 (commit abc12345)\n", stdout)
-	assert.Contains(t, stderr, "Could not check for updates: check for update: fetch release manifest")
+	assert.Contains(t, stderr, "Could not check for updates: github source: fetch release manifest")
 	assert.Contains(t, stderr, "network unavailable")
 }
 
