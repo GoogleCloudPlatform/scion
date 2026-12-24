@@ -95,11 +95,11 @@ func (s *hubTestDraftSink) ConsumeDraft(_ context.Context, sessionID, requestID 
 func (s *hubTestDraftSink) SettleDraft(_ context.Context, _ string, _ voiceproto.DraftRef, _ voiceproto.DraftOutcome, _ *voiceproto.DispatchReceipt, _ string) {
 }
 
-// TestDefaultConfig_EnforcePreSendGroundStagedOff pins the O2 staging default
-// so production Hub wiring does not silently flip pre-send enforcement on
-// before G3b (draft wire/store) and G6 (web draft card + blank composer) land.
-func TestDefaultConfig_EnforcePreSendGroundStagedOff(t *testing.T) {
-	assert.False(t, DefaultConfig().EnforcePreSendGround, "O2 staging: EnforcePreSendGround must default to false in G3a")
+// TestDefaultConfig_EnforcePreSendGroundEnabled pins the G4/G5 production
+// default so Hub voice sessions enforce pre-send grounding out of the box
+// (design §6.4 G4/G5, O2, Amendment 1).
+func TestDefaultConfig_EnforcePreSendGroundEnabled(t *testing.T) {
+	assert.True(t, DefaultConfig().EnforcePreSendGround, "G4/G5: EnforcePreSendGround must default to true")
 }
 
 func (s *hubTestDraftSink) Proposals() []voiceproto.DraftProposal {

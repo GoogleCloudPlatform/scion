@@ -147,7 +147,87 @@ func (m *memDraftSink) Proposals() []DraftProposal {
 // TestGuardedSend_SoleDispatchCallSite enforces the design §1.2 invariant:
 // Session.guardedSend is the ONLY production code path permitted to call
 // Dispatcher.Dispatch. Any other production .Dispatch( call in pkg/voiceproto
-// or pkg/hub/voice fails this test.
+// inspectGuardedSendAST scans a parsed Go file for any production Dispatch
+// selector reference (direct calls, method values, method expressions) or
+// mintDispatchAuthorization reference outside (*Session).guardedSend in
+// guarded_send.go.
+func inspectGuardedSendAST(fset *token.FileSet, path string, f *ast.File) (guardedSendCalls, guardedSendMints int, violations []string) {
+	isSessionPtrReceiver := func(fn *ast.FuncDecl) bool {
+		if fn.Recv == nil || len(fn.Recv.List) != 1 {
+			return false
+		}
+		star, ok := fn.Recv.List[0].Type.(*ast.StarExpr)
+		if !ok {
+			return false
+		}
+		ident, ok := star.X.(*ast.Ident)
+		return ok && ident.Name == "Session"
+	}
+
+	for _, decl := range f.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		isGuardedSend := fn.Name.Name == "guardedSend" &&
+			filepath.Base(path) == "guarded_send.go" &&
+			isSessionPtrReceiver(fn)
+		isMintDef := fn.Name.Name == "mintDispatchAuthorization" &&
+			filepath.Base(path) == "session.go" &&
+			isSessionPtrReceiver(fn)
+
+		// Track SelectorExpr nodes that are the direct Fun of a CallExpr so
+		// method values (e.g. f := d.Dispatch) and method expressions
+		// (Dispatcher.Dispatch) are caught even inside guardedSend.
+		directCallFuns := map[*ast.SelectorExpr]bool{}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+					directCallFuns[sel] = true
+				}
+			}
+			return true
+		})
+
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			sel, ok := n.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			switch sel.Sel.Name {
+			case "Dispatch":
+				if isGuardedSend && directCallFuns[sel] {
+					guardedSendCalls++
+					return true
+				}
+				pos := fset.Position(sel.Pos())
+				kind := "method_value_or_expr"
+				if directCallFuns[sel] {
+					kind = "direct_call"
+				}
+				violations = append(violations, fmt.Sprintf("%s:%d in %s (%s Dispatch)", pos.Filename, pos.Line, fn.Name.Name, kind))
+			case "mintDispatchAuthorization":
+				if isGuardedSend && directCallFuns[sel] {
+					guardedSendMints++
+					return true
+				}
+				if isMintDef {
+					return true
+				}
+				pos := fset.Position(sel.Pos())
+				violations = append(violations, fmt.Sprintf("%s:%d in %s (mintDispatchAuthorization outside guardedSend)", pos.Filename, pos.Line, fn.Name.Name))
+			}
+			return true
+		})
+	}
+	return guardedSendCalls, guardedSendMints, violations
+}
+
+// TestGuardedSend_SoleDispatchCallSite enforces the design §1.2 invariant:
+// Dispatcher.Dispatch may have only a single production call site — inside
+// (*Session).guardedSend in pkg/voiceproto/guarded_send.go — and no method
+// values, method expressions, or external mintDispatchAuthorization calls
+// may bypass it.
 func TestGuardedSend_SoleDispatchCallSite(t *testing.T) {
 	roots := []string{
 		".",
@@ -156,6 +236,7 @@ func TestGuardedSend_SoleDispatchCallSite(t *testing.T) {
 	fset := token.NewFileSet()
 	var violations []string
 	guardedSendCalls := 0
+	guardedSendMints := 0
 
 	for _, root := range roots {
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
@@ -175,31 +256,10 @@ func TestGuardedSend_SoleDispatchCallSite(t *testing.T) {
 			if err != nil {
 				return fmt.Errorf("parse %s: %w", path, err)
 			}
-			for _, decl := range f.Decls {
-				fn, ok := decl.(*ast.FuncDecl)
-				if !ok || fn.Body == nil {
-					continue
-				}
-				isGuardedSend := fn.Name.Name == "guardedSend" &&
-					filepath.Base(path) == "guarded_send.go"
-				ast.Inspect(fn.Body, func(n ast.Node) bool {
-					call, ok := n.(*ast.CallExpr)
-					if !ok {
-						return true
-					}
-					sel, ok := call.Fun.(*ast.SelectorExpr)
-					if !ok || sel.Sel.Name != "Dispatch" {
-						return true
-					}
-					if isGuardedSend {
-						guardedSendCalls++
-						return true
-					}
-					pos := fset.Position(call.Pos())
-					violations = append(violations, fmt.Sprintf("%s:%d in %s", pos.Filename, pos.Line, fn.Name.Name))
-					return true
-				})
-			}
+			calls, mints, v := inspectGuardedSendAST(fset, path, f)
+			guardedSendCalls += calls
+			guardedSendMints += mints
+			violations = append(violations, v...)
 			return nil
 		})
 		if err != nil {
@@ -208,10 +268,60 @@ func TestGuardedSend_SoleDispatchCallSite(t *testing.T) {
 	}
 
 	if guardedSendCalls != 1 {
-		t.Fatalf("expected exactly 1 Dispatcher.Dispatch call inside Session.guardedSend, found %d", guardedSendCalls)
+		t.Fatalf("expected exactly 1 Dispatcher.Dispatch call inside (*Session).guardedSend, found %d", guardedSendCalls)
+	}
+	if guardedSendMints != 1 {
+		t.Fatalf("expected exactly 1 mintDispatchAuthorization call inside (*Session).guardedSend, found %d", guardedSendMints)
 	}
 	if len(violations) > 0 {
-		t.Fatalf("forbidden production Dispatcher.Dispatch call sites outside Session.guardedSend:\n%s", strings.Join(violations, "\n"))
+		t.Fatalf("forbidden production Dispatch/mintDispatchAuthorization sites outside (*Session).guardedSend:\n%s", strings.Join(violations, "\n"))
+	}
+}
+
+func TestGuardedSend_ASTGuardCatchesMethodValues(t *testing.T) {
+	cases := []struct {
+		name string
+		path string
+		src  string
+	}{
+		{
+			name: "method_value_outside_guarded_send",
+			path: "pkg/voiceproto/sneaky.go",
+			src:  `package voiceproto; func sneaky(d Dispatcher) { fn := d.Dispatch; _ = fn }`,
+		},
+		{
+			name: "method_expression_outside_guarded_send",
+			path: "pkg/voiceproto/sneaky.go",
+			src:  `package voiceproto; func sneaky() { fn := Dispatcher.Dispatch; _ = fn }`,
+		},
+		{
+			name: "method_value_inside_guarded_send",
+			path: "pkg/voiceproto/guarded_send.go",
+			src:  `package voiceproto; func (s *Session) guardedSend(d Dispatcher) { fn := d.Dispatch; _ = fn }`,
+		},
+		{
+			name: "wrong_receiver_named_guarded_send",
+			path: "pkg/voiceproto/guarded_send.go",
+			src:  `package voiceproto; func (o *Other) guardedSend(d Dispatcher) { d.Dispatch() }`,
+		},
+		{
+			name: "mint_outside_guarded_send",
+			path: "pkg/voiceproto/sneaky.go",
+			src:  `package voiceproto; func (s *Session) sneaky() { _ = s.mintDispatchAuthorization() }`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fset := token.NewFileSet()
+			f, err := parser.ParseFile(fset, tc.path, tc.src, 0)
+			if err != nil {
+				t.Fatalf("ParseFile: %v", err)
+			}
+			_, _, violations := inspectGuardedSendAST(fset, tc.path, f)
+			if len(violations) == 0 {
+				t.Fatalf("expected AST guard violation for %s, got none", tc.name)
+			}
+		})
 	}
 }
 
@@ -1718,4 +1828,86 @@ func TestGuardedSend_DefenseInDepthGuards(t *testing.T) {
 			t.Fatalf("Dispatch called %d times, want 0", len(rec.dispatchReqs))
 		}
 	})
+}
+
+type mismatchedConsumedDraftSink struct {
+	overrideDraftID  string
+	overrideRevision int
+	settled          []DraftOutcome
+}
+
+func (m *mismatchedConsumedDraftSink) CreateDraft(_ context.Context, _ DraftProposal) (string, error) {
+	return "draft_1", nil
+}
+
+func (m *mismatchedConsumedDraftSink) ConsumeDraft(_ context.Context, _, _ string, ref DraftRef, pinnedAgentID, pinnedFingerprint, body string) (ConsumedDraft, error) {
+	id := ref.DraftID
+	if m.overrideDraftID != "" {
+		id = m.overrideDraftID
+	}
+	rev := ref.Revision
+	if m.overrideRevision != 0 {
+		rev = m.overrideRevision
+	}
+	return ConsumedDraft{
+		DraftID:           id,
+		Revision:          rev,
+		Body:              body,
+		PinnedAgentID:     pinnedAgentID,
+		PinnedFingerprint: pinnedFingerprint,
+	}, nil
+}
+
+func (m *mismatchedConsumedDraftSink) SettleDraft(_ context.Context, _ string, _ DraftRef, outcome DraftOutcome, _ *DispatchReceipt, _ string) {
+	m.settled = append(m.settled, outcome)
+}
+
+func TestGuardedSend_ConsumedDraftIDRevisionMismatchRejected(t *testing.T) {
+	dir := []DirectoryAgent{
+		{AgentID: "build", Project: "atlas", DisplayName: "Build", Role: "build", Allowed: true},
+	}
+	fpBuild := computeSimFingerprint(dir[0])
+
+	for _, tc := range []struct {
+		name string
+		sink *mismatchedConsumedDraftSink
+	}{
+		{name: "mismatched_draft_id", sink: &mismatchedConsumedDraftSink{overrideDraftID: "draft_other"}},
+		{name: "mismatched_revision", sink: &mismatchedConsumedDraftSink{overrideRevision: 99}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &recordingPinDispatcher{SimDispatcher: NewSimDispatcher(dir)}
+			sess, epoch := newTestEnforcedSession(t, dir, rec, tc.sink)
+			in, err := NewDraftConfirmedSendInput(DraftConfirmedSendRequest{
+				TurnEpoch: epoch,
+				RequestID: "req_dc_" + tc.name,
+				ActionID:  "act_dc_" + tc.name,
+				DraftRef: DraftRef{
+					DraftID:   "draft_1",
+					SessionID: sess.sessionID,
+					RequestID: "req_dc_" + tc.name,
+					Revision:  2,
+				},
+				PinnedAgentID:     "build",
+				PinnedFingerprint: fpBuild,
+				Body:              "the test passed",
+			})
+			if err != nil {
+				t.Fatalf("NewDraftConfirmedSendInput: %v", err)
+			}
+			out, err := sess.GuardedSend(context.Background(), in)
+			if err != nil {
+				t.Fatalf("GuardedSend: %v", err)
+			}
+			if out.ToolResult == nil || out.ToolResult.Outcome != ToolOutcomeDenied {
+				t.Fatalf("expected denied outcome on %s, got %+v", tc.name, out)
+			}
+			if len(rec.dispatchReqs) != 0 {
+				t.Fatalf("expected 0 dispatches on %s, got %d", tc.name, len(rec.dispatchReqs))
+			}
+			if len(tc.sink.settled) != 1 || tc.sink.settled[0] != DraftOutcomeAborted {
+				t.Fatalf("expected consumed draft settled as aborted, got %+v", tc.sink.settled)
+			}
+		})
+	}
 }

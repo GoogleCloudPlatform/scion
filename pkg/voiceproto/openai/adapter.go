@@ -491,6 +491,11 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 		case "conversation.item.input_audio_transcription.completed":
 			_ = evBucket.AddInput(evKey, ev.ItemID, ev.Transcript, true, time.Now())
 
+		case "conversation.item.input_audio_transcription.failed":
+			if ev.ItemID == "" || !a.priorItemIDs[ev.ItemID] {
+				evBucket.MarkUnavailable()
+			}
+
 		case "error":
 			a.resetConnLocked()
 			tagged := a.tagPlanPhase(ctx, voiceproto.PlanPhaseLaterRead, fmt.Errorf("%w: upstream error event during planning", voiceproto.ErrProviderUnavailable))
@@ -843,7 +848,7 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 		// Drain for conversation.item.input_audio_transcription.completed if
 		// configured and not yet received (design §2.2).
 		responseDoneAt := time.Now()
-		if a.cfg.EvidenceWaitTimeout > 0 && !evBucket.HasFinal() {
+		if a.cfg.EvidenceWaitTimeout > 0 && !evBucket.HasFinal() && !evBucket.IsUnavailable() {
 			if err := a.drainInputEvidenceLocked(ctx, evKey, evBucket, responseDoneAt); err != nil {
 				return voiceproto.ProviderPlan{}, err
 			}
@@ -1816,7 +1821,12 @@ func (a *Adapter) drainInputEvidenceLocked(ctx context.Context, evKey voiceproto
 				a.resetConnLocked()
 				return ctxErr
 			}
+			bucket.Cancel()
 			a.resetConnLocked()
+			return a.tagPlanPhase(ctx, voiceproto.PlanPhaseLaterRead, fmt.Errorf("%w: evidence drain read failed: %w", voiceproto.ErrProviderUnavailable, err))
+		}
+		if a.reader.consumeOverflow() {
+			bucket.MarkUnavailable()
 			return nil
 		}
 		evRespID := eventResponseID(ev)
@@ -1836,6 +1846,15 @@ func (a *Adapter) drainInputEvidenceLocked(ctx context.Context, evKey voiceproto
 				bucket.SetProposalToFinalWait(time.Since(responseDoneAt))
 				return nil
 			}
+		case "conversation.item.input_audio_transcription.failed":
+			if ev.ItemID == "" || !a.priorItemIDs[ev.ItemID] {
+				bucket.MarkUnavailable()
+				return nil
+			}
+		case "error":
+			bucket.Cancel()
+			a.resetConnLocked()
+			return a.tagPlanPhase(ctx, voiceproto.PlanPhaseLaterRead, fmt.Errorf("%w: upstream error event during evidence drain", voiceproto.ErrProviderUnavailable))
 		}
 	}
 	return nil

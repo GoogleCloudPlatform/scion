@@ -542,8 +542,11 @@ func (s *Session) guardedSend(ctx context.Context, in SendInput) (SendOutcome, e
 			}
 			draftConsumed = true
 			// Defense-in-depth: verify the consumed draft matches the exact
-			// caller body and pin, and dispatch strictly consumed.Body.
-			if strings.TrimSpace(consumed.Body) == "" ||
+			// caller ref (DraftID, Revision), body, and pin, and dispatch
+			// strictly consumed.Body.
+			if consumed.DraftID != in.DraftRef.DraftID ||
+				consumed.Revision != in.DraftRef.Revision ||
+				strings.TrimSpace(consumed.Body) == "" ||
 				consumed.Body != in.Call.Body ||
 				consumed.PinnedAgentID != pinnedID ||
 				consumed.PinnedFingerprint != pinnedFP {

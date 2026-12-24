@@ -585,7 +585,8 @@ func resolveAmong(authorized []AuthorizedAgent, targetHint, projectHint string, 
 // marks StaleDestination so confirm-time callers reject stale drafts.
 func (h *Handlers) VerifyPinnedTarget(ctx context.Context, caller principal.Identity, agentID, expectedFingerprint string) (*TargetResolution, error) {
 	agentID = strings.TrimSpace(agentID)
-	if agentID == "" {
+	expectedFingerprint = strings.TrimSpace(expectedFingerprint)
+	if agentID == "" || expectedFingerprint == "" {
 		return &TargetResolution{
 			Denied: true,
 			Reason: "no accessible agent matched request",
@@ -600,7 +601,7 @@ func (h *Handlers) VerifyPinnedTarget(ctx context.Context, caller principal.Iden
 			continue
 		}
 		fp := TargetFingerprint(entry)
-		if expectedFingerprint != "" && fp != expectedFingerprint {
+		if fp != expectedFingerprint {
 			return &TargetResolution{
 				Denied:           true,
 				StaleDestination: true,
@@ -613,6 +614,39 @@ func (h *Handlers) VerifyPinnedTarget(ctx context.Context, caller principal.Iden
 			Target:      &target,
 			MatchKind:   MatchKindExact,
 			Fingerprint: fp,
+		}, nil
+	}
+	return &TargetResolution{
+		Denied: true,
+		Reason: "no accessible agent matched request",
+	}, nil
+}
+
+// LookupAuthorizedAgent performs a strictly read-only live authorization check
+// by AgentID and returns the agent's current Target and Fingerprint. Callers
+// that perform pinned dispatch MUST use VerifyPinnedTarget with a non-empty
+// expectedFingerprint instead.
+func (h *Handlers) LookupAuthorizedAgent(ctx context.Context, caller principal.Identity, agentID string) (*TargetResolution, error) {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return &TargetResolution{
+			Denied: true,
+			Reason: "no accessible agent matched request",
+		}, nil
+	}
+	authorized, err := h.ListAuthorizedAgents(ctx, caller)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range authorized {
+		if entry.Agent == nil || entry.Agent.ID != agentID {
+			continue
+		}
+		target := entry
+		return &TargetResolution{
+			Target:      &target,
+			MatchKind:   MatchKindExact,
+			Fingerprint: TargetFingerprint(entry),
 		}, nil
 	}
 	return &TargetResolution{

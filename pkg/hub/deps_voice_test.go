@@ -490,6 +490,13 @@ func TestVoiceDeps_DispatchDelegate_RefusesMissingAuthorization(t *testing.T) {
 	}
 }
 
+func TestResolveHubVoiceConfig_EnforcePreSendGroundDefaultTrue(t *testing.T) {
+	cfg := resolveHubVoiceConfig(nil, nil)
+	if !cfg.EnforcePreSendGround {
+		t.Fatal("resolveHubVoiceConfig(nil, nil).EnforcePreSendGround = false, want true (G4/G5 production default)")
+	}
+}
+
 func TestVoiceDeps_OpenAICredentialIsolationAndMeta(t *testing.T) {
 	ctx := context.Background()
 	t.Setenv(gemini.DefaultCredentialEnvVar, "AIzaSyGeminiEnvOnly_12345")

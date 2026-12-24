@@ -224,6 +224,7 @@ func newTurnHarness(t *testing.T, o harnessOpts) *turnHarness {
 	}
 	h.deps.autoTurns = o.autoTurns
 	cfg := DefaultConfig()
+	cfg.EnforcePreSendGround = false // stub turn-queue harness has no input transcription
 	cfg.SessionFactory = func(_ string, sc voiceproto.SessionConfig) *voiceproto.Session {
 		h.mu.Lock()
 		defer h.mu.Unlock()

@@ -553,7 +553,7 @@ func NewSession(provider Provider, dispatcher Dispatcher, cfg SessionConfig) *Se
 		maxUtteranceBytes = DefaultMaxUtteranceBytes
 	}
 	now := clk()
-	draftAllowed := true
+	draftAllowed := cfg.EnforcePreSendGround
 	if cfg.DraftAllowed != nil {
 		draftAllowed = *cfg.DraftAllowed
 	}
@@ -1016,7 +1016,10 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	s.playRetryV1 = hello.HasCapability(CapabilityPlayRetryV1)
 	s.catchupRecapV1 = hello.HasCapability(CapabilityCatchupRecapV1)
 	s.replyStateV1 = hello.HasCapability(CapabilityReplyStateV1)
-	s.draftNegotiated = s.draftAllowed && hello.HasCapability(CapabilityDraft)
+	// Align negotiated draft capability with runtime EnforcePreSendGround:
+	// never promise draft/confirmation flows on a Hub that is not enforcing,
+	// while preserving O5 independent hello/ready negotiation for old peers.
+	s.draftNegotiated = s.enforcePreSendGround && s.draftAllowed && hello.HasCapability(CapabilityDraft)
 	s.recallNegotiated = s.recallAllowed && hello.HasCapability(CapabilityRecall)
 	s.recallFocusV1 = s.recall.enabled && hello.HasCapability(CapabilityRecallFocusV1)
 	s.directAnswers = hello.HasCapability(CapabilityDirectAnswers)

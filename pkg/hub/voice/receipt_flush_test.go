@@ -182,6 +182,7 @@ func startBlockedReceiptTurn(t *testing.T, conn *websocket.Conn, epoch uint64, p
 func dialBlockedReceiptSession(t *testing.T, cfg Config, prov *blockingReceiptProvider) (*websocket.Conn, voiceproto.SessionReadyMessage) {
 	t.Helper()
 	deps := newFakeDeps()
+	cfg.EnforcePreSendGround = false // stub blockingReceiptProvider exercises RespondToReceipt flush
 	cfg.SessionFactory = func(sessionID string, sessCfg voiceproto.SessionConfig) *voiceproto.Session {
 		sessCfg.SessionID = sessionID
 		return voiceproto.NewSession(prov, &stubReceiptDispatcher{}, sessCfg)
@@ -446,6 +447,7 @@ func TestVoiceWS_SpokenFallbackAckProducesNoSessionError(t *testing.T) {
 	prov := &fallbackCueProvider{newBlockingReceiptProvider()}
 	deps := newFakeDeps()
 	cfg := DefaultConfig()
+	cfg.EnforcePreSendGround = false // stub fallbackCueProvider exercises RespondToReceipt fallback ack
 	cfg.SessionFactory = func(sessionID string, sessCfg voiceproto.SessionConfig) *voiceproto.Session {
 		sessCfg.SessionID = sessionID
 		return voiceproto.NewSession(prov, &stubReceiptDispatcher{}, sessCfg)

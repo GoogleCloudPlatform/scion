@@ -154,6 +154,7 @@ func newContinuityTestHandler(
 	deferSpeechCommit bool,
 ) *Handler {
 	cfg := DefaultConfig()
+	cfg.EnforcePreSendGround = false // exercises direct speech-commit continuity path
 	cfg.ContinuityStore = contStore
 	cfg.HubInstanceID = hubInstanceID
 	cfg.ReconcileWindow = 30 * time.Second

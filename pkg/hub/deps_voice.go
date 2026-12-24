@@ -388,7 +388,11 @@ func (d voiceDeps) ResolveDelegateTarget(ctx context.Context, snap hubvoice.Auth
 		err      error
 	)
 	if req.PinnedAgentID != "" {
-		resolved, err = d.s.delegateArea().VerifyPinnedTarget(ctx, caller, req.PinnedAgentID, req.PinnedFingerprint)
+		if strings.TrimSpace(req.PinnedFingerprint) == "" {
+			resolved, err = d.s.delegateArea().LookupAuthorizedAgent(ctx, caller, req.PinnedAgentID)
+		} else {
+			resolved, err = d.s.delegateArea().VerifyPinnedTarget(ctx, caller, req.PinnedAgentID, req.PinnedFingerprint)
+		}
 	} else {
 		resolved, err = d.s.delegateArea().ResolveAuthorizedTargetWithOptions(ctx, caller, req.TargetHint, req.ProjectHint, hubdelegate.ResolveOptions{Voice: true})
 	}

@@ -329,12 +329,8 @@ type Config struct {
 	Clock              func() time.Time
 	SessionFactory     func(sessionID string, cfg voiceproto.SessionConfig) *voiceproto.Session
 	// EnforcePreSendGround enables pre-send grounding enforcement inside
-	// Session.guardedSend (ptone/scion#12555, O2 staging).
-	//
-	// In slice G3a, production Hub wiring keeps this OFF (false) so no
-	// intermediate main build silently disables every Voice send before G3b
-	// (draft store + draft.update/draft.action wire protocol) and G6 (web
-	// Draft / Not sent card + user-initiated blank composer) land.
+	// Session.guardedSend (ptone/scion#12555, design §6.4 G4/G5, O2).
+	// DefaultConfig() sets this to true.
 	EnforcePreSendGround bool
 	// DraftSink optionally receives grounded Draft verdicts when
 	// EnforcePreSendGround is true (G3b implements this seam).
@@ -401,6 +397,7 @@ func DefaultConfig() Config {
 		ContinuationTTL:             DefaultContinuationTTL,
 		PlaybackLeaseTTL:            DefaultPlaybackLeaseTTL,
 		PlaybackLeaseRenewInterval:  DefaultPlaybackLeaseRenewInterval,
+		EnforcePreSendGround:        true,
 	}
 }
 

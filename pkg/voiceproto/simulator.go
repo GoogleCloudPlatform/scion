@@ -299,12 +299,13 @@ func (d *SimDispatcher) ResolveTarget(_ context.Context, req ResolveTargetReques
 	defer d.mu.Unlock()
 
 	if pinnedID := strings.TrimSpace(req.PinnedAgentID); pinnedID != "" {
+		expectedFP := strings.TrimSpace(req.PinnedFingerprint)
 		for _, a := range d.agents {
 			if !a.Allowed || a.AgentID != pinnedID {
 				continue
 			}
 			fp := computeSimFingerprint(a)
-			if req.PinnedFingerprint != "" && fp != req.PinnedFingerprint {
+			if expectedFP != "" && fp != expectedFP {
 				return ResolveTargetResult{
 					Outcome: ResolveOutcomeStaleDestination,
 					Reason:  "pinned destination changed; confirmation required",

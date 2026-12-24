@@ -749,4 +749,28 @@ func TestVerifyPinnedTarget_ValidRevokedDeletedAndStale(t *testing.T) {
 	assert.True(t, revoked.Denied)
 	assert.False(t, revoked.StaleDestination)
 	assert.Equal(t, missing.Reason, revoked.Reason)
+
+	// Empty fingerprint must fail closed with the same generic reason (SEC-1).
+	allow = true
+	emptyFP, err := h.VerifyPinnedTarget(ctx, alice, ag.ID, "")
+	require.NoError(t, err)
+	assert.Nil(t, emptyFP.Target)
+	assert.True(t, emptyFP.Denied)
+	assert.False(t, emptyFP.StaleDestination)
+	assert.Equal(t, missing.Reason, emptyFP.Reason)
+
+	// Read-only LookupAuthorizedAgent returns the live Target and Fingerprint.
+	lookedUp, err := h.LookupAuthorizedAgent(ctx, alice, ag.ID)
+	require.NoError(t, err)
+	require.NotNil(t, lookedUp.Target)
+	assert.Equal(t, ag.ID, lookedUp.Target.Agent.ID)
+	assert.NotEmpty(t, lookedUp.Fingerprint)
+	assert.False(t, lookedUp.Denied)
+
+	allow = false
+	deniedLookup, err := h.LookupAuthorizedAgent(ctx, alice, ag.ID)
+	require.NoError(t, err)
+	assert.Nil(t, deniedLookup.Target)
+	assert.True(t, deniedLookup.Denied)
+	assert.Equal(t, missing.Reason, deniedLookup.Reason)
 }

@@ -345,6 +345,7 @@ func TestVoiceContinuity_StorageUnavailable_StageCommitOnlyOnExtContinuity(t *te
 	userID := uuid.NewString()
 	deps := newContinuityTestDeps()
 	cfg := DefaultConfig()
+	cfg.EnforcePreSendGround = false // exercises speech-commit storage_unavailable path
 	cfg.ProviderMode = ProviderModeSimulator
 	cfg.ContinuityStore = faultStore
 	cfg.HubInstanceID = "hub-fault"
@@ -398,6 +399,7 @@ func TestVoiceContinuity_TurnCommitted_AndNonDefinitiveDeniedAgesToUnconfirmed(t
 	clockMu := sync.Mutex{}
 	curTime := now
 	cfg := DefaultConfig()
+	cfg.EnforcePreSendGround = false // exercises speech-commit turn.committed path
 	cfg.ProviderMode = ProviderModeSimulator
 	cfg.ContinuityStore = st
 	cfg.HubInstanceID = "hub-tc"
