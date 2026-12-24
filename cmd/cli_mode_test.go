@@ -1201,4 +1201,11 @@ func TestConversationArchive_AgentAllowedAndBulkFlagsHumanOnly(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "--inactive-days")
 	assert.NoError(t, checkFlagsForMode(testArchive, ModeHuman))
+
+	// Invoking runConversationArchive directly in agent mode with --inactive-days
+	// set must fail locally with the mode usage error before touching the Hub.
+	t.Setenv("SCION_CLI_MODE", "agent")
+	runErr := runConversationArchive(testArchive, nil)
+	require.Error(t, runErr)
+	assert.Contains(t, runErr.Error(), "--inactive-days")
 }

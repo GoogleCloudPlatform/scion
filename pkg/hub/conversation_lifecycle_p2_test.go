@@ -967,8 +967,40 @@ func TestConversationLifecycle_AgentArchiveUnarchive_AuthzMatrix(t *testing.T) {
 	rec = doAsAgent(agent1Tok, http.MethodPost, "/api/v1/conversations/"+legacyConv.ID+"/archive", nil)
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 
-	// 9. #general topic -> 403 for agent1 (even if created_by_kind == agent and created_by == agent1.ID).
+	// 9. #general topic -> 403 for agent1 (both legacy unknown-creator #general
+	// and a #general topic explicitly attributed to the calling agent).
 	rec = doAsAgent(agent1Tok, http.MethodPost, "/api/v1/conversations/"+genConv.ID+"/archive", nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	genAgentProj := &store.Project{ID: api.NewUUID(), Name: "General Guard Project", Slug: "gen-guard-proj", OwnerID: alice.ID}
+	require.NoError(t, s.CreateProject(ctx, genAgentProj))
+	createTestUserWithProjectRole(t, s, alice.ID, alice.Email, genAgentProj.ID, store.ProjectRoleOwner)
+	genAgent := &store.Agent{ID: api.NewUUID(), Slug: "gen-guard-bot", Name: "Gen Guard Bot", ProjectID: genAgentProj.ID, OwnerID: alice.ID}
+	require.NoError(t, s.CreateAgent(ctx, genAgent))
+	genAgentTok, err := srv.GenerateAgentToken(genAgent.ID, genAgent.ProjectID, nil, AgentRoleBaseline, nil)
+	require.NoError(t, err)
+	// Seed a second active thread so last_thread cannot mask the #general 403.
+	seedLifecycleTopic(t, ctx, s, wcs, genAgentProj.ID, "other-active", alice.ID, false)
+	genAgentTopicID := api.NewUUID()
+	genAgentConvID := api.NewUUID()
+	genNow := time.Now().UTC().Truncate(time.Microsecond)
+	require.NoError(t, wcs.CreateTopic(ctx, WebChatTopic{
+		ID:             genAgentTopicID,
+		ProjectID:      genAgentProj.ID,
+		Name:           "general",
+		IsGeneral:      true,
+		ConversationID: genAgentConvID,
+		CreatedBy:      genAgent.ID,
+		CreatedByKind:  webchat.TopicCreatorAgent,
+		CreatedAt:      genNow,
+		LastActivityAt: genNow,
+	}))
+	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID: api.NewUUID(), ConversationID: genAgentConvID, PrincipalKind: "agent", PrincipalID: genAgent.ID, Role: "member", JoinedAt: genNow,
+	}))
+	rec = doAsAgent(genAgentTok, http.MethodPost, "/api/v1/conversations/"+genAgentConvID+"/archive", nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	rec = doAsAgent(genAgentTok, http.MethodPost, "/api/v1/conversations/"+genAgentConvID+"/unarchive", nil)
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 
 	// 10. Cross-project group thread -> 404 (no existence oracle).
