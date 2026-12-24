@@ -735,4 +735,8 @@ func TestReplyRenderer_DiagnosticsContentFreeRenderOutcome(t *testing.T) {
 	if strings.Contains(lines[1], "arbitrary_user_reply_text_must_not_log") {
 		t.Errorf("unsanitized RenderOutcome leaked into structured log: %s", lines[1])
 	}
+
+	if got := SanitizeRenderOutcome(string(replyrender.OutcomeFallbackExactTooLong)); got != string(replyrender.OutcomeFallbackExactTooLong) {
+		t.Errorf("SanitizeRenderOutcome(OutcomeFallbackExactTooLong) = %q, want %q", got, replyrender.OutcomeFallbackExactTooLong)
+	}
 }

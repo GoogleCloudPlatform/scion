@@ -600,3 +600,130 @@ func TestRenderer_IntentPhrasesAndSummaryOverride(t *testing.T) {
 		}
 	})
 }
+
+func TestRenderer_ApprovalConditionAndMissingReasonGuards(t *testing.T) {
+	const pollReply = "Two people couldn't vote. I'd like to leave the poll open until noon if we get approval. " +
+		"The voting link went out in the team channel this morning, the form is still collecting responses, " +
+		"and no other deadline updates have been posted yet."
+
+	t.Run("accepts_summary_preserving_approval_and_no_reason", func(t *testing.T) {
+		fake := &FakeGenerator{
+			Response: "Holly says two people couldn't vote, no reason was given, and she wants to leave the poll open until noon pending approval.",
+		}
+		r := NewRenderer(Config{Generator: fake})
+		res := r.Render(context.Background(), "u1", Request{
+			Sender:         "holly",
+			Project:        "scion",
+			ParentQuestion: "What's going on with the poll?",
+			ReplyBody:      pollReply,
+			Mode:           ModeLinkedSummary,
+		})
+		if res.Outcome != OutcomeSummarized || !res.IsSummary {
+			t.Fatalf("got outcome=%q isSummary=%v, want summarized/true", res.Outcome, res.IsSummary)
+		}
+		sys, _, _ := fake.LastRequest()
+		for _, want := range []string{
+			"pending approval condition",
+			"Never imply an unapproved request or extension was granted",
+			"state that no reason was given",
+		} {
+			if !strings.Contains(sys, want) {
+				t.Errorf("systemInstruction missing %q", want)
+			}
+		}
+	})
+
+	t.Run("rejects_dropped_approval_or_false_grant", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, out string
+		}{
+			{"dropped_approval", "Holly says two people couldn't vote and she is leaving the poll open until noon."},
+			{"false_grant_extended", "Holly says two people couldn't vote, so the poll was extended until noon pending approval."},
+			{"false_grant_approved", "Holly says two people couldn't vote and the noon extension was approved."},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				fake := &FakeGenerator{Response: tc.out}
+				r := NewRenderer(Config{Generator: fake})
+				res := r.Render(context.Background(), "u1", Request{
+					Sender:         "holly",
+					Project:        "scion",
+					ParentQuestion: "What's going on with the poll?",
+					ReplyBody:      pollReply,
+					Mode:           ModeLinkedSummary,
+				})
+				if res.Outcome != OutcomeFallbackUnsafeOutput || res.IsSummary {
+					t.Fatalf("case %s: got outcome=%q isSummary=%v, want fallback_unsafe_output/false", tc.name, res.Outcome, res.IsSummary)
+				}
+			})
+		}
+	})
+
+	t.Run("recap_may_omit_detail_but_not_mention_extension_without_approval", func(t *testing.T) {
+		// High-level recap omitting both the extension and approval condition is allowed.
+		fakeOK := &FakeGenerator{
+			Response: "Holly moved the demo to Friday, flagged a problem with the poll, and asked for the final slides.",
+		}
+		rOK := NewRenderer(Config{Generator: fakeOK})
+		resOK := rOK.Render(context.Background(), "u1", Request{
+			Sender:         "holly",
+			Project:        "scion",
+			ParentQuestion: "Catch me up on Holly's last three messages.",
+			ReplyBody:      pollReply,
+			Mode:           ModeLinkedSummary,
+		})
+		if resOK.Outcome != OutcomeSummarized || !resOK.IsSummary {
+			t.Fatalf("high-level recap outcome=%q isSummary=%v, want summarized/true", resOK.Outcome, resOK.IsSummary)
+		}
+
+		// Recap that mentions leaving the poll open until noon without approval is rejected.
+		fakeBad := &FakeGenerator{
+			Response: "Holly moved the demo to Friday, left the poll open until noon, and asked for the final slides.",
+		}
+		rBad := NewRenderer(Config{Generator: fakeBad})
+		resBad := rBad.Render(context.Background(), "u1", Request{
+			Sender:         "holly",
+			Project:        "scion",
+			ParentQuestion: "Catch me up on Holly's last three messages.",
+			ReplyBody:      pollReply,
+			Mode:           ModeLinkedSummary,
+		})
+		if resBad.Outcome != OutcomeFallbackUnsafeOutput || resBad.IsSummary {
+			t.Fatalf("recap mentioning extension without approval outcome=%q isSummary=%v, want fallback_unsafe_output/false", resBad.Outcome, resBad.IsSummary)
+		}
+	})
+}
+
+func TestRenderer_ExactTooLongTruthfulFallback(t *testing.T) {
+	fake := &FakeGenerator{Response: "Should never be called."}
+	r := NewRenderer(Config{Generator: fake, MaxExactSpeechRunes: 120})
+	longBody := strings.Repeat("Two people couldn't vote and Holly asked to leave the poll open until noon if we get approval. ", 3)
+
+	resVerbatim := r.Render(context.Background(), "u1", Request{
+		Sender:         "holly",
+		Project:        "scion",
+		SenderCollides: true,
+		ParentQuestion: "What exactly did she say?",
+		ReplyBody:      longBody,
+		Mode:           ModeLinkedSummary,
+	})
+	if resVerbatim.Outcome != OutcomeFallbackExactTooLong || resVerbatim.IsSummary {
+		t.Fatalf("verbatim too-long outcome=%q isSummary=%v, want fallback_exact_too_long/false", resVerbatim.Outcome, resVerbatim.IsSummary)
+	}
+	if !strings.Contains(resVerbatim.Spoken, "holly in scion") || !strings.Contains(resVerbatim.Spoken, "too long to read aloud verbatim") {
+		t.Errorf("unexpected colliding-sender disclosure: %q", resVerbatim.Spoken)
+	}
+
+	resFull := r.Render(context.Background(), "u1", Request{
+		Sender:         "holly",
+		Project:        "scion",
+		ParentQuestion: "What's going on with the poll?",
+		ReplyBody:      longBody,
+		Mode:           ModeFullRead,
+	})
+	if resFull.Outcome != OutcomeFallbackExactTooLong || resFull.IsSummary {
+		t.Fatalf("full-read too-long outcome=%q isSummary=%v, want fallback_exact_too_long/false", resFull.Outcome, resFull.IsSummary)
+	}
+	if fake.Calls() != 0 {
+		t.Fatalf("model calls = %d, want 0", fake.Calls())
+	}
+}

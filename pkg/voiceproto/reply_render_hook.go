@@ -17,6 +17,7 @@ package voiceproto
 import (
 	"context"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
@@ -66,8 +67,17 @@ func (s *Session) resolveReplySpeechLocked(
 
 	// Explicit full read MUST bypass the text-model summarizer completely.
 	if requestedRendition == RenditionFull {
-		s.emitReplyRenderDiagLocked(rec.MessageID, manualPlay, replyrender.OutcomeBypassedFullRead, false, replyrender.Usage{})
 		compactBody, _ := speech.CompactBody(rec.Summary)
+		if utf8.RuneCountInString(compactBody) > replyrender.DefaultMaxExactSpeechRunes {
+			s.emitReplyRenderDiagLocked(rec.MessageID, manualPlay, replyrender.OutcomeFallbackExactTooLong, false, replyrender.Usage{})
+			sender := speech.Label(rec.Sender, speech.GenericSender)
+			if s.senderCollidesLocked(rec) {
+				project := speech.Label(rec.Project, speech.GenericProject)
+				return sender + " in " + project + " sent a reply that is too long to read aloud verbatim. The full message is available in the written reply.", RenditionFull, nil
+			}
+			return sender + " sent a reply that is too long to read aloud verbatim. The full message is available in the written reply.", RenditionFull, nil
+		}
+		s.emitReplyRenderDiagLocked(rec.MessageID, manualPlay, replyrender.OutcomeBypassedFullRead, false, replyrender.Usage{})
 		return s.replyIntroLocked(rec) + compactBody, RenditionFull, nil
 	}
 
