@@ -50,9 +50,11 @@ type LifecycleManager struct {
 	AgentHome string
 
 	// EnforcePrivilegeDrop selects privilege-drop-enforced mode (set from
-	// InitRunOptions.RequirePrivilegeDrop — substrate-serve only). false
-	// (the zero value) runs every hook script via the calling process's
-	// own credentials, on every other runtime.
+	// InitRunOptions.RequirePrivilegeDrop — substrate-serve only). When false
+	// (the zero value), hook scripts run via the calling process's own
+	// credentials except for the bundled pre-start harness provisioner
+	// (20-harness-provision), which still drops to WorkloadUID/WorkloadGID
+	// when running as root with valid non-root workload IDs.
 	//
 	// true switches executeScript to the fstat-based root/drop decision
 	// (DecideExecAsRoot): a script runs as root only if it and every
@@ -64,9 +66,10 @@ type LifecycleManager struct {
 	EnforcePrivilegeDrop bool
 
 	// WorkloadUID and WorkloadGID are the uid/gid a dropped hook script
-	// runs as in enforced mode — the same target identity RunInit resolves
-	// for the harness child process itself (setupHostUser's targetUID/
-	// targetGID). Ignored when EnforcePrivilegeDrop is false.
+	// runs as — the same target identity RunInit resolves for the harness
+	// child process itself (setupHostUser's targetUID/targetGID). Used in
+	// enforced mode and for dropping 20-harness-provision in non-enforced
+	// mode when running as root.
 	WorkloadUID int
 	WorkloadGID int
 
@@ -74,8 +77,8 @@ type LifecycleManager struct {
 	// every current caller — the same literal harnessSupervisorConfig
 	// passes to supervisor.Config.Username), used to set HOME/USER/LOGNAME
 	// for a dropped hook exactly like the harness process gets them
-	// (supervisor.Supervisor.Run). Ignored when EnforcePrivilegeDrop is
-	// false.
+	// (supervisor.Supervisor.Run). Used in enforced mode and for dropping
+	// 20-harness-provision in non-enforced mode when running as root.
 	WorkloadUsername string
 
 	// WorkloadWorkingDir is the working directory a dropped hook script
@@ -345,10 +348,15 @@ func (m *LifecycleManager) skipRefusedEntry(hooksDir, scriptPath string, err err
 	return true
 }
 
+// hookGeteuid returns the calling process's effective UID. Overridden in tests
+// to exercise root-only non-enforced privilege-drop paths without root.
+var hookGeteuid = os.Geteuid
+
 // executeScript runs a hook script for eventName. When EnforcePrivilegeDrop
-// is false (the zero value), every runtime other than substrate-serve runs
-// every hook script via the calling process's own credentials, with no
-// ownership check at all (eventName is unused on this path). See
+// is false (the zero value), non-substrate runtimes run hook scripts via the
+// calling process's own credentials except for the bundled pre-start harness
+// provisioner (20-harness-provision), which drops to WorkloadUID/WorkloadGID
+// when running as root with valid non-root workload IDs. See
 // executeScriptEnforced for the privilege-drop-enforced path.
 func (m *LifecycleManager) executeScript(path, eventName string) error {
 	if m.EnforcePrivilegeDrop {
@@ -382,6 +390,7 @@ func (m *LifecycleManager) executeScript(path, eventName string) error {
 	cmd.Stdout = os.Stderr // Redirect hook output to stderr
 	cmd.Stderr = os.Stderr
 	cmd.Env = m.hookEnv()
+	m.applyNonEnforcedProvisionDrop(cmd, path, eventName, hookGeteuid())
 
 	if eventName == EventPreStart && cmdRunsAsRoot(cmd) {
 		m.preStartRanAsRoot = true

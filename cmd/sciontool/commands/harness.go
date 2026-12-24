@@ -470,6 +470,7 @@ func minimalEnv(home string, m *containerProvisionManifest) []string {
 		"SCION_HARNESS=" + m.HarnessConfig.Harness,
 		"SCION_USAGE_SOURCES_SUPPORTED=native,hooks,sqlite_native",
 		"PYTHONDONTWRITEBYTECODE=1",
+		"PYTHONNOUSERSITE=1",
 	}
 	for _, e := range os.Environ() {
 		if strings.HasPrefix(e, "SCION_") {
