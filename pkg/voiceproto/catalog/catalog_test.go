@@ -1,0 +1,278 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package catalog
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
+)
+
+func TestResolve_MinimalFreshSessionNeverPromisesUnavailableTasks(t *testing.T) {
+	snap := Resolve(SessionFacts{
+		Revision: 1,
+		Provider: "gemini",
+	})
+	if len(snap.AllowedReadKinds()) != 0 {
+		t.Fatalf("expected 0 allowed read kinds, got %v", snap.AllowedReadKinds())
+	}
+	if snap.SendMode != SendModeUnavailable {
+		t.Fatalf("SendMode = %q, want unavailable", snap.SendMode)
+	}
+	if snap.AllowsTask(TaskPreviousAnswer) {
+		t.Fatalf("fresh session must not allow TaskPreviousAnswer")
+	}
+	if snap.AllowsTask(TaskGeneralReasoning) {
+		t.Fatalf("fresh session must not allow TaskGeneralReasoning")
+	}
+	if len(snap.WebHelpItems()) != 0 {
+		t.Fatalf("expected 0 web help items, got %v", snap.WebHelpItems())
+	}
+	if snap.WebHelpStatus() != "limited" {
+		t.Fatalf("WebHelpStatus = %q, want limited", snap.WebHelpStatus())
+	}
+	help := RenderSpokenHelp(snap, false)
+	if strings.Contains(strings.ToLower(help), "repeat") || strings.Contains(strings.ToLower(help), "quick") {
+		t.Fatalf("minimal fresh help must not promise unbacked tasks: %q", help)
+	}
+	if !strings.Contains(help, "No Voice tasks are available") {
+		t.Fatalf("unexpected minimal help: %q", help)
+	}
+}
+
+func TestResolve_ConstantDraftWireCapVariedSendPolicy(t *testing.T) {
+	cases := []struct {
+		name           string
+		facts          SessionFacts
+		wantMode       SendMode
+		wantSubstr     string
+		forbidSubstrs  []string
+		wantInWebItems bool
+	}{
+		{
+			name: "immediate_send_never_promises_draft_review",
+			facts: SessionFacts{
+				AuthorizedAgentCount: 2,
+				EnforcePreSendGround: false,
+				ClientSupportsDraft:  true,
+			},
+			wantMode:       SendModeImmediate,
+			wantSubstr:     "send a message to an agent",
+			forbidSubstrs:  []string{"draft", "review", "blank message"},
+			wantInWebItems: true,
+		},
+		{
+			name: "draft_confirm_verified_speech",
+			facts: SessionFacts{
+				AuthorizedAgentCount:           2,
+				EnforcePreSendGround:           true,
+				ProviderHasVerifiedSpeechInput: true,
+				ClientSupportsDraft:            true,
+			},
+			wantMode:       SendModeDraftConfirm,
+			wantSubstr:     DraftConfirmSpokenPhrase,
+			forbidSubstrs:  []string{"blank message"},
+			wantInWebItems: true,
+		},
+		{
+			name: "blank_composer_verbatim_copy",
+			facts: SessionFacts{
+				AuthorizedAgentCount:           2,
+				EnforcePreSendGround:           true,
+				ProviderHasVerifiedSpeechInput: false,
+				ClientSupportsDraft:            true,
+			},
+			wantMode:       SendModeBlankComposer,
+			wantSubstr:     BlankComposerSpokenPhrase,
+			forbidSubstrs:  []string{"prepare a draft"},
+			wantInWebItems: true,
+		},
+		{
+			name: "blank_composer_omitted_when_client_lacks_draft",
+			facts: SessionFacts{
+				AuthorizedAgentCount:           2,
+				EnforcePreSendGround:           true,
+				ProviderHasVerifiedSpeechInput: false,
+				ClientSupportsDraft:            false,
+			},
+			wantMode:       SendModeUnavailable,
+			forbidSubstrs:  []string{"send a message", "prepare a draft", "blank message"},
+			wantInWebItems: false,
+		},
+		{
+			name: "zero_authorized_agents_omits_send",
+			facts: SessionFacts{
+				AuthorizedAgentCount: 0,
+				EnforcePreSendGround: false,
+				ClientSupportsDraft:  true,
+			},
+			wantMode:       SendModeUnavailable,
+			forbidSubstrs:  []string{"send a message", "prepare a draft", "blank message"},
+			wantInWebItems: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := Resolve(tc.facts)
+			if snap.SendMode != tc.wantMode {
+				t.Fatalf("SendMode = %q, want %q", snap.SendMode, tc.wantMode)
+			}
+			help := RenderSpokenHelp(snap, false)
+			if tc.wantSubstr != "" && !strings.Contains(help, tc.wantSubstr) {
+				t.Fatalf("spoken help %q missing %q", help, tc.wantSubstr)
+			}
+			for _, forbid := range tc.forbidSubstrs {
+				if strings.Contains(strings.ToLower(help), strings.ToLower(forbid)) {
+					t.Fatalf("spoken help %q must not contain %q", help, forbid)
+				}
+			}
+			hasWebContact := false
+			for _, it := range snap.WebHelpItems() {
+				if it.TaskID == string(TaskContactAgent) {
+					hasWebContact = true
+				}
+			}
+			if hasWebContact != tc.wantInWebItems {
+				t.Fatalf("web items has contact_agent=%v, want %v", hasWebContact, tc.wantInWebItems)
+			}
+		})
+	}
+}
+
+func TestResolve_MemorySplitIndependentDerivation(t *testing.T) {
+	// Missing propose_memory while existing memory context + list_memory work.
+	snap := Resolve(SessionFacts{
+		MemoryEnabled:                 true,
+		MemorySnapshotLoaded:          true,
+		ProviderSupportsMemoryContext: true,
+		ProviderSupportsListMemory:    true,
+		ProviderSupportsProposeMemory: false,
+		ClientSupportsMemory:          true,
+	})
+	if !snap.AllowsMemoryUse() {
+		t.Fatal("expected TaskMemoryUse available")
+	}
+	if !snap.AllowsMemoryList() {
+		t.Fatal("expected TaskMemoryList available")
+	}
+	if snap.AllowsMemoryPropose() {
+		t.Fatal("expected TaskMemoryPropose unavailable when provider lacks propose_memory")
+	}
+	for _, it := range snap.WebHelpItems() {
+		if it.TaskID == string(TaskMemoryPropose) {
+			t.Fatal("web items must omit memory_propose when unavailable")
+		}
+	}
+}
+
+func TestResolve_InboxGatedIndependentlyOfRecall(t *testing.T) {
+	snap := Resolve(SessionFacts{
+		RecallEnabled:          false,
+		InboxReadAvailable:     true,
+		ProviderSupportsRecall: true,
+		ClientSupportsRecall:   true,
+	})
+	if !slices.Equal(snap.AllowedReadKinds(), []recall.Kind{recall.KindInbox}) {
+		t.Fatalf("AllowedReadKinds = %v, want [inbox]", snap.AllowedReadKinds())
+	}
+	if !snap.InboxReadAvailable() {
+		t.Fatal("expected InboxReadAvailable true")
+	}
+}
+
+func TestMatchHelpIntent_PositiveNegativeAndQuotedGuard(t *testing.T) {
+	if ok, neg := MatchHelpIntent("What can you help me with?"); !ok || neg {
+		t.Fatalf("expected positive help, got ok=%v neg=%v", ok, neg)
+	}
+	if ok, neg := MatchHelpIntent("What can't you do?"); !ok || !neg {
+		t.Fatalf("expected negative help, got ok=%v neg=%v", ok, neg)
+	}
+	if ok, neg := MatchHelpIntent(`Holly said "what can you do?" earlier`); ok {
+		t.Fatalf("quoted help phrase must not trigger help (ok=%v neg=%v)", ok, neg)
+	}
+}
+
+func TestClassifySourceMismatch(t *testing.T) {
+	bothSnap := Resolve(SessionFacts{
+		RecallEnabled:           true,
+		InboxReadAvailable:      true,
+		VoiceQueueReadAvailable: true,
+		ProviderSupportsRecall:  true,
+		ClientSupportsRecall:    true,
+	})
+	noInboxSnap := Resolve(SessionFacts{
+		RecallEnabled:          true,
+		InboxReadAvailable:     false,
+		ProviderSupportsRecall: true,
+		ClientSupportsRecall:   true,
+	})
+
+	repliesReq := []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "holly"}}
+	inboxReq := []recall.FactRequest{{Kind: recall.KindInbox}}
+
+	// Forward: unambiguous Inbox ask + stray replies call (hint not in transcript) -> rewrite when Inbox available.
+	if act, _ := ClassifySourceMismatch("What needs my attention?", repliesReq, bothSnap); act != SourceMismatchRewriteInbox {
+		t.Fatalf("got %q, want rewrite_inbox", act)
+	}
+	if act, _ := ClassifySourceMismatch("What's in my inbox?", repliesReq, bothSnap); act != SourceMismatchRewriteInbox {
+		t.Fatalf("bare inbox ask with stray target_hint got %q, want rewrite_inbox", act)
+	}
+	// Forward: unambiguous Inbox ask + replies call -> unavailable_here when Inbox off.
+	if act, text := ClassifySourceMismatch("What's in my inbox?", repliesReq, noInboxSnap); act != SourceMismatchInboxUnavailable || text != CanonicalInboxUnavailableText {
+		t.Fatalf("got (%q, %q), want (%q, %q)", act, text, SourceMismatchInboxUnavailable, CanonicalInboxUnavailableText)
+	}
+	// Negative controls: named-agent replies queries mentioning "inbox" as a topic must NOT rewrite to inbox.
+	topicCases := []struct {
+		utterance string
+		reqs      []recall.FactRequest
+	}{
+		{
+			utterance: "Catch me up on Holly's last three messages about the inbox redesign",
+			reqs:      []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "holly", Limit: 3}},
+		},
+		{
+			utterance: "Did Holly reply about the scion inbox bug?",
+			reqs:      []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "holly"}},
+		},
+		{
+			utterance: "Tell me what the reporter said about my inbox",
+			reqs:      []recall.FactRequest{{Kind: recall.KindReplies, TargetHint: "reporter"}},
+		},
+	}
+	for _, tc := range topicCases {
+		if act, _ := ClassifySourceMismatch(tc.utterance, tc.reqs, bothSnap); act != SourceMismatchNone {
+			t.Fatalf("topic-mention utterance %q must not rewrite to inbox, got %q", tc.utterance, act)
+		}
+	}
+	// Reverse: model proposes inbox while trusted transcript names unplayed Voice replies.
+	if act, _ := ClassifySourceMismatch("Which voice replies haven't played?", inboxReq, bothSnap); act != SourceMismatchRejectInboxForReplies {
+		t.Fatalf("got %q, want reject_inbox_for_replies", act)
+	}
+	// Ambiguous: "What's waiting for me?" with both sources available -> clarify before reading either.
+	if act, text := ClassifySourceMismatch("What's waiting for me?", repliesReq, bothSnap); act != SourceMismatchClarifyAmbiguous || text != CanonicalInboxAmbiguousText {
+		t.Fatalf("got (%q, %q), want clarify_ambiguous", act, text)
+	}
+	// Quoted phrase guard: never route from a quoted phrase alone.
+	if act, _ := ClassifySourceMismatch(`Holly said "check my inbox"`, repliesReq, bothSnap); act != SourceMismatchNone {
+		t.Fatalf("quoted phrase must not trigger mismatch, got %q", act)
+	}
+	// Audio-only (empty transcript): no mismatch classification.
+	if act, _ := ClassifySourceMismatch("", repliesReq, bothSnap); act != SourceMismatchNone {
+		t.Fatalf("empty transcript must return none, got %q", act)
+	}
+}

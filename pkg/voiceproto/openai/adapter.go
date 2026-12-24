@@ -33,6 +33,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/util/ssrfclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/catalog"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
@@ -45,6 +46,7 @@ var (
 	_ voiceproto.Provider              = (*Adapter)(nil)
 	_ voiceproto.LocalSpeechDiscarder  = (*Adapter)(nil)
 	_ voiceproto.TranscriptSynthesizer = (*Adapter)(nil)
+	_ voiceproto.CatalogRefresher      = (*Adapter)(nil)
 	_ memory.MemoryRefreshProvider     = (*Adapter)(nil)
 	_ memory.MemoryLifecycleProvider   = (*Adapter)(nil)
 )
@@ -639,11 +641,18 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 
 	if len(callOrder) == 1 {
 		fc := callsByKey[callOrder[0]]
-		if fc.name == recall.ToolName && !a.cfg.RecallEnabled {
-			a.resetConnLocked()
-			return voiceproto.ProviderPlan{}, &voiceproto.ReadDisabledError{}
+		kinds := effectiveRecallKinds(a.cfg)
+		allowPropose := a.cfg.MemoryEnabled
+		allowList := a.cfg.MemoryEnabled
+		if a.cfg.Catalog != nil {
+			allowPropose = a.cfg.Catalog.AllowsMemoryPropose()
+			allowList = a.cfg.Catalog.AllowsMemoryList()
 		}
-		if fc.name == recall.ToolName && a.cfg.RecallEnabled {
+		if fc.name == recall.ToolName {
+			if len(kinds) == 0 {
+				a.resetConnLocked()
+				return voiceproto.ProviderPlan{}, &voiceproto.ReadDisabledError{}
+			}
 			rc, err := a.readCallFromPlan(fc.callID, fc.finalArgs, fc.hasFinal, fc.argsBuf.String(), req.RequestID)
 			if err != nil {
 				a.resetConnLocked()
@@ -656,7 +665,53 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 			a.cacheMu.Unlock()
 			return voiceproto.ProviderPlan{ReadCall: rc}, nil
 		}
-		if fc.name == proposeMemoryToolName && a.cfg.MemoryEnabled {
+		if fc.name == catalog.RequestHelpToolName && a.cfg.Catalog != nil {
+			callID := strings.TrimSpace(fc.callID)
+			if callID == "" {
+				a.resetConnLocked()
+				return voiceproto.ProviderPlan{}, fmt.Errorf("%w: request_help missing call_id", voiceproto.ErrInvalidProviderResponse)
+			}
+			rawArgs := fc.finalArgs
+			if !fc.hasFinal {
+				rawArgs = fc.argsBuf.String()
+			}
+			var parsedArgs struct {
+				Mode string `json:"mode"`
+			}
+			if err := json.Unmarshal([]byte(rawArgs), &parsedArgs); err != nil {
+				a.resetConnLocked()
+				return voiceproto.ProviderPlan{}, fmt.Errorf("%w: malformed request_help arguments json", voiceproto.ErrInvalidProviderResponse)
+			}
+			var negative bool
+			switch strings.ToLower(strings.TrimSpace(parsedArgs.Mode)) {
+			case "capabilities":
+				negative = false
+			case "limits":
+				negative = true
+			default:
+				a.resetConnLocked()
+				return voiceproto.ProviderPlan{}, fmt.Errorf("%w: invalid request_help mode %q", voiceproto.ErrInvalidProviderResponse, parsedArgs.Mode)
+			}
+			if !sawPremature && (textBuf.Len() > 0 || textDone != "") {
+				a.cacheMu.Lock()
+				a.metrics.SuppressedPreambles++
+				a.cacheMu.Unlock()
+			}
+			a.cacheMu.Lock()
+			a.metrics.ToolCallsReceived++
+			a.cacheMu.Unlock()
+			// Hub owns the prepared help answer (no function_call_output sent
+			// on this upstream WebSocket); reset cleanly for the next turn.
+			a.resetConnLocked()
+			return voiceproto.ProviderPlan{
+				RequestHelpCall: &voiceproto.RequestHelpCall{
+					ProviderToolCallID: callID,
+					RequestID:          req.RequestID,
+					Negative:           negative,
+				},
+			}, nil
+		}
+		if fc.name == proposeMemoryToolName && allowPropose {
 			callID := strings.TrimSpace(fc.callID)
 			if callID == "" {
 				a.resetConnLocked()
@@ -700,7 +755,7 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 				},
 			}, nil
 		}
-		if fc.name == listMemoryToolName && a.cfg.MemoryEnabled {
+		if fc.name == listMemoryToolName && allowList {
 			callID := strings.TrimSpace(fc.callID)
 			if callID == "" {
 				a.resetConnLocked()
@@ -811,6 +866,7 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 	if outcome, ok := voiceproto.ValidateDirectAnswer(replyText, voiceproto.DirectAnswerCheckContext{
 		Transcript: req.Transcript,
 		Directory:  a.cfg.Directory,
+		Catalog:    a.cfg.Catalog,
 	}); ok {
 		outCopy := outcome
 		if outCopy.Kind == voiceproto.DirectOutcomeClarification && len(outCopy.Candidates) < 2 {
@@ -2039,4 +2095,18 @@ func (a *Adapter) takeMissingAudio(refID string) (error, bool) {
 		a.missingAudioOrder = removeOrderKey(a.missingAudioOrder, refID)
 	}
 	return reason, ok
+}
+
+// RefreshCatalog updates the adapter's session catalog snapshot so the next
+// session.update / response.create projects the new filtered read_context
+// schema, memory tools, and capability instructions.
+func (a *Adapter) RefreshCatalog(snap catalog.Snapshot) {
+	a.turnMu.Lock()
+	defer a.turnMu.Unlock()
+	if a.cfg.Catalog != nil && snap.Revision <= a.cfg.Catalog.Revision {
+		return
+	}
+	s := snap
+	a.cfg.Catalog = &s
+	a.resetConnLocked()
 }

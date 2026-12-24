@@ -44,12 +44,12 @@ func (a *Adapter) readCallFromPlan(callID, finalArgs string, hasFinal bool, bufA
 	if err := json.Unmarshal([]byte(raw), &v); err != nil {
 		return nil, fmt.Errorf("%w: malformed read_context arguments json", voiceproto.ErrInvalidProviderResponse)
 	}
-	args, err := recall.ParseArgsForKinds(v, recall.EffectiveKinds(a.cfg.RecallEnabled, a.cfg.ReadKinds))
+	args, err := recall.ParseArgsForKinds(v, effectiveRecallKinds(a.cfg))
 	if errors.Is(err, recall.ErrKindDisabled) {
 		return nil, &voiceproto.ReadDisabledError{Kind: recall.InboxKindOf(v)}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", voiceproto.ErrInvalidProviderResponse, err)
+		return nil, fmt.Errorf("%w: %w", voiceproto.ErrInvalidProviderResponse, err)
 	}
 	return &recall.ReadCall{ProviderToolCallID: id, RequestID: requestID, Args: args}, nil
 }
@@ -67,7 +67,7 @@ func (a *Adapter) RespondToRead(ctx context.Context, providerToolCallID string, 
 	if callID == "" {
 		return voiceproto.SpokenResponse{}, fmt.Errorf("%w: provider_tool_call_id is required", voiceproto.ErrInvalidProviderResponse)
 	}
-	if !a.cfg.RecallEnabled {
+	if !a.cfg.RecallEnabled && (a.cfg.Catalog == nil || len(a.cfg.Catalog.AllowedReadKinds()) == 0) {
 		return voiceproto.SpokenResponse{}, errors.New("openai realtime: recall is not enabled")
 	}
 

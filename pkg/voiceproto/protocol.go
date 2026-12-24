@@ -92,6 +92,7 @@ const (
 
 	// Hub -> Client control messages.
 	TypeSessionReady      MessageType = "session.ready"
+	TypeSessionHelp       MessageType = "session.help"
 	TypeTurnCommitted     MessageType = "turn.committed"
 	TypeToolResult        MessageType = "tool.result"
 	TypeReplyCard         MessageType = "reply.card"
@@ -818,6 +819,11 @@ const CapabilityDirectAnswers = "direct_answers"
 // subprotocols.
 const CapabilityInboxReadV1 = "inbox_read_v1"
 
+// CapabilityHelpCatalogV1 is the session capability that enables the Hub-owned
+// session.ready.help payload, mid-session session.help refresh frames, and
+// refined 6-way outcome states.
+const CapabilityHelpCatalogV1 = "help_catalog_v1"
+
 // CapabilityMemory is the session capability that enables Voice Mode personal
 // memory envelopes (memory.status, memory.proposal, memory.invalidated, and
 // memory card actions) under SubprotocolV1Ext.
@@ -831,6 +837,9 @@ const (
 	DirectOutcomeAnswer        DirectOutcomeKind = "direct_answer"
 	DirectOutcomeClarification DirectOutcomeKind = "clarification"
 	DirectOutcomeLimitation    DirectOutcomeKind = "limitation"
+	DirectOutcomeUnsupported   DirectOutcomeKind = "unsupported"
+	DirectOutcomeUnavailable   DirectOutcomeKind = "unavailable_here"
+	DirectOutcomeUnverifiable  DirectOutcomeKind = "unverifiable"
 )
 
 // CapabilityReplyRendererV1 is the session capability that enables additive
@@ -996,6 +1005,73 @@ type SessionReadyMessage struct {
 	// DebugTranscriptV1 is true only when the client requested and the Hub
 	// granted the debug_transcript_v1 capability for this session epoch.
 	DebugTranscriptV1 bool `json:"debug_transcript_v1,omitempty"`
+	// Help carries the Hub-owned session capability disclosure for /voice
+	// "What can I ask?". Populated ONLY when help_catalog_v1 is negotiated.
+	Help *SessionHelpPayload `json:"help,omitempty"`
+}
+
+// SessionHelpItem is one sanitized, text-only task example in session.ready.help
+// and session.help frames.
+type SessionHelpItem struct {
+	TaskID     string `json:"task_id"`
+	Label      string `json:"label"`
+	ExampleAsk string `json:"example_ask"`
+}
+
+// SessionHelpPayload is the Hub-derived capability disclosure projected to
+// clients that negotiated help_catalog_v1.
+type SessionHelpPayload struct {
+	Revision uint64            `json:"revision"`
+	Status   string            `json:"status"` // "ready" | "limited"
+	Items    []SessionHelpItem `json:"items,omitempty"`
+	Boundary string            `json:"boundary,omitempty"`
+}
+
+// Validate checks bounds on SessionHelpPayload.
+func (p SessionHelpPayload) Validate() error {
+	if p.Status != "ready" && p.Status != "limited" {
+		return fmt.Errorf("invalid help status %q", p.Status)
+	}
+	if len(p.Items) > 8 {
+		return fmt.Errorf("help items exceeds max 8")
+	}
+	for i, it := range p.Items {
+		if it.TaskID == "" || len(it.TaskID) > MaxCapabilityLen {
+			return fmt.Errorf("help items[%d] invalid task_id", i)
+		}
+		if it.Label == "" || len(it.Label) > 160 {
+			return fmt.Errorf("help items[%d] invalid label", i)
+		}
+		if it.ExampleAsk == "" || len(it.ExampleAsk) > 200 {
+			return fmt.Errorf("help items[%d] invalid example_ask", i)
+		}
+	}
+	if len(p.Boundary) > 240 {
+		return errors.New("help boundary exceeds max length 240")
+	}
+	return nil
+}
+
+// SessionHelpMessage pushes a refreshed SessionHelpPayload to clients that
+// negotiated help_catalog_v1 whenever session capabilities change mid-session.
+type SessionHelpMessage struct {
+	V     int                `json:"v"`
+	Type  MessageType        `json:"type"`
+	Epoch uint64             `json:"epoch"`
+	Help  SessionHelpPayload `json:"help"`
+}
+
+func (m SessionHelpMessage) MessageType() MessageType { return TypeSessionHelp }
+func (m SessionHelpMessage) Version() int             { return m.V }
+
+func (m SessionHelpMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeSessionHelp); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	return m.Help.Validate()
 }
 
 // HasCapability reports whether the Hub granted the named capability.
@@ -1043,6 +1119,11 @@ func (m SessionReadyMessage) Validate() error {
 	for _, c := range m.Capabilities {
 		if c == "" || len(c) > MaxCapabilityLen {
 			return fmt.Errorf("capability must be 1-%d bytes", MaxCapabilityLen)
+		}
+	}
+	if m.Help != nil {
+		if err := m.Help.Validate(); err != nil {
+			return fmt.Errorf("help: %w", err)
 		}
 	}
 	return nil
@@ -1744,7 +1825,8 @@ func (m CaptionUpdateMessage) Validate() error {
 		return fmt.Errorf("invalid recap_status %q", m.RecapStatus)
 	}
 	switch m.OutcomeKind {
-	case DirectOutcomeNone, DirectOutcomeAnswer, DirectOutcomeClarification, DirectOutcomeLimitation:
+	case DirectOutcomeNone, DirectOutcomeAnswer, DirectOutcomeClarification, DirectOutcomeLimitation,
+		DirectOutcomeUnsupported, DirectOutcomeUnavailable, DirectOutcomeUnverifiable:
 	default:
 		return fmt.Errorf("invalid outcome_kind %q", m.OutcomeKind)
 	}

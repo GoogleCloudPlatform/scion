@@ -116,6 +116,7 @@ import type {
   ReplyStateChangedKind,
   ReplyStateChangedMessage,
   ServerVoiceMessage,
+  SessionHelpPayload,
   SessionReadyMessage,
   SilenceScope,
   ToolResultMessage,
@@ -427,6 +428,10 @@ export interface VoiceControllerState {
   /** True when the Hub granted the direct_answers capability for the active session. */
   readonly directAnswersNegotiated?: boolean;
   readonly replyStateV1Granted: boolean;
+  /** True when the Hub granted the help_catalog_v1 capability for the active session. */
+  readonly helpCatalogGranted?: boolean;
+  /** Hub-owned session capability disclosure for /voice "What can I ask?". */
+  readonly sessionHelp?: SessionHelpPayload | null;
   /** Message id the user deliberately focused with "Discuss this" (never set by restore). */
   readonly focusedMessageId: string | null;
   /** Set when the Hub could not resolve the requested focus. */
@@ -708,6 +713,7 @@ export class VoiceController {
 
   // Playback cursor tracking
   private lastReadySessionId: string | null = null;
+  private sessionHelp: SessionHelpPayload | null = null;
   private activePlaybackId: string | null = null;
   private activePlaybackGeneration = 0;
   private lastAckedSeq = -1;
@@ -805,6 +811,7 @@ export class VoiceController {
             this.resetPlaybackTracking();
           }
           this.lastReadySessionId = ready.session_id;
+          this.sessionHelp = ready.help ?? null;
           if (Number.isFinite(ready.idle_timeout_ms) && ready.idle_timeout_ms >= 1000) {
             this.idleTimeoutMs = ready.idle_timeout_ms;
           }
@@ -867,6 +874,7 @@ export class VoiceController {
               'recall_focus_v1',
               'reply_renderer_v1',
               'reply_state_v1',
+              'help_catalog_v1',
             ];
             if (this.autoTurnsEnabled()) {
               caps.push('auto_turns');
@@ -1032,6 +1040,8 @@ export class VoiceController {
       replyRendererNegotiated: this.wsClient.replyRendererNegotiated,
       directAnswersNegotiated: this.wsClient.directAnswersGranted,
       replyStateV1Granted: this.wsClient.replyStateV1Granted,
+      helpCatalogGranted: this.wsClient.helpCatalogGranted,
+      sessionHelp: this.sessionHelp,
       focusedMessageId: this.recallFocusNegotiated() ? this.focusedMessageId : null,
       focusNotice: this.recallFocusNegotiated() ? this.focusNotice : null,
       askUpdates: this.askUpdates,
@@ -1683,6 +1693,7 @@ export class VoiceController {
    */
   disconnect(): void {
     this.explicitDisconnectEpoch++;
+    this.sessionHelp = null;
     this.endLocalSessionActivity();
     this.micOffNoticePending = false;
     this.wsClient.close('client_exit', 'user_disconnect');
@@ -4562,6 +4573,14 @@ export class VoiceController {
 
   private handleControlMessage(msg: ServerVoiceMessage): void {
     switch (msg.type) {
+      case 'session.help': {
+        if (this.sessionHelp === null || msg.help.revision > this.sessionHelp.revision) {
+          this.sessionHelp = msg.help;
+          this.notify();
+        }
+        break;
+      }
+
       case 'turn.committed': {
         this.handleTurnCommitted(msg);
         this.notify();
@@ -5737,6 +5756,7 @@ export class VoiceController {
 
   private handleTransportClose(info: VoiceCloseInfo): void {
     const sessionEvicted = info.errorCode === 'voice_config_changed' || info.code === 1001;
+    this.sessionHelp = null;
     this.endLocalSessionActivity(sessionEvicted);
     if (info.ordinaryIdle) {
       // Neutral mic-off with reconnect guidance. An error already on screen

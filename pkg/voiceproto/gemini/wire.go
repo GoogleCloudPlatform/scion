@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/catalog"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
@@ -277,7 +278,13 @@ func buildSetupEnvelope(cfg Config) setupEnvelope {
 			},
 		},
 	}
-	if cfg.MemoryEnabled {
+	allowPropose := cfg.MemoryEnabled
+	allowList := cfg.MemoryEnabled
+	if cfg.Catalog != nil {
+		allowPropose = cfg.Catalog.AllowsMemoryPropose()
+		allowList = cfg.Catalog.AllowsMemoryList()
+	}
+	if allowPropose {
 		decls = append(decls, wireFunctionDeclaration{
 			Name:        proposeMemoryToolName,
 			Description: "Propose a short user-confirmed personal memory (alias, preference, or fact) for client preview. Never writes directly; mutually exclusive with send_agent_message.",
@@ -307,13 +314,23 @@ func buildSetupEnvelope(cfg Config) setupEnvelope {
 				},
 				"required": []string{"kind", "key", "value", "display_text"},
 			},
-		}, wireFunctionDeclaration{
+		})
+	}
+	if allowList {
+		decls = append(decls, wireFunctionDeclaration{
 			Name:        listMemoryToolName,
 			Description: "Read-only lookup of all currently authorized personal memories saved by the user (for 'What do you remember about me?'). Mutually exclusive with send_agent_message, read_context, and propose_memory.",
 			Parameters: map[string]any{
 				"type":       "OBJECT",
 				"properties": map[string]any{},
 			},
+		})
+	}
+	if cfg.Catalog != nil {
+		decls = append(decls, wireFunctionDeclaration{
+			Name:        catalog.RequestHelpToolName,
+			Description: catalog.RequestHelpToolDescription,
+			Parameters:  geminiSchema(catalog.RequestHelpToolSchema()),
 		})
 	}
 
@@ -447,9 +464,12 @@ func buildSystemInstruction(cfg Config) string {
 	if p := strings.TrimSpace(cfg.DefaultProject); p != "" {
 		fmt.Fprintf(&b, "ActiveProjectContext: %s\n", p)
 	}
-	if kinds := recall.EffectiveKinds(cfg.RecallEnabled, cfg.ReadKinds); len(kinds) > 0 {
+	if kinds := effectiveRecallKinds(cfg); len(kinds) > 0 {
 		b.WriteString(recall.InstructionForKinds(kinds))
 		b.WriteByte('\n')
+	}
+	if cfg.Catalog != nil {
+		b.WriteString(catalog.ProviderInstruction(*cfg.Catalog))
 	}
 	if memBlock := memory.BuildSystemInstructionBlock(cfg.Memory, cfg.MemoryEnabled); memBlock != "" {
 		b.WriteString(memBlock)

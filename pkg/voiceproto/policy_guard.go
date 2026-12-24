@@ -21,6 +21,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/catalog"
 )
 
 const (
@@ -43,6 +45,13 @@ const (
 	// caption emitted when the user asks about an earlier answer and none is
 	// available in the current session.
 	EarlierAnswerUnavailableText = "I can’t see an earlier answer in this conversation."
+
+	// DirectUnsupportedText is the canonical caption for unsupported requests.
+	DirectUnsupportedText = "I can’t help with that yet."
+
+	// DirectUnverifiableText is the canonical caption when a model response
+	// cannot be verified against authorized evidence.
+	DirectUnverifiableText = "I couldn’t verify that."
 )
 
 var (
@@ -258,8 +267,20 @@ type DirectAnswerCheckContext struct {
 	// (e.g. read_context) produced verified facts for this turn.
 	HasVerifiedReadResult bool
 	// ProjectCountReadAvailable is true when an authorized complete
-	// project-count read tool is active for this session.
+	// project-count read tool is active for this session. When Catalog is
+	// non-nil, Catalog.ProjectCountReadAvailable() takes precedence.
 	ProjectCountReadAvailable bool
+	// Catalog is the immutable session capability Snapshot derived by the Hub.
+	// When non-nil, capability and project-count validation derives strictly
+	// from Catalog.
+	Catalog *catalog.Snapshot
+}
+
+func (c DirectAnswerCheckContext) effectiveProjectCountReadAvailable() bool {
+	if c.Catalog != nil {
+		return c.Catalog.ProjectCountReadAvailable()
+	}
+	return c.ProjectCountReadAvailable
 }
 
 // ValidateDirectAnswer validates a no-tool provider reply using a strict
@@ -271,9 +292,10 @@ func ValidateDirectAnswer(text string, ctx DirectAnswerCheckContext) (DirectOutc
 	trimmed := strings.TrimSpace(text)
 	norm := normalizeQuestionBody(trimmed)
 	projectCountAsked := isProjectCountQuery(ctx.Transcript)
+	projectCountAvail := ctx.effectiveProjectCountReadAvailable()
 
 	failClosed := func() (DirectOutcome, bool) {
-		if !ctx.ProjectCountReadAvailable && !ctx.HasVerifiedReadResult &&
+		if !projectCountAvail && !ctx.HasVerifiedReadResult &&
 			(projectCountAsked || projectCountClaimRe.MatchString(norm) || isExactProjectCountLimitation(norm)) {
 			return DirectOutcome{Kind: DirectOutcomeLimitation, Text: ProjectCountUnavailableText}, false
 		}
@@ -298,14 +320,37 @@ func ValidateDirectAnswer(text string, ctx DirectAnswerCheckContext) (DirectOutc
 
 	// Canonical truthful limitations: exact-match only (zero leading or
 	// trailing text allowed), always returning the canonical Hub string.
-	if !ctx.ProjectCountReadAvailable && !ctx.HasVerifiedReadResult && isExactProjectCountLimitation(norm) {
+	if !projectCountAvail && !ctx.HasVerifiedReadResult && isExactProjectCountLimitation(norm) {
 		return DirectOutcome{Kind: DirectOutcomeLimitation, Text: ProjectCountUnavailableText}, true
 	}
 
 	// Project-count fail-closed rule when no authorized project-count reader is active.
-	if !ctx.ProjectCountReadAvailable && !ctx.HasVerifiedReadResult {
+	if !projectCountAvail && !ctx.HasVerifiedReadResult {
 		if projectCountAsked || projectCountClaimRe.MatchString(norm) {
 			return DirectOutcome{Kind: DirectOutcomeLimitation, Text: ProjectCountUnavailableText}, false
+		}
+	}
+
+	// When a session catalog is supplied, model-written capability prose that
+	// claims a disabled read (e.g. "read recent replies" when replies is off)
+	// is always rejected so Hub-owned prepared help remains authoritative.
+	if ctx.Catalog != nil {
+		if matched, neg := catalog.MatchHelpIntent(ctx.Transcript); matched {
+			prepared := catalog.RenderSpokenHelp(*ctx.Catalog, neg)
+			if trimmed == prepared {
+				return DirectOutcome{Kind: DirectOutcomeAnswer, Text: prepared}, true
+			}
+			// Reject model-written capability prose that claims disabled reads.
+			if !ctx.Catalog.AllowsTask(catalog.TaskAgentReply) &&
+				(strings.Contains(norm, "recent replies") || strings.Contains(norm, "read replies") || strings.Contains(norm, "check replies")) {
+				return DirectOutcome{Kind: DirectOutcomeAnswer, Text: prepared}, false
+			}
+			if !ctx.Catalog.InboxReadAvailable() && strings.Contains(norm, "inbox") {
+				return DirectOutcome{Kind: DirectOutcomeAnswer, Text: prepared}, false
+			}
+			if !ctx.Catalog.AllowsMemoryPropose() && (strings.Contains(norm, "save a memory") || strings.Contains(norm, "remember that")) {
+				return DirectOutcome{Kind: DirectOutcomeAnswer, Text: prepared}, false
+			}
 		}
 	}
 

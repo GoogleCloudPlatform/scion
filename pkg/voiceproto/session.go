@@ -23,6 +23,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/catalog"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/ground"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
@@ -47,6 +48,11 @@ const (
 	TimelineStaleRejected      TimelineEventKind = "stale_rejected"
 	TimelineReconciled         TimelineEventKind = "reconciled"
 	TimelineSessionClosed      TimelineEventKind = "session_closed"
+	TimelineReadDisabled       TimelineEventKind = "read_disabled"
+	TimelineModelRejected      TimelineEventKind = "model_response_rejected"
+	TimelineSourceMismatch     TimelineEventKind = "source_mismatch"
+	TimelineReadFailed         TimelineEventKind = "read_failed"
+	TimelineHelpAnswered       TimelineEventKind = "help_answered"
 )
 
 // TimelineEvent is a single structured log entry in a session's timeline.
@@ -243,6 +249,10 @@ type SessionConfig struct {
 	// Directory optionally supplies the session's authorized agent directory
 	// for ground.Decide cross-project and prefix-collision checks.
 	Directory []DirectoryAgent
+	// CatalogFacts optionally seeds the Hub-owned session capability inventory.
+	// When non-nil, prepared help, filtered read_context enforcement, and
+	// /voice disclosure derive strictly from catalog.Resolve(*CatalogFacts).
+	CatalogFacts *catalog.SessionFacts
 }
 
 type captionCorrelation struct {
@@ -506,6 +516,13 @@ type Session struct {
 	userHesitating       bool
 	foregroundClearAt    time.Time
 	pendingProactiveAcks []ProactiveAckEvent
+
+	// Hub-owned session capability inventory and content-free diagnostics.
+	hasCatalog    bool
+	catalogFacts  catalog.SessionFacts
+	catalog       catalog.Snapshot
+	helpCatalogV1 bool
+	catalogDiag   CatalogDiagnostics
 }
 
 // NewSession constructs a Hub voice session wired to a Provider and Dispatcher.
@@ -550,7 +567,7 @@ func NewSession(provider Provider, dispatcher Dispatcher, cfg SessionConfig) *Se
 			dir = dp.Directory()
 		}
 	}
-	return &Session{
+	sess := &Session{
 		sessionID:            sid,
 		userID:               cfg.UserID,
 		conversationID:       cfg.ConversationID,
@@ -583,6 +600,16 @@ func NewSession(provider Provider, dispatcher Dispatcher, cfg SessionConfig) *Se
 		userPresent:          true,
 		replies:              make(map[string]*ReplyRecord),
 	}
+	if cfg.CatalogFacts != nil {
+		facts := *cfg.CatalogFacts
+		if facts.Revision == 0 {
+			facts.Revision = 1
+		}
+		sess.hasCatalog = true
+		sess.catalogFacts = facts
+		sess.catalog = catalog.Resolve(facts)
+	}
+	return sess
 }
 
 // SetFeedCorrelation toggles emission of additive v1 feed-correlation fields
@@ -993,6 +1020,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	s.recallNegotiated = s.recallAllowed && hello.HasCapability(CapabilityRecall)
 	s.recallFocusV1 = s.recall.enabled && hello.HasCapability(CapabilityRecallFocusV1)
 	s.directAnswers = hello.HasCapability(CapabilityDirectAnswers)
+	s.helpCatalogV1 = hello.HasCapability(CapabilityHelpCatalogV1)
 	s.replyRendererV1 = s.replyRendererAllowed && hello.HasCapability(CapabilityReplyRendererV1)
 	s.continuity = s.extSubprotocol && hello.HasCapability(CapabilityContinuity)
 	s.memoryNegotiated = s.extSubprotocol && s.memoryAllowed && hello.HasCapability(CapabilityMemory)
@@ -1110,11 +1138,20 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 	if s.directAnswers {
 		grantedCaps = append(grantedCaps, CapabilityDirectAnswers)
 	}
+	if s.helpCatalogV1 {
+		grantedCaps = append(grantedCaps, CapabilityHelpCatalogV1)
+	}
 	if s.recallFocusV1 {
 		grantedCaps = append(grantedCaps, CapabilityRecallFocusV1)
 	}
 	if s.replyStateV1 {
 		grantedCaps = append(grantedCaps, CapabilityReplyStateV1)
+	}
+	catalogSnap := s.resolveCatalogLocked()
+	var helpPayload *SessionHelpPayload
+	if s.helpCatalogV1 {
+		p := sessionHelpPayloadFromSnapshot(catalogSnap)
+		helpPayload = &p
 	}
 	pendingCount := s.pendingCountLocked()
 	ready := SessionReadyMessage{
@@ -1137,6 +1174,7 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		Capabilities:       grantedCaps,
 		ReplyRendererV1:    s.replyRendererV1,
 		DebugTranscriptV1:  s.debugTranscriptNegotiated,
+		Help:               helpPayload,
 	}
 	if s.extSubprotocol {
 		var granted []string
@@ -1163,6 +1201,9 @@ func (s *Session) HandleHello(ctx context.Context, hello SessionHelloMessage) (S
 		}
 		if s.directAnswers {
 			granted = append(granted, CapabilityDirectAnswers)
+		}
+		if s.helpCatalogV1 {
+			granted = append(granted, CapabilityHelpCatalogV1)
 		}
 		if s.replyRendererV1 {
 			granted = append(granted, CapabilityReplyRendererV1)
@@ -1526,6 +1567,17 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 	turnMemoryVersion := s.memoryVersion
 	s.inFlightTurnMemoryVersion = turnMemoryVersion
 	turnMemorySnap := s.memorySnapshot.Clone()
+
+	// Bounded fast path: when a trusted user transcript asks for capabilities
+	// or limits ("What can you help me with?" / "What can't you do?"), answer
+	// directly from the Hub's session catalog with zero model planning round
+	// trips, zero reads, zero sends, and zero drafts.
+	if s.hasCatalog && in.Transcript != "" {
+		if matched, negative := catalog.MatchHelpIntent(in.Transcript); matched {
+			clear(pcm)
+			return s.handleHelpIntentLocked(turnCtx, provider, in, turnEpoch, turnID, negative)
+		}
+	}
 	s.mu.Unlock()
 
 	// Committed turn: run provider planning with s.mu released.
@@ -1626,7 +1678,24 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		return &ProviderStageError{Stage: ErrorStagePlanning, Err: err}
 	}
 
+	if plan.RequestHelpCall != nil {
+		return s.handleHelpIntentLocked(turnCtx, provider, in, turnEpoch, turnID, plan.RequestHelpCall.Negative)
+	}
+
 	if plan.ProposeMemoryCall != nil {
+		if s.hasCatalog && !s.effectiveCatalogLocked().AllowsMemoryPropose() {
+			s.catalogDiag.RejectedModelResponses++
+			s.recordTimelineLocked(TimelineModelRejected, s.generation, "", "", "propose_memory_unavailable")
+			return s.emitLocalDirectOutcomeLocked(
+				turnCtx,
+				provider,
+				in,
+				turnEpoch,
+				turnID,
+				DirectOutcome{Kind: DirectOutcomeUnavailable, Text: "I can’t save memories from here."},
+				true,
+			)
+		}
 		return s.handleProposeMemoryTurnLocked(turnCtx, turnEpoch, turnID, turnMemoryVersion, in.UtteranceID, *plan.ProposeMemoryCall)
 	}
 
@@ -1822,7 +1891,17 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		// limitations are meta-turns and must not re-enter visibleAnswers.
 		direct, citedRec, skipRecord, ok = priorOut, rec, true, true
 	} else {
-		direct, ok = resolveDirectOutcome(plan, in.Transcript, s.directory)
+		var catPtr *catalog.Snapshot
+		if s.hasCatalog {
+			snap := s.effectiveCatalogLocked()
+			catPtr = &snap
+		}
+		var rejected bool
+		direct, ok, rejected = resolveDirectOutcomeWithCatalog(plan, in.Transcript, s.directory, catPtr)
+		if rejected {
+			s.catalogDiag.RejectedModelResponses++
+			s.recordTimelineLocked(TimelineModelRejected, s.generation, "", "", in.UtteranceID)
+		}
 	}
 	if ok {
 		s.mu.Unlock()
@@ -3784,6 +3863,11 @@ func (s *Session) finishReceiptFallbackLocked(ctx context.Context, reqID, uttera
 // ValidateDirectAnswer (which Hub-renders canonical clarifications or degrades
 // rejected text to the deterministic truthful limitation with zero dispatches).
 func resolveDirectOutcome(plan ProviderPlan, transcript string, directory []DirectoryAgent) (DirectOutcome, bool) {
+	out, ok, _ := resolveDirectOutcomeWithCatalog(plan, transcript, directory, nil)
+	return out, ok
+}
+
+func resolveDirectOutcomeWithCatalog(plan ProviderPlan, transcript string, directory []DirectoryAgent, cat *catalog.Snapshot) (DirectOutcome, bool, bool) {
 	if plan.Direct != nil {
 		out := *plan.Direct
 		text := strings.TrimSpace(out.Text)
@@ -3792,30 +3876,32 @@ func resolveDirectOutcome(plan ProviderPlan, transcript string, directory []Dire
 				out.Candidates = authCands
 				out.Text = CanonicalClarificationText(authCands)
 				out.CitedAnswerID = ""
-				return out, true
+				return out, true, false
 			}
 			if isProjectCountQuery(transcript) {
-				return DirectOutcome{Kind: DirectOutcomeLimitation, Text: ProjectCountUnavailableText}, true
+				return DirectOutcome{Kind: DirectOutcomeLimitation, Text: ProjectCountUnavailableText}, true, true
 			}
-			return DirectOutcome{Kind: DirectOutcomeLimitation, Text: DirectLimitationText}, true
+			return DirectOutcome{Kind: DirectOutcomeLimitation, Text: DirectLimitationText}, true, true
 		}
 		validated, ok := ValidateDirectAnswer(text, DirectAnswerCheckContext{
 			Transcript: transcript,
 			Directory:  directory,
+			Catalog:    cat,
 		})
 		if ok && validated.Kind == DirectOutcomeAnswer {
 			validated.CitedAnswerID = out.CitedAnswerID
 		}
-		return validated, true
+		return validated, true, !ok
 	}
 	if text := strings.TrimSpace(plan.DirectReply); text != "" {
-		validated, _ := ValidateDirectAnswer(text, DirectAnswerCheckContext{
+		validated, ok := ValidateDirectAnswer(text, DirectAnswerCheckContext{
 			Transcript: transcript,
 			Directory:  directory,
+			Catalog:    cat,
 		})
-		return validated, true
+		return validated, true, !ok
 	}
-	return DirectOutcome{}, false
+	return DirectOutcome{}, false, false
 }
 
 func (s *Session) emitNoDispatchLimitationLocked(utteranceID, transcript string) {

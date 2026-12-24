@@ -125,6 +125,7 @@ func TestClassifyProviderErrorCause(t *testing.T) {
 		{name: "invalid_provider_response", err: fmt.Errorf("raw payload: %w", voiceproto.ErrInvalidProviderResponse), want: ProviderCauseInvalidResponse},
 		{name: "unexpected_tool_call", err: fmt.Errorf("raw payload: %w", gemini.ErrUnexpectedToolCall), want: ProviderCauseUnexpectedToolCall},
 		{name: "empty_receipt", err: fmt.Errorf("%w: %w: raw", voiceproto.ErrInvalidProviderResponse, voiceproto.ErrEmptyReceiptResponse), want: ProviderCauseEmptyReceipt},
+		{name: "read_disabled", err: fmt.Errorf("%w: %w", voiceproto.ErrInvalidProviderResponse, voiceproto.ErrReadDisabled), want: ProviderCauseReadDisabled},
 		{name: "audio_missing", err: fmt.Errorf("raw: %w", gemini.ErrReceiptAudioMissing), want: ProviderCauseAudioMissing},
 		{name: "invariant_suppressed", err: fmt.Errorf("raw: %w: canonical synthesizer: x", gemini.ErrReceiptInvariantSuppressed), want: ProviderCauseInvariantSuppressed},
 		{name: "json_syntax_error", err: &json.SyntaxError{Offset: 12}, want: ProviderCauseInvalidResponse},

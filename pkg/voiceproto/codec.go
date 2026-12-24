@@ -55,6 +55,9 @@ func UnmarshalMessage(data []byte) (Message, error) {
 	case TypeSessionReady:
 		var m SessionReadyMessage
 		return decodeAndValidate(data, &m)
+	case TypeSessionHelp:
+		var m SessionHelpMessage
+		return decodeAndValidate(data, &m)
 	case TypeInputStart:
 		var m InputStartMessage
 		return decodeAndValidate(data, &m)

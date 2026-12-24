@@ -33,6 +33,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/util/ssrfclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/catalog"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
@@ -43,6 +44,7 @@ import (
 var (
 	_ voiceproto.Provider             = (*Adapter)(nil)
 	_ voiceproto.LocalSpeechDiscarder = (*Adapter)(nil)
+	_ voiceproto.CatalogRefresher     = (*Adapter)(nil)
 	_ memory.MemoryRefreshProvider    = (*Adapter)(nil)
 	_ memory.MemoryLifecycleProvider  = (*Adapter)(nil)
 )
@@ -291,7 +293,13 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 				a.stateMu.Unlock()
 				return voiceproto.ProviderPlan{ReadCall: rc}, nil
 			}
-			fc, err := extractPlanToolCall(env.ToolCall.FunctionCalls, a.cfg.MemoryEnabled)
+			allowPropose := a.cfg.MemoryEnabled
+			allowList := a.cfg.MemoryEnabled
+			if a.cfg.Catalog != nil {
+				allowPropose = a.cfg.Catalog.AllowsMemoryPropose()
+				allowList = a.cfg.Catalog.AllowsMemoryList()
+			}
+			fc, err := extractPlanToolCallWithCaps(env.ToolCall.FunctionCalls, allowPropose, allowList, a.cfg.Catalog != nil)
 			if err != nil {
 				a.resetConnLocked()
 				return voiceproto.ProviderPlan{}, err
@@ -308,6 +316,30 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 				a.stats.SuppressedPreambles++
 			}
 			a.stateMu.Unlock()
+
+			if fc.Name == catalog.RequestHelpToolName {
+				mode := strings.ToLower(stringArg(fc.Args, "mode"))
+				var negative bool
+				switch mode {
+				case "capabilities":
+					negative = false
+				case "limits":
+					negative = true
+				default:
+					a.resetConnLocked()
+					return voiceproto.ProviderPlan{}, fmt.Errorf("%w: invalid request_help mode %q", voiceproto.ErrInvalidProviderResponse, mode)
+				}
+				// Hub owns the prepared help answer (no toolResponse sent on
+				// this upstream WebSocket); reset cleanly for the next turn.
+				a.resetConnLocked()
+				return voiceproto.ProviderPlan{
+					RequestHelpCall: &voiceproto.RequestHelpCall{
+						ProviderToolCallID: fc.ID,
+						RequestID:          req.RequestID,
+						Negative:           negative,
+					},
+				}, nil
+			}
 
 			if fc.Name == proposeMemoryToolName {
 				// Confirmation is asynchronous via the browser card (no immediate
@@ -384,6 +416,7 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 			outcome, ok := ValidateDirectAnswer(replyText, voiceproto.DirectAnswerCheckContext{
 				Transcript: req.Transcript,
 				Directory:  a.cfg.Directory,
+				Catalog:    a.cfg.Catalog,
 			})
 			if ok {
 				if req.UtteranceID != "" {
@@ -1425,11 +1458,29 @@ func appendServerContent(sc *serverContentPayload, audioBuf *bytes.Buffer, trans
 	return nil
 }
 
+// RefreshCatalog updates the adapter's session catalog snapshot so the next
+// setup envelope projects the new filtered read_context schema, memory tools,
+// and capability instructions.
+func (a *Adapter) RefreshCatalog(snap catalog.Snapshot) {
+	a.turnMu.Lock()
+	defer a.turnMu.Unlock()
+	if a.cfg.Catalog != nil && snap.Revision <= a.cfg.Catalog.Revision {
+		return
+	}
+	s := snap
+	a.cfg.Catalog = &s
+	a.resetConnLocked()
+}
+
 func extractPlanToolCall(calls []wireFunctionCall, memoryEnabled bool) (wireFunctionCall, error) {
+	return extractPlanToolCallWithCaps(calls, memoryEnabled, memoryEnabled, false)
+}
+
+func extractPlanToolCallWithCaps(calls []wireFunctionCall, allowPropose, allowList, allowHelp bool) (wireFunctionCall, error) {
 	if len(calls) == 0 {
 		return wireFunctionCall{}, errors.New("gemini live: empty function calls")
 	}
-	var sendCall, proposeCall, listCall *wireFunctionCall
+	var sendCall, proposeCall, listCall, helpCall *wireFunctionCall
 	for i := range calls {
 		fc := &calls[i]
 		switch fc.Name {
@@ -1441,8 +1492,8 @@ func extractPlanToolCall(calls []wireFunctionCall, memoryEnabled bool) (wireFunc
 				sendCall = fc
 			}
 		case proposeMemoryToolName:
-			if !memoryEnabled {
-				return wireFunctionCall{}, fmt.Errorf("gemini live: unsupported function call %q", fc.Name)
+			if !allowPropose {
+				return wireFunctionCall{}, fmt.Errorf("%w: gemini live: unsupported function call %q", voiceproto.ErrInvalidProviderResponse, fc.Name)
 			}
 			if strings.TrimSpace(fc.ID) == "" {
 				return wireFunctionCall{}, errors.New("gemini live: toolCall missing function call id")
@@ -1451,8 +1502,8 @@ func extractPlanToolCall(calls []wireFunctionCall, memoryEnabled bool) (wireFunc
 				proposeCall = fc
 			}
 		case listMemoryToolName:
-			if !memoryEnabled {
-				return wireFunctionCall{}, fmt.Errorf("gemini live: unsupported function call %q", fc.Name)
+			if !allowList {
+				return wireFunctionCall{}, fmt.Errorf("%w: gemini live: unsupported function call %q", voiceproto.ErrInvalidProviderResponse, fc.Name)
 			}
 			if strings.TrimSpace(fc.ID) == "" {
 				return wireFunctionCall{}, errors.New("gemini live: toolCall missing function call id")
@@ -1460,7 +1511,22 @@ func extractPlanToolCall(calls []wireFunctionCall, memoryEnabled bool) (wireFunc
 			if listCall == nil {
 				listCall = fc
 			}
+		case catalog.RequestHelpToolName:
+			if !allowHelp {
+				return wireFunctionCall{}, fmt.Errorf("%w: gemini live: unsupported function call %q", voiceproto.ErrInvalidProviderResponse, fc.Name)
+			}
+			if strings.TrimSpace(fc.ID) == "" {
+				return wireFunctionCall{}, errors.New("gemini live: toolCall missing function call id")
+			}
+			if helpCall == nil {
+				helpCall = fc
+			}
+		default:
+			return wireFunctionCall{}, fmt.Errorf("%w: gemini live: unsupported function call %q", voiceproto.ErrInvalidProviderResponse, fc.Name)
 		}
+	}
+	if helpCall != nil && len(calls) > 1 {
+		return wireFunctionCall{}, fmt.Errorf("%w: gemini live emitted request_help combined with another call", voiceproto.ErrInvalidProviderResponse)
 	}
 	kinds := 0
 	if sendCall != nil {
@@ -1472,8 +1538,14 @@ func extractPlanToolCall(calls []wireFunctionCall, memoryEnabled bool) (wireFunc
 	if listCall != nil {
 		kinds++
 	}
+	if helpCall != nil {
+		kinds++
+	}
 	if kinds > 1 {
 		return wireFunctionCall{}, fmt.Errorf("%w: gemini live emitted mutually exclusive tool calls", voiceproto.ErrInvalidProviderResponse)
+	}
+	if helpCall != nil {
+		return *helpCall, nil
 	}
 	if proposeCall != nil {
 		return *proposeCall, nil

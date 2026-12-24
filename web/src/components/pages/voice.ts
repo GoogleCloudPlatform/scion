@@ -528,6 +528,62 @@ export class ScionPageVoice extends LitElement {
       flex-shrink: 0;
     }
 
+    .voice-help-disclosure {
+      margin: 0.5rem 0 0.75rem;
+      border: 1px solid var(--scion-border);
+      border-radius: var(--scion-radius);
+      background: var(--scion-surface);
+    }
+
+    .voice-help-summary {
+      cursor: pointer;
+      padding: 0.5rem 0.75rem;
+      font-size: 0.875rem;
+      font-weight: 500;
+      color: var(--scion-text);
+      list-style-position: inside;
+    }
+
+    .voice-help-body {
+      padding: 0 0.75rem 0.75rem;
+      font-size: 0.875rem;
+      color: var(--scion-text);
+    }
+
+    .voice-help-note,
+    .voice-help-boundary {
+      margin: 0.25rem 0 0;
+      color: var(--scion-text-muted);
+      overflow-wrap: anywhere;
+    }
+
+    .voice-help-list {
+      list-style: none;
+      margin: 0.25rem 0 0.5rem;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.375rem;
+    }
+
+    .voice-help-item {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.25rem 0.5rem;
+      min-width: 0;
+    }
+
+    .voice-help-label {
+      font-weight: 500;
+      color: var(--scion-text);
+      overflow-wrap: anywhere;
+    }
+
+    .voice-help-example {
+      color: var(--scion-text-muted);
+      overflow-wrap: anywhere;
+    }
+
     .key-dot {
       display: inline-block;
       width: 0.625rem;
@@ -2371,9 +2427,51 @@ export class ScionPageVoice extends LitElement {
         })}
       </ul>
 
+      ${this.renderHelpDisclosure()}
+
       <div class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-mode-announcer>
         ${this.modeLiveText}
       </div>
+    `;
+  }
+
+  private renderHelpDisclosure(): TemplateResult {
+    const connected = this.voiceState.connectionState === 'connected';
+    const helpCatalogGranted = this.voiceState.helpCatalogGranted === true;
+    const help = this.voiceState.sessionHelp ?? null;
+
+    return html`
+      <details class="voice-help-disclosure" data-voice-help>
+        <summary class="voice-help-summary" data-voice-help-toggle>What can I ask?</summary>
+        <div class="voice-help-body" data-voice-help-body>
+          ${!connected
+            ? html`<p class="voice-help-note" data-voice-help-state="disconnected">
+                Connect to see what’s available.
+              </p>`
+            : !helpCatalogGranted || !help
+              ? html`<p class="voice-help-note" data-voice-help-state="unsupported_hub">
+                  This Hub doesn’t provide a list of voice commands.
+                </p>`
+              : html`
+                  ${help.items && help.items.length > 0
+                    ? html`<ul class="voice-help-list" data-voice-help-list>
+                        ${help.items.map(
+                          (item) =>
+                            html`<li class="voice-help-item" data-task-id=${item.task_id}>
+                              <span class="voice-help-label">${item.label}</span>
+                              <span class="voice-help-example">“${item.example_ask}”</span>
+                            </li>`
+                        )}
+                      </ul>`
+                    : nothing}
+                  ${help.boundary
+                    ? html`<p class="voice-help-boundary" data-voice-help-boundary>
+                        ${help.boundary}
+                      </p>`
+                    : nothing}
+                `}
+        </div>
+      </details>
     `;
   }
 

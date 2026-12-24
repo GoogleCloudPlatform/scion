@@ -415,7 +415,8 @@ export type VoiceSessionCapability =
   | 'catchup_recap_v1'
   | 'memory'
   | 'reply_renderer_v1'
-  | 'reply_state_v1';
+  | 'reply_state_v1'
+  | 'help_catalog_v1';
 
 /** Spoken rendition kind for single-reply playback and captions (reply_renderer_v1). */
 export type RenditionKind = 'summary' | 'full';
@@ -434,10 +435,17 @@ export const KNOWN_SESSION_CAPABILITIES: ReadonlySet<VoiceSessionCapability> = n
   'memory',
   'reply_renderer_v1',
   'reply_state_v1',
+  'help_catalog_v1',
 ]);
 
 /** Non-dispatch assistant caption outcome classification when direct_answers is negotiated. */
-export type DirectOutcomeKind = 'direct_answer' | 'clarification' | 'limitation';
+export type DirectOutcomeKind =
+  | 'direct_answer'
+  | 'clarification'
+  | 'limitation'
+  | 'unsupported'
+  | 'unavailable_here'
+  | 'unverifiable';
 
 /** Offer playback kinds that may attach to caption.update under offer_status_v1. */
 export type OfferKind = 'catchup_offer' | 'remainder_offer';
@@ -623,6 +631,26 @@ export interface ContinuityStatusResponse {
   replay_offered_reply_ids: string[];
 }
 
+export interface SessionHelpItem {
+  task_id: string;
+  label: string;
+  example_ask: string;
+}
+
+export interface SessionHelpPayload {
+  revision: number;
+  status: 'ready' | 'limited';
+  items?: SessionHelpItem[];
+  boundary?: string;
+}
+
+export interface SessionHelpMessage {
+  v: 1;
+  type: 'session.help';
+  epoch: number;
+  help: SessionHelpPayload;
+}
+
 // Hub -> Client envelopes
 export interface SessionReadyMessage {
   v: 1;
@@ -662,6 +690,8 @@ export interface SessionReadyMessage {
   playback_lease_generation?: number;
   unresolved_intents?: UnresolvedIntentSummary[];
   continuity_degraded?: boolean;
+  /** Hub-owned session capability disclosure, sent only when help_catalog_v1 is granted. */
+  help?: SessionHelpPayload;
 }
 
 export interface TurnCommittedMessage {
@@ -972,9 +1002,12 @@ export type AnswerSourceState =
   | 'verified'
   | 'unverified_fallback'
   | 'unavailable'
+  | 'unavailable_here'
+  | 'read_failed'
+  | 'ambiguous'
   | 'access_changed'
   | 'lookup_timeout';
-export type AnswerKind = 'recall' | 'status' | 'mixed' | 'direct' | 'projects';
+export type AnswerKind = 'recall' | 'status' | 'mixed' | 'direct' | 'projects' | 'inbox';
 export type AnswerSourceKind = 'reply' | 'sent' | 'lifecycle' | 'assistant' | 'hub';
 export type AnswerHeard = 'played' | 'unheard' | 'dismissed' | 'expired_unheard';
 export type AnswerDelivery = 'sent' | 'failed' | 'pending' | 'unknown_no_receipt';
@@ -1073,6 +1106,7 @@ export interface MemoryUsedRef {
 export type ServerVoiceMessage =
   | AnswerSourceMessage
   | SessionReadyMessage
+  | SessionHelpMessage
   | TurnCommittedMessage
   | ToolResultMessage
   | DraftUpdateMessage
@@ -1542,6 +1576,7 @@ const VALID_DRAFT_CANCEL_REASONS = new Set<string>(['user', 'superseded', 'withd
 
 const KNOWN_SERVER_TYPES = new Set<string>([
   'session.ready',
+  'session.help',
   'turn.committed',
   'tool.result',
   'draft.update',
@@ -1693,6 +1728,9 @@ export function decodeServerMessage(
           }
         }
       }
+      if (m.help !== undefined) {
+        validateSessionHelpPayload(m.help, 'session.ready');
+      }
       if (
         typeof m.credit_window_frames !== 'number' ||
         m.credit_window_frames < MIN_CREDIT_WINDOW_FRAMES ||
@@ -1700,6 +1738,14 @@ export function decodeServerMessage(
       ) {
         throw new Error('session.ready invalid credit_window_frames');
       }
+      return m;
+    }
+    case 'session.help': {
+      const m = obj as unknown as SessionHelpMessage;
+      if (typeof m.epoch !== 'number' || !Number.isInteger(m.epoch) || m.epoch < 1) {
+        throw new Error('session.help invalid epoch');
+      }
+      validateSessionHelpPayload(m.help, 'session.help');
       return m;
     }
     case 'turn.committed': {
@@ -2007,7 +2053,10 @@ export function decodeServerMessage(
         obj.outcome_kind !== undefined &&
         obj.outcome_kind !== 'direct_answer' &&
         obj.outcome_kind !== 'clarification' &&
-        obj.outcome_kind !== 'limitation'
+        obj.outcome_kind !== 'limitation' &&
+        obj.outcome_kind !== 'unsupported' &&
+        obj.outcome_kind !== 'unavailable_here' &&
+        obj.outcome_kind !== 'unverifiable'
       ) {
         throw new Error('caption.update invalid outcome_kind');
       }
@@ -2143,11 +2192,54 @@ export function decodeServerMessage(
   }
 }
 
+function validateSessionHelpPayload(raw: unknown, ctx: string): void {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`${ctx} invalid help payload`);
+  }
+  const p = raw as Record<string, unknown>;
+  if (typeof p.revision !== 'number' || !Number.isInteger(p.revision) || p.revision < 0) {
+    throw new Error(`${ctx} invalid help.revision`);
+  }
+  if (p.status !== 'ready' && p.status !== 'limited') {
+    throw new Error(`${ctx} invalid help.status`);
+  }
+  if (p.items !== undefined) {
+    if (!Array.isArray(p.items) || p.items.length > 8) {
+      throw new Error(`${ctx} invalid help.items`);
+    }
+    for (const item of p.items) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        throw new Error(`${ctx} invalid help.items entry`);
+      }
+      const it = item as Record<string, unknown>;
+      if (
+        typeof it.task_id !== 'string' ||
+        !it.task_id ||
+        it.task_id.length > MAX_CAPABILITY_LENGTH ||
+        typeof it.label !== 'string' ||
+        !it.label ||
+        it.label.length > 160 ||
+        typeof it.example_ask !== 'string' ||
+        !it.example_ask ||
+        it.example_ask.length > 200
+      ) {
+        throw new Error(`${ctx} invalid help.items entry`);
+      }
+    }
+  }
+  if (p.boundary !== undefined && (typeof p.boundary !== 'string' || p.boundary.length > 240)) {
+    throw new Error(`${ctx} invalid help.boundary`);
+  }
+}
+
 const ANSWER_SOURCE_STATES: ReadonlySet<string> = new Set([
   'checking',
   'verified',
   'unverified_fallback',
   'unavailable',
+  'unavailable_here',
+  'read_failed',
+  'ambiguous',
   'access_changed',
   'lookup_timeout',
 ]);
@@ -2157,6 +2249,7 @@ const ANSWER_KINDS: ReadonlySet<string> = new Set([
   'mixed',
   'direct',
   'projects',
+  'inbox',
 ]);
 const ANSWER_SOURCE_KINDS: ReadonlySet<string> = new Set([
   'reply',
