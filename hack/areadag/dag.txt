@@ -50,6 +50,7 @@ leaf        internal/principal      # imports permissions
 leaf        internal/schedcron
 leaf        internal/upstreamtext   # imports internal/principal
 leaf        jiraapp
+leaf        logqueryhttp            # log query HTTP contract client
 leaf        permissions             # imported by internal/principal
 leaf        rebuildpreflight        # imported by maintenance
 leaf        retention

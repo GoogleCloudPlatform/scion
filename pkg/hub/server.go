@@ -74,6 +74,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/keymaterial"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/portview"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/logqueryhttp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/maintenance"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/mcpoauth"
 	hubpricing "github.com/GoogleCloudPlatform/scion/pkg/hub/pricing"
@@ -636,6 +637,10 @@ type ServerConfig struct {
 	// (logging.ResolveProjectID). Tests set it so that constructing a server
 	// never creates real Cloud Logging clients from ambient env.
 	DisableCloudLogQuery bool
+	// LogQueryAdapter is the log query adapter the hub reads logs from
+	// instead of Cloud Logging while hub.log_query_http is on. An empty URL
+	// means none.
+	LogQueryAdapter logqueryhttp.Config
 	// GCPMintCapPerProject is the maximum number of minted service accounts allowed per project.
 	// Zero means unlimited (default).
 	GCPMintCapPerProject int
@@ -3052,6 +3057,7 @@ type Server struct {
 	githubAppScheduleMu           sync.Mutex
 
 	logQueryService         logQuerier                                                      // Cloud Logging query service (nil = disabled)
+	logQueryAdapter         logQuerier                                                      // log query adapter client (nil = none configured); handlers read both through logQuery()
 	metricsDashboard        *MetricsDashboardService                                        // Cloud Monitoring metrics dashboard (nil = disabled); guarded by mu
 	metricsDashboardFactory func(context.Context, string) (*MetricsDashboardService, error) // nil = NewMetricsDashboardService; overridden in tests
 
@@ -5102,6 +5108,8 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 			slog.Info("Cloud Logging query service initialized", "project", projectID)
 		}
 	}
+
+	srv.logQueryAdapter = newLogQueryAdapter(cfg.LogQueryAdapter)
 
 	// Initialize metrics dashboard service (optional, gated on telemetry project ID)
 	if projectID := srv.effectiveMetricsProjectLocked(cfg.TelemetryConfig); projectID != "" {
@@ -9497,6 +9505,9 @@ func (s *Server) CleanupBackgroundResources(ctx context.Context) error {
 		}
 		if s.logQueryService != nil {
 			_ = s.logQueryService.Close()
+		}
+		if s.logQueryAdapter != nil {
+			_ = s.logQueryAdapter.Close()
 		}
 		s.mu.Lock()
 		metricsDashboard := s.metricsDashboard

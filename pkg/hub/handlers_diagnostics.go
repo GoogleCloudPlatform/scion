@@ -33,9 +33,9 @@ func (s *Server) handleDiagnosticsLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.logQueryService == nil {
-		writeError(w, http.StatusNotImplemented, "not_implemented",
-			"Cloud Logging is not configured. Set SCION_CLOUD_LOGGING=true and configure a GCP project ID.", nil)
+	lq := s.logQuery()
+	if lq == nil {
+		writeError(w, http.StatusNotImplemented, "not_implemented", errMsgNoDiagnosticsLogBackend, nil)
 		return
 	}
 
@@ -83,7 +83,7 @@ func (s *Server) handleDiagnosticsLogs(w http.ResponseWriter, r *http.Request) {
 		opts.Search = v
 	}
 
-	result, err := s.logQueryService.Query(ctx, opts)
+	result, err := lq.Query(ctx, opts)
 	if err != nil {
 		slog.Error("diagnostics log query failed", "error", err)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError,
@@ -100,7 +100,7 @@ func (s *Server) handleDiagnosticsLogs(w http.ResponseWriter, r *http.Request) {
 	resp := DiagnosticsLogResponse{
 		Entries:      diagEntries,
 		HasMore:      result.HasMore,
-		GCPProjectID: s.logQueryService.GCPProjectID(),
+		GCPProjectID: lq.GCPProjectID(),
 	}
 
 	writeJSON(w, http.StatusOK, resp)
@@ -119,9 +119,9 @@ func (s *Server) handleDiagnosticsLogsStream(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	if s.logQueryService == nil {
-		writeError(w, http.StatusNotImplemented, "not_implemented",
-			"Cloud Logging is not configured. Set SCION_CLOUD_LOGGING=true and configure a GCP project ID.", nil)
+	lq := s.logQuery()
+	if lq == nil {
+		writeError(w, http.StatusNotImplemented, "not_implemented", errMsgNoDiagnosticsLogBackend, nil)
 		return
 	}
 
@@ -156,19 +156,13 @@ func (s *Server) handleDiagnosticsLogsStream(w http.ResponseWriter, r *http.Requ
 		opts.ProjectID = v
 	}
 
-	// Set SSE headers
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-	flusher.Flush()
+	rc := startLogStream(w, flusher)
 
 	// Open a Tail stream via the Cloud Logging Tail API
-	tailCh, tailCancel, err := s.logQueryService.Tail(ctx, opts)
+	tailCh, tailCancel, err := lq.Tail(ctx, opts)
 	if err != nil {
 		slog.Error("failed to open diagnostics tail stream", "error", err)
-		_, _ = fmt.Fprintf(w, "event: error\ndata: {\"message\":\"failed to open diagnostics log stream\"}\n\n")
-		flusher.Flush()
+		_, _ = writeSSEFrame(w, flusher, rc, "event: error\ndata: {\"message\":\"failed to open diagnostics log stream\"}\n\n")
 		return
 	}
 	defer tailCancel()
@@ -195,11 +189,13 @@ func (s *Server) handleDiagnosticsLogsStream(w http.ResponseWriter, r *http.Requ
 			if err != nil {
 				continue
 			}
-			_, _ = fmt.Fprintf(w, "event: log\ndata: %s\n\n", data)
-			flusher.Flush()
+			if _, err := writeSSEFrame(w, flusher, rc, fmt.Sprintf("event: log\ndata: %s\n\n", data)); err != nil {
+				return
+			}
 		case <-heartbeat.C:
-			_, _ = fmt.Fprintf(w, ":heartbeat %d\n\n", time.Now().UnixMilli())
-			flusher.Flush()
+			if _, err := writeSSEFrame(w, flusher, rc, fmt.Sprintf(":heartbeat %d\n\n", time.Now().UnixMilli())); err != nil {
+				return
+			}
 		case <-recheck.C:
 			if !s.streamCredentialStillAuthorized(ctx, Resource{Type: "hub", ID: "hub"}, ActionRead, "hub.diagnostics.read") {
 				// A re-check on a cancelled request can fail; end without the event.
@@ -211,8 +207,7 @@ func (s *Server) handleDiagnosticsLogsStream(w http.ResponseWriter, r *http.Requ
 				return
 			}
 		case <-timeout.C:
-			_, _ = fmt.Fprintf(w, "event: timeout\ndata: {\"message\":\"Stream timeout\",\"reconnect\":true}\n\n")
-			flusher.Flush()
+			_, _ = writeSSEFrame(w, flusher, rc, "event: timeout\ndata: {\"message\":\"Stream timeout\",\"reconnect\":true}\n\n")
 			return
 		case <-ctx.Done():
 			return

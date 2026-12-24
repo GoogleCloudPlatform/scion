@@ -705,6 +705,13 @@ const VoiceMemory = "hub.voice_memory"
 // debug_transcript_v1 capability negotiation, and endpoints fail closed.
 const VoiceDebugTranscript = "hub.voice_debug_transcript"
 
+// LogQueryHTTP gates reading logs over the log query HTTP contract
+// (GoogleCloudPlatform/scion#7833). While it is on and SCION_LOG_QUERY_URL
+// names an adapter, the hub's log endpoints read from the adapter instead of
+// Cloud Logging. While it is off they behave as if no adapter were
+// configured. It does not affect log export.
+const LogQueryHTTP = "hub.log_query_http"
+
 // ImageTagVersionDefault gates the version default of image_tag
 // (ptone/scion#6625): while it is on and image_tag is unset, a release
 // build of the hub (vX.Y.Z, vX.Y.Z-preview.N or vX.Y.Z-rc.N) applies its
@@ -2193,6 +2200,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#12597",
 		Owner:       "voice-mode",
 		ReviewBy:    "2027-06-23",
+	},
+	{
+		Name:        LogQueryHTTP,
+		Title:       "Log query HTTP adapter",
+		Description: "Reads the logs shown in the web UI (agent logs, message logs and Admin Diagnostics) from the log query adapter at SCION_LOG_QUERY_URL instead of Cloud Logging. While off, or without an adapter, logs are read from Cloud Logging as before.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "GoogleCloudPlatform/scion#7833",
+		Owner:       "telemetry",
+		ReviewBy:    "2027-06-30",
 	},
 }
 
