@@ -1699,7 +1699,7 @@ export class ScionPageVoice extends LitElement {
       *::after {
         animation-duration: 0.01ms !important;
         animation-iteration-count: 1 !important;
-        transition-duration: 0.01ms !important;
+        transition: none !important;
       }
     }
 
@@ -3903,7 +3903,8 @@ export class ScionPageVoice extends LitElement {
       playbackActive,
       pendingItems = [],
       previouslyPlayedItems = [],
-      activityItems = [],
+      activityItems: rawActivityItems,
+      feedItems = [],
       pendingCount = 0,
       pendingCountKnown = false,
       activeReplayOnly = false,
@@ -3924,6 +3925,7 @@ export class ScionPageVoice extends LitElement {
       catchupRecap,
     } = this.voiceState;
 
+    const activityItems = rawActivityItems ?? feedItems;
     const pendingHeadingLabel = pendingCountKnown ? `Pending (${pendingCount})` : 'Pending';
     const playedHeadingLabel =
       historyHydration === 'ready' || previouslyPlayedItems.length > 0
@@ -3961,6 +3963,7 @@ export class ScionPageVoice extends LitElement {
             tabindex="-1"
             data-pending-heading
             data-feed-heading
+            data-voice-feed-heading
           >
             ${pendingHeadingLabel}
           </h2>

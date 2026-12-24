@@ -709,7 +709,7 @@ export function splitVoiceReplyLists(
       classifyReply(item.reply);
       continue;
     }
-    if (item.kind === 'standalone_turn') {
+    if (item.kind === 'standalone_turn' || item.kind === 'draft') {
       activityItems.push(item);
       continue;
     }
