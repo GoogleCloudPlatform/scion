@@ -137,8 +137,8 @@ func TestConversationList_ArchivedFlagsMutuallyExclusive(t *testing.T) {
 }
 
 func TestConversationArchive_Gates(t *testing.T) {
-	assert.False(t, agentAllowed["conversation.archive"], "conversation.archive must be human-only")
-	assert.False(t, agentAllowed["conversation.unarchive"], "conversation.unarchive must be human-only")
+	assert.True(t, agentAllowed["conversation.archive"], "conversation.archive must be allowed in agent mode")
+	assert.True(t, agentAllowed["conversation.unarchive"], "conversation.unarchive must be allowed in agent mode")
 	assert.True(t, windowsAllowed["conversation.archive"], "conversation.archive must be allowed on Windows")
 	assert.True(t, windowsAllowed["conversation.unarchive"], "conversation.unarchive must be allowed on Windows")
 }

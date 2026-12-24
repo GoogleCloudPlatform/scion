@@ -175,6 +175,11 @@ type ConversationDetail struct {
 	// conversation without a display name. Set on both list and
 	// single-conversation GET responses.
 	ThreadName string `json:"threadName,omitempty"`
+	// CreatedBy and CreatedByKind identify the creator of a native group
+	// conversation's linked thread (user | agent | unknown). Omitted for DMs
+	// and unlinked conversations.
+	CreatedBy     string `json:"createdBy,omitempty"`
+	CreatedByKind string `json:"createdByKind,omitempty"`
 }
 
 // ConversationParticipantDetail is a conversation participant as the hub

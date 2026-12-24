@@ -833,8 +833,6 @@ func TestAgentModeGatedSubcommandsFail(t *testing.T) {
 		"shared-dir.create",
 		"skills.create",
 		"conversation.delete",
-		"conversation.archive",
-		"conversation.unarchive",
 		"conversation.group.delete",
 		"hub.test-identity.delegate",
 		"artifact.share",
@@ -1156,4 +1154,51 @@ func TestLiveCommand_HumanOnly(t *testing.T) {
 	t.Setenv("SCION_CLI_MODE", "human")
 	applyModeRestrictions(humanRoot, resolveMode())
 	assert.NotNil(t, resolveCommandPath(humanRoot, "live"), "live must remain available in human mode")
+}
+
+func TestConversationArchive_AgentAllowedAndBulkFlagsHumanOnly(t *testing.T) {
+	assert.True(t, agentAllowed["conversation.archive"], "conversation.archive must be agent-allowed")
+	assert.True(t, agentAllowed["conversation.unarchive"], "conversation.unarchive must be agent-allowed")
+
+	realArchive := resolveCommandPath(rootCmd, "conversation.archive")
+	require.NotNil(t, realArchive)
+	realUnarchive := resolveCommandPath(rootCmd, "conversation.unarchive")
+	require.NotNil(t, realUnarchive)
+
+	// Verify both commands stay present in agent mode.
+	agentRoot := cloneCommandForModeExec(rootCmd)
+	t.Setenv("SCION_CLI_MODE", "agent")
+	applyModeRestrictions(agentRoot, resolveMode())
+	require.NotNil(t, resolveCommandPath(agentRoot, "conversation.archive"), "conversation archive must remain available in agent mode")
+	require.NotNil(t, resolveCommandPath(agentRoot, "conversation.unarchive"), "conversation unarchive must remain available in agent mode")
+
+	// Verify bulk flags on conversationArchiveCmd are marked ModeHuman, hidden
+	// in agent mode, and refused by checkFlagsForMode.
+	bulkFlags := []string{"yes", "inactive-days", "kind", "peer-kind", "dry-run", "limit"}
+	testArchive := &cobra.Command{Use: "archive"}
+	var yes bool
+	var bulk conversationBulkFlags
+	testArchive.Flags().BoolVarP(&yes, "yes", "y", false, "")
+	registerBulkFlags(testArchive, &bulk, false)
+	markFlagsForMode(testArchive, ModeHuman, bulkFlags...)
+
+	// Also confirm the real command registered the exact same bulk flags as ModeHuman.
+	for _, flagName := range bulkFlags {
+		f := conversationArchiveCmd.Flags().Lookup(flagName)
+		require.NotNil(t, f, "flag --%s should exist on conversation archive", flagName)
+		assert.Equal(t, ModeHuman, flagModeOf(f), "flag --%s on conversationArchiveCmd must be ModeHuman", flagName)
+	}
+
+	hideOtherModeFlags(testArchive, ModeAgent)
+	for _, flagName := range bulkFlags {
+		f := testArchive.Flags().Lookup(flagName)
+		require.NotNil(t, f)
+		assert.True(t, f.Hidden, "bulk flag --%s must be hidden in agent mode", flagName)
+	}
+
+	require.NoError(t, testArchive.Flags().Set("inactive-days", "30"))
+	err := checkFlagsForMode(testArchive, ModeAgent)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--inactive-days")
+	assert.NoError(t, checkFlagsForMode(testArchive, ModeHuman))
 }

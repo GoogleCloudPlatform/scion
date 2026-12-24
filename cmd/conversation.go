@@ -694,21 +694,32 @@ func runConversationGet(cmd *cobra.Command, args []string) error {
 		return outputJSON(conv)
 	}
 
-	fmt.Printf("ID:             %s\n", conv.ID)
-	fmt.Printf("Kind:           %s\n", conv.Kind)
-	fmt.Printf("Surface:        %s\n", conv.Surface)
-	fmt.Printf("Name:           %s\n", conv.DisplayName)
-	if conv.DefaultAgentID != nil {
-		fmt.Printf("Default Agent:  %s\n", *conv.DefaultAgentID)
+	writeConversationGet(os.Stdout, conv)
+	return nil
+}
+
+func writeConversationGet(w io.Writer, conv *hubclient.ConversationDetail) {
+	_, _ = fmt.Fprintf(w, "ID:             %s\n", conv.ID)
+	_, _ = fmt.Fprintf(w, "Kind:           %s\n", conv.Kind)
+	_, _ = fmt.Fprintf(w, "Surface:        %s\n", conv.Surface)
+	_, _ = fmt.Fprintf(w, "Name:           %s\n", conv.DisplayName)
+	if conv.CreatedBy != "" {
+		if conv.CreatedByKind != "" {
+			_, _ = fmt.Fprintf(w, "Created By:     %s:%s\n", safeText(conv.CreatedByKind), safeText(conv.CreatedBy))
+		} else {
+			_, _ = fmt.Fprintf(w, "Created By:     %s\n", safeText(conv.CreatedBy))
+		}
 	}
-	fmt.Printf("Created:        %s\n", clitime.Format(conv.CreatedAt, clitime.Full))
-	fmt.Printf("Last Activity:  %s\n", clitime.Format(conv.LastActivityAt, clitime.Full))
+	if conv.DefaultAgentID != nil {
+		_, _ = fmt.Fprintf(w, "Default Agent:  %s\n", *conv.DefaultAgentID)
+	}
+	_, _ = fmt.Fprintf(w, "Created:        %s\n", clitime.Format(conv.CreatedAt, clitime.Full))
+	_, _ = fmt.Fprintf(w, "Last Activity:  %s\n", clitime.Format(conv.LastActivityAt, clitime.Full))
 	if conv.ArchivedAt != nil {
-		fmt.Printf("Archived:       %s\n", clitime.Format(*conv.ArchivedAt, clitime.Full))
+		_, _ = fmt.Fprintf(w, "Archived:       %s\n", clitime.Format(*conv.ArchivedAt, clitime.Full))
 	}
 
-	writeConversationGetParticipants(os.Stdout, conv.Participants)
-	return nil
+	writeConversationGetParticipants(w, conv.Participants)
 }
 
 // participantModeCell is the MSG MODE cell for a participant: the agent's

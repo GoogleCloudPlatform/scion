@@ -1694,3 +1694,148 @@ func TestWriteConversationMessages_ParticipantActivitySystemEntry(t *testing.T) 
 	assert.Contains(t, fullOut, "Alice removed Worker One from the conversation")
 	assert.NotContains(t, fullOut, "pending delivery")
 }
+
+func TestWriteConversationGet_CreatedByAndSanitization(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+
+	t.Run("agent creator formatted with kind prefix", func(t *testing.T) {
+		var buf bytes.Buffer
+		writeConversationGet(&buf, &hubclient.ConversationDetail{
+			Conversation: store.Conversation{
+				ID:             "conv-1",
+				Kind:           "group",
+				Surface:        "native",
+				DisplayName:    "design",
+				CreatedAt:      now,
+				LastActivityAt: now,
+			},
+			CreatedBy:     "agent-uuid-1",
+			CreatedByKind: "agent",
+		})
+		assert.Contains(t, buf.String(), "Created By:     agent:agent-uuid-1\n")
+	})
+
+	t.Run("user creator formatted with kind prefix", func(t *testing.T) {
+		var buf bytes.Buffer
+		writeConversationGet(&buf, &hubclient.ConversationDetail{
+			Conversation: store.Conversation{
+				ID:             "conv-2",
+				Kind:           "group",
+				Surface:        "native",
+				DisplayName:    "general",
+				CreatedAt:      now,
+				LastActivityAt: now,
+			},
+			CreatedBy:     "user-uuid-1",
+			CreatedByKind: "user",
+		})
+		assert.Contains(t, buf.String(), "Created By:     user:user-uuid-1\n")
+	})
+
+	t.Run("creator without kind omits prefix", func(t *testing.T) {
+		var buf bytes.Buffer
+		writeConversationGet(&buf, &hubclient.ConversationDetail{
+			Conversation: store.Conversation{
+				ID:             "conv-3",
+				Kind:           "group",
+				Surface:        "native",
+				DisplayName:    "legacy",
+				CreatedAt:      now,
+				LastActivityAt: now,
+			},
+			CreatedBy: "legacy-id",
+		})
+		assert.Contains(t, buf.String(), "Created By:     legacy-id\n")
+	})
+
+	t.Run("empty creator omits Created By line", func(t *testing.T) {
+		var buf bytes.Buffer
+		writeConversationGet(&buf, &hubclient.ConversationDetail{
+			Conversation: store.Conversation{
+				ID:             "conv-dm",
+				Kind:           "direct",
+				Surface:        "native",
+				CreatedAt:      now,
+				LastActivityAt: now,
+			},
+		})
+		assert.NotContains(t, buf.String(), "Created By:")
+	})
+
+	t.Run("control and ANSI bytes in CreatedBy and CreatedByKind are sanitized", func(t *testing.T) {
+		var buf bytes.Buffer
+		writeConversationGet(&buf, &hubclient.ConversationDetail{
+			Conversation: store.Conversation{
+				ID:             "conv-ctrl",
+				Kind:           "group",
+				Surface:        "native",
+				DisplayName:    "thread",
+				CreatedAt:      now,
+				LastActivityAt: now,
+			},
+			CreatedBy:     "bad\x1b[31m-id\r\nFAKE: line",
+			CreatedByKind: "agent\x07",
+		})
+		out := buf.String()
+		assert.NotContains(t, out, "\x1b")
+		assert.NotContains(t, out, "\x07")
+		assert.NotContains(t, out, "\r\nFAKE:")
+		assert.Contains(t, out, "Created By:     agent\uFFFD:bad\uFFFD[31m-id\uFFFD\uFFFDFAKE: line\n")
+	})
+}
+
+func TestRunConversationGet_JSONIncludesCreatorFields(t *testing.T) {
+	orig := saveConversationCreateTestState()
+	defer orig.restore()
+
+	const convID = "11111111-2222-3333-4444-555555555555"
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/conversations/"+convID && r.Method == http.MethodGet {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(hubclient.ConversationDetail{
+				Conversation: store.Conversation{
+					ID:             convID,
+					Kind:           "group",
+					Surface:        "native",
+					DisplayName:    "agent-thread",
+					CreatedAt:      now,
+					LastActivityAt: now,
+				},
+				CreatedBy:     "agent-uuid-99",
+				CreatedByKind: "agent",
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	isolateHubEnvForTest(t, server.URL, "proj-123")
+	outputJSONFlag = true
+
+	// Capture stdout from outputJSON.
+	origStdout := os.Stdout
+	rPipe, wPipe, err := os.Pipe()
+	require.NoError(t, err)
+	os.Stdout = wPipe
+	defer func() { os.Stdout = origStdout }()
+
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	runErr := runConversationGet(cmd, []string{"conv:" + convID})
+	require.NoError(t, wPipe.Close())
+	os.Stdout = origStdout
+	require.NoError(t, runErr)
+
+	var out bytes.Buffer
+	_, err = out.ReadFrom(rPipe)
+	require.NoError(t, err)
+	require.NoError(t, rPipe.Close())
+
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal(out.Bytes(), &decoded))
+	assert.Equal(t, "agent-uuid-99", decoded["createdBy"])
+	assert.Equal(t, "agent", decoded["createdByKind"])
+}
