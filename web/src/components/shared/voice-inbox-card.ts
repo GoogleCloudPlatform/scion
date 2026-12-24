@@ -236,9 +236,18 @@ export class ScionVoiceInboxCard extends LitElement {
     }
   }
 
+  override connectedCallback(): void {
+    super.connectedCallback();
+    if (this.model) {
+      // Moved or re-attached: re-read the account, then re-check ownership.
+      this.currentAccount = this.accountId;
+      this.model.attach();
+    }
+  }
+
   override disconnectedCallback(): void {
     super.disconnectedCallback();
-    this.model?.dispose();
+    this.model?.detach();
   }
 
   private syncFromModel(): void {

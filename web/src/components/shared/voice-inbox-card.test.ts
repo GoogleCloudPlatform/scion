@@ -47,6 +47,86 @@ afterEach(() => {
   document.body.innerHTML = '';
 });
 
+describe('<scion-voice-inbox-card> reparenting', () => {
+  const refreshButton = (el: ScionVoiceInboxCard): HTMLButtonElement =>
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-inbox-refresh]')!;
+
+  it('Refresh still fetches after the element is moved', async () => {
+    let calls = 0;
+    const el = await mount('u1', () => {
+      calls++;
+      return Promise.resolve({ status: 503 });
+    });
+    const other = document.createElement('div');
+    document.body.appendChild(other);
+    other.appendChild(el);
+    await el.updateComplete;
+    refreshButton(el).click();
+    await vi.waitFor(() => expect(calls).toBe(1));
+    await vi.waitFor(() =>
+      expect(el.shadowRoot!.querySelector('[data-inbox-earlier]')).not.toBeNull()
+    );
+  });
+
+  it('a move during a Refresh clears Refreshing, drops the stale answer and lets Refresh run again', async () => {
+    const resolvers: ((r: InboxFetchResult) => void)[] = [];
+    const signals: AbortSignal[] = [];
+    const el = await mount('u1', (signal) => {
+      signals.push(signal);
+      return new Promise((resolve) => resolvers.push(resolve));
+    });
+    refreshButton(el).click();
+    await el.updateComplete;
+    expect(refreshButton(el).getAttribute('aria-disabled')).toBe('true');
+
+    const holder = document.createElement('div');
+    document.body.appendChild(holder);
+    holder.appendChild(el);
+    await el.updateComplete;
+    expect(signals[0]!.aborted).toBe(true);
+    expect(refreshButton(el).getAttribute('aria-disabled')).toBe('false');
+    expect(refreshButton(el).textContent!.trim()).toBe('Refresh');
+    resolvers[0]!({ status: 200, body: {} });
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-inbox-notice]')).toBeNull();
+
+    refreshButton(el).click();
+    await vi.waitFor(() => expect(resolvers).toHaveLength(2));
+    expect(signals[1]!.aborted).toBe(false);
+  });
+
+  it('account change while detached clears on re-attach and never resurrects figures', async () => {
+    const el = await mount('u1', () => new Promise(() => undefined));
+    const holder = document.createElement('div');
+    el.remove();
+    el.accountId = 'u2';
+    holder.appendChild(el);
+    document.body.appendChild(holder);
+    await el.updateComplete;
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('dl')).toBeNull();
+    expect(el.shadowRoot!.querySelector('[data-inbox-unavailable]')).not.toBeNull();
+    // Moving it again keeps it cleared, even if the old account id comes back.
+    el.accountId = 'u1';
+    holder.remove();
+    document.body.appendChild(el);
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('dl')).toBeNull();
+  });
+
+  it('account change after a move still clears the card', async () => {
+    const el = await mount('u1', () => new Promise(() => undefined));
+    const holder = document.createElement('div');
+    document.body.appendChild(holder);
+    holder.appendChild(el);
+    await el.updateComplete;
+    el.accountId = 'u2';
+    await el.updateComplete;
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('dl')).toBeNull();
+  });
+});
+
 describe('<scion-voice-inbox-card>', () => {
   it('renders figures, a new-tab Open Inbox link and a Refresh button', async () => {
     const el = await mount('u1', () => new Promise(() => undefined));

@@ -171,14 +171,36 @@ describe('InboxRefreshModel', () => {
     expect(t.model.state.phase).toBe('unavailable');
   });
 
-  it('does nothing after dispose and never starts a request when signed out', async () => {
+  it('detach abandons the request quietly and refresh works again after attach', async () => {
     const a = setup('u1');
     const p = a.model.refresh();
-    a.model.dispose();
-    const before = a.changes();
+    a.model.detach();
+    expect(a.model.state.phase).toBe('ready');
+    expect(a.pending[0]!.signal.aborted).toBe(true);
+    const before = a.model.state;
     a.pending[0]!.resolve({ status: 200, body: rawOf('all_zero_complete_is_clear') });
     await p;
-    expect(a.changes()).toBe(before);
+    expect(a.model.state).toBe(before);
+    expect(a.model.state.notice).toBe('');
+
+    a.model.attach();
+    const p2 = a.model.refresh();
+    a.pending[1]!.resolve({
+      status: 200,
+      body: rawOf('decisions_two_chat_failed', '2026-12-24T22:30:00Z'),
+    });
+    await p2;
+    expect(a.model.state.inbox?.generated_at).toBe('2026-12-24T22:30:00Z');
+
+    // A clear that already happened is never undone by a move.
+    const c = setup('u1');
+    c.setAccount('u2');
+    c.model.attach();
+    c.model.detach();
+    c.model.attach();
+    expect(c.model.state).toMatchObject({ phase: 'unavailable', inbox: null });
+    await c.model.refresh();
+    expect(c.pending).toHaveLength(0);
 
     const b = setup(null);
     await b.model.refresh();

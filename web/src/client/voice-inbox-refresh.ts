@@ -99,7 +99,6 @@ export class InboxRefreshModel {
   state: InboxCardState;
   private generation = 0;
   private abort: AbortController | null = null;
-  private disposed = false;
 
   constructor(
     initial: AnswerInbox | null,
@@ -142,20 +141,30 @@ export class InboxRefreshModel {
 
   /** Called when the signed-in account may have changed. */
   checkAccount(): void {
-    if (this.disposed || this.state.phase === 'unavailable') return;
+    if (this.state.phase === 'unavailable') return;
     if (!this.sameAccount()) this.clear('', true);
   }
 
-  dispose(): void {
-    this.disposed = true;
+  /**
+   * The card left the document (it may be moved and re-attached). Abandons any
+   * request in flight and drops "Refreshing" without a notice; figures, and a
+   * clear that already happened, are kept as they are.
+   */
+  detach(): void {
     this.generation++;
     this.abort?.abort();
     this.abort = null;
+    if (this.state.phase === 'refreshing') this.set({ phase: 'ready' });
+  }
+
+  /** The card is in the document again: re-check the account before anything else. */
+  attach(): void {
+    this.checkAccount();
   }
 
   /** Starts a Refresh. A newer call supersedes any request still in flight. */
   async refresh(): Promise<void> {
-    if (this.disposed || this.state.phase === 'unavailable') return;
+    if (this.state.phase === 'unavailable') return;
     if (!this.sameAccount()) {
       this.clear('', true);
       return;
@@ -173,7 +182,7 @@ export class InboxRefreshModel {
       result = null;
     }
     // Late, superseded or cross-account answers are dropped without a trace.
-    if (this.disposed || gen !== this.generation) return;
+    if (gen !== this.generation) return;
     if (!this.sameAccount()) {
       this.clear('', true);
       return;
