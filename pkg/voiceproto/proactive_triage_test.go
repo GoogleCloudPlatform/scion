@@ -25,18 +25,18 @@ import (
 )
 
 type stubProactiveTriager struct {
-	mu           sync.Mutex
-	detail       ProactiveSourceDetail
-	detailErr    error
-	deferErr     error
-	dismissErr   error
+	mu               sync.Mutex
+	detail           ProactiveSourceDetail
+	detailErr        error
+	deferErr         error
+	dismissErr       error
 	readCalls        int
 	lastReadUpdateID string
 	deferCalls       int
-	dismissCalls int
-	lastDeferRev int64
-	lastDeferMod string
-	lastDismRev  int64
+	dismissCalls     int
+	lastDeferRev     int64
+	lastDeferMod     string
+	lastDismRev      int64
 }
 
 func (s *stubProactiveTriager) CheckAndReadUpdate(_ context.Context, ref ProactiveUpdateRef) (ProactiveSourceDetail, error) {
