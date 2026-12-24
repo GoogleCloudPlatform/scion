@@ -31,7 +31,23 @@ import type { PropertyValues, TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
 import { apiFetch } from '../../client/api.js';
+import { ARTIFACTS_APPS_FLAG, isFeatureEnabled } from '../../utils/feature-flags.js';
+import {
+  loadArtifactAppModule,
+  type ArtifactAppController,
+  type ArtifactAppStateSnapshot,
+} from '../artifact-app/app-loader.js';
+import type { HTMLReviewThemeChoice } from '../artifact-review/html-review-bridge.js';
 import { renderUntrustedViewFrame, untrustedViewFrameStyles } from './untrusted-view-frame.js';
+
+export interface StandaloneArtifactAppContext {
+  artifactId: string;
+  seq: number;
+  isCurrentVersion: boolean;
+  allowedFiles: string[];
+  viewerId?: string | undefined;
+  themeChoice?: HTMLReviewThemeChoice | undefined;
+}
 
 export type StandaloneArtifactViewTarget =
   | {
@@ -40,6 +56,8 @@ export type StandaloneArtifactViewTarget =
       path: string;
       url: string;
       owner: string;
+      /** Interactive app context when viewing an app bundle with ARTIFACTS_APPS_FLAG enabled. */
+      app?: StandaloneArtifactAppContext | undefined;
     }
   | {
       kind: 'raw';
@@ -60,9 +78,12 @@ export class ScionArtifactStandaloneView extends LitElement {
   @state() private loading = false;
   @state() private rawText: string | null = null;
   @state() private loadError: string | null = null;
+  @state() private appState: ArtifactAppStateSnapshot | null = null;
 
   private abortController: AbortController | null = null;
   private loadGen = 0;
+  private appController: ArtifactAppController | null = null;
+  private appMountGen = 0;
 
   static override styles = [
     untrustedViewFrameStyles,
@@ -113,6 +134,54 @@ export class ScionArtifactStandaloneView extends LitElement {
 
       .close-btn {
         flex-shrink: 0;
+      }
+
+      .app-mode-toggle {
+        flex-shrink: 0;
+        display: inline-flex;
+        align-items: center;
+        gap: 0.3rem;
+        font: inherit;
+        font-size: 0.75rem;
+        font-weight: 500;
+        padding: 0.28rem 0.6rem;
+        border-radius: var(--scion-radius-sm);
+        border: 1px solid var(--scion-border);
+        background: var(--scion-surface);
+        color: var(--scion-text);
+        cursor: pointer;
+        line-height: 1.25;
+      }
+
+      .app-mode-toggle[aria-pressed='true'] {
+        border-color: var(--scion-primary);
+        color: var(--scion-primary);
+        background: var(--scion-primary-tint);
+      }
+
+      .app-mode-toggle:focus-visible {
+        outline: 2px solid var(--scion-primary);
+        outline-offset: 2px;
+      }
+
+      .app-mode-toggle.mode-use {
+        border-color: var(--scion-primary);
+        color: var(--scion-primary);
+      }
+
+      .app-mode-toggle.mode-unavailable {
+        border-color: var(--scion-border);
+        color: var(--scion-text-muted);
+      }
+
+      .standalone-app-panel {
+        flex-shrink: 0;
+        max-height: 45%;
+        overflow: auto;
+        padding: 0 max(0.75rem, env(safe-area-inset-right))
+          max(0.75rem, env(safe-area-inset-bottom)) max(0.75rem, env(safe-area-inset-left));
+        background: var(--scion-bg);
+        border-top: 1px solid var(--scion-border);
       }
 
       .standalone-body {
@@ -191,6 +260,7 @@ export class ScionArtifactStandaloneView extends LitElement {
 
   private onKeyDown = (e: KeyboardEvent): void => {
     if (e.key === 'Escape' && this.target) {
+      if (this.appState?.pendingProposal) return;
       e.preventDefault();
       this.close();
     }
@@ -205,6 +275,7 @@ export class ScionArtifactStandaloneView extends LitElement {
     window.removeEventListener('keydown', this.onKeyDown);
     this.abortController?.abort();
     this.abortController = null;
+    this.teardownArtifactApp('unmount');
     super.disconnectedCallback();
   }
 
@@ -221,11 +292,121 @@ export class ScionArtifactStandaloneView extends LitElement {
     this.loading = false;
     this.rawText = null;
     this.loadError = null;
+    this.teardownArtifactApp('target_change');
 
     const t = this.target;
     if (!t || t.kind !== 'raw') return;
     if (t.mediaType.toLowerCase().startsWith('image/')) return;
     void this.fetchRawText(t.streamUrl);
+  }
+
+  private onHtmlFrameLoad = (e: Event): void => {
+    const iframe = e.target as HTMLIFrameElement | null;
+    if (!iframe) return;
+    const t = this.target;
+    if (t?.kind === 'html' && t.app && isFeatureEnabled(ARTIFACTS_APPS_FLAG)) {
+      void this.mountArtifactApp(iframe, t.app);
+      return;
+    }
+    this.teardownArtifactApp('non_app_frame');
+  };
+
+  private async mountArtifactApp(
+    iframe: HTMLIFrameElement,
+    app: StandaloneArtifactAppContext
+  ): Promise<void> {
+    const gen = ++this.appMountGen;
+    if (!app.artifactId) return;
+    const loaded = await loadArtifactAppModule();
+    if (gen !== this.appMountGen || !this.isConnected) return;
+    const t = this.target;
+    if (
+      t?.kind !== 'html' ||
+      !t.app ||
+      t.app.artifactId !== app.artifactId ||
+      t.app.seq !== app.seq
+    ) {
+      return;
+    }
+    if (!this.appController) {
+      this.appController = loaded.createController((snap) => {
+        this.appState = snap;
+      });
+    }
+    await this.appController.mount(iframe, {
+      artifactId: app.artifactId,
+      seq: app.seq,
+      isCurrentVersion: app.isCurrentVersion,
+      viewerId: app.viewerId ?? '',
+      allowedFiles: app.allowedFiles,
+      themeChoice: app.themeChoice,
+      reviewBridge: null,
+      reviewEnabled: false,
+    });
+  }
+
+  private teardownArtifactApp(reason: string): void {
+    this.appMountGen++;
+    if (this.appController) {
+      this.appController.invalidate(reason);
+    }
+    this.appState = null;
+  }
+
+  private getAppFocusReturnTarget(): HTMLElement | null {
+    return (
+      (this.shadowRoot?.querySelector('.app-mode-toggle') as HTMLElement | null) ??
+      (this.shadowRoot?.querySelector('.back-to-scion-btn') as HTMLElement | null)
+    );
+  }
+
+  private onToggleAppPanel = (): void => {
+    if (!this.appController || !this.appState) return;
+    if (this.appState.panelOpen) {
+      this.appController.closePanel();
+    } else {
+      this.appController.openPanel();
+    }
+  };
+
+  private onAppPanelClose = (): void => {
+    this.appController?.closePanel();
+    void this.updateComplete.then(() => {
+      this.getAppFocusReturnTarget()?.focus();
+    });
+  };
+
+  private renderAppModeControl(seq: number): TemplateResult | typeof nothing {
+    const app = this.appState;
+    if (!app || (!app.appVersionDetected && !app.bridgeTimedOut && !app.diagnostic)) {
+      return nothing;
+    }
+    let modeState = 'use';
+    let modeClass = 'mode-use';
+    let label = 'Use · App';
+    if (app.bridgeTimedOut || app.diagnostic) {
+      modeState = 'unavailable';
+      modeClass = 'mode-unavailable';
+      label = 'App · Unavailable';
+    } else if (!app.isCurrentVersion) {
+      modeState = 'history-only';
+      modeClass = 'mode-unavailable';
+      label = `App · History (v${seq})`;
+    } else if (!app.appEnabled) {
+      modeState = 'unavailable';
+      modeClass = 'mode-unavailable';
+      label = 'App';
+    }
+    return html`<button
+      type="button"
+      class="app-mode-toggle ${modeClass}"
+      aria-pressed=${app.panelOpen ? 'true' : 'false'}
+      data-app-mode-indicator=${modeState}
+      @click=${this.onToggleAppPanel}
+    >
+      <sl-icon name="lightning-charge"></sl-icon>
+      ${label}
+    </button>`;
   }
 
   private async fetchRawText(url: string): Promise<void> {
@@ -265,6 +446,7 @@ export class ScionArtifactStandaloneView extends LitElement {
         url: target.url,
         title: target.title,
         owner: target.owner,
+        onLoad: this.onHtmlFrameLoad,
       });
     }
     if (target.mediaType.toLowerCase().startsWith('image/')) {
@@ -318,6 +500,7 @@ export class ScionArtifactStandaloneView extends LitElement {
             Back to Scion
           </sl-button>
           <span class="standalone-title" title=${t.path}>${t.path}</span>
+          ${t.kind === 'html' && t.app ? this.renderAppModeControl(t.app.seq) : nothing}
           <sl-icon-button
             class="close-btn"
             name="x-lg"
@@ -326,6 +509,49 @@ export class ScionArtifactStandaloneView extends LitElement {
           ></sl-icon-button>
         </div>
         <div class="standalone-body">${this.renderBody(t)}</div>
+        ${t.kind === 'html' && t.app && this.appState?.panelOpen
+          ? html`<div class="standalone-app-panel">
+              <scion-app-panel
+                .artifactId=${t.app.artifactId}
+                .viewedSeq=${t.app.seq}
+                .isCurrentVersion=${t.app.isCurrentVersion}
+                .ownerDisplayName=${this.appState.ownerDisplayName}
+                .ownerAvailability=${this.appState.ownerAvailability}
+                .actions=${this.appState.actions}
+                .appEnabled=${this.appState.appEnabled}
+                .bridgeReady=${this.appState.bridgeReady}
+                .bridgeTimedOut=${this.appState.bridgeTimedOut}
+                .appSupported=${this.appState.appSupported}
+                .diagnostic=${this.appState.diagnostic}
+                .bindingExpired=${this.appState.bindingExpired}
+                .activeRequest=${this.appState.activeRequest}
+                .polling=${this.appState.polling}
+                .statusError=${this.appState.statusError}
+                .autoConfirm=${this.appState.autoConfirm}
+                .autoConfirmPausedReason=${this.appState.autoConfirmPausedReason}
+                @app-panel-close=${this.onAppPanelClose}
+                @app-panel-retry=${(): void =>
+                  void this.appController?.refreshActiveRequestStatus()}
+                @app-panel-refresh-session=${(): void => void this.appController?.refreshBinding()}
+                @app-panel-autoconfirm-change=${(e: CustomEvent<{ enabled: boolean }>): void =>
+                  this.appController?.setAutoConfirm(Boolean(e.detail?.enabled))}
+              ></scion-app-panel>
+            </div>`
+          : nothing}
+        ${this.appState?.pendingProposal
+          ? html`<scion-app-confirm-dialog
+              ?open=${true}
+              .proposal=${this.appState.pendingProposal}
+              .submitting=${this.appState.submitting}
+              .unavailableRetry=${this.appState.unavailableRetry}
+              .errorMessage=${this.appState.dialogError}
+              .returnFocusTo=${this.getAppFocusReturnTarget()}
+              @app-confirm-submit=${(): void => void this.appController?.confirmProposal()}
+              @app-confirm-retry=${(): void => void this.appController?.manualRetryProposal()}
+              @app-confirm-cancel=${(): void =>
+                this.appController?.cancelPendingProposal('user_declined')}
+            ></scion-app-confirm-dialog>`
+          : nothing}
       </div>
     `;
   }

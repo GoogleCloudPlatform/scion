@@ -4871,13 +4871,29 @@ export class ScionPageArtifactDetail extends LitElement {
 
   private openStandaloneHtml(f: ArtifactFile): void {
     if (!this.view || !this.data) return;
+    this.appController?.cancelPendingProposal('mode_change');
     const owner = this.label(this.data.artifact.ownerKind, this.data.artifact.ownerRef);
+    const v = this.data.version;
+    const app =
+      v && this.isAppBundleCandidate(v)
+        ? {
+            artifactId: this.data.artifact.id,
+            seq: v.seq,
+            isCurrentVersion: v.seq === this.data.artifact.currentSeq,
+            viewerId: this.pageData?.user?.id ?? '',
+            allowedFiles: v.files
+              .filter((x) => !isRemoteFile(x) && x.mediaType.toLowerCase() === 'text/html')
+              .map((x) => x.path),
+            themeChoice: this.htmlReviewTheme,
+          }
+        : undefined;
     void this.openStandaloneTarget({
       kind: 'html',
       title: this.data.artifact.title,
       path: f.path,
       url: this.view.url,
       owner,
+      ...(app ? { app } : {}),
     });
   }
 
@@ -5768,7 +5784,7 @@ export class ScionPageArtifactDetail extends LitElement {
             url: this.resolvedHtmlFrameUrl(v),
             title: this.data!.artifact.title,
             owner,
-            onLoad: this.standaloneMode ? undefined : this.onHtmlFrameLoad,
+            onLoad: this.onHtmlFrameLoad,
             overlay: this.renderHtmlOverlay(),
           })}
           ${this.htmlReviewOpen && this.htmlMobileRailOpen
@@ -6225,7 +6241,7 @@ export class ScionPageArtifactDetail extends LitElement {
   };
 
   private isAppBundleCandidate(v: ArtifactVersion): boolean {
-    if (this.standaloneMode || !isFeatureEnabled(ARTIFACTS_APPS_FLAG)) return false;
+    if (!isFeatureEnabled(ARTIFACTS_APPS_FLAG)) return false;
     return v.files.some((f) => !isRemoteFile(f) && f.path === 'scion-app.json');
   }
 

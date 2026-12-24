@@ -20,6 +20,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { ArtifactAppController } from '../../artifact-app/app-controller.js';
 
 vi.mock('../code-editor.js', () => ({
   getLanguageFromPath: () => 'plaintext',
@@ -933,6 +934,232 @@ describe('scion-chat-file-preview artifact target', () => {
         expect(rawDialog.hasAttribute('open')).toBe(true);
       } finally {
         window.matchMedia = origMatchMedia;
+      }
+    });
+
+    it('mounts ArtifactAppController for HTML app bundles in chat preview and passes app context to standalone view', async () => {
+      const origFeatures = window.__SCION_FEATURES__;
+      const origMatchMedia = window.matchMedia;
+      window.__SCION_FEATURES__ = { 'hub.artifacts_apps': true };
+      window.matchMedia = vi.fn((query: string) => ({
+        matches: query === '(display-mode: standalone)',
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })) as unknown as typeof window.matchMedia;
+      let appLoadCalls = 0;
+      const appLoadResp = {
+        seq: 3,
+        ownerDisplayName: 'Todo Agent',
+        digest: 'sha256-todo',
+        actions: [
+          {
+            name: 'add_task',
+            label: 'Add task',
+            mode: 'typed',
+            input: { title: { kind: 'string', maxLength: 120 } },
+            output: { ok: { kind: 'boolean' } },
+          },
+        ],
+        enabled: true,
+        binding: 'signed-binding-chat',
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      };
+      try {
+        const appHtmlMeta = htmlMeta(3);
+        appHtmlMeta.version.files.push({
+          path: 'scion-app.json',
+          size: 128,
+          sha256: 'app',
+          mediaType: 'application/json',
+        });
+        appHtmlMeta.version.fileCount = appHtmlMeta.version.files.length;
+        apiFetchMock.mockImplementation((path: string, options?: RequestInit) => {
+          if (path.endsWith('/app/load') && options?.method === 'POST') {
+            appLoadCalls++;
+            return Promise.resolve(json(appLoadResp));
+          }
+          return Promise.resolve(
+            path.endsWith('/view') && options?.method === 'POST'
+              ? json({ url: VIEW_URL, expiresAt: '2099-01-01T00:00:00Z' })
+              : json(appHtmlMeta)
+          );
+        });
+        const el = await openFile('index.html', 3);
+        const iframe = el.shadowRoot!.querySelector('.untrusted iframe') as HTMLIFrameElement;
+        expect(iframe).not.toBeNull();
+        expect(iframe.getAttribute('sandbox')).toBe('allow-scripts');
+        const mountSpy = vi.spyOn(ArtifactAppController.prototype, 'mount');
+        const cancelSpy = vi.spyOn(ArtifactAppController.prototype, 'cancelPendingProposal');
+        const invalidateSpy = vi.spyOn(ArtifactAppController.prototype, 'invalidate');
+        const previewPostMessage = vi.fn();
+        Object.defineProperty(iframe, 'contentWindow', {
+          value: { postMessage: previewPostMessage },
+          configurable: true,
+        });
+        iframe.dispatchEvent(new Event('load'));
+
+        await vi.waitFor(() => {
+          expect(previewPostMessage).toHaveBeenCalled();
+          expect(appLoadCalls).toBe(1);
+        });
+        expect(mountSpy).toHaveBeenCalledWith(
+          iframe,
+          expect.objectContaining({
+            seq: 3,
+            reviewBridge: null,
+            reviewEnabled: false,
+          })
+        );
+        await vi.waitFor(() => {
+          expect(el.shadowRoot!.querySelector('.app-mode-toggle')?.textContent).toContain(
+            'Use · App'
+          );
+        });
+
+        // Opening in full view cancels any pending proposal on the preview controller
+        // and passes app context into <scion-artifact-standalone-view>.
+        const openViewBtn = el.shadowRoot!.querySelector('.standalone-open-view') as HTMLElement;
+        openViewBtn.click();
+        expect(cancelSpy).toHaveBeenCalledWith('mode_change');
+        const viewer = el.shadowRoot!.querySelector('scion-artifact-standalone-view')!;
+        await vi.waitFor(() => {
+          expect(viewer.shadowRoot?.querySelector('.untrusted iframe')).not.toBeNull();
+        });
+        const standaloneIframe = viewer.shadowRoot!.querySelector(
+          '.untrusted iframe'
+        ) as HTMLIFrameElement;
+        const standalonePostMessage = vi.fn();
+        Object.defineProperty(standaloneIframe, 'contentWindow', {
+          value: { postMessage: standalonePostMessage },
+          configurable: true,
+        });
+        standaloneIframe.dispatchEvent(new Event('load'));
+        await vi.waitFor(() => {
+          expect(standalonePostMessage).toHaveBeenCalled();
+          expect(appLoadCalls).toBe(2);
+        });
+        await vi.waitFor(() => {
+          expect(viewer.shadowRoot!.querySelector('.app-mode-toggle')?.textContent).toContain(
+            'Use · App'
+          );
+        });
+
+        // Switching target to null invalidates the preview controller with 'target_change'.
+        invalidateSpy.mockClear();
+        el.target = null;
+        await el.updateComplete;
+        expect(invalidateSpy).toHaveBeenCalledWith('target_change');
+      } finally {
+        vi.restoreAllMocks();
+        window.matchMedia = origMatchMedia;
+        if (origFeatures === undefined) {
+          delete window.__SCION_FEATURES__;
+        } else {
+          window.__SCION_FEATURES__ = origFeatures;
+        }
+      }
+    });
+
+    it('invalidates app controller on unmount, on view expiry, and blocks late frame loads when expired or flag-disabled', async () => {
+      const origFeatures = window.__SCION_FEATURES__;
+      window.__SCION_FEATURES__ = { 'hub.artifacts_apps': true };
+      const appLoadResp = {
+        seq: 3,
+        ownerDisplayName: 'Todo Agent',
+        digest: 'sha256-todo',
+        actions: [
+          {
+            name: 'add_task',
+            label: 'Add task',
+            mode: 'typed',
+            input: { title: { kind: 'string', maxLength: 120 } },
+            output: { ok: { kind: 'boolean' } },
+          },
+        ],
+        enabled: true,
+        binding: 'signed-binding-chat',
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      };
+      const mountSpy = vi.spyOn(ArtifactAppController.prototype, 'mount');
+      const invalidateSpy = vi.spyOn(ArtifactAppController.prototype, 'invalidate');
+      try {
+        const appHtmlMeta = htmlMeta(3);
+        appHtmlMeta.version.files.push({
+          path: 'scion-app.json',
+          size: 128,
+          sha256: 'app',
+          mediaType: 'application/json',
+        });
+        appHtmlMeta.version.fileCount = appHtmlMeta.version.files.length;
+
+        // 1. Short-lived view URL: expiry must invalidate with 'capability_expired',
+        //    and a late iframe load must not mount a new controller.
+        const shortExpiry = new Date(Date.now() + 40).toISOString();
+        apiFetchMock.mockImplementation((path: string, options?: RequestInit) => {
+          if (path.endsWith('/app/load') && options?.method === 'POST') {
+            return Promise.resolve(json(appLoadResp));
+          }
+          return Promise.resolve(
+            path.endsWith('/view') && options?.method === 'POST'
+              ? json({ url: VIEW_URL, expiresAt: shortExpiry })
+              : json(appHtmlMeta)
+          );
+        });
+        const el = await openFile('index.html', 3);
+        const iframe = el.shadowRoot!.querySelector('.untrusted iframe') as HTMLIFrameElement;
+        Object.defineProperty(iframe, 'contentWindow', {
+          value: { postMessage: vi.fn() },
+          configurable: true,
+        });
+        iframe.dispatchEvent(new Event('load'));
+        await vi.waitFor(() => {
+          expect(mountSpy).toHaveBeenCalledTimes(1);
+        });
+
+        await vi.waitFor(() => {
+          expect(invalidateSpy).toHaveBeenCalledWith('capability_expired');
+        });
+        mountSpy.mockClear();
+        iframe.dispatchEvent(new Event('load'));
+        await new Promise((r) => setTimeout(r, 30));
+        expect(mountSpy).not.toHaveBeenCalled();
+
+        // Unmounting must invalidate with 'unmount'.
+        invalidateSpy.mockClear();
+        el.remove();
+        expect(invalidateSpy).toHaveBeenCalledWith('unmount');
+
+        // 2. If ARTIFACTS_APPS_FLAG is disabled before iframe load, onHtmlFrameLoad must not mount.
+        apiFetchMock.mockImplementation((path: string, options?: RequestInit) => {
+          if (path.endsWith('/app/load') && options?.method === 'POST') {
+            return Promise.resolve(json(appLoadResp));
+          }
+          return Promise.resolve(
+            path.endsWith('/view') && options?.method === 'POST'
+              ? json({ url: VIEW_URL, expiresAt: new Date(Date.now() + 300_000).toISOString() })
+              : json(appHtmlMeta)
+          );
+        });
+        const el2 = await openFile('index.html', 3);
+        const iframe2 = el2.shadowRoot!.querySelector('.untrusted iframe') as HTMLIFrameElement;
+        Object.defineProperty(iframe2, 'contentWindow', {
+          value: { postMessage: vi.fn() },
+          configurable: true,
+        });
+        window.__SCION_FEATURES__ = { 'hub.artifacts_apps': false };
+        mountSpy.mockClear();
+        iframe2.dispatchEvent(new Event('load'));
+        await new Promise((r) => setTimeout(r, 30));
+        expect(mountSpy).not.toHaveBeenCalled();
+        el2.remove();
+      } finally {
+        vi.restoreAllMocks();
+        if (origFeatures === undefined) {
+          delete window.__SCION_FEATURES__;
+        } else {
+          window.__SCION_FEATURES__ = origFeatures;
+        }
       }
     });
   });
