@@ -14,8 +14,14 @@
  * limitations under the License.
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  ARTIFACTS_APPS_FLAG,
+  resetServerFlagStateForTests,
+  setFeatureFlag,
+} from '../../utils/feature-flags.js';
+import { APP_BRIDGE_PROTOCOL } from '../artifact-app/app-bridge.js';
 import './artifact-standalone-view.js';
 import type {
   ScionArtifactStandaloneView,
@@ -32,8 +38,14 @@ function mount(target: StandaloneArtifactViewTarget | null): ScionArtifactStanda
 }
 
 describe('scion-artifact-standalone-view', () => {
+  beforeEach(() => {
+    window.__SCION_FEATURES__ = {};
+    resetServerFlagStateForTests();
+  });
+
   afterEach(() => {
     document.body.innerHTML = '';
+    delete window.__SCION_FEATURES__;
     vi.unstubAllGlobals();
   });
 
@@ -136,5 +148,154 @@ describe('scion-artifact-standalone-view', () => {
     });
     // Raw text is escaped in <code>, never parsed as HTML.
     expect(el.shadowRoot!.querySelector('.raw-text script')).toBeNull();
+  });
+
+  it('mounts ArtifactAppController and trusted chrome for HTML app bundles when ARTIFACTS_APPS_FLAG is enabled', async () => {
+    setFeatureFlag(ARTIFACTS_APPS_FLAG, true);
+    const loadResp = {
+      seq: 2,
+      ownerDisplayName: 'Todo Agent',
+      digest: 'sha256-todo',
+      actions: [
+        {
+          name: 'add_task',
+          label: 'Add task',
+          mode: 'typed',
+          input: { title: { kind: 'string', maxLength: 120 } },
+          output: { ok: { kind: 'boolean' } },
+        },
+      ],
+      enabled: true,
+      binding: 'signed-secret-binding',
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+    };
+    const fetchSpy = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/api/v1/artifacts/a-app/app/load') && init?.method === 'POST') {
+        return Promise.resolve(
+          new Response(JSON.stringify(loadResp), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const el = mount({
+      kind: 'html',
+      title: 'Interactive Todo',
+      path: 'index.html',
+      url: 'https://view.example.test/api/v1/artifacts/view/cap-app/index.html',
+      owner: 'Todo Agent',
+      app: {
+        artifactId: 'a-app',
+        seq: 2,
+        isCurrentVersion: true,
+        viewerId: 'u-1',
+        allowedFiles: ['index.html'],
+      },
+    });
+    await el.updateComplete;
+
+    const iframe = el.shadowRoot!.querySelector('.untrusted iframe') as HTMLIFrameElement;
+    expect(iframe.getAttribute('sandbox')).toBe('allow-scripts');
+
+    const postMessageSpy = vi.fn();
+    Object.defineProperty(iframe, 'contentWindow', {
+      value: { postMessage: postMessageSpy },
+      configurable: true,
+    });
+
+    iframe.dispatchEvent(new Event('load'));
+
+    await vi.waitFor(() => {
+      expect(postMessageSpy).toHaveBeenCalled();
+    });
+    await vi.waitFor(() => {
+      const toggle = el.shadowRoot!.querySelector('.app-mode-toggle');
+      expect(toggle).not.toBeNull();
+      expect(toggle!.textContent).toContain('Use · App');
+    });
+
+    // Complete bridge handshake and verify panel + confirm dialog chrome.
+    const [boot, targetOrigin, transfer] = postMessageSpy.mock.calls[0] as [
+      { type: string; mountId: string; generation: number },
+      string,
+      Transferable[],
+    ];
+    expect(boot.type).toBe(`${APP_BRIDGE_PROTOCOL}:bootstrap`);
+    expect(targetOrigin).toBe('*');
+    const port = transfer[0] as MessagePort;
+    port.start();
+    port.postMessage({
+      protocol: APP_BRIDGE_PROTOCOL,
+      mountId: boot.mountId,
+      generation: boot.generation,
+      type: 'ready',
+      correlationId: 'frame:ready',
+      payload: { file: 'index.html', channels: ['app'] },
+    });
+
+    // Toggle <scion-app-panel> open via the standalone bar button.
+    const toggleBtn = el.shadowRoot!.querySelector('.app-mode-toggle') as HTMLButtonElement;
+    toggleBtn.click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('scion-app-panel')).not.toBeNull();
+    });
+
+    // Proposing an action opens <scion-app-confirm-dialog> inside the standalone shell
+    // and Escape does not close the standalone viewer while confirmation is pending.
+    port.postMessage({
+      protocol: APP_BRIDGE_PROTOCOL,
+      mountId: boot.mountId,
+      generation: boot.generation,
+      type: 'propose',
+      correlationId: 'req-1',
+      payload: { action: 'add_task', input: { title: 'Buy milk' } },
+    });
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('scion-app-confirm-dialog')).not.toBeNull();
+    });
+
+    const closed = vi.fn();
+    el.addEventListener('standalone-view-close', closed);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(closed).not.toHaveBeenCalled();
+
+    port.close();
+  });
+
+  it('does not mount ArtifactAppController when ARTIFACTS_APPS_FLAG is disabled', async () => {
+    setFeatureFlag(ARTIFACTS_APPS_FLAG, false);
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const el = mount({
+      kind: 'html',
+      title: 'Interactive Todo',
+      path: 'index.html',
+      url: 'https://view.example.test/api/v1/artifacts/view/cap-app/index.html',
+      owner: 'Todo Agent',
+      app: {
+        artifactId: 'a-app',
+        seq: 2,
+        isCurrentVersion: true,
+        viewerId: 'u-1',
+        allowedFiles: ['index.html'],
+      },
+    });
+    await el.updateComplete;
+
+    const iframe = el.shadowRoot!.querySelector('.untrusted iframe') as HTMLIFrameElement;
+    iframe.dispatchEvent(new Event('load'));
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(el.shadowRoot!.querySelector('.app-mode-toggle')).toBeNull();
+    expect(el.shadowRoot!.querySelector('scion-app-panel')).toBeNull();
+    expect(el.shadowRoot!.querySelector('scion-app-confirm-dialog')).toBeNull();
   });
 });

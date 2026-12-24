@@ -315,4 +315,190 @@ describe('scion-page-artifact-detail standalone PWA mode (ptone/scion#11723)', (
     await (viewer as unknown as { updateComplete: Promise<boolean> }).updateComplete;
     expect(viewer.shadowRoot!.querySelector('.standalone-shell')).toBeNull();
   });
+
+  it('mounts ArtifactAppController in standalone PWA mode when ARTIFACTS_APPS_FLAG is enabled and passes app context to standalone view', async () => {
+    setStandaloneMatchMedia(true);
+    let appLoadCalls = 0;
+    const appMeta = artifact('index.html', 'text/html', [
+      { path: 'scion-app.json', mediaType: 'application/json' },
+    ]);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const method = init?.method ?? 'GET';
+        if (url.endsWith('/versions')) {
+          return Promise.resolve(new Response(JSON.stringify({ versions: [] }), { status: 200 }));
+        }
+        if (url.endsWith('/view') && method === 'POST') {
+          return Promise.resolve(
+            new Response(JSON.stringify({ url: VIEW_URL, expiresAt: '2099-01-01T00:00:00Z' }), {
+              status: 200,
+            })
+          );
+        }
+        if (url.endsWith('/app/load') && method === 'POST') {
+          appLoadCalls++;
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                seq: 1,
+                ownerDisplayName: 'Todo Agent',
+                digest: 'sha256-todo',
+                actions: [
+                  {
+                    name: 'add_task',
+                    label: 'Add task',
+                    mode: 'typed',
+                    input: { title: { kind: 'string', maxLength: 120 } },
+                    output: { ok: { kind: 'boolean' } },
+                  },
+                ],
+                enabled: true,
+                binding: 'signed-binding-token',
+                expiresAt: new Date(Date.now() + 300_000).toISOString(),
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        if (url.includes('/api/v1/artifacts/')) {
+          return Promise.resolve(new Response(JSON.stringify(appMeta), { status: 200 }));
+        }
+        return Promise.resolve(new Response('{}', { status: 200 }));
+      })
+    );
+
+    window.__SCION_FEATURES__ = {
+      'hub.artifacts': true,
+      'hub.artifacts_apps': true,
+      'hub.artifacts_open_review_check': false,
+      'hub.artifacts_review_drafts': false,
+      'web.artifact_manage_access': false,
+    };
+    const path = `/projects/p-1/artifacts/${ID}`;
+    window.history.replaceState({}, '', path);
+    const el = document.createElement('scion-page-artifact-detail') as ScionPageArtifactDetail;
+    el.pageData = { path, user: { id: 'u-1' } } as ScionPageArtifactDetail['pageData'];
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('.untrusted iframe')).not.toBeNull();
+    });
+    await el.updateComplete;
+
+    // isAppBundleCandidate must return true in standaloneMode when ARTIFACTS_APPS_FLAG is enabled.
+    const isCandidate = (
+      el as unknown as { isAppBundleCandidate(v: ArtifactResponse['version']): boolean }
+    ).isAppBundleCandidate(appMeta.version);
+    expect(isCandidate).toBe(true);
+
+    // Firing load on the Preview tab iframe must mount ArtifactAppController and call POST /app/load.
+    const previewIframe = el.shadowRoot!.querySelector('.untrusted iframe') as HTMLIFrameElement;
+    expect(previewIframe.getAttribute('sandbox')).toBe('allow-scripts');
+    const previewPostMessage = vi.fn();
+    Object.defineProperty(previewIframe, 'contentWindow', {
+      value: { postMessage: previewPostMessage },
+      configurable: true,
+    });
+    previewIframe.dispatchEvent(new Event('load'));
+    await vi.waitFor(() => {
+      expect(previewPostMessage).toHaveBeenCalled();
+      expect(appLoadCalls).toBe(1);
+    });
+    await vi.waitFor(() => {
+      const toggle = el.shadowRoot!.querySelector('.app-mode-toggle');
+      expect(toggle).not.toBeNull();
+      expect(toggle!.textContent).toContain('Use · App');
+    });
+
+    // Clicking "Open in full view" must pass app context into <scion-artifact-standalone-view>
+    // and mount ArtifactAppController when the standalone iframe loads.
+    const openBtn = el.shadowRoot!.querySelector('.standalone-open-view') as HTMLElement;
+    openBtn.click();
+    const viewer = el.shadowRoot!.querySelector('scion-artifact-standalone-view')!;
+    await vi.waitFor(() => {
+      expect(viewer.shadowRoot?.querySelector('.untrusted iframe')).not.toBeNull();
+    });
+    const standaloneIframe = viewer.shadowRoot!.querySelector(
+      '.untrusted iframe'
+    ) as HTMLIFrameElement;
+    expect(standaloneIframe.getAttribute('sandbox')).toBe('allow-scripts');
+    const standalonePostMessage = vi.fn();
+    Object.defineProperty(standaloneIframe, 'contentWindow', {
+      value: { postMessage: standalonePostMessage },
+      configurable: true,
+    });
+    standaloneIframe.dispatchEvent(new Event('load'));
+    await vi.waitFor(() => {
+      expect(standalonePostMessage).toHaveBeenCalled();
+      expect(appLoadCalls).toBe(2);
+    });
+    await vi.waitFor(() => {
+      expect(viewer.shadowRoot!.querySelector('.app-mode-toggle')?.textContent).toContain(
+        'Use · App'
+      );
+    });
+  });
+
+  it('keeps isAppBundleCandidate false in standalone PWA mode when ARTIFACTS_APPS_FLAG is off', async () => {
+    setStandaloneMatchMedia(true);
+    let appLoadCalls = 0;
+    const appMeta = artifact('index.html', 'text/html', [
+      { path: 'scion-app.json', mediaType: 'application/json' },
+    ]);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        const method = init?.method ?? 'GET';
+        if (url.endsWith('/versions')) {
+          return Promise.resolve(new Response(JSON.stringify({ versions: [] }), { status: 200 }));
+        }
+        if (url.endsWith('/view') && method === 'POST') {
+          return Promise.resolve(
+            new Response(JSON.stringify({ url: VIEW_URL, expiresAt: '2099-01-01T00:00:00Z' }), {
+              status: 200,
+            })
+          );
+        }
+        if (url.endsWith('/app/load')) {
+          appLoadCalls++;
+        }
+        if (url.includes('/api/v1/artifacts/')) {
+          return Promise.resolve(new Response(JSON.stringify(appMeta), { status: 200 }));
+        }
+        return Promise.resolve(new Response('{}', { status: 200 }));
+      })
+    );
+
+    window.__SCION_FEATURES__ = {
+      'hub.artifacts': true,
+      'hub.artifacts_apps': false,
+      'hub.artifacts_open_review_check': false,
+      'hub.artifacts_review_drafts': false,
+      'web.artifact_manage_access': false,
+    };
+    const path = `/projects/p-1/artifacts/${ID}`;
+    window.history.replaceState({}, '', path);
+    const el = document.createElement('scion-page-artifact-detail') as ScionPageArtifactDetail;
+    el.pageData = { path } as ScionPageArtifactDetail['pageData'];
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('.untrusted iframe')).not.toBeNull();
+    });
+    await el.updateComplete;
+
+    const isCandidate = (
+      el as unknown as { isAppBundleCandidate(v: ArtifactResponse['version']): boolean }
+    ).isAppBundleCandidate(appMeta.version);
+    expect(isCandidate).toBe(false);
+
+    const previewIframe = el.shadowRoot!.querySelector('.untrusted iframe') as HTMLIFrameElement;
+    previewIframe.dispatchEvent(new Event('load'));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(appLoadCalls).toBe(0);
+    expect(el.shadowRoot!.querySelector('.app-mode-toggle')).toBeNull();
+  });
 });

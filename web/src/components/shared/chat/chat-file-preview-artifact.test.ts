@@ -935,5 +935,109 @@ describe('scion-chat-file-preview artifact target', () => {
         window.matchMedia = origMatchMedia;
       }
     });
+
+    it('mounts ArtifactAppController for HTML app bundles in chat preview and passes app context to standalone view', async () => {
+      const origFeatures = window.__SCION_FEATURES__;
+      const origMatchMedia = window.matchMedia;
+      window.__SCION_FEATURES__ = { 'hub.artifacts_apps': true };
+      window.matchMedia = vi.fn((query: string) => ({
+        matches: query === '(display-mode: standalone)',
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })) as unknown as typeof window.matchMedia;
+      let appLoadCalls = 0;
+      const appLoadResp = {
+        seq: 3,
+        ownerDisplayName: 'Todo Agent',
+        digest: 'sha256-todo',
+        actions: [
+          {
+            name: 'add_task',
+            label: 'Add task',
+            mode: 'typed',
+            input: { title: { kind: 'string', maxLength: 120 } },
+            output: { ok: { kind: 'boolean' } },
+          },
+        ],
+        enabled: true,
+        binding: 'signed-binding-chat',
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      };
+      try {
+        const appHtmlMeta = htmlMeta(3);
+        appHtmlMeta.version.files.push({
+          path: 'scion-app.json',
+          size: 128,
+          sha256: 'app',
+          mediaType: 'application/json',
+        });
+        appHtmlMeta.version.fileCount = appHtmlMeta.version.files.length;
+        apiFetchMock.mockImplementation((path: string, options?: RequestInit) => {
+          if (path.endsWith('/app/load') && options?.method === 'POST') {
+            appLoadCalls++;
+            return Promise.resolve(json(appLoadResp));
+          }
+          return Promise.resolve(
+            path.endsWith('/view') && options?.method === 'POST'
+              ? json({ url: VIEW_URL, expiresAt: '2099-01-01T00:00:00Z' })
+              : json(appHtmlMeta)
+          );
+        });
+        const el = await openFile('index.html', 3);
+        const iframe = el.shadowRoot!.querySelector('.untrusted iframe') as HTMLIFrameElement;
+        expect(iframe).not.toBeNull();
+        expect(iframe.getAttribute('sandbox')).toBe('allow-scripts');
+        const previewPostMessage = vi.fn();
+        Object.defineProperty(iframe, 'contentWindow', {
+          value: { postMessage: previewPostMessage },
+          configurable: true,
+        });
+        iframe.dispatchEvent(new Event('load'));
+
+        await vi.waitFor(() => {
+          expect(previewPostMessage).toHaveBeenCalled();
+          expect(appLoadCalls).toBe(1);
+        });
+        await vi.waitFor(() => {
+          expect(el.shadowRoot!.querySelector('.app-mode-toggle')?.textContent).toContain(
+            'Use · App'
+          );
+        });
+
+        // Opening in full view in standalone mode passes app context into <scion-artifact-standalone-view>.
+        const openViewBtn = el.shadowRoot!.querySelector('.standalone-open-view') as HTMLElement;
+        openViewBtn.click();
+        const viewer = el.shadowRoot!.querySelector('scion-artifact-standalone-view')!;
+        await vi.waitFor(() => {
+          expect(viewer.shadowRoot?.querySelector('.untrusted iframe')).not.toBeNull();
+        });
+        const standaloneIframe = viewer.shadowRoot!.querySelector(
+          '.untrusted iframe'
+        ) as HTMLIFrameElement;
+        const standalonePostMessage = vi.fn();
+        Object.defineProperty(standaloneIframe, 'contentWindow', {
+          value: { postMessage: standalonePostMessage },
+          configurable: true,
+        });
+        standaloneIframe.dispatchEvent(new Event('load'));
+        await vi.waitFor(() => {
+          expect(standalonePostMessage).toHaveBeenCalled();
+          expect(appLoadCalls).toBe(2);
+        });
+        await vi.waitFor(() => {
+          expect(viewer.shadowRoot!.querySelector('.app-mode-toggle')?.textContent).toContain(
+            'Use · App'
+          );
+        });
+      } finally {
+        window.matchMedia = origMatchMedia;
+        if (origFeatures === undefined) {
+          delete window.__SCION_FEATURES__;
+        } else {
+          window.__SCION_FEATURES__ = origFeatures;
+        }
+      }
+    });
   });
 });

@@ -69,13 +69,21 @@ import {
   type ArtifactResponse,
   type ViewResponse,
 } from '../../../client/artifacts.js';
-import { isFeatureEnabled } from '../../../utils/feature-flags.js';
+import { ARTIFACTS_APPS_FLAG, isFeatureEnabled } from '../../../utils/feature-flags.js';
 import { principalLabel, principalName, projectName } from '../../../client/principal-names.js';
+import {
+  loadArtifactAppModule,
+  type ArtifactAppController,
+  type ArtifactAppStateSnapshot,
+} from '../../artifact-app/app-loader.js';
 import '../code-editor.js';
 import '../markdown-preview.js';
 import '../artifact-markdown-frame.js';
 import { isStandaloneMode, STANDALONE_DISPLAY_QUERY } from '../../../client/viewport.js';
-import type { StandaloneArtifactViewTarget } from '../artifact-standalone-view.js';
+import type {
+  StandaloneArtifactAppContext,
+  StandaloneArtifactViewTarget,
+} from '../artifact-standalone-view.js';
 import { renderUntrustedViewFrame, untrustedViewFrameStyles } from '../untrusted-view-frame.js';
 import { copyToClipboard, showCopyFailedToast } from '../../../utils/clipboard.js';
 
@@ -172,6 +180,7 @@ interface ArtifactInfo {
     url: string;
     expiresAt: string;
     remoteImages: boolean;
+    app?: StandaloneArtifactAppContext | undefined;
   };
   /**
    * Set when previewing a specific file of the artifact (Files tab), so the
@@ -385,6 +394,12 @@ export class ScionChatFilePreview extends LitElement {
   /** Full-screen in-app artifact view active in standalone mode. */
   @state() private standaloneView: StandaloneArtifactViewTarget | null = null;
 
+  /** Trusted interactive app controller state for HTML app bundles. */
+  @state() private appState: ArtifactAppStateSnapshot | null = null;
+
+  private appController: ArtifactAppController | null = null;
+  private appMountGen = 0;
+
   private standaloneOpenGen = 0;
 
   private standaloneQuery: MediaQueryList | null = null;
@@ -435,6 +450,7 @@ export class ScionChatFilePreview extends LitElement {
       this.copied = false;
       this.standaloneOpenGen++;
       this.standaloneView = null;
+      this.teardownArtifactApp('target_change');
       // `copied` is already reset above, so a timer still pending from the
       // previous target no longer has anything of its own to reset — clear
       // it anyway so it doesn't linger as a scheduled callback for a target
@@ -449,6 +465,7 @@ export class ScionChatFilePreview extends LitElement {
     this.standaloneQuery = null;
     this.standaloneOpenGen++;
     this.standaloneView = null;
+    this.teardownArtifactApp('unmount');
     super.disconnectedCallback();
     // Revoking/aborting leaves nothing usable to show, so drop the state and
     // reload it if this instance is ever reconnected.
@@ -514,6 +531,7 @@ export class ScionChatFilePreview extends LitElement {
     }
     if (left <= 0) {
       this.viewExpired = true;
+      this.teardownArtifactApp('capability_expired');
       if (this.standaloneView?.kind === 'html') {
         this.standaloneOpenGen++;
         this.standaloneView = null;
@@ -525,6 +543,7 @@ export class ScionChatFilePreview extends LitElement {
       this.viewTimer = null;
       if (gen === this.generation) {
         this.viewExpired = true;
+        this.teardownArtifactApp('capability_expired');
         if (this.standaloneView?.kind === 'html') {
           this.standaloneOpenGen++;
           this.standaloneView = null;
@@ -882,13 +901,28 @@ export class ScionChatFilePreview extends LitElement {
       const renderer = rendererFor(entry.mediaType);
       if (renderer === 'html') {
         if (entry.path === version.entryPath) {
+          const isAppBundle =
+            isFeatureEnabled(ARTIFACTS_APPS_FLAG) &&
+            version.files.some((f) => !isRemoteFile(f) && f.path === 'scion-app.json');
+          const app: StandaloneArtifactAppContext | undefined = isAppBundle
+            ? {
+                artifactId: data.artifact.id,
+                seq: version.seq,
+                isCurrentVersion: version.seq === data.artifact.currentSeq,
+                viewerId: this.currentUserId,
+                allowedFiles: version.files
+                  .filter((x) => !isRemoteFile(x) && x.mediaType.toLowerCase() === 'text/html')
+                  .map((x) => x.path),
+              }
+            : undefined;
           await this.loadArtifactView(
             data.artifact.id,
             version.seq,
             artifact,
             base,
             gen,
-            controller
+            controller,
+            app
           );
         } else {
           this.loadState = {
@@ -981,7 +1015,8 @@ export class ScionChatFilePreview extends LitElement {
     artifact: ArtifactInfo,
     base: LoadState,
     gen: number,
-    controller: AbortController
+    controller: AbortController,
+    app?: StandaloneArtifactAppContext
   ): Promise<void> {
     const viewUrl = `/api/v1/artifacts/${encodeURIComponent(artifactId)}/versions/${seq}/view`;
     const res = await apiFetch(viewUrl, { method: 'POST', signal: controller.signal });
@@ -1021,6 +1056,7 @@ export class ScionChatFilePreview extends LitElement {
           url: view.url,
           expiresAt: view.expiresAt,
           remoteImages: view.remoteImages === true,
+          ...(app ? { app } : {}),
         },
       },
     };
@@ -1055,7 +1091,8 @@ export class ScionChatFilePreview extends LitElement {
         artifactWithoutView,
         base,
         gen,
-        controller
+        controller,
+        htmlView.app
       );
     } catch {
       if (gen !== this.generation || controller.signal.aborted) return;
@@ -1071,6 +1108,110 @@ export class ScionChatFilePreview extends LitElement {
         this.reloadingView = false;
       }
     }
+  }
+
+  private onHtmlFrameLoad = (e: Event): void => {
+    const iframe = e.target as HTMLIFrameElement | null;
+    if (!iframe) return;
+    const app = this.loadState.artifact?.htmlView?.app;
+    if (app && !this.viewExpired && isFeatureEnabled(ARTIFACTS_APPS_FLAG)) {
+      void this.mountArtifactApp(iframe, app);
+      return;
+    }
+    this.teardownArtifactApp('non_app_frame');
+  };
+
+  private async mountArtifactApp(
+    iframe: HTMLIFrameElement,
+    app: StandaloneArtifactAppContext
+  ): Promise<void> {
+    const gen = ++this.appMountGen;
+    if (!app.artifactId) return;
+    const loaded = await loadArtifactAppModule();
+    if (gen !== this.appMountGen || !this.isConnected || this.viewExpired) return;
+    const currentApp = this.loadState.artifact?.htmlView?.app;
+    if (!currentApp || currentApp.artifactId !== app.artifactId || currentApp.seq !== app.seq) {
+      return;
+    }
+    if (!this.appController) {
+      this.appController = loaded.createController((snap) => {
+        this.appState = snap;
+      });
+    }
+    await this.appController.mount(iframe, {
+      artifactId: app.artifactId,
+      seq: app.seq,
+      isCurrentVersion: app.isCurrentVersion,
+      viewerId: app.viewerId ?? '',
+      allowedFiles: app.allowedFiles,
+      themeChoice: app.themeChoice,
+      reviewBridge: null,
+      reviewEnabled: false,
+    });
+  }
+
+  private teardownArtifactApp(reason: string): void {
+    this.appMountGen++;
+    if (this.appController) {
+      this.appController.invalidate(reason);
+    }
+    this.appState = null;
+  }
+
+  private getAppFocusReturnTarget(): HTMLElement | null {
+    return (
+      (this.shadowRoot?.querySelector('.app-mode-toggle') as HTMLElement | null) ??
+      (this.shadowRoot?.querySelector('.file-preview-dialog') as HTMLElement | null)
+    );
+  }
+
+  private onToggleAppPanel = (): void => {
+    if (!this.appController || !this.appState) return;
+    if (this.appState.panelOpen) {
+      this.appController.closePanel();
+    } else {
+      this.appController.openPanel();
+    }
+  };
+
+  private onAppPanelClose = (): void => {
+    this.appController?.closePanel();
+    void this.updateComplete.then(() => {
+      this.getAppFocusReturnTarget()?.focus();
+    });
+  };
+
+  private renderAppModeControl(seq: number) {
+    const app = this.appState;
+    if (!app || (!app.appVersionDetected && !app.bridgeTimedOut && !app.diagnostic)) {
+      return nothing;
+    }
+    let modeState = 'use';
+    let modeClass = 'mode-use';
+    let label = 'Use · App';
+    if (app.bridgeTimedOut || app.diagnostic) {
+      modeState = 'unavailable';
+      modeClass = 'mode-unavailable';
+      label = 'App · Unavailable';
+    } else if (!app.isCurrentVersion) {
+      modeState = 'history-only';
+      modeClass = 'mode-unavailable';
+      label = `App · History (v${seq})`;
+    } else if (!app.appEnabled) {
+      modeState = 'unavailable';
+      modeClass = 'mode-unavailable';
+      label = 'App';
+    }
+    return html`<button
+      type="button"
+      class="app-mode-toggle ${modeClass}"
+      aria-pressed=${app.panelOpen ? 'true' : 'false'}
+      data-app-mode-indicator=${modeState}
+      @click=${this.onToggleAppPanel}
+    >
+      <sl-icon name="lightning-charge"></sl-icon>
+      ${label}
+    </button>`;
   }
 
   /**
@@ -1103,7 +1244,40 @@ export class ScionChatFilePreview extends LitElement {
             >
           </sl-alert>`
         : nothing}
-      ${renderUntrustedViewFrame({ url: view.url, title: info.title, owner })}
+      ${renderUntrustedViewFrame({
+        url: view.url,
+        title: info.title,
+        owner,
+        onLoad: this.onHtmlFrameLoad,
+      })}
+      ${view.app && this.appState?.panelOpen
+        ? html`<div class="preview-app-panel">
+            <scion-app-panel
+              .artifactId=${view.app.artifactId}
+              .viewedSeq=${view.app.seq}
+              .isCurrentVersion=${view.app.isCurrentVersion}
+              .ownerDisplayName=${this.appState.ownerDisplayName}
+              .ownerAvailability=${this.appState.ownerAvailability}
+              .actions=${this.appState.actions}
+              .appEnabled=${this.appState.appEnabled}
+              .bridgeReady=${this.appState.bridgeReady}
+              .bridgeTimedOut=${this.appState.bridgeTimedOut}
+              .appSupported=${this.appState.appSupported}
+              .diagnostic=${this.appState.diagnostic}
+              .bindingExpired=${this.appState.bindingExpired}
+              .activeRequest=${this.appState.activeRequest}
+              .polling=${this.appState.polling}
+              .statusError=${this.appState.statusError}
+              .autoConfirm=${this.appState.autoConfirm}
+              .autoConfirmPausedReason=${this.appState.autoConfirmPausedReason}
+              @app-panel-close=${this.onAppPanelClose}
+              @app-panel-retry=${(): void => void this.appController?.refreshActiveRequestStatus()}
+              @app-panel-refresh-session=${(): void => void this.appController?.refreshBinding()}
+              @app-panel-autoconfirm-change=${(e: CustomEvent<{ enabled: boolean }>): void =>
+                this.appController?.setAutoConfirm(Boolean(e.detail?.enabled))}
+            ></scion-app-panel>
+          </div>`
+        : nothing}
     `;
   }
 
@@ -1449,6 +1623,9 @@ export class ScionChatFilePreview extends LitElement {
                 >v${info.version}${info.current ? ' · current' : ''}</span
               >`
             : nothing}
+          ${info?.htmlView?.app && !state.unavailable
+            ? this.renderAppModeControl(info.htmlView.app.seq)
+            : nothing}
         </span>
         ${this.renderBody()}
         <div slot="footer" class="footer">
@@ -1469,6 +1646,7 @@ export class ScionChatFilePreview extends LitElement {
                                 class="standalone-open-view"
                                 @click=${(): void => {
                                   if (!info.htmlView) return;
+                                  this.appController?.cancelPendingProposal('mode_change');
                                   const owner = principalLabel(
                                     info.ownerKind,
                                     info.ownerRef,
@@ -1481,6 +1659,7 @@ export class ScionChatFilePreview extends LitElement {
                                     path: info.entry,
                                     url: info.htmlView.url,
                                     owner,
+                                    ...(info.htmlView.app ? { app: info.htmlView.app } : {}),
                                   });
                                 }}
                               >
@@ -1556,6 +1735,20 @@ export class ScionChatFilePreview extends LitElement {
               `}
         </div>
       </sl-dialog>
+      ${this.appState?.pendingProposal
+        ? html`<scion-app-confirm-dialog
+            ?open=${true}
+            .proposal=${this.appState.pendingProposal}
+            .submitting=${this.appState.submitting}
+            .unavailableRetry=${this.appState.unavailableRetry}
+            .errorMessage=${this.appState.dialogError}
+            .returnFocusTo=${this.getAppFocusReturnTarget()}
+            @app-confirm-submit=${(): void => void this.appController?.confirmProposal()}
+            @app-confirm-retry=${(): void => void this.appController?.manualRetryProposal()}
+            @app-confirm-cancel=${(): void =>
+              this.appController?.cancelPendingProposal('user_declined')}
+          ></scion-app-confirm-dialog>`
+        : nothing}
       <scion-artifact-standalone-view
         .target=${this.standaloneView}
         @standalone-view-close=${(): void => {
@@ -1653,6 +1846,41 @@ export class ScionChatFilePreview extends LitElement {
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+      }
+      .app-mode-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.3rem;
+        font: inherit;
+        font-size: 0.75rem;
+        font-weight: 500;
+        padding: 0.2rem 0.5rem;
+        border-radius: var(--scion-radius-sm);
+        border: 1px solid var(--scion-border);
+        background: var(--scion-surface);
+        color: var(--scion-text);
+        cursor: pointer;
+        line-height: 1.25;
+      }
+      .app-mode-toggle[aria-pressed='true'] {
+        border-color: var(--scion-primary);
+        color: var(--scion-primary);
+        background: var(--scion-primary-tint);
+      }
+      .app-mode-toggle:focus-visible {
+        outline: 2px solid var(--scion-primary);
+        outline-offset: 2px;
+      }
+      .app-mode-toggle.mode-use {
+        border-color: var(--scion-primary);
+        color: var(--scion-primary);
+      }
+      .app-mode-toggle.mode-unavailable {
+        border-color: var(--scion-border);
+        color: var(--scion-text-muted);
+      }
+      .preview-app-panel {
+        padding: 0 0.75rem 0.75rem;
       }
     `,
   ];
