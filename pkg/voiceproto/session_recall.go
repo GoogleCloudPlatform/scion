@@ -273,7 +273,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 			s.recordTimelineLocked(TimelineSourceMismatch, s.generation, "", "", "rewrite_inbox")
 			rewritten := *call
 			rewritten.Args = recall.ReadArgs{
-				Facts: []recall.FactRequest{{Kind: recall.KindInbox, Limit: 1}},
+				Facts: []recall.FactRequest{{Kind: recall.KindInbox}},
 			}
 			call = &rewritten
 			isInbox = true

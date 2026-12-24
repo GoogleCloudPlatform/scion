@@ -231,7 +231,7 @@ func TestCatalog_MidSessionRevocationRejectsBeforeRecallerRead(t *testing.T) {
 					ProviderToolCallID: "tc_inbox_stale",
 					RequestID:          req.RequestID,
 					Args: recall.ReadArgs{
-						Facts: []recall.FactRequest{{Kind: recall.KindInbox, Limit: 1}},
+						Facts: []recall.FactRequest{{Kind: recall.KindInbox}},
 					},
 				},
 			}, nil
@@ -343,7 +343,7 @@ func TestCatalog_SourceMismatchAndTransientErrorSeparation(t *testing.T) {
 	if rec.calls != 1 {
 		t.Fatalf("expected 1 rewritten inbox read, got %d", rec.calls)
 	}
-	if len(rec.lastQ.Requests) != 1 || rec.lastQ.Requests[0].Kind != recall.KindInbox || rec.lastQ.Requests[0].TargetHint != "" || rec.lastQ.Requests[0].Limit != 1 {
+	if len(rec.lastQ.Requests) != 1 || rec.lastQ.Requests[0].Kind != recall.KindInbox || rec.lastQ.Requests[0].TargetHint != "" || rec.lastQ.Requests[0].Limit != 0 {
 		t.Fatalf("rewritten query must be fresh solo inbox with no hints/limit, got %+v", rec.lastQ.Requests)
 	}
 
