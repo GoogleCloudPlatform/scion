@@ -372,3 +372,118 @@ func TestNew_TemplateBrokerFromEnv(t *testing.T) {
 	h.HandleCommand(&TGMessage{Text: "/new alpha bug template=lead do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
 	assert.Equal(t, "env-broker", waitCreation(t, hub).req.RuntimeBrokerID)
 }
+
+// lastReply is the text of the last message sent to the fake Telegram server.
+func lastReply(t *testing.T, tgSrv *fakeTGServerV2) string {
+	t.Helper()
+	sent := tgSrv.getSentMessages()
+	require.NotEmpty(t, sent)
+	return sent[len(sent)-1].Text
+}
+
+func TestNew_MainModeRefusesLeadAndDropsFull(t *testing.T) {
+	t.Setenv(newAgentDefaultsEnv, "alpha=worker:gpu,beta=lead:gpu")
+	t.Setenv(templateRolesEnv, "lead=full,worker=full")
+	h, tgSrv, hub, principal := newCreatingHandler(t)
+	h.mode, h.leadTemplates = modeMain, "alpha=lead:lead-broker"
+	hub.userProjects[principal] = append(hub.userProjects[principal], ProjectOption{ID: "proj-2", Slug: "beta"})
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha bug template=lead do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	assert.Equal(t, "Lead agents start in the lead bot.", lastReply(t, tgSrv), "an explicit lead template is refused")
+
+	// beta's default template is a lead template: refused too.
+	h.HandleCommand(&TGMessage{Text: "/new beta bug do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	assert.Equal(t, "Lead agents start in the lead bot.", lastReply(t, tgSrv), "a default lead template is refused")
+	assert.Empty(t, hub.created)
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha bug2 do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	c := waitCreation(t, hub)
+	assert.Equal(t, "worker", c.req.Template)
+	assert.Equal(t, "", c.req.AgentRole, "main bot never requests role full")
+}
+
+func TestNew_ModeRefusesTemplateID(t *testing.T) {
+	h, tgSrv, hub, _ := newCreatingHandler(t)
+	h.mode, h.leadTemplates = modeMain, "alpha=lead:lead-broker"
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha bug template=0b1e2c3d-4f50-6172-8394-a5b6c7d8e9f0 do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	assert.Equal(t, "Use the template name, not its ID.", lastReply(t, tgSrv))
+	assert.Empty(t, hub.created)
+}
+
+func TestNew_LeadModeStartsLeadOnly(t *testing.T) {
+	t.Setenv(newAgentDefaultsEnv, "alpha=worker:gpu")
+	h, _, hub, _ := newCreatingHandler(t)
+	h.mode, h.leadTemplates = modeLead, "alpha=lead:lead-broker"
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha template=worker what is up", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	c := waitCreation(t, hub)
+	assert.Equal(t, "lead", c.req.Template)
+	assert.Equal(t, "lead-broker", c.req.RuntimeBrokerID)
+	assert.Equal(t, "full", c.req.AgentRole)
+	assert.Contains(t, c.req.Task, "what is up")
+	assert.True(t, strings.HasPrefix(c.req.Name, "lead-"))
+}
+
+func TestNew_LeadModeProjectWithoutTeam(t *testing.T) {
+	h, tgSrv, hub, _ := newCreatingHandler(t)
+	h.mode, h.leadTemplates = modeLead, "beta=lead:p"
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha question", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	assert.Equal(t, "Project alpha has no lead team.", lastReply(t, tgSrv))
+	assert.Empty(t, hub.created)
+}
+
+func TestNew_LeadModeUsage(t *testing.T) {
+	h, tgSrv, hub, _ := newCreatingHandler(t)
+	h.mode, h.leadTemplates = modeLead, "alpha=lead:p"
+	require.NoError(t, h.store.SaveGroupLink(context.Background(), &GroupLink{
+		ChatID: -100, ProjectID: "proj-1", ProjectSlug: "alpha", LinkedAt: time.Now().UTC(), Active: true,
+	}))
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	assert.Equal(t, leadNewUsage, lastReply(t, tgSrv))
+	h.HandleCommand(&TGMessage{Text: "/new", Chat: TGChat{ID: -100, Type: "group"}, From: &TGUser{ID: 456}})
+	assert.Equal(t, leadNewUsageGroup, lastReply(t, tgSrv))
+	assert.Empty(t, hub.created)
+}
+
+func TestNew_InvalidModeFailsClosed(t *testing.T) {
+	h, tgSrv, hub, _ := newCreatingHandler(t)
+	h.mode = "Main"
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha bug do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	assert.Contains(t, lastReply(t, tgSrv), "misconfigured")
+	assert.Empty(t, hub.created)
+}
+
+func TestNew_NilAgentWithoutError(t *testing.T) {
+	h, tgSrv, hub, _ := newCreatingHandler(t)
+	nilHub := &nilAgentHub{creatingHub: hub}
+	h.hubClient = nilHub
+
+	h.HandleCommand(&TGMessage{Text: "/new alpha bug do it", Chat: TGChat{ID: 456, Type: "private"}, From: &TGUser{ID: 456}})
+	waitCreation(t, hub)
+	got := replies(h, tgSrv)
+	require.Len(t, got, 2)
+	assert.Contains(t, got[1], "Failed to create agent bug")
+}
+
+// nilAgentHub answers a create with neither an agent nor an error.
+type nilAgentHub struct{ *creatingHub }
+
+func (n *nilAgentHub) CreateAgent(ctx context.Context, projectID string, req CreateAgentRequest, onBehalfOf string) (*CreatedAgent, error) {
+	_, _ = n.creatingHub.CreateAgent(ctx, projectID, req, onBehalfOf)
+	return nil, nil
+}
+
+func TestHelp_LeadModeShowsLeadNew(t *testing.T) {
+	for _, chat := range []TGChat{{ID: 456, Type: "private"}, {ID: -100, Type: "group"}} {
+		h, tgSrv, _, _ := newTestCommandHandler(t)
+		h.mode = modeLead
+		h.HandleCommand(&TGMessage{Text: "/help", Chat: chat, From: &TGUser{ID: 456}})
+		text := lastReply(t, tgSrv)
+		assert.Contains(t, text, "lead agent")
+		assert.NotContains(t, text, "template=")
+	}
+}

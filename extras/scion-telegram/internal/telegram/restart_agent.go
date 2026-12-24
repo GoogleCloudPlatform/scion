@@ -167,6 +167,9 @@ func (h *CommandHandler) handleRestart(msg *TGMessage) {
 		h.reply(chatID, hubErrorText(err, mapping.ScionEmail, projectSlug, "Failed to list agents. Please try again later."))
 		return
 	}
+	if group {
+		agents = filterAgentsByTemplate(agents, h.groupTemplates.of(projectID, projectSlug)) // group template: only its agents
+	}
 	var agentID string
 	for _, a := range agents {
 		if strings.EqualFold(a.Slug, name) || a.ID == name {

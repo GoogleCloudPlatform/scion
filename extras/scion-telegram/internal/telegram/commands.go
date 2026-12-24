@@ -39,6 +39,13 @@ type AgentInfo struct {
 	Slug     string `json:"slug"`
 	Activity string `json:"activity,omitempty"`
 	Phase    string `json:"phase,omitempty"`
+	// CreatedBy and OwnerID are the Hub user IDs that created / own the
+	// agent. Empty when the Hub did not report them.
+	CreatedBy string `json:"createdBy,omitempty"`
+	OwnerID   string `json:"ownerId,omitempty"`
+	// Template is the Hub template the agent was created from. Empty when
+	// the Hub did not report it.
+	Template string `json:"template,omitempty"`
 }
 
 // HubClient provides access to the Scion hub API for project and agent listing.
@@ -86,6 +93,15 @@ type CommandHandler struct {
 	// templateBrokers is the template_brokers plugin config value
 	// ("template=broker,..."); empty falls back to the environment.
 	templateBrokers string
+
+	// mode and leadTemplates select the /new bot mode (plugin config keys
+	// mode, lead_templates); empty falls back to the environment.
+	mode          string
+	leadTemplates string
+
+	// groupTemplates is the group_templates setting (nil: none), set by
+	// Configure.
+	groupTemplates *groupTemplates
 
 	// memberCache remembers successful group-membership checks for /status,
 	// keyed by "userID:chatID".
@@ -347,6 +363,7 @@ func (h *CommandHandler) handleDefault(msg *TGMessage) {
 		h.reply(chatID, hubErrorText(err, mapping.ScionEmail, link.ProjectSlug, "Failed to fetch agents. Please try again later."))
 		return
 	}
+	agents = filterAgentsByTemplate(agents, h.groupTemplates.of(link.ProjectID, link.ProjectSlug)) // group template: only its agents
 
 	if len(agents) == 0 {
 		h.reply(chatID, "No agents found for this project.")
@@ -410,6 +427,7 @@ func (h *CommandHandler) handleTerminal(msg *TGMessage) {
 		h.reply(chatID, hubErrorText(err, mapping.ScionEmail, link.ProjectSlug, "Failed to fetch agents. Please try again later."))
 		return
 	}
+	agents = filterAgentsByTemplate(agents, h.groupTemplates.of(link.ProjectID, link.ProjectSlug)) // group template: only its agents
 
 	for _, agent := range agents {
 		if strings.EqualFold(agent.Slug, agentName) {
@@ -460,6 +478,7 @@ func (h *CommandHandler) handleAgents(msg *TGMessage) {
 		h.reply(chatID, hubErrorText(err, mapping.ScionEmail, link.ProjectSlug, "Failed to fetch agents. Please try again later."))
 		return
 	}
+	agents = filterAgentsByTemplate(agents, h.groupTemplates.of(link.ProjectID, link.ProjectSlug)) // group template: only its agents
 
 	if len(agents) == 0 {
 		h.reply(chatID, "No agents found for this project.")
@@ -530,7 +549,7 @@ func (h *CommandHandler) handleHelp(msg *TGMessage) {
 			"/default — Set the default agent\n" +
 			"/agents — List agents in the linked project\n" +
 			"/restart &lt;agent&gt; — Restart an agent (keeps its work, reconnects its tools)\n" +
-			"/new &lt;name&gt; [template=&lt;t&gt;] &lt;task&gt; — Create an agent as your Scion account\n" +
+			newHelpLine(h.mode, true) +
 			"/terminal &lt;agent&gt; — Get the web terminal URL for an agent\n" +
 			"/settings — Configure group settings\n" +
 			"/unlink — Unlink this group from its project\n" +
@@ -543,7 +562,7 @@ func (h *CommandHandler) handleHelp(msg *TGMessage) {
 			"/unregister — Remove your Telegram account link\n" +
 			"/restart &lt;project&gt; &lt;agent&gt; — Restart an agent (keeps its work, reconnects its tools)\n" +
 			"/projects — List the projects you can use\n" +
-			"/new &lt;project&gt; &lt;name&gt; [template=&lt;t&gt;] &lt;task&gt; — Create an agent; it talks to you here\n" +
+			newHelpLine(h.mode, false) +
 			"/status — Show linked groups and registration status\n" +
 			"/notifications — Manage per-agent notification subscriptions\n" +
 			"/help — Show this help message\n\n" +
@@ -958,10 +977,13 @@ type hubAgentsResponse struct {
 }
 
 type hubAgent struct {
-	ID       string `json:"id"`
-	Slug     string `json:"slug"`
-	Activity string `json:"activity"`
-	Phase    string `json:"phase"`
+	ID        string `json:"id"`
+	Slug      string `json:"slug"`
+	Activity  string `json:"activity"`
+	Phase     string `json:"phase"`
+	CreatedBy string `json:"createdBy"`
+	OwnerID   string `json:"ownerId"`
+	Template  string `json:"template"`
 }
 
 func (c *httpHubClient) ListProjectsFresh(ctx context.Context) ([]ProjectOption, error) {
@@ -1082,7 +1104,7 @@ func (c *httpHubClient) ListAgents(ctx context.Context, projectID, onBehalfOf st
 			return nil, err
 		}
 		for _, a := range result.Agents {
-			agents = append(agents, AgentInfo{ID: a.ID, Slug: a.Slug, Activity: a.Activity, Phase: a.Phase})
+			agents = append(agents, AgentInfo{ID: a.ID, Slug: a.Slug, Activity: a.Activity, Phase: a.Phase, CreatedBy: a.CreatedBy, OwnerID: a.OwnerID, Template: a.Template})
 		}
 		if result.NextCursor == "" {
 			return agents, nil
