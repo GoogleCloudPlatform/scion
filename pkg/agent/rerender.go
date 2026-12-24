@@ -28,8 +28,10 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/agenthome"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 )
@@ -66,6 +68,7 @@ const (
 	rerenderGroupPrompts  = "prompts"
 	rerenderGroupSkills   = "skills"
 	rerenderGroupServices = "services"
+	rerenderGroupContexts = "contexts"
 )
 
 // rerenderGroupOf maps a rerenderable config key to its group.
@@ -74,6 +77,7 @@ var rerenderGroupOf = map[string]string{
 	"agent_instructions": rerenderGroupPrompts,
 	"skills":             rerenderGroupSkills,
 	"services":           rerenderGroupServices,
+	"contexts":           rerenderGroupContexts,
 }
 
 // promptInputNames are the control-plane inputs the prompt group stages for
@@ -239,6 +243,23 @@ func rerenderProvisionedFiles(ctx context.Context, in rerenderInputs) ([]string,
 			}
 			rec.Fingerprints[rerenderGroupServices] = fp
 			changed = true
+		}
+	}
+	if groups[rerenderGroupContexts] {
+		fp, err := fingerprintJSON(in.Config.Contexts)
+		if err != nil {
+			return warnings, err
+		}
+		if fp != rec.Fingerprints[rerenderGroupContexts] {
+			enabled := in.ExperimentOn != nil && in.ExperimentOn(experiments.ContextSystem)
+			if !enabled {
+				warnings = append(warnings, "contexts: ignored: experiment hub.context_system is off")
+			} else if err := write(func() error { return rerenderContexts(ctx, in) }); err != nil {
+				return warnings, err
+			} else {
+				rec.Fingerprints[rerenderGroupContexts] = fp
+				changed = true
+			}
 		}
 	}
 	if changed {
@@ -465,6 +486,20 @@ func rerenderSkills(ctx context.Context, in rerenderInputs) error {
 // confined to the agent home.
 func rerenderServices(agentHome string, services []api.ServiceSpec) error {
 	return reconcileServicesFile(agentHome, services)
+}
+
+func rerenderContexts(ctx context.Context, in rerenderInputs) error {
+	agentHomeDir, err := agenthome.OpenCreate(in.AgentHome, 0o755)
+	if err != nil {
+		return fmt.Errorf("open agent home for contexts re-render: %w", err)
+	}
+	defer func() { _ = agentHomeDir.Close() }()
+
+	_, err = stageAndAggregateContexts(ctx, agentHomeDir, in.Chain, in.Inline, contextRuntimeMetadata{
+		AgentName:  in.AgentName,
+		ProjectDir: in.ProjectDir,
+	})
+	return err
 }
 
 func inlineString(c *api.ScionConfig, get func(*api.ScionConfig) string) string {

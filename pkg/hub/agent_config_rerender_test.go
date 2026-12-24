@@ -37,6 +37,7 @@ var wantRerenderedAtStart = map[string]bool{
 	"config.agent_instructions": true,
 	"config.skills":             true,
 	"config.services":           true,
+	"config.contexts":           true,
 }
 
 // noContainerPhases are the phases with no live or transitional container.

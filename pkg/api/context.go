@@ -16,9 +16,11 @@ package api
 
 import (
 	"fmt"
+	"net/url"
 	"path"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // ContextType identifies the source kind of a ContextItem.
@@ -32,6 +34,11 @@ const (
 	// ContextTypeRuntime injects Scion-native runtime metadata (agent name,
 	// project, template, harness-config).
 	ContextTypeRuntime ContextType = "runtime"
+	// ContextTypeGit clones an external Git repository (or subpath) into the
+	// agent home at mount_path.
+	ContextTypeGit ContextType = "git"
+	// ContextTypeURL fetches content from an HTTPS URL.
+	ContextTypeURL ContextType = "url"
 )
 
 const (
@@ -43,11 +50,42 @@ const (
 	MaxContextItemBytes = 1 << 20 // 1 MiB
 	// MaxContextTotalBytes bounds the combined size of all staged context items.
 	MaxContextTotalBytes = 8 << 20 // 8 MiB
-	// MaxContextMountFiles bounds the file count when mounting a directory context.
+	// MaxContextMountFiles bounds the file count when mounting a directory or repo.
 	MaxContextMountFiles = 1024
+	// MaxContextGitDepth bounds the explicit shallow clone depth.
+	MaxContextGitDepth = 100
+	// DefaultContextURLTimeout is the default HTTP timeout for URL contexts.
+	DefaultContextURLTimeout = 30 * time.Second
+	// MaxContextURLTimeout bounds the configurable HTTP timeout for URL contexts.
+	MaxContextURLTimeout = 2 * time.Minute
+	// MaxContextURLRedirects bounds HTTP redirects followed for URL contexts.
+	MaxContextURLRedirects = 5
 )
 
-var contextNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
+var (
+	contextNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
+	scpGitURLRe   = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[A-Za-z0-9._/-]+$`)
+)
+
+// ContextGit configures a git-sourced ContextItem.
+// Authentication uses the host's configured Git credential helper / SSH agent;
+// arbitrary raw token fields are intentionally excluded so templates do not
+// introduce a competing secret channel.
+type ContextGit struct {
+	Repository        string `json:"repository" yaml:"repository" koanf:"repository"`
+	Ref               string `json:"ref,omitempty" yaml:"ref,omitempty" koanf:"ref"`
+	Subpath           string `json:"subpath,omitempty" yaml:"subpath,omitempty" koanf:"subpath"`
+	Depth             int    `json:"depth,omitempty" yaml:"depth,omitempty" koanf:"depth"`
+	RecurseSubmodules bool   `json:"recurse_submodules,omitempty" yaml:"recurse_submodules,omitempty" koanf:"recurse_submodules"`
+}
+
+// ContextURL configures an HTTPS-sourced ContextItem.
+// Inline secret headers are intentionally excluded to avoid creating a second
+// secret channel inside template YAML and agent config records.
+type ContextURL struct {
+	Source  string `json:"source" yaml:"source" koanf:"source"`
+	Timeout string `json:"timeout,omitempty" yaml:"timeout,omitempty" koanf:"timeout"`
+}
 
 // ContextItem declares an additional piece of context to merge across the
 // template chain and inline config (GoogleCloudPlatform/scion#625).
@@ -55,23 +93,31 @@ var contextNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 // Items without MountPath are aggregated as XML-tagged <context name="...">
 // blocks and appended to the agent's rendered instructions (preserving any
 // repository AGENTS.md). Items with MountPath are staged into the agent home
-// at MountPath, confined by pkg/agenthome.
+// at MountPath, confined by pkg/agenthome and tracked by a manifest for
+// cleanup when removed.
 type ContextItem struct {
 	Name        string      `json:"name" yaml:"name" koanf:"name"`
 	Description string      `json:"description,omitempty" yaml:"description,omitempty" koanf:"description"`
-	Type        ContextType `json:"type" yaml:"type" koanf:"type"`
+	Type        ContextType `json:"type,omitempty" yaml:"type,omitempty" koanf:"type"`
 	// Text is inline content for Type == ContextTypeText.
 	Text string `json:"text,omitempty" yaml:"text,omitempty" koanf:"text"`
 	// Path is a template-relative file or directory for Type == ContextTypeFile.
 	Path string `json:"path,omitempty" yaml:"path,omitempty" koanf:"path"`
+	// Git configures Type == ContextTypeGit.
+	Git *ContextGit `json:"git,omitempty" yaml:"git,omitempty" koanf:"git"`
+	// URL configures Type == ContextTypeURL.
+	URL *ContextURL `json:"url,omitempty" yaml:"url,omitempty" koanf:"url"`
 	// MountPath is an optional agent-home-relative destination path.
-	// When empty, content is aggregated into agent instructions.
+	// Required for Type == ContextTypeGit. When empty for text/file/url,
+	// content is aggregated into agent instructions.
 	MountPath string `json:"mount_path,omitempty" yaml:"mount_path,omitempty" koanf:"mount_path"`
 	// FileMode sets regular-file permission bits (e.g. 0o755) when MountPath
 	// is specified. Special bits (setuid, setgid, sticky) are rejected.
 	FileMode *uint32 `json:"file_mode,omitempty" yaml:"file_mode,omitempty" koanf:"file_mode"`
 	// Optional skips resolution/staging errors for this item with a warning.
 	Optional bool `json:"optional,omitempty" yaml:"optional,omitempty" koanf:"optional"`
+	// Disabled suppresses an inherited context with the same Name after merge.
+	Disabled bool `json:"disabled,omitempty" yaml:"disabled,omitempty" koanf:"disabled"`
 	// Scope records where the item originated (e.g. "template", "inline").
 	// Annotated by config.MergeScionConfig; used for provenance.
 	Scope string `json:"scope,omitempty" yaml:"scope,omitempty" koanf:"scope"`
@@ -82,16 +128,26 @@ func ValidateContexts(items []ContextItem) error {
 	if len(items) > MaxContextItems {
 		return fmt.Errorf("contexts: too many items (%d; max %d)", len(items), MaxContextItems)
 	}
-	seen := make(map[string]int, len(items))
+	seenNames := make(map[string]int, len(items))
+	seenMounts := make(map[string]string, len(items))
 	for i, item := range items {
 		if err := item.Validate(); err != nil {
 			return fmt.Errorf("contexts[%d]: %w", i, err)
 		}
-		key := NormalizeContextName(item.Name)
-		if prev, dup := seen[key]; dup {
+		nameKey := NormalizeContextName(item.Name)
+		if prev, dup := seenNames[nameKey]; dup {
 			return fmt.Errorf("contexts[%d]: duplicate name %q (already declared at contexts[%d])", i, item.Name, prev)
 		}
-		seen[key] = i
+		seenNames[nameKey] = i
+
+		if item.Disabled || item.MountPath == "" {
+			continue
+		}
+		mountKey := path.Clean(item.MountPath)
+		if prevName, dup := seenMounts[mountKey]; dup {
+			return fmt.Errorf("contexts[%d]: (%s): duplicate mount_path %q (already used by %q)", i, item.Name, mountKey, prevName)
+		}
+		seenMounts[mountKey] = item.Name
 	}
 	return nil
 }
@@ -107,14 +163,17 @@ func (c ContextItem) Validate() error {
 	if !contextNameRe.MatchString(c.Name) {
 		return fmt.Errorf("invalid name %q (must match %s)", c.Name, contextNameRe.String())
 	}
+	if c.Disabled {
+		return nil
+	}
 
 	switch c.Type {
 	case ContextTypeText:
 		if c.Text == "" {
 			return fmt.Errorf("(%s): type %q requires text", c.Name, c.Type)
 		}
-		if c.Path != "" {
-			return fmt.Errorf("(%s): type %q does not allow path", c.Name, c.Type)
+		if c.Path != "" || c.Git != nil || c.URL != nil {
+			return fmt.Errorf("(%s): type %q only allows text", c.Name, c.Type)
 		}
 		if len(c.Text) > MaxContextItemBytes {
 			return fmt.Errorf("(%s): text exceeds max size of %d bytes", c.Name, MaxContextItemBytes)
@@ -123,27 +182,47 @@ func (c ContextItem) Validate() error {
 		if c.Path == "" {
 			return fmt.Errorf("(%s): type %q requires path", c.Name, c.Type)
 		}
-		if c.Text != "" {
-			return fmt.Errorf("(%s): type %q does not allow text", c.Name, c.Type)
+		if c.Text != "" || c.Git != nil || c.URL != nil {
+			return fmt.Errorf("(%s): type %q only allows path", c.Name, c.Type)
 		}
 		if err := validateSafeContextRelPath("path", c.Path); err != nil {
 			return fmt.Errorf("(%s): %w", c.Name, err)
 		}
 	case ContextTypeRuntime:
-		if c.Text != "" {
-			return fmt.Errorf("(%s): type %q does not allow text", c.Name, c.Type)
-		}
-		if c.Path != "" {
-			return fmt.Errorf("(%s): type %q does not allow path", c.Name, c.Type)
+		if c.Text != "" || c.Path != "" || c.Git != nil || c.URL != nil {
+			return fmt.Errorf("(%s): type %q does not allow source fields", c.Name, c.Type)
 		}
 		if c.MountPath != "" {
 			return fmt.Errorf("(%s): type %q does not allow mount_path", c.Name, c.Type)
 		}
+	case ContextTypeGit:
+		if c.Git == nil {
+			return fmt.Errorf("(%s): type %q requires git", c.Name, c.Type)
+		}
+		if c.Text != "" || c.Path != "" || c.URL != nil {
+			return fmt.Errorf("(%s): type %q only allows git", c.Name, c.Type)
+		}
+		if c.MountPath == "" {
+			return fmt.Errorf("(%s): type %q requires mount_path", c.Name, c.Type)
+		}
+		if err := validateContextGit(c.Git); err != nil {
+			return fmt.Errorf("(%s): %w", c.Name, err)
+		}
+	case ContextTypeURL:
+		if c.URL == nil {
+			return fmt.Errorf("(%s): type %q requires url", c.Name, c.Type)
+		}
+		if c.Text != "" || c.Path != "" || c.Git != nil {
+			return fmt.Errorf("(%s): type %q only allows url", c.Name, c.Type)
+		}
+		if err := validateContextURL(c.URL); err != nil {
+			return fmt.Errorf("(%s): %w", c.Name, err)
+		}
 	case "":
 		return fmt.Errorf("(%s): missing required field: type", c.Name)
 	default:
-		return fmt.Errorf("(%s): unsupported type %q (supported: %q, %q, %q)",
-			c.Name, c.Type, ContextTypeText, ContextTypeFile, ContextTypeRuntime)
+		return fmt.Errorf("(%s): unsupported type %q (supported: %q, %q, %q, %q, %q)",
+			c.Name, c.Type, ContextTypeText, ContextTypeFile, ContextTypeRuntime, ContextTypeGit, ContextTypeURL)
 	}
 
 	if c.MountPath != "" {
@@ -157,6 +236,87 @@ func (c ContextItem) Validate() error {
 		}
 		if *c.FileMode > 0o777 {
 			return fmt.Errorf("(%s): invalid file_mode %#o (special bits not allowed; must be <= 0777)", c.Name, *c.FileMode)
+		}
+	}
+	return nil
+}
+
+func validateContextGit(g *ContextGit) error {
+	repo := strings.TrimSpace(g.Repository)
+	if repo == "" {
+		return fmt.Errorf("git.repository is required")
+	}
+	if strings.HasPrefix(repo, "-") {
+		return fmt.Errorf("git.repository must not start with '-'")
+	}
+	if strings.ContainsAny(repo, "\x00 \t\r\n") {
+		return fmt.Errorf("git.repository must not contain whitespace or NUL bytes")
+	}
+	if strings.Contains(repo, "://") {
+		u, err := url.Parse(repo)
+		if err != nil {
+			return fmt.Errorf("invalid git.repository URL: %w", err)
+		}
+		switch strings.ToLower(u.Scheme) {
+		case "https", "git":
+			if u.User != nil {
+				return fmt.Errorf("git.repository must not embed credentials")
+			}
+			if u.Host == "" {
+				return fmt.Errorf("git.repository URL must include host")
+			}
+		case "ssh":
+			if u.Host == "" {
+				return fmt.Errorf("git.repository SSH URL must include host")
+			}
+		default:
+			return fmt.Errorf("git.repository scheme %q is not allowed (must be https, ssh, or git)", u.Scheme)
+		}
+	} else if !scpGitURLRe.MatchString(repo) {
+		return fmt.Errorf("git.repository must be an https://, ssh://, git://, or SCP-style git URL")
+	}
+
+	if g.Ref != "" {
+		if strings.HasPrefix(g.Ref, "-") || strings.ContainsAny(g.Ref, "\x00 \t\r\n") || strings.Contains(g.Ref, "..") {
+			return fmt.Errorf("invalid git.ref %q", g.Ref)
+		}
+	}
+	if g.Subpath != "" {
+		if err := validateSafeContextRelPath("git.subpath", g.Subpath); err != nil {
+			return err
+		}
+	}
+	if g.Depth < 0 || g.Depth > MaxContextGitDepth {
+		return fmt.Errorf("git.depth must be between 0 and %d", MaxContextGitDepth)
+	}
+	return nil
+}
+
+func validateContextURL(u *ContextURL) error {
+	raw := strings.TrimSpace(u.Source)
+	if raw == "" {
+		return fmt.Errorf("url.source is required")
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid url.source: %w", err)
+	}
+	if strings.ToLower(parsed.Scheme) != "https" {
+		return fmt.Errorf("url.source must use https scheme")
+	}
+	if parsed.Host == "" {
+		return fmt.Errorf("url.source must include host")
+	}
+	if parsed.User != nil {
+		return fmt.Errorf("url.source must not embed credentials")
+	}
+	if u.Timeout != "" {
+		d, err := ParseDuration(u.Timeout)
+		if err != nil {
+			return fmt.Errorf("url.timeout: %w", err)
+		}
+		if d <= 0 || d > MaxContextURLTimeout {
+			return fmt.Errorf("url.timeout must be > 0 and <= %s", MaxContextURLTimeout)
 		}
 	}
 	return nil

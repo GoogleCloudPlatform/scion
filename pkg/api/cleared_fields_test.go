@@ -261,7 +261,7 @@ func TestScionConfigClearedFieldsWireOnly(t *testing.T) {
 // changed_fields entry may name: exactly the system prompt, the agent
 // instructions, the skills and the services.
 func TestRerenderableConfigKeys(t *testing.T) {
-	want := []string{"agent_instructions", "services", "skills", "system_prompt"}
+	want := []string{"agent_instructions", "contexts", "services", "skills", "system_prompt"}
 	if got := RerenderableConfigKeys(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("RerenderableConfigKeys() = %v, want %v", got, want)
 	}

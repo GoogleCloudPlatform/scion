@@ -1772,6 +1772,14 @@ func cloneContextItem(item api.ContextItem) api.ContextItem {
 		mode := *item.FileMode
 		cp.FileMode = &mode
 	}
+	if item.Git != nil {
+		g := *item.Git
+		cp.Git = &g
+	}
+	if item.URL != nil {
+		u := *item.URL
+		cp.URL = &u
+	}
 	return cp
 }
 

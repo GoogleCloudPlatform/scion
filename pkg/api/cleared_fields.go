@@ -183,6 +183,7 @@ var rerenderableConfigKeys = map[string]bool{
 	"agent_instructions": true,
 	"skills":             true,
 	"services":           true,
+	"contexts":           true,
 }
 
 // RerenderableConfigKeys returns the keys a ScionConfig.ChangedFields entry

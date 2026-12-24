@@ -32,12 +32,16 @@ func TestValidateContexts(t *testing.T) {
 			items: nil,
 		},
 		{
-			name: "valid text file and runtime",
+			name: "valid text file runtime git url and disabled",
 			items: []ContextItem{
 				{Name: "rules", Type: ContextTypeText, Text: "follow gofmt"},
 				{Name: "guide", Type: ContextTypeFile, Path: "context/guide.md"},
 				{Name: "script", Type: ContextTypeFile, Path: "context/run.sh", MountPath: ".scripts/run.sh", FileMode: uint32Ptr(0o755)},
 				{Name: "meta", Type: ContextTypeRuntime},
+				{Name: "lib", Type: ContextTypeGit, MountPath: "repos/lib", Git: &ContextGit{Repository: "https://github.com/org/lib.git", Ref: "main", Depth: 1, Subpath: "docs"}},
+				{Name: "ssh-lib", Type: ContextTypeGit, MountPath: "repos/ssh", Git: &ContextGit{Repository: "git@github.com:org/repo.git"}},
+				{Name: "spec", Type: ContextTypeURL, MountPath: "specs/api.yaml", URL: &ContextURL{Source: "https://example.com/openapi.yaml", Timeout: "15s"}},
+				{Name: "suppressed", Disabled: true},
 			},
 		},
 		{
@@ -51,7 +55,7 @@ func TestValidateContexts(t *testing.T) {
 			wantErr: "invalid name",
 		},
 		{
-			name: "duplicate name case-insensitive",
+			name: "duplicate name",
 			items: []ContextItem{
 				{Name: "rules", Type: ContextTypeText, Text: "a"},
 				{Name: "rules", Type: ContextTypeText, Text: "b"},
@@ -59,14 +63,29 @@ func TestValidateContexts(t *testing.T) {
 			wantErr: "duplicate name",
 		},
 		{
+			name: "duplicate active mount_path rejected",
+			items: []ContextItem{
+				{Name: "first", Type: ContextTypeText, Text: "a", MountPath: "shared.md"},
+				{Name: "second", Type: ContextTypeText, Text: "b", MountPath: "./shared.md"},
+			},
+			wantErr: "duplicate mount_path",
+		},
+		{
+			name: "disabled item ignored for duplicate mount_path",
+			items: []ContextItem{
+				{Name: "first", Type: ContextTypeText, Text: "a", MountPath: "shared.md", Disabled: true},
+				{Name: "second", Type: ContextTypeText, Text: "b", MountPath: "shared.md"},
+			},
+		},
+		{
 			name:    "text requires text field",
 			items:   []ContextItem{{Name: "rules", Type: ContextTypeText}},
 			wantErr: "requires text",
 		},
 		{
-			name:    "text forbids path",
+			name:    "text forbids extra source fields",
 			items:   []ContextItem{{Name: "rules", Type: ContextTypeText, Text: "a", Path: "a.md"}},
-			wantErr: "does not allow path",
+			wantErr: "only allows text",
 		},
 		{
 			name:    "text rejects oversized body",
@@ -114,8 +133,48 @@ func TestValidateContexts(t *testing.T) {
 			wantErr: "special bits not allowed",
 		},
 		{
+			name:    "git requires mount_path",
+			items:   []ContextItem{{Name: "repo", Type: ContextTypeGit, Git: &ContextGit{Repository: "https://github.com/org/repo.git"}}},
+			wantErr: "requires mount_path",
+		},
+		{
+			name:    "git rejects file scheme",
+			items:   []ContextItem{{Name: "repo", Type: ContextTypeGit, MountPath: "repos/r", Git: &ContextGit{Repository: "file:///tmp/repo"}}},
+			wantErr: "not allowed",
+		},
+		{
+			name:    "git rejects option injection",
+			items:   []ContextItem{{Name: "repo", Type: ContextTypeGit, MountPath: "repos/r", Git: &ContextGit{Repository: "--upload-pack=evil"}}},
+			wantErr: "must not start with '-'",
+		},
+		{
+			name:    "git rejects embedded credentials",
+			items:   []ContextItem{{Name: "repo", Type: ContextTypeGit, MountPath: "repos/r", Git: &ContextGit{Repository: "https://user:pass@github.com/org/repo.git"}}},
+			wantErr: "must not embed credentials",
+		},
+		{
+			name:    "git rejects excessive depth",
+			items:   []ContextItem{{Name: "repo", Type: ContextTypeGit, MountPath: "repos/r", Git: &ContextGit{Repository: "https://github.com/org/repo.git", Depth: MaxContextGitDepth + 1}}},
+			wantErr: "git.depth must be between",
+		},
+		{
+			name:    "url rejects http scheme",
+			items:   []ContextItem{{Name: "u", Type: ContextTypeURL, URL: &ContextURL{Source: "http://example.com/a.md"}}},
+			wantErr: "must use https scheme",
+		},
+		{
+			name:    "url rejects embedded credentials",
+			items:   []ContextItem{{Name: "u", Type: ContextTypeURL, URL: &ContextURL{Source: "https://user:pass@example.com/a.md"}}},
+			wantErr: "must not embed credentials",
+		},
+		{
+			name:    "url rejects excessive timeout",
+			items:   []ContextItem{{Name: "u", Type: ContextTypeURL, URL: &ContextURL{Source: "https://example.com/a.md", Timeout: "10m"}}},
+			wantErr: "url.timeout must be",
+		},
+		{
 			name:    "unsupported type rejected",
-			items:   []ContextItem{{Name: "repo", Type: ContextType("git")}},
+			items:   []ContextItem{{Name: "cm", Type: ContextType("configmap")}},
 			wantErr: "unsupported type",
 		},
 	}

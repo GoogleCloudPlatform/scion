@@ -17,18 +17,42 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"net/http"
+	"net/url"
 	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agenthome"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 )
+
+const (
+	contextManifestRel     = ".scion/context-manifest.json"
+	contextManifestVersion = 1
+	maxContextManifestSize = 256 * 1024 // 256 KiB
+)
+
+// contextManifest records the agent-home-relative paths Scion previously
+// staged for mounted ContextItems, so removed entries are pruned on the next
+// render without deleting unknown user files.
+type contextManifest struct {
+	Version int      `json:"version"`
+	Mounted []string `json:"mounted,omitempty"`
+}
 
 // contextSourceItem pairs a declared ContextItem with the template that
 // declared it (nil for inline config entries), so type "file" resolves
@@ -47,6 +71,34 @@ type contextRuntimeMetadata struct {
 	TemplateName      string
 	HarnessConfigName string
 }
+
+// contextHTTPClient and contextGitRunner are package-level seams so unit tests
+// can exercise URL and Git context handling deterministically without network.
+var (
+	contextHTTPClient = func(timeout time.Duration) *http.Client {
+		return &http.Client{
+			Timeout: timeout,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= api.MaxContextURLRedirects {
+					return fmt.Errorf("exceeded max redirects (%d)", api.MaxContextURLRedirects)
+				}
+				if strings.ToLower(req.URL.Scheme) != "https" {
+					return errors.New("redirect to non-https scheme refused")
+				}
+				if req.URL.User != nil {
+					return errors.New("redirect with embedded credentials refused")
+				}
+				return nil
+			},
+		}
+	}
+
+	contextGitRunner = func(ctx context.Context, args []string, env []string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Env = env
+		return cmd.CombinedOutput()
+	}
+)
 
 // contextSystemEnabled reports whether hub.context_system is enabled for this
 // provisioning/start. Mirrors agentPluginsEnabled: in broker mode the hub's
@@ -75,7 +127,8 @@ func hasContextItems(chain []*config.Template, inlineCfg *api.ScionConfig) bool 
 
 // collectMergedContextSources gathers ContextItems from each template in chain
 // (in order) followed by inlineCfg, deduplicating by normalized Name with
-// last-declaration-wins semantics.
+// last-declaration-wins semantics. Disabled items remain in the merged slice
+// until validation passes and are then skipped during staging/rendering.
 func collectMergedContextSources(chain []*config.Template, inlineCfg *api.ScionConfig) []contextSourceItem {
 	var all []contextSourceItem
 	for _, tpl := range chain {
@@ -127,8 +180,9 @@ func collectMergedContextSources(chain []*config.Template, inlineCfg *api.ScionC
 }
 
 // stageAndAggregateContexts validates, stages mounted context items into
-// agentHome (confined via pkg/agenthome), and returns the aggregated XML-tagged
-// markdown block for all items without mount_path.
+// agentHome (confined via pkg/agenthome), prunes previously mounted paths
+// recorded in contextManifestRel that are no longer active, and returns the
+// aggregated XML-tagged markdown block for all active items without mount_path.
 func stageAndAggregateContexts(
 	ctx context.Context,
 	agentHome *agenthome.Home,
@@ -137,7 +191,16 @@ func stageAndAggregateContexts(
 	meta contextRuntimeMetadata,
 ) ([]byte, error) {
 	sources := collectMergedContextSources(chain, inlineCfg)
+	prevManifest := readContextManifest(agentHome)
 	if len(sources) == 0 {
+		if len(prevManifest.Mounted) > 0 {
+			if err := pruneRemovedContextMounts(agentHome, prevManifest.Mounted, nil); err != nil {
+				return nil, err
+			}
+			if err := writeContextManifest(agentHome, nil); err != nil {
+				return nil, err
+			}
+		}
 		return nil, nil
 	}
 
@@ -151,11 +214,15 @@ func stageAndAggregateContexts(
 
 	var (
 		blocks     []string
+		newMounted []string
 		totalBytes int64
 	)
 
 	for _, src := range sources {
 		item := src.item
+		if item.Disabled {
+			continue
+		}
 		if item.MountPath != "" {
 			cleanMount := path.Clean(item.MountPath)
 			if reserved, collides := collidesWithReservedHomePath(cleanMount); collides {
@@ -166,7 +233,7 @@ func stageAndAggregateContexts(
 				}
 				return nil, err
 			}
-			n, err := stageMountedContextItem(agentHome, src, cleanMount)
+			n, err := stageMountedContextItem(ctx, agentHome, src, cleanMount)
 			if err != nil {
 				if item.Optional {
 					addStartWarning(ctx, fmt.Sprintf("contexts: skipped optional item %q: %v", item.Name, err))
@@ -174,6 +241,7 @@ func stageAndAggregateContexts(
 				}
 				return nil, fmt.Errorf("context %q: %w", item.Name, err)
 			}
+			newMounted = append(newMounted, cleanMount)
 			totalBytes += n
 			if totalBytes > api.MaxContextTotalBytes {
 				return nil, fmt.Errorf("contexts: total staged size exceeds limit of %d bytes", api.MaxContextTotalBytes)
@@ -181,7 +249,7 @@ func stageAndAggregateContexts(
 			continue
 		}
 
-		content, err := resolveAggregatedContextContent(src, meta)
+		content, err := resolveAggregatedContextContent(ctx, src, meta)
 		if err != nil {
 			if item.Optional {
 				addStartWarning(ctx, fmt.Sprintf("contexts: skipped optional item %q: %v", item.Name, err))
@@ -202,19 +270,81 @@ func stageAndAggregateContexts(
 		blocks = append(blocks, formatContextBlock(item.Name, content))
 	}
 
+	if len(prevManifest.Mounted) > 0 {
+		if err := pruneRemovedContextMounts(agentHome, prevManifest.Mounted, newMounted); err != nil {
+			return nil, err
+		}
+	}
+	if len(newMounted) > 0 || len(prevManifest.Mounted) > 0 {
+		if err := writeContextManifest(agentHome, newMounted); err != nil {
+			return nil, err
+		}
+	}
+
 	if len(blocks) == 0 {
 		return nil, nil
 	}
 	return []byte(strings.Join(blocks, "\n\n")), nil
 }
 
-func resolveAggregatedContextContent(src contextSourceItem, meta contextRuntimeMetadata) ([]byte, error) {
+func readContextManifest(agentHome *agenthome.Home) contextManifest {
+	if agentHome == nil {
+		return contextManifest{Version: contextManifestVersion}
+	}
+	data, err := agentHome.ReadFile(contextManifestRel, maxContextManifestSize)
+	if err != nil {
+		return contextManifest{Version: contextManifestVersion}
+	}
+	var m contextManifest
+	if err := json.Unmarshal(data, &m); err != nil || m.Version != contextManifestVersion {
+		return contextManifest{Version: contextManifestVersion}
+	}
+	return m
+}
+
+func writeContextManifest(agentHome *agenthome.Home, mounted []string) error {
+	sorted := slices.Clone(mounted)
+	sort.Strings(sorted)
+	m := contextManifest{
+		Version: contextManifestVersion,
+		Mounted: sorted,
+	}
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal context manifest: %w", err)
+	}
+	return agentHome.WriteFile(contextManifestRel, data, 0o644)
+}
+
+func pruneRemovedContextMounts(agentHome *agenthome.Home, prevMounted, newMounted []string) error {
+	keep := make(map[string]bool, len(newMounted))
+	for _, p := range newMounted {
+		keep[path.Clean(p)] = true
+	}
+	for _, p := range prevMounted {
+		clean := path.Clean(p)
+		if keep[clean] {
+			continue
+		}
+		if _, collides := collidesWithReservedHomePath(clean); collides {
+			continue
+		}
+		if err := agentHome.RemoveAll(clean); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("prune removed context path %q: %w", clean, err)
+		}
+	}
+	return nil
+}
+
+func resolveAggregatedContextContent(ctx context.Context, src contextSourceItem, meta contextRuntimeMetadata) ([]byte, error) {
 	item := src.item
 	switch item.Type {
 	case api.ContextTypeText:
 		return []byte(item.Text), nil
 	case api.ContextTypeRuntime:
 		return formatRuntimeContext(meta), nil
+	case api.ContextTypeURL:
+		return fetchContextURL(ctx, item.URL)
 	case api.ContextTypeFile:
 		if src.tpl == nil {
 			return nil, errors.New("type \"file\" is only supported from templates (no declaring template directory)")
@@ -254,7 +384,7 @@ func resolveAggregatedContextContent(src contextSourceItem, meta contextRuntimeM
 	}
 }
 
-func stageMountedContextItem(agentHome *agenthome.Home, src contextSourceItem, cleanMount string) (int64, error) {
+func stageMountedContextItem(ctx context.Context, agentHome *agenthome.Home, src contextSourceItem, cleanMount string) (int64, error) {
 	item := src.item
 	mode := os.FileMode(0o644)
 	if item.FileMode != nil {
@@ -268,6 +398,19 @@ func stageMountedContextItem(agentHome *agenthome.Home, src contextSourceItem, c
 			return 0, fmt.Errorf("failed to write mount_path %q: %w", cleanMount, err)
 		}
 		return int64(len(data)), nil
+
+	case api.ContextTypeURL:
+		data, err := fetchContextURL(ctx, item.URL)
+		if err != nil {
+			return 0, err
+		}
+		if err := agentHome.WriteFile(cleanMount, data, mode); err != nil {
+			return 0, fmt.Errorf("failed to write mount_path %q: %w", cleanMount, err)
+		}
+		return int64(len(data)), nil
+
+	case api.ContextTypeGit:
+		return cloneGitContextIntoHome(ctx, agentHome, item.Git, cleanMount)
 
 	case api.ContextTypeFile:
 		if src.tpl == nil {
@@ -328,6 +471,106 @@ func stageMountedContextItem(agentHome *agenthome.Home, src contextSourceItem, c
 	default:
 		return 0, fmt.Errorf("type %q does not support mount_path", item.Type)
 	}
+}
+
+func fetchContextURL(ctx context.Context, cfg *api.ContextURL) ([]byte, error) {
+	if cfg == nil {
+		return nil, errors.New("missing url config")
+	}
+	parsed, err := url.Parse(strings.TrimSpace(cfg.Source))
+	if err != nil || strings.ToLower(parsed.Scheme) != "https" || parsed.Host == "" || parsed.User != nil {
+		return nil, errors.New("invalid url.source (must be https without embedded credentials)")
+	}
+	timeout := api.DefaultContextURLTimeout
+	if cfg.Timeout != "" {
+		d, err := api.ParseDuration(cfg.Timeout)
+		if err != nil || d <= 0 || d > api.MaxContextURLTimeout {
+			return nil, fmt.Errorf("invalid url.timeout (must be > 0 and <= %s)", api.MaxContextURLTimeout)
+		}
+		timeout = d
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, errors.New("failed to build context URL request")
+	}
+	client := contextHTTPClient(timeout)
+	resp, err := client.Do(req)
+	if err != nil {
+		// Never echo full URL (which could contain a query string).
+		return nil, fmt.Errorf("failed to fetch context URL from host %q: %w", parsed.Host, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("context URL from host %q returned HTTP %d", parsed.Host, resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, api.MaxContextItemBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read context URL body from host %q: %w", parsed.Host, err)
+	}
+	if len(data) > api.MaxContextItemBytes {
+		return nil, fmt.Errorf("context URL body exceeds max size of %d bytes", api.MaxContextItemBytes)
+	}
+	return data, nil
+}
+
+func cloneGitContextIntoHome(ctx context.Context, agentHome *agenthome.Home, cfg *api.ContextGit, cleanMount string) (int64, error) {
+	if cfg == nil {
+		return 0, errors.New("missing git config")
+	}
+	tmpRoot, err := os.MkdirTemp("", "scion-ctx-git-")
+	if err != nil {
+		return 0, fmt.Errorf("failed to create temp directory for git context: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpRoot) }()
+
+	cloneDir := filepath.Join(tmpRoot, "repo")
+	depth := cfg.Depth
+	if depth <= 0 {
+		depth = 1
+	}
+	args := []string{"clone", "--depth", strconv.Itoa(depth)}
+	if cfg.Ref != "" {
+		args = append(args, "--branch", cfg.Ref)
+	}
+	if cfg.RecurseSubmodules {
+		args = append(args, "--recurse-submodules")
+	}
+	args = append(args, "--", cfg.Repository, cloneDir)
+
+	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_PROTOCOL_FROM_USER=0")
+	if out, err := contextGitRunner(ctx, args, env); err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg != "" {
+			return 0, fmt.Errorf("git clone failed: %w: %s", err, msg)
+		}
+		return 0, fmt.Errorf("git clone failed: %w", err)
+	}
+
+	srcRel := "."
+	if cfg.Subpath != "" {
+		srcRel = path.Clean(cfg.Subpath)
+	}
+	srcHome, err := agenthome.Open(cloneDir)
+	if err != nil {
+		return 0, fmt.Errorf("failed to open cloned repository: %w", err)
+	}
+	defer func() { _ = srcHome.Close() }()
+
+	if err := agenthome.CheckTree(srcHome, srcRel); err != nil {
+		return 0, fmt.Errorf("refused cloned tree %q: %w", srcRel, err)
+	}
+	lim := agenthome.Limits{
+		MaxFiles: api.MaxContextMountFiles,
+		MaxBytes: api.MaxContextTotalBytes,
+		MaxDepth: 32,
+	}
+	if err := agentHome.InstallTreeFrom(srcHome, srcRel, cleanMount, lim); err != nil {
+		return 0, fmt.Errorf("failed to install cloned repository to %q: %w", cleanMount, err)
+	}
+	return 0, nil
 }
 
 func formatContextBlock(name string, content []byte) string {

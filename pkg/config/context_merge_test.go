@@ -25,34 +25,47 @@ func TestMergeScionConfig_Contexts(t *testing.T) {
 	base := &api.ScionConfig{
 		Contexts: []api.ContextItem{
 			{Name: "shared", Type: api.ContextTypeText, Text: "base-shared", Scope: "template"},
-			{Name: "only-base", Type: api.ContextTypeText, Text: "keep-me", FileMode: &mode644, MountPath: "base.txt", Scope: "template"},
+			{Name: "drop-me", Type: api.ContextTypeText, Text: "inherited", Scope: "template"},
+			{Name: "only-base", Type: api.ContextTypeGit, MountPath: "repos/lib", Git: &api.ContextGit{Repository: "https://github.com/org/lib.git", Ref: "main"}, FileMode: &mode644, Scope: "template"},
 		},
 	}
 	override := &api.ScionConfig{
 		Contexts: []api.ContextItem{
 			{Name: "shared", Type: api.ContextTypeText, Text: "override-shared"},
-			{Name: "only-override", Type: api.ContextTypeRuntime},
+			{Name: "drop-me", Disabled: true},
+			{Name: "spec", Type: api.ContextTypeURL, URL: &api.ContextURL{Source: "https://example.com/spec.yaml"}},
 		},
 	}
 
 	merged := MergeScionConfig(base, override)
-	if len(merged.Contexts) != 3 {
-		t.Fatalf("expected 3 merged contexts, got %d: %+v", len(merged.Contexts), merged.Contexts)
+	if len(merged.Contexts) != 4 {
+		t.Fatalf("expected 4 merged contexts, got %d: %+v", len(merged.Contexts), merged.Contexts)
 	}
-	if merged.Contexts[0].Name != "only-base" || merged.Contexts[0].Text != "keep-me" {
+	if merged.Contexts[0].Name != "only-base" {
 		t.Fatalf("unexpected merged.Contexts[0]: %+v", merged.Contexts[0])
 	}
 	if merged.Contexts[1].Name != "shared" || merged.Contexts[1].Text != "override-shared" || merged.Contexts[1].Scope != "template" {
 		t.Fatalf("unexpected merged.Contexts[1]: %+v", merged.Contexts[1])
 	}
-	if merged.Contexts[2].Name != "only-override" || merged.Contexts[2].Type != api.ContextTypeRuntime || merged.Contexts[2].Scope != "template" {
-		t.Fatalf("unexpected merged.Contexts[2]: %+v", merged.Contexts[2])
+	if merged.Contexts[2].Name != "drop-me" || !merged.Contexts[2].Disabled {
+		t.Fatalf("expected drop-me disabled, got %+v", merged.Contexts[2])
+	}
+	if merged.Contexts[3].Name != "spec" || merged.Contexts[3].Type != api.ContextTypeURL {
+		t.Fatalf("unexpected merged.Contexts[3]: %+v", merged.Contexts[3])
 	}
 
-	// Mutating merged FileMode must not alias base's pointer.
+	// Mutating merged pointers must not alias base or override structs.
 	*merged.Contexts[0].FileMode = 0o755
-	if *base.Contexts[1].FileMode != 0o644 {
-		t.Fatalf("base FileMode was mutated: got %#o", *base.Contexts[1].FileMode)
+	if *base.Contexts[2].FileMode != 0o644 {
+		t.Fatalf("base FileMode was mutated: got %#o", *base.Contexts[2].FileMode)
+	}
+	merged.Contexts[0].Git.Ref = "dev"
+	if base.Contexts[2].Git.Ref != "main" {
+		t.Fatalf("base Git.Ref was mutated: got %q", base.Contexts[2].Git.Ref)
+	}
+	merged.Contexts[3].URL.Source = "https://other.example/spec.yaml"
+	if override.Contexts[2].URL.Source != "https://example.com/spec.yaml" {
+		t.Fatalf("override URL.Source was mutated: got %q", override.Contexts[2].URL.Source)
 	}
 }
 
@@ -73,6 +86,9 @@ func TestAgentSchema_Contexts(t *testing.T) {
 		"contexts:\n  - name: rules\n    type: text\n    text: follow gofmt\n",
 		"contexts:\n  - name: guide\n    type: file\n    path: context/guide.md\n    mount_path: .context/guide.md\n    file_mode: 420\n    optional: true\n    scope: template\n",
 		"contexts:\n  - name: meta\n    type: runtime\n",
+		"contexts:\n  - name: lib\n    type: git\n    mount_path: repos/lib\n    git:\n      repository: https://github.com/org/lib.git\n      ref: main\n      subpath: docs\n      depth: 1\n      recurse_submodules: false\n",
+		"contexts:\n  - name: spec\n    type: url\n    url:\n      source: https://example.com/openapi.yaml\n      timeout: 30s\n",
+		"contexts:\n  - name: inherited\n    disabled: true\n",
 		"contexts: []\n",
 	}
 	for _, doc := range valid {
@@ -83,11 +99,11 @@ func TestAgentSchema_Contexts(t *testing.T) {
 	}
 	invalid := []string{
 		"contexts:\n  - type: text\n    text: missing name\n",
-		"contexts:\n  - name: rules\n",
 		"contexts:\n  - name: Bad Name\n    type: text\n    text: hi\n",
-		"contexts:\n  - name: repo\n    type: git\n",
+		"contexts:\n  - name: cm\n    type: configmap\n",
 		"contexts:\n  - name: rules\n    type: text\n    text: hi\n    unknown: true\n",
 		"contexts:\n  - name: mode\n    type: text\n    text: hi\n    mount_path: x.sh\n    file_mode: 2541\n",
+		"contexts:\n  - name: spec\n    type: url\n    url:\n      source: https://example.com/a.yaml\n      headers:\n        Authorization: bearer\n",
 	}
 	for _, doc := range invalid {
 		errs, err := ValidateAgentConfig([]byte(doc), "1")

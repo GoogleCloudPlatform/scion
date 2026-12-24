@@ -42,6 +42,7 @@ var reservedHomeFilePaths = []string{
 	path.Join(".scion", agentInfoFileName),
 	path.Join(".scion", servicesFileName),
 	path.Join(".scion", resolvedSkillsInputName),
+	contextManifestRel,
 	TaskFileRel,
 	agentTokenFileRel,
 	agentTokenTmpFileRel,

@@ -170,6 +170,7 @@ var agentEditFields = []agentEditField{
 	{Key: "config.agent_instructions", Tier: EditTierProvision},
 	{Key: "config.skills", Tier: EditTierProvision},
 	{Key: "config.services", Tier: EditTierProvision},
+	{Key: "config.contexts", Tier: EditTierProvision},
 	{Key: "config.secrets", Tier: EditTierProvision},
 
 	// T3: principal; applied only by an explicit reincarnation.
