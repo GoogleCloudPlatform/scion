@@ -799,6 +799,8 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
       playback_state: 'speech_failed',
     });
     await el.updateComplete;
+    await Promise.resolve();
+    await el.updateComplete;
 
     const root = el.shadowRoot!;
     const speechFailEl = root.querySelector<HTMLElement>('[data-reply-play-status="msg_fr_fail"]')!;
@@ -809,6 +811,8 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
     // 2. Passive disconnect while in speech_failed preserves speech_failed copy with role="status"
     //    (connection state is announced once in the offline feed notice, not repeated per card).
     sock.close();
+    await el.updateComplete;
+    await Promise.resolve();
     await el.updateComplete;
 
     const passiveDisconnectEl = root.querySelector<HTMLElement>(
@@ -824,6 +828,8 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
 
     // 3. Explicit play attempt while disconnected surfaces disconnected phase with role="status" once.
     ctrl.selectCard('msg_fr_fail');
+    await el.updateComplete;
+    await Promise.resolve();
     await el.updateComplete;
 
     const disconnectedAttemptEl = root.querySelector<HTMLElement>(
