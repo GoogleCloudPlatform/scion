@@ -337,12 +337,41 @@ async function receiveFrame(page: Page, msg: object, socketIndex = -1): Promise<
   );
 }
 
-async function dropSocket(page: Page, socketIndex = -1): Promise<void> {
-  await page.evaluate((idx) => {
+async function dropSocket(
+  page: Page,
+  socketIndex = -1,
+  code = 1006,
+  reason = 'network_drop'
+): Promise<void> {
+  await page.evaluate(
+    ({ idx, closeCode, closeReason }) => {
+      const sockets = window.__mockVoiceHub?.sockets ?? [];
+      const target = idx < 0 ? sockets[sockets.length - 1] : sockets[idx];
+      target?.drop(closeCode, closeReason);
+    },
+    { idx: socketIndex, closeCode: code, closeReason: reason }
+  );
+}
+
+async function setNextSessionId(page: Page, sessionId: string): Promise<void> {
+  await page.evaluate((id) => {
+    if (window.__mockVoiceHub) {
+      window.__mockVoiceHub.readyOptions.sessionId = id;
+    }
+  }, sessionId);
+}
+
+async function getAllSentFrames(page: Page): Promise<Array<Record<string, unknown>>> {
+  return page.evaluate(() => {
     const sockets = window.__mockVoiceHub?.sockets ?? [];
-    const target = idx < 0 ? sockets[sockets.length - 1] : sockets[idx];
-    target?.drop(1006, 'network_drop');
-  }, socketIndex);
+    const all: Array<Record<string, unknown>> = [];
+    for (const sock of sockets) {
+      for (const raw of sock.sent) {
+        all.push(JSON.parse(raw) as Record<string, unknown>);
+      }
+    }
+    return all;
+  });
 }
 
 async function getSentFrames(
@@ -2419,5 +2448,794 @@ test.describe('Voice Mode read-only Draft card acceptance suite', () => {
     await expect(bodyInput).toBeFocused();
     const stats3 = await page.evaluate(() => window.__scionVoiceStats?.().actionCounters);
     expect(stats3?.userComposedSends).toBe(2);
+  });
+
+  test('G7 acceptance (grounded draft): confirmed single send, UNKNOWN recovery (accepted, denied, ambiguous, silence), and late receipt never restores send authority', async ({
+    page,
+  }) => {
+    await setupVoiceMockHub(page, { draftGranted: true });
+    await openVoiceAndConnect(page);
+
+    // (a) One confirmed single send (exactly one dispatch observed).
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_g7_ok',
+        revision: 1,
+        seq: 1,
+        state: 'draft',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'G7 confirmed single send',
+        actions: ['send', 'edit', 'cancel'],
+        token: 'tok_g7_ok',
+        request_id: '',
+      })
+    );
+    const okCard = page.locator('scion-voice-draft-card [data-draft-card="dr_g7_ok"]');
+    await expect(okCard).toBeVisible();
+    await okCard.locator('[data-draft-send]').click();
+    await okCard.locator('[data-draft-send]').click({ force: true });
+
+    const okSendFrames = (await getSentFrames(page)).filter(
+      (f) => f.type === 'draft.action' && f.draft_id === 'dr_g7_ok' && f.action === 'send'
+    );
+    expect(okSendFrames).toHaveLength(1);
+    const okActionId = String(okSendFrames[0].action_id);
+
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_g7_ok',
+        revision: 1,
+        seq: 2,
+        state: 'sending',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'G7 confirmed single send',
+        actions: [],
+        token: '',
+        request_id: 'req_g7_ok',
+        last_action: { action_id: okActionId, outcome: 'ok' },
+      })
+    );
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_g7_ok',
+      action_id: okActionId,
+      outcome: 'accepted',
+      message_id: 'msg_g7_ok',
+    });
+    await expect(okCard).toHaveAttribute('data-draft-state', 'accepted');
+    await expect(okCard.locator('[data-draft-heading]')).toContainText('Sent to Build · Atlas');
+    await expect(okCard.locator('[data-draft-send]')).toHaveCount(0);
+    expect(await page.evaluate(() => window.__scionVoiceStats?.().actionCounters)).toEqual({
+      drafts: 1,
+      userComposedSends: 0,
+      cancellations: 0,
+      dispatches: 1,
+    });
+
+    // (b1) UNKNOWN -> Delivery unconfirmed -> late accepted -> Sent; late draft frame never restores send authority.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_g7_unk_ok',
+        revision: 1,
+        seq: 1,
+        state: 'draft',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'G7 delayed accepted',
+        actions: ['send', 'edit', 'cancel'],
+        token: 'tok_g7_unk_ok',
+        request_id: '',
+      })
+    );
+    const unkOkCard = page.locator('scion-voice-draft-card [data-draft-card="dr_g7_unk_ok"]');
+    await unkOkCard.locator('[data-draft-send]').click();
+    const unkOkSend = (await getSentFrames(page)).find(
+      (f) => f.type === 'draft.action' && f.draft_id === 'dr_g7_unk_ok' && f.action === 'send'
+    ) as { action_id: string };
+
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_g7_unk_ok',
+        revision: 1,
+        seq: 2,
+        state: 'sending',
+        actions: [],
+        token: '',
+        request_id: 'req_g7_unk_ok',
+        last_action: { action_id: unkOkSend.action_id, outcome: 'ok' },
+      })
+    );
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_g7_unk_ok',
+      action_id: unkOkSend.action_id,
+      outcome: 'unknown',
+      reason: 'delivery unconfirmed',
+    });
+    await expect(unkOkCard).toHaveAttribute('data-draft-state', 'delivery_unconfirmed');
+    await expect(unkOkCard.locator('[data-draft-heading]')).toContainText('Delivery unconfirmed');
+    await expect(unkOkCard.locator('[data-draft-send]')).toHaveCount(0);
+
+    // Attempted same-revision regression to draft must NEVER restore send authority.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_g7_unk_ok',
+        revision: 1,
+        seq: 3,
+        state: 'draft',
+        actions: ['send', 'edit', 'cancel'],
+        token: 'tok_forged_regression',
+        request_id: 'req_g7_unk_ok',
+      })
+    );
+    await expect(unkOkCard).toHaveAttribute('data-draft-state', 'delivery_unconfirmed');
+    await expect(unkOkCard.locator('[data-draft-send]')).toHaveCount(0);
+
+    // Late accepted snapshot settles to Sent without restoring send authority or resending.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_g7_unk_ok',
+        revision: 1,
+        seq: 4,
+        state: 'accepted',
+        actions: [],
+        token: '',
+        request_id: 'req_g7_unk_ok',
+        message_id: 'msg_g7_unk_ok',
+      })
+    );
+    await expect(unkOkCard).toHaveAttribute('data-draft-state', 'accepted');
+    await expect(unkOkCard.locator('[data-draft-heading]')).toContainText('Sent to Build · Atlas');
+    await expect(unkOkCard.locator('[data-draft-send]')).toHaveCount(0);
+    expect(
+      (await getSentFrames(page)).filter(
+        (f) => f.type === 'draft.action' && f.draft_id === 'dr_g7_unk_ok' && f.action === 'send'
+      )
+    ).toHaveLength(1);
+    expect(await page.evaluate(() => window.__scionVoiceStats?.().actionCounters)).toEqual({
+      drafts: 2,
+      userComposedSends: 0,
+      cancellations: 0,
+      dispatches: 2,
+    });
+
+    // (b2) UNKNOWN -> late denied (unavailable) and late ambiguous (stale_destination) -> Not sent; never restores send authority.
+    for (const item of [
+      {
+        id: 'dr_g7_unk_denied',
+        failureCode: 'unavailable',
+        wantText: 'Not sent · Recipient unavailable',
+      },
+      {
+        id: 'dr_g7_unk_ambig',
+        failureCode: 'stale_destination',
+        wantText: 'Not sent',
+      },
+    ]) {
+      await receiveFrame(
+        page,
+        draftMsg({
+          draft_id: item.id,
+          revision: 1,
+          seq: 1,
+          state: 'draft',
+          actions: ['send', 'edit', 'cancel'],
+          token: `tok_${item.id}`,
+          request_id: '',
+        })
+      );
+      const card = page.locator(`scion-voice-draft-card [data-draft-card="${item.id}"]`);
+      await card.locator('[data-draft-send]').click();
+      const sendFrame = (await getSentFrames(page)).find(
+        (f) => f.type === 'draft.action' && f.draft_id === item.id && f.action === 'send'
+      ) as { action_id: string };
+      await receiveFrame(
+        page,
+        draftMsg({
+          draft_id: item.id,
+          revision: 1,
+          seq: 2,
+          state: 'sending',
+          actions: [],
+          token: '',
+          request_id: `req_${item.id}`,
+          last_action: { action_id: sendFrame.action_id, outcome: 'ok' },
+        })
+      );
+      await receiveFrame(page, {
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: `req_${item.id}`,
+        action_id: sendFrame.action_id,
+        outcome: 'unknown',
+        reason: 'delivery unconfirmed',
+      });
+      await expect(card).toHaveAttribute('data-draft-state', 'delivery_unconfirmed');
+
+      await receiveFrame(
+        page,
+        draftMsg({
+          draft_id: item.id,
+          revision: 1,
+          seq: 3,
+          state: 'failed',
+          failure_code: item.failureCode,
+          actions: [],
+          token: '',
+          request_id: `req_${item.id}`,
+        })
+      );
+      await expect(card).toHaveAttribute('data-draft-state', 'failed');
+      await expect(card.locator('[data-draft-heading]')).toContainText(item.wantText);
+      await expect(card.locator('[data-draft-send]')).toHaveCount(0);
+
+      // Late draft snapshot cannot revive terminal failed card.
+      await receiveFrame(
+        page,
+        draftMsg({
+          draft_id: item.id,
+          revision: 1,
+          seq: 4,
+          state: 'draft',
+          actions: ['send', 'edit', 'cancel'],
+          token: 'tok_revive_attempt',
+          request_id: `req_${item.id}`,
+        })
+      );
+      await expect(card).toHaveAttribute('data-draft-state', 'failed');
+      await expect(card.locator('[data-draft-send]')).toHaveCount(0);
+    }
+
+    // (b3) UNKNOWN -> silence -> stays Delivery unconfirmed; never restores send authority.
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_g7_unk_silent',
+        revision: 1,
+        seq: 1,
+        state: 'draft',
+        actions: ['send', 'edit', 'cancel'],
+        token: 'tok_g7_unk_silent',
+        request_id: '',
+      })
+    );
+    const silentCard = page.locator('scion-voice-draft-card [data-draft-card="dr_g7_unk_silent"]');
+    await silentCard.locator('[data-draft-send]').click();
+    const silentSend = (await getSentFrames(page)).find(
+      (f) => f.type === 'draft.action' && f.draft_id === 'dr_g7_unk_silent' && f.action === 'send'
+    ) as { action_id: string };
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_g7_unk_silent',
+        revision: 1,
+        seq: 2,
+        state: 'sending',
+        actions: [],
+        token: '',
+        request_id: 'req_g7_unk_silent',
+        last_action: { action_id: silentSend.action_id, outcome: 'ok' },
+      })
+    );
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_g7_unk_silent',
+      action_id: silentSend.action_id,
+      outcome: 'unknown',
+      reason: 'delivery unconfirmed',
+    });
+    // Silence on receipt (unrelated caption only).
+    await receiveFrame(page, {
+      v: 1,
+      type: 'caption.update',
+      epoch: 1,
+      speaker: 'assistant',
+      span_id: 'sp_silent_check',
+      seq: 1,
+      text: 'Standing by.',
+      final: true,
+    });
+    await expect(silentCard).toHaveAttribute('data-draft-state', 'delivery_unconfirmed');
+    await expect(silentCard.locator('[data-draft-heading]')).toContainText('Delivery unconfirmed');
+    await expect(silentCard.locator('[data-draft-send]')).toHaveCount(0);
+
+    // Final counters: 5 drafts seen, 0 user-composed sends, 0 cancellations, exactly 2 confirmed dispatches.
+    expect(await page.evaluate(() => window.__scionVoiceStats?.().actionCounters)).toEqual({
+      drafts: 5,
+      userComposedSends: 0,
+      cancellations: 0,
+      dispatches: 2,
+    });
+  });
+
+  test('G7 acceptance (grounded draft): reconnect and eviction never silently resend', async ({
+    page,
+  }) => {
+    await setupVoiceMockHub(page, { draftGranted: true, sessionId: 'vs_g7_dr_1' });
+    await openVoiceAndConnect(page);
+
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_g7_reconn',
+        revision: 1,
+        seq: 1,
+        state: 'draft',
+        recipient_label: 'Build',
+        project_label: 'Atlas',
+        body: 'G7 reconnect no-resend draft',
+        actions: ['send', 'edit', 'cancel'],
+        token: 'tok_g7_reconn',
+        request_id: '',
+      })
+    );
+    const card = page.locator('scion-voice-draft-card [data-draft-card="dr_g7_reconn"]');
+    await card.locator('[data-draft-send]').click();
+    const send0 = (await getSentFrames(page, 0)).find(
+      (f) => f.type === 'draft.action' && f.draft_id === 'dr_g7_reconn' && f.action === 'send'
+    ) as { action_id: string };
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_g7_reconn',
+        revision: 1,
+        seq: 2,
+        state: 'sending',
+        actions: [],
+        token: '',
+        request_id: 'req_g7_reconn',
+        last_action: { action_id: send0.action_id, outcome: 'ok' },
+      }),
+      0
+    );
+
+    const micBtn = page.locator('scion-voice-mic-button button.voice-mic-btn').first();
+
+    // 1. Network drop (1006) during sending -> delivery_unconfirmed -> reconnect (new session_id).
+    await dropSocket(page, 0, 1006, 'network_drop');
+    await expect(card).toHaveAttribute('data-draft-state', 'delivery_unconfirmed');
+    await expect(card.locator('[data-draft-send]')).toHaveCount(0);
+
+    await setNextSessionId(page, 'vs_g7_dr_2');
+    await micBtn.click();
+    await expect(page.locator('scion-page-voice [data-connection="connected"]')).toBeVisible();
+    await micBtn.click();
+    await expect
+      .poll(async () => page.evaluate(() => window.__mockVoiceHub?.sockets.length ?? 0))
+      .toBe(2);
+
+    expect(
+      (await getSentFrames(page, 1)).filter((f) => f.type === 'draft.action' && f.action === 'send')
+    ).toHaveLength(0);
+    expect(
+      (await getAllSentFrames(page)).filter((f) => f.type === 'draft.action' && f.action === 'send')
+    ).toHaveLength(1);
+    expect(
+      (await page.evaluate(() => window.__scionVoiceStats?.().actionCounters))?.dispatches
+    ).toBe(0);
+
+    // 2. Eviction (1008 voice_config_changed) -> reconnect -> still zero resends.
+    await dropSocket(page, 1, 1008, 'voice_config_changed');
+    await setNextSessionId(page, 'vs_g7_dr_3');
+    await micBtn.click();
+    await expect(page.locator('scion-page-voice [data-connection="connected"]')).toBeVisible();
+    await micBtn.click();
+    await expect
+      .poll(async () => page.evaluate(() => window.__mockVoiceHub?.sockets.length ?? 0))
+      .toBe(3);
+
+    expect(
+      (await getSentFrames(page, 2)).filter((f) => f.type === 'draft.action' && f.action === 'send')
+    ).toHaveLength(0);
+    expect(
+      (await getAllSentFrames(page)).filter((f) => f.type === 'draft.action' && f.action === 'send')
+    ).toHaveLength(1);
+    expect(
+      (await page.evaluate(() => window.__scionVoiceStats?.().actionCounters))?.dispatches
+    ).toBe(0);
+
+    // 3. Confirm via read-only Check status -> dispatches becomes 1; subsequent eviction + reconnect keeps dispatches=1 and sends=1.
+    await card.locator('[data-draft-check-status]').click();
+    const checkFrame = (await getSentFrames(page, 2)).find(
+      (f) => f.type === 'draft.action' && f.action === 'check_status'
+    ) as { action_id: string };
+    await receiveFrame(
+      page,
+      {
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_g7_reconn',
+        action_id: checkFrame.action_id,
+        outcome: 'accepted',
+        message_id: 'msg_g7_reconn',
+      },
+      2
+    );
+    await expect(card).toHaveAttribute('data-draft-state', 'accepted');
+    expect(
+      (await page.evaluate(() => window.__scionVoiceStats?.().actionCounters))?.dispatches
+    ).toBe(1);
+
+    await dropSocket(page, 2, 1001, 'going_away');
+    await setNextSessionId(page, 'vs_g7_dr_4');
+    await micBtn.click();
+    await expect(page.locator('scion-page-voice [data-connection="connected"]')).toBeVisible();
+    await micBtn.click();
+    await expect
+      .poll(async () => page.evaluate(() => window.__mockVoiceHub?.sockets.length ?? 0))
+      .toBe(4);
+
+    expect(
+      (await getSentFrames(page, 3)).filter((f) => f.type === 'draft.action' && f.action === 'send')
+    ).toHaveLength(0);
+    expect(
+      (await getAllSentFrames(page)).filter((f) => f.type === 'draft.action' && f.action === 'send')
+    ).toHaveLength(1);
+    expect(
+      (await page.evaluate(() => window.__scionVoiceStats?.().actionCounters))?.dispatches
+    ).toBe(1);
+  });
+
+  test('G7 acceptance (Gemini manual composer): confirmed single send, UNKNOWN recovery (accepted, denied, ambiguous, silence), and late receipt never restores send authority', async ({
+    page,
+  }) => {
+    let restSendCount = 0;
+    await setupVoiceMockHub(page, {
+      draftGranted: true,
+      onRestDelegateSend: () => {
+        restSendCount++;
+      },
+    });
+    await openVoiceAndConnect(page);
+
+    const openOfferAndSubmit = async (
+      offerId: string,
+      seq: number,
+      text: string
+    ): Promise<string> => {
+      await receiveFrame(
+        page,
+        draftMsg({
+          draft_id: offerId,
+          revision: 1,
+          seq,
+          state: 'composer',
+          recipient_label: '',
+          project_label: '',
+          body: '',
+          reason_category: 'evidence_unavailable',
+          actions: ['compose', 'dismiss'],
+          token: '',
+          request_id: '',
+        })
+      );
+      await page
+        .locator(`scion-voice-draft-card [data-draft-card="${offerId}"] [data-draft-compose]`)
+        .click();
+      const composer = page.locator('scion-voice-blank-composer [data-composer-card]');
+      await expect(composer).toBeVisible();
+      await expect(composer.locator('[data-composer-recipient]')).toHaveValue('');
+      await expect(composer.locator('[data-composer-body]')).toHaveValue('');
+      await composer
+        .locator('[data-composer-recipient]')
+        .selectOption('11111111-1111-1111-1111-111111111111');
+      await composer.locator('[data-composer-body]').fill(text);
+      await composer.locator('[data-composer-send]').click();
+      await composer.locator('[data-composer-send]').click({ force: true });
+
+      const matching = (await getSentFrames(page)).filter(
+        (f) => f.type === 'draft.action' && f.action === 'compose' && f.draft_id === offerId
+      );
+      expect(matching).toHaveLength(1);
+      return String(matching[0].action_id);
+    };
+
+    const composer = page.locator('scion-voice-blank-composer [data-composer-card]');
+
+    // (a) One confirmed single send (exactly one dispatch observed).
+    const act1 = await openOfferAndSubmit('dr_g7_gem_1', 1, 'G7 Gemini confirmed send');
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_g7_gem_1',
+      action_id: act1,
+      outcome: 'accepted',
+      message_id: 'msg_g7_gem_1',
+    });
+    await expect(composer).toHaveCount(0);
+    await expect(page.locator('scion-page-voice [data-composer-status-notice]')).toContainText(
+      'Message sent to Build · Atlas.'
+    );
+    expect(await page.evaluate(() => window.__scionVoiceStats?.().actionCounters)).toEqual({
+      drafts: 0,
+      userComposedSends: 1,
+      cancellations: 0,
+      dispatches: 1,
+    });
+
+    // (b1) UNKNOWN -> Delivery unconfirmed -> late accepted -> Sent; never restores send authority.
+    const act2 = await openOfferAndSubmit('dr_g7_gem_2', 2, 'G7 Gemini late accepted');
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_g7_gem_2',
+      action_id: act2,
+      outcome: 'unknown',
+      reason: 'delivery unconfirmed',
+    });
+    await expect(composer).toHaveAttribute('data-composer-late-status', 'delivery_unconfirmed');
+    await expect(composer.locator('[data-composer-send]')).toHaveCount(0);
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_g7_gem_2',
+      action_id: act2,
+      outcome: 'accepted',
+      message_id: 'msg_g7_gem_2',
+    });
+    await expect(composer).toHaveAttribute('data-composer-late-status', 'sent');
+    await expect(composer.locator('[data-composer-heading]')).toContainText('Sent');
+    await expect(composer.locator('[data-composer-send]')).toHaveCount(0);
+    await expect(composer.locator('[data-composer-recipient]')).toHaveCount(0);
+    await expect(composer.locator('[data-composer-body]')).toHaveCount(0);
+    await composer.locator('[data-composer-dismiss]').click();
+
+    // (b2) UNKNOWN -> late denied -> Not sent; never restores send authority.
+    const act3 = await openOfferAndSubmit('dr_g7_gem_3', 3, 'G7 Gemini late denied');
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_g7_gem_3',
+      action_id: act3,
+      outcome: 'unknown',
+      reason: 'delivery unconfirmed',
+    });
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_g7_gem_3',
+      action_id: act3,
+      outcome: 'denied',
+      reason: 'unavailable',
+    });
+    await expect(composer).toHaveAttribute('data-composer-late-status', 'not_sent');
+    await expect(composer.locator('[data-composer-heading]')).toContainText('Not sent');
+    await expect(composer.locator('[data-composer-send]')).toHaveCount(0);
+    await composer.locator('[data-composer-dismiss]').click();
+
+    // (b3) UNKNOWN -> late ambiguous -> Not sent; replayed accepted ignored; never restores send authority.
+    const act4 = await openOfferAndSubmit('dr_g7_gem_4', 4, 'G7 Gemini late ambiguous');
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_g7_gem_4',
+      action_id: act4,
+      outcome: 'unknown',
+      reason: 'delivery unconfirmed',
+    });
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_g7_gem_4',
+      action_id: act4,
+      outcome: 'ambiguous',
+      reason: 'multiple_matches',
+    });
+    await expect(composer).toHaveAttribute('data-composer-late-status', 'not_sent');
+    await expect(composer.locator('[data-composer-heading]')).toContainText('Not sent');
+    await expect(composer.locator('[data-composer-send]')).toHaveCount(0);
+    await expect(composer.locator('[data-composer-open-conversation]')).toHaveCount(0);
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_g7_gem_4',
+      action_id: act4,
+      outcome: 'accepted',
+      message_id: 'msg_g7_gem_4_replay',
+    });
+    await expect(composer).toHaveAttribute('data-composer-late-status', 'not_sent');
+    await composer.locator('[data-composer-dismiss]').click();
+
+    // (b4) UNKNOWN -> silence -> stays Delivery unconfirmed; never restores send authority.
+    const act5 = await openOfferAndSubmit('dr_g7_gem_5', 5, 'G7 Gemini silence');
+    await receiveFrame(page, {
+      v: 1,
+      type: 'tool.result',
+      epoch: 1,
+      request_id: 'req_g7_gem_5',
+      action_id: act5,
+      outcome: 'unknown',
+      reason: 'delivery unconfirmed',
+    });
+    await receiveFrame(page, {
+      v: 1,
+      type: 'caption.update',
+      epoch: 1,
+      speaker: 'assistant',
+      span_id: 'sp_g7_gem_silence',
+      seq: 1,
+      text: 'Standing by.',
+      final: true,
+    });
+    await expect(composer).toHaveAttribute('data-composer-late-status', 'delivery_unconfirmed');
+    await expect(composer.locator('[data-composer-heading]')).toContainText('Delivery unconfirmed');
+    await expect(composer.locator('[data-composer-send]')).toHaveCount(0);
+    await composer.locator('[data-composer-dismiss]').click();
+
+    expect(restSendCount).toBe(0);
+    expect(await page.evaluate(() => window.__scionVoiceStats?.().actionCounters)).toEqual({
+      drafts: 0,
+      userComposedSends: 2,
+      cancellations: 0,
+      dispatches: 2,
+    });
+  });
+
+  test('G7 acceptance (Gemini manual composer): reconnect and eviction never silently resend', async ({
+    page,
+  }) => {
+    let restSendCount = 0;
+    await setupVoiceMockHub(page, {
+      draftGranted: true,
+      sessionId: 'vs_g7_gem_1',
+      onRestDelegateSend: () => {
+        restSendCount++;
+      },
+    });
+    await openVoiceAndConnect(page);
+
+    await receiveFrame(
+      page,
+      draftMsg({
+        draft_id: 'dr_g7_gem_reconn',
+        revision: 1,
+        seq: 1,
+        state: 'composer',
+        recipient_label: '',
+        project_label: '',
+        body: '',
+        reason_category: 'evidence_unavailable',
+        actions: ['compose', 'dismiss'],
+        token: '',
+        request_id: '',
+      })
+    );
+    await page
+      .locator('scion-voice-draft-card [data-draft-card="dr_g7_gem_reconn"] [data-draft-compose]')
+      .click();
+    const composer = page.locator('scion-voice-blank-composer [data-composer-card]');
+    await composer
+      .locator('[data-composer-recipient]')
+      .selectOption('11111111-1111-1111-1111-111111111111');
+    await composer.locator('[data-composer-body]').fill('G7 Gemini reconnect no-resend');
+    await composer.locator('[data-composer-send]').click();
+
+    const compose0 = (await getSentFrames(page, 0)).filter(
+      (f) => f.type === 'draft.action' && f.action === 'compose'
+    );
+    expect(compose0).toHaveLength(1);
+    const composeActionId = String(compose0[0].action_id);
+
+    const micBtn = page.locator('scion-voice-mic-button button.voice-mic-btn').first();
+
+    // 1. Network drop (1006) during submitting -> unconfirmed -> reconnect (new session_id).
+    await dropSocket(page, 0, 1006, 'network_drop');
+    await expect(composer).toHaveAttribute('data-composer-phase', 'unconfirmed');
+    await expect(composer).toHaveAttribute('data-composer-late-status', 'delivery_unconfirmed');
+    await expect(composer.locator('[data-composer-send]')).toHaveCount(0);
+
+    await setNextSessionId(page, 'vs_g7_gem_2');
+    await micBtn.click();
+    await expect(page.locator('scion-page-voice [data-connection="connected"]')).toBeVisible();
+    await micBtn.click();
+    await expect
+      .poll(async () => page.evaluate(() => window.__mockVoiceHub?.sockets.length ?? 0))
+      .toBe(2);
+
+    expect(
+      (await getSentFrames(page, 1)).filter(
+        (f) => f.type === 'draft.action' && f.action === 'compose'
+      )
+    ).toHaveLength(0);
+    expect(
+      (await getAllSentFrames(page)).filter(
+        (f) => f.type === 'draft.action' && f.action === 'compose'
+      )
+    ).toHaveLength(1);
+    expect(
+      (await page.evaluate(() => window.__scionVoiceStats?.().actionCounters))?.dispatches
+    ).toBe(0);
+
+    // 2. Eviction (1008 voice_config_changed) -> reconnect -> still zero resends.
+    await dropSocket(page, 1, 1008, 'voice_config_changed');
+    await setNextSessionId(page, 'vs_g7_gem_3');
+    await micBtn.click();
+    await expect(page.locator('scion-page-voice [data-connection="connected"]')).toBeVisible();
+    await micBtn.click();
+    await expect
+      .poll(async () => page.evaluate(() => window.__mockVoiceHub?.sockets.length ?? 0))
+      .toBe(3);
+
+    expect(
+      (await getSentFrames(page, 2)).filter(
+        (f) => f.type === 'draft.action' && f.action === 'compose'
+      )
+    ).toHaveLength(0);
+    expect(
+      (await getAllSentFrames(page)).filter(
+        (f) => f.type === 'draft.action' && f.action === 'compose'
+      )
+    ).toHaveLength(1);
+    expect(
+      (await page.evaluate(() => window.__scionVoiceStats?.().actionCounters))?.dispatches
+    ).toBe(0);
+
+    // 3. Late accepted receipt on new socket -> Sent (dispatches=1); subsequent eviction + reconnect keeps dispatches=1 and compose frames=1.
+    await receiveFrame(
+      page,
+      {
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_g7_gem_reconn',
+        action_id: composeActionId,
+        outcome: 'accepted',
+        message_id: 'msg_g7_gem_reconn',
+      },
+      2
+    );
+    await expect(composer).toHaveAttribute('data-composer-late-status', 'sent');
+    await expect(composer.locator('[data-composer-send]')).toHaveCount(0);
+    expect(
+      (await page.evaluate(() => window.__scionVoiceStats?.().actionCounters))?.dispatches
+    ).toBe(1);
+
+    await dropSocket(page, 2, 1001, 'going_away');
+    await setNextSessionId(page, 'vs_g7_gem_4');
+    await micBtn.click();
+    await expect(page.locator('scion-page-voice [data-connection="connected"]')).toBeVisible();
+    await micBtn.click();
+    await expect
+      .poll(async () => page.evaluate(() => window.__mockVoiceHub?.sockets.length ?? 0))
+      .toBe(4);
+
+    expect(
+      (await getSentFrames(page, 3)).filter(
+        (f) => f.type === 'draft.action' && f.action === 'compose'
+      )
+    ).toHaveLength(0);
+    expect(
+      (await getAllSentFrames(page)).filter(
+        (f) => f.type === 'draft.action' && f.action === 'compose'
+      )
+    ).toHaveLength(1);
+    expect(
+      (await page.evaluate(() => window.__scionVoiceStats?.().actionCounters))?.dispatches
+    ).toBe(1);
+    expect(restSendCount).toBe(0);
   });
 });
