@@ -1593,6 +1593,11 @@ func resolveHubVoiceConfig(s *Server, cfg *hubvoice.Config) hubvoice.Config {
 			return subscribeVoiceProactiveWakes(s, ownerUserID)
 		}
 	}
+	if out.PublishProactiveWake == nil && s != nil {
+		out.PublishProactiveWake = func(ctx context.Context, ownerUserID string, evt hubvoice.ProactiveWakeEvent) {
+			voiceProactiveDeps{s}.PublishWake(ctx, ownerUserID, evt)
+		}
+	}
 	return out
 }
 

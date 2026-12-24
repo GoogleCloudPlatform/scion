@@ -212,6 +212,9 @@ func (t *HubProactiveTriager) applyAction(ctx context.Context, updateID string, 
 	if err != nil {
 		return err
 	}
+	if existing == nil {
+		return errors.New("proactive update not found")
+	}
 	if expectedRevision > 0 && existing.Revision != expectedRevision {
 		return voiceproto.ErrProactiveRevisionConflict
 	}

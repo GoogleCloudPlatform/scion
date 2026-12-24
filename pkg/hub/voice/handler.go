@@ -1000,6 +1000,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			Snapshot:     rec.CurrentAuthSnapshot,
 			UserID:       snap.UserID,
 			VerifyAccess: h.cfg.VerifyProactiveSourceAccess,
+			PublishWake:  h.cfg.PublishProactiveWake,
 			Clock:        h.cfg.Clock,
 		}))
 	}

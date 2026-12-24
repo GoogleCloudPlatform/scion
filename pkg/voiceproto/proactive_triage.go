@@ -227,11 +227,42 @@ func (s *Session) ActiveUpdateRef() (ProactiveUpdateRef, bool) {
 }
 
 // ClearActiveUpdateRef clears the temporary proactive update triage focus
-// without disturbing primaryFocus.
+// without disturbing primaryFocus, removing the cleared update from
+// presentedUpdates so it cannot cause future ambiguity.
 func (s *Session) ClearActiveUpdateRef() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.activeUpdateRef = nil
+	if s.activeUpdateRef != nil {
+		s.removePresentedUpdateLocked(s.activeUpdateRef.UpdateID)
+		s.activeUpdateRef = nil
+	}
+}
+
+func (s *Session) removePresentedUpdateLocked(updateID string) {
+	if updateID == "" || len(s.presentedUpdates) == 0 {
+		return
+	}
+	kept := s.presentedUpdates[:0]
+	for _, existing := range s.presentedUpdates {
+		if existing.UpdateID != updateID {
+			kept = append(kept, existing)
+		}
+	}
+	s.presentedUpdates = kept
+}
+
+func (s *Session) pruneExpiredPresentedUpdatesLocked(now time.Time) {
+	if len(s.presentedUpdates) == 0 {
+		return
+	}
+	kept := s.presentedUpdates[:0]
+	for _, existing := range s.presentedUpdates {
+		if !existing.PresentedAt.IsZero() && now.Sub(existing.PresentedAt) > DefaultActiveUpdateTTL {
+			continue
+		}
+		kept = append(kept, existing)
+	}
+	s.presentedUpdates = kept
 }
 
 type proactiveTriageIntent int
@@ -375,7 +406,10 @@ func toolCallTargetsActiveUpdate(tc *ProviderToolCall, active *ProactiveUpdateRe
 		return false
 	}
 	th := strings.TrimSpace(tc.TargetHint)
-	if th == "" || strings.EqualFold(th, "them") {
+	if th == "" {
+		return false
+	}
+	if strings.EqualFold(th, "them") {
 		return true
 	}
 	return active.Sender != "" && strings.EqualFold(th, strings.TrimSpace(active.Sender))
@@ -438,6 +472,7 @@ func (s *Session) resolvePresentedTargetLocked(utterance string) (target Proacti
 	if s.activeUpdateRef == nil {
 		return ProactiveUpdateRef{}, false, nil
 	}
+	s.pruneExpiredPresentedUpdatesLocked(s.clock().UTC())
 	if len(s.presentedUpdates) <= 1 {
 		return *s.activeUpdateRef, false, nil
 	}
@@ -492,7 +527,10 @@ func (s *Session) tryHandleProactiveTriageLocked(
 
 	// Bound activeUpdateRef lifetime: expire after DefaultActiveUpdateTTL so a
 	// user who moved on is never trapped in triage mode.
-	if !s.activeUpdateRef.PresentedAt.IsZero() && s.clock().UTC().Sub(s.activeUpdateRef.PresentedAt) > DefaultActiveUpdateTTL {
+	now := s.clock().UTC()
+	s.pruneExpiredPresentedUpdatesLocked(now)
+	if !s.activeUpdateRef.PresentedAt.IsZero() && now.Sub(s.activeUpdateRef.PresentedAt) > DefaultActiveUpdateTTL {
+		s.removePresentedUpdateLocked(s.activeUpdateRef.UpdateID)
 		s.activeUpdateRef = nil
 		return false, nil
 	}
@@ -500,10 +538,12 @@ func (s *Session) tryHandleProactiveTriageLocked(
 	utterance := utteranceTextForTurn(in, plan)
 	intent, detailArg := classifyProactiveTriageIntent(utterance, s.activeUpdateRef, s.primaryFocus, plan.ToolCall)
 	if intent == proactiveIntentNone {
-		// Non-triage foreground turn: exit temporary triage focus cleanly and
-		// let normal turn handling (including unrelated memory proposals or
-		// sends to other agents) proceed unobstructed.
+		// Non-triage foreground turn: exit temporary triage focus cleanly,
+		// drop stale presented candidates, and let normal turn handling
+		// (including unrelated memory proposals or sends to other agents)
+		// proceed unobstructed.
 		s.activeUpdateRef = nil
+		s.presentedUpdates = nil
 		return false, nil
 	}
 
@@ -524,6 +564,7 @@ func (s *Session) tryHandleProactiveTriageLocked(
 			s.mu.Unlock()
 			return true, nil
 		}
+		s.removePresentedUpdateLocked(active.UpdateID)
 		s.activeUpdateRef = nil
 		var text string
 		if primary != nil && strings.TrimSpace(primary.Topic) != "" {
@@ -555,6 +596,7 @@ func (s *Session) tryHandleProactiveTriageLocked(
 			s.mu.Unlock()
 			return true, nil
 		}
+		s.removePresentedUpdateLocked(active.UpdateID)
 		s.activeUpdateRef = nil
 		if errors.Is(actionErr, ErrProactiveRevisionConflict) {
 			return true, s.speakProactiveTriageLocked(turnCtx, in, turnEpoch, turnID, speech.ProactiveTriage("That update already changed."))
@@ -578,6 +620,7 @@ func (s *Session) tryHandleProactiveTriageLocked(
 			s.mu.Unlock()
 			return true, nil
 		}
+		s.removePresentedUpdateLocked(active.UpdateID)
 		s.activeUpdateRef = nil
 		if errors.Is(actionErr, ErrProactiveRevisionConflict) {
 			return true, s.speakProactiveTriageLocked(turnCtx, in, turnEpoch, turnID, speech.ProactiveTriage("That update already changed."))
@@ -614,6 +657,7 @@ func (s *Session) tryHandleProactiveTriageLocked(
 			return true, nil
 		}
 		if readErr != nil || !detail.Allowed {
+			s.removePresentedUpdateLocked(target.UpdateID)
 			s.activeUpdateRef = nil
 			return true, s.speakProactiveTriageLocked(turnCtx, in, turnEpoch, turnID, speech.ProactiveTriage("That update is no longer available."))
 		}

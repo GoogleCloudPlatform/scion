@@ -30,18 +30,20 @@ type stubProactiveTriager struct {
 	detailErr    error
 	deferErr     error
 	dismissErr   error
-	readCalls    int
-	deferCalls   int
+	readCalls        int
+	lastReadUpdateID string
+	deferCalls       int
 	dismissCalls int
 	lastDeferRev int64
 	lastDeferMod string
 	lastDismRev  int64
 }
 
-func (s *stubProactiveTriager) CheckAndReadUpdate(_ context.Context, _ ProactiveUpdateRef) (ProactiveSourceDetail, error) {
+func (s *stubProactiveTriager) CheckAndReadUpdate(_ context.Context, ref ProactiveUpdateRef) (ProactiveSourceDetail, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.readCalls++
+	s.lastReadUpdateID = ref.UpdateID
 	return s.detail, s.detailErr
 }
 
@@ -587,5 +589,117 @@ func TestProactiveTriage_UnrelatedMemoryProposalAndCommandsNotHijacked(t *testin
 	msgs = runTranscriptTurn(t, sess2, "utt-nil-later", "Later")
 	if caps := strings.Join(extractCaptions(msgs), " "); strings.Contains(caps, "Deferred") || !strings.Contains(caps, "couldn't defer") {
 		t.Fatalf("expected fail-closed later when triager==nil, got %q", caps)
+	}
+}
+
+func TestProactiveTriage_PrunesPresentedUpdatesOnDismissAndTTLExpiry(t *testing.T) {
+	// (a) Speak A (Build) -> "Dismiss" -> speak B (QA) -> "What failed?"
+	// must resolve unambiguously to B with exactly one CheckAndReadUpdate for B.
+	sim := NewSimProvider()
+	disp := NewSimDispatcher(testTriageDirectory())
+	sess, triager := newProactiveTriageTestSession(t, sim, disp)
+
+	sess.RecordSpokenProactiveUpdate(ProactiveUpdateRef{
+		UpdateID: "upd-a", Revision: 1, Sender: "Build", Project: "Atlas", Category: "blocker",
+	})
+	_ = runTranscriptTurn(t, sess, "utt-dismiss-a", "Dismiss")
+	if triager.dismissCalls != 1 {
+		t.Fatalf("dismissCalls = %d, want 1", triager.dismissCalls)
+	}
+
+	triager.detail = ProactiveSourceDetail{
+		Allowed:    true,
+		Sender:     "QA",
+		Project:    "Atlas",
+		Category:   "blocker",
+		DetailText: "Checkout canary timed out.",
+	}
+	sess.RecordSpokenProactiveUpdate(ProactiveUpdateRef{
+		UpdateID: "upd-b", Revision: 1, Sender: "QA", Project: "Atlas", Category: "blocker",
+	})
+	msgs := runTranscriptTurn(t, sess, "utt-details-b", "What failed?")
+	if triager.readCalls != 1 || triager.lastReadUpdateID != "upd-b" {
+		t.Fatalf("CheckAndReadUpdate = (calls=%d, id=%q), want (1, upd-b)", triager.readCalls, triager.lastReadUpdateID)
+	}
+	if caps := strings.Join(extractCaptions(msgs), " "); !strings.Contains(caps, "From QA: Checkout canary timed out.") {
+		t.Fatalf("captions = %q, want attributed QA detail (zero ambiguity)", caps)
+	}
+
+	// (b) Clock-advance TTL test: speak A (Build), advance clock past
+	// DefaultActiveUpdateTTL (>2m) -> standalone expiry clears A cleanly, AND
+	// when B (QA) arrives afterwards, "What failed?" resolves unambiguously to B.
+	var clkMu sync.Mutex
+	curTime := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		clkMu.Lock()
+		defer clkMu.Unlock()
+		return curTime
+	}
+	advance := func(d time.Duration) {
+		clkMu.Lock()
+		curTime = curTime.Add(d)
+		clkMu.Unlock()
+	}
+
+	sim2 := NewSimProvider()
+	disp2 := NewSimDispatcher(testTriageDirectory())
+	sess2 := NewSession(sim2, disp2, SessionConfig{
+		SessionID: "sess-ttl",
+		UserID:    "user-1",
+		Clock:     getNow,
+		Directory: testTriageDirectory(),
+	})
+	sess2.SetExtSubprotocol(true)
+	sess2.SetProactiveAllowed(true)
+	triager2 := &stubProactiveTriager{
+		detail: ProactiveSourceDetail{
+			Allowed:    true,
+			Sender:     "QA",
+			Project:    "Atlas",
+			Category:   "blocker",
+			DetailText: "Checkout canary timed out.",
+		},
+	}
+	sess2.SetProactiveTriager(triager2)
+	if _, err := sess2.HandleHello(context.Background(), SessionHelloMessage{
+		V:            ProtocolVersion,
+		Type:         TypeSessionHello,
+		ClientKind:   ClientKindWeb,
+		Capabilities: []string{CapabilityProactive, CapabilityDraft},
+		Audio:        DefaultAudioFormat(),
+	}); err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	_, _ = sess2.DrainOutbound()
+
+	// Standalone expiry: speak A, advance > 2m, then ask "What failed?" -> A
+	// expires cleanly and CheckAndReadUpdate is NOT called.
+	sess2.RecordSpokenProactiveUpdate(ProactiveUpdateRef{
+		UpdateID: "upd-a-ttl", Revision: 1, Sender: "Build", Project: "Atlas", Category: "blocker",
+	})
+	advance(DefaultActiveUpdateTTL + 5*time.Second)
+	_ = runTranscriptTurn(t, sess2, "utt-after-ttl", "What failed?")
+	if triager2.readCalls != 0 {
+		t.Fatalf("expected 0 reads after TTL expiry, got %d", triager2.readCalls)
+	}
+	if _, hasActive := sess2.ActiveUpdateRef(); hasActive {
+		t.Fatal("expected activeUpdateRef cleared after TTL expiry")
+	}
+
+	// Expiry across two updates: speak A, advance > 2m, speak B (QA) ->
+	// "What failed?" resolves unambiguously to B (A pruned by TTL).
+	sess2.RecordSpokenProactiveUpdate(ProactiveUpdateRef{
+		UpdateID: "upd-a-old", Revision: 1, Sender: "Build", Project: "Atlas", Category: "blocker",
+	})
+	advance(DefaultActiveUpdateTTL + 5*time.Second)
+	sess2.RecordSpokenProactiveUpdate(ProactiveUpdateRef{
+		UpdateID: "upd-b-fresh", Revision: 1, Sender: "QA", Project: "Atlas", Category: "blocker",
+	})
+	msgs = runTranscriptTurn(t, sess2, "utt-details-fresh", "What failed?")
+	if triager2.readCalls != 1 || triager2.lastReadUpdateID != "upd-b-fresh" {
+		t.Fatalf("CheckAndReadUpdate = (calls=%d, id=%q), want (1, upd-b-fresh)", triager2.readCalls, triager2.lastReadUpdateID)
+	}
+	if caps := strings.Join(extractCaptions(msgs), " "); !strings.Contains(caps, "From QA: Checkout canary timed out.") {
+		t.Fatalf("captions = %q, want attributed QA detail after old update TTL expiry", caps)
 	}
 }

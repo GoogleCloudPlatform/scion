@@ -362,6 +362,7 @@ type Config struct {
 	ProactiveUpdatesEnabled     func() bool
 	VerifyProactiveSourceAccess func(ctx context.Context, snap AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error)
 	SubscribeProactiveWakes     func(ownerUserID string) (<-chan ProactiveWakeEvent, func())
+	PublishProactiveWake        func(ctx context.Context, ownerUserID string, evt ProactiveWakeEvent)
 	ProactiveQuietGate          time.Duration
 	ProactiveCatchUpWindow      time.Duration
 	ProactivePollInterval       time.Duration
