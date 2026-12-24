@@ -1843,22 +1843,7 @@ export class VoiceController {
     if (this.interruptActiveCardPlays()) {
       changed = true;
     }
-    let hadChecking = false;
-    const nextAnswers: Record<string, VoiceAnswerSourceRecord> = {};
-    for (const [uttId, rec] of Object.entries(this.answerSources)) {
-      if (rec.message.state === 'checking') {
-        hadChecking = true;
-        const timer = this.checkingTimers.get(uttId);
-        if (timer) {
-          clearTimeout(timer);
-          this.checkingTimers.delete(uttId);
-        }
-        continue;
-      }
-      nextAnswers[uttId] = rec;
-    }
-    if (hadChecking) {
-      this.answerSources = nextAnswers;
+    if (this.supersedeCheckingLookups()) {
       if (!playbackWasStopped && !this.playbackActive && this.connectionState === 'connected') {
         this.wsClient.sendSessionCancel(Math.max(1, this.activePlaybackGeneration), reason);
       }

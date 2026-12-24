@@ -641,6 +641,59 @@ describe('VoiceController recall behaviour', () => {
     expect(cancels[0]?.reason).toBe('user_stop');
     expect(c.getState().micState).toBe('mic_off');
   });
+
+  it('stopAllCardAndCheckingActivity supersedes stopped checking lookups so late answer.source does not resurrect them', async () => {
+    const c = harness();
+    const s = await connect(c);
+
+    // 1. Checking-row Stop path (playbackWasStopped = false): late verified / unverified_fallback discarded.
+    s.receive(answer('checking', { utterance_id: 'utt_stop_check', answer_kind: 'projects' }));
+    vi.advanceTimersByTime(CHECKING_DEBOUNCE_MS + 1);
+    expect(turn(c)).toBeDefined();
+
+    c.stopAllCardAndCheckingActivity('user_stop');
+    expect(turn(c)).toBeUndefined();
+
+    s.receive(
+      answer('verified', {
+        utterance_id: 'utt_stop_check',
+        answer_kind: 'projects',
+        sources: [{ ref: 'h1', kind: 'hub', label: 'Hub' }],
+      })
+    );
+    s.receive(answer('unverified_fallback', { utterance_id: 'utt_stop_check' }));
+    expect(turn(c)).toBeUndefined();
+
+    // 2. Toolbar Stop path (playbackWasStopped = true): late verified also discarded.
+    s.receive(answer('checking', { utterance_id: 'utt_toolbar_stop', answer_kind: 'projects' }));
+    vi.advanceTimersByTime(CHECKING_DEBOUNCE_MS + 1);
+    expect(turn(c)).toBeDefined();
+
+    c.stopAllCardAndCheckingActivity('user_stop', true);
+    expect(turn(c)).toBeUndefined();
+
+    s.receive(
+      answer('verified', {
+        utterance_id: 'utt_toolbar_stop',
+        answer_kind: 'projects',
+        sources: [{ ref: 'h2', kind: 'hub', label: 'Hub' }],
+      })
+    );
+    expect(turn(c)).toBeUndefined();
+
+    // 3. A fresh utterance still renders normally.
+    s.receive(
+      answer('verified', {
+        utterance_id: 'utt_fresh',
+        answer_kind: 'projects',
+        sources: [{ ref: 'h3', kind: 'hub', label: 'Hub' }],
+      })
+    );
+    const fresh = turn(c);
+    expect(fresh?.kind === 'standalone_turn' ? fresh.answer?.utteranceId : undefined).toBe(
+      'utt_fresh'
+    );
+  });
 });
 
 describe('formatSourceTime', () => {
