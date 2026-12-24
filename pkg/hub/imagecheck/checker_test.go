@@ -278,6 +278,50 @@ func TestParseImageRef(t *testing.T) {
 	}
 }
 
+func TestCheckRemoteOnly_DigestReference(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	tests := []struct {
+		image  string
+		url    string
+		status string
+	}{
+		{"ghcr.io/myorg/scion-claude@" + digest, "https://ghcr.io/v2/myorg/scion-claude/manifests/" + digest, "valid"},
+		{"ghcr.io/myorg/scion-claude:v1@" + digest, "https://ghcr.io/v2/myorg/scion-claude/manifests/" + digest, "valid"},
+		{"localhost:5000/scion-claude@" + digest, "https://localhost:5000/v2/scion-claude/manifests/" + digest, "valid"},
+		// Malformed: a tag after "@", an empty tag before the digest, an empty
+		// path component, and an upper case letter in the repository.
+		{"ghcr.io/myorg/scion-claude@v1", "https://ghcr.io/v2/myorg/scion-claude@v1/manifests/latest", "invalid"},
+		{"ghcr.io/myorg/scion-claude:@" + digest, "https://ghcr.io/v2/myorg/scion-claude:@sha256/manifests/" + strings.Repeat("a", 64), "invalid"},
+		{"registry.k8s.io//pause@" + digest, "https://registry.k8s.io/v2//pause@sha256/manifests/" + strings.Repeat("a", 64), "invalid"},
+		{"ghcr.io/myorg/Scion-claude@" + digest, "https://ghcr.io/v2/myorg/Scion-claude@sha256/manifests/" + strings.Repeat("a", 64), "invalid"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.image, func(t *testing.T) {
+			var gotURL string
+			c := NewChecker(WithHTTPClient(&http.Client{
+				Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					gotURL = req.URL.String()
+					// No registry has a repository with "@" in its name.
+					status := http.StatusOK
+					if strings.Contains(gotURL, "@") {
+						status = http.StatusNotFound
+					}
+					return &http.Response{StatusCode: status, Body: http.NoBody}, nil
+				}),
+			}))
+
+			result := c.CheckRemoteOnly(context.Background(), tt.image)
+			if result.Status != tt.status {
+				t.Errorf("status: got %q, want %q", result.Status, tt.status)
+			}
+			if gotURL != tt.url {
+				t.Errorf("manifest URL: got %q, want %q", gotURL, tt.url)
+			}
+		})
+	}
+}
+
 func TestParseImageRef_Empty(t *testing.T) {
 	_, err := parseImageRef("")
 	if err == nil {
