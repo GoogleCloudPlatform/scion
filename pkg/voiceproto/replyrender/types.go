@@ -59,6 +59,10 @@ const (
 	DefaultShortReplyMaxRunes = 220
 	// DefaultShortReplyMaxSentences is the sentence threshold for short-reply bypass.
 	DefaultShortReplyMaxSentences = 2
+	// DefaultMaxExactSpeechRunes bounds the sanitized reply length spoken
+	// verbatim on exact/full-read requests before returning a truthful fallback
+	// pointing to the written reply.
+	DefaultMaxExactSpeechRunes = 1200
 
 	// DefaultBudgetWindow is the rolling window for token/cost budget enforcement.
 	DefaultBudgetWindow = time.Hour
@@ -142,6 +146,7 @@ const (
 	OutcomeFallbackBudgetCap    Outcome = "fallback_budget_cap"
 	OutcomeFallbackProviderErr  Outcome = "fallback_provider_err"
 	OutcomeFallbackUnsafeOutput Outcome = "fallback_unsafe_output"
+	OutcomeFallbackExactTooLong Outcome = "fallback_exact_too_long"
 )
 
 // Result is the validated spoken rendition returned to Session.

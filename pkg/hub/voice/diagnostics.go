@@ -305,7 +305,8 @@ func SanitizeRenderOutcome(outcome string) string {
 		replyrender.OutcomeFallbackRateLimited,
 		replyrender.OutcomeFallbackBudgetCap,
 		replyrender.OutcomeFallbackProviderErr,
-		replyrender.OutcomeFallbackUnsafeOutput:
+		replyrender.OutcomeFallbackUnsafeOutput,
+		replyrender.OutcomeFallbackExactTooLong:
 		return outcome
 	default:
 		return "unknown"

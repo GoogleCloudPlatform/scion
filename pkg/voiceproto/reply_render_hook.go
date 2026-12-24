@@ -17,6 +17,7 @@ package voiceproto
 import (
 	"context"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
@@ -125,6 +126,14 @@ func (s *Session) resolveReplySpeechLocked(
 	}
 
 	compactBody, _ := speech.CompactBody(rec.Summary)
+	parentQ := strings.TrimSpace(rec.ParentQuestion)
+	if parentQ == "" {
+		parentQ = s.linkedSentQuestionLocked(rec)
+	}
+	if replyrender.IsVerbatimAsk(parentQ) && utf8.RuneCountInString(compactBody) > replyrender.DefaultMaxExactSpeechRunes {
+		s.emitReplyRenderDiagLocked(rec.MessageID, manualPlay, replyrender.OutcomeFallbackExactTooLong, false, replyrender.Usage{})
+		return replyrender.ExactTooLongFallback(rec.Sender, rec.Project, s.senderCollidesLocked(rec)), RenditionFull, nil
+	}
 	return s.replyIntroLocked(rec) + compactBody, RenditionFull, nil
 }
 
