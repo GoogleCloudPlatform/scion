@@ -93,6 +93,7 @@ GetDecisionAnswersByResponseMessageIDs
 GetDecisionRowsByIDs
 GetDecisionsByMessageIDs
 GetDelegatePendingReply
+GetDelegatePendingReplyByMessageID
 GetDelegationAdoption
 GetDelegationEdge
 GetDelegationEdgesForDelegate

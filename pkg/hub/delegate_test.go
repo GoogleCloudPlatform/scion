@@ -985,3 +985,156 @@ func TestDelegateRecallProjects_MatchesHTTPListProjects(t *testing.T) {
 	assert.False(t, carolFacts.Projects.Truncated)
 	assert.Zero(t, spyDisp.count())
 }
+
+func TestDelegateSource_AuthzAndNonEnumeration(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+
+	alice := &store.User{ID: uuid.NewString(), Email: "src-alice@example.com", DisplayName: "Alice", Role: "member", Status: store.UserStatusActive}
+	bob := &store.User{ID: uuid.NewString(), Email: "src-bob@example.com", DisplayName: "Bob", Role: "member", Status: store.UserStatusActive}
+	require.NoError(t, s.CreateUser(ctx, alice))
+	require.NoError(t, s.CreateUser(ctx, bob))
+	bindPricingTestSystemRole(t, s, alice.ID, store.SystemRoleHubMember)
+	bindPricingTestSystemRole(t, s, bob.ID, store.SystemRoleHubMember)
+
+	projA := &store.Project{ID: uuid.NewString(), Name: "Source Alpha", Slug: "src-alpha"}
+	require.NoError(t, s.CreateProject(ctx, projA))
+	bindProjectRoleForDelegateTest(t, s, alice.ID, projA.ID, store.ProjectRoleMember)
+
+	agentA := &store.Agent{
+		ID:          uuid.NewString(),
+		Slug:        "src-designer",
+		Name:        "Source Designer",
+		ProjectID:   projA.ID,
+		OwnerID:     alice.ID,
+		MessageMode: store.MessageModeProject,
+	}
+	require.NoError(t, s.CreateAgent(ctx, agentA))
+
+	delAlice, err := s.GetOrCreatePersonalDelegate(ctx, alice.ID)
+	require.NoError(t, err)
+	_, err = s.GetOrCreatePersonalDelegate(ctx, bob.ID)
+	require.NoError(t, err)
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	convID := uuid.NewString()
+	const (
+		replyBody   = "HUB-E2E-SECRET-REPLY-BY-THREE"
+		sentBody    = "HUB-E2E-SECRET-OUTBOUND"
+		expiredBody = "HUB-E2E-SECRET-EXPIRED"
+	)
+
+	sentMsg := &store.Message{
+		ID:             uuid.NewString(),
+		ProjectID:      projA.ID,
+		ConversationID: convID,
+		Sender:         hubdelegate.PrincipalKind + ":" + delAlice.ID,
+		SenderID:       delAlice.ID,
+		Recipient:      "agent:" + agentA.Slug,
+		RecipientID:    agentA.ID,
+		Msg:            sentBody,
+		Type:           "instruction",
+		DispatchState:  store.MessageDispatchDispatched,
+		CreatedAt:      now.Add(-2 * time.Hour),
+	}
+	require.NoError(t, s.CreateMessage(ctx, sentMsg))
+
+	replyMsg := &store.Message{
+		ID:               uuid.NewString(),
+		ProjectID:        projA.ID,
+		ConversationID:   convID,
+		Sender:           "agent:" + agentA.Slug,
+		SenderID:         agentA.ID,
+		Recipient:        hubdelegate.PrincipalKind + ":" + delAlice.ID,
+		RecipientID:      delAlice.ID,
+		Msg:              replyBody,
+		Type:             "instruction",
+		ReplyToMessageID: sentMsg.ID,
+		CreatedAt:        now.Add(-1 * time.Hour),
+	}
+	require.NoError(t, s.CreateMessage(ctx, replyMsg))
+
+	expiredMsg := &store.Message{
+		ID:             uuid.NewString(),
+		ProjectID:      projA.ID,
+		ConversationID: convID,
+		Sender:         "agent:" + agentA.Slug,
+		SenderID:       agentA.ID,
+		Recipient:      hubdelegate.PrincipalKind + ":" + delAlice.ID,
+		RecipientID:    delAlice.ID,
+		Msg:            expiredBody,
+		Type:           "instruction",
+		CreatedAt:      now.Add(-8 * 24 * time.Hour),
+	}
+	require.NoError(t, s.CreateMessage(ctx, expiredMsg))
+
+	// 1. Experiment OFF: GET returns 404 experiment_disabled, POST returns 405.
+	recOff := doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/sources/"+replyMsg.ID, alice, nil)
+	assert.Equal(t, http.StatusNotFound, recOff.Code)
+	assert.Equal(t, "no-store", recOff.Header().Get("Cache-Control"))
+	assert.Contains(t, recOff.Body.String(), "experiment_disabled")
+	assert.NotContains(t, recOff.Body.String(), replyBody)
+
+	recPost := doDelegateUserRequest(t, srv, http.MethodPost, "/api/v1/delegate/sources/"+replyMsg.ID, alice, nil)
+	assert.Equal(t, http.StatusMethodNotAllowed, recPost.Code)
+	assert.Equal(t, "no-store", recPost.Header().Get("Cache-Control"))
+
+	// Enable hub.voice_mode only -> still 404 experiment_disabled (hub.voice_recall required).
+	setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
+	recRecallOff := doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/sources/"+replyMsg.ID, alice, nil)
+	assert.Equal(t, http.StatusNotFound, recRecallOff.Code)
+	assert.Contains(t, recRecallOff.Body.String(), "experiment_disabled")
+
+	// Enable hub.voice_recall as well.
+	setServerExperimentDefault(t, srv, experiments.VoiceRecall, true)
+
+	// 2. Non-session credential (UAT bearer) is rejected (403, session-only).
+	uatToken := mintDelegateTestUAT(t, s, alice.ID, projA.ID, []string{"project:read", "agent:message"})
+	recUAT := doDelegateBearerRequest(t, srv, http.MethodGet, "/api/v1/delegate/sources/"+replyMsg.ID, uatToken, nil)
+	assert.Equal(t, http.StatusForbidden, recUAT.Code)
+	assert.NotContains(t, recUAT.Body.String(), replyBody)
+
+	// 3. Authorized Alice reads reply and outbound source -> 200 OK with verbatim body.
+	recReply := doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/sources/"+replyMsg.ID, alice, nil)
+	require.Equal(t, http.StatusOK, recReply.Code, "body=%s", recReply.Body.String())
+	assert.Equal(t, "no-store", recReply.Header().Get("Cache-Control"))
+	var replyResp hubdelegate.SourceViewResponse
+	require.NoError(t, json.Unmarshal(recReply.Body.Bytes(), &replyResp))
+	assert.Equal(t, "reply", replyResp.Kind)
+	assert.Equal(t, replyBody, replyResp.Body)
+	assert.True(t, replyResp.VerifiedLink)
+	assert.Equal(t, hubdelegate.SourceParentVerified, replyResp.ParentStatus)
+
+	recSent := doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/sources/"+sentMsg.ID, alice, nil)
+	require.Equal(t, http.StatusOK, recSent.Code)
+	var sentResp hubdelegate.SourceViewResponse
+	require.NoError(t, json.Unmarshal(recSent.Body.Bytes(), &sentResp))
+	assert.Equal(t, "sent", sentResp.Kind)
+	assert.Equal(t, sentBody, sentResp.Body)
+
+	// 4. Authorized Alice reading expired source -> 410 source_expired (post-authz only).
+	recExpired := doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/sources/"+expiredMsg.ID, alice, nil)
+	assert.Equal(t, http.StatusGone, recExpired.Code)
+	assert.Contains(t, recExpired.Body.String(), hubdelegate.ErrCodeSourceExpired)
+	assert.NotContains(t, recExpired.Body.String(), expiredBody)
+
+	// 5. Cross-user Bob (IDOR on fresh + expired) -> 404 source_unavailable (identical to unknown UUID).
+	recUnknown := doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/sources/"+uuid.NewString(), bob, nil)
+	assert.Equal(t, http.StatusNotFound, recUnknown.Code)
+	assert.Contains(t, recUnknown.Body.String(), hubdelegate.ErrCodeSourceUnavailable)
+
+	recBobReply := doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/sources/"+replyMsg.ID, bob, nil)
+	assert.Equal(t, http.StatusNotFound, recBobReply.Code)
+	assert.Equal(t, recUnknown.Body.String(), recBobReply.Body.String())
+
+	recBobExpired := doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/sources/"+expiredMsg.ID, bob, nil)
+	assert.Equal(t, http.StatusNotFound, recBobExpired.Code)
+	assert.Equal(t, recUnknown.Body.String(), recBobExpired.Body.String())
+
+	// 6. Deleted agent -> 404 source_unavailable (indistinguishable).
+	require.NoError(t, s.DeleteAgent(ctx, agentA.ID))
+	recDeleted := doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/sources/"+replyMsg.ID, alice, nil)
+	assert.Equal(t, http.StatusNotFound, recDeleted.Code)
+	assert.Equal(t, recUnknown.Body.String(), recDeleted.Body.String())
+	assert.NotContains(t, recDeleted.Body.String(), replyBody)
+}

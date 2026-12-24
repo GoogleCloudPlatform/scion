@@ -6763,6 +6763,10 @@ type PersonalDelegateStore interface {
 	// ErrNotFound if absent.
 	GetDelegatePendingReply(ctx context.Context, replyID string) (*DelegatePendingReply, error)
 
+	// GetDelegatePendingReplyByMessageID returns the single delegate reply row
+	// matching (delegateID, messageID), or ErrNotFound if absent. Read-only.
+	GetDelegatePendingReplyByMessageID(ctx context.Context, delegateID, messageID string) (*DelegatePendingReply, error)
+
 	// MarkDelegateReplyPresented transitions a pending reply to presented and
 	// records presented_at. Idempotent if already presented; returns
 	// ErrNotFound if absent or already acknowledged/revoked.

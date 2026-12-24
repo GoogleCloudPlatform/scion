@@ -106,6 +106,7 @@ type recallState struct {
 	answerOrder      []string
 	focus            *focusedAnswer
 	fallbackObserver func(recall.FallbackReason)
+	fallbacks        recall.FallbackCounters
 }
 
 // SetRecall installs the Hub read seam and records whether the connection
@@ -311,9 +312,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		s.emitRecallTerminalLocked(in.UtteranceID, reqID, AnswerSourceUnavailable, RecallUnavailableText, nil, facts.AsOf)
 		notify := s.onOutboundReady
 		s.mu.Unlock()
-		if fallbackObserver != nil {
-			fallbackObserver(recall.FallbackReasonProviderError)
-		}
+		s.emitRecallFallback(fallbackObserver, recall.FallbackReasonProviderError)
 		if notify != nil {
 			notify()
 		}
@@ -399,9 +398,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 			VisibleKind: VisibleAnswerRecall,
 		}); err == nil {
 			s.mu.Unlock()
-			if out.fallbackReason != recall.FallbackReasonNone && fallbackObserver != nil {
-				fallbackObserver(out.fallbackReason)
-			}
+			s.recordAndObserveRecallFallback(fallbackObserver, facts, out, !allowed)
 			return nil
 		}
 	}
@@ -415,9 +412,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		s.drainOrOfferCatchupLocked(ctx)
 	}
 	s.mu.Unlock()
-	if out.fallbackReason != recall.FallbackReasonNone && fallbackObserver != nil {
-		fallbackObserver(out.fallbackReason)
-	}
+	s.recordAndObserveRecallFallback(fallbackObserver, facts, out, !allowed)
 	return nil
 }
 

@@ -436,6 +436,10 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "/api/v1/delegate/interactions/clear-played", RouteID: "delegate.interactions.clearPlayed",
 		Classification: RouteAuthenticated,
 	},
+	"/api/v1/delegate/sources/": {
+		Pattern: "/api/v1/delegate/sources/", RouteID: "delegate.sources.get",
+		Classification: RouteAuthenticated,
+	},
 	"/api/v1/users/me/decisions": {
 		Pattern: "/api/v1/users/me/decisions", RouteID: "users.me.decisions",
 		Classification: RouteAuthenticated,

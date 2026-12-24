@@ -178,6 +178,7 @@ var routeAuthzManifest = map[string]string{
 	"/api/v1/delegate/replies/":                  "authenticated", // POST /{id}/ack: mark reply presented or acknowledged; owner-only + live target recheck
 	"/api/v1/delegate/interactions":              "authenticated", // GET: caller's bounded 7d reload history (accepted dispatches + completed replies); live per-item target access recheck
 	"/api/v1/delegate/interactions/clear-played": "authenticated", // POST: hide caller's previously played replies from Voice history; session-only + live target recheck
+	"/api/v1/delegate/sources/":                  "authenticated", // GET /{message_id}: reopened voice recall source (reply or outbound view with body); live recheck of owner standing and target access
 
 	// ── Profile decisions roll-up ──────────────────────────────────────
 	"/api/v1/users/me/decisions":             "authenticated", // GET: caller's decisions across member projects; session or scoped UAT (project:read + inbox:read for DMs)

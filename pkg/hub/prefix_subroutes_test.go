@@ -66,6 +66,9 @@ var prefixSubRouteTable = []prefixSubRouteRow{
 	// /api/v1/delegate/replies/
 	{prefix: "/api/v1/delegate/replies/", pattern: "/api/v1/delegate/replies/{id}/ack", methods: []string{http.MethodPost}},
 
+	// /api/v1/delegate/sources/
+	{prefix: "/api/v1/delegate/sources/", pattern: "/api/v1/delegate/sources/{message_id}", methods: []string{http.MethodGet}},
+
 	// /api/v1/admin/federated-workloads/
 	{prefix: "/api/v1/admin/federated-workloads/", pattern: "/api/v1/admin/federated-workloads/{id}", methods: []string{http.MethodGet}},
 

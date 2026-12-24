@@ -21,10 +21,12 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
 
 // ErrDispatcherUnavailable is returned by DispatchToAgent when no agent
@@ -115,6 +117,8 @@ type Handlers struct {
 	deps             Deps
 	agentPageSize    int
 	maxAgentScanRows int
+	fallbackCounters recall.FallbackCounters
+	nowFn            func() time.Time
 }
 
 // NewHandlers constructs Handlers backed by deps.

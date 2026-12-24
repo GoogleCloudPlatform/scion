@@ -126,3 +126,46 @@ func TestPersonalDelegateStore_ListDelegateRepliesForRecall(t *testing.T) {
 	_, err = s.ListDelegateRepliesForRecall(ctx, del.ID, "not-a-uuid", since, 30)
 	assert.Error(t, err)
 }
+
+func TestPersonalDelegateStore_GetDelegatePendingReplyByMessageID(t *testing.T) {
+	client := enttest.NewClient(t)
+	s := NewPersonalDelegateStore(client)
+	ctx := context.Background()
+
+	ownerA := uuid.NewString()
+	ownerB := uuid.NewString()
+	delA, err := s.GetOrCreatePersonalDelegate(ctx, ownerA)
+	require.NoError(t, err)
+	delB, err := s.GetOrCreatePersonalDelegate(ctx, ownerB)
+	require.NoError(t, err)
+
+	msgID := uuid.NewString()
+	rep := &store.DelegatePendingReply{
+		DelegateID:      delA.ID,
+		OwnerUserID:     ownerA,
+		ConversationID:  uuid.NewString(),
+		MessageID:       msgID,
+		SenderAgentID:   uuid.NewString(),
+		SenderAgentSlug: "designer",
+		CreatedAt:       time.Now().UTC().Truncate(time.Microsecond),
+	}
+	require.NoError(t, s.EnqueueDelegateReply(ctx, rep, 50))
+
+	got, err := s.GetDelegatePendingReplyByMessageID(ctx, delA.ID, msgID)
+	require.NoError(t, err)
+	assert.Equal(t, rep.ID, got.ID)
+	assert.Equal(t, msgID, got.MessageID)
+	assert.Equal(t, delA.ID, got.DelegateID)
+
+	// Cross-delegate lookup must return store.ErrNotFound.
+	_, err = s.GetDelegatePendingReplyByMessageID(ctx, delB.ID, msgID)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// Unknown message ID returns store.ErrNotFound.
+	_, err = s.GetDelegatePendingReplyByMessageID(ctx, delA.ID, uuid.NewString())
+	assert.ErrorIs(t, err, store.ErrNotFound)
+
+	// Malformed UUID returns error.
+	_, err = s.GetDelegatePendingReplyByMessageID(ctx, delA.ID, "not-a-uuid")
+	assert.Error(t, err)
+}

@@ -2012,6 +2012,13 @@ func (r *ReadOnlyStore) GetDelegatePendingReply(p0 context.Context, p1 string) (
 	return r.inner.GetDelegatePendingReply(p0, p1)
 }
 
+func (r *ReadOnlyStore) GetDelegatePendingReplyByMessageID(p0 context.Context, p1 string, p2 string) (*store.DelegatePendingReply, error) {
+	if r == nil || r.inner == nil {
+		return nil, ErrReadOnly
+	}
+	return r.inner.GetDelegatePendingReplyByMessageID(p0, p1, p2)
+}
+
 func (r *ReadOnlyStore) GetDelegationAdoption(p0 context.Context, p1 string) (*store.DelegationAdoption, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly

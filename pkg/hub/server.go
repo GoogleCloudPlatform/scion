@@ -9974,6 +9974,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/delegate/interactions/clear-played", s.guarded("/api/v1/delegate/interactions/clear-played", func(w http.ResponseWriter, r *http.Request) {
 		s.delegateArea().HandleClearPlayedReplies(w, r)
 	}))
+	s.mux.HandleFunc("/api/v1/delegate/sources/", s.guarded("/api/v1/delegate/sources/", s.handleDelegateSource))
 
 	// Role management (PR-C1)
 	s.mux.HandleFunc("/api/v1/admin/roles", s.guarded("/api/v1/admin/roles", s.handleAdminRoles))

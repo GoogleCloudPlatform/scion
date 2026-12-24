@@ -319,6 +319,7 @@ var enumeratedSubRoutePrefixes = map[string]string{
 	"/api/v1/command-requests/":         prefixSubRouteTableSource,
 	"/api/v1/conversations/":            prefixSubRouteTableSource,
 	"/api/v1/delegate/replies/":         prefixSubRouteTableSource,
+	"/api/v1/delegate/sources/":         prefixSubRouteTableSource,
 	"/api/v1/decision-prompts/":         prefixSubRouteTableSource,
 	"/api/v1/decisions/":                prefixSubRouteTableSource,
 	"/api/v1/env/":                      prefixSubRouteTableSource,

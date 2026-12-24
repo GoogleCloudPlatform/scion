@@ -1097,4 +1097,29 @@ var messagingOperations = []OperationSpec{
 		}},
 		Bearer: SessionOnly(ReasonInteractiveState),
 	},
+	{
+		ID:          "delegate.sources.get",
+		Domain:      "delegate",
+		Description: "Reopen a single authorized delegate reply or outbound message source with verbatim body after live owner standing, ownership, and target-agent authorization recheck (behind hub.voice_mode and hub.voice_recall)",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/delegate/sources/{message_id}", Method: "GET"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser},
+		Credentials:      []CredentialKind{CredentialSessionJWT},
+		ResourceResolver: "self-principal",
+		Effects:          []SecurityEffect{EffectReadOne},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialForbidden, DenialResourceNotFound},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub", Function: "TestDelegateSource_AuthzAndNonEnumeration"},
+		},
+		Exemptions: []Exemption{{
+			Kind:   ExemptionAuthenticationOnly,
+			Reason: "The path names only a message_id hint; ownership and live AuthorizeCallerToAgent are verified before any retention check or body is returned, and unauthorized/deleted/cross-user requests collapse to 404 source_unavailable",
+			Scope:  "caller's own reopened delegate source message",
+			Waives: []WaivedObligation{WaiveBasePermission},
+		}},
+		Bearer: SessionOnly(ReasonInteractiveState),
+	},
 }
