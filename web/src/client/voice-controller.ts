@@ -303,7 +303,7 @@ export interface VoiceCardPlayState {
 export interface VoiceCardPlayAnnouncement {
   readonly seq: number;
   readonly text: string;
-  readonly phase?: VoiceCardPlayPhase;
+  readonly phase?: CardPlayPhase;
 }
 
 export const CARD_PLAY_TIMEOUT_MS = 35_000;
