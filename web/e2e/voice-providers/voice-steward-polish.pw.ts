@@ -200,9 +200,9 @@ for (const vp of VIEWPORTS) {
         await expect(mic).toHaveAttribute('data-no-provider', 'true');
 
         const page$ = page.locator('scion-page-voice');
-        await expect(page$.locator('[data-no-provider-hint]')).toHaveText(NO_PROVIDER_TEXT);
+        await expect(page$.locator('[data-no-provider-note]')).toHaveText(NO_PROVIDER_TEXT);
         const hintText = (
-          await page$.locator('.status-bar + .hint-text, [data-no-provider-hint]').allTextContents()
+          await page$.locator('.status-bar + .hint-text, [data-no-provider-note]').allTextContents()
         ).join(' ');
         expect(hintText).not.toMatch(/connect|talk|activate/i);
         await shot(page, `${tag}-01-no-provider.png`);
@@ -272,7 +272,7 @@ for (const vp of VIEWPORTS) {
           window.dispatchEvent(new CustomEvent('scion:voice-provider-refresh'))
         );
         await expect(mic).not.toHaveAttribute('data-no-provider', 'true');
-        await expect(feed.locator('[data-no-provider-hint]')).toHaveCount(0);
+        await expect(feed.locator('[data-no-provider-note]')).toHaveCount(0);
         await shot(page, `${tag}-02-available.png`);
 
         // Connect with the mic off: no permission request, no capture.

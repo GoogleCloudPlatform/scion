@@ -280,14 +280,14 @@ describe('<scion-page-voice>', () => {
   it('replaces the connect and talk helper with the single no-provider reason', async () => {
     const { el } = await mountPage();
     const root = el.shadowRoot!;
-    expect(root.querySelector('[data-no-provider-hint]')).toBeNull();
+    expect(root.querySelector('[data-no-provider-note]')).toBeNull();
     expect(root.textContent).toContain('Use the microphone button');
 
     const status = await import('../../client/voice-provider-status.js');
     const spy = vi.spyOn(status, 'getVoiceProviderStatus').mockReturnValue('unconfigured');
     window.dispatchEvent(new CustomEvent(status.VOICE_PROVIDER_STATUS_CHANGED_EVENT));
     await el.updateComplete;
-    expect(root.querySelector('[data-no-provider-hint]')?.textContent?.trim()).toBe(
+    expect(root.querySelector('[data-no-provider-note]')?.textContent?.trim()).toBe(
       'No voice provider is configured.'
     );
     expect(root.textContent).not.toContain('Use the microphone button');
