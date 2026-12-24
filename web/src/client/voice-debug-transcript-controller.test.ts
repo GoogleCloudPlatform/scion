@@ -17,6 +17,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dispatchTeardown } from '../utils/auth.js';
 import {
+  VOICE_DEBUG_TRANSCRIPT_FLAG,
+  resetServerFlagStateForTests,
+  setServerFlags,
+} from '../utils/feature-flags.js';
+import { VoiceController } from './voice-controller.js';
+import {
   VoiceDebugTranscriptController,
   resetVoiceDebugTranscriptControllerForTests,
 } from './voice-debug-transcript-controller.js';
@@ -112,6 +118,8 @@ describe('VoiceDebugTranscriptController', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     nowMs = Date.parse('2026-12-23T05:01:00Z');
+    delete window.__SCION_FEATURES__;
+    resetServerFlagStateForTests();
     FakeBroadcastChannel.peers.clear();
     fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
@@ -766,6 +774,158 @@ describe('VoiceDebugTranscriptController', () => {
       expect(await exportPromise).toBeNull();
       expect(ctrl.getState().entries).toHaveLength(0);
       expect(ctrl.getState().clearedReason).toBe('account_teardown');
+    });
+  });
+
+  describe('account-change, experiment-disablement, and pagehide memory hygiene', () => {
+    it('wipes in-memory entries on VoiceController.clearDiagnosticsForAccountChange() even without a mounted panel and unsubscribes on dispose()', async () => {
+      const { ctrl } = createController();
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ entries: [SAMPLE_ENTRY] }), { status: 200 })
+      );
+      await ctrl.loadEntries();
+      expect(ctrl.getState().entries).toHaveLength(1);
+
+      const voiceCtrl = new VoiceController();
+      try {
+        voiceCtrl.clearDiagnosticsForAccountChange();
+        expect(ctrl.getState().entries).toHaveLength(0);
+        expect(ctrl.getState().clearedReason).toBe('account_teardown');
+
+        const teardownSpy = vi.spyOn(ctrl, 'handleAccountTeardown');
+        ctrl.dispose();
+        voiceCtrl.clearDiagnosticsForAccountChange();
+        expect(teardownSpy).not.toHaveBeenCalled();
+      } finally {
+        voiceCtrl.destroyForTests();
+      }
+    });
+
+    it('wipes in-memory entries and discards late in-flight responses when FEATURE_FLAGS_CHANGED_EVENT disables hub.voice_debug_transcript', async () => {
+      setServerFlags({ [VOICE_DEBUG_TRANSCRIPT_FLAG]: true });
+      const { ctrl } = createController();
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ entries: [SAMPLE_ENTRY] }), { status: 200 })
+      );
+      await ctrl.loadEntries();
+      expect(ctrl.getState().entries).toHaveLength(1);
+
+      // Re-dispatching with flag still enabled must not wipe entries.
+      setServerFlags({ [VOICE_DEBUG_TRANSCRIPT_FLAG]: true });
+      expect(ctrl.getState().entries).toHaveLength(1);
+
+      // Start an in-flight loadEntries() before disabling the flag.
+      let resolveLateEntries!: (res: Response) => void;
+      fetchMock.mockReturnValueOnce(new Promise<Response>((r) => (resolveLateEntries = r)));
+      const lateLoad = ctrl.loadEntries();
+
+      setServerFlags({ [VOICE_DEBUG_TRANSCRIPT_FLAG]: false });
+      expect(ctrl.getState().entries).toHaveLength(0);
+      expect(ctrl.getState().clearedReason).toBe('expired');
+
+      resolveLateEntries(
+        new Response(JSON.stringify({ entries: [SAMPLE_ENTRY] }), { status: 200 })
+      );
+      expect(await lateLoad).toBeNull();
+      expect(ctrl.getState().entries).toHaveLength(0);
+      expect(ctrl.getState().clearedReason).toBe('expired');
+    });
+
+    for (const statusCode of [404, 410] as const) {
+      it(`wipes in-memory entries and discards late in-flight responses when GET /status returns ${statusCode}`, async () => {
+        const { ctrl } = createController();
+        fetchMock.mockResolvedValueOnce(
+          new Response(JSON.stringify({ entries: [SAMPLE_ENTRY] }), { status: 200 })
+        );
+        await ctrl.loadEntries();
+        expect(ctrl.getState().entries).toHaveLength(1);
+
+        let resolveLateEntries!: (res: Response) => void;
+        fetchMock.mockReturnValueOnce(new Promise<Response>((r) => (resolveLateEntries = r)));
+        const lateLoad = ctrl.loadEntries();
+
+        fetchMock.mockResolvedValueOnce(new Response('disabled or gone', { status: statusCode }));
+        expect(await ctrl.fetchStatus()).toBeNull();
+        expect(ctrl.getState().entries).toHaveLength(0);
+        expect(ctrl.getState().clearedReason).toBe('expired');
+        expect(ctrl.getState().error).toBeNull();
+
+        resolveLateEntries(
+          new Response(JSON.stringify({ entries: [SAMPLE_ENTRY] }), { status: 200 })
+        );
+        expect(await lateLoad).toBeNull();
+        expect(ctrl.getState().entries).toHaveLength(0);
+        expect(ctrl.getState().clearedReason).toBe('expired');
+      });
+    }
+
+    it('wipes in-memory entries, requests Stop when active, and discards late responses on window pagehide', async () => {
+      const { ctrl } = createController();
+      fetchMock
+        .mockResolvedValueOnce(new Response(JSON.stringify(makeActiveStatus()), { status: 200 }))
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ entries: [SAMPLE_ENTRY] }), { status: 200 })
+        );
+      expect(await ctrl.startLog()).toBe(true);
+      await ctrl.loadEntries();
+      expect(ctrl.getState().entries).toHaveLength(1);
+
+      let resolveLateEntries!: (res: Response) => void;
+      fetchMock.mockReturnValueOnce(new Promise<Response>((r) => (resolveLateEntries = r)));
+      const lateLoad = ctrl.loadEntries();
+
+      fetchMock.mockResolvedValueOnce(
+        new Response(
+          JSON.stringify(
+            makeActiveStatus({
+              active: false,
+              stopped_at: '2026-12-23T05:02:00Z',
+              stop_reason: 'user_stopped',
+            })
+          ),
+          { status: 200 }
+        )
+      );
+
+      window.dispatchEvent(new Event('pagehide'));
+
+      expect(ctrl.getState().entries).toHaveLength(0);
+      expect(ctrl.getState().clearedReason).toBe('expired');
+      expect(ctrl.getState().status.active).toBe(false);
+      expect(ctrl.canReportPlaybackStatus()).toBe(false);
+
+      const stopCalls = fetchMock.mock.calls.filter(([url]) =>
+        String(url).endsWith('/api/v1/voice/debug-transcripts/stop')
+      );
+      expect(stopCalls).toHaveLength(1);
+
+      resolveLateEntries(
+        new Response(JSON.stringify({ entries: [SAMPLE_ENTRY] }), { status: 200 })
+      );
+      expect(await lateLoad).toBeNull();
+      expect(ctrl.getState().entries).toHaveLength(0);
+      expect(ctrl.getState().clearedReason).toBe('expired');
+    });
+
+    it('wipes in-memory entries on window pagehide without requesting Stop when inactive and removes listener on dispose()', async () => {
+      const { ctrl } = createController();
+      fetchMock.mockResolvedValueOnce(
+        new Response(JSON.stringify({ entries: [SAMPLE_ENTRY] }), { status: 200 })
+      );
+      await ctrl.loadEntries();
+      expect(ctrl.getState().entries).toHaveLength(1);
+
+      window.dispatchEvent(new Event('pagehide'));
+      expect(ctrl.getState().entries).toHaveLength(0);
+      expect(ctrl.getState().clearedReason).toBe('expired');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      const listener = vi.fn();
+      ctrl.subscribe(listener);
+      listener.mockClear();
+      ctrl.dispose();
+      window.dispatchEvent(new Event('pagehide'));
+      expect(listener).not.toHaveBeenCalled();
     });
   });
 });

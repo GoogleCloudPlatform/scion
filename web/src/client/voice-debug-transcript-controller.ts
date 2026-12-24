@@ -40,6 +40,11 @@
 import { apiFetch, extractApiError } from './api.js';
 import { ACCOUNT_TEARDOWN_EVENT } from '../utils/auth.js';
 import {
+  FEATURE_FLAGS_CHANGED_EVENT,
+  voiceDebugTranscriptEnabled,
+} from '../utils/feature-flags.js';
+import { onVoiceAccountTeardown } from './voice-controller.js';
+import {
   DEFAULT_VOICE_DEBUG_STATUS,
   EXPORT_NON_EXPIRY_NOTICE,
   type VoiceDebugClearedReason,
@@ -131,6 +136,23 @@ export class VoiceDebugTranscriptController {
     this.handleAccountTeardown();
   };
 
+  private readonly onFeatureFlagsChangedEvent = (): void => {
+    if (!voiceDebugTranscriptEnabled()) {
+      this.wipeInMemory('expired', false);
+    }
+  };
+
+  private readonly onPageHideEvent = (): void => {
+    const shouldStop =
+      this.status.active || this.lifecycle === 'active' || this.lifecycle === 'stop_unconfirmed';
+    if (shouldStop) {
+      void this.stopLog();
+    }
+    this.wipeInMemory('expired', false);
+  };
+
+  private unsubscribeAccountTeardown: (() => void) | null = null;
+
   private readonly onChannelMessage = (ev: MessageEvent): void => {
     const data = ev.data as CrossTabMessage | null | undefined;
     if (!data || typeof data !== 'object' || data.senderId === this.senderId) return;
@@ -165,8 +187,13 @@ export class VoiceDebugTranscriptController {
     if (this.channel) {
       this.channel.addEventListener('message', this.onChannelMessage);
     }
+    this.unsubscribeAccountTeardown = onVoiceAccountTeardown(() => {
+      this.handleAccountTeardown();
+    });
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener(ACCOUNT_TEARDOWN_EVENT, this.onAccountTeardownEvent);
+      window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFeatureFlagsChangedEvent);
+      window.addEventListener('pagehide', this.onPageHideEvent);
     }
   }
 
@@ -311,6 +338,10 @@ export class VoiceDebugTranscriptController {
       if (wipe !== this.wipeEpoch || seq !== this.statusEpoch) return null;
       if (res.status === 401 || res.status === 403) {
         this.wipeInMemory('account_teardown', false);
+        return null;
+      }
+      if (res.status === 404 || res.status === 410) {
+        this.wipeInMemory('expired', false);
         return null;
       }
       if (!res.ok) {
@@ -710,8 +741,12 @@ export class VoiceDebugTranscriptController {
         // ignore
       }
     }
+    this.unsubscribeAccountTeardown?.();
+    this.unsubscribeAccountTeardown = null;
     if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       window.removeEventListener(ACCOUNT_TEARDOWN_EVENT, this.onAccountTeardownEvent);
+      window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.onFeatureFlagsChangedEvent);
+      window.removeEventListener('pagehide', this.onPageHideEvent);
     }
     this.listeners.clear();
   }
