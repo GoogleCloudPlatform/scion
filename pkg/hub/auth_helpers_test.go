@@ -412,6 +412,14 @@ func (s *trackingExtIDStore) UpdateExternalIdentityEmail(_ context.Context, _, _
 	return nil
 }
 
+func (s *trackingExtIDStore) UpdateExternalIdentityLoginMetadata(_ context.Context, _ string, _ bool, _, _, _ string, _ time.Time) error {
+	return nil
+}
+
+func (s *trackingExtIDStore) SetExternalIdentityPrimary(_ context.Context, _ string, _ bool) error {
+	return nil
+}
+
 func (s *trackingExtIDStore) GetExternalIdentitiesByUserID(_ context.Context, _ string) ([]*store.ExternalIdentityBinding, error) {
 	return nil, nil
 }

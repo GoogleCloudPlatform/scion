@@ -657,8 +657,11 @@ type Store interface {
 	// Access Constraint operations (AC1 — Operator Access Constraint Backend)
 	AccessConstraintStore
 
-	// External Identity operations (GE Google Credential Exchange)
+	// External Identity operations (GE Google Credential Exchange & Multi-Identity)
 	ExternalIdentityStore
+
+	// Identity link challenge operations (multi-identity OAuth linking & merge verification)
+	IdentityLinkChallengeStore
 
 	// Agent Reincarnation operations (agent-reincarnate, ptone/scion#1821)
 	AgentReincarnationStore
@@ -6469,6 +6472,15 @@ type ExternalIdentityStore interface {
 	// UpdateExternalIdentityEmail updates the email field of an existing binding.
 	UpdateExternalIdentityEmail(ctx context.Context, id, email string) error
 
+	// UpdateExternalIdentityLoginMetadata updates login-observed metadata
+	// (email_verified, hosted_domain, display_name, avatar_url, last_login_at)
+	// without overwriting is_primary or email. Empty hostedDomain, displayName,
+	// or avatarURL values leave the stored columns unchanged.
+	UpdateExternalIdentityLoginMetadata(ctx context.Context, id string, emailVerified bool, hostedDomain, displayName, avatarURL string, lastLoginAt time.Time) error
+
+	// SetExternalIdentityPrimary updates only the is_primary flag of an existing binding.
+	SetExternalIdentityPrimary(ctx context.Context, id string, isPrimary bool) error
+
 	// GetExternalIdentitiesByUserID returns all bindings for a given user.
 	GetExternalIdentitiesByUserID(ctx context.Context, userID string) ([]*ExternalIdentityBinding, error)
 
@@ -6485,6 +6497,49 @@ type ExternalIdentityStore interface {
 	// lower(email) == lower(users.email), else earliest created_at).
 	// Returns the number of rows promoted.
 	BackfillPrimaryExternalIdentities(ctx context.Context) (int, error)
+}
+
+// Identity link challenge purposes.
+const (
+	IdentityLinkPurposeLink        = "link"
+	IdentityLinkPurposeMergeVerify = "merge_verify"
+)
+
+// IdentityLinkChallenge holds short-lived, single-use server-side state for
+// interactive identity linking and self-service merge verification.
+type IdentityLinkChallenge struct {
+	ID                   string     `json:"id"`
+	StateHash            string     `json:"-"`
+	CSRFCookieHash       string     `json:"-"`
+	UserID               string     `json:"userId"`
+	InitiatingIdentityID string     `json:"initiatingIdentityId,omitempty"`
+	SessionGeneration    int64      `json:"sessionGeneration"`
+	Purpose              string     `json:"purpose"`
+	Provider             string     `json:"provider"`
+	Nonce                string     `json:"-"`
+	PKCEVerifier         string     `json:"-"`
+	RedirectAfter        string     `json:"redirectAfter,omitempty"`
+	ExpiresAt            time.Time  `json:"expiresAt"`
+	ConsumedAt           *time.Time `json:"consumedAt,omitempty"`
+	CreatedAt            time.Time  `json:"createdAt"`
+}
+
+// IdentityLinkChallengeStore provides atomic single-use persistence for
+// OAuth identity-link and merge-verification challenges.
+type IdentityLinkChallengeStore interface {
+	// CreateIdentityLinkChallenge persists a new single-use challenge.
+	CreateIdentityLinkChallenge(ctx context.Context, challenge *IdentityLinkChallenge) error
+
+	// ConsumeIdentityLinkChallenge atomically marks the matching unconsumed,
+	// unexpired challenge as consumed (setting consumed_at = now and clearing
+	// nonce and pkce_verifier in storage) and returns the pre-clear challenge
+	// values. Returns ErrNotFound if no matching unconsumed, unexpired
+	// challenge exists (including on concurrent replay).
+	ConsumeIdentityLinkChallenge(ctx context.Context, stateHash, csrfCookieHash, userID, purpose string, now time.Time) (*IdentityLinkChallenge, error)
+
+	// DeleteExpiredIdentityLinkChallenges removes challenges whose expires_at
+	// is before cutoff. Returns the number of deleted rows.
+	DeleteExpiredIdentityLinkChallenges(ctx context.Context, cutoff time.Time) (int, error)
 }
 
 // UserTerminalWorkspace is the persisted, per-user state of the terminal

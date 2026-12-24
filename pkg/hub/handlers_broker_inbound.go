@@ -26,6 +26,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/multiidentity"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/messaging"
 	"github.com/GoogleCloudPlatform/scion/pkg/projectkeys"
@@ -837,7 +838,7 @@ func resolveSenderUserID(ctx context.Context, st store.Store, senderID, sender s
 	}
 	if strings.HasPrefix(sender, "user:") {
 		senderEmail := strings.TrimPrefix(sender, "user:")
-		if u, err := st.GetUserByEmail(ctx, senderEmail); err == nil && u != nil {
+		if u, err := multiidentity.ResolveUserByEmail(ctx, st, senderEmail); err == nil && u != nil {
 			return u.ID
 		}
 	}

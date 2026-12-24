@@ -1862,7 +1862,7 @@ func (s *Server) resolveAddParticipantProjectUser(
 	// email cannot be probed via a project member's displayName, and so a
 	// federated project member's FederatedEmail can still match in Step 3.
 	if strings.Contains(ref, "@") {
-		u, err = s.store.GetUserByEmail(ctx, ref)
+		u, err = s.resolveUserByEmail(ctx, ref)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return "", nil, err
 		}

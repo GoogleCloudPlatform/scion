@@ -76,6 +76,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/jiraapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/maintenance"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/mcpoauth"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/multiidentity"
 	hubpricing "github.com/GoogleCloudPlatform/scion/pkg/hub/pricing"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/retention"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/scheduler"
@@ -3645,6 +3646,13 @@ type Server struct {
 	// mcpOAuthRuntime holds bounded in-memory state (CIMD LRU cache and DCR
 	// per-IP rate limiter) for the MCP OAuth 2.1 Authorization Server.
 	mcpOAuthRuntime *mcpoauth.Runtime
+	// multiIdentityRuntime holds per-user and per-IP rate limiters for
+	// interactive multi-identity linking endpoints.
+	multiIdentityRuntime *multiidentity.Runtime
+	// googleLinkValidator optionally overrides Google OIDC ID token
+	// verification for interactive identity linking (nil uses the default
+	// JWKS-backed HTTPGoogleCredentialValidator).
+	googleLinkValidator GoogleCredentialValidator
 	// proxyUserCache caches verified proxy-auth email -> UserIdentity lookups
 	// and is invalidated across replicas over s.events on suspend/delete/rename.
 	proxyUserCache   *ProxyUserCache
@@ -5214,6 +5222,7 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	srv.authConfig.SCIMAuth = newServerSCIMAuthConfig(srv, srv.scimRateLimiter)
 	srv.scimHandlers = scimserver.NewSCIMHandlers(scimDeps{srv})
 	srv.mcpOAuthRuntime = mcpoauth.NewRuntime()
+	srv.multiIdentityRuntime = multiidentity.NewRuntime()
 
 	srv.cspReportLimiter = newCSPReportLimiter(cfg.TrustedProxies)
 
@@ -10273,6 +10282,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/oauth/consent/{id}", s.guarded("/api/v1/oauth/consent/{id}", s.handleMCPOAuthConsent))
 	s.mux.HandleFunc("/api/v1/users/me/oauth-grants", s.guarded("/api/v1/users/me/oauth-grants", s.handleUserMeOAuthGrants))
 	s.mux.HandleFunc("/api/v1/users/me/oauth-grants/{id}", s.guarded("/api/v1/users/me/oauth-grants/{id}", s.handleUserMeOAuthGrantByID))
+
+	// Multi-identity profile endpoints (gated by hub.multi_identity experiment).
+	s.mux.HandleFunc("/api/v1/users/me/identities", s.guarded("/api/v1/users/me/identities", s.handleUserMeIdentities))
+	s.mux.HandleFunc("/api/v1/users/me/identities/link/start", s.guarded("/api/v1/users/me/identities/link/start", s.handleUserMeIdentityLinkStart))
+	s.mux.HandleFunc("/api/v1/users/me/identities/{id}/primary", s.guarded("/api/v1/users/me/identities/{id}/primary", s.handleUserMeIdentitySetPrimary))
+	s.mux.HandleFunc("/api/v1/users/me/identities/{id}", s.guarded("/api/v1/users/me/identities/{id}", s.handleUserMeIdentityUnlink))
+	s.mux.HandleFunc("/api/v1/admin/users/{userId}/identities", s.guarded("/api/v1/admin/users/{userId}/identities", s.handleAdminUserIdentities))
+	s.mux.HandleFunc("/api/v1/admin/users/{userId}/identities/{id}", s.guarded("/api/v1/admin/users/{userId}/identities/{id}", s.handleAdminUserIdentityUnlink))
 
 	// Generic signed webhook ingress (unauthenticated — scion_v1 HMAC signature,
 	// hub.triggers experiment-gated). Checked per request inside handleWebhookIngress

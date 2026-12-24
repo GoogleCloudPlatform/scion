@@ -1898,7 +1898,7 @@ func (s *Server) createRoleBinding(w http.ResponseWriter, r *http.Request, user 
 
 	// Resolve email to UUID for user principals (mirrors addGroupMember pattern).
 	if req.PrincipalType == store.RoleBindingPrincipalUser && strings.Contains(req.PrincipalID, "@") {
-		resolvedUser, err := s.store.GetUserByEmail(r.Context(), req.PrincipalID)
+		resolvedUser, err := s.resolveUserByEmail(r.Context(), req.PrincipalID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				BadRequest(w, "user not found with email: "+req.PrincipalID)

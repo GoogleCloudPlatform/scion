@@ -347,8 +347,8 @@ func (s *Server) resolveOutboundRouting(
 				return nil, err
 			}
 		} else if strings.Contains(identifier, "@") {
-			// Token contains @ — exact email lookup, case-folded.
-			u, err := s.store.GetUserByEmail(ctx, identifier)
+			// Token contains @ — exact email lookup, case-folded (checks primary + verified linked Google emails).
+			u, err := s.resolveUserByEmail(ctx, identifier)
 			if err == nil {
 				recipientID = u.ID
 				name := u.Email
@@ -4877,7 +4877,7 @@ func (s *Server) handleGroupMessage(w http.ResponseWriter, r *http.Request, anch
 					return
 				}
 			} else if strings.Contains(identifier, "@") {
-				u, lookupErr := s.store.GetUserByEmail(ctx, identifier)
+				u, lookupErr := s.resolveUserByEmail(ctx, identifier)
 				if lookupErr == nil {
 					userID = u.ID
 					name := u.Email

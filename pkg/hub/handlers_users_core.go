@@ -345,6 +345,28 @@ func (s *Server) getUser(w http.ResponseWriter, r *http.Request, id string) {
 	stripPreferencesForViewer(ctx, &resp.User, resp.Cap)
 	resp.AvatarURL = sanitizeAvatarURL(resp.AvatarURL)
 
+	if s.experimentEnabled(experiments.HubMultiIdentity) {
+		if identity := GetIdentityFromContext(ctx); identity != nil {
+			allowIdentities := isToken
+			if !allowIdentities {
+				dec := s.authzService.Decide(ctx, AuthzRequest{
+					Principal:  principalContextForIdentity(identity),
+					Credential: credentialContextForIdentity(identity),
+					Resource:   hubScopedResource("user", user.ID),
+					Action:     ActionRead,
+					Permission: "user.read",
+				})
+				allowIdentities = dec.Allowed
+			}
+			if allowIdentities {
+				if views, lErr := s.multiIdentityArea().ListUserIdentityViews(ctx, user.ID, ""); lErr == nil {
+					resp.LinkedIdentities = views
+					w.Header().Set("Cache-Control", "no-store")
+				}
+			}
+		}
+	}
+
 	writeJSON(w, http.StatusOK, resp)
 }
 

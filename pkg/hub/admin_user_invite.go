@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/multiidentity"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 )
@@ -414,7 +415,7 @@ func classifyExistingPendingUser(existing *store.User, spec PendingUserSpec) Pen
 // lookupPendingUser reads the user with spec's (normalized) email and
 // classifies it. It returns store.ErrNotFound when there is none.
 func lookupPendingUser(ctx context.Context, st store.Store, email string, spec PendingUserSpec) (*store.User, PendingOutcome, error) {
-	existing, err := st.GetUserByEmail(ctx, email)
+	existing, err := multiidentity.ResolveUserByEmail(ctx, st, email)
 	if err != nil {
 		return nil, 0, err
 	}

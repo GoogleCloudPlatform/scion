@@ -645,7 +645,7 @@ func (s *Server) handleTransferOwnership(w http.ResponseWriter, r *http.Request,
 
 	// Resolve email to UUID if needed.
 	if strings.Contains(req.NewOwnerID, "@") {
-		resolvedUser, err := s.store.GetUserByEmail(ctx, req.NewOwnerID)
+		resolvedUser, err := s.resolveUserByEmail(ctx, req.NewOwnerID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				BadRequest(w, "user not found with email: "+req.NewOwnerID)
@@ -712,7 +712,7 @@ func (s *Server) resolveMemberPrincipal(ctx context.Context, principalType, prin
 		if !strings.Contains(principalID, "@") {
 			return principalID, nil
 		}
-		u, err := s.store.GetUserByEmail(ctx, principalID)
+		u, err := s.resolveUserByEmail(ctx, principalID)
 		if err != nil {
 			return "", err
 		}

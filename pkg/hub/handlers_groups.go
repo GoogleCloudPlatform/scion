@@ -1068,7 +1068,7 @@ func (s *Server) addGroupMember(w http.ResponseWriter, r *http.Request, group *s
 	case store.GroupMemberTypeUser:
 		// If it looks like an email address, resolve it
 		if strings.Contains(req.MemberID, "@") {
-			user, err := s.store.GetUserByEmail(ctx, req.MemberID)
+			user, err := s.resolveUserByEmail(ctx, req.MemberID)
 			if err != nil {
 				if err == store.ErrNotFound {
 					ValidationError(w, "user not found with email: "+req.MemberID, nil)

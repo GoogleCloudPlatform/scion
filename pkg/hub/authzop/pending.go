@@ -90,6 +90,12 @@ var PendingBearerDispositions = []PendingEntry{
 	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/oauth/consent/{id}", Method: "POST", Area: AreaIdentity, Response: ResponseCredential},
 	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/users/me/oauth-grants", Method: "GET", Area: AreaIdentity},
 	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/users/me/oauth-grants/{id}", Method: "DELETE", Area: AreaIdentity},
+	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/users/me/identities", Method: "GET", Area: AreaIdentity},
+	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/users/me/identities/link/start", Method: "POST", Area: AreaIdentity},
+	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/users/me/identities/{id}/primary", Method: "PUT", Area: AreaIdentity},
+	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/users/me/identities/{id}", Method: "DELETE", Area: AreaIdentity},
+	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/users/{userId}/identities", Method: "GET", Area: AreaIdentity},
+	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/users/{userId}/identities/{id}", Method: "DELETE", Area: AreaIdentity},
 	// --- hub ---
 	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/delegation-adoption", Method: "GET", Area: AreaHub},
 	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/delegation-adoption/commits", Method: "POST", Area: AreaHub},

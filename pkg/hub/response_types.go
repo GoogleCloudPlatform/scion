@@ -20,6 +20,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/avatars"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/multiidentity"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/telemetrycontract"
 )
@@ -364,8 +365,9 @@ type UserWithCapabilities struct {
 	// is SCIM-managed and suspended, and local reactivation via PATCH
 	// /api/v1/users/{id} would be rejected with 409 scim_managed (i.e. the user
 	// is not privileged under isSCIMPrivilegedUser). Omitted when false.
-	SCIMReactivateBlocked bool          `json:"scimReactivateBlocked,omitempty"`
-	Cap                   *Capabilities `json:"_capabilities,omitempty"`
+	SCIMReactivateBlocked bool                         `json:"scimReactivateBlocked,omitempty"`
+	LinkedIdentities      []multiidentity.IdentityView `json:"linkedIdentities,omitempty"`
+	Cap                   *Capabilities                `json:"_capabilities,omitempty"`
 }
 
 // MarshalJSON implements custom marshaling to avoid shadowing of fields by the embedded store.User.
@@ -373,13 +375,15 @@ func (u UserWithCapabilities) MarshalJSON() ([]byte, error) {
 	type UserAlias store.User
 	return json.Marshal(&struct {
 		UserAlias
-		SCIMManaged           bool          `json:"scimManaged,omitempty"`
-		SCIMReactivateBlocked bool          `json:"scimReactivateBlocked,omitempty"`
-		Cap                   *Capabilities `json:"_capabilities,omitempty"`
+		SCIMManaged           bool                         `json:"scimManaged,omitempty"`
+		SCIMReactivateBlocked bool                         `json:"scimReactivateBlocked,omitempty"`
+		LinkedIdentities      []multiidentity.IdentityView `json:"linkedIdentities,omitempty"`
+		Cap                   *Capabilities                `json:"_capabilities,omitempty"`
 	}{
 		UserAlias:             UserAlias(u.User),
 		SCIMManaged:           u.SCIMManaged,
 		SCIMReactivateBlocked: u.SCIMReactivateBlocked,
+		LinkedIdentities:      u.LinkedIdentities,
 		Cap:                   u.Cap,
 	})
 }
@@ -389,9 +393,10 @@ func (u *UserWithCapabilities) UnmarshalJSON(data []byte) error {
 	type UserAlias store.User
 	aux := &struct {
 		*UserAlias
-		SCIMManaged           bool          `json:"scimManaged,omitempty"`
-		SCIMReactivateBlocked bool          `json:"scimReactivateBlocked,omitempty"`
-		Cap                   *Capabilities `json:"_capabilities,omitempty"`
+		SCIMManaged           bool                         `json:"scimManaged,omitempty"`
+		SCIMReactivateBlocked bool                         `json:"scimReactivateBlocked,omitempty"`
+		LinkedIdentities      []multiidentity.IdentityView `json:"linkedIdentities,omitempty"`
+		Cap                   *Capabilities                `json:"_capabilities,omitempty"`
 	}{
 		UserAlias: (*UserAlias)(&u.User),
 	}
@@ -400,6 +405,7 @@ func (u *UserWithCapabilities) UnmarshalJSON(data []byte) error {
 	}
 	u.SCIMManaged = aux.SCIMManaged
 	u.SCIMReactivateBlocked = aux.SCIMReactivateBlocked
+	u.LinkedIdentities = aux.LinkedIdentities
 	u.Cap = aux.Cap
 	return nil
 }

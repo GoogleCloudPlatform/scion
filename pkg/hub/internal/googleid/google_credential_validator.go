@@ -92,6 +92,8 @@ type ValidatedGoogleIdentity struct {
 	HostedDomain string
 	// IsServiceAccount indicates whether this is a service account identity.
 	IsServiceAccount bool
+	// Nonce is the OIDC nonce claim from the verified ID token, if present.
+	Nonce string
 }
 
 // GoogleCredentialValidator validates Google credentials (ID tokens or access
@@ -352,6 +354,7 @@ func (v *HTTPGoogleCredentialValidator) ValidateIDToken(ctx context.Context, tok
 		UpstreamExpiry:   expiry,
 		HostedDomain:     claims.HD,
 		IsServiceAccount: isServiceAccount,
+		Nonce:            claims.Nonce,
 	}, nil
 }
 
@@ -477,8 +480,9 @@ type googleIDTokenClaims struct {
 	EmailVerified FlexBool `json:"email_verified"`
 	Name          string   `json:"name"`
 	Picture       string   `json:"picture"`
-	HD            string   `json:"hd"`  // Hosted domain for Workspace accounts
-	AZP           string   `json:"azp"` // Authorized party (may differ from aud in some flows)
+	HD            string   `json:"hd"`    // Hosted domain for Workspace accounts
+	AZP           string   `json:"azp"`   // Authorized party (may differ from aud in some flows)
+	Nonce         string   `json:"nonce"` // OIDC nonce claim for replay/mix-up binding
 }
 
 // GoogleTokenInfoResponse is the response from Google's tokeninfo endpoint.

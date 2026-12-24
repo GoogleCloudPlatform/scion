@@ -77,11 +77,48 @@ var streamAuthorizedHook func(kind string)
 // connect-time context cannot observe the updated session cookie.
 const membershipChangedReasonSessionMode = "session_mode"
 
+// membershipChangedReasonIdentityUnlinked is the Reason payload value published
+// when a linked external identity is unlinked from a user profile
+// (ptone/scion#12661, SEC-4). Open SSE streams authenticated via the unlinked
+// identity close immediately.
+const membershipChangedReasonIdentityUnlinked = "identity_unlinked"
+
 // membershipChangedEvent is the payload of membershipChangedSubject.
 type membershipChangedEvent struct {
-	UserID    string `json:"userId"`
-	ProjectID string `json:"projectId,omitempty"`
-	Reason    string `json:"reason,omitempty"`
+	UserID             string `json:"userId"`
+	ProjectID          string `json:"projectId,omitempty"`
+	Reason             string `json:"reason,omitempty"`
+	UnlinkedIdentityID string `json:"unlinkedIdentityId,omitempty"`
+}
+
+// userIdentityLoginID extracts LoginIdentityID from a UserIdentity if it is
+// backed by *AuthenticatedUser (or another implementation exposing it).
+func userIdentityLoginID(u UserIdentity) string {
+	if au, ok := u.(interface{ LoginIdentityID() string }); ok && au != nil {
+		return au.LoginIdentityID()
+	}
+	return ""
+}
+
+// userIdentityLoginEmail extracts LoginEmail from a UserIdentity if present.
+func userIdentityLoginEmail(u UserIdentity) string {
+	if au, ok := u.(interface{ LoginEmail() string }); ok && au != nil {
+		return au.LoginEmail()
+	}
+	return ""
+}
+
+// membershipChangedUnlinkedIdentity returns the unlinked identity ID and true
+// when evt is an identity-unlink event naming an identity ID.
+func membershipChangedUnlinkedIdentity(evt Event) (string, bool) {
+	var m membershipChangedEvent
+	if err := json.Unmarshal(evt.Data, &m); err != nil {
+		return "", false
+	}
+	if m.Reason != membershipChangedReasonIdentityUnlinked || m.UnlinkedIdentityID == "" {
+		return "", false
+	}
+	return m.UnlinkedIdentityID, true
 }
 
 // membershipChangedReason returns the Reason field of a membership-changed
@@ -109,6 +146,20 @@ func (s *Server) publishMembershipChanged(userID, projectID string) {
 		return
 	}
 	events.PublishRaw(subject, membershipChangedEvent{UserID: userID, ProjectID: projectID})
+}
+
+// publishIdentityUnlinked publishes a membership-changed event notifying open
+// streams for userID that unlinkedIdentityID has been unlinked.
+func publishIdentityUnlinked(events EventPublisher, userID, unlinkedIdentityID string) {
+	subject := membershipChangedSubjectFor(userID)
+	if events == nil || subject == "" {
+		return
+	}
+	events.PublishRaw(subject, membershipChangedEvent{
+		UserID:             userID,
+		Reason:             membershipChangedReasonIdentityUnlinked,
+		UnlinkedIdentityID: unlinkedIdentityID,
+	})
 }
 
 // membershipChangedNames reports whether a membership-changed event concerns
