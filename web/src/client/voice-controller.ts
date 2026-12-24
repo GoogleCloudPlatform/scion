@@ -414,6 +414,7 @@ export interface VoiceControllerState {
   readonly replyRendererNegotiated: boolean;
   /** True when the Hub granted the direct_answers capability for the active session. */
   readonly directAnswersNegotiated?: boolean;
+  readonly replyStateV1Granted: boolean;
   /** Message id the user deliberately focused with "Discuss this" (never set by restore). */
   readonly focusedMessageId: string | null;
   /** Set when the Hub could not resolve the requested focus. */
@@ -852,6 +853,7 @@ export class VoiceController {
               'catchup_recap_v1',
               'recall_focus_v1',
               'reply_renderer_v1',
+              'reply_state_v1',
             ];
             if (this.autoTurnsEnabled()) {
               caps.push('auto_turns');
@@ -1011,6 +1013,7 @@ export class VoiceController {
       recallFocusGranted: this.recallFocusNegotiated(),
       replyRendererNegotiated: this.wsClient.replyRendererNegotiated,
       directAnswersNegotiated: this.wsClient.directAnswersGranted,
+      replyStateV1Granted: this.wsClient.replyStateV1Granted,
       focusedMessageId: this.recallFocusNegotiated() ? this.focusedMessageId : null,
       focusNotice: this.recallFocusNegotiated() ? this.focusNotice : null,
       askUpdates: this.askUpdates,
@@ -3020,7 +3023,11 @@ export class VoiceController {
     }
 
     if (this.connectionState === 'connected') {
-      this.wsClient.sendSessionSilence(scope);
+      if (this.wsClient.replyStateV1Granted) {
+        this.wsClient.sendSessionSilence(scope);
+      } else if (wasPlaying) {
+        this.wsClient.sendSessionCancel(nextMinGen, 'user_cancel', prevPlaybackId ?? undefined);
+      }
     }
   }
 
@@ -4536,14 +4543,19 @@ export class VoiceController {
       }
 
       case 'reply.card': {
-        if (typeof msg.revision === 'number' && msg.revision > this.maxSeenRevision) {
-          this.maxSeenRevision = msg.revision;
+        const cardRevision =
+          this.wsClient.replyStateV1Granted && typeof msg.revision === 'number'
+            ? msg.revision
+            : undefined;
+        const cardCreatedRevision =
+          this.wsClient.replyStateV1Granted && typeof msg.created_revision === 'number'
+            ? msg.created_revision
+            : undefined;
+        if (cardRevision !== undefined && cardRevision > this.maxSeenRevision) {
+          this.maxSeenRevision = cardRevision;
         }
-        if (
-          typeof msg.created_revision === 'number' &&
-          msg.created_revision > this.maxSeenRevision
-        ) {
-          this.maxSeenRevision = msg.created_revision;
+        if (cardCreatedRevision !== undefined && cardCreatedRevision > this.maxSeenRevision) {
+          this.maxSeenRevision = cardCreatedRevision;
         }
         // Never resurrect a dismissed or cleared-played card.
         if (this.dismissedCardIds.has(msg.message_id)) {
@@ -4623,7 +4635,7 @@ export class VoiceController {
         }
         if (msg.playback_state === 'completed') {
           this.replayOfferedReplyIds.delete(msg.message_id);
-          this.markMessageFirstCompleted(msg.message_id, undefined, msg.revision);
+          this.markMessageFirstCompleted(msg.message_id, undefined, cardRevision);
           this.removeCardFromOfferNotices(msg.message_id);
           if (this.errorIsTransientPlayback) {
             this.error = null;
@@ -4639,19 +4651,15 @@ export class VoiceController {
           this.replyMeta[msg.message_id] = {
             receivedAtMs: Date.now(),
             orderSeq: this.feedOrderCounter++,
-            ...(typeof msg.created_revision === 'number'
-              ? { createdRevision: msg.created_revision }
-              : {}),
-            ...(typeof msg.revision === 'number' ? { updatedRevision: msg.revision } : {}),
+            ...(cardCreatedRevision !== undefined ? { createdRevision: cardCreatedRevision } : {}),
+            ...(cardRevision !== undefined ? { updatedRevision: cardRevision } : {}),
           };
-        } else if (typeof msg.created_revision === 'number' || typeof msg.revision === 'number') {
+        } else if (cardCreatedRevision !== undefined || cardRevision !== undefined) {
           this.replyMeta[msg.message_id] = {
             ...existingMeta,
-            ...(typeof msg.created_revision === 'number'
-              ? { createdRevision: msg.created_revision }
-              : {}),
-            ...(typeof msg.revision === 'number'
-              ? { updatedRevision: Math.max(existingMeta.updatedRevision ?? 0, msg.revision) }
+            ...(cardCreatedRevision !== undefined ? { createdRevision: cardCreatedRevision } : {}),
+            ...(cardRevision !== undefined
+              ? { updatedRevision: Math.max(existingMeta.updatedRevision ?? 0, cardRevision) }
               : {}),
           };
         }
@@ -4680,7 +4688,9 @@ export class VoiceController {
       }
 
       case 'reply.state_changed':
-        this.handleReplyStateChanged(msg);
+        if (this.wsClient.replyStateV1Granted) {
+          this.handleReplyStateChanged(msg);
+        }
         break;
 
       case 'playback.start':
@@ -4727,7 +4737,7 @@ export class VoiceController {
           this.notify();
           break;
         }
-        if (msg.code === 'ack_failed' && msg.message_id) {
+        if (this.wsClient.replyStateV1Granted && msg.code === 'ack_failed' && msg.message_id) {
           this.dismissingMessageIds.delete(msg.message_id);
           const errMsg = "Couldn't save reply dismissal. Try again.";
           this.cardDismissErrors = { ...this.cardDismissErrors, [msg.message_id]: errMsg };

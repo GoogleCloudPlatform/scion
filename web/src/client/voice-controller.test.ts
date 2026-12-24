@@ -180,7 +180,7 @@ class MockSocket {
     this.onclose?.({ code, reason } as CloseEvent);
   }
 
-  completeHandshake(epoch = 1, sessionId = 'vs_sim_1'): void {
+  completeHandshake(epoch = 1, sessionId = 'vs_sim_1', capabilities?: string[]): void {
     this.readyState = MockSocket.OPEN;
     this.onopen?.(new Event('open'));
     this.onmessage?.({
@@ -194,6 +194,7 @@ class MockSocket {
         idle_timeout_ms: 60000,
         pending_count: 0,
         reconciled: true,
+        ...(capabilities ? { capabilities } : {}),
       }),
     } as MessageEvent);
   }
@@ -4085,7 +4086,7 @@ describe('VoiceController', () => {
           wsFactory: () => {
             const s = new MockSocket();
             sockets.push(s);
-            queueMicrotask(() => s.completeHandshake(1, 'vs_rl_1'));
+            queueMicrotask(() => s.completeHandshake(1, 'vs_rl_1', ['reply_state_v1']));
             return s as unknown as WebSocket;
           },
         },
@@ -4153,7 +4154,7 @@ describe('VoiceController', () => {
           wsFactory: () => {
             const s = new MockSocket();
             sockets.push(s);
-            queueMicrotask(() => s.completeHandshake(1, 'vs_rl_2'));
+            queueMicrotask(() => s.completeHandshake(1, 'vs_rl_2', ['reply_state_v1']));
             return s as unknown as WebSocket;
           },
         },
@@ -4470,7 +4471,7 @@ describe('VoiceController', () => {
           wsFactory: () => {
             const s = new MockSocket();
             sockets.push(s);
-            queueMicrotask(() => s.completeHandshake(1, 'vs_reent'));
+            queueMicrotask(() => s.completeHandshake(1, 'vs_reent', ['reply_state_v1']));
             return s as unknown as WebSocket;
           },
         },
@@ -4559,7 +4560,7 @@ describe('VoiceController', () => {
           wsFactory: () => {
             const s = new MockSocket();
             sockets.push(s);
-            queueMicrotask(() => s.completeHandshake(1, 'vs_ack_edge'));
+            queueMicrotask(() => s.completeHandshake(1, 'vs_ack_edge', ['reply_state_v1']));
             return s as unknown as WebSocket;
           },
         },
@@ -4802,7 +4803,7 @@ describe('VoiceController', () => {
           wsFactory: () => {
             const s = new MockSocket();
             sockets1.push(s);
-            queueMicrotask(() => s.completeHandshake(1, 'vs_bc_1'));
+            queueMicrotask(() => s.completeHandshake(1, 'vs_bc_1', ['reply_state_v1']));
             return s as unknown as WebSocket;
           },
         },
@@ -4894,6 +4895,378 @@ describe('VoiceController', () => {
       vi.stubGlobal('BroadcastChannel', prevBC);
       tab1.destroyForTests();
       tab2.destroyForTests();
+    });
+
+    it('degrades gracefully on older Hub without reply_state_v1: advertises capability, never sends session.silence, and ignores unnegotiated WS reply-state additions', async () => {
+      const audio = new FakeAudioEngine();
+      const sockets: MockSocket[] = [];
+      let bulkDismissCalls = 0;
+      const prevFetch = globalThis.fetch;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL) => {
+          const url =
+            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          if (url.includes('/api/v1/delegate/replies/bulk-dismiss')) {
+            bulkDismissCalls++;
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  delegate_id: 'del-old',
+                  revision: 9,
+                  dismissed_ids: ['r_old_1'],
+                  dismissed_message_ids: ['m_old_1'],
+                  already_dismissed_ids: [],
+                  already_completed_ids: [],
+                  failed_ids: [],
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+              )
+            );
+          }
+          if (url.includes('/api/v1/delegate/replies')) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  delegateId: 'del-old',
+                  revision: 5,
+                  total_pending_count: 1,
+                  replies: [
+                    {
+                      id: 'r_old_1',
+                      messageId: 'm_old_1',
+                      sender: 'agent-old',
+                      projectSlug: 'alpha',
+                      body: 'Pending on older hub',
+                      createdAt: '2026-12-24T00:00:00Z',
+                      created_revision: 5,
+                    },
+                  ],
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+              )
+            );
+          }
+          return Promise.resolve(new Response('{}', { status: 200 }));
+        })
+      );
+
+      const controller = new VoiceController({
+        audioEngine: audio,
+        wsOptions: {
+          wsFactory: () => {
+            const s = new MockSocket();
+            sockets.push(s);
+            // Older Hub: omits reply_state_v1 from session.ready.capabilities.
+            queueMicrotask(() => s.completeHandshake(1, 'vs_old_hub', ['continuity']));
+            return s as unknown as WebSocket;
+          },
+        },
+        autoTurnsEnabled: () => false,
+      });
+
+      await controller.hydratePendingReplies();
+      await controller.connect();
+
+      const hello = sockets[0].sent
+        .filter((m): m is string => typeof m === 'string')
+        .map((m) => JSON.parse(m) as { type?: string; capabilities?: string[] })
+        .find((m) => m.type === 'session.hello');
+      expect(hello?.capabilities).toContain('reply_state_v1');
+      expect(controller.getState().replyStateV1Granted).toBe(false);
+
+      // Start playback of m_old_1.
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'reply.card',
+          epoch: 1,
+          message_id: 'm_old_1',
+          sender: 'agent-old',
+          project: 'alpha',
+          summary: 'Pending on older hub',
+          arrival_seq: 1,
+          playback_state: 'playing',
+          revision: 99,
+          created_revision: 98,
+        })
+      );
+      // Unnegotiated reply.card revision fields must not advance maxSeenRevision.
+      expect(controller.getState().maxSeenRevision).toBe(5);
+
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'playback.start',
+          epoch: 1,
+          playback_id: 'pb_old_1',
+          stream_id: 1,
+          generation: 1,
+          message_ids: ['m_old_1'],
+          kind: 'reply',
+          audio: defaultAudioFormat(),
+          start_seq: 0,
+        })
+      );
+
+      // Unnegotiated reply.state_changed and session.error(ack_failed) are ignored.
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'reply.state_changed',
+          epoch: 1,
+          revision: 120,
+          kind: 'dismissed',
+          dismissed_message_ids: ['m_old_1'],
+        })
+      );
+      expect(controller.getState().pendingItems.map((e) => e.card.message_id)).toEqual(['m_old_1']);
+
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'session.error',
+          epoch: 1,
+          code: 'ack_failed',
+          message: 'ignored',
+          recoverable: true,
+          message_id: 'm_old_1',
+        })
+      );
+      expect(controller.getState().cardDismissErrors['m_old_1']).toBeUndefined();
+
+      // Silence & dismiss all pending flushes local audio, sends standard session.cancel (NOT session.silence), and completes HTTP bulk-dismiss.
+      await controller.silenceAndDismissAllPending();
+      const sentTypes = sockets[0].sent
+        .filter((m): m is string => typeof m === 'string')
+        .map((m) => (JSON.parse(m) as { type?: string }).type);
+      expect(sentTypes).not.toContain('session.silence');
+      expect(sentTypes).toContain('session.cancel');
+      expect(audio.flushedMinGenerations.length).toBeGreaterThan(0);
+      expect(bulkDismissCalls).toBe(1);
+      expect(controller.getState().pendingItems).toHaveLength(0);
+
+      vi.stubGlobal('fetch', prevFetch);
+      controller.destroyForTests();
+    });
+
+    it('re-evaluates reply_state_v1 across reconnects when Hub support flips true -> false -> true', async () => {
+      const audio = new FakeAudioEngine();
+      const sockets: MockSocket[] = [];
+      const capsPerConnect: Array<string[] | undefined> = [
+        ['reply_state_v1'],
+        ['continuity'],
+        ['reply_state_v1'],
+      ];
+      let connectIdx = 0;
+
+      const controller = new VoiceController({
+        audioEngine: audio,
+        wsOptions: {
+          wsFactory: () => {
+            const s = new MockSocket();
+            sockets.push(s);
+            const idx = connectIdx++;
+            const caps = capsPerConnect[idx];
+            queueMicrotask(() => s.completeHandshake(idx + 1, 'vs_flip', caps));
+            return s as unknown as WebSocket;
+          },
+        },
+        autoTurnsEnabled: () => false,
+      });
+
+      // Epoch 1: reply_state_v1 granted -> session.silence sent.
+      await controller.connect();
+      expect(controller.getState().replyStateV1Granted).toBe(true);
+      controller.silenceAudioOnly();
+      expect(
+        sockets[0].sent
+          .filter((m): m is string => typeof m === 'string')
+          .some((m) => (JSON.parse(m) as { type?: string }).type === 'session.silence')
+      ).toBe(true);
+
+      // Drop and reconnect to older Hub (Epoch 2): reply_state_v1 NOT granted.
+      sockets[0].drop(1006, 'rolling_downgrade');
+      expect(controller.getState().replyStateV1Granted).toBe(false);
+      await controller.connect();
+      expect(controller.getState().replyStateV1Granted).toBe(false);
+      controller.silenceAudioOnly();
+      expect(
+        sockets[1].sent
+          .filter((m): m is string => typeof m === 'string')
+          .some((m) => (JSON.parse(m) as { type?: string }).type === 'session.silence')
+      ).toBe(false);
+
+      // Drop and reconnect to upgraded Hub (Epoch 3): reply_state_v1 granted again.
+      sockets[1].drop(1006, 'rolling_upgrade');
+      await controller.connect();
+      expect(controller.getState().replyStateV1Granted).toBe(true);
+      controller.silenceAudioOnly();
+      expect(
+        sockets[2].sent
+          .filter((m): m is string => typeof m === 'string')
+          .some((m) => (JSON.parse(m) as { type?: string }).type === 'session.silence')
+      ).toBe(true);
+
+      controller.destroyForTests();
+    });
+
+    it('handles mixed pair of tabs (P2 tab with reply_state_v1 + pre-P2 tab without): dismissal stops playback on both while only P2 receives reply.state_changed', async () => {
+      const audioP2 = new FakeAudioEngine();
+      const audioLegacy = new FakeAudioEngine();
+      const socketsP2: MockSocket[] = [];
+      const socketsLegacy: MockSocket[] = [];
+      const prevFetch = globalThis.fetch;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL) => {
+          const url =
+            typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+          if (url.includes('/api/v1/delegate/replies/r_mix_1/ack')) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  id: 'r_mix_1',
+                  message_id: 'm_mix_1',
+                  state: 'acknowledged',
+                  outcome: 'dismissed',
+                  revision: 31,
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+              )
+            );
+          }
+          if (url.includes('/api/v1/delegate/replies')) {
+            return Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  delegateId: 'del-mix',
+                  revision: 30,
+                  total_pending_count: 1,
+                  replies: [
+                    {
+                      id: 'r_mix_1',
+                      messageId: 'm_mix_1',
+                      sender: 'agent-mix',
+                      projectSlug: 'alpha',
+                      body: 'Mixed tab reply',
+                      createdAt: '2026-12-24T00:00:00Z',
+                      created_revision: 30,
+                    },
+                  ],
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } }
+              )
+            );
+          }
+          return Promise.resolve(new Response('{}', { status: 200 }));
+        })
+      );
+
+      const p2Tab = new VoiceController({
+        audioEngine: audioP2,
+        wsOptions: {
+          wsFactory: () => {
+            const s = new MockSocket();
+            socketsP2.push(s);
+            queueMicrotask(() => s.completeHandshake(1, 'vs_mix_p2', ['reply_state_v1']));
+            return s as unknown as WebSocket;
+          },
+        },
+        autoTurnsEnabled: () => false,
+      });
+      const legacyTab = new VoiceController({
+        audioEngine: audioLegacy,
+        wsOptions: {
+          wsFactory: () => {
+            const s = new MockSocket();
+            socketsLegacy.push(s);
+            queueMicrotask(() => s.completeHandshake(1, 'vs_mix_legacy', ['continuity']));
+            return s as unknown as WebSocket;
+          },
+        },
+        autoTurnsEnabled: () => false,
+      });
+
+      await p2Tab.hydratePendingReplies();
+      await legacyTab.hydratePendingReplies();
+      await p2Tab.connect();
+      await legacyTab.connect();
+
+      expect(p2Tab.getState().replyStateV1Granted).toBe(true);
+      expect(legacyTab.getState().replyStateV1Granted).toBe(false);
+
+      // Both tabs are playing m_mix_1.
+      for (const [sock, pbId] of [
+        [socketsP2[0], 'pb_mix_p2'],
+        [socketsLegacy[0], 'pb_mix_legacy'],
+      ] as const) {
+        sock.receive(
+          JSON.stringify({
+            v: 1,
+            type: 'playback.start',
+            epoch: 1,
+            playback_id: pbId,
+            stream_id: 1,
+            generation: 1,
+            message_ids: ['m_mix_1'],
+            kind: 'reply',
+            audio: defaultAudioFormat(),
+            start_seq: 0,
+          })
+        );
+      }
+      expect(p2Tab.getState().playbackActive).toBe(true);
+      expect(legacyTab.getState().playbackActive).toBe(true);
+
+      // Dismissal happens: Hub cancels playback on BOTH tabs and emits reply.state_changed ONLY to P2 tab.
+      socketsP2[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'playback.end',
+          epoch: 1,
+          playback_id: 'pb_mix_p2',
+          generation: 1,
+          reason: 'cancelled',
+        })
+      );
+      socketsLegacy[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'playback.end',
+          epoch: 1,
+          playback_id: 'pb_mix_legacy',
+          generation: 1,
+          reason: 'cancelled',
+        })
+      );
+      socketsP2[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'reply.state_changed',
+          epoch: 1,
+          revision: 31,
+          kind: 'dismissed',
+          dismissed_message_ids: ['m_mix_1'],
+        })
+      );
+
+      // Playback stops on BOTH tabs; P2 tab removes m_mix_1 via reply.state_changed.
+      expect(p2Tab.getState().playbackActive).toBe(false);
+      expect(legacyTab.getState().playbackActive).toBe(false);
+      expect(p2Tab.getState().pendingItems).toHaveLength(0);
+      expect(p2Tab.getState().maxSeenRevision).toBe(31);
+      // Pre-P2 tab did not receive reply.state_changed and still never sends session.silence.
+      legacyTab.silenceAudioOnly();
+      expect(
+        socketsLegacy[0].sent
+          .filter((m): m is string => typeof m === 'string')
+          .some((m) => (JSON.parse(m) as { type?: string }).type === 'session.silence')
+      ).toBe(false);
+
+      vi.stubGlobal('fetch', prevFetch);
+      p2Tab.destroyForTests();
+      legacyTab.destroyForTests();
     });
   });
 });

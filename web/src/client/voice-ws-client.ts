@@ -514,6 +514,7 @@ export class VoiceWSClient {
   private diagV1 = false;
   private catchupRecapV1 = false;
   private replyRendererV1 = false;
+  private replyStateV1 = false;
   private draft = false;
   private recall = false;
   private directAnswers = false;
@@ -574,6 +575,11 @@ export class VoiceWSClient {
   /** True only when the Hub echoed the reply_renderer_v1 capability for this session. */
   get replyRendererNegotiated(): boolean {
     return this.replyRendererV1;
+  }
+
+  /** True only when the Hub echoed reply_state_v1 in session.ready.capabilities for this session. */
+  get replyStateV1Granted(): boolean {
+    return this.replyStateV1;
   }
 
   /** True only when the Hub granted the draft capability for the current session. */
@@ -811,6 +817,7 @@ export class VoiceWSClient {
       this.directAnswers = false;
       this.playRetryV1 = false;
       this.replyRendererV1 = false;
+      this.replyStateV1 = false;
       this.diagV1 = false;
       this.supportRef = null;
       this.grantedCapabilities = [];
@@ -854,6 +861,7 @@ export class VoiceWSClient {
     this.draft = false;
     this.recall = false;
     this.directAnswers = false;
+    this.replyStateV1 = false;
     this.grantedCapabilities = [];
     this.setState('disconnected');
     this.failPendingReady(new Error('Voice session closed'));
@@ -873,6 +881,7 @@ export class VoiceWSClient {
     this.activePlaybackGeneration = 0;
     this.playRetryV1 = false;
     this.replyRendererV1 = false;
+    this.replyStateV1 = false;
     this.diagV1 = false;
     this.supportRef = null;
     this.lastCloseReason = undefined;
@@ -1081,7 +1090,7 @@ export class VoiceWSClient {
   }
 
   sendSessionSilence(scope: SilenceScope): boolean {
-    if (!this.isReady()) return false;
+    if (!this.isReady() || !this.replyStateV1) return false;
     return this.sendRawControl({
       v: VOICE_PROTOCOL_VERSION,
       type: 'session.silence',
@@ -1194,6 +1203,7 @@ export class VoiceWSClient {
       this.catchupRecapV1 = msg.catchup_recap_v1 === true;
       this.replyRendererV1 =
         msg.reply_renderer_v1 === true || grantedCaps.includes('reply_renderer_v1');
+      this.replyStateV1 = grantedCaps.includes('reply_state_v1');
       this.draft = msg.draft === true || grantedCaps.includes('draft');
       this.recall = msg.recall === true || grantedCaps.includes('recall');
       this.directAnswers = grantedCaps.includes('direct_answers');

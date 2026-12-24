@@ -217,6 +217,7 @@ export class ScionPageVoice extends LitElement {
     recallFocusGranted: false,
     replyRendererNegotiated: false,
     directAnswersNegotiated: false,
+    replyStateV1Granted: false,
     focusedMessageId: null,
     focusNotice: null,
     askUpdates: {},
@@ -2775,8 +2776,14 @@ export class ScionPageVoice extends LitElement {
     cardId: string;
     nextCardId: string | null;
   } | null {
+    if (!this.isConnected) return null;
     const root = this.renderRoot as ShadowRoot;
-    const active = (root.activeElement ?? null) as HTMLElement | null;
+    let active: HTMLElement | null;
+    try {
+      active = (root.activeElement ?? null) as HTMLElement | null;
+    } catch {
+      return null;
+    }
     if (!active) return null;
     const cardEl = active.closest<HTMLElement>('[data-reply-card]');
     if (!cardEl?.dataset.replyCard) return null;
@@ -3348,9 +3355,7 @@ export class ScionPageVoice extends LitElement {
                     type="button"
                     class="secondary-button reply-list-btn"
                     data-reply-read-full-button=${card.message_id}
-                    data-play-phase=${isPreparingFull
-                      ? 'preparing'
-                      : (playState?.phase ?? 'idle')}
+                    data-play-phase=${isPreparingFull ? 'preparing' : (playState?.phase ?? 'idle')}
                     aria-label=${isPreparingFull
                       ? `Preparing full reply from ${senderLabel}`
                       : isRetryFull

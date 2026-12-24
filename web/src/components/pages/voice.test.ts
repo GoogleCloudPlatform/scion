@@ -113,6 +113,7 @@ class StubSocket {
         idle_timeout_ms: 60000,
         pending_count: 0,
         reconciled: true,
+        capabilities: ['reply_state_v1'],
       }),
     } as MessageEvent);
   }
@@ -2401,17 +2402,14 @@ describe('<scion-page-voice>', () => {
     const readFullBtn = root.querySelector(
       '[data-reply-read-full-button="m_rr_1"]'
     ) as HTMLButtonElement;
-    const dismissBtn = root.querySelector(
-      '[data-reply-dismiss-button="m_rr_1"]'
-    ) as HTMLButtonElement;
     expect(playSummaryBtn.tagName).toBe('BUTTON');
     expect(readFullBtn.tagName).toBe('BUTTON');
-    expect(dismissBtn.tagName).toBe('BUTTON');
+    // Completed cards sit in Previously played and do not render a per-card Dismiss button.
+    expect(root.querySelector('[data-reply-dismiss-button="m_rr_1"]')).toBeNull();
     expect(playSummaryBtn.textContent?.trim()).toBe('Play summary');
     expect(playSummaryBtn.getAttribute('aria-label')).toBe('Play summary from coordinator');
     expect(readFullBtn.textContent?.trim()).toBe('Read full reply');
     expect(readFullBtn.getAttribute('aria-label')).toBe('Read full reply from coordinator');
-    expect(dismissBtn.getAttribute('aria-label')).toBe('Dismiss reply from coordinator');
 
     // Activating Read full reply keeps focus (no native disabled), sets aria-busy/aria-disabled,
     // sends rendition: 'full', and switches caption to Full reply caption.

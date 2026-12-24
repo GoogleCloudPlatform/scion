@@ -414,7 +414,8 @@ export type VoiceSessionCapability =
   | 'diag_v1'
   | 'catchup_recap_v1'
   | 'memory'
-  | 'reply_renderer_v1';
+  | 'reply_renderer_v1'
+  | 'reply_state_v1';
 
 /** Spoken rendition kind for single-reply playback and captions (reply_renderer_v1). */
 export type RenditionKind = 'summary' | 'full';
@@ -432,6 +433,7 @@ export const KNOWN_SESSION_CAPABILITIES: ReadonlySet<VoiceSessionCapability> = n
   'catchup_recap_v1',
   'memory',
   'reply_renderer_v1',
+  'reply_state_v1',
 ]);
 
 /** Non-dispatch assistant caption outcome classification when direct_answers is negotiated. */
