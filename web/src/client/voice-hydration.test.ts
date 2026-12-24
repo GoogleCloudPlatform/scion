@@ -75,6 +75,7 @@ class MockSocket {
         idle_timeout_ms: 60000,
         pending_count: 0,
         reconciled: true,
+        capabilities: ['reply_state_v1'],
       }),
     } as MessageEvent);
   }
@@ -252,25 +253,44 @@ describe('VoiceController pending-reply hydration', () => {
   });
 
   it('ignores a stale response after a newer dismissal', async () => {
-    stubFetch(() => Promise.resolve(jsonResponse({ replies: [reply('m1')] })));
+    stubFetch(() =>
+      Promise.resolve(jsonResponse({ revision: 1, total_pending_count: 1, replies: [reply('m1')] }))
+    );
     const { controller } = harness();
     await controller.hydratePendingReplies();
     await controller.connect();
     const d = deferred<Response>();
-    stubFetch(() => d.promise);
+    stubFetch((url) => {
+      if (url.includes('/ack')) {
+        return Promise.resolve(
+          jsonResponse({
+            id: 'r-m1',
+            message_id: 'm1',
+            state: 'acknowledged',
+            outcome: 'dismissed',
+            revision: 2,
+          })
+        );
+      }
+      return d.promise;
+    });
     const p = controller.hydratePendingReplies();
-    controller.dismissCard('m1');
+    await controller.dismissCard('m1');
     expect(controller.getState().replyCards).toHaveLength(0);
-    d.resolve(jsonResponse({ replies: [reply('m1')] }));
+    d.resolve(jsonResponse({ revision: 1, total_pending_count: 1, replies: [reply('m1')] }));
     await p;
     expect(controller.getState().replyCards).toHaveLength(0);
   });
 
   it('does not remove a card locally when Dismiss is not accepted while disconnected', async () => {
-    stubFetch(() => Promise.resolve(jsonResponse({ replies: [reply('m1')] })));
+    stubFetch((url) =>
+      url.includes('/ack')
+        ? Promise.reject(new Error('offline'))
+        : Promise.resolve(jsonResponse({ replies: [reply('m1')] }))
+    );
     const { controller } = harness();
     await controller.hydratePendingReplies();
-    controller.dismissCard('m1');
+    await controller.dismissCard('m1');
     expect(controller.getState().replyCards).toHaveLength(1);
   });
 
@@ -317,8 +337,9 @@ describe('VoiceController pending-reply hydration', () => {
       ['m2', 'interrupted'],
       ['m3', 'interrupted'],
     ]);
-    // Disconnected card actions are not accepted, so nothing is removed or marked displayed.
-    controller.dismissCard('m1');
+    // Disconnected HTTP ack failure keeps the card locally without removing it.
+    stubFetch(() => Promise.reject(new Error('offline')));
+    await controller.dismissCard('m1');
     expect(controller.getState().replyCards).toHaveLength(3);
   });
 
@@ -420,15 +441,15 @@ describe('VoiceController pending-reply hydration', () => {
     // Completed history never increments pendingReplyCount.
     expect(chromeEvents.every((n) => n === 0)).toBe(true);
 
-    // Connecting WS and calling markCardDisplayed/selectCard/dismissCard on history is a no-op.
+    // Connecting WS: markCardDisplayed, selectCard, and dismissCard on hydrated history are no-ops.
     await controller.connect();
     controller.markCardDisplayed('msg-comp');
     controller.selectCard('msg-comp');
-    controller.dismissCard('msg-comp');
-    const cardActions = sockets[0].sent
+    await controller.dismissCard('msg-comp');
+    const cardActionsBeforeReplay = sockets[0].sent
       .map((s) => JSON.parse(s) as { type: string })
       .filter((m) => m.type === 'card.action');
-    expect(cardActions).toHaveLength(0);
+    expect(cardActionsBeforeReplay).toHaveLength(0);
     // Card remains intact and completed.
     expect(controller.getState().replyCards.map((c) => c.message_id)).toEqual(['msg-comp']);
   });
@@ -461,9 +482,25 @@ describe('VoiceController pending-reply hydration', () => {
     expect(controller.getState().replyCards).toHaveLength(1);
     expect(controller.getState().replyCards[0].playback_state).toBe('completed');
 
-    // Live card dismissed -> subsequent WS reply.card never resurrects it.
+    // Live card dismissed via HTTP ack -> subsequent WS reply.card never resurrects it.
     sockets[0].receive(card('msg-live', { playback_state: 'pending', arrival_seq: 2 }));
-    controller.dismissCard('msg-live');
+    stubFetch((url) => {
+      if (url.includes('/ack')) {
+        return Promise.resolve(
+          jsonResponse({
+            id: 'r-live',
+            message_id: 'msg-live',
+            state: 'acknowledged',
+            outcome: 'dismissed',
+            revision: 3,
+          })
+        );
+      }
+      return Promise.resolve(
+        jsonResponse({ revision: 2, total_pending_count: 1, replies: [reply('msg-live')] })
+      );
+    });
+    await controller.dismissCard('msg-live');
     expect(controller.getState().replyCards.map((c) => c.message_id)).toEqual(['msg-comp']);
     sockets[0].receive(card('msg-live', { playback_state: 'pending', arrival_seq: 3 }));
     expect(controller.getState().replyCards.map((c) => c.message_id)).toEqual(['msg-comp']);
@@ -574,5 +611,187 @@ describe('VoiceController pending-reply hydration', () => {
       playback_state: 'pending',
     });
     expect(cards[2].recap_outcome).toBeUndefined();
+  });
+
+  it('rejects stale HTTP hydration responses (revision < maxSeenRevision) and tracks total_pending_count', async () => {
+    const dStale = deferred<Response>();
+    let call = 0;
+    stubFetch(() => {
+      call++;
+      if (call === 1) {
+        return Promise.resolve(
+          jsonResponse({
+            revision: 10,
+            total_pending_count: 5,
+            replies: [
+              { ...reply('m1'), created_revision: 8 },
+              { ...reply('m2'), created_revision: 9 },
+            ],
+          })
+        );
+      }
+      return dStale.promise;
+    });
+
+    const { controller, sockets } = harness();
+    await controller.hydratePendingReplies();
+    // Includes 3 offscreen paginated pending items (total_pending_count = 5).
+    expect(controller.getState().pendingCountKnown).toBe(true);
+    expect(controller.getState().pendingCount).toBe(5);
+    expect(controller.getState().maxSeenRevision).toBe(10);
+
+    // Start a second hydration that will resolve with a stale revision (9 < 12).
+    const pStale = controller.hydratePendingReplies();
+    await controller.connect();
+    // Newer WS reply.state_changed advances maxSeenRevision to 12 and dismisses m1.
+    sockets[0].receive({
+      v: 1,
+      type: 'reply.state_changed',
+      epoch: 1,
+      revision: 12,
+      kind: 'dismissed',
+      dismissed_message_ids: ['m1'],
+    });
+    expect(controller.getState().maxSeenRevision).toBe(12);
+    expect(controller.getState().pendingItems.map((e) => e.card.message_id)).toEqual(['m2']);
+
+    // Stale HTTP response arrives with revision 9 containing m1 -> rejected!
+    dStale.resolve(
+      jsonResponse({
+        revision: 9,
+        total_pending_count: 2,
+        replies: [reply('m1'), reply('m2')],
+      })
+    );
+    await pStale;
+    expect(controller.getState().pendingItems.map((e) => e.card.message_id)).toEqual(['m2']);
+    expect(controller.getState().maxSeenRevision).toBe(12);
+  });
+
+  it('triggers a bounded follow-up re-hydrate on stale first-load responses and converges when fresh revision arrives', async () => {
+    const firstReplies = deferred<Response>();
+    const firstInteractions = deferred<Response>();
+    let repliesCalls = 0;
+    let interactionsCalls = 0;
+
+    stubFetch((url) => {
+      if (url.includes('/interactions')) {
+        interactionsCalls++;
+        if (interactionsCalls === 1) return firstInteractions.promise;
+        return Promise.resolve(
+          jsonResponse({
+            delegateId: 'del-stale',
+            revision: 5,
+            dispatches: [],
+            completedReplies: [
+              {
+                id: 'r-hist-1',
+                messageId: 'm-hist-1',
+                senderAgentSlug: 'builder',
+                body: 'Completed before reload.',
+                state: 'acknowledged',
+                ackReason: 'completed',
+                createdAt: '2026-06-01T09:50:00Z',
+                first_completed_at: '2026-06-01T09:51:00Z',
+                updated_revision: 3,
+              },
+            ],
+          })
+        );
+      }
+      repliesCalls++;
+      if (repliesCalls === 1) return firstReplies.promise;
+      return Promise.resolve(
+        jsonResponse({
+          delegateId: 'del-stale',
+          revision: 5,
+          total_pending_count: 2,
+          replies: [
+            { ...reply('m1'), created_revision: 4 },
+            { ...reply('m2'), created_revision: 5 },
+          ],
+        })
+      );
+    });
+
+    const { controller, sockets } = harness();
+    const pReplies = controller.hydratePendingReplies();
+    const pInteractions = controller.hydrateInteractionHistory();
+
+    // A live WS card advances maxSeenRevision to 5 before the initial GETs resolve.
+    await controller.connect();
+    sockets[0].receive(card('m2', { arrival_seq: 1, revision: 5, created_revision: 5 }));
+    expect(controller.getState().pendingCountKnown).toBe(false);
+
+    // Initial GETs resolve with stale revision 4 (< 5) -> each schedules one follow-up GET.
+    firstReplies.resolve(
+      jsonResponse({
+        delegateId: 'del-stale',
+        revision: 4,
+        total_pending_count: 1,
+        replies: [{ ...reply('m1'), created_revision: 4 }],
+      })
+    );
+    firstInteractions.resolve(
+      jsonResponse({
+        delegateId: 'del-stale',
+        revision: 4,
+        dispatches: [],
+        completedReplies: [],
+      })
+    );
+    await Promise.all([pReplies, pInteractions]);
+
+    await vi.waitFor(() => {
+      expect(controller.getState().pendingCountKnown).toBe(true);
+      expect(controller.getState().pendingCount).toBe(2);
+      expect(controller.getState().previouslyPlayedItems.map((e) => e.card.message_id)).toEqual([
+        'm-hist-1',
+      ]);
+    });
+    expect(repliesCalls).toBe(2);
+    expect(interactionsCalls).toBe(2);
+  });
+
+  it('stops cleanly after one bounded follow-up re-hydrate when responses remain persistently stale', async () => {
+    const firstReplies = deferred<Response>();
+    let repliesCalls = 0;
+
+    stubFetch((url) => {
+      if (url.includes('/interactions')) {
+        return Promise.resolve(jsonResponse({ revision: 5, dispatches: [], completedReplies: [] }));
+      }
+      if (url.includes('/replies')) {
+        repliesCalls++;
+        if (repliesCalls === 1) return firstReplies.promise;
+      }
+      return Promise.resolve(
+        jsonResponse({
+          delegateId: 'del-loop',
+          revision: 4,
+          total_pending_count: 1,
+          replies: [reply('m1')],
+        })
+      );
+    });
+
+    const { controller, sockets } = harness();
+    const p = controller.hydratePendingReplies();
+    await controller.connect();
+    sockets[0].receive(card('m-live', { arrival_seq: 1, revision: 5, created_revision: 5 }));
+
+    firstReplies.resolve(
+      jsonResponse({
+        delegateId: 'del-loop',
+        revision: 4,
+        total_pending_count: 1,
+        replies: [reply('m1')],
+      })
+    );
+    await p;
+    await vi.waitFor(() => expect(controller.getState().hydration).toBe('ready'));
+
+    // Exactly 1 initial GET + 1 bounded follow-up GET (never loops to a 3rd GET).
+    expect(repliesCalls).toBe(2);
   });
 });

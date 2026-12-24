@@ -113,6 +113,7 @@ class StubSocket {
         idle_timeout_ms: 60000,
         pending_count: 0,
         reconciled: true,
+        capabilities: ['reply_state_v1'],
       }),
     } as MessageEvent);
   }
@@ -138,6 +139,20 @@ describe('<scion-page-voice>', () => {
       vi.fn((input: RequestInfo | URL) => {
         const url =
           typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/api/v1/delegate/replies/') && url.endsWith('/ack')) {
+          const replyId = url.split('/api/v1/delegate/replies/')[1].split('/ack')[0];
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                id: replyId,
+                state: 'acknowledged',
+                outcome: 'dismissed',
+                revision: 10,
+              }),
+              { status: 200 }
+            )
+          );
+        }
         if (url.includes('/api/v1/delegate/interactions')) {
           return interactionsResponder();
         }
@@ -226,7 +241,13 @@ describe('<scion-page-voice>', () => {
     await vi.waitFor(() => expect(root.querySelector('[data-reply-card="m1"]')).not.toBeNull());
     await el.updateComplete;
     expect(root.querySelector('[data-pending-state]')).toBeNull();
-    expect(root.querySelectorAll('[data-reply-card="m1"] button[disabled]')).toHaveLength(2);
+    // Play is disabled while WS is disconnected; Dismiss remains enabled via HTTP ack.
+    expect(
+      (root.querySelector('[data-reply-play-button="m1"]') as HTMLButtonElement).disabled
+    ).toBe(true);
+    expect(
+      (root.querySelector('[data-reply-dismiss-button="m1"]') as HTMLButtonElement).disabled
+    ).toBe(false);
     expect(root.querySelector('[data-pending-hint="offline"]')).not.toBeNull();
     expect(sockets).toHaveLength(0);
     expect(audio.streams).toHaveLength(0);
@@ -457,8 +478,8 @@ describe('<scion-page-voice>', () => {
     const { el, controller, sockets } = await mountPage();
     await controller.connect();
 
-    const feedHeading = el.shadowRoot!.querySelector('section[aria-label="Interaction feed"] h2');
-    expect(feedHeading?.textContent).toContain('Interaction Feed');
+    const pendingHeading = el.shadowRoot!.querySelector('[data-pending-heading]');
+    expect(pendingHeading?.textContent).toContain('Pending');
 
     sockets[0].receive(
       JSON.stringify({
@@ -489,11 +510,10 @@ describe('<scion-page-voice>', () => {
     await el.updateComplete;
 
     let cardEl = el.shadowRoot!.querySelector('[data-reply-card="msg_ui_play"]')!;
-    expect(cardEl.textContent).toContain('Playing');
+    expect(cardEl.textContent).toContain('Pending · Playing');
     let queuedCardEl = el.shadowRoot!.querySelector('[data-reply-card="msg_ui_queued"]')!;
     const queuedMeta = queuedCardEl.querySelector('.item-meta')!;
-    expect(queuedMeta.textContent).toContain('Ready');
-    expect(queuedMeta.textContent).not.toMatch(/\b(pending|queued)\b/i);
+    expect(queuedMeta.textContent).toContain('Pending · Queued');
 
     // Transport drops mid-playback
     sockets[0].onclose?.({ code: 1006, reason: 'network_drop' } as CloseEvent);
@@ -518,7 +538,8 @@ describe('<scion-page-voice>', () => {
     expect(playBtnDisconnected.textContent?.trim()).toBe('Play');
     expect(playBtnDisconnected.disabled).toBe(true);
     expect(dismissBtnDisconnected.textContent?.trim()).toBe('Dismiss');
-    expect(dismissBtnDisconnected.disabled).toBe(true);
+    // Dismiss uses HTTP ack so it stays enabled when WS disconnects.
+    expect(dismissBtnDisconnected.disabled).toBe(false);
 
     // Explicit reconnect re-enables Play/Dismiss without auto-sending card.action("selected")
     await controller.connect();
@@ -546,19 +567,31 @@ describe('<scion-page-voice>', () => {
       )
     ).toBe(true);
 
-    // Dismissing while connected removes the card and sends card.action("dismissed")
+    // Dismissing via HTTP ack removes the card from Pending.
+    repliesResponder = () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            revision: 2,
+            total_pending_count: 1,
+            replies: [
+              {
+                id: 'rep_ui_play',
+                messageId: 'msg_ui_play',
+                senderAgentSlug: 'build-agent',
+                body: 'Deploy complete.',
+                state: 'pending',
+                createdAt: '2026-06-01T10:00:00Z',
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      );
     dismissBtnConnected.click();
-    await el.updateComplete;
-    expect(el.shadowRoot!.querySelector('[data-reply-card="msg_ui_play"]')).toBeNull();
-    const sock2Dismiss = sockets[1].sent
-      .filter((m): m is string => typeof m === 'string')
-      .map((s) => JSON.parse(s) as { type: string; action?: string; message_id?: string });
-    expect(
-      sock2Dismiss.some(
-        (m) =>
-          m.type === 'card.action' && m.action === 'dismissed' && m.message_id === 'msg_ui_play'
-      )
-    ).toBe(true);
+    await vi.waitFor(() =>
+      expect(el.shadowRoot!.querySelector('[data-reply-card="msg_ui_play"]')).toBeNull()
+    );
   });
 
   it('renders unified interaction feed with correlated groups, standalone turns/replies, scoped warnings, and clean Chat -> Voice return', async () => {
@@ -656,14 +689,17 @@ describe('<scion-page-voice>', () => {
     await el2.updateComplete;
 
     const root2 = el2.shadowRoot!;
-    // No stale global error banner; reply shows Completed inside its dispatch group.
+    // No stale global error banner; reply shows Played in Previously played with linked question preserved.
     expect(root2.querySelector('.error-banner')).toBeNull();
-    const dispatchEl = root2.querySelector('[data-dispatch-message-id="dispatch_ui_1"]')!;
-    expect(dispatchEl).not.toBeNull();
-    const completedCard = dispatchEl.querySelector('[data-reply-card="reply_ui_done"]')!;
+    const completedCard = root2.querySelector(
+      '[data-played-section] [data-reply-card="reply_ui_done"]'
+    )!;
     expect(completedCard).not.toBeNull();
+    expect(
+      completedCard.querySelector('[data-dispatch-message-id="dispatch_ui_1"]')
+    ).not.toBeNull();
     expect(completedCard.getAttribute('data-playback-state')).toBe('completed');
-    expect(completedCard.textContent).toContain('Completed');
+    expect(completedCard.textContent).toContain('Played');
   });
 
   it('restores sent-only dispatches and completed exchanges on reload with zero pending replies, hiding Play/Dismiss and using Sent to copy', async () => {
@@ -722,10 +758,10 @@ describe('<scion-page-voice>', () => {
     );
     await el.updateComplete;
 
-    // Silent mount: no WS, no mic, no offline pending-actions hint.
+    // Silent mount: no WS, no mic, no offline pending-actions hint; Pending section shows empty.
     expect(sockets).toHaveLength(0);
     expect(audio.streams).toHaveLength(0);
-    expect(root.querySelector('[data-pending-state]')).toBeNull();
+    expect(root.querySelector('[data-pending-state="empty"]')).not.toBeNull();
     expect(root.querySelector('[data-pending-hint="offline"]')).toBeNull();
 
     // Sent-only dispatch card uses "Sent to [recipient]" copy (not "Delivered") and keeps ID out of primary copy.
@@ -737,14 +773,18 @@ describe('<scion-page-voice>', () => {
     expect(soloBody).not.toContain('disp-solo');
     expect(soloEl.querySelectorAll('button')).toHaveLength(0);
 
-    // Completed exchange card is read-only: Play and Dismiss are hidden.
-    const exchEl = root.querySelector('[data-dispatch-message-id="disp-exch"]')!;
-    const compCard = exchEl.querySelector('[data-reply-card="msg-comp-1"]')!;
+    // Restored completed exchange card appears in Previously played with linked question preserved,
+    // and omits Play and Dismiss because reload-restored history is not in the live Hub session.
+    const compCard = root.querySelector('[data-played-section] [data-reply-card="msg-comp-1"]')!;
     expect(compCard).not.toBeNull();
-    expect(compCard.hasAttribute('data-history-readonly')).toBe(true);
+    expect(compCard.querySelector('[data-dispatch-message-id="disp-exch"]')).not.toBeNull();
     expect(compCard.getAttribute('data-playback-state')).toBe('completed');
     expect(compCard.textContent).toContain('All checks passed.');
-    expect(compCard.querySelectorAll('button')).toHaveLength(0);
+    expect(compCard.querySelector('[data-reply-status="msg-comp-1"]')?.textContent?.trim()).toBe(
+      'Played'
+    );
+    expect(compCard.querySelector('[data-reply-play-button="msg-comp-1"]')).toBeNull();
+    expect(compCard.querySelector('[data-reply-dismiss-button="msg-comp-1"]')).toBeNull();
 
     // Connecting WS afterward does NOT send card.action(displayed) for hydrated completed history.
     await controller.connect();
@@ -810,7 +850,8 @@ describe('<scion-page-voice>', () => {
     await vi.waitFor(() =>
       expect(root2.querySelector('[data-dispatch-message-id="disp-hist-only"]')).not.toBeNull()
     );
-    expect(root2.querySelector('[data-pending-state="error"]')).toBeNull();
+    // Pending section reports its own fetch error independently without hiding history.
+    expect(root2.querySelector('[data-pending-state="error"]')).not.toBeNull();
   });
 
   it('retains accepted cards on voice_config_changed eviction, shows one actionable message, and reconnects fresh on first click', async () => {
@@ -1141,12 +1182,35 @@ describe('<scion-page-voice>', () => {
       'You have 1 reply waiting. Select a reply to play it.'
     );
 
-    // Clicking Dismiss on card B clears catch-up notice completely.
+    // Clicking Dismiss on card B clears catch-up notice completely after HTTP ack.
+    repliesResponder = () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            revision: 1,
+            total_pending_count: 1,
+            replies: [
+              {
+                id: 'rep_offer_b',
+                messageId: 'msg_offer_b',
+                senderAgentSlug: 'agent-b',
+                body: 'Offer B',
+                state: 'pending',
+                createdAt: '2026-06-01T10:01:00Z',
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      );
     const cardB = root.querySelector('[data-reply-card="msg_offer_b"]')!;
-    const dismissBtnB = cardB.querySelectorAll('button.secondary-button')[1] as HTMLButtonElement;
+    const dismissBtnB = cardB.querySelector(
+      '[data-reply-dismiss-button="msg_offer_b"]'
+    ) as HTMLButtonElement;
     dismissBtnB.click();
-    await el.updateComplete;
-    expect(root.querySelector('[data-offer-kind="catchup_offer"]')).toBeNull();
+    await vi.waitFor(() =>
+      expect(root.querySelector('[data-offer-kind="catchup_offer"]')).toBeNull()
+    );
   });
 
   it('shows immediate Preparing audio… feedback, keeps focus stable via aria-disabled/aria-busy, and re-announces repeated failures', async () => {
@@ -1272,9 +1336,10 @@ describe('<scion-page-voice>', () => {
     expect(
       (root.querySelector('[data-reply-play-button="m_off_1"]') as HTMLButtonElement).disabled
     ).toBe(true);
+    // Dismiss remains enabled via HTTP ack when WS is disconnected.
     expect(
       (root.querySelector('[data-reply-dismiss-button="m_off_1"]') as HTMLButtonElement).disabled
-    ).toBe(true);
+    ).toBe(false);
 
     // Click Reconnect -> reconnects WS with zero mic activation and zero auto-replay.
     (reconnectBtns[0] as HTMLButtonElement).click();
@@ -1413,18 +1478,56 @@ describe('<scion-page-voice>', () => {
     expect(root.querySelector('[data-recap-hide]')).not.toBeNull();
     expect(root.querySelectorAll('[data-recap-badge="summarized"]')).toHaveLength(3);
 
-    // Dismissing card #1 clears the stale combined recap banner and moves focus to card #2.
+    // Dismissing card #1 via HTTP ack clears the stale combined recap banner and moves focus to card #2.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/ack')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                id: 'rep_1',
+                message_id: 'msg_1',
+                state: 'acknowledged',
+                outcome: 'dismissed',
+                revision: 2,
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              revision: 1,
+              total_pending_count: 3,
+              replies: [
+                {
+                  id: 'rep_1',
+                  messageId: 'msg_1',
+                  senderAgentSlug: 'garden-planner',
+                  body: 'Basil',
+                  state: 'pending',
+                  createdAt: '2026-06-01T10:00:00Z',
+                },
+              ],
+            }),
+            { status: 200 }
+          )
+        );
+      })
+    );
     const card1Dismiss = root.querySelector<HTMLButtonElement>(
-      '[data-reply-card="msg_1"] .card-actions button:nth-of-type(2)'
+      '[data-reply-dismiss-button="msg_1"]'
     );
     expect(card1Dismiss).not.toBeNull();
+    card1Dismiss!.focus();
     card1Dismiss!.click();
+    await vi.waitFor(() => expect(root.querySelector('[data-catchup-recap]')).toBeNull());
     await el.updateComplete;
-    await Promise.resolve();
-    expect(root.querySelector('[data-catchup-recap]')).toBeNull();
-    const card2Play = root.querySelector<HTMLButtonElement>(
-      '[data-reply-card="msg_2"] .card-actions button:first-of-type'
-    );
+    const card2Play = root.querySelector<HTMLButtonElement>('[data-reply-play-button="msg_2"]');
     expect(root.activeElement).toBe(card2Play);
 
     // Count-only fallback renders "Replies waiting" (never labeled as a summary).
@@ -2299,17 +2402,14 @@ describe('<scion-page-voice>', () => {
     const readFullBtn = root.querySelector(
       '[data-reply-read-full-button="m_rr_1"]'
     ) as HTMLButtonElement;
-    const dismissBtn = root.querySelector(
-      '[data-reply-dismiss-button="m_rr_1"]'
-    ) as HTMLButtonElement;
     expect(playSummaryBtn.tagName).toBe('BUTTON');
     expect(readFullBtn.tagName).toBe('BUTTON');
-    expect(dismissBtn.tagName).toBe('BUTTON');
+    // Completed cards sit in Previously played and do not render a per-card Dismiss button.
+    expect(root.querySelector('[data-reply-dismiss-button="m_rr_1"]')).toBeNull();
     expect(playSummaryBtn.textContent?.trim()).toBe('Play summary');
     expect(playSummaryBtn.getAttribute('aria-label')).toBe('Play summary from coordinator');
     expect(readFullBtn.textContent?.trim()).toBe('Read full reply');
     expect(readFullBtn.getAttribute('aria-label')).toBe('Read full reply from coordinator');
-    expect(dismissBtn.getAttribute('aria-label')).toBe('Dismiss reply from coordinator');
 
     // Activating Read full reply keeps focus (no native disabled), sets aria-busy/aria-disabled,
     // sends rendition: 'full', and switches caption to Full reply caption.
@@ -3191,5 +3291,442 @@ describe('<scion-page-voice>', () => {
     expect(root.querySelector('[data-voice-announcer]')?.textContent?.trim()).toBe(
       'Jumped to earlier answer.'
     );
+  });
+
+  it('renders Pending (N) + Silence & dismiss all pending (N) and Previously played (M) + Clear played with exact status labels', async () => {
+    repliesResponder = () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            delegateId: 'del-ui',
+            revision: 5,
+            total_pending_count: 3,
+            replies: [
+              {
+                id: 'r1',
+                messageId: 'm_play',
+                senderAgentSlug: 'agent-1',
+                projectSlug: 'alpha',
+                body: 'First reading',
+                state: 'pending',
+                createdAt: '2026-06-01T10:00:00Z',
+                created_revision: 3,
+              },
+              {
+                id: 'r2',
+                messageId: 'm_fail',
+                senderAgentSlug: 'agent-2',
+                projectSlug: 'alpha',
+                body: 'Audio failed',
+                state: 'pending',
+                createdAt: '2026-06-01T10:01:00Z',
+                created_revision: 4,
+              },
+              {
+                id: 'r3',
+                messageId: 'm_queue',
+                senderAgentSlug: 'agent-3',
+                projectSlug: 'alpha',
+                body: 'Queued behind',
+                state: 'pending',
+                createdAt: '2026-06-01T10:02:00Z',
+                created_revision: 5,
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      );
+    interactionsResponder = () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            delegateId: 'del-ui',
+            revision: 5,
+            dispatches: [],
+            completedReplies: [
+              {
+                id: 'r4',
+                messageId: 'm_done',
+                senderAgentSlug: 'agent-4',
+                projectSlug: 'alpha',
+                body: 'Previously played reply',
+                state: 'acknowledged',
+                ackReason: 'completed',
+                createdAt: '2026-06-01T09:50:00Z',
+                first_completed_at: '2026-06-01T09:51:00Z',
+                updated_revision: 2,
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      );
+
+    const { el, controller, sockets } = await mountPage();
+    const root = el.shadowRoot!;
+    await vi.waitFor(() =>
+      expect(root.querySelector('[data-pending-heading]')?.textContent?.trim()).toBe('Pending (3)')
+    );
+    await controller.connect();
+
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'm_play',
+        sender: 'agent-1',
+        project: 'alpha',
+        summary: 'First reading',
+        arrival_seq: 1,
+        playback_state: 'playing',
+      })
+    );
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'm_fail',
+        sender: 'agent-2',
+        project: 'alpha',
+        summary: 'Audio failed',
+        arrival_seq: 2,
+        playback_state: 'speech_failed',
+      })
+    );
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'm_queue',
+        sender: 'agent-3',
+        project: 'alpha',
+        summary: 'Queued behind',
+        arrival_seq: 3,
+        playback_state: 'queued',
+      })
+    );
+    await el.updateComplete;
+
+    expect(root.querySelector('[data-silence-dismiss-all]')?.textContent?.trim()).toBe(
+      'Silence & dismiss all pending (3)'
+    );
+    expect(root.querySelector('[data-played-heading]')?.textContent?.trim()).toBe(
+      'Previously played (1)'
+    );
+    expect(root.querySelector('[data-clear-played]')?.textContent?.trim()).toBe('Clear played');
+
+    expect(root.querySelector('[data-reply-status="m_play"]')?.textContent?.trim()).toBe(
+      'Pending · Playing'
+    );
+    expect(root.querySelector('[data-reply-status="m_fail"]')?.textContent?.trim()).toBe(
+      'Pending · Audio unavailable'
+    );
+    expect(root.querySelector('[data-reply-status="m_queue"]')?.textContent?.trim()).toBe(
+      'Pending · Queued'
+    );
+    expect(root.querySelector('[data-reply-status="m_done"]')?.textContent?.trim()).toBe('Played');
+  });
+
+  it('renders a dispatch send warning exactly once when the dispatch has multiple linked replies across Pending and Previously played, and once when it has no replies', async () => {
+    const { el, controller, sockets } = await mountPage();
+    await controller.connect();
+    const root = el.shadowRoot!;
+
+    // Dispatch 1: accepted + receipt speech_synthesis warning + 2 replies (1 played, 1 pending).
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_multi_warn',
+        outcome: 'accepted',
+        message_id: 'disp_multi_warn',
+        recipient: 'garden-planner',
+        project: 'yard',
+      })
+    );
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        epoch: 1,
+        code: 'provider_error',
+        stage: 'speech_synthesis',
+        request_id: 'req_multi_warn',
+        message: 'Confirmation audio unavailable.',
+        recoverable: true,
+      })
+    );
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'rep_multi_played',
+        reply_to_message_id: 'disp_multi_warn',
+        sender: 'garden-planner',
+        project: 'yard',
+        summary: 'First reply completed.',
+        arrival_seq: 1,
+        playback_state: 'completed',
+      })
+    );
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'rep_multi_pending',
+        reply_to_message_id: 'disp_multi_warn',
+        sender: 'garden-planner',
+        project: 'yard',
+        summary: 'Second reply still pending.',
+        arrival_seq: 2,
+        playback_state: 'queued',
+      })
+    );
+
+    // Dispatch 2: unrelated send warning with zero replies.
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'tool.result',
+        epoch: 1,
+        request_id: 'req_solo_warn',
+        outcome: 'accepted',
+        message_id: 'disp_solo_warn',
+        recipient: 'ops-bot',
+        project: 'infra',
+      })
+    );
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'session.error',
+        epoch: 1,
+        code: 'provider_error',
+        stage: 'speech_synthesis',
+        request_id: 'req_solo_warn',
+        message: 'Solo warning audio unavailable.',
+        recoverable: true,
+      })
+    );
+    await el.updateComplete;
+
+    expect(
+      root.querySelector('[data-pending-section] [data-reply-card="rep_multi_pending"]')
+    ).not.toBeNull();
+    expect(
+      root.querySelector('[data-played-section] [data-reply-card="rep_multi_played"]')
+    ).not.toBeNull();
+    // Each warning renders exactly once — never duplicated onto every linked reply card.
+    expect(root.querySelectorAll('[data-receipt-warning="req_multi_warn"]')).toHaveLength(1);
+    expect(root.querySelectorAll('[data-receipt-warning="req_solo_warn"]')).toHaveLength(1);
+  });
+
+  it('shows Silence alone during replay of a played card even when pending replies exist, without dismissing pending items', async () => {
+    repliesResponder = () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            delegateId: 'del-replay',
+            revision: 5,
+            total_pending_count: 2,
+            replies: [
+              {
+                id: 'rp-1',
+                messageId: 'm_pend_1',
+                senderAgentSlug: 'agent-1',
+                projectSlug: 'alpha',
+                body: 'Pending one',
+                state: 'pending',
+                createdAt: '2026-06-01T10:00:00Z',
+                created_revision: 4,
+              },
+              {
+                id: 'rp-2',
+                messageId: 'm_pend_2',
+                senderAgentSlug: 'agent-2',
+                projectSlug: 'alpha',
+                body: 'Pending two',
+                state: 'pending',
+                createdAt: '2026-06-01T10:01:00Z',
+                created_revision: 5,
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      );
+    interactionsResponder = () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            delegateId: 'del-replay',
+            revision: 5,
+            dispatches: [],
+            completedReplies: [
+              {
+                id: 'rc-1',
+                messageId: 'm_played_1',
+                senderAgentSlug: 'agent-done',
+                projectSlug: 'alpha',
+                body: 'Already played reply',
+                state: 'acknowledged',
+                ackReason: 'completed',
+                createdAt: '2026-06-01T09:50:00Z',
+                first_completed_at: '2026-06-01T09:51:00Z',
+                updated_revision: 2,
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      );
+
+    const { el, controller, sockets } = await mountPage();
+    const root = el.shadowRoot!;
+    await vi.waitFor(() =>
+      expect(root.querySelector('[data-pending-heading]')?.textContent?.trim()).toBe('Pending (2)')
+    );
+    await controller.connect();
+
+    // Normal playback of a pending card still shows the bulk Silence & dismiss all pending button.
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'playback.start',
+        epoch: 1,
+        playback_id: 'pb_pend_1',
+        stream_id: 1,
+        generation: 1,
+        kind: 'reply',
+        message_ids: ['m_pend_1'],
+        audio: defaultAudioFormat(),
+        start_seq: 0,
+      })
+    );
+    await el.updateComplete;
+    expect(root.querySelector('[data-silence-dismiss-all]')?.textContent?.trim()).toBe(
+      'Silence & dismiss all pending (2)'
+    );
+    expect(root.querySelector('[data-silence-only]')).toBeNull();
+
+    // Start replaying an already-played card while Pending (2) still exists -> Silence alone is shown.
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'playback.start',
+        epoch: 1,
+        playback_id: 'pb_replay_done',
+        stream_id: 2,
+        generation: 2,
+        kind: 'reply',
+        message_ids: ['m_played_1'],
+        audio: defaultAudioFormat(),
+        start_seq: 0,
+      })
+    );
+    await el.updateComplete;
+    expect(root.querySelector('[data-silence-only]')?.textContent?.trim()).toBe('Silence');
+    expect(root.querySelector('[data-silence-dismiss-all]')).toBeNull();
+
+    // Clicking Silence stops replay without dismissing pending items.
+    (root.querySelector('[data-silence-only]') as HTMLButtonElement).click();
+    await el.updateComplete;
+    expect(root.querySelector('[data-pending-heading]')?.textContent?.trim()).toBe('Pending (2)');
+    expect(root.querySelector('[data-reply-status="m_played_1"]')?.textContent?.trim()).toBe(
+      'Played · Replay interrupted'
+    );
+    expect(root.querySelector('[data-silence-dismiss-all]')?.textContent?.trim()).toBe(
+      'Silence & dismiss all pending (2)'
+    );
+    const silenceFrames = sockets[0].sent
+      .filter((s): s is string => typeof s === 'string')
+      .map((s) => JSON.parse(s) as { type: string; scope?: string })
+      .filter((m) => m.type === 'session.silence');
+    expect(silenceFrames).toEqual([
+      { v: 1, type: 'session.silence', epoch: 1, scope: 'audio_only' },
+    ]);
+  });
+
+  it('omits Play on reload-restored Previously played cards while keeping replay Play on live-session played cards', async () => {
+    repliesResponder = () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            delegateId: 'del-hist',
+            revision: 4,
+            total_pending_count: 0,
+            replies: [],
+          }),
+          { status: 200 }
+        )
+      );
+    interactionsResponder = () =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            delegateId: 'del-hist',
+            revision: 4,
+            dispatches: [],
+            completedReplies: [
+              {
+                id: 'rc-restored',
+                messageId: 'm_restored_played',
+                senderAgentSlug: 'agent-old',
+                projectSlug: 'alpha',
+                body: 'Restored from previous session.',
+                state: 'acknowledged',
+                ackReason: 'completed',
+                createdAt: '2026-06-01T09:00:00Z',
+                first_completed_at: '2026-06-01T09:01:00Z',
+                updated_revision: 2,
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      );
+
+    const { el, controller, sockets } = await mountPage();
+    const root = el.shadowRoot!;
+    await vi.waitFor(() =>
+      expect(root.querySelector('[data-reply-card="m_restored_played"]')).not.toBeNull()
+    );
+    await controller.connect();
+
+    // Live-session card completes during this WS session -> keeps replay Play button.
+    sockets[0].receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'm_live_played',
+        sender: 'agent-live',
+        project: 'alpha',
+        summary: 'Completed live in this session.',
+        arrival_seq: 1,
+        playback_state: 'completed',
+        revision: 5,
+      })
+    );
+    await el.updateComplete;
+
+    // Restored history card shows Played with no Play button.
+    expect(root.querySelector('[data-reply-status="m_restored_played"]')?.textContent?.trim()).toBe(
+      'Played'
+    );
+    expect(root.querySelector('[data-reply-play-button="m_restored_played"]')).toBeNull();
+
+    // Live-session played card shows Played WITH a replay Play button.
+    expect(root.querySelector('[data-reply-status="m_live_played"]')?.textContent?.trim()).toBe(
+      'Played'
+    );
+    expect(root.querySelector('[data-reply-play-button="m_live_played"]')).not.toBeNull();
   });
 });

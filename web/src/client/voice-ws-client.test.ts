@@ -1367,4 +1367,77 @@ describe('VoiceWSClient', () => {
     expect(client.recallFocusGranted).toBe(false);
     expect(client.sendFocus('m1')).toBe(false);
   });
+
+  it('gates replyStateV1Granted and sendSessionSilence on positive session.ready.capabilities confirmation', async () => {
+    const sockets: FakeWebSocket[] = [];
+    const client = new VoiceWSClient(
+      {},
+      {
+        url: 'ws://localhost:8080/api/v1/voice/ws',
+        wsFactory: (u, p) => {
+          const s = new FakeWebSocket(u, p);
+          sockets.push(s);
+          return s as unknown as WebSocket;
+        },
+        getCapabilities: () => ['reply_state_v1'],
+      }
+    );
+
+    // 1. Hub omits reply_state_v1 -> sendSessionSilence is refused.
+    const p1 = client.connect();
+    sockets[0].triggerOpen();
+    sockets[0].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_rs_no',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+        capabilities: ['continuity'],
+      })
+    );
+    await p1;
+    sockets[0].sent = [];
+
+    expect(client.replyStateV1Granted).toBe(false);
+    expect(client.sendSessionSilence('audio_only')).toBe(false);
+    expect(client.sendSessionSilence('all_pending')).toBe(false);
+    expect(sockets[0].sent).toHaveLength(0);
+    client.close('client_exit');
+
+    // 2. Hub echoes reply_state_v1 -> sendSessionSilence sends normally.
+    const p2 = client.connect();
+    sockets[1].triggerOpen();
+    sockets[1].triggerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_rs_yes',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+        capabilities: ['reply_state_v1'],
+      })
+    );
+    await p2;
+    sockets[1].sent = [];
+
+    expect(client.replyStateV1Granted).toBe(true);
+    expect(client.sendSessionSilence('audio_only')).toBe(true);
+    expect(sockets[1].sent.map((raw) => JSON.parse(raw as string))).toEqual([
+      { v: 1, type: 'session.silence', epoch: 1, scope: 'audio_only' },
+    ]);
+
+    // Disconnect resets replyStateV1Granted.
+    client.close('client_exit');
+    expect(client.replyStateV1Granted).toBe(false);
+    expect(client.sendSessionSilence('all_pending')).toBe(false);
+  });
 });

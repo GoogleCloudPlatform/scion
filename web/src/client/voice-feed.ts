@@ -124,6 +124,17 @@ export interface VoiceReplyMeta {
   readonly receivedAtMs: number;
   readonly createdAt?: string;
   readonly orderSeq: number;
+  readonly replyId?: string;
+  readonly firstCompletedAt?: string;
+  readonly createdRevision?: number;
+  readonly updatedRevision?: number;
+}
+
+export interface VoiceFeedLinkedQuestion {
+  readonly messageId?: string;
+  readonly recipient: string;
+  readonly project?: string;
+  readonly dispatchedAt?: string;
 }
 
 /** Latest answer.source for one utterance; a terminal state is final (idempotent). */
@@ -143,10 +154,21 @@ export interface VoiceCaptionMeta {
 
 export interface VoiceFeedReplyEntry {
   readonly card: ReplyCardMessage;
+  readonly replyId?: string;
   readonly createdAt?: string;
+  readonly firstCompletedAt?: string;
+  readonly createdRevision?: number;
+  readonly updatedRevision?: number;
+  readonly linkedQuestion?: VoiceFeedLinkedQuestion;
   readonly captions: readonly VoiceCaptionEntry[];
   /** True when restored as read-only completed history from GET /api/v1/delegate/interactions. */
   readonly historyOnly?: boolean;
+}
+
+export interface VoiceReplyListsProjection {
+  readonly pendingItems: readonly VoiceFeedReplyEntry[];
+  readonly previouslyPlayedItems: readonly VoiceFeedReplyEntry[];
+  readonly activityItems: readonly VoiceFeedItem[];
 }
 
 export interface VoiceDispatchGroupItem {
@@ -217,6 +239,7 @@ export interface VoiceFeedInput {
   readonly hydratedDispatches?: readonly PendingReplyParentView[];
   readonly replyCards: readonly ReplyCardMessage[];
   readonly historyReplyIds?: ReadonlySet<string>;
+  readonly completedReplyIds?: ReadonlySet<string>;
   readonly replyMeta: Readonly<Record<string, VoiceReplyMeta>>;
   readonly captions: readonly VoiceCaptionEntry[];
   readonly captionMeta: Readonly<Record<string, VoiceCaptionMeta>>;
@@ -403,16 +426,12 @@ export function buildVoiceFeed(input: VoiceFeedInput): VoiceFeedItem[] {
   for (const card of replyCards) {
     const meta = replyMeta[card.message_id];
     const isHistoryOnly = Boolean(historyReplyIds?.has(card.message_id));
-    const replyEntry: VoiceFeedReplyEntry = {
-      card,
-      ...(meta?.createdAt ? { createdAt: meta.createdAt } : {}),
-      captions: replyCaptionsByMsgId.get(card.message_id) ?? [],
-      ...(isHistoryOnly ? { historyOnly: true } : {}),
-    };
-
     const parentId = card.reply_to_message_id?.trim() || '';
+    let linkedQuestion: VoiceFeedLinkedQuestion | undefined;
+    let targetGroup: MutableDispatchGroup | undefined;
+
     if (parentId) {
-      let targetGroup = acceptedGroupByMsgId.get(parentId);
+      targetGroup = acceptedGroupByMsgId.get(parentId);
       if (!targetGroup) {
         const parent = hydratedParents[parentId];
         if (parent && parent.accepted === true && parent.messageId === parentId) {
@@ -434,11 +453,31 @@ export function buildVoiceFeed(input: VoiceFeedInput): VoiceFeedItem[] {
           acceptedGroupByMsgId.set(parentId, targetGroup);
         }
       }
-
       if (targetGroup) {
-        targetGroup.replies.push(replyEntry);
-        continue;
+        linkedQuestion = {
+          ...(targetGroup.messageId ? { messageId: targetGroup.messageId } : {}),
+          recipient: targetGroup.recipient || card.sender,
+          ...(targetGroup.project ? { project: targetGroup.project } : {}),
+          ...(targetGroup.dispatchedAt ? { dispatchedAt: targetGroup.dispatchedAt } : {}),
+        };
       }
+    }
+
+    const replyEntry: VoiceFeedReplyEntry = {
+      card,
+      ...(meta?.replyId ? { replyId: meta.replyId } : {}),
+      ...(meta?.createdAt ? { createdAt: meta.createdAt } : {}),
+      ...(meta?.firstCompletedAt ? { firstCompletedAt: meta.firstCompletedAt } : {}),
+      ...(meta?.createdRevision !== undefined ? { createdRevision: meta.createdRevision } : {}),
+      ...(meta?.updatedRevision !== undefined ? { updatedRevision: meta.updatedRevision } : {}),
+      ...(linkedQuestion ? { linkedQuestion } : {}),
+      captions: replyCaptionsByMsgId.get(card.message_id) ?? [],
+      ...(isHistoryOnly ? { historyOnly: true } : {}),
+    };
+
+    if (targetGroup) {
+      targetGroup.replies.push(replyEntry);
+      continue;
     }
 
     // Zero heuristics: missing or unmatched reply_to_message_id renders standalone.
@@ -607,4 +646,98 @@ export function hasRenderedCaptionSpan(items: readonly VoiceFeedItem[], spanId: 
     }
   }
   return false;
+}
+
+function comparePlayedNewestFirst(
+  a: VoiceFeedReplyEntry,
+  b: VoiceFeedReplyEntry,
+  replyMeta: Readonly<Record<string, VoiceReplyMeta>>
+): number {
+  const aMs =
+    parseIsoMs(a.firstCompletedAt) ||
+    parseIsoMs(a.createdAt) ||
+    replyMeta[a.card.message_id]?.receivedAtMs ||
+    0;
+  const bMs =
+    parseIsoMs(b.firstCompletedAt) ||
+    parseIsoMs(b.createdAt) ||
+    replyMeta[b.card.message_id]?.receivedAtMs ||
+    0;
+  if (aMs !== bMs) {
+    return bMs - aMs;
+  }
+  const aSeq = replyMeta[a.card.message_id]?.orderSeq ?? a.card.arrival_seq;
+  const bSeq = replyMeta[b.card.message_id]?.orderSeq ?? b.card.arrival_seq;
+  if (aSeq !== bSeq) {
+    return bSeq - aSeq;
+  }
+  return a.card.message_id.localeCompare(b.card.message_id);
+}
+
+/**
+ * Splits reply entries into strictly disjoint Pending and Previously played lists
+ * while preserving linked questions, captions, source links, and unrelated send
+ * warnings without duplicating any reply card.
+ */
+export function splitVoiceReplyLists(
+  feedItems: readonly VoiceFeedItem[],
+  replyMeta: Readonly<Record<string, VoiceReplyMeta>>,
+  completedReplyIds?: ReadonlySet<string>
+): VoiceReplyListsProjection {
+  const pendingItems: VoiceFeedReplyEntry[] = [];
+  const previouslyPlayedItems: VoiceFeedReplyEntry[] = [];
+  const activityItems: VoiceFeedItem[] = [];
+  const seenReplyIds = new Set<string>();
+
+  const classifyReply = (entry: VoiceFeedReplyEntry): void => {
+    const msgId = entry.card.message_id;
+    if (seenReplyIds.has(msgId)) return;
+    seenReplyIds.add(msgId);
+    const isPlayed =
+      Boolean(entry.firstCompletedAt) ||
+      Boolean(completedReplyIds?.has(msgId)) ||
+      entry.card.playback_state === 'completed';
+    if (isPlayed) {
+      previouslyPlayedItems.push(entry);
+    } else {
+      pendingItems.push(entry);
+    }
+  };
+
+  for (const item of feedItems) {
+    if (item.kind === 'standalone_reply') {
+      classifyReply(item.reply);
+      continue;
+    }
+    if (item.kind === 'standalone_turn' || item.kind === 'draft') {
+      activityItems.push(item);
+      continue;
+    }
+    for (const reply of item.replies) {
+      classifyReply(reply);
+    }
+    // Keep unrelated send warnings, non-accepted dispatches, receipt captions, or
+    // dispatches with no correlated replies visible in the activity list without
+    // duplicating any reply cards already rendered in Pending / Previously played.
+    if (
+      item.warning ||
+      item.outcome !== 'accepted' ||
+      item.captions.length > 0 ||
+      item.replies.length === 0
+    ) {
+      activityItems.push({
+        ...item,
+        replies: [],
+      });
+    }
+  }
+
+  pendingItems.sort((a, b) => compareRepliesChronologically(a, b, replyMeta));
+  previouslyPlayedItems.sort((a, b) => comparePlayedNewestFirst(a, b, replyMeta));
+
+  return {
+    pendingItems,
+    previouslyPlayedItems,
+    activityItems,
+  };
 }

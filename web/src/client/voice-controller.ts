@@ -83,15 +83,21 @@ import {
   type VoiceContinuityStorageOptions,
 } from './voice-continuity-storage.js';
 import type {
+  AckReplyResponse,
   AnswerSourceMessage,
   AudioFrame,
+  BulkDismissRepliesRequest,
+  BulkDismissRepliesResponse,
   CaptionUpdateMessage,
+  ClearPlayedRepliesRequest,
+  ClearPlayedRepliesResponse,
   CompletedReplyView,
   ContinuityStatusResponse,
   InputDisposition,
   InputEndReason,
   InputTrigger,
   ListInteractionsResponse,
+  ListRepliesResponse,
   OfferKind,
   MemoryInvalidatedMessage,
   MemoryProposalMessage,
@@ -105,9 +111,13 @@ import type {
   PlaybackStartMessage,
   RecapStatus,
   RenditionKind,
+  ReplyBatchMode,
   ReplyCardMessage,
+  ReplyStateChangedKind,
+  ReplyStateChangedMessage,
   ServerVoiceMessage,
   SessionReadyMessage,
+  SilenceScope,
   ToolResultMessage,
   TurnCommittedMessage,
   UnresolvedIntentSummary,
@@ -128,6 +138,7 @@ import {
 } from './voice-draft-reducer.js';
 import {
   buildVoiceFeed,
+  splitVoiceReplyLists,
   type VoiceAnswerSourceRecord,
   type VoiceCaptionEntry,
   type VoiceCaptionMeta,
@@ -136,6 +147,7 @@ import {
   type VoiceDraftFeedItem,
   type VoiceDraftRecord,
   type VoiceFeedItem,
+  type VoiceFeedLinkedQuestion,
   type VoiceFeedMemoryUsedEntry,
   type VoiceFeedReplyEntry,
   type VoicePendingDraftAction,
@@ -154,6 +166,7 @@ export type {
   VoiceDraftFeedItem,
   VoiceDraftRecord,
   VoiceFeedItem,
+  VoiceFeedLinkedQuestion,
   VoiceFeedMemoryUsedEntry,
   VoiceFeedReplyEntry,
   VoicePendingDraftAction,
@@ -191,6 +204,73 @@ export interface VoiceMemoryProposalView {
   readonly limitCandidates?: readonly VoiceMemoryEntry[] | undefined;
 }
 
+export const VOICE_REPLY_STATE_CHANNEL = 'scion-voice-reply-state';
+
+export interface VoiceBulkDismissScope {
+  readonly actionId: string;
+  readonly mode: ReplyBatchMode;
+  readonly asOfRevision: number;
+  readonly knownReplyIds: readonly string[];
+  readonly knownMessageIds: readonly string[];
+  readonly explicitReplyIds?: readonly string[];
+}
+
+export interface VoiceBulkDismissState {
+  readonly inFlight: boolean;
+  readonly statusMessage: string | null;
+  readonly unconfirmedCount: number;
+  readonly canRetry: boolean;
+  readonly retryScope: VoiceBulkDismissScope | null;
+}
+
+export interface VoiceClearPlayedScope {
+  readonly actionId: string;
+  readonly mode: ReplyBatchMode;
+  readonly asOfRevision: number;
+  readonly knownReplyIds: readonly string[];
+  readonly explicitReplyIds?: readonly string[];
+}
+
+export interface VoiceClearPlayedState {
+  readonly inFlight: boolean;
+  readonly statusMessage: string | null;
+  readonly unconfirmedCount: number;
+  readonly canRetry: boolean;
+  readonly retryScope: VoiceClearPlayedScope | null;
+}
+
+export interface VoiceReplyListAnnouncement {
+  readonly seq: number;
+  readonly text: string;
+}
+
+interface ReplyStateBroadcastMessage {
+  readonly sourceTabId: string;
+  readonly delegateId?: string | null;
+  readonly revision: number;
+  readonly kind: ReplyStateChangedKind;
+  readonly dismissedMessageIds?: readonly string[];
+  readonly completedMessageIds?: readonly string[];
+  readonly clearedPlayedMessageIds?: readonly string[];
+}
+
+const MAX_REPLY_BATCH_IDS = 200;
+
+const EMPTY_BULK_DISMISS_STATE: VoiceBulkDismissState = {
+  inFlight: false,
+  statusMessage: null,
+  unconfirmedCount: 0,
+  canRetry: false,
+  retryScope: null,
+};
+
+const EMPTY_CLEAR_PLAYED_STATE: VoiceClearPlayedState = {
+  inFlight: false,
+  statusMessage: null,
+  unconfirmedCount: 0,
+  canRetry: false,
+  retryScope: null,
+};
 export type VoiceErrorKind =
   | 'permission_denied'
   | 'unsupported_hardware'
@@ -302,6 +382,30 @@ export interface VoiceControllerState {
   readonly remainderNotices: Readonly<Record<string, VoiceOfferNotice>>;
   readonly catchupRecap: VoiceCatchupRecap | null;
   readonly feedItems: readonly VoiceFeedItem[];
+  /** Pending replies (first individual playback not yet completed). */
+  readonly pendingItems: readonly VoiceFeedReplyEntry[];
+  /** Previously played replies (immutable persistent first completion). */
+  readonly previouslyPlayedItems: readonly VoiceFeedReplyEntry[];
+  /** Non-reply activity items (send warnings, non-accepted dispatches, standalone recall turns). */
+  readonly activityItems: readonly VoiceFeedItem[];
+  /** Authorized total pending count (includes offscreen/paginated pending items when known). */
+  readonly pendingCount: number;
+  /** False while initial pending count is loading or failed; UI avoids guessing a count. */
+  readonly pendingCountKnown: boolean;
+  /** Monotonic per-delegate reply state revision observed by this tab. */
+  readonly maxSeenRevision: number;
+  /** True when active playback is a replay-only stream (or pending count is 0 / unknown). */
+  readonly activeReplayOnly: boolean;
+  /** Message IDs currently awaiting HTTP dismissal ack. */
+  readonly dismissingMessageIds: readonly string[];
+  /** Per-card inline dismissal errors keyed by message_id. */
+  readonly cardDismissErrors: Readonly<Record<string, string>>;
+  /** Bulk "Silence & dismiss all pending" lifecycle and exact-scope retry state. */
+  readonly bulkDismissState: VoiceBulkDismissState;
+  /** Separate "Clear played" lifecycle and exact-scope retry state. */
+  readonly clearPlayedState: VoiceClearPlayedState;
+  /** Monotonic polite live-region announcement for silence, dismiss, and clear actions. */
+  readonly replyListAnnouncement: VoiceReplyListAnnouncement | null;
   /** True when the recall subprotocol is negotiated on the live connection. */
   readonly recallNegotiated: boolean;
   /** True when the Hub echoed recall_focus_v1 in session.ready.capabilities on the live connection. */
@@ -310,6 +414,7 @@ export interface VoiceControllerState {
   readonly replyRendererNegotiated: boolean;
   /** True when the Hub granted the direct_answers capability for the active session. */
   readonly directAnswersNegotiated?: boolean;
+  readonly replyStateV1Granted: boolean;
   /** Message id the user deliberately focused with "Discuss this" (never set by restore). */
   readonly focusedMessageId: string | null;
   /** Set when the Hub could not resolve the requested focus. */
@@ -481,6 +586,30 @@ export class VoiceController {
   private completedCardIds = new Set<string>();
   /** Message ids restored as read-only completed history (never sent to WS or counted as pending). */
   private hydratedHistoryReplyIds = new Set<string>();
+  /** Message ids hidden from Voice history via Clear played (never resurrected by stale hydration). */
+  private clearedPlayedMessageIds = new Set<string>();
+  /** Monotonic per-delegate state revision observed via HTTP, WS, or BroadcastChannel. */
+  private maxSeenRevision = 0;
+  private delegateId: string | null = null;
+  private pendingCountKnown = false;
+  private offscreenPendingCount = 0;
+  private hasHydratedOnce = false;
+  private pendingHydrationStaleRetryRev = -1;
+  private historyHydrationStaleRetryRev = -1;
+  private replyIdByMessageId = new Map<string, string>();
+  private messageIdByReplyId = new Map<string, string>();
+  private dismissingMessageIds = new Set<string>();
+  private cardDismissErrors: Record<string, string> = {};
+  private bulkDismissState: VoiceBulkDismissState = EMPTY_BULK_DISMISS_STATE;
+  private clearPlayedState: VoiceClearPlayedState = EMPTY_CLEAR_PLAYED_STATE;
+  private replyListAnnouncement: VoiceReplyListAnnouncement | null = null;
+  private nextReplyListAnnouncementSeq = 1;
+  private actionIdCounter = 1;
+  private readonly tabId =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `tab-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  private replyStateChannel: BroadcastChannel | null = null;
   private displayedCardIds = new Set<string>();
   private receipts: ToolResultMessage[] = [];
   // Committed utterances still awaiting a tool.result receipt (delivery unknown).
@@ -683,6 +812,10 @@ export class VoiceController {
           this.clearOfferNotices();
           this.clearDisconnectedCardPlayStates();
           this.notify();
+          if (this.hasHydratedOnce) {
+            void this.hydratePendingReplies();
+            void this.hydrateInteractionHistory();
+          }
         },
         getTurnState: () => ({
           uncertainCommit: this.uncertainUtteranceIds.length > 0,
@@ -720,6 +853,7 @@ export class VoiceController {
               'catchup_recap_v1',
               'recall_focus_v1',
               'reply_renderer_v1',
+              'reply_state_v1',
             ];
             if (this.autoTurnsEnabled()) {
               caps.push('auto_turns');
@@ -756,6 +890,7 @@ export class VoiceController {
     });
     this.diagnosticsStore.setActivationMode(this.isAutoTurnMode() ? 'hands_free' : 'manual');
     this.attachGlobalListeners();
+    this.attachReplyStateChannel();
   }
 
   /**
@@ -791,6 +926,7 @@ export class VoiceController {
       hydratedDispatches: this.hydratedDispatches,
       replyCards: this.replyCards,
       historyReplyIds: this.hydratedHistoryReplyIds,
+      completedReplyIds: this.completedCardIds,
       replyMeta: this.replyMeta,
       captions: this.captions,
       captionMeta: this.captionMeta,
@@ -800,6 +936,22 @@ export class VoiceController {
       invalidatedMemoryEntryIds: this.invalidatedMemoryEntryIds,
       completedPlaybackIds: new Set(this.completedPlaybackIds),
     });
+    const { pendingItems, previouslyPlayedItems, activityItems } = splitVoiceReplyLists(
+      feedItems,
+      this.replyMeta,
+      this.completedCardIds
+    );
+    const pendingCount = this.pendingCountKnown
+      ? pendingItems.length + this.offscreenPendingCount
+      : 0;
+    const isReplayingCompleted =
+      this.activePlaybackKind === 'reply' &&
+      this.activePlaybackMessageIds.length > 0 &&
+      this.activePlaybackMessageIds.every((id) => this.isMessageCompleted(id));
+    const activeReplayOnly =
+      this.playbackActive &&
+      (!this.pendingCountKnown || pendingCount === 0 || isReplayingCompleted);
+
     return {
       micState: this.micState,
       connectionState: this.connectionState,
@@ -845,10 +997,23 @@ export class VoiceController {
       remainderNotices: this.remainderNotices,
       catchupRecap: this.catchupRecap,
       feedItems,
+      pendingItems,
+      previouslyPlayedItems,
+      activityItems,
+      pendingCount,
+      pendingCountKnown: this.pendingCountKnown,
+      maxSeenRevision: this.maxSeenRevision,
+      activeReplayOnly,
+      dismissingMessageIds: Array.from(this.dismissingMessageIds),
+      cardDismissErrors: this.cardDismissErrors,
+      bulkDismissState: this.bulkDismissState,
+      clearPlayedState: this.clearPlayedState,
+      replyListAnnouncement: this.replyListAnnouncement,
       recallNegotiated: this.recallNegotiated(),
       recallFocusGranted: this.recallFocusNegotiated(),
       replyRendererNegotiated: this.wsClient.replyRendererNegotiated,
       directAnswersNegotiated: this.wsClient.directAnswersGranted,
+      replyStateV1Granted: this.wsClient.replyStateV1Granted,
       focusedMessageId: this.recallFocusNegotiated() ? this.focusedMessageId : null,
       focusNotice: this.recallFocusNegotiated() ? this.focusNotice : null,
       askUpdates: this.askUpdates,
@@ -1111,44 +1276,95 @@ export class VoiceController {
   /**
    * Silently loads the caller's pending reply backlog from the Hub. Never
    * touches the microphone, WebSocket, playback, or completion acks. Cards
-   * merge by message id; live WS cards win over hydrated ones.
+   * merge by message id; live WS cards win over hydrated ones. Stale responses
+   * (`revision < maxSeenRevision`) are ignored so dismissed or cleared items
+   * can never resurrect.
    */
   async hydratePendingReplies(): Promise<void> {
     if (this.hydration === 'loading') return;
     const token = ++this.hydrationToken;
+    this.hasHydratedOnce = true;
     this.settledDuringHydration = new Set();
     // Re-entry with an already-loaded list refreshes without flashing "loading".
     if (this.hydration !== 'ready') {
       this.hydration = 'loading';
       this.notify();
     }
-    let replies: PendingReplyView[] | null = null;
+    let body: ListRepliesResponse | null = null;
     try {
       // Default auth handling stays on: a 401 redirects to login and a suspended 403 reloads.
       const res = await apiFetch('/api/v1/delegate/replies', {
         suppressAccessDeniedToast: true,
       });
       if (res.ok) {
-        const body = (await res.json()) as { replies?: PendingReplyView[] | null };
-        replies = Array.isArray(body?.replies) ? body.replies : [];
+        body = (await res.json()) as ListRepliesResponse;
       }
     } catch {
-      replies = null;
+      body = null;
     }
     if (token !== this.hydrationToken) return;
-    if (replies === null) {
+    if (body === null) {
       this.hydration = this.hydration === 'ready' ? 'ready' : 'error';
       this.notify();
       return;
     }
-    const settled = this.settledDuringHydration;
-    const known = new Set(this.replyCards.map((c) => c.message_id));
+    const responseRevision =
+      typeof body.revision === 'number' && Number.isFinite(body.revision)
+        ? body.revision
+        : undefined;
+    if (responseRevision !== undefined && responseRevision < this.maxSeenRevision) {
+      if (this.pendingHydrationStaleRetryRev < this.maxSeenRevision) {
+        this.pendingHydrationStaleRetryRev = this.maxSeenRevision;
+        if (this.hydration === 'loading') {
+          this.hydration = 'idle';
+        }
+        void this.hydratePendingReplies();
+        return;
+      }
+      if (this.hydration === 'loading') {
+        this.hydration = 'ready';
+        this.notify();
+      }
+      return;
+    }
+    this.pendingHydrationStaleRetryRev = -1;
+    if (responseRevision !== undefined && responseRevision > this.maxSeenRevision) {
+      this.maxSeenRevision = responseRevision;
+    }
+    if (typeof body.delegateId === 'string' && body.delegateId.trim().length > 0) {
+      this.delegateId = body.delegateId.trim();
+    }
 
-    // Record verified parent dispatch metadata for any non-dismissed reply
-    // (including replies already received over WS without an in-memory receipt).
+    const replies: PendingReplyView[] = Array.isArray(body.replies) ? body.replies : [];
+    const settled = this.settledDuringHydration;
+
+    // Record reply IDs, revisions, and verified parent dispatch metadata for all
+    // non-dismissed replies (including replies already received over WS).
     const nextParents: Record<string, PendingReplyParentView> = { ...this.hydratedParents };
+    const returnedPendingMsgIds = new Set<string>();
     for (const r of replies) {
-      if (!r?.messageId || this.dismissedCardIds.has(r.messageId)) continue;
+      if (!r?.messageId) continue;
+      if (r.id) {
+        this.recordReplyIdMapping(r.messageId, r.id);
+      }
+      if (this.dismissedCardIds.has(r.messageId) || this.isMessageCompleted(r.messageId)) {
+        continue;
+      }
+      returnedPendingMsgIds.add(r.messageId);
+      const existingMeta = this.replyMeta[r.messageId];
+      if (existingMeta) {
+        this.replyMeta[r.messageId] = {
+          ...existingMeta,
+          ...(r.id ? { replyId: r.id } : {}),
+          ...(r.createdAt && !existingMeta.createdAt ? { createdAt: r.createdAt } : {}),
+          ...(typeof r.created_revision === 'number'
+            ? { createdRevision: r.created_revision }
+            : {}),
+          ...(typeof r.updated_revision === 'number'
+            ? { updatedRevision: r.updated_revision }
+            : {}),
+        };
+      }
       if (r.parent && r.parent.accepted === true && r.parent.messageId) {
         if (!r.replyToMessageId || r.replyToMessageId === r.parent.messageId) {
           nextParents[r.parent.messageId] = r.parent;
@@ -1157,6 +1373,21 @@ export class VoiceController {
     }
     this.hydratedParents = nextParents;
 
+    // When the Hub returns a revisioned authoritative snapshot, remove any stale
+    // pending cards created at or before that revision that are no longer pending.
+    if (responseRevision !== undefined) {
+      this.replyCards = this.replyCards.filter((c) => {
+        if (this.isMessageCompleted(c.message_id)) return true;
+        if (returnedPendingMsgIds.has(c.message_id)) return true;
+        const meta = this.replyMeta[c.message_id];
+        if (meta?.createdRevision !== undefined && meta.createdRevision <= responseRevision) {
+          return false;
+        }
+        return true;
+      });
+    }
+
+    const known = new Set(this.replyCards.map((c) => c.message_id));
     const hydrated: ReplyCardMessage[] = replies
       .filter(
         (r) =>
@@ -1164,7 +1395,7 @@ export class VoiceController {
           !known.has(r.messageId) &&
           !settled.has(r.messageId) &&
           !this.dismissedCardIds.has(r.messageId) &&
-          !this.completedCardIds.has(r.messageId)
+          !this.isMessageCompleted(r.messageId)
       )
       .sort((a, b) => createdAtMs(a) - createdAtMs(b))
       .map((r, i, all) => {
@@ -1173,6 +1404,13 @@ export class VoiceController {
           this.replyMeta[r.messageId] = {
             receivedAtMs: createdAtMs(r),
             ...(r.createdAt ? { createdAt: r.createdAt } : {}),
+            ...(r.id ? { replyId: r.id } : {}),
+            ...(typeof r.created_revision === 'number'
+              ? { createdRevision: r.created_revision }
+              : {}),
+            ...(typeof r.updated_revision === 'number'
+              ? { updatedRevision: r.updated_revision }
+              : {}),
             orderSeq: i - all.length,
           };
         }
@@ -1192,25 +1430,34 @@ export class VoiceController {
           ...(r.recapOutcome === 'completed' || r.recapOutcome === 'stopped'
             ? { recap_outcome: r.recapOutcome }
             : {}),
+          ...(typeof r.created_revision === 'number'
+            ? { created_revision: r.created_revision }
+            : {}),
         };
       });
     this.replyCards = [...this.replyCards, ...hydrated].sort(
       (a, b) => a.arrival_seq - b.arrival_seq
     );
+    this.pendingCountKnown = true;
+    this.offscreenPendingCount =
+      typeof body.total_pending_count === 'number' && Number.isFinite(body.total_pending_count)
+        ? Math.max(0, body.total_pending_count - replies.length)
+        : 0;
+    this.reconcileBulkDismissRetryScope(replies);
     this.hydration = 'ready';
     this.notify();
   }
 
   /**
-   * Silently loads bounded 7-day read-only reload history (recent accepted
-   * dispatches and explicitly completed replies) from GET /api/v1/delegate/interactions.
+   * Silently loads bounded 7-day reload history (recent accepted dispatches and
+   * explicitly completed replies) from GET /api/v1/delegate/interactions.
    * Runs independently of hydratePendingReplies so a history failure cannot hide
-   * pending work (and vice versa). Never touches the microphone, WebSocket,
-   * playback, displayed frames, card actions, or completion acks.
+   * pending work (and vice versa). Rejects stale responses (`revision < maxSeenRevision`).
    */
   async hydrateInteractionHistory(): Promise<void> {
     if (this.historyHydration === 'loading') return;
     const token = ++this.historyHydrationToken;
+    this.hasHydratedOnce = true;
     if (this.historyHydration !== 'ready') {
       this.historyHydration = 'loading';
       this.notify();
@@ -1233,6 +1480,33 @@ export class VoiceController {
       return;
     }
 
+    const responseRevision =
+      typeof body.revision === 'number' && Number.isFinite(body.revision)
+        ? body.revision
+        : undefined;
+    if (responseRevision !== undefined && responseRevision < this.maxSeenRevision) {
+      if (this.historyHydrationStaleRetryRev < this.maxSeenRevision) {
+        this.historyHydrationStaleRetryRev = this.maxSeenRevision;
+        if (this.historyHydration === 'loading') {
+          this.historyHydration = 'idle';
+        }
+        void this.hydrateInteractionHistory();
+        return;
+      }
+      if (this.historyHydration === 'loading') {
+        this.historyHydration = 'ready';
+        this.notify();
+      }
+      return;
+    }
+    this.historyHydrationStaleRetryRev = -1;
+    if (responseRevision !== undefined && responseRevision > this.maxSeenRevision) {
+      this.maxSeenRevision = responseRevision;
+    }
+    if (typeof body.delegateId === 'string' && body.delegateId.trim().length > 0) {
+      this.delegateId = body.delegateId.trim();
+    }
+
     const rawDispatches = Array.isArray(body.dispatches) ? body.dispatches : [];
     const rawCompleted = Array.isArray(body.completedReplies) ? body.completedReplies : [];
 
@@ -1247,10 +1521,34 @@ export class VoiceController {
       nextParents[d.messageId] = d;
     }
 
-    // Record verified parent dispatch metadata for completed replies.
+    const returnedCompletedMsgIds = new Set<string>();
+    // Record verified parent dispatch metadata and reply IDs for completed replies.
     for (const r of rawCompleted) {
-      if (!r?.messageId || r.ackReason !== 'completed' || this.dismissedCardIds.has(r.messageId)) {
+      if (
+        !r?.messageId ||
+        r.ackReason !== 'completed' ||
+        this.dismissedCardIds.has(r.messageId) ||
+        this.clearedPlayedMessageIds.has(r.messageId)
+      ) {
         continue;
+      }
+      returnedCompletedMsgIds.add(r.messageId);
+      if (r.id) {
+        this.recordReplyIdMapping(r.messageId, r.id);
+      }
+      const firstCompleted = r.first_completed_at || r.acknowledgedAt || r.createdAt;
+      const existingMeta = this.replyMeta[r.messageId];
+      if (existingMeta) {
+        this.replyMeta[r.messageId] = {
+          ...existingMeta,
+          ...(r.id ? { replyId: r.id } : {}),
+          ...(firstCompleted && !existingMeta.firstCompletedAt
+            ? { firstCompletedAt: firstCompleted }
+            : {}),
+          ...(typeof r.updated_revision === 'number'
+            ? { updatedRevision: r.updated_revision }
+            : {}),
+        };
       }
       if (r.parent && r.parent.accepted === true && r.parent.messageId) {
         if (!r.replyToMessageId || r.replyToMessageId === r.parent.messageId) {
@@ -1261,6 +1559,22 @@ export class VoiceController {
     this.hydratedDispatches = nextDispatches;
     this.hydratedParents = nextParents;
 
+    // When revisioned, reconcile cleared played cards that are no longer returned.
+    if (responseRevision !== undefined) {
+      this.replyCards = this.replyCards.filter((c) => {
+        if (!this.isMessageCompleted(c.message_id)) return true;
+        if (returnedCompletedMsgIds.has(c.message_id)) return true;
+        const meta = this.replyMeta[c.message_id];
+        if (
+          this.hydratedHistoryReplyIds.has(c.message_id) ||
+          (meta?.updatedRevision !== undefined && meta.updatedRevision <= responseRevision)
+        ) {
+          return false;
+        }
+        return true;
+      });
+    }
+
     const known = new Set(this.replyCards.map((c) => c.message_id));
     const filteredCompleted: CompletedReplyView[] = rawCompleted
       .filter(
@@ -1268,7 +1582,8 @@ export class VoiceController {
           Boolean(r?.messageId) &&
           r.ackReason === 'completed' &&
           !known.has(r.messageId) &&
-          !this.dismissedCardIds.has(r.messageId)
+          !this.dismissedCardIds.has(r.messageId) &&
+          !this.clearedPlayedMessageIds.has(r.messageId)
       )
       .sort((a, b) => createdAtMs(a) - createdAtMs(b));
 
@@ -1278,10 +1593,16 @@ export class VoiceController {
       const seq = -10000 + (i - all.length);
       this.hydratedHistoryReplyIds.add(r.messageId);
       this.completedCardIds.add(r.messageId);
+      const firstCompleted = r.first_completed_at || r.acknowledgedAt || r.createdAt;
       if (!this.replyMeta[r.messageId]) {
         this.replyMeta[r.messageId] = {
           receivedAtMs: createdAtMs(r),
           ...(r.createdAt ? { createdAt: r.createdAt } : {}),
+          ...(r.id ? { replyId: r.id } : {}),
+          ...(firstCompleted ? { firstCompletedAt: firstCompleted } : {}),
+          ...(typeof r.updated_revision === 'number'
+            ? { updatedRevision: r.updated_revision }
+            : {}),
           orderSeq: seq,
         };
       }
@@ -2455,38 +2776,844 @@ export class VoiceController {
     this.notify();
   }
 
-  /** Dismisses a reply card only when the Hub transport can accept card.action("dismissed"). */
-  dismissCard(messageId: string): void {
+  /**
+   * Stops active local audio immediately (0 ms, works offline) without dismissing
+   * any pending replies and without queuing a bulk dismissal on reconnect.
+   */
+  silenceAudioOnly(): void {
+    this.silenceLocalAudio('audio_only');
+    this.announceReplyList('Audio stopped.');
+    this.notify();
+  }
+
+  /**
+   * Stops all active Voice readback locally in 0 ms (even offline), cancels
+   * pending synthesis/queued auto-play, clears catch-up prompts, and submits a
+   * snapshot-scoped bulk dismissal for all authorized pending items as of tap time.
+   * Never commits draft input, sends a message, or changes mic/socket state.
+   */
+  async silenceAndDismissAllPending(): Promise<void> {
+    this.silenceLocalAudio('all_pending');
+    if (this.bulkDismissState.inFlight) return;
+
+    const pendingCards = this.replyCards.filter((c) => !this.isMessageCompleted(c.message_id));
+    const knownReplyIds: string[] = [];
+    const knownMessageIds: string[] = [];
+    for (const card of pendingCards) {
+      knownMessageIds.push(card.message_id);
+      const replyId = this.replyIdByMessageId.get(card.message_id);
+      if (replyId) knownReplyIds.push(replyId);
+    }
+
+    const scope: VoiceBulkDismissScope = {
+      actionId: this.generateActionId(),
+      mode: 'snapshot',
+      asOfRevision: this.maxSeenRevision,
+      knownReplyIds,
+      knownMessageIds,
+    };
+
+    this.bulkDismissState = {
+      inFlight: true,
+      statusMessage: null,
+      unconfirmedCount: 0,
+      canRetry: false,
+      retryScope: scope,
+    };
+    this.notify();
+
+    await this.executeBulkDismiss(scope, true);
+  }
+
+  /** Retries only the frozen unresolved original scope from a failed or partial bulk dismiss. */
+  async retryBulkDismiss(): Promise<void> {
+    const scope = this.bulkDismissState.retryScope;
+    if (!scope || this.bulkDismissState.inFlight) return;
+    this.bulkDismissState = {
+      ...this.bulkDismissState,
+      inFlight: true,
+    };
+    this.notify();
+    await this.executeBulkDismiss(scope, false);
+  }
+
+  /**
+   * Hides previously played reply cards from Voice history via
+   * POST /api/v1/delegate/interactions/clear-played. Preserves pending replies,
+   * original conversations, and Recall completion records.
+   */
+  async clearPlayed(): Promise<void> {
+    if (this.clearPlayedState.inFlight) return;
+    const playedCards = this.replyCards.filter((c) => this.isMessageCompleted(c.message_id));
+    const knownReplyIds: string[] = [];
+    for (const card of playedCards) {
+      const replyId = this.replyIdByMessageId.get(card.message_id);
+      if (replyId) knownReplyIds.push(replyId);
+    }
+    const scope: VoiceClearPlayedScope = {
+      actionId: this.generateActionId(),
+      mode: 'snapshot',
+      asOfRevision: this.maxSeenRevision,
+      knownReplyIds,
+    };
+    this.clearPlayedState = {
+      inFlight: true,
+      statusMessage: null,
+      unconfirmedCount: 0,
+      canRetry: false,
+      retryScope: scope,
+    };
+    this.notify();
+    await this.executeClearPlayed(scope);
+  }
+
+  /** Retries only the frozen unresolved original scope from a failed Clear played attempt. */
+  async retryClearPlayed(): Promise<void> {
+    const scope = this.clearPlayedState.retryScope;
+    if (!scope || this.clearPlayedState.inFlight) return;
+    this.clearPlayedState = {
+      ...this.clearPlayedState,
+      inFlight: true,
+    };
+    this.notify();
+    await this.executeClearPlayed(scope);
+  }
+
+  /**
+   * Dismisses a single pending reply card via HTTP-acked POST /api/v1/delegate/replies/{id}/ack.
+   * Never optimistically removes the card on ws.send(); preserves already-completed cards.
+   */
+  async dismissCard(messageId: string): Promise<void> {
     this.replayOfferedReplyIds.delete(messageId);
-    if (this.hydratedHistoryReplyIds.has(messageId)) return;
-    if (!this.wsClient.sendCardAction(messageId, 'dismissed')) {
+    if (this.isMessageCompleted(messageId)) return;
+    if (this.dismissingMessageIds.has(messageId)) return;
+
+    const playState = this.cardPlayStates[messageId];
+    const isCardPlayingOrPreparing =
+      playState?.phase === 'preparing' ||
+      playState?.phase === 'playing' ||
+      (this.playbackActive &&
+        this.activePlaybackKind === 'reply' &&
+        this.activePlaybackMessageIds.includes(messageId));
+    if (isCardPlayingOrPreparing) {
+      this.silenceLocalAudio('audio_only');
+    }
+
+    this.dismissingMessageIds.add(messageId);
+    if (this.cardDismissErrors[messageId]) {
+      const nextErrors = { ...this.cardDismissErrors };
+      delete nextErrors[messageId];
+      this.cardDismissErrors = nextErrors;
+    }
+    this.notify();
+
+    let replyId = this.replyIdByMessageId.get(messageId);
+    if (!replyId) {
+      replyId = await this.resolveReplyIdFromHub(messageId);
+    }
+    if (!replyId) {
+      this.dismissingMessageIds.delete(messageId);
+      const errMsg = "Couldn't dismiss reply. Try again.";
+      this.cardDismissErrors = { ...this.cardDismissErrors, [messageId]: errMsg };
+      this.announceReplyList(errMsg);
+      this.notify();
       return;
     }
-    this.clearCardPlayTimer(messageId);
-    if (this.cardPlayStates[messageId]) {
-      const nextStates = { ...this.cardPlayStates };
-      delete nextStates[messageId];
-      this.cardPlayStates = nextStates;
+
+    try {
+      const res = await apiFetch(`/api/v1/delegate/replies/${encodeURIComponent(replyId)}/ack`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'acknowledged', reason: 'dismissed' }),
+        suppressAccessDeniedToast: true,
+      });
+      if (!res.ok) {
+        throw new Error(`ack failed with status ${res.status}`);
+      }
+      const resp = (await res.json()) as AckReplyResponse;
+      this.dismissingMessageIds.delete(messageId);
+      const rev =
+        typeof resp.revision === 'number' && Number.isFinite(resp.revision)
+          ? resp.revision
+          : this.maxSeenRevision;
+      if (resp.outcome === 'already_completed') {
+        const completedAt = resp.first_completed_at || new Date().toISOString();
+        this.markMessageFirstCompleted(messageId, completedAt, rev);
+        this.announceReplyList('Reply was already played and moved to Previously played.');
+        this.applyReplyStateChange({
+          revision: rev,
+          kind: 'completed',
+          completedMessageIds: [messageId],
+        });
+        this.broadcastReplyStateChange({
+          revision: rev,
+          kind: 'completed',
+          completedMessageIds: [messageId],
+        });
+      } else {
+        this.announceReplyList('Reply dismissed.');
+        this.applyReplyStateChange({
+          revision: rev,
+          kind: 'dismissed',
+          dismissedMessageIds: [messageId],
+        });
+        this.broadcastReplyStateChange({
+          revision: rev,
+          kind: 'dismissed',
+          dismissedMessageIds: [messageId],
+        });
+      }
+    } catch {
+      this.dismissingMessageIds.delete(messageId);
+      const errMsg = "Couldn't dismiss reply. Try again.";
+      this.cardDismissErrors = { ...this.cardDismissErrors, [messageId]: errMsg };
+      this.announceReplyList(errMsg);
+      this.notify();
     }
+  }
+
+  private silenceLocalAudio(scope: SilenceScope): void {
+    const nextMinGen = this.activePlaybackGeneration + 1;
+    this.activePlaybackGeneration = nextMinGen;
+    this.audioEngine.flushPlayback(nextMinGen);
+    this.wsClient.fencePlaybackGeneration(nextMinGen);
+
+    const prevPlaybackId = this.activePlaybackId;
+    const prevPlaybackKind = this.activePlaybackKind;
+    const prevPlaybackMessageIds = [...this.activePlaybackMessageIds];
+    const wasPlaying = this.playbackActive;
+
+    this.playbackActive = false;
+    this.cueDrainGeneration = 0;
+
+    if (wasPlaying && prevPlaybackId && !this.supersededPlaybackIds.includes(prevPlaybackId)) {
+      this.supersededPlaybackIds.push(prevPlaybackId);
+    }
+
+    if (prevPlaybackKind === 'reply') {
+      for (const msgId of prevPlaybackMessageIds) {
+        this.clearCardPlayTimer(msgId);
+        const prev = this.cardPlayStates[msgId];
+        if (scope === 'audio_only') {
+          this.setCardPlayState(msgId, {
+            phase: 'interrupted',
+            attemptId: null,
+            failureCount: prev?.failureCount ?? 0,
+            message: null,
+            canRetry: true,
+          });
+        }
+      }
+    }
+    this.interruptActiveCardPlays();
+
+    if (this.catchupRecap) {
+      this.stoppedRecapIds.add(this.catchupRecap.recapId);
+      if (scope === 'all_pending') {
+        this.clearedRecapIds.add(this.catchupRecap.recapId);
+        this.catchupRecap = null;
+      } else if (this.catchupRecap.status === 'playing') {
+        this.catchupRecap = { ...this.catchupRecap, status: 'stopped' };
+      }
+    }
+
+    if (scope === 'all_pending') {
+      this.catchupNotice = null;
+      this.remainderNotices = {};
+    }
+
+    if (this.connectionState === 'connected') {
+      if (this.wsClient.replyStateV1Granted) {
+        this.wsClient.sendSessionSilence(scope);
+      } else if (wasPlaying) {
+        this.wsClient.sendSessionCancel(nextMinGen, 'user_cancel', prevPlaybackId ?? undefined);
+      }
+    }
+  }
+
+  private async executeBulkDismiss(
+    scope: VoiceBulkDismissScope,
+    audioWasStopped: boolean
+  ): Promise<void> {
+    const reqBody: BulkDismissRepliesRequest =
+      scope.mode === 'explicit_ids'
+        ? {
+            action_id: scope.actionId,
+            mode: 'explicit_ids',
+            as_of_revision: scope.asOfRevision,
+            reply_ids: [...(scope.explicitReplyIds ?? [])],
+          }
+        : {
+            action_id: scope.actionId,
+            mode: 'snapshot',
+            as_of_revision: scope.asOfRevision,
+            known_reply_ids: [...scope.knownReplyIds],
+          };
+
+    try {
+      const res = await apiFetch('/api/v1/delegate/replies/bulk-dismiss', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(reqBody),
+        suppressAccessDeniedToast: true,
+      });
+      if (!res.ok) {
+        throw new Error(`bulk-dismiss failed with status ${res.status}`);
+      }
+      const resp = (await res.json()) as BulkDismissRepliesResponse;
+      const rev =
+        typeof resp.revision === 'number' && Number.isFinite(resp.revision)
+          ? resp.revision
+          : this.maxSeenRevision;
+
+      const dismissedMsgIds = new Set<string>(resp.dismissed_message_ids ?? []);
+      for (const id of [...(resp.dismissed_ids ?? []), ...(resp.already_dismissed_ids ?? [])]) {
+        const msgId = this.messageIdByReplyId.get(id);
+        if (msgId) dismissedMsgIds.add(msgId);
+      }
+
+      const completedMsgIds = new Set<string>(resp.already_completed_message_ids ?? []);
+      for (const id of resp.already_completed_ids ?? []) {
+        const msgId = this.messageIdByReplyId.get(id);
+        if (msgId) completedMsgIds.add(msgId);
+      }
+
+      const dismissedList = Array.from(dismissedMsgIds);
+      const completedList = Array.from(completedMsgIds);
+
+      this.applyReplyStateChange({
+        revision: rev,
+        kind: 'bulk_dismissed',
+        dismissedMessageIds: dismissedList,
+        completedMessageIds: completedList,
+      });
+      this.broadcastReplyStateChange({
+        revision: rev,
+        kind: 'bulk_dismissed',
+        dismissedMessageIds: dismissedList,
+        completedMessageIds: completedList,
+      });
+
+      const unconfirmedIds = Array.isArray(resp.unconfirmed_ids) ? resp.unconfirmed_ids : [];
+      const dismissedCount = Math.max(
+        (resp.dismissed_ids?.length ?? 0) + (resp.already_dismissed_ids?.length ?? 0),
+        dismissedList.length
+      );
+
+      if (unconfirmedIds.length > 0) {
+        const narrowedScope: VoiceBulkDismissScope = {
+          actionId: scope.actionId,
+          mode: 'explicit_ids',
+          asOfRevision: scope.asOfRevision,
+          knownReplyIds: scope.knownReplyIds,
+          knownMessageIds: scope.knownMessageIds,
+          explicitReplyIds: [...unconfirmedIds],
+        };
+        const prefix = audioWasStopped ? 'Audio stopped. ' : '';
+        const noun = unconfirmedIds.length === 1 ? 'dismissal' : 'dismissals';
+        const statusMessage = `${prefix}${dismissedCount} dismissed. ${unconfirmedIds.length} ${noun} unconfirmed.`;
+        this.bulkDismissState = {
+          inFlight: false,
+          statusMessage,
+          unconfirmedCount: unconfirmedIds.length,
+          canRetry: true,
+          retryScope: narrowedScope,
+        };
+        this.announceReplyList(statusMessage);
+      } else {
+        if (scope.mode === 'snapshot') {
+          this.offscreenPendingCount = 0;
+        }
+        const prefix = audioWasStopped ? 'Audio stopped. ' : '';
+        const replyNoun = dismissedCount === 1 ? 'reply' : 'replies';
+        const announcement =
+          dismissedCount > 0
+            ? `${prefix}${dismissedCount} pending ${replyNoun} dismissed.`
+            : audioWasStopped
+              ? 'Audio stopped.'
+              : 'No pending replies to dismiss.';
+        this.bulkDismissState = EMPTY_BULK_DISMISS_STATE;
+        this.announceReplyList(announcement);
+      }
+      this.notify();
+    } catch {
+      const isOffline =
+        this.connectionState !== 'connected' ||
+        (typeof navigator !== 'undefined' && navigator.onLine === false);
+      const statusMessage = isOffline
+        ? audioWasStopped
+          ? 'Audio stopped. Offline — pending items were not dismissed.'
+          : 'Offline — pending items were not dismissed.'
+        : audioWasStopped
+          ? 'Audio stopped. Pending dismissals not confirmed.'
+          : 'Pending dismissals not confirmed.';
+      const unconfirmedCount =
+        scope.mode === 'explicit_ids'
+          ? (scope.explicitReplyIds?.length ?? 0)
+          : Math.max(scope.knownMessageIds.length, scope.knownReplyIds.length);
+      this.bulkDismissState = {
+        inFlight: false,
+        statusMessage,
+        unconfirmedCount,
+        canRetry: true,
+        retryScope: scope,
+      };
+      this.announceReplyList(statusMessage);
+      this.notify();
+    }
+  }
+
+  private async executeClearPlayed(scope: VoiceClearPlayedScope): Promise<void> {
+    const sourceIds =
+      scope.mode === 'explicit_ids'
+        ? [...(scope.explicitReplyIds ?? [])]
+        : [...scope.knownReplyIds];
+    const chunks: string[][] = [];
+    if (sourceIds.length === 0) {
+      chunks.push([]);
+    } else {
+      for (let i = 0; i < sourceIds.length; i += MAX_REPLY_BATCH_IDS) {
+        chunks.push(sourceIds.slice(i, i + MAX_REPLY_BATCH_IDS));
+      }
+    }
+
+    const allClearedIds: string[] = [];
+    const allClearedMsgIds = new Set<string>();
+    const allUnconfirmedIds: string[] = [];
+    let latestRev = this.maxSeenRevision;
+
+    for (let idx = 0; idx < chunks.length; idx++) {
+      const chunk = chunks[idx];
+      const reqBody: ClearPlayedRepliesRequest =
+        scope.mode === 'explicit_ids'
+          ? {
+              action_id: scope.actionId,
+              mode: 'explicit_ids',
+              as_of_revision: scope.asOfRevision,
+              reply_ids: chunk,
+            }
+          : {
+              action_id: scope.actionId,
+              mode: 'snapshot',
+              as_of_revision: scope.asOfRevision,
+              known_reply_ids: chunk,
+            };
+
+      try {
+        const res = await apiFetch('/api/v1/delegate/interactions/clear-played', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(reqBody),
+          suppressAccessDeniedToast: true,
+        });
+        if (!res.ok) {
+          throw new Error(`clear-played failed with status ${res.status}`);
+        }
+        const resp = (await res.json()) as ClearPlayedRepliesResponse;
+        if (typeof resp.revision === 'number' && Number.isFinite(resp.revision)) {
+          latestRev = Math.max(latestRev, resp.revision);
+        }
+        for (const id of resp.cleared_ids ?? []) {
+          allClearedIds.push(id);
+          const msgId = this.messageIdByReplyId.get(id);
+          if (msgId) allClearedMsgIds.add(msgId);
+        }
+        for (const msgId of resp.cleared_message_ids ?? []) {
+          allClearedMsgIds.add(msgId);
+        }
+        for (const id of resp.unconfirmed_ids ?? []) {
+          allUnconfirmedIds.push(id);
+        }
+      } catch {
+        const remainingFailedIds = [...allUnconfirmedIds, ...chunks.slice(idx).flat()];
+        if (allClearedMsgIds.size > 0) {
+          const partialCleared = Array.from(allClearedMsgIds);
+          this.applyReplyStateChange({
+            revision: latestRev,
+            kind: 'played_cleared',
+            clearedPlayedMessageIds: partialCleared,
+          });
+          this.broadcastReplyStateChange({
+            revision: latestRev,
+            kind: 'played_cleared',
+            clearedPlayedMessageIds: partialCleared,
+          });
+        }
+        const statusMessage = "Couldn't clear previously played replies.";
+        const retryScope: VoiceClearPlayedScope =
+          remainingFailedIds.length > 0 && idx > 0
+            ? {
+                actionId: scope.actionId,
+                mode: 'explicit_ids',
+                asOfRevision: scope.asOfRevision,
+                knownReplyIds: scope.knownReplyIds,
+                explicitReplyIds: remainingFailedIds,
+              }
+            : scope;
+        this.clearPlayedState = {
+          inFlight: false,
+          statusMessage,
+          unconfirmedCount:
+            retryScope.mode === 'explicit_ids'
+              ? (retryScope.explicitReplyIds?.length ?? 0)
+              : retryScope.knownReplyIds.length,
+          canRetry: true,
+          retryScope,
+        };
+        this.announceReplyList(statusMessage);
+        this.notify();
+        return;
+      }
+    }
+
+    const clearedList = Array.from(allClearedMsgIds);
+    this.applyReplyStateChange({
+      revision: latestRev,
+      kind: 'played_cleared',
+      clearedPlayedMessageIds: clearedList,
+    });
+    this.broadcastReplyStateChange({
+      revision: latestRev,
+      kind: 'played_cleared',
+      clearedPlayedMessageIds: clearedList,
+    });
+
+    const clearedCount = Math.max(allClearedIds.length, clearedList.length);
+    if (allUnconfirmedIds.length > 0) {
+      const narrowedScope: VoiceClearPlayedScope = {
+        actionId: scope.actionId,
+        mode: 'explicit_ids',
+        asOfRevision: scope.asOfRevision,
+        knownReplyIds: scope.knownReplyIds,
+        explicitReplyIds: [...allUnconfirmedIds],
+      };
+      const statusMessage = `${clearedCount} cleared. ${allUnconfirmedIds.length} unconfirmed.`;
+      this.clearPlayedState = {
+        inFlight: false,
+        statusMessage,
+        unconfirmedCount: allUnconfirmedIds.length,
+        canRetry: true,
+        retryScope: narrowedScope,
+      };
+      this.announceReplyList(statusMessage);
+    } else {
+      const noun = clearedCount === 1 ? 'reply' : 'replies';
+      const announcement =
+        clearedCount > 0
+          ? `${clearedCount} previously played ${noun} cleared.`
+          : 'Previously played replies cleared.';
+      this.clearPlayedState = EMPTY_CLEAR_PLAYED_STATE;
+      this.announceReplyList(announcement);
+    }
+    this.notify();
+  }
+
+  private async resolveReplyIdFromHub(messageId: string): Promise<string | undefined> {
+    try {
+      const res = await apiFetch('/api/v1/delegate/replies', {
+        suppressAccessDeniedToast: true,
+      });
+      if (!res.ok) return undefined;
+      const body = (await res.json()) as ListRepliesResponse;
+      if (typeof body.revision === 'number' && body.revision > this.maxSeenRevision) {
+        this.maxSeenRevision = body.revision;
+      }
+      const replies = Array.isArray(body.replies) ? body.replies : [];
+      for (const r of replies) {
+        if (r?.messageId && r.id) {
+          this.recordReplyIdMapping(r.messageId, r.id);
+        }
+      }
+      return this.replyIdByMessageId.get(messageId);
+    } catch {
+      return undefined;
+    }
+  }
+
+  private recordReplyIdMapping(messageId: string, replyId: string): void {
+    this.replyIdByMessageId.set(messageId, replyId);
+    this.messageIdByReplyId.set(replyId, messageId);
+  }
+
+  private isMessageCompleted(messageId: string): boolean {
+    return (
+      this.completedCardIds.has(messageId) || Boolean(this.replyMeta[messageId]?.firstCompletedAt)
+    );
+  }
+
+  private markMessageFirstCompleted(
+    messageId: string,
+    completedAtIso?: string,
+    revision?: number
+  ): void {
     this.settledDuringHydration.add(messageId);
-    this.dismissedCardIds.add(messageId);
-    this.replyCards = this.replyCards.filter((c) => c.message_id !== messageId);
-    this.removeCardFromOfferNotices(messageId);
-    if (this.catchupRecap && this.catchupRecap.messageIds.includes(messageId)) {
+    this.completedCardIds.add(messageId);
+    const prev = this.replyMeta[messageId];
+    const timestamp = prev?.firstCompletedAt ?? completedAtIso ?? new Date().toISOString();
+    this.replyMeta[messageId] = {
+      receivedAtMs: prev?.receivedAtMs ?? Date.now(),
+      ...(prev?.createdAt ? { createdAt: prev.createdAt } : {}),
+      ...(prev?.replyId ? { replyId: prev.replyId } : {}),
+      ...(prev?.createdRevision !== undefined ? { createdRevision: prev.createdRevision } : {}),
+      orderSeq: prev?.orderSeq ?? this.feedOrderCounter++,
+      firstCompletedAt: timestamp,
+      ...(revision !== undefined
+        ? { updatedRevision: Math.max(prev?.updatedRevision ?? 0, revision) }
+        : prev?.updatedRevision !== undefined
+          ? { updatedRevision: prev.updatedRevision }
+          : {}),
+    };
+  }
+
+  private announceReplyList(text: string): void {
+    this.replyListAnnouncement = {
+      seq: this.nextReplyListAnnouncementSeq++,
+      text,
+    };
+  }
+
+  private generateActionId(): string {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+    return `act-${Date.now()}-${this.actionIdCounter++}`;
+  }
+
+  private attachReplyStateChannel(): void {
+    if (this.replyStateChannel || typeof BroadcastChannel === 'undefined') return;
+    try {
+      const ch = new BroadcastChannel(VOICE_REPLY_STATE_CHANNEL);
+      ch.onmessage = (event: MessageEvent) => {
+        const data = event.data as ReplyStateBroadcastMessage | null;
+        if (!data || typeof data !== 'object') return;
+        if (data.sourceTabId === this.tabId) return;
+        if (this.delegateId && data.delegateId && data.delegateId !== this.delegateId) return;
+        this.applyReplyStateChange({
+          revision: typeof data.revision === 'number' ? data.revision : 0,
+          kind: data.kind,
+          dismissedMessageIds: data.dismissedMessageIds,
+          completedMessageIds: data.completedMessageIds,
+          clearedPlayedMessageIds: data.clearedPlayedMessageIds,
+        });
+      };
+      this.replyStateChannel = ch;
+    } catch {
+      this.replyStateChannel = null;
+    }
+  }
+
+  private broadcastReplyStateChange(change: {
+    revision: number;
+    kind: ReplyStateChangedKind;
+    dismissedMessageIds?: readonly string[];
+    completedMessageIds?: readonly string[];
+    clearedPlayedMessageIds?: readonly string[];
+  }): void {
+    if (!this.replyStateChannel) return;
+    const payload: ReplyStateBroadcastMessage = {
+      sourceTabId: this.tabId,
+      delegateId: this.delegateId,
+      revision: change.revision,
+      kind: change.kind,
+      ...(change.dismissedMessageIds && change.dismissedMessageIds.length > 0
+        ? { dismissedMessageIds: [...change.dismissedMessageIds] }
+        : {}),
+      ...(change.completedMessageIds && change.completedMessageIds.length > 0
+        ? { completedMessageIds: [...change.completedMessageIds] }
+        : {}),
+      ...(change.clearedPlayedMessageIds && change.clearedPlayedMessageIds.length > 0
+        ? { clearedPlayedMessageIds: [...change.clearedPlayedMessageIds] }
+        : {}),
+    };
+    try {
+      this.replyStateChannel.postMessage(payload);
+    } catch {
+      // Ignore closed channel errors.
+    }
+  }
+
+  private applyReplyStateChange(change: {
+    revision: number;
+    kind: ReplyStateChangedKind;
+    dismissedMessageIds?: readonly string[] | undefined;
+    completedMessageIds?: readonly string[] | undefined;
+    clearedPlayedMessageIds?: readonly string[] | undefined;
+  }): void {
+    if (typeof change.revision === 'number' && change.revision > this.maxSeenRevision) {
+      this.maxSeenRevision = change.revision;
+    }
+
+    const dismissedSet = new Set(change.dismissedMessageIds ?? []);
+    const completedSet = new Set(change.completedMessageIds ?? []);
+    const clearedSet = new Set(change.clearedPlayedMessageIds ?? []);
+
+    // 1. Apply first completions (write-once; never overwritten by dismissal).
+    for (const msgId of completedSet) {
+      this.markMessageFirstCompleted(msgId, undefined, change.revision);
+      this.dismissingMessageIds.delete(msgId);
+      this.removeCardFromOfferNotices(msgId);
+      this.replyCards = this.replyCards.map((c) =>
+        c.message_id === msgId ? { ...c, playback_state: 'completed' } : c
+      );
       if (
         this.playbackActive &&
-        this.activePlaybackKind === 'catchup_recap' &&
-        this.activePlaybackGeneration >= 1
+        this.activePlaybackKind === 'reply' &&
+        this.activePlaybackMessageIds.includes(msgId)
       ) {
         const nextMinGen = this.activePlaybackGeneration + 1;
+        this.activePlaybackGeneration = nextMinGen;
         this.audioEngine.flushPlayback(nextMinGen);
         this.wsClient.fencePlaybackGeneration(nextMinGen);
         this.playbackActive = false;
       }
-      this.clearedRecapIds.add(this.catchupRecap.recapId);
-      this.catchupRecap = null;
     }
+
+    // 2. Apply dismissals (never touch already-completed cards).
+    if (dismissedSet.size > 0) {
+      const activeDismissed =
+        this.playbackActive &&
+        this.activePlaybackKind === 'reply' &&
+        this.activePlaybackMessageIds.some(
+          (id) => dismissedSet.has(id) && !this.isMessageCompleted(id)
+        );
+      if (activeDismissed) {
+        const nextMinGen = this.activePlaybackGeneration + 1;
+        this.activePlaybackGeneration = nextMinGen;
+        this.audioEngine.flushPlayback(nextMinGen);
+        this.wsClient.fencePlaybackGeneration(nextMinGen);
+        this.playbackActive = false;
+      }
+
+      const nextCardPlayStates = { ...this.cardPlayStates };
+      let playStatesChanged = false;
+      const nextDismissErrors = { ...this.cardDismissErrors };
+      let errorsChanged = false;
+
+      for (const msgId of dismissedSet) {
+        if (this.isMessageCompleted(msgId)) continue;
+        this.settledDuringHydration.add(msgId);
+        this.dismissedCardIds.add(msgId);
+        this.dismissingMessageIds.delete(msgId);
+        this.clearCardPlayTimer(msgId);
+        if (nextCardPlayStates[msgId]) {
+          delete nextCardPlayStates[msgId];
+          playStatesChanged = true;
+        }
+        if (nextDismissErrors[msgId]) {
+          delete nextDismissErrors[msgId];
+          errorsChanged = true;
+        }
+        this.removeCardFromOfferNotices(msgId);
+        if (this.catchupRecap && this.catchupRecap.messageIds.includes(msgId)) {
+          if (
+            this.playbackActive &&
+            this.activePlaybackKind === 'catchup_recap' &&
+            this.activePlaybackGeneration >= 1
+          ) {
+            const nextMinGen = this.activePlaybackGeneration + 1;
+            this.activePlaybackGeneration = nextMinGen;
+            this.audioEngine.flushPlayback(nextMinGen);
+            this.wsClient.fencePlaybackGeneration(nextMinGen);
+            this.playbackActive = false;
+          }
+          this.clearedRecapIds.add(this.catchupRecap.recapId);
+          this.catchupRecap = null;
+        }
+      }
+
+      if (playStatesChanged) this.cardPlayStates = nextCardPlayStates;
+      if (errorsChanged) this.cardDismissErrors = nextDismissErrors;
+      this.replyCards = this.replyCards.filter(
+        (c) => !dismissedSet.has(c.message_id) || this.isMessageCompleted(c.message_id)
+      );
+    }
+
+    // 3. Apply Clear played (only hides already-completed cards; never touches pending cards).
+    if (clearedSet.size > 0) {
+      const clearedParentIds = new Set<string>();
+      for (const c of this.replyCards) {
+        if (clearedSet.has(c.message_id) && this.isMessageCompleted(c.message_id)) {
+          const pid = c.reply_to_message_id?.trim();
+          if (pid) clearedParentIds.add(pid);
+        }
+      }
+      for (const msgId of clearedSet) {
+        if (!this.isMessageCompleted(msgId)) continue;
+        this.clearedPlayedMessageIds.add(msgId);
+        this.clearCardPlayTimer(msgId);
+      }
+      this.replyCards = this.replyCards.filter(
+        (c) => !(clearedSet.has(c.message_id) && this.isMessageCompleted(c.message_id))
+      );
+      // Prune hydrated dispatch wrappers whose played replies were all cleared.
+      const remainingParentIds = new Set(
+        this.replyCards
+          .map((c) => c.reply_to_message_id?.trim())
+          .filter((id): id is string => Boolean(id))
+      );
+      this.hydratedDispatches = this.hydratedDispatches.filter(
+        (d) => !clearedParentIds.has(d.messageId) || remainingParentIds.has(d.messageId)
+      );
+    }
+
+    // 4. Narrow any active bulkDismiss retryScope if items settled via another tab / WS.
+    if (this.bulkDismissState.retryScope && !this.bulkDismissState.inFlight) {
+      const scope = this.bulkDismissState.retryScope;
+      if (scope.mode === 'explicit_ids' && scope.explicitReplyIds) {
+        const remaining = scope.explicitReplyIds.filter((rid) => {
+          const mid = this.messageIdByReplyId.get(rid);
+          return !mid || (!this.dismissedCardIds.has(mid) && !this.isMessageCompleted(mid));
+        });
+        if (remaining.length === 0) {
+          this.bulkDismissState = EMPTY_BULK_DISMISS_STATE;
+        } else if (remaining.length !== scope.explicitReplyIds.length) {
+          this.bulkDismissState = {
+            ...this.bulkDismissState,
+            unconfirmedCount: remaining.length,
+            retryScope: { ...scope, explicitReplyIds: remaining },
+          };
+        }
+      }
+    }
+
     this.notify();
+  }
+
+  private reconcileBulkDismissRetryScope(serverReplies: readonly PendingReplyView[]): void {
+    const scope = this.bulkDismissState.retryScope;
+    if (!scope || this.bulkDismissState.inFlight) return;
+
+    const knownIdSet = new Set(scope.knownReplyIds);
+    const knownMsgSet = new Set(scope.knownMessageIds);
+    const explicitSet = new Set(scope.explicitReplyIds ?? []);
+
+    const remainingIds: string[] = [];
+    for (const r of serverReplies) {
+      if (!r?.id || !r.messageId) continue;
+      if (scope.mode === 'explicit_ids') {
+        if (explicitSet.has(r.id)) remainingIds.push(r.id);
+      } else {
+        const inSnapshot =
+          (typeof r.created_revision === 'number' && r.created_revision <= scope.asOfRevision) ||
+          knownIdSet.has(r.id) ||
+          knownMsgSet.has(r.messageId);
+        if (inSnapshot) remainingIds.push(r.id);
+      }
+    }
+
+    if (remainingIds.length === 0) {
+      this.bulkDismissState = EMPTY_BULK_DISMISS_STATE;
+    } else {
+      this.bulkDismissState = {
+        ...this.bulkDismissState,
+        unconfirmedCount: remainingIds.length,
+        retryScope: {
+          ...scope,
+          mode: 'explicit_ids',
+          explicitReplyIds: remainingIds,
+        },
+      };
+    }
   }
 
   private isCaptureBlockingPlayback(): boolean {
@@ -2918,6 +4045,21 @@ export class VoiceController {
       this.dismissedCardIds.clear();
       this.completedCardIds.clear();
       this.hydratedHistoryReplyIds.clear();
+      this.clearedPlayedMessageIds.clear();
+      this.maxSeenRevision = 0;
+      this.delegateId = null;
+      this.pendingCountKnown = false;
+      this.offscreenPendingCount = 0;
+      this.hasHydratedOnce = false;
+      this.pendingHydrationStaleRetryRev = -1;
+      this.historyHydrationStaleRetryRev = -1;
+      this.replyIdByMessageId.clear();
+      this.messageIdByReplyId.clear();
+      this.dismissingMessageIds.clear();
+      this.cardDismissErrors = {};
+      this.bulkDismissState = EMPTY_BULK_DISMISS_STATE;
+      this.clearPlayedState = EMPTY_CLEAR_PLAYED_STATE;
+      this.replyListAnnouncement = null;
       this.wsClient.resetSession();
       this.audioEngine.dispose();
       this.replyCards = [];
@@ -2975,6 +4117,8 @@ export class VoiceController {
     } else {
       this.wsClient.close('client_exit', 'unload');
       this.audioEngine.dispose();
+      this.replyStateChannel?.close();
+      this.replyStateChannel = null;
     }
   }
 
@@ -3287,6 +4431,8 @@ export class VoiceController {
     this.teardown('account_teardown');
     this.continuityStorage.destroy();
     this.detachGlobalListeners();
+    this.replyStateChannel?.close();
+    this.replyStateChannel = null;
   }
 
   private currentRoutePath(): string {
@@ -3397,20 +4543,37 @@ export class VoiceController {
       }
 
       case 'reply.card': {
-        // Never resurrect a dismissed card or mutate read-only hydrated history.
+        const cardRevision =
+          this.wsClient.replyStateV1Granted && typeof msg.revision === 'number'
+            ? msg.revision
+            : undefined;
+        const cardCreatedRevision =
+          this.wsClient.replyStateV1Granted && typeof msg.created_revision === 'number'
+            ? msg.created_revision
+            : undefined;
+        if (cardRevision !== undefined && cardRevision > this.maxSeenRevision) {
+          this.maxSeenRevision = cardRevision;
+        }
+        if (cardCreatedRevision !== undefined && cardCreatedRevision > this.maxSeenRevision) {
+          this.maxSeenRevision = cardCreatedRevision;
+        }
+        // Never resurrect a dismissed or cleared-played card.
         if (this.dismissedCardIds.has(msg.message_id)) {
           break;
         }
-        if (this.hydratedHistoryReplyIds.has(msg.message_id)) {
+        if (this.clearedPlayedMessageIds.has(msg.message_id)) {
           break;
         }
         const playState = this.cardPlayStates[msg.message_id];
         const activeAttemptOnCard =
           playState?.phase === 'preparing' || playState?.phase === 'playing';
+        if (this.hydratedHistoryReplyIds.has(msg.message_id) && !activeAttemptOnCard) {
+          break;
+        }
         // Never regress an already-completed card on unprompted WS resume,
         // while still allowing explicit live replay attempts (Phase 1 Option 1).
         if (
-          this.completedCardIds.has(msg.message_id) &&
+          this.isMessageCompleted(msg.message_id) &&
           msg.playback_state !== 'completed' &&
           !activeAttemptOnCard
         ) {
@@ -3472,8 +4635,7 @@ export class VoiceController {
         }
         if (msg.playback_state === 'completed') {
           this.replayOfferedReplyIds.delete(msg.message_id);
-          this.settledDuringHydration.add(msg.message_id);
-          this.completedCardIds.add(msg.message_id);
+          this.markMessageFirstCompleted(msg.message_id, undefined, cardRevision);
           this.removeCardFromOfferNotices(msg.message_id);
           if (this.errorIsTransientPlayback) {
             this.error = null;
@@ -3484,10 +4646,21 @@ export class VoiceController {
           this.error = null;
           this.errorIsTransientPlayback = false;
         }
-        if (!this.replyMeta[msg.message_id]) {
+        const existingMeta = this.replyMeta[msg.message_id];
+        if (!existingMeta) {
           this.replyMeta[msg.message_id] = {
             receivedAtMs: Date.now(),
             orderSeq: this.feedOrderCounter++,
+            ...(cardCreatedRevision !== undefined ? { createdRevision: cardCreatedRevision } : {}),
+            ...(cardRevision !== undefined ? { updatedRevision: cardRevision } : {}),
+          };
+        } else if (cardCreatedRevision !== undefined || cardRevision !== undefined) {
+          this.replyMeta[msg.message_id] = {
+            ...existingMeta,
+            ...(cardCreatedRevision !== undefined ? { createdRevision: cardCreatedRevision } : {}),
+            ...(cardRevision !== undefined
+              ? { updatedRevision: Math.max(existingMeta.updatedRevision ?? 0, cardRevision) }
+              : {}),
           };
         }
         const existingIdx = this.replyCards.findIndex((c) => c.message_id === msg.message_id);
@@ -3513,6 +4686,12 @@ export class VoiceController {
         this.notify();
         break;
       }
+
+      case 'reply.state_changed':
+        if (this.wsClient.replyStateV1Granted) {
+          this.handleReplyStateChanged(msg);
+        }
+        break;
 
       case 'playback.start':
         this.handlePlaybackStart(msg);
@@ -3555,6 +4734,14 @@ export class VoiceController {
           // Focus request refused: nothing is focused and nothing else is affected.
           this.focusedMessageId = null;
           this.focusNotice = FOCUS_UNAVAILABLE_NOTICE;
+          this.notify();
+          break;
+        }
+        if (this.wsClient.replyStateV1Granted && msg.code === 'ack_failed' && msg.message_id) {
+          this.dismissingMessageIds.delete(msg.message_id);
+          const errMsg = "Couldn't save reply dismissal. Try again.";
+          this.cardDismissErrors = { ...this.cardDismissErrors, [msg.message_id]: errMsg };
+          this.announceReplyList(errMsg);
           this.notify();
           break;
         }
@@ -3776,6 +4963,16 @@ export class VoiceController {
       default:
         break;
     }
+  }
+
+  private handleReplyStateChanged(msg: ReplyStateChangedMessage): void {
+    this.applyReplyStateChange({
+      revision: msg.revision,
+      kind: msg.kind,
+      dismissedMessageIds: msg.dismissed_message_ids,
+      completedMessageIds: msg.completed_message_ids,
+      clearedPlayedMessageIds: msg.cleared_played_message_ids,
+    });
   }
 
   private handlePlaybackStart(msg: PlaybackStartMessage): void {
@@ -4077,6 +5274,10 @@ export class VoiceController {
     this.diagnosticsStore.recordPlaybackEnded(diagKind, 'ok');
     if (this.activePlaybackKind === 'reply') {
       for (const msgId of this.activePlaybackMessageIds) {
+        this.markMessageFirstCompleted(msgId);
+        this.replyCards = this.replyCards.map((c) =>
+          c.message_id === msgId ? { ...c, playback_state: 'completed' } : c
+        );
         const prev = this.cardPlayStates[msgId];
         if (prev && (prev.phase === 'playing' || prev.phase === 'preparing')) {
           this.clearCardPlayTimer(msgId);
