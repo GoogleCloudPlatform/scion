@@ -189,6 +189,9 @@ func (f Facts) modelPayload(facts []Fact, proj *ProjectSummary) map[string]any {
 			"data":        true,
 		}
 	}
+	if f.Inbox != nil {
+		out["inbox"] = f.Inbox.ModelPayload()
+	}
 	if len(f.Candidates) > 0 {
 		labels := make([]string, 0, len(f.Candidates))
 		for _, c := range f.Candidates {

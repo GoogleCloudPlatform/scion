@@ -104,8 +104,11 @@ type answerRecord struct {
 }
 
 type recallState struct {
-	recaller         Recaller
-	enabled          bool
+	recaller Recaller
+	enabled  bool
+	// kinds is the explicit set of read kinds the Hub enabled for this
+	// session; nil with enabled set means the four legacy kinds.
+	kinds            []recall.Kind
 	readTimeout      time.Duration
 	checkingDelay    time.Duration
 	readsPerMin      int
@@ -126,6 +129,40 @@ func (s *Session) SetRecall(r Recaller, negotiated bool) {
 	defer s.mu.Unlock()
 	s.recall.recaller = r
 	s.recall.enabled = negotiated
+}
+
+// SetReadKinds records which read_context kinds the Hub enabled for this
+// session. A nil set with recall negotiated means the four legacy kinds.
+// KindInbox additionally needs the connection's inbox_read_v1 negotiation
+// (see allowedReadKindsLocked), so a stale or hostile set can never enable an
+// Inbox read for a client that did not ask for it.
+func (s *Session) SetReadKinds(kinds []recall.Kind) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recall.kinds = append([]recall.Kind(nil), kinds...)
+}
+
+// allowedReadKindsLocked is the live set of kinds this connection may read.
+func (s *Session) allowedReadKindsLocked() []recall.Kind {
+	kinds := recall.EffectiveKinds(s.recall.enabled, s.recall.kinds)
+	if s.inboxReadV1 {
+		return kinds
+	}
+	out := kinds[:0:0]
+	for _, k := range kinds {
+		if k != recall.KindInbox {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// InboxReadNegotiated reports whether this connection negotiated
+// inbox_read_v1 and the Hub enabled the inbox kind.
+func (s *Session) InboxReadNegotiated() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return recall.HasKind(s.allowedReadKindsLocked(), recall.KindInbox)
 }
 
 // SetRecallTuning overrides the read timeout and the delay before a checking
@@ -178,6 +215,8 @@ type recallOutcome struct {
 	memoryUsed     []memory.UsedRef
 	asOf           time.Time
 	fallbackReason recall.FallbackReason
+	reason         AnswerReason
+	inbox          *recall.InboxSummary
 }
 
 // runRecallTurnLocked runs one bounded read round trip. It is entered with s.mu
@@ -204,12 +243,38 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	}
 	recaller := s.recall.recaller
 	enabled := s.recall.enabled
+	allowedKinds := s.allowedReadKindsLocked()
+	isInbox := isInboxCall(call)
+	kindsOK := true
+	for _, fr := range call.Args.Facts {
+		if !recall.HasKind(allowedKinds, fr.Kind) {
+			kindsOK = false
+		}
+	}
+	// A trusted transcript that names Voice replies must not be answered from
+	// the Inbox. Audio-only turns have no trusted transcript, so this cannot
+	// detect that case; the answer is then labelled with its actual source.
+	mismatch := isInbox && recall.TranscriptNamesVoiceReplies(in.Transcript)
 	dispatcher := s.dispatcher
 	memNegotiated := s.memoryNegotiated
 	fallbackObserver := s.recall.fallbackObserver
-	utteranceText := utteranceTextForTurn(in, plan)
-	exactTurn, readIntent := recall.ResolveTurnExact(utteranceText, call.Args.Facts)
-	query, preResolved, preReason, focusCands := s.buildRecallQueryLocked(call, exactTurn, utteranceText)
+	var (
+		exactTurn   bool
+		readIntent  recall.ReadIntent
+		query       recall.Query
+		preResolved *recall.Facts
+		preReason   recall.FallbackReason
+		focusCands  []focusedSourceRef
+	)
+	if isInbox {
+		// The Inbox read is solo and zero-argument: no exact/verbatim intent,
+		// no focused-answer binding.
+		query = recall.Query{Requests: call.Args.Facts}
+	} else {
+		utteranceText := utteranceTextForTurn(in, plan)
+		exactTurn, readIntent = recall.ResolveTurnExact(utteranceText, call.Args.Facts)
+		query, preResolved, preReason, focusCands = s.buildRecallQueryLocked(call, exactTurn, utteranceText)
+	}
 	allowed := s.allowRecallReadLocked()
 	readTimeout := s.recall.readTimeout
 	if readTimeout <= 0 {
@@ -228,56 +293,71 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	var usedRefs []memory.UsedRef
 	var usedEntries []memory.HydratedEntry
 	var aliasMemVer int64
-	if !allowed || !enabled {
-		preResolved = &facts
-		preReason = recall.FallbackReasonLookupUnavailable
-	} else if len(focusCands) > 1 {
-		var live []focusedSourceRef
-		revoked := make(map[string]bool)
-		for _, src := range focusCands {
-			if recaller == nil {
-				revoked[src.AgentID] = true
-				continue
-			}
-			if ok, accessErr := recaller.CheckAccess(ctx, []recall.Fact{{AgentID: src.AgentID}}); accessErr == nil && ok {
-				live = append(live, src)
-			} else {
-				revoked[src.AgentID] = true
-			}
+	if isInbox {
+		facts.Reason = string(AnswerReasonReadFailed)
+	}
+	switch {
+	case isInbox && (!kindsOK || mismatch):
+		facts.Reason = string(AnswerReasonUnavailableHere)
+	case !kindsOK:
+		// Never read a kind the connection did not enable.
+	case isInbox:
+		// The Inbox read never hydrates personal memory.
+		if recaller != nil && enabled && allowed {
+			facts, _, _, _ = s.readWithChecking(ctx, recaller, false, query, in.UtteranceID, reqID, turnEpoch, turnID, readTimeout, checkingDelay)
 		}
-		if len(revoked) > 0 {
-			s.mu.Lock()
-			s.pruneFocusedAgentsLocked(revoked)
-			s.mu.Unlock()
-		}
-		now := s.clock().UTC()
-		switch len(live) {
-		case 0:
-			facts = recall.Facts{Status: recall.StatusUnavailable, AsOf: now}
+	default:
+		if !allowed || !enabled {
 			preResolved = &facts
-			preReason = recall.FallbackReasonAccessRevoked
-		case 1:
-			var pr *recall.Facts
-			query, pr, preReason = bindSingleFocusedSource(query, live[0], now)
-			if pr != nil {
-				facts = *pr
-				preResolved = pr
-			} else if recaller != nil {
-				facts, usedRefs, usedEntries, aliasMemVer = s.readWithChecking(ctx, recaller, memNegotiated, query, in.UtteranceID, reqID, turnEpoch, turnID, readTimeout, checkingDelay)
+			preReason = recall.FallbackReasonLookupUnavailable
+		} else if len(focusCands) > 1 {
+			var live []focusedSourceRef
+			revoked := make(map[string]bool)
+			for _, src := range focusCands {
+				if recaller == nil {
+					revoked[src.AgentID] = true
+					continue
+				}
+				if ok, accessErr := recaller.CheckAccess(ctx, []recall.Fact{{AgentID: src.AgentID}}); accessErr == nil && ok {
+					live = append(live, src)
+				} else {
+					revoked[src.AgentID] = true
+				}
 			}
-		default:
-			facts = recall.Facts{
-				Status:     recall.StatusAmbiguous,
-				Candidates: candidatesFromFocusedSources(live),
-				AsOf:       now,
+			if len(revoked) > 0 {
+				s.mu.Lock()
+				s.pruneFocusedAgentsLocked(revoked)
+				s.mu.Unlock()
 			}
-			preResolved = &facts
-			preReason = recall.FallbackReasonAmbiguousSource
+			now := s.clock().UTC()
+			switch len(live) {
+			case 0:
+				facts = recall.Facts{Status: recall.StatusUnavailable, AsOf: now}
+				preResolved = &facts
+				preReason = recall.FallbackReasonAccessRevoked
+			case 1:
+				var pr *recall.Facts
+				query, pr, preReason = bindSingleFocusedSource(query, live[0], now)
+				if pr != nil {
+					facts = *pr
+					preResolved = pr
+				} else if recaller != nil {
+					facts, usedRefs, usedEntries, aliasMemVer = s.readWithChecking(ctx, recaller, memNegotiated, query, in.UtteranceID, reqID, turnEpoch, turnID, readTimeout, checkingDelay)
+				}
+			default:
+				facts = recall.Facts{
+					Status:     recall.StatusAmbiguous,
+					Candidates: candidatesFromFocusedSources(live),
+					AsOf:       now,
+				}
+				preResolved = &facts
+				preReason = recall.FallbackReasonAmbiguousSource
+			}
+		} else if preResolved != nil {
+			facts = *preResolved
+		} else if recaller != nil {
+			facts, usedRefs, usedEntries, aliasMemVer = s.readWithChecking(ctx, recaller, memNegotiated, query, in.UtteranceID, reqID, turnEpoch, turnID, readTimeout, checkingDelay)
 		}
-	} else if preResolved != nil {
-		facts = *preResolved
-	} else if recaller != nil {
-		facts, usedRefs, usedEntries, aliasMemVer = s.readWithChecking(ctx, recaller, memNegotiated, query, in.UtteranceID, reqID, turnEpoch, turnID, readTimeout, checkingDelay)
 	}
 	if facts.AsOf.IsZero() {
 		facts.AsOf = s.clock().UTC()
@@ -333,7 +413,12 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		return &ProviderStageError{Stage: ErrorStageReceiptResponse, Err: err, Handled: true}
 	}
 
-	out := decideRecallOutcomeWithIntent(spoken, facts, exactTurn, readIntent, preReason)
+	var out recallOutcome
+	if isInbox {
+		out = s.legacyShapedOutcomeLocked(decideInboxOutcome(spoken, facts, mismatch))
+	} else {
+		out = decideRecallOutcomeWithIntent(spoken, facts, exactTurn, readIntent, preReason)
+	}
 
 	// 3. Synthesize audio (releases and retakes s.mu), then re-authorize the
 	// cited sources immediately before anything is emitted, so a revocation
@@ -361,13 +446,14 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	// Only cited facts are re-authorized here. Candidate labels (ambiguous and
 	// needs_target) and empty outcomes carry no reply content: just agent and
 	// project names the caller was authorized to see at read time, moments ago.
-	if len(out.cites) > 0 && recaller != nil {
-		ok, accessErr := recaller.CheckAccess(ctx, out.cites)
+	if cites := recallAccessCites(out); len(cites) > 0 && recaller != nil {
+		ok, accessErr := recaller.CheckAccess(ctx, cites)
 		if accessErr != nil || !ok {
 			out = recallOutcome{
 				state:          AnswerSourceAccessChanged,
 				text:           RecallAccessChangedText,
 				asOf:           facts.AsOf,
+				answerKind:     out.answerKind,
 				fallbackReason: recall.FallbackReasonAccessRevoked,
 			}
 			frames = nil
@@ -468,6 +554,10 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 func (s *Session) readWithChecking(ctx context.Context, r Recaller, memNegotiated bool, query recall.Query, utteranceID, reqID string, turnEpoch, turnID uint64, timeout, checkingDelay time.Duration) (recall.Facts, []memory.UsedRef, []memory.HydratedEntry, int64) {
 	done := false
 	var timer *time.Timer
+	var checkingKind AnswerKind
+	if len(query.Requests) == 1 && query.Requests[0].Kind == recall.KindInbox {
+		checkingKind = AnswerKindInbox
+	}
 	showChecking := func() {
 		s.mu.Lock()
 		if done || !s.isTurnCurrentLocked(turnEpoch, turnID, ctx) {
@@ -477,6 +567,7 @@ func (s *Session) readWithChecking(ctx context.Context, r Recaller, memNegotiate
 		_ = s.emitMessageLocked(AnswerSourceMessage{
 			V: ProtocolVersion, Type: TypeAnswerSource, Epoch: s.epoch,
 			UtteranceID: utteranceID, RequestID: reqID, State: AnswerSourceChecking,
+			AnswerKind: checkingKind,
 		})
 		notify := s.onOutboundReady
 		s.mu.Unlock()
@@ -590,6 +681,69 @@ func decideRecallOutcome(spoken SpokenResponse, facts recall.Facts) recallOutcom
 	return out
 }
 
+// Deterministic Inbox captions.
+const (
+	InboxUnavailableHereText = "I can't access your Scion Inbox here."
+	InboxReadFailedText      = "I couldn't load your Inbox just now."
+	InboxReplyQueueText      = "I can't check unplayed Voice replies from here."
+)
+
+func isInboxCall(call *recall.ReadCall) bool {
+	return call != nil && len(call.Args.Facts) == 1 && call.Args.Facts[0].Kind == recall.KindInbox
+}
+
+// recallAccessCites is what CheckAccess must re-authorize before playback: the
+// cited facts, or for an Inbox answer the content-free FactInbox sentinel.
+func recallAccessCites(out recallOutcome) []recall.Fact {
+	if out.inbox != nil {
+		return []recall.Fact{{Kind: recall.FactInbox}}
+	}
+	return out.cites
+}
+
+// decideInboxOutcome turns the model's spoken answer and the Inbox facts into
+// what the user sees and hears. Counts are spoken only when the guard accepts
+// the model text as the Hub-rendered summary; otherwise the same text is shown
+// caption-only. Every non-ok result carries no counts.
+func decideInboxOutcome(spoken SpokenResponse, facts recall.Facts, replyQueueMismatch bool) recallOutcome {
+	out := recallOutcome{asOf: facts.AsOf, frames: spoken.FrameCount, answerKind: AnswerKindInbox}
+	unavailable := func(reason AnswerReason, text string) recallOutcome {
+		out.state, out.reason, out.text = AnswerSourceUnavailable, reason, text
+		return out
+	}
+	switch {
+	case replyQueueMismatch:
+		return unavailable(AnswerReasonUnavailableHere, InboxReplyQueueText)
+	case facts.Status == recall.StatusTimeout:
+		out.state, out.text = AnswerSourceLookupTimeout, RecallTimeoutText
+		return out
+	case facts.Status != recall.StatusOK || facts.Inbox == nil:
+		if facts.Reason == string(AnswerReasonUnavailableHere) {
+			return unavailable(AnswerReasonUnavailableHere, InboxUnavailableHereText)
+		}
+		return unavailable(AnswerReasonReadFailed, InboxReadFailedText)
+	}
+	sum := facts.Inbox
+	text := recall.InboxSpeech(sum)
+	switch {
+	case !sum.AnyOK():
+		if sum.AllFailed() {
+			return unavailable(AnswerReasonReadFailed, InboxReadFailedText)
+		}
+		return unavailable(AnswerReasonUnavailableHere, InboxUnavailableHereText)
+	case text == "":
+		return unavailable(AnswerReasonReadFailed, InboxReadFailedText)
+	}
+	out.inbox = sum
+	out.text = text
+	if recall.InboxSpeechGrounded(spoken.Text, sum) {
+		out.state, out.speak = AnswerSourceVerified, true
+	} else {
+		out.state = AnswerSourceUnverifiedFallback
+	}
+	return out
+}
+
 func projectSummaryFallbackText(p *recall.ProjectSummary) string {
 	if p == nil || p.TotalCount < 0 {
 		return RecallUnavailableText
@@ -630,10 +784,25 @@ func (s *Session) emitRecallTerminalLocked(utteranceID, reqID string, state Answ
 
 // emitAnswerSourceLocked emits the terminal answer.source for an outcome. Only
 // verified and fallback outcomes carry source details.
+// legacyShapedOutcomeLocked keeps every Inbox-shaped field away from a peer
+// that did not negotiate inbox_read_v1. When a model calls the inbox kind on
+// such a session, the answer is the plain legacy unavailable outcome: no
+// answer_kind "inbox", no reason, no inbox payload, and the legacy caption.
+func (s *Session) legacyShapedOutcomeLocked(out recallOutcome) recallOutcome {
+	if s.inboxReadV1 {
+		return out
+	}
+	if out.answerKind != AnswerKindInbox && out.reason == "" && out.inbox == nil {
+		return out
+	}
+	return recallOutcome{state: AnswerSourceUnavailable, text: RecallUnavailableText, asOf: out.asOf}
+}
+
 func (s *Session) emitAnswerSourceLocked(utteranceID, reqID string, out recallOutcome) {
 	if !s.recall.enabled {
 		return
 	}
+	out = s.legacyShapedOutcomeLocked(out)
 	kind := out.answerKind
 	if kind == "" {
 		kind = AnswerKindRecall
@@ -648,6 +817,15 @@ func (s *Session) emitAnswerSourceLocked(utteranceID, reqID string, out recallOu
 		if len(out.memoryUsed) > 0 {
 			msg.MemoryUsed = out.memoryUsed
 		}
+	}
+	if out.inbox != nil && out.state.CarriesSources() {
+		msg.Sources = []AnswerSource{{
+			Ref: "i1", Kind: SourceKindHub, Label: "Scion Inbox", RecordedAt: out.inbox.GeneratedAt.UTC(),
+		}}
+		msg.Inbox = answerInboxFrom(out.inbox)
+	}
+	if out.reason != "" && out.state == AnswerSourceUnavailable {
+		msg.Reason = out.reason
 	}
 	if out.askUpdate != nil {
 		msg.AskUpdate = out.askUpdate
@@ -874,6 +1052,22 @@ func (s *Session) handleAskUpdateAction(ctx context.Context, msg CardActionMessa
 		notify()
 	}
 	return sendErr
+}
+
+func answerInboxFrom(sum *recall.InboxSummary) *AnswerInbox {
+	in := &AnswerInbox{
+		GeneratedAt: sum.GeneratedAt.UTC(),
+		Partial:     sum.Partial(),
+		Complete:    sum.Complete,
+		Total:       sum.Total,
+		TotalCapped: sum.TotalCapped,
+		Href:        recall.InboxHref,
+		Groups:      make([]InboxGroupCount, 0, len(sum.Groups)),
+	}
+	for _, g := range sum.Groups {
+		in.Groups = append(in.Groups, InboxGroupCount{ID: string(g.ID), State: string(g.State), Count: g.Count, Capped: g.Capped})
+	}
+	return in
 }
 
 func answerSourcesFromFacts(facts []recall.Fact) []AnswerSource {

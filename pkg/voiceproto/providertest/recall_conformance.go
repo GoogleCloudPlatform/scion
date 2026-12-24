@@ -88,7 +88,20 @@ const (
 	TagRecallProjectsWrongCount uint32 = 0xC0DE0115
 	// TagRecallProjectsUnavailable reads kind="projects" when the Hub read fails.
 	TagRecallProjectsUnavailable uint32 = 0xC0DE0116
+	// TagRecallInbox reads the closed solo inbox kind.
+	TagRecallInbox uint32 = 0xC0DE0117
 )
+
+// InboxScripts scripts the solo, zero-argument inbox read. It is separate from
+// RecallScripts so the legacy conformance matrix is unchanged.
+func InboxScripts() map[uint32]RecallScript {
+	return map[uint32]RecallScript{
+		TagRecallInbox: {
+			Read:   &recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindInbox}}},
+			Answer: "Two decisions need you.",
+		},
+	}
+}
 
 // RecallScript scripts a fake upstream's behavior for one turn tag. A script
 // with a nil Read plans the existing send call for Target(tag).

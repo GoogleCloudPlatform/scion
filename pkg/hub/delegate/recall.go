@@ -59,7 +59,9 @@ func (h *Handlers) ReadRecall(ctx context.Context, caller principal.Identity, q 
 		return recall.Facts{}, ErrInvalidSendInput
 	}
 	for _, fr := range q.Requests {
-		if err := fr.Validate(); err != nil {
+		// The Inbox is read by the Hub voice seam as the human caller; it is
+		// never answered from, or mixed into, a delegate-area read.
+		if err := fr.Validate(); err != nil || fr.Kind == recall.KindInbox {
 			return recall.Facts{}, ErrInvalidSendInput
 		}
 	}

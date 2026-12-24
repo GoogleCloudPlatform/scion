@@ -46,13 +46,42 @@ func providerSupportsRecall(mode ProviderMode) bool {
 // a new connection: hub.voice_mode is on and the configured provider can run
 // the read round trip. An unconfigured or unknown provider cannot.
 func (h *Handler) recallGrantable() bool {
-	if !h.deps.RecallEnabled() {
-		return false
-	}
+	return h.deps.RecallEnabled() && h.providerCanRecall()
+}
+
+// providerCanRecall reports whether the configured provider can run the read
+// round trip, independent of any experiment.
+func (h *Handler) providerCanRecall() bool {
 	if h.cfg.SessionFactory != nil {
 		return true
 	}
 	return providerSupportsRecall(h.effectiveProvider().Mode)
+}
+
+// readKindsFor computes the read_context kinds enabled for one connection.
+// Gating is per kind: the four reply-history kinds need RecallEnabled
+// (hub.voice_mode), and inbox needs hub.voice_mode, web.inbox_dashboard, an
+// interactive or dev human session and the negotiated inbox_read_v1 capability
+// on the ext subprotocol. The transport recall capability is granted when the
+// set is non-empty.
+func (h *Handler) readKindsFor(ctx context.Context, snap AuthSnapshot, hello voiceproto.SessionHelloMessage, subprotocol string) []recall.Kind {
+	ext := subprotocol == SubprotocolV1Ext
+	legacy := h.recallGrantable()
+	var kinds []recall.Kind
+	switch {
+	case subprotocol == SubprotocolV1Recall && legacy:
+		kinds = recall.LegacyKinds()
+	case ext && hello.HasCapability(voiceproto.CapabilityRecall):
+		if legacy {
+			kinds = recall.LegacyKinds()
+		}
+		if hello.HasCapability(voiceproto.CapabilityInboxReadV1) && h.providerCanRecall() {
+			if id, ok := h.deps.(InboxDeps); ok && id.InboxReadAllowed(ctx, snap) {
+				kinds = append(kinds, recall.KindInbox)
+			}
+		}
+	}
+	return kinds
 }
 
 // upgraderFor returns the WebSocket upgrader for one request. The recall
@@ -164,6 +193,14 @@ func (r *sessionRecaller) ReadWithMemory(ctx context.Context, q recall.Query) (r
 // user-to-agent authorization). Any failure suppresses the answer.
 func (r *sessionRecaller) CheckAccess(ctx context.Context, facts []recall.Fact) (bool, error) {
 	snap := r.snapshot()
+	for _, f := range facts {
+		if f.Kind == recall.FactInbox {
+			// The Inbox sentinel stands alone and re-runs the full per-read
+			// predicate, not standing only.
+			id, ok := r.deps.(InboxDeps)
+			return ok && len(facts) == 1 && id.InboxReadAllowed(ctx, snap), nil
+		}
+	}
 	seen := make(map[string]bool, len(facts))
 	for _, f := range facts {
 		if f.AgentID == "" {

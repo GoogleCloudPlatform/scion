@@ -439,8 +439,8 @@ func buildSystemInstruction(cfg Config) string {
 	if p := strings.TrimSpace(cfg.DefaultProject); p != "" {
 		fmt.Fprintf(&b, "ActiveProjectContext: %s\n", p)
 	}
-	if cfg.RecallEnabled {
-		b.WriteString(recall.Instruction)
+	if kinds := recall.EffectiveKinds(cfg.RecallEnabled, cfg.ReadKinds); len(kinds) > 0 {
+		b.WriteString(recall.InstructionForKinds(kinds))
 		b.WriteByte('\n')
 	}
 	if memBlock := memory.BuildSystemInstructionBlock(cfg.Memory, cfg.MemoryEnabled); memBlock != "" {

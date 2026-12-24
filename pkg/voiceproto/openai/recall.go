@@ -44,7 +44,10 @@ func (a *Adapter) readCallFromPlan(callID, finalArgs string, hasFinal bool, bufA
 	if err := json.Unmarshal([]byte(raw), &v); err != nil {
 		return nil, fmt.Errorf("%w: malformed read_context arguments json", voiceproto.ErrInvalidProviderResponse)
 	}
-	args, err := recall.ParseArgs(v)
+	args, err := recall.ParseArgsForKinds(v, recall.EffectiveKinds(a.cfg.RecallEnabled, a.cfg.ReadKinds))
+	if errors.Is(err, recall.ErrKindDisabled) {
+		return nil, &voiceproto.ReadDisabledError{Kind: recall.InboxKindOf(v)}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", voiceproto.ErrInvalidProviderResponse, err)
 	}

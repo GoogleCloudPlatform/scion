@@ -639,6 +639,10 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 
 	if len(callOrder) == 1 {
 		fc := callsByKey[callOrder[0]]
+		if fc.name == recall.ToolName && !a.cfg.RecallEnabled {
+			a.resetConnLocked()
+			return voiceproto.ProviderPlan{}, &voiceproto.ReadDisabledError{}
+		}
 		if fc.name == recall.ToolName && a.cfg.RecallEnabled {
 			rc, err := a.readCallFromPlan(fc.callID, fc.finalArgs, fc.hasFinal, fc.argsBuf.String(), req.RequestID)
 			if err != nil {

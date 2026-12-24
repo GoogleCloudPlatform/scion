@@ -30,13 +30,14 @@ var _ voiceproto.RecallProvider = (*Adapter)(nil)
 // appendRecallDeclaration adds the read-only read_context function when the
 // connection negotiated recall. Without it the tool is never declared.
 func appendRecallDeclaration(cfg Config, decls []wireFunctionDeclaration) []wireFunctionDeclaration {
-	if !cfg.RecallEnabled {
+	kinds := recall.EffectiveKinds(cfg.RecallEnabled, cfg.ReadKinds)
+	if len(kinds) == 0 {
 		return decls
 	}
 	return append(decls, wireFunctionDeclaration{
 		Name:        recall.ToolName,
-		Description: recall.ToolDescription,
-		Parameters:  geminiSchema(recall.ToolSchema()),
+		Description: recall.ToolDescriptionForKinds(kinds),
+		Parameters:  geminiSchema(recall.ToolSchemaForKinds(kinds)),
 	})
 }
 
@@ -88,13 +89,16 @@ func (a *Adapter) extractReadCall(calls []wireFunctionCall, requestID string) (r
 	}
 	switch {
 	case !a.cfg.RecallEnabled:
-		return nil, true, fmt.Errorf("%w: read_context was not declared", voiceproto.ErrInvalidProviderResponse)
+		return nil, true, &voiceproto.ReadDisabledError{}
 	case len(calls) != 1:
 		return nil, true, fmt.Errorf("%w: read_context combined with another call", voiceproto.ErrInvalidProviderResponse)
 	case strings.TrimSpace(read.ID) == "":
 		return nil, true, errors.New("gemini live: read toolCall missing function call id")
 	}
-	args, perr := recall.ParseArgs(read.Args)
+	args, perr := recall.ParseArgsForKinds(read.Args, recall.EffectiveKinds(a.cfg.RecallEnabled, a.cfg.ReadKinds))
+	if errors.Is(perr, recall.ErrKindDisabled) {
+		return nil, true, &voiceproto.ReadDisabledError{Kind: recall.InboxKindOf(read.Args)}
+	}
 	if perr != nil {
 		return nil, true, fmt.Errorf("%w: %v", voiceproto.ErrInvalidProviderResponse, perr)
 	}

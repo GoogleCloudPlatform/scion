@@ -723,6 +723,7 @@ type SimProvider struct {
 	receiptsObserved []ToolResultMessage
 	maxHistory       int
 	readRoutes       map[string]ReadScript
+	readKinds        []recall.Kind
 	readPlanned      map[string]ReadScript
 	readsObserved    []recall.Facts
 	directRoutes     map[string]DirectOutcome
@@ -835,6 +836,9 @@ func (p *SimProvider) PlanUtterance(_ context.Context, req UtteranceRequest) (Pr
 	}
 
 	if call, ok := p.planReadLocked(lower, req); ok {
+		if err := p.checkReadKindsLocked(call); err != nil {
+			return ProviderPlan{}, err
+		}
 		return ProviderPlan{ReadCall: call}, nil
 	}
 
