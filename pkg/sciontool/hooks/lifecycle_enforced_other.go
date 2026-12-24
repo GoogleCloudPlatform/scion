@@ -22,6 +22,12 @@ func (m *LifecycleManager) buildDroppedProvisionCmd(cmd *exec.Cmd, path string) 
 	return nil, errors.ErrUnsupported
 }
 
+// applyNonEnforcedProvisionDrop is a no-op on non-Unix platforms where
+// SysProcAttr.Credential is unavailable; cmdRunsAsRoot conservatively
+// returns true.
+func (m *LifecycleManager) applyNonEnforcedProvisionDrop(cmd *exec.Cmd, path, eventName string, euid int) {
+}
+
 // cmdRunsAsRoot conservatively returns true on non-Unix platforms where
 // SysProcAttr.Credential is unavailable.
 func cmdRunsAsRoot(*exec.Cmd) bool {

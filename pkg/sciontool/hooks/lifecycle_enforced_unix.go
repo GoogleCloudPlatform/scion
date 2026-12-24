@@ -8,6 +8,7 @@ package hooks
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,14 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/suppgroups"
 )
+
+// validDropIDs reports whether uid and gid are valid non-root IDs that fit
+// safely in uint32 without hitting the (uint32)-1 / math.MaxUint32 sentinel.
+func validDropIDs(uid, gid int) bool {
+	return suppgroups.ShouldDropPrivileges(uid, gid) &&
+		uint64(uid) < math.MaxUint32 &&
+		uint64(gid) < math.MaxUint32
+}
 
 // buildEnforcedCmd builds the *exec.Cmd executeScriptEnforced runs, without
 // running it — split out purely so a test can assert on the constructed
@@ -98,7 +107,7 @@ func (m *LifecycleManager) buildEnforcedCmd(scriptFile *os.File, path, eventName
 		return cmd, nil
 	}
 
-	if m.WorkloadUID <= 0 || m.WorkloadGID <= 0 {
+	if !validDropIDs(m.WorkloadUID, m.WorkloadGID) {
 		return nil, fmt.Errorf("hooks: enforced mode requires a valid workload uid/gid (uid=%d gid=%d); refusing to run %s", m.WorkloadUID, m.WorkloadGID, path)
 	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{
@@ -140,7 +149,7 @@ func (m *LifecycleManager) buildEnforcedCmd(scriptFile *os.File, path, eventName
 // is let a missing/zero workload identity silently degrade into running the
 // provisioner as root.
 func (m *LifecycleManager) buildDroppedProvisionCmd(cmd *exec.Cmd, path string) (*exec.Cmd, error) {
-	if m.WorkloadUID <= 0 || m.WorkloadGID <= 0 {
+	if !validDropIDs(m.WorkloadUID, m.WorkloadGID) {
 		return nil, fmt.Errorf(
 			"hooks: refusing to run %s as root and no valid workload uid/gid is available to drop to (uid=%d gid=%d)",
 			path, m.WorkloadUID, m.WorkloadGID)
@@ -153,6 +162,25 @@ func (m *LifecycleManager) buildDroppedProvisionCmd(cmd *exec.Cmd, path string) 
 	cmd.Env = setEnvVar(m.droppedHookEnv(), "PYTHONNOUSERSITE", "1")
 	cmd.Env = setEnvVar(cmd.Env, "SCION_HOOK_PATH", path)
 	return cmd, nil
+}
+
+// applyNonEnforcedProvisionDrop drops privileges on cmd for the bundled
+// harness-provision pre-start wrapper when running as root in non-enforced
+// mode with valid non-root workload IDs. It reuses buildDroppedProvisionCmd's
+// credential and environment contract so 20-harness-provision behaves
+// consistently with enforced mode, and leaves cmd.SysProcAttr nil (so
+// cmdRunsAsRoot stays conservatively true) when euid != 0 or workload IDs
+// are unset, zero, negative, or out of uint32 range.
+func (m *LifecycleManager) applyNonEnforcedProvisionDrop(cmd *exec.Cmd, path, eventName string, euid int) {
+	if eventName != EventPreStart || filepath.Base(path) != HarnessProvisionHookFilename {
+		return
+	}
+	if euid != 0 || !validDropIDs(m.WorkloadUID, m.WorkloadGID) {
+		return
+	}
+	// validDropIDs already verified WorkloadUID/WorkloadGID, so
+	// buildDroppedProvisionCmd cannot return an error here.
+	_, _ = m.buildDroppedProvisionCmd(cmd, path)
 }
 
 // cmdRunsAsRoot reports whether cmd executes without dropping privileges to a

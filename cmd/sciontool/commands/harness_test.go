@@ -1302,3 +1302,27 @@ func TestScrubSecrets_MixedLineEndingsStagedFileMasksEachLine(t *testing.T) {
 		t.Errorf("whole value: %q", got)
 	}
 }
+
+func TestMinimalEnv_PythonHardening(t *testing.T) {
+	home := t.TempDir()
+	m := &containerProvisionManifest{
+		AgentName:        "test-agent",
+		AgentHome:        home,
+		AgentWorkspace:   "/workspace",
+		HarnessBundleDir: filepath.Join(home, ".scion", "harness"),
+	}
+	m.HarnessConfig.Harness = "claude"
+	env := minimalEnv(home, m)
+	for _, want := range []string{"PYTHONNOUSERSITE=1", "PYTHONDONTWRITEBYTECODE=1"} {
+		found := false
+		for _, entry := range env {
+			if entry == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("minimalEnv missing %q", want)
+		}
+	}
+}
