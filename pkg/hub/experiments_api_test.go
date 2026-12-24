@@ -1052,8 +1052,7 @@ func TestVoiceAutoTurnConsolidation_ParentGatesAndMalformed(t *testing.T) {
 	t.Run("parent off with stale child overrides keeps all Voice gates closed", func(t *testing.T) {
 		s := newBareTestStore(t)
 		overrides := map[string]bool{
-			experiments.VoiceMode:   false,
-			experiments.VoiceMemory: true,
+			experiments.VoiceMode: false,
 		}
 		for _, name := range reg.Retired() {
 			overrides[name] = true
@@ -1100,6 +1099,21 @@ func TestVoiceAutoTurnConsolidation_ParentGatesAndMalformed(t *testing.T) {
 		}
 		if !vd.AutoTurnsEnabled() {
 			t.Error("expected AutoTurnsEnabled() true when hub.voice_mode is on")
+		}
+		if !(voiceMemoryDeps{s: srv}).MemoryExperimentEnabled() {
+			t.Error("expected MemoryExperimentEnabled() true when hub.voice_mode is on despite stale retired false override")
+		}
+	})
+
+	t.Run("parent on with no child overrides enables voice memory", func(t *testing.T) {
+		s := newBareTestStore(t)
+		seed := json.RawMessage(`{"overrides":{"hub.voice_mode":true}}`)
+		if _, err := s.UpsertHubSetting(context.Background(), "experiments", seed, "seed", 0, "managed"); err != nil {
+			t.Fatalf("UpsertHubSetting: %v", err)
+		}
+		srv := newTestServerFromStore(t, s, reg)
+		if !(voiceMemoryDeps{s: srv}).MemoryExperimentEnabled() {
+			t.Error("expected MemoryExperimentEnabled() true when hub.voice_mode is on with no hub.voice_memory override")
 		}
 	})
 

@@ -204,12 +204,12 @@ var routeAuthzManifest = map[string]string{
 	"PUT /api/v1/voice/proactive/devices/{installationId}": "authenticated", // PUT: interactive human session only; revisioned per-browser-profile proactive device permission; gated by hub.voice_mode
 	"GET /api/v1/voice/updates":                            "authenticated", // GET: interactive human session only; cursor-paginated live-reverified proactive updates; gated by hub.voice_mode
 	"POST /api/v1/voice/updates/{id}/action":               "authenticated", // POST: interactive human session only; revisioned proactive update triage action; gated by hub.voice_mode
-	"GET /api/v1/voice/memory":                             "authenticated", // GET: interactive human session only; caller's own voice memory; gated by hub.voice_memory + hub.voice_mode
-	"POST /api/v1/voice/memory":                            "authenticated", // POST: interactive human session only; create/replace caller's own voice memory; gated by hub.voice_memory + hub.voice_mode
-	"PATCH /api/v1/voice/memory/{id}":                      "authenticated", // PATCH: interactive human session only; update caller's own voice memory; gated by hub.voice_memory + hub.voice_mode
-	"DELETE /api/v1/voice/memory/{id}":                     "authenticated", // DELETE: interactive human session only; forget caller's own voice memory; gated by hub.voice_memory + hub.voice_mode
-	"POST /api/v1/voice/memory/clear":                      "authenticated", // POST: interactive human session only; clear caller's own voice memory; gated by hub.voice_memory + hub.voice_mode
-	"PUT /api/v1/voice/memory/pause":                       "authenticated", // PUT: interactive human session only; pause/resume caller's own voice memory; gated by hub.voice_memory + hub.voice_mode
+	"GET /api/v1/voice/memory":                             "authenticated", // GET: interactive human session only; caller's own voice memory; gated by hub.voice_mode
+	"POST /api/v1/voice/memory":                            "authenticated", // POST: interactive human session only; create/replace caller's own voice memory; gated by hub.voice_mode
+	"PATCH /api/v1/voice/memory/{id}":                      "authenticated", // PATCH: interactive human session only; update caller's own voice memory; gated by hub.voice_mode
+	"DELETE /api/v1/voice/memory/{id}":                     "authenticated", // DELETE: interactive human session only; forget caller's own voice memory; gated by hub.voice_mode
+	"POST /api/v1/voice/memory/clear":                      "authenticated", // POST: interactive human session only; clear caller's own voice memory; gated by hub.voice_mode
+	"PUT /api/v1/voice/memory/pause":                       "authenticated", // PUT: interactive human session only; pause/resume caller's own voice memory; gated by hub.voice_mode
 
 	// ── Hub-scoped injected skills ─────────────────────────────────────
 	"/api/v1/hub/settings/injected-skills": "authenticated", // GET: authenticated (any user), PUT: admin (role check in handler)

@@ -621,12 +621,12 @@
 - [voice.catalog.read](#voicecatalogread) — Read sanitized preset voice options and effective voice resolution for the authenticated interactive human user; returns 404 while hub.voice_mode is off
 - [voice.proactive.read](#voiceproactiveread) — Read the authenticated interactive human user's proactive update preferences, per-browser-profile device permissions, or authorized proactive updates feed; returns 404 while hub.voice_mode is off
 - [voice.proactive.write](#voiceproactivewrite) — Update the authenticated interactive human user's proactive update preferences, per-browser-profile device permissions, or apply an item triage action with optimistic-concurrency revisioning; returns 404 while hub.voice_mode is off
-- [voice.memory.list](#voicememorylist) — List the authenticated human caller's non-expired personal Voice Mode memories and pause/version state with live project/agent authorization projection; returns 404 while hub.voice_memory or hub.voice_mode is off
-- [voice.memory.create](#voicememorycreate) — Create (or atomically replace at the 20-entry limit) a personal Voice Mode memory entry for the authenticated human caller, enforcing secret/approval validation, live project/agent read authorization, and proposal-bound source derivation; returns 404 while hub.voice_memory or hub.voice_mode is off
-- [voice.memory.update](#voicememoryupdate) — Update one of the authenticated human caller's personal Voice Mode memory entries with optimistic concurrency (expected_revision) and live project/agent read authorization; returns 404 while hub.voice_memory or hub.voice_mode is off
-- [voice.memory.delete](#voicememorydelete) — Forget one of the authenticated human caller's personal Voice Mode memory entries; returns 404 while hub.voice_memory or hub.voice_mode is off
-- [voice.memory.clear](#voicememoryclear) — Clear all personal Voice Mode memory entries owned by the authenticated human caller; returns 404 while hub.voice_memory or hub.voice_mode is off
-- [voice.memory.pause](#voicememorypause) — Pause or resume personal Voice Mode memory for the authenticated human caller; returns 404 while hub.voice_memory or hub.voice_mode is off
+- [voice.memory.list](#voicememorylist) — List the authenticated human caller's non-expired personal Voice Mode memories and pause/version state with live project/agent authorization projection; returns 404 while hub.voice_mode is off
+- [voice.memory.create](#voicememorycreate) — Create (or atomically replace at the 20-entry limit) a personal Voice Mode memory entry for the authenticated human caller, enforcing secret/approval validation, live project/agent read authorization, and proposal-bound source derivation; returns 404 while hub.voice_mode is off
+- [voice.memory.update](#voicememoryupdate) — Update one of the authenticated human caller's personal Voice Mode memory entries with optimistic concurrency (expected_revision) and live project/agent read authorization; returns 404 while hub.voice_mode is off
+- [voice.memory.delete](#voicememorydelete) — Forget one of the authenticated human caller's personal Voice Mode memory entries; returns 404 while hub.voice_mode is off
+- [voice.memory.clear](#voicememoryclear) — Clear all personal Voice Mode memory entries owned by the authenticated human caller; returns 404 while hub.voice_mode is off
+- [voice.memory.pause](#voicememorypause) — Pause or resume personal Voice Mode memory for the authenticated human caller; returns 404 while hub.voice_mode is off
 - [voice.continuity.read](#voicecontinuityread) — Read owner-scoped Voice Mode continuity status (reconciled unresolved send intents, playback lease state, and replay-offered reply IDs) for the authenticated interactive human user; returns 404 while hub.voice_mode is off
 
 ---
@@ -23718,7 +23718,7 @@
 
 **Domain:** voice
 
-**Description:** List the authenticated human caller's non-expired personal Voice Mode memories and pause/version state with live project/agent authorization projection; returns 404 while hub.voice_memory or hub.voice_mode is off
+**Description:** List the authenticated human caller's non-expired personal Voice Mode memories and pause/version state with live project/agent authorization projection; returns 404 while hub.voice_mode is off
 
 ### Entry Points
 
@@ -23752,7 +23752,7 @@
 
 **Domain:** voice
 
-**Description:** Create (or atomically replace at the 20-entry limit) a personal Voice Mode memory entry for the authenticated human caller, enforcing secret/approval validation, live project/agent read authorization, and proposal-bound source derivation; returns 404 while hub.voice_memory or hub.voice_mode is off
+**Description:** Create (or atomically replace at the 20-entry limit) a personal Voice Mode memory entry for the authenticated human caller, enforcing secret/approval validation, live project/agent read authorization, and proposal-bound source derivation; returns 404 while hub.voice_mode is off
 
 ### Entry Points
 
@@ -23793,7 +23793,7 @@
 
 **Domain:** voice
 
-**Description:** Update one of the authenticated human caller's personal Voice Mode memory entries with optimistic concurrency (expected_revision) and live project/agent read authorization; returns 404 while hub.voice_memory or hub.voice_mode is off
+**Description:** Update one of the authenticated human caller's personal Voice Mode memory entries with optimistic concurrency (expected_revision) and live project/agent read authorization; returns 404 while hub.voice_mode is off
 
 ### Entry Points
 
@@ -23835,7 +23835,7 @@
 
 **Domain:** voice
 
-**Description:** Forget one of the authenticated human caller's personal Voice Mode memory entries; returns 404 while hub.voice_memory or hub.voice_mode is off
+**Description:** Forget one of the authenticated human caller's personal Voice Mode memory entries; returns 404 while hub.voice_mode is off
 
 ### Entry Points
 
@@ -23877,7 +23877,7 @@
 
 **Domain:** voice
 
-**Description:** Clear all personal Voice Mode memory entries owned by the authenticated human caller; returns 404 while hub.voice_memory or hub.voice_mode is off
+**Description:** Clear all personal Voice Mode memory entries owned by the authenticated human caller; returns 404 while hub.voice_mode is off
 
 ### Entry Points
 
@@ -23919,7 +23919,7 @@
 
 **Domain:** voice
 
-**Description:** Pause or resume personal Voice Mode memory for the authenticated human caller; returns 404 while hub.voice_memory or hub.voice_mode is off
+**Description:** Pause or resume personal Voice Mode memory for the authenticated human caller; returns 404 while hub.voice_mode is off
 
 ### Entry Points
 

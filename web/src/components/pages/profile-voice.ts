@@ -42,7 +42,6 @@ import {
 import {
   FEATURE_FLAGS_CHANGED_EVENT,
   voiceDebugTranscriptEnabled,
-  voiceMemoryEnabled,
   voiceModeEnabled,
 } from '../../utils/feature-flags.js';
 import type { VoiceMemoryCountDetail } from '../profile/profile-voice-memory.js';
@@ -131,7 +130,7 @@ export class ScionPageProfileVoice extends LitElement {
   @state() private hubVoiceEnabled = voiceModeEnabled();
   @state() private debugTranscriptEnabled = voiceModeEnabled() && voiceDebugTranscriptEnabled();
   @state() private debugTranscriptPrivacyLoaded = false;
-  @state() private memoryTabEnabled = voiceModeEnabled() && voiceMemoryEnabled();
+  @state() private memoryTabEnabled = voiceModeEnabled();
   @state() private activeTab: 'settings' | 'memory' = 'settings';
   @state() private deepLinkEntryId = '';
   @state() private memoryTabReady = false;
@@ -162,7 +161,7 @@ export class ScionPageProfileVoice extends LitElement {
     if (this.debugTranscriptEnabled) {
       this.ensureDebugTranscriptPrivacyLoaded();
     }
-    const nextMemoryEnabled = nextEnabled && voiceMemoryEnabled();
+    const nextMemoryEnabled = nextEnabled;
     this.memoryTabEnabled = nextMemoryEnabled;
     if (!nextMemoryEnabled && this.activeTab === 'memory') {
       this.activeTab = 'settings';

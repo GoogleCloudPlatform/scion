@@ -191,6 +191,25 @@ describe('feature-flags: voice_reply_renderer flag retired into hub.voice_mode',
   });
 });
 
+describe('feature-flags: voice_memory flag retired into hub.voice_mode', () => {
+  it('does not export VOICE_MEMORY_FLAG or voiceMemoryEnabled', () => {
+    type HasFlag = 'VOICE_MEMORY_FLAG' extends keyof typeof featureFlags ? true : false;
+    type HasHelper = 'voiceMemoryEnabled' extends keyof typeof featureFlags ? true : false;
+    const hasFlag: HasFlag = false;
+    const hasHelper: HasHelper = false;
+    expect(hasFlag).toBe(false);
+    expect(hasHelper).toBe(false);
+    expect(featureFlagExports.VOICE_MEMORY_FLAG).toBeUndefined();
+    expect(featureFlagExports.voiceMemoryEnabled).toBeUndefined();
+  });
+
+  // The one allowed reference to the retired name outside compiledRetired
+  // (see the experiment-removal checklist).
+  it('the retired name resolves OFF by default (not in DEFAULT_ON_FLAGS)', () => {
+    expect(isFeatureEnabled('hub.voice_memory')).toBe(false);
+  });
+});
+
 describe('feature-flags: sse_hidden_tab_close flag removed', () => {
   it('does not export SSE_HIDDEN_TAB_CLOSE_FLAG', () => {
     type HasFlag = 'SSE_HIDDEN_TAB_CLOSE_FLAG' extends keyof typeof featureFlagExports

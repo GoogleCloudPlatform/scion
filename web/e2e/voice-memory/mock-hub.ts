@@ -527,7 +527,6 @@ export async function attachMockMemoryHub(page: Page, hub: MockMemoryHub): Promi
     window.localStorage.setItem('scion-theme', 'light');
     window.__SCION_FEATURES__ = {
       'hub.voice_mode': true,
-      'hub.voice_memory': true,
     };
 
     // Spy on navigator.mediaDevices.getUserMedia so BM7 can assert 0 mic calls.
@@ -593,7 +592,7 @@ export async function attachMockMemoryHub(page: Page, hub: MockMemoryHub): Promi
   await page.route('**/api/v1/settings/public', (route) => route.fulfill({ json: {} }));
   await page.route('**/api/v1/experiments', (route) =>
     route.fulfill({
-      json: { experiments: { 'hub.voice_mode': true, 'hub.voice_memory': true } },
+      json: { experiments: { 'hub.voice_mode': true } },
     })
   );
   await page.route('**/api/v1/system/status', (route) =>

@@ -10147,7 +10147,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/v1/voice/updates/{id}/action", s.guarded("POST /api/v1/voice/updates/{id}/action", s.requireExperiment(experiments.VoiceMode, s.handleVoiceUpdateAction)))
 
 	// Voice Mode sparse long-term user memory endpoints (ptone/scion#12551).
-	// Gated behind hub.voice_memory (and hub.voice_mode) inside MemoryHandler;
+	// Gated behind hub.voice_mode inside MemoryHandler;
 	// returns 404 experiment_disabled when disabled.
 	voiceMemH := newVoiceMemoryHandler(s)
 	s.mux.HandleFunc("GET /api/v1/voice/memory", s.guarded("GET /api/v1/voice/memory", voiceMemH.HandleList))

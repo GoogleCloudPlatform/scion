@@ -46,7 +46,7 @@ import {
   type VoiceMicState,
   type VoiceTurnPhase,
 } from './voice-events.js';
-import { voiceMemoryEnabled, voiceModeEnabled } from '../utils/feature-flags.js';
+import { voiceModeEnabled } from '../utils/feature-flags.js';
 import { VoiceEndpointer, type EndpointerEvent } from './voice-endpointer.js';
 import {
   UtteranceGate,
@@ -450,7 +450,7 @@ export interface VoiceControllerState {
   readonly composerNotice: string | null;
   /** Separate counts for drafts, user-composed sends, cancellations, and dispatches. */
   readonly actionCounters: VoiceActionCounters;
-  /** Personal memory session status (null when hub.voice_memory is inactive). */
+  /** Personal memory session status (null when hub.voice_mode is inactive). */
   readonly memoryStatus: VoiceMemoryStatusView | null;
   /** Voice-initiated save preview cards (`memory.proposal`). */
   readonly memoryProposals: readonly VoiceMemoryProposalView[];
@@ -502,7 +502,7 @@ export interface VoiceControllerOptions {
   readonly autoTurnsEnabled?: () => boolean;
   /** Client safety timeout (ms) for an unsettled card play attempt; defaults to 35s. */
   readonly cardPlayTimeoutMs?: number;
-  /** Whether personal voice memory capability may be requested; defaults to hub.voice_memory. */
+  /** Whether personal voice memory capability may be requested; defaults to hub.voice_mode. */
   readonly memoryEnabled?: () => boolean;
   /** Optional injected continuity storage (primarily for unit tests). */
   readonly continuityStorage?: VoiceContinuityStorage;
@@ -757,8 +757,7 @@ export class VoiceController {
     this.audioEngine = options.audioEngine ?? new BrowserVoiceAudioEngine();
     this.autoTurnsEnabled = options.autoTurnsEnabled ?? voiceModeEnabled;
     this.cardPlayTimeoutMs = options.cardPlayTimeoutMs ?? CARD_PLAY_TIMEOUT_MS;
-    this.memoryEnabled =
-      options.memoryEnabled ?? (() => voiceModeEnabled() && voiceMemoryEnabled());
+    this.memoryEnabled = options.memoryEnabled ?? voiceModeEnabled;
     this.continuityStorage =
       options.continuityStorage ?? new VoiceContinuityStorage(options.continuityStorageOptions);
     this.wsClient = new VoiceWSClient(

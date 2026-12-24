@@ -2648,7 +2648,7 @@ func (d voiceMemoryDeps) MemoryExperimentEnabled() bool {
 	if d.s == nil {
 		return false
 	}
-	return d.s.experimentEnabled(experiments.VoiceMode) && d.s.experimentEnabled(experiments.VoiceMemory)
+	return d.s.experimentEnabled(experiments.VoiceMode)
 }
 
 func (d voiceMemoryDeps) AdmitUserRequest(r *http.Request) hubvoice.AdmitResult {

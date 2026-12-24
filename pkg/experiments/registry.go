@@ -682,21 +682,17 @@ const AgentVersionSkewVisibility = "hub.agent_version_skew_visibility"
 // recall (scion.voice.v1.recall subprotocol, read-only read_context tool, and
 // delegate source reads), optional single-reply spoken summary rendering
 // (reply_renderer_v1 when explicitly configured with provider, model, and
-// dedicated summary API key), and Voice Mode web UI surfaces
-// (ptone/scion#12179, ptone/scion#12181, ptone/scion#12199, ptone/scion#12447,
-// ptone/scion#12464, ptone/scion#12544, ptone/scion#12668). Default off: while
-// off, GET /api/v1/voice/ws returns 404 before upgrade, active sessions close
-// with 4404 if toggled off mid-stream, reply rendering never activates, and
-// delegate, recall, and delegate DM routing endpoints fail closed.
+// dedicated summary API key), sparse user-confirmed personal memory
+// (/api/v1/voice/memory*, bounded startup hydration, cross-Hub invalidation,
+// voice-confirmed proposals, and Profile -> Voice -> Memory), and Voice Mode
+// web UI surfaces (ptone/scion#12179, ptone/scion#12181, ptone/scion#12199,
+// ptone/scion#12447, ptone/scion#12464, ptone/scion#12544, ptone/scion#12551,
+// ptone/scion#12668). Default off: while off, GET /api/v1/voice/ws returns 404
+// before upgrade, active sessions close with 4404 if toggled off mid-stream,
+// reply rendering never activates, memory endpoints return 404 without erasing
+// stored records, and delegate, recall, and delegate DM routing endpoints fail
+// closed.
 const VoiceMode = "hub.voice_mode"
-
-// VoiceMemory gates Voice Mode sparse long-term user memory
-// (ptone/scion#12551): /api/v1/voice/memory* REST endpoints, bounded
-// session-start memory hydration, voice-confirmed memory proposals, and the
-// Profile -> Voice -> Memory tab. Requires hub.voice_mode to be enabled as
-// well. Default off: while off, memory endpoints return 404 and no memory
-// hydration or UI is active.
-const VoiceMemory = "hub.voice_memory"
 
 // VoiceDebugTranscript gates the opt-in, per-user, time-limited Voice Mode
 // debug transcript log (ptone/scion#12597). Requires hub.voice_mode to be
@@ -2164,24 +2160,13 @@ var compiled = []Experiment{
 	{
 		Name:        VoiceMode,
 		Title:       "Voice Mode",
-		Description: "Enables the shared Hub WebSocket voice endpoint (/api/v1/voice/ws), user-owned personal live-agent delegate principal and delegate DM reply routing, hands-free automatic turn detection (auto_turns session capability), verified reply recall (scion.voice.v1.recall, read-only read_context tool, and delegate source reads), optional single-reply spoken summary rendering (reply_renderer_v1 when explicitly configured with provider, model, and dedicated summary API key), and Voice Mode UI surfaces (ptone/scion#12179, ptone/scion#12181, ptone/scion#12447, ptone/scion#12464, ptone/scion#12544, ptone/scion#12668). While off, voice, recall, reply rendering, and delegate endpoints fail closed without affecting ordinary Chat or agent DMs.",
+		Description: "Enables the shared Hub WebSocket voice endpoint (/api/v1/voice/ws), user-owned personal live-agent delegate principal and delegate DM reply routing, hands-free automatic turn detection (auto_turns session capability), verified reply recall (scion.voice.v1.recall, read-only read_context tool, and delegate source reads), optional single-reply spoken summary rendering (reply_renderer_v1 when explicitly configured with provider, model, and dedicated summary API key), sparse user-confirmed personal memory (/api/v1/voice/memory*, bounded startup hydration, cross-Hub invalidation, and Profile -> Voice -> Memory), and Voice Mode UI surfaces (ptone/scion#12179, ptone/scion#12181, ptone/scion#12447, ptone/scion#12464, ptone/scion#12544, ptone/scion#12551, ptone/scion#12668). While off, voice, recall, reply rendering, personal memory, and delegate endpoints fail closed without erasing stored records or affecting ordinary Chat or agent DMs.",
 		Default:     false,
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#12179",
 		Owner:       "voice-mode",
 		ReviewBy:    "2027-06-19",
-	},
-	{
-		Name:        VoiceMemory,
-		Title:       "Voice Mode personal memory",
-		Description: "Enables sparse user-confirmed personal memory for Voice Mode (/api/v1/voice/memory*, bounded startup hydration, cross-Hub invalidation, and Profile -> Voice -> Memory; ptone/scion#12551). Requires `hub.voice_mode`. While off, memory endpoints return 404 and no memory hydration or UI is active.",
-		Default:     false,
-		Layers:      []Layer{LayerServer, LayerWeb},
-		Stage:       StageAlpha,
-		Issue:       "ptone/scion#12551",
-		Owner:       "voice-mode",
-		ReviewBy:    "2027-06-22",
 	},
 	{
 		Name:        VoiceDebugTranscript,
@@ -2244,6 +2229,7 @@ var compiledRetired = []string{
 	"hub.voice_auto_turn_detection",
 	"hub.voice_recall",
 	"hub.voice_reply_renderer",
+	"hub.voice_memory",
 }
 
 // Registry is an immutable, validated set of experiments. It is the only way
