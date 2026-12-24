@@ -219,7 +219,6 @@ export function buildFixture() {
           'hub.triggers': false,
           'hub.user_delete_force_cascade': true,
           'hub.view_as_member': false,
-          'hub.voice_memory': false,
           'hub.voice_mode': false,
           'hub.welcome_project': false,
           'hub.workspace_migration': false,

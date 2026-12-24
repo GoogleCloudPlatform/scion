@@ -46,7 +46,7 @@ func (v staticProposalVerifier) ReleaseSave(_ context.Context, _, _ string) {}
 
 // TestVoiceMemory_EndToEndAndSecurityInvariants exercises the 6
 // /api/v1/voice/memory* REST routes through the full Hub HTTP stack, verifying:
-//   - 404 experiment_disabled when hub.voice_memory or hub.voice_mode is off,
+//   - 404 experiment_disabled when hub.voice_mode is off (including with stale retired hub.voice_memory: true),
 //   - human interactive session-only admission (UAT / agent / unauthenticated refusal),
 //   - full CRUD + optimistic concurrency + pause + clear lifecycle,
 //   - live project authorization and redaction on revocation,
@@ -83,7 +83,7 @@ func TestVoiceMemory_EndToEndAndSecurityInvariants(t *testing.T) {
 		return doRequestAsUser(t, srv, u, method, path, body)
 	}
 
-	// 1. While hub.voice_memory is off (default), all 6 routes return 404 experiment_disabled.
+	// 1. While hub.voice_mode is off (default), all 6 routes return 404 experiment_disabled.
 	routes := []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/voice/memory"},
 		{http.MethodPost, "/api/v1/voice/memory"},
@@ -98,13 +98,7 @@ func TestVoiceMemory_EndToEndAndSecurityInvariants(t *testing.T) {
 		assert.Contains(t, rec.Body.String(), "experiment_disabled")
 	}
 
-	// Turning on hub.voice_memory alone (without hub.voice_mode) still fails closed with 404.
-	setServerExperimentDefault(t, srv, experiments.VoiceMemory, true)
-	rec := doAsSession(alice, http.MethodGet, "/api/v1/voice/memory", nil)
-	assert.Equal(t, http.StatusNotFound, rec.Code)
-	assert.Contains(t, rec.Body.String(), "experiment_disabled")
-
-	// Enable hub.voice_mode as well.
+	// Enable hub.voice_mode alone (no hub.voice_memory override needed).
 	setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
 
 	// 2. Unauthenticated -> 401; non-human (agent/broker/visitor/federated) -> 403.
@@ -128,7 +122,7 @@ func TestVoiceMemory_EndToEndAndSecurityInvariants(t *testing.T) {
 	defer unsub()
 
 	// 3. Unverifiable proposal_id returns 409 proposal_invalidated with zero writes.
-	rec = doAsSession(alice, http.MethodPost, "/api/v1/voice/memory", map[string]any{
+	rec := doAsSession(alice, http.MethodPost, "/api/v1/voice/memory", map[string]any{
 		"kind": "alias", "key": "release team", "value": "Atlas", "display_text": "By release team I mean Atlas",
 		"scope": "global", "proposal_id": "missing-proposal",
 	})
@@ -181,7 +175,18 @@ func TestVoiceMemory_EndToEndAndSecurityInvariants(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, rec.Code)
 	assert.Contains(t, rec.Body.String(), "version_conflict")
 
-	// 7. PUT /pause toggles paused state; POST /clear clears entries.
+	// 7. Turning hub.voice_mode off hides memory routes (404) without erasing stored records.
+	setServerExperimentDefault(t, srv, experiments.VoiceMode, false)
+	rec = doAsSession(alice, http.MethodGet, "/api/v1/voice/memory", nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Contains(t, rec.Body.String(), "experiment_disabled")
+
+	setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
+	rec = doAsSession(alice, http.MethodGet, "/api/v1/voice/memory", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), created.Entry.ID)
+
+	// 8. PUT /pause toggles paused state; POST /clear clears entries.
 	rec = doAsSession(alice, http.MethodPut, "/api/v1/voice/memory/pause", map[string]any{"paused": true})
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 

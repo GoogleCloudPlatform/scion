@@ -447,7 +447,7 @@ type ResolvedAlias struct {
 
 // ResolveMemoryAlias looks up a live-authorized personal memory alias
 // (kind="alias", normalized_key == normalize(targetHint)) for snap.UserID when
-// hub.voice_memory is enabled and memory is not paused.
+// hub.voice_mode is enabled and memory is not paused.
 //
 // Precedence: deliberately focused project first, then global scope. Unfocused
 // project-scoped aliases are never selected. Project scope and (ref_kind, ref_id)

@@ -562,7 +562,6 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.UATSecretReadSelector:      testAdminPolicyDeny,
 	experiments.AgentVersionSkewVisibility: testAdminPolicyDeny,
 	experiments.VoiceMode:                  testAdminPolicyDeny,
-	experiments.VoiceMemory:                testAdminPolicyDeny,
 	experiments.VoiceDebugTranscript:       testAdminPolicyDeny,
 }
 

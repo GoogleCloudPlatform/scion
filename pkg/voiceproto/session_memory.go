@@ -103,7 +103,7 @@ type MemorySessionHooks struct {
 	ListMemory       func(ctx context.Context) (MemoryListResult, error)
 }
 
-// SetMemoryAllowed records whether hub.voice_memory is enabled for this session.
+// SetMemoryAllowed records whether hub.voice_mode is enabled for this session.
 func (s *Session) SetMemoryAllowed(allowed bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

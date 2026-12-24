@@ -25,7 +25,6 @@ import {
   resetServerFlagStateForTests,
   setServerFlags,
   VOICE_DEBUG_TRANSCRIPT_FLAG,
-  VOICE_MEMORY_FLAG,
   VOICE_MODE_FLAG,
 } from '../../utils/feature-flags.js';
 import './profile-voice.js';
@@ -199,7 +198,7 @@ describe('scion-page-profile-voice', () => {
     it('keeps hands-free, memory tab, and debug transcript hidden when hub.voice_mode is off despite stale child flags, preserving saved preferences', async () => {
       setServerFlags({
         [VOICE_MODE_FLAG]: false,
-        [VOICE_MEMORY_FLAG]: true,
+        'hub.voice_memory': true,
         [VOICE_DEBUG_TRANSCRIPT_FLAG]: true,
       });
       window.history.pushState({}, '', '/profile/voice?tab=memory&entry=entry-42');
@@ -245,7 +244,7 @@ describe('scion-page-profile-voice', () => {
     });
 
     it('falls back cleanly from an open Memory tab when hub.voice_mode is toggled off', async () => {
-      setServerFlags({ [VOICE_MODE_FLAG]: true, [VOICE_MEMORY_FLAG]: true });
+      setServerFlags({ [VOICE_MODE_FLAG]: true });
       fetchMock.mockImplementation((input: string) => {
         if (input === '/auth/me') {
           return Promise.resolve(
@@ -295,8 +294,8 @@ describe('scion-page-profile-voice', () => {
         expect(el.shadowRoot?.querySelector('scion-profile-voice-memory')).not.toBeNull();
       });
 
-      // Turn parent hub.voice_mode off while child flag stays true -> tab closes cleanly.
-      setServerFlags({ [VOICE_MODE_FLAG]: false, [VOICE_MEMORY_FLAG]: true });
+      // Turn parent hub.voice_mode off even with stale retired flag -> tab closes cleanly.
+      setServerFlags({ [VOICE_MODE_FLAG]: false, 'hub.voice_memory': true });
       await el.updateComplete;
       expect(el.shadowRoot?.querySelector('[role="tablist"]')).toBeNull();
       expect(el.shadowRoot?.querySelector('scion-profile-voice-memory')).toBeNull();
@@ -917,8 +916,8 @@ describe('scion-page-profile-voice', () => {
     expect(getUserMedia).not.toHaveBeenCalled();
   });
 
-  it('renders native tablist with arrow-key navigation and lazy Memory tab when hub.voice_memory is enabled', async () => {
-    setServerFlags({ [VOICE_MODE_FLAG]: true, 'hub.voice_memory': true });
+  it('renders native tablist with arrow-key navigation and lazy Memory tab when hub.voice_mode is enabled', async () => {
+    setServerFlags({ [VOICE_MODE_FLAG]: true });
 
     fetchMock.mockImplementation((input: string) => {
       if (input === '/auth/me') {
@@ -970,7 +969,7 @@ describe('scion-page-profile-voice', () => {
   });
 
   it('supports /profile/voice?tab=memory&entry=<id> deep link', async () => {
-    setServerFlags({ [VOICE_MODE_FLAG]: true, 'hub.voice_memory': true });
+    setServerFlags({ [VOICE_MODE_FLAG]: true });
     window.history.pushState({}, '', '/profile/voice?tab=memory&entry=entry-42');
 
     fetchMock.mockImplementation((input: string) => {

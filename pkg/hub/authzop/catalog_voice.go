@@ -122,7 +122,7 @@ var voiceOperations = []OperationSpec{
 	{
 		ID:          "voice.memory.list",
 		Domain:      "voice",
-		Description: "List the authenticated human caller's non-expired personal Voice Mode memories and pause/version state with live project/agent authorization projection; returns 404 while hub.voice_memory or hub.voice_mode is off",
+		Description: "List the authenticated human caller's non-expired personal Voice Mode memories and pause/version state with live project/agent authorization projection; returns 404 while hub.voice_mode is off",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/voice/memory", Method: "GET"},
 		},
@@ -147,7 +147,7 @@ var voiceOperations = []OperationSpec{
 	{
 		ID:          "voice.memory.create",
 		Domain:      "voice",
-		Description: "Create (or atomically replace at the 20-entry limit) a personal Voice Mode memory entry for the authenticated human caller, enforcing secret/approval validation, live project/agent read authorization, and proposal-bound source derivation; returns 404 while hub.voice_memory or hub.voice_mode is off",
+		Description: "Create (or atomically replace at the 20-entry limit) a personal Voice Mode memory entry for the authenticated human caller, enforcing secret/approval validation, live project/agent read authorization, and proposal-bound source derivation; returns 404 while hub.voice_mode is off",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/voice/memory", Method: "POST"},
 		},
@@ -178,7 +178,7 @@ var voiceOperations = []OperationSpec{
 	{
 		ID:          "voice.memory.update",
 		Domain:      "voice",
-		Description: "Update one of the authenticated human caller's personal Voice Mode memory entries with optimistic concurrency (expected_revision) and live project/agent read authorization; returns 404 while hub.voice_memory or hub.voice_mode is off",
+		Description: "Update one of the authenticated human caller's personal Voice Mode memory entries with optimistic concurrency (expected_revision) and live project/agent read authorization; returns 404 while hub.voice_mode is off",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/voice/memory/{id}", Method: "PATCH"},
 		},
@@ -210,7 +210,7 @@ var voiceOperations = []OperationSpec{
 	{
 		ID:          "voice.memory.delete",
 		Domain:      "voice",
-		Description: "Forget one of the authenticated human caller's personal Voice Mode memory entries; returns 404 while hub.voice_memory or hub.voice_mode is off",
+		Description: "Forget one of the authenticated human caller's personal Voice Mode memory entries; returns 404 while hub.voice_mode is off",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/voice/memory/{id}", Method: "DELETE"},
 		},
@@ -242,7 +242,7 @@ var voiceOperations = []OperationSpec{
 	{
 		ID:          "voice.memory.clear",
 		Domain:      "voice",
-		Description: "Clear all personal Voice Mode memory entries owned by the authenticated human caller; returns 404 while hub.voice_memory or hub.voice_mode is off",
+		Description: "Clear all personal Voice Mode memory entries owned by the authenticated human caller; returns 404 while hub.voice_mode is off",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/voice/memory/clear", Method: "POST"},
 		},
@@ -274,7 +274,7 @@ var voiceOperations = []OperationSpec{
 	{
 		ID:          "voice.memory.pause",
 		Domain:      "voice",
-		Description: "Pause or resume personal Voice Mode memory for the authenticated human caller; returns 404 while hub.voice_memory or hub.voice_mode is off",
+		Description: "Pause or resume personal Voice Mode memory for the authenticated human caller; returns 404 while hub.voice_mode is off",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/voice/memory/pause", Method: "PUT"},
 		},

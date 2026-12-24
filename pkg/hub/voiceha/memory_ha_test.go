@@ -465,8 +465,7 @@ func enableVoiceMemoryExperiments(t *testing.T, hubA, hubB *HubProc) {
 	status, raw = hubA.DoJSON(http.MethodPut, "/api/v1/admin/experiments", hubA.DevToken, nil, map[string]any{
 		"expected_revision": expState["revision"],
 		"overrides": map[string]any{
-			"hub.voice_mode":   true,
-			"hub.voice_memory": true,
+			"hub.voice_mode": true,
 		},
 	})
 	require.Equal(t, http.StatusOK, status, string(raw))
@@ -483,22 +482,19 @@ func enableVoiceMemoryExperiments(t *testing.T, hubA, hubB *HubProc) {
 					} `json:"experiments"`
 				}
 				if json.Unmarshal(body, &state) == nil {
-					var vm, mem bool
+					var vm bool
 					for _, e := range state.Experiments {
 						if e.Name == "hub.voice_mode" && e.Enabled {
 							vm = true
 						}
-						if e.Name == "hub.voice_memory" && e.Enabled {
-							mem = true
-						}
 					}
-					if vm && mem {
+					if vm {
 						break
 					}
 				}
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("%s did not observe hub.voice_mode + hub.voice_memory enabled within 30s", h.Name)
+				t.Fatalf("%s did not observe hub.voice_mode enabled within 30s", h.Name)
 			}
 			time.Sleep(150 * time.Millisecond)
 		}
