@@ -151,6 +151,14 @@ func newMockGeminiServer(t *testing.T) *mockGeminiServer {
 					var spokenText string
 					if len(cc.Turns) > 0 && len(cc.Turns[0].Parts) > 0 {
 						spokenText = cc.Turns[0].Parts[0].Text
+						// Delayed replies arrive as a JSON-quoted read-aloud
+						// prompt; a faithful provider speaks the decoded text.
+						if nl := strings.IndexByte(spokenText, '\n'); nl >= 0 {
+							var decoded string
+							if json.Unmarshal([]byte(spokenText[nl+1:]), &decoded) == nil {
+								spokenText = decoded
+							}
+						}
 					}
 					pcm := make([]byte, voiceproto.DefaultAudioFormat().BytesPerFrame()*2)
 					sc := map[string]any{

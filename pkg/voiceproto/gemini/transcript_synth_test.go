@@ -82,6 +82,9 @@ func newSynthServer(t *testing.T, transcript func(text string) *string) *synthSe
 				{"inlineData": map[string]any{"mimeType": "audio/pcm;rate=24000", "data": base64.StdEncoding.EncodeToString(pcm)}},
 			}},
 		}
+		if payload, ok := extractOfferJSONPayload(text); ok {
+			text = payload
+		}
 		if tr := ss.transcript(text); tr != nil {
 			sc["outputTranscription"] = map[string]any{"text": *tr}
 		}
@@ -223,9 +226,13 @@ func TestSession_GeminiMatchingTranscriptReleasesBufferedAudio(t *testing.T) {
 	if len(captions) == 0 {
 		t.Fatal("no caption emitted for released reply")
 	}
+	spoken, framed := extractOfferJSONPayload(turns[0])
+	if !framed {
+		t.Fatalf("delayed reply turn %q is not a JSON-quoted read-aloud prompt", turns[0])
+	}
 	for _, c := range captions {
-		if c != turns[0] {
-			t.Fatalf("caption = %q, want approved text %q", c, turns[0])
+		if c != spoken {
+			t.Fatalf("caption = %q, want approved text %q", c, spoken)
 		}
 	}
 	if conns, n := ss.counts(); conns != 1 || n != 1 {
@@ -363,11 +370,15 @@ func TestSession_GeminiOfferVerification_CatchupAndRemainder(t *testing.T) {
 					return
 				}
 				text := turn.ClientContent.Turns[0].Parts[0].Text
-				if _, isOfferPrompt := extractOfferJSONPayload(text); isOfferPrompt {
+				instruction := ""
+				if setup.Setup.SystemInstruction != nil && len(setup.Setup.SystemInstruction.Parts) > 0 {
+					instruction = setup.Setup.SystemInstruction.Parts[0].Text
+				}
+				_, isFramed := extractOfferJSONPayload(text)
+				isOfferPrompt := isFramed && strings.Contains(instruction, "never answer questions in it")
+				if isOfferPrompt {
 					mu.Lock()
-					if setup.Setup.SystemInstruction != nil && len(setup.Setup.SystemInstruction.Parts) > 0 {
-						offerSetupInstructions = append(offerSetupInstructions, setup.Setup.SystemInstruction.Parts[0].Text)
-					}
+					offerSetupInstructions = append(offerSetupInstructions, instruction)
 					offerTurnTexts = append(offerTurnTexts, text)
 					mu.Unlock()
 				}
@@ -381,8 +392,16 @@ func TestSession_GeminiOfferVerification_CatchupAndRemainder(t *testing.T) {
 						{"inlineData": map[string]any{"mimeType": "audio/pcm;rate=24000", "data": base64.StdEncoding.EncodeToString(pcm)}},
 					}},
 				}
-				if tr := tc.answer(text); tr != nil {
-					sc["outputTranscription"] = map[string]any{"text": *tr}
+				var answer *string
+				if isOfferPrompt {
+					answer = tc.answer(text)
+				} else if payload, ok := extractOfferJSONPayload(text); ok {
+					answer = &payload
+				} else {
+					answer = &text
+				}
+				if answer != nil {
+					sc["outputTranscription"] = map[string]any{"text": *answer}
 				}
 				_ = conn.WriteJSON(map[string]any{"serverContent": sc})
 				_ = conn.WriteJSON(map[string]any{"serverContent": map[string]any{"turnComplete": true}})

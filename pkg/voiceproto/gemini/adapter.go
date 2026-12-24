@@ -821,6 +821,9 @@ func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format vo
 	case voiceproto.SynthesisPurposeOffer:
 		setupEnvReq = buildOfferSynthesisSetupEnvelope(a.cfg)
 		turnText = speech.FormatOfferReadAloudPrompt(text)
+	case voiceproto.SynthesisPurposeDelayedReply:
+		setupEnvReq = buildDelayedReplySynthesisSetupEnvelope(a.cfg)
+		turnText = speech.FormatOfferReadAloudPrompt(text)
 	case voiceproto.SynthesisPurposeCatchupRecap:
 		setupEnvReq = buildRecapSynthesisSetupEnvelope(a.cfg)
 	}
@@ -881,7 +884,9 @@ func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format vo
 	// The provider may deliver output transcription deltas after turnComplete.
 	// Collect trailing ones on the same connection for a short, bounded grace
 	// period; this never issues another synthesis.
+	onTurn := len(transcriptParts)
 	transcriptParts = a.drainTrailingTranscript(ctx, conn, transcriptParts)
+	voiceproto.ReportTranscriptShape(ctx, voiceproto.ShapeOfTranscriptDeltas(transcriptParts, len(transcriptParts)-onTurn))
 
 	if audioBuf.Len() == 0 {
 		return nil, "", ErrSpeechUnavailable
