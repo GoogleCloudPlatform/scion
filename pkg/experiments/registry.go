@@ -790,6 +790,11 @@ const GitHubTriggers = "hub.github_triggers"
 // the public_ingress role is not activated.
 const HubPublicIngress = "hub.public_ingress"
 
+// HubMultiIdentity gates multi-identity user profiles (ptone/scion#12661):
+// linking multiple Google identities to one Scion user profile, selecting a
+// primary identity, and merging duplicate profiles. Default off.
+const HubMultiIdentity = "hub.multi_identity"
+
 // GitHubExtraRepos gates project-configured extra read-only repositories for
 // GitHub App tokens (ptone/scion#9334): PUT/DELETE
 // /api/v1/projects/{id}/github-extra-repos (404 while off), extra_read token
@@ -2193,6 +2198,17 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#12597",
 		Owner:       "voice-mode",
 		ReviewBy:    "2027-06-23",
+	},
+	{
+		Name:        HubMultiIdentity,
+		Title:       "Multi-Identity User Profiles",
+		Description: "Allow one Scion user profile to link multiple Google identities, choose a primary identity, and merge duplicate profiles (ptone/scion#12661).",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#12661",
+		Owner:       "hub-auth",
+		ReviewBy:    "2027-06-30",
 	},
 }
 

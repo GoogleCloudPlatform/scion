@@ -17,7 +17,10 @@ package entadapter
 import (
 	"context"
 	"fmt"
+	"strings"
+	"time"
 
+	entsql "entgo.io/ent/dialect/sql"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/externalidentity"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -40,15 +43,26 @@ func NewExternalIdentityStore(client *ent.Client) *ExternalIdentityStore {
 
 // entExternalIdentityToStore converts an Ent ExternalIdentity to a store model.
 func entExternalIdentityToStore(e *ent.ExternalIdentity) *store.ExternalIdentityBinding {
+	var lastLoginAt *time.Time
+	if e.LastLoginAt != nil {
+		t := *e.LastLoginAt
+		lastLoginAt = &t
+	}
 	return &store.ExternalIdentityBinding{
-		ID:        e.ID.String(),
-		Provider:  e.Provider,
-		Issuer:    e.Issuer,
-		Subject:   e.Subject,
-		UserID:    e.UserID.String(),
-		Email:     e.Email,
-		CreatedAt: e.CreatedAt,
-		UpdatedAt: e.UpdatedAt,
+		ID:            e.ID.String(),
+		Provider:      e.Provider,
+		Issuer:        e.Issuer,
+		Subject:       e.Subject,
+		UserID:        e.UserID.String(),
+		Email:         e.Email,
+		EmailVerified: e.EmailVerified,
+		HostedDomain:  e.HostedDomain,
+		DisplayName:   e.DisplayName,
+		AvatarURL:     e.AvatarURL,
+		IsPrimary:     e.IsPrimary,
+		LastLoginAt:   lastLoginAt,
+		CreatedAt:     e.CreatedAt,
+		UpdatedAt:     e.UpdatedAt,
 	}
 }
 
@@ -67,6 +81,23 @@ func (s *ExternalIdentityStore) GetExternalIdentity(ctx context.Context, provide
 			return nil, store.ErrNotFound
 		}
 		return nil, fmt.Errorf("query external identity: %w", err)
+	}
+	return entExternalIdentityToStore(e), nil
+}
+
+// GetExternalIdentityByID looks up a binding by its UUID.
+// Returns store.ErrNotFound if no binding exists.
+func (s *ExternalIdentityStore) GetExternalIdentityByID(ctx context.Context, id string) (*store.ExternalIdentityBinding, error) {
+	uid, err := uuid.Parse(id)
+	if err != nil {
+		return nil, store.ErrNotFound
+	}
+	e, err := s.client.ExternalIdentity.Get(ctx, uid)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, store.ErrNotFound
+		}
+		return nil, fmt.Errorf("query external identity by id: %w", err)
 	}
 	return entExternalIdentityToStore(e), nil
 }
@@ -92,14 +123,24 @@ func (s *ExternalIdentityStore) CreateExternalIdentity(ctx context.Context, bind
 		bindingID = uuid.New()
 	}
 
-	_, err = s.client.ExternalIdentity.Create().
+	email := strings.ToLower(strings.TrimSpace(binding.Email))
+	create := s.client.ExternalIdentity.Create().
 		SetID(bindingID).
 		SetProvider(binding.Provider).
 		SetIssuer(binding.Issuer).
 		SetSubject(binding.Subject).
 		SetUserID(userID).
-		SetEmail(binding.Email).
-		Save(ctx)
+		SetEmail(email).
+		SetEmailVerified(binding.EmailVerified).
+		SetHostedDomain(strings.ToLower(strings.TrimSpace(binding.HostedDomain))).
+		SetDisplayName(binding.DisplayName).
+		SetAvatarURL(binding.AvatarURL).
+		SetIsPrimary(binding.IsPrimary)
+	if binding.LastLoginAt != nil {
+		create.SetLastLoginAt(binding.LastLoginAt.UTC().Truncate(time.Microsecond))
+	}
+
+	_, err = create.Save(ctx)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return fmt.Errorf("external identity binding already exists for %s:%s:%s: %w: %w",
@@ -108,6 +149,40 @@ func (s *ExternalIdentityStore) CreateExternalIdentity(ctx context.Context, bind
 		return fmt.Errorf("create external identity: %w", err)
 	}
 
+	return nil
+}
+
+// UpdateExternalIdentity updates mutable metadata fields on an existing binding.
+func (s *ExternalIdentityStore) UpdateExternalIdentity(ctx context.Context, binding *store.ExternalIdentityBinding) error {
+	uid, err := uuid.Parse(binding.ID)
+	if err != nil {
+		return fmt.Errorf("invalid binding ID %q: %w", binding.ID, err)
+	}
+
+	upd := s.client.ExternalIdentity.Update().
+		Where(externalidentity.IDEQ(uid)).
+		SetEmail(strings.ToLower(strings.TrimSpace(binding.Email))).
+		SetEmailVerified(binding.EmailVerified).
+		SetHostedDomain(strings.ToLower(strings.TrimSpace(binding.HostedDomain))).
+		SetDisplayName(binding.DisplayName).
+		SetAvatarURL(binding.AvatarURL).
+		SetIsPrimary(binding.IsPrimary)
+	if binding.LastLoginAt != nil {
+		upd.SetLastLoginAt(binding.LastLoginAt.UTC().Truncate(time.Microsecond))
+	} else {
+		upd.ClearLastLoginAt()
+	}
+
+	n, err := upd.Save(ctx)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return fmt.Errorf("update external identity conflict: %w: %w", store.ErrAlreadyExists, err)
+		}
+		return fmt.Errorf("update external identity: %w", err)
+	}
+	if n == 0 {
+		return store.ErrNotFound
+	}
 	return nil
 }
 
@@ -120,7 +195,7 @@ func (s *ExternalIdentityStore) UpdateExternalIdentityEmail(ctx context.Context,
 
 	n, err := s.client.ExternalIdentity.Update().
 		Where(externalidentity.IDEQ(uid)).
-		SetEmail(email).
+		SetEmail(strings.ToLower(strings.TrimSpace(email))).
 		Save(ctx)
 	if err != nil {
 		return fmt.Errorf("update external identity email: %w", err)
@@ -140,6 +215,7 @@ func (s *ExternalIdentityStore) GetExternalIdentitiesByUserID(ctx context.Contex
 
 	entities, err := s.client.ExternalIdentity.Query().
 		Where(externalidentity.UserIDEQ(uid)).
+		Order(ent.Asc(externalidentity.FieldCreatedAt)).
 		All(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("query external identities by user: %w", err)
@@ -150,4 +226,141 @@ func (s *ExternalIdentityStore) GetExternalIdentitiesByUserID(ctx context.Contex
 		result[i] = entExternalIdentityToStore(e)
 	}
 	return result, nil
+}
+
+// GetExternalIdentitiesByEmail returns all bindings matching email (case-insensitive).
+func (s *ExternalIdentityStore) GetExternalIdentitiesByEmail(ctx context.Context, email string) ([]*store.ExternalIdentityBinding, error) {
+	normalized := strings.ToLower(strings.TrimSpace(email))
+	if normalized == "" {
+		return nil, nil
+	}
+	entities, err := s.client.ExternalIdentity.Query().
+		Where(externalidentity.EmailEQ(normalized)).
+		Order(ent.Asc(externalidentity.FieldCreatedAt)).
+		All(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("query external identities by email: %w", err)
+	}
+	result := make([]*store.ExternalIdentityBinding, len(entities))
+	for i, e := range entities {
+		result[i] = entExternalIdentityToStore(e)
+	}
+	return result, nil
+}
+
+// DeleteExternalIdentity deletes a binding by its UUID.
+func (s *ExternalIdentityStore) DeleteExternalIdentity(ctx context.Context, id string) error {
+	uid, err := uuid.Parse(id)
+	if err != nil {
+		return store.ErrNotFound
+	}
+	n, err := s.client.ExternalIdentity.Delete().
+		Where(externalidentity.IDEQ(uid)).
+		Exec(ctx)
+	if err != nil {
+		return fmt.Errorf("delete external identity: %w", err)
+	}
+	if n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
+}
+
+// BackfillPrimaryExternalIdentities idempotently normalizes pre-existing
+// mixed-case or untrimmed external_identities.email values to lowercase and
+// marks one Google binding as is_primary=true for every user that has at least
+// one provider="google" binding and no current primary binding (preferring the
+// row matching lower(email) == lower(users.email), else earliest created_at).
+//
+// Both queries filter server-side so steady-state startups (where all emails
+// are already normalized and every Google user already has a primary binding)
+// load zero rows.
+func (s *ExternalIdentityStore) BackfillPrimaryExternalIdentities(ctx context.Context) (int, error) {
+	mixedCase, err := s.client.ExternalIdentity.Query().
+		Where(func(sel *entsql.Selector) {
+			col := sel.C(externalidentity.FieldEmail)
+			sel.Where(entsql.And(
+				entsql.NotNull(col),
+				entsql.P(func(b *entsql.Builder) {
+					b.Ident(col).WriteString(" <> LOWER(TRIM(").Ident(col).WriteString("))")
+				}),
+			))
+		}).
+		All(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("query external identities for email normalization: %w", err)
+	}
+	for _, e := range mixedCase {
+		normalized := strings.ToLower(strings.TrimSpace(e.Email))
+		if normalized != e.Email {
+			if err := s.client.ExternalIdentity.UpdateOneID(e.ID).
+				SetEmail(normalized).
+				Exec(ctx); err != nil {
+				return 0, fmt.Errorf("normalize external identity email %s: %w", e.ID, err)
+			}
+		}
+	}
+
+	entities, err := s.client.ExternalIdentity.Query().
+		Where(
+			externalidentity.ProviderEQ("google"),
+			func(sel *entsql.Selector) {
+				t := entsql.Table(externalidentity.Table).As("ei_primary")
+				sub := entsql.Select(t.C(externalidentity.FieldID)).From(t).Where(
+					entsql.And(
+						entsql.ColumnsEQ(t.C(externalidentity.FieldUserID), sel.C(externalidentity.FieldUserID)),
+						entsql.EQ(t.C(externalidentity.FieldIsPrimary), true),
+					),
+				)
+				sel.Where(entsql.Not(entsql.Exists(sub)))
+			},
+		).
+		WithUser().
+		Order(ent.Asc(externalidentity.FieldCreatedAt)).
+		All(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("query google external identities for primary backfill: %w", err)
+	}
+
+	byUser := make(map[uuid.UUID][]*ent.ExternalIdentity)
+	for _, e := range entities {
+		byUser[e.UserID] = append(byUser[e.UserID], e)
+	}
+
+	promoted := 0
+	for _, list := range byUser {
+		hasPrimary := false
+		for _, e := range list {
+			if e.IsPrimary {
+				hasPrimary = true
+				break
+			}
+		}
+		if hasPrimary || len(list) == 0 {
+			continue
+		}
+		// Prefer the binding whose email matches users.email; else earliest created_at.
+		chosen := list[0]
+		if chosen.Edges.User != nil {
+			userEmail := strings.ToLower(strings.TrimSpace(chosen.Edges.User.Email))
+			for _, e := range list {
+				if strings.ToLower(strings.TrimSpace(e.Email)) == userEmail {
+					chosen = e
+					break
+				}
+			}
+		}
+		if err := s.client.ExternalIdentity.UpdateOneID(chosen.ID).
+			SetIsPrimary(true).
+			Exec(ctx); err != nil {
+			if isUniqueViolation(err) {
+				// Another replica promoted a primary row concurrently; idempotent.
+				continue
+			}
+			return promoted, fmt.Errorf("backfill primary external identity %s: %w", chosen.ID, err)
+		}
+		promoted++
+	}
+
+	return promoted, nil
 }

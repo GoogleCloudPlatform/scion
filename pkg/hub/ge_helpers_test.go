@@ -343,6 +343,18 @@ func (s *memExtIDStore) GetExternalIdentity(_ context.Context, provider, issuer,
 	return nil, store.ErrNotFound
 }
 
+func (s *memExtIDStore) GetExternalIdentityByID(_ context.Context, id string) (*store.ExternalIdentityBinding, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, b := range s.bindings {
+		if b.ID == id {
+			cp := *b
+			return &cp, nil
+		}
+	}
+	return nil, store.ErrNotFound
+}
+
 func (s *memExtIDStore) CreateExternalIdentity(_ context.Context, binding *store.ExternalIdentityBinding) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -354,6 +366,25 @@ func (s *memExtIDStore) CreateExternalIdentity(_ context.Context, binding *store
 	s.bindings[key] = &cp
 	s.byUser[binding.UserID] = append(s.byUser[binding.UserID], &cp)
 	return nil
+}
+
+func (s *memExtIDStore) UpdateExternalIdentity(_ context.Context, binding *store.ExternalIdentityBinding) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, b := range s.bindings {
+		if b.ID == binding.ID {
+			b.Email = binding.Email
+			b.EmailVerified = binding.EmailVerified
+			b.HostedDomain = binding.HostedDomain
+			b.DisplayName = binding.DisplayName
+			b.AvatarURL = binding.AvatarURL
+			b.IsPrimary = binding.IsPrimary
+			b.LastLoginAt = binding.LastLoginAt
+			b.UpdatedAt = time.Now()
+			return nil
+		}
+	}
+	return store.ErrNotFound
 }
 
 func (s *memExtIDStore) UpdateExternalIdentityEmail(_ context.Context, id, email string) error {
@@ -379,6 +410,42 @@ func (s *memExtIDStore) GetExternalIdentitiesByUserID(_ context.Context, userID 
 		result[i] = &cp
 	}
 	return result, nil
+}
+
+func (s *memExtIDStore) GetExternalIdentitiesByEmail(_ context.Context, email string) ([]*store.ExternalIdentityBinding, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var result []*store.ExternalIdentityBinding
+	for _, b := range s.bindings {
+		if strings.EqualFold(b.Email, email) {
+			cp := *b
+			result = append(result, &cp)
+		}
+	}
+	return result, nil
+}
+
+func (s *memExtIDStore) DeleteExternalIdentity(_ context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, b := range s.bindings {
+		if b.ID == id {
+			delete(s.bindings, k)
+			list := s.byUser[b.UserID]
+			for i, ub := range list {
+				if ub.ID == id {
+					s.byUser[b.UserID] = append(list[:i], list[i+1:]...)
+					break
+				}
+			}
+			return nil
+		}
+	}
+	return store.ErrNotFound
+}
+
+func (s *memExtIDStore) BackfillPrimaryExternalIdentities(_ context.Context) (int, error) {
+	return 0, nil
 }
 
 func memExtIDKey(provider, issuer, subject string) string {

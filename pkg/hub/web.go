@@ -46,6 +46,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/httpcompress"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventstreams"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/googleid"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
 	"github.com/GoogleCloudPlatform/scion/pkg/observability/ssemetrics"
@@ -117,7 +118,35 @@ const (
 	sessKeyHubTokenExpiry    = "hubTokenExpiry"
 	sessKeySessionGeneration = "sessGen"
 	sessKeyViewAsMember      = "vam"
+	sessKeyLoginIdentityID   = "lid"
+	sessKeyLoginEmail        = "lemail"
+	sessKeyLoginHD           = "lhd"
+	sessKeyAuthTime          = "authTime"
 )
+
+// sessionLoginFields extracts the login-identity metadata stored in a web
+// session cookie.
+func sessionLoginFields(session *sessions.Session) (loginID, loginEmail, loginHD string, authTime int64) {
+	if session == nil {
+		return "", "", "", 0
+	}
+	loginID = sessionString(session, sessKeyLoginIdentityID)
+	loginEmail = sessionString(session, sessKeyLoginEmail)
+	loginHD = sessionString(session, sessKeyLoginHD)
+	authTime, _ = session.Values[sessKeyAuthTime].(int64)
+	return loginID, loginEmail, loginHD, authTime
+}
+
+// webMultiIdentityEnabled reports whether hub.multi_identity is enabled on the
+// Hub backing ws. Defaults to false (fail-closed) when no experiment provider
+// is configured.
+func webMultiIdentityEnabled(ws *WebServer) bool {
+	if ws == nil {
+		return false
+	}
+	p, ok := ws.accessSettings.(experimentEnabledProvider)
+	return ok && p.experimentEnabled(experiments.HubMultiIdentity)
+}
 
 // webUserContextKey is the key for storing the web session user in the request context.
 type webUserContextKey struct{}
@@ -1483,6 +1512,7 @@ func (ws *WebServer) sessionToBearerMiddleware(next http.Handler) http.Handler {
 				// read: a session established before a revocation yields a
 				// token the hub refuses. A cookie without the key reads 0.
 				gen, _ := session.Values[sessKeySessionGeneration].(int64)
+				loginID, loginEmail, loginHD, authTime := sessionLoginFields(session)
 				if tok, _, err := ws.userTokenSvc.MintAccessToken(UserTokenSubject{
 					UserID:            uid,
 					Email:             email,
@@ -1491,6 +1521,10 @@ func (ws *WebServer) sessionToBearerMiddleware(next http.Handler) http.Handler {
 					SessionGeneration: gen,
 					ClientType:        ClientTypeWeb,
 					ViewAsMember:      sessionVam,
+					LoginIdentityID:   loginID,
+					LoginEmail:        loginEmail,
+					LoginHostedDomain: loginHD,
+					AuthTime:          authTime,
 				}); err == nil {
 					accessToken = tok
 				} else {
@@ -1542,6 +1576,7 @@ func (ws *WebServer) sessionToBearerMiddleware(next http.Handler) http.Handler {
 				name, _ := session.Values[sessKeyUserName].(string)
 				role, _ := session.Values[sessKeyUserRole].(string)
 				gen, _ := session.Values[sessKeySessionGeneration].(int64)
+				loginID, loginEmail, loginHD, authTime := sessionLoginFields(session)
 				if newAccess, newRefresh, expiresIn, err := ws.userTokenSvc.MintTokenPair(UserTokenSubject{
 					UserID:            uid,
 					Email:             email,
@@ -1550,6 +1585,10 @@ func (ws *WebServer) sessionToBearerMiddleware(next http.Handler) http.Handler {
 					SessionGeneration: gen,
 					ClientType:        ClientTypeWeb,
 					ViewAsMember:      sessionVam,
+					LoginIdentityID:   loginID,
+					LoginEmail:        loginEmail,
+					LoginHostedDomain: loginHD,
+					AuthTime:          authTime,
 				}); err == nil {
 					accessToken = newAccess
 					tokenValid = true
@@ -1691,10 +1730,16 @@ func (ws *WebServer) refreshHubTokens(ctx context.Context, refreshToken string) 
 	if err != nil {
 		return "", "", 0, fmt.Errorf("invalid refresh token: %w", err)
 	}
+	email := claims.Email
+	displayName := claims.DisplayName
+	role := claims.Role
 	if ws.store != nil {
 		u, uErr := checkUserAccount(ctx, ws.store, PrincipalContext{Kind: PrincipalKindUser, ID: claims.UserID})
 		switch refusal := classifyUserAccount(u, uErr); refusal {
 		case accountAllowed:
+			email = u.Email
+			displayName = u.DisplayName
+			role = u.Role
 		case accountLookupFault:
 			return "", "", 0, fmt.Errorf("hub token refresh: user lookup failed: %w", uErr)
 		default:
@@ -1706,15 +1751,30 @@ func (ws *WebServer) refreshHubTokens(ctx context.Context, refreshToken string) 
 			logSessionGenerationRefusal(ctx, ws.logger(), "web_refresh", claims.UserID, claims.SessionGeneration, u.SessionGeneration, reason)
 			return "", "", 0, errHubRefreshRefused
 		}
+		if claims.LoginIdentityID != "" {
+			binding, bErr := ws.store.GetExternalIdentityByID(ctx, claims.LoginIdentityID)
+			switch {
+			case errors.Is(bErr, store.ErrNotFound) || (bErr == nil && (binding == nil || binding.UserID != claims.UserID)):
+				ws.logger().Warn("Hub token refresh refused: login identity unlinked",
+					"user_id", claims.UserID, "login_identity_id", claims.LoginIdentityID)
+				return "", "", 0, errHubRefreshRefused
+			case bErr != nil:
+				return "", "", 0, fmt.Errorf("hub token refresh: login identity lookup failed: %w", bErr)
+			}
+		}
 	}
 	return ws.userTokenSvc.MintTokenPair(UserTokenSubject{
 		UserID:            claims.UserID,
-		Email:             claims.Email,
-		DisplayName:       claims.DisplayName,
-		Role:              claims.Role,
+		Email:             email,
+		DisplayName:       displayName,
+		Role:              role,
 		SessionGeneration: claims.SessionGeneration,
 		ClientType:        claims.ClientType,
 		ViewAsMember:      claims.ViewAsMember && claims.ClientType == ClientTypeWeb,
+		LoginIdentityID:   claims.LoginIdentityID,
+		LoginEmail:        claims.LoginEmail,
+		LoginHostedDomain: claims.LoginHostedDomain,
+		AuthTime:          claims.AuthTime,
 	})
 }
 
@@ -4153,14 +4213,9 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 				// Authoritative lookup by immutable session user ID (not email).
 				// This ensures email changes or duplicates cannot resolve the
 				// wrong account.
-				u, err := ws.store.GetUser(r.Context(), uid)
-				switch {
-				case err == nil:
-					if u.Status == store.UserStatusSuspended {
-						ws.logger().Warn("Proxy auth: session user is suspended", "user_id", u.ID)
-						ws.serveSuspendedResponse(w, r, u.Email)
-						return
-					}
+				u, err := checkUserAccount(r.Context(), ws.store, PrincipalContext{Kind: PrincipalKindUser, ID: uid})
+				switch refusal := classifyUserAccount(u, err); refusal {
+				case accountAllowed:
 					storedRole = u.Role
 					// Refresh email from authoritative record in case it changed.
 					email = u.Email
@@ -4172,28 +4227,51 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 						ws.clearStaleSession(w, r)
 						return
 					}
-				case errors.Is(err, store.ErrNotFound):
-					// Definitive answer: the account is gone. Unlike a
-					// transient read failure, this must not fall back to
-					// the session role — that would let a deleted user
-					// keep a UI-granted admin role for the remaining life
-					// of their session cookie.
-					ws.logger().Warn("Proxy auth: session user no longer exists", "user_id", uid)
-					ws.clearStaleSession(w, r)
+				case accountSuspended:
+					ws.logger().Warn("Proxy auth: session user is suspended", "user_id", u.ID)
+					ws.serveSuspendedResponse(w, r, u.Email)
 					return
-				default:
+				case accountLookupFault:
 					// Transient read failure — fail closed to prevent stale
 					// authority from being trusted.
 					ws.logger().Error("Proxy auth: user lookup failed, failing closed",
 						"user_id", uid, "error", err)
 					ws.serveInternalError(w, r)
 					return
+				default:
+					// Account is missing, merged, deleting, or otherwise not active.
+					ws.logger().Warn("Proxy auth: session user is not active",
+						"user_id", uid, "reason", accountRefusalReason(refusal))
+					ws.clearStaleSession(w, r)
+					return
+				}
+				loginID, loginEmail, loginHD, authTime := sessionLoginFields(session)
+				if loginID != "" {
+					binding, bErr := ws.store.GetExternalIdentityByID(r.Context(), loginID)
+					switch {
+					case errors.Is(bErr, store.ErrNotFound) || (bErr == nil && (binding == nil || binding.UserID != uid)):
+						ws.logger().Warn("Proxy auth: login identity unlinked, clearing session",
+							"user_id", uid, "login_identity_id", loginID)
+						ws.clearStaleSession(w, r)
+						return
+					case bErr != nil:
+						ws.logger().Error("Proxy auth: login identity lookup failed, failing closed",
+							"user_id", uid, "login_identity_id", loginID, "error", bErr)
+						ws.serveInternalError(w, r)
+						return
+					}
 				}
 				uiPromoted := false
 				if storedRole == "admin" && ws.store != nil {
 					uiPromoted = hasUIPromotedBinding(r.Context(), ws.store, uid)
 				}
-				expectedRole := determineUserRole(email, ws.adminEmails(), storedRole, ws.isDemotionSafe(), uiPromoted, ws.defaultUserRole())
+				var expectedRole string
+				if webMultiIdentityEnabled(ws) {
+					verifiedEmails, complete := collectVerifiedUserEmails(r.Context(), ws.store, uid, email)
+					expectedRole = determineUserRoleForEmails(verifiedEmails, ws.adminEmails(), storedRole, ws.isDemotionSafe() && complete, uiPromoted, ws.defaultUserRole())
+				} else {
+					expectedRole = determineUserRole(email, ws.adminEmails(), storedRole, ws.isDemotionSafe(), uiPromoted, ws.defaultUserRole())
+				}
 				if currentRole == expectedRole {
 					// Role unchanged — inject user into context and proceed
 					// without saving session (avoids redundant write).
@@ -4222,6 +4300,10 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 						SessionGeneration: gen,
 						ClientType:        ClientTypeWeb,
 						ViewAsMember:      sessionViewAsMember(session),
+						LoginIdentityID:   loginID,
+						LoginEmail:        loginEmail,
+						LoginHostedDomain: loginHD,
+						AuthTime:          authTime,
 					})
 					if err == nil {
 						session.Values[sessKeyHubAccessToken] = accessToken
@@ -4338,10 +4420,15 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 				ensureSuperAdminRoleBinding(ctx, ws.store, user.ID)
 			}
 		} else {
-			// Reject suspended users
+			// Reject suspended or non-eligible (e.g. merged) users
 			if user.Status == "suspended" {
 				ws.logger().Warn("Proxy auth: user is suspended", "user_id", user.ID)
 				ws.serveSuspendedResponse(w, r, proxyUser.Email)
+				return
+			}
+			if user.Status != store.UserStatusActive && user.Status != store.UserStatusInvited {
+				ws.logger().Warn("Proxy auth: user status not eligible", "user_id", user.ID, "status", user.Status)
+				http.Error(w, "access denied", http.StatusForbidden)
 				return
 			}
 
@@ -4371,7 +4458,12 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 				if user.Role == store.UserRoleAdmin && proxyUIPromoted {
 					activationRole = user.Role
 				}
-				user.Role = determineUserRole(proxyUser.Email, ws.adminEmails(), activationRole, ws.isDemotionSafe(), proxyUIPromoted, ws.defaultUserRole())
+				if webMultiIdentityEnabled(ws) {
+					emails, complete := collectVerifiedUserEmails(ctx, ws.store, user.ID, proxyUser.Email)
+					user.Role = determineUserRoleForEmails(emails, ws.adminEmails(), activationRole, ws.isDemotionSafe() && complete, proxyUIPromoted, ws.defaultUserRole())
+				} else {
+					user.Role = determineUserRole(proxyUser.Email, ws.adminEmails(), activationRole, ws.isDemotionSafe(), proxyUIPromoted, ws.defaultUserRole())
+				}
 				if oldRole == "admin" && user.Role != "admin" {
 					bindingSuperAdmin = "delete"
 				} else if user.Role == "admin" {
@@ -4385,7 +4477,14 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 				}
 				// Re-evaluate admin status on every login (matches handleOAuthCallback / provisionUser)
 				proxyUIPromoted := hasUIPromotedBinding(ctx, ws.store, user.ID)
-				if newRole := determineUserRole(proxyUser.Email, ws.adminEmails(), user.Role, ws.isDemotionSafe(), proxyUIPromoted, ws.defaultUserRole()); user.Role != newRole {
+				var newRole string
+				if webMultiIdentityEnabled(ws) {
+					emails, complete := collectVerifiedUserEmails(ctx, ws.store, user.ID, proxyUser.Email)
+					newRole = determineUserRoleForEmails(emails, ws.adminEmails(), user.Role, ws.isDemotionSafe() && complete, proxyUIPromoted, ws.defaultUserRole())
+				} else {
+					newRole = determineUserRole(proxyUser.Email, ws.adminEmails(), user.Role, ws.isDemotionSafe(), proxyUIPromoted, ws.defaultUserRole())
+				}
+				if user.Role != newRole {
 					oldRole := user.Role
 					ws.logger().Info("User role changed on proxy login", "user_id", user.ID, "old_role", oldRole, "new_role", newRole)
 					user.Role = newRole
@@ -4418,6 +4517,9 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 				if fresh.Status == store.UserStatusSuspended {
 					return ErrUserSuspended
 				}
+				if fresh.Status != store.UserStatusActive && fresh.Status != store.UserStatusInvited {
+					return ErrAccessDenied
+				}
 				applySignInUserPatch(fresh, patch)
 				if err := tx.UpdateUser(ctx, fresh); err != nil {
 					return err
@@ -4428,6 +4530,11 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 			if errors.Is(txErr, ErrUserSuspended) {
 				ws.logger().Warn("Proxy auth: user is suspended", "user_id", user.ID)
 				ws.serveSuspendedResponse(w, r, proxyUser.Email)
+				return
+			}
+			if errors.Is(txErr, ErrAccessDenied) {
+				ws.logger().Warn("Proxy auth: user status not eligible", "user_id", user.ID)
+				http.Error(w, "access denied", http.StatusForbidden)
 				return
 			}
 			if txErr != nil {
@@ -4832,203 +4939,318 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 	// mints/re-mints a hub token checks this. A service account cannot
 	// complete interactive OAuth, so this is not reachable in practice; kept
 	// for consistency with the other find-or-create paths.
-	if ws.isTransportIdentity(userInfo.Email) || isReservedTestIdentityEmail(userInfo.Email) {
+	if ws.isTransportIdentity(userInfo.Email) || isReservedTestIdentityEmail(userInfo.Email) || (provider == "google" && isGoogleServiceAccount(userInfo.Email)) {
 		ws.logger().Warn("OAuth callback: rejecting reserved identity")
 		http.Redirect(w, r, "/login?error=unauthorized_domain", http.StatusFound)
 		return
 	}
 
-	// Check if user is authorized (admin bypass, domain check, access mode)
-	if denial := checkSignInDenial(ctx, userInfo.Email, ws.authorizedDomains(), ws.adminEmails(), ws.userAccessMode(), ws.store); denial != "" {
-		ws.logger().Warn("Unauthorized user", "reason", denial)
-		ws.auditSignInDenied(ctx, userInfo.Email, denial)
-		http.Redirect(w, r, "/login?error="+url.QueryEscape(denial), http.StatusFound)
-		return
-	}
+	var (
+		user    *store.User
+		binding *store.ExternalIdentityBinding
+	)
 
-	// Find or create user
-	user, err := ws.store.GetUserByEmail(ctx, userInfo.Email)
-	syncGrants := true
-	applyDefaultGrants := false
-	roleChanged := false
-	if err != nil {
-		applyDefaultGrants = true
-		// Create new user (only reachable in open/domain_restricted modes;
-		// in invite_only mode, checkUserAuthorized already confirmed a User record exists)
-		role := determineUserRole(userInfo.Email, ws.adminEmails(), "", ws.isDemotionSafe(), false, ws.defaultUserRole())
-		user = &store.User{
-			ID:          generateID(),
-			Email:       userInfo.Email,
-			DisplayName: userInfo.DisplayName,
-			AvatarURL:   sanitizeAvatarURL(userInfo.AvatarURL),
-			Role:        role,
-			Status:      "active",
-			Created:     time.Now(),
-			LastLogin:   time.Now(),
-		}
-		if err := ws.store.CreateUser(ctx, user); err != nil {
-			ws.logger().Error("Failed to create user", "error", err)
+	// Subject-first resolution for Google OAuth when hub.multi_identity is
+	// enabled, a subject ID is present, and either a binding already exists or
+	// the email domain is authoritative (gmail.com or matching Workspace hd).
+	multiIdentityOn := webMultiIdentityEnabled(ws)
+	useSubjectResolver := false
+	if multiIdentityOn && provider == "google" && userInfo.ID != "" {
+		if _, err := ws.store.GetExternalIdentity(ctx, "google", googleid.GoogleCanonicalIssuer, userInfo.ID); err == nil {
+			useSubjectResolver = true
+		} else if !errors.Is(err, store.ErrNotFound) {
+			ws.logger().Error("OAuth callback: external identity lookup failed", "error", err)
 			http.Redirect(w, r, "/login?error=user_create_failed", http.StatusFound)
 			return
+		} else if isAuthoritativeEmailDomain(userInfo.Email, userInfo.HostedDomain) {
+			useSubjectResolver = true
 		}
-		// Cold-start fix: when a new user is provisioned as admin,
-		// immediately create the system-scoped super-admin RoleBinding
-		// (mirrors provisionUser in handlers_auth.go).
-		if user.Role == "admin" {
-			ensureSuperAdminRoleBinding(ctx, ws.store, user.ID)
+	}
+
+	if useSubjectResolver {
+		signInDenialFn := func(ctx context.Context, email string) string {
+			return checkSignInDenial(ctx, email, ws.authorizedDomains(), ws.adminEmails(), ws.userAccessMode(), ws.store)
+		}
+		authorizeFn := func(ctx context.Context, email string) bool {
+			return signInDenialFn(ctx, email) == ""
+		}
+		roleForNewFn := func(ctx context.Context, email string) string {
+			return determineUserRole(email, ws.adminEmails(), "", ws.isDemotionSafe(), false, ws.defaultUserRole())
+		}
+		policyDeps := signInPolicyDeps{
+			authorize:    authorizeFn,
+			signInDenial: signInDenialFn,
+			activationRole: func(ctx context.Context, email, currentRole, userID string) string {
+				oauthUIPromoted := hasUIPromotedBinding(ctx, ws.store, userID)
+				activationRole := ""
+				if currentRole == store.UserRoleAdmin && oauthUIPromoted {
+					activationRole = currentRole
+				}
+				emails, complete := collectVerifiedUserEmails(ctx, ws.store, userID, email)
+				return determineUserRoleForEmails(emails, ws.adminEmails(), activationRole, ws.isDemotionSafe() && complete, oauthUIPromoted, ws.defaultUserRole())
+			},
+			roleFor: func(ctx context.Context, email, currentRole, userID string) string {
+				oauthUIPromoted := hasUIPromotedBinding(ctx, ws.store, userID)
+				emails, complete := collectVerifiedUserEmails(ctx, ws.store, userID, email)
+				return determineUserRoleForEmails(emails, ws.adminEmails(), currentRole, ws.isDemotionSafe() && complete, oauthUIPromoted, ws.defaultUserRole())
+			},
+			withTx: ws.store.WithTx,
+			ensureSuperAdminBinding: func(ctx context.Context, userID string) {
+				ensureSuperAdminRoleBinding(ctx, ws.store, userID)
+			},
+			deleteSuperAdminBinding: func(ctx context.Context, userID string) {
+				deleteSuperAdminRoleBinding(ctx, ws.store, userID)
+			},
+			syncGrants: func(ctx context.Context, userID, role string) error {
+				return syncHubRoleGrants(ctx, ws.store, userID, role, store.SystemReconcileCreatedBy)
+			},
+			applyDefaultGrants: func(ctx context.Context, userID, role string) error {
+				return applyDefaultUserRoleGrants(ctx, ws.store, userID, role, ws.defaultUserRole(), ws.customDefaultRoleEnabled())
+			},
+			auditActivated: func(ctx context.Context, email, userID string) {
+				LogInviteAudit(ctx, ws.auditLogger(), InviteAuditUserActivated, email, "", userID, email, nil)
+			},
+			auditDenied: func(ctx context.Context, email, denial string) {
+				ws.auditSignInDenied(ctx, email, denial)
+			},
+		}
+		resolver := NewGoogleIdentityResolver(ws.store, ws.store, authorizeFn, roleForNewFn, ws.logger())
+		resolver.SetSignInDenial(signInDenialFn)
+		resolver.SetSignInPolicyDeps(policyDeps)
+		resolver.SetPlatformAuthSA(ws.config.PlatformAuthSA)
+		resolver.SetDriverPrincipals(ws.proxyDrivers)
+
+		validated := &ValidatedGoogleIdentity{
+			Subject:      userInfo.ID,
+			Issuer:       googleid.GoogleCanonicalIssuer,
+			Email:        userInfo.Email,
+			HostedDomain: userInfo.HostedDomain,
+			DisplayName:  userInfo.DisplayName,
+			AvatarURL:    userInfo.AvatarURL,
+		}
+		var resolveErr error
+		user, binding, resolveErr = resolver.ResolveWithBinding(ctx, validated, ResolvePolicy{DisallowServiceAccounts: true})
+		if resolveErr != nil {
+			handleWebOAuthResolveError(ws, w, r, resolveErr, userInfo.Email, signInDenialFn)
+			return
 		}
 	} else {
-		// Reject suspended users
-		if user.Status == store.UserStatusSuspended {
-			ws.logger().Warn("login rejected: user is suspended", "user_id", user.ID)
-			http.Redirect(w, r, "/login?error=suspended", http.StatusFound)
+		// Check if user is authorized (admin bypass, domain check, access mode)
+		if denial := checkSignInDenial(ctx, userInfo.Email, ws.authorizedDomains(), ws.adminEmails(), ws.userAccessMode(), ws.store); denial != "" {
+			ws.logger().Warn("Unauthorized user", "reason", denial)
+			ws.auditSignInDenied(ctx, userInfo.Email, denial)
+			http.Redirect(w, r, "/login?error="+url.QueryEscape(denial), http.StatusFound)
 			return
 		}
 
-		// Track whether we need to create or delete a super-admin
-		// RoleBinding. The actual mutation is deferred until after
-		// UpdateUser succeeds so that a failed UpdateUser cannot leave
-		// the binding state diverged from User.Role.
-		var bindingSuperAdmin string // "", "ensure", or "delete"
-		activating := user.Status == store.UserStatusInvited
-
-		if activating {
+		// Find or create user
+		var lookupErr error
+		user, lookupErr = ws.store.GetUserByEmail(ctx, userInfo.Email)
+		syncGrants := true
+		applyDefaultGrants := false
+		roleChanged := false
+		if lookupErr != nil {
 			applyDefaultGrants = true
-			// Transition invited → active on first login
-			// TODO(NG4): This duplicates the invited→active logic in provisionUser.
-			// Consolidate into a shared function in a future refactor.
-			ws.logger().Info("user activated from invited state", "user_id", user.ID)
-			user.Status = store.UserStatusActive
-			if userInfo.DisplayName != "" {
-				user.DisplayName = userInfo.DisplayName
+			// Create new user (only reachable in open/domain_restricted modes;
+			// in invite_only mode, checkUserAuthorized already confirmed a User record exists)
+			role := determineUserRole(userInfo.Email, ws.adminEmails(), "", ws.isDemotionSafe(), false, ws.defaultUserRole())
+			user = &store.User{
+				ID:          generateID(),
+				Email:       userInfo.Email,
+				DisplayName: userInfo.DisplayName,
+				AvatarURL:   sanitizeAvatarURL(userInfo.AvatarURL),
+				Role:        role,
+				Status:      "active",
+				Created:     time.Now(),
+				LastLogin:   time.Now(),
 			}
-			if avatarURL := sanitizeAvatarURL(userInfo.AvatarURL); avatarURL != "" {
-				user.AvatarURL = avatarURL
-			} else if isInvalidStoredAvatarURL(user.AvatarURL) {
-				user.AvatarURL = ""
-			}
-			user.LastLogin = time.Now()
-			oldRole := user.Role
-			oauthUIPromoted := hasUIPromotedBinding(ctx, ws.store, user.ID)
-			// The stored role on an invited row is a placeholder (invites carry
-			// no role): evaluate as a brand-new user, except keep an admin that
-			// was already promoted through the admin UI.
-			activationRole := ""
-			if user.Role == store.UserRoleAdmin && oauthUIPromoted {
-				activationRole = user.Role
-			}
-			user.Role = determineUserRole(userInfo.Email, ws.adminEmails(), activationRole, ws.isDemotionSafe(), oauthUIPromoted, ws.defaultUserRole())
-			if oldRole == "admin" && user.Role != "admin" {
-				bindingSuperAdmin = "delete"
-			} else if user.Role == "admin" {
-				bindingSuperAdmin = "ensure"
-			}
-		} else {
-			// Update last login
-			user.LastLogin = time.Now()
-			if avatarURL := sanitizeAvatarURL(userInfo.AvatarURL); isInvalidStoredAvatarURL(user.AvatarURL) {
-				user.AvatarURL = avatarURL
-			} else if avatarURL != "" && user.AvatarURL == "" {
-				user.AvatarURL = avatarURL
-			}
-			if userInfo.DisplayName != "" && user.DisplayName == "" {
-				user.DisplayName = userInfo.DisplayName
-			}
-			// Re-evaluate admin status on every login
-			oauthUIPromoted := hasUIPromotedBinding(ctx, ws.store, user.ID)
-			newRole := determineUserRole(userInfo.Email, ws.adminEmails(), user.Role, ws.isDemotionSafe(), oauthUIPromoted, ws.defaultUserRole())
-			if user.Role != newRole {
-				oldRole := user.Role
-				ws.logger().Info("User role changed on login", "user_id", user.ID, "old_role", oldRole, "new_role", newRole)
-				user.Role = newRole
-				roleChanged = true
-				if oldRole == "admin" {
-					bindingSuperAdmin = "delete"
-					applyDefaultGrants = true
-				} else if newRole == "admin" {
-					bindingSuperAdmin = "ensure"
-				}
-			}
-		}
-		patch := signInUserPatch{
-			activating:     activating,
-			status:         user.Status,
-			roleChanged:    roleChanged,
-			role:           user.Role,
-			idpDisplayName: userInfo.DisplayName,
-			idpAvatarURL:   userInfo.AvatarURL,
-			lastLogin:      user.LastLogin,
-		}
-		var freshUser *store.User
-		txErr := ws.store.WithTx(ctx, func(tx store.Store) error {
-			if err := tx.LockUserRow(ctx, user.ID, true); err != nil {
-				return err
-			}
-			fresh, err := tx.GetUser(ctx, user.ID)
-			if err != nil {
-				return err
-			}
-			if fresh.Status == store.UserStatusSuspended {
-				return ErrUserSuspended
-			}
-			applySignInUserPatch(fresh, patch)
-			if err := tx.UpdateUser(ctx, fresh); err != nil {
-				return err
-			}
-			freshUser = fresh
-			return nil
-		})
-		if errors.Is(txErr, ErrUserSuspended) {
-			ws.logger().Warn("login rejected: user is suspended", "user_id", user.ID)
-			http.Redirect(w, r, "/login?error=suspended", http.StatusFound)
-			return
-		}
-		if txErr != nil {
-			if activating {
-				// The stored row is still invited: issue no token or
-				// session for it (mirrors provisionUser).
-				ws.logger().Error("Failed to activate invited user on login", "error", txErr)
+			if err := ws.store.CreateUser(ctx, user); err != nil {
+				ws.logger().Error("Failed to create user", "error", err)
 				http.Redirect(w, r, "/login?error=user_create_failed", http.StatusFound)
 				return
 			}
-			ws.logger().Warn("Failed to update user on login", "user_id", user.ID, "error", txErr)
-			syncGrants = false
-		} else {
-			if freshUser != nil {
-				user = freshUser
-			}
-			if activating {
-				LogInviteAudit(ctx, ws.auditLogger(), InviteAuditUserActivated, userInfo.Email, "", user.ID, userInfo.Email, nil)
-			}
-			// Apply binding changes only after UpdateUser has succeeded.
-			switch bindingSuperAdmin {
-			case "ensure":
+			// Cold-start fix: when a new user is provisioned as admin,
+			// immediately create the system-scoped super-admin RoleBinding
+			// (mirrors provisionUser in handlers_auth.go).
+			if user.Role == "admin" {
 				ensureSuperAdminRoleBinding(ctx, ws.store, user.ID)
-			case "delete":
-				deleteSuperAdminRoleBinding(ctx, ws.store, user.ID)
 			}
+		} else {
+			// Reject suspended or non-eligible (e.g. merged) users
+			if user.Status == store.UserStatusSuspended {
+				ws.logger().Warn("login rejected: user is suspended", "user_id", user.ID)
+				http.Redirect(w, r, "/login?error=suspended", http.StatusFound)
+				return
+			}
+			if user.Status != store.UserStatusActive && user.Status != store.UserStatusInvited {
+				rejectNonEligibleOAuthUser(ws, w, r, user.ID, user.Status)
+				return
+			}
+
+			// Track whether we need to create or delete a super-admin
+			// RoleBinding. The actual mutation is deferred until after
+			// UpdateUser succeeds so that a failed UpdateUser cannot leave
+			// the binding state diverged from User.Role.
+			var bindingSuperAdmin string // "", "ensure", or "delete"
+			activating := user.Status == store.UserStatusInvited
+
+			if activating {
+				applyDefaultGrants = true
+				// Transition invited → active on first login
+				ws.logger().Info("user activated from invited state", "user_id", user.ID)
+				user.Status = store.UserStatusActive
+				if userInfo.DisplayName != "" {
+					user.DisplayName = userInfo.DisplayName
+				}
+				if avatarURL := sanitizeAvatarURL(userInfo.AvatarURL); avatarURL != "" {
+					user.AvatarURL = avatarURL
+				} else if isInvalidStoredAvatarURL(user.AvatarURL) {
+					user.AvatarURL = ""
+				}
+				user.LastLogin = time.Now()
+				oldRole := user.Role
+				oauthUIPromoted := hasUIPromotedBinding(ctx, ws.store, user.ID)
+				// The stored role on an invited row is a placeholder (invites carry
+				// no role): evaluate as a brand-new user, except keep an admin that
+				// was already promoted through the admin UI.
+				activationRole := ""
+				if user.Role == store.UserRoleAdmin && oauthUIPromoted {
+					activationRole = user.Role
+				}
+				if multiIdentityOn {
+					emails, complete := collectVerifiedUserEmails(ctx, ws.store, user.ID, userInfo.Email)
+					user.Role = determineUserRoleForEmails(emails, ws.adminEmails(), activationRole, ws.isDemotionSafe() && complete, oauthUIPromoted, ws.defaultUserRole())
+				} else {
+					user.Role = determineUserRole(userInfo.Email, ws.adminEmails(), activationRole, ws.isDemotionSafe(), oauthUIPromoted, ws.defaultUserRole())
+				}
+				if oldRole == "admin" && user.Role != "admin" {
+					bindingSuperAdmin = "delete"
+				} else if user.Role == "admin" {
+					bindingSuperAdmin = "ensure"
+				}
+			} else {
+				// Update last login
+				user.LastLogin = time.Now()
+				if avatarURL := sanitizeAvatarURL(userInfo.AvatarURL); isInvalidStoredAvatarURL(user.AvatarURL) {
+					user.AvatarURL = avatarURL
+				} else if avatarURL != "" && user.AvatarURL == "" {
+					user.AvatarURL = avatarURL
+				}
+				if userInfo.DisplayName != "" && user.DisplayName == "" {
+					user.DisplayName = userInfo.DisplayName
+				}
+				// Re-evaluate admin status on every login
+				oauthUIPromoted := hasUIPromotedBinding(ctx, ws.store, user.ID)
+				var newRole string
+				if multiIdentityOn {
+					emails, complete := collectVerifiedUserEmails(ctx, ws.store, user.ID, userInfo.Email)
+					newRole = determineUserRoleForEmails(emails, ws.adminEmails(), user.Role, ws.isDemotionSafe() && complete, oauthUIPromoted, ws.defaultUserRole())
+				} else {
+					newRole = determineUserRole(userInfo.Email, ws.adminEmails(), user.Role, ws.isDemotionSafe(), oauthUIPromoted, ws.defaultUserRole())
+				}
+				if user.Role != newRole {
+					oldRole := user.Role
+					ws.logger().Info("User role changed on login", "user_id", user.ID, "old_role", oldRole, "new_role", newRole)
+					user.Role = newRole
+					roleChanged = true
+					if oldRole == "admin" {
+						bindingSuperAdmin = "delete"
+						applyDefaultGrants = true
+					} else if newRole == "admin" {
+						bindingSuperAdmin = "ensure"
+					}
+				}
+			}
+			patch := signInUserPatch{
+				activating:     activating,
+				status:         user.Status,
+				roleChanged:    roleChanged,
+				role:           user.Role,
+				idpDisplayName: userInfo.DisplayName,
+				idpAvatarURL:   userInfo.AvatarURL,
+				lastLogin:      user.LastLogin,
+			}
+			var freshUser *store.User
+			txErr := ws.store.WithTx(ctx, func(tx store.Store) error {
+				if err := tx.LockUserRow(ctx, user.ID, true); err != nil {
+					return err
+				}
+				fresh, err := tx.GetUser(ctx, user.ID)
+				if err != nil {
+					return err
+				}
+				if fresh.Status == store.UserStatusSuspended {
+					return ErrUserSuspended
+				}
+				if fresh.Status != store.UserStatusActive && fresh.Status != store.UserStatusInvited {
+					return ErrAccessDenied
+				}
+				applySignInUserPatch(fresh, patch)
+				if err := tx.UpdateUser(ctx, fresh); err != nil {
+					return err
+				}
+				freshUser = fresh
+				return nil
+			})
+			if errors.Is(txErr, ErrUserSuspended) {
+				ws.logger().Warn("login rejected: user is suspended", "user_id", user.ID)
+				http.Redirect(w, r, "/login?error=suspended", http.StatusFound)
+				return
+			}
+			if errors.Is(txErr, ErrAccessDenied) {
+				rejectNonEligibleOAuthUser(ws, w, r, user.ID, "")
+				return
+			}
+			if txErr != nil {
+				if activating {
+					// The stored row is still invited: issue no token or
+					// session for it (mirrors provisionUser).
+					ws.logger().Error("Failed to activate invited user on login", "error", txErr)
+					http.Redirect(w, r, "/login?error=user_create_failed", http.StatusFound)
+					return
+				}
+				ws.logger().Warn("Failed to update user on login", "user_id", user.ID, "error", txErr)
+				syncGrants = false
+			} else {
+				if freshUser != nil {
+					user = freshUser
+				}
+				if activating {
+					LogInviteAudit(ctx, ws.auditLogger(), InviteAuditUserActivated, userInfo.Email, "", user.ID, userInfo.Email, nil)
+				}
+				// Apply binding changes only after UpdateUser has succeeded.
+				switch bindingSuperAdmin {
+				case "ensure":
+					ensureSuperAdminRoleBinding(ctx, ws.store, user.ID)
+				case "delete":
+					deleteSuperAdminRoleBinding(ctx, ws.store, user.ID)
+				}
+			}
+		}
+
+		// Make the hub-members group, hub-viewer binding, or custom default role
+		// binding match the stored role (mirrors provisionUser). Skipped when
+		// UpdateUser failed, so the grants keep following the persisted role.
+		// Best-effort: a failure is logged and the login continues; the startup
+		// backfill repairs built-in grants.
+		if syncGrants {
+			var grantErr error
+			if applyDefaultGrants {
+				grantErr = applyDefaultUserRoleGrants(ctx, ws.store, user.ID, user.Role, ws.defaultUserRole(), ws.customDefaultRoleEnabled())
+			} else {
+				grantErr = syncHubRoleGrants(ctx, ws.store, user.ID, user.Role, store.SystemReconcileCreatedBy)
+			}
+			if grantErr != nil {
+				ws.logger().Warn("OAuth login: failed to sync hub role grants", "user_id", user.ID, "role", user.Role, "error", grantErr)
+			}
+		}
+		if syncGrants && roleChanged {
+			ws.publishConduitAuthzChanged(conduitAuthzMatch{UserID: user.ID})
 		}
 	}
 
-	// Make the hub-members group, hub-viewer binding, or custom default role
-	// binding match the stored role (mirrors provisionUser). Skipped when
-	// UpdateUser failed, so the grants keep following the persisted role.
-	// Best-effort: a failure is logged and the login continues; the startup
-	// backfill repairs built-in grants.
-	if syncGrants {
-		var grantErr error
-		if applyDefaultGrants {
-			grantErr = applyDefaultUserRoleGrants(ctx, ws.store, user.ID, user.Role, ws.defaultUserRole(), ws.customDefaultRoleEnabled())
-		} else {
-			grantErr = syncHubRoleGrants(ctx, ws.store, user.ID, user.Role, store.SystemReconcileCreatedBy)
-		}
-		if grantErr != nil {
-			ws.logger().Warn("OAuth login: failed to sync hub role grants", "user_id", user.ID, "role", user.Role, "error", grantErr)
-		}
-	}
-	if syncGrants && roleChanged {
-		ws.publishConduitAuthzChanged(conduitAuthzMatch{UserID: user.ID})
-	}
+	loginID, loginEmail, loginHD := loginIdentityFieldsFromBinding(binding, userInfo.Email)
+	authTime := time.Now().UTC().Unix()
 
 	// Generate Hub tokens if token service is available
 	if ws.userTokenSvc != nil {
@@ -5039,6 +5261,10 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 			Role:              user.Role,
 			SessionGeneration: user.SessionGeneration,
 			ClientType:        ClientTypeWeb,
+			LoginIdentityID:   loginID,
+			LoginEmail:        loginEmail,
+			LoginHostedDomain: loginHD,
+			AuthTime:          authTime,
 		})
 		if err != nil {
 			ws.logger().Warn("Failed to generate Hub tokens", "error", err)
@@ -5058,6 +5284,22 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 	session.Values[sessKeyUserAvatar] = user.AvatarURL
 	session.Values[sessKeyUserRole] = user.Role
 	session.Values[sessKeySessionGeneration] = user.SessionGeneration
+	if loginID != "" {
+		session.Values[sessKeyLoginIdentityID] = loginID
+	} else {
+		delete(session.Values, sessKeyLoginIdentityID)
+	}
+	if loginEmail != "" {
+		session.Values[sessKeyLoginEmail] = loginEmail
+	} else {
+		delete(session.Values, sessKeyLoginEmail)
+	}
+	if loginHD != "" {
+		session.Values[sessKeyLoginHD] = loginHD
+	} else {
+		delete(session.Values, sessKeyLoginHD)
+	}
+	session.Values[sessKeyAuthTime] = authTime
 
 	// Get returnTo and clear it
 	returnTo, _ := session.Values[sessKeyReturnTo].(string)
@@ -5080,6 +5322,39 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 	// The redirect goes to a path on this server only, whatever the
 	// session holds.
 	http.Redirect(w, r, localRedirectPath(returnTo), http.StatusFound)
+}
+
+func handleWebOAuthResolveError(ws *WebServer, w http.ResponseWriter, r *http.Request, resolveErr error, email string, signInDenialFn func(context.Context, string) string) {
+	switch {
+	case errors.Is(resolveErr, ErrUserSuspended):
+		ws.logger().Warn("login rejected: user is suspended")
+		http.Redirect(w, r, "/login?error=suspended", http.StatusFound)
+	case errors.Is(resolveErr, ErrAccessDenied):
+		denial := signInDenialFn(r.Context(), email)
+		if denial == "" {
+			denial = signInDeniedDomain
+		}
+		ws.logger().Warn("Unauthorized user", "reason", denial)
+		http.Redirect(w, r, "/login?error="+url.QueryEscape(denial), http.StatusFound)
+	case errors.Is(resolveErr, errBindingConflict):
+		ws.logger().Warn("OAuth callback: identity binding conflict")
+		http.Redirect(w, r, "/login?error=identity_binding_conflict", http.StatusFound)
+	case errors.Is(resolveErr, errNonAuthoritativeEmail):
+		ws.logger().Warn("OAuth callback: non-authoritative email domain")
+		http.Redirect(w, r, "/login?error=non_authoritative_email", http.StatusFound)
+	default:
+		ws.logger().Error("OAuth callback: Google identity resolution failed", "error", resolveErr)
+		http.Redirect(w, r, "/login?error=user_create_failed", http.StatusFound)
+	}
+}
+
+func rejectNonEligibleOAuthUser(ws *WebServer, w http.ResponseWriter, r *http.Request, userID, status string) {
+	if status != "" {
+		ws.logger().Warn("login rejected: user status not eligible", "user_id", userID, "status", status)
+	} else {
+		ws.logger().Warn("login rejected: user status not eligible", "user_id", userID)
+	}
+	http.Redirect(w, r, "/login?error=unauthorized_domain", http.StatusFound)
 }
 
 // handleLogout clears the session and redirects to login (or returns JSON for API).

@@ -17,6 +17,7 @@ package principal
 import (
 	"context"
 	"reflect"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 )
@@ -94,6 +95,13 @@ type AuthenticatedUser struct {
 	// viewAsMember marks a web session that has hub-level admin grants
 	// dropped (ptone/scion#8648). When true, Role() reports "member".
 	viewAsMember bool
+
+	// Login authority metadata from the specific linked identity that
+	// authenticated the session (ptone/scion#12661).
+	loginIdentityID   string
+	loginEmail        string
+	loginHostedDomain string
+	authTime          time.Time
 }
 
 // NewAuthenticatedUser creates a new AuthenticatedUser.
@@ -168,6 +176,29 @@ func (u *AuthenticatedUser) WithCapturedSessionGeneration(gen int64) *Authentica
 func (u *AuthenticatedUser) CapturedSessionGeneration() (int64, bool) {
 	return u.sessionGen, u.sessionGenSet
 }
+
+// WithLoginIdentity returns a copy of u carrying the login-identity metadata
+// from the specific linked identity that authenticated the session.
+func (u *AuthenticatedUser) WithLoginIdentity(id, email, hostedDomain string, authTime time.Time) *AuthenticatedUser {
+	c := *u
+	c.loginIdentityID = id
+	c.loginEmail = email
+	c.loginHostedDomain = hostedDomain
+	c.authTime = authTime
+	return &c
+}
+
+// LoginIdentityID returns the external_identities ID that authenticated this session, if any.
+func (u *AuthenticatedUser) LoginIdentityID() string { return u.loginIdentityID }
+
+// LoginEmail returns the email of the linked identity that authenticated this session, if any.
+func (u *AuthenticatedUser) LoginEmail() string { return u.loginEmail }
+
+// LoginHostedDomain returns the Google Workspace hosted domain (hd) of the authenticating identity, if any.
+func (u *AuthenticatedUser) LoginHostedDomain() string { return u.loginHostedDomain }
+
+// AuthTime returns the interactive authentication timestamp of this session, or zero if unset.
+func (u *AuthenticatedUser) AuthTime() time.Time { return u.authTime }
 
 // ScopedUserIdentity wraps a UserIdentity with project and scope constraints.
 // It is produced when authenticating with a User Access Token (UAT).

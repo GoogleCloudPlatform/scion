@@ -192,6 +192,9 @@ type HubInstance func(*sql.Selector)
 // HubSetting is the predicate function for hubsetting builders.
 type HubSetting func(*sql.Selector)
 
+// IdentityLinkChallenge is the predicate function for identitylinkchallenge builders.
+type IdentityLinkChallenge func(*sql.Selector)
+
 // IntegrationConfig is the predicate function for integrationconfig builders.
 type IntegrationConfig func(*sql.Selector)
 
@@ -467,6 +470,9 @@ type UserDeletionAgent func(*sql.Selector)
 
 // UserExecContainer is the predicate function for userexeccontainer builders.
 type UserExecContainer func(*sql.Selector)
+
+// UserMerge is the predicate function for usermerge builders.
+type UserMerge func(*sql.Selector)
 
 // UserTerminalWorkspace is the predicate function for userterminalworkspace builders.
 type UserTerminalWorkspace func(*sql.Selector)

@@ -839,11 +839,15 @@ func TestAuthRefreshRoleReevaluation(t *testing.T) {
 	})
 }
 
-// failingUserLookupStore wraps a store and makes the by-email user lookup fail
-// with a non-ErrNotFound error, simulating a transient database failure.
+// failingUserLookupStore wraps a store and makes user lookups fail with a
+// non-ErrNotFound error, simulating a transient database failure.
 type failingUserLookupStore struct {
 	store.Store
 	err error
+}
+
+func (f *failingUserLookupStore) GetUser(context.Context, string) (*store.User, error) {
+	return nil, f.err
 }
 
 func (f *failingUserLookupStore) GetUserByEmail(context.Context, string) (*store.User, error) {

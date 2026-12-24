@@ -100,11 +100,19 @@ type UserTokenClaims struct {
 	// admin grants dropped (ptone/scion#8648). Only ClientTypeWeb tokens
 	// may carry it. It only ever removes authority.
 	ViewAsMember bool `json:"vam,omitempty"`
+	// LoginIdentityID, LoginEmail, LoginHostedDomain, and AuthTime record the
+	// specific external_identities binding and interactive authentication time
+	// that established this session (ptone/scion#12661). Preserved verbatim
+	// across token refreshes and session re-mints.
+	LoginIdentityID   string `json:"lid,omitempty"`
+	LoginEmail        string `json:"lemail,omitempty"`
+	LoginHostedDomain string `json:"lhd,omitempty"`
+	AuthTime          int64  `json:"auth_time,omitempty"`
 }
 
 // UserTokenSubject holds the subject identity and session attributes carried
 // in a minted hub user JWT. Passing a struct ensures every mint call site
-// explicitly sets or preserves ViewAsMember.
+// explicitly sets or preserves ViewAsMember and login-identity metadata.
 type UserTokenSubject struct {
 	UserID            string
 	Email             string
@@ -113,6 +121,10 @@ type UserTokenSubject struct {
 	SessionGeneration int64
 	ClientType        ClientType
 	ViewAsMember      bool
+	LoginIdentityID   string
+	LoginEmail        string
+	LoginHostedDomain string
+	AuthTime          int64
 }
 
 // UserTokenConfig holds configuration for user token generation.
@@ -317,6 +329,10 @@ func (s *UserTokenService) generateToken(sub UserTokenSubject, tokenType UserTok
 		ClientType:        sub.ClientType,
 		SessionGeneration: sub.SessionGeneration,
 		ViewAsMember:      sub.ViewAsMember,
+		LoginIdentityID:   sub.LoginIdentityID,
+		LoginEmail:        sub.LoginEmail,
+		LoginHostedDomain: sub.LoginHostedDomain,
+		AuthTime:          sub.AuthTime,
 	}
 
 	token, err := s.signClaims(claims, now)

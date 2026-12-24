@@ -462,3 +462,227 @@ func TestExternalIdentityStore_UserDeleteCascade(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, bindings, 0, "bindings should be empty after cascade delete")
 }
+
+// ---------------------------------------------------------------------------
+// Multi-Identity P1: new fields, primary partial unique index, CRUD, backfill
+// ---------------------------------------------------------------------------
+
+func TestExternalIdentityStore_MultiIdentityFieldsAndCRUD(t *testing.T) {
+	ctx := context.Background()
+	s := newTestExtIDStore(t)
+	userID := seedUser(t, ctx, s, "alice@gmail.com")
+
+	loginAt := time.Now().UTC().Truncate(time.Microsecond)
+	id1 := uuid.NewString()
+	err := s.CreateExternalIdentity(ctx, &store.ExternalIdentityBinding{
+		ID:            id1,
+		Provider:      "google",
+		Issuer:        "https://accounts.google.com",
+		Subject:       "sub-primary",
+		UserID:        userID,
+		Email:         "Alice@Gmail.com",
+		EmailVerified: true,
+		HostedDomain:  "",
+		DisplayName:   "Alice Personal",
+		AvatarURL:     "https://lh3.googleusercontent.com/alice",
+		IsPrimary:     true,
+		LastLoginAt:   &loginAt,
+	})
+	require.NoError(t, err)
+
+	got, err := s.GetExternalIdentityByID(ctx, id1)
+	require.NoError(t, err)
+	assert.Equal(t, "alice@gmail.com", got.Email)
+	assert.True(t, got.EmailVerified)
+	assert.Equal(t, "", got.HostedDomain)
+	assert.Equal(t, "Alice Personal", got.DisplayName)
+	assert.Equal(t, "https://lh3.googleusercontent.com/alice", got.AvatarURL)
+	assert.True(t, got.IsPrimary)
+	require.NotNil(t, got.LastLoginAt)
+	assert.Equal(t, loginAt.UnixMicro(), got.LastLoginAt.UTC().UnixMicro())
+
+	// Second non-primary binding for the same user succeeds.
+	id2 := uuid.NewString()
+	err = s.CreateExternalIdentity(ctx, &store.ExternalIdentityBinding{
+		ID:            id2,
+		Provider:      "google",
+		Issuer:        "https://accounts.google.com",
+		Subject:       "sub-work",
+		UserID:        userID,
+		Email:         "alice@corp.example",
+		EmailVerified: true,
+		HostedDomain:  "CORP.EXAMPLE",
+		DisplayName:   "Alice Work",
+		IsPrimary:     false,
+	})
+	require.NoError(t, err)
+
+	// Attempting a second primary binding for the same user fails the partial unique index.
+	err = s.CreateExternalIdentity(ctx, &store.ExternalIdentityBinding{
+		ID:            uuid.NewString(),
+		Provider:      "google",
+		Issuer:        "https://accounts.google.com",
+		Subject:       "sub-second-primary",
+		UserID:        userID,
+		Email:         "alice2@corp.example",
+		EmailVerified: true,
+		IsPrimary:     true,
+	})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, store.ErrAlreadyExists)
+
+	// Lookup by email (case-insensitive).
+	byEmail, err := s.GetExternalIdentitiesByEmail(ctx, "ALICE@CORP.EXAMPLE")
+	require.NoError(t, err)
+	require.Len(t, byEmail, 1)
+	assert.Equal(t, id2, byEmail[0].ID)
+	assert.Equal(t, "corp.example", byEmail[0].HostedDomain)
+
+	// UpdateExternalIdentity updates fields.
+	later := loginAt.Add(time.Minute)
+	byEmail[0].DisplayName = "Alice Work Updated"
+	byEmail[0].LastLoginAt = &later
+	require.NoError(t, s.UpdateExternalIdentity(ctx, byEmail[0]))
+
+	updated, err := s.GetExternalIdentityByID(ctx, id2)
+	require.NoError(t, err)
+	assert.Equal(t, "Alice Work Updated", updated.DisplayName)
+	require.NotNil(t, updated.LastLoginAt)
+	assert.Equal(t, later.UnixMicro(), updated.LastLoginAt.UTC().UnixMicro())
+
+	// DeleteExternalIdentity removes the binding.
+	require.NoError(t, s.DeleteExternalIdentity(ctx, id2))
+	_, err = s.GetExternalIdentityByID(ctx, id2)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+	assert.ErrorIs(t, s.DeleteExternalIdentity(ctx, id2), store.ErrNotFound)
+}
+
+func TestExternalIdentityStore_BackfillPrimaryExternalIdentities(t *testing.T) {
+	ctx := context.Background()
+	s := newTestExtIDStore(t)
+
+	// User 1: two Google bindings, neither primary; second matches users.email.
+	u1 := seedUser(t, ctx, s, "u1-match@corp.example")
+	require.NoError(t, s.CreateExternalIdentity(ctx, &store.ExternalIdentityBinding{
+		ID:       uuid.NewString(),
+		Provider: "google",
+		Issuer:   "https://accounts.google.com",
+		Subject:  "u1-sub-1",
+		UserID:   u1,
+		Email:    "u1-other@gmail.com",
+	}))
+	u1MatchID := uuid.NewString()
+	require.NoError(t, s.CreateExternalIdentity(ctx, &store.ExternalIdentityBinding{
+		ID:       u1MatchID,
+		Provider: "google",
+		Issuer:   "https://accounts.google.com",
+		Subject:  "u1-sub-2",
+		UserID:   u1,
+		Email:    "u1-match@corp.example",
+	}))
+
+	// User 2: already has a primary binding — must be untouched.
+	u2 := seedUser(t, ctx, s, "u2@gmail.com")
+	u2PrimaryID := uuid.NewString()
+	require.NoError(t, s.CreateExternalIdentity(ctx, &store.ExternalIdentityBinding{
+		ID:        u2PrimaryID,
+		Provider:  "google",
+		Issuer:    "https://accounts.google.com",
+		Subject:   "u2-sub-1",
+		UserID:    u2,
+		Email:     "u2@gmail.com",
+		IsPrimary: true,
+	}))
+
+	// User 3: federation binding only — must never be marked primary.
+	u3 := seedUser(t, ctx, s, "u3@fed.invalid")
+	u3FedID := uuid.NewString()
+	require.NoError(t, s.CreateExternalIdentity(ctx, &store.ExternalIdentityBinding{
+		ID:       u3FedID,
+		Provider: store.FederationIdentityProvider,
+		Issuer:   "https://peer.example.com",
+		Subject:  "fed-sub-3",
+		UserID:   u3,
+		Email:    "u3@fed.invalid",
+	}))
+
+	// Pre-PR-1 mixed-case email stored directly in DB (bypassing CreateExternalIdentity normalization).
+	u4 := seedUser(t, ctx, s, "mixedcase@corp.example")
+	u4UID, err := uuid.Parse(u4)
+	require.NoError(t, err)
+	u4BindID := uuid.New()
+	_, err = s.client.ExternalIdentity.Create().
+		SetID(u4BindID).
+		SetProvider("google").
+		SetIssuer("https://accounts.google.com").
+		SetSubject("u4-mixed-sub").
+		SetUserID(u4UID).
+		SetEmail("MixedCase@Corp.Example").
+		Save(ctx)
+	require.NoError(t, err)
+
+	promoted, err := s.BackfillPrimaryExternalIdentities(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 2, promoted)
+
+	gotU1Match, err := s.GetExternalIdentityByID(ctx, u1MatchID)
+	require.NoError(t, err)
+	assert.True(t, gotU1Match.IsPrimary)
+
+	gotU3Fed, err := s.GetExternalIdentityByID(ctx, u3FedID)
+	require.NoError(t, err)
+	assert.False(t, gotU3Fed.IsPrimary)
+
+	byEmail, err := s.GetExternalIdentitiesByEmail(ctx, "mixedcase@corp.example")
+	require.NoError(t, err)
+	require.Len(t, byEmail, 1)
+	assert.Equal(t, u4BindID.String(), byEmail[0].ID)
+	assert.Equal(t, "mixedcase@corp.example", byEmail[0].Email)
+	assert.True(t, byEmail[0].IsPrimary)
+
+	// Running backfill a second time is idempotent (0 promoted).
+	promoted2, err := s.BackfillPrimaryExternalIdentities(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 0, promoted2)
+}
+
+func TestUserStore_MergedStatusGuards(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	us := NewUserStore(client)
+
+	// CreateUser refuses UserStatusMerged directly.
+	err := us.CreateUser(ctx, &store.User{
+		ID:          uuid.NewString(),
+		Email:       "direct-merged@example.com",
+		DisplayName: "Direct Merged",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusMerged,
+	})
+	assert.ErrorIs(t, err, store.ErrUserMerged)
+
+	// Create active user, mark merged, then verify UpdateUser refuses mutation.
+	u := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "to-merge@example.com",
+		DisplayName: "To Merge",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	require.NoError(t, us.CreateUser(ctx, u))
+
+	// UpdateUser refuses setting status to merged.
+	u.Status = store.UserStatusMerged
+	assert.ErrorIs(t, us.UpdateUser(ctx, u), store.ErrUserMerged)
+
+	// MarkUserMerged transitions status to merged.
+	require.NoError(t, us.MarkUserMerged(ctx, u.ID))
+	got, err := us.GetUser(ctx, u.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.UserStatusMerged, got.Status)
+
+	// UpdateUser refuses mutating or reactivating a merged user.
+	got.Status = store.UserStatusActive
+	got.DisplayName = "Reactivated"
+	assert.ErrorIs(t, us.UpdateUser(ctx, got), store.ErrUserMerged)
+}

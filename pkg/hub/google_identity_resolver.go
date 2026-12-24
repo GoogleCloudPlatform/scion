@@ -52,6 +52,11 @@ type ResolvePolicy struct {
 	// It never bypasses the suspension check on an already-bound user — that
 	// check runs unconditionally in Resolve/resolveAfterConflict.
 	PreAuthorized bool
+
+	// DisallowServiceAccounts refuses *.gserviceaccount.com identities on both
+	// existing-binding resolution and first-time bootstrap. Interactive OAuth
+	// callers always set this to true.
+	DisallowServiceAccounts bool
 }
 
 // GoogleIdentityResolver resolves a validated Google identity (see
@@ -273,19 +278,26 @@ func NewGoogleIdentityResolver(
 	}
 }
 
-// Resolve resolves a validated Google identity to a local Hub user. The flow
-// is:
+// Resolve resolves a validated Google identity to a local Hub user.
+func (r *GoogleIdentityResolver) Resolve(ctx context.Context, identity *ValidatedGoogleIdentity, policy ResolvePolicy) (*store.User, error) {
+	user, _, err := r.ResolveWithBinding(ctx, identity, policy)
+	return user, err
+}
+
+// ResolveWithBinding resolves a validated Google identity to a local Hub user
+// and its external_identities binding. The flow is:
 //
 //  1. Look up existing binding by (provider, canonical issuer, sub).
 //  2. If found: verify the bound user exists, apply the live sign-in policy
-//     and account-state handling (suspension, authorization unless
-//     PreAuthorized, invited activation, role/grant sync), update email if
-//     changed. Return the user.
+//     and account-state handling (suspension, merged/non-eligible refusal,
+//     authorization unless PreAuthorized, invited activation, role/grant
+//     sync), update email if changed (updating users.email only when the
+//     binding is primary). Return the user and binding.
 //  3. If not found: attempt first-time bootstrap via email, guarded by the
 //     authoritative email domain requirement, and apply the same policy and
 //     account-state handling to the matched record.
-//  4. Create atomic binding and return user.
-func (r *GoogleIdentityResolver) Resolve(ctx context.Context, identity *ValidatedGoogleIdentity, policy ResolvePolicy) (*store.User, error) {
+//  4. Create atomic binding and return user and binding.
+func (r *GoogleIdentityResolver) ResolveWithBinding(ctx context.Context, identity *ValidatedGoogleIdentity, policy ResolvePolicy) (*store.User, *store.ExternalIdentityBinding, error) {
 	if identity == nil {
 		// A GoogleCredentialValidator that returns (nil, nil) is a contract
 		// violation, not a verification failure — return a generic error
@@ -293,7 +305,7 @@ func (r *GoogleIdentityResolver) Resolve(ctx context.Context, identity *Validate
 		// below. Both callers (ge_exchange.go and auth_external_bearer.go)
 		// already map an unrecognized Resolve error to a 5xx, not the 4xx
 		// arms reserved for the named sentinels below.
-		return nil, fmt.Errorf("google identity resolver: no identity to resolve")
+		return nil, nil, fmt.Errorf("google identity resolver: no identity to resolve")
 	}
 
 	// See isReservedPlatformIdentity: every path that provisions a user or
@@ -303,85 +315,120 @@ func (r *GoogleIdentityResolver) Resolve(ctx context.Context, identity *Validate
 	// The platform service account and the proxy driver principals (WS2)
 	// are transport identities, never users.
 	if r.isTransportIdentity(identity.Email) {
-		return nil, ErrAccessDenied
+		return nil, nil, ErrAccessDenied
 	}
 	// The reserved test-identity domain is never provisioned or resolved
 	// here: test identities authenticate only with their own hub token.
 	if isReservedTestIdentityEmail(identity.Email) {
-		return nil, ErrAccessDenied
+		return nil, nil, ErrAccessDenied
+	}
+	if policy.DisallowServiceAccounts && isGoogleServiceAccount(identity.Email) {
+		return nil, nil, ErrAccessDenied
 	}
 
 	canonicalIssuer := canonicalizeGoogleIssuer(identity.Issuer)
+	normalizedHD := strings.ToLower(strings.TrimSpace(identity.HostedDomain))
 
 	// Step 1: Look up existing binding.
 	binding, err := r.extIDs.GetExternalIdentity(ctx, "google", canonicalIssuer, identity.Subject)
 	if err == nil {
-		// Binding exists — verify the bound user. Suspension is always
-		// enforced here, regardless of policy.PreAuthorized.
+		// Binding exists — verify the bound user. Suspension and non-eligible
+		// statuses (including merged) are always enforced here, regardless of
+		// policy.PreAuthorized.
 		user, err := r.users.GetUser(ctx, binding.UserID)
 		if err != nil {
 			r.log.Error("google identity resolver: bound user not found",
 				"binding_id", binding.ID,
 				"user_id", binding.UserID,
 				"sub", identity.Subject)
-			return nil, fmt.Errorf("bound user not found: %w", err)
+			return nil, nil, fmt.Errorf("bound user not found: %w", err)
 		}
 		if user == nil {
-			return nil, fmt.Errorf("google identity resolver: bound user record is nil")
+			return nil, nil, fmt.Errorf("google identity resolver: bound user record is nil")
 		}
 
 		if user.Status == store.UserStatusSuspended {
-			return nil, ErrUserSuspended
+			return nil, nil, ErrUserSuspended
+		}
+		if user.Status != store.UserStatusActive && user.Status != store.UserStatusInvited {
+			return nil, nil, ErrAccessDenied
 		}
 		if !user.IsHumanKind() || isReservedTestIdentityEmail(user.Email) {
-			return nil, ErrAccessDenied
+			return nil, nil, ErrAccessDenied
 		}
 
 		// Email drift: the presented email no longer matches the binding's
 		// recorded email (informational, never relinks the subject-bound
-		// identity). Reassign user.Email here, before the policy call, only
-		// when the profile email still matched the old binding email — so
-		// authorize evaluates the presented email and the helper's UpdateUser
-		// persists it in the same write. The binding's own record of the
-		// email is updated further down, only after the policy call
-		// succeeds: on denial neither the binding nor the profile email may
-		// change (see the return below).
+		// identity). Update users.email ONLY when this binding is primary
+		// (or for legacy un-backfilled single-binding rows whose email still
+		// matches users.email and where no other primary exists). The binding's
+		// own record of the email is updated further down, only after the
+		// policy call succeeds: on denial neither the binding nor the profile
+		// email may change.
 		normalizedEmail := strings.ToLower(identity.Email)
 		bindingEmailStale := strings.ToLower(binding.Email) != normalizedEmail
 		callerChangedEmail := false
-		if bindingEmailStale && strings.EqualFold(user.Email, binding.Email) {
-			user.Email = normalizedEmail
-			callerChangedEmail = true
+		if bindingEmailStale && (binding.IsPrimary || strings.EqualFold(user.Email, binding.Email)) {
+			// If binding.IsPrimary is false (e.g. a legacy un-backfilled row),
+			// double-check that no OTHER binding for this user is primary before
+			// touching users.email.
+			canUpdateUserEmail := binding.IsPrimary
+			if !canUpdateUserEmail {
+				if allBindings, listErr := r.extIDs.GetExternalIdentitiesByUserID(ctx, user.ID); listErr == nil {
+					otherPrimary := false
+					for _, eb := range allBindings {
+						if eb.ID != binding.ID && eb.IsPrimary {
+							otherPrimary = true
+							break
+						}
+					}
+					canUpdateUserEmail = !otherPrimary
+				}
+			}
+			if canUpdateUserEmail {
+				user.Email = normalizedEmail
+				callerChangedEmail = true
+			}
 		}
 
-		// Apply the same live sign-in policy and account-state handling
-		// every sign-in path shares (see applyLiveSignInPolicy): the live
-		// access policy (unless PreAuthorized), invited-record activation,
-		// and role/grant sync — identical to the email-match branch above,
-		// so an already-bound identity is re-checked on every issuance, not
-		// just at first link. Suspension was already checked above; the
-		// helper re-checks it too, matching every other caller.
-		//
-		// This branch runs on every issuance (e.g. every external-bearer
-		// request for an already-linked identity), unlike the one-time
-		// linking paths above, so it does NOT always-persist: persistence
-		// and grant sync only happen when something actually changed
-		// (activation, a role change, a profile backfill, or the presented-
-		// email update above) — an unconditional per-request full-row write
-		// would risk overwriting a concurrent admin suspension or role
-		// change with the stale value this request read.
-		user, err = applyLiveSignInPolicy(ctx, r.liveSignInPolicyDeps(), user, identity.DisplayName, identity.AvatarURL, policy.PreAuthorized, signInPolicyPersistOpts{CallerChanged: callerChangedEmail})
+		user, err = applyLiveSignInPolicy(ctx, r.liveSignInPolicyDeps(), user, identity.DisplayName, identity.AvatarURL, policy.PreAuthorized, signInPolicyPersistOpts{
+			CallerChanged: callerChangedEmail,
+			LoginEmail:    normalizedEmail,
+		})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
 		if bindingEmailStale {
 			r.log.Info("google identity resolver: updating binding email",
 				"sub", identity.Subject, "user_id", user.ID)
 			_ = r.extIDs.UpdateExternalIdentityEmail(ctx, binding.ID, normalizedEmail)
+			binding.Email = normalizedEmail
+		}
+		const lastLoginRefreshInterval = time.Hour
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		sanitizedAvatar := sanitizeAvatarURL(identity.AvatarURL)
+		lastLoginStale := binding.LastLoginAt == nil || now.Sub(*binding.LastLoginAt) > lastLoginRefreshInterval
+		if !binding.EmailVerified ||
+			lastLoginStale ||
+			(normalizedHD != "" && binding.HostedDomain != normalizedHD) ||
+			(identity.DisplayName != "" && binding.DisplayName == "") ||
+			(sanitizedAvatar != "" && binding.AvatarURL == "") {
+			binding.EmailVerified = true
+			if normalizedHD != "" {
+				binding.HostedDomain = normalizedHD
+			}
+			if identity.DisplayName != "" && binding.DisplayName == "" {
+				binding.DisplayName = identity.DisplayName
+			}
+			if sanitizedAvatar != "" && binding.AvatarURL == "" {
+				binding.AvatarURL = sanitizedAvatar
+			}
+			binding.LastLoginAt = &now
+			_ = r.extIDs.UpdateExternalIdentity(ctx, binding)
 		}
 
-		return user, nil
+		return user, binding, nil
 	}
 
 	// A binding-lookup fault that is not "no such binding" must not be
@@ -392,20 +439,20 @@ func (r *GoogleIdentityResolver) Resolve(ctx context.Context, identity *Validate
 	if !errors.Is(err, store.ErrNotFound) {
 		r.log.Error("google identity resolver: external identity lookup failed",
 			"sub", identity.Subject, "error", err)
-		return nil, fmt.Errorf("check external identity binding: %w", err)
+		return nil, nil, fmt.Errorf("check external identity binding: %w", err)
 	}
 
 	// Step 2: No existing binding — attempt first-time bootstrap.
 	// Automatic bootstrap only for authoritative email domains: Gmail,
-	// verified Workspace hd, or a Google service-account email (Google
-	// controls gserviceaccount.com, so SA emails are authoritative too).
+	// verified Workspace hd, or (when service accounts are allowed) a Google
+	// service-account email.
 	authoritative := isAuthoritativeEmailDomain(identity.Email, identity.HostedDomain) ||
-		isGoogleServiceAccount(identity.Email)
+		(!policy.DisallowServiceAccounts && isGoogleServiceAccount(identity.Email))
 	if !authoritative {
 		r.log.Warn("google identity resolver: non-authoritative email, cannot auto-link",
 			"hd", identity.HostedDomain,
 			"sub", identity.Subject)
-		return nil, errNonAuthoritativeEmail
+		return nil, nil, errNonAuthoritativeEmail
 	}
 
 	// Look up existing user by email.
@@ -413,7 +460,7 @@ func (r *GoogleIdentityResolver) Resolve(ctx context.Context, identity *Validate
 	existingUser, err := r.users.GetUserByEmail(ctx, normalizedEmail)
 	if err == nil {
 		if existingUser == nil {
-			return nil, fmt.Errorf("google identity resolver: existing user record is nil")
+			return nil, nil, fmt.Errorf("google identity resolver: existing user record is nil")
 		}
 		// Found a user by email. Verify no conflicting binding exists.
 		// The store returns an empty slice and a nil error for a user with
@@ -423,50 +470,64 @@ func (r *GoogleIdentityResolver) Resolve(ctx context.Context, identity *Validate
 		if listErr != nil {
 			r.log.Error("google identity resolver: existing identities lookup failed",
 				"sub", identity.Subject, "user_id", existingUser.ID, "error", listErr)
-			return nil, fmt.Errorf("look up existing identities for user: %w", listErr)
+			return nil, nil, fmt.Errorf("look up existing identities for user: %w", listErr)
 		}
+		hasPrimary := false
 		for _, eb := range existingBindings {
+			if eb.IsPrimary {
+				hasPrimary = true
+			}
 			if eb.Provider == "google" && eb.Issuer == canonicalIssuer && eb.Subject != identity.Subject {
 				// Another Google subject is already bound to this user.
 				r.log.Error("google identity resolver: conflicting Google binding",
 					"existing_sub", eb.Subject,
 					"new_sub", identity.Subject,
 					"user_id", existingUser.ID)
-				return nil, errBindingConflict
+				return nil, nil, errBindingConflict
 			}
 		}
 
 		// Apply the same live sign-in policy and account-state handling
 		// every sign-in path shares (see applyLiveSignInPolicy): suspension,
-		// the live access policy (unless PreAuthorized), invited-record
-		// activation, and role/grant sync. On denial, no identity link is
-		// created for this sign-in.
-		existingUser, err = applyLiveSignInPolicy(ctx, r.liveSignInPolicyDeps(), existingUser, identity.DisplayName, identity.AvatarURL, policy.PreAuthorized, signInPolicyPersistOpts{AlwaysPersist: true})
+		// merged/non-eligible refusal, the live access policy (unless
+		// PreAuthorized), invited-record activation, and role/grant sync.
+		// On denial, no identity link is created for this sign-in.
+		existingUser, err = applyLiveSignInPolicy(ctx, r.liveSignInPolicyDeps(), existingUser, identity.DisplayName, identity.AvatarURL, policy.PreAuthorized, signInPolicyPersistOpts{
+			AlwaysPersist: true,
+			LoginEmail:    normalizedEmail,
+		})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
 		// Create the binding atomically. If a concurrent resolution already
 		// created it (unique constraint violation), fall back to the winner's
 		// binding — this is the conflict-safe race-resolution path.
-		now := time.Now()
-		if err := r.extIDs.CreateExternalIdentity(ctx, &ExternalIdentityBinding{
-			ID:        uuid.New().String(),
-			Provider:  "google",
-			Issuer:    canonicalIssuer,
-			Subject:   identity.Subject,
-			UserID:    existingUser.ID,
-			Email:     normalizedEmail,
-			CreatedAt: now,
-			UpdatedAt: now,
-		}); err != nil {
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		newBinding := &ExternalIdentityBinding{
+			ID:            uuid.New().String(),
+			Provider:      "google",
+			Issuer:        canonicalIssuer,
+			Subject:       identity.Subject,
+			UserID:        existingUser.ID,
+			Email:         normalizedEmail,
+			EmailVerified: true,
+			HostedDomain:  normalizedHD,
+			DisplayName:   identity.DisplayName,
+			AvatarURL:     sanitizeAvatarURL(identity.AvatarURL),
+			IsPrimary:     !hasPrimary,
+			LastLoginAt:   &now,
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}
+		if err := r.extIDs.CreateExternalIdentity(ctx, newBinding); err != nil {
 			return r.resolveAfterConflict(ctx, canonicalIssuer, identity, existingUser.ID, err)
 		}
 
 		r.log.Info("google identity resolver: created new binding for existing user",
 			"sub", identity.Subject,
 			"user_id", existingUser.ID)
-		return existingUser, nil
+		return existingUser, newBinding, nil
 	}
 
 	// As with the binding lookup above, only store.ErrNotFound means "no
@@ -475,7 +536,7 @@ func (r *GoogleIdentityResolver) Resolve(ctx context.Context, identity *Validate
 	if !errors.Is(err, store.ErrNotFound) {
 		r.log.Error("google identity resolver: user lookup by email failed",
 			"sub", identity.Subject, "error", err)
-		return nil, fmt.Errorf("look up user by email: %w", err)
+		return nil, nil, fmt.Errorf("look up user by email: %w", err)
 	}
 
 	// No existing user by email — provision a new user through the normal path.
@@ -487,25 +548,32 @@ func (r *GoogleIdentityResolver) Resolve(ctx context.Context, identity *Validate
 	// provisioned flag distinguishes the two cases for orphan cleanup below.
 	user, provisioned, err := r.provisionNewUser(ctx, identity, policy)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// Create the binding. If a concurrent resolution already created it
 	// (unique constraint violation), resolve via the winning binding and
 	// clean up the orphaned user only if we actually provisioned a NEW user
 	// that differs from the winner's user.
-	now := time.Now()
-	if err := r.extIDs.CreateExternalIdentity(ctx, &ExternalIdentityBinding{
-		ID:        uuid.New().String(),
-		Provider:  "google",
-		Issuer:    canonicalIssuer,
-		Subject:   identity.Subject,
-		UserID:    user.ID,
-		Email:     normalizedEmail,
-		CreatedAt: now,
-		UpdatedAt: now,
-	}); err != nil {
-		winner, resolveErr := r.resolveAfterConflict(ctx, canonicalIssuer, identity, "", err)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	newBinding := &ExternalIdentityBinding{
+		ID:            uuid.New().String(),
+		Provider:      "google",
+		Issuer:        canonicalIssuer,
+		Subject:       identity.Subject,
+		UserID:        user.ID,
+		Email:         normalizedEmail,
+		EmailVerified: true,
+		HostedDomain:  normalizedHD,
+		DisplayName:   identity.DisplayName,
+		AvatarURL:     sanitizeAvatarURL(identity.AvatarURL),
+		IsPrimary:     true,
+		LastLoginAt:   &now,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if err := r.extIDs.CreateExternalIdentity(ctx, newBinding); err != nil {
+		winner, winnerBinding, resolveErr := r.resolveAfterConflict(ctx, canonicalIssuer, identity, "", err)
 		// Orphan cleanup: only delete if we provisioned a new user AND the
 		// winner resolved to a different user. When all concurrent resolutions
 		// converge on the same user (via email-collision resolution), the
@@ -513,10 +581,10 @@ func (r *GoogleIdentityResolver) Resolve(ctx context.Context, identity *Validate
 		if provisioned && resolveErr == nil && winner != nil && winner.ID != user.ID {
 			r.cleanupProvisionedUser(ctx, user.ID)
 		}
-		return winner, resolveErr
+		return winner, winnerBinding, resolveErr
 	}
 
-	return user, nil
+	return user, newBinding, nil
 }
 
 // resolveAfterConflict handles the case where CreateExternalIdentity failed
@@ -526,14 +594,14 @@ func (r *GoogleIdentityResolver) Resolve(ctx context.Context, identity *Validate
 // If expectedUserID is non-empty (linking to an existing user), the winner's
 // binding must point to the same user — otherwise it fails closed with
 // errBindingConflict to prevent silently adopting a mismatched user.
-func (r *GoogleIdentityResolver) resolveAfterConflict(ctx context.Context, canonicalIssuer string, identity *ValidatedGoogleIdentity, expectedUserID string, createErr error) (*store.User, error) {
+func (r *GoogleIdentityResolver) resolveAfterConflict(ctx context.Context, canonicalIssuer string, identity *ValidatedGoogleIdentity, expectedUserID string, createErr error) (*store.User, *store.ExternalIdentityBinding, error) {
 	// Retry by looking up the binding the winner created.
 	winner, err := r.extIDs.GetExternalIdentity(ctx, "google", canonicalIssuer, identity.Subject)
 	if err != nil {
 		// Binding still not found: this was a genuine error, not a race.
 		r.log.Error("google identity resolver: binding creation failed and no winning binding found",
 			"create_error", createErr, "lookup_error", err, "sub", identity.Subject)
-		return nil, fmt.Errorf("failed to create identity binding: %w", createErr)
+		return nil, nil, fmt.Errorf("failed to create identity binding: %w", createErr)
 	}
 
 	// If we expected a specific user (existing-user linkage path), validate
@@ -542,24 +610,27 @@ func (r *GoogleIdentityResolver) resolveAfterConflict(ctx context.Context, canon
 		r.log.Error("google identity resolver: conflict resolution mismatch — winner bound to different user",
 			"expected_user_id", expectedUserID, "winner_user_id", winner.UserID,
 			"sub", identity.Subject)
-		return nil, errBindingConflict
+		return nil, nil, errBindingConflict
 	}
 
 	// Found the winner's binding — resolve to the winner's user.
 	user, err := r.users.GetUser(ctx, winner.UserID)
 	if err != nil {
-		return nil, fmt.Errorf("bound user not found after conflict resolution: %w", err)
+		return nil, nil, fmt.Errorf("bound user not found after conflict resolution: %w", err)
 	}
 	if user == nil {
-		return nil, fmt.Errorf("google identity resolver: resolved user record is nil")
+		return nil, nil, fmt.Errorf("google identity resolver: resolved user record is nil")
 	}
-	if user.Status == "suspended" {
-		return nil, ErrUserSuspended
+	if user.Status == store.UserStatusSuspended {
+		return nil, nil, ErrUserSuspended
+	}
+	if user.Status != store.UserStatusActive && user.Status != store.UserStatusInvited {
+		return nil, nil, ErrAccessDenied
 	}
 
 	r.log.Info("google identity resolver: resolved to existing binding after race",
 		"sub", identity.Subject, "user_id", user.ID)
-	return user, nil
+	return user, winner, nil
 }
 
 // provisionNewUser creates a new user via the normal Hub provisioning path.

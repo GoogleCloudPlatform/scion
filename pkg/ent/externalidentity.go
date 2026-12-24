@@ -29,6 +29,18 @@ type ExternalIdentity struct {
 	UserID uuid.UUID `json:"user_id,omitempty"`
 	// Email at binding time (informational)
 	Email string `json:"email,omitempty"`
+	// Whether the provider asserted email_verified=true at link/login
+	EmailVerified bool `json:"email_verified,omitempty"`
+	// Provider-asserted hosted domain (Google Workspace hd claim; empty for consumer accounts)
+	HostedDomain string `json:"hosted_domain,omitempty"`
+	// Provider-asserted display name for this identity
+	DisplayName string `json:"display_name,omitempty"`
+	// Provider-asserted avatar URL for this identity
+	AvatarURL string `json:"avatar_url,omitempty"`
+	// True for the user's selected primary interactive identity
+	IsPrimary bool `json:"is_primary,omitempty"`
+	// Last time this specific identity authenticated a session
+	LastLoginAt *time.Time `json:"last_login_at,omitempty"`
 	// CreatedAt holds the value of the "created_at" field.
 	CreatedAt time.Time `json:"created_at,omitempty"`
 	// UpdatedAt holds the value of the "updated_at" field.
@@ -64,9 +76,11 @@ func (*ExternalIdentity) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case externalidentity.FieldProvider, externalidentity.FieldIssuer, externalidentity.FieldSubject, externalidentity.FieldEmail:
+		case externalidentity.FieldEmailVerified, externalidentity.FieldIsPrimary:
+			values[i] = new(sql.NullBool)
+		case externalidentity.FieldProvider, externalidentity.FieldIssuer, externalidentity.FieldSubject, externalidentity.FieldEmail, externalidentity.FieldHostedDomain, externalidentity.FieldDisplayName, externalidentity.FieldAvatarURL:
 			values[i] = new(sql.NullString)
-		case externalidentity.FieldCreatedAt, externalidentity.FieldUpdatedAt:
+		case externalidentity.FieldLastLoginAt, externalidentity.FieldCreatedAt, externalidentity.FieldUpdatedAt:
 			values[i] = new(sql.NullTime)
 		case externalidentity.FieldID, externalidentity.FieldUserID:
 			values[i] = new(uuid.UUID)
@@ -120,6 +134,43 @@ func (_m *ExternalIdentity) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field email", values[i])
 			} else if value.Valid {
 				_m.Email = value.String
+			}
+		case externalidentity.FieldEmailVerified:
+			if value, ok := values[i].(*sql.NullBool); !ok {
+				return fmt.Errorf("unexpected type %T for field email_verified", values[i])
+			} else if value.Valid {
+				_m.EmailVerified = value.Bool
+			}
+		case externalidentity.FieldHostedDomain:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field hosted_domain", values[i])
+			} else if value.Valid {
+				_m.HostedDomain = value.String
+			}
+		case externalidentity.FieldDisplayName:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field display_name", values[i])
+			} else if value.Valid {
+				_m.DisplayName = value.String
+			}
+		case externalidentity.FieldAvatarURL:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field avatar_url", values[i])
+			} else if value.Valid {
+				_m.AvatarURL = value.String
+			}
+		case externalidentity.FieldIsPrimary:
+			if value, ok := values[i].(*sql.NullBool); !ok {
+				return fmt.Errorf("unexpected type %T for field is_primary", values[i])
+			} else if value.Valid {
+				_m.IsPrimary = value.Bool
+			}
+		case externalidentity.FieldLastLoginAt:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field last_login_at", values[i])
+			} else if value.Valid {
+				_m.LastLoginAt = new(time.Time)
+				*_m.LastLoginAt = value.Time
 			}
 		case externalidentity.FieldCreatedAt:
 			if value, ok := values[i].(*sql.NullTime); !ok {
@@ -188,6 +239,26 @@ func (_m *ExternalIdentity) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("email=")
 	builder.WriteString(_m.Email)
+	builder.WriteString(", ")
+	builder.WriteString("email_verified=")
+	builder.WriteString(fmt.Sprintf("%v", _m.EmailVerified))
+	builder.WriteString(", ")
+	builder.WriteString("hosted_domain=")
+	builder.WriteString(_m.HostedDomain)
+	builder.WriteString(", ")
+	builder.WriteString("display_name=")
+	builder.WriteString(_m.DisplayName)
+	builder.WriteString(", ")
+	builder.WriteString("avatar_url=")
+	builder.WriteString(_m.AvatarURL)
+	builder.WriteString(", ")
+	builder.WriteString("is_primary=")
+	builder.WriteString(fmt.Sprintf("%v", _m.IsPrimary))
+	builder.WriteString(", ")
+	if v := _m.LastLoginAt; v != nil {
+		builder.WriteString("last_login_at=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
 	builder.WriteString(", ")
 	builder.WriteString("created_at=")
 	builder.WriteString(_m.CreatedAt.Format(time.ANSIC))

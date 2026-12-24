@@ -67,8 +67,10 @@ func (User) Fields() []ent.Field {
 		// deletion is in progress (ptone/scion#2143, see UserDeletion):
 		// only the store's MarkUserDeleting writes it, and the status
 		// leaves it only when the deletion completes and removes the row.
+		// merged marks a duplicate human user whose profile was consolidated
+		// into another surviving profile (ptone/scion#12661, see UserMerge).
 		field.Enum("status").
-			Values("active", "suspended", "invited", "pending", "deleting").
+			Values("active", "suspended", "invited", "pending", "deleting", "merged").
 			Default("active"),
 		field.JSON("preferences", &UserPreferences{}).
 			Optional(),

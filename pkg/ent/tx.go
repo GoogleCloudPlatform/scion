@@ -136,6 +136,8 @@ type Tx struct {
 	HubInstance *HubInstanceClient
 	// HubSetting is the client for interacting with the HubSetting builders.
 	HubSetting *HubSettingClient
+	// IdentityLinkChallenge is the client for interacting with the IdentityLinkChallenge builders.
+	IdentityLinkChallenge *IdentityLinkChallengeClient
 	// IntegrationConfig is the client for interacting with the IntegrationConfig builders.
 	IntegrationConfig *IntegrationConfigClient
 	// IntegrationUpdate is the client for interacting with the IntegrationUpdate builders.
@@ -320,6 +322,8 @@ type Tx struct {
 	UserDeletionAgent *UserDeletionAgentClient
 	// UserExecContainer is the client for interacting with the UserExecContainer builders.
 	UserExecContainer *UserExecContainerClient
+	// UserMerge is the client for interacting with the UserMerge builders.
+	UserMerge *UserMergeClient
 	// UserTerminalWorkspace is the client for interacting with the UserTerminalWorkspace builders.
 	UserTerminalWorkspace *UserTerminalWorkspaceClient
 	// VoiceContinuation is the client for interacting with the VoiceContinuation builders.
@@ -537,6 +541,7 @@ func (tx *Tx) init() {
 	tx.HubEncryptionPolicy = NewHubEncryptionPolicyClient(tx.config)
 	tx.HubInstance = NewHubInstanceClient(tx.config)
 	tx.HubSetting = NewHubSettingClient(tx.config)
+	tx.IdentityLinkChallenge = NewIdentityLinkChallengeClient(tx.config)
 	tx.IntegrationConfig = NewIntegrationConfigClient(tx.config)
 	tx.IntegrationUpdate = NewIntegrationUpdateClient(tx.config)
 	tx.InviteCode = NewInviteCodeClient(tx.config)
@@ -629,6 +634,7 @@ func (tx *Tx) init() {
 	tx.UserDeletion = NewUserDeletionClient(tx.config)
 	tx.UserDeletionAgent = NewUserDeletionAgentClient(tx.config)
 	tx.UserExecContainer = NewUserExecContainerClient(tx.config)
+	tx.UserMerge = NewUserMergeClient(tx.config)
 	tx.UserTerminalWorkspace = NewUserTerminalWorkspaceClient(tx.config)
 	tx.VoiceContinuation = NewVoiceContinuationClient(tx.config)
 	tx.VoiceDevicePermission = NewVoiceDevicePermissionClient(tx.config)

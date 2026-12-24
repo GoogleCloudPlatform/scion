@@ -68,6 +68,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/hubencryptionpolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/hubinstance"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/hubsetting"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/identitylinkchallenge"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationconfig"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/integrationupdate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/invitecode"
@@ -160,6 +161,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletionagent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/usermerge"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicecontinuation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voicedevicepermission"
@@ -2239,12 +2241,32 @@ func init() {
 	externalidentityDescSubject := externalidentityFields[3].Descriptor()
 	// externalidentity.SubjectValidator is a validator for the "subject" field. It is called by the builders before save.
 	externalidentity.SubjectValidator = externalidentityDescSubject.Validators[0].(func(string) error)
+	// externalidentityDescEmailVerified is the schema descriptor for email_verified field.
+	externalidentityDescEmailVerified := externalidentityFields[6].Descriptor()
+	// externalidentity.DefaultEmailVerified holds the default value on creation for the email_verified field.
+	externalidentity.DefaultEmailVerified = externalidentityDescEmailVerified.Default.(bool)
+	// externalidentityDescHostedDomain is the schema descriptor for hosted_domain field.
+	externalidentityDescHostedDomain := externalidentityFields[7].Descriptor()
+	// externalidentity.DefaultHostedDomain holds the default value on creation for the hosted_domain field.
+	externalidentity.DefaultHostedDomain = externalidentityDescHostedDomain.Default.(string)
+	// externalidentityDescDisplayName is the schema descriptor for display_name field.
+	externalidentityDescDisplayName := externalidentityFields[8].Descriptor()
+	// externalidentity.DefaultDisplayName holds the default value on creation for the display_name field.
+	externalidentity.DefaultDisplayName = externalidentityDescDisplayName.Default.(string)
+	// externalidentityDescAvatarURL is the schema descriptor for avatar_url field.
+	externalidentityDescAvatarURL := externalidentityFields[9].Descriptor()
+	// externalidentity.DefaultAvatarURL holds the default value on creation for the avatar_url field.
+	externalidentity.DefaultAvatarURL = externalidentityDescAvatarURL.Default.(string)
+	// externalidentityDescIsPrimary is the schema descriptor for is_primary field.
+	externalidentityDescIsPrimary := externalidentityFields[10].Descriptor()
+	// externalidentity.DefaultIsPrimary holds the default value on creation for the is_primary field.
+	externalidentity.DefaultIsPrimary = externalidentityDescIsPrimary.Default.(bool)
 	// externalidentityDescCreatedAt is the schema descriptor for created_at field.
-	externalidentityDescCreatedAt := externalidentityFields[6].Descriptor()
+	externalidentityDescCreatedAt := externalidentityFields[12].Descriptor()
 	// externalidentity.DefaultCreatedAt holds the default value on creation for the created_at field.
 	externalidentity.DefaultCreatedAt = externalidentityDescCreatedAt.Default.(func() time.Time)
 	// externalidentityDescUpdatedAt is the schema descriptor for updated_at field.
-	externalidentityDescUpdatedAt := externalidentityFields[7].Descriptor()
+	externalidentityDescUpdatedAt := externalidentityFields[13].Descriptor()
 	// externalidentity.DefaultUpdatedAt holds the default value on creation for the updated_at field.
 	externalidentity.DefaultUpdatedAt = externalidentityDescUpdatedAt.Default.(func() time.Time)
 	// externalidentity.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
@@ -2533,6 +2555,44 @@ func init() {
 	hubsettingDescID := hubsettingFields[0].Descriptor()
 	// hubsetting.DefaultID holds the default value on creation for the id field.
 	hubsetting.DefaultID = hubsettingDescID.Default.(func() uuid.UUID)
+	identitylinkchallengeFields := schema.IdentityLinkChallenge{}.Fields()
+	_ = identitylinkchallengeFields
+	// identitylinkchallengeDescStateHash is the schema descriptor for state_hash field.
+	identitylinkchallengeDescStateHash := identitylinkchallengeFields[1].Descriptor()
+	// identitylinkchallenge.StateHashValidator is a validator for the "state_hash" field. It is called by the builders before save.
+	identitylinkchallenge.StateHashValidator = identitylinkchallengeDescStateHash.Validators[0].(func(string) error)
+	// identitylinkchallengeDescCsrfCookieHash is the schema descriptor for csrf_cookie_hash field.
+	identitylinkchallengeDescCsrfCookieHash := identitylinkchallengeFields[2].Descriptor()
+	// identitylinkchallenge.CsrfCookieHashValidator is a validator for the "csrf_cookie_hash" field. It is called by the builders before save.
+	identitylinkchallenge.CsrfCookieHashValidator = identitylinkchallengeDescCsrfCookieHash.Validators[0].(func(string) error)
+	// identitylinkchallengeDescProvider is the schema descriptor for provider field.
+	identitylinkchallengeDescProvider := identitylinkchallengeFields[7].Descriptor()
+	// identitylinkchallenge.ProviderValidator is a validator for the "provider" field. It is called by the builders before save.
+	identitylinkchallenge.ProviderValidator = identitylinkchallengeDescProvider.Validators[0].(func(string) error)
+	// identitylinkchallengeDescNonce is the schema descriptor for nonce field.
+	identitylinkchallengeDescNonce := identitylinkchallengeFields[8].Descriptor()
+	// identitylinkchallenge.DefaultNonce holds the default value on creation for the nonce field.
+	identitylinkchallenge.DefaultNonce = identitylinkchallengeDescNonce.Default.(string)
+	// identitylinkchallengeDescPkceVerifier is the schema descriptor for pkce_verifier field.
+	identitylinkchallengeDescPkceVerifier := identitylinkchallengeFields[9].Descriptor()
+	// identitylinkchallenge.DefaultPkceVerifier holds the default value on creation for the pkce_verifier field.
+	identitylinkchallenge.DefaultPkceVerifier = identitylinkchallengeDescPkceVerifier.Default.(string)
+	// identitylinkchallengeDescRedirectAfter is the schema descriptor for redirect_after field.
+	identitylinkchallengeDescRedirectAfter := identitylinkchallengeFields[10].Descriptor()
+	// identitylinkchallenge.DefaultRedirectAfter holds the default value on creation for the redirect_after field.
+	identitylinkchallenge.DefaultRedirectAfter = identitylinkchallengeDescRedirectAfter.Default.(string)
+	// identitylinkchallengeDescVerifiedSourceSub is the schema descriptor for verified_source_sub field.
+	identitylinkchallengeDescVerifiedSourceSub := identitylinkchallengeFields[14].Descriptor()
+	// identitylinkchallenge.DefaultVerifiedSourceSub holds the default value on creation for the verified_source_sub field.
+	identitylinkchallenge.DefaultVerifiedSourceSub = identitylinkchallengeDescVerifiedSourceSub.Default.(string)
+	// identitylinkchallengeDescCreatedAt is the schema descriptor for created_at field.
+	identitylinkchallengeDescCreatedAt := identitylinkchallengeFields[17].Descriptor()
+	// identitylinkchallenge.DefaultCreatedAt holds the default value on creation for the created_at field.
+	identitylinkchallenge.DefaultCreatedAt = identitylinkchallengeDescCreatedAt.Default.(func() time.Time)
+	// identitylinkchallengeDescID is the schema descriptor for id field.
+	identitylinkchallengeDescID := identitylinkchallengeFields[0].Descriptor()
+	// identitylinkchallenge.DefaultID holds the default value on creation for the id field.
+	identitylinkchallenge.DefaultID = identitylinkchallengeDescID.Default.(func() uuid.UUID)
 	integrationconfigFields := schema.IntegrationConfig{}.Fields()
 	_ = integrationconfigFields
 	// integrationconfigDescIntegration is the schema descriptor for integration field.
@@ -6520,6 +6580,32 @@ func init() {
 	userexeccontainerDescID := userexeccontainerFields[0].Descriptor()
 	// userexeccontainer.DefaultID holds the default value on creation for the id field.
 	userexeccontainer.DefaultID = userexeccontainerDescID.Default.(func() uuid.UUID)
+	usermergeFields := schema.UserMerge{}.Fields()
+	_ = usermergeFields
+	// usermergeDescSourceEmailSnapshot is the schema descriptor for source_email_snapshot field.
+	usermergeDescSourceEmailSnapshot := usermergeFields[7].Descriptor()
+	// usermerge.SourceEmailSnapshotValidator is a validator for the "source_email_snapshot" field. It is called by the builders before save.
+	usermerge.SourceEmailSnapshotValidator = usermergeDescSourceEmailSnapshot.Validators[0].(func(string) error)
+	// usermergeDescTargetEmailSnapshot is the schema descriptor for target_email_snapshot field.
+	usermergeDescTargetEmailSnapshot := usermergeFields[8].Descriptor()
+	// usermerge.TargetEmailSnapshotValidator is a validator for the "target_email_snapshot" field. It is called by the builders before save.
+	usermerge.TargetEmailSnapshotValidator = usermergeDescTargetEmailSnapshot.Validators[0].(func(string) error)
+	// usermergeDescPreviewHash is the schema descriptor for preview_hash field.
+	usermergeDescPreviewHash := usermergeFields[9].Descriptor()
+	// usermerge.PreviewHashValidator is a validator for the "preview_hash" field. It is called by the builders before save.
+	usermerge.PreviewHashValidator = usermergeDescPreviewHash.Validators[0].(func(string) error)
+	// usermergeDescManifestJSON is the schema descriptor for manifest_json field.
+	usermergeDescManifestJSON := usermergeFields[10].Descriptor()
+	// usermerge.ManifestJSONValidator is a validator for the "manifest_json" field. It is called by the builders before save.
+	usermerge.ManifestJSONValidator = usermergeDescManifestJSON.Validators[0].(func(string) error)
+	// usermergeDescMergedAt is the schema descriptor for merged_at field.
+	usermergeDescMergedAt := usermergeFields[11].Descriptor()
+	// usermerge.DefaultMergedAt holds the default value on creation for the merged_at field.
+	usermerge.DefaultMergedAt = usermergeDescMergedAt.Default.(func() time.Time)
+	// usermergeDescID is the schema descriptor for id field.
+	usermergeDescID := usermergeFields[0].Descriptor()
+	// usermerge.DefaultID holds the default value on creation for the id field.
+	usermerge.DefaultID = usermergeDescID.Default.(func() uuid.UUID)
 	userterminalworkspaceFields := schema.UserTerminalWorkspace{}.Fields()
 	_ = userterminalworkspaceFields
 	// userterminalworkspaceDescSchemaVersion is the schema descriptor for schema_version field.

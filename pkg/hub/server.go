@@ -4901,6 +4901,16 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 		slog.Warn("failed to clean up redundant hub-member bindings", "error", err)
 	}
 
+	// Idempotently backfill is_primary on existing Google external_identities
+	// rows before startup admin reconciliation runs (ptone/scion#12661).
+	if s != nil {
+		if promoted, err := s.BackfillPrimaryExternalIdentities(ctx); err != nil {
+			slog.Warn("failed to backfill primary external identities", "error", err)
+		} else if promoted > 0 {
+			slog.Info("backfilled primary external identities", "promoted", promoted)
+		}
+	}
+
 	// Reconcile super-admin bindings: ensure User.Role == "admin" and
 	// system-scoped super-admin role bindings are consistent (Phase 1F).
 	// Must run after BackfillRoleBindings.

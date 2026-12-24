@@ -238,11 +238,13 @@ func (s *OAuthService) DefaultProviderForClient(clientType OAuthClientType) stri
 
 // OAuthUserInfo contains user information retrieved from an OAuth provider.
 type OAuthUserInfo struct {
-	ID          string
-	Email       string
-	DisplayName string
-	AvatarURL   string
-	Provider    string
+	ID            string
+	Email         string
+	EmailVerified bool
+	HostedDomain  string
+	DisplayName   string
+	AvatarURL     string
+	Provider      string
 }
 
 // Google OAuth endpoints
@@ -572,12 +574,14 @@ func hasCredentialKey(body []byte) bool {
 // googleUserInfo represents the response from Google's userinfo endpoint.
 type googleUserInfo struct {
 	ID            string `json:"id"`
+	Sub           string `json:"sub"`
 	Email         string `json:"email"`
 	VerifiedEmail bool   `json:"verified_email"`
 	Name          string `json:"name"`
 	GivenName     string `json:"given_name"`
 	FamilyName    string `json:"family_name"`
 	Picture       string `json:"picture"`
+	HD            string `json:"hd"`
 }
 
 // getGoogleUserInfo retrieves user information from Google.
@@ -609,12 +613,19 @@ func (s *OAuthService) getGoogleUserInfo(ctx context.Context, accessToken string
 		return nil, err
 	}
 
+	subject := userInfo.ID
+	if subject == "" {
+		subject = userInfo.Sub
+	}
+
 	return &OAuthUserInfo{
-		ID:          userInfo.ID,
-		Email:       email,
-		DisplayName: userInfo.Name,
-		AvatarURL:   userInfo.Picture,
-		Provider:    "google",
+		ID:            subject,
+		Email:         email,
+		EmailVerified: true,
+		HostedDomain:  strings.ToLower(strings.TrimSpace(userInfo.HD)),
+		DisplayName:   userInfo.Name,
+		AvatarURL:     userInfo.Picture,
+		Provider:      "google",
 	}, nil
 }
 

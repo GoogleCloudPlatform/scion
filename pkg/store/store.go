@@ -3224,6 +3224,11 @@ type UserStore interface {
 	// ErrNotFound if the user does not exist.
 	MarkUserDeleting(ctx context.Context, id string) error
 
+	// MarkUserMerged sets the status of user id to UserStatusMerged
+	// (ptone/scion#12661). It is the only write of that status. Returns
+	// ErrNotFound if the user does not exist.
+	MarkUserMerged(ctx context.Context, id string) error
+
 	// LockUserRow locks the user row until the surrounding transaction ends
 	// (ptone/scion#2769). On PostgreSQL exclusive=true runs
 	// SELECT ... FOR UPDATE and exclusive=false runs SELECT ... FOR KEY SHARE,
@@ -6414,19 +6419,30 @@ type AccessConstraintStore interface {
 	ListConstraintHistory(ctx context.Context, constraintID string) ([]*AccessConstraintHistory, error)
 }
 
+// ErrUserMerged is returned by UserStore.CreateUser and UserStore.UpdateUser
+// for a user whose status is UserStatusMerged, or for an update that would
+// set that status.
+var ErrUserMerged = errors.New("the user has been merged")
+
 // ExternalIdentityBinding represents a persistent mapping from an external
 // identity provider's (provider, issuer, subject) triple to a local Hub user.
-// Used by the GE Google credential exchange to persist stable cross-login
-// identity linkage.
+// Used by the GE Google credential exchange and interactive multi-identity
+// sign-in to persist stable cross-login identity linkage.
 type ExternalIdentityBinding struct {
-	ID        string    `json:"id"`
-	Provider  string    `json:"provider"` // e.g. "google"
-	Issuer    string    `json:"issuer"`   // canonical issuer URL
-	Subject   string    `json:"subject"`  // stable provider subject
-	UserID    string    `json:"userId"`   // FK to User.ID
-	Email     string    `json:"email"`    // email at binding time (informational)
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	ID            string     `json:"id"`
+	Provider      string     `json:"provider"` // e.g. "google"
+	Issuer        string     `json:"issuer"`   // canonical issuer URL
+	Subject       string     `json:"subject"`  // stable provider subject
+	UserID        string     `json:"userId"`   // FK to User.ID
+	Email         string     `json:"email"`    // lowercase normalized email
+	EmailVerified bool       `json:"emailVerified"`
+	HostedDomain  string     `json:"hostedDomain,omitempty"`
+	DisplayName   string     `json:"displayName,omitempty"`
+	AvatarURL     string     `json:"avatarUrl,omitempty"`
+	IsPrimary     bool       `json:"isPrimary"`
+	LastLoginAt   *time.Time `json:"lastLoginAt,omitempty"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	UpdatedAt     time.Time  `json:"updatedAt"`
 }
 
 // ExternalIdentityStore provides durable persistence for external identity
@@ -6436,16 +6452,39 @@ type ExternalIdentityStore interface {
 	// Returns ErrNotFound if no binding exists.
 	GetExternalIdentity(ctx context.Context, provider, issuer, subject string) (*ExternalIdentityBinding, error)
 
+	// GetExternalIdentityByID looks up a binding by its UUID.
+	// Returns ErrNotFound if no binding exists.
+	GetExternalIdentityByID(ctx context.Context, id string) (*ExternalIdentityBinding, error)
+
 	// CreateExternalIdentity atomically creates a new binding.
 	// Returns an error if a binding for this (provider, issuer, subject)
 	// already exists (unique constraint violation).
 	CreateExternalIdentity(ctx context.Context, binding *ExternalIdentityBinding) error
+
+	// UpdateExternalIdentity updates mutable metadata fields on an existing
+	// binding (email, email_verified, hosted_domain, display_name, avatar_url,
+	// is_primary, last_login_at). Returns ErrNotFound if the binding does not exist.
+	UpdateExternalIdentity(ctx context.Context, binding *ExternalIdentityBinding) error
 
 	// UpdateExternalIdentityEmail updates the email field of an existing binding.
 	UpdateExternalIdentityEmail(ctx context.Context, id, email string) error
 
 	// GetExternalIdentitiesByUserID returns all bindings for a given user.
 	GetExternalIdentitiesByUserID(ctx context.Context, userID string) ([]*ExternalIdentityBinding, error)
+
+	// GetExternalIdentitiesByEmail returns all bindings matching email (case-insensitive).
+	GetExternalIdentitiesByEmail(ctx context.Context, email string) ([]*ExternalIdentityBinding, error)
+
+	// DeleteExternalIdentity deletes a binding by its UUID.
+	// Returns ErrNotFound if no binding exists.
+	DeleteExternalIdentity(ctx context.Context, id string) error
+
+	// BackfillPrimaryExternalIdentities idempotently marks one Google binding
+	// as is_primary=true for every user that has at least one provider="google"
+	// binding and no current primary binding (preferring the row matching
+	// lower(email) == lower(users.email), else earliest created_at).
+	// Returns the number of rows promoted.
+	BackfillPrimaryExternalIdentities(ctx context.Context) (int, error)
 }
 
 // UserTerminalWorkspace is the persisted, per-user state of the terminal

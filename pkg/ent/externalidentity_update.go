@@ -64,6 +64,114 @@ func (_u *ExternalIdentityUpdate) ClearEmail() *ExternalIdentityUpdate {
 	return _u
 }
 
+// SetEmailVerified sets the "email_verified" field.
+func (_u *ExternalIdentityUpdate) SetEmailVerified(v bool) *ExternalIdentityUpdate {
+	_u.mutation.SetEmailVerified(v)
+	return _u
+}
+
+// SetNillableEmailVerified sets the "email_verified" field if the given value is not nil.
+func (_u *ExternalIdentityUpdate) SetNillableEmailVerified(v *bool) *ExternalIdentityUpdate {
+	if v != nil {
+		_u.SetEmailVerified(*v)
+	}
+	return _u
+}
+
+// SetHostedDomain sets the "hosted_domain" field.
+func (_u *ExternalIdentityUpdate) SetHostedDomain(v string) *ExternalIdentityUpdate {
+	_u.mutation.SetHostedDomain(v)
+	return _u
+}
+
+// SetNillableHostedDomain sets the "hosted_domain" field if the given value is not nil.
+func (_u *ExternalIdentityUpdate) SetNillableHostedDomain(v *string) *ExternalIdentityUpdate {
+	if v != nil {
+		_u.SetHostedDomain(*v)
+	}
+	return _u
+}
+
+// ClearHostedDomain clears the value of the "hosted_domain" field.
+func (_u *ExternalIdentityUpdate) ClearHostedDomain() *ExternalIdentityUpdate {
+	_u.mutation.ClearHostedDomain()
+	return _u
+}
+
+// SetDisplayName sets the "display_name" field.
+func (_u *ExternalIdentityUpdate) SetDisplayName(v string) *ExternalIdentityUpdate {
+	_u.mutation.SetDisplayName(v)
+	return _u
+}
+
+// SetNillableDisplayName sets the "display_name" field if the given value is not nil.
+func (_u *ExternalIdentityUpdate) SetNillableDisplayName(v *string) *ExternalIdentityUpdate {
+	if v != nil {
+		_u.SetDisplayName(*v)
+	}
+	return _u
+}
+
+// ClearDisplayName clears the value of the "display_name" field.
+func (_u *ExternalIdentityUpdate) ClearDisplayName() *ExternalIdentityUpdate {
+	_u.mutation.ClearDisplayName()
+	return _u
+}
+
+// SetAvatarURL sets the "avatar_url" field.
+func (_u *ExternalIdentityUpdate) SetAvatarURL(v string) *ExternalIdentityUpdate {
+	_u.mutation.SetAvatarURL(v)
+	return _u
+}
+
+// SetNillableAvatarURL sets the "avatar_url" field if the given value is not nil.
+func (_u *ExternalIdentityUpdate) SetNillableAvatarURL(v *string) *ExternalIdentityUpdate {
+	if v != nil {
+		_u.SetAvatarURL(*v)
+	}
+	return _u
+}
+
+// ClearAvatarURL clears the value of the "avatar_url" field.
+func (_u *ExternalIdentityUpdate) ClearAvatarURL() *ExternalIdentityUpdate {
+	_u.mutation.ClearAvatarURL()
+	return _u
+}
+
+// SetIsPrimary sets the "is_primary" field.
+func (_u *ExternalIdentityUpdate) SetIsPrimary(v bool) *ExternalIdentityUpdate {
+	_u.mutation.SetIsPrimary(v)
+	return _u
+}
+
+// SetNillableIsPrimary sets the "is_primary" field if the given value is not nil.
+func (_u *ExternalIdentityUpdate) SetNillableIsPrimary(v *bool) *ExternalIdentityUpdate {
+	if v != nil {
+		_u.SetIsPrimary(*v)
+	}
+	return _u
+}
+
+// SetLastLoginAt sets the "last_login_at" field.
+func (_u *ExternalIdentityUpdate) SetLastLoginAt(v time.Time) *ExternalIdentityUpdate {
+	_u.mutation.SetLastLoginAt(v)
+	return _u
+}
+
+// SetNillableLastLoginAt sets the "last_login_at" field if the given value is not nil.
+func (_u *ExternalIdentityUpdate) SetNillableLastLoginAt(v *time.Time) *ExternalIdentityUpdate {
+	if v != nil {
+		_u.SetLastLoginAt(*v)
+	}
+	return _u
+}
+
+// ClearLastLoginAt clears the value of the "last_login_at" field.
+func (_u *ExternalIdentityUpdate) ClearLastLoginAt() *ExternalIdentityUpdate {
+	_u.mutation.ClearLastLoginAt()
+	return _u
+}
+
 // SetUpdatedAt sets the "updated_at" field.
 func (_u *ExternalIdentityUpdate) SetUpdatedAt(v time.Time) *ExternalIdentityUpdate {
 	_u.mutation.SetUpdatedAt(v)
@@ -148,6 +256,36 @@ func (_u *ExternalIdentityUpdate) sqlSave(ctx context.Context) (_node int, err e
 	if _u.mutation.EmailCleared() {
 		_spec.ClearField(externalidentity.FieldEmail, field.TypeString)
 	}
+	if value, ok := _u.mutation.EmailVerified(); ok {
+		_spec.SetField(externalidentity.FieldEmailVerified, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.HostedDomain(); ok {
+		_spec.SetField(externalidentity.FieldHostedDomain, field.TypeString, value)
+	}
+	if _u.mutation.HostedDomainCleared() {
+		_spec.ClearField(externalidentity.FieldHostedDomain, field.TypeString)
+	}
+	if value, ok := _u.mutation.DisplayName(); ok {
+		_spec.SetField(externalidentity.FieldDisplayName, field.TypeString, value)
+	}
+	if _u.mutation.DisplayNameCleared() {
+		_spec.ClearField(externalidentity.FieldDisplayName, field.TypeString)
+	}
+	if value, ok := _u.mutation.AvatarURL(); ok {
+		_spec.SetField(externalidentity.FieldAvatarURL, field.TypeString, value)
+	}
+	if _u.mutation.AvatarURLCleared() {
+		_spec.ClearField(externalidentity.FieldAvatarURL, field.TypeString)
+	}
+	if value, ok := _u.mutation.IsPrimary(); ok {
+		_spec.SetField(externalidentity.FieldIsPrimary, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.LastLoginAt(); ok {
+		_spec.SetField(externalidentity.FieldLastLoginAt, field.TypeTime, value)
+	}
+	if _u.mutation.LastLoginAtCleared() {
+		_spec.ClearField(externalidentity.FieldLastLoginAt, field.TypeTime)
+	}
 	if value, ok := _u.mutation.UpdatedAt(); ok {
 		_spec.SetField(externalidentity.FieldUpdatedAt, field.TypeTime, value)
 	}
@@ -231,6 +369,114 @@ func (_u *ExternalIdentityUpdateOne) SetNillableEmail(v *string) *ExternalIdenti
 // ClearEmail clears the value of the "email" field.
 func (_u *ExternalIdentityUpdateOne) ClearEmail() *ExternalIdentityUpdateOne {
 	_u.mutation.ClearEmail()
+	return _u
+}
+
+// SetEmailVerified sets the "email_verified" field.
+func (_u *ExternalIdentityUpdateOne) SetEmailVerified(v bool) *ExternalIdentityUpdateOne {
+	_u.mutation.SetEmailVerified(v)
+	return _u
+}
+
+// SetNillableEmailVerified sets the "email_verified" field if the given value is not nil.
+func (_u *ExternalIdentityUpdateOne) SetNillableEmailVerified(v *bool) *ExternalIdentityUpdateOne {
+	if v != nil {
+		_u.SetEmailVerified(*v)
+	}
+	return _u
+}
+
+// SetHostedDomain sets the "hosted_domain" field.
+func (_u *ExternalIdentityUpdateOne) SetHostedDomain(v string) *ExternalIdentityUpdateOne {
+	_u.mutation.SetHostedDomain(v)
+	return _u
+}
+
+// SetNillableHostedDomain sets the "hosted_domain" field if the given value is not nil.
+func (_u *ExternalIdentityUpdateOne) SetNillableHostedDomain(v *string) *ExternalIdentityUpdateOne {
+	if v != nil {
+		_u.SetHostedDomain(*v)
+	}
+	return _u
+}
+
+// ClearHostedDomain clears the value of the "hosted_domain" field.
+func (_u *ExternalIdentityUpdateOne) ClearHostedDomain() *ExternalIdentityUpdateOne {
+	_u.mutation.ClearHostedDomain()
+	return _u
+}
+
+// SetDisplayName sets the "display_name" field.
+func (_u *ExternalIdentityUpdateOne) SetDisplayName(v string) *ExternalIdentityUpdateOne {
+	_u.mutation.SetDisplayName(v)
+	return _u
+}
+
+// SetNillableDisplayName sets the "display_name" field if the given value is not nil.
+func (_u *ExternalIdentityUpdateOne) SetNillableDisplayName(v *string) *ExternalIdentityUpdateOne {
+	if v != nil {
+		_u.SetDisplayName(*v)
+	}
+	return _u
+}
+
+// ClearDisplayName clears the value of the "display_name" field.
+func (_u *ExternalIdentityUpdateOne) ClearDisplayName() *ExternalIdentityUpdateOne {
+	_u.mutation.ClearDisplayName()
+	return _u
+}
+
+// SetAvatarURL sets the "avatar_url" field.
+func (_u *ExternalIdentityUpdateOne) SetAvatarURL(v string) *ExternalIdentityUpdateOne {
+	_u.mutation.SetAvatarURL(v)
+	return _u
+}
+
+// SetNillableAvatarURL sets the "avatar_url" field if the given value is not nil.
+func (_u *ExternalIdentityUpdateOne) SetNillableAvatarURL(v *string) *ExternalIdentityUpdateOne {
+	if v != nil {
+		_u.SetAvatarURL(*v)
+	}
+	return _u
+}
+
+// ClearAvatarURL clears the value of the "avatar_url" field.
+func (_u *ExternalIdentityUpdateOne) ClearAvatarURL() *ExternalIdentityUpdateOne {
+	_u.mutation.ClearAvatarURL()
+	return _u
+}
+
+// SetIsPrimary sets the "is_primary" field.
+func (_u *ExternalIdentityUpdateOne) SetIsPrimary(v bool) *ExternalIdentityUpdateOne {
+	_u.mutation.SetIsPrimary(v)
+	return _u
+}
+
+// SetNillableIsPrimary sets the "is_primary" field if the given value is not nil.
+func (_u *ExternalIdentityUpdateOne) SetNillableIsPrimary(v *bool) *ExternalIdentityUpdateOne {
+	if v != nil {
+		_u.SetIsPrimary(*v)
+	}
+	return _u
+}
+
+// SetLastLoginAt sets the "last_login_at" field.
+func (_u *ExternalIdentityUpdateOne) SetLastLoginAt(v time.Time) *ExternalIdentityUpdateOne {
+	_u.mutation.SetLastLoginAt(v)
+	return _u
+}
+
+// SetNillableLastLoginAt sets the "last_login_at" field if the given value is not nil.
+func (_u *ExternalIdentityUpdateOne) SetNillableLastLoginAt(v *time.Time) *ExternalIdentityUpdateOne {
+	if v != nil {
+		_u.SetLastLoginAt(*v)
+	}
+	return _u
+}
+
+// ClearLastLoginAt clears the value of the "last_login_at" field.
+func (_u *ExternalIdentityUpdateOne) ClearLastLoginAt() *ExternalIdentityUpdateOne {
+	_u.mutation.ClearLastLoginAt()
 	return _u
 }
 
@@ -347,6 +593,36 @@ func (_u *ExternalIdentityUpdateOne) sqlSave(ctx context.Context) (_node *Extern
 	}
 	if _u.mutation.EmailCleared() {
 		_spec.ClearField(externalidentity.FieldEmail, field.TypeString)
+	}
+	if value, ok := _u.mutation.EmailVerified(); ok {
+		_spec.SetField(externalidentity.FieldEmailVerified, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.HostedDomain(); ok {
+		_spec.SetField(externalidentity.FieldHostedDomain, field.TypeString, value)
+	}
+	if _u.mutation.HostedDomainCleared() {
+		_spec.ClearField(externalidentity.FieldHostedDomain, field.TypeString)
+	}
+	if value, ok := _u.mutation.DisplayName(); ok {
+		_spec.SetField(externalidentity.FieldDisplayName, field.TypeString, value)
+	}
+	if _u.mutation.DisplayNameCleared() {
+		_spec.ClearField(externalidentity.FieldDisplayName, field.TypeString)
+	}
+	if value, ok := _u.mutation.AvatarURL(); ok {
+		_spec.SetField(externalidentity.FieldAvatarURL, field.TypeString, value)
+	}
+	if _u.mutation.AvatarURLCleared() {
+		_spec.ClearField(externalidentity.FieldAvatarURL, field.TypeString)
+	}
+	if value, ok := _u.mutation.IsPrimary(); ok {
+		_spec.SetField(externalidentity.FieldIsPrimary, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.LastLoginAt(); ok {
+		_spec.SetField(externalidentity.FieldLastLoginAt, field.TypeTime, value)
+	}
+	if _u.mutation.LastLoginAtCleared() {
+		_spec.ClearField(externalidentity.FieldLastLoginAt, field.TypeTime)
 	}
 	if value, ok := _u.mutation.UpdatedAt(); ok {
 		_spec.SetField(externalidentity.FieldUpdatedAt, field.TypeTime, value)

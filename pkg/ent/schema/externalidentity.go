@@ -70,6 +70,28 @@ func (ExternalIdentity) Fields() []ent.Field {
 		field.String("email").
 			Optional().
 			Comment("Email at binding time (informational)"),
+		field.Bool("email_verified").
+			Default(false).
+			Comment("Whether the provider asserted email_verified=true at link/login"),
+		field.String("hosted_domain").
+			Optional().
+			Default("").
+			Comment("Provider-asserted hosted domain (Google Workspace hd claim; empty for consumer accounts)"),
+		field.String("display_name").
+			Optional().
+			Default("").
+			Comment("Provider-asserted display name for this identity"),
+		field.String("avatar_url").
+			Optional().
+			Default("").
+			Comment("Provider-asserted avatar URL for this identity"),
+		field.Bool("is_primary").
+			Default(false).
+			Comment("True for the user's selected primary interactive identity"),
+		field.Time("last_login_at").
+			Optional().
+			Nillable().
+			Comment("Last time this specific identity authenticated a session"),
 		field.Time("created_at").
 			Default(time.Now).
 			Immutable(),
@@ -96,6 +118,14 @@ func (ExternalIdentity) Indexes() []ent.Index {
 			Unique().
 			StorageKey("externalidentity_user_id_federation").
 			Annotations(entsql.IndexWhere("provider = 'federation'")),
+		// At most one primary interactive identity per user.
+		index.Fields("user_id").
+			Unique().
+			StorageKey("externalidentity_user_id_primary").
+			Annotations(entsql.IndexWhere("is_primary = true")),
+		// Supports secondary-email lookup for mentions, invites, and conflict
+		// detection (lowercased on write, matching users.email convention).
+		index.Fields("email"),
 	}
 }
 

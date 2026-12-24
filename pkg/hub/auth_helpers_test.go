@@ -395,8 +395,16 @@ func (s *trackingExtIDStore) GetExternalIdentity(_ context.Context, _, _, _ stri
 	return nil, s.getErr
 }
 
+func (s *trackingExtIDStore) GetExternalIdentityByID(_ context.Context, _ string) (*store.ExternalIdentityBinding, error) {
+	return nil, s.getErr
+}
+
 func (s *trackingExtIDStore) CreateExternalIdentity(_ context.Context, _ *store.ExternalIdentityBinding) error {
 	s.createCalled = true
+	return nil
+}
+
+func (s *trackingExtIDStore) UpdateExternalIdentity(_ context.Context, _ *store.ExternalIdentityBinding) error {
 	return nil
 }
 
@@ -406,6 +414,18 @@ func (s *trackingExtIDStore) UpdateExternalIdentityEmail(_ context.Context, _, _
 
 func (s *trackingExtIDStore) GetExternalIdentitiesByUserID(_ context.Context, _ string) ([]*store.ExternalIdentityBinding, error) {
 	return nil, nil
+}
+
+func (s *trackingExtIDStore) GetExternalIdentitiesByEmail(_ context.Context, _ string) ([]*store.ExternalIdentityBinding, error) {
+	return nil, nil
+}
+
+func (s *trackingExtIDStore) DeleteExternalIdentity(_ context.Context, _ string) error {
+	return nil
+}
+
+func (s *trackingExtIDStore) BackfillPrimaryExternalIdentities(_ context.Context) (int, error) {
+	return 0, nil
 }
 
 func (s *trackingUserStore) GetUserByEmail(_ context.Context, _ string) (*store.User, error) {

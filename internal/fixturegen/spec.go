@@ -1380,7 +1380,39 @@ func Spec() []TableFixture {
 				"id":       "e1d00000-0000-0000-0000-000000000001",
 				"provider": "fixture-provider", "issuer": "https://issuer.fixture.example",
 				"subject": "fixture-subject-001", "user_id": userID,
+				"email_verified": false, "hosted_domain": "", "display_name": "", "avatar_url": "",
+				"is_primary": false, "last_login_at": nil,
 				"created_at": baseTime, "updated_at": baseTime,
+			},
+		}},
+
+		// ---- Multi-identity link challenges and user merges (ptone/scion#12661) ----
+		{Table: "identity_link_challenges", Rows: []row{
+			{
+				"id":               "e1d10000-0000-0000-0000-000000000001",
+				"state_hash":       "0000000000000000000000000000000000000000000000000000000000000001",
+				"csrf_cookie_hash": "0000000000000000000000000000000000000000000000000000000000000002",
+				"user_id":          userID, "initiating_identity_id": nil,
+				"session_generation": int64(0), "purpose": "link", "provider": "google",
+				"nonce": "", "pkce_verifier": "", "redirect_after": "/profile/settings",
+				"expires_at": baseTime.Add(5 * time.Minute), "consumed_at": nil,
+				"verified_source_user_id": nil, "verified_source_sub": "",
+				"ticket_expires_at": nil, "committed_at": nil,
+				"created_at": baseTime,
+			},
+		}},
+		{Table: "user_merges", Rows: []row{
+			{
+				"id":                   "e1d20000-0000-0000-0000-000000000001",
+				"source_user_id":       "22222222-2222-2222-2222-2222222222m1",
+				"target_user_id":       userID,
+				"initiated_by_user_id": userID, "initiated_by_identity_id": nil,
+				"mode": "admin", "status": "completed",
+				"source_email_snapshot": "merged-source@fixture.example",
+				"target_email_snapshot": "fixture@fixture.example",
+				"preview_hash":          "0000000000000000000000000000000000000000000000000000000000000003",
+				"manifest_json":         `{"movedIdentities":1}`,
+				"merged_at":             baseTime, "rolled_back_at": nil, "rolled_back_by_user_id": nil,
 			},
 		}},
 

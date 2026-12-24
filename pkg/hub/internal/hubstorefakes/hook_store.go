@@ -153,6 +153,8 @@ type HookStore struct {
 	OnIncrementSkillVersionDownloadCount               func(ctx context.Context, versionID string) error
 	OnIsEmailAllowListed                               func(ctx context.Context, email string) (bool, error)
 	OnIsUserInvitedOrActive                            func(ctx context.Context, email string) (bool, error)
+	OnGetExternalIdentitiesByUserID                    func(ctx context.Context, userID string) ([]*store.ExternalIdentityBinding, error)
+	OnGetExternalIdentityByID                          func(ctx context.Context, id string) (*store.ExternalIdentityBinding, error)
 	OnLinkFederatedIdentity                            func(ctx context.Context, userID, issuer, subject, email string) (*store.ExternalIdentityBinding, error)
 	OnLinkPendingFederatedUser                         func(ctx context.Context, userID, issuer, subject, email string) (*store.User, error)
 	OnListAccessConstraints                            func(ctx context.Context, limit, offset int) ([]*store.AccessConstraint, error)
@@ -1312,6 +1314,20 @@ func (h *HookStore) CreateVisitorRoleBinding(ctx context.Context, rb *store.Role
 		return h.OnCreateVisitorRoleBinding(ctx, rb)
 	}
 	return h.Store.CreateVisitorRoleBinding(ctx, rb)
+}
+
+func (h *HookStore) GetExternalIdentitiesByUserID(ctx context.Context, userID string) ([]*store.ExternalIdentityBinding, error) {
+	if h.OnGetExternalIdentitiesByUserID != nil && h.Fault.Active() {
+		return h.OnGetExternalIdentitiesByUserID(ctx, userID)
+	}
+	return h.Store.GetExternalIdentitiesByUserID(ctx, userID)
+}
+
+func (h *HookStore) GetExternalIdentityByID(ctx context.Context, id string) (*store.ExternalIdentityBinding, error) {
+	if h.OnGetExternalIdentityByID != nil && h.Fault.Active() {
+		return h.OnGetExternalIdentityByID(ctx, id)
+	}
+	return h.Store.GetExternalIdentityByID(ctx, id)
 }
 
 func (h *HookStore) LinkFederatedIdentity(ctx context.Context, userID, issuer, subject, email string) (*store.ExternalIdentityBinding, error) {

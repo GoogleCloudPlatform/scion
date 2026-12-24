@@ -530,7 +530,7 @@ func TestTIWebIAP_TransportIdentityInvariant(t *testing.T) {
 	// Helpers whose callers carry the check, with every caller listed.
 	helperCallers := map[string][]string{
 		"createPendingUserTx": {"handleAdminUserInvite", "handleProvisionUser", "inviteBatchUserStep"},
-		"provisionNewUser":    {"Resolve"},
+		"provisionNewUser":    {"ResolveWithBinding"},
 		"grantProjectVisitor": {"handleAddProjectVisitor"},
 	}
 	creators := map[string]bool{}
@@ -636,7 +636,6 @@ func TestTIWebIAP_TransportIdentityInvariant(t *testing.T) {
 	assert.Equal(t, []string{
 		// AgentAuthorityResolver.Resolve (internal/authz), not a user or transport resolver.
 		"AgentAuthorityState NewAgentAuthorityResolver()",
-		"Exchange s.resolver",
 		// slog.Value.Resolve in the test log capture helper
 		// (internal/hubtestutil, scanned through guardScanSubdirs), not a
 		// user or transport resolver.
@@ -657,7 +656,6 @@ func TestTIWebIAP_TransportIdentityInvariant(t *testing.T) {
 		// Structured git commit attribution (internal/gitidentity.Resolve),
 		// not a user or transport resolver.
 		"applyResolvedGitIdentity gitidentity",
-		"authenticateExternalBearer cfg.GoogleResolver",
 		// AgentAuthorityResolver.Resolve (internal/authz), not a user or transport resolver.
 		"authority r.res",
 		"brokerPTYPath rtr",
@@ -704,7 +702,14 @@ func TestTIWebIAP_TransportIdentityInvariant(t *testing.T) {
 		// or target agent session advertises exec routes and features), not a
 		// user or transport resolver.
 		"waitForConduitExecReadyWith rtr",
-	}, tiPairs(census, "Resolve"), "every Resolve call (the GoogleIdentityResolver ones: Exchange, authenticateExternalBearer)")
+	}, tiPairs(census, "Resolve"), "every Resolve call")
+	assert.Equal(t, []string{
+		"Exchange s.resolver",
+		"Resolve r",
+		"authenticateExternalBearer cfg.GoogleResolver",
+		"handleOAuthCallback resolver",
+		"provisionInteractiveOAuthUser resolver",
+	}, tiPairs(census, "ResolveWithBinding"), "every ResolveWithBinding call")
 	assert.Equal(t, []string{
 		"Exchange s.validator",
 		"ValidateIDToken c.base",
@@ -712,9 +717,9 @@ func TestTIWebIAP_TransportIdentityInvariant(t *testing.T) {
 		"fixtureSessionBearer ws.driverTokenValidator",
 		"verifyWorkloadToken a.validator",
 	}, tiPairs(census, "ValidateIDToken"), "every Google ID token verification (the cache decorator, the driver token and workload delegation never create a user)")
-	rrefuse := tiFirst(census["isTransportIdentity"], "r", "Resolve")
-	rfirst := tiFirst(census["GetExternalIdentity"], "r.extIDs", "Resolve")
-	assert.True(t, rrefuse != token.NoPos && rfirst != token.NoPos && rrefuse < rfirst, "Resolve refuses a transport identity (%v) before its first lookup (%v)",
+	rrefuse := tiFirst(census["isTransportIdentity"], "r", "ResolveWithBinding")
+	rfirst := tiFirst(census["GetExternalIdentity"], "r.extIDs", "ResolveWithBinding")
+	assert.True(t, rrefuse != token.NoPos && rfirst != token.NoPos && rrefuse < rfirst, "ResolveWithBinding refuses a transport identity (%v) before its first lookup (%v)",
 		fset.Position(rrefuse), fset.Position(rfirst))
 }
 

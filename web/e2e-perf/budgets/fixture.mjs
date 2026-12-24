@@ -212,6 +212,7 @@ export function buildFixture() {
           'hub.mcp_oauth': false,
           'hub.mcp_server': false,
           'hub.message_policies': false,
+          'hub.multi_identity': false,
           'hub.project_template_overrides': false,
           'hub.scim_provisioning': false,
           'hub.system_one': true,

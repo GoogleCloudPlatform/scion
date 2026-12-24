@@ -392,10 +392,14 @@ func (s *UserStore) createUser(ctx context.Context, u *store.User, extra func(*e
 	}
 	u.Email = normalizeEmail(u.Email)
 
-	// deleting is written only by MarkUserDeleting, and the ID of a user
-	// with a deletion tombstone is never reused (ptone/scion#2143).
+	// deleting is written only by MarkUserDeleting, merged only by
+	// MarkUserMerged, and the ID of a user with a deletion tombstone is
+	// never reused (ptone/scion#2143, ptone/scion#12661).
 	if u.Status == store.UserStatusDeleting {
 		return store.ErrUserDeleting
+	}
+	if u.Status == store.UserStatusMerged {
+		return store.ErrUserMerged
 	}
 	tombstoned, err := s.client.UserDeletion.Query().Where(userdeletion.UserIDEQ(uid)).Exist(ctx)
 	if err != nil {
@@ -546,6 +550,9 @@ func (s *UserStore) UpdateUser(ctx context.Context, u *store.User) error {
 	if current.Status == user.StatusDeleting || u.Status == store.UserStatusDeleting {
 		return store.ErrUserDeleting
 	}
+	if current.Status == user.StatusMerged || u.Status == store.UserStatusMerged {
+		return store.ErrUserMerged
+	}
 	if current.Kind == user.KindFederated {
 		if u.Email != current.Email || u.Status == store.UserStatusInvited ||
 			(u.Role != "" && u.Role != store.UserRoleViewer) ||
@@ -570,7 +577,7 @@ func (s *UserStore) UpdateUser(ctx context.Context, u *store.User) error {
 	}
 
 	update := s.client.User.UpdateOneID(uid).
-		Where(user.StatusNEQ(user.StatusDeleting)).
+		Where(user.StatusNEQ(user.StatusDeleting), user.StatusNEQ(user.StatusMerged)).
 		SetEmail(u.Email).
 		SetDisplayName(u.DisplayName)
 
@@ -624,14 +631,18 @@ func (s *UserStore) UpdateUser(ctx context.Context, u *store.User) error {
 	if err := update.Exec(ctx); err != nil {
 		if ent.IsNotFound(err) {
 			// The row read above does not match any more: it was
-			// deleted, or marked deleting in between.
-			exists, qerr := s.client.User.Query().Where(user.IDEQ(uid)).Exist(ctx)
+			// deleted, marked deleting, or marked merged in between.
+			row, qerr := s.client.User.Get(ctx, uid)
 			if qerr != nil {
+				if ent.IsNotFound(qerr) {
+					return store.ErrNotFound
+				}
 				return mapError(qerr)
 			}
-			if exists {
-				return store.ErrUserDeleting
+			if row.Status == user.StatusMerged {
+				return store.ErrUserMerged
 			}
+			return store.ErrUserDeleting
 		}
 		return mapError(err)
 	}
@@ -647,6 +658,19 @@ func (s *UserStore) MarkUserDeleting(ctx context.Context, id string) error {
 		return err
 	}
 	if err := s.client.User.UpdateOneID(uid).SetStatus(user.StatusDeleting).Exec(ctx); err != nil {
+		return mapError(err)
+	}
+	return nil
+}
+
+// MarkUserMerged sets the user's status to merged (ptone/scion#12661).
+// It is the only write of that status.
+func (s *UserStore) MarkUserMerged(ctx context.Context, id string) error {
+	uid, err := parseUUID(id)
+	if err != nil {
+		return err
+	}
+	if err := s.client.User.UpdateOneID(uid).SetStatus(user.StatusMerged).Exec(ctx); err != nil {
 		return mapError(err)
 	}
 	return nil
