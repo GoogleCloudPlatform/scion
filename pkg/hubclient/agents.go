@@ -281,6 +281,12 @@ type CreateAgentRequest struct {
 	// WorkspaceFiles is populated for non-git workspace bootstrap.
 	WorkspaceFiles []transfer.FileInfo `json:"workspaceFiles,omitempty"`
 
+	// WorkspaceBootstrapCapable hints that the client has a local non-git
+	// workspace root it can upload via sync-to / sync-to/finalize if the Hub
+	// responds with WorkspaceUploadRequired: true. Strictly a capability hint,
+	// never an assertion of shared storage or host paths.
+	WorkspaceBootstrapCapable bool `json:"workspaceBootstrapCapable,omitempty"`
+
 	// GatherEnv enables the env-gather flow: the Hub/Broker will evaluate env
 	// completeness and return a 202 with requirements if keys are missing,
 	// allowing the CLI to gather and submit them.
@@ -371,6 +377,10 @@ type CreateAgentResponse struct {
 	UploadURLs []transfer.UploadURLInfo `json:"uploadUrls,omitempty"`
 	// Expires indicates when the upload URLs expire.
 	Expires *time.Time `json:"expires,omitempty"`
+	// WorkspaceUploadRequired is true when the Hub created the agent in
+	// provisioning phase and requires the client to upload the local workspace
+	// via sync-to and sync-to/finalize before broker dispatch.
+	WorkspaceUploadRequired bool `json:"workspaceUploadRequired,omitempty"`
 
 	// EnvGather is populated when the Hub returns HTTP 202, indicating the
 	// broker needs additional env vars that only the CLI can provide.

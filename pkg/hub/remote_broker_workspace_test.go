@@ -547,3 +547,218 @@ func TestProjectRegister_BackfillsOriginForPreviouslyLinkedNonGitProject(t *test
 	register(moved, filepath.Join(checkouts, "new"))
 	assert.NotEqual(t, store.ProjectOriginLinked, origin(moved), "no evidence: a different checkout path")
 }
+
+// TestCreateAgent_TwoPhaseWorkspaceBootstrap verifies the Hub-directed
+// two-phase bootstrap flow (WorkspaceBootstrapCapable -> WorkspaceUploadRequired)
+// and the shared-backend skip alignment with remoteBrokerWorkspaceRefusal.
+func TestCreateAgent_TwoPhaseWorkspaceBootstrap(t *testing.T) {
+	t.Run("remote broker without local path returns WorkspaceUploadRequired and accepts sync-to", func(t *testing.T) {
+		srv, s, project, disp := setupRemoteBrokerWorkspaceServer(t)
+		require.Empty(t, project.GitRemote, "fixture check: non-git project")
+		markLinkedOrigin(t, s, project)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:                      "two-phase-agent",
+			ProjectID:                 project.ID,
+			Task:                      "work",
+			WorkspaceBootstrapCapable: true,
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.NotNil(t, resp.Agent)
+		assert.Equal(t, string(state.PhaseProvisioning), resp.Agent.Phase)
+		assert.True(t, resp.WorkspaceUploadRequired, "hub must direct client to upload workspace")
+		assert.Empty(t, resp.UploadURLs, "no inline upload URLs on two-phase create")
+		assert.Nil(t, disp.capturedAgent, "dispatch waits for sync-to/finalize")
+
+		// Subsequent sync-to on the provisioning agent must succeed and return signed upload URLs.
+		syncRec := doRequest(t, srv, http.MethodPost, "/api/v1/agents/"+resp.Agent.ID+"/workspace/sync-to", SyncToRequest{
+			Files: []transfer.FileInfo{{Path: "main.go", Size: 10, Hash: "sha256:abc123"}},
+		})
+		require.Equal(t, http.StatusOK, syncRec.Code, "body: %s", syncRec.Body.String())
+		var syncResp SyncToResponse
+		require.NoError(t, json.Unmarshal(syncRec.Body.Bytes(), &syncResp))
+		require.Len(t, syncResp.UploadURLs, 1)
+		assert.Equal(t, "main.go", syncResp.UploadURLs[0].Path)
+	})
+
+	t.Run("broker with shared workspace backend skips bootstrap upload for both two-phase and legacy", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			req  CreateAgentRequest
+		}{
+			{
+				name: "two-phase WorkspaceBootstrapCapable",
+				req: CreateAgentRequest{
+					Name:                      "shared-two-phase",
+					Task:                      "work",
+					WorkspaceBootstrapCapable: true,
+				},
+			},
+			{
+				name: "legacy inline WorkspaceFiles",
+				req: CreateAgentRequest{
+					Name: "shared-legacy",
+					Task: "work",
+					WorkspaceFiles: []transfer.FileInfo{
+						{Path: "main.go", Size: 10, Hash: "sha256:abc123"},
+					},
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				srv, s, project, disp := setupRemoteBrokerWorkspaceServer(t)
+				require.Empty(t, project.GitRemote, "fixture check: non-git project")
+				markLinkedOrigin(t, s, project)
+				srv.config.ProjectStorageConfig = ProjectStorageConfig{Backend: "nfs"}
+				setBrokerWorkspaceStorage(t, s, project.DefaultRuntimeBrokerID, &api.BrokerWorkspaceStorage{Backend: "nfs"})
+
+				req := tc.req
+				req.ProjectID = project.ID
+				rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", req)
+				require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+
+				var resp CreateAgentResponse
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+				assert.False(t, resp.WorkspaceUploadRequired, "shared backend broker must skip two-phase upload")
+				assert.Empty(t, resp.UploadURLs, "shared backend broker must skip inline upload")
+				require.NotNil(t, disp.capturedAgent, "agent must dispatch immediately")
+			})
+		}
+	})
+
+	t.Run("shared-backend hub refuses remote broker without shared backend with 409", func(t *testing.T) {
+		srv, s, project, disp := setupRemoteBrokerWorkspaceServer(t)
+		require.Empty(t, project.GitRemote, "fixture check: non-git project")
+		markLinkedOrigin(t, s, project)
+		srv.config.ProjectStorageConfig = ProjectStorageConfig{Backend: "nfs"}
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:                      "shared-mismatch",
+			ProjectID:                 project.ID,
+			Task:                      "work",
+			WorkspaceBootstrapCapable: true,
+		})
+		require.Equal(t, http.StatusConflict, rec.Code, "body: %s", rec.Body.String())
+		assert.Nil(t, disp.capturedAgent, "must not dispatch")
+	})
+
+	t.Run("embedded broker skips two-phase upload", func(t *testing.T) {
+		srv, s, project, disp := setupRemoteBrokerWorkspaceServer(t)
+		require.Empty(t, project.GitRemote, "fixture check: non-git project")
+		markLinkedOrigin(t, s, project)
+		srv.SetEmbeddedBrokerID(project.DefaultRuntimeBrokerID)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:                      "embedded-two-phase",
+			ProjectID:                 project.ID,
+			Task:                      "work",
+			WorkspaceBootstrapCapable: true,
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.False(t, resp.WorkspaceUploadRequired)
+		require.NotNil(t, disp.capturedAgent, "agent must dispatch immediately")
+	})
+
+	t.Run("broker with LocalPath skips two-phase upload", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		disp := &createAgentDispatcher{createPhase: string(state.PhaseRunning)}
+		srv, s, project := setupCreateAgentServer(t, disp)
+		srv.SetStorage(newContentMockStorage("local"))
+		require.Empty(t, project.GitRemote, "fixture check: non-git project")
+		markLinkedOrigin(t, s, project)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:                      "local-path-two-phase",
+			ProjectID:                 project.ID,
+			Task:                      "work",
+			WorkspaceBootstrapCapable: true,
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.False(t, resp.WorkspaceUploadRequired)
+		require.NotNil(t, disp.capturedAgent, "agent must dispatch immediately")
+	})
+
+	t.Run("empty-per-agent skips two-phase upload without warning", func(t *testing.T) {
+		srv, s, project, disp := setupRemoteBrokerWorkspaceServer(t)
+		require.Empty(t, project.GitRemote, "fixture check: non-git project")
+		markLinkedOrigin(t, s, project)
+		project.Labels[store.LabelWorkspaceMode] = string(store.SharingModeEmptyPerAgent)
+		require.NoError(t, s.UpdateProject(context.Background(), project))
+
+		broker, err := s.GetRuntimeBroker(context.Background(), project.DefaultRuntimeBrokerID)
+		require.NoError(t, err)
+		broker.Capabilities = &store.BrokerCapabilities{EmptyPerAgentWorkspace: true}
+		require.NoError(t, s.UpdateRuntimeBroker(context.Background(), broker))
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:                      "epa-two-phase",
+			ProjectID:                 project.ID,
+			Task:                      "work",
+			WorkspaceBootstrapCapable: true,
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.False(t, resp.WorkspaceUploadRequired)
+		assert.NotContains(t, resp.Warnings, api.WarningEmptyPerAgentWorkspaceFilesIgnored)
+		require.NotNil(t, disp.capturedAgent, "agent must dispatch immediately")
+	})
+
+	t.Run("git project skips two-phase upload", func(t *testing.T) {
+		srv, s, project, disp := setupRemoteBrokerWorkspaceServer(t)
+		project.GitRemote = "https://github.com/example/repo.git"
+		require.NoError(t, s.UpdateProject(context.Background(), project))
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:                      "git-two-phase",
+			ProjectID:                 project.ID,
+			Task:                      "work",
+			WorkspaceBootstrapCapable: true,
+		})
+		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
+		var resp CreateAgentResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.False(t, resp.WorkspaceUploadRequired)
+		require.NotNil(t, disp.capturedAgent, "agent must dispatch immediately")
+	})
+
+	t.Run("storage nil returns 500 and rolls back agent", func(t *testing.T) {
+		srv, s, project, disp := setupRemoteBrokerWorkspaceServer(t)
+		require.Empty(t, project.GitRemote, "fixture check: non-git project")
+		markLinkedOrigin(t, s, project)
+		srv.SetStorage(nil)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:                      "no-storage-two-phase",
+			ProjectID:                 project.ID,
+			Task:                      "work",
+			WorkspaceBootstrapCapable: true,
+		})
+		require.Equal(t, http.StatusInternalServerError, rec.Code, "body: %s", rec.Body.String())
+		assert.Nil(t, disp.capturedAgent)
+		agents, err := s.ListAgents(context.Background(), store.AgentFilter{ProjectID: project.ID}, store.ListOptions{})
+		require.NoError(t, err)
+		assert.Empty(t, agents.Items, "agent row must be rolled back")
+	})
+
+	t.Run("empty task with WorkspaceBootstrapCapable still refused with 400", func(t *testing.T) {
+		srv, s, project, disp := setupRemoteBrokerWorkspaceServer(t)
+		require.Empty(t, project.GitRemote, "fixture check: non-git project")
+		markLinkedOrigin(t, s, project)
+
+		rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+			Name:                      "no-task-two-phase",
+			ProjectID:                 project.ID,
+			WorkspaceBootstrapCapable: true,
+		})
+		require.Equal(t, http.StatusBadRequest, rec.Code, "body: %s", rec.Body.String())
+		assert.Nil(t, disp.capturedAgent)
+	})
+}
