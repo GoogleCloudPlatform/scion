@@ -314,12 +314,13 @@ func TestVoiceInbox_BinderKeepsReviewsAvailable(t *testing.T) {
 }
 
 // voiceInboxContext is the only place that binds a credential for a Voice
-// read: ContextWithCredentialContext appears once in the voice files, inside
-// it, and voiceInboxContext has a single production caller.
+// read. It is defined in auth.go (the only file family allowed to record a
+// request credential context), no voice file names the setter, and it has a
+// single production caller.
 func TestVoiceInbox_BinderHasSingleConstructionSiteAndCaller(t *testing.T) {
 	credCall := regexp.MustCompile(`(?i)contextWithCredentialContext\(|principal\.ContextWithCredentialContext\(`)
 	binderCall := regexp.MustCompile(`\bvoiceInboxContext\(`)
-	var credSites, binderCalls []string
+	var credSites, binderCalls, binderDefs []string
 	// pkgmove:scan-covers guardScanSubdirs
 	// scanned through guardScanSubdirs: pkg/hub and every area moved out of it.
 	files, err := globGuardScanDirs(".", "*.go")
@@ -339,12 +340,17 @@ func TestVoiceInbox_BinderHasSingleConstructionSiteAndCaller(t *testing.T) {
 			if isVoice && credCall.MatchString(line) {
 				credSites = append(credSites, base+":"+string(rune('0'+i%10)))
 			}
-			if binderCall.MatchString(line) && !strings.Contains(line, "func voiceInboxContext(") {
+			if strings.Contains(line, "func voiceInboxContext(") {
+				binderDefs = append(binderDefs, base)
+				continue
+			}
+			if binderCall.MatchString(line) {
 				binderCalls = append(binderCalls, base)
 			}
 		}
 	}
-	assert.Len(t, credSites, 1, "credential context may be built in one voice site only: %v", credSites)
+	assert.Empty(t, credSites, "voice files must not record a credential context themselves: %v", credSites)
+	assert.Equal(t, []string{"auth.go"}, binderDefs, "voiceInboxContext must be defined in the authentication middleware file")
 	assert.Equal(t, []string{"deps_voice.go"}, binderCalls, "voiceInboxContext must have exactly one caller")
 }
 

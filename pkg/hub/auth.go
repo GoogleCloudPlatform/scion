@@ -28,7 +28,9 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger"
+	hubvoice "github.com/GoogleCloudPlatform/scion/pkg/hub/voice"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
@@ -1590,4 +1592,29 @@ func MakeProxyUserProvisioner(server *Server) func(ctx context.Context, info *Pr
 		cache.SetIfEpoch(info.Email, identity, epoch)
 		return identity, nil
 	}
+}
+
+// voiceInboxContext is the only place a Voice read context is bound to an
+// identity and credential. It derives a child of the turn context (so
+// cancellation and deadlines propagate), sets the admitted snapshot's exact
+// identity, then records the credential kind: ContextWithCredentialContext
+// captures the identity current at that moment, so RequestCredentialBindsIdentity
+// holds by construction. No scopes, boundary, project or token caveats are set.
+// It lives with the authentication middleware because only those files may
+// record a request credential context. It has a single caller (readInbox in
+// deps_voice.go); a source-scan test enforces that.
+func voiceInboxContext(parent context.Context, snap hubvoice.AuthSnapshot) context.Context {
+	id, _ := snap.Identity.(principal.Identity)
+	ctx := contextWithIdentity(parent, id)
+	return contextWithCredentialContext(ctx, principal.CredentialContext{Kind: principalKindFromSnapshot(snap.CredentialKind)})
+}
+
+func principalKindFromSnapshot(k hubvoice.CredentialKind) principal.CredentialKind {
+	switch k {
+	case hubvoice.CredentialKindDev:
+		return CredentialKindDev
+	case hubvoice.CredentialKindInteractive:
+		return CredentialKindInteractive
+	}
+	return ""
 }

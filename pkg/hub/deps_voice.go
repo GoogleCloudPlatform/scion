@@ -160,29 +160,6 @@ func (d voiceDeps) readInbox(ctx context.Context, snap hubvoice.AuthSnapshot, q 
 	return recall.Facts{Status: recall.StatusOK, AsOf: now, Inbox: &summary}, nil
 }
 
-// voiceInboxContext is the only place a Voice read context is bound to an
-// identity and credential. It derives a child of the turn context (so
-// cancellation and deadlines propagate), sets the admitted snapshot's exact
-// identity, then records the credential kind: ContextWithCredentialContext
-// captures the identity current at that moment, so RequestCredentialBindsIdentity
-// holds by construction. No scopes, boundary, project or token caveats are set.
-// It has a single caller (readInbox); a source-scan test enforces that.
-func voiceInboxContext(parent context.Context, snap hubvoice.AuthSnapshot) context.Context {
-	id, _ := snap.Identity.(principal.Identity)
-	ctx := contextWithIdentity(parent, id)
-	return contextWithCredentialContext(ctx, principal.CredentialContext{Kind: principalKindFromSnapshot(snap.CredentialKind)})
-}
-
-func principalKindFromSnapshot(k hubvoice.CredentialKind) principal.CredentialKind {
-	switch k {
-	case hubvoice.CredentialKindDev:
-		return CredentialKindDev
-	case hubvoice.CredentialKindInteractive:
-		return CredentialKindInteractive
-	}
-	return ""
-}
-
 func (d voiceDeps) CheckOrigin(r *http.Request) bool {
 	return checkVoiceOrigin(r)
 }
