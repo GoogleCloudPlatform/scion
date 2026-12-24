@@ -3654,7 +3654,8 @@ export class ScionPageVoice extends LitElement {
   }
 
   private readonly handleListenHere = async (): Promise<void> => {
-    this.activeController().claimPlayback();
+    this.activeProactiveStore().claimListenHere(false);
+    this.activeController().claimPlaybackHere();
     await this.updateComplete;
     const pill = this.renderRoot.querySelector<HTMLElement>('[data-playback-pill]');
     pill?.focus();
@@ -5101,11 +5102,6 @@ export class ScionPageVoice extends LitElement {
   private renderToolbarStrip(): TemplateResult {
     const proactive = this.proactiveState;
     const showStop = this.voiceState.playbackActive;
-    const showListenHere =
-      this.voiceState.connectionState === 'connected' &&
-      proactive.allowAnnouncements &&
-      !proactive.muted &&
-      proactive.playbackOwnerElsewhere;
     const countLabel =
       proactive.unreadPendingCount === 1 ? '1 update' : `${proactive.unreadPendingCount} updates`;
 
@@ -5192,18 +5188,6 @@ export class ScionPageVoice extends LitElement {
               </button>
             `
           : nothing}
-        ${showListenHere
-          ? html`
-              <button
-                type="button"
-                class="secondary-button"
-                data-voice-strip-listen-here
-                @click=${(): void => this.activeProactiveStore().claimListenHere()}
-              >
-                Listen here
-              </button>
-            `
-          : nothing}
         ${showStop
           ? html`
               <button
@@ -5236,7 +5220,12 @@ export class ScionPageVoice extends LitElement {
       !continuityDegraded &&
       ((connectionState === 'connected' && this.voiceState.continuityGranted) ||
         playbackActiveElsewhere);
-    const showListenHere = showPlaybackPill && !playbackOwner;
+    const showListenHere =
+      (showPlaybackPill && !playbackOwner) ||
+      (connectionState === 'connected' &&
+        this.proactiveState.allowAnnouncements &&
+        !this.proactiveState.muted &&
+        this.proactiveState.playbackOwnerElsewhere);
 
     return html`
       <div class="sr-only" role="status" aria-live="polite" data-voice-memory-live-region>

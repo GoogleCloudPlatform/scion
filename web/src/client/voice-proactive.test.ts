@@ -23,6 +23,7 @@ import {
   getOrCreateInstallationId,
   getSavedOutputSinkId,
   INSTALLATION_ID_STORAGE_KEY,
+  LEGACY_PROACTIVE_INSTALLATION_ID_STORAGE_KEY,
   parseTimeInputToMinutes,
   reconcileProactiveUpdates,
   resetVoiceProactiveStoreForTests,
@@ -30,6 +31,8 @@ import {
   VoiceProactiveStore,
   type VoiceProactiveUpdate,
 } from './voice-proactive.js';
+import { VoiceContinuityStorage } from './voice-continuity-storage.js';
+import { decodeServerMessage, encodeClientMessage } from './voice-protocol.js';
 import * as voiceControllerMod from './voice-controller.js';
 import { VoiceController } from './voice-controller.js';
 import { loadVoiceController, resetVoiceLoaderForTests } from './voice-controller-loader.js';
@@ -418,5 +421,86 @@ describe('voice-proactive client state and API', () => {
 
     store.dispose();
     realController.teardown('unload');
+  });
+
+  it('unifies installation_id onto scion-voice-installation-id and migrates legacy key', () => {
+    const storage = new MemoryStorage();
+    const legacyId = 'vi_legacy1234567890abcdef';
+    storage.setItem(LEGACY_PROACTIVE_INSTALLATION_ID_STORAGE_KEY, legacyId);
+
+    const resolved = getOrCreateInstallationId(storage);
+    expect(INSTALLATION_ID_STORAGE_KEY).toBe('scion-voice-installation-id');
+    expect(resolved).toBe(legacyId);
+    expect(storage.getItem(INSTALLATION_ID_STORAGE_KEY)).toBe(legacyId);
+    expect(storage.getItem(LEGACY_PROACTIVE_INSTALLATION_ID_STORAGE_KEY)).toBeNull();
+
+    const continuity = new VoiceContinuityStorage({
+      sessionStorage: new MemoryStorage(),
+      localStorage: storage,
+    });
+    expect(continuity.getInstallationId()).toBe(legacyId);
+    continuity.destroy();
+  });
+
+  it('encodes proactive capability & activity.update hesitation and decodes proactive.card / proactive.digest', () => {
+    const helloRaw = encodeClientMessage({
+      v: 1,
+      type: 'session.hello',
+      client_kind: 'web',
+      audio: { encoding: 'pcm16', sample_rate_hz: 16000, channels: 1, frame_duration_ms: 20 },
+      capabilities: ['continuity', 'draft', 'proactive'],
+      installation_id: 'vi_1234567890abcdef1234',
+      visible: true,
+      audio_ready: true,
+    });
+    expect(JSON.parse(helloRaw).capabilities).toContain('proactive');
+
+    const activityRaw = encodeClientMessage({
+      v: 1,
+      type: 'activity.update',
+      epoch: 1,
+      presence: 'talking',
+      mic_state: 'listening',
+      visible: true,
+      audio_ready: true,
+      user_hesitating: true,
+    });
+    const activityParsed = JSON.parse(activityRaw);
+    expect(activityParsed.visible).toBe(true);
+    expect(activityParsed.audio_ready).toBe(true);
+    expect(activityParsed.user_hesitating).toBe(true);
+
+    const card = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'proactive.card',
+        epoch: 1,
+        update_id: 'upd-1',
+        cursor_seq: 7,
+        revision: 2,
+        sender: 'Build',
+        project: 'Atlas',
+        category: 'blocker',
+        topic_state: 'open',
+        delivery_status: 'spoken',
+        summary: 'Release is blocked.',
+        created_at: '2026-12-24T10:00:00Z',
+      })
+    );
+    expect(card.type).toBe('proactive.card');
+
+    const digest = decodeServerMessage(
+      JSON.stringify({
+        v: 1,
+        type: 'proactive.digest',
+        epoch: 1,
+        digest_id: 'dig-1',
+        update_ids: ['upd-1', 'upd-2'],
+        update_count: 2,
+        project_count: 1,
+        prompt: 'You have 2 updates from 1 project. Want the highlights?',
+      })
+    );
+    expect(digest.type).toBe('proactive.digest');
   });
 });

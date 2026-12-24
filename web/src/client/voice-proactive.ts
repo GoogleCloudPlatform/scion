@@ -22,14 +22,17 @@
 
 import { apiFetch } from './api.js';
 import { stateManager } from './state.js';
+import {
+  INSTALLATION_ID_STORAGE_KEY,
+  LEGACY_PROACTIVE_INSTALLATION_ID_STORAGE_KEY,
+  getOrCreateUnifiedInstallationId,
+} from './voice-continuity-storage.js';
 import { getLoadedVoiceControllerModule } from './voice-controller-loader.js';
 import { voiceModeEnabled } from '../utils/feature-flags.js';
 
-export const INSTALLATION_ID_STORAGE_KEY = 'scion:voice:installation-id';
+export { INSTALLATION_ID_STORAGE_KEY, LEGACY_PROACTIVE_INSTALLATION_ID_STORAGE_KEY };
 export const OUTPUT_SINK_STORAGE_KEY = 'scion:voice:output-sink-id';
 export const VOICE_PROACTIVE_BROADCAST_CHANNEL = 'scion-voice-proactive';
-
-const INSTALLATION_ID_PATTERN = /^vi_[A-Za-z0-9_-]{16,120}$/;
 
 export type VoiceProactiveDeliveryMode = 'cards_only' | 'spoken_when_eligible';
 export type VoiceProactiveProjectScope = 'none' | 'selected' | 'all';
@@ -257,30 +260,12 @@ function safeLocalStorage(storage?: Storage | null): Storage | null {
 }
 
 /**
- * Returns the browser-profile `installation_id` persisted in `localStorage`,
- * generating and storing a new one if absent or invalid.
+ * Returns the unified browser-profile `installation_id` persisted under
+ * `'scion-voice-installation-id'` (migrating any valid legacy
+ * `'scion:voice:installation-id'` value if present).
  */
 export function getOrCreateInstallationId(storage?: Storage | null): string {
-  const store = safeLocalStorage(storage);
-  if (store) {
-    try {
-      const existing = store.getItem(INSTALLATION_ID_STORAGE_KEY);
-      if (existing && INSTALLATION_ID_PATTERN.test(existing)) {
-        return existing;
-      }
-    } catch {
-      // Storage read failed; generate ephemeral ID.
-    }
-  }
-  const fresh = generateInstallationId();
-  if (store) {
-    try {
-      store.setItem(INSTALLATION_ID_STORAGE_KEY, fresh);
-    } catch {
-      // Storage write failed; keep in-memory ID.
-    }
-  }
-  return fresh;
+  return getOrCreateUnifiedInstallationId(storage);
 }
 
 export function getSavedOutputSinkId(storage?: Storage | null): string {
@@ -864,16 +849,46 @@ export class VoiceProactiveStore {
   }
 
   /**
-   * Claims playback ownership for this tab and notifies sibling tabs so they
-   * yield audio without ever activating the microphone.
+   * Claims playback ownership for this tab via VoiceController's continuity
+   * lease and notifies sibling tabs so they yield audio without ever
+   * activating the microphone.
    */
-  claimListenHere(): void {
+  claimListenHere(invokeController = true): void {
     this.setState({ playbackOwnerElsewhere: false });
     this.postBroadcast({
       type: 'playback_claim',
       senderTabId: this.tabId,
       installationId: this.state.installationId,
     });
+    if (invokeController) {
+      void getLoadedVoiceControllerModule()?.getVoiceController().claimPlaybackHere();
+    }
+  }
+
+  /**
+   * Applies server-driven proactive state from `session.ready` without
+   * overwriting an unsynced local mute.
+   */
+  applySessionReadyProactive(info: {
+    deviceAnnouncementsAllowed?: boolean;
+    deviceMuted?: boolean;
+    pendingCount?: number;
+  }): void {
+    const canUpdateDevice = !this.state.muteSyncFailed && !this.state.muteSyncing;
+    const patch: Partial<VoiceProactiveChromeState> = {
+      ...(typeof info.pendingCount === 'number' && info.pendingCount >= 0
+        ? { unreadPendingCount: info.pendingCount }
+        : {}),
+      ...(canUpdateDevice && typeof info.deviceAnnouncementsAllowed === 'boolean'
+        ? { allowAnnouncements: info.deviceAnnouncementsAllowed }
+        : {}),
+      ...(canUpdateDevice && typeof info.deviceMuted === 'boolean'
+        ? { muted: info.deviceMuted }
+        : {}),
+    };
+    if (Object.keys(patch).length > 0) {
+      this.setState(patch);
+    }
   }
 
   /**
@@ -971,6 +986,7 @@ export class VoiceProactiveStore {
   selectOutputSink(sinkId: string): void {
     saveOutputSinkId(sinkId, this.storage);
     this.setState({ selectedOutputSinkId: sinkId });
+    void getLoadedVoiceControllerModule()?.getVoiceController().setOutputSink(sinkId);
   }
 }
 

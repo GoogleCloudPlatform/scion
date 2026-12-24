@@ -31,7 +31,66 @@
 export const CONTINUATION_STORAGE_KEY = 'scion-voice-continuation-id';
 export const DEVICE_ID_STORAGE_KEY = 'scion-voice-device-id';
 export const INSTALLATION_ID_STORAGE_KEY = 'scion-voice-installation-id';
+export const LEGACY_PROACTIVE_INSTALLATION_ID_STORAGE_KEY = 'scion:voice:installation-id';
 export const VOICE_DEVICE_CHANNEL_NAME = 'scion-voice-device';
+
+const PROACTIVE_INSTALLATION_ID_PATTERN = /^vi_[A-Za-z0-9_-]{16,120}$/;
+
+function randomBase64Url32(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(32);
+    crypto.getRandomValues(bytes);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) {
+      bin += String.fromCharCode(bytes[i]);
+    }
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  }
+  return randomTokenSuffix();
+}
+
+/**
+ * Returns the browser-profile `installation_id` unified across #12550
+ * continuity (`session.hello`) and #12549 proactive device permissions
+ * (`PUT /api/v1/voice/proactive/devices/{installationId}`).
+ *
+ * Reads `'scion-voice-installation-id'` first; if absent, migrates any valid
+ * existing value from legacy `'scion:voice:installation-id'` into
+ * `'scion-voice-installation-id'`; otherwise generates and persists a new
+ * opaque `vi_<32B base64url>` identifier.
+ */
+export function getOrCreateUnifiedInstallationId(storage?: Storage | null): string {
+  const localStore =
+    storage !== undefined
+      ? storage
+      : typeof window !== 'undefined'
+        ? (() => {
+            try {
+              return window.localStorage;
+            } catch {
+              return null;
+            }
+          })()
+        : null;
+
+  const current = sanitizeIdentifier(safeStorageGet(localStore, INSTALLATION_ID_STORAGE_KEY));
+  if (current && PROACTIVE_INSTALLATION_ID_PATTERN.test(current)) {
+    return current;
+  }
+
+  const legacy = sanitizeIdentifier(
+    safeStorageGet(localStore, LEGACY_PROACTIVE_INSTALLATION_ID_STORAGE_KEY)
+  );
+  if (legacy && PROACTIVE_INSTALLATION_ID_PATTERN.test(legacy)) {
+    safeStorageSet(localStore, INSTALLATION_ID_STORAGE_KEY, legacy);
+    safeStorageRemove(localStore, LEGACY_PROACTIVE_INSTALLATION_ID_STORAGE_KEY);
+    return legacy;
+  }
+
+  const fresh = `vi_${randomBase64Url32()}`;
+  safeStorageSet(localStore, INSTALLATION_ID_STORAGE_KEY, fresh);
+  return fresh;
+}
 
 function randomTokenSuffix(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -127,13 +186,7 @@ export class VoiceContinuityStorage {
       96
     );
 
-    const storedInstall = sanitizeIdentifier(
-      safeStorageGet(this.localStore, INSTALLATION_ID_STORAGE_KEY)
-    );
-    this.installationId = storedInstall ?? `vi_${randomTokenSuffix()}`;
-    if (!storedInstall) {
-      safeStorageSet(this.localStore, INSTALLATION_ID_STORAGE_KEY, this.installationId);
-    }
+    this.installationId = getOrCreateUnifiedInstallationId(this.localStore);
 
     this.attachBroadcastChannel(options.broadcastChannelFactory);
   }
