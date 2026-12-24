@@ -4956,10 +4956,10 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 	multiIdentityOn := webMultiIdentityEnabled(ws)
 	useSubjectResolver := false
 	if multiIdentityOn && provider == "google" && userInfo.ID != "" {
-		if _, bErr := ws.store.GetExternalIdentity(ctx, "google", googleid.GoogleCanonicalIssuer, userInfo.ID); bErr == nil {
+		if _, err := ws.store.GetExternalIdentity(ctx, "google", googleid.GoogleCanonicalIssuer, userInfo.ID); err == nil {
 			useSubjectResolver = true
-		} else if !errors.Is(bErr, store.ErrNotFound) {
-			ws.logger().Error("OAuth callback: external identity lookup failed", "error", bErr)
+		} else if !errors.Is(err, store.ErrNotFound) {
+			ws.logger().Error("OAuth callback: external identity lookup failed", "error", err)
 			http.Redirect(w, r, "/login?error=user_create_failed", http.StatusFound)
 			return
 		} else if isAuthoritativeEmailDomain(userInfo.Email, userInfo.HostedDomain) {
@@ -5031,27 +5031,7 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 		var resolveErr error
 		user, binding, resolveErr = resolver.ResolveWithBinding(ctx, validated, ResolvePolicy{DisallowServiceAccounts: true})
 		if resolveErr != nil {
-			switch {
-			case errors.Is(resolveErr, ErrUserSuspended):
-				ws.logger().Warn("login rejected: user is suspended")
-				http.Redirect(w, r, "/login?error=suspended", http.StatusFound)
-			case errors.Is(resolveErr, ErrAccessDenied):
-				denial := signInDenialFn(ctx, userInfo.Email)
-				if denial == "" {
-					denial = signInDeniedDomain
-				}
-				ws.logger().Warn("Unauthorized user", "reason", denial)
-				http.Redirect(w, r, "/login?error="+url.QueryEscape(denial), http.StatusFound)
-			case errors.Is(resolveErr, errBindingConflict):
-				ws.logger().Warn("OAuth callback: identity binding conflict")
-				http.Redirect(w, r, "/login?error=identity_binding_conflict", http.StatusFound)
-			case errors.Is(resolveErr, errNonAuthoritativeEmail):
-				ws.logger().Warn("OAuth callback: non-authoritative email domain")
-				http.Redirect(w, r, "/login?error=non_authoritative_email", http.StatusFound)
-			default:
-				ws.logger().Error("OAuth callback: Google identity resolution failed", "error", resolveErr)
-				http.Redirect(w, r, "/login?error=user_create_failed", http.StatusFound)
-			}
+			handleWebOAuthResolveError(ws, w, r, resolveErr, userInfo.Email, signInDenialFn)
 			return
 		}
 	} else {
@@ -5103,8 +5083,7 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 				return
 			}
 			if user.Status != store.UserStatusActive && user.Status != store.UserStatusInvited {
-				ws.logger().Warn("login rejected: user status not eligible", "user_id", user.ID, "status", user.Status)
-				http.Redirect(w, r, "/login?error=unauthorized_domain", http.StatusFound)
+				rejectNonEligibleOAuthUser(ws, w, r, user.ID, user.Status)
 				return
 			}
 
@@ -5219,8 +5198,7 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 				return
 			}
 			if errors.Is(txErr, ErrAccessDenied) {
-				ws.logger().Warn("login rejected: user status not eligible", "user_id", user.ID)
-				http.Redirect(w, r, "/login?error=unauthorized_domain", http.StatusFound)
+				rejectNonEligibleOAuthUser(ws, w, r, user.ID, "")
 				return
 			}
 			if txErr != nil {
@@ -5344,6 +5322,39 @@ func (ws *WebServer) handleOAuthCallback(w http.ResponseWriter, r *http.Request)
 	// The redirect goes to a path on this server only, whatever the
 	// session holds.
 	http.Redirect(w, r, localRedirectPath(returnTo), http.StatusFound)
+}
+
+func handleWebOAuthResolveError(ws *WebServer, w http.ResponseWriter, r *http.Request, resolveErr error, email string, signInDenialFn func(context.Context, string) string) {
+	switch {
+	case errors.Is(resolveErr, ErrUserSuspended):
+		ws.logger().Warn("login rejected: user is suspended")
+		http.Redirect(w, r, "/login?error=suspended", http.StatusFound)
+	case errors.Is(resolveErr, ErrAccessDenied):
+		denial := signInDenialFn(r.Context(), email)
+		if denial == "" {
+			denial = signInDeniedDomain
+		}
+		ws.logger().Warn("Unauthorized user", "reason", denial)
+		http.Redirect(w, r, "/login?error="+url.QueryEscape(denial), http.StatusFound)
+	case errors.Is(resolveErr, errBindingConflict):
+		ws.logger().Warn("OAuth callback: identity binding conflict")
+		http.Redirect(w, r, "/login?error=identity_binding_conflict", http.StatusFound)
+	case errors.Is(resolveErr, errNonAuthoritativeEmail):
+		ws.logger().Warn("OAuth callback: non-authoritative email domain")
+		http.Redirect(w, r, "/login?error=non_authoritative_email", http.StatusFound)
+	default:
+		ws.logger().Error("OAuth callback: Google identity resolution failed", "error", resolveErr)
+		http.Redirect(w, r, "/login?error=user_create_failed", http.StatusFound)
+	}
+}
+
+func rejectNonEligibleOAuthUser(ws *WebServer, w http.ResponseWriter, r *http.Request, userID, status string) {
+	if status != "" {
+		ws.logger().Warn("login rejected: user status not eligible", "user_id", userID, "status", status)
+	} else {
+		ws.logger().Warn("login rejected: user status not eligible", "user_id", userID)
+	}
+	http.Redirect(w, r, "/login?error=unauthorized_domain", http.StatusFound)
 }
 
 // handleLogout clears the session and redirects to login (or returns JSON for API).
