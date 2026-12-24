@@ -74,7 +74,7 @@ func TestInboxGolden_RenderAndFlags(t *testing.T) {
 				sum.Groups = append(sum.Groups, InboxGroup{ID: InboxGroupID(g.ID), State: InboxGroupState(g.State), Count: g.Count, Capped: g.Capped})
 			}
 			got := RenderInboxSummary(&sum)
-			if !slices.Equal(got, c.Expected.Summary) && !(len(got) == 0 && len(c.Expected.Summary) == 0) {
+			if !slices.Equal(got, c.Expected.Summary) && (len(got) != 0 || len(c.Expected.Summary) != 0) {
 				t.Fatalf("summary = %q, want %q", got, c.Expected.Summary)
 			}
 			if sum.Partial() != c.Expected.Partial {
