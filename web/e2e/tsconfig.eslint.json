@@ -59,6 +59,7 @@
     "./tokens/*.ts",
     "./voice-continuity/*.ts",
     "./voice-debug-transcript/*.ts",
+    "./voice-memory/*.ts",
     "./voice-recall/*.ts",
     "../playwright-chromium.ts",
     "../src/**/*.ts"

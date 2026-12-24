@@ -130,7 +130,7 @@ func (r *sessionRecaller) ReadWithMemory(ctx context.Context, q recall.Query) (r
 			TargetHint:  fr.TargetHint,
 			ProjectHint: fr.ProjectHint,
 		})
-		if liveErr == nil && liveRes.Outcome != voiceproto.ResolveOutcomeDenied {
+		if liveErr != nil || liveRes.Outcome != voiceproto.ResolveOutcomeDenied {
 			continue
 		}
 		// 2. Look up live-authorized memory alias.
