@@ -17,6 +17,7 @@ package voiceproto
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log"
 	"log/slog"
 	"os"
@@ -462,4 +463,89 @@ func TestTranscriptRejection_NoPriorArrivalCueAndEmitsSpeechFailedError(t *testi
 			t.Fatalf("wire order invalid: cueStartIdx=%d replyStartIdx=%d", cueStartIdx, replyStartIdx)
 		}
 	})
+}
+
+// TestTranscriptRejection_DiagCarriesSubreasonAndFeedbackElapsed checks that a
+// mismatch rejection reports a fixed content-free subreason and the elapsed
+// time to card feedback, and that neither diagnostic carries any of the text.
+func TestTranscriptRejection_DiagCarriesSubreasonAndFeedbackElapsed(t *testing.T) {
+	const intended = "Coverage is 85% and builds are 12% faster."
+	// The provider speaks the full approved text (reply intro included) but
+	// reads each percent sign aloud.
+	sess, _, _ := newTranscriptSessionWithCaps(t, func(text string) string {
+		return strings.ReplaceAll(text, "%", " percent")
+	})
+	var mu sync.Mutex
+	var evs []ReplyDiagEvent
+	sess.SetOnReplyDiag(func(ev ReplyDiagEvent) {
+		mu.Lock()
+		evs = append(evs, ev)
+		mu.Unlock()
+	})
+	if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+		MessageID: "msg_sub_1", Sender: "build-red", Project: "red", Summary: intended, FrameCount: 4,
+	}); err != nil {
+		t.Fatalf("DeliverDelayedReply: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	var verify, feedback *ReplyDiagEvent
+	for i := range evs {
+		switch evs[i].Stage {
+		case "reply.transcript_verify":
+			if evs[i].Outcome == "failed" {
+				verify = &evs[i]
+			}
+		case "reply.speech_feedback":
+			feedback = &evs[i]
+		}
+	}
+	if verify == nil || verify.SpeechFailedReason != "transcript_mismatch" || verify.MismatchSubreason != "spoken_symbols" {
+		t.Fatalf("verify event = %+v, want transcript_mismatch/spoken_symbols", verify)
+	}
+	if feedback == nil || feedback.DurationState != "ok" || feedback.DurationMs < 0 || feedback.MismatchSubreason != "spoken_symbols" {
+		t.Fatalf("feedback event = %+v, want ok duration and subreason", feedback)
+	}
+	for _, ev := range evs {
+		if strings.Contains(fmt.Sprintf("%+v", ev), "percent") || strings.Contains(fmt.Sprintf("%+v", ev), "Coverage") {
+			t.Fatalf("diag event leaked content: %+v", ev)
+		}
+	}
+}
+
+// TestTranscriptRejection_FeedbackPrecedesNextSynthesis proves, offline, that
+// the speech-failed error and card for a rejected reply are written before the
+// session starts synthesizing the next queued reply, so the next synthesis is
+// not what delays recoverable feedback.
+func TestTranscriptRejection_FeedbackPrecedesNextSynthesis(t *testing.T) {
+	var mu sync.Mutex
+	var order []string
+	sess, _, _ := newTranscriptSessionWithCaps(t, func(string) string {
+		mu.Lock()
+		order = append(order, "synth")
+		mu.Unlock()
+		return "Quokka nimbus zephyr."
+	})
+	sess.SetOnReplyDiag(func(ev ReplyDiagEvent) {
+		if ev.Stage == "reply.speech_feedback" {
+			mu.Lock()
+			order = append(order, "feedback:"+ev.SpeechFailedReason)
+			mu.Unlock()
+		}
+	})
+	for _, id := range []string{"msg_q_1", "msg_q_2"} {
+		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+			MessageID: id, Sender: "build-red", Project: "red", Summary: "Tests are green on the release branch.", FrameCount: 4,
+		}); err != nil {
+			t.Fatalf("DeliverDelayedReply: %v", err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(order) < 3 {
+		t.Fatalf("order = %v, want synth, feedback, synth, ...", order)
+	}
+	if order[0] != "synth" || order[1] != "feedback:transcript_mismatch" || order[2] != "synth" {
+		t.Fatalf("order = %v, want feedback for the first reply before the next synthesis", order)
+	}
 }

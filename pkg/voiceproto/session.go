@@ -166,10 +166,13 @@ type ReplyDiagEvent struct {
 	HoldReason         string
 	PlaybackKind       string
 	SpeechFailedReason string
-	PlayRefusalReason  string
-	DurationMs         int64
-	DurationState      string
-	ManualPlay         bool
+	// MismatchSubreason is a fixed content-free code (speech.MismatchSubreason)
+	// set only when SpeechFailedReason is transcript_mismatch or transcript_partial.
+	MismatchSubreason string
+	PlayRefusalReason string
+	DurationMs        int64
+	DurationState     string
+	ManualPlay        bool
 
 	// Content-free single-reply renderer metrics (populated only on Stage "reply.render").
 	// Never carries reply text, question text, or raw IDs.
@@ -3089,12 +3092,19 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 		reason := speech.VerifyTranscript(summaryText, transcript)
 		verifyDurMs := max(time.Since(verifyStart).Milliseconds(), 0)
 		if reason != speech.VerifyOK {
+			rejectedAt := time.Now()
+			var subreason string
+			if reason == speech.VerifyMismatch || reason == speech.VerifyPartial {
+				// Diagnostic only: never feeds back into the verdict.
+				subreason = string(speech.ClassifyRejection(summaryText, transcript))
+			}
 			s.emitReplyDiagLocked(ReplyDiagEvent{
 				Stage:              verifyStage,
 				Outcome:            "failed",
 				MessageID:          rec.MessageID,
 				PlaybackKind:       "reply",
 				SpeechFailedReason: string(reason),
+				MismatchSubreason:  subreason,
 				DurationMs:         verifyDurMs,
 				DurationState:      "ok",
 				ManualPlay:         manualPlay,
@@ -3113,6 +3123,17 @@ func (s *Session) playReplyWithOptionsLocked(ctx context.Context, rec *ReplyReco
 				s.emitSpeechFailedErrorLocked("speech synthesis failed", string(reason))
 				s.emitReplyCardLocked(rec)
 			}
+			s.emitReplyDiagLocked(ReplyDiagEvent{
+				Stage:              "reply.speech_feedback",
+				Outcome:            "ok",
+				MessageID:          rec.MessageID,
+				PlaybackKind:       "reply",
+				SpeechFailedReason: string(reason),
+				MismatchSubreason:  subreason,
+				DurationMs:         max(time.Since(rejectedAt).Milliseconds(), 0),
+				DurationState:      "ok",
+				ManualPlay:         manualPlay,
+			})
 			s.recordTimelineLocked(TimelineSpeechFailed, s.generation, rec.MessageID, "", string(reason))
 			if manualPlay {
 				s.emitReplyDiagLocked(ReplyDiagEvent{
