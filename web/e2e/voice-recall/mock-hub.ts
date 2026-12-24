@@ -107,6 +107,10 @@ export class MockHub {
             pending_count: 0,
             reconciled: true,
             ...(this.capabilities !== undefined ? { capabilities: [...this.capabilities] } : {}),
+            ...(this.capabilities?.includes('play_retry_v1') ? { play_retry_v1: true } : {}),
+            ...(this.capabilities?.includes('reply_renderer_v1')
+              ? { reply_renderer_v1: true }
+              : {}),
           })
         );
       }

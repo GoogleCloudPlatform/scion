@@ -1188,4 +1188,260 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
       vi.useRealTimers();
     }
   });
+
+  it('handles reply_renderer_v1 summary -> full -> failure -> retry full -> Stop with late summary rejection and focus recovery', async () => {
+    const originalBody =
+      'Deployment finished for `api-worker` (id 37a7a707-8a8a-48f6-9328-1596f072ef78). Note: check staging logs before Friday.';
+    const summaryText =
+      'The coordinator says deployment finished, and staging logs still need a check before Friday. Technical details are in the written reply.';
+    const fullText =
+      'Reply from coordinator. Deployment finished for api worker. Note: check staging logs before Friday. Technical details are in the written reply.';
+
+    const { el, sock } = await mount(['recall_focus_v1', 'reply_renderer_v1']);
+    sock.receive({
+      type: 'session.ready',
+      session_id: 'vs_rr_w3_1',
+      audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
+      credit_window_frames: 12,
+      idle_timeout_ms: 60000,
+      pending_count: 0,
+      reconciled: true,
+      play_retry_v1: true,
+      reply_renderer_v1: true,
+      capabilities: ['recall_focus_v1', 'reply_renderer_v1'],
+    });
+    sock.receive({
+      type: 'reply.card',
+      message_id: 'msg_rr_flow',
+      sender: 'coordinator',
+      project: 'scion',
+      summary: originalBody,
+      arrival_seq: 1,
+      playback_state: 'completed',
+      has_summary: true,
+      active_rendition: 'summary',
+    });
+    sock.receive({
+      type: 'playback.start',
+      playback_id: 'pb_rr_sum_1',
+      stream_id: 1,
+      generation: 1,
+      message_ids: ['msg_rr_flow'],
+      kind: 'reply',
+      audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
+      start_seq: 1,
+      rendition: 'summary',
+    });
+    sock.receive({
+      type: 'caption.update',
+      speaker: 'assistant',
+      span_id: 'cap_rr_sum_1',
+      seq: 1,
+      text: summaryText,
+      final: true,
+      playback_id: 'pb_rr_sum_1',
+      rendition: 'summary',
+    });
+    sock.receive({
+      type: 'playback.end',
+      playback_id: 'pb_rr_sum_1',
+      generation: 1,
+      reason: 'completed',
+      last_sent_seq: 1,
+    });
+    await el.updateComplete;
+
+    const root = el.shadowRoot!;
+    const card = root.querySelector('[data-reply-card="msg_rr_flow"]')!;
+    expect(card.querySelector('[data-reply-original-body="msg_rr_flow"]')?.textContent).toBe(
+      originalBody
+    );
+    expect(
+      card.querySelector('[data-caption-rendition-label="summary"]')?.textContent?.trim()
+    ).toBe('Spoken summary');
+
+    // 1. Tap Read full reply -> single card.action (rendition: 'full'), summary not relabeled as full.
+    const readFullBtn = card.querySelector<HTMLButtonElement>(
+      '[data-reply-read-full-button="msg_rr_flow"]'
+    )!;
+    readFullBtn.focus();
+    readFullBtn.click();
+    await el.updateComplete;
+    const fullActions1 = sock.sent
+      .map((s) => JSON.parse(s) as Record<string, unknown>)
+      .filter((m) => m.type === 'card.action' && m.action === 'selected' && m.rendition === 'full');
+    expect(fullActions1).toHaveLength(1);
+    const attempt1 = String(fullActions1[0].attempt_id);
+    expect(card.querySelector('[data-caption-rendition-label="full"]')).toBeNull();
+
+    // 2. Full attempt fails -> restores labeled Spoken summary, single inline role="status" failure,
+    //    not duplicated in [data-card-play-announcer], and Read full reply becomes "Try again".
+    sock.receive({
+      type: 'reply.card',
+      message_id: 'msg_rr_flow',
+      sender: 'coordinator',
+      project: 'scion',
+      summary: originalBody,
+      arrival_seq: 1,
+      playback_state: 'speech_failed',
+      has_summary: true,
+      attempt_id: attempt1,
+    });
+    await el.updateComplete;
+    await Promise.resolve();
+    expect(
+      card.querySelector('[data-caption-rendition-label="summary"]')?.textContent?.trim()
+    ).toBe('Spoken summary');
+    const statusEl = card.querySelector('[data-reply-play-status="msg_rr_flow"]');
+    expect(statusEl?.getAttribute('role')).toBe('status');
+    expect(statusEl?.textContent).toContain('Audio still unavailable');
+    expect(root.querySelector('[data-card-play-announcer]')?.textContent?.trim()).not.toContain(
+      'Audio still unavailable'
+    );
+    expect(readFullBtn.textContent?.trim()).toBe('Try again');
+    expect(readFullBtn.getAttribute('aria-label')).toBe(
+      'Try reading full reply from coordinator again'
+    );
+
+    // 3. Retry full -> sends one new full action; late summary caption cannot take over.
+    readFullBtn.click();
+    await el.updateComplete;
+    const fullActions2 = sock.sent
+      .map((s) => JSON.parse(s) as Record<string, unknown>)
+      .filter((m) => m.type === 'card.action' && m.action === 'selected' && m.rendition === 'full');
+    expect(fullActions2).toHaveLength(2);
+    const attempt2 = String(fullActions2[1].attempt_id);
+
+    sock.receive({
+      type: 'caption.update',
+      speaker: 'assistant',
+      span_id: 'cap_rr_late_summary',
+      seq: 2,
+      text: 'LATE STALE SUMMARY',
+      final: true,
+      playback_id: 'pb_rr_sum_1',
+      attempt_id: attempt1,
+      rendition: 'summary',
+    });
+    await el.updateComplete;
+    expect(card.querySelector('[data-caption-span="cap_rr_late_summary"]')).toBeNull();
+
+    // 4. Retry full starts playing -> card-local Stop playback appears; global Stop playback appears.
+    sock.receive({
+      type: 'playback.start',
+      playback_id: 'pb_rr_full_2',
+      stream_id: 2,
+      generation: 2,
+      message_ids: ['msg_rr_flow'],
+      kind: 'reply',
+      audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
+      start_seq: 1,
+      attempt_id: attempt2,
+      rendition: 'full',
+    });
+    sock.receive({
+      type: 'caption.update',
+      speaker: 'assistant',
+      span_id: 'cap_rr_full_2',
+      seq: 1,
+      text: fullText,
+      final: false,
+      playback_id: 'pb_rr_full_2',
+      attempt_id: attempt2,
+      rendition: 'full',
+    });
+    await el.updateComplete;
+    expect(card.querySelector('[data-caption-rendition-label="full"]')?.textContent?.trim()).toBe(
+      'Full reply caption'
+    );
+    expect(root.querySelectorAll('[data-voice-strip-stop]')).toHaveLength(1);
+    const cardStopBtn = card.querySelector<HTMLButtonElement>(
+      '[data-reply-stop-button="msg_rr_flow"]'
+    )!;
+    expect(cardStopBtn).not.toBeNull();
+
+    // 5. Card-local Stop playback -> stops audio, restores focus to Read full reply (initiating control),
+    //    and blocks late captions from the stopped attempt.
+    cardStopBtn.focus();
+    cardStopBtn.click();
+    await el.updateComplete;
+    await Promise.resolve();
+    expect(card.querySelector('[data-reply-stop-button="msg_rr_flow"]')).toBeNull();
+    expect(root.activeElement).toBe(readFullBtn);
+
+    sock.receive({
+      type: 'caption.update',
+      speaker: 'assistant',
+      span_id: 'cap_rr_after_stop',
+      seq: 2,
+      text: 'LATE CAPTION AFTER STOP',
+      final: true,
+      playback_id: 'pb_rr_full_2',
+      attempt_id: attempt2,
+      rendition: 'full',
+    });
+    await el.updateComplete;
+    expect(card.querySelector('[data-caption-span="cap_rr_after_stop"]')).toBeNull();
+    expect(card.querySelector('[data-reply-original-body="msg_rr_flow"]')?.textContent).toBe(
+      originalBody
+    );
+  });
+
+  it('deduplicates a reply_renderer_v1 full caption when verbatim identical to the written reply', async () => {
+    const plainBody = 'Deployment finished with zero errors and all checks green.';
+    const { el, sock } = await mount(['recall_focus_v1', 'reply_renderer_v1']);
+    sock.receive({
+      type: 'session.ready',
+      session_id: 'vs_rr_dedupe',
+      audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
+      credit_window_frames: 12,
+      idle_timeout_ms: 60000,
+      pending_count: 0,
+      reconciled: true,
+      play_retry_v1: true,
+      reply_renderer_v1: true,
+      capabilities: ['recall_focus_v1', 'reply_renderer_v1'],
+    });
+    sock.receive({
+      type: 'reply.card',
+      message_id: 'msg_rr_exact',
+      sender: 'coordinator',
+      project: 'scion',
+      summary: plainBody,
+      arrival_seq: 1,
+      playback_state: 'completed',
+      has_summary: true,
+      active_rendition: 'full',
+    });
+    sock.receive({
+      type: 'playback.start',
+      playback_id: 'pb_rr_exact',
+      stream_id: 1,
+      generation: 1,
+      message_ids: ['msg_rr_exact'],
+      kind: 'reply',
+      audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
+      start_seq: 1,
+      rendition: 'full',
+    });
+    sock.receive({
+      type: 'caption.update',
+      speaker: 'assistant',
+      span_id: 'cap_rr_exact',
+      seq: 1,
+      text: `Coordinator said: ${plainBody}`,
+      final: true,
+      playback_id: 'pb_rr_exact',
+      rendition: 'full',
+    });
+    await el.updateComplete;
+
+    const card = el.shadowRoot!.querySelector('[data-reply-card="msg_rr_exact"]')!;
+    expect(card.hasAttribute('data-source-transcript-active')).toBe(true);
+    expect(card.querySelector('[data-playback-transcript="source"]')).not.toBeNull();
+    expect(card.querySelector('[data-caption-rendition-label="full"]')).toBeNull();
+    expect(card.querySelector('[data-reply-original-body="msg_rr_exact"]')?.textContent).toBe(
+      plainBody
+    );
+  });
 });

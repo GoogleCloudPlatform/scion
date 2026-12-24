@@ -967,4 +967,183 @@ test.describe('voice recall', () => {
     await expect(checkingStop).toHaveCount(0);
     await expect(page.locator('[data-voice-feed-heading]')).toBeFocused();
   });
+
+  for (const vp of [
+    { name: 'desktop', width: 1280, height: 800 },
+    { name: 'mobile-320', width: 320, height: 700 },
+  ]) {
+    test(`W3 + ReplyRenderer (${vp.name}): summary -> full -> failure -> retry full -> Stop with late summary rejection`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      const hub = await installMockHub(page, {
+        capabilities: ['recall_focus_v1', 'reply_renderer_v1', 'play_retry_v1'],
+      });
+      await openVoice(page, hub);
+
+      const originalBody =
+        'Deployment finished for `api-worker` (id 37a7a707-8a8a-48f6-9328-1596f072ef78). Note: check staging logs before Friday.';
+      const summaryText =
+        'The coordinator says deployment finished, and staging logs still need a check before Friday. Technical details are in the written reply.';
+      const fullText =
+        'Reply from coordinator. Deployment finished for api worker. Note: check staging logs before Friday. Technical details are in the written reply.';
+
+      hub.send({
+        type: 'reply.card',
+        message_id: 'msg_rr_e2e',
+        sender: 'coordinator',
+        project: 'scion',
+        summary: originalBody,
+        arrival_seq: 1,
+        playback_state: 'completed',
+        has_summary: true,
+        active_rendition: 'summary',
+      });
+      hub.send({
+        type: 'playback.start',
+        playback_id: 'pb_rr_e2e_sum',
+        stream_id: 1,
+        generation: 1,
+        message_ids: ['msg_rr_e2e'],
+        kind: 'reply',
+        audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
+        start_seq: 1,
+        rendition: 'summary',
+      });
+      hub.send({
+        type: 'caption.update',
+        speaker: 'assistant',
+        span_id: 'cap_rr_e2e_sum',
+        seq: 1,
+        text: summaryText,
+        final: true,
+        playback_id: 'pb_rr_e2e_sum',
+        rendition: 'summary',
+      });
+      hub.send({
+        type: 'playback.end',
+        playback_id: 'pb_rr_e2e_sum',
+        generation: 1,
+        reason: 'completed',
+        last_sent_seq: 1,
+      });
+
+      const card = page.locator('[data-reply-card="msg_rr_e2e"]');
+      await expect(card.locator('[data-reply-original-body="msg_rr_e2e"]')).toHaveText(
+        originalBody
+      );
+      await expect(card.locator('[data-caption-rendition-label="summary"]')).toHaveText(
+        'Spoken summary'
+      );
+
+      // 1. Read full reply -> single action with rendition: 'full', summary not relabeled.
+      const readFullBtn = card.locator('[data-reply-read-full-button="msg_rr_e2e"]');
+      await readFullBtn.focus();
+      await page.keyboard.press('Enter');
+      await expect
+        .poll(() =>
+          hub
+            .actions('selected')
+            .filter((a) => a.message_id === 'msg_rr_e2e' && a.rendition === 'full')
+        )
+        .toHaveLength(1);
+      const attempt1 = String(
+        hub.actions('selected').find((a) => a.message_id === 'msg_rr_e2e' && a.rendition === 'full')
+          ?.attempt_id
+      );
+      await expect(card.locator('[data-caption-rendition-label="full"]')).toHaveCount(0);
+
+      // 2. Full read fails -> previous Spoken summary restored, single inline role="status" failure,
+      //    Read full reply becomes "Try again".
+      hub.send({
+        type: 'reply.card',
+        message_id: 'msg_rr_e2e',
+        sender: 'coordinator',
+        project: 'scion',
+        summary: originalBody,
+        arrival_seq: 1,
+        playback_state: 'speech_failed',
+        has_summary: true,
+        attempt_id: attempt1,
+      });
+      await expect(card.locator('[data-caption-rendition-label="summary"]')).toHaveText(
+        'Spoken summary'
+      );
+      const statusEl = card.locator('[data-reply-play-status="msg_rr_e2e"]');
+      await expect(statusEl).toHaveAttribute('role', 'status');
+      await expect(statusEl).toContainText('Audio still unavailable');
+      await expect(page.locator('[data-card-play-announcer]')).not.toContainText(
+        'Audio still unavailable'
+      );
+      await expect(readFullBtn).toHaveText('Try again');
+
+      // 3. Retry full + late summary caption ignored.
+      await readFullBtn.click();
+      await expect
+        .poll(() =>
+          hub
+            .actions('selected')
+            .filter((a) => a.message_id === 'msg_rr_e2e' && a.rendition === 'full')
+        )
+        .toHaveLength(2);
+      const attempt2 = String(
+        hub
+          .actions('selected')
+          .filter((a) => a.message_id === 'msg_rr_e2e' && a.rendition === 'full')[1]?.attempt_id
+      );
+
+      hub.send({
+        type: 'caption.update',
+        speaker: 'assistant',
+        span_id: 'cap_rr_e2e_late_sum',
+        seq: 9,
+        text: 'STALE LATE SUMMARY',
+        final: true,
+        playback_id: 'pb_rr_e2e_sum',
+        attempt_id: attempt1,
+        rendition: 'summary',
+      });
+      await expect(card.locator('[data-caption-span="cap_rr_e2e_late_sum"]')).toHaveCount(0);
+
+      // 4. Retry full plays -> single global Stop playback + card-local Stop playback.
+      hub.send({
+        type: 'playback.start',
+        playback_id: 'pb_rr_e2e_full',
+        stream_id: 2,
+        generation: 2,
+        message_ids: ['msg_rr_e2e'],
+        kind: 'reply',
+        audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
+        start_seq: 1,
+        attempt_id: attempt2,
+        rendition: 'full',
+      });
+      hub.send({
+        type: 'caption.update',
+        speaker: 'assistant',
+        span_id: 'cap_rr_e2e_full',
+        seq: 1,
+        text: fullText,
+        final: false,
+        playback_id: 'pb_rr_e2e_full',
+        attempt_id: attempt2,
+        rendition: 'full',
+      });
+      await expect(card.locator('[data-caption-rendition-label="full"]')).toHaveText(
+        'Full reply caption'
+      );
+      await expect(page.locator('[data-voice-strip-stop]')).toHaveCount(1);
+      const cardStop = card.locator('[data-reply-stop-button="msg_rr_e2e"]');
+      await expect(cardStop).toBeVisible();
+
+      // 5. Card-local Stop playback via Enter -> focus restored to Read full reply (initiating control).
+      await cardStop.focus();
+      await page.keyboard.press('Enter');
+      await expect(cardStop).toHaveCount(0);
+      await expect(readFullBtn).toBeFocused();
+      await expect(card.locator('[data-reply-original-body="msg_rr_e2e"]')).toHaveText(
+        originalBody
+      );
+    });
+  }
 });

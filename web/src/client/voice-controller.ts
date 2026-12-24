@@ -1886,6 +1886,7 @@ export class VoiceController {
     }
     const prev = this.cardPlayStates[messageId];
     if (prev && (prev.phase === 'preparing' || prev.phase === 'playing')) {
+      this.markAttemptSuperseded(prev.attemptId);
       this.clearCardPlayTimer(messageId);
       this.setCardPlayState(messageId, {
         phase: 'interrupted',

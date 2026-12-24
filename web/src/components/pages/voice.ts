@@ -2693,16 +2693,17 @@ export class ScionPageVoice extends LitElement {
   }
 
   private async handleStopReplyCard(messageId: string): Promise<void> {
+    const activeRendition = this.voiceState.cardPlayStates?.[messageId]?.rendition ?? null;
     this.activeController().stopCardPlayback(messageId, 'user_stop');
     await this.updateComplete;
-    const playBtn =
-      this.renderRoot.querySelector<HTMLElement>(
-        `[data-reply-play-button="${CSS.escape(messageId)}"]`
-      ) ??
-      this.renderRoot.querySelector<HTMLElement>(
-        `[data-reply-card-heading="${CSS.escape(messageId)}"]`
-      );
-    playBtn?.focus();
+    const escapedId = CSS.escape(messageId);
+    const focusTarget =
+      (activeRendition === 'full'
+        ? this.renderRoot.querySelector<HTMLElement>(`[data-reply-read-full-button="${escapedId}"]`)
+        : null) ??
+      this.renderRoot.querySelector<HTMLElement>(`[data-reply-play-button="${escapedId}"]`) ??
+      this.renderRoot.querySelector<HTMLElement>(`[data-reply-card-heading="${escapedId}"]`);
+    focusTarget?.focus();
   }
 
   private async restoreFocusAfterStop(
@@ -3668,10 +3669,14 @@ export class ScionPageVoice extends LitElement {
       );
       return mode.kind === 'full_read_in_feed' && mode.cardMessageId === card.message_id;
     });
-    const captionPres = classifyReplyCardCaptions(card.summary, selectedCaptions, isCardPlaying, {
-      sender: card.sender,
-      project: card.project,
-    });
+    const isExplicitSummary =
+      selectedCaptions.length > 0 && selectedCaptions.every((c) => c.rendition === 'summary');
+    const captionPres = isExplicitSummary
+      ? { useSourceAsTranscript: false, visibleCaptions: selectedCaptions }
+      : classifyReplyCardCaptions(card.summary, selectedCaptions, isCardPlaying, {
+          sender: card.sender,
+          project: card.project,
+        });
     const useSourceAsTranscript = captionPres.useSourceAsTranscript || isFullReadTarget;
     const isHighlightedOriginal = this.highlightedOriginalCardId === card.message_id;
     return html`
@@ -3731,7 +3736,12 @@ export class ScionPageVoice extends LitElement {
               </p>
             `
           : nothing}
-        <p class="item-body" data-reply-body=${card.message_id} data-reply-original-body=${card.message_id}>${card.summary}</p>
+        <p
+          class="item-body"
+          data-reply-body=${card.message_id}
+          data-reply-original-body=${card.message_id}
+          .textContent=${card.summary}
+        ></p>
         ${isPreparing
           ? html`
               <div
