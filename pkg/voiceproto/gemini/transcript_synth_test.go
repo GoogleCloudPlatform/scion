@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -621,5 +622,33 @@ func TestAdapter_SynthesisTranscriptDeltasAndLateArrival(t *testing.T) {
 				t.Fatalf("turns=%d, want exactly one paid synthesis", turns)
 			}
 		})
+	}
+}
+
+func TestAdapter_DrainTrailingTranscriptStopsOnCancel(t *testing.T) {
+	ss := scriptedSynth(t, func(c *websocket.Conn, a map[string]any) {
+		_ = c.WriteJSON(map[string]any{"serverContent": a})
+		sendTr(c, "Done.")
+		_ = c.WriteJSON(map[string]any{"serverContent": map[string]any{"turnComplete": true}})
+	})
+	adapter := newSynthAdapter(t, ss)
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ss.srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.WriteJSON(map[string]any{})
+	var env serverEnvelope
+	_ = conn.ReadJSON(&env) // setupComplete
+	_ = conn.WriteJSON(clientContentEnvelope{})
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(20*time.Millisecond, cancel)
+	start := time.Now()
+	parts := adapter.drainTrailingTranscript(ctx, conn, nil)
+	if d := time.Since(start); d > 200*time.Millisecond {
+		t.Fatalf("drain took %v after cancel", d)
+	}
+	if len(parts) != 1 || parts[0] != "Done." {
+		t.Fatalf("parts = %q", parts)
 	}
 }

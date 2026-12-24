@@ -876,15 +876,17 @@ func (a *Adapter) synthesizeIsolated(ctx context.Context, text string, format vo
 // chunks stay separate while mid-word fragments ("Do", "ne") rejoin.
 func joinTranscriptDeltas(parts []string) string {
 	var b strings.Builder
+	var last rune
 	for _, p := range parts {
-		if b.Len() > 0 && p != "" {
-			prev, _ := utf8.DecodeLastRuneInString(b.String())
-			next, _ := utf8.DecodeRuneInString(p)
-			if strings.ContainsRune(".!?", prev) && (unicode.IsLetter(next) || unicode.IsDigit(next)) {
-				b.WriteByte(' ')
-			}
+		if p == "" {
+			continue
+		}
+		next, _ := utf8.DecodeRuneInString(p)
+		if last != 0 && strings.ContainsRune(".!?", last) && (unicode.IsLetter(next) || unicode.IsDigit(next)) {
+			b.WriteByte(' ')
 		}
 		b.WriteString(p)
+		last, _ = utf8.DecodeLastRuneInString(p)
 	}
 	return strings.TrimSpace(b.String())
 }
@@ -898,11 +900,17 @@ func (a *Adapter) drainTrailingTranscript(ctx context.Context, conn *websocket.C
 	if a.cfg.TurnTimeout > 0 && a.cfg.TurnTimeout < grace {
 		grace = a.cfg.TurnTimeout
 	}
-	deadline := time.Now().Add(grace)
+	if ctx.Err() != nil {
+		return parts
+	}
+	// One deadline for the whole drain; context cancellation moves it to now
+	// so a blocked read returns promptly.
+	if err := conn.SetReadDeadline(time.Now().Add(grace)); err != nil {
+		return parts
+	}
+	stopWatch := a.watchContextCancel(ctx, conn)
+	defer stopWatch()
 	for ctx.Err() == nil {
-		if err := conn.SetReadDeadline(deadline); err != nil {
-			break
-		}
 		var env serverEnvelope
 		if err := conn.ReadJSON(&env); err != nil {
 			break
