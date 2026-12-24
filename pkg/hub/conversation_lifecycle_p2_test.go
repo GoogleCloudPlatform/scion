@@ -1082,13 +1082,13 @@ func TestConversationLifecycle_AgentArchiveUnarchive_AuthzMatrix(t *testing.T) {
 		srv.Handler().ServeHTTP(noWriteRec, noWriteReq)
 		assert.Equal(t, http.StatusForbidden, noWriteRec.Code, "UAT without inbox:write %s", suffix)
 
-		// Scoped UAT with inbox:write on wrong project boundary -> 403.
+		// Scoped UAT with inbox:write on wrong project boundary -> 404 (no existence oracle).
 		wrongProjTok := mintHubConfigToken(t, srv, alice.ID, projectBoundary(otherProj.ID), "inbox:write", "project:read")
 		wrongProjReq := httptest.NewRequest(http.MethodPost, path, nil)
 		wrongProjReq.Header.Set("Authorization", "Bearer "+wrongProjTok)
 		wrongProjRec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(wrongProjRec, wrongProjReq)
-		assert.Equal(t, http.StatusForbidden, wrongProjRec.Code, "UAT wrong project boundary %s", suffix)
+		assert.Equal(t, http.StatusNotFound, wrongProjRec.Code, "UAT wrong project boundary %s", suffix)
 	}
 
 	// 16. Experiment OFF -> 404 for agent1.
