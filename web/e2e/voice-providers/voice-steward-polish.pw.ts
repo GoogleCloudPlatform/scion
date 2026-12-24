@@ -380,7 +380,10 @@ for (const vp of VIEWPORTS) {
         const startsBefore = hub.inputStarts;
         void hub.sockets[hub.sockets.length - 1].close({ code: 1006, reason: 'drop' });
         await expect(feed.locator('[data-connection="disconnected"]')).toBeVisible();
-        await expect(feed.locator('.offline-feed-notice')).toBeVisible();
+        await expect(feed.locator('[data-error-kind]')).toHaveText(
+          'Voice connection lost. Select Reconnect to receive replies with the mic off.'
+        );
+        await expect(feed.locator('.offline-feed-notice')).toHaveCount(0);
 
         // Exactly one recovery action on the whole page, labelled Reconnect.
         const recovery = feed.locator('[data-voice-connection-action="connect"]');
@@ -402,10 +405,6 @@ for (const vp of VIEWPORTS) {
         });
         console.log(`RECOVERY_LABELS ${tag} ${JSON.stringify(labels)}`);
         expect(labels).toEqual(['Reconnect']);
-        await expect(feed.locator('.offline-feed-notice button')).toHaveCount(0);
-        await expect(feed.locator('.offline-feed-notice')).toContainText(
-          'Reconnect in the controls'
-        );
         // The current-state check stays inside its outline.
         const keyFit = await feed.locator('.dot-key-item').evaluateAll((items) =>
           items.map((item) => {
@@ -420,7 +419,8 @@ for (const vp of VIEWPORTS) {
         await shot(page, `${tag}-07-three-failed-disconnected.png`);
 
         const text = await feed.evaluate((el) => (el as HTMLElement).shadowRoot!.textContent ?? '');
-        const offlineMentions = (text.match(/Voice disconnected/g) ?? []).length;
+        const offlineMentions = (text.match(/Voice connection lost/g) ?? []).length;
+        expect(text).not.toContain('Voice disconnected');
         const perCard = await feed
           .locator('[data-reply-card] [data-reply-play-status]')
           .allTextContents();
