@@ -749,7 +749,7 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
   });
 
   it('still announces speech_failed and disconnected failures once on full-read target cards', async () => {
-    const { el, sock } = await mount();
+    const { el, ctrl, sock } = await mount();
     const body = 'Full-read target reply body.';
 
     sock.receive({
@@ -806,16 +806,32 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
     expect(speechFailEl.getAttribute('role')).toBe('status');
     expect(root.querySelector('[data-card-play-announcer]')?.textContent?.trim()).toBe('');
 
-    // 2. Disconnect while in speech_failed -> disconnected failure copy keeps role="status" (announced once).
+    // 2. Passive disconnect while in speech_failed preserves speech_failed copy with role="status"
+    //    (connection state is announced once in the offline feed notice, not repeated per card).
     sock.close();
     await el.updateComplete;
 
-    const disconnectedEl = root.querySelector<HTMLElement>(
+    const passiveDisconnectEl = root.querySelector<HTMLElement>(
       '[data-reply-play-status="msg_fr_fail"]'
     )!;
-    expect(disconnectedEl).not.toBeNull();
-    expect(disconnectedEl.getAttribute('data-play-phase')).toBe('disconnected');
-    expect(disconnectedEl.getAttribute('role')).toBe('status');
+    expect(passiveDisconnectEl).not.toBeNull();
+    expect(passiveDisconnectEl.getAttribute('data-play-phase')).toBe('idle');
+    expect(passiveDisconnectEl.textContent?.trim()).toBe(
+      'Unable to play audio for this reply. Text summary is preserved above.'
+    );
+    expect(passiveDisconnectEl.getAttribute('role')).toBe('status');
+    expect(root.querySelector('[data-card-play-announcer]')?.textContent?.trim()).toBe('');
+
+    // 3. Explicit play attempt while disconnected surfaces disconnected phase with role="status" once.
+    ctrl.selectCard('msg_fr_fail');
+    await el.updateComplete;
+
+    const disconnectedAttemptEl = root.querySelector<HTMLElement>(
+      '[data-reply-play-status="msg_fr_fail"]'
+    )!;
+    expect(disconnectedAttemptEl).not.toBeNull();
+    expect(disconnectedAttemptEl.getAttribute('data-play-phase')).toBe('disconnected');
+    expect(disconnectedAttemptEl.getAttribute('role')).toBe('status');
     expect(root.querySelector('[data-card-play-announcer]')?.textContent?.trim()).toBe('');
   });
 
