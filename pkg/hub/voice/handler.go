@@ -349,6 +349,7 @@ func (h *Handler) buildSessionWithContinuity(
 			CredentialLookup: geminiCfg.CredentialLookup,
 			Directory:        dir,
 			RecallEnabled:    recallNegotiated,
+			ReadKinds:        sessCfg.ReadKinds,
 			MemoryEnabled:    wireMemory,
 			Memory:           memSnap,
 			RequireTLS:       !geminiCfg.AllowInsecureLoopbackWS,
@@ -404,6 +405,7 @@ func (h *Handler) buildSessionWithContinuity(
 			RecallEnabled:    recallNegotiated,
 			MemoryEnabled:    wireMemory,
 			Memory:           memSnap,
+			ReadKinds:        sessCfg.ReadKinds,
 			RequireTLS:       !openaiCfg.AllowInsecureLoopbackWS,
 			TurnTimeout:      openaiCfg.TurnTimeout,
 		})
@@ -814,7 +816,8 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	}
 
 	extNegotiated = conn.Subprotocol() == SubprotocolV1Ext
-	recallNegotiated := (conn.Subprotocol() == SubprotocolV1Recall || (extNegotiated && helloMsg.HasCapability(voiceproto.CapabilityRecall))) && h.recallGrantable()
+	readKinds := h.readKindsFor(connCtx, snap, helloMsg, conn.Subprotocol())
+	recallNegotiated := len(readKinds) > 0
 	timeZoneNegotiated := voiceproto.SubprotocolSupportsTimeZone(conn.Subprotocol())
 	if (helloMsg.TimeZone != "" && !timeZoneNegotiated) || (helloMsg.HasExtFields() && !extNegotiated) {
 		diag.SetStage(DiagStageWSHelloValidate)
@@ -851,6 +854,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				MaxQueuedTurnBytes:   h.cfg.MaxQueuedTurnBytes,
 				EnforcePreSendGround: h.cfg.EnforcePreSendGround,
 				DraftSink:            h.cfg.DraftSink,
+				ReadKinds:            readKinds,
 			}, memoryNegotiated)
 		},
 	)
@@ -941,6 +945,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		recaller.withMemory(memDeps, rec.Session.MemoryNegotiated, h.cfg.Clock)
 	}
 	rec.Session.SetRecall(recaller, recallNegotiated)
+	rec.Session.SetReadKinds(readKinds)
 	rec.Session.SetBrowserTimeZone(helloMsg.TimeZone)
 	rec.Session.SetAutoTurnsAllowed(h.deps.AutoTurnsEnabled())
 	rec.Session.SetAccessChecker(func(ctx context.Context, senderAgentID string) bool {

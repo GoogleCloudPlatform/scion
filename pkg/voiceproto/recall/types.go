@@ -40,11 +40,55 @@ const (
 	KindSent        Kind = "sent"
 	KindAgentStatus Kind = "agent_status"
 	KindProjects    Kind = "projects"
+	// KindInbox reads a bounded, count-only summary of the caller's Scion
+	// Inbox. It takes no arguments and is always the only fact in a request.
+	KindInbox Kind = "inbox"
 )
 
 // Valid reports whether k is a kind this build can read.
 func (k Kind) Valid() bool {
-	return k == KindReplies || k == KindSent || k == KindAgentStatus || k == KindProjects
+	return k == KindReplies || k == KindSent || k == KindAgentStatus || k == KindProjects || k == KindInbox
+}
+
+// LegacyKinds returns the four reply-history kinds gated by hub.voice_recall,
+// in canonical order.
+func LegacyKinds() []Kind {
+	return []Kind{KindReplies, KindSent, KindAgentStatus, KindProjects}
+}
+
+// CanonicalKinds returns every readable kind in canonical order.
+func CanonicalKinds() []Kind {
+	return append(LegacyKinds(), KindInbox)
+}
+
+// HasKind reports whether kinds contains k.
+func HasKind(kinds []Kind, k Kind) bool {
+	for _, x := range kinds {
+		if x == k {
+			return true
+		}
+	}
+	return false
+}
+
+// EffectiveKinds resolves a provider's declared kinds: nothing when recall is
+// off, the four legacy kinds when recall is on and no explicit set was given,
+// and otherwise the explicit set in canonical order without duplicates or
+// unknown kinds.
+func EffectiveKinds(enabled bool, kinds []Kind) []Kind {
+	if !enabled {
+		return nil
+	}
+	if len(kinds) == 0 {
+		return LegacyKinds()
+	}
+	var out []Kind
+	for _, k := range CanonicalKinds() {
+		if HasKind(kinds, k) {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // Bounds shared by the tool schema, the Session and the Hub.
@@ -120,6 +164,10 @@ const (
 	FactReply     FactKind = "reply"
 	FactSent      FactKind = "sent"
 	FactLifecycle FactKind = "lifecycle"
+	// FactInbox is a content-free sentinel the Session synthesises only to
+	// re-authorize an Inbox answer through Recaller.CheckAccess. It carries no
+	// id, text or counts.
+	FactInbox FactKind = "inbox"
 )
 
 // DeliveryState is the receipt/delivery state for a sent fact.
@@ -225,10 +273,15 @@ type ProjectSummary struct {
 
 // Facts is the Hub's result for one Query.
 type Facts struct {
-	Status     Status
-	AsOf       time.Time
-	Facts      []Fact
-	Projects   *ProjectSummary
+	Status   Status
+	AsOf     time.Time
+	Facts    []Fact
+	Projects *ProjectSummary
+	// Inbox is the closed, count-only Inbox projection (KindInbox only).
+	Inbox *InboxSummary
+	// Reason is a content-free refinement of an unavailable Inbox read
+	// ("unavailable_here" or "read_failed"). It never reaches the model.
+	Reason     string
 	Candidates []Candidate
 	Notes      []string
 	// KnownNames lists every authorized agent and project name the Hub knows

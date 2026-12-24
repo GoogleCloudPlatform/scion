@@ -183,14 +183,28 @@ const (
 // downstream delegate dispatch preserves caller caveats (such as view-as-member)
 // without reconstructing synthetic identities.
 type AuthSnapshot struct {
-	UserID               string
-	Identity             any
+	UserID   string
+	Identity any
+	// CredentialKind is the kind of credential that authenticated the upgrade,
+	// recorded once by AdmitRequest. The zero value denies the Inbox read: it
+	// is never derived from the identity.
+	CredentialKind       CredentialKind
 	IsDevUser            bool
 	HasSessionGeneration bool
 	SessionGeneration    int64
 	HasTokenExpiry       bool
 	TokenExpiry          time.Time
 }
+
+// CredentialKind classifies the credential that authenticated a voice
+// connection. Only interactive and dev sessions may read the Inbox.
+type CredentialKind string
+
+// Credential kinds a voice snapshot may carry.
+const (
+	CredentialKindInteractive CredentialKind = "interactive"
+	CredentialKindDev         CredentialKind = "dev"
+)
 
 // AdmitResult is returned by Deps.AdmitRequest during pre-upgrade validation.
 type AdmitResult struct {
@@ -235,6 +249,16 @@ type Deps interface {
 	// ReplyRendererEnabled reports whether hub.voice_reply_renderer (and voice
 	// mode) allow single-reply summary rendering and reply_renderer_v1.
 	ReplyRendererEnabled() bool
+}
+
+// InboxDeps is an optional extension of Deps implemented by Hub voiceDeps for
+// the closed inbox read kind. It is separate so non-inbox test fakes need not
+// implement it; a Deps without it never enables inbox.
+type InboxDeps interface {
+	// InboxReadAllowed is the single per-read predicate: live standing, human
+	// identity type, credential kind, hub.voice_mode and web.inbox_dashboard.
+	// Both the read and the pre-playback access check call it.
+	InboxReadAllowed(ctx context.Context, snap AuthSnapshot) bool
 }
 
 // MemoryWake is the content-free invalidation signal delivered on

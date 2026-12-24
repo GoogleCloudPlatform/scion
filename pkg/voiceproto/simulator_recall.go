@@ -52,6 +52,42 @@ func (p *SimProvider) ReadsObserved() []recall.Facts {
 	return append([]recall.Facts(nil), p.readsObserved...)
 }
 
+// SetReadKinds restricts the kinds this provider "declares", like the real
+// adapters' ReadKinds. With a restriction set, a scripted read of any other
+// kind fails with ErrReadDisabled instead of reaching the Hub.
+func (p *SimProvider) SetReadKinds(kinds []recall.Kind) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.readKinds = append([]recall.Kind(nil), kinds...)
+}
+
+func (p *SimProvider) checkReadKindsLocked(call *recall.ReadCall) error {
+	if p.readKinds == nil {
+		return nil
+	}
+	for _, fr := range call.Args.Facts {
+		if !recall.HasKind(p.readKinds, fr.Kind) {
+			rd := &ReadDisabledError{}
+			if fr.Kind == recall.KindInbox {
+				rd.Kind = recall.KindInbox
+			}
+			return rd
+		}
+	}
+	return nil
+}
+
+// InboxReadScript scripts the closed solo inbox read and an answer that says
+// the Hub-rendered summary exactly, as the instruction asks of a model.
+func InboxReadScript() ReadScript {
+	return ReadScript{
+		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindInbox}}},
+		Answer: func(f recall.Facts) (SpokenResponse, error) {
+			return SpokenResponse{Text: recall.InboxSpeech(f.Inbox), FrameCount: 4}, nil
+		},
+	}
+}
+
 // planReadLocked matches a scripted read route; p.mu must be held.
 func (p *SimProvider) planReadLocked(lowerTranscript string, req UtteranceRequest) (*recall.ReadCall, bool) {
 	keys := make([]string, 0, len(p.readRoutes))

@@ -37,6 +37,7 @@ const (
 	ProviderCauseAuthFailed          ProviderErrorCause = "auth_failed"
 	ProviderCauseProviderUnavailable ProviderErrorCause = "provider_unavailable"
 	ProviderCauseInvalidResponse     ProviderErrorCause = "invalid_response"
+	ProviderCauseReadDisabled        ProviderErrorCause = "read_disabled"
 	ProviderCauseAudioMissing        ProviderErrorCause = "audio_missing"
 	ProviderCauseInvariantSuppressed ProviderErrorCause = "invariant_suppressed"
 	ProviderCauseUnexpectedToolCall  ProviderErrorCause = "unexpected_tool_call"
@@ -92,6 +93,10 @@ func classifyProviderErrorCause(err error) ProviderErrorCause {
 		return ProviderCauseUnexpectedToolCall
 	case errors.Is(err, voiceproto.ErrEmptyReceiptResponse):
 		return ProviderCauseEmptyReceipt
+	}
+	// A read the session did not enable is not an invalid model response.
+	if errors.Is(err, voiceproto.ErrReadDisabled) {
+		return ProviderCauseReadDisabled
 	}
 	if errors.Is(err, voiceproto.ErrInvalidProviderResponse) {
 		return ProviderCauseInvalidResponse

@@ -33,6 +33,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/util/ssrfclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
 
 const (
@@ -174,6 +175,10 @@ type Config struct {
 	// the model. Set only for connections that negotiated the recall
 	// subprotocol; otherwise the tool is never declared.
 	RecallEnabled bool
+
+	// ReadKinds restricts which read_context kinds are declared. Empty with
+	// RecallEnabled means the four legacy kinds. Inbox appears only when listed.
+	ReadKinds []recall.Kind
 
 	// WaitingCueEnabled enables emitting a short non-verbal waiting cue when
 	// quiet routing enters tool dispatch.

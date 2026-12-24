@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
 
 // TypeAnswerSource is the server-to-client envelope that attributes a spoken
@@ -92,12 +93,86 @@ const (
 	AnswerKindMixed    AnswerKind = "mixed"
 	AnswerKindDirect   AnswerKind = "direct"
 	AnswerKindProjects AnswerKind = "projects"
+	// AnswerKindInbox is a Scion Inbox summary. It is sent only to clients
+	// that negotiated CapabilityInboxReadV1.
+	AnswerKindInbox AnswerKind = "inbox"
 )
 
 // Valid reports whether k is a defined kind.
 func (k AnswerKind) Valid() bool {
 	return k == AnswerKindRecall || k == AnswerKindStatus || k == AnswerKindMixed ||
-		k == AnswerKindDirect || k == AnswerKindProjects
+		k == AnswerKindDirect || k == AnswerKindProjects || k == AnswerKindInbox
+}
+
+// AnswerReason refines an unavailable answer.source. It is a closed,
+// content-free enum.
+type AnswerReason string
+
+// Answer reasons.
+const (
+	// AnswerReasonUnavailableHere: the read is not offered to this caller here
+	// (feature off, wrong credential, old client, reply queue mismatch).
+	AnswerReasonUnavailableHere AnswerReason = "unavailable_here"
+	// AnswerReasonReadFailed: the read was allowed but could not be completed.
+	AnswerReasonReadFailed AnswerReason = "read_failed"
+	// AnswerReasonAmbiguous: the request needs a clarification before a read.
+	AnswerReasonAmbiguous AnswerReason = "ambiguous"
+)
+
+// Valid reports whether r is a defined reason.
+func (r AnswerReason) Valid() bool {
+	return r == AnswerReasonUnavailableHere || r == AnswerReasonReadFailed || r == AnswerReasonAmbiguous
+}
+
+// InboxGroupCount is one group of an Inbox answer.
+type InboxGroupCount struct {
+	ID     string `json:"id"`
+	State  string `json:"state"`
+	Count  int    `json:"count"`
+	Capped bool   `json:"capped"`
+}
+
+// AnswerInbox is the closed Inbox projection carried by an answer.source with
+// answer_kind "inbox". It has no field for ids, previews or links.
+type AnswerInbox struct {
+	GeneratedAt time.Time         `json:"generated_at"`
+	Partial     bool              `json:"partial"`
+	Complete    bool              `json:"complete"`
+	Total       int               `json:"total"`
+	TotalCapped bool              `json:"total_capped"`
+	Href        string            `json:"href"`
+	Groups      []InboxGroupCount `json:"groups"`
+}
+
+func (a AnswerInbox) validate() error {
+	if a.GeneratedAt.IsZero() {
+		return errors.New("generated_at is required")
+	}
+	if a.Href != recall.InboxHref {
+		return errors.New("invalid href")
+	}
+	if a.Total < 0 || a.Total > recall.MaxInboxCount {
+		return errors.New("total out of range")
+	}
+	ids := recall.InboxGroupIDs()
+	if len(a.Groups) != len(ids) {
+		return fmt.Errorf("groups must hold exactly %d entries", len(ids))
+	}
+	for i, g := range a.Groups {
+		if g.ID != string(ids[i]) {
+			return fmt.Errorf("groups[%d]: unexpected id", i)
+		}
+		if !recall.InboxGroupState(g.State).Valid() {
+			return fmt.Errorf("groups[%d]: invalid state", i)
+		}
+		if g.Count < 0 || g.Count > recall.MaxInboxCount {
+			return fmt.Errorf("groups[%d]: count out of range", i)
+		}
+		if g.State != string(recall.InboxStateOK) && (g.Count != 0 || g.Capped) {
+			return fmt.Errorf("groups[%d]: a group that was not checked carries no count", i)
+		}
+	}
+	return nil
 }
 
 // SourceKind is the record type behind one answer source.
@@ -184,7 +259,12 @@ type AnswerSourceMessage struct {
 	Sources     []AnswerSource    `json:"sources,omitempty"`
 	MemoryUsed  []memory.UsedRef  `json:"memory_used,omitempty"`
 	AskUpdate   *AnswerAskUpdate  `json:"ask_update,omitempty"`
-	AsOf        time.Time         `json:"as_of,omitzero"`
+	// Reason refines an unavailable state (additive; omitted otherwise).
+	Reason AnswerReason `json:"reason,omitempty"`
+	// Inbox is present only for answer_kind "inbox" in a state that carries
+	// sources (additive; omitted otherwise).
+	Inbox *AnswerInbox `json:"inbox,omitempty"`
+	AsOf  time.Time    `json:"as_of,omitzero"`
 }
 
 func (m AnswerSourceMessage) MessageType() MessageType { return TypeAnswerSource }
@@ -211,6 +291,24 @@ func (m AnswerSourceMessage) Validate() error {
 	}
 	if m.AnswerKind != "" && !m.AnswerKind.Valid() {
 		return fmt.Errorf("invalid answer_kind %q", m.AnswerKind)
+	}
+	if m.Reason != "" {
+		if !m.Reason.Valid() {
+			return fmt.Errorf("invalid reason %q", m.Reason)
+		}
+		if m.State != AnswerSourceUnavailable {
+			return fmt.Errorf("state %q must not carry a reason", m.State)
+		}
+	}
+	if m.Inbox != nil {
+		if m.AnswerKind != AnswerKindInbox || !m.State.CarriesSources() {
+			return errors.New("inbox is only valid for a verified inbox answer")
+		}
+		if err := m.Inbox.validate(); err != nil {
+			return fmt.Errorf("inbox: %w", err)
+		}
+	} else if m.AnswerKind == AnswerKindInbox && m.State.CarriesSources() {
+		return errors.New("inbox answer requires an inbox object")
 	}
 	if m.State.Terminal() && m.AsOf.IsZero() {
 		return errors.New("as_of is required for a terminal state")
