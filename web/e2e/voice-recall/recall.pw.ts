@@ -897,4 +897,71 @@ test.describe('voice recall', () => {
       'Summary: clarified scope, riddle, teal.'
     );
   });
+
+  test('W3 global Stop and checking-row Stop restore keyboard focus on Enter and Space', async ({
+    page,
+  }) => {
+    const hub = await installMockHub(page);
+    await openVoice(page, hub);
+
+    // 1. Status-bar Stop via Enter -> focus moves to Copy diagnostics.
+    hub.send({
+      type: 'playback.start',
+      playback_id: 'pb_focus_enter',
+      stream_id: 1,
+      generation: 1,
+      kind: 'assistant',
+      audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
+      start_seq: 1,
+    });
+    const statusStop = page.locator('.status-bar [data-voice-stop]');
+    await expect(statusStop).toBeVisible();
+    await statusStop.focus();
+    await page.keyboard.press('Enter');
+    await expect(statusStop).toHaveCount(0);
+    await expect(page.locator('[data-copy-diagnostics]')).toBeFocused();
+
+    // 2. Status-bar Stop via Space -> focus moves to Copy diagnostics.
+    hub.send({
+      type: 'playback.start',
+      playback_id: 'pb_focus_space',
+      stream_id: 2,
+      generation: 2,
+      kind: 'assistant',
+      audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
+      start_seq: 1,
+    });
+    await expect(statusStop).toBeVisible();
+    await statusStop.focus();
+    await page.keyboard.press('Space');
+    await expect(statusStop).toHaveCount(0);
+    await expect(page.locator('[data-copy-diagnostics]')).toBeFocused();
+
+    // 3. Checking-row Stop via Enter -> focus moves to feed heading.
+    hub.send({
+      type: 'answer.source',
+      utterance_id: 'utt_focus_enter',
+      state: 'checking',
+      sources: [],
+    });
+    const checkingStop = page.locator('[data-answer-state="checking"] [data-voice-stop]');
+    await expect(checkingStop).toBeVisible();
+    await checkingStop.focus();
+    await page.keyboard.press('Enter');
+    await expect(checkingStop).toHaveCount(0);
+    await expect(page.locator('[data-voice-feed-heading]')).toBeFocused();
+
+    // 4. Checking-row Stop via Space -> focus moves to feed heading.
+    hub.send({
+      type: 'answer.source',
+      utterance_id: 'utt_focus_space',
+      state: 'checking',
+      sources: [],
+    });
+    await expect(checkingStop).toBeVisible();
+    await checkingStop.focus();
+    await page.keyboard.press('Space');
+    await expect(checkingStop).toHaveCount(0);
+    await expect(page.locator('[data-voice-feed-heading]')).toBeFocused();
+  });
 });

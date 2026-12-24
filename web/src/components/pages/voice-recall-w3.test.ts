@@ -957,4 +957,145 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
     expect(notice.textContent?.trim()).toBe("Couldn't use this reply.");
     expect(root.querySelector('.error-banner')).toBeNull();
   });
+
+  it.each(['Enter', ' '])(
+    'restores keyboard focus to Copy diagnostics when status-bar Stop is activated via %j',
+    async (key) => {
+      const { el, sock } = await mount();
+      sock.receive({
+        type: 'playback.start',
+        playback_id: 'pb_global_stop',
+        stream_id: 1,
+        generation: 1,
+        kind: 'assistant',
+        audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
+        start_seq: 1,
+      });
+      await el.updateComplete;
+
+      const root = el.shadowRoot!;
+      const stopBtn = root.querySelector<HTMLButtonElement>('.status-bar [data-voice-stop]')!;
+      expect(stopBtn).not.toBeNull();
+      stopBtn.focus();
+      expect(root.activeElement).toBe(stopBtn);
+
+      stopBtn.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, composed: true }));
+      stopBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true, detail: 0 }));
+      await el.updateComplete;
+      await Promise.resolve();
+
+      expect(root.querySelector('.status-bar [data-voice-stop]')).toBeNull();
+      const copyBtn = root.querySelector<HTMLElement>('[data-copy-diagnostics]')!;
+      expect(document.activeElement).not.toBe(document.body);
+      expect(root.activeElement).toBe(copyBtn);
+    }
+  );
+
+  it.each(['Enter', ' '])(
+    'restores keyboard focus to the feed heading when checking-row Stop is activated via %j',
+    async (key) => {
+      vi.useFakeTimers();
+      try {
+        const { el, sock } = await mount();
+        sock.receive({
+          type: 'answer.source',
+          utterance_id: 'utt_checking_stop',
+          state: 'checking',
+          sources: [],
+        });
+        vi.advanceTimersByTime(600);
+        await el.updateComplete;
+
+        const root = el.shadowRoot!;
+        const stopBtn = root.querySelector<HTMLButtonElement>(
+          '[data-answer-state="checking"] [data-voice-stop]'
+        )!;
+        expect(stopBtn).not.toBeNull();
+        stopBtn.focus();
+        expect(root.activeElement).toBe(stopBtn);
+
+        stopBtn.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, composed: true }));
+        stopBtn.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, composed: true, detail: 0 })
+        );
+        await el.updateComplete;
+        await Promise.resolve();
+
+        expect(root.querySelector('[data-answer-state="checking"] [data-voice-stop]')).toBeNull();
+        const feedHeading = root.querySelector<HTMLElement>('[data-voice-feed-heading]')!;
+        expect(document.activeElement).not.toBe(document.body);
+        expect(root.activeElement).toBe(feedHeading);
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
+
+  it('does not steal focus when status-bar or checking-row Stop is triggered while focus is elsewhere', async () => {
+    vi.useFakeTimers();
+    try {
+      const { el, sock } = await mount();
+      sock.receive({
+        type: 'reply.card',
+        message_id: 'msg_other_focus',
+        sender: 'designer',
+        project: 'alpha',
+        summary: 'Another card.',
+        arrival_seq: 1,
+        playback_state: 'completed',
+      });
+      sock.receive({
+        type: 'playback.start',
+        playback_id: 'pb_other_focus',
+        stream_id: 1,
+        generation: 1,
+        kind: 'assistant',
+        audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
+        start_seq: 1,
+      });
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_other_focus',
+        state: 'checking',
+        sources: [],
+      });
+      vi.advanceTimersByTime(600);
+      await el.updateComplete;
+
+      const root = el.shadowRoot!;
+      const otherBtn = root.querySelector<HTMLButtonElement>(
+        '[data-reply-play-button="msg_other_focus"]'
+      )!;
+      expect(otherBtn).not.toBeNull();
+      otherBtn.focus();
+      expect(root.activeElement).toBe(otherBtn);
+
+      // Programmatic click on status-bar Stop while focus is on otherBtn must not steal focus.
+      const statusStop = root.querySelector<HTMLButtonElement>('.status-bar [data-voice-stop]')!;
+      statusStop.click();
+      await el.updateComplete;
+      await Promise.resolve();
+      expect(root.activeElement).toBe(otherBtn);
+
+      // Re-open checking state and trigger checking-row Stop while focus is on otherBtn.
+      sock.receive({
+        type: 'answer.source',
+        utterance_id: 'utt_other_focus_2',
+        state: 'checking',
+        sources: [],
+      });
+      vi.advanceTimersByTime(600);
+      await el.updateComplete;
+
+      const checkingStop = root.querySelector<HTMLButtonElement>(
+        '[data-answer-state="checking"] [data-voice-stop]'
+      )!;
+      checkingStop.click();
+      await el.updateComplete;
+      await Promise.resolve();
+      expect(root.activeElement).toBe(otherBtn);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
