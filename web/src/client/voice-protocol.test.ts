@@ -971,7 +971,7 @@ describe('voice-protocol JSON control envelopes', () => {
     expect(VOICE_WS_EXT_SUBPROTOCOL).toBe('scion.voice.v1.ext');
     expect(VOICE_WS_EXT_SUBPROTOCOLS[0]).toBe('scion.voice.v1.ext');
     expect(VOICE_WS_EXT_SUBPROTOCOLS).not.toContain('scion.voice.v1.memory');
-    expect(MAX_HELLO_CAPABILITIES).toBe(8);
+    expect(MAX_HELLO_CAPABILITIES).toBe(16);
 
     const hello = JSON.parse(
       encodeClientMessage({
