@@ -114,6 +114,10 @@ import {
 import type { DraftActionDetail, DraftEditDetail } from '../shared/voice-draft-card.js';
 import type { ComposerSubmitDetail } from '../shared/voice-blank-composer.js';
 import { formatInstant } from '../../utils/time.js';
+import {
+  CONNECTION_LOST_IDLE_MESSAGE,
+  CONNECTION_LOST_RECONNECT_MESSAGE,
+} from '../../client/voice-ws-client.js';
 import '../shared/voice-updates-panel.js';
 
 /** Content-free local readback: integer counters and sanitized diagnostics only (deviceLabel excluded). */
@@ -2223,6 +2227,11 @@ export class ScionPageVoice extends LitElement {
   }
 
   /** Live (not history-only) replies are waiting, so a dropped connection needs recovery. */
+  /** True while the top control is labelled Reconnect (see render of the connection action). */
+  private reconnectControlShown(): boolean {
+    return this.voiceState.connectionState !== 'connected' && this.hasActionableReplies();
+  }
+
   private hasActionableReplies(): boolean {
     return (
       this.voiceState.feedItems?.some((item) => {
@@ -4479,7 +4488,12 @@ export class ScionPageVoice extends LitElement {
 
     return html`
       ${this.renderContinuityIntents()}
-      ${pendingItems.length > 0 && connectionState !== 'connected'
+      ${pendingItems.length > 0 &&
+      connectionState !== 'connected' &&
+      !(
+        this.voiceState.error?.message === CONNECTION_LOST_IDLE_MESSAGE &&
+        this.reconnectControlShown()
+      )
         ? html`
             <div class="offline-feed-notice" data-pending-hint="offline" role="status">
               <span
@@ -5300,7 +5314,11 @@ export class ScionPageVoice extends LitElement {
         ${error && !(continuityDegraded && error.message === CONTINUITY_STORAGE_UNAVAILABLE_COPY)
           ? html`
               <div class="error-banner" role="alert" data-error-kind=${error.kind}>
-                <span>${error.message}</span>
+                <span
+                  >${error.message === CONNECTION_LOST_IDLE_MESSAGE && this.reconnectControlShown()
+                    ? CONNECTION_LOST_RECONNECT_MESSAGE
+                    : error.message}</span
+                >
                 ${error.providerUnconfigured && this.pageData?.user?.role === 'admin'
                   ? html`<a class="card-link" href="/admin/voice" data-admin-voice-link
                       >Open Voice settings</a

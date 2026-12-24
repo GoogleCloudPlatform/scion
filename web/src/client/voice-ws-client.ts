@@ -178,8 +178,14 @@ const CONNECTION_LOST_UNSENT_MESSAGE =
   'Voice connection lost. Pending outbound audio was discarded. Use the toolbar microphone to try again.';
 const CONNECTION_LOST_ACCEPTED_MESSAGE =
   'Voice connection lost. Your last message was already sent and its receipt is kept; there is no need to resend. Use the toolbar microphone to talk again.';
-const CONNECTION_LOST_IDLE_MESSAGE =
+export const CONNECTION_LOST_IDLE_MESSAGE =
   'Voice connection lost. Use the toolbar microphone to talk again.';
+/**
+ * Idle connection-lost copy for surfaces that render a Reconnect control
+ * (/voice). Surfaces without one keep CONNECTION_LOST_IDLE_MESSAGE.
+ */
+export const CONNECTION_LOST_RECONNECT_MESSAGE =
+  'Voice connection lost. Select Reconnect to receive replies with the mic off.';
 
 function formatConnectionLostMessage(turn: VoiceTurnState | undefined): string {
   if (turn?.uncertainCommit) {

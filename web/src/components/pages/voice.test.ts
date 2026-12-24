@@ -298,6 +298,33 @@ describe('<scion-page-voice>', () => {
     expect(banner!.textContent).not.toMatch(/press reconnect/i);
   });
 
+  it('keeps the toolbar-mic copy when no Reconnect control is shown', async () => {
+    const { el, controller, sockets } = await mountPage();
+    const root = el.shadowRoot!;
+    await controller.connect();
+    sockets[0].onclose?.({ code: 1006, reason: 'network_drop' } as CloseEvent);
+    await el.updateComplete;
+    expect(root.querySelector('[data-voice-reconnect]')).toBeNull();
+    const text = root.querySelector('[data-error-kind]')?.textContent ?? '';
+    expect(text).toContain('Use the toolbar microphone');
+    expect(text).not.toContain('Select Reconnect');
+  });
+
+  it('shows delivery uncertainty, not a resend or Reconnect prompt, for an in-flight send', async () => {
+    const { el, controller, sockets } = await mountPage();
+    const root = el.shadowRoot!;
+    await controller.connect();
+    await controller.beginPushToTalk();
+    controller.endPushToTalk('release', 'commit');
+    sockets[0].onclose?.({ code: 1006, reason: 'network_drop' } as CloseEvent);
+    await el.updateComplete;
+    const text = root.querySelector('[data-error-kind]')?.textContent?.trim() ?? '';
+    expect(text).toContain('while a message was being sent');
+    expect(text).toMatch(/confirm delivery before trying again|Checking delivery/);
+    expect(text).not.toContain('Select Reconnect');
+    expect(text).not.toMatch(/resend|send again/i);
+  });
+
   it('replaces the connect and talk helper with the single no-provider reason', async () => {
     const { el } = await mountPage();
     const root = el.shadowRoot!;
@@ -1331,7 +1358,12 @@ describe('<scion-page-voice>', () => {
       )
     ).toHaveLength(1);
     expect(root.querySelector('.offline-feed-notice button')).toBeNull();
-    expect(root.querySelector('.offline-feed-notice')?.textContent).toContain('Reconnect');
+    // One instruction only: the banner carries the Reconnect copy, the feed notice is suppressed.
+    expect(root.querySelector('.offline-feed-notice')).toBeNull();
+    expect(root.querySelector('[data-error-kind]')?.textContent?.trim()).toBe(
+      'Voice connection lost. Select Reconnect to receive replies with the mic off.'
+    );
+    expect(root.textContent).not.toContain('toolbar microphone');
     // The connection state is announced once in the feed notice, not per failed card.
     expect(root.querySelector('[data-reply-play-status="m_off_1"]')?.textContent?.trim()).toBe(
       'Unable to play audio for this reply. Text summary is preserved above.'
