@@ -31,6 +31,7 @@
 
 import { describe, it, expect, beforeAll, afterEach } from 'vitest';
 import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
+import { extractProseMentionTokens } from './prose-mentions.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -470,5 +471,168 @@ describe('composer — mention dropdown anchoring', () => {
     expect(children.indexOf('sl-textarea')).toBeGreaterThan(
       children.indexOf('scion-mention-autocomplete')
     );
+  });
+});
+
+describe('composer — exclude default recipient from @-mention suggestions', () => {
+  const GROUP_AGENTS = [
+    { id: 'agent-scout-id', slug: 'scout', name: 'Scout' },
+    { id: 'agent-ada-id', slug: 'ada', name: 'Ada' },
+  ];
+
+  const GROUP_MEMBERS = [
+    { id: 'agent-scout-id', name: 'Scout', email: '', slug: 'scout', kind: 'agent' as const },
+    { id: 'agent-ada-id', name: 'Ada', email: '', slug: 'ada', kind: 'agent' as const },
+    { id: 'user-1', name: 'Jordan', email: 'jordan@example.com', kind: 'user' as const },
+  ];
+
+  async function mountConversation(opts: {
+    conversationMode: 'thread' | 'dm' | '';
+    defaultAgent?: string;
+    conversationKey?: string;
+    agents?: unknown[];
+    members?: unknown[];
+  }): Promise<Harness> {
+    const el = document.createElement('scion-chat-composer') as any;
+    el.conversationMode = opts.conversationMode;
+    el.defaultAgent = opts.defaultAgent ?? '';
+    if (opts.conversationKey !== undefined) {
+      el.conversationKey = opts.conversationKey;
+    }
+    el.agents = opts.agents ?? GROUP_AGENTS;
+    el.members = opts.members ?? GROUP_MEMBERS;
+    document.body.appendChild(el);
+    await el.updateComplete;
+    const sl = el.shadowRoot.querySelector('sl-textarea');
+    await sl.updateComplete;
+    const ta = sl.shadowRoot.querySelector('textarea') as HTMLTextAreaElement;
+    const auto = el.shadowRoot.querySelector('scion-mention-autocomplete');
+    await auto.updateComplete;
+    return { el, sl, ta, auto };
+  }
+
+  function suggestedSlugs(h: Harness): string[] {
+    return Array.from(
+      h.auto.shadowRoot.querySelectorAll('.dropdown-item .slug') as NodeListOf<HTMLElement>
+    ).map((node) => node.textContent?.trim() ?? '');
+  }
+
+  it('excludes the current default recipient in a group conversation and includes other participants', async () => {
+    const h = await mountConversation({
+      conversationMode: 'thread',
+      defaultAgent: 'scout',
+    });
+
+    await typeText(h, '@', 1);
+    await h.auto.updateComplete;
+
+    expect(h.auto.active).toBe(true);
+    expect(suggestedSlugs(h)).toEqual(['@ada', '@jordan']);
+
+    // Typing a prefix that only matches the excluded default recipient offers no suggestions.
+    await typeText(h, '@sc', 3);
+    await h.auto.updateComplete;
+    expect(h.auto.active).toBe(false);
+    expect(suggestedSlugs(h)).toEqual([]);
+  });
+
+  it('updates suggestions reactively when the default recipient changes', async () => {
+    const h = await mountConversation({
+      conversationMode: 'thread',
+      defaultAgent: 'scout',
+    });
+
+    // Open the dropdown while scout is the default recipient.
+    await typeText(h, '@', 1);
+    await h.auto.updateComplete;
+    expect(suggestedSlugs(h)).toEqual(['@ada', '@jordan']);
+
+    // Change the default recipient to ada while the dropdown is open.
+    h.el.defaultAgent = 'ada';
+    await h.el.updateComplete;
+    await h.auto.updateComplete;
+    expect(h.auto.active).toBe(true);
+    expect(suggestedSlugs(h)).toEqual(['@scout', '@jordan']);
+
+    // Clearing the default recipient restores every participant to the list.
+    h.el.defaultAgent = '';
+    await h.el.updateComplete;
+    await h.auto.updateComplete;
+    expect(suggestedSlugs(h)).toEqual(['@scout', '@ada', '@jordan']);
+
+    // Re-opening @ after a default change reflects the new default recipient.
+    await typeText(h, '', 0);
+    h.el.defaultAgent = 'ada';
+    await h.el.updateComplete;
+    await typeText(h, '@', 1);
+    await h.auto.updateComplete;
+    expect(suggestedSlugs(h)).toEqual(['@scout', '@jordan']);
+  });
+
+  it('matches default recipient stored as agent ID or display name', async () => {
+    const h = await mountConversation({
+      conversationMode: 'thread',
+      defaultAgent: 'agent-scout-id',
+    });
+
+    await typeText(h, '@', 1);
+    await h.auto.updateComplete;
+    expect(suggestedSlugs(h)).toEqual(['@ada', '@jordan']);
+
+    h.el.defaultAgent = 'Ada';
+    await h.el.updateComplete;
+    await h.auto.updateComplete;
+    expect(suggestedSlugs(h)).toEqual(['@scout', '@jordan']);
+  });
+
+  it('leaves @-mention suggestions unchanged in direct conversations', async () => {
+    const h = await mountConversation({
+      conversationMode: 'dm',
+      defaultAgent: 'scout',
+    });
+
+    await typeText(h, '@', 1);
+    await h.auto.updateComplete;
+    expect(h.auto.active).toBe(true);
+    expect(suggestedSlugs(h)).toEqual(['@scout', '@ada', '@jordan']);
+  });
+
+  it('still allows manually typing and resolving a mention of the default recipient', async () => {
+    const h = await mountConversation({
+      conversationMode: 'thread',
+      defaultAgent: 'scout',
+    });
+
+    await typeText(h, '@scout please check this', 24);
+    await h.auto.updateComplete;
+    expect(h.auto.active).toBe(false);
+
+    let detail: any;
+    h.el.addEventListener('chat-send', (e: any) => (detail = e.detail));
+    h.el.handleSend();
+
+    expect(detail.text).toBe('@scout please check this');
+    expect(extractProseMentionTokens(detail.text)).toEqual(['scout']);
+  });
+
+  it('keeps human handle disambiguation when a human shares the excluded default agent slug', async () => {
+    const h = await mountConversation({
+      conversationMode: 'thread',
+      defaultAgent: 'scout',
+      members: [
+        ...GROUP_MEMBERS,
+        { id: 'user-2', name: 'Scout', email: 'scout@example.com', kind: 'user' as const },
+      ],
+    });
+
+    await typeText(h, '@', 1);
+    await h.auto.updateComplete;
+
+    // Human "Scout" is still offered, disambiguated to email so it does not collide with agent scout.
+    expect(suggestedSlugs(h)).toEqual(['@ada', '@jordan', 'Scout']);
+    const subtitles = Array.from(
+      h.auto.shadowRoot.querySelectorAll('.dropdown-item .name') as NodeListOf<HTMLElement>
+    ).map((node) => node.textContent?.trim() ?? '');
+    expect(subtitles).toContain('scout@example.com');
   });
 });

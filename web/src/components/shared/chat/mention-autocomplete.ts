@@ -38,6 +38,7 @@
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import type { Agent } from '../../../shared/types.js';
+import { findDefaultAgent } from './default-agent.js';
 import {
   agentMentionSlug,
   buildAmbiguousHumanHandles,
@@ -105,6 +106,7 @@ export interface MentionMember {
   email: string;
   avatarUrl?: string;
   kind: 'user' | 'agent';
+  slug?: string;
 }
 
 /** A unified candidate for the dropdown. */
@@ -135,6 +137,14 @@ export class ScionMentionAutocomplete extends LitElement {
   /** Human members available for mentioning (v2). Set by the parent. */
   @property({ type: Array })
   members: MentionMember[] = [];
+
+  /**
+   * Agent reference (ID, slug, or display name) to exclude from suggestion
+   * candidates, such as the current default recipient in a group conversation.
+   * Excluded agents still participate in human handle disambiguation.
+   */
+  @property({ type: String })
+  excludedAgent = '';
 
   /**
    * Dropdown placement mode:
@@ -353,6 +363,24 @@ export class ScionMentionAutocomplete extends LitElement {
     dropdown.style.bottom = `calc(100% + ${DROPDOWN_GAP_PX + extraLift}px)`;
     dropdown.style.left = `${this.dropdownLeft}px`;
     dropdown.style.maxHeight = `${dropdownMaxHeight(effectiveAnchorTop, clipTopAbove(this))}px`;
+  }
+
+  /** Keep an open dropdown in sync when candidate inputs or exclusions change. */
+  override willUpdate(changed: Map<string, unknown>): void {
+    if (
+      this.active &&
+      (changed.has('excludedAgent') || changed.has('agents') || changed.has('members'))
+    ) {
+      const matched = this.matchCandidates(this.currentQuery);
+      if (matched.length === 0) {
+        this.dismiss();
+      } else {
+        this.candidates = matched;
+        if (this.highlightIndex >= matched.length) {
+          this.highlightIndex = 0;
+        }
+      }
+    }
   }
 
   /** Fit the open dropdown into the room above the composer. */
@@ -614,6 +642,12 @@ export class ScionMentionAutocomplete extends LitElement {
    */
   private matchCandidates(query: string): MentionCandidate[] {
     const allCandidates: MentionCandidate[] = [];
+    const agentEntries: Array<{
+      id: string;
+      slug: string;
+      name: string;
+      candidate: MentionCandidate;
+    }> = [];
     const agentSlugs = new Set<string>();
     const agentSlugList: string[] = [];
 
@@ -625,12 +659,19 @@ export class ScionMentionAutocomplete extends LitElement {
         agentSlugList.push(normSlug);
       }
       if (agent.name) agentSlugList.push(agent.name);
-      allCandidates.push({
+      const candidate: MentionCandidate = {
         slug: rawSlug,
         name: agent.name || '',
         kind: 'agent',
         ref: agent.id || undefined,
         avatarUrl: undefined,
+      };
+      allCandidates.push(candidate);
+      agentEntries.push({
+        id: agent.id || '',
+        slug: agent.slug || rawSlug,
+        name: agent.name || '',
+        candidate,
       });
     }
 
@@ -642,12 +683,19 @@ export class ScionMentionAutocomplete extends LitElement {
         const slug = userMentionSlug(member);
         if (slug && !agentSlugs.has(slug)) {
           agentSlugs.add(slug);
-          allCandidates.push({
+          const candidate: MentionCandidate = {
             slug,
             name: member.name || member.email,
             kind: 'agent',
             ref: member.id || undefined,
             avatarUrl: member.avatarUrl,
+          };
+          allCandidates.push(candidate);
+          agentEntries.push({
+            id: member.id || '',
+            slug: member.slug || slug,
+            name: member.name || member.email,
+            candidate,
           });
         }
         continue;
@@ -696,6 +744,24 @@ export class ScionMentionAutocomplete extends LitElement {
           ref: member.id || undefined,
           avatarUrl: member.avatarUrl,
         });
+      }
+    }
+
+    const excludedRef = this.excludedAgent.trim();
+    if (excludedRef) {
+      const targetSlug = toMentionSlug(excludedRef);
+      const excludedEntry =
+        findDefaultAgent(excludedRef, agentEntries, (e) => e.name) ??
+        (targetSlug
+          ? agentEntries.find(
+              (e) =>
+                toMentionSlug(e.slug) === targetSlug ||
+                toMentionSlug(e.candidate.slug) === targetSlug
+            )
+          : undefined);
+      if (excludedEntry) {
+        const idx = allCandidates.indexOf(excludedEntry.candidate);
+        if (idx >= 0) allCandidates.splice(idx, 1);
       }
     }
 
