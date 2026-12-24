@@ -18,12 +18,12 @@ package webchat
 
 import (
 	"context"
-	"database/sql"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubtestutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -159,13 +159,10 @@ func TestTopicCreatedByKind_EnsureGeneralTopicAndPromoteDM(t *testing.T) {
 }
 
 func TestTopicCreatedByKind_SQLiteUpgradeMigrationDefaultsExistingRowsToUnknown(t *testing.T) {
-	db, err := sql.Open("sqlite", ":memory:")
-	require.NoError(t, err)
-	defer db.Close() //nolint:errcheck
-	db.SetMaxOpenConns(1)
+	db := hubtestutil.OpenTestMemorySQLite(t, "sqlite")
 
 	// Create a legacy webchat_topic table without the created_by_kind column.
-	_, err = db.Exec(`
+	_, err := db.Exec(`
 CREATE TABLE webchat_topic (
     id              TEXT PRIMARY KEY,
     project_id      TEXT NOT NULL,
