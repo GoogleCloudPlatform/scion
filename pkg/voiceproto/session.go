@@ -856,6 +856,7 @@ func (s *Session) Close() {
 	s.unackedPlayback = nil
 	s.pendingCues = nil
 	s.visibleAnswers = nil
+	s.debugAttemptSeq = nil
 	s.onOutboundReady = nil
 	s.onReplyDiag = nil
 	s.talking = false

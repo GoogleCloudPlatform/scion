@@ -409,21 +409,39 @@ type DebugTranscriptRefs struct {
 
 // DebugTranscriptRefResolver resolves optional #12589 correlation references
 // for a turn/reply without coupling voiceproto to Hub diagnostics internals.
+//
+// Implementations are invoked synchronously while Session's internal mutex is
+// held; they MUST be non-blocking, MUST NOT call back into Session, and MUST
+// never write transcript text to slog, metrics, or #12589 telemetry.
 type DebugTranscriptRefResolver func(requestID, messageID string) DebugTranscriptRefs
 
 // DebugTranscriptSink receives per-turn debug transcript events while opt-in
-// capture is active. Implementations must enforce immediate stop cutoff
-// (dropping late callbacks arriving after Stop) and must never write
-// transcript text to slog, metrics, or #12589 telemetry.
+// capture is active.
+//
+// All methods are invoked synchronously while Session's internal mutex is held.
+// Implementations MUST be non-blocking (for example, enqueueing onto a bounded
+// in-memory queue or channel rather than performing blocking I/O), MUST NOT
+// call back into Session (matching SetOnReplyDiag to avoid self-deadlock),
+// MUST enforce immediate stop cutoff (dropping late callbacks arriving after
+// Stop), and MUST never write transcript text to slog, metrics, or #12589
+// telemetry.
 type DebugTranscriptSink interface {
-	// Active reports whether opt-in capture is currently active.
+	// Active reports whether opt-in capture is currently active. Invoked while
+	// Session's internal mutex is held; MUST be non-blocking and MUST NOT call
+	// back into Session.
 	Active() bool
-	// RecordTurn records a captured turn/attempt event. Implementations must
-	// re-check active/stopped state atomically and drop late events after Stop.
+	// RecordTurn records a captured turn/attempt event. Invoked while Session's
+	// internal mutex is held; MUST be non-blocking, MUST NOT call back into
+	// Session, MUST re-check active/stopped state atomically and drop late
+	// events after Stop, and MUST never write transcript text to slog, metrics,
+	// or #12589 telemetry.
 	RecordTurn(event TurnCaptureEvent)
 	// UpdatePlaybackStatus updates browser playback status for a previously
 	// captured playback_id (e.g. on playback.ack, session.cancel, or
-	// debug.playback.status). Late updates after Stop must be dropped.
+	// debug.playback.status). Invoked while Session's internal mutex is held;
+	// MUST be non-blocking, MUST NOT call back into Session, MUST drop late
+	// updates after Stop, and MUST never write transcript text to slog,
+	// metrics, or #12589 telemetry.
 	UpdatePlaybackStatus(playbackID string, status PlaybackStatus)
 }
 

@@ -48,14 +48,23 @@ func (s *Session) DebugTranscriptNegotiated() bool {
 	return s.debugTranscriptNegotiated
 }
 
+// maxDebugAttemptSeqEntries bounds the number of distinct turn group keys
+// retained in Session.debugAttemptSeq so a long-lived session with repeated
+// capture windows cannot grow the map without bound.
+const maxDebugAttemptSeqEntries = 1024
+
 // SetDebugTranscriptSink attaches (or clears, when nil) the opt-in debug
 // transcript capture sink and optional #12589 correlation ref resolver.
 // When sink is nil or sink.Active() is false, Session performs zero capture.
+// Clearing the sink also clears retained per-group attempt counters.
 func (s *Session) SetDebugTranscriptSink(sink DebugTranscriptSink, resolver DebugTranscriptRefResolver) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.debugSink = sink
 	s.debugRefResolver = resolver
+	if sink == nil {
+		clear(s.debugAttemptSeq)
+	}
 }
 
 // EmitDebugTranscriptState emits a Hub-authoritative debug.transcript.state
@@ -83,7 +92,8 @@ func (s *Session) EmitDebugTranscriptState(active bool, captureExpiresAt, expire
 // HandleDebugPlaybackStatus processes a content-free debug.playback.status
 // frame sent by a debug_transcript_v1 client while opt-in capture is active.
 // If debug_transcript_v1 was not negotiated, the frame is rejected. If capture
-// is inactive or stopped, the frame is silently dropped.
+// is inactive or stopped, or if msg.PlaybackID is empty, the frame is silently
+// dropped.
 func (s *Session) HandleDebugPlaybackStatus(msg DebugPlaybackStatusMessage) error {
 	if err := msg.Validate(); err != nil {
 		return err
@@ -96,7 +106,7 @@ func (s *Session) HandleDebugPlaybackStatus(msg DebugPlaybackStatusMessage) erro
 	if !s.debugTranscriptNegotiated {
 		return errors.New("debug_transcript_v1 capability was not negotiated")
 	}
-	if !s.debugCaptureActiveLocked() {
+	if !s.debugCaptureActiveLocked() || msg.PlaybackID == "" {
 		return nil
 	}
 	status := PlaybackStatus{}
@@ -142,6 +152,9 @@ func (s *Session) resolveDebugRefsLocked(requestID, messageID string) DebugTrans
 func (s *Session) nextDebugAttemptLocked(groupKey string) int {
 	if s.debugAttemptSeq == nil {
 		s.debugAttemptSeq = make(map[string]int)
+	}
+	if _, exists := s.debugAttemptSeq[groupKey]; !exists && len(s.debugAttemptSeq) >= maxDebugAttemptSeqEntries {
+		clear(s.debugAttemptSeq)
 	}
 	s.debugAttemptSeq[groupKey]++
 	return s.debugAttemptSeq[groupKey]

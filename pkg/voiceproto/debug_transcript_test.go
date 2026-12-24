@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"log/slog"
 	"reflect"
@@ -829,5 +830,159 @@ func TestDebugTranscript_TextOnlyClarificationSkippedNotEmpty(t *testing.T) {
 	}
 	if ev.BrowserPlaybackStatus.SpeechPlayback.Status != PlaybackStatusSkipped || ev.BrowserPlaybackStatus.SpeechPlayback.Reason != DebugReasonTextOnlyFallback {
 		t.Errorf("SpeechPlayback = %+v, want skipped (%s)", ev.BrowserPlaybackStatus.SpeechPlayback, DebugReasonTextOnlyFallback)
+	}
+}
+
+func TestDebugTranscript_AttemptSeqClearedAndBounded(t *testing.T) {
+	t.Run("cleared_on_nil_sink", func(t *testing.T) {
+		sess, _ := newTranscriptSession(t, func(s string) string { return s })
+		sink := newRecordingDebugSink()
+		sess.SetDebugTranscriptSink(sink, nil)
+
+		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+			MessageID: "msg_clear_1", Sender: "build-red", Project: "red",
+			Summary: "Build passed.", FrameCount: 4,
+		}); err != nil {
+			t.Fatalf("DeliverDelayedReply: %v", err)
+		}
+		events := sink.snapshot()
+		if len(events) != 1 || events[0].AttemptSeq != 1 {
+			t.Fatalf("initial event = %+v, want 1 event with AttemptSeq=1", events)
+		}
+
+		sess.SetDebugTranscriptSink(nil, nil)
+		sess.mu.Lock()
+		gotLen := len(sess.debugAttemptSeq)
+		sess.mu.Unlock()
+		if gotLen != 0 {
+			t.Fatalf("len(debugAttemptSeq) after SetDebugTranscriptSink(nil, nil) = %d, want 0", gotLen)
+		}
+
+		// Re-attaching a sink starts attempt numbering fresh for the same key.
+		sink2 := newRecordingDebugSink()
+		sess.SetDebugTranscriptSink(sink2, nil)
+		sess.mu.Lock()
+		seq := sess.nextDebugAttemptLocked(events[0].TurnGroupKey)
+		sess.mu.Unlock()
+		if seq != 1 {
+			t.Fatalf("nextDebugAttemptLocked after nil sink = %d, want 1", seq)
+		}
+	})
+
+	t.Run("cleared_on_close", func(t *testing.T) {
+		sess, _ := newTranscriptSession(t, func(s string) string { return s })
+		sink := newRecordingDebugSink()
+		sess.SetDebugTranscriptSink(sink, nil)
+
+		if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+			MessageID: "msg_close_1", Sender: "build-red", Project: "red",
+			Summary: "Build passed.", FrameCount: 4,
+		}); err != nil {
+			t.Fatalf("DeliverDelayedReply: %v", err)
+		}
+		sess.mu.Lock()
+		before := len(sess.debugAttemptSeq)
+		sess.mu.Unlock()
+		if before == 0 {
+			t.Fatal("expected non-empty debugAttemptSeq before Close")
+		}
+
+		sess.Close()
+		sess.mu.Lock()
+		after := len(sess.debugAttemptSeq)
+		sess.mu.Unlock()
+		if after != 0 {
+			t.Fatalf("len(debugAttemptSeq) after Close() = %d, want 0", after)
+		}
+	})
+
+	t.Run("bounded_growth", func(t *testing.T) {
+		const maxExpected = 1024
+		sess, _ := newTranscriptSession(t, func(s string) string { return s })
+		sess.mu.Lock()
+		defer sess.mu.Unlock()
+
+		for i := 0; i < maxExpected+500; i++ {
+			key := fmt.Sprintf("turn_group_%d", i)
+			if got := sess.nextDebugAttemptLocked(key); got != 1 {
+				t.Fatalf("first attempt for %s = %d, want 1", key, got)
+			}
+			if len(sess.debugAttemptSeq) > maxExpected {
+				t.Fatalf("len(debugAttemptSeq) = %d after %d keys, exceeds cap %d", len(sess.debugAttemptSeq), i+1, maxExpected)
+			}
+		}
+
+		// Fill to exact cap and verify incrementing an existing key does not clear the map.
+		clear(sess.debugAttemptSeq)
+		for i := 0; i < maxExpected; i++ {
+			sess.nextDebugAttemptLocked(fmt.Sprintf("cap_key_%d", i))
+		}
+		if got := sess.nextDebugAttemptLocked("cap_key_0"); got != 2 {
+			t.Fatalf("incrementing existing key at cap = %d, want 2", got)
+		}
+		if len(sess.debugAttemptSeq) != maxExpected {
+			t.Fatalf("len(debugAttemptSeq) after existing-key increment at cap = %d, want %d", len(sess.debugAttemptSeq), maxExpected)
+		}
+		// Inserting one more distinct key prunes before inserting.
+		if got := sess.nextDebugAttemptLocked("cap_overflow_key"); got != 1 {
+			t.Fatalf("overflow key attempt = %d, want 1", got)
+		}
+		if len(sess.debugAttemptSeq) != 1 {
+			t.Fatalf("len(debugAttemptSeq) after cap overflow = %d, want 1", len(sess.debugAttemptSeq))
+		}
+	})
+}
+
+func TestDebugTranscript_EmptyPlaybackIDIgnored(t *testing.T) {
+	sess, _ := newTranscriptSession(t, func(string) string { return "completely different spoken text" })
+	sess.SetDebugTranscriptAllowed(true)
+	if _, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb,
+		Audio: DefaultAudioFormat(), RequestedCreditWindow: DefaultCreditWindowFrames,
+		Capabilities: []string{CapabilityDebugTranscriptV1},
+	}); err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	sink := newRecordingDebugSink()
+	sess.SetDebugTranscriptSink(sink, nil)
+
+	// Trigger a verify-rejected delayed reply whose captured entry has PlaybackID == "".
+	if err := sess.DeliverDelayedReply(context.Background(), IncomingReply{
+		MessageID: "msg_empty_pb", Sender: "build-red", Project: "red",
+		Summary: "The build passed with zero errors.", FrameCount: 4,
+	}); err != nil {
+		t.Fatalf("DeliverDelayedReply: %v", err)
+	}
+	events := sink.snapshot()
+	if len(events) != 1 {
+		t.Fatalf("captured %d events, want 1", len(events))
+	}
+	if events[0].PlaybackID != "" {
+		t.Fatalf("expected empty PlaybackID on verify-rejected reply, got %q", events[0].PlaybackID)
+	}
+	if events[0].BrowserPlaybackStatus.SpeechPlayback.Status != PlaybackStatusSkipped ||
+		events[0].BrowserPlaybackStatus.SpeechPlayback.Reason != DebugReasonVerifyRejected {
+		t.Fatalf("initial SpeechPlayback = %+v, want skipped (%s)", events[0].BrowserPlaybackStatus.SpeechPlayback, DebugReasonVerifyRejected)
+	}
+
+	// Send debug.playback.status with empty PlaybackID; must be ignored without
+	// invoking UpdatePlaybackStatus or overwriting the unrelated entry.
+	if err := sess.HandleDebugPlaybackStatus(DebugPlaybackStatusMessage{
+		V: ProtocolVersion, Type: TypeDebugPlaybackStatus, Epoch: sess.Epoch(),
+		PlaybackID: "", Generation: 1,
+		SpeechPlayback: PlaybackStatusFailed, Reason: DebugPlaybackReasonAudioContextFailed,
+	}); err != nil {
+		t.Fatalf("HandleDebugPlaybackStatus(empty playback_id): %v", err)
+	}
+
+	sink.mu.Lock()
+	updateCount := len(sink.updates)
+	sink.mu.Unlock()
+	if updateCount != 0 {
+		t.Fatalf("expected 0 UpdatePlaybackStatus calls for empty playback_id, got %d", updateCount)
+	}
+	after := sink.snapshot()[0].BrowserPlaybackStatus.SpeechPlayback
+	if after.Status != PlaybackStatusSkipped || after.Reason != DebugReasonVerifyRejected {
+		t.Fatalf("SpeechPlayback was overwritten to %+v, want skipped (%s)", after, DebugReasonVerifyRejected)
 	}
 }
