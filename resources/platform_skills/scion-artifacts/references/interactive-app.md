@@ -166,6 +166,83 @@ enabled:
 - When Review is disabled, the Shell ignores `scion.review.v1` messages while
   `scion.app.v1` remains active.
 
+## Overlapping `propose()` calls
+
+Scion chrome does **not** queue or replace overlapping `propose()` calls:
+
+- **Confirmation dialog open:** Chrome holds at most one confirmation dialog at
+  a time. Any `propose()` sent while a confirmation dialog is already open is
+  immediately rejected with `declined` and `reason: "busy"`
+  (`{ status: "declined", reason: "busy" }`).
+- **Auto-confirm enabled:** Chrome serializes auto-confirmed actions to one
+  in-flight request at a time. While an auto-confirmed request is submitting or
+  still non-terminal, overlapping `propose()` calls are immediately rejected
+  with `{ status: "declined", reason: "busy" }`. (If the app panel is closed,
+  the tab is backgrounded, or the burst limit of 10 auto-confirmed requests in
+  60 seconds is reached, auto-confirm falls back to the explicit confirmation
+  dialog.)
+- **Manual confirm with an active request:** Once a viewer confirms and closes
+  the dialog, a subsequent `propose()` opens a new confirmation dialog even if
+  the earlier request is still running. If confirmed, the Hub admits the new
+  request and multiple confirmed invocations can execute concurrently on the
+  owning agent (chrome tracks the newly accepted request in the panel).
+- **Review gestures:** Proposals sent while a Review selection/arm/draft gesture
+  is active are rejected with `{ status: "declined", reason: "review_active" }`.
+- **Helper `Promise` settlement:** `window.scionApp.propose()` assigns a fresh
+  `correlationId` (`req-1`, `req-2`, ...) and resolves as soon as chrome replies
+  with `accepted` (before handler completion and before any follow-up `state`
+  push), `declined`, or `failed`.
+
+Handle `busy` declines gracefully rather than treating them as fatal errors:
+
+```js
+const res = await window.scionApp.propose("toggle_task", { id: taskId });
+if (res.status === "declined" && res.reason === "busy") {
+  setStatus("Finish or cancel the open confirmation first.");
+} else if (res.status === "failed") {
+  setStatus("Action could not be sent: " + (res.reason || "unknown"));
+}
+```
+
+## Modeling state with `state.fields`
+
+`scion-app.json` `state.fields` is a flat map of `1`–`64` **required** scalar
+fields (`boolean`, `integer`, `enum`, or `string` with `maxLength` in `1..120`,
+no arrays, nested objects, or `null` values; encoded snapshot `<= 16 KiB`):
+
+- **Empty strings are valid for `string` fields:** `""` is accepted for any
+  `string` field in `state.fields` (even though `maxLength` in the manifest must
+  be in `1..120`). String values must be valid UTF-8 with no Unicode control
+  (`\p{Cc}`) or format (`\p{Cf}`) characters. By contrast, `enum` fields require
+  nonempty plain strings (`1`–`80` scalars) declared in their `enum` list.
+- **Fixed-slot pattern for list-shaped apps:** Because `state.fields` does not
+  support arrays or optional fields (and `completed` sends no `result` payload
+  to the iframe), represent bounded lists with fixed numbered slots plus summary
+  counters (for example, 12 slots × 3 fields = 36 fields, plus `task_count` and
+  `done_count` = 38 fields, well within the 64-field cap). Populate unused slots
+  with sentinel scalar values such as `id: 0`, `title: ""`, `done: false` and
+  skip them when rendering:
+
+```json
+{
+  "state": {
+    "scope": "shared",
+    "fields": {
+      "task_count": { "type": "integer", "minimum": 0, "maximum": 12 },
+      "slot_01_id": { "type": "integer", "minimum": 0, "maximum": 999999 },
+      "slot_01_title": { "type": "string", "maxLength": 120 },
+      "slot_01_done": { "type": "boolean" }
+    }
+  }
+}
+```
+
+Unused slot snapshot example:
+
+```json
+{ "task_count": 0, "slot_01_id": 0, "slot_01_title": "", "slot_01_done": false }
+```
+
 ## Responding to app requests (`scion artifact app respond`)
 
 When a viewer invokes an action, fetch the request with
@@ -222,3 +299,32 @@ scion artifact app handler clear <artifact-id> --action toggle
   its answer with `scion artifact app respond "$ARTIFACT_ID" "$REQUEST_ID"`.
 - **Timeout:** `30s` default, `60s` maximum. Handler failures fail the request
   promptly without falling back to the LLM harness.
+- **Concurrent local-state writes:** Multiple confirmed invocations (from rapid
+  manual-confirm clicks or multiple viewers on a `shared`-scope app) can execute
+  your handler in parallel. If a handler mutates local files in agent-private
+  storage, serialize the read-modify-write cycle with an exclusive lock (such as
+  `fcntl.flock`) and commit writes atomically via a same-directory temp file and
+  `os.replace`:
+
+```python
+import fcntl, json, os, tempfile
+
+STATE_DIR = "/home/scion/todo-state"
+LOCK_PATH = os.path.join(STATE_DIR, "tasks.lock")
+STATE_PATH = os.path.join(STATE_DIR, "tasks.json")
+
+with open(LOCK_PATH, "a") as lock_fd:
+    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    if os.path.exists(STATE_PATH):
+        with open(STATE_PATH) as f:
+            data = json.load(f)
+    else:
+        data = {"tasks": []}
+    # ... mutate data ...
+    fd, tmp_path = tempfile.mkstemp(dir=STATE_DIR, prefix=".tasks.", suffix=".tmp")
+    with os.fdopen(fd, "w") as out:
+        json.dump(data, out)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(tmp_path, STATE_PATH)
+```
