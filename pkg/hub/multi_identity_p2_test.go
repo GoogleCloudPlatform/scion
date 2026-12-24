@@ -154,7 +154,12 @@ func TestMultiIdentityP2_ListSetPrimaryUnlink_ImmediateSessionInvalidationAndD1D
 		contextWithIdentity(ctx, NewAuthenticatedUser(alice.ID, alice.Email, alice.DisplayName, store.UserRoleAdmin, string(ClientTypeWeb))),
 		CredentialContext{Kind: CredentialKindInteractive},
 	)
-	patValue, _, err := srv.uatService.CreateToken(aliceCtx, alice.ID, "ci-token", "", []string{"user:read"}, nil)
+	patValue, _, err := srv.uatService.CreateTokenWithParams(aliceCtx, CreateTokenParams{
+		UserID:   alice.ID,
+		Name:     "ci-token",
+		Boundary: TokenBoundary{Kind: BoundaryKindHub},
+		Scopes:   []string{"user:read"},
+	})
 	require.NoError(t, err)
 
 	// Subscribe to membership-changed events to verify SEC-4 SSE invalidation signal.
