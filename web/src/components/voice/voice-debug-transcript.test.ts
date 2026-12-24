@@ -15,6 +15,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { VoiceController } from '../../client/voice-controller.js';
 import {
   VoiceDebugTranscriptController,
   resetVoiceDebugTranscriptControllerForTests,
@@ -378,6 +379,58 @@ describe('Voice Debug Transcript UI (#12597)', () => {
     expect(privacy.shadowRoot!.querySelector('a[href="/voice"]')).not.toBeNull();
     expect(privacy.shadowRoot!.textContent).toContain('Policy notice');
     expect(getUserMedia).not.toHaveBeenCalled();
+  });
+
+  it('panel mount and unmount leaves zero leaked or duplicate account-teardown listeners', async () => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ active: false, log_session_id: null, entry_count: 0 }), {
+        status: 200,
+      })
+    );
+    const ctrl = new VoiceDebugTranscriptController({
+      now: () => FIXED_NOW_MS,
+      createChannel: () => null,
+    });
+    controllers.push(ctrl);
+    const teardownSpy = vi.spyOn(ctrl, 'handleAccountTeardown');
+
+    const panel1 = document.createElement(
+      'scion-voice-debug-transcript-panel'
+    ) as ScionVoiceDebugTranscriptPanel;
+    panel1.debugController = ctrl;
+    document.body.appendChild(panel1);
+    mounted.push(panel1);
+    await panel1.updateComplete;
+
+    const voiceCtrl = new VoiceController();
+    try {
+      // Mounted panel must not double-fire account teardown.
+      voiceCtrl.clearDiagnosticsForAccountChange();
+      expect(teardownSpy).toHaveBeenCalledTimes(1);
+
+      // Unmounting and remounting panels leaves zero stale or leaked listeners.
+      panel1.remove();
+      const panel2 = document.createElement(
+        'scion-voice-debug-transcript-panel'
+      ) as ScionVoiceDebugTranscriptPanel;
+      panel2.debugController = ctrl;
+      document.body.appendChild(panel2);
+      mounted.push(panel2);
+      await panel2.updateComplete;
+      panel2.remove();
+
+      teardownSpy.mockClear();
+      voiceCtrl.clearDiagnosticsForAccountChange();
+      expect(teardownSpy).toHaveBeenCalledTimes(1);
+
+      // Disposing the controller removes its own listener completely.
+      teardownSpy.mockClear();
+      ctrl.dispose();
+      voiceCtrl.clearDiagnosticsForAccountChange();
+      expect(teardownSpy).not.toHaveBeenCalled();
+    } finally {
+      voiceCtrl.destroyForTests();
+    }
   });
 });
 

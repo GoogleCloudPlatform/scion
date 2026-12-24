@@ -41,7 +41,6 @@ import type {
   VoiceControllerState,
   VoicePlaybackMetrics,
 } from '../../client/voice-controller.js';
-import { onVoiceAccountTeardown } from '../../client/voice-controller.js';
 import {
   getVoiceDebugTranscriptController,
   type VoiceDebugTranscriptController,
@@ -146,7 +145,6 @@ export class ScionVoiceDebugTranscriptPanel extends LitElement {
   readonly _dialogKeyboard = new DialogKeyboardController(this);
 
   private unsubscribeDebug: (() => void) | null = null;
-  private unsubscribeAccountTeardown: (() => void) | null = null;
   private countdownTimer: ReturnType<typeof setInterval> | null = null;
   private returnFocusEl: HTMLElement | null = null;
 
@@ -413,9 +411,6 @@ export class ScionVoiceDebugTranscriptPanel extends LitElement {
         }
       }
     });
-    this.unsubscribeAccountTeardown = onVoiceAccountTeardown(() => {
-      ctrl.handleAccountTeardown();
-    });
     ctrl.onVoicePageMounted();
     this.countdownTimer = setInterval(() => {
       if (this.debugState.status.active) {
@@ -435,8 +430,6 @@ export class ScionVoiceDebugTranscriptPanel extends LitElement {
       clearInterval(this.countdownTimer);
       this.countdownTimer = null;
     }
-    this.unsubscribeAccountTeardown?.();
-    this.unsubscribeAccountTeardown = null;
     this.unsubscribeDebug?.();
     this.unsubscribeDebug = null;
     this.controller().onVoicePageUnmounted();

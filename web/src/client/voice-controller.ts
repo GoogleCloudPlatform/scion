@@ -883,6 +883,7 @@ export class VoiceController {
 
   /** Clears bounded tab diagnostics on account change / sign-out. */
   clearDiagnosticsForAccountChange(): void {
+    notifyVoiceAccountTeardownListeners();
     this.providerHydrationToken++;
     this.diagnosticsStore.clear();
     this.diagnosticsStore.setProviderFamily('unknown');
