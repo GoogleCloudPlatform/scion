@@ -921,15 +921,19 @@ func TestConversationLifecycle_AgentArchiveUnarchive_AuthzMatrix(t *testing.T) {
 	rec = doAsAgent(agent1Tok, http.MethodPost, "/api/v1/conversations/"+userConv.ID+"/archive", nil)
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 
-	// 5. User-created thread via POST /api/v1/chat/spaces/{id}/topics -> 403 for agent1.
-	chatTopicRec := doRequestAsUser(t, srv, alice, http.MethodPost, "/api/v1/chat/spaces/"+project.ID+"/topics", map[string]any{
+	// 5. User-created thread via POST /api/v1/chat/spaces/{id}/threads -> 403 for agent1.
+	chatTopicRec := doRequestAsUser(t, srv, alice, http.MethodPost, "/api/v1/chat/spaces/"+project.ID+"/threads", map[string]any{
 		"name": "user-chat-topic",
 	})
 	require.Equal(t, http.StatusCreated, chatTopicRec.Code, chatTopicRec.Body.String())
 	var chatTopic WebChatTopic
 	require.NoError(t, json.Unmarshal(chatTopicRec.Body.Bytes(), &chatTopic))
-	require.NotEmpty(t, chatTopic.ConversationID)
-	rec = doAsAgent(agent1Tok, http.MethodPost, "/api/v1/conversations/"+chatTopic.ConversationID+"/archive", nil)
+	gotChatTopic, err := wcs.GetTopic(ctx, chatTopic.ID)
+	require.NoError(t, err)
+	require.NotNil(t, gotChatTopic)
+	require.NotEmpty(t, gotChatTopic.ConversationID)
+	assert.Equal(t, webchat.TopicCreatorUser, gotChatTopic.CreatedByKind)
+	rec = doAsAgent(agent1Tok, http.MethodPost, "/api/v1/conversations/"+gotChatTopic.ConversationID+"/archive", nil)
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 
 	// 6. Promoted DM thread -> 403 for agent1.
