@@ -52,7 +52,6 @@ import {
   VOICE_NO_PROVIDER_TEXT,
 } from '../shared/voice-mic-button.js';
 import {
-  CARD_PLAY_DISCONNECTED_COPY,
   CONTINUITY_CHECKING_COPY,
   CONTINUITY_DUPLICATE_WARNING_COPY,
   CONTINUITY_STORAGE_UNAVAILABLE_COPY,
@@ -2736,16 +2735,8 @@ export class ScionPageVoice extends LitElement {
         : 'Read full reply';
     const visibleCaptions = this.selectVisibleReplyCaptions(captions, card, playState);
     const statusId = `reply-play-status-${card.message_id}`;
-    const showDisconnectedSpeechCopy =
-      !isConnected &&
-      showLiveActions &&
-      card.playback_state === 'speech_failed' &&
-      !playState?.message;
     const hasInlineStatus =
-      isPreparing ||
-      Boolean(playState?.message) ||
-      showDisconnectedSpeechCopy ||
-      card.playback_state === 'speech_failed';
+      isPreparing || Boolean(playState?.message) || card.playback_state === 'speech_failed';
     return html`
       <div
         class="reply-card"
@@ -2799,33 +2790,20 @@ export class ScionPageVoice extends LitElement {
                   ${playState.message}
                 </div>
               `
-            : showDisconnectedSpeechCopy
+            : card.playback_state === 'speech_failed'
               ? html`
                   <div
                     id=${statusId}
                     class="scoped-warning"
                     role="status"
                     data-reply-play-status=${card.message_id}
-                    data-play-phase="disconnected"
+                    data-play-phase="idle"
                     data-reply-speech-failed=${card.message_id}
                   >
-                    ${CARD_PLAY_DISCONNECTED_COPY}
+                    Unable to play audio for this reply. Text summary is preserved above.
                   </div>
                 `
-              : card.playback_state === 'speech_failed'
-                ? html`
-                    <div
-                      id=${statusId}
-                      class="scoped-warning"
-                      role="status"
-                      data-reply-play-status=${card.message_id}
-                      data-play-phase="idle"
-                      data-reply-speech-failed=${card.message_id}
-                    >
-                      Unable to play audio for this reply. Text summary is preserved above.
-                    </div>
-                  `
-                : nothing}
+              : nothing}
         ${visibleCaptions.length > 0
           ? html`
               <ul class="caption-list" aria-label="Reply captions">
@@ -3990,10 +3968,12 @@ export class ScionPageVoice extends LitElement {
             </div>
           </div>
 
-          <p class="hint-text">
-            Use the microphone button in the top toolbar to talk from any view. Connect here to
-            receive replies without turning on the microphone.
-          </p>
+          ${getVoiceProviderStatus() === 'unconfigured' && connectionState !== 'connected'
+            ? nothing
+            : html`<p class="hint-text">
+                Use the microphone button in the top toolbar to talk from any view. Connect here to
+                receive replies without turning on the microphone.
+              </p>`}
           ${connectionState === 'connected' && !this.voiceState.draftGranted
             ? html`
                 <p class="hint-text" data-draft-unsupported-notice role="status">

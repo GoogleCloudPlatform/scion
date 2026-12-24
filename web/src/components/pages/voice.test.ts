@@ -277,6 +277,23 @@ describe('<scion-page-voice>', () => {
     expect(banner!.textContent).not.toMatch(/press reconnect/i);
   });
 
+  it('replaces the connect and talk helper with the single no-provider reason', async () => {
+    const { el } = await mountPage();
+    const root = el.shadowRoot!;
+    expect(root.querySelector('[data-no-provider-hint]')).toBeNull();
+    expect(root.textContent).toContain('Use the microphone button');
+
+    const status = await import('../../client/voice-provider-status.js');
+    const spy = vi.spyOn(status, 'getVoiceProviderStatus').mockReturnValue('unconfigured');
+    window.dispatchEvent(new CustomEvent(status.VOICE_PROVIDER_STATUS_CHANGED_EVENT));
+    await el.updateComplete;
+    expect(root.querySelector('[data-no-provider-hint]')?.textContent?.trim()).toBe(
+      'No voice provider is configured.'
+    );
+    expect(root.textContent).not.toContain('Use the microphone button');
+    spy.mockRestore();
+  });
+
   it('exposes a content-free mid-speech underrun readback on the page root and window', async () => {
     const { el, controller, audio, sockets } = await mountPage();
     const root = () => el.shadowRoot!.querySelector('.voice-layout')!;
@@ -1239,9 +1256,11 @@ describe('<scion-page-voice>', () => {
     const reconnectBtns = root.querySelectorAll('[data-voice-reconnect]');
     expect(reconnectBtns).toHaveLength(1);
     expect(reconnectBtns[0].textContent?.trim()).toBe('Reconnect');
+    // The connection state is announced once in the feed notice, not per failed card.
     expect(root.querySelector('[data-reply-play-status="m_off_1"]')?.textContent?.trim()).toBe(
-      'Voice disconnected. Reconnect to play this reply.'
+      'Unable to play audio for this reply. Text summary is preserved above.'
     );
+    expect(root.textContent).not.toContain('Reconnect to play this reply');
     expect(
       (root.querySelector('[data-reply-play-button="m_off_1"]') as HTMLButtonElement).disabled
     ).toBe(true);

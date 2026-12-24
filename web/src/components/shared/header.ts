@@ -809,6 +809,20 @@ export class ScionHeader extends LitElement {
         display: flex;
       }
     }
+
+    /* Very narrow (<=360px): the toolbar controls leave no room for the
+       wordmark, which would truncate to a single letter beside the mic. Keep
+       the mark and expose the name to assistive tech instead. */
+    @media (max-width: 360px) {
+      .logo-text {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
+    }
   `;
 
   // =========================================================================

@@ -901,6 +901,7 @@ describe('scion-page-profile-voice', () => {
     const details = el.shadowRoot?.querySelector('#safari-mic-help sl-details');
     expect(details).toBeTruthy();
     expect(details?.getAttribute('summary')).toContain('Safari');
+    expect(details?.getAttribute('summary')).toContain('Chrome');
     const text = (el.shadowRoot?.querySelector('#safari-mic-help')?.textContent ?? '').replace(
       /\s+/g,
       ' '
@@ -908,6 +909,11 @@ describe('scion-page-profile-voice', () => {
     expect(text).toContain('Set Microphone to Allow');
     expect(text).toContain('Settings for This Website');
     expect(text).toContain('Website Settings');
+    expect(text).toContain('Chrome on iPhone');
+    expect(text).toContain(
+      'Voice asks for microphone access when you activate the mic. In hands-free mode it stays on between turns. Turn the mic off to stop listening. Connecting or changing preferences won’t turn it on.'
+    );
+    expect(text).not.toMatch(/only when you start talking|when you stop talking/);
     expect(getUserMedia).not.toHaveBeenCalled();
   });
 
