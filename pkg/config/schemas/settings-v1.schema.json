@@ -246,6 +246,89 @@
           "type": "string",
           "description": "CLI mode (human or agent); SCION_CLI_MODE takes precedence. The removed value assistant is ignored with a warning. Kept when a legacy settings file is migrated.",
           "x-since": "1"
+        },
+        "update": {
+          "type": "object",
+          "description": "CLI auto-update configuration. Global-only (~/.scion/settings.yaml); ignored in project settings.",
+          "x-scope": "global",
+          "x-since": "1",
+          "properties": {
+            "source": {
+              "type": "string",
+              "description": "CLI update source: github (default), hub, or custom_url.",
+              "x-env-var": "SCION_CLI_UPDATE_SOURCE",
+              "x-since": "1"
+            },
+            "channel": {
+              "type": "string",
+              "description": "Release channel (stable, preview, nightly); empty infers from current binary version.",
+              "x-env-var": "SCION_CLI_UPDATE_CHANNEL",
+              "x-since": "1"
+            },
+            "pin": {
+              "type": "string",
+              "description": "Optional exact release tag to pin CLI updates to.",
+              "x-env-var": "SCION_CLI_UPDATE_PIN",
+              "x-since": "1"
+            },
+            "auto_check": {
+              "type": "boolean",
+              "default": true,
+              "description": "Enable passive cached update notices on interactive human-mode commands.",
+              "x-env-var": "SCION_CLI_UPDATE_AUTO_CHECK",
+              "x-since": "1"
+            },
+            "auto_apply": {
+              "type": "boolean",
+              "default": false,
+              "description": "Opt-in background auto-apply of CLI updates.",
+              "x-env-var": "SCION_CLI_UPDATE_AUTO_APPLY",
+              "x-since": "1"
+            },
+            "check_interval_hours": {
+              "type": "integer",
+              "default": 24,
+              "minimum": 1,
+              "description": "Passive update check cache TTL in hours.",
+              "x-since": "1"
+            },
+            "github_repo": {
+              "type": "string",
+              "description": "GitHub repository (owner/name) for github update source (default: GoogleCloudPlatform/scion).",
+              "x-env-var": "SCION_CLI_UPDATE_GITHUB_REPO",
+              "x-since": "1"
+            },
+            "hub": {
+              "type": "string",
+              "description": "Optional hub nickname from ~/.scion/context.yaml when source is hub.",
+              "x-since": "1"
+            },
+            "custom_url": {
+              "type": "object",
+              "description": "Custom update source settings when source is custom_url.",
+              "x-since": "1",
+              "properties": {
+                "base_url": {
+                  "type": "string",
+                  "description": "HTTPS or GCS base URL for custom update source.",
+                  "x-env-var": "SCION_CLI_UPDATE_CUSTOM_URL",
+                  "x-since": "1"
+                },
+                "auth_mode": {
+                  "type": "string",
+                  "description": "Authentication mode for custom_url (none, bearer_env, gcp_adc).",
+                  "x-since": "1"
+                },
+                "auth_token_env": {
+                  "type": "string",
+                  "description": "Environment variable holding bearer token when auth_mode is bearer_env.",
+                  "x-since": "1"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

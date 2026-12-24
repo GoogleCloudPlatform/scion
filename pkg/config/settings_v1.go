@@ -3440,9 +3440,33 @@ type V1HubConnectionConfig struct {
 
 // V1CLIConfig defines CLI behavior settings for versioned config.
 type V1CLIConfig struct {
-	AutoHelp            *bool  `json:"autohelp,omitempty" yaml:"autohelp,omitempty" koanf:"autohelp"`
-	InteractiveDisabled *bool  `json:"interactive_disabled,omitempty" yaml:"interactive_disabled,omitempty" koanf:"interactive_disabled"`
-	Mode                string `json:"mode,omitempty" yaml:"mode,omitempty" koanf:"mode"`
+	AutoHelp            *bool              `json:"autohelp,omitempty" yaml:"autohelp,omitempty" koanf:"autohelp"`
+	InteractiveDisabled *bool              `json:"interactive_disabled,omitempty" yaml:"interactive_disabled,omitempty" koanf:"interactive_disabled"`
+	Mode                string             `json:"mode,omitempty" yaml:"mode,omitempty" koanf:"mode"`
+	Update              *V1CLIUpdateConfig `json:"update,omitempty" yaml:"update,omitempty" koanf:"update"`
+}
+
+// V1CLIUpdateConfig defines CLI auto-update settings under global
+// ~/.scion/settings.yaml. Global-only: project-level .scion/settings.yaml
+// entries under cli.update are ignored and warned.
+type V1CLIUpdateConfig struct {
+	Source             string                      `json:"source,omitempty" yaml:"source,omitempty" koanf:"source"`
+	Channel            string                      `json:"channel,omitempty" yaml:"channel,omitempty" koanf:"channel"`
+	Pin                string                      `json:"pin,omitempty" yaml:"pin,omitempty" koanf:"pin"`
+	AutoCheck          *bool                       `json:"auto_check,omitempty" yaml:"auto_check,omitempty" koanf:"auto_check"`
+	AutoApply          *bool                       `json:"auto_apply,omitempty" yaml:"auto_apply,omitempty" koanf:"auto_apply"`
+	CheckIntervalHours *int                        `json:"check_interval_hours,omitempty" yaml:"check_interval_hours,omitempty" koanf:"check_interval_hours"`
+	GitHubRepo         string                      `json:"github_repo,omitempty" yaml:"github_repo,omitempty" koanf:"github_repo"`
+	Hub                string                      `json:"hub,omitempty" yaml:"hub,omitempty" koanf:"hub"`
+	CustomURL          *V1CLIUpdateCustomURLConfig `json:"custom_url,omitempty" yaml:"custom_url,omitempty" koanf:"custom_url"`
+}
+
+// V1CLIUpdateCustomURLConfig defines custom update source settings under
+// cli.update.custom_url (used only when cli.update.source == "custom_url").
+type V1CLIUpdateCustomURLConfig struct {
+	BaseURL      string `json:"base_url,omitempty" yaml:"base_url,omitempty" koanf:"base_url"`
+	AuthMode     string `json:"auth_mode,omitempty" yaml:"auth_mode,omitempty" koanf:"auth_mode"`
+	AuthTokenEnv string `json:"auth_token_env,omitempty" yaml:"auth_token_env,omitempty" koanf:"auth_token_env"`
 }
 
 // V1TelemetryConfig holds telemetry/observability settings.
@@ -7671,6 +7695,13 @@ var versionedSettingKeys = map[string]versionedSettingKey{
 	"image_tag":                {path: []string{"image_tag"}},
 	"cli.autohelp":             {path: []string{"cli", "autohelp"}, isBool: true},
 	"cli.mode":                 {path: []string{"cli", "mode"}},
+	"cli.update.source":        {path: []string{"cli", "update", "source"}},
+	"cli.update.channel":       {path: []string{"cli", "update", "channel"}},
+	"cli.update.pin":           {path: []string{"cli", "update", "pin"}},
+	"cli.update.auto_check":    {path: []string{"cli", "update", "auto_check"}, isBool: true},
+	"cli.update.auto_apply":    {path: []string{"cli", "update", "auto_apply"}, isBool: true},
+	"cli.update.github_repo":   {path: []string{"cli", "update", "github_repo"}},
+	"cli.update.hub":           {path: []string{"cli", "update", "hub"}},
 	"hub.enabled":              {path: []string{"hub", "enabled"}, isBool: true},
 	"hub.linked":               {path: []string{"hub", "linked"}, isBool: true},
 	"hub.endpoint":             {path: []string{"hub", "endpoint"}},
@@ -8092,6 +8123,64 @@ func updateVersionedSettingStruct(lock *SettingsLock, dir string, key string, va
 			vs.CLI = &V1CLIConfig{}
 		}
 		vs.CLI.Mode = value
+	case "cli.update.source":
+		if vs.CLI == nil {
+			vs.CLI = &V1CLIConfig{}
+		}
+		if vs.CLI.Update == nil {
+			vs.CLI.Update = &V1CLIUpdateConfig{}
+		}
+		vs.CLI.Update.Source = value
+	case "cli.update.channel":
+		if vs.CLI == nil {
+			vs.CLI = &V1CLIConfig{}
+		}
+		if vs.CLI.Update == nil {
+			vs.CLI.Update = &V1CLIUpdateConfig{}
+		}
+		vs.CLI.Update.Channel = value
+	case "cli.update.pin":
+		if vs.CLI == nil {
+			vs.CLI = &V1CLIConfig{}
+		}
+		if vs.CLI.Update == nil {
+			vs.CLI.Update = &V1CLIUpdateConfig{}
+		}
+		vs.CLI.Update.Pin = value
+	case "cli.update.auto_check":
+		if vs.CLI == nil {
+			vs.CLI = &V1CLIConfig{}
+		}
+		if vs.CLI.Update == nil {
+			vs.CLI.Update = &V1CLIUpdateConfig{}
+		}
+		b := value == "true"
+		vs.CLI.Update.AutoCheck = &b
+	case "cli.update.auto_apply":
+		if vs.CLI == nil {
+			vs.CLI = &V1CLIConfig{}
+		}
+		if vs.CLI.Update == nil {
+			vs.CLI.Update = &V1CLIUpdateConfig{}
+		}
+		b := value == "true"
+		vs.CLI.Update.AutoApply = &b
+	case "cli.update.github_repo":
+		if vs.CLI == nil {
+			vs.CLI = &V1CLIConfig{}
+		}
+		if vs.CLI.Update == nil {
+			vs.CLI.Update = &V1CLIUpdateConfig{}
+		}
+		vs.CLI.Update.GitHubRepo = value
+	case "cli.update.hub":
+		if vs.CLI == nil {
+			vs.CLI = &V1CLIConfig{}
+		}
+		if vs.CLI.Update == nil {
+			vs.CLI.Update = &V1CLIUpdateConfig{}
+		}
+		vs.CLI.Update.Hub = value
 	case "use_host_credentials":
 		use := value == "true"
 		vs.UseHostCredentials = &use
@@ -8229,6 +8318,47 @@ func GetVersionedSettingValue(vs *VersionedSettings, key string) (string, error)
 	case "cli.mode":
 		if vs.CLI != nil {
 			return vs.CLI.Mode, nil
+		}
+		return "", nil
+	case "cli.update.source":
+		if vs.CLI != nil && vs.CLI.Update != nil {
+			return vs.CLI.Update.Source, nil
+		}
+		return "", nil
+	case "cli.update.channel":
+		if vs.CLI != nil && vs.CLI.Update != nil {
+			return vs.CLI.Update.Channel, nil
+		}
+		return "", nil
+	case "cli.update.pin":
+		if vs.CLI != nil && vs.CLI.Update != nil {
+			return vs.CLI.Update.Pin, nil
+		}
+		return "", nil
+	case "cli.update.auto_check":
+		if vs.CLI != nil && vs.CLI.Update != nil && vs.CLI.Update.AutoCheck != nil {
+			if *vs.CLI.Update.AutoCheck {
+				return "true", nil
+			}
+			return "false", nil
+		}
+		return "", nil
+	case "cli.update.auto_apply":
+		if vs.CLI != nil && vs.CLI.Update != nil && vs.CLI.Update.AutoApply != nil {
+			if *vs.CLI.Update.AutoApply {
+				return "true", nil
+			}
+			return "false", nil
+		}
+		return "", nil
+	case "cli.update.github_repo":
+		if vs.CLI != nil && vs.CLI.Update != nil {
+			return vs.CLI.Update.GitHubRepo, nil
+		}
+		return "", nil
+	case "cli.update.hub":
+		if vs.CLI != nil && vs.CLI.Update != nil {
+			return vs.CLI.Update.Hub, nil
 		}
 		return "", nil
 	case "hub.transport.mode":

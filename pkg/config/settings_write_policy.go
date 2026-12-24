@@ -74,6 +74,10 @@ func projectWriteAllowed(key string) bool {
 	if projectkeys.IsProjectIDConfigKey(key) || projectkeys.IsHubProjectIDConfigKey(key) {
 		return true
 	}
+	lower := strings.ToLower(key)
+	if lower == "cli.update" || strings.HasPrefix(lower, "cli.update.") {
+		return false
+	}
 	root := rootOfKey(key)
 	if sk, ok := versionedSettingKeys[key]; ok && len(sk.path) > 0 {
 		root = sk.path[0]
@@ -145,6 +149,24 @@ func ValidateSettingValue(key, value string) error {
 		default:
 			return fmt.Errorf("cli.mode %q: must be human or agent", value)
 		}
+	case "cli.update.source":
+		switch value {
+		case "github", "hub", "custom_url":
+			return nil
+		default:
+			return fmt.Errorf("cli.update.source %q: must be github, hub, or custom_url", value)
+		}
+	case "cli.update.channel":
+		switch value {
+		case "stable", "preview", "nightly":
+			return nil
+		default:
+			return fmt.Errorf("cli.update.channel %q: must be stable, preview, or nightly", value)
+		}
+	case "cli.update.github_repo":
+		return ValidateCLIUpdateGitHubRepo(value)
+	case "cli.update.pin":
+		return ValidateCLIUpdatePin(value)
 	}
 	return nil
 }
