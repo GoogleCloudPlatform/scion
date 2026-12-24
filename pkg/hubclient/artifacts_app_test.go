@@ -234,3 +234,31 @@ func TestArtifactService_AppHandlers(t *testing.T) {
 	assert.Equal(t, "/api/v1/artifacts/art-1/app/handlers/toggle", gotPath)
 	assert.True(t, del.Deleted)
 }
+
+func TestArtifactService_TestAppHandler(t *testing.T) {
+	var gotMethod, gotPath, gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"requestId":"req-1","artifactId":"art-1","seq":1,"action":"toggle","argvDigest":"abc123","state":"completed","result":{"ok":true},"durationMs":42}`)
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.URL)
+	require.NoError(t, err)
+
+	resp, err := c.Artifacts().TestAppHandler(context.Background(), "art-1", &TestAppHandlerRequest{
+		Action: "toggle",
+		Input:  json.RawMessage(`{"id":1}`),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, http.MethodPost, gotMethod)
+	assert.Equal(t, "/api/v1/artifacts/art-1/app/handlers/test", gotPath)
+	assert.JSONEq(t, `{"action":"toggle","input":{"id":1}}`, gotBody)
+	assert.Equal(t, "completed", resp.State)
+	assert.JSONEq(t, `{"ok":true}`, string(resp.Result))
+	assert.Equal(t, int64(42), resp.DurationMS)
+}

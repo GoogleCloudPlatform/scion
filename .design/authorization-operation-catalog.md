@@ -157,7 +157,7 @@
 - [artifact.app.invoke](#artifactappinvoke) — Admit a viewer-private typed interactive app action request against the current ready app publication (ptone/scion#12159); 404 while hub.artifacts_apps is off; requires local human with artifact.app.invoke, valid signed binding, viewer-to-owner message permission, message policy pass, and running owning agent (503 agent_temporarily_unavailable without wake)
 - [artifact.app.read](#artifactappread) — Read or long-poll a viewer's own private app requests, or allow the owning agent to fetch an active delivered request without viewer ID (ptone/scion#12159); 404 while hub.artifacts_apps is off or request belongs to another principal
 - [artifact.app.respond](#artifactapprespond) — Submit a typed schema-validated result or bounded cannot_answer error for an active delivered interactive app request (ptone/scion#12159); 404 while hub.artifacts_apps is off; owning agent in original project with artifact.app.respond only
-- [artifact.app.handlers](#artifactapphandlers) — Register, list (argvDigest only, never raw argv), or clear owner-private deterministic exec action handlers for an interactive artifact app (ptone/scion#12474); 404 while hub.artifacts_apps is off; owning agent in original project with artifact.app.publish and artifact.app.respond only
+- [artifact.app.handlers](#artifactapphandlers) — Register, list (argvDigest only, never raw argv), clear, or self-test owner-private deterministic exec action handlers for an interactive artifact app (ptone/scion#12474, ptone/scion#12748); 404 while hub.artifacts_apps is off; owning agent in original project with artifact.app.publish and artifact.app.respond only
 - [artifact.app.state.read](#artifactappstateread) — Read the current shared Hub-managed state snapshot for an opted-in interactive artifact app (ptone/scion#12473); 404 while hub.artifacts_apps is off; owning agent in original project with artifact.app.respond only (403 to humans, UATs, brokers, delegates, and sibling agents; 409 for viewer-scoped or non-stateful apps)
 - [artifact.app.state.write](#artifactappstatewrite) — Write the shared Hub-managed schema-validated state snapshot for an opted-in interactive artifact app (ptone/scion#12473); 404 while hub.artifacts_apps is off; owning agent in original project with artifact.app.respond only (403 to humans, UATs, brokers, delegates, and sibling agents; 409 for viewer-scoped or non-stateful apps)
 - [artifact.htmldiscussion.read](#artifacthtmldiscussionread) — Read HTML artifact interactive discussion threads, thread details, and comments by ID (ptone/scion#11659); 404 while hub.artifacts_html_reviews is off, non-project scoped, or caller cannot read
@@ -6734,7 +6734,7 @@
 
 **Domain:** artifact
 
-**Description:** Register, list (argvDigest only, never raw argv), or clear owner-private deterministic exec action handlers for an interactive artifact app (ptone/scion#12474); 404 while hub.artifacts_apps is off; owning agent in original project with artifact.app.publish and artifact.app.respond only
+**Description:** Register, list (argvDigest only, never raw argv), clear, or self-test owner-private deterministic exec action handlers for an interactive artifact app (ptone/scion#12474, ptone/scion#12748); 404 while hub.artifacts_apps is off; owning agent in original project with artifact.app.publish and artifact.app.respond only
 
 ### Entry Points
 
@@ -6743,6 +6743,7 @@
 | http_route | PUT | `/api/v1/artifacts/{id}/app/handlers` |
 | http_route | GET | `/api/v1/artifacts/{id}/app/handlers` |
 | http_route | DELETE | `/api/v1/artifacts/{id}/app/handlers/{action}` |
+| http_route | POST | `/api/v1/artifacts/{id}/app/handlers/test` |
 
 **Principals:** `agent`
 

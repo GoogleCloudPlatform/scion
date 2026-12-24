@@ -130,6 +130,26 @@ type DeleteAppHandlerResponse struct {
 	Action  string `json:"action"`
 }
 
+// TestAppHandlerRequest is the JSON body of POST /api/v1/artifacts/{id}/app/handlers/test.
+type TestAppHandlerRequest struct {
+	Action string          `json:"action"`
+	Input  json.RawMessage `json:"input,omitempty"`
+}
+
+// TestAppHandlerResponse mirrors POST /api/v1/artifacts/{id}/app/handlers/test.
+type TestAppHandlerResponse struct {
+	RequestID  string          `json:"requestId"`
+	ArtifactID string          `json:"artifactId"`
+	Seq        int             `json:"seq"`
+	Action     string          `json:"action"`
+	ArgvDigest string          `json:"argvDigest"`
+	State      string          `json:"state"`
+	Result     json.RawMessage `json:"result,omitempty"`
+	Error      string          `json:"error,omitempty"`
+	Detail     string          `json:"detail,omitempty"`
+	DurationMS int64           `json:"durationMs"`
+}
+
 // SetAppHandler implements ArtifactService: registers or updates a
 // deterministic exec handler via PUT /api/v1/artifacts/{id}/app/handlers.
 func (s *artifactService) SetAppHandler(ctx context.Context, id string, req *SetAppHandlerRequest) (*ArtifactAppHandler, error) {
@@ -161,6 +181,18 @@ func (s *artifactService) DeleteAppHandler(ctx context.Context, id, action strin
 		return nil, err
 	}
 	return apiclient.DecodeRequired[DeleteAppHandlerResponse](resp)
+}
+
+// TestAppHandler implements ArtifactService: runs a registered deterministic
+// exec handler through the real dispatch path via
+// POST /api/v1/artifacts/{id}/app/handlers/test.
+func (s *artifactService) TestAppHandler(ctx context.Context, id string, req *TestAppHandlerRequest) (*TestAppHandlerResponse, error) {
+	p := artifactPath(id) + "/app/handlers/test"
+	resp, err := s.longTransport().PostNoRetry(ctx, p, req, nil)
+	if err != nil {
+		return nil, err
+	}
+	return apiclient.DecodeRequired[TestAppHandlerResponse](resp)
 }
 
 // GetAppState implements ArtifactService: reads the current shared app state

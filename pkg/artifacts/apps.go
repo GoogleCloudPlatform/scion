@@ -368,6 +368,16 @@ func (s *Service) handleApp(w http.ResponseWriter, r *http.Request, id string, t
 			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead, http.MethodPut)
 		}
 
+	case len(tail) == 2 && tail[0] == "handlers" && tail[1] == "test":
+		switch r.Method {
+		case http.MethodPost:
+			s.handleAppTestHandler(w, r, id, kind, ref, homeScope)
+		case http.MethodDelete:
+			s.handleAppDeleteHandler(w, r, id, tail[1], kind, ref, homeScope)
+		default:
+			writeMethodNotAllowed(w, http.MethodDelete, http.MethodPost)
+		}
+
 	case len(tail) == 2 && tail[0] == "handlers":
 		if r.Method != http.MethodDelete {
 			writeMethodNotAllowed(w, http.MethodDelete)
@@ -1444,6 +1454,13 @@ func (s *Service) handleAppRespondRequest(w http.ResponseWriter, r *http.Request
 		}
 		canonicalResult, _, err = ValidateAppPayloadMap(resultMap, action.Output)
 		if err != nil {
+			if IsAppSelfTestViewer(existing.ViewerID) {
+				code := "invalid_output"
+				if errors.Is(err, ErrAppPayloadTooLarge) {
+					code = "payload_too_large"
+				}
+				s.recordAppSelfTestError(reqID, code, err.Error())
+			}
 			if errors.Is(err, ErrAppPayloadTooLarge) {
 				writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "response result exceeds size limit")
 				return
@@ -1453,11 +1470,21 @@ func (s *Service) handleAppRespondRequest(w http.ResponseWriter, r *http.Request
 		}
 		if hasState {
 			if contract.State == nil {
+				if IsAppSelfTestViewer(existing.ViewerID) {
+					s.recordAppSelfTestError(reqID, "state_not_configured", "app does not declare a state schema")
+				}
 				writeError(w, http.StatusConflict, "state_not_configured", "app does not declare a state schema")
 				return
 			}
 			canonicalState, _, err = ValidateAppStatePayloadMap(stateMap, contract.State.Fields)
 			if err != nil {
+				if IsAppSelfTestViewer(existing.ViewerID) {
+					code := "invalid_state"
+					if errors.Is(err, ErrAppPayloadTooLarge) {
+						code = "payload_too_large"
+					}
+					s.recordAppSelfTestError(reqID, code, err.Error())
+				}
 				if errors.Is(err, ErrAppPayloadTooLarge) {
 					writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "response state exceeds size limit")
 					return
@@ -1465,10 +1492,12 @@ func (s *Service) handleAppRespondRequest(w http.ResponseWriter, r *http.Request
 				writeError(w, http.StatusBadRequest, "invalid_state", "response state failed state schema validation")
 				return
 			}
-			stateWrite = &AppStateWrite{
-				Scope:              contract.State.Scope,
-				CanonicalStateJSON: canonicalState,
-				ExpectedVersionID:  existing.VersionID,
+			if !IsAppSelfTestViewer(existing.ViewerID) {
+				stateWrite = &AppStateWrite{
+					Scope:              contract.State.Scope,
+					CanonicalStateJSON: canonicalState,
+					ExpectedVersionID:  existing.VersionID,
+				}
 			}
 		}
 	}

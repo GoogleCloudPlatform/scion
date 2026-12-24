@@ -54,6 +54,8 @@ type stubAppArtifactService struct {
 	listHandlersErr   error
 	deleteHandlerResp *hubclient.DeleteAppHandlerResponse
 	deleteHandlerErr  error
+	testHandlerResp   *hubclient.TestAppHandlerResponse
+	testHandlerErr    error
 	stateResp         *hubclient.ArtifactAppState
 	stateErr          error
 	gotArtifactID     string
@@ -61,6 +63,7 @@ type stubAppArtifactService struct {
 	gotRespondReq     *hubclient.ArtifactAppRespondRequest
 	gotSetHandlerReq  *hubclient.SetAppHandlerRequest
 	gotDeleteAction   string
+	gotTestHandlerReq *hubclient.TestAppHandlerRequest
 	gotPutState       json.RawMessage
 }
 
@@ -92,6 +95,12 @@ func (s *stubAppArtifactService) DeleteAppHandler(_ context.Context, id, action 
 	s.gotArtifactID = id
 	s.gotDeleteAction = action
 	return s.deleteHandlerResp, s.deleteHandlerErr
+}
+
+func (s *stubAppArtifactService) TestAppHandler(_ context.Context, id string, req *hubclient.TestAppHandlerRequest) (*hubclient.TestAppHandlerResponse, error) {
+	s.gotArtifactID = id
+	s.gotTestHandlerReq = req
+	return s.testHandlerResp, s.testHandlerErr
 }
 
 func (s *stubAppArtifactService) GetAppState(_ context.Context, id string) (*hubclient.ArtifactAppState, error) {
@@ -759,6 +768,68 @@ func TestArtifactAppHandlerCLI(t *testing.T) {
 	assert.Contains(t, out.String(), `Cleared handler for action "toggle"`)
 }
 
+func TestArtifactAppHandlerTestCLI(t *testing.T) {
+	svc := &stubAppArtifactService{
+		testHandlerResp: &hubclient.TestAppHandlerResponse{
+			RequestID:  testAppRequestID,
+			ArtifactID: testAppArtifactID,
+			Seq:        2,
+			Action:     "toggle",
+			ArgvDigest: "deadbeef",
+			State:      artifacts.AppRequestStateCompleted,
+			Result:     json.RawMessage(`{"ok":true}`),
+			DurationMS: 55,
+		},
+	}
+
+	// Happy path (human output).
+	var out bytes.Buffer
+	require.NoError(t, testArtifactAppHandler(context.Background(), svc, nil, &out, testAppArtifactID, "toggle", `{"id":1}`, false))
+	assert.Equal(t, testAppArtifactID, svc.gotArtifactID)
+	require.NotNil(t, svc.gotTestHandlerReq)
+	assert.Equal(t, "toggle", svc.gotTestHandlerReq.Action)
+	assert.JSONEq(t, `{"id":1}`, string(svc.gotTestHandlerReq.Input))
+	assert.Contains(t, out.String(), "State:      completed")
+	assert.Contains(t, out.String(), `Result:     {"ok":true}`)
+
+	// Happy path (--format json + stdin input via "-").
+	out.Reset()
+	require.NoError(t, testArtifactAppHandler(context.Background(), svc, strings.NewReader(`{"id":2}`), &out, testAppArtifactID, "toggle", "-", true))
+	assert.JSONEq(t, `{"id":2}`, string(svc.gotTestHandlerReq.Input))
+	var decoded hubclient.TestAppHandlerResponse
+	require.NoError(t, json.Unmarshal(out.Bytes(), &decoded))
+	assert.Equal(t, artifacts.AppRequestStateCompleted, decoded.State)
+
+	// Failed handler returns non-nil error (non-zero exit) while still reporting error & detail.
+	svc.testHandlerResp = &hubclient.TestAppHandlerResponse{
+		RequestID:  testAppRequestID,
+		ArtifactID: testAppArtifactID,
+		Seq:        2,
+		Action:     "toggle",
+		ArgvDigest: "deadbeef",
+		State:      artifacts.AppRequestStateFailed,
+		Error:      "invalid_output",
+		Detail:     `invalid app payload: unknown field "wrong"`,
+		DurationMS: 33,
+	}
+	out.Reset()
+	err := testArtifactAppHandler(context.Background(), svc, nil, &out, testAppArtifactID, "toggle", `{"id":1}`, false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid_output")
+	assert.Contains(t, out.String(), "State:      failed")
+	assert.Contains(t, out.String(), "Error:      invalid_output")
+	assert.Contains(t, out.String(), `unknown field "wrong"`)
+
+	// Client-side validation rejects non-object --input and missing --action.
+	err = testArtifactAppHandler(context.Background(), svc, nil, &out, testAppArtifactID, "toggle", `[1,2]`, false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--input must be a valid JSON object")
+
+	err = testArtifactAppHandler(context.Background(), svc, nil, &out, testAppArtifactID, "", `{}`, false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--action is required")
+}
+
 func TestArtifactAppModesAndWindowsGate(t *testing.T) {
 	// Approved agentAllowed entries.
 	assert.True(t, agentAllowed["artifact.app"])
@@ -768,6 +839,7 @@ func TestArtifactAppModesAndWindowsGate(t *testing.T) {
 	assert.True(t, agentAllowed["artifact.app.handler.set"])
 	assert.True(t, agentAllowed["artifact.app.handler.list"])
 	assert.True(t, agentAllowed["artifact.app.handler.clear"])
+	assert.True(t, agentAllowed["artifact.app.handler.test"])
 	assert.True(t, agentAllowed["artifact.app.state"])
 	assert.True(t, agentAllowed["artifact.app.state.get"])
 	assert.True(t, agentAllowed["artifact.app.state.set"])
@@ -780,6 +852,7 @@ func TestArtifactAppModesAndWindowsGate(t *testing.T) {
 	assert.False(t, windowsAllowed["artifact.app.handler.set"])
 	assert.False(t, windowsAllowed["artifact.app.handler.list"])
 	assert.False(t, windowsAllowed["artifact.app.handler.clear"])
+	assert.False(t, windowsAllowed["artifact.app.handler.test"])
 	assert.False(t, windowsAllowed["artifact.app.state"])
 	assert.False(t, windowsAllowed["artifact.app.state.get"])
 	assert.False(t, windowsAllowed["artifact.app.state.set"])
@@ -793,6 +866,7 @@ func TestArtifactAppModesAndWindowsGate(t *testing.T) {
 		{"artifact", "app", "handler", "set"},
 		{"artifact", "app", "handler", "list"},
 		{"artifact", "app", "handler", "clear"},
+		{"artifact", "app", "handler", "test"},
 		{"artifact", "app", "state"},
 		{"artifact", "app", "state", "get"},
 		{"artifact", "app", "state", "set"},

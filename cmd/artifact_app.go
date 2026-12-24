@@ -36,10 +36,12 @@ const (
 )
 
 var (
-	artifactAppRespondError   string
-	artifactAppHandlerAction  string
-	artifactAppHandlerWorkdir string
-	artifactAppHandlerTimeout int
+	artifactAppRespondError     string
+	artifactAppHandlerAction    string
+	artifactAppHandlerWorkdir   string
+	artifactAppHandlerTimeout   int
+	artifactAppHandlerTestAct   string
+	artifactAppHandlerTestInput string
 )
 
 // artifactAppCmd is the parent command for interactive artifact app requests.
@@ -54,6 +56,7 @@ Commands:
   scion artifact app handler set <artifact-id> [--action <name>|*] [--timeout 30] [--workdir ~] -- <cmd> [args...]
   scion artifact app handler list <artifact-id>
   scion artifact app handler clear <artifact-id> [--action <name>|*]
+  scion artifact app handler test <artifact-id> --action <name> [--input '<json>']
   scion artifact app state get <artifact-id>
   scion artifact app state set <artifact-id>`,
 	Args: func(cmd *cobra.Command, args []string) error {
@@ -136,7 +139,8 @@ directories in multi-agent projects.
 Commands:
   scion artifact app handler set <artifact-id> [--action <name>|*] [--timeout 30] [--workdir ~] -- <cmd> [args...]
   scion artifact app handler list <artifact-id>
-  scion artifact app handler clear <artifact-id> [--action <name>|*]`,
+  scion artifact app handler clear <artifact-id> [--action <name>|*]
+  scion artifact app handler test <artifact-id> --action <name> [--input '<json>']`,
 	Args: func(cmd *cobra.Command, args []string) error {
 		if len(args) == 0 || args[0] == "help" {
 			return pflag.ErrHelp
@@ -220,6 +224,35 @@ Removing a handler returns routing for that action to normal LLM delivery.`,
 	},
 }
 
+var artifactAppHandlerTestCmd = &cobra.Command{
+	Use:   "test <artifact-id> --action <name> [--input '<json>']",
+	Short: "Self-test a registered deterministic exec handler end to end",
+	Long: `Run a registered deterministic exec handler through the real Hub dispatch path with schema validation.
+
+Calls POST /api/v1/artifacts/<artifact-id>/app/handlers/test.
+Validates the action and input against the published manifest schema, dispatches
+the registered handler via Conduit exec, waits for the handler to fetch and
+respond, and reports the typed result or validation error. Exits non-zero on
+any validation or handler failure.
+
+Pass --input '-' to read the input JSON object from stdin. Omit --input (or pass
+'{}') for zero-input actions.
+
+Examples:
+  scion artifact app handler test 5f1c2d3e-... --action toggle --input '{"id":1}'
+  scion artifact app handler test 5f1c2d3e-... --action refresh --format json`,
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		_, client, _, err := requireArtifactHubClient()
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(cmd.Context(), 90*time.Second)
+		defer cancel()
+		return testArtifactAppHandler(ctx, client.Artifacts(), cmd.InOrStdin(), cmd.OutOrStdout(), args[0], artifactAppHandlerTestAct, artifactAppHandlerTestInput, isJSONOutput())
+	},
+}
+
 var artifactAppStateCmd = &cobra.Command{
 	Use:   "state",
 	Short: "Read or update shared interactive artifact app state",
@@ -289,7 +322,10 @@ func init() {
 	artifactAppHandlerSetCmd.Flags().StringVar(&artifactAppHandlerWorkdir, "workdir", artifacts.DefaultAppHandlerWorkdir, `Working directory inside the container ("~" for agent-private $HOME, or an absolute path)`)
 	artifactAppHandlerSetCmd.Flags().IntVar(&artifactAppHandlerTimeout, "timeout", artifacts.DefaultAppHandlerTimeoutS, `Handler execution timeout in seconds (1-60)`)
 	artifactAppHandlerClearCmd.Flags().StringVar(&artifactAppHandlerAction, "action", artifacts.AppHandlerWildcardAction, `Action handler to clear, or "*"`)
-	artifactAppHandlerCmd.AddCommand(artifactAppHandlerSetCmd, artifactAppHandlerListCmd, artifactAppHandlerClearCmd)
+	artifactAppHandlerTestCmd.Flags().StringVar(&artifactAppHandlerTestAct, "action", "", `Declared action name to test (required)`)
+	artifactAppHandlerTestCmd.Flags().StringVar(&artifactAppHandlerTestInput, "input", "{}", `JSON object input matching the action schema, or "-" to read from stdin`)
+	_ = artifactAppHandlerTestCmd.MarkFlagRequired("action")
+	artifactAppHandlerCmd.AddCommand(artifactAppHandlerSetCmd, artifactAppHandlerListCmd, artifactAppHandlerClearCmd, artifactAppHandlerTestCmd)
 	artifactAppStateCmd.AddCommand(artifactAppStateGetCmd, artifactAppStateSetCmd)
 	artifactAppCmd.AddCommand(artifactAppGetCmd, artifactAppRespondCmd, artifactAppHandlerCmd, artifactAppStateCmd)
 	artifactCmd.AddCommand(artifactAppCmd)
@@ -397,6 +433,96 @@ func clearArtifactAppHandler(ctx context.Context, svc hubclient.ArtifactService,
 	}
 	_, _ = fmt.Fprintf(out, "Cleared handler for action %q.\n", resp.Action)
 	return nil
+}
+
+func testArtifactAppHandler(ctx context.Context, svc hubclient.ArtifactService, in io.Reader, out io.Writer, artifactArg, action, inputArg string, asJSON bool) error {
+	artifactID, err := parseArtifactAppArtifactID(artifactArg)
+	if err != nil {
+		return err
+	}
+	action = strings.TrimSpace(action)
+	if action == "" {
+		return errors.New("--action is required")
+	}
+	inputRaw, err := parseAppHandlerTestInput(in, inputArg)
+	if err != nil {
+		return err
+	}
+
+	resp, err := svc.TestAppHandler(ctx, artifactID, &hubclient.TestAppHandlerRequest{
+		Action: action,
+		Input:  inputRaw,
+	})
+	if err != nil {
+		return fmt.Errorf("test app handler: %w%s", err, artifactErrorHint(err, false))
+	}
+
+	if asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(resp); err != nil {
+			return err
+		}
+	} else {
+		_, _ = fmt.Fprintf(out, "Artifact:   %s\n", artifacts.FormatRef(artifactID, resp.Seq))
+		_, _ = fmt.Fprintf(out, "Action:     %s\n", resp.Action)
+		_, _ = fmt.Fprintf(out, "ArgvDigest: %s\n", resp.ArgvDigest)
+		_, _ = fmt.Fprintf(out, "State:      %s\n", resp.State)
+		_, _ = fmt.Fprintf(out, "Duration:   %dms\n", resp.DurationMS)
+		if len(bytes.TrimSpace(resp.Result)) > 0 {
+			_, _ = fmt.Fprintf(out, "Result:     %s\n", compactAppJSON(resp.Result))
+		}
+		if resp.Error != "" {
+			_, _ = fmt.Fprintf(out, "Error:      %s\n", resp.Error)
+		}
+		if resp.Detail != "" {
+			_, _ = fmt.Fprintf(out, "Detail:     %s\n", resp.Detail)
+		}
+	}
+
+	if resp.State != artifacts.AppRequestStateCompleted {
+		reason := resp.Error
+		if resp.Detail != "" {
+			if reason != "" {
+				reason = reason + ": " + resp.Detail
+			} else {
+				reason = resp.Detail
+			}
+		}
+		if reason == "" {
+			reason = resp.State
+		}
+		return fmt.Errorf("handler test failed (%s): %s", resp.State, reason)
+	}
+	return nil
+}
+
+func parseAppHandlerTestInput(in io.Reader, inputArg string) (json.RawMessage, error) {
+	var raw []byte
+	if inputArg == "-" {
+		if in == nil {
+			return nil, errors.New("input JSON object required on stdin when --input - is used")
+		}
+		var err error
+		raw, err = io.ReadAll(io.LimitReader(in, maxAppStateStdinBytes+1))
+		if err != nil {
+			return nil, fmt.Errorf("read input JSON from stdin: %w", err)
+		}
+		if len(raw) > maxAppStateStdinBytes {
+			return nil, fmt.Errorf("input JSON exceeds maximum size of %d bytes", maxAppStateStdinBytes)
+		}
+	} else {
+		raw = []byte(inputArg)
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return json.RawMessage(`{}`), nil
+	}
+	if trimmed[0] != '{' || !json.Valid(trimmed) {
+		return nil, errors.New("--input must be a valid JSON object")
+	}
+	return json.RawMessage(trimmed), nil
 }
 
 func parseArtifactAppIDs(artifactArg, requestArg string) (string, string, error) {

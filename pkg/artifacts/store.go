@@ -956,6 +956,7 @@ type Store interface {
 	ResolveAppHandler(ctx context.Context, artifactID, action string) (*AppHandler, error)
 	MarkAppRequestExecSent(ctx context.Context, requestID, leaseID, argvDigest string, now time.Time) (bool, error)
 	ListSentExecAppRequests(ctx context.Context, limit int) ([]AppRequest, error)
+	DeleteSelfTestAppRequest(ctx context.Context, artifactID, requestID, viewerID string) error
 }
 
 // FinalizeEffects reports review-request and draft side effects committed
