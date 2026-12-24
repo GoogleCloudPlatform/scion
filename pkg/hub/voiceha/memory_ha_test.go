@@ -247,15 +247,6 @@ func (m *mockGeminiServer) setScript(tag uint32, sc providerTurnScript) {
 	m.scripts[tag] = sc
 }
 
-func (m *mockGeminiServer) lastInstruction() string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if len(m.setupInsts) == 0 {
-		return ""
-	}
-	return m.setupInsts[len(m.setupInsts)-1]
-}
-
 // mockOpenAIServer is an offline loopback OpenAI Realtime WebSocket server used
 // by Hub B in the two-Hub cross-provider memory HA test.
 type mockOpenAIServer struct {
@@ -331,12 +322,13 @@ func startMockOpenAIServer(t *testing.T) *mockOpenAIServer {
 				}
 				buf, _ := json.Marshal(raw)
 				_ = json.Unmarshal(buf, &ci)
-				if ci.Item.Type == "function_call_output" {
+				switch ci.Item.Type {
+				case "function_call_output":
 					m.mu.Lock()
 					answerTag = m.byCallID[ci.Item.CallID]
 					m.mu.Unlock()
 					awaitingAnswer = true
-				} else if ci.Item.Type == "message" {
+				case "message":
 					// Isolated Synthesize() connection: speak the provided text verbatim.
 					answerTag = 0
 					if len(ci.Item.Content) > 0 && ci.Item.Content[0].Text != "" {
