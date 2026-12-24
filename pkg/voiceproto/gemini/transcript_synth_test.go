@@ -24,10 +24,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
 var _ voiceproto.TranscriptSynthesizer = (*Adapter)(nil)
@@ -518,5 +520,137 @@ func TestSession_GeminiOfferVerification_CatchupAndRemainder(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// scriptedSynth serves one synthesis turn whose messages are scripted by the
+// test, so transcript fragmentation and timing can be exercised offline.
+func scriptedSynth(t *testing.T, script func(conn *websocket.Conn, audio map[string]any)) *synthServer {
+	t.Helper()
+	ss := &synthServer{}
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	ss.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		var setup map[string]any
+		if conn.ReadJSON(&setup) != nil {
+			return
+		}
+		_ = conn.WriteJSON(map[string]any{"setupComplete": map[string]any{}})
+		var turn clientContentEnvelope
+		if conn.ReadJSON(&turn) != nil {
+			return
+		}
+		ss.mu.Lock()
+		ss.turns = append(ss.turns, "x")
+		ss.mu.Unlock()
+		pcm := make([]byte, voiceproto.DefaultAudioFormat().BytesPerFrame()*3)
+		for i := range pcm {
+			pcm[i] = byte(i%250 + 1)
+		}
+		audio := map[string]any{"modelTurn": map[string]any{"parts": []map[string]any{
+			{"inlineData": map[string]any{"mimeType": "audio/pcm;rate=24000", "data": base64.StdEncoding.EncodeToString(pcm)}},
+		}}}
+		script(conn, audio)
+		_, _, _ = conn.ReadMessage()
+	}))
+	t.Cleanup(ss.srv.Close)
+	return ss
+}
+
+func sendTr(conn *websocket.Conn, s string) {
+	_ = conn.WriteJSON(map[string]any{"serverContent": map[string]any{"outputTranscription": map[string]any{"text": s}}})
+}
+
+func TestAdapter_SynthesisTranscriptDeltasAndLateArrival(t *testing.T) {
+	done := map[string]any{"serverContent": map[string]any{"turnComplete": true}}
+	tests := []struct {
+		name     string
+		approved string
+		script   func(conn *websocket.Conn, audio map[string]any)
+		wantOK   bool
+	}{
+		{"fragmented one word", "**Done.**", func(c *websocket.Conn, a map[string]any) {
+			_ = c.WriteJSON(map[string]any{"serverContent": a})
+			sendTr(c, "Do")
+			sendTr(c, "ne.")
+			_ = c.WriteJSON(done)
+		}, true},
+		{"late after turnComplete", "*Yes*", func(c *websocket.Conn, a map[string]any) {
+			_ = c.WriteJSON(map[string]any{"serverContent": a})
+			_ = c.WriteJSON(done)
+			sendTr(c, "Yes")
+		}, true},
+		{"late tail fragment", "The build is done and the tests all passed today.", func(c *websocket.Conn, a map[string]any) {
+			_ = c.WriteJSON(map[string]any{"serverContent": a})
+			sendTr(c, "The build is done and the tests")
+			_ = c.WriteJSON(done)
+			sendTr(c, " all passed today.")
+		}, true},
+		{"whole sentence chunks", "It works. Ship it.", func(c *websocket.Conn, a map[string]any) {
+			_ = c.WriteJSON(map[string]any{"serverContent": a})
+			sendTr(c, "It works.")
+			sendTr(c, "Ship it.")
+			_ = c.WriteJSON(done)
+		}, true},
+		{"divergent still rejected", "`OK`", func(c *websocket.Conn, a map[string]any) {
+			_ = c.WriteJSON(map[string]any{"serverContent": a})
+			sendTr(c, "Never")
+			_ = c.WriteJSON(done)
+		}, false},
+		{"missing", "`OK`", func(c *websocket.Conn, a map[string]any) {
+			_ = c.WriteJSON(map[string]any{"serverContent": a})
+			_ = c.WriteJSON(done)
+		}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ss := scriptedSynth(t, tc.script)
+			adapter := newSynthAdapter(t, ss)
+			_, transcript, err := adapter.SynthesizeSpeechWithTranscript(context.Background(), "ref_1", tc.approved, voiceproto.DefaultAudioFormat(), 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := speech.VerifyTranscript(tc.approved, transcript)
+			if (got == speech.VerifyOK) != tc.wantOK {
+				t.Fatalf("verify=%q transcript=%q wantOK=%v", got, transcript, tc.wantOK)
+			}
+			if _, turns := ss.counts(); turns != 1 {
+				t.Fatalf("turns=%d, want exactly one paid synthesis", turns)
+			}
+		})
+	}
+}
+
+func TestAdapter_DrainTrailingTranscriptStopsOnCancel(t *testing.T) {
+	// The server sends nothing after setup, so the drain blocks on read until
+	// cancelled; the outcome does not depend on frame delivery timing.
+	ss := scriptedSynth(t, func(c *websocket.Conn, a map[string]any) {
+		_, _, _ = c.ReadMessage()
+	})
+	adapter := newSynthAdapter(t, ss)
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ss.srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.WriteJSON(map[string]any{})
+	var env serverEnvelope
+	if err := conn.ReadJSON(&env); err != nil { // setupComplete
+		t.Fatal(err)
+	}
+	_ = conn.WriteJSON(clientContentEnvelope{})
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(20*time.Millisecond, cancel)
+	start := time.Now()
+	parts := adapter.drainTrailingTranscript(ctx, conn, []string{"Done."})
+	if d := time.Since(start); d > 200*time.Millisecond {
+		t.Fatalf("drain took %v after cancel", d)
+	}
+	if len(parts) != 1 || parts[0] != "Done." {
+		t.Fatalf("parts = %q, want already-collected delta preserved", parts)
 	}
 }
