@@ -38,12 +38,19 @@ const (
 	requestTimeout = 10 * time.Second
 	// capabilitiesTTL is how long a capabilities response is reused.
 	capabilitiesTTL = 5 * time.Minute
+	// capabilitiesRetry is how long a capabilities response is reused for a
+	// request it does not cover. It is short, so an upgraded adapter is seen
+	// soon, but such requests do not each read the capabilities again.
+	capabilitiesRetry = 10 * time.Second
 	// maxResponseBytes bounds a query or capabilities response body.
 	maxResponseBytes = 32 << 20
 	// maxTailLineBytes bounds one line of a tail response.
 	maxTailLineBytes = 4 << 20
 	// maxErrorBytes bounds the part of an error response that is read.
 	maxErrorBytes = 4 << 10
+	// maxErrorSnippet bounds the part of a response without a contract error
+	// that is quoted in the returned error.
+	maxErrorSnippet = 200
 	// tailBuffer is the size of the channel Tail returns.
 	tailBuffer = 64
 )
@@ -86,7 +93,10 @@ func New(cfg Config) (*Client, error) {
 	if token == "" {
 		return nil, errors.New("logqueryhttp: a token is required")
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport := &http.Transport{Proxy: http.ProxyFromEnvironment}
+	if t, ok := http.DefaultTransport.(*http.Transport); ok {
+		transport = t.Clone()
+	}
 	transport.ResponseHeaderTimeout = requestTimeout
 	return &Client{
 		base:  u,
@@ -224,18 +234,20 @@ func readTail(ctx context.Context, body io.Reader, f Filter, ch chan<- Entry) er
 	return lines.Err()
 }
 
-// capabilities returns the adapter's capabilities, read at most once per
-// capabilitiesTTL, after checking that they cover the filters in names.
+// capabilities returns the adapter's capabilities after checking that they
+// cover the filters in names. They are read again after capabilitiesTTL, or
+// after capabilitiesRetry when they do not cover names.
 func (c *Client) capabilities(ctx context.Context, names []string) (Capabilities, error) {
 	c.mu.Lock()
 	caps, at := c.caps, c.capsAt
 	c.mu.Unlock()
-	if !at.IsZero() && c.now().Sub(at) < capabilitiesTTL && caps.check(names) == nil {
-		return caps, nil
+	if !at.IsZero() {
+		age, err := c.now().Sub(at), caps.check(names)
+		if age < capabilitiesRetry || (err == nil && age < capabilitiesTTL) {
+			return caps, err
+		}
 	}
 
-	// Not read yet, expired, or not enough: an adapter that was upgraded
-	// since is seen at once.
 	resp, err := c.do(ctx, http.MethodGet, PathCapabilities, nil)
 	if err != nil {
 		return Capabilities{}, err
@@ -281,7 +293,11 @@ func (c *Client) do(ctx context.Context, method, path string, body any) (*http.R
 	var e ErrorResponse
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes))
 	if json.Unmarshal(data, &e) != nil || e.Error.Code == "" {
-		return nil, fmt.Errorf("logqueryhttp: %s: HTTP %d", path, resp.StatusCode)
+		// Not from the adapter itself, for example a reverse proxy's page.
+		if len(data) > maxErrorSnippet {
+			data = data[:maxErrorSnippet]
+		}
+		return nil, fmt.Errorf("logqueryhttp: %s: HTTP %d: %q", path, resp.StatusCode, bytes.TrimSpace(data))
 	}
 	return nil, fmt.Errorf("logqueryhttp: %s: HTTP %d: %w", path, resp.StatusCode, adapterError(e.Error))
 }

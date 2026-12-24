@@ -175,12 +175,15 @@ func TestCapabilities(t *testing.T) {
 	a := &adapter{handle: func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"entries":[]}`)) }}
 	c := a.start(t)
 	ctx := context.Background()
+	now := time.Now()
+	c.now = func() time.Time { return now }
 
 	a.caps = Capabilities{Version: 2, Filters: allFilters}
 	if _, err := c.Query(ctx, QueryRequest{}); err == nil || !strings.Contains(err.Error(), "version 2") {
 		t.Errorf("version mismatch: err = %v", err)
 	}
 	// An unsupported filter is refused before the query is sent.
+	now = now.Add(capabilitiesRetry)
 	a.caps = Capabilities{Version: Version, Filters: []string{"agentId"}}
 	if _, err := c.Query(ctx, QueryRequest{Filter: Filter{AgentID: "a", ParticipantID: "u"}}); !errors.Is(err, ErrUnsupportedFilter) || !strings.Contains(err.Error(), "participantId") {
 		t.Errorf("unsupported filter: err = %v", err)
@@ -188,15 +191,33 @@ func TestCapabilities(t *testing.T) {
 	if _, _, err := c.Tail(ctx, Filter{AgentID: "a"}); !errors.Is(err, ErrTailUnsupported) {
 		t.Errorf("tail: err = %v", err)
 	}
-	// An upgraded adapter is seen without waiting for the TTL.
+	// Refused requests reuse the capabilities for capabilitiesRetry.
+	if a.capsCalls != 2 {
+		t.Errorf("capabilities read %d times, want 2", a.capsCalls)
+	}
+	// An upgraded adapter is then seen without waiting for the TTL.
 	a.caps = fullCaps()
+	now = now.Add(capabilitiesRetry)
 	if _, err := c.Query(ctx, QueryRequest{Filter: Filter{ParticipantID: "u"}}); err != nil {
 		t.Errorf("after upgrade: %v", err)
 	}
 	calls := a.capsCalls
-	c.now = func() time.Time { return time.Now().Add(capabilitiesTTL + time.Second) }
+	now = now.Add(capabilitiesTTL)
 	if _, err := c.Query(ctx, QueryRequest{}); err != nil || a.capsCalls != calls+1 {
 		t.Errorf("after the TTL: err = %v, calls %d -> %d", err, calls, a.capsCalls)
+	}
+}
+
+type otherTransport struct{ http.RoundTripper }
+
+// TestNew_ReplacedDefaultTransport checks that New works when another
+// package has wrapped http.DefaultTransport.
+func TestNew_ReplacedDefaultTransport(t *testing.T) {
+	saved := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = saved })
+	http.DefaultTransport = otherTransport{saved}
+	if _, err := New(Config{URL: "http://adapter", Token: "t"}); err != nil {
+		t.Errorf("New: %v", err)
 	}
 }
 
@@ -209,9 +230,11 @@ func TestQuery_Errors(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(`{"error":{"code":"unsupported_filter","message":"a\nb"}}`))
 		}, "HTTP 400: adapter error unsupported_filter: a b"},
-		"other body": {func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "<html>", http.StatusBadGateway) }, "HTTP 502"},
-		"redirect":   {func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/elsewhere", http.StatusFound) }, "HTTP 302"},
-		"not JSON":   {func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("nope")) }, "decoding query response"},
+		"other body": {func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "<html>\n"+strings.Repeat("x", 500), http.StatusBadGateway)
+		}, `HTTP 502: "<html>\n` + strings.Repeat("x", maxErrorSnippet-len("<html>\n")) + `"`},
+		"redirect": {func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/elsewhere", http.StatusFound) }, "HTTP 302"},
+		"not JSON": {func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("nope")) }, "decoding query response"},
 	} {
 		c := (&adapter{caps: fullCaps(), handle: tc.handle}).start(t)
 		if _, err := c.Query(context.Background(), QueryRequest{}); err == nil || !strings.Contains(err.Error(), tc.want) {
