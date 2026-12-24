@@ -39,6 +39,8 @@ export interface ClientMessage {
 export interface MockHubOptions {
   /** Subprotocol the simulated Hub selects. */
   subprotocol?: string;
+  /** Session capabilities echoed in session.ready.capabilities. */
+  capabilities?: string[];
   completedReplies?: unknown[];
 }
 
@@ -47,11 +49,20 @@ export class MockHub {
   /** Every JSON control message the browser sent, across all connections. */
   readonly received: ClientMessage[] = [];
   private sessionCounter = 0;
+  private capabilities: string[] | undefined;
 
   constructor(
     readonly page: Page,
-    readonly subprotocol: string
-  ) {}
+    readonly subprotocol: string,
+    capabilities?: string[]
+  ) {
+    this.capabilities = capabilities ? [...capabilities] : undefined;
+  }
+
+  /** Overrides the capabilities echoed on subsequent session.ready handshakes. */
+  setCapabilities(capabilities?: string[]): void {
+    this.capabilities = capabilities ? [...capabilities] : undefined;
+  }
 
   actions(action: string): ClientMessage[] {
     return this.received.filter((m) => m.type === 'card.action' && m.action === action);
@@ -93,6 +104,7 @@ export class MockHub {
             idle_timeout_ms: 60000,
             pending_count: 0,
             reconciled: true,
+            ...(this.capabilities !== undefined ? { capabilities: [...this.capabilities] } : {}),
           })
         );
       }
@@ -102,7 +114,7 @@ export class MockHub {
 
 export async function installMockHub(page: Page, opts: MockHubOptions = {}): Promise<MockHub> {
   const subprotocol = opts.subprotocol ?? RECALL_SUBPROTOCOL;
-  const hub = new MockHub(page, subprotocol);
+  const hub = new MockHub(page, subprotocol, opts.capabilities);
 
   // Fixed clock (timers keep running) so "today at" is deterministic.
   await page.clock.setFixedTime(new Date(NOW));

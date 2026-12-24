@@ -392,6 +392,7 @@ export type VoiceSessionCapability =
   | 'auto_turns'
   | 'draft'
   | 'recall'
+  | 'recall_focus_v1'
   | 'offer_status_v1'
   | 'play_retry_v1'
   | 'diag_v1'
@@ -402,6 +403,7 @@ export const KNOWN_SESSION_CAPABILITIES: ReadonlySet<VoiceSessionCapability> = n
   'auto_turns',
   'draft',
   'recall',
+  'recall_focus_v1',
   'offer_status_v1',
   'play_retry_v1',
   'diag_v1',
