@@ -303,9 +303,7 @@ export class ScionHeader extends LitElement {
       border-bottom: 1px solid var(--scion-border, #e2e8f0);
     }
 
-    /* ------------------------------------------------------------------ */
     /* Left column                                                         */
-    /* ------------------------------------------------------------------ */
     .header-left {
       display: flex;
       align-items: center;
@@ -490,9 +488,7 @@ export class ScionHeader extends LitElement {
       pointer-events: none;
     }
 
-    /* ------------------------------------------------------------------ */
     /* Right column                                                        */
-    /* ------------------------------------------------------------------ */
     .header-right {
       display: flex;
       align-items: center;
@@ -807,6 +803,19 @@ export class ScionHeader extends LitElement {
 
       .compact-mode-dropdown {
         display: flex;
+      }
+    }
+
+    @media (max-width: 360px) {
+      .header-right {
+        gap: 0.125rem;
+      }
+      .logo-text {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
       }
     }
   `;

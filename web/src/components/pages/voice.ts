@@ -52,7 +52,6 @@ import {
   VOICE_NO_PROVIDER_TEXT,
 } from '../shared/voice-mic-button.js';
 import {
-  CARD_PLAY_DISCONNECTED_COPY,
   CONTINUITY_CHECKING_COPY,
   CONTINUITY_DUPLICATE_WARNING_COPY,
   CONTINUITY_STORAGE_UNAVAILABLE_COPY,
@@ -432,6 +431,7 @@ export class ScionPageVoice extends LitElement {
     }
 
     .dot-key-item {
+      min-width: 0;
       display: flex;
       align-items: center;
       gap: 0.375rem;
@@ -446,6 +446,11 @@ export class ScionPageVoice extends LitElement {
       border-color: var(--scion-text);
       color: var(--scion-text);
       font-weight: 600;
+    }
+
+    .key-label {
+      min-width: 0;
+      overflow-wrap: anywhere;
     }
 
     .key-marker {
@@ -512,6 +517,13 @@ export class ScionPageVoice extends LitElement {
 
       .dot-key {
         grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      /* Reserve room for the current-state check inside its outline. */
+      .dot-key-item {
+        gap: 0.25rem;
+        padding: 0.25rem 0.375rem;
+        font-size: 0.75rem;
       }
     }
 
@@ -1121,10 +1133,6 @@ export class ScionPageVoice extends LitElement {
       color: var(--scion-text);
       font-size: 0.8125rem;
       overflow-wrap: break-word;
-    }
-
-    .offline-feed-notice .secondary-button {
-      min-height: 44px;
     }
 
     .composer-status-notice {
@@ -1765,11 +1773,33 @@ export class ScionPageVoice extends LitElement {
       : 'Discussing the selected conversation';
   }
 
+  /**
+   * The connection control swaps elements as the state changes (Connect,
+   * Connecting, Disconnect). A keyboard activation keeps focus on the control.
+   */
+  private keepConnectionFocus = 0;
+
+  override updated(): void {
+    if (!this.keepConnectionFocus) return;
+    if (performance.now() - this.keepConnectionFocus > 10_000) {
+      this.keepConnectionFocus = 0;
+      return;
+    }
+    const btn = this.renderRoot.querySelector<HTMLButtonElement>(
+      '[data-voice-connection-action]:not([disabled])'
+    );
+    if (!btn) return;
+    this.keepConnectionFocus = 0;
+    btn.focus();
+  }
+
   private handleConnectClick(): void {
+    this.keepConnectionFocus = performance.now();
     void this.activeController().connect();
   }
 
   private handleDisconnectClick(): void {
+    this.keepConnectionFocus = performance.now();
     this.activeController().disconnect();
   }
 
@@ -1871,6 +1901,17 @@ export class ScionPageVoice extends LitElement {
     </p>`;
   }
 
+  /** Live (not history-only) replies are waiting, so a dropped connection needs recovery. */
+  private hasActionableReplies(): boolean {
+    return (
+      this.voiceState.feedItems?.some((item) => {
+        if (item.kind === 'standalone_reply') return !item.reply.historyOnly;
+        if (item.kind === 'dispatch') return item.replies.some((r) => !r.historyOnly);
+        return false;
+      }) ?? false
+    );
+  }
+
   private renderControls(): TemplateResult {
     const { micState, connectionState, localListening } = this.voiceState;
     const isMicActive = micState !== 'mic_off' || localListening;
@@ -1886,6 +1927,8 @@ export class ScionPageVoice extends LitElement {
     const noProvider = providerStatus === 'unconfigured' && connectionState !== 'connected';
     const connecting = connectionState === 'connecting';
     const connected = connectionState === 'connected';
+    // The top control is the sole recovery action; the feed only points to it.
+    const recovering = !connected && this.hasActionableReplies();
     const unavailable = (mode: VoiceActivationMode): boolean =>
       (mode === 'hotword' && !caps.hotwordAvailable) ||
       (mode === 'toggle_talk' && !caps.toggleTalkAvailable);
@@ -1940,11 +1983,12 @@ export class ScionPageVoice extends LitElement {
                     type="button"
                     class="secondary-button"
                     data-voice-connection-action="connect"
+                    data-voice-reconnect=${recovering ? '' : nothing}
                     ?disabled=${noProvider}
                     aria-describedby=${noProvider ? 'voice-connect-note' : nothing}
                     @click=${this.handleConnectClick}
                   >
-                    Connect
+                    ${recovering ? 'Reconnect' : 'Connect'}
                   </button>`}
         </div>
 
@@ -2736,16 +2780,8 @@ export class ScionPageVoice extends LitElement {
         : 'Read full reply';
     const visibleCaptions = this.selectVisibleReplyCaptions(captions, card, playState);
     const statusId = `reply-play-status-${card.message_id}`;
-    const showDisconnectedSpeechCopy =
-      !isConnected &&
-      showLiveActions &&
-      card.playback_state === 'speech_failed' &&
-      !playState?.message;
     const hasInlineStatus =
-      isPreparing ||
-      Boolean(playState?.message) ||
-      showDisconnectedSpeechCopy ||
-      card.playback_state === 'speech_failed';
+      isPreparing || Boolean(playState?.message) || card.playback_state === 'speech_failed';
     return html`
       <div
         class="reply-card"
@@ -2799,33 +2835,20 @@ export class ScionPageVoice extends LitElement {
                   ${playState.message}
                 </div>
               `
-            : showDisconnectedSpeechCopy
+            : card.playback_state === 'speech_failed'
               ? html`
                   <div
                     id=${statusId}
                     class="scoped-warning"
                     role="status"
                     data-reply-play-status=${card.message_id}
-                    data-play-phase="disconnected"
+                    data-play-phase="idle"
                     data-reply-speech-failed=${card.message_id}
                   >
-                    ${CARD_PLAY_DISCONNECTED_COPY}
+                    Unable to play audio for this reply. Text summary is preserved above.
                   </div>
                 `
-              : card.playback_state === 'speech_failed'
-                ? html`
-                    <div
-                      id=${statusId}
-                      class="scoped-warning"
-                      role="status"
-                      data-reply-play-status=${card.message_id}
-                      data-play-phase="idle"
-                      data-reply-speech-failed=${card.message_id}
-                    >
-                      Unable to play audio for this reply. Text summary is preserved above.
-                    </div>
-                  `
-                : nothing}
+              : nothing}
         ${visibleCaptions.length > 0
           ? html`
               <ul class="caption-list" aria-label="Reply captions">
@@ -3484,18 +3507,10 @@ export class ScionPageVoice extends LitElement {
       ${hasActionableReplies && connectionState !== 'connected'
         ? html`
             <div class="offline-feed-notice" data-pending-hint="offline" role="status">
-              <span>Voice disconnected. Reconnect to play or dismiss replies.</span>
-              <button
-                type="button"
-                class="secondary-button"
-                data-voice-reconnect
-                ?disabled=${connectionState === 'connecting'}
-                @click=${(): void => {
-                  void this.activeController().connect();
-                }}
+              <span
+                >Voice disconnected. Use Reconnect in the controls above to play or dismiss
+                replies.</span
               >
-                ${connectionState === 'connecting' ? 'Connecting…' : 'Reconnect'}
-              </button>
             </div>
           `
         : nothing}
@@ -3993,10 +4008,12 @@ export class ScionPageVoice extends LitElement {
             </div>
           </div>
 
-          <p class="hint-text">
-            Use the microphone button in the top toolbar to talk from any view. Connect here to
-            receive replies without turning on the microphone.
-          </p>
+          ${getVoiceProviderStatus() === 'unconfigured' && connectionState !== 'connected'
+            ? nothing
+            : html`<p class="hint-text">
+                Use the microphone button in the top toolbar to talk from any view. Connect here to
+                receive replies without turning on the microphone.
+              </p>`}
           ${connectionState === 'connected' && !this.voiceState.draftGranted
             ? html`
                 <p class="hint-text" data-draft-unsupported-notice role="status">

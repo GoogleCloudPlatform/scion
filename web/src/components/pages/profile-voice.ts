@@ -910,28 +910,34 @@ export class ScionPageProfileVoice extends LitElement {
               <div class="section-card" id="safari-mic-help">
                 <h2>Browser microphone permission</h2>
                 <p class="section-desc">
-                  Voice Mode asks your browser for the microphone only when you start talking, never
-                  when you open this page or save preferences.
+                  Voice asks for microphone access when you activate the mic. In hands-free mode it
+                  stays on between turns. Turn the mic off to stop listening. Connecting or changing
+                  preferences won’t turn it on.
                 </p>
-                <sl-details summary="Safari keeps asking for the microphone?">
+                <sl-details summary="Safari or Chrome keeps asking for the microphone?">
                   <p class="section-desc">
-                    Set Microphone to <strong>Allow</strong> for this site so Safari stops asking
-                    each time.
+                    Set Microphone to <strong>Allow</strong> for this site so your browser may stop
+                    asking each time.
                   </p>
                   <ol class="safari-mic-steps">
                     <li>
-                      <strong>Mac:</strong> With this site open, choose Safari &gt; Settings for
-                      This Website, then set Microphone to Allow. You can also open Safari &gt;
-                      Settings &gt; Websites &gt; Microphone and set this site to Allow.
+                      <strong>Safari on Mac:</strong> With this site open, choose Safari &gt;
+                      Settings for This Website, then set Microphone to Allow. You can also open
+                      Safari &gt; Settings &gt; Websites &gt; Microphone and set this site to Allow.
                     </li>
                     <li>
-                      <strong>iPhone or iPad:</strong> Tap the aA (or page settings) button in the
-                      address bar, choose Website Settings, then set Microphone to Allow.
+                      <strong>Chrome on iPhone:</strong> Open the iPhone Settings app, choose
+                      Chrome, then turn Microphone on. Reload this page afterward.
+                    </li>
+                    <li>
+                      <strong>Safari on iPhone or iPad:</strong> Tap the aA (or page settings)
+                      button in the address bar, choose Website Settings, then set Microphone to
+                      Allow.
                     </li>
                   </ol>
                   <p class="safari-mic-note">
                     If you chose Don&rsquo;t Allow earlier, change the setting to Allow and reload
-                    this page. Voice Mode releases the microphone when you stop talking.
+                    this page. Turn the mic off in Voice to stop listening.
                   </p>
                 </sl-details>
               </div>
