@@ -2983,12 +2983,15 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 	// confined to agentHome; items without mount_path are appended to the
 	// rendered agent instructions in Step 4.
 	var aggregatedContext []byte
-	if hasContextItems(chain, inlineCfg) {
-		if !contextSystemEnabled(ctx, settings) {
-			addStartWarning(ctx, "contexts: ignored: experiment hub.context_system is off")
-		} else if harnessConfigName == config.ShellHarnessConfigName {
-			addStartWarning(ctx, "contexts: ignored: shell harness does not accept context items")
+	if contextSystemEnabled(ctx, settings) {
+		if harnessConfigName == config.ShellHarnessConfigName {
+			if hasContextItems(chain, inlineCfg) {
+				addStartWarning(ctx, "contexts: ignored: shell harness does not accept context items")
+			}
 		} else {
+			// Run even when no items are declared: stageAndAggregateContexts
+			// prunes mounts recorded in the manifest, so removing every context
+			// (or disabling them) does not leave stale files behind.
 			aggregatedContext, err = stageAndAggregateContexts(ctx, agentHomeDir, chain, inlineCfg, contextRuntimeMetadata{
 				AgentName:         agentName,
 				ProjectDir:        projectDir,
@@ -2999,6 +3002,8 @@ func ProvisionAgent(ctx context.Context, agentName string, templateName string, 
 				return "", "", nil, err
 			}
 		}
+	} else if hasContextItems(chain, inlineCfg) {
+		addStartWarning(ctx, "contexts: ignored: experiment hub.context_system is off")
 	}
 
 	// Steps 4 and 5: inject the agent instructions and the system prompt.

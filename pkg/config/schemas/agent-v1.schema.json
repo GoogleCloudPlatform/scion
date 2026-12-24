@@ -191,21 +191,22 @@
     },
     "contexts": {
       "type": "array",
+      "maxItems": 64,
       "description": "Additional context items (inline text, template-relative files, runtime metadata, git repos, HTTPS URLs) merged across the template chain and inline config (experiment hub.context_system).",
       "items": {
         "type": "object",
         "properties": {
           "name": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-z0-9][a-z0-9._-]*$" },
-          "description": { "type": "string" },
+          "description": { "type": "string", "maxLength": 1024 },
           "type": { "type": "string", "enum": ["text", "file", "runtime", "git", "url"] },
-          "text": { "type": "string" },
-          "path": { "type": "string", "minLength": 1 },
+          "text": { "type": "string", "maxLength": 1048576 },
+          "path": { "type": "string", "minLength": 1, "maxLength": 1024 },
           "git": {
             "type": "object",
             "properties": {
-              "repository": { "type": "string", "minLength": 1 },
-              "ref": { "type": "string" },
-              "subpath": { "type": "string", "minLength": 1 },
+              "repository": { "type": "string", "minLength": 1, "maxLength": 2048 },
+              "ref": { "type": "string", "maxLength": 1024 },
+              "subpath": { "type": "string", "minLength": 1, "maxLength": 1024 },
               "depth": { "type": "integer", "minimum": 0, "maximum": 100 },
               "recurse_submodules": { "type": "boolean" }
             },
@@ -215,13 +216,13 @@
           "url": {
             "type": "object",
             "properties": {
-              "source": { "type": "string", "minLength": 1 },
-              "timeout": { "type": "string" }
+              "source": { "type": "string", "minLength": 1, "maxLength": 2048 },
+              "timeout": { "type": "string", "maxLength": 64 }
             },
             "required": ["source"],
             "additionalProperties": false
           },
-          "mount_path": { "type": "string", "minLength": 1 },
+          "mount_path": { "type": "string", "minLength": 1, "maxLength": 1024 },
           "file_mode": { "type": "integer", "minimum": 0, "maximum": 511 },
           "optional": { "type": "boolean" },
           "disabled": { "type": "boolean" },

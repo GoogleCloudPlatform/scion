@@ -295,6 +295,13 @@ func (s *Server) validateAgentConfigPatch(ctx context.Context, w http.ResponseWr
 				return false
 			}
 		}
+		if err := api.ValidateContexts(cfg.Contexts); err != nil {
+			writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError, err.Error(), map[string]interface{}{
+				"field":  "contexts",
+				"fields": map[string]interface{}{"contexts": err.Error()},
+			})
+			return false
+		}
 	}
 	resolvedHarness, harnessCaps := s.resolveAgentHarnessCapabilities(ctx, agent)
 	if issues := validateConfigAgainstHarnessCapabilities(cfg, harnessCaps); len(issues) > 0 {

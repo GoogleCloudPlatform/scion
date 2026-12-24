@@ -207,8 +207,37 @@ func rerenderProvisionedFiles(ctx context.Context, in rerenderInputs) ([]string,
 	var warnings []string
 	changed := false
 
+	// Contexts render before prompts: the aggregated context block is part of
+	// the rendered instructions, so a context change must refresh both the
+	// staged files and the instructions that reference them.
+	var aggregatedContext []byte
+	if groups[rerenderGroupContexts] {
+		fp, err := fingerprintJSON(in.Config.Contexts)
+		if err != nil {
+			return warnings, err
+		}
+		if fp != rec.Fingerprints[rerenderGroupContexts] {
+			enabled := in.ExperimentOn != nil && in.ExperimentOn(experiments.ContextSystem)
+			if !enabled {
+				warnings = append(warnings, "contexts: ignored: experiment hub.context_system is off")
+			} else {
+				var agg []byte
+				if err := write(func() error {
+					var renderErr error
+					agg, renderErr = rerenderContexts(ctx, in)
+					return renderErr
+				}); err != nil {
+					return warnings, err
+				}
+				aggregatedContext = agg
+				rec.Fingerprints[rerenderGroupContexts] = fp
+				groups[rerenderGroupPrompts] = true
+				changed = true
+			}
+		}
+	}
 	if groups[rerenderGroupPrompts] {
-		fp, warn, err := rerenderPrompts(in, &rec, write)
+		fp, warn, err := rerenderPrompts(ctx, in, &rec, write, aggregatedContext)
 		if err != nil {
 			return warnings, err
 		}
@@ -245,23 +274,6 @@ func rerenderProvisionedFiles(ctx context.Context, in rerenderInputs) ([]string,
 			changed = true
 		}
 	}
-	if groups[rerenderGroupContexts] {
-		fp, err := fingerprintJSON(in.Config.Contexts)
-		if err != nil {
-			return warnings, err
-		}
-		if fp != rec.Fingerprints[rerenderGroupContexts] {
-			enabled := in.ExperimentOn != nil && in.ExperimentOn(experiments.ContextSystem)
-			if !enabled {
-				warnings = append(warnings, "contexts: ignored: experiment hub.context_system is off")
-			} else if err := write(func() error { return rerenderContexts(ctx, in) }); err != nil {
-				return warnings, err
-			} else {
-				rec.Fingerprints[rerenderGroupContexts] = fp
-				changed = true
-			}
-		}
-	}
 	if changed {
 		if err := writeRerenderRecord(in.AgentDir, rec); err != nil {
 			return warnings, fmt.Errorf("record re-rendered files: %w", err)
@@ -277,8 +289,25 @@ func rerenderProvisionedFiles(ctx context.Context, in rerenderInputs) ([]string,
 // restages inputs from it), else the agent home. It returns the
 // fingerprint, or a warning when the prompts cannot be rendered because a
 // value names a template file and the template does not resolve.
-func rerenderPrompts(in rerenderInputs, rec *rerenderRecord, write func(func() error) error) (string, string, error) {
+func rerenderPrompts(ctx context.Context, in rerenderInputs, rec *rerenderRecord, write func(func() error) error, aggregatedContext []byte) (string, string, error) {
 	recorded := rec.Fingerprints[rerenderGroupPrompts]
+	if aggregatedContext == nil && in.ExperimentOn != nil && in.ExperimentOn(experiments.ContextSystem) {
+		sources := mergedContextSourcesForRerender(in)
+		if len(sources) > 0 {
+			items := make([]api.ContextItem, len(sources))
+			for i, s := range sources {
+				items[i] = s.item
+			}
+			if err := api.ValidateContexts(items); err != nil {
+				return "", "", fmt.Errorf("invalid contexts: %w", err)
+			}
+			agg, _, err := aggregateContextSources(ctx, sources, rerenderContextMetadata(in))
+			if err != nil {
+				return "", "", err
+			}
+			aggregatedContext = agg
+		}
+	}
 	if len(in.Chain) == 0 {
 		// Without a template, provisioning renders a value as content; a
 		// value the hub did not send is a template file name here.
@@ -307,7 +336,7 @@ func rerenderPrompts(in rerenderInputs, rec *rerenderRecord, write func(func() e
 			cfg.SystemPrompt = in.Inline.SystemPrompt
 		}
 	}
-	if _, err := injectPromptFiles(in.Harness, scratch, in.Chain, &cfg, in.Inline, in.ExperimentOn); err != nil {
+	if _, err := injectPromptFilesWithContext(in.Harness, scratch, in.Chain, &cfg, in.Inline, in.ExperimentOn, aggregatedContext); err != nil {
 		return "", "", err
 	}
 	files, err := readTree(scratch)
@@ -488,18 +517,28 @@ func rerenderServices(agentHome string, services []api.ServiceSpec) error {
 	return reconcileServicesFile(agentHome, services)
 }
 
-func rerenderContexts(ctx context.Context, in rerenderInputs) error {
+func rerenderContexts(ctx context.Context, in rerenderInputs) ([]byte, error) {
 	agentHomeDir, err := agenthome.OpenCreate(in.AgentHome, 0o755)
 	if err != nil {
-		return fmt.Errorf("open agent home for contexts re-render: %w", err)
+		return nil, fmt.Errorf("open agent home for contexts re-render: %w", err)
 	}
 	defer func() { _ = agentHomeDir.Close() }()
 
-	_, err = stageAndAggregateContexts(ctx, agentHomeDir, in.Chain, in.Inline, contextRuntimeMetadata{
+	return stageAndAggregateContextSources(ctx, agentHomeDir, mergedContextSourcesForRerender(in), rerenderContextMetadata(in))
+}
+
+func rerenderContextMetadata(in rerenderInputs) contextRuntimeMetadata {
+	meta := contextRuntimeMetadata{
 		AgentName:  in.AgentName,
 		ProjectDir: in.ProjectDir,
-	})
-	return err
+	}
+	if in.Config != nil {
+		meta.HarnessConfigName = in.Config.HarnessConfig
+	}
+	if n := len(in.Chain); n > 0 && in.Chain[n-1] != nil {
+		meta.TemplateName = in.Chain[n-1].Name
+	}
+	return meta
 }
 
 func inlineString(c *api.ScionConfig, get func(*api.ScionConfig) string) string {

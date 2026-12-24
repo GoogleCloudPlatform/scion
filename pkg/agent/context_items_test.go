@@ -17,6 +17,7 @@ package agent
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -28,6 +29,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agenthome"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 )
 
 func TestStageAndAggregateContexts_TextAndMount(t *testing.T) {
@@ -336,5 +339,238 @@ func TestAppendAggregatedContext(t *testing.T) {
 	}
 	if got := string(appendAggregatedContext([]byte("instr"), []byte("ctx"))); got != "instr\n\nctx" {
 		t.Fatalf("got %q, want %q", got, "instr\n\nctx")
+	}
+}
+
+func TestStageAndAggregateContexts_RemovesStaleMountsWhenNoSources(t *testing.T) {
+	homeDir := t.TempDir()
+	home, err := agenthome.OpenCreate(homeDir, 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = home.Close() }()
+
+	cfg := &api.ScionConfig{Contexts: []api.ContextItem{
+		{Name: "stale", Type: api.ContextTypeText, Text: "old", MountPath: "ctx/stale.md"},
+	}}
+	if _, err := stageAndAggregateContexts(context.Background(), home, nil, cfg, contextRuntimeMetadata{}); err != nil {
+		t.Fatalf("first render: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(homeDir, "ctx", "stale.md")); err != nil {
+		t.Fatalf("expected staged file: %v", err)
+	}
+
+	if _, err := stageAndAggregateContexts(context.Background(), home, nil, nil, contextRuntimeMetadata{}); err != nil {
+		t.Fatalf("cleanup render: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(homeDir, "ctx", "stale.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected stale mount pruned with no contexts, stat err=%v", err)
+	}
+}
+
+func TestPruneRemovedContextMounts_RejectsUnsafeManifestPaths(t *testing.T) {
+	homeDir := t.TempDir()
+	home, err := agenthome.OpenCreate(homeDir, 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = home.Close() }()
+
+	keep := filepath.Join(homeDir, "keep.txt")
+	if err := os.WriteFile(keep, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	token := filepath.Join(homeDir, ".scion", "scion-token")
+	if err := os.MkdirAll(filepath.Dir(token), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(token, []byte("token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	unsafe := []string{".", "..", "", "../outside", "/etc/passwd", `C:evil`, ".scion/scion-token"}
+	if err := pruneRemovedContextMounts(home, unsafe, nil); err != nil {
+		t.Fatalf("unsafe manifest entries should be skipped, got: %v", err)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("unmanaged file must be preserved: %v", err)
+	}
+	if _, err := os.Stat(token); err != nil {
+		t.Fatalf("reserved control-plane file must be preserved: %v", err)
+	}
+}
+
+func TestPruneRemovedContextMounts_KeepsAncestorOfNewMount(t *testing.T) {
+	homeDir := t.TempDir()
+	home, err := agenthome.OpenCreate(homeDir, 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = home.Close() }()
+
+	if err := os.MkdirAll(filepath.Join(homeDir, "ctx"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	newFile := filepath.Join(homeDir, "ctx", "a.md")
+	if err := os.WriteFile(newFile, []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := pruneRemovedContextMounts(home, []string{"ctx"}, []string{"ctx/a.md"}); err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if _, err := os.Stat(newFile); err != nil {
+		t.Fatalf("new mount below an old directory mount was deleted: %v", err)
+	}
+}
+
+func TestPruneRemovedContextMounts_KeepsDescendantOfNewMount(t *testing.T) {
+	homeDir := t.TempDir()
+	home, err := agenthome.OpenCreate(homeDir, 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = home.Close() }()
+
+	if err := os.MkdirAll(filepath.Join(homeDir, "ctx"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	newFile := filepath.Join(homeDir, "ctx", "a.md")
+	if err := os.WriteFile(newFile, []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := pruneRemovedContextMounts(home, []string{"ctx/a.md"}, []string{"ctx"}); err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if _, err := os.Stat(newFile); err != nil {
+		t.Fatalf("new parent mount content was deleted: %v", err)
+	}
+}
+
+func TestContextTreeBytes_CountsHomeRoot(t *testing.T) {
+	homeDir := t.TempDir()
+	home, err := agenthome.OpenCreate(homeDir, 0o755)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = home.Close() }()
+
+	if err := os.MkdirAll(filepath.Join(homeDir, "dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(homeDir, "root.txt"), []byte("root"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(homeDir, "dir", "nested.txt"), []byte("nested"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	n, err := contextTreeBytes(home, ".", 1024)
+	if err != nil {
+		t.Fatalf("contextTreeBytes: %v", err)
+	}
+	if n != int64(len("root")+len("nested")) {
+		t.Fatalf("got %d bytes, want %d", n, len("root")+len("nested"))
+	}
+}
+
+func TestContextGitEnvReplacesInheritedOverrides(t *testing.T) {
+	t.Setenv("GIT_TERMINAL_PROMPT", "1")
+	t.Setenv("GIT_PROTOCOL_FROM_USER", "1")
+	var terminal, protocol int
+	for _, entry := range contextGitEnv() {
+		switch entry {
+		case "GIT_TERMINAL_PROMPT=0":
+			terminal++
+		case "GIT_PROTOCOL_FROM_USER=0":
+			protocol++
+		case "GIT_TERMINAL_PROMPT=1", "GIT_PROTOCOL_FROM_USER=1":
+			t.Fatalf("inherited override survived: %q", entry)
+		}
+	}
+	if terminal != 1 || protocol != 1 {
+		t.Fatalf("expected one override each, got terminal=%d protocol=%d", terminal, protocol)
+	}
+}
+
+func TestIsPublicContextIP(t *testing.T) {
+	for _, tc := range []struct {
+		ip   string
+		want bool
+	}{
+		{"8.8.8.8", true},
+		{"1.1.1.1", true},
+		{"127.0.0.1", false},
+		{"10.0.0.1", false},
+		{"172.16.0.1", false},
+		{"192.168.1.1", false},
+		{"169.254.169.254", false},
+		{"100.64.0.1", false},
+		{"198.18.0.1", false},
+		{"0.0.0.0", false},
+		{"224.0.0.1", false},
+		{"::1", false},
+		{"fe80::1", false},
+		{"fc00::1", false},
+		{"64:ff9b::7f00:1", false},
+		{"2002:7f00:1::", false},
+		{"2001:0000:4136:e378::1", false},
+		{"2001:4860:4860::8888", true},
+	} {
+		t.Run(tc.ip, func(t *testing.T) {
+			if got := isPublicContextIP(net.ParseIP(tc.ip)); got != tc.want {
+				t.Fatalf("isPublicContextIP(%s) = %v, want %v", tc.ip, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFetchContextURL_RejectsNonPublicAddress(t *testing.T) {
+	for _, source := range []string{"https://127.0.0.1/", "https://169.254.169.254/latest/meta-data/"} {
+		if _, err := fetchContextURL(context.Background(), &api.ContextURL{Source: source, Timeout: "1s"}); err == nil {
+			t.Fatalf("fetchContextURL(%s) succeeded, want non-public refusal", source)
+		} else if !strings.Contains(err.Error(), "non-public") {
+			t.Fatalf("fetchContextURL(%s) error = %v, want non-public refusal", source, err)
+		}
+	}
+}
+
+func TestRerender_ContextsRefreshAggregatedInstructions(t *testing.T) {
+	f := newRerenderFixture(t)
+	h := &harness.Generic{}
+	inline := &api.ScionConfig{Contexts: []api.ContextItem{
+		{Name: "rules", Type: api.ContextTypeText, Text: "old rule"},
+	}}
+	cfg := &api.ScionConfig{Contexts: inline.Contexts}
+	in := f.inputs(h, []string{"contexts"}, cfg, inline, nil)
+	in.ExperimentOn = func(id string) bool { return id == experiments.ContextSystem }
+
+	if _, err := rerenderProvisionedFiles(context.Background(), in); err != nil {
+		t.Fatalf("context rerender: %v", err)
+	}
+	instructions := filepath.Join(f.agentHome, "agents.md")
+	if got := readFileString(t, instructions); !strings.Contains(got, "old rule") {
+		t.Fatalf("agents.md lacks rendered context: %q", got)
+	}
+
+	inline.Contexts = []api.ContextItem{{Name: "rules", Type: api.ContextTypeText, Text: "new rule"}}
+	cfg.Contexts = inline.Contexts
+	if _, err := rerenderProvisionedFiles(context.Background(), in); err != nil {
+		t.Fatalf("context rerender after change: %v", err)
+	}
+	got := readFileString(t, instructions)
+	if !strings.Contains(got, "new rule") || strings.Contains(got, "old rule") {
+		t.Fatalf("agents.md did not refresh aggregated context: %q", got)
+	}
+
+	// A prompt-only rerender must keep the aggregated context rather than
+	// replacing the instructions with the prompt alone.
+	cfg.AgentInstructions = "new instructions"
+	promptOnly := f.inputs(h, []string{"agent_instructions"}, cfg, &api.ScionConfig{AgentInstructions: "new instructions"}, nil)
+	promptOnly.ExperimentOn = in.ExperimentOn
+	if _, err := rerenderProvisionedFiles(context.Background(), promptOnly); err != nil {
+		t.Fatalf("prompt-only rerender: %v", err)
+	}
+	got = readFileString(t, instructions)
+	if !strings.Contains(got, "new instructions") || !strings.Contains(got, "new rule") {
+		t.Fatalf("prompt-only rerender dropped instructions or context: %q", got)
 	}
 }

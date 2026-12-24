@@ -133,6 +133,49 @@ Each map key is the server name (alphanumeric with optional hyphens or underscor
 
 **Web UI configuration:** In the Web Dashboard, agent-level `mcp_servers` overrides can be added, edited, removed, and enabled or disabled across all three transports (`stdio`, `sse`, `streamable-http`) in the **Agent Create** and **Agent Edit** forms, and inspected in the **MCP Servers** card on the **Agent Detail** page (template-defined servers continue to apply unless overridden by name).
 
+### Contexts (`contexts`)
+
+The `contexts` key declares additional context for the agent. It is experimental and applies only while the `hub.context_system` [experiment](/scion/reference/experiments/) is on; when the experiment is off, the key is ignored with a start warning.
+
+```yaml
+contexts:
+  - name: repo-rules
+    type: file
+    path: rules/repo.md
+  - name: api-spec
+    type: url
+    url:
+      source: https://example.com/openapi.yaml
+      timeout: 30s
+  - name: runtime
+    type: runtime
+  - name: shared-lib
+    type: git
+    git:
+      repository: https://github.com/example/shared-lib.git
+      ref: main
+      depth: 1
+    mount_path: repos/shared-lib
+```
+
+Context items merge across the template chain and the agent's inline config by `name`, with the last declaration winning. A `disabled: true` item stays in the merged config but is skipped at provisioning. Items without `mount_path` are appended to the agent instructions as XML-tagged `<context name="...">` blocks. Items with `mount_path` are staged into the agent home; a `mount_path` must be relative and must not collide with Scion-owned files under `.scion/`.
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `name` | string | **Required**. Lowercase identifier (`[a-z0-9][a-z0-9._-]*`, up to 128 characters), unique after merge. |
+| `type` | string | **Required** unless `disabled: true`. One of `text`, `file`, `runtime`, `git`, or `url`. |
+| `description` | string | Optional human-readable description (up to 1,024 characters). |
+| `text` | string | Inline text (`text` only; up to 1 MiB). |
+| `path` | string | Template-relative file or directory (`file` only). The path must not be absolute, contain `..`, or use backslashes; symbolic links and hard links are refused. A directory is copied with its tree, subject to the mount limits. |
+| `git` | object | Git source (`git` only): `repository` (required; `https://`, `ssh://`, `git://`, or SCP-style), `ref`, `subpath`, `depth` (0–100), and `recurse_submodules`. `mount_path` is required. |
+| `url` | object | HTTPS source (`url` only): `source` (required) and `timeout` (default 30s, up to 2 minutes). Redirects must stay on HTTPS, and hosts that resolve to loopback, private, link-local, multicast, or metadata addresses are refused. |
+| `mount_path` | string | Relative path in the agent home. Required for `git`; allowed for `text`, `file`, and `url`; not allowed for `runtime`. When omitted, the content is added to the instructions instead. |
+| `file_mode` | integer | Permission bits for a mounted file (0–0777). |
+| `optional` | bool | When `true`, a fetch, read, or clone failure is a start warning instead of an error. |
+| `disabled` | bool | Skip this item without removing it from the merged config. |
+
+A context is subject to these limits: at most 64 items, 1 MiB per item, 8 MiB total, and 1,024 files per mounted directory or repository. Mount paths are validated before anything is written, and one mount path cannot overlap another active mount path. There is no Web UI editor for contexts yet.
+
 ## Environment keys (inline config only)
 
 The keys in this section are **ignored in templates**, with a warning. They take effect only in an agent's own inline config (`--config`, the create API or the web form), where they apply to that one agent. Otherwise their values come from the harness-config, settings and profiles, and the hub.

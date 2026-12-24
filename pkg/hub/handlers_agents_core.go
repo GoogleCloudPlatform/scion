@@ -3046,6 +3046,13 @@ func (s *Server) createAgentInProject(
 				return
 			}
 		}
+		if err := api.ValidateContexts(req.Config.Contexts); err != nil {
+			writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError, err.Error(), map[string]interface{}{
+				"field":  "contexts",
+				"fields": map[string]interface{}{"contexts": err.Error()},
+			})
+			return
+		}
 		if err := api.ValidateSparsePaths(req.Config.SparsePaths); err != nil {
 			ValidationError(w, "Config contains invalid sparse_paths", map[string]interface{}{
 				"fields": map[string]interface{}{"sparse_paths": err.Error()},

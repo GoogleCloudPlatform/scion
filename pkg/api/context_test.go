@@ -68,7 +68,15 @@ func TestValidateContexts(t *testing.T) {
 				{Name: "first", Type: ContextTypeText, Text: "a", MountPath: "shared.md"},
 				{Name: "second", Type: ContextTypeText, Text: "b", MountPath: "./shared.md"},
 			},
-			wantErr: "duplicate mount_path",
+			wantErr: "overlaps mount_path",
+		},
+		{
+			name: "overlapping active mount_path rejected",
+			items: []ContextItem{
+				{Name: "first", Type: ContextTypeText, Text: "a", MountPath: "ctx"},
+				{Name: "second", Type: ContextTypeText, Text: "b", MountPath: "ctx/nested.md"},
+			},
+			wantErr: "overlaps mount_path",
 		},
 		{
 			name: "disabled item ignored for duplicate mount_path",
@@ -95,6 +103,11 @@ func TestValidateContexts(t *testing.T) {
 		{
 			name:    "file rejects traversal path",
 			items:   []ContextItem{{Name: "escape", Type: ContextTypeFile, Path: "../secret"}},
+			wantErr: "escapes its root directory",
+		},
+		{
+			name:    "file rejects embedded traversal path",
+			items:   []ContextItem{{Name: "escape", Type: ContextTypeFile, Path: "a/../../secret"}},
 			wantErr: "escapes its root directory",
 		},
 		{
@@ -148,8 +161,28 @@ func TestValidateContexts(t *testing.T) {
 			wantErr: "must not start with '-'",
 		},
 		{
+			name:    "git rejects ssh host option injection",
+			items:   []ContextItem{{Name: "repo", Type: ContextTypeGit, MountPath: "repos/r", Git: &ContextGit{Repository: "ssh://-oProxyCommand=evil/repo.git"}}},
+			wantErr: "host must not start with '-'",
+		},
+		{
+			name:    "git rejects scp host option injection",
+			items:   []ContextItem{{Name: "repo", Type: ContextTypeGit, MountPath: "repos/r", Git: &ContextGit{Repository: "git@-evil:org/repo.git"}}},
+			wantErr: "host must not start with '-'",
+		},
+		{
+			name:    "git rejects url host option injection",
+			items:   []ContextItem{{Name: "repo", Type: ContextTypeGit, MountPath: "repos/r", Git: &ContextGit{Repository: "https://-evil/org/repo.git"}}},
+			wantErr: "host must not start with '-'",
+		},
+		{
 			name:    "git rejects embedded credentials",
 			items:   []ContextItem{{Name: "repo", Type: ContextTypeGit, MountPath: "repos/r", Git: &ContextGit{Repository: "https://user:pass@github.com/org/repo.git"}}},
+			wantErr: "must not embed credentials",
+		},
+		{
+			name:    "git rejects ssh password",
+			items:   []ContextItem{{Name: "repo", Type: ContextTypeGit, MountPath: "repos/r", Git: &ContextGit{Repository: "ssh://user:pass@github.com/org/repo.git"}}},
 			wantErr: "must not embed credentials",
 		},
 		{

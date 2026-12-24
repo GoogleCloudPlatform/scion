@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -75,23 +76,7 @@ type contextRuntimeMetadata struct {
 // contextHTTPClient and contextGitRunner are package-level seams so unit tests
 // can exercise URL and Git context handling deterministically without network.
 var (
-	contextHTTPClient = func(timeout time.Duration) *http.Client {
-		return &http.Client{
-			Timeout: timeout,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= api.MaxContextURLRedirects {
-					return fmt.Errorf("exceeded max redirects (%d)", api.MaxContextURLRedirects)
-				}
-				if strings.ToLower(req.URL.Scheme) != "https" {
-					return errors.New("redirect to non-https scheme refused")
-				}
-				if req.URL.User != nil {
-					return errors.New("redirect with embedded credentials refused")
-				}
-				return nil
-			},
-		}
-	}
+	contextHTTPClient = newContextHTTPClient
 
 	contextGitRunner = func(ctx context.Context, args []string, env []string) ([]byte, error) {
 		cmd := exec.CommandContext(ctx, "git", args...)
@@ -99,6 +84,123 @@ var (
 		return cmd.CombinedOutput()
 	}
 )
+
+// newContextHTTPClient returns the default URL-context client. Its dialer
+// refuses loopback, private, link-local, multicast, unspecified, and other
+// non-public addresses so a template cannot use the broker as an SSRF proxy to
+// cloud metadata or an internal network. Redirects are restricted to HTTPS and
+// are subject to the same dialer check.
+func newContextHTTPClient(timeout time.Duration) *http.Client {
+	dialer := &net.Dialer{Timeout: timeout}
+	transport := &http.Transport{
+		// A configured proxy would resolve the target itself and bypass the
+		// destination-IP check below.
+		Proxy:                  nil,
+		DialContext:            contextPublicDialContext(dialer),
+		TLSHandshakeTimeout:    timeout,
+		ResponseHeaderTimeout:  timeout,
+		ExpectContinueTimeout:  time.Second,
+		IdleConnTimeout:        30 * time.Second,
+		MaxIdleConns:           4,
+		MaxResponseHeaderBytes: 1 << 20,
+	}
+	return &http.Client{
+		Transport: transport,
+		Timeout:   timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= api.MaxContextURLRedirects {
+				return fmt.Errorf("exceeded max redirects (%d)", api.MaxContextURLRedirects)
+			}
+			if strings.ToLower(req.URL.Scheme) != "https" {
+				return errors.New("redirect to non-https scheme refused")
+			}
+			if req.URL.User != nil {
+				return errors.New("redirect with embedded credentials refused")
+			}
+			return nil
+		},
+	}
+}
+
+func contextPublicDialContext(dialer *net.Dialer) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid address")
+		}
+		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil {
+			return nil, fmt.Errorf("resolve host %q: %w", host, err)
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("host %q resolved to no addresses", host)
+		}
+		for _, ip := range ips {
+			if !isPublicContextIP(ip.IP) {
+				return nil, fmt.Errorf("refusing non-public address for host %q", host)
+			}
+		}
+		var lastErr error
+		for _, ip := range ips {
+			if network == "tcp4" && ip.IP.To4() == nil {
+				continue
+			}
+			if network == "tcp6" && ip.IP.To4() != nil {
+				continue
+			}
+			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.IP.String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			lastErr = err
+		}
+		if lastErr == nil {
+			lastErr = fmt.Errorf("no address usable on network %q", network)
+		}
+		return nil, lastErr
+	}
+}
+
+// isPublicContextIP reports whether ip is a globally routable unicast address.
+// It fails closed for loopback, private, link-local, multicast, unspecified,
+// carrier-grade NAT, benchmarking, and NAT64 ranges.
+func isPublicContextIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		ip = ip4
+	}
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() ||
+		ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() {
+		return false
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		switch {
+		case ip4[0] == 0: // "this network"
+			return false
+		case ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127: // 100.64.0.0/10
+			return false
+		case ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19): // 198.18.0.0/15
+			return false
+		}
+	}
+	// IPv6 transition ranges can carry or translate to an internal IPv4
+	// destination: 64:ff9b::/96 (NAT64), 2002::/16 (6to4), and
+	// 2001:0000::/32 (Teredo).
+	if len(ip) == net.IPv6len {
+		switch {
+		case ip[0] == 0x00 && ip[1] == 0x64 && ip[2] == 0xff && ip[3] == 0x9b:
+			return false
+		case ip[0] == 0x20 && ip[1] == 0x02:
+			return false
+		case ip[0] == 0x20 && ip[1] == 0x01 && ip[2] == 0x00 && ip[3] == 0x00:
+			return false
+		}
+	}
+	return true
+}
 
 // contextSystemEnabled reports whether hub.context_system is enabled for this
 // provisioning/start. Mirrors agentPluginsEnabled: in broker mode the hub's
@@ -123,6 +225,30 @@ func hasContextItems(chain []*config.Template, inlineCfg *api.ScionConfig) bool 
 		}
 	}
 	return false
+}
+
+// mergedContextSourcesForRerender adds contexts present only in the resolved
+// config (for example, an inline context persisted at create time) to the
+// chain/inline sources. Without this fallback a prompt-only re-render would
+// recompute the aggregated context from an empty source list and drop it.
+func mergedContextSourcesForRerender(in rerenderInputs) []contextSourceItem {
+	sources := collectMergedContextSources(in.Chain, in.Inline)
+	if in.Config == nil || len(in.Config.Contexts) == 0 {
+		return sources
+	}
+	seen := make(map[string]bool, len(sources))
+	for _, src := range sources {
+		seen[api.NormalizeContextName(src.item.Name)] = true
+	}
+	for _, item := range in.Config.Contexts {
+		key := api.NormalizeContextName(item.Name)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		sources = append(sources, contextSourceItem{item: item})
+	}
+	return sources
 }
 
 // collectMergedContextSources gathers ContextItems from each template in chain
@@ -190,7 +316,15 @@ func stageAndAggregateContexts(
 	inlineCfg *api.ScionConfig,
 	meta contextRuntimeMetadata,
 ) ([]byte, error) {
-	sources := collectMergedContextSources(chain, inlineCfg)
+	return stageAndAggregateContextSources(ctx, agentHome, collectMergedContextSources(chain, inlineCfg), meta)
+}
+
+func stageAndAggregateContextSources(
+	ctx context.Context,
+	agentHome *agenthome.Home,
+	sources []contextSourceItem,
+	meta contextRuntimeMetadata,
+) ([]byte, error) {
 	prevManifest := readContextManifest(agentHome)
 	if len(sources) == 0 {
 		if len(prevManifest.Mounted) > 0 {
@@ -213,43 +347,25 @@ func stageAndAggregateContexts(
 	}
 
 	var (
-		blocks     []string
-		newMounted []string
-		totalBytes int64
+		newMounted   []string
+		mountedBytes int64
 	)
 
 	for _, src := range sources {
 		item := src.item
-		if item.Disabled {
+		if item.Disabled || item.MountPath == "" {
 			continue
 		}
-		if item.MountPath != "" {
-			cleanMount := path.Clean(item.MountPath)
-			if reserved, collides := collidesWithReservedHomePath(cleanMount); collides {
-				err := fmt.Errorf("context %q: mount_path %q collides with reserved path %q", item.Name, item.MountPath, reserved)
-				if item.Optional {
-					addStartWarning(ctx, fmt.Sprintf("contexts: skipped optional item %q: %v", item.Name, err))
-					continue
-				}
-				return nil, err
+		cleanMount := path.Clean(item.MountPath)
+		if reserved, collides := collidesWithReservedHomePath(cleanMount); collides {
+			err := fmt.Errorf("context %q: mount_path %q collides with reserved path %q", item.Name, item.MountPath, reserved)
+			if item.Optional {
+				addStartWarning(ctx, fmt.Sprintf("contexts: skipped optional item %q: %v", item.Name, err))
+				continue
 			}
-			n, err := stageMountedContextItem(ctx, agentHome, src, cleanMount)
-			if err != nil {
-				if item.Optional {
-					addStartWarning(ctx, fmt.Sprintf("contexts: skipped optional item %q: %v", item.Name, err))
-					continue
-				}
-				return nil, fmt.Errorf("context %q: %w", item.Name, err)
-			}
-			newMounted = append(newMounted, cleanMount)
-			totalBytes += n
-			if totalBytes > api.MaxContextTotalBytes {
-				return nil, fmt.Errorf("contexts: total staged size exceeds limit of %d bytes", api.MaxContextTotalBytes)
-			}
-			continue
+			return nil, err
 		}
-
-		content, err := resolveAggregatedContextContent(ctx, src, meta)
+		n, err := stageMountedContextItem(ctx, agentHome, src, cleanMount)
 		if err != nil {
 			if item.Optional {
 				addStartWarning(ctx, fmt.Sprintf("contexts: skipped optional item %q: %v", item.Name, err))
@@ -257,17 +373,19 @@ func stageAndAggregateContexts(
 			}
 			return nil, fmt.Errorf("context %q: %w", item.Name, err)
 		}
-		if len(content) > api.MaxContextItemBytes {
-			return nil, fmt.Errorf("context %q: content exceeds max size of %d bytes", item.Name, api.MaxContextItemBytes)
+		newMounted = append(newMounted, cleanMount)
+		mountedBytes += n
+		if mountedBytes > api.MaxContextTotalBytes {
+			return nil, fmt.Errorf("contexts: total staged size exceeds limit of %d bytes", api.MaxContextTotalBytes)
 		}
-		totalBytes += int64(len(content))
-		if totalBytes > api.MaxContextTotalBytes {
-			return nil, fmt.Errorf("contexts: total context size exceeds limit of %d bytes", api.MaxContextTotalBytes)
-		}
-		if len(bytes.TrimSpace(content)) == 0 {
-			continue
-		}
-		blocks = append(blocks, formatContextBlock(item.Name, content))
+	}
+
+	blocks, aggregateBytes, err := aggregateContextSources(ctx, sources, meta)
+	if err != nil {
+		return nil, err
+	}
+	if mountedBytes+aggregateBytes > api.MaxContextTotalBytes {
+		return nil, fmt.Errorf("contexts: total context size exceeds limit of %d bytes", api.MaxContextTotalBytes)
 	}
 
 	if len(prevManifest.Mounted) > 0 {
@@ -281,10 +399,47 @@ func stageAndAggregateContexts(
 		}
 	}
 
-	if len(blocks) == 0 {
-		return nil, nil
+	return blocks, nil
+}
+
+// aggregateContextSources returns the XML-tagged instruction block for every
+// active item that is not mounted at a path. It is side-effect free apart from
+// start warnings, so both provisioning and a prompt-only re-render can refresh
+// aggregated context without staging or re-cloning mounted items.
+func aggregateContextSources(ctx context.Context, sources []contextSourceItem, meta contextRuntimeMetadata) ([]byte, int64, error) {
+	var (
+		blocks     []string
+		totalBytes int64
+	)
+	for _, src := range sources {
+		item := src.item
+		if item.Disabled || item.MountPath != "" {
+			continue
+		}
+		content, err := resolveAggregatedContextContent(ctx, src, meta)
+		if err != nil {
+			if item.Optional {
+				addStartWarning(ctx, fmt.Sprintf("contexts: skipped optional item %q: %v", item.Name, err))
+				continue
+			}
+			return nil, 0, fmt.Errorf("context %q: %w", item.Name, err)
+		}
+		if len(content) > api.MaxContextItemBytes {
+			return nil, 0, fmt.Errorf("context %q: content exceeds max size of %d bytes", item.Name, api.MaxContextItemBytes)
+		}
+		totalBytes += int64(len(content))
+		if totalBytes > api.MaxContextTotalBytes {
+			return nil, 0, fmt.Errorf("contexts: total context size exceeds limit of %d bytes", api.MaxContextTotalBytes)
+		}
+		if len(bytes.TrimSpace(content)) == 0 {
+			continue
+		}
+		blocks = append(blocks, formatContextBlock(item.Name, content))
 	}
-	return []byte(strings.Join(blocks, "\n\n")), nil
+	if len(blocks) == 0 {
+		return nil, totalBytes, nil
+	}
+	return []byte(strings.Join(blocks, "\n\n")), totalBytes, nil
 }
 
 func readContextManifest(agentHome *agenthome.Home) contextManifest {
@@ -331,11 +486,27 @@ func pruneRemovedContextMounts(agentHome *agenthome.Home, prevMounted, newMounte
 		keep[path.Clean(p)] = true
 	}
 	for _, p := range prevMounted {
+		// The manifest lives in the agent-writable home, so treat it as
+		// untrusted: a compromised agent could otherwise list "." or a
+		// reserved control-plane path and get RemoveAll to delete it.
+		if err := api.ValidateContextRelPath("context manifest path", p); err != nil {
+			continue
+		}
 		clean := path.Clean(p)
 		if keep[clean] {
 			continue
 		}
+		// .scion is the control-plane directory; never let a manifest entry
+		// delete a file there, even one not in the reserved list yet.
+		if clean == ".scion" || strings.HasPrefix(clean, ".scion/") {
+			continue
+		}
 		if _, collides := collidesWithReservedHomePath(clean); collides {
+			continue
+		}
+		if pathOverlapsMounted(clean, keep) {
+			// The old path is an ancestor or descendant of a new mount. The new
+			// mount may hold content at the old path, so pruning must not delete it.
 			continue
 		}
 		if err := agentHome.RemoveAll(clean); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -343,6 +514,16 @@ func pruneRemovedContextMounts(agentHome *agenthome.Home, prevMounted, newMounte
 		}
 	}
 	return nil
+}
+
+func pathOverlapsMounted(clean string, keep map[string]bool) bool {
+	prefix := clean + "/"
+	for p := range keep {
+		if strings.HasPrefix(p, prefix) || strings.HasPrefix(clean, p+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func resolveAggregatedContextContent(ctx context.Context, src contextSourceItem, meta contextRuntimeMetadata) ([]byte, error) {
@@ -448,6 +629,10 @@ func stageMountedContextItem(ctx context.Context, agentHome *agenthome.Home, src
 			if err := agenthome.CheckTree(tplDir, cleanPath); err != nil {
 				return 0, fmt.Errorf("refused tree %q: %w", item.Path, err)
 			}
+			n, err := contextTreeBytes(tplDir, cleanPath, api.MaxContextTotalBytes)
+			if err != nil {
+				return 0, fmt.Errorf("directory %q: %w", item.Path, err)
+			}
 			lim := agenthome.Limits{
 				MaxFiles: api.MaxContextMountFiles,
 				MaxBytes: api.MaxContextTotalBytes,
@@ -456,7 +641,7 @@ func stageMountedContextItem(ctx context.Context, agentHome *agenthome.Home, src
 			if err := agentHome.InstallTreeFrom(tplDir, cleanPath, cleanMount, lim); err != nil {
 				return 0, fmt.Errorf("failed to install directory %q to %q: %w", item.Path, cleanMount, err)
 			}
-			return 0, nil
+			return n, nil
 		}
 		if !fi.Mode().IsRegular() {
 			return 0, fmt.Errorf("path %q must be a regular file or directory", item.Path)
@@ -487,7 +672,7 @@ func fetchContextURL(ctx context.Context, cfg *api.ContextURL) ([]byte, error) {
 		return nil, errors.New("missing url config")
 	}
 	parsed, err := url.Parse(strings.TrimSpace(cfg.Source))
-	if err != nil || strings.ToLower(parsed.Scheme) != "https" || parsed.Host == "" || parsed.User != nil {
+	if err != nil || strings.ToLower(parsed.Scheme) != "https" || parsed.Hostname() == "" || parsed.User != nil {
 		return nil, errors.New("invalid url.source (must be https without embedded credentials)")
 	}
 	timeout := api.DefaultContextURLTimeout
@@ -508,8 +693,10 @@ func fetchContextURL(ctx context.Context, cfg *api.ContextURL) ([]byte, error) {
 	client := contextHTTPClient(timeout)
 	resp, err := client.Do(req)
 	if err != nil {
-		// Never echo full URL (which could contain a query string).
-		return nil, fmt.Errorf("failed to fetch context URL from host %q: %w", parsed.Host, err)
+		// Never echo the full URL (which could contain a query string with a
+		// token). url.Error's message includes the URL, so report only the
+		// underlying cause.
+		return nil, fmt.Errorf("failed to fetch context URL from host %q: %v", parsed.Host, contextURLErrorCause(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -523,6 +710,14 @@ func fetchContextURL(ctx context.Context, cfg *api.ContextURL) ([]byte, error) {
 		return nil, fmt.Errorf("context URL body exceeds max size of %d bytes", api.MaxContextItemBytes)
 	}
 	return data, nil
+}
+
+func contextURLErrorCause(err error) error {
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		return urlErr.Err
+	}
+	return err
 }
 
 func cloneGitContextIntoHome(ctx context.Context, agentHome *agenthome.Home, cfg *api.ContextGit, cleanMount string) (int64, error) {
@@ -549,7 +744,7 @@ func cloneGitContextIntoHome(ctx context.Context, agentHome *agenthome.Home, cfg
 	}
 	args = append(args, "--", cfg.Repository, cloneDir)
 
-	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_PROTOCOL_FROM_USER=0")
+	env := contextGitEnv()
 	if out, err := contextGitRunner(ctx, args, env); err != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg != "" {
@@ -571,6 +766,10 @@ func cloneGitContextIntoHome(ctx context.Context, agentHome *agenthome.Home, cfg
 	if err := agenthome.CheckTree(srcHome, srcRel); err != nil {
 		return 0, fmt.Errorf("refused cloned tree %q: %w", srcRel, err)
 	}
+	n, err := contextTreeBytes(srcHome, srcRel, api.MaxContextTotalBytes)
+	if err != nil {
+		return 0, fmt.Errorf("cloned tree %q: %w", srcRel, err)
+	}
 	lim := agenthome.Limits{
 		MaxFiles: api.MaxContextMountFiles,
 		MaxBytes: api.MaxContextTotalBytes,
@@ -579,7 +778,79 @@ func cloneGitContextIntoHome(ctx context.Context, agentHome *agenthome.Home, cfg
 	if err := agentHome.InstallTreeFrom(srcHome, srcRel, cleanMount, lim); err != nil {
 		return 0, fmt.Errorf("failed to install cloned repository to %q: %w", cleanMount, err)
 	}
-	return 0, nil
+	return n, nil
+}
+
+// contextTreeBytes sums regular-file sizes below rel. It is called after
+// CheckTree, so it can rely on a tree without links or special files.
+func contextTreeBytes(home *agenthome.Home, rel string, max int64) (int64, error) {
+	var total int64
+	var walk func(string, int) error
+	walk = func(p string, depth int) error {
+		if depth > 32 {
+			return errors.New("tree exceeds maximum depth")
+		}
+		fi, err := home.Lstat(p)
+		if err != nil {
+			return err
+		}
+		if fi.IsDir() {
+			entries, err := home.ReadDir(p)
+			if err != nil {
+				return err
+			}
+			for _, entry := range entries {
+				if agenthome.SkipCopyName(entry.Name(), entry.IsDir()) {
+					continue
+				}
+				if err := walk(path.Join(p, entry.Name()), depth+1); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		if !fi.Mode().IsRegular() {
+			return fmt.Errorf("%q is not a regular file", p)
+		}
+		total += fi.Size()
+		if total > max {
+			return fmt.Errorf("tree exceeds %d bytes", max)
+		}
+		return nil
+	}
+	if rel == "." {
+		entries, err := home.ReadDir(".")
+		if err != nil {
+			return 0, err
+		}
+		for _, entry := range entries {
+			if agenthome.SkipCopyName(entry.Name(), entry.IsDir()) {
+				continue
+			}
+			if err := walk(entry.Name(), 1); err != nil {
+				return 0, err
+			}
+		}
+		return total, nil
+	}
+	if err := walk(rel, 0); err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
+// contextGitEnv returns the host environment with the context clone's
+// non-interactive overrides replacing, not shadowing, any inherited value.
+func contextGitEnv() []string {
+	hostEnv := os.Environ()
+	env := make([]string, 0, len(hostEnv)+2)
+	for _, entry := range hostEnv {
+		if strings.HasPrefix(entry, "GIT_TERMINAL_PROMPT=") || strings.HasPrefix(entry, "GIT_PROTOCOL_FROM_USER=") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return append(env, "GIT_TERMINAL_PROMPT=0", "GIT_PROTOCOL_FROM_USER=0")
 }
 
 func formatContextBlock(name string, content []byte) string {

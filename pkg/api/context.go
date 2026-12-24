@@ -46,6 +46,12 @@ const (
 	MaxContextItems = 64
 	// MaxContextNameLen bounds the length of ContextItem.Name.
 	MaxContextNameLen = 128
+	// MaxContextDescriptionLen bounds ContextItem.Description.
+	MaxContextDescriptionLen = 1024
+	// MaxContextPathLen bounds ContextItem.Path and ContextItem.MountPath.
+	MaxContextPathLen = 1024
+	// MaxContextRepositoryLen bounds a Git repository or URL source.
+	MaxContextRepositoryLen = 2048
 	// MaxContextItemBytes bounds the size of a single context item's content.
 	MaxContextItemBytes = 1 << 20 // 1 MiB
 	// MaxContextTotalBytes bounds the combined size of all staged context items.
@@ -64,7 +70,7 @@ const (
 
 var (
 	contextNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
-	scpGitURLRe   = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[A-Za-z0-9._/-]+$`)
+	scpGitURLRe   = regexp.MustCompile(`^[A-Za-z0-9._-]+@([A-Za-z0-9.-]+):[A-Za-z0-9._/-]+$`)
 )
 
 // ContextGit configures a git-sourced ContextItem.
@@ -144,8 +150,10 @@ func ValidateContexts(items []ContextItem) error {
 			continue
 		}
 		mountKey := path.Clean(item.MountPath)
-		if prevName, dup := seenMounts[mountKey]; dup {
-			return fmt.Errorf("contexts[%d]: (%s): duplicate mount_path %q (already used by %q)", i, item.Name, mountKey, prevName)
+		for prevMount, prevName := range seenMounts {
+			if mountKey == prevMount || strings.HasPrefix(mountKey, prevMount+"/") || strings.HasPrefix(prevMount, mountKey+"/") {
+				return fmt.Errorf("contexts[%d]: (%s): mount_path %q overlaps mount_path %q used by %q", i, item.Name, mountKey, prevMount, prevName)
+			}
 		}
 		seenMounts[mountKey] = item.Name
 	}
@@ -162,6 +170,9 @@ func (c ContextItem) Validate() error {
 	}
 	if !contextNameRe.MatchString(c.Name) {
 		return fmt.Errorf("invalid name %q (must match %s)", c.Name, contextNameRe.String())
+	}
+	if len(c.Description) > MaxContextDescriptionLen {
+		return fmt.Errorf("description exceeds max length of %d", MaxContextDescriptionLen)
 	}
 	if c.Disabled {
 		return nil
@@ -181,6 +192,9 @@ func (c ContextItem) Validate() error {
 	case ContextTypeFile:
 		if c.Path == "" {
 			return fmt.Errorf("(%s): type %q requires path", c.Name, c.Type)
+		}
+		if len(c.Path) > MaxContextPathLen {
+			return fmt.Errorf("(%s): path exceeds max length of %d", c.Name, MaxContextPathLen)
 		}
 		if c.Text != "" || c.Git != nil || c.URL != nil {
 			return fmt.Errorf("(%s): type %q only allows path", c.Name, c.Type)
@@ -226,6 +240,9 @@ func (c ContextItem) Validate() error {
 	}
 
 	if c.MountPath != "" {
+		if len(c.MountPath) > MaxContextPathLen {
+			return fmt.Errorf("(%s): mount_path exceeds max length of %d", c.Name, MaxContextPathLen)
+		}
 		if err := validateSafeContextRelPath("mount_path", c.MountPath); err != nil {
 			return fmt.Errorf("(%s): %w", c.Name, err)
 		}
@@ -234,8 +251,8 @@ func (c ContextItem) Validate() error {
 		if c.MountPath == "" {
 			return fmt.Errorf("(%s): file_mode requires mount_path", c.Name)
 		}
-		if *c.FileMode > 0o777 {
-			return fmt.Errorf("(%s): invalid file_mode %#o (special bits not allowed; must be <= 0777)", c.Name, *c.FileMode)
+		if *c.FileMode < 0 || *c.FileMode > 0o777 {
+			return fmt.Errorf("(%s): invalid file_mode %#o (special bits not allowed; must be 0..0777)", c.Name, *c.FileMode)
 		}
 	}
 	return nil
@@ -245,6 +262,9 @@ func validateContextGit(g *ContextGit) error {
 	repo := strings.TrimSpace(g.Repository)
 	if repo == "" {
 		return fmt.Errorf("git.repository is required")
+	}
+	if len(repo) > MaxContextRepositoryLen {
+		return fmt.Errorf("git.repository exceeds max length of %d", MaxContextRepositoryLen)
 	}
 	if strings.HasPrefix(repo, "-") {
 		return fmt.Errorf("git.repository must not start with '-'")
@@ -262,26 +282,46 @@ func validateContextGit(g *ContextGit) error {
 			if u.User != nil {
 				return fmt.Errorf("git.repository must not embed credentials")
 			}
-			if u.Host == "" {
-				return fmt.Errorf("git.repository URL must include host")
-			}
 		case "ssh":
-			if u.Host == "" {
-				return fmt.Errorf("git.repository SSH URL must include host")
+			// A user is normal for ssh (git@host); the host check below is
+			// what prevents the host being parsed as an ssh option.
+			if u.User != nil {
+				if _, hasPassword := u.User.Password(); hasPassword {
+					return fmt.Errorf("git.repository must not embed credentials")
+				}
 			}
 		default:
 			return fmt.Errorf("git.repository scheme %q is not allowed (must be https, ssh, or git)", u.Scheme)
 		}
-	} else if !scpGitURLRe.MatchString(repo) {
-		return fmt.Errorf("git.repository must be an https://, ssh://, git://, or SCP-style git URL")
+		host := u.Hostname()
+		if host == "" {
+			return fmt.Errorf("git.repository URL must include host")
+		}
+		if strings.HasPrefix(host, "-") {
+			return fmt.Errorf("git.repository host must not start with '-'")
+		}
+	} else {
+		m := scpGitURLRe.FindStringSubmatch(repo)
+		if m == nil {
+			return fmt.Errorf("git.repository must be an https://, ssh://, git://, or SCP-style git URL")
+		}
+		if strings.HasPrefix(m[1], "-") {
+			return fmt.Errorf("git.repository host must not start with '-'")
+		}
 	}
 
 	if g.Ref != "" {
+		if len(g.Ref) > MaxContextPathLen {
+			return fmt.Errorf("git.ref exceeds max length of %d", MaxContextPathLen)
+		}
 		if strings.HasPrefix(g.Ref, "-") || strings.ContainsAny(g.Ref, "\x00 \t\r\n") || strings.Contains(g.Ref, "..") {
 			return fmt.Errorf("invalid git.ref %q", g.Ref)
 		}
 	}
 	if g.Subpath != "" {
+		if len(g.Subpath) > MaxContextPathLen {
+			return fmt.Errorf("git.subpath exceeds max length of %d", MaxContextPathLen)
+		}
 		if err := validateSafeContextRelPath("git.subpath", g.Subpath); err != nil {
 			return err
 		}
@@ -297,6 +337,9 @@ func validateContextURL(u *ContextURL) error {
 	if raw == "" {
 		return fmt.Errorf("url.source is required")
 	}
+	if len(raw) > MaxContextRepositoryLen {
+		return fmt.Errorf("url.source exceeds max length of %d", MaxContextRepositoryLen)
+	}
 	parsed, err := url.Parse(raw)
 	if err != nil {
 		return fmt.Errorf("invalid url.source: %w", err)
@@ -304,8 +347,11 @@ func validateContextURL(u *ContextURL) error {
 	if strings.ToLower(parsed.Scheme) != "https" {
 		return fmt.Errorf("url.source must use https scheme")
 	}
-	if parsed.Host == "" {
+	if parsed.Hostname() == "" {
 		return fmt.Errorf("url.source must include host")
+	}
+	if strings.HasPrefix(parsed.Hostname(), "-") {
+		return fmt.Errorf("url.source host must not start with '-'")
 	}
 	if parsed.User != nil {
 		return fmt.Errorf("url.source must not embed credentials")
@@ -346,9 +392,19 @@ func DedupeContextItems(items []ContextItem) []ContextItem {
 	return out
 }
 
+// ValidateContextRelPath ensures p is a clean, relative, slash-separated path
+// with no traversal segments, drive letters, or backslashes. It is used for
+// context paths and for pruning the agent-writable context manifest.
+func ValidateContextRelPath(field, p string) error {
+	return validateSafeContextRelPath(field, p)
+}
+
 // validateSafeContextRelPath ensures p is a clean, relative, slash-separated
 // path with no traversal segments, drive letters, or backslashes.
 func validateSafeContextRelPath(field, p string) error {
+	if p == "" {
+		return fmt.Errorf("%s must not be empty", field)
+	}
 	if strings.ContainsRune(p, '\x00') {
 		return fmt.Errorf("%s contains NUL byte", field)
 	}
@@ -357,6 +413,13 @@ func validateSafeContextRelPath(field, p string) error {
 	}
 	if strings.HasPrefix(p, "/") {
 		return fmt.Errorf("%s must be relative", field)
+	}
+	// Reject traversal segments before cleaning, so "a/../b" is refused
+	// rather than silently normalized to "b".
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return fmt.Errorf("%s escapes its root directory", field)
+		}
 	}
 	// Reject Windows drive-letter prefixes (e.g. "C:foo" or "C:/foo").
 	if len(p) >= 2 && p[1] == ':' && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) {

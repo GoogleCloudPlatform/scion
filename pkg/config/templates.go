@@ -152,6 +152,13 @@ func (t *Template) LoadConfig() (*api.ScionConfig, error) {
 		})
 	}
 
+	if err := api.ValidateContexts(cfg.Contexts); err != nil {
+		return nil, fmt.Errorf("invalid contexts config in %s: %w", configPath, &TemplatePreflightError{
+			Field:   "contexts",
+			Message: err.Error(),
+		})
+	}
+
 	if err := cfg.CloneDepth.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid config in %s: %w", configPath, &TemplatePreflightError{
 			Field:   "clone_depth",
@@ -1248,6 +1255,12 @@ func ValidateTemplateConfigPreflight(cfg *api.ScionConfig) []ValidationError {
 	if err := api.ValidateMCPServers(cfg.MCPServers); err != nil {
 		findings = append(findings, ValidationError{
 			Path:    "mcp_servers",
+			Message: err.Error(),
+		})
+	}
+	if err := api.ValidateContexts(cfg.Contexts); err != nil {
+		findings = append(findings, ValidationError{
+			Path:    "contexts",
 			Message: err.Error(),
 		})
 	}
