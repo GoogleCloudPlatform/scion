@@ -59,11 +59,11 @@ func (h *Handler) providerCanRecall() bool {
 }
 
 // readKindsFor computes the read_context kinds enabled for one connection.
-// Gating is per kind: the four reply-history kinds need hub.voice_recall, and
-// inbox needs hub.voice_mode, web.inbox_dashboard, an interactive or dev human
-// session and the negotiated inbox_read_v1 capability on the ext subprotocol.
-// inbox never depends on hub.voice_recall. The transport recall capability is
-// granted when the set is non-empty.
+// Gating is per kind: the four reply-history kinds need RecallEnabled
+// (hub.voice_mode), and inbox needs hub.voice_mode, web.inbox_dashboard, an
+// interactive or dev human session and the negotiated inbox_read_v1 capability
+// on the ext subprotocol. The transport recall capability is granted when the
+// set is non-empty.
 func (h *Handler) readKindsFor(ctx context.Context, snap AuthSnapshot, hello voiceproto.SessionHelloMessage, subprotocol string) []recall.Kind {
 	ext := subprotocol == SubprotocolV1Ext
 	legacy := h.recallGrantable()

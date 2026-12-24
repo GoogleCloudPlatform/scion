@@ -149,9 +149,9 @@ func answerOf(t *testing.T, msgs []voiceproto.Message) voiceproto.AnswerSourceMe
 
 const inboxSeedSpeech = "Two decisions need you. One review needs your response. You've been asked to review one item. Three unread conversations."
 
-// hub.voice_recall is OFF; the Inbox is on. The kind works end to end and the
+// Legacy recall is OFF (RecallEnabled false); the Inbox is on. The kind works end to end and the
 // reply-history kinds stay out.
-func TestInboxWire_WorksWithoutVoiceRecall(t *testing.T) {
+func TestInboxWire_WorksWithoutLegacyRecall(t *testing.T) {
 	w := newInboxWire(t, false, true)
 	conn, ready := w.connect(t, SubprotocolV1Ext, voiceproto.CapabilityRecall, voiceproto.CapabilityInboxReadV1)
 	if !ready.HasCapability(voiceproto.CapabilityInboxReadV1) || !ready.HasCapability(voiceproto.CapabilityRecall) {

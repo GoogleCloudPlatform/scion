@@ -94,8 +94,8 @@ func (d voiceDeps) ReadRecall(ctx context.Context, snap hubvoice.AuthSnapshot, q
 }
 
 // isInboxQuery reports whether q asks for the Inbox. Such a query is routed
-// before the personal-delegate seam (it needs no delegate row and no
-// hub.voice_recall); any other query that merely contains an inbox request is
+// before the personal-delegate seam (it needs no delegate row);
+// any other query that merely contains an inbox request is
 // refused by the delegate area, never silently split.
 func isInboxQuery(q recall.Query) bool {
 	for _, fr := range q.Requests {

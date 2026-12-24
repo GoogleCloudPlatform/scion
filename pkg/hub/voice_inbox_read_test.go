@@ -48,10 +48,10 @@ func voiceInboxSnap(t *testing.T, f *chatFixture, kind hubvoice.CredentialKind) 
 	return hubvoice.AuthSnapshot{UserID: u.ID(), Identity: u, CredentialKind: kind}
 }
 
-func enableVoiceInbox(t *testing.T, f *chatFixture, voiceMode, voiceRecall, dashboard bool) {
+func enableVoiceInbox(t *testing.T, f *chatFixture, voiceMode, dashboard bool) {
 	t.Helper()
 	setExperimentOverrides(t, f.srv, map[string]bool{
-		experiments.VoiceMode: voiceMode, experiments.VoiceRecall: voiceRecall, experiments.InboxDashboard: dashboard,
+		experiments.VoiceMode: voiceMode, experiments.InboxDashboard: dashboard,
 	})
 }
 
@@ -63,16 +63,14 @@ func TestVoiceInbox_ReadAllowedMatrix(t *testing.T) {
 	ctx := context.Background()
 	human := voiceInboxSnap(t, f, hubvoice.CredentialKindInteractive)
 
-	// inbox needs voice_mode and the dashboard; voice_recall is irrelevant.
-	for _, recallOn := range []bool{false, true} {
-		enableVoiceInbox(t, f, true, recallOn, true)
-		assert.True(t, d.InboxReadAllowed(ctx, human), "voice_recall=%v", recallOn)
-	}
-	enableVoiceInbox(t, f, true, true, false)
+	// inbox needs voice_mode and the dashboard.
+	enableVoiceInbox(t, f, true, true)
+	assert.True(t, d.InboxReadAllowed(ctx, human))
+	enableVoiceInbox(t, f, true, false)
 	assert.False(t, d.InboxReadAllowed(ctx, human), "dashboard off")
-	enableVoiceInbox(t, f, false, true, true)
+	enableVoiceInbox(t, f, false, true)
 	assert.False(t, d.InboxReadAllowed(ctx, human), "voice mode off")
-	enableVoiceInbox(t, f, true, false, true)
+	enableVoiceInbox(t, f, true, true)
 
 	// The credential kind is the recorded one; unset or mismatched denies.
 	for name, snap := range map[string]hubvoice.AuthSnapshot{
@@ -139,17 +137,18 @@ func authctxWithGen(ctx context.Context, f *chatFixture, _ *AuthenticatedUser) c
 	return ctx
 }
 
-// Legacy reply-history kinds still need voice_recall even when inbox is on,
-// and an inbox request never reaches the delegate area.
-func TestVoiceInbox_LegacyKindsStillNeedVoiceRecall(t *testing.T) {
+// Legacy reply-history kinds still need voice mode even when the dashboard is
+// on, and an inbox request never reaches the delegate area.
+func TestVoiceInbox_LegacyKindsStillNeedVoiceMode(t *testing.T) {
 	f := newChatFixture(t)
 	d := voiceDeps{s: f.srv}
 	ctx := context.Background()
 	snap := voiceInboxSnap(t, f, hubvoice.CredentialKindInteractive)
 
-	enableVoiceInbox(t, f, true, false, true)
+	enableVoiceInbox(t, f, false, true)
 	_, err := d.ReadRecall(ctx, snap, recall.Query{Requests: []recall.FactRequest{{Kind: recall.KindProjects, Limit: 5}}})
-	assert.ErrorIs(t, err, hubdelegate.ErrExperimentDisabled, "voice_recall off must still block the legacy kinds")
+	assert.ErrorIs(t, err, hubdelegate.ErrExperimentDisabled, "voice mode off must still block the legacy kinds")
+	enableVoiceInbox(t, f, true, true)
 
 	// A mixed request is refused, never split or silently answered.
 	for _, q := range []recall.Query{
@@ -162,8 +161,8 @@ func TestVoiceInbox_LegacyKindsStillNeedVoiceRecall(t *testing.T) {
 		assert.ErrorIs(t, err, hubdelegate.ErrInvalidSendInput)
 		assert.Nil(t, facts.Inbox)
 	}
-	// The delegate area itself refuses an inbox request even with voice_recall on.
-	enableVoiceInbox(t, f, true, true, true)
+	// The delegate area itself refuses an inbox request with voice mode on.
+	enableVoiceInbox(t, f, true, true)
 	user := snap.Identity.(principal.Identity)
 	_, err = f.srv.delegateArea().ReadRecall(ctx, user, recall.Query{Requests: []recall.FactRequest{{Kind: recall.KindInbox}}})
 	assert.ErrorIs(t, err, hubdelegate.ErrInvalidSendInput)
@@ -180,7 +179,7 @@ func TestVoiceInbox_DeniedReadsAreUnavailableHereWithNoData(t *testing.T) {
 	}}}
 	d := voiceDeps{s: f.srv}
 	q := recall.Query{Requests: []recall.FactRequest{{Kind: recall.KindInbox}}}
-	enableVoiceInbox(t, f, true, false, true)
+	enableVoiceInbox(t, f, true, true)
 
 	denied := map[string]hubvoice.AuthSnapshot{
 		"unset credential kind": voiceInboxSnap(t, f, ""),
@@ -200,7 +199,7 @@ func TestVoiceInbox_DeniedReadsAreUnavailableHereWithNoData(t *testing.T) {
 	assert.Zero(t, ran.Load(), "no source may run, and no context may be built, for a denied read")
 
 	// The dashboard turned off after the read began: same fixed result.
-	enableVoiceInbox(t, f, true, false, false)
+	enableVoiceInbox(t, f, true, false)
 	facts, err := d.ReadRecall(context.Background(), voiceInboxSnap(t, f, hubvoice.CredentialKindInteractive), q)
 	require.NoError(t, err)
 	assert.Equal(t, "unavailable_here", facts.Reason)
@@ -239,7 +238,7 @@ func leakyInboxSources(seen *atomic.Pointer[context.Context]) []inboxSourceEntry
 
 func TestVoiceInbox_ReadProjectsAllowlistOnlyAndBindsContext(t *testing.T) {
 	f := newChatFixture(t)
-	enableVoiceInbox(t, f, true, false, true)
+	enableVoiceInbox(t, f, true, true)
 	var seen atomic.Pointer[context.Context]
 	f.srv.inboxSourcesForTest = leakyInboxSources(&seen)
 	d := voiceDeps{s: f.srv}
@@ -281,7 +280,7 @@ func TestVoiceInbox_ReadProjectsAllowlistOnlyAndBindsContext(t *testing.T) {
 // after binding it is, and that surfaces as a named gap, never as zero.
 func TestVoiceInbox_BinderKeepsReviewsAvailable(t *testing.T) {
 	f := newChatFixture(t)
-	enableVoiceInbox(t, f, true, false, true)
+	enableVoiceInbox(t, f, true, true)
 	snap := voiceInboxSnap(t, f, hubvoice.CredentialKindInteractive)
 	u := snap.Identity.(UserIdentity)
 	v := inboxViewer{userID: u.ID(), user: u}
@@ -478,7 +477,7 @@ func TestVoiceInbox_RealSourcesConcurrentlyShareMemosRaceFree(t *testing.T) {
 // their own sources, and cancellation propagates (the flight detaches it).
 func TestVoiceInbox_BypassesSummaryFlight(t *testing.T) {
 	f := newChatFixture(t)
-	enableVoiceInbox(t, f, true, false, true)
+	enableVoiceInbox(t, f, true, true)
 	var runs atomic.Int32
 	gate := make(chan struct{})
 	f.srv.inboxSourcesForTest = []inboxSourceEntry{{key: InboxCategoryDecisions, run: func(ctx context.Context, _ inboxViewer, _ int, _ string) InboxCategory {
@@ -531,7 +530,7 @@ func TestVoiceInbox_BypassesSummaryFlight(t *testing.T) {
 
 func TestVoiceInbox_PartialTimeoutSlowChatIsPartialNotCleared(t *testing.T) {
 	f := newChatFixture(t)
-	enableVoiceInbox(t, f, true, false, true)
+	enableVoiceInbox(t, f, true, true)
 	zero := func(key string) inboxSourceEntry {
 		return inboxSourceEntry{key: key, run: func(context.Context, inboxViewer, int, string) InboxCategory {
 			c := InboxCategory{State: InboxStateOK, CountsTowardTotal: true}
