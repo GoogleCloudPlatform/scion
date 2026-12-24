@@ -25,6 +25,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -39,6 +40,11 @@ type mockOpenAIRoute struct {
 	clarifyText     string
 	inputTranscript string
 	evidenceMode    providertest.EvidenceMode
+	// lateFinalDelay, when positive with inputTranscript set, delivers the
+	// final input transcription this long after response.done.
+	lateFinalDelay time.Duration
+	// lateFinalWrongItem delivers the late final under an unrelated item id.
+	lateFinalWrongItem bool
 }
 
 // mockOpenAIServer is a local offline fake OpenAI Realtime GA WebSocket server
@@ -414,6 +420,18 @@ func newMockOpenAIServer(t *testing.T) *mockOpenAIServer {
 						},
 					},
 				})
+				if route.lateFinalDelay > 0 && route.inputTranscript != "" && committedItemID != "" {
+					time.Sleep(route.lateFinalDelay)
+					itemID := committedItemID
+					if route.lateFinalWrongItem {
+						itemID = "item_unrelated"
+					}
+					_ = conn.WriteJSON(map[string]any{
+						"type":       "conversation.item.input_audio_transcription.completed",
+						"item_id":    itemID,
+						"transcript": route.inputTranscript,
+					})
+				}
 			}
 		}
 	}))
