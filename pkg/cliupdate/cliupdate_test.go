@@ -22,6 +22,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -502,6 +503,89 @@ func TestURLRedaction(t *testing.T) {
 	assert.NotContains(t, clean, "deadbeef")
 	assert.NotContains(t, clean, "tok999")
 	assert.Contains(t, clean, "https://objects.githubusercontent.com/dl/file.tar.gz")
+
+	// RedactURL strips ANSI escape sequences and control characters.
+	ansiURL := "https://example.com/\x1b[31mred"
+	assert.Equal(t, "https://example.com/red", RedactURL(ansiURL))
+	assert.NotContains(t, RedactURL(ansiURL), "\x1b")
+}
+
+func TestGitHubSource_ResolveValidatesManifestReleaseURL(t *testing.T) {
+	badURLs := []string{
+		"https://github.com/GoogleCloudPlatform/scion/releases/tag/\x1b[31mv1.2.0",
+		"file:///etc/passwd",
+		"https://evil.example/releases/v1.2.0",
+		"https://user:secret@github.com/GoogleCloudPlatform/scion/releases/tag/v1.2.0",
+		"https://github.com/GoogleCloudPlatform/scion/releases/tag/v1.2.0?token=xyz",
+		"https://github.com/GoogleCloudPlatform/scion/releases/tag/v1.2.0#frag",
+	}
+
+	for _, bad := range badURLs {
+		t.Run(StripControlChars(bad), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				encodedURL, mErr := json.Marshal(bad)
+				require.NoError(t, mErr)
+				payload := fmt.Sprintf(`{"channels":{"stable":{"version":"v1.2.0","url":%s}}}`, encodedURL)
+				_, _ = w.Write([]byte(payload))
+			}))
+			defer srv.Close()
+
+			src := &GitHubSource{
+				Repo:              DefaultGitHubRepo,
+				ManifestURL:       srv.URL + "/LATEST.json",
+				DownloadBaseURL:   srv.URL,
+				AllowLoopbackHTTP: true,
+			}
+			rel, err := src.Resolve(context.Background(), ResolveRequest{
+				CurrentVersion: "v1.0.0",
+				Channel:        "stable",
+				GOOS:           "linux",
+				GOARCH:         "amd64",
+			})
+			require.NoError(t, err)
+			expectedFallback := srv.URL + "/" + DefaultGitHubRepo + "/releases/tag/v1.2.0"
+			assert.Equal(t, expectedFallback, rel.ReleaseURL)
+		})
+	}
+}
+
+func TestExtractTarGzSingleBinary_BoundsTrailingDecompression(t *testing.T) {
+	tree, err := privatefs.OpenTree(t.TempDir(), privatefs.TreeOptions{CreateAnchor: true})
+	require.NoError(t, err)
+	defer func() { _ = tree.Close() }()
+
+	// Build a tar.gz with a valid "scion" entry followed by >maxBytes+1MiB of
+	// compressed trailing bytes (a huge second entry body that tar reads while
+	// scanning after the first entry) so the gzip LimitReader bounds reads.
+	const maxBytes int64 = 1024
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	body := []byte("valid-binary")
+	require.NoError(t, tw.WriteHeader(&tar.Header{
+		Name:     "scion",
+		Typeflag: tar.TypeReg,
+		Mode:     0o755,
+		Size:     int64(len(body)),
+	}))
+	_, err = tw.Write(body)
+	require.NoError(t, err)
+	require.NoError(t, tw.Flush())
+	// Write > maxBytes + 1 MiB of non-zero bytes directly to gzip stream before
+	// closing (no tar EOF zero blocks), simulating a trailing decompression bomb.
+	chunk := bytes.Repeat([]byte("A"), 64*1024)
+	for written := int64(0); written < maxBytes+(2<<20); written += int64(len(chunk)) {
+		_, err = gz.Write(chunk)
+		require.NoError(t, err)
+	}
+	require.NoError(t, gz.Close())
+
+	archivePath := filepath.Join(t.TempDir(), "trailing-bomb.tar.gz")
+	require.NoError(t, os.WriteFile(archivePath, buf.Bytes(), 0o600))
+
+	err = extractTarGzSingleBinary(archivePath, tree, "scion-out", "scion", maxBytes)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrArchiveInvalid)
 }
 
 func TestStripControlCharsAndSanitizeVersion(t *testing.T) {

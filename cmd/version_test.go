@@ -92,7 +92,7 @@ func TestVersionCheckJSONIncludesUpdateInfo(t *testing.T) {
 				"channels": {
 					"preview": {
 						"version": "v0.3.0-preview.3",
-						"url": "https://example.com/v0.3.0-preview.3"
+						"url": "https://github.com/GoogleCloudPlatform/scion/releases/tag/v0.3.0-preview.3"
 					}
 				}
 			}`)),
@@ -109,7 +109,7 @@ func TestVersionCheckJSONIncludesUpdateInfo(t *testing.T) {
 	assert.Equal(t, "preview", result["channel"])
 	assert.Equal(t, true, result["updateAvailable"])
 	assert.Equal(t, "v0.3.0-preview.3", result["latestVersion"])
-	assert.Equal(t, "https://example.com/v0.3.0-preview.3", result["releaseUrl"])
+	assert.Equal(t, "https://github.com/GoogleCloudPlatform/scion/releases/tag/v0.3.0-preview.3", result["releaseUrl"])
 }
 
 func TestVersionCheckTextReportsAvailableUpdate(t *testing.T) {
@@ -118,7 +118,7 @@ func TestVersionCheckTextReportsAvailableUpdate(t *testing.T) {
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Status:     "200 OK",
-			Body:       io.NopCloser(strings.NewReader(`{"channels":{"preview":{"version":"v0.3.0-preview.3","url":"https://example.com/release"}}}`)),
+			Body:       io.NopCloser(strings.NewReader(`{"channels":{"preview":{"version":"v0.3.0-preview.3","url":"https://github.com/GoogleCloudPlatform/scion/releases/tag/v0.3.0-preview.3"}}}`)),
 		}, nil
 	})}
 
@@ -126,7 +126,7 @@ func TestVersionCheckTextReportsAvailableUpdate(t *testing.T) {
 		require.NoError(t, runVersionCommand())
 	})
 
-	assert.Equal(t, "scion v0.3.0-preview.2 (commit abc12345)\n\nUpdate available: v0.3.0-preview.3 (source: github)\n  https://example.com/release\n", output)
+	assert.Equal(t, "scion v0.3.0-preview.2 (commit abc12345)\n\nUpdate available: v0.3.0-preview.3 (source: github)\n  https://github.com/GoogleCloudPlatform/scion/releases/tag/v0.3.0-preview.3\n", output)
 }
 
 func TestVersionCheckTextReportsLatestVersion(t *testing.T) {

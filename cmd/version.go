@@ -89,7 +89,7 @@ var versionCmd = &cobra.Command{
 					result["channel"] = checkRes.Channel
 					result["updateAvailable"] = checkRes.UpdateAvailable
 					result["latestVersion"] = cliupdate.SanitizeVersionForDisplay(checkRes.TargetVersion)
-					result["releaseUrl"] = checkRes.ReleaseURL
+					result["releaseUrl"] = cliupdate.RedactURL(checkRes.ReleaseURL)
 				}
 			}
 

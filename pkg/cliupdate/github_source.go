@@ -133,7 +133,9 @@ func (g *GitHubSource) Resolve(ctx context.Context, req ResolveRequest) (*Resolv
 			return nil, fmt.Errorf("github source: channel %q has no published release in LATEST.json", channel)
 		}
 		targetTag = chInfo.Version
-		releaseURL = chInfo.URL
+		if g.isValidReleaseURL(chInfo.URL) {
+			releaseURL = chInfo.URL
+		}
 		if chInfo.Date != "" {
 			if t, err := time.Parse(time.RFC3339, chInfo.Date); err == nil {
 				publishedAt = t
@@ -219,6 +221,24 @@ func (g *GitHubSource) openURL(ctx context.Context, rawURL string, maxBytes int6
 		return nil, 0, fmt.Errorf("github source: download %s exceeds size limit (%d > %d bytes)", RedactURL(rawURL), resp.ContentLength, maxBytes)
 	}
 	return resp.Body, resp.ContentLength, nil
+}
+
+func (g *GitHubSource) isValidReleaseURL(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	if err := config.ValidateCLIUpdateRemoteURL(raw, g.AllowLoopbackHTTP); err != nil {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "github.com" || (g.AllowLoopbackHTTP && isLoopbackHost(host))
 }
 
 func (g *GitHubSource) validateManifestURL(raw string) error {

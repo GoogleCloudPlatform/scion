@@ -27,6 +27,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -326,4 +327,19 @@ func TestRollback_RefusesDifferentTargetPathUnlessForceReplace(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, rbRes.Applied)
 	require.NoError(t, RunSelfCheck(context.Background(), targetB, "v1.0.0"))
+}
+
+func TestAcquireUpdateLock_RefusesSymlinkedUpdateDir(t *testing.T) {
+	realDir := t.TempDir()
+	linkDir := filepath.Join(t.TempDir(), "update-link")
+	require.NoError(t, os.Symlink(realDir, linkDir))
+
+	tree, lock, err := AcquireUpdateLock(linkDir)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, scionfs.ErrSymlink)
+	assert.Nil(t, tree)
+	assert.Nil(t, lock)
+
+	_, statErr := os.Stat(filepath.Join(realDir, lockFilename))
+	assert.True(t, os.IsNotExist(statErr), "update.lock must not be created inside symlink target")
 }

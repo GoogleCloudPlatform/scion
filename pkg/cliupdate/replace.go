@@ -125,8 +125,16 @@ func CheckDirWritable(dir string) error {
 }
 
 // AcquireUpdateLock opens ~/.scion/update via privatefs and acquires an
-// exclusive advisory lock on update.lock.
+// exclusive advisory lock on update.lock. It refuses a symlink or reparse
+// point at updateDir before opening or creating lock state.
 func AcquireUpdateLock(updateDir string) (*privatefs.Tree, *filelock.Lock, error) {
+	if info, err := os.Lstat(updateDir); err == nil {
+		if scionfs.IsSymlinkOrReparse(info.Mode()) {
+			return nil, nil, fmt.Errorf("refusing symlinked update directory %s: %w", updateDir, scionfs.ErrSymlink)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, fmt.Errorf("stat update directory %s: %w", updateDir, err)
+	}
 	tree, err := privatefs.OpenTree(updateDir, privatefs.TreeOptions{CreateAnchor: true})
 	if err != nil {
 		return nil, nil, fmt.Errorf("open private update directory %s: %w", updateDir, err)

@@ -128,7 +128,7 @@ func TestValidateCLIUpdateRemoteURL(t *testing.T) {
 	assert.Error(t, ValidateCLIUpdateRemoteURL("http://127.0.0.1:8080/manifest", false))
 	assert.Error(t, ValidateCLIUpdateRemoteURL("http://localhost:8080/manifest", false))
 
-	// file://, userinfo, non-HTTPS, non-ASCII host must all fail.
+	// file://, userinfo, non-HTTPS, non-ASCII host, percent-encoded host, and IPv6 zone IDs must all fail.
 	rejected := []string{
 		"file:///etc/passwd",
 		"file://localhost/tmp/foo",
@@ -138,11 +138,22 @@ func TestValidateCLIUpdateRemoteURL(t *testing.T) {
 		"https://token@github.com/repo",
 		"https://exämple.com/repo",
 		"https://example.com/with space",
+		"https://%67ithub.com/repo",
+		"https://example%2ecom/repo",
+		"http://[::1%25eth0]:8080/manifest",
 		"",
 	}
 	for _, raw := range rejected {
 		assert.Error(t, ValidateCLIUpdateRemoteURL(raw, true), "expected rejected: %q", raw)
 	}
+
+	// Malformed URL parse error must not leak credentials or query tokens.
+	malformed := "https://user:secret@example.com:badport/path?token=xyz"
+	err := ValidateCLIUpdateRemoteURL(malformed, true)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "user:secret")
+	assert.NotContains(t, err.Error(), "secret")
+	assert.NotContains(t, err.Error(), "token=xyz")
 }
 
 func TestValidateSettingWrite_CLIUpdateIsGlobalOnly(t *testing.T) {

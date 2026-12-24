@@ -274,7 +274,7 @@ func extractTarGzSingleBinary(archivePath string, stagingTree *privatefs.Tree, b
 	}
 	defer func() { _ = gz.Close() }()
 
-	tr := tar.NewReader(gz)
+	tr := tar.NewReader(io.LimitReader(gz, maxBytes+(1<<20)))
 	found := false
 	for {
 		hdr, err := tr.Next()

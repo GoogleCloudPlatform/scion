@@ -62,8 +62,8 @@ func ValidateCLIUpdatePin(pin string) error {
 // ValidateCLIUpdateRemoteURL validates a remote update URL.
 // Remote URLs must use https:// (loopback http://127.0.0.1, http://localhost,
 // or http://[::1] is permitted only when allowLoopbackHTTP is true), have an
-// ASCII hostname, and have no URL userinfo (u.User == nil). Schemes such as
-// file:// are always rejected.
+// ASCII hostname without percent-encoding or IPv6 zone IDs, and have no URL
+// userinfo (u.User == nil). Schemes such as file:// are always rejected.
 func ValidateCLIUpdateRemoteURL(raw string, allowLoopbackHTTP bool) error {
 	if raw == "" {
 		return fmt.Errorf("empty update URL")
@@ -71,12 +71,24 @@ func ValidateCLIUpdateRemoteURL(raw string, allowLoopbackHTTP bool) error {
 	if strings.ContainsAny(raw, " \t\r\n") {
 		return fmt.Errorf("update URL must not contain whitespace")
 	}
+	if idx := strings.Index(raw, "://"); idx >= 0 {
+		authority := raw[idx+3:]
+		if cut := strings.IndexAny(authority, "/?#"); cut >= 0 {
+			authority = authority[:cut]
+		}
+		if strings.Contains(authority, "%") {
+			return fmt.Errorf("update URL authority must not contain percent-encoding")
+		}
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("invalid update URL: %w", err)
+		return fmt.Errorf("invalid update URL: malformed syntax")
 	}
 	if u.User != nil {
 		return fmt.Errorf("update URL must not contain userinfo")
+	}
+	if strings.Contains(u.Host, "%") {
+		return fmt.Errorf("update URL host must not contain percent-encoding or zone IDs")
 	}
 	host := u.Hostname()
 	if host == "" {

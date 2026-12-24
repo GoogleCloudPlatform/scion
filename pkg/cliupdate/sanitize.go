@@ -51,14 +51,15 @@ func SanitizeVersionForDisplay(v string) string {
 	return StripControlChars(v)
 }
 
-// RedactURL strips userinfo, query strings (such as jwt=, sig=, token=), and
-// fragments from a URL before logging or returning errors.
+// RedactURL strips userinfo, query strings (such as jwt=, sig=, token=),
+// fragments, and terminal control characters from a URL before logging,
+// printing, or returning errors.
 func RedactURL(raw string) string {
 	if raw == "" {
 		return ""
 	}
 	if u, ok := urlredact.HostAndPath(raw); ok {
-		return u.String()
+		return StripControlChars(u.String())
 	}
 	// Fallback for malformed or undelimited URLs: strip query/fragment and
 	// delegate userinfo masking to urlredact.
@@ -66,7 +67,7 @@ func RedactURL(raw string) string {
 	if i := strings.IndexAny(redacted, "?#"); i >= 0 {
 		redacted = redacted[:i]
 	}
-	return redacted
+	return StripControlChars(redacted)
 }
 
 // urlInTextRE finds http(s) or other scheme:// URLs embedded in error text.
