@@ -2687,3 +2687,13 @@ describe('Voice Mode global toolbar mic control (VM-3A-toolbar)', () => {
     expect(mock2.beginPushToTalk).not.toHaveBeenCalled();
   });
 });
+
+describe('header wordmark narrow breakpoint', () => {
+  it('hides the wordmark visually (icon-only) up to 420px', async () => {
+    const { ScionHeader: Header } = await import('./header.js');
+    const css = String(Header.styles instanceof Array ? Header.styles.join('') : Header.styles);
+    const block = /@media \(max-width: 420px\)\s*\{\s*\.logo-text\s*\{([^}]*)\}/.exec(css);
+    expect(block?.[1]).toContain('clip-path: inset(50%)');
+    expect(block?.[1]).toContain('position: absolute');
+  });
+});

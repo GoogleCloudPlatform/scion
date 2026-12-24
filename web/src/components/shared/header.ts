@@ -810,6 +810,9 @@ export class ScionHeader extends LitElement {
       .header-right {
         gap: 0.125rem;
       }
+    }
+
+    @media (max-width: 420px) {
       .logo-text {
         position: absolute;
         width: 1px;
