@@ -234,6 +234,8 @@ var agentAllowed = map[string]bool{
 	"conversation.participants":  true,
 	"conversation.join":          true,
 	"conversation.leave":         true,
+	"conversation.archive":       true,
+	"conversation.unarchive":     true,
 	"conversation.catch-up":      true,
 	"conversation.react":         true,
 	"conversation.reactions":     true,

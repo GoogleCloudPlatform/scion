@@ -76,6 +76,7 @@ func init() {
 	conversationCmd.AddCommand(conversationArchiveCmd)
 	conversationArchiveCmd.Flags().BoolVarP(&convArchiveYes, "yes", "y", false, "Skip confirmation prompt (bulk mode)")
 	registerBulkFlags(conversationArchiveCmd, &convArchiveBulk, false)
+	markFlagsForMode(conversationArchiveCmd, ModeHuman, "yes", "inactive-days", "kind", "peer-kind", "dry-run", "limit")
 
 	conversationCmd.AddCommand(conversationUnarchiveCmd)
 }
@@ -89,6 +90,9 @@ type conversationUnarchiveJSONResult struct {
 }
 
 func runConversationArchive(cmd *cobra.Command, args []string) error {
+	if err := checkFlagsForMode(cmd, resolveMode()); err != nil {
+		return err
+	}
 
 	bulkMode := hasBulkModeFlag(cmd)
 	if bulkMode && len(args) > 0 {

@@ -781,6 +781,7 @@ func (s *Server) handleCreateThread(w http.ResponseWriter, r *http.Request, proj
 		DefaultAgent:   body.DefaultAgent,
 		DefaultAgentID: defaultAgentID,
 		CreatedBy:      user.ID(),
+		CreatedByKind:  webchat.TopicCreatorUser,
 		CreatedAt:      now,
 		LastActivityAt: now,
 	}
@@ -5234,6 +5235,7 @@ func (s *Server) handleConversationPromote(w http.ResponseWriter, r *http.Reques
 		DefaultAgent:   defaultAgent,
 		DefaultAgentID: agentID, // review round 1 finding #4: agentID is already the UUID here
 		CreatedBy:      user.ID(),
+		CreatedByKind:  webchat.TopicCreatorUser,
 		CreatedAt:      now,
 		LastActivityAt: now,
 	}

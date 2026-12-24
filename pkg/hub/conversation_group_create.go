@@ -117,9 +117,10 @@ func isTopicNameConflict(err error) bool {
 // createGroupParams bundles the inputs needed to mint a group conversation
 // on a given surface.
 type createGroupParams struct {
-	ProjectID   string
-	DisplayName string
-	CreatedBy   string // creator's principal ID; stored as topic.CreatedBy
+	ProjectID     string
+	DisplayName   string
+	CreatedBy     string // creator's principal ID; stored as topic.CreatedBy
+	CreatedByKind string // creator's principal kind ("user" | "agent" | "unknown")
 }
 
 // createGroupConversation mints a group conversation on the given surface.
@@ -173,6 +174,7 @@ func (s *Server) createNativeGroupConversation(ctx context.Context, p createGrou
 		// is guaranteed to be the ID CreateTopic actually uses.
 		ConversationID: api.NewUUID(),
 		CreatedBy:      p.CreatedBy,
+		CreatedByKind:  p.CreatedByKind,
 		CreatedAt:      now,
 		LastActivityAt: now,
 	}

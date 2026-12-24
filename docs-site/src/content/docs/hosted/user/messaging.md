@@ -490,13 +490,16 @@ scion conversation participants "#sprint-planning"
 scion conversation join "#sprint-planning" user user-id
 scion conversation leave "#sprint-planning"
 
-# Archive, unarchive, or delete a conversation (human-only, requires hub.conversation_lifecycle)
+# Archive or unarchive a conversation (requires hub.conversation_lifecycle;
+# agents may archive/unarchive only native group threads they created and still participate in)
 scion conversation archive conv:a1b2c3d4-...
 scion conversation unarchive conv:a1b2c3d4-...
 scion conversation list --archived
+
+# Delete a conversation (human-only, requires hub.conversation_lifecycle)
 scion conversation delete conv:a1b2c3d4-...
 
-# Preview and bulk-archive or bulk-delete inactive conversations (defaults to agent DMs)
+# Preview and bulk-archive or bulk-delete inactive conversations (human-only, defaults to agent DMs)
 scion conversation archive --inactive-days 90 --dry-run
 scion conversation archive --inactive-days 90 --yes
 scion conversation delete --inactive-days 90 --kind group --project <project-id> --dry-run

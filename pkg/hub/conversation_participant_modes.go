@@ -42,10 +42,12 @@ type conversationParticipantView struct {
 // project).
 type conversationGetResponse struct {
 	store.Conversation
-	Participants []conversationParticipantView `json:"participants,omitempty"`
-	DMPeer       *conversationPeer             `json:"dmPeer,omitempty"`
-	ThreadName   string                        `json:"threadName,omitempty"`
-	Capabilities *ChatAccess                   `json:"_capabilities,omitempty"`
+	Participants  []conversationParticipantView `json:"participants,omitempty"`
+	DMPeer        *conversationPeer             `json:"dmPeer,omitempty"`
+	ThreadName    string                        `json:"threadName,omitempty"`
+	CreatedBy     string                        `json:"createdBy,omitempty"`
+	CreatedByKind string                        `json:"createdByKind,omitempty"`
+	Capabilities  *ChatAccess                   `json:"_capabilities,omitempty"`
 }
 
 // conversationModeProject returns the project whose agents' message modes

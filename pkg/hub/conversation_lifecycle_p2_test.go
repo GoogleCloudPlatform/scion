@@ -17,6 +17,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,6 +32,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/webchat"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -781,4 +783,414 @@ func TestConversationLifecycle_ChatDMs_ConversationLookupFault(t *testing.T) {
 	// 4. Experiment ON + ?archived=only: fails closed with 500.
 	rec = doRequestAsUser(t, srv, alice, http.MethodGet, "/api/v1/chat/dms?archived=only", nil)
 	assert.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+}
+
+// TestConversationLifecycle_AgentArchiveUnarchive_AuthzMatrix exercises the
+// narrow agent archive/unarchive rules for native group threads, creator
+// provenance, active participation, non-admitted credentials, and mutation
+// audit emission. Referenced by authzop catalog entry inbox.conversation.archive.
+func TestConversationLifecycle_AgentArchiveUnarchive_AuthzMatrix(t *testing.T) {
+	ctx := context.Background()
+	srv, s, wcs, _, alice, _, project, agent1, eventRec := setupLifecycleHub(t)
+	enableConversationLifecycleExperiment(t, srv, true)
+
+	// Second agent in the same project and a second project with its own thread.
+	agent2 := &store.Agent{ID: api.NewUUID(), Slug: "life-bot-peer", Name: "Life Bot Peer", ProjectID: project.ID, OwnerID: alice.ID}
+	require.NoError(t, s.CreateAgent(ctx, agent2))
+	otherProj := &store.Project{ID: api.NewUUID(), Name: "Other Lifecycle Project", Slug: "other-life-proj", OwnerID: alice.ID}
+	require.NoError(t, s.CreateProject(ctx, otherProj))
+	createTestUserWithProjectRole(t, s, alice.ID, alice.Email, otherProj.ID, store.ProjectRoleOwner)
+	_, otherProjConv := seedLifecycleTopic(t, ctx, s, wcs, otherProj.ID, "other-thread", alice.ID, false)
+
+	// Seed #general so archiving agent1's thread is not blocked by last_thread.
+	_, genConv := seedLifecycleTopic(t, ctx, s, wcs, project.ID, "general", alice.ID, true)
+
+	agent1Tok, err := srv.GenerateAgentToken(agent1.ID, agent1.ProjectID, nil, AgentRoleBaseline, nil)
+	require.NoError(t, err)
+	agent2Tok, err := srv.GenerateAgentToken(agent2.ID, agent2.ProjectID, nil, AgentRoleBaseline, nil)
+	require.NoError(t, err)
+
+	doAsAgent := func(tok, method, path string, body any) *httptest.ResponseRecorder {
+		var bodyReader *bytes.Reader
+		if body != nil {
+			b, mErr := json.Marshal(body)
+			require.NoError(t, mErr)
+			bodyReader = bytes.NewReader(b)
+		} else {
+			bodyReader = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, bodyReader)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		w := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. Agent1 creates its own native group thread via POST /api/v1/conversations.
+	createRec := doAsAgent(agent1Tok, http.MethodPost, "/api/v1/conversations", map[string]any{
+		"projectId":   project.ID,
+		"displayName": "agent1-owned-thread",
+	})
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+	var createdConv struct {
+		ID            string `json:"id"`
+		CreatedBy     string `json:"createdBy"`
+		CreatedByKind string `json:"createdByKind"`
+	}
+	require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &createdConv))
+	require.NotEmpty(t, createdConv.ID)
+	assert.Equal(t, agent1.ID, createdConv.CreatedBy)
+	assert.Equal(t, webchat.TopicCreatorAgent, createdConv.CreatedByKind)
+
+	// 2. Agent1 archives & unarchives its own created native group thread -> 200 + SSE events + audit rows.
+	rec := doAsAgent(agent1Tok, http.MethodPost, "/api/v1/conversations/"+createdConv.ID+"/archive", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var archResp struct {
+		Conversation store.Conversation `json:"conversation"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &archResp))
+	require.NotNil(t, archResp.Conversation.ArchivedAt)
+
+	rec = doAsAgent(agent1Tok, http.MethodPost, "/api/v1/conversations/"+createdConv.ID+"/unarchive", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var unarchResp struct {
+		Conversation store.Conversation `json:"conversation"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &unarchResp))
+	assert.Nil(t, unarchResp.Conversation.ArchivedAt)
+
+	// Verify topic SSE events emitted for agent archive + unarchive.
+	var sawArchived, sawUnarchived bool
+	for _, te := range eventRec.topicSnapshot() {
+		if te.topic.ConversationID == createdConv.ID && te.action == "archived" {
+			sawArchived = true
+		}
+		if te.topic.ConversationID == createdConv.ID && te.action == "unarchived" {
+			sawUnarchived = true
+		}
+	}
+	assert.True(t, sawArchived, "expected topic archived SSE event")
+	assert.True(t, sawUnarchived, "expected topic unarchived SSE event")
+
+	// Verify mutation_audit rows recorded for agent archive & unarchive.
+	require.Eventually(t, func() bool {
+		recs, _, lErr := s.ListMutationAudits(ctx, store.MutationAuditFilter{
+			MutationType: "inbox.conversation.archive",
+			TargetID:     createdConv.ID,
+			Limit:        10,
+		})
+		return lErr == nil && len(recs) >= 2
+	}, 2*time.Second, 10*time.Millisecond, "expected mutation_audit rows for agent archive/unarchive")
+
+	// Also verify user archive/unarchive records mutation_audit rows.
+	rec = doRequestAsUser(t, srv, alice, http.MethodPost, "/api/v1/conversations/"+genConv.ID+"/archive", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rec = doRequestAsUser(t, srv, alice, http.MethodPost, "/api/v1/conversations/"+genConv.ID+"/unarchive", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Eventually(t, func() bool {
+		recs, _, lErr := s.ListMutationAudits(ctx, store.MutationAuditFilter{
+			MutationType: "inbox.conversation.archive",
+			TargetID:     genConv.ID,
+			Limit:        10,
+		})
+		return lErr == nil && len(recs) >= 2
+	}, 2*time.Second, 10*time.Millisecond, "expected mutation_audit rows for user archive/unarchive")
+
+	// 3. Agent2 refused (403) on agent1's thread (even if agent2 is a participant).
+	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID: api.NewUUID(), ConversationID: createdConv.ID, PrincipalKind: "agent", PrincipalID: agent2.ID, Role: "member", JoinedAt: time.Now().UTC(),
+	}))
+	rec = doAsAgent(agent2Tok, http.MethodPost, "/api/v1/conversations/"+createdConv.ID+"/archive", nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	rec = doAsAgent(agent2Tok, http.MethodPost, "/api/v1/conversations/"+createdConv.ID+"/unarchive", nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	// 4. User-created thread via POST /api/v1/conversations -> 403 for agent1.
+	userConvRec := doRequestAsUser(t, srv, alice, http.MethodPost, "/api/v1/conversations", map[string]any{
+		"projectId":   project.ID,
+		"displayName": "user-created-conv",
+	})
+	require.Equal(t, http.StatusCreated, userConvRec.Code, userConvRec.Body.String())
+	var userConv struct {
+		ID string `json:"id"`
+	}
+	require.NoError(t, json.Unmarshal(userConvRec.Body.Bytes(), &userConv))
+	rec = doAsAgent(agent1Tok, http.MethodPost, "/api/v1/conversations/"+userConv.ID+"/archive", nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	// 5. User-created thread via POST /api/v1/chat/spaces/{id}/threads -> 403 for agent1.
+	chatTopicRec := doRequestAsUser(t, srv, alice, http.MethodPost, "/api/v1/chat/spaces/"+project.ID+"/threads", map[string]any{
+		"name": "user-chat-topic",
+	})
+	require.Equal(t, http.StatusCreated, chatTopicRec.Code, chatTopicRec.Body.String())
+	var chatTopic WebChatTopic
+	require.NoError(t, json.Unmarshal(chatTopicRec.Body.Bytes(), &chatTopic))
+	gotChatTopic, err := wcs.GetTopic(ctx, chatTopic.ID)
+	require.NoError(t, err)
+	require.NotNil(t, gotChatTopic)
+	require.NotEmpty(t, gotChatTopic.ConversationID)
+	assert.Equal(t, webchat.TopicCreatorUser, gotChatTopic.CreatedByKind)
+	rec = doAsAgent(agent1Tok, http.MethodPost, "/api/v1/conversations/"+gotChatTopic.ConversationID+"/archive", nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	// 6. Promoted DM thread -> 403 for agent1.
+	promotedTopic, err := wcs.PromoteDM(ctx, WebChatTopic{
+		ID:             api.NewUUID(),
+		ProjectID:      project.ID,
+		Name:           "promoted-dm-thread",
+		ConversationID: api.NewUUID(),
+		CreatedBy:      alice.ID,
+		CreatedByKind:  webchat.TopicCreatorUser,
+		CreatedAt:      time.Now().UTC(),
+		LastActivityAt: time.Now().UTC(),
+	}, PromoteKeys{DMKey: makeDMKey(agent1.ID, alice.ID)})
+	require.NoError(t, err)
+	rec = doAsAgent(agent1Tok, http.MethodPost, "/api/v1/conversations/"+promotedTopic.ConversationID+"/archive", nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	// 7. Agent's own DM -> 403; another agent's unreadable DM -> 404.
+	ownDM := seedLifecycleDirectConversation(t, ctx, s, wcs, "native", makeDMKey(agent1.ID, alice.ID), "user", alice.ID, "agent", agent1.ID)
+	otherDM := seedLifecycleDirectConversation(t, ctx, s, wcs, "native", makeDMKey(agent2.ID, alice.ID), "user", alice.ID, "agent", agent2.ID)
+	rec = doAsAgent(agent1Tok, http.MethodPost, "/api/v1/conversations/"+ownDM.ID+"/archive", nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	rec = doAsAgent(agent1Tok, http.MethodPost, "/api/v1/conversations/"+otherDM.ID+"/archive", nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+
+	// 8. Legacy created_by_kind = "unknown" thread where created_by == agent1.ID -> 403.
+	_, legacyConv := seedLifecycleTopic(t, ctx, s, wcs, project.ID, "legacy-unknown", agent1.ID, false)
+	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID: api.NewUUID(), ConversationID: legacyConv.ID, PrincipalKind: "agent", PrincipalID: agent1.ID, Role: "member", JoinedAt: time.Now().UTC(),
+	}))
+	rec = doAsAgent(agent1Tok, http.MethodPost, "/api/v1/conversations/"+legacyConv.ID+"/archive", nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	// 9. #general topic -> 403 for agent1 (both legacy unknown-creator #general
+	// and a #general topic explicitly attributed to the calling agent).
+	rec = doAsAgent(agent1Tok, http.MethodPost, "/api/v1/conversations/"+genConv.ID+"/archive", nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	genAgentProj := &store.Project{ID: api.NewUUID(), Name: "General Guard Project", Slug: "gen-guard-proj", OwnerID: alice.ID}
+	require.NoError(t, s.CreateProject(ctx, genAgentProj))
+	createTestUserWithProjectRole(t, s, alice.ID, alice.Email, genAgentProj.ID, store.ProjectRoleOwner)
+	genAgent := &store.Agent{ID: api.NewUUID(), Slug: "gen-guard-bot", Name: "Gen Guard Bot", ProjectID: genAgentProj.ID, OwnerID: alice.ID}
+	require.NoError(t, s.CreateAgent(ctx, genAgent))
+	genAgentTok, err := srv.GenerateAgentToken(genAgent.ID, genAgent.ProjectID, nil, AgentRoleBaseline, nil)
+	require.NoError(t, err)
+	// Seed a second active thread so last_thread cannot mask the #general 403.
+	seedLifecycleTopic(t, ctx, s, wcs, genAgentProj.ID, "other-active", alice.ID, false)
+	genAgentTopicID := api.NewUUID()
+	genAgentConvID := api.NewUUID()
+	genNow := time.Now().UTC().Truncate(time.Microsecond)
+	require.NoError(t, wcs.CreateTopic(ctx, WebChatTopic{
+		ID:             genAgentTopicID,
+		ProjectID:      genAgentProj.ID,
+		Name:           "general",
+		IsGeneral:      true,
+		ConversationID: genAgentConvID,
+		CreatedBy:      genAgent.ID,
+		CreatedByKind:  webchat.TopicCreatorAgent,
+		CreatedAt:      genNow,
+		LastActivityAt: genNow,
+	}))
+	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID: api.NewUUID(), ConversationID: genAgentConvID, PrincipalKind: "agent", PrincipalID: genAgent.ID, Role: "member", JoinedAt: genNow,
+	}))
+	rec = doAsAgent(genAgentTok, http.MethodPost, "/api/v1/conversations/"+genAgentConvID+"/archive", nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	rec = doAsAgent(genAgentTok, http.MethodPost, "/api/v1/conversations/"+genAgentConvID+"/unarchive", nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	// 10. Cross-project group thread -> 404 (no existence oracle).
+	rec = doAsAgent(agent1Tok, http.MethodPost, "/api/v1/conversations/"+otherProjConv.ID+"/archive", nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+
+	// 11. Agent removed from its own thread -> 403; re-added -> 200.
+	require.NoError(t, s.RemoveParticipant(ctx, createdConv.ID, "agent", agent1.ID))
+	rec = doAsAgent(agent1Tok, http.MethodPost, "/api/v1/conversations/"+createdConv.ID+"/archive", nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	require.NoError(t, s.AddParticipant(ctx, &store.ConversationParticipant{
+		ID: api.NewUUID(), ConversationID: createdConv.ID, PrincipalKind: "agent", PrincipalID: agent1.ID, Role: "member", JoinedAt: time.Now().UTC(),
+	}))
+	rec = doAsAgent(agent1Tok, http.MethodPost, "/api/v1/conversations/"+createdConv.ID+"/archive", nil)
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rec = doAsAgent(agent1Tok, http.MethodPost, "/api/v1/conversations/"+createdConv.ID+"/unarchive", nil)
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// 12. Non-native surface -> 409 unsupported_surface.
+	slackGroup := &store.Conversation{
+		ID:          api.NewUUID(),
+		ProjectID:   &project.ID,
+		Kind:        "group",
+		Surface:     "slack",
+		ExternalRef: "slack:C123",
+		DisplayName: "Slack Channel",
+	}
+	require.NoError(t, s.CreateConversation(ctx, slackGroup))
+	rec = doAsAgent(agent1Tok, http.MethodPost, "/api/v1/conversations/"+slackGroup.ID+"/archive", nil)
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Contains(t, rec.Body.String(), "unsupported_surface")
+
+	// 13. Last active thread protection -> 409 last_thread for agent.
+	soloProj := &store.Project{ID: api.NewUUID(), Name: "Solo Project", Slug: "solo-proj", OwnerID: alice.ID}
+	require.NoError(t, s.CreateProject(ctx, soloProj))
+	createTestUserWithProjectRole(t, s, alice.ID, alice.Email, soloProj.ID, store.ProjectRoleOwner)
+	soloAgent := &store.Agent{ID: api.NewUUID(), Slug: "solo-bot", Name: "Solo Bot", ProjectID: soloProj.ID, OwnerID: alice.ID}
+	require.NoError(t, s.CreateAgent(ctx, soloAgent))
+	soloTok, err := srv.GenerateAgentToken(soloAgent.ID, soloAgent.ProjectID, nil, AgentRoleBaseline, nil)
+	require.NoError(t, err)
+	soloCreate := doAsAgent(soloTok, http.MethodPost, "/api/v1/conversations", map[string]any{
+		"projectId":   soloProj.ID,
+		"displayName": "only-thread",
+	})
+	require.Equal(t, http.StatusCreated, soloCreate.Code, soloCreate.Body.String())
+	var soloConv struct {
+		ID string `json:"id"`
+	}
+	require.NoError(t, json.Unmarshal(soloCreate.Body.Bytes(), &soloConv))
+	rec = doAsAgent(soloTok, http.MethodPost, "/api/v1/conversations/"+soloConv.ID+"/archive", nil)
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Contains(t, rec.Body.String(), "last_thread")
+
+	// 14. DELETE and bulk remain 403 for agents.
+	rec = doAsAgent(agent1Tok, http.MethodDelete, "/api/v1/conversations/"+createdConv.ID, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	rec = doAsAgent(agent1Tok, http.MethodPost, "/api/v1/conversations/bulk", map[string]any{
+		"action": "archive", "inactiveDays": 1, "dryRun": true,
+	})
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	// 15. Non-admitted credentials -> 403 on both /archive and /unarchive:
+	// unauthenticated (handler-level), *DelegatedAgentIdentity, broker-OBO,
+	// scoped UAT lacking inbox:write, and scoped UAT with wrong project boundary.
+	for _, suffix := range []string{"/archive", "/unarchive"} {
+		path := "/api/v1/conversations/" + createdConv.ID + suffix
+		isArchive := suffix == "/archive"
+
+		// Unauthenticated at handler level -> 403.
+		unauthReq := httptest.NewRequest(http.MethodPost, path, nil)
+		unauthRec := httptest.NewRecorder()
+		srv.lifecycle().setArchived(unauthRec, unauthReq, createdConv.ID, isArchive)
+		assert.Equal(t, http.StatusForbidden, unauthRec.Code, "unauthenticated %s", suffix)
+
+		// *DelegatedAgentIdentity -> 403.
+		delegated := NewDelegatedAgentIdentity(
+			&store.AgentDelegatedCredential{
+				ID:                        "deleg-cred-1",
+				ExchangeAgentCredentialID: "agent-cred-1",
+				CeilingPermissionIDs:      []string{"inbox:write", "project:read"},
+			},
+			&store.AgentDelegationGrant{
+				ID:             "deleg-grant-1",
+				AgentID:        agent1.ID,
+				AgentProjectID: project.ID,
+				IssuerUserID:   alice.ID,
+				BoundaryKind:   string(BoundaryKindProject),
+			},
+		)
+		delegReq := httptest.NewRequest(http.MethodPost, path, nil).WithContext(contextWithIdentity(ctx, delegated))
+		delegRec := httptest.NewRecorder()
+		srv.lifecycle().setArchived(delegRec, delegReq, createdConv.ID, isArchive)
+		assert.Equal(t, http.StatusForbidden, delegRec.Code, "delegated agent %s", suffix)
+
+		// Broker-OBO credential -> 403.
+		userIdent := NewAuthenticatedUser(alice.ID, alice.Email, alice.DisplayName, alice.Role, "session")
+		oboCtx := contextWithCredentialContext(contextWithIdentity(ctx, userIdent), CredentialContext{
+			Kind: CredentialKindBroker,
+			ID:   "broker-obo-1",
+		})
+		oboReq := httptest.NewRequest(http.MethodPost, path, nil).WithContext(oboCtx)
+		oboRec := httptest.NewRecorder()
+		srv.lifecycle().setArchived(oboRec, oboReq, createdConv.ID, isArchive)
+		assert.Equal(t, http.StatusForbidden, oboRec.Code, "broker-OBO %s", suffix)
+
+		// Scoped UAT lacking inbox:write -> 403.
+		noWriteTok := mintHubConfigToken(t, srv, alice.ID, projectBoundary(project.ID), "inbox:read", "project:read")
+		noWriteReq := httptest.NewRequest(http.MethodPost, path, nil)
+		noWriteReq.Header.Set("Authorization", "Bearer "+noWriteTok)
+		noWriteRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(noWriteRec, noWriteReq)
+		assert.Equal(t, http.StatusForbidden, noWriteRec.Code, "UAT without inbox:write %s", suffix)
+
+		// Scoped UAT with inbox:write on wrong project boundary -> 404 (no existence oracle).
+		wrongProjTok := mintHubConfigToken(t, srv, alice.ID, projectBoundary(otherProj.ID), "inbox:write", "project:read")
+		wrongProjReq := httptest.NewRequest(http.MethodPost, path, nil)
+		wrongProjReq.Header.Set("Authorization", "Bearer "+wrongProjTok)
+		wrongProjRec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(wrongProjRec, wrongProjReq)
+		assert.Equal(t, http.StatusNotFound, wrongProjRec.Code, "UAT wrong project boundary %s", suffix)
+	}
+
+	// 16. Experiment OFF -> 404 for agent1.
+	enableConversationLifecycleExperiment(t, srv, false)
+	rec = doAsAgent(agent1Tok, http.MethodPost, "/api/v1/conversations/"+createdConv.ID+"/archive", nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+func TestConversationGet_GroupIncludesCreator(t *testing.T) {
+	ctx := context.Background()
+	srv, s, wcs, _, alice, _, project, agent, _ := setupLifecycleHub(t)
+
+	agentTok, err := srv.GenerateAgentToken(agent.ID, agent.ProjectID, nil, AgentRoleBaseline, nil)
+	require.NoError(t, err)
+
+	// Agent-created group thread.
+	b, _ := json.Marshal(map[string]any{"projectId": project.ID, "displayName": "agent-get-thread"})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/conversations", bytes.NewReader(b))
+	req.Header.Set("Authorization", "Bearer "+agentTok)
+	req.Header.Set("Content-Type", "application/json")
+	createRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(createRec, req)
+	require.Equal(t, http.StatusCreated, createRec.Code, createRec.Body.String())
+	var agentCreated map[string]any
+	require.NoError(t, json.Unmarshal(createRec.Body.Bytes(), &agentCreated))
+	agentConvID, _ := agentCreated["id"].(string)
+	assert.Equal(t, agent.ID, agentCreated["createdBy"])
+	assert.Equal(t, webchat.TopicCreatorAgent, agentCreated["createdByKind"])
+
+	// User-created group thread.
+	userCreateRec := doRequestAsUser(t, srv, alice, http.MethodPost, "/api/v1/conversations", map[string]any{
+		"projectId":   project.ID,
+		"displayName": "user-get-thread",
+	})
+	require.Equal(t, http.StatusCreated, userCreateRec.Code, userCreateRec.Body.String())
+	var userCreated map[string]any
+	require.NoError(t, json.Unmarshal(userCreateRec.Body.Bytes(), &userCreated))
+	userConvID, _ := userCreated["id"].(string)
+	assert.Equal(t, alice.ID, userCreated["createdBy"])
+	assert.Equal(t, webchat.TopicCreatorUser, userCreated["createdByKind"])
+
+	// Legacy unknown-kind group thread.
+	_, legacyConv := seedLifecycleTopic(t, ctx, s, wcs, project.ID, "legacy-get-thread", "legacy-creator-id", false)
+
+	// Direct conversation (must omit createdBy / createdByKind).
+	dmConv := seedLifecycleDirectConversation(t, ctx, s, wcs, "native", makeDMKey(agent.ID, alice.ID), "user", alice.ID, "agent", agent.ID)
+
+	getJSON := func(convID string) map[string]any {
+		rec := doRequestAsUser(t, srv, alice, http.MethodGet, "/api/v1/conversations/"+convID, nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var m map[string]any
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &m))
+		return m
+	}
+
+	gotAgent := getJSON(agentConvID)
+	assert.Equal(t, agent.ID, gotAgent["createdBy"])
+	assert.Equal(t, webchat.TopicCreatorAgent, gotAgent["createdByKind"])
+
+	gotUser := getJSON(userConvID)
+	assert.Equal(t, alice.ID, gotUser["createdBy"])
+	assert.Equal(t, webchat.TopicCreatorUser, gotUser["createdByKind"])
+
+	gotLegacy := getJSON(legacyConv.ID)
+	assert.Equal(t, "legacy-creator-id", gotLegacy["createdBy"])
+	assert.Equal(t, webchat.TopicCreatorUnknown, gotLegacy["createdByKind"])
+
+	gotDM := getJSON(dmConv.ID)
+	_, hasCreatedBy := gotDM["createdBy"]
+	_, hasCreatedByKind := gotDM["createdByKind"]
+	assert.False(t, hasCreatedBy, "DM response must omit createdBy")
+	assert.False(t, hasCreatedByKind, "DM response must omit createdByKind")
 }

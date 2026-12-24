@@ -53,11 +53,11 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Pin:    "TestConversationLifecycle_DeleteDM_AuthzMatrix",
 	},
 	{OperationID: "inbox.conversation.archive", Method: "POST", Pattern: "/api/v1/conversations/{id}/archive"}: {
-		Reason: "the route answers 404 while the hub.conversation_lifecycle experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables hub.conversation_lifecycle and drives POST /archive with session, agent, non-participant, and scoped UATs carrying and lacking inbox:write",
+		Reason: "the route answers 404 while the hub.conversation_lifecycle experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated tests enable hub.conversation_lifecycle and drive POST /archive with session, agent JWT (admitted only for active-participant creator of same-project non-#general native group thread), delegated-agent, broker-OBO, non-participant, and scoped UATs carrying and lacking inbox:write and matching/mismatched project boundaries",
 		Pin:    "TestConversationLifecycle_ArchiveUnarchive_AuthzMatrix",
 	},
 	{OperationID: "inbox.conversation.archive", Method: "POST", Pattern: "/api/v1/conversations/{id}/unarchive"}: {
-		Reason: "the route answers 404 while the hub.conversation_lifecycle experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables hub.conversation_lifecycle and drives POST /unarchive with session, agent, non-participant, and scoped UATs carrying and lacking inbox:write",
+		Reason: "the route answers 404 while the hub.conversation_lifecycle experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated tests enable hub.conversation_lifecycle and drive POST /unarchive with session, agent JWT (admitted only for active-participant creator of same-project non-#general native group thread), delegated-agent, broker-OBO, non-participant, and scoped UATs carrying and lacking inbox:write and matching/mismatched project boundaries",
 		Pin:    "TestConversationLifecycle_ArchiveUnarchive_AuthzMatrix",
 	},
 	{OperationID: "inbox.conversation.bulk", Method: "POST", Pattern: "/api/v1/conversations/bulk"}: {
