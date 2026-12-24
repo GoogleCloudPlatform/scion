@@ -1444,4 +1444,68 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
       plainBody
     );
   });
+
+  it('keeps Spoken summary visible and never relabels it as Original transcript even when summary text equals card body', async () => {
+    const bodyText = 'Deployment finished with zero errors and all checks green.';
+    const { el, sock } = await mount(['recall_focus_v1', 'reply_renderer_v1']);
+    sock.receive({
+      type: 'session.ready',
+      session_id: 'vs_rr_sum_same_body',
+      audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
+      credit_window_frames: 12,
+      idle_timeout_ms: 60000,
+      pending_count: 0,
+      reconciled: true,
+      play_retry_v1: true,
+      reply_renderer_v1: true,
+      capabilities: ['recall_focus_v1', 'reply_renderer_v1'],
+    });
+    sock.receive({
+      type: 'reply.card',
+      message_id: 'msg_rr_sum_exact',
+      sender: 'coordinator',
+      project: 'scion',
+      summary: bodyText,
+      arrival_seq: 1,
+      playback_state: 'completed',
+      has_summary: true,
+      active_rendition: 'summary',
+    });
+    sock.receive({
+      type: 'playback.start',
+      playback_id: 'pb_rr_sum_exact',
+      stream_id: 1,
+      generation: 1,
+      message_ids: ['msg_rr_sum_exact'],
+      kind: 'reply',
+      audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
+      start_seq: 1,
+      rendition: 'summary',
+    });
+    sock.receive({
+      type: 'caption.update',
+      speaker: 'assistant',
+      span_id: 'cap_rr_sum_exact',
+      seq: 1,
+      text: bodyText,
+      final: true,
+      playback_id: 'pb_rr_sum_exact',
+      rendition: 'summary',
+    });
+    await el.updateComplete;
+
+    const card = el.shadowRoot!.querySelector('[data-reply-card="msg_rr_sum_exact"]')!;
+    expect(
+      card.querySelector('[data-caption-rendition-label="summary"]')?.textContent?.trim()
+    ).toBe('Spoken summary');
+    expect(card.querySelector('[data-caption-text="cap_rr_sum_exact"]')?.textContent).toBe(
+      bodyText
+    );
+    expect(card.querySelector('[data-spoken-summary]')).not.toBeNull();
+    expect(card.hasAttribute('data-source-transcript-active')).toBe(false);
+    expect(card.querySelector('[data-playback-transcript="source"]')).toBeNull();
+    expect(card.querySelector('[data-reply-original-body="msg_rr_sum_exact"]')?.textContent).toBe(
+      bodyText
+    );
+  });
 });
