@@ -52,6 +52,7 @@ import type {
   UserPreferences,
   UserVoiceCatalogResponse,
 } from '../../shared/types.js';
+import '../profile/profile-voice-proactive.js';
 
 const VOICE_MAX_HOTWORD_PHRASES = 16;
 const VOICE_MAX_HOTWORD_PHRASE_LENGTH = 64;
@@ -1023,6 +1024,10 @@ export class ScionPageProfileVoice extends LitElement {
                   Save preferences
                 </sl-button>
               </div>
+
+              ${this.hubVoiceEnabled
+                ? html`<scion-profile-voice-proactive></scion-profile-voice-proactive>`
+                : nothing}
             </div>
           `}
     `;

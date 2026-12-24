@@ -1265,6 +1265,12 @@ export class VoiceController {
     }
   }
 
+  /** Stops any active audio playback immediately without altering microphone state. */
+  stopPlayback(reason = 'user_stop'): void {
+    if (!this.playbackActive) return;
+    this.interruptPlayback(reason);
+  }
+
   private async beginCapture(trigger: InputTrigger): Promise<void> {
     // Block activation when the saved mode is currently unavailable (e.g. hotword without detector).
     if (getEffectiveVoiceMode() === null) return;

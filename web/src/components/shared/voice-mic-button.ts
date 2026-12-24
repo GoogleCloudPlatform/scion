@@ -54,6 +54,11 @@ import {
   refreshVoiceProviderStatus,
   type VoiceProviderStatus,
 } from '../../client/voice-provider-status.js';
+import {
+  getVoiceProactiveStore,
+  type VoiceProactiveChromeState,
+  type VoiceProactiveStore,
+} from '../../client/voice-proactive.js';
 import { voiceModeEnabled } from '../../utils/feature-flags.js';
 
 /**
@@ -275,6 +280,10 @@ export class ScionVoiceMicButton extends LitElement {
   @property({ type: Boolean })
   inertHost = false;
 
+  /** Injectable proactive store seam for unit tests; defaults to app singleton. */
+  @property({ attribute: false })
+  proactiveStore: VoiceProactiveStore | null = null;
+
   @state()
   private voiceChrome: VoiceChromeSnapshot = getVoiceChromeSnapshot();
 
@@ -287,6 +296,11 @@ export class ScionVoiceMicButton extends LitElement {
 
   private tipTimer: ReturnType<typeof setTimeout> | null = null;
   private lastProviderCheck = 0;
+
+  @state()
+  private proactiveState: VoiceProactiveChromeState = getVoiceProactiveStore().getState();
+
+  private unsubscribeProactive: (() => void) | null = null;
 
   /** Unique per instance so clip-path references never collide across shadow roots. */
   private readonly capsuleClipId = `voice-mic-capsule-${++micCapsuleSeq}`;
@@ -469,6 +483,87 @@ export class ScionVoiceMicButton extends LitElement {
       animation: scion-voice-dot-pulse 1.1s ease-in-out infinite;
     }
 
+    .voice-proactive-controls {
+      display: inline-flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.375rem;
+      padding-left: 0.5rem;
+      margin-left: 0.25rem;
+      border-left: 1px solid var(--scion-border);
+    }
+
+    .voice-updates-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+      padding: 0.1875rem 0.5rem;
+      border-radius: var(--scion-radius-full);
+      border: 1px solid var(--scion-primary);
+      background: var(--scion-badge-primary-bg);
+      color: var(--scion-badge-primary-text);
+      font-size: var(--scion-font-size-xs);
+      font-weight: 600;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+
+    .voice-updates-badge:hover {
+      background: var(--scion-bg-subtle);
+    }
+
+    .voice-proactive-btn,
+    .voice-stop-btn,
+    .voice-retry-sync-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+      padding: 0.25rem 0.5rem;
+      border-radius: var(--scion-radius);
+      border: 1px solid var(--scion-border);
+      background: var(--scion-surface);
+      color: var(--scion-text);
+      font-size: var(--scion-font-size-xs);
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition:
+        background 0.15s ease,
+        border-color 0.15s ease;
+    }
+
+    .voice-proactive-btn:hover,
+    .voice-stop-btn:hover,
+    .voice-retry-sync-btn:hover {
+      background: var(--scion-bg-subtle);
+    }
+
+    .voice-proactive-btn[aria-pressed='true'] {
+      border-color: var(--scion-warning-500);
+      color: var(--scion-warning-600);
+    }
+
+    .voice-retry-sync-btn {
+      border-color: var(--scion-warning-500);
+      color: var(--scion-warning-600);
+    }
+
+    .voice-stop-btn {
+      border-color: var(--scion-danger-500);
+      color: var(--scion-danger-600);
+      font-weight: 600;
+    }
+
+    @media (hover: none) and (pointer: coarse) {
+      .voice-updates-badge,
+      .voice-proactive-btn,
+      .voice-stop-btn,
+      .voice-retry-sync-btn {
+        min-width: 44px;
+        min-height: 44px;
+      }
+    }
+
     @keyframes scion-voice-dot-pulse {
       0%,
       100% {
@@ -486,6 +581,12 @@ export class ScionVoiceMicButton extends LitElement {
         transition: none;
       }
 
+      .voice-proactive-btn,
+      .voice-stop-btn,
+      .voice-retry-sync-btn {
+        transition: none;
+      }
+
       .voice-status-dot[data-dot-state='capturing'] {
         animation: none;
         transform: none;
@@ -495,9 +596,17 @@ export class ScionVoiceMicButton extends LitElement {
     }
   `;
 
+  private activeProactiveStore(): VoiceProactiveStore {
+    return this.proactiveStore ?? getVoiceProactiveStore();
+  }
+
   override connectedCallback(): void {
     super.connectedCallback();
     this.voiceChrome = getVoiceChromeSnapshot();
+    const store = this.activeProactiveStore();
+    this.unsubscribeProactive = store.subscribe((next) => {
+      this.proactiveState = next;
+    });
     window.addEventListener(VOICE_STATE_CHANGED_EVENT, this.handleVoiceStateChanged);
     window.addEventListener(VOICE_PREFERENCES_CHANGED_EVENT, this.handleVoiceConfigChanged);
     window.addEventListener(VOICE_CAPABILITIES_CHANGED_EVENT, this.handleVoiceConfigChanged);
@@ -508,7 +617,12 @@ export class ScionVoiceMicButton extends LitElement {
     document.addEventListener('visibilitychange', this.handleProviderRecheck);
     document.addEventListener('pointerdown', this.handleDocumentPointerDown, true);
     this.providerStatus = getVoiceProviderStatus();
-    this.checkProvider(true);
+    void this.checkProvider(true).then(() => {
+      if (this.isConnected && voiceModeEnabled() && getVoiceProviderStatus() !== 'unconfigured') {
+        void store.hydrateDevicePermission();
+        void store.hydrateUnreadCount();
+      }
+    });
   }
 
   override disconnectedCallback(): void {
@@ -517,6 +631,8 @@ export class ScionVoiceMicButton extends LitElement {
     // phoneChrome handoffs in the VoiceController singleton.
     this.activationSeq++;
     this.cancelHeldPushToTalk();
+    this.unsubscribeProactive?.();
+    this.unsubscribeProactive = null;
     window.removeEventListener(VOICE_STATE_CHANGED_EVENT, this.handleVoiceStateChanged);
     window.removeEventListener(VOICE_PREFERENCES_CHANGED_EVENT, this.handleVoiceConfigChanged);
     window.removeEventListener(VOICE_CAPABILITIES_CHANGED_EVENT, this.handleVoiceConfigChanged);
@@ -534,12 +650,12 @@ export class ScionVoiceMicButton extends LitElement {
   }
 
   /** Reads the provider catalog (no mic, capture or socket). Throttled unless forced. */
-  private checkProvider(force: boolean): void {
-    if (!voiceModeEnabled() || this.inertHost) return;
+  private checkProvider(force: boolean): Promise<void> {
+    if (!voiceModeEnabled() || this.inertHost) return Promise.resolve();
     const now = Date.now();
-    if (!force && now - this.lastProviderCheck < 5000) return;
+    if (!force && now - this.lastProviderCheck < 5000) return Promise.resolve();
     this.lastProviderCheck = now;
-    void refreshVoiceProviderStatus();
+    return refreshVoiceProviderStatus();
   }
 
   private readonly handleProviderStatusChanged = (): void => {
@@ -548,12 +664,12 @@ export class ScionVoiceMicButton extends LitElement {
   };
 
   private readonly handleProviderRefreshRequested = (): void => {
-    this.checkProvider(true);
+    void this.checkProvider(true);
   };
 
   private readonly handleProviderRecheck = (): void => {
     if (document.visibilityState === 'hidden') return;
-    this.checkProvider(false);
+    void this.checkProvider(false);
   };
 
   private readonly handleDocumentPointerDown = (e: PointerEvent): void => {
@@ -870,6 +986,33 @@ export class ScionVoiceMicButton extends LitElement {
     `;
   }
 
+  private readonly handleMuteUpdatesClick = (): void => {
+    if (!this.canInteract()) return;
+    void this.activeProactiveStore().toggleLocalMute();
+  };
+
+  private readonly handleRetryMuteSyncClick = (): void => {
+    if (!this.canInteract()) return;
+    void this.activeProactiveStore().retryMuteSync();
+  };
+
+  private readonly handleListenHereClick = (): void => {
+    if (!this.canInteract()) return;
+    this.activeProactiveStore().claimListenHere();
+  };
+
+  private readonly handleStopClick = (): void => {
+    if (!this.canInteract()) return;
+    const ctrl = getLoadedVoiceControllerModule()?.getVoiceController();
+    ctrl?.stopPlayback('user_stop');
+    if (this.pttHeld) {
+      this.finishPushToTalk('cancel', 'discard');
+    } else if (this.voiceChrome.micState !== 'mic_off' || this.voiceChrome.localListening) {
+      ctrl?.cancelActiveInput('cancel');
+      ctrl?.micOff();
+    }
+  };
+
   override render(): TemplateResult {
     const p = getVoiceToolbarPresentation(
       this.voiceChrome,
@@ -878,6 +1021,16 @@ export class ScionVoiceMicButton extends LitElement {
       this.providerStatus
     );
     if (p.noProvider) return this.renderNoProvider(p);
+    const proactive = this.proactiveState;
+    const showProactiveStrip = voiceModeEnabled() && !p.handsFree;
+    const showStop = this.voiceChrome.playbackActive;
+    const showListenHere =
+      this.voiceChrome.connectionState === 'connected' &&
+      proactive.allowAnnouncements &&
+      !proactive.muted &&
+      proactive.playbackOwnerElsewhere;
+    const updateCountLabel =
+      proactive.unreadPendingCount === 1 ? '1 update' : `${proactive.unreadPendingCount} updates`;
     return html`
       <span class="voice-toolbar-control" data-voice-dot=${p.dotState}>
         <button
@@ -920,6 +1073,78 @@ export class ScionVoiceMicButton extends LitElement {
               >`
             : nothing}
         <span class="voice-status-dot" data-dot-state=${p.dotState} aria-hidden="true"></span>
+
+        ${showProactiveStrip
+          ? html`
+              <span class="voice-proactive-controls" data-voice-proactive-toolbar>
+                ${proactive.unreadPendingCount > 0
+                  ? html`
+                      <a
+                        class="voice-updates-badge"
+                        href="/voice?tab=updates"
+                        data-voice-updates-badge
+                      >
+                        <sl-icon name="bell" aria-hidden="true"></sl-icon>
+                        ${updateCountLabel}
+                      </a>
+                    `
+                  : nothing}
+                <button
+                  type="button"
+                  class="voice-proactive-btn"
+                  data-voice-mute-updates
+                  aria-pressed=${proactive.muted ? 'true' : 'false'}
+                  aria-label="Mute updates on this device"
+                  title=${proactive.muted
+                    ? 'Updates muted on this device. Click to unmute.'
+                    : 'Mute updates on this device'}
+                  @click=${this.handleMuteUpdatesClick}
+                >
+                  <sl-icon
+                    name=${proactive.muted ? 'volume-mute' : 'volume-up'}
+                    aria-hidden="true"
+                  ></sl-icon>
+                </button>
+                ${proactive.muteSyncFailed
+                  ? html`
+                      <button
+                        type="button"
+                        class="voice-retry-sync-btn"
+                        data-voice-mute-retry-sync
+                        @click=${this.handleRetryMuteSyncClick}
+                      >
+                        Muted here · Retry sync
+                      </button>
+                    `
+                  : nothing}
+                ${showListenHere
+                  ? html`
+                      <button
+                        type="button"
+                        class="voice-proactive-btn"
+                        data-voice-listen-here
+                        @click=${this.handleListenHereClick}
+                      >
+                        Listen here
+                      </button>
+                    `
+                  : nothing}
+                ${showStop
+                  ? html`
+                      <button
+                        type="button"
+                        class="voice-stop-btn"
+                        data-voice-stop
+                        @click=${this.handleStopClick}
+                      >
+                        <sl-icon name="stop-circle" aria-hidden="true"></sl-icon>
+                        Stop
+                      </button>
+                    `
+                  : nothing}
+              </span>
+            `
+          : nothing}
       </span>
     `;
   }

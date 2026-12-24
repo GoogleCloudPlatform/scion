@@ -340,6 +340,7 @@ describe('StateManager profile scope', () => {
       'user.u-1.inbox',
       'user.u-1.send-progress',
       'user.u-1.voice.memory',
+      'user.u-1.voice.proactive',
     ]);
 
     sm.setCurrentUserId('u-1');
@@ -366,6 +367,7 @@ describe('StateManager profile scope', () => {
       'user.u-2.inbox',
       'user.u-2.send-progress',
       'user.u-2.voice.memory',
+      'user.u-2.voice.proactive',
     ]);
 
     sm.setScope({ type: 'profile', userId: 'u-2' });
@@ -391,7 +393,21 @@ describe('StateManager profile scope', () => {
       'user.u-3.inbox',
       'user.u-3.send-progress',
       'user.u-3.voice.memory',
+      'user.u-3.voice.proactive',
     ]);
+  });
+
+  it('dispatches voice-proactive-wake for user.<id>.voice.proactive SSE updates', () => {
+    const sm = new StateManager();
+    const wake = vi.fn();
+    sm.addEventListener('voice-proactive-wake', wake);
+    (sm as unknown as { handleUpdate(u: { subject: string; data: unknown }): void }).handleUpdate({
+      subject: 'user.u-1.voice.proactive',
+      data: { kind: 'update_changed', cursor_seq: 42 },
+    });
+    expect(wake).toHaveBeenCalledTimes(1);
+    const detail = (wake.mock.calls[0]?.[0] as CustomEvent).detail as { data: unknown };
+    expect(detail.data).toEqual({ kind: 'update_changed', cursor_seq: 42 });
   });
 });
 

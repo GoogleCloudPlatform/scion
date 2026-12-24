@@ -1,0 +1,231 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  resetVoiceProactiveStoreForTests,
+  VoiceProactiveStore,
+  type VoiceDevicePermission,
+  type VoiceProactivePreferences,
+} from '../../client/voice-proactive.js';
+import './profile-voice-proactive.js';
+import type { ScionProfileVoiceProactive } from './profile-voice-proactive.js';
+
+function makePrefs(over: Partial<VoiceProactivePreferences> = {}): VoiceProactivePreferences {
+  return {
+    owner_user_id: 'user-1',
+    enabled: false,
+    delivery_mode: 'cards_only',
+    allowed_project_ids: [],
+    project_scope: 'none',
+    allowed_agent_ids: [],
+    agent_scope: 'all_in_projects',
+    muted_agent_ids: [],
+    allowed_categories: ['blocker', 'completion', 'decision'],
+    quiet_hours_enabled: false,
+    quiet_start_minute: null,
+    quiet_end_minute: null,
+    quiet_timezone: '',
+    revision: 1,
+    timezone_verified: false,
+    ...over,
+  };
+}
+
+function makeDevicePerm(
+  installationId: string,
+  over: Partial<VoiceDevicePermission> = {}
+): VoiceDevicePermission {
+  return {
+    owner_user_id: 'user-1',
+    installation_id: installationId,
+    device_label: 'This device',
+    allow_announcements: false,
+    muted: false,
+    revision: 0,
+    ...over,
+  };
+}
+
+function jsonRes(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('scion-profile-voice-proactive', () => {
+  let el: ScionProfileVoiceProactive;
+  let store: VoiceProactiveStore;
+  let fetchMock: ReturnType<typeof vi.fn<(input: string, init?: RequestInit) => Promise<Response>>>;
+
+  beforeEach(() => {
+    resetVoiceProactiveStoreForTests();
+    store = new VoiceProactiveStore({ channel: null, setSinkIdSupported: false });
+    fetchMock = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    el?.remove();
+    store.dispose();
+    resetVoiceProactiveStoreForTests();
+    vi.unstubAllGlobals();
+  });
+
+  async function mount(
+    prefs: VoiceProactivePreferences = makePrefs(),
+    perm: VoiceDevicePermission = makeDevicePerm(store.getState().installationId)
+  ): Promise<ScionProfileVoiceProactive> {
+    fetchMock.mockImplementation((input: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (input === '/api/v1/voice/proactive/preferences' && method === 'GET') {
+        return Promise.resolve(jsonRes(prefs));
+      }
+      if (input.startsWith('/api/v1/voice/proactive/devices/') && method === 'GET') {
+        return Promise.resolve(jsonRes(perm));
+      }
+      if (input === '/api/v1/projects') {
+        return Promise.resolve(jsonRes({ projects: [{ id: 'proj-1', name: 'Atlas' }] }));
+      }
+      if (input === '/api/v1/agents') {
+        return Promise.resolve(jsonRes({ agents: [{ id: 'agent-1', name: 'Build' }] }));
+      }
+      return Promise.resolve(jsonRes({}, 404));
+    });
+
+    el = document.createElement('scion-profile-voice-proactive') as ScionProfileVoiceProactive;
+    el.store = store;
+    document.body.appendChild(el);
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-proactive-enabled]')).toBeTruthy();
+    });
+    return el;
+  }
+
+  it('renders Account section and separate This device card with defaults and unverified timezone warning', async () => {
+    await mount();
+
+    const accountCard = el.shadowRoot!.querySelector('[data-section="proactive-account"]')!;
+    const deviceCard = el.shadowRoot!.querySelector('[data-section="proactive-device"]')!;
+    expect(accountCard.textContent).toContain('Allow proactive updates');
+    expect(accountCard.textContent).toContain(
+      'Agents you allow can send you updates even if you haven’t spoken before.'
+    );
+    expect(accountCard.textContent).toContain('Select a verified time zone to enable quiet hours');
+
+    const deviceText = (deviceCard.textContent ?? '').replace(/\s+/g, ' ');
+    expect(deviceText).toContain('This device');
+    expect(deviceText).toContain('This device · Cards only');
+    expect(deviceText).toContain('Allow announcements on this device');
+    expect(deviceText).toContain(
+      'Applies only to this browser on this device. Never copied to other devices or accounts.'
+    );
+  });
+
+  it('supports Save and Cancel on account settings and applies changes only after 200 OK', async () => {
+    await mount();
+
+    const toggle = el.shadowRoot!.querySelector<HTMLInputElement>('[data-proactive-enabled]')!;
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+
+    // Cancel discards unsaved edits.
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-proactive-cancel]')!.click();
+    await el.updateComplete;
+    expect(toggle.checked).toBe(false);
+
+    // Enable and Save.
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+
+    const saved = makePrefs({ enabled: true, revision: 2 });
+    fetchMock.mockResolvedValueOnce(jsonRes(saved, 200));
+
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-proactive-save]')!.click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-proactive-account-saved]')).toBeTruthy();
+    });
+  });
+
+  it('shows Reload settings on 409 revision_conflict without overwriting newer state', async () => {
+    await mount(makePrefs({ revision: 3 }));
+
+    const toggle = el.shadowRoot!.querySelector<HTMLInputElement>('[data-proactive-enabled]')!;
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event('change'));
+    await el.updateComplete;
+
+    fetchMock.mockResolvedValueOnce(
+      jsonRes({ error: { code: 'revision_conflict', message: 'stale revision' } }, 409)
+    );
+    el.shadowRoot!.querySelector<HTMLButtonElement>('[data-proactive-save]')!.click();
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-proactive-account-conflict]')).toBeTruthy();
+    });
+
+    const latest = makePrefs({ enabled: true, delivery_mode: 'spoken_when_eligible', revision: 4 });
+    fetchMock.mockResolvedValueOnce(jsonRes(latest, 200));
+    const reloadBtn = el.shadowRoot!.querySelector<HTMLButtonElement>(
+      '[data-proactive-account-conflict] button'
+    )!;
+    expect(reloadBtn.textContent?.trim()).toBe('Reload settings');
+    reloadBtn.click();
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-proactive-account-conflict]')).toBeNull();
+    });
+    expect(toggle.checked).toBe(true);
+  });
+
+  it('updates This device permission independently and handles 409 conflict Reload settings', async () => {
+    const installationId = store.getState().installationId;
+    await mount(makePrefs({ enabled: true }), makeDevicePerm(installationId, { revision: 1 }));
+
+    const deviceToggle = el.shadowRoot!.querySelector<HTMLInputElement>(
+      '[data-device-allow-announcements]'
+    )!;
+    expect(deviceToggle.checked).toBe(false);
+
+    // First attempt hits 409 revision_conflict.
+    fetchMock.mockResolvedValueOnce(
+      jsonRes({ error: { code: 'revision_conflict', message: 'conflict' } }, 409)
+    );
+    deviceToggle.checked = true;
+    deviceToggle.dispatchEvent(new Event('change'));
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-proactive-device-conflict]')).toBeTruthy();
+    });
+
+    // Reload settings brings in authoritative state.
+    fetchMock.mockResolvedValueOnce(
+      jsonRes(makeDevicePerm(installationId, { allow_announcements: true, revision: 2 }), 200)
+    );
+    el.shadowRoot!.querySelector<HTMLButtonElement>(
+      '[data-proactive-device-conflict] button'
+    )!.click();
+
+    await vi.waitFor(() => {
+      expect(el.shadowRoot?.querySelector('[data-device-status-badge]')?.textContent).toContain(
+        'This device · Allowed'
+      );
+    });
+  });
+});
