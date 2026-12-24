@@ -273,7 +273,27 @@ func (h *continuityHooks) settleAfterReconcile(ctx context.Context, ownerUserID 
 		// intent unresolved until reconcile_deadline_at, after which it ages
 		// to unconfirmed so the bounded LIMIT 32 ASC scan cannot starve.
 		if receipt.Reason != "message delivery to target agent failed" {
-			h.ageOutUnresolved(ctx, ownerUserID, intent)
+			if !h.now().Before(intent.ReconcileDeadlineAt) {
+				if updated, ok, err := h.store.SettleSendIntent(ctx, store.SettleSendIntentInput{
+					OwnerUserID:   ownerUserID,
+					RequestID:     receipt.RequestID,
+					Stage:         store.VoiceSendIntentUnconfirmed,
+					OutcomeReason: "reconcile_deadline_exceeded",
+				}); err != nil {
+					h.log().Warn("voice reconcile intent settlement failed",
+						"user_id", ownerUserID,
+						"request_id", receipt.RequestID,
+						"stage", string(store.VoiceSendIntentUnconfirmed),
+						"error", err,
+					)
+				} else if ok && h.publish != nil {
+					h.publish(ownerUserID, ContinuityHint{
+						Kind:      "intent_updated",
+						RequestID: receipt.RequestID,
+						Revision:  updated.Revision,
+					})
+				}
+			}
 			return
 		}
 		if updated, ok, err := h.store.SettleSendIntent(ctx, store.SettleSendIntentInput{
@@ -298,48 +318,27 @@ func (h *continuityHooks) settleAfterReconcile(ctx context.Context, ownerUserID 
 			})
 		}
 	case voiceproto.ToolOutcomeUnknown:
-		h.ageOutUnresolved(ctx, ownerUserID, intent)
-	}
-}
-
-// ageOutUnresolved settles an intent that reconciliation could not resolve once
-// its reconcile deadline has passed. An intent still in "committed" never won
-// the committed -> dispatching claim, so no delegate message can exist: it is a
-// stale non-send (abandoned or interrupted before dispatch) and settles as
-// denied rather than raising a false delivery-uncertainty alert. A
-// "dispatching" intent may genuinely have been delivered and ages to
-// unconfirmed. Neither path resends.
-func (h *continuityHooks) ageOutUnresolved(ctx context.Context, ownerUserID string, intent *store.VoiceSendIntent) {
-	if h.now().Before(intent.ReconcileDeadlineAt) {
-		return
-	}
-	in := store.SettleSendIntentInput{
-		OwnerUserID:   ownerUserID,
-		RequestID:     intent.RequestID,
-		Stage:         store.VoiceSendIntentUnconfirmed,
-		OutcomeReason: "reconcile_deadline_exceeded",
-	}
-	if intent.Stage == store.VoiceSendIntentCommitted {
-		in.Stage = store.VoiceSendIntentDenied
-		in.OutcomeReason = "no_send_required"
-		in.OnlyFromCommitted = true
-	}
-	updated, ok, err := h.store.SettleSendIntent(ctx, in)
-	if err != nil {
-		h.log().Warn("voice reconcile intent settlement failed",
-			"user_id", ownerUserID,
-			"request_id", intent.RequestID,
-			"stage", string(in.Stage),
-			"error", err,
-		)
-		return
-	}
-	if ok && h.publish != nil {
-		h.publish(ownerUserID, ContinuityHint{
-			Kind:      "intent_updated",
-			RequestID: intent.RequestID,
-			Revision:  updated.Revision,
-		})
+		if !h.now().Before(intent.ReconcileDeadlineAt) {
+			if updated, ok, err := h.store.SettleSendIntent(ctx, store.SettleSendIntentInput{
+				OwnerUserID:   ownerUserID,
+				RequestID:     receipt.RequestID,
+				Stage:         store.VoiceSendIntentUnconfirmed,
+				OutcomeReason: "reconcile_deadline_exceeded",
+			}); err != nil {
+				h.log().Warn("voice reconcile intent settlement failed",
+					"user_id", ownerUserID,
+					"request_id", receipt.RequestID,
+					"stage", string(store.VoiceSendIntentUnconfirmed),
+					"error", err,
+				)
+			} else if ok && h.publish != nil {
+				h.publish(ownerUserID, ContinuityHint{
+					Kind:      "intent_updated",
+					RequestID: receipt.RequestID,
+					Revision:  updated.Revision,
+				})
+			}
+		}
 	}
 }
 
@@ -436,20 +435,36 @@ func (h *Handler) settleCommittedIntentReason(ctx context.Context, rec *SessionR
 	if degraded || cont.ID == "" {
 		return
 	}
-	if _, _, err := h.cfg.ContinuityStore.SettleSendIntent(ctx, store.SettleSendIntentInput{
-		OwnerUserID:            snap.UserID,
-		RequestID:              requestID,
-		Stage:                  store.VoiceSendIntentDenied,
-		OutcomeReason:          reason,
-		RequireOwnerGeneration: cont.TransportEpoch,
-		OnlyFromCommitted:      true,
-	}); err != nil {
+	// The caller already proved a terminal non-send for this request, so the
+	// write must survive connection teardown. The committed-only CAS fences it
+	// against a concurrent dispatch claim. transport_epoch is deliberately not
+	// required: a resume may have bumped it since the commit, and the intent is
+	// still this turn's own row.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, ok, err := h.cfg.ContinuityStore.SettleSendIntent(ctx, store.SettleSendIntentInput{
+		OwnerUserID:       snap.UserID,
+		RequestID:         requestID,
+		Stage:             store.VoiceSendIntentDenied,
+		OutcomeReason:     reason,
+		OnlyFromCommitted: true,
+	})
+	if err != nil {
 		h.logger().Warn("voice committed intent settlement failed",
 			"session_id", rec.SessionID,
 			"user_id", snap.UserID,
 			"request_id", requestID,
 			"reason", reason,
 			"error", err,
+		)
+		return
+	}
+	if !ok {
+		h.logger().Debug("voice committed intent not settled; already claimed or settled",
+			"session_id", rec.SessionID,
+			"user_id", snap.UserID,
+			"request_id", requestID,
+			"reason", reason,
 		)
 	}
 }

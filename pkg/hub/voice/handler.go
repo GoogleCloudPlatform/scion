@@ -1199,7 +1199,11 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			return nil
 		}
 		onResult := func(t *voiceproto.CommittedTurn, err error) {
-			h.settleNonDispatchedTurn(connCtx, rec, snap, t.RequestID)
+			// A turn cut short by connection teardown is not a proven non-send;
+			// leave its intent for deadline reconciliation.
+			if err == nil || connCtx.Err() == nil {
+				h.settleNonDispatchedTurn(connCtx, rec, snap, t.RequestID)
+			}
 			if err != nil {
 				var stageErr *voiceproto.ProviderStageError
 				if errors.As(err, &stageErr) {

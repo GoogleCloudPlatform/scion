@@ -448,7 +448,7 @@ func TestVoiceContinuity_TurnCommitted_AndNonDefinitiveDeniedAgesToUnconfirmed(t
 	assert.NotEmpty(t, tcMsg.RequestID)
 	assert.NotEmpty(t, tcMsg.CreatedAt)
 
-	// 2. SEC-5: Non-definitive ToolOutcomeDenied on a never-dispatched intent settles denied (no_send_required) past reconcile_deadline_at.
+	// 2. SEC-5: Non-definitive ToolOutcomeDenied ages to "unconfirmed" past reconcile_deadline_at.
 	cont, err := st.AttachOrCreateContinuation(ctx, userID, "", "vd_sec5", "hub-tc", time.Hour)
 	require.NoError(t, err)
 	_, err = st.CommitSendIntent(ctx, store.CommitSendIntentInput{
@@ -470,7 +470,7 @@ func TestVoiceContinuity_TurnCommitted_AndNonDefinitiveDeniedAgesToUnconfirmed(t
 	require.NoError(t, err)
 	assert.Equal(t, store.VoiceSendIntentCommitted, gotBefore.Stage)
 
-	// Advance clock past deadline: leaves the unresolved set so LIMIT 32 ASC cannot starve.
+	// Advance clock past deadline: ages to unconfirmed so LIMIT 32 ASC cannot starve.
 	clockMu.Lock()
 	curTime = now.Add(time.Minute)
 	clockMu.Unlock()
@@ -481,7 +481,7 @@ func TestVoiceContinuity_TurnCommitted_AndNonDefinitiveDeniedAgesToUnconfirmed(t
 	})
 	gotAfter, err := st.GetSendIntent(ctx, userID, "req-non-definitive-denied")
 	require.NoError(t, err)
-	assert.Equal(t, store.VoiceSendIntentDenied, gotAfter.Stage)
+	assert.Equal(t, store.VoiceSendIntentUnconfirmed, gotAfter.Stage)
 }
 
 func TestVoiceContinuityHTTP_StatusReconcileAndStorageUnavailable(t *testing.T) {
