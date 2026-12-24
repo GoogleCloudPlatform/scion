@@ -638,6 +638,8 @@ export class ScionPageArtifactDetail extends LitElement {
   @state() private htmlHelperReady = false;
   @state() private htmlHasVisibleLayout = false;
   @state() private htmlReviewExpanded = false;
+  @state() private appExpanded = false;
+  @state() private htmlFullscreen = false;
   @state() private htmlShowFeedback = true;
   @state() private htmlMobileRailOpen = false;
   @state() private htmlCurrentFile = '';
@@ -662,11 +664,15 @@ export class ScionPageArtifactDetail extends LitElement {
   @state() private htmlHoveredPendingId: string | null = null;
   @state() private htmlPreviewBubbleId: string | null = null;
   @state() private htmlReviewLaunchError: string | null = null;
+  @state() private appLaunchError: string | null = null;
   @state() private htmlTargetFile: ArtifactFile | null = null;
   private htmlReviewIntentExpanded = false;
   private htmlReviewIntentFile: string | null = null;
   private htmlReviewIntentThread: string | null = null;
   private htmlReviewIntentConsumed = false;
+  private appIntentExpanded = false;
+  private appIntentFile: string | null = null;
+  private appIntentConsumed = false;
   private htmlBridge: HTMLReviewBridgeLike | null = null;
   @state() private appState: ArtifactAppStateSnapshot | null = null;
   private appController: ArtifactAppController | null = null;
@@ -820,6 +826,7 @@ export class ScionPageArtifactDetail extends LitElement {
   @state() private reviewNotice: string | null = null;
   @state() private reviewNoticeVariant: 'primary' | 'warning' = 'warning';
 
+  @query('.html-review-workspace') private htmlWorkspace?: HTMLElement;
   @query('.untrusted') private untrustedFrame?: HTMLElement;
   @query('scion-code-editor.review-editor') private reviewEditor?: ScionCodeEditor;
   @query('scion-review-editor') private graphicalEditor?: ReviewEditorElement;
@@ -967,8 +974,9 @@ export class ScionPageArtifactDetail extends LitElement {
           grid-template-columns: minmax(0, 1fr);
         }
       }
-      /* Expanded in-place HTML review layout (ptone/scion#12091) */
-      :host([html-review-expanded]) {
+      /* Expanded in-place HTML review & interactive app layout (ptone/scion#12091, ptone/scion#12746) */
+      :host([html-review-expanded]),
+      :host([app-expanded]) {
         display: flex;
         flex-direction: column;
         height: 100dvh;
@@ -983,14 +991,27 @@ export class ScionPageArtifactDetail extends LitElement {
       :host([html-review-expanded]) .review-notice,
       :host([html-review-expanded]) .reviewer-request-banner,
       :host([html-review-expanded]) .review-requests-panel,
-      :host([html-review-expanded]) sl-tab-group::part(nav) {
+      :host([html-review-expanded]) sl-tab-group::part(nav),
+      :host([app-expanded]) scion-detail-header,
+      :host([app-expanded]) scion-breadcrumb,
+      :host([app-expanded]) .notice:not(.expired),
+      :host([app-expanded]) .review-banner,
+      :host([app-expanded]) .review-notice,
+      :host([app-expanded]) .reviewer-request-banner,
+      :host([app-expanded]) .review-requests-panel,
+      :host([app-expanded]) sl-tab-group::part(nav) {
         display: none;
       }
       :host([html-review-expanded]) sl-tab-group,
       :host([html-review-expanded]) sl-tab-group::part(base),
       :host([html-review-expanded]) sl-tab-group::part(body),
       :host([html-review-expanded]) sl-tab-panel[active],
-      :host([html-review-expanded]) sl-tab-panel[active]::part(base) {
+      :host([html-review-expanded]) sl-tab-panel[active]::part(base),
+      :host([app-expanded]) sl-tab-group,
+      :host([app-expanded]) sl-tab-group::part(base),
+      :host([app-expanded]) sl-tab-group::part(body),
+      :host([app-expanded]) sl-tab-panel[active],
+      :host([app-expanded]) sl-tab-panel[active]::part(base) {
         flex: 1;
         display: flex;
         flex-direction: column;
@@ -999,7 +1020,8 @@ export class ScionPageArtifactDetail extends LitElement {
         padding: 0;
         margin: 0;
       }
-      .html-review-workspace.expanded {
+      .html-review-workspace.expanded,
+      .html-review-workspace:fullscreen {
         display: flex;
         flex-direction: column;
         flex: 1;
@@ -1007,6 +1029,16 @@ export class ScionPageArtifactDetail extends LitElement {
         height: 100%;
         width: 100%;
         background: var(--scion-bg);
+      }
+      .html-review-workspace:fullscreen {
+        overflow: hidden;
+      }
+      .html-review-workspace:fullscreen .entry-bar {
+        padding: 0.45rem 0.75rem;
+        margin-bottom: 0;
+        border-bottom: 1px solid var(--scion-border);
+        background: var(--scion-surface);
+        flex-shrink: 0;
       }
       .html-expanded-toolbar {
         display: flex;
@@ -1102,7 +1134,9 @@ export class ScionPageArtifactDetail extends LitElement {
         border-color: var(--scion-border);
         color: var(--scion-text-muted);
       }
-      .html-review-layout.expanded {
+      .html-review-layout.expanded,
+      .html-review-workspace.expanded .html-frame-stage,
+      .html-review-workspace:fullscreen .html-frame-stage {
         display: flex;
         flex: 1;
         min-height: 0;
@@ -1112,7 +1146,9 @@ export class ScionPageArtifactDetail extends LitElement {
         position: relative;
         overflow: hidden;
       }
-      .html-review-layout.expanded .untrusted {
+      .html-review-layout.expanded .untrusted,
+      .html-review-workspace.expanded .untrusted,
+      .html-review-workspace:fullscreen .untrusted {
         flex: 1;
         min-width: 0;
         min-height: 0;
@@ -1122,13 +1158,24 @@ export class ScionPageArtifactDetail extends LitElement {
         border-top: none;
         border-bottom: none;
       }
-      .html-review-layout.expanded .untrusted-frame-wrap {
+      .html-review-layout.expanded .untrusted-frame-wrap,
+      .html-review-workspace.expanded .untrusted-frame-wrap,
+      .html-review-workspace:fullscreen .untrusted-frame-wrap {
         flex: 1;
         min-height: 0;
         height: 100%;
       }
-      .html-review-layout.expanded .untrusted iframe {
+      .html-review-layout.expanded .untrusted iframe,
+      .html-review-workspace.expanded .untrusted iframe,
+      .html-review-workspace:fullscreen .untrusted iframe {
         height: 100%;
+      }
+      .html-review-workspace.expanded scion-app-panel,
+      .html-review-workspace:fullscreen scion-app-panel {
+        flex-shrink: 0;
+        max-height: 45vh;
+        overflow: auto;
+        padding: 0 0.75rem 0.75rem;
       }
       .html-review-rail {
         min-width: 0;
@@ -2136,6 +2183,9 @@ export class ScionPageArtifactDetail extends LitElement {
           /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawThread)
             ? rawThread
             : null;
+      } else if (params.get('app') === 'expanded') {
+        this.appIntentExpanded = true;
+        this.appIntentFile = params.get('file');
       }
     }
     if (!this.artifactId) {
@@ -2144,6 +2194,7 @@ export class ScionPageArtifactDetail extends LitElement {
       return;
     }
     document.addEventListener('visibilitychange', this.onVisibility);
+    document.addEventListener('fullscreenchange', this.onFullscreenChange);
     window.addEventListener(ACCOUNT_TEARDOWN_EVENT, this.onAccountTeardown);
     this.removeLeaveGuard = addLeaveGuard(() => this.onLeaveGuard());
     this.versionsCheckedAt = Date.now();
@@ -2196,8 +2247,10 @@ export class ScionPageArtifactDetail extends LitElement {
     this.viewError = null;
     this.viewExpired = false;
     this.htmlReviewLaunchError = null;
+    this.appLaunchError = null;
     this.htmlTargetFile = null;
     this.teardownArtifactApp('reset');
+    this.setAppExpanded(false);
     this.teardownHtmlReview();
     this.previewOpenGen++;
     this.previewFile = null;
@@ -2273,6 +2326,43 @@ export class ScionPageArtifactDetail extends LitElement {
             return;
           }
           void this.toggleHtmlReview(version, true);
+        });
+        return;
+      }
+      if (this.appIntentExpanded && !this.appIntentConsumed && gen === this.loadGen) {
+        this.appIntentConsumed = true;
+        if (!isFeatureEnabled(ARTIFACTS_APPS_FLAG)) {
+          this.appLaunchError =
+            'Interactive apps are not enabled on this server. This app link cannot be opened.';
+          return;
+        }
+        if (!version || kind !== 'html' || !this.isAppBundleCandidate(version)) {
+          this.appLaunchError =
+            'The requested artifact version is not an available interactive app publish.';
+          return;
+        }
+        if (this.appIntentFile !== null) {
+          const requested = this.appIntentFile;
+          const matched = version.files.find(
+            (file) =>
+              file.path === requested &&
+              !isRemoteFile(file) &&
+              file.mediaType.toLowerCase() === 'text/html'
+          );
+          if (!matched) {
+            this.appLaunchError = `The requested HTML file (${requested}) is not available in v${version.seq}.`;
+            return;
+          }
+          this.htmlTargetFile = matched;
+          this.htmlCurrentFile = matched.path;
+        } else {
+          this.htmlCurrentFile = version.entryPath;
+        }
+        void this.loadView(version.seq).then(() => {
+          if (gen !== this.loadGen || !this.view || this.viewError || this.appLaunchError) {
+            return;
+          }
+          this.setAppExpanded(true);
         });
         return;
       }
@@ -2479,6 +2569,8 @@ export class ScionPageArtifactDetail extends LitElement {
 
   override disconnectedCallback(): void {
     document.removeEventListener('visibilitychange', this.onVisibility);
+    document.removeEventListener('fullscreenchange', this.onFullscreenChange);
+    this.htmlFullscreen = false;
     window.removeEventListener(ACCOUNT_TEARDOWN_EVENT, this.onAccountTeardown);
     this.removeLeaveGuard?.();
     this.removeLeaveGuard = null;
@@ -2487,6 +2579,7 @@ export class ScionPageArtifactDetail extends LitElement {
     this.draftLoadGen++;
     this.disposeDraftController();
     this.teardownArtifactApp('unmount');
+    this.setAppExpanded(false);
     this.teardownHtmlReview();
     super.disconnectedCallback();
     this.heartbeat?.stop();
@@ -3107,6 +3200,7 @@ export class ScionPageArtifactDetail extends LitElement {
     this.draftLoadGen++;
     this.disposeDraftController();
     this.teardownArtifactApp('identity_change');
+    this.setAppExpanded(false);
     this.teardownHtmlReview();
     this.clearPreviewTimer();
     this.releaseChoice();
@@ -4295,12 +4389,17 @@ export class ScionPageArtifactDetail extends LitElement {
       `;
     }
     if (!this.data) return nothing;
-    if (this.htmlReviewLaunchError) {
+    if (this.htmlReviewLaunchError || this.appLaunchError) {
       return html`
         <scion-breadcrumb .crumbs=${this.parentCrumbs(false)}></scion-breadcrumb>
-        <div class="error-state" role="alert" data-html-review-launch-error>
+        <div
+          class="error-state"
+          role="alert"
+          ?data-html-review-launch-error=${Boolean(this.htmlReviewLaunchError)}
+          ?data-app-launch-error=${Boolean(this.appLaunchError)}
+        >
           <sl-icon name="exclamation-triangle"></sl-icon>
-          <p>${this.htmlReviewLaunchError}</p>
+          <p>${this.htmlReviewLaunchError ?? this.appLaunchError}</p>
         </div>
       `;
     }
@@ -5011,9 +5110,23 @@ export class ScionPageArtifactDetail extends LitElement {
       </div>`;
   }
 
+  private onFullscreenChange = (): void => {
+    const fsEl = this.shadowRoot?.fullscreenElement ?? document.fullscreenElement;
+    this.htmlFullscreen = Boolean(this.htmlWorkspace && fsEl === this.htmlWorkspace);
+  };
+
   private fullScreen = (): void => {
     if (this.standaloneMode && this.entry) {
       this.openStandaloneHtml(this.entry);
+      return;
+    }
+    if (this.htmlFullscreen) {
+      void document.exitFullscreen?.();
+      return;
+    }
+    const v = this.data?.version;
+    if (v && this.isAppBundleCandidate(v)) {
+      void (this.htmlWorkspace ?? this.untrustedFrame)?.requestFullscreen?.();
       return;
     }
     void this.untrustedFrame?.requestFullscreen?.();
@@ -5039,29 +5152,96 @@ export class ScionPageArtifactDetail extends LitElement {
   }
 
   private htmlOpenInNewTabHref(v: ArtifactVersion): string {
-    if (!this.htmlReviewOpen || !this.data) {
+    if (!this.data) {
       return this.view?.url ?? '';
     }
-    const base = artifactPagePath(this.data.artifact, v.seq, this.origin);
-    const params = new URLSearchParams();
-    params.set('review', 'expanded');
-    const activeFile = this.htmlCurrentFile || this.htmlTargetFile?.path || v.entryPath;
-    if (activeFile && activeFile !== v.entryPath) {
-      params.set('file', activeFile);
+    if (this.htmlReviewOpen) {
+      const base = artifactPagePath(this.data.artifact, v.seq, this.origin);
+      const params = new URLSearchParams();
+      params.set('review', 'expanded');
+      const activeFile = this.htmlCurrentFile || this.htmlTargetFile?.path || v.entryPath;
+      if (activeFile && activeFile !== v.entryPath) {
+        params.set('file', activeFile);
+      }
+      const threadId = this.htmlPanelState.activeThreadId;
+      if (
+        threadId &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(threadId)
+      ) {
+        params.set('thread', threadId);
+      }
+      return `${base}?${params.toString()}`;
     }
-    const threadId = this.htmlPanelState.activeThreadId;
-    if (
-      threadId &&
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(threadId)
-    ) {
-      params.set('thread', threadId);
+    if (this.isAppBundleCandidate(v)) {
+      const base = artifactPagePath(this.data.artifact, v.seq, this.origin);
+      const params = new URLSearchParams();
+      params.set('app', 'expanded');
+      const activeFile = this.htmlCurrentFile || this.htmlTargetFile?.path || v.entryPath;
+      if (activeFile && activeFile !== v.entryPath) {
+        params.set('file', activeFile);
+      }
+      return `${base}?${params.toString()}`;
     }
-    return `${base}?${params.toString()}`;
+    return this.view?.url ?? '';
   }
+
+  private get isImmersiveExpanded(): boolean {
+    return this.htmlReviewExpanded || this.appExpanded;
+  }
+
+  private dispatchImmersiveMode(active: boolean): void {
+    this.dispatchEvent(
+      new CustomEvent('scion-immersive-mode', {
+        detail: { active },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  private setAppExpanded(next: boolean, restoreFocus = false): void {
+    const v = this.data?.version;
+    const active = next && Boolean(v && this.isAppBundleCandidate(v));
+    if (this.appExpanded === active) return;
+    const wasImmersive = this.isImmersiveExpanded;
+    this.appExpanded = active;
+    if (active) {
+      this.setAttribute('app-expanded', '');
+      window.addEventListener('keydown', this.onAppExpandedKeyDown);
+    } else {
+      this.removeAttribute('app-expanded');
+      window.removeEventListener('keydown', this.onAppExpandedKeyDown);
+    }
+    const nowImmersive = this.isImmersiveExpanded;
+    if (wasImmersive !== nowImmersive) {
+      this.dispatchImmersiveMode(nowImmersive);
+    }
+    if (!active && restoreFocus) {
+      void this.updateComplete.then(() => {
+        const target =
+          (this.shadowRoot?.querySelector('.html-open-new-tab') as HTMLElement | null) ??
+          this.getAppFocusReturnTarget();
+        target?.focus();
+      });
+    }
+  }
+
+  private onAppExpandedKeyDown = (e: KeyboardEvent): void => {
+    if (!this.appExpanded || this.htmlReviewOpen || e.key !== 'Escape') return;
+    if (this.appState?.pendingProposal) return;
+    if (this.appState?.panelOpen) {
+      e.preventDefault();
+      this.onAppPanelClose();
+      return;
+    }
+    e.preventDefault();
+    this.setAppExpanded(false, true);
+  };
 
   private setHtmlReviewExpanded(next: boolean, restoreFocus = false): void {
     const active = next && this.htmlReviewOpen;
     if (this.htmlReviewExpanded === active) return;
+    const wasImmersive = this.isImmersiveExpanded;
     this.htmlReviewExpanded = active;
     if (!active) {
       this.closeHtmlMobileRail(false);
@@ -5071,13 +5251,10 @@ export class ScionPageArtifactDetail extends LitElement {
     } else {
       this.removeAttribute('html-review-expanded');
     }
-    this.dispatchEvent(
-      new CustomEvent('scion-immersive-mode', {
-        detail: { active },
-        bubbles: true,
-        composed: true,
-      })
-    );
+    const nowImmersive = this.isImmersiveExpanded;
+    if (wasImmersive !== nowImmersive) {
+      this.dispatchImmersiveMode(nowImmersive);
+    }
     if (typeof requestAnimationFrame === 'function') {
       requestAnimationFrame(() => {
         this.recomputeHtmlOverlay();
@@ -5554,7 +5731,7 @@ export class ScionPageArtifactDetail extends LitElement {
       return html`<div class="loading-state"><sl-spinner></sl-spinner></div>`;
     }
     return html`
-      ${this.view.remoteImages && !this.htmlReviewExpanded
+      ${this.view.remoteImages && !this.htmlReviewExpanded && !this.appExpanded
         ? html`<sl-alert class="notice" variant="warning" open>
             <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
             Remote images are not loaded in HTML artifacts; include them in the bundle.
@@ -5569,7 +5746,11 @@ export class ScionPageArtifactDetail extends LitElement {
             >
           </sl-alert>`
         : nothing}
-      <div class="html-review-workspace ${this.htmlReviewExpanded ? 'expanded' : ''}">
+      <div
+        class="html-review-workspace ${this.htmlReviewExpanded || this.appExpanded
+          ? 'expanded'
+          : ''}"
+      >
         ${this.htmlReviewExpanded
           ? html`
               <div
@@ -5662,123 +5843,179 @@ export class ScionPageArtifactDetail extends LitElement {
                 </div>
               </div>
             `
-          : html`
-              <div class="entry-bar">
-                <span
-                  >${activeFilePath} · ${count === 1 ? '1 file' : `bundle of ${count} files`}</span
+          : this.appExpanded
+            ? html`
+                <div
+                  class="html-expanded-toolbar app-expanded-toolbar"
+                  role="toolbar"
+                  aria-label="Expanded app toolbar"
                 >
-                ${this.viewExpired
-                  ? nothing
-                  : html`<span class="buttons">
-                      ${this.renderAppModeControl(v)}
-                      ${!this.standaloneMode && isFeatureEnabled(ARTIFACTS_HTML_REVIEWS_FLAG)
-                        ? html`<sl-button
-                            size="small"
-                            variant=${this.htmlReviewOpen ? 'primary' : 'default'}
-                            class="html-review-toggle"
-                            @click=${(): void => void this.toggleHtmlReview(v)}
-                          >
-                            <sl-icon slot="prefix" name="chat-left-text"></sl-icon>
-                            ${this.htmlReviewOpen ? 'Review on' : 'Review'}
-                          </sl-button>`
-                        : nothing}
-                      ${this.htmlReviewOpen && canComment
-                        ? html`<sl-button
-                            size="small"
-                            class="html-toolbar-add-comment"
-                            variant=${this.htmlReviewArmed ? 'primary' : 'default'}
-                            ?disabled=${this.htmlPanelState.busy || this.viewExpired}
-                            @click=${this.onHtmlToolbarAddComment}
-                          >
-                            <sl-icon slot="prefix" name="plus-lg"></sl-icon>
-                            ${this.htmlReviewArmed
-                              ? 'Click an element…'
-                              : this.htmlHelperReady
-                                ? 'Add comment'
-                                : 'Add page comment'}
-                          </sl-button>`
-                        : nothing}
-                      ${this.htmlReviewOpen
-                        ? html`<button
-                              type="button"
-                              class="html-toggle-btn html-show-feedback-toggle"
-                              aria-pressed=${this.htmlShowFeedback ? 'true' : 'false'}
-                              @click=${this.toggleHtmlShowFeedback}
-                            >
-                              <sl-icon
-                                name=${this.htmlShowFeedback ? 'eye' : 'eye-slash'}
-                              ></sl-icon>
-                              Show feedback
-                            </button>
-                            ${canComment && pendingCount > 0
-                              ? html`<sl-button
-                                  size="small"
-                                  variant="primary"
-                                  class="html-toolbar-submit"
-                                  ?disabled=${this.htmlPanelState.busy}
-                                  @click=${this.onHtmlToolbarSubmit}
-                                >
-                                  Submit ${pendingCount}
-                                </sl-button>`
-                              : nothing}
-                            <button
-                              type="button"
-                              class="html-toggle-btn html-rail-sheet-toggle"
-                              aria-pressed=${this.htmlMobileRailOpen ? 'true' : 'false'}
-                              @click=${(e: Event): void => {
-                                if (this.htmlMobileRailOpen) {
-                                  this.closeHtmlMobileRail(true);
-                                } else {
-                                  this.openHtmlMobileRail(
-                                    e.currentTarget instanceof HTMLElement ? e.currentTarget : null
-                                  );
-                                }
-                              }}
-                            >
-                              <sl-icon name="chat-left-text"></sl-icon>
-                              Discussion (${openCount + pendingCount})
-                            </button>
-                            <sl-button
+                  <div class="html-expanded-meta">
+                    <span class="html-expanded-title">${this.data!.artifact.title}</span>
+                    <span>v${v.seq} · ${activeFilePath}</span>
+                    <span>Published by ${owner}</span>
+                    <span class="html-expanded-sandbox">
+                      <sl-icon name="shield-lock"></sl-icon>
+                      Sandboxed
+                    </span>
+                  </div>
+                  <div class="html-expanded-actions">
+                    ${this.renderAppModeControl(v)}
+                    ${!this.standaloneMode
+                      ? html`<sl-button
+                          size="small"
+                          class="html-fullscreen-btn"
+                          @click=${this.fullScreen}
+                        >
+                          <sl-icon
+                            slot="prefix"
+                            name=${this.htmlFullscreen
+                              ? 'arrows-angle-contract'
+                              : 'arrows-fullscreen'}
+                          ></sl-icon>
+                          ${this.htmlFullscreen ? 'Exit full screen' : 'Full screen'}
+                        </sl-button>`
+                      : nothing}
+                    <sl-button
+                      size="small"
+                      class="app-exit-expanded"
+                      @click=${(): void => this.setAppExpanded(false, true)}
+                    >
+                      <sl-icon slot="prefix" name="arrows-angle-contract"></sl-icon>
+                      Exit expanded view
+                    </sl-button>
+                  </div>
+                </div>
+              `
+            : html`
+                <div class="entry-bar">
+                  <span
+                    >${activeFilePath} ·
+                    ${count === 1 ? '1 file' : `bundle of ${count} files`}</span
+                  >
+                  ${this.viewExpired
+                    ? nothing
+                    : html`<span class="buttons">
+                        ${this.renderAppModeControl(v)}
+                        ${!this.standaloneMode && isFeatureEnabled(ARTIFACTS_HTML_REVIEWS_FLAG)
+                          ? html`<sl-button
                               size="small"
-                              class="html-expand-toggle"
-                              @click=${(): void => this.setHtmlReviewExpanded(true)}
+                              variant=${this.htmlReviewOpen ? 'primary' : 'default'}
+                              class="html-review-toggle"
+                              @click=${(): void => void this.toggleHtmlReview(v)}
                             >
-                              <sl-icon slot="prefix" name="arrows-angle-expand"></sl-icon>
-                              Expand review
+                              <sl-icon slot="prefix" name="chat-left-text"></sl-icon>
+                              ${this.htmlReviewOpen ? 'Review on' : 'Review'}
                             </sl-button>`
-                        : nothing}
-                      ${this.standaloneMode
-                        ? html`<sl-button
-                            size="small"
-                            class="standalone-open-view"
-                            @click=${(): void => this.openStandaloneHtml(f)}
-                          >
-                            <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
-                            Open in full view
-                          </sl-button>`
-                        : html`${!this.htmlReviewOpen
-                              ? html`<sl-button size="small" @click=${this.fullScreen}>
-                                  <sl-icon slot="prefix" name="arrows-fullscreen"></sl-icon>
-                                  Full screen
-                                </sl-button>`
-                              : nothing}
-                            <sl-button
+                          : nothing}
+                        ${this.htmlReviewOpen && canComment
+                          ? html`<sl-button
                               size="small"
-                              class="html-open-new-tab"
-                              href=${this.htmlOpenInNewTabHref(v)}
-                              target="_blank"
-                              rel="noopener noreferrer"
+                              class="html-toolbar-add-comment"
+                              variant=${this.htmlReviewArmed ? 'primary' : 'default'}
+                              ?disabled=${this.htmlPanelState.busy || this.viewExpired}
+                              @click=${this.onHtmlToolbarAddComment}
+                            >
+                              <sl-icon slot="prefix" name="plus-lg"></sl-icon>
+                              ${this.htmlReviewArmed
+                                ? 'Click an element…'
+                                : this.htmlHelperReady
+                                  ? 'Add comment'
+                                  : 'Add page comment'}
+                            </sl-button>`
+                          : nothing}
+                        ${this.htmlReviewOpen
+                          ? html`<button
+                                type="button"
+                                class="html-toggle-btn html-show-feedback-toggle"
+                                aria-pressed=${this.htmlShowFeedback ? 'true' : 'false'}
+                                @click=${this.toggleHtmlShowFeedback}
+                              >
+                                <sl-icon
+                                  name=${this.htmlShowFeedback ? 'eye' : 'eye-slash'}
+                                ></sl-icon>
+                                Show feedback
+                              </button>
+                              ${canComment && pendingCount > 0
+                                ? html`<sl-button
+                                    size="small"
+                                    variant="primary"
+                                    class="html-toolbar-submit"
+                                    ?disabled=${this.htmlPanelState.busy}
+                                    @click=${this.onHtmlToolbarSubmit}
+                                  >
+                                    Submit ${pendingCount}
+                                  </sl-button>`
+                                : nothing}
+                              <button
+                                type="button"
+                                class="html-toggle-btn html-rail-sheet-toggle"
+                                aria-pressed=${this.htmlMobileRailOpen ? 'true' : 'false'}
+                                @click=${(e: Event): void => {
+                                  if (this.htmlMobileRailOpen) {
+                                    this.closeHtmlMobileRail(true);
+                                  } else {
+                                    this.openHtmlMobileRail(
+                                      e.currentTarget instanceof HTMLElement
+                                        ? e.currentTarget
+                                        : null
+                                    );
+                                  }
+                                }}
+                              >
+                                <sl-icon name="chat-left-text"></sl-icon>
+                                Discussion (${openCount + pendingCount})
+                              </button>
+                              <sl-button
+                                size="small"
+                                class="html-expand-toggle"
+                                @click=${(): void => this.setHtmlReviewExpanded(true)}
+                              >
+                                <sl-icon slot="prefix" name="arrows-angle-expand"></sl-icon>
+                                Expand review
+                              </sl-button>`
+                          : nothing}
+                        ${this.standaloneMode
+                          ? html`<sl-button
+                              size="small"
+                              class="standalone-open-view"
+                              @click=${(): void => this.openStandaloneHtml(f)}
                             >
                               <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
-                              Open in new tab
-                            </sl-button>`}
-                    </span>`}
-              </div>
-            `}
+                              Open in full view
+                            </sl-button>`
+                          : html`${!this.htmlReviewOpen
+                                ? html`<sl-button
+                                    size="small"
+                                    class="html-fullscreen-btn"
+                                    @click=${this.fullScreen}
+                                  >
+                                    <sl-icon
+                                      slot="prefix"
+                                      name=${this.htmlFullscreen
+                                        ? 'arrows-angle-contract'
+                                        : 'arrows-fullscreen'}
+                                    ></sl-icon>
+                                    ${this.htmlFullscreen ? 'Exit full screen' : 'Full screen'}
+                                  </sl-button>`
+                                : nothing}
+                              <sl-button
+                                size="small"
+                                class="html-open-new-tab"
+                                href=${this.htmlOpenInNewTabHref(v)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                <sl-icon slot="prefix" name="box-arrow-up-right"></sl-icon>
+                                Open in new tab
+                              </sl-button>`}
+                      </span>`}
+                </div>
+              `}
         <div
           class=${this.htmlReviewOpen
             ? `html-review-layout ${this.htmlReviewExpanded ? 'expanded' : ''}`
-            : ''}
+            : 'html-frame-stage'}
         >
           ${renderUntrustedViewFrame({
             url: this.resolvedHtmlFrameUrl(v),
@@ -5968,6 +6205,9 @@ export class ScionPageArtifactDetail extends LitElement {
       this.htmlBridge?.cancel();
       return;
     }
+    if (this.appState?.pendingProposal) {
+      return;
+    }
     if (this.htmlReviewExpanded) {
       e.preventDefault();
       this.setHtmlReviewExpanded(false, true);
@@ -5988,15 +6228,13 @@ export class ScionPageArtifactDetail extends LitElement {
     this.htmlDrawerReturnFocusEl = null;
     this.htmlDrawerScrollSnapshot = null;
     if (this.htmlReviewExpanded) {
+      const wasImmersive = this.isImmersiveExpanded;
       this.htmlReviewExpanded = false;
       this.removeAttribute('html-review-expanded');
-      this.dispatchEvent(
-        new CustomEvent('scion-immersive-mode', {
-          detail: { active: false },
-          bubbles: true,
-          composed: true,
-        })
-      );
+      const nowImmersive = this.isImmersiveExpanded;
+      if (wasImmersive !== nowImmersive) {
+        this.dispatchImmersiveMode(nowImmersive);
+      }
     }
     this.htmlReviewGen++;
     this.htmlReviewOpen = false;
