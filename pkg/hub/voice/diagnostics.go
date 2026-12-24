@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/version"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/replyrender"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 	"github.com/gorilla/websocket"
 )
 
@@ -246,7 +247,11 @@ const (
 	DiagStageReplyPlayVerify        DiagStage = "reply.play_verify"
 	DiagStageReplyPlayPlaybackStart DiagStage = "reply.play_playback_start"
 	DiagStageReplyPlayTerminal      DiagStage = "reply.play_terminal"
-	DiagStageUnknown                DiagStage = "unknown"
+	// DiagStageReplySpeechFeedback is emitted once the speech-failed error and
+	// card have been written after a verification rejection; its duration is the
+	// elapsed time from the rejection to that feedback.
+	DiagStageReplySpeechFeedback DiagStage = "reply.speech_feedback"
+	DiagStageUnknown             DiagStage = "unknown"
 )
 
 // SanitizeDiagStage returns s if it is allowlisted, else DiagStageUnknown.
@@ -283,6 +288,7 @@ func SanitizeDiagStage(s DiagStage) DiagStage {
 		DiagStageReplyPlayVerify,
 		DiagStageReplyPlayPlaybackStart,
 		DiagStageReplyPlayTerminal,
+		DiagStageReplySpeechFeedback,
 		DiagStageUnknown:
 		return s
 	default:
@@ -533,6 +539,21 @@ const (
 	SpeechFailedBrowserPlaybackFailed SpeechFailedReason = "browser_playback_failed"
 	SpeechFailedUnknown               SpeechFailedReason = "unknown"
 )
+
+// SanitizeMismatchSubreason returns the closed-set content-free mismatch
+// subreason, or "unknown" for anything else.
+func SanitizeMismatchSubreason(r string) string {
+	switch speech.MismatchSubreason(r) {
+	case speech.MismatchApprovedEmpty, speech.MismatchNumbers, speech.MismatchPolarity,
+		speech.MismatchMarker, speech.MismatchAttributionPrefix, speech.MismatchExtraTrailing,
+		speech.MismatchSymbols, speech.MismatchSegmentation, speech.MismatchLength,
+		speech.MismatchDivergent, speech.MismatchOther,
+		speech.PartialTailMissing, speech.PartialHeadMissing, speech.PartialLeadingExtra, speech.PartialEndsDiffer:
+		return r
+	default:
+		return "unknown"
+	}
+}
 
 // SanitizeSpeechFailedReason returns r if it is allowlisted, else SpeechFailedUnknown.
 func SanitizeSpeechFailedReason(r SpeechFailedReason) SpeechFailedReason {
@@ -1053,6 +1074,9 @@ func (d *connDiagTracker) LogSessionReplyEvent(ev voiceproto.ReplyDiagEvent, rep
 	}
 	if ev.SpeechFailedReason != "" {
 		extra = append(extra, "speech_failed_reason", string(SanitizeSpeechFailedReason(SpeechFailedReason(ev.SpeechFailedReason))))
+	}
+	if ev.MismatchSubreason != "" {
+		extra = append(extra, "mismatch_subreason", string(SanitizeMismatchSubreason(ev.MismatchSubreason)))
 	}
 	if ev.PlayRefusalReason != "" {
 		extra = append(extra, "play_refusal_reason", string(SanitizePlayRefusalReason(PlayRefusalReason(ev.PlayRefusalReason))))
