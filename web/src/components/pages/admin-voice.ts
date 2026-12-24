@@ -118,6 +118,26 @@ interface AdminVoicePayload {
   openai_credential_source?: string;
   credential_config_revision?: string;
   experiment_enabled: boolean;
+  reply_renderer_experiment_enabled?: boolean;
+  reply_renderer_provider?: string;
+  effective_reply_renderer_provider?: string;
+  reply_renderer_provider_source?: string;
+  reply_renderer_gemini_model?: string;
+  effective_reply_renderer_gemini_model?: string;
+  reply_renderer_gemini_model_source?: string;
+  effective_reply_renderer_gemini_endpoint?: string;
+  reply_renderer_gemini_endpoint_source?: string;
+  reply_renderer_gemini_credential_configured?: boolean;
+  reply_renderer_gemini_system_secret_configured?: boolean;
+  reply_renderer_gemini_credential_source?: string;
+  reply_renderer_openai_model?: string;
+  effective_reply_renderer_openai_model?: string;
+  reply_renderer_openai_model_source?: string;
+  effective_reply_renderer_openai_endpoint?: string;
+  reply_renderer_openai_endpoint_source?: string;
+  reply_renderer_openai_credential_configured?: boolean;
+  reply_renderer_openai_system_secret_configured?: boolean;
+  reply_renderer_openai_credential_source?: string;
   revision: number;
   restart_required: boolean;
   startup_only_notes: string[];
@@ -147,6 +167,14 @@ export class ScionPageAdminVoice extends LitElement {
   @state() private openaiModel = '';
   @state() private openaiVoice = '';
   @state() private draftApiKey = '';
+  @state() private replyRendererProvider = '';
+  @state() private replyRendererGeminiModel = '';
+  @state() private replyRendererOpenAIModel = '';
+  @state() private draftReplyRendererApiKey = '';
+  @state() private confirmClearReplyRendererOpen = false;
+  @state() private confirmSaveReplyRendererOpen = false;
+  private pendingReplyRendererReplaceKey = '';
+  private pendingReplyRendererNeedsSecretConfirm = false;
   @state() private configSaving = false;
   @state() private configError: string | null = null;
   @state() private configSuccess: string | null = null;
@@ -508,9 +536,378 @@ export class ScionPageAdminVoice extends LitElement {
     this.geminiVoice = data.gemini_voice ?? '';
     this.openaiModel = data.openai_model ?? '';
     this.openaiVoice = data.openai_voice ?? '';
+    this.replyRendererProvider = data.reply_renderer_provider ?? '';
+    this.replyRendererGeminiModel = data.reply_renderer_gemini_model ?? '';
+    this.replyRendererOpenAIModel = data.reply_renderer_openai_model ?? '';
     this.clearApiKeyInput();
+    this.clearReplyRendererApiKeyInput();
     this.pendingReplaceKey = '';
     this.pendingSaveNeedsSecretConfirm = false;
+    this.pendingReplyRendererReplaceKey = '';
+    this.pendingReplyRendererNeedsSecretConfirm = false;
+  }
+
+  private isReplyRendererCredentialConfigured(
+    cfg: AdminVoicePayload,
+    provider: ConfiguredVoiceProvider
+  ): boolean {
+    return provider === 'openai'
+      ? Boolean(cfg.reply_renderer_openai_credential_configured)
+      : Boolean(cfg.reply_renderer_gemini_credential_configured);
+  }
+
+  private isReplyRendererSystemSecretConfigured(
+    cfg: AdminVoicePayload,
+    provider: ConfiguredVoiceProvider
+  ): boolean {
+    return provider === 'openai'
+      ? Boolean(cfg.reply_renderer_openai_system_secret_configured)
+      : Boolean(cfg.reply_renderer_gemini_system_secret_configured);
+  }
+
+  private formatReplyRendererCredentialSource(
+    cfg: AdminVoicePayload,
+    provider: ConfiguredVoiceProvider
+  ): string {
+    const src =
+      provider === 'openai'
+        ? cfg.reply_renderer_openai_credential_source
+        : cfg.reply_renderer_gemini_credential_source;
+    switch (src) {
+      case 'system_secret':
+        return 'Source: Hub system secret';
+      case 'environment':
+        return provider === 'openai'
+          ? 'Source: Deployment environment (SCION_HUB_VOICE_REPLY_RENDERER_OPENAI_API_KEY)'
+          : 'Source: Deployment environment (SCION_HUB_VOICE_REPLY_RENDERER_GEMINI_API_KEY)';
+      default:
+        return 'Source: None';
+    }
+  }
+
+  private handleReplyRendererProviderChange(e: Event): void {
+    const target = e.target as { value?: string } | null;
+    const nextProvider = target?.value ?? '';
+    if (nextProvider === this.replyRendererProvider) return;
+    // Immediately clear draft key so one provider's key can never be submitted to another.
+    this.clearReplyRendererApiKeyInput();
+    this.pendingReplyRendererReplaceKey = '';
+    this.pendingReplyRendererNeedsSecretConfirm = false;
+    this.replyRendererProvider = nextProvider;
+    this.configError = null;
+    this.configSuccess = null;
+  }
+
+  private handleReplyRendererModelInput(e: Event): void {
+    const target = e.target as { value?: string } | null;
+    const val = target?.value ?? '';
+    if (this.replyRendererProvider === 'openai') {
+      this.replyRendererOpenAIModel = val;
+    } else if (this.replyRendererProvider === 'gemini') {
+      this.replyRendererGeminiModel = val;
+    }
+    this.configError = null;
+    this.configSuccess = null;
+  }
+
+  private handleReplyRendererApiKeyInput(e: Event): void {
+    const target = e.target as { value?: string } | null;
+    this.draftReplyRendererApiKey = target?.value ?? '';
+    this.configError = null;
+    this.configSuccess = null;
+  }
+
+  private clearReplyRendererApiKeyInput(): void {
+    this.draftReplyRendererApiKey = '';
+    const input = this.shadowRoot?.querySelector('[data-reply-renderer-api-key-input]') as {
+      value?: string;
+    } | null;
+    if (input) {
+      input.value = '';
+    }
+  }
+
+  private handleSaveReplyRendererClick(): void {
+    if (!this.voiceConfig || this.configSaving) return;
+    const cfg = this.voiceConfig;
+    const draftProvider = isConfiguredProvider(this.replyRendererProvider)
+      ? this.replyRendererProvider
+      : null;
+    const submittedKey = draftProvider ? this.draftReplyRendererApiKey.trim() : '';
+    this.clearReplyRendererApiKeyInput();
+
+    const replacingSecret =
+      submittedKey !== '' &&
+      draftProvider !== null &&
+      this.isReplyRendererSystemSecretConfigured(cfg, draftProvider);
+    const activeProviderExists = Boolean(cfg.effective_provider);
+
+    if (replacingSecret || activeProviderExists) {
+      this.pendingReplyRendererReplaceKey = submittedKey;
+      this.pendingReplyRendererNeedsSecretConfirm = replacingSecret;
+      this.confirmSaveReplyRendererOpen = true;
+      return;
+    }
+
+    const extra: Record<string, unknown> = {
+      reply_renderer_provider: this.replyRendererProvider,
+      reply_renderer_gemini_model: this.replyRendererGeminiModel.trim(),
+      reply_renderer_openai_model: this.replyRendererOpenAIModel.trim(),
+    };
+    if (submittedKey !== '' && draftProvider) {
+      extra[
+        draftProvider === 'openai'
+          ? 'reply_renderer_openai_api_key'
+          : 'reply_renderer_gemini_api_key'
+      ] = submittedKey;
+    }
+    void this.submitConfigPut(
+      extra,
+      submittedKey !== ''
+        ? 'Reply summary text model settings and API key saved.'
+        : 'Reply summary text model settings saved.'
+    );
+  }
+
+  private handleConfirmSaveReplyRenderer(): void {
+    const key = this.pendingReplyRendererReplaceKey;
+    const needsSecretConfirm = this.pendingReplyRendererNeedsSecretConfirm;
+    this.pendingReplyRendererReplaceKey = '';
+    this.pendingReplyRendererNeedsSecretConfirm = false;
+    this.confirmSaveReplyRendererOpen = false;
+
+    const draftProvider = isConfiguredProvider(this.replyRendererProvider)
+      ? this.replyRendererProvider
+      : null;
+    const extra: Record<string, unknown> = {
+      reply_renderer_provider: this.replyRendererProvider,
+      reply_renderer_gemini_model: this.replyRendererGeminiModel.trim(),
+      reply_renderer_openai_model: this.replyRendererOpenAIModel.trim(),
+    };
+    if (key !== '' && draftProvider) {
+      extra[
+        draftProvider === 'openai'
+          ? 'reply_renderer_openai_api_key'
+          : 'reply_renderer_gemini_api_key'
+      ] = key;
+    }
+    if (needsSecretConfirm) {
+      extra.confirm_secret_change = true;
+    }
+    void this.submitConfigPut(
+      extra,
+      'Reply summary text model settings saved. Active voice sessions have been closed.'
+    );
+  }
+
+  private handleConfirmClearReplyRendererKey(): void {
+    this.confirmClearReplyRendererOpen = false;
+    if (!isConfiguredProvider(this.replyRendererProvider)) return;
+    const targetProvider = this.replyRendererProvider;
+    const providerLabel = formatProviderShortName(targetProvider);
+    void this.submitConfigPut(
+      {
+        [targetProvider === 'openai'
+          ? 'clear_reply_renderer_openai_api_key'
+          : 'clear_reply_renderer_gemini_api_key']: true,
+        confirm_secret_change: true,
+      },
+      `Reply summary ${providerLabel} API key cleared. Active voice sessions have been closed.`
+    );
+  }
+
+  private renderReplyRendererSection(cfg: AdminVoicePayload) {
+    if (!cfg.reply_renderer_experiment_enabled) return nothing;
+    const draftProvider = isConfiguredProvider(this.replyRendererProvider)
+      ? this.replyRendererProvider
+      : null;
+    const isOpenAI = draftProvider === 'openai';
+    const providerLabel = draftProvider ? formatProviderShortName(draftProvider) : '';
+    const modelValue = isOpenAI ? this.replyRendererOpenAIModel : this.replyRendererGeminiModel;
+    const effectiveModel = isOpenAI
+      ? (cfg.effective_reply_renderer_openai_model ?? '')
+      : (cfg.effective_reply_renderer_gemini_model ?? '');
+    const modelSource = isOpenAI
+      ? (cfg.reply_renderer_openai_model_source ?? 'none')
+      : (cfg.reply_renderer_gemini_model_source ?? 'none');
+    const credConfigured = draftProvider
+      ? this.isReplyRendererCredentialConfigured(cfg, draftProvider)
+      : false;
+    const sysSecretConfigured = draftProvider
+      ? this.isReplyRendererSystemSecretConfigured(cfg, draftProvider)
+      : false;
+    const credSource = draftProvider
+      ? this.formatReplyRendererCredentialSource(cfg, draftProvider)
+      : 'Source: None';
+
+    return html`
+      <div class="section-card" data-reply-renderer-section>
+        <div class="section-heading-row">
+          <h2>Reply summary text model</h2>
+          <sl-badge variant="neutral">hub.voice_reply_renderer</sl-badge>
+        </div>
+        <p class="section-desc">
+          Optionally configure a separate text-only model for single-reply spoken summaries. There
+          is no default model and no automatic fallback to Realtime voice credentials or another
+          provider.
+        </p>
+
+        <div class="field-group">
+          <sl-select
+            data-reply-renderer-provider-select
+            label="Summary text provider"
+            .value=${this.replyRendererProvider}
+            @sl-change=${this.handleReplyRendererProviderChange}
+          >
+            <sl-option value="">Off (use sanitized full reply)</sl-option>
+            <sl-option value="gemini">Gemini</sl-option>
+            <sl-option value="openai">OpenAI</sl-option>
+          </sl-select>
+        </div>
+
+        ${draftProvider
+          ? html`
+              <div class="field-group">
+                <sl-input
+                  data-reply-renderer-model-input
+                  label="${providerLabel} text model"
+                  placeholder="No default — enter a model ID"
+                  .value=${modelValue}
+                  @sl-input=${this.handleReplyRendererModelInput}
+                ></sl-input>
+                <div class="field-meta">
+                  <span>Effective: ${effectiveModel || 'Unconfigured (fails closed)'}</span>
+                  <sl-badge variant="neutral">source: ${modelSource}</sl-badge>
+                </div>
+              </div>
+
+              <div class="field-group">
+                <sl-input
+                  data-reply-renderer-api-key-input
+                  type="password"
+                  password-toggle
+                  autocomplete="off"
+                  label="${providerLabel} summary API key (write-only)"
+                  placeholder=${sysSecretConfigured
+                    ? 'Enter a new key to replace the stored summary key'
+                    : 'Enter dedicated text API key'}
+                  .value=${this.draftReplyRendererApiKey}
+                  @sl-input=${this.handleReplyRendererApiKeyInput}
+                ></sl-input>
+                <div class="field-meta">
+                  <sl-badge variant=${credConfigured ? 'success' : 'warning'}>
+                    ${credConfigured ? 'Configured' : 'Missing'}
+                  </sl-badge>
+                  <sl-badge variant="neutral">${credSource}</sl-badge>
+                  <span class="summary-note">Key presence only — not connection-tested</span>
+                </div>
+              </div>
+            `
+          : html`
+              <div class="voice-state-note" data-reply-renderer-off-note>
+                Reply summary text model is off. Single replies use the deterministic sanitized full
+                reply.
+              </div>
+            `}
+
+        <div class="actions">
+          <sl-button
+            variant="primary"
+            data-action="save-reply-renderer-config"
+            ?loading=${this.configSaving}
+            ?disabled=${this.configSaving}
+            @click=${this.handleSaveReplyRendererClick}
+          >
+            Save summary model settings
+          </sl-button>
+          ${draftProvider && sysSecretConfigured
+            ? html`
+                <sl-button
+                  variant="danger"
+                  outline
+                  data-action="clear-reply-renderer-api-key"
+                  ?disabled=${this.configSaving}
+                  @click=${() => {
+                    this.confirmClearReplyRendererOpen = true;
+                  }}
+                >
+                  Clear ${providerLabel} summary API key
+                </sl-button>
+              `
+            : nothing}
+        </div>
+      </div>
+
+      <sl-dialog
+        data-confirm-save-reply-renderer-dialog
+        label="Save reply summary model settings?"
+        ?open=${this.confirmSaveReplyRendererOpen}
+        @sl-after-hide=${(e: Event) => {
+          if (e.target !== e.currentTarget) return;
+          this.confirmSaveReplyRendererOpen = false;
+          this.pendingReplyRendererReplaceKey = '';
+          this.pendingReplyRendererNeedsSecretConfirm = false;
+          this.focusActionButton('save-reply-renderer-config');
+        }}
+      >
+        <p>
+          Saving reply summary text model settings closes active voice sessions. People can
+          reconnect with the microphone.
+        </p>
+        <sl-button
+          slot="footer"
+          variant="default"
+          data-action="cancel-save-reply-renderer"
+          @click=${() => {
+            this.confirmSaveReplyRendererOpen = false;
+          }}
+        >
+          Cancel
+        </sl-button>
+        <sl-button
+          slot="footer"
+          variant="primary"
+          data-action="confirm-save-reply-renderer"
+          @click=${this.handleConfirmSaveReplyRenderer}
+        >
+          Save settings
+        </sl-button>
+      </sl-dialog>
+
+      <sl-dialog
+        data-confirm-clear-reply-renderer-dialog
+        label="Clear ${providerLabel} summary API key?"
+        ?open=${this.confirmClearReplyRendererOpen}
+        @sl-after-hide=${(e: Event) => {
+          if (e.target !== e.currentTarget) return;
+          this.confirmClearReplyRendererOpen = false;
+          this.focusActionButton('clear-reply-renderer-api-key');
+        }}
+      >
+        <p>
+          This removes the stored ${providerLabel} summary text API key and closes active voice
+          sessions. Realtime voice credentials are unaffected.
+        </p>
+        <sl-button
+          slot="footer"
+          variant="default"
+          data-action="cancel-clear-reply-renderer-key"
+          @click=${() => {
+            this.confirmClearReplyRendererOpen = false;
+          }}
+        >
+          Cancel
+        </sl-button>
+        <sl-button
+          slot="footer"
+          variant="danger"
+          data-action="confirm-clear-reply-renderer-key"
+          @click=${this.handleConfirmClearReplyRendererKey}
+        >
+          Clear API key
+        </sl-button>
+      </sl-dialog>
+    `;
   }
 
   private isProviderCredentialConfigured(
@@ -1711,7 +2108,8 @@ export class ScionPageAdminVoice extends LitElement {
               </div>
             </div>
 
-            ${this.renderConfirmSaveDialog(cfg)} ${this.renderConfirmClearDialog()}
+            ${this.renderReplyRendererSection(cfg)} ${this.renderConfirmSaveDialog(cfg)}
+            ${this.renderConfirmClearDialog()}
 
             <sl-dialog
               data-confirm-reset-dialog

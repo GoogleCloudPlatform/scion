@@ -40,6 +40,7 @@ import type {
   MemoryUsedRef,
   PendingReplyParentView,
   RecipientCandidate,
+  RenditionKind,
   ReplyCardMessage,
   SessionErrorStage,
   ToolOutcome,
@@ -97,6 +98,8 @@ export interface VoiceCaptionEntry {
   readonly generation?: number;
   readonly requestId?: string;
   readonly utteranceId?: string;
+  readonly rendition?: RenditionKind;
+  readonly attemptId?: string;
 }
 
 export interface VoiceReceiptWarning {

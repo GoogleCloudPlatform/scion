@@ -1216,4 +1216,51 @@ describe('scion-page-admin-voice', () => {
       expect(openaiRefreshBtn.hasAttribute('disabled')).toBe(false);
     });
   });
+
+  it('hides Reply summary text model section when reply_renderer_experiment_enabled is false or omitted', async () => {
+    await mountLoaded(CONFIGURED_GEMINI_PAYLOAD);
+    expect(el.shadowRoot?.querySelector('[data-reply-renderer-section]')).toBeNull();
+  });
+
+  it('renders isolated Reply summary text model section when reply_renderer_experiment_enabled is true and clears draft key on provider switch', async () => {
+    await mountLoaded({
+      ...CONFIGURED_GEMINI_PAYLOAD,
+      reply_renderer_experiment_enabled: true,
+      reply_renderer_provider: '',
+      effective_reply_renderer_provider: '',
+      reply_renderer_provider_source: 'none',
+    });
+
+    const section = el.shadowRoot?.querySelector('[data-reply-renderer-section]');
+    expect(section).toBeTruthy();
+
+    const providerSel = el.shadowRoot?.querySelector(
+      '[data-reply-renderer-provider-select]'
+    ) as unknown as { value: string; dispatchEvent: (e: Event) => boolean };
+    providerSel.value = 'gemini';
+    providerSel.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+
+    const modelInput = el.shadowRoot?.querySelector(
+      '[data-reply-renderer-model-input]'
+    ) as unknown as { value: string; dispatchEvent: (e: Event) => boolean };
+    expect(modelInput.value).toBe(''); // No default model
+
+    const keyInput = el.shadowRoot?.querySelector(
+      '[data-reply-renderer-api-key-input]'
+    ) as unknown as { value: string; dispatchEvent: (e: Event) => boolean };
+    keyInput.value = 'test-gemini-summary-key';
+    keyInput.dispatchEvent(new Event('sl-input'));
+    await el.updateComplete;
+
+    // Switching to OpenAI immediately clears the typed Gemini summary key.
+    providerSel.value = 'openai';
+    providerSel.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+
+    const openaiKeyInput = el.shadowRoot?.querySelector(
+      '[data-reply-renderer-api-key-input]'
+    ) as unknown as { value: string };
+    expect(openaiKeyInput.value).toBe('');
+  });
 });

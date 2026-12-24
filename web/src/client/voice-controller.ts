@@ -104,6 +104,7 @@ import type {
   PlaybackLeaseMessage,
   PlaybackStartMessage,
   RecapStatus,
+  RenditionKind,
   ReplyCardMessage,
   ServerVoiceMessage,
   SessionReadyMessage,
@@ -213,6 +214,8 @@ export interface VoiceCardPlayState {
   readonly failureCount: number;
   readonly message: string | null;
   readonly canRetry: boolean;
+  /** Active or last requested rendition for this card ('summary' | 'full' | null). */
+  readonly rendition: RenditionKind | null;
 }
 
 export interface VoiceCardPlayAnnouncement {
@@ -301,6 +304,8 @@ export interface VoiceControllerState {
   readonly recallNegotiated: boolean;
   /** True when the Hub echoed recall_focus_v1 in session.ready.capabilities on the live connection. */
   readonly recallFocusGranted: boolean;
+  /** True when reply_renderer_v1 is negotiated on the live connection. */
+  readonly replyRendererNegotiated: boolean;
   /** Message id the user deliberately focused with "Discuss this" (never set by restore). */
   readonly focusedMessageId: string | null;
   /** Set when the Hub could not resolve the requested focus. */
@@ -574,7 +579,12 @@ export class VoiceController {
   private activePlaybackKind: string | null = null;
   private activePlaybackMessageIds: readonly string[] = [];
   private activePlaybackAttemptId: string | null = null;
+  private activePlaybackRendition: RenditionKind | null = null;
   private activePlaybackFirstFrameAccepted = false;
+  private playbackRenditions: Record<string, RenditionKind> = {};
+  private playbackAttemptIds: Record<string, string> = {};
+  private supersededAttemptIds = new Set<string>();
+  private failedAttemptIds = new Set<string>();
 
   // Per-card Play/Try again attempt state
   private readonly cardPlayTimeoutMs: number;
@@ -698,6 +708,7 @@ export class VoiceController {
               'diag_v1',
               'catchup_recap_v1',
               'recall_focus_v1',
+              'reply_renderer_v1',
             ];
             if (this.autoTurnsEnabled()) {
               caps.push('auto_turns');
@@ -822,6 +833,7 @@ export class VoiceController {
       feedItems,
       recallNegotiated: this.recallNegotiated(),
       recallFocusGranted: this.recallFocusNegotiated(),
+      replyRendererNegotiated: this.wsClient.replyRendererNegotiated,
       focusedMessageId: this.recallFocusNegotiated() ? this.focusedMessageId : null,
       focusNotice: this.recallFocusNegotiated() ? this.focusNotice : null,
       askUpdates: this.askUpdates,
@@ -2225,12 +2237,23 @@ export class VoiceController {
    * - Supersedes any other in-flight card play and flushes stale local playback.
    * - Handles disconnected / write-false states promptly without activating the mic.
    */
-  selectCard(messageId: string): void {
+  selectCard(messageId: string, rendition?: RenditionKind): void {
     if (this.hydratedHistoryReplyIds.has(messageId)) return;
     if (this.dismissedCardIds.has(messageId)) return;
 
+    const card = this.replyCards.find((c) => c.message_id === messageId);
+    const requestedRendition: RenditionKind | null =
+      this.wsClient.replyRendererNegotiated && (rendition === 'summary' || rendition === 'full')
+        ? rendition
+        : null;
+
     const existing = this.cardPlayStates[messageId];
-    if (existing?.phase === 'preparing') return;
+    if (existing?.phase === 'preparing') {
+      // Guard repeat taps on the same rendition; allow switching renditions immediately.
+      if (requestedRendition === null || requestedRendition === existing.rendition) {
+        return;
+      }
+    }
     if (existing?.phase === 'refused_forbidden' || existing?.phase === 'refused_unavailable') {
       return;
     }
@@ -2261,6 +2284,7 @@ export class VoiceController {
         failureCount: existing?.failureCount ?? 0,
         message: CARD_PLAY_CAPTURE_ACTIVE_COPY,
         canRetry: true,
+        rendition: requestedRendition ?? existing?.rendition ?? null,
         announce: CARD_PLAY_CAPTURE_ACTIVE_COPY,
       });
       this.notify();
@@ -2274,10 +2298,16 @@ export class VoiceController {
         failureCount: existing?.failureCount ?? 0,
         message: CARD_PLAY_DISCONNECTED_COPY,
         canRetry: false,
+        rendition: requestedRendition ?? existing?.rendition ?? null,
         announce: CARD_PLAY_DISCONNECTED_COPY,
       });
       this.notify();
       return;
+    }
+
+    // Mark any prior attempt on this same card superseded (e.g. switching summary <-> full).
+    if (existing?.attemptId) {
+      this.markAttemptSuperseded(existing.attemptId);
     }
 
     this.interruptActiveCardPlays(messageId);
@@ -2286,7 +2316,12 @@ export class VoiceController {
     }
 
     const attemptId = `pa-${this.nextCardPlayAttemptCounter++}`;
-    const sent = this.wsClient.sendCardAction(messageId, 'selected', attemptId);
+    const sent = this.wsClient.sendCardAction(
+      messageId,
+      'selected',
+      attemptId,
+      requestedRendition ?? undefined
+    );
     this.diagnosticsStore.recordPlayActionWritten(sent ? 'ok' : 'failed');
     if (!sent) {
       this.setCardPlayState(messageId, {
@@ -2295,11 +2330,19 @@ export class VoiceController {
         failureCount: existing?.failureCount ?? 0,
         message: CARD_PLAY_DISCONNECTED_COPY,
         canRetry: false,
+        rendition: requestedRendition ?? existing?.rendition ?? null,
         announce: CARD_PLAY_DISCONNECTED_COPY,
       });
       this.notify();
       return;
     }
+
+    const announceText =
+      requestedRendition && card?.has_summary && card.sender
+        ? requestedRendition === 'summary'
+          ? `Preparing summary from ${card.sender}`
+          : `Preparing full reply from ${card.sender}`
+        : CARD_PLAY_PREPARING_COPY;
 
     this.setCardPlayState(messageId, {
       phase: 'preparing',
@@ -2307,7 +2350,8 @@ export class VoiceController {
       failureCount: existing?.failureCount ?? 0,
       message: CARD_PLAY_PREPARING_COPY,
       canRetry: false,
-      announce: CARD_PLAY_PREPARING_COPY,
+      rendition: requestedRendition,
+      announce: announceText,
     });
     this.armCardPlayTimer(messageId, attemptId);
     this.notify();
@@ -2406,12 +2450,35 @@ export class VoiceController {
     this.cardPlayTimers.clear();
   }
 
+  private markAttemptSuperseded(attemptId: string | null | undefined): void {
+    if (!attemptId) return;
+    this.supersededAttemptIds.add(attemptId);
+    if (this.supersededAttemptIds.size > 128) {
+      const first = this.supersededAttemptIds.values().next();
+      if (!first.done) this.supersededAttemptIds.delete(first.value);
+    }
+  }
+
+  private markAttemptFailed(attemptId: string | null | undefined): void {
+    if (!attemptId) return;
+    this.failedAttemptIds.add(attemptId);
+    if (this.failedAttemptIds.size > 128) {
+      const first = this.failedAttemptIds.values().next();
+      if (!first.done) this.failedAttemptIds.delete(first.value);
+    }
+    // Never present failed audio as heard: remove any caption bound to this failed attempt.
+    if (this.captions.some((c) => c.attemptId === attemptId)) {
+      this.captions = this.captions.filter((c) => c.attemptId !== attemptId);
+    }
+  }
+
   private armCardPlayTimer(messageId: string, attemptId: string): void {
     this.clearCardPlayTimer(messageId);
     const timer = setTimeout(() => {
       this.cardPlayTimers.delete(messageId);
       const current = this.cardPlayStates[messageId];
       if (!current || current.phase !== 'preparing' || current.attemptId !== attemptId) return;
+      this.markAttemptFailed(attemptId);
       this.setCardPlayState(messageId, {
         phase: 'failed',
         attemptId: null,
@@ -2427,7 +2494,10 @@ export class VoiceController {
 
   private setCardPlayState(
     messageId: string,
-    next: Omit<VoiceCardPlayState, 'attemptSeq'> & { announce?: string | null }
+    next: Omit<VoiceCardPlayState, 'attemptSeq' | 'rendition'> & {
+      rendition?: RenditionKind | null;
+      announce?: string | null;
+    }
   ): void {
     const prev = this.cardPlayStates[messageId];
     const nextEntry: VoiceCardPlayState = {
@@ -2437,6 +2507,7 @@ export class VoiceController {
       failureCount: next.failureCount,
       message: next.message,
       canRetry: next.canRetry,
+      rendition: next.rendition !== undefined ? next.rendition : (prev?.rendition ?? null),
     };
     this.cardPlayStates = {
       ...this.cardPlayStates,
@@ -2455,6 +2526,7 @@ export class VoiceController {
     for (const [id, state] of Object.entries(this.cardPlayStates)) {
       if (id === excludeMessageId) continue;
       if (state.phase === 'preparing' || state.phase === 'playing') {
+        this.markAttemptSuperseded(state.attemptId);
         this.clearCardPlayTimer(id);
         this.setCardPlayState(id, {
           phase: 'interrupted',
@@ -2512,6 +2584,17 @@ export class VoiceController {
       ) {
         continue;
       }
+      const resolvedRendition = this.activePlaybackRendition ?? prev?.rendition ?? null;
+      const card = this.replyCards.find((c) => c.message_id === msgId);
+      const announceText =
+        this.wsClient.replyRendererNegotiated &&
+        card?.has_summary &&
+        resolvedRendition &&
+        card.sender
+          ? resolvedRendition === 'summary'
+            ? `Playing summary from ${card.sender}`
+            : `Playing full reply from ${card.sender}`
+          : null;
       this.clearCardPlayTimer(msgId);
       this.setCardPlayState(msgId, {
         phase: 'playing',
@@ -2519,6 +2602,8 @@ export class VoiceController {
         failureCount: prev?.failureCount ?? 0,
         message: null,
         canRetry: true,
+        rendition: resolvedRendition,
+        announce: announceText,
       });
       changed = true;
     }
@@ -2558,6 +2643,7 @@ export class VoiceController {
     for (const msgId of targetIds) {
       if (this.dismissedCardIds.has(msgId)) continue;
       const prev = this.cardPlayStates[msgId];
+      this.markAttemptFailed(prev?.attemptId ?? this.activePlaybackAttemptId);
       this.clearCardPlayTimer(msgId);
       this.setCardPlayState(msgId, {
         phase: 'failed',
@@ -2720,6 +2806,10 @@ export class VoiceController {
       this.replyMeta = {};
       this.captionMeta = {};
       this.playbackMessageIds = {};
+      this.playbackRenditions = {};
+      this.playbackAttemptIds = {};
+      this.supersededAttemptIds.clear();
+      this.failedAttemptIds.clear();
       this.clearOfferNotices();
       this.receiptWarnings = {};
       this.catchupRecap = null;
@@ -3202,10 +3292,14 @@ export class VoiceController {
         }
 
         const isStaleAttempt =
-          Boolean(msg.attempt_id) && (!playState || playState.attemptId !== msg.attempt_id);
+          Boolean(msg.attempt_id) &&
+          (this.supersededAttemptIds.has(msg.attempt_id!) ||
+            !playState ||
+            playState.attemptId !== msg.attempt_id);
 
         if (!isStaleAttempt && playState) {
           if (msg.playback_state === 'speech_failed' && playState.phase === 'preparing') {
+            this.markAttemptFailed(msg.attempt_id ?? playState.attemptId);
             this.clearCardPlayTimer(msg.message_id);
             this.setCardPlayState(msg.message_id, {
               phase: 'failed',
@@ -3273,7 +3367,13 @@ export class VoiceController {
         const existingIdx = this.replyCards.findIndex((c) => c.message_id === msg.message_id);
         const next = [...this.replyCards];
         if (existingIdx >= 0) {
-          next[existingIdx] = msg;
+          const prevCard = next[existingIdx];
+          next[existingIdx] =
+            this.wsClient.replyRendererNegotiated &&
+            msg.has_summary === undefined &&
+            prevCard.has_summary
+              ? { ...msg, has_summary: prevCard.has_summary }
+              : msg;
         } else {
           next.push(msg);
         }
@@ -3394,6 +3494,7 @@ export class VoiceController {
               announce: CARD_PLAY_FORBIDDEN_COPY,
             });
           } else {
+            this.markAttemptFailed(msg.attempt_id ?? playState?.attemptId);
             this.setCardPlayState(msg.message_id, {
               phase: 'failed',
               attemptId: null,
@@ -3553,6 +3654,27 @@ export class VoiceController {
 
   private handlePlaybackStart(msg: PlaybackStartMessage): void {
     if (msg.generation < this.activePlaybackGeneration) return;
+    if (msg.kind === 'reply' && msg.attempt_id) {
+      if (
+        this.supersededAttemptIds.has(msg.attempt_id) ||
+        this.failedAttemptIds.has(msg.attempt_id)
+      ) {
+        return;
+      }
+      if (Array.isArray(msg.message_ids)) {
+        for (const msgId of msg.message_ids) {
+          const playState = this.cardPlayStates[msgId];
+          if (
+            playState &&
+            (playState.phase === 'preparing' || playState.phase === 'playing') &&
+            playState.attemptId &&
+            playState.attemptId !== msg.attempt_id
+          ) {
+            return;
+          }
+        }
+      }
+    }
     if (msg.generation > this.activePlaybackGeneration) {
       // A cue that ended normally keeps its queued audio: only superseded or
       // cancelled playback needs the generation flush (frames of the cue's older
@@ -3568,6 +3690,7 @@ export class VoiceController {
     this.activePlaybackMessageIds =
       msg.kind === 'reply' && Array.isArray(msg.message_ids) ? [...msg.message_ids] : [];
     this.activePlaybackAttemptId = msg.kind === 'reply' ? (msg.attempt_id ?? null) : null;
+    this.activePlaybackRendition = msg.kind === 'reply' ? (msg.rendition ?? null) : null;
     this.activePlaybackFirstFrameAccepted = false;
     if (msg.kind === 'reply' && Array.isArray(msg.message_ids) && msg.message_ids.length > 0) {
       const nextMap: Record<string, readonly string[]> = {
@@ -3579,6 +3702,28 @@ export class VoiceController {
         delete nextMap[keys[0]];
       }
       this.playbackMessageIds = nextMap;
+      if (msg.rendition) {
+        const nextRenditions: Record<string, RenditionKind> = {
+          ...this.playbackRenditions,
+          [msg.playback_id]: msg.rendition,
+        };
+        const rKeys = Object.keys(nextRenditions);
+        if (rKeys.length > MAX_PLAYBACK_MESSAGE_IDS) {
+          delete nextRenditions[rKeys[0]];
+        }
+        this.playbackRenditions = nextRenditions;
+      }
+      if (msg.attempt_id) {
+        const nextAttempts: Record<string, string> = {
+          ...this.playbackAttemptIds,
+          [msg.playback_id]: msg.attempt_id,
+        };
+        const aKeys = Object.keys(nextAttempts);
+        if (aKeys.length > MAX_PLAYBACK_MESSAGE_IDS) {
+          delete nextAttempts[aKeys[0]];
+        }
+        this.playbackAttemptIds = nextAttempts;
+      }
     } else if (msg.kind === 'catchup_offer' || msg.kind === 'remainder_offer') {
       const nextMeta: Record<string, { kind: OfferKind; messageIds: readonly string[] }> = {
         ...this.offerPlaybackMeta,
@@ -3696,6 +3841,7 @@ export class VoiceController {
           if (!prev || (prev.phase !== 'preparing' && prev.phase !== 'playing')) continue;
           this.clearCardPlayTimer(msgId);
           if (msg.reason === 'error') {
+            this.markAttemptFailed(prev.attemptId ?? this.activePlaybackAttemptId);
             this.setCardPlayState(msgId, {
               phase: 'failed',
               attemptId: null,
@@ -3830,6 +3976,7 @@ export class VoiceController {
     this.activePlaybackKind = null;
     this.activePlaybackMessageIds = [];
     this.activePlaybackAttemptId = null;
+    this.activePlaybackRendition = null;
     this.activePlaybackFirstFrameAccepted = false;
     this.activePlaybackId = null;
     this.activePlaybackGeneration = 0;
@@ -3970,6 +4117,47 @@ export class VoiceController {
       }
       return;
     }
+    const resolvedRendition =
+      msg.rendition ?? (msg.playback_id ? this.playbackRenditions[msg.playback_id] : undefined);
+    const resolvedAttemptId =
+      msg.attempt_id ?? (msg.playback_id ? this.playbackAttemptIds[msg.playback_id] : undefined);
+
+    if (
+      resolvedAttemptId &&
+      (this.supersededAttemptIds.has(resolvedAttemptId) ||
+        this.failedAttemptIds.has(resolvedAttemptId))
+    ) {
+      return;
+    }
+
+    if (msg.playback_id) {
+      const boundMsgIds = this.playbackMessageIds[msg.playback_id];
+      if (boundMsgIds && boundMsgIds.length > 0) {
+        if (boundMsgIds.every((id) => this.dismissedCardIds.has(id))) {
+          return;
+        }
+        for (const id of boundMsgIds) {
+          const playState = this.cardPlayStates[id];
+          if (playState && (playState.phase === 'preparing' || playState.phase === 'playing')) {
+            if (
+              resolvedAttemptId &&
+              playState.attemptId &&
+              playState.attemptId !== resolvedAttemptId
+            ) {
+              return;
+            }
+            if (
+              resolvedRendition &&
+              playState.rendition &&
+              playState.rendition !== resolvedRendition
+            ) {
+              return;
+            }
+          }
+        }
+      }
+    }
+
     const idx = this.captions.findIndex((c) => c.spanId === msg.span_id);
     if (!this.captionMeta[msg.span_id]) {
       this.captionMeta[msg.span_id] = {
@@ -3989,6 +4177,8 @@ export class VoiceController {
       ...(msg.generation !== undefined ? { generation: msg.generation } : {}),
       ...(msg.request_id !== undefined ? { requestId: msg.request_id } : {}),
       ...(msg.utterance_id !== undefined ? { utteranceId: msg.utterance_id } : {}),
+      ...(resolvedRendition !== undefined ? { rendition: resolvedRendition } : {}),
+      ...(resolvedAttemptId !== undefined ? { attemptId: resolvedAttemptId } : {}),
     };
     const next = [...this.captions];
     if (idx >= 0) {

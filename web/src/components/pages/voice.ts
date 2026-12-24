@@ -186,6 +186,7 @@ export class ScionPageVoice extends LitElement {
     feedItems: [],
     recallNegotiated: false,
     recallFocusGranted: false,
+    replyRendererNegotiated: false,
     focusedMessageId: null,
     focusNotice: null,
     askUpdates: {},
@@ -1038,6 +1039,7 @@ export class ScionPageVoice extends LitElement {
       margin: 0;
       font-size: 0.875rem;
       color: var(--scion-text);
+      overflow-wrap: anywhere;
     }
 
     .scoped-warning {
@@ -1117,6 +1119,34 @@ export class ScionPageVoice extends LitElement {
       border-radius: var(--scion-radius-sm);
       border-left: 2px solid var(--scion-border);
       background: var(--scion-surface);
+    }
+
+    .caption-item--summary {
+      border: 1px solid var(--scion-border);
+      border-left: 3px solid var(--scion-primary);
+      background: var(--scion-bg-subtle);
+    }
+
+    .caption-item--full {
+      border: 1px solid var(--scion-border);
+      border-left: 3px solid var(--scion-text-muted);
+      background: var(--scion-bg-subtle);
+    }
+
+    .caption-rendition-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.125rem 0.5rem;
+      border-radius: var(--scion-radius-full);
+      border: 1px solid var(--scion-primary);
+      background: var(--scion-surface);
+      color: var(--scion-text);
+      font-size: 0.6875rem;
+      font-weight: 600;
+    }
+
+    .caption-rendition-badge--full {
+      border-color: var(--scion-border);
     }
 
     .reply-sublist {
@@ -1246,6 +1276,7 @@ export class ScionPageVoice extends LitElement {
     .answer-block .secondary-button,
     .card-actions .secondary-button {
       min-height: 44px;
+      min-width: 44px;
       max-width: 100%;
       text-align: left;
     }
@@ -2405,16 +2436,97 @@ export class ScionPageVoice extends LitElement {
     }
   }
 
-  private renderCaptionItem(c: VoiceCaptionEntry): TemplateResult {
+  private renderCaptionItem(c: VoiceCaptionEntry, isActivePlaying = false): TemplateResult {
+    const statusText = c.interrupted
+      ? 'Interrupted'
+      : isActivePlaying && !c.final
+        ? 'Playing'
+        : c.final
+          ? 'Final'
+          : 'Live';
+    if (c.rendition === 'summary' || c.rendition === 'full') {
+      const isSummary = c.rendition === 'summary';
+      const label = isSummary ? 'Spoken summary' : 'Full reply caption';
+      return html`
+        <li
+          class="caption-item ${isSummary ? 'caption-item--summary' : 'caption-item--full'}"
+          data-caption-span=${c.spanId}
+          data-caption-rendition=${c.rendition}
+          data-caption-attempt=${c.attemptId ?? ''}
+        >
+          <div class="item-meta">
+            <span
+              class="caption-rendition-badge ${isSummary ? '' : 'caption-rendition-badge--full'}"
+              data-caption-rendition-label=${c.rendition}
+              >${label}</span
+            >
+            <span data-caption-status=${c.spanId}>${statusText}</span>
+          </div>
+          <p class="item-body" data-caption-text=${c.spanId}>${c.text}</p>
+        </li>
+      `;
+    }
     return html`
       <li class="caption-item" data-caption-span=${c.spanId}>
         <div class="item-meta">
           <strong>${c.speaker === 'user' ? 'You' : 'Assistant'}</strong>
-          <span>${c.interrupted ? 'Interrupted' : c.final ? 'Final' : 'Live'}</span>
+          <span>${statusText}</span>
         </div>
         <p class="item-body">${c.text}</p>
       </li>
     `;
+  }
+
+  private selectVisibleReplyCaptions(
+    captions: readonly VoiceCaptionEntry[],
+    card: ReplyCardMessage,
+    playState: VoiceCardPlayState | undefined
+  ): readonly VoiceCaptionEntry[] {
+    if (captions.length === 0) {
+      return captions;
+    }
+    const renditionCaptions = captions.filter((c) => c.rendition !== undefined);
+    if (renditionCaptions.length === 0) {
+      return captions;
+    }
+
+    if (playState?.phase === 'preparing' || playState?.phase === 'playing') {
+      if (playState.attemptId) {
+        const forAttempt = renditionCaptions.filter((c) => c.attemptId === playState.attemptId);
+        if (forAttempt.length > 0) {
+          return [forAttempt[forAttempt.length - 1]];
+        }
+        // While preparing a switched rendition whose caption has not arrived yet,
+        // avoid showing the other rendition's caption as if it belonged to this attempt.
+        if (playState.phase === 'preparing') {
+          const sameRendition = playState.rendition
+            ? renditionCaptions.filter((c) => c.rendition === playState.rendition)
+            : [];
+          return sameRendition.length > 0 ? [sameRendition[sameRendition.length - 1]] : [];
+        }
+      }
+      const target = playState.rendition ?? card.active_rendition;
+      if (target) {
+        const matching = renditionCaptions.filter((c) => c.rendition === target);
+        return matching.length > 0 ? [matching[matching.length - 1]] : [];
+      }
+    }
+
+    const preferredRendition =
+      playState?.rendition ??
+      card.active_rendition ??
+      renditionCaptions[renditionCaptions.length - 1].rendition;
+    const preferred = renditionCaptions.filter((c) => c.rendition === preferredRendition);
+    if (preferred.length > 0) {
+      return [preferred[preferred.length - 1]];
+    }
+    // If the preferred rendition failed (and its caption was excluded), keep any
+    // previously heard spoken summary visible beside the written reply.
+    const fallbackSummary = renditionCaptions.filter((c) => c.rendition === 'summary');
+    if (fallbackSummary.length > 0) {
+      return [fallbackSummary[fallbackSummary.length - 1]];
+    }
+    return [renditionCaptions[renditionCaptions.length - 1]];
   }
 
   private getCardPlayPhase(messageId: string): string | undefined {
@@ -2540,19 +2652,40 @@ export class ScionPageVoice extends LitElement {
         ? this.voiceState.remainderNotices[card.message_id]
         : undefined;
     const isPreparing = playState?.phase === 'preparing';
+    const isPlayingCard = playState?.phase === 'playing' || card.playback_state === 'playing';
     const isHardDisabled =
       !isConnected ||
       playState?.phase === 'refused_forbidden' ||
       playState?.phase === 'refused_unavailable';
+    const isRetryPhase =
+      playState?.phase === 'failed' ||
+      playState?.phase === 'refused_capture' ||
+      playState?.phase === 'refused_away';
+    const senderLabel = card.sender.trim() || 'agent';
+    const hasSummaryRendition = Boolean(card.has_summary);
+    const isPreparingSummary =
+      isPreparing && (playState?.rendition === 'summary' || playState?.rendition === null);
+    const isPreparingFull = isPreparing && playState?.rendition === 'full';
+    const isRetrySummary = isRetryPhase && playState?.rendition === 'summary';
+    const isRetryFull = isRetryPhase && playState?.rendition === 'full';
     const playButtonLabel = isPreparing
       ? 'Preparing…'
-      : playState?.phase === 'failed' ||
-          playState?.phase === 'refused_capture' ||
-          playState?.phase === 'refused_away'
+      : isRetryPhase
         ? 'Try again'
         : isReplayOffered
           ? 'Play again'
           : 'Play';
+    const playSummaryLabel = isPreparingSummary
+      ? 'Preparing…'
+      : isRetrySummary
+        ? 'Try again'
+        : 'Play summary';
+    const readFullLabel = isPreparingFull
+      ? 'Preparing…'
+      : isRetryFull
+        ? 'Try again'
+        : 'Read full reply';
+    const visibleCaptions = this.selectVisibleReplyCaptions(captions, card, playState);
     const statusId = `reply-play-status-${card.message_id}`;
     const showDisconnectedSpeechCopy =
       !isConnected &&
@@ -2571,6 +2704,7 @@ export class ScionPageVoice extends LitElement {
         data-playback-state=${card.playback_state}
         data-play-phase=${playState?.phase ?? 'idle'}
         ?data-replay-offered=${isReplayOffered}
+        ?data-has-summary=${hasSummaryRendition}
         ?data-standalone-reply=${standalone}
         ?data-history-readonly=${Boolean(historyOnly)}
       >
@@ -2586,7 +2720,7 @@ export class ScionPageVoice extends LitElement {
             >${card.project ? `${card.project} · ` : ''}${statusLabel}</span
           >
         </div>
-        <p class="item-body">${card.summary}</p>
+        <p class="item-body" data-reply-original-body=${card.message_id}>${card.summary}</p>
         ${isPreparing
           ? html`
               <div
@@ -2643,10 +2777,10 @@ export class ScionPageVoice extends LitElement {
                     </div>
                   `
                 : nothing}
-        ${captions.length > 0
+        ${visibleCaptions.length > 0
           ? html`
               <ul class="caption-list" aria-label="Reply captions">
-                ${captions.map((c) => this.renderCaptionItem(c))}
+                ${visibleCaptions.map((c) => this.renderCaptionItem(c, isPlayingCard))}
               </ul>
             `
           : nothing}
@@ -2669,36 +2803,106 @@ export class ScionPageVoice extends LitElement {
           ? html`
               <div class="card-actions">
                 ${showLiveActions
-                  ? html`
-                      <button
-                        type="button"
-                        class="secondary-button"
-                        data-reply-play-button=${card.message_id}
-                        data-play-phase=${playState?.phase ?? 'idle'}
-                        aria-disabled=${isPreparing || isHardDisabled ? 'true' : 'false'}
-                        aria-busy=${isPreparing ? 'true' : 'false'}
-                        aria-describedby=${hasInlineStatus ? statusId : nothing}
-                        ?disabled=${isHardDisabled}
-                        @click=${(): void => {
-                          if (!isPreparing && !isHardDisabled) {
-                            this.activeController().selectCard(card.message_id);
-                          }
-                        }}
-                      >
-                        ${playButtonLabel}
-                      </button>
-                      <button
-                        type="button"
-                        class="secondary-button"
-                        data-reply-dismiss-button=${card.message_id}
-                        ?disabled=${!isConnected}
-                        @click=${(): void => {
-                          void this.handleDismissCard(card.message_id);
-                        }}
-                      >
-                        Dismiss
-                      </button>
-                    `
+                  ? hasSummaryRendition
+                    ? html`
+                        <button
+                          type="button"
+                          class="secondary-button"
+                          data-reply-play-button=${card.message_id}
+                          data-reply-play-summary-button=${card.message_id}
+                          data-play-phase=${isPreparingSummary
+                            ? 'preparing'
+                            : (playState?.phase ?? 'idle')}
+                          aria-label=${isPreparingSummary
+                            ? `Preparing summary from ${senderLabel}`
+                            : isRetrySummary
+                              ? `Try playing summary from ${senderLabel} again`
+                              : `Play summary from ${senderLabel}`}
+                          aria-disabled=${isPreparingSummary || isHardDisabled ? 'true' : 'false'}
+                          aria-busy=${isPreparingSummary ? 'true' : 'false'}
+                          aria-describedby=${hasInlineStatus ? statusId : nothing}
+                          ?disabled=${isHardDisabled}
+                          @click=${(): void => {
+                            if (!isPreparingSummary && !isHardDisabled) {
+                              this.activeController().selectCard(card.message_id, 'summary');
+                            }
+                          }}
+                        >
+                          ${playSummaryLabel}
+                        </button>
+                        <button
+                          type="button"
+                          class="secondary-button"
+                          data-reply-read-full-button=${card.message_id}
+                          data-play-phase=${isPreparingFull
+                            ? 'preparing'
+                            : (playState?.phase ?? 'idle')}
+                          aria-label=${isPreparingFull
+                            ? `Preparing full reply from ${senderLabel}`
+                            : isRetryFull
+                              ? `Try reading full reply from ${senderLabel} again`
+                              : `Read full reply from ${senderLabel}`}
+                          aria-disabled=${isPreparingFull || isHardDisabled ? 'true' : 'false'}
+                          aria-busy=${isPreparingFull ? 'true' : 'false'}
+                          aria-describedby=${hasInlineStatus ? statusId : nothing}
+                          ?disabled=${isHardDisabled}
+                          @click=${(): void => {
+                            if (!isPreparingFull && !isHardDisabled) {
+                              this.activeController().selectCard(card.message_id, 'full');
+                            }
+                          }}
+                        >
+                          ${readFullLabel}
+                        </button>
+                        <button
+                          type="button"
+                          class="secondary-button"
+                          data-reply-dismiss-button=${card.message_id}
+                          aria-label=${`Dismiss reply from ${senderLabel}`}
+                          ?disabled=${!isConnected}
+                          @click=${(): void => {
+                            void this.handleDismissCard(card.message_id);
+                          }}
+                        >
+                          Dismiss
+                        </button>
+                      `
+                    : html`
+                        <button
+                          type="button"
+                          class="secondary-button"
+                          data-reply-play-button=${card.message_id}
+                          data-play-phase=${playState?.phase ?? 'idle'}
+                          aria-label=${isPreparing
+                            ? `Preparing reply from ${senderLabel}`
+                            : isRetryPhase
+                              ? `Try playing reply from ${senderLabel} again`
+                              : `Play reply from ${senderLabel}`}
+                          aria-disabled=${isPreparing || isHardDisabled ? 'true' : 'false'}
+                          aria-busy=${isPreparing ? 'true' : 'false'}
+                          aria-describedby=${hasInlineStatus ? statusId : nothing}
+                          ?disabled=${isHardDisabled}
+                          @click=${(): void => {
+                            if (!isPreparing && !isHardDisabled) {
+                              this.activeController().selectCard(card.message_id);
+                            }
+                          }}
+                        >
+                          ${playButtonLabel}
+                        </button>
+                        <button
+                          type="button"
+                          class="secondary-button"
+                          data-reply-dismiss-button=${card.message_id}
+                          aria-label=${`Dismiss reply from ${senderLabel}`}
+                          ?disabled=${!isConnected}
+                          @click=${(): void => {
+                            void this.handleDismissCard(card.message_id);
+                          }}
+                        >
+                          Dismiss
+                        </button>
+                      `
                   : nothing}
                 ${this.renderDiscussButton(card.message_id)}
                 ${safeLink ? html`<a class="card-link" href=${safeLink}>Open thread</a>` : nothing}

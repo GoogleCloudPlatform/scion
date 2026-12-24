@@ -408,7 +408,11 @@ export type VoiceSessionCapability =
   | 'play_retry_v1'
   | 'diag_v1'
   | 'catchup_recap_v1'
-  | 'memory';
+  | 'memory'
+  | 'reply_renderer_v1';
+
+/** Spoken rendition kind for single-reply playback and captions (reply_renderer_v1). */
+export type RenditionKind = 'summary' | 'full';
 
 export const KNOWN_SESSION_CAPABILITIES: ReadonlySet<VoiceSessionCapability> = new Set([
   'auto_turns',
@@ -421,6 +425,7 @@ export const KNOWN_SESSION_CAPABILITIES: ReadonlySet<VoiceSessionCapability> = n
   'diag_v1',
   'catchup_recap_v1',
   'memory',
+  'reply_renderer_v1',
 ]);
 
 /** Offer playback kinds that may attach to caption.update under offer_status_v1. */
@@ -513,6 +518,8 @@ export interface CardActionMessage {
   action_id?: string;
   /** Opaque attempt correlation token; sent only for selected when play_retry_v1 is negotiated. */
   attempt_id?: string;
+  /** Requested rendition ('summary' | 'full'); sent only for selected when reply_renderer_v1 is negotiated. */
+  rendition?: RenditionKind;
 }
 
 export interface ActivityUpdateMessage {
@@ -611,6 +618,8 @@ export interface SessionReadyMessage {
   support_ref?: string;
   /** True only when the Hub granted the catchup_recap_v1 capability for this session. */
   catchup_recap_v1?: boolean;
+  /** True only when the Hub granted the reply_renderer_v1 capability for this session. */
+  reply_renderer_v1?: boolean;
   /** True only when the Hub granted the draft capability for this session. */
   draft?: boolean;
   /** True only when the Hub granted the recall capability for this session. */
@@ -704,6 +713,10 @@ export interface ReplyCardMessage {
   /** Additive continuity fields populated when "continuity" is negotiated on scion.voice.v1.ext. */
   replay_offered?: boolean;
   prior_attempt?: boolean;
+  /** True once an approved spoken summary rendition exists for this reply (reply_renderer_v1). */
+  has_summary?: boolean;
+  /** Rendition associated with the current playback_state (reply_renderer_v1). */
+  active_rendition?: RenditionKind;
 }
 
 /** Authorized parent dispatch metadata returned by GET /api/v1/delegate/replies. */
@@ -778,6 +791,8 @@ export interface PlaybackStartMessage {
   attempt_id?: string;
   /** Closed-set diagnostic reason when playback_state is speech_failed and diag_v1 is negotiated. */
   speech_failed_reason?: string;
+  /** Spoken rendition for reply playback (reply_renderer_v1). */
+  rendition?: RenditionKind;
 }
 
 export interface PlaybackEndMessage {
@@ -811,6 +826,10 @@ export interface CaptionUpdateMessage {
   message_ids?: string[];
   recap_id?: string;
   recap_status?: RecapStatus;
+  /** Spoken rendition for reply captions (reply_renderer_v1). */
+  rendition?: RenditionKind;
+  /** Echoes CardActionMessage.attempt_id for reply captions (reply_renderer_v1). */
+  attempt_id?: string;
 }
 
 export interface SessionErrorMessage {
@@ -1199,6 +1218,15 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
         }
         out.attempt_id = msg.attempt_id;
       }
+      if (msg.rendition !== undefined) {
+        if (msg.action !== 'selected') {
+          throw new Error('rendition is only valid for selected card actions');
+        }
+        if (msg.rendition !== 'summary' && msg.rendition !== 'full') {
+          throw new Error(`Invalid card.action rendition: ${String(msg.rendition)}`);
+        }
+        out.rendition = msg.rendition;
+      }
       return JSON.stringify(out);
     }
     case 'draft.action': {
@@ -1406,6 +1434,9 @@ export function decodeServerMessage(
       }
       if (m.catchup_recap_v1 !== undefined && typeof m.catchup_recap_v1 !== 'boolean') {
         throw new Error('session.ready invalid catchup_recap_v1');
+      }
+      if (m.reply_renderer_v1 !== undefined && typeof m.reply_renderer_v1 !== 'boolean') {
+        throw new Error('session.ready invalid reply_renderer_v1');
       }
       if (m.draft !== undefined && typeof m.draft !== 'boolean') {
         throw new Error('session.ready invalid draft');
@@ -1639,6 +1670,16 @@ export function decodeServerMessage(
       if (obj.prior_attempt !== undefined && typeof obj.prior_attempt !== 'boolean') {
         throw new Error('reply.card invalid prior_attempt');
       }
+      if (obj.has_summary !== undefined && typeof obj.has_summary !== 'boolean') {
+        throw new Error('reply.card invalid has_summary');
+      }
+      if (
+        obj.active_rendition !== undefined &&
+        obj.active_rendition !== 'summary' &&
+        obj.active_rendition !== 'full'
+      ) {
+        throw new Error('reply.card invalid active_rendition');
+      }
       return m;
     }
     case 'playback.start': {
@@ -1656,6 +1697,9 @@ export function decodeServerMessage(
       validateAudioFormat(m.audio);
       if (obj.attempt_id !== undefined && typeof obj.attempt_id !== 'string') {
         throw new Error('playback.start invalid attempt_id');
+      }
+      if (obj.rendition !== undefined && obj.rendition !== 'summary' && obj.rendition !== 'full') {
+        throw new Error('playback.start invalid rendition');
       }
       return m;
     }
@@ -1716,6 +1760,15 @@ export function decodeServerMessage(
             throw new Error('caption.update invalid message_ids entry');
           }
         }
+      }
+      if (obj.rendition !== undefined && obj.rendition !== 'summary' && obj.rendition !== 'full') {
+        throw new Error('caption.update invalid rendition');
+      }
+      if (
+        obj.attempt_id !== undefined &&
+        (typeof obj.attempt_id !== 'string' || obj.attempt_id.length > MAX_ID_LENGTH)
+      ) {
+        throw new Error('caption.update invalid attempt_id');
       }
       return m;
     }

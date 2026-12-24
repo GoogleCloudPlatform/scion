@@ -1455,6 +1455,7 @@ describe('<scion-page-voice>', () => {
       catchupRecap: null,
       recallNegotiated: true,
       recallFocusGranted: false,
+      replyRendererNegotiated: false,
       focusedMessageId: null,
       focusNotice: null,
       askUpdates: {},
@@ -2158,5 +2159,202 @@ describe('<scion-page-voice>', () => {
     root.querySelector<HTMLButtonElement>('[data-discuss="msg_focus_1"]')!.click();
     await vi.waitFor(() => expect(root.querySelector('[data-in-focus]')).not.toBeNull());
     expect(root.querySelector('[data-focus-bar]')).not.toBeNull();
+  });
+
+  it('renders Spoken summary beside its separate caption and Play summary / Read full reply / Dismiss with sender-context aria-labels', async () => {
+    const originalBody =
+      'No agents are pending cleanup. Historical agents from earlier runs: `garden-planner` ' +
+      '(2026-12-20T14:00:00Z, id 37a7a707-8a8a-48f6-9328-1596f072ef78), `patio-scheduler`, and `border-helper`. ' +
+      'Note: `patio-scheduler` still needs a manual log check before Friday.';
+    const summaryText =
+      'The coordinator says no agents are waiting for cleanup, though patio scheduler still needs a manual log check before Friday. Technical details are in the written reply.';
+    const fullText =
+      'Reply from coordinator. No agents are pending cleanup. Historical agents from earlier runs: garden planner, patio scheduler, and border helper. Note: patio scheduler still needs a manual log check before Friday. Technical details are in the written reply.';
+
+    const { el, controller, sockets } = await mountPage();
+    await controller.connect();
+    const sock = sockets[sockets.length - 1];
+    sock.receive(
+      JSON.stringify({
+        v: 1,
+        type: 'session.ready',
+        session_id: 'vs_rr_ui_1',
+        epoch: 1,
+        audio: defaultAudioFormat(),
+        credit_window_frames: 12,
+        idle_timeout_ms: 60000,
+        pending_count: 0,
+        reconciled: true,
+        play_retry_v1: true,
+        reply_renderer_v1: true,
+      })
+    );
+
+    sock.receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'm_rr_1',
+        sender: 'coordinator',
+        project: 'scion',
+        summary: originalBody,
+        arrival_seq: 1,
+        playback_state: 'completed',
+        has_summary: true,
+        active_rendition: 'summary',
+      })
+    );
+    sock.receive(
+      JSON.stringify({
+        v: 1,
+        type: 'playback.start',
+        epoch: 1,
+        playback_id: 'pb_rr_sum',
+        stream_id: 1,
+        generation: 1,
+        message_ids: ['m_rr_1'],
+        kind: 'reply',
+        audio: defaultAudioFormat(),
+        start_seq: 0,
+        rendition: 'summary',
+      })
+    );
+    sock.receive(
+      JSON.stringify({
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_rr_sum',
+        seq: 1,
+        text: summaryText,
+        final: true,
+        playback_id: 'pb_rr_sum',
+        rendition: 'summary',
+      })
+    );
+    await el.updateComplete;
+    const root = el.shadowRoot!;
+
+    // Full original reply is byte-identical above the Spoken summary caption.
+    expect(root.querySelector('[data-reply-original-body="m_rr_1"]')?.textContent).toBe(
+      originalBody
+    );
+    // Spoken summary label stays visible beside its separate caption after playback.
+    expect(
+      root.querySelector('[data-caption-rendition-label="summary"]')?.textContent?.trim()
+    ).toBe('Spoken summary');
+    expect(root.querySelector('[data-caption-text="cap_rr_sum"]')?.textContent).toBe(summaryText);
+    // Caption list does NOT carry aria-live (avoids duplicate screen reader reading).
+    expect(root.querySelector('ul.caption-list')?.getAttribute('aria-live')).toBeNull();
+
+    // Native buttons with sender context in aria-label.
+    const playSummaryBtn = root.querySelector(
+      '[data-reply-play-summary-button="m_rr_1"]'
+    ) as HTMLButtonElement;
+    const readFullBtn = root.querySelector(
+      '[data-reply-read-full-button="m_rr_1"]'
+    ) as HTMLButtonElement;
+    const dismissBtn = root.querySelector(
+      '[data-reply-dismiss-button="m_rr_1"]'
+    ) as HTMLButtonElement;
+    expect(playSummaryBtn.tagName).toBe('BUTTON');
+    expect(readFullBtn.tagName).toBe('BUTTON');
+    expect(dismissBtn.tagName).toBe('BUTTON');
+    expect(playSummaryBtn.textContent?.trim()).toBe('Play summary');
+    expect(playSummaryBtn.getAttribute('aria-label')).toBe('Play summary from coordinator');
+    expect(readFullBtn.textContent?.trim()).toBe('Read full reply');
+    expect(readFullBtn.getAttribute('aria-label')).toBe('Read full reply from coordinator');
+    expect(dismissBtn.getAttribute('aria-label')).toBe('Dismiss reply from coordinator');
+
+    // Activating Read full reply keeps focus (no native disabled), sets aria-busy/aria-disabled,
+    // sends rendition: 'full', and switches caption to Full reply caption.
+    readFullBtn.focus();
+    readFullBtn.click();
+    await el.updateComplete;
+    expect(readFullBtn.disabled).toBe(false);
+    expect(readFullBtn.getAttribute('aria-disabled')).toBe('true');
+    expect(readFullBtn.getAttribute('aria-busy')).toBe('true');
+
+    const sentFull = sock.sent
+      .filter((s): s is string => typeof s === 'string')
+      .map((s) => JSON.parse(s) as Record<string, unknown>)
+      .find(
+        (m) =>
+          m.type === 'card.action' &&
+          m.action === 'selected' &&
+          m.message_id === 'm_rr_1' &&
+          m.rendition === 'full'
+      );
+    expect(sentFull).toBeDefined();
+
+    sock.receive(
+      JSON.stringify({
+        v: 1,
+        type: 'playback.start',
+        epoch: 1,
+        playback_id: 'pb_rr_full',
+        stream_id: 1,
+        generation: 2,
+        message_ids: ['m_rr_1'],
+        kind: 'reply',
+        audio: defaultAudioFormat(),
+        start_seq: 0,
+        attempt_id: String(sentFull?.attempt_id),
+        rendition: 'full',
+      })
+    );
+    sock.receive(
+      JSON.stringify({
+        v: 1,
+        type: 'caption.update',
+        epoch: 1,
+        speaker: 'assistant',
+        span_id: 'cap_rr_full',
+        seq: 1,
+        text: fullText,
+        final: true,
+        playback_id: 'pb_rr_full',
+        attempt_id: String(sentFull?.attempt_id),
+        rendition: 'full',
+      })
+    );
+    await el.updateComplete;
+
+    expect(root.querySelector('[data-caption-rendition-label="full"]')?.textContent?.trim()).toBe(
+      'Full reply caption'
+    );
+    expect(root.querySelector('[data-caption-text="cap_rr_full"]')?.textContent).toBe(fullText);
+    // Original reply remains byte-identical.
+    expect(root.querySelector('[data-reply-original-body="m_rr_1"]')?.textContent).toBe(
+      originalBody
+    );
+
+    // A non-summarized card (missing link / single rendition) shows only one Play button.
+    sock.receive(
+      JSON.stringify({
+        v: 1,
+        type: 'reply.card',
+        epoch: 1,
+        message_id: 'm_rr_single',
+        sender: 'garden-planner',
+        project: 'scion',
+        summary: 'Standalone message without link.',
+        arrival_seq: 2,
+        playback_state: 'pending',
+        has_summary: false,
+      })
+    );
+    await el.updateComplete;
+    expect(root.querySelector('[data-reply-play-summary-button="m_rr_single"]')).toBeNull();
+    expect(root.querySelector('[data-reply-read-full-button="m_rr_single"]')).toBeNull();
+    const singlePlay = root.querySelector(
+      '[data-reply-play-button="m_rr_single"]'
+    ) as HTMLButtonElement;
+    expect(singlePlay.textContent?.trim()).toBe('Play');
+    expect(singlePlay.getAttribute('aria-label')).toBe('Play reply from garden-planner');
+
+    controller.destroyForTests();
   });
 });
