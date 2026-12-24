@@ -268,6 +268,6 @@ func (w *parityPlanWrapper) SynthesizeSpeechWithTranscript(ctx context.Context, 
 	if ts, ok := w.Provider.(voiceproto.TranscriptSynthesizer); ok {
 		return ts.SynthesizeSpeechWithTranscript(ctx, refID, text, format, frameCount)
 	}
-	frames, err := w.Provider.SynthesizeSpeech(ctx, refID, text, format, frameCount)
+	frames, err := w.SynthesizeSpeech(ctx, refID, text, format, frameCount)
 	return frames, text, err
 }

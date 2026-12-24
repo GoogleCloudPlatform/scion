@@ -460,7 +460,7 @@ describe('voice-proactive client state and API', () => {
       type: 'activity.update',
       epoch: 1,
       presence: 'talking',
-      mic_state: 'listening',
+      mic_state: 'sending',
       visible: true,
       audio_ready: true,
       user_hesitating: true,
