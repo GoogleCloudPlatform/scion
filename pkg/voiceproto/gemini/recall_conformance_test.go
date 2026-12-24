@@ -125,8 +125,14 @@ func startRecallServer(t *testing.T, scripts map[uint32]providertest.RecallScrip
 						if f.TargetHint != "" {
 							item["target_hint"] = f.TargetHint
 						}
+						if f.ProjectHint != "" {
+							item["project_hint"] = f.ProjectHint
+						}
 						if f.Limit > 0 {
 							item["limit"] = float64(f.Limit)
+						}
+						if f.Exact {
+							item["exact"] = true
 						}
 						facts = append(facts, item)
 					}

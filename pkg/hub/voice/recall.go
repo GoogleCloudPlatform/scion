@@ -165,3 +165,45 @@ func (h *Handler) handleAskUpdateCardAction(
 		}
 	}()
 }
+
+// handleFocusCardAction routes card.action(focus) and card.action(clear_focus)
+// through Session.HandleFocusCardAction without ever closing the WebSocket with
+// 1002 on unknown, unauthorized, or unavailable selections.
+func (h *Handler) handleFocusCardAction(
+	connCtx context.Context,
+	rec *SessionRecord,
+	m voiceproto.CardActionMessage,
+	flushMu *sync.Mutex,
+	writeText func(voiceproto.Message) error,
+	writeBinary func(voiceproto.AudioFrame) error,
+) {
+	if !h.deps.RecallEnabled() {
+		flushMu.Lock()
+		_ = writeText(voiceproto.SessionErrorMessage{
+			V:           voiceproto.ProtocolVersion,
+			Type:        voiceproto.TypeSessionError,
+			Epoch:       rec.Session.Epoch(),
+			Code:        voiceproto.ErrCodeFocusUnavailable,
+			Message:     voiceproto.FocusUnavailableMessage,
+			Recoverable: true,
+		})
+		flushMu.Unlock()
+		return
+	}
+	// Stale epoch or refusal enqueues a recoverable session.error on the
+	// session; never close the WebSocket with 1002.
+	_ = rec.Session.HandleFocusCardAction(connCtx, m)
+	flushMu.Lock()
+	defer flushMu.Unlock()
+	for _, it := range rec.Session.DrainOutboundOrdered() {
+		var werr error
+		if it.Frame != nil {
+			werr = writeBinary(*it.Frame)
+		} else {
+			werr = writeText(it.Message)
+		}
+		if werr != nil {
+			return
+		}
+	}
+}

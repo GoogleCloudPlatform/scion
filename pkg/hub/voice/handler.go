@@ -1727,6 +1727,10 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					h.handleAskUpdateCardAction(connCtx, rec, m, &workerWG, &flushMu, writeText, writeBinary)
 					continue
 				}
+				if m.Action == voiceproto.CardActionFocus || m.Action == voiceproto.CardActionClearFocus {
+					h.handleFocusCardAction(connCtx, rec, m, &flushMu, writeText, writeBinary)
+					continue
+				}
 				startedDiagPlay := false
 				if m.Action == voiceproto.CardActionSelected {
 					if leaseCtrl != nil && leaseCtrl.Enabled() {
