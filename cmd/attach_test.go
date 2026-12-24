@@ -502,7 +502,7 @@ func TestStartAgentViaHub_Site2_NoAttachAgent_ReturnsExplicitError(t *testing.T)
 		// ProjectPath is empty → workspace scan and hubsync calls are skipped.
 	}
 
-	err = startAgentViaHub(nil, hubCtx, agentName, "", false, nil)
+	err = startAgentViaHub(nil, hubCtx, agentName, "work", false, nil)
 	assertNoPathRefusal(t, err, agentName)
 }
 
@@ -530,16 +530,17 @@ func TestStartAgentViaHub_Site1_NoAttachAgent_ReturnsExplicitError(t *testing.T)
 	harnessConfigFlag = ""
 	harnessAuthFlag = ""
 
-	// A non-git project directory with one file, so the workspace-scan in
-	// startAgentViaHub collects it into workspaceFiles — the precondition for
-	// the create request to carry WorkspaceFiles and for a Hub response with
-	// UploadURLs to route into the workspace-upload branch.
+	// A non-git project directory with one file, so the two-phase bootstrap in
+	// startAgentViaHub sends WorkspaceBootstrapCapable and responds to
+	// WorkspaceUploadRequired by walking, calling sync-to, uploading, and
+	// finalizing (site 1).
 	tmpDir := t.TempDir()
 	projectDir := filepath.Join(tmpDir, "project")
 	require.NoError(t, os.MkdirAll(projectDir, 0755))
 	require.NoError(t, os.WriteFile(filepath.Join(projectDir, "hello.txt"), []byte("hi"), 0644))
 	scionDir := filepath.Join(projectDir, ".scion")
 	require.NoError(t, os.MkdirAll(scionDir, 0755))
+	t.Chdir(projectDir)
 
 	const (
 		projectID = "proj-start-noattach-site1"
@@ -555,7 +556,8 @@ func TestStartAgentViaHub_Site1_NoAttachAgent_ReturnsExplicitError(t *testing.T)
 	agentsPath := "/api/v1/projects/" + projectID + "/agents"
 	projectGetPath := "/api/v1/projects/" + projectID
 	ptyPath := "/api/v1/agents/" + agentID + "/pty"
-	// startAgentViaHub finalizes against the agent ID the create returns.
+	// startAgentViaHub syncs and finalizes against the agent ID the create returns.
+	syncToPath := "/api/v1/agents/" + agentID + "/workspace/sync-to"
 	finalizePath := "/api/v1/agents/" + agentID + "/workspace/sync-to/finalize"
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -569,10 +571,15 @@ func TestStartAgentViaHub_Site1_NoAttachAgent_ReturnsExplicitError(t *testing.T)
 			_ = json.NewEncoder(w).Encode(hubclient.Project{ID: projectID, Name: "test"})
 
 		case r.Method == http.MethodPost && r.URL.Path == agentsPath:
-			// Create: return UploadURLs for the one collected file, routing
-			// startAgentViaHub into the workspace-upload branch (site 1).
+			// Create: return WorkspaceUploadRequired so startAgentViaHub runs
+			// the two-phase upload+finalize branch (site 1).
 			_ = json.NewEncoder(w).Encode(hubclient.CreateAgentResponse{
-				Agent: &hubclient.Agent{ID: agentID, Name: agentName},
+				Agent:                   &hubclient.Agent{ID: agentID, Name: agentName, Phase: "provisioning"},
+				WorkspaceUploadRequired: true,
+			})
+
+		case r.Method == http.MethodPost && r.URL.Path == syncToPath:
+			_ = json.NewEncoder(w).Encode(hubclient.SyncToResponse{
 				UploadURLs: []transfer.UploadURLInfo{
 					{Path: "hello.txt", URL: "file://" + uploadDest, Method: "PUT"},
 				},
@@ -612,7 +619,7 @@ func TestStartAgentViaHub_Site1_NoAttachAgent_ReturnsExplicitError(t *testing.T)
 		ProjectPath: scionDir,
 	}
 
-	err = startAgentViaHub(nil, hubCtx, agentName, "", false, nil)
+	err = startAgentViaHub(nil, hubCtx, agentName, "work", false, nil)
 	assertNoPathRefusal(t, err, agentName)
 }
 

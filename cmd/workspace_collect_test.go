@@ -15,12 +15,14 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"go/types"
 	"os"
+	"os/exec"
 	pathpkg "path"
 	"path/filepath"
 	"slices"
@@ -579,4 +581,83 @@ func (agentStarter) startAgentViaHub(p string) { collectWorkspaceFiles(p, nil) }
 			t.Errorf("method key not recorded: %v", callsHelper)
 		}
 	})
+}
+
+func TestHasBootstrapWorkspaceDir(t *testing.T) {
+	t.Run("non-git project returns workspace root without walking", func(t *testing.T) {
+		workspace := t.TempDir()
+		scionDir := filepath.Join(workspace, ".scion")
+		if err := os.MkdirAll(scionDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(workspace)
+
+		dir, found := hasBootstrapWorkspaceDir(scionDir, "")
+		if !found || dir != workspace {
+			t.Fatalf("hasBootstrapWorkspaceDir = (%q, %v), want (%q, true)", dir, found, workspace)
+		}
+	})
+
+	t.Run("git project returns empty dir and found=true", func(t *testing.T) {
+		workspace := t.TempDir()
+		scionDir := filepath.Join(workspace, ".scion")
+		if err := os.MkdirAll(scionDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("git", "init", workspace).CombinedOutput(); err != nil {
+			t.Fatalf("git init: %v: %s", err, out)
+		}
+		t.Chdir(workspace)
+
+		dir, found := hasBootstrapWorkspaceDir(scionDir, "")
+		if !found || dir != "" {
+			t.Fatalf("hasBootstrapWorkspaceDir = (%q, %v), want (\"\", true)", dir, found)
+		}
+	})
+
+	t.Run("no workspace root returns empty dir and found=false", func(t *testing.T) {
+		workspace := t.TempDir()
+		scionDir := filepath.Join(workspace, ".scion")
+		if err := os.MkdirAll(scionDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(t.TempDir())
+
+		dir, found := hasBootstrapWorkspaceDir(scionDir, "")
+		if found || dir != "" {
+			t.Fatalf("hasBootstrapWorkspaceDir = (%q, %v), want (\"\", false)", dir, found)
+		}
+	})
+}
+
+func TestCollectBootstrapWorkspace_EarlyCap(t *testing.T) {
+	workspace := t.TempDir()
+	scionDir := filepath.Join(workspace, ".scion")
+	if err := os.MkdirAll(scionDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeWorkspaceTree(t, workspace, "a.txt", "b.txt", "c.txt", "d.txt")
+	t.Chdir(workspace)
+
+	origMaxFiles := bootstrapMaxWorkspaceFiles
+	origMaxBytes := bootstrapMaxEstimatedManifestBytes
+	t.Cleanup(func() {
+		bootstrapMaxWorkspaceFiles = origMaxFiles
+		bootstrapMaxEstimatedManifestBytes = origMaxBytes
+	})
+
+	bootstrapMaxWorkspaceFiles = 2
+	_, files, found, err := collectBootstrapWorkspace(scionDir, "")
+	if err == nil {
+		t.Fatalf("expected cap error, got %d files", len(files))
+	}
+	if !found {
+		t.Errorf("expected found=true, got false")
+	}
+	if !errors.Is(err, transfer.ErrManifestLimitExceeded) {
+		t.Errorf("expected ErrManifestLimitExceeded, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "empty-per-agent") || !strings.Contains(err.Error(), "git") {
+		t.Errorf("expected actionable error message, got: %v", err)
+	}
 }

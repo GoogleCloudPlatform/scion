@@ -19,6 +19,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -33,7 +34,8 @@ import (
 )
 
 // bootstrapHubStub is an httptest hub for a start with a non-git workspace
-// bootstrap: create returns upload URLs on the stub, uploads are stored, and
+// bootstrap: create returns WorkspaceUploadRequired: true (unless skipUpload is
+// set), sync-to returns upload URLs on the stub, uploads are stored, and
 // finalize is served only on the by-ID route for the created agent's ID.
 type bootstrapHubStub struct {
 	server    *httptest.Server
@@ -46,16 +48,20 @@ type bootstrapHubStub struct {
 	existingDrop   bool   // the existing-agent GET fails at transport level (connection closed)
 	existingID     string // ID of the existing agent ("" → agentID)
 	createNoID     bool   // the create answer carries no agent ID
+	skipUpload     bool   // create answers WorkspaceUploadRequired: false (broker has direct access)
+	syncToStatus   int    // non-zero → sync-to fails with this status
 	uploadStatus   int    // non-zero → uploads fail with this status
 	finalizeStatus int    // non-zero → finalize fails with this status
 	deleteStatus   int    // non-zero → DELETE fails with this status
 
-	mu         sync.Mutex
-	createdFor []string          // workspace file paths sent with the create
-	uploaded   map[string]string // path → uploaded content
-	finalized  []string          // agent identifiers finalize was called with
-	deleted    []string          // paths of DELETE requests
-	unexpected []string          // requests the stub did not serve
+	mu                    sync.Mutex
+	createdWithCapable    bool              // WorkspaceBootstrapCapable sent on create
+	createdWorkspaceFiles []string          // workspace file paths sent on create (should stay empty)
+	syncToFor             []string          // workspace file paths sent to sync-to
+	uploaded              map[string]string // path → uploaded content
+	finalized             []string          // agent identifiers finalize was called with
+	deleted               []string          // paths of DELETE requests
+	unexpected            []string          // requests the stub did not serve
 	// pendingLookups counts the start hint's pending secret lookups; the
 	// stub answers that the user has none.
 	pendingLookups int
@@ -81,7 +87,8 @@ func (s *bootstrapHubStub) serve(w http.ResponseWriter, r *http.Request) {
 	defer s.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	projectPath := "/api/v1/projects/" + s.projectID
-	finalizePrefix := "/api/v1/agents/"
+	agentPrefix := "/api/v1/agents/"
+	syncToSuffix := "/workspace/sync-to"
 	finalizeSuffix := "/workspace/sync-to/finalize"
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == projectPath:
@@ -119,21 +126,51 @@ func (s *bootstrapHubStub) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		urls := make([]transfer.UploadURLInfo, 0, len(req.WorkspaceFiles))
+		s.createdWithCapable = req.WorkspaceBootstrapCapable
 		for _, f := range req.WorkspaceFiles {
-			s.createdFor = append(s.createdFor, f.Path)
-			urls = append(urls, transfer.UploadURLInfo{Path: f.Path, URL: s.server.URL + "/upload/" + f.Path, Method: http.MethodPut})
+			s.createdWorkspaceFiles = append(s.createdWorkspaceFiles, f.Path)
 		}
 		createdID := s.agentID
 		if s.createNoID {
 			createdID = ""
 		}
+		phase := "provisioning"
+		uploadRequired := req.WorkspaceBootstrapCapable && !s.skipUpload
+		if !uploadRequired {
+			phase = "running"
+		}
 		_ = json.NewEncoder(w).Encode(&hubclient.CreateAgentResponse{
 			Agent: &hubclient.Agent{
 				ID: createdID, Slug: s.agentName, Name: s.agentName,
-				Status: "provisioning", Phase: "provisioning", Created: time.Now().UTC(),
+				Status: phase, Phase: phase, Created: time.Now().UTC(),
 			},
+			WorkspaceUploadRequired: uploadRequired,
+		})
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, agentPrefix) && strings.HasSuffix(r.URL.Path, syncToSuffix):
+		ref := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, agentPrefix), syncToSuffix)
+		if ref != s.agentID {
+			writeStubError(w, http.StatusNotFound, "not_found", "agent not found")
+			return
+		}
+		if s.syncToStatus != 0 {
+			writeStubError(w, s.syncToStatus, "internal_error", "sync-to failed")
+			return
+		}
+		var req struct {
+			Files []transfer.FileInfo `json:"files"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		urls := make([]transfer.UploadURLInfo, 0, len(req.Files))
+		for _, f := range req.Files {
+			s.syncToFor = append(s.syncToFor, f.Path)
+			urls = append(urls, transfer.UploadURLInfo{Path: f.Path, URL: s.server.URL + "/upload/" + f.Path, Method: http.MethodPut})
+		}
+		_ = json.NewEncoder(w).Encode(&hubclient.SyncToResponse{
 			UploadURLs: urls,
+			Expires:    time.Now().Add(time.Minute),
 		})
 	case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/upload/"):
 		if s.uploadStatus != 0 {
@@ -142,8 +179,8 @@ func (s *bootstrapHubStub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		body, _ := io.ReadAll(r.Body)
 		s.uploaded[strings.TrimPrefix(r.URL.Path, "/upload/")] = string(body)
-	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, finalizePrefix) && strings.HasSuffix(r.URL.Path, finalizeSuffix):
-		ref := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, finalizePrefix), finalizeSuffix)
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, agentPrefix) && strings.HasSuffix(r.URL.Path, finalizeSuffix):
+		ref := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, agentPrefix), finalizeSuffix)
 		s.finalized = append(s.finalized, ref)
 		if ref != s.agentID {
 			writeStubError(w, http.StatusNotFound, "not_found", "agent not found")
@@ -196,12 +233,14 @@ func startMarkerLayoutAgent(t *testing.T, stub *bootstrapHubStub, fromElsewhere 
 	require.NoError(t, cerr)
 	hubCtx := &HubContext{Client: client, Endpoint: stub.server.URL, ProjectID: stub.projectID, ProjectPath: resolved}
 	stderr = captureStderr(t, func() {
-		_ = captureStdout(t, func() { err = startAgentViaHub(nil, hubCtx, stub.agentName, "", false, nil) })
+		_ = captureStdout(t, func() { err = startAgentViaHub(nil, hubCtx, stub.agentName, "do work", false, nil) })
 	})
 	return stderr, err
 }
 
-// A marker-layout start uploads the workspace-root files and finalizes the
+// A marker-layout start uses two-phase bootstrap: sends WorkspaceBootstrapCapable
+// (not WorkspaceFiles) on create, walks and calls sync-to when Hub returns
+// WorkspaceUploadRequired, uploads the workspace-root files, and finalizes the
 // agent create returned, by its ID.
 func TestStartAgentViaHub_MarkerLayoutBootstrapFinalizesCreatedAgent(t *testing.T) {
 	for _, tc := range []struct {
@@ -213,9 +252,11 @@ func TestStartAgentViaHub_MarkerLayoutBootstrapFinalizesCreatedAgent(t *testing.
 			_, err := startMarkerLayoutAgent(t, stub, tc.fromElsewhere)
 			require.NoError(t, err)
 
-			created := slices.Clone(stub.createdFor)
-			slices.Sort(created)
-			assert.Equal(t, []string{"main.go", "sub/notes.txt"}, created, "workspace files sent with the create")
+			assert.True(t, stub.createdWithCapable, "WorkspaceBootstrapCapable sent with create")
+			assert.Empty(t, stub.createdWorkspaceFiles, "no WorkspaceFiles sent on create")
+			synced := slices.Clone(stub.syncToFor)
+			slices.Sort(synced)
+			assert.Equal(t, []string{"main.go", "sub/notes.txt"}, synced, "workspace files sent to sync-to")
 			assert.Equal(t, map[string]string{"main.go": "main.go", "sub/notes.txt": "sub/notes.txt"}, stub.uploaded, "uploaded workspace files")
 			assert.Equal(t, []string{stub.agentID}, stub.finalized, "finalize identifiers")
 			assert.Empty(t, stub.deleted, "no agent deleted")
@@ -223,6 +264,80 @@ func TestStartAgentViaHub_MarkerLayoutBootstrapFinalizesCreatedAgent(t *testing.
 			// The start hint looks up pending secrets once for a user (none
 			// inside an agent, where the test may run).
 			assert.LessOrEqual(t, stub.pendingLookups, 1, "the start hint looks up pending secrets at most once")
+		})
+	}
+}
+
+func TestStartAgentViaHub_TwoPhaseZeroWalkPaths(t *testing.T) {
+	t.Run("hub skips upload when broker has direct access", func(t *testing.T) {
+		stub := newBootstrapHubStub(t, "proj-ws", "ws-agent", "0a1b2c3d-0000-4000-8000-00000000a010")
+		stub.skipUpload = true
+		_, err := startMarkerLayoutAgent(t, stub, false)
+		require.NoError(t, err)
+		assert.True(t, stub.createdWithCapable, "hint sent on create")
+		assert.Empty(t, stub.createdWorkspaceFiles, "no workspace walk on create")
+		assert.Empty(t, stub.syncToFor, "no sync-to when Hub does not require upload")
+		assert.Empty(t, stub.uploaded, "no files uploaded")
+		assert.Empty(t, stub.finalized, "no finalize")
+	})
+
+	for _, tc := range []struct {
+		name         string
+		task         string
+		resume       bool
+		managedAgent bool
+		isGlobal     bool
+		isGit        bool
+		isHubContext bool
+	}{
+		{name: "resume", task: "do work", resume: true},
+		{name: "managed-agent", task: "do work", managedAgent: true},
+		{name: "empty task", task: ""},
+		{name: "global project", task: "do work", isGlobal: true},
+		{name: "git repository", task: "do work", isGit: true},
+		{name: "hub context container", task: "do work", isHubContext: true},
+	} {
+		t.Run("never sets WorkspaceBootstrapCapable for "+tc.name, func(t *testing.T) {
+			resetHubStartGlobals(t)
+			origNoWait, origProjectPath, origManaged := startNoWait, projectPath, managedAgentFlag
+			t.Cleanup(func() {
+				startNoWait, projectPath, managedAgentFlag = origNoWait, origProjectPath, origManaged
+			})
+			startNoWait, projectPath, managedAgentFlag = true, "", tc.managedAgent
+			t.Setenv("SCION_HUB_ENDPOINT", "")
+			t.Setenv("SCION_HUB_URL", "")
+			t.Setenv(projectkeys.EnvProjectID, "")
+			t.Setenv("SCION_AGENT_ID", "")
+			if tc.isHubContext {
+				t.Setenv("SCION_AGENT_ID", "agent-in-container")
+				t.Setenv("SCION_HUB_ENDPOINT", "http://hub.internal")
+			}
+
+			workspace, resolved := setupDirectoryLayoutProject(t)
+			if tc.isGit {
+				out, gitErr := exec.Command("git", "init", workspace).CombinedOutput()
+				require.NoError(t, gitErr, "git init: %s", out)
+			}
+			t.Chdir(workspace)
+
+			stub := newBootstrapHubStub(t, "proj-ws", "ws-agent", "0a1b2c3d-0000-4000-8000-00000000a011")
+			client, cerr := hubclient.New(stub.server.URL)
+			require.NoError(t, cerr)
+			hubCtx := &HubContext{
+				Client:      client,
+				Endpoint:    stub.server.URL,
+				ProjectID:   stub.projectID,
+				ProjectPath: resolved,
+				IsGlobal:    tc.isGlobal,
+			}
+			var err error
+			_ = captureStderr(t, func() {
+				_ = captureStdout(t, func() { err = startAgentViaHub(nil, hubCtx, stub.agentName, tc.task, tc.resume, nil) })
+			})
+			require.NoError(t, err)
+			assert.False(t, stub.createdWithCapable, "WorkspaceBootstrapCapable must be false for %s", tc.name)
+			assert.Empty(t, stub.createdWorkspaceFiles, "WorkspaceFiles must be empty")
+			assert.Empty(t, stub.syncToFor, "sync-to must not be called")
 		})
 	}
 }
@@ -247,6 +362,32 @@ func TestStartAgentViaHub_FailedBootstrapLeavesNoProvisioningAgent(t *testing.T)
 		_, err := startMarkerLayoutAgent(t, stub, false)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "failed to finalize workspace bootstrap")
+		assert.Equal(t, []string{deletePath}, stub.deleted, "the created agent is removed")
+	})
+
+	t.Run("sync-to fails", func(t *testing.T) {
+		stub := newBootstrapHubStub(t, projectID, agentName, agentID)
+		stub.syncToStatus = http.StatusInternalServerError
+		_, err := startMarkerLayoutAgent(t, stub, false)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "failed to initiate workspace bootstrap upload")
+		assert.Empty(t, stub.uploaded, "no upload after failed sync-to")
+		assert.Empty(t, stub.finalized, "no finalize after failed sync-to")
+		assert.Equal(t, []string{deletePath}, stub.deleted, "the created agent is removed")
+	})
+
+	t.Run("walk hits early client cap and cleans up provisioning agent", func(t *testing.T) {
+		origMaxFiles := bootstrapMaxWorkspaceFiles
+		t.Cleanup(func() { bootstrapMaxWorkspaceFiles = origMaxFiles })
+		bootstrapMaxWorkspaceFiles = 1 // fixture has 2 files: main.go and sub/notes.txt
+
+		stub := newBootstrapHubStub(t, projectID, agentName, agentID)
+		_, err := startMarkerLayoutAgent(t, stub, false)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "failed to collect workspace files")
+		assert.Contains(t, err.Error(), "maximum file count")
+		assert.Empty(t, stub.syncToFor, "sync-to not called when walk aborts on cap")
+		assert.Empty(t, stub.finalized, "finalize not called when walk aborts on cap")
 		assert.Equal(t, []string{deletePath}, stub.deleted, "the created agent is removed")
 	})
 

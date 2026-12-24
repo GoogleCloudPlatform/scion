@@ -68,7 +68,7 @@ func TestStartAgentViaHub_NoWorkspaceRootWarning(t *testing.T) {
 
 			var err error
 			stderr := captureStderr(t, func() {
-				_ = captureStdout(t, func() { err = startAgentViaHub(nil, hubCtx, agentName, "", false, nil) })
+				_ = captureStdout(t, func() { err = startAgentViaHub(nil, hubCtx, agentName, "do work", false, nil) })
 			})
 			require.NoError(t, err)
 			if tc.wantWarning {
@@ -76,8 +76,9 @@ func TestStartAgentViaHub_NoWorkspaceRootWarning(t *testing.T) {
 			} else {
 				assert.NotContains(t, stderr, want)
 			}
+			assert.Nil(t, stub.createBody["workspaceFiles"], "no workspace files walked or sent on create")
 			if tc.fromWorkspace {
-				assert.NotEmpty(t, stub.createBody["workspaceFiles"], "files collected")
+				assert.Equal(t, true, stub.createBody["workspaceBootstrapCapable"], "two-phase bootstrap hint set")
 			}
 		})
 	}
