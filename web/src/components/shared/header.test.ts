@@ -1471,7 +1471,7 @@ describe('mode switcher: Voice navigation icon', () => {
     resetServerFlagStateForTests();
   });
 
-  it('uses the speaking-head icon, not the mic, in wide, narrow and selected-mode paths while keeping the Voice name', async () => {
+  it('uses the speaking-head icon, not the mic, in wide, narrow and selected-mode paths with Live naming', async () => {
     setServerFlags({ [VOICE_MODE_FLAG]: true });
     for (const currentPath of ['/projects/p1', '/voice']) {
       const el = await mountHeader({ currentPath });
@@ -1480,8 +1480,8 @@ describe('mode switcher: Voice navigation icon', () => {
       expect(switches).toHaveLength(2);
       for (const sw of switches) {
         const button = sw.querySelector('button[data-mode="voice"]');
-        expect(button?.getAttribute('aria-label')).toBe('Voice');
-        expect(button?.querySelector('.mode-label')?.textContent?.trim()).toBe('Voice');
+        expect(button?.getAttribute('aria-label')).toBe('Live Assistant');
+        expect(button?.querySelector('.mode-label')?.textContent?.trim()).toBe('Live');
         expect(button?.querySelector('sl-icon')?.getAttribute('name')).toBe('voice-head');
       }
 
@@ -1490,7 +1490,7 @@ describe('mode switcher: Voice navigation icon', () => {
       expect(item?.querySelector('sl-icon[slot="prefix"]')?.getAttribute('name')).toBe(
         'voice-head'
       );
-      expect(item?.textContent).toContain('Voice');
+      expect(item?.textContent?.trim()).toContain('Live');
       el.remove();
     }
 
@@ -1500,7 +1500,7 @@ describe('mode switcher: Voice navigation icon', () => {
       'voice-head'
     );
     expect(dropdown?.querySelector('.mode-trigger .mode-dropdown-label')?.textContent?.trim()).toBe(
-      'Voice'
+      'Live'
     );
     // No mode-switcher icon uses the mic; the toolbar mic control is a separate component.
     expect(
