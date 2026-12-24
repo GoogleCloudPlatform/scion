@@ -3042,6 +3042,7 @@ describe('<scion-page-voice>', () => {
         projectLabel: '',
         body: '',
       },
+      unconfirmedComposeSubmissions: [],
       composerNotice: null,
       actionCounters: {
         drafts: 0,
@@ -3764,5 +3765,269 @@ describe('<scion-page-voice>', () => {
       'Played'
     );
     expect(root.querySelector('[data-reply-play-button="m_live_played"]')).not.toBeNull();
+  });
+
+  it('W6: late accepted receipt updates unconfirmed blank-composer status to Sent without resending and without disturbing a newer open composer', async () => {
+    const { el, controller, sockets } = await mountPage({ autoReady: false });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof Request ? input.url : input.toString();
+      if (url.includes('/api/v1/agents')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              agents: [
+                {
+                  id: '11111111-1111-1111-1111-111111111111',
+                  name: 'Build',
+                  projectSlug: 'Atlas',
+                },
+                {
+                  id: '22222222-2222-2222-2222-222222222222',
+                  name: 'Ops',
+                  projectSlug: 'Core',
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+    });
+
+    try {
+      const connectPromise = controller.connect();
+      await vi.waitFor(() => expect(sockets).toHaveLength(1));
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'session.ready',
+          session_id: 'vs_w6_late',
+          epoch: 1,
+          audio: defaultAudioFormat(),
+          credit_window_frames: 12,
+          idle_timeout_ms: 60000,
+          pending_count: 0,
+          reconciled: true,
+          draft: true,
+        })
+      );
+      await connectPromise;
+
+      // Offer 1 -> submit -> unknown receipt -> Delivery unconfirmed.
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'draft.update',
+          epoch: 1,
+          draft_id: 'dr_w6_page_1',
+          revision: 1,
+          seq: 1,
+          state: 'composer',
+          recipient_label: '',
+          project_label: '',
+          body: '',
+          reason_category: 'evidence_unavailable',
+          actions: ['compose', 'dismiss'],
+          token: '',
+          request_id: '',
+        })
+      );
+      await el.updateComplete;
+      await vi.waitFor(() =>
+        expect(el.shadowRoot!.querySelector('scion-voice-draft-card')).not.toBeNull()
+      );
+      const card1 = el.shadowRoot!.querySelector('scion-voice-draft-card')!;
+      await (card1 as unknown as { updateComplete: Promise<boolean> }).updateComplete;
+      card1.shadowRoot!.querySelector<HTMLButtonElement>('[data-draft-compose]')!.click();
+      await el.updateComplete;
+      await vi.waitFor(() =>
+        expect(el.shadowRoot!.querySelector('scion-voice-blank-composer')).not.toBeNull()
+      );
+      const composerEl = el.shadowRoot!.querySelector(
+        'scion-voice-blank-composer'
+      )! as HTMLElement & { updateComplete: Promise<boolean> };
+      await composerEl.updateComplete;
+      await vi.waitFor(() =>
+        expect(
+          composerEl.shadowRoot!.querySelectorAll('[data-composer-recipient] option').length
+        ).toBe(3)
+      );
+
+      const select = composerEl.shadowRoot!.querySelector<HTMLSelectElement>(
+        '[data-composer-recipient]'
+      )!;
+      select.value = '11111111-1111-1111-1111-111111111111';
+      select.dispatchEvent(new Event('change'));
+      const textarea =
+        composerEl.shadowRoot!.querySelector<HTMLTextAreaElement>('[data-composer-body]')!;
+      textarea.value = 'Slow compose message';
+      textarea.dispatchEvent(new Event('input'));
+      await composerEl.updateComplete;
+      composerEl.shadowRoot!.querySelector<HTMLButtonElement>('[data-composer-send]')!.click();
+      await el.updateComplete;
+
+      const sentFramesBefore = sockets[0].sent
+        .map((s) => JSON.parse(s) as { type: string; action?: string; action_id?: string })
+        .filter((f) => f.type === 'draft.action' && f.action === 'compose');
+      expect(sentFramesBefore).toHaveLength(1);
+      const actionId1 = sentFramesBefore[0].action_id!;
+
+      // Hub returns unknown -> Delivery unconfirmed.
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'tool.result',
+          epoch: 1,
+          request_id: 'req_w6_page_1',
+          action_id: actionId1,
+          outcome: 'unknown',
+          reason: 'delivery unconfirmed',
+        })
+      );
+      await el.updateComplete;
+      await composerEl.updateComplete;
+      expect(
+        composerEl.shadowRoot!.querySelector('[data-composer-heading]')?.textContent
+      ).toContain('Delivery unconfirmed');
+
+      // Late matching accepted receipt updates status to Sent with zero resend and polite aria-live.
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'tool.result',
+          epoch: 1,
+          request_id: 'req_w6_page_1',
+          action_id: actionId1,
+          outcome: 'accepted',
+          message_id: 'msg_w6_page_1',
+        })
+      );
+      await el.updateComplete;
+      await composerEl.updateComplete;
+      expect(
+        composerEl.shadowRoot!.querySelector('[data-composer-heading]')?.textContent
+      ).toContain('Sent');
+      expect(
+        composerEl.shadowRoot!.querySelector('[data-composer-notice]')?.getAttribute('aria-live')
+      ).toBe('polite');
+      const sentFramesAfter = sockets[0].sent
+        .map((s) => JSON.parse(s) as { type: string; action?: string })
+        .filter((f) => f.type === 'draft.action' && f.action === 'compose');
+      expect(sentFramesAfter).toHaveLength(1);
+      expect(controller.getActionCounters().userComposedSends).toBe(1);
+
+      // Dismiss and open a newer composer; type text and select Ops; verify a late receipt for a second unconfirmed submission does not disturb the newer composer.
+      composerEl.shadowRoot!.querySelector<HTMLButtonElement>('[data-composer-dismiss]')!.click();
+      await el.updateComplete;
+
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'draft.update',
+          epoch: 1,
+          draft_id: 'dr_w6_page_2',
+          revision: 1,
+          seq: 2,
+          state: 'composer',
+          recipient_label: '',
+          project_label: '',
+          body: '',
+          reason_category: 'evidence_unavailable',
+          actions: ['compose', 'dismiss'],
+          token: '',
+          request_id: '',
+        })
+      );
+      await el.updateComplete;
+      controller.openComposer('dr_w6_page_2');
+      const actionId2 = controller.submitComposedMessage({
+        agentId: '11111111-1111-1111-1111-111111111111',
+        body: 'Second slow msg',
+        recipientLabel: 'Build',
+        projectLabel: 'Atlas',
+        offerDraftId: 'dr_w6_page_2',
+      })!;
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'tool.result',
+          epoch: 1,
+          request_id: 'req_w6_page_2',
+          action_id: actionId2,
+          outcome: 'unknown',
+          reason: 'delivery unconfirmed',
+        })
+      );
+      await el.updateComplete;
+      controller.cancelComposer();
+
+      // Open newer composer #3 and start writing.
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'draft.update',
+          epoch: 1,
+          draft_id: 'dr_w6_page_3',
+          revision: 1,
+          seq: 3,
+          state: 'composer',
+          recipient_label: '',
+          project_label: '',
+          body: '',
+          reason_category: 'evidence_unavailable',
+          actions: ['compose', 'dismiss'],
+          token: '',
+          request_id: '',
+        })
+      );
+      controller.openComposer('dr_w6_page_3');
+      await el.updateComplete;
+      const composerEl3 = el.shadowRoot!.querySelector(
+        'scion-voice-blank-composer'
+      )! as HTMLElement & { updateComplete: Promise<boolean> };
+      await composerEl3.updateComplete;
+      await vi.waitFor(() =>
+        expect(
+          composerEl3.shadowRoot!.querySelectorAll('[data-composer-recipient] option').length
+        ).toBe(3)
+      );
+      const select3 = composerEl3.shadowRoot!.querySelector<HTMLSelectElement>(
+        '[data-composer-recipient]'
+      )!;
+      select3.value = '22222222-2222-2222-2222-222222222222';
+      select3.dispatchEvent(new Event('change'));
+      const textarea3 =
+        composerEl3.shadowRoot!.querySelector<HTMLTextAreaElement>('[data-composer-body]')!;
+      textarea3.value = 'Work in progress';
+      textarea3.dispatchEvent(new Event('input'));
+      textarea3.focus();
+      await composerEl3.updateComplete;
+
+      // Late accepted for actionId2 arrives while user is writing in composer #3!
+      sockets[0].receive(
+        JSON.stringify({
+          v: 1,
+          type: 'tool.result',
+          epoch: 1,
+          request_id: 'req_w6_page_2',
+          action_id: actionId2,
+          outcome: 'accepted',
+          message_id: 'msg_w6_page_2',
+        })
+      );
+      await el.updateComplete;
+      await composerEl3.updateComplete;
+
+      expect(controller.getState().composer.phase).toBe('open');
+      expect(select3.value).toBe('22222222-2222-2222-2222-222222222222');
+      expect(textarea3.value).toBe('Work in progress');
+      expect(composerEl3.shadowRoot!.activeElement).toBe(textarea3);
+      expect(controller.getState().composerNotice).toBeNull();
+      expect(controller.getActionCounters().userComposedSends).toBe(2);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
