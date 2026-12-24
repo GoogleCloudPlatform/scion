@@ -113,6 +113,56 @@ func Reply(sender, project, body string) Rendition {
 	return Rendition{Spoken: s, Caption: s, Redacted: redacted}
 }
 
+// ProactiveUpdate renders a short, attributed spoken notice for a proactive
+// agent update. Caption is always identical to Spoken. Untrusted agent text is
+// sanitized and checked against dense/sensitive redaction filters; empty,
+// sensitive, or redacted sources render a generic notice and never pass
+// sensitive text to TTS.
+func ProactiveUpdate(sender, project, category, summary string) Rendition {
+	_ = project
+	_ = category
+	cleanSender := Label(sender, GenericSender)
+	generic := fmt.Sprintf("Quick heads-up from %s. There is a new update to review.", cleanSender)
+	if strings.TrimSpace(stripPrivate(summary)) == "" {
+		return Rendition{Spoken: generic, Caption: generic, Redacted: true}
+	}
+	text, redacted := Body(summary)
+	if redacted || text == FallbackEmpty || text == FallbackTechnical || text == FallbackID || text == FallbackTime {
+		return Rendition{Spoken: generic, Caption: generic, Redacted: true}
+	}
+	if last := text[len(text)-1]; last != '.' && last != '!' && last != '?' {
+		text += "."
+	}
+	s := fmt.Sprintf("Quick heads-up from %s. %s", cleanSender, text)
+	return Rendition{Spoken: s, Caption: s, Redacted: false}
+}
+
+// ProactiveDigestOffer renders a single grouped catch-up offer prompt for
+// multiple proactive updates. Caption is always identical to Spoken.
+func ProactiveDigestOffer(count, projectCount int) Rendition {
+	if count < 0 {
+		count = 0
+	}
+	if projectCount < 0 {
+		projectCount = 0
+	}
+	updateWord := "updates"
+	if count == 1 {
+		updateWord = "update"
+	}
+	var s string
+	if projectCount > 0 {
+		projectWord := "projects"
+		if projectCount == 1 {
+			projectWord = "project"
+		}
+		s = fmt.Sprintf("You have %d %s from %d %s. Want the highlights?", count, updateWord, projectCount, projectWord)
+	} else {
+		s = fmt.Sprintf("You have %d %s. Want the highlights?", count, updateWord)
+	}
+	return Rendition{Spoken: s, Caption: s, Redacted: false}
+}
+
 // Body returns the speakable form of a free-form message body and whether
 // anything was redacted.
 func Body(body string) (string, bool) {

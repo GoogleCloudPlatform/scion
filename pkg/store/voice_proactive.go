@@ -64,11 +64,32 @@ const (
 	VoiceProactiveMaxSummaryRunes = 180
 )
 
-// Sentinel errors for Voice Mode proactive update topic state machine.
+// Sentinel errors for Voice Mode proactive update topic state machine and
+// atomic speech claim enforcement.
 var (
-	ErrStaleTopicRevision     = errors.New("stale topic revision")
-	ErrIllegalTopicTransition = errors.New("illegal topic transition")
+	ErrStaleTopicRevision         = errors.New("stale topic revision")
+	ErrIllegalTopicTransition     = errors.New("illegal topic transition")
+	ErrVoiceProactiveRateLimited  = errors.New("voice proactive speech rate limit exceeded")
+	ErrVoiceProactiveNotClaimable = errors.New("voice proactive update is not claimable for speech")
 )
+
+// VoiceProactiveSpeechClaimInput configures an atomic ClaimForSpeech transaction.
+type VoiceProactiveSpeechClaimInput struct {
+	OwnerUserID     string
+	UpdateID        string
+	DeviceID        string
+	LeaseGeneration int64
+	RateKind        string // default: VoiceProactiveRateSingleUpdate
+	Now             time.Time
+}
+
+// VoiceProactiveSpeechClaimResult holds the committed claim state returned by
+// ClaimForSpeech before playback.start and audio frames are emitted.
+type VoiceProactiveSpeechClaimResult struct {
+	Update      *VoiceProactiveUpdate
+	AttemptID   string
+	ClaimedAtMs int64
+}
 
 // DefaultVoiceProactiveCategories returns a fresh copy of the default allowed
 // proactive update categories.

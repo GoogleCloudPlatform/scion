@@ -108,6 +108,7 @@ type SourceAccessResult struct {
 	SenderAgentSlug string
 	ProjectSlug     string
 	DecisionStatus  string
+	Sensitive       bool
 }
 
 // ProactiveDeps bridges Hub server capabilities into the proactive updates

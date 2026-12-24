@@ -127,6 +127,12 @@ func UnmarshalMessage(data []byte) (Message, error) {
 	case TypeMemoryInvalidated:
 		var m MemoryInvalidatedMessage
 		return decodeAndValidate(data, &m)
+	case TypeProactiveCard:
+		var m ProactiveCardMessage
+		return decodeAndValidate(data, &m)
+	case TypeProactiveDigest:
+		var m ProactiveDigestMessage
+		return decodeAndValidate(data, &m)
 	default:
 		return nil, fmt.Errorf("unknown message type %q", hdr.Type)
 	}

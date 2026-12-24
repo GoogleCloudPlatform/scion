@@ -1,0 +1,668 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package voice
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
+)
+
+const (
+	// DefaultProactiveQuietGate is the minimum post-foreground quiet period
+	// required before automatic proactive speech may begin (vm-pa-design.md §4.2).
+	DefaultProactiveQuietGate = 1500 * time.Millisecond
+
+	// DefaultProactiveCatchUpWindow is the maximum age of a pending update
+	// eligible for automatic single-item speech before transitioning to catch_up.
+	DefaultProactiveCatchUpWindow = 2 * time.Minute
+
+	// DefaultProactivePollInterval is the fallback scheduler evaluation cadence
+	// for live proactive sessions (wake events trigger evaluation immediately;
+	// idle sessions with no pending updates skip DB polling until a wake or the
+	// maintenance interval elapses).
+	DefaultProactivePollInterval = 1 * time.Second
+
+	// DefaultProactiveMaintenanceInterval throttles periodic expiry and
+	// 2-minute catch-up maintenance write transactions per session.
+	DefaultProactiveMaintenanceInterval = 10 * time.Second
+
+	// DefaultProactiveRatePruneInterval is the cadence for pruning 15-minute
+	// rate-budget ledger rows.
+	DefaultProactiveRatePruneInterval = 5 * time.Minute
+)
+
+// IsInQuietHours reports whether now falls inside the user's configured quiet
+// hours window in their verified IANA time zone. Fails closed (returns true)
+// whenever quiet hours are enabled with an empty, invalid, or unverified time
+// zone or missing bounds.
+func IsInQuietHours(prefs *store.VoiceProactivePreferences, now time.Time) bool {
+	if prefs == nil || !prefs.QuietHoursEnabled {
+		return false
+	}
+	if !IsVerifiedTimezone(prefs.QuietTimezone) {
+		return true
+	}
+	if prefs.QuietStartMinute == nil || prefs.QuietEndMinute == nil {
+		return true
+	}
+	start, end := *prefs.QuietStartMinute, *prefs.QuietEndMinute
+	if start < 0 || start >= 1440 || end < 0 || end >= 1440 {
+		return true
+	}
+	loc, err := time.LoadLocation(strings.TrimSpace(prefs.QuietTimezone))
+	if err != nil {
+		return true
+	}
+	localNow := now.In(loc)
+	curMin := localNow.Hour()*60 + localNow.Minute()
+	if start == end {
+		// Fail-closed 24h quiet window when start == end.
+		return true
+	}
+	if start < end {
+		return curMin >= start && curMin < end
+	}
+	// Overnight wrap (e.g., 22:00 .. 07:00).
+	return curMin >= start || curMin < end
+}
+
+// ProactiveReadyProjection holds the additive session.ready fields projected
+// when SubprotocolV1Ext negotiates CapabilityProactive.
+type ProactiveReadyProjection struct {
+	AccountEnabled             bool
+	DeliveryMode               string
+	DeviceAnnouncementsAllowed bool
+	DeviceMuted                bool
+	PendingCount               int
+}
+
+// ProactiveSchedulerConfig configures a per-connection ProactiveScheduler.
+type ProactiveSchedulerConfig struct {
+	Store               ProactiveStore
+	LeaseCtrl           *playbackLeaseController
+	SessionRec          *SessionRecord
+	UserID              string
+	InstallationID      string
+	Enabled             func() bool
+	VerifyAccess        func(ctx context.Context, snap AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error)
+	Clock               func() time.Time
+	QuietGate           time.Duration
+	CatchUpWindow       time.Duration
+	MaintenanceInterval time.Duration
+	LeaseTTL            time.Duration
+	OnLeaseLost         func(generation int64, reason string)
+	Logger              *slog.Logger
+}
+
+// ProactiveScheduler enforces Stage 2 opted-in automatic proactive speech
+// eligibility, 1.5s post-foreground quiet + hesitation gating, quiet hours,
+// 2-minute catch-up transitions, atomic ClaimForSpeech (VerifyLeaseInTx + rate
+// budget + voice_playback_attempts), and immediate barge-in/mute/resolution
+// cancellation for a single live Voice Mode session.
+type ProactiveScheduler struct {
+	store               ProactiveStore
+	leaseCtrl           *playbackLeaseController
+	rec                 *SessionRecord
+	userID              string
+	installationID      string
+	enabled             func() bool
+	verifyAccess        func(ctx context.Context, snap AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error)
+	clock               func() time.Time
+	quietGate           time.Duration
+	catchUpWindow       time.Duration
+	maintenanceInterval time.Duration
+	leaseTTL            time.Duration
+	onLeaseLost         func(generation int64, reason string)
+	logger              *slog.Logger
+
+	mu                sync.Mutex
+	evaluating        bool
+	lastMaintenanceAt time.Time
+	idleCleanUntil    time.Time
+	wakeGen           uint64
+	activeUpdateID    string
+	activeAttemptID   string
+	activeLeaseGen    int64
+	activeSenderID    string
+}
+
+// NewProactiveScheduler constructs a ProactiveScheduler for a live session.
+func NewProactiveScheduler(cfg ProactiveSchedulerConfig) *ProactiveScheduler {
+	clk := cfg.Clock
+	if clk == nil {
+		clk = time.Now
+	}
+	qg := cfg.QuietGate
+	if qg <= 0 {
+		qg = DefaultProactiveQuietGate
+	}
+	cw := cfg.CatchUpWindow
+	if cw <= 0 {
+		cw = DefaultProactiveCatchUpWindow
+	}
+	mi := cfg.MaintenanceInterval
+	if mi <= 0 {
+		mi = DefaultProactiveMaintenanceInterval
+	}
+	ttl := cfg.LeaseTTL
+	if ttl <= 0 {
+		ttl = DefaultPlaybackLeaseTTL
+	}
+	lg := cfg.Logger
+	if lg == nil {
+		lg = slog.Default()
+	}
+	return &ProactiveScheduler{
+		store:               cfg.Store,
+		leaseCtrl:           cfg.LeaseCtrl,
+		rec:                 cfg.SessionRec,
+		userID:              cfg.UserID,
+		installationID:      strings.TrimSpace(cfg.InstallationID),
+		enabled:             cfg.Enabled,
+		verifyAccess:        cfg.VerifyAccess,
+		clock:               clk,
+		quietGate:           qg,
+		catchUpWindow:       cw,
+		maintenanceInterval: mi,
+		leaseTTL:            ttl,
+		onLeaseLost:         cfg.OnLeaseLost,
+		logger:              lg,
+	}
+}
+
+func (s *ProactiveScheduler) now() time.Time {
+	return s.clock().UTC()
+}
+
+func (s *ProactiveScheduler) isExperimentEnabled() bool {
+	return s != nil && s.store != nil && s.enabled != nil && s.enabled()
+}
+
+// IsBusy reports whether an evaluation or active proactive playback is already
+// in progress on this scheduler.
+func (s *ProactiveScheduler) IsBusy() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.evaluating || s.activeUpdateID != ""
+}
+
+// MarkDirty clears the idle no-pending-updates fast-path backoff and advances
+// wakeGen so an in-flight empty poll cannot re-engage backoff over a concurrent
+// wake event.
+func (s *ProactiveScheduler) MarkDirty() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.wakeGen++
+	s.idleCleanUntil = time.Time{}
+	s.mu.Unlock()
+}
+
+func (s *ProactiveScheduler) clearActiveLocked() (updateID, attemptID string, leaseGen int64) {
+	updateID = s.activeUpdateID
+	attemptID = s.activeAttemptID
+	leaseGen = s.activeLeaseGen
+	s.activeUpdateID = ""
+	s.activeAttemptID = ""
+	s.activeLeaseGen = 0
+	s.activeSenderID = ""
+	return updateID, attemptID, leaseGen
+}
+
+func (s *ProactiveScheduler) clearActive() (updateID, attemptID string, leaseGen int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.clearActiveLocked()
+}
+
+// BuildReadyProjection loads the account, device, and actionable-count state
+// projected onto session.ready when CapabilityProactive is negotiated.
+func (s *ProactiveScheduler) BuildReadyProjection(ctx context.Context) (ProactiveReadyProjection, bool) {
+	if s == nil || s.store == nil || s.userID == "" {
+		return ProactiveReadyProjection{}, false
+	}
+	prefs, err := s.store.GetPreferences(ctx, s.userID)
+	if err != nil {
+		return ProactiveReadyProjection{}, false
+	}
+	proj := ProactiveReadyProjection{
+		AccountEnabled: prefs.Enabled,
+		DeliveryMode:   prefs.DeliveryMode,
+	}
+	if s.installationID != "" {
+		if perm, pErr := s.store.GetDevicePermission(ctx, s.userID, s.installationID); pErr == nil && perm != nil {
+			proj.DeviceAnnouncementsAllowed = perm.AllowAnnouncements
+			proj.DeviceMuted = perm.Muted
+		}
+	}
+	if cnt, cErr := s.store.CountActionableUpdates(ctx, s.userID); cErr == nil {
+		proj.PendingCount = cnt
+	}
+	return proj, true
+}
+
+// TouchHeartbeat updates voice_device_permissions.last_seen_at without bumping
+// revision.
+func (s *ProactiveScheduler) TouchHeartbeat(ctx context.Context) {
+	if s == nil || s.store == nil || s.userID == "" || s.installationID == "" {
+		return
+	}
+	if err := s.store.TouchDeviceLastSeen(ctx, s.userID, s.installationID, s.now()); err != nil {
+		s.logger.Debug("voice proactive touch device last_seen_at failed",
+			"user_id", s.userID,
+			"error", err,
+		)
+	}
+}
+
+// AbandonStaleAttempts marks uncertain claiming/started proactive updates from
+// prior lease generations as interrupted/abandoned so returning devices offer
+// "Play again" without automatic replay.
+func (s *ProactiveScheduler) AbandonStaleAttempts(ctx context.Context, beforeLeaseGen int64) {
+	if s == nil || s.store == nil || s.userID == "" {
+		return
+	}
+	if _, err := s.store.AbandonStaleSpeechAttempt(ctx, s.userID, beforeLeaseGen, s.now()); err != nil {
+		s.logger.Warn("voice proactive abandon stale speech attempts failed",
+			"user_id", s.userID,
+			"before_lease_gen", beforeLeaseGen,
+			"error", err,
+		)
+	}
+}
+
+// EvaluateAndSpeak runs one scheduling cycle: sweeps expired items, moves
+// pending items older than 2 minutes to catch_up, enforces all 7 eligibility
+// conditions, synthesizes via the tool-free verified path, atomically commits
+// ClaimForSpeech before frames, and starts playback for at most one update.
+func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
+	if s == nil || s.store == nil || s.rec == nil || s.rec.Session == nil {
+		return false
+	}
+
+	s.mu.Lock()
+	if s.evaluating || s.activeUpdateID != "" {
+		s.mu.Unlock()
+		return false
+	}
+	s.evaluating = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.evaluating = false
+		s.mu.Unlock()
+	}()
+
+	now := s.now()
+
+	// Fast-path: when a recent poll observed zero pending updates and no wake
+	// event has arrived since, skip all DB queries until idleCleanUntil elapses.
+	s.mu.Lock()
+	if !s.idleCleanUntil.IsZero() && now.Before(s.idleCleanUntil) {
+		s.mu.Unlock()
+		return false
+	}
+	runMaintenance := s.lastMaintenanceAt.IsZero() || now.Sub(s.lastMaintenanceAt) >= s.maintenanceInterval
+	if runMaintenance {
+		s.lastMaintenanceAt = now
+	}
+	s.mu.Unlock()
+	if runMaintenance {
+		_, _ = s.store.SweepExpiredUpdates(ctx, s.userID, now)
+		_, _ = s.store.MoveExpiredPendingToCatchUp(ctx, s.userID, now.Add(-s.catchUpWindow), now)
+	}
+
+	// Gate 1: Voice Mode experiment enabled (hub.voice_mode via
+	// proactiveSpeechExperimentEnabled).
+	if !s.isExperimentEnabled() {
+		return false
+	}
+
+	// Gate 4 & 6: session capability, visibility, presence, audio_ready, fresh
+	// heartbeat, and foreground clear >= 1.5s (with hesitation blocking clear).
+	fg := s.rec.Session.ProactiveForegroundSnapshot()
+	if !fg.Connected || !fg.ProactiveGranted || !fg.Visible || !fg.AudioReady || fg.Presence != voiceproto.PresenceActive {
+		return false
+	}
+	if !fg.LastActivity.IsZero() && now.Sub(fg.LastActivity) > s.leaseTTL {
+		return false
+	}
+	if fg.ForegroundBusy || fg.ForegroundClearAt.IsZero() || now.Sub(fg.ForegroundClearAt) < s.quietGate {
+		return false
+	}
+
+	// Gate 4 (lease): must hold active #12550 playback lease.
+	if s.leaseCtrl == nil || !s.leaseCtrl.Enabled() {
+		return false
+	}
+	owner, leaseGen, degraded := s.leaseCtrl.Status()
+	if !owner || degraded || leaseGen <= 0 {
+		return false
+	}
+	ok, lostNow, latestGen, lostReason := s.leaseCtrl.VerifyForSynthesis(ctx)
+	if !ok {
+		if lostNow && s.onLeaseLost != nil {
+			s.onLeaseLost(latestGen, lostReason)
+		}
+		return false
+	}
+
+	// Gate 2 & 5: account enabled, spoken_when_eligible, and not in quiet hours
+	// (fail-closed on unverified timezone).
+	prefs, err := s.store.GetPreferences(ctx, s.userID)
+	if err != nil || prefs == nil || !prefs.Enabled || prefs.DeliveryMode != store.VoiceProactiveDeliverySpoken {
+		return false
+	}
+	if IsInQuietHours(prefs, now) {
+		return false
+	}
+
+	// Gate 3: device permission allow_announcements == true && muted == false.
+	if s.installationID == "" {
+		return false
+	}
+	perm, err := s.store.GetDevicePermission(ctx, s.userID, s.installationID)
+	if err != nil || perm == nil || !perm.AllowAnnouncements || perm.Muted {
+		return false
+	}
+
+	// Candidate selection: snapshot wakeGen before reading so a concurrent
+	// MarkDirty() arriving while ListPendingUpdatesForSpeech runs prevents
+	// re-engaging the idleCleanUntil backoff.
+	s.mu.Lock()
+	listWakeGen := s.wakeGen
+	s.mu.Unlock()
+
+	candidates, err := s.store.ListPendingUpdatesForSpeech(ctx, s.userID, 10)
+	if err != nil {
+		return false
+	}
+	if len(candidates) == 0 {
+		s.mu.Lock()
+		if s.wakeGen == listWakeGen {
+			s.idleCleanUntil = now.Add(s.maintenanceInterval)
+		}
+		s.mu.Unlock()
+		return false
+	}
+
+	// Read-only DB-clock rate-budget preflight so rate-limited pending updates
+	// do not trigger wasted provider TTS calls before ClaimForSpeech rejects
+	// them. ClaimForSpeech still enforces the authoritative in-tx check.
+	rateAllowed, rateErr := s.store.CheckRateBudget(ctx, s.userID)
+	if rateErr != nil || !rateAllowed {
+		return false
+	}
+
+	snap := s.rec.CurrentAuthSnapshot()
+	for _, cand := range candidates {
+		if ctx.Err() != nil {
+			return false
+		}
+		if now.Sub(cand.CreatedAt) >= s.catchUpWindow || !cand.ExpiresAt.After(now) {
+			continue
+		}
+		if slices.Contains(prefs.MutedAgentIDs, cand.SenderAgentID) {
+			continue
+		}
+		if !slices.Contains(prefs.AllowedCategories, cand.Category) {
+			continue
+		}
+
+		// Gate 7 (pre-synthesis): live source visibility & membership check.
+		acc, accErr := s.checkSourceAccess(ctx, snap, cand)
+		if accErr != nil || !acc.Allowed {
+			continue
+		}
+
+		sender := acc.SenderAgentSlug
+		if sender == "" {
+			sender = cand.SenderAgentSlug
+		}
+		project := acc.ProjectSlug
+		if project == "" {
+			project = cand.ProjectSlug
+		}
+		summary := cand.Summary
+		if acc.Sensitive {
+			// Never send sensitive text to TTS; speech.ProactiveUpdate renders
+			// the generic attributed notice.
+			summary = ""
+		}
+		rendition := speech.ProactiveUpdate(sender, project, cand.Category, summary)
+
+		var claimedAttemptID string
+		onBeforeFrames := func(callCtx context.Context) error {
+			// Re-verify all eligibility + live source access immediately before
+			// committing ClaimForSpeech and releasing frames.
+			if !s.isExperimentEnabled() {
+				return store.ErrVoiceProactiveNotClaimable
+			}
+			if liveFG := s.rec.Session.ProactiveForegroundSnapshot(); !liveFG.Connected || !liveFG.ProactiveGranted {
+				return store.ErrVoiceProactiveNotClaimable
+			}
+			livePrefs, pErr := s.store.GetPreferences(callCtx, s.userID)
+			if pErr != nil || livePrefs == nil || !livePrefs.Enabled ||
+				livePrefs.DeliveryMode != store.VoiceProactiveDeliverySpoken ||
+				slices.Contains(livePrefs.MutedAgentIDs, cand.SenderAgentID) ||
+				IsInQuietHours(livePrefs, s.now()) {
+				return store.ErrVoiceProactiveNotClaimable
+			}
+			livePerm, dErr := s.store.GetDevicePermission(callCtx, s.userID, s.installationID)
+			if dErr != nil || livePerm == nil || !livePerm.AllowAnnouncements || livePerm.Muted {
+				return store.ErrVoiceProactiveNotClaimable
+			}
+			liveAcc, lErr := s.checkSourceAccess(callCtx, s.rec.CurrentAuthSnapshot(), cand)
+			if lErr != nil || !liveAcc.Allowed {
+				return store.ErrVoiceProactiveNotClaimable
+			}
+
+			claimRes, claimErr := s.store.ClaimForSpeech(callCtx, store.VoiceProactiveSpeechClaimInput{
+				OwnerUserID:     s.userID,
+				UpdateID:        cand.ID,
+				DeviceID:        s.leaseCtrl.DeviceID(),
+				LeaseGeneration: leaseGen,
+				RateKind:        store.VoiceProactiveRateSingleUpdate,
+				Now:             s.now(),
+			})
+			if claimErr != nil {
+				return claimErr
+			}
+			claimedAttemptID = claimRes.AttemptID
+			s.mu.Lock()
+			s.activeUpdateID = cand.ID
+			s.activeAttemptID = claimRes.AttemptID
+			s.activeLeaseGen = leaseGen
+			s.activeSenderID = cand.SenderAgentID
+			s.mu.Unlock()
+			return nil
+		}
+
+		outcome, speakErr := s.rec.Session.SpeakProactiveUpdate(ctx, cand.ID, rendition, onBeforeFrames)
+		switch outcome {
+		case voiceproto.ProactiveSpeechStarted:
+			return true
+
+		case voiceproto.ProactiveSpeechSynthFailed, voiceproto.ProactiveSpeechVerifyRejected:
+			// Withhold audio, transition to card_only, zero automatic retries.
+			if _, mErr := s.store.MarkUpdateCardOnly(ctx, s.userID, cand.ID, s.now()); mErr != nil {
+				s.logger.Warn("voice proactive mark card_only failed",
+					"user_id", s.userID,
+					"update_id", cand.ID,
+					"error", mErr,
+				)
+			}
+			return false
+
+		case voiceproto.ProactiveSpeechInterruptedAfterClaim:
+			uid, attID, gen := s.clearActive()
+			if uid == "" {
+				uid = cand.ID
+				attID = claimedAttemptID
+				gen = leaseGen
+			}
+			s.settleAttempt(ctx, uid, attID, gen, false)
+			return false
+
+		case voiceproto.ProactiveSpeechClaimRejected:
+			if errors.Is(speakErr, store.ErrVoiceProactiveRateLimited) || errors.Is(speakErr, store.ErrVoicePlaybackLeaseLost) {
+				return false
+			}
+			// Item was resolved/superseded/claimed elsewhere; try next candidate.
+			continue
+
+		case voiceproto.ProactiveSpeechInterrupted, voiceproto.ProactiveSpeechSkippedBusy:
+			return false
+		}
+	}
+	return false
+}
+
+func (s *ProactiveScheduler) checkSourceAccess(ctx context.Context, snap AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error) {
+	if s.verifyAccess == nil {
+		return SourceAccessResult{
+			Allowed:         true,
+			SenderAgentSlug: u.SenderAgentSlug,
+			ProjectSlug:     u.ProjectSlug,
+		}, nil
+	}
+	return s.verifyAccess(ctx, snap, u)
+}
+
+// FlushAcks drains terminal proactive playback outcomes from Session and
+// settles the corresponding update and voice_playback_attempts rows.
+func (s *ProactiveScheduler) FlushAcks(ctx context.Context) {
+	if s == nil || s.store == nil || s.rec == nil || s.rec.Session == nil {
+		return
+	}
+	acks := s.rec.Session.DrainProactiveAcks()
+	for _, ack := range acks {
+		s.mu.Lock()
+		attID := ""
+		leaseGen := int64(0)
+		if s.activeUpdateID == ack.UpdateID {
+			_, attID, leaseGen = s.clearActiveLocked()
+		}
+		s.mu.Unlock()
+		completed := ack.Status == voiceproto.PlaybackAckCompleted
+		s.settleAttempt(ctx, ack.UpdateID, attID, leaseGen, completed)
+	}
+}
+
+func (s *ProactiveScheduler) settleAttempt(ctx context.Context, updateID, attemptID string, leaseGen int64, completed bool) {
+	if s == nil || s.store == nil || updateID == "" {
+		return
+	}
+	var err error
+	if completed {
+		_, err = s.store.CompleteSpeechAttempt(ctx, s.userID, updateID, attemptID, leaseGen, s.now())
+	} else {
+		_, err = s.store.InterruptSpeechAttempt(ctx, s.userID, updateID, attemptID, leaseGen, s.now())
+	}
+	if err != nil {
+		s.logger.Warn("voice proactive attempt settlement failed",
+			"user_id", s.userID,
+			"update_id", updateID,
+			"completed", completed,
+			"error", err,
+		)
+	}
+}
+
+// InterruptActive cancels any in-flight or playing proactive speech on this
+// session and settles the active attempt as interrupted.
+func (s *ProactiveScheduler) InterruptActive(ctx context.Context, reason string) {
+	if s == nil || s.rec == nil || s.rec.Session == nil {
+		return
+	}
+	uid, attID, leaseGen := s.clearActive()
+
+	s.rec.Session.CancelProactiveSpeech(reason)
+	if uid != "" {
+		s.settleAttempt(ctx, uid, attID, leaseGen, false)
+	}
+	s.FlushAcks(ctx)
+}
+
+// HandleWake processes a content-free ProactiveWakeEvent on
+// user.<ownerID>.voice.proactive, immediately cancelling active playback if
+// preferences disabled/muted the source, the device was muted/disallowed, or
+// the active update was resolved/superseded/dismissed.
+func (s *ProactiveScheduler) HandleWake(ctx context.Context, evt ProactiveWakeEvent) {
+	if s == nil || s.store == nil || s.rec == nil || s.rec.Session == nil {
+		return
+	}
+
+	s.MarkDirty()
+
+	s.mu.Lock()
+	activeUID := s.activeUpdateID
+	activeSender := s.activeSenderID
+	s.mu.Unlock()
+
+	switch evt.Kind {
+	case "prefs_changed":
+		prefs, err := s.store.GetPreferences(ctx, s.userID)
+		if err != nil || prefs == nil || !prefs.Enabled ||
+			prefs.DeliveryMode != store.VoiceProactiveDeliverySpoken ||
+			(activeSender != "" && slices.Contains(prefs.MutedAgentIDs, activeSender)) ||
+			IsInQuietHours(prefs, s.now()) {
+			s.InterruptActive(ctx, "proactive_prefs_changed")
+		}
+
+	case "device_changed":
+		if evt.InstallationID != "" && s.installationID != "" && evt.InstallationID != s.installationID {
+			return
+		}
+		if s.installationID == "" {
+			return
+		}
+		perm, err := s.store.GetDevicePermission(ctx, s.userID, s.installationID)
+		if err != nil || perm == nil || !perm.AllowAnnouncements || perm.Muted {
+			s.InterruptActive(ctx, "proactive_device_muted")
+		}
+
+	case "update_changed":
+		if activeUID != "" {
+			u, err := s.store.GetUpdate(ctx, s.userID, activeUID)
+			if err != nil || u == nil ||
+				u.TopicState != store.VoiceProactiveTopicOpen ||
+				u.DeliveryStatus == store.VoiceProactiveStatusResolved ||
+				u.DeliveryStatus == store.VoiceProactiveStatusSuperseded ||
+				u.DeliveryStatus == store.VoiceProactiveStatusDismissed ||
+				u.DeliveryStatus == store.VoiceProactiveStatusExpired {
+				s.InterruptActive(ctx, "proactive_topic_closed")
+			}
+		} else if evt.TopicState == store.VoiceProactiveTopicResolved || evt.TopicState == store.VoiceProactiveTopicSuperseded {
+			// Cancel only in-flight proactive synthesis if a queued topic was
+			// resolved or superseded before playback frames were released,
+			// leaving normal foreground replies untouched.
+			s.rec.Session.CancelProactiveSpeech("proactive_topic_closed")
+		}
+	}
+}

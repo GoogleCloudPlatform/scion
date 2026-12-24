@@ -104,6 +104,8 @@ const (
 	TypeMemoryStatus      MessageType = "memory.status"
 	TypeMemoryProposal    MessageType = "memory.proposal"
 	TypeMemoryInvalidated MessageType = "memory.invalidated"
+	TypeProactiveCard     MessageType = "proactive.card"
+	TypeProactiveDigest   MessageType = "proactive.digest"
 )
 
 // ClientKind identifies the connecting client surface.
@@ -331,13 +333,15 @@ const (
 type PlaybackKind string
 
 const (
-	PlaybackKindReply          PlaybackKind = "reply"
-	PlaybackKindClarification  PlaybackKind = "clarification"
-	PlaybackKindReceipt        PlaybackKind = "receipt"
-	PlaybackKindCue            PlaybackKind = "cue"
-	PlaybackKindCatchupOffer   PlaybackKind = "catchup_offer"
-	PlaybackKindRemainderOffer PlaybackKind = "remainder_offer"
-	PlaybackKindCatchupRecap   PlaybackKind = "catchup_recap"
+	PlaybackKindReply           PlaybackKind = "reply"
+	PlaybackKindClarification   PlaybackKind = "clarification"
+	PlaybackKindReceipt         PlaybackKind = "receipt"
+	PlaybackKindCue             PlaybackKind = "cue"
+	PlaybackKindCatchupOffer    PlaybackKind = "catchup_offer"
+	PlaybackKindRemainderOffer  PlaybackKind = "remainder_offer"
+	PlaybackKindCatchupRecap    PlaybackKind = "catchup_recap"
+	PlaybackKindProactiveUpdate PlaybackKind = "proactive_update"
+	PlaybackKindProactiveDigest PlaybackKind = "proactive_digest"
 )
 
 // RecapStatus classifies the lifecycle state of a grouped catch-up recap
@@ -775,6 +779,12 @@ const CapabilityDraft = "draft"
 // over SubprotocolV1Ext.
 const CapabilityContinuity = "continuity"
 
+// CapabilityProactive is the session capability that enables proactive update
+// frames (proactive.card, proactive.digest), session.ready proactive status
+// projections, and additive activity.update visibility/audio_ready/hesitation
+// signals over SubprotocolV1Ext (ptone/scion#12549).
+const CapabilityProactive = "proactive"
+
 // CapabilityRecall is the independent session capability for voice recall
 // controls, negotiated orthogonally to auto_turns, draft, and continuity.
 const CapabilityRecall = "recall"
@@ -958,6 +968,13 @@ type SessionReadyMessage struct {
 	PlaybackLeaseGeneration int64                     `json:"playback_lease_generation,omitempty"`
 	UnresolvedIntents       []UnresolvedIntentSummary `json:"unresolved_intents,omitempty"`
 	ContinuityDegraded      bool                      `json:"continuity_degraded,omitempty"`
+	// Proactive fields are populated only when SubprotocolV1Ext and the
+	// "proactive" capability are negotiated.
+	ProactiveAccountEnabled    *bool  `json:"proactive_account_enabled,omitempty"`
+	ProactiveDeliveryMode      string `json:"proactive_delivery_mode,omitempty"`
+	DeviceAnnouncementsAllowed *bool  `json:"device_announcements_allowed,omitempty"`
+	DeviceMuted                *bool  `json:"device_muted,omitempty"`
+	ProactivePendingCount      *int   `json:"proactive_pending_count,omitempty"`
 }
 
 // HasCapability reports whether the Hub granted the named capability.
@@ -1263,12 +1280,21 @@ func (m CardActionMessage) Validate() error {
 
 // ActivityUpdateMessage reports client presence and mic privacy state.
 type ActivityUpdateMessage struct {
-	V          int           `json:"v"`
-	Type       MessageType   `json:"type"`
-	Epoch      uint64        `json:"epoch"`
-	Presence   PresenceState `json:"presence"`
-	ActiveView string        `json:"active_view,omitempty"`
-	MicState   MicState      `json:"mic_state,omitempty"`
+	V              int           `json:"v"`
+	Type           MessageType   `json:"type"`
+	Epoch          uint64        `json:"epoch"`
+	Presence       PresenceState `json:"presence"`
+	ActiveView     string        `json:"active_view,omitempty"`
+	MicState       MicState      `json:"mic_state,omitempty"`
+	Visible        *bool         `json:"visible,omitempty"`
+	AudioReady     *bool         `json:"audio_ready,omitempty"`
+	UserHesitating *bool         `json:"user_hesitating,omitempty"`
+}
+
+// HasExtFields reports whether any scion.voice.v1.ext-only fields are set on
+// the activity.update message.
+func (m ActivityUpdateMessage) HasExtFields() bool {
+	return m.Visible != nil || m.AudioReady != nil || m.UserHesitating != nil
 }
 
 func (m ActivityUpdateMessage) MessageType() MessageType { return TypeActivityUpdate }
@@ -1562,7 +1588,7 @@ func (m PlaybackStartMessage) Validate() error {
 		return errors.New("generation must be >= 1")
 	}
 	switch m.Kind {
-	case PlaybackKindReply, PlaybackKindClarification, PlaybackKindReceipt, PlaybackKindCue, PlaybackKindCatchupOffer, PlaybackKindRemainderOffer, PlaybackKindCatchupRecap:
+	case PlaybackKindReply, PlaybackKindClarification, PlaybackKindReceipt, PlaybackKindCue, PlaybackKindCatchupOffer, PlaybackKindRemainderOffer, PlaybackKindCatchupRecap, PlaybackKindProactiveUpdate, PlaybackKindProactiveDigest:
 	default:
 		return fmt.Errorf("invalid playback kind %q", m.Kind)
 	}
@@ -1883,6 +1909,110 @@ func (m TurnCommittedMessage) Validate() error {
 	}
 	if m.CreatedAt == "" {
 		return errors.New("created_at is required")
+	}
+	return nil
+}
+
+// ProactiveCardMessage pushes a proactive update card projection to the client
+// under SubprotocolV1Ext with CapabilityProactive.
+type ProactiveCardMessage struct {
+	V              int         `json:"v"`
+	Type           MessageType `json:"type"`
+	Epoch          uint64      `json:"epoch"`
+	UpdateID       string      `json:"update_id"`
+	CursorSeq      int64       `json:"cursor_seq"`
+	Revision       int64       `json:"revision"`
+	Sender         string      `json:"sender"`
+	Project        string      `json:"project"`
+	Category       string      `json:"category"`
+	Topic          string      `json:"topic,omitempty"`
+	TopicRevision  int64       `json:"topic_revision,omitempty"`
+	TopicState     string      `json:"topic_state"`
+	DeliveryStatus string      `json:"delivery_status"`
+	AttemptState   string      `json:"attempt_state,omitempty"`
+	Summary        string      `json:"summary"`
+	DecisionID     string      `json:"decision_id,omitempty"`
+	ReplayOffered  bool        `json:"replay_offered,omitempty"`
+	CreatedAt      string      `json:"created_at"`
+}
+
+func (m ProactiveCardMessage) MessageType() MessageType { return TypeProactiveCard }
+func (m ProactiveCardMessage) Version() int             { return m.V }
+
+func (m ProactiveCardMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeProactiveCard); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	if m.UpdateID == "" || len(m.UpdateID) > MaxIdentifierLen {
+		return fmt.Errorf("update_id must be 1-%d bytes", MaxIdentifierLen)
+	}
+	if m.CursorSeq < 0 {
+		return errors.New("cursor_seq must be >= 0")
+	}
+	if m.Revision < 1 {
+		return errors.New("revision must be >= 1")
+	}
+	if m.Sender == "" || len(m.Sender) > MaxIdentifierLen {
+		return fmt.Errorf("sender must be 1-%d bytes", MaxIdentifierLen)
+	}
+	if m.Project == "" || len(m.Project) > MaxIdentifierLen {
+		return fmt.Errorf("project must be 1-%d bytes", MaxIdentifierLen)
+	}
+	if m.Category == "" || len(m.Category) > MaxIdentifierLen {
+		return fmt.Errorf("category must be 1-%d bytes", MaxIdentifierLen)
+	}
+	if m.TopicState == "" || len(m.TopicState) > MaxIdentifierLen {
+		return fmt.Errorf("topic_state must be 1-%d bytes", MaxIdentifierLen)
+	}
+	if m.DeliveryStatus == "" || len(m.DeliveryStatus) > MaxIdentifierLen {
+		return fmt.Errorf("delivery_status must be 1-%d bytes", MaxIdentifierLen)
+	}
+	if m.CreatedAt == "" {
+		return errors.New("created_at is required")
+	}
+	return nil
+}
+
+// ProactiveDigestMessage notifies the client of a grouped proactive catch-up
+// digest offer under SubprotocolV1Ext with CapabilityProactive.
+type ProactiveDigestMessage struct {
+	V            int         `json:"v"`
+	Type         MessageType `json:"type"`
+	Epoch        uint64      `json:"epoch"`
+	DigestID     string      `json:"digest_id"`
+	UpdateIDs    []string    `json:"update_ids"`
+	UpdateCount  int         `json:"update_count"`
+	ProjectCount int         `json:"project_count"`
+	Prompt       string      `json:"prompt"`
+}
+
+func (m ProactiveDigestMessage) MessageType() MessageType { return TypeProactiveDigest }
+func (m ProactiveDigestMessage) Version() int             { return m.V }
+
+func (m ProactiveDigestMessage) Validate() error {
+	if err := validateHeader(m.V, m.Type, TypeProactiveDigest); err != nil {
+		return err
+	}
+	if m.Epoch == 0 {
+		return errors.New("epoch must be >= 1")
+	}
+	if m.DigestID == "" || len(m.DigestID) > MaxIdentifierLen {
+		return fmt.Errorf("digest_id must be 1-%d bytes", MaxIdentifierLen)
+	}
+	if len(m.UpdateIDs) == 0 || len(m.UpdateIDs) > MaxCursorIDs {
+		return fmt.Errorf("update_ids must contain 1-%d entries", MaxCursorIDs)
+	}
+	if m.UpdateCount <= 0 {
+		return errors.New("update_count must be >= 1")
+	}
+	if m.ProjectCount < 0 {
+		return errors.New("project_count must be >= 0")
+	}
+	if m.Prompt == "" {
+		return errors.New("prompt is required")
 	}
 	return nil
 }

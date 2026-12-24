@@ -1,0 +1,320 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package voiceproto
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
+)
+
+// ProactiveAckEvent reports a terminal playback outcome (completed or
+// interrupted) for a spoken proactive update so the Hub scheduler can settle
+// the update and voice_playback_attempts rows outside Session's mutex.
+type ProactiveAckEvent struct {
+	UpdateID string
+	Status   PlaybackAckStatus
+	Reason   string
+}
+
+// ProactiveForegroundState is a snapshot of the session's live foreground,
+// visibility, audio-readiness, and hesitation state used by the Hub proactive
+// speech scheduler to enforce the 1.5s post-foreground quiet gate.
+type ProactiveForegroundState struct {
+	Connected         bool
+	ProactiveGranted  bool
+	Epoch             uint64
+	Presence          PresenceState
+	Visible           bool
+	AudioReady        bool
+	UserHesitating    bool
+	ForegroundBusy    bool
+	ForegroundClearAt time.Time
+	LastActivity      time.Time
+}
+
+// ProactiveSpeechOutcome classifies the outcome of attempting to synthesize
+// and release a proactive update speech stream on a Session.
+type ProactiveSpeechOutcome int
+
+const (
+	ProactiveSpeechStarted ProactiveSpeechOutcome = iota
+	ProactiveSpeechSkippedBusy
+	ProactiveSpeechInterrupted
+	ProactiveSpeechInterruptedAfterClaim
+	ProactiveSpeechSynthFailed
+	ProactiveSpeechVerifyRejected
+	ProactiveSpeechClaimRejected
+)
+
+// SetProactiveAllowed records whether the Hub permits granting the "proactive"
+// capability on this session (gated behind hub.voice_mode via
+// proactiveSpeechExperimentEnabled).
+func (s *Session) SetProactiveAllowed(allowed bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.proactiveAllowed = allowed
+}
+
+// ProactiveNegotiated reports whether the "proactive" capability was granted
+// for the current session epoch over SubprotocolV1Ext.
+func (s *Session) ProactiveNegotiated() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.proactiveNegotiated
+}
+
+// DrainProactiveAcks returns and clears pending proactive playback settlement
+// events accumulated since the previous drain.
+func (s *Session) DrainProactiveAcks() []ProactiveAckEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.pendingProactiveAcks) == 0 {
+		return nil
+	}
+	out := make([]ProactiveAckEvent, len(s.pendingProactiveAcks))
+	copy(out, s.pendingProactiveAcks)
+	s.pendingProactiveAcks = nil
+	return out
+}
+
+// isForegroundBusyLocked reports whether any foreground user exchange, capture,
+// playback, synthesis, queued turn, pending draft, or mid-sentence hesitation
+// is currently active on the session.
+func (s *Session) isForegroundBusyLocked() bool {
+	if s.inFlightTurnID != 0 || len(s.turnQueue) > 0 || s.activeInput != nil {
+		return true
+	}
+	if s.activePlayback != nil || s.activeSynthID != 0 || s.pendingCardPlay != nil || s.activeCardPlay != nil {
+		return true
+	}
+	if s.talking || s.userHesitating {
+		return true
+	}
+	if s.drafts != nil && s.drafts.activeID != "" {
+		return true
+	}
+	return false
+}
+
+func (s *Session) refreshForegroundClearLocked() {
+	if !s.connected || !s.reconciled || !s.userPresent || s.inBackground || !s.visible || !s.audioReady || s.isForegroundBusyLocked() {
+		s.foregroundClearAt = time.Time{}
+		return
+	}
+	if s.foregroundClearAt.IsZero() {
+		s.foregroundClearAt = s.clock()
+	}
+}
+
+func (s *Session) presenceStateLocked() PresenceState {
+	switch {
+	case !s.userPresent:
+		return PresenceAway
+	case s.inBackground:
+		return PresenceBackground
+	case s.talking:
+		return PresenceTalking
+	default:
+		return PresenceActive
+	}
+}
+
+// ProactiveForegroundSnapshot returns a consistent snapshot of the session's
+// foreground and readiness state for the proactive speech scheduler.
+func (s *Session) ProactiveForegroundSnapshot() ProactiveForegroundState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refreshForegroundClearLocked()
+	return ProactiveForegroundState{
+		Connected:         s.connected && s.reconciled,
+		ProactiveGranted:  s.proactiveNegotiated,
+		Epoch:             s.epoch,
+		Presence:          s.presenceStateLocked(),
+		Visible:           s.visible,
+		AudioReady:        s.audioReady,
+		UserHesitating:    s.userHesitating,
+		ForegroundBusy:    s.isForegroundBusyLocked(),
+		ForegroundClearAt: s.foregroundClearAt,
+		LastActivity:      s.lastActivity,
+	}
+}
+
+// EmitProactiveCard queues a proactive.card control frame when connected.
+func (s *Session) EmitProactiveCard(card ProactiveCardMessage) error {
+	s.mu.Lock()
+	if !s.connected || !s.reconciled {
+		s.mu.Unlock()
+		return errors.New("session not connected")
+	}
+	card.V = ProtocolVersion
+	card.Type = TypeProactiveCard
+	card.Epoch = s.epoch
+	err := s.emitMessageLocked(card)
+	notify := s.onOutboundReady
+	s.mu.Unlock()
+	if err == nil && notify != nil {
+		notify()
+	}
+	return err
+}
+
+// EmitProactiveDigest queues a proactive.digest control frame when connected.
+func (s *Session) EmitProactiveDigest(digest ProactiveDigestMessage) error {
+	s.mu.Lock()
+	if !s.connected || !s.reconciled {
+		s.mu.Unlock()
+		return errors.New("session not connected")
+	}
+	digest.V = ProtocolVersion
+	digest.Type = TypeProactiveDigest
+	digest.Epoch = s.epoch
+	err := s.emitMessageLocked(digest)
+	notify := s.onOutboundReady
+	s.mu.Unlock()
+	if err == nil && notify != nil {
+		notify()
+	}
+	return err
+}
+
+// CancelProactiveSpeech cancels only an in-flight proactive synthesis or an
+// active proactive playback stream (PlaybackKindProactiveUpdate /
+// PlaybackKindProactiveDigest), leaving normal foreground replies, receipts,
+// and cues untouched.
+func (s *Session) CancelProactiveSpeech(reason string) {
+	s.mu.Lock()
+	isProactivePlayback := s.activePlayback != nil &&
+		(s.activePlayback.Kind == PlaybackKindProactiveUpdate || s.activePlayback.Kind == PlaybackKindProactiveDigest)
+	if !s.activeProactiveSynth && !isProactivePlayback {
+		s.mu.Unlock()
+		return
+	}
+	s.outputFence++
+	if s.activeProactiveSynth {
+		s.cancelInFlightSynthLocked()
+	}
+	if isProactivePlayback {
+		s.stopActivePlaybackLocked(stopPlaybackOptions{
+			emitCancel:     true,
+			cancelMessage:  reason,
+			timelineDetail: reason,
+			replyState:     CardPlaybackInterrupted,
+			hasRemainder:   false,
+			emitCard:       false,
+		})
+	}
+	notify := s.onOutboundReady
+	s.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
+}
+
+// SpeakProactiveUpdate runs the tool-free verified speech path for a single
+// proactive update:
+//  1. Synthesizes speech with SynthesisPurposeProactiveUpdate through
+//     SynthesizeSpeechWithTranscript and verifies transcript fail-closed via
+//     speech.VerifyTranscript (zero frames released on failure or rejection).
+//  2. Re-verifies foreground clear & visibility, then invokes onBeforeFrames
+//     (which atomically commits ClaimForSpeech: VerifyLeaseInTx + rate budget
+//     + voice_playback_attempts + delivery_status='claiming' BEFORE any frames
+//     are written).
+//  3. Emits caption.update (Caption == Spoken), playback.start
+//     (PlaybackKindProactiveUpdate), and pumps audio frames.
+func (s *Session) SpeakProactiveUpdate(
+	ctx context.Context,
+	updateID string,
+	rendition speech.Rendition,
+	onBeforeFrames func(ctx context.Context) error,
+) (ProactiveSpeechOutcome, error) {
+	refID := "proactive_" + updateID
+
+	s.mu.Lock()
+	if !s.connected || !s.reconciled || !s.canEmitAudioLocked() || !s.visible || !s.audioReady || s.isForegroundBusyLocked() {
+		s.mu.Unlock()
+		return ProactiveSpeechSkippedBusy, nil
+	}
+	startEpoch := s.epoch
+	startFence := s.outputFence
+	s.activeProactiveSynth = true
+
+	synthCtx := WithSynthesisPurpose(ctx, SynthesisPurposeProactiveUpdate)
+	frames, transcript, checked, err := s.synthesizeVerifiedLocked(synthCtx, refID, rendition.Spoken, 3, true)
+	s.activeProactiveSynth = false
+	if errors.Is(err, errPlaybackSuperseded) {
+		provider := s.provider
+		s.mu.Unlock()
+		discardLocalSpeech(provider, refID)
+		return ProactiveSpeechInterrupted, nil
+	}
+	if err != nil {
+		provider := s.provider
+		s.mu.Unlock()
+		discardLocalSpeech(provider, refID)
+		return ProactiveSpeechSynthFailed, err
+	}
+	if !checked || speech.VerifyTranscript(rendition.Spoken, transcript) != speech.VerifyOK {
+		provider := s.provider
+		s.mu.Unlock()
+		discardLocalSpeech(provider, refID)
+		return ProactiveSpeechVerifyRejected, nil
+	}
+	// Re-check foreground/visibility before committing the durable claim.
+	if !s.connected || !s.reconciled || s.epoch != startEpoch || s.outputFence != startFence ||
+		!s.canEmitAudioLocked() || !s.visible || !s.audioReady || s.isForegroundBusyLocked() {
+		provider := s.provider
+		s.mu.Unlock()
+		discardLocalSpeech(provider, refID)
+		return ProactiveSpeechInterrupted, nil
+	}
+	provider := s.provider
+	s.mu.Unlock()
+
+	// Record before frames: atomic ClaimForSpeech + live source access check.
+	if onBeforeFrames != nil {
+		if err := onBeforeFrames(ctx); err != nil {
+			discardLocalSpeech(provider, refID)
+			return ProactiveSpeechClaimRejected, err
+		}
+	}
+
+	s.mu.Lock()
+	if !s.connected || !s.reconciled || s.epoch != startEpoch || s.outputFence != startFence ||
+		!s.canEmitAudioLocked() || !s.visible || !s.audioReady || s.isForegroundBusyLocked() {
+		s.mu.Unlock()
+		discardLocalSpeech(provider, refID)
+		return ProactiveSpeechInterruptedAfterClaim, nil
+	}
+
+	captionText := speech.StripPrivate(rendition.Caption)
+	if captionText == "" {
+		captionText = speech.StripPrivate(rendition.Spoken)
+	}
+	if err := s.beginPlaybackWithFramesLocked(PlaybackKindProactiveUpdate, []string{updateID}, captionText, frames, captionCorrelation{}); err != nil {
+		s.mu.Unlock()
+		discardLocalSpeech(provider, refID)
+		return ProactiveSpeechInterruptedAfterClaim, err
+	}
+	s.refreshForegroundClearLocked()
+	notify := s.onOutboundReady
+	s.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
+	return ProactiveSpeechStarted, nil
+}

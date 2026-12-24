@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
@@ -331,6 +332,15 @@ type Config struct {
 	// input.end(commit) for speech turns when pre-send grounding drafts speech
 	// turns instead of dispatching directly (ptone/scion#12555 Amendment 1).
 	DeferSpeechCommitIntent bool
+
+	// Stage 2 proactive speech scheduling configuration (ptone/scion#12549).
+	ProactiveStore              ProactiveStore
+	ProactiveUpdatesEnabled     func() bool
+	VerifyProactiveSourceAccess func(ctx context.Context, snap AuthSnapshot, u *store.VoiceProactiveUpdate) (SourceAccessResult, error)
+	SubscribeProactiveWakes     func(ownerUserID string) (<-chan ProactiveWakeEvent, func())
+	ProactiveQuietGate          time.Duration
+	ProactiveCatchUpWindow      time.Duration
+	ProactivePollInterval       time.Duration
 }
 
 // DefaultConfig returns the locked Phase 1 production bounds.

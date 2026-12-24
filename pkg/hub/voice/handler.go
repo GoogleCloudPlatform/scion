@@ -461,9 +461,12 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	var closedByServer atomic.Bool
 	var evictOnExit atomic.Bool
 	var leaseCtrl *playbackLeaseController
+	var proactiveSched *ProactiveScheduler
 	var extNegotiated bool
 	var continuityNegotiated bool
+	var proactiveNegotiated bool
 	var readyUnresolvedIntents []voiceproto.UnresolvedIntentSummary
+	var readyProactiveProj *ProactiveReadyProjection
 
 	writeText := func(msg voiceproto.Message) error {
 		payload, err := voiceproto.MarshalMessage(msg)
@@ -697,6 +700,18 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				}
 				m = sr
 			}
+			if sr, ok := m.(voiceproto.SessionReadyMessage); ok && proactiveNegotiated && readyProactiveProj != nil {
+				accEn := readyProactiveProj.AccountEnabled
+				devAllow := readyProactiveProj.DeviceAnnouncementsAllowed
+				devMuted := readyProactiveProj.DeviceMuted
+				pending := readyProactiveProj.PendingCount
+				sr.ProactiveAccountEnabled = &accEn
+				sr.ProactiveDeliveryMode = readyProactiveProj.DeliveryMode
+				sr.DeviceAnnouncementsAllowed = &devAllow
+				sr.DeviceMuted = &devMuted
+				sr.ProactivePendingCount = &pending
+				m = sr
+			}
 			if diag.DiagV1() {
 				switch typed := m.(type) {
 				case voiceproto.SessionReadyMessage:
@@ -818,6 +833,8 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	memDeps, hasMemDeps := h.deps.(MemoryDeps)
 	memoryAllowed := hasMemDeps && memDeps.MemoryExperimentEnabled()
 	memoryNegotiated := extNegotiated && memoryAllowed && helloMsg.HasCapability(voiceproto.CapabilityMemory)
+	proactiveEnabled := h.cfg.ProactiveUpdatesEnabled != nil && h.cfg.ProactiveUpdatesEnabled()
+	proactiveNegotiated = extNegotiated && proactiveEnabled && helloMsg.HasCapability(voiceproto.CapabilityProactive)
 
 	diag.SetStage(DiagStageWSSessionAttach)
 	handle := newConnHandle()
@@ -888,6 +905,32 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		leaseCtrl.InitOnHello(connCtx, extNegotiated, helloMsg.ClaimPlayback, helloMsg.Visible, helloMsg.AudioReady)
 	}
 	rec.Session.SetExtSubprotocol(extNegotiated)
+	rec.Session.SetProactiveAllowed(proactiveEnabled)
+	if h.cfg.ProactiveStore != nil {
+		proactiveSched = NewProactiveScheduler(ProactiveSchedulerConfig{
+			Store:          h.cfg.ProactiveStore,
+			LeaseCtrl:      leaseCtrl,
+			SessionRec:     rec,
+			UserID:         snap.UserID,
+			InstallationID: strings.TrimSpace(helloMsg.InstallationID),
+			Enabled:        h.cfg.ProactiveUpdatesEnabled,
+			VerifyAccess:   h.cfg.VerifyProactiveSourceAccess,
+			Clock:          h.cfg.Clock,
+			QuietGate:      h.cfg.ProactiveQuietGate,
+			CatchUpWindow:  h.cfg.ProactiveCatchUpWindow,
+			LeaseTTL:       h.cfg.PlaybackLeaseTTL,
+			OnLeaseLost: func(gen int64, reason string) {
+				emitLeaseStatus(rec, false, gen, reason)
+			},
+			Logger: h.logger(),
+		})
+		if leaseCtrl != nil && leaseCtrl.Enabled() {
+			if owner, gen, _ := leaseCtrl.Status(); owner && gen > 0 {
+				proactiveSched.AbandonStaleAttempts(connCtx, gen)
+			}
+		}
+		proactiveSched.TouchHeartbeat(connCtx)
+	}
 	if leaseCtrl != nil && leaseCtrl.Enabled() {
 		rec.Session.SetPlaybackGate(func(ctx context.Context) bool {
 			ok, lostNow, gen, reason := leaseCtrl.VerifyForSynthesis(ctx)
@@ -981,6 +1024,15 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	if replyStateUnsub == nil {
 		replyStateUnsub = func() {}
 	}
+	var proactiveWakeCh <-chan ProactiveWakeEvent
+	proactiveWakeUnsub := func() {}
+	if h.cfg.SubscribeProactiveWakes != nil {
+		ch, unsub := h.cfg.SubscribeProactiveWakes(snap.UserID)
+		proactiveWakeCh = ch
+		if unsub != nil {
+			proactiveWakeUnsub = unsub
+		}
+	}
 	reconnectCutoffAt := h.cfg.Clock()
 
 	// Layer 1 push invalidation: subscribe to user.<uid>.voice.memory when
@@ -1021,8 +1073,12 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		continuityHintUnsub()
 		memWakeUnsub()
 		replyStateUnsub()
+		proactiveWakeUnsub()
 		monitorWG.Wait()
 		workerWG.Wait()
+		if proactiveSched != nil && cleanClose {
+			proactiveSched.InterruptActive(context.Background(), "client_close")
+		}
 		if leaseCtrl != nil && leaseCtrl.Enabled() && cleanClose {
 			leaseCtrl.FinishActiveAttempt(context.Background(), "", store.VoicePlaybackAttemptInterrupted)
 			leaseCtrl.Release(context.Background())
@@ -1047,6 +1103,11 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	if continuityNegotiated && h.cfg.ContinuityStore != nil {
 		if summaries, sumErr := h.BuildUnresolvedIntentSummaries(connCtx, snap.UserID); sumErr == nil {
 			readyUnresolvedIntents = summaries
+		}
+	}
+	if proactiveNegotiated && proactiveSched != nil {
+		if proj, ok := proactiveSched.BuildReadyProjection(connCtx); ok {
+			readyProactiveProj = &proj
 		}
 	}
 	ready, err := rec.Session.HandleHello(connCtx, helloMsg)
@@ -1324,6 +1385,16 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			defer leaseRenewTicker.Stop()
 			leaseRenewCh = leaseRenewTicker.C
 		}
+		var proactivePollCh <-chan time.Time
+		if proactiveSched != nil {
+			pollInterval := h.cfg.ProactivePollInterval
+			if pollInterval <= 0 {
+				pollInterval = DefaultProactivePollInterval
+			}
+			proactivePollTicker := time.NewTicker(pollInterval)
+			defer proactivePollTicker.Stop()
+			proactivePollCh = proactivePollTicker.C
+		}
 
 		for {
 			select {
@@ -1342,20 +1413,63 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					if !ok && lostNow {
 						leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
 						rec.Session.InterruptActivePlayback("playback_lease_lost")
+						if proactiveSched != nil {
+							proactiveSched.InterruptActive(connCtx, "playback_lease_lost")
+						}
 						emitLeaseStatus(rec, false, gen, reason)
 						_ = flushOutbound(rec)
 					}
 				}
+			case wake, ok := <-proactiveWakeCh:
+				if !ok {
+					proactiveWakeCh = nil
+					continue
+				}
+				if proactiveSched != nil {
+					proactiveSched.HandleWake(connCtx, wake)
+					_ = flushOutbound(rec)
+					if !proactiveSched.IsBusy() {
+						workerWG.Add(1)
+						go func() {
+							defer workerWG.Done()
+							if proactiveSched.EvaluateAndSpeak(connCtx) {
+								_ = flushOutbound(rec)
+							}
+						}()
+					}
+				}
+			case <-proactivePollCh:
+				if proactiveSched != nil {
+					proactiveSched.FlushAcks(connCtx)
+					if !proactiveSched.IsBusy() {
+						workerWG.Add(1)
+						go func() {
+							defer workerWG.Done()
+							if proactiveSched.EvaluateAndSpeak(connCtx) {
+								_ = flushOutbound(rec)
+							}
+						}()
+					}
+				}
 			case <-leaseRenewCh:
+				if proactiveSched != nil {
+					proactiveSched.TouchHeartbeat(connCtx)
+				}
 				if leaseCtrl != nil {
 					if owner, _, _ := leaseCtrl.Status(); owner {
 						if lost, gen, reason := leaseCtrl.Renew(connCtx); lost {
 							leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
 							rec.Session.InterruptActivePlayback("playback_lease_lost")
+							if proactiveSched != nil {
+								proactiveSched.InterruptActive(connCtx, "playback_lease_lost")
+							}
 							emitLeaseStatus(rec, false, gen, reason)
 							_ = flushOutbound(rec)
 						}
 					} else if acquired, gen := leaseCtrl.TryPassiveReclaim(connCtx); acquired {
+						if proactiveSched != nil {
+							proactiveSched.AbandonStaleAttempts(connCtx, gen)
+						}
 						emitLeaseStatus(rec, true, gen, "claimed")
 					}
 				}
@@ -1563,6 +1677,9 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodeInvalidMessage, "failed to start input", websocket.CloseProtocolError, CloseReasonProtocolError)
 					return
 				}
+				if proactiveSched != nil {
+					proactiveSched.FlushAcks(connCtx)
+				}
 				diag.LogTurnAdmitted(turnRef)
 
 			case voiceproto.InputEndMessage:
@@ -1668,6 +1785,9 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				if m.Status == voiceproto.PlaybackAckInterrupted && leaseCtrl != nil && leaseCtrl.Enabled() {
 					leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
 				}
+				if proactiveSched != nil {
+					proactiveSched.FlushAcks(connCtx)
+				}
 				flushReplyAcks(rec)
 
 			case voiceproto.PlaybackClaimMessage:
@@ -1694,11 +1814,17 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 						_ = writeRecoverableError(rec, h.turnError(rec, rec.Session.Epoch(), voiceproto.ErrCodeStorageUnavailable, "", "voice continuity storage is temporarily unavailable", "", ""), "")
 						continue
 					}
+					if acquired && proactiveSched != nil {
+						proactiveSched.AbandonStaleAttempts(connCtx, gen)
+					}
 					emitLeaseStatus(rec, acquired, gen, "claimed")
 				case voiceproto.PlaybackClaimActionRelease:
 					gen, _ := leaseCtrl.Release(connCtx)
 					leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
 					rec.Session.InterruptActivePlayback("playback_lease_released")
+					if proactiveSched != nil {
+						proactiveSched.InterruptActive(connCtx, "playback_lease_released")
+					}
 					emitLeaseStatus(rec, false, gen, "released")
 				}
 
@@ -1854,21 +1980,43 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				}
 
 			case voiceproto.ActivityUpdateMessage:
+				if m.HasExtFields() && !extNegotiated {
+					closeWithReason(rec.Session.Epoch(), DiagStageWSClosed, voiceproto.ErrCodeInvalidMessage, "activity.update extension fields require scion.voice.v1.ext", websocket.CloseProtocolError, CloseReasonProtocolError)
+					return
+				}
 				_ = rec.Session.HandleActivityUpdate(connCtx, m)
+				if proactiveSched != nil {
+					proactiveSched.FlushAcks(connCtx)
+				}
 				if leaseCtrl != nil && leaseCtrl.Enabled() {
-					if m.Presence == voiceproto.PresenceBackground {
+					hidden := m.Presence == voiceproto.PresenceBackground || (m.Visible != nil && !*m.Visible)
+					if hidden {
 						if gen, released := leaseCtrl.Release(connCtx); released {
 							leaseCtrl.FinishActiveAttempt(connCtx, "", store.VoicePlaybackAttemptInterrupted)
 							rec.Session.InterruptActivePlayback("page_hidden")
+							if proactiveSched != nil {
+								proactiveSched.InterruptActive(connCtx, "page_hidden")
+							}
 							emitLeaseStatus(rec, false, gen, "released")
 						}
-					} else if m.Presence == voiceproto.PresenceActive && helloMsg.AudioReady {
-						leaseCtrl.SetPassiveEligible(true)
+					} else if m.Presence == voiceproto.PresenceActive {
+						audioReady := helloMsg.AudioReady
+						if m.AudioReady != nil {
+							audioReady = *m.AudioReady
+						}
+						visible := helloMsg.Visible
+						if m.Visible != nil {
+							visible = *m.Visible
+						}
+						leaseCtrl.SetPassiveEligible(visible && audioReady)
 					}
 				}
 
 			case voiceproto.SessionCancelMessage:
 				_ = rec.Session.HandleSessionCancel(m)
+				if proactiveSched != nil {
+					proactiveSched.FlushAcks(connCtx)
+				}
 				flushReplyAcks(rec)
 
 			case voiceproto.SessionSilenceMessage:
