@@ -729,7 +729,7 @@ func TestCreateAgent_TwoPhaseWorkspaceBootstrap(t *testing.T) {
 		require.NotNil(t, disp.capturedAgent, "agent must dispatch immediately")
 	})
 
-	t.Run("storage nil returns 500 and rolls back agent", func(t *testing.T) {
+	t.Run("storage nil returns 502 and rolls back agent", func(t *testing.T) {
 		srv, s, project, disp := setupRemoteBrokerWorkspaceServer(t)
 		require.Empty(t, project.GitRemote, "fixture check: non-git project")
 		markLinkedOrigin(t, s, project)
@@ -741,7 +741,7 @@ func TestCreateAgent_TwoPhaseWorkspaceBootstrap(t *testing.T) {
 			Task:                      "work",
 			WorkspaceBootstrapCapable: true,
 		})
-		require.Equal(t, http.StatusInternalServerError, rec.Code, "body: %s", rec.Body.String())
+		require.Equal(t, http.StatusBadGateway, rec.Code, "body: %s", rec.Body.String())
 		assert.Nil(t, disp.capturedAgent)
 		agents, err := s.ListAgents(context.Background(), store.AgentFilter{ProjectID: project.ID}, store.ListOptions{})
 		require.NoError(t, err)
