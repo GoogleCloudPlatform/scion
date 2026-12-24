@@ -334,7 +334,7 @@ func TestGemini_BDC4B0B0_ThreeTurnReadOnlyRouting(t *testing.T) {
 					Facts: []recall.Fact{{
 						Ref: "fB", Kind: recall.FactReply, Speaker: "holly", Project: "scion",
 						RecordedAt: now.Add(-2 * time.Minute), QuotedText: msgB,
-						Mentions: recall.ExtractMentions(msgB),
+						Mentions:  recall.ExtractMentions(msgB),
 						MessageID: "msg-B", AgentID: "holly", Verified: true,
 					}},
 					KnownNames: []string{"holly", "scion"},
@@ -356,7 +356,7 @@ func TestGemini_BDC4B0B0_ThreeTurnReadOnlyRouting(t *testing.T) {
 				Facts: []recall.Fact{{
 					Ref: "fB", Kind: recall.FactReply, Speaker: "holly", Project: "scion",
 					RecordedAt: now.Add(-2 * time.Minute), QuotedText: msgB,
-					Mentions: recall.ExtractMentions(msgB),
+					Mentions:  recall.ExtractMentions(msgB),
 					MessageID: "msg-B", AgentID: "holly", Verified: true,
 				}},
 				KnownNames: []string{"holly", "scion"},

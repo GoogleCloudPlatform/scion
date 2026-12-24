@@ -102,22 +102,22 @@ func (s *Session) resolveCatalogLocked() catalog.Snapshot {
 	facts := s.catalogFacts
 	if !s.hasCatalog {
 		facts = catalog.SessionFacts{
-			Revision:                  1,
-			RecallEnabled:             s.recall.enabled || s.recallAllowed,
-			ProjectCountReadAvailable: s.recall.enabled || s.recallAllowed,
-			MemoryEnabled:             s.memoryAllowed,
-			MemorySnapshotLoaded:      len(s.memorySnapshot.Entries) > 0,
-			EnforcePreSendGround:      s.enforcePreSendGround,
-			AuthorizedAgentCount:      s.authorizedAgentCountLocked(),
-			ProviderSupportsRecall:    s.recall.enabled || s.recallAllowed,
+			Revision:                      1,
+			RecallEnabled:                 s.recall.enabled || s.recallAllowed,
+			ProjectCountReadAvailable:     s.recall.enabled || s.recallAllowed,
+			MemoryEnabled:                 s.memoryAllowed,
+			MemorySnapshotLoaded:          len(s.memorySnapshot.Entries) > 0,
+			EnforcePreSendGround:          s.enforcePreSendGround,
+			AuthorizedAgentCount:          s.authorizedAgentCountLocked(),
+			ProviderSupportsRecall:        s.recall.enabled || s.recallAllowed,
 			ProviderSupportsMemoryContext: s.memoryAllowed,
 			ProviderSupportsListMemory:    s.memoryAllowed,
 			ProviderSupportsProposeMemory: s.memoryAllowed,
-			ClientSupportsDraft:       s.draftNegotiated,
-			ClientSupportsRecall:      s.recall.enabled || s.recallNegotiated,
-			ClientSupportsDirect:      s.directAnswers,
-			ClientSupportsMemory:      s.memoryNegotiated,
-			ClientSupportsHelpCatalog: s.helpCatalogV1,
+			ClientSupportsDraft:           s.draftNegotiated,
+			ClientSupportsRecall:          s.recall.enabled || s.recallNegotiated,
+			ClientSupportsDirect:          s.directAnswers,
+			ClientSupportsMemory:          s.memoryNegotiated,
+			ClientSupportsHelpCatalog:     s.helpCatalogV1,
 		}
 	} else {
 		// Intersect Hub facts with live session state on connect/reconnect.

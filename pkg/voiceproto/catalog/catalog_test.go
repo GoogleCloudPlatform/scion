@@ -209,11 +209,11 @@ func TestMatchHelpIntent_PositiveNegativeAndQuotedGuard(t *testing.T) {
 
 func TestClassifySourceMismatch(t *testing.T) {
 	bothSnap := Resolve(SessionFacts{
-		RecallEnabled:          true,
-		InboxReadAvailable:     true,
+		RecallEnabled:           true,
+		InboxReadAvailable:      true,
 		VoiceQueueReadAvailable: true,
-		ProviderSupportsRecall: true,
-		ClientSupportsRecall:   true,
+		ProviderSupportsRecall:  true,
+		ClientSupportsRecall:    true,
 	})
 	noInboxSnap := Resolve(SessionFacts{
 		RecallEnabled:          true,
