@@ -548,3 +548,17 @@ func TestAnswerInboxWireKeySet(t *testing.T) {
 		t.Fatalf("group keys = %v, want %v", gk, want)
 	}
 }
+
+// An exact-wording phrasing must not turn the solo Inbox read into a focused
+// verbatim-reply read: no focus binding, no needs-target fallback, Exact unset.
+func TestInbox_ExactPhrasingDoesNotRouteThroughFocusedReplyBinding(t *testing.T) {
+	r := newInboxRig(t, seededInbox(t), inboxOnly())
+	msgs, _ := r.ask(t, "read it all exactly, what needs my attention?")
+	srcs := answerSources(msgs)
+	if len(srcs) != 1 || srcs[0].State != AnswerSourceVerified || srcs[0].AnswerKind != AnswerKindInbox {
+		t.Fatalf("answer.source = %+v", srcs)
+	}
+	if r.rec.reads != 1 || r.rec.queries[0].Exact {
+		t.Fatalf("reads=%d queries=%+v", r.rec.reads, r.rec.queries)
+	}
+}

@@ -432,3 +432,10 @@ func TestTranscriptNamesVoiceReplies(t *testing.T) {
 		}
 	}
 }
+
+func TestParseArgsForKinds_InboxRejectsExact(t *testing.T) {
+	_, err := ParseArgsForKinds(map[string]any{"facts": []any{map[string]any{"kind": "inbox", "exact": true}}}, CanonicalKinds())
+	if err == nil {
+		t.Fatal("an inbox request with exact must be rejected")
+	}
+}
