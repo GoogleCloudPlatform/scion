@@ -155,9 +155,7 @@ func Run(ctx context.Context, opts UpdateOptions) (*Result, error) {
 		}
 	}
 
-	// Pre-flight checks before network download (skipped only on --dry-run for
-	// writability/package-manager? Wait: package-manager & writability checks
-	// run before download when actually replacing).
+	// Run package-manager and writability pre-flight checks before downloading when replacing the binary.
 	if !opts.DryRun {
 		if pm := DetectPackageManager(targetPath, goos); pm != nil && !opts.ForceReplace {
 			return nil, fmt.Errorf("%w (%s): run %q instead (or pass --force-replace to override)", ErrPackageManagerManaged, pm.Name, pm.UpgradeCommand)
@@ -329,6 +327,9 @@ func Rollback(ctx context.Context, opts UpdateOptions) (*Result, error) {
 	}
 	if st.PreviousBackupName == "" || st.PreviousSHA256 == "" {
 		return nil, ErrNoBackup
+	}
+	if st.TargetPath != "" && st.TargetPath != targetPath && !opts.ForceReplace {
+		return nil, fmt.Errorf("backup recorded target path %q does not match current executable %q; pass --force-replace to override", st.TargetPath, targetPath)
 	}
 	if err := pathcanon.ValidName(st.PreviousBackupName); err != nil {
 		return nil, fmt.Errorf("invalid backup filename in state.json: %w", err)

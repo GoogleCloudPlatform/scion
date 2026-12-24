@@ -23,6 +23,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -543,4 +544,168 @@ func TestDetectPackageManager(t *testing.T) {
 	assert.NotNil(t, DetectPackageManager(`C:\Users\me\AppData\Local\Microsoft\WinGet\Packages\Scion\scion.exe`, "windows"))
 	assert.NotNil(t, DetectPackageManager("/usr/bin/scion", "linux"))
 	assert.Nil(t, DetectPackageManager("/home/me/.local/bin/scion", "linux"))
+}
+
+type staticUpdateSource struct {
+	rel     *ResolvedRelease
+	sums    []byte
+	archive []byte
+}
+
+func (s *staticUpdateSource) Name() string { return s.rel.Source }
+func (s *staticUpdateSource) Resolve(context.Context, ResolveRequest) (*ResolvedRelease, error) {
+	return s.rel, nil
+}
+func (s *staticUpdateSource) OpenChecksums(context.Context, *ResolvedRelease) (io.ReadCloser, error) {
+	return io.NopCloser(bytes.NewReader(s.sums)), nil
+}
+func (s *staticUpdateSource) OpenAsset(context.Context, *ResolvedRelease) (io.ReadCloser, int64, error) {
+	return io.NopCloser(bytes.NewReader(s.archive)), int64(len(s.archive)), nil
+}
+
+func TestVerifier_ChecksumMismatchAndExpectedSHADisagreement(t *testing.T) {
+	archiveBytes := buildTarGz(t, []struct {
+		hdr  tar.Header
+		body []byte
+	}{
+		{hdr: tar.Header{Name: "scion", Mode: 0o755}, body: []byte("real-payload")},
+	})
+	wrongHash := sha256Hex([]byte("different-payload"))
+	rightHash := sha256Hex(archiveBytes)
+
+	// 1. SHA256SUMS hash disagrees with served archive bytes.
+	t.Run("archive hash mismatch leaves target and staging clean", func(t *testing.T) {
+		binDir := t.TempDir()
+		targetPath := filepath.Join(binDir, "scion")
+		origBytes := []byte("original-binary-bytes")
+		require.NoError(t, os.WriteFile(targetPath, origBytes, 0o755))
+
+		updateDir := filepath.Join(t.TempDir(), "update")
+		src := &staticUpdateSource{
+			rel: &ResolvedRelease{
+				Source:    SourceGitHub,
+				Origin:    "github",
+				Tag:       "v1.1.0",
+				Channel:   "stable",
+				AssetName: "scion-linux-amd64.tar.gz",
+			},
+			sums:    []byte(wrongHash + "  scion-linux-amd64.tar.gz\n"),
+			archive: archiveBytes,
+		}
+		_, err := Run(context.Background(), UpdateOptions{
+			CurrentVersion: "v1.0.0",
+			Config:         &EffectiveConfig{Source: SourceGitHub, Channel: "stable", GitHubRepo: DefaultGitHubRepo},
+			Source:         src,
+			UpdateDir:      updateDir,
+			TargetPath:     targetPath,
+			GOOS:           "linux",
+			GOARCH:         "amd64",
+			Yes:            true,
+			Verifier: &Verifier{
+				SelfCheckFn: func(context.Context, string, string) error { return nil },
+			},
+		})
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrChecksumMismatch)
+
+		got, rerr := os.ReadFile(targetPath)
+		require.NoError(t, rerr)
+		assert.Equal(t, origBytes, got, "target binary must remain unchanged")
+
+		stagingEntries, _ := os.ReadDir(filepath.Join(updateDir, stagingSubdir))
+		assert.Empty(t, stagingEntries, "no staged binary or run directory should be left behind")
+	})
+
+	// 2. Manifest ExpectedSHA disagrees with SHA256SUMS.
+	t.Run("manifest ExpectedSHA disagrees with SHA256SUMS", func(t *testing.T) {
+		tree, err := privatefs.OpenTree(t.TempDir(), privatefs.TreeOptions{CreateAnchor: true})
+		require.NoError(t, err)
+		defer func() { _ = tree.Close() }()
+
+		src := &staticUpdateSource{
+			rel: &ResolvedRelease{
+				Source:      SourceHub,
+				Origin:      "github_mirror",
+				Tag:         "v1.1.0",
+				Channel:     "stable",
+				AssetName:   "scion-linux-amd64.tar.gz",
+				ExpectedSHA: wrongHash,
+			},
+			sums:    []byte(rightHash + "  scion-linux-amd64.tar.gz\n"),
+			archive: archiveBytes,
+		}
+		v := &Verifier{SelfCheckFn: func(context.Context, string, string) error { return nil }}
+		_, err = v.VerifyAndStage(context.Background(), src, src.rel, tree, "run-mismatch", "scion")
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrChecksumMismatch)
+	})
+}
+
+func TestVerifier_RejectsOversizedArchive(t *testing.T) {
+	tree, err := privatefs.OpenTree(t.TempDir(), privatefs.TreeOptions{CreateAnchor: true})
+	require.NoError(t, err)
+	defer func() { _ = tree.Close() }()
+
+	oversized := bytes.Repeat([]byte("X"), 1024)
+	src := &staticUpdateSource{
+		rel: &ResolvedRelease{
+			Source:    SourceGitHub,
+			Origin:    "github",
+			Tag:       "v1.1.0",
+			Channel:   "stable",
+			AssetName: "scion-linux-amd64.tar.gz",
+		},
+		sums:    []byte(sha256Hex(oversized) + "  scion-linux-amd64.tar.gz\n"),
+		archive: oversized,
+	}
+	v := &Verifier{
+		MaxArchiveBytes: 512,
+		SelfCheckFn:     func(context.Context, string, string) error { return nil },
+	}
+	_, err = v.VerifyAndStage(context.Background(), src, src.rel, tree, "run-oversize", "scion")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "exceeds size limit")
+}
+
+func TestRun_ConfirmApplyCancelLeavesTargetUntouched(t *testing.T) {
+	binDir := t.TempDir()
+	targetPath := filepath.Join(binDir, "scion")
+	origBytes := []byte("original-binary")
+	require.NoError(t, os.WriteFile(targetPath, origBytes, 0o755))
+
+	src := &staticUpdateSource{
+		rel: &ResolvedRelease{
+			Source:    SourceGitHub,
+			Origin:    "github",
+			Tag:       "v1.1.0",
+			Channel:   "stable",
+			AssetName: "scion-linux-amd64.tar.gz",
+		},
+	}
+
+	called := false
+	_, err := Run(context.Background(), UpdateOptions{
+		CurrentVersion: "v1.0.0",
+		Config:         &EffectiveConfig{Source: SourceGitHub, Channel: "stable", GitHubRepo: DefaultGitHubRepo},
+		Source:         src,
+		UpdateDir:      filepath.Join(t.TempDir(), "update"),
+		TargetPath:     targetPath,
+		GOOS:           "linux",
+		GOARCH:         "amd64",
+		Yes:            false,
+		ConfirmApply: func(current, target, source string) (bool, error) {
+			called = true
+			assert.Equal(t, "v1.0.0", current)
+			assert.Equal(t, "v1.1.0", target)
+			assert.Equal(t, SourceGitHub, source)
+			return false, nil
+		},
+	})
+	require.Error(t, err)
+	assert.True(t, called)
+	assert.Contains(t, err.Error(), "cancelled")
+
+	got, rerr := os.ReadFile(targetPath)
+	require.NoError(t, rerr)
+	assert.Equal(t, origBytes, got)
 }

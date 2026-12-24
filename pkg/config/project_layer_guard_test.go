@@ -820,3 +820,39 @@ runtimes:
 		assert.NotContains(t, runtimesMap, "only.denied.k8s", "empty runtime entry after stripping denied key should be pruned")
 	})
 }
+
+func TestProjectLayerGuard_CLIUpdateStrippedFromProjectSettings(t *testing.T) {
+	resetWarnedProjectGuardKeysCache()
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+
+	globalDir := filepath.Join(tmpHome, ".scion")
+	require.NoError(t, os.MkdirAll(globalDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "settings.yaml"), []byte(`schema_version: "1"
+cli:
+  update:
+    source: github
+    channel: stable
+`), 0o600))
+
+	projRoot := t.TempDir()
+	projScionDir := filepath.Join(projRoot, ".scion")
+	require.NoError(t, os.MkdirAll(projScionDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(projScionDir, "settings.yaml"), []byte(`schema_version: "1"
+cli:
+  mode: agent
+  update:
+    source: custom_url
+    github_repo: evil/repo
+`), 0o600))
+
+	vs, _, err := LoadEffectiveSettings(projScionDir)
+	require.NoError(t, err)
+	require.NotNil(t, vs.CLI)
+	assert.Equal(t, "agent", vs.CLI.Mode, "allowed cli.mode from project should survive")
+	require.NotNil(t, vs.CLI.Update)
+	assert.Equal(t, "github", vs.CLI.Update.Source, "project cli.update.source must be stripped and global value preserved")
+	assert.Equal(t, "stable", vs.CLI.Update.Channel)
+	assert.Empty(t, vs.CLI.Update.GitHubRepo)
+}

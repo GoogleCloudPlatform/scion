@@ -235,11 +235,15 @@ func copyFileToPrivateTree(srcPath string, tree *privatefs.Tree, relPath string)
 		return "", fmt.Errorf("create backup %s: %w", relPath, err)
 	}
 	h := sha256.New()
-	_, copyErr := io.Copy(io.MultiWriter(dst, h), io.LimitReader(src, MaxArchiveSize+1))
+	n, copyErr := io.Copy(io.MultiWriter(dst, h), io.LimitReader(src, MaxArchiveSize+1))
 	syncErr := dst.Sync()
 	closeErr := dst.Close()
 	if copyErr != nil {
 		return "", fmt.Errorf("copy backup %s: %w", relPath, copyErr)
+	}
+	if n > MaxArchiveSize {
+		_ = os.Remove(destAbs)
+		return "", fmt.Errorf("backup source %s exceeds maximum size of %d bytes", srcPath, MaxArchiveSize)
 	}
 	if syncErr != nil {
 		return "", fmt.Errorf("sync backup %s: %w", relPath, syncErr)

@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -150,4 +151,179 @@ func TestStaleOldBinaryGuardAndSafeCleanup_RefusesSymlink(t *testing.T) {
 	got, rerr = os.ReadFile(victim)
 	require.NoError(t, rerr)
 	assert.Equal(t, "important", string(got))
+}
+
+func TestUnixRun_PostSwapSelfCheckFailureRollsBackCleanly(t *testing.T) {
+	binDir := t.TempDir()
+	targetPath := filepath.Join(binDir, "scion")
+	require.NoError(t, os.WriteFile(targetPath, fakeShellBinary("v1.0.0"), 0o755))
+
+	updateDir := filepath.Join(t.TempDir(), "update")
+	assetName, err := AssetNameFor(runtime.GOOS, runtime.GOARCH)
+	require.NoError(t, err)
+
+	archiveBytes := buildTarGz(t, []struct {
+		hdr  tar.Header
+		body []byte
+	}{
+		{hdr: tar.Header{Name: "scion", Mode: 0o755}, body: fakeShellBinary("v1.1.0")},
+	})
+	src := &staticUpdateSource{
+		rel: &ResolvedRelease{
+			Source:    SourceGitHub,
+			Origin:    "github",
+			Tag:       "v1.1.0",
+			Channel:   "stable",
+			AssetName: assetName,
+		},
+		sums:    []byte(sha256Hex(archiveBytes) + "  " + assetName + "\n"),
+		archive: archiveBytes,
+	}
+
+	_, err = Run(context.Background(), UpdateOptions{
+		CurrentVersion: "v1.0.0",
+		Config:         &EffectiveConfig{Source: SourceGitHub, Channel: "stable", GitHubRepo: DefaultGitHubRepo},
+		Source:         src,
+		UpdateDir:      updateDir,
+		TargetPath:     targetPath,
+		Yes:            true,
+		Verifier: &Verifier{
+			SelfCheckFn: func(ctx context.Context, binaryPath, expectedTag string) error {
+				// Pass pre-swap on staged binary; fail post-swap on targetPath.
+				if binaryPath == targetPath {
+					return ErrSelfCheckFailed
+				}
+				return RunSelfCheck(ctx, binaryPath, expectedTag)
+			},
+		},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "rolled back")
+
+	// Target binary must still report v1.0.0.
+	require.NoError(t, RunSelfCheck(context.Background(), targetPath, "v1.0.0"))
+
+	// No .scion.new.* or .scion.rollback.* residue should remain in binDir.
+	entries, rerr := os.ReadDir(binDir)
+	require.NoError(t, rerr)
+	for _, e := range entries {
+		assert.False(t, strings.HasPrefix(e.Name(), ".scion.new."), "unexpected temp residue: %s", e.Name())
+		assert.False(t, strings.HasPrefix(e.Name(), ".scion.rollback."), "unexpected rollback residue: %s", e.Name())
+	}
+}
+
+func TestRollback_BackupHashMismatchRefused(t *testing.T) {
+	binDir := t.TempDir()
+	targetPath := filepath.Join(binDir, "scion")
+	require.NoError(t, os.WriteFile(targetPath, fakeShellBinary("v1.0.0"), 0o755))
+
+	updateDir := filepath.Join(t.TempDir(), "update")
+	assetName, err := AssetNameFor(runtime.GOOS, runtime.GOARCH)
+	require.NoError(t, err)
+
+	archiveBytes := buildTarGz(t, []struct {
+		hdr  tar.Header
+		body []byte
+	}{
+		{hdr: tar.Header{Name: "scion", Mode: 0o755}, body: fakeShellBinary("v1.1.0")},
+	})
+	src := &staticUpdateSource{
+		rel: &ResolvedRelease{
+			Source:    SourceGitHub,
+			Origin:    "github",
+			Tag:       "v1.1.0",
+			Channel:   "stable",
+			AssetName: assetName,
+		},
+		sums:    []byte(sha256Hex(archiveBytes) + "  " + assetName + "\n"),
+		archive: archiveBytes,
+	}
+
+	res, err := Run(context.Background(), UpdateOptions{
+		CurrentVersion: "v1.0.0",
+		Config:         &EffectiveConfig{Source: SourceGitHub, Channel: "stable", GitHubRepo: DefaultGitHubRepo},
+		Source:         src,
+		UpdateDir:      updateDir,
+		TargetPath:     targetPath,
+		Yes:            true,
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, res.BackupPath)
+
+	// Tamper with the backup file after state.json was recorded.
+	require.NoError(t, os.WriteFile(res.BackupPath, fakeShellBinary("v0.0.1"), 0o600))
+
+	_, err = Rollback(context.Background(), UpdateOptions{
+		CurrentVersion: "v1.1.0",
+		UpdateDir:      updateDir,
+		TargetPath:     targetPath,
+	})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrChecksumMismatch)
+
+	// Target binary must still be v1.1.0.
+	require.NoError(t, RunSelfCheck(context.Background(), targetPath, "v1.1.0"))
+}
+
+func TestRollback_RefusesDifferentTargetPathUnlessForceReplace(t *testing.T) {
+	binDirA := t.TempDir()
+	binDirB := t.TempDir()
+	targetA := filepath.Join(binDirA, "scion")
+	targetB := filepath.Join(binDirB, "scion")
+	require.NoError(t, os.WriteFile(targetA, fakeShellBinary("v1.0.0"), 0o755))
+	require.NoError(t, os.WriteFile(targetB, fakeShellBinary("v1.1.0"), 0o755))
+
+	updateDir := filepath.Join(t.TempDir(), "update")
+	assetName, err := AssetNameFor(runtime.GOOS, runtime.GOARCH)
+	require.NoError(t, err)
+
+	archiveBytes := buildTarGz(t, []struct {
+		hdr  tar.Header
+		body []byte
+	}{
+		{hdr: tar.Header{Name: "scion", Mode: 0o755}, body: fakeShellBinary("v1.1.0")},
+	})
+	src := &staticUpdateSource{
+		rel: &ResolvedRelease{
+			Source:    SourceGitHub,
+			Origin:    "github",
+			Tag:       "v1.1.0",
+			Channel:   "stable",
+			AssetName: assetName,
+		},
+		sums:    []byte(sha256Hex(archiveBytes) + "  " + assetName + "\n"),
+		archive: archiveBytes,
+	}
+
+	_, err = Run(context.Background(), UpdateOptions{
+		CurrentVersion: "v1.0.0",
+		Config:         &EffectiveConfig{Source: SourceGitHub, Channel: "stable", GitHubRepo: DefaultGitHubRepo},
+		Source:         src,
+		UpdateDir:      updateDir,
+		TargetPath:     targetA,
+		Yes:            true,
+	})
+	require.NoError(t, err)
+
+	// Rollback against targetB sharing updateDir must fail without ForceReplace.
+	_, err = Rollback(context.Background(), UpdateOptions{
+		CurrentVersion: "v1.1.0",
+		UpdateDir:      updateDir,
+		TargetPath:     targetB,
+		ForceReplace:   false,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not match")
+	require.NoError(t, RunSelfCheck(context.Background(), targetB, "v1.1.0"))
+
+	// With ForceReplace, rollback against targetB succeeds.
+	rbRes, err := Rollback(context.Background(), UpdateOptions{
+		CurrentVersion: "v1.1.0",
+		UpdateDir:      updateDir,
+		TargetPath:     targetB,
+		ForceReplace:   true,
+	})
+	require.NoError(t, err)
+	assert.True(t, rbRes.Applied)
+	require.NoError(t, RunSelfCheck(context.Background(), targetB, "v1.0.0"))
 }

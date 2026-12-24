@@ -92,9 +92,11 @@ func atomicReplace(
 	if selfCheckFn != nil {
 		if checkErr := selfCheckFn(ctx, targetPath, targetTag); checkErr != nil {
 			failedPath := targetPath + ".failed." + suffix
-			_ = os.Rename(targetPath, failedPath)
+			if mvErr := os.Rename(targetPath, failedPath); mvErr != nil {
+				return "", "", fmt.Errorf("post-swap self-check failed (%v) and moving %s aside to %s failed: %w", checkErr, targetPath, failedPath, mvErr)
+			}
 			if rerr := os.Rename(oldPath, targetPath); rerr != nil {
-				return "", "", fmt.Errorf("post-swap self-check failed (%v) and restore from %s failed: %w", checkErr, oldPath, rerr)
+				return "", "", fmt.Errorf("post-swap self-check failed (%v); moved %s to %s, but restoring %s to %s failed: %w", checkErr, targetPath, failedPath, oldPath, targetPath, rerr)
 			}
 			_ = os.Remove(failedPath)
 			return "", "", fmt.Errorf("post-swap self-check failed (restored %s): %w", SanitizeVersionForDisplay(prevVersion), checkErr)
@@ -118,11 +120,15 @@ func copyFileWindows(srcPath, dstPath string) error {
 	if err != nil {
 		return err
 	}
-	_, copyErr := io.Copy(dst, io.LimitReader(src, MaxArchiveSize+1))
+	n, copyErr := io.Copy(dst, io.LimitReader(src, MaxArchiveSize+1))
 	syncErr := dst.Sync()
 	closeErr := dst.Close()
 	if copyErr != nil {
 		return copyErr
+	}
+	if n > MaxArchiveSize {
+		_ = os.Remove(dstPath)
+		return fmt.Errorf("binary %s exceeds maximum size of %d bytes", srcPath, MaxArchiveSize)
 	}
 	if syncErr != nil {
 		return syncErr

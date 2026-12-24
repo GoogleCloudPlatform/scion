@@ -15,10 +15,14 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -51,4 +55,77 @@ func TestVersionCheck_SourceHubFailsClosedWithoutTouchingGitHub(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(output), &result))
 	assert.Contains(t, result["updateError"], "hub")
 	assert.Contains(t, result["updateError"], "no silent fallback")
+}
+
+func resetUpdateFlags(t *testing.T) {
+	t.Helper()
+	origCheck := updateCheck
+	origDryRun := updateDryRun
+	origSource := updateSource
+	origChannel := updateChannel
+	origVersion := updateVersion
+	origAllowDowngrade := updateAllowDowngrade
+	origRollback := updateRollback
+	origYes := updateYes
+	origForceReplace := updateForceReplace
+	t.Cleanup(func() {
+		updateCheck = origCheck
+		updateDryRun = origDryRun
+		updateSource = origSource
+		updateChannel = origChannel
+		updateVersion = origVersion
+		updateAllowDowngrade = origAllowDowngrade
+		updateRollback = origRollback
+		updateYes = origYes
+		updateForceReplace = origForceReplace
+	})
+	updateCheck = false
+	updateDryRun = false
+	updateSource = ""
+	updateChannel = ""
+	updateVersion = ""
+	updateAllowDowngrade = false
+	updateRollback = false
+	updateYes = false
+	updateForceReplace = false
+}
+
+func TestUpdateCommand_RollbackMutuallyExclusiveFlags(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func()
+		want  string
+	}{
+		{name: "rollback with dry-run", setup: func() { updateRollback = true; updateDryRun = true }, want: "--dry-run"},
+		{name: "rollback with check", setup: func() { updateRollback = true; updateCheck = true }, want: "--check"},
+		{name: "rollback with source", setup: func() { updateRollback = true; updateSource = "github" }, want: "--source"},
+		{name: "rollback with channel", setup: func() { updateRollback = true; updateChannel = "stable" }, want: "--channel"},
+		{name: "rollback with version", setup: func() { updateRollback = true; updateVersion = "v1.0.0" }, want: "--version"},
+		{name: "rollback with allow-downgrade", setup: func() { updateRollback = true; updateAllowDowngrade = true }, want: "--allow-downgrade"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetUpdateFlags(t)
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+
+			// Seed a fake target binary and backup state so any accidental rollback would touch it.
+			targetPath := filepath.Join(t.TempDir(), "scion")
+			origBytes := []byte("untouched-binary-bytes")
+			require.NoError(t, os.WriteFile(targetPath, origBytes, 0o755))
+
+			tc.setup()
+			c := &cobra.Command{}
+			c.SetContext(context.Background())
+			err := runUpdate(c, nil)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "--rollback")
+			assert.Contains(t, err.Error(), tc.want)
+
+			got, rerr := os.ReadFile(targetPath)
+			require.NoError(t, rerr)
+			assert.Equal(t, origBytes, got, "target binary must remain untouched")
+		})
+	}
 }

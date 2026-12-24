@@ -108,12 +108,16 @@ func copyExecutableUnix(srcPath, dstPath string) error {
 	if err != nil {
 		return err
 	}
-	_, copyErr := io.Copy(dst, io.LimitReader(src, MaxArchiveSize+1))
+	n, copyErr := io.Copy(dst, io.LimitReader(src, MaxArchiveSize+1))
 	chmodErr := dst.Chmod(0o755)
 	syncErr := dst.Sync()
 	closeErr := dst.Close()
 	if copyErr != nil {
 		return copyErr
+	}
+	if n > MaxArchiveSize {
+		_ = os.Remove(dstPath)
+		return fmt.Errorf("binary %s exceeds maximum size of %d bytes", srcPath, MaxArchiveSize)
 	}
 	if chmodErr != nil {
 		return chmodErr

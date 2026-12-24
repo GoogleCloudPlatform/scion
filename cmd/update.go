@@ -57,7 +57,40 @@ the previous binary.`,
 	RunE: runUpdate,
 }
 
+func validateUpdateFlags() error {
+	if !updateRollback {
+		return nil
+	}
+	var conflicting []string
+	if updateCheck {
+		conflicting = append(conflicting, "--check")
+	}
+	if updateDryRun {
+		conflicting = append(conflicting, "--dry-run")
+	}
+	if updateSource != "" {
+		conflicting = append(conflicting, "--source")
+	}
+	if updateChannel != "" {
+		conflicting = append(conflicting, "--channel")
+	}
+	if updateVersion != "" {
+		conflicting = append(conflicting, "--version")
+	}
+	if updateAllowDowngrade {
+		conflicting = append(conflicting, "--allow-downgrade")
+	}
+	if len(conflicting) > 0 {
+		return fmt.Errorf("--rollback cannot be combined with %s", strings.Join(conflicting, ", "))
+	}
+	return nil
+}
+
 func runUpdate(cmd *cobra.Command, _ []string) error {
+	if err := validateUpdateFlags(); err != nil {
+		return err
+	}
+
 	globalCfg, warnings, err := config.LoadGlobalCLIUpdateConfig()
 	if err != nil {
 		return fmt.Errorf("load global cli.update settings: %w", err)
@@ -116,6 +149,14 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 				"Downgrade scion from %s to %s? [y/N]: ",
 				cliupdate.SanitizeVersionForDisplay(current),
 				cliupdate.SanitizeVersionForDisplay(target),
+			))
+		}
+		opts.ConfirmApply = func(current, target, source string) (bool, error) {
+			return promptYesNo(fmt.Sprintf(
+				"Update scion from %s to %s (source: %s)? [y/N]: ",
+				cliupdate.SanitizeVersionForDisplay(current),
+				cliupdate.SanitizeVersionForDisplay(target),
+				source,
 			))
 		}
 	}
@@ -188,4 +229,8 @@ func init() {
 	updateCmd.Flags().BoolVar(&updateRollback, "rollback", false, "Restore the previous binary from backup")
 	updateCmd.Flags().BoolVarP(&updateYes, "yes", "y", false, "Skip interactive confirmation (never bypasses --allow-downgrade)")
 	updateCmd.Flags().BoolVar(&updateForceReplace, "force-replace", false, "Bypass package-manager installation guard")
+
+	for _, flag := range []string{"check", "dry-run", "source", "channel", "version", "allow-downgrade"} {
+		updateCmd.MarkFlagsMutuallyExclusive("rollback", flag)
+	}
 }
