@@ -218,7 +218,7 @@ func TestRecallWire_ExperimentOffRefusesSubprotocol(t *testing.T) {
 	w := newRecallWire(t, false, "x")
 	conn := w.dial(t, SubprotocolV1Recall, SubprotocolV1FeedTimeZone, SubprotocolV1)
 	if conn.Subprotocol() == SubprotocolV1Recall {
-		t.Fatal("recall subprotocol granted while hub.voice_recall is off")
+		t.Fatal("recall subprotocol granted while hub.voice_mode is off")
 	}
 	if conn.Subprotocol() != SubprotocolV1FeedTimeZone {
 		t.Fatalf("subprotocol = %q, want fallback %q", conn.Subprotocol(), SubprotocolV1FeedTimeZone)

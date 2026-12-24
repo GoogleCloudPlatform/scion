@@ -264,7 +264,7 @@
 - [delegate.replies.bulkdismiss](#delegaterepliesbulkdismiss) — Bulk-dismiss snapshot-scoped or explicit pending containerless delegate replies for the caller without overwriting completed replies or later arrivals (behind hub.voice_mode)
 - [delegate.interactions.list](#delegateinteractionslist) — List bounded 7-day read-only reload history (accepted dispatches without outbound body and explicitly completed replies) for the caller's personal delegate, rechecking live owner standing and target access per item (behind hub.voice_mode)
 - [delegate.interactions.clearplayed](#delegateinteractionsclearplayed) — Hide previously played containerless delegate replies from Voice history without deleting messages or completion records (behind hub.voice_mode)
-- [delegate.sources.get](#delegatesourcesget) — Reopen a single authorized delegate reply or outbound message source with verbatim body after live owner standing, ownership, and target-agent authorization recheck (behind hub.voice_mode and hub.voice_recall)
+- [delegate.sources.get](#delegatesourcesget) — Reopen a single authorized delegate reply or outbound message source with verbatim body after live owner standing, ownership, and target-agent authorization recheck (behind hub.voice_mode)
 - [chat.prefs.read](#chatprefsread) — Read the caller's visibility preference for an agent's chat thread. Needs agent:read on the agent; a token also needs inbox:read for the agent's project
 - [chat.prefs.update](#chatprefsupdate) — Write the caller's visibility preference for an agent's chat thread. Needs agent:read on the agent; a token also needs inbox:write for the agent's project
 - [chat.space.list](#chatspacelist) — List the chat spaces: the projects the caller can read. A project token lists only its boundary project; the caller's rail preferences need inbox:read on a hub boundary
@@ -10557,7 +10557,7 @@
 
 **Domain:** delegate
 
-**Description:** Reopen a single authorized delegate reply or outbound message source with verbatim body after live owner standing, ownership, and target-agent authorization recheck (behind hub.voice_mode and hub.voice_recall)
+**Description:** Reopen a single authorized delegate reply or outbound message source with verbatim body after live owner standing, ownership, and target-agent authorization recheck (behind hub.voice_mode)
 
 ### Entry Points
 

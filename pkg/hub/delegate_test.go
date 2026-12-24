@@ -895,7 +895,6 @@ func TestDelegateRecallProjects_MatchesHTTPListProjects(t *testing.T) {
 	spyDisp := &spyDelegateDispatcher{}
 	srv.dispatcher = spyDisp
 	setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
-	setServerExperimentDefault(t, srv, experiments.VoiceRecall, true)
 
 	alice := &store.User{ID: uuid.NewString(), Email: "proj-alice@example.com", DisplayName: "Alice", Role: "member", Status: store.UserStatusActive}
 	bob := &store.User{ID: uuid.NewString(), Email: "proj-bob@example.com", DisplayName: "Bob", Role: "member", Status: store.UserStatusActive}
@@ -1079,14 +1078,8 @@ func TestDelegateSource_AuthzAndNonEnumeration(t *testing.T) {
 	assert.Equal(t, http.StatusMethodNotAllowed, recPost.Code)
 	assert.Equal(t, "no-store", recPost.Header().Get("Cache-Control"))
 
-	// Enable hub.voice_mode only -> still 404 experiment_disabled (hub.voice_recall required).
+	// Enable hub.voice_mode (governs verified reply recall and source reopen).
 	setServerExperimentDefault(t, srv, experiments.VoiceMode, true)
-	recRecallOff := doDelegateUserRequest(t, srv, http.MethodGet, "/api/v1/delegate/sources/"+replyMsg.ID, alice, nil)
-	assert.Equal(t, http.StatusNotFound, recRecallOff.Code)
-	assert.Contains(t, recRecallOff.Body.String(), "experiment_disabled")
-
-	// Enable hub.voice_recall as well.
-	setServerExperimentDefault(t, srv, experiments.VoiceRecall, true)
 
 	// 2. Non-session credential (UAT bearer) is rejected (403, session-only).
 	uatToken := mintDelegateTestUAT(t, s, alice.ID, projA.ID, []string{"project:read", "agent:message"})

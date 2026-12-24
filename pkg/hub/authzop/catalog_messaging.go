@@ -1100,7 +1100,7 @@ var messagingOperations = []OperationSpec{
 	{
 		ID:          "delegate.sources.get",
 		Domain:      "delegate",
-		Description: "Reopen a single authorized delegate reply or outbound message source with verbatim body after live owner standing, ownership, and target-agent authorization recheck (behind hub.voice_mode and hub.voice_recall)",
+		Description: "Reopen a single authorized delegate reply or outbound message source with verbatim body after live owner standing, ownership, and target-agent authorization recheck (behind hub.voice_mode)",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/delegate/sources/{message_id}", Method: "GET"},
 		},

@@ -48,7 +48,7 @@ const (
 // path's AuthorizeCallerToAgent), owner/delegate/conversation/project
 // isolation per row, and the fail-closed parent link check.
 func (h *Handlers) ReadRecall(ctx context.Context, caller principal.Identity, q recall.Query) (recall.Facts, error) {
-	if !h.deps.ExperimentEnabled(experiments.VoiceRecall) {
+	if !h.deps.ExperimentEnabled(experiments.VoiceMode) {
 		return recall.Facts{}, ErrExperimentDisabled
 	}
 	user, err := h.verifyActiveCaller(ctx, caller)

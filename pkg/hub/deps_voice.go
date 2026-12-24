@@ -65,10 +65,10 @@ func (d voiceDeps) AutoTurnsEnabled() bool {
 	return d.s.experimentEnabled(experiments.VoiceMode)
 }
 
-// RecallEnabled reports whether verified reply recall may be offered: both
-// voice mode and hub.voice_recall must be on.
+// RecallEnabled reports whether verified reply recall may be offered: governed
+// by hub.voice_mode (ptone/scion#12668).
 func (d voiceDeps) RecallEnabled() bool {
-	return d.s.experimentEnabled(experiments.VoiceMode) && d.s.experimentEnabled(experiments.VoiceRecall)
+	return d.s.experimentEnabled(experiments.VoiceMode)
 }
 
 // ReplyRendererEnabled reports whether optional single-reply summary rendering
