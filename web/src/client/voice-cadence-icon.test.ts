@@ -31,7 +31,7 @@ describe('voice-cadence icon bundling', () => {
   it('is the five-bar cadence mark, not the legacy head outline', () => {
     const svg = readFileSync(resolve(__dirname, '../../icons/voice-cadence.svg'), 'utf8');
     expect(svg).toContain('viewBox="0 0 24 24"');
-    expect(svg.match(/[Mm]\d/g)).toHaveLength(1);
+    expect(svg.match(/M\d/g)).toHaveLength(5);
     expect(svg.match(/v-?\d/g)).toHaveLength(5);
   });
 
