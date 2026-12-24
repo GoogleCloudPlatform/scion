@@ -593,6 +593,8 @@ export class VoiceController {
   private pendingCountKnown = false;
   private offscreenPendingCount = 0;
   private hasHydratedOnce = false;
+  private pendingHydrationStaleRetryRev = -1;
+  private historyHydrationStaleRetryRev = -1;
   private replyIdByMessageId = new Map<string, string>();
   private messageIdByReplyId = new Map<string, string>();
   private dismissingMessageIds = new Set<string>();
@@ -1308,12 +1310,21 @@ export class VoiceController {
         ? body.revision
         : undefined;
     if (responseRevision !== undefined && responseRevision < this.maxSeenRevision) {
+      if (this.pendingHydrationStaleRetryRev < this.maxSeenRevision) {
+        this.pendingHydrationStaleRetryRev = this.maxSeenRevision;
+        if (this.hydration === 'loading') {
+          this.hydration = 'idle';
+        }
+        void this.hydratePendingReplies();
+        return;
+      }
       if (this.hydration === 'loading') {
         this.hydration = 'ready';
         this.notify();
       }
       return;
     }
+    this.pendingHydrationStaleRetryRev = -1;
     if (responseRevision !== undefined && responseRevision > this.maxSeenRevision) {
       this.maxSeenRevision = responseRevision;
     }
@@ -1471,12 +1482,21 @@ export class VoiceController {
         ? body.revision
         : undefined;
     if (responseRevision !== undefined && responseRevision < this.maxSeenRevision) {
+      if (this.historyHydrationStaleRetryRev < this.maxSeenRevision) {
+        this.historyHydrationStaleRetryRev = this.maxSeenRevision;
+        if (this.historyHydration === 'loading') {
+          this.historyHydration = 'idle';
+        }
+        void this.hydrateInteractionHistory();
+        return;
+      }
       if (this.historyHydration === 'loading') {
         this.historyHydration = 'ready';
         this.notify();
       }
       return;
     }
+    this.historyHydrationStaleRetryRev = -1;
     if (responseRevision !== undefined && responseRevision > this.maxSeenRevision) {
       this.maxSeenRevision = responseRevision;
     }
@@ -4024,6 +4044,8 @@ export class VoiceController {
       this.pendingCountKnown = false;
       this.offscreenPendingCount = 0;
       this.hasHydratedOnce = false;
+      this.pendingHydrationStaleRetryRev = -1;
+      this.historyHydrationStaleRetryRev = -1;
       this.replyIdByMessageId.clear();
       this.messageIdByReplyId.clear();
       this.dismissingMessageIds.clear();

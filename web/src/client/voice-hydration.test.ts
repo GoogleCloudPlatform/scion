@@ -666,4 +666,131 @@ describe('VoiceController pending-reply hydration', () => {
     expect(controller.getState().pendingItems.map((e) => e.card.message_id)).toEqual(['m2']);
     expect(controller.getState().maxSeenRevision).toBe(12);
   });
+
+  it('triggers a bounded follow-up re-hydrate on stale first-load responses and converges when fresh revision arrives', async () => {
+    const firstReplies = deferred<Response>();
+    const firstInteractions = deferred<Response>();
+    let repliesCalls = 0;
+    let interactionsCalls = 0;
+
+    stubFetch((url) => {
+      if (url.includes('/interactions')) {
+        interactionsCalls++;
+        if (interactionsCalls === 1) return firstInteractions.promise;
+        return Promise.resolve(
+          jsonResponse({
+            delegateId: 'del-stale',
+            revision: 5,
+            dispatches: [],
+            completedReplies: [
+              {
+                id: 'r-hist-1',
+                messageId: 'm-hist-1',
+                senderAgentSlug: 'builder',
+                body: 'Completed before reload.',
+                state: 'acknowledged',
+                ackReason: 'completed',
+                createdAt: '2026-06-01T09:50:00Z',
+                first_completed_at: '2026-06-01T09:51:00Z',
+                updated_revision: 3,
+              },
+            ],
+          })
+        );
+      }
+      repliesCalls++;
+      if (repliesCalls === 1) return firstReplies.promise;
+      return Promise.resolve(
+        jsonResponse({
+          delegateId: 'del-stale',
+          revision: 5,
+          total_pending_count: 2,
+          replies: [
+            { ...reply('m1'), created_revision: 4 },
+            { ...reply('m2'), created_revision: 5 },
+          ],
+        })
+      );
+    });
+
+    const { controller, sockets } = harness();
+    const pReplies = controller.hydratePendingReplies();
+    const pInteractions = controller.hydrateInteractionHistory();
+
+    // A live WS card advances maxSeenRevision to 5 before the initial GETs resolve.
+    await controller.connect();
+    sockets[0].receive(card('m2', { arrival_seq: 1, revision: 5, created_revision: 5 }));
+    expect(controller.getState().pendingCountKnown).toBe(false);
+
+    // Initial GETs resolve with stale revision 4 (< 5) -> each schedules one follow-up GET.
+    firstReplies.resolve(
+      jsonResponse({
+        delegateId: 'del-stale',
+        revision: 4,
+        total_pending_count: 1,
+        replies: [{ ...reply('m1'), created_revision: 4 }],
+      })
+    );
+    firstInteractions.resolve(
+      jsonResponse({
+        delegateId: 'del-stale',
+        revision: 4,
+        dispatches: [],
+        completedReplies: [],
+      })
+    );
+    await Promise.all([pReplies, pInteractions]);
+
+    await vi.waitFor(() => {
+      expect(controller.getState().pendingCountKnown).toBe(true);
+      expect(controller.getState().pendingCount).toBe(2);
+      expect(controller.getState().previouslyPlayedItems.map((e) => e.card.message_id)).toEqual([
+        'm-hist-1',
+      ]);
+    });
+    expect(repliesCalls).toBe(2);
+    expect(interactionsCalls).toBe(2);
+  });
+
+  it('stops cleanly after one bounded follow-up re-hydrate when responses remain persistently stale', async () => {
+    const firstReplies = deferred<Response>();
+    let repliesCalls = 0;
+
+    stubFetch((url) => {
+      if (url.includes('/interactions')) {
+        return Promise.resolve(jsonResponse({ revision: 5, dispatches: [], completedReplies: [] }));
+      }
+      if (url.includes('/replies')) {
+        repliesCalls++;
+        if (repliesCalls === 1) return firstReplies.promise;
+      }
+      return Promise.resolve(
+        jsonResponse({
+          delegateId: 'del-loop',
+          revision: 4,
+          total_pending_count: 1,
+          replies: [reply('m1')],
+        })
+      );
+    });
+
+    const { controller, sockets } = harness();
+    const p = controller.hydratePendingReplies();
+    await controller.connect();
+    sockets[0].receive(card('m-live', { arrival_seq: 1, revision: 5, created_revision: 5 }));
+
+    firstReplies.resolve(
+      jsonResponse({
+        delegateId: 'del-loop',
+        revision: 4,
+        total_pending_count: 1,
+        replies: [reply('m1')],
+      })
+    );
+    await p;
+    await vi.waitFor(() => expect(controller.getState().hydration).toBe('ready'));
+
+    // Exactly 1 initial GET + 1 bounded follow-up GET (never loops to a 3rd GET).
+    expect(repliesCalls).toBe(2);
+  });
 });
