@@ -280,6 +280,10 @@ func (s *Service) HandleLinkStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Best-effort sweep of expired challenges so abandoned rows do not retain
+	// nonce/pkce_verifier material indefinitely.
+	_, _ = s.deps.Store().DeleteExpiredIdentityLinkChallenges(ctx, now)
+
 	challenge := &store.IdentityLinkChallenge{
 		StateHash:            sha256Hex(state),
 		CSRFCookieHash:       sha256Hex(csrfToken),
@@ -406,6 +410,13 @@ func (s *Service) CompleteLink(ctx context.Context, sessUser SessionUser, code, 
 	if liveUser.SessionGeneration != ch.SessionGeneration {
 		return redirectAfter, ErrSessionRevoked
 	}
+	initID := ch.InitiatingIdentityID
+	if initID == "" {
+		initID = sessUser.LoginIdentityID
+	}
+	if err := verifyInitiatingIdentityExists(ctx, s.deps.Store(), initID, sessUser.UserID); err != nil {
+		return redirectAfter, err
+	}
 
 	callbackURL := strings.TrimRight(s.deps.WebBaseURL(), "/") + "/auth/link/callback/google"
 	idToken, clientID, err := s.deps.ExchangeGoogleCodeWithPKCE(ctx, code, callbackURL, ch.PKCEVerifier)
@@ -466,6 +477,9 @@ func (s *Service) CompleteLink(ctx context.Context, sessUser SessionUser, code, 
 		}
 		if lockedUser.SessionGeneration != ch.SessionGeneration {
 			return ErrSessionRevoked
+		}
+		if err := verifyInitiatingIdentityExists(ctx, tx, initID, sessUser.UserID); err != nil {
+			return err
 		}
 
 		// 1. Check subject binding conflict / idempotency.
@@ -954,6 +968,23 @@ func mapLinkErrorCode(err error) string {
 	default:
 		return ErrCodeOAuthExchangeFailed
 	}
+}
+
+func verifyInitiatingIdentityExists(ctx context.Context, st store.Store, initID, userID string) error {
+	if initID == "" {
+		return nil
+	}
+	binding, err := st.GetExternalIdentityByID(ctx, initID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return ErrSessionRevoked
+		}
+		return err
+	}
+	if binding == nil || binding.UserID != userID {
+		return ErrSessionRevoked
+	}
+	return nil
 }
 
 func randomURLSafeToken(numBytes int) (string, error) {

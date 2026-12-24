@@ -1211,13 +1211,11 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "/api/v1/admin/users/{userId}/identities", RouteID: "admin.users.identities.list",
 		Classification: RouteHubAdmin,
 		Permission:     "user.update", Resource: "user", Action: "update",
-		BearerTarget: "hub_instance",
 	},
 	"/api/v1/admin/users/{userId}/identities/{id}": {
 		Pattern: "/api/v1/admin/users/{userId}/identities/{id}", RouteID: "admin.users.identities.unlink",
 		Classification: RouteHubAdmin,
 		Permission:     "user.update", Resource: "user", Action: "update",
-		BearerTarget: "hub_instance",
 	},
 	"/api/v1/admin/invites": {
 		Pattern: "/api/v1/admin/invites", RouteID: "admin.invites",

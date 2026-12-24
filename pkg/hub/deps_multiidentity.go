@@ -267,7 +267,10 @@ func (d multiIdentityDeps) SyncUserAdminRoleTx(ctx context.Context, tx store.Sto
 	if user == nil {
 		return false, nil
 	}
-	emails := collectVerifiedGoogleEmails(ctx, tx, user.ID, user.Email)
+	emails, err := collectVerifiedGoogleEmails(ctx, tx, user.ID, user.Email)
+	if err != nil {
+		return false, err
+	}
 	uiPromoted := user.Role == store.UserRoleAdmin && hasUIPromotedBinding(ctx, tx, user.ID)
 	newRole := determineUserRoleForEmails(emails, d.s.AdminEmails(), user.Role, d.s.demotionSafe.Load(), uiPromoted, d.s.DefaultUserRole())
 	if newRole == user.Role {
@@ -314,14 +317,14 @@ func (d multiIdentityDeps) EmitAuditEvent(ctx context.Context, event auditevent.
 	}
 }
 
-func collectVerifiedGoogleEmails(ctx context.Context, st store.Store, userID, primaryEmail string) []string {
+func collectVerifiedGoogleEmails(ctx context.Context, st store.Store, userID, primaryEmail string) ([]string, error) {
 	emails := make([]string, 0, 4)
 	if primaryEmail != "" {
 		emails = append(emails, strings.ToLower(strings.TrimSpace(primaryEmail)))
 	}
 	bindings, err := st.GetExternalIdentitiesByUserID(ctx, userID)
 	if err != nil {
-		return emails
+		return nil, err
 	}
 	for _, b := range bindings {
 		if b == nil || b.Provider != multiidentity.ProviderGoogle || !b.EmailVerified {
@@ -332,7 +335,7 @@ func collectVerifiedGoogleEmails(ctx context.Context, st store.Store, userID, pr
 			emails = append(emails, em)
 		}
 	}
-	return emails
+	return emails, nil
 }
 
 func (s *Server) multiIdentityArea() *multiidentity.Service {

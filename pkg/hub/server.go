@@ -5223,6 +5223,7 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	srv.scimHandlers = scimserver.NewSCIMHandlers(scimDeps{srv})
 	srv.mcpOAuthRuntime = mcpoauth.NewRuntime()
 	srv.multiIdentityRuntime = multiidentity.NewRuntime()
+	srv.googleLinkValidator = googleValidator
 
 	srv.cspReportLimiter = newCSPReportLimiter(cfg.TrustedProxies)
 

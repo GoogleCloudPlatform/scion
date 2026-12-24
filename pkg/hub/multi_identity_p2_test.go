@@ -20,12 +20,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/multiidentity"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
@@ -412,4 +414,35 @@ func TestMultiIdentityP2_AdminEndpoints_AuthzAndUnlink(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+tokAdmin)
 	srv.Handler().ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusConflict, rec.Code)
+}
+
+func TestMultiIdentityP2_ServerInitializesGoogleLinkValidatorAndPropagatesSyncRoleError(t *testing.T) {
+	ctx := context.Background()
+	srv, st := testServer(t)
+	assert.NotNil(t, srv.googleLinkValidator, "New must initialize googleLinkValidator with the shared JWKS validator")
+
+	srv.config.AdminEmails = []string{"admin@corp.example"}
+	srv.demotionSafe.Store(true)
+
+	admin := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "admin@gmail.com",
+		DisplayName: "Admin",
+		Role:        store.UserRoleAdmin,
+		Status:      store.UserStatusActive,
+	}
+	require.NoError(t, st.CreateUser(ctx, admin))
+
+	injectedErr := errors.New("simulated external identity lookup failure")
+	faultStore := &hubstorefakes.HookStore{
+		Store: st,
+		OnGetExternalIdentitiesByUserID: func(context.Context, string) ([]*store.ExternalIdentityBinding, error) {
+			return nil, injectedErr
+		},
+	}
+
+	demoted, err := (multiIdentityDeps{s: srv}).SyncUserAdminRoleTx(ctx, faultStore, admin)
+	require.ErrorIs(t, err, injectedErr)
+	assert.False(t, demoted)
+	assert.Equal(t, store.UserRoleAdmin, admin.Role, "store error must not demote an admin user")
 }

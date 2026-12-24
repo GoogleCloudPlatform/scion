@@ -477,6 +477,72 @@ func TestLinkFlow_SecurityInvariants(t *testing.T) {
 		limitedSvc.HandleLinkStart(rec3, req3)
 		assert.Equal(t, http.StatusTooManyRequests, rec3.Code)
 	})
+
+	t.Run("expired challenges are swept on link start", func(t *testing.T) {
+		expiredState := "expired-sweep-state"
+		expiredCSRF := "expired-sweep-csrf"
+		require.NoError(t, deps.st.CreateIdentityLinkChallenge(context.Background(), &store.IdentityLinkChallenge{
+			StateHash:         sha256Hex(expiredState),
+			CSRFCookieHash:    sha256Hex(expiredCSRF),
+			UserID:            alice.ID,
+			SessionGeneration: alice.SessionGeneration,
+			Purpose:           store.IdentityLinkPurposeLink,
+			Provider:          ProviderGoogle,
+			Nonce:             "stale-nonce",
+			PKCEVerifier:      "stale-verifier",
+			ExpiresAt:         deps.now.Add(-time.Minute),
+		}))
+
+		// Starting a new link challenge must delete the expired row.
+		_, _, _ = startLink(t)
+
+		// Probing with a timestamp before the expired row's expires_at proves
+		// the row was physically deleted rather than merely filtered by time.
+		_, err := deps.st.ConsumeIdentityLinkChallenge(
+			context.Background(),
+			sha256Hex(expiredState),
+			sha256Hex(expiredCSRF),
+			alice.ID,
+			store.IdentityLinkPurposeLink,
+			deps.now.Add(-2*time.Minute),
+		)
+		require.ErrorIs(t, err, store.ErrNotFound)
+	})
+
+	t.Run("unlinking initiating login identity revokes in-flight link challenge", func(t *testing.T) {
+		// Seed a dedicated user with two identities so we can delete the
+		// initiating identity without changing session_generation.
+		carol, carolInit := seedUserWithGoogleIdentity(t, deps.st, "carol@corp.example", store.UserRoleMember, "sub-carol-init")
+		origCaller := deps.caller
+		origSess := deps.webSession
+		defer func() {
+			deps.caller = origCaller
+			deps.webSession = origSess
+		}()
+		deps.caller = principal.NewAuthenticatedUser(carol.ID, carol.Email, carol.DisplayName, carol.Role, "web").
+			WithLoginIdentity(carolInit.ID, carol.Email, "corp.example", deps.now.Add(-2*time.Minute))
+		deps.webSession = SessionUser{UserID: carol.ID, LoginIdentityID: carolInit.ID, LoginEmail: carol.Email}
+
+		state, nonce, csrf := startLink(t)
+
+		// Delete initiating identity without bumping session_generation.
+		require.NoError(t, deps.st.DeleteExternalIdentity(context.Background(), carolInit.ID))
+
+		deps.validatedID = &googleid.ValidatedGoogleIdentity{
+			Subject:       "sub-carol-target",
+			Email:         "carol.target@corp.example",
+			EmailVerified: true,
+			HostedDomain:  "corp.example",
+			Issuer:        googleid.GoogleCanonicalIssuer,
+			Nonce:         nonce,
+		}
+		_, err := svc.CompleteLink(context.Background(), deps.webSession, "code", state, csrf)
+		require.ErrorIs(t, err, ErrSessionRevoked)
+
+		// Target identity must NOT have been created.
+		_, getErr := deps.st.GetExternalIdentity(context.Background(), ProviderGoogle, googleid.GoogleCanonicalIssuer, "sub-carol-target")
+		require.ErrorIs(t, getErr, store.ErrNotFound)
+	})
 }
 
 func TestSetPrimaryAndUnlink_GuardsAndConcurrency(t *testing.T) {
