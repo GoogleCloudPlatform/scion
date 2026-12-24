@@ -1482,13 +1482,13 @@ describe('mode switcher: Voice navigation icon', () => {
         const button = sw.querySelector('button[data-mode="voice"]');
         expect(button?.getAttribute('aria-label')).toBe('Live Assistant');
         expect(button?.querySelector('.mode-label')?.textContent?.trim()).toBe('Live');
-        expect(button?.querySelector('sl-icon')?.getAttribute('name')).toBe('voice-head');
+        expect(button?.querySelector('sl-icon')?.getAttribute('name')).toBe('voice-cadence');
       }
 
       const dropdown = el.shadowRoot?.querySelector('.compact-mode-dropdown');
       const item = dropdown?.querySelector('sl-menu-item[value="voice"]');
       expect(item?.querySelector('sl-icon[slot="prefix"]')?.getAttribute('name')).toBe(
-        'voice-head'
+        'voice-cadence'
       );
       expect(item?.textContent?.trim()).toContain('Live');
       el.remove();
@@ -1497,7 +1497,7 @@ describe('mode switcher: Voice navigation icon', () => {
     const selected = await mountHeader({ currentPath: '/voice' });
     const dropdown = selected.shadowRoot?.querySelector('.compact-mode-dropdown');
     expect(dropdown?.querySelector('.mode-trigger .mode-icon sl-icon')?.getAttribute('name')).toBe(
-      'voice-head'
+      'voice-cadence'
     );
     expect(dropdown?.querySelector('.mode-trigger .mode-dropdown-label')?.textContent?.trim()).toBe(
       'Live'

@@ -19,18 +19,25 @@ import { readFileSync } from 'fs';
 import { resolve } from 'path';
 
 /** The Voice navigation icon is project-owned and must ship in production builds. */
-describe('voice-head icon bundling', () => {
+describe('voice-cadence icon bundling', () => {
   it('has a tracked source SVG that uses currentColor and no external references', () => {
-    const svg = readFileSync(resolve(__dirname, '../../icons/voice-head.svg'), 'utf8');
+    const svg = readFileSync(resolve(__dirname, '../../icons/voice-cadence.svg'), 'utf8');
     expect(svg).toContain('<svg');
     expect(svg).toContain('currentColor');
     expect(svg).not.toMatch(/https?:\/\/(?!www\.w3\.org)/);
     expect(svg).not.toMatch(/<script|href=/i);
   });
 
+  it('is the five-bar cadence mark, not the legacy head outline', () => {
+    const svg = readFileSync(resolve(__dirname, '../../icons/voice-cadence.svg'), 'utf8');
+    expect(svg).toContain('viewBox="0 0 24 24"');
+    expect(svg.match(/M\d/g)).toHaveLength(5);
+    expect(svg.match(/v-?\d/g)).toHaveLength(5);
+  });
+
   it('is copied by the icon bundling script into the served icon directory', () => {
     const copied = readFileSync(
-      resolve(__dirname, '../../public/shoelace/assets/icons/voice-head.svg'),
+      resolve(__dirname, '../../public/shoelace/assets/icons/voice-cadence.svg'),
       'utf8'
     );
     expect(copied).toContain('<svg');
