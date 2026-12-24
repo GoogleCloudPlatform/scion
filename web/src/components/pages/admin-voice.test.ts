@@ -1217,15 +1217,19 @@ describe('scion-page-admin-voice', () => {
     });
   });
 
-  it('hides Reply summary text model section when reply_renderer_experiment_enabled is false or omitted', async () => {
-    await mountLoaded(CONFIGURED_GEMINI_PAYLOAD);
+  it('hides Reply summary text model section when experiment_enabled is false even if stale reply_renderer_experiment_enabled is true', async () => {
+    await mountLoaded({
+      ...CONFIGURED_GEMINI_PAYLOAD,
+      experiment_enabled: false,
+      reply_renderer_experiment_enabled: true,
+    });
     expect(el.shadowRoot?.querySelector('[data-reply-renderer-section]')).toBeNull();
   });
 
-  it('renders isolated Reply summary text model section when reply_renderer_experiment_enabled is true and clears draft key on provider switch', async () => {
+  it('renders isolated Reply summary text model section when experiment_enabled is true with no retired child badge and clears draft key on provider switch', async () => {
     await mountLoaded({
       ...CONFIGURED_GEMINI_PAYLOAD,
-      reply_renderer_experiment_enabled: true,
+      experiment_enabled: true,
       reply_renderer_provider: '',
       effective_reply_renderer_provider: '',
       reply_renderer_provider_source: 'none',
@@ -1233,6 +1237,9 @@ describe('scion-page-admin-voice', () => {
 
     const section = el.shadowRoot?.querySelector('[data-reply-renderer-section]');
     expect(section).toBeTruthy();
+    const normalizedText = (section?.textContent ?? '').replace(/\s+/g, ' ');
+    expect(normalizedText).not.toContain('hub.voice_reply_renderer');
+    expect(normalizedText).toContain('no fallback to live Voice provider credentials');
 
     const providerSel = el.shadowRoot?.querySelector(
       '[data-reply-renderer-provider-select]'
@@ -1245,6 +1252,8 @@ describe('scion-page-admin-voice', () => {
       '[data-reply-renderer-model-input]'
     ) as unknown as { value: string; dispatchEvent: (e: Event) => boolean };
     expect(modelInput.value).toBe(''); // No default model
+    expect(section?.textContent).toContain('Unconfigured (fails closed)');
+    expect(section?.textContent).toContain('Missing');
 
     const keyInput = el.shadowRoot?.querySelector(
       '[data-reply-renderer-api-key-input]'

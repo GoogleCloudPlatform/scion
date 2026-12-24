@@ -823,7 +823,7 @@ const (
 
 // CapabilityReplyRendererV1 is the session capability that enables additive
 // single-reply summary vs full-read rendition fields (has_summary,
-// active_rendition, rendition) when hub.voice_reply_renderer is enabled.
+// active_rendition, rendition) when hub.voice_mode is enabled.
 const CapabilityReplyRendererV1 = "reply_renderer_v1"
 
 // RenditionKind identifies whether a spoken reply playback or caption is a
@@ -964,7 +964,7 @@ type SessionReadyMessage struct {
 	// decoders never see unknown fields.
 	Capabilities []string `json:"capabilities,omitempty"`
 	// ReplyRendererV1 is true only when the client requested reply_renderer_v1
-	// and the Hub experiment hub.voice_reply_renderer is enabled.
+	// and the Hub experiment hub.voice_mode is enabled.
 	ReplyRendererV1 bool `json:"reply_renderer_v1,omitempty"`
 	// Continuity fields are populated only when SubprotocolV1Ext and the
 	// "continuity" capability are negotiated.

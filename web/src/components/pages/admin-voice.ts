@@ -717,7 +717,7 @@ export class ScionPageAdminVoice extends LitElement {
   }
 
   private renderReplyRendererSection(cfg: AdminVoicePayload) {
-    if (!cfg.reply_renderer_experiment_enabled) return nothing;
+    if (!cfg.experiment_enabled) return nothing;
     const draftProvider = isConfiguredProvider(this.replyRendererProvider)
       ? this.replyRendererProvider
       : null;
@@ -744,12 +744,12 @@ export class ScionPageAdminVoice extends LitElement {
       <div class="section-card" data-reply-renderer-section>
         <div class="section-heading-row">
           <h2>Reply summary text model</h2>
-          <sl-badge variant="neutral">hub.voice_reply_renderer</sl-badge>
         </div>
         <p class="section-desc">
-          Optionally configure a separate text-only model for single-reply spoken summaries. There
-          is no default model and no automatic fallback to Realtime voice credentials or another
-          provider.
+          Optionally configure a separate text-only model for single-reply spoken summaries when
+          Voice Mode is enabled. Requires an explicit provider, model, and dedicated summary API key
+          — missing any of these keeps summary rendering off with no default model and no fallback
+          to live Voice provider credentials.
         </p>
 
         <div class="field-group">

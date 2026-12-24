@@ -25,7 +25,7 @@ import (
 
 // SetReplyRenderer configures the optional single-reply ReplyRenderer and
 // whether the Hub allows negotiating the reply_renderer_v1 capability
-// (gated on hub.voice_reply_renderer). When allowed is false, Session behaves
+// (gated on hub.voice_mode). When allowed is false, Session behaves
 // identically to the default sanitizer path and never negotiates
 // reply_renderer_v1 or invokes renderer.
 func (s *Session) SetReplyRenderer(renderer replyrender.ReplyRenderer, userID string, allowed bool) {
@@ -43,7 +43,7 @@ func (s *Session) SetReplyRenderer(renderer replyrender.ReplyRenderer, userID st
 }
 
 // ReplyRendererNegotiated reports whether the active session epoch negotiated
-// reply_renderer_v1 (client requested it and hub.voice_reply_renderer is on).
+// reply_renderer_v1 (client requested it and hub.voice_mode is on).
 func (s *Session) ReplyRendererNegotiated() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

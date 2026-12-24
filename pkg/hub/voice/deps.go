@@ -232,8 +232,8 @@ type Deps interface {
 	// ReadRecall builds read-only facts from durable records for the caller,
 	// re-authorized per item. It never writes.
 	ReadRecall(ctx context.Context, snap AuthSnapshot, q recall.Query) (recall.Facts, error)
-	// ReplyRendererEnabled reports whether hub.voice_reply_renderer (and voice
-	// mode) allow single-reply summary rendering and reply_renderer_v1.
+	// ReplyRendererEnabled reports whether hub.voice_mode allows single-reply
+	// summary rendering and reply_renderer_v1.
 	ReplyRendererEnabled() bool
 }
 

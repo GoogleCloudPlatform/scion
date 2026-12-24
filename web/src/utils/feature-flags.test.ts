@@ -172,6 +172,25 @@ describe('feature-flags: voice_auto_turn_detection flag retired into hub.voice_m
   });
 });
 
+describe('feature-flags: voice_reply_renderer flag retired into hub.voice_mode', () => {
+  it('does not export VOICE_REPLY_RENDERER_FLAG or voiceReplyRendererEnabled', () => {
+    type HasFlag = 'VOICE_REPLY_RENDERER_FLAG' extends keyof typeof featureFlags ? true : false;
+    type HasHelper = 'voiceReplyRendererEnabled' extends keyof typeof featureFlags ? true : false;
+    const hasFlag: HasFlag = false;
+    const hasHelper: HasHelper = false;
+    expect(hasFlag).toBe(false);
+    expect(hasHelper).toBe(false);
+    expect(featureFlagExports.VOICE_REPLY_RENDERER_FLAG).toBeUndefined();
+    expect(featureFlagExports.voiceReplyRendererEnabled).toBeUndefined();
+  });
+
+  // The one allowed reference to the retired name outside compiledRetired
+  // (see the experiment-removal checklist).
+  it('the retired name resolves OFF by default (not in DEFAULT_ON_FLAGS)', () => {
+    expect(isFeatureEnabled('hub.voice_reply_renderer')).toBe(false);
+  });
+});
+
 describe('feature-flags: sse_hidden_tab_close flag removed', () => {
   it('does not export SSE_HIDDEN_TAB_CLOSE_FLAG', () => {
     type HasFlag = 'SSE_HIDDEN_TAB_CLOSE_FLAG' extends keyof typeof featureFlagExports

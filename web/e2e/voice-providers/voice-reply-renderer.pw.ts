@@ -321,8 +321,6 @@ async function installReplyRendererMockHub(
       json: {
         experiments: {
           'hub.voice_mode': true,
-          'hub.voice_auto_turn_detection': false,
-          'hub.voice_reply_renderer': hub.replyRendererV1,
         },
       },
     })

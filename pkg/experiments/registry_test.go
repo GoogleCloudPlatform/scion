@@ -628,6 +628,19 @@ func TestAsyncAgentExperimentsGraduatedRetired(t *testing.T) {
 	}
 }
 
+// TestVoiceReplyRendererExperiment_Retired pins that hub.voice_reply_renderer
+// is retired and consolidated into hub.voice_mode (ptone/scion#12668).
+func TestVoiceReplyRendererExperiment_Retired(t *testing.T) {
+	reg := Default()
+	const name = "hub.voice_reply_renderer"
+	if _, ok := reg.Lookup(name); ok {
+		t.Errorf("retired experiment %q still active in Default()", name)
+	}
+	if !reg.IsRetired(name) {
+		t.Errorf("retired experiment %q missing from Default().IsRetired", name)
+	}
+}
+
 // TestAgentEditHeld_RegisteredDefaultOn pins hub.agent_edit_held
 // (ptone/scion#3976): it changes what the hub does with config edits of a
 // running agent, so it has LayerServer, and the web UI mirrors it, so it has
