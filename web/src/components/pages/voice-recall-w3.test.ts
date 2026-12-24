@@ -819,6 +819,87 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
     expect(root.querySelector('[data-card-play-announcer]')?.textContent?.trim()).toBe('');
   });
 
+  it('announces identical failure copy once per card sequentially and concurrently without text-equality suppression', async () => {
+    const sockets: StubRecallSocket[] = [];
+    const ctrl = new VoiceController({
+      audioEngine: new StubAudioEngine(),
+      wsOptions: {
+        url: 'ws://localhost/api/v1/voice/ws',
+        wsFactory: () => {
+          const s = new StubRecallSocket();
+          sockets.push(s);
+          return s as unknown as WebSocket;
+        },
+      },
+    });
+    const el = document.createElement('scion-page-voice') as ScionPageVoice;
+    el.controller = ctrl;
+    document.body.appendChild(el);
+    cleanups.push(() => {
+      el.remove();
+      ctrl.destroyForTests();
+    });
+    const connect1 = ctrl.connect();
+    const s1 = sockets[0]!;
+    s1.ready();
+    await connect1;
+    await el.updateComplete;
+
+    // 1. Sequential identical copy across two cards:
+    //    Card A fails while disconnected -> reconnect -> Card B arrives speech_failed -> disconnect again.
+    s1.receive({
+      type: 'reply.card',
+      message_id: 'msg_seq_a',
+      sender: 'designer',
+      project: 'alpha',
+      summary: 'Card A body.',
+      arrival_seq: 1,
+      playback_state: 'speech_failed',
+    });
+    await el.updateComplete;
+    s1.close();
+    await el.updateComplete;
+
+    // Simulate clicking Play on Card A while disconnected (sets controller cardPlayAnnouncement to disconnected copy,
+    // which must NOT enter [data-card-play-announcer] or suppress Card B).
+    ctrl.selectCard('msg_seq_a');
+    await el.updateComplete;
+    await el.updateComplete;
+
+    const root = el.shadowRoot!;
+    expect(root.querySelector('[data-card-play-announcer]')?.textContent?.trim()).toBe('');
+    expect(root.querySelector('[data-reply-play-status="msg_seq_a"]')?.getAttribute('role')).toBe(
+      'status'
+    );
+
+    // Reconnect and receive Card B in speech_failed, then disconnect again.
+    const connect2 = ctrl.connect();
+    const s2 = sockets[1]!;
+    s2.ready();
+    await connect2;
+    s2.receive({
+      type: 'reply.card',
+      message_id: 'msg_seq_b',
+      sender: 'reviewer',
+      project: 'beta',
+      summary: 'Card B body.',
+      arrival_seq: 2,
+      playback_state: 'speech_failed',
+    });
+    await el.updateComplete;
+    s2.close();
+    await el.updateComplete;
+
+    // 2. Concurrent identical copy: BOTH Card A and Card B have role="status" with identical disconnected copy,
+    //    neither is silenced, and [data-card-play-announcer] does not duplicate failure copy.
+    const statusA = root.querySelector<HTMLElement>('[data-reply-play-status="msg_seq_a"]')!;
+    const statusB = root.querySelector<HTMLElement>('[data-reply-play-status="msg_seq_b"]')!;
+    expect(statusA.getAttribute('role')).toBe('status');
+    expect(statusB.getAttribute('role')).toBe('status');
+    expect(statusA.textContent?.trim()).toBe(statusB.textContent?.trim());
+    expect(root.querySelector('[data-card-play-announcer]')?.textContent?.trim()).toBe('');
+  });
+
   it('gates follow-up focus UI on recall_focus_v1, uses "Use for follow-up" / "Using this reply" + Clear copy, and shows polite refusal notice on focus_unavailable', async () => {
     // Mixed-version: without recall_focus_v1 echoed, no control renders and nothing is sent.
     const noCap = await mount();
