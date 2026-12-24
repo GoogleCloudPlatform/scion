@@ -607,29 +607,40 @@ func TestRenderer_ApprovalConditionAndMissingReasonGuards(t *testing.T) {
 		"and no other deadline updates have been posted yet."
 
 	t.Run("accepts_summary_preserving_approval_and_no_reason", func(t *testing.T) {
-		fake := &FakeGenerator{
-			Response: "Holly says two people couldn't vote, no reason was given, and she wants to leave the poll open until noon pending approval.",
+		positiveSummaries := []struct {
+			name string
+			out  string
+		}{
+			{"pending_approval", "Holly says two people couldn't vote, no reason was given, and she wants to leave the poll open until noon pending approval."},
+			{"if_it_is_approved", "Holly wants the poll open until noon if it is approved, and no reason was given for the voting issue."},
+			{"once_it_has_been_approved", "Holly wants to leave the poll open until noon once it has been approved."},
+			{"if_they_approve", "Holly says two people couldn't vote and wants the poll open until noon if they approve."},
 		}
-		r := NewRenderer(Config{Generator: fake})
-		res := r.Render(context.Background(), "u1", Request{
-			Sender:         "holly",
-			Project:        "scion",
-			ParentQuestion: "What's going on with the poll?",
-			ReplyBody:      pollReply,
-			Mode:           ModeLinkedSummary,
-		})
-		if res.Outcome != OutcomeSummarized || !res.IsSummary {
-			t.Fatalf("got outcome=%q isSummary=%v, want summarized/true", res.Outcome, res.IsSummary)
-		}
-		sys, _, _ := fake.LastRequest()
-		for _, want := range []string{
-			"pending approval condition",
-			"Never imply an unapproved request or extension was granted",
-			"state that no reason was given",
-		} {
-			if !strings.Contains(sys, want) {
-				t.Errorf("systemInstruction missing %q", want)
-			}
+		for _, tc := range positiveSummaries {
+			t.Run(tc.name, func(t *testing.T) {
+				fake := &FakeGenerator{Response: tc.out}
+				r := NewRenderer(Config{Generator: fake})
+				res := r.Render(context.Background(), "u1", Request{
+					Sender:         "holly",
+					Project:        "scion",
+					ParentQuestion: "What's going on with the poll?",
+					ReplyBody:      pollReply,
+					Mode:           ModeLinkedSummary,
+				})
+				if res.Outcome != OutcomeSummarized || !res.IsSummary {
+					t.Fatalf("case %s: got outcome=%q isSummary=%v, want summarized/true", tc.name, res.Outcome, res.IsSummary)
+				}
+				sys, _, _ := fake.LastRequest()
+				for _, want := range []string{
+					"pending approval condition",
+					"Never imply an unapproved request or extension was granted",
+					"state that no reason was given",
+				} {
+					if !strings.Contains(sys, want) {
+						t.Errorf("systemInstruction missing %q", want)
+					}
+				}
+			})
 		}
 	})
 
@@ -640,6 +651,11 @@ func TestRenderer_ApprovalConditionAndMissingReasonGuards(t *testing.T) {
 			{"dropped_approval", "Holly says two people couldn't vote and she is leaving the poll open until noon."},
 			{"false_grant_extended", "Holly says two people couldn't vote, so the poll was extended until noon pending approval."},
 			{"false_grant_approved", "Holly says two people couldn't vote and the noon extension was approved."},
+			{"extended_with_unrelated_approval_mention", "Holly says the poll is extended until noon, no reason was given. Approval is mentioned."},
+			{"extension_granted_with_trailing_pending", "Holly says extension granted until noon, pending."},
+			{"got_approval_to_extend", "Holly got approval to extend the poll until noon."},
+			{"stay_open_votes_pending", "Holly says the poll will stay open until noon, votes pending."},
+			{"approved_to_stay_open", "Holly is approved to stay open until noon pending approval."},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				fake := &FakeGenerator{Response: tc.out}
@@ -713,6 +729,7 @@ func TestRenderer_ExactTooLongTruthfulFallback(t *testing.T) {
 		t.Errorf("unexpected colliding-sender disclosure: %q", resVerbatim.Spoken)
 	}
 
+	// Explicit ModeFullRead ("Read full reply") is not capped by MaxExactSpeechRunes.
 	resFull := r.Render(context.Background(), "u1", Request{
 		Sender:         "holly",
 		Project:        "scion",
@@ -720,8 +737,8 @@ func TestRenderer_ExactTooLongTruthfulFallback(t *testing.T) {
 		ReplyBody:      longBody,
 		Mode:           ModeFullRead,
 	})
-	if resFull.Outcome != OutcomeFallbackExactTooLong || resFull.IsSummary {
-		t.Fatalf("full-read too-long outcome=%q isSummary=%v, want fallback_exact_too_long/false", resFull.Outcome, resFull.IsSummary)
+	if resFull.Outcome != OutcomeBypassedFullRead || resFull.IsSummary {
+		t.Fatalf("full-read outcome=%q isSummary=%v, want bypassed_full_read/false", resFull.Outcome, resFull.IsSummary)
 	}
 	if fake.Calls() != 0 {
 		t.Fatalf("model calls = %d, want 0", fake.Calls())

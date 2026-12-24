@@ -736,7 +736,22 @@ func TestReplyRenderer_DiagnosticsContentFreeRenderOutcome(t *testing.T) {
 		t.Errorf("unsanitized RenderOutcome leaked into structured log: %s", lines[1])
 	}
 
-	if got := SanitizeRenderOutcome(string(replyrender.OutcomeFallbackExactTooLong)); got != string(replyrender.OutcomeFallbackExactTooLong) {
-		t.Errorf("SanitizeRenderOutcome(OutcomeFallbackExactTooLong) = %q, want %q", got, replyrender.OutcomeFallbackExactTooLong)
+	for _, outcome := range []replyrender.Outcome{
+		replyrender.OutcomeSummarized,
+		replyrender.OutcomeBypassedMissingLink,
+		replyrender.OutcomeBypassedFullRead,
+		replyrender.OutcomeBypassedVerbatimAsk,
+		replyrender.OutcomeBypassedShortReply,
+		replyrender.OutcomeFallbackUnconfigured,
+		replyrender.OutcomeFallbackTimeout,
+		replyrender.OutcomeFallbackRateLimited,
+		replyrender.OutcomeFallbackBudgetCap,
+		replyrender.OutcomeFallbackProviderErr,
+		replyrender.OutcomeFallbackUnsafeOutput,
+		replyrender.OutcomeFallbackExactTooLong,
+	} {
+		if got := SanitizeRenderOutcome(string(outcome)); got != string(outcome) {
+			t.Errorf("SanitizeRenderOutcome(%q) = %q, want %q", outcome, got, outcome)
+		}
 	}
 }

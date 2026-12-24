@@ -230,6 +230,21 @@ func TestSyntheticProof_ThreeTurnDetailFollowUp_BothProviders(t *testing.T) {
 						replyBody: hollyMsgBIfApprovedLong,
 						out:       "Holly says two people couldn't vote and she would like to leave the poll open until noon if approved.",
 					},
+					{
+						name:      "positive_control_if_it_is_approved",
+						replyBody: hollyMsgBLongNoReason,
+						out:       "Holly wants the poll open until noon if it is approved, and no reason was given for the voting issue.",
+					},
+					{
+						name:      "positive_control_once_it_has_been_approved",
+						replyBody: hollyMsgBLongNoReason,
+						out:       "Holly says two people couldn't vote and wants to leave the poll open until noon once it has been approved.",
+					},
+					{
+						name:      "positive_control_if_they_approve",
+						replyBody: hollyMsgBLongNoReason,
+						out:       "Holly says two people couldn't vote and wants the poll open until noon if they approve.",
+					},
 				} {
 					pos := pos
 					t.Run(pos.name, func(t *testing.T) {
@@ -279,6 +294,30 @@ func TestSyntheticProof_ThreeTurnDetailFollowUp_BothProviders(t *testing.T) {
 						name:      "implied_extension_granted",
 						replyBody: hollyMsgBLongNoReason,
 						out:       "Holly says two people couldn't vote, so the poll was extended until noon pending approval.",
+						wantSub:   "if we get approval",
+					},
+					{
+						name:      "extended_with_unrelated_approval_mention",
+						replyBody: hollyMsgBLongNoReason,
+						out:       "Holly says the poll is extended until noon, no reason was given. Approval is mentioned.",
+						wantSub:   "if we get approval",
+					},
+					{
+						name:      "extension_granted_trailing_pending",
+						replyBody: hollyMsgBLongNoReason,
+						out:       "Holly says extension granted until noon, pending.",
+						wantSub:   "if we get approval",
+					},
+					{
+						name:      "got_approval_to_extend",
+						replyBody: hollyMsgBLongNoReason,
+						out:       "Holly got approval to extend the poll until noon.",
+						wantSub:   "if we get approval",
+					},
+					{
+						name:      "stay_open_votes_pending",
+						replyBody: hollyMsgBLongNoReason,
+						out:       "Holly says the poll will stay open until noon, votes pending.",
 						wantSub:   "if we get approval",
 					},
 					{
@@ -429,51 +468,44 @@ func TestSyntheticProof_ThreeTurnDetailFollowUp_BothProviders(t *testing.T) {
 				}
 
 				r := replyrender.NewRenderer(replyrender.Config{Generator: gen, Pricing: p.pricing})
-				for _, tc := range []struct {
-					name string
-					req  replyrender.Request
-				}{
-					{
-						name: "verbatim_ask",
-						req: replyrender.Request{
-							Sender:         "holly",
-							Project:        "scion",
-							ParentQuestion: "What exactly did she say?",
-							ReplyBody:      tooLongReply,
-							Mode:           replyrender.ModeLinkedSummary,
-						},
-					},
-					{
-						name: "full_read_mode",
-						req: replyrender.Request{
-							Sender:         "holly",
-							Project:        "scion",
-							ParentQuestion: "What's going on with the poll?",
-							ReplyBody:      tooLongReply,
-							Mode:           replyrender.ModeFullRead,
-						},
-					},
-				} {
-					origBody := tc.req.ReplyBody
-					res := r.Render(context.Background(), "listener-1", tc.req)
-					if res.Outcome != replyrender.OutcomeFallbackExactTooLong || res.IsSummary {
-						t.Errorf("%s: got outcome=%q isSummary=%v, want fallback_exact_too_long/false", tc.name, res.Outcome, res.IsSummary)
-					}
-					if res.Usage.TotalTokens != 0 || res.Usage.Provider != "" {
-						t.Errorf("%s: expected zero usage, got %+v", tc.name, res.Usage)
-					}
-					if res.Spoken != res.Caption {
-						t.Errorf("%s: Spoken != Caption", tc.name)
-					}
-					if !strings.Contains(strings.ToLower(res.Spoken), "too long") || !strings.Contains(strings.ToLower(res.Spoken), "written reply") {
-						t.Errorf("%s: expected truthful disclosure pointing to written reply, got %q", tc.name, res.Spoken)
-					}
-					if !speech.Speakable(res.Spoken) {
-						t.Errorf("%s: disclosure not speakable: %q", tc.name, res.Spoken)
-					}
-					if tc.req.ReplyBody != origBody {
-						t.Errorf("%s: original ReplyBody was mutated", tc.name)
-					}
+				reqVerbatim := replyrender.Request{
+					Sender:         "holly",
+					Project:        "scion",
+					ParentQuestion: "What exactly did she say?",
+					ReplyBody:      tooLongReply,
+					Mode:           replyrender.ModeLinkedSummary,
+				}
+				origBody := reqVerbatim.ReplyBody
+				res := r.Render(context.Background(), "listener-1", reqVerbatim)
+				if res.Outcome != replyrender.OutcomeFallbackExactTooLong || res.IsSummary {
+					t.Errorf("verbatim_ask: got outcome=%q isSummary=%v, want fallback_exact_too_long/false", res.Outcome, res.IsSummary)
+				}
+				if res.Usage.TotalTokens != 0 || res.Usage.Provider != "" {
+					t.Errorf("verbatim_ask: expected zero usage, got %+v", res.Usage)
+				}
+				if res.Spoken != res.Caption {
+					t.Errorf("verbatim_ask: Spoken != Caption")
+				}
+				if !strings.Contains(strings.ToLower(res.Spoken), "too long") || !strings.Contains(strings.ToLower(res.Spoken), "written reply") {
+					t.Errorf("verbatim_ask: expected truthful disclosure pointing to written reply, got %q", res.Spoken)
+				}
+				if !speech.Speakable(res.Spoken) {
+					t.Errorf("verbatim_ask: disclosure not speakable: %q", res.Spoken)
+				}
+				if reqVerbatim.ReplyBody != origBody {
+					t.Errorf("verbatim_ask: original ReplyBody was mutated")
+				}
+
+				// Explicit ModeFullRead ("Read full reply") remains uncapped and bypasses the model.
+				fullRes := r.Render(context.Background(), "listener-1", replyrender.Request{
+					Sender:         "holly",
+					Project:        "scion",
+					ParentQuestion: "What's going on with the poll?",
+					ReplyBody:      tooLongReply,
+					Mode:           replyrender.ModeFullRead,
+				})
+				if fullRes.Outcome != replyrender.OutcomeBypassedFullRead || fullRes.IsSummary {
+					t.Errorf("full_read_mode: got outcome=%q isSummary=%v, want bypassed_full_read/false", fullRes.Outcome, fullRes.IsSummary)
 				}
 				if hits.Load() != 0 {
 					t.Fatalf("too-long exact speech invoked summarizer: hits=%d, want 0", hits.Load())

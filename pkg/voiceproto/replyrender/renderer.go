@@ -164,9 +164,6 @@ func (r *Renderer) Render(ctx context.Context, userID string, req Request) Resul
 
 	// Stage 1: Deterministic pre-router (zero model calls).
 	if req.Mode == ModeFullRead {
-		if utf8.RuneCountInString(compactBody) > r.maxExactSpeechRunes {
-			return exactTooLongFallbackResult(req, technicalOmitted)
-		}
 		return fallbackResult(req, compactBody, technicalOmitted, OutcomeBypassedFullRead, Usage{})
 	}
 	parentQ := sanitizeParentQuestion(req.ParentQuestion)
@@ -281,15 +278,19 @@ func fallbackResult(req Request, compactBody string, technicalOmitted bool, outc
 	}
 }
 
-func exactTooLongFallbackResult(req Request, technicalOmitted bool) Result {
-	sender := speech.Label(req.Sender, speech.GenericSender)
-	project := speech.Label(req.Project, speech.GenericProject)
-	var spoken string
-	if req.SenderCollides {
-		spoken = fmt.Sprintf("%s in %s sent a reply that is too long to read aloud verbatim. The full message is available in the written reply.", sender, project)
-	} else {
-		spoken = fmt.Sprintf("%s sent a reply that is too long to read aloud verbatim. The full message is available in the written reply.", sender)
+// ExactTooLongFallback returns the truthful attributed disclosure spoken when
+// a verbatim exact-quote request targets a reply longer than the exact speech cap.
+func ExactTooLongFallback(sender, project string, senderCollides bool) string {
+	s := speech.Label(sender, speech.GenericSender)
+	if senderCollides {
+		p := speech.Label(project, speech.GenericProject)
+		return fmt.Sprintf("%s in %s sent a reply that is too long to read aloud verbatim. The full message is available in the written reply.", s, p)
 	}
+	return fmt.Sprintf("%s sent a reply that is too long to read aloud verbatim. The full message is available in the written reply.", s)
+}
+
+func exactTooLongFallbackResult(req Request, technicalOmitted bool) Result {
+	spoken := ExactTooLongFallback(req.Sender, req.Project, req.SenderCollides)
 	return Result{
 		Spoken:           spoken,
 		Caption:          spoken,
@@ -556,6 +557,16 @@ var verbatimPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\btell\s+me\s+(?:exactly|specifically)\s+what\b.{0,40}?\b(?:said|wrote|replied)\b`),
 }
 
+// IsVerbatimAsk reports whether parentQuestion explicitly requests exact
+// wording or creative content rather than a summary.
+func IsVerbatimAsk(parentQuestion string) bool {
+	parentQ := sanitizeParentQuestion(parentQuestion)
+	if parentQ == "" {
+		return false
+	}
+	return isVerbatimAsk(parentQ)
+}
+
 // isVerbatimAsk inspects ONLY the listener's sanitized parent question (never
 // ReplyBody) to decide whether the listener explicitly requested exact wording
 // or creative content rather than a summary.
@@ -715,29 +726,35 @@ var replyApprovalCues = []string{
 	"require approval",
 }
 
-var summaryApprovalCues = []string{
-	"approval",
-	"if approved",
-	"pending",
-	"if we get",
-	"if they get",
-	"subject to",
-	"permission",
-	"sign-off",
-	"sign off",
-}
+// reConditionalApproval requires a conditional or pending marker within the
+// same clause as an approval/permission/sign-off term so unrelated occurrences
+// of "approval" or "pending" cannot satisfy the approval-preservation check.
+var reConditionalApproval = regexp.MustCompile(
+	`\b(?:pending|if|once|until|unless|when|subject\s+to|awaiting|needs?|requires?|assuming|provided(?:\s+that)?)\b[^.!?;:,]*?\b(?:approv(?:al|e|ed|es|ing)|sign[- ]?off|permission)\b`,
+)
 
-var summaryFalseGrantCues = []string{
-	"was approved",
-	"is approved",
-	"has been approved",
-	"extension was granted",
-	"was granted",
-	"has been granted",
-	"was extended",
-	"has been extended",
-}
+// reUnconditionalGrant matches phrasings that unconditionally assert an
+// extension or approval was already granted.
+var reUnconditionalGrant = regexp.MustCompile(
+	`\b(?:extension\s+granted|granted\s+(?:until|an?\s+extension|the\s+extension)|(?:got|received|obtained|secured)\s+approval|(?:has|have)\s+approval|(?:was|is|has\s+been)\s+extended|extended\s+(?:until|the\s+poll)|approved\s+to)\b`,
+)
 
+// reContextDependentGrant matches passive grant/approval phrasings that imply
+// a completed grant unless preceded by a conditional marker in the same clause
+// (e.g. "if it is approved", "once it has been approved").
+var reContextDependentGrant = regexp.MustCompile(
+	`\b(?:was|is|has\s+been)\s+(?:approved|granted)\b`,
+)
+
+var reClauseConditionalPrefix = regexp.MustCompile(
+	`\b(?:if|once|when|until|unless|whether|assuming|provided(?:\s+that)?)\b[^.!?;:,]*$`,
+)
+
+// catchUpRecapCues and summaryProposalCues distinguish high-level multi-item
+// recaps that omit both a proposed action and its approval condition from
+// detail summaries or recaps that mention the proposed action. Matching is
+// intentionally conservative (substring-based on proposal terms, so a recap
+// mentioning a proposal word must also carry the conditional approval cue).
 var catchUpRecapCues = []string{
 	"catch me up",
 	"recap",
@@ -753,6 +770,18 @@ var summaryProposalCues = []string{
 	"leave",
 	"keep",
 	"grant",
+}
+
+func hasFalseGrant(lowerOut string) bool {
+	if reUnconditionalGrant.MatchString(lowerOut) {
+		return true
+	}
+	for _, loc := range reContextDependentGrant.FindAllStringIndex(lowerOut, -1) {
+		if !reClauseConditionalPrefix.MatchString(lowerOut[:loc[0]]) {
+			return true
+		}
+	}
+	return false
 }
 
 func containsAnyCue(lower string, cues []string) bool {
@@ -798,12 +827,12 @@ func (r *Renderer) validateSummary(raw string, req Request) (string, bool) {
 	// summary—or any recap that mentions the proposed action—must preserve the
 	// pending approval condition.
 	if containsAnyCue(lowerReply, replyApprovalCues) {
-		if containsAnyCue(lowerOut, summaryFalseGrantCues) {
+		if hasFalseGrant(lowerOut) {
 			return "", false
 		}
 		isHighLevelRecap := containsAnyCue(strings.ToLower(req.ParentQuestion), catchUpRecapCues) &&
 			!containsAnyCue(lowerOut, summaryProposalCues)
-		if !isHighLevelRecap && !containsAnyCue(lowerOut, summaryApprovalCues) {
+		if !isHighLevelRecap && !reConditionalApproval.MatchString(lowerOut) {
 			return "", false
 		}
 	}

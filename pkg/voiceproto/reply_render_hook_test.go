@@ -1229,8 +1229,33 @@ func TestSession_ReplyRenderer_ThreeTurnDetailFollowUpAndNegativeControls(t *tes
 	}); err != nil {
 		t.Fatalf("Too-long exact HandleCardAction: %v", err)
 	}
+	// Replay the same too-long verbatim-ask record (non-RenditionFull): MUST remain
+	// capped consistently with OutcomeFallbackExactTooLong and 0 model calls.
+	if err := sess.HandleCardAction(context.Background(), CardActionMessage{
+		V:         ProtocolVersion,
+		Type:      TypeCardAction,
+		Epoch:     ready.Epoch,
+		MessageID: "msg-s5-too-long",
+		Action:    CardActionSelected,
+		AttemptID: "pa-s5-5-replay",
+	}); err != nil {
+		t.Fatalf("Too-long exact replay HandleCardAction: %v", err)
+	}
+	// Explicit RenditionFull ("Read full reply") on the same record bypasses the
+	// verbatim-ask cap and reads the sanitized full reply with 0 model calls.
+	if err := sess.HandleCardAction(context.Background(), CardActionMessage{
+		V:         ProtocolVersion,
+		Type:      TypeCardAction,
+		Epoch:     ready.Epoch,
+		MessageID: "msg-s5-too-long",
+		Action:    CardActionSelected,
+		Rendition: RenditionFull,
+		AttemptID: "pa-s5-5-full",
+	}); err != nil {
+		t.Fatalf("Too-long explicit full HandleCardAction: %v", err)
+	}
 	if gen.Calls() != callsBeforeTooLong {
-		t.Fatalf("Too-long exact invoked summarizer: before=%d after=%d", callsBeforeTooLong, gen.Calls())
+		t.Fatalf("Too-long exact/replay/full invoked summarizer: before=%d after=%d", callsBeforeTooLong, gen.Calls())
 	}
 
 	// Verify zero dispatches across the entire flow.
@@ -1238,25 +1263,40 @@ func TestSession_ReplyRenderer_ThreeTurnDetailFollowUpAndNegativeControls(t *tes
 		t.Fatalf("SentDMs = %d, want 0", got)
 	}
 
-	// Verify original written cards were never mutated and too-long exact emitted truthful fallback.
-	var sawTooLongCard bool
+	// Verify original written cards were never mutated and too-long exact + replay emitted truthful fallback.
+	wantTooLongCaption := replyrender.ExactTooLongFallback("holly", "scion", false)
+	var sawTooLongCard, sawFirstFallbackCap, sawReplayFallbackCap bool
 	for _, it := range sess.DrainOutboundOrdered() {
-		if card, ok := it.Message.(ReplyCardMessage); ok && card.MessageID == "msg-s5-too-long" {
-			sawTooLongCard = true
-			if card.Summary != tooLongExact {
-				t.Errorf("too-long written card Summary was mutated")
+		switch m := it.Message.(type) {
+		case ReplyCardMessage:
+			if m.MessageID == "msg-s5-too-long" {
+				sawTooLongCard = true
+				if m.Summary != tooLongExact {
+					t.Errorf("too-long written card Summary was mutated")
+				}
+			}
+		case CaptionUpdateMessage:
+			if m.AttemptID == "pa-s5-5" && m.Text == wantTooLongCaption {
+				sawFirstFallbackCap = true
+			}
+			if m.AttemptID == "pa-s5-5-replay" && m.Text == wantTooLongCaption {
+				sawReplayFallbackCap = true
 			}
 		}
 	}
 	if !sawTooLongCard {
 		t.Errorf("expected ReplyCardMessage for msg-s5-too-long")
 	}
+	if !sawFirstFallbackCap || !sawReplayFallbackCap {
+		t.Errorf("expected truthful fallback caption on both first play (%v) and replay (%v)", sawFirstFallbackCap, sawReplayFallbackCap)
+	}
 
 	// Verify every ReplyDiagEvent is strictly content-free (no question or reply text leakage).
-	if len(diagEvents) < 5 {
-		t.Fatalf("got %d reply.render diag events, want >= 5", len(diagEvents))
+	if len(diagEvents) < 7 {
+		t.Fatalf("got %d reply.render diag events, want >= 7", len(diagEvents))
 	}
-	var sawTurn3Bypass, sawTooLongOutcome bool
+	var sawTurn3Bypass, sawTooLongFullRead bool
+	var tooLongFallbackCount int
 	for _, ev := range diagEvents {
 		raw, err := json.Marshal(ev)
 		if err != nil {
@@ -1272,13 +1312,19 @@ func TestSession_ReplyRenderer_ThreeTurnDetailFollowUpAndNegativeControls(t *tes
 			sawTurn3Bypass = true
 		}
 		if ev.MessageID == "msg-s5-too-long" && ev.RenderOutcome == string(replyrender.OutcomeFallbackExactTooLong) && !ev.RenderModelInvoked {
-			sawTooLongOutcome = true
+			tooLongFallbackCount++
+		}
+		if ev.MessageID == "msg-s5-too-long" && ev.RenderOutcome == string(replyrender.OutcomeBypassedFullRead) && !ev.RenderModelInvoked {
+			sawTooLongFullRead = true
 		}
 	}
 	if !sawTurn3Bypass {
 		t.Errorf("missing bypassed_verbatim_ask diag event for Turn 3: %+v", diagEvents)
 	}
-	if !sawTooLongOutcome {
-		t.Errorf("missing fallback_exact_too_long diag event for too-long exact: %+v", diagEvents)
+	if tooLongFallbackCount != 2 {
+		t.Errorf("fallback_exact_too_long diag count = %d, want 2 (first play + replay): %+v", tooLongFallbackCount, diagEvents)
+	}
+	if !sawTooLongFullRead {
+		t.Errorf("missing bypassed_full_read diag event for explicit full read on too-long record: %+v", diagEvents)
 	}
 }
