@@ -23,6 +23,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/catalog"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
@@ -258,6 +259,73 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	dispatcher := s.dispatcher
 	memNegotiated := s.memoryNegotiated
 	fallbackObserver := s.recall.fallbackObserver
+	hasCatalog := s.hasCatalog
+	helpCatalogV1 := s.helpCatalogV1
+	catalogSnap := s.effectiveCatalogLocked()
+	utteranceText := utteranceTextForTurn(in, plan)
+
+	// Cross-source mismatch guard (Inbox vs. Voice replies) before any read.
+	if hasCatalog {
+		action, mismatchText := catalog.ClassifySourceMismatch(utteranceText, call.Args.Facts, catalogSnap)
+		switch action {
+		case catalog.SourceMismatchRewriteInbox:
+			s.catalogDiag.SourceMismatchRejections++
+			s.recordTimelineLocked(TimelineSourceMismatch, s.generation, "", "", "rewrite_inbox")
+			rewritten := *call
+			rewritten.Args = recall.ReadArgs{
+				Facts: []recall.FactRequest{{Kind: recall.KindInbox, Limit: 1}},
+			}
+			call = &rewritten
+			isInbox = true
+			kindsOK = true
+		case catalog.SourceMismatchInboxUnavailable, catalog.SourceMismatchRejectInboxForReplies:
+			s.catalogDiag.SourceMismatchRejections++
+			s.recordTimelineLocked(TimelineSourceMismatch, s.generation, "", "", string(action))
+			s.emitRecallTerminalLocked(in.UtteranceID, reqID, AnswerSourceUnavailableHere, mismatchText, nil, s.clock().UTC())
+			notify := s.onOutboundReady
+			s.mu.Unlock()
+			if notify != nil {
+				notify()
+			}
+			return nil
+		case catalog.SourceMismatchClarifyAmbiguous:
+			s.catalogDiag.SourceMismatchRejections++
+			s.recordTimelineLocked(TimelineSourceMismatch, s.generation, "", "", string(action))
+			s.emitRecallTerminalLocked(in.UtteranceID, reqID, AnswerSourceAmbiguous, mismatchText, nil, s.clock().UTC())
+			notify := s.onOutboundReady
+			s.mu.Unlock()
+			if notify != nil {
+				notify()
+			}
+			return nil
+		}
+
+		// Authoritative per-kind execution gate against the live session catalog.
+		allowedKinds := catalogSnap.AllowedReadKinds()
+		for _, fr := range call.Args.Facts {
+			if err := fr.ValidateForKinds(allowedKinds); errors.Is(err, recall.ErrKindDisabled) {
+				s.catalogDiag.DisabledReads++
+				s.recordTimelineLocked(TimelineReadDisabled, s.generation, "", "", string(fr.Kind))
+				s.emitRecallTerminalLocked(in.UtteranceID, reqID, AnswerSourceUnavailableHere, unavailableTextForKind(fr.Kind), nil, s.clock().UTC())
+				notify := s.onOutboundReady
+				s.mu.Unlock()
+				if notify != nil {
+					notify()
+				}
+				return nil
+			}
+		}
+	}
+
+	if strings.TrimSpace(utteranceText) == "" {
+		for _, fr := range call.Args.Facts {
+			if fr.Kind == recall.KindReplies && strings.TrimSpace(fr.TargetHint) != "" {
+				s.catalogDiag.AudioOnlyUnverifiedSource++
+				break
+			}
+		}
+	}
+
 	var (
 		exactTurn   bool
 		readIntent  recall.ReadIntent
@@ -271,11 +339,14 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		// no focused-answer binding.
 		query = recall.Query{Requests: call.Args.Facts}
 	} else {
-		utteranceText := utteranceTextForTurn(in, plan)
 		exactTurn, readIntent = recall.ResolveTurnExact(utteranceText, call.Args.Facts)
 		query, preResolved, preReason, focusCands = s.buildRecallQueryLocked(call, exactTurn, utteranceText)
 	}
 	allowed := s.allowRecallReadLocked()
+	if !allowed || !enabled {
+		s.catalogDiag.DisabledReads++
+		s.recordTimelineLocked(TimelineReadDisabled, s.generation, "", "", "recall_disabled_or_rate_limited")
+	}
 	readTimeout := s.recall.readTimeout
 	if readTimeout <= 0 {
 		readTimeout = DefaultRecallReadTimeout
@@ -293,6 +364,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	var usedRefs []memory.UsedRef
 	var usedEntries []memory.HydratedEntry
 	var aliasMemVer int64
+	var transientReadErr bool
 	if isInbox {
 		facts.Reason = string(AnswerReasonReadFailed)
 	}
@@ -304,7 +376,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	case isInbox:
 		// The Inbox read never hydrates personal memory.
 		if recaller != nil && enabled && allowed {
-			facts, _, _, _ = s.readWithChecking(ctx, recaller, false, query, in.UtteranceID, reqID, turnEpoch, turnID, readTimeout, checkingDelay)
+			facts, _, _, _, transientReadErr = s.readWithChecking(ctx, recaller, false, query, in.UtteranceID, reqID, turnEpoch, turnID, readTimeout, checkingDelay)
 		}
 	default:
 		if !allowed || !enabled {
@@ -342,7 +414,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 					facts = *pr
 					preResolved = pr
 				} else if recaller != nil {
-					facts, usedRefs, usedEntries, aliasMemVer = s.readWithChecking(ctx, recaller, memNegotiated, query, in.UtteranceID, reqID, turnEpoch, turnID, readTimeout, checkingDelay)
+					facts, usedRefs, usedEntries, aliasMemVer, transientReadErr = s.readWithChecking(ctx, recaller, memNegotiated, query, in.UtteranceID, reqID, turnEpoch, turnID, readTimeout, checkingDelay)
 				}
 			default:
 				facts = recall.Facts{
@@ -356,7 +428,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		} else if preResolved != nil {
 			facts = *preResolved
 		} else if recaller != nil {
-			facts, usedRefs, usedEntries, aliasMemVer = s.readWithChecking(ctx, recaller, memNegotiated, query, in.UtteranceID, reqID, turnEpoch, turnID, readTimeout, checkingDelay)
+			facts, usedRefs, usedEntries, aliasMemVer, transientReadErr = s.readWithChecking(ctx, recaller, memNegotiated, query, in.UtteranceID, reqID, turnEpoch, turnID, readTimeout, checkingDelay)
 		}
 	}
 	if facts.AsOf.IsZero() {
@@ -364,6 +436,10 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	}
 
 	s.mu.Lock()
+	if transientReadErr || facts.Status == recall.StatusTimeout {
+		s.catalogDiag.TransientReadErrors++
+		s.recordTimelineLocked(TimelineReadFailed, s.generation, "", "", string(facts.Status))
+	}
 	if !s.isTurnCurrentLocked(turnEpoch, turnID, ctx) {
 		s.recordTimelineLocked(TimelineStaleRejected, s.generation, "", "", "stale_recall_read")
 		s.mu.Unlock()
@@ -418,6 +494,18 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		out = s.legacyShapedOutcomeLocked(decideInboxOutcome(spoken, facts, mismatch))
 	} else {
 		out = decideRecallOutcomeWithIntent(spoken, facts, exactTurn, readIntent, preReason)
+	}
+	if out.state == AnswerSourceUnverifiedFallback {
+		s.catalogDiag.RejectedModelResponses++
+		s.recordTimelineLocked(TimelineModelRejected, s.generation, "", "", "recall_ungrounded")
+	}
+	if helpCatalogV1 && !isInbox {
+		switch {
+		case transientReadErr && facts.Status != recall.StatusTimeout:
+			out.state = AnswerSourceReadFailed
+		case facts.Status == recall.StatusAmbiguous || facts.Status == recall.StatusNeedsTarget:
+			out.state = AnswerSourceAmbiguous
+		}
 	}
 
 	// 3. Synthesize audio (releases and retakes s.mu), then re-authorize the
@@ -551,7 +639,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 
 // readWithChecking calls the Hub read with a bounded timeout and emits a
 // checking state only if it is still outstanding after checkingDelay.
-func (s *Session) readWithChecking(ctx context.Context, r Recaller, memNegotiated bool, query recall.Query, utteranceID, reqID string, turnEpoch, turnID uint64, timeout, checkingDelay time.Duration) (recall.Facts, []memory.UsedRef, []memory.HydratedEntry, int64) {
+func (s *Session) readWithChecking(ctx context.Context, r Recaller, memNegotiated bool, query recall.Query, utteranceID, reqID string, turnEpoch, turnID uint64, timeout, checkingDelay time.Duration) (recall.Facts, []memory.UsedRef, []memory.HydratedEntry, int64, bool) {
 	done := false
 	var timer *time.Timer
 	var checkingKind AnswerKind
@@ -610,11 +698,11 @@ func (s *Session) readWithChecking(ctx context.Context, r Recaller, memNegotiate
 
 	switch {
 	case timedOut:
-		return recall.Facts{Status: recall.StatusTimeout, AsOf: s.clock().UTC()}, nil, nil, 0
+		return recall.Facts{Status: recall.StatusTimeout, AsOf: s.clock().UTC()}, nil, nil, 0, true
 	case err != nil:
-		return recall.Facts{Status: recall.StatusUnavailable, AsOf: s.clock().UTC()}, nil, nil, 0
+		return recall.Facts{Status: recall.StatusUnavailable, AsOf: s.clock().UTC()}, nil, nil, 0, true
 	}
-	return facts, usedRefs, usedEntries, aliasMemVer
+	return facts, usedRefs, usedEntries, aliasMemVer, false
 }
 
 func mergeMemoryEntriesForVerify(turnSnap memory.MemorySnapshot, extra []memory.HydratedEntry) memory.MemorySnapshot {

@@ -59,6 +59,9 @@ const (
 	AnswerSourceVerified           AnswerSourceState = "verified"
 	AnswerSourceUnverifiedFallback AnswerSourceState = "unverified_fallback"
 	AnswerSourceUnavailable        AnswerSourceState = "unavailable"
+	AnswerSourceUnavailableHere    AnswerSourceState = "unavailable_here"
+	AnswerSourceReadFailed         AnswerSourceState = "read_failed"
+	AnswerSourceAmbiguous          AnswerSourceState = "ambiguous"
 	AnswerSourceAccessChanged      AnswerSourceState = "access_changed"
 	AnswerSourceLookupTimeout      AnswerSourceState = "lookup_timeout"
 )
@@ -67,7 +70,8 @@ const (
 func (s AnswerSourceState) Valid() bool {
 	switch s {
 	case AnswerSourceChecking, AnswerSourceVerified, AnswerSourceUnverifiedFallback,
-		AnswerSourceUnavailable, AnswerSourceAccessChanged, AnswerSourceLookupTimeout:
+		AnswerSourceUnavailable, AnswerSourceUnavailableHere, AnswerSourceReadFailed,
+		AnswerSourceAmbiguous, AnswerSourceAccessChanged, AnswerSourceLookupTimeout:
 		return true
 	}
 	return false

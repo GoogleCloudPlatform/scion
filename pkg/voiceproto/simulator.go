@@ -26,6 +26,7 @@ import (
 	"sync"
 	"unicode"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/catalog"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
 )
 
@@ -83,9 +84,25 @@ type DirectOutcome struct {
 	CitedAnswerID string
 }
 
+// RequestHelpCall is a strictly local, read-free, send-free signal emitted by
+// a provider adapter when the user asks what Voice Mode can or cannot help with.
+// Mutually exclusive with every other tool call in one ProviderPlan.
+type RequestHelpCall struct {
+	ProviderToolCallID string
+	RequestID          string
+	Negative           bool
+}
+
+// CatalogRefresher is an optional interface implemented by provider adapters
+// that rebuild their setup/tool declarations on live session catalog updates.
+type CatalogRefresher interface {
+	RefreshCatalog(snap catalog.Snapshot)
+}
+
 // ProviderPlan is the result of planning a user utterance.
-// ToolCall and ProposeMemoryCall are strictly mutually exclusive; setting both
-// is rejected with ErrInvalidProviderResponse.
+// ToolCall, ReadCall, ProposeMemoryCall, ListMemoryCall, and RequestHelpCall
+// are strictly mutually exclusive; setting more than one is rejected with
+// ErrInvalidProviderResponse.
 type ProviderPlan struct {
 	ToolCall    *ProviderToolCall
 	DirectReply string
@@ -97,12 +114,15 @@ type ProviderPlan struct {
 	// ToolCall and ProposeMemoryCall: a lookup never carries or triggers a send.
 	ReadCall *recall.ReadCall
 	// ProposeMemoryCall is a bounded propose_memory preview call. It is mutually
-	// exclusive with ToolCall, ReadCall, and ListMemoryCall.
+	// exclusive with ToolCall, ReadCall, ListMemoryCall, and RequestHelpCall.
 	ProposeMemoryCall *memory.ProposeMemoryCall
 	// ListMemoryCall is a read-only list_memory call for deterministic
 	// Hub-authored memory recall ("What do you remember about me?"). It is
-	// mutually exclusive with ToolCall, ReadCall, and ProposeMemoryCall.
+	// mutually exclusive with ToolCall, ReadCall, ProposeMemoryCall, and RequestHelpCall.
 	ListMemoryCall *memory.ListMemoryCall
+	// RequestHelpCall is a local help signal for Hub-owned prepared help.
+	// Mutually exclusive with every other tool call.
+	RequestHelpCall *RequestHelpCall
 	// Evidence holds optional independent user-input transcription collected by
 	// the provider adapter for this turn (strictly separate from ToolCall args).
 	// Lives only in memory and is zeroed when the turn completes.
@@ -110,7 +130,7 @@ type ProviderPlan struct {
 }
 
 // Validate checks ProviderPlan mutual-exclusion invariants across ToolCall,
-// ReadCall, ProposeMemoryCall, and ListMemoryCall.
+// ReadCall, ProposeMemoryCall, ListMemoryCall, and RequestHelpCall.
 func (p ProviderPlan) Validate() error {
 	count := 0
 	if p.ToolCall != nil {
@@ -125,8 +145,11 @@ func (p ProviderPlan) Validate() error {
 	if p.ListMemoryCall != nil {
 		count++
 	}
+	if p.RequestHelpCall != nil {
+		count++
+	}
 	if count > 1 {
-		return fmt.Errorf("%w: tool call, read_context call, propose_memory call, and list_memory call are mutually exclusive", ErrInvalidProviderResponse)
+		return fmt.Errorf("%w: tool call, read_context call, propose_memory call, list_memory call, and request_help call are mutually exclusive", ErrInvalidProviderResponse)
 	}
 	return nil
 }

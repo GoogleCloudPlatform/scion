@@ -29,6 +29,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/catalog"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/gemini"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/openai"
@@ -341,6 +342,37 @@ func (h *Handler) buildSessionWithContinuity(
 			res := h.cfg.ResolveEffectiveVoice(ctx, snap.UserID, sel.Mode, geminiCfg.Model)
 			voiceName = res.EffectiveVoice
 		}
+		inboxReadAvail := false
+		if inboxDeps, ok := h.deps.(InboxDeps); ok && inboxDeps.InboxReadAllowed(ctx, snap) {
+			inboxReadAvail = true
+		}
+		callerCanOpenInbox := inboxReadAvail
+		authAgents := 0
+		for _, a := range dir {
+			if a.Allowed {
+				authAgents++
+			}
+		}
+		catFacts := catalog.SessionFacts{
+			Revision:                       1,
+			Provider:                       "gemini",
+			RecallEnabled:                  recallNegotiated,
+			InboxReadAvailable:             inboxReadAvail,
+			ProjectCountReadAvailable:      recallNegotiated,
+			MemoryEnabled:                  wireMemory,
+			MemorySnapshotLoaded:           len(memSnap.Entries) > 0,
+			EnforcePreSendGround:           sessCfg.EnforcePreSendGround,
+			AuthorizedAgentCount:           authAgents,
+			CallerCanOpenInbox:             callerCanOpenInbox,
+			ProviderSupportsRecall:         true,
+			ProviderSupportsProposeMemory:  true,
+			ProviderSupportsListMemory:     true,
+			ProviderSupportsMemoryContext:  true,
+			ProviderHasVerifiedSpeechInput: false,
+			ClientSupportsRecall:           recallNegotiated,
+			ClientSupportsMemory:           wireMemory,
+		}
+		catSnap := catalog.Resolve(catFacts)
 		adapter, err := gemini.NewAdapter(gemini.Config{
 			EndpointURL:      geminiCfg.EndpointURL,
 			Model:            geminiCfg.Model,
@@ -352,6 +384,7 @@ func (h *Handler) buildSessionWithContinuity(
 			ReadKinds:        sessCfg.ReadKinds,
 			MemoryEnabled:    wireMemory,
 			Memory:           memSnap,
+			Catalog:          &catSnap,
 			RequireTLS:       !geminiCfg.AllowInsecureLoopbackWS,
 			TurnTimeout:      geminiCfg.TurnTimeout,
 		})
@@ -365,6 +398,7 @@ func (h *Handler) buildSessionWithContinuity(
 		}
 		disp := newDelegateDispatcher(h.deps, getSnap, sessionID).withContinuity(h.newContinuityHooks(contState))
 		sessCfg.Directory = dir
+		sessCfg.CatalogFacts = &catFacts
 		sess := voiceproto.NewSession(prov, disp, sessCfg)
 		if hasMemDeps {
 			disp.withMemory(memDeps, sess.MemoryNegotiated, h.cfg.Clock)
@@ -396,6 +430,37 @@ func (h *Handler) buildSessionWithContinuity(
 			res := h.cfg.ResolveEffectiveVoice(ctx, snap.UserID, sel.Mode, openaiCfg.Model)
 			voiceName = res.EffectiveVoice
 		}
+		inboxReadAvail := false
+		if inboxDeps, ok := h.deps.(InboxDeps); ok && inboxDeps.InboxReadAllowed(ctx, snap) {
+			inboxReadAvail = true
+		}
+		callerCanOpenInbox := inboxReadAvail
+		authAgents := 0
+		for _, a := range dir {
+			if a.Allowed {
+				authAgents++
+			}
+		}
+		catFacts := catalog.SessionFacts{
+			Revision:                       1,
+			Provider:                       "openai",
+			RecallEnabled:                  recallNegotiated,
+			InboxReadAvailable:             inboxReadAvail,
+			ProjectCountReadAvailable:      recallNegotiated,
+			MemoryEnabled:                  wireMemory,
+			MemorySnapshotLoaded:           len(memSnap.Entries) > 0,
+			EnforcePreSendGround:           sessCfg.EnforcePreSendGround,
+			AuthorizedAgentCount:           authAgents,
+			CallerCanOpenInbox:             callerCanOpenInbox,
+			ProviderSupportsRecall:         true,
+			ProviderSupportsProposeMemory:  true,
+			ProviderSupportsListMemory:     true,
+			ProviderSupportsMemoryContext:  true,
+			ProviderHasVerifiedSpeechInput: true,
+			ClientSupportsRecall:           recallNegotiated,
+			ClientSupportsMemory:           wireMemory,
+		}
+		catSnap := catalog.Resolve(catFacts)
 		adapter, err := openai.NewAdapter(openai.Config{
 			EndpointURL:      openaiCfg.EndpointURL,
 			Model:            openaiCfg.Model,
@@ -406,6 +471,7 @@ func (h *Handler) buildSessionWithContinuity(
 			MemoryEnabled:    wireMemory,
 			Memory:           memSnap,
 			ReadKinds:        sessCfg.ReadKinds,
+			Catalog:          &catSnap,
 			RequireTLS:       !openaiCfg.AllowInsecureLoopbackWS,
 			TurnTimeout:      openaiCfg.TurnTimeout,
 		})
@@ -419,6 +485,7 @@ func (h *Handler) buildSessionWithContinuity(
 		}
 		disp := newDelegateDispatcher(h.deps, getSnap, sessionID).withContinuity(h.newContinuityHooks(contState))
 		sessCfg.Directory = dir
+		sessCfg.CatalogFacts = &catFacts
 		sess := voiceproto.NewSession(prov, disp, sessCfg)
 		if hasMemDeps {
 			disp.withMemory(memDeps, sess.MemoryNegotiated, h.cfg.Clock)

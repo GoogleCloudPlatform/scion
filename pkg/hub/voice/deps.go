@@ -339,6 +339,11 @@ type Config struct {
 	// DraftSink optionally receives grounded Draft verdicts when
 	// EnforcePreSendGround is true (G3b implements this seam).
 	DraftSink voiceproto.DraftSink
+	// InboxReadAvailable is an optional seam (owned by #12683) reporting
+	// whether consolidated Scion Inbox reads and the "Open Inbox" recovery link
+	// are available for the caller (gated on hub.voice_mode + web.inbox_dashboard,
+	// without requiring any retired recall flag).
+	InboxReadAvailable func(ctx context.Context, snap AuthSnapshot) (readAvailable bool, canOpenInbox bool)
 	// ContinuityStore, when non-nil, enables DB-backed voice continuity
 	// (pre-dispatch send-intent persistence, CAS dispatch fencing, and
 	// reconnect reconciliation).

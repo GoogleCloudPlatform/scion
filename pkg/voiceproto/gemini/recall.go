@@ -28,9 +28,10 @@ import (
 var _ voiceproto.RecallProvider = (*Adapter)(nil)
 
 // appendRecallDeclaration adds the read-only read_context function when the
-// connection negotiated recall. Without it the tool is never declared.
+// connection negotiated recall (or when cfg.Catalog allows at least one read
+// kind). Without it the tool is never declared.
 func appendRecallDeclaration(cfg Config, decls []wireFunctionDeclaration) []wireFunctionDeclaration {
-	kinds := recall.EffectiveKinds(cfg.RecallEnabled, cfg.ReadKinds)
+	kinds := effectiveRecallKinds(cfg)
 	if len(kinds) == 0 {
 		return decls
 	}
@@ -39,6 +40,13 @@ func appendRecallDeclaration(cfg Config, decls []wireFunctionDeclaration) []wire
 		Description: recall.ToolDescriptionForKinds(kinds),
 		Parameters:  geminiSchema(recall.ToolSchemaForKinds(kinds)),
 	})
+}
+
+func effectiveRecallKinds(cfg Config) []recall.Kind {
+	if cfg.Catalog != nil {
+		return cfg.Catalog.AllowedReadKinds()
+	}
+	return recall.EffectiveKinds(cfg.RecallEnabled, cfg.ReadKinds)
 }
 
 // geminiSchema converts the shared JSON schema to Gemini's upper-case type
@@ -87,20 +95,21 @@ func (a *Adapter) extractReadCall(calls []wireFunctionCall, requestID string) (r
 	if read == nil {
 		return nil, false, nil
 	}
+	kinds := effectiveRecallKinds(a.cfg)
 	switch {
-	case !a.cfg.RecallEnabled:
+	case len(kinds) == 0:
 		return nil, true, &voiceproto.ReadDisabledError{}
 	case len(calls) != 1:
 		return nil, true, fmt.Errorf("%w: read_context combined with another call", voiceproto.ErrInvalidProviderResponse)
 	case strings.TrimSpace(read.ID) == "":
 		return nil, true, errors.New("gemini live: read toolCall missing function call id")
 	}
-	args, perr := recall.ParseArgsForKinds(read.Args, recall.EffectiveKinds(a.cfg.RecallEnabled, a.cfg.ReadKinds))
+	args, perr := recall.ParseArgsForKinds(read.Args, kinds)
 	if errors.Is(perr, recall.ErrKindDisabled) {
 		return nil, true, &voiceproto.ReadDisabledError{Kind: recall.InboxKindOf(read.Args)}
 	}
 	if perr != nil {
-		return nil, true, fmt.Errorf("%w: %v", voiceproto.ErrInvalidProviderResponse, perr)
+		return nil, true, fmt.Errorf("%w: %w", voiceproto.ErrInvalidProviderResponse, perr)
 	}
 	return &recall.ReadCall{ProviderToolCallID: read.ID, RequestID: requestID, Args: args}, true, nil
 }
@@ -117,7 +126,7 @@ func (a *Adapter) RespondToRead(ctx context.Context, providerToolCallID string, 
 	if strings.TrimSpace(providerToolCallID) == "" {
 		return voiceproto.SpokenResponse{}, errors.New("gemini live: provider_tool_call_id is required")
 	}
-	if !a.cfg.RecallEnabled {
+	if !a.cfg.RecallEnabled && (a.cfg.Catalog == nil || len(a.cfg.Catalog.AllowedReadKinds()) == 0) {
 		return voiceproto.SpokenResponse{}, errors.New("gemini live: recall is not enabled")
 	}
 	a.turnMu.Lock()

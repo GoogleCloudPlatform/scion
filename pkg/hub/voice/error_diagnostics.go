@@ -22,6 +22,7 @@ import (
 	"net"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 	"github.com/gorilla/websocket"
 )
 
@@ -42,6 +43,7 @@ const (
 	ProviderCauseInvariantSuppressed ProviderErrorCause = "invariant_suppressed"
 	ProviderCauseUnexpectedToolCall  ProviderErrorCause = "unexpected_tool_call"
 	ProviderCauseEmptyReceipt        ProviderErrorCause = "empty_receipt"
+	ProviderCauseReadDisabled        ProviderErrorCause = "read_disabled"
 	ProviderCauseUnknown             ProviderErrorCause = "unknown"
 )
 
@@ -93,6 +95,8 @@ func classifyProviderErrorCause(err error) ProviderErrorCause {
 		return ProviderCauseUnexpectedToolCall
 	case errors.Is(err, voiceproto.ErrEmptyReceiptResponse):
 		return ProviderCauseEmptyReceipt
+	case errors.Is(err, recall.ErrReadDisabled):
+		return ProviderCauseReadDisabled
 	}
 	// A read the session did not enable is not an invalid model response.
 	if errors.Is(err, voiceproto.ErrReadDisabled) {

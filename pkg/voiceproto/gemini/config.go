@@ -32,6 +32,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/util/ssrfclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/catalog"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
@@ -203,6 +204,11 @@ type Config struct {
 	// Memory holds the bounded, live-authorized startup personal memory snapshot
 	// injected into the Gemini Live system instruction.
 	Memory memory.Snapshot
+
+	// Catalog optionally supplies the Hub-owned immutable session capability
+	// Snapshot. When non-nil, read_context kinds, memory tools, request_help,
+	// and compact capability instructions derive strictly from Catalog.
+	Catalog *catalog.Snapshot
 
 	// AudioFormat sets the expected PCM16 output framing format.
 	// Defaults to voiceproto.DefaultAudioFormat().
