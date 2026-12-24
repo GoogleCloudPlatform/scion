@@ -345,7 +345,7 @@ func DirectAnswerConformance(t *testing.T, f DirectAnswerFactory) {
 			name:        "LastThingYouToldMe_FabricatedAnswerRejected_ZeroSends",
 			transcript:  "What was the last thing you told me?",
 			reply:       "I told you the build passed.",
-			wantCaption: voiceproto.DirectLimitationText,
+			wantCaption: voiceproto.EarlierAnswerUnavailableText,
 			wantKind:    voiceproto.DirectOutcomeLimitation,
 			wantSpoken:  false,
 		},

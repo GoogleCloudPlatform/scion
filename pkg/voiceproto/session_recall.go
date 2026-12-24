@@ -318,12 +318,15 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	}
 	s.emitAnswerSourceLocked(in.UtteranceID, reqID, out)
 	if len(frames) > 0 && s.canEmitAudioLocked() {
-		if err := s.beginPlaybackWithFramesLocked(PlaybackKindReceipt, nil, out.text, frames, captionCorrelation{UtteranceID: in.UtteranceID}); err == nil {
+		if err := s.beginPlaybackWithFramesLocked(PlaybackKindReceipt, nil, out.text, frames, captionCorrelation{
+			UtteranceID: in.UtteranceID,
+			VisibleKind: VisibleAnswerRecall,
+		}); err == nil {
 			s.mu.Unlock()
 			return nil
 		}
 	}
-	s.emitTextReceiptLocked("", in.UtteranceID, out.text)
+	s.emitTextReceiptWithVisibleKindLocked("", in.UtteranceID, out.text, DirectOutcomeNone, VisibleAnswerRecall)
 	s.recordTimelineLocked(TimelineNoDispatch, s.generation, "", "", in.UtteranceID)
 	if s.inFlightTurnID == turnID {
 		s.inFlightTurnID = 0
@@ -459,7 +462,7 @@ func fallbackText(f recall.Facts) string {
 // a deterministic caption.
 func (s *Session) emitRecallTerminalLocked(utteranceID, reqID string, state AnswerSourceState, text string, _ []recall.Fact, asOf time.Time) {
 	s.emitAnswerSourceLocked(utteranceID, reqID, recallOutcome{state: state, text: text, asOf: asOf})
-	s.emitTextReceiptLocked("", utteranceID, text)
+	s.emitTextReceiptWithVisibleKindLocked("", utteranceID, text, DirectOutcomeNone, VisibleAnswerRecall)
 }
 
 // emitAnswerSourceLocked emits the terminal answer.source for an outcome. Only
