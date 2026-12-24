@@ -898,13 +898,13 @@ test.describe('voice recall', () => {
     );
   });
 
-  test('W3 global Stop and checking-row Stop restore keyboard focus on Enter and Space', async ({
+  test('W3 toolbar Stop and checking-row Stop restore keyboard focus on Enter and Space', async ({
     page,
   }) => {
     const hub = await installMockHub(page);
     await openVoice(page, hub);
 
-    // 1. Status-bar Stop via Enter -> focus moves to Copy diagnostics.
+    // 1. Toolbar Stop via Enter -> focus moves to Mute button.
     hub.send({
       type: 'playback.start',
       playback_id: 'pb_focus_enter',
@@ -914,14 +914,16 @@ test.describe('voice recall', () => {
       audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
       start_seq: 1,
     });
-    const statusStop = page.locator('.status-bar [data-voice-stop]');
-    await expect(statusStop).toBeVisible();
-    await statusStop.focus();
+    const toolbarStop = page.locator('[data-voice-strip-stop]');
+    await expect(toolbarStop).toBeVisible();
+    await expect(toolbarStop).toContainText('Stop playback');
+    await expect(page.locator('.status-bar [data-voice-stop]')).toHaveCount(0);
+    await toolbarStop.focus();
     await page.keyboard.press('Enter');
-    await expect(statusStop).toHaveCount(0);
-    await expect(page.locator('[data-copy-diagnostics]')).toBeFocused();
+    await expect(toolbarStop).toHaveCount(0);
+    await expect(page.locator('[data-voice-strip-mute]')).toBeFocused();
 
-    // 2. Status-bar Stop via Space -> focus moves to Copy diagnostics.
+    // 2. Toolbar Stop via Space -> focus moves to Mute button.
     hub.send({
       type: 'playback.start',
       playback_id: 'pb_focus_space',
@@ -931,11 +933,11 @@ test.describe('voice recall', () => {
       audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
       start_seq: 1,
     });
-    await expect(statusStop).toBeVisible();
-    await statusStop.focus();
+    await expect(toolbarStop).toBeVisible();
+    await toolbarStop.focus();
     await page.keyboard.press('Space');
-    await expect(statusStop).toHaveCount(0);
-    await expect(page.locator('[data-copy-diagnostics]')).toBeFocused();
+    await expect(toolbarStop).toHaveCount(0);
+    await expect(page.locator('[data-voice-strip-mute]')).toBeFocused();
 
     // 3. Checking-row Stop via Enter -> focus moves to feed heading.
     hub.send({
@@ -946,6 +948,7 @@ test.describe('voice recall', () => {
     });
     const checkingStop = page.locator('[data-answer-state="checking"] [data-voice-stop]');
     await expect(checkingStop).toBeVisible();
+    await expect(checkingStop).toHaveText('Stop checking');
     await checkingStop.focus();
     await page.keyboard.press('Enter');
     await expect(checkingStop).toHaveCount(0);

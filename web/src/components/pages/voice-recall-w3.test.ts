@@ -959,37 +959,126 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
   });
 
   it.each(['Enter', ' '])(
-    'restores keyboard focus to Copy diagnostics when status-bar Stop is activated via %j',
+    'restores keyboard focus to Mute button when toolbar Stop is activated via %j and cancels card plays + checking',
     async (key) => {
-      const { el, sock } = await mount();
-      sock.receive({
-        type: 'playback.start',
-        playback_id: 'pb_global_stop',
-        stream_id: 1,
-        generation: 1,
-        kind: 'assistant',
-        audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
-        start_seq: 1,
-      });
-      await el.updateComplete;
+      vi.useFakeTimers();
+      try {
+        const { el, sock, ctrl } = await mount();
+        sock.receive({
+          type: 'reply.card',
+          message_id: 'msg_tb_stop',
+          sender: 'designer',
+          project: 'alpha',
+          summary: 'Reply playing during toolbar stop.',
+          arrival_seq: 1,
+          playback_state: 'queued',
+        });
+        ctrl.selectCard('msg_tb_stop');
+        sock.receive({
+          type: 'playback.start',
+          playback_id: 'pb_global_stop',
+          stream_id: 1,
+          generation: 1,
+          kind: 'assistant',
+          audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
+          start_seq: 1,
+        });
+        sock.receive({
+          type: 'answer.source',
+          utterance_id: 'utt_tb_checking',
+          state: 'checking',
+          sources: [],
+        });
+        vi.advanceTimersByTime(600);
+        await el.updateComplete;
 
-      const root = el.shadowRoot!;
-      const stopBtn = root.querySelector<HTMLButtonElement>('.status-bar [data-voice-stop]')!;
-      expect(stopBtn).not.toBeNull();
-      stopBtn.focus();
-      expect(root.activeElement).toBe(stopBtn);
+        const root = el.shadowRoot!;
+        // Status-bar Stop is consolidated onto the toolbar strip Stop.
+        expect(root.querySelector('.status-bar [data-voice-stop]')).toBeNull();
+        const stopBtn = root.querySelector<HTMLButtonElement>('[data-voice-strip-stop]')!;
+        expect(stopBtn).not.toBeNull();
+        expect(stopBtn.textContent?.trim()).toBe('Stop playback');
+        stopBtn.focus();
+        expect(root.activeElement).toBe(stopBtn);
 
-      stopBtn.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, composed: true }));
-      stopBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true, detail: 0 }));
-      await el.updateComplete;
-      await Promise.resolve();
+        stopBtn.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, composed: true }));
+        stopBtn.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, composed: true, detail: 0 })
+        );
+        await el.updateComplete;
+        await Promise.resolve();
 
-      expect(root.querySelector('.status-bar [data-voice-stop]')).toBeNull();
-      const copyBtn = root.querySelector<HTMLElement>('[data-copy-diagnostics]')!;
-      expect(document.activeElement).not.toBe(document.body);
-      expect(root.activeElement).toBe(copyBtn);
+        expect(root.querySelector('[data-voice-strip-stop]')).toBeNull();
+        expect(root.querySelector('[data-answer-state="checking"]')).toBeNull();
+        expect(ctrl.getState().cardPlayStates['msg_tb_stop']?.phase).toBe('interrupted');
+        expect(ctrl.getState().micState).toBe('mic_off');
+        const muteBtn = root.querySelector<HTMLElement>('[data-voice-strip-mute]')!;
+        expect(document.activeElement).not.toBe(document.body);
+        expect(root.activeElement).toBe(muteBtn);
+      } finally {
+        vi.useRealTimers();
+      }
     }
   );
+
+  it('hides global Stop when mic is active without playback, and preserves active mic when stopping simultaneous playback', async () => {
+    const { el, sock, ctrl } = await mount();
+    const root = el.shadowRoot!;
+
+    // 1. Mic-only (hands-free listening, no playback) => NO global Stop button anywhere.
+    const baseState = ctrl.getState();
+    const listeningState = { ...baseState, micState: 'listening' as const, localListening: true };
+    (el as unknown as { voiceState: typeof listeningState }).voiceState = listeningState;
+    el.requestUpdate();
+    await el.updateComplete;
+
+    expect(root.querySelector('[data-voice-strip-stop]')).toBeNull();
+    expect(root.querySelector('.status-bar [data-voice-stop]')).toBeNull();
+
+    // 2. Simultaneous hands-free listening + active playback => single "Stop playback" shown.
+    const cancelSpy = vi.spyOn(ctrl, 'cancelActiveInput');
+    const micOffSpy = vi.spyOn(ctrl, 'micOff');
+    sock.receive({
+      type: 'playback.start',
+      playback_id: 'pb_simultaneous',
+      stream_id: 1,
+      generation: 1,
+      kind: 'assistant',
+      audio: { encoding: 'pcm16', sample_rate_hz: 24000, channels: 1, frame_duration_ms: 20 },
+      start_seq: 1,
+    });
+    const simState = {
+      ...ctrl.getState(),
+      micState: 'listening' as const,
+      localListening: true,
+    };
+    (el as unknown as { voiceState: typeof simState }).voiceState = simState;
+    el.requestUpdate();
+    await el.updateComplete;
+
+    expect(root.querySelector('.status-bar [data-voice-stop]')).toBeNull();
+    const stopBtn = root.querySelector<HTMLButtonElement>('[data-voice-strip-stop]')!;
+    expect(stopBtn).not.toBeNull();
+    expect(stopBtn.textContent?.trim()).toBe('Stop playback');
+
+    stopBtn.click();
+    await el.updateComplete;
+
+    // Playback stopped, mic state preserved (never cancelled or turned off).
+    expect(ctrl.getState().playbackActive).toBe(false);
+    expect(cancelSpy).not.toHaveBeenCalled();
+    expect(micOffSpy).not.toHaveBeenCalled();
+    expect(
+      sock.sent
+        .map((r) => JSON.parse(r) as { type: string })
+        .filter((m) => m.type === 'input.cancel')
+    ).toHaveLength(0);
+    expect(
+      sock.sent
+        .map((r) => JSON.parse(r) as { type: string })
+        .filter((m) => m.type === 'session.cancel').length
+    ).toBeGreaterThanOrEqual(1);
+  });
 
   it.each(['Enter', ' '])(
     'restores keyboard focus to the feed heading when checking-row Stop is activated via %j',
@@ -1011,6 +1100,7 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
           '[data-answer-state="checking"] [data-voice-stop]'
         )!;
         expect(stopBtn).not.toBeNull();
+        expect(stopBtn.textContent?.trim()).toBe('Stop checking');
         stopBtn.focus();
         expect(root.activeElement).toBe(stopBtn);
 
@@ -1031,7 +1121,7 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
     }
   );
 
-  it('does not steal focus when status-bar or checking-row Stop is triggered while focus is elsewhere', async () => {
+  it('does not steal focus when toolbar or checking-row Stop is triggered while focus is elsewhere', async () => {
     vi.useFakeTimers();
     try {
       const { el, sock } = await mount();
@@ -1070,9 +1160,9 @@ describe('<scion-page-voice> W3 recall presentation and S7 source disclosure', (
       otherBtn.focus();
       expect(root.activeElement).toBe(otherBtn);
 
-      // Programmatic click on status-bar Stop while focus is on otherBtn must not steal focus.
-      const statusStop = root.querySelector<HTMLButtonElement>('.status-bar [data-voice-stop]')!;
-      statusStop.click();
+      // Programmatic click on toolbar Stop while focus is on otherBtn must not steal focus.
+      const toolbarStop = root.querySelector<HTMLButtonElement>('[data-voice-strip-stop]')!;
+      toolbarStop.click();
       await el.updateComplete;
       await Promise.resolve();
       expect(root.activeElement).toBe(otherBtn);

@@ -616,14 +616,23 @@ describe('VoiceController recall behaviour', () => {
     expect(c.getState().focusedMessageId).toBeNull();
   });
 
-  it('stopPlayback immediately cancels active playback and pending checking lookups without starting capture', async () => {
+  it('stopAllCardAndCheckingActivity cancels pending checking lookups without starting capture while stopPlayback remains audio-only', async () => {
     const c = harness();
     const s = await connect(c);
     s.receive(answer('checking'));
     vi.advanceTimersByTime(CHECKING_DEBOUNCE_MS + 1);
     expect(turn(c)).toBeDefined();
 
-    c.stopPlayback('user_stop');
+    // Audio-only stopPlayback (e.g. device mute) must not abort pending recall checking.
+    c.stopPlayback('device_muted');
+    expect(turn(c)).toBeDefined();
+    expect(
+      s.sent
+        .map((raw) => JSON.parse(raw) as { type: string })
+        .filter((m) => m.type === 'session.cancel')
+    ).toHaveLength(0);
+
+    c.stopAllCardAndCheckingActivity('user_stop');
     expect(turn(c)).toBeUndefined();
     const cancels = s.sent
       .map((raw) => JSON.parse(raw) as { type: string; reason?: string })

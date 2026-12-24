@@ -1828,18 +1828,18 @@ export class VoiceController {
     }
   }
 
-  /**
-   * Immediately stops active playback, interrupts in-flight card playback,
-   * and aborts any pending recall "checking" read via session.cancel.
-   * Never opens or activates the microphone.
-   */
+  /** Stops any active audio playback immediately without altering microphone state. */
   stopPlayback(reason = 'user_stop'): void {
+    if (!this.playbackActive) return;
+    this.interruptPlayback(reason);
+  }
+
+  /**
+   * Interrupts in-flight card playback and aborts any pending recall "checking"
+   * reads via session.cancel. Never opens or activates the microphone.
+   */
+  stopAllCardAndCheckingActivity(reason = 'user_stop', playbackWasStopped = false): void {
     let changed = false;
-    const hadPlayback = this.playbackActive;
-    if (this.playbackActive) {
-      this.interruptPlayback(reason, false);
-      changed = true;
-    }
     if (this.interruptActiveCardPlays()) {
       changed = true;
     }
@@ -1859,7 +1859,7 @@ export class VoiceController {
     }
     if (hadChecking) {
       this.answerSources = nextAnswers;
-      if (!hadPlayback && this.connectionState === 'connected') {
+      if (!playbackWasStopped && !this.playbackActive && this.connectionState === 'connected') {
         this.wsClient.sendSessionCancel(Math.max(1, this.activePlaybackGeneration), reason);
       }
       changed = true;
