@@ -2626,6 +2626,12 @@ export class ScionPageVoice extends LitElement {
       case 'lookup_timeout':
         return "Couldn't check the Hub right now.";
       case 'unavailable':
+        // Reason copy only for a confirmed Inbox answer; never inferred from a generic event.
+        if (msg.answer_kind === 'inbox') {
+          if (msg.reason === 'unavailable_here') return "I can't access your Scion Inbox here.";
+          if (msg.reason === 'read_failed') return "I couldn't load your Inbox just now.";
+          if (msg.reason === 'ambiguous') return 'Your Scion Inbox or unplayed Voice replies?';
+        }
         return 'No source you can view is available for this answer.';
       default:
         return '';
@@ -3155,6 +3161,15 @@ export class ScionPageVoice extends LitElement {
       </div>`;
     }
     const sources = msg.sources ?? [];
+    // The card owns the single checked time; it stays (as unavailable) after figures are withdrawn.
+    const isInboxCard =
+      msg.answer_kind === 'inbox' &&
+      (msg.state === 'verified' || msg.state === 'unverified_fallback');
+    // A visible Hub caption already carries the reason; do not repeat it as a generic line.
+    const inboxReasonSpoken =
+      msg.answer_kind === 'inbox' &&
+      msg.reason !== undefined &&
+      this.answerCaptionText(item.captions, msg) !== null;
     return html`
       <div
         class="answer-block"
@@ -3165,14 +3180,24 @@ export class ScionPageVoice extends LitElement {
         ${msg.state === 'unverified_fallback'
           ? html`<span class="answer-badge">Summary unavailable</span>`
           : nothing}
-        ${sources.length > 0
-          ? html`<ul class="source-list">
-              ${sources.map((src) => this.renderSource(answer.utteranceId, src, msg))}
-            </ul>`
-          : msg.state === 'verified'
-            ? html`<p class="muted">No saved source for this answer.</p>`
-            : html`<p data-answer-copy>${this.stateCopy(msg)}</p>`}
-        ${msg.as_of
+        ${isInboxCard
+          ? (this.ensureInboxCardLoaded(),
+            html`<scion-voice-inbox-card
+              .inbox=${msg.inbox}
+              .accountId=${this.pageData?.user?.id ?? null}
+              @inbox-withdrawn=${(): void =>
+                this.activeController().withdrawInboxFigures(msg.utterance_id)}
+            ></scion-voice-inbox-card>`)
+          : sources.length > 0
+            ? html`<ul class="source-list">
+                ${sources.map((src) => this.renderSource(answer.utteranceId, src, msg))}
+              </ul>`
+            : msg.state === 'verified'
+              ? html`<p class="muted">No saved source for this answer.</p>`
+              : inboxReasonSpoken
+                ? nothing
+                : html`<p data-answer-copy>${this.stateCopy(msg)}</p>`}
+        ${msg.as_of && !isInboxCard
           ? html`<p class="muted" data-answer-as-of>
               Checked <time datetime=${msg.as_of}>${formatSourceTime(msg.as_of)}</time>
             </p>`
@@ -4067,6 +4092,17 @@ export class ScionPageVoice extends LitElement {
             </button>`
         : nothing}
     `;
+  }
+
+  private inboxCardRequested = false;
+
+  /** Lazy-loads <scion-voice-inbox-card>; the element upgrades in place when ready. */
+  private ensureInboxCardLoaded(): void {
+    if (this.inboxCardRequested) return;
+    this.inboxCardRequested = true;
+    void import('../shared/voice-inbox-card.js').catch(() => {
+      this.inboxCardRequested = false;
+    });
   }
 
   private ensureDraftCardLoaded(): Promise<void> {

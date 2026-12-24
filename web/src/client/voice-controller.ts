@@ -871,10 +871,12 @@ export class VoiceController {
               'play_retry_v1',
               'diag_v1',
               'catchup_recap_v1',
+              'recall',
               'recall_focus_v1',
               'reply_renderer_v1',
               'reply_state_v1',
               'help_catalog_v1',
+              'inbox_read_v1',
             ];
             if (this.autoTurnsEnabled()) {
               caps.push('auto_turns');
@@ -1269,6 +1271,23 @@ export class VoiceController {
       this.answerSources = next;
     }
     return changed;
+  }
+
+  /**
+   * Drops the Inbox figures of an answered turn once its card was cleared by
+   * lost access or an account change, so re-entering the page cannot bring
+   * them back. The turn itself and its caption are left as delivered.
+   */
+  withdrawInboxFigures(utteranceId: string): void {
+    const rec = this.answerSources[utteranceId];
+    if (!rec || !rec.message.inbox) return;
+    const { inbox: _figures, ...rest } = rec.message;
+    void _figures;
+    this.answerSources = {
+      ...this.answerSources,
+      [utteranceId]: { ...rec, message: rest },
+    };
+    this.notify();
   }
 
   private resetRecallState(): void {
