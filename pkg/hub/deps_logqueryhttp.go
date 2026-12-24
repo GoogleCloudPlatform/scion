@@ -160,6 +160,14 @@ func timeOrNil(t time.Time) *time.Time {
 }
 
 func fromAdapterEntry(e logqueryhttp.Entry) CloudLogEntry {
+	var loc *LogSourceLocation
+	if e.SourceLocation != nil {
+		loc = &LogSourceLocation{
+			File:     e.SourceLocation.File,
+			Line:     e.SourceLocation.Line,
+			Function: e.SourceLocation.Function,
+		}
+	}
 	return CloudLogEntry{
 		Timestamp:      e.Timestamp,
 		Severity:       e.Severity,
@@ -168,7 +176,7 @@ func fromAdapterEntry(e logqueryhttp.Entry) CloudLogEntry {
 		Resource:       e.Resource,
 		JSONPayload:    e.JSONPayload,
 		InsertID:       e.InsertID,
-		SourceLocation: (*LogSourceLocation)(e.SourceLocation),
+		SourceLocation: loc,
 		LogName:        e.LogName,
 	}
 }
