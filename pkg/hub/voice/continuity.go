@@ -273,27 +273,7 @@ func (h *continuityHooks) settleAfterReconcile(ctx context.Context, ownerUserID 
 		// intent unresolved until reconcile_deadline_at, after which it ages
 		// to unconfirmed so the bounded LIMIT 32 ASC scan cannot starve.
 		if receipt.Reason != "message delivery to target agent failed" {
-			if !h.now().Before(intent.ReconcileDeadlineAt) {
-				if updated, ok, err := h.store.SettleSendIntent(ctx, store.SettleSendIntentInput{
-					OwnerUserID:   ownerUserID,
-					RequestID:     receipt.RequestID,
-					Stage:         store.VoiceSendIntentUnconfirmed,
-					OutcomeReason: "reconcile_deadline_exceeded",
-				}); err != nil {
-					h.log().Warn("voice reconcile intent settlement failed",
-						"user_id", ownerUserID,
-						"request_id", receipt.RequestID,
-						"stage", string(store.VoiceSendIntentUnconfirmed),
-						"error", err,
-					)
-				} else if ok && h.publish != nil {
-					h.publish(ownerUserID, ContinuityHint{
-						Kind:      "intent_updated",
-						RequestID: receipt.RequestID,
-						Revision:  updated.Revision,
-					})
-				}
-			}
+			h.ageOutUnresolved(ctx, ownerUserID, intent)
 			return
 		}
 		if updated, ok, err := h.store.SettleSendIntent(ctx, store.SettleSendIntentInput{
@@ -318,27 +298,48 @@ func (h *continuityHooks) settleAfterReconcile(ctx context.Context, ownerUserID 
 			})
 		}
 	case voiceproto.ToolOutcomeUnknown:
-		if !h.now().Before(intent.ReconcileDeadlineAt) {
-			if updated, ok, err := h.store.SettleSendIntent(ctx, store.SettleSendIntentInput{
-				OwnerUserID:   ownerUserID,
-				RequestID:     receipt.RequestID,
-				Stage:         store.VoiceSendIntentUnconfirmed,
-				OutcomeReason: "reconcile_deadline_exceeded",
-			}); err != nil {
-				h.log().Warn("voice reconcile intent settlement failed",
-					"user_id", ownerUserID,
-					"request_id", receipt.RequestID,
-					"stage", string(store.VoiceSendIntentUnconfirmed),
-					"error", err,
-				)
-			} else if ok && h.publish != nil {
-				h.publish(ownerUserID, ContinuityHint{
-					Kind:      "intent_updated",
-					RequestID: receipt.RequestID,
-					Revision:  updated.Revision,
-				})
-			}
-		}
+		h.ageOutUnresolved(ctx, ownerUserID, intent)
+	}
+}
+
+// ageOutUnresolved settles an intent that reconciliation could not resolve once
+// its reconcile deadline has passed. An intent still in "committed" never won
+// the committed -> dispatching claim, so no delegate message can exist: it is a
+// stale non-send (abandoned or interrupted before dispatch) and settles as
+// denied rather than raising a false delivery-uncertainty alert. A
+// "dispatching" intent may genuinely have been delivered and ages to
+// unconfirmed. Neither path resends.
+func (h *continuityHooks) ageOutUnresolved(ctx context.Context, ownerUserID string, intent *store.VoiceSendIntent) {
+	if h.now().Before(intent.ReconcileDeadlineAt) {
+		return
+	}
+	in := store.SettleSendIntentInput{
+		OwnerUserID:   ownerUserID,
+		RequestID:     intent.RequestID,
+		Stage:         store.VoiceSendIntentUnconfirmed,
+		OutcomeReason: "reconcile_deadline_exceeded",
+	}
+	if intent.Stage == store.VoiceSendIntentCommitted {
+		in.Stage = store.VoiceSendIntentDenied
+		in.OutcomeReason = "no_send_required"
+		in.OnlyFromCommitted = true
+	}
+	updated, ok, err := h.store.SettleSendIntent(ctx, in)
+	if err != nil {
+		h.log().Warn("voice reconcile intent settlement failed",
+			"user_id", ownerUserID,
+			"request_id", intent.RequestID,
+			"stage", string(in.Stage),
+			"error", err,
+		)
+		return
+	}
+	if ok && h.publish != nil {
+		h.publish(ownerUserID, ContinuityHint{
+			Kind:      "intent_updated",
+			RequestID: intent.RequestID,
+			Revision:  updated.Revision,
+		})
 	}
 }
 

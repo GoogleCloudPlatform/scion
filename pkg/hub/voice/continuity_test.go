@@ -341,7 +341,7 @@ func TestVoiceContinuity_TwoServerFailover_PersistedMessageReconcilesWithoutDupl
 	assert.Equal(t, persistedMsgID, intentAfter.MessageID)
 }
 
-func TestVoiceContinuity_TwoServerFailover_PreDispatchCrashDeadlineToUnconfirmed(t *testing.T) {
+func TestVoiceContinuity_TwoServerFailover_PreDispatchCrashDeadlineSettlesNoSend(t *testing.T) {
 	ctx := context.Background()
 	client := enttest.NewClient(t)
 	contStore := entadapter.NewCompositeStore(client).VoiceContinuity()
@@ -386,7 +386,9 @@ func TestVoiceContinuity_TwoServerFailover_PreDispatchCrashDeadlineToUnconfirmed
 	assert.Equal(t, store.VoiceSendIntentCommitted, gotBefore.Stage)
 	assert.Equal(t, int32(0), deps.dispatchCalls.Load())
 
-	// 2. Advance clock past 30s deadline: Hub B transitions intent to unconfirmed, zero auto-resend.
+	// 2. Advance clock past 30s deadline: the intent never won the dispatch
+	// claim, so it is a stale non-send and settles denied (not unconfirmed),
+	// with zero auto-resend.
 	clockMu.Lock()
 	now = intent.ReconcileDeadlineAt.Add(time.Second)
 	clockMu.Unlock()
@@ -399,7 +401,8 @@ func TestVoiceContinuity_TwoServerFailover_PreDispatchCrashDeadlineToUnconfirmed
 
 	gotAfter, err := contStore.GetSendIntent(ctx, userA, intent.RequestID)
 	require.NoError(t, err)
-	assert.Equal(t, store.VoiceSendIntentUnconfirmed, gotAfter.Stage)
+	assert.Equal(t, store.VoiceSendIntentDenied, gotAfter.Stage)
+	assert.Equal(t, "no_send_required", gotAfter.OutcomeReason)
 	assert.Equal(t, int32(0), deps.dispatchCalls.Load())
 }
 
@@ -926,4 +929,55 @@ func (d *pinnedContinuityDeps) ResolveDelegateTarget(_ context.Context, _ AuthSn
 			Fingerprint: d.pinnedFP,
 		},
 	}, nil
+}
+
+func TestVoiceContinuity_ReconcileDeadline_StaleNonSendVsGenuineUncertainty(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	contStore := entadapter.NewCompositeStore(client).VoiceContinuity()
+	userA := uuid.NewString()
+	cont, err := contStore.AttachOrCreateContinuation(ctx, userA, "", "vd_a", "hub-a", time.Hour)
+	require.NoError(t, err)
+
+	commit := func(reqID string) store.VoiceSendIntent {
+		it, err := contStore.CommitSendIntent(ctx, store.CommitSendIntentInput{
+			OwnerUserID:     userA,
+			ContinuationID:  cont.Continuation.ID,
+			RequestID:       reqID,
+			OwnerGeneration: cont.Continuation.TransportEpoch,
+			ReconcileWindow: 30 * time.Second,
+		})
+		require.NoError(t, err)
+		return it
+	}
+	stale := commit("req_stale_non_send")
+	genuine := commit("req_interrupted_send")
+	_, won, err := contStore.ClaimIntentForDispatch(ctx, userA, genuine.RequestID, cont.Continuation.TransportEpoch, store.VoiceSendIntentTarget{AgentSlug: "atlas"})
+	require.NoError(t, err)
+	require.True(t, won)
+
+	past := stale.ReconcileDeadlineAt.Add(time.Second)
+	hooks := &continuityHooks{store: contStore, state: &continuityState{}, clock: func() time.Time { return past }}
+
+	for _, outcome := range []voiceproto.ToolOutcome{voiceproto.ToolOutcomeUnknown, voiceproto.ToolOutcomeDenied} {
+		for _, id := range []string{stale.RequestID, genuine.RequestID} {
+			hooks.settleAfterReconcile(ctx, userA, voiceproto.DispatchReceipt{RequestID: id, Outcome: outcome, Reason: "reconciliation denied"})
+		}
+	}
+
+	gotStale, err := contStore.GetSendIntent(ctx, userA, stale.RequestID)
+	require.NoError(t, err)
+	assert.Equal(t, store.VoiceSendIntentDenied, gotStale.Stage, "stale non-send intent must not be unconfirmed")
+	assert.Equal(t, "no_send_required", gotStale.OutcomeReason)
+
+	gotGenuine, err := contStore.GetSendIntent(ctx, userA, genuine.RequestID)
+	require.NoError(t, err)
+	assert.Equal(t, store.VoiceSendIntentUnconfirmed, gotGenuine.Stage, "interrupted dispatch stays unconfirmed")
+
+	// Neither intent can be claimed for (re)dispatch afterwards: zero resend.
+	for _, id := range []string{stale.RequestID, genuine.RequestID} {
+		_, won, err := contStore.ClaimIntentForDispatch(ctx, userA, id, cont.Continuation.TransportEpoch, store.VoiceSendIntentTarget{AgentSlug: "atlas"})
+		require.NoError(t, err)
+		assert.False(t, won, id)
+	}
 }
