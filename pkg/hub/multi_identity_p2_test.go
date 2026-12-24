@@ -46,6 +46,7 @@ func TestMultiIdentityP2_ExperimentOff_Returns404(t *testing.T) {
 		Status:      store.UserStatusActive,
 	}
 	require.NoError(t, st.CreateUser(ctx, admin))
+	ensureSuperAdminRoleBinding(ctx, st, admin.ID)
 	tok, _, err := srv.userTokenService.MintAccessToken(UserTokenSubject{
 		UserID:      admin.ID,
 		Email:       admin.Email,
@@ -95,6 +96,7 @@ func TestMultiIdentityP2_ListSetPrimaryUnlink_ImmediateSessionInvalidationAndD1D
 		Status:      store.UserStatusActive,
 	}
 	require.NoError(t, st.CreateUser(ctx, alice))
+	ensureSuperAdminRoleBinding(ctx, st, alice.ID)
 
 	workID := uuid.NewString()
 	personalID := uuid.NewString()
@@ -148,7 +150,8 @@ func TestMultiIdentityP2_ListSetPrimaryUnlink_ImmediateSessionInvalidationAndD1D
 	require.NoError(t, err)
 
 	// Mint a profile-scoped PAT (D5: must survive unlinking an identity).
-	patValue, _, err := srv.uatService.CreateToken(ctx, alice.ID, "ci-token", "", []string{"user:read"}, nil)
+	aliceCtx := contextWithIdentity(ctx, NewAuthenticatedUser(alice.ID, alice.Email, alice.DisplayName, store.UserRoleAdmin, ClientTypeWeb))
+	patValue, _, err := srv.uatService.CreateToken(aliceCtx, alice.ID, "ci-token", "", []string{"user:read"}, nil)
 	require.NoError(t, err)
 
 	// Subscribe to membership-changed events to verify SEC-4 SSE invalidation signal.
@@ -268,6 +271,7 @@ func TestMultiIdentityP2_SEC3_TargetOnlyDomainBypassAndSecondaryEmailResolution(
 		Status:      store.UserStatusActive,
 	}
 	require.NoError(t, st.CreateUser(ctx, alice))
+	ensureSuperAdminRoleBinding(ctx, st, alice.ID)
 	require.NoError(t, st.CreateExternalIdentity(ctx, &store.ExternalIdentityBinding{
 		ID:            uuid.NewString(),
 		Provider:      "google",
