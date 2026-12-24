@@ -566,7 +566,7 @@ func TestRecallWire_OpenAI_HelloReadContextSourceCardZeroSends(t *testing.T) {
 	}
 }
 
-// TestRecallWire_OpenAI_FlagOffNotGranted proves that with hub.voice_recall
+// TestRecallWire_OpenAI_FlagOffNotGranted proves that with hub.voice_mode
 // disabled, the OpenAI handler refuses SubprotocolV1Recall, omits read_context
 // from OpenAI tool declarations, and performs zero reads and zero sends.
 func TestRecallWire_OpenAI_FlagOffNotGranted(t *testing.T) {
@@ -577,7 +577,7 @@ func TestRecallWire_OpenAI_FlagOffNotGranted(t *testing.T) {
 
 	conn := dialRecallWS(t, ts, SubprotocolV1Recall, SubprotocolV1FeedTimeZone, SubprotocolV1Feed, SubprotocolV1)
 	if conn.Subprotocol() == SubprotocolV1Recall {
-		t.Fatal("recall subprotocol granted while hub.voice_recall is off")
+		t.Fatal("recall subprotocol granted while hub.voice_mode is off")
 	}
 	if conn.Subprotocol() != SubprotocolV1FeedTimeZone {
 		t.Fatalf("subprotocol = %q, want fallback %q", conn.Subprotocol(), SubprotocolV1FeedTimeZone)
@@ -586,7 +586,7 @@ func TestRecallWire_OpenAI_FlagOffNotGranted(t *testing.T) {
 	msgs, _ := sendHelloAndCommitPCM(t, conn, "u_oa_flag_off")
 	for _, m := range msgs {
 		if _, ok := m.(voiceproto.AnswerSourceMessage); ok {
-			t.Fatalf("answer.source emitted while hub.voice_recall is off: %+v", m)
+			t.Fatalf("answer.source emitted while hub.voice_mode is off: %+v", m)
 		}
 		if _, ok := m.(voiceproto.ToolResultMessage); ok {
 			t.Fatalf("unexpected tool.result: %+v", m)
@@ -611,7 +611,7 @@ func TestRecallWire_OpenAI_FlagOffNotGranted(t *testing.T) {
 
 // TestRecallWire_OpenAI_OlderPeerNotGrantedUnchanged proves that an older peer
 // that does not advertise scion.voice.v1.recall never gets recall granted or
-// read_context declared on OpenAI even when hub.voice_recall is enabled, and
+// read_context declared on OpenAI even when hub.voice_mode is enabled, and
 // retains existing direct-clarification behaviour with zero sends.
 func TestRecallWire_OpenAI_OlderPeerNotGrantedUnchanged(t *testing.T) {
 	const wantClarify = "Designer in Alpha or Reporter in Beta?"
@@ -662,7 +662,7 @@ func TestRecallWire_OpenAI_OlderPeerNotGrantedUnchanged(t *testing.T) {
 // TestRecallWire_DynamicProviderOverride_GeminiOpenAIGemini proves that a
 // single Handler with a dynamic ProviderConfig override tracks recallGrantable
 // and the WebSocket subprotocol offer across Gemini -> OpenAI -> Unconfigured
-// -> Gemini transitions while hub.voice_recall is enabled.
+// -> Gemini transitions while hub.voice_mode is enabled.
 func TestRecallWire_DynamicProviderOverride_GeminiOpenAIGemini(t *testing.T) {
 	mockOA := newRecallOpenAIMock(t, "The designer said I expect it by three.", "Who would you like me to contact?")
 	deps := newCountingRecallDeps(true)
@@ -784,7 +784,7 @@ func TestRecallWire_DynamicProviderOverride_GeminiOpenAIGemini(t *testing.T) {
 	gemConn2 := checkOffer("step4_gemini_return", true, SubprotocolV1Recall)
 	closeAndDrain(gemConn2)
 
-	// 5. Switch to OpenAI with hub.voice_recall toggled off -> not grantable & WS falls back.
+	// 5. Switch to OpenAI with hub.voice_mode toggled off -> not grantable & WS falls back.
 	setMode(ProviderModeOpenAI)
 	deps.SetRecallEnabled(false)
 	oaOffConn := checkOffer("step5_openai_flag_off", false, SubprotocolV1FeedTimeZone)

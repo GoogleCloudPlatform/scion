@@ -101,7 +101,7 @@ func (h *Handlers) writeLookupFailed(w http.ResponseWriter) {
 // Enforcement order (fail-closed, zero writes, no body before authz):
 //  1. Set Cache-Control: no-store on every response (200 and errors).
 //  2. HTTP method check (405 on unsupported methods).
-//  3. Experiment gate (hub.voice_mode && hub.voice_recall -> 404 experiment_disabled).
+//  3. Experiment gate (hub.voice_mode -> 404 experiment_disabled).
 //  4. Interactive session credential (RequireSessionCredential).
 //  5. Live active user standing (requireActiveUser).
 //  6. Path shape & UUID validation (404 source_unavailable).
@@ -116,7 +116,7 @@ func (h *Handlers) HandleGetSource(w http.ResponseWriter, r *http.Request) {
 		apierr.MethodNotAllowed(w, r.Method, http.MethodGet)
 		return
 	}
-	if !h.deps.ExperimentEnabled(experiments.VoiceMode) || !h.deps.ExperimentEnabled(experiments.VoiceRecall) {
+	if !h.deps.ExperimentEnabled(experiments.VoiceMode) {
 		apierr.WriteError(w, http.StatusNotFound, apierr.ErrCodeExperimentDisabled,
 			"Voice recall is not enabled on this hub", nil)
 		return

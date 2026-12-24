@@ -43,7 +43,7 @@ func providerSupportsRecall(mode ProviderMode) bool {
 }
 
 // recallGrantable reports whether this Hub may grant the recall subprotocol on
-// a new connection: hub.voice_recall is on and the configured provider can run
+// a new connection: hub.voice_mode is on and the configured provider can run
 // the read round trip. An unconfigured or unknown provider cannot.
 func (h *Handler) recallGrantable() bool {
 	if !h.deps.RecallEnabled() {

@@ -678,20 +678,14 @@ const AgentVersionSkewVisibility = "hub.agent_version_skew_visibility"
 
 // VoiceMode gates the shared Hub WebSocket voice endpoint (/api/v1/voice/ws),
 // personal live-agent delegate principal and delegate DM routing, hands-free
-// automatic turn detection (auto_turns session capability), and Voice Mode web
-// UI surfaces (ptone/scion#12179, ptone/scion#12181, ptone/scion#12199,
-// ptone/scion#12464, ptone/scion#12668). Default off: while off,
-// GET /api/v1/voice/ws returns 404 before upgrade, active sessions close with
-// 4404 if toggled off mid-stream, and delegate endpoints and delegate DM
-// routing fail closed.
+// automatic turn detection (auto_turns session capability), verified reply
+// recall (scion.voice.v1.recall subprotocol, read-only read_context tool, and
+// delegate source reads), and Voice Mode web UI surfaces (ptone/scion#12179,
+// ptone/scion#12181, ptone/scion#12199, ptone/scion#12464, ptone/scion#12544,
+// ptone/scion#12668). Default off: while off, GET /api/v1/voice/ws returns 404
+// before upgrade, active sessions close with 4404 if toggled off mid-stream,
+// and delegate, recall, and delegate DM routing endpoints fail closed.
 const VoiceMode = "hub.voice_mode"
-
-// VoiceRecall gates verified reply recall for Voice Mode (ptone/scion#12544):
-// the read-only read_context tool, the scion.voice.v1.recall subprotocol, and
-// the Hub read seam behind them. Requires hub.voice_mode to be enabled as
-// well. Default off: while off, the Hub refuses the recall subprotocol, never
-// declares the tool to the provider, and the read seam fails closed.
-const VoiceRecall = "hub.voice_recall"
 
 // VoiceReplyRenderer gates the optional, provider-neutral ReplyRenderer for
 // single linked agent replies in Voice Mode (ptone/scion#12447). Requires
@@ -2174,24 +2168,13 @@ var compiled = []Experiment{
 	{
 		Name:        VoiceMode,
 		Title:       "Voice Mode",
-		Description: "Enables the shared Hub WebSocket voice endpoint (/api/v1/voice/ws), user-owned personal live-agent delegate principal and delegate DM reply routing, hands-free automatic turn detection (auto_turns session capability), and Voice Mode UI surfaces (ptone/scion#12179, ptone/scion#12181, ptone/scion#12464, ptone/scion#12668). While off, voice and delegate endpoints fail closed without affecting ordinary Chat or agent DMs.",
+		Description: "Enables the shared Hub WebSocket voice endpoint (/api/v1/voice/ws), user-owned personal live-agent delegate principal and delegate DM reply routing, hands-free automatic turn detection (auto_turns session capability), verified reply recall (scion.voice.v1.recall, read-only read_context tool, and delegate source reads), and Voice Mode UI surfaces (ptone/scion#12179, ptone/scion#12181, ptone/scion#12464, ptone/scion#12544, ptone/scion#12668). While off, voice, recall, and delegate endpoints fail closed without affecting ordinary Chat or agent DMs.",
 		Default:     false,
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#12179",
 		Owner:       "voice-mode",
 		ReviewBy:    "2027-06-19",
-	},
-	{
-		Name:        VoiceRecall,
-		Title:       "Voice Mode verified reply recall",
-		Description: "Lets Voice Mode answer questions about earlier agent replies from authorized Hub records, with the answer attributed to a verified source and no message sent (ptone/scion#12544). Requires `hub.voice_mode`. While off, the Hub refuses the recall WebSocket subprotocol, never declares the read-only lookup tool to the provider, and the read seam fails closed.",
-		Default:     false,
-		Layers:      []Layer{LayerServer},
-		Stage:       StageAlpha,
-		Issue:       "ptone/scion#12544",
-		Owner:       "voice-mode",
-		ReviewBy:    "2027-06-23",
 	},
 	{
 		Name:        VoiceReplyRenderer,
@@ -2274,6 +2257,7 @@ var compiledRetired = []string{
 	"web.agent_badges",
 	// Retired: consolidated into hub.voice_mode (ptone/scion#12668).
 	"hub.voice_auto_turn_detection",
+	"hub.voice_recall",
 }
 
 // Registry is an immutable, validated set of experiments. It is the only way

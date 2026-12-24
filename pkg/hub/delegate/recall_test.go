@@ -36,18 +36,13 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
 
-// recallDeps enables voice mode and recall independently so a test can turn
-// either off.
+// recallDeps controls the hub.voice_mode experiment gate for recall tests.
 type recallDeps struct {
 	callerAwareDelegateDeps
-	voiceOn  bool
-	recallOn bool
+	voiceOn bool
 }
 
-func (d *recallDeps) ExperimentEnabled(name string) bool {
-	if strings.HasSuffix(name, "voice_recall") {
-		return d.recallOn
-	}
+func (d *recallDeps) ExperimentEnabled(_ string) bool {
 	return d.voiceOn
 }
 
@@ -81,7 +76,7 @@ func newRecallEnv(t *testing.T) *recallEnv {
 			},
 			caller: env.alice,
 		},
-		voiceOn: true, recallOn: true,
+		voiceOn: true,
 	}
 	env.h = NewHandlers(env.deps)
 	del, err := st.GetOrCreatePersonalDelegate(context.Background(), aliceID)
@@ -369,13 +364,8 @@ func TestReadRecall_GatesAndInputValidation(t *testing.T) {
 	e := newRecallEnv(t)
 	req := replies("designer")
 
-	e.deps.recallOn = false
-	_, err := e.read(req)
-	assert.ErrorIs(t, err, ErrExperimentDisabled)
-	e.deps.recallOn = true
-
 	e.deps.voiceOn = false
-	_, err = e.read(req)
+	_, err := e.read(req)
 	assert.ErrorIs(t, err, ErrExperimentDisabled)
 	e.deps.voiceOn = true
 
@@ -651,7 +641,7 @@ func TestReadRecall_Projects_ZeroAgentCountedExcludedBoundedAndVerifiedZero(t *t
 	require.Error(t, err)
 
 	// Experiment off fails closed.
-	e.deps.recallOn = false
+	e.deps.voiceOn = false
 	_, err = e.read(recall.FactRequest{Kind: recall.KindProjects, Limit: recall.MaxProjectNames})
 	require.ErrorIs(t, err, ErrExperimentDisabled)
 }

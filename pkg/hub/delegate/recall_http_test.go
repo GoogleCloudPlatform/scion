@@ -40,7 +40,6 @@ import (
 type sourceTestDeps struct {
 	callerAwareDelegateDeps
 	voiceModeOn   bool
-	voiceRecallOn bool
 	sessionCredOK bool
 	storeOverride store.Store
 }
@@ -49,8 +48,6 @@ func (d *sourceTestDeps) ExperimentEnabled(name string) bool {
 	switch name {
 	case experiments.VoiceMode:
 		return d.voiceModeOn
-	case experiments.VoiceRecall:
-		return d.voiceRecallOn
 	default:
 		return d.experimentOn
 	}
@@ -164,7 +161,6 @@ func TestHandleGetSource_AuthzTableNonEnumerationDisclosuresAndCounters(t *testi
 			caller: alice,
 		},
 		voiceModeOn:   true,
-		voiceRecallOn: true,
 		sessionCredOK: true,
 	}
 
@@ -363,7 +359,7 @@ func TestHandleGetSource_AuthzTableNonEnumerationDisclosuresAndCounters(t *testi
 	}
 
 	// --- Method check (405 even when experiments are off) ---
-	deps.voiceRecallOn = false
+	deps.voiceModeOn = false
 	recPost := httptest.NewRecorder()
 	h.HandleGetSource(recPost, httptest.NewRequest(http.MethodPost, "/api/v1/delegate/sources/"+replyMsg.ID, nil))
 	assert.Equal(t, http.StatusMethodNotAllowed, recPost.Code)
@@ -375,20 +371,13 @@ func TestHandleGetSource_AuthzTableNonEnumerationDisclosuresAndCounters(t *testi
 		"/api/v1/delegate/sources/",
 		"/api/v1/delegate/sources/a/b",
 	} {
-		recRecallOff := doGet(p)
-		assert.Equal(t, http.StatusNotFound, recRecallOff.Code, "path=%s", p)
-		assert.Equal(t, "no-store", recRecallOff.Header().Get("Cache-Control"), "path=%s", p)
-		assert.Equal(t, apierr.ErrCodeExperimentDisabled, decodeAPIError(t, recRecallOff).Code, "path=%s", p)
-		assert.NotContains(t, recRecallOff.Body.String(), secretReplyBody)
+		recModeOff := doGet(p)
+		assert.Equal(t, http.StatusNotFound, recModeOff.Code, "path=%s", p)
+		assert.Equal(t, "no-store", recModeOff.Header().Get("Cache-Control"), "path=%s", p)
+		assert.Equal(t, apierr.ErrCodeExperimentDisabled, decodeAPIError(t, recModeOff).Code, "path=%s", p)
+		assert.NotContains(t, recModeOff.Body.String(), secretReplyBody)
 	}
 	assert.Empty(t, h.RecallFallbackCounters(), "pre-experiment probes must not increment fallback counters")
-
-	deps.voiceRecallOn = true
-	deps.voiceModeOn = false
-	recModeOff := doGet("/api/v1/delegate/sources/" + replyMsg.ID)
-	assert.Equal(t, http.StatusNotFound, recModeOff.Code)
-	assert.Equal(t, "no-store", recModeOff.Header().Get("Cache-Control"))
-	assert.Equal(t, apierr.ErrCodeExperimentDisabled, decodeAPIError(t, recModeOff).Code)
 	deps.voiceModeOn = true
 
 	// --- Session credential gate (runs before sub-path validation & counters) ---
@@ -644,7 +633,6 @@ func TestHandleGetSource_HighVolumeRepliesBeyond120PreserveHeardAndRevoked(t *te
 			caller: alice,
 		},
 		voiceModeOn:   true,
-		voiceRecallOn: true,
 		sessionCredOK: true,
 	}
 
@@ -769,7 +757,6 @@ func TestHandleGetSource_IsolatedDefenseInDepthGuards(t *testing.T) {
 			caller: alice,
 		},
 		voiceModeOn:   true,
-		voiceRecallOn: true,
 		sessionCredOK: true,
 	}
 

@@ -36,7 +36,9 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
+	hubdelegate "github.com/GoogleCloudPlatform/scion/pkg/hub/delegate"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 )
 
 // failingUpsertStore wraps a real store.Store and forces UpsertHubSetting to
@@ -1109,6 +1111,85 @@ func TestVoiceAutoTurnConsolidation_ParentGatesAndMalformed(t *testing.T) {
 		if (voiceMemoryDeps{s: srv}).MemoryExperimentEnabled() {
 			t.Error("expected MemoryExperimentEnabled() false with malformed experiments row")
 		}
+	})
+}
+
+func TestVoiceRecallConsolidation_ParentGatesAndMalformed(t *testing.T) {
+	reg := experiments.Default()
+	probeQuery := recall.Query{
+		Requests: []recall.FactRequest{{Kind: recall.KindProjects, Limit: 1}},
+	}
+	const probeSourcePath = "/api/v1/delegate/sources/00000000-0000-0000-0000-000000000001"
+
+	assertRecallClosed := func(t *testing.T, srv *Server, label string) {
+		t.Helper()
+		vd := voiceDeps{s: srv}
+		if vd.RecallEnabled() {
+			t.Errorf("%s: expected RecallEnabled() false", label)
+		}
+		if _, err := srv.delegateArea().ReadRecall(context.Background(), nil, probeQuery); !errors.Is(err, hubdelegate.ErrExperimentDisabled) {
+			t.Errorf("%s: ReadRecall err = %v, want ErrExperimentDisabled", label, err)
+		}
+		rec := doRequest(t, srv, http.MethodGet, probeSourcePath, nil)
+		if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "experiment_disabled") {
+			t.Errorf("%s: GET %s = %d %s, want 404 experiment_disabled", label, probeSourcePath, rec.Code, rec.Body.String())
+		}
+	}
+
+	t.Run("clean install defaults recall and delegate recall read path closed", func(t *testing.T) {
+		s := newBareTestStore(t)
+		srv := newTestServerFromStore(t, s, reg)
+		assertRecallClosed(t, srv, "clean install")
+	})
+
+	t.Run("parent off with stale retired true overrides keeps recall closed", func(t *testing.T) {
+		s := newBareTestStore(t)
+		overrides := map[string]bool{
+			experiments.VoiceMode: false,
+		}
+		for _, name := range reg.Retired() {
+			overrides[name] = true
+		}
+		seed, err := json.Marshal(map[string]interface{}{"overrides": overrides})
+		if err != nil {
+			t.Fatalf("marshal seed: %v", err)
+		}
+		if _, err := s.UpsertHubSetting(context.Background(), "experiments", seed, "seed", 0, "managed"); err != nil {
+			t.Fatalf("UpsertHubSetting: %v", err)
+		}
+		srv := newTestServerFromStore(t, s, reg)
+		assertRecallClosed(t, srv, "parent off with stale retired true")
+	})
+
+	t.Run("parent on enables recall even with stale retired false overrides", func(t *testing.T) {
+		s := newBareTestStore(t)
+		overrides := map[string]bool{
+			experiments.VoiceMode: true,
+		}
+		for _, name := range reg.Retired() {
+			overrides[name] = false
+		}
+		seed, err := json.Marshal(map[string]interface{}{"overrides": overrides})
+		if err != nil {
+			t.Fatalf("marshal seed: %v", err)
+		}
+		if _, err := s.UpsertHubSetting(context.Background(), "experiments", seed, "seed", 0, "managed"); err != nil {
+			t.Fatalf("UpsertHubSetting: %v", err)
+		}
+		srv := newTestServerFromStore(t, s, reg)
+		vd := voiceDeps{s: srv}
+		if !vd.RecallEnabled() {
+			t.Error("expected RecallEnabled() true when hub.voice_mode is on")
+		}
+		// ReadRecall must pass the experiment gate and enforce live caller standing.
+		if _, err := srv.delegateArea().ReadRecall(context.Background(), nil, probeQuery); !errors.Is(err, hubdelegate.ErrUnauthorized) {
+			t.Errorf("ReadRecall(nil caller) err = %v, want ErrUnauthorized (past experiment gate)", err)
+		}
+	})
+
+	t.Run("malformed experiments row keeps recall closed", func(t *testing.T) {
+		srv, _ := newTestServerWithMalformedSection(t, reg, "experiments", json.RawMessage(`{invalid`))
+		assertRecallClosed(t, srv, "malformed experiments row")
 	})
 }
 

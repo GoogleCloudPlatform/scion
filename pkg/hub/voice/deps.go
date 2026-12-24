@@ -138,7 +138,7 @@ const SubprotocolV1FeedTimeZone = voiceproto.SubprotocolV1FeedTimeZone
 // SubprotocolV1Recall is the negotiated WebSocket subprotocol for clients that
 // accept answer.source and let the Hub declare the read-only recall tool. It
 // implies everything SubprotocolV1FeedTimeZone implies. The Hub grants it only
-// while hub.voice_recall is enabled and the provider supports recall.
+// while hub.voice_mode is enabled and the provider supports recall.
 const SubprotocolV1Recall = voiceproto.SubprotocolV1Recall
 
 // SubprotocolV1Ext is the single shared additive WebSocket subprotocol for
@@ -226,8 +226,8 @@ type Deps interface {
 	AckPendingReply(ctx context.Context, snap AuthSnapshot, replyID string, action string, detail string) error
 	MarkRepliesRecapped(ctx context.Context, snap AuthSnapshot, replyIDs []string, outcome string) error
 
-	// RecallEnabled reports whether hub.voice_recall (and voice mode) allow the
-	// recall subprotocol, tool declaration and read seam.
+	// RecallEnabled reports whether hub.voice_mode allows the recall
+	// subprotocol, tool declaration and read seam.
 	RecallEnabled() bool
 	// ReadRecall builds read-only facts from durable records for the caller,
 	// re-authorized per item. It never writes.
