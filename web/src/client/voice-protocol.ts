@@ -45,7 +45,7 @@ export const MAX_AUDIO_FRAME_PAYLOAD_BYTES = 64 * 1024;
 export const MAX_CURSOR_IDS = 256;
 export const MAX_ID_LENGTH = 128;
 export const MAX_REASON_LENGTH = 512;
-export const MAX_HELLO_CAPABILITIES = 16;
+export const MAX_HELLO_CAPABILITIES = 24;
 export const MAX_CAPABILITY_LENGTH = 32;
 /** Matches the Hub wire contract maximum body size in UTF-8 bytes. */
 export const MAX_DRAFT_BODY_BYTES = 4096;

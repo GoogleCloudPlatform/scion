@@ -3792,7 +3792,7 @@ describe('VoiceController', () => {
       await controller.connect();
       const hello = JSON.parse(sockets[0].sent[0] as string) as { capabilities?: string[] };
       expect(hello.capabilities).toContain('direct_answers');
-      expect(hello.capabilities!.length).toBeLessThanOrEqual(8);
+      expect(hello.capabilities!.length).toBeLessThanOrEqual(24);
 
       // Default harness session.ready does not echo direct_answers.
       expect(controller.getState().directAnswersNegotiated).toBe(false);

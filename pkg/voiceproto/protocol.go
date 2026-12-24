@@ -841,7 +841,7 @@ func validRenditionKind(r RenditionKind) bool {
 
 // MaxHelloCapabilities and MaxCapabilityLen bound session.hello capabilities.
 const (
-	MaxHelloCapabilities = 16
+	MaxHelloCapabilities = 24
 	MaxCapabilityLen     = 32
 )
 

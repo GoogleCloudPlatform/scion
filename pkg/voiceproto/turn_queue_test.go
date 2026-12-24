@@ -516,7 +516,7 @@ func TestProtocol_CapabilityFieldsRoundTripAndStayOptional(t *testing.T) {
 	for _, bad := range []string{
 		`"capabilities":[""]`,
 		`"capabilities":["` + strings.Repeat("x", MaxCapabilityLen+1) + `"]`,
-		`"capabilities":["a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q"]`,
+		`"capabilities":[` + strings.TrimSuffix(strings.Repeat(`"c",`, MaxHelloCapabilities+1), ",") + `]`,
 	} {
 		raw := strings.Replace(hello, `"capabilities":["auto_turns"]`, bad, 1)
 		if _, err := UnmarshalMessage([]byte(raw)); err == nil {
