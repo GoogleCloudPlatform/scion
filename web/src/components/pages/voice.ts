@@ -3264,8 +3264,9 @@ export class ScionPageVoice extends LitElement {
     }
   }
 
-  private renderToolbarStrip(isMicActive: boolean): TemplateResult {
+  private renderToolbarStrip(): TemplateResult {
     const proactive = this.proactiveState;
+    const isMicActive = this.voiceState.micState !== 'mic_off' || this.voiceState.localListening;
     const showStop = this.voiceState.playbackActive || isMicActive;
     const showListenHere =
       this.voiceState.connectionState === 'connected' &&
@@ -3497,7 +3498,7 @@ export class ScionPageVoice extends LitElement {
                 ></scion-voice-debug-transcript-panel>
               `
             : nothing}
-          ${this.renderToolbarStrip(isMicActive)}
+          ${this.renderToolbarStrip()}
         </section>
 
         ${memoryStatus?.state === 'unavailable'
