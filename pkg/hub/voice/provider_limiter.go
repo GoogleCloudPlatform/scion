@@ -17,7 +17,9 @@ package voice
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
@@ -194,10 +196,13 @@ const maxConsumedAuthNonces = 4096
 // session-bound voiceproto.DispatchAuthorization matching the bound sessionID,
 // req.RequestID, and req.PinnedAgentID before invoking Deps.DispatchDelegate.
 type delegateDispatcher struct {
-	deps       Deps
-	snapshot   func() AuthSnapshot
-	sessionID  string
-	continuity *continuityHooks
+	deps             Deps
+	snapshot         func() AuthSnapshot
+	sessionID        string
+	continuity       *continuityHooks
+	memDeps          MemoryDeps
+	memoryNegotiated func() bool
+	clock            func() time.Time
 
 	mu            sync.Mutex
 	consumedNonce map[[16]byte]struct{}
@@ -214,6 +219,13 @@ func newDelegateDispatcher(deps Deps, snapshot func() AuthSnapshot, sessionID st
 
 func (d *delegateDispatcher) withContinuity(hooks *continuityHooks) *delegateDispatcher {
 	d.continuity = hooks
+	return d
+}
+
+func (d *delegateDispatcher) withMemory(memDeps MemoryDeps, memoryNegotiated func() bool, clock func() time.Time) *delegateDispatcher {
+	d.memDeps = memDeps
+	d.memoryNegotiated = memoryNegotiated
+	d.clock = clock
 	return d
 }
 
@@ -236,8 +248,40 @@ func (d *delegateDispatcher) SettleAbortedIntent(ctx context.Context, requestID,
 	d.continuity.settleAbortedIntent(ctx, d.snapshot().UserID, requestID, reason)
 }
 
+func (d *delegateDispatcher) memoryAliasActive() bool {
+	if d.memDeps == nil || !d.memDeps.MemoryExperimentEnabled() {
+		return false
+	}
+	if d.memoryNegotiated != nil && !d.memoryNegotiated() {
+		return false
+	}
+	return true
+}
+
+func (d *delegateDispatcher) now() time.Time {
+	if d.clock != nil {
+		return d.clock().UTC().Truncate(time.Microsecond)
+	}
+	return time.Now().UTC().Truncate(time.Microsecond)
+}
+
 func (d *delegateDispatcher) ResolveTarget(ctx context.Context, req voiceproto.ResolveTargetRequest) (voiceproto.ResolveTargetResult, error) {
-	return d.deps.ResolveDelegateTarget(ctx, d.snapshot(), req)
+	snap := d.snapshot()
+	res, err := d.deps.ResolveDelegateTarget(ctx, snap, req)
+	if err != nil || req.PinnedAgentID != "" || res.Outcome != voiceproto.ResolveOutcomeDenied || strings.TrimSpace(req.TargetHint) == "" {
+		return res, err
+	}
+	if !d.memoryAliasActive() {
+		return res, nil
+	}
+	alias, _ := ResolveMemoryAlias(ctx, d.memDeps, snap, req.TargetHint, req.ProjectHint, "", d.now())
+	if alias == nil {
+		return res, nil
+	}
+	return d.deps.ResolveDelegateTarget(ctx, snap, voiceproto.ResolveTargetRequest{
+		TargetHint:  alias.Entry.NormalizedValue,
+		ProjectHint: req.ProjectHint,
+	})
 }
 
 func (d *delegateDispatcher) Dispatch(ctx context.Context, req voiceproto.DispatchRequest) (voiceproto.DispatchReceipt, error) {
@@ -249,6 +293,18 @@ func (d *delegateDispatcher) Dispatch(ctx context.Context, req voiceproto.Dispat
 		}, nil
 	}
 	snap := d.snapshot()
+	if req.PinnedAgentID == "" && strings.TrimSpace(req.TargetHint) != "" && d.memoryAliasActive() {
+		// Exact/live directory match ALWAYS beats alias; only consult an
+		// authorized alias when raw TargetHint matched nothing in live directory.
+		if liveRes, liveErr := d.deps.ResolveDelegateTarget(ctx, snap, voiceproto.ResolveTargetRequest{
+			TargetHint:  req.TargetHint,
+			ProjectHint: req.ProjectHint,
+		}); liveErr == nil && liveRes.Outcome == voiceproto.ResolveOutcomeDenied {
+			if alias, _ := ResolveMemoryAlias(ctx, d.memDeps, snap, req.TargetHint, req.ProjectHint, "", d.now()); alias != nil {
+				req.TargetHint = alias.Entry.NormalizedValue
+			}
+		}
+	}
 	if d.continuity != nil {
 		won, err := d.continuity.claimForDispatch(ctx, snap.UserID, req)
 		if err != nil {

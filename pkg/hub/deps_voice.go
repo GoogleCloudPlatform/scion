@@ -608,13 +608,12 @@ func (d voiceDeps) SubscribeMemoryInvalidations(ownerUserID string) (<-chan hubv
 			}
 		}
 	}()
+	var unsubOnce sync.Once
 	return out, func() {
-		select {
-		case <-done:
-		default:
+		unsubOnce.Do(func() {
 			close(done)
-		}
-		unsub()
+			unsub()
+		})
 	}
 }
 
@@ -711,13 +710,12 @@ func (d voiceDeps) SubscribeReplyWakes(ownerUserID string) (<-chan hubvoice.Repl
 			}
 		}
 	}()
+	var unsubOnce sync.Once
 	return out, func() {
-		select {
-		case <-done:
-		default:
+		unsubOnce.Do(func() {
 			close(done)
-		}
-		unsub()
+			unsub()
+		})
 	}
 }
 

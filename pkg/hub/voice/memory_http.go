@@ -641,7 +641,7 @@ func (h *MemoryHandler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 		Actor:                 h.deps.AuditActor(r, ownerUserID),
 	}, now)
 	if err != nil {
-		if verifiedProposalVerifier != nil && proposalID != "" && isRetryableProposalCreateError(err) {
+		if verifiedProposalVerifier != nil && proposalID != "" && shouldReleaseProposalOnCreateError(err) {
 			verifiedProposalVerifier.ReleaseSave(r.Context(), ownerUserID, proposalID)
 		}
 		h.writeCreateError(w, r, err)
@@ -669,17 +669,11 @@ func (h *MemoryHandler) HandleCreate(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func isRetryableProposalCreateError(err error) bool {
-	var limitErr *voicememory.MemoryLimitReachedError
-	if errors.As(err, &limitErr) {
-		return true
+func shouldReleaseProposalOnCreateError(err error) bool {
+	if errors.Is(err, voicememory.ErrProposalInvalidated) || errors.Is(err, voicememory.ErrMemoryPaused) {
+		return false
 	}
-	var conflictErr *voicememory.VersionConflictError
-	if errors.As(err, &conflictErr) {
-		return true
-	}
-	var notFoundErr *voicememory.ReplaceTargetNotFoundError
-	return errors.As(err, &notFoundErr)
+	return true
 }
 
 func (h *MemoryHandler) writeCreateError(w http.ResponseWriter, r *http.Request, err error) {

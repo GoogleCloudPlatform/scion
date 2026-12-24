@@ -21,11 +21,16 @@ import (
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
-const sendAgentMessageToolName = "send_agent_message"
+const (
+	sendAgentMessageToolName = "send_agent_message"
+	proposeMemoryToolName    = "propose_memory"
+	listMemoryToolName       = "list_memory"
+)
 
 // --- Client -> OpenAI Realtime GA wire events (unexported) ---
 
@@ -198,13 +203,63 @@ func sendAgentMessageTool() wireTool {
 }
 
 // planningTools returns the tools declared for planning turns: always the send
-// tool, plus the read-only read_context tool only when recall was negotiated.
+// tool, plus read_context when recall was negotiated and propose_memory /
+// list_memory when personal memory is enabled.
 func planningTools(cfg Config) []wireTool {
 	tools := []wireTool{sendAgentMessageTool()}
 	if cfg.RecallEnabled {
 		tools = append(tools, readContextTool())
 	}
+	if cfg.MemoryEnabled {
+		tools = append(tools, proposeMemoryTool(), listMemoryTool())
+	}
 	return tools
+}
+
+func proposeMemoryTool() wireTool {
+	return wireTool{
+		Type:        "function",
+		Name:        proposeMemoryToolName,
+		Description: "Propose a short user-confirmed personal memory (alias, preference, or fact) for client preview. Never writes directly; mutually exclusive with send_agent_message, read_context, and list_memory.",
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"kind": map[string]any{
+					"type":        "string",
+					"description": "Memory category: alias, preference, or fact.",
+				},
+				"key": map[string]any{
+					"type":        "string",
+					"description": "Short normalized key (e.g. 'release team' or 'answer style').",
+				},
+				"value": map[string]any{
+					"type":        "string",
+					"description": "Short target or preference value (e.g. 'Atlas' or 'concise').",
+				},
+				"display_text": map[string]any{
+					"type":        "string",
+					"description": "Short user-visible confirmation summary (<= 160 chars).",
+				},
+				"scope_hint": map[string]any{
+					"type":        "string",
+					"description": "Optional scope hint: global or current_project.",
+				},
+			},
+			"required": []string{"kind", "key", "value", "display_text"},
+		},
+	}
+}
+
+func listMemoryTool() wireTool {
+	return wireTool{
+		Type:        "function",
+		Name:        listMemoryToolName,
+		Description: "Read-only lookup of all currently authorized personal memories saved by the user (for 'What do you remember about me?'). Mutually exclusive with send_agent_message, read_context, and propose_memory.",
+		Parameters: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{},
+		},
+	}
 }
 
 func readContextTool() wireTool {
@@ -391,6 +446,9 @@ func buildSystemInstruction(cfg Config) string {
 	}
 	if p := strings.TrimSpace(cfg.DefaultProject); p != "" {
 		fmt.Fprintf(&b, "ActiveProjectContext: %s\n", p)
+	}
+	if memBlock := memory.BuildSystemInstructionBlock(cfg.Memory, cfg.MemoryEnabled); memBlock != "" {
+		b.WriteString(memBlock)
 	}
 	return b.String()
 }

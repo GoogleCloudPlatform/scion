@@ -138,6 +138,9 @@ func HydrateVoiceMemory(
 	}
 
 	for _, e := range res.Entries {
+		if hydrateCtx.Err() != nil {
+			break
+		}
 		scopeLabel := "Global"
 		if e.ProjectID != "" {
 			allowed, lbl := checkProject(e.ProjectID)
@@ -162,6 +165,18 @@ func HydrateVoiceMemory(
 			tier2FocusedProject = append(tier2FocusedProject, cand)
 		case e.ProjectID == "" && !e.Pinned:
 			tier3UnpinnedGlobal = append(tier3UnpinnedGlobal, cand)
+		}
+	}
+
+	if err := hydrateCtx.Err(); err != nil {
+		state := memory.StateUnavailable
+		if errors.Is(err, context.DeadlineExceeded) {
+			state = memory.StateDegradedSlow
+		}
+		return memory.MemorySnapshot{
+			State:       state,
+			Version:     0,
+			HydrationMs: time.Since(start).Milliseconds(),
 		}
 	}
 
@@ -417,5 +432,217 @@ func mapMemoryInvalidatedReason(reason string) voiceproto.MemoryInvalidatedReaso
 		return voiceproto.MemoryInvalidatedAccessChanged
 	default:
 		return voiceproto.MemoryInvalidatedUpdated
+	}
+}
+
+// ResolvedAlias carries a live-authorized personal memory alias matched by
+// ResolveMemoryAlias, including both the Hub-internal HydratedEntry (for Layer
+// 3 VerifyBeforeEmit re-authorization) and the client-facing UsedRef (for
+// answer.source.memory_used attribution).
+type ResolvedAlias struct {
+	Entry         memory.HydratedEntry
+	UsedRef       memory.UsedRef
+	MemoryVersion int64
+}
+
+// ResolveMemoryAlias looks up a live-authorized personal memory alias
+// (kind="alias", normalized_key == normalize(targetHint)) for snap.UserID when
+// hub.voice_memory is enabled and memory is not paused.
+//
+// Precedence: deliberately focused project first, then global scope. Unfocused
+// project-scoped aliases are never selected. Project scope and (ref_kind, ref_id)
+// are re-authorized live fail-closed on every lookup.
+func ResolveMemoryAlias(
+	ctx context.Context,
+	deps MemoryDeps,
+	snap AuthSnapshot,
+	targetHint string,
+	_ string,
+	focusedProjectID string,
+	now time.Time,
+) (*ResolvedAlias, error) {
+	if deps == nil || !deps.MemoryExperimentEnabled() || deps.MemoryStore() == nil || snap.UserID == "" {
+		return nil, nil
+	}
+	normKey, err := NormalizeMemoryKey(targetHint)
+	if err != nil || normKey == "" {
+		return nil, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC().Truncate(time.Microsecond)
+	}
+	res, err := deps.MemoryStore().ListVoiceMemory(ctx, snap.UserID, now)
+	if err != nil || res.State.Paused {
+		return nil, nil
+	}
+
+	focusedProjectID = strings.TrimSpace(focusedProjectID)
+	var focusedMatch *voicememory.Entry
+	var globalMatch *voicememory.Entry
+	for i := range res.Entries {
+		e := &res.Entries[i]
+		if e.Kind != voicememory.KindAlias || e.NormalizedKey != normKey {
+			continue
+		}
+		if focusedProjectID != "" && e.ProjectID == focusedProjectID {
+			focusedMatch = e
+		} else if e.ProjectID == "" {
+			globalMatch = e
+		}
+	}
+
+	tryCandidate := func(e *voicememory.Entry) *ResolvedAlias {
+		if e == nil {
+			return nil
+		}
+		scopeLabel := "Global"
+		if e.ProjectID != "" {
+			allowed, lbl := deps.CheckMemoryProjectRead(ctx, snap, e.ProjectID)
+			if !allowed {
+				return nil
+			}
+			if lbl == "" {
+				lbl = "Project"
+			}
+			scopeLabel = lbl
+		}
+		if !checkEntryRefAccess(ctx, deps, snap, e.RefKind, e.RefID) {
+			return nil
+		}
+		he := memory.HydratedEntry{
+			ID:              e.ID,
+			Kind:            string(e.Kind),
+			Scope:           e.Scope(),
+			ScopeLabel:      scopeLabel,
+			ProjectID:       e.ProjectID,
+			NormalizedKey:   e.NormalizedKey,
+			NormalizedValue: e.NormalizedValue,
+			DisplayText:     e.DisplayText,
+			RefKind:         string(e.RefKind),
+			RefID:           e.RefID,
+			Pinned:          e.Pinned,
+		}
+		ref := memory.UsedRef{
+			EntryID:      e.ID,
+			Kind:         string(e.Kind),
+			Key:          e.NormalizedKey,
+			Value:        e.NormalizedValue,
+			Scope:        e.Scope(),
+			ScopeLabel:   scopeLabel,
+			DisplayLabel: e.NormalizedKey + " → " + e.NormalizedValue,
+		}
+		if ref.Validate() != nil {
+			return nil
+		}
+		return &ResolvedAlias{
+			Entry:         he,
+			UsedRef:       ref,
+			MemoryVersion: res.State.MemoryVersion,
+		}
+	}
+
+	if ra := tryCandidate(focusedMatch); ra != nil {
+		return ra, nil
+	}
+	return tryCandidate(globalMatch), nil
+}
+
+// ListAuthorizedMemorySummary reads all non-expired, currently authorized
+// personal memory entries for snap.UserID directly from voice.MemoryStore
+// (never delegate history) and builds the deterministic Hub-authored spoken
+// and captioned summary for "What do you remember about me?".
+func ListAuthorizedMemorySummary(
+	ctx context.Context,
+	deps MemoryDeps,
+	snap AuthSnapshot,
+	now time.Time,
+) voiceproto.MemoryListResult {
+	if deps == nil || !deps.MemoryExperimentEnabled() || deps.MemoryStore() == nil || snap.UserID == "" {
+		return voiceproto.MemoryListResult{
+			State:   memory.StateUnavailable,
+			Caption: voiceproto.FormatDeterministicMemorySummary(memory.StateUnavailable, nil),
+		}
+	}
+	if now.IsZero() {
+		now = time.Now().UTC().Truncate(time.Microsecond)
+	}
+	res, err := deps.MemoryStore().ListVoiceMemory(ctx, snap.UserID, now)
+	if err != nil {
+		return voiceproto.MemoryListResult{
+			State:   memory.StateUnavailable,
+			Caption: voiceproto.FormatDeterministicMemorySummary(memory.StateUnavailable, nil),
+		}
+	}
+	if res.State.Paused {
+		return voiceproto.MemoryListResult{
+			State:         memory.StatePaused,
+			MemoryVersion: res.State.MemoryVersion,
+			Caption:       voiceproto.FormatDeterministicMemorySummary(memory.StatePaused, nil),
+		}
+	}
+
+	type authorizedItem struct {
+		entry      voicememory.Entry
+		scopeLabel string
+	}
+	var items []authorizedItem
+	for _, e := range res.Entries {
+		scopeLabel := "Global"
+		if e.ProjectID != "" {
+			allowed, lbl := deps.CheckMemoryProjectRead(ctx, snap, e.ProjectID)
+			if !allowed {
+				continue
+			}
+			if lbl == "" {
+				lbl = "Project"
+			}
+			scopeLabel = lbl
+		}
+		if !checkEntryRefAccess(ctx, deps, snap, e.RefKind, e.RefID) {
+			continue
+		}
+		items = append(items, authorizedItem{entry: e, scopeLabel: scopeLabel})
+	}
+
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].entry.Pinned != items[j].entry.Pinned {
+			return items[i].entry.Pinned
+		}
+		if (items[i].entry.ProjectID == "") != (items[j].entry.ProjectID == "") {
+			return items[i].entry.ProjectID == ""
+		}
+		if !items[i].entry.UpdatedAt.Equal(items[j].entry.UpdatedAt) {
+			return items[i].entry.UpdatedAt.After(items[j].entry.UpdatedAt)
+		}
+		return items[i].entry.ID < items[j].entry.ID
+	})
+
+	entries := make([]memory.HydratedEntry, 0, len(items))
+	for _, it := range items {
+		entries = append(entries, memory.HydratedEntry{
+			ID:              it.entry.ID,
+			Kind:            string(it.entry.Kind),
+			Scope:           it.entry.Scope(),
+			ScopeLabel:      it.scopeLabel,
+			ProjectID:       it.entry.ProjectID,
+			NormalizedKey:   it.entry.NormalizedKey,
+			NormalizedValue: it.entry.NormalizedValue,
+			DisplayText:     it.entry.DisplayText,
+			RefKind:         string(it.entry.RefKind),
+			RefID:           it.entry.RefID,
+			Pinned:          it.entry.Pinned,
+		})
+	}
+
+	state := memory.StateEmpty
+	if len(entries) > 0 {
+		state = memory.StateActive
+	}
+	return voiceproto.MemoryListResult{
+		State:         state,
+		MemoryVersion: res.State.MemoryVersion,
+		Caption:       voiceproto.FormatDeterministicMemorySummary(state, entries),
+		Used:          voiceproto.UsedRefsFromHydrated(entries),
+		Entries:       entries,
 	}
 }

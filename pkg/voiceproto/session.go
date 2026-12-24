@@ -1594,10 +1594,14 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		}
 	}
 
+	if plan.ListMemoryCall != nil {
+		return s.handleListMemoryTurnLocked(turnCtx, turnEpoch, turnID, turnMemoryVersion, in.UtteranceID, in.RequestID, *plan.ListMemoryCall)
+	}
+
 	if plan.ReadCall != nil {
 		// Read-only recall: never combined with a send. runRecallTurnLocked
 		// releases s.mu.
-		return s.runRecallTurnLocked(turnCtx, in, turnEpoch, turnID, plan)
+		return s.runRecallTurnLocked(turnCtx, in, turnEpoch, turnID, turnMemoryVersion, turnMemorySnap, plan)
 	}
 
 	if plan.ToolCall != nil {

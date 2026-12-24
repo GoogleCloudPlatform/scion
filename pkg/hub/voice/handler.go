@@ -105,24 +105,6 @@ func (h *Handler) getReplyRenderer() replyrender.ReplyRenderer {
 	return nil
 }
 
-// InvalidateUserMemory dispatches a memory invalidation across every retained
-// session owned by userID on this Hub (Layer 1 fanout).
-func (h *Handler) InvalidateUserMemory(ctx context.Context, userID string, memoryVersion int64, reason string) {
-	memDeps, ok := h.deps.(MemoryDeps)
-	if !ok || memDeps == nil || !memDeps.MemoryExperimentEnabled() {
-		return
-	}
-	invReason := mapMemoryInvalidatedReason(reason)
-	h.registry.ForEachUserSession(userID, func(rec *SessionRecord) {
-		if rec.Session == nil || !rec.Session.MemoryNegotiated() {
-			return
-		}
-		snap := rec.CurrentAuthSnapshot()
-		newSnap := HydrateVoiceMemory(ctx, memDeps, snap, "", h.cfg.MemoryConfig, h.cfg.Clock())
-		rec.Session.InvalidateMemory(memoryVersion, invReason, nil, newSnap)
-	})
-}
-
 func (h *Handler) effectiveProvider() ProviderSelectionConfig {
 	if h.cfg.ProviderConfig != nil {
 		return h.cfg.ProviderConfig()
@@ -308,6 +290,9 @@ func (h *Handler) buildSessionWithContinuity(
 			RetryHydrate: func(rctx context.Context) (memory.MemorySnapshot, error) {
 				return HydrateVoiceMemory(rctx, memDeps, getSnap(), "", h.cfg.MemoryConfig, h.cfg.Clock()), nil
 			},
+			ListMemory: func(lctx context.Context) (voiceproto.MemoryListResult, error) {
+				return ListAuthorizedMemorySummary(lctx, memDeps, getSnap(), h.cfg.Clock()), nil
+			},
 		})
 	}
 
@@ -380,6 +365,9 @@ func (h *Handler) buildSessionWithContinuity(
 		disp := newDelegateDispatcher(h.deps, getSnap, sessionID).withContinuity(h.newContinuityHooks(contState))
 		sessCfg.Directory = dir
 		sess := voiceproto.NewSession(prov, disp, sessCfg)
+		if hasMemDeps {
+			disp.withMemory(memDeps, sess.MemoryNegotiated, h.cfg.Clock)
+		}
 		attachMemory(sess)
 		onClose := func() {
 			sess.Close()
@@ -414,6 +402,8 @@ func (h *Handler) buildSessionWithContinuity(
 			CredentialLookup: openaiCfg.CredentialLookup,
 			Directory:        dir,
 			RecallEnabled:    recallNegotiated,
+			MemoryEnabled:    wireMemory,
+			Memory:           memSnap,
 			RequireTLS:       !openaiCfg.AllowInsecureLoopbackWS,
 			TurnTimeout:      openaiCfg.TurnTimeout,
 		})
@@ -428,6 +418,9 @@ func (h *Handler) buildSessionWithContinuity(
 		disp := newDelegateDispatcher(h.deps, getSnap, sessionID).withContinuity(h.newContinuityHooks(contState))
 		sessCfg.Directory = dir
 		sess := voiceproto.NewSession(prov, disp, sessCfg)
+		if hasMemDeps {
+			disp.withMemory(memDeps, sess.MemoryNegotiated, h.cfg.Clock)
+		}
 		attachMemory(sess)
 		onClose := func() {
 			sess.Close()
@@ -943,7 +936,11 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		rec.Session.SetPlaybackGate(nil)
 	}
 	rec.Session.SetFeedCorrelation(feedCorrelation)
-	rec.Session.SetRecall(newSessionRecaller(h.deps, rec.CurrentAuthSnapshot), recallNegotiated)
+	recaller := newSessionRecaller(h.deps, rec.CurrentAuthSnapshot)
+	if hasMemDeps {
+		recaller.withMemory(memDeps, rec.Session.MemoryNegotiated, h.cfg.Clock)
+	}
+	rec.Session.SetRecall(recaller, recallNegotiated)
 	rec.Session.SetBrowserTimeZone(helloMsg.TimeZone)
 	rec.Session.SetAutoTurnsAllowed(h.deps.AutoTurnsEnabled())
 	rec.Session.SetAccessChecker(func(ctx context.Context, senderAgentID string) bool {
@@ -1190,7 +1187,10 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			if memoryNegotiated && hasMemDeps && memDeps.MemoryStore() != nil {
 				if st, err := memDeps.MemoryStore().GetVoiceMemoryVersion(ctx, snap.UserID); err == nil {
 					curSnap := rec.Session.MemorySnapshot()
-					if st.MemoryVersion != rec.Session.MemoryVersion() || (st.Paused && curSnap.State != memory.StatePaused) {
+					if st.MemoryVersion != rec.Session.MemoryVersion() ||
+						(st.Paused && curSnap.State != memory.StatePaused) ||
+						curSnap.State == memory.StateDegradedSlow ||
+						curSnap.State == memory.StateUnavailable {
 						newSnap := HydrateVoiceMemory(ctx, memDeps, rec.CurrentAuthSnapshot(), "", h.cfg.MemoryConfig, h.cfg.Clock())
 						rec.Session.ApplyMemorySnapshot(newSnap, true)
 					}

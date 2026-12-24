@@ -166,10 +166,10 @@ func TestGeminiMemory_SetupDeclarationProposeAndMutualExclusion(t *testing.T) {
 		t.Fatalf("unexpected ProposeMemoryCall: %#v", plan.ProposeMemoryCall)
 	}
 
-	// Verify setup declared both send_agent_message and propose_memory, included
-	// Rule 5 + UserMemory, and leaked zero UUIDs.
+	// Verify setup declared send_agent_message, propose_memory, and list_memory,
+	// included Rule 5 + UserMemory, and leaked zero UUIDs.
 	mu.Lock()
-	if len(setupTools) != 1 || len(setupTools[0]) != 2 || setupTools[0][1] != proposeMemoryToolName {
+	if len(setupTools) != 1 || len(setupTools[0]) != 3 || setupTools[0][1] != proposeMemoryToolName || setupTools[0][2] != listMemoryToolName {
 		t.Fatalf("unexpected setup tools: %#v", setupTools)
 	}
 	if !strings.Contains(setupInstructions[0], "5. Personal memory:") || !strings.Contains(setupInstructions[0], "Keep answers concise") {

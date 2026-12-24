@@ -33,16 +33,20 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/util/ssrfclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto"
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/memory"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
 // Compile-time checks that Adapter satisfies voiceproto.Provider,
-// LocalSpeechDiscarder, and TranscriptSynthesizer.
+// LocalSpeechDiscarder, TranscriptSynthesizer, memory.MemoryRefreshProvider,
+// and memory.MemoryLifecycleProvider.
 var (
 	_ voiceproto.Provider              = (*Adapter)(nil)
 	_ voiceproto.LocalSpeechDiscarder  = (*Adapter)(nil)
 	_ voiceproto.TranscriptSynthesizer = (*Adapter)(nil)
+	_ memory.MemoryRefreshProvider     = (*Adapter)(nil)
+	_ memory.MemoryLifecycleProvider   = (*Adapter)(nil)
 )
 
 const defaultMaxSeenReceiptRefs = 128
@@ -209,6 +213,14 @@ type Adapter struct {
 
 	// synthSem bounds concurrent isolated synthesis connections.
 	synthSem chan struct{}
+
+	// memMu guards pending personal memory snapshot updates independently of
+	// turnMu so RefreshMemoryContext never blocks behind an in-flight provider
+	// turn and enforces monotonic version + paused-precedence ordering.
+	memMu         sync.Mutex
+	memorySnap    memory.Snapshot
+	memoryEnabled bool
+	memoryDirty   bool
 }
 
 // NewAdapter validates cfg and constructs an OpenAI Realtime GA turn-based adapter.
@@ -243,6 +255,8 @@ func NewAdapter(cfg Config) (*Adapter, error) {
 		missingAudio:     make(map[string]error),
 		seenReceiptRefs:  make(map[string]bool),
 		synthSem:         make(chan struct{}, norm.MaxConcurrentSyntheses),
+		memorySnap:       norm.Memory.Clone(),
+		memoryEnabled:    norm.MemoryEnabled,
 	}, nil
 }
 
@@ -632,6 +646,74 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 			a.metrics.ToolCallsReceived++
 			a.cacheMu.Unlock()
 			return voiceproto.ProviderPlan{ReadCall: rc}, nil
+		}
+		if fc.name == proposeMemoryToolName && a.cfg.MemoryEnabled {
+			callID := strings.TrimSpace(fc.callID)
+			if callID == "" {
+				a.resetConnLocked()
+				return voiceproto.ProviderPlan{}, fmt.Errorf("%w: propose_memory missing call_id", voiceproto.ErrInvalidProviderResponse)
+			}
+			rawArgs := fc.finalArgs
+			if !fc.hasFinal {
+				rawArgs = fc.argsBuf.String()
+			}
+			var parsedArgs struct {
+				Kind        string `json:"kind"`
+				Key         string `json:"key"`
+				Value       string `json:"value"`
+				DisplayText string `json:"display_text"`
+				ScopeHint   string `json:"scope_hint"`
+			}
+			if err := json.Unmarshal([]byte(rawArgs), &parsedArgs); err != nil {
+				a.resetConnLocked()
+				return voiceproto.ProviderPlan{}, fmt.Errorf("%w: malformed propose_memory arguments json", voiceproto.ErrInvalidProviderResponse)
+			}
+			if !sawPremature && (textBuf.Len() > 0 || textDone != "") {
+				a.cacheMu.Lock()
+				a.metrics.SuppressedPreambles++
+				a.cacheMu.Unlock()
+			}
+			a.cacheMu.Lock()
+			a.metrics.ToolCallsReceived++
+			a.cacheMu.Unlock()
+			// Confirmation is asynchronous via the browser card (no immediate
+			// function_call_output on this upstream WebSocket), so reset cleanly.
+			a.resetConnLocked()
+			return voiceproto.ProviderPlan{
+				ProposeMemoryCall: &memory.ProposeMemoryCall{
+					ProviderToolCallID: callID,
+					RequestID:          req.RequestID,
+					Kind:               strings.TrimSpace(parsedArgs.Kind),
+					Key:                strings.TrimSpace(parsedArgs.Key),
+					Value:              strings.TrimSpace(parsedArgs.Value),
+					DisplayText:        strings.TrimSpace(parsedArgs.DisplayText),
+					ScopeHint:          strings.TrimSpace(parsedArgs.ScopeHint),
+				},
+			}, nil
+		}
+		if fc.name == listMemoryToolName && a.cfg.MemoryEnabled {
+			callID := strings.TrimSpace(fc.callID)
+			if callID == "" {
+				a.resetConnLocked()
+				return voiceproto.ProviderPlan{}, fmt.Errorf("%w: list_memory missing call_id", voiceproto.ErrInvalidProviderResponse)
+			}
+			if !sawPremature && (textBuf.Len() > 0 || textDone != "") {
+				a.cacheMu.Lock()
+				a.metrics.SuppressedPreambles++
+				a.cacheMu.Unlock()
+			}
+			a.cacheMu.Lock()
+			a.metrics.ToolCallsReceived++
+			a.cacheMu.Unlock()
+			// Deterministic Hub-authored read does not send function_call_output
+			// on this upstream WebSocket; reset cleanly for the next turn.
+			a.resetConnLocked()
+			return voiceproto.ProviderPlan{
+				ListMemoryCall: &memory.ListMemoryCall{
+					ProviderToolCallID: callID,
+					RequestID:          req.RequestID,
+				},
+			}, nil
 		}
 		if fc.name != sendAgentMessageToolName {
 			a.resetConnLocked()
@@ -1354,6 +1436,7 @@ func (a *Adapter) ensureConnectedLocked(ctx context.Context) error {
 	if a.closed {
 		return fmt.Errorf("%w: adapter is closed", voiceproto.ErrProviderUnavailable)
 	}
+	a.applyPendingMemoryLocked()
 	if a.conn != nil {
 		return nil
 	}
@@ -1444,6 +1527,60 @@ func (a *Adapter) sendAudioUtteranceLocked(ctx context.Context, pcm24k []byte) e
 		return err
 	}
 	return a.writeJSONLocked(ctx, buildPlanningResponseCreate(a.cfg))
+}
+
+// RefreshMemoryContext records an updated personal memory snapshot for the
+// next provider turn without acquiring turnMu or blocking on in-flight wire
+// I/O. Monotonic version ordering and paused precedence prevent out-of-order
+// refreshes from resurrecting stale memory.
+func (a *Adapter) RefreshMemoryContext(snap memory.Snapshot) {
+	a.memMu.Lock()
+	defer a.memMu.Unlock()
+	if snap.Version < a.memorySnap.Version {
+		return
+	}
+	if snap.Version == a.memorySnap.Version && a.memorySnap.State == memory.StatePaused && snap.State != memory.StatePaused {
+		return
+	}
+	a.memorySnap = snap.Clone()
+	a.memoryDirty = true
+}
+
+// SetMemoryEnabled toggles whether personal memory instructions and the
+// propose_memory / list_memory tools are advertised on subsequent turns
+// without blocking on turnMu.
+func (a *Adapter) SetMemoryEnabled(enabled bool) {
+	a.memMu.Lock()
+	defer a.memMu.Unlock()
+	if a.memoryEnabled == enabled {
+		return
+	}
+	a.memoryEnabled = enabled
+	a.memoryDirty = true
+}
+
+// ClearMemoryContext resets the adapter's stored memory snapshot, version (to 0),
+// and enabled flag so a non-memory reconnect never reuses retained memory and a
+// subsequent memory-enabled reconnect can re-hydrate cleanly from any version.
+func (a *Adapter) ClearMemoryContext() {
+	a.memMu.Lock()
+	defer a.memMu.Unlock()
+	a.memorySnap = memory.Snapshot{State: memory.StateEmpty, Version: 0}
+	a.memoryEnabled = false
+	a.memoryDirty = true
+}
+
+func (a *Adapter) applyPendingMemoryLocked() {
+	a.memMu.Lock()
+	if !a.memoryDirty {
+		a.memMu.Unlock()
+		return
+	}
+	a.cfg.Memory = a.memorySnap.Clone()
+	a.cfg.MemoryEnabled = a.memoryEnabled
+	a.memoryDirty = false
+	a.memMu.Unlock()
+	a.resetConnLocked()
 }
 
 func (a *Adapter) resetConnLocked() {

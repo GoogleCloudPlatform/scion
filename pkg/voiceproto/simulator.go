@@ -97,8 +97,12 @@ type ProviderPlan struct {
 	// ToolCall and ProposeMemoryCall: a lookup never carries or triggers a send.
 	ReadCall *recall.ReadCall
 	// ProposeMemoryCall is a bounded propose_memory preview call. It is mutually
-	// exclusive with ToolCall and ReadCall.
+	// exclusive with ToolCall, ReadCall, and ListMemoryCall.
 	ProposeMemoryCall *memory.ProposeMemoryCall
+	// ListMemoryCall is a read-only list_memory call for deterministic
+	// Hub-authored memory recall ("What do you remember about me?"). It is
+	// mutually exclusive with ToolCall, ReadCall, and ProposeMemoryCall.
+	ListMemoryCall *memory.ListMemoryCall
 	// Evidence holds optional independent user-input transcription collected by
 	// the provider adapter for this turn (strictly separate from ToolCall args).
 	// Lives only in memory and is zeroed when the turn completes.
@@ -106,7 +110,7 @@ type ProviderPlan struct {
 }
 
 // Validate checks ProviderPlan mutual-exclusion invariants across ToolCall,
-// ReadCall, and ProposeMemoryCall.
+// ReadCall, ProposeMemoryCall, and ListMemoryCall.
 func (p ProviderPlan) Validate() error {
 	count := 0
 	if p.ToolCall != nil {
@@ -118,8 +122,11 @@ func (p ProviderPlan) Validate() error {
 	if p.ProposeMemoryCall != nil {
 		count++
 	}
+	if p.ListMemoryCall != nil {
+		count++
+	}
 	if count > 1 {
-		return fmt.Errorf("%w: tool call, read_context call, and propose_memory call are mutually exclusive", ErrInvalidProviderResponse)
+		return fmt.Errorf("%w: tool call, read_context call, propose_memory call, and list_memory call are mutually exclusive", ErrInvalidProviderResponse)
 	}
 	return nil
 }
