@@ -21,6 +21,8 @@ package telegram
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -168,7 +170,7 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 	} else {
 		fields := strings.Fields(text)
 		if len(fields) < 3 {
-			h.reply(chatID, newUsage)
+			h.reply(chatID, newUsageFor(h.mode, false))
 			return
 		}
 		projects, err := h.hubClient.ListProjectsForUser(ctx, principal)
@@ -198,24 +200,63 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 		text = fields[0] + " " + strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), fields[0])), fields[1]))
 	}
 
-	name, template, task := parseNewArgs(text)
-	if name == "" {
-		h.reply(chatID, newUsage)
+	// mode and leadTemplates were resolved and checked by Configure
+	// (resolveBotMode); anything else here is refused rather than read as
+	// the generic /new.
+	mode, leadSpec := h.mode, h.leadTemplates
+	if !validBotMode(mode) {
+		h.log.Error("Refusing /new: invalid bot mode", "mode", mode)
+		h.reply(chatID, "This bot is misconfigured; ask an administrator.")
 		return
 	}
-
-	defTemplate, broker := projectDefaults(os.Getenv(newAgentDefaultsEnv), projectSlug)
-	if template == "" {
-		template = defTemplate
-	}
-
-	agentRole := templateRole(os.Getenv(templateRolesEnv), template)
-	brokerSpec := h.templateBrokers
-	if brokerSpec == "" {
-		brokerSpec = os.Getenv(templateBrokersEnv)
-	}
-	if b := templateBroker(brokerSpec, template); b != "" {
-		broker = b
+	var name, template, task, agentRole string
+	var defTemplate, broker string
+	if mode == modeLead {
+		// Lead bot: only "<question>", the project's lead template, broker and role.
+		task = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), strings.Fields(text)[0]))
+		if task == "" {
+			h.reply(chatID, newUsageFor(mode, isGroupChat(chatID)))
+			return
+		}
+		var ok bool
+		template, broker, ok = leadTemplateFor(leadSpec, projectSlug)
+		if !ok {
+			h.reply(chatID, fmt.Sprintf("Project %s has no lead team.", projectSlug))
+			return
+		}
+		agentRole = "full"
+		name = leadAgentName(time.Now())
+	} else {
+		name, template, task = parseNewArgs(text)
+		if name == "" {
+			h.reply(chatID, newUsage)
+			return
+		}
+		defTemplate, broker = projectDefaults(os.Getenv(newAgentDefaultsEnv), projectSlug)
+		if template == "" {
+			template = defTemplate
+		}
+		if mode == modeMain && isLeadTemplate(leadSpec, template) {
+			h.reply(chatID, "Lead agents start in the lead bot.")
+			return
+		}
+		if mode != "" && looksLikeUUID(template) {
+			// The Hub resolves a template by ID before its name, so an ID
+			// would pass the name checks above.
+			h.reply(chatID, "Use the template name, not its ID.")
+			return
+		}
+		agentRole = templateRole(os.Getenv(templateRolesEnv), template)
+		if mode == modeMain && agentRole == "full" {
+			agentRole = ""
+		}
+		brokerSpec := h.templateBrokers
+		if brokerSpec == "" {
+			brokerSpec = os.Getenv(templateBrokersEnv)
+		}
+		if b := templateBroker(brokerSpec, template); b != "" {
+			broker = b
+		}
 	}
 
 	slug := api.Slugify(name)
@@ -263,7 +304,12 @@ func (h *CommandHandler) handleNew(msg *TGMessage) {
 			h.reply(chatID, truncateMessage("❌ "+createErrorText(err, mapping.ScionEmail, projectSlug, slug)))
 			return
 		}
-		h.rememberCreated(cctx, mapping.TelegramUserID, projectID, slug)
+		if agent == nil {
+			h.log.Error("Hub answered the create without an agent", "slug", slug, "project_id", projectID)
+			h.reply(chatID, "❌ Failed to create agent "+slug+". Please try again later.")
+			return
+		}
+		h.rememberCreated(cctx, mapping.TelegramUserID, projectID, agent.Slug)
 		created := fmt.Sprintf("✅ Agent %s created in %s.\n%s/agents/%s",
 			agent.Slug, projectSlug, strings.TrimRight(h.hubClient.HubBaseURL(), "/"), agent.ID)
 		h.reply(chatID, created)
@@ -453,4 +499,139 @@ func checkRemovedTemplateProfiles(config map[string]string) error {
 		return fmt.Errorf("environment variable %s was removed: broker profiles no longer exist; use template_brokers or %s (template=broker) instead", removedTemplateProfilesEnv, templateBrokersEnv)
 	}
 	return nil
+}
+
+const (
+	// modeEnv selects the bot's role: "main" refuses lead templates and never
+	// requests role full; "lead" only starts the project's lead agent with
+	// role full. Unset keeps the generic behaviour. The plugin config keys
+	// mode and lead_templates (one value per plugin instance) win over these env vars.
+	modeEnv  = "SCION_TELEGRAM_MODE"
+	modeMain = "main"
+	modeLead = "lead"
+
+	// leadTemplatesEnv lists the lead template and runtime broker per project:
+	// "project=template:broker,project2=template2:broker2". Projects not
+	// listed have no lead team.
+	leadTemplatesEnv = "SCION_TELEGRAM_LEAD_TEMPLATES"
+
+	leadNewUsage      = "Usage: /new <project> <question>"
+	leadNewUsageGroup = "Usage: /new <question>"
+)
+
+// validBotMode reports whether mode is a bot mode Configure accepts.
+func validBotMode(mode string) bool {
+	switch mode {
+	case "", modeMain, modeLead:
+		return true
+	}
+	return false
+}
+
+// resolveBotMode returns the bot mode and lead templates of a plugin
+// instance. Each falls back to its environment variable on its own when its
+// config key is empty, and an unknown mode, from either source, is an error,
+// so a typo cannot turn a main or lead bot into a generic one.
+func resolveBotMode(config map[string]string) (mode, leadTemplates string, err error) {
+	mode, src := strings.TrimSpace(config["mode"]), "mode"
+	if mode == "" {
+		mode, src = strings.TrimSpace(os.Getenv(modeEnv)), modeEnv
+	}
+	if !validBotMode(mode) {
+		return "", "", fmt.Errorf("invalid %s %q: must be %q or %q", src, mode, modeMain, modeLead)
+	}
+	leadTemplates = config["lead_templates"]
+	if strings.TrimSpace(leadTemplates) == "" {
+		leadTemplates = os.Getenv(leadTemplatesEnv)
+	}
+	return mode, leadTemplates, nil
+}
+
+// newUsageFor is the /new usage text of a bot mode in a group or a DM.
+func newUsageFor(mode string, group bool) string {
+	switch {
+	case mode == modeLead && group:
+		return leadNewUsageGroup
+	case mode == modeLead:
+		return leadNewUsage
+	}
+	return newUsage
+}
+
+// newHelpLine is the /help line for /new (HTML parse mode).
+func newHelpLine(mode string, group bool) string {
+	switch {
+	case mode == modeLead && group:
+		return "/new &lt;question&gt; — Start the project's lead agent\n"
+	case mode == modeLead:
+		return "/new &lt;project&gt; &lt;question&gt; — Start the project's lead agent; it talks to you here\n"
+	case group:
+		return "/new &lt;name&gt; [template=&lt;t&gt;] &lt;task&gt; — Create an agent as your Scion account\n"
+	}
+	return "/new &lt;project&gt; &lt;name&gt; [template=&lt;t&gt;] &lt;task&gt; — Create an agent; it talks to you here\n"
+}
+
+// newCommandDescription is the bot command menu entry for /new.
+func newCommandDescription(mode string, group bool) string {
+	switch {
+	case mode == modeLead && group:
+		return "Start the lead agent: /new <question>"
+	case mode == modeLead:
+		return "Start the lead agent: /new <project> <question>"
+	case group:
+		return "Create an agent: /new <name> [template=<t>] <task>"
+	}
+	return "Create an agent: /new <project> <name> [template=<t>] <task>"
+}
+
+// leadAgentName names a lead agent: the time in base 36 and a random suffix,
+// so two /new in the same second do not collide.
+func leadAgentName(now time.Time) string {
+	var r [3]byte
+	_, _ = rand.Read(r[:])
+	return fmt.Sprintf("lead-%s-%s", strconv.FormatInt(now.Unix(), 36), hex.EncodeToString(r[:]))
+}
+
+// looksLikeUUID reports whether s has the 8-4-4-4-12 hex form of an ID.
+func looksLikeUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i, c := range s {
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !strings.ContainsRune("0123456789abcdefABCDEF", c) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// leadTemplateFor returns the lead template and runtime broker of a project.
+func leadTemplateFor(spec, project string) (template, broker string, ok bool) {
+	t, b := projectDefaults(spec, project)
+	return t, b, t != ""
+}
+
+// isLeadTemplate reports whether a template is any project's lead template.
+func isLeadTemplate(spec, template string) bool {
+	if template == "" {
+		return false
+	}
+	for _, item := range strings.Split(spec, ",") {
+		_, v, ok := strings.Cut(strings.TrimSpace(item), "=")
+		if !ok {
+			continue
+		}
+		t, _, _ := strings.Cut(v, ":")
+		if strings.TrimSpace(t) == template {
+			return true
+		}
+	}
+	return false
 }

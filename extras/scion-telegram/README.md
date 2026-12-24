@@ -345,9 +345,15 @@ These keys go in `plugins.broker.telegram.config` in `settings.yaml`:
 | `send_min_delay` | No | `50ms` | Minimum delay between sends (rate-limit protection) |
 | `agent_cache_ttl` | No | `5m` | TTL for cached agent lists from the hub |
 | `project_notify_statuses` | No | — | JSON object mapping a project slug or ID to the notification statuses sent to Telegram for it, e.g. `{"my-project": ["COMPLETED", "WAITING_FOR_INPUT"]}`. Unlisted projects get every status. See [Per-Project Notification Filter](#per-project-notification-filter) |
+| `bot_token_file` | No | — | Path to a file holding the bot token. When set, the file wins over `bot_token`. It must be a regular file of at most 4 KiB holding one token (surrounding whitespace is trimmed); an unreadable, empty or malformed file stops the plugin at startup, and the error never shows the file's contents. A file readable by group or others is logged as a warning. Use it to run a second bot instance with its own token |
+| `mode` | No | — | `/new` bot mode: `main` refuses lead templates and never requests the `full` role; `lead` only starts the project's lead agent (`/new <project> <question>`) with the `full` role. Unset keeps the generic `/new`. Falls back to `SCION_TELEGRAM_MODE`; any other value, from either source, stops the plugin at startup. In `main` mode an agent gets the role of its template (`SCION_TELEGRAM_TEMPLATE_ROLES`) unless that is `full`; with no role the Hub's default agent role applies, so lower that default on the Hub or the project if `main` agents must not get `full`. In both modes `template=` takes a template name, not an ID |
+| `lead_templates` | No | — | Lead template and runtime broker per project, as `project=template:broker` pairs separated by commas. Used by `mode` `main` and `lead`. Falls back to `SCION_TELEGRAM_LEAD_TEMPLATES`, independently of where `mode` comes from |
+| `template_brokers` | No | — | Runtime broker per template for `/new`, as `template=broker` pairs separated by commas (see `SCION_TELEGRAM_TEMPLATE_BROKERS`) |
 | `api_base_url` | No | — | Override Telegram API base URL (for testing) |
 
 ### Hub Environment Variables
+
+In hub-managed plugin mode the Hub starts the plugin with a minimal environment: add every variable below that you use to `server.plugins.broker.telegram.env_allowlist` in `settings.yaml`, or the plugin does not see it. Where a plugin config key exists for the same setting, prefer the key.
 
 | Variable | Value | Description |
 |----------|-------|-------------|
