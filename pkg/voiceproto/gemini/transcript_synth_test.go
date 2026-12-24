@@ -626,10 +626,10 @@ func TestAdapter_SynthesisTranscriptDeltasAndLateArrival(t *testing.T) {
 }
 
 func TestAdapter_DrainTrailingTranscriptStopsOnCancel(t *testing.T) {
+	// The server sends nothing after setup, so the drain blocks on read until
+	// cancelled; the outcome does not depend on frame delivery timing.
 	ss := scriptedSynth(t, func(c *websocket.Conn, a map[string]any) {
-		_ = c.WriteJSON(map[string]any{"serverContent": a})
-		sendTr(c, "Done.")
-		_ = c.WriteJSON(map[string]any{"serverContent": map[string]any{"turnComplete": true}})
+		_, _, _ = c.ReadMessage()
 	})
 	adapter := newSynthAdapter(t, ss)
 	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ss.srv.URL, "http"), nil)
@@ -639,16 +639,18 @@ func TestAdapter_DrainTrailingTranscriptStopsOnCancel(t *testing.T) {
 	defer func() { _ = conn.Close() }()
 	_ = conn.WriteJSON(map[string]any{})
 	var env serverEnvelope
-	_ = conn.ReadJSON(&env) // setupComplete
+	if err := conn.ReadJSON(&env); err != nil { // setupComplete
+		t.Fatal(err)
+	}
 	_ = conn.WriteJSON(clientContentEnvelope{})
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(20*time.Millisecond, cancel)
 	start := time.Now()
-	parts := adapter.drainTrailingTranscript(ctx, conn, nil)
+	parts := adapter.drainTrailingTranscript(ctx, conn, []string{"Done."})
 	if d := time.Since(start); d > 200*time.Millisecond {
 		t.Fatalf("drain took %v after cancel", d)
 	}
 	if len(parts) != 1 || parts[0] != "Done." {
-		t.Fatalf("parts = %q", parts)
+		t.Fatalf("parts = %q, want already-collected delta preserved", parts)
 	}
 }
