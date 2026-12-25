@@ -249,6 +249,36 @@ func (s *Session) recordFocusedSourcesLocked(utteranceID string, cites []recall.
 	if len(sources) == 1 {
 		s.noteForegroundPrimaryFocusLocked(sources[0].AgentID, sources[0].Speaker, sources[0].Project, "")
 	}
+	s.bindSpokenPresentedToFocusLocked(sources)
+}
+
+// bindSpokenPresentedToFocusLocked makes the newest focused answer the list
+// that spoken selection ("the second one", "the last one", "play it") resolves
+// against, in the order the user heard it. All focused positions are kept (up
+// to the recap size) so "the last one" after a long interrupted recap is the
+// last item heard; the explicit-list limit does not apply here. An unavailable
+// source keeps its position so playback reports it as unavailable instead of
+// shifting later items up. Caller holds s.mu.
+func (s *Session) bindSpokenPresentedToFocusLocked(sources []focusedSourceRef) {
+	entries := make([]spokenEntry, 0, len(sources))
+	for _, src := range sources {
+		if src.Kind != recall.FactReply {
+			continue
+		}
+		if len(entries) >= maxCatchupRecapItems {
+			break
+		}
+		rec, ok := s.replies[src.MessageID]
+		if !ok || rec.Dismissed || rec.SenderAgentID != src.AgentID {
+			entries = append(entries, spokenEntry{MessageID: src.MessageID, SenderAgentID: src.AgentID, Sender: src.Speaker})
+			continue
+		}
+		entries = append(entries, spokenEntry{MessageID: rec.MessageID, SenderAgentID: rec.SenderAgentID, Sender: rec.Sender, Restored: rec.IsBacklog})
+	}
+	if len(entries) == 0 {
+		return
+	}
+	s.spokenPresented = spokenPresentation{Epoch: s.epoch, Entries: entries}
 }
 
 // recordFocusedReplyLocked updates the focus ledger when the user deliberately

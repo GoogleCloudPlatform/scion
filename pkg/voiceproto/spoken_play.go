@@ -263,13 +263,23 @@ func (s *Session) handleSpokenPlayLocked(turnCtx context.Context, provider Provi
 		}
 		words := make([]string, len(matches))
 		for i, m := range matches {
-			words[i] = "'play the " + spokenOrdinalWords[m] + " one'"
+			words[i] = "'play the " + spokenOrdinalWord(m) + " one'"
 		}
 		return s.speakLocalLocked(turnCtx, provider, in, turnEpoch, turnID, DirectOutcomeClarification,
 			fmt.Sprintf("I have more than one reply from %s. Say %s.", intent.Sender, spokenJoinOr(words)))
 	}
 	s.mu.Unlock()
 	return nil
+}
+
+// spokenOrdinalWord names a zero-based list position. Lists bound from a long
+// recap can exceed the explicit-list ordinals, so later positions fall back to
+// the numeric form.
+func spokenOrdinalWord(i int) string {
+	if i < len(spokenOrdinalWords) {
+		return spokenOrdinalWords[i]
+	}
+	return fmt.Sprintf("number %d", i+1)
 }
 
 func spokenJoinOr(items []string) string {

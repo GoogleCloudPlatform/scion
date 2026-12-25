@@ -1,0 +1,337 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package voiceproto
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
+)
+
+// Cross-feature checks: the grouped-recap focus ledger versus the
+// spoken play-pending presented list. Offline, scripted only.
+
+// intentProvider emulates a model-planned play_pending_reply call (the Gemini
+// path, which has no verified input transcript) when nextIntent is set;
+// otherwise it defers to the scripted provider.
+type intentProvider struct {
+	*fakeRecapProvider
+	nextIntent *SpokenPlayIntent
+}
+
+func (p *intentProvider) PlanUtterance(ctx context.Context, req UtteranceRequest) (ProviderPlan, error) {
+	if p.nextIntent != nil {
+		in := *p.nextIntent
+		p.nextIntent = nil
+		return ProviderPlan{PendingReplyCall: &PendingReplyCall{ProviderToolCallID: "c1", Intent: in}}, nil
+	}
+	return p.fakeRecapProvider.PlanUtterance(ctx, req)
+}
+
+type probeEnv struct {
+	t     *testing.T
+	s     *Session
+	prov  *intentProvider
+	disp  *SimDispatcher
+	rec   *s5TestRecaller
+	epoch uint64
+	n     int
+}
+
+func probeIncoming(id, sender, agent, body string, minsAgo int) IncomingReply {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	return IncomingReply{MessageID: id, ReplyToMessageID: "req_" + id, Sender: sender, SenderAgentID: agent, Project: "yard",
+		ProjectID: "proj_yard", Summary: body, ParentVerified: true, ParentLabel: map[string]string{"A1": "window", "B1": "patio", "A2": "border", "D": "deck"}[id], CreatedAt: now.Add(-time.Duration(minsAgo) * time.Minute)}
+}
+
+func newProbeEnv(t *testing.T) *probeEnv {
+	t.Helper()
+	prov := &intentProvider{fakeRecapProvider: newFakeRecapProvider("Ann picked basil for the window and thyme for the border. Bob picked mint for the patio.")}
+	disp := NewSimDispatcher(nil)
+	rec := &s5TestRecaller{byMsgID: map[string]recall.Fact{}}
+	for _, id := range []string{"A1", "B1", "A2", "D"} {
+		ag := "agent_ann"
+		if strings.HasPrefix(id, "B") {
+			ag = "agent_bob"
+		}
+		rec.byMsgID[id] = recall.Fact{Ref: "f-" + id, Kind: recall.FactReply, Speaker: "x", Project: "yard", QuotedText: "text " + id,
+			Verified: true, MessageID: id, AgentID: ag, RecordedAt: time.Date(2026, 12, 23, 11, 0, 0, 0, time.UTC)}
+	}
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	s := NewSession(prov, disp, SessionConfig{SessionID: "vs_probe", IdleTimeout: time.Minute, Clock: func() time.Time { return now }, FeedCorrelation: true})
+	s.SetRecall(rec, true)
+	s.SetRecallTuning(time.Second, time.Minute, 20)
+	s.SetSpokenPlayAllowed(true)
+	s.BeginTransportConnect()
+	ready, err := s.HandleHello(context.Background(), SessionHelloMessage{
+		V: ProtocolVersion, Type: TypeSessionHello, ClientKind: ClientKindWeb, Audio: DefaultAudioFormat(),
+		Capabilities: []string{CapabilityOfferStatusV1, CapabilityCatchupRecapV1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.DrainOutboundOrdered()
+	return &probeEnv{t: t, s: s, prov: prov, disp: disp, rec: rec, epoch: ready.Epoch}
+}
+
+// withRecap delivers A1,B1,A2 as backlog, lets the grouped recap start, then
+// cancels it so all three stay pending. Spoken order is A1,A2,B1.
+func (e *probeEnv) withRecap() {
+	e.t.Helper()
+	if err := e.s.DeliverInitialBacklog(context.Background(), []IncomingReply{
+		probeIncoming("A1", "Ann", "agent_ann", "Basil.", 3),
+		probeIncoming("B1", "Bob", "agent_bob", "Mint.", 2),
+		probeIncoming("A2", "Ann", "agent_ann", "Thyme.", 1),
+	}); err != nil {
+		e.t.Fatal(err)
+	}
+	started := false
+	for _, it := range e.s.DrainOutboundOrdered() {
+		if ps, ok := it.Message.(PlaybackStartMessage); ok && ps.Kind == PlaybackKindCatchupRecap {
+			started = true
+			_ = e.s.HandleSessionCancel(SessionCancelMessage{V: ProtocolVersion, Type: TypeSessionCancel, Epoch: e.epoch,
+				Generation: ps.Generation, PlaybackID: ps.PlaybackID, Reason: "probe"})
+		}
+	}
+	e.s.DrainOutboundOrdered()
+	if !started {
+		e.t.Fatal("recap did not start")
+	}
+	var ids []string
+	for _, f := range e.s.FocusedAnswerSources() {
+		ids = append(ids, f.MessageID)
+	}
+	if strings.Join(ids, ",") != "A1,A2,B1" {
+		e.t.Fatalf("recap ledger = %v, want A1,A2,B1", ids)
+	}
+}
+
+// withAwayArrivals delivers A1,B1,A2 live while away (no recap), then returns
+// the user to active so the replies remain pending cards.
+func (e *probeEnv) withAwayArrivals() {
+	e.t.Helper()
+	ctx := context.Background()
+	if err := e.s.HandleActivityUpdate(ctx, ActivityUpdateMessage{V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: e.epoch, Presence: PresenceAway}); err != nil {
+		e.t.Fatal(err)
+	}
+	for _, r := range []IncomingReply{
+		probeIncoming("A1", "Ann", "agent_ann", "Basil.", 3),
+		probeIncoming("B1", "Bob", "agent_bob", "Mint.", 2),
+		probeIncoming("A2", "Ann", "agent_ann", "Thyme.", 1),
+	} {
+		if err := e.s.DeliverDelayedReply(ctx, r); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+	if err := e.s.HandleActivityUpdate(ctx, ActivityUpdateMessage{V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: e.epoch, Presence: PresenceActive, MicState: MicStateOnDevice}); err != nil {
+		e.t.Fatal(err)
+	}
+	e.s.DrainOutboundOrdered()
+}
+
+// turn runs one turn. mode "transcript" is a trusted transcript (OpenAI-style
+// verified input / text; deterministic matcher). mode "toolcall" is an
+// audio-only turn where the model emits play_pending_reply (Gemini-style, no
+// input transcription). It returns the assistant caption and the reply played.
+func (e *probeEnv) turn(mode, text string, intent *SpokenPlayIntent) (caption, played string) {
+	e.t.Helper()
+	e.n++
+	uid := fmt.Sprintf("pu%d", e.n)
+	tr := text
+	if mode == "toolcall" {
+		tr = ""
+		e.prov.nextIntent = intent
+	}
+	msgs := runCatalogTextTurn(e.t, e.s, e.epoch, uid, tr)
+	c, _ := firstAssistantCaption(msgs)
+	e.s.RunPendingCardPlay(context.Background(), nil, nil)
+	for _, it := range e.s.DrainOutboundOrdered() {
+		if m, ok := it.Message.(PlaybackStartMessage); ok && m.Kind == PlaybackKindReply && len(m.MessageIDs) > 0 {
+			played = m.MessageIDs[0]
+		}
+	}
+	return c.Text, played
+}
+
+func (e *probeEnv) noSends() {
+	e.t.Helper()
+	if n := len(e.disp.SentDMs()); n != 0 {
+		e.t.Fatalf("sends = %d, want 0", n)
+	}
+}
+
+func probeIntent(k SpokenPlayIntentKind, ord int) *SpokenPlayIntent {
+	return &SpokenPlayIntent{Kind: k, Ordinal: ord}
+}
+
+var probeModes = []string{"transcript", "toolcall"}
+
+func TestProbe_Check1_RecapThenSecondPlaysA2(t *testing.T) {
+	for _, mode := range probeModes {
+		t.Run(mode, func(t *testing.T) {
+			e := newProbeEnv(t)
+			e.withRecap()
+			cap, played := e.turn(mode, "play the second one", probeIntent(SpokenPlayOrdinal, 2))
+			t.Logf("caption=%q played=%q", cap, played)
+			if played != "A2" {
+				t.Fatalf("after grouped recap (A1,A2,B1) 'play the second one' played %q, want A2", played)
+			}
+			e.noSends()
+		})
+	}
+}
+
+func TestProbe_Check2_ExplicitListThenSecondPlaysB1(t *testing.T) {
+	for _, mode := range probeModes {
+		t.Run(mode, func(t *testing.T) {
+			e := newProbeEnv(t)
+			e.withAwayArrivals()
+			cap, played := e.turn(mode, "any replies", &SpokenPlayIntent{Kind: SpokenPlayList})
+			t.Logf("list caption=%q", cap)
+			if played != "" {
+				t.Fatalf("list played %q", played)
+			}
+			cap, played = e.turn(mode, "play the second one", probeIntent(SpokenPlayOrdinal, 2))
+			t.Logf("caption=%q played=%q", cap, played)
+			if played != "B1" {
+				t.Fatalf("after explicit list (A1,B1,A2) 'play the second one' played %q, want B1", played)
+			}
+			e.noSends()
+		})
+	}
+}
+
+// Explicit list issued after a recap must supersede the recap ordering.
+func TestProbe_Check2b_ExplicitListAfterRecapSupersedes(t *testing.T) {
+	for _, mode := range probeModes {
+		t.Run(mode, func(t *testing.T) {
+			e := newProbeEnv(t)
+			e.withRecap()
+			e.turn(mode, "any replies", &SpokenPlayIntent{Kind: SpokenPlayList})
+			_, played := e.turn(mode, "play the second one", probeIntent(SpokenPlayOrdinal, 2))
+			if played != "B1" {
+				t.Fatalf("played %q, want B1 (explicit list order A1,B1,A2)", played)
+			}
+			e.noSends()
+		})
+	}
+}
+
+// Detail of a selected item, an intervening arrival, then "play it" must stay
+// bound to the selected item.
+func TestProbe_Check3_DetailThenArrivalThenPlayItStaysBound(t *testing.T) {
+	for _, mode := range probeModes {
+		for _, tc := range []struct{ name, detail, want string }{
+			{"A2", "tell me more about the second one", "A2"},
+			{"B1", "tell me more about the third one", "B1"},
+		} {
+			t.Run(mode+"_"+tc.name, func(t *testing.T) {
+				e := newProbeEnv(t)
+				e.withRecap()
+				e.prov.RegisterReadRoute(tc.detail, ReadScript{
+					Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, Limit: 1}}},
+					Answer: func(recall.Facts) (SpokenResponse, error) {
+						return SpokenResponse{Text: "detail " + tc.want, FrameCount: 2}, nil
+					},
+				})
+				srcs, _ := s5CommitTurn(t, e.s, e.epoch, 1, tc.detail)
+				if len(e.rec.queries) != 1 || e.rec.queries[0].SourceRef == nil || e.rec.queries[0].SourceRef.MessageID != tc.want {
+					t.Fatalf("detail bound %+v, want %s (srcs=%d)", e.rec.queries, tc.want, len(srcs))
+				}
+				if err := e.s.DeliverDelayedReply(context.Background(), probeIncoming("D", "Dee", "agent_dee", "New.", 0)); err != nil {
+					t.Fatal(err)
+				}
+				e.s.DrainOutboundOrdered()
+				cap, played := e.turn(mode, "play it", &SpokenPlayIntent{Kind: SpokenPlayIt})
+				t.Logf("caption=%q played=%q", cap, played)
+				if played != tc.want {
+					t.Fatalf("'play it' after detail of %s + arrival D played %q (caption %q); want %s", tc.want, played, cap, tc.want)
+				}
+				e.noSends()
+			})
+		}
+	}
+}
+
+// Quote-style follow-up (exact wording) variant of check 3.
+func TestProbe_Check3b_ExactQuoteThenArrivalThenPlayIt(t *testing.T) {
+	e := newProbeEnv(t)
+	e.withRecap()
+	e.prov.RegisterReadRoute("what exactly did the second one say", ReadScript{
+		Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies, Limit: 1, Exact: true}}},
+		Answer: func(recall.Facts) (SpokenResponse, error) {
+			return SpokenResponse{Text: "said text A2", FrameCount: 2}, nil
+		},
+	})
+	s5CommitTurn(t, e.s, e.epoch, 1, "what exactly did the second one say")
+	if len(e.rec.queries) != 1 || e.rec.queries[0].SourceRef == nil || e.rec.queries[0].SourceRef.MessageID != "A2" {
+		t.Fatalf("exact bound %+v", e.rec.queries)
+	}
+	if err := e.s.DeliverDelayedReply(context.Background(), probeIncoming("D", "Dee", "agent_dee", "New.", 0)); err != nil {
+		t.Fatal(err)
+	}
+	e.s.DrainOutboundOrdered()
+	cap, played := e.turn("transcript", "play it", nil)
+	if played != "A2" {
+		t.Fatalf("'play it' after exact quote of A2 played %q (caption %q); want A2", played, cap)
+	}
+}
+
+// Target unavailable: clarify, never substitute another item.
+func TestProbe_Check4_UnavailableClarifiesWithoutSubstitution(t *testing.T) {
+	for _, mode := range probeModes {
+		for _, how := range []string{"dismissed", "revoked"} {
+			for _, src := range []string{"recap", "list"} {
+				t.Run(mode+"_"+how+"_"+src, func(t *testing.T) {
+					e := newProbeEnv(t)
+					target := "A2" // second of recap order A1,A2,B1
+					if src == "recap" {
+						e.withRecap()
+					} else {
+						e.withAwayArrivals()
+						e.turn(mode, "any replies", &SpokenPlayIntent{Kind: SpokenPlayList})
+						target = "B1" // second of list order A1,B1,A2
+					}
+					switch how {
+					case "dismissed":
+						if err := e.s.HandleCardAction(context.Background(), CardActionMessage{V: ProtocolVersion, Type: TypeCardAction, Epoch: e.epoch, MessageID: target, Action: CardActionDismissed}); err != nil {
+							t.Fatal(err)
+						}
+						e.s.DrainOutboundOrdered()
+					case "revoked":
+						ag := "agent_ann"
+						if target == "B1" {
+							ag = "agent_bob"
+						}
+						e.s.SetAccessChecker(func(_ context.Context, id string) bool { return id != ag })
+					}
+					cap, played := e.turn(mode, "play the second one", probeIntent(SpokenPlayOrdinal, 2))
+					t.Logf("caption=%q played=%q", cap, played)
+					if played != "" {
+						t.Fatalf("target %s unavailable (%s) but %q played (substitution)", target, how, played)
+					}
+					if strings.TrimSpace(cap) == "" {
+						t.Fatalf("no spoken clarification for unavailable %s", target)
+					}
+					e.noSends()
+				})
+			}
+		}
+	}
+}
