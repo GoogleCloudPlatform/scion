@@ -35,7 +35,7 @@ import (
 )
 
 var (
-	projectListRefresh bool
+	projectListCached bool
 )
 
 var projectListCmd = &cobra.Command{
@@ -44,18 +44,18 @@ var projectListCmd = &cobra.Command{
 	Short:   "List projects across hubs",
 	Long: `List the projects on all registered hubs, each with its hub.
 
-The hub projects come from the known-project list in ~/.scion/context.yaml:
-projects selected with 'scion use', linked local directories, and the hub
-listings fetched with --refresh. Without --refresh the command makes no
-network calls.
+By default, the command fetches the project list of each logged-in hub (or
+only of --hub) and updates the known-project list in ~/.scion/context.yaml.
+A hub that is not logged in or does not answer keeps its cached entries and
+is named in a warning.
 
   --hub <hub>  only the projects on <hub> (a nickname or URL)
-  --refresh    fetch the project list of each logged-in hub (or of --hub) first`,
+  --cached     show only the cached known-project list without contacting hubs`,
 	RunE: runProjectList,
 }
 
 func init() {
-	projectListCmd.Flags().BoolVar(&projectListRefresh, "refresh", false, "Fetch the project list of each logged-in hub first")
+	projectListCmd.Flags().BoolVar(&projectListCached, "cached", false, "Show only the cached known-project list without contacting hubs")
 	projectCmd.AddCommand(projectListCmd)
 }
 
@@ -194,7 +194,7 @@ func shortenHome(path string) string {
 func runProjectListHubs(cmd *cobra.Command) error {
 	out, stderr := cmd.OutOrStdout(), cmd.ErrOrStderr()
 	disabled := contextDisabled(resolveMode())
-	if projectListRefresh && disabled {
+	if !projectListCached && disabled {
 		return checkHubRegistryAvailable()
 	}
 	c := &config.CLIContext{Version: config.CLIContextVersion}
@@ -207,7 +207,7 @@ func runProjectListHubs(cmd *cobra.Command) error {
 	if filter != "" {
 		filterName, _ = c.HubByEndpoint(filter)
 	}
-	if projectListRefresh {
+	if !projectListCached {
 		if filter != "" && filterName == "" {
 			return fmt.Errorf("hub %s is not in the hub list; add it with 'scion hub add <name> %s' to refresh its projects", filter, filter)
 		}
@@ -256,10 +256,15 @@ func runProjectListHubs(cmd *cobra.Command) error {
 
 	if len(rows) == 0 {
 		switch {
+		case filter != "" && projectListCached:
+			label := projectListFilterLabel(filter, filterName)
+			_, _ = fmt.Fprintf(out, "No projects known on hub '%s'. Run 'scion project list --hub %s' to fetch its projects.\n", label, label)
 		case filter != "":
-			_, _ = fmt.Fprintf(out, "No projects known on hub '%s'. Run 'scion project list --refresh --hub %s' to fetch its projects.\n", projectListFilterLabel(filter, filterName), projectListFilterLabel(filter, filterName))
+			_, _ = fmt.Fprintf(out, "No projects found on hub '%s'.\n", projectListFilterLabel(filter, filterName))
+		case projectListCached:
+			_, _ = fmt.Fprintln(out, "No projects found in cache. Run 'scion project list' to fetch projects from your hubs, select one with 'scion use <project>', or run 'scion init' to create one.")
 		default:
-			_, _ = fmt.Fprintln(out, "No projects found. Select one with 'scion use <project>', fetch the projects of your hubs with 'scion project list --refresh', or run 'scion init' to create one.")
+			_, _ = fmt.Fprintln(out, "No projects found. Select one with 'scion use <project>' or run 'scion init' to create one.")
 		}
 		return nil
 	}
@@ -299,7 +304,7 @@ func projectListFilterLabel(filter, name string) string {
 }
 
 // projectListRefreshTimeout bounds the listing of one hub's projects for
-// 'scion project list --refresh'.
+// 'scion project list'.
 var projectListRefreshTimeout = 30 * time.Second
 
 // listAllHubProjects lists every project on the hub that the caller can

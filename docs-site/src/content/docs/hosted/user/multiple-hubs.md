@@ -183,15 +183,15 @@ CURRENT  HUB      PROJECT  NAME          LOCAL PATH  LAST USED
          -        scratch  scratch       ~/scratch   -
 ```
 
-`scion project list` (or `scion projects list`) shows one row per project: the projects known on your hubs, merged with the project directories on this machine. A directory linked to a hub project shows its local path in that project's row. A directory that is not linked to a hub shows hub `-`. `CURRENT` marks the saved current project. Without `--refresh`, the command makes no network calls.
+`scion project list` (or `scion projects list`) shows one row per project: the projects on your registered hubs, merged with the project directories on this machine. A directory linked to a hub project shows its local path in that project's row. A directory that is not linked to a hub shows hub `-`. `CURRENT` marks the saved current project. By default, the command fetches the project list of each hub you are logged in to (or only the `--hub` hub) and updates the known-project list; a hub that is not logged in or does not answer keeps its cached rows, and one `Warning: not refreshed: ...` line names it.
 
-- `--refresh` first fetches the project list of each hub you are logged in to (or only the `--hub` hub). A hub that is not logged in or does not answer keeps its cached rows, and one `Warning: not refreshed: ...` line names it.
-- `--hub <hub>` shows only the projects on that hub (a nickname or a URL). With `--refresh`, the hub must be in the hub list; otherwise the command fails and tells you to add it with `scion hub add`.
-- `--local` lists the project directories on this machine instead, with their type, agent count, status and workspace. It cannot be combined with `--hub` or `--refresh`.
+- `--cached` shows only the cached known-project list in `~/.scion/context.yaml` without making network calls.
+- `--hub <hub>` shows only the projects on that hub (a nickname or a URL). Without `--cached`, the hub must be in the hub list; otherwise the command fails and tells you to add it with `scion hub add`.
+- `--local` lists the project directories on this machine instead, with their type, agent count, status and workspace. It cannot be combined with `--hub` or `--cached`.
 
 Scripts that parse `scion project list` should use `scion project list --local`, which keeps the output format, JSON included, that the command had before it listed projects across hubs.
 
-The known-project list is a cache: the hub is always authoritative. Projects get into it when you select them with `scion use`, when you link a directory with `scion hub link`, and from `--refresh`.
+The known-project list is a cache: the hub is always authoritative. Projects get into it when you select them with `scion use`, when you link a directory with `scion hub link`, and from `scion project list`.
 
 ## Which hub and project a command targets
 
