@@ -59,7 +59,7 @@ func TestProjectProviders_MemberWithoutBindingDenied(t *testing.T) {
 }
 
 // TestProjectProviders_OwnerAllowed: the project owner can list, add and
-// remove providers; adding the first provider still sets the default broker.
+// remove providers; adding a provider does not auto-set the default broker.
 func TestProjectProviders_OwnerAllowed(t *testing.T) {
 	t.Run("list", func(t *testing.T) {
 		f := providersAuthzSetup(t)
@@ -74,8 +74,8 @@ func TestProjectProviders_OwnerAllowed(t *testing.T) {
 			AddProviderRequest{BrokerID: f.unlinked.ID})
 		require.Equal(t, http.StatusCreated, rec.Code, "body: %s", rec.Body.String())
 		assert.ElementsMatch(t, []string{f.linked.ID, f.unlinked.ID}, f.providerIDs(t, f.target.ID))
-		assert.Equal(t, f.unlinked.ID, f.defaultBroker(t, f.target.ID),
-			"linking to a project with no default broker still sets it")
+		assert.Empty(t, f.defaultBroker(t, f.target.ID),
+			"linking to a project with no default broker must not auto-set it")
 	})
 
 	t.Run("remove", func(t *testing.T) {
