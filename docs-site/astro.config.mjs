@@ -189,6 +189,7 @@ export default defineConfig({
 						{ label: 'Tmux Sessions', slug: 'local/tmux' },
 						{ label: 'Apple Container DNS', slug: 'local/apple-container' },
 						{ label: 'Docker Sandboxes (Experimental)', slug: 'local/docker-sandbox' },
+						{ label: 'CLI Updates & Hub Hosting', slug: 'local/cli-updates' },
 						{ label: 'Shell Completions', slug: 'local/completions' },
 					],
 				},
