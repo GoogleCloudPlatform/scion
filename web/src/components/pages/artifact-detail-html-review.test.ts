@@ -70,7 +70,7 @@ function htmlArtifactMeta(seq = 2): ArtifactResponse {
 }
 
 function mockHtmlHub(
-  opts: { seq?: number; versionStatus?: number; expiresInMs?: number } = {}
+  opts: { seq?: number; versionStatus?: number; expiresInMs?: number; viewUrl?: string } = {}
 ): void {
   const seq = opts.seq ?? 2;
   const meta = htmlArtifactMeta(seq);
@@ -83,9 +83,17 @@ function mockHtmlHub(
       const method = init?.method ?? 'GET';
       if (method === 'POST' && url.includes('/view')) {
         return Promise.resolve(
-          new Response(JSON.stringify({ url: VIEW_URL, expiresAt, remoteImages: false }), {
-            status: 200,
-          })
+          new Response(
+            JSON.stringify({
+              url: VIEW_URL,
+              ...(opts.viewUrl !== undefined ? { viewUrl: opts.viewUrl } : {}),
+              expiresAt,
+              remoteImages: false,
+            }),
+            {
+              status: 200,
+            }
+          )
         );
       }
       if (url.includes('/html-discussion/pending')) {
@@ -228,6 +236,32 @@ describe('ScionPageArtifactDetail HTML review (#12091)', () => {
     await el.updateComplete;
     expect(showBtn.getAttribute('aria-pressed')).toBe('false');
     expect(el.shadowRoot!.querySelector('scion-html-review-panel')).not.toBeNull();
+  });
+
+  it('uses content-host viewUrl when Review is OFF while keeping ?review=expanded and the iframe on the Hub origin', async () => {
+    setFeatureFlag(ARTIFACTS_HTML_REVIEWS_FLAG, true);
+    const contentViewUrl = `https://content.example.net${VIEW_URL}`;
+    mockHtmlHub({ seq: 2, viewUrl: contentViewUrl });
+
+    const el = await mountPage(`/projects/proj-1/artifacts/${ID}/v/2`);
+
+    const iframe = el.shadowRoot!.querySelector('.untrusted iframe') as HTMLIFrameElement;
+    expect(iframe.getAttribute('src')).toBe(VIEW_URL);
+
+    // Review OFF: ordinary HTML opens on content-host viewUrl.
+    const openLinkOff = el.shadowRoot!.querySelector('.html-open-new-tab') as HTMLElement;
+    expect(openLinkOff.getAttribute('href')).toBe(contentViewUrl);
+
+    // Enter Review mode: ?review=expanded stays on the Hub origin.
+    (el.shadowRoot!.querySelector('.html-review-toggle') as HTMLElement).click();
+    await vi.waitFor(() => {
+      expect(el.shadowRoot!.querySelector('scion-html-review-panel')).not.toBeNull();
+    });
+    const openLinkOn = el.shadowRoot!.querySelector('.html-open-new-tab') as HTMLElement;
+    expect(openLinkOn.getAttribute('href')).toBe(
+      `/projects/proj-1/artifacts/${ID}/v/2?review=expanded`
+    );
+    expect(iframe.getAttribute('src')).toBe(VIEW_URL);
   });
 
   it('expands in place without replacing the iframe element and exits on Escape while keeping Review active (INV-10)', async () => {

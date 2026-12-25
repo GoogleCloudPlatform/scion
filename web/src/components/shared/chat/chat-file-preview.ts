@@ -58,6 +58,7 @@ import {
   ATTACHMENT_ARTIFACTS_FLAG,
   artifactDownloadUrl,
   artifactFileUrl,
+  newTabViewUrl,
   artifactPagePath,
   baseName,
   formatArtifactRef,
@@ -245,6 +246,7 @@ interface ArtifactInfo {
     id: string;
     seq: number;
     url: string;
+    viewUrl?: string;
     expiresAt: string;
     remoteImages: boolean;
     app?: StandaloneArtifactAppContext | undefined;
@@ -1283,6 +1285,7 @@ export class ScionChatFilePreview extends LitElement {
           id: artifactId,
           seq,
           url: view.url,
+          ...(view.viewUrl ? { viewUrl: view.viewUrl } : {}),
           expiresAt: view.expiresAt,
           remoteImages: view.remoteImages === true,
           ...(app ? { app } : {}),
@@ -1954,7 +1957,7 @@ export class ScionChatFilePreview extends LitElement {
                               </sl-button>`
                             : html`<sl-button
                                 size="small"
-                                href=${info.htmlView.url}
+                                href=${newTabViewUrl(info.htmlView)}
                                 target="_blank"
                                 rel="noopener noreferrer"
                               >

@@ -798,6 +798,45 @@ describe('scion-chat-file-preview artifact target', () => {
       expect(openTabBtn.getAttribute('rel')).toBe('noopener noreferrer');
     });
 
+    it('uses content-host viewUrl for Open in new tab while keeping the preview iframe on hub-relative url, and rejects non-http(s) schemes', async () => {
+      const hubRelUrl = '/api/v1/artifacts/view/cap-1/index.html';
+      const contentViewUrl = 'https://content.example.net/api/v1/artifacts/view/cap-1/index.html';
+      apiFetchMock.mockImplementation((path: string, options?: RequestInit) =>
+        Promise.resolve(
+          path.endsWith('/view') && options?.method === 'POST'
+            ? json({ url: hubRelUrl, viewUrl: contentViewUrl, expiresAt: '2099-01-01T00:00:00Z' })
+            : json(htmlMeta(3))
+        )
+      );
+      const el = await openFile('index.html', 3);
+
+      expect(q(el, 'iframe')?.getAttribute('src')).toBe(hubRelUrl);
+      const [openTabBtn] = Array.from(el.shadowRoot!.querySelectorAll('.footer sl-button'));
+      expect(openTabBtn.getAttribute('href')).toBe(contentViewUrl);
+      expect(openTabBtn.getAttribute('target')).toBe('_blank');
+      expect(openTabBtn.getAttribute('rel')).toBe('noopener noreferrer');
+      el.remove();
+
+      apiFetchMock.mockImplementation((path: string, options?: RequestInit) =>
+        Promise.resolve(
+          path.endsWith('/view') && options?.method === 'POST'
+            ? json({
+                url: hubRelUrl,
+                viewUrl: 'javascript:alert(1)',
+                expiresAt: '2099-01-01T00:00:00Z',
+              })
+            : json(htmlMeta(3))
+        )
+      );
+      const fallbackEl = await openFile('index.html', 3);
+
+      expect(q(fallbackEl, 'iframe')?.getAttribute('src')).toBe(hubRelUrl);
+      const [fallbackBtn] = Array.from(
+        fallbackEl.shadowRoot!.querySelectorAll('.footer sl-button')
+      );
+      expect(fallbackBtn.getAttribute('href')).toBe(hubRelUrl);
+    });
+
     it('hides Open in new tab when an HTML entry view expires in filePath mode and restores it on Reload view', async () => {
       const freshUrl = 'https://view.example.test/v/tok-file-2/index.html';
       let viewCount = 0;
