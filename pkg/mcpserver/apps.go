@@ -69,7 +69,7 @@ const appShellHTML = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Scion Interactive App Shell</title>
+<title>Scion App Preview</title>
 <style>
 :root{color-scheme:light dark;font-family:system-ui,-apple-system,sans-serif}
 body{margin:0;padding:16px;line-height:1.45}
@@ -80,9 +80,9 @@ body{margin:0;padding:16px;line-height:1.45}
 <body>
 <main id="scion-app-shell" data-shell="scion-mcp-app-v1">
   <section class="card">
-    <h1 id="app-title">Scion Interactive App</h1>
-    <p id="app-status" class="muted">Waiting for host context via MCP Apps bridge (io.modelcontextprotocol/ui).</p>
-    <p class="muted">Artifact HTML is isolated by frame-ancestors 'self' and is not spliced into this shell. Open the authenticated Scion web view for full bundle rendering and review.</p>
+    <h1 id="app-title">Scion App Preview</h1>
+    <p id="app-status" class="muted">Waiting for preview details via MCP Apps bridge (io.modelcontextprotocol/ui).</p>
+    <p class="muted">This preview card does not render interactive controls in the host; interactive controls are only in Scion Web.</p>
     <p><a id="web-fallback-link" rel="noopener noreferrer" target="_blank" hidden>Open in Scion Web</a></p>
   </section>
 </main>
@@ -146,9 +146,10 @@ body{margin:0;padding:16px;line-height:1.45}
         state.artifactId = String(sc.artifact_id);
         state.seq = Number(sc.seq || 0);
         state.mountId = "mcp-" + Math.random().toString(36).slice(2) + "-" + Date.now();
+        var prefix = state.seq > 0 ? "Preview link card for version " + state.seq + ". " : "Preview link card. ";
         document.getElementById("app-status").textContent = link.hidden
-          ? "Hub public URL is not configured; authenticated Scion web link unavailable."
-          : "Open the authenticated Scion web link below for full interactive app rendering and actions.";
+          ? prefix + "Scion Web link is unavailable because the Hub public URL is not configured."
+          : prefix + "Open in Scion Web to use this app.";
       }
     }
   });
@@ -159,7 +160,7 @@ body{margin:0;padding:16px;line-height:1.45}
     appCapabilities: {},
     protocolVersion: "2026-01-26"
   }).catch(function() {
-    document.getElementById("app-status").textContent = "Host bridge unavailable; use the authenticated Scion web link.";
+    document.getElementById("app-status").textContent = "Host bridge unavailable. Interactive controls are only in Scion Web.";
   });
 })();
 </script>
@@ -415,15 +416,15 @@ func (s *Server) handleOpenApp(ctx context.Context, req *mcp.CallToolRequest, in
 	if uiSupported {
 		fallbackMode = "ui_shell_with_web_fallback"
 		if webURL != "" {
-			text = fmt.Sprintf("Opened Scion interactive app %q (version %d). Full HTML bundle rendering and review are available at the authenticated Scion web link: %s", summary.Title, seq, webURL)
+			text = fmt.Sprintf("Showing preview link card for Scion artifact %q (version %d). Interactive controls are only in Scion Web. Open in Scion Web to use this app: %s", summary.Title, seq, webURL)
 		} else {
-			text = fmt.Sprintf("Opened Scion interactive app %q (version %d). An authenticated Scion web link is unavailable because the Hub public URL is not configured.", summary.Title, seq)
+			text = fmt.Sprintf("Showing preview link card for Scion artifact %q (version %d). Interactive controls are only in Scion Web, and no Scion Web link is available because the Hub public URL is not configured.", summary.Title, seq)
 		}
 	} else {
 		if webURL != "" {
-			text = fmt.Sprintf("This MCP host does not support embedded MCP Apps UI (%s). Open the authenticated Scion web view for %q (version %d): %s", MCPAppsExtensionID, summary.Title, seq, webURL)
+			text = fmt.Sprintf("Preview link for Scion artifact %q (version %d). This MCP host does not support embedded MCP Apps UI (%s), and interactive controls are only in Scion Web. Open in Scion Web to use this app: %s", summary.Title, seq, MCPAppsExtensionID, webURL)
 		} else {
-			text = fmt.Sprintf("This MCP host does not support embedded MCP Apps UI (%s), and an authenticated Scion web link for %q (version %d) is unavailable because the Hub public URL is not configured.", MCPAppsExtensionID, summary.Title, seq)
+			text = fmt.Sprintf("Preview for Scion artifact %q (version %d). This MCP host does not support embedded MCP Apps UI (%s). Interactive controls are only in Scion Web, and no Scion Web link is available because the Hub public URL is not configured.", summary.Title, seq, MCPAppsExtensionID)
 		}
 	}
 
