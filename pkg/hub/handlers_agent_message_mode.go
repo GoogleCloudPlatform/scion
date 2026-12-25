@@ -65,13 +65,36 @@ type CascadeAgentDetail struct {
 	AgentName   string `json:"agent_name"`
 	CurrentMode string `json:"current_mode"`
 	NewMode     string `json:"new_mode"`
+	Skipped     bool   `json:"skipped,omitempty"`
+	SkipReason  string `json:"skip_reason,omitempty"`
 }
 
 // CascadeResult describes which descendants were updated (or would be updated) in a cascade operation.
 type CascadeResult struct {
-	Count    int                  `json:"count"`             // Number of descendants updated
-	AgentIDs []string             `json:"agent_ids"`         // IDs of updated descendants
-	Details  []CascadeAgentDetail `json:"details,omitempty"` // Per-agent transition details (populated for dryRun and cascade)
+	Count           int                  `json:"count"`                       // Number of descendants updated
+	AgentIDs        []string             `json:"agent_ids"`                   // IDs of updated descendants
+	SkippedCount    int                  `json:"skipped_count,omitempty"`     // Number of descendants skipped
+	SkippedAgentIDs []string             `json:"skipped_agent_ids,omitempty"` // IDs of skipped descendants
+	Details         []CascadeAgentDetail `json:"details,omitempty"`           // Per-agent transition details (populated for dryRun and cascade)
+}
+
+// isAgentUnseal reports whether a non-human caller is attempting to transition
+// a quarantined (none-mode) agent to a non-none mode. Fail-closed: only human
+// identity types ("user", "dev", "federated_user") may unseal a none-mode
+// agent; nil and all other identity types are denied.
+func isAgentUnseal(identity Identity, currentMode, requestedMode string) bool {
+	if currentMode != store.MessageModeNone || requestedMode == store.MessageModeNone {
+		return false
+	}
+	if identity == nil {
+		return true
+	}
+	switch identity.Type() {
+	case "user", "dev", "federated_user":
+		return false
+	default:
+		return true
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -98,9 +121,10 @@ type CascadeResult struct {
 // the lineage-owner rule apply to it as to the user's session.
 //
 // Mode changes are live (D10): the new mode takes effect on the next message
-// delivery. Every change emits an audit record. All transitions are legal
-// with no preconditions. See docs/messaging-authorization.md for the full
-// API reference.
+// delivery. Every change emits an audit record. Human owners may perform any
+// transition; agent callers may not unseal a none-mode (quarantined) agent
+// (direct unseal returns 403, and agent-initiated cascades skip none-mode
+// descendants). See docs/messaging-authorization.md for the full API reference.
 func (s *Server) handleSetMessageMode(w http.ResponseWriter, r *http.Request, id string) {
 	ctx := r.Context()
 
@@ -236,6 +260,17 @@ func (s *Server) handleSetMessageMode(w http.ResponseWriter, r *http.Request, id
 		return
 	}
 
+	// 6b. Quarantine seal guard (D7): non-human callers cannot unseal a
+	// none-mode (quarantined) agent; only a human owner may unseal it.
+	// Setting none -> none remains a harmless no-op.
+	if isAgentUnseal(identity, agent.MessageMode, req.Mode) {
+		slog.Warn("direct unseal denied for none-mode agent",
+			"agent_id", agent.ID, "caller_id", identity.ID(), "requested_mode", req.Mode)
+		writeError(w, http.StatusForbidden, ErrCodeForbidden,
+			"agents cannot unseal a none-mode (quarantined) agent; only a human owner may unseal it", nil)
+		return
+	}
+
 	// 7. Hub-mode grant guard: if the requested mode is hub and the agent
 	// does not already have hub mode, apply the non-escalation check.
 	if isNewHubGrant(agent.MessageMode, req.Mode) {
@@ -342,9 +377,12 @@ func (s *Server) handleSetMessageMode(w http.ResponseWriter, r *http.Request, id
 // modify any records — this uses the same code path so the preview cannot
 // disagree with what a real apply would do.
 //
-// The hub-mode grant guard is applied to each descendant that would newly
-// receive hub mode, using the same check as the direct mutation path.
-// Dry-run uses the same guard so previews cannot disagree with real execution.
+// The quarantine seal guard (D7) skips none-mode descendants when the caller
+// is an agent cascading a non-none mode, reporting them explicitly in both live
+// and dry-run results. The hub-mode grant guard is applied to each descendant
+// that would newly receive hub mode, using the same check as the direct
+// mutation path. Dry-run uses the same guards so previews cannot disagree with
+// real execution.
 //
 // Best-effort per agent: a failure to update one descendant does not stop the rest.
 func (s *Server) cascadeMessageMode(ctx context.Context, root *store.Agent, mode string, dryRun bool) (*CascadeResult, error) {
@@ -372,6 +410,29 @@ func (s *Server) cascadeMessageMode(ctx context.Context, root *store.Agent, mode
 		oldMode := desc.MessageMode
 		if oldMode == mode {
 			continue // already at target mode
+		}
+
+		// Quarantine seal guard (D7): non-human callers cannot unseal a
+		// none-mode (quarantined) descendant during cascade. Skip it and
+		// report it explicitly in both live and dry-run results.
+		if isAgentUnseal(identity, oldMode, mode) {
+			callerID := ""
+			if identity != nil {
+				callerID = identity.ID()
+			}
+			slog.Warn("cascade unseal denied for none-mode descendant",
+				"agent_id", desc.ID, "caller_id", callerID, "requested_mode", mode)
+			result.SkippedCount++
+			result.SkippedAgentIDs = append(result.SkippedAgentIDs, desc.ID)
+			result.Details = append(result.Details, CascadeAgentDetail{
+				AgentID:     desc.ID,
+				AgentName:   agentDisplayName(desc),
+				CurrentMode: oldMode,
+				NewMode:     oldMode,
+				Skipped:     true,
+				SkipReason:  "agents cannot unseal a none-mode (quarantined) agent",
+			})
+			continue
 		}
 
 		// Hub-mode grant guard for each descendant that would newly receive hub.

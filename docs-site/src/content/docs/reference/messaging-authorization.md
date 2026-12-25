@@ -330,14 +330,20 @@ Use the cascade option to quarantine all descendants at once:
 
 ### Unquarantining
 
-Set the mode back to `project` (or any other mode). All transitions are legal
-with no preconditions:
+Only human owners (super-admin, project owner, or human lineage owner) may
+unseal a `none`-mode agent by setting the mode back to `project` (or any
+other non-`none` mode):
 
 ```json
 {
     "mode": "project"
 }
 ```
+
+Agent callers receive `403 Forbidden` when attempting `none -> <non-none>`
+(both direct and `?dryRun=true`). Setting `none -> none` remains a harmless
+no-op, and agent-initiated cascades skip `none`-mode descendants without
+unsealing them.
 
 ---
 
@@ -604,18 +610,30 @@ POST /api/v1/projects/{pid}/agents/{aid}/action/set_message_mode
 | `cascade` | object | Present only when `cascade: true` was requested |
 | `cascade.count` | int | Number of descendants whose mode was updated |
 | `cascade.agent_ids` | string[] | IDs of the updated descendants |
+| `cascade.skipped_count` | int | Number of descendants skipped (present when > 0) |
+| `cascade.skipped_agent_ids` | string[] | IDs of skipped descendants (present when non-empty) |
+| `cascade.details` | object[] | Per-agent transition details (`agent_id`, `agent_name`, `current_mode`, `new_mode`, plus `skipped` and `skip_reason` when skipped) |
 
 ### Authorization
 
 | Caller | Result | Rationale |
 |--------|--------|-----------|
-| Super-admin | ALLOWED | |
-| Project owner | ALLOWED | |
-| Lineage owner (user in agent's ancestry) | ALLOWED | |
-| Full-role agent (same project, ancestor of target) | ALLOWED | Full role includes `set_message_mode` scope; restricted to descendants (peers and self are denied with `403`) |
+| Super-admin | ALLOWED | May set any mode, including unsealing `none`-mode agents |
+| Project owner | ALLOWED | May set any mode, including unsealing `none`-mode agents |
+| Lineage owner (user in agent's ancestry) | ALLOWED | May set any mode, including unsealing `none`-mode agents |
+| Full-role agent (same project, ancestor of target) | ALLOWED (cannot unseal `none`) | Full role includes `set_message_mode` scope; restricted to descendants (peers and self denied with `403`). Cannot unseal `none`-mode descendants (`403` on direct or `?dryRun=true` `none -> <non-none>`; cascades skip `none`-mode descendants) |
 | Agent callers (non-full role) | DENIED | Insufficient role |
 | Project admin (non-owner) | DENIED | Admin cannot unseal `none` agents |
 | UATs (any scope) | DENIED | No UAT scope exists for this action |
+
+**Quarantine seal guard.** Only human owners (super-admin, project owner, or
+lineage owner) may transition a `none`-mode agent to a non-`none` mode. Agent
+callers receive `403 Forbidden` on direct and `?dryRun=true` unseal attempts
+(`none -> none` remains a no-op, and agent-initiated quarantine to `none`
+remains allowed). When an agent caller cascades a non-`none` mode, `none`-mode
+descendants are skipped and reported in `cascade.skipped_count`,
+`cascade.skipped_agent_ids`, and `cascade.details[].skipped` /
+`cascade.details[].skip_reason`.
 
 **Hub mode grant guard.** When the requested mode is `hub`, agent callers
 must additionally be currently full-role **and** already in `hub` mode. A
@@ -626,8 +644,11 @@ for details.
 
 - **Live effect.** Mode is read from the agent record at delivery time. A
   change applies to the next message; there is no grandfathering.
-- **Every transition is legal.** No preconditions, no cascade requirement.
-  Mixed modes are allowed everywhere.
+- **Transitions and quarantine seal.** Human owners may perform any transition
+  with no preconditions, and mixed modes are allowed everywhere. Agent callers
+  cannot unseal `none`-mode (quarantined) agents: direct and `?dryRun=true`
+  `none -> <non-none>` requests return `403 Forbidden`, and agent cascades skip
+  `none`-mode descendants without unsealing them.
 - **Cascade is best-effort.** Each descendant is updated independently; a
   failure to update one descendant does not stop the rest. One audit event
   is emitted per affected agent.

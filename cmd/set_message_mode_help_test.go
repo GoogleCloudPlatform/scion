@@ -15,9 +15,11 @@
 package cmd
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -65,4 +67,35 @@ func TestValidateMessageMode_RetiredHints(t *testing.T) {
 	err = validateMessageMode("branch")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "direct")
+}
+
+func TestFormatSetMessageModeOutput_ReportsSkippedQuarantinedDescendants(t *testing.T) {
+	cascadeJSON := json.RawMessage(`{
+		"count": 2,
+		"agent_ids": ["root-id", "active-id"],
+		"skipped_count": 1,
+		"skipped_agent_ids": ["quarantined-id"],
+		"details": [
+			{"agent_id": "root-id", "agent_name": "root", "current_mode": "project", "new_mode": "tree"},
+			{"agent_id": "active-id", "agent_name": "active", "current_mode": "project", "new_mode": "tree"},
+			{"agent_id": "quarantined-id", "agent_name": "quarantined", "current_mode": "none", "new_mode": "none", "skipped": true, "skip_reason": "agents cannot unseal a none-mode (quarantined) agent"}
+		]
+	}`)
+	resp := &hubclient.SetMessageModeResponse{
+		AgentID:  "root-id",
+		Mode:     "tree",
+		Previous: "project",
+		Cascade:  cascadeJSON,
+	}
+
+	dryOut := formatSetMessageModeOutput(resp, true)
+	assert.Contains(t, dryOut, "Cascade would affect 2 agent(s):")
+	assert.Contains(t, dryOut, "  active: project → tree")
+	assert.Contains(t, dryOut, "  quarantined: none → none (skipped: agents cannot unseal a none-mode (quarantined) agent)")
+	assert.Contains(t, dryOut, "Skipped 1 quarantined descendant(s).")
+
+	liveOut := formatSetMessageModeOutput(resp, false)
+	assert.Contains(t, liveOut, "Cascaded to 2 descendant(s).")
+	assert.Contains(t, liveOut, "Skipped 1 quarantined descendant(s):")
+	assert.Contains(t, liveOut, "  quarantined: none (skipped: agents cannot unseal a none-mode (quarantined) agent)")
 }
