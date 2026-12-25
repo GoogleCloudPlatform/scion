@@ -63,10 +63,16 @@ func TestHelperLinuxWaylandProcess(t *testing.T) {
 			_ = os.WriteFile(p, []byte(strconv.Itoa(os.Getpid())), 0o600)
 		}
 	}
+	recordEnv := func(envKey string) {
+		if p := os.Getenv(envKey); p != "" {
+			_ = os.WriteFile(p, []byte(strings.Join(os.Environ(), "\n")), 0o600)
+		}
+	}
 
 	switch role {
 	case "sway", "sway-ignore-sigterm":
 		recordPID("SCION_TEST_SWAY_PID_FILE")
+		recordEnv("SCION_TEST_SWAY_ENV_FILE")
 		xdg := os.Getenv("XDG_RUNTIME_DIR")
 		if xdg == "" {
 			fmt.Fprintln(os.Stderr, "XDG_RUNTIME_DIR not set")
@@ -122,22 +128,28 @@ func TestHelperLinuxWaylandProcess(t *testing.T) {
 
 	case "wayvnc":
 		recordPID("SCION_TEST_WAYVNC_PID_FILE")
+		recordEnv("SCION_TEST_WAYVNC_ENV_FILE")
+		xdg := os.Getenv("XDG_RUNTIME_DIR")
+		if xdg == "" {
+			fmt.Fprintln(os.Stderr, "wayvnc XDG_RUNTIME_DIR not set")
+			os.Exit(9)
+		}
 		if os.Getenv("WAYLAND_DISPLAY") != "wayland-1" {
 			fmt.Fprintf(os.Stderr, "unexpected WAYLAND_DISPLAY=%q\n", os.Getenv("WAYLAND_DISPLAY"))
 			os.Exit(10)
 		}
-		if len(roleArgs) < 2 {
-			fmt.Fprintf(os.Stderr, "wayvnc missing host/port args: %v\n", roleArgs)
+		if len(roleArgs) < 2 || roleArgs[len(roleArgs)-2] != "--unix-socket" {
+			fmt.Fprintf(os.Stderr, "wayvnc must be invoked with --unix-socket <path>, got args: %v\n", roleArgs)
 			os.Exit(11)
 		}
-		host, port := roleArgs[len(roleArgs)-2], roleArgs[len(roleArgs)-1]
-		if host != "127.0.0.1" {
-			fmt.Fprintf(os.Stderr, "wayvnc must bind 127.0.0.1, got %q\n", host)
+		sockPath := roleArgs[len(roleArgs)-1]
+		if filepath.Dir(sockPath) != xdg {
+			fmt.Fprintf(os.Stderr, "wayvnc socket %q must live inside XDG_RUNTIME_DIR %q\n", sockPath, xdg)
 			os.Exit(12)
 		}
-		ln, err := net.Listen("tcp", net.JoinHostPort(host, port))
+		ln, err := net.Listen("unix", sockPath)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "wayvnc listen %s:%s: %v\n", host, port, err)
+			fmt.Fprintf(os.Stderr, "wayvnc listen unix %s: %v\n", sockPath, err)
 			os.Exit(13)
 		}
 		defer func() { _ = ln.Close() }()
@@ -161,6 +173,7 @@ func TestHelperLinuxWaylandProcess(t *testing.T) {
 
 	case "editor":
 		recordPID("SCION_TEST_EDITOR_PID_FILE")
+		recordEnv("SCION_TEST_EDITOR_ENV_FILE")
 		if os.Getenv("WAYLAND_DISPLAY") != "wayland-1" {
 			fmt.Fprintf(os.Stderr, "editor unexpected WAYLAND_DISPLAY=%q\n", os.Getenv("WAYLAND_DISPLAY"))
 			os.Exit(20)
@@ -348,14 +361,19 @@ func TestLinuxWaylandSession_HappyPath_FrameAndProcessGroupCleanup(t *testing.T)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o700), fi.Mode().Perm(), "XDG_RUNTIME_DIR must be private 0700")
 
+	wayvncSock := filepath.Join(runtimeDir, "wayvnc.sock")
+	sockInfo, err := os.Lstat(wayvncSock)
+	require.NoError(t, err)
+	assert.NotZero(t, sockInfo.Mode()&os.ModeSocket, "wayvnc must listen on a private Unix domain socket")
+
 	mux := NewSessionMultiplexer("alloc-1", "Test Linux Desktop", 1, 1, src)
 	mux.Start(context.Background())
 
-	// Wait for a real RFB frame from fake wayvnc through RFBCaptureSource.
+	// Wait for a real RFB frame from fake wayvnc through RFBCaptureSource over Unix socket.
 	require.Eventually(t, func() bool {
 		fb := src.LatestFrame()
 		return fb != nil && fb.CaptureHealthy && !IsGrayOrBlankFrame(fb)
-	}, 5*time.Second, 20*time.Millisecond, "expected live non-gray RFB frame from wayvnc")
+	}, 5*time.Second, 20*time.Millisecond, "expected live non-gray RFB frame from wayvnc unix socket")
 
 	fb := src.LatestFrame()
 	require.NotNil(t, fb)
@@ -364,15 +382,89 @@ func TestLinuxWaylandSession_HappyPath_FrameAndProcessGroupCleanup(t *testing.T)
 	assert.Equal(t, byte(0xAB), fb.Pixels[0])
 
 	// Closing the multiplexer must terminate the entire process group, reap all
-	// children (zero zombies), and remove the private XDG_RUNTIME_DIR.
+	// children (zero zombies), and remove the private XDG_RUNTIME_DIR and socket.
 	require.NoError(t, mux.Close())
 
 	assertProcessGone(t, swayPID, "sway")
 	assertProcessGone(t, wayvncPID, "wayvnc")
 	assertProcessGone(t, editorPID, "editor")
 
+	_, sockStatErr := os.Stat(wayvncSock)
+	assert.True(t, os.IsNotExist(sockStatErr), "expected wayvnc unix socket %s to be removed", wayvncSock)
 	_, statErr := os.Stat(runtimeDir)
 	assert.True(t, os.IsNotExist(statErr), "expected private XDG_RUNTIME_DIR %s to be removed", runtimeDir)
+}
+
+func TestLinuxWaylandSession_EnvAllowlistStripsParentSecrets(t *testing.T) {
+	// Unit-test buildSessionEnv directly for allowlist semantics.
+	env := buildSessionEnv([]string{
+		"PATH=/usr/bin",
+		"HOME=/home/test",
+		"LANG=C.UTF-8",
+		"LC_ALL=C.UTF-8",
+		"TERM=xterm-256color",
+		"TMPDIR=/tmp",
+		"SCION_HUB_TOKEN=super-secret-hub-token",
+		"GITHUB_TOKEN=ghp_super_secret",
+		"AWS_SECRET_ACCESS_KEY=aws-secret",
+		"DISPLAY=:0",
+	}, map[string]string{
+		"XDG_RUNTIME_DIR": "/tmp/private",
+		"WAYLAND_DISPLAY": "wayland-1",
+	}, nil)
+	envJoined := strings.Join(env, "\n")
+	assert.Contains(t, envJoined, "PATH=/usr/bin")
+	assert.Contains(t, envJoined, "LANG=C.UTF-8")
+	assert.Contains(t, envJoined, "LC_ALL=C.UTF-8")
+	assert.Contains(t, envJoined, "XDG_RUNTIME_DIR=/tmp/private")
+	assert.NotContains(t, envJoined, "SCION_HUB_TOKEN")
+	assert.NotContains(t, envJoined, "GITHUB_TOKEN")
+	assert.NotContains(t, envJoined, "AWS_SECRET_ACCESS_KEY")
+	assert.NotContains(t, envJoined, "DISPLAY=:0")
+
+	// End-to-end subprocess check: parent secrets must NOT appear in sway,
+	// wayvnc, or editor child environments.
+	t.Setenv("SCION_HUB_TOKEN", "secret-hub-token-must-not-leak")
+	t.Setenv("GITHUB_TOKEN", "secret-github-token-must-not-leak")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret-aws-key-must-not-leak")
+	t.Setenv("LANG", "C.UTF-8")
+
+	cfg, _, _, _, _ := helperSessionConfig(t, "sway", "wayvnc", "editor")
+	envDir := t.TempDir()
+	swayEnvFile := filepath.Join(envDir, "sway.env")
+	wayvncEnvFile := filepath.Join(envDir, "wayvnc.env")
+	editorEnvFile := filepath.Join(envDir, "editor.env")
+	cfg.ExtraEnv = append(cfg.ExtraEnv,
+		"SCION_TEST_SWAY_ENV_FILE="+swayEnvFile,
+		"SCION_TEST_WAYVNC_ENV_FILE="+wayvncEnvFile,
+		"SCION_TEST_EDITOR_ENV_FILE="+editorEnvFile,
+	)
+
+	src, err := NewLinuxWaylandSourceFactory(cfg)(context.Background(), "desktop-env", "alloc-env")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = src.Close() })
+
+	for name, path := range map[string]string{
+		"sway":   swayEnvFile,
+		"wayvnc": wayvncEnvFile,
+		"editor": editorEnvFile,
+	} {
+		var content string
+		require.Eventually(t, func() bool {
+			raw, rErr := os.ReadFile(path)
+			if rErr != nil || len(raw) == 0 {
+				return false
+			}
+			content = string(raw)
+			return true
+		}, 3*time.Second, 20*time.Millisecond, "expected %s env dump file", name)
+
+		assert.NotContains(t, content, "SCION_HUB_TOKEN", "%s must not inherit SCION_HUB_TOKEN", name)
+		assert.NotContains(t, content, "GITHUB_TOKEN", "%s must not inherit GITHUB_TOKEN", name)
+		assert.NotContains(t, content, "AWS_SECRET_ACCESS_KEY", "%s must not inherit AWS_SECRET_ACCESS_KEY", name)
+		assert.Contains(t, content, "LANG=C.UTF-8", "%s should inherit allowlisted LANG", name)
+		assert.Contains(t, content, "XDG_RUNTIME_DIR=", "%s must receive isolated XDG_RUNTIME_DIR", name)
+	}
 }
 
 func TestLinuxWaylandSession_PartialFailureCleanup_WayVNCExits(t *testing.T) {

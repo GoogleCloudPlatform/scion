@@ -939,11 +939,22 @@ func (r *RFBCaptureSource) SetLivenessCallbacks(onLiveness, onStalled func()) {
 	r.onStalled = onStalled
 }
 
+// parseRFBDialTarget splits an upstream RFB address into (network, target).
+// Addresses prefixed with "unix://" dial a Unix domain socket; all other
+// addresses dial TCP.
+func parseRFBDialTarget(addr string) (network, target string) {
+	if sockPath, ok := strings.CutPrefix(addr, "unix://"); ok {
+		return "unix", sockPath
+	}
+	return "tcp", addr
+}
+
 // Start connects to the upstream RFB server and streams framebuffer updates
 // until ctx is cancelled or the server disconnects.
 func (r *RFBCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)) error {
+	network, target := parseRFBDialTarget(r.addr)
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", r.addr)
+	conn, err := dialer.DialContext(ctx, network, target)
 	if err != nil {
 		// Report output power-off / disconnected capture so the gate fails closed.
 		if onFrame != nil {

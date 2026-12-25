@@ -25,7 +25,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -206,14 +205,7 @@ func startLinuxWaylandSession(ctx context.Context, cfg LinuxWaylandSessionConfig
 		}
 	}()
 
-	// 2. Reserve an ephemeral loopback TCP port strictly on 127.0.0.1.
-	port, err := allocateLoopbackPort()
-	if err != nil {
-		return nil, fmt.Errorf("allocate loopback RFB port: %w", err)
-	}
-	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-
-	// 3. Write minimal headless sway config (pinned virtual output resolution,
+	// 2. Write minimal headless sway config (pinned virtual output resolution,
 	// no screen lock or idle blanking).
 	swayConfPath := filepath.Join(runtimeDir, "sway.conf")
 	swayConf := fmt.Sprintf(
@@ -224,7 +216,7 @@ func startLinuxWaylandSession(ctx context.Context, cfg LinuxWaylandSessionConfig
 		return nil, fmt.Errorf("write headless sway config: %w", err)
 	}
 
-	// 4. Launch sway in its own process group.
+	// 3. Launch sway in its own process group.
 	swayArgs := make([]string, 0, len(cfg.SwayArgs)+2)
 	swayArgs = append(swayArgs, cfg.SwayArgs...)
 	swayArgs = append(swayArgs, "-c", swayConfPath)
@@ -256,10 +248,12 @@ func startLinuxWaylandSession(ctx context.Context, cfg LinuxWaylandSessionConfig
 		return nil, err
 	}
 
-	// 5. Launch wayvnc attached to WAYLAND_DISPLAY bound strictly to 127.0.0.1:<port>.
+	// 4. Launch wayvnc attached to WAYLAND_DISPLAY listening strictly on a
+	// private Unix domain socket inside the 0700 XDG_RUNTIME_DIR (no TCP port).
+	wayvncSockPath := filepath.Join(runtimeDir, "wayvnc.sock")
 	wayvncArgs := make([]string, 0, len(cfg.WayVNCArgs)+2)
 	wayvncArgs = append(wayvncArgs, cfg.WayVNCArgs...)
-	wayvncArgs = append(wayvncArgs, "127.0.0.1", strconv.Itoa(port))
+	wayvncArgs = append(wayvncArgs, "--unix-socket", wayvncSockPath)
 	wayvncCmd := exec.Command(cfg.WayVNCBin, wayvncArgs...)
 	wayvncCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: session.pgid}
 	wayvncStderr := &limitedBuffer{limit: sessionMaxStderrBytes}
@@ -276,11 +270,11 @@ func startLinuxWaylandSession(ctx context.Context, cfg LinuxWaylandSessionConfig
 	}
 	wayvncDone := session.addChild("wayvnc", wayvncCmd)
 
-	if err := waitForLoopbackTCP(startCtx, addr, swayDone, swayStderr, wayvncDone, wayvncStderr); err != nil {
+	if err := waitForWayVNCUnixSocket(startCtx, runtimeDir, wayvncSockPath, swayDone, swayStderr, wayvncDone, wayvncStderr); err != nil {
 		return nil, err
 	}
 
-	// 6. Optionally launch configured GUI editor inside WAYLAND_DISPLAY.
+	// 5. Optionally launch configured GUI editor inside WAYLAND_DISPLAY.
 	if cfg.EditorBin != "" {
 		editorCmd := exec.Command(cfg.EditorBin, cfg.EditorArgs...)
 		editorCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pgid: session.pgid}
@@ -301,23 +295,10 @@ func startLinuxWaylandSession(ctx context.Context, cfg LinuxWaylandSessionConfig
 		_ = session.addChild("editor", editorCmd)
 	}
 
-	// 7. Create the single RFBCaptureSource bound to 127.0.0.1:<port>.
-	session.rfb = NewRFBCaptureSource(addr, 1)
+	// 6. Create the single RFBCaptureSource bound to the private Unix socket.
+	session.rfb = NewRFBCaptureSource("unix://"+wayvncSockPath, 1)
 	cleanupNeeded = false
 	return session, nil
-}
-
-func allocateLoopbackPort() (int, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return 0, err
-	}
-	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
-	_ = ln.Close()
-	if !ok || tcpAddr.Port <= 0 {
-		return 0, errors.New("failed to determine ephemeral loopback port")
-	}
-	return tcpAddr.Port, nil
 }
 
 func waitForWaylandSocket(ctx context.Context, runtimeDir string, swayDone <-chan error, swayStderr *limitedBuffer) (string, error) {
@@ -355,9 +336,10 @@ func findWaylandSocket(runtimeDir string) (string, bool) {
 	return "", false
 }
 
-func waitForLoopbackTCP(
+func waitForWayVNCUnixSocket(
 	ctx context.Context,
-	addr string,
+	runtimeDir string,
+	sockPath string,
 	swayDone <-chan error,
 	swayStderr *limitedBuffer,
 	wayvncDone <-chan error,
@@ -366,19 +348,48 @@ func waitForLoopbackTCP(
 	dialer := &net.Dialer{Timeout: sessionDialProbeTimeout}
 	ticker := time.NewTicker(sessionPollInterval)
 	defer ticker.Stop()
+
 	for {
-		conn, err := dialer.DialContext(ctx, "tcp", addr)
-		if err == nil {
-			_ = conn.Close()
-			return nil
-		}
+		// Fail immediately if wayvnc or sway already exited before probing.
 		select {
 		case exitErr := <-wayvncDone:
-			return fmt.Errorf("wayvnc exited before listening on %s (err=%v, stderr=%q)", addr, exitErr, wayvncStderr.String())
+			return fmt.Errorf("wayvnc exited before listening on %s (err=%v, stderr=%q)", sockPath, exitErr, wayvncStderr.String())
 		case exitErr := <-swayDone:
-			return fmt.Errorf("sway exited while waiting for wayvnc on %s (err=%v, stderr=%q)", addr, exitErr, swayStderr.String())
+			return fmt.Errorf("sway exited while waiting for wayvnc on %s (err=%v, stderr=%q)", sockPath, exitErr, swayStderr.String())
+		default:
+		}
+
+		dirInfo, dirErr := os.Stat(runtimeDir)
+		if dirErr != nil {
+			return fmt.Errorf("private XDG_RUNTIME_DIR %s unavailable: %w", runtimeDir, dirErr)
+		}
+		if dirInfo.Mode().Perm() != 0o700 {
+			return fmt.Errorf("private XDG_RUNTIME_DIR %s permissions changed to %04o (expected 0700)", runtimeDir, dirInfo.Mode().Perm())
+		}
+
+		if fi, statErr := os.Lstat(sockPath); statErr == nil && fi.Mode()&os.ModeSocket != 0 {
+			conn, dialErr := dialer.DialContext(ctx, "unix", sockPath)
+			if dialErr == nil {
+				_ = conn.Close()
+				// Confirm wayvnc and sway remain alive after the socket probe.
+				select {
+				case exitErr := <-wayvncDone:
+					return fmt.Errorf("wayvnc exited immediately after binding %s (err=%v, stderr=%q)", sockPath, exitErr, wayvncStderr.String())
+				case exitErr := <-swayDone:
+					return fmt.Errorf("sway exited while verifying wayvnc on %s (err=%v, stderr=%q)", sockPath, exitErr, swayStderr.String())
+				default:
+					return nil
+				}
+			}
+		}
+
+		select {
+		case exitErr := <-wayvncDone:
+			return fmt.Errorf("wayvnc exited before listening on %s (err=%v, stderr=%q)", sockPath, exitErr, wayvncStderr.String())
+		case exitErr := <-swayDone:
+			return fmt.Errorf("sway exited while waiting for wayvnc on %s (err=%v, stderr=%q)", sockPath, exitErr, swayStderr.String())
 		case <-ctx.Done():
-			return fmt.Errorf("timed out waiting for wayvnc on %s: %w (stderr=%q)", addr, ctx.Err(), wayvncStderr.String())
+			return fmt.Errorf("timed out waiting for wayvnc unix socket %s: %w (stderr=%q)", sockPath, ctx.Err(), wayvncStderr.String())
 		case <-ticker.C:
 		}
 	}
@@ -394,25 +405,29 @@ func envHasKey(env []string, key string) bool {
 	return false
 }
 
-// buildSessionEnv filters inherited display/session variables so the isolated
-// Wayland session never leaks into a host display, then applies overrides and
-// optional extra entries.
-func buildSessionEnv(base []string, overrides map[string]string, extra []string) []string {
-	stripped := map[string]bool{
-		"DISPLAY":                 true,
-		"WAYLAND_DISPLAY":         true,
-		"XDG_RUNTIME_DIR":         true,
-		"SWAYSOCK":                true,
-		"WLR_BACKENDS":            true,
-		"WLR_LIBINPUT_NO_DEVICES": true,
+// isAllowedParentEnvKey reports whether key is in the explicit safe allowlist
+// of parent environment variables inherited by desktop session processes.
+// Credentials, tokens, and SCION_* secrets are never inherited.
+func isAllowedParentEnvKey(key string) bool {
+	switch key {
+	case "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "WLR_RENDERER":
+		return true
+	default:
+		return strings.HasPrefix(key, "LC_")
 	}
-	out := make([]string, 0, len(base)+len(overrides)+len(extra))
+}
+
+// buildSessionEnv builds a minimal, explicit-allowlist environment for isolated
+// desktop session processes so parent secrets and host display variables are
+// never inherited.
+func buildSessionEnv(base []string, overrides map[string]string, extra []string) []string {
+	out := make([]string, 0, len(overrides)+len(extra)+12)
 	for _, kv := range base {
 		k, _, ok := strings.Cut(kv, "=")
 		if !ok {
 			continue
 		}
-		if stripped[k] {
+		if !isAllowedParentEnvKey(k) {
 			continue
 		}
 		if _, overridden := overrides[k]; overridden {
