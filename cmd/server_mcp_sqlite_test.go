@@ -34,11 +34,14 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
+	"github.com/GoogleCloudPlatform/scion/pkg/mcpserver"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 	"github.com/knadh/koanf/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
 func freeMCPTestPort(t *testing.T) int {
@@ -473,5 +476,117 @@ func TestStartStandaloneMCPServer_ExperimentWiringAndReadyz(t *testing.T) {
 	case err := <-errCh:
 		t.Fatalf("unexpected error on standalone MCP server shutdown: %v", err)
 	default:
+	}
+}
+
+// TestStartMCPServer_FrontDoorRefusalMetricsWiring verifies that the real cmd
+// startup helpers for both embedded and standalone MCP modes wire
+// lifecycleMeterProvider into mcpserver.Options so pre-dispatch front-door
+// refusals increment the scion.mcp.frontdoor.refusals OTel counter.
+func TestStartMCPServer_FrontDoorRefusalMetricsWiring(t *testing.T) {
+	modes := []string{"embedded", "standalone"}
+	for _, mode := range modes {
+		t.Run(mode, func(t *testing.T) {
+			origMP := lifecycleMeterProvider
+			reader := sdkmetric.NewManualReader()
+			mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+			lifecycleMeterProvider = mp
+			t.Cleanup(func() {
+				lifecycleMeterProvider = origMP
+				_ = mp.Shutdown(context.Background())
+			})
+
+			ctx := context.Background()
+			st := newTestStore(t)
+			hubPort := freeMCPTestPort(t)
+			hubSrv, err := hub.New(hub.ServerConfig{
+				Host: "127.0.0.1",
+				Port: hubPort,
+			}, st)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = hubSrv.Shutdown(context.Background()) })
+
+			ops := hub.NewOperationalSettings(st, koanf.New("."), koanf.New("."))
+			_, err = ops.Refresh(ctx)
+			require.NoError(t, err)
+			hubSrv.SetOperationalSettings(ops)
+
+			port := freeMCPTestPort(t)
+			cfg := config.DefaultGlobalConfig()
+			cfg.MCP.Enabled = true
+			cfg.MCP.Host = "127.0.0.1"
+			cfg.MCP.Port = port
+			cfg.MCP.Path = "/mcp"
+
+			srvCtx, cancel := context.WithCancel(ctx)
+			var wg sync.WaitGroup
+			errCh := make(chan error, 1)
+			shutdownSeq := newServerShutdownSequence(cancel, nil)
+			shutdownPlan := serverShutdownPlan{q: shutdownSeq, budget: serverShutdownBudgetFor(&cfg)}
+
+			if mode == "embedded" {
+				require.NoError(t, startEmbeddedMCPServer(srvCtx, shutdownSeq, shutdownPlan.httpDrainContext, nil, &cfg, hubSrv, &wg, errCh))
+			} else {
+				hubTS := httptest.NewServer(hubSrv.Handler())
+				t.Cleanup(hubTS.Close)
+				cfg.MCP.HubEndpoint = hubTS.URL
+				require.NoError(t, startStandaloneMCPServer(srvCtx, shutdownSeq, shutdownPlan.httpDrainContext, &cfg, nil, &wg, errCh))
+			}
+			t.Cleanup(func() {
+				cancel()
+				wg.Wait()
+			})
+
+			baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+			deadline := time.Now().Add(3 * time.Second)
+			ready := false
+			for time.Now().Before(deadline) {
+				resp, err := http.Get(baseURL + "/healthz")
+				if err == nil {
+					_ = resp.Body.Close()
+					if resp.StatusCode == http.StatusOK {
+						ready = true
+						break
+					}
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			require.True(t, ready, "%s MCP server did not become healthy on %s", mode, baseURL)
+
+			// Trigger a pre-dispatch missing-credential refusal on /mcp.
+			req, err := http.NewRequest(http.MethodPost, baseURL+"/mcp", strings.NewReader(`{}`))
+			require.NoError(t, err)
+			resp, err := http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			_ = resp.Body.Close()
+			require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+
+			var rm metricdata.ResourceMetrics
+			require.NoError(t, reader.Collect(ctx, &rm))
+
+			var gotCount int64
+			for _, sm := range rm.ScopeMetrics {
+				for _, m := range sm.Metrics {
+					if m.Name != mcpserver.MetricFrontDoorRefusals {
+						continue
+					}
+					sum, ok := m.Data.(metricdata.Sum[int64])
+					require.True(t, ok, "unexpected metric data type %T", m.Data)
+					for _, dp := range sum.DataPoints {
+						attrs := make(map[string]string, dp.Attributes.Len())
+						for _, kv := range dp.Attributes.ToSlice() {
+							attrs[string(kv.Key)] = kv.Value.String()
+						}
+						if attrs[mcpserver.AttrFrontDoorStage] == string(mcpserver.FrontDoorStageCredential) &&
+							attrs[mcpserver.AttrFrontDoorHTTPStatus] == "401" &&
+							attrs[mcpserver.AttrFrontDoorReason] == string(mcpserver.FrontDoorReasonMissingCredential) &&
+							attrs[mcpserver.AttrFrontDoorMethodCategory] == string(mcpserver.FrontDoorMethodPost) {
+							gotCount += dp.Value
+						}
+					}
+				}
+			}
+			assert.Equal(t, int64(1), gotCount, "%s mode: expected %s counter to increment once", mode, mcpserver.MetricFrontDoorRefusals)
+		})
 	}
 }

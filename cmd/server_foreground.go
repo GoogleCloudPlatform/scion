@@ -2492,6 +2492,12 @@ func launchMCPServer(
 	}
 	ver := version.Short()
 
+	// Wire the configured OTel MeterProvider into both embedded and standalone
+	// MCP listeners so pre-dispatch front-door refusal counters export when
+	// metrics are enabled. When metrics export is off (including standalone
+	// mode without a Hub meter provider), lifecycleMeterProvider is nil and
+	// mcpserver falls back to a no-op OTel provider while keeping exact
+	// in-process counts and sanitized rate-limited logs.
 	mcpSrv, err := mcpserver.New(mcpserver.Options{
 		Host:                   mcpHost,
 		Port:                   mcpPort,
@@ -2505,6 +2511,7 @@ func launchMCPServer(
 		Backend:                backend,
 		HubHealthProbe:         healthProbe,
 		Logger:                 slog.Default().With("component", "mcp"),
+		MeterProvider:          lifecycleMeterProvider,
 	})
 	if err != nil {
 		return fmt.Errorf("initializing MCP server: %w", err)
