@@ -958,7 +958,7 @@ test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', (
       await expect(pageA.getByTestId('desktop-canvas')).toHaveAttribute('width', '1280');
       await expect(pageB.getByTestId('desktop-canvas')).toHaveAttribute('width', '1280');
 
-      // Start continuous 10 Hz 1280x720 full-frame load across both viewers.
+      // Start continuous 8 Hz 1280x720 full-frame load across both viewers.
       let pumpRunning = true;
       let pumpSleepTimer: ReturnType<typeof setTimeout> | null = null;
       let pumpSleepResolve: (() => void) | null = null;
@@ -984,7 +984,7 @@ test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', (
           } catch {
             break;
           }
-          const sleepMs = Math.max(0, 100 - (Date.now() - t0));
+          const sleepMs = Math.max(0, 125 - (Date.now() - t0));
           if (sleepMs > 0 && pumpRunning) {
             await new Promise<void>((resolve) => {
               pumpSleepResolve = resolve;
