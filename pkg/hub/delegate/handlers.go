@@ -862,14 +862,20 @@ func (h *Handlers) HandleReplySubroute(w http.ResponseWriter, r *http.Request) {
 			apierr.NotFound(w, "DelegateReply")
 			return
 		}
+		// A late presented write on a settled reply is a no-op; report the
+		// reply's real state instead of claiming it moved back to presented.
+		state := store.DelegateReplyStatePresented
+		if cur, gerr := st.GetDelegatePendingReply(ctx, rep.ID); gerr == nil && cur.State == store.DelegateReplyStateAcknowledged {
+			state = cur.State
+		}
 		h.deps.RecordAudit(ctx, user.ID, del.ID, "delegate.replies.ack", "delegate_pending_reply", rep.ID, map[string]any{
-			"state":      store.DelegateReplyStatePresented,
+			"state":      state,
 			"message_id": rep.MessageID,
 		})
 		writeJSON(w, http.StatusOK, AckReplyResponse{
 			ID:        rep.ID,
 			MessageID: rep.MessageID,
-			State:     store.DelegateReplyStatePresented,
+			State:     state,
 			Revision:  del.ReplyStateRevision,
 		})
 		return
