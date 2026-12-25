@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -207,6 +208,16 @@ func TestMultiIdentityP3_AdminMergeEndToEnd_AndLiveAllowSelfServiceMerge(t *test
 	assert.Equal(t, src.ID, listResp.Merges[0].SourceUserID)
 }
 
+type p3FlushRecorder struct {
+	*httptest.ResponseRecorder
+	flushes atomic.Int32
+}
+
+func (r *p3FlushRecorder) Flush() {
+	r.ResponseRecorder.Flush()
+	r.flushes.Add(1)
+}
+
 func TestMultiIdentityP3_UserMessagesStream_RefusesSuspendedAndMerged(t *testing.T) {
 	ctx := context.Background()
 	srv, st := testServer(t)
@@ -251,15 +262,15 @@ func TestMultiIdentityP3_UserMessagesStream_RefusesSuspendedAndMerged(t *testing
 			// 1. Active user is admitted and receives SSE headers.
 			streamCtx, cancel := context.WithCancel(authCtx)
 			defer cancel()
-			rec := newStreamingRecorder()
+			rec := &p3FlushRecorder{ResponseRecorder: httptest.NewRecorder()}
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				srv.handleUserMessagesStream(rec, httptest.NewRequest(http.MethodGet, "/api/v1/users/me/messages/stream", nil).WithContext(streamCtx))
+				srv.streamUserMeMessages(rec, httptest.NewRequest(http.MethodGet, "/api/v1/users/me/messages/stream", nil).WithContext(streamCtx))
 			}()
 
 			require.Eventually(t, func() bool {
-				return rec.flushedCount() > 0
+				return rec.flushes.Load() > 0
 			}, 2*time.Second, 10*time.Millisecond, "active user stream should be admitted and flush headers")
 			assert.Equal(t, http.StatusOK, rec.Code)
 
@@ -276,7 +287,7 @@ func TestMultiIdentityP3_UserMessagesStream_RefusesSuspendedAndMerged(t *testing
 
 			// 3. Reconnecting directly with the non-active user is refused with 403.
 			rec2 := httptest.NewRecorder()
-			srv.handleUserMessagesStream(rec2, httptest.NewRequest(http.MethodGet, "/api/v1/users/me/messages/stream", nil).WithContext(authCtx))
+			srv.streamUserMeMessages(rec2, httptest.NewRequest(http.MethodGet, "/api/v1/users/me/messages/stream", nil).WithContext(authCtx))
 			assert.Equal(t, http.StatusForbidden, rec2.Code)
 		})
 	}
