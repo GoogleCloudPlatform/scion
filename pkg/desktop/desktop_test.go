@@ -2551,3 +2551,112 @@ func TestComponent_D5_HostPacing_MidWindowTeardownCleanUnderRace(t *testing.T) {
 		srv.Close()
 	}
 }
+
+func TestUnit_ViewerMailbox_PreservesImmediateRenewalOverUnmarkedAndOlderFrames(t *testing.T) {
+	newMailbox := func() *viewerConn {
+		return &viewerConn{
+			id:               "v-mailbox",
+			markerNegotiated: true,
+			notifyCh:         make(chan struct{}, 1),
+			closedCh:         make(chan struct{}),
+		}
+	}
+
+	renewal := outboundFrame{
+		payload:    []byte{RFBMsgFramebufferUpdate, 0xAA},
+		sessionGen: 2,
+		controlGen: 3,
+		obsSeq:     4,
+		width:      1280,
+		height:     720,
+		frameSeq:   10,
+		healthy:    true,
+		immediate:  true,
+	}
+
+	t.Run("unmarked_ordinary_frame_cannot_clobber_or_downgrade_pending_renewal", func(t *testing.T) {
+		vc := newMailbox()
+		vc.enqueue(renewal)
+
+		// Enqueue an unmarked ordinary frame with a higher frameSeq before the
+		// writer drains the mailbox; the pending immediate renewal MUST remain intact.
+		vc.enqueue(outboundFrame{
+			payload:    []byte{RFBMsgFramebufferUpdate, 0xBB},
+			sessionGen: 2,
+			controlGen: 3,
+			obsSeq:     4,
+			width:      1280,
+			height:     720,
+			frameSeq:   11,
+			healthy:    true,
+			immediate:  false,
+		})
+
+		got, ok := vc.dequeue()
+		require.True(t, ok)
+		assert.Equal(t, renewal, got, "unmarked ordinary frame must not overwrite or downgrade pending immediate renewal")
+		assert.True(t, vc.sendBlocked.Load(), "coalesced write should record backpressure")
+	})
+
+	t.Run("older_generation_or_obsSeq_immediate_frame_cannot_clobber_newer_renewal", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			older outboundFrame
+		}{
+			{
+				name: "older_control_gen",
+				older: outboundFrame{
+					payload: []byte{RFBMsgFramebufferUpdate, 0x01}, sessionGen: 2, controlGen: 2, obsSeq: 4,
+					width: 1280, height: 720, frameSeq: 99, healthy: true, immediate: true,
+				},
+			},
+			{
+				name: "older_obs_seq",
+				older: outboundFrame{
+					payload: []byte{RFBMsgFramebufferUpdate, 0x02}, sessionGen: 2, controlGen: 3, obsSeq: 3,
+					width: 1280, height: 720, frameSeq: 99, healthy: true, immediate: true,
+				},
+			},
+			{
+				name: "older_session_gen",
+				older: outboundFrame{
+					payload: []byte{RFBMsgFramebufferUpdate, 0x03}, sessionGen: 1, controlGen: 3, obsSeq: 4,
+					width: 1280, height: 720, frameSeq: 99, healthy: true, immediate: true,
+				},
+			},
+			{
+				name: "same_epoch_older_frame_seq",
+				older: outboundFrame{
+					payload: []byte{RFBMsgFramebufferUpdate, 0x04}, sessionGen: 2, controlGen: 3, obsSeq: 4,
+					width: 1280, height: 720, frameSeq: 9, healthy: true, immediate: true,
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				vc := newMailbox()
+				vc.enqueue(renewal)
+				vc.enqueue(tc.older)
+
+				got, ok := vc.dequeue()
+				require.True(t, ok)
+				assert.Equal(t, renewal, got, "older frame (%s) must not clobber newer pending renewal", tc.name)
+			})
+		}
+	})
+
+	t.Run("fresher_immediate_renewal_replaces_pending_renewal", func(t *testing.T) {
+		vc := newMailbox()
+		vc.enqueue(renewal)
+
+		fresher := renewal
+		fresher.payload = []byte{RFBMsgFramebufferUpdate, 0xCC}
+		fresher.frameSeq = 11
+		vc.enqueue(fresher)
+
+		got, ok := vc.dequeue()
+		require.True(t, ok)
+		assert.Equal(t, fresher, got, "fresher immediate renewal for same epoch should replace pending renewal")
+	})
+}
