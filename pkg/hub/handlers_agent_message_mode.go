@@ -78,12 +78,23 @@ type CascadeResult struct {
 	Details         []CascadeAgentDetail `json:"details,omitempty"`           // Per-agent transition details (populated for dryRun and cascade)
 }
 
-// isAgentUnseal reports whether an agent caller is attempting to transition
-// a quarantined (none-mode) agent to a non-none mode.
+// isAgentUnseal reports whether a non-human caller is attempting to transition
+// a quarantined (none-mode) agent to a non-none mode. Fail-closed: only human
+// identity types ("user", "dev", "federated_user") may unseal a none-mode
+// agent; nil and all other identity types are denied.
 func isAgentUnseal(identity Identity, currentMode, requestedMode string) bool {
-	return identity != nil && identity.Type() == "agent" &&
-		currentMode == store.MessageModeNone &&
-		requestedMode != store.MessageModeNone
+	if currentMode != store.MessageModeNone || requestedMode == store.MessageModeNone {
+		return false
+	}
+	if identity == nil {
+		return true
+	}
+	switch identity.Type() {
+	case "user", "dev", "federated_user":
+		return false
+	default:
+		return true
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -249,10 +260,12 @@ func (s *Server) handleSetMessageMode(w http.ResponseWriter, r *http.Request, id
 		return
 	}
 
-	// 6b. Quarantine seal guard (D7): an agent caller cannot unseal a
+	// 6b. Quarantine seal guard (D7): non-human callers cannot unseal a
 	// none-mode (quarantined) agent; only a human owner may unseal it.
 	// Setting none -> none remains a harmless no-op.
 	if isAgentUnseal(identity, agent.MessageMode, req.Mode) {
+		slog.Warn("direct unseal denied for none-mode agent",
+			"agent_id", agent.ID, "caller_id", identity.ID(), "requested_mode", req.Mode)
 		writeError(w, http.StatusForbidden, ErrCodeForbidden,
 			"agents cannot unseal a none-mode (quarantined) agent; only a human owner may unseal it", nil)
 		return
@@ -399,12 +412,16 @@ func (s *Server) cascadeMessageMode(ctx context.Context, root *store.Agent, mode
 			continue // already at target mode
 		}
 
-		// Quarantine seal guard (D7): an agent caller cannot unseal a
+		// Quarantine seal guard (D7): non-human callers cannot unseal a
 		// none-mode (quarantined) descendant during cascade. Skip it and
 		// report it explicitly in both live and dry-run results.
 		if isAgentUnseal(identity, oldMode, mode) {
+			callerID := ""
+			if identity != nil {
+				callerID = identity.ID()
+			}
 			slog.Warn("cascade unseal denied for none-mode descendant",
-				"agent_id", desc.ID, "caller_id", identity.ID())
+				"agent_id", desc.ID, "caller_id", callerID, "requested_mode", mode)
 			result.SkippedCount++
 			result.SkippedAgentIDs = append(result.SkippedAgentIDs, desc.ID)
 			result.Details = append(result.Details, CascadeAgentDetail{

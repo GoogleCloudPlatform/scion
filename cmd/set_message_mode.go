@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -120,42 +121,72 @@ Example:
 			return outputJSON(resp)
 		}
 
-		if setMessageModeDryRun {
-			statusf("Dry-run: would change agent %q from %q to %q\n", resp.AgentID, resp.Previous, resp.Mode)
-			if len(resp.Cascade) > 0 {
-				var cascade struct {
-					Count   int `json:"count"`
-					Details []struct {
-						AgentName   string `json:"agent_name"`
-						CurrentMode string `json:"current_mode"`
-						NewMode     string `json:"new_mode"`
-					} `json:"details"`
-				}
-				if err := json.Unmarshal(resp.Cascade, &cascade); err == nil {
-					statusf("Cascade would affect %d agent(s):\n", cascade.Count)
-					for _, d := range cascade.Details {
-						statusf("  %s: %s → %s\n", d.AgentName, d.CurrentMode, d.NewMode)
-					}
-				}
-			}
-		} else {
-			if resp.Previous == resp.Mode {
-				statusf("Agent %q is already in %q mode (no-op).\n", resp.AgentID, resp.Mode)
-			} else {
-				statusf("Agent %q message mode changed: %s → %s\n", resp.AgentID, resp.Previous, resp.Mode)
-			}
-			if len(resp.Cascade) > 0 {
-				var cascade struct {
-					Count int `json:"count"`
-				}
-				if err := json.Unmarshal(resp.Cascade, &cascade); err == nil && cascade.Count > 0 {
-					statusf("Cascaded to %d descendant(s).\n", cascade.Count)
-				}
-			}
-		}
+		statusf("%s", formatSetMessageModeOutput(resp, setMessageModeDryRun))
 
 		return nil
 	},
+}
+
+func formatSetMessageModeOutput(resp *hubclient.SetMessageModeResponse, dryRun bool) string {
+	var b strings.Builder
+	var cascade struct {
+		Count        int `json:"count"`
+		SkippedCount int `json:"skipped_count"`
+		Details      []struct {
+			AgentName   string `json:"agent_name"`
+			CurrentMode string `json:"current_mode"`
+			NewMode     string `json:"new_mode"`
+			Skipped     bool   `json:"skipped"`
+			SkipReason  string `json:"skip_reason"`
+		} `json:"details"`
+	}
+	hasCascade := len(resp.Cascade) > 0 && json.Unmarshal(resp.Cascade, &cascade) == nil
+
+	if dryRun {
+		fmt.Fprintf(&b, "Dry-run: would change agent %q from %q to %q\n", resp.AgentID, resp.Previous, resp.Mode)
+		if hasCascade {
+			fmt.Fprintf(&b, "Cascade would affect %d agent(s):\n", cascade.Count)
+			for _, d := range cascade.Details {
+				if d.Skipped {
+					if d.SkipReason != "" {
+						fmt.Fprintf(&b, "  %s: %s → %s (skipped: %s)\n", d.AgentName, d.CurrentMode, d.NewMode, d.SkipReason)
+					} else {
+						fmt.Fprintf(&b, "  %s: %s → %s (skipped: quarantined)\n", d.AgentName, d.CurrentMode, d.NewMode)
+					}
+				} else {
+					fmt.Fprintf(&b, "  %s: %s → %s\n", d.AgentName, d.CurrentMode, d.NewMode)
+				}
+			}
+			if cascade.SkippedCount > 0 {
+				fmt.Fprintf(&b, "Skipped %d quarantined descendant(s).\n", cascade.SkippedCount)
+			}
+		}
+		return b.String()
+	}
+
+	if resp.Previous == resp.Mode {
+		fmt.Fprintf(&b, "Agent %q is already in %q mode (no-op).\n", resp.AgentID, resp.Mode)
+	} else {
+		fmt.Fprintf(&b, "Agent %q message mode changed: %s → %s\n", resp.AgentID, resp.Previous, resp.Mode)
+	}
+	if hasCascade {
+		if cascade.Count > 0 {
+			fmt.Fprintf(&b, "Cascaded to %d descendant(s).\n", cascade.Count)
+		}
+		if cascade.SkippedCount > 0 {
+			fmt.Fprintf(&b, "Skipped %d quarantined descendant(s):\n", cascade.SkippedCount)
+			for _, d := range cascade.Details {
+				if d.Skipped {
+					if d.SkipReason != "" {
+						fmt.Fprintf(&b, "  %s: %s (skipped: %s)\n", d.AgentName, d.CurrentMode, d.SkipReason)
+					} else {
+						fmt.Fprintf(&b, "  %s: %s (skipped: quarantined)\n", d.AgentName, d.CurrentMode)
+					}
+				}
+			}
+		}
+	}
+	return b.String()
 }
 
 func init() {

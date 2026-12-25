@@ -1297,3 +1297,46 @@ func TestSetMessageMode_HumanOwnersCanUnsealNoneMode(t *testing.T) {
 		}
 	})
 }
+
+type smmStubIdentity struct{ typ string }
+
+func (s smmStubIdentity) ID() string   { return "stub-id" }
+func (s smmStubIdentity) Type() string { return s.typ }
+
+func TestSetMessageMode_IsAgentUnsealFailClosed(t *testing.T) {
+	humanCases := []struct {
+		wantType string
+		ident    Identity
+	}{
+		{"user", NewAuthenticatedUser("u1", "u1@test.com", "U1", store.UserRoleMember, "api")},
+		{"dev", NewDevUser()},
+		{"federated_user", NewFederatedUserIdentity("https://issuer.example.com", "sub-1", "u2@test.com", "U2", store.UserRoleMember, nil)},
+	}
+	for _, tc := range humanCases {
+		if tc.ident.Type() != tc.wantType {
+			t.Fatalf("unexpected identity type %q, want %q", tc.ident.Type(), tc.wantType)
+		}
+		if isAgentUnseal(tc.ident, store.MessageModeNone, store.MessageModeProject) {
+			t.Errorf("expected human identity type %q to be allowed to unseal", tc.ident.Type())
+		}
+	}
+
+	if !isAgentUnseal(nil, store.MessageModeNone, store.MessageModeProject) {
+		t.Errorf("expected nil identity to be denied unseal (fail-closed)")
+	}
+	for _, deniedType := range []string{"agent", "federated_agent", "broker", "visitor", "unknown", ""} {
+		if !isAgentUnseal(smmStubIdentity{typ: deniedType}, store.MessageModeNone, store.MessageModeProject) {
+			t.Errorf("expected non-human identity type %q to be denied unseal (fail-closed)", deniedType)
+		}
+	}
+	agentIdent := msgAuthzAgentIdentity("a1", "p1", []string{"u1"}, ScopesForRole(AgentRoleFull)...)
+	if !isAgentUnseal(agentIdent, store.MessageModeNone, store.MessageModeProject) {
+		t.Errorf("expected agent identity to be denied unseal")
+	}
+	if isAgentUnseal(agentIdent, store.MessageModeNone, store.MessageModeNone) {
+		t.Errorf("expected none->none to be allowed for agent identity")
+	}
+	if isAgentUnseal(agentIdent, store.MessageModeProject, store.MessageModeNone) {
+		t.Errorf("expected project->none (quarantine) to be allowed for agent identity")
+	}
+}
