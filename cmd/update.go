@@ -16,6 +16,7 @@ package cmd
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -35,9 +36,11 @@ var (
 	updateSource         string
 	updateChannel        string
 	updateVersion        string
+	updateHubEndpoint    string
 	updateAllowDowngrade bool
 	updateRollback       bool
 	updateYes            bool
+	updateQuiet          bool
 	updateForceReplace   bool
 )
 
@@ -77,6 +80,9 @@ func validateUpdateFlags() error {
 	}
 	if updateVersion != "" {
 		conflicting = append(conflicting, "--version")
+	}
+	if updateHubEndpoint != "" {
+		conflicting = append(conflicting, "--hub-endpoint")
 	}
 	if updateAllowDowngrade {
 		conflicting = append(conflicting, "--allow-downgrade")
@@ -145,6 +151,25 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 		ForceReplace:   updateForceReplace,
 	}
 
+	if cfg.Source == cliupdate.SourceHub {
+		hubSrc, err := resolveUpdateHubSource(cfg, updateHubEndpoint)
+		if err != nil {
+			if updateCheck {
+				_, _ = cliupdate.RecordCheckResult(updateDir, nil, err, time.Now().UTC())
+			}
+			return err
+		}
+		opts.Source = hubSrc
+	}
+
+	runCtx := cmd.Context()
+	isBackground := os.Getenv(envCLIUpdateBackground) != ""
+	if isBackground && updateCheck {
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithTimeout(runCtx, 2*time.Second)
+		defer cancel()
+	}
+
 	if !updateYes && !isJSONOutput() && isInteractiveStdin() {
 		opts.ConfirmDowngrade = func(current, target string) (bool, error) {
 			return promptYesNo(fmt.Sprintf(
@@ -163,9 +188,23 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 		}
 	}
 
-	res, err := cliupdate.Run(cmd.Context(), opts)
+	res, err := cliupdate.Run(runCtx, opts)
 	if err != nil {
+		if updateCheck {
+			_, _ = cliupdate.RecordCheckResult(updateDir, nil, err, time.Now().UTC())
+		} else if isBackground && !updateDryRun {
+			failedTag := cfg.Version
+			if failedTag == "" {
+				if cache, cerr := cliupdate.ReadCheckCache(updateDir); cerr == nil && cache != nil {
+					failedTag = cache.LatestVersion
+				}
+			}
+			_, _ = cliupdate.RecordAutoApplyFailure(updateDir, failedTag, err)
+		}
 		return err
+	}
+	if updateCheck {
+		_, _ = cliupdate.RecordCheckResult(updateDir, res, nil, time.Now().UTC())
 	}
 	res.Warnings = warnings
 	return printUpdateResult(res)
@@ -174,6 +213,9 @@ func runUpdate(cmd *cobra.Command, _ []string) error {
 func printUpdateResult(res *cliupdate.Result) error {
 	if isJSONOutput() {
 		return outputJSON(res)
+	}
+	if updateQuiet {
+		return nil
 	}
 	cur := cliupdate.SanitizeVersionForDisplay(res.CurrentVersion)
 	if cur == "" {
@@ -234,12 +276,14 @@ func init() {
 	updateCmd.Flags().StringVar(&updateSource, "source", "", "Override update source (github, hub, custom_url)")
 	updateCmd.Flags().StringVar(&updateChannel, "channel", "", "Override release channel (stable, preview, nightly)")
 	updateCmd.Flags().StringVar(&updateVersion, "version", "", "Target a specific release tag")
+	updateCmd.Flags().StringVar(&updateHubEndpoint, "hub-endpoint", "", "Override Hub endpoint URL or nickname when source is hub")
 	updateCmd.Flags().BoolVar(&updateAllowDowngrade, "allow-downgrade", false, "Permit installing a version older than the current binary")
 	updateCmd.Flags().BoolVar(&updateRollback, "rollback", false, "Restore the previous binary from backup")
 	updateCmd.Flags().BoolVarP(&updateYes, "yes", "y", false, "Skip interactive confirmation (never bypasses --allow-downgrade)")
+	updateCmd.Flags().BoolVarP(&updateQuiet, "quiet", "q", false, "Suppress non-error output")
 	updateCmd.Flags().BoolVar(&updateForceReplace, "force-replace", false, "Bypass package-manager installation guard")
 
-	for _, flag := range []string{"check", "dry-run", "source", "channel", "version", "allow-downgrade"} {
+	for _, flag := range []string{"check", "dry-run", "source", "channel", "version", "hub-endpoint", "allow-downgrade"} {
 		updateCmd.MarkFlagsMutuallyExclusive("rollback", flag)
 	}
 }
