@@ -658,6 +658,9 @@ export class ScionPageProjectSettings extends LitElement {
   @state()
   private brokerActionError: string | null = null;
 
+  @state()
+  private hubDefaultRuntimeBroker = '';
+
   // Add Broker modal state
   @state()
   private addBrokerModalOpen = false;
@@ -1388,6 +1391,42 @@ export class ScionPageProjectSettings extends LitElement {
         white-space: nowrap;
       }
 
+      .broker-hub-default-badge {
+        font-size: 0.6875rem;
+        padding: 0.125rem 0.5rem;
+        border-radius: var(--scion-radius-full);
+        background: var(--sl-color-primary-100);
+        color: var(--sl-color-primary-700);
+        border: 1px solid var(--sl-color-primary-300);
+        white-space: nowrap;
+      }
+
+      .broker-hub-default-badge.muted {
+        background: var(--scion-bg-subtle);
+        color: var(--scion-text-muted);
+        border-color: var(--scion-border);
+      }
+
+      .broker-hub-default-callout {
+        display: flex;
+        align-items: flex-start;
+        gap: 0.5rem;
+        padding: 0.625rem 0.875rem;
+        margin-bottom: 0.75rem;
+        border-radius: var(--scion-radius);
+        background: var(--scion-bg-subtle);
+        border: 1px solid var(--scion-border);
+        color: var(--scion-text-muted);
+        font-size: 0.8125rem;
+        line-height: 1.4;
+      }
+
+      .broker-hub-default-callout > sl-icon {
+        flex-shrink: 0;
+        margin-top: 0.125rem;
+        color: var(--scion-primary);
+      }
+
       .broker-meta-row {
         font-size: 0.75rem;
         color: var(--scion-text-muted, #64748b);
@@ -1621,6 +1660,7 @@ export class ScionPageProjectSettings extends LitElement {
     void this.loadResolvedSettings();
     void this.loadHarnessConfigs();
     void this.loadBrokers();
+    void this.loadHubDefaultRuntimeBroker();
     void this.loadGCPServiceAccounts();
     void this.loadMessagingPolicy();
     if (this.tokenBudgetsFlagEnabled) {
@@ -4804,6 +4844,32 @@ export class ScionPageProjectSettings extends LitElement {
     `;
   }
 
+  private async loadHubDefaultRuntimeBroker(): Promise<void> {
+    const settings = await getPublicSettings();
+    if (settings) {
+      this.hubDefaultRuntimeBroker = (settings.defaultRuntimeBroker ?? '').trim();
+    }
+  }
+
+  /**
+   * Matches the hub-level default runtime broker strictly against this
+   * project's authorized linked providers (never querying unrelated hub
+   * brokers or echoing raw unverified names).
+   */
+  private get hubDefaultBroker(): RuntimeBrokerWithProvider | null {
+    const ref = this.hubDefaultRuntimeBroker.trim();
+    if (!ref) return null;
+    const lower = ref.toLowerCase();
+    return (
+      this.brokers.find(
+        (b) =>
+          b.id === ref ||
+          (b.name && b.name.toLowerCase() === lower) ||
+          (b.slug && b.slug.toLowerCase() === lower)
+      ) ?? null
+    );
+  }
+
   private async loadBrokers(): Promise<void> {
     this.brokersLoading = true;
     this.brokersError = null;
@@ -5610,6 +5676,22 @@ export class ScionPageProjectSettings extends LitElement {
             </div>
           `
         : nothing}
+      ${this.hubDefaultRuntimeBroker.trim() !== '' && this.hubDefaultBroker === null
+        ? html`
+            <div
+              class="broker-hub-default-callout"
+              role="status"
+              data-testid="hub-default-non-serving-callout"
+            >
+              <sl-icon name="info-circle"></sl-icon>
+              <span>
+                ${this.project?.defaultRuntimeBrokerId
+                  ? 'This project uses its own default broker (the hub default does not serve this project).'
+                  : 'A hub default runtime broker is configured, but it does not serve this project. Agent creation will fall back to automatic selection unless you link it or star a project default.'}
+              </span>
+            </div>
+          `
+        : nothing}
       ${this.brokers.length === 0
         ? html`
             <div class="empty-brokers" data-testid="empty-brokers">
@@ -5643,6 +5725,8 @@ export class ScionPageProjectSettings extends LitElement {
 
   private renderBrokerItem(broker: RuntimeBrokerWithProvider) {
     const isDefault = this.project?.defaultRuntimeBrokerId === broker.id;
+    const isHubDefault = this.hubDefaultBroker?.id === broker.id;
+    const hasProjectDefault = Boolean(this.project?.defaultRuntimeBrokerId);
     const canEdit = canAny(this.project!._capabilities, 'update', 'manage');
 
     return html`
@@ -5652,6 +5736,23 @@ export class ScionPageProjectSettings extends LitElement {
           <div class="broker-name-row">
             <span class="broker-name">${broker.name}</span>
             ${isDefault ? html`<span class="broker-default-badge">Default</span>` : ''}
+            ${isHubDefault
+              ? !hasProjectDefault
+                ? html`<span class="broker-hub-default-badge" data-testid="broker-hub-default-badge"
+                    >Hub Default (active)</span
+                  >`
+                : isDefault
+                  ? html`<span
+                      class="broker-hub-default-badge muted"
+                      data-testid="broker-hub-default-badge"
+                      >Hub Default</span
+                    >`
+                  : html`<span
+                      class="broker-hub-default-badge muted"
+                      data-testid="broker-hub-default-badge"
+                      >Hub Default (overridden by project default)</span
+                    >`
+              : ''}
             ${renderPolicyBlockedTag(broker)}
           </div>
           <div class="broker-meta-row">

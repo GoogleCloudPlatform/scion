@@ -2120,6 +2120,7 @@ export class ScionPageAdminServerConfig extends LitElement {
   // form value differs from it.
   private loadedDefaultRuntimeBroker = '';
   @state() private runtimeBrokers: RuntimeBroker[] = [];
+  @state() private runtimeBrokersLoaded = false;
   // Agent container timezone (agent_defaults.default_timezone). Empty means UTC.
   @state() private defaultTimezone = '';
 
@@ -3817,6 +3818,7 @@ export class ScionPageAdminServerConfig extends LitElement {
       if (res.ok) {
         const data = (await res.json()) as { brokers?: RuntimeBroker[] } | RuntimeBroker[];
         this.runtimeBrokers = Array.isArray(data) ? data : data.brokers || [];
+        this.runtimeBrokersLoaded = true;
         this.normalizeDefaultRuntimeBroker();
       }
     } catch {
@@ -3831,6 +3833,23 @@ export class ScionPageAdminServerConfig extends LitElement {
    * it, so a save does not rewrite the operator's name or slug as an ID
    * (ptone/scion#3913).
    */
+  /**
+   * Reports whether the configured hub default runtime broker does not match
+   * any currently registered broker (exact id, or case-insensitive name/slug).
+   */
+  private get isDefaultRuntimeBrokerDangling(): boolean {
+    const current = this.defaultRuntimeBroker.trim();
+    if (!current) return false;
+    if (!this.runtimeBrokersLoaded && this.runtimeBrokers.length === 0) return false;
+    const lower = current.toLowerCase();
+    return !this.runtimeBrokers.some(
+      (b) =>
+        b.id === current ||
+        (b.name && b.name.toLowerCase() === lower) ||
+        (b.slug && b.slug.toLowerCase() === lower)
+    );
+  }
+
   private normalizeDefaultRuntimeBroker(): void {
     const current = this.defaultRuntimeBroker;
     if (!current || this.runtimeBrokers.length === 0) return;
@@ -6589,6 +6608,19 @@ export class ScionPageAdminServerConfig extends LitElement {
                             }}
                           ></sl-input>`
                   )}
+                  ${this.isDefaultRuntimeBrokerDangling
+                    ? html`<sl-alert
+                        variant="warning"
+                        open
+                        data-testid="default-runtime-broker-dangling-warning"
+                        style="margin-top: 0.5rem"
+                      >
+                        <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                        Configured broker <code>${this.defaultRuntimeBroker.trim()}</code> no longer
+                        exists. Agent creation will fall back to automatic selection until cleared
+                        or updated.
+                      </sl-alert>`
+                    : nothing}
                 </div>
                 <div class="form-field">
                   <label>Default Timezone</label>

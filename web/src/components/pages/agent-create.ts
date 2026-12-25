@@ -109,6 +109,8 @@ export class ScionPageAgentCreate extends LitElement {
   @state() private harness = '';
   @state() private customHarness = '';
   @state() private brokerId = '';
+  /** Whether the user explicitly chose a broker in the dropdown. */
+  private brokerUserSelected = false;
   @state() private task = '';
   @state() private notify = true;
   @state() private neverSuspend = false;
@@ -149,10 +151,60 @@ export class ScionPageAgentCreate extends LitElement {
     }
   > = new Map();
 
-  /** The currently selected Runtime Broker, if any. */
+  /** The effective Runtime Broker: explicitly chosen, or the previewed Automatic target. */
   private get selectedBroker(): RuntimeBroker | undefined {
-    if (!this.brokerId) return undefined;
-    return this.brokers.find((b) => b.id === this.brokerId);
+    if (this.brokerId) {
+      return this.brokers.find((b) => b.id === this.brokerId);
+    }
+    return this.automaticBrokerPreview.broker;
+  }
+
+  /**
+   * Previews which broker the Hub will select when the dropdown is left on
+   * "Automatic" (no explicit runtimeBrokerId sent in the create request).
+   */
+  private get automaticBrokerPreview(): { broker: RuntimeBroker | undefined; label: string } {
+    const project = this.selectedProject;
+    if (project?.defaultRuntimeBrokerId) {
+      const projectDefault = this.brokers.find((b) => b.id === project.defaultRuntimeBrokerId);
+      if (projectDefault) {
+        return {
+          broker: projectDefault,
+          label: `Automatic — ${projectDefault.name} (project default)`,
+        };
+      }
+    }
+
+    const hubDefaultRef = (this.hubSettings.defaultRuntimeBroker ?? '').trim();
+    if (hubDefaultRef) {
+      const lower = hubDefaultRef.toLowerCase();
+      const hubBroker = this.brokers.find(
+        (b) =>
+          b.status === 'online' &&
+          (b.id === hubDefaultRef ||
+            (b.name && b.name.toLowerCase() === lower) ||
+            (b.slug && b.slug.toLowerCase() === lower))
+      );
+      if (hubBroker) {
+        return {
+          broker: hubBroker,
+          label: `Automatic — ${hubBroker.name} (hub default)`,
+        };
+      }
+    }
+
+    const onlineBrokers = this.brokers.filter((b) => b.status === 'online');
+    if (onlineBrokers.length === 1) {
+      return {
+        broker: onlineBrokers[0],
+        label: `Automatic — ${onlineBrokers[0].name} (only online broker)`,
+      };
+    }
+
+    return {
+      broker: undefined,
+      label: 'Automatic (select a broker if multiple are online)',
+    };
   }
 
   /**
@@ -471,7 +523,12 @@ export class ScionPageAgentCreate extends LitElement {
     // selection or the broker list changes: its hint describes Block on a
     // Kubernetes target and per-broker defaults on Runtime Brokers. Whether an
     // explicit identity is sent is gated separately by gcpIdentityUserSet.
-    if (changedProperties.has('brokerId') || changedProperties.has('brokers')) {
+    if (
+      changedProperties.has('brokerId') ||
+      changedProperties.has('brokers') ||
+      changedProperties.has('projectId') ||
+      changedProperties.has('hubSettings')
+    ) {
       this.syncGcpTarget();
       // The accounts' mapping state is for one target: ask again when it
       // changes (ptone/scion#4391). Not before the first load has started.
@@ -510,6 +567,7 @@ export class ScionPageAgentCreate extends LitElement {
       }
       const tmplUrl = `/api/v1/templates?${tmplParams.toString()}`;
 
+      const initialProjectId = this.projectId;
       const [projectsRes, brokersRes, templates, publicSettings, harnessConfigsRes] =
         await Promise.all([
           // Not `mine=true`: on the server that resolves to projects where the
@@ -521,7 +579,12 @@ export class ScionPageAgentCreate extends LitElement {
           // create an agent anywhere even though the API would have allowed it.
           // The unfiltered list is already scoped to what the caller may read.
           apiFetch('/api/v1/projects?limit=100'),
-          apiFetch('/api/v1/runtime-brokers?limit=100', { authErrors: 'caller' }),
+          initialProjectId
+            ? apiFetch(
+                `/api/v1/runtime-brokers?projectId=${encodeURIComponent(initialProjectId)}`,
+                { authErrors: 'caller' }
+              )
+            : Promise.resolve(null),
           // Caught on its own: a failed template page leaves the template
           // list empty with an inline error instead of failing the form.
           apiFetchAllPages<Template>(tmplUrl, 'templates').then(
@@ -545,7 +608,7 @@ export class ScionPageAgentCreate extends LitElement {
         this.projects = projects.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
       }
 
-      if (brokersRes.ok) {
+      if (brokersRes && brokersRes.ok) {
         const data = (await brokersRes.json()) as { brokers?: RuntimeBroker[] } | RuntimeBroker[];
         this.brokers = Array.isArray(data) ? data : data.brokers || [];
       }
@@ -570,8 +633,14 @@ export class ScionPageAgentCreate extends LitElement {
         this.projectId = this.projects[0].id;
       }
 
-      // Auto-select broker based on project's default
-      this.selectBrokerForProject();
+      // Load project-scoped brokers when projectId was not known upfront;
+      // otherwise reset selection to Automatic without overwriting loaded brokers.
+      if (!initialProjectId && this.projectId) {
+        await this.loadBrokersForProject();
+      } else {
+        this.brokerId = '';
+        this.brokerUserSelected = false;
+      }
 
       // Auto-select template based on project settings, then fallback
       if (!this.templateId) {
@@ -619,40 +688,33 @@ export class ScionPageAgentCreate extends LitElement {
   }
 
   /**
-   * Select the best broker for the currently selected project.
-   * Prefers the project's default broker; falls back to first online broker.
+   * Loads the runtime brokers linked to the currently selected project and
+   * resets broker selection to Automatic.
    */
-  private selectBrokerForProject(): void {
-    const project = this.projects.find((p) => p.id === this.projectId);
-    if (project?.defaultRuntimeBrokerId) {
-      const defaultBroker = this.brokers.find((b) => b.id === project.defaultRuntimeBrokerId);
-      if (defaultBroker) {
-        this.brokerId = defaultBroker.id;
-        return;
-      }
+  private async loadBrokersForProject(): Promise<void> {
+    const isStale = this.projectLoadGuard();
+    this.brokerId = '';
+    this.brokerUserSelected = false;
+    if (!this.projectId) {
+      this.brokers = [];
+      return;
     }
-
-    // Fallback: hub-level default broker
-    const hubDefaultRuntimeBroker = this.hubSettings.defaultRuntimeBroker ?? '';
-    if (hubDefaultRuntimeBroker) {
-      const hubBroker = this.brokers.find(
-        (b) =>
-          b.id === hubDefaultRuntimeBroker ||
-          (b.name && b.name.toLowerCase() === hubDefaultRuntimeBroker.toLowerCase()) ||
-          (b.slug && b.slug.toLowerCase() === hubDefaultRuntimeBroker.toLowerCase())
+    try {
+      const res = await apiFetch(
+        `/api/v1/runtime-brokers?projectId=${encodeURIComponent(this.projectId)}`,
+        { authErrors: 'caller' }
       );
-      if (hubBroker) {
-        this.brokerId = hubBroker.id;
-        return;
+      if (isStale()) return;
+      if (res.ok) {
+        const data = (await res.json()) as { brokers?: RuntimeBroker[] } | RuntimeBroker[];
+        this.brokers = Array.isArray(data) ? data : data.brokers || [];
+      } else {
+        this.brokers = [];
       }
-    }
-
-    // Fallback: first online broker, then first broker
-    const onlineBroker = this.brokers.find((b) => b.status === 'online');
-    if (onlineBroker) {
-      this.brokerId = onlineBroker.id;
-    } else if (this.brokers.length > 0) {
-      this.brokerId = this.brokers[0].id;
+    } catch {
+      if (!isStale()) {
+        this.brokers = [];
+      }
     }
   }
 
@@ -764,7 +826,8 @@ export class ScionPageAgentCreate extends LitElement {
    */
   private readonly gcpAccounts = new GCPServiceAccountsLoader({
     projectId: () => this.projectId,
-    target: () => assignStatusTarget(this.targetRuntimeIsKubernetesOnly, this.brokerId, ''),
+    target: () =>
+      assignStatusTarget(this.targetRuntimeIsKubernetesOnly, this.selectedBroker?.id ?? '', ''),
     accounts: () => this.gcp.gcpServiceAccounts,
     setAccounts: (accounts) => this.gcp.setAccounts(accounts),
   });
@@ -944,7 +1007,7 @@ export class ScionPageAgentCreate extends LitElement {
       if (this.templateId && !this.isShellHarness) body.template = this.templateId;
       // Only a picked harness config; unset, the hub applies its own order.
       if (this.resolvedHarness) body.harnessConfig = this.resolvedHarness;
-      if (this.brokerId) body.runtimeBrokerId = this.brokerId;
+      if (this.brokerUserSelected && this.brokerId !== '') body.runtimeBrokerId = this.brokerId;
       if (this.task.trim() && !this.isShellHarness) body.task = this.task.trim();
       if (neverSuspendEnabled() && this.neverSuspend) body.suspendPolicy = 'never';
 
@@ -983,9 +1046,17 @@ export class ScionPageAgentCreate extends LitElement {
       }
 
       const result = (await response.json()) as {
-        agent?: { id: string; status?: string; phase?: AgentPhase; launch?: AgentLaunch };
+        agent?: {
+          id: string;
+          status?: string;
+          phase?: AgentPhase;
+          launch?: AgentLaunch;
+          runtimeBrokerId?: string;
+          runtimeBrokerName?: string;
+        };
         id?: string;
         warnings?: string[];
+        brokerSelectionTier?: 'explicit' | 'project_default' | 'hub_default' | 'auto';
       };
       // The hub's create warnings (for example, a token issued without
       // the artifact scopes); the toast stack outlives the navigation. The
@@ -994,6 +1065,27 @@ export class ScionPageAgentCreate extends LitElement {
       showResponseWarnings(result, shownWarnings);
       const agent = result.agent;
       const agentId = agent?.id || result.id;
+
+      const tier = result.brokerSelectionTier;
+      if (tier && tier !== 'explicit') {
+        const tierLabels: Record<Exclude<typeof tier, 'explicit'>, string> = {
+          project_default: 'project default',
+          hub_default: 'hub default',
+          auto: 'auto-selected',
+        };
+        const tierLabel = tierLabels[tier];
+        if (tierLabel) {
+          const resolvedName =
+            agent?.runtimeBrokerName ||
+            this.brokers.find((b) => b.id === agent?.runtimeBrokerId)?.name ||
+            agent?.runtimeBrokerId ||
+            '';
+          const toastMsg = resolvedName
+            ? `Broker selected: ${resolvedName} (${tierLabel})`
+            : `Broker selected (${tierLabel})`;
+          showToast(toastMsg, 'primary');
+        }
+      }
 
       if (!agentId) {
         throw new Error('No agent ID in response');
@@ -1211,7 +1303,7 @@ export class ScionPageAgentCreate extends LitElement {
                 @sl-change=${(e: Event) => {
                   this.projectId = (e.target as HTMLElement & { value: string }).value;
                   this.projectLoadSeq++;
-                  this.selectBrokerForProject();
+                  void this.loadBrokersForProject();
                   void this.selectDefaultTemplate();
                   void this.loadHarnessConfigs();
                   void this.loadGCPServiceAccounts();
@@ -1329,9 +1421,12 @@ export class ScionPageAgentCreate extends LitElement {
           placeholder="Select a broker..."
           .value=${this.brokerId}
           @sl-change=${(e: Event) => {
-            this.brokerId = (e.target as HTMLElement & { value: string }).value;
+            const value = (e.target as HTMLElement & { value: string }).value ?? '';
+            this.brokerId = value;
+            this.brokerUserSelected = value !== '';
           }}
         >
+          <sl-option value="">${this.automaticBrokerPreview.label}</sl-option>
           ${this.brokers.map((b) => {
             const target = runtimeTargetLabel(b);
             const label = target
