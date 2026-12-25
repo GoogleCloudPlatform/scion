@@ -276,3 +276,43 @@ func TestClassifySourceMismatch(t *testing.T) {
 		t.Fatalf("empty transcript must return none, got %q", act)
 	}
 }
+
+func TestClassifySourceMismatchWithPending(t *testing.T) {
+	snap := Resolve(SessionFacts{
+		RecallEnabled: true, InboxReadAvailable: true, VoiceQueueReadAvailable: true,
+		ProviderSupportsRecall: true, ClientSupportsRecall: true,
+	})
+	inboxReq := []recall.FactRequest{{Kind: recall.KindInbox}}
+	for _, u := range []string{
+		"Catch me up", "catch me up.", "Please catch me up", "Catch me up on my pending messages",
+		"Summarize my pending messages", "summarize my pending replies", "Summarize the pending replies please",
+	} {
+		if act, _ := ClassifySourceMismatchWithPending(u, inboxReq, snap, 3); act != SourceMismatchRoutePendingReplies {
+			t.Errorf("%q with pending replies: got %q, want route_pending_replies", u, act)
+		}
+		if act, _ := ClassifySourceMismatchWithPending(u, inboxReq, snap, 0); act != SourceMismatchNone {
+			t.Errorf("%q with nothing pending: got %q, want none", u, act)
+		}
+	}
+	for _, u := range []string{
+		"Check my Scion inbox", "Summarize my inbox", "What needs my attention?",
+		`Holly said "catch me up"`, "Catch me up on Holly's last three messages",
+	} {
+		if act, _ := ClassifySourceMismatchWithPending(u, inboxReq, snap, 3); act != SourceMismatchNone {
+			t.Errorf("%q must keep the Inbox read, got %q", u, act)
+		}
+	}
+	// A replies proposal is never re-routed by the pending check.
+	if act, _ := ClassifySourceMismatchWithPending("catch me up", []recall.FactRequest{{Kind: recall.KindReplies}}, snap, 3); act != SourceMismatchNone {
+		t.Errorf("replies proposal got %q", act)
+	}
+	// Ambiguous asks clarify aloud instead of guessing, even without a catalog.
+	act, text := ClassifySourceMismatchWithPending("What's waiting for me?", inboxReq, Snapshot{}, 3)
+	if act != SourceMismatchClarifyAmbiguous || text != CanonicalInboxAmbiguousText {
+		t.Errorf("ambiguous: got (%q, %q)", act, text)
+	}
+	// Missing transcript: nothing to route from.
+	if act, _ := ClassifySourceMismatchWithPending("", inboxReq, snap, 3); act != SourceMismatchNone {
+		t.Errorf("empty transcript got %q", act)
+	}
+}

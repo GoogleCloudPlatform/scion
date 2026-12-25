@@ -46,6 +46,11 @@ const (
 	// ambiguous between Scion Inbox and unplayed Voice replies when both are
 	// available; clarify once before reading either source.
 	SourceMismatchClarifyAmbiguous SourceMismatchAction = "clarify_ambiguous"
+	// SourceMismatchRoutePendingReplies means the model proposed KindInbox for a
+	// trusted transcript that asks to catch up on or summarize pending messages
+	// or replies while Live pending replies exist; discard the Inbox read and
+	// answer from the Live pending replies instead.
+	SourceMismatchRoutePendingReplies SourceMismatchAction = "route_pending_replies"
 )
 
 // CanonicalInboxUnavailableText is the task-specific unavailable_here caption
@@ -81,6 +86,15 @@ var (
 			`)\b`,
 	)
 
+	// Catch-up and pending-message asks that name no Inbox: they refer to the
+	// Live replies queued in this session. An explicit Inbox ask never matches.
+	pendingLiveRepliesRe = regexp.MustCompile(
+		`^(?:please )?(?:` +
+			`catch me up(?: on (?:my |the )?pending (?:messages|replies))?` +
+			`|(?:summarize|recap|summarise) (?:my |the )?pending (?:messages|replies)` +
+			`)(?: please)?$`,
+	)
+
 	// Genuinely ambiguous asks that could mean Scion Inbox or unplayed Voice replies.
 	ambiguousWaitingRe = regexp.MustCompile(
 		`\b(?:` +
@@ -96,6 +110,15 @@ var (
 // conflicts with a trusted user transcript. Never routes from a quoted phrase
 // alone. Returns SourceMismatchNone when transcript is empty (audio-only turn).
 func ClassifySourceMismatch(transcript string, reqs []recall.FactRequest, snap Snapshot) (SourceMismatchAction, string) {
+	return ClassifySourceMismatchWithPending(transcript, reqs, snap, 0)
+}
+
+// ClassifySourceMismatchWithPending is ClassifySourceMismatch with the number
+// of Live replies still pending in the session. When pendingLive > 0, a
+// proposed Inbox read does not survive a catch-up or pending-message ask (it is
+// routed to the Live pending replies) or an ambiguous "what's waiting" ask (it
+// is clarified aloud). Explicit Inbox asks are unaffected.
+func ClassifySourceMismatchWithPending(transcript string, reqs []recall.FactRequest, snap Snapshot, pendingLive int) (SourceMismatchAction, string) {
 	if strings.TrimSpace(transcript) == "" || len(reqs) == 0 {
 		return SourceMismatchNone, ""
 	}
@@ -127,6 +150,17 @@ func ClassifySourceMismatch(transcript string, reqs []recall.FactRequest, snap S
 	// unplayed Voice replies (and not Scion Inbox).
 	if hasInbox && asksVoiceReplies && !asksInbox {
 		return SourceMismatchRejectInboxForReplies, "I can’t check unplayed Voice replies through your Scion Inbox."
+	}
+
+	// Live pending replies exist and the user asked to catch up on them without
+	// naming the Inbox: the Inbox is the wrong source.
+	if hasInbox && pendingLive > 0 && !asksInbox && !asksVoiceReplies {
+		if pendingLiveRepliesRe.MatchString(unquoted) {
+			return SourceMismatchRoutePendingReplies, ""
+		}
+		if asksAmbiguousWaiting {
+			return SourceMismatchClarifyAmbiguous, CanonicalInboxAmbiguousText
+		}
 	}
 
 	// Forward mismatch: trusted transcript unambiguously asks for consolidated
