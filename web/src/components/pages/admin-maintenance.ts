@@ -39,6 +39,8 @@ import { formatInstantWithZone, formatRelative, formatUtcInstant } from '../../u
 import { showToast } from '../../utils/toast.js';
 import { DisplayZoneController } from '../../utils/display-zone-controller.js';
 import { renderReleaseNotesLink } from '../../utils/release-notes-link.js';
+import { hubCliReleasesEnabled } from '../../utils/feature-flags.js';
+import './admin-maintenance-cli-releases.js';
 import {
   LAST_UPDATE_LABELS,
   isNextRunImminent,
@@ -2554,10 +2556,13 @@ export class ScionPageAdminMaintenance extends LitElement {
 
   private renderContent() {
     return html`
-      ${this.renderServerVersion()} ${this.renderPreflightFailureBanner()}
-      ${this.renderUpdateAvailableBanner()} ${this.renderUnitDriftBanner()}
-      ${this.renderMaintenanceMode()} ${this.renderQuickActions()} ${this.renderMigrations()}
-      ${this.renderOperations()}
+      ${this.renderServerVersion()}
+      ${hubCliReleasesEnabled()
+        ? html`<scion-admin-cli-releases></scion-admin-cli-releases>`
+        : nothing}
+      ${this.renderPreflightFailureBanner()} ${this.renderUpdateAvailableBanner()}
+      ${this.renderUnitDriftBanner()} ${this.renderMaintenanceMode()} ${this.renderQuickActions()}
+      ${this.renderMigrations()} ${this.renderOperations()}
     `;
   }
 

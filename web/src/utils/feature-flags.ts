@@ -550,6 +550,20 @@ export function githubTriggersEnabled(): boolean {
 }
 
 /**
+ * Hub-hosted CLI binary releases (hub.cli_releases, ptone/scion#12743):
+ * shows the authenticated "Download CLI" dialog in the header user menu when
+ * hosting is active, and the CLI Releases section on Admin Maintenance.
+ * Presentation only: the hub enforces the experiment on /api/v1/cli-releases/*
+ * and /api/v1/admin/maintenance/cli-releases* (404 while off). Default OFF.
+ */
+export const HUB_CLI_RELEASES_FLAG = 'hub.cli_releases';
+
+/** Whether Hub CLI Releases UI surfaces are enabled in this session. */
+export function hubCliReleasesEnabled(): boolean {
+  return isFeatureEnabled(HUB_CLI_RELEASES_FLAG);
+}
+
+/**
  * Idle suspend and auto-wake (lifecycle.idle_suspend, ptone/scion#7826):
  * offers "Keep suspended" on an agent the hub suspended (reason idle or
  * stalled), which converts it to a user suspension. Presentation only: the
