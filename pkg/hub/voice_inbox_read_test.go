@@ -209,6 +209,31 @@ func TestVoiceInbox_DeniedReadsAreUnavailableHereWithNoData(t *testing.T) {
 
 // ----- End to end through the Hub seam: allowlist, binding, leak probe -----
 
+// Breakdown values seeded outside the voice allowlist. They are four digits so
+// no two-digit wall-clock field in a serialized timestamp can contain them.
+const (
+	leakDrafts   = 7701
+	leakDMs      = 5502
+	leakMentions = 6603
+	leakStarred  = 8804
+)
+
+var generatedAtField = regexp.MustCompile(`"generated_at":"[^"]*"`)
+
+// leakedTokens returns the banned substrings present in a serialized payload.
+// The generated_at timestamp is wall-clock data, not seeded data, so it is
+// blanked first; everything else is checked verbatim.
+func leakedTokens(body string, banned []string) []string {
+	body = generatedAtField.ReplaceAllString(body, `"generated_at":""`)
+	var found []string
+	for _, b := range banned {
+		if strings.Contains(body, b) {
+			found = append(found, b)
+		}
+	}
+	return found
+}
+
 func leakyInboxSources(seen *atomic.Pointer[context.Context]) []inboxSourceEntry {
 	ok := func(key string, c InboxCategory) inboxSourceEntry {
 		c.State, c.CountsTowardTotal, c.Href = InboxStateOK, true, "/leak/href"
@@ -230,9 +255,9 @@ func leakyInboxSources(seen *atomic.Pointer[context.Context]) []inboxSourceEntry
 		ok(InboxCategoryPendingSecrets, InboxCategory{}),
 		ok(InboxCategoryAgentExecutions, InboxCategory{}),
 		ok(InboxCategoryReviews, InboxCategory{Count: 2, Breakdown: map[string]int{
-			InboxBreakdownToAddress: 1, InboxBreakdownRequested: 1, InboxBreakdownDrafts: 77}}),
+			InboxBreakdownToAddress: 1, InboxBreakdownRequested: 1, InboxBreakdownDrafts: leakDrafts}}),
 		ok(InboxCategoryChat, InboxCategory{Count: 3, Breakdown: map[string]int{
-			InboxBreakdownUnreadConversations: 3, InboxBreakdownDMs: 55, InboxBreakdownMentions: 66, InboxBreakdownStarredMessages: 88}}),
+			InboxBreakdownUnreadConversations: 3, InboxBreakdownDMs: leakDMs, InboxBreakdownMentions: leakMentions, InboxBreakdownStarredMessages: leakStarred}}),
 	}
 }
 
@@ -256,10 +281,9 @@ func TestVoiceInbox_ReadProjectsAllowlistOnlyAndBindsContext(t *testing.T) {
 	// provider payload or the serialized projection can hold.
 	payload, _ := json.Marshal(facts.ModelPayload())
 	dto, _ := json.Marshal(facts.Inbox.ModelPayload())
-	for _, banned := range []string{"LEAK", "leak", "agentIds", "nextExpires", "77", "55", "66", "88", "href", "preview"} {
-		assert.NotContains(t, string(payload), banned)
-		assert.NotContains(t, string(dto), banned)
-	}
+	banned := []string{"LEAK", "leak", "agentIds", "nextExpires", "7701", "5502", "6603", "8804", "href", "preview"}
+	assert.Empty(t, leakedTokens(string(payload), banned), "provider payload leaked")
+	assert.Empty(t, leakedTokens(string(dto), banned), "serialized projection leaked")
 
 	// The source context carries a credential bound to the exact identity.
 	cp := seen.Load()
@@ -278,6 +302,17 @@ func TestVoiceInbox_ReadProjectsAllowlistOnlyAndBindsContext(t *testing.T) {
 // The reviews source needs the credential bound to the identity. Through the
 // Voice binder it is never silently "unavailable"; with the identity replaced
 // after binding it is, and that surfaces as a named gap, never as zero.
+func TestVoiceInbox_LeakProbeIgnoresWallClockTimestamp(t *testing.T) {
+	banned := []string{"7701", "5502", "6603", "8804", "55", "66", "77", "88"}
+	clean := `{"generated_at":"2026-12-25T18:55:07Z","total":7}`
+	assert.Empty(t, leakedTokens(clean, banned), "a colliding timestamp is not a leak")
+	for _, ts := range []string{"2026-12-25T17:55:07Z", "2026-12-25T11:66:77Z", "2026-12-25T18:08:88Z"} {
+		assert.Empty(t, leakedTokens(`{"generated_at":"`+ts+`"}`, banned), ts)
+	}
+	leaky := `{"generated_at":"2026-12-25T18:55:07Z","dms":5502}`
+	assert.Equal(t, []string{"5502"}, leakedTokens(leaky, []string{"5502", "6603"}))
+}
+
 func TestVoiceInbox_BinderKeepsReviewsAvailable(t *testing.T) {
 	f := newChatFixture(t)
 	enableVoiceInbox(t, f, true, true)
