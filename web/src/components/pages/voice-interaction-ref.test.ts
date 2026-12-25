@@ -19,8 +19,7 @@ import { defaultAudioFormat, type AudioFormat } from '../../client/voice-protoco
 import type { VoiceAudioCaptureSession, VoiceAudioEngine } from '../../client/voice-audio.js';
 import { VoiceController } from '../../client/voice-controller.js';
 import { resetVoiceEventsStateForTests } from '../../client/voice-events.js';
-import './voice.js';
-import type { ScionPageVoice } from './voice.js';
+import { ScionPageVoice } from './voice.js';
 
 class StubTrack {
   label = 'Desk Mic';
@@ -289,6 +288,35 @@ describe('Live activity interaction reference', () => {
     await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(TURN_B));
     expect(writeText).not.toHaveBeenCalledWith(TURN_CLARIFY);
     expect(writeText).not.toHaveBeenCalledWith(TURN_A);
+  });
+
+  it('clears Copied and shows a failure on a rejected retry, keeping focus', async () => {
+    const { el, sockets } = await mountPage();
+    send(sockets[0], card('reply_fail', { reply_ref: REPLY_1 }));
+    await el.updateComplete;
+    const row = el.shadowRoot!.querySelector('[data-reply-card="reply_fail"]')!;
+    const btn = row.querySelector<HTMLButtonElement>('[data-copy-interaction-id]')!;
+    btn.focus();
+    btn.click();
+    await vi.waitFor(() => expect(btn.textContent).toContain('Copied'));
+    writeText.mockRejectedValueOnce(new Error('denied'));
+    btn.click();
+    await vi.waitFor(() =>
+      expect(row.querySelector('[data-copy-interaction-failed]')!.textContent).toContain(
+        'Couldn’t copy ID'
+      )
+    );
+    expect(btn.textContent).not.toContain('Copied');
+    expect(row.querySelector('[data-copy-interaction-id]')).toBe(btn);
+    expect(el.shadowRoot!.activeElement).toBe(btn);
+    btn.click();
+    await vi.waitFor(() => expect(row.querySelector('[data-copy-interaction-failed]')).toBeNull());
+  });
+
+  it('keeps dispatch groups and standalone items in one shared card style rule', () => {
+    const styles = (ScionPageVoice as unknown as { styles: { cssText: string }[] }).styles;
+    const css = (Array.isArray(styles) ? styles : [styles]).map((c) => c.cssText).join('\n');
+    expect(css).toMatch(/\.feed-group,\s*\.feed-standalone\s*\{[^}]*padding:/);
   });
 
   it('renders legacy items without any references and without a Diagnostics row', async () => {

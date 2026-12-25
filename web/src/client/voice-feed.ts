@@ -586,7 +586,7 @@ export function buildVoiceFeed(input: VoiceFeedInput): VoiceFeedItem[] {
     let outcomeKind: DirectOutcomeKind | undefined;
     let interactionRef: string | undefined;
     for (const c of enrichedCaptions) {
-      // Newest caption wins; an older turn's ref is never inherited.
+      // Within this utterance the newest caption carrying a ref wins; other utterances never contribute.
       interactionRef = validInteractionRef(c.turnRef) ?? interactionRef;
     }
     for (const c of enrichedCaptions) {

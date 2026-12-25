@@ -323,6 +323,10 @@ export class ScionPageVoice extends LitElement {
   @state()
   private copiedInteractionRef: string | null = null;
 
+  /** Reference whose latest Copy interaction ID attempt was rejected. */
+  @state()
+  private failedInteractionRef: string | null = null;
+
   /** Brief visual confirmation state on the Copy diagnostics button. */
   @state()
   private copyFeedback: 'idle' | 'copied' = 'idle';
@@ -1241,7 +1245,6 @@ export class ScionPageVoice extends LitElement {
       padding: 0;
     }
 
-    .feed-group,
     .interaction-diag {
       display: flex;
       flex-wrap: wrap;
@@ -1255,6 +1258,7 @@ export class ScionPageVoice extends LitElement {
       font-family: var(--scion-font-mono, monospace);
     }
 
+    .feed-group,
     .feed-standalone {
       padding: 0.875rem;
       border-radius: var(--scion-radius);
@@ -4096,6 +4100,7 @@ export class ScionPageVoice extends LitElement {
     const ref = validInteractionRef(rawRef);
     if (!ref) return nothing;
     const copied = this.copiedInteractionRef === ref;
+    const failed = this.failedInteractionRef === ref;
     return html`
       <div class="interaction-diag" data-interaction-diag>
         <span>Diagnostics</span>
@@ -4112,6 +4117,7 @@ export class ScionPageVoice extends LitElement {
         >
           ${copied ? 'Copied' : 'Copy interaction ID'}
         </button>
+        ${failed ? html`<span data-copy-interaction-failed>Couldn’t copy ID</span>` : nothing}
       </div>
     `;
   }
@@ -4123,9 +4129,13 @@ export class ScionPageVoice extends LitElement {
       if (!clipboard || typeof clipboard.writeText !== 'function') throw new Error('no clipboard');
       await clipboard.writeText(ref);
     } catch {
-      this.diagLiveText = 'Clipboard unavailable. Interaction ID was not copied.';
+      // A failed retry must not keep showing the earlier "Copied" state.
+      this.copiedInteractionRef = null;
+      this.failedInteractionRef = ref;
+      this.diagLiveText = 'Couldn’t copy ID. Clipboard unavailable.';
       return;
     }
+    this.failedInteractionRef = null;
     this.copiedInteractionRef = ref;
     this.diagLiveText = 'Interaction ID copied.';
     setTimeout(() => {
