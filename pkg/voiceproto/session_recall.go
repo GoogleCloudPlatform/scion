@@ -265,41 +265,65 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	utteranceText := utteranceTextForTurn(in, plan)
 
 	// Cross-source mismatch guard (Inbox vs. Voice replies) before any read.
-	if hasCatalog {
-		action, mismatchText := catalog.ClassifySourceMismatch(utteranceText, call.Args.Facts, catalogSnap)
-		switch action {
-		case catalog.SourceMismatchRewriteInbox:
-			s.catalogDiag.SourceMismatchRejections++
-			s.recordTimelineLocked(TimelineSourceMismatch, s.generation, "", "", "rewrite_inbox")
-			rewritten := *call
-			rewritten.Args = recall.ReadArgs{
-				Facts: []recall.FactRequest{{Kind: recall.KindInbox}},
-			}
-			call = &rewritten
-			isInbox = true
-			kindsOK = true
-		case catalog.SourceMismatchInboxUnavailable, catalog.SourceMismatchRejectInboxForReplies:
-			s.catalogDiag.SourceMismatchRejections++
-			s.recordTimelineLocked(TimelineSourceMismatch, s.generation, "", "", string(action))
-			s.emitRecallTerminalLocked(in.UtteranceID, reqID, AnswerSourceUnavailableHere, mismatchText, nil, s.clock().UTC())
-			notify := s.onOutboundReady
-			s.mu.Unlock()
-			if notify != nil {
-				notify()
-			}
-			return nil
-		case catalog.SourceMismatchClarifyAmbiguous:
-			s.catalogDiag.SourceMismatchRejections++
-			s.recordTimelineLocked(TimelineSourceMismatch, s.generation, "", "", string(action))
-			s.emitRecallTerminalLocked(in.UtteranceID, reqID, AnswerSourceAmbiguous, mismatchText, nil, s.clock().UTC())
-			notify := s.onOutboundReady
-			s.mu.Unlock()
-			if notify != nil {
-				notify()
-			}
-			return nil
+	pendingLive := s.pendingCountLocked()
+	action, mismatchText := catalog.ClassifySourceMismatchWithPending(utteranceText, call.Args.Facts, catalogSnap, pendingLive)
+	if !hasCatalog && action != catalog.SourceMismatchRoutePendingReplies && (action != catalog.SourceMismatchClarifyAmbiguous || pendingLive == 0) {
+		// Without a session catalog only the pending-reply guards apply.
+		action = catalog.SourceMismatchNone
+	}
+	switch action {
+	case catalog.SourceMismatchRoutePendingReplies:
+		s.catalogDiag.SourceMismatchRejections++
+		s.recordTimelineLocked(TimelineSourceMismatch, s.generation, "", "", string(action))
+		if s.inFlightTurnID == turnID {
+			s.inFlightTurnID = 0
+			s.inFlightCancel = nil
 		}
+		if s.catchupRecapV1 && s.canEmitAudioLocked() && s.activePlayback == nil && len(s.eligibleCatchupRecapRecordsLocked()) >= 2 {
+			// Speak the grouped Live recap: no Inbox read, no send.
+			s.startGroupedCatchupLocked(ctx)
+		} else {
+			s.emitRecallTerminalLocked(in.UtteranceID, reqID, AnswerSourceUnavailableHere, InboxReplyQueueText, nil, s.clock().UTC())
+		}
+		notify := s.onOutboundReady
+		s.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
+		return nil
+	case catalog.SourceMismatchRewriteInbox:
+		s.catalogDiag.SourceMismatchRejections++
+		s.recordTimelineLocked(TimelineSourceMismatch, s.generation, "", "", "rewrite_inbox")
+		rewritten := *call
+		rewritten.Args = recall.ReadArgs{
+			Facts: []recall.FactRequest{{Kind: recall.KindInbox}},
+		}
+		call = &rewritten
+		isInbox = true
+		kindsOK = true
+	case catalog.SourceMismatchInboxUnavailable, catalog.SourceMismatchRejectInboxForReplies:
+		s.catalogDiag.SourceMismatchRejections++
+		s.recordTimelineLocked(TimelineSourceMismatch, s.generation, "", "", string(action))
+		s.emitRecallTerminalLocked(in.UtteranceID, reqID, AnswerSourceUnavailableHere, mismatchText, nil, s.clock().UTC())
+		notify := s.onOutboundReady
+		s.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
+		return nil
+	case catalog.SourceMismatchClarifyAmbiguous:
+		s.catalogDiag.SourceMismatchRejections++
+		s.recordTimelineLocked(TimelineSourceMismatch, s.generation, "", "", string(action))
+		s.emitRecallTerminalLocked(in.UtteranceID, reqID, AnswerSourceAmbiguous, mismatchText, nil, s.clock().UTC())
+		notify := s.onOutboundReady
+		s.mu.Unlock()
+		if notify != nil {
+			notify()
+		}
+		return nil
+	}
 
+	if hasCatalog {
 		// Authoritative per-kind execution gate against the live session catalog.
 		allowedKinds := catalogSnap.AllowedReadKinds()
 		for _, fr := range call.Args.Facts {
