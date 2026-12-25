@@ -501,8 +501,12 @@ func TestReincarnateAssignmentRestore_SAClearRollback(t *testing.T) {
 		require.False(t, deleted.DeletedAt.IsZero())
 		require.NotEmpty(t, deleted.SoftDeleteOpID)
 
-		// Fail the reincarnation while soft-deleted.
-		spc.srv.writeFailedAgent(ctx, a.ID, rec.ID, store.EdgeDeactivationReincarnatePendingSwept, "swept", rec.PreviousAppliedConfig, time.Now())
+		// Fail the reincarnation while soft-deleted via the pending sweep
+		// (matching TestReincarnateSoftDeleteDuringReincarnationRestoresPriorOnRestore).
+		now := time.Now()
+		n, err := spc.srv.sweepStaleReincarnationsWithCutoffs(ctx, now.Add(-reincarnationStaleAfter), now.Add(time.Hour))
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
 		assert.Empty(t, activeAssignments(t, spc.s, a.ID), "nothing becomes active while deleted")
 		assert.Equal(t, 1, countDeactivatedAssignments(t, spc.s, a.ID, previous.ID,
 			store.EdgeDeactivationAgentSoftDelete, deleted.SoftDeleteOpID), "replaced row re-marked for soft-delete restore")
