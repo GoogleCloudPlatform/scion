@@ -87,6 +87,7 @@ export const ALLOWED_TAGS: ReadonlySet<string> = new Set([
 ]);
 
 const FIXED_TOKEN = /^[a-z0-9 _-]*$/i;
+const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Attribute names a node or mark may set, each with the values it may
@@ -101,6 +102,7 @@ const ATTRIBUTE_RULES: Record<string, (value: string, tag: string) => boolean> =
   'data-item-type': (v) => v === 'task',
   'data-checked': (v) => v === 'true' || v === 'false',
   'data-is-header': (v) => v === 'true',
+  'data-scion-attachment-id': (v, tag) => tag === 'a' && CANONICAL_UUID.test(v),
   role: (v) => v === 'note',
   tabindex: (v) => v === '0',
   'aria-hidden': (v) => v === 'true',
@@ -212,6 +214,17 @@ export function linkSpec(mark: Mark, rc: RenderContext): DOMOutputSpec {
         rel: 'noopener noreferrer',
         referrerpolicy: 'no-referrer',
         title: linkOpenHint(isMacPlatform()),
+      },
+      0,
+    ];
+  }
+  if (target.kind === 'attachment') {
+    return [
+      'a',
+      {
+        class: 'attachment-link',
+        'data-scion-attachment-id': target.id,
+        title: isMacPlatform() ? 'Cmd-click opens attachment' : 'Ctrl-click opens attachment',
       },
       0,
     ];

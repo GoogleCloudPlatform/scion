@@ -145,7 +145,11 @@ func TestMarkdownViewHandler(t *testing.T) {
 			capability := strings.Split(strings.TrimPrefix(loc, RouteView), "/")[0]
 
 			rec := f.shared(loc, "")
-			if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), tc.data) {
+			wantData := tc.data
+			if tc.name == "page.html" {
+				wantData = append(append([]byte(nil), tc.data...), htmlAttachmentLinkShim...)
+			}
+			if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), wantData) {
 				t.Fatalf("GET %s: %d %q", tc.name, rec.Code, rec.Body.String())
 			}
 			if got := rec.Header().Get("Content-Type"); got != tc.ct {

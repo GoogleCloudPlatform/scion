@@ -57,7 +57,19 @@ export interface MarkdownRenderOptions {
    * only. Defaults to `false` and never mutates the shared renderer's options.
    */
   breaks?: boolean;
+  /**
+   * Allow exact `scion://attachment/<36-char-uuid>` URIs in `href` attributes
+   * during DOMPurify sanitization. Opt-in for artifact markdown frames only.
+   */
+  allowScionAttachmentLinks?: boolean;
 }
+
+/**
+ * DOMPurify's default URI allowlist extended with exact, both-ends-anchored
+ * `scion://attachment/<36-char-uuid>` references only.
+ */
+const SCION_ATTACHMENT_ALLOWED_URI_REGEXP =
+  /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$)|scion:\/\/attachment\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$)/i;
 
 /** Result of the lazy-loaded renderer. */
 export interface MarkdownRenderer {
@@ -232,6 +244,9 @@ export async function getMarkdownRenderer(): Promise<MarkdownRenderer> {
       ): DocumentFragment => {
         const fragment = purify.sanitize(toRawHtml(markdown, options), {
           RETURN_DOM_FRAGMENT: true,
+          ...(options?.allowScionAttachmentLinks
+            ? { ALLOWED_URI_REGEXP: SCION_ATTACHMENT_ALLOWED_URI_REGEXP }
+            : {}),
         });
         if (options?.sameOriginImagesOnly) dropOffOriginImages(fragment, window.location.origin);
         return fragment;
@@ -239,7 +254,14 @@ export async function getMarkdownRenderer(): Promise<MarkdownRenderer> {
 
       return {
         render(markdown: string, options?: MarkdownRenderOptions): string {
-          if (!options?.sameOriginImagesOnly) return purify.sanitize(toRawHtml(markdown, options));
+          if (!options?.sameOriginImagesOnly) {
+            const rawHtml = toRawHtml(markdown, options);
+            return options?.allowScionAttachmentLinks
+              ? purify.sanitize(rawHtml, {
+                  ALLOWED_URI_REGEXP: SCION_ATTACHMENT_ALLOWED_URI_REGEXP,
+                })
+              : purify.sanitize(rawHtml);
+          }
           // Serialize from an inert template, so no kept image is requested
           // before the caller shows the result.
           const tpl = document.createElement('template');

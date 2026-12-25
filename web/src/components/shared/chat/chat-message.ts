@@ -46,6 +46,7 @@ import { resolveRenderableAvatar } from '../avatars/resolve.js';
 import type { ResolvedAgentAvatar } from '../../../shared/types.js';
 import {
   CONTAINER_PATH_PATTERN,
+  GITHUB_REF_REGEX,
   extensionOf,
   isRecognizedFilePath,
   isMarkdownFileName,
@@ -796,9 +797,6 @@ function styleEntityLinksInText(text: string, includeGcs: boolean): LinkPiece[] 
  * letter, digit, or `_`, so `#2217a` and `#12é` cannot be split into a ref
  * plus stray text.
  */
-const GITHUB_REF_REGEX =
-  /(^|[^\p{L}\p{N}_/.-])([A-Za-z0-9][A-Za-z0-9-]{0,38})\/(?!\.+#)([A-Za-z0-9._-]+)#(\d+)(?![\p{L}\p{N}_])/gu;
-
 /** Apply the GitHub-ref pattern to the text of one text node. */
 function styleGithubRefsInText(text: string): LinkPiece[] | null {
   return replaceMatches(text, GITHUB_REF_REGEX, (m) => {

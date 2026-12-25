@@ -663,7 +663,8 @@ func TestCapabilityKeyring_ArtifactViewCrossInstance(t *testing.T) {
 					}
 					rec := anonymous(dir.to, http.MethodGet, u)
 					require.Equal(t, http.StatusOK, rec.Code, "%s: %s", dir.name, rec.Body.String())
-					assert.Equal(t, string(f.page), rec.Body.String(), dir.name)
+					assert.True(t, strings.HasPrefix(rec.Body.String(), string(f.page)), "%s: body=%q", dir.name, rec.Body.String())
+					assert.Contains(t, rec.Body.String(), "scion.links.v1", dir.name)
 				}
 				rec := userArtifactRequest(t, dir.from, f.owner, http.MethodDelete, f.links+"/"+created.Link.ID, nil)
 				require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())

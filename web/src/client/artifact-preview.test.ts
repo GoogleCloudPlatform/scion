@@ -398,3 +398,231 @@ describe('remote image URL forms shared with the hub', () => {
     });
   }
 });
+
+describe('attachment links and chat-style auto-linking in markdown artifacts', () => {
+  const ATT_ID = '11111111-2222-3333-4444-555555555555';
+  const ATT_ID_UPPER = '11111111-2222-3333-4444-55555555555A';
+  const ctxWithProject = {
+    id: ID,
+    seq: 1,
+    entryPath: 'doc.md',
+    files: [file('doc.md')],
+    projectId: 'proj-1',
+  };
+  const ctxWithoutProject = {
+    id: ID,
+    seq: 1,
+    entryPath: 'doc.md',
+    files: [file('doc.md')],
+  };
+
+  it('recognizes canonical scion://attachment/<uuid> and rejects malformed or other scion:// schemes', () => {
+    expect(artifactLinkTarget(`scion://attachment/${ATT_ID}`, ctxWithProject)).toEqual({
+      kind: 'attachment',
+      id: ATT_ID,
+    });
+    expect(artifactLinkTarget(`scion://attachment/${ATT_ID_UPPER}`, ctxWithProject)).toEqual({
+      kind: 'attachment',
+      id: ATT_ID_UPPER.toLowerCase(),
+    });
+    for (const bad of [
+      'scion://attachment/not-a-uuid',
+      `scion://attachment/${ATT_ID}/extra`,
+      `scion://attachment/${ATT_ID}?download=1`,
+      `scion://attachment/${ATT_ID}#frag`,
+      `scion://artifact/${ATT_ID}`,
+      'scion://other/123',
+    ]) {
+      expect(artifactLinkTarget(bad, ctxWithProject)).toEqual({ kind: 'none' });
+    }
+  });
+
+  it('keeps explicit attachment links with allowScionAttachmentLinks and strips malformed ones at sanitizer layer', async () => {
+    const renderer = await getMarkdownRenderer();
+    const md = [
+      `[Screenshot](scion://attachment/${ATT_ID})`,
+      `[BadTrail](scion://attachment/${ATT_ID}/.. )`,
+      `[BadQuery](scion://attachment/${ATT_ID}?x=1)`,
+      `[Artifact](scion://artifact/${ATT_ID})`,
+    ].join(' ');
+    const fragment = renderer.renderInertFragment(md, { allowScionAttachmentLinks: true });
+    const out = rewriteImages(fragment, ctxWithProject);
+    const tpl = document.createElement('template');
+    tpl.innerHTML = out;
+    const links = Array.from(tpl.content.querySelectorAll('a'));
+    const good = links.find((a) => a.textContent === 'Screenshot');
+    expect(good).toBeDefined();
+    expect(good!.getAttribute('href')).toBe('#');
+    expect(good!.hasAttribute('target')).toBe(false);
+    expect(good!.getAttribute('data-scion-attachment-id')).toBe(ATT_ID);
+    expect(good!.classList.contains('scion-attachment-link')).toBe(true);
+
+    for (const label of ['BadTrail', 'BadQuery', 'Artifact']) {
+      const el = links.find((a) => a.textContent === label);
+      expect(el?.hasAttribute('href')).toBe(false);
+      expect(el?.hasAttribute('data-scion-attachment-id')).toBe(false);
+    }
+
+    // Default render (without allowScionAttachmentLinks) strips scion://attachment hrefs.
+    const defaultFrag = renderer.renderInertFragment(`[Screenshot](scion://attachment/${ATT_ID})`);
+    const defaultLink = defaultFrag.querySelector('a');
+    expect(defaultLink?.hasAttribute('href')).toBe(false);
+  });
+
+  it('auto-links bare attachment refs, GitHub refs, and container paths with chat skip rules', async () => {
+    const renderer = await getMarkdownRenderer();
+    const md = [
+      `See scion://attachment/${ATT_ID} and ptone/scion#12561 and /scion-volumes/shared/report.md and /workspace/src/main.go.`,
+      '',
+      `Inline code: \`scion://attachment/${ATT_ID}\` and \`ptone/scion#99\` and \`/workspace/Makefile\` and \`https://example.com/workspace/a.md\`.`,
+      '',
+      '```',
+      `scion://attachment/${ATT_ID}`,
+      'ptone/scion#42',
+      '/workspace/code.ts',
+      '```',
+    ].join('\n');
+
+    const frag = renderer.renderInertFragment(md, { allowScionAttachmentLinks: true });
+    const out = rewriteImages(frag, ctxWithProject);
+    const tpl = document.createElement('template');
+    tpl.innerHTML = out;
+
+    // Prose links:
+    const attLinks = Array.from(tpl.content.querySelectorAll('a[data-scion-attachment-id]'));
+    expect(attLinks).toHaveLength(1);
+    expect(attLinks[0].getAttribute('data-scion-attachment-id')).toBe(ATT_ID);
+
+    const ghLinks = Array.from(tpl.content.querySelectorAll('a[href^="https://github.com/"]'));
+    expect(ghLinks).toHaveLength(1);
+    expect(ghLinks[0].getAttribute('href')).toBe('https://github.com/ptone/scion/issues/12561');
+    expect(ghLinks[0].getAttribute('target')).toBe('_blank');
+    expect(ghLinks[0].getAttribute('rel')).toBe('noopener noreferrer');
+
+    // Container paths: 2 in prose + 1 in inline code (`Makefile`), NOT the one inside https:// URL, NOT in pre block.
+    const pathLinks = Array.from(tpl.content.querySelectorAll('a[data-scion-file-path]'));
+    expect(pathLinks.map((a) => a.getAttribute('data-scion-file-path'))).toEqual([
+      '/scion-volumes/shared/report.md',
+      '/workspace/src/main.go',
+      '/workspace/Makefile',
+    ]);
+
+    // Nothing inside <pre> is linked.
+    expect(tpl.content.querySelectorAll('pre a')).toHaveLength(0);
+  });
+
+  it('suppresses container path auto-linking when projectId is absent', async () => {
+    const renderer = await getMarkdownRenderer();
+    const frag = renderer.renderInertFragment(
+      'Check /scion-volumes/shared/report.md and /workspace/a.ts and ptone/scion#12561',
+      { allowScionAttachmentLinks: true }
+    );
+    const out = rewriteImages(frag, ctxWithoutProject);
+    const tpl = document.createElement('template');
+    tpl.innerHTML = out;
+    expect(tpl.content.querySelectorAll('a[data-scion-file-path]')).toHaveLength(0);
+    expect(tpl.content.querySelectorAll('a[href^="https://github.com/"]')).toHaveLength(1);
+  });
+
+  it('auto-links inside CriticMarkup insertions, highlights, and notes', async () => {
+    const renderer = await getMarkdownRenderer();
+    const md = `{++scion://attachment/${ATT_ID}++} {==ptone/scion#12561==}{>>/workspace/a.md<<}`;
+    const frag = renderer.renderInertFragment(md, {
+      criticMarks: true,
+      allowScionAttachmentLinks: true,
+    });
+    const out = rewriteImages(frag, ctxWithProject);
+    const tpl = document.createElement('template');
+    tpl.innerHTML = out;
+    expect(tpl.content.querySelector('ins.critic-ins a[data-scion-attachment-id]')).not.toBeNull();
+    expect(
+      tpl.content.querySelector(
+        'mark.critic-hl a[href="https://github.com/ptone/scion/issues/12561"]'
+      )
+    ).not.toBeNull();
+    expect(
+      tpl.content.querySelector('.critic-note a[data-scion-file-path="/workspace/a.md"]')
+    ).not.toBeNull();
+  });
+
+  it('preserves relative links and images under allowScionAttachmentLinks and matches default sanitizer parity', async () => {
+    const renderer = await getMarkdownRenderer();
+    const bundleCtx = {
+      id: ID,
+      seq: 1,
+      entryPath: 'index.md',
+      files: [
+        file('index.md'),
+        file('docs/readme.md'),
+        file('sub/page.md'),
+        file('a1.md'),
+        file('report.v2.md'),
+        file('images/a.png'),
+      ],
+    };
+
+    const md = [
+      '[Readme](docs/readme.md)',
+      '[Sub](sub/page.md)',
+      '[A1](a1.md)',
+      '[V2](report.v2.md)',
+      '![Img](images/a.png)',
+      '[HyphenScheme](java-script:x)',
+      `[ValidAtt](scion://attachment/${ATT_ID})`,
+      '[BadAtt](scion://attachment/not-a-uuid)',
+    ].join(' ');
+
+    const frag = renderer.renderInertFragment(md, { allowScionAttachmentLinks: true });
+    const out = rewriteImages(frag, bundleCtx);
+    const tpl = document.createElement('template');
+    tpl.innerHTML = out;
+
+    const hrefOf = (label: string) =>
+      Array.from(tpl.content.querySelectorAll('a'))
+        .find((a) => a.textContent === label)
+        ?.getAttribute('href') ?? null;
+
+    expect(hrefOf('Readme')).toBe(`/api/v1/artifacts/${ID}/versions/1/files/docs/readme.md`);
+    expect(hrefOf('Sub')).toBe(`/api/v1/artifacts/${ID}/versions/1/files/sub/page.md`);
+    expect(hrefOf('A1')).toBe(`/api/v1/artifacts/${ID}/versions/1/files/a1.md`);
+    expect(hrefOf('V2')).toBe(`/api/v1/artifacts/${ID}/versions/1/files/report.v2.md`);
+    expect(hrefOf('HyphenScheme')).toBeNull();
+    expect(hrefOf('BadAtt')).toBeNull();
+
+    const validAtt = Array.from(tpl.content.querySelectorAll('a')).find(
+      (a) => a.textContent === 'ValidAtt'
+    );
+    expect(validAtt?.getAttribute('data-scion-attachment-id')).toBe(ATT_ID);
+
+    const img = tpl.content.querySelector('img');
+    expect(img?.getAttribute('src')).toBe(
+      `/api/v1/artifacts/${ID}/versions/1/files/images/a.png?stream=1`
+    );
+
+    // Parity against default DOMPurify URI allowlist for non-attachment URIs.
+    const parityCorpus = [
+      'docs/readme.md',
+      'sub/page.md',
+      'a1.md',
+      'report.v2.md',
+      'images/a.png',
+      'https://example.com/path',
+      'mailto:user@example.com',
+      'java-script:x',
+      'javascript:alert(1)',
+      'vbscript:msgbox(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'scion://artifact/' + ATT_ID,
+      'scion://attachment/not-a-uuid',
+    ];
+    for (const uri of parityCorpus) {
+      const defLink = renderer.renderInertFragment(`[x](${uri})`).querySelector('a');
+      const optLink = renderer
+        .renderInertFragment(`[x](${uri})`, { allowScionAttachmentLinks: true })
+        .querySelector('a');
+      expect(optLink?.getAttribute('href') ?? null, `parity for ${uri}`).toBe(
+        defLink?.getAttribute('href') ?? null
+      );
+    }
+  });
+});

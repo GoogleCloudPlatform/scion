@@ -753,7 +753,8 @@ func TestArtifactsHTMLViewOnRoutes(t *testing.T) {
 	anon := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(anon, httptest.NewRequest(http.MethodGet, view.URL, nil))
 	require.Equal(t, http.StatusOK, anon.Code, anon.Body.String())
-	assert.Equal(t, string(page), anon.Body.String())
+	assert.True(t, strings.HasPrefix(anon.Body.String(), string(page)), "body=%q", anon.Body.String())
+	assert.Contains(t, anon.Body.String(), "scion.links.v1")
 	assert.Contains(t, anon.Header().Get("Content-Security-Policy"), "sandbox allow-scripts;")
 	assert.NotContains(t, anon.Header().Get("Content-Security-Policy"), "allow-same-origin")
 	// The view CSP names the hub's configured public origin, never the

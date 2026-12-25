@@ -35,7 +35,8 @@ import { customElement, property, query, state } from 'lit/decorators.js';
 
 import { getMarkdownRenderer } from '../../utils/markdown.js';
 import { PREVIEW_SANDBOX, previewDocument, rewriteImages } from '../../client/artifact-preview.js';
-import type { PreviewTheme } from '../../client/artifact-preview.js';
+import type { ArtifactPreviewOpenDetail, PreviewTheme } from '../../client/artifact-preview.js';
+import { baseName, parseAttachmentRef, parseContainerPath } from '../../client/artifacts.js';
 import type { ArtifactFile } from '../../client/artifacts.js';
 import { projectCritic } from '../../utils/critic.js';
 
@@ -61,6 +62,8 @@ export class ScionArtifactMarkdownFrame extends LitElement {
   @property({ type: Boolean }) sideNoteEmpty = false;
   /** Optional comment anchor fragment (e.g. "comment-2") to scroll into view. */
   @property({ type: String }) targetFragment = '';
+  /** Home project ID; enables container file-path auto-linking when non-empty. */
+  @property({ type: String }) projectId = '';
 
   @state() private srcdoc = '';
   @state() private error: string | null = null;
@@ -70,6 +73,7 @@ export class ScionArtifactMarkdownFrame extends LitElement {
   private themeObserver: MutationObserver | null = null;
   private colorSchemeMedia: MediaQueryList | null = null;
   private desktopScaleMedia: MediaQueryList | null = null;
+  private clickDoc: Document | null = null;
   private lastThemeKey = '';
   private buildGen = 0;
 
@@ -124,6 +128,8 @@ export class ScionArtifactMarkdownFrame extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.clickDoc?.removeEventListener('click', this.onFrameClick);
+    this.clickDoc = null;
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.themeObserver?.disconnect();
@@ -145,7 +151,8 @@ export class ScionArtifactMarkdownFrame extends LitElement {
       changed.has('marginNotes') ||
       changed.has('noteAuthor') ||
       changed.has('sideNote') ||
-      changed.has('sideNoteEmpty')
+      changed.has('sideNoteEmpty') ||
+      changed.has('projectId')
     ) {
       void this.build();
     } else if (changed.has('targetFragment')) {
@@ -209,12 +216,14 @@ export class ScionArtifactMarkdownFrame extends LitElement {
       const fragment = renderer.renderInertFragment(source, {
         criticMarks: this.critic === 'marks',
         criticAuthor: this.noteAuthor,
+        allowScionAttachmentLinks: true,
       });
       const body = rewriteImages(fragment, {
         id: this.artifactId,
         seq: this.seq,
         entryPath: this.entryPath,
         files: this.files,
+        projectId: this.projectId,
       });
       const theme = this.theme();
       this.lastThemeKey = JSON.stringify(theme);
@@ -231,10 +240,54 @@ export class ScionArtifactMarkdownFrame extends LitElement {
     }
   }
 
+  private onFrameClick = (e: Event): void => {
+    const rawTarget = e.target as (Node & { closest?: Element['closest'] }) | null;
+    const el = rawTarget?.closest ? (rawTarget as unknown as Element) : rawTarget?.parentElement;
+    const link = el?.closest?.('a[data-scion-attachment-id], a[data-scion-file-path]');
+    if (!link) return;
+
+    if (link.hasAttribute('data-scion-attachment-id')) {
+      e.preventDefault();
+      const rawId = link.getAttribute('data-scion-attachment-id') ?? '';
+      const id = parseAttachmentRef(`scion://attachment/${rawId}`);
+      if (!id) return;
+      this.dispatchEvent(
+        new CustomEvent<ArtifactPreviewOpenDetail>('artifact-open-preview', {
+          detail: { kind: 'attachment', id },
+          bubbles: true,
+          composed: true,
+        })
+      );
+      return;
+    }
+
+    if (link.hasAttribute('data-scion-file-path')) {
+      e.preventDefault();
+      const containerPath = link.getAttribute('data-scion-file-path') ?? '';
+      const location = parseContainerPath(containerPath);
+      if (!location) return;
+      this.dispatchEvent(
+        new CustomEvent<ArtifactPreviewOpenDetail>('artifact-open-preview', {
+          detail: {
+            kind: 'path',
+            containerPath,
+            location,
+            name: baseName(location.filePath),
+          },
+          bubbles: true,
+          composed: true,
+        })
+      );
+    }
+  };
+
   /** Sizes the frame to its document so the page, not the frame, scrolls. */
   private onLoad = (): void => {
     const doc = this.frame?.contentDocument;
     if (!doc?.documentElement) return;
+    this.clickDoc?.removeEventListener('click', this.onFrameClick);
+    doc.addEventListener('click', this.onFrameClick);
+    this.clickDoc = doc;
     const fit = (): void => {
       if (this.frame) this.frame.style.height = `${doc.documentElement.scrollHeight}px`;
     };

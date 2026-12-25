@@ -27,51 +27,34 @@
  */
 
 import { withDownloadParam } from './download-url.js';
+import {
+  ATTACHMENT_REF_PATTERN,
+  CONTAINER_PATH_PATTERN,
+  EXTENSIONLESS_FILES,
+  GITHUB_REF_REGEX,
+  hasOnlySafePathSegments,
+  hasOnlySafeSingleSegment,
+  isRecognizedFilePath,
+  parseAttachmentRef,
+  parseContainerPath,
+  type PathLinkTarget,
+} from '../client/artifacts.js';
 
-// ---------------------------------------------------------------------------
-// Recognized container-path pattern (moved from chat-message.ts's
-// ENTITY_PATTERNS file-path entry, and chat-thread.ts's parseContainerPath).
-// ---------------------------------------------------------------------------
-
-/** Known filenames that should be linked/indexed even without a file extension. */
-export const EXTENSIONLESS_FILES = new Set([
-  'makefile',
-  'dockerfile',
-  'license',
-  'readme',
-  'changelog',
-  'gemfile',
-  'rakefile',
-  'procfile',
-  'vagrantfile',
-  'justfile',
-  'taskfile',
-  'caddyfile',
-]);
-
-/**
- * Matches `/scion-volumes/...` and `/workspace/...` container paths (which
- * includes the in-workspace shared-dir mount `/workspace/.scion-volumes/...`).
- * Does not by itself decide whether the match is "a file" — see
- * {@link isRecognizedFilePath} — nor whether it sits inside an HTTP(S) URL —
- * see {@link extractContainerPaths}.
- */
-export const CONTAINER_PATH_PATTERN =
-  /(?:\/scion-volumes\/[a-zA-Z0-9_.-]*[a-zA-Z0-9_-](?:\/[a-zA-Z0-9_.-]*[a-zA-Z0-9_-])*|\/workspace\/(?:\.scion-volumes\/[a-zA-Z0-9_.-]*[a-zA-Z0-9_-](?:\/[a-zA-Z0-9_.-]*[a-zA-Z0-9_-])*|[a-zA-Z0-9_.-]*[a-zA-Z0-9_-](?:\/[a-zA-Z0-9_.-]*[a-zA-Z0-9_-])*))/g;
+export {
+  ATTACHMENT_REF_PATTERN,
+  CONTAINER_PATH_PATTERN,
+  EXTENSIONLESS_FILES,
+  GITHUB_REF_REGEX,
+  hasOnlySafePathSegments,
+  hasOnlySafeSingleSegment,
+  isRecognizedFilePath,
+  parseAttachmentRef,
+  parseContainerPath,
+  type PathLinkTarget,
+};
 
 /** Matches an `http(s)://` destination, stopping at whitespace or common delimiters. */
 const HTTP_URL_PATTERN = /https?:\/\/[^\s<>"')]+/gi;
-
-/**
- * True when a matched container-path's last segment looks like a real file:
- * it has an extension, or is a well-known extensionless filename (Makefile,
- * Dockerfile, ...). A bare directory reference ("/workspace/src") is not a
- * file and must not be linked or indexed.
- */
-export function isRecognizedFilePath(path: string): boolean {
-  const lastSegment = path.split('/').pop() || '';
-  return lastSegment.includes('.') || EXTENSIONLESS_FILES.has(lastSegment.toLowerCase());
-}
 
 /**
  * Extract distinct, order-preserving, recognized container file paths from
@@ -149,126 +132,12 @@ export function extractContainerPaths(text: string): string[] {
 // chat-thread.ts's parseContainerPath / buildFileApiUrl / encodeFilePath).
 // ---------------------------------------------------------------------------
 
-export interface PathLinkTarget {
-  kind: 'workspace' | 'shared-dir';
-  /** Shared-directory name (only for kind === 'shared-dir'). */
-  dirName?: string;
-  /** File path within the workspace or shared directory. */
-  filePath: string;
-}
-
 /** Encode each segment of a file path for use in API URLs. */
 export function encodeFilePath(filePath: string): string {
   return filePath
     .split('/')
     .map((seg) => encodeURIComponent(seg))
     .join('/');
-}
-
-/**
- * A percent-encoded `.`, `/` or `\`, any hex-digit case (`%2e`, `%2E`, `%2f`,
- * `%5c`, ...). Checked as a raw substring — anywhere it appears, the path is
- * refused outright, never decoded or otherwise "cleaned up": a single
- * decode pass downstream could turn `%2e%2e` back into `..`.
- */
-const ENCODED_DANGEROUS_BYTE = /%(?:2e|2f|5c)/i;
-
-/** Characters with no legitimate place in a container file path segment: query/fragment delimiters and a literal backslash. */
-const DISALLOWED_PATH_CHARS = /[?#\\]/;
-
-/**
- * True when `path` is safe to treat as a real file path: non-empty, every
- * `/`-separated segment is a real single component (not empty, not `.` or
- * `..`), and it contains no raw or percent-encoded traversal/route-changing
- * character. Used to reject a traversal segment (`/workspace/../../agents`,
- * which the browser and the hub's file server would otherwise collapse into
- * a request that never reaches `/files/`), its encoded spellings, a
- * directory-like empty segment (`//`), a bare directory reference (an empty
- * `path` altogether), and `?`/`#` injection — before a container path is
- * ever turned into an API URL or an indexed record. Exported so the
- * recent-files store can apply the identical rule to a path read back from
- * `localStorage` or a cross-tab `storage` event, which never went through
- * this parser the first time.
- */
-export function hasOnlySafePathSegments(path: string): boolean {
-  if (path === '' || DISALLOWED_PATH_CHARS.test(path) || ENCODED_DANGEROUS_BYTE.test(path)) {
-    return false;
-  }
-  return path.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..');
-}
-
-/**
- * True when `id` is safe to place as a single, exact URL path segment on its
- * own — stricter than {@link hasOnlySafePathSegments}, which permits internal
- * `/` separators because a file path is expected to have more than one
- * segment. A project ID must never contain a `/` at all: an embedded
- * separator would add or remove a route segment rather than staying inside
- * the one slot it's given, which is exactly the failure mode
- * `buildFileApiUrl`'s fixed route prefix exists to prevent. Used for
- * `projectId` wherever it's placed into an API route or persisted alongside
- * a record that will be.
- */
-export function hasOnlySafeSingleSegment(id: string): boolean {
-  if (
-    id === '' ||
-    id.includes('/') ||
-    DISALLOWED_PATH_CHARS.test(id) ||
-    ENCODED_DANGEROUS_BYTE.test(id)
-  ) {
-    return false;
-  }
-  return id !== '.' && id !== '..';
-}
-
-/**
- * Parse a container path into the API type and parameters.
- *
- * Supported patterns:
- *   /scion-volumes/{dirName}/{filePath}       -> shared-dir
- *   /workspace/.scion-volumes/{dirName}/{fp}   -> shared-dir (in-workspace mount)
- *   /workspace/{filePath}                      -> workspace
- *
- * The two shared-dir spellings normalize to the identical
- * `{kind:'shared-dir', dirName, filePath}` shape, so a caller keying identity
- * off the parsed target (rather than the raw string) treats them as the same
- * file — see `pathIdentityKey`.
- *
- * Rejects (returns null for) a `dirName` or `filePath` containing a `.`/`..`
- * segment or an empty segment, and a bare directory reference (no filePath at
- * all) — none of those name an actual file, and passing one through to
- * `buildFileApiUrl` would build a URL a browser/server may normalize into a
- * request for a completely different, non-file API endpoint.
- */
-export function parseContainerPath(containerPath: string): PathLinkTarget | null {
-  // /scion-volumes/{dirName}/...
-  const sharedDirMatch = containerPath.match(/^\/scion-volumes\/([^/]+)(?:\/(.+))?$/);
-  if (sharedDirMatch) {
-    const dirName = sharedDirMatch[1];
-    const filePath = sharedDirMatch[2] || '';
-    if (!hasOnlySafePathSegments(dirName) || !hasOnlySafePathSegments(filePath)) return null;
-    return { kind: 'shared-dir', dirName, filePath };
-  }
-
-  // /workspace/.scion-volumes/{dirName}/...
-  const inWorkspaceMatch = containerPath.match(
-    /^\/workspace\/\.scion-volumes\/([^/]+)(?:\/(.+))?$/
-  );
-  if (inWorkspaceMatch) {
-    const dirName = inWorkspaceMatch[1];
-    const filePath = inWorkspaceMatch[2] || '';
-    if (!hasOnlySafePathSegments(dirName) || !hasOnlySafePathSegments(filePath)) return null;
-    return { kind: 'shared-dir', dirName, filePath };
-  }
-
-  // /workspace/...
-  const workspaceMatch = containerPath.match(/^\/workspace\/(.+)$/);
-  if (workspaceMatch) {
-    const filePath = workspaceMatch[1];
-    if (!hasOnlySafePathSegments(filePath)) return null;
-    return { kind: 'workspace', filePath };
-  }
-
-  return null;
 }
 
 /**

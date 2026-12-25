@@ -2195,6 +2195,142 @@ export function formatAttachmentRef(id: string): string {
   return `scion://attachment/${id}`;
 }
 
+/**
+ * Matches a canonical `scion://attachment/<uuid>` reference in plain text
+ * (36-char UUID, matching `pkg/artifacts/api.go:ParseAttachmentRef`).
+ */
+export const ATTACHMENT_REF_PATTERN =
+  /scion:\/\/attachment\/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?![\w@-])/g;
+
+/**
+ * Parses an exact `scion://attachment/<36-char-uuid>` reference and returns
+ * its lowercase UUID, or `null` for any other string.
+ */
+export function parseAttachmentRef(ref: string): string | null {
+  const m =
+    /^scion:\/\/attachment\/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$/.exec(
+      ref.trim()
+    );
+  return m ? m[1].toLowerCase() : null;
+}
+
+/**
+ * Matches `owner/repo#123` shortform GitHub issue/PR references using a
+ * Safari-safe captured boundary (no regex lookbehind).
+ */
+export const GITHUB_REF_REGEX =
+  /(^|[^\p{L}\p{N}_/.-])([A-Za-z0-9][A-Za-z0-9-]{0,38})\/(?!\.+#)([A-Za-z0-9._-]+)#(\d+)(?![\p{L}\p{N}_])/gu;
+
+/** Known filenames that should be linked/indexed even without a file extension. */
+export const EXTENSIONLESS_FILES = new Set([
+  'makefile',
+  'dockerfile',
+  'license',
+  'readme',
+  'changelog',
+  'gemfile',
+  'rakefile',
+  'procfile',
+  'vagrantfile',
+  'justfile',
+  'taskfile',
+  'caddyfile',
+]);
+
+/**
+ * Matches `/scion-volumes/...` and `/workspace/...` container paths (which
+ * includes the in-workspace shared-dir mount `/workspace/.scion-volumes/...`).
+ */
+export const CONTAINER_PATH_PATTERN =
+  /(?:\/scion-volumes\/[a-zA-Z0-9_.-]*[a-zA-Z0-9_-](?:\/[a-zA-Z0-9_.-]*[a-zA-Z0-9_-])*|\/workspace\/(?:\.scion-volumes\/[a-zA-Z0-9_.-]*[a-zA-Z0-9_-](?:\/[a-zA-Z0-9_.-]*[a-zA-Z0-9_-])*|[a-zA-Z0-9_.-]*[a-zA-Z0-9_-](?:\/[a-zA-Z0-9_.-]*[a-zA-Z0-9_-])*))/g;
+
+/**
+ * True when a matched container-path's last segment looks like a real file:
+ * it has an extension, or is a well-known extensionless filename.
+ */
+export function isRecognizedFilePath(path: string): boolean {
+  const lastSegment = path.split('/').pop() || '';
+  return lastSegment.includes('.') || EXTENSIONLESS_FILES.has(lastSegment.toLowerCase());
+}
+
+export interface PathLinkTarget {
+  kind: 'workspace' | 'shared-dir';
+  /** Shared-directory name (only for kind === 'shared-dir'). */
+  dirName?: string;
+  /** File path within the workspace or shared directory. */
+  filePath: string;
+}
+
+const ENCODED_DANGEROUS_BYTE = /%(?:2e|2f|5c)/i;
+const DISALLOWED_PATH_CHARS = /[?#\\]/;
+
+/**
+ * True when `path` is safe to treat as a real file path: non-empty, every
+ * `/`-separated segment is a real single component (not empty, not `.` or
+ * `..`), and it contains no raw or percent-encoded traversal/route-changing
+ * character.
+ */
+export function hasOnlySafePathSegments(path: string): boolean {
+  if (path === '' || DISALLOWED_PATH_CHARS.test(path) || ENCODED_DANGEROUS_BYTE.test(path)) {
+    return false;
+  }
+  return path.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..');
+}
+
+/**
+ * True when `id` is safe to place as a single, exact URL path segment on its
+ * own — stricter than {@link hasOnlySafePathSegments}, which permits internal
+ * `/` separators.
+ */
+export function hasOnlySafeSingleSegment(id: string): boolean {
+  if (
+    id === '' ||
+    id.includes('/') ||
+    DISALLOWED_PATH_CHARS.test(id) ||
+    ENCODED_DANGEROUS_BYTE.test(id)
+  ) {
+    return false;
+  }
+  return id !== '.' && id !== '..';
+}
+
+/**
+ * Parse a container path into the API type and parameters.
+ *
+ * Supported patterns:
+ *   /scion-volumes/{dirName}/{filePath}       -> shared-dir
+ *   /workspace/.scion-volumes/{dirName}/{fp}   -> shared-dir (in-workspace mount)
+ *   /workspace/{filePath}                      -> workspace
+ */
+export function parseContainerPath(containerPath: string): PathLinkTarget | null {
+  const sharedDirMatch = containerPath.match(/^\/scion-volumes\/([^/]+)(?:\/(.+))?$/);
+  if (sharedDirMatch) {
+    const dirName = sharedDirMatch[1];
+    const filePath = sharedDirMatch[2] || '';
+    if (!hasOnlySafePathSegments(dirName) || !hasOnlySafePathSegments(filePath)) return null;
+    return { kind: 'shared-dir', dirName, filePath };
+  }
+
+  const inWorkspaceMatch = containerPath.match(
+    /^\/workspace\/\.scion-volumes\/([^/]+)(?:\/(.+))?$/
+  );
+  if (inWorkspaceMatch) {
+    const dirName = inWorkspaceMatch[1];
+    const filePath = inWorkspaceMatch[2] || '';
+    if (!hasOnlySafePathSegments(dirName) || !hasOnlySafePathSegments(filePath)) return null;
+    return { kind: 'shared-dir', dirName, filePath };
+  }
+
+  const workspaceMatch = containerPath.match(/^\/workspace\/(.+)$/);
+  if (workspaceMatch) {
+    const filePath = workspaceMatch[1];
+    if (!hasOnlySafePathSegments(filePath)) return null;
+    return { kind: 'workspace', filePath };
+  }
+
+  return null;
+}
+
 /** Request body for POST /api/v1/artifacts with fromAttachment (ptone/scion#4599). */
 export interface PublishFromAttachmentRequest {
   /** Attachment ID or canonical scion://attachment/<id> reference. */
