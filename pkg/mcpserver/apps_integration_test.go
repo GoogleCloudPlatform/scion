@@ -890,8 +890,11 @@ func TestMCPApps_Standalone_ExperimentAllowlistAndVisibility(t *testing.T) {
 		if !slices.Contains(tools, "open_app") {
 			t.Fatalf("standalone ListTools missing open_app when hub.artifacts_apps is enabled; got %v", tools)
 		}
-		if len(tools) != 9 {
-			t.Fatalf("standalone ListTools count = %d (%v), want 9", len(tools), tools)
+		if !slices.Contains(tools, "app_recent_checks") {
+			t.Fatalf("standalone ListTools missing app_recent_checks when hub.artifacts_apps is enabled; got %v", tools)
+		}
+		if len(tools) != 10 {
+			t.Fatalf("standalone ListTools count = %d (%v), want 10", len(tools), tools)
 		}
 
 		resources := sortedResourceURIs(t, ctx, sess)
