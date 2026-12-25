@@ -424,3 +424,68 @@ func TestAgentRunsClosuresMatchLifecycleEvents(t *testing.T) {
 		t.Errorf("closure-candidate segment_metadata_revision transitions = %v, want %v (from pkg/lifecycleevents.RunClosureRules)", gotSegRev, wantSegRev)
 	}
 }
+
+// TestCrossRunTrack2DeduplicationContract verifies that both usage_best and
+// usage_reconciliation apply identical cross-run Track 2 deduplication per
+// (hub_id, agent_id, track, row_key) using agent_runs lifecycle windows
+// (strict in-window -> ±60s skew-tolerant -> earliest started_at -> canonical
+// run_id -> deterministic tie-break), with defensive fallback to canonical
+// run_id when agent_id is NULL/empty, and that usage_priced remains free of
+// run_aliases/agent_runs joins to preserve 1-day event_ts partition pruning.
+func TestCrossRunTrack2DeduplicationContract(t *testing.T) {
+	const (
+		projectID = "example-project"
+		datasetID = "example_dataset"
+	)
+	stripComments := regexp.MustCompile(`(?m)--.*$`)
+	qualifyRe := regexp.MustCompile(`(?s)QUALIFY ROW_NUMBER\(\) OVER \(.*?\)\s*=\s*1`)
+	agentRunsRef := "`" + projectID + "." + datasetID + ".agent_runs`"
+
+	var qualifyBlocks []string
+	for _, tmpl := range []string{"usage_best.sql.tftpl", "usage_reconciliation.sql.tftpl"} {
+		rendered := renderViewTemplate(t, tmpl, projectID, datasetID)
+		execSQL := stripComments.ReplaceAllString(rendered, "")
+
+		if !strings.Contains(execSQL, "LEFT JOIN "+agentRunsRef+" AS ar") {
+			t.Errorf("%s must LEFT JOIN %s AS ar for cross-run Track 2 run-window attribution", tmpl, agentRunsRef)
+		}
+		if !strings.Contains(execSQL, "ar.run_id = COALESCE(ra.canonical_run_id, u.run_id)") {
+			t.Errorf("%s must join agent_runs on canonical run_id", tmpl)
+		}
+
+		q := qualifyRe.FindString(execSQL)
+		if q == "" {
+			t.Fatalf("%s missing QUALIFY ROW_NUMBER() OVER (...) = 1 clause", tmpl)
+		}
+		qualifyBlocks = append(qualifyBlocks, q)
+
+		for _, mustContain := range []string{
+			"WHEN u.track = 't2' AND u.agent_id IS NOT NULL AND u.agent_id != '' THEN u.agent_id",
+			"ELSE COALESCE(ra.canonical_run_id, u.run_id)",
+			"u.event_ts >= ar.started_at",
+			"COALESCE(ar.has_open_segment, FALSE) OR u.event_ts < ar.stopped_at",
+			"TIMESTAMP_SUB(ar.started_at, INTERVAL 60 SECOND)",
+			"TIMESTAMP_ADD(ar.stopped_at, INTERVAL 60 SECOND)",
+			"COALESCE(ar.started_at, TIMESTAMP '9999-12-31 00:00:00 UTC') ASC",
+			"(u.run_id = COALESCE(ra.canonical_run_id, u.run_id)) DESC",
+			"COALESCE(ra.canonical_run_id, u.run_id) ASC",
+		} {
+			if !strings.Contains(q, mustContain) {
+				t.Errorf("%s QUALIFY clause missing required expression %q", tmpl, mustContain)
+			}
+		}
+	}
+
+	if qualifyBlocks[0] != qualifyBlocks[1] {
+		t.Errorf("usage_best.sql.tftpl and usage_reconciliation.sql.tftpl QUALIFY clauses drifted:\n--- usage_best ---\n%s\n--- usage_reconciliation ---\n%s",
+			qualifyBlocks[0], qualifyBlocks[1])
+	}
+
+	// Verify usage_priced stays pruned (does not join run_aliases or agent_runs).
+	pricedSQL := stripComments.ReplaceAllString(renderViewTemplate(t, "usage_priced.sql.tftpl", projectID, datasetID), "")
+	for _, forbidden := range []string{"run_aliases", "agent_runs"} {
+		if strings.Contains(pricedSQL, forbidden) {
+			t.Errorf("usage_priced.sql.tftpl must not reference %s (would break 1-day event_ts partition pruning)", forbidden)
+		}
+	}
+}

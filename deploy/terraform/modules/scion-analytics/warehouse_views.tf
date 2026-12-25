@@ -233,6 +233,7 @@ resource "google_bigquery_table" "view_usage_best" {
     google_bigquery_table.view_usage_rows,
     google_bigquery_table.view_usage_source_precedence_effective,
     google_bigquery_table.view_run_aliases,
+    google_bigquery_table.view_agent_runs,
   ]
 }
 
@@ -255,6 +256,7 @@ resource "google_bigquery_table" "view_usage_reconciliation" {
     google_bigquery_table.view_usage_rows,
     google_bigquery_table.view_usage_source_precedence_effective,
     google_bigquery_table.view_run_aliases,
+    google_bigquery_table.view_agent_runs,
   ]
 }
 

@@ -12,8 +12,10 @@
 -- `reasoning` and `cache_write_1h` are subsets and are NEVER added to
 -- total_tokens; they are reported in their own columns.
 --
--- Harness / preferred_track selection matches usage_best verbatim (per-run,
--- preferring Track 2 harness when present, then earliest event_ts, row_key).
+-- Harness / preferred_track selection and cross-run Track 2 deduplication
+-- match usage_best verbatim (per-agent Track 2 dedupe via agent_runs window
+-- preference; per-run harness preferring Track 2 when present, then earliest
+-- event_ts, row_key).
 --
 -- Signed deltas are defined as (Track 2 - Track 1):
 --   delta_total_tokens     = t2_total_tokens - t1_total_tokens
@@ -47,10 +49,38 @@ WITH canonical_usage AS (
     ON ra.hub_id = u.hub_id
     AND ra.agent_id = u.agent_id
     AND ra.raw_run_id = u.run_id
+  LEFT JOIN `${project_id}.${dataset_id}.agent_runs` AS ar
+    ON ar.hub_id = u.hub_id
+    AND ar.agent_id = u.agent_id
+    AND ar.run_id = COALESCE(ra.canonical_run_id, u.run_id)
   WHERE u.run_id IS NOT NULL
   QUALIFY ROW_NUMBER() OVER (
-    PARTITION BY u.hub_id, COALESCE(ra.canonical_run_id, u.run_id), u.track, u.row_key
-    ORDER BY (u.run_id = COALESCE(ra.canonical_run_id, u.run_id)) DESC, u.event_ts ASC
+    PARTITION BY
+      u.hub_id,
+      (u.track = 't2' AND u.agent_id IS NOT NULL AND u.agent_id != ''),
+      CASE
+        WHEN u.track = 't2' AND u.agent_id IS NOT NULL AND u.agent_id != '' THEN u.agent_id
+        ELSE COALESCE(ra.canonical_run_id, u.run_id)
+      END,
+      u.track,
+      u.row_key
+    ORDER BY
+      COALESCE(
+        ar.started_at IS NOT NULL
+        AND u.event_ts >= ar.started_at
+        AND (COALESCE(ar.has_open_segment, FALSE) OR u.event_ts < ar.stopped_at),
+        FALSE
+      ) DESC,
+      COALESCE(
+        ar.started_at IS NOT NULL
+        AND u.event_ts >= TIMESTAMP_SUB(ar.started_at, INTERVAL 60 SECOND)
+        AND (COALESCE(ar.has_open_segment, FALSE) OR u.event_ts <= TIMESTAMP_ADD(ar.stopped_at, INTERVAL 60 SECOND)),
+        FALSE
+      ) DESC,
+      COALESCE(ar.started_at, TIMESTAMP '9999-12-31 00:00:00 UTC') ASC,
+      (u.run_id = COALESCE(ra.canonical_run_id, u.run_id)) DESC,
+      COALESCE(ra.canonical_run_id, u.run_id) ASC,
+      u.event_ts ASC
   ) = 1
 ),
 run_meta AS (

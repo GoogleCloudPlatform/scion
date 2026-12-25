@@ -177,9 +177,11 @@ run "views_enabled_provisions_precedence_table_seed_and_all_ten_views" {
       google_bigquery_table.view_usage_best[0].view[0].use_legacy_sql == false &&
       !can(regex("\\$\\{[^}]+\\}", google_bigquery_table.view_usage_best[0].view[0].query)) &&
       strcontains(google_bigquery_table.view_usage_best[0].view[0].query, "usage_source_precedence_effective") &&
+      strcontains(google_bigquery_table.view_usage_best[0].view[0].query, "agent_runs") &&
+      strcontains(google_bigquery_table.view_usage_best[0].view[0].query, "INTERVAL 60 SECOND") &&
       strcontains(google_bigquery_table.view_usage_best[0].view[0].query, "source_fallback")
     )
-    error_message = "usage_best view must apply usage_source_precedence_effective with source_fallback."
+    error_message = "usage_best view must apply cross-run Track 2 dedupe via agent_runs and usage_source_precedence_effective with source_fallback."
   }
 
   assert {
@@ -188,10 +190,12 @@ run "views_enabled_provisions_precedence_table_seed_and_all_ten_views" {
       google_bigquery_table.view_usage_reconciliation[0].view[0].use_legacy_sql == false &&
       !can(regex("\\$\\{[^}]+\\}", google_bigquery_table.view_usage_reconciliation[0].view[0].query)) &&
       strcontains(google_bigquery_table.view_usage_reconciliation[0].view[0].query, "usage_rows") &&
+      strcontains(google_bigquery_table.view_usage_reconciliation[0].view[0].query, "agent_runs") &&
+      strcontains(google_bigquery_table.view_usage_reconciliation[0].view[0].query, "INTERVAL 60 SECOND") &&
       strcontains(google_bigquery_table.view_usage_reconciliation[0].view[0].query, "usage_source_precedence_effective") &&
       strcontains(google_bigquery_table.view_usage_reconciliation[0].view[0].query, "delta_total_tokens_pct")
     )
-    error_message = "usage_reconciliation view must compare Track 1 vs Track 2 totals and signed % delta via usage_source_precedence_effective."
+    error_message = "usage_reconciliation view must apply cross-run Track 2 dedupe via agent_runs and compare Track 1 vs Track 2 totals and signed % delta via usage_source_precedence_effective."
   }
 
   assert {
