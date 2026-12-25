@@ -60,6 +60,7 @@ func newOAuthIntegrationStack(t *testing.T, publicURL string, staticClients []co
 	hubSrv, err := hub.New(hub.ServerConfig{
 		Host:                  "127.0.0.1",
 		Port:                  0,
+		HubID:                 "oauth-integration-hub",
 		HubEndpoint:           "https://hub.example.com",
 		AdminEmails:           []string{"alice@example.com"},
 		MCPPublicURL:          publicURL,

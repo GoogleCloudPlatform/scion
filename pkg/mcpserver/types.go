@@ -80,6 +80,7 @@ type Principal struct {
 	Display        string
 	CredentialKind string
 	OAuthResource  string
+	OAuthScopes    []string
 }
 
 // AgentRef is the minimal MCP projection of a project agent (§4.4).

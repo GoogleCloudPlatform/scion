@@ -41,7 +41,7 @@ func (s *Service) HandleProtectedResourceMetadata(w http.ResponseWriter, r *http
 	meta := oauthex.ProtectedResourceMetadata{
 		Resource:               ep.ResourceURL,
 		AuthorizationServers:   []string{ep.IssuerURL},
-		ScopesSupported:        SupportedScopes(),
+		ScopesSupported:        SupportedScopesFor(s.artifactsAppsEnabled()),
 		BearerMethodsSupported: []string{"header"},
 		ResourceName:           "Scion MCP Server",
 	}
@@ -72,7 +72,7 @@ func (s *Service) HandleAuthorizationServerMetadata(w http.ResponseWriter, r *ht
 		RegistrationEndpoint:                   ep.RegistrationEndpoint,
 		RevocationEndpoint:                     ep.RevocationEndpoint,
 		RevocationEndpointAuthMethodsSupported: []string{"none"},
-		ScopesSupported:                        SupportedScopes(),
+		ScopesSupported:                        SupportedScopesFor(s.artifactsAppsEnabled()),
 		ResponseTypesSupported:                 []string{"code"},
 		GrantTypesSupported:                    []string{"authorization_code", "refresh_token"},
 		TokenEndpointAuthMethodsSupported:      []string{"none"},

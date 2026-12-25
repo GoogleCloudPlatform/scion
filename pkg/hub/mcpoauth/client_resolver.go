@@ -166,10 +166,11 @@ func (s *Service) resolveDCRClient(ctx context.Context, clientID string) (*Resol
 		name = c.ClientID
 	}
 	return &ResolvedClient{
-		ClientID:     c.ClientID,
-		ClientName:   name,
-		ClientKind:   store.MCPOAuthClientKindDCR,
-		RedirectURIs: append([]string(nil), c.RedirectURIs...),
+		ClientID:      c.ClientID,
+		ClientName:    name,
+		ClientKind:    store.MCPOAuthClientKindDCR,
+		RedirectURIs:  append([]string(nil), c.RedirectURIs...),
+		AllowedScopes: append([]string(nil), c.AllowedScopes...),
 	}, true
 }
 
@@ -216,6 +217,7 @@ type cimdDocument struct {
 	ClientName              string   `json:"client_name"`
 	RedirectURIs            []string `json:"redirect_uris"`
 	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
+	Scope                   string   `json:"scope,omitempty"`
 }
 
 func (s *Service) resolveCIMDClient(ctx context.Context, clientID string) (*ResolvedClient, bool) {
@@ -281,12 +283,18 @@ func (s *Service) resolveCIMDClient(ctx context.Context, clientID string) (*Reso
 		}
 	}
 
+	registeredScopes, err := ValidateRegisteredScopes(doc.Scope, s.artifactsAppsEnabled())
+	if err != nil {
+		return nil, false
+	}
+
 	name := sanitizeCIMDClientName(doc.ClientName, doc.ClientID)
 	resolved := &ResolvedClient{
-		ClientID:     doc.ClientID,
-		ClientName:   name,
-		ClientKind:   store.MCPOAuthClientKindCIMD,
-		RedirectURIs: append([]string(nil), doc.RedirectURIs...),
+		ClientID:      doc.ClientID,
+		ClientName:    name,
+		ClientKind:    store.MCPOAuthClientKindCIMD,
+		RedirectURIs:  append([]string(nil), doc.RedirectURIs...),
+		AllowedScopes: registeredScopes,
 	}
 
 	ttl := parseCIMDCacheTTL(resp.Header.Get("Cache-Control"))

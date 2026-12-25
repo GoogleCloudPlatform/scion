@@ -474,6 +474,10 @@ func (s *Service) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request
 		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "failed to compute permission ceiling for requested scopes")
 		return
 	}
+	if !CeilingAllowsAll(grant.NormalizedCeiling(), ceiling) {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "requested scopes exceed grant permission ceiling")
+		return
+	}
 
 	user, err := st.GetUser(r.Context(), rt.UserID)
 	if err != nil {

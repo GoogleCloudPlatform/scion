@@ -71,6 +71,7 @@ func entClientToStore(e *ent.MCPOAuthClient) *store.MCPOAuthClient {
 		ClientID:           e.ClientID,
 		ClientName:         e.ClientName,
 		RedirectURIs:       unmarshalStringSliceJSON(e.RedirectUris),
+		AllowedScopes:      unmarshalStringSliceJSON(e.AllowedScopes),
 		RegistrationIPHash: e.RegistrationIPHash,
 		LastUsedAt:         e.LastUsedAt,
 		CreatedAt:          e.CreatedAt,
@@ -195,6 +196,13 @@ func (s *MCPOAuthStore) CreateMCPOAuthClient(ctx context.Context, c *store.MCPOA
 		SetRedirectUris(urisJSON).
 		SetRegistrationIPHash(c.RegistrationIPHash).
 		SetCreatedAt(c.CreatedAt)
+	if len(c.AllowedScopes) > 0 {
+		scopesJSON, err := marshalStringSliceJSON(c.AllowedScopes)
+		if err != nil {
+			return fmt.Errorf("marshal allowed_scopes: %w", err)
+		}
+		b = b.SetAllowedScopes(scopesJSON)
+	}
 	if c.LastUsedAt != nil {
 		t := c.LastUsedAt.UTC().Truncate(time.Microsecond)
 		c.LastUsedAt = &t

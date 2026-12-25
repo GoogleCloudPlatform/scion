@@ -122,6 +122,12 @@ func (s *Service) HandleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	registeredScopes, err := ValidateRegisteredScopes(req.Scope, s.artifactsAppsEnabled())
+	if err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_client_metadata", err.Error())
+		return
+	}
+
 	st := s.deps.Store()
 	if st == nil {
 		writeOAuthError(w, http.StatusServiceUnavailable, "server_error", "store unavailable")
@@ -154,6 +160,7 @@ func (s *Service) HandleRegister(w http.ResponseWriter, r *http.Request) {
 		ClientID:           clientID,
 		ClientName:         clientName,
 		RedirectURIs:       redirectURIs,
+		AllowedScopes:      registeredScopes,
 		RegistrationIPHash: ipHash,
 		CreatedAt:          now,
 		ExpiresAt:          &expiresAt,
@@ -175,6 +182,7 @@ func (s *Service) HandleRegister(w http.ResponseWriter, r *http.Request) {
 			GrantTypes:              grantTypes,
 			ResponseTypes:           responseTypes,
 			TokenEndpointAuthMethod: "none",
+			Scope:                   strings.Join(registeredScopes, " "),
 		},
 		ClientID:         clientID,
 		ClientIDIssuedAt: now,

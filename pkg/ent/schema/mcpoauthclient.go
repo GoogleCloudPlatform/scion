@@ -44,6 +44,8 @@ func (MCPOAuthClient) Fields() []ent.Field {
 			Default(""),
 		field.String("redirect_uris").
 			NotEmpty(),
+		field.String("allowed_scopes").
+			Default(""),
 		field.String("registration_ip_hash").
 			Default(""),
 		field.Time("last_used_at").

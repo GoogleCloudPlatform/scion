@@ -31,8 +31,10 @@ import (
 )
 
 const (
-	oauthAccessTokenPrefix = "scion_oat_"
-	oauthScopeMessaging    = "mcp:messaging"
+	oauthAccessTokenPrefix  = "scion_oat_"
+	oauthScopeMessagingRead = "mcp:messaging:read"
+	oauthScopeMessaging     = "mcp:messaging"
+	oauthScopeArtifactRead  = "mcp:artifact:read"
 )
 
 var errOAuthProxyTransportAuth = errors.New("mcpserver: bridge transport auth failed")

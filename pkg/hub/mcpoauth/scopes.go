@@ -26,6 +26,9 @@ const (
 	ScopeMessagingRead = "mcp:messaging:read"
 	// ScopeMessaging grants full MCP messaging access (read + send).
 	ScopeMessaging = "mcp:messaging"
+	// ScopeArtifactRead grants read-only access to permitted artifacts and
+	// interactive app previews (sole selector: artifact:read).
+	ScopeArtifactRead = "mcp:artifact:read"
 )
 
 var (
@@ -45,27 +48,95 @@ var (
 		"agent:message",
 		"inbox:write",
 	}
+	artifactReadSelectors = []string{
+		"artifact:read",
+	}
+
+	// allKnownScopes defines the canonical order of all recognized OAuth scope
+	// names, kept separate from currently advertised scopes so existing grants
+	// remain recognizable during refresh/rollback even when a feature flag is off.
+	allKnownScopes = []string{
+		ScopeMessagingRead,
+		ScopeMessaging,
+		ScopeArtifactRead,
+	}
 )
 
-// SupportedScopes returns the canonical list of OAuth scopes advertised in
-// RFC 9728 PRM and RFC 8414 AS metadata.
+// SupportedScopes returns the baseline list of OAuth scopes advertised when
+// optional feature-gated scopes are disabled.
 func SupportedScopes() []string {
+	return SupportedScopesFor(false)
+}
+
+// SupportedScopesFor returns the canonical list of OAuth scopes advertised in
+// RFC 9728 PRM and RFC 8414 AS metadata for the given feature-flag state.
+func SupportedScopesFor(artifactsAppsEnabled bool) []string {
+	if artifactsAppsEnabled {
+		return []string{ScopeMessagingRead, ScopeMessaging, ScopeArtifactRead}
+	}
 	return []string{ScopeMessagingRead, ScopeMessaging}
 }
 
-func isSupportedScope(scope string) bool {
-	return scope == ScopeMessagingRead || scope == ScopeMessaging
+func isKnownScope(scope string) bool {
+	return scope == ScopeMessagingRead || scope == ScopeMessaging || scope == ScopeArtifactRead
 }
 
-// ValidateAndNormalizeScopes parses a space-delimited OAuth scope string,
-// defaulting to mcp:messaging when empty, and verifies every requested scope
-// is supported and permitted by allowedScopes (if non-empty).
-func ValidateAndNormalizeScopes(raw string, allowedScopes []string) ([]string, error) {
+func isAdvertisedScope(scope string, artifactsAppsEnabled bool) bool {
+	switch scope {
+	case ScopeMessagingRead, ScopeMessaging:
+		return true
+	case ScopeArtifactRead:
+		return artifactsAppsEnabled
+	default:
+		return false
+	}
+}
+
+// ValidateRegisteredScopes parses an optional space-delimited scope string from
+// DCR or CIMD client registration metadata. An empty string returns (nil, nil)
+// meaning no client-level scope ceiling was registered. When non-empty, every
+// scope must be currently supported and is returned in canonical order.
+func ValidateRegisteredScopes(raw string, artifactsAppsEnabled bool) ([]string, error) {
 	fields := strings.Fields(raw)
 	if len(fields) == 0 {
-		fields = []string{ScopeMessaging}
+		return nil, nil
 	}
+	seen := make(map[string]bool, len(fields))
+	for _, s := range fields {
+		if !isAdvertisedScope(s, artifactsAppsEnabled) {
+			return nil, fmt.Errorf("unsupported scope %q", s)
+		}
+		seen[s] = true
+	}
+	supported := SupportedScopesFor(artifactsAppsEnabled)
+	out := make([]string, 0, len(seen))
+	for _, canonical := range supported {
+		if seen[canonical] {
+			out = append(out, canonical)
+		}
+	}
+	return out, nil
+}
 
+// ValidateAndNormalizeScopes parses a space-delimited OAuth scope string with
+// optional feature-gated scopes disabled.
+func ValidateAndNormalizeScopes(raw string, allowedScopes []string) ([]string, error) {
+	return ValidateAndNormalizeScopesFor(raw, allowedScopes, false)
+}
+
+// ValidateAndNormalizeScopesFor parses a space-delimited OAuth scope string and
+// verifies every requested scope is currently supported and permitted by
+// allowedScopes (if non-empty).
+//
+// When raw is empty (omitted scope on fresh authorization):
+//   - If allowedScopes forbids mcp:messaging, an explicit allowed scope request
+//     is required (returns an error rather than inferring broader access).
+//   - Otherwise, starts with mcp:messaging and adds mcp:artifact:read when
+//     artifactsAppsEnabled is true and client policy permits it.
+//
+// When raw is non-empty (explicit scope request), only the explicitly requested
+// scopes are validated and returned; mcp:artifact:read is never appended.
+func ValidateAndNormalizeScopesFor(raw string, allowedScopes []string, artifactsAppsEnabled bool) ([]string, error) {
 	var allowedSet map[string]bool
 	if len(allowedScopes) > 0 {
 		allowedSet = make(map[string]bool, len(allowedScopes))
@@ -74,9 +145,20 @@ func ValidateAndNormalizeScopes(raw string, allowedScopes []string) ([]string, e
 		}
 	}
 
+	fields := strings.Fields(raw)
+	if len(fields) == 0 {
+		if allowedSet != nil && !allowedSet[ScopeMessaging] {
+			return nil, fmt.Errorf("scope %q is not allowed for this client", ScopeMessaging)
+		}
+		fields = []string{ScopeMessaging}
+		if artifactsAppsEnabled && (allowedSet == nil || allowedSet[ScopeArtifactRead]) {
+			fields = append(fields, ScopeArtifactRead)
+		}
+	}
+
 	seen := make(map[string]bool, len(fields))
 	for _, s := range fields {
-		if !isSupportedScope(s) {
+		if !isAdvertisedScope(s, artifactsAppsEnabled) {
 			return nil, fmt.Errorf("unsupported scope %q", s)
 		}
 		if allowedSet != nil && !allowedSet[s] {
@@ -86,7 +168,7 @@ func ValidateAndNormalizeScopes(raw string, allowedScopes []string) ([]string, e
 	}
 
 	out := make([]string, 0, len(seen))
-	for _, canonical := range SupportedScopes() {
+	for _, canonical := range SupportedScopesFor(artifactsAppsEnabled) {
 		if seen[canonical] {
 			out = append(out, canonical)
 		}
@@ -97,13 +179,15 @@ func ValidateAndNormalizeScopes(raw string, allowedScopes []string) ([]string, e
 // ResolveRefreshScopes resolves the optional space-delimited scope parameter
 // for a grant_type=refresh_token request against grantScopes. When raw is
 // empty, grantScopes are preserved verbatim (in canonical order). When raw is
-// non-empty, every requested scope must be supported and permitted by
-// grantScopes (allowing down-scoping from mcp:messaging to mcp:messaging:read,
-// while rejecting up-scoping or unknown scopes).
+// non-empty, every requested scope must be a recognized scope and permitted by
+// grantScopes (allowing down-scoping from mcp:messaging to mcp:messaging:read
+// or dropping scopes from a multi-scope grant, while rejecting up-scoping or
+// unknown scopes). Recognition of stored scope names is intentionally decoupled
+// from currently advertised scopes so rollbacks never break existing grants.
 func ResolveRefreshScopes(raw string, grantScopes []string) ([]string, error) {
 	allowed := make(map[string]bool, len(grantScopes)+1)
 	for _, s := range grantScopes {
-		if !isSupportedScope(s) {
+		if !isKnownScope(s) {
 			return nil, fmt.Errorf("grant contains unsupported scope %q", s)
 		}
 		allowed[s] = true
@@ -122,7 +206,7 @@ func ResolveRefreshScopes(raw string, grantScopes []string) ([]string, error) {
 		for _, s := range grantScopes {
 			grantSet[s] = true
 		}
-		for _, canonical := range SupportedScopes() {
+		for _, canonical := range allKnownScopes {
 			if grantSet[canonical] {
 				out = append(out, canonical)
 			}
@@ -132,7 +216,7 @@ func ResolveRefreshScopes(raw string, grantScopes []string) ([]string, error) {
 
 	seen := make(map[string]bool, len(fields))
 	for _, s := range fields {
-		if !isSupportedScope(s) {
+		if !isKnownScope(s) {
 			return nil, fmt.Errorf("unsupported scope %q", s)
 		}
 		if !allowed[s] {
@@ -142,7 +226,7 @@ func ResolveRefreshScopes(raw string, grantScopes []string) ([]string, error) {
 	}
 
 	out := make([]string, 0, len(seen))
-	for _, canonical := range SupportedScopes() {
+	for _, canonical := range allKnownScopes {
 		if seen[canonical] {
 			out = append(out, canonical)
 		}
@@ -157,7 +241,7 @@ func CeilingForScopes(scopes []string) (permissions.FrozenPermissionCeiling, boo
 		return permissions.FrozenPermissionCeiling{}, false
 	}
 	seen := make(map[string]bool)
-	selectors := make([]string, 0, len(messagingWriteSelectors))
+	selectors := make([]string, 0, len(messagingWriteSelectors)+len(artifactReadSelectors))
 	addAll := func(items []string) {
 		for _, item := range items {
 			if !seen[item] {
@@ -172,9 +256,25 @@ func CeilingForScopes(scopes []string) (permissions.FrozenPermissionCeiling, boo
 			addAll(messagingReadSelectors)
 		case ScopeMessaging:
 			addAll(messagingWriteSelectors)
+		case ScopeArtifactRead:
+			addAll(artifactReadSelectors)
 		default:
 			return permissions.FrozenPermissionCeiling{}, false
 		}
 	}
 	return permissions.BuildCeilingFromSelectors(selectors)
+}
+
+// CeilingAllowsAll reports whether parent is a valid CeilingVersionV1 ceiling
+// that permits every permission ID in child.
+func CeilingAllowsAll(parent, child permissions.FrozenPermissionCeiling) bool {
+	if parent.Version != permissions.CeilingVersionV1 || child.Version != permissions.CeilingVersionV1 {
+		return false
+	}
+	for _, permID := range child.PermissionIDs {
+		if !parent.Allows(permID) {
+			return false
+		}
+	}
+	return true
 }

@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -112,6 +113,13 @@ func (s *Server) dispatchMCP(next http.Handler) http.Handler {
 						writeJSONRPCErrorResponse(w, http.StatusBadRequest, item.ID, newJSONRPCError(jsonrpc.CodeInvalidRequest, "JSON-RPC batch requests are not supported for events/* methods", nil))
 						return
 					}
+					if auth, ok := requestAuthFromContext(r.Context()); ok {
+						if missingScope := s.missingOAuthScopeForRPC(r.Context(), auth, item); missingScope != "" {
+							w.Header().Set("WWW-Authenticate", s.buildWWWAuthenticate(r.Context(), auth.Credential, "insufficient_scope", missingScope))
+							writeJSONError(w, http.StatusForbidden, "insufficient_scope", fmt.Sprintf("OAuth access token lacks required scope %s", missingScope))
+							return
+						}
+					}
 				}
 			} else {
 				rpcReq, hasCaseDup, decErr := decodeRawJSONRPC(trimmedBody)
@@ -126,6 +134,13 @@ func (s *Server) dispatchMCP(next http.Handler) http.Handler {
 					s.auditEventCall(nil, auth, rpcReq.Method, "", "invalid_request", http.StatusBadRequest, 0)
 					writeJSONRPCErrorResponse(w, http.StatusBadRequest, rpcReq.ID, newJSONRPCError(jsonrpc.CodeInvalidRequest, "ambiguous case-variant JSON-RPC keys are not allowed", nil))
 					return
+				}
+				if auth, ok := requestAuthFromContext(r.Context()); ok {
+					if missingScope := s.missingOAuthScopeForRPC(r.Context(), auth, rpcReq); missingScope != "" {
+						w.Header().Set("WWW-Authenticate", s.buildWWWAuthenticate(r.Context(), auth.Credential, "insufficient_scope", missingScope))
+						writeJSONError(w, http.StatusForbidden, "insufficient_scope", fmt.Sprintf("OAuth access token lacks required scope %s", missingScope))
+						return
+					}
 				}
 				if strings.HasPrefix(rpcReq.Method, "events/") {
 					if !s.validateEventsRoutingHeaders(w, r, rpcReq) {
@@ -174,6 +189,64 @@ func decodeRawJSONRPC(b []byte) (req rawJSONRPCRequest, hasCaseVariantDup bool, 
 	req.ID = m["id"]
 	req.Params = m["params"]
 	return req, hasCaseVariantDup, nil
+}
+
+// missingOAuthScopeForRPC returns the required OAuth scope when an OAuth 2.1
+// access token demonstrably lacks the scope needed for rpcReq at the HTTP
+// transport boundary, enabling a 403 insufficient_scope challenge without
+// conflating scope absence with per-resource ACL denials.
+func (s *Server) missingOAuthScopeForRPC(ctx context.Context, auth requestAuth, rpcReq rawJSONRPCRequest) string {
+	if auth.Principal.CredentialKind != "oauth" || len(auth.Principal.OAuthScopes) == 0 {
+		return ""
+	}
+	scopes := auth.Principal.OAuthScopes
+	switch rpcReq.Method {
+	case "tools/call":
+		var params struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(rpcReq.Params, &params); err != nil {
+			return ""
+		}
+		switch params.Name {
+		case "open_app":
+			if s.artifactsAppsEnabled(ctx, auth.Credential) && !slices.Contains(scopes, oauthScopeArtifactRead) {
+				return oauthScopeArtifactRead
+			}
+		case "send_message":
+			if !slices.Contains(scopes, oauthScopeMessaging) {
+				return oauthScopeMessaging
+			}
+		case "list_agents", "list_conversations", "read_messages", "wait_for_messages":
+			if !hasAnyOAuthScope(scopes, oauthScopeMessagingRead, oauthScopeMessaging) {
+				return oauthScopeMessagingRead
+			}
+		}
+	case "resources/read":
+		var params struct {
+			URI string `json:"uri"`
+		}
+		if err := json.Unmarshal(rpcReq.Params, &params); err != nil {
+			return ""
+		}
+		if strings.HasPrefix(params.URI, "scion://conversations/") && !hasAnyOAuthScope(scopes, oauthScopeMessagingRead, oauthScopeMessaging) {
+			return oauthScopeMessagingRead
+		}
+	default:
+		if strings.HasPrefix(rpcReq.Method, "events/") && !hasAnyOAuthScope(scopes, oauthScopeMessagingRead, oauthScopeMessaging) {
+			return oauthScopeMessagingRead
+		}
+	}
+	return ""
+}
+
+func hasAnyOAuthScope(have []string, want ...string) bool {
+	for _, w := range want {
+		if slices.Contains(have, w) {
+			return true
+		}
+	}
+	return false
 }
 
 // validateEventsRoutingHeaders enforces SEP-2243 Mcp-Method and Mcp-Name

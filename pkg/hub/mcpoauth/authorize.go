@@ -27,6 +27,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -103,7 +104,7 @@ func (s *Service) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	scopes, err := ValidateAndNormalizeScopes(q.Get("scope"), client.AllowedScopes)
+	scopes, err := ValidateAndNormalizeScopesFor(q.Get("scope"), client.AllowedScopes, s.artifactsAppsEnabled())
 	if err != nil {
 		redirectOAuthError(w, r, redirectURI, "invalid_scope", err.Error(), state)
 		return
@@ -327,6 +328,13 @@ func (s *Service) handleConsentPost(w http.ResponseWriter, r *http.Request, requ
 			writeOAuthError(w, http.StatusForbidden, "access_denied", "caller cannot access the selected project")
 			return
 		}
+	}
+
+	// Recheck feature eligibility before issuing a pending grant so disabling
+	// hub.artifacts_apps after GET /oauth/authorize cannot mint artifact read.
+	if slices.Contains(authReq.Scopes, ScopeArtifactRead) && !s.artifactsAppsEnabled() {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "scope \"mcp:artifact:read\" is not enabled")
+		return
 	}
 
 	ceiling, ok := CeilingForScopes(authReq.Scopes)

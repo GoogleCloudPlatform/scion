@@ -24,6 +24,8 @@ type MCPOAuthClient struct {
 	ClientName string `json:"client_name,omitempty"`
 	// RedirectUris holds the value of the "redirect_uris" field.
 	RedirectUris string `json:"redirect_uris,omitempty"`
+	// AllowedScopes holds the value of the "allowed_scopes" field.
+	AllowedScopes string `json:"allowed_scopes,omitempty"`
 	// RegistrationIPHash holds the value of the "registration_ip_hash" field.
 	RegistrationIPHash string `json:"registration_ip_hash,omitempty"`
 	// LastUsedAt holds the value of the "last_used_at" field.
@@ -40,7 +42,7 @@ func (*MCPOAuthClient) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case mcpoauthclient.FieldClientID, mcpoauthclient.FieldClientName, mcpoauthclient.FieldRedirectUris, mcpoauthclient.FieldRegistrationIPHash:
+		case mcpoauthclient.FieldClientID, mcpoauthclient.FieldClientName, mcpoauthclient.FieldRedirectUris, mcpoauthclient.FieldAllowedScopes, mcpoauthclient.FieldRegistrationIPHash:
 			values[i] = new(sql.NullString)
 		case mcpoauthclient.FieldLastUsedAt, mcpoauthclient.FieldCreatedAt, mcpoauthclient.FieldExpiresAt:
 			values[i] = new(sql.NullTime)
@@ -84,6 +86,12 @@ func (_m *MCPOAuthClient) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field redirect_uris", values[i])
 			} else if value.Valid {
 				_m.RedirectUris = value.String
+			}
+		case mcpoauthclient.FieldAllowedScopes:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field allowed_scopes", values[i])
+			} else if value.Valid {
+				_m.AllowedScopes = value.String
 			}
 		case mcpoauthclient.FieldRegistrationIPHash:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -155,6 +163,9 @@ func (_m *MCPOAuthClient) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("redirect_uris=")
 	builder.WriteString(_m.RedirectUris)
+	builder.WriteString(", ")
+	builder.WriteString("allowed_scopes=")
+	builder.WriteString(_m.AllowedScopes)
 	builder.WriteString(", ")
 	builder.WriteString("registration_ip_hash=")
 	builder.WriteString(_m.RegistrationIPHash)

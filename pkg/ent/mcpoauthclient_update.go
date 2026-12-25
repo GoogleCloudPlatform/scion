@@ -70,6 +70,20 @@ func (_u *MCPOAuthClientUpdate) SetNillableRedirectUris(v *string) *MCPOAuthClie
 	return _u
 }
 
+// SetAllowedScopes sets the "allowed_scopes" field.
+func (_u *MCPOAuthClientUpdate) SetAllowedScopes(v string) *MCPOAuthClientUpdate {
+	_u.mutation.SetAllowedScopes(v)
+	return _u
+}
+
+// SetNillableAllowedScopes sets the "allowed_scopes" field if the given value is not nil.
+func (_u *MCPOAuthClientUpdate) SetNillableAllowedScopes(v *string) *MCPOAuthClientUpdate {
+	if v != nil {
+		_u.SetAllowedScopes(*v)
+	}
+	return _u
+}
+
 // SetRegistrationIPHash sets the "registration_ip_hash" field.
 func (_u *MCPOAuthClientUpdate) SetRegistrationIPHash(v string) *MCPOAuthClientUpdate {
 	_u.mutation.SetRegistrationIPHash(v)
@@ -192,6 +206,9 @@ func (_u *MCPOAuthClientUpdate) sqlSave(ctx context.Context) (_node int, err err
 	if value, ok := _u.mutation.RedirectUris(); ok {
 		_spec.SetField(mcpoauthclient.FieldRedirectUris, field.TypeString, value)
 	}
+	if value, ok := _u.mutation.AllowedScopes(); ok {
+		_spec.SetField(mcpoauthclient.FieldAllowedScopes, field.TypeString, value)
+	}
 	if value, ok := _u.mutation.RegistrationIPHash(); ok {
 		_spec.SetField(mcpoauthclient.FieldRegistrationIPHash, field.TypeString, value)
 	}
@@ -265,6 +282,20 @@ func (_u *MCPOAuthClientUpdateOne) SetRedirectUris(v string) *MCPOAuthClientUpda
 func (_u *MCPOAuthClientUpdateOne) SetNillableRedirectUris(v *string) *MCPOAuthClientUpdateOne {
 	if v != nil {
 		_u.SetRedirectUris(*v)
+	}
+	return _u
+}
+
+// SetAllowedScopes sets the "allowed_scopes" field.
+func (_u *MCPOAuthClientUpdateOne) SetAllowedScopes(v string) *MCPOAuthClientUpdateOne {
+	_u.mutation.SetAllowedScopes(v)
+	return _u
+}
+
+// SetNillableAllowedScopes sets the "allowed_scopes" field if the given value is not nil.
+func (_u *MCPOAuthClientUpdateOne) SetNillableAllowedScopes(v *string) *MCPOAuthClientUpdateOne {
+	if v != nil {
+		_u.SetAllowedScopes(*v)
 	}
 	return _u
 }
@@ -420,6 +451,9 @@ func (_u *MCPOAuthClientUpdateOne) sqlSave(ctx context.Context) (_node *MCPOAuth
 	}
 	if value, ok := _u.mutation.RedirectUris(); ok {
 		_spec.SetField(mcpoauthclient.FieldRedirectUris, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.AllowedScopes(); ok {
+		_spec.SetField(mcpoauthclient.FieldAllowedScopes, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.RegistrationIPHash(); ok {
 		_spec.SetField(mcpoauthclient.FieldRegistrationIPHash, field.TypeString, value)
