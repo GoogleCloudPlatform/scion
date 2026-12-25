@@ -169,12 +169,14 @@ export function agentEditPlaceholders(agent: Agent): Record<string, AgentConfigP
 }
 
 /**
- * The stored values the form shows: the agent's inline config, with the
+ * The stored values the form shows: the agent's next-run inline config (with
+ * pending edits overlaid when the hub returned effectiveNextRun), with the
  * task the hub re-sends at a fresh start when the inline config has none.
  */
 export function agentEditValues(agent: Agent): AgentInlineConfig {
-  const inline = agent.appliedConfig?.inlineConfig ?? {};
-  const task = inline.task || agent.appliedConfig?.task;
+  const effective = agent.effectiveNextRun ?? agent.appliedConfig;
+  const inline = effective?.inlineConfig ?? {};
+  const task = inline.task || effective?.task;
   return task ? { ...inline, task } : inline;
 }
 
@@ -184,6 +186,7 @@ export function agentEditValues(agent: Agent): AgentInlineConfig {
  */
 export function agentEditTopValues(agent: Agent, hubAutoExpose = false): AgentConfigEditValues {
   const applied = agent.appliedConfig;
+  const effective = agent.effectiveNextRun ?? applied;
   return {
     name: agent.name,
     labels: agent.labels ?? {},
@@ -194,14 +197,14 @@ export function agentEditTopValues(agent: Agent, hubAutoExpose = false): AgentCo
     suspendPolicy: agent.suspendPolicy,
     messageMode: agent.messageMode,
     agentRole: applied?.agentRole,
-    env: applied?.env,
+    env: effective?.env,
     // The hub returns the env only to a caller with attach access.
     envVisible: can(agent._capabilities, 'attach'),
     // The explicit record, as the hub reads it: CreateInputs when the agent
     // has them, else the inline config.
     explicitEnv: applied?.createInputs
       ? applied.createInputs.inlineConfig?.env
-      : applied?.inlineConfig?.env,
+      : effective?.inlineConfig?.env,
     autoExposeHubDefault: hubAutoExpose,
     detailHref: `/agents/${encodeURIComponent(agent.id)}`,
     avatar: agent.avatar,
@@ -437,7 +440,7 @@ export class ScionPageAgentEdit extends LitElement {
     this.loading = first;
     this.error = null;
     try {
-      const res = await apiFetch(`/api/v1/agents/${encodeURIComponent(this.agentId)}`);
+      const res = await apiFetch(`/api/v1/agents/${encodeURIComponent(this.agentId)}?view=edit`);
       if (res.status === 404) {
         this.notFound = true;
         return;

@@ -856,7 +856,7 @@ describe('agent edit page phases and gate', () => {
     const el = await mount(makeAgent('stopped', 5));
     expect(el.shadowRoot!.querySelector('scion-page-404')).toBeNull();
     expect(formOf(el)).not.toBeNull();
-    expect(calls.some((c) => c.url === '/api/v1/agents/a-1')).toBe(true);
+    expect(calls.some((c) => c.url === '/api/v1/agents/a-1?view=edit')).toBe(true);
   });
 });
 
@@ -1048,5 +1048,67 @@ describe('agent edit page config-only save on a running agent (ptone/scion#5721)
 
     await editField(el, 'name', { type: 'renamed-running' });
     expect(button(el, 'save-feedback')).toBeNull();
+  });
+});
+
+describe('agent edit page held edits on a running agent (ptone/scion#3977)', () => {
+  it('saves held T1 edits on a running agent, shows disposition toast, and reflects effectiveNextRun on reload', async () => {
+    const runningBefore = makeAgent('running', 5, {
+      editability: hubEditability('running', {
+        'config.max_turns': { tier: 'T1', disposition: 'held' },
+      }),
+    });
+    const runningAfter = makeAgent('running', 6, {
+      editability: hubEditability('running', {
+        'config.max_turns': { tier: 'T1', disposition: 'held' },
+      }),
+      pendingConfig: {
+        config: { max_turns: 40 },
+        savedBy: 'user:u-1',
+        savedByName: 'Alice',
+        savedAt: '2026-10-20T12:00:00Z',
+      },
+      effectiveNextRun: {
+        ...runningBefore.appliedConfig,
+        inlineConfig: {
+          ...runningBefore.appliedConfig!.inlineConfig,
+          max_turns: 40,
+        },
+      },
+    });
+    const el = await mount(runningBefore, runningAfter);
+    expect(button(el, 'save-start')).toBeNull();
+
+    await editField(el, 'config.max_turns', { type: '40' });
+    nextDisposition = { applied: [], held: ['config.max_turns'], heldForReincarnate: [] };
+    await click(el, 'save');
+
+    expect(patches().map((c) => c.body)).toEqual([{ stateVersion: 5, config: { max_turns: 40 } }]);
+    expect(posts()).toEqual([]);
+    expect(toasts).toEqual(['Saved max_turns for the next start.']);
+    expect(button(el, 'save-feedback')!.textContent).toContain(
+      'Saved max_turns for the next start.'
+    );
+    const maxTurnsInput = formOf(el)!.shadowRoot!.querySelector(
+      '.field[data-key="config.max_turns"] sl-input'
+    ) as HTMLInputElement;
+    expect(maxTurnsInput.value).toBe('40');
+  });
+
+  it('keeps stateVersion 409 conflict handling intact for held edits on a running agent', async () => {
+    const running = makeAgent('running', 5, {
+      editability: hubEditability('running', {
+        'config.max_turns': { tier: 'T1', disposition: 'held' },
+      }),
+    });
+    const el = await mount(running, makeAgent('running', 7, { editability: running.editability }));
+    await editField(el, 'config.max_turns', { type: '40' });
+    patchStatus = 409;
+    await click(el, 'save');
+    expect(button(el, 'conflict')).not.toBeNull();
+
+    await click(el, 'reload');
+    expect(button(el, 'conflict')).toBeNull();
+    expect(formOf(el)!.collectConfigPatch()).toEqual({ max_turns: 40 });
   });
 });

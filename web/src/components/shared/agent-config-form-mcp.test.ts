@@ -181,7 +181,17 @@ describe('scion-agent-config-form mcp_servers integration', () => {
       editability: makeEditability('held'),
     });
     const field = heldForm.fields.find((f) => f.key === 'config.mcp_servers')!;
-    expect(heldForm.fieldSaveable(field)).toBe(false);
+    expect(heldForm.fieldSaveable(field)).toBe(true);
     expect(heldForm.fieldState(field).disposition).toBe('held');
+
+    const lockedForm = await mountForm({
+      mode: 'edit',
+      values: { mcp_servers: {} },
+      editValues: { envVisible: true },
+      editability: makeEditability('locked'),
+    });
+    const lockedField = lockedForm.fields.find((f) => f.key === 'config.mcp_servers')!;
+    expect(lockedForm.fieldSaveable(lockedField)).toBe(false);
+    expect(lockedForm.fieldState(lockedField).disposition).toBe('locked');
   });
 });

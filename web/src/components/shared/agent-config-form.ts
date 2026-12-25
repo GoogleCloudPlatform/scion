@@ -46,8 +46,8 @@
  * edit). A summary strip counts the fields by disposition.
  *
  * Which dispositions can be saved today is decided in one place,
- * SAVEABLE_DISPOSITIONS: held and reincarnate-only edits are shown with
- * their badge but disabled until the hub stores them.
+ * SAVEABLE_DISPOSITIONS: held edits are saveable, while reincarnate-only edits
+ * are shown with their badge but disabled until reincarnation applies them.
  */
 
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
@@ -235,16 +235,16 @@ export function validateAgentSkillURIClient(
 export type AgentConfigGrouping = 'function' | 'tier';
 
 /**
- * Dispositions an edit can be saved with today. A held edit (a running
- * agent's container-creation fields) and a reincarnate-only edit (prompts,
- * role, GCP identity after creation) are rendered with their badge but
- * disabled, and never emitted, until the hub stores held edits
- * (ptone/scion#3976) and a reincarnation applies them (ptone/scion#3978);
- * those changes add 'held' and 'reincarnate' here.
+ * Dispositions an edit can be saved with today. Held edits (a running agent's
+ * container-creation fields) are stored by the hub for the next start
+ * (ptone/scion#3976, ptone/scion#3977). Reincarnate-only edits (prompts,
+ * role, GCP identity after creation) stay rendered with their badge, disabled,
+ * and never emitted until a reincarnation applies them (ptone/scion#3978).
  */
 export const SAVEABLE_DISPOSITIONS: ReadonlySet<AgentEditDisposition> = new Set([
   'now',
   'immediate',
+  'held',
 ]);
 
 /** How a field is edited and emitted. */

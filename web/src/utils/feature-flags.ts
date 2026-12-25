@@ -258,6 +258,19 @@ export const ADMIN_MANAGED_BROKERS_FLAG = 'hub.admin_managed_brokers';
 export const AGENT_EDIT_FLAG = 'web.agent_edit';
 
 /**
+ * Held config edits for running agents (hub.agent_edit_held, ptone/scion#3976,
+ * ptone/scion#3977): shows the Held-edits card and Discard action on the agent
+ * detail Configuration tab. Presentation only: the hub enforces the experiment
+ * on PATCH, GET ?view=edit, and DELETE /pending-config. Default ON.
+ */
+export const AGENT_EDIT_HELD_FLAG = 'hub.agent_edit_held';
+
+/** Whether held-edits UI surfaces are enabled in this session. */
+export function agentEditHeldEnabled(): boolean {
+  return isFeatureEnabled(AGENT_EDIT_HELD_FLAG);
+}
+
+/**
  * Agent limit ceilings (agent_policy.limit_ceilings, ptone/scion#9371):
  * shows the Admin Server Config Agent Limit Ceilings panel and ceiling hints.
  * Presentation only: Hub enforces ceilings on create/PUT/dispatch and returns
