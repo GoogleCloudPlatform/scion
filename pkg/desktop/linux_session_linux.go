@@ -157,7 +157,7 @@ func waitAllChildren(children []managedChild, timeout time.Duration) bool {
 	allDone := make(chan struct{})
 	go func() {
 		for _, ch := range children {
-			<-ch.done
+			_ = <-ch.done
 		}
 		close(allDone)
 	}()
