@@ -40,13 +40,24 @@ const (
 	RFBMsgClientCutText            byte = 6
 
 	// Server-to-client message types.
-	RFBMsgFramebufferUpdate byte = 0
+	RFBMsgFramebufferUpdate   byte = 0
+	RFBMsgSetColourMapEntries byte = 1
+	RFBMsgBell                byte = 2
+	RFBMsgServerCutText       byte = 3
 
 	// Encodings.
 	RFBEncodingRaw int32 = 0
 
 	// MaxClientCutTextBytes bounds clipboard payloads accepted from RFB viewers.
 	MaxClientCutTextBytes uint32 = 32 * 1024
+
+	// Upstream RFB protocol safety bounds against untrusted/malformed servers.
+	MaxRFBDimension          uint16 = 16384
+	MaxRFBFramebufferBytes   uint64 = 256 << 20 // 256 MiB
+	MaxRFBDesktopNameBytes   uint32 = 64 * 1024 // 64 KiB
+	MaxRFBServerCutTextBytes uint32 = 1 << 20   // 1 MiB
+	MaxRFBColourMapEntries   uint16 = 4096
+	MaxRFBRectsPerUpdate     uint16 = 4096
 )
 
 // X11 keysyms for modifier keys that must be released on control handoff or

@@ -1679,3 +1679,221 @@ func TestComponent_BrokerDesktopManager_ConcurrentReserveAndCreateIdempotent(t *
 	}
 	t.Cleanup(func() { _, _ = mgr.DeleteAllocation(results[0].AllocationID) })
 }
+
+func TestComponent_RFBCaptureSource_NonFramebufferMessagesDiscardedWithoutDesync(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	frame := MakeLiveTestFrame(16, 16, 1, 0xCA)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		br := bufio.NewReader(conn)
+		_, _ = conn.Write([]byte(RFBProtocolVersion38))
+		ver := make([]byte, 12)
+		if _, err := io.ReadFull(br, ver); err != nil {
+			return
+		}
+		_, _ = conn.Write([]byte{1, RFBSecurityNone})
+		_, _ = br.ReadByte()
+		_, _ = conn.Write([]byte{0, 0, 0, 0})
+		_, _ = br.ReadByte()
+		_, _ = conn.Write(EncodeRFBServerInit(16, 16, "CutTextAndBell"))
+
+		for {
+			msgType, err := br.ReadByte()
+			if err != nil {
+				return
+			}
+			switch msgType {
+			case RFBMsgSetPixelFormat:
+				var pf [19]byte
+				_, _ = io.ReadFull(br, pf[:])
+			case RFBMsgSetEncodings:
+				var hdr [3]byte
+				_, _ = io.ReadFull(br, hdr[:])
+				n := int(binary.BigEndian.Uint16(hdr[1:3]))
+				_, _ = io.ReadFull(br, make([]byte, n*4))
+			case RFBMsgFramebufferUpdateRequest:
+				var req [9]byte
+				_, _ = io.ReadFull(br, req[:])
+				if req[0] == 0 {
+					// Send ServerCutText("hi") + Bell BEFORE the real FramebufferUpdate.
+					cut := []byte{RFBMsgServerCutText, 0, 0, 0, 0, 0, 0, 2, 'h', 'i'}
+					_, _ = conn.Write(cut)
+					_, _ = conn.Write([]byte{RFBMsgBell})
+					_, _ = conn.Write(EncodeRFBFramebufferUpdateRaw(frame))
+				}
+			}
+		}
+	}()
+
+	src := NewRFBCaptureSource(ln.Addr().String(), 1)
+	var frameCount atomic.Int64
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		_ = src.Start(ctx, func(fb *Framebuffer) {
+			if fb != nil && fb.CaptureHealthy {
+				frameCount.Add(1)
+			}
+		})
+	}()
+
+	require.Eventually(t, func() bool {
+		return src.LatestFrame() != nil && src.LatestFrame().CaptureHealthy
+	}, 2*time.Second, 15*time.Millisecond)
+	assert.Equal(t, int64(1), frameCount.Load(), "only the real FramebufferUpdate must be published")
+	assert.Equal(t, byte(0xCA), src.LatestFrame().Pixels[0], "pixels following ServerCutText and Bell must arrive intact")
+}
+
+func TestComponent_RFBCaptureSource_HostileUpstreamBoundsFailClosed(t *testing.T) {
+	runHostile := func(t *testing.T, serverFn func(conn net.Conn, br *bufio.Reader)) error {
+		t.Helper()
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ln.Close() })
+
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			br := bufio.NewReader(conn)
+			_, _ = conn.Write([]byte(RFBProtocolVersion38))
+			ver := make([]byte, 12)
+			if _, err := io.ReadFull(br, ver); err != nil {
+				return
+			}
+			_, _ = conn.Write([]byte{1, RFBSecurityNone})
+			_, _ = br.ReadByte()
+			_, _ = conn.Write([]byte{0, 0, 0, 0})
+			_, _ = br.ReadByte()
+			serverFn(conn, br)
+		}()
+
+		src := NewRFBCaptureSource(ln.Addr().String(), 1)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		return src.Start(ctx, nil)
+	}
+
+	t.Run("oversized-dimensions", func(t *testing.T) {
+		err := runHostile(t, func(conn net.Conn, br *bufio.Reader) {
+			hdr := EncodeRFBServerInit(30000, 30000, "Huge")
+			_, _ = conn.Write(hdr)
+		})
+		assert.Error(t, err)
+	})
+
+	t.Run("oversized-name-len", func(t *testing.T) {
+		err := runHostile(t, func(conn net.Conn, br *bufio.Reader) {
+			hdr := EncodeRFBServerInit(16, 16, "")
+			binary.BigEndian.PutUint32(hdr[20:24], MaxRFBDesktopNameBytes+1)
+			_, _ = conn.Write(hdr)
+		})
+		assert.Error(t, err)
+	})
+
+	t.Run("out-of-bounds-rect", func(t *testing.T) {
+		err := runHostile(t, func(conn net.Conn, br *bufio.Reader) {
+			_, _ = conn.Write(EncodeRFBServerInit(16, 16, "OOB"))
+			for {
+				msgType, err := br.ReadByte()
+				if err != nil {
+					return
+				}
+				switch msgType {
+				case RFBMsgSetPixelFormat:
+					var pf [19]byte
+					_, _ = io.ReadFull(br, pf[:])
+				case RFBMsgSetEncodings:
+					var hdr [3]byte
+					_, _ = io.ReadFull(br, hdr[:])
+					n := int(binary.BigEndian.Uint16(hdr[1:3]))
+					_, _ = io.ReadFull(br, make([]byte, n*4))
+				case RFBMsgFramebufferUpdateRequest:
+					var req [9]byte
+					_, _ = io.ReadFull(br, req[:])
+					// Send 1 rectangle claiming x=10, y=10, w=10, h=10 on a 16x16 framebuffer.
+					bad := make([]byte, 16)
+					bad[0] = RFBMsgFramebufferUpdate
+					binary.BigEndian.PutUint16(bad[2:4], 1)
+					binary.BigEndian.PutUint16(bad[4:6], 10)
+					binary.BigEndian.PutUint16(bad[6:8], 10)
+					binary.BigEndian.PutUint16(bad[8:10], 10)
+					binary.BigEndian.PutUint16(bad[10:12], 10)
+					binary.BigEndian.PutUint32(bad[12:16], uint32(RFBEncodingRaw))
+					_, _ = conn.Write(bad)
+					return
+				}
+			}
+		})
+		assert.Error(t, err)
+	})
+}
+
+func TestComponent_ExclusiveViewerID_EvictionGuardedTeardownAndRevokedInputBlocked(t *testing.T) {
+	live := MakeLiveTestFrame(32, 24, 1, 0x21)
+	src := NewSyntheticCaptureSource(live)
+	const allocID = "alloc-viewerid"
+	mux := NewSessionMultiplexer(allocID, "ViewerID", 1, 1, src)
+	mux.Start(context.Background())
+	src.WaitStarted()
+	t.Cleanup(func() { _ = mux.Close() })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = mux.ServeViewerWS(w, r, ViewerIdentity{
+			ViewerID:      r.URL.Query().Get("vid"),
+			PrincipalID:   r.URL.Query().Get("principal"),
+			PrincipalKind: "human",
+			Role:          "owner",
+		})
+	}))
+	t.Cleanup(srv.Close)
+	wsBase := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	// 1. Dial first connection with fixed ViewerID="shared-vid".
+	wsOld, _, _ := dialCorrelatedRFBViewer(t, wsBase+"?vid=shared-vid&principal=op-1")
+	require.Equal(t, 1, mux.LiveViewerCount())
+
+	// 2. Reconnect with the SAME ViewerID="shared-vid": old connection is evicted
+	// and closed, and its deferred teardown MUST NOT unregister the new connection!
+	wsNew, _, mNew := dialCorrelatedRFBViewer(t, wsBase+"?vid=shared-vid&principal=op-1")
+	require.Equal(t, "shared-vid", mNew.ConnectionID)
+
+	// Old connection must be closed by eviction.
+	_ = wsOld.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _, oldErr := wsOld.ReadMessage()
+	assert.Error(t, oldErr, "evicted old connection must be closed")
+	_ = wsOld.Close()
+
+	// New connection MUST remain registered and continue receiving frames!
+	require.Equal(t, 1, mux.LiveViewerCount())
+	src.PushFrame(MakeLiveTestFrame(32, 24, 1, 0x99))
+	_ = wsNew.SetReadDeadline(time.Now().Add(2 * time.Second))
+	mt, upd, err := wsNew.ReadMessage()
+	require.NoError(t, err)
+	require.Equal(t, websocket.BinaryMessage, mt)
+	assert.Equal(t, byte(0x99), upd[16], "active replacement session must still receive frames after old connection closes")
+	_ = wsNew.SetReadDeadline(time.Time{})
+
+	// 3. Activate op-1 on wsNew, ack, then revoke op-1 via DisconnectPrincipal:
+	// orphaned/revoked connection cannot submit input.
+	require.NoError(t, mux.ActivateOperator(allocID, 1, "op-1", "human", "shared-vid"))
+	_, mAct := readFrameAndMarker(t, wsNew)
+	require.NoError(t, mux.Gate().AckViewerObservationCorrelated(
+		mAct.AllocationID, mAct.ConnectionID, "op-1", mAct.CorrelationToken,
+		mAct.ObservationSeq, mAct.SessionGeneration, mAct.ControlGeneration, mAct.Width, mAct.Height,
+	))
+
+	mux.DisconnectPrincipal("op-1")
+	_ = wsNew.WriteMessage(websocket.BinaryMessage, EncodeRFBKeyEvent(true, 'X'))
+	time.Sleep(30 * time.Millisecond)
+	assert.Empty(t, src.InjectedEvents(), "revoked principal's disconnected connection must not inject input")
+}

@@ -422,6 +422,14 @@ func (m *SessionMultiplexer) ServeViewerWS(w http.ResponseWriter, r *http.Reques
 	return m.ServeViewerWSAuthorized(w, r, ident, nil)
 }
 
+// isCurrentViewer reports whether vc is still the active connection registered
+// under viewerID.
+func (m *SessionMultiplexer) isCurrentViewer(viewerID string, vc *viewerConn) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.viewers[viewerID] == vc
+}
+
 // ServeViewerWSAuthorized is ServeViewerWS with an optional recheck callback
 // invoked under the multiplexer lock immediately before registering the viewer
 // (fencing concurrent participant revocation against in-flight upgrades).
@@ -502,8 +510,10 @@ func (m *SessionMultiplexer) ServeViewerWSAuthorized(w http.ResponseWriter, r *h
 			}
 		}
 
+		var evicted *viewerConn
 		m.mu.Lock()
-		if m.closed || len(m.viewers) >= m.maxViewers {
+		old := m.viewers[viewerID]
+		if m.closed || (old == nil && len(m.viewers) >= m.maxViewers) {
 			m.mu.Unlock()
 			vc.close()
 			return errors.New("desktop session unavailable")
@@ -512,11 +522,17 @@ func (m *SessionMultiplexer) ServeViewerWSAuthorized(w http.ResponseWriter, r *h
 			m.mu.Unlock()
 			continue
 		}
+		if old != nil {
+			evicted = old
+		}
 		m.viewers[viewerID] = vc
 		m.gate.RegisterViewer(viewerID, ident.PrincipalID, ident.PrincipalKind, ident.Role)
 		latest = m.latestFrame
 		registered = true
 		m.mu.Unlock()
+		if evicted != nil {
+			evicted.close()
+		}
 		break
 	}
 	if !registered {
@@ -545,11 +561,17 @@ func (m *SessionMultiplexer) ServeViewerWSAuthorized(w http.ResponseWriter, r *h
 
 	defer func() {
 		m.mu.Lock()
-		delete(m.viewers, viewerID)
+		isCurrent := m.viewers[viewerID] == vc
+		if isCurrent {
+			delete(m.viewers, viewerID)
+		}
 		m.mu.Unlock()
-		// Disconnecting a viewer leaves the underlying desktop allocation alive
-		// and pauses control if the active operator's last tab disconnected.
-		m.gate.UnregisterViewer(viewerID)
+		if isCurrent {
+			// Disconnecting the live viewer leaves the underlying desktop
+			// allocation alive and pauses control if this was the active
+			// operator's driving connection.
+			m.gate.UnregisterViewer(viewerID)
+		}
 		vc.close()
 	}()
 
@@ -625,7 +647,11 @@ func (m *SessionMultiplexer) ServeViewerWSAuthorized(w http.ResponseWriter, r *h
 		}
 
 		// Parse input messages (KeyEvent, PointerEvent, ClientCutText) and
-		// submit them through the authoritative Host Input Gate.
+		// submit them through the authoritative Host Input Gate only if this
+		// connection is still the active session for viewerID.
+		if !m.isCurrentViewer(viewerID, vc) {
+			return nil
+		}
 		ev, isInput, parseErr := ParseRFBClientInput(data, m.gate.Status().ControlGeneration)
 		if parseErr != nil || !isInput {
 			continue
@@ -982,8 +1008,18 @@ func (r *RFBCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)
 	}
 	width := binary.BigEndian.Uint16(initHdr[0:2])
 	height := binary.BigEndian.Uint16(initHdr[2:4])
+	if width == 0 || height == 0 || width > MaxRFBDimension || height > MaxRFBDimension {
+		return fmt.Errorf("invalid upstream RFB dimensions %dx%d", width, height)
+	}
+	totalBytes := uint64(width) * uint64(height) * 4
+	if totalBytes > MaxRFBFramebufferBytes {
+		return fmt.Errorf("upstream RFB framebuffer size %d exceeds cap %d", totalBytes, MaxRFBFramebufferBytes)
+	}
 	nameLen := binary.BigEndian.Uint32(initHdr[20:24])
-	if nameLen > 0 && nameLen < 65536 {
+	if nameLen > MaxRFBDesktopNameBytes {
+		return fmt.Errorf("upstream RFB desktop name length %d exceeds cap %d", nameLen, MaxRFBDesktopNameBytes)
+	}
+	if nameLen > 0 {
 		if _, err := io.CopyN(io.Discard, br, int64(nameLen)); err != nil {
 			return err
 		}
@@ -1053,15 +1089,53 @@ func (r *RFBCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)
 		if onLiveness != nil {
 			onLiveness()
 		}
-		if msgType != RFBMsgFramebufferUpdate {
-			// Skip ServerCutText / SetColourMapEntries / Bell if encountered.
+		switch msgType {
+		case RFBMsgBell:
+			// Bell has zero payload bytes.
 			continue
+		case RFBMsgSetColourMapEntries:
+			var cmHdr [5]byte // 1 byte padding + u16 first-colour + u16 num-colours
+			if err := readExact(br, cmHdr[:]); err != nil {
+				return err
+			}
+			numColours := binary.BigEndian.Uint16(cmHdr[3:5])
+			if numColours > MaxRFBColourMapEntries {
+				return fmt.Errorf("upstream RFB SetColourMapEntries count %d exceeds cap %d", numColours, MaxRFBColourMapEntries)
+			}
+			if numColours > 0 {
+				if _, err := io.CopyN(io.Discard, br, int64(numColours)*6); err != nil {
+					return err
+				}
+			}
+			continue
+		case RFBMsgServerCutText:
+			var ctHdr [7]byte // 3 bytes padding + u32 length
+			if err := readExact(br, ctHdr[:]); err != nil {
+				return err
+			}
+			ctLen := binary.BigEndian.Uint32(ctHdr[3:7])
+			if ctLen > MaxRFBServerCutTextBytes {
+				return fmt.Errorf("upstream RFB ServerCutText length %d exceeds cap %d", ctLen, MaxRFBServerCutTextBytes)
+			}
+			if ctLen > 0 {
+				if _, err := io.CopyN(io.Discard, br, int64(ctLen)); err != nil {
+					return err
+				}
+			}
+			continue
+		case RFBMsgFramebufferUpdate:
+		default:
+			return fmt.Errorf("unsupported upstream RFB server message type %d", msgType)
 		}
+
 		var hdr [3]byte
 		if err := readExact(br, hdr[:]); err != nil {
 			return err
 		}
 		numRects := binary.BigEndian.Uint16(hdr[1:3])
+		if numRects > MaxRFBRectsPerUpdate {
+			return fmt.Errorf("upstream RFB rectangle count %d exceeds cap %d", numRects, MaxRFBRectsPerUpdate)
+		}
 		for i := uint16(0); i < numRects; i++ {
 			var rect [12]byte
 			if err := readExact(br, rect[:]); err != nil {
@@ -1075,15 +1149,14 @@ func (r *RFBCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)
 			if enc != RFBEncodingRaw {
 				return fmt.Errorf("unexpected RFB encoding %d", enc)
 			}
-			rectBuf := make([]byte, rw*rh*4)
-			if err := readExact(br, rectBuf); err != nil {
-				return err
+			if rw == 0 || rh == 0 || rx+rw > int(width) || ry+rh > int(height) {
+				return fmt.Errorf("out-of-bounds RFB rectangle (%d,%d,%dx%d) for %dx%d", rx, ry, rw, rh, width, height)
 			}
+			rowBytes := rw * 4
 			for row := 0; row < rh; row++ {
 				dstOff := ((ry+row)*int(width) + rx) * 4
-				srcOff := row * rw * 4
-				if dstOff >= 0 && dstOff+rw*4 <= len(pixels) {
-					copy(pixels[dstOff:dstOff+rw*4], rectBuf[srcOff:srcOff+rw*4])
+				if err := readExact(br, pixels[dstOff:dstOff+rowBytes]); err != nil {
+					return err
 				}
 			}
 		}
