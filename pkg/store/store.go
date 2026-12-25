@@ -663,6 +663,9 @@ type Store interface {
 	// Identity link challenge operations (multi-identity OAuth linking & merge verification)
 	IdentityLinkChallengeStore
 
+	// Duplicate-user merge operations (ptone/scion#12661)
+	UserMergeStore
+
 	// Agent Reincarnation operations (agent-reincarnate, ptone/scion#1821)
 	AgentReincarnationStore
 
@@ -6521,6 +6524,10 @@ type IdentityLinkChallenge struct {
 	RedirectAfter        string     `json:"redirectAfter,omitempty"`
 	ExpiresAt            time.Time  `json:"expiresAt"`
 	ConsumedAt           *time.Time `json:"consumedAt,omitempty"`
+	VerifiedSourceUserID string     `json:"verifiedSourceUserId,omitempty"`
+	VerifiedSourceSub    string     `json:"-"`
+	TicketExpiresAt      *time.Time `json:"ticketExpiresAt,omitempty"`
+	CommittedAt          *time.Time `json:"committedAt,omitempty"`
 	CreatedAt            time.Time  `json:"createdAt"`
 }
 
@@ -6537,9 +6544,171 @@ type IdentityLinkChallengeStore interface {
 	// challenge exists (including on concurrent replay).
 	ConsumeIdentityLinkChallenge(ctx context.Context, stateHash, csrfCookieHash, userID, purpose string, now time.Time) (*IdentityLinkChallenge, error)
 
-	// DeleteExpiredIdentityLinkChallenges removes challenges whose expires_at
-	// is before cutoff. Returns the number of deleted rows.
+	// SetIdentityLinkChallengeTicket binds a verified source account and
+	// ticket expiry onto an already-consumed merge_verify challenge.
+	SetIdentityLinkChallengeTicket(ctx context.Context, id, userID, sourceUserID, sourceSub string, ticketExpiresAt time.Time) error
+
+	// GetIdentityLinkChallengeTicket loads an uncommitted, unexpired
+	// merge_verify ticket owned by userID.
+	GetIdentityLinkChallengeTicket(ctx context.Context, id, userID string, now time.Time) (*IdentityLinkChallenge, error)
+
+	// ConsumeIdentityLinkChallengeTicket atomically marks a merge_verify
+	// ticket as committed (committed_at = now WHERE committed_at IS NULL AND
+	// ticket_expires_at > now). Returns ErrNotFound on replay, expiry, or
+	// ownership mismatch.
+	ConsumeIdentityLinkChallengeTicket(ctx context.Context, id, userID string, now time.Time) (*IdentityLinkChallenge, error)
+
+	// DeleteExpiredIdentityLinkChallenges removes expired challenges while
+	// preserving active merge tickets whose ticket_expires_at >= cutoff.
 	DeleteExpiredIdentityLinkChallenges(ctx context.Context, cutoff time.Time) (int, error)
+}
+
+// UserMerge mode, status, and conflict-resolution constants.
+const (
+	UserMergeModeAdmin       = "admin"
+	UserMergeModeSelfService = "self_service"
+
+	UserMergeStatusCompleted  = "completed"
+	UserMergeStatusRolledBack = "rolled_back"
+
+	UserMergeConflictKeepTarget   = "keep_target"
+	UserMergeConflictRenameSource = "rename_source"
+)
+
+// UserMerge is the durable audit record and tombstone mapping for a completed
+// duplicate-user merge (ptone/scion#12661).
+type UserMerge struct {
+	ID                    string     `json:"id"`
+	SourceUserID          string     `json:"sourceUserId"`
+	TargetUserID          string     `json:"targetUserId"`
+	InitiatedByUserID     string     `json:"initiatedByUserId"`
+	InitiatedByIdentityID string     `json:"initiatedByIdentityId,omitempty"`
+	Mode                  string     `json:"mode"`
+	Status                string     `json:"status"`
+	SourceEmailSnapshot   string     `json:"sourceEmailSnapshot"`
+	TargetEmailSnapshot   string     `json:"targetEmailSnapshot"`
+	PreviewHash           string     `json:"previewHash"`
+	ManifestJSON          string     `json:"manifestJson"`
+	MergedAt              time.Time  `json:"mergedAt"`
+	RolledBackAt          *time.Time `json:"rolledBackAt,omitempty"`
+	RolledBackByUserID    string     `json:"rolledBackByUserId,omitempty"`
+}
+
+// UserMergeCategoryCounts holds per-category source entity counts surfaced in
+// a dry-run merge preview.
+type UserMergeCategoryCounts struct {
+	Identities              int `json:"identities"`
+	CredentialsRevoked      int `json:"credentialsRevoked"`
+	GroupMemberships        int `json:"groupMemberships"`
+	OwnedGroups             int `json:"ownedGroups"`
+	RoleBindings            int `json:"roleBindings"`
+	PolicyBindings          int `json:"policyBindings"`
+	AccessConstraints       int `json:"accessConstraints"`
+	EntitlementBindings     int `json:"entitlementBindings"`
+	UsageReservations       int `json:"usageReservations"`
+	VisitorExclusions       int `json:"visitorExclusions"`
+	Agents                  int `json:"agents"`
+	Projects                int `json:"projects"`
+	DelegationEdges         int `json:"delegationEdges"`
+	DelegationGrantsRevoked int `json:"delegationGrantsRevoked"`
+	AgentHolds              int `json:"agentHolds"`
+	Automations             int `json:"automations"`
+	Secrets                 int `json:"secrets"`
+	EnvVars                 int `json:"envVars"`
+	Templates               int `json:"templates"`
+	Skills                  int `json:"skills"`
+	HarnessConfigs          int `json:"harnessConfigs"`
+	SkillInjections         int `json:"skillInjections"`
+	Conversations           int `json:"conversations"`
+	Messages                int `json:"messages"`
+	Notifications           int `json:"notifications"`
+	DecisionsAndRequests    int `json:"decisionsAndRequests"`
+	SingleRowTables         int `json:"singleRowTables"`
+	VoiceRecords            int `json:"voiceRecords"`
+}
+
+// UserMergeKeyConflict describes a colliding user-scoped resource key/slug.
+// Never contains secret values.
+type UserMergeKeyConflict struct {
+	Category          string `json:"category"`
+	Key               string `json:"key"`
+	DefaultResolution string `json:"defaultResolution"`
+}
+
+// UserMergeSingleRowConflict describes a single-row per-user table present on
+// both source and target.
+type UserMergeSingleRowConflict struct {
+	Table        string `json:"table"`
+	SourceActive bool   `json:"sourceActive,omitempty"`
+	Warning      string `json:"warning"`
+}
+
+// UserMergeRoleBindingDigest captures a role binding for previewHash and
+// anti-escalation evaluation.
+type UserMergeRoleBindingDigest struct {
+	RoleDefinitionID string `json:"roleDefinitionId"`
+	RoleName         string `json:"roleName,omitempty"`
+	ScopeType        string `json:"scopeType"`
+	ScopeID          string `json:"scopeId"`
+	MembershipKind   string `json:"membershipKind,omitempty"`
+}
+
+// UserMergeGroupMembershipDigest captures a group membership for previewHash
+// and group-inherited privilege checks.
+type UserMergeGroupMembershipDigest struct {
+	GroupID string `json:"groupId"`
+	Role    string `json:"role"`
+}
+
+// UserMergeSnapshot is the read-only dry-run state computed by
+// InspectUserMergeState for a (source, target) pair.
+type UserMergeSnapshot struct {
+	Source                  *User
+	Target                  *User
+	SourceIdentities        []*ExternalIdentityBinding
+	TargetIdentities        []*ExternalIdentityBinding
+	SourceHasFederation     bool
+	TargetHasFederation     bool
+	SourceHasActiveDeletion bool
+	TargetHasActiveDeletion bool
+	SourceRunningAgentIDs   []string
+	SourceRoleBindings      []UserMergeRoleBindingDigest
+	TargetRoleBindings      []UserMergeRoleBindingDigest
+	SourceGroupMemberships  []UserMergeGroupMembershipDigest
+	TargetGroupMemberships  []UserMergeGroupMembershipDigest
+	Counts                  UserMergeCategoryCounts
+	KeyConflicts            []UserMergeKeyConflict
+	SingleRowConflicts      []UserMergeSingleRowConflict
+}
+
+// UserMergeExecParams carries validated parameters for ExecuteUserMergeTx.
+type UserMergeExecParams struct {
+	SourceUserID        string
+	TargetUserID        string
+	ConflictResolutions map[string]string
+	MergedPreferences   *UserPreferences
+}
+
+// UserMergeExecResult summarizes all mutations applied by ExecuteUserMergeTx
+// for inclusion in user_merges.manifest_json and post-commit cleanup.
+type UserMergeExecResult struct {
+	Moved                       map[string]int               `json:"moved,omitempty"`
+	Deduplicated                map[string]int               `json:"deduplicated,omitempty"`
+	Dropped                     map[string]int               `json:"dropped,omitempty"`
+	Renamed                     map[string]map[string]string `json:"renamed,omitempty"`
+	Revoked                     map[string]int               `json:"revoked,omitempty"`
+	DroppedSecretKeys           []string                     `json:"droppedSecretKeys,omitempty"`
+	HistoricalDMConversationIDs []string                     `json:"historicalDmConversationIds,omitempty"`
+}
+
+// UserMergeStore manages duplicate-user merge inspection, transactional
+// execution, and durable user_merges audit records.
+type UserMergeStore interface {
+	CreateUserMerge(ctx context.Context, m *UserMerge) error
+	GetUserMergeBySource(ctx context.Context, sourceUserID string) (*UserMerge, error)
+	ListUserMerges(ctx context.Context, opts ListOptions) (*ListResult[UserMerge], error)
+	InspectUserMergeState(ctx context.Context, sourceUserID, targetUserID string) (*UserMergeSnapshot, error)
+	ExecuteUserMergeTx(ctx context.Context, params UserMergeExecParams) (*UserMergeExecResult, error)
 }
 
 // UserTerminalWorkspace is the persisted, per-user state of the terminal

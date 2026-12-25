@@ -173,6 +173,9 @@ var routePermissionClassifications = map[string]string{
 	"/api/v1/admin/users/invite":                            "hub-admin:invite",
 	"/api/v1/admin/users/{userId}/identities":               "hub-admin:users",
 	"/api/v1/admin/users/{userId}/identities/{id}":          "hub-admin:users",
+	"/api/v1/admin/users/merge/preview":                     "hub-admin:users",
+	"/api/v1/admin/users/merge/commit":                      "hub-admin:users",
+	"/api/v1/admin/users/merges":                            "hub-admin:users",
 	"/api/v1/admin/invites":                                 "hub-admin:invite",
 	"/api/v1/admin/invites/":                                "hub-admin:invite",
 	"/api/v1/admin/server-config/schema":                    "hub-admin:server-config",
@@ -342,6 +345,9 @@ var routePermissionClassifications = map[string]string{
 	"/api/v1/users/me/identities/link/start":                "authenticated:self",
 	"/api/v1/users/me/identities/{id}/primary":              "authenticated:self",
 	"/api/v1/users/me/identities/{id}":                      "authenticated:self",
+	"/api/v1/users/me/merge/start":                          "authenticated:self",
+	"/api/v1/users/me/merge/preview":                        "authenticated:self",
+	"/api/v1/users/me/merge/commit":                         "authenticated:self",
 	"/api/v1/system/identity":                               "workstation:system",
 	"/api/v1/system/status":                                 "workstation:system",
 	"/api/v1/system/check":                                  "workstation:system",
@@ -883,6 +889,9 @@ func scopedAdminUATRouteRequest(route string) (string, string, *bytes.Reader) {
 		body = `{"user_defined":[]}`
 	case "/api/v1/admin/users/{userId}/identities/{id}":
 		method = http.MethodDelete
+	case "/api/v1/admin/users/merge/preview", "/api/v1/admin/users/merge/commit":
+		method = http.MethodPost
+		body = "{}"
 	}
 
 	if strings.HasSuffix(path, "/") {

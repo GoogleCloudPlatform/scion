@@ -398,6 +398,10 @@ func (r *ReadOnlyStore) ConsumeIdentityLinkChallenge(_ context.Context, _ string
 	return nil, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) ConsumeIdentityLinkChallengeTicket(_ context.Context, _ string, _ string, _ time.Time) (*store.IdentityLinkChallenge, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) ConsumeJoinToken(_ context.Context, _ string, _ string, _ time.Time) error {
 	return ErrReadOnly
 }
@@ -1055,6 +1059,10 @@ func (r *ReadOnlyStore) CreateUserDeletion(_ context.Context, _ *store.UserDelet
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) CreateUserMerge(_ context.Context, _ *store.UserMerge) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) CreateVisitorRoleBinding(_ context.Context, _ *store.RoleBinding) (*store.RoleBinding, error) {
 	return nil, ErrReadOnly
 }
@@ -1556,6 +1564,10 @@ func (r *ReadOnlyStore) EventHasTriggerFireForResultRef(_ context.Context, _ str
 }
 
 func (r *ReadOnlyStore) ExecuteUsageGroupEpisodeSeedPass(_ context.Context, _ store.UsageGroupEpisodeSeedPassInput) (*store.UsageGroupEpisodeSeedPassResult, error) {
+	return nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) ExecuteUserMergeTx(_ context.Context, _ store.UserMergeExecParams) (*store.UserMergeExecResult, error) {
 	return nil, ErrReadOnly
 }
 
@@ -2268,6 +2280,10 @@ func (r *ReadOnlyStore) GetHubSetting(p0 context.Context, p1 string) (*store.Hub
 		return nil, ErrReadOnly
 	}
 	return r.inner.GetHubSetting(p0, p1)
+}
+
+func (r *ReadOnlyStore) GetIdentityLinkChallengeTicket(_ context.Context, _ string, _ string, _ time.Time) (*store.IdentityLinkChallenge, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) GetInstallationForRepository(p0 context.Context, p1 string) (*store.GitHubInstallation, error) {
@@ -3139,6 +3155,10 @@ func (r *ReadOnlyStore) GetUserGroups(p0 context.Context, p1 string) ([]store.Gr
 	return r.inner.GetUserGroups(p0, p1)
 }
 
+func (r *ReadOnlyStore) GetUserMergeBySource(_ context.Context, _ string) (*store.UserMerge, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) GetUserTerminalWorkspace(p0 context.Context, p1 string) (*store.UserTerminalWorkspace, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
@@ -3295,6 +3315,10 @@ func (r *ReadOnlyStore) IngestUsageBatch(_ context.Context, _ *store.UsageIngest
 
 func (r *ReadOnlyStore) InsertBrokerDispatch(_ context.Context, _ *store.BrokerDispatch) error {
 	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) InspectUserMergeState(_ context.Context, _ string, _ string) (*store.UserMergeSnapshot, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) IsEmailAllowListed(p0 context.Context, p1 string) (bool, error) {
@@ -4518,6 +4542,10 @@ func (r *ReadOnlyStore) ListUserDeletionsByState(p0 context.Context, p1 string, 
 	return r.inner.ListUserDeletionsByState(p0, p1, p2)
 }
 
+func (r *ReadOnlyStore) ListUserMerges(_ context.Context, _ store.ListOptions) (*store.ListResult[store.UserMerge], error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) ListUsers(p0 context.Context, p1 store.UserFilter, p2 store.ListOptions) (*store.ListResult[store.User], error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
@@ -5383,6 +5411,10 @@ func (r *ReadOnlyStore) SetExternalIdentityPrimary(_ context.Context, _ string, 
 }
 
 func (r *ReadOnlyStore) SetGitHubInstallationTriggerRoute(_ context.Context, _ int64, _ string, _ store.GitHubTriggerRoute) error {
+	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) SetIdentityLinkChallengeTicket(_ context.Context, _ string, _ string, _ string, _ string, _ time.Time) error {
 	return ErrReadOnly
 }
 

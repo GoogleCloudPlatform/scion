@@ -2786,13 +2786,14 @@ type V1AuthConfig struct {
 	// (the default), "oauth" and "dev", leaves the hub handling
 	// authentication itself. Dev auth is enabled by the --dev-auth flag or
 	// the server.auth.dev_mode setting (DevMode), not by Mode.
-	Mode              string   `json:"mode,omitempty" yaml:"mode,omitempty" koanf:"mode"`
-	DevMode           bool     `json:"dev_mode,omitempty" yaml:"dev_mode,omitempty" koanf:"dev_mode"`
-	DevToken          string   `json:"dev_token,omitempty" yaml:"dev_token,omitempty" koanf:"dev_token"`
-	DevTokenFile      string   `json:"dev_token_file,omitempty" yaml:"dev_token_file,omitempty" koanf:"dev_token_file"`
-	AuthorizedDomains []string `json:"authorized_domains,omitempty" yaml:"authorized_domains,omitempty" koanf:"authorized_domains"`
-	UserAccessMode    string   `json:"user_access_mode,omitempty" yaml:"user_access_mode,omitempty" koanf:"user_access_mode"`
-	DefaultUserRole   string   `json:"default_user_role,omitempty" yaml:"default_user_role,omitempty" koanf:"default_user_role"`
+	Mode                  string   `json:"mode,omitempty" yaml:"mode,omitempty" koanf:"mode"`
+	DevMode               bool     `json:"dev_mode,omitempty" yaml:"dev_mode,omitempty" koanf:"dev_mode"`
+	DevToken              string   `json:"dev_token,omitempty" yaml:"dev_token,omitempty" koanf:"dev_token"`
+	DevTokenFile          string   `json:"dev_token_file,omitempty" yaml:"dev_token_file,omitempty" koanf:"dev_token_file"`
+	AuthorizedDomains     []string `json:"authorized_domains,omitempty" yaml:"authorized_domains,omitempty" koanf:"authorized_domains"`
+	UserAccessMode        string   `json:"user_access_mode,omitempty" yaml:"user_access_mode,omitempty" koanf:"user_access_mode"`
+	DefaultUserRole       string   `json:"default_user_role,omitempty" yaml:"default_user_role,omitempty" koanf:"default_user_role"`
+	AllowSelfServiceMerge *bool    `json:"allow_self_service_merge,omitempty" yaml:"allow_self_service_merge,omitempty" koanf:"allow_self_service_merge"`
 	// AgentRunScope selects how the hub treats the run an agent token was
 	// issued for: "off" (default) or "observe".
 	AgentRunScope string `json:"agent_run_scope,omitempty" yaml:"agent_run_scope,omitempty" koanf:"agent_run_scope"`

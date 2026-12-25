@@ -651,27 +651,69 @@ func (s *UserStore) UpdateUser(ctx context.Context, u *store.User) error {
 }
 
 // MarkUserDeleting sets the user's status to deleting (ptone/scion#2143).
-// It is the only write of that status.
+// It is the only write of that status. Refuses to mutate a merged tombstone.
 func (s *UserStore) MarkUserDeleting(ctx context.Context, id string) error {
 	uid, err := parseUUID(id)
 	if err != nil {
 		return err
 	}
-	if err := s.client.User.UpdateOneID(uid).SetStatus(user.StatusDeleting).Exec(ctx); err != nil {
+	n, err := s.client.User.Update().
+		Where(user.IDEQ(uid), user.StatusNEQ(user.StatusMerged)).
+		SetStatus(user.StatusDeleting).
+		Save(ctx)
+	if err != nil {
 		return mapError(err)
+	}
+	if n == 0 {
+		row, qerr := s.client.User.Get(ctx, uid)
+		if qerr != nil {
+			return mapError(qerr)
+		}
+		if row.Status == user.StatusMerged {
+			return store.ErrUserMerged
+		}
+		return store.ErrNotFound
 	}
 	return nil
 }
 
-// MarkUserMerged sets the user's status to merged (ptone/scion#12661).
-// It is the only write of that status.
+// MarkUserMerged atomically CAS-transitions the user to a merged tombstone
+// (ptone/scion#12661): sets status = 'merged', email =
+// "merged+<id>@merged.invalid", and increments session_generation in a single
+// statement guarded on status NOT IN ('merged', 'deleting').
 func (s *UserStore) MarkUserMerged(ctx context.Context, id string) error {
 	uid, err := parseUUID(id)
 	if err != nil {
 		return err
 	}
-	if err := s.client.User.UpdateOneID(uid).SetStatus(user.StatusMerged).Exec(ctx); err != nil {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	tombstoneEmail := fmt.Sprintf("merged+%s@merged.invalid", uid.String())
+	n, err := s.client.User.Update().
+		Where(
+			user.IDEQ(uid),
+			user.StatusNEQ(user.StatusMerged),
+			user.StatusNEQ(user.StatusDeleting),
+		).
+		SetStatus(user.StatusMerged).
+		SetEmail(tombstoneEmail).
+		AddSessionGeneration(1).
+		SetUpdated(now).
+		Save(ctx)
+	if err != nil {
 		return mapError(err)
+	}
+	if n == 0 {
+		row, qerr := s.client.User.Get(ctx, uid)
+		if qerr != nil {
+			return mapError(qerr)
+		}
+		if row.Status == user.StatusMerged {
+			return store.ErrUserMerged
+		}
+		if row.Status == user.StatusDeleting {
+			return store.ErrUserDeleting
+		}
+		return store.ErrNotFound
 	}
 	return nil
 }
@@ -745,19 +787,39 @@ func lockKeyShare(o *sql.LockOptions) {
 	o.Strength = sql.LockKeyShare
 }
 
-// DeleteUser removes a user by ID.
+// DeleteUser removes a user by ID. Refuses to delete a merged tombstone.
 func (s *UserStore) DeleteUser(ctx context.Context, id string) error {
 	uid, err := parseUUID(id)
 	if err != nil {
 		return err
+	}
+	current, err := s.client.User.Get(ctx, uid)
+	if err != nil {
+		return mapError(err)
+	}
+	if current.Status == user.StatusMerged {
+		return store.ErrUserMerged
 	}
 	// The user's decision answers keep their name and email snapshots but
 	// lose the user id (design choices v4, O2).
 	if err := clearDecisionAnswerUser(ctx, s.client, uid.String()); err != nil {
 		return err
 	}
-	if err := s.client.User.DeleteOneID(uid).Exec(ctx); err != nil {
+	n, err := s.client.User.Delete().
+		Where(user.IDEQ(uid), user.StatusNEQ(user.StatusMerged)).
+		Exec(ctx)
+	if err != nil {
 		return mapError(err)
+	}
+	if n == 0 {
+		row, qerr := s.client.User.Get(ctx, uid)
+		if qerr != nil {
+			return mapError(qerr)
+		}
+		if row.Status == user.StatusMerged {
+			return store.ErrUserMerged
+		}
+		return store.ErrNotFound
 	}
 	return nil
 }

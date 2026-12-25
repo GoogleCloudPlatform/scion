@@ -310,6 +310,18 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "/api/v1/users/me/identities/{id}", RouteID: "users.me.identities.unlink",
 		Classification: RouteAuthenticated,
 	},
+	"/api/v1/users/me/merge/start": {
+		Pattern: "/api/v1/users/me/merge/start", RouteID: "users.me.merge.start",
+		Classification: RouteAuthenticated,
+	},
+	"/api/v1/users/me/merge/preview": {
+		Pattern: "/api/v1/users/me/merge/preview", RouteID: "users.me.merge.preview",
+		Classification: RouteAuthenticated,
+	},
+	"/api/v1/users/me/merge/commit": {
+		Pattern: "/api/v1/users/me/merge/commit", RouteID: "users.me.merge.commit",
+		Classification: RouteAuthenticated,
+	},
 
 	// -------------------------------------------------------------------------
 	// Public: OIDC discovery (method-prefixed)
@@ -1214,6 +1226,21 @@ var routeMetadataTable = map[string]RouteMetadata{
 	},
 	"/api/v1/admin/users/{userId}/identities/{id}": {
 		Pattern: "/api/v1/admin/users/{userId}/identities/{id}", RouteID: "admin.users.identities.unlink",
+		Classification: RouteHubAdmin,
+		Permission:     "user.update", Resource: "user", Action: "update",
+	},
+	"/api/v1/admin/users/merge/preview": {
+		Pattern: "/api/v1/admin/users/merge/preview", RouteID: "admin.users.merge.preview",
+		Classification: RouteHubAdmin,
+		Permission:     "user.merge", Resource: "user", Action: "merge",
+	},
+	"/api/v1/admin/users/merge/commit": {
+		Pattern: "/api/v1/admin/users/merge/commit", RouteID: "admin.users.merge.commit",
+		Classification: RouteHubAdmin,
+		Permission:     "user.merge", Resource: "user", Action: "merge",
+	},
+	"/api/v1/admin/users/merges": {
+		Pattern: "/api/v1/admin/users/merges", RouteID: "admin.users.merges.list",
 		Classification: RouteHubAdmin,
 		Permission:     "user.update", Resource: "user", Action: "update",
 	},

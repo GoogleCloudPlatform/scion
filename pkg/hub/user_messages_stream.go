@@ -24,7 +24,6 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventfeed"
-	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
 // Tunable intervals for GET /api/v1/users/me/messages/stream. Tests shorten
@@ -179,6 +178,11 @@ func (s *Server) streamUserMeMessages(w http.ResponseWriter, r *http.Request) {
 		if !s.authorizeInboxToken(w, r, token, permInboxRead) {
 			return
 		}
+	} else if s.store != nil && userID != "" {
+		if u, err := s.store.GetUser(ctx, userID); classifyUserAccount(u, err) != accountAllowed {
+			Forbidden(w)
+			return
+		}
 	}
 
 	flusher, ok := w.(http.Flusher)
@@ -266,7 +270,8 @@ func (s *Server) streamUserMeMessages(w http.ResponseWriter, r *http.Request) {
 			return allowed
 		}
 		if s.store != nil && userID != "" {
-			if u, err := s.store.GetUser(ctx, userID); err == nil && u != nil && u.Status == store.UserStatusSuspended {
+			u, err := s.store.GetUser(ctx, userID)
+			if classifyUserAccount(u, err) != accountAllowed {
 				return false
 			}
 		}
@@ -279,6 +284,10 @@ func (s *Server) streamUserMeMessages(w http.ResponseWriter, r *http.Request) {
 		}
 		if !membershipChangedNames(mevt, userID) {
 			return false
+		}
+		if membershipChangedReason(mevt) == membershipChangedReasonUserMerged {
+			endStreamForCredential(ctx, w, flusher)
+			return true
 		}
 		if unlinkedID, ok := membershipChangedUnlinkedIdentity(mevt); ok && user != nil && userIdentityLoginID(user) != "" && userIdentityLoginID(user) == unlinkedID {
 			endStreamForCredential(ctx, w, flusher)

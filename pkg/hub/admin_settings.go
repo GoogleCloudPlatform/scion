@@ -463,6 +463,11 @@ func (s *Server) handleAdminServerConfigSectionReset(w http.ResponseWriter, r *h
 		}
 	}
 
+	prevAllowSelfServiceMerge := true
+	if sectionName == "access" {
+		prevAllowSelfServiceMerge = readLiveAllowSelfServiceMergeBestEffort(r.Context(), ops.store)
+	}
+
 	var err error
 	if sectionName == "runtimes" || sectionName == "profiles" {
 		// The pair the reset leaves is validated and the delete guarded
@@ -472,6 +477,9 @@ func (s *Server) handleAdminServerConfigSectionReset(w http.ResponseWriter, r *h
 		}
 	} else {
 		err = ops.DeleteSection(r.Context(), sectionName)
+	}
+	if err == nil && sectionName == "access" {
+		emitSelfServiceMergeSettingAudit(r.Context(), s, r, "reset", prevAllowSelfServiceMerge, true)
 	}
 	if err != nil {
 		endpointAudits.notApplied(err)

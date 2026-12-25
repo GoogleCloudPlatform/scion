@@ -106,7 +106,7 @@ var ProjectTargetApplicability = map[string]bool{
 
 	// user.* — hub-wide.
 	"user.read": false, "user.update": false, "user.invite": false, "user.suspend": false,
-	"user.promote": false, "user.delete": false, "user.list": false,
+	"user.promote": false, "user.merge": false, "user.delete": false, "user.list": false,
 
 	// policy.* — hub-wide.
 	"policy.create": false, "policy.read": false, "policy.update": false,
@@ -561,7 +561,7 @@ var SupportedTargetClasses = map[string][]TargetClassKind{
 	// user.update and user.suspend target the hub-level user record.
 	"user.update": {TargetClassKindHubResource}, "user.suspend": {TargetClassKindHubResource},
 	// user.promote and user.delete target the hub-level user record.
-	"user.promote": {TargetClassKindHubResource}, "user.delete": {TargetClassKindHubResource},
+	"user.promote": {TargetClassKindHubResource}, "user.merge": {TargetClassKindHubResource}, "user.delete": {TargetClassKindHubResource},
 
 	// broker.* — user-owned hub resource.
 	"broker.read": {TargetClassKindHubResource}, "broker.list": {TargetClassKindHubResource},

@@ -420,6 +420,13 @@ func applySnapshotToResponse(resp *ServerConfigResponse, snap Layer1Snapshot) {
 	resp.Server.Auth.UserAccessMode = snap.UserAccessMode
 	resp.Server.Auth.DefaultUserRole = snap.DefaultUserRole
 	resp.Server.Auth.AuthorizedDomains = snap.AuthorizedDomains
+	if snap.AllowSelfServiceMerge != nil {
+		v := *snap.AllowSelfServiceMerge
+		resp.Server.Auth.AllowSelfServiceMerge = &v
+	} else {
+		v := true
+		resp.Server.Auth.AllowSelfServiceMerge = &v
+	}
 
 	// Lifecycle — always set booleans from the snapshot, regardless of
 	// true/false, so that a DB-explicit false overrides a file-loaded true.
@@ -1161,10 +1168,11 @@ func overlayEndpointsRequest(d *opsettings.EndpointsSettings, req *ServerConfigU
 func accessNoRowBase(ops *OperationalSettings) map[string]json.RawMessage {
 	snap := ops.Snapshot()
 	return structToRawMap(opsettings.AccessSettings{
-		AdminEmails:       snap.AdminEmails,
-		UserAccessMode:    snap.UserAccessMode,
-		DefaultUserRole:   snap.DefaultUserRole,
-		AuthorizedDomains: snap.AuthorizedDomains,
+		AdminEmails:           snap.AdminEmails,
+		UserAccessMode:        snap.UserAccessMode,
+		DefaultUserRole:       snap.DefaultUserRole,
+		AuthorizedDomains:     snap.AuthorizedDomains,
+		AllowSelfServiceMerge: snap.AllowSelfServiceMerge,
 	})
 }
 
@@ -1666,18 +1674,31 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	var defaultUserRoleSent bool
 	var newDefaultUserRole string
 	var accessLockoutWarning string
+	var allowSelfServiceMergeSent bool
+	var prevAllowSelfServiceMerge bool
+	var newAllowSelfServiceMerge bool
 	if doc, ok := sectionDocs["access"]; ok {
 		fp := sectionBodyPresence("access", rawBody)
 		domainsSent := fp.has("authorized_domains") && !echoedRunning[authorizedDomainsKey]
 		adminsSent := fp.has("admin_emails")
 		modeSent := fp.has("user_access_mode")
 		defaultRoleSent := fp.has("default_user_role")
-		if adminsSent || domainsSent || modeSent || defaultRoleSent {
+		mergeSettingSent := fp.has("allow_self_service_merge")
+		if adminsSent || domainsSent || modeSent || defaultRoleSent || mergeSettingSent {
 			var merged opsettings.AccessSettings
 			if err := json.Unmarshal(doc, &merged); err != nil {
 				slog.Error("PUT server-config: failed to decode access document", "error", err)
 				writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to build section documents", nil)
 				return
+			}
+			if mergeSettingSent {
+				allowSelfServiceMergeSent = true
+				prevAllowSelfServiceMerge = readLiveAllowSelfServiceMergeBestEffort(r.Context(), ops.store)
+				if merged.AllowSelfServiceMerge != nil {
+					newAllowSelfServiceMerge = *merged.AllowSelfServiceMerge
+				} else {
+					newAllowSelfServiceMerge = true
+				}
 			}
 			if defaultRoleSent {
 				storedRole := ops.Snapshot().DefaultUserRole
@@ -2721,6 +2742,9 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 		if hubMembersBindingChanged {
 			s.publishConduitAuthzChanged(conduitAuthzMatch{})
 		}
+		if secName == "access" && allowSelfServiceMergeSent {
+			emitSelfServiceMergeSettingAudit(r.Context(), s, r, "update", prevAllowSelfServiceMerge, newAllowSelfServiceMerge)
+		}
 		applied[secName] = newRev
 		if !inEffect {
 			notInEffect[secName] = true
@@ -3563,6 +3587,12 @@ func overlayAccessRequest(d *opsettings.AccessSettings, req *ServerConfigUpdateR
 			d.AuthorizedDomains = req.Server.Auth.AuthorizedDomains
 		} else if authFP.has("authorized_domains") {
 			d.AuthorizedDomains = []string{}
+		}
+		if req.Server.Auth.AllowSelfServiceMerge != nil {
+			v := *req.Server.Auth.AllowSelfServiceMerge
+			d.AllowSelfServiceMerge = &v
+		} else if authFP.has("allow_self_service_merge") {
+			d.AllowSelfServiceMerge = nil
 		}
 	}
 }

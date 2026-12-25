@@ -129,6 +129,7 @@ type CompositeStore struct {
 	*AccessConstraintStore
 	*ExternalIdentityStore
 	*IdentityLinkChallengeStore
+	*UserMergeStore
 	*AgentReincarnationStore
 	*UserTerminalWorkspaceStore
 	*UserExecContainerStore
@@ -414,6 +415,7 @@ func NewCompositeStore(client *ent.Client) *CompositeStore {
 		AccessConstraintStore:          NewAccessConstraintStore(client),
 		ExternalIdentityStore:          NewExternalIdentityStore(client),
 		IdentityLinkChallengeStore:     NewIdentityLinkChallengeStore(client),
+		UserMergeStore:                 NewUserMergeStore(client),
 		AgentReincarnationStore:        NewAgentReincarnationStore(client),
 		UserTerminalWorkspaceStore:     NewUserTerminalWorkspaceStore(client),
 		UserExecContainerStore:         NewUserExecContainerStore(client),

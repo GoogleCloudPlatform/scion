@@ -45,6 +45,20 @@ func entIdentityLinkChallengeToStore(e *ent.IdentityLinkChallenge) *store.Identi
 		t := *e.ConsumedAt
 		consumedAt = &t
 	}
+	var verifiedSourceUserID string
+	if e.VerifiedSourceUserID != nil {
+		verifiedSourceUserID = e.VerifiedSourceUserID.String()
+	}
+	var ticketExpiresAt *time.Time
+	if e.TicketExpiresAt != nil {
+		t := *e.TicketExpiresAt
+		ticketExpiresAt = &t
+	}
+	var committedAt *time.Time
+	if e.CommittedAt != nil {
+		t := *e.CommittedAt
+		committedAt = &t
+	}
 	return &store.IdentityLinkChallenge{
 		ID:                   e.ID.String(),
 		StateHash:            e.StateHash,
@@ -59,6 +73,10 @@ func entIdentityLinkChallengeToStore(e *ent.IdentityLinkChallenge) *store.Identi
 		RedirectAfter:        e.RedirectAfter,
 		ExpiresAt:            e.ExpiresAt,
 		ConsumedAt:           consumedAt,
+		VerifiedSourceUserID: verifiedSourceUserID,
+		VerifiedSourceSub:    e.VerifiedSourceSub,
+		TicketExpiresAt:      ticketExpiresAt,
+		CommittedAt:          committedAt,
 		CreatedAt:            e.CreatedAt,
 	}
 }
@@ -179,11 +197,156 @@ func (s *IdentityLinkChallengeStore) ConsumeIdentityLinkChallenge(
 	return out, nil
 }
 
+// SetIdentityLinkChallengeTicket binds a verified source account and ticket
+// expiry onto an already-consumed merge_verify challenge.
+func (s *IdentityLinkChallengeStore) SetIdentityLinkChallengeTicket(
+	ctx context.Context,
+	id, userID, sourceUserID, sourceSub string,
+	ticketExpiresAt time.Time,
+) error {
+	cid, err := uuid.Parse(id)
+	if err != nil {
+		return store.ErrNotFound
+	}
+	uid, err := uuid.Parse(userID)
+	if err != nil {
+		return store.ErrNotFound
+	}
+	srcUID, err := uuid.Parse(sourceUserID)
+	if err != nil {
+		return fmt.Errorf("invalid source user ID %q: %w", sourceUserID, store.ErrInvalidInput)
+	}
+	expUTC := ticketExpiresAt.UTC().Truncate(time.Microsecond)
+
+	n, err := s.client.IdentityLinkChallenge.Update().
+		Where(
+			identitylinkchallenge.IDEQ(cid),
+			identitylinkchallenge.UserIDEQ(uid),
+			identitylinkchallenge.PurposeEQ(identitylinkchallenge.PurposeMergeVerify),
+			identitylinkchallenge.ConsumedAtNotNil(),
+			identitylinkchallenge.VerifiedSourceUserIDIsNil(),
+			identitylinkchallenge.CommittedAtIsNil(),
+		).
+		SetVerifiedSourceUserID(srcUID).
+		SetVerifiedSourceSub(sourceSub).
+		SetTicketExpiresAt(expUTC).
+		Save(ctx)
+	if err != nil {
+		return fmt.Errorf("set merge ticket: %w", err)
+	}
+	if n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
+}
+
+// GetIdentityLinkChallengeTicket loads an uncommitted, unexpired merge_verify
+// ticket owned by userID.
+func (s *IdentityLinkChallengeStore) GetIdentityLinkChallengeTicket(
+	ctx context.Context,
+	id, userID string,
+	now time.Time,
+) (*store.IdentityLinkChallenge, error) {
+	cid, err := uuid.Parse(id)
+	if err != nil {
+		return nil, store.ErrNotFound
+	}
+	uid, err := uuid.Parse(userID)
+	if err != nil {
+		return nil, store.ErrNotFound
+	}
+	nowUTC := now.UTC().Truncate(time.Microsecond)
+
+	row, err := s.client.IdentityLinkChallenge.Query().
+		Where(
+			identitylinkchallenge.IDEQ(cid),
+			identitylinkchallenge.UserIDEQ(uid),
+			identitylinkchallenge.PurposeEQ(identitylinkchallenge.PurposeMergeVerify),
+			identitylinkchallenge.ConsumedAtNotNil(),
+			identitylinkchallenge.VerifiedSourceUserIDNotNil(),
+			identitylinkchallenge.CommittedAtIsNil(),
+			identitylinkchallenge.TicketExpiresAtGT(nowUTC),
+		).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, store.ErrNotFound
+		}
+		return nil, fmt.Errorf("get merge ticket: %w", err)
+	}
+	return entIdentityLinkChallengeToStore(row), nil
+}
+
+// ConsumeIdentityLinkChallengeTicket atomically marks a merge_verify ticket as
+// committed (single-use CAS).
+func (s *IdentityLinkChallengeStore) ConsumeIdentityLinkChallengeTicket(
+	ctx context.Context,
+	id, userID string,
+	now time.Time,
+) (*store.IdentityLinkChallenge, error) {
+	cid, err := uuid.Parse(id)
+	if err != nil {
+		return nil, store.ErrNotFound
+	}
+	uid, err := uuid.Parse(userID)
+	if err != nil {
+		return nil, store.ErrNotFound
+	}
+	nowUTC := now.UTC().Truncate(time.Microsecond)
+
+	row, err := s.client.IdentityLinkChallenge.Query().
+		Where(
+			identitylinkchallenge.IDEQ(cid),
+			identitylinkchallenge.UserIDEQ(uid),
+			identitylinkchallenge.PurposeEQ(identitylinkchallenge.PurposeMergeVerify),
+			identitylinkchallenge.ConsumedAtNotNil(),
+			identitylinkchallenge.VerifiedSourceUserIDNotNil(),
+			identitylinkchallenge.CommittedAtIsNil(),
+			identitylinkchallenge.TicketExpiresAtGT(nowUTC),
+		).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, store.ErrNotFound
+		}
+		return nil, fmt.Errorf("query merge ticket: %w", err)
+	}
+
+	n, err := s.client.IdentityLinkChallenge.Update().
+		Where(
+			identitylinkchallenge.IDEQ(cid),
+			identitylinkchallenge.UserIDEQ(uid),
+			identitylinkchallenge.PurposeEQ(identitylinkchallenge.PurposeMergeVerify),
+			identitylinkchallenge.CommittedAtIsNil(),
+			identitylinkchallenge.TicketExpiresAtGT(nowUTC),
+		).
+		SetCommittedAt(nowUTC).
+		Save(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("consume merge ticket: %w", err)
+	}
+	if n == 0 {
+		return nil, store.ErrNotFound
+	}
+
+	out := entIdentityLinkChallengeToStore(row)
+	out.CommittedAt = &nowUTC
+	return out, nil
+}
+
 // DeleteExpiredIdentityLinkChallenges removes challenges whose expires_at is
-// before cutoff.
+// before cutoff, preserving active merge tickets whose ticket_expires_at is
+// still in the future (PR3-SEC-4).
 func (s *IdentityLinkChallengeStore) DeleteExpiredIdentityLinkChallenges(ctx context.Context, cutoff time.Time) (int, error) {
+	cutoffUTC := cutoff.UTC().Truncate(time.Microsecond)
 	n, err := s.client.IdentityLinkChallenge.Delete().
-		Where(identitylinkchallenge.ExpiresAtLT(cutoff.UTC().Truncate(time.Microsecond))).
+		Where(
+			identitylinkchallenge.ExpiresAtLT(cutoffUTC),
+			identitylinkchallenge.Or(
+				identitylinkchallenge.TicketExpiresAtIsNil(),
+				identitylinkchallenge.TicketExpiresAtLT(cutoffUTC),
+			),
+		).
 		Exec(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("delete expired identity link challenges: %w", err)

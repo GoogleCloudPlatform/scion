@@ -53,6 +53,20 @@ const (
 	// LinkCSRFCookiePath scopes the CSRF cookie strictly to link callbacks.
 	LinkCSRFCookiePath = "/auth/link/callback"
 
+	// MergeCSRFCookieName is the dedicated HttpOnly SameSite=Lax cookie
+	// binding a self-service merge callback to the browser that initiated it.
+	MergeCSRFCookieName = "scion_merge_csrf"
+
+	// MergeCSRFCookiePath scopes the merge CSRF cookie strictly to merge callbacks.
+	MergeCSRFCookiePath = "/auth/merge/callback"
+
+	// MergeTicketTTL is the lifetime of a single-use verified self-service
+	// merge ticket issued after proving OAuth control of the source account.
+	MergeTicketTTL = 10 * time.Minute
+
+	// MergePreviewTTL is the advisory expiry window returned on merge previews.
+	MergePreviewTTL = 10 * time.Minute
+
 	// DefaultRedirectAfter is the default local path after completing linking.
 	DefaultRedirectAfter = "/profile/settings"
 
@@ -82,6 +96,16 @@ const (
 	ErrCodeOAuthNotConfigured          = "oauth_not_configured"
 	ErrCodeOAuthExchangeFailed         = "oauth_exchange_failed"
 	ErrCodeRateLimitExceeded           = "rate_limit_exceeded"
+	ErrCodeSelfServiceMergeDisabled    = "self_service_merge_disabled"
+	ErrCodeMergeBlockedRunningAgents   = "merge_blocked_running_agents"
+	ErrCodeMergeFederationConflict     = "merge_federation_conflict"
+	ErrCodeStaleMergePreview           = "stale_merge_preview"
+	ErrCodeMergePrivilegeEscalation    = "merge_privilege_escalation"
+	ErrCodeNoAccountToMerge            = "no_account_to_merge"
+	ErrCodeMergeSameUser               = "merge_same_user"
+	ErrCodeMergeIneligibleUser         = "merge_ineligible_user"
+	ErrCodeMergeDomainRestricted       = "merge_domain_restricted"
+	ErrCodeInvalidMergeTicket          = "invalid_merge_ticket"
 )
 
 // Sentinel errors returned by internal operations.
@@ -97,6 +121,16 @@ var (
 	ErrSessionRevoked              = errors.New("session was revoked during link flow")
 	ErrInvalidState                = errors.New("invalid, expired, or replayed link state")
 	ErrAmbiguousEmailResolution    = errors.New("ambiguous email resolution across multiple profiles")
+	ErrSelfServiceMergeDisabled    = errors.New("self-service merge is disabled by hub policy")
+	ErrMergeBlockedRunningAgents   = errors.New("source user owns running agents")
+	ErrMergeFederationConflict     = errors.New("both users hold federation bindings")
+	ErrStaleMergePreview           = errors.New("merge preview is stale")
+	ErrMergePrivilegeEscalation    = errors.New("self-service merge would escalate privileges")
+	ErrNoAccountToMerge            = errors.New("no existing account found to merge")
+	ErrMergeSameUser               = errors.New("source and target user must differ")
+	ErrMergeIneligibleUser         = errors.New("user is not eligible for merge")
+	ErrMergeDomainRestricted       = errors.New("source account holds a non-authorized domain identity")
+	ErrInvalidMergeTicket          = errors.New("invalid, expired, or already used merge ticket")
 )
 
 // SessionUser captures the active web session user for OAuth link callbacks.
@@ -149,6 +183,86 @@ type UnlinkResponse struct {
 	CurrentSessionInvalidated bool   `json:"currentSessionInvalidated,omitempty"`
 }
 
+// MergeUserSummary is the safe summary of a source or target user in merge
+// preview responses.
+type MergeUserSummary struct {
+	ID          string `json:"id"`
+	Email       string `json:"email"`
+	DisplayName string `json:"displayName,omitempty"`
+	Role        string `json:"role"`
+	Status      string `json:"status"`
+}
+
+// AdminMergePreviewRequest is the JSON body for POST /api/v1/admin/users/merge/preview.
+type AdminMergePreviewRequest struct {
+	SourceUserID string `json:"sourceUserId"`
+	TargetUserID string `json:"targetUserId"`
+}
+
+// AdminMergeCommitRequest is the JSON body for POST /api/v1/admin/users/merge/commit.
+type AdminMergeCommitRequest struct {
+	SourceUserID        string            `json:"sourceUserId"`
+	TargetUserID        string            `json:"targetUserId"`
+	PreviewHash         string            `json:"previewHash"`
+	ConflictResolutions map[string]string `json:"conflictResolutions,omitempty"`
+}
+
+// SelfServiceMergeStartRequest is the optional JSON body for POST /api/v1/users/me/merge/start.
+type SelfServiceMergeStartRequest struct {
+	RedirectAfter string `json:"redirectAfter,omitempty"`
+}
+
+// SelfServiceMergeStartResponse is the JSON body for POST /api/v1/users/me/merge/start.
+type SelfServiceMergeStartResponse struct {
+	AuthorizeURL string `json:"authorizeUrl"`
+}
+
+// SelfServiceMergePreviewRequest is the JSON body for POST /api/v1/users/me/merge/preview.
+type SelfServiceMergePreviewRequest struct {
+	TicketID string `json:"ticketId"`
+}
+
+// SelfServiceMergeCommitRequest is the JSON body for POST /api/v1/users/me/merge/commit.
+type SelfServiceMergeCommitRequest struct {
+	TicketID            string            `json:"ticketId"`
+	PreviewHash         string            `json:"previewHash"`
+	ConflictResolutions map[string]string `json:"conflictResolutions,omitempty"`
+}
+
+// MergePreviewResponse is the structured dry-run preview returned by admin and
+// self-service merge preview endpoints.
+type MergePreviewResponse struct {
+	Source                 MergeUserSummary                   `json:"source"`
+	Target                 MergeUserSummary                   `json:"target"`
+	CountsByCategory       store.UserMergeCategoryCounts      `json:"countsByCategory"`
+	KeyConflicts           []store.UserMergeKeyConflict       `json:"keyConflicts"`
+	SingleRowConflicts     []store.UserMergeSingleRowConflict `json:"singleRowConflicts"`
+	RunningAgentIDs        []string                           `json:"runningAgentIds,omitempty"`
+	AdminPromotionExpected bool                               `json:"adminPromotionExpected,omitempty"`
+	ResolutionDefaults     map[string]string                  `json:"resolutionDefaults"`
+	PreviewHash            string                             `json:"previewHash"`
+	ExpiresAt              time.Time                          `json:"expiresAt"`
+}
+
+// MergeCommitResponse is the JSON body returned after committing a merge.
+type MergeCommitResponse struct {
+	MergeID       string                     `json:"mergeId"`
+	SourceUserID  string                     `json:"sourceUserId"`
+	TargetUserID  string                     `json:"targetUserId"`
+	Mode          string                     `json:"mode"`
+	PreviewHash   string                     `json:"previewHash"`
+	AdminPromoted bool                       `json:"adminPromoted,omitempty"`
+	Manifest      *store.UserMergeExecResult `json:"manifest"`
+	MergedAt      time.Time                  `json:"mergedAt"`
+}
+
+// ListUserMergesResponse is the JSON body for GET /api/v1/admin/users/merges.
+type ListUserMergesResponse struct {
+	Merges     []store.UserMerge `json:"merges"`
+	NextCursor string            `json:"nextCursor,omitempty"`
+	TotalCount int               `json:"totalCount"`
+}
+
 // Deps abstracts the Hub server capabilities required by the multiidentity area.
 type Deps interface {
 	Store() store.Store
@@ -171,6 +285,24 @@ type Deps interface {
 	// RequireAdminUnlink enforces Hub admin user.update authorization,
 	// session-only credential, and testAdminPolicyDeny (refusing test admins).
 	RequireAdminUnlink(w http.ResponseWriter, r *http.Request) (principal.UserIdentity, bool)
+
+	// RequireAdminMerge enforces Hub admin user.merge authorization,
+	// session-only credential, and testAdminPolicyDeny (refusing test admins).
+	RequireAdminMerge(w http.ResponseWriter, r *http.Request) (principal.UserIdentity, bool)
+
+	// AllowSelfServiceMerge reads the live DB-authoritative
+	// allow_self_service_merge setting from store.GetHubSetting(ctx, "access")
+	// without going through any in-memory cache. Returns (false, err) on DB
+	// errors so callers fail closed.
+	AllowSelfServiceMerge(ctx context.Context) (bool, error)
+
+	// IsDomainRestrictedHub reports whether the Hub's user access mode is
+	// domain_restricted.
+	IsDomainRestrictedHub() bool
+
+	// IsAdminEmail reports whether email matches the Hub's configured
+	// admin_emails list.
+	IsAdminEmail(email string) bool
 
 	// ActiveWebSessionUser extracts the authenticated user from the web
 	// session cookie on browser callback routes (/auth/link/callback/google).
@@ -231,6 +363,16 @@ type Deps interface {
 	// unlinkedIdentityID was unlinked so matching streams close immediately.
 	PublishIdentityUnlinked(userID, unlinkedIdentityID string)
 
+	// PublishUserMerged notifies all open SSE streams for sourceUserID to
+	// close unconditionally after a merge commits.
+	PublishUserMerged(sourceUserID string)
+
+	// CleanupMergedSourcePostCommit performs best-effort post-commit cleanup
+	// for a merged source user: deletes dropped keep_target secrets via
+	// SecretBackend, releases pending_secrets, and removes scheduled_messages,
+	// message_stars, and message_reactions.
+	CleanupMergedSourcePostCommit(ctx context.Context, sourceUserID string, droppedSecretKeys []string)
+
 	// PublishConduitAuthzChanged notifies conduit streams for userID to
 	// re-check authorization.
 	PublishConduitAuthzChanged(userID string)
@@ -264,10 +406,11 @@ func NewRuntimeWithLimits(perUser, perIP int, window time.Duration) *Runtime {
 }
 
 type slidingWindowLimiter struct {
-	mu     sync.Mutex
-	limit  int
-	window time.Duration
-	hits   map[string][]time.Time
+	mu         sync.Mutex
+	limit      int
+	window     time.Duration
+	hits       map[string][]time.Time
+	lastPruned time.Time
 }
 
 func newSlidingWindowLimiter(limit int, window time.Duration) *slidingWindowLimiter {
@@ -299,8 +442,10 @@ func (l *slidingWindowLimiter) Allow(key string, now time.Time) bool {
 	}
 	kept = append(kept, now)
 	l.hits[key] = kept
-	// Periodic map pruning to bound memory under high-cardinality keys.
-	if len(l.hits) > 4096 {
+	// Periodic map pruning to bound memory under high-cardinality keys,
+	// throttled to at most once per minute.
+	if len(l.hits) > 4096 && now.Sub(l.lastPruned) > time.Minute {
+		l.lastPruned = now
 		for k, v := range l.hits {
 			if len(v) == 0 || !v[len(v)-1].After(cutoff) {
 				delete(l.hits, k)

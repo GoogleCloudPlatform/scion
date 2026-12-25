@@ -848,6 +848,20 @@ func (b *GCPBackend) Delete(ctx context.Context, name, scope, scopeID string) er
 		return fmt.Errorf("failed to delete GCP SM secret %s: %w", prefixedFull, prefixedErr)
 	}
 
+	// If the stored SecretRef points to a different GCP SM resource (for
+	// example after a user merge re-parented or renamed the secret row),
+	// delete that referenced secret as well so no orphaned material remains.
+	if rec, getErr := b.store.GetSecret(ctx, name, scope, scopeID); getErr == nil && rec != nil {
+		if refPath, ok := extractGCPSMPath(rec.SecretRef); ok && refPath != prefixedFull {
+			if refErr := b.smClient.DeleteSecret(ctx, &smpb.DeleteSecretRequest{Name: refPath}); refErr != nil && status.Code(refErr) != codes.NotFound {
+				if permErr := b.wrapGCPError(refErr, "delete secret"); permErr != nil {
+					return permErr
+				}
+				return fmt.Errorf("failed to delete GCP SM secret %s: %w", refPath, refErr)
+			}
+		}
+	}
+
 	// Delete from Hub DB
 	return b.store.DeleteSecret(ctx, name, scope, scopeID)
 }

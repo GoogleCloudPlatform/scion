@@ -1179,6 +1179,14 @@ func (ws *WebServer) handleIdentityLinkCallback(w http.ResponseWriter, r *http.R
 	ws.multiIdentityHub.multiIdentityAreaForWeb(ws).HandleLinkCallback(w, r)
 }
 
+func (ws *WebServer) handleIdentityMergeCallback(w http.ResponseWriter, r *http.Request) {
+	if ws.multiIdentityHub == nil {
+		http.NotFound(w, r)
+		return
+	}
+	ws.multiIdentityHub.multiIdentityAreaForWeb(ws).HandleSelfServiceMergeCallback(w, r)
+}
+
 // SetStore sets the data store for user lookup/creation.
 func (ws *WebServer) SetStore(s store.Store) {
 	ws.store = s
@@ -1807,6 +1815,7 @@ func (ws *WebServer) registerRoutes() {
 	ws.mux.HandleFunc("/auth/login/", ws.handleOAuthLogin)
 	ws.mux.HandleFunc("/auth/callback/", ws.handleOAuthCallback)
 	ws.mux.HandleFunc("/auth/link/callback/google", ws.handleIdentityLinkCallback)
+	ws.mux.HandleFunc("/auth/merge/callback/google", ws.handleIdentityMergeCallback)
 	ws.mux.HandleFunc("/auth/logout", ws.handleLogout)
 	ws.mux.HandleFunc("/auth/me", ws.handleAuthMe)
 	ws.mux.HandleFunc("/auth/view-as-member", ws.handleViewAsMember)
@@ -2901,6 +2910,13 @@ func (ws *WebServer) handleSSE(w http.ResponseWriter, r *http.Request) {
 		// do not rename the reason value without coordinating with the frontend.
 		if membershipChangedReason(evt) == membershipChangedReasonSessionMode {
 			n, _ := fmt.Fprintf(w, "event: reconnect\ndata: {\"reason\":%q}\n\n", membershipChangedReasonSessionMode)
+			flusher.Flush()
+			stream.RecordBytes(n)
+			closeReason = eventstreams.CloseAccessChanged
+			return true
+		}
+		if membershipChangedReason(evt) == membershipChangedReasonUserMerged {
+			n, _ := fmt.Fprintf(w, "event: reconnect\ndata: {\"reason\":%q}\n\n", membershipChangedReasonUserMerged)
 			flusher.Flush()
 			stream.RecordBytes(n)
 			closeReason = eventstreams.CloseAccessChanged

@@ -2022,3 +2022,48 @@ func TestGCPBackend_Get_NoDBRecordPrefixedPermissionDenied(t *testing.T) {
 		t.Fatalf("Get() = %+v, want nil", sv)
 	}
 }
+
+func TestGCPBackend_Delete_DeletesStoredSecretRefWhenDifferent(t *testing.T) {
+	ctx := context.Background()
+	backend, mock := createTestGCPBackend(t)
+
+	// Create a secret under source user scope.
+	_, meta, err := backend.Set(ctx, &SetSecretInput{
+		Name:       "MERGED_KEY",
+		Value:      "FAKE-merged-secret-val",
+		SecretType: TypeEnvironment,
+		Scope:      ScopeUser,
+		ScopeID:    "source-user-1",
+	})
+	if err != nil {
+		t.Fatalf("Set failed: %v", err)
+	}
+	origPath, ok := extractGCPSMPath(meta.SecretRef)
+	if !ok {
+		t.Fatalf("expected valid GCP SM path in SecretRef, got %q", meta.SecretRef)
+	}
+
+	// Simulate user merge re-parenting the secret row to target-user-2 while
+	// retaining the original GCP SM SecretRef path.
+	if err := backend.store.DeleteSecret(ctx, "MERGED_KEY", ScopeUser, "source-user-1"); err != nil {
+		t.Fatalf("DeleteSecret source row failed: %v", err)
+	}
+	if err := backend.store.CreateSecret(ctx, &store.Secret{
+		ID:         tid("reparented-secret"),
+		Key:        "MERGED_KEY",
+		SecretType: store.SecretTypeEnvironment,
+		Target:     "MERGED_KEY",
+		Scope:      ScopeUser,
+		ScopeID:    "target-user-2",
+		SecretRef:  meta.SecretRef,
+	}); err != nil {
+		t.Fatalf("CreateSecret target row failed: %v", err)
+	}
+
+	if err := backend.Delete(ctx, "MERGED_KEY", ScopeUser, "target-user-2"); err != nil {
+		t.Fatalf("Delete failed: %v", err)
+	}
+	if _, exists := mock.secrets[origPath]; exists {
+		t.Fatalf("expected original GCP SM secret %q to be deleted via stored SecretRef", origPath)
+	}
+}

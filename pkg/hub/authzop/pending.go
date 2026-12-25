@@ -96,6 +96,12 @@ var PendingBearerDispositions = []PendingEntry{
 	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/users/me/identities/{id}", Method: "DELETE", Area: AreaIdentity},
 	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/users/{userId}/identities", Method: "GET", Area: AreaIdentity},
 	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/users/{userId}/identities/{id}", Method: "DELETE", Area: AreaIdentity},
+	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/users/me/merge/start", Method: "POST", Area: AreaIdentity},
+	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/users/me/merge/preview", Method: "POST", Area: AreaIdentity},
+	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/users/me/merge/commit", Method: "POST", Area: AreaIdentity},
+	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/users/merge/preview", Method: "POST", Area: AreaIdentity},
+	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/users/merge/commit", Method: "POST", Area: AreaIdentity},
+	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/users/merges", Method: "GET", Area: AreaIdentity},
 	// --- hub ---
 	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/delegation-adoption", Method: "GET", Area: AreaHub},
 	{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/admin/delegation-adoption/commits", Method: "POST", Area: AreaHub},

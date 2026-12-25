@@ -83,6 +83,11 @@ const membershipChangedReasonSessionMode = "session_mode"
 // identity close immediately.
 const membershipChangedReasonIdentityUnlinked = "identity_unlinked"
 
+// membershipChangedReasonUserMerged is the Reason payload value published when
+// a source user profile is merged and tombstoned (ptone/scion#12661, SEC-4).
+// All open SSE streams for the merged source user close unconditionally.
+const membershipChangedReasonUserMerged = "user_merged"
+
 // membershipChangedEvent is the payload of membershipChangedSubject.
 type membershipChangedEvent struct {
 	UserID             string `json:"userId"`
@@ -159,6 +164,19 @@ func publishIdentityUnlinked(events EventPublisher, userID, unlinkedIdentityID s
 		UserID:             userID,
 		Reason:             membershipChangedReasonIdentityUnlinked,
 		UnlinkedIdentityID: unlinkedIdentityID,
+	})
+}
+
+// publishUserMerged publishes a membership-changed event notifying all open
+// SSE streams for sourceUserID to close unconditionally.
+func publishUserMerged(events EventPublisher, sourceUserID string) {
+	subject := membershipChangedSubjectFor(sourceUserID)
+	if events == nil || subject == "" {
+		return
+	}
+	events.PublishRaw(subject, membershipChangedEvent{
+		UserID: sourceUserID,
+		Reason: membershipChangedReasonUserMerged,
 	})
 }
 
