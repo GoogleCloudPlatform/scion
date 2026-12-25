@@ -325,10 +325,38 @@ test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', (
       });
 
       let ackRequests = 0;
-      pageA.on('request', (req) => {
-        if (req.url().includes('/control/ack-observation') && req.method() === 'POST') {
+      let ackSawPaintedCanvas = false;
+      await pageA.route('**/control/ack-observation', async (route) => {
+        const req = route.request();
+        if (req.method() === 'POST') {
           ackRequests += 1;
+          const body = req.postDataJSON() as { observation_seq?: number };
+          const snapshot = await pageA.evaluate(() => {
+            const outer = document.querySelector('scion-page-project-desktops');
+            const viewer = outer?.shadowRoot?.querySelector('scion-page-desktop-viewer');
+            const canvas = viewer?.shadowRoot?.querySelector(
+              'canvas[data-testid="desktop-canvas"]'
+            ) as HTMLCanvasElement | null;
+            if (!canvas) return { seq: 0, px: [-1, -1, -1, -1] };
+            const ctx = canvas.getContext('2d');
+            const px = ctx ? Array.from(ctx.getImageData(0, 0, 1, 1).data) : [-1, -1, -1, -1];
+            return {
+              seq: Number(canvas.getAttribute('data-last-painted-seq') ?? '0'),
+              px,
+            };
+          });
+          if (
+            body.observation_seq &&
+            snapshot.seq === body.observation_seq &&
+            snapshot.px[0] === 0x42 &&
+            snapshot.px[1] === 0xee &&
+            snapshot.px[2] === 0x11 &&
+            snapshot.px[3] === 0xff
+          ) {
+            ackSawPaintedCanvas = true;
+          }
         }
+        await route.continue();
       });
 
       // Take control -> server sends renewed full frame + observation marker.
@@ -370,6 +398,7 @@ test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', (
       });
 
       await expect.poll(() => ackRequests).toBeGreaterThanOrEqual(1);
+      expect(ackSawPaintedCanvas).toBe(true);
       await expect(pageA.getByTestId('desktop-canvas')).toHaveAttribute(
         'data-input-state',
         'enabled'
@@ -447,6 +476,17 @@ test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', (
         'data-input-state',
         'blocked'
       );
+
+      // Verify server-side rejection of raw RFB input while capture is stalled.
+      await pageA.evaluate(() => {
+        const outer = document.querySelector('scion-page-project-desktops');
+        const viewer = outer?.shadowRoot?.querySelector('scion-page-desktop-viewer') as
+          | (HTMLElement & { sendRawKeyEvent?: (down: boolean, keysym: number) => boolean })
+          | null;
+        viewer?.sendRawKeyEvent?.(true, 0x73);
+      });
+      await pageA.waitForTimeout(150);
+      expect((await readControlState(desktop.id)).injected ?? []).toHaveLength(0);
 
       await ctxA.request.delete(`/api/v1/desktops/${desktop.id}`);
     } finally {
@@ -603,17 +643,12 @@ test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', (
           | null;
         viewer?.sendRawKeyEvent?.(true, 0x71);
       });
-
-      // Participant B Tab 2 (same principal, non-driving connection_id) MUST stay read-only:
-      // even a raw RFB keystroke ('w' = 0x77) from Tab 2 is rejected server-side!
-      await pageB2.evaluate(() => {
-        const outer = document.querySelector('scion-page-project-desktops');
-        const viewer = outer?.shadowRoot?.querySelector('scion-page-desktop-viewer') as
-          | (HTMLElement & { sendRawKeyEvent?: (down: boolean, keysym: number) => boolean })
-          | null;
-        viewer?.sendRawKeyEvent?.(true, 0x77);
-      });
-      await pageB2.waitForTimeout(150);
+      await pageA.waitForTimeout(150);
+      expect(
+        ((await readControlState(desktop.id)).injected ?? []).filter(
+          (ev) => ev.kind === 'key' && ev.key_down && ev.keysym !== 0xffe1
+        )
+      ).toHaveLength(0);
 
       // Participant B Tab 1 receives renewed observation, paints, acks with its local
       // correlation_token, and sends lowercase 'z' (0x7A) -> ONLY 'z' is accepted!
@@ -633,6 +668,39 @@ test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', (
             .map((ev) => ev.keysym);
         })
         .toEqual([0x7a]);
+
+      // After Tab 1 has rendered, acked, and typed, refresh Participant B Tab 2,
+      // confirm Tab 2 rendered the live frame yet stays read-only (blocked), and
+      // verify BOTH raw key ('w' = 0x77) and pointer events from Tab 2 are rejected!
+      await refreshViewerStatus(pageB2);
+      await expect(pageB2.getByTestId('desktop-frame-counter')).toContainText(
+        /Frames painted: [1-9]/
+      );
+      await expect(pageB2.getByTestId('desktop-canvas')).toHaveAttribute(
+        'data-input-state',
+        'blocked'
+      );
+      await pageB2.evaluate(() => {
+        const outer = document.querySelector('scion-page-project-desktops');
+        const viewer = outer?.shadowRoot?.querySelector('scion-page-desktop-viewer') as
+          | (HTMLElement & {
+              sendRawKeyEvent?: (down: boolean, keysym: number) => boolean;
+              sendRawPointerEvent?: (mask: number, x: number, y: number) => boolean;
+            })
+          | null;
+        viewer?.sendRawKeyEvent?.(true, 0x77);
+        viewer?.sendRawPointerEvent?.(1, 40, 40);
+      });
+      await pageB2.waitForTimeout(150);
+      const afterTab2Attempt = await readControlState(desktop.id);
+      expect(
+        (afterTab2Attempt.injected ?? [])
+          .filter((ev) => ev.kind === 'key' && ev.key_down && ev.keysym !== 0xffe1)
+          .map((ev) => ev.keysym)
+      ).toEqual([0x7a]);
+      expect((afterTab2Attempt.injected ?? []).filter((ev) => ev.kind === 'pointer')).toHaveLength(
+        0
+      );
 
       // Participant B Tab 1 clicks Reconnect -> stream reopens as observer with Control paused,
       // preserving the live desktop allocation!

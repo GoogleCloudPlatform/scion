@@ -148,4 +148,119 @@ describe('scion-page-desktop-viewer', () => {
 
     vi.stubGlobal('WebSocket', OrigWS);
   });
+
+  it('does not open a WebSocket or start polling when unmounted while initial load is in flight', async () => {
+    vi.useFakeTimers();
+    setFeatureFlag(DESKTOPS_FLAG, true);
+    const OrigWS = globalThis.WebSocket;
+    const wsCtor = vi.fn();
+    vi.stubGlobal('WebSocket', wsCtor);
+
+    let resolveFetch: ((res: Response) => void) | null = null;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        })
+    );
+
+    try {
+      const el = document.createElement('scion-page-desktop-viewer') as ScionPageDesktopViewer;
+      el.projectId = 'proj-1';
+      el.desktopId = 'desk-unmount';
+      document.body.appendChild(el);
+      await Promise.resolve();
+
+      // Unmount while the initial GET /api/v1/desktops/{id} request is still pending.
+      el.remove();
+
+      resolveFetch?.(
+        new Response(
+          JSON.stringify({
+            id: 'desk-unmount',
+            project_id: 'proj-1',
+            name: 'Unmounted Desktop',
+            status: 'paused',
+            control_state: 'paused',
+            session_generation: 1,
+            control_generation: 1,
+            control_paused: true,
+            frame_ready: true,
+            gray_screen_detected: false,
+            viewer_count: 0,
+            stream_path: '/api/v1/desktops/desk-unmount/stream',
+            participants: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      await el.updateComplete;
+
+      expect(wsCtor).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.stubGlobal('WebSocket', OrigWS);
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not open a WebSocket or start polling when hub.desktops turns off mid-load', async () => {
+    vi.useFakeTimers();
+    setFeatureFlag(DESKTOPS_FLAG, true);
+    const OrigWS = globalThis.WebSocket;
+    const wsCtor = vi.fn();
+    vi.stubGlobal('WebSocket', wsCtor);
+
+    let resolveFetch: ((res: Response) => void) | null = null;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        })
+    );
+
+    try {
+      const el = document.createElement('scion-page-desktop-viewer') as ScionPageDesktopViewer;
+      el.projectId = 'proj-1';
+      el.desktopId = 'desk-flag-off';
+      document.body.appendChild(el);
+      await Promise.resolve();
+
+      // Disable hub.desktops while the initial desktop fetch is in flight.
+      setFeatureFlag(DESKTOPS_FLAG, false);
+
+      resolveFetch?.(
+        new Response(
+          JSON.stringify({
+            id: 'desk-flag-off',
+            project_id: 'proj-1',
+            name: 'Flagged Off Desktop',
+            status: 'paused',
+            control_state: 'paused',
+            session_generation: 1,
+            control_generation: 1,
+            control_paused: true,
+            frame_ready: true,
+            gray_screen_detected: false,
+            viewer_count: 0,
+            stream_path: '/api/v1/desktops/desk-flag-off/stream',
+            participants: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      await el.updateComplete;
+
+      expect(wsCtor).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(el.shadowRoot?.querySelector('scion-page-404')).not.toBeNull();
+    } finally {
+      vi.stubGlobal('WebSocket', OrigWS);
+      vi.useRealTimers();
+    }
+  });
 });

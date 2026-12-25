@@ -854,14 +854,19 @@ func (h *Handlers) handleControlAckObservation(w http.ResponseWriter, r *http.Re
 		writeErr(w, http.StatusConflict, "observation_not_ready", "refresh write has not completed or correlation marker does not match current observation state")
 		return
 	}
+	isDriving := false
+	if st, ok := adapter.StreamStatus(r.Context(), d.BrokerID, d.ID); ok {
+		isDriving = !st.ControlPaused && st.DrivingConnID != "" && st.DrivingConnID == req.ConnectionID && st.ActiveOperatorID == caller.PrincipalID
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"desktop_id":         d.ID,
-		"principal_id":       caller.PrincipalID,
-		"connection_id":      req.ConnectionID,
-		"observation_seq":    req.ObservationSeq,
-		"session_generation": req.SessionGeneration,
-		"control_generation": req.ControlGeneration,
-		"acknowledged":       true,
+		"desktop_id":            d.ID,
+		"principal_id":          caller.PrincipalID,
+		"connection_id":         req.ConnectionID,
+		"observation_seq":       req.ObservationSeq,
+		"session_generation":    req.SessionGeneration,
+		"control_generation":    req.ControlGeneration,
+		"acknowledged":          true,
+		"is_driving_connection": isDriving,
 	})
 }
 

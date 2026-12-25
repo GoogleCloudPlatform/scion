@@ -112,6 +112,7 @@ export class ScionPageDesktopViewer extends LitElement {
   @state() private paintedFrameCount = 0;
   @state() private lastPaintedMarker: ObservationMarker | null = null;
   @state() private ackedMarker: ObservationMarker | null = null;
+  @state() private isDrivingConnection = false;
   @state() private awaitingObservationAck = false;
   @state() private hadHealthyFrame = false;
   @state() private blockedInputCount = 0;
@@ -120,6 +121,7 @@ export class ScionPageDesktopViewer extends LitElement {
   private beforeCanvasPaintHook: BeforeCanvasPaintHook | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private pendingUnmarkedPaintTimer: ReturnType<typeof setTimeout> | null = null;
+  private bootGeneration = 0;
 
   private readonly boundOnFlagsChanged = (): void => {
     const next = isFeatureEnabled(DESKTOPS_FLAG);
@@ -433,6 +435,8 @@ export class ScionPageDesktopViewer extends LitElement {
   }
 
   private async bootWhenEnabled(): Promise<void> {
+    this.bootGeneration += 1;
+    const gen = this.bootGeneration;
     this.resolveRouteIds();
     if (!this.desktopId) {
       this.loading = false;
@@ -443,7 +447,10 @@ export class ScionPageDesktopViewer extends LitElement {
       const cached = projectLabelNow(this.projectId);
       this.projectName = cached?.label || this.projectId;
     }
-    await this.loadDesktop(true);
+    await this.loadDesktop(true, gen);
+    if (!this.isConnected || !this.enabled || gen !== this.bootGeneration) {
+      return;
+    }
     if (this.desktop) {
       this.connectStream();
       this.startPolling();
@@ -467,17 +474,20 @@ export class ScionPageDesktopViewer extends LitElement {
   }
 
   private teardownStream(): void {
+    this.bootGeneration += 1;
     this.stopPolling();
     if (this.pendingUnmarkedPaintTimer !== null) {
       clearTimeout(this.pendingUnmarkedPaintTimer);
       this.pendingUnmarkedPaintTimer = null;
     }
+    this.isDrivingConnection = false;
     this.rfbClient?.disconnect();
     this.rfbClient = null;
   }
 
-  private async loadDesktop(initial: boolean): Promise<void> {
-    if (!this.desktopId || !isFeatureEnabled(DESKTOPS_FLAG)) return;
+  private async loadDesktop(initial: boolean, expectedGen?: number): Promise<void> {
+    if (!this.isConnected || !this.desktopId || !isFeatureEnabled(DESKTOPS_FLAG)) return;
+    const gen = expectedGen ?? this.bootGeneration;
     if (initial) {
       this.loading = true;
       this.loadError = null;
@@ -486,6 +496,9 @@ export class ScionPageDesktopViewer extends LitElement {
       const res = await apiFetch(`/api/v1/desktops/${encodeURIComponent(this.desktopId)}`, {
         authErrors: 'caller',
       });
+      if (!this.isConnected || !this.enabled || gen !== this.bootGeneration) {
+        return;
+      }
       if (!res.ok) {
         const msg = await readApiErrorMessage(res, `Failed to load desktop (${res.status})`);
         if (initial || res.status === 404 || res.status === 410) {
@@ -498,17 +511,23 @@ export class ScionPageDesktopViewer extends LitElement {
         return;
       }
       const data = (await res.json()) as DesktopSummary;
+      if (!this.isConnected || !this.enabled || gen !== this.bootGeneration) {
+        return;
+      }
       this.desktop = data;
       if (data.frame_ready && !data.gray_screen_detected) {
         this.hadHealthyFrame = true;
       }
       dispatchPageTitle(this, data.name || 'Desktop', this.projectName || this.projectId);
     } catch (err) {
+      if (!this.isConnected || !this.enabled || gen !== this.bootGeneration) {
+        return;
+      }
       if (initial) {
         this.loadError = err instanceof Error ? err.message : 'Failed to load desktop';
       }
     } finally {
-      if (initial) {
+      if (initial && this.isConnected && gen === this.bootGeneration) {
         this.loading = false;
       }
     }
@@ -519,9 +538,10 @@ export class ScionPageDesktopViewer extends LitElement {
    * an observer. Never auto-claims control on connect or reconnect.
    */
   public connectStream(): void {
-    if (!this.desktopId || !isFeatureEnabled(DESKTOPS_FLAG)) return;
+    if (!this.isConnected || !this.desktopId || !isFeatureEnabled(DESKTOPS_FLAG)) return;
     this.actionError = null;
     this.ackedMarker = null;
+    this.isDrivingConnection = false;
     this.lastPaintedMarker = null;
     this.awaitingObservationAck = false;
     this.connectionId = null;
@@ -655,10 +675,22 @@ export class ScionPageDesktopViewer extends LitElement {
         return;
       }
       if (res.ok) {
+        let driving = false;
+        try {
+          const ackBody = (await res.json()) as { is_driving_connection?: boolean };
+          driving = ackBody.is_driving_connection === true;
+        } catch {
+          driving = false;
+        }
+        if (!this.rfbClient?.isRenderEpochCurrent(epoch)) {
+          return;
+        }
         this.ackedMarker = marker;
+        this.isDrivingConnection = driving;
         this.awaitingObservationAck = false;
         await this.loadDesktop(false);
       } else {
+        this.isDrivingConnection = false;
         this.awaitingObservationAck = false;
       }
     } catch {
@@ -695,13 +727,13 @@ export class ScionPageDesktopViewer extends LitElement {
   private isCurrentUserActiveOperator(): boolean {
     const uid = this.getCurrentUserId();
     if (
+      !uid ||
       !this.desktop ||
       this.desktop.control_state !== 'active' ||
       !this.desktop.active_operator_id
     ) {
       return false;
     }
-    if (!uid) return true;
     return this.desktop.active_operator_id === uid;
   }
 
@@ -712,6 +744,7 @@ export class ScionPageDesktopViewer extends LitElement {
     }
     if (this.isCaptureUnready()) return false;
     if (!this.isCurrentUserActiveOperator()) return false;
+    if (!this.isDrivingConnection) return false;
     if (this.awaitingObservationAck) return false;
     if (!this.isObservationAckedForCurrentGeneration()) return false;
     return true;
