@@ -49,8 +49,10 @@ describe('oauth-consent helpers', () => {
   it('maps MCP OAuth scopes to plain-language summaries', () => {
     expect(scopeSummary('mcp:messaging:read')).toContain('read conversations and messages');
     expect(scopeSummary('mcp:messaging')).toContain('send messages to agents');
-    expect(scopeSummary('mcp:artifact:read')).toContain('Read artifacts you can access');
-    expect(scopeSummary('mcp:artifact:read')).toContain('interactive app previews');
+    expect(scopeSummary('mcp:artifact:read')).toBe('Preview artifacts you can read.');
+    expect(scopeSummary('mcp:artifact:invoke')).toBe(
+      'Run declared actions in apps you can use and view your own recent requests and results. The connected host can see results and submit actions.'
+    );
     expect(scopeSummary('custom:scope')).toBe('custom:scope');
   });
 
@@ -73,7 +75,7 @@ describe('scion-page-oauth-consent', () => {
     client_name: 'Claude',
     client_kind: 'cimd',
     redirect_host: 'claude.ai',
-    scopes: ['mcp:messaging:read', 'mcp:messaging', 'mcp:artifact:read'],
+    scopes: ['mcp:messaging:read', 'mcp:messaging', 'mcp:artifact:read', 'mcp:artifact:invoke'],
     resource: 'https://mcp.example.com/mcp',
     expires_at: '2026-12-17T12:00:00Z',
   };
@@ -137,8 +139,12 @@ describe('scion-page-oauth-consent', () => {
     const scopeText = root.querySelector('[data-scope-list]')?.textContent || '';
     expect(scopeText).toContain('Read your projects, list agents');
     expect(scopeText).toContain('send messages to agents');
-    expect(scopeText).toContain('Read artifacts you can access and open interactive app previews');
+    expect(scopeText).toContain('Preview artifacts you can read.');
     expect(scopeText).toContain('mcp:artifact:read');
+    expect(scopeText).toContain(
+      'Run declared actions in apps you can use and view your own recent requests and results. The connected host can see results and submit actions.'
+    );
+    expect(scopeText).toContain('mcp:artifact:invoke');
   });
 
   it('submits approve with project boundary and navigates to redirect_url', async () => {

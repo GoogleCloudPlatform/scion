@@ -261,14 +261,16 @@ func IsTerminalAppRequestState(state string) bool {
 // reauthorization during async dispatch, fetch, and response. It must NEVER
 // contain bearer tokens or secret material.
 type AppAuthoritySnapshot struct {
-	PrincipalKind    string     `json:"principalKind"`
-	PrincipalID      string     `json:"principalId"`
-	CredentialKind   string     `json:"credentialKind"`
-	RevocableGrantID string     `json:"revocableGrantId,omitempty"`
-	Audience         string     `json:"audience,omitempty"`
-	ExpiresAt        *time.Time `json:"expiresAt,omitempty"`
-	ScopeCeiling     []string   `json:"scopeCeiling,omitempty"`
-	ProjectID        string     `json:"projectId"`
+	PrincipalKind      string     `json:"principalKind"`
+	PrincipalID        string     `json:"principalId"`
+	CredentialKind     string     `json:"credentialKind"`
+	RevocableGrantID   string     `json:"revocableGrantId,omitempty"`
+	OAuthAccessTokenID string     `json:"oauthAccessTokenId,omitempty"`
+	OAuthClientID      string     `json:"oauthClientId,omitempty"`
+	Audience           string     `json:"audience,omitempty"`
+	ExpiresAt          *time.Time `json:"expiresAt,omitempty"`
+	ScopeCeiling       []string   `json:"scopeCeiling,omitempty"`
+	ProjectID          string     `json:"projectId"`
 }
 
 // AppVersionDecl carries a validated app manifest declaration into

@@ -45,7 +45,7 @@ import (
 func TestArtifactReadScope_NormalizationAndCeiling(t *testing.T) {
 	// Advertisement is gated on hub.artifacts_apps.
 	assert.Equal(t, []string{mcpoauth.ScopeMessagingRead, mcpoauth.ScopeMessaging}, mcpoauth.SupportedScopesFor(false))
-	assert.Equal(t, []string{mcpoauth.ScopeMessagingRead, mcpoauth.ScopeMessaging, mcpoauth.ScopeArtifactRead}, mcpoauth.SupportedScopesFor(true))
+	assert.Equal(t, []string{mcpoauth.ScopeMessagingRead, mcpoauth.ScopeMessaging, mcpoauth.ScopeArtifactRead, mcpoauth.ScopeArtifactInvoke}, mcpoauth.SupportedScopesFor(true))
 
 	// Plural alias must never be accepted.
 	_, err := mcpoauth.ValidateAndNormalizeScopesFor("mcp:artifacts:read", nil, true)
@@ -207,9 +207,9 @@ func TestArtifactReadScope_MetadataAndPendingConsentRecheck(t *testing.T) {
 
 	assertDiscoveryScopes([]string{mcpoauth.ScopeMessagingRead, mcpoauth.ScopeMessaging})
 
-	// 2. Enable hub.artifacts_apps -> both discovery documents advertise mcp:artifact:read.
+	// 2. Enable hub.artifacts_apps -> both discovery documents advertise mcp:artifact:read and mcp:artifact:invoke.
 	deps.exps[experiments.ArtifactsApps] = true
-	assertDiscoveryScopes([]string{mcpoauth.ScopeMessagingRead, mcpoauth.ScopeMessaging, mcpoauth.ScopeArtifactRead})
+	assertDiscoveryScopes([]string{mcpoauth.ScopeMessagingRead, mcpoauth.ScopeMessaging, mcpoauth.ScopeArtifactRead, mcpoauth.ScopeArtifactInvoke})
 
 	// 3. Start omitted-scope authorization while apps are enabled -> pending request includes mcp:artifact:read.
 	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"

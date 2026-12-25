@@ -631,7 +631,7 @@ func TestMCPApps_Integration_RecoveryRecentChecksAndOAuthDenial(t *testing.T) {
 		t.Fatalf("OAuth open_app should succeed (#12827 intact): err=%v res=%+v", err, oauthOpenRes)
 	}
 
-	for _, tc := range []struct {
+	for i, tc := range []struct {
 		tool string
 		args map[string]any
 	}{
@@ -659,20 +659,16 @@ func TestMCPApps_Integration_RecoveryRecentChecksAndOAuthDenial(t *testing.T) {
 			},
 		},
 	} {
-		res, err := sessAdaOAuth.CallTool(ctx, &mcp.CallToolParams{
-			Name:      tc.tool,
-			Arguments: tc.args,
+		rec := postMCPJSONRPC(mcpSrv, oauthBundle.AccessToken, map[string]any{
+			"jsonrpc": "2.0", "id": 100 + i, "method": "tools/call",
+			"params": map[string]any{"name": tc.tool, "arguments": tc.args},
 		})
-		if err != nil {
-			t.Fatalf("OAuth %s transport err: %v", tc.tool, err)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("OAuth preview-only %s: expected HTTP 403 insufficient_scope, got %d: %s", tc.tool, rec.Code, rec.Body.String())
 		}
-		if !res.IsError {
-			t.Fatalf("OAuth-only credential succeeded on %s, want IsError=true", tc.tool)
-		}
-		errText := collectRecoveryIntegrationText(res.Content)
-		const wantDenial = "hub error (403 forbidden): missing artifact.app.invoke permission"
-		if errText != wantDenial {
-			t.Fatalf("OAuth-only credential denial on %s = %q, want %q", tc.tool, errText, wantDenial)
+		wwwAuth := rec.Header().Get("WWW-Authenticate")
+		if !strings.Contains(wwwAuth, `error="insufficient_scope"`) || !strings.Contains(wwwAuth, `scope="mcp:artifact:read mcp:artifact:invoke"`) {
+			t.Fatalf("OAuth preview-only %s: unexpected WWW-Authenticate = %q", tc.tool, wwwAuth)
 		}
 	}
 

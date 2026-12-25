@@ -16,6 +16,7 @@ package mcpoauth
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
@@ -29,6 +30,10 @@ const (
 	// ScopeArtifactRead grants read-only access to permitted artifacts and
 	// interactive app previews (sole selector: artifact:read).
 	ScopeArtifactRead = "mcp:artifact:read"
+	// ScopeArtifactInvoke grants interactive artifact app action invocation
+	// and viewer-scoped request history/wait (sole selector: artifact_app:invoke).
+	// Must always be paired with ScopeArtifactRead; never grants general messaging.
+	ScopeArtifactInvoke = "mcp:artifact:invoke"
 )
 
 var (
@@ -51,6 +56,9 @@ var (
 	artifactReadSelectors = []string{
 		"artifact:read",
 	}
+	artifactInvokeSelectors = []string{
+		"artifact_app:invoke",
+	}
 
 	// allKnownScopes defines the canonical order of all recognized OAuth scope
 	// names, kept separate from currently advertised scopes so existing grants
@@ -59,6 +67,7 @@ var (
 		ScopeMessagingRead,
 		ScopeMessaging,
 		ScopeArtifactRead,
+		ScopeArtifactInvoke,
 	}
 )
 
@@ -72,23 +81,68 @@ func SupportedScopes() []string {
 // RFC 9728 PRM and RFC 8414 AS metadata for the given feature-flag state.
 func SupportedScopesFor(artifactsAppsEnabled bool) []string {
 	if artifactsAppsEnabled {
-		return []string{ScopeMessagingRead, ScopeMessaging, ScopeArtifactRead}
+		return []string{ScopeMessagingRead, ScopeMessaging, ScopeArtifactRead, ScopeArtifactInvoke}
 	}
 	return []string{ScopeMessagingRead, ScopeMessaging}
 }
 
 func isKnownScope(scope string) bool {
-	return scope == ScopeMessagingRead || scope == ScopeMessaging || scope == ScopeArtifactRead
+	return scope == ScopeMessagingRead || scope == ScopeMessaging || scope == ScopeArtifactRead || scope == ScopeArtifactInvoke
 }
 
 func isAdvertisedScope(scope string, artifactsAppsEnabled bool) bool {
 	switch scope {
 	case ScopeMessagingRead, ScopeMessaging:
 		return true
-	case ScopeArtifactRead:
+	case ScopeArtifactRead, ScopeArtifactInvoke:
 		return artifactsAppsEnabled
 	default:
 		return false
+	}
+}
+
+// HasArtifactAppsScope reports whether scopes includes any scope gated on
+// hub.artifacts_apps (mcp:artifact:read or mcp:artifact:invoke).
+func HasArtifactAppsScope(scopes []string) bool {
+	return slices.Contains(scopes, ScopeArtifactRead) || slices.Contains(scopes, ScopeArtifactInvoke)
+}
+
+// HasUnpairedArtifactInvoke reports whether scopes includes mcp:artifact:invoke
+// without its required companion scope mcp:artifact:read.
+func HasUnpairedArtifactInvoke(scopes []string) bool {
+	return slices.Contains(scopes, ScopeArtifactInvoke) && !slices.Contains(scopes, ScopeArtifactRead)
+}
+
+// FilterNonArtifactAppsScopes returns the subset of scopes that do not depend
+// on hub.artifacts_apps, preserving canonical order.
+func FilterNonArtifactAppsScopes(scopes []string) []string {
+	var out []string
+	for _, s := range scopes {
+		if s == ScopeArtifactRead || s == ScopeArtifactInvoke {
+			continue
+		}
+		if isKnownScope(s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// IntersectCeiling returns the intersection of two valid CeilingVersionV1
+// ceilings (permissions allowed by both a and b).
+func IntersectCeiling(a, b permissions.FrozenPermissionCeiling) permissions.FrozenPermissionCeiling {
+	if a.Version != permissions.CeilingVersionV1 || b.Version != permissions.CeilingVersionV1 {
+		return permissions.FrozenPermissionCeiling{Version: permissions.CeilingVersionV1, PermissionIDs: []string{}}
+	}
+	out := make([]string, 0, len(a.PermissionIDs))
+	for _, permID := range a.PermissionIDs {
+		if b.Allows(permID) {
+			out = append(out, permID)
+		}
+	}
+	return permissions.FrozenPermissionCeiling{
+		Version:       permissions.CeilingVersionV1,
+		PermissionIDs: out,
 	}
 }
 
@@ -96,8 +150,11 @@ func isAdvertisedScope(scope string, artifactsAppsEnabled bool) bool {
 // DCR or CIMD client registration metadata (RFC 7591 §2). An empty string
 // returns (nil, false), meaning no client-level scope ceiling was registered.
 // When non-empty, only recognized and currently advertised Scion scope names
-// are kept in canonical order and foreign/unadvertised tokens are ignored, with
-// restricted=true so callers never treat an empty intersection as unrestricted.
+// permitted for dynamic/metadata clients are kept in canonical order
+// (mcp:artifact:invoke requires explicit operator static-client trust and is
+// never granted to DCR/CIMD registrations), and foreign/unadvertised tokens
+// are ignored, with restricted=true so callers never treat an empty
+// intersection as unrestricted.
 func FilterRegisteredScopes(raw string, artifactsAppsEnabled bool) (scopes []string, restricted bool) {
 	fields := strings.Fields(raw)
 	if len(fields) == 0 {
@@ -105,6 +162,9 @@ func FilterRegisteredScopes(raw string, artifactsAppsEnabled bool) (scopes []str
 	}
 	seen := make(map[string]bool, len(fields))
 	for _, s := range fields {
+		if s == ScopeArtifactInvoke {
+			continue
+		}
 		if isAdvertisedScope(s, artifactsAppsEnabled) {
 			seen[s] = true
 		}
@@ -183,6 +243,9 @@ func ValidateAndNormalizeScopesWithPolicy(raw string, explicit bool, allowedScop
 		}
 		seen[s] = true
 	}
+	if seen[ScopeArtifactInvoke] && !seen[ScopeArtifactRead] {
+		return nil, fmt.Errorf("scope %q requires %q", ScopeArtifactInvoke, ScopeArtifactRead)
+	}
 
 	out := make([]string, 0, len(seen))
 	for _, canonical := range SupportedScopesFor(artifactsAppsEnabled) {
@@ -202,6 +265,9 @@ func ValidateAndNormalizeScopesWithPolicy(raw string, explicit bool, allowedScop
 // unknown scopes). Recognition of stored scope names is intentionally decoupled
 // from currently advertised scopes so rollbacks never break existing grants.
 func ResolveRefreshScopes(raw string, grantScopes []string) ([]string, error) {
+	if HasUnpairedArtifactInvoke(grantScopes) {
+		return nil, fmt.Errorf("grant contains unpaired scope %q without %q", ScopeArtifactInvoke, ScopeArtifactRead)
+	}
 	allowed := make(map[string]bool, len(grantScopes)+1)
 	for _, s := range grantScopes {
 		if !isKnownScope(s) {
@@ -241,6 +307,9 @@ func ResolveRefreshScopes(raw string, grantScopes []string) ([]string, error) {
 		}
 		seen[s] = true
 	}
+	if seen[ScopeArtifactInvoke] && !seen[ScopeArtifactRead] {
+		return nil, fmt.Errorf("scope %q requires %q", ScopeArtifactInvoke, ScopeArtifactRead)
+	}
 
 	out := make([]string, 0, len(seen))
 	for _, canonical := range allKnownScopes {
@@ -254,11 +323,11 @@ func ResolveRefreshScopes(raw string, grantScopes []string) ([]string, error) {
 // CeilingForScopes computes the frozen CeilingVersionV1 permission ceiling for
 // a validated set of OAuth scopes.
 func CeilingForScopes(scopes []string) (permissions.FrozenPermissionCeiling, bool) {
-	if len(scopes) == 0 {
+	if len(scopes) == 0 || HasUnpairedArtifactInvoke(scopes) {
 		return permissions.FrozenPermissionCeiling{}, false
 	}
 	seen := make(map[string]bool)
-	selectors := make([]string, 0, len(messagingWriteSelectors)+len(artifactReadSelectors))
+	selectors := make([]string, 0, len(messagingWriteSelectors)+len(artifactReadSelectors)+len(artifactInvokeSelectors))
 	addAll := func(items []string) {
 		for _, item := range items {
 			if !seen[item] {
@@ -275,6 +344,8 @@ func CeilingForScopes(scopes []string) (permissions.FrozenPermissionCeiling, boo
 			addAll(messagingWriteSelectors)
 		case ScopeArtifactRead:
 			addAll(artifactReadSelectors)
+		case ScopeArtifactInvoke:
+			addAll(artifactInvokeSelectors)
 		default:
 			return permissions.FrozenPermissionCeiling{}, false
 		}
