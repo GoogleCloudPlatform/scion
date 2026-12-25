@@ -15,6 +15,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -78,11 +79,12 @@ const (
 
 // Triggers recorded by agent_pending_config_applied.
 const (
-	pendingFoldTriggerUpdate  = "update"
-	pendingFoldTriggerStart   = "start"
-	pendingFoldTriggerResume  = "resume"
-	pendingFoldTriggerRestart = "restart"
-	pendingFoldTriggerWake    = "wake"
+	pendingFoldTriggerUpdate      = "update"
+	pendingFoldTriggerStart       = "start"
+	pendingFoldTriggerResume      = "resume"
+	pendingFoldTriggerRestart     = "restart"
+	pendingFoldTriggerWake        = "wake"
+	pendingFoldTriggerReincarnate = "reincarnate"
 )
 
 // pendingDiscardTriggerSuperseded is the trigger of an
@@ -121,17 +123,15 @@ var errPendingConfigFold = errors.New("start not sent: the agent's pending confi
 // naming the provision-rendered keys a start leaves pending.
 const heldReincarnateWarningPrefix = "Held for reincarnation: "
 
-// heldReincarnateWarningSuffix ends that warning. A reincarnation does not
-// apply pending edits yet (ptone/scion#3978): they stay pending through it,
-// and pending container keys are still applied at the next start after it.
-const heldReincarnateWarningSuffix = ". A reincarnation does not apply pending edits yet; they stay pending."
+// heldReincarnateWarningSuffix ends that warning.
+const heldReincarnateWarningSuffix = ". Reincarnate the agent to apply them."
 
 // heldNotRerenderedNote is the PATCH warning for held provision-rendered
 // keys a broker that re-renders at start still does not apply (secrets).
-const heldNotRerenderedNote = "held in the pending config; a start does not apply this key, and a reincarnation does not apply pending edits yet, so it stays pending"
+const heldNotRerenderedNote = "held in the pending config; a start does not apply this key — reincarnate the agent to apply it"
 
 // heldProvisionNote is the PATCH warning for held provision-rendered keys.
-const heldProvisionNote = "held in the pending config; a start does not re-render prompts, skills or services, and a reincarnation does not apply pending edits yet, so they stay pending"
+const heldProvisionNote = "held in the pending config; a start does not re-render prompts, skills or services — reincarnate the agent to apply them"
 
 // heldEditsEnabled reports whether hub.agent_edit_held is on.
 func (s *Server) heldEditsEnabled() bool {
@@ -419,6 +419,9 @@ func (s *Server) holdAgentConfigPatch(ctx context.Context, agent *store.Agent, p
 			continue
 		}
 		pending.Config[k] = v
+		if k == "env" {
+			pending.EnvSaverCanViewEnv = canAttachEnv
+		}
 		// The only writer of KeySavers: this save passed agent.update
 		// (applyAgentUpdate authorizes before it holds anything), and a
 		// fold re-checks this saver's current grants before applying k.
@@ -744,7 +747,7 @@ func (s *Server) planPendingFold(ctx context.Context, stored *store.Agent, sup b
 			if indeterminate {
 				return plan, errPendingReauthIndeterminate
 			}
-			plan.envCanView = allowed
+			plan.envCanView = pc.EnvSaverCanViewEnv && allowed
 		}
 	}
 	var candidates []string
@@ -873,12 +876,22 @@ func (s *Server) auditUnappliablePendingKeys(ctx context.Context, agentID string
 // keys are removed with them (and KeySavers is dropped when empty).
 func restOrNil(rest *store.AgentPendingConfig) *store.AgentPendingConfig {
 	for k := range rest.KeySavers {
-		if _, ok := rest.Config[k]; !ok {
-			delete(rest.KeySavers, k)
+		if _, ok := rest.Config[k]; ok {
+			continue
 		}
+		if k == "agentRole" && rest.AgentRole != "" {
+			continue
+		}
+		if k == "gcp_identity" && rest.GCPIdentity != nil {
+			continue
+		}
+		delete(rest.KeySavers, k)
 	}
 	if len(rest.KeySavers) == 0 {
 		rest.KeySavers = nil
+	}
+	if _, ok := rest.Config["env"]; !ok {
+		rest.EnvSaverCanViewEnv = false
 	}
 	if rest.IsEmpty() {
 		return nil
@@ -916,9 +929,15 @@ func pendingConfigKeys(pc *store.AgentPendingConfig) []string {
 	if pc.IsEmpty() {
 		return nil
 	}
-	out := make([]string, 0, len(pc.Config))
+	out := make([]string, 0, len(pc.Config)+2)
 	for k := range pc.Config {
 		out = append(out, agentConfigKeyPrefix+k)
+	}
+	if pc.AgentRole != "" {
+		out = append(out, "agentRole")
+	}
+	if pc.GCPIdentity != nil {
+		out = append(out, "gcp_identity")
 	}
 	sort.Strings(out)
 	return out
@@ -1261,10 +1280,219 @@ func (s *Server) effectiveNextRun(ctx context.Context, agent *store.Agent) *stor
 	// removals are not shown; the next start applies them if the env
 	// saver may still view env.
 	_, _ = s.foldPendingConfig(ctx, &scratch, pendingFoldPlan{keep: func(agentEditField) bool { return true }})
+	if agent.PendingConfig.AgentRole != "" || agent.PendingConfig.GCPIdentity != nil {
+		if scratch.AppliedConfig == nil {
+			scratch.AppliedConfig = &store.AgentAppliedConfig{}
+		}
+		if agent.PendingConfig.AgentRole != "" {
+			scratch.AppliedConfig.AgentRole = agent.PendingConfig.AgentRole
+		}
+		if agent.PendingConfig.GCPIdentity != nil {
+			g := *agent.PendingConfig.GCPIdentity
+			scratch.AppliedConfig.GCPIdentity = &g
+		}
+	}
 	if scratch.AppliedConfig != nil {
 		scratch.AppliedConfig.CreateInputs = nil
 	}
 	return scratch.AppliedConfig
+}
+
+// gcpIdentityEqual reports whether a and b describe the same GCP identity
+// mode and (for assign mode) canonical service account ID.
+func gcpIdentityEqual(a, b *store.GCPIdentityConfig) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	if a.MetadataMode != b.MetadataMode {
+		return false
+	}
+	if a.MetadataMode == store.GCPMetadataModeAssign {
+		return a.ServiceAccountID == b.ServiceAccountID
+	}
+	return true
+}
+
+// holdAgentRolePatch validates, authorizes, and holds a PATCH agentRole edit
+// in agent.PendingConfig without modifying AppliedConfig or DelegationEdge
+// rows (ptone/scion#3978). On refusal it writes the HTTP error and returns
+// ok=false.
+func holdAgentRolePatch(ctx context.Context, s *Server, w http.ResponseWriter, r *http.Request, agent *store.Agent, requestedRole string) (saved, superseded, ok bool) {
+	if !ValidAgentRole(AgentRole(requestedRole)) {
+		ValidationError(w, fmt.Sprintf("invalid role %q: must be one of none, readonly, baseline, full", requestedRole), map[string]interface{}{"field": "agentRole"})
+		return false, false, false
+	}
+	project, err := s.store.GetProject(ctx, agent.ProjectID)
+	if err != nil {
+		writeErrorFromErr(w, err, "")
+		return false, false, false
+	}
+	if !s.checkReincarnateRoleLattice(w, r, project, AgentRole(requestedRole)) {
+		return false, false, false
+	}
+	identity := GetIdentityFromContext(ctx)
+	if identity == nil {
+		writeForbidden(w, "Changing an agent's role requires an authenticated requester")
+		return false, false, false
+	}
+	if s.authzService == nil {
+		InternalError(w)
+		return false, false, false
+	}
+	decision := s.authzService.CanDelegate(ctx, identity, GrantDescriptor{
+		Type:      GrantTypeAgentDelegation,
+		AgentRole: requestedRole,
+		ProjectID: agent.ProjectID,
+		ScopeType: store.RoleScopeProject,
+		ScopeID:   agent.ProjectID,
+	})
+	if !decision.Allowed {
+		logAuthzDenial(r, identity, agentResource(agent), ActionUpdate, "CanDelegate denied: "+decision.Reason)
+		writeForbidden(w, "Cannot delegate agent authority you do not hold: "+decision.Reason)
+		return false, false, false
+	}
+	storedRole := ""
+	if agent.AppliedConfig != nil {
+		storedRole = agent.AppliedConfig.AgentRole
+	}
+	nextRunRole := storedRole
+	if agent.PendingConfig != nil && agent.PendingConfig.AgentRole != "" {
+		nextRunRole = agent.PendingConfig.AgentRole
+	}
+	if requestedRole == nextRunRole {
+		return false, false, true
+	}
+	if requestedRole == storedRole {
+		if agent.PendingConfig != nil && agent.PendingConfig.AgentRole != "" {
+			rest := agent.PendingConfig.Clone()
+			rest.AgentRole = ""
+			agent.PendingConfig = restOrNil(rest)
+			return false, true, true
+		}
+		return false, false, true
+	}
+	pending := agent.PendingConfig.Clone()
+	if pending == nil {
+		pending = &store.AgentPendingConfig{}
+	}
+	pending.AgentRole = requestedRole
+	if pending.KeySavers == nil {
+		pending.KeySavers = map[string]string{}
+	}
+	pending.KeySavers["agentRole"] = pendingSaverRef(ctx)
+	pending.SavedBy, pending.SavedByName = pendingSaver(ctx)
+	pending.SavedAt = time.Now().UTC()
+	pending.BaseGeneration = agent.Generation
+	pending.BaseStateVersion = agent.StateVersion
+	agent.PendingConfig = pending
+	return true, false, true
+}
+
+// holdAgentGCPIdentityPatch validates, authorizes, and holds a non-created
+// PATCH gcp_identity edit in agent.PendingConfig without modifying
+// AppliedConfig or AgentServiceAccountAssignment rows (ptone/scion#3978).
+// Passthrough is stored untranslated because sandbox translation depends on
+// the target broker at reincarnation time.
+func holdAgentGCPIdentityPatch(ctx context.Context, s *Server, w http.ResponseWriter, r *http.Request, agent *store.Agent, req *GCPIdentityAssignment) (saved, superseded, ok bool) {
+	var resolved *store.GCPIdentityConfig
+	switch req.MetadataMode {
+	case store.GCPMetadataModeBlock:
+		resolved = &store.GCPIdentityConfig{
+			MetadataMode: store.GCPMetadataModeBlock,
+		}
+	case store.GCPMetadataModePassthrough:
+		if agent.RuntimeBrokerID == "" {
+			ValidationError(w, "GCP identity passthrough requires a runtime broker, but this agent has no broker assigned", nil)
+			return false, false, false
+		}
+		broker, err := s.store.GetRuntimeBroker(ctx, agent.RuntimeBrokerID)
+		if err != nil {
+			writeErrorFromErr(w, err, "")
+			return false, false, false
+		}
+		if !s.authorizePassthroughIdentity(w, r, broker, agent.ProjectID, SurfacePassthroughPatch) {
+			return false, false, false
+		}
+		resolved = &store.GCPIdentityConfig{
+			MetadataMode: store.GCPMetadataModePassthrough,
+		}
+	case store.GCPMetadataModeAssign:
+		if req.ServiceAccountID == "" {
+			ValidationError(w, "service_account_id is required when metadata_mode is 'assign'", nil)
+			return false, false, false
+		}
+		sa, err := s.resolveGCPServiceAccountRef(ctx, agent.ProjectID, req.ServiceAccountID)
+		if err != nil {
+			if writeGCPSAAmbiguous(w, err) {
+				return false, false, false
+			}
+			if errors.Is(err, store.ErrNotFound) {
+				ValidationError(w, msgSANotAvailableInProject, nil)
+				return false, false, false
+			}
+			writeErrorFromErr(w, err, "")
+			return false, false, false
+		}
+		if !sa.ReachableFromProject(agent.ProjectID) {
+			ValidationError(w, msgSANotAvailableInProject, nil)
+			return false, false, false
+		}
+		if !gcpServiceAccountVerified(sa) {
+			writeIdentityNotVerified(w, sa)
+			return false, false, false
+		}
+		if !s.authorizeSAAssignment(w, r, sa, agent.ProjectID, SurfaceAgentPatch) {
+			return false, false, false
+		}
+		resolved = &store.GCPIdentityConfig{
+			MetadataMode:        store.GCPMetadataModeAssign,
+			ServiceAccountID:    sa.ID,
+			ServiceAccountEmail: sa.Email,
+			ProjectID:           sa.ProjectID,
+		}
+	default:
+		ValidationError(w, "invalid metadata_mode: must be 'block', 'passthrough', or 'assign'", nil)
+		return false, false, false
+	}
+
+	var stored *store.GCPIdentityConfig
+	if agent.AppliedConfig != nil {
+		stored = agent.AppliedConfig.GCPIdentity
+	}
+	nextRun := stored
+	if agent.PendingConfig != nil && agent.PendingConfig.GCPIdentity != nil {
+		nextRun = agent.PendingConfig.GCPIdentity
+	}
+	if gcpIdentityEqual(resolved, nextRun) {
+		return false, false, true
+	}
+	if gcpIdentityEqual(resolved, stored) {
+		if agent.PendingConfig != nil && agent.PendingConfig.GCPIdentity != nil {
+			rest := agent.PendingConfig.Clone()
+			rest.GCPIdentity = nil
+			agent.PendingConfig = restOrNil(rest)
+			return false, true, true
+		}
+		return false, false, true
+	}
+	pending := agent.PendingConfig.Clone()
+	if pending == nil {
+		pending = &store.AgentPendingConfig{}
+	}
+	pending.GCPIdentity = resolved
+	if pending.KeySavers == nil {
+		pending.KeySavers = map[string]string{}
+	}
+	pending.KeySavers["gcp_identity"] = pendingSaverRef(ctx)
+	pending.SavedBy, pending.SavedByName = pendingSaver(ctx)
+	pending.SavedAt = time.Now().UTC()
+	pending.BaseGeneration = agent.Generation
+	pending.BaseStateVersion = agent.StateVersion
+	agent.PendingConfig = pending
+	return true, false, true
 }
 
 // agentPendingConfigDiscardResponse is the DELETE pending-config response:
@@ -1357,4 +1585,596 @@ func sortedUnion(a, b []string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// reincarnatePendingClear captures the exact pending-config snapshot values
+// that a reincarnation folded, dropped, or superseded, so completion-time
+// clearing removes only unchanged entries and preserves concurrent PATCH saves
+// (ptone/scion#3978).
+type reincarnatePendingClear struct {
+	ExperimentOff    bool
+	AppliedConfig    map[string]json.RawMessage
+	DroppedConfig    map[string]json.RawMessage
+	DroppedTriggers  map[string]string
+	Unappliable      map[string]json.RawMessage
+	ClearAgentRole   *string
+	ClearGCPIdentity *store.GCPIdentityConfig
+	RoleSuperseded   bool
+	GCPSuperseded    bool
+}
+
+// reincarnatePendingClearOutcome records which keys applyReincarnatePendingClear
+// actually removed from the agent's current PendingConfig at completion time.
+type reincarnatePendingClearOutcome struct {
+	Applied     []string
+	Unappliable []string
+	Superseded  []string
+	Drops       map[string][]string
+	ExpOff      []string
+}
+
+// reincarnatePendingFoldResult is the output of prepareReincarnatePendingFold.
+type reincarnatePendingFoldResult struct {
+	Applied            []string
+	Skipped            []PendingSkippedEdit
+	Warnings           []string
+	AppliedRole        bool
+	AppliedGCPIdentity bool
+	Clear              *reincarnatePendingClear
+}
+
+const (
+	pendingSkipSelfT3Reason      = "self-reincarnation cannot apply held role or GCP identity edits"
+	pendingSkipShellAttachReason = "applying pending edits on a shell agent requires owner attach permission"
+	pendingSkipNoUpdateReason    = "requester lacks agent.update permission"
+	pendingSkipOverriddenReason  = "overridden by request"
+)
+
+// prepareReincarnatePendingFold evaluates and folds agent.PendingConfig into a
+// scratch clone of agent (never mutating agent.AppliedConfig or
+// agent.PendingConfig) and merges authorized held T3 edits into a copy of
+// patch (ptone/scion#3978).
+//
+// On a transient authorization or store fault it writes 503 and returns
+// ok=false so nothing is claimed or dropped.
+func prepareReincarnatePendingFold(
+	ctx context.Context,
+	s *Server,
+	w http.ResponseWriter,
+	r *http.Request,
+	agent *store.Agent,
+	project *store.Project,
+	targetBroker *store.RuntimeBroker,
+	req ReincarnateAgentRequest,
+	patch *reincarnatePatch,
+) (scratch *store.Agent, mergedPatch *reincarnatePatch, foldResult *reincarnatePendingFoldResult, ok bool) {
+	scratchCopy := *agent
+	scratchCopy.AppliedConfig = cloneAppliedConfig(agent.AppliedConfig)
+	scratch = &scratchCopy
+	mergedPatch = patch
+
+	applyPending := req.ApplyPending == nil || *req.ApplyPending
+	if !applyPending {
+		return scratch, mergedPatch, nil, true
+	}
+	if !s.heldEditsEnabled() {
+		if s.heldEditsClearable() && !agent.PendingConfig.IsEmpty() {
+			return scratch, mergedPatch, &reincarnatePendingFoldResult{
+				Clear: &reincarnatePendingClear{ExperimentOff: true},
+			}, true
+		}
+		return scratch, mergedPatch, nil, true
+	}
+	pc := agent.PendingConfig
+	if pc.IsEmpty() {
+		return scratch, mergedPatch, nil, true
+	}
+
+	res := &reincarnatePendingFoldResult{}
+	clear := &reincarnatePendingClear{}
+
+	// S7: implicit pending edits on a shell execution container still require
+	// owner-human ActionAttach; a non-owner governance reincarnate skips them
+	// into PendingSkipped rather than failing the governance reincarnate.
+	if isShellAgent(agent) {
+		identity := GetIdentityFromContext(ctx)
+		if denial := s.authorizeAgentTargetAction(ctx, identity, agent, ActionAttach); denial != nil {
+			if denial.Indeterminate() {
+				writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, pendingReauthUnavailableMessage, nil)
+				return nil, nil, nil, false
+			}
+			for _, k := range pendingConfigKeys(pc) {
+				res.Skipped = append(res.Skipped, PendingSkippedEdit{Key: k, Reason: pendingSkipShellAttachReason})
+			}
+			res.Warnings = append(res.Warnings, "Held edits skipped: "+pendingSkipShellAttachReason)
+			return scratch, mergedPatch, res, true
+		}
+	}
+
+	// 1. Fold T1/T2 config keys whole (ptone/scion#5864 #1): reincarnation
+	// reprovisions from scratch, so no brokerStartSupport pruning applies.
+	if len(pc.Config) > 0 {
+		full := pendingConfigPatch(pc)
+		for k, rawVal := range pc.Config {
+			_, decoded := full.raw[k]
+			_, known := agentConfigEditFieldByLowerKey[strings.ToLower(k)]
+			if !decoded || !known {
+				if clear.Unappliable == nil {
+					clear.Unappliable = map[string]json.RawMessage{}
+				}
+				clear.Unappliable[k] = append(json.RawMessage(nil), rawVal...)
+			}
+		}
+
+		savers := newPendingSaverCache(s, agent)
+		envCanView := false
+		if full.present["env"] {
+			ref, legacy := pendingKeySaverRef(pc, "env")
+			d, err := savers.resolve(ctx, ref, legacy)
+			if err != nil {
+				writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, pendingReauthUnavailableMessage, nil)
+				return nil, nil, nil, false
+			}
+			if d.out == saverApply {
+				allowed, indeterminate := canIdentityViewAgentEnv(ctx, s, d.identity, agent)
+				if indeterminate {
+					writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, pendingReauthUnavailableMessage, nil)
+					return nil, nil, nil, false
+				}
+				// Carry-over #5864 #3: require both save-time and fold-time env view.
+				envCanView = pc.EnvSaverCanViewEnv && allowed
+			}
+		}
+
+		envPatchPending := envPatchFrom(full.raw, full.cfg)
+		applyKeys := map[string]bool{}
+		var drops map[string][]string
+		var deferred []string
+
+		for _, f := range configPatchKeys(full.raw) {
+			rawKey := strings.TrimPrefix(f.Key, agentConfigKeyPrefix)
+			ref, legacy := pendingKeySaverRef(pc, rawKey)
+			d, err := savers.mayApply(ctx, ref, legacy)
+			if err != nil {
+				writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, pendingReauthUnavailableMessage, nil)
+				return nil, nil, nil, false
+			}
+			if d.out == saverApply && f.Key == agentConfigKeyPrefix+"env" && envPatchPending.hasEdits() && !envCanView {
+				d.out, d.reason = saverUnauthorized, "agent.attach denied for config.env"
+			}
+			if d.out == saverApply && f.Key == agentConfigKeyPrefix+"image" && full.present["image"] {
+				if err := s.pendingSaverCheckAttach(ctx, agent, &d, "agent.attach denied for config.image"); err != nil {
+					writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, pendingReauthUnavailableMessage, nil)
+					return nil, nil, nil, false
+				}
+			}
+			switch d.out {
+			case saverApply:
+				applyKeys[f.Key] = true
+				if clear.AppliedConfig == nil {
+					clear.AppliedConfig = map[string]json.RawMessage{}
+				}
+				clear.AppliedConfig[rawKey] = append(json.RawMessage(nil), pc.Config[rawKey]...)
+				res.Applied = append(res.Applied, f.Key)
+			case saverDeferred:
+				deferred = append(deferred, f.Key)
+				res.Skipped = append(res.Skipped, PendingSkippedEdit{Key: f.Key, Reason: pendingDeferredNote})
+			default:
+				trigger := d.out.trigger()
+				if drops == nil {
+					drops = map[string][]string{}
+				}
+				drops[trigger] = append(drops[trigger], f.Key)
+				if clear.DroppedConfig == nil {
+					clear.DroppedConfig = map[string]json.RawMessage{}
+					clear.DroppedTriggers = map[string]string{}
+				}
+				clear.DroppedConfig[rawKey] = append(json.RawMessage(nil), pc.Config[rawKey]...)
+				clear.DroppedTriggers[rawKey] = trigger
+				res.Skipped = append(res.Skipped, PendingSkippedEdit{Key: f.Key, Reason: pendingDropNotes[trigger]})
+				slog.WarnContext(ctx, "pending config: dropping a held edit whose saver may not apply it at reincarnation",
+					"agent_id", agent.ID, "key", f.Key, "trigger", trigger, "reason", d.reason)
+			}
+		}
+		res.Warnings = append(res.Warnings, pendingFoldWarnings(drops, deferred)...)
+
+		if len(applyKeys) > 0 {
+			foldPatch := full.subset(func(f agentEditField) bool { return applyKeys[f.Key] })
+			_, _ = s.applyAgentConfigPatch(ctx, scratch, foldPatch, envCanView, knownBrokerSupport(brokerStartSupport{}))
+		}
+	}
+
+	// 2. Held T3 keys (agentRole, gcp_identity): re-authorized against the
+	// reincarnation requester; self-reincarnation never applies held T3 keys.
+	ensureMergedPatch := func() *reincarnatePatch {
+		switch mergedPatch {
+		case nil:
+			mergedPatch = &reincarnatePatch{}
+		case patch:
+			cp := *patch
+			mergedPatch = &cp
+		}
+		return mergedPatch
+	}
+
+	if pc.AgentRole != "" || pc.GCPIdentity != nil {
+		if isSelfRequest(ctx, agent) {
+			if pc.AgentRole != "" {
+				res.Skipped = append(res.Skipped, PendingSkippedEdit{Key: "agentRole", Reason: pendingSkipSelfT3Reason})
+			}
+			if pc.GCPIdentity != nil {
+				res.Skipped = append(res.Skipped, PendingSkippedEdit{Key: "gcp_identity", Reason: pendingSkipSelfT3Reason})
+			}
+			res.Warnings = append(res.Warnings, "Held T3 edits skipped: "+pendingSkipSelfT3Reason)
+		} else {
+			wantRole := pc.AgentRole != ""
+			wantGCP := pc.GCPIdentity != nil
+
+			// Explicit request fields win over held T3 keys; the superseded
+			// held value is cleared at completion if still unchanged.
+			if wantRole && req.Role != "" {
+				roleCopy := pc.AgentRole
+				clear.ClearAgentRole = &roleCopy
+				clear.RoleSuperseded = true
+				res.Skipped = append(res.Skipped, PendingSkippedEdit{Key: "agentRole", Reason: pendingSkipOverriddenReason})
+				wantRole = false
+			}
+			if wantGCP && (req.ServiceAccount != "" || req.GCPIdentity != nil) {
+				gCopy := *pc.GCPIdentity
+				clear.ClearGCPIdentity = &gCopy
+				clear.GCPSuperseded = true
+				res.Skipped = append(res.Skipped, PendingSkippedEdit{Key: "gcp_identity", Reason: pendingSkipOverriddenReason})
+				wantGCP = false
+			}
+
+			// User requester needs agent.update to apply held T3 keys.
+			userCanUpdate := true
+			if (wantRole || wantGCP) && GetUserIdentityFromContext(ctx) != nil {
+				identity := GetIdentityFromContext(ctx)
+				if s.authzService == nil || identity == nil {
+					writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, pendingReauthUnavailableMessage, nil)
+					return nil, nil, nil, false
+				}
+				dec := s.authzService.CheckAccess(ctx, identity, agentResource(agent), ActionUpdate)
+				if !dec.Allowed {
+					if pendingFoldDenyIndeterminate(dec) {
+						writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, pendingReauthUnavailableMessage, nil)
+						return nil, nil, nil, false
+					}
+					userCanUpdate = false
+					if wantRole {
+						res.Skipped = append(res.Skipped, PendingSkippedEdit{Key: "agentRole", Reason: pendingSkipNoUpdateReason})
+						res.Warnings = append(res.Warnings, "agentRole: "+pendingSkipNoUpdateReason)
+					}
+					if wantGCP {
+						res.Skipped = append(res.Skipped, PendingSkippedEdit{Key: "gcp_identity", Reason: pendingSkipNoUpdateReason})
+						res.Warnings = append(res.Warnings, "gcp_identity: "+pendingSkipNoUpdateReason)
+					}
+				}
+			}
+
+			if userCanUpdate && wantRole {
+				skipReason, transientErr := evaluateHeldAgentRoleForReincarnate(ctx, s, agent, project, AgentRole(pc.AgentRole))
+				if transientErr != nil {
+					writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, pendingReauthUnavailableMessage, nil)
+					return nil, nil, nil, false
+				}
+				if skipReason != "" {
+					res.Skipped = append(res.Skipped, PendingSkippedEdit{Key: "agentRole", Reason: skipReason})
+					res.Warnings = append(res.Warnings, "agentRole: "+skipReason)
+				} else {
+					mp := ensureMergedPatch()
+					mp.Role = AgentRole(pc.AgentRole)
+					res.Applied = append(res.Applied, "agentRole")
+					res.AppliedRole = true
+					roleCopy := pc.AgentRole
+					clear.ClearAgentRole = &roleCopy
+				}
+			}
+
+			if userCanUpdate && wantGCP {
+				resolvedGCP, origin, skipReason, transientErr := evaluateHeldGCPIdentityForReincarnate(ctx, s, r, agent, scratch, project, targetBroker, pc.GCPIdentity)
+				if transientErr != nil {
+					writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, pendingReauthUnavailableMessage, nil)
+					return nil, nil, nil, false
+				}
+				if skipReason != "" {
+					res.Skipped = append(res.Skipped, PendingSkippedEdit{Key: "gcp_identity", Reason: skipReason})
+					res.Warnings = append(res.Warnings, "gcp_identity: "+skipReason)
+				} else {
+					mp := ensureMergedPatch()
+					mp.GCPIdentity = resolvedGCP
+					mp.GCPIdentityOrigin = origin
+					res.Applied = append(res.Applied, "gcp_identity")
+					res.AppliedGCPIdentity = true
+					gCopy := *pc.GCPIdentity
+					clear.ClearGCPIdentity = &gCopy
+				}
+			}
+		}
+	}
+
+	sort.Strings(res.Applied)
+	sort.Slice(res.Skipped, func(i, j int) bool { return res.Skipped[i].Key < res.Skipped[j].Key })
+	if len(clear.AppliedConfig) > 0 || len(clear.DroppedConfig) > 0 || len(clear.Unappliable) > 0 ||
+		clear.ClearAgentRole != nil || clear.ClearGCPIdentity != nil {
+		res.Clear = clear
+	}
+	return scratch, mergedPatch, res, true
+}
+
+// evaluateHeldAgentRoleForReincarnate re-authorizes a held agentRole against
+// the reincarnation requester without writing an HTTP response. A non-nil err
+// signals a transient store/ceiling fault (caller returns 503). A non-empty
+// skipReason means the requester lacks authority (caller leaves agentRole
+// pending and reports it in PendingSkipped).
+func evaluateHeldAgentRoleForReincarnate(ctx context.Context, s *Server, agent *store.Agent, project *store.Project, heldRole AgentRole) (skipReason string, err error) {
+	if !ValidAgentRole(heldRole) {
+		return fmt.Sprintf("invalid held role %q", heldRole), nil
+	}
+	projectMax := projectMaxAgentRole(project)
+	if CompareRoles(heldRole, projectMax) > 0 {
+		return fmt.Sprintf("cannot grant agent role %q: project maximum is %q", heldRole, projectMax), nil
+	}
+	identity := GetIdentityFromContext(ctx)
+	if identity == nil || s.authzService == nil {
+		return "reincarnation requires an authenticated requester", nil
+	}
+	agentIdent := GetAgentIdentityFromContext(ctx)
+	if agentIdent != nil {
+		callerRole, _ := s.callerAgentRoleCeiling(ctx, agentIdent.ID())
+		if CompareRoles(heldRole, callerRole) > 0 {
+			return fmt.Sprintf("cannot grant agent role %q: requesting agent role is %q", heldRole, callerRole), nil
+		}
+	}
+	dec := s.authzService.CanDelegate(ctx, identity, GrantDescriptor{
+		Type:      GrantTypeAgentDelegation,
+		AgentRole: string(heldRole),
+		ProjectID: agent.ProjectID,
+		ScopeType: store.RoleScopeProject,
+		ScopeID:   agent.ProjectID,
+	})
+	if !dec.Allowed {
+		if pendingFoldDenyIndeterminate(dec) {
+			return "", errPendingReauthIndeterminate
+		}
+		return "cannot delegate agent role: " + dec.Reason, nil
+	}
+	ceiling, prov, cErr := s.authzService.SourceEffectCeiling(ctx, identity)
+	if cErr != nil {
+		cause, structural := ceilingDenyCauseForError(cErr)
+		if !structural {
+			return "", cErr
+		}
+		return ceilingSourceDenialMessage(cause), nil
+	}
+	if _, _, allowed := childRoleWithinCeiling(uatHopEffectCeiling(prov.SourcePrincipalKind, prov.SourcePrincipalID, prov, ceiling), heldRole, true); !allowed {
+		msg, _ := roleCeilingDenialMessage(uatHopEffectCeiling(prov.SourcePrincipalKind, prov.SourcePrincipalID, prov, ceiling), heldRole, "the agent's role")
+		return msg, nil
+	}
+	storedRole, _ := agentRoleAndScopes(agent)
+	if agentIdent != nil && heldRole != storedRole {
+		descends, dErr := s.requesterDescendsFrom(ctx, agentIdent.ID(), agent)
+		if dErr != nil {
+			return "", dErr
+		}
+		if descends {
+			return "cannot change the role of an agent you descend from", nil
+		}
+	}
+	return "", nil
+}
+
+// evaluateHeldGCPIdentityForReincarnate re-authorizes and resolves a held
+// gcp_identity edit against the reincarnation requester and effective target
+// broker. A non-nil err signals a transient store/authz fault (caller returns
+// 503). A non-empty skipReason leaves gcp_identity pending in PendingSkipped.
+func evaluateHeldGCPIdentityForReincarnate(
+	ctx context.Context,
+	s *Server,
+	r *http.Request,
+	agent *store.Agent,
+	scratch *store.Agent,
+	project *store.Project,
+	targetBroker *store.RuntimeBroker,
+	held *store.GCPIdentityConfig,
+) (resolved *store.GCPIdentityConfig, origin store.SAAssignmentOrigin, skipReason string, err error) {
+	switch held.MetadataMode {
+	case store.GCPMetadataModeBlock:
+		return &store.GCPIdentityConfig{MetadataMode: store.GCPMetadataModeBlock}, "", "", nil
+	case store.GCPMetadataModePassthrough:
+		broker := targetBroker
+		if broker == nil {
+			if agent.RuntimeBrokerID == "" {
+				return nil, "", "GCP identity passthrough requires a runtime broker", nil
+			}
+			broker, err = s.store.GetRuntimeBroker(ctx, agent.RuntimeBrokerID)
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					return nil, "", "runtime broker not found for passthrough identity", nil
+				}
+				return nil, "", "", err
+			}
+		}
+		if d := s.evaluatePassthroughIdentity(ctx, r, broker, agent.ProjectID, SurfacePassthroughReincarnate); d != nil {
+			if d.retryable {
+				return nil, "", "", errPendingReauthIndeterminate
+			}
+			return nil, "", d.msg, nil
+		}
+		probe := *scratch
+		probe.AppliedConfig = cloneAppliedConfig(scratch.AppliedConfig)
+		if probe.AppliedConfig == nil {
+			probe.AppliedConfig = &store.AgentAppliedConfig{}
+		}
+		probe.AppliedConfig.GCPIdentity = &store.GCPIdentityConfig{
+			MetadataMode: store.GCPMetadataModePassthrough,
+		}
+		if tErr := s.translatePassthroughForSandbox(ctx, r, &probe, broker.ID, project); tErr != nil {
+			var denied *passthroughTranslationDenied
+			if errors.As(tErr, &denied) {
+				if denied.status >= http.StatusInternalServerError {
+					return nil, "", "", errPendingReauthIndeterminate
+				}
+				return nil, "", denied.Error(), nil
+			}
+			return nil, "", "", tErr
+		}
+		if probe.AppliedConfig.GCPIdentity != nil && probe.AppliedConfig.GCPIdentity.MetadataMode == store.GCPMetadataModeAssign {
+			return probe.AppliedConfig.GCPIdentity, store.SAAssignmentOriginHostPassthroughTranslation, "", nil
+		}
+		return probe.AppliedConfig.GCPIdentity, "", "", nil
+	case store.GCPMetadataModeAssign:
+		if held.ServiceAccountID == "" {
+			return nil, "", "held GCP identity is missing service_account_id", nil
+		}
+		sa, gErr := s.store.GetGCPServiceAccount(ctx, held.ServiceAccountID)
+		if gErr != nil {
+			if errors.Is(gErr, store.ErrNotFound) {
+				return nil, "", msgSANotAvailableInProject, nil
+			}
+			return nil, "", "", gErr
+		}
+		if !sa.ReachableFromProject(agent.ProjectID) {
+			return nil, "", msgSANotAvailableInProject, nil
+		}
+		if !gcpServiceAccountVerified(sa) {
+			return nil, "", identityNotVerifiedMessage(sa), nil
+		}
+		if d := s.evaluateSAAssignment(ctx, r, sa, agent.ProjectID, SurfaceAgentReincarnate); d != nil {
+			if pendingFoldDenyCauses[d.cause] == pendingFoldDenyFault {
+				return nil, "", "", errPendingReauthIndeterminate
+			}
+			return nil, "", d.Error(), nil
+		}
+		return &store.GCPIdentityConfig{
+			MetadataMode:        store.GCPMetadataModeAssign,
+			ServiceAccountID:    sa.ID,
+			ServiceAccountEmail: sa.Email,
+			ProjectID:           sa.ProjectID,
+		}, store.SAAssignmentOriginReincarnate, "", nil
+	default:
+		return nil, "", fmt.Sprintf("invalid held GCP metadata mode %q", held.MetadataMode), nil
+	}
+}
+
+// applyReincarnatePendingClear removes only the pending keys whose current
+// stored value still matches clear's snapshot, preserving any concurrent PATCH
+// saves that arrived while the reincarnation was in flight.
+func applyReincarnatePendingClear(agent *store.Agent, clear *reincarnatePendingClear) reincarnatePendingClearOutcome {
+	var out reincarnatePendingClearOutcome
+	if clear == nil || agent == nil || agent.PendingConfig.IsEmpty() {
+		return out
+	}
+	if clear.ExperimentOff {
+		out.ExpOff = pendingConfigKeys(agent.PendingConfig)
+		agent.PendingConfig = nil
+		return out
+	}
+	rest := agent.PendingConfig.Clone()
+	changed := false
+	for k, snapRaw := range clear.AppliedConfig {
+		if curRaw, ok := rest.Config[k]; ok && bytes.Equal(curRaw, snapRaw) {
+			delete(rest.Config, k)
+			out.Applied = append(out.Applied, agentConfigKeyPrefix+k)
+			changed = true
+		}
+	}
+	for k, snapRaw := range clear.DroppedConfig {
+		if curRaw, ok := rest.Config[k]; ok && bytes.Equal(curRaw, snapRaw) {
+			delete(rest.Config, k)
+			trigger := clear.DroppedTriggers[k]
+			if out.Drops == nil {
+				out.Drops = map[string][]string{}
+			}
+			out.Drops[trigger] = append(out.Drops[trigger], agentConfigKeyPrefix+k)
+			changed = true
+		}
+	}
+	for k, snapRaw := range clear.Unappliable {
+		if curRaw, ok := rest.Config[k]; ok && bytes.Equal(curRaw, snapRaw) {
+			delete(rest.Config, k)
+			out.Unappliable = append(out.Unappliable, agentConfigKeyPrefix+k)
+			changed = true
+		}
+	}
+	if clear.ClearAgentRole != nil && rest.AgentRole == *clear.ClearAgentRole {
+		rest.AgentRole = ""
+		if clear.RoleSuperseded {
+			out.Superseded = append(out.Superseded, "agentRole")
+		} else {
+			out.Applied = append(out.Applied, "agentRole")
+		}
+		changed = true
+	}
+	if clear.ClearGCPIdentity != nil && reflect.DeepEqual(rest.GCPIdentity, clear.ClearGCPIdentity) {
+		rest.GCPIdentity = nil
+		if clear.GCPSuperseded {
+			out.Superseded = append(out.Superseded, "gcp_identity")
+		} else {
+			out.Applied = append(out.Applied, "gcp_identity")
+		}
+		changed = true
+	}
+	if changed {
+		agent.PendingConfig = restOrNil(rest)
+	}
+	sort.Strings(out.Applied)
+	sort.Strings(out.Unappliable)
+	sort.Strings(out.Superseded)
+	for _, keys := range out.Drops {
+		sort.Strings(keys)
+	}
+	return out
+}
+
+// auditPendingConfigWithActor emits a pending-config mutation audit record
+// attributed to actor (falling back to pendingConfigSystemActor when unset).
+func auditPendingConfigWithActor(ctx context.Context, s *Server, agentID string, actor AuditActor, mutationType string, keys []string, trigger string) {
+	if len(keys) == 0 {
+		return
+	}
+	summary := struct {
+		Keys    []string `json:"keys"`
+		Trigger string   `json:"trigger,omitempty"`
+	}{Keys: keys, Trigger: trigger}
+	after, err := json.Marshal(summary)
+	if err != nil {
+		after = nil
+	}
+	rec := &store.MutationAuditRecord{
+		MutationType: mutationType,
+		TargetType:   "agent",
+		TargetID:     agentID,
+		AfterSummary: string(after),
+	}
+	actor.ApplyActor(rec)
+	if rec.ActorPrincipalKind == "" {
+		rec.ActorPrincipalKind = "system"
+		rec.ActorPrincipalID = pendingConfigSystemActor
+	}
+	s.emitMutationAudit(ctx, rec)
+}
+
+// auditReincarnatePendingClearOutcome emits audit records for the pending
+// config keys cleared upon reincarnation completion.
+func auditReincarnatePendingClearOutcome(ctx context.Context, s *Server, agentID string, actor AuditActor, out reincarnatePendingClearOutcome) {
+	if len(out.Applied) > 0 {
+		auditPendingConfigWithActor(ctx, s, agentID, actor, mutationTypeAgentPendingConfigApplied, out.Applied, pendingFoldTriggerReincarnate)
+	}
+	if len(out.Unappliable) > 0 {
+		slog.WarnContext(ctx, "pending config: removed stored keys that cannot be applied at reincarnation", "agent_id", agentID, "keys", out.Unappliable)
+		auditPendingConfigWithActor(ctx, s, agentID, actor, mutationTypeAgentPendingConfigDiscarded, out.Unappliable, pendingDiscardTriggerUnappliable)
+	}
+	for _, trigger := range pendingDropTriggers {
+		if keys := out.Drops[trigger]; len(keys) > 0 {
+			auditPendingConfigWithActor(ctx, s, agentID, actor, mutationTypeAgentPendingConfigDiscarded, keys, trigger)
+		}
+	}
+	if len(out.Superseded) > 0 {
+		auditPendingConfigWithActor(ctx, s, agentID, actor, mutationTypeAgentPendingConfigDiscarded, out.Superseded, pendingDiscardTriggerSuperseded)
+	}
+	if len(out.ExpOff) > 0 {
+		auditPendingConfigWithActor(ctx, s, agentID, actor, mutationTypeAgentPendingConfigDiscarded, out.ExpOff, pendingDiscardTriggerExperimentOff)
+	}
 }

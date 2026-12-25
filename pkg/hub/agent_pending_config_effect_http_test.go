@@ -378,7 +378,7 @@ func TestPendingFold_ReincarnateOnlyKeyNotWrittenAfterReincarnation(t *testing.T
 	resp := patchPending(t, srv, agent.ID, map[string]interface{}{"config": map[string]interface{}{"max_turns": nil}})
 	assert.Equal(t, []string{"config.max_turns"}, resp.Disposition.HeldForReincarnate)
 
-	rec := reincarnateAsDev(t, srv, agent.ID, ReincarnateAgentRequest{Model: "reincarnated-model"})
+	rec := reincarnateAsDev(t, srv, agent.ID, ReincarnateAgentRequest{Model: "reincarnated-model", ApplyPending: boolPtr(false)})
 	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
 	waitForReincarnationSettled(t, s, agent.ID)
 	before := pendingReloadAgent(t, s, agent.ID)

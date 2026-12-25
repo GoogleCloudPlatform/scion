@@ -682,7 +682,22 @@ type reincarnateAuthority struct {
 // same transaction (restoreReincarnationDelegationEdge). Same-role repairs
 // and owner reclaims keep a fresh edge ID and operation ID, so they stay
 // in force after a failure.
+// reincarnateSAUpdate describes the service-account assignment change
+// committed atomically with a reincarnation claim.
+type reincarnateSAUpdate struct {
+	Assignment *store.AgentServiceAccountAssignment
+	// Clear deactivates any active assignment with reincarnate_replaced
+	// under the reincarnation ID (used when switching from assign to block
+	// or untranslated passthrough).
+	Clear bool
+}
+
 func (s *Server) reincarnateClaimTx(ctx context.Context, agent *store.Agent, rec *store.AgentReincarnation, auth *reincarnateAuthority, sa *store.AgentServiceAccountAssignment, actor AuditActor) error {
+	return reincarnateClaimTxWithSA(ctx, s, agent, rec, auth, reincarnateSAUpdate{Assignment: sa}, actor)
+}
+
+func reincarnateClaimTxWithSA(ctx context.Context, s *Server, agent *store.Agent, rec *store.AgentReincarnation, auth *reincarnateAuthority, saUpdate reincarnateSAUpdate, actor AuditActor) error {
+	sa := saUpdate.Assignment
 	if agent == nil {
 		return fmt.Errorf("%w: nil agent in reincarnateClaimTx", store.ErrInvalidInput)
 	}
@@ -783,6 +798,16 @@ func (s *Server) reincarnateClaimTx(ctx context.Context, agent *store.Agent, rec
 			if err != nil {
 				return fmt.Errorf("reincarnate: record service-account assignment: %w", err)
 			}
+		} else if saUpdate.Clear {
+			deactivated, err := tx.DeactivateAgentServiceAccountAssignments(ctx, row.ID, store.Deactivation{
+				Cause: store.EdgeDeactivationReincarnateReplaced,
+				At:    &now,
+				OpID:  rec.ID,
+			})
+			if err != nil {
+				return fmt.Errorf("reincarnate: clear service-account assignment: %w", err)
+			}
+			restorable = deactivated > 0
 		}
 		if err := runAgentTxHooks(ctx, "reincarnate-claim", hooks, tx, &row, actor); err != nil {
 			return err

@@ -80,23 +80,34 @@ func restoreReincarnationAssignment(ctx context.Context, tx store.Store, agent *
 		if err != nil {
 			return fmt.Errorf("reactivate replaced assignment: %w", err)
 		}
+	case len(rows) == 0 && agent.DeletedAt.IsZero():
+		// Switching away from assign (e.g. assign -> block/passthrough)
+		// deactivated the prior assignment under reincarnationID without
+		// inserting a replacement row. Reactivate that replaced row if one
+		// exists; if none exists, nothing was cleared and no audit is written.
+		reactivated, err = tx.ReactivateAgentServiceAccountAssignments(ctx, agent.ID, store.EdgeDeactivationReincarnateReplaced, reincarnationID)
+		if err != nil {
+			return fmt.Errorf("reactivate replaced assignment: %w", err)
+		}
+		if reactivated == 0 {
+			return nil
+		}
 	case len(rows) == 0 && !agent.DeletedAt.IsZero() && agent.SoftDeleteOpID != "":
 		n, err := tx.RemarkDeactivatedAgentServiceAccountAssignments(ctx, agent.ID, reincarnationID,
 			store.EdgeDeactivationAgentSoftDelete, agent.SoftDeleteOpID, failed)
 		if err != nil {
 			return fmt.Errorf("re-mark replacement: %w", err)
 		}
-		if n == 0 {
-			return nil
-		}
-		remarked = n
 		m, err := tx.RemarkDeactivatedAgentServiceAccountAssignments(ctx, agent.ID, "",
 			store.EdgeDeactivationReincarnateReplaced, reincarnationID,
 			store.Deactivation{Cause: store.EdgeDeactivationAgentSoftDelete, At: &now, OpID: agent.SoftDeleteOpID})
 		if err != nil {
 			return fmt.Errorf("re-mark replaced assignment: %w", err)
 		}
-		remarked += m
+		remarked = n + m
+		if remarked == 0 {
+			return nil
+		}
 	default:
 		return nil
 	}

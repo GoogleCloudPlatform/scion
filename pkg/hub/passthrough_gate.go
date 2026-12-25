@@ -34,6 +34,10 @@ const (
 	// SurfacePassthroughPatch is passthrough mode set via PATCH on an
 	// existing agent.
 	SurfacePassthroughPatch = "passthrough-patch"
+
+	// SurfacePassthroughReincarnate is passthrough mode set or applied via
+	// POST .../reincarnate (ptone/scion#3978).
+	SurfacePassthroughReincarnate = "passthrough-reincarnate"
 )
 
 // isValidServiceAccountEmail validates that an email address looks like a

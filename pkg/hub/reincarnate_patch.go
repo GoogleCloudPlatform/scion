@@ -42,9 +42,13 @@ type reincarnatePatch struct {
 	HarnessAuth   string
 	ThinkingLevel *int
 	Role          AgentRole
-	// GCPIdentity is the resolved service-account binding for
-	// --service-account; nil when the request did not set one.
+	// GCPIdentity is the resolved GCP identity binding for --service-account,
+	// gcpIdentity, or a held gcp_identity edit; nil when unchanged.
 	GCPIdentity *store.GCPIdentityConfig
+	// GCPIdentityOrigin is the assignment origin when GCPIdentity is in
+	// assign mode (e.g. SAAssignmentOriginReincarnate or
+	// SAAssignmentOriginHostPassthroughTranslation).
+	GCPIdentityOrigin store.SAAssignmentOrigin
 	// HarnessConfigName and HarnessConfig are the harness config a
 	// --harness request switches to: the requested name and its resolved
 	// hub row. Nil when the request does not switch (ptone/scion#7757).
@@ -57,12 +61,12 @@ type reincarnatePatch struct {
 
 // reincarnatePatchFields lists the request fields that patch the next
 // generation, in display order.
-var reincarnatePatchFields = []string{"harness", "serviceAccount", "role", "image", "model", "thinkingLevel", "harnessAuth"}
+var reincarnatePatchFields = []string{"harness", "serviceAccount", "gcpIdentity", "role", "image", "model", "thinkingLevel", "harnessAuth"}
 
 // hasPatch reports whether the request sets any patch field. A harness
 // switch is a patch (ptone/scion#7757 D-a): it edits the agent's config.
 func (r ReincarnateAgentRequest) hasPatch() bool {
-	return r.HarnessConfig != "" || r.ServiceAccount != "" || r.Role != "" || r.Image != "" || r.Model != "" ||
+	return r.HarnessConfig != "" || r.ServiceAccount != "" || r.GCPIdentity != nil || r.Role != "" || r.Image != "" || r.Model != "" ||
 		r.ThinkingLevel != nil || r.HarnessAuth != ""
 }
 
@@ -72,6 +76,7 @@ func (r ReincarnateAgentRequest) patchedFields() []string {
 	set := map[string]bool{
 		"harness":        r.HarnessConfig != "",
 		"serviceAccount": r.ServiceAccount != "",
+		"gcpIdentity":    r.GCPIdentity != nil,
 		"role":           r.Role != "",
 		"image":          r.Image != "",
 		"model":          r.Model != "",
@@ -92,6 +97,23 @@ func (r ReincarnateAgentRequest) patchedFields() []string {
 // create's 0-100 range, and the harness auth is one of create's values. On
 // failure it writes a 400 and returns false.
 func validateReincarnatePatchRequest(w http.ResponseWriter, req ReincarnateAgentRequest) bool {
+	if req.ServiceAccount != "" && req.GCPIdentity != nil {
+		ValidationError(w, "serviceAccount and gcpIdentity are mutually exclusive; specify only one", nil)
+		return false
+	}
+	if req.GCPIdentity != nil {
+		switch req.GCPIdentity.MetadataMode {
+		case store.GCPMetadataModeBlock, store.GCPMetadataModePassthrough:
+		case store.GCPMetadataModeAssign:
+			if req.GCPIdentity.ServiceAccountID == "" {
+				ValidationError(w, "service_account_id is required when metadata_mode is 'assign'", nil)
+				return false
+			}
+		default:
+			ValidationError(w, "invalid metadata_mode: must be 'block', 'passthrough', or 'assign'", nil)
+			return false
+		}
+	}
 	if req.Role != "" && !ValidAgentRole(AgentRole(req.Role)) {
 		ValidationError(w, fmt.Sprintf("invalid role %q: must be one of none, readonly, baseline, full", req.Role), nil)
 		return false
@@ -226,6 +248,7 @@ func (s *Server) resolveReincarnatePatch(w http.ResponseWriter, r *http.Request,
 			return nil, false
 		}
 		p.GCPIdentity = gcp
+		p.GCPIdentityOrigin = store.SAAssignmentOriginReincarnate
 	}
 	// "none" (a switch only) is a no-credentials request, not an auth
 	// type a harness declares support for.
@@ -294,12 +317,101 @@ func addPatchToPlan(plan *ReincarnationPlan, old, fresh *store.AgentAppliedConfi
 			plan.Warnings = append(plan.Warnings, reincarnateNoAuthKeptWarning)
 		}
 	}
-	if req.ServiceAccount != "" {
+	if req.ServiceAccount != "" || req.GCPIdentity != nil {
 		plan.ServiceAccount = &FieldChange{Old: gcpIdentityLabel(old.GCPIdentity), New: gcpIdentityLabel(fresh.GCPIdentity)}
 	}
 	if req.HarnessAuth != "" {
 		plan.HarnessAuth = &FieldChange{Old: old.HarnessAuth, New: fresh.HarnessAuth}
 	}
+}
+
+// resolveReincarnateGCPIdentity validates, authorizes, and resolves an
+// explicit req.GCPIdentity patch on POST .../reincarnate (ptone/scion#3978).
+// targetBroker is the broker the new generation runs on (the move destination
+// or the agent's current broker; resolved from store when nil).
+func resolveReincarnateGCPIdentity(
+	s *Server,
+	w http.ResponseWriter,
+	r *http.Request,
+	agent *store.Agent,
+	project *store.Project,
+	targetBroker *store.RuntimeBroker,
+	reqGCP *GCPIdentityAssignment,
+) (*store.GCPIdentityConfig, store.SAAssignmentOrigin, bool) {
+	ctx := r.Context()
+	switch reqGCP.MetadataMode {
+	case store.GCPMetadataModeBlock:
+		return &store.GCPIdentityConfig{MetadataMode: store.GCPMetadataModeBlock}, "", true
+	case store.GCPMetadataModePassthrough:
+		broker := targetBroker
+		if broker == nil {
+			if agent.RuntimeBrokerID == "" {
+				ValidationError(w, "GCP identity passthrough requires a runtime broker, but this agent has no broker assigned", nil)
+				return nil, "", false
+			}
+			var err error
+			broker, err = s.store.GetRuntimeBroker(ctx, agent.RuntimeBrokerID)
+			if err != nil {
+				writeErrorFromErr(w, err, "")
+				return nil, "", false
+			}
+		}
+		if !s.authorizePassthroughIdentity(w, r, broker, agent.ProjectID, SurfacePassthroughReincarnate) {
+			return nil, "", false
+		}
+		probe := *agent
+		probe.AppliedConfig = cloneAppliedConfig(agent.AppliedConfig)
+		if probe.AppliedConfig == nil {
+			probe.AppliedConfig = &store.AgentAppliedConfig{}
+		}
+		probe.AppliedConfig.GCPIdentity = &store.GCPIdentityConfig{
+			MetadataMode: store.GCPMetadataModePassthrough,
+		}
+		if err := s.translatePassthroughForSandbox(ctx, r, &probe, broker.ID, project); err != nil {
+			slog.ErrorContext(ctx, "passthrough-to-assign translation failed (reincarnate)",
+				"agent", agent.ID, "broker", broker.ID, "error", err)
+			writePassthroughTranslationError(w, err)
+			return nil, "", false
+		}
+		var origin store.SAAssignmentOrigin
+		if probe.AppliedConfig.GCPIdentity != nil && probe.AppliedConfig.GCPIdentity.MetadataMode == store.GCPMetadataModeAssign {
+			origin = store.SAAssignmentOriginHostPassthroughTranslation
+		}
+		return probe.AppliedConfig.GCPIdentity, origin, true
+	case store.GCPMetadataModeAssign:
+		gcp, ok := s.resolveReincarnateServiceAccount(w, r, agent, reqGCP.ServiceAccountID)
+		if !ok {
+			return nil, "", false
+		}
+		return gcp, store.SAAssignmentOriginReincarnate, true
+	default:
+		ValidationError(w, "invalid metadata_mode: must be 'block', 'passthrough', or 'assign'", nil)
+		return nil, "", false
+	}
+}
+
+// addPendingFoldToPlan populates plan.PendingApplied, plan.PendingSkipped,
+// plan.Role / plan.ServiceAccount (when held T3 keys were applied), plan
+// warnings, and the unexported completion-time clear snapshot.
+func addPendingFoldToPlan(plan *ReincarnationPlan, old, fresh *store.AgentAppliedConfig, fold *reincarnatePendingFoldResult, actor AuditActor) {
+	if fold == nil {
+		return
+	}
+	plan.PendingApplied = fold.Applied
+	plan.PendingSkipped = fold.Skipped
+	plan.Warnings = append(plan.Warnings, fold.Warnings...)
+	if fold.AppliedRole && plan.Role == nil {
+		plan.Role = &FieldChange{Old: old.AgentRole, New: fresh.AgentRole}
+		if fresh.AgentRole != string(AgentRoleNone) && fresh.NoAuth &&
+			fresh.CreateInputs != nil && fresh.CreateInputs.NoAuth {
+			plan.Warnings = append(plan.Warnings, reincarnateNoAuthKeptWarning)
+		}
+	}
+	if fold.AppliedGCPIdentity && plan.ServiceAccount == nil {
+		plan.ServiceAccount = &FieldChange{Old: gcpIdentityLabel(old.GCPIdentity), New: gcpIdentityLabel(fresh.GCPIdentity)}
+	}
+	plan.pendingClear = fold.Clear
+	plan.auditActor = actor
 }
 
 // gcpIdentityLabel renders a GCP identity binding for the plan: the

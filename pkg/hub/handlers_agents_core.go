@@ -6125,11 +6125,6 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 	}
 
 	heldEdits := s.heldEditsEnabled()
-	if heldEdits && updates.AgentRole != nil {
-		writeError(w, http.StatusConflict, ErrCodeConflict, "The role cannot be edited here; change it by reincarnating the agent",
-			map[string]interface{}{"fields": map[string]string{"agentRole": "Change the role by reincarnating the agent."}})
-		return
-	}
 
 	if updates.SuspendPolicy != nil {
 		if !s.experimentEnabled(experiments.NeverSuspend) {
@@ -6159,7 +6154,7 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 		resolvedHarness, _ := s.resolveAgentHarnessCapabilities(ctx, agent)
 		appliedFixed = appliedFixedValues(agent, resolvedHarness)
 	}
-	if ref := lockedPatchKeysFor(agent, heldEdits, presentAgentPatchKeys(updates.Name, updates.Labels, updates.Annotations, updates.TaskSummary, updates.GCPIdentity != nil, updates.ExplicitTimezone != nil, updates.SuspendPolicy != nil, updates.Avatar != nil), rawFields, updates.Config, appliedFixed); ref != nil {
+	if ref := lockedPatchKeysFor(agent, heldEdits, presentAgentPatchKeys(updates.Name, updates.Labels, updates.Annotations, updates.TaskSummary, updates.AgentRole != nil, updates.GCPIdentity != nil, updates.ExplicitTimezone != nil, updates.SuspendPolicy != nil, updates.Avatar != nil), rawFields, updates.Config, appliedFixed); ref != nil {
 		writePatchRefusal(w, agent, ref, updates.Config != nil)
 		return
 	}
@@ -6278,7 +6273,26 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 		agent.PendingConfig = nil
 	}
 
-	// Apply GCP identity update (only allowed for agents in 'created' phase)
+	// Held T3 role edit (ptone/scion#3978): in created or deleted phase
+	// lockedPatchKeysFor already rejected agentRole with 409. With heldEdits
+	// on, validate, authorize, and store in PendingConfig with zero runtime
+	// authority granted until reincarnation.
+	if heldEdits && updates.AgentRole != nil {
+		saved, superseded, ok := holdAgentRolePatch(ctx, s, w, r, agent, *updates.AgentRole)
+		if !ok {
+			return
+		}
+		if saved {
+			pendingSaved = sortedUnion(pendingSaved, []string{"agentRole"})
+			configHeldForReincarnate = sortedUnion(configHeldForReincarnate, []string{"agentRole"})
+		}
+		if superseded {
+			pendingSuperseded = sortedUnion(pendingSuperseded, []string{"agentRole"})
+		}
+	}
+
+	// Apply GCP identity update (immediate in 'created' phase; held in
+	// PendingConfig in other non-deleted phases when heldEdits is on).
 	//
 	// saWrite is the service-account assignment change committed with the
 	// agent row: an assign-mode result (an assigned account, or passthrough
@@ -6287,130 +6301,144 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 	var saWrite *saAssignmentWrite
 	if updates.GCPIdentity != nil {
 		if agent.Phase != string(state.PhaseCreated) {
-			Conflict(w, "GCP identity can only be updated for agents in 'created' phase")
-			return
-		}
-		if agent.AppliedConfig == nil {
-			agent.AppliedConfig = &store.AgentAppliedConfig{}
-		}
-		switch updates.GCPIdentity.MetadataMode {
-		case store.GCPMetadataModeBlock:
-			agent.AppliedConfig.GCPIdentity = &store.GCPIdentityConfig{
-				MetadataMode: store.GCPMetadataModeBlock,
-			}
-		case store.GCPMetadataModePassthrough:
-			// Passthrough exposes the broker's own GCP identity to the agent
-			// container. The create path (see createAgentInProject) enforces
-			// broker-owner/admin + actAs restriction for passthrough. This
-			// PATCH path must enforce the same restriction — without it,
-			// "create without passthrough, then PATCH it in" bypasses the
-			// create-path gate. Both checks live in
-			// authorizePassthroughIdentity.
-			if agent.RuntimeBrokerID == "" {
-				ValidationError(w, "GCP identity passthrough requires a runtime broker, but this agent has no broker assigned", nil)
+			if !heldEdits {
+				Conflict(w, "GCP identity can only be updated for agents in 'created' phase")
 				return
 			}
-			broker, err := s.store.GetRuntimeBroker(ctx, agent.RuntimeBrokerID)
-			if err != nil {
-				writeErrorFromErr(w, err, "")
-				return
-			}
-			if !s.authorizePassthroughIdentity(w, r, broker, agent.ProjectID, SurfacePassthroughPatch) {
-				return
-			}
-			agent.AppliedConfig.GCPIdentity = &store.GCPIdentityConfig{
-				MetadataMode: store.GCPMetadataModePassthrough,
-			}
-			// Passthrough-to-assign translation for cloudrun-sandbox runtimes
-			// (same logic as the create path — see createAgentInProject).
-			// The project supplies its active profile when the agent names
-			// none; a failed lookup fails the request rather than resolving
-			// the profile without it.
-			passthroughProject, err := s.store.GetProject(ctx, agent.ProjectID)
-			if err != nil {
-				writeErrorFromErr(w, err, "")
-				return
-			}
-			if err := s.translatePassthroughForSandbox(ctx, r, agent, agent.RuntimeBrokerID, passthroughProject); err != nil {
-				slog.ErrorContext(ctx, "passthrough-to-assign translation failed (PATCH)",
-					"agent", agent.ID, "broker", agent.RuntimeBrokerID, "error", err)
-				writePassthroughTranslationError(w, err)
-				return
-			}
-		case store.GCPMetadataModeAssign:
-			if updates.GCPIdentity.ServiceAccountID == "" {
-				ValidationError(w, "service_account_id is required when metadata_mode is 'assign'", nil)
-				return
-			}
-			sa, err := s.resolveGCPServiceAccountRef(ctx, agent.ProjectID, updates.GCPIdentity.ServiceAccountID)
-			if err != nil {
-				if writeGCPSAAmbiguous(w, err) {
-					return
-				}
-				// Was writeErrorFromErr(w, err, "GCP service account not found"),
-				// which was wrong twice over. That third parameter is requestID,
-				// not a message, so the string shipped in the response's requestId
-				// field while the message read "Resource not found" — and the
-				// status was 404, against 400 for the not-reachable branch twelve
-				// lines down. Existence and reachability were distinguishable here
-				// by status code even more plainly than by wording.
-				//
-				// errors.Is, not ==: see the create path.
-				if errors.Is(err, store.ErrNotFound) {
-					ValidationError(w, msgSANotAvailableInProject, nil)
-					return
-				}
-				writeErrorFromErr(w, err, "")
-				return
-			}
-			// These two checks mirror the create path (see the assign branch of
-			// createAgentInProject) deliberately, character for character. Without
-			// them, "create with no service account, then PATCH one in" walks
-			// straight around the hardened create path — it needs only update
-			// rights on the agent, which the creator has by definition.
-			//
-			// Kept as a near-duplicate rather than factored into a shared helper on
-			// purpose. That duplication has now paid for itself once: the ScopeID
-			// equality it describes became scope-aware in P4 item F, and the site
-			// was found by grepping for the create path's shape. The property is
-			// worth preserving — keep these greppably identical to the create path.
-			if !sa.ReachableFromProject(agent.ProjectID) {
-				ValidationError(w, msgSANotAvailableInProject, nil)
-				return
-			}
-			if !gcpServiceAccountVerified(sa) {
-				writeIdentityNotVerified(w, sa)
-				return
-			}
-			// Parity with the create path, and now literally the same call.
-			// PATCH is the surface that most needs it: reassigning an existing
-			// agent's identity is the cheapest way to acquire a service account
-			// you could not have been given at create time.
-			if !s.authorizeSAAssignment(w, r, sa, agent.ProjectID, SurfaceAgentPatch) {
-				return
-			}
-			agent.AppliedConfig.GCPIdentity = &store.GCPIdentityConfig{
-				MetadataMode:        store.GCPMetadataModeAssign,
-				ServiceAccountID:    sa.ID,
-				ServiceAccountEmail: sa.Email,
-				ProjectID:           sa.ProjectID,
-			}
-		default:
-			ValidationError(w, "invalid metadata_mode: must be 'block', 'passthrough', or 'assign'", nil)
-			return
-		}
-		saWrite = &saAssignmentWrite{}
-		if agentHasAssignModeIdentity(agent) {
-			origin := store.SAAssignmentOriginUpdate
-			if updates.GCPIdentity.MetadataMode == store.GCPMetadataModePassthrough {
-				origin = store.SAAssignmentOriginHostPassthroughTranslation
-			}
-			ceiling, prov, ok := s.saAssignmentSourceCeiling(w, r,
-				Resource{Type: "agent", ID: agent.ID, ParentType: "project", ParentID: agent.ProjectID}, ActionUpdate)
+			saved, superseded, ok := holdAgentGCPIdentityPatch(ctx, s, w, r, agent, updates.GCPIdentity)
 			if !ok {
 				return
 			}
-			saWrite.Assignment = newSAAssignment(agent, origin, ceiling, prov)
+			if saved {
+				pendingSaved = sortedUnion(pendingSaved, []string{"gcp_identity"})
+				configHeldForReincarnate = sortedUnion(configHeldForReincarnate, []string{"gcp_identity"})
+			}
+			if superseded {
+				pendingSuperseded = sortedUnion(pendingSuperseded, []string{"gcp_identity"})
+			}
+		} else {
+			if agent.AppliedConfig == nil {
+				agent.AppliedConfig = &store.AgentAppliedConfig{}
+			}
+			switch updates.GCPIdentity.MetadataMode {
+			case store.GCPMetadataModeBlock:
+				agent.AppliedConfig.GCPIdentity = &store.GCPIdentityConfig{
+					MetadataMode: store.GCPMetadataModeBlock,
+				}
+			case store.GCPMetadataModePassthrough:
+				// Passthrough exposes the broker's own GCP identity to the agent
+				// container. The create path (see createAgentInProject) enforces
+				// broker-owner/admin + actAs restriction for passthrough. This
+				// PATCH path must enforce the same restriction — without it,
+				// "create without passthrough, then PATCH it in" bypasses the
+				// create-path gate. Both checks live in
+				// authorizePassthroughIdentity.
+				if agent.RuntimeBrokerID == "" {
+					ValidationError(w, "GCP identity passthrough requires a runtime broker, but this agent has no broker assigned", nil)
+					return
+				}
+				broker, err := s.store.GetRuntimeBroker(ctx, agent.RuntimeBrokerID)
+				if err != nil {
+					writeErrorFromErr(w, err, "")
+					return
+				}
+				if !s.authorizePassthroughIdentity(w, r, broker, agent.ProjectID, SurfacePassthroughPatch) {
+					return
+				}
+				agent.AppliedConfig.GCPIdentity = &store.GCPIdentityConfig{
+					MetadataMode: store.GCPMetadataModePassthrough,
+				}
+				// Passthrough-to-assign translation for cloudrun-sandbox runtimes
+				// (same logic as the create path — see createAgentInProject).
+				// The project supplies its active profile when the agent names
+				// none; a failed lookup fails the request rather than resolving
+				// the profile without it.
+				passthroughProject, err := s.store.GetProject(ctx, agent.ProjectID)
+				if err != nil {
+					writeErrorFromErr(w, err, "")
+					return
+				}
+				if err := s.translatePassthroughForSandbox(ctx, r, agent, agent.RuntimeBrokerID, passthroughProject); err != nil {
+					slog.ErrorContext(ctx, "passthrough-to-assign translation failed (PATCH)",
+						"agent", agent.ID, "broker", agent.RuntimeBrokerID, "error", err)
+					writePassthroughTranslationError(w, err)
+					return
+				}
+			case store.GCPMetadataModeAssign:
+				if updates.GCPIdentity.ServiceAccountID == "" {
+					ValidationError(w, "service_account_id is required when metadata_mode is 'assign'", nil)
+					return
+				}
+				sa, err := s.resolveGCPServiceAccountRef(ctx, agent.ProjectID, updates.GCPIdentity.ServiceAccountID)
+				if err != nil {
+					if writeGCPSAAmbiguous(w, err) {
+						return
+					}
+					// Was writeErrorFromErr(w, err, "GCP service account not found"),
+					// which was wrong twice over. That third parameter is requestID,
+					// not a message, so the string shipped in the response's requestId
+					// field while the message read "Resource not found" — and the
+					// status was 404, against 400 for the not-reachable branch twelve
+					// lines down. Existence and reachability were distinguishable here
+					// by status code even more plainly than by wording.
+					//
+					// errors.Is, not ==: see the create path.
+					if errors.Is(err, store.ErrNotFound) {
+						ValidationError(w, msgSANotAvailableInProject, nil)
+						return
+					}
+					writeErrorFromErr(w, err, "")
+					return
+				}
+				// These two checks mirror the create path (see the assign branch of
+				// createAgentInProject) deliberately, character for character. Without
+				// them, "create with no service account, then PATCH one in" walks
+				// straight around the hardened create path — it needs only update
+				// rights on the agent, which the creator has by definition.
+				//
+				// Kept as a near-duplicate rather than factored into a shared helper on
+				// purpose. That duplication has now paid for itself once: the ScopeID
+				// equality it describes became scope-aware in P4 item F, and the site
+				// was found by grepping for the create path's shape. The property is
+				// worth preserving — keep these greppably identical to the create path.
+				if !sa.ReachableFromProject(agent.ProjectID) {
+					ValidationError(w, msgSANotAvailableInProject, nil)
+					return
+				}
+				if !gcpServiceAccountVerified(sa) {
+					writeIdentityNotVerified(w, sa)
+					return
+				}
+				// Parity with the create path, and now literally the same call.
+				// PATCH is the surface that most needs it: reassigning an existing
+				// agent's identity is the cheapest way to acquire a service account
+				// you could not have been given at create time.
+				if !s.authorizeSAAssignment(w, r, sa, agent.ProjectID, SurfaceAgentPatch) {
+					return
+				}
+				agent.AppliedConfig.GCPIdentity = &store.GCPIdentityConfig{
+					MetadataMode:        store.GCPMetadataModeAssign,
+					ServiceAccountID:    sa.ID,
+					ServiceAccountEmail: sa.Email,
+					ProjectID:           sa.ProjectID,
+				}
+			default:
+				ValidationError(w, "invalid metadata_mode: must be 'block', 'passthrough', or 'assign'", nil)
+				return
+			}
+			saWrite = &saAssignmentWrite{}
+			if agentHasAssignModeIdentity(agent) {
+				origin := store.SAAssignmentOriginUpdate
+				if updates.GCPIdentity.MetadataMode == store.GCPMetadataModePassthrough {
+					origin = store.SAAssignmentOriginHostPassthroughTranslation
+				}
+				ceiling, prov, ok := s.saAssignmentSourceCeiling(w, r,
+					Resource{Type: "agent", ID: agent.ID, ParentType: "project", ParentID: agent.ProjectID}, ActionUpdate)
+				if !ok {
+					return
+				}
+				saWrite.Assignment = newSAAssignment(agent, origin, ceiling, prov)
+			}
 		}
 	}
 
@@ -6499,6 +6527,7 @@ func (s *Server) applyAgentUpdate(w http.ResponseWriter, r *http.Request, agent 
 		updates.Annotations != nil ||
 		updates.TaskSummary != "" ||
 		updates.Config != nil ||
+		updates.AgentRole != nil ||
 		updates.GCPIdentity != nil ||
 		updates.ExplicitTimezone != nil ||
 		len(pendingExperimentOff) > 0
@@ -6755,7 +6784,7 @@ func isAutoSuspendInFlight(a *store.Agent) bool {
 
 // presentAgentPatchKeys lists the top-level wire keys an agent PATCH names,
 // by the same presence rules applyAgentUpdate writes them with.
-func presentAgentPatchKeys(name string, lbls, annotations map[string]string, taskSummary string, hasGCPIdentity, hasTimezone, hasSuspendPolicy, hasAvatar bool) []string {
+func presentAgentPatchKeys(name string, lbls, annotations map[string]string, taskSummary string, hasAgentRole, hasGCPIdentity, hasTimezone, hasSuspendPolicy, hasAvatar bool) []string {
 	var keys []string
 	if name != "" {
 		keys = append(keys, "name")
@@ -6768,6 +6797,9 @@ func presentAgentPatchKeys(name string, lbls, annotations map[string]string, tas
 	}
 	if taskSummary != "" {
 		keys = append(keys, "taskSummary")
+	}
+	if hasAgentRole {
+		keys = append(keys, "agentRole")
 	}
 	if hasGCPIdentity {
 		keys = append(keys, "gcp_identity")
