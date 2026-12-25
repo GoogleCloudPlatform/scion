@@ -58,7 +58,7 @@ func TestBrokerAssociation_OwnerOfBothLinks(t *testing.T) {
 	provider, err := f.store.GetProjectProvider(context.Background(), f.project.ID, f.ownBroker.ID)
 	require.NoError(t, err)
 	assert.Equal(t, f.projectOwner.ID, provider.LinkedBy)
-	assertDefaultBroker(t, f.store, f.project.ID, f.ownBroker.ID)
+	assertDefaultBroker(t, f.store, f.project.ID, "")
 }
 
 func TestBrokerAssociation_SuperAdminLinksUsersBroker(t *testing.T) {

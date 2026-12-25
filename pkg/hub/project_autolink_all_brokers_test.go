@@ -74,5 +74,5 @@ func TestCreateProject_AutoLinksEveryAutoProvideBroker(t *testing.T) {
 
 	got, err := s.GetProject(ctx, project.ID)
 	require.NoError(t, err)
-	assert.Contains(t, ids, got.DefaultRuntimeBrokerID, "an auto-provide broker becomes the default")
+	assert.Empty(t, got.DefaultRuntimeBrokerID, "auto-linking brokers must not auto-set the project default")
 }

@@ -1597,8 +1597,7 @@ func runBrokerProvide(cmd *cobra.Command, args []string) error {
 			// Already the default, nothing to do
 			fmt.Printf("Broker '%s' is already the default for project '%s'\n", brokerName, project.Name)
 		case "":
-			// No default set - the server should have auto-set it during provide,
-			// but set it explicitly to be sure
+			// No project default set yet — set it explicitly.
 			_, err := client.Projects().Update(ctx, project.ID, &hubclient.UpdateProjectRequest{
 				DefaultRuntimeBrokerID: brokerID,
 			})

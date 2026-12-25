@@ -420,11 +420,11 @@ func TestCreateProject_HubManaged_AutoProvide(t *testing.T) {
 	require.NoError(t, err, "Auto-provide broker should be linked as a provider")
 	assert.Equal(t, "auto-provide", provider.LinkedBy)
 
-	// Verify the broker was set as the default
+	// Verify the auto-provide broker was not auto-set as the default
 	updatedProject, err := s.GetProject(ctx, project.ID)
 	require.NoError(t, err)
-	assert.Equal(t, broker.ID, updatedProject.DefaultRuntimeBrokerID,
-		"Auto-provide broker should be set as the default")
+	assert.Empty(t, updatedProject.DefaultRuntimeBrokerID,
+		"Auto-provide broker must not be auto-set as the project default")
 
 	// Now create an agent — should work without explicit broker
 	agentBody := map[string]interface{}{
@@ -1480,7 +1480,7 @@ func TestProjectRegister_ExistingProject_OwnerCanLinkBroker(t *testing.T) {
 
 	stored, err := s.GetProject(ctx, project.ID)
 	require.NoError(t, err)
-	assert.Equal(t, broker.ID, stored.DefaultRuntimeBrokerID, "owner's broker link should set the default runtime broker")
+	assert.Empty(t, stored.DefaultRuntimeBrokerID, "owner's broker link must not auto-set the default runtime broker")
 }
 
 // TestProjectRegister_NewProject_MemberWithCreateSucceeds verifies that a hub

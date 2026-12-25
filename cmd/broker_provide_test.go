@@ -176,10 +176,6 @@ func (m *provideMockHub) handler(t *testing.T) http.HandlerFunc {
 			m.mu.Lock()
 			body["projectId"] = id
 			m.adds = append(m.adds, body)
-			if m.defaults[id] == "" {
-				// The hub makes the first provider the project default.
-				m.defaults[id], _ = body["brokerId"].(string)
-			}
 			m.mu.Unlock()
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{"provider": body})
@@ -451,10 +447,29 @@ func TestRunBrokerProvide_MakeDefaultUpdatesProjectDefault(t *testing.T) {
 	assert.Equal(t, "broker-1", mock.defaults["p-web"])
 }
 
+// provide --make-default explicitly sets the broker as the project's default
+// when the project starts with no default.
+func TestRunBrokerProvide_MakeDefaultSetsDefaultWhenUnset(t *testing.T) {
+	mock, _ := setupProvideTest(t)
+	brokerProjectID = "p-web"
+	brokerMakeDefault = true
+
+	require.NoError(t, runBrokerProvide(brokerProvideCmd, nil))
+
+	assert.Equal(t, "broker-1", mock.lastAdd(t)["brokerId"])
+	mock.mu.Lock()
+	defer mock.mu.Unlock()
+	require.Len(t, mock.updates, 1, "--make-default sends one project update when no default is set")
+	assert.Equal(t, "p-web", mock.updates[0]["projectId"])
+	assert.Equal(t, "broker-1", mock.updates[0]["defaultRuntimeBrokerId"])
+	assert.Equal(t, "broker-1", mock.defaults["p-web"])
+}
+
 // provide --make-default sends no update when the broker is already the
 // project's default.
 func TestRunBrokerProvide_MakeDefaultAlreadyDefaultSendsNoUpdate(t *testing.T) {
 	mock, _ := setupProvideTest(t)
+	mock.defaults["p-web"] = "broker-1"
 	brokerProjectID = "p-web"
 	brokerMakeDefault = true
 
@@ -463,7 +478,7 @@ func TestRunBrokerProvide_MakeDefaultAlreadyDefaultSendsNoUpdate(t *testing.T) {
 	mock.lastAdd(t)
 	mock.mu.Lock()
 	defer mock.mu.Unlock()
-	assert.Empty(t, mock.updates, "the hub sets the first provider as the default")
+	assert.Empty(t, mock.updates, "no update needed when the broker is already the project default")
 	assert.Equal(t, "broker-1", mock.defaults["p-web"])
 }
 

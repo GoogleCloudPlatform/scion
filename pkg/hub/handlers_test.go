@@ -1323,13 +1323,13 @@ func TestAddProvider(t *testing.T) {
 		t.Errorf("expected localPath %q, got %q", localPath, resp.Provider.LocalPath)
 	}
 
-	// Verify project now has default runtime broker set
+	// Verify adding a provider does not auto-set the default runtime broker
 	updatedProject, err := s.GetProject(ctx, project.ID)
 	if err != nil {
 		t.Fatalf("failed to get updated project: %v", err)
 	}
-	if updatedProject.DefaultRuntimeBrokerID != broker.ID {
-		t.Errorf("expected default runtime broker to be set to %q, got %q", broker.ID, updatedProject.DefaultRuntimeBrokerID)
+	if updatedProject.DefaultRuntimeBrokerID != "" {
+		t.Errorf("expected default runtime broker to remain unset, got %q", updatedProject.DefaultRuntimeBrokerID)
 	}
 }
 

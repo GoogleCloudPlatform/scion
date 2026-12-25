@@ -1435,12 +1435,12 @@ func filterPortableProjectLabels(labels map[string]string, stripGitSource bool) 
 
 // autoLinkClonedProviders auto-links the auto-provide brokers to a new clone
 // and settles its default runtime broker. A default runtime broker must be
-// a provider of the project: the default copied from the source is kept
-// only when the clone has that provider row after auto-linking; otherwise
-// the first auto-linked broker becomes the default, or the default is
-// cleared when there is none. The stored default is read back and written
-// whenever it differs from the settled one, so the store and the returned
-// clone agree. Best-effort: store errors are logged.
+// a provider of the project: an explicit default copied from the source is
+// kept only when the clone has that provider row after auto-linking;
+// otherwise the clone's default runtime broker is left unset ("") so
+// hub-level default or automatic selection applies. The stored default is
+// read back and written whenever it differs from the settled one, so the
+// store and the returned clone agree. Best-effort: store errors are logged.
 func (s *Server) autoLinkClonedProviders(ctx context.Context, clone *store.Project) {
 	copied := clone.DefaultRuntimeBrokerID
 	clone.DefaultRuntimeBrokerID = ""

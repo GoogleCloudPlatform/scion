@@ -19,9 +19,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
-	"sync/atomic"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
@@ -86,15 +84,28 @@ func TestProjectClone_DefaultKeptWhenCloneHasProvider(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestProjectClone_DefaultReplacedWhenNotAProvider(t *testing.T) {
+func TestProjectClone_DefaultClearedWhenNotAProvider(t *testing.T) {
 	srv, s := testServer(t)
 	private := newCloneDefaultBroker(t, s, "clone-default-private", false)
 	auto := newCloneDefaultBroker(t, s, "clone-default-auto", true)
 
 	clone := cloneWithDefault(t, srv, s, private.ID, "clone-default-replaced")
 
-	assert.Equal(t, auto.ID, clone.DefaultRuntimeBrokerID, "the auto-linked broker becomes the default")
+	assert.Empty(t, clone.DefaultRuntimeBrokerID, "clone leaves default unset when source default is not a provider")
+	_, err := s.GetProjectProvider(context.Background(), clone.ID, auto.ID)
+	require.NoError(t, err, "auto-provide broker is still linked as a provider")
 	assertNoProvider(t, s, clone.ID, private.ID)
+}
+
+func TestProjectClone_UnsetDefaultRemainsUnsetWithAutoProvide(t *testing.T) {
+	srv, s := testServer(t)
+	auto := newCloneDefaultBroker(t, s, "clone-default-unset-auto", true)
+
+	clone := cloneWithDefault(t, srv, s, "", "clone-default-unset")
+
+	assert.Empty(t, clone.DefaultRuntimeBrokerID, "clone with unset source default does not auto-set a default")
+	_, err := s.GetProjectProvider(context.Background(), clone.ID, auto.ID)
+	require.NoError(t, err, "auto-provide broker is still linked as a provider")
 }
 
 func TestProjectClone_DefaultClearedWhenNoProvider(t *testing.T) {
@@ -105,39 +116,4 @@ func TestProjectClone_DefaultClearedWhenNoProvider(t *testing.T) {
 
 	assert.Empty(t, clone.DefaultRuntimeBrokerID)
 	assertNoProvider(t, s, clone.ID, private.ID)
-}
-
-// The stored default is settled even when the write issued while auto-linking
-// fails: the response and the store agree, and the stored default is a
-// provider of the clone or empty.
-func TestProjectClone_DefaultSettledWhenAutoLinkWriteFails(t *testing.T) {
-	srv, s := testServer(t)
-	private := newCloneDefaultBroker(t, s, "clone-default-write-private", false)
-	auto := newCloneDefaultBroker(t, s, "clone-default-write-auto", true)
-	failing := &defaultWriteFailsOnceStore{Store: s, brokerID: auto.ID}
-	srv.store = failing
-
-	clone := cloneWithDefault(t, srv, s, private.ID, "clone-default-write")
-
-	require.True(t, failing.failed.Load(), "the write issued while auto-linking failed")
-	if clone.DefaultRuntimeBrokerID != "" {
-		_, err := s.GetProjectProvider(context.Background(), clone.ID, clone.DefaultRuntimeBrokerID)
-		require.NoError(t, err, "the stored default is a provider of the clone")
-	}
-	assert.Equal(t, auto.ID, clone.DefaultRuntimeBrokerID)
-}
-
-// defaultWriteFailsOnceStore fails the first UpdateProject call that sets
-// the default runtime broker to brokerID.
-type defaultWriteFailsOnceStore struct {
-	store.Store
-	brokerID string
-	failed   atomic.Bool
-}
-
-func (s *defaultWriteFailsOnceStore) UpdateProject(ctx context.Context, p *store.Project) error {
-	if p.DefaultRuntimeBrokerID == s.brokerID && s.failed.CompareAndSwap(false, true) {
-		return errors.New("db unavailable")
-	}
-	return s.Store.UpdateProject(ctx, p)
 }
