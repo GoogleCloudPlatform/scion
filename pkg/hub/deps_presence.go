@@ -166,10 +166,11 @@ func (s *Server) ClearPresenceForLogout(ctx context.Context, userID, clientID st
 }
 
 func (s *Server) publishUserSessionRevoked(_ context.Context, userID string) {
-	if s.events == nil || userID == "" {
+	subject := membershipChangedSubjectFor(userID)
+	if s.events == nil || subject == "" {
 		return
 	}
-	s.events.PublishRaw(membershipChangedSubject, membershipChangedEvent{
+	s.events.PublishRaw(subject, membershipChangedEvent{
 		UserID: userID,
 		Reason: membershipChangedReasonSessionRevoked,
 	})

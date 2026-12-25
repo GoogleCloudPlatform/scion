@@ -286,7 +286,7 @@ func TestUserPresence_EndToEndAndSecurityInvariants(t *testing.T) {
 		map[string]string{"clientId": "rev-tab", "state": "active"}, sameOrigin)
 	assert.Equal(t, http.StatusOK, rec.Code)
 
-	memCh, unsub := srv.events.Subscribe(membershipChangedSubject)
+	memCh, unsub := srv.events.Subscribe(membershipChangedSubjectFor(userA.ID))
 	defer unsub()
 
 	rec = doPresenceRequest(t, srv, adminIdent, sessionCred, http.MethodPost, "/api/v1/users/"+userA.ID+"/revoke-sessions", nil, nil)
