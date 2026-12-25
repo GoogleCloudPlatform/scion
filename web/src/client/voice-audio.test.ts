@@ -98,4 +98,21 @@ describe('BrowserVoiceAudioEngine playback unlock', () => {
     expect(nodes[1].port.postMessage).toHaveBeenCalledTimes(1);
     expect(oldNode.port.postMessage).toHaveBeenCalledTimes(1);
   });
+
+  it('setOutputSink applies setSinkId when supported and falls back cleanly when unsupported', async () => {
+    const engine = new BrowserVoiceAudioEngine();
+    engine.unlockPlayback();
+    // Default fake AudioContext has no setSinkId -> clean fallback returns false.
+    expect(await engine.setOutputSink('sink-headphones')).toBe(false);
+
+    // Attach setSinkId to active context -> applies cleanly and returns true.
+    const setSinkId = vi.fn().mockResolvedValue(undefined);
+    (contexts[0] as unknown as { setSinkId?: (id: string) => Promise<void> }).setSinkId = setSinkId;
+    expect(await engine.setOutputSink('sink-headphones')).toBe(true);
+    expect(setSinkId).toHaveBeenCalledWith('sink-headphones');
+
+    // Rejection falls back cleanly without throwing.
+    setSinkId.mockRejectedValueOnce(new Error('NotAllowedError'));
+    expect(await engine.setOutputSink('sink-denied')).toBe(false);
+  });
 });

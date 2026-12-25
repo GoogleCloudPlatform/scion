@@ -246,6 +246,9 @@ func (s *Session) recordFocusedSourcesLocked(utteranceID string, cites []recall.
 		UtteranceID: utteranceID,
 		Sources:     sources,
 	}
+	if len(sources) == 1 {
+		s.noteForegroundPrimaryFocusLocked(sources[0].AgentID, sources[0].Speaker, sources[0].Project, "")
+	}
 }
 
 // recordFocusedReplyLocked updates the focus ledger when the user deliberately
@@ -265,6 +268,7 @@ func (s *Session) recordFocusedReplyLocked(rec *ReplyRecord) {
 			Verified:  rec.ParentVerified,
 		}},
 	}
+	s.noteForegroundPrimaryFocusLocked(rec.SenderAgentID, rec.Sender, rec.Project, "")
 }
 
 // utteranceTextForTurn returns the user's current-turn utterance text when

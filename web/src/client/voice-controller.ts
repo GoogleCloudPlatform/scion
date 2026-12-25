@@ -48,6 +48,7 @@ import {
 } from './voice-events.js';
 import { voiceModeEnabled } from '../utils/feature-flags.js';
 import { VoiceEndpointer, type EndpointerEvent } from './voice-endpointer.js';
+import { getVoiceProactiveStore } from './voice-proactive.js';
 import {
   UtteranceGate,
   VoiceOutbox,
@@ -109,6 +110,8 @@ import type {
   PlaybackEndMessage,
   PlaybackLeaseMessage,
   PlaybackStartMessage,
+  ProactiveCardMessage,
+  ProactiveDigestMessage,
   RecapStatus,
   RenditionKind,
   ReplyBatchMode,
@@ -696,6 +699,9 @@ export class VoiceController {
   private invalidatedMemoryEntryIds = new Set<string>();
   private autoSession = false;
   private endpointer: VoiceEndpointer | null = null;
+  private lastUserHesitating = false;
+  private proactiveCards: ProactiveCardMessage[] = [];
+  private lastProactiveDigest: ProactiveDigestMessage | null = null;
   private gate: UtteranceGate | null = null;
   private outbox: VoiceOutbox | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -822,6 +828,25 @@ export class VoiceController {
             resumed,
           });
           this.handleContinuityReady(ready);
+          if (
+            ready.proactive_pending_count !== undefined ||
+            ready.device_announcements_allowed !== undefined ||
+            ready.device_muted !== undefined
+          ) {
+            getVoiceProactiveStore().applySessionReadyProactive({
+              ...(ready.device_announcements_allowed !== undefined
+                ? { deviceAnnouncementsAllowed: ready.device_announcements_allowed }
+                : {}),
+              ...(ready.device_muted !== undefined ? { deviceMuted: ready.device_muted } : {}),
+              ...(ready.proactive_pending_count !== undefined
+                ? { pendingCount: ready.proactive_pending_count }
+                : {}),
+            });
+          }
+          const savedSink = getVoiceProactiveStore().getState().selectedOutputSinkId;
+          if (savedSink) {
+            void this.setOutputSink(savedSink);
+          }
           this.dispatchDraftEvent({ kind: 'session.ready', sessionId: ready.session_id });
           this.error = null;
           this.errorIsTransientPlayback = false;
@@ -877,6 +902,7 @@ export class VoiceController {
               'reply_state_v1',
               'help_catalog_v1',
               'inbox_read_v1',
+              'proactive',
             ];
             if (this.autoTurnsEnabled()) {
               caps.push('auto_turns');
@@ -1745,6 +1771,27 @@ export class VoiceController {
     }
   }
 
+  /** Alias for claimPlayback() used by unified Listen here controls. */
+  claimPlaybackHere(): void {
+    this.claimPlayback();
+  }
+
+  /** Applies the selected audio output sink when supported; falls back cleanly to system default. */
+  async setOutputSink(sinkId: string): Promise<boolean> {
+    if (!this.audioEngine.setOutputSink) return false;
+    return this.audioEngine.setOutputSink(sinkId);
+  }
+
+  /** Returns live proactive.card frames received over WebSocket in this session. */
+  getProactiveCards(): readonly ProactiveCardMessage[] {
+    return this.proactiveCards;
+  }
+
+  /** Returns the latest proactive.digest frame received over WebSocket, if any. */
+  getLastProactiveDigest(): ProactiveDigestMessage | null {
+    return this.lastProactiveDigest;
+  }
+
   /** Explicitly releases single-device playback ownership and stops local audio. */
   releasePlayback(): void {
     if (this.playbackActive) {
@@ -2524,6 +2571,22 @@ export class VoiceController {
       }
     }
     if (gate.isOpen && this.checkWallClockLength()) return;
+    const hesitating = gate.isOpen || (endpointer.currentSegmentMs ?? 0) > 0;
+    if (hesitating !== this.lastUserHesitating) {
+      this.lastUserHesitating = hesitating;
+      const visible =
+        typeof document !== 'undefined' ? document.visibilityState === 'visible' : true;
+      this.wsClient.sendActivityUpdate(
+        hesitating ? 'talking' : 'active',
+        this.micState,
+        this.currentRoutePath(),
+        {
+          visible,
+          audio_ready: visible && this.audioReady,
+          user_hesitating: hesitating,
+        }
+      );
+    }
     const phase = this.currentTurnPhase();
     if (phase !== this.lastTurnPhase) {
       this.lastTurnPhase = phase;
@@ -4608,6 +4671,23 @@ export class VoiceController {
 
       case 'playback.lease': {
         this.handlePlaybackLease(msg);
+        getVoiceProactiveStore().setPlaybackOwnerElsewhere(!msg.owner);
+        this.notify();
+        break;
+      }
+
+      case 'proactive.card': {
+        this.proactiveCards = [
+          ...this.proactiveCards.filter((c) => c.update_id !== msg.update_id),
+          msg,
+        ];
+        void getVoiceProactiveStore().hydrateUnreadCount();
+        this.notify();
+        break;
+      }
+
+      case 'proactive.digest': {
+        this.lastProactiveDigest = msg;
         this.notify();
         break;
       }
@@ -5107,6 +5187,14 @@ export class VoiceController {
           }
         }
       }
+    }
+    if (
+      (msg.kind === 'proactive_update' || msg.kind === 'proactive_digest') &&
+      getVoiceProactiveStore().getState().muted
+    ) {
+      this.audioEngine.flushPlayback(msg.generation + 1);
+      this.wsClient.sendSessionCancel(msg.generation, 'device_muted', msg.playback_id);
+      return;
     }
     if (msg.generation > this.activePlaybackGeneration) {
       // A cue that ended normally keeps its queued audio: only superseded or
@@ -5865,19 +5953,38 @@ export class VoiceController {
 
   private readonly handleVisibilityChange = (): void => {
     const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    const visible = !hidden;
     if (this.autoListening || this.isAutoTurnMode() || this.awayWhileHidden) {
       if (hidden) {
         // Hands-free: leaving the tab ends capture at once and withholds playback.
         this.awayWhileHidden = true;
         if (this.playbackActive) this.interruptPlayback('page_hidden');
         this.stopListening('hidden');
-        this.wsClient.sendActivityUpdate('away', 'mic_off', this.currentRoutePath());
+        this.wsClient.sendActivityUpdate('away', 'mic_off', this.currentRoutePath(), {
+          visible: false,
+          audio_ready: false,
+          user_hesitating: false,
+        });
       } else if (this.awayWhileHidden) {
         this.awayWhileHidden = false;
-        this.wsClient.sendActivityUpdate('active', this.micState, this.currentRoutePath());
+        this.wsClient.sendActivityUpdate('active', this.micState, this.currentRoutePath(), {
+          visible: true,
+          audio_ready: this.audioReady,
+          user_hesitating: this.lastUserHesitating,
+        });
       }
       return;
     }
+    this.wsClient.sendActivityUpdate(
+      visible ? 'active' : 'background',
+      this.micState,
+      this.currentRoutePath(),
+      {
+        visible,
+        audio_ready: visible && this.audioReady,
+        user_hesitating: this.lastUserHesitating,
+      }
+    );
     if (hidden) {
       if (this.micState !== 'mic_off' || this.acquiringMic) {
         this.stopCapture('focus_lost', 'discard');

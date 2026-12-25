@@ -624,6 +624,11 @@ export class VoiceWSClient {
     return this.grantedCapabilities.includes('recall_focus_v1');
   }
 
+  /** True only when the Hub echoed the proactive capability in session.ready.capabilities. */
+  get proactiveGranted(): boolean {
+    return this.grantedCapabilities.includes('proactive');
+  }
+
   get connectionState(): VoiceConnectionState {
     return this.state;
   }
@@ -956,9 +961,15 @@ export class VoiceWSClient {
   sendActivityUpdate(
     presence: PresenceState,
     micState: VoiceMicState,
-    activeView?: string
+    activeView?: string,
+    ext?: {
+      visible?: boolean;
+      audio_ready?: boolean;
+      user_hesitating?: boolean;
+    }
   ): boolean {
     if (!this.isReady()) return false;
+    const includeExt = this.negotiatedSubprotocol === VOICE_WS_EXT_SUBPROTOCOL && ext !== undefined;
     return this.sendRawControl({
       v: VOICE_PROTOCOL_VERSION,
       type: 'activity.update',
@@ -966,6 +977,13 @@ export class VoiceWSClient {
       presence,
       mic_state: micState,
       ...(activeView ? { active_view: activeView } : {}),
+      ...(includeExt && typeof ext.visible === 'boolean' ? { visible: ext.visible } : {}),
+      ...(includeExt && typeof ext.audio_ready === 'boolean'
+        ? { audio_ready: ext.audio_ready }
+        : {}),
+      ...(includeExt && typeof ext.user_hesitating === 'boolean'
+        ? { user_hesitating: ext.user_hesitating }
+        : {}),
     });
   }
 

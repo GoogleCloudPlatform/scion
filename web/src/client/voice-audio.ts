@@ -85,6 +85,12 @@ export interface VoiceAudioEngine {
    * Must not throw and never awaits; failures surface later via enqueuePlaybackFrame.
    */
   unlockPlayback?(): void;
+  /**
+   * Optional: routes playback audio to the chosen output device via
+   * `AudioContext.setSinkId` when supported. Returns `true` when applied, or
+   * `false` when unsupported/fallback to system default output. Never throws.
+   */
+  setOutputSink?(sinkId: string): Promise<boolean>;
   /** Immediately flushes queued playback audio and advances the generation floor. */
   flushPlayback(minGeneration: number): void;
   /** Releases AudioContext and worklet nodes (used on account teardown / unload). */
@@ -136,6 +142,7 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
   private audioCtx: AudioContext | null = null;
   private workletLoadPromise: Promise<void> | null = null;
   private playbackNode: AudioWorkletNode | null = null;
+  private selectedSinkId = '';
   private onUnderrunCallback: ((generation?: number) => void) | null = null;
   private onGapCallback: ((durationMs: number, generation?: number) => void) | null = null;
   private onQueueDropCallback: ((totalDrops: number) => void) | null = null;
@@ -315,6 +322,31 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
     this.onQueueDropCallback = listener;
   }
 
+  async setOutputSink(sinkId: string): Promise<boolean> {
+    this.selectedSinkId = sinkId;
+    if (!this.audioCtx || this.audioCtx.state === 'closed') {
+      return (
+        typeof AudioContext !== 'undefined' &&
+        typeof (AudioContext.prototype as unknown as { setSinkId?: unknown }).setSinkId ===
+          'function'
+      );
+    }
+    return this.applySinkIdToContext(this.audioCtx, sinkId);
+  }
+
+  private async applySinkIdToContext(ctx: AudioContext, sinkId: string): Promise<boolean> {
+    const sinkable = ctx as unknown as { setSinkId?: (id: string) => Promise<void> };
+    if (typeof sinkable.setSinkId !== 'function') {
+      return false;
+    }
+    try {
+      await sinkable.setSinkId(sinkId);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   flushPlayback(minGeneration: number): void {
     if (!this.playbackNode) return;
     try {
@@ -361,6 +393,9 @@ export class BrowserVoiceAudioEngine implements VoiceAudioEngine {
     if (!this.audioCtx || this.audioCtx.state === 'closed') {
       this.resetPlaybackGraph();
       this.audioCtx = new AudioContext();
+      if (this.selectedSinkId) {
+        void this.applySinkIdToContext(this.audioCtx, this.selectedSinkId);
+      }
     }
     if (needsResume(this.audioCtx)) {
       await this.audioCtx.resume();

@@ -130,8 +130,10 @@ func ProactiveUpdate(sender, project, category, summary string) Rendition {
 	if redacted || text == FallbackEmpty || text == FallbackTechnical || text == FallbackID || text == FallbackTime {
 		return Rendition{Spoken: generic, Caption: generic, Redacted: true}
 	}
-	if last := text[len(text)-1]; last != '.' && last != '!' && last != '?' {
-		text += "."
+	if len(text) > 0 {
+		if last := text[len(text)-1]; last != '.' && last != '!' && last != '?' {
+			text += "."
+		}
 	}
 	s := fmt.Sprintf("Quick heads-up from %s. %s", cleanSender, text)
 	return Rendition{Spoken: s, Caption: s, Redacted: false}
@@ -161,6 +163,38 @@ func ProactiveDigestOffer(count, projectCount int) Rendition {
 		s = fmt.Sprintf("You have %d %s. Want the highlights?", count, updateWord)
 	}
 	return Rendition{Spoken: s, Caption: s, Redacted: false}
+}
+
+// ProactiveDetail renders a short attributed summary of a proactive update's
+// verified source message or report. Caption is always identical to Spoken.
+// Empty, sensitive, or redacted detail falls back to a safe generic notice.
+func ProactiveDetail(sender, detail string) Rendition {
+	cleanSender := Label(sender, GenericSender)
+	generic := fmt.Sprintf("From %s: there is a technical detail in the thread on screen.", cleanSender)
+	if strings.TrimSpace(stripPrivate(detail)) == "" {
+		return Rendition{Spoken: generic, Caption: generic, Redacted: true}
+	}
+	text, redacted := Body(detail)
+	if text == FallbackEmpty || text == FallbackTechnical || text == FallbackID || text == FallbackTime {
+		return Rendition{Spoken: generic, Caption: generic, Redacted: true}
+	}
+	if len(text) > 0 {
+		if last := text[len(text)-1]; last != '.' && last != '!' && last != '?' {
+			text += "."
+		}
+	}
+	s := fmt.Sprintf("From %s: %s", cleanSender, text)
+	return Rendition{Spoken: s, Caption: s, Redacted: redacted}
+}
+
+// ProactiveTriage renders a fixed/deterministic hands-free triage phrase with
+// Caption == Spoken and private/control runes stripped.
+func ProactiveTriage(text string) Rendition {
+	clean := strings.TrimSpace(reSpace.ReplaceAllString(stripPrivate(text), " "))
+	if clean == "" {
+		clean = "Done."
+	}
+	return Rendition{Spoken: clean, Caption: clean, Redacted: false}
 }
 
 // Body returns the speakable form of a free-form message body and whether

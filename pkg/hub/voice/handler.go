@@ -997,6 +997,15 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			}
 		}
 		proactiveSched.TouchHeartbeat(connCtx)
+		rec.Session.SetProactiveTriager(NewHubProactiveTriager(HubProactiveTriagerConfig{
+			Store:        h.cfg.ProactiveStore,
+			Deps:         h.deps,
+			Snapshot:     rec.CurrentAuthSnapshot,
+			UserID:       snap.UserID,
+			VerifyAccess: h.cfg.VerifyProactiveSourceAccess,
+			PublishWake:  h.cfg.PublishProactiveWake,
+			Clock:        h.cfg.Clock,
+		}))
 	}
 	if leaseCtrl != nil && leaseCtrl.Enabled() {
 		rec.Session.SetPlaybackGate(func(ctx context.Context) bool {

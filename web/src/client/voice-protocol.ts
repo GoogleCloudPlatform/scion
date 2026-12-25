@@ -319,7 +319,9 @@ export type PlaybackKind =
   | 'cue'
   | 'catchup_offer'
   | 'remainder_offer'
-  | 'catchup_recap';
+  | 'catchup_recap'
+  | 'proactive_update'
+  | 'proactive_digest';
 export type RecapStatus = 'playing' | 'completed' | 'stopped' | 'interrupted' | 'count_only';
 export type RecapOutcome = 'completed' | 'stopped';
 export type PlaybackEndReason = 'generated' | 'cancelled' | 'error';
@@ -417,7 +419,8 @@ export type VoiceSessionCapability =
   | 'reply_renderer_v1'
   | 'reply_state_v1'
   | 'help_catalog_v1'
-  | 'inbox_read_v1';
+  | 'inbox_read_v1'
+  | 'proactive';
 
 /** Spoken rendition kind for single-reply playback and captions (reply_renderer_v1). */
 export type RenditionKind = 'summary' | 'full';
@@ -438,6 +441,7 @@ export const KNOWN_SESSION_CAPABILITIES: ReadonlySet<VoiceSessionCapability> = n
   'reply_state_v1',
   'help_catalog_v1',
   'inbox_read_v1',
+  'proactive',
 ]);
 
 /** Non-dispatch assistant caption outcome classification when direct_answers is negotiated. */
@@ -560,6 +564,10 @@ export interface ActivityUpdateMessage {
   presence: PresenceState;
   active_view?: string;
   mic_state?: VoiceMicState;
+  /** Additive proactive/continuity fields under scion.voice.v1.ext. */
+  visible?: boolean;
+  audio_ready?: boolean;
+  user_hesitating?: boolean;
 }
 
 export interface SessionCancelMessage {
@@ -694,6 +702,12 @@ export interface SessionReadyMessage {
   continuity_degraded?: boolean;
   /** Hub-owned session capability disclosure, sent only when help_catalog_v1 is granted. */
   help?: SessionHelpPayload;
+  /** Proactive fields populated when scion.voice.v1.ext and "proactive" are negotiated. */
+  proactive_account_enabled?: boolean;
+  proactive_delivery_mode?: string;
+  device_announcements_allowed?: boolean;
+  device_muted?: boolean;
+  proactive_pending_count?: number;
 }
 
 export interface TurnCommittedMessage {
@@ -1135,6 +1149,38 @@ export interface MemoryUsedRef {
   display_label: string;
 }
 
+export interface ProactiveCardMessage {
+  v: 1;
+  type: 'proactive.card';
+  epoch: number;
+  update_id: string;
+  cursor_seq: number;
+  revision: number;
+  sender: string;
+  project: string;
+  category: string;
+  topic?: string;
+  topic_revision?: number;
+  topic_state: string;
+  delivery_status: string;
+  attempt_state?: string;
+  summary: string;
+  decision_id?: string;
+  replay_offered?: boolean;
+  created_at: string;
+}
+
+export interface ProactiveDigestMessage {
+  v: 1;
+  type: 'proactive.digest';
+  epoch: number;
+  digest_id: string;
+  update_ids: string[];
+  update_count: number;
+  project_count: number;
+  prompt: string;
+}
+
 export type ServerVoiceMessage =
   | AnswerSourceMessage
   | SessionReadyMessage
@@ -1144,6 +1190,8 @@ export type ServerVoiceMessage =
   | DraftUpdateMessage
   | ReplyCardMessage
   | ReplyStateChangedMessage
+  | ProactiveCardMessage
+  | ProactiveDigestMessage
   | PlaybackStartMessage
   | PlaybackEndMessage
   | PlaybackLeaseMessage
@@ -1524,6 +1572,9 @@ export function encodeClientMessage(msg: ClientVoiceMessage): string {
       };
       if (msg.active_view) out.active_view = trimId(msg.active_view);
       if (msg.mic_state) out.mic_state = msg.mic_state;
+      if (typeof msg.visible === 'boolean') out.visible = msg.visible;
+      if (typeof msg.audio_ready === 'boolean') out.audio_ready = msg.audio_ready;
+      if (typeof msg.user_hesitating === 'boolean') out.user_hesitating = msg.user_hesitating;
       return JSON.stringify(out);
     }
     case 'session.cancel': {
@@ -1624,6 +1675,8 @@ const KNOWN_SERVER_TYPES = new Set<string>([
   'memory.status',
   'memory.proposal',
   'memory.invalidated',
+  'proactive.card',
+  'proactive.digest',
 ]);
 
 const VALID_MEMORY_STATUS_STATES = new Set<string>([
@@ -2157,6 +2210,46 @@ export function decodeServerMessage(
       const m = obj as unknown as SessionCloseMessage;
       if (typeof m.code !== 'string' || !m.code) {
         throw new Error('session.close missing code');
+      }
+      return m;
+    }
+    case 'proactive.card': {
+      const m = obj as unknown as ProactiveCardMessage;
+      if (
+        typeof m.update_id !== 'string' ||
+        !m.update_id ||
+        typeof m.revision !== 'number' ||
+        m.revision < 1 ||
+        typeof m.sender !== 'string' ||
+        !m.sender ||
+        typeof m.project !== 'string' ||
+        !m.project ||
+        typeof m.category !== 'string' ||
+        !m.category ||
+        typeof m.topic_state !== 'string' ||
+        !m.topic_state ||
+        typeof m.delivery_status !== 'string' ||
+        !m.delivery_status ||
+        typeof m.created_at !== 'string' ||
+        !m.created_at
+      ) {
+        throw new Error('proactive.card missing required fields');
+      }
+      return m;
+    }
+    case 'proactive.digest': {
+      const m = obj as unknown as ProactiveDigestMessage;
+      if (
+        typeof m.digest_id !== 'string' ||
+        !m.digest_id ||
+        !Array.isArray(m.update_ids) ||
+        m.update_ids.length === 0 ||
+        typeof m.update_count !== 'number' ||
+        m.update_count < 1 ||
+        typeof m.prompt !== 'string' ||
+        !m.prompt
+      ) {
+        throw new Error('proactive.digest missing required fields');
       }
       return m;
     }

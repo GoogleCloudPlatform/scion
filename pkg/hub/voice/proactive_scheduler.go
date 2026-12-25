@@ -494,12 +494,35 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 				return claimErr
 			}
 			claimedAttemptID = claimRes.AttemptID
+			claimedRev := cand.Revision + 1
+			if claimRes.Update != nil && claimRes.Update.Revision > 0 {
+				claimedRev = claimRes.Update.Revision
+			}
 			s.mu.Lock()
 			s.activeUpdateID = cand.ID
 			s.activeAttemptID = claimRes.AttemptID
 			s.activeLeaseGen = leaseGen
 			s.activeSenderID = cand.SenderAgentID
 			s.mu.Unlock()
+			// Record activeUpdateRef as soon as speech is claimed/starting so a
+			// user asking "What failed?" right as or after it speaks always
+			// finds the presented ref.
+			s.rec.Session.RecordSpokenProactiveUpdate(voiceproto.ProactiveUpdateRef{
+				UpdateID:        cand.ID,
+				Revision:        claimedRev,
+				SenderAgentID:   cand.SenderAgentID,
+				Sender:          sender,
+				ProjectID:       cand.ProjectID,
+				Project:         project,
+				Category:        cand.Category,
+				Topic:           cand.Topic,
+				Summary:         cand.Summary,
+				SourceMessageID: cand.SourceMessageID,
+				ConversationID:  cand.SourceConversationID,
+				DecisionID:      cand.DecisionID,
+				Sensitive:       acc.Sensitive,
+				PresentedAt:     s.now(),
+			})
 			return nil
 		}
 
@@ -578,11 +601,14 @@ func (s *ProactiveScheduler) settleAttempt(ctx context.Context, updateID, attemp
 	if s == nil || s.store == nil || updateID == "" {
 		return
 	}
-	var err error
+	var (
+		saved *store.VoiceProactiveUpdate
+		err   error
+	)
 	if completed {
-		_, err = s.store.CompleteSpeechAttempt(ctx, s.userID, updateID, attemptID, leaseGen, s.now())
+		saved, err = s.store.CompleteSpeechAttempt(ctx, s.userID, updateID, attemptID, leaseGen, s.now())
 	} else {
-		_, err = s.store.InterruptSpeechAttempt(ctx, s.userID, updateID, attemptID, leaseGen, s.now())
+		saved, err = s.store.InterruptSpeechAttempt(ctx, s.userID, updateID, attemptID, leaseGen, s.now())
 	}
 	if err != nil {
 		s.logger.Warn("voice proactive attempt settlement failed",
@@ -591,6 +617,10 @@ func (s *ProactiveScheduler) settleAttempt(ctx context.Context, updateID, attemp
 			"completed", completed,
 			"error", err,
 		)
+		return
+	}
+	if saved != nil && s.rec != nil && s.rec.Session != nil {
+		s.rec.Session.UpdateActiveUpdateRevision(saved.ID, saved.Revision)
 	}
 }
 
