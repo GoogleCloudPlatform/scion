@@ -68,6 +68,7 @@ var streamRecheckOperations = map[authzop.OperationID]streamRecheckMode{
 	"hub.diagnostics.read":            streamRecheckEvery,
 	"inbox.messages.stream":           streamRecheckToken,
 	"artifact.htmldiscussion.changes": streamRecheckEvery,
+	"artifact.changes":                streamRecheckEvery,
 }
 
 // streamRecheckExemptCredentials lists the catalog credential kinds a
@@ -92,6 +93,7 @@ var streamRecheckExemptPerOperation = map[authzop.OperationID]map[authzop.Creden
 var streamRecheckEveryVerifiers = map[authzop.OperationID]func(*testing.T){
 	"hub.diagnostics.read":            verifyHubDiagnosticsReadStreamRecheck,
 	"artifact.htmldiscussion.changes": verifyArtifactHTMLDiscussionChangesStreamRecheck,
+	"artifact.changes":                verifyArtifactChangesStreamRecheck,
 }
 
 // streamRecheckViolations returns, for each operation in ops, every
@@ -440,6 +442,157 @@ func verifyArtifactHTMLDiscussionChangesStreamRecheck(t *testing.T) {
 
 	t.Run("session_jwt_role_removed", func(t *testing.T) {
 		userID := tid("recheck-html-sess")
+		createTestUserWithProjectRole(t, s, userID, userID+"@test.com", proj.ID, store.ProjectRoleMember)
+		u, gErr := s.GetUser(ctx, userID)
+		require.NoError(t, gErr)
+		sessionTok, _, _, tErr := srv.userTokenService.GenerateTokenPair(u.ID, u.Email, u.DisplayName, u.Role, ClientTypeWeb)
+		require.NoError(t, tErr)
+
+		sctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		resp := openStream(t, sctx, sessionTok)
+		defer func() { _ = resp.Body.Close() }()
+		sc := bufio.NewScanner(resp.Body)
+
+		require.NotEmpty(t, readUntilEvent(sc, "init"))
+		bindings, bErr := s.ListRoleBindingsForPrincipal(ctx, store.RoleBindingPrincipalUser, userID)
+		require.NoError(t, bErr)
+		require.NotEmpty(t, bindings)
+		for _, b := range bindings {
+			require.NoError(t, s.DeleteRoleBinding(ctx, b.ID))
+		}
+		require.NotEmpty(t, readUntilEvent(sc, "revoked"))
+		for sc.Scan() {
+		}
+		require.NoError(t, sctx.Err())
+	})
+
+	t.Run("agent_jwt_artifact_deleted", func(t *testing.T) {
+		sctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		resp := openStream(t, sctx, ownerTok)
+		defer func() { _ = resp.Body.Close() }()
+		sc := bufio.NewScanner(resp.Body)
+
+		require.NotEmpty(t, readUntilEvent(sc, "init"))
+		_, delErr := artStore.DeleteArtifact(ctx, artID, artifacts.DeleteOptions{
+			Actor: &artifacts.Actor{Kind: "user", Ref: "recheck-test", Authority: "project_admin"},
+			Now:   time.Now().UTC(),
+		})
+		require.NoError(t, delErr)
+		require.NotEmpty(t, readUntilEvent(sc, "revoked"))
+		for sc.Scan() {
+		}
+		require.NoError(t, sctx.Err())
+	})
+}
+
+// verifyArtifactChangesStreamRecheck verifies that artifact.changes wires
+// SetArtifactChangesHandler with live reauthorization for all three admitted
+// credential kinds (scoped UAT, session JWT, and agent JWT) and closes with a
+// revoked event when authorization ends.
+func verifyArtifactChangesStreamRecheck(t *testing.T) {
+	srv, s := testServer(t)
+	enableArtifactsForTest(t, srv)
+	var active []experiments.Experiment
+	for _, e := range srv.experimentRegistry().All() {
+		if e.Name == experiments.ArtifactsLiveRefresh {
+			e.Default = true
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, nil)
+	require.NoError(t, err)
+	srv.experiments = reg
+	require.True(t, srv.experimentEnabled(experiments.ArtifactsLiveRefresh))
+
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "recheck-changes-stream.db")+"?_pragma=busy_timeout(5000)")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	artStore := artifacts.NewStore(db, "sqlite")
+	require.NoError(t, artStore.Init(context.Background()))
+	srv.SetArtifactStore(artStore)
+
+	srv.mu.RLock()
+	coord := srv.artifactHTMLCoord
+	srv.mu.RUnlock()
+	require.NotNil(t, coord, "artifactsHandler must wire shared SSE hub")
+	coord.SetIntervals(20*time.Millisecond, 20*time.Millisecond)
+
+	ctx := context.Background()
+	proj := artifactProject(t, s, "recheck-changes-proj")
+	_, ownerTok := artifactAgent(t, srv, s, proj.ID, "recheck-changes-owner", AgentRoleBaseline)
+
+	const mdBody = "# Live Refresh Demo\n"
+	mdSum := sha256.Sum256([]byte(mdBody))
+	manifestBytes, err := json.Marshal(artifacts.CreateVersionRequest{
+		Key:   "recheck-changes-demo",
+		Entry: "README.md",
+		Files: []artifacts.ManifestFile{{
+			Path:   "README.md",
+			Size:   int64(len(mdBody)),
+			SHA256: hex.EncodeToString(mdSum[:]),
+		}},
+	})
+	require.NoError(t, err)
+	rec := doRawAgentRequest(t, srv, http.MethodPost, "/api/v1/artifacts", manifestBytes, ownerTok)
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	var pend artifacts.PendingVersionResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &pend))
+	artID := pend.Artifact.ID
+	require.Equal(t, http.StatusNoContent, doRawAgentRequest(t, srv, http.MethodPut, "/api/v1/artifacts/"+artID+"/versions/1/files/README.md", []byte(mdBody), ownerTok).Code)
+	require.Equal(t, http.StatusOK, doRawAgentRequest(t, srv, http.MethodPost, "/api/v1/artifacts/"+artID+"/versions/1/finalize", nil, ownerTok).Code)
+
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	openStream := func(t *testing.T, reqCtx context.Context, bearer string) *http.Response {
+		t.Helper()
+		req, rErr := http.NewRequestWithContext(reqCtx, http.MethodGet, ts.URL+"/api/v1/artifacts/"+artID+"/changes?afterSeq=1", nil)
+		require.NoError(t, rErr)
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		resp, dErr := ts.Client().Do(req)
+		require.NoError(t, dErr)
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		return resp
+	}
+	readUntilEvent := func(sc *bufio.Scanner, want string) string {
+		for sc.Scan() {
+			line := sc.Text()
+			if strings.TrimSpace(line) == "event: "+want {
+				return line
+			}
+		}
+		return ""
+	}
+
+	t.Run("scoped_uat_revoked", func(t *testing.T) {
+		userID := tid("recheck-chg-uat")
+		createTestUserWithProjectRole(t, s, userID, userID+"@test.com", proj.ID, store.ProjectRoleMember)
+		bearer, tok, mErr := srv.uatService.CreateTokenWithParams(rs4MintContext(userID), CreateTokenParams{
+			UserID:   userID,
+			Name:     "recheck-" + tid("chg-uat"),
+			Boundary: projectBoundary(proj.ID),
+			Scopes:   []string{"artifact:read"},
+		})
+		require.NoError(t, mErr)
+
+		sctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		resp := openStream(t, sctx, bearer)
+		defer func() { _ = resp.Body.Close() }()
+		sc := bufio.NewScanner(resp.Body)
+
+		require.NotEmpty(t, readUntilEvent(sc, "init"))
+		require.NoError(t, s.RevokeUserAccessToken(ctx, tok.ID))
+		require.NotEmpty(t, readUntilEvent(sc, "revoked"))
+		for sc.Scan() {
+		}
+		require.NoError(t, sctx.Err())
+	})
+
+	t.Run("session_jwt_role_removed", func(t *testing.T) {
+		userID := tid("recheck-chg-sess")
 		createTestUserWithProjectRole(t, s, userID, userID+"@test.com", proj.ID, store.ProjectRoleMember)
 		u, gErr := s.GetUser(ctx, userID)
 		require.NoError(t, gErr)

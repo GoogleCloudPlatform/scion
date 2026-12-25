@@ -2914,6 +2914,27 @@ var projectOperations = []OperationSpec{
 		Bearer: artifactVersionBearer,
 	},
 	{
+		ID:          "artifact.changes",
+		Domain:      "artifact",
+		Description: "Authenticated SSE stream of versioned artifact currentSeq advancements (ptone/scion#12794); 404 while hub.artifacts_live_refresh is off or caller cannot read; shares the 6-stream-per-principal cap pool with artifact.htmldiscussion.changes, with periodic reauthorization, keepalive heartbeat, and SSEMaxConnectionAge",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointSSE, Pattern: "/api/v1/artifacts/{id}/changes", Method: "GET"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser, PrincipalAgent},
+		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT, CredentialAgentJWT},
+		ResourceResolver: "artifact-home-project",
+		BasePermission:   "artifact.read",
+		Effects:          []SecurityEffect{EffectReadOne},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		DenialCodes:      []DenialCode{DenialResourceNotFound, "experiment_disabled", "rate_limited"},
+		TestRefs: []TestRef{
+			{Package: "pkg/hub/internal/artifactsse", Function: "TestServeVersionChanges_InitGapSignalPollHeartbeatAndRevocation"},
+			{Package: "pkg/hub", Function: "TestArtifactChangesStream_EndToEnd"},
+		},
+		Bearer: artifactVersionBearer,
+	},
+	{
 		ID:          "artifact.htmldiscussion.write",
 		Domain:      "artifact",
 		Description: "Manage caller's own private pending HTML review comments and atomically submit them to the shared discussion (ptone/scion#11659); 404 while hub.artifacts_html_reviews is off or pending item belongs to another principal; requires review write access and rate limited per principal",

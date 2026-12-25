@@ -32,6 +32,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifacthtml"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/artifactsse"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/linkcipher"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -175,6 +176,18 @@ func (s *Server) artifactsHandler() http.Handler {
 	svc.SetSameProjectTargetChecker(func(ctx context.Context, projectID, kind, ref string) (bool, error) {
 		return isSameProjectMentionTarget(ctx, s, projectID, kind, ref)
 	})
+	sseMaxAge := func() time.Duration {
+		base := s.config.SSEMaxConnectionAge
+		if base <= 0 {
+			base = config.SSEDefaultMaxConnectionAge
+		}
+		u := s.config.SSEMaxAgeJitter
+		if u == nil {
+			u = mathrand.Float64
+		}
+		return config.JitterLifetime(base, 1, u())
+	}
+	sseHub := artifactsse.NewHub(sseMaxAge)
 	htmlCoord := artifacthtml.NewCoordinator(artifacthtml.NoticeDeps{
 		ArtifactStore:    s.ArtifactStore,
 		FeatureEnabled:   func() bool { return s.experimentEnabled(experiments.ArtifactsHTMLReviews) },
@@ -186,17 +199,8 @@ func (s *Server) artifactsHandler() http.Handler {
 		DeliverAgentNotice: func(ctx context.Context, p artifacthtml.OwnerNoticePayload) error {
 			return deliverHTMLOwnerAgentNotice(ctx, s, p)
 		},
-		MaxConnectionAge: func() time.Duration {
-			base := s.config.SSEMaxConnectionAge
-			if base <= 0 {
-				base = config.SSEDefaultMaxConnectionAge
-			}
-			u := s.config.SSEMaxAgeJitter
-			if u == nil {
-				u = mathrand.Float64
-			}
-			return config.JitterLifetime(base, 1, u())
-		},
+		MaxConnectionAge: sseMaxAge,
+		SSEHub:           sseHub,
 	})
 	svc.SetHTMLChangesHandler(func(w http.ResponseWriter, r *http.Request, req artifacts.HTMLChangesStreamRequest) {
 		baseReauth := req.Reauthorize
@@ -212,6 +216,29 @@ func (s *Server) artifactsHandler() http.Handler {
 		htmlCoord.ServeChanges(w, r, req)
 	})
 	svc.SetHTMLDiscussionCommitHook(htmlCoord.OnCommit)
+	svc.SetArtifactChangesHandler(func(w http.ResponseWriter, r *http.Request, req artifacts.ArtifactChangesStreamRequest) {
+		baseReauth := req.Reauthorize
+		reauth := func(ctx context.Context) (bool, error) {
+			if !s.bearerStillValid(ctx) {
+				return false, nil
+			}
+			if baseReauth == nil {
+				return true, nil
+			}
+			return baseReauth(ctx)
+		}
+		sseHub.ServeVersionChanges(w, r, artifactsse.VersionStreamRequest{
+			ArtifactID:     req.Artifact.ID,
+			PrincipalKey:   req.PrincipalKey,
+			AfterSeq:       req.AfterSeq,
+			InitialSeq:     req.InitialSeq,
+			Reauthorize:    reauth,
+			ReadCurrentSeq: req.ReadCurrentSeq,
+		})
+	})
+	svc.SetVersionFinalizedHook(func(_ context.Context, ev artifacts.VersionFinalizedEvent) {
+		sseHub.NotifyArtifact(ev.ArtifactID)
+	})
 	appDisp := artifactapps.NewDispatcher(artifactapps.Deps{
 		ArtifactStore:  s.ArtifactStore,
 		FeatureEnabled: func() bool { return s.experimentEnabled(experiments.ArtifactsApps) },

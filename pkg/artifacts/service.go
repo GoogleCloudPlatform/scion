@@ -100,6 +100,11 @@ type Service struct {
 	htmlDiscussionCommitHook func(context.Context, HTMLDiscussionCommitEvent)
 	// htmlChangesHandler, when set, serves GET /api/v1/artifacts/{id}/html-discussion/changes.
 	htmlChangesHandler func(http.ResponseWriter, *http.Request, HTMLChangesStreamRequest)
+	// versionFinalizedHook, when set, is notified after a version commit
+	// advances artifact.current_seq on an existing artifact.
+	versionFinalizedHook func(context.Context, VersionFinalizedEvent)
+	// artifactChangesHandler, when set, serves GET /api/v1/artifacts/{id}/changes.
+	artifactChangesHandler func(http.ResponseWriter, *http.Request, ArtifactChangesStreamRequest)
 	// htmlIndexCache caches validated scion-review.json indices by immutable version ID.
 	htmlIndexCache *htmlIndexCache
 
@@ -650,6 +655,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		default:
 			writeMethodNotAllowed(w, http.MethodGet, http.MethodHead, http.MethodPatch, http.MethodDelete)
 		}
+	case len(segs) == 2 && segs[1] == changesSegment:
+		if r.Method != http.MethodGet {
+			writeMethodNotAllowed(w, http.MethodGet)
+			return
+		}
+		s.handleArtifactChanges(w, r, id)
 	case len(segs) == 2 && segs[1] == "grants":
 		switch {
 		case isRead(r.Method):

@@ -1027,6 +1027,10 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the SSE route is gated by default-off hub.artifacts_html_reviews (404 while off) and answers 404 when the caller cannot read the artifact; TestHTMLDiscussionChangesStream_ScopedUATRecheck exercises scoped UAT stream admission, live revision delivery, and revocation",
 		Pin:    "TestHTMLDiscussionChangesStream_ScopedUATRecheck",
 	},
+	{OperationID: "artifact.changes", Method: "GET", Pattern: "/api/v1/artifacts/{id}/changes"}: {
+		Reason: "the SSE route is gated by default-off hub.artifacts_live_refresh (404 while off) and answers 404 when the caller cannot read the artifact; TestArtifactChangesStream_EndToEnd exercises stream admission, live version delivery, shared caps, and revocation",
+		Pin:    "TestArtifactChangesStream_EndToEnd",
+	},
 	{OperationID: "artifact.htmldiscussion.write", Method: "GET", Pattern: "/api/v1/artifacts/{id}/html-discussion/pending"}: {
 		Reason: "the route is gated by default-off hub.artifacts_html_reviews (404 while off) and answers 404 when the caller cannot read the artifact, so generic refusal probes and an admitting token without artifact:read get 404; TestHTMLDiscussionRoutes_ScopedUATAuthorization exercises scoped UAT pending reads",
 		Pin:    "TestHTMLDiscussionRoutes_ScopedUATAuthorization",
@@ -1783,6 +1787,7 @@ var agentProjectReadScopeExemptions = map[liveInventoryKey]string{
 	{"artifact.htmldiscussion.read", http.MethodGet, "/api/v1/artifacts/{id}/html-discussion/comments"}:                     "gated by project:artifact:read scope (and default-off hub.artifacts_html_reviews) rather than project:read",
 	{"artifact.htmldiscussion.read", http.MethodGet, "/api/v1/artifacts/{id}/html-discussion/presence"}:                     "gated by project:artifact:read scope (and default-off hub.artifacts_html_reviews) rather than project:read",
 	{"artifact.htmldiscussion.changes", http.MethodGet, "/api/v1/artifacts/{id}/html-discussion/changes"}:                   "gated by project:artifact:read scope (and default-off hub.artifacts_html_reviews) rather than project:read",
+	{"artifact.changes", http.MethodGet, "/api/v1/artifacts/{id}/changes"}:                                                  "gated by project:artifact:read scope (and default-off hub.artifacts_live_refresh) rather than project:read",
 	{"artifact.htmldiscussion.write", http.MethodGet, "/api/v1/artifacts/{id}/html-discussion/pending"}:                     "gated by project:artifact:read/create scope (and default-off hub.artifacts_html_reviews) rather than project:read",
 	{"artifact.version.read", http.MethodGet, "/api/v1/artifacts/{id}/versions"}:                                            "gated by project:artifact:read scope rather than project:read",
 	{"artifact.version.read", http.MethodGet, "/api/v1/artifacts/{id}/versions/{seq}"}:                                      "gated by project:artifact:read scope rather than project:read",

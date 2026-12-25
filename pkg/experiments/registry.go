@@ -595,6 +595,12 @@ const ArtifactsHTMLReviews = "hub.artifacts_html_reviews"
 // expiry and retention sweeps continue running.
 const ArtifactsApps = "hub.artifacts_apps"
 
+// ArtifactsLiveRefresh gates live version detection and safe in-place hot
+// reload for versioned artifacts (ptone/scion#12794): GET
+// /api/v1/artifacts/{id}/changes SSE stream and the web Live toggle. While it
+// is off, the /changes route answers 404 and the web Live toggle is hidden.
+const ArtifactsLiveRefresh = "hub.artifacts_live_refresh"
+
 // UserDeleteForceCascade gates the forced user delete (ptone/scion#2143):
 // DELETE /api/v1/users/{id}?force=true, which revokes the user's authority,
 // records a deletion tombstone and stops the user's agents, the GET
@@ -1607,6 +1613,17 @@ var compiled = []Experiment{
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#12159",
+		Owner:       "artifacts",
+		ReviewBy:    "2027-06-30",
+	},
+	{
+		Name:        ArtifactsLiveRefresh,
+		Title:       "Artifact live refresh",
+		Description: "Enables live version detection and safe in-place hot reload for versioned artifacts via the GET /api/v1/artifacts/{id}/changes SSE stream and web Live toggle. While off, the /changes SSE route answers 404 and the web Live toggle is hidden.",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#12794",
 		Owner:       "artifacts",
 		ReviewBy:    "2027-06-30",
 	},

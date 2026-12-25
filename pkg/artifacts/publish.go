@@ -571,6 +571,7 @@ func (s *Service) handlePublishFromAttachment(w http.ResponseWriter, r *http.Req
 			s.logPublishExpiry(r, updated, expiresAt)
 		}
 		s.logVersion(r, logActionVersionFinalized, updated, v.Seq, access)
+		s.notifyVersionFinalized(ctx, updated.ID, updated.CurrentSeq)
 		if priorWasReview && updated.CurrentSeq == v.Seq && updated.OwnerKind == PrincipalKindUser {
 			s.notifyInboxChanged(ctx, updated.OwnerRef)
 		}

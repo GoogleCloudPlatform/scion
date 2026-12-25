@@ -3946,6 +3946,10 @@ func isCompressBypassPath(path string) bool {
 	if isSignedURLPath(segs) {
 		return true
 	}
+	// Artifact live-refresh SSE stream (/api/v1/artifacts/{id}/changes).
+	if len(segs) == 3 && segs[0] == "artifacts" && segs[2] == "changes" {
+		return true
+	}
 	// The pending secret reveal returns a held secret value.
 	if len(segs) == 3 && segs[0] == "pending-secrets" && segs[2] == "reveal" {
 		return true
