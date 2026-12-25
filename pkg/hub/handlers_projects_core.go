@@ -2711,14 +2711,6 @@ func (s *Server) handleProjectRegister(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// Set as default runtime broker if project doesn't have one
-		if project.DefaultRuntimeBrokerID == "" {
-			project.DefaultRuntimeBrokerID = broker.ID
-			if err := s.store.UpdateProject(ctx, project); err != nil {
-				util.Debugf("Warning: failed to set default runtime broker: %v", err)
-			}
-		}
-
 		// No secret returned - broker already has credentials from /brokers/join
 	} else if req.Broker != nil {
 		// DEPRECATED FLOW: Embedded broker registration (creates broker and generates secret)
@@ -2831,16 +2823,6 @@ func (s *Server) handleProjectRegister(w http.ResponseWriter, r *http.Request) {
 		}
 		LogLinkEvent(ctx, s.auditLogger, broker.ID, broker.Name, project.ID, provider.LinkedBy, s.clientIP(r),
 			mergeBrokerAuditDetails(brokerAuditCredentialDetails(ctx), "path", "embedded"))
-
-		// Set as default runtime broker if project doesn't have one
-		// (first broker to register becomes the default)
-		if project.DefaultRuntimeBrokerID == "" {
-			project.DefaultRuntimeBrokerID = broker.ID
-			if err := s.store.UpdateProject(ctx, project); err != nil {
-				// Log but don't fail - the broker is registered, default can be set later
-				util.Debugf("Warning: failed to set default runtime broker: %v", err)
-			}
-		}
 
 		// Generate HMAC credentials for the broker if broker auth service is available
 		// (deprecated flow only - new flow gets secrets from /brokers/join).

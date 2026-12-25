@@ -3293,7 +3293,8 @@ func (s *Server) listAutoProvideBrokers(ctx context.Context) ([]store.RuntimeBro
 }
 
 // autoLinkProviders links brokers with auto_provide enabled as providers for a project.
-// If the project has no default runtime broker, the first auto-provided broker is set as default.
+// It does not set project.DefaultRuntimeBrokerID so hub-level default broker
+// selection can take effect unless a user explicitly sets a project default.
 func (s *Server) autoLinkProviders(ctx context.Context, project *store.Project) {
 	autoProviders, err := s.listAutoProvideBrokers(ctx)
 	if err != nil {
@@ -3319,15 +3320,6 @@ func (s *Server) autoLinkProviders(ctx context.Context, project *store.Project) 
 			s.envSecretLog.Warn("Failed to auto-link broker to project",
 				"broker", autoBroker.Name, "project_id", project.ID, "error", addErr)
 			continue
-		}
-
-		// Set first auto-provided broker as default if project has none
-		if project.DefaultRuntimeBrokerID == "" {
-			project.DefaultRuntimeBrokerID = autoBroker.ID
-			if updateErr := s.store.UpdateProject(ctx, project); updateErr != nil {
-				s.envSecretLog.Warn("Failed to set default runtime broker",
-					"broker", autoBroker.Name, "project_id", project.ID, "error", updateErr)
-			}
 		}
 	}
 }
@@ -3658,13 +3650,6 @@ func (s *Server) addProjectProvider(w http.ResponseWriter, r *http.Request, proj
 					"project_id", projectID, "localPath", cleanPath, "error", err.Error())
 			}
 		}
-	}
-
-	// Get the project to check if we should set default runtime broker
-	project, err := s.store.GetProject(ctx, projectID)
-	if err == nil && project.DefaultRuntimeBrokerID == "" {
-		project.DefaultRuntimeBrokerID = broker.ID
-		_ = s.store.UpdateProject(ctx, project)
 	}
 
 	// Log the link event

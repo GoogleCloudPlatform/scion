@@ -155,8 +155,7 @@ func registerGlobalProjectAndBrokerPresence(ctx context.Context, s store.Store, 
 		return brokerID, fmt.Errorf("failed to check for global project: %w", err)
 	}
 
-	// Create global project if it doesn't exist (without DefaultRuntimeBrokerID yet)
-	projectNeedsDefaultBroker := false
+	// Create global project if it doesn't exist
 	if globalProject == nil {
 		globalProject = &store.Project{
 			ID:   api.NewUUID(),
@@ -171,9 +170,6 @@ func registerGlobalProjectAndBrokerPresence(ctx context.Context, s store.Store, 
 		if err := s.CreateProject(ctx, globalProject); err != nil {
 			return brokerID, fmt.Errorf("failed to create global project: %w", err)
 		}
-		projectNeedsDefaultBroker = true
-	} else if globalProject.DefaultRuntimeBrokerID == "" {
-		projectNeedsDefaultBroker = true
 	}
 
 	_ = profileTypeSettings
@@ -342,14 +338,6 @@ func registerGlobalProjectAndBrokerPresence(ctx context.Context, s store.Store, 
 			} else {
 				log.Printf("NOTICE: marked stale broker %s as offline", oldID)
 			}
-		}
-	}
-
-	// Now that the runtime broker exists, set it as the default for the project
-	if projectNeedsDefaultBroker {
-		globalProject.DefaultRuntimeBrokerID = brokerID
-		if err := s.UpdateProject(ctx, globalProject); err != nil {
-			log.Printf("Warning: failed to set default runtime broker for global project: %v", err)
 		}
 	}
 

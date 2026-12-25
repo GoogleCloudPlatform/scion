@@ -186,3 +186,31 @@ func TestWithoutPresentBrokers_ReadsEachBrokerOnce(t *testing.T) {
 	assert.Len(t, in, 4, "the input slice is not changed")
 	assert.Equal(t, "a1", in[0].ID)
 }
+
+func TestRegisterGlobalProjectAndBroker_LeavesGlobalDefaultUnset(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	brokerID := tid("global-no-default-broker")
+	notPresent := func(context.Context, string) (bool, error) { return false, nil }
+
+	gotID, err := registerGlobalProjectAndBrokerPresence(ctx, s, notPresent, brokerID, "local-embedded", "http://localhost:9800", nil, true, &config.Settings{}, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, brokerID, gotID)
+
+	globalProj, err := s.GetProjectBySlug(ctx, GlobalProjectName)
+	require.NoError(t, err)
+	assert.Empty(t, globalProj.DefaultRuntimeBrokerID, "bootstrap must not auto-set DefaultRuntimeBrokerID on the global project")
+
+	provider, err := s.GetProjectProvider(ctx, globalProj.ID, brokerID)
+	require.NoError(t, err, "embedded broker must still be linked as a provider of the global project")
+	assert.Equal(t, brokerID, provider.BrokerID)
+
+	// Re-running bootstrap when global already exists with an empty default
+	// must also leave DefaultRuntimeBrokerID unset.
+	_, err = registerGlobalProjectAndBrokerPresence(ctx, s, notPresent, brokerID, "local-embedded", "http://localhost:9800", nil, true, &config.Settings{}, nil, nil)
+	require.NoError(t, err)
+
+	globalProj, err = s.GetProjectBySlug(ctx, GlobalProjectName)
+	require.NoError(t, err)
+	assert.Empty(t, globalProj.DefaultRuntimeBrokerID, "re-bootstrap must not auto-set DefaultRuntimeBrokerID on the global project")
+}
