@@ -385,6 +385,177 @@ func TestMCPApps_OpenAppFallbackAndConfidentiality(t *testing.T) {
 	}
 }
 
+func TestMCPApps_OpenAppPreviewCopy(t *testing.T) {
+	ctx := context.Background()
+	artID := uuid.NewString()
+	projID := uuid.NewString()
+	title := "Q4 Variance Dashboard"
+	wantWebURL := "https://hub.example.com/projects/" + projID + "/artifacts/" + artID + "/v/2"
+
+	newServer := func(t *testing.T, publicURL string) *httptest.Server {
+		t.Helper()
+		fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/v1/auth/me":
+				_ = json.NewEncoder(w).Encode(map[string]any{"id": "user-ada", "email": "ada@example.com"})
+			case "/api/v1/artifacts/" + artID:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"artifact": map[string]any{
+						"id":         artID,
+						"title":      title,
+						"scopeKind":  "project",
+						"scopeRef":   projID,
+						"currentSeq": 2,
+					},
+				})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+		backend := NewBackend(BackendOptions{
+			HubBaseURL: "http://in-process",
+			Transport:  &InProcessTransport{Handler: fakeHub},
+			ExperimentChecker: func(_ context.Context, _ Credential, name string) (bool, error) {
+				return name == experiments.MCPServer || name == experiments.ArtifactsApps, nil
+			},
+			DisableTransportAuth: true,
+		})
+		srv, err := New(Options{
+			PublicURL: publicURL,
+			Backend:   backend,
+		})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		ts := httptest.NewServer(srv.Handler())
+		t.Cleanup(ts.Close)
+		return ts
+	}
+
+	cases := []struct {
+		name      string
+		publicURL string
+		withUI    bool
+		wantURL   bool
+	}{
+		{name: "ui_with_web_url", publicURL: "https://hub.example.com/mcp", withUI: true, wantURL: true},
+		{name: "ui_without_web_url", publicURL: "", withUI: true, wantURL: false},
+		{name: "non_ui_with_web_url", publicURL: "https://hub.example.com/mcp", withUI: false, wantURL: true},
+		{name: "non_ui_without_web_url", publicURL: "", withUI: false, wantURL: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := newServer(t, tc.publicURL)
+			sess := connectMCPAppClient(t, ctx, ts.URL+"/mcp", "scion_pat_ada", tc.withUI)
+			res, err := sess.CallTool(ctx, &mcp.CallToolParams{
+				Name:      "open_app",
+				Arguments: map[string]any{"artifact_id": artID},
+			})
+			if err != nil {
+				t.Fatalf("open_app: %v", err)
+			}
+			if res.IsError {
+				t.Fatalf("open_app returned IsError: %+v", res.Content)
+			}
+			text := res.Content[0].(*mcp.TextContent).Text
+			lower := strings.ToLower(text)
+
+			if !strings.Contains(lower, "preview") {
+				t.Errorf("tool text should identify artifact as a preview: %q", text)
+			}
+			if !strings.Contains(text, title) || !strings.Contains(text, "version 2") {
+				t.Errorf("tool text should identify artifact title and version: %q", text)
+			}
+			if !strings.Contains(text, "Interactive controls are only in Scion Web") && !strings.Contains(text, "interactive controls are only in Scion Web") {
+				t.Errorf("tool text should state interactive controls are only in Scion Web: %q", text)
+			}
+			if strings.Contains(lower, "opened") {
+				t.Errorf("tool text must not claim interactive app opened in host: %q", text)
+			}
+			if strings.Contains(lower, "frame-ancestors") {
+				t.Errorf("tool text must not contain frame-ancestors wording: %q", text)
+			}
+			if tc.withUI && !strings.Contains(lower, "link card") {
+				t.Errorf("UI tool text should identify the link card: %q", text)
+			}
+			if !tc.withUI && !strings.Contains(text, MCPAppsExtensionID) {
+				t.Errorf("non-UI tool text should mention %s: %q", MCPAppsExtensionID, text)
+			}
+			const handoff = "Open in Scion Web to use this app"
+			if tc.wantURL {
+				if count := strings.Count(text, handoff); count != 1 {
+					t.Errorf("tool text handoff %q count = %d, want 1: %q", handoff, count, text)
+				}
+				if !strings.Contains(text, wantWebURL) {
+					t.Errorf("tool text missing web URL %q: %q", wantWebURL, text)
+				}
+			} else {
+				if strings.Contains(text, handoff) {
+					t.Errorf("tool text without URL must not include Web handoff: %q", text)
+				}
+				if !strings.Contains(lower, "no scion web link is available") {
+					t.Errorf("tool text without URL should plainly state no Scion Web link is available: %q", text)
+				}
+			}
+		})
+	}
+
+	t.Run("shell_copy_and_csp_unchanged", func(t *testing.T) {
+		ts := newServer(t, "https://hub.example.com/mcp")
+		sess := connectMCPAppClient(t, ctx, ts.URL+"/mcp", "scion_pat_ada", true)
+		readRes, err := sess.ReadResource(ctx, &mcp.ReadResourceParams{URI: MCPAppShellResourceURI})
+		if err != nil {
+			t.Fatalf("ReadResource: %v", err)
+		}
+		if len(readRes.Contents) != 1 {
+			t.Fatalf("contents len = %d, want 1", len(readRes.Contents))
+		}
+		c := readRes.Contents[0]
+		html := c.Text
+		lower := strings.ToLower(html)
+
+		if strings.Contains(lower, "frame-ancestors") {
+			t.Errorf("shell HTML must not contain frame-ancestors status wording")
+		}
+		if strings.Contains(lower, "opened scion interactive app") {
+			t.Errorf("shell HTML must not claim interactive app opened")
+		}
+		if strings.Contains(lower, "open the authenticated scion web") {
+			t.Errorf("shell HTML must not repeat alternate Web handoff wording")
+		}
+		const handoff = "Open in Scion Web to use this app"
+		if count := strings.Count(html, handoff); count != 1 {
+			t.Errorf("shell HTML handoff %q count = %d, want 1", handoff, count)
+		}
+		for _, id := range []string{`id="scion-app-shell"`, `id="app-title"`, `id="app-status"`, `id="web-fallback-link"`} {
+			if !strings.Contains(html, id) {
+				t.Errorf("shell HTML missing expected structure element %s", id)
+			}
+		}
+
+		uiMeta, ok := c.Meta["ui"].(map[string]any)
+		if !ok {
+			t.Fatalf("shell resource missing _meta.ui: %+v", c.Meta)
+		}
+		cspMeta, ok := uiMeta["csp"].(map[string]any)
+		if !ok {
+			t.Fatalf("shell resource missing _meta.ui.csp: %+v", uiMeta)
+		}
+		for _, key := range []string{"connectDomains", "resourceDomains", "frameDomains"} {
+			raw, exists := cspMeta[key]
+			if !exists {
+				t.Fatalf("shell resource _meta.ui.csp missing %q", key)
+			}
+			items, ok := raw.([]any)
+			if !ok || len(items) != 0 {
+				t.Fatalf("shell resource _meta.ui.csp.%s = %#v, want empty list", key, raw)
+			}
+		}
+	})
+}
+
 func TestMCPApps_RawCallRejectionAndWaitTimeout204(t *testing.T) {
 	ctx := context.Background()
 	var appsEnabled atomic.Bool
@@ -787,6 +958,27 @@ function runSandbox() {
     assert.strictEqual(s.elements["app-title"].textContent, "Variance Dashboard");
     assert.strictEqual(s.elements["web-fallback-link"].hidden, false);
     assert.strictEqual(s.elements["web-fallback-link"].href, "https://hub.example.com/artifacts/art-1/v/2");
+    assert.ok(s.elements["app-status"].textContent.includes("Preview link card for version 2"));
+    assert.ok(s.elements["app-status"].textContent.includes("Open in Scion Web to use this app"));
+    assert.ok(!s.elements["app-status"].textContent.toLowerCase().includes("frame-ancestors"));
+
+    // tool-result without web_url hides link and states Web link is unavailable without handoff.
+    s.dispatchMessage(s.parentObj, {
+      jsonrpc: "2.0",
+      method: "ui/notifications/tool-result",
+      params: {
+        structuredContent: {
+          artifact_id: "art-1",
+          title: "Variance Dashboard",
+          seq: 2
+        }
+      }
+    });
+    assert.strictEqual(s.elements["web-fallback-link"].hidden, true);
+    assert.strictEqual(s.elements["web-fallback-link"].href, "");
+    assert.ok(s.elements["app-status"].textContent.includes("Preview link card for version 2"));
+    assert.ok(s.elements["app-status"].textContent.toLowerCase().includes("unavailable"));
+    assert.ok(!s.elements["app-status"].textContent.includes("Open in Scion Web to use this app"));
   }
 
   // 2. Error response to ui/initialize must NOT send ui/notifications/initialized.
