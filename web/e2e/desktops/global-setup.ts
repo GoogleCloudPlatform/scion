@@ -170,6 +170,49 @@ export default async function globalSetup(): Promise<void> {
     bobStorageState
   );
 
+  // Grant Bob membership on the eligible project so project-access checks admit him.
+  const adminCtx = await request.newContext({
+    baseURL: ready.hubUrl,
+    extraHTTPHeaders: {
+      Authorization: `Bearer ${ready.devToken}`,
+      'Content-Type': 'application/json',
+    },
+  });
+  try {
+    const rolesRes = await adminCtx.get(
+      `/api/v1/projects/${ready.eligibleProjectId}/members/assignable-roles`
+    );
+    if (!rolesRes.ok()) {
+      throw new Error(
+        `assignable-roles failed: ${rolesRes.status()} ${await rolesRes.text()}`
+      );
+    }
+    const rolesBody = (await rolesRes.json()) as {
+      items: Array<{ id: string; name: string }>;
+    };
+    const memberRole = rolesBody.items.find((r) => r.name === 'project-member');
+    if (!memberRole) {
+      throw new Error('project-member role not found in assignable-roles');
+    }
+    const addRes = await adminCtx.post(
+      `/api/v1/projects/${ready.eligibleProjectId}/members`,
+      {
+        data: {
+          principalType: 'user',
+          principalId: bobUserId,
+          roleDefinitionId: memberRole.id,
+        },
+      }
+    );
+    if (!addRes.ok()) {
+      throw new Error(
+        `add Bob to eligible project failed: ${addRes.status()} ${await addRes.text()}`
+      );
+    }
+  } finally {
+    await adminCtx.dispose();
+  }
+
   const state: DesktopsE2EState = {
     pid: child.pid!,
     hubUrl: ready.hubUrl,
