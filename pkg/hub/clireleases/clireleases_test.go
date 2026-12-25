@@ -901,7 +901,7 @@ func TestMirrorRelease_ConcurrentAdminUpload_PreservesStorageAndChecksums(t *tes
 
 	// Verify mirror did not write sibling platform archives into storage.
 	winKey, _, _ := StorageKeyAsset(tag, "windows", "amd64")
-	if exists, err := spy.Storage.Exists(ctx, winKey); err != nil || exists {
+	if exists, err := spy.Exists(ctx, winKey); err != nil || exists {
 		t.Fatalf("mirror wrote sibling key %s despite admin_upload protection (exists=%v, err=%v)", winKey, exists, err)
 	}
 }
@@ -979,7 +979,7 @@ func TestUploadAsset_ConcurrentAndCASConflict_PreservesBlobsAndChecksums(t *test
 
 		// Orphan blob from failed CAS upload must be cleaned up.
 		darwinKey, _, _ := StorageKeyAsset("v0.14.1", "darwin", "arm64")
-		if exists, err := spy.Storage.Exists(ctx, darwinKey); err != nil || exists {
+		if exists, err := spy.Exists(ctx, darwinKey); err != nil || exists {
 			t.Fatalf("orphan blob %s left in storage after CAS 409 (exists=%v, err=%v)", darwinKey, exists, err)
 		}
 	})
