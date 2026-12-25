@@ -1079,14 +1079,14 @@ func TestResolveRuntimeBroker_HubDefault(t *testing.T) {
 			ctx := contextWithIdentity(context.Background(), devUser)
 
 			w := httptest.NewRecorder()
-			brokerID, err := srv.resolveRuntimeBroker(ctx, w, "", project)
+			sel, err := srv.resolveRuntimeBroker(ctx, w, "", project)
 
 			if tt.wantOK {
 				assert.NoError(t, err, "resolveRuntimeBroker should succeed")
-				assert.Equal(t, tt.wantBrokerID, brokerID, "unexpected broker ID")
+				assert.Equal(t, tt.wantBrokerID, sel.BrokerID, "unexpected broker ID")
 			} else {
 				assert.Error(t, err, "resolveRuntimeBroker should fail")
-				assert.Empty(t, brokerID, "broker ID should be empty on failure")
+				assert.Empty(t, sel.BrokerID, "broker ID should be empty on failure")
 			}
 		})
 	}
@@ -1152,11 +1152,13 @@ func TestResolveRuntimeBroker_HubDefaultSilentFallthrough(t *testing.T) {
 	})
 	authedCtx := contextWithIdentity(ctx, devUser)
 
-	// Hub default is offline → SILENT fall-through → picks online broker.
+	// Hub default is offline → visible fall-through → picks online broker.
 	w := httptest.NewRecorder()
-	brokerID, err := srv.resolveRuntimeBroker(authedCtx, w, "", project)
-	assert.NoError(t, err, "hub default should silently fall through, not error")
-	assert.Equal(t, onlineBroker.ID, brokerID, "should fall through to online broker")
+	sel, err := srv.resolveRuntimeBroker(authedCtx, w, "", project)
+	assert.NoError(t, err, "hub default should fall through, not error")
+	assert.Equal(t, onlineBroker.ID, sel.BrokerID, "should fall through to online broker")
+	assert.Equal(t, api.BrokerSelectionTierAuto, sel.Tier)
+	assert.NotEmpty(t, sel.HubDefaultFallback)
 
 	// Now test the CONTRAST: project default ERRORS on unavailability.
 	project.DefaultRuntimeBrokerID = offlineBroker.ID
@@ -1164,9 +1166,9 @@ func TestResolveRuntimeBroker_HubDefaultSilentFallthrough(t *testing.T) {
 	setHubAgentDefaults(srv, opsettings.AgentDefaultsSettings{})
 
 	w2 := httptest.NewRecorder()
-	brokerID2, err2 := srv.resolveRuntimeBroker(authedCtx, w2, "", project)
+	sel2, err2 := srv.resolveRuntimeBroker(authedCtx, w2, "", project)
 	assert.Error(t, err2, "project default should error when unavailable")
-	assert.Empty(t, brokerID2, "broker ID should be empty when project default errors")
+	assert.Empty(t, sel2.BrokerID, "broker ID should be empty when project default errors")
 }
 
 // TestResolveRuntimeBroker_HubDefaultBySlug verifies that the hub default
@@ -1211,10 +1213,11 @@ func TestResolveRuntimeBroker_HubDefaultBySlug(t *testing.T) {
 	authedCtx := contextWithIdentity(ctx, devUser)
 
 	w := httptest.NewRecorder()
-	brokerID, err := srv.resolveRuntimeBroker(authedCtx, w, "", project)
+	sel, err := srv.resolveRuntimeBroker(authedCtx, w, "", project)
 
 	assert.NoError(t, err)
-	assert.Equal(t, broker.ID, brokerID, "should resolve hub default by slug")
+	assert.Equal(t, broker.ID, sel.BrokerID, "should resolve hub default by slug")
+	assert.Equal(t, api.BrokerSelectionTierHubDefault, sel.Tier)
 }
 
 // TestHasAnyKey_ProgenySecretResolution verifies that hasAnyKey correctly finds

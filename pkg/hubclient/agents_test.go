@@ -831,3 +831,58 @@ func TestCreateAgentResponse_ProvisionedAndProjectSlug(t *testing.T) {
 }
 
 func ptrBool(v bool) *bool { return &v }
+
+func TestCreateAgentResponse_BrokerSelectionTier(t *testing.T) {
+	tests := []struct {
+		name     string
+		body     string
+		wantTier string
+	}{
+		{
+			name:     "explicit",
+			body:     `{"agent":{"id":"a1","slug":"a1","name":"a1"},"brokerSelectionTier":"explicit"}`,
+			wantTier: api.BrokerSelectionTierExplicit,
+		},
+		{
+			name:     "project_default",
+			body:     `{"agent":{"id":"a2","slug":"a2","name":"a2"},"brokerSelectionTier":"project_default"}`,
+			wantTier: api.BrokerSelectionTierProjectDefault,
+		},
+		{
+			name:     "hub_default",
+			body:     `{"agent":{"id":"a3","slug":"a3","name":"a3"},"brokerSelectionTier":"hub_default"}`,
+			wantTier: api.BrokerSelectionTierHubDefault,
+		},
+		{
+			name:     "auto",
+			body:     `{"agent":{"id":"a4","slug":"a4","name":"a4"},"brokerSelectionTier":"auto"}`,
+			wantTier: api.BrokerSelectionTierAuto,
+		},
+		{
+			name:     "omitted for managed or older hub",
+			body:     `{"agent":{"id":"a5","slug":"a5","name":"a5"}}`,
+			wantTier: "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+
+			client, err := New(server.URL)
+			require.NoError(t, err)
+
+			resp, err := client.Agents().Create(context.Background(), &CreateAgentRequest{
+				Name:      "a1",
+				ProjectID: "proj-1",
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantTier, resp.BrokerSelectionTier)
+		})
+	}
+}
