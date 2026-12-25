@@ -191,16 +191,26 @@ func TestCLIReleases_AuthzMatrix(t *testing.T) {
 	memberUAT := mintHubBrokerUAT(t, srv, member.ID, "inbox:read")
 	// 3. Agent JWT
 	agentToken := srv.generateRecordedAgentToken(t, "cli-rel-agent-1", "proj-1", []AgentTokenScope{ScopeAgentStatusUpdate}, nil)
-	// 4. Test-admin user (test_hub_admin holding hub-admin role)
+	// 4. Test-admin user (test_hub_admin holding real hub-admin role binding)
+	hubAdminRD, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleHubAdmin)
+	require.NoError(t, err)
+	taExpires := time.Now().UTC().Add(30 * time.Minute)
+	taPurpose := "cli releases authz matrix test"
+	taIssuance := api.NewUUID()
 	testAdmin := &store.User{
 		ID:          api.NewUUID(),
-		Email:       "cli-rel-test-admin@example.com",
+		Email:       "cli-rel-test-admin@" + store.TestAdminEmailDomain(store.UserKindTestHubAdmin),
 		DisplayName: "Test Admin",
-		Role:        store.UserRoleAdmin,
-		Status:      "active",
+		Role:        store.TestAdminRole(store.UserKindTestHubAdmin),
+		Status:      store.UserStatusActive,
 		Kind:        store.UserKindTestHubAdmin,
+		ExpiresAt:   &taExpires,
+		IssuedBy:    &admin.ID,
+		Purpose:     &taPurpose,
+		IssuanceID:  &taIssuance,
 	}
-	require.NoError(t, s.CreateTestFixtureUser(ctx, testAdmin))
+	_, err = s.CreateTestAdminUser(ctx, testAdmin, hubAdminRD.ID)
+	require.NoError(t, err)
 
 	// Helper to run request with arbitrary context identity directly against srv.mux.
 	runWithCtx := func(method, path string, body []byte, fn func(context.Context) context.Context) *httptest.ResponseRecorder {
