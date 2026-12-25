@@ -165,6 +165,75 @@ func ProactiveDigestOffer(count, projectCount int) Rendition {
 	return Rendition{Spoken: s, Caption: s, Redacted: false}
 }
 
+// DigestHighlightItem describes one live-authorized proactive update included
+// in a spoken catch-up digest highlight readout.
+type DigestHighlightItem struct {
+	Sender    string
+	Project   string
+	Category  string // "blocker" | "completion" | "decision"
+	Summary   string
+	Sensitive bool
+}
+
+// ProactiveDigestHighlights renders one short attributed highlight per current
+// authorized item for a grouped catch-up digest readout. Caption is always
+// identical to Spoken. Sensitive or redacted items fall back to a generic
+// notice, and decision items are announced as needing review on screen (never
+// approved by voice).
+func ProactiveDigestHighlights(items []DigestHighlightItem) Rendition {
+	if len(items) == 0 {
+		s := "There are no current updates to read."
+		return Rendition{Spoken: s, Caption: s, Redacted: false}
+	}
+	parts := make([]string, 0, len(items))
+	anyRedacted := false
+	for _, it := range items {
+		cleanSender := Label(it.Sender, GenericSender)
+		cleanProject := ""
+		if strings.TrimSpace(it.Project) != "" {
+			cleanProject = Label(it.Project, "")
+		}
+		isDecision := strings.EqualFold(strings.TrimSpace(it.Category), "decision")
+		prefix := cleanSender
+		if cleanProject != "" {
+			prefix = fmt.Sprintf("%s in %s", cleanSender, cleanProject)
+		}
+
+		if it.Sensitive || strings.TrimSpace(stripPrivate(it.Summary)) == "" {
+			anyRedacted = true
+			if isDecision {
+				parts = append(parts, fmt.Sprintf("%s has a decision to review on screen.", prefix))
+			} else {
+				parts = append(parts, fmt.Sprintf("%s has a new update to review.", prefix))
+			}
+			continue
+		}
+
+		text, redacted := Body(it.Summary)
+		if redacted || text == FallbackEmpty || text == FallbackTechnical || text == FallbackID || text == FallbackTime {
+			anyRedacted = true
+			if isDecision {
+				parts = append(parts, fmt.Sprintf("%s has a decision to review on screen.", prefix))
+			} else {
+				parts = append(parts, fmt.Sprintf("%s has a new update to review.", prefix))
+			}
+			continue
+		}
+		if len(text) > 0 {
+			if last := text[len(text)-1]; last != '.' && last != '!' && last != '?' {
+				text += "."
+			}
+		}
+		if isDecision {
+			parts = append(parts, fmt.Sprintf("%s has a decision: %s Review decision is available on screen.", prefix, text))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s: %s", prefix, text))
+		}
+	}
+	s := strings.Join(parts, " ")
+	return Rendition{Spoken: s, Caption: s, Redacted: anyRedacted}
+}
+
 // ProactiveDetail renders a short attributed summary of a proactive update's
 // verified source message or report. Caption is always identical to Spoken.
 // Empty, sensitive, or redacted detail falls back to a safe generic notice.

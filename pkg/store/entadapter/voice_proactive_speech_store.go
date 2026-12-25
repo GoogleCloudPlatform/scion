@@ -98,6 +98,43 @@ func (s *VoiceProactiveStore) ListPendingUpdatesForSpeech(ctx context.Context, o
 	return out, nil
 }
 
+// ListUpdatesForDigest returns open, non-dismissed, non-snoozed proactive
+// updates in pending or catch_up delivery status eligible for grouped catch-up
+// digest candidate collection (ptone/scion#12549 §4.4).
+func (s *VoiceProactiveStore) ListUpdatesForDigest(ctx context.Context, ownerUserID string, limit int) ([]*store.VoiceProactiveUpdate, error) {
+	ownerUID, err := parseUUID(ownerUserID)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	rows, err := s.client.VoiceProactiveUpdate.Query().
+		Where(
+			voiceproactiveupdate.OwnerUserIDEQ(ownerUID),
+			voiceproactiveupdate.DeliveryStatusIn(
+				voiceproactiveupdate.DeliveryStatusPending,
+				voiceproactiveupdate.DeliveryStatusCatchUp,
+			),
+			voiceproactiveupdate.TopicStateEQ(voiceproactiveupdate.TopicStateOpen),
+			voiceproactiveupdate.DismissedAtIsNil(),
+		).
+		Order(
+			ent.Asc(voiceproactiveupdate.FieldCreatedAt),
+			ent.Asc(voiceproactiveupdate.FieldCursorSeq),
+		).
+		Limit(limit).
+		All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := make([]*store.VoiceProactiveUpdate, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, entVoiceProactiveUpdateToStore(r))
+	}
+	return out, nil
+}
+
 // CountActionableUpdates returns the number of non-archived, open/actionable
 // updates for ownerUserID (used for session.ready.proactive_pending_count).
 func (s *VoiceProactiveStore) CountActionableUpdates(ctx context.Context, ownerUserID string) (int, error) {
@@ -332,6 +369,155 @@ func (s *VoiceProactiveStore) ClaimForSpeech(
 	}, nil
 }
 
+// ClaimDigestOffer atomically claims 1 digest_offer slot from the user's rate
+// budget (1/min, 3/10min) under #12550's live playback lease (VerifyLeaseInTx)
+// and records a generalized voice_playback_attempts row (item_kind:
+// proactive_digest, state: started) before proactive.digest or audio frames
+// are released.
+func (s *VoiceProactiveStore) ClaimDigestOffer(
+	ctx context.Context,
+	in store.VoiceProactiveDigestClaimInput,
+) (*store.VoiceProactiveDigestClaimResult, error) {
+	ownerUID, err := parseUUID(in.OwnerUserID)
+	if err != nil {
+		return nil, err
+	}
+	var digestUID uuid.UUID
+	if strings.TrimSpace(in.DigestID) != "" {
+		digestUID, err = parseUUID(in.DigestID)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		digestUID = uuid.New()
+	}
+	deviceID := trimToMaxLen(strings.TrimSpace(in.DeviceID), maxVoiceDeviceIDLen)
+	if deviceID == "" {
+		return nil, errors.New("voice proactive store: device_id is required")
+	}
+	now := in.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	now = now.UTC().Truncate(time.Microsecond)
+
+	tx, txClient, err := s.beginSQLTx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	// 1. Verify live playback lease and acquire per-owner lease lock.
+	contStore := NewVoiceContinuityStore(s.client)
+	if err := contStore.VerifyLeaseInTx(ctx, tx, in.OwnerUserID, deviceID, in.LeaseGeneration); err != nil {
+		return nil, err
+	}
+
+	// 2. Evaluate authoritative DB clock and user-wide rate budget.
+	var dbNowMs int64
+	if err := tx.QueryRowContext(ctx, s.dbNowMsQuery()).Scan(&dbNowMs); err != nil {
+		return nil, fmt.Errorf("voice proactive store: read db clock: %w", err)
+	}
+	rateEvents, err := txClient.VoiceProactiveRateEvent.Query().
+		Where(
+			voiceproactiverateevent.OwnerUserIDEQ(ownerUID),
+			voiceproactiverateevent.ClaimedAtMsGT(dbNowMs-proactiveRateWindowLongMs),
+		).
+		All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	shortCount := 0
+	for _, ev := range rateEvents {
+		if ev.ClaimedAtMs > dbNowMs-proactiveRateWindowShortMs {
+			shortCount++
+		}
+	}
+	if shortCount >= proactiveRateMaxShort || len(rateEvents) >= proactiveRateMaxLong {
+		return nil, store.ErrVoiceProactiveRateLimited
+	}
+
+	// 3. Record generalized voice_playback_attempts row (proactive_digest).
+	attRow, err := txClient.VoicePlaybackAttempt.Create().
+		SetOwnerUserID(ownerUID).
+		SetItemKind(voiceplaybackattempt.ItemKindProactiveDigest).
+		SetItemID(digestUID).
+		SetLeaseGeneration(in.LeaseGeneration).
+		SetDeviceID(deviceID).
+		SetState(voiceplaybackattempt.StateStarted).
+		SetStartedAt(now).
+		Save(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+
+	// 4. Record voice_proactive_rate_events row (digest_offer, null update_id).
+	if _, err := txClient.VoiceProactiveRateEvent.Create().
+		SetOwnerUserID(ownerUID).
+		SetKind(voiceproactiverateevent.KindDigestOffer).
+		SetLeaseGeneration(in.LeaseGeneration).
+		SetClaimedAtMs(dbNowMs).
+		Save(ctx); err != nil {
+		return nil, mapError(err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, mapError(err)
+	}
+	committed = true
+
+	return &store.VoiceProactiveDigestClaimResult{
+		DigestID:    digestUID.String(),
+		AttemptID:   attRow.ID.String(),
+		ClaimedAtMs: dbNowMs,
+	}, nil
+}
+
+// SettleDigestAttempt marks a started proactive_digest playback attempt as
+// completed or interrupted.
+func (s *VoiceProactiveStore) SettleDigestAttempt(
+	ctx context.Context,
+	ownerUserID, attemptID string,
+	completed bool,
+	now time.Time,
+) error {
+	if strings.TrimSpace(attemptID) == "" {
+		return nil
+	}
+	ownerUID, err := parseUUID(ownerUserID)
+	if err != nil {
+		return err
+	}
+	attUID, err := parseUUID(attemptID)
+	if err != nil {
+		return err
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	ts := now.UTC().Truncate(time.Microsecond)
+	targetState := voiceplaybackattempt.StateInterrupted
+	if completed {
+		targetState = voiceplaybackattempt.StateCompleted
+	}
+	_, err = s.client.VoicePlaybackAttempt.Update().
+		Where(
+			voiceplaybackattempt.IDEQ(attUID),
+			voiceplaybackattempt.OwnerUserIDEQ(ownerUID),
+			voiceplaybackattempt.ItemKindEQ(voiceplaybackattempt.ItemKindProactiveDigest),
+			voiceplaybackattempt.StateEQ(voiceplaybackattempt.StateStarted),
+		).
+		SetState(targetState).
+		SetEndedAt(ts).
+		Save(ctx)
+	return mapError(err)
+}
+
 // CompleteSpeechAttempt settles a claimed update to spoken/completed and
 // finishes the corresponding voice_playback_attempts row.
 func (s *VoiceProactiveStore) CompleteSpeechAttempt(
@@ -494,7 +680,10 @@ func (s *VoiceProactiveStore) AbandonStaleSpeechAttempt(
 		attUpd := client.VoicePlaybackAttempt.Update().
 			Where(
 				voiceplaybackattempt.OwnerUserIDEQ(ownerUID),
-				voiceplaybackattempt.ItemKindEQ(voiceplaybackattempt.ItemKindProactiveUpdate),
+				voiceplaybackattempt.ItemKindIn(
+					voiceplaybackattempt.ItemKindProactiveUpdate,
+					voiceplaybackattempt.ItemKindProactiveDigest,
+				),
 				voiceplaybackattempt.StateEQ(voiceplaybackattempt.StateStarted),
 			)
 		if beforeLeaseGen > 0 {

@@ -529,10 +529,13 @@ type Session struct {
 	// mockup) completely separate from activeUpdateRef, which is set ONLY when
 	// a proactive update was spoken or explicitly presented/opened in this
 	// session (never for unheard background updates).
-	primaryFocus     *PrimaryFocusRef
-	activeUpdateRef  *ProactiveUpdateRef
-	presentedUpdates []ProactiveUpdateRef
-	proactiveTriager ProactiveTriager
+	primaryFocus           *PrimaryFocusRef
+	activeUpdateRef        *ProactiveUpdateRef
+	presentedUpdates       []ProactiveUpdateRef
+	activeDigestOffer      *ProactiveDigestOfferRef
+	proactiveTriager       ProactiveTriager
+	onDigestHighlightsRead func()
+	onDigestDeferred       func()
 }
 
 // NewSession constructs a Hub voice session wired to a Provider and Dispatcher.
@@ -1297,7 +1300,7 @@ func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMe
 	}
 	if !s.visible || !s.audioReady {
 		s.cancelInFlightSynthLocked()
-		if s.activePlayback != nil && s.activePlayback.Kind == PlaybackKindProactiveUpdate {
+		if s.activePlayback != nil && (s.activePlayback.Kind == PlaybackKindProactiveUpdate || s.activePlayback.Kind == PlaybackKindProactiveDigest) {
 			s.stopActivePlaybackLocked(stopPlaybackOptions{
 				emitCancel:     true,
 				cancelMessage:  "stopped because device became ineligible",
@@ -1339,7 +1342,7 @@ func (s *Session) HandleActivityUpdate(ctx context.Context, msg ActivityUpdateMe
 		// View change only: preserve last confirmed userPresent, talking, and activeInput.
 		s.inBackground = true
 		s.visible = false
-		if s.activePlayback != nil && s.activePlayback.Kind == PlaybackKindProactiveUpdate {
+		if s.activePlayback != nil && (s.activePlayback.Kind == PlaybackKindProactiveUpdate || s.activePlayback.Kind == PlaybackKindProactiveDigest) {
 			s.cancelInFlightSynthLocked()
 			s.stopActivePlaybackLocked(stopPlaybackOptions{
 				emitCancel:     true,
@@ -1697,7 +1700,7 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 	// the mockup", decision-approval refusal, and follow-up sends routed
 	// exclusively through #12555 guardedSend / draft.update). Proactive turns
 	// never write #12551 personal memory and never approve decisions.
-	if s.activeUpdateRef != nil {
+	if s.activeDigestOffer != nil || s.activeUpdateRef != nil {
 		if handled, triageErr := s.tryHandleProactiveTriageLocked(turnCtx, in, turnEpoch, turnID, plan, sealedEv, evKey, gate); handled {
 			return triageErr
 		}
@@ -2480,10 +2483,11 @@ func (s *Session) HandlePlaybackAck(ctx context.Context, ack PlaybackAckMessage)
 				Outcome:    RecapOutcomeCompleted,
 				Release:    s.takeRecapClaimLocked(),
 			})
-		} else if finishedKind == PlaybackKindProactiveUpdate {
+		} else if finishedKind == PlaybackKindProactiveUpdate || finishedKind == PlaybackKindProactiveDigest {
 			for _, uid := range finishedMsgIDs {
 				s.pendingProactiveAcks = append(s.pendingProactiveAcks, ProactiveAckEvent{
 					UpdateID: uid,
+					Kind:     finishedKind,
 					Status:   PlaybackAckCompleted,
 				})
 			}
@@ -2757,10 +2761,11 @@ func (s *Session) stopActivePlaybackLocked(opts stopPlaybackOptions) {
 			s.emitRecapStatusCaptionLocked(pb.RecapID, RecapStatusInterrupted, nil, "", true)
 		}
 	}
-	if pb.Kind == PlaybackKindProactiveUpdate {
+	if pb.Kind == PlaybackKindProactiveUpdate || pb.Kind == PlaybackKindProactiveDigest {
 		for _, uid := range pb.MessageIDs {
 			s.pendingProactiveAcks = append(s.pendingProactiveAcks, ProactiveAckEvent{
 				UpdateID: uid,
+				Kind:     pb.Kind,
 				Status:   PlaybackAckInterrupted,
 				Reason:   opts.timelineDetail,
 			})

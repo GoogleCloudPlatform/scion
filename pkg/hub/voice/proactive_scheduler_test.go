@@ -749,7 +749,6 @@ func TestProactiveScheduler_GeminiOpenAIParity(t *testing.T) {
 			ctx := context.Background()
 			h := newParityHarness(t, prov, false, "")
 			u1 := h.seedUpdateWithTopic("topic-1", "First update interrupted after claim", h.clock())
-			u2 := h.seedUpdateWithTopic("topic-2", "Second update must speak cleanly", h.clock().Add(time.Millisecond))
 
 			// On the second VerifyAccess call (inside onBeforeFrames right
 			// before ClaimForSpeech commits), hide visibility so
@@ -783,8 +782,10 @@ func TestProactiveScheduler_GeminiOpenAIParity(t *testing.T) {
 			require.Equal(t, store.VoiceProactiveAttemptInterrupted, got1.AttemptState)
 			require.False(t, h.sched.IsBusy(), "scheduler must not stay wedged after post-claim interrupt")
 
-			// Clear rate ledger so 1/min budget allows u2, restore visibility,
-			// wait out quiet gate, and verify u2 is spoken on the next poll.
+			// Seed u2, clear rate ledger so 1/min budget allows u2, restore
+			// visibility, wait out quiet gate, and verify u2 is spoken on the
+			// next poll.
+			u2 := h.seedUpdateWithTopic("topic-2", "Second update must speak cleanly", h.clock().Add(time.Millisecond))
 			ownerUID := uuid.MustParse(h.ownerID)
 			_, err = h.client.VoiceProactiveRateEvent.Delete().
 				Where(voiceproactiverateevent.OwnerUserIDEQ(ownerUID)).
@@ -951,6 +952,14 @@ type hookListProactiveStore struct {
 
 func (h *hookListProactiveStore) ListPendingUpdatesForSpeech(ctx context.Context, ownerUserID string, limit int) ([]*store.VoiceProactiveUpdate, error) {
 	rows, err := h.ProactiveStore.ListPendingUpdatesForSpeech(ctx, ownerUserID, limit)
+	if h.onList != nil {
+		h.onList()
+	}
+	return rows, err
+}
+
+func (h *hookListProactiveStore) ListUpdatesForDigest(ctx context.Context, ownerUserID string, limit int) ([]*store.VoiceProactiveUpdate, error) {
+	rows, err := h.ProactiveStore.ListUpdatesForDigest(ctx, ownerUserID, limit)
 	if h.onList != nil {
 		h.onList()
 	}

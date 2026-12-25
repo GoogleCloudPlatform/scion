@@ -1006,6 +1006,10 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			PublishWake:  h.cfg.PublishProactiveWake,
 			Clock:        h.cfg.Clock,
 		}))
+		rec.Session.SetProactiveDigestObserver(
+			proactiveSched.Metrics().RecordDigestHighlightsRead,
+			proactiveSched.Metrics().RecordDigestDefer,
+		)
 	}
 	if leaseCtrl != nil && leaseCtrl.Enabled() {
 		rec.Session.SetPlaybackGate(func(ctx context.Context) bool {

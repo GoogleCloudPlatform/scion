@@ -39,12 +39,32 @@ const (
 // ProactiveHTTPHandler serves the human-only revisioned Voice proactive
 // preferences, device permissions, update feed, and item action endpoints.
 type ProactiveHTTPHandler struct {
-	deps ProactiveDeps
+	deps    ProactiveDeps
+	metrics *ProactiveMetrics
 }
 
 // NewProactiveHTTPHandler constructs a ProactiveHTTPHandler.
 func NewProactiveHTTPHandler(deps ProactiveDeps) *ProactiveHTTPHandler {
-	return &ProactiveHTTPHandler{deps: deps}
+	return &ProactiveHTTPHandler{
+		deps:    deps,
+		metrics: DefaultProactiveMetrics(),
+	}
+}
+
+// SetMetrics overrides the content-free ProactiveMetrics collector used by
+// this handler (primarily for isolated tests).
+func (h *ProactiveHTTPHandler) SetMetrics(m *ProactiveMetrics) {
+	if h == nil {
+		return
+	}
+	h.metrics = m
+}
+
+func (h *ProactiveHTTPHandler) activeMetrics() *ProactiveMetrics {
+	if h == nil || h.metrics == nil {
+		return DefaultProactiveMetrics()
+	}
+	return h.metrics
 }
 
 type proactivePreferencesResponse struct {
@@ -710,6 +730,9 @@ func (h *ProactiveHTTPHandler) HandleUpdateAction(w http.ResponseWriter, r *http
 		CursorSeq:  updated.CursorSeq,
 		TopicState: updated.TopicState,
 	})
+	if req.Action == "play" {
+		h.activeMetrics().RecordManualPlay()
+	}
 	if req.Action == "mute_source" {
 		h.deps.PublishWake(r.Context(), snap.UserID, ProactiveWakeEvent{
 			Kind: "prefs_changed",

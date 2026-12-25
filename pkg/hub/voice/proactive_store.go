@@ -53,11 +53,14 @@ type ProactiveStore interface {
 	// Stage 2 speech scheduling, atomic lease + rate-budget claim, attempt
 	// settlement, catch-up window, and retention sweepers.
 	ListPendingUpdatesForSpeech(ctx context.Context, ownerUserID string, limit int) ([]*store.VoiceProactiveUpdate, error)
+	ListUpdatesForDigest(ctx context.Context, ownerUserID string, limit int) ([]*store.VoiceProactiveUpdate, error)
 	CountActionableUpdates(ctx context.Context, ownerUserID string) (int, error)
 	CheckRateBudget(ctx context.Context, ownerUserID string) (bool, error)
 	ClaimForSpeech(ctx context.Context, in store.VoiceProactiveSpeechClaimInput) (*store.VoiceProactiveSpeechClaimResult, error)
+	ClaimDigestOffer(ctx context.Context, in store.VoiceProactiveDigestClaimInput) (*store.VoiceProactiveDigestClaimResult, error)
 	CompleteSpeechAttempt(ctx context.Context, ownerUserID, updateID, attemptID string, leaseGen int64, now time.Time) (*store.VoiceProactiveUpdate, error)
 	InterruptSpeechAttempt(ctx context.Context, ownerUserID, updateID, attemptID string, leaseGen int64, now time.Time) (*store.VoiceProactiveUpdate, error)
+	SettleDigestAttempt(ctx context.Context, ownerUserID, attemptID string, completed bool, now time.Time) error
 	AbandonStaleSpeechAttempt(ctx context.Context, ownerUserID string, beforeLeaseGen int64, now time.Time) (int, error)
 	MarkUpdateCardOnly(ctx context.Context, ownerUserID, updateID string, now time.Time) (*store.VoiceProactiveUpdate, error)
 	MoveExpiredPendingToCatchUp(ctx context.Context, ownerUserID string, cutoff time.Time, now time.Time) (int, error)

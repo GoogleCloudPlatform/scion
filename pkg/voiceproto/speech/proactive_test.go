@@ -97,3 +97,42 @@ func TestProactiveDigestOffer(t *testing.T) {
 		}
 	}
 }
+
+func TestProactiveDigestHighlights(t *testing.T) {
+	t.Run("empty returns safe fallback", func(t *testing.T) {
+		r := ProactiveDigestHighlights(nil)
+		if r.Spoken != "There are no current updates to read." || r.Caption != r.Spoken {
+			t.Fatalf("unexpected empty highlights rendition: %+v", r)
+		}
+	})
+
+	t.Run("attributed blocker, decision review notice, and sensitive generic fallback", func(t *testing.T) {
+		r := ProactiveDigestHighlights([]DigestHighlightItem{
+			{Sender: "Build", Project: "Atlas", Category: "blocker", Summary: "Checkout test failed"},
+			{Sender: "Design", Project: "Atlas", Category: "decision", Summary: "Approve new scale?"},
+			{Sender: "Security", Project: "Orion", Category: "blocker", Summary: "SECRET_TOKEN_XYZ", Sensitive: true},
+			{Sender: "Ops", Project: "Orion", Category: "completion", Summary: "Leak at /etc/secrets/prod.env"},
+		})
+		if r.Caption != r.Spoken {
+			t.Fatalf("Caption != Spoken: %q vs %q", r.Caption, r.Spoken)
+		}
+		if !r.Redacted {
+			t.Fatal("expected Redacted=true when sensitive/redacted items present")
+		}
+		for _, want := range []string{
+			"Build in Atlas: Checkout test failed.",
+			"Design in Atlas has a decision: Approve new scale? Review decision is available on screen.",
+			"Security in Orion has a new update to review.",
+			"Ops in Orion has a new update to review.",
+		} {
+			if !strings.Contains(r.Spoken, want) {
+				t.Errorf("missing %q in %q", want, r.Spoken)
+			}
+		}
+		for _, forbidden := range []string{"SECRET_TOKEN_XYZ", "prod.env"} {
+			if strings.Contains(r.Spoken, forbidden) {
+				t.Errorf("leaked forbidden token %q in %q", forbidden, r.Spoken)
+			}
+		}
+	})
+}

@@ -112,6 +112,7 @@ type ProactiveSchedulerConfig struct {
 	MaintenanceInterval time.Duration
 	LeaseTTL            time.Duration
 	OnLeaseLost         func(generation int64, reason string)
+	Metrics             *ProactiveMetrics
 	Logger              *slog.Logger
 }
 
@@ -134,17 +135,22 @@ type ProactiveScheduler struct {
 	maintenanceInterval time.Duration
 	leaseTTL            time.Duration
 	onLeaseLost         func(generation int64, reason string)
+	metrics             *ProactiveMetrics
 	logger              *slog.Logger
 
-	mu                sync.Mutex
-	evaluating        bool
-	lastMaintenanceAt time.Time
-	idleCleanUntil    time.Time
-	wakeGen           uint64
-	activeUpdateID    string
-	activeAttemptID   string
-	activeLeaseGen    int64
-	activeSenderID    string
+	mu                    sync.Mutex
+	evaluating            bool
+	lastMaintenanceAt     time.Time
+	idleCleanUntil        time.Time
+	wakeGen               uint64
+	activeUpdateID        string
+	activeAttemptID       string
+	activeLeaseGen        int64
+	activeSenderID        string
+	activeDigestID        string
+	activeDigestAttemptID string
+	activeDigestLeaseGen  int64
+	offeredDigestIDs      map[string]struct{}
 }
 
 // NewProactiveScheduler constructs a ProactiveScheduler for a live session.
@@ -173,6 +179,10 @@ func NewProactiveScheduler(cfg ProactiveSchedulerConfig) *ProactiveScheduler {
 	if lg == nil {
 		lg = slog.Default()
 	}
+	metrics := cfg.Metrics
+	if metrics == nil {
+		metrics = DefaultProactiveMetrics()
+	}
 	return &ProactiveScheduler{
 		store:               cfg.Store,
 		leaseCtrl:           cfg.LeaseCtrl,
@@ -187,6 +197,7 @@ func NewProactiveScheduler(cfg ProactiveSchedulerConfig) *ProactiveScheduler {
 		maintenanceInterval: mi,
 		leaseTTL:            ttl,
 		onLeaseLost:         cfg.OnLeaseLost,
+		metrics:             metrics,
 		logger:              lg,
 	}
 }
@@ -207,7 +218,7 @@ func (s *ProactiveScheduler) IsBusy() bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.evaluating || s.activeUpdateID != ""
+	return s.evaluating || s.activeUpdateID != "" || s.activeDigestID != ""
 }
 
 // MarkDirty clears the idle no-pending-updates fast-path backoff and advances
@@ -238,6 +249,30 @@ func (s *ProactiveScheduler) clearActive() (updateID, attemptID string, leaseGen
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.clearActiveLocked()
+}
+
+func (s *ProactiveScheduler) clearActiveDigestLocked() (digestID, attemptID string) {
+	digestID = s.activeDigestID
+	attemptID = s.activeDigestAttemptID
+	s.activeDigestID = ""
+	s.activeDigestAttemptID = ""
+	s.activeDigestLeaseGen = 0
+	return digestID, attemptID
+}
+
+func (s *ProactiveScheduler) clearActiveDigest() (digestID, attemptID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.clearActiveDigestLocked()
+}
+
+// Metrics returns the content-free ProactiveMetrics collector attached to this
+// scheduler.
+func (s *ProactiveScheduler) Metrics() *ProactiveMetrics {
+	if s == nil {
+		return nil
+	}
+	return s.metrics
 }
 
 // BuildReadyProjection loads the account, device, and actionable-count state
@@ -306,7 +341,7 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 	}
 
 	s.mu.Lock()
-	if s.evaluating || s.activeUpdateID != "" {
+	if s.evaluating || s.activeUpdateID != "" || s.activeDigestID != "" {
 		s.mu.Unlock()
 		return false
 	}
@@ -392,17 +427,17 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 	}
 
 	// Candidate selection: snapshot wakeGen before reading so a concurrent
-	// MarkDirty() arriving while ListPendingUpdatesForSpeech runs prevents
-	// re-engaging the idleCleanUntil backoff.
+	// MarkDirty() arriving while listing runs prevents re-engaging the
+	// idleCleanUntil backoff.
 	s.mu.Lock()
 	listWakeGen := s.wakeGen
 	s.mu.Unlock()
 
-	candidates, err := s.store.ListPendingUpdatesForSpeech(ctx, s.userID, 10)
+	digestRows, err := s.store.ListUpdatesForDigest(ctx, s.userID, 100)
 	if err != nil {
 		return false
 	}
-	if len(candidates) == 0 {
+	if len(digestRows) == 0 {
 		s.mu.Lock()
 		if s.wakeGen == listWakeGen {
 			s.idleCleanUntil = now.Add(s.maintenanceInterval)
@@ -411,15 +446,28 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 		return false
 	}
 
-	// Read-only DB-clock rate-budget preflight so rate-limited pending updates
-	// do not trigger wasted provider TTS calls before ClaimForSpeech rejects
-	// them. ClaimForSpeech still enforces the authoritative in-tx check.
+	// Read-only DB-clock rate-budget preflight so rate-limited pending/catch_up
+	// updates do not trigger wasted provider TTS calls before ClaimForSpeech /
+	// ClaimDigestOffer rejects them. The in-tx check remains authoritative.
 	rateAllowed, rateErr := s.store.CheckRateBudget(ctx, s.userID)
 	if rateErr != nil || !rateAllowed {
 		return false
 	}
 
 	snap := s.rec.CurrentAuthSnapshot()
+
+	// Stage 4 grouped catch-up digest (§4.4): when >= 2 current authorized
+	// items (or >= 1 item older than 2 minutes / in catch_up) remain after
+	// topic deduplication and live recheck, offer 1 grouped digest instead of
+	// reading individual items aloud.
+	if handled, started := s.tryOfferDigest(ctx, now, leaseGen, prefs, snap, digestRows); handled {
+		return started
+	}
+
+	candidates, err := s.store.ListPendingUpdatesForSpeech(ctx, s.userID, 10)
+	if err != nil || len(candidates) == 0 {
+		return false
+	}
 	for _, cand := range candidates {
 		if ctx.Err() != nil {
 			return false
@@ -504,6 +552,9 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 			s.activeLeaseGen = leaseGen
 			s.activeSenderID = cand.SenderAgentID
 			s.mu.Unlock()
+			if !cand.CreatedAt.IsZero() {
+				s.metrics.RecordHoldTime(s.now().Sub(cand.CreatedAt))
+			}
 			// Record activeUpdateRef as soon as speech is claimed/starting so a
 			// user asking "What failed?" right as or after it speaks always
 			// finds the presented ref.
@@ -550,9 +601,11 @@ func (s *ProactiveScheduler) EvaluateAndSpeak(ctx context.Context) bool {
 				gen = leaseGen
 			}
 			s.settleAttempt(ctx, uid, attID, gen, false)
+			s.metrics.RecordInterruption(ProactiveInterruptOther)
 			return false
 
 		case voiceproto.ProactiveSpeechClaimRejected:
+			s.recordClaimRefusal(speakErr)
 			if errors.Is(speakErr, store.ErrVoiceProactiveRateLimited) || errors.Is(speakErr, store.ErrVoicePlaybackLeaseLost) {
 				return false
 			}
@@ -585,6 +638,20 @@ func (s *ProactiveScheduler) FlushAcks(ctx context.Context) {
 	}
 	acks := s.rec.Session.DrainProactiveAcks()
 	for _, ack := range acks {
+		completed := ack.Status == voiceproto.PlaybackAckCompleted
+		if ack.Kind == voiceproto.PlaybackKindProactiveDigest {
+			s.mu.Lock()
+			attID := ""
+			if s.activeDigestID == ack.UpdateID {
+				_, attID = s.clearActiveDigestLocked()
+			}
+			s.mu.Unlock()
+			s.settleDigestAttempt(ctx, attID, completed)
+			if !completed {
+				s.metrics.RecordInterruptionRaw(ack.Reason)
+			}
+			continue
+		}
 		s.mu.Lock()
 		attID := ""
 		leaseGen := int64(0)
@@ -592,8 +659,23 @@ func (s *ProactiveScheduler) FlushAcks(ctx context.Context) {
 			_, attID, leaseGen = s.clearActiveLocked()
 		}
 		s.mu.Unlock()
-		completed := ack.Status == voiceproto.PlaybackAckCompleted
 		s.settleAttempt(ctx, ack.UpdateID, attID, leaseGen, completed)
+		if !completed {
+			s.metrics.RecordInterruptionRaw(ack.Reason)
+		}
+	}
+}
+
+func (s *ProactiveScheduler) settleDigestAttempt(ctx context.Context, attemptID string, completed bool) {
+	if s == nil || s.store == nil || attemptID == "" {
+		return
+	}
+	if err := s.store.SettleDigestAttempt(ctx, s.userID, attemptID, completed, s.now()); err != nil {
+		s.logger.Warn("voice proactive digest attempt settlement failed",
+			"user_id", s.userID,
+			"completed", completed,
+			"error", err,
+		)
 	}
 }
 
@@ -631,10 +713,17 @@ func (s *ProactiveScheduler) InterruptActive(ctx context.Context, reason string)
 		return
 	}
 	uid, attID, leaseGen := s.clearActive()
+	digestID, digestAttID := s.clearActiveDigest()
 
 	s.rec.Session.CancelProactiveSpeech(reason)
 	if uid != "" {
 		s.settleAttempt(ctx, uid, attID, leaseGen, false)
+	}
+	if digestID != "" {
+		s.settleDigestAttempt(ctx, digestAttID, false)
+	}
+	if uid != "" || digestID != "" {
+		s.metrics.RecordInterruptionRaw(reason)
 	}
 	s.FlushAcks(ctx)
 }

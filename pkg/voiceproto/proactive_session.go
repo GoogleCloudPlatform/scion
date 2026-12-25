@@ -23,10 +23,12 @@ import (
 )
 
 // ProactiveAckEvent reports a terminal playback outcome (completed or
-// interrupted) for a spoken proactive update so the Hub scheduler can settle
-// the update and voice_playback_attempts rows outside Session's mutex.
+// interrupted) for a spoken proactive update or digest offer so the Hub
+// scheduler can settle the update and voice_playback_attempts rows outside
+// Session's mutex.
 type ProactiveAckEvent struct {
 	UpdateID string
+	Kind     PlaybackKind
 	Status   PlaybackAckStatus
 	Reason   string
 }
@@ -309,6 +311,112 @@ func (s *Session) SpeakProactiveUpdate(
 		s.mu.Unlock()
 		discardLocalSpeech(provider, refID)
 		return ProactiveSpeechInterruptedAfterClaim, err
+	}
+	s.refreshForegroundClearLocked()
+	notify := s.onOutboundReady
+	s.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
+	return ProactiveSpeechStarted, nil
+}
+
+// SpeakProactiveDigestOffer runs the tool-free verified speech path for a
+// single grouped catch-up digest offer (ptone/scion#12549 §4.4):
+//  1. Synthesizes speech.ProactiveDigestOffer(count, projectCount) with
+//     SynthesisPurposeProactiveUpdate and verifies transcript fail-closed via
+//     speech.VerifyTranscript (zero frames released on failure or rejection).
+//  2. Re-verifies foreground clear & visibility, then invokes onBeforeFrames
+//     (which atomically claims 1 digest_offer rate slot under #12550's lease
+//     and records a voice_playback_attempts row BEFORE any frames are written).
+//  3. Emits proactive.digest, caption.update (Caption == Spoken),
+//     playback.start (PlaybackKindProactiveDigest), pumps audio frames, and
+//     records activeDigestOffer with a bounded TTL on Session.
+func (s *Session) SpeakProactiveDigestOffer(
+	ctx context.Context,
+	digest ProactiveDigestMessage,
+	items []ProactiveUpdateRef,
+	onBeforeFrames func(ctx context.Context) error,
+) (ProactiveSpeechOutcome, error) {
+	rendition := speech.ProactiveDigestOffer(digest.UpdateCount, digest.ProjectCount)
+	refID := "proactive_digest_" + digest.DigestID
+
+	s.mu.Lock()
+	if !s.connected || !s.reconciled || !s.canEmitAudioLocked() || !s.visible || !s.audioReady || s.isForegroundBusyLocked() {
+		s.mu.Unlock()
+		return ProactiveSpeechSkippedBusy, nil
+	}
+	startEpoch := s.epoch
+	startFence := s.outputFence
+	s.activeProactiveSynth = true
+
+	synthCtx := WithSynthesisPurpose(ctx, SynthesisPurposeProactiveUpdate)
+	frames, transcript, checked, err := s.synthesizeVerifiedLocked(synthCtx, refID, rendition.Spoken, 3, true)
+	s.activeProactiveSynth = false
+	if errors.Is(err, errPlaybackSuperseded) {
+		provider := s.provider
+		s.mu.Unlock()
+		discardLocalSpeech(provider, refID)
+		return ProactiveSpeechInterrupted, nil
+	}
+	if err != nil {
+		provider := s.provider
+		s.mu.Unlock()
+		discardLocalSpeech(provider, refID)
+		return ProactiveSpeechSynthFailed, err
+	}
+	if !checked || speech.VerifyTranscript(rendition.Spoken, transcript) != speech.VerifyOK {
+		provider := s.provider
+		s.mu.Unlock()
+		discardLocalSpeech(provider, refID)
+		return ProactiveSpeechVerifyRejected, nil
+	}
+	if !s.connected || !s.reconciled || s.epoch != startEpoch || s.outputFence != startFence ||
+		!s.canEmitAudioLocked() || !s.visible || !s.audioReady || s.isForegroundBusyLocked() {
+		provider := s.provider
+		s.mu.Unlock()
+		discardLocalSpeech(provider, refID)
+		return ProactiveSpeechInterrupted, nil
+	}
+	provider := s.provider
+	s.mu.Unlock()
+
+	if onBeforeFrames != nil {
+		if err := onBeforeFrames(ctx); err != nil {
+			discardLocalSpeech(provider, refID)
+			return ProactiveSpeechClaimRejected, err
+		}
+	}
+
+	s.mu.Lock()
+	if !s.connected || !s.reconciled || s.epoch != startEpoch || s.outputFence != startFence ||
+		!s.canEmitAudioLocked() || !s.visible || !s.audioReady || s.isForegroundBusyLocked() {
+		s.mu.Unlock()
+		discardLocalSpeech(provider, refID)
+		return ProactiveSpeechInterruptedAfterClaim, nil
+	}
+
+	captionText := speech.StripPrivate(rendition.Caption)
+	if captionText == "" {
+		captionText = speech.StripPrivate(rendition.Spoken)
+	}
+	digest.V = ProtocolVersion
+	digest.Type = TypeProactiveDigest
+	digest.Epoch = s.epoch
+	digest.Prompt = captionText
+	_ = s.emitMessageLocked(digest)
+
+	if err := s.beginPlaybackWithFramesLocked(PlaybackKindProactiveDigest, []string{digest.DigestID}, captionText, frames, captionCorrelation{}); err != nil {
+		s.mu.Unlock()
+		discardLocalSpeech(provider, refID)
+		return ProactiveSpeechInterruptedAfterClaim, nil
+	}
+	itemsCopy := make([]ProactiveUpdateRef, len(items))
+	copy(itemsCopy, items)
+	s.activeDigestOffer = &ProactiveDigestOfferRef{
+		DigestID:  digest.DigestID,
+		Items:     itemsCopy,
+		OfferedAt: s.clock().UTC(),
 	}
 	s.refreshForegroundClearLocked()
 	notify := s.onOutboundReady
