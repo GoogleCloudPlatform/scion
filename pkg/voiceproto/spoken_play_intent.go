@@ -1,0 +1,121 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package voiceproto
+
+import (
+	"regexp"
+	"strings"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/catalog"
+)
+
+// SpokenPlayIntentKind classifies a trusted user transcript that asks to list,
+// select, or play pending replies by voice.
+type SpokenPlayIntentKind int
+
+const (
+	// SpokenPlayList asks what replies are pending ("any replies?").
+	SpokenPlayList SpokenPlayIntentKind = iota + 1
+	// SpokenPlayPending plays the pending reply directly ("read my pending
+	// reply"); with several pending replies it presents the list instead.
+	SpokenPlayPending
+	// SpokenPlayIt plays the single offered reply ("play it").
+	SpokenPlayIt
+	// SpokenPlayOrdinal plays the Nth entry of the last presented list.
+	SpokenPlayOrdinal
+	// SpokenPlaySender plays the entry from a named sender in the last
+	// presented list.
+	SpokenPlaySender
+)
+
+// SpokenPlayIntent is a parsed spoken playback request.
+type SpokenPlayIntent struct {
+	Kind SpokenPlayIntentKind
+	// Ordinal is 1-based; -1 selects the last presented entry.
+	Ordinal int
+	// Sender is the normalized sender name as spoken.
+	Sender string
+	// Full requests the explicit full read rather than the summary.
+	Full bool
+}
+
+var (
+	spokenLeadRe  = regexp.MustCompile(`^(?:(?:please|ok|okay|hey|um|uh|so|and) )+`)
+	spokenTrailRe = regexp.MustCompile(`(?: please| now)+$`)
+
+	spokenListRe = regexp.MustCompile(
+		`^(?:` +
+			`(?:do i have |have i got |are there )?any (?:new |pending |unheard |waiting )?repl(?:y|ies)(?: for me| waiting| pending)?` +
+			`|what (?:pending )?replies do i have` +
+			`|(?:check|list) (?:my )?(?:pending )?replies` +
+			`)$`)
+	spokenPendingRe = regexp.MustCompile(`^(?:play|read|read out|read me) my (?:pending |unheard )?repl(?:y|ies)(?: to me)?$`)
+	spokenItRe      = regexp.MustCompile(`^(?:play|read) (?:it|that|that one|this one)(?: to me| out loud| out)?$|^read it (?:out )?to me$`)
+	spokenFullRe    = regexp.MustCompile(`^(?:read|play) (?:it|that|the (?:reply|one|thing|message)) (?:all|in full)$|^(?:read|play) (?:me )?the (?:full|whole|entire) (?:reply|one|thing|message)$|^read (?:it|that) all$`)
+	spokenOrdRe     = regexp.MustCompile(`^(?:play|read) (?:me )?the (first|second|third|fourth|fifth|last|1st|2nd|3rd|4th|5th) (?:one|reply)(?: to me)?$`)
+	spokenFromRe    = regexp.MustCompile(`^(?:play|read) (?:me )?the (?:one|reply) from ([\p{L}\p{N}][\p{L}\p{N} ._-]*?)(?: to me)?$`)
+	spokenPossRe    = regexp.MustCompile(`^(?:play|read) ([\p{L}\p{N}][\p{L}\p{N} ._-]*?)'s (?:one|reply)(?: to me)?$`)
+
+	spokenOrdinals = map[string]int{
+		"first": 1, "1st": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3,
+		"fourth": 4, "4th": 4, "fifth": 5, "5th": 5, "last": -1,
+	}
+)
+
+func normalizeSpokenPlayUtterance(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.NewReplacer("’", "'", "‘", "'", ",", " ").Replace(s)
+	s = strings.TrimRight(s, ".!? ")
+	s = strings.Join(strings.Fields(s), " ")
+	s = spokenLeadRe.ReplaceAllString(s, "")
+	s = spokenTrailRe.ReplaceAllString(s, "")
+	return s
+}
+
+// MatchSpokenPlayIntent parses a trusted user transcript. Quoted spans are
+// removed first and the whole remaining utterance must be the command, so
+// quoted data ("he said 'play it'") and echoed assistant prompts never match.
+func MatchSpokenPlayIntent(transcript string) (SpokenPlayIntent, bool) {
+	if strings.TrimSpace(transcript) == "" {
+		return SpokenPlayIntent{}, false
+	}
+	if stripped := catalog.StripQuotedSpans(transcript); strings.TrimSpace(stripped) != strings.TrimSpace(transcript) {
+		// A quoted span anywhere in the utterance makes it data, not a command.
+		return SpokenPlayIntent{}, false
+	}
+	u := normalizeSpokenPlayUtterance(transcript)
+	switch {
+	case u == "":
+		return SpokenPlayIntent{}, false
+	case spokenListRe.MatchString(u):
+		return SpokenPlayIntent{Kind: SpokenPlayList}, true
+	case spokenPendingRe.MatchString(u):
+		return SpokenPlayIntent{Kind: SpokenPlayPending}, true
+	case spokenFullRe.MatchString(u):
+		return SpokenPlayIntent{Kind: SpokenPlayIt, Full: true}, true
+	case spokenItRe.MatchString(u):
+		return SpokenPlayIntent{Kind: SpokenPlayIt}, true
+	}
+	if m := spokenOrdRe.FindStringSubmatch(u); m != nil {
+		return SpokenPlayIntent{Kind: SpokenPlayOrdinal, Ordinal: spokenOrdinals[m[1]]}, true
+	}
+	if m := spokenFromRe.FindStringSubmatch(u); m != nil {
+		return SpokenPlayIntent{Kind: SpokenPlaySender, Sender: strings.TrimSpace(m[1])}, true
+	}
+	if m := spokenPossRe.FindStringSubmatch(u); m != nil {
+		return SpokenPlayIntent{Kind: SpokenPlaySender, Sender: strings.TrimSpace(m[1])}, true
+	}
+	return SpokenPlayIntent{}, false
+}

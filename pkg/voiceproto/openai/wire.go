@@ -214,6 +214,19 @@ func effectiveRecallKinds(cfg Config) []recall.Kind {
 // tool, plus filtered read_context, memory tools, and request_help derived from
 // cfg.Catalog when present (or legacy RecallEnabled/MemoryEnabled flags).
 func planningTools(cfg Config) []wireTool {
+	tools := planningToolsBase(cfg)
+	if cfg.SpokenPlayTool {
+		tools = append(tools, wireTool{
+			Type:        "function",
+			Name:        voiceproto.PendingReplyToolName,
+			Description: voiceproto.PendingReplyToolDescription,
+			Parameters:  voiceproto.PendingReplyToolSchema(),
+		})
+	}
+	return tools
+}
+
+func planningToolsBase(cfg Config) []wireTool {
 	tools := []wireTool{sendAgentMessageTool()}
 	if kinds := effectiveRecallKinds(cfg); len(kinds) > 0 {
 		tools = append(tools, readContextTool(kinds))

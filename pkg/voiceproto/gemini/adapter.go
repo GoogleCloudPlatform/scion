@@ -299,7 +299,7 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 				allowPropose = a.cfg.Catalog.AllowsMemoryPropose()
 				allowList = a.cfg.Catalog.AllowsMemoryList()
 			}
-			fc, err := extractPlanToolCallWithCaps(env.ToolCall.FunctionCalls, allowPropose, allowList, a.cfg.Catalog != nil)
+			fc, err := extractPlanToolCallWithCaps(env.ToolCall.FunctionCalls, allowPropose, allowList, a.cfg.Catalog != nil, a.cfg.SpokenPlayTool)
 			if err != nil {
 				a.resetConnLocked()
 				return voiceproto.ProviderPlan{}, err
@@ -337,6 +337,24 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 						ProviderToolCallID: fc.ID,
 						RequestID:          req.RequestID,
 						Negative:           negative,
+					},
+				}, nil
+			}
+
+			if fc.Name == voiceproto.PendingReplyToolName {
+				intent, perr := voiceproto.ParsePendingReplyArgs(fc.Args)
+				if perr != nil {
+					a.resetConnLocked()
+					return voiceproto.ProviderPlan{}, fmt.Errorf("%w: %v", voiceproto.ErrInvalidProviderResponse, perr)
+				}
+				// Hub owns the spoken answer and playback; no toolResponse is
+				// sent on this upstream WebSocket.
+				a.resetConnLocked()
+				return voiceproto.ProviderPlan{
+					PendingReplyCall: &voiceproto.PendingReplyCall{
+						ProviderToolCallID: fc.ID,
+						RequestID:          req.RequestID,
+						Intent:             intent,
 					},
 				}, nil
 			}
@@ -1473,14 +1491,14 @@ func (a *Adapter) RefreshCatalog(snap catalog.Snapshot) {
 }
 
 func extractPlanToolCall(calls []wireFunctionCall, memoryEnabled bool) (wireFunctionCall, error) {
-	return extractPlanToolCallWithCaps(calls, memoryEnabled, memoryEnabled, false)
+	return extractPlanToolCallWithCaps(calls, memoryEnabled, memoryEnabled, false, false)
 }
 
-func extractPlanToolCallWithCaps(calls []wireFunctionCall, allowPropose, allowList, allowHelp bool) (wireFunctionCall, error) {
+func extractPlanToolCallWithCaps(calls []wireFunctionCall, allowPropose, allowList, allowHelp, allowPending bool) (wireFunctionCall, error) {
 	if len(calls) == 0 {
 		return wireFunctionCall{}, errors.New("gemini live: empty function calls")
 	}
-	var sendCall, proposeCall, listCall, helpCall *wireFunctionCall
+	var sendCall, proposeCall, listCall, helpCall, pendingCall *wireFunctionCall
 	for i := range calls {
 		fc := &calls[i]
 		switch fc.Name {
@@ -1521,9 +1539,22 @@ func extractPlanToolCallWithCaps(calls []wireFunctionCall, allowPropose, allowLi
 			if helpCall == nil {
 				helpCall = fc
 			}
+		case voiceproto.PendingReplyToolName:
+			if !allowPending {
+				return wireFunctionCall{}, fmt.Errorf("%w: gemini live: unsupported function call %q", voiceproto.ErrInvalidProviderResponse, fc.Name)
+			}
+			if strings.TrimSpace(fc.ID) == "" {
+				return wireFunctionCall{}, errors.New("gemini live: toolCall missing function call id")
+			}
+			if pendingCall == nil {
+				pendingCall = fc
+			}
 		default:
 			return wireFunctionCall{}, fmt.Errorf("%w: gemini live: unsupported function call %q", voiceproto.ErrInvalidProviderResponse, fc.Name)
 		}
+	}
+	if pendingCall != nil && len(calls) > 1 {
+		return wireFunctionCall{}, fmt.Errorf("%w: gemini live emitted play_pending_reply combined with another call", voiceproto.ErrInvalidProviderResponse)
 	}
 	if helpCall != nil && len(calls) > 1 {
 		return wireFunctionCall{}, fmt.Errorf("%w: gemini live emitted request_help combined with another call", voiceproto.ErrInvalidProviderResponse)
@@ -1541,8 +1572,14 @@ func extractPlanToolCallWithCaps(calls []wireFunctionCall, allowPropose, allowLi
 	if helpCall != nil {
 		kinds++
 	}
+	if pendingCall != nil {
+		kinds++
+	}
 	if kinds > 1 {
 		return wireFunctionCall{}, fmt.Errorf("%w: gemini live emitted mutually exclusive tool calls", voiceproto.ErrInvalidProviderResponse)
+	}
+	if pendingCall != nil {
+		return *pendingCall, nil
 	}
 	if helpCall != nil {
 		return *helpCall, nil

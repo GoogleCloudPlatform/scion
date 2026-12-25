@@ -385,6 +385,7 @@ func (h *Handler) buildSessionWithContinuity(
 			MemoryEnabled:    wireMemory,
 			Memory:           memSnap,
 			Catalog:          &catSnap,
+			SpokenPlayTool:   true,
 			RequireTLS:       !geminiCfg.AllowInsecureLoopbackWS,
 			TurnTimeout:      geminiCfg.TurnTimeout,
 		})
@@ -472,6 +473,7 @@ func (h *Handler) buildSessionWithContinuity(
 			Memory:           memSnap,
 			ReadKinds:        sessCfg.ReadKinds,
 			Catalog:          &catSnap,
+			SpokenPlayTool:   true,
 			RequireTLS:       !openaiCfg.AllowInsecureLoopbackWS,
 			TurnTimeout:      openaiCfg.TurnTimeout,
 			// Bound to the current turn: a late final transcript is awaited
@@ -1031,6 +1033,9 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	rec.Session.SetReadKinds(readKinds)
 	rec.Session.SetBrowserTimeZone(helloMsg.TimeZone)
 	rec.Session.SetAutoTurnsAllowed(h.deps.AutoTurnsEnabled())
+	// Both provider adapters declare play_pending_reply (SpokenPlayTool), so
+	// the session accepts spoken playback of pending replies.
+	rec.Session.SetSpokenPlayAllowed(true)
 	rec.Session.SetAccessChecker(func(ctx context.Context, senderAgentID string) bool {
 		return h.deps.CheckReplyAccess(ctx, rec.CurrentAuthSnapshot(), senderAgentID)
 	})
