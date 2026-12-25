@@ -154,6 +154,7 @@ func seedFullRoleDispatchCreator(ms *mockScheduledEventStore, projectID string) 
 		ID:            creatorID,
 		ProjectID:     projectID,
 		OwnerID:       ownerID,
+		MessageMode:   store.MessageModeProject,
 		AppliedConfig: &store.AgentAppliedConfig{AgentRole: string(AgentRoleFull)},
 	}
 	return creatorID

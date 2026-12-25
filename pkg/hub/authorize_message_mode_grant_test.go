@@ -18,9 +18,12 @@ package hub
 
 import (
 	"context"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -83,14 +86,23 @@ func createAgentWithModeAndRole(t *testing.T, s store.Store, projectID, agentID,
 }
 
 func TestAuthorizeMessageModeGrant_NonHubMode(t *testing.T) {
-	srv, _, projectID, _ := grantGuardSetup(t)
+	srv, _, projectID, owner := grantGuardSetup(t)
 	ctx := context.Background()
 
-	// Any mode that is not hub should be allowed without further checks.
+	// Human callers retain access to all non-hub modes.
+	userIdent := NewAuthenticatedUser(owner.ID, owner.Email, owner.DisplayName, owner.Role, "cli")
 	for _, mode := range []string{"none", "owner", "direct", "tree", "project"} {
-		decision := srv.AuthorizeMessageModeGrant(ctx, nil, projectID, mode)
+		decision := srv.AuthorizeMessageModeGrant(ctx, userIdent, projectID, mode)
 		if !decision.Allowed {
-			t.Errorf("non-hub mode %q should be allowed, got denied: %s", mode, decision.Reason)
+			t.Errorf("human caller should be allowed non-hub mode %q, got denied: %s", mode, decision.Reason)
+		}
+	}
+
+	// Nil identity fails closed for all modes, not just hub.
+	for _, mode := range store.MessageModes() {
+		decision := srv.AuthorizeMessageModeGrant(ctx, nil, projectID, mode)
+		if decision.Allowed {
+			t.Errorf("nil identity should be denied for mode %q", mode)
 		}
 	}
 }
@@ -195,30 +207,182 @@ func TestAuthorizeMessageModeGrant_NoIdentityDenied(t *testing.T) {
 	}
 }
 
-func TestIsNewHubGrant(t *testing.T) {
+func TestIsModeIncrease(t *testing.T) {
 	tests := []struct {
 		current  string
 		resolved string
 		want     bool
 	}{
-		// Hub → hub is NOT a new grant (no-op restart).
+		// Same mode is NOT an increase.
 		{store.MessageModeHub, store.MessageModeHub, false},
-		// Project → hub IS a new grant.
-		{store.MessageModeProject, store.MessageModeHub, true},
-		// Branch → hub IS a new grant.
-		{store.MessageModeDirect, store.MessageModeHub, true},
-		// None → hub IS a new grant.
-		{store.MessageModeNone, store.MessageModeHub, true},
-		// Any → project is NOT a new hub grant.
-		{store.MessageModeHub, store.MessageModeProject, false},
 		{store.MessageModeProject, store.MessageModeProject, false},
+		{store.MessageModeOwner, store.MessageModeOwner, false},
+		// Narrowing is NOT an increase.
+		{store.MessageModeHub, store.MessageModeProject, false},
+		{store.MessageModeProject, store.MessageModeTree, false},
+		{store.MessageModeTree, store.MessageModeDirect, false},
+		{store.MessageModeDirect, store.MessageModeOwner, false},
+		{store.MessageModeOwner, store.MessageModeNone, false},
+		// Widening IS an increase.
+		{store.MessageModeNone, store.MessageModeOwner, true},
+		{store.MessageModeOwner, store.MessageModeDirect, true},
+		{store.MessageModeDirect, store.MessageModeTree, true},
+		{store.MessageModeTree, store.MessageModeProject, true},
+		{store.MessageModeProject, store.MessageModeHub, true},
+		{store.MessageModeDirect, store.MessageModeHub, true},
+		{store.MessageModeNone, store.MessageModeHub, true},
 	}
 	for _, tt := range tests {
-		got := isNewHubGrant(tt.current, tt.resolved)
+		got := isModeIncrease(tt.current, tt.resolved)
 		if got != tt.want {
-			t.Errorf("isNewHubGrant(%q, %q) = %v, want %v", tt.current, tt.resolved, got, tt.want)
+			t.Errorf("isModeIncrease(%q, %q) = %v, want %v", tt.current, tt.resolved, got, tt.want)
 		}
 	}
+}
+
+func TestAuthorizeMessageModeGrant_MonotonicCeiling(t *testing.T) {
+	srv, s, projectID, owner := grantGuardSetup(t)
+	ctx := context.Background()
+
+	modes := store.MessageModes()
+	for i, callerMode := range modes {
+		callerID := tid("gg-mono-" + callerMode)
+		createAgentWithModeAndRole(t, s, projectID, callerID, "mono-"+callerMode,
+			callerMode, string(AgentRoleFull), []string{owner.ID})
+		agentIdent := newTestAgentIdentity(callerID, projectID, ScopesForRole(AgentRoleFull))
+
+		for j, targetMode := range modes {
+			decision := srv.AuthorizeMessageModeGrant(ctx, agentIdent, projectID, targetMode)
+			wantAllowed := j <= i
+			if decision.Allowed != wantAllowed {
+				t.Errorf("caller=%q target=%q: allowed=%v, want %v (reason=%q)",
+					callerMode, targetMode, decision.Allowed, wantAllowed, decision.Reason)
+			}
+		}
+	}
+}
+
+func TestAgentCreate_MessageModeCeiling_HTTP(t *testing.T) {
+	f := bypassAgentsSetup(t)
+	markEdgeBackfillComplete(t, f.store)
+	grantFixtureRole(t, f, f.owner.ID, store.ProjectRoleMember)
+	ctx := context.Background()
+
+	// Create templates with explicit message modes (project, direct, and unset).
+	createTmpl := func(slug, mode string) {
+		t.Helper()
+		require_NoError(t, f.store.CreateTemplate(ctx, &store.Template{
+			ID:          tid("mm-tmpl-" + slug),
+			Name:        slug,
+			Slug:        slug,
+			Harness:     "claude",
+			ContentHash: "deadbeef",
+			Scope:       store.TemplateScopeGlobal,
+			Status:      store.TemplateStatusActive,
+			AgentConfig: &api.ScionConfig{MessageMode: mode},
+		}))
+	}
+	createTmpl("tmpl-project", store.MessageModeProject)
+	createTmpl("tmpl-direct", store.MessageModeDirect)
+	createTmpl("tmpl-unset", "")
+
+	// Constrained full-role parent agent with mode = "owner".
+	ownerParent := createFixtureAgent(t, f, "mm-parent-owner", []string{f.owner.ID}, AgentRoleFull)
+	ownerParent.MessageMode = store.MessageModeOwner
+	require_NoError(t, f.store.UpdateAgent(ctx, ownerParent))
+	addProjectEdge(t, f.store, store.DelegationPrincipalUser, f.owner.ID, ownerParent.ID, f.proj.ID)
+
+	// Constrained full-role parent agent with mode = "tree".
+	treeParent := createFixtureAgent(t, f, "mm-parent-tree", []string{f.owner.ID}, AgentRoleFull)
+	treeParent.MessageMode = store.MessageModeTree
+	require_NoError(t, f.store.UpdateAgent(ctx, treeParent))
+	addProjectEdge(t, f.store, store.DelegationPrincipalUser, f.owner.ID, treeParent.ID, f.proj.ID)
+
+	t.Run("default unset clamps to parent mode", func(t *testing.T) {
+		rec := createAsAgent(t, f, ownerParent.ID, CreateAgentRequest{
+			Name:          "child-default-owner",
+			Template:      "tmpl-unset",
+			ProvisionOnly: true,
+		})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String())
+		}
+		child, err := f.store.GetAgentBySlug(ctx, f.proj.ID, "child-default-owner")
+		require_NoError(t, err)
+		if child.MessageMode != store.MessageModeOwner {
+			t.Fatalf("child.MessageMode = %q, want %q", child.MessageMode, store.MessageModeOwner)
+		}
+	})
+
+	t.Run("explicit mode above parent refused 403", func(t *testing.T) {
+		for _, highMode := range []string{store.MessageModeDirect, store.MessageModeTree, store.MessageModeProject, store.MessageModeHub} {
+			name := "child-explicit-" + highMode
+			rec := createAsAgent(t, f, ownerParent.ID, CreateAgentRequest{
+				Name:          name,
+				MessageMode:   highMode,
+				ProvisionOnly: true,
+			})
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("mode %q: expected 403, got %d: %s", highMode, rec.Code, rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), "Cannot grant "+highMode+" message mode") {
+				t.Fatalf("mode %q: expected mode-ceiling denial, got: %s", highMode, rec.Body.String())
+			}
+			if _, err := f.store.GetAgentBySlug(ctx, f.proj.ID, name); err != store.ErrNotFound {
+				t.Fatalf("mode %q: expected no agent persisted, got err=%v", highMode, err)
+			}
+		}
+	})
+
+	t.Run("template mode above parent refused 403", func(t *testing.T) {
+		rec := createAsAgent(t, f, ownerParent.ID, CreateAgentRequest{
+			Name:          "child-tmpl-high",
+			Template:      "tmpl-project",
+			ProvisionOnly: true,
+		})
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for template mode > parent mode, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "Cannot grant project message mode") {
+			t.Fatalf("expected mode-ceiling denial for template mode, got: %s", rec.Body.String())
+		}
+		if _, err := f.store.GetAgentBySlug(ctx, f.proj.ID, "child-tmpl-high"); err != store.ErrNotFound {
+			t.Fatalf("expected no agent persisted, got err=%v", err)
+		}
+	})
+
+	t.Run("template mode at or below parent succeeds", func(t *testing.T) {
+		rec := createAsAgent(t, f, treeParent.ID, CreateAgentRequest{
+			Name:          "child-tmpl-direct",
+			Template:      "tmpl-direct",
+			ProvisionOnly: true,
+		})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("expected 201 for template mode <= parent mode, got %d: %s", rec.Code, rec.Body.String())
+		}
+		child, err := f.store.GetAgentBySlug(ctx, f.proj.ID, "child-tmpl-direct")
+		require_NoError(t, err)
+		if child.MessageMode != store.MessageModeDirect {
+			t.Fatalf("child.MessageMode = %q, want %q", child.MessageMode, store.MessageModeDirect)
+		}
+	})
+
+	t.Run("explicit mode at or below parent overrides high template", func(t *testing.T) {
+		rec := createAsAgent(t, f, ownerParent.ID, CreateAgentRequest{
+			Name:          "child-explicit-override",
+			Template:      "tmpl-project",
+			MessageMode:   store.MessageModeNone,
+			ProvisionOnly: true,
+		})
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String())
+		}
+		child, err := f.store.GetAgentBySlug(ctx, f.proj.ID, "child-explicit-override")
+		require_NoError(t, err)
+		if child.MessageMode != store.MessageModeNone {
+			t.Fatalf("child.MessageMode = %q, want %q", child.MessageMode, store.MessageModeNone)
+		}
+	})
 }
 
 // ---------------------------------------------------------------------------

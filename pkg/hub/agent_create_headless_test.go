@@ -1766,6 +1766,126 @@ func TestHeadlessCreate_HubDefaultMessageMode(t *testing.T) {
 	}
 }
 
+func TestHeadlessCreate_MessageModeCeiling(t *testing.T) {
+	ctx := context.Background()
+	f := newSchedFire(t, "hc-mm-ceil")
+	_ = installHeadlessGatherDispatcher(t, f)
+
+	createTmpl := func(slug, mode string) {
+		t.Helper()
+		require.NoError(t, f.store.CreateTemplate(ctx, &store.Template{
+			ID:          tid("hc-mm-" + slug),
+			Name:        slug,
+			Slug:        slug,
+			Harness:     "claude",
+			ContentHash: "d00dfeed",
+			Scope:       store.TemplateScopeGlobal,
+			Status:      store.TemplateStatusActive,
+			AgentConfig: &api.ScionConfig{MessageMode: mode},
+		}))
+	}
+	createTmpl("hc-tmpl-unset", "")
+	createTmpl("hc-tmpl-project", store.MessageModeProject)
+	createTmpl("hc-tmpl-direct", store.MessageModeDirect)
+
+	mkParent := func(slug, mode string) (*store.Agent, FireAuthority, Identity, store.EffectCeiling, store.AuthorityProvenance) {
+		t.Helper()
+		parent := &store.Agent{
+			ID:              tid("hc-mm-parent-" + slug),
+			Slug:            slug,
+			Name:            slug,
+			ProjectID:       f.proj.ID,
+			RuntimeBrokerID: f.broker.ID,
+			Phase:           "running",
+			MessageMode:     mode,
+			CreatedBy:       f.creator.ID,
+			OwnerID:         f.creator.ID,
+			Ancestry:        []string{f.creator.ID},
+			AppliedConfig:   &store.AgentAppliedConfig{AgentRole: string(AgentRoleFull)},
+		}
+		require.NoError(t, f.store.CreateAgent(ctx, parent))
+		require.NoError(t, f.store.CreateDelegationEdge(ctx, &store.DelegationEdge{
+			ID:            tid("hc-mm-edge-" + slug),
+			DelegatorType: store.DelegationPrincipalUser,
+			DelegatorID:   f.creator.ID,
+			DelegateType:  store.DelegationPrincipalAgent,
+			DelegateID:    parent.ID,
+			ScopeType:     store.RoleScopeProject,
+			ScopeID:       f.proj.ID,
+			Role:          string(AgentRoleFull),
+			Active:        true,
+			EffectCeiling: store.EffectCeiling{Kind: store.EffectCeilingPrincipal},
+			AuthorityProvenance: store.AuthorityProvenance{
+				ProvenanceVersion:   store.ProvenanceVersionV1,
+				SourcePrincipalKind: store.DelegationPrincipalUser,
+				SourcePrincipalID:   f.creator.ID,
+			},
+		}))
+		evt := withMockAgentRevision(f.event("hc-mm-evt-"+slug), parent.ID)
+		auth, identity, err := f.srv.resolveRecordedAuthority(ctx, scheduledRecordedAuthority(evt), f.proj.ID, "agent.create")
+		require.NoError(t, err)
+		edgeCeiling, edgeProv, err := f.srv.fireEffectCeiling(ctx, auth)
+		require.NoError(t, err)
+		return parent, auth, identity, edgeCeiling, edgeProv
+	}
+
+	_, ownerAuth, ownerIdent, ownerCeil, ownerProv := mkParent("parent-owner", store.MessageModeOwner)
+	_, treeAuth, treeIdent, treeCeil, treeProv := mkParent("parent-tree", store.MessageModeTree)
+
+	t.Run("default unset clamps to parent mode", func(t *testing.T) {
+		rr := headlessResolvedRole{preCapRole: AgentRoleFull, parentMessageMode: store.MessageModeOwner}
+		agent, err := f.srv.createAgentHeadless(ctx, HeadlessCreate{
+			ProjectID:      f.proj.ID,
+			Authority:      ownerAuth,
+			Identity:       ownerIdent,
+			EdgeCeiling:    ownerCeil,
+			EdgeProvenance: ownerProv,
+			resolvedRole:   &rr,
+			Name:           "hc-child-default-owner",
+			Template:       "hc-tmpl-unset",
+			Detached:       true,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageModeOwner, agent.MessageMode)
+	})
+
+	t.Run("template mode above parent refused", func(t *testing.T) {
+		rr := headlessResolvedRole{preCapRole: AgentRoleFull, parentMessageMode: store.MessageModeOwner}
+		_, err := f.srv.createAgentHeadless(ctx, HeadlessCreate{
+			ProjectID:      f.proj.ID,
+			Authority:      ownerAuth,
+			Identity:       ownerIdent,
+			EdgeCeiling:    ownerCeil,
+			EdgeProvenance: ownerProv,
+			resolvedRole:   &rr,
+			Name:           "hc-child-tmpl-high",
+			Template:       "hc-tmpl-project",
+			Detached:       true,
+		})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "cannot grant project message mode")
+		_, getErr := f.store.GetAgentBySlug(ctx, f.proj.ID, "hc-child-tmpl-high")
+		assert.ErrorIs(t, getErr, store.ErrNotFound)
+	})
+
+	t.Run("template mode at or below parent succeeds", func(t *testing.T) {
+		rr := headlessResolvedRole{preCapRole: AgentRoleFull, parentMessageMode: store.MessageModeTree}
+		agent, err := f.srv.createAgentHeadless(ctx, HeadlessCreate{
+			ProjectID:      f.proj.ID,
+			Authority:      treeAuth,
+			Identity:       treeIdent,
+			EdgeCeiling:    treeCeil,
+			EdgeProvenance: treeProv,
+			resolvedRole:   &rr,
+			Name:           "hc-child-tmpl-direct",
+			Template:       "hc-tmpl-direct",
+			Detached:       true,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, store.MessageModeDirect, agent.MessageMode)
+	})
+}
+
 // TestHeadlessCreate_HomeFilesPendingBlocksConcurrentStart verifies the
 // structural fix for the held start claim race (P1c-1 O-C / sec L2):
 //   - While create-time HomeFiles have not yet been delivered, CreateInputs.HomeFilesPending

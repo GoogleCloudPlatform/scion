@@ -2734,11 +2734,30 @@ func MessageModes() []string {
 
 // IsValidMessageMode returns true if mode is one of the six valid message modes.
 func IsValidMessageMode(mode string) bool {
+	return MessageModeRank(mode) >= 0
+}
+
+// MessageModeRank returns the canonical numeric rank of a message mode:
+//
+//	none(0) < owner(1) < direct(2) < tree(3) < project(4) < hub(5)
+//
+// Returns -1 for unknown or empty modes.
+func MessageModeRank(mode string) int {
 	switch mode {
-	case MessageModeNone, MessageModeOwner, MessageModeDirect, MessageModeTree, MessageModeProject, MessageModeHub:
-		return true
+	case MessageModeNone:
+		return 0
+	case MessageModeOwner:
+		return 1
+	case MessageModeDirect:
+		return 2
+	case MessageModeTree:
+		return 3
+	case MessageModeProject:
+		return 4
+	case MessageModeHub:
+		return 5
 	default:
-		return false
+		return -1
 	}
 }
 

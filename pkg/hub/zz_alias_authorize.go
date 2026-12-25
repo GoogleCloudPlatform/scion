@@ -142,8 +142,8 @@ func higherProjectRole(p0 string, p1 string) string {
 	return authorize.HigherProjectRole(p0, p1)
 }
 
-func isNewHubGrant(p0 string, p1 string) bool {
-	return authorize.IsNewHubGrant(p0, p1)
+func isModeIncrease(p0 string, p1 string) bool {
+	return authorize.IsModeIncrease(p0, p1)
 }
 
 func newAuthorizeService(p0 authorize.AuthorizeServiceDeps) authorize.AuthorizeService {
