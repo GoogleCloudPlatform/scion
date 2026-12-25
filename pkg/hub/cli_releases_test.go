@@ -285,7 +285,9 @@ func TestCLIReleases_AuthzMatrix(t *testing.T) {
 		assert.Equal(t, http.StatusForbidden, oboRec.Code, "broker-OBO %s %s", rt.method, rt.path)
 
 		// Test-admin -> 403 (hub.maintenance.execute is TestAdminPolicyDeny)
-		taRec := doCLIReleaseRequestAsUser(t, srv, testAdmin, rt.method, rt.path, rt.body)
+		taRec := runWithCtx(rt.method, rt.path, rt.body, func(c context.Context) context.Context {
+			return contextWithIdentity(c, userIdentForTest(testAdmin))
+		})
 		assert.Equal(t, http.StatusForbidden, taRec.Code, "test-admin %s %s", rt.method, rt.path)
 	}
 
