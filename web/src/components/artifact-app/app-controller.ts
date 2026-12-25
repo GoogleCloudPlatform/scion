@@ -99,7 +99,7 @@ function writeAutoConfirmStorage(key: string | null, enabled: boolean): void {
   }
 }
 
-function clearAutoConfirmStorageForVersion(
+export function clearAutoConfirmStorageForVersion(
   viewerId: string,
   artifactId: string,
   seq: number
@@ -136,6 +136,7 @@ export interface ArtifactAppStateSnapshot {
   reviewSupported: boolean;
   diagnostic: AppDiagnosticCode;
   bindingExpired: boolean;
+  reviewGestureBlocking: boolean;
   pendingProposal: AppPendingProposal | null;
   submitting: boolean;
   unavailableRetry: boolean;
@@ -159,6 +160,10 @@ export interface ArtifactAppMountOptions {
   reviewBridge?: HTMLReviewBridgeLike | null | undefined;
   reviewEnabled?: boolean | undefined;
   readyTimeoutMs?: number | undefined;
+  /** Previous version seq when remounting across a version change (SEC-12472-2). */
+  previousSeq?: number | undefined;
+  /** Explanatory notice surfaced in trusted chrome when autoConfirm was reset on version change. */
+  autoConfirmResetReason?: string | undefined;
 }
 
 export class ArtifactAppController {
@@ -208,6 +213,8 @@ export class ArtifactAppController {
   private autoConfirm = false;
   private autoConfirmPausedReason = '';
   private autoConfirmTimestamps: number[] = [];
+  private suppressAutoConfirmRestore = false;
+  private pendingAutoConfirmResetReason = '';
 
   // Hub-managed opt-in state hydration (ptone/scion#12473).
   private stateDeclared = false;
@@ -242,6 +249,7 @@ export class ArtifactAppController {
       reviewSupported: this.reviewSupported,
       diagnostic: this.diagnostic,
       bindingExpired: this.bindingExpired,
+      reviewGestureBlocking: this.reviewGestureBlocking,
       pendingProposal: this.pendingProposal,
       submitting: this.submitting,
       unavailableRetry: this.unavailableRetry,
@@ -270,9 +278,14 @@ export class ArtifactAppController {
    * Reading a review thread alone does not set this flag.
    */
   setReviewGestureBlocking(blocking: boolean, reason = 'review_gesture'): void {
+    const changed = this.reviewGestureBlocking !== blocking;
     this.reviewGestureBlocking = blocking;
     if (blocking && this.pendingProposal) {
       this.cancelPendingProposal(reason);
+      return;
+    }
+    if (changed) {
+      this.emit();
     }
   }
 
@@ -342,7 +355,30 @@ export class ArtifactAppController {
    * Remount clears active in-memory result view so viewer history must be reopened explicitly.
    */
   async mount(iframe: HTMLIFrameElement, opts: ArtifactAppMountOptions): Promise<void> {
+    const priorArtifactId = this.artifactId;
+    const priorSeq = this.seq;
+    const priorViewerId = this.viewerId;
+    const priorAutoConfirm = this.autoConfirm;
+
     this.invalidate('remount');
+
+    const effectivePrevSeq =
+      opts.previousSeq && opts.previousSeq > 0
+        ? opts.previousSeq
+        : priorArtifactId === opts.artifactId && priorSeq > 0 && priorSeq !== opts.seq
+          ? priorSeq
+          : 0;
+    const isVersionTransition = effectivePrevSeq > 0 && effectivePrevSeq !== opts.seq;
+    if (isVersionTransition) {
+      const storageViewer = opts.viewerId || priorViewerId;
+      clearAutoConfirmStorageForVersion(storageViewer, opts.artifactId, effectivePrevSeq);
+      clearAutoConfirmStorageForVersion(storageViewer, opts.artifactId, opts.seq);
+      this.suppressAutoConfirmRestore = true;
+      this.pendingAutoConfirmResetReason =
+        opts.autoConfirmResetReason ||
+        (priorAutoConfirm ? `Auto-confirm reset after update to v${opts.seq}.` : '');
+      this.autoConfirmPausedReason = this.pendingAutoConfirmResetReason;
+    }
 
     this.artifactId = opts.artifactId;
     this.seq = opts.seq;
@@ -601,6 +637,8 @@ export class ArtifactAppController {
     this.autoConfirm = false;
     this.autoConfirmPausedReason = '';
     this.autoConfirmTimestamps = [];
+    this.suppressAutoConfirmRestore = false;
+    this.pendingAutoConfirmResetReason = '';
     this.stateDeclared = false;
     this.latestState = null;
     this.latestStateRevision = 0;
@@ -837,7 +875,10 @@ export class ArtifactAppController {
 
     const autoConfirmKey =
       this.appEnabled && this.isCurrentVersion ? this.currentAutoConfirmKey() : null;
-    const restoredAutoConfirm = autoConfirmKey !== null && readAutoConfirmStorage(autoConfirmKey);
+    const restoredAutoConfirm =
+      !this.suppressAutoConfirmRestore &&
+      autoConfirmKey !== null &&
+      readAutoConfirmStorage(autoConfirmKey);
     const ownerUnavailable =
       this.ownerAvailability === 'suspended' || this.ownerAvailability === 'unavailable';
     const needsImmediateAttention =
@@ -845,7 +886,8 @@ export class ArtifactAppController {
       ownerUnavailable ||
       this.bridgeTimedOut ||
       Boolean(this.diagnostic) ||
-      restoredAutoConfirm;
+      restoredAutoConfirm ||
+      Boolean(this.suppressAutoConfirmRestore && this.pendingAutoConfirmResetReason);
 
     // Stateful apps render their own UI inside the sandboxed frame, so keep
     // the Scion host panel collapsed on a clean load unless attention is needed.
@@ -853,12 +895,29 @@ export class ArtifactAppController {
       this.panelOpen = true;
     }
     if (this.appEnabled && this.isCurrentVersion && this.panelOpen) {
-      if (autoConfirmKey !== null) {
-        this.autoConfirm = restoredAutoConfirm;
-      } else if (prevDigest && prevDigest !== this.manifestDigest) {
+      if (this.suppressAutoConfirmRestore) {
         this.autoConfirm = false;
+        this.autoConfirmPausedReason = this.pendingAutoConfirmResetReason;
+        writeAutoConfirmStorage(autoConfirmKey, false);
+        this.suppressAutoConfirmRestore = false;
+        this.pendingAutoConfirmResetReason = '';
+      } else if (prevDigest && prevDigest !== this.manifestDigest) {
+        const wasAuto = this.autoConfirm;
+        this.autoConfirm = false;
+        writeAutoConfirmStorage(
+          buildAutoConfirmStorageKey(this.viewerId, this.artifactId, this.seq, prevDigest),
+          false
+        );
+        writeAutoConfirmStorage(autoConfirmKey, false);
+        if (wasAuto) {
+          this.autoConfirmPausedReason = `Auto-confirm reset after app manifest changed on v${this.seq}.`;
+        }
+      } else if (autoConfirmKey !== null) {
+        this.autoConfirm = restoredAutoConfirm;
       }
     } else {
+      this.suppressAutoConfirmRestore = false;
+      this.pendingAutoConfirmResetReason = '';
       this.disableAutoConfirm(true, '');
     }
 

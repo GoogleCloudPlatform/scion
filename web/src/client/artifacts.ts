@@ -2390,3 +2390,70 @@ export function orderArtifactRefs(
   indexed.sort((a, b) => a.at - b.at || a.i - b.i);
   return indexed.map((x) => x.r);
 }
+
+export interface ArtifactChangeEvent {
+  type: 'init' | 'version' | 'reconnect' | 'revoked';
+  currentSeq?: number | undefined;
+  reason?: string | undefined;
+}
+
+export interface ArtifactChangesSubscription {
+  close(): void;
+}
+
+/**
+ * Subscribes to live version changes for an artifact via
+ * GET /api/v1/artifacts/{id}/changes?afterSeq=N (ptone/scion#12794).
+ */
+export function subscribeArtifactChanges(
+  artifactId: string,
+  afterSeq: number,
+  onEvent: (ev: ArtifactChangeEvent) => void,
+  onError?: () => void
+): ArtifactChangesSubscription {
+  if (typeof EventSource === 'undefined') {
+    onError?.();
+    return { close: () => undefined };
+  }
+  const safeAfterSeq = Number.isFinite(afterSeq) && afterSeq > 0 ? Math.floor(afterSeq) : 0;
+  const url = `${artifactPath(artifactId)}/changes?afterSeq=${encodeURIComponent(String(safeAfterSeq))}`;
+  const es = new EventSource(url, { withCredentials: true });
+  let closed = false;
+
+  const handle =
+    (type: ArtifactChangeEvent['type']) =>
+    (e: Event): void => {
+      if (closed) return;
+      const me = e as MessageEvent<string>;
+      try {
+        const data = JSON.parse(me.data || '{}') as {
+          currentSeq?: number;
+          reason?: string;
+        };
+        onEvent({
+          type,
+          currentSeq: typeof data.currentSeq === 'number' ? data.currentSeq : undefined,
+          reason: typeof data.reason === 'string' ? data.reason : undefined,
+        });
+      } catch {
+        // ignore malformed frame
+      }
+    };
+
+  es.addEventListener('init', handle('init'));
+  es.addEventListener('version', handle('version'));
+  es.addEventListener('reconnect', handle('reconnect'));
+  es.addEventListener('revoked', handle('revoked'));
+  es.onerror = (): void => {
+    if (!closed) {
+      onError?.();
+    }
+  };
+
+  return {
+    close(): void {
+      closed = true;
+      es.close();
+    },
+  };
+}

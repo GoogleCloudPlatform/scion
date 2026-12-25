@@ -839,6 +839,7 @@ export class ScionHtmlReviewPanel extends LitElement {
       changed.has('discussion') ||
       changed.has('openThreadsCache') ||
       changed.has('pendingItems') ||
+      changed.has('unsavedDraft') ||
       changed.has('activeThread') ||
       changed.has('busy')
     ) {
@@ -2387,6 +2388,7 @@ export class ScionHtmlReviewPanel extends LitElement {
           validTargets: this.discussion?.targets ?? [],
           pendingItems: this.pendingItems,
           activeThreadId: this.activeThread?.id ?? null,
+          hasPendingWork: this.hasPendingWork,
         },
         bubbles: true,
         composed: true,
