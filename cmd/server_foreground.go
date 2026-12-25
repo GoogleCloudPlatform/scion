@@ -58,6 +58,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 	"github.com/GoogleCloudPlatform/scion/pkg/hostlimits"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/desktops"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/maintenance"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/versionskew"
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
@@ -585,10 +586,12 @@ func runServerStart(cmd *cobra.Command, args []string) error {
 	// 11. Start Hub
 	var hubSrv *hub.Server
 	var hubDBRec dbmetrics.Recorder
+	var desktopAdapter *desktops.LocalBrokerAdapter
 	if enableHub {
+		desktopAdapter = desktops.NewLocalBrokerAdapter()
 
 		var hubInitErr error
-		hubSrv, hubInitErr = initHubServerFn(ctx, cfg, s, entClient, hubEndpoints, devAuthToken, adminEmailList, adminMode, maintenanceMessage, requestLogger, messageLogger, artifactLogger, globalDir, pluginMgr, secretBackend)
+		hubSrv, hubInitErr = initHubServerFn(withDesktopBrokerAdapter(ctx, desktopAdapter), cfg, s, entClient, hubEndpoints, devAuthToken, adminEmailList, adminMode, maintenanceMessage, requestLogger, messageLogger, artifactLogger, globalDir, pluginMgr, secretBackend)
 		if hubInitErr != nil {
 			if shutdownSeq.startupErr(ctx, hubInitErr) == nil {
 				return nil
@@ -854,7 +857,7 @@ func runServerStart(cmd *cobra.Command, args []string) error {
 		// server WaitGroup waits for brokerWG.
 		var brokerWG sync.WaitGroup
 		brokerStop.markStarted()
-		brokerErr := startRuntimeBroker(ctx, cmd, cfg, hubSrv, webSrv, s, hubEndpoint, hubEndpointSrc, devAuthToken, brokerSettings, brokerDefaultProfile, globalDir, requestLogger, messageLogger, &brokerWG, errCh, shutdownPlan.brokerContext)
+		brokerErr := startRuntimeBroker(ctx, cmd, cfg, hubSrv, webSrv, desktopAdapter, s, hubEndpoint, hubEndpointSrc, devAuthToken, brokerSettings, brokerDefaultProfile, globalDir, requestLogger, messageLogger, &brokerWG, errCh, shutdownPlan.brokerContext)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -4095,6 +4098,9 @@ func initHubServer(ctx context.Context, cfg *config.GlobalConfig, s store.Store,
 		return nil, errors.New("hub server initialization failed: no store configured")
 	}
 	hubCfg := buildHubServerConfig(cfg, endpoints.Operator, devAuthToken, adminEmailList, adminMode, maintenanceMessage, secretBackend)
+	if adapter := desktopBrokerAdapterFromContext(ctx); adapter != nil {
+		hubCfg.DesktopBrokerAdapter = adapter
+	}
 	if _, ok := s.(store.HubSettingStore); ok {
 		hubCfg.DeferAdminReconciliation = true
 	}
@@ -5763,7 +5769,7 @@ func validateRuntimeBrokerStartupSettings(cfg *config.GlobalConfig, configPath, 
 	return flatInstances, nil
 }
 
-func startRuntimeBroker(ctx context.Context, cmd *cobra.Command, cfg *config.GlobalConfig, hubSrv *hub.Server, webSrv *hub.WebServer, s store.Store, hubEndpoint string, hubEndpointSrc hubEndpointSource, devAuthToken string, brokerSettings *config.Settings, brokerDefaultProfile *string, globalDir string, requestLogger, messageLogger *slog.Logger, wg *sync.WaitGroup, errCh chan error, shutdownContext func() (context.Context, context.CancelFunc)) error {
+func startRuntimeBroker(ctx context.Context, cmd *cobra.Command, cfg *config.GlobalConfig, hubSrv *hub.Server, webSrv *hub.WebServer, desktopAdapter *desktops.LocalBrokerAdapter, s store.Store, hubEndpoint string, hubEndpointSrc hubEndpointSource, devAuthToken string, brokerSettings *config.Settings, brokerDefaultProfile *string, globalDir string, requestLogger, messageLogger *slog.Logger, wg *sync.WaitGroup, errCh chan error, shutdownContext func() (context.Context, context.CancelFunc)) error {
 	// Flat Runtime Broker instances (server.broker.instances), strictly
 	// loaded. A process with instances hosts them through the flat host
 	// (co-located with the Hub, or remote with instance-scoped credentials
@@ -5784,7 +5790,7 @@ func startRuntimeBroker(ctx context.Context, cmd *cobra.Command, cfg *config.Glo
 			}
 		}
 		return startFlatRuntimeBrokerHost(ctx, flatHostParams{
-			cfg: cfg, hubSrv: hubSrv, webSrv: webSrv, store: s, instances: flatInstances,
+			cfg: cfg, hubSrv: hubSrv, webSrv: webSrv, desktopAdapter: desktopAdapter, store: s, instances: flatInstances,
 			hubEndpoint: hubEndpoint, hubEndpointSrc: hubEndpointSrc,
 			settings: brokerSettings, globalDir: globalDir, autoProvide: autoProvide,
 			requestLogger: requestLogger, messageLogger: messageLogger, wg: wg, errCh: errCh,
@@ -6124,6 +6130,18 @@ func startRuntimeBroker(ctx context.Context, cmd *cobra.Command, cfg *config.Glo
 		webSrv.SetBrokerHealthProvider(func(ctx context.Context) interface{} {
 			return rhSrv.GetHealthInfo(ctx)
 		})
+	}
+
+	if desktopAdapter != nil && colocatedBrokerRegistered {
+		legacyDesktopMgr := registerLegacyAgentOnlyDesktopBroker(desktopAdapter, brokerID)
+		if legacyDesktopMgr != nil {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-ctx.Done()
+				_ = legacyDesktopMgr.Shutdown()
+			}()
+		}
 	}
 
 	log.Printf("Starting Runtime Broker API server on %s:%d",

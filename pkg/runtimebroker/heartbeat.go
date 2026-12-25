@@ -161,7 +161,9 @@ type HeartbeatService struct {
 	// instance's single runtime target (the default manager), and carries
 	// no profile-scoped data: no DefaultProfile, ProfileAttach or
 	// ProfileSAMappings, and no per-agent profile.
-	flat bool
+	flat               bool
+	supportedWorkloads []string
+	enabledWorkloads   []string
 
 	// presentation is a flat instance's FC4-a presentation
 	// (config.PresentInstance(...).API()), computed once: the instance entry
@@ -492,7 +494,7 @@ func (s *HeartbeatService) buildHeartbeat(ctx context.Context) *hubclient.Broker
 		// `scion reincarnate` gate is never stuck on a stale join-time
 		// snapshot for an already-registered broker. The same static set is
 		// sent at registration (StaticCapabilities), plus TemplateTiers below.
-		Capabilities: heartbeatCapabilities(defaultRuntime, s.nodeImageRegistry),
+		Capabilities: heartbeatCapabilitiesWithWorkloads(defaultRuntime, s.nodeImageRegistry, s.supportedWorkloads, s.enabledWorkloads),
 	}
 	if s.workspaceStorage != nil {
 		heartbeat.WorkspaceStorage = s.workspaceStorage()
@@ -1031,5 +1033,16 @@ func heartbeatCapabilities(rt scionrt.Runtime, nodeImageRegistry string) *hubcli
 	// This broker applies hub telemetry defaults and policy as separate
 	// tiers (ptone/scion#4218).
 	c.TemplateTiers = true
+	return c
+}
+
+func heartbeatCapabilitiesWithWorkloads(rt scionrt.Runtime, nodeImageRegistry string, supported, enabled []string) *hubclient.BrokerCapabilities {
+	c := heartbeatCapabilities(rt, nodeImageRegistry)
+	if supported != nil {
+		c.SupportedWorkloads = slices.Clone(supported)
+	}
+	if enabled != nil {
+		c.EnabledWorkloads = slices.Clone(enabled)
+	}
 	return c
 }
