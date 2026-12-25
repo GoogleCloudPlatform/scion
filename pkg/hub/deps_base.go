@@ -281,6 +281,9 @@ func (d desktopDeps) GlobalDesktopsExperimentEnabled() bool {
 
 func (d desktopDeps) CallerIdentity(ctx context.Context) (desktops.Caller, bool) {
 	if user := GetUserIdentityFromContext(ctx); user != nil {
+		if principal.IsScopedUserIdentity(user) {
+			return desktops.Caller{}, false
+		}
 		return desktops.Caller{
 			PrincipalID:   user.ID(),
 			PrincipalKind: store.DesktopPrincipalHuman,

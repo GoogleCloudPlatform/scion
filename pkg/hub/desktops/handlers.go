@@ -70,7 +70,6 @@ type AddParticipantRequest struct {
 	PrincipalID   string `json:"principal_id"`
 	PrincipalKind string `json:"principal_kind"` // "human" or "agent"
 	Role          string `json:"role"`           // "owner", "operator", "viewer"
-	GrantSource   string `json:"grant_source,omitempty"`
 }
 
 // ControlRequest is the optional JSON payload for /control/take, /control/pass,
@@ -291,6 +290,9 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 	// Allow Owner/Admin DELETE even if hub.desktops or project eligibility was
 	// turned off so live allocations are never stranded.
 	if len(parts) == 1 && r.Method == http.MethodDelete {
+		if !h.deps.AuthorizeProjectAccess(w, r, project, true) {
+			return
+		}
 		if !h.requireDesktopOwnerOrAdmin(w, r, project, d, caller) {
 			return
 		}
@@ -309,7 +311,7 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusNotFound, "not_found", "desktop deleted")
 				return
 			}
-			if !h.requireDesktopReadAccess(w, r, project, d, caller) {
+			if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
 				return
 			}
 			resp, err := h.buildDesktopResponse(r.Context(), d, nil)
@@ -334,13 +336,19 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 	switch parts[1] {
 	case "participants":
 		if len(parts) == 2 && r.Method == http.MethodPost {
+			if !h.deps.AuthorizeProjectAccess(w, r, project, true) {
+				return
+			}
 			if !h.requireDesktopOwnerOrAdmin(w, r, project, d, caller) {
 				return
 			}
-			h.addParticipant(w, r, d)
+			h.addParticipant(w, r, d, caller)
 			return
 		}
 		if len(parts) == 3 && r.Method == http.MethodDelete {
+			if !h.deps.AuthorizeProjectAccess(w, r, project, true) {
+				return
+			}
 			if !h.requireDesktopOwnerOrAdmin(w, r, project, d, caller) {
 				return
 			}
@@ -352,18 +360,33 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 		if len(parts) == 3 && r.Method == http.MethodPost {
 			switch parts[2] {
 			case "take":
+				if !h.deps.AuthorizeProjectAccess(w, r, project, true) {
+					return
+				}
 				h.handleControlTake(w, r, d, caller)
 				return
 			case "pass":
+				if !h.deps.AuthorizeProjectAccess(w, r, project, true) {
+					return
+				}
 				h.handleControlPass(w, r, d, caller)
 				return
 			case "pause":
+				if !h.deps.AuthorizeProjectAccess(w, r, project, true) {
+					return
+				}
 				h.handleControlPause(w, r, d, caller)
 				return
 			case "confirm-target":
+				if !h.deps.AuthorizeProjectAccess(w, r, project, true) {
+					return
+				}
 				h.handleControlConfirmTarget(w, r, d, caller)
 				return
 			case "ack-observation":
+				if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
+					return
+				}
 				h.handleControlAckObservation(w, r, d, caller)
 				return
 			}
@@ -371,6 +394,9 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not_found", "unknown control action")
 	case "stream":
 		if len(parts) == 2 && r.Method == http.MethodGet {
+			if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
+				return
+			}
 			h.handleStream(w, r, d, caller)
 			return
 		}
@@ -634,7 +660,7 @@ func (h *Handlers) pauseControlIfPrincipalActive(ctx context.Context, desktopID,
 	}
 }
 
-func (h *Handlers) addParticipant(w http.ResponseWriter, r *http.Request, d *store.Desktop) {
+func (h *Handlers) addParticipant(w http.ResponseWriter, r *http.Request, d *store.Desktop, caller Caller) {
 	var req AddParticipantRequest
 	if err := decodeBoundedJSON(w, r, &req, false); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid_json", "invalid request body")
@@ -645,12 +671,24 @@ func (h *Handlers) addParticipant(w http.ResponseWriter, r *http.Request, d *sto
 		writeErr(w, http.StatusBadRequest, "invalid_input", "valid principal_id, principal_kind (human|agent), and role (owner|operator|viewer) are required")
 		return
 	}
+
+	callerPart, err := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, caller.PrincipalID)
+	isOwner := err == nil && callerPart.Role == store.DesktopRoleOwner
+	if !isOwner && req.PrincipalID == caller.PrincipalID {
+		writeErr(w, http.StatusForbidden, "admin_self_enroll_forbidden", "administrators cannot self-enroll as desktop participants")
+		return
+	}
+
+	grantSource := "admin_grant"
+	if isOwner {
+		grantSource = "owner_grant"
+	}
 	p := &store.DesktopParticipant{
 		DesktopID:     d.ID,
 		PrincipalID:   req.PrincipalID,
 		PrincipalKind: req.PrincipalKind,
 		Role:          req.Role,
-		GrantSource:   req.GrantSource,
+		GrantSource:   grantSource,
 	}
 	if err := h.deps.Store().UpsertDesktopParticipant(r.Context(), p); err != nil {
 		writeErr(w, http.StatusInternalServerError, "store_error", "failed to save participant")
@@ -1109,13 +1147,6 @@ func (h *Handlers) handleStream(w http.ResponseWriter, r *http.Request, d *store
 		PrincipalKind: part.PrincipalKind,
 		Role:          part.Role,
 	}, h.deps.CheckOrigin, recheck)
-}
-
-func (h *Handlers) requireDesktopReadAccess(w http.ResponseWriter, r *http.Request, project *store.Project, d *store.Desktop, caller Caller) bool {
-	if _, err := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, caller.PrincipalID); err == nil {
-		return true
-	}
-	return h.deps.AuthorizeProjectAccess(w, r, project, false)
 }
 
 func (h *Handlers) requireDesktopOwnerOrAdmin(w http.ResponseWriter, r *http.Request, project *store.Project, d *store.Desktop, caller Caller) bool {

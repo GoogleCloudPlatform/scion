@@ -44,9 +44,10 @@ import (
 type callerCtxKey struct{}
 
 type testDeps struct {
-	st            store.Store
-	globalEnabled bool
-	adapter       BrokerAdapter
+	st                 store.Store
+	globalEnabled      bool
+	adapter            BrokerAdapter
+	authzProjectAccess func(w http.ResponseWriter, r *http.Request, project *store.Project, mutate bool) bool
 }
 
 func (d *testDeps) Store() store.Store                    { return d.st }
@@ -57,6 +58,9 @@ func (d *testDeps) CallerIdentity(ctx context.Context) (Caller, bool) {
 	return c, ok
 }
 func (d *testDeps) AuthorizeProjectAccess(w http.ResponseWriter, r *http.Request, project *store.Project, mutate bool) bool {
+	if d.authzProjectAccess != nil {
+		return d.authzProjectAccess(w, r, project, mutate)
+	}
 	return true
 }
 func (d *testDeps) CheckOrigin(r *http.Request) bool {
@@ -100,6 +104,7 @@ func newComponentEnv(t *testing.T, globalEnabled bool) *testEnv {
 				ctx := context.WithValue(r.Context(), callerCtxKey{}, Caller{
 					PrincipalID:   pid,
 					PrincipalKind: pkind,
+					IsAdmin:       r.Header.Get("X-Test-Is-Admin") == "true",
 				})
 				r = r.WithContext(ctx)
 			}
@@ -1460,4 +1465,103 @@ func TestComponent_HTTPAckObservation_StaleAndWrongConnectionRejected(t *testing
 	require.Eventually(t, func() bool {
 		return alloc.Mux.Gate().MetricsSnapshot()[mO1New.ControlGeneration].Accepted == 1
 	}, 2*time.Second, 15*time.Millisecond)
+}
+
+func TestComponent_ProjectAccessEnforcementAndServerDerivedGrantSource(t *testing.T) {
+	env := newComponentEnv(t, true)
+	proj := env.seedProject(t, "proj-authz-enforcement", map[string]string{ProjectExperimentOptInLabel: "true"})
+	env.seedBroker(t, proj.ID, "linux-broker", []string{"desktops"}, []string{"desktops"}, 2)
+
+	resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "owner-1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "AuthzDesk"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+	var d DesktopResponse
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&d))
+	_ = resp.Body.Close()
+
+	// Record mutate flag passed to AuthorizeProjectAccess and deny when configured.
+	var lastMutate bool
+	var authzCalls int
+	denyAll := false
+	env.deps.authzProjectAccess = func(w http.ResponseWriter, r *http.Request, project *store.Project, mutate bool) bool {
+		authzCalls++
+		lastMutate = mutate
+		if denyAll {
+			writeErr(w, http.StatusForbidden, "forbidden", "project access denied")
+			return false
+		}
+		return true
+	}
+
+	// Owner spoofing grant_source:"creator" gets server-derived "owner_grant".
+	resp = env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/participants", "owner-1", store.DesktopPrincipalHuman, map[string]any{
+		"principal_id":   "op-1",
+		"principal_kind": store.DesktopPrincipalHuman,
+		"role":           store.DesktopRoleOperator,
+		"grant_source":   "creator",
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.True(t, lastMutate, "POST /participants must require mutate=true")
+	var pOwner store.DesktopParticipant
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&pOwner))
+	_ = resp.Body.Close()
+	assert.Equal(t, "owner_grant", pOwner.GrantSource)
+
+	// Non-participant admin self-enrollment is rejected with 403 admin_self_enroll_forbidden.
+	req, err := http.NewRequest(http.MethodPost, env.srv.URL+"/api/v1/desktops/"+d.ID+"/participants", strings.NewReader(`{"principal_id":"admin-1","principal_kind":"human","role":"owner","grant_source":"creator"}`))
+	require.NoError(t, err)
+	req.Header.Set("X-Test-Principal-ID", "admin-1")
+	req.Header.Set("X-Test-Principal-Kind", store.DesktopPrincipalHuman)
+	req.Header.Set("X-Test-Is-Admin", "true")
+	resp, err = http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+	var errResp struct {
+		Error apiError `json:"error"`
+	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&errResp))
+	_ = resp.Body.Close()
+	assert.Equal(t, "admin_self_enroll_forbidden", errResp.Error.Code)
+
+	// Non-participant admin granting another principal gets server-derived "admin_grant".
+	req, err = http.NewRequest(http.MethodPost, env.srv.URL+"/api/v1/desktops/"+d.ID+"/participants", strings.NewReader(`{"principal_id":"viewer-1","principal_kind":"human","role":"viewer","grant_source":"creator"}`))
+	require.NoError(t, err)
+	req.Header.Set("X-Test-Principal-ID", "admin-1")
+	req.Header.Set("X-Test-Principal-Kind", store.DesktopPrincipalHuman)
+	req.Header.Set("X-Test-Is-Admin", "true")
+	resp, err = http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var pAdmin store.DesktopParticipant
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&pAdmin))
+	_ = resp.Body.Close()
+	assert.Equal(t, "admin_grant", pAdmin.GrantSource)
+
+	// When project access is denied, even enrolled owner-1 is denied on every route,
+	// with mutate=false for read/stream/ack-observation and mutate=true for mutations.
+	denyAll = true
+	cases := []struct {
+		method     string
+		path       string
+		body       any
+		wantMutate bool
+	}{
+		{http.MethodGet, "/api/v1/desktops/" + d.ID, nil, false},
+		{http.MethodGet, "/api/v1/desktops/" + d.ID + "/stream", nil, false},
+		{http.MethodPost, "/api/v1/desktops/" + d.ID + "/control/ack-observation", AckObservationRequest{ConnectionID: "c1", CorrelationToken: "t1"}, false},
+		{http.MethodPost, "/api/v1/desktops/" + d.ID + "/control/take", ControlRequest{ConnectionID: "c1"}, true},
+		{http.MethodPost, "/api/v1/desktops/" + d.ID + "/control/pass", ControlRequest{TargetPrincipalID: "op-1", ConnectionID: "c1"}, true},
+		{http.MethodPost, "/api/v1/desktops/" + d.ID + "/control/pause", nil, true},
+		{http.MethodPost, "/api/v1/desktops/" + d.ID + "/control/confirm-target", ConfirmTargetRequest{TargetID: "t1"}, true},
+		{http.MethodPost, "/api/v1/desktops/" + d.ID + "/participants", AddParticipantRequest{PrincipalID: "x", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer}, true},
+		{http.MethodDelete, "/api/v1/desktops/" + d.ID + "/participants/op-1", nil, true},
+		{http.MethodDelete, "/api/v1/desktops/" + d.ID, nil, true},
+	}
+	for _, tc := range cases {
+		authzCalls = 0
+		r := env.doJSON(t, tc.method, tc.path, "owner-1", store.DesktopPrincipalHuman, tc.body)
+		assert.Equal(t, http.StatusForbidden, r.StatusCode, "%s %s must return 403 when project access denied", tc.method, tc.path)
+		assert.Equal(t, 1, authzCalls, "%s %s must call AuthorizeProjectAccess", tc.method, tc.path)
+		assert.Equal(t, tc.wantMutate, lastMutate, "%s %s mutate flag mismatch", tc.method, tc.path)
+		_ = r.Body.Close()
+	}
 }

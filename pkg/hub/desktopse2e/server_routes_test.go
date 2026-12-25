@@ -473,3 +473,513 @@ func TestComponent_RealHubServer_AdminManagementAndBoundaryIsolation(t *testing.
 	assert.Equal(t, http.StatusOK, r.StatusCode, "non-participant Hub admin must be able to delete desktop")
 	_ = r.Body.Close()
 }
+
+func TestComponent_RealHubServer_ScopedTokensRejectedOnDesktopRoutes(t *testing.T) {
+	client := enttest.NewClient(t)
+	st := entadapter.NewCompositeStore(client)
+	ctx := context.Background()
+
+	expPayload, err := json.Marshal(map[string]any{
+		"overrides": map[string]bool{
+			experiments.Desktops: true,
+		},
+	})
+	require.NoError(t, err)
+	_, err = st.UpsertHubSetting(ctx, "experiments", expPayload, "test", 0, "managed")
+	require.NoError(t, err)
+
+	proj := &store.Project{
+		ID:     uuid.NewString(),
+		Name:   "scoped-token-desktops",
+		Slug:   "scoped-token-desktops",
+		Labels: map[string]string{desktops.ProjectExperimentOptInLabel: "true"},
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+
+	otherProj := &store.Project{
+		ID:   uuid.NewString(),
+		Name: "other-project",
+		Slug: "other-project",
+	}
+	require.NoError(t, st.CreateProject(ctx, otherProj))
+
+	broker := &store.RuntimeBroker{
+		ID:     uuid.NewString(),
+		Name:   "flat-linux-scoped-test",
+		Slug:   "flat-linux-scoped-test",
+		Status: store.BrokerStatusOnline,
+		Capabilities: &store.BrokerCapabilities{
+			SupportedWorkloads: []string{store.BrokerWorkloadDesktops},
+			EnabledWorkloads:   []string{store.BrokerWorkloadDesktops},
+		},
+	}
+	require.NoError(t, st.CreateRuntimeBroker(ctx, broker))
+	require.NoError(t, st.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID:  proj.ID,
+		BrokerID:   broker.ID,
+		BrokerName: broker.Name,
+		Status:     store.BrokerStatusOnline,
+	}))
+
+	adapter := desktops.NewLocalBrokerAdapter()
+	adapter.RegisterBroker(broker.ID, desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
+		BrokerID:           broker.ID,
+		TargetID:           "linux:" + broker.ID,
+		SupportedWorkloads: []string{store.BrokerWorkloadDesktops},
+		EnabledWorkloads:   []string{store.BrokerWorkloadDesktops},
+		MaxDesktops:        2,
+		SourceFactory: func(ctx context.Context, desktopID, allocationID string) (desktop.CaptureSource, error) {
+			return desktop.NewSyntheticCaptureSource(desktop.MakeLiveTestFrame(32, 24, 1, 0x42)), nil
+		},
+	}))
+
+	cfg := hub.DefaultServerConfig()
+	cfg.DevAuthToken = "scion_dev_0123456789abcdef0123456789abcdef"
+	cfg.Debug = true
+	cfg.DesktopBrokerAdapter = adapter
+	srv, err := hub.New(cfg, st)
+	require.NoError(t, err)
+	ops := hub.NewOperationalSettings(st, koanf.New("."), koanf.New("."))
+	_, err = ops.Refresh(ctx)
+	require.NoError(t, err)
+	srv.SetOperationalSettings(ops)
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+
+	httpSrv := httptest.NewServer(srv.Handler())
+	t.Cleanup(httpSrv.Close)
+
+	alice := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "alice-uat@example.com",
+		DisplayName: "Alice",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	require.NoError(t, st.CreateUser(ctx, alice))
+
+	ownerRD, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleOwner, store.RoleScopeProject)
+	require.NoError(t, err)
+	for _, pid := range []string{proj.ID, otherProj.ID} {
+		_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID:               uuid.NewString(),
+			RoleDefinitionID: ownerRD.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      alice.ID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          pid,
+		})
+		require.NoError(t, err)
+	}
+
+	aliceJWT, _, err := srv.GetUserTokenService().MintAccessToken(hub.UserTokenSubject{
+		UserID:      alice.ID,
+		Email:       alice.Email,
+		DisplayName: alice.DisplayName,
+		Role:        alice.Role,
+		ClientType:  hub.ClientTypeWeb,
+	})
+	require.NoError(t, err)
+
+	doReqWithToken := func(token, method, path string, body any) *http.Response {
+		t.Helper()
+		var buf bytes.Buffer
+		if body != nil {
+			require.NoError(t, json.NewEncoder(&buf).Encode(body))
+		}
+		req, reqErr := http.NewRequest(method, httpSrv.URL+path, &buf)
+		require.NoError(t, reqErr)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, doErr := http.DefaultClient.Do(req)
+		require.NoError(t, doErr)
+		return resp
+	}
+
+	// Alice creates a desktop with her interactive session JWT (enrolled as owner).
+	createResp := doReqWithToken(aliceJWT, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{
+		Name: "Alice Desk",
+	})
+	require.Equal(t, http.StatusCreated, createResp.StatusCode)
+	var created desktops.DesktopResponse
+	require.NoError(t, json.NewDecoder(createResp.Body).Decode(&created))
+	_ = createResp.Body.Close()
+
+	// Mint two scoped UATs for Alice via the real /api/v1/auth/tokens endpoint:
+	// (1) UAT bounded to a different project with read-only agent:read scope,
+	// (2) UAT bounded to the desktop's project with read-only agent:read scope.
+	mintUAT := func(name, projectID string, scopes []string) string {
+		t.Helper()
+		r := doReqWithToken(aliceJWT, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
+			"name":      name,
+			"projectId": projectID,
+			"scopes":    scopes,
+		})
+		require.Equal(t, http.StatusCreated, r.StatusCode)
+		var out struct {
+			Token string `json:"token"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&out))
+		_ = r.Body.Close()
+		require.NotEmpty(t, out.Token)
+		return out.Token
+	}
+
+	crossProjectUAT := mintUAT("cross-proj-uat", otherProj.ID, []string{"agent:read"})
+	sameProjectReadOnlyUAT := mintUAT("same-proj-readonly-uat", proj.ID, []string{"agent:read"})
+
+	for _, tc := range []struct {
+		name  string
+		token string
+	}{
+		{name: "cross-project read-only UAT", token: crossProjectUAT},
+		{name: "same-project read-only UAT", token: sameProjectReadOnlyUAT},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := doReqWithToken(tc.token, http.MethodGet, "/api/v1/desktops/"+created.ID+"/stream", nil)
+			assert.Contains(t, []int{http.StatusUnauthorized, http.StatusForbidden}, r.StatusCode, "scoped UAT must be rejected on GET /stream")
+			_ = r.Body.Close()
+
+			r = doReqWithToken(tc.token, http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/take", desktops.ControlRequest{
+				ConnectionID: "conn-1",
+			})
+			assert.Contains(t, []int{http.StatusUnauthorized, http.StatusForbidden}, r.StatusCode, "scoped UAT must be rejected on POST /control/take")
+			_ = r.Body.Close()
+
+			r = doReqWithToken(tc.token, http.MethodPost, "/api/v1/desktops/"+created.ID+"/participants", desktops.AddParticipantRequest{
+				PrincipalID: "someone", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer,
+			})
+			assert.Contains(t, []int{http.StatusUnauthorized, http.StatusForbidden}, r.StatusCode, "scoped UAT must be rejected on POST /participants")
+			_ = r.Body.Close()
+
+			r = doReqWithToken(tc.token, http.MethodDelete, "/api/v1/desktops/"+created.ID, nil)
+			assert.Contains(t, []int{http.StatusUnauthorized, http.StatusForbidden}, r.StatusCode, "scoped UAT must be rejected on DELETE /desktops/{id}")
+			_ = r.Body.Close()
+		})
+	}
+
+	// Verify the desktop was not deleted and Alice's interactive session JWT still works.
+	getResp := doReqWithToken(aliceJWT, http.MethodGet, "/api/v1/desktops/"+created.ID, nil)
+	assert.Equal(t, http.StatusOK, getResp.StatusCode)
+	_ = getResp.Body.Close()
+}
+
+func TestComponent_RealHubServer_RemovedProjectMemberDeniedEvenWithStaleParticipant(t *testing.T) {
+	client := enttest.NewClient(t)
+	st := entadapter.NewCompositeStore(client)
+	ctx := context.Background()
+
+	expPayload, err := json.Marshal(map[string]any{
+		"overrides": map[string]bool{
+			experiments.Desktops: true,
+		},
+	})
+	require.NoError(t, err)
+	_, err = st.UpsertHubSetting(ctx, "experiments", expPayload, "test", 0, "managed")
+	require.NoError(t, err)
+
+	proj := &store.Project{
+		ID:     uuid.NewString(),
+		Name:   "removed-member-desktops",
+		Slug:   "removed-member-desktops",
+		Labels: map[string]string{desktops.ProjectExperimentOptInLabel: "true"},
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+
+	broker := &store.RuntimeBroker{
+		ID:     uuid.NewString(),
+		Name:   "flat-linux-removed-member",
+		Slug:   "flat-linux-removed-member",
+		Status: store.BrokerStatusOnline,
+		Capabilities: &store.BrokerCapabilities{
+			SupportedWorkloads: []string{store.BrokerWorkloadDesktops},
+			EnabledWorkloads:   []string{store.BrokerWorkloadDesktops},
+		},
+	}
+	require.NoError(t, st.CreateRuntimeBroker(ctx, broker))
+	require.NoError(t, st.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID:  proj.ID,
+		BrokerID:   broker.ID,
+		BrokerName: broker.Name,
+		Status:     store.BrokerStatusOnline,
+	}))
+
+	adapter := desktops.NewLocalBrokerAdapter()
+	adapter.RegisterBroker(broker.ID, desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
+		BrokerID:           broker.ID,
+		TargetID:           "linux:" + broker.ID,
+		SupportedWorkloads: []string{store.BrokerWorkloadDesktops},
+		EnabledWorkloads:   []string{store.BrokerWorkloadDesktops},
+		MaxDesktops:        2,
+		SourceFactory: func(ctx context.Context, desktopID, allocationID string) (desktop.CaptureSource, error) {
+			return desktop.NewSyntheticCaptureSource(desktop.MakeLiveTestFrame(32, 24, 1, 0x42)), nil
+		},
+	}))
+
+	cfg := hub.DefaultServerConfig()
+	cfg.DevAuthToken = "scion_dev_0123456789abcdef0123456789abcdef"
+	cfg.Debug = true
+	cfg.DesktopBrokerAdapter = adapter
+	srv, err := hub.New(cfg, st)
+	require.NoError(t, err)
+	ops := hub.NewOperationalSettings(st, koanf.New("."), koanf.New("."))
+	_, err = ops.Refresh(ctx)
+	require.NoError(t, err)
+	srv.SetOperationalSettings(ops)
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+
+	httpSrv := httptest.NewServer(srv.Handler())
+	t.Cleanup(httpSrv.Close)
+
+	bob := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "bob-removed@example.com",
+		DisplayName: "Bob",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	require.NoError(t, st.CreateUser(ctx, bob))
+
+	ownerRD, err := st.GetRoleDefinitionByName(ctx, store.ProjectRoleOwner, store.RoleScopeProject)
+	require.NoError(t, err)
+	bobBindingID := uuid.NewString()
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               bobBindingID,
+		RoleDefinitionID: ownerRD.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      bob.ID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          proj.ID,
+	})
+	require.NoError(t, err)
+
+	bobJWT, _, err := srv.GetUserTokenService().MintAccessToken(hub.UserTokenSubject{
+		UserID:      bob.ID,
+		Email:       bob.Email,
+		DisplayName: bob.DisplayName,
+		Role:        bob.Role,
+		ClientType:  hub.ClientTypeWeb,
+	})
+	require.NoError(t, err)
+
+	doReqWithToken := func(token, method, path string, body any) *http.Response {
+		t.Helper()
+		var buf bytes.Buffer
+		if body != nil {
+			require.NoError(t, json.NewEncoder(&buf).Encode(body))
+		}
+		req, reqErr := http.NewRequest(method, httpSrv.URL+path, &buf)
+		require.NoError(t, reqErr)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, doErr := http.DefaultClient.Do(req)
+		require.NoError(t, doErr)
+		return resp
+	}
+
+	// Bob creates desktop (so Bob has an owner DesktopParticipant row).
+	createResp := doReqWithToken(bobJWT, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{
+		Name: "Bob Desk",
+	})
+	require.Equal(t, http.StatusCreated, createResp.StatusCode)
+	var created desktops.DesktopResponse
+	require.NoError(t, json.NewDecoder(createResp.Body).Decode(&created))
+	_ = createResp.Body.Close()
+
+	// Remove Bob from the project while leaving his DesktopParticipant row intact.
+	require.NoError(t, st.DeleteRoleBinding(ctx, bobBindingID))
+
+	// Bob must now be denied (403) on GET /{id}, GET /stream, POST /control/take, and DELETE /{id}.
+	r := doReqWithToken(bobJWT, http.MethodGet, "/api/v1/desktops/"+created.ID, nil)
+	assert.Equal(t, http.StatusForbidden, r.StatusCode, "removed project member must be denied on GET /{id}")
+	_ = r.Body.Close()
+
+	r = doReqWithToken(bobJWT, http.MethodGet, "/api/v1/desktops/"+created.ID+"/stream", nil)
+	assert.Equal(t, http.StatusForbidden, r.StatusCode, "removed project member must be denied on GET /stream")
+	_ = r.Body.Close()
+
+	r = doReqWithToken(bobJWT, http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/take", desktops.ControlRequest{
+		ConnectionID: "conn-bob",
+	})
+	assert.Equal(t, http.StatusForbidden, r.StatusCode, "removed project member must be denied on POST /control/take")
+	_ = r.Body.Close()
+
+	r = doReqWithToken(bobJWT, http.MethodDelete, "/api/v1/desktops/"+created.ID, nil)
+	assert.Equal(t, http.StatusForbidden, r.StatusCode, "removed project member must be denied on DELETE /{id}")
+	_ = r.Body.Close()
+}
+
+func TestComponent_RealHubServer_AdminSelfEnrollForbiddenAndServerDerivedGrantSource(t *testing.T) {
+	client := enttest.NewClient(t)
+	st := entadapter.NewCompositeStore(client)
+	ctx := context.Background()
+
+	expPayload, err := json.Marshal(map[string]any{
+		"overrides": map[string]bool{
+			experiments.Desktops: true,
+		},
+	})
+	require.NoError(t, err)
+	_, err = st.UpsertHubSetting(ctx, "experiments", expPayload, "test", 0, "managed")
+	require.NoError(t, err)
+
+	proj := &store.Project{
+		ID:     uuid.NewString(),
+		Name:   "admin-self-enroll-desktops",
+		Slug:   "admin-self-enroll-desktops",
+		Labels: map[string]string{desktops.ProjectExperimentOptInLabel: "true"},
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+
+	broker := &store.RuntimeBroker{
+		ID:     uuid.NewString(),
+		Name:   "flat-linux-self-enroll",
+		Slug:   "flat-linux-self-enroll",
+		Status: store.BrokerStatusOnline,
+		Capabilities: &store.BrokerCapabilities{
+			SupportedWorkloads: []string{store.BrokerWorkloadDesktops},
+			EnabledWorkloads:   []string{store.BrokerWorkloadDesktops},
+		},
+	}
+	require.NoError(t, st.CreateRuntimeBroker(ctx, broker))
+	require.NoError(t, st.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID:  proj.ID,
+		BrokerID:   broker.ID,
+		BrokerName: broker.Name,
+		Status:     store.BrokerStatusOnline,
+	}))
+
+	adapter := desktops.NewLocalBrokerAdapter()
+	adapter.RegisterBroker(broker.ID, desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
+		BrokerID:           broker.ID,
+		TargetID:           "linux:" + broker.ID,
+		SupportedWorkloads: []string{store.BrokerWorkloadDesktops},
+		EnabledWorkloads:   []string{store.BrokerWorkloadDesktops},
+		MaxDesktops:        2,
+		SourceFactory: func(ctx context.Context, desktopID, allocationID string) (desktop.CaptureSource, error) {
+			return desktop.NewSyntheticCaptureSource(desktop.MakeLiveTestFrame(32, 24, 1, 0x42)), nil
+		},
+	}))
+
+	cfg := hub.DefaultServerConfig()
+	cfg.DevAuthToken = "scion_dev_0123456789abcdef0123456789abcdef"
+	cfg.Debug = true
+	cfg.DesktopBrokerAdapter = adapter
+	srv, err := hub.New(cfg, st)
+	require.NoError(t, err)
+	ops := hub.NewOperationalSettings(st, koanf.New("."), koanf.New("."))
+	_, err = ops.Refresh(ctx)
+	require.NoError(t, err)
+	srv.SetOperationalSettings(ops)
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+
+	httpSrv := httptest.NewServer(srv.Handler())
+	t.Cleanup(httpSrv.Close)
+
+	hubAdminUser := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "hub-admin-enroll@example.com",
+		DisplayName: "Hub Admin",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	require.NoError(t, st.CreateUser(ctx, hubAdminUser))
+	hubAdminRD, err := st.GetRoleDefinitionByName(ctx, store.SystemRoleHubAdmin, store.RoleScopeSystem)
+	require.NoError(t, err)
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.NewString(),
+		RoleDefinitionID: hubAdminRD.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      hubAdminUser.ID,
+		ScopeType:        store.RoleScopeSystem,
+		ScopeID:          "",
+	})
+	require.NoError(t, err)
+	adminToken, _, err := srv.GetUserTokenService().MintAccessToken(hub.UserTokenSubject{
+		UserID:      hubAdminUser.ID,
+		Email:       hubAdminUser.Email,
+		DisplayName: hubAdminUser.DisplayName,
+		Role:        hubAdminUser.Role,
+		ClientType:  hub.ClientTypeWeb,
+	})
+	require.NoError(t, err)
+
+	doReqWithToken := func(token, method, path string, body any) *http.Response {
+		t.Helper()
+		var buf bytes.Buffer
+		if body != nil {
+			require.NoError(t, json.NewEncoder(&buf).Encode(body))
+		}
+		req, reqErr := http.NewRequest(method, httpSrv.URL+path, &buf)
+		require.NoError(t, reqErr)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, doErr := http.DefaultClient.Do(req)
+		require.NoError(t, doErr)
+		return resp
+	}
+
+	// Creator (dev auth) creates desktop.
+	createResp := doReqWithToken(cfg.DevAuthToken, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{
+		Name: "Self Enroll Desk",
+	})
+	require.Equal(t, http.StatusCreated, createResp.StatusCode)
+	var created desktops.DesktopResponse
+	require.NoError(t, json.NewDecoder(createResp.Body).Decode(&created))
+	_ = createResp.Body.Close()
+
+	// 1. Non-participant Hub admin attempting to self-enroll gets 403 admin_self_enroll_forbidden.
+	r := doReqWithToken(adminToken, http.MethodPost, "/api/v1/desktops/"+created.ID+"/participants", map[string]any{
+		"principal_id":   hubAdminUser.ID,
+		"principal_kind": store.DesktopPrincipalHuman,
+		"role":           store.DesktopRoleOwner,
+		"grant_source":   "creator",
+	})
+	assert.Equal(t, http.StatusForbidden, r.StatusCode)
+	var errBody struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.NewDecoder(r.Body).Decode(&errBody))
+	_ = r.Body.Close()
+	assert.Equal(t, "admin_self_enroll_forbidden", errBody.Error.Code)
+
+	// Subsequent /stream and /control/take remain 403.
+	r = doReqWithToken(adminToken, http.MethodGet, "/api/v1/desktops/"+created.ID+"/stream", nil)
+	assert.Equal(t, http.StatusForbidden, r.StatusCode)
+	_ = r.Body.Close()
+
+	r = doReqWithToken(adminToken, http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/take", desktops.ControlRequest{
+		ConnectionID: "admin-conn",
+	})
+	assert.Equal(t, http.StatusForbidden, r.StatusCode)
+	_ = r.Body.Close()
+
+	// 2. Non-owner Hub admin granting another principal with spoofed grant_source:"creator"
+	//    results in server-derived "admin_grant".
+	r = doReqWithToken(adminToken, http.MethodPost, "/api/v1/desktops/"+created.ID+"/participants", map[string]any{
+		"principal_id":   "other-user-1",
+		"principal_kind": store.DesktopPrincipalHuman,
+		"role":           store.DesktopRoleViewer,
+		"grant_source":   "creator",
+	})
+	require.Equal(t, http.StatusOK, r.StatusCode)
+	var adminGranted store.DesktopParticipant
+	require.NoError(t, json.NewDecoder(r.Body).Decode(&adminGranted))
+	_ = r.Body.Close()
+	assert.Equal(t, "admin_grant", adminGranted.GrantSource)
+
+	// 3. Desktop owner granting another principal with spoofed grant_source:"creator"
+	//    results in server-derived "owner_grant".
+	r = doReqWithToken(cfg.DevAuthToken, http.MethodPost, "/api/v1/desktops/"+created.ID+"/participants", map[string]any{
+		"principal_id":   "other-user-2",
+		"principal_kind": store.DesktopPrincipalHuman,
+		"role":           store.DesktopRoleOperator,
+		"grant_source":   "creator",
+	})
+	require.Equal(t, http.StatusOK, r.StatusCode)
+	var ownerGranted store.DesktopParticipant
+	require.NoError(t, json.NewDecoder(r.Body).Decode(&ownerGranted))
+	_ = r.Body.Close()
+	assert.Equal(t, "owner_grant", ownerGranted.GrantSource)
+}
