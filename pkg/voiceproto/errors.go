@@ -63,9 +63,18 @@ const (
 	// a different outcome (failed, not sent, queued, cancelled, recalled) or
 	// one the receipt does not establish (read, seen).
 	InvariantReasonFalseOutcomeClaim InvariantReason = "false_outcome_claim"
-	// InvariantReasonNonCanonicalText: the text is not one of the allowed
-	// sentences for a denied, unknown or ambiguous receipt.
+	// InvariantReasonNonCanonicalText: retained in the closed enum for log
+	// compatibility; receipts now report the outcome-specific reasons below.
 	InvariantReasonNonCanonicalText InvariantReason = "non_canonical_text"
+	// InvariantReasonDeniedNonCanonical: the text is not one of the allowed
+	// sentences for a denied receipt.
+	InvariantReasonDeniedNonCanonical InvariantReason = "denied_non_canonical"
+	// InvariantReasonUnknownNonCanonical: the text is not one of the allowed
+	// sentences for an unknown (delivery unconfirmed) receipt.
+	InvariantReasonUnknownNonCanonical InvariantReason = "unknown_non_canonical"
+	// InvariantReasonAmbiguousNonCanonical: the text is not one of the allowed
+	// sentences for an ambiguous receipt.
+	InvariantReasonAmbiguousNonCanonical InvariantReason = "ambiguous_non_canonical"
 	// InvariantReasonUnsupportedOutcome: the receipt outcome has no
 	// allowlist.
 	InvariantReasonUnsupportedOutcome InvariantReason = "unsupported_outcome"

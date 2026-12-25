@@ -1824,19 +1824,19 @@ func EnforceReceiptInvariantWithDirectory(receipt ToolResultMessage, providerTex
 		if matchesDeniedCanonical(receipt, trimmed) {
 			return trimmed, ""
 		}
-		return canonical, InvariantReasonNonCanonicalText
+		return canonical, InvariantReasonDeniedNonCanonical
 
 	case ToolOutcomeUnknown:
 		if matchesUnknownCanonical(receipt, trimmed) {
 			return trimmed, ""
 		}
-		return canonical, InvariantReasonNonCanonicalText
+		return canonical, InvariantReasonUnknownNonCanonical
 
 	case ToolOutcomeAmbiguous:
 		if matchesAmbiguousCanonical(receipt, trimmed, directory) {
 			return trimmed, ""
 		}
-		return canonical, InvariantReasonNonCanonicalText
+		return canonical, InvariantReasonAmbiguousNonCanonical
 
 	default:
 		return canonical, InvariantReasonUnsupportedOutcome

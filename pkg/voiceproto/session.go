@@ -198,6 +198,9 @@ type ReplyDiagEvent struct {
 
 // SessionConfig configures a deterministic Hub Voice Session.
 type SessionConfig struct {
+	// DiagProvider is the bounded provider name ("openai" or "gemini") reported
+	// in per-turn diagnostics; any other value is reported as "unknown".
+	DiagProvider       string
 	SessionID          string
 	UserID             string
 	ConversationID     string
@@ -499,6 +502,10 @@ type Session struct {
 	sendingRequests      map[string]struct{}
 	replyDiagHookID      uint64
 	onReplyDiag          func(ReplyDiagEvent)
+	turnDiagMu           sync.RWMutex
+	onTurnDiag           func(TurnDiagEvent)
+	turnDiagHookID       uint64
+	diagProvider         string
 	playbackStartCheck   func(PlaybackKind, []string) error
 	extSubprotocol       bool
 	inboxReadV1          bool
@@ -589,6 +596,7 @@ func NewSession(provider Provider, dispatcher Dispatcher, cfg SessionConfig) *Se
 	}
 	sess := &Session{
 		sessionID:            sid,
+		diagProvider:         cfg.DiagProvider,
 		userID:               cfg.UserID,
 		conversationID:       cfg.ConversationID,
 		provider:             provider,
@@ -1526,6 +1534,13 @@ func (s *Session) HandleInputEnd(ctx context.Context, msg InputEndMessage) error
 // reservation so concurrent reads, delayed replies, cancellation, and idle
 // checks remain responsive without blocking behind slow upstream turns.
 func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate ExecGate) error {
+	dg := s.newTurnDiag(t.RequestID)
+	err := s.runCommittedTurn(ctx, t, gate, dg)
+	dg.finish(err)
+	return err
+}
+
+func (s *Session) runCommittedTurn(ctx context.Context, t *CommittedTurn, gate ExecGate, dg *turnDiag) error {
 	in := t
 	pcm := t.PCM
 	t.PCM = nil
@@ -1597,6 +1612,7 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 	// trips, zero reads, zero sends, and zero drafts.
 	if s.hasCatalog && in.Transcript != "" {
 		if matched, negative := catalog.MatchHelpIntent(in.Transcript); matched {
+			dg.fastPath(TurnOpHelp, inputCategoryFor(in.Transcript, nil))
 			clear(pcm)
 			return s.handleHelpIntentLocked(turnCtx, provider, in, turnEpoch, turnID, negative)
 		}
@@ -1606,6 +1622,7 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 	// audio-only turns never match.
 	if s.spokenPlayAllowed && in.Transcript != "" {
 		if intent, ok := MatchSpokenPlayIntent(in.Transcript); ok {
+			dg.fastPath(TurnOpSpokenPlay, inputCategoryFor(in.Transcript, nil))
 			clear(pcm)
 			return s.handleSpokenPlayLocked(turnCtx, provider, in, turnEpoch, turnID, intent)
 		}
@@ -1655,6 +1672,8 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 			sealedEv.Clear()
 		}()
 	}
+
+	dg.planned(plan, err, in.Transcript, sealedEv)
 
 	s.mu.Lock()
 	evObserver := s.evidenceObserver
@@ -1775,6 +1794,7 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		if reqID == "" {
 			reqID = in.RequestID
 		}
+		groundingRan := s.enforcePreSendGround
 		s.mu.Unlock()
 
 		var gateErr error
@@ -1805,6 +1825,7 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		if gateErr != nil {
 			return s.rejectTurnNotExecuted(turnCtx, t, gateErr)
 		}
+		dg.sendResolved(outcome, sendErr, groundingRan)
 		if sendErr != nil {
 			return sendErr
 		}

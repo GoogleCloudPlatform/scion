@@ -128,6 +128,7 @@ type SessionRecord struct {
 	turnRefByReqID     map[string]string
 	turnRefReqOrder    []string
 	turnRefByMsgID     map[string]string
+	clarifyOriginRef   string
 	turnRefMsgOrder    []string
 	lastConnRef        string
 }
@@ -736,4 +737,22 @@ func (r *SessionRegistry) removeRecordLocked(sessionID, ownerUserID string) {
 	} else {
 		r.byUserID[ownerUserID] = list
 	}
+}
+
+// SetClarifyOrigin records the turn_ref of a turn that ended by asking the user
+// a clarification, so the next admitted turn can link back to it.
+func (r *SessionRecord) SetClarifyOrigin(turnRef string) {
+	r.replyMetaMu.Lock()
+	defer r.replyMetaMu.Unlock()
+	r.clarifyOriginRef = turnRef
+}
+
+// TakeClarifyOrigin returns and clears the open clarification's originating
+// turn_ref, or "" when none is open.
+func (r *SessionRecord) TakeClarifyOrigin() string {
+	r.replyMetaMu.Lock()
+	defer r.replyMetaMu.Unlock()
+	ref := r.clarifyOriginRef
+	r.clarifyOriginRef = ""
+	return ref
 }
