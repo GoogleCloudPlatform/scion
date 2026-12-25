@@ -232,7 +232,27 @@ func hubCreateResult(agentName string, resp *hubclient.CreateAgentResponse, fall
 			result.Details["runtimeBrokerName"] = resp.Agent.RuntimeBrokerName
 		}
 	}
+	if resp.BrokerSelectionTier != "" {
+		result.Details["brokerSelectionTier"] = resp.BrokerSelectionTier
+	}
 	return result
+}
+
+// brokerSelectionTierLabel formats a BrokerSelectionTier value for human-readable
+// parenthetical display in CLI output.
+func brokerSelectionTierLabel(tier string) string {
+	switch tier {
+	case api.BrokerSelectionTierProjectDefault:
+		return "project default"
+	case api.BrokerSelectionTierHubDefault:
+		return "hub default"
+	case api.BrokerSelectionTierAuto:
+		return "auto-selected"
+	case api.BrokerSelectionTierExplicit:
+		return "explicit"
+	default:
+		return ""
+	}
 }
 
 // writeHubCreateText prints the text result of a scion create through a
@@ -246,6 +266,11 @@ func writeHubCreateText(w io.Writer, agentName string, resp *hubclient.CreateAge
 			brokerInfo = fmt.Sprintf(" on broker %s", resp.Agent.RuntimeBrokerName)
 		} else if resp.Agent.RuntimeBrokerID != "" {
 			brokerInfo = fmt.Sprintf(" on broker %s", resp.Agent.RuntimeBrokerID)
+		}
+		if brokerInfo != "" {
+			if tierLabel := brokerSelectionTierLabel(resp.BrokerSelectionTier); tierLabel != "" {
+				brokerInfo = fmt.Sprintf("%s (%s)", brokerInfo, tierLabel)
+			}
 		}
 		fmt.Fprintf(&b, "Agent '%s' created via Hub%s.\n", agentName, brokerInfo)
 		fmt.Fprintf(&b, "Agent Slug: %s\n", resp.Agent.Slug)
