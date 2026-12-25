@@ -206,3 +206,162 @@ func TestMultiIdentityP3_AdminMergeEndToEnd_AndLiveAllowSelfServiceMerge(t *test
 	require.Len(t, listResp.Merges, 1)
 	assert.Equal(t, src.ID, listResp.Merges[0].SourceUserID)
 }
+
+func TestMultiIdentityP3_UserMessagesStream_RefusesSuspendedAndMerged(t *testing.T) {
+	ctx := context.Background()
+	srv, st := testServer(t)
+	ep := NewChannelEventPublisher()
+	defer ep.Close()
+	srv.SetEventPublisher(ep)
+
+	for _, tc := range []struct {
+		name   string
+		mutate func(t *testing.T, u *store.User)
+		email  string
+	}{
+		{
+			name:  "suspended user stream closed on recheck and refused on reconnect",
+			email: "stream-susp@example.com",
+			mutate: func(t *testing.T, u *store.User) {
+				u.Status = store.UserStatusSuspended
+				require.NoError(t, st.UpdateUser(ctx, u))
+			},
+		},
+		{
+			name:  "merged user stream closed on recheck and refused on reconnect",
+			email: "stream-merged@example.com",
+			mutate: func(t *testing.T, u *store.User) {
+				require.NoError(t, st.MarkUserMerged(ctx, u.ID))
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u := &store.User{
+				ID:          uuid.NewString(),
+				Email:       tc.email,
+				DisplayName: "Stream User",
+				Role:        store.UserRoleMember,
+				Status:      store.UserStatusActive,
+			}
+			require.NoError(t, st.CreateUser(ctx, u))
+
+			authCtx := contextWithIdentity(ctx, NewAuthenticatedUser(u.ID, u.Email, u.DisplayName, u.Role, "web"))
+			authCtx = contextWithCredentialContext(authCtx, CredentialContext{Kind: CredentialKindInteractive})
+
+			// 1. Active user is admitted and receives SSE headers.
+			streamCtx, cancel := context.WithCancel(authCtx)
+			defer cancel()
+			rec := newStreamingRecorder()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				srv.handleUserMessagesStream(rec, httptest.NewRequest(http.MethodGet, "/api/v1/users/me/messages/stream", nil).WithContext(streamCtx))
+			}()
+
+			require.Eventually(t, func() bool {
+				return rec.flushedCount() > 0
+			}, 2*time.Second, 10*time.Millisecond, "active user stream should be admitted and flush headers")
+			assert.Equal(t, http.StatusOK, rec.Code)
+
+			// 2. Mutate user status to suspended/merged and publish an ordinary membership change.
+			tc.mutate(t, u)
+			srv.publishMembershipChanged(u.ID, "proj-recheck")
+
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				cancel()
+				t.Fatal("expected open stream to close when user status became non-active")
+			}
+
+			// 3. Reconnecting directly with the non-active user is refused with 403.
+			rec2 := httptest.NewRecorder()
+			srv.handleUserMessagesStream(rec2, httptest.NewRequest(http.MethodGet, "/api/v1/users/me/messages/stream", nil).WithContext(authCtx))
+			assert.Equal(t, http.StatusForbidden, rec2.Code)
+		})
+	}
+}
+
+func TestMultiIdentityP3_ProxyHeaderLogin_AfterMergeDoesNotDuplicate(t *testing.T) {
+	ctx := context.Background()
+	srv, st := testServer(t)
+	setServerExperimentDefault(t, srv, experiments.HubMultiIdentity, true)
+
+	admin := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "proxy-admin@example.com",
+		DisplayName: "Admin",
+		Role:        store.UserRoleAdmin,
+		Status:      store.UserStatusActive,
+	}
+	src := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "proxy-legacy-src@example.com",
+		DisplayName: "Legacy Src",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	tgt := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "proxy-legacy-tgt@example.com",
+		DisplayName: "Legacy Tgt",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	require.NoError(t, st.CreateUser(ctx, admin))
+	require.NoError(t, st.CreateUser(ctx, src))
+	require.NoError(t, st.CreateUser(ctx, tgt))
+	ensureSuperAdminRoleBinding(ctx, st, admin.ID)
+
+	adminTok, _, err := srv.userTokenService.MintAccessToken(UserTokenSubject{
+		UserID:      admin.ID,
+		Email:       admin.Email,
+		DisplayName: admin.DisplayName,
+		Role:        admin.Role,
+		ClientType:  ClientTypeWeb,
+		AuthTime:    time.Now().UTC().Unix(),
+	})
+	require.NoError(t, err)
+
+	// Merge legacy source (no external_identities row) into target.
+	prevBody, _ := json.Marshal(multiidentity.AdminMergePreviewRequest{SourceUserID: src.ID, TargetUserID: tgt.ID})
+	prevRec := httptest.NewRecorder()
+	prevReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/users/merge/preview", bytes.NewReader(prevBody))
+	prevReq.Header.Set("Authorization", "Bearer "+adminTok)
+	srv.Handler().ServeHTTP(prevRec, prevReq)
+	require.Equal(t, http.StatusOK, prevRec.Code)
+	var preview multiidentity.MergePreviewResponse
+	require.NoError(t, json.Unmarshal(prevRec.Body.Bytes(), &preview))
+
+	commitBody, _ := json.Marshal(multiidentity.AdminMergeCommitRequest{
+		SourceUserID: src.ID, TargetUserID: tgt.ID, PreviewHash: preview.PreviewHash,
+	})
+	commitRec := httptest.NewRecorder()
+	commitReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/users/merge/commit", bytes.NewReader(commitBody))
+	commitReq.Header.Set("Authorization", "Bearer "+adminTok)
+	srv.Handler().ServeHTTP(commitRec, commitReq)
+	require.Equal(t, http.StatusOK, commitRec.Code)
+
+	beforeUsers, err := st.ListUsers(ctx, store.UserFilter{}, store.ListOptions{Limit: 100})
+	require.NoError(t, err)
+
+	// Proxy-header login with A's original email must NOT create a third profile and must return 403.
+	ws := newTestWebServer(t, WebServerConfig{
+		AuthMode: "proxy",
+		ProxyAuthenticator: &mockProxyAuthenticator{user: &ProxyUserInfo{
+			Subject:     "sub-proxy-legacy-src",
+			Email:       "proxy-legacy-src@example.com",
+			DisplayName: "Legacy Src",
+			Domain:      "example.com",
+		}},
+	})
+	ws.SetStore(st)
+
+	rec := httptest.NewRecorder()
+	ws.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	afterUsers, err := st.ListUsers(ctx, store.UserFilter{}, store.ListOptions{Limit: 100})
+	require.NoError(t, err)
+	assert.Equal(t, beforeUsers.TotalCount, afterUsers.TotalCount, "proxy-header login for merged email must not provision a duplicate user")
+}

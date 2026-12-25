@@ -24,6 +24,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/conversation"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/conversationparticipant"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/groupmembership"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/notification"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/rolebinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/schedule"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/voiceplaybacklease"
@@ -343,4 +344,161 @@ func TestUserMergeStore_ExecuteAllCategoriesAndCollisions(t *testing.T) {
 	gotPref, err := client.VoiceProactivePreference.Query().Where(voiceproactivepreference.IDEQ(tgtUID)).Only(ctx)
 	require.NoError(t, err)
 	assert.True(t, gotPref.Enabled)
+}
+
+func TestUserMergeStore_NotificationsPeriodDedupe(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+
+	src := &store.User{ID: uuid.NewString(), Email: "notif-src@example.com", DisplayName: "Src", Role: store.UserRoleMember, Status: store.UserStatusActive}
+	tgt := &store.User{ID: uuid.NewString(), Email: "notif-tgt@example.com", DisplayName: "Tgt", Role: store.UserRoleMember, Status: store.UserStatusActive}
+	require.NoError(t, cs.CreateUser(ctx, src))
+	require.NoError(t, cs.CreateUser(ctx, tgt))
+
+	projID := uuid.New()
+	require.NoError(t, client.Project.Create().SetID(projID).SetName("NP").SetSlug("np").SetOwnerID(tgt.ID).Exec(ctx))
+	ag, err := client.Agent.Create().SetSlug("nag").SetName("Nag").SetProjectID(projID).SetStatus(agent.StatusStopped).Save(ctx)
+	require.NoError(t, err)
+
+	period := time.Now().UTC().Truncate(time.Microsecond)
+	otherPeriod := period.Add(time.Minute)
+	subSrc, err := client.NotificationSubscription.Create().
+		SetProjectID(projID).SetScope("agent").SetAgentID(ag.ID).
+		SetSubscriberType("user").SetSubscriberID(src.ID).SetTriggerActivities(`["WAITING_FOR_INPUT"]`).SetCreatedBy(src.ID).Save(ctx)
+	require.NoError(t, err)
+	subTgt, err := client.NotificationSubscription.Create().
+		SetProjectID(projID).SetScope("agent").SetAgentID(ag.ID).
+		SetSubscriberType("user").SetSubscriberID(tgt.ID).SetTriggerActivities(`["WAITING_FOR_INPUT"]`).SetCreatedBy(tgt.ID).Save(ctx)
+	require.NoError(t, err)
+
+	// Colliding per-period notification on source and target.
+	require.NoError(t, client.Notification.Create().
+		SetSubscriptionID(subSrc.ID).SetAgentID(ag.ID).SetProjectID(projID).
+		SetSubscriberType("user").SetSubscriberID(src.ID).SetStatus("WAITING_FOR_INPUT").
+		SetMessage("colliding").SetActivitySince(period).Exec(ctx))
+	require.NoError(t, client.Notification.Create().
+		SetSubscriptionID(subTgt.ID).SetAgentID(ag.ID).SetProjectID(projID).
+		SetSubscriberType("user").SetSubscriberID(tgt.ID).SetStatus("WAITING_FOR_INPUT").
+		SetMessage("target-kept").SetActivitySince(period).Exec(ctx))
+	// Non-colliding per-period notification on source.
+	require.NoError(t, client.Notification.Create().
+		SetSubscriptionID(subSrc.ID).SetAgentID(ag.ID).SetProjectID(projID).
+		SetSubscriberType("user").SetSubscriberID(src.ID).SetStatus("WAITING_FOR_INPUT").
+		SetMessage("non-colliding").SetActivitySince(otherPeriod).Exec(ctx))
+
+	var execRes *store.UserMergeExecResult
+	err = cs.WithTx(ctx, func(tx store.Store) error {
+		var txErr error
+		execRes, txErr = tx.ExecuteUserMergeTx(ctx, store.UserMergeExecParams{
+			SourceUserID: src.ID,
+			TargetUserID: tgt.ID,
+		})
+		return txErr
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, execRes.Deduplicated["notifications"])
+	assert.Equal(t, 1, execRes.Moved["notifications"])
+
+	tgtNotifs, err := client.Notification.Query().
+		Where(notification.SubscriberTypeEQ("user"), notification.SubscriberIDEQ(tgt.ID)).All(ctx)
+	require.NoError(t, err)
+	assert.Len(t, tgtNotifs, 2)
+}
+
+func TestUserMergeStore_BuiltinRoleBindingActivePrecedence(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+
+	src := &store.User{ID: uuid.NewString(), Email: "rb-src@example.com", DisplayName: "Src", Role: store.UserRoleMember, Status: store.UserStatusActive}
+	tgt := &store.User{ID: uuid.NewString(), Email: "rb-tgt@example.com", DisplayName: "Tgt", Role: store.UserRoleMember, Status: store.UserStatusActive}
+	require.NoError(t, cs.CreateUser(ctx, src))
+	require.NoError(t, cs.CreateUser(ctx, tgt))
+
+	projID := uuid.New()
+	require.NoError(t, client.Project.Create().SetID(projID).SetName("RP").SetSlug("rp").SetOwnerID(tgt.ID).Exec(ctx))
+
+	rdOwner, err := client.RoleDefinition.Create().SetName("project-owner").SetScopeType("project").SetPermissions([]string{"*"}).Save(ctx)
+	require.NoError(t, err)
+	rdMember, err := client.RoleDefinition.Create().SetName("project-member").SetScopeType("project").SetPermissions([]string{"agent.read"}).Save(ctx)
+	require.NoError(t, err)
+
+	expired := time.Now().UTC().Add(-time.Hour)
+	builtin := "builtin"
+	// Source holds an EXPIRED project-owner builtin binding; target holds an ACTIVE project-member binding.
+	require.NoError(t, client.RoleBinding.Create().
+		SetRoleDefinitionID(rdOwner.ID).SetPrincipalType(rolebinding.PrincipalTypeUser).SetPrincipalID(src.ID).
+		SetScopeType(rolebinding.ScopeTypeProject).SetScopeID(projID.String()).SetMembershipKind(builtin).
+		SetExpiresAt(expired).Exec(ctx))
+	require.NoError(t, client.RoleBinding.Create().
+		SetRoleDefinitionID(rdMember.ID).SetPrincipalType(rolebinding.PrincipalTypeUser).SetPrincipalID(tgt.ID).
+		SetScopeType(rolebinding.ScopeTypeProject).SetScopeID(projID.String()).SetMembershipKind(builtin).Exec(ctx))
+
+	err = cs.WithTx(ctx, func(tx store.Store) error {
+		_, txErr := tx.ExecuteUserMergeTx(ctx, store.UserMergeExecParams{
+			SourceUserID: src.ID,
+			TargetUserID: tgt.ID,
+		})
+		return txErr
+	})
+	require.NoError(t, err)
+
+	tgtRBs, err := client.RoleBinding.Query().
+		Where(rolebinding.PrincipalTypeEQ(rolebinding.PrincipalTypeUser), rolebinding.PrincipalIDEQ(tgt.ID)).
+		WithRoleDefinition().All(ctx)
+	require.NoError(t, err)
+	require.Len(t, tgtRBs, 1)
+	assert.Equal(t, "project-member", tgtRBs[0].Edges.RoleDefinition.Name)
+	assert.Nil(t, tgtRBs[0].ExpiresAt)
+}
+
+func TestUserMergeStore_RenameSourceSecondaryCollision(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+
+	src := &store.User{ID: uuid.NewString(), Email: "ren-src@example.com", DisplayName: "Src", Role: store.UserRoleMember, Status: store.UserStatusActive}
+	tgt := &store.User{ID: uuid.NewString(), Email: "ren-tgt@example.com", DisplayName: "Tgt", Role: store.UserRoleMember, Status: store.UserStatusActive}
+	require.NoError(t, cs.CreateUser(ctx, src))
+	require.NoError(t, cs.CreateUser(ctx, tgt))
+
+	shortID := src.ID[0:8]
+	// Pre-populate target with BOTH primary AND primary-merged-<shortID> for env_var, template, skill, harness_config.
+	require.NoError(t, cs.CreateEnvVar(ctx, &store.EnvVar{ID: uuid.NewString(), Key: "MY_ENV", Value: "s", Scope: store.ScopeUser, ScopeID: src.ID}))
+	require.NoError(t, cs.CreateEnvVar(ctx, &store.EnvVar{ID: uuid.NewString(), Key: "MY_ENV", Value: "t", Scope: store.ScopeUser, ScopeID: tgt.ID}))
+	require.NoError(t, cs.CreateEnvVar(ctx, &store.EnvVar{ID: uuid.NewString(), Key: "MY_ENV_MERGED_" + shortID, Value: "t2", Scope: store.ScopeUser, ScopeID: tgt.ID}))
+
+	require.NoError(t, client.Template.Create().SetName("T").SetSlug("my-tpl").SetHarness("gemini").SetScope(store.ScopeUser).SetScopeID(src.ID).SetOwnerID(src.ID).Exec(ctx))
+	require.NoError(t, client.Template.Create().SetName("T").SetSlug("my-tpl").SetHarness("gemini").SetScope(store.ScopeUser).SetScopeID(tgt.ID).SetOwnerID(tgt.ID).Exec(ctx))
+	require.NoError(t, client.Template.Create().SetName("T2").SetSlug("my-tpl-merged-"+shortID).SetHarness("gemini").SetScope(store.ScopeUser).SetScopeID(tgt.ID).SetOwnerID(tgt.ID).Exec(ctx))
+
+	require.NoError(t, client.Skill.Create().SetName("S").SetSlug("my-skill").SetScope(store.ScopeUser).SetScopeID(src.ID).SetOwnerID(src.ID).Exec(ctx))
+	require.NoError(t, client.Skill.Create().SetName("S").SetSlug("my-skill").SetScope(store.ScopeUser).SetScopeID(tgt.ID).SetOwnerID(tgt.ID).Exec(ctx))
+	require.NoError(t, client.Skill.Create().SetName("S2").SetSlug("my-skill-merged-"+shortID).SetScope(store.ScopeUser).SetScopeID(tgt.ID).SetOwnerID(tgt.ID).Exec(ctx))
+
+	require.NoError(t, client.HarnessConfig.Create().SetName("H").SetSlug("my-hc").SetHarness("gemini").SetScope(store.ScopeUser).SetScopeID(src.ID).SetOwnerID(src.ID).Exec(ctx))
+	require.NoError(t, client.HarnessConfig.Create().SetName("H").SetSlug("my-hc").SetHarness("gemini").SetScope(store.ScopeUser).SetScopeID(tgt.ID).SetOwnerID(tgt.ID).Exec(ctx))
+	require.NoError(t, client.HarnessConfig.Create().SetName("H2").SetSlug("my-hc-merged-"+shortID).SetHarness("gemini").SetScope(store.ScopeUser).SetScopeID(tgt.ID).SetOwnerID(tgt.ID).Exec(ctx))
+
+	var execRes *store.UserMergeExecResult
+	err := cs.WithTx(ctx, func(tx store.Store) error {
+		var txErr error
+		execRes, txErr = tx.ExecuteUserMergeTx(ctx, store.UserMergeExecParams{
+			SourceUserID: src.ID,
+			TargetUserID: tgt.ID,
+			ConflictResolutions: map[string]string{
+				"env_var:MY_ENV":       store.UserMergeConflictRenameSource,
+				"template:my-tpl":      store.UserMergeConflictRenameSource,
+				"skill:my-skill":       store.UserMergeConflictRenameSource,
+				"harness_config:my-hc": store.UserMergeConflictRenameSource,
+			},
+		})
+		return txErr
+	})
+	require.NoError(t, err)
+	assert.Contains(t, execRes.Renamed["env_var"]["MY_ENV"], "MY_ENV_MERGED_"+shortID+"_")
+	assert.Contains(t, execRes.Renamed["template"]["my-tpl"], "my-tpl-merged-"+shortID+"-")
+	assert.Contains(t, execRes.Renamed["skill"]["my-skill"], "my-skill-merged-"+shortID+"-")
+	assert.Contains(t, execRes.Renamed["harness_config"]["my-hc"], "my-hc-merged-"+shortID+"-")
 }

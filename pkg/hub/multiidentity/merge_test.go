@@ -399,3 +399,82 @@ func TestSlidingWindowLimiter_LastPrunedThrottle(t *testing.T) {
 	assert.True(t, l.Allow("k2", base.Add(10*time.Second)))
 	assert.Greater(t, len(l.hits), 4096)
 }
+
+func TestSelfServiceMerge_ExpiredAndFutureTargetSystemRoleBindingsRefused(t *testing.T) {
+	ctx := context.Background()
+
+	runCase := func(t *testing.T, name string, targetNotBefore, targetExpiresAt *time.Time, wantErr error) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			deps := newFakeDeps(t)
+			svc := New(deps, nil)
+			tgt, _ := seedMergeUser(t, deps, "tgt@example.com", store.UserRoleMember, "sub-t")
+			src, _ := seedMergeUser(t, deps, "src@example.com", store.UserRoleMember, "sub-s")
+
+			grp := &store.Group{ID: uuid.NewString(), Name: "sys-grp", Slug: "sys-grp", OwnerID: src.ID}
+			require.NoError(t, deps.st.CreateGroup(ctx, grp))
+			require.NoError(t, deps.st.AddGroupMember(ctx, &store.GroupMember{
+				GroupID: grp.ID, MemberType: store.GroupMemberTypeUser, MemberID: src.ID, Role: store.GroupMemberRoleMember,
+			}))
+
+			rd, err := deps.st.CreateRoleDefinition(ctx, &store.RoleDefinition{
+				ID: uuid.NewString(), Name: "sys-auditor", ScopeType: store.RoleScopeSystem, Permissions: []string{"user.read"},
+			})
+			require.NoError(t, err)
+			// Source inherits an active system-scoped binding via its group.
+			_, err = deps.st.CreateRoleBinding(ctx, &store.RoleBinding{
+				ID: uuid.NewString(), RoleDefinitionID: rd.ID,
+				PrincipalType: store.RoleBindingPrincipalGroup, PrincipalID: grp.ID,
+				ScopeType: store.RoleScopeSystem, ScopeID: "",
+			})
+			require.NoError(t, err)
+			// Target holds a direct binding for the same role with the test's activation window.
+			_, err = deps.st.CreateRoleBinding(ctx, &store.RoleBinding{
+				ID: uuid.NewString(), RoleDefinitionID: rd.ID,
+				PrincipalType: store.RoleBindingPrincipalUser, PrincipalID: tgt.ID,
+				ScopeType: store.RoleScopeSystem, ScopeID: "",
+				NotBefore: targetNotBefore,
+				ExpiresAt: targetExpiresAt,
+			})
+			require.NoError(t, err)
+
+			snap, err := deps.st.InspectUserMergeState(ctx, src.ID, tgt.ID)
+			require.NoError(t, err)
+			err = svc.checkSelfServicePolicy(ctx, deps.st, snap)
+			if wantErr != nil {
+				assert.ErrorIs(t, err, wantErr)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	past := now.Add(-time.Hour)
+	future := now.Add(time.Hour)
+	runCase(t, "expired target binding refused", nil, &past, ErrMergePrivilegeEscalation)
+	runCase(t, "future not_before target binding refused", &future, nil, ErrMergePrivilegeEscalation)
+	runCase(t, "active target binding allowed", &past, &future, nil)
+}
+
+func TestSelfServiceMergePreview_RateLimited(t *testing.T) {
+	deps := newFakeDeps(t)
+	rt := NewRuntimeWithLimits(2, 10, time.Minute)
+	svc := New(deps, rt)
+
+	tgt, tgtID := seedMergeUser(t, deps, "rl-tgt@gmail.com", store.UserRoleMember, "sub-rl-tgt")
+	deps.caller = principal.NewAuthenticatedUser(tgt.ID, tgt.Email, tgt.DisplayName, tgt.Role, "web").
+		WithLoginIdentity(tgtID.ID, tgt.Email, "", deps.now)
+
+	for i := 0; i < 2; i++ {
+		rec := httptest.NewRecorder()
+		svc.HandleSelfServiceMergePreview(rec, httptest.NewRequest(http.MethodPost, "/api/v1/users/me/merge/preview",
+			bytes.NewBufferString(`{"ticketId":"missing"}`)))
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+	}
+	rec3 := httptest.NewRecorder()
+	svc.HandleSelfServiceMergePreview(rec3, httptest.NewRequest(http.MethodPost, "/api/v1/users/me/merge/preview",
+		bytes.NewBufferString(`{"ticketId":"missing"}`)))
+	assert.Equal(t, http.StatusTooManyRequests, rec3.Code)
+	assert.Contains(t, rec3.Body.String(), ErrCodeRateLimitExceeded)
+}

@@ -3159,6 +3159,10 @@ func (r *ReadOnlyStore) GetUserMergeBySource(_ context.Context, _ string) (*stor
 	return nil, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) GetUserMergeBySourceEmail(_ context.Context, _ string) (*store.UserMerge, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) GetUserTerminalWorkspace(p0 context.Context, p1 string) (*store.UserTerminalWorkspace, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly

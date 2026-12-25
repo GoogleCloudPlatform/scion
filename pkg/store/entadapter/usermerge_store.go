@@ -249,6 +249,30 @@ func (s *UserMergeStore) GetUserMergeBySource(ctx context.Context, sourceUserID 
 	return &out, nil
 }
 
+// GetUserMergeBySourceEmail returns the most recent completed merge record
+// whose source_email_snapshot matches sourceEmail (case-insensitive).
+func (s *UserMergeStore) GetUserMergeBySourceEmail(ctx context.Context, sourceEmail string) (*store.UserMerge, error) {
+	norm := strings.ToLower(strings.TrimSpace(sourceEmail))
+	if norm == "" {
+		return nil, store.ErrNotFound
+	}
+	row, err := s.client.UserMerge.Query().
+		Where(
+			usermerge.StatusEQ(usermerge.StatusCompleted),
+			usermerge.SourceEmailSnapshotEqualFold(norm),
+		).
+		Order(ent.Desc(usermerge.FieldMergedAt), ent.Desc(usermerge.FieldID)).
+		First(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, store.ErrNotFound
+		}
+		return nil, fmt.Errorf("get user merge by source email: %w", err)
+	}
+	out := entUserMergeToStore(row)
+	return &out, nil
+}
+
 // ListUserMerges returns completed user merge audit records, newest first.
 func (s *UserMergeStore) ListUserMerges(ctx context.Context, opts store.ListOptions) (*store.ListResult[store.UserMerge], error) {
 	total, err := s.client.UserMerge.Query().Count(ctx)
@@ -371,6 +395,14 @@ func (s *UserMergeStore) loadRoleBindingDigests(ctx context.Context, userID stri
 		}
 		if r.MembershipKind != nil {
 			d.MembershipKind = *r.MembershipKind
+		}
+		if r.NotBefore != nil {
+			t := r.NotBefore.UTC()
+			d.NotBefore = &t
+		}
+		if r.ExpiresAt != nil {
+			t := r.ExpiresAt.UTC()
+			d.ExpiresAt = &t
 		}
 		out = append(out, d)
 	}
@@ -809,7 +841,7 @@ func (s *UserMergeStore) ExecuteUserMergeTx(ctx context.Context, params store.Us
 	}
 
 	// --- Category 2: Roles, Groups & Access Control ---
-	if err := s.mergeRolesAndGroupsTx(ctx, srcUID, tgtUID, srcID, tgtID, shortID, res); err != nil {
+	if err := s.mergeRolesAndGroupsTx(ctx, srcUID, tgtUID, srcID, tgtID, shortID, now, res); err != nil {
 		return nil, fmt.Errorf("merge category 2 (roles/groups): %w", err)
 	}
 
@@ -930,7 +962,20 @@ func (s *UserMergeStore) mergeIdentitiesAndCredentialsTx(ctx context.Context, sr
 	return nil
 }
 
-func (s *UserMergeStore) mergeRolesAndGroupsTx(ctx context.Context, srcUID, tgtUID uuid.UUID, srcID, tgtID, shortID string, res *store.UserMergeExecResult) error {
+func isEntRoleBindingActive(r *ent.RoleBinding, now time.Time) bool {
+	if r == nil {
+		return false
+	}
+	if r.NotBefore != nil && now.Before(*r.NotBefore) {
+		return false
+	}
+	if r.ExpiresAt != nil && !now.Before(*r.ExpiresAt) {
+		return false
+	}
+	return true
+}
+
+func (s *UserMergeStore) mergeRolesAndGroupsTx(ctx context.Context, srcUID, tgtUID uuid.UUID, srcID, tgtID, shortID string, now time.Time, res *store.UserMergeExecResult) error {
 	// group_memberships: UNIQUE(group_id, user_id); keep higher role (owner > admin > member).
 	srcGMs, err := s.client.GroupMembership.Query().Where(groupmembership.UserIDEQ(srcUID)).All(ctx)
 	if err != nil {
@@ -1028,8 +1073,12 @@ func (s *UserMergeStore) mergeRolesAndGroupsTx(ctx context.Context, srcUID, tgtU
 				if tr.Edges.RoleDefinition != nil {
 					tgtRoleName = tr.Edges.RoleDefinition.Name
 				}
-				if builtinProjectRoleRank(srcRoleName) > builtinProjectRoleRank(tgtRoleName) {
-					// Delete target's lower builtin binding BEFORE moving source's higher binding.
+				srcActive := isEntRoleBindingActive(sr, now)
+				tgtActive := isEntRoleBindingActive(tr, now)
+				srcWins := (srcActive && !tgtActive) ||
+					(srcActive == tgtActive && builtinProjectRoleRank(srcRoleName) > builtinProjectRoleRank(tgtRoleName))
+				if srcWins {
+					// Delete target's lower/inactive builtin binding BEFORE moving source's binding.
 					if err := s.client.RoleBinding.DeleteOneID(tr.ID).Exec(ctx); err != nil {
 						return err
 					}
@@ -1448,6 +1497,9 @@ func (s *UserMergeStore) mergeUserScopedConfigTx(
 		if _, dup := tgtEnvKeys[r.Key]; dup {
 			if resolutionFor("env_var", r.Key) == store.UserMergeConflictRenameSource {
 				newKey := r.Key + "_MERGED_" + shortID
+				if _, stillDup := tgtEnvKeys[newKey]; stillDup {
+					newKey = newKey + "_" + strings.ReplaceAll(r.ID.String(), "-", "")[:4]
+				}
 				if err := s.client.EnvVar.UpdateOneID(r.ID).SetKey(newKey).SetScopeID(tgtID).Exec(ctx); err != nil {
 					return err
 				}
@@ -1486,6 +1538,9 @@ func (s *UserMergeStore) mergeUserScopedConfigTx(
 		if _, dup := tgtTplSlugs[r.Slug]; dup {
 			if resolutionFor("template", r.Slug) == store.UserMergeConflictRenameSource {
 				newSlug := r.Slug + "-merged-" + shortID
+				if _, stillDup := tgtTplSlugs[newSlug]; stillDup {
+					newSlug = newSlug + "-" + strings.ReplaceAll(r.ID.String(), "-", "")[:4]
+				}
 				if err := s.client.Template.UpdateOneID(r.ID).SetSlug(newSlug).SetScopeID(tgtID).SetOwnerID(tgtID).Exec(ctx); err != nil {
 					return err
 				}
@@ -1524,6 +1579,9 @@ func (s *UserMergeStore) mergeUserScopedConfigTx(
 		if _, dup := tgtSkillSlugs[r.Slug]; dup {
 			if resolutionFor("skill", r.Slug) == store.UserMergeConflictRenameSource {
 				newSlug := r.Slug + "-merged-" + shortID
+				if _, stillDup := tgtSkillSlugs[newSlug]; stillDup {
+					newSlug = newSlug + "-" + strings.ReplaceAll(r.ID.String(), "-", "")[:4]
+				}
 				if err := s.client.Skill.UpdateOneID(r.ID).SetSlug(newSlug).SetScopeID(tgtID).SetOwnerID(tgtID).Exec(ctx); err != nil {
 					return err
 				}
@@ -1562,6 +1620,9 @@ func (s *UserMergeStore) mergeUserScopedConfigTx(
 		if _, dup := tgtHCSlugs[r.Slug]; dup {
 			if resolutionFor("harness_config", r.Slug) == store.UserMergeConflictRenameSource {
 				newSlug := r.Slug + "-merged-" + shortID
+				if _, stillDup := tgtHCSlugs[newSlug]; stillDup {
+					newSlug = newSlug + "-" + strings.ReplaceAll(r.ID.String(), "-", "")[:4]
+				}
 				if err := s.client.HarnessConfig.UpdateOneID(r.ID).SetSlug(newSlug).SetScopeID(tgtID).SetOwnerID(tgtID).Exec(ctx); err != nil {
 					return err
 				}
@@ -1700,20 +1761,62 @@ func (s *UserMergeStore) mergeMessagingAndDecisionsTx(ctx context.Context, srcID
 		}
 	}
 
-	// notifications: move subscriber_type='user' to targetID, deduplicating on (subscription_id, agent_id, status).
+	// notifications: pre-check partial unique index notification_period_dedupe_unique
+	// on (subscriber_type, subscriber_id, agent_id, status, activity_since)
+	// WHERE activity_since IS NOT NULL so PostgreSQL WithTx never aborts with 25P02.
 	srcNotifs, err := s.client.Notification.Query().
 		Where(notification.SubscriberTypeEQ("user"), notification.SubscriberIDEQ(srcID)).
 		All(ctx)
 	if err != nil {
 		return err
 	}
+	tgtNotifs, err := s.client.Notification.Query().
+		Where(
+			notification.SubscriberTypeEQ("user"),
+			notification.SubscriberIDEQ(tgtID),
+			notification.ActivitySinceNotNil(),
+		).
+		All(ctx)
+	if err != nil {
+		return err
+	}
+	type notifPeriodKey struct {
+		agentID       uuid.UUID
+		status        string
+		activitySince int64
+	}
+	tgtNotifSet := make(map[notifPeriodKey]struct{}, len(tgtNotifs))
+	for _, nRow := range tgtNotifs {
+		if nRow.ActivitySince != nil {
+			tgtNotifSet[notifPeriodKey{
+				agentID:       nRow.AgentID,
+				status:        nRow.Status,
+				activitySince: nRow.ActivitySince.UTC().UnixNano(),
+			}] = struct{}{}
+		}
+	}
 	for _, nRow := range srcNotifs {
-		if err := s.client.Notification.UpdateOneID(nRow.ID).SetSubscriberID(tgtID).Exec(ctx); err != nil {
-			if isUniqueViolation(err) {
-				_ = s.client.Notification.DeleteOneID(nRow.ID).Exec(ctx)
+		if nRow.ActivitySince != nil {
+			k := notifPeriodKey{
+				agentID:       nRow.AgentID,
+				status:        nRow.Status,
+				activitySince: nRow.ActivitySince.UTC().UnixNano(),
+			}
+			if _, dup := tgtNotifSet[k]; dup {
+				if err := s.client.Notification.DeleteOneID(nRow.ID).Exec(ctx); err != nil {
+					return err
+				}
 				res.Deduplicated["notifications"]++
 				continue
 			}
+			if err := s.client.Notification.UpdateOneID(nRow.ID).SetSubscriberID(tgtID).Exec(ctx); err != nil {
+				return err
+			}
+			tgtNotifSet[k] = struct{}{}
+			res.Moved["notifications"]++
+			continue
+		}
+		if err := s.client.Notification.UpdateOneID(nRow.ID).SetSubscriberID(tgtID).Exec(ctx); err != nil {
 			return err
 		}
 		res.Moved["notifications"]++

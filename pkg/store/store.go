@@ -6646,11 +6646,13 @@ type UserMergeSingleRowConflict struct {
 // UserMergeRoleBindingDigest captures a role binding for previewHash and
 // anti-escalation evaluation.
 type UserMergeRoleBindingDigest struct {
-	RoleDefinitionID string `json:"roleDefinitionId"`
-	RoleName         string `json:"roleName,omitempty"`
-	ScopeType        string `json:"scopeType"`
-	ScopeID          string `json:"scopeId"`
-	MembershipKind   string `json:"membershipKind,omitempty"`
+	RoleDefinitionID string     `json:"roleDefinitionId"`
+	RoleName         string     `json:"roleName,omitempty"`
+	ScopeType        string     `json:"scopeType"`
+	ScopeID          string     `json:"scopeId"`
+	MembershipKind   string     `json:"membershipKind,omitempty"`
+	NotBefore        *time.Time `json:"notBefore,omitempty"`
+	ExpiresAt        *time.Time `json:"expiresAt,omitempty"`
 }
 
 // UserMergeGroupMembershipDigest captures a group membership for previewHash
@@ -6706,6 +6708,7 @@ type UserMergeExecResult struct {
 type UserMergeStore interface {
 	CreateUserMerge(ctx context.Context, m *UserMerge) error
 	GetUserMergeBySource(ctx context.Context, sourceUserID string) (*UserMerge, error)
+	GetUserMergeBySourceEmail(ctx context.Context, sourceEmail string) (*UserMerge, error)
 	ListUserMerges(ctx context.Context, opts ListOptions) (*ListResult[UserMerge], error)
 	InspectUserMergeState(ctx context.Context, sourceUserID, targetUserID string) (*UserMergeSnapshot, error)
 	ExecuteUserMergeTx(ctx context.Context, params UserMergeExecParams) (*UserMergeExecResult, error)

@@ -170,7 +170,10 @@ func computePreviewHash(snap *store.UserMergeSnapshot) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func allowSelfServiceMergeFromStore(ctx context.Context, st store.Store) (bool, error) {
+// AllowSelfServiceMergeFromStore reads allow_self_service_merge directly from
+// the live DB "access" hub_settings row without going through any in-memory
+// cache, failing closed on DB errors or malformed JSON.
+func AllowSelfServiceMergeFromStore(ctx context.Context, st store.HubSettingStore) (bool, error) {
 	if st == nil {
 		return false, errors.New("store not configured")
 	}
@@ -233,10 +236,30 @@ func (s *Service) validateMergeEligibility(ctx context.Context, st store.Store, 
 	return nil
 }
 
-func (s *Service) collectEffectiveSystemRoleDefs(ctx context.Context, st store.Store, userID string, direct []store.UserMergeRoleBindingDigest) (map[string]struct{}, error) {
+func isRoleBindingActiveAt(nb, exp *time.Time, now time.Time) bool {
+	if nb != nil && now.Before(*nb) {
+		return false
+	}
+	if exp != nil && !now.Before(*exp) {
+		return false
+	}
+	return true
+}
+
+func isRoleBindingNonExpiredAt(exp *time.Time, now time.Time) bool {
+	return exp == nil || now.Before(*exp)
+}
+
+func (s *Service) collectEffectiveSystemRoleDefs(ctx context.Context, st store.Store, userID string, direct []store.UserMergeRoleBindingDigest, now time.Time, requireActive bool) (map[string]struct{}, error) {
+	admit := func(nb, exp *time.Time) bool {
+		if requireActive {
+			return isRoleBindingActiveAt(nb, exp, now)
+		}
+		return isRoleBindingNonExpiredAt(exp, now)
+	}
 	defs := make(map[string]struct{})
 	for _, rb := range direct {
-		if rb.ScopeType == "system" && rb.RoleDefinitionID != "" {
+		if rb.ScopeType == "system" && rb.RoleDefinitionID != "" && admit(rb.NotBefore, rb.ExpiresAt) {
 			defs[rb.RoleDefinitionID] = struct{}{}
 		}
 	}
@@ -257,7 +280,7 @@ func (s *Service) collectEffectiveSystemRoleDefs(ctx context.Context, st store.S
 			return nil, err
 		}
 		for _, rb := range bindings {
-			if rb != nil && rb.RoleDefinitionID != "" {
+			if rb != nil && rb.RoleDefinitionID != "" && admit(rb.NotBefore, rb.ExpiresAt) {
 				defs[rb.RoleDefinitionID] = struct{}{}
 			}
 		}
@@ -308,12 +331,15 @@ func (s *Service) checkSelfServicePolicy(ctx context.Context, st store.Store, sn
 	}
 
 	// SEC-2 (c) + PR3-V2-SEC-1: Extra direct OR group-inherited system-scoped role bindings on source.
-	srcSysDefs, err := s.collectEffectiveSystemRoleDefs(ctx, st, snap.Source.ID, snap.SourceRoleBindings)
+	// Source is evaluated conservatively (all non-expired bindings, including future not_before);
+	// target is restricted to currently active bindings only.
+	now := s.deps.Now()
+	srcSysDefs, err := s.collectEffectiveSystemRoleDefs(ctx, st, snap.Source.ID, snap.SourceRoleBindings, now, false)
 	if err != nil {
 		return err
 	}
 	if len(srcSysDefs) > 0 {
-		tgtSysDefs, err := s.collectEffectiveSystemRoleDefs(ctx, st, snap.Target.ID, snap.TargetRoleBindings)
+		tgtSysDefs, err := s.collectEffectiveSystemRoleDefs(ctx, st, snap.Target.ID, snap.TargetRoleBindings, now, true)
 		if err != nil {
 			return err
 		}
@@ -896,6 +922,12 @@ func (s *Service) HandleSelfServiceMergePreview(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	now := s.deps.Now()
+	if !s.runtime.ipLimiter.Allow(s.deps.ClientIP(r), now) || !s.runtime.userLimiter.Allow(user.ID(), now) {
+		apierr.WriteError(w, http.StatusTooManyRequests, ErrCodeRateLimitExceeded, "too many merge requests; please wait and retry", nil)
+		return
+	}
+
 	var req SelfServiceMergePreviewRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
 		apierr.BadRequest(w, "invalid request body")
@@ -906,7 +938,6 @@ func (s *Service) HandleSelfServiceMergePreview(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	now := s.deps.Now()
 	ticket, err := s.deps.Store().GetIdentityLinkChallengeTicket(ctx, req.TicketID, user.ID(), now)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -1048,8 +1079,8 @@ func (s *Service) commitMerge(
 		}
 
 		if mode == store.UserMergeModeSelfService {
-			// Re-check live DB allow_self_service_merge inside the commit lock using tx (PR3-V2-SEC-3).
-			allowed, allowErr := allowSelfServiceMergeFromStore(ctx, tx)
+			// Re-check live DB allow_self_service_merge inside the commit lock using tx.
+			allowed, allowErr := AllowSelfServiceMergeFromStore(ctx, tx)
 			if allowErr != nil {
 				return allowErr
 			}

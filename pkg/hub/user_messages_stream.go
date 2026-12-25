@@ -179,7 +179,7 @@ func (s *Server) streamUserMeMessages(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if s.store != nil && userID != "" {
-		if u, err := s.store.GetUser(ctx, userID); classifyUserAccount(u, err) != accountAllowed {
+		if u, err := s.store.GetUser(ctx, userID); err != nil || !userAccountActive(u) {
 			Forbidden(w)
 			return
 		}
@@ -271,7 +271,7 @@ func (s *Server) streamUserMeMessages(w http.ResponseWriter, r *http.Request) {
 		}
 		if s.store != nil && userID != "" {
 			u, err := s.store.GetUser(ctx, userID)
-			if classifyUserAccount(u, err) != accountAllowed {
+			if err != nil || !userAccountActive(u) {
 				return false
 			}
 		}

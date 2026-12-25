@@ -47,6 +47,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authctx"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/eventstreams"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/googleid"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/multiidentity"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/keyring"
 	"github.com/GoogleCloudPlatform/scion/pkg/observability/ssemetrics"
@@ -4445,6 +4446,30 @@ func (ws *WebServer) proxyAuthMiddleware(next http.Handler) http.Handler {
 			ws.logger().Error("Proxy auth: failed to look up user", "error", err)
 			http.Error(w, "internal server error", http.StatusInternalServerError)
 			return
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			// Check whether this email belongs to a linked identity that moved
+			// to a surviving profile during a merge, or to a merged tombstone
+			// (never re-provision a duplicate profile for a merged source email).
+			if resolved, rErr := multiidentity.ResolveUserByEmail(ctx, ws.store, proxyUser.Email); rErr == nil && resolved != nil {
+				user = resolved
+				err = nil
+			} else if rErr != nil && !errors.Is(rErr, store.ErrNotFound) {
+				ws.logger().Error("Proxy auth: failed to resolve linked identity email", "error", rErr)
+				http.Error(w, "internal server error", http.StatusInternalServerError)
+				return
+			} else {
+				if mergeRec, mErr := ws.store.GetUserMergeBySourceEmail(ctx, proxyUser.Email); mErr == nil && mergeRec != nil {
+					ws.logger().Warn("Proxy auth: refusing login for merged source email",
+						"source_user_id", mergeRec.SourceUserID, "target_user_id", mergeRec.TargetUserID)
+					http.Error(w, "access denied: account has been merged", http.StatusForbidden)
+					return
+				} else if mErr != nil && !errors.Is(mErr, store.ErrNotFound) {
+					ws.logger().Error("Proxy auth: failed to check user merge tombstones", "error", mErr)
+					http.Error(w, "internal server error", http.StatusInternalServerError)
+					return
+				}
+			}
 		}
 		if err != nil {
 			applyDefaultGrants = true

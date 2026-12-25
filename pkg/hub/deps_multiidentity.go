@@ -15,16 +15,13 @@
 package hub
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/auditevent"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
@@ -181,29 +178,9 @@ func (d multiIdentityDeps) RequireAdminMerge(w http.ResponseWriter, r *http.Requ
 
 // AllowSelfServiceMerge reads allow_self_service_merge directly from the live
 // DB "access" hub_settings row without going through any in-memory cache,
-// failing closed on DB errors (PR3-V2-SEC-3).
+// failing closed on DB errors.
 func (d multiIdentityDeps) AllowSelfServiceMerge(ctx context.Context) (bool, error) {
-	if d.s.store == nil {
-		return false, errors.New("store not configured")
-	}
-	row, err := d.s.store.GetHubSetting(ctx, "access")
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return true, nil
-		}
-		return false, err
-	}
-	if row == nil || len(bytes.TrimSpace(row.Value)) == 0 {
-		return true, nil
-	}
-	var access opsettings.AccessSettings
-	if err := json.Unmarshal(row.Value, &access); err != nil {
-		return false, err
-	}
-	if access.AllowSelfServiceMerge == nil {
-		return true, nil
-	}
-	return *access.AllowSelfServiceMerge, nil
+	return multiidentity.AllowSelfServiceMergeFromStore(ctx, d.s.store)
 }
 
 func (d multiIdentityDeps) IsDomainRestrictedHub() bool {
@@ -499,18 +476,11 @@ func (s *Server) handleUserMeMergeCommit(w http.ResponseWriter, r *http.Request)
 }
 
 func readLiveAllowSelfServiceMergeBestEffort(ctx context.Context, st store.HubSettingStore) bool {
-	if st == nil {
+	allowed, err := multiidentity.AllowSelfServiceMergeFromStore(ctx, st)
+	if err != nil {
 		return true
 	}
-	row, err := st.GetHubSetting(ctx, "access")
-	if err != nil || row == nil || len(bytes.TrimSpace(row.Value)) == 0 {
-		return true
-	}
-	var access opsettings.AccessSettings
-	if err := json.Unmarshal(row.Value, &access); err != nil || access.AllowSelfServiceMerge == nil {
-		return true
-	}
-	return *access.AllowSelfServiceMerge
+	return allowed
 }
 
 func emitSelfServiceMergeSettingAudit(ctx context.Context, s *Server, r *http.Request, op string, prevAllowed, newAllowed bool) {
