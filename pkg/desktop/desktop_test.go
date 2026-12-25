@@ -26,6 +26,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1524,4 +1525,157 @@ func TestSimulation_FailClosedEmptyPrincipalAndRandFailure(t *testing.T) {
 		"alloc-fc", marker.ConnectionID, "op-1", marker.CorrelationToken,
 		marker.ObservationSeq, marker.SessionGeneration, marker.ControlGeneration, marker.Width, marker.Height,
 	))
+}
+
+func TestComponent_RFBCaptureSource_WedgedUpstreamWriteDeadlineNoDeadlock(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	frame := MakeLiveTestFrame(16, 16, 1, 0x7E)
+	stopSrv := make(chan struct{})
+	t.Cleanup(func() { close(stopSrv) })
+
+	// Upstream server completes handshake, sends one live frame, then stops
+	// reading from the TCP socket completely so client writes eventually block.
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		if tc, ok := conn.(*net.TCPConn); ok {
+			_ = tc.SetReadBuffer(4096)
+		}
+		br := bufio.NewReader(conn)
+		_, _ = conn.Write([]byte(RFBProtocolVersion38))
+		ver := make([]byte, 12)
+		if _, err := io.ReadFull(br, ver); err != nil {
+			return
+		}
+		_, _ = conn.Write([]byte{1, RFBSecurityNone})
+		_, _ = br.ReadByte()
+		_, _ = conn.Write([]byte{0, 0, 0, 0})
+		_, _ = br.ReadByte()
+		_, _ = conn.Write(EncodeRFBServerInit(16, 16, "Wedged RFB"))
+
+		for {
+			msgType, err := br.ReadByte()
+			if err != nil {
+				return
+			}
+			switch msgType {
+			case RFBMsgSetPixelFormat:
+				var pf [19]byte
+				_, _ = io.ReadFull(br, pf[:])
+			case RFBMsgSetEncodings:
+				var hdr [3]byte
+				_, _ = io.ReadFull(br, hdr[:])
+				n := int(binary.BigEndian.Uint16(hdr[1:3]))
+				_, _ = io.ReadFull(br, make([]byte, n*4))
+			case RFBMsgFramebufferUpdateRequest:
+				var req [9]byte
+				_, _ = io.ReadFull(br, req[:])
+				_, _ = conn.Write(EncodeRFBFramebufferUpdateRaw(frame))
+				// Wedge: stop reading from the socket until test cleanup.
+				<-stopSrv
+				return
+			}
+		}
+	}()
+
+	src := NewRFBCaptureSource(ln.Addr().String(), 1)
+	src.SetWriteTimeout(40 * time.Millisecond)
+	mux := NewSessionMultiplexer("alloc-wedged", "Wedged", 1, 1, src)
+	mux.Start(context.Background())
+	t.Cleanup(func() { _ = mux.Close() })
+
+	require.Eventually(t, func() bool {
+		return mux.Status().FrameReady && src.LatestFrame() != nil
+	}, 2*time.Second, 15*time.Millisecond)
+
+	gate := mux.Gate()
+	gate.RegisterViewer("v1", "op-1", "human", "owner")
+	require.NoError(t, gate.ActivateOperator("alloc-wedged", 1, "op-1", "human", "v1"))
+	deliverAndAckForUnitTest(t, gate, "alloc-wedged", "v1", "op-1", src.LatestFrame())
+
+	// Flood clipboard payloads until the wedged TCP send buffer fills and
+	// hits the 40ms write deadline.
+	bigText := strings.Repeat("Z", 16*1024)
+	var hitStall bool
+	for i := 0; i < 512; i++ {
+		ok, reason := gate.SubmitInput("v1", InputEvent{
+			Kind:              InputKindClipboard,
+			Text:              bigText,
+			ControlGeneration: 1,
+		})
+		if !ok {
+			assert.Equal(t, RejectCaptureStalled, reason)
+			hitStall = true
+			break
+		}
+	}
+	require.True(t, hitStall, "wedged upstream must trigger bounded write deadline stall")
+
+	// Subsequent SubmitInput MUST be rejected immediately.
+	okAfter, _ := gate.SubmitInput("v1", InputEvent{
+		Kind: InputKindKey, Keysym: 'a', KeyDown: true, ControlGeneration: 1,
+	})
+	assert.False(t, okAfter, "input after wedged write failure must be rejected")
+
+	// PauseAndAcknowledge MUST complete within a tight bound (zero deadlock on g.mu).
+	pauseDone := make(chan error, 1)
+	go func() {
+		_, pErr := gate.PauseAndAcknowledge("alloc-wedged", 2)
+		pauseDone <- pErr
+	}()
+	select {
+	case pErr := <-pauseDone:
+		require.NoError(t, pErr)
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("PauseAndAcknowledge deadlocked or blocked after wedged upstream write")
+	}
+}
+
+func TestComponent_BrokerDesktopManager_ConcurrentReserveAndCreateIdempotent(t *testing.T) {
+	var factoryCalls atomic.Int64
+	mgr := NewBrokerDesktopManager(BrokerDesktopConfig{
+		BrokerID:           "broker-idemp",
+		TargetID:           "linux-1",
+		SupportedWorkloads: []string{"desktops"},
+		EnabledWorkloads:   []string{"desktops"},
+		MaxDesktops:        4,
+		SourceFactory: func(ctx context.Context, desktopID, allocationID string) (CaptureSource, error) {
+			factoryCalls.Add(1)
+			time.Sleep(30 * time.Millisecond)
+			return NewSyntheticCaptureSource(MakeLiveTestFrame(32, 24, 1, 0x33)), nil
+		},
+	})
+
+	const n = 12
+	results := make([]*BrokerAllocation, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	startCh := make(chan struct{})
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-startCh
+			results[idx], errs[idx] = mgr.ReserveAndCreate(context.Background(), "same-desktop-id", "Shared Desk", 1, 1)
+		}(i)
+	}
+	close(startCh)
+	wg.Wait()
+
+	assert.Equal(t, int64(1), factoryCalls.Load(), "concurrent ReserveAndCreate for same desktopID must invoke factory once")
+	used, _, _ := mgr.CapacitySnapshot()
+	assert.Equal(t, 1, used, "concurrent ReserveAndCreate for same desktopID must consume strictly 1 slot")
+
+	for i := 0; i < n; i++ {
+		require.NoError(t, errs[i])
+		require.NotNil(t, results[i])
+		assert.Same(t, results[0], results[i], "every concurrent caller must receive the exact same *BrokerAllocation pointer")
+	}
+	t.Cleanup(func() { _, _ = mgr.DeleteAllocation(results[0].AllocationID) })
 }

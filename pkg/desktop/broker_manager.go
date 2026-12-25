@@ -59,16 +59,24 @@ type BrokerAllocation struct {
 	released     bool
 }
 
+type pendingAllocation struct {
+	ready chan struct{}
+	alloc *BrokerAllocation
+	err   error
+}
+
 // BrokerDesktopManager manages desktop allocations on a flat Runtime Broker:
 //   - Enforces target support ∩ local opt-in before admission.
-//   - Reserves capacity atomically on create.
+//   - Reserves capacity atomically on create (idempotent across concurrent
+//     callers for the same desktopID).
 //   - Releases capacity strictly once (idempotently) on delete and closes all
 //     live viewer streams.
 type BrokerDesktopManager struct {
 	mu           sync.Mutex
 	cfg          BrokerDesktopConfig
-	allocations  map[string]*BrokerAllocation // keyed by allocationID
-	byDesktopID  map[string]*BrokerAllocation // keyed by desktopID
+	allocations  map[string]*BrokerAllocation  // keyed by allocationID
+	byDesktopID  map[string]*BrokerAllocation  // keyed by desktopID
+	pending      map[string]*pendingAllocation // in-flight creates keyed by desktopID
 	usedSlots    int
 	releaseCount int // total capacity slots released (for audit/verification)
 }
@@ -90,6 +98,7 @@ func NewBrokerDesktopManager(cfg BrokerDesktopConfig) *BrokerDesktopManager {
 		cfg:         cfg,
 		allocations: make(map[string]*BrokerAllocation),
 		byDesktopID: make(map[string]*BrokerAllocation),
+		pending:     make(map[string]*pendingAllocation),
 	}
 }
 
@@ -111,8 +120,9 @@ func (m *BrokerDesktopManager) checkEligibilityLocked() error {
 }
 
 // ReserveAndCreate atomically checks workload eligibility and capacity,
-// reserves one desktop slot, starts the single-capture multiplexer, and
-// returns the allocation.
+// reserves one desktop slot (coalescing concurrent creates for the same
+// desktopID onto one allocation and one slot), starts the single-capture
+// multiplexer, and returns the allocation.
 func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, desktopID, desktopName string, sessionGen, controlGen int64) (*BrokerAllocation, error) {
 	m.mu.Lock()
 	if err := m.checkEligibilityLocked(); err != nil {
@@ -123,12 +133,20 @@ func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, desktopID, 
 		m.mu.Unlock()
 		return existing, nil
 	}
+	if pend, ok := m.pending[desktopID]; ok {
+		m.mu.Unlock()
+		<-pend.ready
+		return pend.alloc, pend.err
+	}
 	if m.usedSlots >= m.cfg.MaxDesktops {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("%w (broker=%s, used=%d, max=%d)", ErrDesktopCapacityExhausted, m.cfg.BrokerID, m.usedSlots, m.cfg.MaxDesktops)
 	}
-	// Atomically reserve the slot before releasing lock for source startup.
+	// Atomically reserve the slot and insert an in-flight placeholder before
+	// releasing lock for source startup.
 	m.usedSlots++
+	pend := &pendingAllocation{ready: make(chan struct{})}
+	m.pending[desktopID] = pend
 	allocationID := uuid.NewString()
 	factory := m.cfg.SourceFactory
 	brokerID := m.cfg.BrokerID
@@ -140,10 +158,14 @@ func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, desktopID, 
 	if factory != nil {
 		src, err = factory(ctx, desktopID, allocationID)
 		if err != nil {
+			wrapped := fmt.Errorf("create desktop capture source: %w", err)
 			m.mu.Lock()
 			m.usedSlots--
+			delete(m.pending, desktopID)
+			pend.err = wrapped
+			close(pend.ready)
 			m.mu.Unlock()
-			return nil, fmt.Errorf("create desktop capture source: %w", err)
+			return nil, wrapped
 		}
 	} else {
 		src = NewSyntheticCaptureSource(nil)
@@ -163,6 +185,9 @@ func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, desktopID, 
 	m.mu.Lock()
 	m.allocations[allocationID] = alloc
 	m.byDesktopID[desktopID] = alloc
+	delete(m.pending, desktopID)
+	pend.alloc = alloc
+	close(pend.ready)
 	m.mu.Unlock()
 	return alloc, nil
 }
@@ -188,7 +213,9 @@ func (m *BrokerDesktopManager) DeleteAllocation(allocationID string) (released b
 	}
 	alloc.released = true
 	delete(m.allocations, allocationID)
-	delete(m.byDesktopID, alloc.DesktopID)
+	if m.byDesktopID[alloc.DesktopID] == alloc {
+		delete(m.byDesktopID, alloc.DesktopID)
+	}
 	if m.usedSlots > 0 {
 		m.usedSlots--
 	}

@@ -829,6 +829,7 @@ type RFBCaptureSource struct {
 
 	livenessInterval time.Duration
 	livenessTimeout  time.Duration
+	writeTimeout     time.Duration
 	onLiveness       func()
 	onStalled        func()
 
@@ -850,7 +851,43 @@ func NewRFBCaptureSource(addr string, sessionGen int64) *RFBCaptureSource {
 		sessionGen:       sessionGen,
 		livenessInterval: 2 * time.Second,
 		livenessTimeout:  5 * time.Second,
+		writeTimeout:     1 * time.Second,
 	}
+}
+
+// SetWriteTimeout overrides the bounded TCP write deadline applied to upstream
+// RFB input injection and capture loop writes.
+func (r *RFBCaptureSource) SetWriteTimeout(d time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if d > 0 {
+		r.writeTimeout = d
+	}
+}
+
+func (r *RFBCaptureSource) writeWithDeadline(conn net.Conn, wire []byte) error {
+	r.mu.Lock()
+	timeout := r.writeTimeout
+	onStalled := r.onStalled
+	r.mu.Unlock()
+	if timeout <= 0 {
+		timeout = 1 * time.Second
+	}
+
+	r.writeMu.Lock()
+	_ = conn.SetWriteDeadline(time.Now().Add(timeout))
+	_, err := conn.Write(wire)
+	r.writeMu.Unlock()
+	if err != nil {
+		_ = conn.Close()
+		if onStalled != nil {
+			// Invoke asynchronously so InjectInput called under InputGate.mu
+			// never deadlocks acquiring g.mu inside MarkCaptureStalled.
+			go onStalled()
+		}
+		return err
+	}
+	return nil
 }
 
 // SetLivenessTiming overrides the idle liveness probe interval and timeout.
@@ -912,7 +949,7 @@ func (r *RFBCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)
 	if err := readExact(br, ver); err != nil {
 		return err
 	}
-	if _, err := conn.Write([]byte(RFBProtocolVersion38)); err != nil {
+	if err := r.writeWithDeadline(conn, []byte(RFBProtocolVersion38)); err != nil {
 		return err
 	}
 	// 2. Security negotiation (expect None=1).
@@ -924,7 +961,7 @@ func (r *RFBCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)
 	if err := readExact(br, secTypes); err != nil {
 		return err
 	}
-	if _, err := conn.Write([]byte{RFBSecurityNone}); err != nil {
+	if err := r.writeWithDeadline(conn, []byte{RFBSecurityNone}); err != nil {
 		return err
 	}
 	var secResult [4]byte
@@ -935,7 +972,7 @@ func (r *RFBCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)
 		return errors.New("RFB upstream security failed")
 	}
 	// 3. ClientInit (shared=1).
-	if _, err := conn.Write([]byte{1}); err != nil {
+	if err := r.writeWithDeadline(conn, []byte{1}); err != nil {
 		return err
 	}
 	// 4. ServerInit.
@@ -955,7 +992,7 @@ func (r *RFBCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)
 	// Negotiate exact 32-bpp little-endian RGBX pixel format (R-shift 0,
 	// G-shift 8, B-shift 16) matching EncodeRFBServerInit so upstream servers
 	// advertising BGRX or 16-bpp convert to our wire format.
-	if _, err := conn.Write(EncodeRFBSetPixelFormatRGBX32()); err != nil {
+	if err := r.writeWithDeadline(conn, EncodeRFBSetPixelFormatRGBX32()); err != nil {
 		return err
 	}
 
@@ -964,13 +1001,13 @@ func (r *RFBCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)
 	setEnc[0] = RFBMsgSetEncodings
 	binary.BigEndian.PutUint16(setEnc[2:4], 1)
 	binary.BigEndian.PutUint32(setEnc[4:8], uint32(RFBEncodingRaw))
-	if _, err := conn.Write(setEnc); err != nil {
+	if err := r.writeWithDeadline(conn, setEnc); err != nil {
 		return err
 	}
 
 	pixels := make([]byte, int(width)*int(height)*4)
 	req := EncodeRFBFramebufferUpdateRequest(false, 0, 0, width, height)
-	if _, err := conn.Write(req); err != nil {
+	if err := r.writeWithDeadline(conn, req); err != nil {
 		return err
 	}
 
@@ -1003,10 +1040,7 @@ func (r *RFBCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)
 				// Idle desktop: send a 1x1 non-incremental update request as a
 				// standards-compliant RFC 6143 liveness probe.
 				probe := EncodeRFBFramebufferUpdateRequest(false, 0, 0, 1, 1)
-				r.writeMu.Lock()
-				_, wErr := conn.Write(probe)
-				r.writeMu.Unlock()
-				if wErr != nil {
+				if wErr := r.writeWithDeadline(conn, probe); wErr != nil {
 					return wErr
 				}
 				probePending = true
@@ -1074,10 +1108,7 @@ func (r *RFBCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)
 
 		// Request next incremental update.
 		incReq := EncodeRFBFramebufferUpdateRequest(true, 0, 0, width, height)
-		r.writeMu.Lock()
-		_, err = conn.Write(incReq)
-		r.writeMu.Unlock()
-		if err != nil {
+		if err := r.writeWithDeadline(conn, incReq); err != nil {
 			return err
 		}
 	}
@@ -1109,10 +1140,7 @@ func (r *RFBCaptureSource) InjectInput(ev InputEvent) error {
 	default:
 		return fmt.Errorf("unknown input event kind %q", ev.Kind)
 	}
-	r.writeMu.Lock()
-	defer r.writeMu.Unlock()
-	_, err := conn.Write(wire)
-	return err
+	return r.writeWithDeadline(conn, wire)
 }
 
 // Close closes the upstream TCP connection.

@@ -979,7 +979,12 @@ func (g *InputGate) SubmitInput(viewerID string, ev InputEvent) (bool, Rejection
 
 	ev.ControlGeneration = g.controlGen
 	if g.sink != nil {
-		_ = g.sink.InjectInput(ev)
+		if err := g.sink.InjectInput(ev); err != nil {
+			g.captureStalled = true
+			g.frameReady = false
+			g.invalidateAllViewersLocked()
+			return record(v.PrincipalID, false, RejectCaptureStalled)
+		}
 	}
 	return record(v.PrincipalID, true, "")
 }
