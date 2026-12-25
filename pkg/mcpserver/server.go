@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel/metric"
 )
 
 const (
@@ -69,8 +70,18 @@ type Options struct {
 	HubHealthProbe    func(ctx context.Context) error
 	HubHealthInterval time.Duration
 	HubUnhealthyAfter time.Duration
-	// Now overrides the clock for health readiness tracking (used in tests).
+	// Now overrides the clock for health readiness tracking and front-door log
+	// rate limiting (used in tests).
 	Now func() time.Time
+	// MeterProvider, when non-nil, receives OTel metrics such as pre-dispatch
+	// front-door refusal counters. When nil, a no-op MeterProvider is used
+	// while in-process counters remain exact.
+	MeterProvider metric.MeterProvider
+	// FrontDoorLogBurst and FrontDoorLogInterval configure per-key rate
+	// limiting for sanitized front-door refusal log lines. Non-positive values
+	// use DefaultFrontDoorLogBurst and DefaultFrontDoorLogInterval.
+	FrontDoorLogBurst    int
+	FrontDoorLogInterval time.Duration
 }
 
 // Server serves the Scion MCP endpoint on its own HTTP listener alongside
@@ -84,6 +95,7 @@ type Server struct {
 	oauthProbeCache   *experimentCache
 	streams           *StreamLimiter
 	hubHealth         *hubHealthTracker
+	frontDoorDiag     *frontDoorDiagnostics
 	streamWait        time.Duration
 	mcpServer         *mcp.Server
 	mcpServerWithApps *mcp.Server
@@ -146,6 +158,11 @@ func New(opts Options) (*Server, error) {
 		}
 	}
 
+	frontDoorDiag, err := newFrontDoorDiagnostics(opts.MeterProvider, opts.Logger, opts.FrontDoorLogBurst, opts.FrontDoorLogInterval, opts.Now)
+	if err != nil {
+		return nil, err
+	}
+
 	s := &Server{
 		opts:            opts,
 		backend:         opts.Backend,
@@ -154,6 +171,7 @@ func New(opts Options) (*Server, error) {
 		principalCache:  newPrincipalCache(opts.PrincipalTTL),
 		oauthProbeCache: newExperimentCache(DefaultExperimentCacheTTL, opts.Now),
 		streams:         NewStreamLimiter(opts.MaxStreamsPerPrincipal),
+		frontDoorDiag:   frontDoorDiag,
 		streamWait:      streamWait,
 		shutdownCh:      make(chan struct{}),
 	}
@@ -244,6 +262,19 @@ func New(opts Options) (*Server, error) {
 // Handler returns the HTTP handler serving /mcp, /healthz, and /readyz.
 func (s *Server) Handler() http.Handler {
 	return s.handler
+}
+
+// FrontDoorRefusalSnapshot returns a copy of the exact in-process pre-dispatch
+// front-door refusal counts keyed by closed-enum (stage, http_status, reason,
+// method_category).
+func (s *Server) FrontDoorRefusalSnapshot() map[FrontDoorRefusalKey]int64 {
+	return s.frontDoorDiag.snapshot()
+}
+
+// FrontDoorRefusalTotal returns the total number of pre-dispatch front-door
+// refusals recorded across all refusal keys.
+func (s *Server) FrontDoorRefusalTotal() int64 {
+	return s.frontDoorDiag.total()
 }
 
 // BeginShutdown marks the MCP server as shutting down so /readyz and new /mcp

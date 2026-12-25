@@ -67,21 +67,21 @@ func requestAuthFromContext(ctx context.Context) (requestAuth, bool) {
 func (s *Server) frontDoor(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.shuttingDown.Load() {
-			writeJSONError(w, http.StatusServiceUnavailable, "service_unavailable", "MCP server is shutting down")
+			s.refuseFrontDoor(r.Context(), w, r, FrontDoorStageShutdown, http.StatusServiceUnavailable, FrontDoorReasonShuttingDown, "service_unavailable", "MCP server is shutting down")
 			return
 		}
 
 		if origin := r.Header.Get("Origin"); origin != "" {
 			if !s.isOriginAllowed(origin) {
-				writeJSONError(w, http.StatusForbidden, "origin_not_allowed", "Origin header is not in allowed_origins")
+				s.refuseFrontDoor(r.Context(), w, r, FrontDoorStageOrigin, http.StatusForbidden, FrontDoorReasonOriginNotAllowed, "origin_not_allowed", "Origin header is not in allowed_origins")
 				return
 			}
 		}
 
-		cred, errCode, errMsg := extractAndClassifyCredential(r)
+		cred, errCode, errMsg, reason := extractAndClassifyCredential(r)
 		if errCode != "" {
 			w.Header().Set("WWW-Authenticate", s.buildWWWAuthenticate(r.Context(), Credential{}, "", ""))
-			writeJSONError(w, http.StatusUnauthorized, errCode, errMsg)
+			s.refuseFrontDoor(r.Context(), w, r, FrontDoorStageCredential, http.StatusUnauthorized, reason, errCode, errMsg)
 			return
 		}
 
@@ -94,17 +94,17 @@ func (s *Server) frontDoor(next http.Handler) http.Handler {
 
 		enabled, err := s.backend.ExperimentEnabled(ctx, cred, experiments.MCPServer)
 		if err != nil {
-			s.writeHubFrontDoorError(ctx, w, cred, err, cred.Class(), "experiment_check_failed", "unable to check MCP experiment status")
+			s.writeHubFrontDoorError(ctx, w, r, FrontDoorStageExperiment, cred, err, FrontDoorReasonExperimentCheckFailed, "experiment_check_failed", "unable to check MCP experiment status")
 			return
 		}
 		if !enabled {
-			writeJSONError(w, http.StatusNotFound, "not_found", "MCP server experiment is not enabled")
+			s.refuseFrontDoor(ctx, w, r, FrontDoorStageExperiment, http.StatusNotFound, FrontDoorReasonExperimentDisabled, "not_found", "MCP server experiment is not enabled")
 			return
 		}
 
 		principal, err := s.resolvePrincipal(ctx, cred)
 		if err != nil {
-			s.writeHubFrontDoorError(ctx, w, cred, err, cred.Class(), "backend_unavailable", "unable to verify credential with Hub")
+			s.writeHubFrontDoorError(ctx, w, r, FrontDoorStagePrincipal, cred, err, FrontDoorReasonBackendUnavailable, "backend_unavailable", "unable to verify credential with Hub")
 			return
 		}
 
@@ -113,7 +113,7 @@ func (s *Server) frontDoor(next http.Handler) http.Handler {
 			resourceURL, _, ok := canonicalResourceAndPRMURL(s.opts.PublicURL, s.opts.Path)
 			if !ok || principal.OAuthResource == "" || !oauthex.MatchesResource([]string{principal.OAuthResource}, resourceURL) {
 				w.Header().Set("WWW-Authenticate", s.buildWWWAuthenticate(ctx, cred, "invalid_token", ""))
-				writeJSONError(w, http.StatusUnauthorized, "invalid_token", "OAuth access token resource does not match this MCP server")
+				s.refuseFrontDoor(ctx, w, r, FrontDoorStageOAuthResource, http.StatusUnauthorized, FrontDoorReasonOAuthResourceMismatch, "invalid_token", "OAuth access token resource does not match this MCP server")
 				return
 			}
 		}
@@ -128,39 +128,38 @@ func (s *Server) frontDoor(next http.Handler) http.Handler {
 	})
 }
 
+func (s *Server) refuseFrontDoor(ctx context.Context, w http.ResponseWriter, r *http.Request, stage FrontDoorStage, status int, reason FrontDoorRefusalReason, errCode, errMsg string) {
+	s.frontDoorDiag.record(ctx, stage, status, reason, r.Method)
+	writeJSONError(w, status, errCode, errMsg)
+}
+
 // writeHubFrontDoorError maps a Hub call failure during front-door checks to
 // the MCP HTTP response. Structured Hub JSON 401/403 responses are forwarded to
 // the caller (with WWW-Authenticate on 401). Non-JSON 401/403 responses (such
 // as HTML rejections from IAP or Cloud Run invoker IAM rejecting the bridge's
 // own transport credential) are never blamed on the caller and instead return
 // 503 upstream_auth_failed without WWW-Authenticate.
-func (s *Server) writeHubFrontDoorError(ctx context.Context, w http.ResponseWriter, cred Credential, err error, credClass, fallbackCode, fallbackMsg string) {
+func (s *Server) writeHubFrontDoorError(ctx context.Context, w http.ResponseWriter, r *http.Request, stage FrontDoorStage, cred Credential, err error, fallbackReason FrontDoorRefusalReason, fallbackCode, fallbackMsg string) {
 	var apiErr *apiclient.APIError
 	if errors.As(err, &apiErr) {
 		if apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden {
 			if apiErr.NonJSONBody {
-				s.logger.Warn("MCP upstream proxy rejected bridge transport credentials",
-					"status", apiErr.StatusCode,
-					"credential_class", credClass,
-					"error", err,
-				)
-				writeJSONError(w, http.StatusServiceUnavailable, "upstream_auth_failed", "upstream Hub proxy rejected bridge transport credentials")
+				s.refuseFrontDoor(ctx, w, r, stage, http.StatusServiceUnavailable, FrontDoorReasonUpstreamAuthFailed, "upstream_auth_failed", "upstream Hub proxy rejected bridge transport credentials")
 				return
 			}
 			if apiErr.StatusCode == http.StatusUnauthorized {
 				w.Header().Set("WWW-Authenticate", s.buildWWWAuthenticate(ctx, cred, "", ""))
-				writeJSONError(w, http.StatusUnauthorized, "unauthorized", apiErr.Message)
+				s.refuseFrontDoor(ctx, w, r, stage, http.StatusUnauthorized, FrontDoorReasonHubUnauthorized, "unauthorized", apiErr.Message)
 				return
 			}
 			if strings.HasPrefix(cred.Bearer, oauthAccessTokenPrefix) {
 				w.Header().Set("WWW-Authenticate", s.buildWWWAuthenticate(ctx, cred, "insufficient_scope", oauthScopeMessaging))
 			}
-			writeJSONError(w, http.StatusForbidden, "forbidden", apiErr.Message)
+			s.refuseFrontDoor(ctx, w, r, stage, http.StatusForbidden, FrontDoorReasonHubForbidden, "forbidden", apiErr.Message)
 			return
 		}
 	}
-	s.logger.Warn("MCP front-door Hub request failed", "code", fallbackCode, "credential_class", credClass, "error", err)
-	writeJSONError(w, http.StatusServiceUnavailable, fallbackCode, fallbackMsg)
+	s.refuseFrontDoor(ctx, w, r, stage, http.StatusServiceUnavailable, fallbackReason, fallbackCode, fallbackMsg)
 }
 
 func (s *Server) isOriginAllowed(origin string) bool {
@@ -188,12 +187,12 @@ func (s *Server) resolvePrincipal(ctx context.Context, cred Credential) (Princip
 // extractAndClassifyCredential reads Authorization: Bearer and
 // X-Scion-Federation-Token, enforces strict XOR, and refuses unsupported
 // credential classes (agent JWT, scion_adt_, scion_dev_) without validating them.
-func extractAndClassifyCredential(r *http.Request) (cred Credential, errCode, errMsg string) {
+func extractAndClassifyCredential(r *http.Request) (cred Credential, errCode, errMsg string, reason FrontDoorRefusalReason) {
 	var bearer string
 	if authz := strings.TrimSpace(r.Header.Get("Authorization")); authz != "" {
 		scheme, token, ok := strings.Cut(authz, " ")
 		if !ok || !strings.EqualFold(scheme, "Bearer") || strings.TrimSpace(token) == "" {
-			return Credential{}, "unauthorized", "Authorization header must use Bearer scheme"
+			return Credential{}, "unauthorized", "Authorization header must use Bearer scheme", FrontDoorReasonInvalidAuthScheme
 		}
 		bearer = strings.TrimSpace(token)
 	}
@@ -202,25 +201,25 @@ func extractAndClassifyCredential(r *http.Request) (cred Credential, errCode, er
 
 	switch {
 	case bearer == "" && fed == "":
-		return Credential{}, "unauthorized", "missing credential: provide Authorization: Bearer or X-Scion-Federation-Token"
+		return Credential{}, "unauthorized", "missing credential: provide Authorization: Bearer or X-Scion-Federation-Token", FrontDoorReasonMissingCredential
 	case bearer != "" && fed != "":
-		return Credential{}, "unauthorized", "ambiguous credentials: provide only one of Authorization: Bearer or X-Scion-Federation-Token"
+		return Credential{}, "unauthorized", "ambiguous credentials: provide only one of Authorization: Bearer or X-Scion-Federation-Token", FrontDoorReasonAmbiguousCredentials
 	}
 
 	if bearer != "" {
 		if strings.HasPrefix(bearer, apiclient.DevTokenPrefix) {
-			return Credential{}, "unsupported_credential", "dev token credentials are not accepted on the MCP endpoint"
+			return Credential{}, "unsupported_credential", "dev token credentials are not accepted on the MCP endpoint", FrontDoorReasonUnsupportedDevToken
 		}
 		if strings.HasPrefix(bearer, delegatedAgentPrefix) {
-			return Credential{}, "unsupported_credential", "agent delegated credentials are not accepted on the MCP endpoint"
+			return Credential{}, "unsupported_credential", "agent delegated credentials are not accepted on the MCP endpoint", FrontDoorReasonUnsupportedDelegatedAgentTok
 		}
 		if isAgentJWT(bearer) {
-			return Credential{}, "unsupported_credential", "agent JWT credentials are not accepted on the MCP endpoint"
+			return Credential{}, "unsupported_credential", "agent JWT credentials are not accepted on the MCP endpoint", FrontDoorReasonUnsupportedAgentJWT
 		}
-		return Credential{Bearer: bearer}, "", ""
+		return Credential{Bearer: bearer}, "", "", ""
 	}
 
-	return Credential{Federation: fed}, "", ""
+	return Credential{Federation: fed}, "", "", ""
 }
 
 // isAgentJWT performs an unverified structural peek on a compact JWS payload
