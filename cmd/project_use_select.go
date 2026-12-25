@@ -217,7 +217,7 @@ func (l *useLookup) remember(hub useHub, projects ...hubclient.Project) {
 // which the hub creates with both the system and the global label. Every
 // hub has one, so it is left out of the projects across hubs: of the
 // projects 'scion use' can select and records, and of the listings
-// 'scion project list --refresh' records. A link entry for it, recorded by
+// 'scion project list' records. A link entry for it, recorded by
 // 'scion hub link' from the global directory, is kept. The global project
 // on this machine is a directory and is not affected.
 func isHubGlobalProject(p hubclient.Project) bool {

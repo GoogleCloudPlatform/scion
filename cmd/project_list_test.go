@@ -67,13 +67,21 @@ func setupProjectListTest(t *testing.T) (now time.Time) {
 	return now
 }
 
-// The default list renders the known projects from ~/.scion/context.yaml.
-func TestProjectList_KnownProjects(t *testing.T) {
+// --cached renders only the known projects from ~/.scion/context.yaml
+// without making any network calls.
+func TestProjectList_CachedMakesNoNetworkCalls(t *testing.T) {
 	now := setupProjectListTest(t)
+	live := newFakeProjectHub(t, hubclient.Project{ID: "p-live", Slug: "live", Name: "Live"})
+	require.NoError(t, config.UpdateCLIContext(func(c *config.CLIContext) error {
+		return c.AddHub("live", live.URL())
+	}))
+	storeTestLogin(t, live.URL())
 
-	for _, args := range [][]string{{"project", "list"}, {"projects", "list"}} {
-		stdout, _, err := runScion(t, args...)
+	for _, args := range [][]string{{"project", "list", "--cached"}, {"projects", "list", "--cached"}} {
+		stdout, stderr, err := runScion(t, args...)
 		require.NoError(t, err)
+		assert.Empty(t, stderr)
+		assert.Zero(t, live.calls(), "--cached must not contact hubs")
 		lines := strings.Split(strings.TrimSuffix(stdout, "\n"), "\n")
 		require.Len(t, lines, 3, stdout)
 		assert.Equal(t, "CURRENT  HUB   PROJECT  NAME          LOCAL PATH  LAST USED", lines[0])
@@ -87,8 +95,10 @@ func TestProjectList_KnownProjects(t *testing.T) {
 		}, rows)
 	}
 
-	stdout, _, err := runScion(t, "project", "list", "--format", "json")
+	stdout, stderr, err := runScion(t, "project", "list", "--cached", "--format", "json")
 	require.NoError(t, err)
+	assert.Empty(t, stderr)
+	assert.Zero(t, live.calls())
 	var got []map[string]interface{}
 	require.NoError(t, json.Unmarshal([]byte(stdout), &got), stdout)
 	home := os.Getenv("HOME")
@@ -105,7 +115,7 @@ func TestProjectList_KnownProjects(t *testing.T) {
 func TestProjectList_HubFilter(t *testing.T) {
 	setupProjectListTest(t)
 	for _, hub := range []string{"prod", ctxTestHub + "/"} {
-		stdout, _, err := runScion(t, "project", "list", "--hub", hub, "--format", "json")
+		stdout, _, err := runScion(t, "project", "list", "--cached", "--hub", hub, "--format", "json")
 		require.NoError(t, err)
 		var got []map[string]interface{}
 		require.NoError(t, json.Unmarshal([]byte(stdout), &got), stdout)
@@ -116,15 +126,39 @@ func TestProjectList_HubFilter(t *testing.T) {
 		assert.Equal(t, []string{"foo", "web"}, slugs, "--hub %s", hub)
 	}
 
-	stdout, _, err := runScion(t, "project", "list", "--hub", "https://other.example.com")
+	stdout, _, err := runScion(t, "project", "list", "--cached", "--hub", "https://other.example.com")
 	require.NoError(t, err)
-	assert.Equal(t, "No projects known on hub 'https://other.example.com'. Run 'scion project list --refresh --hub https://other.example.com' to fetch its projects.\n", stdout)
+	assert.Equal(t, "No projects known on hub 'https://other.example.com'. Run 'scion project list --hub https://other.example.com' to fetch its projects.\n", stdout)
 }
 
-// --refresh replaces each listed hub's refresh entries and keeps the
-// selected and linked ones; a hub that does not answer keeps its cached
-// entries and is named in a warning.
-func TestProjectList_RefreshReplacesOnlyRefreshEntries(t *testing.T) {
+// Empty-list hints do not suggest --refresh.
+func TestProjectList_EmptyHints(t *testing.T) {
+	setupRegistryTest(t)
+	writeHomeGlobalSettings(t, "")
+
+	stdout, _, err := runScion(t, "project", "list")
+	require.NoError(t, err)
+	assert.Equal(t, "No projects found. Select one with 'scion use <project>' or run 'scion init' to create one.\n", stdout)
+
+	stdout, _, err = runScion(t, "project", "list", "--cached")
+	require.NoError(t, err)
+	assert.Equal(t, "No projects found in cache. Run 'scion project list' to fetch projects from your hubs, select one with 'scion use <project>', or run 'scion init' to create one.\n", stdout)
+
+	emptyHub := newFakeProjectHub(t)
+	require.NoError(t, config.UpdateCLIContext(func(c *config.CLIContext) error {
+		return c.AddHub("empty", emptyHub.URL())
+	}))
+	storeTestLogin(t, emptyHub.URL())
+	stdout, _, err = runScion(t, "project", "list", "--hub", "empty")
+	require.NoError(t, err)
+	assert.Equal(t, "No projects found on hub 'empty'.\n", stdout)
+}
+
+// By default, scion project list fetches live from logged-in hubs, replaces
+// each listed hub's refresh entries while keeping selected and linked ones;
+// a hub that does not answer keeps its cached entries and is named in a
+// warning.
+func TestProjectList_DefaultFetchesLiveAndFallsBackOnUnreachable(t *testing.T) {
 	setupRegistryTest(t)
 	writeHomeGlobalSettings(t, "")
 	prod := newFakeProjectHub(t,
@@ -155,10 +189,13 @@ func TestProjectList_RefreshReplacesOnlyRefreshEntries(t *testing.T) {
 	storeTestLogin(t, staging.URL())
 	staging.srv.Close()
 
-	_, stderr, err := runScion(t, "project", "list", "--refresh")
+	stdout, stderr, err := runScion(t, "project", "list")
 	require.NoError(t, err)
 	assert.Contains(t, stderr, "Warning: not refreshed: staging: unreachable: ")
 	assert.Equal(t, int32(3), prod.lists.Load(), "three pages")
+	assert.Contains(t, stdout, "api")
+	assert.Contains(t, stdout, "Web v2")
+	assert.Contains(t, stdout, "staging")
 
 	c := readTestContext(t)
 	assert.Equal(t, []config.KnownProject{
@@ -172,11 +209,11 @@ func TestProjectList_RefreshReplacesOnlyRefreshEntries(t *testing.T) {
 	assert.True(t, c.Refreshed["staging"].Equal(before), "the unreachable hub keeps its refresh time")
 }
 
-// --refresh --hub lists only that hub; a hub without a login is skipped
+// --hub limits the live fetch to that hub; a hub without a login is skipped
 // with a warning.
-func TestProjectList_RefreshOneHubAndNotLoggedIn(t *testing.T) {
+func TestProjectList_DefaultOneHubAndNotLoggedIn(t *testing.T) {
 	prod, staging := setupTwoHubs(t)
-	_, _, err := runScion(t, "project", "list", "--refresh", "--hub", "prod")
+	_, _, err := runScion(t, "project", "list", "--hub", "prod")
 	require.NoError(t, err)
 	assert.Positive(t, prod.lists.Load())
 	assert.Zero(t, staging.calls())
@@ -185,23 +222,23 @@ func TestProjectList_RefreshOneHubAndNotLoggedIn(t *testing.T) {
 	require.NoError(t, config.UpdateCLIContext(func(c *config.CLIContext) error {
 		return c.AddHub("other", other.URL())
 	}))
-	_, stderr, err := runScion(t, "project", "list", "--refresh")
+	_, stderr, err := runScion(t, "project", "list")
 	require.NoError(t, err)
 	assert.Contains(t, stderr, "Warning: not refreshed: other: not logged in")
 	assert.Zero(t, other.calls())
 
-	_, _, err = runScion(t, "project", "list", "--refresh", "--hub", "https://unknown.example.com")
+	_, _, err = runScion(t, "project", "list", "--hub", "https://unknown.example.com")
 	require.EqualError(t, err, "hub https://unknown.example.com is not in the hub list; add it with 'scion hub add <name> https://unknown.example.com' to refresh its projects")
 }
 
-// --refresh leaves the hubs' global projects out of the known-project
+// Default fetch leaves the hubs' global projects out of the known-project
 // list and of the list across hubs.
-func TestProjectList_RefreshLeavesOutHubGlobalProject(t *testing.T) {
+func TestProjectList_DefaultLeavesOutHubGlobalProject(t *testing.T) {
 	prod, staging := setupTwoHubs(t)
 	prod.setProjects(prodFoo, hubGlobalProject("p-global"))
 	staging.setProjects(hubGlobalProject("s-global"), stagingFoo)
 
-	stdout, _, err := runScion(t, "project", "list", "--refresh", "--format", "json")
+	stdout, _, err := runScion(t, "project", "list", "--format", "json")
 	require.NoError(t, err)
 	var got []map[string]interface{}
 	require.NoError(t, json.Unmarshal([]byte(stdout), &got), stdout)
@@ -219,13 +256,22 @@ func TestProjectList_RefreshLeavesOutHubGlobalProject(t *testing.T) {
 	assert.ElementsMatch(t, []string{"p-foo", "s-foo"}, known)
 }
 
-// A hub that refuses the credential during --refresh is named as such.
-func TestProjectList_RefreshNamesRefusedHub(t *testing.T) {
+// A hub that refuses the credential during the default fetch is named as such.
+func TestProjectList_DefaultNamesRefusedHub(t *testing.T) {
 	prod, staging := setupTwoHubs(t)
 	prod.refuse.Store(true)
-	_, stderr, err := runScion(t, "project", "list", "--refresh")
+	_, stderr, err := runScion(t, "project", "list")
 	require.NoError(t, err)
 	assert.Contains(t, stderr, "Warning: not refreshed: prod: login refused")
 	assert.NotEmpty(t, prod.authHeaders(), "the refusing hub was asked")
 	assert.Positive(t, staging.lists.Load())
+}
+
+// --refresh was removed now that live fetching is the default.
+func TestProjectList_RefreshFlagRemoved(t *testing.T) {
+	setupRegistryTest(t)
+	writeHomeGlobalSettings(t, "")
+	_, _, err := runScion(t, "project", "list", "--refresh")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unknown flag: --refresh")
 }

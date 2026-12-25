@@ -573,7 +573,7 @@ func TestUseMultiHub_FanOutNeverSendsUnboundTokens(t *testing.T) {
 	assert.Zero(t, prod.calls())
 	assert.Zero(t, staging.calls())
 
-	_, stderr, err := runScion(t, "project", "list", "--refresh")
+	_, stderr, err := runScion(t, "project", "list")
 	require.NoError(t, err)
 	assert.Contains(t, stderr, "Warning: not refreshed: prod: not logged in; staging: not logged in")
 	assert.Zero(t, prod.calls())
@@ -591,7 +591,7 @@ func TestUseMultiHub_ExplicitHubUsesFullCredentialChain(t *testing.T) {
 	assert.Equal(t, []string{"Bearer scoped-token"}, staging.authHeaders())
 	assert.Zero(t, prod.calls())
 
-	_, _, err = runScion(t, "project", "list", "--refresh", "--hub", "prod")
+	_, _, err = runScion(t, "project", "list", "--hub", "prod")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"Bearer scoped-token"}, prod.authHeaders())
 }
@@ -609,7 +609,7 @@ func TestUseMultiHub_FanOutUsesOnlyHubLogins(t *testing.T) {
 	assert.Equal(t, []string{"Bearer tok"}, prod.authHeaders())
 	assert.Zero(t, staging.calls())
 
-	_, stderr, err = runScion(t, "project", "list", "--refresh")
+	_, stderr, err = runScion(t, "project", "list")
 	require.NoError(t, err)
 	assert.Contains(t, stderr, "Warning: not refreshed: staging: not logged in")
 	assert.Equal(t, []string{"Bearer tok"}, prod.authHeaders())
@@ -713,13 +713,13 @@ func setupOneHubNoLogin(t *testing.T) *fakeProjectHub {
 
 // The only registered hub is not the hub this invocation targets
 // (SCION_HUB_ENDPOINT names another): it gets nothing that is not bound to
-// it, from --refresh or from 'use'.
+// it, from 'project list' or from 'use'.
 func TestUseMultiHub_LoneHubThatIsNotEffectiveGetsNoUnboundToken(t *testing.T) {
 	prod := setupOneHubNoLogin(t)
 	envHub := newFakeProjectHub(t)
 	t.Setenv("SCION_HUB_ENDPOINT", envHub.URL())
 
-	_, stderr, err := runScion(t, "project", "list", "--refresh")
+	_, stderr, err := runScion(t, "project", "list")
 	require.NoError(t, err)
 	assert.Contains(t, stderr, "Warning: not refreshed: prod: not logged in")
 	assert.Zero(t, prod.calls())
@@ -736,7 +736,7 @@ func TestUseMultiHub_LoneHubChosenOrEffectiveGetsFullChain(t *testing.T) {
 	t.Run("--hub", func(t *testing.T) {
 		prod := setupOneHubNoLogin(t)
 		t.Setenv("SCION_HUB_ENDPOINT", newFakeProjectHub(t).URL())
-		_, _, err := runScion(t, "project", "list", "--refresh", "--hub", "prod")
+		_, _, err := runScion(t, "project", "list", "--hub", "prod")
 		require.NoError(t, err)
 		_, _, err = runScion(t, "use", "foo", "--hub", "prod")
 		require.NoError(t, err)
@@ -745,7 +745,7 @@ func TestUseMultiHub_LoneHubChosenOrEffectiveGetsFullChain(t *testing.T) {
 	t.Run("effective hub", func(t *testing.T) {
 		prod := setupOneHubNoLogin(t)
 		makeCurrentHub(t, "prod")
-		_, _, err := runScion(t, "project", "list", "--refresh")
+		_, _, err := runScion(t, "project", "list")
 		require.NoError(t, err)
 		assert.Positive(t, prod.lists.Load())
 		_, _, err = runScion(t, "use", "foo")
@@ -851,7 +851,7 @@ const envTransportHeader = "Bearer env-transport-token"
 
 // The environment's transport token goes only to the chosen or effective
 // hub. Any other hub contacted by 'use' (lookup and the check of a known
-// project), 'project list --refresh' or 'hub list --check' gets only the
+// project), 'project list' or 'hub list --check' gets only the
 // transport of its own hub entry, or none.
 func TestFanOut_EnvironmentTransportOnlyForChosenOrEffectiveHub(t *testing.T) {
 	prod, staging := setupTwoHubs(t)
@@ -869,7 +869,7 @@ func TestFanOut_EnvironmentTransportOnlyForChosenOrEffectiveHub(t *testing.T) {
 	assert.Equal(t, []string{""}, prod.takeProxyHeaders(), "lookup: no transport for a hub without entry transport")
 	assert.Equal(t, []string{"Bearer staging-aud-token"}, staging.takeProxyHeaders(), "lookup: the entry's own transport")
 
-	_, _, err = runScion(t, "project", "list", "--refresh")
+	_, _, err = runScion(t, "project", "list")
 	require.NoError(t, err)
 	assert.Equal(t, []string{""}, prod.takeProxyHeaders(), "refresh")
 	assert.Equal(t, []string{"Bearer staging-aud-token"}, staging.takeProxyHeaders(), "refresh")
@@ -891,7 +891,7 @@ func TestFanOut_EnvironmentTransportOnlyForChosenOrEffectiveHub(t *testing.T) {
 	_, _, err = runScion(t, "use", "bar")
 	require.NoError(t, err)
 	assert.Equal(t, []string{envTransportHeader}, prod.takeProxyHeaders(), "check on the effective hub")
-	_, _, err = runScion(t, "project", "list", "--refresh")
+	_, _, err = runScion(t, "project", "list")
 	require.NoError(t, err)
 	assert.Equal(t, []string{envTransportHeader}, prod.takeProxyHeaders(), "refresh of the effective hub")
 	assert.Equal(t, []string{"Bearer staging-aud-token"}, staging.takeProxyHeaders())

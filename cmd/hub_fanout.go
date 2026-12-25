@@ -29,7 +29,7 @@ import (
 
 // Credentials for hubs that the CLI picks itself ('scion use <project>'
 // looking a project up across hubs or checking a known project,
-// 'scion project list --refresh'). Such a hub gets only a credential bound
+// 'scion project list'). Such a hub gets only a credential bound
 // to it: its own OAuth login, or dev auth on a local workstation hub.
 // Credentials that are not tied to one hub (SCION_HUB_TOKEN,
 // SCION_AUTH_TOKEN, the agent token file, the dev token for a remote hub,
