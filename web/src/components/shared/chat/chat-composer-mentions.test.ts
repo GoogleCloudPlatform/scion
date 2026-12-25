@@ -490,6 +490,7 @@ describe('composer — exclude default recipient from @-mention suggestions', ()
     conversationMode: 'thread' | 'dm' | '';
     defaultAgent?: string;
     conversationKey?: string;
+    projectId?: string;
     agents?: unknown[];
     members?: unknown[];
   }): Promise<Harness> {
@@ -498,6 +499,9 @@ describe('composer — exclude default recipient from @-mention suggestions', ()
     el.defaultAgent = opts.defaultAgent ?? '';
     if (opts.conversationKey !== undefined) {
       el.conversationKey = opts.conversationKey;
+    }
+    if (opts.projectId !== undefined) {
+      el.projectId = opts.projectId;
     }
     el.agents = opts.agents ?? GROUP_AGENTS;
     el.members = opts.members ?? GROUP_MEMBERS;
@@ -634,5 +638,134 @@ describe('composer — exclude default recipient from @-mention suggestions', ()
       h.auto.shadowRoot.querySelectorAll('.dropdown-item .name') as NodeListOf<HTMLElement>
     ).map((node) => node.textContent?.trim() ?? '');
     expect(subtitles).toContain('scout@example.com');
+  });
+
+  describe('effective recipient during reply', () => {
+    const REPLY_AGENTS = [
+      { id: 'agent-a-id', slug: 'agent-a', name: 'Agent A', projectId: 'proj-1' },
+      { id: 'agent-b-id', slug: 'agent-b', name: 'Agent B', projectId: 'proj-1' },
+      { id: 'agent-c-id', slug: 'agent-c', name: 'Agent C', projectId: 'proj-1' },
+    ];
+
+    const REPLY_MEMBERS = [
+      { id: 'agent-a-id', name: 'Agent A', email: '', slug: 'agent-a', kind: 'agent' as const },
+      { id: 'agent-b-id', name: 'Agent B', email: '', slug: 'agent-b', kind: 'agent' as const },
+      { id: 'agent-c-id', name: 'Agent C', email: '', slug: 'agent-c', kind: 'agent' as const },
+      { id: 'user-1', name: 'Jordan', email: 'jordan@example.com', kind: 'user' as const },
+    ];
+
+    async function mountReplyThread(defaultAgent = 'agent-a'): Promise<Harness> {
+      return mountConversation({
+        conversationMode: 'thread',
+        defaultAgent,
+        projectId: 'proj-1',
+        agents: REPLY_AGENTS,
+        members: REPLY_MEMBERS,
+      });
+    }
+
+    it('excludes default recipient when not replying, swaps to reply-target agent when replying, and restores on cancel', async () => {
+      const h = await mountReplyThread('agent-a');
+
+      // No reply: agent-a (default recipient) is hidden; agent-b and agent-c are listed.
+      await typeText(h, '@', 1);
+      await h.auto.updateComplete;
+      expect(h.auto.active).toBe(true);
+      expect(suggestedSlugs(h)).toEqual(['@agent-b', '@agent-c', '@jordan']);
+
+      // Start replying to agent-b while dropdown is open: list updates immediately.
+      h.el.replyTo = {
+        messageId: 'm-b',
+        senderName: 'Agent B',
+        content: 'Need a second pair of eyes',
+        sender: 'agent:agent-b',
+        senderId: 'agent-b-id',
+      };
+      await h.el.updateComplete;
+      await h.auto.updateComplete;
+      expect(h.auto.active).toBe(true);
+      expect(suggestedSlugs(h)).toEqual(['@agent-a', '@agent-c', '@jordan']);
+
+      // Cancel reply while dropdown is open: default recipient exclusion is restored immediately.
+      h.el.replyTo = null;
+      await h.el.updateComplete;
+      await h.auto.updateComplete;
+      expect(h.auto.active).toBe(true);
+      expect(suggestedSlugs(h)).toEqual(['@agent-b', '@agent-c', '@jordan']);
+
+      // Opening @ after starting a reply to agent-b also hides agent-b and shows agent-a.
+      await typeText(h, '', 0);
+      h.el.replyTo = {
+        messageId: 'm-b',
+        senderName: 'Agent B',
+        content: 'Need a second pair of eyes',
+        sender: 'agent:agent-b',
+        senderId: 'agent-b-id',
+      };
+      await h.el.updateComplete;
+      await typeText(h, '@', 1);
+      await h.auto.updateComplete;
+      expect(suggestedSlugs(h)).toEqual(['@agent-a', '@agent-c', '@jordan']);
+    });
+
+    it('keeps the default recipient hidden when replying to its own message', async () => {
+      const h = await mountReplyThread('agent-a');
+
+      h.el.replyTo = {
+        messageId: 'm-a',
+        senderName: 'Agent A',
+        content: 'Status update',
+        sender: 'agent:agent-a',
+        senderId: 'agent-a-id',
+      };
+      await h.el.updateComplete;
+
+      await typeText(h, '@', 1);
+      await h.auto.updateComplete;
+      expect(h.auto.active).toBe(true);
+      expect(suggestedSlugs(h)).toEqual(['@agent-b', '@agent-c', '@jordan']);
+    });
+
+    it('keeps the default recipient hidden when replying to a user message', async () => {
+      const h = await mountReplyThread('agent-a');
+
+      h.el.replyTo = {
+        messageId: 'm-u',
+        senderName: 'Jordan',
+        content: 'Can someone check this?',
+        sender: 'user:jordan@example.com',
+        senderId: 'user-1',
+      };
+      await h.el.updateComplete;
+
+      await typeText(h, '@', 1);
+      await h.auto.updateComplete;
+      expect(h.auto.active).toBe(true);
+      expect(suggestedSlugs(h)).toEqual(['@agent-b', '@agent-c', '@jordan']);
+    });
+
+    it('excludes the reply-target agent even when the thread has no default recipient', async () => {
+      const h = await mountReplyThread('');
+
+      await typeText(h, '@', 1);
+      await h.auto.updateComplete;
+      expect(suggestedSlugs(h)).toEqual(['@agent-a', '@agent-b', '@agent-c', '@jordan']);
+
+      h.el.replyTo = {
+        messageId: 'm-b',
+        senderName: 'Agent B',
+        content: 'Ping',
+        sender: 'agent:agent-b',
+        senderId: 'agent-b-id',
+      };
+      await h.el.updateComplete;
+      await h.auto.updateComplete;
+      expect(suggestedSlugs(h)).toEqual(['@agent-a', '@agent-c', '@jordan']);
+
+      h.el.replyTo = null;
+      await h.el.updateComplete;
+      await h.auto.updateComplete;
+      expect(suggestedSlugs(h)).toEqual(['@agent-a', '@agent-b', '@agent-c', '@jordan']);
+    });
   });
 });
