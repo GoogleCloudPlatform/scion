@@ -36,7 +36,7 @@ var (
 	imageVolumeFeature    = regexp.MustCompile(`(?:^|[[:space:]"'(])(?:ImageVolume|[Ii]mage volumes?)\b`)
 	imageVolumeTypeDenied = regexp.MustCompile(`\b(?:restricted|invalid) volume type "?image"?\b`)
 	imageVolumeMount      = regexp.MustCompile(`(?:^|[[:space:]])ImageVolumeMountFailed\b`)
-	imagePullReference = regexp.MustCompile(`(?i)(?:pull(?: and unpack)? image|pulling image|container image|resolve reference|image pull failed for) "?([^"\s]+)`)
+	imagePullReference    = regexp.MustCompile(`(?i)(?:pull(?: and unpack)? image|pulling image|container image|resolve reference|image pull failed for) "?([^"\s]+)`)
 )
 
 // Goal: Attribute only a rejected image source to ImageVolume admission.
