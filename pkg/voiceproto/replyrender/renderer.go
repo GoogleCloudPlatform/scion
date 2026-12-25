@@ -729,8 +729,18 @@ var replyApprovalCues = []string{
 // reConditionalApproval requires a conditional or pending marker within the
 // same clause as an approval/permission/sign-off term so unrelated occurrences
 // of "approval" or "pending" cannot satisfy the approval-preservation check.
+// "until" and "when" are deliberately not markers ("open until noon" is a time
+// bound, not a condition) and neither is "unless" (it inverts the dependency).
+// A trailing "approval is pending" is accepted in any clause position.
 var reConditionalApproval = regexp.MustCompile(
-	`\b(?:pending|if|once|until|unless|when|subject\s+to|awaiting|needs?|requires?|assuming|provided(?:\s+that)?)\b[^.!?;:,]*?\b(?:approv(?:al|e|ed|es|ing)|sign[- ]?off|permission)\b`,
+	`\b(?:pending|if|once|subject\s+to|awaiting|needs?|requires?|assuming|provided(?:\s+that)?)\b[^.!?;:,]*?\b(?:approv(?:al|e|ed|es|ing)|sign[- ]?off|permission)\b|\b(?:approval|sign[- ]?off|permission)\s+(?:is|are)\s+(?:still\s+)?pending\b`,
+)
+
+// reNegatedApproval matches phrasings that remove or invert the approval
+// dependency ("without approval", "no approval needed", "unless approval is
+// denied") and so can never preserve a pending-approval condition.
+var reNegatedApproval = regexp.MustCompile(
+	`\b(?:without\s+(?:\w+\s+){0,2}(?:approv\w*|sign[- ]?off|permission)|no\s+(?:\w+\s+)?(?:approval|sign[- ]?off|permission)|not\s+(?:need|require)\w*\s+(?:\w+\s+)?(?:approval|sign[- ]?off|permission)|unless\s+[^.!?;:,]*?\b(?:denied|rejected|refused|declined|vetoed|blocked))\b`,
 )
 
 // reUnconditionalGrant matches phrasings that unconditionally assert an
@@ -743,7 +753,7 @@ var reUnconditionalGrant = regexp.MustCompile(
 // a completed grant unless preceded by a conditional marker in the same clause
 // (e.g. "if it is approved", "once it has been approved").
 var reContextDependentGrant = regexp.MustCompile(
-	`\b(?:was|is|has\s+been)\s+(?:approved|granted)\b`,
+	`\b(?:was|is|has|have|had)\s+(?:(?:already|now|since|been)\s+)*(?:approved|granted)\b`,
 )
 
 var reClauseConditionalPrefix = regexp.MustCompile(
@@ -773,6 +783,9 @@ var summaryProposalCues = []string{
 }
 
 func hasFalseGrant(lowerOut string) bool {
+	if reNegatedApproval.MatchString(lowerOut) {
+		return true
+	}
 	if reUnconditionalGrant.MatchString(lowerOut) {
 		return true
 	}

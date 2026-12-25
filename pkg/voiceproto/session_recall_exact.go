@@ -340,7 +340,9 @@ func (s *Session) pruneFocusedAgentsLocked(revoked map[string]bool) {
 	s.recall.focus.Sources = kept
 }
 
-// buildRecallQueryLocked builds the Hub recall.Query for this turn. When exact
+// buildRecallQueryLocked builds the Hub recall.Query for this turn. A
+// positional or detail follow-up binds to the focused answer even when the user
+// does not ask for the exact wording. When exact
 // is true, it binds strictly to the focused answer's single authorized source
 // reply (never silently selecting a newer unrelated card).
 //
@@ -352,9 +354,6 @@ func (s *Session) buildRecallQueryLocked(call *recall.ReadCall, exact bool, utte
 	q = recall.Query{
 		Requests: call.Args.Facts,
 		Exact:    exact,
-	}
-	if !exact {
-		return q, nil, recall.FallbackReasonNone, nil
 	}
 
 	var targetHint, projectHint string
@@ -383,6 +382,19 @@ func (s *Session) buildRecallQueryLocked(call *recall.ReadCall, exact bool, utte
 		if projectHint != "" && !utteranceMentionsHint(utterance, projectHint) {
 			projectHint = ""
 		}
+	}
+
+	// Un-hinted follow-up that points into the focused answer by position
+	// ("the second one") or asks for more depth ("tell me more"), whether or
+	// not it wants the exact wording: bind to the ordered focused source, or
+	// clarify among them, never to a newer unrelated card.
+	if targetHint == "" && projectHint == "" {
+		if bq, pr, prReason, cands, handled := bindFocusedFollowUp(q, focus, utterance, now); handled {
+			return bq, pr, prReason, cands
+		}
+	}
+	if !exact {
+		return q, nil, recall.FallbackReasonNone, nil
 	}
 
 	// Un-hinted exact follow-up: must bind strictly to the focused answer's

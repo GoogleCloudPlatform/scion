@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/recall"
 	"github.com/GoogleCloudPlatform/scion/pkg/voiceproto/speech"
 )
 
@@ -427,6 +428,10 @@ func (s *Session) startGroupedCatchupLocked(ctx context.Context) {
 					rec.RecapAttempted = true
 				}
 			}
+			// Single-speaker ownership stays with the other tab, but this tab
+			// still tells the user why it is quiet instead of leaving a bare cue.
+			s.nextCaptionSeq++
+			s.emitRecapStatusCaptionLocked(fmt.Sprintf("recap_%04d", s.nextCaptionSeq), RecapStatusCountOnly, candidateIDs, RecapClaimedElsewhereText, false)
 			s.maybeStartNextPendingReplyLocked(ctx)
 			return
 		}
@@ -680,8 +685,33 @@ func (s *Session) beginRecapPlaybackWithFramesLocked(recapID string, messageIDs 
 	}
 
 	s.activePlayback = pb
+	s.recordFocusedRecapLocked(messageIDs)
 	s.pumpPlaybackFramesLocked()
 	return nil
+}
+
+// recordFocusedRecapLocked makes the items of a spoken catch-up recap the
+// focused answer, in the order the recap named them, so zero-click follow-ups
+// ("the second one", "tell me more", "what exactly did it say") resolve to a
+// recap item without a manual card selection. Later arrivals never touch the
+// ledger. Caller holds s.mu.
+func (s *Session) recordFocusedRecapLocked(messageIDs []string) {
+	cites := make([]recall.Fact, 0, len(messageIDs))
+	for _, id := range messageIDs {
+		rec, ok := s.replies[id]
+		if !ok || rec.Dismissed || rec.SenderAgentID == "" {
+			continue
+		}
+		cites = append(cites, recall.Fact{
+			Kind:      recall.FactReply,
+			MessageID: rec.MessageID,
+			AgentID:   rec.SenderAgentID,
+			Speaker:   rec.Sender,
+			Project:   rec.Project,
+			Verified:  rec.ParentVerified,
+		})
+	}
+	s.recordFocusedSourcesLocked("", cites)
 }
 
 func (s *Session) emitRecapStatusCaptionLocked(recapID, status string, messageIDs []string, text string, interrupted bool) {
@@ -704,6 +734,10 @@ func (s *Session) emitRecapStatusCaptionLocked(recapID, status string, messageID
 		MessageIDs:  slices.Clone(messageIDs),
 	})
 }
+
+// RecapClaimedElsewhereText is the written limitation shown when another open
+// tab already owns the catch-up recap for this user.
+const RecapClaimedElsewhereText = "Another window is already reading your catch-up recap, so I won't read it here. Select a reply to play it."
 
 func formatCountOnlyOverview(groups []CatchupRecapGroup, total int) string {
 	if total <= 0 {
