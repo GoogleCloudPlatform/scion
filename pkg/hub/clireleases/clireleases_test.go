@@ -133,11 +133,15 @@ func (s *spyStorage) DeletePrefix(ctx context.Context, prefix string) error {
 }
 
 type fakeReleaseSource struct {
-	releases map[string]*maintenance.Release
-	err      error
+	releases       map[string]*maintenance.Release
+	err            error
+	onReleaseByTag func(ctx context.Context, tag string)
 }
 
-func (f *fakeReleaseSource) ReleaseByTag(_ context.Context, tag string) (*maintenance.Release, error) {
+func (f *fakeReleaseSource) ReleaseByTag(ctx context.Context, tag string) (*maintenance.Release, error) {
+	if f.onReleaseByTag != nil {
+		f.onReleaseByTag(ctx, tag)
+	}
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -783,6 +787,202 @@ func TestRetentionGC_ProtectsActiveAndRunningVersion(t *testing.T) {
 	if _, ok := cat.Releases["v0.9.0"]; ok {
 		t.Errorf("oldest unprotected tag v0.9.0 should have been GC'd")
 	}
+
+	// Verify release_deleted audit event emitted for every GC'd tag (and not protected tags).
+	deletedTags := map[string]bool{}
+	for _, ev := range deps.AuditEvents() {
+		if ev.Kind == AuditKindReleaseDeleted {
+			deletedTags[ev.Tag] = true
+		}
+	}
+	if !deletedTags["v0.9.0"] {
+		t.Errorf("expected release_deleted audit event for GC'd tag v0.9.0; got %v", deletedTags)
+	}
+	if deletedTags["v0.10.0"] || deletedTags["v0.11.0"] {
+		t.Errorf("protected tags must not emit release_deleted audit events; got %v", deletedTags)
+	}
+}
+
+func TestMirrorRelease_ConcurrentAdminUpload_PreservesStorageAndChecksums(t *testing.T) {
+	svc, _, deps, spy := newLocalTestEnv(t)
+	ctx := context.Background()
+
+	tag := "v0.13.0"
+	prefix := fmt.Sprintf("https://github.com/GoogleCloudPlatform/scion/releases/download/%s/", tag)
+	payloads := map[string][]byte{}
+	var sumsBuf bytes.Buffer
+	ghAssets := make([]maintenance.ReleaseAsset, 0, len(AllowedTargets)+1)
+
+	for _, target := range AllowedTargets {
+		var data []byte
+		if target.ArchiveFormat == "tar.gz" {
+			data = makeValidTarGz(t, target.BinaryName, []byte("mirror-bin-"+target.Key()))
+		} else {
+			data = makeValidZip(t, target.BinaryName, []byte("mirror-bin-"+target.Key()))
+		}
+		payloads[target.Filename] = data
+		fmt.Fprintf(&sumsBuf, "%s  %s\n", sha256Hex(data), target.Filename)
+		ghAssets = append(ghAssets, maintenance.ReleaseAsset{
+			Name: target.Filename,
+			URL:  prefix + target.Filename,
+			Size: int64(len(data)),
+		})
+	}
+	payloads["SHA256SUMS"] = sumsBuf.Bytes()
+	ghAssets = append(ghAssets, maintenance.ReleaseAsset{
+		Name: "SHA256SUMS",
+		URL:  prefix + "SHA256SUMS",
+		Size: int64(sumsBuf.Len()),
+	})
+
+	adminTgz := makeValidTarGz(t, "scion", []byte("authoritative-admin-upload-v0.13.0"))
+	wantAdminSHA := sha256Hex(adminTgz)
+	wantAdminSums := fmt.Sprintf("%s  scion-linux-amd64.tar.gz\n", wantAdminSHA)
+
+	// Inject a concurrent admin UploadAsset between MirrorRelease's initial
+	// catalog read and its download/upload phase.
+	deps.relSrc = &fakeReleaseSource{
+		releases: map[string]*maintenance.Release{
+			tag: {
+				Tag:         tag,
+				PublishedAt: time.Date(2026, 12, 24, 3, 0, 0, 0, time.UTC),
+				Assets:      ghAssets,
+			},
+		},
+		onReleaseByTag: func(hookCtx context.Context, hookTag string) {
+			if _, _, err := svc.UploadAsset(hookCtx, hookTag, "linux", "amd64", bytes.NewReader(adminTgz), "admin@example.com", "u-1"); err != nil {
+				t.Errorf("concurrent UploadAsset failed: %v", err)
+			}
+		},
+	}
+
+	deps.dlClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			name := strings.TrimPrefix(r.URL.Path, "/GoogleCloudPlatform/scion/releases/download/"+tag+"/")
+			b, ok := payloads[name]
+			if !ok {
+				return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+			}
+			return &http.Response{
+				StatusCode:    http.StatusOK,
+				ContentLength: int64(len(b)),
+				Body:          io.NopCloser(bytes.NewReader(b)),
+			}, nil
+		}),
+	}
+
+	if _, err := svc.MirrorRelease(ctx, tag, "system:cli-release-mirror", "system:cli-release-mirror"); !errors.Is(err, ErrAdminUploadProtected) {
+		t.Fatalf("MirrorRelease err = %v, want ErrAdminUploadProtected", err)
+	}
+
+	// Verify admin-uploaded archive bytes in storage are completely unchanged.
+	assetKey, _, _ := StorageKeyAsset(tag, "linux", "amd64")
+	rc, _, err := spy.Storage.Download(ctx, assetKey)
+	if err != nil {
+		t.Fatalf("download admin asset: %v", err)
+	}
+	gotAsset, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if !bytes.Equal(gotAsset, adminTgz) {
+		t.Fatalf("admin-uploaded archive bytes were clobbered by concurrent mirror")
+	}
+
+	// Verify SHA256SUMS in storage is completely unchanged.
+	sumsKey, _ := StorageKeyChecksums(tag)
+	rc, _, err = spy.Storage.Download(ctx, sumsKey)
+	if err != nil {
+		t.Fatalf("download admin SHA256SUMS: %v", err)
+	}
+	gotSums, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if string(gotSums) != wantAdminSums {
+		t.Fatalf("SHA256SUMS = %q, want %q", string(gotSums), wantAdminSums)
+	}
+
+	// Verify mirror did not write sibling platform archives into storage.
+	winKey, _, _ := StorageKeyAsset(tag, "windows", "amd64")
+	if exists, err := spy.Storage.Exists(ctx, winKey); err != nil || exists {
+		t.Fatalf("mirror wrote sibling key %s despite admin_upload protection (exists=%v, err=%v)", winKey, exists, err)
+	}
+}
+
+func TestUploadAsset_ConcurrentAndCASConflict_PreservesBlobsAndChecksums(t *testing.T) {
+	t.Run("concurrent_sibling_targets", func(t *testing.T) {
+		svc, _, _, spy := newLocalTestEnv(t)
+		ctx := context.Background()
+
+		linuxTgz := makeValidTarGz(t, "scion", []byte("linux-amd64-payload"))
+		darwinTgz := makeValidTarGz(t, "scion", []byte("darwin-arm64-payload"))
+
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _, errs[0] = svc.UploadAsset(ctx, "v0.14.0", "linux", "amd64", bytes.NewReader(linuxTgz), "a1@example.com", "u-1")
+		}()
+		go func() {
+			defer wg.Done()
+			_, _, errs[1] = svc.UploadAsset(ctx, "v0.14.0", "darwin", "arm64", bytes.NewReader(darwinTgz), "a2@example.com", "u-2")
+		}()
+		wg.Wait()
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("concurrent UploadAsset[%d] failed: %v", i, err)
+			}
+		}
+
+		// Both targets must be present in catalog and SHA256SUMS with exact checksums.
+		sumsKey, _ := StorageKeyChecksums("v0.14.0")
+		rc, _, err := spy.Storage.Download(ctx, sumsKey)
+		if err != nil {
+			t.Fatalf("download SHA256SUMS: %v", err)
+		}
+		gotSums, _ := io.ReadAll(rc)
+		_ = rc.Close()
+
+		wantLinuxLine := fmt.Sprintf("%s  scion-linux-amd64.tar.gz\n", sha256Hex(linuxTgz))
+		wantDarwinLine := fmt.Sprintf("%s  scion-darwin-arm64.tar.gz\n", sha256Hex(darwinTgz))
+		if !strings.Contains(string(gotSums), wantLinuxLine) || !strings.Contains(string(gotSums), wantDarwinLine) {
+			t.Fatalf("SHA256SUMS missing sibling target:\n%s", string(gotSums))
+		}
+	})
+
+	t.Run("cas_conflict_preserves_checksums_and_removes_orphan", func(t *testing.T) {
+		svc, _, deps, spy := newLocalTestEnv(t)
+		ctx := context.Background()
+
+		linuxTgz := makeValidTarGz(t, "scion", []byte("committed-linux-amd64"))
+		if _, _, err := svc.UploadAsset(ctx, "v0.14.1", "linux", "amd64", bytes.NewReader(linuxTgz), "a@example.com", "u-1"); err != nil {
+			t.Fatalf("seed UploadAsset: %v", err)
+		}
+		wantSums := fmt.Sprintf("%s  scion-linux-amd64.tar.gz\n", sha256Hex(linuxTgz))
+
+		// Inject CAS conflict on sibling target upload.
+		deps.st.failNext[HubSettingSectionCatalog] = store.ErrRevisionConflict
+		darwinTgz := makeValidTarGz(t, "scion", []byte("uncommitted-darwin-arm64"))
+		if _, _, err := svc.UploadAsset(ctx, "v0.14.1", "darwin", "arm64", bytes.NewReader(darwinTgz), "a@example.com", "u-1"); !errors.Is(err, ErrConflict) {
+			t.Fatalf("conflicting UploadAsset err = %v, want ErrConflict", err)
+		}
+
+		// SHA256SUMS must remain untouched.
+		sumsKey, _ := StorageKeyChecksums("v0.14.1")
+		rc, _, err := spy.Storage.Download(ctx, sumsKey)
+		if err != nil {
+			t.Fatalf("download SHA256SUMS: %v", err)
+		}
+		gotSums, _ := io.ReadAll(rc)
+		_ = rc.Close()
+		if string(gotSums) != wantSums {
+			t.Fatalf("SHA256SUMS was clobbered on CAS 409: got %q, want %q", string(gotSums), wantSums)
+		}
+
+		// Orphan blob from failed CAS upload must be cleaned up.
+		darwinKey, _, _ := StorageKeyAsset("v0.14.1", "darwin", "arm64")
+		if exists, err := spy.Storage.Exists(ctx, darwinKey); err != nil || exists {
+			t.Fatalf("orphan blob %s left in storage after CAS 409 (exists=%v, err=%v)", darwinKey, exists, err)
+		}
+	})
 }
 
 func TestDeleteRelease_ActiveTagProtection(t *testing.T) {

@@ -432,6 +432,12 @@ const (
 	// mirrors the running Hub release's CLI archives into shared storage.
 	LockCLIReleaseMirror AdvisoryLockKey = 0x5C100045
 
+	// LockCLIReleaseWrite serializes CLI release storage writes and catalog
+	// CAS commits across Hub replicas (upload, mirror commit, delete, and
+	// retention GC) so concurrent writers cannot interleave blob/SHA256SUMS
+	// updates or overwrite admin-uploaded releases.
+	LockCLIReleaseWrite AdvisoryLockKey = 0x5C100046
+
 	// LockLowVolumeRetention guards the hourly retention sweeper for
 	// low-volume event/history tables (command_runs, command_requests,
 	// artifact_event, broker_dispatch; ptone/scion#12279).

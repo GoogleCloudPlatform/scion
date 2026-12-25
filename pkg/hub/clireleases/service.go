@@ -29,6 +29,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
@@ -68,6 +69,29 @@ type Deps interface {
 // admin uploads, downloads, and retention GC.
 type Service struct {
 	deps Deps
+}
+
+// releaseWriteMu serializes in-process storage writes and catalog CAS commits
+// (supplemented by store.AdvisoryLocker on multi-replica backends).
+var releaseWriteMu sync.Mutex
+
+// withReleaseWriteLock serializes storage writes and catalog CAS commits across
+// both local goroutines and multi-replica Postgres instances.
+func (s *Service) withReleaseWriteLock(ctx context.Context, fn func() error) error {
+	releaseWriteMu.Lock()
+	defer releaseWriteMu.Unlock()
+
+	if locker, ok := s.deps.Store().(store.AdvisoryLocker); ok {
+		acquired, release, err := locker.TryAdvisoryLock(ctx, store.LockCLIReleaseWrite)
+		if err != nil {
+			return fmt.Errorf("acquire CLI release write lock: %w", err)
+		}
+		if !acquired {
+			return ErrConflict
+		}
+		defer func() { _ = release() }()
+	}
+	return fn()
 }
 
 // NewService constructs a Service backed by deps.
@@ -479,56 +503,73 @@ func (s *Service) UploadAsset(ctx context.Context, tag, goos, goarch string, bod
 		return nil, AssetRecord{}, err
 	}
 
-	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
-		return nil, AssetRecord{}, fmt.Errorf("rewind upload staging file: %w", err)
-	}
-
 	sum := hex.EncodeToString(hasher.Sum(nil))
 	now := s.now()
 
-	// Write-before-publish: upload archive blob first.
-	if _, err := st.Upload(ctx, assetKey, tmp, storage.UploadOptions{
-		ContentType:        target.ContentType,
-		ContentDisposition: fmt.Sprintf("attachment; filename=%q", target.Filename),
-	}); err != nil {
-		return nil, AssetRecord{}, fmt.Errorf("upload archive blob: %w", err)
-	}
+	var committedRec ReleaseRecord
+	var committedAsset AssetRecord
+	err = s.withReleaseWriteLock(ctx, func() error {
+		cat, rev, err := s.GetCatalog(ctx)
+		if err != nil {
+			return err
+		}
+		rec := cat.Releases[tag]
+		if rec.Tag == "" {
+			rec.Tag = tag
+			rec.Channel = update.DetectChannel(tag)
+			rec.PublishedAt = now.Format(time.RFC3339)
+		}
+		rec.Origin = OriginAdminUpload
+		if rec.Assets == nil {
+			rec.Assets = map[string]AssetRecord{}
+		}
+		_, hadExistingAsset := rec.Assets[target.Key()]
 
-	cat, rev, err := s.GetCatalog(ctx)
+		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+			return fmt.Errorf("rewind upload staging file: %w", err)
+		}
+		// Write-before-publish: upload archive blob before committing catalog.
+		if _, err := st.Upload(ctx, assetKey, tmp, storage.UploadOptions{
+			ContentType:        target.ContentType,
+			ContentDisposition: fmt.Sprintf("attachment; filename=%q", target.Filename),
+		}); err != nil {
+			return fmt.Errorf("upload archive blob: %w", err)
+		}
+
+		assetRec := AssetRecord{
+			Filename:   target.Filename,
+			Size:       n,
+			SHA256:     sum,
+			StorageKey: assetKey,
+			UploadedBy: actor,
+			UploadedAt: now.Format(time.RFC3339),
+		}
+		rec.Assets[target.Key()] = assetRec
+		cat.Releases[tag] = rec
+
+		if _, err := s.writeCatalogCAS(ctx, cat, updatedBy, rev); err != nil {
+			if !hadExistingAsset {
+				_ = st.Delete(ctx, assetKey)
+			}
+			return err
+		}
+
+		// Regenerate canonical SHA256SUMS from the committed catalog under the
+		// write lock so a failed CAS never clobbers SHA256SUMS and concurrent
+		// uploads of sibling targets always merge cleanly.
+		sumsContent := formatChecksums(rec.Assets)
+		if _, err := st.Upload(ctx, checksumsKey, bytes.NewReader(sumsContent), storage.UploadOptions{
+			ContentType:        "text/plain; charset=utf-8",
+			ContentDisposition: `attachment; filename="SHA256SUMS"`,
+		}); err != nil {
+			return fmt.Errorf("upload SHA256SUMS: %w", err)
+		}
+
+		committedRec = rec
+		committedAsset = assetRec
+		return nil
+	})
 	if err != nil {
-		return nil, AssetRecord{}, err
-	}
-	rec := cat.Releases[tag]
-	if rec.Tag == "" {
-		rec.Tag = tag
-		rec.Channel = update.DetectChannel(tag)
-		rec.PublishedAt = now.Format(time.RFC3339)
-	}
-	rec.Origin = OriginAdminUpload
-	if rec.Assets == nil {
-		rec.Assets = map[string]AssetRecord{}
-	}
-	assetRec := AssetRecord{
-		Filename:   target.Filename,
-		Size:       n,
-		SHA256:     sum,
-		StorageKey: assetKey,
-		UploadedBy: actor,
-		UploadedAt: now.Format(time.RFC3339),
-	}
-	rec.Assets[target.Key()] = assetRec
-
-	// Regenerate canonical SHA256SUMS for this tag and upload before CAS commit.
-	sumsContent := formatChecksums(rec.Assets)
-	if _, err := st.Upload(ctx, checksumsKey, bytes.NewReader(sumsContent), storage.UploadOptions{
-		ContentType:        "text/plain; charset=utf-8",
-		ContentDisposition: `attachment; filename="SHA256SUMS"`,
-	}); err != nil {
-		return nil, AssetRecord{}, fmt.Errorf("upload SHA256SUMS: %w", err)
-	}
-
-	cat.Releases[tag] = rec
-	if _, err := s.writeCatalogCAS(ctx, cat, updatedBy, rev); err != nil {
 		return nil, AssetRecord{}, err
 	}
 
@@ -549,7 +590,7 @@ func (s *Service) UploadAsset(ctx context.Context, tag, goos, goarch string, bod
 		s.log().Warn("CLI releases retention GC after upload failed", "tag", tag, "error", RedactErrorString(gcErr.Error()))
 	}
 
-	return &rec, assetRec, nil
+	return &committedRec, committedAsset, nil
 }
 
 // MirrorRelease mirrors all 6 CLI platform archives and SHA256SUMS for tag
@@ -662,7 +703,22 @@ func (s *Service) mirrorReleaseInner(
 		publishedAt = rel.PublishedAt.UTC().Format(time.RFC3339)
 	}
 
-	assets := make(map[string]AssetRecord, len(AllowedTargets))
+	// Download and verify all archives into local staging files BEFORE touching
+	// storage.Storage so a concurrent admin_upload can never be clobbered.
+	type stagedAsset struct {
+		target   Target
+		assetKey string
+		tmpPath  string
+		size     int64
+		sha256   string
+	}
+	staged := make([]stagedAsset, 0, len(AllowedTargets))
+	defer func() {
+		for _, sa := range staged {
+			_ = os.Remove(sa.tmpPath)
+		}
+	}()
+
 	for _, target := range AllowedTargets {
 		assetKey, _, err := StorageKeyAsset(tag, target.OS, target.Arch)
 		if err != nil {
@@ -704,63 +760,81 @@ func (s *Service) mirrorReleaseInner(
 			_ = os.Remove(tmpPath)
 			return nil, fmt.Errorf("archive validation failed for %s: %w", target.Filename, err)
 		}
-		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
-			_ = tmp.Close()
+		if err := tmp.Close(); err != nil {
 			_ = os.Remove(tmpPath)
-			return nil, fmt.Errorf("rewind %s: %w", target.Filename, err)
+			return nil, fmt.Errorf("close staged %s: %w", target.Filename, err)
 		}
-
-		// Write-before-publish: upload verified archive to storage.
-		_, upErr := st.Upload(ctx, assetKey, tmp, storage.UploadOptions{
-			ContentType:        target.ContentType,
-			ContentDisposition: fmt.Sprintf("attachment; filename=%q", target.Filename),
+		staged = append(staged, stagedAsset{
+			target:   target,
+			assetKey: assetKey,
+			tmpPath:  tmpPath,
+			size:     size,
+			sha256:   strings.ToLower(gotSHA),
 		})
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		if upErr != nil {
-			return nil, fmt.Errorf("upload %s to storage: %w", target.Filename, upErr)
-		}
-
-		assets[target.Key()] = AssetRecord{
-			Filename:   target.Filename,
-			Size:       size,
-			SHA256:     strings.ToLower(gotSHA),
-			StorageKey: assetKey,
-			UploadedBy: actor,
-			UploadedAt: now.Format(time.RFC3339),
-		}
 	}
 
-	// Upload canonical SHA256SUMS for the mirrored CLI assets.
-	canonicalSums := formatChecksums(assets)
-	if _, err := st.Upload(ctx, checksumsKey, bytes.NewReader(canonicalSums), storage.UploadOptions{
-		ContentType:        "text/plain; charset=utf-8",
-		ContentDisposition: `attachment; filename="SHA256SUMS"`,
-	}); err != nil {
-		return nil, fmt.Errorf("upload %s to storage: %w", maintenance.ChecksumsAssetName, err)
-	}
+	// Acquire the shared release-write lock, re-check admin_upload BEFORE any
+	// storage.Upload, and hold the lock through the catalog CAS commit.
+	var committed ReleaseRecord
+	err = s.withReleaseWriteLock(ctx, func() error {
+		cat, rev, err := s.GetCatalog(ctx)
+		if err != nil {
+			return err
+		}
+		if existing, ok := cat.Releases[tag]; ok && existing.Origin == OriginAdminUpload {
+			return fmt.Errorf("%w: %s", ErrAdminUploadProtected, tag)
+		}
 
-	// Re-read catalog immediately before CAS commit and re-check admin_upload guard.
-	cat, rev, err := s.GetCatalog(ctx)
+		assets := make(map[string]AssetRecord, len(staged))
+		for _, sa := range staged {
+			f, err := os.Open(sa.tmpPath)
+			if err != nil {
+				return fmt.Errorf("open staged %s: %w", sa.target.Filename, err)
+			}
+			_, upErr := st.Upload(ctx, sa.assetKey, f, storage.UploadOptions{
+				ContentType:        sa.target.ContentType,
+				ContentDisposition: fmt.Sprintf("attachment; filename=%q", sa.target.Filename),
+			})
+			_ = f.Close()
+			if upErr != nil {
+				return fmt.Errorf("upload %s to storage: %w", sa.target.Filename, upErr)
+			}
+			assets[sa.target.Key()] = AssetRecord{
+				Filename:   sa.target.Filename,
+				Size:       sa.size,
+				SHA256:     sa.sha256,
+				StorageKey: sa.assetKey,
+				UploadedBy: actor,
+				UploadedAt: now.Format(time.RFC3339),
+			}
+		}
+
+		canonicalSums := formatChecksums(assets)
+		if _, err := st.Upload(ctx, checksumsKey, bytes.NewReader(canonicalSums), storage.UploadOptions{
+			ContentType:        "text/plain; charset=utf-8",
+			ContentDisposition: `attachment; filename="SHA256SUMS"`,
+		}); err != nil {
+			return fmt.Errorf("upload %s to storage: %w", maintenance.ChecksumsAssetName, err)
+		}
+
+		rec := ReleaseRecord{
+			Tag:         tag,
+			Channel:     update.DetectChannel(tag),
+			PublishedAt: publishedAt,
+			Origin:      OriginGitHubMirror,
+			Assets:      assets,
+		}
+		cat.Releases[tag] = rec
+		if _, err := s.writeCatalogCAS(ctx, cat, updatedBy, rev); err != nil {
+			return err
+		}
+		committed = rec
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if existing, ok := cat.Releases[tag]; ok && existing.Origin == OriginAdminUpload {
-		return nil, fmt.Errorf("%w: %s", ErrAdminUploadProtected, tag)
-	}
-
-	rec := ReleaseRecord{
-		Tag:         tag,
-		Channel:     update.DetectChannel(tag),
-		PublishedAt: publishedAt,
-		Origin:      OriginGitHubMirror,
-		Assets:      assets,
-	}
-	cat.Releases[tag] = rec
-	if _, err := s.writeCatalogCAS(ctx, cat, updatedBy, rev); err != nil {
-		return nil, err
-	}
-	return &rec, nil
+	return &committed, nil
 }
 
 // DeleteRelease removes tag from the catalog (CAS-first) and deletes its
@@ -776,28 +850,34 @@ func (s *Service) DeleteRelease(ctx context.Context, tag string, force bool, act
 	if err != nil {
 		return err
 	}
-	cat, rev, err := s.GetCatalog(ctx)
+	err = s.withReleaseWriteLock(ctx, func() error {
+		cat, rev, err := s.GetCatalog(ctx)
+		if err != nil {
+			return err
+		}
+		if _, ok := cat.Releases[tag]; !ok {
+			return ErrNotFound
+		}
+		activeTag := s.ActiveTag(cfg)
+		if cfg.Enabled && tag == activeTag && !force {
+			return fmt.Errorf("%w: %s (pass force=true or disable hosting first)", ErrActiveRelease, tag)
+		}
+
+		delete(cat.Releases, tag)
+		if _, err := s.writeCatalogCAS(ctx, cat, updatedBy, rev); err != nil {
+			return err
+		}
+
+		if st, err := s.requireStorage(); err == nil {
+			if delErr := st.DeletePrefix(ctx, prefix); delErr != nil && !errors.Is(delErr, storage.ErrNotFound) {
+				s.log().Warn("Failed to delete CLI release storage prefix after catalog removal",
+					"tag", tag, "error", RedactErrorString(delErr.Error()))
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return err
-	}
-	if _, ok := cat.Releases[tag]; !ok {
-		return ErrNotFound
-	}
-	activeTag := s.ActiveTag(cfg)
-	if cfg.Enabled && tag == activeTag && !force {
-		return fmt.Errorf("%w: %s (pass force=true or disable hosting first)", ErrActiveRelease, tag)
-	}
-
-	delete(cat.Releases, tag)
-	if _, err := s.writeCatalogCAS(ctx, cat, updatedBy, rev); err != nil {
-		return err
-	}
-
-	if st, err := s.requireStorage(); err == nil {
-		if delErr := st.DeletePrefix(ctx, prefix); delErr != nil && !errors.Is(delErr, storage.ErrNotFound) {
-			s.log().Warn("Failed to delete CLI release storage prefix after catalog removal",
-				"tag", tag, "error", RedactErrorString(delErr.Error()))
-		}
 	}
 
 	s.audit(ctx, &AuditEvent{
@@ -823,93 +903,110 @@ func (s *Service) RunRetentionGC(ctx context.Context, updatedBy string) error {
 	if retained < MinRetainedReleases {
 		retained = DefaultRetainedReleases
 	}
-	cat, rev, err := s.GetCatalog(ctx)
-	if err != nil {
-		return err
-	}
-	if len(cat.Releases) <= retained {
-		return nil
-	}
-
-	activeTag := s.ActiveTag(cfg)
-	runningTag := s.hubVersion()
-
-	protected := map[string]bool{}
-	if activeTag != "" {
-		protected[activeTag] = true
-	}
-	if runningTag != "" && ValidateTag(runningTag) == nil {
-		protected[runningTag] = true
-	}
-
-	records := make([]ReleaseRecord, 0, len(cat.Releases))
-	for _, rec := range cat.Releases {
-		records = append(records, rec)
-	}
-	// Sort newest-first so we retain the most recent releases.
-	sort.Slice(records, func(i, j int) bool {
-		ti, ei := time.Parse(time.RFC3339, records[i].PublishedAt)
-		tj, ej := time.Parse(time.RFC3339, records[j].PublishedAt)
-		if ei == nil && ej == nil && !ti.Equal(tj) {
-			return ti.After(tj)
-		}
-		if cmp := update.Compare(records[j].Tag, records[i].Tag); cmp == update.ClassUpgrade || cmp == update.ClassSwitchNewer {
-			return true
-		}
-		if cmp := update.Compare(records[i].Tag, records[j].Tag); cmp == update.ClassUpgrade || cmp == update.ClassSwitchNewer {
-			return false
-		}
-		return records[i].Tag > records[j].Tag
-	})
-
-	keep := make(map[string]bool, retained+len(protected))
-	for tag := range protected {
-		if _, exists := cat.Releases[tag]; exists {
-			keep[tag] = true
-		}
-	}
-	for _, rec := range records {
-		if len(keep) >= retained {
-			break
-		}
-		keep[rec.Tag] = true
-	}
-
 	var toDelete []string
-	for tag := range cat.Releases {
-		if !keep[tag] {
-			// Validate tag before scheduling prefix deletion.
-			if ValidateTag(tag) == nil {
+	err = s.withReleaseWriteLock(ctx, func() error {
+		cat, rev, err := s.GetCatalog(ctx)
+		if err != nil {
+			return err
+		}
+		if len(cat.Releases) <= retained {
+			return nil
+		}
+
+		activeTag := s.ActiveTag(cfg)
+		runningTag := s.hubVersion()
+
+		protected := map[string]bool{}
+		if activeTag != "" {
+			protected[activeTag] = true
+		}
+		if runningTag != "" && ValidateTag(runningTag) == nil {
+			protected[runningTag] = true
+		}
+
+		records := make([]ReleaseRecord, 0, len(cat.Releases))
+		for _, rec := range cat.Releases {
+			records = append(records, rec)
+		}
+		// Sort newest-first so we retain the most recent releases.
+		sort.Slice(records, func(i, j int) bool {
+			ti, ei := time.Parse(time.RFC3339, records[i].PublishedAt)
+			tj, ej := time.Parse(time.RFC3339, records[j].PublishedAt)
+			if ei == nil && ej == nil && !ti.Equal(tj) {
+				return ti.After(tj)
+			}
+			if cmp := update.Compare(records[j].Tag, records[i].Tag); cmp == update.ClassUpgrade || cmp == update.ClassSwitchNewer {
+				return true
+			}
+			if cmp := update.Compare(records[i].Tag, records[j].Tag); cmp == update.ClassUpgrade || cmp == update.ClassSwitchNewer {
+				return false
+			}
+			return records[i].Tag > records[j].Tag
+		})
+
+		keep := make(map[string]bool, retained+len(protected))
+		for tag := range protected {
+			if _, exists := cat.Releases[tag]; exists {
+				keep[tag] = true
+			}
+		}
+		for _, rec := range records {
+			if len(keep) >= retained {
+				break
+			}
+			keep[rec.Tag] = true
+		}
+
+		for tag := range cat.Releases {
+			if !keep[tag] && ValidateTag(tag) == nil {
 				toDelete = append(toDelete, tag)
 			}
 		}
-	}
-	if len(toDelete) == 0 {
-		return nil
-	}
-	sort.Strings(toDelete)
+		if len(toDelete) == 0 {
+			return nil
+		}
+		sort.Strings(toDelete)
 
-	// CAS-remove expired tags from catalog FIRST.
-	for _, tag := range toDelete {
-		delete(cat.Releases, tag)
-	}
-	if _, err := s.writeCatalogCAS(ctx, cat, updatedBy, rev); err != nil {
+		// CAS-remove expired tags from catalog FIRST.
+		for _, tag := range toDelete {
+			delete(cat.Releases, tag)
+		}
+		if _, err := s.writeCatalogCAS(ctx, cat, updatedBy, rev); err != nil {
+			toDelete = nil
+			return err
+		}
+
+		// Only after CAS commit succeeds, delete unreferenced storage prefixes.
+		if st, err := s.requireStorage(); err == nil {
+			for _, tag := range toDelete {
+				prefix, err := StorageTagPrefix(tag)
+				if err != nil {
+					continue
+				}
+				if delErr := st.DeletePrefix(ctx, prefix); delErr != nil && !errors.Is(delErr, storage.ErrNotFound) {
+					s.log().Warn("Failed to delete expired CLI release prefix", "tag", tag, "error", RedactErrorString(delErr.Error()))
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 
-	// Only after CAS commit succeeds, delete unreferenced storage prefixes.
-	st, err := s.requireStorage()
-	if err != nil {
-		return nil
+	actor := updatedBy
+	if actor == "" {
+		actor = "system:retention-gc"
 	}
+	now := s.now()
 	for _, tag := range toDelete {
-		prefix, err := StorageTagPrefix(tag)
-		if err != nil {
-			continue
-		}
-		if delErr := st.DeletePrefix(ctx, prefix); delErr != nil && !errors.Is(delErr, storage.ErrNotFound) {
-			s.log().Warn("Failed to delete expired CLI release prefix", "tag", tag, "error", RedactErrorString(delErr.Error()))
-		}
+		s.audit(ctx, &AuditEvent{
+			Kind:      AuditKindReleaseDeleted,
+			Actor:     actor,
+			ActorID:   updatedBy,
+			Tag:       tag,
+			Timestamp: now,
+		})
 	}
 	return nil
 }
