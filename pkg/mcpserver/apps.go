@@ -71,19 +71,28 @@ const appShellHTML = `<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Scion App Preview</title>
 <style>
+*,*::before,*::after{box-sizing:border-box}
 :root{color-scheme:light dark;font-family:system-ui,-apple-system,sans-serif}
-body{margin:0;padding:16px;line-height:1.45}
-.card{border:1px solid currentColor;border-radius:8px;padding:12px;margin-bottom:12px}
-.muted{opacity:0.75;font-size:0.9rem}
+html{margin:0;padding:0;overflow-y:auto}
+body{margin:0;padding:12px;line-height:1.4;font-size:14px}
+.card{border:1px solid currentColor;border-radius:8px;padding:12px}
+.header{display:flex;align-items:baseline;justify-content:space-between;gap:8px 12px;flex-wrap:wrap}
+#app-title{margin:0;font-size:1.05rem;line-height:1.3;overflow-wrap:anywhere;min-width:0;flex:1 1 12rem}
+.primary-link{display:inline-block;flex:0 0 auto;font-weight:600;max-width:100%;overflow-wrap:anywhere}
+.primary-link:focus-visible{outline:2px solid currentColor;outline-offset:2px;border-radius:2px}
+p{margin:6px 0 0}
+.muted{opacity:0.75;font-size:0.88rem}
 </style>
 </head>
 <body>
 <main id="scion-app-shell" data-shell="scion-mcp-app-v1">
   <section class="card">
-    <h1 id="app-title">Scion App Preview</h1>
+    <div class="header">
+      <h1 id="app-title">Scion App Preview</h1>
+      <a id="web-fallback-link" class="primary-link" rel="noopener noreferrer" target="_blank" hidden>Open in Scion Web</a>
+    </div>
     <p id="app-status" class="muted">Waiting for preview details via MCP Apps bridge (io.modelcontextprotocol/ui).</p>
     <p class="muted">This preview card does not render interactive controls in the host; interactive controls are only in Scion Web.</p>
-    <p><a id="web-fallback-link" rel="noopener noreferrer" target="_blank" hidden>Open in Scion Web</a></p>
   </section>
 </main>
 <script>
@@ -95,12 +104,67 @@ body{margin:0;padding:16px;line-height:1.45}
   var inflight = new Map();
   var initId = null;
   var initialized = false;
+  var lastWidth = 0;
+  var lastHeight = 0;
+  var resizeObserver = null;
 
   function applyHostTheme(hostContext) {
     if (!hostContext || (hostContext.theme !== "light" && hostContext.theme !== "dark")) return;
     if (document.documentElement) {
       if (document.documentElement.style) document.documentElement.style.colorScheme = hostContext.theme;
       if (document.documentElement.dataset) document.documentElement.dataset.theme = hostContext.theme;
+    }
+  }
+
+  function measureSize() {
+    var target = document.body || document.getElementById("scion-app-shell") || document.documentElement;
+    if (!target) return null;
+    var rect = typeof target.getBoundingClientRect === "function" ? target.getBoundingClientRect() : null;
+    var rectW = rect && typeof rect.width === "number" && isFinite(rect.width) ? rect.width : 0;
+    var rectH = rect && typeof rect.height === "number" && isFinite(rect.height) ? rect.height : 0;
+    var scrollW = typeof target.scrollWidth === "number" && isFinite(target.scrollWidth) ? target.scrollWidth : 0;
+    var scrollH = typeof target.scrollHeight === "number" && isFinite(target.scrollHeight) ? target.scrollHeight : 0;
+    var width = Math.ceil(Math.max(rectW, scrollW));
+    var height = Math.ceil(Math.max(rectH, scrollH));
+    if (width <= 0 || height <= 0) return null;
+    return { width: width, height: height };
+  }
+
+  function notifySizeChanged() {
+    if (!initialized) return;
+    var size = measureSize();
+    if (!size) return;
+    if (size.width === lastWidth && size.height === lastHeight) return;
+    lastWidth = size.width;
+    lastHeight = size.height;
+    window.parent.postMessage({
+      jsonrpc: "2.0",
+      method: "ui/notifications/size-changed",
+      params: { width: size.width, height: size.height }
+    }, "*");
+  }
+
+  function observeSizeChanges() {
+    var target = document.body || document.getElementById("scion-app-shell") || document.documentElement;
+    var RO = typeof ResizeObserver === "function" ? ResizeObserver : (window && typeof window.ResizeObserver === "function" ? window.ResizeObserver : null);
+    if (RO && target) {
+      try {
+        resizeObserver = new RO(function() {
+          notifySizeChanged();
+        });
+        resizeObserver.observe(target);
+      } catch (_) {
+        resizeObserver = null;
+      }
+    }
+    window.addEventListener("resize", notifySizeChanged);
+    if (document.fonts) {
+      if (document.fonts.ready && typeof document.fonts.ready.then === "function") {
+        document.fonts.ready.then(notifySizeChanged, function() {});
+      }
+      if (typeof document.fonts.addEventListener === "function") {
+        document.fonts.addEventListener("loadingdone", notifySizeChanged);
+      }
     }
   }
 
@@ -126,6 +190,7 @@ body{margin:0;padding:16px;line-height:1.45}
         initialized = true;
         if (msg.result && msg.result.hostContext) applyHostTheme(msg.result.hostContext);
         window.parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} }, "*");
+        notifySizeChanged();
       }
       h.resolve(msg.result);
       return;
@@ -151,8 +216,11 @@ body{margin:0;padding:16px;line-height:1.45}
           ? prefix + "Scion Web link is unavailable because the Hub public URL is not configured."
           : prefix + "Open in Scion Web to use this app.";
       }
+      notifySizeChanged();
     }
   });
+
+  observeSizeChanges();
 
   initId = nextId;
   rpc("ui/initialize", {
