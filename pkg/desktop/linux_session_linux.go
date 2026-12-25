@@ -69,8 +69,8 @@ func (b *limitedBuffer) String() string {
 }
 
 type managedChild struct {
-	name string
-	done chan error
+	name   string
+	reaped chan struct{}
 }
 
 // linuxWaylandCaptureSource wraps a single RFBCaptureSource backed by an
@@ -105,10 +105,12 @@ func (s *linuxWaylandCaptureSource) SetLivenessCallbacks(onLiveness, onStalled f
 
 func (s *linuxWaylandCaptureSource) addChild(name string, cmd *exec.Cmd) <-chan error {
 	done := make(chan error, 1)
+	reaped := make(chan struct{})
 	s.mu.Lock()
-	s.children = append(s.children, managedChild{name: name, done: done})
+	s.children = append(s.children, managedChild{name: name, reaped: reaped})
 	s.mu.Unlock()
 	go func() {
+		defer close(reaped)
 		done <- cmd.Wait()
 		close(done)
 	}()
@@ -159,7 +161,7 @@ func waitAllChildren(children []managedChild, timeout time.Duration) bool {
 	allDone := make(chan struct{})
 	go func() {
 		for _, ch := range children {
-			_ = <-ch.done
+			<-ch.reaped
 		}
 		close(allDone)
 	}()
