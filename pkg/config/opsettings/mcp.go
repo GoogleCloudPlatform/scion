@@ -25,9 +25,10 @@ import (
 
 // Supported MCP OAuth 2.1 scopes (mirrors pkg/hub/mcpoauth/scopes.go).
 var mcpOAuthSupportedScopes = map[string]bool{
-	"mcp:messaging:read": true,
-	"mcp:messaging":      true,
-	"mcp:artifact:read":  true,
+	"mcp:messaging:read":  true,
+	"mcp:messaging":       true,
+	"mcp:artifact:read":   true,
+	"mcp:artifact:invoke": true,
 }
 
 func isMCPLoopbackHost(host string) bool {
@@ -184,13 +185,27 @@ func (s MCPSettings) Validate() []config.ValidationError {
 				}
 			}
 
+			hasArtifactRead := false
+			hasArtifactInvoke := false
 			for j, scope := range client.AllowedScopes {
 				if !mcpOAuthSupportedScopes[scope] {
 					errs = append(errs, config.ValidationError{
 						Path:    fmt.Sprintf("oauth.static_clients[%d].allowed_scopes[%d]", i, j),
-						Message: fmt.Sprintf("unsupported scope %q (allowed: mcp:messaging:read, mcp:messaging, mcp:artifact:read)", scope),
+						Message: fmt.Sprintf("unsupported scope %q (allowed: mcp:messaging:read, mcp:messaging, mcp:artifact:read, mcp:artifact:invoke)", scope),
 					})
 				}
+				if scope == "mcp:artifact:read" {
+					hasArtifactRead = true
+				}
+				if scope == "mcp:artifact:invoke" {
+					hasArtifactInvoke = true
+				}
+			}
+			if hasArtifactInvoke && !hasArtifactRead {
+				errs = append(errs, config.ValidationError{
+					Path:    fmt.Sprintf("oauth.static_clients[%d].allowed_scopes", i),
+					Message: `scope "mcp:artifact:invoke" requires "mcp:artifact:read"`,
+				})
 			}
 		}
 	}

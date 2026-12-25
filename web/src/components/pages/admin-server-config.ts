@@ -398,6 +398,11 @@ const MCP_OAUTH_SCOPES: ReadonlyArray<{ value: string; label: string }> = [
   { value: 'mcp:messaging:read', label: 'mcp:messaging:read (read-only)' },
   { value: 'mcp:messaging', label: 'mcp:messaging (read & send)' },
   { value: 'mcp:artifact:read', label: 'mcp:artifact:read (artifact read & app previews)' },
+  {
+    value: 'mcp:artifact:invoke',
+    label:
+      'mcp:artifact:invoke (interactive app actions & own history; requires mcp:artifact:read)',
+  },
 ];
 
 interface V1GitHubAppConfig {

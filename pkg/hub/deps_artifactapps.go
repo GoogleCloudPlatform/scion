@@ -29,6 +29,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/conduit/router"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/mcpoauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -93,7 +94,7 @@ func (h *artifactAppHost) CheckViewerCanInvoke(ctx context.Context, projectID, o
 	if h.server == nil || h.server.store == nil {
 		return artifacts.AppViewerCheckResult{}, artifacts.ErrAppForbidden
 	}
-	snap, err := buildViewerAuthoritySnapshot(GetIdentityFromContext(ctx), projectID)
+	snap, err := buildViewerAuthoritySnapshot(ctx, h.server, GetIdentityFromContext(ctx), projectID)
 	if err != nil {
 		return artifacts.AppViewerCheckResult{}, err
 	}
@@ -232,10 +233,10 @@ func (h *artifactAppHost) SnapshotViewerAuthority(ctx context.Context, projectID
 	if h.server == nil {
 		return artifacts.AppAuthoritySnapshot{}, artifacts.ErrAppForbidden
 	}
-	return buildViewerAuthoritySnapshot(GetIdentityFromContext(ctx), projectID)
+	return buildViewerAuthoritySnapshot(ctx, h.server, GetIdentityFromContext(ctx), projectID)
 }
 
-func buildViewerAuthoritySnapshot(identity Identity, projectID string) (artifacts.AppAuthoritySnapshot, error) {
+func buildViewerAuthoritySnapshot(ctx context.Context, s *Server, identity Identity, projectID string) (artifacts.AppAuthoritySnapshot, error) {
 	if isNilIdentity(identity) {
 		return artifacts.AppAuthoritySnapshot{}, artifacts.ErrAppForbidden
 	}
@@ -250,13 +251,44 @@ func buildViewerAuthoritySnapshot(identity Identity, projectID string) (artifact
 	case *DevUser:
 		snap.CredentialKind = "dev"
 	case *ScopedUserIdentity:
-		if id.CredentialKind() != CredentialKindUAT || id.CredentialID() == "" {
+		switch id.CredentialKind() {
+		case CredentialKindUAT:
+			if id.CredentialID() == "" {
+				return artifacts.AppAuthoritySnapshot{}, artifacts.ErrAppViewerIneligible
+			}
+			snap.CredentialKind = string(CredentialKindUAT)
+			snap.RevocableGrantID = id.CredentialID()
+			snap.Audience = id.OAuthResource()
+			snap.ScopeCeiling = slices.Clone(id.ScopedScopes())
+		case CredentialKindOAuth:
+			if s == nil || s.store == nil || id.CredentialID() == "" || id.OAuthResource() == "" {
+				return artifacts.AppAuthoritySnapshot{}, artifacts.ErrAppViewerIneligible
+			}
+			scopes := id.ScopedScopes()
+			if !slices.Contains(scopes, mcpoauth.ScopeArtifactRead) || !slices.Contains(scopes, mcpoauth.ScopeArtifactInvoke) {
+				return artifacts.AppAuthoritySnapshot{}, artifacts.ErrAppViewerIneligible
+			}
+			tok, err := s.store.GetMCPOAuthAccessToken(ctx, id.CredentialID())
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					return artifacts.AppAuthoritySnapshot{}, artifacts.ErrAppViewerIneligible
+				}
+				return artifacts.AppAuthoritySnapshot{}, err
+			}
+			if tok == nil || tok.UserID != id.ID() || tok.GrantID == "" || tok.ClientID == "" || tok.Resource == "" || tok.Resource != id.OAuthResource() {
+				return artifacts.AppAuthoritySnapshot{}, artifacts.ErrAppViewerIneligible
+			}
+			exp := tok.ExpiresAt.UTC()
+			snap.CredentialKind = string(CredentialKindOAuth)
+			snap.RevocableGrantID = tok.GrantID
+			snap.OAuthAccessTokenID = tok.ID
+			snap.OAuthClientID = tok.ClientID
+			snap.Audience = tok.Resource
+			snap.ExpiresAt = &exp
+			snap.ScopeCeiling = slices.Clone(tok.Scopes)
+		default:
 			return artifacts.AppAuthoritySnapshot{}, artifacts.ErrAppViewerIneligible
 		}
-		snap.CredentialKind = string(id.CredentialKind())
-		snap.RevocableGrantID = id.CredentialID()
-		snap.Audience = id.OAuthResource()
-		snap.ScopeCeiling = slices.Clone(id.ScopedScopes())
 	default:
 		return artifacts.AppAuthoritySnapshot{}, artifacts.ErrAppViewerIneligible
 	}
@@ -339,6 +371,32 @@ func evaluateAppViewerEligibility(ctx context.Context, s *Server, projectID, own
 		}
 		ceiling := s.effectiveUATCeiling(tok)
 		ident = NewScopedUserIdentityWithBoundary(baseUser, boundary, tok.Scopes, tok.ID, ceiling)
+	case string(CredentialKindOAuth):
+		if snap.OAuthAccessTokenID == "" || snap.RevocableGrantID == "" || snap.OAuthClientID == "" || snap.Audience == "" {
+			return appViewerIneligible, nil, nil
+		}
+		if !slices.Contains(snap.ScopeCeiling, mcpoauth.ScopeArtifactRead) ||
+			!slices.Contains(snap.ScopeCeiling, mcpoauth.ScopeArtifactInvoke) {
+			return appViewerIneligible, nil, nil
+		}
+		oauthIdent, err := s.mcpOAuthArea().ValidateAccessTokenForDeferred(ctx, mcpoauth.DeferredAccessTokenCheck{
+			AccessTokenID:       snap.OAuthAccessTokenID,
+			GrantID:             snap.RevocableGrantID,
+			UserID:              user.ID,
+			ClientID:            snap.OAuthClientID,
+			Audience:            snap.Audience,
+			ProjectID:           projectID,
+			RequiredScopes:      []string{mcpoauth.ScopeArtifactRead, mcpoauth.ScopeArtifactInvoke},
+			RequiredPermissions: []string{"artifact.read", "artifact.app.invoke"},
+			BaseUser:            baseUser,
+		})
+		if err != nil {
+			if errors.Is(err, mcpoauth.ErrInvalidToken) || errors.Is(err, mcpoauth.ErrUserSuspended) {
+				return appViewerForbidden, nil, nil
+			}
+			return appViewerForbidden, nil, err
+		}
+		ident = oauthIdent
 	default:
 		return appViewerIneligible, nil, nil
 	}
@@ -362,7 +420,8 @@ func evaluateAppViewerEligibility(ctx context.Context, s *Server, projectID, own
 	if targetAgent.ProjectID != projectID {
 		return appViewerForbidden, nil, nil
 	}
-	allowed, _, _ := s.authorizeAgentMessage(ctx, ident, targetAgent, false)
+	authzSvc := s.authorizeSvc()
+	allowed, _ := authzSvc.AuthorizeAppOwnerContact(ctx, ident, targetAgent)
 	if !allowed {
 		return appViewerForbidden, nil, nil
 	}

@@ -156,7 +156,7 @@ func TestMCPSection_Validate(t *testing.T) {
 	}{
 		{"empty doc", `{}`},
 		{"listener options with loopback http", `{"enabled":true,"path":"/mcp","public_url":"http://127.0.0.1:9820","allowed_origins":["https://app.example.com"],"max_streams_per_principal":0,"stream_wait":"55s"}`},
-		{"https public_url and static clients", `{"public_url":"https://mcp.example.com/mcp","oauth":{"static_clients":[{"client_id":"cli-1","client_name":"CLI","redirect_uris":["http://localhost:9000/cb","https://app.example.com/cb"],"allowed_scopes":["mcp:messaging:read","mcp:artifact:read"]},{"client_id":"cli-2","redirect_uris":["http://[::1]:9000/cb"]}]}}`},
+		{"https public_url and static clients", `{"public_url":"https://mcp.example.com/mcp","oauth":{"static_clients":[{"client_id":"cli-1","client_name":"CLI","redirect_uris":["http://localhost:9000/cb","https://app.example.com/cb"],"allowed_scopes":["mcp:messaging:read","mcp:artifact:read","mcp:artifact:invoke"]},{"client_id":"cli-2","redirect_uris":["http://[::1]:9000/cb"]}]}}`},
 		{"empty static_clients clears list", `{"oauth":{"static_clients":[]}}`},
 	}
 	for _, tc := range validCases {
@@ -194,6 +194,7 @@ func TestMCPSection_Validate(t *testing.T) {
 		{"redirect_uri with userinfo", `{"oauth":{"static_clients":[{"client_id":"c1","redirect_uris":["https://u:p@app.example.com/cb"]}]}}`, "oauth.static_clients[0].redirect_uris[0]"},
 		{"invalid allowed_scope", `{"oauth":{"static_clients":[{"client_id":"c1","redirect_uris":["https://app.example.com/cb"],"allowed_scopes":["mcp:admin"]}]}}`, "oauth.static_clients[0].allowed_scopes[0]"},
 		{"plural artifact scope alias rejected", `{"oauth":{"static_clients":[{"client_id":"c1","redirect_uris":["https://app.example.com/cb"],"allowed_scopes":["mcp:artifacts:read"]}]}}`, "oauth.static_clients[0].allowed_scopes[0]"},
+		{"unpaired artifact invoke scope rejected", `{"oauth":{"static_clients":[{"client_id":"c1","redirect_uris":["https://app.example.com/cb"],"allowed_scopes":["mcp:artifact:invoke"]}]}}`, "oauth.static_clients[0].allowed_scopes"},
 	}
 	for _, tc := range invalidCases {
 		t.Run("invalid/"+tc.name, func(t *testing.T) {

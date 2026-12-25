@@ -27,7 +27,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"time"
 
@@ -330,10 +329,15 @@ func (s *Service) handleConsentPost(w http.ResponseWriter, r *http.Request, requ
 		}
 	}
 
-	// Recheck feature eligibility before issuing a pending grant so disabling
-	// hub.artifacts_apps after GET /oauth/authorize cannot mint artifact read.
-	if slices.Contains(authReq.Scopes, ScopeArtifactRead) && !s.artifactsAppsEnabled() {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "scope \"mcp:artifact:read\" is not enabled")
+	// Recheck feature eligibility and scope pairing before issuing a pending
+	// grant so disabling hub.artifacts_apps after GET /oauth/authorize cannot
+	// mint artifact read or interactive app invoke grants.
+	if HasUnpairedArtifactInvoke(authReq.Scopes) {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "scope \"mcp:artifact:invoke\" requires \"mcp:artifact:read\"")
+		return
+	}
+	if HasArtifactAppsScope(authReq.Scopes) && !s.artifactsAppsEnabled() {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "artifact app scopes are not enabled")
 		return
 	}
 

@@ -362,13 +362,13 @@ func TestMCPOAuth_ArtifactReadScope_EndToEnd(t *testing.T) {
 		t.Fatalf("expected invalid_scope redirect when apps disabled, got %q", disabledRec.Header().Get("Location"))
 	}
 
-	// Enable hub.artifacts_apps -> both discovery documents advertise mcp:artifact:read.
+	// Enable hub.artifacts_apps -> both discovery documents advertise mcp:artifact:read and mcp:artifact:invoke.
 	setExperiments(t, st, ops, map[string]bool{
 		experiments.MCPServer:     true,
 		experiments.MCPOAuth:      true,
 		experiments.ArtifactsApps: true,
 	})
-	checkDiscovery([]string{"mcp:messaging:read", "mcp:messaging", "mcp:artifact:read"})
+	checkDiscovery([]string{"mcp:messaging:read", "mcp:messaging", "mcp:artifact:read", "mcp:artifact:invoke"})
 
 	// Stand up real HTTP listener for go-sdk StreamableClientTransport.
 	mcpHTTP := httptest.NewServer(mcpSrv.Handler())

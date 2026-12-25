@@ -325,6 +325,16 @@ func NewOAuthScopedUserIdentity(user UserIdentity, boundary TokenBoundary, scope
 	return id
 }
 
+// NewOAuthScopedUserIdentityForDeferred reconstructs a ScopedUserIdentity for
+// deferred execution (such as interactive artifact app dispatch/fetch/response)
+// from revalidated store rows, with no request-time credential decoration.
+func NewOAuthScopedUserIdentityForDeferred(user UserIdentity, boundary TokenBoundary, scopes []string, credentialID string, ceiling permissions.FrozenPermissionCeiling, resource string) *ScopedUserIdentity {
+	id := newScopedUserIdentity(user, boundary, scopes, credentialID, ceiling, nil)
+	id.credentialKind = CredentialKindOAuth
+	id.oauthResource = resource
+	return id
+}
+
 // CredentialKind returns CredentialKindOAuth for OAuth-backed identities and
 // CredentialKindUAT for UAT-backed identities.
 func (s *ScopedUserIdentity) CredentialKind() CredentialKind {

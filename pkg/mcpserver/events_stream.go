@@ -213,6 +213,10 @@ func (s *Server) missingOAuthScopeForRPC(ctx context.Context, auth requestAuth, 
 			if s.artifactsAppsEnabled(ctx, auth.Credential) && !slices.Contains(scopes, oauthScopeArtifactRead) {
 				return oauthScopeArtifactRead
 			}
+		case "app_load", "app_action", "app_recent_checks", "app_wait":
+			if s.artifactsAppsEnabled(ctx, auth.Credential) && (!slices.Contains(scopes, oauthScopeArtifactRead) || !slices.Contains(scopes, oauthScopeArtifactInvoke)) {
+				return oauthScopeArtifactInteract
+			}
 		case "send_message":
 			if !slices.Contains(scopes, oauthScopeMessaging) {
 				return oauthScopeMessaging

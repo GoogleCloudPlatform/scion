@@ -25,6 +25,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -245,6 +246,18 @@ func (s *Service) handleAuthorizationCodeGrant(w http.ResponseWriter, r *http.Re
 	}
 	if grant == nil || grant.Revoked || grant.ValidateBoundary() != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "grant is no longer valid")
+		return
+	}
+	if HasUnpairedArtifactInvoke(grant.Scopes) || HasUnpairedArtifactInvoke(codeRow.Scopes) {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "scope \"mcp:artifact:invoke\" requires \"mcp:artifact:read\"")
+		return
+	}
+	if (HasArtifactAppsScope(grant.Scopes) || HasArtifactAppsScope(codeRow.Scopes)) && !s.artifactsAppsEnabled() {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "artifact app scopes are not enabled")
+		return
+	}
+	if expectedCeiling, ok := CeilingForScopes(grant.Scopes); !ok || !CeilingAllowsAll(grant.NormalizedCeiling(), expectedCeiling) {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_grant", "grant permission ceiling is invalid")
 		return
 	}
 
@@ -468,6 +481,10 @@ func (s *Service) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request
 	effectiveScopes, err := ResolveRefreshScopes(rawScope, grant.Scopes)
 	if err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", err.Error())
+		return
+	}
+	if HasArtifactAppsScope(effectiveScopes) && !s.artifactsAppsEnabled() {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "artifact app scopes are not enabled")
 		return
 	}
 	ceiling, ok := CeilingForScopes(effectiveScopes)
@@ -733,6 +750,114 @@ func minTime(a, b time.Time) time.Time {
 	return b
 }
 
+type validatedAccessToken struct {
+	user     *store.User
+	grant    *store.MCPOAuthGrant
+	boundary principal.TokenBoundary
+	scopes   []string
+	ceiling  permissions.FrozenPermissionCeiling
+}
+
+// validateAccessTokenRow runs the shared post-lookup validation for both live
+// bearer authentication (ValidateAccessToken) and deferred execution
+// revalidation (ValidateAccessTokenForDeferred). Store lookup errors other than
+// store.ErrNotFound are returned directly (distinct from ErrInvalidToken /
+// ErrUserSuspended) so deferred callers can distinguish transient storage
+// failures from confirmed revocation or expiry.
+func (s *Service) validateAccessTokenRow(ctx context.Context, st store.Store, tok *store.MCPOAuthAccessToken, touchLastUsed bool) (*validatedAccessToken, error) {
+	if tok == nil {
+		return nil, ErrInvalidToken
+	}
+	now := s.now()
+	if tok.Revoked || !now.Before(tok.ExpiresAt) {
+		return nil, ErrInvalidToken
+	}
+	if err := tok.ValidateBoundary(); err != nil {
+		return nil, ErrInvalidToken
+	}
+	if HasUnpairedArtifactInvoke(tok.Scopes) {
+		return nil, ErrInvalidToken
+	}
+	ceiling := tok.NormalizedCeiling()
+	if ceiling.Version != permissions.CeilingVersionV1 {
+		return nil, ErrInvalidToken
+	}
+
+	grant, err := st.GetMCPOAuthGrant(ctx, tok.GrantID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, ErrInvalidToken
+		}
+		return nil, err
+	}
+	if grant == nil || grant.Revoked || grant.ValidateBoundary() != nil {
+		return nil, ErrInvalidToken
+	}
+	if tok.UserID != grant.UserID || tok.ClientID != grant.ClientID || tok.Resource != grant.Resource ||
+		tok.BoundaryKind != grant.BoundaryKind || tok.ProjectID != grant.ProjectID {
+		return nil, ErrInvalidToken
+	}
+	grantCeiling := grant.NormalizedCeiling()
+	if grantCeiling.Version != permissions.CeilingVersionV1 || !CeilingAllowsAll(grantCeiling, ceiling) {
+		return nil, ErrInvalidToken
+	}
+
+	user, err := st.GetUser(ctx, tok.UserID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, ErrInvalidToken
+		}
+		return nil, err
+	}
+	if user == nil {
+		return nil, ErrInvalidToken
+	}
+	if user.Status == "suspended" {
+		return nil, ErrUserSuspended
+	}
+	if !isEligibleOAuthUser(user, s.deps.IsReservedIdentity) {
+		return nil, ErrInvalidToken
+	}
+
+	if touchLastUsed && (tok.LastUsedAt == nil || now.Sub(*tok.LastUsedAt) >= time.Minute) {
+		_ = st.TouchMCPOAuthAccessTokenLastUsed(ctx, tok.ID, now)
+	}
+
+	boundary := principal.TokenBoundary{
+		Kind:      principal.BoundaryKind(tok.BoundaryKind),
+		ProjectID: tok.ProjectID,
+	}
+	if !boundary.Valid() {
+		return nil, ErrInvalidToken
+	}
+
+	effectiveScopes := slices.Clone(tok.Scopes)
+	effectiveCeiling := ceiling
+	if !s.artifactsAppsEnabled() && HasArtifactAppsScope(effectiveScopes) {
+		remaining := FilterNonArtifactAppsScopes(effectiveScopes)
+		if len(remaining) == 0 {
+			effectiveScopes = nil
+			effectiveCeiling = permissions.FrozenPermissionCeiling{
+				Version:       permissions.CeilingVersionV1,
+				PermissionIDs: []string{},
+			}
+		} else if remCeiling, ok := CeilingForScopes(remaining); ok {
+			effectiveScopes = remaining
+			effectiveCeiling = IntersectCeiling(ceiling, remCeiling)
+		} else {
+			return nil, ErrInvalidToken
+		}
+	}
+
+	return &validatedAccessToken{
+		user:     user,
+		grant:    grant,
+		boundary: boundary,
+		scopes:   effectiveScopes,
+		ceiling:  effectiveCeiling,
+	}, nil
+}
+
 // ValidateAccessToken validates an opaque scion_oat_* access token and returns
 // a *principal.ScopedUserIdentity carrying CredentialKindOAuth, frozen ceiling,
 // boundary, resource, and decoration. Fails closed whenever hub.mcp_server or
@@ -754,50 +879,18 @@ func (s *Service) ValidateAccessToken(ctx context.Context, rawToken string) (*pr
 		return nil, ErrInvalidToken
 	}
 
-	now := s.now()
-	if tok.Revoked || !now.Before(tok.ExpiresAt) {
-		return nil, ErrInvalidToken
-	}
-	if err := tok.ValidateBoundary(); err != nil {
-		return nil, ErrInvalidToken
-	}
-	ceiling := tok.NormalizedCeiling()
-	if ceiling.Version != permissions.CeilingVersionV1 {
-		return nil, ErrInvalidToken
-	}
-
-	grant, err := st.GetMCPOAuthGrant(ctx, tok.GrantID)
-	if err != nil || grant.Revoked {
-		return nil, ErrInvalidToken
-	}
-
-	user, err := st.GetUser(ctx, tok.UserID)
+	v, err := s.validateAccessTokenRow(ctx, st, tok, true)
 	if err != nil {
-		return nil, ErrInvalidToken
-	}
-	if user.Status == "suspended" {
-		return nil, ErrUserSuspended
-	}
-	if !isEligibleOAuthUser(user, s.deps.IsReservedIdentity) {
-		return nil, ErrInvalidToken
-	}
-
-	if tok.LastUsedAt == nil || now.Sub(*tok.LastUsedAt) >= time.Minute {
-		_ = st.TouchMCPOAuthAccessTokenLastUsed(ctx, tok.ID, now)
-	}
-
-	boundary := principal.TokenBoundary{
-		Kind:      principal.BoundaryKind(tok.BoundaryKind),
-		ProjectID: tok.ProjectID,
-	}
-	if !boundary.Valid() {
+		if errors.Is(err, ErrUserSuspended) {
+			return nil, ErrUserSuspended
+		}
 		return nil, ErrInvalidToken
 	}
 
 	dec := &principal.CredentialDecoration{
 		Kind:      principal.CredentialKindOAuth,
 		TokenID:   tok.ID,
-		TokenName: grant.ClientName,
+		TokenName: v.grant.ClientName,
 		Boundary: principal.DecorationBoundary{
 			Kind:      tok.BoundaryKind,
 			ProjectID: tok.ProjectID,
@@ -807,8 +900,153 @@ func (s *Service) ValidateAccessToken(ctx context.Context, rawToken string) (*pr
 		Resource: tok.Resource,
 	}
 
-	baseUser := principal.NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, user.Role, "oauth")
-	return principal.NewOAuthScopedUserIdentity(baseUser, boundary, tok.Scopes, tok.ID, ceiling, tok.Resource, dec), nil
+	baseUser := principal.NewAuthenticatedUser(v.user.ID, v.user.Email, v.user.DisplayName, v.user.Role, "oauth")
+	return principal.NewOAuthScopedUserIdentity(baseUser, v.boundary, v.scopes, tok.ID, v.ceiling, tok.Resource, dec), nil
+}
+
+// DeferredAccessTokenCheck specifies the expected bindings for revalidating a
+// persisted OAuth access token row during deferred execution (such as
+// interactive artifact app dispatch, owner fetch, and response).
+type DeferredAccessTokenCheck struct {
+	AccessTokenID       string
+	GrantID             string
+	UserID              string
+	ClientID            string
+	Audience            string
+	ProjectID           string
+	RequiredScopes      []string
+	RequiredPermissions []string
+	// BaseUser optionally overrides the wrapped AuthenticatedUser (for example
+	// with view-as-member context applied by the caller). When nil, a fresh
+	// AuthenticatedUser is constructed from the loaded store.User.
+	BaseUser principal.UserIdentity
+}
+
+// ValidateAccessTokenForDeferred revalidates an OAuth access token by its
+// persisted row ID using the shared post-lookup validation in token.go.
+// It returns ErrInvalidToken / ErrUserSuspended on confirmed revocation,
+// expiry, feature-flag disablement, or binding mismatch, and a distinct error
+// on transient storage failures.
+func (s *Service) ValidateAccessTokenForDeferred(ctx context.Context, req DeferredAccessTokenCheck) (*principal.ScopedUserIdentity, error) {
+	if !s.enabled() || !s.artifactsAppsEnabled() {
+		return nil, ErrInvalidToken
+	}
+	if req.AccessTokenID == "" || req.GrantID == "" || req.UserID == "" || req.ClientID == "" || req.Audience == "" || req.ProjectID == "" {
+		return nil, ErrInvalidToken
+	}
+	ep, ok := s.canonicalEndpoints()
+	if !ok || ep.ResourceURL != req.Audience {
+		return nil, ErrInvalidToken
+	}
+	st := s.deps.Store()
+	if st == nil {
+		return nil, errors.New("mcpoauth: store unavailable")
+	}
+
+	tok, err := st.GetMCPOAuthAccessToken(ctx, req.AccessTokenID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, ErrInvalidToken
+		}
+		return nil, err
+	}
+
+	v, err := s.validateAccessTokenRow(ctx, st, tok, false)
+	if err != nil {
+		return nil, err
+	}
+
+	if tok.UserID != req.UserID || tok.GrantID != req.GrantID || tok.ClientID != req.ClientID || tok.Resource != req.Audience {
+		return nil, ErrInvalidToken
+	}
+	if HasUnpairedArtifactInvoke(v.grant.Scopes) {
+		return nil, ErrInvalidToken
+	}
+	if v.boundary.Kind == principal.BoundaryKindProject && v.boundary.ProjectID != req.ProjectID {
+		return nil, ErrInvalidToken
+	}
+
+	for _, sc := range req.RequiredScopes {
+		if !slices.Contains(v.scopes, sc) || !slices.Contains(v.grant.Scopes, sc) {
+			return nil, ErrInvalidToken
+		}
+	}
+	grantCeiling := v.grant.NormalizedCeiling()
+	for _, permID := range req.RequiredPermissions {
+		if !v.ceiling.Allows(permID) || !grantCeiling.Allows(permID) {
+			return nil, ErrInvalidToken
+		}
+	}
+
+	active, clientErr := s.isActiveClientForScopes(ctx, st, v.grant.ClientKind, tok.ClientID, req.RequiredScopes)
+	if clientErr != nil {
+		return nil, clientErr
+	}
+	if !active {
+		return nil, ErrInvalidToken
+	}
+
+	baseUser := req.BaseUser
+	if baseUser == nil {
+		baseUser = principal.NewAuthenticatedUser(v.user.ID, v.user.Email, v.user.DisplayName, v.user.Role, "app-deferred")
+	}
+	return principal.NewOAuthScopedUserIdentityForDeferred(baseUser, v.boundary, v.scopes, tok.ID, v.ceiling, tok.Resource), nil
+}
+
+func (s *Service) isActiveClientForScopes(ctx context.Context, st store.Store, clientKind, clientID string, requiredScopes []string) (bool, error) {
+	switch clientKind {
+	case store.MCPOAuthClientKindStatic:
+		for _, sc := range s.deps.StaticClients() {
+			if sc.ClientID == clientID {
+				if len(sc.AllowedScopes) > 0 {
+					for _, reqScope := range requiredScopes {
+						if !slices.Contains(sc.AllowedScopes, reqScope) {
+							return false, nil
+						}
+					}
+				}
+				return true, nil
+			}
+		}
+		return false, nil
+	case store.MCPOAuthClientKindDCR:
+		c, err := st.GetMCPOAuthClientByClientID(ctx, clientID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return false, nil
+			}
+			return false, err
+		}
+		if c == nil {
+			return false, nil
+		}
+		if c.ExpiresAt != nil && !s.now().Before(*c.ExpiresAt) {
+			return false, nil
+		}
+		if len(c.AllowedScopes) > 0 {
+			for _, reqScope := range requiredScopes {
+				if !slices.Contains(c.AllowedScopes, reqScope) {
+					return false, nil
+				}
+			}
+		}
+		return true, nil
+	case store.MCPOAuthClientKindCIMD:
+		resolved, ok := s.resolveCIMDClient(ctx, clientID)
+		if !ok || resolved == nil {
+			return false, nil
+		}
+		if resolved.ScopeRestricted {
+			for _, reqScope := range requiredScopes {
+				if !slices.Contains(resolved.AllowedScopes, reqScope) {
+					return false, nil
+				}
+			}
+		}
+		return true, nil
+	default:
+		return false, nil
+	}
 }
 
 func verifyPKCES256(verifier, expectedChallenge string) bool {

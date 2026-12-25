@@ -24,6 +24,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authz"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/authzkernel"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -610,6 +611,120 @@ func (s *AuthorizeService) AuthorizeUserToAgent(
 
 	// target.mode is a narrow mode (owner, direct, tree) or unknown, and sender
 	// is not in ancestry and not project owner → DENY.
+	return false, fmt.Sprintf("user not authorized for target agent with message_mode %q", targetAgent.MessageMode)
+}
+
+// AuthorizeAppOwnerContact is the app-specific owner-contact authorization
+// predicate for interactive artifact apps (ptone/scion#12863). It resolves the
+// destination exclusively from the pinned targetAgent registration, never
+// elevates to system plane, never accepts arbitrary content or a
+// caller-selected recipient, and returns a decision only (never an
+// unrestricted identity).
+//
+//   - For non-OAuth credentials (session, dev, UAT), this delegates directly to
+//     AuthorizeAgentMessage(isSystemPlane=false), preserving the UAT
+//     three-scope contract and existing Web path unchanged.
+//   - For OAuth credentials (CredentialKindOAuth), this intersects:
+//     1. The OAuth token's boundary, frozen ceiling (artifact.read +
+//     artifact.app.invoke), and explicit scope pair (mcp:artifact:read +
+//     mcp:artifact:invoke) on the target's project, with
+//     2. The viewer's current underlying human entitlement to contact
+//     targetAgent under targetAgent.MessageMode (mode=none always denied;
+//     ancestry with active project access and project-owner piercing for
+//     narrow modes; agent.message project permission for project/hub modes).
+//
+// General messaging routes continue to call AuthorizeAgentMessage, so an OAuth
+// token carrying only mcp:artifact:read + mcp:artifact:invoke receives zero
+// general agent:message or inbox:write rights.
+func (s *AuthorizeService) AuthorizeAppOwnerContact(
+	ctx context.Context,
+	viewerIdentity principal.Identity,
+	targetAgent *store.Agent,
+) (allowed bool, reason string) {
+	if viewerIdentity == nil {
+		return false, "no authenticated identity"
+	}
+	if targetAgent == nil {
+		return false, "nil target agent"
+	}
+	if authz.IsDelegatedAgentIdentity(viewerIdentity) {
+		return false, MessageReasonSenderNotPermitted
+	}
+
+	scoped, isScoped := viewerIdentity.(*principal.ScopedUserIdentity)
+	if !isScoped || scoped.CredentialKind() != principal.CredentialKindOAuth {
+		ok, why, _ := s.AuthorizeAgentMessage(ctx, viewerIdentity, targetAgent, false)
+		return ok, why
+	}
+
+	// OAuth credentials never pierce message_mode=none.
+	if targetAgent.MessageMode == store.MessageModeNone {
+		return false, "target agent message_mode is none"
+	}
+
+	dec := s.authz()
+	if dec == nil {
+		return false, "app owner contact denied: authorization service unavailable"
+	}
+
+	// Verify OAuth token carries the paired interactive app scopes and ceiling
+	// permissions within a valid boundary covering targetAgent.ProjectID.
+	boundary := scoped.Boundary()
+	if !boundary.Valid() || (boundary.Kind == principal.BoundaryKindProject && boundary.ProjectID != targetAgent.ProjectID) {
+		return false, "oauth token boundary does not cover target project"
+	}
+	if !scoped.HasScope("mcp:artifact:read") || !scoped.HasScope("mcp:artifact:invoke") {
+		return false, "oauth token lacks paired interactive app scopes"
+	}
+	ceiling := scoped.Ceiling()
+	if !ceiling.Allows("artifact.read") || !ceiling.Allows("artifact.app.invoke") {
+		return false, "oauth token ceiling lacks interactive app permissions"
+	}
+
+	artRes := authzkernel.Resource{
+		Type:       permissions.ResourceArtifact,
+		ParentType: permissions.ResourceProject,
+		ParentID:   targetAgent.ProjectID,
+	}
+	if !dec.CheckAccess(ctx, scoped, artRes, authzkernel.Action(permissions.ActionAppInvoke)).Allowed {
+		return false, "oauth token denied artifact.app.invoke on target project"
+	}
+
+	// Intersect with the viewer's current human entitlement to contact
+	// targetAgent under targetAgent.MessageMode. underlyingHuman never escapes
+	// this predicate.
+	underlyingHuman := scoped.UserIdentity
+	if underlyingHuman == nil {
+		return false, "invalid oauth underlying user identity"
+	}
+	targetResource := authz.AgentResource(targetAgent)
+
+	// Ancestry check (with active project access for the human user).
+	if s.attested(scoped) && authz.CanAccessAsAncestor(scoped.ID(), targetResource) {
+		admitted, fault := dec.MessageAncestorProjectAccess(ctx, underlyingHuman, targetAgent.ProjectID, targetResource)
+		if fault {
+			return false, MessageAncestorFaultReason(targetAgent.MessageMode)
+		}
+		if admitted {
+			return true, "oauth app viewer in target ancestry"
+		}
+	}
+
+	// Project owner piercing (owner only, never admin).
+	if s.IsProjectOwner(ctx, scoped.ID(), targetAgent.ProjectID) {
+		return true, "oauth app viewer project owner piercing"
+	}
+
+	// Project/hub message modes require the human viewer to hold current
+	// agent.message permission on the pinned owner agent.
+	if targetAgent.MessageMode == store.MessageModeProject || targetAgent.MessageMode == store.MessageModeHub {
+		decision := dec.CheckAccess(ctx, underlyingHuman, targetResource, authzkernel.ActionMessage)
+		if decision.Allowed {
+			return true, "oauth app owner contact permitted"
+		}
+		return false, "app owner contact denied: " + decision.Reason
+	}
+
 	return false, fmt.Sprintf("user not authorized for target agent with message_mode %q", targetAgent.MessageMode)
 }
 

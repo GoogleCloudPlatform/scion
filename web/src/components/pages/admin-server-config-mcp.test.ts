@@ -186,6 +186,11 @@ describe('admin server config MCP section', () => {
     ) as HTMLInputElement;
     artifactScope.checked = true;
     artifactScope.dispatchEvent(new Event('sl-change'));
+    const invokeScope = card.querySelector(
+      '[data-mcp-client-scope="mcp:artifact:invoke"]'
+    ) as HTMLInputElement;
+    invokeScope.checked = true;
+    invokeScope.dispatchEvent(new Event('sl-change'));
     await el.updateComplete;
 
     const payload = el.buildSavePayload() as {
@@ -203,7 +208,7 @@ describe('admin server config MCP section', () => {
             client_id: 'claude-desktop',
             client_name: 'Claude Desktop',
             redirect_uris: ['http://127.0.0.1:8765/callback', 'https://claude.ai/cb'],
-            allowed_scopes: ['mcp:messaging:read', 'mcp:artifact:read'],
+            allowed_scopes: ['mcp:messaging:read', 'mcp:artifact:read', 'mcp:artifact:invoke'],
           },
         ],
       },
