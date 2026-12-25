@@ -21,7 +21,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -140,6 +139,23 @@ func TestCLIReleases_NotPublicOrBypassRoutes(t *testing.T) {
 	}
 }
 
+func userIdentForTest(u *store.User) *AuthenticatedUser {
+	return NewAuthenticatedUser(u.ID, u.Email, u.DisplayName, u.Role, ClientTypeWeb)
+}
+
+func doCLIReleaseRequestAsUser(t *testing.T, srv *Server, user *store.User, method, path string, body []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	token, _, _, err := srv.userTokenService.GenerateTokenPair(
+		user.ID, user.Email, user.DisplayName, user.Role, ClientTypeWeb,
+	)
+	require.NoError(t, err)
+	req := httptest.NewRequest(method, path, bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
 func TestCLIReleases_AuthzMatrix(t *testing.T) {
 	srv, s, admin, member, _ := cliReleasesTestServer(t, true)
 	ctx := context.Background()
@@ -153,10 +169,7 @@ func TestCLIReleases_AuthzMatrix(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
 	tgz := makeCLITestTarGz(t, []byte("fake-scion-binary-v0.12.0"))
-	upReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/maintenance/cli-releases/v0.12.0/assets/linux/amd64", bytes.NewReader(tgz))
-	upReq = upReq.WithContext(contextWithIdentity(upReq.Context(), NewAuthenticatedUser(admin, "")))
-	upRec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(upRec, upReq)
+	upRec := doCLIReleaseRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/admin/maintenance/cli-releases/v0.12.0/assets/linux/amd64", tgz)
 	require.Equal(t, http.StatusOK, upRec.Code, upRec.Body.String())
 
 	// Prepare credentials for authz matrix:
@@ -176,17 +189,10 @@ func TestCLIReleases_AuthzMatrix(t *testing.T) {
 		Kind:        store.UserKindTestHubAdmin,
 	}
 	require.NoError(t, s.CreateUser(ctx, testAdmin))
-	testAdminIdent := NewAuthenticatedUser(testAdmin, "")
 
-	// Helper to run request with arbitrary context identity (no middleware overwrite).
+	// Helper to run request with arbitrary context identity directly against srv.mux.
 	runWithCtx := func(method, path string, body []byte, fn func(context.Context) context.Context) *httptest.ResponseRecorder {
-		var rdr *bytes.Reader
-		if body != nil {
-			rdr = bytes.NewReader(body)
-		} else {
-			rdr = bytes.NewReader(nil)
-		}
-		req := httptest.NewRequest(method, path, rdr)
+		req := httptest.NewRequest(method, path, bytes.NewReader(body))
 		if fn != nil {
 			req = req.WithContext(fn(req.Context()))
 		}
@@ -215,9 +221,7 @@ func TestCLIReleases_AuthzMatrix(t *testing.T) {
 		assert.Equal(t, http.StatusUnauthorized, unauthRec.Code, "unauth %s %s", rt.method, rt.path)
 
 		// Non-admin session -> 403
-		memRec := runWithCtx(rt.method, rt.path, rt.body, func(c context.Context) context.Context {
-			return contextWithIdentity(c, NewAuthenticatedUser(member, ""))
-		})
+		memRec := doCLIReleaseRequestAsUser(t, srv, member, rt.method, rt.path, rt.body)
 		assert.Equal(t, http.StatusForbidden, memRec.Code, "member session %s %s", rt.method, rt.path)
 
 		// Admin UAT -> 403 (SessionOnly!)
@@ -233,15 +237,13 @@ func TestCLIReleases_AuthzMatrix(t *testing.T) {
 
 		// Broker-OBO -> 403
 		oboRec := runWithCtx(rt.method, rt.path, rt.body, func(c context.Context) context.Context {
-			c = contextWithIdentity(c, NewAuthenticatedUser(admin, ""))
+			c = contextWithIdentity(c, userIdentForTest(admin))
 			return contextWithBrokerOnBehalfOf(c, BrokerOnBehalfOf{BrokerID: "broker-1", UserID: admin.ID})
 		})
 		assert.Equal(t, http.StatusForbidden, oboRec.Code, "broker-OBO %s %s", rt.method, rt.path)
 
 		// Test-admin -> 403 (hub.maintenance.execute is TestAdminPolicyDeny)
-		taRec := runWithCtx(rt.method, rt.path, rt.body, func(c context.Context) context.Context {
-			return contextWithIdentity(c, testAdminIdent)
-		})
+		taRec := doCLIReleaseRequestAsUser(t, srv, testAdmin, rt.method, rt.path, rt.body)
 		assert.Equal(t, http.StatusForbidden, taRec.Code, "test-admin %s %s", rt.method, rt.path)
 	}
 
@@ -264,21 +266,19 @@ func TestCLIReleases_AuthzMatrix(t *testing.T) {
 
 		// Broker identity -> 403
 		brRec := runWithCtx(http.MethodGet, p, nil, func(c context.Context) context.Context {
-			return contextWithIdentity(c, NewAuthenticatedBroker(&store.RuntimeBroker{ID: "broker-1", Name: "b1"}))
+			return contextWithIdentity(c, &brokerIdentityImpl{brokerID: "broker-1"})
 		})
 		assert.Equal(t, http.StatusForbidden, brRec.Code, "broker GET %s", p)
 
 		// Broker-OBO -> 403
 		oboRec := runWithCtx(http.MethodGet, p, nil, func(c context.Context) context.Context {
-			c = contextWithIdentity(c, NewAuthenticatedUser(member, ""))
+			c = contextWithIdentity(c, userIdentForTest(member))
 			return contextWithBrokerOnBehalfOf(c, BrokerOnBehalfOf{BrokerID: "broker-1", UserID: member.ID})
 		})
 		assert.Equal(t, http.StatusForbidden, oboRec.Code, "broker-OBO GET %s", p)
 
 		// Regular non-admin session user -> 200
-		memRec := runWithCtx(http.MethodGet, p, nil, func(c context.Context) context.Context {
-			return contextWithIdentity(c, NewAuthenticatedUser(member, ""))
-		})
+		memRec := doCLIReleaseRequestAsUser(t, srv, member, http.MethodGet, p, nil)
 		assert.Equal(t, http.StatusOK, memRec.Code, "member session GET %s: %s", p, memRec.Body.String())
 
 		// Regular user UAT -> 200
@@ -300,10 +300,7 @@ func TestCLIReleases_EndToEnd_HeadersAuditAndLogRedaction(t *testing.T) {
 
 	// Upload linux/amd64 archive.
 	tgz := makeCLITestTarGz(t, []byte("scion-binary-payload"))
-	upReq := httptest.NewRequest(http.MethodPost, "/api/v1/admin/maintenance/cli-releases/v0.12.0/assets/linux/amd64", bytes.NewReader(tgz))
-	upReq = upReq.WithContext(contextWithIdentity(upReq.Context(), NewAuthenticatedUser(admin, "")))
-	upRec := httptest.NewRecorder()
-	srv.mux.ServeHTTP(upRec, upReq)
+	upRec := doCLIReleaseRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/admin/maintenance/cli-releases/v0.12.0/assets/linux/amd64", tgz)
 	require.Equal(t, http.StatusOK, upRec.Code, upRec.Body.String())
 
 	// Download asset as regular member and verify hardened headers.
