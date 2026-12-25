@@ -30,7 +30,8 @@ type experimentsResponse struct {
 // via GET /api/v1/experiments?name=<flag>. Keeping this allowlist explicit
 // avoids disclosing unrelated server-layer rollout posture.
 var namedExperimentProbeAllowlist = map[string]bool{
-	experiments.MCPServer: true,
+	experiments.MCPServer:     true,
+	experiments.ArtifactsApps: true,
 }
 
 // handleExperiments handles GET /api/v1/experiments (ptone/scion#2217).
@@ -42,11 +43,12 @@ var namedExperimentProbeAllowlist = map[string]bool{
 // authorization.
 //
 // Passing ?name=<flag> for a flag in namedExperimentProbeAllowlist (currently
-// only hub.mcp_server) returns only that single flag's resolved value, and is
-// also admitted for project visitors (*VisitorIdentity) so standalone MCP
-// servers can probe hub.mcp_server on a visitor's behalf without exposing the
-// full map. Unlisted or unknown flag names are refused with 400. A visitor
-// calling GET /api/v1/experiments without ?name= is refused with 403.
+// hub.mcp_server and hub.artifacts_apps) returns only that single flag's
+// resolved value, and is also admitted for project visitors (*VisitorIdentity)
+// so standalone MCP servers can probe those flags on a visitor's behalf
+// without exposing the full map. Unlisted or unknown flag names are refused
+// with 400. A visitor calling GET /api/v1/experiments without ?name= is
+// refused with 403.
 func (s *Server) handleExperiments(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		MethodNotAllowed(w, http.MethodGet)

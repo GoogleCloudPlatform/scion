@@ -408,9 +408,9 @@ func TestHandleExperiments_NamedProbe_VisitorUserAgent(t *testing.T) {
 	f := newVisitorFixture(t)
 	visitorSetExperiment(t, f.srv, true)
 
-	// Enable hub.mcp_server via OperationalSettings so we verify the live true value.
+	// Enable hub.mcp_server and hub.artifacts_apps via OperationalSettings so we verify live true values.
 	ops := NewOperationalSettings(f.st, emptyKoanf(), emptyKoanf())
-	_, err := f.st.UpsertHubSetting(ctx, "experiments", json.RawMessage(`{"overrides":{"hub.mcp_server":true}}`), "test", -1, "seeded")
+	_, err := f.st.UpsertHubSetting(ctx, "experiments", json.RawMessage(`{"overrides":{"hub.mcp_server":true,"hub.artifacts_apps":true}}`), "test", -1, "seeded")
 	require.NoError(t, err)
 	_, err = ops.Refresh(ctx)
 	require.NoError(t, err)
@@ -483,13 +483,15 @@ func TestHandleExperiments_NamedProbe_VisitorUserAgent(t *testing.T) {
 	}
 
 	for _, c := range callers {
-		t.Run(c.name+"/allowed_flag", func(t *testing.T) {
-			rec := doWithHeader("/api/v1/experiments?name="+experiments.MCPServer, c.header, c.value)
-			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-			var body experimentsResponse
-			require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
-			assert.Equal(t, map[string]bool{experiments.MCPServer: true}, body.Experiments)
-		})
+		for _, allowedFlag := range []string{experiments.MCPServer, experiments.ArtifactsApps} {
+			t.Run(c.name+"/allowed_flag/"+allowedFlag, func(t *testing.T) {
+				rec := doWithHeader("/api/v1/experiments?name="+allowedFlag, c.header, c.value)
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				var body experimentsResponse
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+				assert.Equal(t, map[string]bool{allowedFlag: true}, body.Experiments)
+			})
+		}
 		t.Run(c.name+"/unlisted_flag_refused", func(t *testing.T) {
 			rec := doWithHeader("/api/v1/experiments?name="+experiments.ConversationWatch, c.header, c.value)
 			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
