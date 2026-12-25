@@ -252,7 +252,7 @@ func TestThreadBind_RecapClaimLostSpeaksExplicitLimitation(t *testing.T) {
 				recap = true
 			}
 		case CaptionUpdateMessage:
-			if m.Text == RecapClaimedElsewhereText && m.RecapStatus == RecapStatusCountOnly {
+			if strings.Contains(m.Text, "Another window is already reading your catch-up recap") && m.RecapStatus == RecapStatusCountOnly {
 				limitation = true
 			}
 		}
@@ -262,5 +262,51 @@ func TestThreadBind_RecapClaimLostSpeaksExplicitLimitation(t *testing.T) {
 	}
 	if !limitation {
 		t.Fatal("claim-lost tab gave no explicit limitation caption")
+	}
+}
+
+// TestThreadBind_InterleavedSendersLedgerFollowsSpokenOrder pins that the recap
+// ledger follows the order the recap is spoken (grouped by sender), not
+// arrival order: arrival A1, B1, A2 is spoken A1, A2, B1.
+func TestThreadBind_InterleavedSendersLedgerFollowsSpokenOrder(t *testing.T) {
+	prov := newFakeRecapProvider("Ann picked basil for the window and thyme for the border. Bob picked mint for the patio.")
+	s := newRecapTestSession(t, prov)
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	mk := func(id, sender, agent, body, label string, minsAgo int) IncomingReply {
+		return IncomingReply{MessageID: id, ReplyToMessageID: "req_" + id, Sender: sender, SenderAgentID: agent, Project: "yard",
+			ProjectID: "proj_yard", Summary: body, ParentVerified: true, ParentLabel: label, CreatedAt: now.Add(-time.Duration(minsAgo) * time.Minute)}
+	}
+	if err := s.DeliverInitialBacklog(context.Background(), []IncomingReply{
+		mk("A1", "Ann", "agent_ann", "Basil for the window.", "window", 3),
+		mk("B1", "Bob", "agent_bob", "Mint for the patio.", "patio", 2),
+		mk("A2", "Ann", "agent_ann", "Thyme for the border.", "border", 1),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var started bool
+	for _, it := range s.DrainOutboundOrdered() {
+		if ps, ok := it.Message.(PlaybackStartMessage); ok && ps.Kind == PlaybackKindCatchupRecap {
+			started = true
+		}
+	}
+	if !started {
+		t.Fatal("recap did not start")
+	}
+	got := s.FocusedAnswerSources()
+	if len(got) != 3 || got[0].MessageID != "A1" || got[1].MessageID != "A2" || got[2].MessageID != "B1" {
+		t.Fatalf("ledger = %+v, want spoken order A1,A2,B1", got)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	call := &recall.ReadCall{Args: recall.ReadArgs{Facts: []recall.FactRequest{{Kind: recall.KindReplies}}}}
+	for _, tc := range []struct{ utt, want string }{
+		{"tell me more about the first one", "A1"},
+		{"tell me more about the second one", "A2"},
+		{"tell me more about the third one", "B1"},
+	} {
+		q, _, _, _ := s.buildRecallQueryLocked(call, false, tc.utt)
+		if q.SourceRef == nil || q.SourceRef.MessageID != tc.want {
+			t.Fatalf("%q bound %+v, want %s", tc.utt, q.SourceRef, tc.want)
+		}
 	}
 }

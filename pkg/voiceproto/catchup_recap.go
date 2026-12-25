@@ -277,12 +277,19 @@ func (s *Session) buildCatchupRecapRequestLocked(records []*ReplyRecord) (Catchu
 			ParentLabel: parentLabel,
 			Body:        spokenBody,
 		})
-		msgIDs = append(msgIDs, rec.MessageID)
 		if rec.SenderAgentID != "" {
 			if _, seen := seenSenderAgent[rec.SenderAgentID]; !seen {
 				seenSenderAgent[rec.SenderAgentID] = struct{}{}
 				senderAgentIDs = append(senderAgentIDs, rec.SenderAgentID)
 			}
+		}
+	}
+
+	// Message IDs follow the order the recap is spoken (grouped by sender and
+	// project), not arrival order, so ordinal follow-ups match what was heard.
+	for _, g := range groups {
+		for _, it := range g.Items {
+			msgIDs = append(msgIDs, it.MessageID)
 		}
 	}
 

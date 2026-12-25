@@ -16,6 +16,7 @@ package voice
 
 import (
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -120,7 +121,7 @@ func TestHandler_RecapFocusLedgerAndClaimLostLimitation(t *testing.T) {
 				recap = true
 			}
 		case voiceproto.CaptionUpdateMessage:
-			if m.Text == voiceproto.RecapClaimedElsewhereText && m.RecapStatus == voiceproto.RecapStatusCountOnly {
+			if strings.Contains(m.Text, "Another window is already reading your catch-up recap") && m.RecapStatus == voiceproto.RecapStatusCountOnly {
 				limitation = true
 			}
 		}
