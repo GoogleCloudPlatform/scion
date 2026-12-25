@@ -69,6 +69,7 @@ func TestServeChangesImmediateGapLocalSignalAndRevocation(t *testing.T) {
 		defer close(done)
 		coord.ServeChanges(rec, req, artifacts.HTMLChangesStreamRequest{
 			Artifact:      &artifacts.Artifact{ID: "a1"},
+			PrincipalKey:  "user:a1",
 			AfterRevision: 1,
 			InitialRev:    2,
 			InitialSeq:    1,

@@ -169,6 +169,10 @@ func (c *Coordinator) ServeChanges(w http.ResponseWriter, r *http.Request, req a
 			if curSeq == lastSeq && curRev <= lastRev {
 				return true
 			}
+			if req.Reauthorize == nil {
+				_ = emit.WriteEvent("revoked", "", map[string]string{"reason": "unauthorized"})
+				return false
+			}
 			allowed, err := req.Reauthorize(ctx)
 			if err != nil || !allowed {
 				_ = emit.WriteEvent("revoked", "", map[string]string{"reason": "unauthorized"})

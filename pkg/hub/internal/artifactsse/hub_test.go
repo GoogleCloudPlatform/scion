@@ -381,3 +381,101 @@ func TestHubSharedPerPrincipalCap(t *testing.T) {
 		t.Fatalf("stream after release status = %d, want 200", rec8.Code)
 	}
 }
+
+func TestHubFailClosedEmptyPrincipalAndNilReauthorize(t *testing.T) {
+	t.Run("empty principalKey is rejected fail-closed", func(t *testing.T) {
+		hub := NewHub(func() time.Duration { return 30 * time.Second })
+		hub.SetIntervals(20*time.Millisecond, 20*time.Millisecond)
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/empty-p/changes", nil)
+		hub.ServeVersionChanges(rec, req, VersionStreamRequest{
+			ArtifactID:     "empty-p",
+			PrincipalKey:   "",
+			AfterSeq:       1,
+			InitialSeq:     1,
+			Reauthorize:    func(context.Context) (bool, error) { return true, nil },
+			ReadCurrentSeq: func(context.Context) (int, error) { return 1, nil },
+		})
+		if rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("empty principalKey status = %d, want 429 (body: %s)", rec.Code, rec.Body.String())
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "private, no-store" {
+			t.Fatalf("Cache-Control = %q, want private, no-store", got)
+		}
+		if got := hub.ActiveStreams(""); got != 0 {
+			t.Fatalf("ActiveStreams(\"\") = %d, want 0", got)
+		}
+	})
+
+	t.Run("nil Reauthorize fails closed on idle reauth tick", func(t *testing.T) {
+		hub := NewHub(func() time.Duration { return 30 * time.Second })
+		hub.SetIntervals(500*time.Millisecond, 20*time.Millisecond)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/nil-reauth-idle/changes", nil).WithContext(ctx)
+		hub.ServeVersionChanges(rec, req, VersionStreamRequest{
+			ArtifactID:     "nil-reauth-idle",
+			PrincipalKey:   "user:nil-reauth-idle",
+			AfterSeq:       1,
+			InitialSeq:     1,
+			Reauthorize:    nil,
+			ReadCurrentSeq: func(context.Context) (int, error) { return 1, nil },
+		})
+
+		body := rec.Body.String()
+		if !strings.Contains(body, "event: revoked\ndata: {\"reason\":\"unauthorized\"}\n\n") {
+			t.Fatalf("expected revoked frame on idle reauth tick with nil Reauthorize, got:\n%s", body)
+		}
+	})
+
+	t.Run("nil Reauthorize fails closed before version emit", func(t *testing.T) {
+		hub := NewHub(func() time.Duration { return 30 * time.Second })
+		hub.SetIntervals(500*time.Millisecond, 10*time.Second)
+
+		var curSeq atomic.Int64
+		curSeq.Store(1)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/nil-reauth-emit/changes", nil).WithContext(ctx)
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			hub.ServeVersionChanges(rec, req, VersionStreamRequest{
+				ArtifactID:   "nil-reauth-emit",
+				PrincipalKey: "user:nil-reauth-emit",
+				AfterSeq:     1,
+				InitialSeq:   1,
+				Reauthorize:  nil,
+				ReadCurrentSeq: func(context.Context) (int, error) {
+					return int(curSeq.Load()), nil
+				},
+			})
+		}()
+
+		time.Sleep(20 * time.Millisecond)
+		curSeq.Store(2)
+		hub.NotifyArtifact("nil-reauth-emit")
+
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("ServeVersionChanges did not exit with nil Reauthorize on version advance")
+		}
+
+		body := rec.Body.String()
+		if strings.Contains(body, "event: version") {
+			t.Fatalf("must not emit version event when Reauthorize is nil:\n%s", body)
+		}
+		if !strings.Contains(body, "event: revoked\ndata: {\"reason\":\"unauthorized\"}\n\n") {
+			t.Fatalf("expected revoked frame before emit with nil Reauthorize, got:\n%s", body)
+		}
+	})
+}

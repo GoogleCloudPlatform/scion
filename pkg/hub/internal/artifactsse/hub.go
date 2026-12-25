@@ -166,7 +166,7 @@ func (h *Hub) Subscribe(artifactID string) (chan struct{}, func()) {
 
 func (h *Hub) acquireStreamSlot(principalKey string) bool {
 	if principalKey == "" {
-		return true
+		return false
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -323,12 +323,14 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, spec StreamSpec) {
 			_ = emit.WriteEvent("reconnect", "", map[string]string{"reason": "max_age"})
 			return
 		case <-reauthTicker.C:
-			if spec.Reauthorize != nil {
-				allowed, err := spec.Reauthorize(ctx)
-				if err != nil || !allowed {
-					_ = emit.WriteEvent("revoked", "", map[string]string{"reason": "unauthorized"})
-					return
-				}
+			if spec.Reauthorize == nil {
+				_ = emit.WriteEvent("revoked", "", map[string]string{"reason": "unauthorized"})
+				return
+			}
+			allowed, err := spec.Reauthorize(ctx)
+			if err != nil || !allowed {
+				_ = emit.WriteEvent("revoked", "", map[string]string{"reason": "unauthorized"})
+				return
 			}
 		}
 	}
@@ -385,12 +387,14 @@ func (h *Hub) ServeVersionChanges(w http.ResponseWriter, r *http.Request, req Ve
 			if curSeq <= lastSeq {
 				return true
 			}
-			if req.Reauthorize != nil {
-				allowed, err := req.Reauthorize(ctx)
-				if err != nil || !allowed {
-					_ = emit.WriteEvent("revoked", "", map[string]string{"reason": "unauthorized"})
-					return false
-				}
+			if req.Reauthorize == nil {
+				_ = emit.WriteEvent("revoked", "", map[string]string{"reason": "unauthorized"})
+				return false
+			}
+			allowed, err := req.Reauthorize(ctx)
+			if err != nil || !allowed {
+				_ = emit.WriteEvent("revoked", "", map[string]string{"reason": "unauthorized"})
+				return false
 			}
 			lastSeq = curSeq
 			if err := emit.WriteEvent("version", strconv.Itoa(curSeq), versionChangePayload{

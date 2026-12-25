@@ -209,7 +209,7 @@ func (s *Server) artifactsHandler() http.Handler {
 				return false, nil
 			}
 			if baseReauth == nil {
-				return true, nil
+				return false, nil
 			}
 			return baseReauth(ctx)
 		}
@@ -223,7 +223,7 @@ func (s *Server) artifactsHandler() http.Handler {
 				return false, nil
 			}
 			if baseReauth == nil {
-				return true, nil
+				return false, nil
 			}
 			return baseReauth(ctx)
 		}
