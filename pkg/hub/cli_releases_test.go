@@ -192,7 +192,7 @@ func TestCLIReleases_AuthzMatrix(t *testing.T) {
 	// 3. Agent JWT
 	agentToken := srv.generateRecordedAgentToken(t, "cli-rel-agent-1", "proj-1", []AgentTokenScope{ScopeAgentStatusUpdate}, nil)
 	// 4. Test-admin user (test_hub_admin holding real hub-admin role binding)
-	hubAdminRD, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleHubAdmin)
+	hubAdminRD, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleHubAdmin, store.RoleScopeSystem)
 	require.NoError(t, err)
 	taExpires := time.Now().UTC().Add(30 * time.Minute)
 	taPurpose := "cli releases authz matrix test"
