@@ -1074,6 +1074,7 @@ func TestArtifactApp_ViewerEligibilityParityAndWithdrawal(t *testing.T) {
 	blobs, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, Bucket: "hub", LocalPath: t.TempDir()})
 	require.NoError(t, err)
 	srv.SetStorage(blobs)
+	srv.SetHubID("hub-dev-test")
 
 	handler := srv.artifactsHandler()
 	require.NotNil(t, srv.ArtifactAppDispatcher())
@@ -1455,4 +1456,293 @@ func TestArtifactApp_ViewerEligibilityParityAndWithdrawal(t *testing.T) {
 		assert.Equal(t, artifacts.AppRequestStateCanceled, got.State)
 		assert.Equal(t, artifacts.AppErrorAuthorityRevoked, got.ErrorCode)
 	})
+
+	// 4. View-as-member clamp: an admin-role user carrying the view-as-member
+	//    context marker on a project where only admin bypass grants agent:message
+	//    is denied with 403 at load and create, succeeds without the marker, and
+	//    deferred revalidation agrees.
+	t.Run("view_as_member_clamp", func(t *testing.T) {
+		adminID := uuid.NewString()
+		require.NoError(t, st.CreateUser(ctx, &store.User{
+			ID:          adminID,
+			Email:       "admin-vam-" + adminID[:8] + "@example.com",
+			DisplayName: "Admin VAM",
+			Role:        store.UserRoleAdmin,
+			Status:      store.UserStatusActive,
+			Kind:        store.UserKindHuman,
+		}))
+		superAdminRole, rerr := st.GetRoleDefinitionByName(ctx, store.SystemRoleSuperAdmin, store.RoleScopeSystem)
+		require.NoError(t, rerr)
+		_, berr := st.CreateRoleBinding(ctx, &store.RoleBinding{
+			RoleDefinitionID: superAdminRole.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      adminID,
+			ScopeType:        store.RoleScopeSystem,
+			ScopeID:          "",
+			CreatedBy:        store.SystemReconcileCreatedBy,
+		})
+		require.NoError(t, berr)
+
+		// Grant project-level artifact.read and artifact.app.invoke only (no
+		// agent.message), and lock the owner agent to MessageModeNone so only
+		// unclamped platform-admin bypass grants agent:message.
+		invokeOnlyRole, rerr := st.CreateRoleDefinition(ctx, &store.RoleDefinition{
+			Name:        "app-invoke-only-" + projectID[:8],
+			ScopeType:   store.RoleScopeProject,
+			Permissions: []string{"artifact.read", "artifact.app.invoke"},
+		})
+		require.NoError(t, rerr)
+		_, berr = st.CreateRoleBinding(ctx, &store.RoleBinding{
+			RoleDefinitionID: invokeOnlyRole.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      adminID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          projectID,
+			CreatedBy:        adminID,
+		})
+		require.NoError(t, berr)
+
+		ag, gerr := st.GetAgent(ctx, agentID)
+		require.NoError(t, gerr)
+		ag.MessageMode = store.MessageModeNone
+		require.NoError(t, st.UpdateAgent(ctx, ag))
+
+		adminIdent := NewAuthenticatedUser(adminID, "admin-vam@example.com", "Admin VAM", store.UserRoleAdmin, string(ClientTypeWeb))
+		doJSONWithCtx := func(reqCtx context.Context, method, path string, body any) *httptest.ResponseRecorder {
+			raw, merr := json.Marshal(body)
+			require.NoError(t, merr)
+			req := httptest.NewRequest(method, path, bytes.NewReader(raw))
+			req = req.WithContext(reqCtx)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			return rec
+		}
+
+		// With view-as-member marker active: load and create return 403 forbidden.
+		vamCtx := contextWithViewAsMember(contextWithIdentity(ctx, adminIdent.WithViewAsMember()), adminID)
+		loadVamRec := doJSONWithCtx(vamCtx, http.MethodPost, "/api/v1/artifacts/"+artID+"/app/load", map[string]any{
+			"seq":     1,
+			"mountId": "mount-vam",
+			"surface": artifacts.AppSurfaceWeb,
+		})
+		assert.Equal(t, http.StatusForbidden, loadVamRec.Code, "view-as-member load must be 403, body=%s", loadVamRec.Body.String())
+
+		preSigned, _, serr := artifacts.SignAppBinding(appHost.AppBindingKeys(), artifacts.AppBindingClaims{
+			ViewerID:       adminID,
+			ProjectID:      projectID,
+			OwnerAgentID:   agentID,
+			ArtifactID:     artID,
+			VersionID:      verID,
+			Seq:            1,
+			ManifestDigest: "digest-elig",
+			MountID:        "mount-vam",
+			Surface:        artifacts.AppSurfaceWeb,
+		})
+		require.NoError(t, serr)
+		actVamRec := doJSONWithCtx(vamCtx, http.MethodPost, "/api/v1/artifacts/"+artID+"/app/requests", map[string]any{
+			"binding":     preSigned,
+			"mountId":     "mount-vam",
+			"operationId": uuid.NewString(),
+			"action":      "ping",
+			"input":       map[string]any{},
+		})
+		assert.Equal(t, http.StatusForbidden, actVamRec.Code, "view-as-member create must be 403, body=%s", actVamRec.Body.String())
+
+		// Without view-as-member marker: load (200), create (202), and deferred
+		// revalidation / Exec dispatch all succeed.
+		startsBefore := execTransport.startCount()
+		unclampedCtx := contextWithIdentity(ctx, adminIdent)
+		loadOK := doJSONWithCtx(unclampedCtx, http.MethodPost, "/api/v1/artifacts/"+artID+"/app/load", map[string]any{
+			"seq":     1,
+			"mountId": "mount-admin-ok",
+			"surface": artifacts.AppSurfaceWeb,
+		})
+		require.Equal(t, http.StatusOK, loadOK.Code, "unclamped admin load must succeed, body=%s", loadOK.Body.String())
+		var loaded struct {
+			Binding string `json:"binding"`
+		}
+		require.NoError(t, json.Unmarshal(loadOK.Body.Bytes(), &loaded))
+		require.NotEmpty(t, loaded.Binding)
+
+		actOK := doJSONWithCtx(unclampedCtx, http.MethodPost, "/api/v1/artifacts/"+artID+"/app/requests", map[string]any{
+			"binding":     loaded.Binding,
+			"mountId":     "mount-admin-ok",
+			"operationId": uuid.NewString(),
+			"action":      "ping",
+			"input":       map[string]any{},
+		})
+		require.Equal(t, http.StatusAccepted, actOK.Code, "unclamped admin create must return 202, body=%s", actOK.Body.String())
+		var created struct {
+			ID string `json:"id"`
+		}
+		require.NoError(t, json.Unmarshal(actOK.Body.Bytes(), &created))
+
+		require.NoError(t, srv.ArtifactAppDispatcher().DispatchTargetOnce(ctx, agentID))
+		assert.Equal(t, startsBefore+1, execTransport.startCount(), "unclamped admin request should dispatch to Exec")
+		got, gerr := artStore.GetAppRequest(ctx, artID, created.ID)
+		require.NoError(t, gerr)
+		assert.Equal(t, artifacts.AppRequestStateSent, got.State)
+	})
+}
+
+func TestArtifactApp_DevUserLoadAdmissionAndDispatch(t *testing.T) {
+	ctx := context.Background()
+	st, err := newTestStore(t, ":memory:")
+	require.NoError(t, err)
+	srv, err := newTestHubServer(t, ServerConfig{DevAuthToken: "scion_dev_app_testtoken"}, st)
+	require.NoError(t, err)
+	enableArtifactsAppsForTest(t, srv)
+
+	// Confirm startup seeded the DevUserID store row as active human-kind.
+	devRow, err := st.GetUser(ctx, DevUserID)
+	require.NoError(t, err)
+	require.Equal(t, store.UserStatusActive, devRow.Status)
+	require.True(t, devRow.IsHumanKind())
+
+	dbPath := filepath.Join(t.TempDir(), "artifacts-devuser.db")
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
+	require.NoError(t, err)
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = db.Close() })
+
+	artStore := artifacts.NewStore(db, "sqlite")
+	require.NoError(t, artStore.Init(ctx))
+	srv.SetArtifactStore(artStore)
+
+	blobs, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, Bucket: "hub", LocalPath: t.TempDir()})
+	require.NoError(t, err)
+	srv.SetStorage(blobs)
+	srv.SetHubID("hub-dev-test")
+
+	handler := srv.artifactsHandler()
+	require.NotNil(t, srv.ArtifactAppDispatcher())
+
+	projectID := uuid.NewString()
+	agentID := uuid.NewString()
+	require.NoError(t, st.CreateProject(ctx, &store.Project{
+		ID:   projectID,
+		Name: "app-devuser-proj",
+		Slug: "app-devuser-proj-" + projectID[:8],
+	}))
+	require.NoError(t, st.CreateAgent(ctx, &store.Agent{
+		ID:          agentID,
+		Slug:        "dev-owner",
+		Name:        "dev-owner",
+		ProjectID:   projectID,
+		Phase:       "running",
+		RunID:       "run-dev-1",
+		MessageMode: store.MessageModeProject,
+	}))
+
+	placement := artifactapps.TargetPlacement{
+		ProjectID:  projectID,
+		AgentID:    agentID,
+		BrokerID:   "broker-dev-1",
+		RunID:      "run-dev-1",
+		Running:    true,
+		Compatible: true,
+	}
+	srv.SetArtifactAppTransport(&reaperTestAppTransport{
+		placement:  placement,
+		dispatched: make(chan artifactapps.AppReferenceDelivery, 2),
+	})
+	execTransport := &recordingAppExecTransport{placement: placement}
+	srv.ArtifactAppDispatcher().SetExecTransport(execTransport)
+
+	now := time.Now().UTC()
+	artID := uuid.NewString()
+	verID := uuid.NewString()
+	require.NoError(t, artStore.CreatePending(ctx, &artifacts.Artifact{
+		ID:        artID,
+		ScopeKind: artifacts.ScopeKindProject,
+		ScopeRef:  projectID,
+		OwnerKind: artifacts.PrincipalKindAgent,
+		OwnerRef:  agentID,
+		Title:     "DevUser Demo App",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}, &artifacts.Version{
+		ID:            verID,
+		ArtifactID:    artID,
+		Seq:           1,
+		Kind:          artifacts.VersionKindPublish,
+		EntryPath:     "index.html",
+		CreatedByKind: artifacts.PrincipalKindAgent,
+		CreatedByRef:  agentID,
+		CreatedAt:     now,
+		State:         artifacts.VersionStatePending,
+	}, []artifacts.File{{
+		VersionID: verID,
+		Path:      "index.html",
+		Size:      10,
+		SHA256:    strings.Repeat("c", 64),
+		MediaType: "text/html",
+		Origin:    artifacts.FileOriginUpload,
+	}}, nil))
+	claim, err := artStore.ClaimFinalize(ctx, artID, 1, now.Add(-time.Hour))
+	require.NoError(t, err)
+	_, _, err = artStore.FinalizeVersionWithApp(ctx, artID, 1, claim, nil, 0, &artifacts.AppVersionDecl{
+		ProjectID:      projectID,
+		OwnerAgentID:   agentID,
+		ManifestDigest: "digest-devuser",
+		ContractJSON:   `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"ping","label":"Ping","mode":"typed","input":{},"output":{"ok":{"kind":"boolean","type":"boolean"}}}]}`,
+	})
+	require.NoError(t, err)
+	argv := []string{"/bin/true"}
+	_, err = artStore.UpsertAppHandler(ctx, artifacts.UpsertAppHandlerInput{
+		ArtifactID:   artID,
+		Action:       "ping",
+		OwnerAgentID: agentID,
+		ProjectID:    projectID,
+		Argv:         argv,
+		ArgvDigest:   agentcontrol.ExecArgvDigest(argv),
+		Workdir:      artifacts.DefaultAppHandlerWorkdir,
+		TimeoutS:     artifacts.DefaultAppHandlerTimeoutS,
+		Now:          now,
+	})
+	require.NoError(t, err)
+
+	devIdent := NewDevUser(DevUserConfig{})
+	doJSON := func(method, path string, body any) *httptest.ResponseRecorder {
+		raw, merr := json.Marshal(body)
+		require.NoError(t, merr)
+		req := httptest.NewRequest(method, path, bytes.NewReader(raw))
+		req = req.WithContext(contextWithIdentity(req.Context(), devIdent))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	loadRec := doJSON(http.MethodPost, "/api/v1/artifacts/"+artID+"/app/load", map[string]any{
+		"seq":     1,
+		"mountId": "mount-devuser",
+		"surface": artifacts.AppSurfaceWeb,
+	})
+	require.Equal(t, http.StatusOK, loadRec.Code, "DevUser load must succeed, body=%s", loadRec.Body.String())
+	var loaded struct {
+		Enabled bool   `json:"enabled"`
+		Binding string `json:"binding"`
+	}
+	require.NoError(t, json.Unmarshal(loadRec.Body.Bytes(), &loaded))
+	require.True(t, loaded.Enabled)
+	require.NotEmpty(t, loaded.Binding)
+
+	actRec := doJSON(http.MethodPost, "/api/v1/artifacts/"+artID+"/app/requests", map[string]any{
+		"binding":     loaded.Binding,
+		"mountId":     "mount-devuser",
+		"operationId": uuid.NewString(),
+		"action":      "ping",
+		"input":       map[string]any{},
+	})
+	require.Equal(t, http.StatusAccepted, actRec.Code, "DevUser create must return 202, body=%s", actRec.Body.String())
+	var created struct {
+		ID string `json:"id"`
+	}
+	require.NoError(t, json.Unmarshal(actRec.Body.Bytes(), &created))
+
+	require.NoError(t, srv.ArtifactAppDispatcher().DispatchTargetOnce(ctx, agentID))
+	assert.Equal(t, 1, execTransport.startCount(), "DevUser action should dispatch to Exec")
+	got, gerr := artStore.GetAppRequest(ctx, artID, created.ID)
+	require.NoError(t, gerr)
+	assert.Equal(t, artifacts.AppRequestStateSent, got.State)
 }

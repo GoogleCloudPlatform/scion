@@ -302,7 +302,7 @@ func evaluateAppViewerEligibility(ctx context.Context, s *Server, projectID, own
 		return appViewerIneligible, nil, nil
 	}
 
-	baseUser := NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, user.Role, "app-deferred")
+	baseUser := applyViewAsMemberFromContext(ctx, NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, user.Role, "app-deferred"))
 	var ident Identity = baseUser
 
 	// Explicitly validate snap.CredentialKind and reconstruct scoped UAT
