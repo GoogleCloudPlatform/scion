@@ -763,7 +763,9 @@ func TestVoiceHandlerMemory_ReconnectOnOffOnRestoresMemoryAtSameVersion(t *testi
 		require.NoError(t, c.WriteMessage(websocket.TextMessage, raw))
 	}
 	readMsg := func(c *websocket.Conn) voiceproto.Message {
-		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		// Longer than the provider TurnTimeout so a slow turn surfaces the
+		// server's own timeout result instead of a client read deadline.
+		_ = c.SetReadDeadline(time.Now().Add(15 * time.Second))
 		for {
 			mt, data, rerr := c.ReadMessage()
 			require.NoError(t, rerr)
