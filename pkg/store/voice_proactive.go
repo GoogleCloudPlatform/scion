@@ -91,6 +91,24 @@ type VoiceProactiveSpeechClaimResult struct {
 	ClaimedAtMs int64
 }
 
+// VoiceProactiveDigestClaimInput configures an atomic ClaimDigestOffer
+// transaction for a grouped catch-up digest offer (ptone/scion#12549 §4.4).
+type VoiceProactiveDigestClaimInput struct {
+	OwnerUserID     string
+	DigestID        string // UUID; generated when empty
+	DeviceID        string
+	LeaseGeneration int64
+	Now             time.Time
+}
+
+// VoiceProactiveDigestClaimResult holds the committed claim state returned by
+// ClaimDigestOffer before proactive.digest and audio frames are emitted.
+type VoiceProactiveDigestClaimResult struct {
+	DigestID    string
+	AttemptID   string
+	ClaimedAtMs int64
+}
+
 // DefaultVoiceProactiveCategories returns a fresh copy of the default allowed
 // proactive update categories.
 func DefaultVoiceProactiveCategories() []string {

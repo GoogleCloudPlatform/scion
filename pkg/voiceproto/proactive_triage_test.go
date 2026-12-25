@@ -343,6 +343,9 @@ func TestProactiveTriage_FollowUpSend_MandatoryPreSendDraftReview(t *testing.T) 
 	sim := NewSimProvider()
 	disp := NewSimDispatcher(testTriageDirectory())
 	sess, _ := newProactiveTriageTestSession(t, sim, disp)
+	sess.enforcePreSendGround = true
+	sess.draftAllowed = true
+	sess.draftNegotiated = true
 
 	sess.RecordSpokenProactiveUpdate(ProactiveUpdateRef{
 		UpdateID:      "upd-1",

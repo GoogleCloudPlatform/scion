@@ -438,6 +438,7 @@ func (s *ProactiveService) SubmitUpdate(ctx context.Context, in SubmitUpdateInpu
 			return err
 		}
 		if dup != nil {
+			DefaultProactiveMetrics().RecordRefusal(ProactiveRefusalDuplicateSubmission)
 			result = &SubmitUpdateResult{
 				MessageID: dup.SourceMessageID,
 				Outcome: ProactiveUpdateOutcome{
@@ -556,6 +557,7 @@ func (s *ProactiveService) SubmitUpdate(ctx context.Context, in SubmitUpdateInpu
 				cleanUpdate.Summary,
 			)
 			if dupErr == nil && dup != nil {
+				DefaultProactiveMetrics().RecordRefusal(ProactiveRefusalDuplicateSubmission)
 				return &SubmitUpdateResult{
 					MessageID: dup.SourceMessageID,
 					Outcome: ProactiveUpdateOutcome{

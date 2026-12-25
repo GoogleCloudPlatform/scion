@@ -297,3 +297,70 @@ func TestVoiceProactiveStore_AbandonCatchUpPruneAndTouchLastSeen(t *testing.T) {
 	require.Equal(t, voiceplaybackattempt.StateInterrupted, attRow.State)
 	require.NotNil(t, attRow.EndedAt)
 }
+
+func TestVoiceProactiveStore_DigestOfferClaimAndSettle(t *testing.T) {
+	ctx := context.Background()
+	client := newTestEntClient(t)
+	ps := NewVoiceProactiveStore(client)
+	cs := NewVoiceContinuityStore(client)
+
+	ownerID := uuid.NewString()
+	deviceID := "vd_digest_device"
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	cont, err := cs.AttachOrCreateContinuation(ctx, ownerID, "", deviceID, "hub-1", time.Hour)
+	require.NoError(t, err)
+	lease, err := cs.ClaimPlaybackLease(ctx, ownerID, deviceID, cont.Continuation.ID, "hub-1", 30*time.Second, true)
+	require.NoError(t, err)
+	require.True(t, lease.Acquired)
+
+	// Seed 1 pending and 1 catch_up update -> both returned by ListUpdatesForDigest.
+	uPending := seedPendingUpdate(t, ps, ownerID, now)
+	uOld := seedPendingUpdate(t, ps, ownerID, now.Add(-5*time.Minute))
+	moved, err := ps.MoveExpiredPendingToCatchUp(ctx, ownerID, now.Add(-2*time.Minute), now)
+	require.NoError(t, err)
+	require.Equal(t, 1, moved)
+
+	digestRows, err := ps.ListUpdatesForDigest(ctx, ownerID, 50)
+	require.NoError(t, err)
+	require.Len(t, digestRows, 2)
+	require.Equal(t, uOld.ID, digestRows[0].ID)
+	require.Equal(t, uPending.ID, digestRows[1].ID)
+
+	// ClaimDigestOffer succeeds once, records proactive_digest attempt + digest_offer rate event (nil update_id).
+	res, err := ps.ClaimDigestOffer(ctx, store.VoiceProactiveDigestClaimInput{
+		OwnerUserID:     ownerID,
+		DeviceID:        deviceID,
+		LeaseGeneration: lease.Generation,
+		Now:             now,
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, res.DigestID)
+	require.NotEmpty(t, res.AttemptID)
+
+	// Second immediate ClaimDigestOffer is blocked by the 1/min rate budget.
+	_, err = ps.ClaimDigestOffer(ctx, store.VoiceProactiveDigestClaimInput{
+		OwnerUserID:     ownerID,
+		DeviceID:        deviceID,
+		LeaseGeneration: lease.Generation,
+		Now:             now.Add(time.Second),
+	})
+	require.ErrorIs(t, err, store.ErrVoiceProactiveRateLimited)
+
+	// Wrong lease generation is rejected by VerifyLeaseInTx.
+	_, err = ps.ClaimDigestOffer(ctx, store.VoiceProactiveDigestClaimInput{
+		OwnerUserID:     ownerID,
+		DeviceID:        deviceID,
+		LeaseGeneration: lease.Generation + 99,
+		Now:             now,
+	})
+	require.ErrorIs(t, err, store.ErrVoicePlaybackLeaseLost)
+
+	// SettleDigestAttempt marks the proactive_digest attempt completed.
+	require.NoError(t, ps.SettleDigestAttempt(ctx, ownerID, res.AttemptID, true, now.Add(2*time.Second)))
+	att, err := client.VoicePlaybackAttempt.Get(ctx, uuid.MustParse(res.AttemptID))
+	require.NoError(t, err)
+	require.Equal(t, voiceplaybackattempt.ItemKindProactiveDigest, att.ItemKind)
+	require.Equal(t, voiceplaybackattempt.StateCompleted, att.State)
+	require.NotNil(t, att.EndedAt)
+}

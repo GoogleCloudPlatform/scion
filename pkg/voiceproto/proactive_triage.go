@@ -30,7 +30,18 @@ const (
 	// DefaultActiveUpdateTTL bounds how long a presented proactive update
 	// remains eligible for implicit hands-free triage without explicit mention.
 	DefaultActiveUpdateTTL = 2 * time.Minute
+	// DefaultActiveDigestTTL bounds how long an active grouped catch-up digest
+	// offer remains eligible for hands-free "Yes"/"Later" responses.
+	DefaultActiveDigestTTL = 2 * time.Minute
 )
+
+// ProactiveDigestOfferRef tracks an active grouped catch-up digest offer on
+// Session with a bounded lifetime (ptone/scion#12549 §4.4).
+type ProactiveDigestOfferRef struct {
+	DigestID  string
+	Items     []ProactiveUpdateRef
+	OfferedAt time.Time
+}
 
 // ErrProactiveRevisionConflict is returned by ProactiveTriager when a live
 // revision check detects that the target update was modified concurrently.
@@ -96,6 +107,50 @@ func (s *Session) SetProactiveTriager(t ProactiveTriager) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.proactiveTriager = t
+}
+
+// SetProactiveDigestObserver installs optional content-free metric callbacks
+// invoked when a user reads digest highlights or defers a digest offer.
+func (s *Session) SetProactiveDigestObserver(onHighlightsRead, onDeferred func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onDigestHighlightsRead = onHighlightsRead
+	s.onDigestDeferred = onDeferred
+}
+
+// RecordActiveDigestOffer installs an active grouped catch-up digest offer on
+// the session without modifying primaryFocus.
+func (s *Session) RecordActiveDigestOffer(ref ProactiveDigestOfferRef) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ref.OfferedAt.IsZero() {
+		ref.OfferedAt = s.clock().UTC()
+	}
+	itemsCopy := make([]ProactiveUpdateRef, len(ref.Items))
+	copy(itemsCopy, ref.Items)
+	ref.Items = itemsCopy
+	s.activeDigestOffer = &ref
+}
+
+// ActiveDigestOffer returns the active grouped catch-up digest offer, if any.
+func (s *Session) ActiveDigestOffer() (ProactiveDigestOfferRef, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.activeDigestOffer == nil {
+		return ProactiveDigestOfferRef{}, false
+	}
+	cp := *s.activeDigestOffer
+	cp.Items = make([]ProactiveUpdateRef, len(s.activeDigestOffer.Items))
+	copy(cp.Items, s.activeDigestOffer.Items)
+	return cp, true
+}
+
+// ClearActiveDigestOffer clears any active grouped catch-up digest offer
+// without disturbing primaryFocus.
+func (s *Session) ClearActiveDigestOffer() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.activeDigestOffer = nil
 }
 
 // SetPrimaryFocus records the user's primary conversation focus (e.g. Design /
@@ -281,7 +336,7 @@ func trimTriagePunct(s string) string {
 	return strings.TrimSpace(strings.TrimRight(strings.TrimSpace(s), ".!?"))
 }
 
-func classifyProactiveTriageIntent(utterance string, active *ProactiveUpdateRef, primary *PrimaryFocusRef, tc *ProviderToolCall) (proactiveTriageIntent, string) {
+func classifyProactiveTriageIntent(utterance string, active *ProactiveUpdateRef, presented []ProactiveUpdateRef, primary *PrimaryFocusRef, tc *ProviderToolCall) (proactiveTriageIntent, string) {
 	norm := trimTriagePunct(strings.ToLower(utterance))
 	if norm == "" {
 		if tc != nil && toolCallTargetsActiveUpdate(tc, active) {
@@ -312,11 +367,11 @@ func classifyProactiveTriageIntent(utterance string, active *ProactiveUpdateRef,
 		return proactiveIntentDecisionApproveRefusal, ""
 	}
 
-	// 5. Follow-up send: only when explicitly addressing the presented update
+	// 5. Follow-up send: only when explicitly addressing a presented update
 	// sender by pronoun ("tell them ...") or sender name, or when a model tool
 	// call targets the active update sender (never hijack sends to another agent).
-	if isPronounOrActiveSenderFollowUp(norm, active) {
-		return proactiveIntentFollowUpSend, extractFollowUpBody(utterance, active)
+	if isPronounOrPresentedSenderFollowUp(norm, active, presented) {
+		return proactiveIntentFollowUpSend, extractFollowUpBody(utterance, active, presented)
 	}
 	if tc != nil && toolCallTargetsActiveUpdate(tc, active) {
 		return proactiveIntentFollowUpSend, strings.TrimSpace(tc.Body)
@@ -384,18 +439,30 @@ func isDecisionApprovePhrase(norm string) bool {
 	return false
 }
 
-func isPronounOrActiveSenderFollowUp(norm string, active *ProactiveUpdateRef) bool {
+func isPronounOrPresentedSenderFollowUp(norm string, active *ProactiveUpdateRef, presented []ProactiveUpdateRef) bool {
 	for _, p := range []string{"tell them ", "ask them ", "reply to them ", "send them "} {
 		if strings.HasPrefix(norm, p) {
 			return true
 		}
 	}
-	if active != nil && strings.TrimSpace(active.Sender) != "" {
-		sLower := strings.ToLower(strings.TrimSpace(active.Sender))
+	checkSender := func(sender string) bool {
+		sLower := strings.ToLower(strings.TrimSpace(sender))
+		if sLower == "" {
+			return false
+		}
 		for _, p := range []string{"tell " + sLower + " ", "ask " + sLower + " ", "reply to " + sLower + " "} {
 			if strings.HasPrefix(norm, p) {
 				return true
 			}
+		}
+		return false
+	}
+	if active != nil && checkSender(active.Sender) {
+		return true
+	}
+	for _, u := range presented {
+		if checkSender(u.Sender) {
+			return true
 		}
 	}
 	return false
@@ -432,7 +499,7 @@ func isDetailsQuestion(norm string, active *ProactiveUpdateRef) bool {
 	return false
 }
 
-func extractFollowUpBody(utterance string, active *ProactiveUpdateRef) string {
+func extractFollowUpBody(utterance string, active *ProactiveUpdateRef, presented []ProactiveUpdateRef) string {
 	trimmed := strings.TrimSpace(utterance)
 	lower := strings.ToLower(trimmed)
 	prefixes := []string{
@@ -443,8 +510,11 @@ func extractFollowUpBody(utterance string, active *ProactiveUpdateRef) string {
 		"reply to them ",
 		"send them ",
 	}
-	if active != nil && strings.TrimSpace(active.Sender) != "" {
-		sLower := strings.ToLower(strings.TrimSpace(active.Sender))
+	addSender := func(sender string) {
+		sLower := strings.ToLower(strings.TrimSpace(sender))
+		if sLower == "" {
+			return
+		}
 		prefixes = append(prefixes,
 			"tell "+sLower+" to ",
 			"tell "+sLower+" ",
@@ -452,6 +522,12 @@ func extractFollowUpBody(utterance string, active *ProactiveUpdateRef) string {
 			"ask "+sLower+" ",
 			"reply to "+sLower+" ",
 		)
+	}
+	if active != nil {
+		addSender(active.Sender)
+	}
+	for _, u := range presented {
+		addSender(u.Sender)
 	}
 	for _, p := range prefixes {
 		if strings.HasPrefix(lower, p) {
@@ -512,6 +588,166 @@ func (s *Session) resolvePresentedTargetLocked(utterance string) (target Proacti
 	return *s.activeUpdateRef, true, candidateLabels
 }
 
+func isDigestAcceptPhrase(norm string) bool {
+	switch norm {
+	case "yes", "yeah", "yep", "sure", "okay", "ok", "please",
+		"yes please", "yes, please", "sure please", "sure, please",
+		"what are they", "yes what are they", "yes, what are they",
+		"sure what are they", "sure, what are they",
+		"read them", "read the highlights", "give me the highlights",
+		"highlights", "tell me", "go ahead":
+		return true
+	}
+	return false
+}
+
+func matchDigestDeferPhrase(norm string) (string, bool) {
+	if mode, ok := matchDeferPhrase(norm); ok {
+		return mode, true
+	}
+	switch norm {
+	case "defer them", "defer all", "snooze them", "snooze all",
+		"no", "no thanks", "no, thanks", "no thank you", "no, thank you",
+		"skip", "skip them", "maybe later":
+		return "next_session", true
+	}
+	return "", false
+}
+
+// tryHandleProactiveDigestLocked handles hands-free responses to an active
+// grouped catch-up digest offer ("Yes" / "What are they?" / "Later") with a
+// bounded TTL and clean non-hijacking exit on unrelated foreground turns.
+// Called with s.mu held; if it returns handled == true, it has released s.mu.
+func (s *Session) tryHandleProactiveDigestLocked(
+	turnCtx context.Context,
+	in *CommittedTurn,
+	turnEpoch, turnID uint64,
+	plan ProviderPlan,
+) (bool, error) {
+	if s.activeDigestOffer == nil {
+		return false, nil
+	}
+	now := s.clock().UTC()
+	if !s.activeDigestOffer.OfferedAt.IsZero() && now.Sub(s.activeDigestOffer.OfferedAt) > DefaultActiveDigestTTL {
+		s.activeDigestOffer = nil
+		return false, nil
+	}
+
+	utterance := utteranceTextForTurn(in, plan)
+	norm := trimTriagePunct(strings.ToLower(utterance))
+	if norm == "" {
+		s.activeDigestOffer = nil
+		return false, nil
+	}
+
+	// Hard safety invariant: never allow voice approval of decisions.
+	if isDecisionApprovePhrase(norm) {
+		text := "Decisions cannot be approved by voice. Review decision is available on screen."
+		return true, s.speakProactiveTriageLocked(turnCtx, in, turnEpoch, turnID, speech.ProactiveTriage(text))
+	}
+
+	offer := *s.activeDigestOffer
+	offer.Items = make([]ProactiveUpdateRef, len(s.activeDigestOffer.Items))
+	copy(offer.Items, s.activeDigestOffer.Items)
+	triager := s.proactiveTriager
+	onHighlights := s.onDigestHighlightsRead
+	onDefer := s.onDigestDeferred
+
+	if isDigestAcceptPhrase(norm) {
+		if triager == nil {
+			s.activeDigestOffer = nil
+			return true, s.speakProactiveTriageLocked(turnCtx, in, turnEpoch, turnID, speech.ProactiveTriage("I couldn't check your updates right now."))
+		}
+		s.mu.Unlock()
+
+		var verifiedItems []ProactiveUpdateRef
+		var highlightItems []speech.DigestHighlightItem
+		for _, item := range offer.Items {
+			detail, err := triager.CheckAndReadUpdate(turnCtx, item)
+			if err != nil || !detail.Allowed {
+				continue
+			}
+			cat := firstNonEmpty(detail.Category, item.Category)
+			if strings.EqualFold(cat, "decision") && !detail.DecisionPending {
+				continue
+			}
+			sender := firstNonEmpty(detail.Sender, item.Sender)
+			project := firstNonEmpty(detail.Project, item.Project)
+			sensitive := detail.Sensitive || item.Sensitive
+			summary := firstNonEmpty(detail.Summary, item.Summary)
+
+			cp := item
+			cp.Sender = sender
+			cp.Project = project
+			cp.Category = cat
+			cp.Sensitive = sensitive
+			cp.Summary = summary
+			cp.PresentedAt = now
+			verifiedItems = append(verifiedItems, cp)
+
+			highlightItems = append(highlightItems, speech.DigestHighlightItem{
+				Sender:    sender,
+				Project:   project,
+				Category:  cat,
+				Summary:   summary,
+				Sensitive: sensitive,
+			})
+		}
+
+		s.mu.Lock()
+		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+			s.mu.Unlock()
+			return true, nil
+		}
+		s.activeDigestOffer = nil
+		for _, v := range verifiedItems {
+			s.recordPresentedUpdateLocked(v)
+		}
+		if len(highlightItems) > 0 && onHighlights != nil {
+			onHighlights()
+		}
+		rend := speech.ProactiveDigestHighlights(highlightItems)
+		return true, s.speakProactiveTriageLocked(turnCtx, in, turnEpoch, turnID, rend)
+	}
+
+	if mode, ok := matchDigestDeferPhrase(norm); ok {
+		if triager == nil {
+			s.activeDigestOffer = nil
+			return true, s.speakProactiveTriageLocked(turnCtx, in, turnEpoch, turnID, speech.ProactiveTriage("I couldn't defer your updates right now."))
+		}
+		s.mu.Unlock()
+
+		deferredCount := 0
+		for _, item := range offer.Items {
+			if err := triager.DeferUpdate(turnCtx, item.UpdateID, item.Revision, mode); err == nil {
+				deferredCount++
+			}
+		}
+
+		s.mu.Lock()
+		if !s.isTurnCurrentLocked(turnEpoch, turnID, turnCtx) {
+			s.mu.Unlock()
+			return true, nil
+		}
+		s.activeDigestOffer = nil
+		s.activeUpdateRef = nil
+		if deferredCount > 0 && onDefer != nil {
+			onDefer()
+		}
+		text := "Deferred your updates."
+		if deferredCount == 0 {
+			text = "I couldn't defer your updates right now."
+		}
+		return true, s.speakProactiveTriageLocked(turnCtx, in, turnEpoch, turnID, speech.ProactiveTriage(text))
+	}
+
+	// Non-digest foreground turn: exit active digest offer cleanly without
+	// hijacking unrelated utterances or blocking unrelated #12551 memory
+	// proposals.
+	s.activeDigestOffer = nil
+	return false, nil
+}
+
 // tryHandleProactiveTriageLocked intercepts hands-free proactive triage
 // intents when an active proactive update was spoken or presented in this
 // session. Called with s.mu held; if it returns handled == true, it has
@@ -525,6 +761,9 @@ func (s *Session) tryHandleProactiveTriageLocked(
 	evKey EvidenceTurnKey,
 	gate ExecGate,
 ) (bool, error) {
+	if handled, err := s.tryHandleProactiveDigestLocked(turnCtx, in, turnEpoch, turnID, plan); handled {
+		return true, err
+	}
 	if s.activeUpdateRef == nil {
 		return false, nil
 	}
@@ -540,7 +779,7 @@ func (s *Session) tryHandleProactiveTriageLocked(
 	}
 
 	utterance := utteranceTextForTurn(in, plan)
-	intent, detailArg := classifyProactiveTriageIntent(utterance, s.activeUpdateRef, s.primaryFocus, plan.ToolCall)
+	intent, detailArg := classifyProactiveTriageIntent(utterance, s.activeUpdateRef, s.presentedUpdates, s.primaryFocus, plan.ToolCall)
 	if intent == proactiveIntentNone {
 		// Non-triage foreground turn: exit temporary triage focus cleanly,
 		// drop stale presented candidates, and let normal turn handling
