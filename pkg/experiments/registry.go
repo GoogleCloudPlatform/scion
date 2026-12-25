@@ -250,6 +250,11 @@ const ViewAsMember = "hub.view_as_member"
 // project settings behave identically to when enforcement is not configured.
 const AgentPolicyTelemetryEnforcement = "agent_policy.telemetry_enforcement"
 
+// Desktops gates Project Desktops (ptone/scion#12795): project-scoped Linux
+// desktops with authenticated Hub viewer streams, flat Runtime Broker workload
+// opt-in, and server-side exclusive operator handoff. Default off.
+const Desktops = "hub.desktops"
+
 // ProjectSSHKey gates project-scoped SSH git keys: the project SSH key and
 // known_hosts management API endpoints (/api/v1/projects/{id}/git/ssh-key,
 // /git/ssh-known-hosts, /git/ssh-known-hosts/scan) and Hub-side SSH git
@@ -2246,6 +2251,16 @@ var compiled = []Experiment{
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#12774",
 		Owner:       "presence",
+	},
+	{
+		Name:        Desktops,
+		Title:       "Project Desktops",
+		Description: "Enable project-scoped Linux desktops with authenticated viewing, flat broker workload opt-in, and exclusive operator control handoff (ptone/scion#12795).",
+		Default:     false,
+		Layers:      []Layer{LayerServer, LayerWeb},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#12795",
+		Owner:       "vdi-desktops",
 		ReviewBy:    "2027-06-30",
 	},
 }

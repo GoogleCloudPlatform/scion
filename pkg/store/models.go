@@ -1816,6 +1816,69 @@ type BrokerCapabilities struct {
 	// flag. Sent at registration and in every heartbeat with capabilities;
 	// empty (an old broker, or none set) means no node env.
 	NodeImageRegistry string `json:"nodeImageRegistry,omitempty"`
+	// SupportedWorkloads lists the workload classes this broker target
+	// technically supports ("agents", "desktops"). Unspecified (nil) defaults
+	// to ["agents"] for legacy brokers.
+	SupportedWorkloads []string `json:"supportedWorkloads,omitempty"`
+	// EnabledWorkloads lists the workload classes locally opted in on this
+	// broker ("agents", "desktops"). Unspecified (nil) defaults to ["agents"]
+	// for legacy brokers; an explicit empty slice enables no workloads.
+	EnabledWorkloads []string `json:"enabledWorkloads,omitempty"`
+}
+
+// Broker workload class names.
+const (
+	BrokerWorkloadAgents   = "agents"
+	BrokerWorkloadDesktops = "desktops"
+)
+
+// EffectiveSupportedWorkloads returns the effective supported workload set,
+// defaulting legacy/unspecified brokers (nil) to agent-only (["agents"]).
+func (c *BrokerCapabilities) EffectiveSupportedWorkloads() []string {
+	if c == nil || c.SupportedWorkloads == nil {
+		return []string{BrokerWorkloadAgents}
+	}
+	out := make([]string, len(c.SupportedWorkloads))
+	copy(out, c.SupportedWorkloads)
+	return out
+}
+
+// EffectiveEnabledWorkloads returns the effective locally opted-in workload
+// set, defaulting legacy/unspecified brokers (nil) to agent-only (["agents"]).
+// An explicit empty slice stays empty.
+func (c *BrokerCapabilities) EffectiveEnabledWorkloads() []string {
+	if c == nil || c.EnabledWorkloads == nil {
+		return []string{BrokerWorkloadAgents}
+	}
+	out := make([]string, len(c.EnabledWorkloads))
+	copy(out, c.EnabledWorkloads)
+	return out
+}
+
+// SupportsWorkload reports whether workload is in the effective supported set.
+func (c *BrokerCapabilities) SupportsWorkload(workload string) bool {
+	for _, w := range c.EffectiveSupportedWorkloads() {
+		if w == workload {
+			return true
+		}
+	}
+	return false
+}
+
+// EnablesWorkload reports whether workload is in the effective enabled set.
+func (c *BrokerCapabilities) EnablesWorkload(workload string) bool {
+	for _, w := range c.EffectiveEnabledWorkloads() {
+		if w == workload {
+			return true
+		}
+	}
+	return false
+}
+
+// WorkloadEligible reports whether workload is both technically supported and
+// locally enabled (target support ∩ local opt-in).
+func (c *BrokerCapabilities) WorkloadEligible(workload string) bool {
+	return c.SupportsWorkload(workload) && c.EnablesWorkload(workload)
 }
 
 // WorkloadIdentityTarget is one Kubernetes runtime target of a broker with a

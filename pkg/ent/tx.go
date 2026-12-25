@@ -106,6 +106,10 @@ type Tx struct {
 	DelegationAdoption *DelegationAdoptionClient
 	// DelegationEdge is the client for interacting with the DelegationEdge builders.
 	DelegationEdge *DelegationEdgeClient
+	// Desktop is the client for interacting with the Desktop builders.
+	Desktop *DesktopClient
+	// DesktopParticipant is the client for interacting with the DesktopParticipant builders.
+	DesktopParticipant *DesktopParticipantClient
 	// DurableQueueItem is the client for interacting with the DurableQueueItem builders.
 	DurableQueueItem *DurableQueueItemClient
 	// EntitlementBinding is the client for interacting with the EntitlementBinding builders.
@@ -530,6 +534,8 @@ func (tx *Tx) init() {
 	tx.DelegatePendingReply = NewDelegatePendingReplyClient(tx.config)
 	tx.DelegationAdoption = NewDelegationAdoptionClient(tx.config)
 	tx.DelegationEdge = NewDelegationEdgeClient(tx.config)
+	tx.Desktop = NewDesktopClient(tx.config)
+	tx.DesktopParticipant = NewDesktopParticipantClient(tx.config)
 	tx.DurableQueueItem = NewDurableQueueItemClient(tx.config)
 	tx.EntitlementBinding = NewEntitlementBindingClient(tx.config)
 	tx.EnvVar = NewEnvVarClient(tx.config)

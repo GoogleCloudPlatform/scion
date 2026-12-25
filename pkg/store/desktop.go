@@ -1,0 +1,149 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package store
+
+import (
+	"context"
+	"time"
+)
+
+// Desktop status values.
+const (
+	DesktopStatusProvisioning = "provisioning"
+	DesktopStatusRunning      = "running"
+	DesktopStatusPaused       = "paused"
+	DesktopStatusDeleting     = "deleting"
+	DesktopStatusDeleted      = "deleted"
+	DesktopStatusError        = "error"
+)
+
+// Desktop participant roles.
+const (
+	DesktopRoleOwner    = "owner"
+	DesktopRoleOperator = "operator"
+	DesktopRoleViewer   = "viewer"
+)
+
+// Desktop participant principal kinds.
+const (
+	DesktopPrincipalHuman = "human"
+	DesktopPrincipalAgent = "agent"
+)
+
+// DesktopRoleCanOperate reports whether role is eligible to hold active
+// operator control (Owner or Operator, never Viewer).
+func DesktopRoleCanOperate(role string) bool {
+	return role == DesktopRoleOwner || role == DesktopRoleOperator
+}
+
+// IsValidDesktopRole reports whether role is a recognized DesktopParticipant role.
+func IsValidDesktopRole(role string) bool {
+	return role == DesktopRoleOwner || role == DesktopRoleOperator || role == DesktopRoleViewer
+}
+
+// IsValidDesktopPrincipalKind reports whether kind is a recognized principal kind.
+func IsValidDesktopPrincipalKind(kind string) bool {
+	return kind == DesktopPrincipalHuman || kind == DesktopPrincipalAgent
+}
+
+// Desktop represents a project-scoped desktop session pinned to one flat
+// Runtime Broker allocation (ptone/scion#12795).
+type Desktop struct {
+	ID                  string     `json:"id"`
+	ProjectID           string     `json:"project_id"`
+	Name                string     `json:"name"`
+	Status              string     `json:"status"`
+	BrokerID            string     `json:"broker_id,omitempty"`
+	TargetID            string     `json:"target_id,omitempty"`
+	AllocationID        string     `json:"allocation_id,omitempty"`
+	SessionGeneration   int64      `json:"session_generation"`
+	ControlGeneration   int64      `json:"control_generation"`
+	ActiveOperatorID    string     `json:"active_operator_id,omitempty"`
+	ActiveOperatorKind  string     `json:"active_operator_kind,omitempty"`
+	PendingOperatorID   string     `json:"pending_operator_id,omitempty"`
+	PendingOperatorKind string     `json:"pending_operator_kind,omitempty"`
+	ControlPaused       bool       `json:"control_paused"`
+	CapacityReleased    bool       `json:"capacity_released"`
+	CreatedByID         string     `json:"created_by_id,omitempty"`
+	CreatedAt           time.Time  `json:"created_at"`
+	UpdatedAt           time.Time  `json:"updated_at"`
+	DeletedAt           *time.Time `json:"deleted_at,omitempty"`
+}
+
+// DesktopParticipant represents one principal's role and grant source on a Desktop.
+type DesktopParticipant struct {
+	ID            string    `json:"id"`
+	DesktopID     string    `json:"desktop_id"`
+	PrincipalID   string    `json:"principal_id"`
+	PrincipalKind string    `json:"principal_kind"`
+	Role          string    `json:"role"`
+	GrantSource   string    `json:"grant_source"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// DesktopControlUpdate describes the target control state for an atomic
+// compare-and-swap transition on Desktop.ControlGeneration.
+type DesktopControlUpdate struct {
+	ActiveOperatorID    string
+	ActiveOperatorKind  string
+	PendingOperatorID   string
+	PendingOperatorKind string
+	ControlPaused       bool
+	Status              string
+}
+
+// DesktopStore defines persistence operations for Project Desktops and their
+// participants (ptone/scion#12795).
+type DesktopStore interface {
+	CreateDesktop(ctx context.Context, d *Desktop) error
+	GetDesktop(ctx context.Context, id string) (*Desktop, error)
+	ListDesktopsByProject(ctx context.Context, projectID string) ([]*Desktop, error)
+
+	// AdvanceDesktopControl atomically checks that the desktop is not deleted
+	// and has control_generation == expectedGen, increments control_generation
+	// by 1, and applies update. Returns ErrVersionConflict if the generation
+	// moved concurrently, or ErrNotFound if missing/deleted.
+	AdvanceDesktopControl(ctx context.Context, id string, expectedGen int64, update DesktopControlUpdate) (*Desktop, error)
+
+	// CommitDesktopControl atomically commits control fields ONLY when
+	// control_generation == expectedGen, pending_operator_id == expectedPending,
+	// and deleted_at IS NULL, without modifying deleted_at or control_generation.
+	// Returns ErrVersionConflict if another transition won concurrently, or
+	// ErrNotFound if deleted.
+	CommitDesktopControl(ctx context.Context, id string, expectedGen int64, expectedPending string, update DesktopControlUpdate) (*Desktop, error)
+
+	// SyncDesktopControlGeneration atomically advances control_generation from
+	// expectedGen directly to targetGen (requiring targetGen > expectedGen and
+	// deleted_at IS NULL) and applies update. Used to converge DB state to a
+	// strictly ahead host generation without overwriting newer DB generations.
+	SyncDesktopControlGeneration(ctx context.Context, id string, expectedGen, targetGen int64, update DesktopControlUpdate) (*Desktop, error)
+
+	// MarkDesktopDeleting atomically transitions a desktop into deleting state
+	// (setting deleted_at if unset, clearing active/pending operators, and
+	// pausing control) while leaving capacity_released unchanged so broker
+	// teardown can be retried until confirmed.
+	MarkDesktopDeleting(ctx context.Context, id string, deletedAt time.Time) (*Desktop, error)
+
+	// MarkDesktopCapacityReleased atomically marks status=deleted and
+	// capacity_released=true once broker teardown has succeeded. Returns
+	// newlyReleased=true for the single transition from false to true.
+	MarkDesktopCapacityReleased(ctx context.Context, id string) (desktop *Desktop, newlyReleased bool, err error)
+
+	UpsertDesktopParticipant(ctx context.Context, p *DesktopParticipant) error
+	GetDesktopParticipant(ctx context.Context, desktopID, principalID string) (*DesktopParticipant, error)
+	ListDesktopParticipants(ctx context.Context, desktopID string) ([]*DesktopParticipant, error)
+	DeleteDesktopParticipant(ctx context.Context, desktopID, principalID string) error
+}

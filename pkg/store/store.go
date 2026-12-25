@@ -726,6 +726,9 @@ type Store interface {
 
 	// Personal live-agent delegates and containerless pending reply queue (ptone/scion#12181)
 	PersonalDelegateStore
+
+	// Project Desktops and participants (ptone/scion#12795)
+	DesktopStore
 }
 
 // StallCutoffs holds the activity-age cutoffs used by MarkStalledAgents.

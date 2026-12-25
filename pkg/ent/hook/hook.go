@@ -573,6 +573,30 @@ func (f DelegationEdgeFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Val
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.DelegationEdgeMutation", m)
 }
 
+// The DesktopFunc type is an adapter to allow the use of ordinary
+// function as Desktop mutator.
+type DesktopFunc func(context.Context, *ent.DesktopMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f DesktopFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.DesktopMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.DesktopMutation", m)
+}
+
+// The DesktopParticipantFunc type is an adapter to allow the use of ordinary
+// function as DesktopParticipant mutator.
+type DesktopParticipantFunc func(context.Context, *ent.DesktopParticipantMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f DesktopParticipantFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.DesktopParticipantMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.DesktopParticipantMutation", m)
+}
+
 // The DurableQueueItemFunc type is an adapter to allow the use of ordinary
 // function as DurableQueueItem mutator.
 type DurableQueueItemFunc func(context.Context, *ent.DurableQueueItemMutation) (ent.Value, error)

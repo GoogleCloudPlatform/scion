@@ -490,6 +490,22 @@ func capabilitiesFromStrings(names []string) *store.BrokerCapabilities {
 			}
 			continue
 		}
+		// "supported_workload:<workload>" adds one workload to
+		// SupportedWorkloads (ptone/scion#12795).
+		if w, ok := strings.CutPrefix(strings.TrimSpace(name), "supported_workload:"); ok {
+			if w != "" && !slices.Contains(caps.SupportedWorkloads, w) {
+				caps.SupportedWorkloads = append(caps.SupportedWorkloads, w)
+			}
+			continue
+		}
+		// "enabled_workload:<workload>" adds one workload to
+		// EnabledWorkloads (ptone/scion#12795).
+		if w, ok := strings.CutPrefix(strings.TrimSpace(name), "enabled_workload:"); ok {
+			if w != "" && !slices.Contains(caps.EnabledWorkloads, w) {
+				caps.EnabledWorkloads = append(caps.EnabledWorkloads, w)
+			}
+			continue
+		}
 		switch strings.ToLower(strings.TrimSpace(name)) {
 		case "webpty", "web_pty":
 			caps.WebPTY = true

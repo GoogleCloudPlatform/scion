@@ -638,6 +638,16 @@ type BrokerCapabilities struct {
 	// carried with the capabilities, not a feature flag; empty means none
 	// (store.BrokerCapabilities.NodeImageRegistry is its counterpart).
 	NodeImageRegistry string `json:"nodeImageRegistry,omitempty"`
+	// SupportedWorkloads lists the workload classes this broker target
+	// technically supports ("agents", "desktops"). Unspecified defaults to
+	// ["agents"] (store.BrokerCapabilities.SupportedWorkloads is its
+	// counterpart).
+	SupportedWorkloads []string `json:"supportedWorkloads,omitempty"`
+	// EnabledWorkloads lists the workload classes locally opted in on this
+	// broker ("agents", "desktops"). Unspecified (nil) defaults to ["agents"];
+	// an explicit empty list enables none (store.BrokerCapabilities.EnabledWorkloads
+	// is its counterpart).
+	EnabledWorkloads []string `json:"enabledWorkloads,omitempty"`
 }
 
 // BrokerProfile describes a runtime profile available on a broker.

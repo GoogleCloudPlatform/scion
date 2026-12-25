@@ -198,5 +198,7 @@ func storeBrokerCapabilities(c *hubclient.BrokerCapabilities) *store.BrokerCapab
 		StartEnvGather:               c.StartEnvGather,
 		WITargetsV1:                  c.WITargetsV1,
 		NodeImageRegistry:            c.NodeImageRegistry,
+		SupportedWorkloads:           append([]string(nil), c.SupportedWorkloads...),
+		EnabledWorkloads:             append([]string(nil), c.EnabledWorkloads...),
 	}
 }

@@ -53,6 +53,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegatependingreply"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationadoption"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/delegationedge"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktop"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktopparticipant"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/durablequeueitem"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entitlementbinding"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/envvar"
@@ -2095,6 +2097,118 @@ func init() {
 	delegationedgeDescID := delegationedgeFields[0].Descriptor()
 	// delegationedge.DefaultID holds the default value on creation for the id field.
 	delegationedge.DefaultID = delegationedgeDescID.Default.(func() uuid.UUID)
+	desktopFields := schema.Desktop{}.Fields()
+	_ = desktopFields
+	// desktopDescProjectID is the schema descriptor for project_id field.
+	desktopDescProjectID := desktopFields[1].Descriptor()
+	// desktop.ProjectIDValidator is a validator for the "project_id" field. It is called by the builders before save.
+	desktop.ProjectIDValidator = desktopDescProjectID.Validators[0].(func(string) error)
+	// desktopDescName is the schema descriptor for name field.
+	desktopDescName := desktopFields[2].Descriptor()
+	// desktop.NameValidator is a validator for the "name" field. It is called by the builders before save.
+	desktop.NameValidator = desktopDescName.Validators[0].(func(string) error)
+	// desktopDescStatus is the schema descriptor for status field.
+	desktopDescStatus := desktopFields[3].Descriptor()
+	// desktop.DefaultStatus holds the default value on creation for the status field.
+	desktop.DefaultStatus = desktopDescStatus.Default.(string)
+	// desktopDescBrokerID is the schema descriptor for broker_id field.
+	desktopDescBrokerID := desktopFields[4].Descriptor()
+	// desktop.DefaultBrokerID holds the default value on creation for the broker_id field.
+	desktop.DefaultBrokerID = desktopDescBrokerID.Default.(string)
+	// desktopDescTargetID is the schema descriptor for target_id field.
+	desktopDescTargetID := desktopFields[5].Descriptor()
+	// desktop.DefaultTargetID holds the default value on creation for the target_id field.
+	desktop.DefaultTargetID = desktopDescTargetID.Default.(string)
+	// desktopDescAllocationID is the schema descriptor for allocation_id field.
+	desktopDescAllocationID := desktopFields[6].Descriptor()
+	// desktop.DefaultAllocationID holds the default value on creation for the allocation_id field.
+	desktop.DefaultAllocationID = desktopDescAllocationID.Default.(string)
+	// desktopDescSessionGeneration is the schema descriptor for session_generation field.
+	desktopDescSessionGeneration := desktopFields[7].Descriptor()
+	// desktop.DefaultSessionGeneration holds the default value on creation for the session_generation field.
+	desktop.DefaultSessionGeneration = desktopDescSessionGeneration.Default.(int64)
+	// desktopDescControlGeneration is the schema descriptor for control_generation field.
+	desktopDescControlGeneration := desktopFields[8].Descriptor()
+	// desktop.DefaultControlGeneration holds the default value on creation for the control_generation field.
+	desktop.DefaultControlGeneration = desktopDescControlGeneration.Default.(int64)
+	// desktopDescActiveOperatorID is the schema descriptor for active_operator_id field.
+	desktopDescActiveOperatorID := desktopFields[9].Descriptor()
+	// desktop.DefaultActiveOperatorID holds the default value on creation for the active_operator_id field.
+	desktop.DefaultActiveOperatorID = desktopDescActiveOperatorID.Default.(string)
+	// desktopDescActiveOperatorKind is the schema descriptor for active_operator_kind field.
+	desktopDescActiveOperatorKind := desktopFields[10].Descriptor()
+	// desktop.DefaultActiveOperatorKind holds the default value on creation for the active_operator_kind field.
+	desktop.DefaultActiveOperatorKind = desktopDescActiveOperatorKind.Default.(string)
+	// desktopDescPendingOperatorID is the schema descriptor for pending_operator_id field.
+	desktopDescPendingOperatorID := desktopFields[11].Descriptor()
+	// desktop.DefaultPendingOperatorID holds the default value on creation for the pending_operator_id field.
+	desktop.DefaultPendingOperatorID = desktopDescPendingOperatorID.Default.(string)
+	// desktopDescPendingOperatorKind is the schema descriptor for pending_operator_kind field.
+	desktopDescPendingOperatorKind := desktopFields[12].Descriptor()
+	// desktop.DefaultPendingOperatorKind holds the default value on creation for the pending_operator_kind field.
+	desktop.DefaultPendingOperatorKind = desktopDescPendingOperatorKind.Default.(string)
+	// desktopDescControlPaused is the schema descriptor for control_paused field.
+	desktopDescControlPaused := desktopFields[13].Descriptor()
+	// desktop.DefaultControlPaused holds the default value on creation for the control_paused field.
+	desktop.DefaultControlPaused = desktopDescControlPaused.Default.(bool)
+	// desktopDescCapacityReleased is the schema descriptor for capacity_released field.
+	desktopDescCapacityReleased := desktopFields[14].Descriptor()
+	// desktop.DefaultCapacityReleased holds the default value on creation for the capacity_released field.
+	desktop.DefaultCapacityReleased = desktopDescCapacityReleased.Default.(bool)
+	// desktopDescCreatedByID is the schema descriptor for created_by_id field.
+	desktopDescCreatedByID := desktopFields[15].Descriptor()
+	// desktop.DefaultCreatedByID holds the default value on creation for the created_by_id field.
+	desktop.DefaultCreatedByID = desktopDescCreatedByID.Default.(string)
+	// desktopDescCreatedAt is the schema descriptor for created_at field.
+	desktopDescCreatedAt := desktopFields[16].Descriptor()
+	// desktop.DefaultCreatedAt holds the default value on creation for the created_at field.
+	desktop.DefaultCreatedAt = desktopDescCreatedAt.Default.(func() time.Time)
+	// desktopDescUpdatedAt is the schema descriptor for updated_at field.
+	desktopDescUpdatedAt := desktopFields[17].Descriptor()
+	// desktop.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	desktop.DefaultUpdatedAt = desktopDescUpdatedAt.Default.(func() time.Time)
+	// desktop.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	desktop.UpdateDefaultUpdatedAt = desktopDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// desktopDescID is the schema descriptor for id field.
+	desktopDescID := desktopFields[0].Descriptor()
+	// desktop.IDValidator is a validator for the "id" field. It is called by the builders before save.
+	desktop.IDValidator = desktopDescID.Validators[0].(func(string) error)
+	desktopparticipantFields := schema.DesktopParticipant{}.Fields()
+	_ = desktopparticipantFields
+	// desktopparticipantDescDesktopID is the schema descriptor for desktop_id field.
+	desktopparticipantDescDesktopID := desktopparticipantFields[1].Descriptor()
+	// desktopparticipant.DesktopIDValidator is a validator for the "desktop_id" field. It is called by the builders before save.
+	desktopparticipant.DesktopIDValidator = desktopparticipantDescDesktopID.Validators[0].(func(string) error)
+	// desktopparticipantDescPrincipalID is the schema descriptor for principal_id field.
+	desktopparticipantDescPrincipalID := desktopparticipantFields[2].Descriptor()
+	// desktopparticipant.PrincipalIDValidator is a validator for the "principal_id" field. It is called by the builders before save.
+	desktopparticipant.PrincipalIDValidator = desktopparticipantDescPrincipalID.Validators[0].(func(string) error)
+	// desktopparticipantDescPrincipalKind is the schema descriptor for principal_kind field.
+	desktopparticipantDescPrincipalKind := desktopparticipantFields[3].Descriptor()
+	// desktopparticipant.PrincipalKindValidator is a validator for the "principal_kind" field. It is called by the builders before save.
+	desktopparticipant.PrincipalKindValidator = desktopparticipantDescPrincipalKind.Validators[0].(func(string) error)
+	// desktopparticipantDescRole is the schema descriptor for role field.
+	desktopparticipantDescRole := desktopparticipantFields[4].Descriptor()
+	// desktopparticipant.RoleValidator is a validator for the "role" field. It is called by the builders before save.
+	desktopparticipant.RoleValidator = desktopparticipantDescRole.Validators[0].(func(string) error)
+	// desktopparticipantDescGrantSource is the schema descriptor for grant_source field.
+	desktopparticipantDescGrantSource := desktopparticipantFields[5].Descriptor()
+	// desktopparticipant.DefaultGrantSource holds the default value on creation for the grant_source field.
+	desktopparticipant.DefaultGrantSource = desktopparticipantDescGrantSource.Default.(string)
+	// desktopparticipantDescCreatedAt is the schema descriptor for created_at field.
+	desktopparticipantDescCreatedAt := desktopparticipantFields[6].Descriptor()
+	// desktopparticipant.DefaultCreatedAt holds the default value on creation for the created_at field.
+	desktopparticipant.DefaultCreatedAt = desktopparticipantDescCreatedAt.Default.(func() time.Time)
+	// desktopparticipantDescUpdatedAt is the schema descriptor for updated_at field.
+	desktopparticipantDescUpdatedAt := desktopparticipantFields[7].Descriptor()
+	// desktopparticipant.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	desktopparticipant.DefaultUpdatedAt = desktopparticipantDescUpdatedAt.Default.(func() time.Time)
+	// desktopparticipant.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	desktopparticipant.UpdateDefaultUpdatedAt = desktopparticipantDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// desktopparticipantDescID is the schema descriptor for id field.
+	desktopparticipantDescID := desktopparticipantFields[0].Descriptor()
+	// desktopparticipant.IDValidator is a validator for the "id" field. It is called by the builders before save.
+	desktopparticipant.IDValidator = desktopparticipantDescID.Validators[0].(func(string) error)
 	durablequeueitemFields := schema.DurableQueueItem{}.Fields()
 	_ = durablequeueitemFields
 	// durablequeueitemDescKind is the schema descriptor for kind field.

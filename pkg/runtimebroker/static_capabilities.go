@@ -112,6 +112,10 @@ func StaticCapabilities(rt scionrt.Runtime, nodeImageRegistry string) *hubclient
 		// This broker supports live env-gather evaluation on POST /start and
 		// POST /restart (ptone/scion#6101, ptone/scion#6109).
 		StartEnvGather: true,
+		// Default workload sets are agent-only until a flat instance explicitly
+		// declares desktop support and local opt-in (ptone/scion#12795).
+		SupportedWorkloads: []string{"agents"},
+		EnabledWorkloads:   []string{"agents"},
 	}
 }
 
@@ -227,6 +231,12 @@ func StaticCapabilityNames(rt scionrt.Runtime) []string {
 	}
 	add(c.CaptureHold, "captureHold")
 	add(c.StartEnvGather, "startEnvGather")
+	for _, w := range c.SupportedWorkloads {
+		names = append(names, SupportedWorkloadCapabilityPrefix+w)
+	}
+	for _, w := range c.EnabledWorkloads {
+		names = append(names, EnabledWorkloadCapabilityPrefix+w)
+	}
 	return names
 }
 
@@ -264,3 +274,11 @@ const SCMSkillProviderCapabilityPrefix = "scmSkillProvider:"
 func SCMSkillProviders() []string {
 	return []string{string(scm.GitLab), string(scm.AzureDevOps), string(scm.Bitbucket)}
 }
+
+// SupportedWorkloadCapabilityPrefix starts the registration capability name of
+// each workload in SupportedWorkloads ("supported_workload:desktops").
+const SupportedWorkloadCapabilityPrefix = "supported_workload:"
+
+// EnabledWorkloadCapabilityPrefix starts the registration capability name of
+// each workload in EnabledWorkloads ("enabled_workload:desktops").
+const EnabledWorkloadCapabilityPrefix = "enabled_workload:"

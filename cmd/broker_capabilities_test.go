@@ -90,6 +90,10 @@ func TestCapabilities_RegistrationMatchesHeartbeat(t *testing.T) {
 						prefix = runtimebroker.RestartingRuntimeCapabilityPrefix
 					case "SCMSkillProviders":
 						prefix = runtimebroker.SCMSkillProviderCapabilityPrefix
+					case "SupportedWorkloads":
+						prefix = runtimebroker.SupportedWorkloadCapabilityPrefix
+					case "EnabledWorkloads":
+						prefix = runtimebroker.EnabledWorkloadCapabilityPrefix
 					default:
 						t.Fatalf("unhandled slice capability %s: add its registration prefix to this switch", f.Name)
 					}

@@ -1,0 +1,497 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package entadapter
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/ent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktop"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/desktopparticipant"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+// DesktopStore implements store.DesktopStore using Ent.
+type DesktopStore struct {
+	client *ent.Client
+}
+
+// NewDesktopStore constructs a new DesktopStore.
+func NewDesktopStore(client *ent.Client) *DesktopStore {
+	return &DesktopStore{client: client}
+}
+
+func entDesktopToStore(e *ent.Desktop) *store.Desktop {
+	return &store.Desktop{
+		ID:                  e.ID,
+		ProjectID:           e.ProjectID,
+		Name:                e.Name,
+		Status:              e.Status,
+		BrokerID:            e.BrokerID,
+		TargetID:            e.TargetID,
+		AllocationID:        e.AllocationID,
+		SessionGeneration:   e.SessionGeneration,
+		ControlGeneration:   e.ControlGeneration,
+		ActiveOperatorID:    e.ActiveOperatorID,
+		ActiveOperatorKind:  e.ActiveOperatorKind,
+		PendingOperatorID:   e.PendingOperatorID,
+		PendingOperatorKind: e.PendingOperatorKind,
+		ControlPaused:       e.ControlPaused,
+		CapacityReleased:    e.CapacityReleased,
+		CreatedByID:         e.CreatedByID,
+		CreatedAt:           e.CreatedAt,
+		UpdatedAt:           e.UpdatedAt,
+		DeletedAt:           e.DeletedAt,
+	}
+}
+
+func entDesktopParticipantToStore(e *ent.DesktopParticipant) *store.DesktopParticipant {
+	return &store.DesktopParticipant{
+		ID:            e.ID,
+		DesktopID:     e.DesktopID,
+		PrincipalID:   e.PrincipalID,
+		PrincipalKind: e.PrincipalKind,
+		Role:          e.Role,
+		GrantSource:   e.GrantSource,
+		CreatedAt:     e.CreatedAt,
+		UpdatedAt:     e.UpdatedAt,
+	}
+}
+
+// CreateDesktop inserts a new Desktop record.
+func (s *DesktopStore) CreateDesktop(ctx context.Context, d *store.Desktop) error {
+	if d == nil || d.ProjectID == "" || d.Name == "" {
+		return fmt.Errorf("%w: project_id and name are required", store.ErrInvalidInput)
+	}
+	if d.ID == "" {
+		d.ID = uuid.NewString()
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if d.CreatedAt.IsZero() {
+		d.CreatedAt = now
+	} else {
+		d.CreatedAt = d.CreatedAt.UTC().Truncate(time.Microsecond)
+	}
+	d.UpdatedAt = now
+	if d.Status == "" {
+		d.Status = store.DesktopStatusProvisioning
+	}
+	if d.SessionGeneration <= 0 {
+		d.SessionGeneration = 1
+	}
+	if d.ControlGeneration <= 0 {
+		d.ControlGeneration = 1
+	}
+
+	b := s.client.Desktop.Create().
+		SetID(d.ID).
+		SetProjectID(d.ProjectID).
+		SetName(d.Name).
+		SetStatus(d.Status).
+		SetBrokerID(d.BrokerID).
+		SetTargetID(d.TargetID).
+		SetAllocationID(d.AllocationID).
+		SetSessionGeneration(d.SessionGeneration).
+		SetControlGeneration(d.ControlGeneration).
+		SetActiveOperatorID(d.ActiveOperatorID).
+		SetActiveOperatorKind(d.ActiveOperatorKind).
+		SetPendingOperatorID(d.PendingOperatorID).
+		SetPendingOperatorKind(d.PendingOperatorKind).
+		SetControlPaused(d.ControlPaused).
+		SetCapacityReleased(d.CapacityReleased).
+		SetCreatedByID(d.CreatedByID).
+		SetCreatedAt(d.CreatedAt).
+		SetUpdatedAt(d.UpdatedAt)
+	if d.DeletedAt != nil {
+		t := d.DeletedAt.UTC().Truncate(time.Microsecond)
+		b = b.SetDeletedAt(t)
+	}
+	row, err := b.Save(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	*d = *entDesktopToStore(row)
+	return nil
+}
+
+// GetDesktop retrieves a Desktop by ID (including soft-deleted rows so callers
+// can inspect deletion state or enforce idempotent deletes).
+func (s *DesktopStore) GetDesktop(ctx context.Context, id string) (*store.Desktop, error) {
+	if id == "" {
+		return nil, store.ErrNotFound
+	}
+	row, err := s.client.Desktop.Get(ctx, id)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entDesktopToStore(row), nil
+}
+
+// ListDesktopsByProject lists non-deleted Desktops in projectID ordered by
+// creation time ascending.
+func (s *DesktopStore) ListDesktopsByProject(ctx context.Context, projectID string) ([]*store.Desktop, error) {
+	if projectID == "" {
+		return nil, fmt.Errorf("%w: project_id is required", store.ErrInvalidInput)
+	}
+	rows, err := s.client.Desktop.Query().
+		Where(
+			desktop.ProjectIDEQ(projectID),
+			desktop.DeletedAtIsNil(),
+		).
+		Order(ent.Asc(desktop.FieldCreatedAt)).
+		All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := make([]*store.Desktop, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, entDesktopToStore(r))
+	}
+	return out, nil
+}
+
+// CommitDesktopControl atomically commits active/pending operator and pause
+// state ONLY when control_generation == expectedGen, pending_operator_id ==
+// expectedPending, and deleted_at IS NULL. It never touches deleted_at or
+// control_generation.
+func (s *DesktopStore) CommitDesktopControl(ctx context.Context, id string, expectedGen int64, expectedPending string, update store.DesktopControlUpdate) (*store.Desktop, error) {
+	if id == "" {
+		return nil, store.ErrNotFound
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	q := s.client.Desktop.Update().
+		Where(
+			desktop.IDEQ(id),
+			desktop.DeletedAtIsNil(),
+			desktop.ControlGenerationEQ(expectedGen),
+			desktop.PendingOperatorIDEQ(expectedPending),
+		).
+		SetActiveOperatorID(update.ActiveOperatorID).
+		SetActiveOperatorKind(update.ActiveOperatorKind).
+		SetPendingOperatorID(update.PendingOperatorID).
+		SetPendingOperatorKind(update.PendingOperatorKind).
+		SetControlPaused(update.ControlPaused).
+		SetUpdatedAt(now)
+	if update.Status != "" {
+		q = q.SetStatus(update.Status)
+	}
+	affected, err := q.Save(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	if affected == 0 {
+		cur, getErr := s.client.Desktop.Get(ctx, id)
+		if getErr != nil {
+			return nil, mapError(getErr)
+		}
+		if cur.DeletedAt != nil {
+			return nil, store.ErrNotFound
+		}
+		return nil, fmt.Errorf("%w: desktop control generation moved before commit (expected %d, current %d)",
+			store.ErrVersionConflict, expectedGen, cur.ControlGeneration)
+	}
+	row, err := s.client.Desktop.Get(ctx, id)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entDesktopToStore(row), nil
+}
+
+// SyncDesktopControlGeneration atomically advances control_generation from
+// expectedGen directly to targetGen (requiring targetGen > expectedGen and
+// deleted_at IS NULL) and applies update.
+func (s *DesktopStore) SyncDesktopControlGeneration(ctx context.Context, id string, expectedGen, targetGen int64, update store.DesktopControlUpdate) (*store.Desktop, error) {
+	if id == "" {
+		return nil, store.ErrNotFound
+	}
+	if targetGen <= expectedGen {
+		return nil, fmt.Errorf("%w: target control generation %d must exceed expected %d",
+			store.ErrInvalidInput, targetGen, expectedGen)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	q := s.client.Desktop.Update().
+		Where(
+			desktop.IDEQ(id),
+			desktop.DeletedAtIsNil(),
+			desktop.ControlGenerationEQ(expectedGen),
+			desktop.ControlGenerationLT(targetGen),
+		).
+		SetControlGeneration(targetGen).
+		SetActiveOperatorID(update.ActiveOperatorID).
+		SetActiveOperatorKind(update.ActiveOperatorKind).
+		SetPendingOperatorID(update.PendingOperatorID).
+		SetPendingOperatorKind(update.PendingOperatorKind).
+		SetControlPaused(update.ControlPaused).
+		SetUpdatedAt(now)
+	if update.Status != "" {
+		q = q.SetStatus(update.Status)
+	}
+	affected, err := q.Save(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	if affected == 0 {
+		cur, getErr := s.client.Desktop.Get(ctx, id)
+		if getErr != nil {
+			return nil, mapError(getErr)
+		}
+		if cur.DeletedAt != nil {
+			return nil, store.ErrNotFound
+		}
+		return nil, fmt.Errorf("%w: desktop control generation moved (expected %d, current %d)",
+			store.ErrVersionConflict, expectedGen, cur.ControlGeneration)
+	}
+	row, err := s.client.Desktop.Get(ctx, id)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entDesktopToStore(row), nil
+}
+
+// AdvanceDesktopControl performs an atomic conditional compare-and-swap on
+// control_generation == expectedGen, incrementing control_generation by 1.
+// Competing concurrent take/pass/pause requests against the same expectedGen
+// cannot both win: the loser receives store.ErrVersionConflict.
+func (s *DesktopStore) AdvanceDesktopControl(ctx context.Context, id string, expectedGen int64, update store.DesktopControlUpdate) (*store.Desktop, error) {
+	if id == "" {
+		return nil, store.ErrNotFound
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	q := s.client.Desktop.Update().
+		Where(
+			desktop.IDEQ(id),
+			desktop.DeletedAtIsNil(),
+			desktop.ControlGenerationEQ(expectedGen),
+		).
+		SetControlGeneration(expectedGen + 1).
+		SetActiveOperatorID(update.ActiveOperatorID).
+		SetActiveOperatorKind(update.ActiveOperatorKind).
+		SetPendingOperatorID(update.PendingOperatorID).
+		SetPendingOperatorKind(update.PendingOperatorKind).
+		SetControlPaused(update.ControlPaused).
+		SetUpdatedAt(now)
+	if update.Status != "" {
+		q = q.SetStatus(update.Status)
+	}
+	affected, err := q.Save(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	if affected == 0 {
+		// Distinguish not-found/deleted from concurrent version conflict.
+		cur, getErr := s.client.Desktop.Get(ctx, id)
+		if getErr != nil {
+			return nil, mapError(getErr)
+		}
+		if cur.DeletedAt != nil {
+			return nil, store.ErrNotFound
+		}
+		return nil, fmt.Errorf("%w: desktop control generation moved (expected %d, current %d)",
+			store.ErrVersionConflict, expectedGen, cur.ControlGeneration)
+	}
+	row, err := s.client.Desktop.Get(ctx, id)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entDesktopToStore(row), nil
+}
+
+// MarkDesktopDeleting atomically transitions a desktop into deleting state
+// (setting deleted_at when unset, clearing operators, pausing control) without
+// prematurely setting capacity_released=true so broker teardown can be retried
+// if the broker was temporarily unreachable.
+func (s *DesktopStore) MarkDesktopDeleting(ctx context.Context, id string, deletedAt time.Time) (*store.Desktop, error) {
+	if id == "" {
+		return nil, store.ErrNotFound
+	}
+	now := deletedAt.UTC().Truncate(time.Microsecond)
+	if now.IsZero() {
+		now = time.Now().UTC().Truncate(time.Microsecond)
+	}
+	// First transition from active (deleted_at IS NULL) to deleting.
+	_, err := s.client.Desktop.Update().
+		Where(
+			desktop.IDEQ(id),
+			desktop.DeletedAtIsNil(),
+		).
+		SetStatus(store.DesktopStatusDeleting).
+		SetDeletedAt(now).
+		SetControlPaused(true).
+		SetActiveOperatorID("").
+		SetActiveOperatorKind("").
+		SetPendingOperatorID("").
+		SetPendingOperatorKind("").
+		SetUpdatedAt(now).
+		Save(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	row, err := s.client.Desktop.Get(ctx, id)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entDesktopToStore(row), nil
+}
+
+// MarkDesktopCapacityReleased atomically marks status=deleted and
+// capacity_released=true after broker teardown is confirmed.
+func (s *DesktopStore) MarkDesktopCapacityReleased(ctx context.Context, id string) (*store.Desktop, bool, error) {
+	if id == "" {
+		return nil, false, store.ErrNotFound
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	affected, err := s.client.Desktop.Update().
+		Where(
+			desktop.IDEQ(id),
+			desktop.CapacityReleasedEQ(false),
+		).
+		SetStatus(store.DesktopStatusDeleted).
+		SetControlPaused(true).
+		SetActiveOperatorID("").
+		SetActiveOperatorKind("").
+		SetPendingOperatorID("").
+		SetPendingOperatorKind("").
+		SetCapacityReleased(true).
+		SetUpdatedAt(now).
+		Save(ctx)
+	if err != nil {
+		return nil, false, mapError(err)
+	}
+	row, err := s.client.Desktop.Get(ctx, id)
+	if err != nil {
+		return nil, false, mapError(err)
+	}
+	return entDesktopToStore(row), affected == 1, nil
+}
+
+// UpsertDesktopParticipant creates or updates a participant's role on a Desktop.
+func (s *DesktopStore) UpsertDesktopParticipant(ctx context.Context, p *store.DesktopParticipant) error {
+	if p == nil || p.DesktopID == "" || p.PrincipalID == "" {
+		return fmt.Errorf("%w: desktop_id and principal_id are required", store.ErrInvalidInput)
+	}
+	if !store.IsValidDesktopRole(p.Role) {
+		return fmt.Errorf("%w: invalid desktop role %q", store.ErrInvalidInput, p.Role)
+	}
+	if !store.IsValidDesktopPrincipalKind(p.PrincipalKind) {
+		return fmt.Errorf("%w: invalid principal_kind %q", store.ErrInvalidInput, p.PrincipalKind)
+	}
+	if p.GrantSource == "" {
+		p.GrantSource = "direct"
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	existing, err := s.client.DesktopParticipant.Query().
+		Where(
+			desktopparticipant.DesktopIDEQ(p.DesktopID),
+			desktopparticipant.PrincipalIDEQ(p.PrincipalID),
+		).
+		Only(ctx)
+	if err == nil {
+		row, updErr := s.client.DesktopParticipant.UpdateOneID(existing.ID).
+			SetPrincipalKind(p.PrincipalKind).
+			SetRole(p.Role).
+			SetGrantSource(p.GrantSource).
+			SetUpdatedAt(now).
+			Save(ctx)
+		if updErr != nil {
+			return mapError(updErr)
+		}
+		*p = *entDesktopParticipantToStore(row)
+		return nil
+	}
+	if !ent.IsNotFound(err) {
+		return mapError(err)
+	}
+
+	if p.ID == "" {
+		p.ID = uuid.NewString()
+	}
+	row, err := s.client.DesktopParticipant.Create().
+		SetID(p.ID).
+		SetDesktopID(p.DesktopID).
+		SetPrincipalID(p.PrincipalID).
+		SetPrincipalKind(p.PrincipalKind).
+		SetRole(p.Role).
+		SetGrantSource(p.GrantSource).
+		SetCreatedAt(now).
+		SetUpdatedAt(now).
+		Save(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	*p = *entDesktopParticipantToStore(row)
+	return nil
+}
+
+// GetDesktopParticipant retrieves one participant on desktopID.
+func (s *DesktopStore) GetDesktopParticipant(ctx context.Context, desktopID, principalID string) (*store.DesktopParticipant, error) {
+	if desktopID == "" || principalID == "" {
+		return nil, store.ErrNotFound
+	}
+	row, err := s.client.DesktopParticipant.Query().
+		Where(
+			desktopparticipant.DesktopIDEQ(desktopID),
+			desktopparticipant.PrincipalIDEQ(principalID),
+		).
+		Only(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return entDesktopParticipantToStore(row), nil
+}
+
+// ListDesktopParticipants lists all participants on desktopID ordered by
+// creation time ascending.
+func (s *DesktopStore) ListDesktopParticipants(ctx context.Context, desktopID string) ([]*store.DesktopParticipant, error) {
+	if desktopID == "" {
+		return nil, fmt.Errorf("%w: desktop_id is required", store.ErrInvalidInput)
+	}
+	rows, err := s.client.DesktopParticipant.Query().
+		Where(desktopparticipant.DesktopIDEQ(desktopID)).
+		Order(ent.Asc(desktopparticipant.FieldCreatedAt)).
+		All(ctx)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := make([]*store.DesktopParticipant, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, entDesktopParticipantToStore(r))
+	}
+	return out, nil
+}
+
+// DeleteDesktopParticipant removes a participant from desktopID.
+func (s *DesktopStore) DeleteDesktopParticipant(ctx context.Context, desktopID, principalID string) error {
+	if desktopID == "" || principalID == "" {
+		return store.ErrNotFound
+	}
+	affected, err := s.client.DesktopParticipant.Delete().
+		Where(
+			desktopparticipant.DesktopIDEQ(desktopID),
+			desktopparticipant.PrincipalIDEQ(principalID),
+		).
+		Exec(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	if affected == 0 {
+		return store.ErrNotFound
+	}
+	return nil
+}

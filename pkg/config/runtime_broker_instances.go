@@ -52,6 +52,65 @@ const (
 	RuntimeTargetTypeCloudRun   = "cloudrun"
 )
 
+// Workload classes accepted by flat Runtime Broker instances.
+const (
+	BrokerWorkloadAgents   = "agents"
+	BrokerWorkloadDesktops = "desktops"
+)
+
+// IsValidBrokerWorkload reports whether w is a recognized broker workload class.
+func IsValidBrokerWorkload(w string) bool {
+	return w == BrokerWorkloadAgents || w == BrokerWorkloadDesktops
+}
+
+// EffectiveBrokerWorkloads resolves the effective supported and enabled
+// workload sets for a flat Runtime Broker instance. Unspecified (nil) sets
+// default to agent-only (["agents"]); an explicit non-nil empty slice stays
+// empty.
+func EffectiveBrokerWorkloads(supported, enabled []string) (effSupported, effEnabled []string) {
+	if supported == nil {
+		effSupported = []string{BrokerWorkloadAgents}
+	} else {
+		effSupported = slices.Clone(supported)
+	}
+	if enabled == nil {
+		effEnabled = []string{BrokerWorkloadAgents}
+	} else {
+		effEnabled = slices.Clone(enabled)
+	}
+	return effSupported, effEnabled
+}
+
+// BrokerWorkloadEligible reports whether workload is both technically
+// supported and locally enabled on a broker instance.
+func BrokerWorkloadEligible(supported, enabled []string, workload string) bool {
+	effSupported, effEnabled := EffectiveBrokerWorkloads(supported, enabled)
+	return slices.Contains(effSupported, workload) && slices.Contains(effEnabled, workload)
+}
+
+func validateBrokerWorkloadList(path string, workloads []string) []ValidationError {
+	var errs []ValidationError
+	seen := make(map[string]bool, len(workloads))
+	for i, w := range workloads {
+		if !IsValidBrokerWorkload(w) {
+			errs = append(errs, ValidationError{
+				Path:    fmt.Sprintf("%s[%d]", path, i),
+				Message: fmt.Sprintf("unsupported workload %q (supported: agents, desktops)", w),
+			})
+			continue
+		}
+		if seen[w] {
+			errs = append(errs, ValidationError{
+				Path:    fmt.Sprintf("%s[%d]", path, i),
+				Message: fmt.Sprintf("duplicate workload %q", w),
+			})
+			continue
+		}
+		seen[w] = true
+	}
+	return errs
+}
+
 // ErrRuntimeBrokerInstancesInServerYAML is returned by LoadGlobalConfig when a
 // legacy server.yaml configures runtimeBroker.instances.
 var ErrRuntimeBrokerInstancesInServerYAML = errors.New(
@@ -100,6 +159,8 @@ func ValidateRuntimeBrokerInstances(instances []V1RuntimeBrokerInstanceConfig) [
 		if d := inst.AgentDefaults; d != nil {
 			errs = append(errs, validateInstanceAgentDefaults(p+".agent_defaults", d)...)
 		}
+		errs = append(errs, validateBrokerWorkloadList(p+".supported_workloads", inst.SupportedWorkloads)...)
+		errs = append(errs, validateBrokerWorkloadList(p+".enabled_workloads", inst.EnabledWorkloads)...)
 		t := inst.RuntimeTarget
 		if t == nil || t.Type == "" {
 			errs = append(errs, ValidationError{Path: p + ".runtime_target.type", Message: "runtime_target.type is required"})

@@ -2063,6 +2063,80 @@ var (
 			},
 		},
 	}
+	// DesktopsColumns holds the columns for the "desktops" table.
+	DesktopsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeString},
+		{Name: "project_id", Type: field.TypeString},
+		{Name: "name", Type: field.TypeString},
+		{Name: "status", Type: field.TypeString, Default: "provisioning"},
+		{Name: "broker_id", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "target_id", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "allocation_id", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "session_generation", Type: field.TypeInt64, Default: 1},
+		{Name: "control_generation", Type: field.TypeInt64, Default: 1},
+		{Name: "active_operator_id", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "active_operator_kind", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "pending_operator_id", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "pending_operator_kind", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "control_paused", Type: field.TypeBool, Default: true},
+		{Name: "capacity_released", Type: field.TypeBool, Default: false},
+		{Name: "created_by_id", Type: field.TypeString, Nullable: true, Default: ""},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+		{Name: "deleted_at", Type: field.TypeTime, Nullable: true},
+	}
+	// DesktopsTable holds the schema information for the "desktops" table.
+	DesktopsTable = &schema.Table{
+		Name:       "desktops",
+		Columns:    DesktopsColumns,
+		PrimaryKey: []*schema.Column{DesktopsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "desktop_project_id",
+				Unique:  false,
+				Columns: []*schema.Column{DesktopsColumns[1]},
+			},
+			{
+				Name:    "desktop_project_id_deleted_at",
+				Unique:  false,
+				Columns: []*schema.Column{DesktopsColumns[1], DesktopsColumns[18]},
+			},
+			{
+				Name:    "desktop_broker_id",
+				Unique:  false,
+				Columns: []*schema.Column{DesktopsColumns[4]},
+			},
+		},
+	}
+	// DesktopParticipantsColumns holds the columns for the "desktop_participants" table.
+	DesktopParticipantsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeString},
+		{Name: "desktop_id", Type: field.TypeString},
+		{Name: "principal_id", Type: field.TypeString},
+		{Name: "principal_kind", Type: field.TypeString},
+		{Name: "role", Type: field.TypeString},
+		{Name: "grant_source", Type: field.TypeString, Nullable: true, Default: "direct"},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// DesktopParticipantsTable holds the schema information for the "desktop_participants" table.
+	DesktopParticipantsTable = &schema.Table{
+		Name:       "desktop_participants",
+		Columns:    DesktopParticipantsColumns,
+		PrimaryKey: []*schema.Column{DesktopParticipantsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "desktopparticipant_desktop_id_principal_id",
+				Unique:  true,
+				Columns: []*schema.Column{DesktopParticipantsColumns[1], DesktopParticipantsColumns[2]},
+			},
+			{
+				Name:    "desktopparticipant_desktop_id",
+				Unique:  false,
+				Columns: []*schema.Column{DesktopParticipantsColumns[1]},
+			},
+		},
+	}
 	// DurableQueueItemsColumns holds the columns for the "durable_queue_items" table.
 	DurableQueueItemsColumns = []*schema.Column{
 		{Name: "seq", Type: field.TypeInt64, Increment: true},
@@ -7220,6 +7294,8 @@ var (
 		DelegatePendingRepliesTable,
 		DelegationAdoptionsTable,
 		DelegationEdgesTable,
+		DesktopsTable,
+		DesktopParticipantsTable,
 		DurableQueueItemsTable,
 		EntitlementBindingsTable,
 		EnvVarsTable,
@@ -7460,6 +7536,12 @@ func init() {
 	}
 	DelegatePendingRepliesTable.Annotation = &entsql.Annotation{
 		Table: "delegate_pending_replies",
+	}
+	DesktopsTable.Annotation = &entsql.Annotation{
+		Table: "desktops",
+	}
+	DesktopParticipantsTable.Annotation = &entsql.Annotation{
+		Table: "desktop_participants",
 	}
 	DurableQueueItemsTable.Annotation = &entsql.Annotation{
 		Table: "durable_queue_items",

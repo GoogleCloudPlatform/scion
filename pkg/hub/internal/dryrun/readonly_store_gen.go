@@ -87,6 +87,10 @@ func (r *ReadOnlyStore) AdoptAgentRunID(_ context.Context, _ string, _ string, _
 	return false, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) AdvanceDesktopControl(_ context.Context, _ string, _ int64, _ store.DesktopControlUpdate) (*store.Desktop, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) AdvanceScheduleNextRun(_ context.Context, _ string, _ time.Time) error {
 	return ErrReadOnly
 }
@@ -340,6 +344,10 @@ func (r *ReadOnlyStore) Close() error {
 
 func (r *ReadOnlyStore) CloseUsageGroupChargingEpisodeIfInactive(_ context.Context, _ string, _ time.Time) (*store.UsageGroupSeedEpisode, bool, error) {
 	return nil, false, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) CommitDesktopControl(_ context.Context, _ string, _ int64, _ string, _ store.DesktopControlUpdate) (*store.Desktop, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) CommitProjectWorkspaceMigration(_ context.Context, _ store.WorkspaceMigrationCommitInput) (*store.Project, *store.ProjectWorkspaceMigration, error) {
@@ -783,6 +791,10 @@ func (r *ReadOnlyStore) CreateDelegationEdge(_ context.Context, _ *store.Delegat
 	return ErrReadOnly
 }
 
+func (r *ReadOnlyStore) CreateDesktop(_ context.Context, _ *store.Desktop) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) CreateEncryptionMigration(_ context.Context, _ *store.EncryptionMigration) error {
 	return ErrReadOnly
 }
@@ -1168,6 +1180,10 @@ func (r *ReadOnlyStore) DeleteChatTriggerProjectSource(_ context.Context, _ stri
 }
 
 func (r *ReadOnlyStore) DeleteConversation(_ context.Context, _ string) error {
+	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) DeleteDesktopParticipant(_ context.Context, _ string, _ string) error {
 	return ErrReadOnly
 }
 
@@ -2077,6 +2093,14 @@ func (r *ReadOnlyStore) GetDelegationEdgesForDelegator(p0 context.Context, p1 st
 		return nil, ErrReadOnly
 	}
 	return r.inner.GetDelegationEdgesForDelegator(p0, p1, p2)
+}
+
+func (r *ReadOnlyStore) GetDesktop(_ context.Context, _ string) (*store.Desktop, error) {
+	return nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) GetDesktopParticipant(_ context.Context, _ string, _ string) (*store.DesktopParticipant, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) GetDirectParentGroupIDs(p0 context.Context, p1 string) ([]string, error) {
@@ -3728,6 +3752,14 @@ func (r *ReadOnlyStore) ListDelegationDescendants(p0 context.Context, p1 store.D
 	return r.inner.ListDelegationDescendants(p0, p1)
 }
 
+func (r *ReadOnlyStore) ListDesktopParticipants(_ context.Context, _ string) ([]*store.DesktopParticipant, error) {
+	return nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) ListDesktopsByProject(_ context.Context, _ string) ([]*store.Desktop, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) ListDueSchedules(p0 context.Context, p1 time.Time) ([]store.Schedule, error) {
 	if r == nil || r.inner == nil {
 		return nil, ErrReadOnly
@@ -4664,6 +4696,14 @@ func (r *ReadOnlyStore) MarkDelegateRepliesRecapped(_ context.Context, _ []strin
 
 func (r *ReadOnlyStore) MarkDelegateReplyPresented(_ context.Context, _ string, _ time.Time) error {
 	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) MarkDesktopCapacityReleased(_ context.Context, _ string) (*store.Desktop, bool, error) {
+	return nil, false, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) MarkDesktopDeleting(_ context.Context, _ string, _ time.Time) (*store.Desktop, error) {
+	return nil, ErrReadOnly
 }
 
 func (r *ReadOnlyStore) MarkHubInstanceStopped(_ context.Context, _ string) error {
@@ -5636,6 +5676,10 @@ func (r *ReadOnlyStore) SweepUsageScopeCountersDailyBatch(_ context.Context, _ t
 	return 0, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) SyncDesktopControlGeneration(_ context.Context, _ string, _ int64, _ int64, _ store.DesktopControlUpdate) (*store.Desktop, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) TouchHubInstance(_ context.Context, _ string, _ *api.HubInstanceDBStats) (bool, error) {
 	return false, ErrReadOnly
 }
@@ -6106,6 +6150,10 @@ func (r *ReadOnlyStore) UpsertChatTriggerProjectSource(_ context.Context, _ *sto
 
 func (r *ReadOnlyStore) UpsertConversationByExternalRef(_ context.Context, _ *store.Conversation) (*store.Conversation, error) {
 	return nil, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) UpsertDesktopParticipant(_ context.Context, _ *store.DesktopParticipant) error {
+	return ErrReadOnly
 }
 
 func (r *ReadOnlyStore) UpsertEnvVar(_ context.Context, _ *store.EnvVar) (bool, error) {
