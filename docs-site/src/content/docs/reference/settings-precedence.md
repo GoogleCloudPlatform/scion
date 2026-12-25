@@ -1529,6 +1529,47 @@ is a follow-up, not current behaviour.
 **Before:** During file-to-DB configuration seeding, the Hub silently dropped `default_model`, `default_thinking_level`, `default_max_agent_role`, and `default_agent_role` settings, failing to import them into the `hub_settings` database. Furthermore, the Hub's `applyHubAgentDefaults` logic did not actually stamp `DefaultModel` and `DefaultThinkingLevel` onto newly provisioned agents.
 **After:** Both gaps are resolved. The Hub's `extractAgentDefaults` parser now correctly extracts and seeds `default_model`, `default_thinking_level`, `default_max_agent_role`, and `default_agent_role` from configuration files into the settings database without dropping fields. During agent provisioning, `applyHubAgentDefaults` successfully stamps the global `DefaultModel` and `DefaultThinkingLevel` onto agents (using an only-if-empty guard to protect custom configurations from being overwritten).
 
+### Runtime Broker selection precedence
+
+When creating a non-managed agent, the Hub selects a Runtime Broker through a four-tier cascade.
+Interactive/API creates (`POST /api/v1/agents` and `POST /api/v1/projects/:id/agents`) evaluate
+Tiers 1–4; scheduled dispatches (`dispatch_agent`) carry no explicit broker and start at Tier 2.
+
+| Priority | Tier (`brokerSelectionTier`) | Source | Required condition | Unavailable / failure behavior |
+| --- | --- | --- | --- | --- |
+| 1 | `explicit` | `runtimeBrokerId` in the request (CLI `--broker`, API field, or a user-changed Web dropdown) | Broker exists, is linked as a provider for the project, is online, and passes broker policy and dispatch authorization. | **Refuse (no fallthrough):** `403` policy/dispatch (checked **before** `422` to prevent private-broker link probing), `422 runtime_broker_not_linked` (never auto-linked), `404`, `409` ambiguous prefix, or `503`. |
+| 2 | `project_default` | `project.defaultRuntimeBrokerId` (explicitly set on the project) | Linked as a provider for the project, online, and permitted for the caller and project. | **Refuse (no fallthrough):** `403` if rejected solely by `broker_policy.admin_managed_only`, else `503`. |
+| 3 | `hub_default` | `agent_defaults.default_runtime_broker` (Hub operational setting) | Already linked as a provider for the project (matched by exact ID or case-insensitive name/slug), online, and permitted for the caller and project. Never auto-linked. | **Visible fallthrough to Tier 4 (`auto`):** emits a server `WARN` log (`slog.Warn` with structured `reason`) and appends a warning to `CreateAgentResponse.warnings`. |
+| 4 | `auto` | Project's linked providers | Exactly one linked provider (online and usable), or among multiple linked providers, exactly one that is online and usable. | **Refuse:** `403` if all online providers are rejected solely by policy, else `503` (no providers, none online/permitted, or multiple usable brokers requiring explicit selection). |
+
+Key rules:
+
+- **Explicit-only project defaults.** `project.defaultRuntimeBrokerId` is never set automatically
+  when creating, registering, or cloning a project, when linking a provider
+  (`POST /api/v1/projects/:id/providers` or `scion runtime-broker provide`), or during combo/local
+  `global` project bootstrap. It is set only by an explicit user action: starring a Runtime Broker
+  in **Project Settings → Brokers**, passing `--make-default` to `scion runtime-broker provide`,
+  or sending `defaultRuntimeBrokerId` in `PATCH /api/v1/projects/:id`. Cloning a project preserves
+  the source project's explicit default only when that broker also serves the clone; otherwise the
+  clone's project default stays unset so `hub_default` or `auto` applies.
+- **Hub-default serving constraint and visible fallthrough.** Setting
+  `agent_defaults.default_runtime_broker` does not link that broker to projects; it takes effect
+  only on projects it already serves. When a configured hub default cannot be used, the Hub logs a
+  `WARN` with a structured `reason` (`not_dispatchable`, `offline`, or `not_serving_or_unknown` —
+  scheduled dispatches inherit this log too) and appends a user-facing warning to
+  `CreateAgentResponse.warnings`:
+  - Linked, online, and not permitted for the request: `"Hub default runtime broker is not permitted for this request; fell back to automatic selection."`
+  - Linked to the project and offline: `"Hub default runtime broker is offline; fell back to automatic selection."` (project members see the `"offline"` reason for a broker linked to their project).
+  - Not linked to the project, or deleted/unknown: `"Hub default runtime broker does not serve this project (or is unavailable); fell back to automatic selection."` Both non-serving and unknown/deleted brokers use this unified phrasing so non-admin callers cannot probe whether a private or deleted broker exists.
+- **`brokerSelectionTier` response field.** `POST /api/v1/agents` (and
+  `POST /api/v1/projects/:id/agents`) returns `brokerSelectionTier` set to `"explicit"`,
+  `"project_default"`, `"hub_default"`, or `"auto"` so CLI and Web clients can report which tier
+  selected the Runtime Broker. The field is omitted for managed (`managedAgent: true`) agents.
+- **Post-selection flat `cloudrun` experiment gate.** After any tier selects a Runtime Broker, the
+  Hub checks flat runtime-target eligibility. If the selected broker is a flat `cloudrun` Runtime
+  Broker and the `hub.flat_cloudrun_target` [experiment](/scion/reference/experiments/) is off, the
+  create is refused with `412 experiment_disabled` — it is never silently skipped to a lower tier.
+
 ---
 
 ## Design notes

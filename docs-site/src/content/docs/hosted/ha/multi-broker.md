@@ -44,17 +44,20 @@ Repeat for each machine. See [Runtime Broker](/scion/hosted/ha/runtime-broker/) 
 
 ## Broker Selection
 
-When starting an agent, the Hub resolves a broker through a priority cascade:
+When starting a non-managed agent, the Hub resolves a Runtime Broker through a four-tier priority cascade (see [Runtime Broker selection precedence](/scion/reference/settings-precedence/#runtime-broker-selection-precedence) for full details):
 
-| Priority | Source | Condition |
-| :--- | :--- | :--- |
-| 1 | **Explicit `--broker` flag** | The named broker must be a provider for the project (auto-linked if not; auto-linking requires update access to the project). |
-| 2 | **Project default broker** | Set in project settings; must be online. |
-| 3 | **Hub-level default broker** | Set in [Agent Defaults](/scion/reference/admin-settings/#layout-structure) (`default_runtime_broker`); used when the project has no default. Must be a provider, online, and dispatchable. |
-| 4 | **Single-provider auto-select** | If exactly one broker provides the project and it is online, it is used automatically. |
-| 5 | **Error** | Multiple eligible brokers require explicit selection; no providers is an error. |
+| Priority | Tier (`brokerSelectionTier`) | Source | Condition & Unavailable Behavior |
+| :--- | :--- | :--- | :--- |
+| 1 | `explicit` | **Explicit `--broker` / `runtimeBrokerId`** | Must already be linked as a provider for the project, online, and permitted. Never auto-linked: an unlinked broker returns `422 runtime_broker_not_linked`, checked **after** `403` broker policy and dispatch authorization so callers cannot probe whether a private broker is linked. |
+| 2 | `project_default` | **Project default broker** | Set only by explicit action (starring in **Project Settings → Brokers**, `scion runtime-broker provide --make-default`, or `PATCH /api/v1/projects/:id`); never auto-set on project create, register, clone, provider link, or `global` bootstrap. Must be online and permitted; if unavailable, the create refuses without falling through (`403` policy refusal or `503`). |
+| 3 | `hub_default` | **Hub-level default broker** | Set in [Agent Defaults](/scion/reference/admin-settings/#layout-structure) (`default_runtime_broker`); used when the project has no explicit default. Must already serve the project (never auto-linked), be online, and be dispatchable. If unavailable or non-serving, the Hub logs a `WARN` (`slog.Warn`), appends a warning to the response `warnings` array, and falls through visibly to `auto`. |
+| 4 | `auto` | **Automatic single-provider selection** | Selects the sole online, usable provider for the project (either the only linked provider, or the single online and usable provider among several). If none are usable or multiple usable brokers are online, the create fails (`403` policy refusal or `503`). |
 
-A scheduled agent ([`dispatch_agent`](/scion/hosted/user/scheduling/)) has no `--broker` flag and goes through priorities 2 to 5 under the schedule's recorded authority, so it runs on the same broker as a manual create in that project. Where a manual create would ask for `--broker`, the fire fails instead; set the project's default broker so scheduled agents have one.
+The create response reports which tier chose the Runtime Broker in `brokerSelectionTier` (`explicit`, `project_default`, `hub_default`, or `auto`; omitted for managed agents) and surfaces any hub-default fallthrough in `warnings`. After any tier selects a Runtime Broker, if it is a flat `cloudrun` target while the `hub.flat_cloudrun_target` [experiment](/scion/reference/experiments/) is off, the create is refused with `412 experiment_disabled` rather than silently skipping to another tier.
+
+**CLI and Web parity:** On the Web UI's agent-create page, the Runtime Broker dropdown lists only providers linked to the selected project and defaults to **Automatic** (previewing the broker the Hub will select). Unless you explicitly choose a specific broker, the Web UI omits `runtimeBrokerId` from `POST /api/v1/agents`, running the exact same Hub-side precedence cascade as the CLI without `--broker`.
+
+A scheduled agent ([`dispatch_agent`](/scion/hosted/user/scheduling/)) has no `--broker` flag and goes through Tiers 2 to 4 under the schedule's recorded authority (inheriting the same `WARN` log on hub-default fallthrough), so it runs on the same broker as a manual create in that project. Where a manual create would ask for `--broker`, the fire fails instead; set the project's default broker (or a serving hub default) so scheduled agents have one.
 
 **Under `broker_policy.admin_managed_only`:** when the `hub.admin_managed_brokers` [experiment](/scion/reference/experiments/) and [`broker_policy.admin_managed_only`](/scion/reference/security/#7-admin-managed-runtime-brokers) are both enabled, non-managed Runtime Brokers are excluded from every rung of the selection cascade — including explicit `--broker`, project default, Hub default, single-provider auto-select, scheduled creates, agent-created agents, and harness-config image operations — even if the Runtime Broker is already linked as a project provider, and with no super-admin exemption. An explicit `--broker` that is not admin-managed, or a project whose online providers are all rejected solely by the policy, fails with `403 broker_policy_admin_managed_only` (`operation: "dispatch"`, with `details.eligibleBrokers: 0` when selection finds no eligible Runtime Broker). Existing stopped or suspended agents on a non-managed Runtime Broker also cannot be started, resumed, restarted, or woken (`operation: "start"`) until an administrator approves the Runtime Broker or moves the agent to an admin-managed Runtime Broker.
 
