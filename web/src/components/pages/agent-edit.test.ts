@@ -99,6 +99,8 @@ let patchStatus = 200;
 let nextDisposition: Record<string, string[]> | null = null;
 /** The plan returned by POST .../reincarnate with { dryRun: true }. */
 let nextDryRunPlan: ReincarnationPlan = {};
+/** When set, dry-run response.json() rejects with this error. */
+let dryRunJsonError: Error | null = null;
 let navigated: string[] = [];
 
 function stubFetch(): void {
@@ -140,12 +142,14 @@ function stubFetch(): void {
             ok: true,
             status: 200,
             json: () =>
-              Promise.resolve({
-                agentId: 'a-1',
-                generation: 2,
-                state: 'planned',
-                plan: nextDryRunPlan,
-              }),
+              dryRunJsonError
+                ? Promise.reject(dryRunJsonError)
+                : Promise.resolve({
+                    agentId: 'a-1',
+                    generation: 2,
+                    state: 'planned',
+                    plan: nextDryRunPlan,
+                  }),
           } as Response);
         }
         return Promise.resolve({
@@ -185,6 +189,7 @@ beforeEach(() => {
   patchStatus = 200;
   nextDisposition = null;
   nextDryRunPlan = {};
+  dryRunJsonError = null;
   document.addEventListener('nav-click', onNav);
   stubFetch();
 });
@@ -691,6 +696,21 @@ describe('agent edit page Reincarnate… and Save & Reincarnate for held edits',
     expect(button(el, 'conflict')).not.toBeNull();
     expect(posts()).toEqual([]);
     expect(reincarnateDialog(el).open).toBe(false);
+  });
+
+  it('surfaces planError in the dialog when dry-run returns unparseable JSON', async () => {
+    dryRunJsonError = new SyntaxError('Unexpected token < in JSON');
+    const el = await mount(heldAgent('stopped'));
+    await click(el, 'reincarnate');
+
+    const dialog = reincarnateDialog(el);
+    await dialog.updateComplete;
+    expect(dialog.open).toBe(true);
+    expect(dialog.plan).toBeNull();
+    expect(dialog.planError).toContain('Unexpected token < in JSON');
+    expect(
+      dialog.shadowRoot!.querySelector('[data-testid="reincarnate-plan-error"]')?.textContent
+    ).toContain('Unexpected token < in JSON');
   });
 
   it('is not offered to a caller without the lifecycle permission', async () => {

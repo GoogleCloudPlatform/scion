@@ -589,4 +589,36 @@ describe('agent detail Reincarnate action (ptone/scion#3707, ptone/scion#9845)',
       });
     }
   );
+
+  it('surfaces planError in the dialog when dry-run returns unparseable JSON', async () => {
+    setFeatureFlag(AGENT_EDIT_HELD_FLAG, true);
+    const agent = makeAgent({
+      phase: 'stopped',
+      editability: hubEditability('stopped'),
+      pendingConfig: { agentRole: 'readonly', savedByName: 'Alice' },
+    });
+    reincarnateResponder = (): Promise<Response> =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.reject(new SyntaxError('Unexpected token < in JSON')),
+      } as unknown as Response);
+
+    const el = await mount(agent);
+    const heldReincarnateBtn = el.shadowRoot!.querySelector<HTMLElement>(
+      '[data-testid="held-edits-reincarnate"]'
+    )!;
+    heldReincarnateBtn.click();
+    await el.updateComplete;
+
+    const dialog = reincarnateDialog(el);
+    await vi.waitFor(() => {
+      expect(dialog.planLoading).toBe(false);
+      expect(dialog.planError).toContain('Unexpected token < in JSON');
+    });
+    await dialog.updateComplete;
+    expect(
+      dialog.shadowRoot!.querySelector('[data-testid="reincarnate-plan-error"]')?.textContent
+    ).toContain('Unexpected token < in JSON');
+  });
 });

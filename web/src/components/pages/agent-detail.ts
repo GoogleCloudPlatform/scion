@@ -4150,12 +4150,9 @@ export class ScionPageAgentDetail extends LitElement {
         );
         return;
       }
-      try {
-        const body = (await response.json()) as ReincarnateAgentResponse;
-        this.reincarnatePlan = body.plan ?? null;
-      } catch {
-        this.reincarnatePlan = null;
-      }
+      const body = (await response.json()) as ReincarnateAgentResponse;
+      if (reqId !== this.reincarnatePlanReqId || !this.reincarnateDialogOpen) return;
+      this.reincarnatePlan = body?.plan ?? null;
     } catch (err) {
       if (reqId !== this.reincarnatePlanReqId || !this.reincarnateDialogOpen) return;
       this.reincarnatePlanError =
