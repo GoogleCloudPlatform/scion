@@ -19,6 +19,7 @@
 
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import { repeat } from 'lit/directives/repeat.js';
 import { buildAgentDMKey, chatConversationPath } from '../../client/chat-routes.js';
 import {
   countUnreadPendingUpdates,
@@ -860,7 +861,11 @@ export class ScionVoiceUpdatesPanel extends LitElement {
           : visibleUpdates.length > 0
             ? html`
                 <ul class="updates-list" data-voice-updates-list>
-                  ${visibleUpdates.map((u) => this.renderUpdateCard(u))}
+                  ${repeat(
+                    visibleUpdates,
+                    (u) => u.id,
+                    (u) => this.renderUpdateCard(u)
+                  )}
                 </ul>
               `
             : nothing}
