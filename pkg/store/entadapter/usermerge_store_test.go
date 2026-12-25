@@ -504,3 +504,86 @@ func TestUserMergeStore_RenameSourceSecondaryCollision(t *testing.T) {
 	assert.Contains(t, execRes.Renamed["skill"]["my-skill"], "my-skill-merged-"+shortID+"-")
 	assert.Contains(t, execRes.Renamed["harness_config"]["my-hc"], "my-hc-merged-"+shortID+"-")
 }
+
+func TestUserMergeStore_GroupMembershipActiveWindowAndIssuancePreserved(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.NewClient(t)
+	cs := NewCompositeStore(client)
+
+	src := &store.User{ID: uuid.NewString(), Email: "gm-src@example.com", DisplayName: "Src", Role: store.UserRoleMember, Status: store.UserStatusActive}
+	tgt := &store.User{ID: uuid.NewString(), Email: "gm-tgt@example.com", DisplayName: "Tgt", Role: store.UserRoleMember, Status: store.UserStatusActive}
+	require.NoError(t, cs.CreateUser(ctx, src))
+	require.NoError(t, cs.CreateUser(ctx, tgt))
+	srcUID := uuid.MustParse(src.ID)
+	tgtUID := uuid.MustParse(tgt.ID)
+
+	g1 := uuid.New()
+	g2 := uuid.New()
+	g3 := uuid.New()
+	require.NoError(t, client.Group.Create().SetID(g1).SetName("G1").SetSlug("gm-g1").SetOwnerID(tgtUID).Exec(ctx))
+	require.NoError(t, client.Group.Create().SetID(g2).SetName("G2").SetSlug("gm-g2").SetOwnerID(tgtUID).Exec(ctx))
+	require.NoError(t, client.Group.Create().SetID(g3).SetName("G3").SetSlug("gm-g3").SetOwnerID(tgtUID).Exec(ctx))
+
+	futureExp := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second)
+	pastExp := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	issuanceID := "issuance-temp-owner-1"
+
+	// Case 1: Active temporary/stamped source owner + active permanent target member.
+	// Target must get owner while retaining source's expires_at and issuance_id (no laundering).
+	require.NoError(t, client.GroupMembership.Create().
+		SetGroupID(g1).SetUserID(srcUID).SetRole(groupmembership.RoleOwner).
+		SetExpiresAt(futureExp).SetIssuanceID(issuanceID).Exec(ctx))
+	require.NoError(t, client.GroupMembership.Create().
+		SetGroupID(g1).SetUserID(tgtUID).SetRole(groupmembership.RoleMember).Exec(ctx))
+
+	// Case 2: Expired source owner + active target member.
+	// Target must stay member; expired source row must be deleted, not promoted.
+	require.NoError(t, client.GroupMembership.Create().
+		SetGroupID(g2).SetUserID(srcUID).SetRole(groupmembership.RoleOwner).
+		SetExpiresAt(pastExp).Exec(ctx))
+	require.NoError(t, client.GroupMembership.Create().
+		SetGroupID(g2).SetUserID(tgtUID).SetRole(groupmembership.RoleMember).Exec(ctx))
+
+	// Case 3: Active source member + expired target owner.
+	// Target must receive active member; expired target row must be deleted and source re-parented.
+	require.NoError(t, client.GroupMembership.Create().
+		SetGroupID(g3).SetUserID(srcUID).SetRole(groupmembership.RoleMember).Exec(ctx))
+	require.NoError(t, client.GroupMembership.Create().
+		SetGroupID(g3).SetUserID(tgtUID).SetRole(groupmembership.RoleOwner).
+		SetExpiresAt(pastExp).Exec(ctx))
+
+	err := cs.WithTx(ctx, func(tx store.Store) error {
+		_, txErr := tx.ExecuteUserMergeTx(ctx, store.UserMergeExecParams{
+			SourceUserID: src.ID,
+			TargetUserID: tgt.ID,
+		})
+		return txErr
+	})
+	require.NoError(t, err)
+
+	// Verify Case 1.
+	gm1, err := client.GroupMembership.Query().Where(groupmembership.GroupIDEQ(g1), groupmembership.UserIDEQ(tgtUID)).Only(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, groupmembership.RoleOwner, gm1.Role)
+	require.NotNil(t, gm1.ExpiresAt, "source expires_at must be preserved")
+	assert.True(t, gm1.ExpiresAt.UTC().Equal(futureExp))
+	require.NotNil(t, gm1.IssuanceID, "source issuance_id must be preserved")
+	assert.Equal(t, issuanceID, *gm1.IssuanceID)
+
+	// Verify Case 2.
+	gm2, err := client.GroupMembership.Query().Where(groupmembership.GroupIDEQ(g2), groupmembership.UserIDEQ(tgtUID)).Only(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, groupmembership.RoleMember, gm2.Role)
+	assert.Nil(t, gm2.ExpiresAt)
+
+	// Verify Case 3.
+	gm3, err := client.GroupMembership.Query().Where(groupmembership.GroupIDEQ(g3), groupmembership.UserIDEQ(tgtUID)).Only(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, groupmembership.RoleMember, gm3.Role)
+	assert.Nil(t, gm3.ExpiresAt)
+
+	// No memberships should remain on source.
+	srcRemaining, err := client.GroupMembership.Query().Where(groupmembership.UserIDEQ(srcUID)).Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 0, srcRemaining)
+}

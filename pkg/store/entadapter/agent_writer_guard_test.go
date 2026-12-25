@@ -143,7 +143,7 @@ var agentWriterClasses = map[string]writerEntry{
 	"composite.go:CompositeStore.ReconcileHarnessConfigColumn":                                                 {classExempt, "denormalized column; the snapshot reads applied_config (resync backstop)"},
 	"composite.go:CompositeStore.backfillAgentRole":                                                            {classExempt, "role is not a snapshot input"},
 	"workspace_migration_store.go:ProjectWorkspaceMigrationStore.CommitProjectWorkspaceMigration":              {classExempt, "rewrites applied_config.{workspace,branch,gitClone} and bumps state_version; none is a lifecycle snapshot input"},
-	"usermerge_store.go:UserMergeStore.mergeAgentsProjectsDelegationsTx":                                       {classExempt, "re-parents owner_id, created_by, and ancestry[0] during user merge; none is a lifecycle snapshot or fingerprint input"},
+	"usermerge_store.go:UserMergeStore.mergeAgentsProjectsDelegationsTx":                                       {classExempt, "re-parents owner_id, created_by (pre-rollout creator fallback only), and ancestry[0] during user merge; lifecycle fingerprint fields are untouched"},
 }
 
 var (

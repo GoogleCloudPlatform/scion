@@ -991,19 +991,31 @@ func (s *UserMergeStore) mergeRolesAndGroupsTx(ctx context.Context, srcUID, tgtU
 	}
 	for _, sgm := range srcGMs {
 		if tgm, dup := tgtByGroup[sgm.GroupID]; dup {
-			if groupRoleRank(sgm.Role) > groupRoleRank(tgm.Role) {
-				if err := s.client.GroupMembership.UpdateOneID(tgm.ID).SetRole(sgm.Role).Exec(ctx); err != nil {
+			srcActive := groupMembershipActiveAt(sgm, now)
+			tgtActive := groupMembershipActiveAt(tgm, now)
+			if srcActive && (!tgtActive || groupRoleRank(sgm.Role) > groupRoleRank(tgm.Role)) {
+				// Delete target's expired or lower-ranked row before re-parenting source's row so
+				// UNIQUE(group_id, user_id) is preserved and source's expires_at / issuance_id stay intact.
+				if err := s.client.GroupMembership.DeleteOneID(tgm.ID).Exec(ctx); err != nil {
 					return err
 				}
+				if err := s.client.GroupMembership.UpdateOneID(sgm.ID).SetUserID(tgtUID).Exec(ctx); err != nil {
+					return err
+				}
+				tgtByGroup[sgm.GroupID] = sgm
+				res.Deduplicated["group_memberships"]++
+				res.Moved["group_memberships"]++
+			} else {
+				if err := s.client.GroupMembership.DeleteOneID(sgm.ID).Exec(ctx); err != nil {
+					return err
+				}
+				res.Deduplicated["group_memberships"]++
 			}
-			if err := s.client.GroupMembership.DeleteOneID(sgm.ID).Exec(ctx); err != nil {
-				return err
-			}
-			res.Deduplicated["group_memberships"]++
 		} else {
 			if err := s.client.GroupMembership.UpdateOneID(sgm.ID).SetUserID(tgtUID).Exec(ctx); err != nil {
 				return err
 			}
+			tgtByGroup[sgm.GroupID] = sgm
 			res.Moved["group_memberships"]++
 		}
 	}

@@ -52,7 +52,6 @@ var membershipReadCensusExempt = map[string]string{
 	"pkg/store/entadapter/issuance_grants_store.go:ListIssuanceStampedGrants": "the purge and residue listing of stamped rows, expired ones included; confers nothing",
 	"pkg/ent/entc/migrate_grove_to_project.go:mergeDuplicateGroups":           "one-time pre-project database migration that copies memberships between groups, before any request is served",
 	"pkg/store/entadapter/usermerge_store.go:loadGroupMembershipDigests":      "reads all group memberships, expired ones included, for merge preview and deduplication without conferring authority",
-	"pkg/store/entadapter/usermerge_store.go:mergeRolesAndGroupsTx":           "reads all group memberships, expired ones included, to deduplicate and transfer rows on user merge without conferring authority",
 }
 
 var (
