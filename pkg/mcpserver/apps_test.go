@@ -52,9 +52,10 @@ func newAppUnitTestServer(t *testing.T, appsEnabled *atomic.Bool, fakeHub http.H
 		DisableTransportAuth: true,
 	})
 	srv, err := New(Options{
-		PublicURL: "https://hub.example.com/mcp",
-		Backend:   backend,
-		Logger:    logger,
+		PublicURL:  "https://hub.example.com/mcp",
+		WebBaseURL: "https://hub.example.com",
+		Backend:    backend,
+		Logger:     logger,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -422,8 +423,9 @@ func TestMCPApps_OpenAppPreviewCopy(t *testing.T) {
 			DisableTransportAuth: true,
 		})
 		srv, err := New(Options{
-			PublicURL: publicURL,
-			Backend:   backend,
+			PublicURL:  publicURL,
+			WebBaseURL: publicURL,
+			Backend:    backend,
 		})
 		if err != nil {
 			t.Fatalf("New: %v", err)
@@ -714,29 +716,38 @@ func TestMCPApps_BuildArtifactWebURLAndOpenAppWithoutPublicURL(t *testing.T) {
 	}
 
 	cases := []struct {
-		name      string
-		publicURL string
-		want      string
+		name         string
+		publicURL    string
+		webBaseURL   string
+		hubPublicURL string
+		want         string
 	}{
-		{name: "empty", publicURL: "", want: ""},
-		{name: "whitespace", publicURL: "   ", want: ""},
-		{name: "relative_path", publicURL: "/mcp", want: ""},
-		{name: "missing_scheme", publicURL: "hub.example.com/mcp", want: ""},
-		{name: "javascript_scheme", publicURL: "javascript:alert(1)", want: ""},
-		{name: "invalid_url", publicURL: "://bad-url", want: ""},
-		{name: "valid_https", publicURL: "https://hub.example.com/mcp", want: "https://hub.example.com/projects/" + projID + "/artifacts/" + artID + "/v/3"},
-		{name: "valid_http", publicURL: "http://localhost:8080/mcp", want: "http://localhost:8080/projects/" + projID + "/artifacts/" + artID + "/v/3"},
+		{name: "empty", publicURL: "https://mcp.example.com:9820/mcp", webBaseURL: "", want: ""},
+		{name: "whitespace", publicURL: "https://mcp.example.com:9820/mcp", webBaseURL: "   ", want: ""},
+		{name: "relative_path", webBaseURL: "/mcp", want: ""},
+		{name: "missing_scheme", webBaseURL: "hub.example.com/mcp", want: ""},
+		{name: "javascript_scheme", webBaseURL: "javascript:alert(1)", want: ""},
+		{name: "invalid_url", webBaseURL: "://bad-url", want: ""},
+		{name: "userinfo_rejected", webBaseURL: "https://user:pass@hub.example.com", want: ""},
+		{name: "trailing_colon_rejected", webBaseURL: "https://hub.example.com:", want: ""},
+		{name: "valid_https", webBaseURL: "https://hub.example.com", want: "https://hub.example.com/projects/" + projID + "/artifacts/" + artID + "/v/3"},
+		{name: "valid_http", webBaseURL: "http://localhost:8080", want: "http://localhost:8080/projects/" + projID + "/artifacts/" + artID + "/v/3"},
+		{name: "uppercase_scheme_normalized", webBaseURL: "HTTPS://hub.example.com/", want: "https://hub.example.com/projects/" + projID + "/artifacts/" + artID + "/v/3"},
+		{name: "split_origin_prefers_web_base_url", publicURL: "https://mcp.example.com:9820/mcp", webBaseURL: "https://web.example.com", want: "https://web.example.com/projects/" + projID + "/artifacts/" + artID + "/v/3"},
+		{name: "fallback_to_auth_me_hub_public_url", publicURL: "https://mcp.example.com:9820/mcp", webBaseURL: "", hubPublicURL: "https://web.example.com", want: "https://web.example.com/projects/" + projID + "/artifacts/" + artID + "/v/3"},
+		{name: "invalid_web_base_url_fails_closed", publicURL: "https://mcp.example.com:9820/mcp", webBaseURL: "javascript:alert(1)", hubPublicURL: "https://web.example.com", want: ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &Server{opts: Options{PublicURL: tc.publicURL}}
-			if got := s.buildArtifactWebURL(summary, 3); got != tc.want {
-				t.Fatalf("buildArtifactWebURL(%q) = %q, want %q", tc.publicURL, got, tc.want)
+			s := &Server{opts: Options{PublicURL: tc.publicURL, WebBaseURL: tc.webBaseURL}}
+			if got := s.buildArtifactWebURL(summary, 3, tc.hubPublicURL); got != tc.want {
+				t.Fatalf("buildArtifactWebURL(webBase=%q, hubPublic=%q) = %q, want %q", tc.webBaseURL, tc.hubPublicURL, got, tc.want)
 			}
 		})
 	}
 
-	// Verify open_app omits web_url from structuredContent and informs caller when PublicURL is unset or invalid.
+	// Verify open_app omits web_url from structuredContent and informs caller when WebBaseURL is unset or invalid,
+	// even when MCP PublicURL is configured.
 	for _, badURL := range []string{"", "not-a-valid-url", "javascript:alert(1)"} {
 		t.Run("open_app_"+badURL, func(t *testing.T) {
 			ctx := context.Background()
@@ -768,8 +779,9 @@ func TestMCPApps_BuildArtifactWebURLAndOpenAppWithoutPublicURL(t *testing.T) {
 				DisableTransportAuth: true,
 			})
 			srv, err := New(Options{
-				PublicURL: badURL,
-				Backend:   backend,
+				PublicURL:  "https://mcp.example.com:9820/mcp",
+				WebBaseURL: badURL,
+				Backend:    backend,
 			})
 			if err != nil {
 				t.Fatalf("New: %v", err)
@@ -791,10 +803,10 @@ func TestMCPApps_BuildArtifactWebURLAndOpenAppWithoutPublicURL(t *testing.T) {
 				}
 				text := res.Content[0].(*mcp.TextContent).Text
 				if !strings.Contains(strings.ToLower(text), "hub public url is not configured") {
-					t.Fatalf("open_app(withUI=%t) text missing unconfigured PublicURL notice: %q", withUI, text)
+					t.Fatalf("open_app(withUI=%t) text missing unconfigured WebBaseURL notice: %q", withUI, text)
 				}
-				if strings.Contains(text, "/projects/") {
-					t.Fatalf("open_app(withUI=%t) text leaked relative path: %q", withUI, text)
+				if strings.Contains(text, "/projects/") || strings.Contains(text, "mcp.example.com") || strings.Contains(text, "9820") {
+					t.Fatalf("open_app(withUI=%t) text leaked path or MCP origin: %q", withUI, text)
 				}
 				rawSC, err := json.Marshal(res.StructuredContent)
 				if err != nil {
@@ -805,7 +817,7 @@ func TestMCPApps_BuildArtifactWebURLAndOpenAppWithoutPublicURL(t *testing.T) {
 					t.Fatalf("unmarshal StructuredContent map: %v", err)
 				}
 				if _, exists := scMap["web_url"]; exists {
-					t.Fatalf("open_app(withUI=%t) structuredContent must omit web_url when PublicURL is unset/invalid, got: %s", withUI, string(rawSC))
+					t.Fatalf("open_app(withUI=%t) structuredContent must omit web_url when WebBaseURL is unset/invalid, got: %s", withUI, string(rawSC))
 				}
 			}
 		})
@@ -1006,4 +1018,270 @@ function runSandbox() {
 			t.Fatalf("node handshake test failed: %v\noutput:\n%s", err, string(out))
 		}
 	})
+}
+
+func TestMCPApps_WebOriginThreeProjections(t *testing.T) {
+	artID := uuid.NewString()
+	projID := uuid.NewString()
+	pathSuffix := "/projects/" + projID + "/artifacts/" + artID + "/v/2"
+
+	startTag := "<script>"
+	endTag := "</script>"
+	startIdx := strings.Index(appShellHTML, startTag)
+	endIdx := strings.Index(appShellHTML, endTag)
+	if startIdx < 0 || endIdx <= startIdx {
+		t.Fatal("appShellHTML missing inline <script> block")
+	}
+	shellScript := appShellHTML[startIdx+len(startTag) : endIdx]
+	nodePath, nodeErr := exec.LookPath("node")
+
+	evalShellLink := func(t *testing.T, structuredContentJSON []byte) (href string, hidden bool, statusText string) {
+		t.Helper()
+		if nodeErr != nil {
+			t.Skip("node not available in PATH")
+		}
+		harness := `
+const vm = require("vm");
+const fs = require("fs");
+const input = JSON.parse(fs.readFileSync(0, "utf8"));
+const listeners = {};
+const elements = {
+  "app-title": { textContent: "" },
+  "app-status": { textContent: "" },
+  "web-fallback-link": {
+    href: "",
+    hidden: true,
+    removeAttribute(attr) { if (attr === "href") this.href = ""; }
+  }
+};
+const parentObj = { postMessage() {} };
+const sandbox = {
+  window: {
+    parent: parentObj,
+    addEventListener(type, fn) {
+      listeners[type] = listeners[type] || [];
+      listeners[type].push(fn);
+    }
+  },
+  document: {
+    documentElement: { style: {}, dataset: {} },
+    getElementById(id) { return elements[id]; }
+  },
+  Map, Promise, Number, String, Math, Date
+};
+vm.runInNewContext(input.script, sandbox);
+for (const fn of (listeners.message || [])) {
+  fn({
+    source: parentObj,
+    data: {
+      jsonrpc: "2.0",
+      method: "ui/notifications/tool-result",
+      params: { structuredContent: input.structuredContent }
+    }
+  });
+}
+process.stdout.write(JSON.stringify({
+  href: elements["web-fallback-link"].href,
+  hidden: elements["web-fallback-link"].hidden,
+  status: elements["app-status"].textContent
+}));
+`
+		payload, err := json.Marshal(map[string]any{
+			"script":            shellScript,
+			"structuredContent": json.RawMessage(structuredContentJSON),
+		})
+		if err != nil {
+			t.Fatalf("marshal node payload: %v", err)
+		}
+		cmd := exec.Command(nodePath, "-e", harness)
+		cmd.Stdin = strings.NewReader(string(payload))
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("node shell eval failed: %v\noutput:\n%s", err, string(out))
+		}
+		var res struct {
+			Href   string `json:"href"`
+			Hidden bool   `json:"hidden"`
+			Status string `json:"status"`
+		}
+		if err := json.Unmarshal(out, &res); err != nil {
+			t.Fatalf("unmarshal node shell result %q: %v", string(out), err)
+		}
+		return res.Href, res.Hidden, res.Status
+	}
+
+	cases := []struct {
+		name           string
+		mcpPublicURL   string
+		webBaseURL     string
+		authMeHubPub   string
+		wantWebURL     string
+		forbiddenInTxt []string
+	}{
+		{
+			name:           "separate_origins_options_web_base_url",
+			mcpPublicURL:   "https://mcp.example.com:9820/mcp",
+			webBaseURL:     "https://web.example.com",
+			wantWebURL:     "https://web.example.com" + pathSuffix,
+			forbiddenInTxt: []string{"mcp.example.com", "9820"},
+		},
+		{
+			name:           "separate_origins_localhost_ports",
+			mcpPublicURL:   "http://127.0.0.1:9820/mcp",
+			webBaseURL:     "http://localhost:8080",
+			wantWebURL:     "http://localhost:8080" + pathSuffix,
+			forbiddenInTxt: []string{"127.0.0.1:9820", "9820"},
+		},
+		{
+			name:           "separate_origins_standalone_auth_me_fallback",
+			mcpPublicURL:   "https://mcp.example.com:9820/mcp",
+			webBaseURL:     "",
+			authMeHubPub:   "https://web.example.com",
+			wantWebURL:     "https://web.example.com" + pathSuffix,
+			forbiddenInTxt: []string{"mcp.example.com", "9820"},
+		},
+		{
+			name:         "same_origin",
+			mcpPublicURL: "https://scion.example.com/mcp",
+			webBaseURL:   "https://scion.example.com",
+			wantWebURL:   "https://scion.example.com" + pathSuffix,
+		},
+		{
+			name:           "no_web_origin_available",
+			mcpPublicURL:   "https://mcp.example.com:9820/mcp",
+			webBaseURL:     "",
+			authMeHubPub:   "",
+			wantWebURL:     "",
+			forbiddenInTxt: []string{"mcp.example.com", "9820", "/projects/"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/v1/auth/me":
+					resp := map[string]any{"id": "user-ada", "email": "ada@example.com"}
+					if tc.authMeHubPub != "" {
+						resp["hubPublicUrl"] = tc.authMeHubPub
+					}
+					_ = json.NewEncoder(w).Encode(resp)
+				case "/api/v1/artifacts/" + artID:
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"artifact": map[string]any{
+							"id":         artID,
+							"title":      "Q4 Variance Dashboard",
+							"scopeKind":  "project",
+							"scopeRef":   projID,
+							"currentSeq": 2,
+						},
+					})
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			})
+			backend := NewBackend(BackendOptions{
+				HubBaseURL: "http://in-process",
+				Transport:  &InProcessTransport{Handler: fakeHub},
+				ExperimentChecker: func(_ context.Context, _ Credential, name string) (bool, error) {
+					return name == experiments.MCPServer || name == experiments.ArtifactsApps || name == experiments.MCPOAuth, nil
+				},
+				DisableTransportAuth: true,
+			})
+			srv, err := New(Options{
+				PublicURL:  tc.mcpPublicURL,
+				WebBaseURL: tc.webBaseURL,
+				Backend:    backend,
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			ts := httptest.NewServer(srv.Handler())
+			t.Cleanup(ts.Close)
+
+			// Verify OAuth PRM metadata header still advertises the MCP PublicURL, not WebBaseURL.
+			unauthResp, err := http.Post(ts.URL+"/mcp", "application/json", strings.NewReader(`{}`))
+			if err != nil {
+				t.Fatalf("unauth POST /mcp: %v", err)
+			}
+			_ = unauthResp.Body.Close()
+			if unauthResp.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("unauth POST /mcp status = %d, want 401", unauthResp.StatusCode)
+			}
+			wwwAuth := unauthResp.Header.Get("WWW-Authenticate")
+			if _, wantPRM, ok := canonicalResourceAndPRMURL(tc.mcpPublicURL, DefaultPath); ok {
+				if !strings.Contains(wwwAuth, `resource_metadata="`+wantPRM+`"`) {
+					t.Fatalf("WWW-Authenticate = %q, want MCP resource_metadata %q", wwwAuth, wantPRM)
+				}
+			}
+
+			for _, withUI := range []bool{false, true} {
+				sess := connectMCPAppClient(t, ctx, ts.URL+"/mcp", "scion_pat_ada", withUI)
+				res, err := sess.CallTool(ctx, &mcp.CallToolParams{
+					Name:      "open_app",
+					Arguments: map[string]any{"artifact_id": artID},
+				})
+				if err != nil {
+					t.Fatalf("open_app(withUI=%t): %v", withUI, err)
+				}
+				if res.IsError {
+					t.Fatalf("open_app(withUI=%t) returned IsError: %+v", withUI, res.Content)
+				}
+
+				// Projection 1: text link
+				text := res.Content[0].(*mcp.TextContent).Text
+				if tc.wantWebURL != "" {
+					if !strings.Contains(text, tc.wantWebURL) {
+						t.Fatalf("withUI=%t text missing wantWebURL %q: %q", withUI, tc.wantWebURL, text)
+					}
+				} else {
+					if !strings.Contains(strings.ToLower(text), "no scion web link is available") {
+						t.Fatalf("withUI=%t text missing unavailable notice: %q", withUI, text)
+					}
+				}
+				for _, forbidden := range tc.forbiddenInTxt {
+					if strings.Contains(text, forbidden) {
+						t.Fatalf("withUI=%t text leaked forbidden %q: %q", withUI, forbidden, text)
+					}
+				}
+
+				// Projection 2: structuredContent.web_url
+				rawSC, err := json.Marshal(res.StructuredContent)
+				if err != nil {
+					t.Fatalf("marshal StructuredContent: %v", err)
+				}
+				var scMap map[string]any
+				if err := json.Unmarshal(rawSC, &scMap); err != nil {
+					t.Fatalf("unmarshal StructuredContent: %v", err)
+				}
+				gotWebURL, hasWebURL := scMap["web_url"].(string)
+				if tc.wantWebURL != "" {
+					if !hasWebURL || gotWebURL != tc.wantWebURL {
+						t.Fatalf("withUI=%t structuredContent.web_url = %q (present=%t), want %q", withUI, gotWebURL, hasWebURL, tc.wantWebURL)
+					}
+				} else if _, exists := scMap["web_url"]; exists {
+					t.Fatalf("withUI=%t structuredContent must omit web_url, got: %s", withUI, string(rawSC))
+				}
+
+				// Projection 3: shell href (evaluated against appShellHTML)
+				if nodeErr == nil {
+					href, hidden, status := evalShellLink(t, rawSC)
+					if tc.wantWebURL != "" {
+						if hidden || href != tc.wantWebURL {
+							t.Fatalf("withUI=%t shell link = (href=%q, hidden=%t), want (href=%q, hidden=false)", withUI, href, hidden, tc.wantWebURL)
+						}
+					} else {
+						if !hidden || href != "" {
+							t.Fatalf("withUI=%t shell link = (href=%q, hidden=%t), want (href=\"\", hidden=true)", withUI, href, hidden)
+						}
+						if !strings.Contains(strings.ToLower(status), "unavailable") {
+							t.Fatalf("withUI=%t shell status missing unavailable notice: %q", withUI, status)
+						}
+					}
+				}
+			}
+		})
+	}
 }

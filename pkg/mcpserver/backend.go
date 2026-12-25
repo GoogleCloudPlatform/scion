@@ -192,6 +192,7 @@ func (b *hubBackend) Me(ctx context.Context, c Credential) (Principal, error) {
 		CredentialKind: u.CredentialKind,
 		OAuthResource:  u.OAuthResource,
 		OAuthScopes:    append([]string(nil), u.OAuthScopes...),
+		HubPublicURL:   u.HubPublicURL,
 	}, nil
 }
 

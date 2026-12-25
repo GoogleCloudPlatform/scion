@@ -409,12 +409,14 @@ func TestMCPApps_Integration_EndToEndTwoViewersAndStatelessReplicas(t *testing.T
 
 	ep1, _, cleanup1 := startMCPServerForModeWithOpts(t, ctx, modeEmbedded, hubSrv, nil, func(o *mcpserver.Options) {
 		o.PublicURL = "https://scion.example.com/mcp"
+		o.WebBaseURL = "https://scion.example.com"
 		o.Logger = logger
 	})
 	t.Cleanup(cleanup1)
 
 	ep2, _, cleanup2 := startMCPServerForModeWithOpts(t, ctx, modeEmbedded, hubSrv, nil, func(o *mcpserver.Options) {
 		o.PublicURL = "https://scion.example.com/mcp"
+		o.WebBaseURL = "https://scion.example.com"
 		o.Logger = logger
 	})
 	t.Cleanup(cleanup2)
