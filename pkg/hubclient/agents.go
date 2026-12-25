@@ -1703,12 +1703,14 @@ type ReincarnateAgentRequest struct {
 
 	// Patch fields: each changes the next generation's setting, and later
 	// reincarnations keep it. Empty (nil for ThinkingLevel) is unchanged.
-	ServiceAccount string `json:"serviceAccount,omitempty"`
-	Role           string `json:"role,omitempty"`
-	Image          string `json:"image,omitempty"`
-	Model          string `json:"model,omitempty"`
-	ThinkingLevel  *int   `json:"thinkingLevel,omitempty"`
-	HarnessAuth    string `json:"harnessAuth,omitempty"`
+	ServiceAccount string             `json:"serviceAccount,omitempty"`
+	GCPIdentity    *GCPIdentityConfig `json:"gcpIdentity,omitempty"`
+	ApplyPending   *bool              `json:"applyPending,omitempty"`
+	Role           string             `json:"role,omitempty"`
+	Image          string             `json:"image,omitempty"`
+	Model          string             `json:"model,omitempty"`
+	ThinkingLevel  *int               `json:"thinkingLevel,omitempty"`
+	HarnessAuth    string             `json:"harnessAuth,omitempty"`
 	// HarnessConfig (`--harness`) moves the agent to another harness config
 	// and resets its home (ptone/scion#7757). A hub that predates it
 	// answers 400 "not yet supported".
@@ -1814,6 +1816,13 @@ type KeyDiff struct {
 	Changed []string `json:"changed,omitempty"`
 }
 
+// PendingSkippedEdit names a held pending-config edit that a reincarnation
+// did not apply and the reason it was skipped.
+type PendingSkippedEdit struct {
+	Key    string `json:"key"`
+	Reason string `json:"reason"`
+}
+
 // ReincarnationPlan is the old→new diff returned by both a dry run and a real
 // reincarnate request.
 type ReincarnationPlan struct {
@@ -1842,4 +1851,10 @@ type ReincarnationPlan struct {
 	HomeReset   bool         `json:"homeReset,omitempty"`
 	Harness     *FieldChange `json:"harness,omitempty"`
 	HarnessName string       `json:"harnessName,omitempty"`
+
+	// PendingApplied lists sorted wire keys from agents.pending_config that
+	// this reincarnation applies; PendingSkipped lists eligible pending keys
+	// that were not applied and why.
+	PendingApplied []string             `json:"pendingApplied,omitempty"`
+	PendingSkipped []PendingSkippedEdit `json:"pendingSkipped,omitempty"`
 }

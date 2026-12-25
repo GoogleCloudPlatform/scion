@@ -139,7 +139,7 @@ func TestEffectiveNextRunInline(t *testing.T) {
 
 func TestHeldForReincarnateWarning(t *testing.T) {
 	assert.Empty(t, heldForReincarnateWarning(nil))
-	assert.Equal(t, "Held for reincarnation: agent instructions, system prompt. A reincarnation does not apply pending edits yet; they stay pending.",
+	assert.Equal(t, "Held for reincarnation: agent instructions, system prompt. Reincarnate the agent to apply them.",
 		heldForReincarnateWarning([]string{"config.agent_instructions", "config.system_prompt"}))
 }
 
@@ -152,8 +152,10 @@ func TestStartFoldTrigger(t *testing.T) {
 
 func TestPendingConfigKeys(t *testing.T) {
 	assert.Nil(t, pendingConfigKeys(nil))
-	assert.Equal(t, []string{"config.model", "config.skills"}, pendingConfigKeys(&store.AgentPendingConfig{
-		Config: map[string]json.RawMessage{"skills": json.RawMessage(`[]`), "model": json.RawMessage(`"m"`)},
+	assert.Equal(t, []string{"agentRole", "config.model", "config.skills", "gcp_identity"}, pendingConfigKeys(&store.AgentPendingConfig{
+		Config:      map[string]json.RawMessage{"skills": json.RawMessage(`[]`), "model": json.RawMessage(`"m"`)},
+		AgentRole:   "readonly",
+		GCPIdentity: &store.GCPIdentityConfig{MetadataMode: store.GCPMetadataModeBlock},
 	}))
 }
 

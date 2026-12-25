@@ -102,16 +102,20 @@ func TestAgentPendingConfig_StorageRoundTrip(t *testing.T) {
 	empty, err := MarshalPendingConfigForStorage(&AgentPendingConfig{SavedBy: "user:u1"})
 	require.NoError(t, err)
 	assert.Equal(t, "", empty, "a pending config without keys clears the column")
-	// A row written before KeySavers existed loads with none, and its
-	// envSaverCanViewEnv is ignored (ptone/scion#5864).
+	// A row written before KeySavers existed loads with none, and preserves
+	// envSaverCanViewEnv in storage (ptone/scion#5864 item #3).
 	legacy, err := UnmarshalPendingConfigFromStorage(`{"config":{"env":{"A":"1"}},"savedBy":"user:u1","envSaverCanViewEnv":true}`)
 	require.NoError(t, err)
 	require.NotNil(t, legacy)
 	assert.Nil(t, legacy.KeySavers)
 	assert.Equal(t, "user:u1", legacy.SavedBy)
+	assert.True(t, legacy.EnvSaverCanViewEnv)
 	reencoded, err := MarshalPendingConfigForStorage(legacy)
 	require.NoError(t, err)
-	assert.NotContains(t, reencoded, "envSaverCanViewEnv")
+	assert.Contains(t, reencoded, `"envSaverCanViewEnv":true`)
+	viewBytes, err := json.Marshal(legacy.ResponseView(true))
+	require.NoError(t, err)
+	assert.NotContains(t, string(viewBytes), "envSaverCanViewEnv")
 
 	none, err := UnmarshalPendingConfigFromStorage("")
 	require.NoError(t, err)
@@ -238,4 +242,60 @@ func TestAgentPendingConfig_LimitsFormat(t *testing.T) {
 	view, err := json.Marshal(got.ResponseView(true))
 	require.NoError(t, err)
 	assert.NotContains(t, string(view), "limitsFormat")
+}
+
+func TestAgentPendingConfig_T3AndEnvSaverCanViewEnv(t *testing.T) {
+	roleOnly := &AgentPendingConfig{AgentRole: "readonly"}
+	assert.False(t, roleOnly.IsEmpty())
+
+	gcpOnly := &AgentPendingConfig{
+		GCPIdentity: &GCPIdentityConfig{
+			MetadataMode:        GCPMetadataModeAssign,
+			ServiceAccountID:    "sa-uuid-1",
+			ServiceAccountEmail: "worker@proj.iam.gserviceaccount.com",
+			ProjectID:           "proj",
+		},
+	}
+	assert.False(t, gcpOnly.IsEmpty())
+
+	// Clone deep-copies GCPIdentity.
+	cloned := gcpOnly.Clone()
+	require.NotNil(t, cloned.GCPIdentity)
+	cloned.GCPIdentity.ServiceAccountEmail = "mutated@proj.iam.gserviceaccount.com"
+	assert.Equal(t, "worker@proj.iam.gserviceaccount.com", gcpOnly.GCPIdentity.ServiceAccountEmail)
+
+	// Storage round-trip for T3-only + EnvSaverCanViewEnv.
+	full := &AgentPendingConfig{
+		AgentRole: "baseline",
+		GCPIdentity: &GCPIdentityConfig{
+			MetadataMode:        GCPMetadataModeAssign,
+			ServiceAccountID:    "sa-uuid-2",
+			ServiceAccountEmail: "sa2@proj.iam.gserviceaccount.com",
+			ProjectID:           "proj",
+		},
+		KeySavers:          map[string]string{"agentRole": "user:u1", "gcp_identity": "user:u1"},
+		EnvSaverCanViewEnv: true,
+	}
+	raw, err := MarshalPendingConfigForStorage(full)
+	require.NoError(t, err)
+	assert.NotEmpty(t, raw)
+	got, err := UnmarshalPendingConfigFromStorage(raw)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "baseline", got.AgentRole)
+	require.NotNil(t, got.GCPIdentity)
+	assert.Equal(t, "sa-uuid-2", got.GCPIdentity.ServiceAccountID)
+	assert.Equal(t, "sa2@proj.iam.gserviceaccount.com", got.GCPIdentity.ServiceAccountEmail)
+	assert.True(t, got.EnvSaverCanViewEnv)
+	assert.Equal(t, full.KeySavers, got.KeySavers)
+
+	// MarshalJSON keeps agentRole and gcp_identity, drops internal fields.
+	b, err := json.Marshal(got.ResponseView(false))
+	require.NoError(t, err)
+	out := decodeObject(t, b)
+	assert.Contains(t, out, "agentRole")
+	assert.Contains(t, out, "gcp_identity")
+	assert.NotContains(t, out, "envSaverCanViewEnv")
+	assert.NotContains(t, out, "keySavers")
+	assert.NotContains(t, out, "limitsFormat")
 }

@@ -112,6 +112,11 @@ type reincarnationStepUpdate struct {
 	// write, after the write, on the row as written; an error rolls the
 	// agent write back. A version conflict retries both.
 	txWork func(ctx context.Context, tx store.Store, agent *store.Agent) error
+	// pendingClear, when non-nil, clears the unchanged pending-config snapshot
+	// keys inside the completion write's state_version CAS, recording the
+	// actually-cleared keys into pendingClearOutcome (ptone/scion#3978).
+	pendingClear        *reincarnatePendingClear
+	pendingClearOutcome *reincarnatePendingClearOutcome
 	// fence, when non-nil, verifies that this caller still owns the agent's
 	// reincarnation state inside the same transaction as the agent read and
 	// write (ptone/scion#10731). A failed fence returns errReincarnationFenceLost
@@ -499,6 +504,12 @@ func writeReincarnationStep(ctx context.Context, st store.Store, agentID string,
 	if upd.startEcho != nil {
 		if upd.startEcho.runtime != "" {
 			agent.Runtime = upd.startEcho.runtime
+		}
+	}
+	if upd.pendingClear != nil {
+		outcome := applyReincarnatePendingClear(agent, upd.pendingClear)
+		if upd.pendingClearOutcome != nil {
+			*upd.pendingClearOutcome = outcome
 		}
 	}
 	// WP1: a write that applies a configuration (the reprovision) is a
@@ -1706,6 +1717,13 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 	// writer of Message during the window (for example a message-only
 	// status POST); this write must never clobber a value that is no
 	// longer the one the stopping step set.
+	var pendingClear *reincarnatePendingClear
+	var pendingAuditActor AuditActor
+	if plan != nil {
+		pendingClear = plan.pendingClear
+		pendingAuditActor = plan.auditActor
+	}
+	var pendingClearOutcome reincarnatePendingClearOutcome
 	completedAgent, err := s.updateReincarnationStep(ctx, agentID, reincarnationStepUpdate{
 		reincarnationState:    store.ReincarnationStateNone,
 		generation:            &toGeneration,
@@ -1715,6 +1733,8 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 		startEcho:             startEcho,
 		runtimeStateBefore:    beforeStart.runtimeState,
 		containerStatusBefore: beforeStart.containerStatus,
+		pendingClear:          pendingClear,
+		pendingClearOutcome:   &pendingClearOutcome,
 		fence:                 reincarnationRecordFence(reincarnationID, store.AgentReincarnationStateCompleted),
 		yieldOnDelete:         true,
 	}, reincarnationStepMaxAttempts+3)
@@ -1738,6 +1758,7 @@ func (s *Server) runReincarnationWorker(ctx context.Context, agentID, reincarnat
 				"agent_id", agentID, "reincarnation_id", reincarnationID, "target_generation", toGeneration, "error", err)
 		}
 	} else {
+		auditReincarnatePendingClearOutcome(ctx, s, agentID, pendingAuditActor, pendingClearOutcome)
 		s.publishReincarnationStepStatus(ctx, completedAgent)
 	}
 

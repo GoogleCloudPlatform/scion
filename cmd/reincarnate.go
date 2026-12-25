@@ -851,6 +851,15 @@ func fprintReincarnationPlan(w, errW io.Writer, plan hubclient.ReincarnationPlan
 	if len(plan.EnvKeys.Changed) > 0 {
 		_, _ = fmt.Fprintf(w, "  Env changed:   %s\n", strings.Join(plan.EnvKeys.Changed, ", "))
 	}
+	if len(plan.PendingApplied) > 0 {
+		_, _ = fmt.Fprintf(w, "  Pending edits: %s\n", strings.Join(plan.PendingApplied, ", "))
+	}
+	if len(plan.PendingSkipped) > 0 {
+		_, _ = fmt.Fprintln(w, "  Pending skipped:")
+		for _, s := range plan.PendingSkipped {
+			_, _ = fmt.Fprintf(w, "    - %s: %s\n", s.Key, s.Reason)
+		}
+	}
 
 	warnings := plan.Warnings
 	if plan.HomeReset && len(warnings) > 0 {

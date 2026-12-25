@@ -18,7 +18,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -74,6 +73,13 @@ type ReincarnateAgentRequest struct {
 	// ServiceAccount is a GCP service account ID to assign ("assign"
 	// metadata mode), checked exactly as create checks it.
 	ServiceAccount string `json:"serviceAccount,omitempty"`
+	// GCPIdentity sets the next generation's GCP metadata identity mode
+	// (block, passthrough, or assign); mutually exclusive with ServiceAccount
+	// (ptone/scion#3978).
+	GCPIdentity *GCPIdentityAssignment `json:"gcpIdentity,omitempty"`
+	// ApplyPending controls whether held edits in agents.pending_config are
+	// folded into this reincarnation. Nil defaults to true (ptone/scion#3978).
+	ApplyPending *bool `json:"applyPending,omitempty"`
 	// Role is the agent role (none, readonly, baseline, full), checked
 	// exactly as create checks an explicit role.
 	Role          string `json:"role,omitempty"`
@@ -137,6 +143,13 @@ type KeyDiff struct {
 	Changed []string `json:"changed,omitempty"`
 }
 
+// PendingSkippedEdit names a held pending-config edit that a reincarnation
+// did not apply and the reason it was skipped (ptone/scion#3978).
+type PendingSkippedEdit struct {
+	Key    string `json:"key"`
+	Reason string `json:"reason"`
+}
+
 // ReincarnationPlan is the old→new diff returned by both a dry run and a real
 // reincarnate request (design §3.2).
 type ReincarnationPlan struct {
@@ -170,6 +183,17 @@ type ReincarnationPlan struct {
 	HomeReset   bool         `json:"homeReset,omitempty"`
 	Harness     *FieldChange `json:"harness,omitempty"`
 	HarnessName string       `json:"harnessName,omitempty"`
+
+	// PendingApplied lists sorted wire keys from agents.pending_config that
+	// this reincarnation applies; PendingSkipped lists eligible pending keys
+	// that were not applied and why (ptone/scion#3978).
+	PendingApplied []string             `json:"pendingApplied,omitempty"`
+	PendingSkipped []PendingSkippedEdit `json:"pendingSkipped,omitempty"`
+
+	// Unexported completion-time clear snapshot & actor carried to
+	// runReincarnationWorker without changing its signature.
+	pendingClear *reincarnatePendingClear
+	auditActor   AuditActor
 }
 
 // removedSharedDirBackendOptionError is the 400 message for a reincarnate
@@ -374,25 +398,9 @@ func (s *Server) handleReincarnateAgent(w http.ResponseWriter, r *http.Request, 
 		}
 		targetHC = hc
 	}
-	patch, ok := s.resolveReincarnatePatch(w, r, agent, project, req, targetHC)
-	if !ok {
-		return
-	}
-	targetRole, _ := agentRoleAndScopes(agent)
-	storedRole := targetRole
-	if req.Role != "" {
-		targetRole = AgentRole(req.Role)
-	}
-	auth, ok := s.reincarnateAuthorityFor(w, r, agent, targetRole, targetRole != storedRole)
-	if !ok {
-		return
-	}
-	if !s.resolveRepairAssignment(w, r, agent, auth, targetRole != storedRole, patch) {
-		return
-	}
-
-	// A target broker other than the agent's current one is a move. The
-	// target is resolved without writing anything (no provider link).
+	// Resolve target broker first so passthrough authz and sandbox
+	// translation for explicit req.GCPIdentity or held pending gcp_identity
+	// target the destination broker on a move (ptone/scion#3978).
 	var moveTarget *store.RuntimeBroker
 	targetBrokerID := ""
 	if req.ForceMove && req.TargetBroker == "" {
@@ -429,10 +437,45 @@ func (s *Server) handleReincarnateAgent(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
+
+	patch, ok := s.resolveReincarnatePatch(w, r, agent, project, req, targetHC)
+	if !ok {
+		return
+	}
+	if req.GCPIdentity != nil {
+		gcp, origin, ok := resolveReincarnateGCPIdentity(s, w, r, agent, project, moveTarget, req.GCPIdentity)
+		if !ok {
+			return
+		}
+		if patch == nil {
+			patch = &reincarnatePatch{}
+		}
+		patch.GCPIdentity = gcp
+		patch.GCPIdentityOrigin = origin
+	}
+
+	scratchAgent, patch, pendingFold, ok := prepareReincarnatePendingFold(ctx, s, w, r, agent, project, moveTarget, req, patch)
+	if !ok {
+		return
+	}
+
+	targetRole, _ := agentRoleAndScopes(agent)
+	storedRole := targetRole
+	if patch != nil && patch.Role != "" {
+		targetRole = patch.Role
+	}
+	auth, ok := s.reincarnateAuthorityFor(w, r, agent, targetRole, targetRole != storedRole)
+	if !ok {
+		return
+	}
+	if !s.resolveRepairAssignment(w, r, agent, auth, targetRole != storedRole, patch) {
+		return
+	}
+
 	gate := s.reincarnateWorkspaceGate(ctx, agent, project, moveTarget, req.ForceMove)
 	workspaceModeErr, sameBrokerEmptyPerAgent := gate.workspaceModeErr, gate.sameBrokerEmptyPerAgent
 	if moveTarget != nil {
-		s.planReincarnateMove(w, r, req, agent, auth, project, moveTarget, workspaceModeErr, gate.cloneMode, admittedDeletionClaim, patch)
+		s.planReincarnateMove(w, r, req, agent, scratchAgent, auth, project, moveTarget, workspaceModeErr, gate.cloneMode, admittedDeletionClaim, patch, pendingFold)
 		return
 	}
 	if workspaceModeErr != "" {
@@ -539,7 +582,7 @@ func (s *Server) handleReincarnateAgent(w http.ResponseWriter, r *http.Request, 
 		// explicitly.
 		buildCtx = withNoAuthFallbackForbidden(buildCtx)
 	}
-	fresh, warnings, err := s.buildPatchedAppliedConfig(buildCtx, agent, project, resolveRegistry, resolveTag, patch, broker)
+	fresh, warnings, err := s.buildPatchedAppliedConfig(buildCtx, scratchAgent, project, resolveRegistry, resolveTag, patch, broker)
 	if err != nil {
 		if writeHarnessConfigNotActive(w, err) {
 			return
@@ -602,6 +645,7 @@ func (s *Server) handleReincarnateAgent(w http.ResponseWriter, r *http.Request, 
 	}
 	plan := computeReincarnationPlan(agent.AppliedConfig, fresh, warnings, imgCtx)
 	addPatchToPlan(&plan, agent.AppliedConfig, fresh, req)
+	addPendingFoldToPlan(&plan, agent.AppliedConfig, fresh, pendingFold, auditActorFromContext(ctx))
 	addHarnessSwitchToPlan(&plan, agent.AppliedConfig, fresh, patch)
 	s.addPlanReasons(ctx, &plan, agent.AppliedConfig, fresh, req, &runAs)
 	addAuthorityToPlan(&plan, auth)
@@ -637,29 +681,33 @@ func (s *Server) handleReincarnateAgent(w http.ResponseWriter, r *http.Request, 
 func (s *Server) startReincarnation(w http.ResponseWriter, r *http.Request, agent *store.Agent, auth *reincarnateAuthority, patch *reincarnatePatch, fresh *store.AgentAppliedConfig, plan ReincarnationPlan, targetGeneration int, handoff string, admittedDeletionClaim int64, sourceBrokerID, targetBrokerID string, move *reincarnationMove) {
 	ctx := r.Context()
 
-	// A --service-account patch sets the next generation's account; the
-	// requester (already authorized by the assignment gate) is recorded as
-	// its source under the requester's frozen ceiling. This runs before
-	// anything is written.
-	var saAssignment *store.AgentServiceAccountAssignment
+	// A --service-account / gcpIdentity / held gcp_identity patch sets the
+	// next generation's GCP identity; assign mode (including sandbox-translated
+	// passthrough) records the requester as its source under the requester's
+	// frozen ceiling, while block or untranslated passthrough clears any prior
+	// assignment (restorable on failure). This runs before anything is written.
+	var saUpdate reincarnateSAUpdate
 	if patch != nil && patch.GCPIdentity != nil {
 		next := *agent
 		next.AppliedConfig = fresh
-		if !agentHasAssignModeIdentity(&next) || agentAssignedServiceAccountID(&next) == "" {
-			slog.ErrorContext(ctx, "reincarnate: service-account patch did not produce an assign-mode identity", "agent_id", agent.ID)
-			InternalError(w)
-			return
+		if agentHasAssignModeIdentity(&next) && agentAssignedServiceAccountID(&next) != "" {
+			ceiling, prov, ok := s.saAssignmentSourceCeiling(w, r,
+				Resource{Type: "agent", ID: agent.ID, ParentType: "project", ParentID: agent.ProjectID}, ActionUpdate)
+			if !ok {
+				return
+			}
+			origin := patch.GCPIdentityOrigin
+			if origin == "" {
+				origin = store.SAAssignmentOriginReincarnate
+			}
+			saUpdate.Assignment = newSAAssignment(&next, origin, ceiling, prov)
+		} else {
+			saUpdate.Clear = true
 		}
-		ceiling, prov, ok := s.saAssignmentSourceCeiling(w, r,
-			Resource{Type: "agent", ID: agent.ID, ParentType: "project", ParentID: agent.ProjectID}, ActionUpdate)
-		if !ok {
-			return
-		}
-		saAssignment = newSAAssignment(&next, store.SAAssignmentOriginReincarnate, ceiling, prov)
 	} else if auth != nil && auth.Assignment != nil {
 		// A same-role repair re-records the assignment from the requester
 		// (resolveRepairAssignment).
-		saAssignment = auth.Assignment
+		saUpdate.Assignment = auth.Assignment
 	}
 
 	// The claim is guarded by the agent row's own optimistic lock
@@ -734,7 +782,7 @@ func (s *Server) startReincarnation(w http.ResponseWriter, r *http.Request, agen
 	// The claim also requires that no start claim is held, live or
 	// unconfirmed: a start whose outcome is unknown may still create a
 	// container this reincarnation would then compete with.
-	if err := s.reincarnateClaimTx(ctx, agent, rec, auth, saAssignment, auditActorFromContext(ctx)); err != nil {
+	if err := reincarnateClaimTxWithSA(ctx, s, agent, rec, auth, saUpdate, auditActorFromContext(ctx)); err != nil {
 		// Undo the capacity this request reserved, conditionally: a start
 		// or a concurrent reincarnation that now owns the agent keeps it.
 		s.rollbackReincarnationCapacity(ctx, agent, capHold)
@@ -861,7 +909,7 @@ func brokerIDIfSet(target, id string) string {
 // log and call IAM, like every passthrough gate. A patch (validated and
 // authorized by the caller) is part of the plan and of the config the agent
 // is provisioned with on the target.
-func (s *Server) planReincarnateMove(w http.ResponseWriter, r *http.Request, req ReincarnateAgentRequest, agent *store.Agent, auth *reincarnateAuthority, project *store.Project, dst *store.RuntimeBroker, workspaceModeErr string, cloneMode bool, admittedDeletionClaim int64, patch *reincarnatePatch) {
+func (s *Server) planReincarnateMove(w http.ResponseWriter, r *http.Request, req ReincarnateAgentRequest, agent, scratchAgent *store.Agent, auth *reincarnateAuthority, project *store.Project, dst *store.RuntimeBroker, workspaceModeErr string, cloneMode bool, admittedDeletionClaim int64, patch *reincarnatePatch, pendingFold *reincarnatePendingFoldResult) {
 	ctx := r.Context()
 	src, err := s.store.GetRuntimeBroker(ctx, agent.RuntimeBrokerID)
 	if err != nil {
@@ -909,7 +957,7 @@ func (s *Server) planReincarnateMove(w http.ResponseWriter, r *http.Request, req
 	resolveRegistry := reincarnateImageRegistry(dispatcher, dst.ID)
 	resolveTag := reincarnateImageTag(dispatcher, dst.ID)
 	buildCtx, buildDispatchWarnings := withDispatchWarnings(ctx)
-	fresh, warnings, err := s.buildPatchedAppliedConfig(buildCtx, agent, project, resolveRegistry, resolveTag, patch, dst)
+	fresh, warnings, err := s.buildPatchedAppliedConfig(buildCtx, scratchAgent, project, resolveRegistry, resolveTag, patch, dst)
 	if err != nil {
 		if writeHarnessConfigNotActive(w, err) {
 			return
@@ -954,6 +1002,7 @@ func (s *Server) planReincarnateMove(w http.ResponseWriter, r *http.Request, req
 	}
 	plan := computeReincarnationPlan(agent.AppliedConfig, fresh, warnings, imgCtx)
 	addPatchToPlan(&plan, agent.AppliedConfig, fresh, req)
+	addPendingFoldToPlan(&plan, agent.AppliedConfig, fresh, pendingFold, auditActorFromContext(ctx))
 	s.addPlanReasons(ctx, &plan, agent.AppliedConfig, fresh, req, &runAs)
 	addAuthorityToPlan(&plan, auth)
 	if dst.IsFlat() {

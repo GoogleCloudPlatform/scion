@@ -39,6 +39,12 @@ type AgentPendingConfig struct {
 	// key" when it is applied. Later saves overlay their keys on it.
 	Config map[string]json.RawMessage `json:"config,omitempty"`
 
+	// Held T3 principal/identity edits (ptone/scion#3978).
+	// Stored after save-time validation/authorization; grant ZERO runtime
+	// authority until re-authorized and applied by a reincarnation.
+	AgentRole   string             `json:"agentRole,omitempty"`
+	GCPIdentity *GCPIdentityConfig `json:"gcp_identity,omitempty"`
+
 	// SavedBy is the principal of the most recent save ("user:<id>" or
 	// "agent:<id>"), and SavedByName its display name or email when known.
 	SavedBy     string    `json:"savedBy,omitempty"`
@@ -69,6 +75,12 @@ type AgentPendingConfig struct {
 	// (MarshalJSON drops it).
 	LimitsFormat int `json:"limitsFormat,omitempty"`
 
+	// EnvSaverCanViewEnv records whether the caller that saved Config["env"]
+	// could view the agent's env at save time (ptone/scion#5864 item #3).
+	// Fold time requires EnvSaverCanViewEnv && currentEnvCanView to classify
+	// or apply env removals. Persisted, never returned (MarshalJSON clears it).
+	EnvSaverCanViewEnv bool `json:"envSaverCanViewEnv,omitempty"`
+
 	// envResponseVisible gates whether MarshalJSON includes config.env and
 	// the telemetry cloud-export headers, exactly like
 	// AgentAppliedConfig.envResponseVisible: false unless ResponseView set
@@ -82,7 +94,7 @@ type AgentPendingConfig struct {
 
 // IsEmpty reports whether p holds no pending edit.
 func (p *AgentPendingConfig) IsEmpty() bool {
-	return p == nil || len(p.Config) == 0
+	return p == nil || (len(p.Config) == 0 && p.AgentRole == "" && p.GCPIdentity == nil)
 }
 
 // Clone returns a deep copy of p (nil for nil). The raw values are copied
@@ -92,6 +104,10 @@ func (p *AgentPendingConfig) Clone() *AgentPendingConfig {
 		return nil
 	}
 	out := *p
+	if p.GCPIdentity != nil {
+		g := *p.GCPIdentity
+		out.GCPIdentity = &g
+	}
 	if p.Config != nil {
 		out.Config = make(map[string]json.RawMessage, len(p.Config))
 		for k, v := range p.Config {
@@ -139,6 +155,7 @@ func (p AgentPendingConfig) MarshalJSON() ([]byte, error) {
 	out := alias(p)
 	out.KeySavers = nil
 	out.LimitsFormat = 0
+	out.EnvSaverCanViewEnv = false
 	out.Config = redactPendingConfigForResponse(p.Config, p.envResponseVisible, p.githubTokenInstallationOnly)
 	return json.Marshal(out)
 }

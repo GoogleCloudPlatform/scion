@@ -572,18 +572,34 @@ func TestAgentPendingConfig_FlagOffKeepsTodayBehaviour(t *testing.T) {
 	})
 }
 
-// TestAgentPendingConfig_AgentRoleRefusedWithHeldEdits: with held edits on,
-// a PATCH naming agentRole is refused (409) and writes nothing.
-func TestAgentPendingConfig_AgentRoleRefusedWithHeldEdits(t *testing.T) {
+// TestAgentPendingConfig_AgentRoleHeldWithHeldEdits: with held edits on,
+// a PATCH naming agentRole in a non-created phase holds it in PendingConfig
+// without mutating AppliedConfig or DelegationEdge; in created phase it is
+// refused with 409.
+func TestAgentPendingConfig_AgentRoleHeldWithHeldEdits(t *testing.T) {
 	srv, s, _, agent := heldEditsFixture(t, state.PhaseRunning)
-	rec := doRequest(t, srv, http.MethodPatch, "/api/v1/agents/"+agent.ID, map[string]interface{}{
+	resp := patchPending(t, srv, agent.ID, map[string]interface{}{
+		"agentRole": "readonly", "name": "renamed",
+	})
+	assert.Equal(t, []string{"name"}, resp.Disposition.Applied)
+	assert.Equal(t, []string{"agentRole"}, resp.Disposition.HeldForReincarnate)
+	require.NotNil(t, resp.PendingConfig)
+	assert.Equal(t, "readonly", resp.PendingConfig.AgentRole)
+	after := pendingReloadAgent(t, s, agent.ID)
+	assert.Equal(t, "renamed", after.Name)
+	assert.NotEqual(t, "readonly", after.AppliedConfig.AgentRole, "zero runtime authority granted on save")
+	require.NotNil(t, after.PendingConfig)
+	assert.Equal(t, "readonly", after.PendingConfig.AgentRole)
+
+	// In created phase, agentRole stays locked (409).
+	srv2, s2, _, created := heldEditsFixture(t, state.PhaseCreated)
+	rec := doRequest(t, srv2, http.MethodPatch, "/api/v1/agents/"+created.ID, map[string]interface{}{
 		"agentRole": "readonly", "name": "renamed",
 	})
 	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), "reincarnating")
-	after := pendingReloadAgent(t, s, agent.ID)
-	assert.Equal(t, agent.Name, after.Name)
-	assert.Equal(t, agent.StateVersion, after.StateVersion)
+	afterCreated := pendingReloadAgent(t, s2, created.ID)
+	assert.Equal(t, created.Name, afterCreated.Name)
+	assert.Nil(t, afterCreated.PendingConfig)
 }
 
 // TestAgentPendingConfig_SaveValidation: a held save runs the live PATCH's

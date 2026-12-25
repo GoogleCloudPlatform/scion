@@ -332,3 +332,32 @@ func TestReincarnate_ConflictKeepsHubReason(t *testing.T) {
 	assert.Contains(t, err.Error(), "a start is in progress for this agent")
 	assert.NotContains(t, err.Error(), "already pending")
 }
+
+func TestFprintReincarnationPlan_PendingAppliedAndSkipped(t *testing.T) {
+	plan := hubclient.ReincarnationPlan{
+		Template:       hubclient.FieldChange{Old: "default", New: "default"},
+		Image:          hubclient.FieldChange{Old: "img:v1", New: "img:v1"},
+		HarnessCfg:     hubclient.FieldChange{Old: "h1", New: "h1"},
+		Model:          hubclient.FieldChange{Old: "m1", New: "m1"},
+		Branch:         "main",
+		ServiceAccount: &hubclient.FieldChange{Old: "block", New: "worker@proj.iam.gserviceaccount.com"},
+		PendingApplied: []string{"config.system_prompt", "gcp_identity"},
+		PendingSkipped: []hubclient.PendingSkippedEdit{
+			{Key: "agentRole", Reason: "self-reincarnation cannot apply held role or GCP identity edits"},
+		},
+	}
+
+	var out, errOut strings.Builder
+	fprintReincarnationPlan(&out, &errOut, plan)
+	got := out.String()
+	assert.Contains(t, got, "  Pending edits: config.system_prompt, gcp_identity\n")
+	assert.Contains(t, got, "  Pending skipped:\n    - agentRole: self-reincarnation cannot apply held role or GCP identity edits\n")
+
+	// JSON round-trip preserves pendingApplied and pendingSkipped.
+	raw, err := json.Marshal(plan)
+	require.NoError(t, err)
+	var decoded hubclient.ReincarnationPlan
+	require.NoError(t, json.Unmarshal(raw, &decoded))
+	assert.Equal(t, plan.PendingApplied, decoded.PendingApplied)
+	assert.Equal(t, plan.PendingSkipped, decoded.PendingSkipped)
+}

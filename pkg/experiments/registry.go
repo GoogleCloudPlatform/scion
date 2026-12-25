@@ -380,19 +380,18 @@ const PortView = "hub.port_view"
 // or not it is on.
 const AgentEdit = "web.agent_edit"
 
-// AgentEditHeld gates held config edits (ptone/scion#3976): while it is on,
-// a config edit of an agent with a live or transitional container is kept
+// AgentEditHeld gates held config edits (ptone/scion#3976, #3978): while it is
+// on, a config edit of an agent with a live or transitional container is kept
 // as the agent's pending config and applied at its next start, a
-// provision-rendered key is kept pending, an edit a start does not bring
-// into effect (a clear or removal the broker does not apply at start, and
-// the whole key of a collection edit with such a part) stays pending until
-// a reincarnation applies pending edits, and DELETE
-// /api/v1/agents/{id}/pending-config discards pending edits. A
-// reincarnation does not apply pending edits yet (ptone/scion#3978), so it
-// must stay off until that lands. While it is off the hub refuses a config
-// edit of such an agent, as before, applies no stored pending config and
-// returns none, and clears it at the agent's next start or config edit, so
-// a stale pending value cannot later override a newer one. It has its own
+// provision-rendered or principal (T2/T3) key is kept pending until
+// reincarnation, an edit a start does not bring into effect (a clear or
+// removal the broker does not apply at start, and the whole key of a
+// collection edit with such a part) stays pending until reincarnation applies
+// pending edits, and DELETE /api/v1/agents/{id}/pending-config discards
+// pending edits. While it is off the hub refuses a config edit of such an
+// agent, as before, applies no stored pending config and returns none, and
+// clears it at the agent's next start, config edit, or reincarnation, so a
+// stale pending value cannot later override a newer one. It has its own
 // switch separate from the Edit page experiment (AgentEdit); the web layer
 // only mirrors the hub's check.
 const AgentEditHeld = "hub.agent_edit_held"
@@ -1481,7 +1480,7 @@ var compiled = []Experiment{
 	{
 		Name:        AgentEditHeld,
 		Title:       "Held edits for running agents",
-		Description: "Lets an agent config edit be saved while the agent is running or starting: the hub keeps it as the agent's pending config and applies it at the next start, restart or resume. System prompt, agent instructions, skills, services and secrets edits are kept pending; when the agent's Runtime Broker re-renders at start (changedFields), all but secrets are applied like other edits. What a start does not bring into effect stays pending until reincarnation applies pending edits: clears and removals only a reincarnation applies, and the whole key of a collection edit that has such a part, including the parts a start could apply. Pending edits can be discarded. While off, a config edit of a running agent is refused as before; stored pending edits are not applied or shown, and are cleared at the agent's next start or config edit.",
+		Description: "Lets an agent config edit be saved while the agent is running or starting: the hub keeps it as the agent's pending config and applies it at the next start, restart or resume. System prompt, agent instructions, skills, services, secrets, role, and GCP identity edits are kept pending until reincarnation; when the agent's Runtime Broker re-renders at start (changedFields), T2 config keys other than secrets are applied like other edits. What a start does not bring into effect stays pending until reincarnation applies pending edits: clears and removals only a reincarnation applies, and the whole key of a collection edit that has such a part, including the parts a start could apply. Pending edits can be discarded. While off, a config edit of a running agent is refused as before; stored pending edits are not applied or shown, and are cleared at the agent's next start, config edit, or reincarnation.",
 		Default:     true,
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
