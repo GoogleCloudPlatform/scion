@@ -170,7 +170,33 @@ func computePreviewHash(snap *store.UserMergeSnapshot) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (s *Service) validateMergeEligibility(ctx context.Context, snap *store.UserMergeSnapshot) error {
+func allowSelfServiceMergeFromStore(ctx context.Context, st store.Store) (bool, error) {
+	if st == nil {
+		return false, errors.New("store not configured")
+	}
+	row, err := st.GetHubSetting(ctx, "access")
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return true, nil
+		}
+		return false, err
+	}
+	if row == nil || len(strings.TrimSpace(string(row.Value))) == 0 {
+		return true, nil
+	}
+	var access struct {
+		AllowSelfServiceMerge *bool `json:"allow_self_service_merge,omitempty"`
+	}
+	if err := json.Unmarshal(row.Value, &access); err != nil {
+		return false, err
+	}
+	if access.AllowSelfServiceMerge == nil {
+		return true, nil
+	}
+	return *access.AllowSelfServiceMerge, nil
+}
+
+func (s *Service) validateMergeEligibility(ctx context.Context, st store.Store, snap *store.UserMergeSnapshot) error {
 	if snap == nil || snap.Source == nil || snap.Target == nil {
 		return store.ErrNotFound
 	}
@@ -188,10 +214,14 @@ func (s *Service) validateMergeEligibility(ctx context.Context, snap *store.User
 		if googleid.IsGoogleServiceAccount(em) || s.deps.IsReservedIdentity(em) {
 			return ErrServiceAccountNotAllowed
 		}
-		if isSA, err := s.deps.IsRegisteredGCPSA(ctx, em); err != nil {
-			return err
-		} else if isSA {
-			return ErrServiceAccountNotAllowed
+		if st != nil && em != "" {
+			sas, err := st.ListGCPServiceAccounts(ctx, store.GCPServiceAccountFilter{Email: em})
+			if err != nil {
+				return err
+			}
+			if len(sas) > 0 {
+				return ErrServiceAccountNotAllowed
+			}
 		}
 	}
 	if snap.SourceHasActiveDeletion || snap.TargetHasActiveDeletion {
@@ -434,7 +464,7 @@ func (s *Service) HandleAdminMergePreview(w http.ResponseWriter, r *http.Request
 		if inspectErr != nil {
 			return inspectErr
 		}
-		return s.validateMergeEligibility(ctx, snap)
+		return s.validateMergeEligibility(ctx, tx, snap)
 	})
 	if err != nil {
 		writeMergeError(w, err)
@@ -824,7 +854,7 @@ func (s *Service) CompleteMergeVerify(ctx context.Context, sessUser SessionUser,
 	if err != nil {
 		return redirectAfter, "", err
 	}
-	if err := s.validateMergeEligibility(ctx, snap); err != nil {
+	if err := s.validateMergeEligibility(ctx, s.deps.Store(), snap); err != nil {
 		return redirectAfter, "", err
 	}
 	if err := s.checkSelfServicePolicy(ctx, s.deps.Store(), snap); err != nil {
@@ -908,7 +938,7 @@ func (s *Service) HandleSelfServiceMergePreview(w http.ResponseWriter, r *http.R
 		if inspectErr != nil {
 			return inspectErr
 		}
-		if err := s.validateMergeEligibility(ctx, snap); err != nil {
+		if err := s.validateMergeEligibility(ctx, tx, snap); err != nil {
 			return err
 		}
 		return s.checkSelfServicePolicy(ctx, tx, snap)
@@ -1018,8 +1048,8 @@ func (s *Service) commitMerge(
 		}
 
 		if mode == store.UserMergeModeSelfService {
-			// Re-check live DB allow_self_service_merge inside the commit lock (PR3-V2-SEC-3).
-			allowed, allowErr := s.deps.AllowSelfServiceMerge(ctx)
+			// Re-check live DB allow_self_service_merge inside the commit lock using tx (PR3-V2-SEC-3).
+			allowed, allowErr := allowSelfServiceMergeFromStore(ctx, tx)
 			if allowErr != nil {
 				return allowErr
 			}
@@ -1056,7 +1086,7 @@ func (s *Service) commitMerge(
 		if err != nil {
 			return err
 		}
-		if err := s.validateMergeEligibility(ctx, snap); err != nil {
+		if err := s.validateMergeEligibility(ctx, tx, snap); err != nil {
 			return err
 		}
 		if len(snap.SourceRunningAgentIDs) > 0 {
