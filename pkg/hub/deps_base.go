@@ -284,12 +284,14 @@ func (d desktopDeps) CallerIdentity(ctx context.Context) (desktops.Caller, bool)
 		return desktops.Caller{
 			PrincipalID:   user.ID(),
 			PrincipalKind: store.DesktopPrincipalHuman,
+			IsAdmin:       d.s.isHubAdminIdentity(ctx, user),
 		}, true
 	}
 	if ag := GetAgentIdentityFromContext(ctx); ag != nil {
 		return desktops.Caller{
 			PrincipalID:   ag.ID(),
 			PrincipalKind: store.DesktopPrincipalAgent,
+			IsAdmin:       false,
 		}, true
 	}
 	return desktops.Caller{}, false

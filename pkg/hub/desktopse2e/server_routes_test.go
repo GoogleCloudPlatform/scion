@@ -269,3 +269,207 @@ func TestComponent_RealHubServer_DesktopLifecycleStreamHandoffConfirmDelete(t *t
 	_, _, wsErr := ws.ReadMessage()
 	assert.Error(t, wsErr, "delete through real Hub server must close live stream")
 }
+
+func TestComponent_RealHubServer_AdminManagementAndBoundaryIsolation(t *testing.T) {
+	client := enttest.NewClient(t)
+	st := entadapter.NewCompositeStore(client)
+	ctx := context.Background()
+
+	expPayload, err := json.Marshal(map[string]any{
+		"overrides": map[string]bool{
+			experiments.Desktops: true,
+		},
+	})
+	require.NoError(t, err)
+	_, err = st.UpsertHubSetting(ctx, "experiments", expPayload, "test", 0, "managed")
+	require.NoError(t, err)
+
+	proj := &store.Project{
+		ID:     uuid.NewString(),
+		Name:   "real-hub-admin-desktops",
+		Slug:   "real-hub-admin-desktops",
+		Labels: map[string]string{desktops.ProjectExperimentOptInLabel: "true"},
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+
+	broker := &store.RuntimeBroker{
+		ID:     uuid.NewString(),
+		Name:   "flat-linux-admin-test",
+		Slug:   "flat-linux-admin-test",
+		Status: store.BrokerStatusOnline,
+		Capabilities: &store.BrokerCapabilities{
+			SupportedWorkloads: []string{store.BrokerWorkloadDesktops},
+			EnabledWorkloads:   []string{store.BrokerWorkloadDesktops},
+		},
+	}
+	require.NoError(t, st.CreateRuntimeBroker(ctx, broker))
+	require.NoError(t, st.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID:  proj.ID,
+		BrokerID:   broker.ID,
+		BrokerName: broker.Name,
+		Status:     store.BrokerStatusOnline,
+	}))
+
+	adapter := desktops.NewLocalBrokerAdapter()
+	adapter.RegisterBroker(broker.ID, desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
+		BrokerID:           broker.ID,
+		TargetID:           "linux:" + broker.ID,
+		SupportedWorkloads: []string{store.BrokerWorkloadDesktops},
+		EnabledWorkloads:   []string{store.BrokerWorkloadDesktops},
+		MaxDesktops:        2,
+		SourceFactory: func(ctx context.Context, desktopID, allocationID string) (desktop.CaptureSource, error) {
+			return desktop.NewSyntheticCaptureSource(desktop.MakeLiveTestFrame(32, 24, 1, 0x42)), nil
+		},
+	}))
+
+	cfg := hub.DefaultServerConfig()
+	cfg.DevAuthToken = "scion_dev_0123456789abcdef0123456789abcdef"
+	cfg.Debug = true
+	cfg.DesktopBrokerAdapter = adapter
+	srv, err := hub.New(cfg, st)
+	require.NoError(t, err)
+	ops := hub.NewOperationalSettings(st, koanf.New("."), koanf.New("."))
+	_, err = ops.Refresh(ctx)
+	require.NoError(t, err)
+	srv.SetOperationalSettings(ops)
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+
+	httpSrv := httptest.NewServer(srv.Handler())
+	t.Cleanup(httpSrv.Close)
+
+	// Seed a non-participant Hub admin user and a non-admin non-participant user.
+	hubAdminUser := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "hub-admin@example.com",
+		DisplayName: "Hub Admin",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	require.NoError(t, st.CreateUser(ctx, hubAdminUser))
+	hubAdminRD, err := st.GetRoleDefinitionByName(ctx, store.SystemRoleHubAdmin, store.RoleScopeSystem)
+	require.NoError(t, err)
+	_, err = st.CreateRoleBinding(ctx, &store.RoleBinding{
+		ID:               uuid.NewString(),
+		RoleDefinitionID: hubAdminRD.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      hubAdminUser.ID,
+		ScopeType:        store.RoleScopeSystem,
+		ScopeID:          "",
+	})
+	require.NoError(t, err)
+	adminToken, _, err := srv.GetUserTokenService().MintAccessToken(hub.UserTokenSubject{
+		UserID:      hubAdminUser.ID,
+		Email:       hubAdminUser.Email,
+		DisplayName: hubAdminUser.DisplayName,
+		Role:        hubAdminUser.Role,
+		ClientType:  hub.ClientTypeWeb,
+	})
+	require.NoError(t, err)
+
+	nonAdminUser := &store.User{
+		ID:          uuid.NewString(),
+		Email:       "outsider@example.com",
+		DisplayName: "Outsider",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}
+	require.NoError(t, st.CreateUser(ctx, nonAdminUser))
+	nonAdminToken, _, err := srv.GetUserTokenService().MintAccessToken(hub.UserTokenSubject{
+		UserID:      nonAdminUser.ID,
+		Email:       nonAdminUser.Email,
+		DisplayName: nonAdminUser.DisplayName,
+		Role:        nonAdminUser.Role,
+		ClientType:  hub.ClientTypeWeb,
+	})
+	require.NoError(t, err)
+
+	// Seed a non-participant agent and mint a valid agent token.
+	agentID := uuid.NewString()
+	require.NoError(t, st.CreateAgent(ctx, &store.Agent{
+		ID:        agentID,
+		Slug:      "non-part-agent",
+		Name:      "Non-Participant Agent",
+		ProjectID: proj.ID,
+		Phase:     "running",
+	}))
+	agentToken, agentCred, err := srv.GetAgentTokenService().SignAgentToken(hub.AgentTokenGrant{
+		AgentID:   agentID,
+		ProjectID: proj.ID,
+		AgentName: "non-part-agent",
+		Scopes:    []hub.AgentTokenScope{hub.ScopeAgentStatusUpdate},
+	}, "run-1")
+	require.NoError(t, err)
+	if agentCred != nil {
+		require.NoError(t, st.CreateAgentCredential(ctx, agentCred))
+	}
+
+	doReqWithToken := func(token, method, path string, body any) *http.Response {
+		t.Helper()
+		var buf bytes.Buffer
+		if body != nil {
+			require.NoError(t, json.NewEncoder(&buf).Encode(body))
+		}
+		req, reqErr := http.NewRequest(method, httpSrv.URL+path, &buf)
+		require.NoError(t, reqErr)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, doErr := http.DefaultClient.Do(req)
+		require.NoError(t, doErr)
+		return resp
+	}
+
+	// Creator (dev auth) creates desktop.
+	createResp := doReqWithToken(cfg.DevAuthToken, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{
+		Name: "Admin Boundary Desk",
+	})
+	require.Equal(t, http.StatusCreated, createResp.StatusCode)
+	var created desktops.DesktopResponse
+	require.NoError(t, json.NewDecoder(createResp.Body).Decode(&created))
+	_ = createResp.Body.Close()
+
+	// 1. Non-admin non-participant user receives 403 on participant management and DELETE.
+	r := doReqWithToken(nonAdminToken, http.MethodPost, "/api/v1/desktops/"+created.ID+"/participants", desktops.AddParticipantRequest{
+		PrincipalID: "someone", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer,
+	})
+	assert.Equal(t, http.StatusForbidden, r.StatusCode)
+	_ = r.Body.Close()
+
+	r = doReqWithToken(nonAdminToken, http.MethodDelete, "/api/v1/desktops/"+created.ID, nil)
+	assert.Equal(t, http.StatusForbidden, r.StatusCode)
+	_ = r.Body.Close()
+
+	// 2. Agent token (non-participant) receives 403 on participant management and DELETE.
+	r = doReqWithToken(agentToken, http.MethodPost, "/api/v1/desktops/"+created.ID+"/participants", desktops.AddParticipantRequest{
+		PrincipalID: "someone", PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer,
+	})
+	assert.Equal(t, http.StatusForbidden, r.StatusCode)
+	_ = r.Body.Close()
+
+	r = doReqWithToken(agentToken, http.MethodDelete, "/api/v1/desktops/"+created.ID, nil)
+	assert.Equal(t, http.StatusForbidden, r.StatusCode)
+	_ = r.Body.Close()
+
+	// 3. Non-participant Hub admin receives 403 on /stream (live view) and
+	// /control/take (driving rights) — administrative cleanup/management MUST
+	// NOT automatically confer viewing, capture, or driving rights.
+	r = doReqWithToken(adminToken, http.MethodGet, "/api/v1/desktops/"+created.ID+"/stream", nil)
+	assert.Equal(t, http.StatusForbidden, r.StatusCode, "non-participant Hub admin must not open live stream")
+	_ = r.Body.Close()
+
+	r = doReqWithToken(adminToken, http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/take", desktops.ControlRequest{
+		ConnectionID: "admin-conn",
+	})
+	assert.Equal(t, http.StatusForbidden, r.StatusCode, "non-participant Hub admin must not take control")
+	_ = r.Body.Close()
+
+	// 4. Non-participant Hub admin CAN manage participants and DELETE the desktop.
+	r = doReqWithToken(adminToken, http.MethodPost, "/api/v1/desktops/"+created.ID+"/participants", desktops.AddParticipantRequest{
+		PrincipalID: nonAdminUser.ID, PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer,
+	})
+	assert.Equal(t, http.StatusOK, r.StatusCode, "non-participant Hub admin must be able to manage participants")
+	_ = r.Body.Close()
+
+	r = doReqWithToken(adminToken, http.MethodDelete, "/api/v1/desktops/"+created.ID, nil)
+	assert.Equal(t, http.StatusOK, r.StatusCode, "non-participant Hub admin must be able to delete desktop")
+	_ = r.Body.Close()
+}
