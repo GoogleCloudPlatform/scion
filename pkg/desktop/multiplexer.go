@@ -1,0 +1,1121 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package desktop
+
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gorilla/websocket"
+)
+
+// Default viewer connection limits.
+const (
+	DefaultMaxViewers  = 16
+	DefaultWSReadLimit = 64 * 1024 // 64 KiB
+)
+
+// defaultCheckOrigin enforces same-origin host matching when an Origin header
+// is present, rejecting cross-origin browser WebSocket upgrades.
+func defaultCheckOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
+}
+
+// CaptureSource abstracts the single upstream desktop capture & input
+// connection (either a real TCP RFB/WayVNC endpoint via RFBCaptureSource or an
+// in-memory SyntheticCaptureSource for simulation/component tests).
+type CaptureSource interface {
+	InputSink
+	// Start begins reading frames from upstream and calls onFrame for each
+	// framebuffer update until ctx is cancelled or Close is called.
+	Start(ctx context.Context, onFrame func(*Framebuffer)) error
+	// LatestFrame returns the most recently captured framebuffer (may be nil).
+	LatestFrame() *Framebuffer
+	// Close tears down the upstream capture connection.
+	Close() error
+}
+
+// ViewerIdentity describes the authenticated principal and role of a viewer
+// WebSocket connection.
+type ViewerIdentity struct {
+	ViewerID      string
+	PrincipalID   string
+	PrincipalKind string
+	Role          string // "owner", "operator", "viewer"
+}
+
+// outboundFrame binds an encoded RFB framebuffer update to the exact capture
+// and observation metadata that produced it so the WS writer records delivery
+// only after WriteMessage succeeds and revalidates against current gate state.
+type outboundFrame struct {
+	payload    []byte
+	sessionGen int64
+	controlGen int64
+	obsSeq     uint64
+	width      uint16
+	height     uint16
+	frameSeq   uint64
+	healthy    bool
+}
+
+// viewerConn represents one connected downstream WebSocket RFB viewer.
+type viewerConn struct {
+	id               string
+	identity         ViewerIdentity
+	conn             *websocket.Conn
+	markerNegotiated bool
+	sendCh           chan outboundFrame
+	closeOnce        sync.Once
+	closedCh         chan struct{}
+	sendBlocked      atomic.Bool
+}
+
+func (v *viewerConn) enqueue(frame outboundFrame) {
+	select {
+	case <-v.closedCh:
+		return
+	default:
+	}
+	// Coalesce to the single latest frame: drop any unread older frame before
+	// inserting frame so memory is O(1) per viewer and viewers see fresh state.
+	select {
+	case v.sendCh <- frame:
+		return
+	default:
+		select {
+		case <-v.sendCh:
+			v.sendBlocked.Store(true)
+		default:
+		}
+		select {
+		case v.sendCh <- frame:
+		default:
+		}
+	}
+}
+
+func (v *viewerConn) close() {
+	v.closeOnce.Do(func() {
+		close(v.closedCh)
+		if v.conn != nil {
+			_ = v.conn.Close()
+		}
+	})
+}
+
+// SessionMultiplexer connects ONCE to a CaptureSource and fans out framebuffer
+// updates to N independent WebSocket RFB viewers (noVNC-compatible) in either
+// connection order (driver-first or observer-first), while routing all
+// client-to-server input through the authoritative InputGate.
+type SessionMultiplexer struct {
+	mu              sync.RWMutex
+	allocationID    string
+	desktopName     string
+	source          CaptureSource
+	gate            *InputGate
+	viewers         map[string]*viewerConn
+	revocationEpoch uint64
+	maxViewers      int
+	wsReadLimit     int64
+	latestFrame     *Framebuffer
+	closed          bool
+	cancelSource    context.CancelFunc
+	viewerSeq       atomic.Int64
+	upgrader        websocket.Upgrader
+	beforeWriteHook func(viewerID string)
+}
+
+// NewSessionMultiplexer creates a single-capture multiplexer backed by source
+// and fenced to allocationID.
+func NewSessionMultiplexer(allocationID, desktopName string, sessionGen, controlGen int64, source CaptureSource) *SessionMultiplexer {
+	if desktopName == "" {
+		desktopName = "Scion Desktop"
+	}
+	gate := NewInputGate(sessionGen, controlGen, source)
+	gate.SetInstanceID(allocationID)
+	m := &SessionMultiplexer{
+		allocationID: allocationID,
+		desktopName:  desktopName,
+		source:       source,
+		gate:         gate,
+		viewers:      make(map[string]*viewerConn),
+		maxViewers:   DefaultMaxViewers,
+		wsReadLimit:  DefaultWSReadLimit,
+		upgrader: websocket.Upgrader{
+			Subprotocols: []string{"binary"},
+			CheckOrigin:  defaultCheckOrigin,
+		},
+	}
+	if rfbSrc, ok := source.(*RFBCaptureSource); ok {
+		rfbSrc.SetLivenessCallbacks(gate.RecordCaptureLiveness, gate.MarkCaptureStalled)
+	}
+	if initial := source.LatestFrame(); initial != nil {
+		m.onUpstreamFrame(initial)
+	}
+	return m
+}
+
+// SetBeforeWriteHook installs an optional hook invoked in the WebSocket writer
+// goroutine immediately before WriteMessage (for deterministic blocked-writer
+// and superseded-refresh tests).
+func (m *SessionMultiplexer) SetBeforeWriteHook(fn func(viewerID string)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.beforeWriteHook = fn
+}
+
+// UpdatePrincipalRole updates the cached role for all live viewers of
+// principalID under m.mu and advances revocationEpoch so concurrent upgrades
+// observe the updated role atomically.
+func (m *SessionMultiplexer) UpdatePrincipalRole(principalID, newRole string) {
+	m.mu.Lock()
+	m.revocationEpoch++
+	for _, v := range m.viewers {
+		if v.identity.PrincipalID == principalID {
+			v.identity.Role = newRole
+		}
+	}
+	m.gate.UpdateViewerRoles(principalID, newRole)
+	m.mu.Unlock()
+}
+
+// ScheduleRenewal enqueues a complete healthy current full frame for every
+// connected viewer that currently owes observation renewal (including on an
+// idle desktop with no upstream pixel changes).
+func (m *SessionMultiplexer) ScheduleRenewal() {
+	m.mu.RLock()
+	if m.closed {
+		m.mu.RUnlock()
+		return
+	}
+	cur := m.latestFrame
+	viewers := make([]*viewerConn, 0, len(m.viewers))
+	for _, v := range m.viewers {
+		viewers = append(viewers, v)
+	}
+	m.mu.RUnlock()
+
+	if cur == nil || cur.OutputPowerOff || !cur.CaptureHealthy || cur.CaptureStalled || cur.Width == 0 || cur.Height == 0 {
+		return
+	}
+	st := m.gate.Status()
+	if !st.FrameReady {
+		return
+	}
+	encoded := EncodeRFBFramebufferUpdateRaw(cur)
+	if len(encoded) == 0 {
+		return
+	}
+	for _, v := range viewers {
+		needs, obsSeq, sessGen, ctrlGen := m.gate.ViewerNeedsRenewal(v.id)
+		if !needs || obsSeq == 0 {
+			continue
+		}
+		v.enqueue(outboundFrame{
+			payload:    encoded,
+			sessionGen: sessGen,
+			controlGen: ctrlGen,
+			obsSeq:     obsSeq,
+			width:      cur.Width,
+			height:     cur.Height,
+			frameSeq:   cur.Sequence,
+			healthy:    true,
+		})
+	}
+}
+
+// ActivateOperator activates principalID on the host gate for allocationID,
+// expectedGen, and optional explicit drivingConnID, and immediately schedules
+// full-frame renewal for connected viewers so idle desktops progress without
+// upstream pixel change.
+func (m *SessionMultiplexer) ActivateOperator(allocationID string, expectedGen int64, principalID, principalKind, drivingConnID string) error {
+	if err := m.gate.ActivateOperator(allocationID, expectedGen, principalID, principalKind, drivingConnID); err != nil {
+		return err
+	}
+	m.ScheduleRenewal()
+	return nil
+}
+
+// RequireFreshObservation invalidates viewer observation readiness and
+// immediately schedules full-frame renewal for connected viewers.
+func (m *SessionMultiplexer) RequireFreshObservation() {
+	m.gate.RequireFreshObservation()
+	m.ScheduleRenewal()
+}
+
+// SetCheckOrigin overrides the WebSocket Origin validator (e.g. with the Hub's
+// origin checker).
+func (m *SessionMultiplexer) SetCheckOrigin(fn func(*http.Request) bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if fn != nil {
+		m.upgrader.CheckOrigin = fn
+	}
+}
+
+// SetMaxViewers configures the maximum concurrent viewers allowed on this
+// desktop session.
+func (m *SessionMultiplexer) SetMaxViewers(n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if n > 0 {
+		m.maxViewers = n
+	}
+}
+
+// Start launches the single upstream capture loop in a background goroutine.
+func (m *SessionMultiplexer) Start(parent context.Context) {
+	ctx, cancel := context.WithCancel(parent)
+	m.mu.Lock()
+	m.cancelSource = cancel
+	m.mu.Unlock()
+	go func() {
+		_ = m.source.Start(ctx, m.onUpstreamFrame)
+	}()
+}
+
+// Gate returns the authoritative Host Input Gate for this desktop session.
+func (m *SessionMultiplexer) Gate() *InputGate {
+	return m.gate
+}
+
+// Status returns the live gate & capture readiness status.
+func (m *SessionMultiplexer) Status() GateStatus {
+	return m.gate.Status()
+}
+
+// LiveViewerCount returns the number of currently connected WebSocket viewers.
+func (m *SessionMultiplexer) LiveViewerCount() int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return len(m.viewers)
+}
+
+// DisconnectPrincipal immediately closes all live WebSocket streams belonging
+// to principalID (used on participant revocation) and pauses control if they
+// were the active operator.
+func (m *SessionMultiplexer) DisconnectPrincipal(principalID string) {
+	m.mu.Lock()
+	m.revocationEpoch++
+	var toClose []*viewerConn
+	for id, v := range m.viewers {
+		if v.identity.PrincipalID == principalID {
+			toClose = append(toClose, v)
+			delete(m.viewers, id)
+		}
+	}
+	m.mu.Unlock()
+	for _, v := range toClose {
+		m.gate.UnregisterViewer(v.id)
+		v.close()
+	}
+}
+
+// Close tears down the upstream capture and closes all connected viewer
+// streams (used on Desktop deletion). Safe to call multiple times.
+func (m *SessionMultiplexer) Close() error {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil
+	}
+	m.closed = true
+	cancel := m.cancelSource
+	viewers := make([]*viewerConn, 0, len(m.viewers))
+	for id, v := range m.viewers {
+		viewers = append(viewers, v)
+		delete(m.viewers, id)
+	}
+	m.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	for _, v := range viewers {
+		m.gate.UnregisterViewer(v.id)
+		v.close()
+	}
+	if m.source != nil {
+		return m.source.Close()
+	}
+	return nil
+}
+
+// onUpstreamFrame handles a new frame from the single upstream capture source,
+// updates gray-screen detection on the InputGate, and fans out the encoded RFB
+// FramebufferUpdate to all connected viewers.
+func (m *SessionMultiplexer) onUpstreamFrame(fb *Framebuffer) {
+	m.gate.UpdateFrame(fb)
+
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
+	m.latestFrame = fb
+	viewers := make([]*viewerConn, 0, len(m.viewers))
+	for _, v := range m.viewers {
+		viewers = append(viewers, v)
+	}
+	m.mu.Unlock()
+
+	if fb == nil || fb.OutputPowerOff || fb.Width == 0 || fb.Height == 0 {
+		return
+	}
+	encoded := EncodeRFBFramebufferUpdateRaw(fb)
+	if len(encoded) == 0 {
+		return
+	}
+	isHealthy := fb.CaptureHealthy && !fb.CaptureStalled && !fb.OutputPowerOff
+	for _, v := range viewers {
+		_, obsSeq, sessGen, ctrlGen := m.gate.ViewerNeedsRenewal(v.id)
+		v.enqueue(outboundFrame{
+			payload:    encoded,
+			sessionGen: sessGen,
+			controlGen: ctrlGen,
+			obsSeq:     obsSeq,
+			width:      fb.Width,
+			height:     fb.Height,
+			frameSeq:   fb.Sequence,
+			healthy:    isHealthy,
+		})
+	}
+}
+
+// ServeViewerWS upgrades an authenticated HTTP request to a noVNC-compatible
+// binary RFB 3.8 WebSocket stream, registers the viewer with the InputGate,
+// streams frames from the single capture source, and enforces server-side
+// input gating on every client-to-server message.
+func (m *SessionMultiplexer) ServeViewerWS(w http.ResponseWriter, r *http.Request, ident ViewerIdentity) error {
+	return m.ServeViewerWSAuthorized(w, r, ident, nil)
+}
+
+// ServeViewerWSAuthorized is ServeViewerWS with an optional recheck callback
+// invoked under the multiplexer lock immediately before registering the viewer
+// (fencing concurrent participant revocation against in-flight upgrades).
+func (m *SessionMultiplexer) ServeViewerWSAuthorized(w http.ResponseWriter, r *http.Request, ident ViewerIdentity, recheck func() (string, bool)) error {
+	m.mu.RLock()
+	closed := m.closed
+	latest := m.latestFrame
+	atCap := len(m.viewers) >= m.maxViewers
+	upgrader := m.upgrader
+	readLimit := m.wsReadLimit
+	m.mu.RUnlock()
+	if closed {
+		http.Error(w, "desktop session closed", http.StatusGone)
+		return errors.New("desktop session closed")
+	}
+	if atCap {
+		http.Error(w, "desktop viewer limit reached", http.StatusTooManyRequests)
+		return errors.New("desktop viewer limit reached")
+	}
+
+	markerNegotiated := r.Header.Get(ObservationMarkerHeader) == "1" || r.URL.Query().Get(ObservationMarkerQueryParam) == "1"
+	var respHeader http.Header
+	if markerNegotiated {
+		respHeader = http.Header{ObservationMarkerHeader: []string{"1"}}
+	}
+
+	ws, err := upgrader.Upgrade(w, r, respHeader)
+	if err != nil {
+		return err
+	}
+	ws.SetReadLimit(readLimit)
+
+	viewerID := ident.ViewerID
+	if viewerID == "" {
+		viewerID = fmt.Sprintf("v-%d", m.viewerSeq.Add(1))
+		ident.ViewerID = viewerID
+	}
+
+	vc := &viewerConn{
+		id:               viewerID,
+		identity:         ident,
+		conn:             ws,
+		markerNegotiated: markerNegotiated,
+		sendCh:           make(chan outboundFrame, 1),
+		closedCh:         make(chan struct{}),
+	}
+
+	// Perform RFB 3.8 handshake directly on the WebSocket binary stream
+	// (compatible with noVNC and standard WebSocket RFB clients).
+	initW, initH := uint16(1024), uint16(768)
+	if latest != nil && latest.Width > 0 && latest.Height > 0 {
+		initW, initH = latest.Width, latest.Height
+	}
+	if err := m.performRFBServerHandshake(ws, initW, initH); err != nil {
+		vc.close()
+		return err
+	}
+
+	// Register viewer without holding m.mu across DB I/O: check revocationEpoch
+	// before calling recheck outside the lock, then validate epoch + register
+	// both mux viewer and gate role atomically inside m.mu.
+	const maxRecheckAttempts = 3
+	registered := false
+	for attempt := 0; attempt < maxRecheckAttempts; attempt++ {
+		m.mu.RLock()
+		epochBefore := m.revocationEpoch
+		m.mu.RUnlock()
+
+		if recheck != nil {
+			role, stillAllowed := recheck()
+			if !stillAllowed {
+				vc.close()
+				return errors.New("participant access revoked during stream handshake")
+			}
+			if role != "" {
+				ident.Role = role
+				vc.identity.Role = role
+			}
+		}
+
+		m.mu.Lock()
+		if m.closed || len(m.viewers) >= m.maxViewers {
+			m.mu.Unlock()
+			vc.close()
+			return errors.New("desktop session unavailable")
+		}
+		if recheck != nil && m.revocationEpoch != epochBefore {
+			m.mu.Unlock()
+			continue
+		}
+		m.viewers[viewerID] = vc
+		m.gate.RegisterViewer(viewerID, ident.PrincipalID, ident.PrincipalKind, ident.Role)
+		latest = m.latestFrame
+		registered = true
+		m.mu.Unlock()
+		break
+	}
+	if !registered {
+		vc.close()
+		return errors.New("concurrent revocation raced with stream registration")
+	}
+
+	// Immediately enqueue the latest non-empty frame so late-joining viewers
+	// (in either driver-first or observer-first order) see the live screen
+	// right away; delivery is recorded strictly AFTER WriteMessage succeeds.
+	if latest != nil && !latest.OutputPowerOff && latest.Width > 0 && latest.Height > 0 {
+		if encoded := EncodeRFBFramebufferUpdateRaw(latest); len(encoded) > 0 {
+			_, obsSeq, sessGen, ctrlGen := m.gate.ViewerNeedsRenewal(viewerID)
+			vc.enqueue(outboundFrame{
+				payload:    encoded,
+				sessionGen: sessGen,
+				controlGen: ctrlGen,
+				obsSeq:     obsSeq,
+				width:      latest.Width,
+				height:     latest.Height,
+				frameSeq:   latest.Sequence,
+				healthy:    latest.CaptureHealthy && !latest.CaptureStalled,
+			})
+		}
+	}
+
+	defer func() {
+		m.mu.Lock()
+		delete(m.viewers, viewerID)
+		m.mu.Unlock()
+		// Disconnecting a viewer leaves the underlying desktop allocation alive
+		// and pauses control if the active operator's last tab disconnected.
+		m.gate.UnregisterViewer(viewerID)
+		vc.close()
+	}()
+
+	// Writer goroutine: delivery is recorded strictly AFTER WriteMessage succeeds.
+	go func() {
+		for {
+			select {
+			case <-vc.closedCh:
+				return
+			case item := <-vc.sendCh:
+				m.mu.RLock()
+				hook := m.beforeWriteHook
+				m.mu.RUnlock()
+				if hook != nil {
+					hook(viewerID)
+				}
+				_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
+				if err := ws.WriteMessage(websocket.BinaryMessage, item.payload); err != nil {
+					vc.close()
+					return
+				}
+				if item.healthy && item.obsSeq > 0 {
+					marker, ok := m.gate.CompleteFrameWrite(viewerID, item.obsSeq, item.sessionGen, item.controlGen, item.width, item.height, item.frameSeq)
+					if ok && vc.markerNegotiated {
+						if markerBytes, err := json.Marshal(marker); err == nil {
+							_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
+							if err := ws.WriteMessage(websocket.TextMessage, markerBytes); err != nil {
+								vc.close()
+								return
+							}
+						}
+					}
+				}
+			}
+		}
+	}()
+
+	// Reader loop: parse RFB client messages, enforce InputGate on all input.
+	for {
+		msgType, data, err := ws.ReadMessage()
+		if err != nil {
+			return nil
+		}
+		if msgType != websocket.BinaryMessage || len(data) == 0 {
+			continue
+		}
+		// FramebufferUpdateRequest NEVER confers observation readiness on its
+		// own; an incremental request while renewal is owed triggers a full
+		// refresh even on an idle desktop with unchanged pixels.
+		if data[0] == RFBMsgFramebufferUpdateRequest && len(data) >= 10 {
+			incremental := data[1] != 0
+			needs, obsSeq, sessGen, ctrlGen := m.gate.ViewerNeedsRenewal(viewerID)
+			if !incremental || needs {
+				m.mu.RLock()
+				cur := m.latestFrame
+				m.mu.RUnlock()
+				if cur != nil && !cur.OutputPowerOff && cur.Width > 0 && cur.Height > 0 {
+					if encoded := EncodeRFBFramebufferUpdateRaw(cur); len(encoded) > 0 {
+						vc.enqueue(outboundFrame{
+							payload:    encoded,
+							sessionGen: sessGen,
+							controlGen: ctrlGen,
+							obsSeq:     obsSeq,
+							width:      cur.Width,
+							height:     cur.Height,
+							frameSeq:   cur.Sequence,
+							healthy:    cur.CaptureHealthy && !cur.CaptureStalled,
+						})
+					}
+				}
+			}
+			continue
+		}
+
+		// Parse input messages (KeyEvent, PointerEvent, ClientCutText) and
+		// submit them through the authoritative Host Input Gate.
+		ev, isInput, parseErr := ParseRFBClientInput(data, m.gate.Status().ControlGeneration)
+		if parseErr != nil || !isInput {
+			continue
+		}
+		m.gate.SubmitInput(viewerID, ev)
+	}
+}
+
+func (m *SessionMultiplexer) performRFBServerHandshake(ws *websocket.Conn, width, height uint16) error {
+	_ = ws.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if err := ws.WriteMessage(websocket.BinaryMessage, []byte(RFBProtocolVersion38)); err != nil {
+		return err
+	}
+	_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, clientVer, err := ws.ReadMessage()
+	if err != nil || len(clientVer) < 12 {
+		return fmt.Errorf("RFB client version handshake failed: %w", err)
+	}
+	// Offer SecurityType None (1) because Scion Hub already authenticated the
+	// WebSocket upgrade.
+	if err := ws.WriteMessage(websocket.BinaryMessage, []byte{1, RFBSecurityNone}); err != nil {
+		return err
+	}
+	_, secChoice, err := ws.ReadMessage()
+	if err != nil || len(secChoice) < 1 || secChoice[0] != RFBSecurityNone {
+		return fmt.Errorf("RFB security negotiation failed: %w", err)
+	}
+	// SecurityResult OK (uint32(0)).
+	if err := ws.WriteMessage(websocket.BinaryMessage, []byte{0, 0, 0, 0}); err != nil {
+		return err
+	}
+	// ClientInit (1 byte shared-flag).
+	_, clientInit, err := ws.ReadMessage()
+	if err != nil || len(clientInit) < 1 {
+		return fmt.Errorf("RFB ClientInit failed: %w", err)
+	}
+	// ServerInit.
+	if err := ws.WriteMessage(websocket.BinaryMessage, EncodeRFBServerInit(width, height, m.desktopName)); err != nil {
+		return err
+	}
+	_ = ws.SetReadDeadline(time.Time{})
+	return nil
+}
+
+// SyntheticCaptureSource is an in-memory CaptureSource for [SIMULATION] and
+// [COMPONENT] tests. It records every injected input event and allows tests to
+// push live or gray-screen frames deterministically.
+type SyntheticCaptureSource struct {
+	mu       sync.Mutex
+	latest   *Framebuffer
+	onFrame  func(*Framebuffer)
+	injected []InputEvent
+	closed   bool
+	seq      uint64
+	started  chan struct{}
+	once     sync.Once
+}
+
+// NewSyntheticCaptureSource constructs a SyntheticCaptureSource with an
+// optional initial framebuffer (nil starts in gray/unready state).
+func NewSyntheticCaptureSource(initial *Framebuffer) *SyntheticCaptureSource {
+	return &SyntheticCaptureSource{
+		latest:  initial,
+		started: make(chan struct{}),
+	}
+}
+
+// WaitStarted blocks until Start has registered its frame callback.
+func (s *SyntheticCaptureSource) WaitStarted() {
+	<-s.started
+}
+
+// Start registers the frame callback and blocks until ctx is done.
+func (s *SyntheticCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)) error {
+	s.mu.Lock()
+	s.onFrame = onFrame
+	cur := s.latest
+	s.mu.Unlock()
+	s.once.Do(func() { close(s.started) })
+	if cur != nil && onFrame != nil {
+		onFrame(cur)
+	}
+	<-ctx.Done()
+	return nil
+}
+
+// PushFrame delivers a new framebuffer to the multiplexer.
+func (s *SyntheticCaptureSource) PushFrame(fb *Framebuffer) {
+	s.mu.Lock()
+	if fb != nil && fb.Sequence == 0 {
+		s.seq++
+		fb.Sequence = s.seq
+	}
+	s.latest = fb
+	cb := s.onFrame
+	s.mu.Unlock()
+	if cb != nil {
+		cb(fb)
+	}
+}
+
+// LatestFrame returns the latest pushed framebuffer.
+func (s *SyntheticCaptureSource) LatestFrame() *Framebuffer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.latest
+}
+
+// InjectInput records an input event accepted by the Host Input Gate.
+func (s *SyntheticCaptureSource) InjectInput(ev InputEvent) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errors.New("capture source closed")
+	}
+	s.injected = append(s.injected, ev)
+	return nil
+}
+
+// InjectedEvents returns a copy of all input events injected into upstream.
+func (s *SyntheticCaptureSource) InjectedEvents() []InputEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]InputEvent, len(s.injected))
+	copy(out, s.injected)
+	return out
+}
+
+// Close marks the synthetic source closed.
+func (s *SyntheticCaptureSource) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	return nil
+}
+
+// MakeLiveTestFrame builds a valid non-gray 32-bpp framebuffer with distinct
+// marker pixels for tests.
+func MakeLiveTestFrame(width, height uint16, sessionGen int64, marker byte) *Framebuffer {
+	pixels := make([]byte, int(width)*int(height)*4)
+	for i := 0; i < len(pixels); i += 4 {
+		pixels[i] = 0x20
+		pixels[i+1] = 0x30
+		pixels[i+2] = 0x40
+		pixels[i+3] = 0xFF
+	}
+	// Draw a visible marker block so IsGrayOrBlankFrame returns false.
+	if len(pixels) >= 16 {
+		pixels[0] = marker
+		pixels[1] = 0xEE
+		pixels[2] = 0x11
+		pixels[3] = 0xFF
+	}
+	return &Framebuffer{
+		Width:             width,
+		Height:            height,
+		SessionGeneration: sessionGen,
+		Sequence:          1,
+		CapturedAt:        time.Now().UTC(),
+		CaptureHealthy:    true,
+		Pixels:            pixels,
+	}
+}
+
+// MakeGrayTestFrame builds an UNHEALTHY uniform flat gray framebuffer (the
+// WayVNC 0.9.1 gray-screen negative control where capture failed).
+func MakeGrayTestFrame(width, height uint16, sessionGen int64) *Framebuffer {
+	pixels := make([]byte, int(width)*int(height)*4)
+	for i := 0; i < len(pixels); i += 4 {
+		pixels[i] = 0x80
+		pixels[i+1] = 0x80
+		pixels[i+2] = 0x80
+		pixels[i+3] = 0xFF
+	}
+	return &Framebuffer{
+		Width:             width,
+		Height:            height,
+		SessionGeneration: sessionGen,
+		Sequence:          1,
+		CapturedAt:        time.Now().UTC(),
+		CaptureHealthy:    false,
+		Pixels:            pixels,
+	}
+}
+
+// MakeHealthyUniformGrayTestFrame builds a HEALTHY uniform-gray framebuffer
+// (design ruling D2: healthy uniform-gray content must NOT false-fail).
+func MakeHealthyUniformGrayTestFrame(width, height uint16, sessionGen int64) *Framebuffer {
+	fb := MakeGrayTestFrame(width, height, sessionGen)
+	fb.CaptureHealthy = true
+	return fb
+}
+
+// RFBCaptureSource connects ONCE over TCP to a real upstream RFB 3.8 server
+// (e.g. WayVNC / TigerVNC on an isolated Linux desktop), negotiates Raw 32-bpp
+// framebuffer updates, probes idle server liveness with a 1x1 non-incremental
+// keepalive request, and forwards accepted input events.
+type RFBCaptureSource struct {
+	addr       string
+	sessionGen int64
+
+	livenessInterval time.Duration
+	livenessTimeout  time.Duration
+	onLiveness       func()
+	onStalled        func()
+
+	mu      sync.Mutex
+	conn    net.Conn
+	latest  *Framebuffer
+	seq     uint64
+	closed  bool
+	writeMu sync.Mutex
+}
+
+// NewRFBCaptureSource creates a real TCP RFB 3.8 single-capture client.
+func NewRFBCaptureSource(addr string, sessionGen int64) *RFBCaptureSource {
+	if sessionGen <= 0 {
+		sessionGen = 1
+	}
+	return &RFBCaptureSource{
+		addr:             addr,
+		sessionGen:       sessionGen,
+		livenessInterval: 2 * time.Second,
+		livenessTimeout:  5 * time.Second,
+	}
+}
+
+// SetLivenessTiming overrides the idle liveness probe interval and timeout.
+func (r *RFBCaptureSource) SetLivenessTiming(interval, timeout time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if interval > 0 {
+		r.livenessInterval = interval
+	}
+	if timeout > 0 {
+		r.livenessTimeout = timeout
+	}
+}
+
+// SetLivenessCallbacks wires callbacks for idle RFB liveness and stall events.
+func (r *RFBCaptureSource) SetLivenessCallbacks(onLiveness, onStalled func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.onLiveness = onLiveness
+	r.onStalled = onStalled
+}
+
+// Start connects to the upstream RFB server and streams framebuffer updates
+// until ctx is cancelled or the server disconnects.
+func (r *RFBCaptureSource) Start(ctx context.Context, onFrame func(*Framebuffer)) error {
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp", r.addr)
+	if err != nil {
+		// Report output power-off / disconnected capture so the gate fails closed.
+		if onFrame != nil {
+			onFrame(&Framebuffer{OutputPowerOff: true, SessionGeneration: r.sessionGen})
+		}
+		return err
+	}
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		_ = conn.Close()
+		return nil
+	}
+	r.conn = conn
+	r.mu.Unlock()
+
+	defer func() {
+		_ = conn.Close()
+		if onFrame != nil {
+			onFrame(&Framebuffer{OutputPowerOff: true, SessionGeneration: r.sessionGen})
+		}
+	}()
+
+	go func() {
+		<-ctx.Done()
+		_ = conn.Close()
+	}()
+
+	br := bufio.NewReader(conn)
+	// 1. ProtocolVersion handshake.
+	ver := make([]byte, 12)
+	if err := readExact(br, ver); err != nil {
+		return err
+	}
+	if _, err := conn.Write([]byte(RFBProtocolVersion38)); err != nil {
+		return err
+	}
+	// 2. Security negotiation (expect None=1).
+	nSec, err := br.ReadByte()
+	if err != nil || nSec == 0 {
+		return fmt.Errorf("RFB upstream offered no security types: %w", err)
+	}
+	secTypes := make([]byte, nSec)
+	if err := readExact(br, secTypes); err != nil {
+		return err
+	}
+	if _, err := conn.Write([]byte{RFBSecurityNone}); err != nil {
+		return err
+	}
+	var secResult [4]byte
+	if err := readExact(br, secResult[:]); err != nil {
+		return err
+	}
+	if binary.BigEndian.Uint32(secResult[:]) != 0 {
+		return errors.New("RFB upstream security failed")
+	}
+	// 3. ClientInit (shared=1).
+	if _, err := conn.Write([]byte{1}); err != nil {
+		return err
+	}
+	// 4. ServerInit.
+	var initHdr [24]byte
+	if err := readExact(br, initHdr[:]); err != nil {
+		return err
+	}
+	width := binary.BigEndian.Uint16(initHdr[0:2])
+	height := binary.BigEndian.Uint16(initHdr[2:4])
+	nameLen := binary.BigEndian.Uint32(initHdr[20:24])
+	if nameLen > 0 && nameLen < 65536 {
+		if _, err := io.CopyN(io.Discard, br, int64(nameLen)); err != nil {
+			return err
+		}
+	}
+
+	// Request Raw encoding and 32-bpp RGBX pixel format.
+	setEnc := make([]byte, 8)
+	setEnc[0] = RFBMsgSetEncodings
+	binary.BigEndian.PutUint16(setEnc[2:4], 1)
+	binary.BigEndian.PutUint32(setEnc[4:8], uint32(RFBEncodingRaw))
+	if _, err := conn.Write(setEnc); err != nil {
+		return err
+	}
+
+	pixels := make([]byte, int(width)*int(height)*4)
+	req := EncodeRFBFramebufferUpdateRequest(false, 0, 0, width, height)
+	if _, err := conn.Write(req); err != nil {
+		return err
+	}
+
+	probePending := false
+	for {
+		r.mu.Lock()
+		interval := r.livenessInterval
+		timeout := r.livenessTimeout
+		onLiveness := r.onLiveness
+		onStalled := r.onStalled
+		r.mu.Unlock()
+
+		waitDur := interval
+		if probePending {
+			waitDur = timeout
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(waitDur))
+		msgType, err := br.ReadByte()
+		if err != nil {
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
+				if probePending {
+					// Upstream RFB server stopped answering liveness probes:
+					// mark stalled so input is blocked even with a cached image.
+					if onStalled != nil {
+						onStalled()
+					}
+					continue
+				}
+				// Idle desktop: send a 1x1 non-incremental update request as a
+				// standards-compliant RFC 6143 liveness probe.
+				probe := EncodeRFBFramebufferUpdateRequest(false, 0, 0, 1, 1)
+				r.writeMu.Lock()
+				_, wErr := conn.Write(probe)
+				r.writeMu.Unlock()
+				if wErr != nil {
+					return wErr
+				}
+				probePending = true
+				continue
+			}
+			return err
+		}
+		probePending = false
+		_ = conn.SetReadDeadline(time.Now().Add(timeout))
+		if onLiveness != nil {
+			onLiveness()
+		}
+		if msgType != RFBMsgFramebufferUpdate {
+			// Skip ServerCutText / SetColourMapEntries / Bell if encountered.
+			continue
+		}
+		var hdr [3]byte
+		if err := readExact(br, hdr[:]); err != nil {
+			return err
+		}
+		numRects := binary.BigEndian.Uint16(hdr[1:3])
+		for i := uint16(0); i < numRects; i++ {
+			var rect [12]byte
+			if err := readExact(br, rect[:]); err != nil {
+				return err
+			}
+			rx := int(binary.BigEndian.Uint16(rect[0:2]))
+			ry := int(binary.BigEndian.Uint16(rect[2:4]))
+			rw := int(binary.BigEndian.Uint16(rect[4:6]))
+			rh := int(binary.BigEndian.Uint16(rect[6:8]))
+			enc := int32(binary.BigEndian.Uint32(rect[8:12]))
+			if enc != RFBEncodingRaw {
+				return fmt.Errorf("unexpected RFB encoding %d", enc)
+			}
+			rectBuf := make([]byte, rw*rh*4)
+			if err := readExact(br, rectBuf); err != nil {
+				return err
+			}
+			for row := 0; row < rh; row++ {
+				dstOff := ((ry+row)*int(width) + rx) * 4
+				srcOff := row * rw * 4
+				if dstOff >= 0 && dstOff+rw*4 <= len(pixels) {
+					copy(pixels[dstOff:dstOff+rw*4], rectBuf[srcOff:srcOff+rw*4])
+				}
+			}
+		}
+		snap := make([]byte, len(pixels))
+		copy(snap, pixels)
+		r.mu.Lock()
+		r.seq++
+		fb := &Framebuffer{
+			Width:             width,
+			Height:            height,
+			SessionGeneration: r.sessionGen,
+			Sequence:          r.seq,
+			CapturedAt:        time.Now().UTC(),
+			CaptureHealthy:    true,
+			Pixels:            snap,
+		}
+		r.latest = fb
+		r.mu.Unlock()
+		if onFrame != nil {
+			onFrame(fb)
+		}
+
+		// Request next incremental update.
+		incReq := EncodeRFBFramebufferUpdateRequest(true, 0, 0, width, height)
+		r.writeMu.Lock()
+		_, err = conn.Write(incReq)
+		r.writeMu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
+}
+
+// LatestFrame returns the most recently captured upstream frame.
+func (r *RFBCaptureSource) LatestFrame() *Framebuffer {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.latest
+}
+
+// InjectInput writes an accepted RFB input event to the upstream RFB TCP server.
+func (r *RFBCaptureSource) InjectInput(ev InputEvent) error {
+	r.mu.Lock()
+	conn := r.conn
+	r.mu.Unlock()
+	if conn == nil {
+		return errors.New("upstream RFB not connected")
+	}
+	var wire []byte
+	switch ev.Kind {
+	case InputKindKey:
+		wire = EncodeRFBKeyEvent(ev.KeyDown, ev.Keysym)
+	case InputKindPointer:
+		wire = EncodeRFBPointerEvent(ev.ButtonMask, ev.X, ev.Y)
+	case InputKindClipboard:
+		wire = EncodeRFBClientCutText(ev.Text)
+	default:
+		return fmt.Errorf("unknown input event kind %q", ev.Kind)
+	}
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
+	_, err := conn.Write(wire)
+	return err
+}
+
+// Close closes the upstream TCP connection.
+func (r *RFBCaptureSource) Close() error {
+	r.mu.Lock()
+	r.closed = true
+	conn := r.conn
+	r.mu.Unlock()
+	if conn != nil {
+		return conn.Close()
+	}
+	return nil
+}
