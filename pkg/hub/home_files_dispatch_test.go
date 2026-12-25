@@ -754,44 +754,65 @@ func TestHomeFilesCreateHandler_RefusesManagedAgentAndWorkspaceBootstrapUpload(t
 	})
 
 	t.Run("remote workspace bootstrap upload refused with 422, neutral sentinel, and no side effects", func(t *testing.T) {
-		disp := &createAgentDispatcher{}
-		srv, s, project := setupCreateAgentServer(t, disp)
-		clearCreateAgentProviderPath(t, s, project)
-		stor := &homeFilesFailSignStorage{mockStorage: newMockStorage("test-bucket")}
-		srv.SetStorage(stor)
+		for _, tc := range []struct {
+			name string
+			req  CreateAgentRequest
+		}{
+			{
+				name: "legacy inline WorkspaceFiles",
+				req: CreateAgentRequest{
+					Name:           "ws-upload-hf",
+					Task:           "do work",
+					WorkspaceFiles: []transfer.FileInfo{{Path: "main.go", Size: 64, Hash: "sha256:abc123"}},
+				},
+			},
+			{
+				name: "two-phase WorkspaceBootstrapCapable",
+				req: CreateAgentRequest{
+					Name:                      "ws-upload-hf-two-phase",
+					Task:                      "do work",
+					WorkspaceBootstrapCapable: true,
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				disp := &createAgentDispatcher{}
+				srv, s, project := setupCreateAgentServer(t, disp)
+				clearCreateAgentProviderPath(t, s, project)
+				stor := &homeFilesFailSignStorage{mockStorage: newMockStorage("test-bucket")}
+				srv.SetStorage(stor)
 
-		rec := postCreateWithHomeFiles(t, srv, CreateAgentRequest{
-			Name:           "ws-upload-hf",
-			ProjectID:      project.ID,
-			Task:           "do work",
-			WorkspaceFiles: []transfer.FileInfo{{Path: "main.go", Size: 64, Hash: "sha256:abc123"}},
-		})
+				req := tc.req
+				req.ProjectID = project.ID
+				rec := postCreateWithHomeFiles(t, srv, req)
 
-		require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
-		var errResp ErrorResponse
-		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
-		assert.Equal(t, ErrCodeValidationError, errResp.Error.Code)
-		assert.Contains(t, errResp.Error.Message, "workspace bootstrap upload")
+				require.Equal(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+				var errResp ErrorResponse
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &errResp))
+				assert.Equal(t, ErrCodeValidationError, errResp.Error.Code)
+				assert.Contains(t, errResp.Error.Message, "workspace bootstrap upload")
 
-		assert.Equal(t, 0, stor.signCalls, "upload signed URLs must not be generated")
-		assert.Nil(t, disp.capturedAgent, "dispatcher must not be invoked")
-		assert.False(t, disp.deleteCalled, "runtime delete must not be invoked")
+				assert.Equal(t, 0, stor.signCalls, "upload signed URLs must not be generated")
+				assert.Nil(t, disp.capturedAgent, "dispatcher must not be invoked")
+				assert.False(t, disp.deleteCalled, "runtime delete must not be invoked")
 
-		agents, err := s.ListAgents(context.Background(), store.AgentFilter{ProjectID: project.ID}, store.ListOptions{})
-		require.NoError(t, err)
-		assert.Empty(t, agents.Items, "created agent row must be rolled back")
-		assert.Empty(t, activeReservationResources(t, s, "max_agents_per_project", "project", project.ID),
-			"project agent quota reservation must be released on rollback")
+				agents, err := s.ListAgents(context.Background(), store.AgentFilter{ProjectID: project.ID}, store.ListOptions{})
+				require.NoError(t, err)
+				assert.Empty(t, agents.Items, "created agent row must be rolled back")
+				assert.Empty(t, activeReservationResources(t, s, "max_agents_per_project", "project", project.ID),
+					"project agent quota reservation must be released on rollback")
 
-		failed, _, err := s.ListMutationAudits(context.Background(), store.MutationAuditFilter{
-			TargetType:   "agent",
-			MutationType: mutationTypeAgentCreateDispatchFailed,
-		})
-		require.NoError(t, err)
-		require.Len(t, failed, 1)
-		sum := assertCompensated(t, s, failed[0].TargetID)
-		assert.Equal(t, createStageStorage, sum.Stage)
-		assert.Equal(t, ErrHomeFilesCreateNotDeferrable.Error(), sum.Error,
-			"rollback audit must record neutral ErrHomeFilesCreateNotDeferrable, not env-gather sentinel")
+				failed, _, err := s.ListMutationAudits(context.Background(), store.MutationAuditFilter{
+					TargetType:   "agent",
+					MutationType: mutationTypeAgentCreateDispatchFailed,
+				})
+				require.NoError(t, err)
+				require.Len(t, failed, 1)
+				sum := assertCompensated(t, s, failed[0].TargetID)
+				assert.Equal(t, createStageStorage, sum.Stage)
+				assert.Equal(t, ErrHomeFilesCreateNotDeferrable.Error(), sum.Error,
+					"rollback audit must record neutral ErrHomeFilesCreateNotDeferrable, not env-gather sentinel")
+			})
+		}
 	})
 }

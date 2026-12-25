@@ -650,6 +650,11 @@ type CreateAgentRequest struct {
 	// WorkspaceFiles is populated for non-git workspace bootstrap.
 	// When present, the Hub generates signed upload URLs instead of dispatching immediately.
 	WorkspaceFiles []transfer.FileInfo `json:"workspaceFiles,omitempty"`
+	// WorkspaceBootstrapCapable hints that the client has a local non-git
+	// workspace root it can upload via sync-to / sync-to/finalize if the Hub
+	// responds with WorkspaceUploadRequired: true. Strictly a capability hint,
+	// never an assertion of shared storage or host paths.
+	WorkspaceBootstrapCapable bool `json:"workspaceBootstrapCapable,omitempty"`
 	// GatherEnv enables the env-gather flow where the broker evaluates env
 	// completeness and may return a 202 requiring the CLI to supply missing values.
 	GatherEnv bool `json:"gatherEnv,omitempty"`
@@ -733,6 +738,10 @@ type CreateAgentResponse struct {
 	UploadURLs []transfer.UploadURLInfo `json:"uploadUrls,omitempty"`
 	// Expires indicates when the upload URLs expire.
 	Expires *time.Time `json:"expires,omitempty"`
+	// WorkspaceUploadRequired is true when the Hub created the agent in
+	// provisioning phase and requires the client to upload the local workspace
+	// via sync-to and sync-to/finalize before broker dispatch.
+	WorkspaceUploadRequired bool `json:"workspaceUploadRequired,omitempty"`
 	// EnvGather is populated when the broker returns 202, indicating env
 	// vars need to be gathered from the CLI before the agent can start.
 	EnvGather *EnvGatherResponse `json:"envGather,omitempty"`
@@ -3795,11 +3804,14 @@ func (s *Server) createAgentInProject(
 			"agent_id", agent.ID, "project_id", project.ID, "effective_role", effectiveRole, "warning", roleCapWarn)
 		warnings = append(warnings, roleCapWarn)
 	}
-	if project.IsEmptyPerAgent() && len(req.WorkspaceFiles) > 0 {
-		s.agentLifecycleLog.Warn("Ignoring workspace files for empty-per-agent project",
-			"agent_id", agent.ID, "project_id", project.ID, "files", len(req.WorkspaceFiles))
-		warnings = append(warnings, api.WarningEmptyPerAgentWorkspaceFilesIgnored)
-		req.WorkspaceFiles = nil
+	if project.IsEmptyPerAgent() {
+		if len(req.WorkspaceFiles) > 0 {
+			s.agentLifecycleLog.Warn("Ignoring workspace files for empty-per-agent project",
+				"agent_id", agent.ID, "project_id", project.ID, "files", len(req.WorkspaceFiles))
+			warnings = append(warnings, api.WarningEmptyPerAgentWorkspaceFilesIgnored)
+			req.WorkspaceFiles = nil
+		}
+		req.WorkspaceBootstrapCapable = false
 	}
 
 	// Start the optional, fail-open template drift check concurrently so it
@@ -3807,16 +3819,24 @@ func (s *Server) createAgentInProject(
 	driftCh, driftCancel := s.startTemplateDriftCheck(ctx, project, resolvedTemplate, agent.ID)
 	defer driftCancel()
 
-	// Workspace bootstrap mode: if WorkspaceFiles are provided with a task,
-	// generate signed upload URLs instead of dispatching immediately.
-	// The CLI will upload files, then call finalize to trigger dispatch.
+	// Workspace bootstrap mode:
+	//   - Two-phase (preferred): CLI sends WorkspaceBootstrapCapable: true
+	//     without walking or sending WorkspaceFiles. If the target broker
+	//     cannot access the workspace directly, Hub creates the agent in
+	//     PhaseProvisioning and returns WorkspaceUploadRequired: true so the
+	//     CLI walks and uploads via sync-to / sync-to/finalize.
+	//   - Legacy inline: older CLIs send WorkspaceFiles directly on create,
+	//     and Hub returns signed UploadURLs immediately.
 	//
-	// Exception: if the target broker has a LocalPath for this project, the broker
-	// can access the workspace directly from the filesystem — skip the upload
-	// and fall through to the normal dispatch path. Hub-direct managed agents
-	// also skip workspace bootstrap because no Runtime Broker consumes the upload.
-	if !req.ManagedAgent && len(req.WorkspaceFiles) > 0 && req.Task != "" {
-		// Check if the target broker has local filesystem access to this project
+	// Exception: if the target broker has a LocalPath for this project, is the
+	// embedded co-located broker, or shares the Hub's configured shared
+	// workspace storage backend, the broker can access the workspace directly
+	// — skip bootstrap upload and fall through to normal dispatch. Hub-direct
+	// managed agents also skip workspace bootstrap.
+	needsInlineBootstrap := len(req.WorkspaceFiles) > 0
+	needsTwoPhaseBootstrap := !needsInlineBootstrap && req.WorkspaceBootstrapCapable && project.GitRemote == ""
+	if !req.ManagedAgent && req.Task != "" && (needsInlineBootstrap || needsTwoPhaseBootstrap) {
+		// Check if the target broker has direct filesystem access to this project
 		hasLocalPath := false
 		if runtimeBrokerID != "" {
 			provider, err := s.store.GetProjectProvider(ctx, projectID, runtimeBrokerID)
@@ -3827,8 +3847,19 @@ func (s *Server) createAgentInProject(
 					"broker", runtimeBrokerID, "localPath", provider.LocalPath)
 			}
 		}
+		sharesBackend := brokerSharesWorkspaceBackend(ctx, s, runtimeBrokerID)
+		if sharesBackend {
+			s.agentLifecycleLog.Debug("Workspace bootstrap: broker shares workspace backend, skipping upload",
+				"agent_id", agent.ID,
+				"broker", runtimeBrokerID)
+		}
 
-		if !hasLocalPath && !s.isEmbeddedBroker(runtimeBrokerID) {
+		// On a shared-backend Hub, a remote broker without the shared backend
+		// for a project that mounts the Hub workspace must fall through to
+		// remoteBrokerWorkspaceRefusal (409) instead of entering two-phase upload.
+		sharedBackendMismatch := needsTwoPhaseBootstrap && s.workspaceBackendShared() && mountsHubProjectWorkspace(project)
+
+		if !hasLocalPath && !s.isEmbeddedBroker(runtimeBrokerID) && !sharesBackend && !sharedBackendMismatch {
 			if len(createHomeFilesFromContext(ctx)) > 0 {
 				failCreate(createRollback{Stage: createStageStorage, Cause: ErrHomeFilesCreateNotDeferrable}, func() {
 					writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError, "homeFiles create cannot defer to workspace bootstrap upload", nil)
@@ -3845,14 +3876,24 @@ func (s *Server) createAgentInProject(
 				return
 			}
 
-			storagePath := storage.WorkspaceStoragePath(s.HubID(), agent.ProjectID, agent.ID)
-			uploadURLs, existingFiles, err := generateWorkspaceUploadURLs(ctx, stor, storagePath, req.WorkspaceFiles)
-			if err != nil {
-				// The object-store detail goes to the server log only; the
-				// response and the persisted rollback record carry fixed text.
-				slog.ErrorContext(ctx, "agent create: workspace upload URLs failed", "agent_id", agent.ID, "error", upstreamText(err.Error()))
-				failCreate(createRollback{Stage: createStageUploadURL, Cause: errWorkspaceUploadURLs}, func() { RuntimeError(w, "Failed to generate upload URLs") })
-				return
+			var (
+				uploadURLs    []transfer.UploadURLInfo
+				existingFiles []string
+				expires       *time.Time
+			)
+			if needsInlineBootstrap {
+				storagePath := storage.WorkspaceStoragePath(s.HubID(), agent.ProjectID, agent.ID)
+				var err error
+				uploadURLs, existingFiles, err = generateWorkspaceUploadURLs(ctx, stor, storagePath, req.WorkspaceFiles)
+				if err != nil {
+					// The object-store detail goes to the server log only; the
+					// response and the persisted rollback record carry fixed text.
+					slog.ErrorContext(ctx, "agent create: workspace upload URLs failed", "agent_id", agent.ID, "error", upstreamText(err.Error()))
+					failCreate(createRollback{Stage: createStageUploadURL, Cause: errWorkspaceUploadURLs}, func() { RuntimeError(w, "Failed to generate upload URLs") })
+					return
+				}
+				exp := time.Now().Add(SignedURLExpiry)
+				expires = &exp
 			}
 
 			// Set agent to provisioning phase (not dispatched yet)
@@ -3875,7 +3916,6 @@ func (s *Server) createAgentInProject(
 				return
 			}
 
-			expires := time.Now().Add(SignedURLExpiry)
 			s.enrichAgent(ctx, agent, project, nil)
 
 			if len(existingFiles) > 0 {
@@ -3887,11 +3927,12 @@ func (s *Server) createAgentInProject(
 			}
 
 			writeJSON(w, http.StatusCreated, CreateAgentResponse{
-				Agent:             redactedAgentCopy(ctx, s, agent),
-				Warnings:          warnings,
-				UploadURLs:        uploadURLs,
-				Expires:           &expires,
-				TrajectoryCapture: s.trajectoryCaptureStatusForProject(ctx, project),
+				Agent:                   redactedAgentCopy(ctx, s, agent),
+				Warnings:                warnings,
+				UploadURLs:              uploadURLs,
+				Expires:                 expires,
+				WorkspaceUploadRequired: needsTwoPhaseBootstrap,
+				TrajectoryCapture:       s.trajectoryCaptureStatusForProject(ctx, project),
 			})
 			return
 		}

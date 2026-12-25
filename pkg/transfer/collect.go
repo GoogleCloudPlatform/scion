@@ -17,6 +17,7 @@ package transfer
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -26,6 +27,49 @@ import (
 	"sort"
 	"strings"
 )
+
+// ErrManifestLimitExceeded is returned when ManifestBuilder.CollectFiles aborts
+// early because MaxFiles or MaxEstimatedManifestBytes was exceeded.
+var ErrManifestLimitExceeded = errors.New("workspace manifest limit exceeded")
+
+// ManifestLimitError describes which manifest cap caused collection to abort.
+type ManifestLimitError struct {
+	MaxFiles                  int
+	MaxEstimatedManifestBytes int64
+	FilesSeen                 int
+	EstimatedManifestBytes    int64
+}
+
+func (e *ManifestLimitError) Error() string {
+	if e.MaxFiles > 0 && e.FilesSeen > e.MaxFiles {
+		return fmt.Sprintf("workspace exceeds maximum file count (%d files)", e.MaxFiles)
+	}
+	if e.MaxEstimatedManifestBytes > 0 && e.EstimatedManifestBytes > e.MaxEstimatedManifestBytes {
+		return fmt.Sprintf("workspace manifest exceeds maximum estimated size (%d bytes)", e.MaxEstimatedManifestBytes)
+	}
+	return ErrManifestLimitExceeded.Error()
+}
+
+func (e *ManifestLimitError) Unwrap() error {
+	return ErrManifestLimitExceeded
+}
+
+// manifestWrapperOverheadBytes is a conservative byte allowance for the JSON
+// envelope around the FileInfo array in sync-to / sync-to/finalize requests.
+const manifestWrapperOverheadBytes = 256
+
+// fileInfoFixedJSONBytes is the JSON framing size of one serialized FileInfo
+// entry excluding Path and Size digits:
+// `{"path":"","size":,"hash":"sha256:<64 hex>","mode":"0644"},` = 115 bytes.
+const fileInfoFixedJSONBytes = 115
+
+func estimateFileInfoJSONBytes(relPath string, size int64) int64 {
+	digits := int64(1)
+	for n := size; n >= 10; n /= 10 {
+		digits++
+	}
+	return fileInfoFixedJSONBytes + int64(len(relPath)) + digits
+}
 
 // DefaultExcludePatterns are patterns commonly excluded from file transfers.
 //
@@ -56,6 +100,19 @@ type ManifestBuilder struct {
 	// each entry that is not collected because it is not a regular file
 	// (symlinks, sockets, FIFOs, devices). Excluded paths are not reported.
 	OnSkip func(relPath string)
+
+	// MaxFiles, when positive, aborts CollectFiles immediately once more than
+	// MaxFiles regular non-excluded files are encountered, before hashing the
+	// excess file or walking remaining entries.
+	MaxFiles int
+
+	// MaxEstimatedManifestBytes, when positive, aborts CollectFiles immediately
+	// once the estimated serialized JSON manifest size would exceed this limit,
+	// before hashing the excess file or walking remaining entries.
+	MaxEstimatedManifestBytes int64
+
+	// hashFileFn overrides HashFile in unit tests; nil uses HashFile.
+	hashFileFn func(string) (string, error)
 }
 
 // NewManifestBuilder creates a new manifest builder with default exclude patterns.
@@ -91,6 +148,11 @@ func (b *ManifestBuilder) Build() (*Manifest, error) {
 // CollectFiles walks the directory and collects information for regular files.
 func (b *ManifestBuilder) CollectFiles() ([]FileInfo, error) {
 	var files []FileInfo
+	estimatedBytes := int64(manifestWrapperOverheadBytes)
+	hashFn := b.hashFileFn
+	if hashFn == nil {
+		hashFn = HashFile
+	}
 
 	err := filepath.WalkDir(b.BasePath, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -111,8 +173,37 @@ func (b *ManifestBuilder) CollectFiles() ([]FileInfo, error) {
 			return nil
 		}
 
-		fi, err := b.visit(relPath, d, path, func() (string, int64, error) {
-			h, err := HashFile(path)
+		var checkPreStat func() error
+		if b.MaxFiles > 0 {
+			checkPreStat = func() error {
+				if len(files)+1 > b.MaxFiles {
+					return &ManifestLimitError{
+						MaxFiles:  b.MaxFiles,
+						FilesSeen: len(files) + 1,
+					}
+				}
+				return nil
+			}
+		}
+
+		var checkPreHash func(fs.FileInfo) error
+		if b.MaxEstimatedManifestBytes > 0 {
+			checkPreHash = func(info fs.FileInfo) error {
+				nextBytes := estimatedBytes + estimateFileInfoJSONBytes(relPath, info.Size())
+				if nextBytes > b.MaxEstimatedManifestBytes {
+					return &ManifestLimitError{
+						MaxEstimatedManifestBytes: b.MaxEstimatedManifestBytes,
+						FilesSeen:                 len(files) + 1,
+						EstimatedManifestBytes:    nextBytes,
+					}
+				}
+				estimatedBytes = nextBytes
+				return nil
+			}
+		}
+
+		fi, err := b.visit(relPath, d, path, checkPreStat, checkPreHash, func() (string, int64, error) {
+			h, err := hashFn(path)
 			return h, -1, err
 		})
 		if err != nil || fi == nil {
@@ -144,7 +235,14 @@ func (b *ManifestBuilder) CollectFiles() ([]FileInfo, error) {
 // files are collected: opening a FIFO can block, and symlinks, sockets and
 // devices are not transferable file content, so they return nothing
 // (reported to OnSkip). A regular file returns its FileInfo.
-func (b *ManifestBuilder) visit(relPath string, d fs.DirEntry, fullPath string, hash func() (string, int64, error)) (*FileInfo, error) {
+func (b *ManifestBuilder) visit(
+	relPath string,
+	d fs.DirEntry,
+	fullPath string,
+	checkPreStat func() error,
+	checkPreHash func(fs.FileInfo) error,
+	hash func() (string, int64, error),
+) (*FileInfo, error) {
 	if b.shouldExclude(relPath, d.IsDir()) {
 		if d.IsDir() {
 			return nil, fs.SkipDir
@@ -157,9 +255,19 @@ func (b *ManifestBuilder) visit(relPath string, d fs.DirEntry, fullPath string, 
 		}
 		return nil, nil
 	}
+	if checkPreStat != nil {
+		if err := checkPreStat(); err != nil {
+			return nil, err
+		}
+	}
 	info, err := d.Info()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get file info for %s: %w", relPath, err)
+	}
+	if checkPreHash != nil {
+		if err := checkPreHash(info); err != nil {
+			return nil, err
+		}
 	}
 	h, size, err := hash()
 	if err != nil {
@@ -196,7 +304,7 @@ func CollectFilesFromRoot(root *os.Root, basePath string, excludePatterns []stri
 	var files []FileInfo
 	err := walkRoot(root, func(relPath string, d fs.DirEntry) error {
 		rel := filepath.FromSlash(relPath)
-		fi, err := b.visit(relPath, d, filepath.Join(basePath, rel), func() (string, int64, error) { return hashRootFile(root, rel) })
+		fi, err := b.visit(relPath, d, filepath.Join(basePath, rel), nil, nil, func() (string, int64, error) { return hashRootFile(root, rel) })
 		if err != nil || fi == nil {
 			return err
 		}

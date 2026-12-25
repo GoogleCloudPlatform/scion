@@ -1106,25 +1106,6 @@ func splitFilesIgnoredWarning(warnings []string) (ignored bool, rest []string) {
 	return true, rest
 }
 
-// workspaceBootstrapNotice returns the status lines to show after an agent
-// create that collected non-git workspace files (sentFiles > 0), and the Hub
-// warnings still to be printed in the usual place. When the Hub returned no
-// upload URLs it either uses the broker's local workspace ("Using local
-// workspace on broker.") or, for an empty-per-agent project, ignored the
-// files and said so with api.WarningEmptyPerAgentWorkspaceFilesIgnored. That
-// warning replaces the local-workspace line, which would be misleading; all
-// other warnings are returned unchanged.
-func workspaceBootstrapNotice(sentFiles, uploadURLs int, warnings []string) (lines, remaining []string) {
-	if sentFiles == 0 || uploadURLs > 0 {
-		return nil, warnings
-	}
-	ignored, rest := splitFilesIgnoredWarning(warnings)
-	if ignored {
-		return []string{"Warning: " + api.WarningEmptyPerAgentWorkspaceFilesIgnored}, rest
-	}
-	return []string{"Using local workspace on broker."}, warnings
-}
-
 // workspaceFinalizeNotice returns the status lines to show after a
 // workspace bootstrap finalize (sync-to/finalize). If the Hub ignored the
 // uploaded files (empty-per-agent), its warning replaces "Workspace uploaded:
@@ -1425,33 +1406,21 @@ func startAgentViaHubWithSecrets(cmd *cobra.Command, hubCtx *HubContext, agentNa
 		util.Debugf("[auth]   envVarCount=%d, fileCount=%d", len(localAuth.EnvVars), len(localAuth.Files))
 	}
 
-	// Detect non-git project for workspace bootstrap.
-	// Skip when running inside a hub-connected container — the broker already
-	// has the workspace mounted and CollectFiles would walk and SHA-256 hash
-	// every file in the project directory, which is extremely expensive for
-	// large workspaces.
-	var workspaceFiles []transfer.FileInfo
-	var workspaceRoot *os.Root // opened at the collected directory; uploads read through it
-	if hubCtx.ProjectPath != "" && !hubCtx.IsGlobal && !config.IsHubContext() {
-		scanStart := time.Now()
-		projectDir, files, rootFound, err := collectBootstrapWorkspace(hubCtx.ProjectPath, projectPath)
-		if err != nil {
-			return fmt.Errorf("failed to collect workspace files: %w", err)
-		}
+	// Detect non-git workspace root for two-phase bootstrap without walking or
+	// hashing any files up front. The Hub authoritatively decides whether the
+	// selected broker needs an upload and responds with WorkspaceUploadRequired.
+	// Never set WorkspaceBootstrapCapable (and never walk) for resume,
+	// --managed-agent, empty task, --global, git repos, or hub-context containers.
+	if !resume && !managedAgentFlag && hubCtx.ProjectPath != "" && !hubCtx.IsGlobal && !config.IsHubContext() {
+		bootstrapDir, rootFound := hasBootstrapWorkspaceDir(hubCtx.ProjectPath, projectPath)
 		if !rootFound && !projectIsGit && !isLocalWorkstationEndpoint(hubCtx.Endpoint) {
 			statusln(noWorkspaceRootWarning)
 		}
-		if debugMode && projectDir != "" {
-			util.Debugf("[workspace-scan] non-git project at %s: collected %d files in %s", projectDir, len(files), time.Since(scanStart))
-		}
-		if len(files) > 0 {
-			workspaceRoot, err = os.OpenRoot(projectDir)
-			if err != nil {
-				return fmt.Errorf("failed to open workspace directory %s: %w", projectDir, err)
+		if bootstrapDir != "" && effectiveTask != "" {
+			req.WorkspaceBootstrapCapable = true
+			if debugMode {
+				util.Debugf("[workspace-scan] non-git project root at %s: deferred walk via two-phase bootstrap hint", bootstrapDir)
 			}
-			defer func() { _ = workspaceRoot.Close() }()
-			req.WorkspaceFiles = files
-			workspaceFiles = files
 		}
 	} else if debugMode && config.IsHubContext() {
 		util.Debugf("[workspace-scan] skipped: running in hub context (broker has workspace access)")
@@ -1647,13 +1616,11 @@ func startAgentViaHubWithSecrets(cmd *cobra.Command, hubCtx *HubContext, agentNa
 		printAutoResolvedBroker(ctx, hubCtx, runtimeBrokerID, req.RuntimeBrokerID, resp)
 	}
 
-	// Workspace bootstrap: upload files and finalize
+	// Workspace bootstrap: walk, sync-to, upload, and finalize only when the
+	// Hub directs us to via WorkspaceUploadRequired.
 	workspaceFinalized := false
-	bootstrapLines, remainingWarnings := workspaceBootstrapNotice(len(workspaceFiles), len(resp.UploadURLs), resp.Warnings)
-	for _, line := range bootstrapLines {
-		statusln(line)
-	}
-	if len(resp.UploadURLs) > 0 && len(workspaceFiles) > 0 {
+	remainingWarnings := resp.Warnings
+	if resp.WorkspaceUploadRequired {
 		agentID := ""
 		if resp.Agent != nil {
 			agentID = resp.Agent.ID
@@ -1691,17 +1658,46 @@ func startAgentViaHubWithSecrets(cmd *cobra.Command, hubCtx *HubContext, agentNa
 			statusf("Removed provisioning agent '%s' after the failed workspace bootstrap.\n", agentName)
 		}
 
-		statusf("Uploading workspace (%d files)...\n", len(workspaceFiles))
-		tc := transfer.NewClient(nil)
-		uploadErr := tc.UploadFiles(ctx, workspaceRoot, workspaceFiles, resp.UploadURLs, func(file transfer.FileInfo, bytesTransferred int64) error {
-			if bytesTransferred == file.Size {
-				statusf("  Uploaded: %s\n", file.Path)
-			}
-			return nil
-		})
-		if uploadErr != nil {
+		scanStart := time.Now()
+		projectDir, workspaceFiles, _, err := collectBootstrapWorkspace(hubCtx.ProjectPath, projectPath)
+		if err != nil {
 			removeProvisioningAgent()
-			return fmt.Errorf("failed to upload workspace files: %w", uploadErr)
+			return fmt.Errorf("failed to collect workspace files: %w", err)
+		}
+		if debugMode && projectDir != "" {
+			util.Debugf("[workspace-scan] non-git project at %s: collected %d files in %s", projectDir, len(workspaceFiles), time.Since(scanStart))
+		}
+		if projectDir == "" || len(workspaceFiles) == 0 {
+			removeProvisioningAgent()
+			return fmt.Errorf("failed to collect workspace files: workspace directory has no files to upload")
+		}
+
+		workspaceRoot, err := os.OpenRoot(projectDir)
+		if err != nil {
+			removeProvisioningAgent()
+			return fmt.Errorf("failed to open workspace directory %s: %w", projectDir, err)
+		}
+		defer func() { _ = workspaceRoot.Close() }()
+
+		syncResp, err := hubCtx.Client.Workspace().SyncTo(ctx, agentID, workspaceFiles)
+		if err != nil {
+			removeProvisioningAgent()
+			return fmt.Errorf("failed to initiate workspace bootstrap upload: %w", err)
+		}
+
+		if len(syncResp.UploadURLs) > 0 {
+			statusf("Uploading workspace (%d files)...\n", len(syncResp.UploadURLs))
+			tc := transfer.NewClient(nil)
+			uploadErr := tc.UploadFiles(ctx, workspaceRoot, workspaceFiles, syncResp.UploadURLs, func(file transfer.FileInfo, bytesTransferred int64) error {
+				if bytesTransferred == file.Size {
+					statusf("  Uploaded: %s\n", file.Path)
+				}
+				return nil
+			})
+			if uploadErr != nil {
+				removeProvisioningAgent()
+				return fmt.Errorf("failed to upload workspace files: %w", uploadErr)
+			}
 		}
 
 		// Finalize: triggers broker dispatch. The route takes the agent ID.

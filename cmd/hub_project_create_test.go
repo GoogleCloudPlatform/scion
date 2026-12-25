@@ -238,34 +238,6 @@ func TestRunHubProjectCreate_URLWithoutFlagSendsNoWorkspaceMode(t *testing.T) {
 	}, body["labels"])
 }
 
-func TestWorkspaceBootstrapNotice(t *testing.T) {
-	ignored := api.WarningEmptyPerAgentWorkspaceFilesIgnored
-	tz := "TZ in config.env is ignored"
-	for _, tc := range []struct {
-		name          string
-		sent, urls    int
-		warnings      []string
-		wantLines     []string
-		wantRemaining []string
-	}{
-		{name: "no files sent", sent: 0, urls: 0, warnings: []string{ignored}, wantRemaining: []string{ignored}},
-		{name: "uploading", sent: 3, urls: 3, warnings: []string{tz}, wantRemaining: []string{tz}},
-		{name: "local broker workspace", sent: 3, urls: 0, wantLines: []string{"Using local workspace on broker."}},
-		{name: "local broker workspace with unrelated warning", sent: 3, urls: 0, warnings: []string{tz},
-			wantLines: []string{"Using local workspace on broker."}, wantRemaining: []string{tz}},
-		{name: "files ignored by hub", sent: 3, urls: 0, warnings: []string{ignored},
-			wantLines: []string{"Warning: " + ignored}},
-		{name: "files ignored plus unrelated warning", sent: 3, urls: 0, warnings: []string{tz, ignored},
-			wantLines: []string{"Warning: " + ignored}, wantRemaining: []string{tz}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			lines, remaining := workspaceBootstrapNotice(tc.sent, tc.urls, tc.warnings)
-			assert.Equal(t, tc.wantLines, lines)
-			assert.Equal(t, tc.wantRemaining, remaining)
-		})
-	}
-}
-
 func TestWorkspaceFinalizeNotice(t *testing.T) {
 	ignored := api.WarningEmptyPerAgentWorkspaceFilesIgnored
 	tz := "TZ in config.env is ignored"
@@ -283,17 +255,15 @@ func TestStartAgentViaHub_WorkspaceFilesWarningWiring(t *testing.T) {
 	ignored := api.WarningEmptyPerAgentWorkspaceFilesIgnored
 	tz := "TZ in config.env is ignored"
 	for _, tc := range []struct {
-		name             string // the CLI sends notes.txt; the root .scion is excluded
+		name             string // the CLI sends notes.txt on sync-to when upload is requested; the root .scion is excluded
 		createWarnings   []string
 		upload           bool
 		finalizeWarnings []string
 		want             []string
 		notWant          []string
 	}{
-		{name: "create: files ignored", createWarnings: []string{ignored, tz},
-			want: []string{"Warning: " + ignored, "Warning: " + tz}, notWant: []string{"Using local workspace on broker."}},
-		{name: "create: local workspace", createWarnings: []string{tz},
-			want: []string{"Using local workspace on broker.", "Warning: " + tz}},
+		{name: "create: warnings surfaced without walk", createWarnings: []string{tz},
+			want: []string{"Warning: " + tz}, notWant: []string{"Using local workspace on broker."}},
 		{name: "finalize: files ignored", upload: true, finalizeWarnings: []string{ignored, tz},
 			want: []string{"Warning: " + ignored, "Warning: " + tz}, notWant: []string{"Workspace uploaded:"}},
 		{name: "finalize: uploaded", upload: true,
@@ -325,10 +295,12 @@ func TestStartAgentViaHub_WorkspaceFilesWarningWiring(t *testing.T) {
 			projectID := "project-epa"
 			agentPath := "/api/v1/projects/" + projectID + "/agents/agent-1"
 			var (
-				mu        sync.Mutex
-				created   bool
-				finalized bool
-				sentFiles []transfer.FileInfo
+				mu          sync.Mutex
+				created     bool
+				finalized   bool
+				sentCapable bool
+				createFiles []transfer.FileInfo
+				syncToFiles []transfer.FileInfo
 			)
 			var serverURL string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -346,23 +318,35 @@ func TestStartAgentViaHub_WorkspaceFilesWarningWiring(t *testing.T) {
 						t.Errorf("decode create agent: %v", err)
 					}
 					created = true
-					sentFiles = req.WorkspaceFiles
+					sentCapable = req.WorkspaceBootstrapCapable
+					createFiles = req.WorkspaceFiles
 					resp := &hubclient.CreateAgentResponse{Agent: running, Warnings: tc.createWarnings}
 					if tc.upload {
 						resp.Agent = &hubclient.Agent{ID: "agent-1", Slug: "agent-1", Name: "agent-1", Phase: "provisioning"}
-						for _, f := range req.WorkspaceFiles {
-							resp.UploadURLs = append(resp.UploadURLs, transfer.UploadURLInfo{
-								Path: f.Path, URL: serverURL + "/upload/" + f.Path, Method: http.MethodPut,
-							})
-						}
+						resp.WorkspaceUploadRequired = true
 					}
 					_ = json.NewEncoder(w).Encode(resp)
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/agents/agent-1/workspace/sync-to":
+					var req struct {
+						Files []transfer.FileInfo `json:"files"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+						t.Errorf("decode sync-to: %v", err)
+					}
+					syncToFiles = req.Files
+					var urls []transfer.UploadURLInfo
+					for _, f := range req.Files {
+						urls = append(urls, transfer.UploadURLInfo{
+							Path: f.Path, URL: serverURL + "/upload/" + f.Path, Method: http.MethodPut,
+						})
+					}
+					_ = json.NewEncoder(w).Encode(&hubclient.SyncToResponse{UploadURLs: urls})
 				case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/upload/"):
 					w.WriteHeader(http.StatusOK)
 				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/agents/agent-1/workspace/sync-to/finalize":
 					finalized = true
 					_ = json.NewEncoder(w).Encode(&hubclient.SyncToFinalizeResponse{
-						Applied: true, FilesApplied: len(sentFiles), Warnings: tc.finalizeWarnings,
+						Applied: true, FilesApplied: len(syncToFiles), Warnings: tc.finalizeWarnings,
 					})
 				case r.Method == http.MethodGet && r.URL.Path == agentPath:
 					if !created {
@@ -394,12 +378,17 @@ func TestStartAgentViaHub_WorkspaceFilesWarningWiring(t *testing.T) {
 				runErr = startAgentViaHub(nil, hubCtx, "agent-1", "do it", false, nil)
 			})
 			require.NoError(t, runErr, stderr)
-			require.NotEmpty(t, sentFiles, "the CLI must have sent the local non-git files")
-			var sentPaths []string
-			for _, f := range sentFiles {
-				sentPaths = append(sentPaths, f.Path)
+			assert.True(t, sentCapable, "the CLI must send WorkspaceBootstrapCapable on create")
+			assert.Empty(t, createFiles, "the CLI must not send WorkspaceFiles on create")
+			if tc.upload {
+				var sentPaths []string
+				for _, f := range syncToFiles {
+					sentPaths = append(sentPaths, f.Path)
+				}
+				assert.Equal(t, []string{"notes.txt"}, sentPaths, "the workspace-root .scion must not be sent")
+			} else {
+				assert.Empty(t, syncToFiles, "sync-to must not run when upload is not required")
 			}
-			assert.Equal(t, []string{"notes.txt"}, sentPaths, "the workspace-root .scion must not be sent")
 			assert.Equal(t, tc.upload, finalized, "finalize must run exactly on the upload path")
 			for _, w := range tc.want {
 				assert.Equal(t, 1, strings.Count(stderr, w), "want %q exactly once in:\n%s", w, stderr)

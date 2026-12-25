@@ -15,6 +15,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,6 +27,28 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/pathcanon"
 )
+
+// Client-side early abort limits for remote non-git workspace bootstrap walks.
+// Aligned with Hub's maxAgentCreateWorkspaceFiles (175,000) and
+// maxWorkspaceSyncManifestBodySize (16 MiB). Vars so tests can override them.
+var (
+	bootstrapMaxWorkspaceFiles         = 175_000
+	bootstrapMaxEstimatedManifestBytes = int64(16 << 20)
+)
+
+type workspaceCollectOptions struct {
+	maxFiles                  int
+	maxEstimatedManifestBytes int64
+}
+
+type workspaceCollectOption func(*workspaceCollectOptions)
+
+func withWorkspaceCollectLimits(maxFiles int, maxEstimatedBytes int64) workspaceCollectOption {
+	return func(o *workspaceCollectOptions) {
+		o.maxFiles = maxFiles
+		o.maxEstimatedManifestBytes = maxEstimatedBytes
+	}
+}
 
 // collectWorkspaceFiles collects the files of a local workspace for a hub
 // workspace transfer: the non-git workspace bootstrap upload, `scion sync to`,
@@ -44,9 +67,18 @@ import (
 // ManifestBuilder (under any import name), or if either package is dot- or
 // blank-imported; only the listed template and harness-config uploads may use
 // hubclient.CollectFiles.
-func collectWorkspaceFiles(root string, extra []string) ([]transfer.FileInfo, error) {
-	// transfer.CollectFiles seeds the defaults; extra only adds to them.
-	files, err := transfer.CollectFiles(root, extra)
+func collectWorkspaceFiles(root string, extra []string, opts ...workspaceCollectOption) ([]transfer.FileInfo, error) {
+	var cfg workspaceCollectOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	// transfer.NewManifestBuilder seeds the defaults; extra only adds to them.
+	builder := transfer.NewManifestBuilder(root).WithExcludePatterns(extra)
+	builder.MaxFiles = cfg.maxFiles
+	builder.MaxEstimatedManifestBytes = cfg.maxEstimatedManifestBytes
+	files, err := builder.CollectFiles()
 	if err != nil {
 		return nil, err
 	}
@@ -135,21 +167,37 @@ func nearestDotScion(start string) (path string, isDir bool) {
 // has no workspace root to collect from.
 const noWorkspaceRootWarning = "no workspace root found for this project; run from the project directory or pass --project"
 
+// hasBootstrapWorkspaceDir performs an O(1) local root check for the non-git
+// workspace bootstrap without walking or hashing any files. It returns the
+// non-git workspace root directory (or "" if none or if it is a git repo) and
+// whether a project workspace root was found at all.
+func hasBootstrapWorkspaceDir(resolvedPath, explicitPath string) (dir string, found bool) {
+	dir = bootstrapWorkspaceDir(resolvedPath, explicitPath)
+	if dir == "" {
+		return "", false
+	}
+	if _, statErr := os.Stat(dir); statErr != nil || util.IsGitRepoDir(dir) {
+		return "", true
+	}
+	return dir, true
+}
+
 // collectBootstrapWorkspace collects the files of the workspace root of the
 // project resolved to resolvedPath for the non-git workspace bootstrap (see
-// bootstrapWorkspaceDir). It returns the root and its files; dir is "" when
+// bootstrapWorkspaceDir), applying early client-side file count and estimated
+// manifest size caps. It returns the root and its files; dir is "" when
 // there is no non-git workspace root to collect from. found reports whether a
 // workspace root belonging to the project was found at all.
 func collectBootstrapWorkspace(resolvedPath, explicitPath string) (dir string, files []transfer.FileInfo, found bool, err error) {
-	dir = bootstrapWorkspaceDir(resolvedPath, explicitPath)
+	dir, found = hasBootstrapWorkspaceDir(resolvedPath, explicitPath)
 	if dir == "" {
-		return "", nil, false, nil
+		return "", nil, found, nil
 	}
-	if _, statErr := os.Stat(dir); statErr != nil || util.IsGitRepoDir(dir) {
-		return "", nil, true, nil
-	}
-	files, err = collectWorkspaceFiles(dir, nil)
+	files, err = collectWorkspaceFiles(dir, nil, withWorkspaceCollectLimits(bootstrapMaxWorkspaceFiles, bootstrapMaxEstimatedManifestBytes))
 	if err != nil {
+		if errors.Is(err, transfer.ErrManifestLimitExceeded) {
+			return "", nil, true, fmt.Errorf("%w; remote non-git workspace bootstrap upload cannot exceed %d files or 16 MiB manifest JSON — use a git repository, configure shared/NFS storage (or a broker local path), or switch the project to empty-per-agent mode", err, bootstrapMaxWorkspaceFiles)
+		}
 		return "", nil, true, err
 	}
 	return dir, files, true, nil

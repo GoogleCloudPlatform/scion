@@ -374,9 +374,20 @@ func (s *Server) remoteBrokerWorkspaceRefusal(ctx context.Context, project *stor
 		return "this project's shared workspace lives on the hub's local disk, which a remote runtime broker cannot reach" + tail, true
 	}
 	hubBackend := s.config.ProjectStorageConfig.EffectiveBackend()
-	broker, err := s.store.GetRuntimeBroker(ctx, brokerID)
-	if err != nil || broker == nil || broker.WorkspaceStorage == nil || broker.WorkspaceStorage.Backend != hubBackend {
+	if !brokerSharesWorkspaceBackend(ctx, s, brokerID) {
 		return fmt.Sprintf("the runtime broker does not report the hub's shared workspace storage (%s)", hubBackend) + tail, true
 	}
 	return "", false
+}
+
+// brokerSharesWorkspaceBackend reports whether the hub is configured with a
+// shared workspace storage backend (such as NFS) and brokerID reports the
+// same backend in its heartbeat descriptor.
+func brokerSharesWorkspaceBackend(ctx context.Context, s *Server, brokerID string) bool {
+	if !s.workspaceBackendShared() || brokerID == "" {
+		return false
+	}
+	hubBackend := s.config.ProjectStorageConfig.EffectiveBackend()
+	broker, err := s.store.GetRuntimeBroker(ctx, brokerID)
+	return err == nil && broker != nil && broker.WorkspaceStorage != nil && broker.WorkspaceStorage.Backend == hubBackend
 }
