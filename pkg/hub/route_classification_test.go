@@ -410,6 +410,8 @@ var routePermissionClassifications = map[string]string{
 	"/api/v1/usage":                                                        "hub-admin:token-usage",
 	"/api/v1/pending-secrets":                                              "authenticated:user-secret",
 	"/api/v1/pending-secrets/":                                             "authenticated:user-secret",
+	"/api/v1/presence":                                                     "authenticated:user-presence",
+	"/api/v1/presence/offline":                                             "authenticated:user-presence",
 	// Role management (PR-C1)
 	"/api/v1/admin/roles":                 "hub-admin:role",
 	"/api/v1/admin/roles/":                "hub-admin:role",
