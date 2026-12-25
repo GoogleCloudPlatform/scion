@@ -31,9 +31,15 @@
 --     USD (reported_cost_micros >= 0, including 0, with proportional category
 --     scaling when catalog breakdown > 0) > catalog snapshot > unpriced (NULL).
 --
--- Cost / bytes-scanned note: usage_rows unions DAY-partitioned curated tables
--- on event_ts. Always supply an event_ts predicate (e.g. WHERE event_ts >= ...)
--- so BigQuery prunes underlying partitions.
+-- Cost / bytes-scanned & deduplication scope note:
+--   `usage_priced` prices raw-track rows directly from `usage_rows` (both
+--   tracks, per-run grain) WITHOUT joining `run_aliases`/`agent_runs` or
+--   applying cross-run Track 2 deduplication, so outer `WHERE event_ts >= ...`
+--   predicates prune DAY partitions on both curated usage tables cleanly.
+--   For cross-run Track 2 deduplicated and single-track selected spend, query
+--   `usage_best`, `usage_priced_by_run`, or `usage_priced_by_task` (or join
+--   `usage_best` to `usage_priced` on `(hub_id, track, run_id = raw_run_id,
+--   row_key, event_ts)`).
 
 WITH usage_raw AS (
   SELECT

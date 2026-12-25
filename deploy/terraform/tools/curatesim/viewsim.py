@@ -1139,6 +1139,75 @@ def run_all() -> None:
     assert len(rec18_tot) == 1 and rec18_tot[0]["t2_total_tokens"] == 250 and rec18_tot[0]["t2_rows"] == 1
     print("[PASS] Scenario 18 (r4 O6+O7): seed MERGE preserves ' Claude ' edit; alias-remapped duplicate row_key counted once (250 tokens)")
 
+    # --- Scenario 19: Cross-run Track 2 replay deduplication & run-window attribution ---
+    s19_lc = [
+        # ag-replay: run-r1 [10:00, 10:10), run-r2 [10:20, 10:30), run-r3 [10:40, 10:50), run-r4 [11:00, open)
+        make_lifecycle("ev-19-1", "ag-replay", "started", 1, 1, "2026-12-03T10:00:00Z", launch_id="run-r1", include_metadata=True, harness="antigravity", harness_config="agy-default", labels=[{"key": "task", "value": "replay-12831"}]),
+        make_lifecycle("ev-19-2", "ag-replay", "stopped", 2, 1, "2026-12-03T10:10:00Z", launch_id="run-r1"),
+        make_lifecycle("ev-19-3", "ag-replay", "started", 3, 1, "2026-12-03T10:20:00Z", launch_id="run-r2"),
+        make_lifecycle("ev-19-4", "ag-replay", "stopped", 4, 1, "2026-12-03T10:30:00Z", launch_id="run-r2"),
+        make_lifecycle("ev-19-5", "ag-replay", "started", 5, 1, "2026-12-03T10:40:00Z", launch_id="run-r3"),
+        make_lifecycle("ev-19-6", "ag-replay", "stopped", 6, 1, "2026-12-03T10:50:00Z", launch_id="run-r3"),
+        make_lifecycle("ev-19-7", "ag-replay", "started", 7, 1, "2026-12-03T11:00:00Z", launch_id="run-r4"),
+        # ag-other: separate agent reusing the exact same dedupe_key 'antigravity:dk-1'
+        make_lifecycle("ev-19-8", "ag-other", "started", 1, 1, "2026-12-03T10:00:00Z", launch_id="run-other-1", include_metadata=True, harness="antigravity", harness_config="agy-default"),
+        make_lifecycle("ev-19-9", "ag-other", "stopped", 2, 1, "2026-12-03T10:10:00Z", launch_id="run-other-1"),
+    ]
+    s19_t2 = [
+        # 19a: dk-1 (1200 tok) and dk-2 (600 tok) originate in run-r1, replayed in run-r2 & run-r3;
+        #      dk-3 (1000 tok) originates in run-r2, replayed in run-r3; run-r3 has zero new calls.
+        make_t2("antigravity:dk-1", "run-r1", "ag-replay", "antigravity", "gemini-2.5-pro", "2026-12-03T10:02:00Z", 1000, 200),
+        make_t2("antigravity:dk-2", "run-r1", "ag-replay", "antigravity", "gemini-2.5-pro", "2026-12-03T10:05:00Z", 500, 100),
+        make_t2("antigravity:dk-1", "run-r2", "ag-replay", "antigravity", "gemini-2.5-pro", "2026-12-03T10:02:00Z", 1000, 200),
+        make_t2("antigravity:dk-2", "run-r2", "ag-replay", "antigravity", "gemini-2.5-pro", "2026-12-03T10:05:00Z", 500, 100),
+        make_t2("antigravity:dk-3", "run-r2", "ag-replay", "antigravity", "gemini-2.5-pro", "2026-12-03T10:25:00Z", 800, 200),
+        make_t2("antigravity:dk-1", "run-r3", "ag-replay", "antigravity", "gemini-2.5-pro", "2026-12-03T10:02:00Z", 1000, 200),
+        make_t2("antigravity:dk-2", "run-r3", "ag-replay", "antigravity", "gemini-2.5-pro", "2026-12-03T10:05:00Z", 500, 100),
+        make_t2("antigravity:dk-3", "run-r3", "ag-replay", "antigravity", "gemini-2.5-pro", "2026-12-03T10:25:00Z", 800, 200),
+        # 19b: clock-skewed call 15s before run-r2 started_at, replayed in run-r2 and run-r3 -> attributed to run-r2.
+        make_t2("antigravity:dk-skew", "run-r3", "ag-replay", "antigravity", "gemini-2.5-pro", "2026-12-03T10:19:45Z", 300, 50),
+        make_t2("antigravity:dk-skew", "run-r2", "ag-replay", "antigravity", "gemini-2.5-pro", "2026-12-03T10:19:45Z", 300, 50),
+        # 19c: crash-tail call from 09:50:00 (outside all windows), captured in run-r2 & run-r3 -> attributed to earliest started_at (run-r2).
+        make_t2("antigravity:dk-crash", "run-r3", "ag-replay", "antigravity", "gemini-2.5-pro", "2026-12-03T09:50:00Z", 200, 50),
+        make_t2("antigravity:dk-crash", "run-r2", "ag-replay", "antigravity", "gemini-2.5-pro", "2026-12-03T09:50:00Z", 200, 50),
+        # 19d: open run (has_open_segment=True, stopped_at=NULL) call at 11:05:00 -> attributed to run-r4.
+        make_t2("antigravity:dk-open", "run-r3", "ag-replay", "antigravity", "gemini-2.5-pro", "2026-12-03T11:05:00Z", 400, 100),
+        make_t2("antigravity:dk-open", "run-r4", "ag-replay", "antigravity", "gemini-2.5-pro", "2026-12-03T11:05:00Z", 400, 100),
+        # 19e: different agent with identical dedupe_key -> NOT collapsed across agents.
+        make_t2("antigravity:dk-1", "run-other-1", "ag-other", "antigravity", "gemini-2.5-pro", "2026-12-03T10:03:00Z", 900, 100),
+        # 19f: NULL agent_id fallback -> NOT collapsed across distinct runs.
+        make_t2("antigravity:dk-null", "run-null-1", None, "antigravity", "gemini-2.5-pro", "2026-12-03T10:01:00Z", 100, 20),
+        make_t2("antigravity:dk-null", "run-null-2", None, "antigravity", "gemini-2.5-pro", "2026-12-03T10:01:00Z", 100, 20),
+    ]
+    res19, _ = sim.eval_pipeline([], s19_t2, s19_lc, seed_rows)
+    best19_replay = {r["row_key"]: r["run_id"] for r in res19["usage_best"] if r["agent_id"] == "ag-replay"}
+    assert best19_replay == {
+        "antigravity:dk-1": "run-r1",
+        "antigravity:dk-2": "run-r1",
+        "antigravity:dk-3": "run-r2",
+        "antigravity:dk-skew": "run-r2",
+        "antigravity:dk-crash": "run-r2",
+        "antigravity:dk-open": "run-r4",
+    }, f"Unexpected ag-replay cross-run dedupe attribution: {best19_replay}"
+    # run-r3 had only replayed rows and must drop to 0 rows in usage_best and usage_by_run.
+    assert not any(r["run_id"] == "run-r3" for r in res19["usage_best"]), "Replay-only run-r3 must have 0 rows in usage_best"
+    assert not any(r["run_id"] == "run-r3" for r in res19["usage_by_run"]), "Replay-only run-r3 must have 0 rows in usage_by_run"
+    # Different agent's identical dedupe_key preserved.
+    best19_other = [r for r in res19["usage_best"] if r["agent_id"] == "ag-other"]
+    assert len(best19_other) == 1 and best19_other[0]["run_id"] == "run-other-1"
+    # NULL agent_id rows fall back to canonical_run_id (both runs preserved).
+    best19_null = sorted(r["run_id"] for r in res19["usage_best"] if r["agent_id"] is None)
+    assert best19_null == ["run-null-1", "run-null-2"], f"NULL agent_id fallback failed: {best19_null}"
+    # usage_by_run / usage_by_task totals for ag-replay: 1800 (r1) + 1600 (r2) + 500 (r4) = 3900.
+    by_run19 = {r["run_id"]: r["total_tokens"] for r in res19["usage_by_run"] if r["agent_id"] == "ag-replay"}
+    assert by_run19 == {"run-r1": 1800, "run-r2": 1600, "run-r4": 500}, f"Unexpected usage_by_run totals: {by_run19}"
+    by_task19 = {r["task_key"]: r["total_tokens"] for r in res19["usage_by_task"]}
+    assert by_task19["task:replay-12831"] == 3900, f"Unexpected usage_by_task total: {by_task19}"
+    # usage_reconciliation parity for ag-replay.
+    rec19_tot = {r["run_id"]: (r["t2_rows"], r["t2_total_tokens"]) for r in res19["usage_reconciliation"] if r["row_grain"] == "run_total" and r["agent_id"] == "ag-replay"}
+    assert rec19_tot == {"run-r1": (2, 1800), "run-r2": (3, 1600), "run-r4": (1, 500)}, f"Unexpected reconciliation totals: {rec19_tot}"
+    print("[PASS] Scenario 19 (cross-run Track 2 dedupe): replay across 3 runs + ±60s skew + crash tail + open run + cross-agent isolation + NULL agent_id fallback verified (3900 tokens)")
+
     # --- Mutation Probes ---
     # Probe A: No-summing guard in usage_best.
     mut_nosum_sql = sim.view_sql["usage_best"].replace("AND rp.selected_track = u.track", "")
@@ -1233,26 +1302,38 @@ def run_all() -> None:
     assert seg_mismatches, "Dropping second segment duration did not fail differential test"
 
     # Probe K (r4 O7 row_key dedupe): Removing QUALIFY dedupe in usage_best doubles remapped duplicate row_key (250 -> 500).
-    mut_o7_sql = sim.view_sql["usage_best"].replace(
-        "QUALIFY ROW_NUMBER() OVER (\n"
-        "    PARTITION BY u.hub_id, COALESCE(ra.canonical_run_id, u.run_id), u.track, u.row_key\n"
-        "    ORDER BY (u.run_id = COALESCE(ra.canonical_run_id, u.run_id)) DESC, u.event_ts ASC\n"
-        "  ) = 1",
+    mut_o7_sql, mut_o7_n = re.subn(
+        r"QUALIFY ROW_NUMBER\(\) OVER \(.*?\)\s*=\s*1",
         "",
+        sim.view_sql["usage_best"],
+        count=1,
+        flags=re.DOTALL,
     )
-    assert mut_o7_sql != sim.view_sql["usage_best"]
+    assert mut_o7_n == 1 and mut_o7_sql != sim.view_sql["usage_best"]
     mut_res18, _ = sim.eval_pipeline([], s18_t2, sc_da["events"], seed_rows, sql_overrides={"usage_best": mut_o7_sql})
     assert mut_res18["usage_by_run"][0]["total_tokens"] == 500, (
         f"O7 mutation probe expected 500 tokens, got {mut_res18['usage_by_run'][0]['total_tokens']}"
     )
 
+    # Probe L (cross-run T2 dedupe): Partitioning by canonical_run_id instead of agent_id inflates Scenario 19 (3900 -> 9600).
+    mut_xrun_sql = sim.view_sql["usage_best"].replace(
+        "WHEN u.track = 't2' AND u.agent_id IS NOT NULL AND u.agent_id != '' THEN u.agent_id",
+        "WHEN u.track = 't2' AND u.agent_id IS NOT NULL AND u.agent_id != '' THEN COALESCE(ra.canonical_run_id, u.run_id)",
+    )
+    assert mut_xrun_sql != sim.view_sql["usage_best"]
+    mut_res19, _ = sim.eval_pipeline([], s19_t2, s19_lc, seed_rows, sql_overrides={"usage_best": mut_xrun_sql})
+    mut_task19 = {r["task_key"]: r["total_tokens"] for r in mut_res19["usage_by_task"]}
+    assert mut_task19["task:replay-12831"] > 3900, (
+        f"Cross-run T2 dedupe mutation probe did not inflate tokens: {mut_task19['task:replay-12831']}"
+    )
+
     print(
-        "[PASS] Mutation probes caught (12): analysis non-existent col, no-summing (1200 -> 2200), fallback (True -> False), "
+        "[PASS] Mutation probes caught (13): analysis non-existent col, no-summing (1200 -> 2200), fallback (True -> False), "
         "fan-out (1500 -> 6000), r1 R1 subsets (190 -> 220), r1 R2 namespace (2 -> 1 rows), "
         f"r2 R1 precedence dedupe (99 -> {mut_by_run13['run-r1-dup']['total_tokens']}), "
         "r2 R2 launch_failed (diff fail), r3 R1 open-segment guard (diff fail), "
         "r3 R2 single-hop adoption (diff fail), r3 R1 drop second segment (diff fail), "
-        "r4 O7 row_key dedupe (250 -> 500)"
+        f"r4 O7 row_key dedupe (250 -> 500), cross-run T2 dedupe (3900 -> {mut_task19['task:replay-12831']})"
     )
     print("[PASS] All P8.2c view parse, analysis, execution, differential, and mutation checks passed.")
 

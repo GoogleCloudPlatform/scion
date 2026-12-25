@@ -2,11 +2,20 @@
 -- canonicalization) and usage_source_precedence_effective with single-track
 -- fallback (contract C6, C7, P8.2c; r3 R2).
 --
--- Run-ID canonicalization: both Track 1 (handlers_usage_ingest.go) and Track 2
--- (handlers_trajectory_segments.go) can stamp pre-adoption run_ids from the
--- agent JWT alongside post-adoption run_ids from broker harvest. `usage_best`
--- maps `(hub_id, agent_id, run_id)` through `run_aliases` BEFORE per-run track
--- selection, exposing `run_id` (canonical) and `raw_run_id` (original).
+-- Run-ID canonicalization & cross-run Track 2 deduplication:
+--   1. Both Track 1 (handlers_usage_ingest.go) and Track 2
+--      (handlers_trajectory_segments.go) can stamp pre-adoption run_ids from the
+--      agent JWT alongside post-adoption run_ids from broker harvest. `usage_best`
+--      maps `(hub_id, agent_id, run_id)` through `run_aliases` BEFORE per-run track
+--      selection, exposing `run_id` (canonical) and `raw_run_id` (original).
+--   2. Snapshot-based Track 2 harnesses (e.g. Antigravity SQLite DBs, OpenCode)
+--      replay historical turns with identical run-independent `dedupe_key`s under
+--      each resumed `run_id`. `canonical_usage` deduplicates Track 2 rows across
+--      runs per `(hub_id, agent_id, track, row_key)` (falling back to
+--      `canonical_run_id` when `agent_id` is NULL/empty) and joins `agent_runs`
+--      to attribute each call to its originating run: strict in-window
+--      `[started_at, stopped_at)` -> ±60s clock-skew-tolerant window -> earliest
+--      `started_at` -> canonical `run_id` -> deterministic tie-breakers.
 --
 -- For each (hub_id, canonical run_id), selects strictly ONE track:
 --   1. Preferred track from usage_source_precedence_effective (defaulting to
@@ -15,10 +24,9 @@
 --      falls back to the other track with source_fallback = TRUE.
 -- NEVER sums Track 1 and Track 2 for the same run.
 --
--- Cost note: `run_tracks` aggregates `usage_rows` by (hub_id, canonical run_id),
--- so a caller's `event_ts` filter prunes ONLY the outer `usage_rows` join branch;
--- every query scans full history of `(hub_id, agent_id, run_id, harness, track,
--- event_ts, row_key)` across both curated usage tables plus `run_aliases`.
+-- Cost note: `canonical_usage` and `run_tracks` scan full history of
+-- `usage_rows`, `run_aliases`, and `agent_runs`; a caller's `event_ts` filter
+-- does not prune the cross-run Track 2 deduplication window or `run_tracks`.
 
 WITH canonical_usage AS (
   SELECT
@@ -50,10 +58,38 @@ WITH canonical_usage AS (
     ON ra.hub_id = u.hub_id
     AND ra.agent_id = u.agent_id
     AND ra.raw_run_id = u.run_id
+  LEFT JOIN `${project_id}.${dataset_id}.agent_runs` AS ar
+    ON ar.hub_id = u.hub_id
+    AND ar.agent_id = u.agent_id
+    AND ar.run_id = COALESCE(ra.canonical_run_id, u.run_id)
   WHERE u.run_id IS NOT NULL
   QUALIFY ROW_NUMBER() OVER (
-    PARTITION BY u.hub_id, COALESCE(ra.canonical_run_id, u.run_id), u.track, u.row_key
-    ORDER BY (u.run_id = COALESCE(ra.canonical_run_id, u.run_id)) DESC, u.event_ts ASC
+    PARTITION BY
+      u.hub_id,
+      (u.track = 't2' AND u.agent_id IS NOT NULL AND u.agent_id != ''),
+      CASE
+        WHEN u.track = 't2' AND u.agent_id IS NOT NULL AND u.agent_id != '' THEN u.agent_id
+        ELSE COALESCE(ra.canonical_run_id, u.run_id)
+      END,
+      u.track,
+      u.row_key
+    ORDER BY
+      COALESCE(
+        ar.started_at IS NOT NULL
+        AND u.event_ts >= ar.started_at
+        AND (COALESCE(ar.has_open_segment, FALSE) OR u.event_ts < ar.stopped_at),
+        FALSE
+      ) DESC,
+      COALESCE(
+        ar.started_at IS NOT NULL
+        AND u.event_ts >= TIMESTAMP_SUB(ar.started_at, INTERVAL 60 SECOND)
+        AND (COALESCE(ar.has_open_segment, FALSE) OR u.event_ts <= TIMESTAMP_ADD(ar.stopped_at, INTERVAL 60 SECOND)),
+        FALSE
+      ) DESC,
+      COALESCE(ar.started_at, TIMESTAMP '9999-12-31 00:00:00 UTC') ASC,
+      (u.run_id = COALESCE(ra.canonical_run_id, u.run_id)) DESC,
+      COALESCE(ra.canonical_run_id, u.run_id) ASC,
+      u.event_ts ASC
   ) = 1
 ),
 run_tracks AS (
