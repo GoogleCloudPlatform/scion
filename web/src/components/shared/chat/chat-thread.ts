@@ -8720,6 +8720,7 @@ export class ScionChatThread extends LitElement {
             @click=${(e: MouseEvent) => this.handleMessageTap(e, msg)}
             id="msg-${msg.id}"
             messageId=${msg.id}
+            projectId=${this.resolvePathLinkProjectId(msg)}
             body=${msg.msg}
             sender=${msg.sender}
             senderId=${msg.senderId || ''}

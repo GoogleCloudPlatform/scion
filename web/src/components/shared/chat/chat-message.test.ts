@@ -978,12 +978,21 @@ describe('scion-chat-message path links', () => {
     );
     const links = pathLinks(el);
 
-    // The markdown link produces one <a>; the path inside should NOT be
-    // re-wrapped in a nested path-link.
-    expect(links).toHaveLength(0);
+    // The markdown link itself becomes one .path-link; the path inside its
+    // label must NOT be re-wrapped in a nested path-link.
+    expect(links).toHaveLength(1);
+    expect(links[0].dataset.filePath).toBe('/scion-volumes/data/report.md');
 
     const anchor = el.shadowRoot?.querySelector('.md-content a');
     expect(anchor?.querySelector('a')).toBeNull();
+
+    // A markdown link to an external URL whose label looks like a path must
+    // not produce any .path-link at all.
+    const extEl = await mount(
+      'check [/scion-volumes/data/report.md](https://example.com/report) for details'
+    );
+    expect(pathLinks(extEl)).toHaveLength(0);
+    expect(extEl.shadowRoot?.querySelector('.md-content a')?.querySelector('a')).toBeNull();
   });
 });
 

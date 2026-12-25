@@ -35,15 +35,19 @@ declare global {
 const UUID = '123e4567-e89b-12d3-a456-426614174000';
 
 /** Mount an agent's message and wait for its markdown to render. */
-async function mount(
+async function mountMessage(
   body: string,
-  members: Array<{ name: string; email: string; kind: 'user' | 'agent' }> = []
-): Promise<HTMLElement> {
+  members: Array<{ name: string; email: string; kind: 'user' | 'agent' }> = [],
+  projectId = ''
+): Promise<{ el: ScionChatMessage; content: HTMLElement }> {
   const el = document.createElement('scion-chat-message') as ScionChatMessage;
   el.body = body;
   el.fromAgent = true;
   el.senderIsAgent = true;
   el.members = members;
+  if (projectId) {
+    (el as ScionChatMessage & { projectId?: string }).projectId = projectId;
+  }
   document.body.appendChild(el);
   let content: HTMLElement | null = null;
   for (let i = 0; i < 50 && !content; i++) {
@@ -52,6 +56,14 @@ async function mount(
     if (!content) await new Promise((resolve) => setTimeout(resolve, 5));
   }
   if (!content) throw new Error('the message did not render its markdown');
+  return { el, content };
+}
+
+async function mount(
+  body: string,
+  members: Array<{ name: string; email: string; kind: 'user' | 'agent' }> = []
+): Promise<HTMLElement> {
+  const { content } = await mountMessage(body, members);
   return content;
 }
 
@@ -305,5 +317,242 @@ describe('scion-chat-message email mention resolution (ptone/scion#8133)', () =>
     } finally {
       delete window.__SCION_FEATURES__;
     }
+  });
+});
+
+describe('scion-chat-message Markdown links and images to shared-file paths (ptone/scion#12779)', () => {
+  it('rewrites Markdown links to /scion-volumes and /workspace files like bare paths and keeps the label', async () => {
+    const { el, content } = await mountMessage(
+      'Bare: /scion-volumes/demo/evidence/menu.png and ' +
+        'MD shared: [the menu screenshot](/scion-volumes/demo/evidence/menu.png) and ' +
+        'MD workspace: [main entry](/workspace/src/main.go) and ' +
+        'MD in-workspace mount: [mount file](/workspace/.scion-volumes/demo/notes.md) and ' +
+        'MD known extensionless: [build file](/workspace/Makefile)'
+    );
+
+    const links = Array.from(content.querySelectorAll<HTMLAnchorElement>('a.path-link'));
+    expect(links.map((a) => a.getAttribute('data-file-path'))).toEqual([
+      '/scion-volumes/demo/evidence/menu.png',
+      '/scion-volumes/demo/evidence/menu.png',
+      '/workspace/src/main.go',
+      '/workspace/.scion-volumes/demo/notes.md',
+      '/workspace/Makefile',
+    ]);
+    expect(links.map((a) => a.textContent)).toEqual([
+      '/scion-volumes/demo/evidence/menu.png',
+      'the menu screenshot',
+      'main entry',
+      'mount file',
+      'build file',
+    ]);
+    for (const a of links) {
+      expect(a.getAttribute('href')).toBe('#');
+      expect(a.hasAttribute('target')).toBe(false);
+      expect(a.hasAttribute('rel')).toBe(false);
+      expect(a.classList.contains('entity-link')).toBe(true);
+    }
+
+    // Clicking both the bare path and the Markdown link dispatches path-link-click with the same path.
+    const clicked: string[] = [];
+    el.addEventListener('path-link-click', (e) => {
+      clicked.push((e as CustomEvent<{ path: string }>).detail.path);
+    });
+    links[0]!.click();
+    links[1]!.click();
+    links[2]!.click();
+    expect(clicked).toEqual([
+      '/scion-volumes/demo/evidence/menu.png',
+      '/scion-volumes/demo/evidence/menu.png',
+      '/workspace/src/main.go',
+    ]);
+
+    // Middle-click (auxclick) is prevented so it does not open "#" in a new tab.
+    const auxEv = new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 });
+    links[1]!.dispatchEvent(auxEv);
+    expect(auxEv.defaultPrevented).toBe(true);
+  });
+
+  it('does not link directory or extensionless unknown file Markdown targets to the viewer', async () => {
+    const content = await mount(
+      '[dir1](/scion-volumes/demo) ' +
+        '[dir2](/scion-volumes/demo/) ' +
+        '[subdir](/scion-volumes/demo/subdir) ' +
+        '[wsroot](/workspace) ' +
+        '[wsroot2](/workspace/) ' +
+        '[unknown](/workspace/unknownfile)'
+    );
+
+    expect(content.querySelectorAll('.path-link')).toHaveLength(0);
+    expect(content.querySelectorAll('[data-file-path]')).toHaveLength(0);
+  });
+
+  it('leaves external https and ordinary relative links unchanged', async () => {
+    const content = await mount(
+      '[ext](https://example.com/scion-volumes/demo/menu.png) ' +
+        '[rel](/projects/proj-1/settings) ' +
+        '[rel2](./docs/guide.md)'
+    );
+
+    expect(content.querySelectorAll('.path-link')).toHaveLength(0);
+    const ext = content.querySelector<HTMLAnchorElement>(
+      'a[href="https://example.com/scion-volumes/demo/menu.png"]'
+    );
+    expect(ext).not.toBeNull();
+    expect(ext!.getAttribute('target')).toBe('_blank');
+    expect(ext!.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(content.querySelector('a[href="/projects/proj-1/settings"]')).not.toBeNull();
+    expect(content.querySelector('a[href="./docs/guide.md"]')).not.toBeNull();
+  });
+
+  it('renders raster shared-path images through the preview API when projectId is set and opens viewer on click', async () => {
+    const { el, content } = await mountMessage(
+      '![menu screenshot](/scion-volumes/demo/evidence/menu.png) ' +
+        '![ws diagram](/workspace/docs/arch.webp)',
+      [],
+      'proj-123'
+    );
+
+    const imgs = Array.from(content.querySelectorAll<HTMLImageElement>('img'));
+    expect(imgs).toHaveLength(2);
+    expect(imgs[0]!.getAttribute('src')).toBe(
+      '/api/v1/projects/proj-123/shared-dirs/demo/files/evidence/menu.png?view=true'
+    );
+    expect(imgs[0]!.getAttribute('alt')).toBe('menu screenshot');
+    expect(imgs[0]!.getAttribute('loading')).toBe('lazy');
+    expect(imgs[0]!.getAttribute('data-file-path')).toBe('/scion-volumes/demo/evidence/menu.png');
+
+    expect(imgs[1]!.getAttribute('src')).toBe(
+      '/api/v1/projects/proj-123/workspace/files/docs/arch.webp?view=true'
+    );
+    expect(imgs[1]!.getAttribute('data-file-path')).toBe('/workspace/docs/arch.webp');
+
+    const clicked: string[] = [];
+    el.addEventListener('path-link-click', (e) => {
+      clicked.push((e as CustomEvent<{ path: string }>).detail.path);
+    });
+    imgs[0]!.click();
+    imgs[1]!.click();
+    expect(clicked).toEqual(['/scion-volumes/demo/evidence/menu.png', '/workspace/docs/arch.webp']);
+  });
+
+  it('degrades shared-path images gracefully when projectId is missing or extension is non-raster (e.g. svg)', async () => {
+    const noProj = await mount('![menu screenshot](/scion-volumes/demo/evidence/menu.png)');
+    expect(noProj.querySelector('img')).toBeNull();
+    const fallbackLink = noProj.querySelector<HTMLAnchorElement>('a.path-link');
+    expect(fallbackLink).not.toBeNull();
+    expect(fallbackLink!.getAttribute('data-file-path')).toBe(
+      '/scion-volumes/demo/evidence/menu.png'
+    );
+    expect(fallbackLink!.textContent).toBe('menu screenshot');
+
+    // SVG must never be rendered as an inline <img> even when projectId is set.
+    const { content: svgContent } = await mountMessage(
+      '![vector logo](/scion-volumes/demo/logo.svg)',
+      [],
+      'proj-123'
+    );
+    expect(svgContent.querySelector('img')).toBeNull();
+    const svgLink = svgContent.querySelector<HTMLAnchorElement>('a.path-link');
+    expect(svgLink).not.toBeNull();
+    expect(svgLink!.getAttribute('data-file-path')).toBe('/scion-volumes/demo/logo.svg');
+    expect(svgLink!.textContent).toBe('vector logo');
+
+    // Image nested inside a Markdown link without projectId degrades to text (no nested <a>).
+    const nested = await mount(
+      '[![menu](/scion-volumes/demo/menu.png)](/scion-volumes/demo/menu.png)'
+    );
+    expect(nested.querySelector('img')).toBeNull();
+    const outer = nested.querySelector<HTMLAnchorElement>('a.path-link');
+    expect(outer).not.toBeNull();
+    expect(outer!.querySelector('a')).toBeNull();
+    expect(outer!.textContent).toBe('menu');
+  });
+
+  it('rejects path traversal, encoded variants, unsafe schemes, outside prefixes, and mismatched labels', async () => {
+    const { content } = await mountMessage(
+      [
+        '[t1](/scion-volumes/demo/../../etc/passwd.txt)',
+        '[t2](/scion-volumes/../etc/passwd.txt)',
+        '[t3](/workspace/../secret.txt)',
+        '[t4](/workspace/.scion-volumes/demo/../../secret.txt)',
+        '[e1](/scion-volumes/demo/%2e%2e/secret.txt)',
+        '[e2](/workspace/%2E%2E/secret.txt)',
+        '[e3](/scion-volumes/demo/a%2fb.png)',
+        '[e4](/scion-volumes/demo/a%5cb.png)',
+        '[q1](/scion-volumes/demo/x.png?download=1)',
+        '[f1](/scion-volumes/demo/x.png#frag)',
+        '[js](javascript:alert(1))',
+        '[data](data:text/html,<script>alert(1)</script>)',
+        '[etc](/etc/passwd.txt)',
+        '[tmp](/tmp/report.md)',
+        '![img-trav](/scion-volumes/demo/../../secret.png)',
+        '![img-enc](/scion-volumes/demo/%2e%2e/secret.png)',
+        '![img-js](javascript:alert(1))',
+        '![img-etc](/etc/secret.png)',
+        '[/scion-volumes/demo/fake.png](https://example.com/real)',
+        '[/scion-volumes/demo/label.png](/scion-volumes/demo/target.png)',
+      ].join('\n\n'),
+      [],
+      'proj-123'
+    );
+
+    // Only the final link (whose target is a valid shared-file path) should become a .path-link.
+    const pathLinks = Array.from(content.querySelectorAll<HTMLAnchorElement>('a.path-link'));
+    expect(pathLinks).toHaveLength(1);
+    expect(pathLinks[0]!.getAttribute('data-file-path')).toBe('/scion-volumes/demo/target.png');
+    expect(pathLinks[0]!.textContent).toBe('/scion-volumes/demo/label.png');
+
+    // The link whose label looks like a path but targets https://example.com/real stays external.
+    const extLabelLink = content.querySelector<HTMLAnchorElement>(
+      'a[href="https://example.com/real"]'
+    );
+    expect(extLabelLink).not.toBeNull();
+    expect(extLabelLink!.classList.contains('path-link')).toBe(false);
+    expect(extLabelLink!.querySelector('.path-link')).toBeNull();
+
+    // javascript: and data: links must not retain dangerous hrefs.
+    expect(content.querySelector('a[href^="javascript:"]')).toBeNull();
+    expect(content.querySelector('a[href^="data:"]')).toBeNull();
+
+    // None of the invalid/traversal/outside images may resolve to the preview API.
+    const apiImgs = Array.from(content.querySelectorAll<HTMLImageElement>('img')).filter((img) =>
+      (img.getAttribute('src') ?? '').startsWith('/api/v1/projects/')
+    );
+    expect(apiImgs).toHaveLength(0);
+    // Traversal / encoded container-path images must not fire requests against /scion-volumes/.
+    const rawSharedImgs = Array.from(content.querySelectorAll<HTMLImageElement>('img')).filter(
+      (img) => (img.getAttribute('src') ?? '').startsWith('/scion-volumes/')
+    );
+    expect(rawSharedImgs).toHaveLength(0);
+  });
+
+  it('degrades gracefully without building a URL when projectId is unsafe', async () => {
+    const { content } = await mountMessage(
+      '![menu](/scion-volumes/demo/menu.png)',
+      [],
+      '../other-project'
+    );
+    expect(content.querySelector('img')).toBeNull();
+    const fallback = content.querySelector<HTMLAnchorElement>('a.path-link');
+    expect(fallback).not.toBeNull();
+    expect(fallback!.getAttribute('data-file-path')).toBe('/scion-volumes/demo/menu.png');
+  });
+
+  it('re-renders degraded shared-path images once projectId resolves asynchronously', async () => {
+    const { el, content } = await mountMessage('![menu](/scion-volumes/demo/menu.png)');
+    expect(content.querySelector('img')).toBeNull();
+    expect(content.querySelector('a.path-link')).not.toBeNull();
+
+    (el as ScionChatMessage & { projectId: string }).projectId = 'proj-async';
+    await el.updateComplete;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    await el.updateComplete;
+
+    const updated = el.shadowRoot!.querySelector<HTMLElement>('.md-content')!;
+    const img = updated.querySelector<HTMLImageElement>('img');
+    expect(img).not.toBeNull();
+    expect(img!.getAttribute('src')).toBe(
+      '/api/v1/projects/proj-async/shared-dirs/demo/files/menu.png?view=true'
+    );
   });
 });
