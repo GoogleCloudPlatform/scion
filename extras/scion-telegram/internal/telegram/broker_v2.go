@@ -57,6 +57,11 @@ type TelegramBrokerV2 struct {
 	closed bool
 	log    *slog.Logger
 
+	// disableOutboundAttachments, set by the disable_outbound_attachments
+	// config key, makes Publish deliver only the text of a message that
+	// carries an attachment.
+	disableOutboundAttachments bool
+
 	api     *TelegramAPIClient
 	botInfo *BotUser
 
@@ -436,6 +441,17 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 			"statuses", strings.Join(unknown, ","))
 	}
 
+	// disable_outbound_attachments guards host files, so a value that is not
+	// a boolean fails Configure instead of silently leaving it off.
+	disableOutboundAttachments := false
+	if v := strings.TrimSpace(config[configKeyDisableOutboundAttachments]); v != "" {
+		on, err := strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("invalid %s %q: must be true or false", configKeyDisableOutboundAttachments, v)
+		}
+		disableOutboundAttachments = on
+	}
+
 	webhookURL := config["webhook_url"]
 	webhookSecret := config["webhook_secret"]
 	if inboundMode == "webhook" {
@@ -596,6 +612,8 @@ func (b *TelegramBrokerV2) configureLocked(config map[string]string) (*retiredCo
 		}
 	}
 	b.sendQueue = NewSendQueue(b.api, b.log, sqSize, sqDelay)
+
+	b.disableOutboundAttachments = disableOutboundAttachments
 
 	// downloads_path is retired: inbound attachments go through the hub.
 	if v, ok := config["downloads_path"]; ok && v != "" {
@@ -1044,6 +1062,7 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 	hubClient := b.hubClient
 	sq := b.sendQueue
 	notifyFilter := b.notifyFilter
+	disableOutboundAttachments := b.disableOutboundAttachments
 	g, release := b.acquireGenLocked()
 	if g != nil {
 		api = g.api
@@ -1306,31 +1325,43 @@ func (b *TelegramBrokerV2) Publish(ctx context.Context, topic string, msg *messa
 
 	// File attachment: check msg.Attachments (scion CLI --attach flag convention)
 	// first, then fall back to telegram_attachment_path metadata key.
+	attachPath := ""
 	if msg != nil {
-		attachPath := ""
 		if len(msg.Attachments) > 0 {
 			attachPath = msg.Attachments[0]
 		} else if msg.Metadata != nil {
 			attachPath = msg.Metadata["telegram_attachment_path"]
 		}
-		if attachPath != "" {
-			// Translate /workspace/<file> → /home/scion/.scion/projects/<projectSlug>/<file>
-			// Agent containers mount the hub's project directory as /workspace.
-			resolved, err := b.resolveAttachmentPath(ctx, store, attachPath, projectID)
-			if err != nil {
-				// Never open the unresolved path on this host; deliver the
-				// message text without the attachment.
-				b.log.Error("Skipping attachment that could not be resolved",
-					"attach_path", attachPath, "project_id", projectID, "error", err)
-			} else {
-				err := b.publishAttachment(ctx, api, chatIDs, msg, agentSlug, resolved, threadOpts...)
-				if err == nil {
-					for _, c := range chatIDs {
-						rememberSent(c)
-					}
+	}
+	if attachPath != "" && disableOutboundAttachments {
+		// disable_outbound_attachments: the plugin would otherwise read a file of
+		// the Hub host and send it to Telegram past the Hub's own guards, which
+		// see only the path in the message body. The text is still delivered.
+		b.log.Warn("Outbound attachment dropped (disable_outbound_attachments is set)",
+			"project_id", projectID, "agent", agentSlug)
+		if strings.TrimSpace(msg.Msg) == "" {
+			// Say so instead of sending only the agent header.
+			m := *msg
+			m.Msg = outboundAttachmentOmitted
+			msg = &m
+		}
+	} else if attachPath != "" {
+		// Translate /workspace/<file> → /home/scion/.scion/projects/<projectSlug>/<file>
+		// Agent containers mount the hub's project directory as /workspace.
+		resolved, err := b.resolveAttachmentPath(ctx, store, attachPath, projectID)
+		if err != nil {
+			// Never open the unresolved path on this host; deliver the
+			// message text without the attachment.
+			b.log.Error("Skipping attachment that could not be resolved",
+				"attach_path", attachPath, "project_id", projectID, "error", err)
+		} else {
+			err := b.publishAttachment(ctx, api, chatIDs, msg, agentSlug, resolved, threadOpts...)
+			if err == nil {
+				for _, c := range chatIDs {
+					rememberSent(c)
 				}
-				return err
 			}
+			return err
 		}
 	}
 
@@ -3877,3 +3908,12 @@ func extractUserIDFromTopic(topic string) string {
 	}
 	return ""
 }
+
+// configKeyDisableOutboundAttachments names the config key that stops the
+// plugin from reading files agents attach to messages and sending them to
+// Telegram.
+const configKeyDisableOutboundAttachments = "disable_outbound_attachments"
+
+// outboundAttachmentOmitted replaces the empty text of a message whose only
+// content was an attachment dropped by disable_outbound_attachments.
+const outboundAttachmentOmitted = "[attachment not sent: outbound attachments are disabled]"

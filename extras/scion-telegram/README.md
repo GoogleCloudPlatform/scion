@@ -345,6 +345,7 @@ These keys go in `plugins.broker.telegram.config` in `settings.yaml`:
 | `send_min_delay` | No | `50ms` | Minimum delay between sends (rate-limit protection) |
 | `agent_cache_ttl` | No | `5m` | TTL for cached agent lists from the hub |
 | `project_notify_statuses` | No | — | JSON object mapping a project slug or ID to the notification statuses sent to Telegram for it, e.g. `{"my-project": ["COMPLETED", "WAITING_FOR_INPUT"]}`. Unlisted projects get every status. See [Per-Project Notification Filter](#per-project-notification-filter) |
+| `disable_outbound_attachments` | No | `false` | When `true`, files that agents attach to messages are never read from the Hub host or sent to Telegram; the message text is still delivered (a message that had only an attachment says it was not sent). Use it when the Hub's file guards must not be bypassed. Accepts `true` or `false`; any other value stops the plugin at startup. Standalone mode reads `TELEGRAM_DISABLE_OUTBOUND_ATTACHMENTS` |
 | `api_base_url` | No | — | Override Telegram API base URL (for testing) |
 
 ### Hub Environment Variables
@@ -405,6 +406,7 @@ Standalone mode runs the Telegram broker as an independent service with Postgres
 | `TELEGRAM_HMAC_KEY` | No | — | HMAC key for hub authentication |
 | `TELEGRAM_BROKER_ID` | No | — | Broker identifier for HMAC signing |
 | `TELEGRAM_PROJECT_NOTIFY_STATUSES` | No | — | Per-project notification status filter (same format as `project_notify_statuses`) |
+| `TELEGRAM_DISABLE_OUTBOUND_ATTACHMENTS` | No | `false` | Same as `disable_outbound_attachments` |
 | `GRPC_PORT` | No | `50051` | gRPC server listen port |
 
 ### Running Standalone
