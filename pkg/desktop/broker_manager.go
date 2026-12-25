@@ -30,6 +30,7 @@ var (
 	ErrDesktopWorkloadDisabled    = errors.New("runtime broker has not locally opted in to desktops workload")
 	ErrDesktopCapacityExhausted   = errors.New("runtime broker desktop capacity exhausted")
 	ErrAllocationNotFound         = errors.New("desktop allocation not found")
+	ErrBrokerDesktopManagerClosed = errors.New("runtime broker desktop manager is shutting down")
 )
 
 // SourceFactory creates a CaptureSource for a newly provisioned desktop
@@ -79,6 +80,7 @@ type BrokerDesktopManager struct {
 	pending      map[string]*pendingAllocation // in-flight creates keyed by desktopID
 	usedSlots    int
 	releaseCount int // total capacity slots released (for audit/verification)
+	closed       bool
 }
 
 // NewBrokerDesktopManager creates a flat Runtime Broker desktop manager.
@@ -125,6 +127,10 @@ func (m *BrokerDesktopManager) checkEligibilityLocked() error {
 // multiplexer, and returns the allocation.
 func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, desktopID, desktopName string, sessionGen, controlGen int64) (*BrokerAllocation, error) {
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, ErrBrokerDesktopManagerClosed
+	}
 	if err := m.checkEligibilityLocked(); err != nil {
 		m.mu.Unlock()
 		return nil, err
@@ -171,6 +177,18 @@ func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, desktopID, 
 		src = NewSyntheticCaptureSource(nil)
 	}
 
+	m.mu.Lock()
+	if m.closed {
+		if m.usedSlots > 0 {
+			m.usedSlots--
+		}
+		delete(m.pending, desktopID)
+		pend.err = ErrBrokerDesktopManagerClosed
+		close(pend.ready)
+		m.mu.Unlock()
+		_ = src.Close()
+		return nil, ErrBrokerDesktopManagerClosed
+	}
 	mux := NewSessionMultiplexer(allocationID, desktopName, sessionGen, controlGen, src)
 	mux.Start(context.Background())
 
@@ -182,7 +200,6 @@ func (m *BrokerDesktopManager) ReserveAndCreate(ctx context.Context, desktopID, 
 		Mux:          mux,
 	}
 
-	m.mu.Lock()
 	m.allocations[allocationID] = alloc
 	m.byDesktopID[desktopID] = alloc
 	delete(m.pending, desktopID)
@@ -226,6 +243,51 @@ func (m *BrokerDesktopManager) DeleteAllocation(allocationID string) (released b
 		_ = alloc.Mux.Close()
 	}
 	return true, nil
+}
+
+// Close tears down all active desktop allocations and prevents new allocations
+// from being admitted. Safe to call multiple times.
+func (m *BrokerDesktopManager) Close() error {
+	m.mu.Lock()
+	m.closed = true
+	toClose := make([]*BrokerAllocation, 0, len(m.allocations))
+	for id, alloc := range m.allocations {
+		if !alloc.released {
+			alloc.released = true
+			if m.usedSlots > 0 {
+				m.usedSlots--
+			}
+			m.releaseCount++
+			toClose = append(toClose, alloc)
+		}
+		delete(m.allocations, id)
+	}
+	clear(m.byDesktopID)
+	pending := make([]*pendingAllocation, 0, len(m.pending))
+	for _, p := range m.pending {
+		pending = append(pending, p)
+	}
+	m.mu.Unlock()
+
+	var firstErr error
+	for _, alloc := range toClose {
+		if alloc.Mux != nil {
+			if err := alloc.Mux.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	// Wait for any in-flight factory calls so their cleanup finishes before
+	// Close returns.
+	for _, p := range pending {
+		<-p.ready
+	}
+	return firstErr
+}
+
+// Shutdown tears down all active desktop allocations on host exit.
+func (m *BrokerDesktopManager) Shutdown() error {
+	return m.Close()
 }
 
 // CapacitySnapshot returns (usedSlots, maxSlots, totalReleases) for

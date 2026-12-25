@@ -178,8 +178,11 @@ func NewSessionMultiplexer(allocationID, desktopName string, sessionGen, control
 			CheckOrigin:  defaultCheckOrigin,
 		},
 	}
-	if rfbSrc, ok := source.(*RFBCaptureSource); ok {
-		rfbSrc.SetLivenessCallbacks(gate.RecordCaptureLiveness, gate.MarkCaptureStalled)
+	type livenessCallbackSetter interface {
+		SetLivenessCallbacks(onLiveness, onStalled func())
+	}
+	if setter, ok := source.(livenessCallbackSetter); ok {
+		setter.SetLivenessCallbacks(gate.RecordCaptureLiveness, gate.MarkCaptureStalled)
 	}
 	if initial := source.LatestFrame(); initial != nil {
 		m.onUpstreamFrame(initial)
