@@ -24,11 +24,18 @@ func NewPluginLogger(w io.Writer, level slog.Leveler) *slog.Logger {
 			if len(groups) > 0 {
 				return a
 			}
+			// ReplaceAttr also sees the caller's own attributes: a "time" or
+			// "level" attribute of another kind is left as it is (Value.Time
+			// panics on a non-time value).
 			switch a.Key {
 			case slog.TimeKey:
-				return slog.String("@timestamp", a.Value.Time().Format(hclogTimeFormat))
+				if a.Value.Kind() == slog.KindTime {
+					return slog.String("@timestamp", a.Value.Time().Format(hclogTimeFormat))
+				}
 			case slog.LevelKey:
-				return slog.String("@level", strings.ToLower(a.Value.String()))
+				if lvl, ok := a.Value.Any().(slog.Level); ok {
+					return slog.String("@level", strings.ToLower(lvl.String()))
+				}
 			case slog.MessageKey:
 				return slog.String("@message", a.Value.String())
 			}
