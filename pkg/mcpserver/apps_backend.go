@@ -157,6 +157,29 @@ func (b *hubBackend) GetArtifactInfo(ctx context.Context, c Credential, artifact
 	return &summary, nil
 }
 
+// clampAppOwnerAvailability restricts ownerAvailability to the closed set of
+// known availability states, failing closed to "unavailable" for unrecognized
+// non-empty values.
+func clampAppOwnerAvailability(raw string) string {
+	switch raw {
+	case "", "available", "auto_wake", "suspended", "unavailable":
+		return raw
+	default:
+		return "unavailable"
+	}
+}
+
+// clampAppRequestState restricts app request state to the closed set of known
+// lifecycle states, falling back to "unknown" for unrecognized values.
+func clampAppRequestState(raw string) string {
+	switch raw {
+	case "queued", "claimed", "sent", "completed", "failed", "expired", "canceled":
+		return raw
+	default:
+		return "unknown"
+	}
+}
+
 func (b *hubBackend) AppLoad(ctx context.Context, c Credential, artifactID string, req AppLoadRequest) (*AppLoadResult, error) {
 	if err := validatePathSegment("artifact_id", artifactID); err != nil {
 		return nil, err
@@ -174,6 +197,7 @@ func (b *hubBackend) AppLoad(ctx context.Context, c Credential, artifactID strin
 	if err != nil {
 		return nil, err
 	}
+	decoded.OwnerAvailability = clampAppOwnerAvailability(decoded.OwnerAvailability)
 	return decoded, nil
 }
 
@@ -194,6 +218,7 @@ func (b *hubBackend) AppCreateRequest(ctx context.Context, c Credential, artifac
 	if err != nil {
 		return nil, err
 	}
+	decoded.State = clampAppRequestState(decoded.State)
 	return decoded, nil
 }
 
@@ -228,7 +253,7 @@ func (b *hubBackend) AppListRequests(ctx context.Context, c Credential, artifact
 			ID:        r.ID,
 			Seq:       r.Seq,
 			Action:    r.Action,
-			State:     r.State,
+			State:     clampAppRequestState(r.State),
 			Revision:  r.Revision,
 			CreatedAt: r.CreatedAt,
 		})
@@ -263,5 +288,6 @@ func (b *hubBackend) AppWaitRequest(ctx context.Context, c Credential, artifactI
 	if err != nil {
 		return nil, false, err
 	}
+	decoded.State = clampAppRequestState(decoded.State)
 	return decoded, false, nil
 }

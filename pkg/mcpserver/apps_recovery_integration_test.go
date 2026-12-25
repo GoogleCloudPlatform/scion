@@ -669,6 +669,11 @@ func TestMCPApps_Integration_RecoveryRecentChecksAndOAuthDenial(t *testing.T) {
 		if !res.IsError {
 			t.Fatalf("OAuth-only credential succeeded on %s, want IsError=true", tc.tool)
 		}
+		errText := collectRecoveryIntegrationText(res.Content)
+		const wantDenial = "hub error (403 forbidden): missing artifact.app.invoke permission"
+		if errText != wantDenial {
+			t.Fatalf("OAuth-only credential denial on %s = %q, want %q", tc.tool, errText, wantDenial)
+		}
 	}
 
 	// Verify audit logs never recorded private receipt, signed binding, or request IDs.

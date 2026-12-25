@@ -352,3 +352,122 @@ func TestMCPApps_OwnerAvailabilityAndRecentChecksProjection(t *testing.T) {
 		t.Fatal("app_recent_checks succeeded when hub.artifacts_apps disabled, want error")
 	}
 }
+
+func TestMCPApps_ClampUnknownEnums(t *testing.T) {
+	ctx := context.Background()
+	artID := uuid.NewString()
+	reqKnownID := uuid.NewString()
+	reqUnknownID := uuid.NewString()
+
+	fakeHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/auth/me":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":            "user-ada",
+				"email":         "ada@example.com",
+				"displayName":   "Ada",
+				"principalKind": "user",
+			})
+		case "/api/v1/artifacts/" + artID + "/app/load":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"seq":               1,
+				"ownerDisplayName":  "analyst",
+				"ownerAvailability": "unexpected_availability_value",
+				"actions":           json.RawMessage(`[]`),
+				"enabled":           true,
+				"binding":           "ab1.signed",
+			})
+		case "/api/v1/artifacts/" + artID + "/app/requests":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"requests": []map[string]any{
+					{
+						"id":        reqKnownID,
+						"seq":       1,
+						"action":    "checkStatus",
+						"state":     "completed",
+						"revision":  2,
+						"createdAt": "2026-12-25T17:50:00Z",
+					},
+					{
+						"id":        reqUnknownID,
+						"seq":       1,
+						"action":    "checkStatus",
+						"state":     "unexpected_state_value",
+						"revision":  1,
+						"createdAt": "2026-12-25T17:49:00Z",
+					},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(fakeHub.Close)
+
+	backend := NewBackend(BackendOptions{
+		HubBaseURL:           fakeHub.URL,
+		Transport:            fakeHub.Client().Transport,
+		DisableTransportAuth: true,
+		ExperimentChecker: func(_ context.Context, _ Credential, name string) (bool, error) {
+			return name == "hub.mcp_server" || name == "hub.artifacts_apps", nil
+		},
+	})
+	srv, err := New(Options{
+		Backend:    backend,
+		PublicURL:  "https://scion.example.com/mcp",
+		WebBaseURL: "https://scion.example.com",
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	sess := connectMCPAppClient(t, ctx, ts.URL+"/mcp", "scion_pat_ada", true)
+
+	loadRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_load",
+		Arguments: map[string]any{
+			"artifact_id": artID,
+			"mount_id":    "mount-clamp",
+			"seq":         1,
+		},
+	})
+	if err != nil || loadRes.IsError {
+		t.Fatalf("app_load failed: err=%v res=%+v", err, loadRes)
+	}
+	metaLoadBytes, _ := json.Marshal(loadRes.Meta[mcpAppMetaKey])
+	var loaded AppLoadResult
+	if err := json.Unmarshal(metaLoadBytes, &loaded); err != nil {
+		t.Fatalf("unmarshal AppLoadResult: %v", err)
+	}
+	if loaded.OwnerAvailability != "unavailable" {
+		t.Fatalf("OwnerAvailability = %q, want %q for unknown enum value", loaded.OwnerAvailability, "unavailable")
+	}
+
+	checksRes, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "app_recent_checks",
+		Arguments: map[string]any{
+			"artifact_id": artID,
+			"seq":         1,
+		},
+	})
+	if err != nil || checksRes.IsError {
+		t.Fatalf("app_recent_checks failed: err=%v res=%+v", err, checksRes)
+	}
+	metaChecksBytes, _ := json.Marshal(checksRes.Meta[mcpAppMetaKey])
+	var checks AppRecentChecksResult
+	if err := json.Unmarshal(metaChecksBytes, &checks); err != nil {
+		t.Fatalf("unmarshal AppRecentChecksResult: %v", err)
+	}
+	if len(checks.Requests) != 2 {
+		t.Fatalf("requests len = %d, want 2", len(checks.Requests))
+	}
+	if checks.Requests[0].State != "completed" {
+		t.Fatalf("requests[0].State = %q, want %q", checks.Requests[0].State, "completed")
+	}
+	if checks.Requests[1].State != "unknown" {
+		t.Fatalf("requests[1].State = %q, want %q for unknown enum value", checks.Requests[1].State, "unknown")
+	}
+}
