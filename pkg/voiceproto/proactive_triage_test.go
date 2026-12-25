@@ -97,10 +97,11 @@ func newProactiveTriageTestSession(t *testing.T, provider Provider, dispatcher D
 	t.Helper()
 	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
 	sess := NewSession(provider, dispatcher, SessionConfig{
-		SessionID: "sess-triage-1",
-		UserID:    "user-1",
-		Clock:     func() time.Time { return now },
-		Directory: testTriageDirectory(),
+		SessionID:            "sess-triage-1",
+		UserID:               "user-1",
+		Clock:                func() time.Time { return now },
+		Directory:            testTriageDirectory(),
+		EnforcePreSendGround: true,
 	})
 	sess.SetExtSubprotocol(true)
 	sess.SetProactiveAllowed(true)
@@ -397,6 +398,55 @@ func TestProactiveTriage_FollowUpSend_MandatoryPreSendDraftReview(t *testing.T) 
 	}
 }
 
+func TestProactiveTriage_FollowUpSend_NonEnforcingSessionFailsClosed(t *testing.T) {
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	sim := NewSimProvider()
+	disp := NewSimDispatcher(testTriageDirectory())
+	sess := NewSession(sim, disp, SessionConfig{
+		SessionID:            "sess-triage-non-enforcing",
+		UserID:               "user-1",
+		Clock:                func() time.Time { return now },
+		Directory:            testTriageDirectory(),
+		EnforcePreSendGround: false,
+	})
+	sess.SetExtSubprotocol(true)
+	sess.SetProactiveAllowed(true)
+
+	ready, err := sess.HandleHello(context.Background(), SessionHelloMessage{
+		V:            ProtocolVersion,
+		Type:         TypeSessionHello,
+		ClientKind:   ClientKindWeb,
+		Capabilities: []string{CapabilityProactive, CapabilityDraft},
+		Audio:        DefaultAudioFormat(),
+	})
+	if err != nil {
+		t.Fatalf("HandleHello: %v", err)
+	}
+	if ready.Draft || sess.DraftNegotiated() {
+		t.Fatalf("non-enforcing session must not negotiate draft capability: ready.Draft=%v negotiated=%v", ready.Draft, sess.DraftNegotiated())
+	}
+	_, _ = sess.DrainOutbound()
+
+	sess.RecordSpokenProactiveUpdate(ProactiveUpdateRef{
+		UpdateID:      "upd-1",
+		Revision:      2,
+		SenderAgentID: "agent-build",
+		Sender:        "Build",
+		Project:       "Atlas",
+		Category:      "blocker",
+		Summary:       "The release is blocked on a failing test.",
+	})
+
+	msgs := runTranscriptTurn(t, sess, "utt-send-non-enforcing", "Tell them to investigate")
+	if len(disp.SentDMs()) != 0 {
+		t.Fatalf("expected 0 dispatches on non-enforcing session proactive follow-up, got %d", len(disp.SentDMs()))
+	}
+	caps := strings.Join(extractCaptions(msgs), " ")
+	if !strings.Contains(caps, LegacyDraftGuidanceText) {
+		t.Fatalf("captions = %q, want legacy no-send guidance %q", caps, LegacyDraftGuidanceText)
+	}
+}
+
 func TestProactiveTriage_DecisionNeverApprovedAndNeverWritesMemory(t *testing.T) {
 	sim := NewSimProvider()
 	disp := NewSimDispatcher(testTriageDirectory())
@@ -448,17 +498,45 @@ func TestProactiveTriage_DecisionNeverApprovedAndNeverWritesMemory(t *testing.T)
 
 func TestProactiveTriage_PrimaryFocusWiredFromNormalForegroundActivity(t *testing.T) {
 	sim := NewSimProvider()
-	sim.RegisterUtteranceRoute("Ask Design to check the header spacing", ProviderToolCall{
+	sim.RegisterUtteranceRouteWithEvidence("Ask Design in Atlas to check the header spacing", ProviderToolCall{
 		TargetHint:  "Design",
 		ProjectHint: "Atlas",
 		Body:        "check the header spacing",
+	}, &InputEvidence{
+		Source: "test",
+		Text:   "Ask Design in Atlas to check the header spacing",
+		Final:  true,
 	})
 	disp := NewSimDispatcher(testTriageDirectory())
 	sess, triager := newProactiveTriageTestSession(t, sim, disp)
 
-	// Normal foreground turn targeting Design sets primaryFocus automatically
-	// (no manual SetPrimaryFocus call).
-	_ = runTranscriptTurn(t, sess, "utt-fg-1", "Ask Design to check the header spacing")
+	// Normal foreground turn targeting Design enters pre-send draft review and
+	// sets primaryFocus automatically upon explicit draft confirmation (no
+	// manual SetPrimaryFocus call).
+	fgMsgs := runTranscriptTurn(t, sess, "utt-fg-1", "Ask Design in Atlas to check the header spacing")
+	var fgDraft *DraftUpdateMessage
+	for _, m := range fgMsgs {
+		if d, ok := m.(DraftUpdateMessage); ok {
+			cp := d
+			fgDraft = &cp
+		}
+	}
+	if fgDraft == nil {
+		t.Fatalf("expected draft.update for foreground send under EnforcePreSendGround, got %#v", fgMsgs)
+	}
+	if err := sess.HandleDraftAction(context.Background(), DraftActionMessage{
+		V:        ProtocolVersion,
+		Type:     TypeDraftAction,
+		Epoch:    sess.Epoch(),
+		DraftID:  fgDraft.DraftID,
+		Revision: fgDraft.Revision,
+		Token:    fgDraft.Token,
+		Action:   DraftActionSend,
+		ActionID: "act-fg-confirm-1",
+	}); err != nil {
+		t.Fatalf("HandleDraftAction(confirm foreground): %v", err)
+	}
+	_, _ = sess.DrainOutbound()
 	pf, ok := sess.PrimaryFocus()
 	if !ok || pf.Label != "Design" {
 		t.Fatalf("expected primaryFocus automatically set to Design from foreground turn, got %+v (ok=%v)", pf, ok)

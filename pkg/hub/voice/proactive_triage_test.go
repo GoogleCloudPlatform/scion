@@ -108,10 +108,11 @@ func TestProactiveTriage_GeminiAndOpenAIParity(t *testing.T) {
 			disp := voiceproto.NewSimDispatcher(dir)
 
 			sess := voiceproto.NewSession(wrappedProv, disp, voiceproto.SessionConfig{
-				SessionID: "sess-parity-" + tc.name,
-				UserID:    userID,
-				Clock:     func() time.Time { return now },
-				Directory: dir,
+				SessionID:            "sess-parity-" + tc.name,
+				UserID:               userID,
+				Clock:                func() time.Time { return now },
+				Directory:            dir,
+				EnforcePreSendGround: true,
 			})
 			sess.SetExtSubprotocol(true)
 			sess.SetProactiveAllowed(true)
@@ -302,6 +303,7 @@ func TestProactiveTriage_FullLiveLifecycleSettlementThenLaterAndDismiss(t *testi
 			Directory: []voiceproto.DirectoryAgent{
 				{AgentID: h.agentID, DisplayName: "Build", Project: "Atlas", Allowed: true},
 			},
+			EnforcePreSendGround: true,
 		})
 		sess.SetExtSubprotocol(true)
 		sess.SetProactiveAllowed(true)
