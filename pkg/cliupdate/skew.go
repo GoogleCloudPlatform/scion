@@ -177,11 +177,11 @@ func HandleSkewHeaders(opts SkewOptions) {
 	}
 
 	if printMajor {
-		fmt.Fprintf(opts.Stderr, "WARNING: Major version mismatch between scion CLI (%s) and Hub (%s). Run 'scion update' to align versions.\n", cliVer, hubVer)
+		_, _ = fmt.Fprintf(opts.Stderr, "WARNING: Major version mismatch between scion CLI (%s) and Hub (%s). Run 'scion update' to align versions.\n", cliVer, hubVer)
 	} else if printMinor {
-		fmt.Fprintf(opts.Stderr, "Notice: scion CLI (%s) differs from Hub (%s). Run 'scion update' to stay in sync.\n", cliVer, hubVer)
+		_, _ = fmt.Fprintf(opts.Stderr, "Notice: scion CLI (%s) differs from Hub (%s). Run 'scion update' to stay in sync.\n", cliVer, hubVer)
 	}
 	if printHint {
-		fmt.Fprintln(opts.Stderr, HubHostingHintText)
+		_, _ = fmt.Fprintln(opts.Stderr, HubHostingHintText)
 	}
 }
