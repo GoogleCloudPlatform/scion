@@ -21,6 +21,7 @@
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { requestUrl } from '../../client/__fixtures__/request-url.js';
+import { invalidatePublicSettings } from '../../client/server-feature-flags.js';
 import {
   ADMIN_MANAGED_BROKERS_FLAG,
   FEATURE_FLAGS_CHANGED_EVENT,
@@ -57,6 +58,7 @@ interface FetchHarness {
   linkError?: { status: number; body: unknown };
   allBrokersError?: { status: number; body: unknown };
   autoSetDefaultOnLink?: boolean;
+  hubDefaultRuntimeBroker?: string;
 }
 
 function makeBroker(overrides: Partial<MockBroker> & { id: string; name: string }): MockBroker {
@@ -118,6 +120,9 @@ function stubFetch(harness: FetchHarness): void {
         return json({ brokers: harness.allBrokers });
       }
 
+      if (method === 'GET' && path === '/api/v1/settings/public') {
+        return json({ defaultRuntimeBroker: harness.hubDefaultRuntimeBroker ?? '' });
+      }
       if (method === 'GET' && path === `/api/v1/projects/${harness.project.id}`) {
         return json(harness.project);
       }
@@ -152,6 +157,7 @@ describe('Project Settings → Brokers Add Broker modal', () => {
   });
 
   beforeEach(() => {
+    invalidatePublicSettings();
     window.__SCION_FEATURES__ = {
       ...(window.__SCION_FEATURES__ ?? {}),
       [ADMIN_MANAGED_BROKERS_FLAG]: true,
@@ -161,6 +167,7 @@ describe('Project Settings → Brokers Add Broker modal', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+    invalidatePublicSettings();
     document.body.innerHTML = '';
   });
 
@@ -262,7 +269,7 @@ describe('Project Settings → Brokers Add Broker modal', () => {
     );
   });
 
-  it('links a broker without localPath, refreshes brokers and project so auto-set defaultRuntimeBrokerId appears', async () => {
+  it('links a broker without localPath and does not auto-set project defaultRuntimeBrokerId', async () => {
     const candidate = makeBroker({ id: 'b-new', name: 'New Docker Broker' });
     const harness: FetchHarness = {
       project: {
@@ -275,7 +282,7 @@ describe('Project Settings → Brokers Add Broker modal', () => {
       linkedBrokers: [],
       allBrokers: [candidate],
       linkCalls: [],
-      autoSetDefaultOnLink: true,
+      autoSetDefaultOnLink: false,
     };
     stubFetch(harness);
 
@@ -305,12 +312,10 @@ describe('Project Settings → Brokers Add Broker modal', () => {
     // POST body contains only { brokerId } (omits localPath)
     expect(harness.linkCalls).toEqual([{ brokerId: 'b-new' }]);
 
-    // Modal closed and newly auto-assigned defaultRuntimeBrokerId reflects as Default badge
+    // Modal closed and linking does not auto-assign a project Default badge
     const dialog = el.shadowRoot!.querySelector('[data-testid="add-broker-dialog"]');
     expect(dialog?.hasAttribute('open')).toBe(false);
-    expect(el.shadowRoot!.querySelector('.broker-default-badge')?.textContent?.trim()).toBe(
-      'Default'
-    );
+    expect(el.shadowRoot!.querySelector('.broker-default-badge')).toBeNull();
   });
 
   it('surfaces link API errors inline in the modal without closing it', async () => {
@@ -433,5 +438,150 @@ describe('Project Settings → Brokers Add Broker modal', () => {
     dialog.dispatchEvent(new CustomEvent('sl-after-hide', { bubbles: true, composed: true }));
     await el.updateComplete;
     expect(dialog.hasAttribute('open')).toBe(false);
+  });
+
+  it('shows active Hub Default badge when hub default serves the project and no project default is set', async () => {
+    const b1 = makeBroker({ id: 'b-1', name: 'Broker Alpha', slug: 'broker-alpha' });
+    const b2 = makeBroker({ id: 'b-2', name: 'Broker Beta', slug: 'broker-beta' });
+    stubFetch({
+      project: {
+        id: 'proj-1',
+        name: 'Demo',
+        slug: 'demo',
+        defaultRuntimeBrokerId: '',
+        _capabilities: { actions: ['update', 'manage'] },
+      },
+      linkedBrokers: [b1, b2],
+      allBrokers: [b1, b2],
+      linkCalls: [],
+      hubDefaultRuntimeBroker: 'BROKER-BETA',
+    });
+
+    const el = await mountPage();
+    await vi.waitFor(() => {
+      const badge = el.shadowRoot!.querySelector('[data-testid="broker-hub-default-badge"]');
+      expect(badge?.textContent?.trim()).toBe('Hub Default (active)');
+    });
+    const badge = el.shadowRoot!.querySelector('[data-testid="broker-hub-default-badge"]')!;
+    expect(badge.classList.contains('muted')).toBe(false);
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="hub-default-non-serving-callout"]')
+    ).toBeNull();
+  });
+
+  it('shows overridden Hub Default badge when a different project default is set, and Hub Default alongside Default when same', async () => {
+    const b1 = makeBroker({ id: 'b-1', name: 'Broker Alpha', slug: 'broker-alpha' });
+    const b2 = makeBroker({ id: 'b-2', name: 'Broker Beta', slug: 'broker-beta' });
+    stubFetch({
+      project: {
+        id: 'proj-1',
+        name: 'Demo',
+        slug: 'demo',
+        defaultRuntimeBrokerId: 'b-1',
+        _capabilities: { actions: ['update', 'manage'] },
+      },
+      linkedBrokers: [b1, b2],
+      allBrokers: [b1, b2],
+      linkCalls: [],
+      hubDefaultRuntimeBroker: 'b-2',
+    });
+
+    let el = await mountPage();
+    await vi.waitFor(() => {
+      const badge = el.shadowRoot!.querySelector('[data-testid="broker-hub-default-badge"]');
+      expect(badge?.textContent?.trim()).toBe('Hub Default (overridden by project default)');
+    });
+    expect(
+      el
+        .shadowRoot!.querySelector('[data-testid="broker-hub-default-badge"]')
+        ?.classList.contains('muted')
+    ).toBe(true);
+    el.remove();
+    invalidatePublicSettings();
+
+    // Same broker is both project default and hub default
+    stubFetch({
+      project: {
+        id: 'proj-1',
+        name: 'Demo',
+        slug: 'demo',
+        defaultRuntimeBrokerId: 'b-1',
+        _capabilities: { actions: ['update', 'manage'] },
+      },
+      linkedBrokers: [b1, b2],
+      allBrokers: [b1, b2],
+      linkCalls: [],
+      hubDefaultRuntimeBroker: 'b-1',
+    });
+
+    el = await mountPage();
+    await vi.waitFor(() => {
+      const badge = el.shadowRoot!.querySelector('[data-testid="broker-hub-default-badge"]');
+      expect(badge?.textContent?.trim()).toBe('Hub Default');
+    });
+    expect(el.shadowRoot!.querySelector('.broker-default-badge')?.textContent?.trim()).toBe(
+      'Default'
+    );
+  });
+
+  it('shows non-serving info callout without leaking raw hub default name when hub default does not serve this project', async () => {
+    const b1 = makeBroker({ id: 'b-1', name: 'Broker Alpha', slug: 'broker-alpha' });
+    const secretBrokerName = 'private-gpu-fleet-secret-99';
+
+    // Without project default
+    stubFetch({
+      project: {
+        id: 'proj-1',
+        name: 'Demo',
+        slug: 'demo',
+        defaultRuntimeBrokerId: '',
+        _capabilities: { actions: ['update', 'manage'] },
+      },
+      linkedBrokers: [b1],
+      allBrokers: [b1],
+      linkCalls: [],
+      hubDefaultRuntimeBroker: secretBrokerName,
+    });
+
+    let el = await mountPage();
+    await vi.waitFor(() => {
+      const callout = el.shadowRoot!.querySelector(
+        '[data-testid="hub-default-non-serving-callout"]'
+      );
+      expect(callout).not.toBeNull();
+      expect(callout!.textContent).toContain(
+        'A hub default runtime broker is configured, but it does not serve this project.'
+      );
+      expect(callout!.textContent).not.toContain(secretBrokerName);
+    });
+    el.remove();
+    invalidatePublicSettings();
+
+    // With project default
+    stubFetch({
+      project: {
+        id: 'proj-1',
+        name: 'Demo',
+        slug: 'demo',
+        defaultRuntimeBrokerId: 'b-1',
+        _capabilities: { actions: ['update', 'manage'] },
+      },
+      linkedBrokers: [b1],
+      allBrokers: [b1],
+      linkCalls: [],
+      hubDefaultRuntimeBroker: secretBrokerName,
+    });
+
+    el = await mountPage();
+    await vi.waitFor(() => {
+      const callout = el.shadowRoot!.querySelector(
+        '[data-testid="hub-default-non-serving-callout"]'
+      );
+      expect(callout).not.toBeNull();
+      expect(callout!.textContent).toContain(
+        'This project uses its own default broker (the hub default does not serve this project).'
+      );
+      expect(callout!.textContent).not.toContain(secretBrokerName);
+    });
   });
 });

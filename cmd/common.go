@@ -2436,7 +2436,7 @@ func gatherAndSubmitEnvGuarded(ctx context.Context, hubCtx *HubContext, projectI
 
 // printAutoResolvedBroker prints an info line when the broker was auto-resolved
 // (i.e., the user didn't explicitly pass --broker and didn't interactively select one).
-// This covers the "default broker" and "single provider" auto-selection cases.
+// This covers the project default, hub default, and auto-selection tiers.
 func printAutoResolvedBroker(ctx context.Context, hubCtx *HubContext, flagBrokerID, reqBrokerID string, resp *hubclient.CreateAgentResponse) {
 	// Only print when the broker was auto-resolved (not explicitly specified or interactively selected)
 	if flagBrokerID != "" || reqBrokerID != "" {
@@ -2445,18 +2445,31 @@ func printAutoResolvedBroker(ctx context.Context, hubCtx *HubContext, flagBroker
 	if resp == nil || resp.Agent == nil || resp.Agent.RuntimeBrokerID == "" {
 		return
 	}
+	if resp.BrokerSelectionTier == api.BrokerSelectionTierExplicit {
+		return
+	}
 
 	brokerName := resp.Agent.RuntimeBrokerName
-	if brokerName == "" {
+	if brokerName == "" && hubCtx != nil && hubCtx.Client != nil {
 		// Fallback: fetch broker name from Hub
 		if broker, err := hubCtx.Client.RuntimeBrokers().Get(ctx, resp.Agent.RuntimeBrokerID); err == nil {
 			brokerName = broker.Name
 		}
 	}
-	if brokerName != "" {
-		statusf("Using default broker %s\n", brokerName)
-	} else {
-		statusf("Using default broker %s\n", resp.Agent.RuntimeBrokerID)
+	brokerLabel := brokerName
+	if brokerLabel == "" {
+		brokerLabel = resp.Agent.RuntimeBrokerID
+	}
+
+	switch resp.BrokerSelectionTier {
+	case api.BrokerSelectionTierProjectDefault:
+		statusf("Using project default broker %s\n", brokerLabel)
+	case api.BrokerSelectionTierHubDefault:
+		statusf("Using hub default broker %s\n", brokerLabel)
+	case api.BrokerSelectionTierAuto:
+		statusf("Auto-selected broker %s\n", brokerLabel)
+	default:
+		statusf("Using default broker %s\n", brokerLabel)
 	}
 }
 

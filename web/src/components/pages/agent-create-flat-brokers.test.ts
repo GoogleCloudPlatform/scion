@@ -216,6 +216,7 @@ describe('Create Agent: flat Runtime Brokers', () => {
     const el = await mountAgentCreate();
 
     expect(brokerOptionTexts(el)).toEqual([
+      ['', 'Automatic (select a broker if multiple are online)'],
       ['broker-flat-docker', 'local-docker — docker · Workstation Docker (online)'],
       ['broker-flat-k8s', 'cluster-a-agents — kubernetes · Cluster A · ns agents (online)'],
       ['broker-legacy-k8s', 'legacy-k8s (online)'],

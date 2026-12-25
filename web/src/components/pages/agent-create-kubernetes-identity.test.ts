@@ -498,7 +498,7 @@ describe('Create Agent: GCP identity on Kubernetes targets (Block offered)', () 
     };
     page.name = 'test-agent';
 
-    expect(page.brokerId).toBe('broker-k8s');
+    expect(page.brokerId).toBe('');
     expect(page.gcpMetadataMode).toBe('block');
     const select = gcpIdentitySelect(el);
     expect((select as HTMLElement & { value: string }).value).toBe('block');
@@ -509,6 +509,7 @@ describe('Create Agent: GCP identity on Kubernetes targets (Block offered)', () 
     await page.handleSubmit(new Event('submit'));
 
     expect(bodies).toHaveLength(1);
+    expect(bodies[0]).not.toHaveProperty('runtimeBrokerId');
     expect(bodies[0]).not.toHaveProperty('gcp_identity');
   });
 
