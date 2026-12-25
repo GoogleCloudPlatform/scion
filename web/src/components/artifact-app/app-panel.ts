@@ -52,6 +52,7 @@ export class ScionAppPanel extends LitElement {
   @property({ attribute: false }) activeRequest: AppViewerRequestProjection | null = null;
   @property({ type: Boolean }) polling = false;
   @property({ type: String }) statusError = '';
+  @property({ type: Boolean }) stateDeclared = false;
   @property({ type: Boolean }) autoConfirm = false;
   @property({ type: String }) autoConfirmPausedReason = '';
 
@@ -68,8 +69,9 @@ export class ScionAppPanel extends LitElement {
       display: block;
     }
     .app-panel {
-      margin-top: 0.75rem;
+      margin-top: 1rem;
       border: 1px solid var(--scion-border);
+      border-top: 2px solid var(--scion-border-hover);
       border-radius: var(--scion-radius);
       background: var(--scion-surface);
       padding: 0.75rem 1rem;
@@ -83,6 +85,13 @@ export class ScionAppPanel extends LitElement {
       justify-content: space-between;
       gap: 0.5rem;
       flex-wrap: wrap;
+      padding-bottom: 0.5rem;
+      border-bottom: 1px solid var(--scion-border-subtle);
+    }
+    .panel-title-group {
+      display: flex;
+      flex-direction: column;
+      gap: 0.15rem;
     }
     .panel-title {
       display: flex;
@@ -91,6 +100,10 @@ export class ScionAppPanel extends LitElement {
       font-size: 0.875rem;
       font-weight: 600;
       color: var(--scion-text);
+    }
+    .panel-subtitle {
+      font-size: 0.75rem;
+      color: var(--scion-text-muted);
     }
     .panel-actions {
       display: flex;
@@ -113,7 +126,8 @@ export class ScionAppPanel extends LitElement {
       cursor: pointer;
     }
     .panel-btn:hover:not(:disabled) {
-      background: var(--scion-bg-subtle);
+      background: var(--scion-action-hover-primary-bg);
+      border-color: var(--scion-border-hover);
     }
     .panel-btn:focus-visible {
       outline: 2px solid var(--scion-primary);
@@ -121,12 +135,17 @@ export class ScionAppPanel extends LitElement {
     }
     .panel-btn[aria-expanded='true'] {
       border-color: var(--scion-primary);
-      background: var(--scion-bg-subtle);
+      background: var(--scion-primary-tint);
+      color: var(--scion-primary);
     }
     .panel-btn.autoconfirm-on {
-      border-color: var(--scion-warning-500);
-      background: var(--scion-warning-50);
-      color: var(--scion-text);
+      border-color: var(--scion-warning-border);
+      background: var(--scion-warning-bg);
+      color: var(--scion-warning-text);
+    }
+    .panel-btn.autoconfirm-on:hover:not(:disabled) {
+      background: var(--scion-action-hover-warning-bg);
+      border-color: var(--scion-warning-border);
     }
     .panel-btn:disabled {
       opacity: 0.6;
@@ -152,7 +171,7 @@ export class ScionAppPanel extends LitElement {
       padding: 0.5rem 0.75rem;
       border-radius: var(--scion-radius);
       border: 1px solid var(--scion-border);
-      background: var(--scion-bg-subtle);
+      background: var(--scion-bg);
       font-size: 0.8125rem;
       color: var(--scion-text-muted);
     }
@@ -162,15 +181,15 @@ export class ScionAppPanel extends LitElement {
       gap: 0.5rem;
     }
     .notice-bar.warning {
-      border-color: var(--scion-warning-500);
-      background: var(--scion-warning-50);
-      color: var(--scion-text);
+      border-color: var(--scion-warning-border);
+      background: var(--scion-warning-bg);
+      color: var(--scion-warning-text);
     }
     .request-card {
       border: 1px solid var(--scion-border);
       border-radius: var(--scion-radius);
       padding: 0.75rem;
-      background: var(--scion-bg-subtle);
+      background: var(--scion-bg);
       display: flex;
       flex-direction: column;
       gap: 0.5rem;
@@ -189,6 +208,19 @@ export class ScionAppPanel extends LitElement {
     .request-time {
       color: var(--scion-text-muted);
       font-size: 0.75rem;
+    }
+    .result-details {
+      margin: 0;
+    }
+    .result-details summary {
+      cursor: pointer;
+      font-size: 0.75rem;
+      font-weight: 500;
+      color: var(--scion-text-muted);
+      user-select: none;
+    }
+    .result-details[open] summary {
+      margin-bottom: 0.45rem;
     }
     .result-fields {
       margin: 0;
@@ -365,18 +397,37 @@ export class ScionAppPanel extends LitElement {
             </div>`
           : nothing}
         ${resultEntries.length > 0
-          ? html`
-              <div class="result-fields" data-app-result-plain-text>
-                ${resultEntries.map(
-                  ([key, val]) => html`
-                    <div>
-                      <div class="result-field-label">${key}</div>
-                      <div class="result-plain-text">${this.formatPlainValue(val)}</div>
-                    </div>
-                  `
-                )}
-              </div>
-            `
+          ? this.stateDeclared
+            ? html`
+                <details class="result-details" data-app-result-details>
+                  <summary>
+                    Response details (${resultEntries.length}
+                    ${resultEntries.length === 1 ? 'field' : 'fields'})
+                  </summary>
+                  <div class="result-fields" data-app-result-plain-text>
+                    ${resultEntries.map(
+                      ([key, val]) => html`
+                        <div>
+                          <div class="result-field-label">${key}</div>
+                          <div class="result-plain-text">${this.formatPlainValue(val)}</div>
+                        </div>
+                      `
+                    )}
+                  </div>
+                </details>
+              `
+            : html`
+                <div class="result-fields" data-app-result-plain-text>
+                  ${resultEntries.map(
+                    ([key, val]) => html`
+                      <div>
+                        <div class="result-field-label">${key}</div>
+                        <div class="result-plain-text">${this.formatPlainValue(val)}</div>
+                      </div>
+                    `
+                  )}
+                </div>
+              `
           : nothing}
         ${req.state === 'failed' || req.state === 'expired' || req.state === 'canceled'
           ? html`
@@ -480,7 +531,7 @@ export class ScionAppPanel extends LitElement {
     const liveAnnouncement = this.computeLiveAnnouncement();
 
     return html`
-      <section class="app-panel" aria-label="Interactive app">
+      <section class="app-panel" aria-label="Scion app panel">
         <div
           class="sr-only"
           role="status"
@@ -491,12 +542,19 @@ export class ScionAppPanel extends LitElement {
           ${liveAnnouncement}
         </div>
         <div class="panel-header">
-          <div class="panel-title">
-            <sl-icon name="lightning-charge"></sl-icon>
-            <span>Interactive app</span>
-            ${this.ownerDisplayName
-              ? html`<sl-badge variant="neutral" pill>${this.ownerDisplayName}</sl-badge>`
-              : nothing}
+          <div class="panel-title-group">
+            <div class="panel-title">
+              <sl-icon name="sliders"></sl-icon>
+              <span>Scion app panel</span>
+              ${this.ownerDisplayName
+                ? html`<sl-badge variant="neutral" pill>${this.ownerDisplayName}</sl-badge>`
+                : nothing}
+            </div>
+            <div class="panel-subtitle" data-app-panel-subtitle>
+              ${this.ownerDisplayName
+                ? `Requests sent to ${this.ownerDisplayName} · Scion host controls`
+                : 'Scion host controls'}
+            </div>
           </div>
           <div class="panel-actions">
             ${this.appEnabled && this.isCurrentVersion
@@ -504,14 +562,19 @@ export class ScionAppPanel extends LitElement {
                   <button
                     type="button"
                     class="panel-btn ${this.autoConfirm ? 'autoconfirm-on' : ''}"
-                    aria-pressed=${this.autoConfirm ? 'true' : 'false'}
+                    aria-pressed=${this.autoConfirm ? 'false' : 'true'}
+                    title=${this.autoConfirm
+                      ? 'Actions run without asking; click to require confirmation'
+                      : 'Scion asks before running actions; click to allow auto-confirm'}
                     data-app-autoconfirm-toggle
                     @click=${this.onAutoConfirmToggle}
                   >
                     <sl-icon
-                      name=${this.autoConfirm ? 'lightning-charge' : 'shield-check'}
+                      name=${this.autoConfirm ? 'shield-exclamation' : 'shield-check'}
                     ></sl-icon>
-                    <span>${this.autoConfirm ? 'Auto-confirm: On' : 'Confirm actions: On'}</span>
+                    <span
+                      >${this.autoConfirm ? 'Confirm actions: Off' : 'Confirm actions: On'}</span
+                    >
                   </button>
                 `
               : nothing}
@@ -546,7 +609,8 @@ export class ScionAppPanel extends LitElement {
                   <sl-icon name="exclamation-triangle"></sl-icon>
                   <span>
                     Auto-confirm is on for v${this.viewedSeq}. Actions from this app are sent to
-                    ${this.ownerDisplayName || 'owning agent'} without asking.
+                    ${this.ownerDisplayName || 'owning agent'} without asking. Closing this panel
+                    turns confirmation back on.
                   </span>
                 </span>
                 <button

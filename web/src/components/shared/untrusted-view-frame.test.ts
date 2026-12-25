@@ -22,7 +22,11 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { render } from 'lit';
 
-import { UNTRUSTED_VIEW_SANDBOX, renderUntrustedViewFrame } from './untrusted-view-frame.js';
+import {
+  UNTRUSTED_VIEW_SANDBOX,
+  renderUntrustedViewFrame,
+  untrustedViewFrameStyles,
+} from './untrusted-view-frame.js';
 
 const URL_ = 'https://view.example.test/v/tok/index.html';
 
@@ -51,5 +55,7 @@ describe('renderUntrustedViewFrame', () => {
       .trim();
     expect(bar).toBe('Content published by agent-1 · runs sandboxed, isolated from Scion');
     expect(host.querySelector('.untrusted-bar sl-icon')?.getAttribute('name')).toBe('shield-lock');
+    expect(untrustedViewFrameStyles.cssText).toContain('background: var(--scion-surface, #ffffff)');
+    expect(untrustedViewFrameStyles.cssText).not.toMatch(/background:\s*#ffffff\s*;/);
   });
 });

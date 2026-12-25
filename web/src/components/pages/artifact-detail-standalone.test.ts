@@ -409,7 +409,7 @@ describe('scion-page-artifact-detail standalone PWA mode (ptone/scion#11723)', (
     await vi.waitFor(() => {
       const toggle = el.shadowRoot!.querySelector('.app-mode-toggle');
       expect(toggle).not.toBeNull();
-      expect(toggle!.textContent).toContain('Use · App');
+      expect(toggle!.textContent).toContain('App panel');
     });
 
     // Clicking "Open in full view" must pass app context into <scion-artifact-standalone-view>
@@ -436,7 +436,7 @@ describe('scion-page-artifact-detail standalone PWA mode (ptone/scion#11723)', (
     });
     await vi.waitFor(() => {
       expect(viewer.shadowRoot!.querySelector('.app-mode-toggle')?.textContent).toContain(
-        'Use · App'
+        'App panel'
       );
     });
   });

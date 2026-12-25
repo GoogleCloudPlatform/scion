@@ -69,7 +69,7 @@ export class ScionAppConfirmDialog extends LitElement {
         gap: 0.5rem;
         padding: 0.5rem 0.75rem;
         border-radius: var(--scion-radius);
-        background: var(--scion-bg-subtle);
+        background: var(--scion-bg);
         border: 1px solid var(--scion-border);
       }
       .dest-label {
@@ -131,9 +131,9 @@ export class ScionAppConfirmDialog extends LitElement {
         gap: 0.5rem;
         padding: 0.6rem 0.75rem;
         border-radius: var(--scion-radius);
-        border: 1px solid var(--scion-warning-500);
-        background: var(--scion-warning-50);
-        color: var(--scion-text);
+        border: 1px solid var(--scion-warning-border);
+        background: var(--scion-warning-bg);
+        color: var(--scion-warning-text);
         font-size: 0.8125rem;
       }
       .footer-actions {

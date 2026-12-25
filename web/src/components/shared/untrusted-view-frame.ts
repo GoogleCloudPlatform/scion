@@ -109,7 +109,10 @@ export const untrustedViewFrameStyles = css`
     width: 100%;
     height: var(--untrusted-frame-height, 70vh);
     border: none;
-    background: #ffffff;
+    /* Use the host surface to avoid a white flash before dark-themed bundles paint;
+       browsers still paint an opaque light canvas for light-only cross-origin documents
+       whose color-scheme differs from a dark host. */
+    background: var(--scion-surface, #ffffff);
   }
   .untrusted:fullscreen .untrusted-frame-wrap,
   .untrusted:fullscreen iframe {

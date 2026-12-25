@@ -144,6 +144,7 @@ export interface ArtifactAppStateSnapshot {
   polling: boolean;
   statusError: string;
   panelOpen: boolean;
+  stateDeclared: boolean;
   autoConfirm: boolean;
   autoConfirmPausedReason: string;
 }
@@ -249,6 +250,7 @@ export class ArtifactAppController {
       polling: this.polling,
       statusError: this.statusError,
       panelOpen: this.panelOpen,
+      stateDeclared: this.stateDeclared,
       autoConfirm: this.autoConfirm,
       autoConfirmPausedReason: this.autoConfirmPausedReason,
     };
@@ -833,13 +835,26 @@ export class ArtifactAppController {
       this.latestStateRevision = res.stateRevision;
     }
 
-    if (this.appEnabled || !this.isCurrentVersion) {
+    const autoConfirmKey =
+      this.appEnabled && this.isCurrentVersion ? this.currentAutoConfirmKey() : null;
+    const restoredAutoConfirm = autoConfirmKey !== null && readAutoConfirmStorage(autoConfirmKey);
+    const ownerUnavailable =
+      this.ownerAvailability === 'suspended' || this.ownerAvailability === 'unavailable';
+    const needsImmediateAttention =
+      !this.isCurrentVersion ||
+      ownerUnavailable ||
+      this.bridgeTimedOut ||
+      Boolean(this.diagnostic) ||
+      restoredAutoConfirm;
+
+    // Stateful apps render their own UI inside the sandboxed frame, so keep
+    // the Scion host panel collapsed on a clean load unless attention is needed.
+    if (needsImmediateAttention || (this.appEnabled && !this.stateDeclared)) {
       this.panelOpen = true;
     }
     if (this.appEnabled && this.isCurrentVersion && this.panelOpen) {
-      const key = this.currentAutoConfirmKey();
-      if (key !== null) {
-        this.autoConfirm = readAutoConfirmStorage(key);
+      if (autoConfirmKey !== null) {
+        this.autoConfirm = restoredAutoConfirm;
       } else if (prevDigest && prevDigest !== this.manifestDigest) {
         this.autoConfirm = false;
       }

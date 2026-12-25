@@ -1134,18 +1134,39 @@ export class ScionPageArtifactDetail extends LitElement {
         outline: 2px solid var(--scion-primary);
         outline-offset: 2px;
       }
-      .app-mode-toggle.mode-use {
-        border-color: var(--scion-primary);
-        color: var(--scion-primary);
+      .app-mode-toggle:hover {
+        border-color: var(--scion-border-hover);
+        background: var(--scion-action-hover-primary-bg);
       }
       .app-mode-toggle.mode-comment-paused {
         border-color: var(--scion-border);
         color: var(--scion-text-muted);
-        background: var(--scion-bg-subtle);
+        background: var(--scion-bg);
       }
       .app-mode-toggle.mode-unavailable {
         border-color: var(--scion-border);
         color: var(--scion-text-muted);
+      }
+      .app-mode-toggle[aria-expanded='true'] {
+        border-color: var(--scion-primary);
+        background: var(--scion-primary);
+        color: var(--scion-primary-text);
+      }
+      .app-mode-toggle[aria-expanded='true']:hover {
+        border-color: var(--scion-primary-hover);
+        background: var(--scion-primary-hover);
+      }
+      .app-autoconfirm-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 0.05rem 0.35rem;
+        border-radius: var(--scion-radius-full);
+        border: 1px solid var(--scion-warning-border);
+        background: var(--scion-warning-bg);
+        color: var(--scion-warning-text);
+        font-size: 0.6875rem;
+        font-weight: 600;
+        line-height: 1.2;
       }
       .html-review-layout.expanded,
       .html-review-workspace.expanded .html-frame-stage,
@@ -6120,6 +6141,7 @@ export class ScionPageArtifactDetail extends LitElement {
               .activeRequest=${this.appState.activeRequest}
               .polling=${this.appState.polling}
               .statusError=${this.appState.statusError}
+              .stateDeclared=${this.appState.stateDeclared}
               .autoConfirm=${this.appState.autoConfirm}
               .autoConfirmPausedReason=${this.appState.autoConfirmPausedReason}
               @app-panel-close=${this.onAppPanelClose}
@@ -6515,34 +6537,44 @@ export class ScionPageArtifactDetail extends LitElement {
     const commentGestureActive = this.htmlReviewArmed || Boolean(this.htmlTextSelection);
     let modeState = 'use';
     let modeClass = 'mode-use';
-    let label = 'Use · App';
+    let label = 'App panel';
     if (commentGestureActive) {
       modeState = 'comment-paused';
       modeClass = 'mode-comment-paused';
-      label = 'Use paused (Commenting)';
+      label = 'App panel (Commenting)';
     } else if (app.bridgeTimedOut || app.diagnostic) {
       modeState = 'unavailable';
       modeClass = 'mode-unavailable';
-      label = 'App · Unavailable';
+      label = 'App panel · Unavailable';
     } else if (!app.isCurrentVersion) {
       modeState = 'history-only';
       modeClass = 'mode-unavailable';
-      label = `App · History (v${v.seq})`;
+      label = `App panel · History (v${v.seq})`;
     } else if (!app.appEnabled) {
       modeState = 'unavailable';
       modeClass = 'mode-unavailable';
-      label = 'App';
+      label = 'App panel';
     }
+    const title = app.panelOpen
+      ? app.autoConfirm
+        ? 'Hide Scion app panel (re-enables action confirmation)'
+        : 'Hide Scion app panel'
+      : 'Show Scion app panel';
 
     return html`<button
       type="button"
       class="html-toggle-btn app-mode-toggle ${modeClass}"
-      aria-pressed=${app.panelOpen ? 'true' : 'false'}
+      aria-expanded=${app.panelOpen ? 'true' : 'false'}
+      title=${title}
       data-app-mode-indicator=${modeState}
       @click=${this.onToggleAppPanel}
     >
-      <sl-icon name="lightning-charge"></sl-icon>
-      ${label}
+      <sl-icon name="sliders"></sl-icon>
+      <span>${label}</span>
+      ${app.autoConfirm
+        ? html`<span class="app-autoconfirm-pill" data-app-toolbar-autoconfirm>Auto-confirm</span>`
+        : nothing}
+      <sl-icon name=${app.panelOpen ? 'chevron-up' : 'chevron-down'}></sl-icon>
     </button>`;
   }
 
@@ -6562,6 +6594,18 @@ export class ScionPageArtifactDetail extends LitElement {
       this.appController.closePanel();
     } else {
       this.appController.openPanel();
+      void this.updateComplete.then(async () => {
+        const panel = this.shadowRoot?.querySelector('scion-app-panel') as
+          | (HTMLElement & { updateComplete?: Promise<unknown> })
+          | null;
+        if (!panel) return;
+        if (panel.updateComplete) {
+          await panel.updateComplete;
+        }
+        if (panel.isConnected && typeof panel.scrollIntoView === 'function') {
+          panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      });
     }
   };
 

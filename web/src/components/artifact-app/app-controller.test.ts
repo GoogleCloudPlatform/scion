@@ -1370,7 +1370,7 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
       'button[data-app-autoconfirm-toggle]'
     ) as HTMLButtonElement | null;
     expect(toggleBtn).not.toBeNull();
-    expect(toggleBtn!.getAttribute('aria-pressed')).toBe('false');
+    expect(toggleBtn!.getAttribute('aria-pressed')).toBe('true');
     expect(toggleBtn!.textContent).toContain('Confirm actions: On');
     expect(panel.shadowRoot?.querySelector('[data-app-autoconfirm-notice]')).toBeNull();
 
@@ -1381,14 +1381,16 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
     toggleBtn!.click();
     expect(events).toEqual([true]);
 
-    // Flip ON -> warning bar + Turn off button rendered
+    // Flip autoConfirm ON -> consistent Confirm actions: Off polarity + warning bar + Turn off button
     panel.autoConfirm = true;
     await panel.updateComplete;
-    expect(toggleBtn!.getAttribute('aria-pressed')).toBe('true');
-    expect(toggleBtn!.textContent).toContain('Auto-confirm: On');
+    expect(toggleBtn!.getAttribute('aria-pressed')).toBe('false');
+    expect(toggleBtn!.textContent).toContain('Confirm actions: Off');
     const notice = panel.shadowRoot?.querySelector('[data-app-autoconfirm-notice]');
-    expect(notice?.textContent).toContain('Auto-confirm is on for v3');
-    expect(notice?.textContent).toContain('Todo Agent');
+    const noticeText = (notice?.textContent ?? '').replace(/\s+/g, ' ').trim();
+    expect(noticeText).toContain('Auto-confirm is on for v3');
+    expect(noticeText).toContain('Todo Agent');
+    expect(noticeText).toContain('Closing this panel turns confirmation back on');
 
     const turnOffBtn = panel.shadowRoot?.querySelector(
       'button[data-app-autoconfirm-turn-off]'
@@ -1402,5 +1404,126 @@ describe('Auto-confirm toggle in trusted chrome (ptone/scion#12472)', () => {
     await panel.updateComplete;
     expect(panel.shadowRoot?.querySelector('[data-app-autoconfirm-toggle]')).toBeNull();
     expect(panel.shadowRoot?.querySelector('[data-app-autoconfirm-notice]')).toBeNull();
+  });
+
+  it('keeps stateful apps collapsed on a clean load and collapses raw response fields behind details', async () => {
+    window.sessionStorage.clear();
+    globalThis.fetch = vi.fn((input: RequestInfo | URL) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/app/load')) {
+        return Promise.resolve(
+          makeJsonResponse({
+            seq: 1,
+            ownerDisplayName: 'Game Agent',
+            ownerAvailability: 'available',
+            digest: 'digest-stateful',
+            actions: [EXPLAIN_ACTION],
+            enabled: true,
+            binding: 'binding-stateful',
+            expiresAt: new Date(Date.now() + 300_000).toISOString(),
+            stateScope: 'shared',
+            state: { board: '---------' },
+            stateRevision: 1,
+          })
+        );
+      }
+      return Promise.resolve(makeJsonResponse({}, 404));
+    }) as unknown as typeof fetch;
+
+    let snap: ArtifactAppStateSnapshot | null = null;
+    const ctrl = new ArtifactAppController((s) => {
+      snap = s;
+    });
+    const mock = makeMockIframe();
+    await ctrl.mount(mock.iframe, {
+      artifactId: 'art-stateful',
+      seq: 1,
+      isCurrentVersion: true,
+      viewerId: 'user-ada',
+      allowedFiles: ['index.html'],
+    });
+    expect(snap!.stateDeclared).toBe(true);
+    expect(snap!.panelOpen).toBe(false);
+
+    // Restored auto-confirm from sessionStorage auto-opens the panel so the warning bar is visible.
+    ctrl.openPanel();
+    ctrl.setAutoConfirm(true);
+    expect(snap!.autoConfirm).toBe(true);
+    ctrl.destroy();
+
+    let snapReload: ArtifactAppStateSnapshot | null = null;
+    const ctrlReload = new ArtifactAppController((s) => {
+      snapReload = s;
+    });
+    const mockReload = makeMockIframe();
+    await ctrlReload.mount(mockReload.iframe, {
+      artifactId: 'art-stateful',
+      seq: 1,
+      isCurrentVersion: true,
+      viewerId: 'user-ada',
+      allowedFiles: ['index.html'],
+    });
+    expect(snapReload!.panelOpen).toBe(true);
+    expect(snapReload!.autoConfirm).toBe(true);
+    ctrlReload.destroy();
+
+    // Panel renders Scion host-chrome subtitle and collapses raw result fields when stateDeclared is true.
+    const panel = document.createElement('scion-app-panel') as ScionAppPanel;
+    panel.artifactId = 'art-stateful';
+    panel.viewedSeq = 1;
+    panel.isCurrentVersion = true;
+    panel.appEnabled = true;
+    panel.ownerDisplayName = 'Game Agent';
+    panel.stateDeclared = true;
+    panel.activeRequest = {
+      id: 'req-1',
+      seq: 1,
+      action: 'explain_row',
+      state: 'completed',
+      revision: 2,
+      result: { ok: true, message: 'Move accepted' },
+    };
+    document.body.appendChild(panel);
+    await panel.updateComplete;
+
+    expect(panel.shadowRoot?.querySelector('[data-app-panel-subtitle]')?.textContent).toContain(
+      'Requests sent to Game Agent'
+    );
+    const details = panel.shadowRoot?.querySelector(
+      'details[data-app-result-details]'
+    ) as HTMLDetailsElement | null;
+    expect(details).not.toBeNull();
+    expect(details!.open).toBe(false);
+    expect(details!.querySelector('[data-app-result-plain-text]')?.textContent).toContain(
+      'Move accepted'
+    );
+
+    // Non-stateful apps render result fields expanded without a collapsed <details>.
+    panel.stateDeclared = false;
+    await panel.updateComplete;
+    expect(panel.shadowRoot?.querySelector('details[data-app-result-details]')).toBeNull();
+    expect(panel.shadowRoot?.querySelector('[data-app-result-plain-text]')?.textContent).toContain(
+      'Move accepted'
+    );
+    panel.remove();
+  });
+
+  it('uses theme-aware warning tokens instead of un-inverted --scion-warning-50 in app panel and confirm dialog', () => {
+    const PanelCtor = customElements.get('scion-app-panel') as typeof ScionAppPanel;
+    const panelCss = PanelCtor.styles.cssText;
+    expect(panelCss).not.toContain('--scion-warning-50');
+    expect(panelCss).toContain('var(--scion-warning-bg)');
+    expect(panelCss).toContain('var(--scion-warning-border)');
+    expect(panelCss).toContain('var(--scion-warning-text)');
+
+    const DialogCtor = customElements.get(
+      'scion-app-confirm-dialog'
+    ) as typeof ScionAppConfirmDialog;
+    const dialogCss = DialogCtor.styles.map((s) => s.cssText).join('\n');
+    expect(dialogCss).not.toContain('--scion-warning-50');
+    expect(dialogCss).toContain('var(--scion-warning-bg)');
+    expect(dialogCss).toContain('var(--scion-warning-border)');
+    expect(dialogCss).toContain('var(--scion-warning-text)');
   });
 });
