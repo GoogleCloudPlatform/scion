@@ -8,11 +8,24 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 )
 
 const defaultHTTPTimeout = 10 * time.Second
+
+// The name parts of the image reference grammar in distribution/reference.
+const (
+	hostLabel     = `[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?`
+	imageHost     = `(?:` + hostLabel + `(?:\.` + hostLabel + `)*|\[[a-fA-F0-9:]+\])(?::[0-9]+)?`
+	pathComponent = `[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*`
+	imageName     = `(?:` + imageHost + `/)?` + pathComponent + `(?:/` + pathComponent + `)*`
+)
+
+// pinnedImagePattern matches name[:tag]@algorithm:hex and captures the name and
+// the digest.
+var pinnedImagePattern = regexp.MustCompile(`^(` + imageName + `)(?::\w[\w.-]{0,127})?@([a-z][a-z0-9]*(?:[+._-][a-z][a-z0-9]*)*:[0-9a-f]{32,})$`)
 
 type HTTPClient interface {
 	Do(req *http.Request) (*http.Response, error)
@@ -21,7 +34,7 @@ type HTTPClient interface {
 type imageRef struct {
 	Registry   string
 	Repository string
-	Tag        string
+	Tag        string // tag, or the digest when the image is pinned by one
 }
 
 func parseImageRef(image string) (imageRef, error) {
@@ -31,7 +44,9 @@ func parseImageRef(image string) (imageRef, error) {
 
 	ref := image
 	tag := "latest"
-	if i := strings.LastIndex(ref, ":"); i > 0 {
+	if m := pinnedImagePattern.FindStringSubmatch(image); m != nil {
+		ref, tag = m[1], m[2]
+	} else if i := strings.LastIndex(ref, ":"); i > 0 {
 		possibleTag := ref[i+1:]
 		if !strings.Contains(possibleTag, "/") {
 			tag = possibleTag
