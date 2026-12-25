@@ -394,11 +394,17 @@ func TestCLIReleases_EndToEnd_HeadersAuditAndLogRedaction(t *testing.T) {
 	assert.NoError(t, l.LogCLIReleaseEvent(context.Background(), nil))
 }
 
-// unclassifiedUserIdentity implements UserIdentity without matching any known
-// concrete principal type, so credentialContextForIdentity returns an empty Kind.
+// unclassifiedUserIdentity implements UserIdentity via a named field (without
+// embedding AuthenticatedUser) so credentialContextForIdentity returns an empty Kind.
 type unclassifiedUserIdentity struct {
-	*AuthenticatedUser
+	u *AuthenticatedUser
 }
+
+func (i *unclassifiedUserIdentity) ID() string          { return i.u.ID() }
+func (i *unclassifiedUserIdentity) Type() string        { return i.u.Type() }
+func (i *unclassifiedUserIdentity) Email() string       { return i.u.Email() }
+func (i *unclassifiedUserIdentity) DisplayName() string { return i.u.DisplayName() }
+func (i *unclassifiedUserIdentity) Role() string        { return i.u.Role() }
 
 func TestCLIReleases_ClientCredentialAllowlist(t *testing.T) {
 	srv, _, admin, member, _ := cliReleasesTestServer(t, true)
@@ -424,7 +430,7 @@ func TestCLIReleases_ClientCredentialAllowlist(t *testing.T) {
 	}
 
 	// Unclassified / empty CredentialKind -> 403
-	unclassified := &unclassifiedUserIdentity{AuthenticatedUser: userIdentForTest(member)}
+	unclassified := &unclassifiedUserIdentity{u: userIdentForTest(member)}
 	require.Empty(t, credentialContextForIdentity(unclassified).Kind, "precondition: custom UserIdentity must classify to empty CredentialKind")
 	w := callManifest(func(c context.Context) context.Context {
 		return contextWithIdentity(c, unclassified)
