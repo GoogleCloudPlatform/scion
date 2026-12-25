@@ -229,3 +229,18 @@ those routes answer `403 credential_not_admitted`.
   allow or deny. Tracked in ptone/scion#2132.
 
 Responses to a denied delegated request carry no decision reason.
+
+## Broken delegation chains
+
+Every agent action and start check verifies the agent's standing along its upward delegation chain in its project. When the chain above an agent is broken, Hub logs and audit records distinguish the cause with a standing reason code (internal only — never returned in an HTTP response body):
+
+| Standing reason | Cause |
+| :--- | :--- |
+| `chain_agent_missing` | An ancestor agent on the delegation chain was hard-deleted (its row no longer exists in the store). |
+| `chain_agent_deleted` | An ancestor agent on the delegation chain was soft-deleted. |
+| `chain_broken` | The chain has a missing active delegation edge above the first link, duplicate active edges, a cycle, an ancestor outside the agent's project, or an unexpected delegator type. |
+
+(`chain_too_deep` and `no_resolvable_root` are also treated as broken-chain refusals.)
+
+- **Start/restart refusal:** Starting or restarting an agent whose delegation chain is broken returns `409 conflict` with `details.reason` set to `"delegation_chain_broken"` and instructs the caller to have an authorized user reincarnate the agent or recreate it directly. When the caller is an authorized user entitled to view the missing or deleted ancestor, the refusal also includes `details.missingAncestorId` (and `details.missingAncestorSlug` when known); agent callers and unauthorized callers receive only the generic refusal.
+- **Detection with `scion doctor`:** In the **Platform Health** section, `scion doctor` flags running agents that have lost delegation authority in the `agent-authority` check (and as "Needs attention" warnings), with per-agent state and visible ancestor details under `--verbose`. Have an authorized user reincarnate or recreate the affected agents to restore authority.
