@@ -67,13 +67,13 @@ func requestAuthFromContext(ctx context.Context) (requestAuth, bool) {
 func (s *Server) frontDoor(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.shuttingDown.Load() {
-			s.refuseFrontDoor(r.Context(), w, r, FrontDoorStageShutdown, http.StatusServiceUnavailable, FrontDoorReasonShuttingDown, "service_unavailable", "MCP server is shutting down")
+			s.refuseFrontDoor(r.Context(), w, r, FrontDoorStageShutdown, http.StatusServiceUnavailable, FrontDoorReasonShuttingDown, FrontDoorCauseNone, "service_unavailable", "MCP server is shutting down")
 			return
 		}
 
 		if origin := r.Header.Get("Origin"); origin != "" {
 			if !s.isOriginAllowed(origin) {
-				s.refuseFrontDoor(r.Context(), w, r, FrontDoorStageOrigin, http.StatusForbidden, FrontDoorReasonOriginNotAllowed, "origin_not_allowed", "Origin header is not in allowed_origins")
+				s.refuseFrontDoor(r.Context(), w, r, FrontDoorStageOrigin, http.StatusForbidden, FrontDoorReasonOriginNotAllowed, FrontDoorCauseNone, "origin_not_allowed", "Origin header is not in allowed_origins")
 				return
 			}
 		}
@@ -81,7 +81,7 @@ func (s *Server) frontDoor(next http.Handler) http.Handler {
 		cred, errCode, errMsg, reason := extractAndClassifyCredential(r)
 		if errCode != "" {
 			w.Header().Set("WWW-Authenticate", s.buildWWWAuthenticate(r.Context(), Credential{}, "", ""))
-			s.refuseFrontDoor(r.Context(), w, r, FrontDoorStageCredential, http.StatusUnauthorized, reason, errCode, errMsg)
+			s.refuseFrontDoor(r.Context(), w, r, FrontDoorStageCredential, http.StatusUnauthorized, reason, FrontDoorCauseNone, errCode, errMsg)
 			return
 		}
 
@@ -98,7 +98,7 @@ func (s *Server) frontDoor(next http.Handler) http.Handler {
 			return
 		}
 		if !enabled {
-			s.refuseFrontDoor(ctx, w, r, FrontDoorStageExperiment, http.StatusNotFound, FrontDoorReasonExperimentDisabled, "not_found", "MCP server experiment is not enabled")
+			s.refuseFrontDoor(ctx, w, r, FrontDoorStageExperiment, http.StatusNotFound, FrontDoorReasonExperimentDisabled, FrontDoorCauseNone, "not_found", "MCP server experiment is not enabled")
 			return
 		}
 
@@ -113,7 +113,7 @@ func (s *Server) frontDoor(next http.Handler) http.Handler {
 			resourceURL, _, ok := canonicalResourceAndPRMURL(s.opts.PublicURL, s.opts.Path)
 			if !ok || principal.OAuthResource == "" || !oauthex.MatchesResource([]string{principal.OAuthResource}, resourceURL) {
 				w.Header().Set("WWW-Authenticate", s.buildWWWAuthenticate(ctx, cred, "invalid_token", ""))
-				s.refuseFrontDoor(ctx, w, r, FrontDoorStageOAuthResource, http.StatusUnauthorized, FrontDoorReasonOAuthResourceMismatch, "invalid_token", "OAuth access token resource does not match this MCP server")
+				s.refuseFrontDoor(ctx, w, r, FrontDoorStageOAuthResource, http.StatusUnauthorized, FrontDoorReasonOAuthResourceMismatch, FrontDoorCauseNone, "invalid_token", "OAuth access token resource does not match this MCP server")
 				return
 			}
 		}
@@ -128,8 +128,8 @@ func (s *Server) frontDoor(next http.Handler) http.Handler {
 	})
 }
 
-func (s *Server) refuseFrontDoor(ctx context.Context, w http.ResponseWriter, r *http.Request, stage FrontDoorStage, status int, reason FrontDoorRefusalReason, errCode, errMsg string) {
-	s.frontDoorDiag.record(ctx, stage, status, reason, r.Method)
+func (s *Server) refuseFrontDoor(ctx context.Context, w http.ResponseWriter, r *http.Request, stage FrontDoorStage, status int, reason FrontDoorRefusalReason, cause FrontDoorRefusalCause, errCode, errMsg string) {
+	s.frontDoorDiag.record(ctx, stage, status, reason, r.Method, cause)
 	writeJSONError(w, status, errCode, errMsg)
 }
 
@@ -140,26 +140,27 @@ func (s *Server) refuseFrontDoor(ctx context.Context, w http.ResponseWriter, r *
 // own transport credential) are never blamed on the caller and instead return
 // 503 upstream_auth_failed without WWW-Authenticate.
 func (s *Server) writeHubFrontDoorError(ctx context.Context, w http.ResponseWriter, r *http.Request, stage FrontDoorStage, cred Credential, err error, fallbackReason FrontDoorRefusalReason, fallbackCode, fallbackMsg string) {
+	cause := classifyHubFrontDoorError(err)
 	var apiErr *apiclient.APIError
 	if errors.As(err, &apiErr) {
 		if apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden {
 			if apiErr.NonJSONBody {
-				s.refuseFrontDoor(ctx, w, r, stage, http.StatusServiceUnavailable, FrontDoorReasonUpstreamAuthFailed, "upstream_auth_failed", "upstream Hub proxy rejected bridge transport credentials")
+				s.refuseFrontDoor(ctx, w, r, stage, http.StatusServiceUnavailable, FrontDoorReasonUpstreamAuthFailed, cause, "upstream_auth_failed", "upstream Hub proxy rejected bridge transport credentials")
 				return
 			}
 			if apiErr.StatusCode == http.StatusUnauthorized {
 				w.Header().Set("WWW-Authenticate", s.buildWWWAuthenticate(ctx, cred, "", ""))
-				s.refuseFrontDoor(ctx, w, r, stage, http.StatusUnauthorized, FrontDoorReasonHubUnauthorized, "unauthorized", apiErr.Message)
+				s.refuseFrontDoor(ctx, w, r, stage, http.StatusUnauthorized, FrontDoorReasonHubUnauthorized, cause, "unauthorized", apiErr.Message)
 				return
 			}
 			if strings.HasPrefix(cred.Bearer, oauthAccessTokenPrefix) {
 				w.Header().Set("WWW-Authenticate", s.buildWWWAuthenticate(ctx, cred, "insufficient_scope", oauthScopeMessaging))
 			}
-			s.refuseFrontDoor(ctx, w, r, stage, http.StatusForbidden, FrontDoorReasonHubForbidden, "forbidden", apiErr.Message)
+			s.refuseFrontDoor(ctx, w, r, stage, http.StatusForbidden, FrontDoorReasonHubForbidden, cause, "forbidden", apiErr.Message)
 			return
 		}
 	}
-	s.refuseFrontDoor(ctx, w, r, stage, http.StatusServiceUnavailable, fallbackReason, fallbackCode, fallbackMsg)
+	s.refuseFrontDoor(ctx, w, r, stage, http.StatusServiceUnavailable, fallbackReason, cause, fallbackCode, fallbackMsg)
 }
 
 func (s *Server) isOriginAllowed(origin string) bool {

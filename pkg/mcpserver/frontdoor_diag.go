@@ -16,12 +16,19 @@ package mcpserver
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"sync"
+	"syscall"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/metric/noop"
@@ -39,6 +46,7 @@ const (
 	AttrFrontDoorHTTPStatus     = "http_status"
 	AttrFrontDoorReason         = "reason"
 	AttrFrontDoorMethodCategory = "method_category"
+	AttrFrontDoorCause          = "cause"
 
 	// DefaultFrontDoorLogBurst is the default burst allowance per closed-enum
 	// refusal key before front-door refusal log lines are rate-limited.
@@ -97,6 +105,29 @@ const (
 	FrontDoorMethodOther   FrontDoorMethodCategory = "other"
 )
 
+// FrontDoorRefusalCause classifies the sanitized root cause of Hub-side
+// front-door refusals (experiment check and principal resolution failures)
+// into a strictly bounded, closed enum without exposing raw error text,
+// addresses, headers, bodies, or credentials.
+type FrontDoorRefusalCause string
+
+const (
+	FrontDoorCauseNone              FrontDoorRefusalCause = ""
+	FrontDoorCauseUpstream401       FrontDoorRefusalCause = "upstream_401"
+	FrontDoorCauseUpstream403       FrontDoorRefusalCause = "upstream_403"
+	FrontDoorCauseUpstream429       FrontDoorRefusalCause = "upstream_429"
+	FrontDoorCauseUpstream4xx       FrontDoorRefusalCause = "upstream_4xx"
+	FrontDoorCauseUpstream5xx       FrontDoorRefusalCause = "upstream_5xx"
+	FrontDoorCauseUpstreamOther     FrontDoorRefusalCause = "upstream_other"
+	FrontDoorCauseTimeout           FrontDoorRefusalCause = "timeout"
+	FrontDoorCauseCanceled          FrontDoorRefusalCause = "canceled"
+	FrontDoorCauseTLSError          FrontDoorRefusalCause = "tls_error"
+	FrontDoorCauseDNSError          FrontDoorRefusalCause = "dns_error"
+	FrontDoorCauseConnectionRefused FrontDoorRefusalCause = "connection_refused"
+	FrontDoorCauseTransportError    FrontDoorRefusalCause = "transport_error"
+	FrontDoorCauseUnknown           FrontDoorRefusalCause = "unknown"
+)
+
 // FrontDoorRefusalKey uniquely identifies a bounded label tuple for a
 // pre-dispatch front-door refusal.
 type FrontDoorRefusalKey struct {
@@ -104,6 +135,7 @@ type FrontDoorRefusalKey struct {
 	HTTPStatus     int
 	Reason         FrontDoorRefusalReason
 	MethodCategory FrontDoorMethodCategory
+	Cause          FrontDoorRefusalCause
 }
 
 type logTokenBucket struct {
@@ -222,12 +254,103 @@ func sanitizeFrontDoorHTTPStatus(status int) int {
 	}
 }
 
-func sanitizeFrontDoorKey(stage FrontDoorStage, httpStatus int, reason FrontDoorRefusalReason, httpMethod string) FrontDoorRefusalKey {
+func sanitizeFrontDoorCause(cause FrontDoorRefusalCause) FrontDoorRefusalCause {
+	switch cause {
+	case FrontDoorCauseNone,
+		FrontDoorCauseUpstream401,
+		FrontDoorCauseUpstream403,
+		FrontDoorCauseUpstream429,
+		FrontDoorCauseUpstream4xx,
+		FrontDoorCauseUpstream5xx,
+		FrontDoorCauseUpstreamOther,
+		FrontDoorCauseTimeout,
+		FrontDoorCauseCanceled,
+		FrontDoorCauseTLSError,
+		FrontDoorCauseDNSError,
+		FrontDoorCauseConnectionRefused,
+		FrontDoorCauseTransportError,
+		FrontDoorCauseUnknown:
+		return cause
+	default:
+		return FrontDoorCauseUnknown
+	}
+}
+
+// classifyHubFrontDoorError maps a Hub-side front-door error to a closed-enum
+// cause without retaining any raw error text, hostnames, headers, or payloads.
+func classifyHubFrontDoorError(err error) FrontDoorRefusalCause {
+	if err == nil {
+		return FrontDoorCauseUnknown
+	}
+	var apiErr *apiclient.APIError
+	if errors.As(err, &apiErr) {
+		switch {
+		case apiErr.StatusCode == http.StatusUnauthorized:
+			return FrontDoorCauseUpstream401
+		case apiErr.StatusCode == http.StatusForbidden:
+			return FrontDoorCauseUpstream403
+		case apiErr.StatusCode == http.StatusTooManyRequests:
+			return FrontDoorCauseUpstream429
+		case apiErr.StatusCode >= 400 && apiErr.StatusCode < 500:
+			return FrontDoorCauseUpstream4xx
+		case apiErr.StatusCode >= 500 && apiErr.StatusCode < 600:
+			return FrontDoorCauseUpstream5xx
+		default:
+			return FrontDoorCauseUpstreamOther
+		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return FrontDoorCauseTimeout
+	}
+	if errors.Is(err, context.Canceled) {
+		return FrontDoorCauseCanceled
+	}
+	var (
+		tlsCertVerifyErr *tls.CertificateVerificationError
+		tlsRecordErr     tls.RecordHeaderError
+		tlsAlertErr      tls.AlertError
+		x509InvalidErr   x509.CertificateInvalidError
+		x509AuthErr      x509.UnknownAuthorityError
+		x509HostErr      x509.HostnameError
+		x509RootsErr     x509.SystemRootsError
+	)
+	if errors.As(err, &tlsCertVerifyErr) ||
+		errors.As(err, &tlsRecordErr) ||
+		errors.As(err, &tlsAlertErr) ||
+		errors.As(err, &x509InvalidErr) ||
+		errors.As(err, &x509AuthErr) ||
+		errors.As(err, &x509HostErr) ||
+		errors.As(err, &x509RootsErr) {
+		return FrontDoorCauseTLSError
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return FrontDoorCauseDNSError
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return FrontDoorCauseConnectionRefused
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		if netErr.Timeout() {
+			return FrontDoorCauseTimeout
+		}
+		return FrontDoorCauseTransportError
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		return FrontDoorCauseTransportError
+	}
+	return FrontDoorCauseUnknown
+}
+
+func sanitizeFrontDoorKey(stage FrontDoorStage, httpStatus int, reason FrontDoorRefusalReason, httpMethod string, cause FrontDoorRefusalCause) FrontDoorRefusalKey {
 	return FrontDoorRefusalKey{
 		Stage:          sanitizeFrontDoorStage(stage),
 		HTTPStatus:     sanitizeFrontDoorHTTPStatus(httpStatus),
 		Reason:         sanitizeFrontDoorReason(reason),
 		MethodCategory: classifyHTTPMethod(httpMethod),
+		Cause:          sanitizeFrontDoorCause(cause),
 	}
 }
 
@@ -235,11 +358,11 @@ func sanitizeFrontDoorKey(stage FrontDoorStage, httpStatus int, reason FrontDoor
 // emits a sanitized, rate-limited structured log line. It never accepts or
 // logs request-derived strings, headers, bodies, credentials, caller identity,
 // or raw error text.
-func (d *frontDoorDiagnostics) record(ctx context.Context, stage FrontDoorStage, httpStatus int, reason FrontDoorRefusalReason, httpMethod string) {
+func (d *frontDoorDiagnostics) record(ctx context.Context, stage FrontDoorStage, httpStatus int, reason FrontDoorRefusalReason, httpMethod string, cause FrontDoorRefusalCause) {
 	if d == nil {
 		return
 	}
-	key := sanitizeFrontDoorKey(stage, httpStatus, reason, httpMethod)
+	key := sanitizeFrontDoorKey(stage, httpStatus, reason, httpMethod, cause)
 
 	now := d.now()
 	d.mu.Lock()
@@ -248,12 +371,16 @@ func (d *frontDoorDiagnostics) record(ctx context.Context, stage FrontDoorStage,
 	d.mu.Unlock()
 
 	if d.counter != nil {
-		d.counter.Add(ctx, 1, metric.WithAttributes(
+		metricAttrs := []attribute.KeyValue{
 			attribute.String(AttrFrontDoorStage, string(key.Stage)),
 			attribute.Int(AttrFrontDoorHTTPStatus, key.HTTPStatus),
 			attribute.String(AttrFrontDoorReason, string(key.Reason)),
 			attribute.String(AttrFrontDoorMethodCategory, string(key.MethodCategory)),
-		))
+		}
+		if key.Cause != FrontDoorCauseNone {
+			metricAttrs = append(metricAttrs, attribute.String(AttrFrontDoorCause, string(key.Cause)))
+		}
+		d.counter.Add(ctx, 1, metric.WithAttributes(metricAttrs...))
 	}
 
 	if shouldLog && d.logger != nil {
@@ -262,6 +389,9 @@ func (d *frontDoorDiagnostics) record(ctx context.Context, stage FrontDoorStage,
 			slog.Int(AttrFrontDoorHTTPStatus, key.HTTPStatus),
 			slog.String(AttrFrontDoorReason, string(key.Reason)),
 			slog.String(AttrFrontDoorMethodCategory, string(key.MethodCategory)),
+		}
+		if key.Cause != FrontDoorCauseNone {
+			attrs = append(attrs, slog.String(AttrFrontDoorCause, string(key.Cause)))
 		}
 		if suppressed > 0 {
 			attrs = append(attrs, slog.Int64("suppressed", suppressed))

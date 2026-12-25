@@ -16,15 +16,20 @@ package mcpserver
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -64,6 +69,8 @@ func collectFrontDoorOTelCounts(t *testing.T, reader *sdkmetric.ManualReader) ma
 						key.Reason = FrontDoorRefusalReason(kv.Value.AsString())
 					case AttrFrontDoorMethodCategory:
 						key.MethodCategory = FrontDoorMethodCategory(kv.Value.AsString())
+					case AttrFrontDoorCause:
+						key.Cause = FrontDoorRefusalCause(kv.Value.AsString())
 					default:
 						t.Errorf("unexpected OTel attribute key %q=%v on %s", kv.Key, kv.Value.String(), MetricFrontDoorRefusals)
 					}
@@ -116,6 +123,7 @@ func TestFrontDoorDiagnostics_AllRefusalPathsCountOnceAndPreserveResponses(t *te
 		wantStage     FrontDoorStage
 		wantReason    FrontDoorRefusalReason
 		wantMethodCat FrontDoorMethodCategory
+		wantCause     FrontDoorRefusalCause
 	}
 
 	cases := []testCase{
@@ -247,6 +255,7 @@ func TestFrontDoorDiagnostics_AllRefusalPathsCountOnceAndPreserveResponses(t *te
 			wantStage:     FrontDoorStageExperiment,
 			wantReason:    FrontDoorReasonHubUnauthorized,
 			wantMethodCat: FrontDoorMethodPost,
+			wantCause:     FrontDoorCauseUpstream401,
 		},
 		{
 			name:          "experiment hub 403",
@@ -259,6 +268,7 @@ func TestFrontDoorDiagnostics_AllRefusalPathsCountOnceAndPreserveResponses(t *te
 			wantStage:     FrontDoorStageExperiment,
 			wantReason:    FrontDoorReasonHubForbidden,
 			wantMethodCat: FrontDoorMethodPost,
+			wantCause:     FrontDoorCauseUpstream403,
 		},
 		{
 			name:          "experiment upstream proxy non-json 401",
@@ -271,18 +281,20 @@ func TestFrontDoorDiagnostics_AllRefusalPathsCountOnceAndPreserveResponses(t *te
 			wantStage:     FrontDoorStageExperiment,
 			wantReason:    FrontDoorReasonUpstreamAuthFailed,
 			wantMethodCat: FrontDoorMethodPost,
+			wantCause:     FrontDoorCauseUpstream401,
 		},
 		{
 			name:          "experiment check backend failure",
 			method:        http.MethodPost,
 			headers:       map[string]string{"Authorization": "Bearer scion_pat_valid"},
-			expErr:        errors.New("dial tcp 10.0.0.1:8080: connection refused"),
+			expErr:        &url.Error{Op: "Get", URL: "http://10.0.0.1:8080/api/v1/experiments", Err: &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}},
 			wantStatus:    http.StatusServiceUnavailable,
 			wantErrCode:   "experiment_check_failed",
 			wantErrMsg:    "unable to check MCP experiment status",
 			wantStage:     FrontDoorStageExperiment,
 			wantReason:    FrontDoorReasonExperimentCheckFailed,
 			wantMethodCat: FrontDoorMethodPost,
+			wantCause:     FrontDoorCauseConnectionRefused,
 		},
 		{
 			name:       "principal hub 401",
@@ -303,6 +315,7 @@ func TestFrontDoorDiagnostics_AllRefusalPathsCountOnceAndPreserveResponses(t *te
 			wantStage:     FrontDoorStagePrincipal,
 			wantReason:    FrontDoorReasonHubUnauthorized,
 			wantMethodCat: FrontDoorMethodPost,
+			wantCause:     FrontDoorCauseUpstream401,
 		},
 		{
 			name:       "principal hub 403",
@@ -322,6 +335,7 @@ func TestFrontDoorDiagnostics_AllRefusalPathsCountOnceAndPreserveResponses(t *te
 			wantStage:     FrontDoorStagePrincipal,
 			wantReason:    FrontDoorReasonHubForbidden,
 			wantMethodCat: FrontDoorMethodPost,
+			wantCause:     FrontDoorCauseUpstream403,
 		},
 		{
 			name:       "principal upstream proxy non-json 403",
@@ -339,6 +353,7 @@ func TestFrontDoorDiagnostics_AllRefusalPathsCountOnceAndPreserveResponses(t *te
 			wantStage:     FrontDoorStagePrincipal,
 			wantReason:    FrontDoorReasonUpstreamAuthFailed,
 			wantMethodCat: FrontDoorMethodPost,
+			wantCause:     FrontDoorCauseUpstream403,
 		},
 		{
 			name:       "principal backend unavailable 500",
@@ -358,6 +373,7 @@ func TestFrontDoorDiagnostics_AllRefusalPathsCountOnceAndPreserveResponses(t *te
 			wantStage:     FrontDoorStagePrincipal,
 			wantReason:    FrontDoorReasonBackendUnavailable,
 			wantMethodCat: FrontDoorMethodPost,
+			wantCause:     FrontDoorCauseUpstream5xx,
 		},
 		{
 			name:       "oauth resource mismatch",
@@ -464,6 +480,7 @@ func TestFrontDoorDiagnostics_AllRefusalPathsCountOnceAndPreserveResponses(t *te
 				HTTPStatus:     tc.wantStatus,
 				Reason:         tc.wantReason,
 				MethodCategory: tc.wantMethodCat,
+				Cause:          tc.wantCause,
 			}
 
 			// Verify in-process counter incremented exactly once with expected key.
@@ -501,6 +518,13 @@ func TestFrontDoorDiagnostics_AllRefusalPathsCountOnceAndPreserveResponses(t *te
 			}
 			if line[AttrFrontDoorMethodCategory] != string(tc.wantMethodCat) {
 				t.Errorf("log method_category = %v, want %q", line[AttrFrontDoorMethodCategory], tc.wantMethodCat)
+			}
+			if tc.wantCause == FrontDoorCauseNone {
+				if _, present := line[AttrFrontDoorCause]; present {
+					t.Errorf("log unexpectedly included cause=%v for non-Hub refusal", line[AttrFrontDoorCause])
+				}
+			} else if line[AttrFrontDoorCause] != string(tc.wantCause) {
+				t.Errorf("log cause = %v, want %q", line[AttrFrontDoorCause], tc.wantCause)
 			}
 		})
 	}
@@ -691,6 +715,7 @@ func TestFrontDoorDiagnostics_IntegrationComparison_EmbeddedAndStandalone(t *tes
 				HTTPStatus:     http.StatusUnauthorized,
 				Reason:         FrontDoorReasonHubUnauthorized,
 				MethodCategory: FrontDoorMethodPost,
+				Cause:          FrontDoorCauseUpstream401,
 			}
 
 			snap := srv.FrontDoorRefusalSnapshot()
@@ -827,6 +852,7 @@ func TestFrontDoorDiagnostics_RedactionNoRequestDerivedOrRawErrorLeak(t *testing
 		AttrFrontDoorHTTPStatus:     true,
 		AttrFrontDoorReason:         true,
 		AttrFrontDoorMethodCategory: true,
+		AttrFrontDoorCause:          true,
 		"suppressed":                true,
 	}
 	lines := parseJSONLogLines(t, logText)
@@ -980,12 +1006,155 @@ func TestFrontDoorDiagnostics_RateLimitingSuppressesLogsWhileCountersRemainExact
 	}
 }
 
+func TestFrontDoorDiagnostics_HubErrorCauseClassificationAndRedaction(t *testing.T) {
+	cases := []struct {
+		name      string
+		err       error
+		wantCause FrontDoorRefusalCause
+	}{
+		{
+			name:      "upstream 401",
+			err:       &apiclient.APIError{StatusCode: http.StatusUnauthorized, NonJSONBody: true, Message: "CANARY_SECRET_401"},
+			wantCause: FrontDoorCauseUpstream401,
+		},
+		{
+			name:      "upstream 403",
+			err:       &apiclient.APIError{StatusCode: http.StatusForbidden, NonJSONBody: true, Message: "CANARY_SECRET_403"},
+			wantCause: FrontDoorCauseUpstream403,
+		},
+		{
+			name:      "upstream 429",
+			err:       &apiclient.APIError{StatusCode: http.StatusTooManyRequests, Message: "CANARY_RATE_LIMIT"},
+			wantCause: FrontDoorCauseUpstream429,
+		},
+		{
+			name:      "upstream 4xx",
+			err:       &apiclient.APIError{StatusCode: http.StatusBadRequest, Message: "CANARY_BAD_REQ"},
+			wantCause: FrontDoorCauseUpstream4xx,
+		},
+		{
+			name:      "upstream 5xx",
+			err:       &apiclient.APIError{StatusCode: http.StatusBadGateway, Message: "CANARY_BAD_GW"},
+			wantCause: FrontDoorCauseUpstream5xx,
+		},
+		{
+			name:      "upstream other status",
+			err:       &apiclient.APIError{StatusCode: http.StatusMultipleChoices, Message: "CANARY_300"},
+			wantCause: FrontDoorCauseUpstreamOther,
+		},
+		{
+			name:      "context deadline exceeded",
+			err:       &url.Error{Op: "Get", URL: "https://CANARY_INTERNAL_HOST/api/v1/experiments", Err: context.DeadlineExceeded},
+			wantCause: FrontDoorCauseTimeout,
+		},
+		{
+			name:      "context canceled",
+			err:       &url.Error{Op: "Get", URL: "https://CANARY_INTERNAL_HOST/api/v1/experiments", Err: context.Canceled},
+			wantCause: FrontDoorCauseCanceled,
+		},
+		{
+			name:      "tls unknown authority",
+			err:       &url.Error{Op: "Get", URL: "https://CANARY_TLS_HOST/api/v1/experiments", Err: x509.UnknownAuthorityError{}},
+			wantCause: FrontDoorCauseTLSError,
+		},
+		{
+			name:      "tls record header error",
+			err:       &url.Error{Op: "Get", URL: "https://CANARY_TLS_HOST/api/v1/experiments", Err: tls.RecordHeaderError{Msg: "CANARY_TLS_RAW"}},
+			wantCause: FrontDoorCauseTLSError,
+		},
+		{
+			name:      "dns error",
+			err:       &url.Error{Op: "Get", URL: "https://CANARY_DNS_HOST/api/v1/experiments", Err: &net.DNSError{Name: "CANARY_DNS_HOST", Err: "no such host"}},
+			wantCause: FrontDoorCauseDNSError,
+		},
+		{
+			name:      "connection refused",
+			err:       &url.Error{Op: "Get", URL: "http://10.99.99.99:8080/api/v1/experiments", Err: &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}},
+			wantCause: FrontDoorCauseConnectionRefused,
+		},
+		{
+			name:      "generic url transport error",
+			err:       &url.Error{Op: "Get", URL: "https://CANARY_TRANSPORT_HOST/api/v1/experiments", Err: errors.New("CANARY_EOF_DETAILS")},
+			wantCause: FrontDoorCauseTransportError,
+		},
+		{
+			name:      "unclassified error",
+			err:       errors.New("CANARY_UNCLASSIFIED_INTERNAL_DETAIL"),
+			wantCause: FrontDoorCauseUnknown,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := classifyHubFrontDoorError(tc.err); got != tc.wantCause {
+				t.Fatalf("classifyHubFrontDoorError = %q, want %q", got, tc.wantCause)
+			}
+
+			reader := sdkmetric.NewManualReader()
+			mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+			t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+
+			var logBuf lockedBuffer
+			logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+			backend := NewBackend(BackendOptions{
+				HubBaseURL: "http://in-process",
+				Transport:  &InProcessTransport{Handler: http.NotFoundHandler()},
+				ExperimentChecker: func(_ context.Context, _ Credential, _ string) (bool, error) {
+					return false, tc.err
+				},
+				DisableTransportAuth: true,
+			})
+			srv, err := New(Options{
+				Backend:       backend,
+				Logger:        logger,
+				MeterProvider: mp,
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+
+			req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+			req.Header.Set("Authorization", "Bearer scion_pat_CANARY_CALLER_TOKEN")
+			rec := httptest.NewRecorder()
+			srv.Handler().ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d, want 503", rec.Code)
+			}
+
+			logText := logBuf.String()
+			if strings.Contains(logText, "CANARY_") || strings.Contains(logText, "10.99.99.99") {
+				t.Fatalf("log leaked raw error or request detail:\n%s", logText)
+			}
+			lines := parseJSONLogLines(t, logText)
+			if len(lines) != 1 {
+				t.Fatalf("expected 1 log line, got %d:\n%s", len(lines), logText)
+			}
+			if lines[0][AttrFrontDoorCause] != string(tc.wantCause) {
+				t.Errorf("log cause = %v, want %q", lines[0][AttrFrontDoorCause], tc.wantCause)
+			}
+
+			otelCounts := collectFrontDoorOTelCounts(t, reader)
+			if len(otelCounts) != 1 {
+				t.Fatalf("expected 1 OTel datapoint, got %+v", otelCounts)
+			}
+			for k, v := range otelCounts {
+				if k.Cause != tc.wantCause || v != 1 {
+					t.Errorf("OTel key=%+v count=%d, want cause=%q count=1", k, v, tc.wantCause)
+				}
+			}
+		})
+	}
+}
+
 func TestFrontDoorDiagnostics_DefensiveSanitization(t *testing.T) {
 	key := sanitizeFrontDoorKey(
 		FrontDoorStage("attacker-stage"),
 		http.StatusTeapot,
 		FrontDoorRefusalReason("attacker-reason"),
 		"ARBITRARY_METHOD",
+		FrontDoorRefusalCause("attacker-cause"),
 	)
 	if key.Stage != frontDoorStageUnknown {
 		t.Errorf("Stage = %q, want %q", key.Stage, frontDoorStageUnknown)
@@ -998,6 +1167,9 @@ func TestFrontDoorDiagnostics_DefensiveSanitization(t *testing.T) {
 	}
 	if key.MethodCategory != FrontDoorMethodOther {
 		t.Errorf("MethodCategory = %q, want %q", key.MethodCategory, FrontDoorMethodOther)
+	}
+	if key.Cause != FrontDoorCauseUnknown {
+		t.Errorf("Cause = %q, want %q", key.Cause, FrontDoorCauseUnknown)
 	}
 
 	// Ensure attribute.KeyValue construction works cleanly with sanitized keys.
