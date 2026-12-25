@@ -200,7 +200,7 @@ func TestCLIReleases_AuthzMatrix(t *testing.T) {
 		Status:      "active",
 		Kind:        store.UserKindTestHubAdmin,
 	}
-	require.NoError(t, s.CreateUser(ctx, testAdmin))
+	require.NoError(t, s.CreateTestFixtureUser(ctx, testAdmin))
 
 	// Helper to run request with arbitrary context identity directly against srv.mux.
 	runWithCtx := func(method, path string, body []byte, fn func(context.Context) context.Context) *httptest.ResponseRecorder {
