@@ -1722,7 +1722,16 @@ func TestComponent_RFBCaptureSource_NonFramebufferMessagesDiscardedWithoutDesync
 				var req [9]byte
 				_, _ = io.ReadFull(br, req[:])
 				if req[0] == 0 {
-					// Send ServerCutText("hi") + Bell BEFORE the real FramebufferUpdate.
+					// Send SetColourMapEntries (count=3 -> 18 RGB payload bytes),
+					// ServerCutText("hi"), and Bell BEFORE the real FramebufferUpdate.
+					cm := make([]byte, 1+1+2+2+3*6)
+					cm[0] = RFBMsgSetColourMapEntries
+					binary.BigEndian.PutUint16(cm[2:4], 0)
+					binary.BigEndian.PutUint16(cm[4:6], 3)
+					for i := 6; i < len(cm); i++ {
+						cm[i] = byte(i)
+					}
+					_, _ = conn.Write(cm)
 					cut := []byte{RFBMsgServerCutText, 0, 0, 0, 0, 0, 0, 2, 'h', 'i'}
 					_, _ = conn.Write(cut)
 					_, _ = conn.Write([]byte{RFBMsgBell})
@@ -1752,11 +1761,14 @@ func TestComponent_RFBCaptureSource_NonFramebufferMessagesDiscardedWithoutDesync
 }
 
 func TestComponent_RFBCaptureSource_HostileUpstreamBoundsFailClosed(t *testing.T) {
-	runHostile := func(t *testing.T, serverFn func(conn net.Conn, br *bufio.Reader)) error {
+	runHostile := func(t *testing.T, serverFn func(conn net.Conn, br *bufio.Reader, holdOpen <-chan struct{})) error {
 		t.Helper()
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = ln.Close() })
+
+		holdOpen := make(chan struct{})
+		t.Cleanup(func() { close(holdOpen) })
 
 		go func() {
 			conn, err := ln.Accept()
@@ -1774,7 +1786,9 @@ func TestComponent_RFBCaptureSource_HostileUpstreamBoundsFailClosed(t *testing.T
 			_, _ = br.ReadByte()
 			_, _ = conn.Write([]byte{0, 0, 0, 0})
 			_, _ = br.ReadByte()
-			serverFn(conn, br)
+			serverFn(conn, br, holdOpen)
+			// Keep connection open so EOF cannot masquerade as a protocol cap error.
+			<-holdOpen
 		}()
 
 		src := NewRFBCaptureSource(ln.Addr().String(), 1)
@@ -1783,58 +1797,127 @@ func TestComponent_RFBCaptureSource_HostileUpstreamBoundsFailClosed(t *testing.T
 		return src.Start(ctx, nil)
 	}
 
-	t.Run("oversized-dimensions", func(t *testing.T) {
-		err := runHostile(t, func(conn net.Conn, br *bufio.Reader) {
-			hdr := EncodeRFBServerInit(30000, 30000, "Huge")
+	waitForUpdateReq := func(br *bufio.Reader) bool {
+		for {
+			msgType, err := br.ReadByte()
+			if err != nil {
+				return false
+			}
+			switch msgType {
+			case RFBMsgSetPixelFormat:
+				var pf [19]byte
+				_, _ = io.ReadFull(br, pf[:])
+			case RFBMsgSetEncodings:
+				var hdr [3]byte
+				_, _ = io.ReadFull(br, hdr[:])
+				n := int(binary.BigEndian.Uint16(hdr[1:3]))
+				_, _ = io.ReadFull(br, make([]byte, n*4))
+			case RFBMsgFramebufferUpdateRequest:
+				var req [9]byte
+				_, _ = io.ReadFull(br, req[:])
+				return true
+			}
+		}
+	}
+
+	t.Run("dimension-cap", func(t *testing.T) {
+		err := runHostile(t, func(conn net.Conn, br *bufio.Reader, _ <-chan struct{}) {
+			hdr := EncodeRFBServerInit(MaxRFBDimension+1, 16, "Wide")
 			_, _ = conn.Write(hdr)
 		})
-		assert.Error(t, err)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "invalid upstream RFB dimensions")
 	})
 
-	t.Run("oversized-name-len", func(t *testing.T) {
-		err := runHostile(t, func(conn net.Conn, br *bufio.Reader) {
+	t.Run("total-framebuffer-bytes-cap", func(t *testing.T) {
+		err := runHostile(t, func(conn net.Conn, br *bufio.Reader, _ <-chan struct{}) {
+			// 16384 * 16384 * 4 = 1 GiB > 256 MiB cap while each axis <= 16384.
+			hdr := EncodeRFBServerInit(MaxRFBDimension, MaxRFBDimension, "BigFB")
+			_, _ = conn.Write(hdr)
+		})
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "framebuffer size")
+		assert.ErrorContains(t, err, "exceeds cap")
+	})
+
+	t.Run("name-len-cap", func(t *testing.T) {
+		err := runHostile(t, func(conn net.Conn, br *bufio.Reader, _ <-chan struct{}) {
 			hdr := EncodeRFBServerInit(16, 16, "")
 			binary.BigEndian.PutUint32(hdr[20:24], MaxRFBDesktopNameBytes+1)
 			_, _ = conn.Write(hdr)
 		})
-		assert.Error(t, err)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "desktop name length")
+		assert.ErrorContains(t, err, "exceeds cap")
+	})
+
+	t.Run("num-rects-cap", func(t *testing.T) {
+		err := runHostile(t, func(conn net.Conn, br *bufio.Reader, _ <-chan struct{}) {
+			_, _ = conn.Write(EncodeRFBServerInit(16, 16, "ManyRects"))
+			if !waitForUpdateReq(br) {
+				return
+			}
+			bad := make([]byte, 4)
+			bad[0] = RFBMsgFramebufferUpdate
+			binary.BigEndian.PutUint16(bad[2:4], MaxRFBRectsPerUpdate+1)
+			_, _ = conn.Write(bad)
+		})
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "rectangle count")
+		assert.ErrorContains(t, err, "exceeds cap")
 	})
 
 	t.Run("out-of-bounds-rect", func(t *testing.T) {
-		err := runHostile(t, func(conn net.Conn, br *bufio.Reader) {
+		err := runHostile(t, func(conn net.Conn, br *bufio.Reader, _ <-chan struct{}) {
 			_, _ = conn.Write(EncodeRFBServerInit(16, 16, "OOB"))
-			for {
-				msgType, err := br.ReadByte()
-				if err != nil {
-					return
-				}
-				switch msgType {
-				case RFBMsgSetPixelFormat:
-					var pf [19]byte
-					_, _ = io.ReadFull(br, pf[:])
-				case RFBMsgSetEncodings:
-					var hdr [3]byte
-					_, _ = io.ReadFull(br, hdr[:])
-					n := int(binary.BigEndian.Uint16(hdr[1:3]))
-					_, _ = io.ReadFull(br, make([]byte, n*4))
-				case RFBMsgFramebufferUpdateRequest:
-					var req [9]byte
-					_, _ = io.ReadFull(br, req[:])
-					// Send 1 rectangle claiming x=10, y=10, w=10, h=10 on a 16x16 framebuffer.
-					bad := make([]byte, 16)
-					bad[0] = RFBMsgFramebufferUpdate
-					binary.BigEndian.PutUint16(bad[2:4], 1)
-					binary.BigEndian.PutUint16(bad[4:6], 10)
-					binary.BigEndian.PutUint16(bad[6:8], 10)
-					binary.BigEndian.PutUint16(bad[8:10], 10)
-					binary.BigEndian.PutUint16(bad[10:12], 10)
-					binary.BigEndian.PutUint32(bad[12:16], uint32(RFBEncodingRaw))
-					_, _ = conn.Write(bad)
-					return
-				}
+			if !waitForUpdateReq(br) {
+				return
 			}
+			// Send 1 rectangle claiming x=10, y=10, w=10, h=10 on a 16x16 framebuffer.
+			bad := make([]byte, 16)
+			bad[0] = RFBMsgFramebufferUpdate
+			binary.BigEndian.PutUint16(bad[2:4], 1)
+			binary.BigEndian.PutUint16(bad[4:6], 10)
+			binary.BigEndian.PutUint16(bad[6:8], 10)
+			binary.BigEndian.PutUint16(bad[8:10], 10)
+			binary.BigEndian.PutUint16(bad[10:12], 10)
+			binary.BigEndian.PutUint32(bad[12:16], uint32(RFBEncodingRaw))
+			_, _ = conn.Write(bad)
 		})
-		assert.Error(t, err)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "out-of-bounds")
+	})
+
+	t.Run("server-cut-text-cap", func(t *testing.T) {
+		err := runHostile(t, func(conn net.Conn, br *bufio.Reader, _ <-chan struct{}) {
+			_, _ = conn.Write(EncodeRFBServerInit(16, 16, "BigCut"))
+			if !waitForUpdateReq(br) {
+				return
+			}
+			bad := make([]byte, 8)
+			bad[0] = RFBMsgServerCutText
+			binary.BigEndian.PutUint32(bad[4:8], MaxRFBServerCutTextBytes+1)
+			_, _ = conn.Write(bad)
+		})
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "ServerCutText length")
+		assert.ErrorContains(t, err, "exceeds cap")
+	})
+
+	t.Run("colour-map-entries-cap", func(t *testing.T) {
+		err := runHostile(t, func(conn net.Conn, br *bufio.Reader, _ <-chan struct{}) {
+			_, _ = conn.Write(EncodeRFBServerInit(16, 16, "BigCM"))
+			if !waitForUpdateReq(br) {
+				return
+			}
+			bad := make([]byte, 6)
+			bad[0] = RFBMsgSetColourMapEntries
+			binary.BigEndian.PutUint16(bad[4:6], MaxRFBColourMapEntries+1)
+			_, _ = conn.Write(bad)
+		})
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "SetColourMapEntries count")
+		assert.ErrorContains(t, err, "exceeds cap")
 	})
 }
 
@@ -1867,10 +1950,14 @@ func TestComponent_ExclusiveViewerID_EvictionGuardedTeardownAndRevokedInputBlock
 	wsNew, _, mNew := dialCorrelatedRFBViewer(t, wsBase+"?vid=shared-vid&principal=op-1")
 	require.Equal(t, "shared-vid", mNew.ConnectionID)
 
-	// Old connection must be closed by eviction.
-	_ = wsOld.SetReadDeadline(time.Now().Add(2 * time.Second))
+	// Old connection must be closed promptly by eviction (not a read timeout).
+	_ = wsOld.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
 	_, _, oldErr := wsOld.ReadMessage()
-	assert.Error(t, oldErr, "evicted old connection must be closed")
+	require.Error(t, oldErr, "evicted old connection must be closed")
+	var netErr net.Error
+	if errors.As(oldErr, &netErr) {
+		assert.False(t, netErr.Timeout(), "evicted old connection must receive close error, not read timeout")
+	}
 	_ = wsOld.Close()
 
 	// New connection MUST remain registered and continue receiving frames!
