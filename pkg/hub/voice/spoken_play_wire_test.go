@@ -182,6 +182,16 @@ func replyPlaybackStarts(msgs []voiceproto.Message) []voiceproto.PlaybackStartMe
 	return out
 }
 
+// setSessionAway applies msg to userID's single retained session before
+// returning, so later deliveries deterministically observe the new presence.
+func setSessionAway(t *testing.T, h *Handler, userID string, msg voiceproto.ActivityUpdateMessage) {
+	t.Helper()
+	var sessions []*voiceproto.Session
+	h.Registry().ForEachUserSession(userID, func(rec *SessionRecord) { sessions = append(sessions, rec.Session) })
+	require.Len(t, sessions, 1)
+	require.NoError(t, sessions[0].HandleActivityUpdate(context.Background(), msg))
+}
+
 // TestHubWS_SpokenPlayPendingReplies drives play_pending_reply end to end on
 // both provider adapters: list, ordinal and sender selection against the last
 // presented list (with an intervening arrival), revoked access, quoted and
@@ -220,7 +230,10 @@ func TestHubWS_SpokenPlayPendingReplies(t *testing.T) {
 			feed := startFeed(t, conn)
 
 			// Replies arrive while the user is away, so they stay pending.
-			sendWSControl(t, conn, voiceproto.ActivityUpdateMessage{
+			// Applied synchronously on the session: a fire-and-forget wire
+			// update can lose the race with the first delivery below, which
+			// would then autoplay instead of staying pending.
+			setSessionAway(t, h, aliceID, voiceproto.ActivityUpdateMessage{
 				V: voiceproto.ProtocolVersion, Type: voiceproto.TypeActivityUpdate, Epoch: ready.Epoch, Presence: voiceproto.PresenceAway,
 			})
 			convID := uuid.NewString()
