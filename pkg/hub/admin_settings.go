@@ -32,6 +32,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	hubbranding "github.com/GoogleCloudPlatform/scion/pkg/hub/branding"
+	"github.com/GoogleCloudPlatform/scion/pkg/scionfs"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/version"
 	yamlv3 "gopkg.in/yaml.v3"
@@ -1607,7 +1608,18 @@ func clearDeletedBrokerFromHubDefault(
 			)
 			return
 		}
-		data, err := os.ReadFile(settingsPath)
+		dir, err := scionfs.Open(settingsDir, scionfs.Options{Policy: scionfs.PolicyPrivateState})
+		if err != nil {
+			settingsLock.Unlock()
+			slog.Warn("Failed to open settings directory while clearing deleted default_runtime_broker",
+				"broker_id", broker.ID,
+				"broker_name", broker.Name,
+				"error", err,
+			)
+			return
+		}
+		data, err := dir.ReadFile("settings.yaml")
+		_ = dir.Close()
 		if err != nil {
 			settingsLock.Unlock()
 			slog.Warn("Failed to read settings.yaml while clearing deleted default_runtime_broker",
