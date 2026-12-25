@@ -119,7 +119,9 @@ func (s *linuxWaylandCaptureSource) Close() error {
 	var closeErr error
 	s.closeOnce.Do(func() {
 		if s.rfb != nil {
-			closeErr = s.rfb.Close()
+			if err := s.rfb.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+				closeErr = err
+			}
 		}
 		s.terminateProcessGroup()
 		if s.runtimeDir != "" {

@@ -1226,7 +1226,9 @@ func (r *RFBCaptureSource) Close() error {
 	conn := r.conn
 	r.mu.Unlock()
 	if conn != nil {
-		return conn.Close()
+		if err := conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			return err
+		}
 	}
 	return nil
 }
