@@ -18,6 +18,7 @@ import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import { apiFetch } from '../../client/api.js';
 import {
   BROKER_RESTART_HINT,
+  matchHarnessForPullImage,
   registryPrefill,
   registryPreviewImage,
   resolveImageStatusPill,
@@ -1375,5 +1376,892 @@ describe('onboarding harness step: image status pill and local images', () => {
       el.remove();
       sessionStorage.clear();
     }
+  });
+});
+
+describe('onboarding harness step: image pull watching, states, drop recovery, and attach', () => {
+  const listPath = '/api/v1/harness-configs?scope=global&status=active';
+  const pullPath = '/api/v1/system/images/pull';
+
+  class FakeEventSource extends EventTarget {
+    static instances: FakeEventSource[] = [];
+    url: string;
+    closed = false;
+    onerror: ((this: EventSource, ev: Event) => unknown) | null = null;
+
+    constructor(url: string) {
+      super();
+      this.url = url;
+      FakeEventSource.instances.push(this);
+    }
+
+    emitUpdate(subject: string, data: Record<string, unknown>): void {
+      const ev = new MessageEvent('update', {
+        data: JSON.stringify({ subject, data }),
+      });
+      this.dispatchEvent(ev);
+    }
+
+    emitHeartbeat(): void {
+      this.dispatchEvent(new MessageEvent('heartbeat', { data: String(Date.now()) }));
+    }
+
+    triggerError(): void {
+      const ev = new Event('error');
+      this.onerror?.call(this as unknown as EventSource, ev);
+      this.dispatchEvent(ev);
+    }
+
+    close(): void {
+      this.closed = true;
+    }
+  }
+
+  const twoHarnesses = [
+    {
+      id: 'hc-claude',
+      name: 'claude',
+      slug: 'claude',
+      harness: 'claude',
+      status: 'active',
+      scope: 'global',
+      imageStatus: 'valid',
+      config: { image: 'scion-claude:latest' },
+    },
+    {
+      id: 'hc-codex',
+      name: 'codex',
+      slug: 'codex',
+      harness: 'codex',
+      status: 'active',
+      scope: 'global',
+      imageStatus: 'valid',
+      config: { image: 'scion-codex:latest' },
+    },
+  ];
+
+  async function flushMicrotasks(): Promise<void> {
+    for (let i = 0; i < 6; i++) {
+      await Promise.resolve();
+    }
+  }
+
+  async function mountStep4WithHarnesses(el: OnboardingPage): Promise<void> {
+    document.body.appendChild(el);
+    await flushMicrotasks();
+    el.loading = false;
+    el.currentStep = 4;
+    await el.loadHarnessConfigs();
+    await flushMicrotasks();
+    await el.updateComplete;
+  }
+
+  function findButton(el: OnboardingPage, label: string): HTMLElement | undefined {
+    return Array.from(el.shadowRoot?.querySelectorAll<HTMLElement>('sl-button') ?? []).find(
+      (b) => b.textContent?.trim() === label
+    );
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    FakeEventSource.instances = [];
+    sessionStorage.clear();
+    document.querySelectorAll('scion-page-onboarding').forEach((n) => n.remove());
+  });
+
+  it('keeps watching past 60s of silence, renders pulling, and switches to ready when done', async () => {
+    vi.useFakeTimers();
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+
+    let claudeLocal = false;
+    vi.mocked(apiFetch).mockImplementation((path) => {
+      if (path === listPath) {
+        return Promise.resolve(jsonResponse({ harnessConfigs: [twoHarnesses[0]] }));
+      }
+      if (path === '/api/v1/harness-configs/hc-claude/check-image') {
+        return Promise.resolve(
+          jsonResponse({ image_status: 'valid', source: claudeLocal ? 'local' : 'registry' })
+        );
+      }
+      if (path === pullPath) {
+        return Promise.resolve(jsonResponse({ jobId: 'job-long' }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    const el = createPage();
+    (el as unknown as { imageRegistry: string }).imageRegistry = 'ghcr.io/homebrew-scion';
+    await mountStep4WithHarnesses(el);
+
+    const pullBtn = findButton(el, 'Pull selected');
+    expect(pullBtn).toBeDefined();
+    pullBtn!.click();
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    expect(FakeEventSource.instances).toHaveLength(1);
+    const es = FakeEventSource.instances[0];
+    expect(es.url).toContain('system.images.job-long');
+
+    es.emitUpdate('system.images.job-long', {
+      image: 'ghcr.io/homebrew-scion/scion-claude:latest',
+      status: 'pulling',
+      index: 1,
+      total: 1,
+    });
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    const pillWhilePulling = el.shadowRoot
+      ?.querySelector('.harness-item .image-status')
+      ?.textContent?.trim();
+    expect(pillWhilePulling).toContain('pulling');
+
+    // Advance 90 seconds with no update events — must NOT give up at 60s.
+    await vi.advanceTimersByTimeAsync(90_000);
+    await el.updateComplete;
+
+    expect(es.closed).toBe(false);
+    expect((el as unknown as { imagePulling: boolean }).imagePulling).toBe(true);
+    expect(
+      el.shadowRoot?.querySelector('.harness-item .image-status')?.textContent?.trim()
+    ).toContain('pulling');
+
+    // Finish the pull after 2+ minutes of silence.
+    claudeLocal = true;
+    es.emitUpdate('system.images.job-long', {
+      image: 'ghcr.io/homebrew-scion/scion-claude:latest',
+      status: 'done',
+      index: 1,
+      total: 1,
+    });
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    expect((el as unknown as { imagePulling: boolean }).imagePulling).toBe(false);
+    const pillAfterDone = el.shadowRoot?.querySelector('.harness-item .image-status');
+    expect(pillAfterDone?.textContent?.trim()).toBe('✓ ready');
+    expect(pillAfterDone?.className).toContain('done');
+    expect(findButton(el, 'Pull selected')).toBeUndefined();
+  });
+
+  it('renders pulling, ready, and per-image error states with the error message', async () => {
+    vi.useFakeTimers();
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+
+    vi.mocked(apiFetch).mockImplementation((path) => {
+      if (path === listPath) {
+        return Promise.resolve(jsonResponse({ harnessConfigs: twoHarnesses }));
+      }
+      if (String(path).endsWith('/check-image')) {
+        return Promise.resolve(jsonResponse({ image_status: 'valid', source: 'registry' }));
+      }
+      if (path === pullPath) {
+        return Promise.resolve(jsonResponse({ jobId: 'job-mixed' }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    const el = createPage();
+    (el as unknown as { imageRegistry: string }).imageRegistry = 'ghcr.io/homebrew-scion';
+    await mountStep4WithHarnesses(el);
+
+    findButton(el, 'Pull selected')!.click();
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    const es = FakeEventSource.instances[0];
+    es.emitUpdate('system.images.job-mixed', {
+      image: 'ghcr.io/homebrew-scion/scion-claude:latest',
+      status: 'done',
+      index: 1,
+      total: 2,
+    });
+    es.emitUpdate('system.images.job-mixed', {
+      image: 'ghcr.io/homebrew-scion/scion-codex:latest',
+      status: 'pulling',
+      index: 2,
+      total: 2,
+    });
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    const midPills = Array.from(
+      el.shadowRoot?.querySelectorAll('.harness-item .image-status') ?? []
+    ).map((p) => p.textContent?.trim());
+    expect(midPills[0]).toBe('✓ ready');
+    expect(midPills[1]).toContain('pulling');
+
+    es.emitUpdate('system.images.job-mixed', {
+      image: 'ghcr.io/homebrew-scion/scion-codex:latest',
+      status: 'error',
+      error: 'pull access denied for scion-codex',
+      index: 2,
+      total: 2,
+    });
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    expect((el as unknown as { imagePulling: boolean }).imagePulling).toBe(false);
+    const finalPills = Array.from(
+      el.shadowRoot?.querySelectorAll('.harness-item .image-status') ?? []
+    ).map((p) => ({ text: p.textContent?.trim(), classes: p.className }));
+    expect(finalPills).toEqual([
+      { text: '✓ ready', classes: 'image-status done' },
+      { text: '⚠ error', classes: 'image-status error' },
+    ]);
+    expect(el.shadowRoot?.textContent).toContain('pull access denied for scion-codex');
+  });
+
+  it('re-checks image status when the stream drops and reflects the real ready state', async () => {
+    vi.useFakeTimers();
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+
+    let claudeLocal = false;
+    let checkCalls = 0;
+    vi.mocked(apiFetch).mockImplementation((path) => {
+      if (path === listPath) {
+        return Promise.resolve(jsonResponse({ harnessConfigs: [twoHarnesses[0]] }));
+      }
+      if (path === '/api/v1/harness-configs/hc-claude/check-image') {
+        checkCalls++;
+        return Promise.resolve(
+          jsonResponse({ image_status: 'valid', source: claudeLocal ? 'local' : 'registry' })
+        );
+      }
+      if (path === pullPath) {
+        return Promise.resolve(jsonResponse({ jobId: 'job-drop' }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    const el = createPage();
+    (el as unknown as { imageRegistry: string }).imageRegistry = 'ghcr.io/homebrew-scion';
+    await mountStep4WithHarnesses(el);
+
+    findButton(el, 'Pull selected')!.click();
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    const checksBeforeDrop = checkCalls;
+    claudeLocal = true;
+    FakeEventSource.instances[0].triggerError();
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    expect(checkCalls).toBeGreaterThan(checksBeforeDrop);
+    expect((el as unknown as { imagePulling: boolean }).imagePulling).toBe(false);
+    expect(el.shadowRoot?.querySelector('.harness-item .image-status')?.textContent?.trim()).toBe(
+      '✓ ready'
+    );
+  });
+
+  it('handles events that completed before the stream opened via post-subscribe re-check', async () => {
+    vi.useFakeTimers();
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+
+    let claudeLocal = false;
+    vi.mocked(apiFetch).mockImplementation((path) => {
+      if (path === listPath) {
+        return Promise.resolve(jsonResponse({ harnessConfigs: [twoHarnesses[0]] }));
+      }
+      if (path === '/api/v1/harness-configs/hc-claude/check-image') {
+        return Promise.resolve(
+          jsonResponse({ image_status: 'valid', source: claudeLocal ? 'local' : 'registry' })
+        );
+      }
+      if (path === pullPath) {
+        // Pull completes immediately on the server before EventSource opens.
+        claudeLocal = true;
+        return Promise.resolve(jsonResponse({ jobId: 'job-fast' }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    const el = createPage();
+    (el as unknown as { imageRegistry: string }).imageRegistry = 'ghcr.io/homebrew-scion';
+    await mountStep4WithHarnesses(el);
+
+    findButton(el, 'Pull selected')!.click();
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    expect((el as unknown as { imagePulling: boolean }).imagePulling).toBe(false);
+    expect(el.shadowRoot?.querySelector('.harness-item .image-status')?.textContent?.trim()).toBe(
+      '✓ ready'
+    );
+  });
+
+  it('attaches to an already-in-progress pull on 409 instead of showing a bare 409 error', async () => {
+    vi.useFakeTimers();
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+
+    let claudeLocal = false;
+    vi.mocked(apiFetch).mockImplementation((path) => {
+      if (path === listPath) {
+        return Promise.resolve(jsonResponse({ harnessConfigs: [twoHarnesses[0]] }));
+      }
+      if (path === '/api/v1/harness-configs/hc-claude/check-image') {
+        return Promise.resolve(
+          jsonResponse({ image_status: 'valid', source: claudeLocal ? 'local' : 'registry' })
+        );
+      }
+      if (path === pullPath) {
+        return Promise.resolve(
+          jsonResponse(
+            { error: { code: 'conflict', message: 'a pull is already in progress' } },
+            409
+          )
+        );
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    const el = createPage();
+    (el as unknown as { imageRegistry: string }).imageRegistry = 'ghcr.io/homebrew-scion';
+    await mountStep4WithHarnesses(el);
+
+    findButton(el, 'Pull selected')!.click();
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    expect(el.error).toBeNull();
+    expect((el as unknown as { imagePulling: boolean }).imagePulling).toBe(true);
+    expect(
+      el.shadowRoot?.querySelector('.harness-item .image-status')?.textContent?.trim()
+    ).toContain('pulling');
+
+    // Poll detects the image has finished pulling.
+    claudeLocal = true;
+    await vi.advanceTimersByTimeAsync(15_000);
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    expect((el as unknown as { imagePulling: boolean }).imagePulling).toBe(false);
+    expect(el.shadowRoot?.querySelector('.harness-item .image-status')?.textContent?.trim()).toBe(
+      '✓ ready'
+    );
+  });
+
+  it('re-attaches to an in-progress pull after a reload', async () => {
+    vi.useFakeTimers();
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+
+    let claudeLocal = false;
+    vi.mocked(apiFetch).mockImplementation((path) => {
+      if (path === listPath) {
+        return Promise.resolve(jsonResponse({ harnessConfigs: [twoHarnesses[0]] }));
+      }
+      if (path === '/api/v1/harness-configs/hc-claude/check-image') {
+        return Promise.resolve(
+          jsonResponse({ image_status: 'valid', source: claudeLocal ? 'local' : 'registry' })
+        );
+      }
+      if (path === pullPath) {
+        return Promise.resolve(jsonResponse({ jobId: 'job-reload' }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    // First page starts the pull, then unmounts (simulating a reload).
+    const first = createPage();
+    (first as unknown as { imageRegistry: string }).imageRegistry = 'ghcr.io/homebrew-scion';
+    await mountStep4WithHarnesses(first);
+    findButton(first, 'Pull selected')!.click();
+    await flushMicrotasks();
+    await first.updateComplete;
+    first.remove();
+
+    // Second page mounts on Step 4 and re-attaches to the saved pull job.
+    const second = createPage();
+    (second as unknown as { imageRegistry: string }).imageRegistry = 'ghcr.io/homebrew-scion';
+    await mountStep4WithHarnesses(second);
+
+    expect((second as unknown as { imagePulling: boolean }).imagePulling).toBe(true);
+    expect(FakeEventSource.instances.length).toBeGreaterThanOrEqual(2);
+    const reattachedEs = FakeEventSource.instances[FakeEventSource.instances.length - 1];
+    expect(reattachedEs.url).toContain('system.images.job-reload');
+    expect(
+      second.shadowRoot?.querySelector('.harness-item .image-status')?.textContent?.trim()
+    ).toContain('pulling');
+
+    claudeLocal = true;
+    reattachedEs.emitUpdate('system.images.job-reload', {
+      image: 'ghcr.io/homebrew-scion/scion-claude:latest',
+      status: 'done',
+      index: 1,
+      total: 1,
+    });
+    await flushMicrotasks();
+    await second.updateComplete;
+
+    expect((second as unknown as { imagePulling: boolean }).imagePulling).toBe(false);
+    expect(
+      second.shadowRoot?.querySelector('.harness-item .image-status')?.textContent?.trim()
+    ).toBe('✓ ready');
+  });
+
+  it('surfaces a top-level pull error event and clears the pulling state', async () => {
+    vi.useFakeTimers();
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+
+    vi.mocked(apiFetch).mockImplementation((path) => {
+      if (path === listPath) {
+        return Promise.resolve(jsonResponse({ harnessConfigs: [twoHarnesses[0]] }));
+      }
+      if (path === '/api/v1/harness-configs/hc-claude/check-image') {
+        return Promise.resolve(jsonResponse({ image_status: 'valid', source: 'registry' }));
+      }
+      if (path === pullPath) {
+        return Promise.resolve(jsonResponse({ jobId: 'job-err' }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    const el = createPage();
+    (el as unknown as { imageRegistry: string }).imageRegistry = 'ghcr.io/homebrew-scion';
+    await mountStep4WithHarnesses(el);
+
+    findButton(el, 'Pull selected')!.click();
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    FakeEventSource.instances[0].emitUpdate('system.images.job-err', {
+      status: 'error',
+      error: 'no valid harness images to pull',
+    });
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    expect((el as unknown as { imagePulling: boolean }).imagePulling).toBe(false);
+    expect(el.error).toBe('no valid harness images to pull');
+    expect(el.shadowRoot?.querySelector('.error-banner')?.textContent).toContain(
+      'no valid harness images to pull'
+    );
+    expect(
+      el.shadowRoot?.querySelector('.harness-item .image-status')?.textContent?.trim()
+    ).not.toContain('pulling');
+  });
+
+  it('continues polling after a dropped stream while download is still in progress, then finishes when local', async () => {
+    vi.useFakeTimers();
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+
+    let claudeLocal = false;
+    vi.mocked(apiFetch).mockImplementation((path) => {
+      if (path === listPath) {
+        return Promise.resolve(jsonResponse({ harnessConfigs: [twoHarnesses[0]] }));
+      }
+      if (path === '/api/v1/harness-configs/hc-claude/check-image') {
+        return Promise.resolve(
+          jsonResponse({ image_status: 'valid', source: claudeLocal ? 'local' : 'registry' })
+        );
+      }
+      if (path === pullPath) {
+        return Promise.resolve(jsonResponse({ jobId: 'job-drop-continue' }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    const el = createPage();
+    (el as unknown as { imageRegistry: string }).imageRegistry = 'ghcr.io/homebrew-scion';
+    await mountStep4WithHarnesses(el);
+
+    findButton(el, 'Pull selected')!.click();
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    // Stream drops while image is still downloading (source === 'registry').
+    FakeEventSource.instances[0].triggerError();
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    expect((el as unknown as { imagePulling: boolean }).imagePulling).toBe(true);
+    expect(
+      el.shadowRoot?.querySelector('.harness-item .image-status')?.textContent?.trim()
+    ).toContain('pulling');
+
+    // Download completes 75s later; polling picks it up and switches to ready.
+    await vi.advanceTimersByTimeAsync(70_000);
+    expect((el as unknown as { imagePulling: boolean }).imagePulling).toBe(true);
+    claudeLocal = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    expect((el as unknown as { imagePulling: boolean }).imagePulling).toBe(false);
+    expect(el.shadowRoot?.querySelector('.harness-item .image-status')?.textContent?.trim()).toBe(
+      '✓ ready'
+    );
+  });
+
+  it('resolveImageStatusPill and matchHarnessForPullImage cover pull states and image ref shapes', () => {
+    expect(resolveImageStatusPill('valid', 'registry', { status: 'pulling' })).toEqual({
+      cssClass: 'pulling',
+      label: 'pulling',
+      needsPull: true,
+    });
+    expect(resolveImageStatusPill('valid', 'registry', { status: 'queued' })).toEqual({
+      cssClass: 'queued',
+      label: 'queued',
+      needsPull: true,
+    });
+    expect(resolveImageStatusPill('valid', 'registry', { status: 'done' })).toEqual({
+      cssClass: 'done',
+      label: '✓ ready',
+      needsPull: false,
+    });
+    expect(resolveImageStatusPill('valid', 'registry', { status: 'exists' })).toEqual({
+      cssClass: 'done',
+      label: '✓ ready',
+      needsPull: false,
+    });
+    expect(
+      resolveImageStatusPill('valid', 'registry', { status: 'error', error: 'denied' })
+    ).toEqual({
+      cssClass: 'error',
+      label: '⚠ error',
+      needsPull: true,
+    });
+
+    const configs = twoHarnesses as unknown as Parameters<typeof matchHarnessForPullImage>[1];
+    expect(
+      matchHarnessForPullImage('ghcr.io/homebrew-scion/scion-claude:v0.4.0', configs)?.id
+    ).toBe('hc-claude');
+    expect(
+      matchHarnessForPullImage('localhost:5000/org/scion-codex@sha256:abc123', configs)?.id
+    ).toBe('hc-codex');
+  });
+
+  it('cleans up EventSource and poll timer on Step 4 Back and resets pull state on handleSaveRegistry', async () => {
+    vi.useFakeTimers();
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+
+    let checkCalls = 0;
+    vi.mocked(apiFetch).mockImplementation((path, init) => {
+      if (path === listPath) {
+        return Promise.resolve(jsonResponse({ harnessConfigs: [twoHarnesses[0]] }));
+      }
+      if (path === '/api/v1/harness-configs/hc-claude/check-image') {
+        checkCalls++;
+        return Promise.resolve(jsonResponse({ image_status: 'valid', source: 'registry' }));
+      }
+      if (path === pullPath) {
+        return Promise.resolve(jsonResponse({ jobId: 'job-back' }));
+      }
+      if (path === '/api/v1/system/registry' && init?.method === 'PUT') {
+        return Promise.resolve(jsonResponse({ image_registry: 'ghcr.io/new-org' }));
+      }
+      if (path === '/api/v1/system/status') {
+        return Promise.resolve(jsonResponse({ complete: false, embeddedBrokerID: 'broker-1' }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    const el = createPage();
+    (el as unknown as { imageRegistry: string }).imageRegistry = 'ghcr.io/homebrew-scion';
+    await mountStep4WithHarnesses(el);
+
+    findButton(el, 'Pull selected')!.click();
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    const es = FakeEventSource.instances[0];
+    expect(es.closed).toBe(false);
+    expect((el as unknown as { imagePulling: boolean }).imagePulling).toBe(true);
+
+    // Click Back on Step 4 — must close EventSource, stop polling, and clear in-memory watch state.
+    const backBtn = findButton(el, 'Back');
+    expect(backBtn).toBeDefined();
+    backBtn!.click();
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    expect(el.currentStep).toBe(3);
+    expect(es.closed).toBe(true);
+    expect((el as unknown as { imagePulling: boolean }).imagePulling).toBe(false);
+
+    const checksAfterBack = checkCalls;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(checkCalls).toBe(checksAfterBack);
+
+    // Save a new registry on Step 3 and return to Step 4: must clear persisted pull,
+    // re-check images, and not leave Pull selected / Re-check stuck disabled.
+    el.registryInput = 'ghcr.io/new-org';
+    await el.handleSaveRegistry();
+    el.currentStep = 4;
+    await el.loadHarnessConfigs();
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    expect((el as unknown as { imagePulling: boolean }).imagePulling).toBe(false);
+    expect(checkCalls).toBeGreaterThan(checksAfterBack);
+    const pullBtnAfter = findButton(el, 'Pull selected');
+    const recheckBtnAfter = findButton(el, 'Re-check');
+    expect(pullBtnAfter).toBeDefined();
+    expect(pullBtnAfter?.hasAttribute('disabled')).toBe(false);
+    expect(recheckBtnAfter?.hasAttribute('disabled')).toBe(false);
+  });
+
+  it('cleans up EventSource and stops polling on disconnectedCallback', async () => {
+    vi.useFakeTimers();
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+
+    let checkCalls = 0;
+    vi.mocked(apiFetch).mockImplementation((path) => {
+      if (path === listPath) {
+        return Promise.resolve(jsonResponse({ harnessConfigs: [twoHarnesses[0]] }));
+      }
+      if (path === '/api/v1/harness-configs/hc-claude/check-image') {
+        checkCalls++;
+        return Promise.resolve(jsonResponse({ image_status: 'valid', source: 'registry' }));
+      }
+      if (path === pullPath) {
+        return Promise.resolve(jsonResponse({ jobId: 'job-unmount' }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    const el = createPage();
+    (el as unknown as { imageRegistry: string }).imageRegistry = 'ghcr.io/homebrew-scion';
+    await mountStep4WithHarnesses(el);
+
+    findButton(el, 'Pull selected')!.click();
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    const es = FakeEventSource.instances[0];
+    expect(es.closed).toBe(false);
+    const checksBeforeRemove = checkCalls;
+
+    el.remove();
+    expect(es.closed).toBe(true);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(checkCalls).toBe(checksBeforeRemove);
+  });
+
+  it('ignores stale in-flight check-image responses that resolve after SSE done or error', async () => {
+    vi.useFakeTimers();
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+
+    let pullStarted = false;
+    const deferredChecks = new Map<string, (res: Response) => void>();
+
+    vi.mocked(apiFetch).mockImplementation((path) => {
+      if (path === listPath) {
+        return Promise.resolve(jsonResponse({ harnessConfigs: twoHarnesses }));
+      }
+      const match = /^\/api\/v1\/harness-configs\/([^/]+)\/check-image$/.exec(String(path));
+      if (match) {
+        if (!pullStarted) {
+          return Promise.resolve(jsonResponse({ image_status: 'valid', source: 'registry' }));
+        }
+        return new Promise<Response>((resolve) => {
+          deferredChecks.set(match[1], resolve);
+        });
+      }
+      if (path === pullPath) {
+        pullStarted = true;
+        return Promise.resolve(jsonResponse({ jobId: 'job-race' }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    const el = createPage();
+    (el as unknown as { imageRegistry: string }).imageRegistry = 'ghcr.io/homebrew-scion';
+    await mountStep4WithHarnesses(el);
+
+    findButton(el, 'Pull selected')!.click();
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    expect(deferredChecks.has('hc-claude')).toBe(true);
+    expect(deferredChecks.has('hc-codex')).toBe(true);
+
+    // SSE delivers terminal done for claude and a specific error for codex
+    // BEFORE the initial check-image poll responses resolve.
+    const es = FakeEventSource.instances[0];
+    es.emitUpdate('system.images.job-race', {
+      image: 'ghcr.io/homebrew-scion/scion-claude:latest',
+      status: 'done',
+      index: 1,
+      total: 2,
+    });
+    es.emitUpdate('system.images.job-race', {
+      image: 'ghcr.io/homebrew-scion/scion-codex:latest',
+      status: 'error',
+      error: 'pull access denied for scion-codex',
+      index: 2,
+      total: 2,
+    });
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    // Now resolve the stale in-flight poll responses.
+    deferredChecks.get('hc-claude')!(jsonResponse({ image_status: 'valid', source: 'registry' }));
+    deferredChecks.get('hc-codex')!(jsonResponse({ image_status: 'error' }));
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    // Stale responses must not overwrite local -> registry or clobber the SSE error message.
+    const checkStatuses = (
+      el as unknown as {
+        imageCheckStatuses: Map<string, { imageStatus: string; source?: string }>;
+      }
+    ).imageCheckStatuses;
+    expect(checkStatuses.get('hc-claude')).toEqual({
+      imageStatus: 'valid',
+      source: 'local',
+      checking: false,
+    });
+    const pills = Array.from(
+      el.shadowRoot?.querySelectorAll('.harness-item .image-status') ?? []
+    ).map((p) => p.textContent?.trim());
+    expect(pills).toEqual(['✓ ready', '⚠ error']);
+    expect(el.shadowRoot?.textContent).toContain('pull access denied for scion-codex');
+    expect(el.shadowRoot?.textContent).not.toContain('Image pull failed or image not found.');
+  });
+
+  it('runs a stopOnError re-check when es.onerror fires while a poll is already in flight', async () => {
+    vi.useFakeTimers();
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+
+    let pullStarted = false;
+    let postPullChecks = 0;
+    let resolveInitialPoll: ((res: Response) => void) | null = null;
+
+    vi.mocked(apiFetch).mockImplementation((path) => {
+      if (path === listPath) {
+        return Promise.resolve(jsonResponse({ harnessConfigs: [twoHarnesses[0]] }));
+      }
+      if (path === '/api/v1/harness-configs/hc-claude/check-image') {
+        if (!pullStarted) {
+          return Promise.resolve(jsonResponse({ image_status: 'valid', source: 'registry' }));
+        }
+        postPullChecks++;
+        if (postPullChecks === 1) {
+          return new Promise<Response>((resolve) => {
+            resolveInitialPoll = resolve;
+          });
+        }
+        return Promise.resolve(jsonResponse({ error: { message: 'server unreachable' } }, 500));
+      }
+      if (path === pullPath) {
+        pullStarted = true;
+        return Promise.resolve(jsonResponse({ jobId: 'job-inflight-drop' }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    const el = createPage();
+    (el as unknown as { imageRegistry: string }).imageRegistry = 'ghcr.io/homebrew-scion';
+    await mountStep4WithHarnesses(el);
+
+    findButton(el, 'Pull selected')!.click();
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    expect(postPullChecks).toBe(1);
+    expect(resolveInitialPoll).not.toBeNull();
+
+    // Stream drops while the initial stopOnError:false poll is still in flight.
+    FakeEventSource.instances[0].triggerError();
+    await flushMicrotasks();
+
+    // Initial poll resolves with a 500 (stopOnError:false swallows it),
+    // which must trigger the pending stopOnError:true re-check instead of hanging.
+    resolveInitialPoll!(jsonResponse({ error: { message: 'server unreachable' } }, 500));
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    expect(postPullChecks).toBe(2);
+    expect((el as unknown as { imagePulling: boolean }).imagePulling).toBe(false);
+    expect(el.shadowRoot?.querySelector('.harness-item .image-status')?.textContent?.trim()).toBe(
+      '⚠ error'
+    );
+  });
+
+  it('stops watching and shows a timeout error after 30 minutes', async () => {
+    vi.useFakeTimers();
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+
+    vi.mocked(apiFetch).mockImplementation((path) => {
+      if (path === listPath) {
+        return Promise.resolve(jsonResponse({ harnessConfigs: [twoHarnesses[0]] }));
+      }
+      if (path === '/api/v1/harness-configs/hc-claude/check-image') {
+        return Promise.resolve(jsonResponse({ image_status: 'valid', source: 'registry' }));
+      }
+      if (path === pullPath) {
+        return Promise.resolve(jsonResponse({ jobId: 'job-timeout' }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    const el = createPage();
+    (el as unknown as { imageRegistry: string }).imageRegistry = 'ghcr.io/homebrew-scion';
+    await mountStep4WithHarnesses(el);
+
+    findButton(el, 'Pull selected')!.click();
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    expect((el as unknown as { imagePulling: boolean }).imagePulling).toBe(false);
+    expect(FakeEventSource.instances[0].closed).toBe(true);
+    expect(el.error).toContain('timed out');
+    expect(
+      el.shadowRoot?.querySelector('.harness-item .image-status')?.textContent?.trim()
+    ).not.toContain('pulling');
+  });
+
+  it('ignores a duplicate Pull selected click while a pull is already starting', async () => {
+    vi.useFakeTimers();
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+
+    let pullCalls = 0;
+    vi.mocked(apiFetch).mockImplementation((path) => {
+      if (path === listPath) {
+        return Promise.resolve(jsonResponse({ harnessConfigs: [twoHarnesses[0]] }));
+      }
+      if (path === '/api/v1/harness-configs/hc-claude/check-image') {
+        return Promise.resolve(jsonResponse({ image_status: 'valid', source: 'registry' }));
+      }
+      if (path === pullPath) {
+        pullCalls++;
+        return Promise.resolve(jsonResponse({ jobId: 'job-once' }));
+      }
+      return Promise.resolve(jsonResponse({}, 404));
+    });
+
+    const el = createPage();
+    (el as unknown as { imageRegistry: string }).imageRegistry = 'ghcr.io/homebrew-scion';
+    await mountStep4WithHarnesses(el);
+
+    const pullBtn = findButton(el, 'Pull selected')!;
+    pullBtn.click();
+    pullBtn.click();
+    await flushMicrotasks();
+    await el.updateComplete;
+
+    expect(pullCalls).toBe(1);
   });
 });
