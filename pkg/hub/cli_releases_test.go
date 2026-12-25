@@ -238,7 +238,7 @@ func TestCLIReleases_AuthzMatrix(t *testing.T) {
 		// Broker-OBO -> 403
 		oboRec := runWithCtx(rt.method, rt.path, rt.body, func(c context.Context) context.Context {
 			c = contextWithIdentity(c, userIdentForTest(admin))
-			return contextWithBrokerOnBehalfOf(c, BrokerOnBehalfOf{BrokerID: "broker-1", UserID: admin.ID})
+			return contextWithBrokerOnBehalfOf(c, BrokerOnBehalfOf{Broker: &brokerIdentityImpl{brokerID: "broker-1"}, BrokerID: "broker-1"})
 		})
 		assert.Equal(t, http.StatusForbidden, oboRec.Code, "broker-OBO %s %s", rt.method, rt.path)
 
@@ -273,7 +273,7 @@ func TestCLIReleases_AuthzMatrix(t *testing.T) {
 		// Broker-OBO -> 403
 		oboRec := runWithCtx(http.MethodGet, p, nil, func(c context.Context) context.Context {
 			c = contextWithIdentity(c, userIdentForTest(member))
-			return contextWithBrokerOnBehalfOf(c, BrokerOnBehalfOf{BrokerID: "broker-1", UserID: member.ID})
+			return contextWithBrokerOnBehalfOf(c, BrokerOnBehalfOf{Broker: &brokerIdentityImpl{brokerID: "broker-1"}, BrokerID: "broker-1"})
 		})
 		assert.Equal(t, http.StatusForbidden, oboRec.Code, "broker-OBO GET %s", p)
 
