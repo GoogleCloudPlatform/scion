@@ -171,6 +171,8 @@ var routePermissionClassifications = map[string]string{
 	"/api/v1/admin/federated-workloads/":                    "hub-admin:server-config",
 	"/api/v1/admin/users/invite/bulk":                       "hub-admin:invite",
 	"/api/v1/admin/users/invite":                            "hub-admin:invite",
+	"/api/v1/admin/users/{userId}/identities":               "hub-admin:users",
+	"/api/v1/admin/users/{userId}/identities/{id}":          "hub-admin:users",
 	"/api/v1/admin/invites":                                 "hub-admin:invite",
 	"/api/v1/admin/invites/":                                "hub-admin:invite",
 	"/api/v1/admin/server-config/schema":                    "hub-admin:server-config",
@@ -336,6 +338,10 @@ var routePermissionClassifications = map[string]string{
 	"/api/v1/oauth/consent/{id}":                            "authenticated:mcp-oauth",
 	"/api/v1/users/me/oauth-grants":                         "authenticated:mcp-oauth",
 	"/api/v1/users/me/oauth-grants/{id}":                    "authenticated:mcp-oauth",
+	"/api/v1/users/me/identities":                           "authenticated:self",
+	"/api/v1/users/me/identities/link/start":                "authenticated:self",
+	"/api/v1/users/me/identities/{id}/primary":              "authenticated:self",
+	"/api/v1/users/me/identities/{id}":                      "authenticated:self",
 	"/api/v1/system/identity":                               "workstation:system",
 	"/api/v1/system/status":                                 "workstation:system",
 	"/api/v1/system/check":                                  "workstation:system",
@@ -875,6 +881,8 @@ func scopedAdminUATRouteRequest(route string) (string, string, *bytes.Reader) {
 	case "/api/v1/hub/settings/injected-skills":
 		method = http.MethodPut
 		body = `{"user_defined":[]}`
+	case "/api/v1/admin/users/{userId}/identities/{id}":
+		method = http.MethodDelete
 	}
 
 	if strings.HasSuffix(path, "/") {

@@ -1731,6 +1731,14 @@ func (s *raceExtIDStore) UpdateExternalIdentityEmail(ctx context.Context, id, em
 	return s.inner.UpdateExternalIdentityEmail(ctx, id, email)
 }
 
+func (s *raceExtIDStore) UpdateExternalIdentityLoginMetadata(ctx context.Context, id string, emailVerified bool, hostedDomain, displayName, avatarURL string, lastLoginAt time.Time) error {
+	return s.inner.UpdateExternalIdentityLoginMetadata(ctx, id, emailVerified, hostedDomain, displayName, avatarURL, lastLoginAt)
+}
+
+func (s *raceExtIDStore) SetExternalIdentityPrimary(ctx context.Context, id string, isPrimary bool) error {
+	return s.inner.SetExternalIdentityPrimary(ctx, id, isPrimary)
+}
+
 func (s *raceExtIDStore) GetExternalIdentitiesByUserID(ctx context.Context, userID string) ([]*store.ExternalIdentityBinding, error) {
 	return s.inner.GetExternalIdentitiesByUserID(ctx, userID)
 }

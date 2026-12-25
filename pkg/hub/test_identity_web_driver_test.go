@@ -712,6 +712,10 @@ func TestTIWebIAP_TransportIdentityInvariant(t *testing.T) {
 	}, tiPairs(census, "ResolveWithBinding"), "every ResolveWithBinding call")
 	assert.Equal(t, []string{
 		"Exchange s.validator",
+		// Interactive multi-identity linking (deps_multiidentity.go);
+		// multiidentity.Service.CompleteLink refuses transport and reserved
+		// identities via IsReservedIdentity before any DB write.
+		"ValidateGoogleIDToken validator",
 		"ValidateIDToken c.base",
 		"authenticateExternalBearer cfg.GoogleValidator",
 		"fixtureSessionBearer ws.driverTokenValidator",

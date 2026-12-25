@@ -394,6 +394,10 @@ func (r *ReadOnlyStore) CompleteWaitingScheduledEvent(_ context.Context, _ strin
 	return false, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) ConsumeIdentityLinkChallenge(_ context.Context, _ string, _ string, _ string, _ string, _ time.Time) (*store.IdentityLinkChallenge, error) {
+	return nil, ErrReadOnly
+}
+
 func (r *ReadOnlyStore) ConsumeJoinToken(_ context.Context, _ string, _ string, _ time.Time) error {
 	return ErrReadOnly
 }
@@ -815,6 +819,10 @@ func (r *ReadOnlyStore) CreateHubPreStartHook(_ context.Context, _ *store.Projec
 	return nil, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) CreateIdentityLinkChallenge(_ context.Context, _ *store.IdentityLinkChallenge) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) CreateInviteCode(_ context.Context, _ *store.InviteCode) error {
 	return ErrReadOnly
 }
@@ -1164,6 +1172,10 @@ func (r *ReadOnlyStore) DeleteEnvVar(_ context.Context, _ string, _ string, _ st
 }
 
 func (r *ReadOnlyStore) DeleteEnvVarsByScope(_ context.Context, _ string, _ string) (int, error) {
+	return 0, ErrReadOnly
+}
+
+func (r *ReadOnlyStore) DeleteExpiredIdentityLinkChallenges(_ context.Context, _ time.Time) (int, error) {
 	return 0, ErrReadOnly
 }
 
@@ -5366,6 +5378,10 @@ func (r *ReadOnlyStore) SetConversationArchived(_ context.Context, _ string, _ *
 	return nil, ErrReadOnly
 }
 
+func (r *ReadOnlyStore) SetExternalIdentityPrimary(_ context.Context, _ string, _ bool) error {
+	return ErrReadOnly
+}
+
 func (r *ReadOnlyStore) SetGitHubInstallationTriggerRoute(_ context.Context, _ int64, _ string, _ store.GitHubTriggerRoute) error {
 	return ErrReadOnly
 }
@@ -5769,6 +5785,10 @@ func (r *ReadOnlyStore) UpdateExternalIdentity(_ context.Context, _ *store.Exter
 }
 
 func (r *ReadOnlyStore) UpdateExternalIdentityEmail(_ context.Context, _ string, _ string) error {
+	return ErrReadOnly
+}
+
+func (r *ReadOnlyStore) UpdateExternalIdentityLoginMetadata(_ context.Context, _ string, _ bool, _ string, _ string, _ string, _ time.Time) error {
 	return ErrReadOnly
 }
 

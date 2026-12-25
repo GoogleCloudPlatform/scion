@@ -419,6 +419,69 @@ var catalog = []CatalogEntry{{
 		{Name: "github_installation_id", Type: PayloadInt64},
 	},
 	Destinations: []Destination{DestinationStructuredLog},
+}, {
+	Family:                 UserIdentityFamily,
+	Action:                 UserIdentityActionLinked,
+	AllowedPairs:           []PhaseOutcome{{Phase: PhaseCommit, Outcome: OutcomeSucceeded}},
+	ResourceKind:           UserIdentityResourceKind,
+	RequiredEnvelopeLeaves: []string{"schema_version", "event_id", "occurred_at", "family", "action", "phase", "outcome", "severity", "correlation_id", "principal", "resource"},
+	ResourceScopes: []ResourceScopeSchema{
+		{Scope: ResourceScopeSystem, ProjectID: ResourceProjectIDOmitted},
+	},
+	RequiredPayloadLeaves: []PayloadLeafSchema{
+		{Name: "target_user_id", Type: PayloadString, MaxBytes: 128},
+		{Name: "identity_id", Type: PayloadString, MaxBytes: 128},
+		{Name: "provider", Type: PayloadString, MaxBytes: 32},
+		{Name: "email", Type: PayloadString, MaxBytes: 320},
+	},
+	OptionalPayloadLeaves: []PayloadLeafSchema{
+		{Name: "hosted_domain", Type: PayloadString, MaxBytes: 256},
+		{Name: "login_identity_id", Type: PayloadString, MaxBytes: 128},
+		{Name: "login_email", Type: PayloadString, MaxBytes: 320},
+	},
+	Destinations: []Destination{DestinationStructuredLog},
+}, {
+	Family:                 UserIdentityFamily,
+	Action:                 UserIdentityActionUnlinked,
+	AllowedPairs:           []PhaseOutcome{{Phase: PhaseCommit, Outcome: OutcomeSucceeded}},
+	ResourceKind:           UserIdentityResourceKind,
+	RequiredEnvelopeLeaves: []string{"schema_version", "event_id", "occurred_at", "family", "action", "phase", "outcome", "severity", "correlation_id", "principal", "resource"},
+	ResourceScopes: []ResourceScopeSchema{
+		{Scope: ResourceScopeSystem, ProjectID: ResourceProjectIDOmitted},
+	},
+	RequiredPayloadLeaves: []PayloadLeafSchema{
+		{Name: "target_user_id", Type: PayloadString, MaxBytes: 128},
+		{Name: "unlinked_identity_id", Type: PayloadString, MaxBytes: 128},
+		{Name: "unlinked_provider", Type: PayloadString, MaxBytes: 32},
+		{Name: "unlinked_email", Type: PayloadString, MaxBytes: 320},
+		{Name: "invalidated_session_mode", Type: PayloadString, MaxBytes: 64},
+	},
+	OptionalPayloadLeaves: []PayloadLeafSchema{
+		{Name: "login_identity_id", Type: PayloadString, MaxBytes: 128},
+		{Name: "login_email", Type: PayloadString, MaxBytes: 320},
+	},
+	Destinations: []Destination{DestinationStructuredLog},
+}, {
+	Family:                 UserIdentityFamily,
+	Action:                 UserIdentityActionPrimaryChanged,
+	AllowedPairs:           []PhaseOutcome{{Phase: PhaseCommit, Outcome: OutcomeSucceeded}},
+	ResourceKind:           UserIdentityResourceKind,
+	RequiredEnvelopeLeaves: []string{"schema_version", "event_id", "occurred_at", "family", "action", "phase", "outcome", "severity", "correlation_id", "principal", "resource"},
+	ResourceScopes: []ResourceScopeSchema{
+		{Scope: ResourceScopeSystem, ProjectID: ResourceProjectIDOmitted},
+	},
+	RequiredPayloadLeaves: []PayloadLeafSchema{
+		{Name: "target_user_id", Type: PayloadString, MaxBytes: 128},
+		{Name: "new_primary_id", Type: PayloadString, MaxBytes: 128},
+		{Name: "new_email", Type: PayloadString, MaxBytes: 320},
+	},
+	OptionalPayloadLeaves: []PayloadLeafSchema{
+		{Name: "old_primary_id", Type: PayloadString, MaxBytes: 128},
+		{Name: "old_email", Type: PayloadString, MaxBytes: 320},
+		{Name: "login_identity_id", Type: PayloadString, MaxBytes: 128},
+		{Name: "login_email", Type: PayloadString, MaxBytes: 320},
+	},
+	Destinations: []Destination{DestinationStructuredLog},
 }}
 
 // Catalog returns a defensive snapshot of the schemas implemented in this

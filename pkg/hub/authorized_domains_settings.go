@@ -25,6 +25,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -188,6 +189,22 @@ func (s *Server) rejectAuthorizedDomainsLockout(ctx context.Context, w http.Resp
 	}
 	if !authorizedDomainsLockout(email, domains, admins) {
 		return false
+	}
+	// Multi-identity lockout guard (design §2.3): when hub.multi_identity is
+	// enabled, allow the save if at least one verified linked Google identity
+	// of the saving admin remains authorized under the new access lists.
+	if s.experimentEnabled(experiments.HubMultiIdentity) && s.store != nil {
+		if caller := GetUserIdentityFromContext(ctx); caller != nil && caller.ID() != "" {
+			if bindings, err := s.store.GetExternalIdentitiesByUserID(ctx, caller.ID()); err == nil {
+				for _, b := range bindings {
+					if b != nil && b.Provider == "google" && b.EmailVerified && b.Email != "" {
+						if !authorizedDomainsLockout(b.Email, domains, admins) {
+							return false
+						}
+					}
+				}
+			}
+		}
 	}
 	writeError(w, http.StatusUnprocessableEntity, ErrCodeValidationError, authorizedDomainsLockoutMessage,
 		map[string]interface{}{"field": authorizedDomainsKey})

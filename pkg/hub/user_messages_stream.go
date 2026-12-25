@@ -280,6 +280,10 @@ func (s *Server) streamUserMeMessages(w http.ResponseWriter, r *http.Request) {
 		if !membershipChangedNames(mevt, userID) {
 			return false
 		}
+		if unlinkedID, ok := membershipChangedUnlinkedIdentity(mevt); ok && user != nil && userIdentityLoginID(user) != "" && userIdentityLoginID(user) == unlinkedID {
+			endStreamForCredential(ctx, w, flusher)
+			return true
+		}
 		if !stillAuthorized() {
 			endStreamForCredential(ctx, w, flusher)
 			return true

@@ -345,6 +345,13 @@ func (s *Server) getUser(w http.ResponseWriter, r *http.Request, id string) {
 	stripPreferencesForViewer(ctx, &resp.User, resp.Cap)
 	resp.AvatarURL = sanitizeAvatarURL(resp.AvatarURL)
 
+	if s.experimentEnabled(experiments.HubMultiIdentity) && resp.Cap != nil && capabilityAllows(resp.Cap, ActionUpdate) {
+		if views, lErr := s.multiIdentityArea().ListUserIdentityViews(ctx, user.ID, ""); lErr == nil {
+			resp.LinkedIdentities = views
+			w.Header().Set("Cache-Control", "no-store")
+		}
+	}
+
 	writeJSON(w, http.StatusOK, resp)
 }
 

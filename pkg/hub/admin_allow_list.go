@@ -298,7 +298,7 @@ func (s *Server) handleAdminAllowListAdd(w http.ResponseWriter, r *http.Request,
 	}
 
 	// Check if user already exists
-	_, err := s.store.GetUserByEmail(r.Context(), email)
+	_, err := s.resolveUserByEmail(r.Context(), email)
 	if err == nil {
 		writeError(w, http.StatusConflict, ErrCodeConflict, "email already on allow list", nil)
 		return
@@ -421,7 +421,7 @@ func (s *Server) handleAdminAllowListImport(w http.ResponseWriter, r *http.Reque
 		}
 
 		// Check if user already exists
-		_, err := s.store.GetUserByEmail(r.Context(), email)
+		_, err := s.resolveUserByEmail(r.Context(), email)
 		if err == nil {
 			skipped++
 			continue

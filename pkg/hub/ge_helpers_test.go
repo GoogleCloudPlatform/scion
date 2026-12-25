@@ -400,6 +400,43 @@ func (s *memExtIDStore) UpdateExternalIdentityEmail(_ context.Context, id, email
 	return store.ErrNotFound
 }
 
+func (s *memExtIDStore) UpdateExternalIdentityLoginMetadata(_ context.Context, id string, emailVerified bool, hostedDomain, displayName, avatarURL string, lastLoginAt time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, b := range s.bindings {
+		if b.ID == id {
+			b.EmailVerified = emailVerified
+			if hostedDomain != "" {
+				b.HostedDomain = hostedDomain
+			}
+			if displayName != "" {
+				b.DisplayName = displayName
+			}
+			if avatarURL != "" {
+				b.AvatarURL = avatarURL
+			}
+			t := lastLoginAt.UTC().Truncate(time.Microsecond)
+			b.LastLoginAt = &t
+			b.UpdatedAt = time.Now()
+			return nil
+		}
+	}
+	return store.ErrNotFound
+}
+
+func (s *memExtIDStore) SetExternalIdentityPrimary(_ context.Context, id string, isPrimary bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, b := range s.bindings {
+		if b.ID == id {
+			b.IsPrimary = isPrimary
+			b.UpdatedAt = time.Now()
+			return nil
+		}
+	}
+	return store.ErrNotFound
+}
+
 func (s *memExtIDStore) GetExternalIdentitiesByUserID(_ context.Context, userID string) ([]*store.ExternalIdentityBinding, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

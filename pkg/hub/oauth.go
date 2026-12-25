@@ -310,6 +310,75 @@ func (s *OAuthService) getGoogleAuthURLWithConfig(cfg OAuthProviderConfig, callb
 	return googleAuthURL + "?" + params.Encode(), nil
 }
 
+// GetGoogleOIDCLinkAuthURL generates a Google OAuth/OIDC authorization URL for
+// interactive identity linking (or self-service merge verification), enforcing
+// PKCE (S256), OIDC nonce, and explicit account selection + consent.
+func (s *OAuthService) GetGoogleOIDCLinkAuthURL(clientType OAuthClientType, callbackURL, state, nonce, codeChallenge string) (string, error) {
+	cfg := s.getClientConfig(clientType).Google
+	if cfg.ClientID == "" {
+		return "", fmt.Errorf("google OAuth is not configured")
+	}
+	params := url.Values{
+		"client_id":             {cfg.ClientID},
+		"redirect_uri":          {callbackURL},
+		"response_type":         {"code"},
+		"scope":                 {"openid email profile"},
+		"state":                 {state},
+		"nonce":                 {nonce},
+		"code_challenge":        {codeChallenge},
+		"code_challenge_method": {"S256"},
+		"prompt":                {"select_account consent"},
+	}
+	return googleAuthURL + "?" + params.Encode(), nil
+}
+
+// ExchangeGoogleCodeWithPKCE exchanges a Google authorization code with a PKCE
+// code_verifier and returns the raw OIDC id_token and the configured client ID.
+// Callers MUST cryptographically verify the returned id_token (JWKS signature,
+// iss, aud == clientID, exp, nonce, email_verified == true).
+func (s *OAuthService) ExchangeGoogleCodeWithPKCE(ctx context.Context, clientType OAuthClientType, code, callbackURL, codeVerifier string) (string, string, error) {
+	cfg := s.getClientConfig(clientType).Google
+	if cfg.ClientID == "" || cfg.ClientSecret == "" {
+		return "", "", fmt.Errorf("google OAuth is not configured")
+	}
+	data := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"redirect_uri":  {callbackURL},
+		"client_id":     {cfg.ClientID},
+		"client_secret": {cfg.ClientSecret},
+		"code_verifier": {codeVerifier},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, googleTokenURL, strings.NewReader(data.Encode()))
+	if err != nil {
+		return "", "", err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return "", "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, upstreamErrorBodyReadLimit))
+		return "", "", fmt.Errorf("google token exchange failed: %d - %s", resp.StatusCode, upstreamText(string(body)))
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, oauthResponseMaxBytes))
+	if err != nil {
+		return "", "", fmt.Errorf("failed to read google token response: %w", err)
+	}
+	var tokenResp tokenResponse
+	if err := json.Unmarshal(body, &tokenResp); err != nil {
+		return "", "", tokenDecodeError(err, body)
+	}
+	if tokenResp.IDToken == "" {
+		return "", "", fmt.Errorf("google token response missing id_token")
+	}
+	return tokenResp.IDToken, cfg.ClientID, nil
+}
+
 // getGitHubAuthURLWithConfig generates a GitHub OAuth authorization URL with the given config.
 func (s *OAuthService) getGitHubAuthURLWithConfig(cfg OAuthProviderConfig, callbackURL, state string) (string, error) {
 	if cfg.ClientID == "" {

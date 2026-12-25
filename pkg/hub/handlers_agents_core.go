@@ -1132,7 +1132,7 @@ func (s *Server) buildAgentQueryResolver(ctx context.Context, identity Identity,
 				return raw, true
 			}
 			if strings.Contains(raw, "@") {
-				if user, err := s.store.GetUserByEmail(ctx, raw); err == nil && user != nil && gouuid.Validate(user.ID) == nil {
+				if user, err := s.resolveUserByEmail(ctx, raw); err == nil && user != nil && gouuid.Validate(user.ID) == nil {
 					return user.ID, true
 				}
 			}

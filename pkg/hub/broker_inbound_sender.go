@@ -50,7 +50,7 @@ func (s *Server) resolveBrokerInboundSender(ctx context.Context, sender string) 
 		return nil, nil, &apiError{status: http.StatusForbidden, code: ErrCodeForbidden,
 			message: "sender identity not eligible", details: map[string]interface{}{"sender": sender}}
 	}
-	senderUser, err := s.store.GetUserByEmail(ctx, senderEmail)
+	senderUser, err := s.resolveUserByEmail(ctx, senderEmail)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, nil, &apiError{status: http.StatusForbidden, code: ErrCodeForbidden,

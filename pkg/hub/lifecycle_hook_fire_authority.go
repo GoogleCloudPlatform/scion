@@ -125,7 +125,7 @@ func (s *Server) authorizeHookFire(ctx context.Context, hook *store.LifecycleHoo
 	}
 
 	// 2. The writer's user row, loaded fresh.
-	user, err := s.store.GetUserByEmail(ctx, hook.CreatedBy)
+	user, err := s.resolveUserByEmail(ctx, hook.CreatedBy)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return hookFireDeny(HookFireWriterNotFound, "hook writer does not exist")

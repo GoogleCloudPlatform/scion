@@ -294,6 +294,22 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "/api/v1/users/me/oauth-grants/{id}", RouteID: "mcp-oauth.grants.revoke",
 		Classification: RouteAuthenticated,
 	},
+	"/api/v1/users/me/identities": {
+		Pattern: "/api/v1/users/me/identities", RouteID: "users.me.identities.list",
+		Classification: RouteAuthenticated,
+	},
+	"/api/v1/users/me/identities/link/start": {
+		Pattern: "/api/v1/users/me/identities/link/start", RouteID: "users.me.identities.link.start",
+		Classification: RouteAuthenticated,
+	},
+	"/api/v1/users/me/identities/{id}/primary": {
+		Pattern: "/api/v1/users/me/identities/{id}/primary", RouteID: "users.me.identities.set_primary",
+		Classification: RouteAuthenticated,
+	},
+	"/api/v1/users/me/identities/{id}": {
+		Pattern: "/api/v1/users/me/identities/{id}", RouteID: "users.me.identities.unlink",
+		Classification: RouteAuthenticated,
+	},
 
 	// -------------------------------------------------------------------------
 	// Public: OIDC discovery (method-prefixed)
@@ -1190,6 +1206,16 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Classification: RouteHubAdmin,
 		Permission:     "user.invite", Resource: "user", Action: "invite",
 		BearerTarget: "hub_instance",
+	},
+	"/api/v1/admin/users/{userId}/identities": {
+		Pattern: "/api/v1/admin/users/{userId}/identities", RouteID: "admin.users.identities.list",
+		Classification: RouteHubAdmin,
+		Permission:     "user.update", Resource: "user", Action: "update",
+	},
+	"/api/v1/admin/users/{userId}/identities/{id}": {
+		Pattern: "/api/v1/admin/users/{userId}/identities/{id}", RouteID: "admin.users.identities.unlink",
+		Classification: RouteHubAdmin,
+		Permission:     "user.update", Resource: "user", Action: "update",
 	},
 	"/api/v1/admin/invites": {
 		Pattern: "/api/v1/admin/invites", RouteID: "admin.invites",

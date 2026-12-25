@@ -415,17 +415,26 @@ func (r *GoogleIdentityResolver) ResolveWithBinding(ctx context.Context, identit
 			(identity.DisplayName != "" && binding.DisplayName == "") ||
 			(sanitizedAvatar != "" && binding.AvatarURL == "") {
 			binding.EmailVerified = true
+			hdUpdate := ""
 			if normalizedHD != "" {
 				binding.HostedDomain = normalizedHD
+				hdUpdate = normalizedHD
 			}
+			dnUpdate := ""
 			if identity.DisplayName != "" && binding.DisplayName == "" {
 				binding.DisplayName = identity.DisplayName
+				dnUpdate = identity.DisplayName
 			}
+			avUpdate := ""
 			if sanitizedAvatar != "" && binding.AvatarURL == "" {
 				binding.AvatarURL = sanitizedAvatar
+				avUpdate = sanitizedAvatar
 			}
 			binding.LastLoginAt = &now
-			_ = r.extIDs.UpdateExternalIdentity(ctx, binding)
+			if updErr := r.extIDs.UpdateExternalIdentityLoginMetadata(ctx, binding.ID, true, hdUpdate, dnUpdate, avUpdate, now); updErr != nil {
+				r.log.Warn("google identity resolver: failed to refresh login metadata",
+					"binding_id", binding.ID, "user_id", user.ID, "error", updErr)
+			}
 		}
 
 		return user, binding, nil
@@ -537,6 +546,25 @@ func (r *GoogleIdentityResolver) ResolveWithBinding(ctx context.Context, identit
 		r.log.Error("google identity resolver: user lookup by email failed",
 			"sub", identity.Subject, "error", err)
 		return nil, nil, fmt.Errorf("look up user by email: %w", err)
+	}
+
+	// Prevent provisioning a duplicate profile when normalizedEmail is already
+	// bound as a secondary verified Google email on another user's external
+	// identity (ptone/scion#12661, SEC-8).
+	secondaryBindings, secErr := r.extIDs.GetExternalIdentitiesByEmail(ctx, normalizedEmail)
+	if secErr != nil {
+		r.log.Error("google identity resolver: secondary email lookup failed",
+			"sub", identity.Subject, "error", secErr)
+		return nil, nil, fmt.Errorf("check secondary email bindings: %w", secErr)
+	}
+	for _, sb := range secondaryBindings {
+		if sb != nil && sb.Provider == "google" && sb.EmailVerified {
+			r.log.Error("google identity resolver: email already bound to another subject",
+				"existing_sub", sb.Subject,
+				"new_sub", identity.Subject,
+				"user_id", sb.UserID)
+			return nil, nil, errBindingConflict
+		}
 	}
 
 	// No existing user by email — provision a new user through the normal path.

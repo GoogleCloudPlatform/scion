@@ -206,6 +206,67 @@ func (s *ExternalIdentityStore) UpdateExternalIdentityEmail(ctx context.Context,
 	return nil
 }
 
+// UpdateExternalIdentityLoginMetadata updates login-observed metadata without
+// overwriting is_primary or email.
+func (s *ExternalIdentityStore) UpdateExternalIdentityLoginMetadata(
+	ctx context.Context,
+	id string,
+	emailVerified bool,
+	hostedDomain, displayName, avatarURL string,
+	lastLoginAt time.Time,
+) error {
+	uid, err := uuid.Parse(id)
+	if err != nil {
+		return fmt.Errorf("invalid binding ID %q: %w", id, err)
+	}
+
+	upd := s.client.ExternalIdentity.Update().
+		Where(externalidentity.IDEQ(uid)).
+		SetEmailVerified(emailVerified).
+		SetLastLoginAt(lastLoginAt.UTC().Truncate(time.Microsecond))
+	if hd := strings.ToLower(strings.TrimSpace(hostedDomain)); hd != "" {
+		upd.SetHostedDomain(hd)
+	}
+	if displayName != "" {
+		upd.SetDisplayName(displayName)
+	}
+	if avatarURL != "" {
+		upd.SetAvatarURL(avatarURL)
+	}
+
+	n, err := upd.Save(ctx)
+	if err != nil {
+		return fmt.Errorf("update external identity login metadata: %w", err)
+	}
+	if n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
+}
+
+// SetExternalIdentityPrimary updates only the is_primary flag of an existing binding.
+func (s *ExternalIdentityStore) SetExternalIdentityPrimary(ctx context.Context, id string, isPrimary bool) error {
+	uid, err := uuid.Parse(id)
+	if err != nil {
+		return fmt.Errorf("invalid binding ID %q: %w", id, err)
+	}
+
+	n, err := s.client.ExternalIdentity.Update().
+		Where(externalidentity.IDEQ(uid)).
+		SetIsPrimary(isPrimary).
+		Save(ctx)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return fmt.Errorf("set external identity primary conflict: %w: %w", store.ErrAlreadyExists, err)
+		}
+		return fmt.Errorf("set external identity primary: %w", err)
+	}
+	if n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
+}
+
 // GetExternalIdentitiesByUserID returns all bindings for a given user.
 func (s *ExternalIdentityStore) GetExternalIdentitiesByUserID(ctx context.Context, userID string) ([]*store.ExternalIdentityBinding, error) {
 	uid, err := uuid.Parse(userID)

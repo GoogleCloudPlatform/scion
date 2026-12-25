@@ -357,6 +357,7 @@ func vamNotARequestGate(reason string) viewAsMemberGate {
 // design §4.2.4).
 var viewAsMemberDBRoleReadPolicy = map[string]viewAsMemberGate{
 	"google_identity_resolver.go:provisionNewUser": vamNotARequestGate("sign-in user provisioning: syncs super-admin binding for newly provisioned user"),
+	"deps_multiidentity.go:SyncUserAdminRoleTx":    vamNotARequestGate("multi-identity link/unlink: reconciles target user stored role with admin_emails, not a caller request gate"),
 	"handlers_auth.go:provisionUser":               vamNotARequestGate("sign-in user provisioning: syncs super-admin binding at login"),
 	"handlers_test_login.go:handleTestLogin":       vamNotARequestGate("dev/test sign-in: syncs super-admin binding and clears view-as-member"),
 	"handlers_users_core.go:isSCIMPrivilegedUser":  vamNotARequestGate("SCIM target-user privilege check: inspects target user's Role, not caller role; exempts privileged targets from scim_managed local reactivation lock after user.suspend authorization"),

@@ -393,6 +393,9 @@ type WebServer struct {
 	// viewAsMemberHub is the hub whose policy, audit, and SSE hooks back
 	// POST /auth/view-as-member (SetViewAsMemberHub), or nil.
 	viewAsMemberHub viewAsMemberHub
+	// multiIdentityHub is the hub backing /auth/link/callback/google
+	// (SetMultiIdentityHub), or nil.
+	multiIdentityHub *Server
 	// testIdentityRedeemLimiter rate-limits POST /auth/test-identity/redeem
 	// per source IP, and in proxy mode also per verified proxy assertion
 	// email (a separate key, testIdentityRedeemEmailRateKey).
@@ -1163,6 +1166,19 @@ func (ws *WebServer) SetOAuthService(svc *OAuthService) {
 	ws.oauthService = svc
 }
 
+// SetMultiIdentityHub wires the Hub Server backing /auth/link/callback/google.
+func (ws *WebServer) SetMultiIdentityHub(hub *Server) {
+	ws.multiIdentityHub = hub
+}
+
+func (ws *WebServer) handleIdentityLinkCallback(w http.ResponseWriter, r *http.Request) {
+	if ws.multiIdentityHub == nil {
+		http.NotFound(w, r)
+		return
+	}
+	ws.multiIdentityHub.multiIdentityAreaForWeb(ws).HandleLinkCallback(w, r)
+}
+
 // SetStore sets the data store for user lookup/creation.
 func (ws *WebServer) SetStore(s store.Store) {
 	ws.store = s
@@ -1790,6 +1806,7 @@ func (ws *WebServer) registerRoutes() {
 	ws.mux.HandleFunc("/auth/login", ws.handleOAuthLogin)
 	ws.mux.HandleFunc("/auth/login/", ws.handleOAuthLogin)
 	ws.mux.HandleFunc("/auth/callback/", ws.handleOAuthCallback)
+	ws.mux.HandleFunc("/auth/link/callback/google", ws.handleIdentityLinkCallback)
 	ws.mux.HandleFunc("/auth/logout", ws.handleLogout)
 	ws.mux.HandleFunc("/auth/me", ws.handleAuthMe)
 	ws.mux.HandleFunc("/auth/view-as-member", ws.handleViewAsMember)
@@ -2743,6 +2760,19 @@ func (ws *WebServer) handleSSE(w http.ResponseWriter, r *http.Request) {
 	if su := getWebSessionUser(r.Context()); su != nil {
 		streamUserID = su.UserID
 	}
+	streamLoginIdentityID := ""
+	if ws.sessionStore != nil {
+		if sess, err := ws.sessionStore.Get(r, webSessionName); err == nil {
+			if lid, ok := sess.Values[sessKeyLoginIdentityID].(string); ok {
+				streamLoginIdentityID = lid
+			}
+		}
+	}
+	if streamLoginIdentityID == "" {
+		if u := GetUserIdentityFromContext(r.Context()); u != nil {
+			streamLoginIdentityID = userIdentityLoginID(u)
+		}
+	}
 	membershipCh, unsubscribeMembership := subscribeMembershipChanged(ws.events, streamUserID)
 	defer unsubscribeMembership()
 
@@ -2871,6 +2901,13 @@ func (ws *WebServer) handleSSE(w http.ResponseWriter, r *http.Request) {
 		// do not rename the reason value without coordinating with the frontend.
 		if membershipChangedReason(evt) == membershipChangedReasonSessionMode {
 			n, _ := fmt.Fprintf(w, "event: reconnect\ndata: {\"reason\":%q}\n\n", membershipChangedReasonSessionMode)
+			flusher.Flush()
+			stream.RecordBytes(n)
+			closeReason = eventstreams.CloseAccessChanged
+			return true
+		}
+		if unlinkedID, ok := membershipChangedUnlinkedIdentity(evt); ok && streamLoginIdentityID != "" && streamLoginIdentityID == unlinkedID {
+			n, _ := fmt.Fprintf(w, "event: reconnect\ndata: {\"reason\":%q}\n\n", membershipChangedReasonIdentityUnlinked)
 			flusher.Flush()
 			stream.RecordBytes(n)
 			closeReason = eventstreams.CloseAccessChanged
@@ -4799,14 +4836,29 @@ func (ws *WebServer) handleOAuthLogin(w http.ResponseWriter, r *http.Request) {
 		provider = strings.TrimSuffix(provider, "/")
 	}
 
-	// If no provider specified, redirect to SPA login page
+	returnToParam := r.URL.Query().Get("returnTo")
+	if returnToParam == "" {
+		returnToParam = r.URL.Query().Get("return_to")
+	}
+	reauth := r.URL.Query().Get("reauth") == "1"
+
+	// If no provider specified, redirect to SPA login page (or directly to
+	// Google when reauth=1 and Google Web OAuth is configured).
 	if provider == "" {
+		if reauth && ws.oauthService != nil && ws.oauthService.IsProviderConfiguredForClient(OAuthClientTypeWeb, hubclient.OAuthProviderGoogle) {
+			target := "/auth/login/google?reauth=1"
+			if returnToParam != "" {
+				target += "&returnTo=" + url.QueryEscape(localRedirectPath(returnToParam))
+			}
+			http.Redirect(w, r, target, http.StatusFound)
+			return
+		}
 		session, err := ws.sessionStore.Get(r, webSessionName)
 		if err != nil {
 			session, _ = ws.sessionStore.New(r, webSessionName)
 		}
-		if returnTo := r.URL.Query().Get("returnTo"); returnTo != "" {
-			_ = ws.saveReturnTo(w, r, session, localRedirectPath(returnTo))
+		if returnToParam != "" {
+			_ = ws.saveReturnTo(w, r, session, localRedirectPath(returnToParam))
 		}
 		http.Redirect(w, r, "/login", http.StatusFound)
 		return
@@ -4848,8 +4900,8 @@ func (ws *WebServer) handleOAuthLogin(w http.ResponseWriter, r *http.Request) {
 	// hold is dropped, so the sign-in proceeds with the OAuth state and
 	// lands on /.
 	var saveErr error
-	if returnTo := r.URL.Query().Get("returnTo"); returnTo != "" {
-		saveErr = ws.saveReturnTo(w, r, session, localRedirectPath(returnTo))
+	if returnToParam != "" {
+		saveErr = ws.saveReturnTo(w, r, session, localRedirectPath(returnToParam))
 	} else {
 		saveErr = session.Save(r, w)
 	}
@@ -4868,6 +4920,15 @@ func (ws *WebServer) handleOAuthLogin(w http.ResponseWriter, r *http.Request) {
 		ws.logger().Error("Failed to generate OAuth URL", "provider", provider, "error", err)
 		http.Error(w, "failed to generate auth URL", http.StatusInternalServerError)
 		return
+	}
+	if reauth && provider == hubclient.OAuthProviderGoogle {
+		if parsed, parseErr := url.Parse(authURL); parseErr == nil {
+			q := parsed.Query()
+			q.Set("prompt", "login")
+			q.Set("max_age", "0")
+			parsed.RawQuery = q.Encode()
+			authURL = parsed.String()
+		}
 	}
 
 	http.Redirect(w, r, authURL, http.StatusFound)

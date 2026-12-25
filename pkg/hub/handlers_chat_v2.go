@@ -7277,7 +7277,7 @@ func (s *Server) enrichSearchResults(ctx context.Context, wcs WebChatStore, resu
 			if ctx.Err() != nil {
 				break
 			}
-			u, err := s.store.GetUserByEmail(ctx, email)
+			u, err := s.resolveUserByEmail(ctx, email)
 			if err == nil && u != nil {
 				if name := strings.TrimSpace(u.DisplayName); name != "" {
 					senderNamesByEmail[key] = name
