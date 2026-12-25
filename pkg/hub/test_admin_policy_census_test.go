@@ -377,12 +377,13 @@ var viewAsMemberDBRoleReadPolicy = map[string]viewAsMemberGate{
 // or be explicitly classified here.
 var viewAsMemberIdentityRebuildPolicy = map[string]viewAsMemberGate{
 	// Sanctioned entry points and request-path caller rebuilders (Effective).
-	"auth.go:UnifiedAuthMiddleware":               vamEffective(),
-	"decisions_agent.go:loadSourceAuthorIdentity": vamEffective(),
-	"port_view.go:portViewIdentity":               vamEffective(),
-	"web.go:authorizeSSESubjects":                 vamEffective(),
-	"web.go:expandProjectWildcard":                vamEffective(),
-	"web.go:newSSEMessageViewer":                  vamEffective(),
+	"auth.go:UnifiedAuthMiddleware":                     vamEffective(),
+	"decisions_agent.go:loadSourceAuthorIdentity":       vamEffective(),
+	"port_view.go:portViewIdentity":                     vamEffective(),
+	"web.go:authorizeSSESubjects":                       vamEffective(),
+	"web.go:expandProjectWildcard":                      vamEffective(),
+	"deps_artifactapps.go:evaluateAppViewerEligibility": vamEffective(),
+	"web.go:newSSEMessageViewer":                        vamEffective(),
 	// Admin-only routes denied before the rebuild runs.
 	"agent_scope_reissue.go:planUserDelegatorReissue": vamDeniedFirst("hub.auth_reset.execute (authorizeScopeReissue)"),
 	"agent_scope_reissue.go:reissueUATIdentity":       vamDeniedFirst("hub.auth_reset.execute (authorizeScopeReissue)"),
@@ -414,7 +415,6 @@ var viewAsMemberIdentityRebuildPolicy = map[string]viewAsMemberGate{
 	"conduit_relay_ops.go:relayUserIdentity":                                      vamNotARequestGate("conduit relay credential identity (no web session)"),
 	"decisions_bell.go:expandDecisionBellTopic":                                   vamNotARequestGate("background worker; durable state must use real authority"),
 	"decisions_profile.go:waitingOnYouTotal":                                      vamNotARequestGate("background worker; durable state must use real authority"),
-	"deps_artifactapps.go:revalidateDeferredAppViewer":                            vamNotARequestGate("background deferred app request dispatcher re-validating stored viewer authority via clamped AuthzService (no web session)"),
 	"deps_delegate.go:AuthorizeOwnerStandingForAgent":                             vamNotARequestGate("agent-to-delegate reply standing check evaluates non-caller owner user via AuthorizeUserToAgent (no web session)"),
 	"deps_voice.go:CheckAgentCanMessageUser":                                      vamNotARequestGate("agent-authenticated proactive eligibility/outbound check evaluates non-caller recipient user via AuthzService.CheckAccess (no web session)"),
 	"deps_voice.go:VerifyPendingDecision":                                         vamNotARequestGate("agent-authenticated proactive decision verification evaluates non-caller recipient user via AuthzService.CheckAccess (no web session)"),

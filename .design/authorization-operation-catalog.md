@@ -6611,7 +6611,7 @@
 
 **Effects:** `read-one`
 
-**Denial Codes:** `not_found`, `forbidden`, `experiment_disabled`
+**Denial Codes:** `not_found`, `forbidden`, `experiment_disabled`, `viewer_ineligible`
 
 ### Tests
 
@@ -6650,7 +6650,7 @@
 - **After Fields:** request_id, action, state, revision
 - **Atomic:** Yes
 
-**Denial Codes:** `not_found`, `forbidden`, `experiment_disabled`, `binding_expired`, `invalid_binding`, `policy_denied`, `quota_exceeded`, `stale_version`, `agent_temporarily_unavailable`
+**Denial Codes:** `not_found`, `forbidden`, `experiment_disabled`, `viewer_ineligible`, `binding_expired`, `invalid_binding`, `policy_denied`, `quota_exceeded`, `stale_version`, `agent_temporarily_unavailable`
 
 ### Tests
 
@@ -6684,7 +6684,7 @@
 
 **Effects:** `read-one`
 
-**Denial Codes:** `not_found`, `forbidden`, `experiment_disabled`, `record_expired`
+**Denial Codes:** `not_found`, `forbidden`, `experiment_disabled`, `viewer_ineligible`, `record_expired`
 
 ### Tests
 

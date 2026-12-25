@@ -93,32 +93,18 @@ func (h *artifactAppHost) CheckViewerCanInvoke(ctx context.Context, projectID, o
 	if h.server == nil || h.server.store == nil {
 		return artifacts.AppViewerCheckResult{}, artifacts.ErrAppForbidden
 	}
-	identity := GetIdentityFromContext(ctx)
-	if isNilIdentity(identity) {
-		return artifacts.AppViewerCheckResult{}, artifacts.ErrAppForbidden
-	}
-	// Only local human principals (session, scoped UAT, dev) may invoke.
-	// Refuse visitors, federated users, agents, and brokers.
-	switch identity.(type) {
-	case *AuthenticatedUser, *ScopedUserIdentity, *DevUser:
-	default:
-		return artifacts.AppViewerCheckResult{}, artifacts.ErrAppForbidden
-	}
-
-	targetAgent, err := h.server.store.GetAgent(ctx, ownerAgentID)
+	snap, err := buildViewerAuthoritySnapshot(GetIdentityFromContext(ctx), projectID)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return artifacts.AppViewerCheckResult{}, artifacts.ErrAppForbidden
-		}
 		return artifacts.AppViewerCheckResult{}, err
 	}
-	if targetAgent.ProjectID != projectID {
-		return artifacts.AppViewerCheckResult{}, artifacts.ErrAppForbidden
+	status, targetAgent, err := evaluateAppViewerEligibility(ctx, h.server, projectID, ownerAgentID, snap)
+	if err != nil {
+		return artifacts.AppViewerCheckResult{}, err
 	}
-
-	// Ordinary viewer-to-owner message authorization with system-plane bypass OFF.
-	allowed, _, _ := h.server.authorizeAgentMessage(ctx, identity, targetAgent, false)
-	if !allowed {
+	switch status {
+	case appViewerIneligible:
+		return artifacts.AppViewerCheckResult{}, artifacts.ErrAppViewerIneligible
+	case appViewerForbidden:
 		return artifacts.AppViewerCheckResult{}, artifacts.ErrAppForbidden
 	}
 
@@ -264,14 +250,123 @@ func buildViewerAuthoritySnapshot(identity Identity, projectID string) (artifact
 	case *DevUser:
 		snap.CredentialKind = "dev"
 	case *ScopedUserIdentity:
+		if id.CredentialKind() != CredentialKindUAT || id.CredentialID() == "" {
+			return artifacts.AppAuthoritySnapshot{}, artifacts.ErrAppViewerIneligible
+		}
 		snap.CredentialKind = string(id.CredentialKind())
 		snap.RevocableGrantID = id.CredentialID()
 		snap.Audience = id.OAuthResource()
 		snap.ScopeCeiling = slices.Clone(id.ScopedScopes())
 	default:
-		return artifacts.AppAuthoritySnapshot{}, artifacts.ErrAppForbidden
+		return artifacts.AppAuthoritySnapshot{}, artifacts.ErrAppViewerIneligible
 	}
 	return snap, nil
+}
+
+type appViewerEligibility int
+
+const (
+	appViewerEligible appViewerEligibility = iota
+	appViewerIneligible
+	appViewerForbidden
+)
+
+// evaluateAppViewerEligibility is the single viewer eligibility predicate
+// shared across live load/admission (CheckViewerCanInvoke) and deferred
+// revalidation before delivery/Exec (revalidateDeferredAppViewer).
+//
+// It requires an active ordinary human user (store.User.IsHumanKind), a
+// supported credential kind (session, dev, or a valid non-revoked UAT with
+// artifact:read, artifact_app:invoke, and agent:message scopes within project
+// boundary), and current effective project + owner-contact authority.
+func evaluateAppViewerEligibility(ctx context.Context, s *Server, projectID, ownerAgentID string, snap artifacts.AppAuthoritySnapshot) (appViewerEligibility, *store.Agent, error) {
+	if s == nil || s.store == nil || s.authzService == nil {
+		return appViewerForbidden, nil, nil
+	}
+	if snap.PrincipalKind != artifacts.PrincipalKindUser || snap.PrincipalID == "" || snap.ProjectID != projectID {
+		return appViewerIneligible, nil, nil
+	}
+	now := time.Now().UTC()
+	if snap.ExpiresAt != nil && !snap.ExpiresAt.After(now) {
+		return appViewerForbidden, nil, nil
+	}
+
+	user, err := s.store.GetUser(ctx, snap.PrincipalID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return appViewerIneligible, nil, nil
+		}
+		return appViewerForbidden, nil, err
+	}
+	if user.Status != store.UserStatusActive || !user.IsHumanKind() {
+		return appViewerIneligible, nil, nil
+	}
+
+	baseUser := applyViewAsMemberFromContext(ctx, NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, user.Role, "app-deferred"))
+	var ident Identity = baseUser
+
+	// Explicitly validate snap.CredentialKind and reconstruct scoped UAT
+	// identities rather than widening them to an unscoped AuthenticatedUser.
+	// Fail closed on unknown credential kinds or missing grant IDs.
+	switch snap.CredentialKind {
+	case "session", "dev":
+		// Unscoped local human session or dev identity.
+	case string(CredentialKindUAT):
+		if snap.RevocableGrantID == "" {
+			return appViewerIneligible, nil, nil
+		}
+		tok, err := s.store.GetUserAccessToken(ctx, snap.RevocableGrantID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return appViewerForbidden, nil, nil
+			}
+			return appViewerForbidden, nil, err
+		}
+		if tok == nil || tok.UserID != user.ID || tok.Revoked || (tok.ExpiresAt != nil && !tok.ExpiresAt.After(now)) {
+			return appViewerForbidden, nil, nil
+		}
+		if err := tok.ValidateBoundary(); err != nil {
+			return appViewerForbidden, nil, nil
+		}
+		if !slices.Contains(snap.ScopeCeiling, "artifact:read") ||
+			!slices.Contains(snap.ScopeCeiling, "artifact_app:invoke") ||
+			!slices.Contains(snap.ScopeCeiling, "agent:message") {
+			return appViewerForbidden, nil, nil
+		}
+		boundary := TokenBoundary{Kind: BoundaryKind(tok.BoundaryKind), ProjectID: tok.ProjectID}
+		if boundary.Kind == BoundaryKindProject && boundary.ProjectID != projectID {
+			return appViewerForbidden, nil, nil
+		}
+		ceiling := s.effectiveUATCeiling(tok)
+		ident = NewScopedUserIdentityWithBoundary(baseUser, boundary, tok.Scopes, tok.ID, ceiling)
+	default:
+		return appViewerIneligible, nil, nil
+	}
+
+	// Re-check artifact.read and artifact.app.invoke under current project policy.
+	artRes := Resource{Type: permissions.ResourceArtifact, ParentType: permissions.ResourceProject, ParentID: projectID}
+	if !s.authzService.CheckAccess(ctx, ident, artRes, Action(permissions.ActionRead)).Allowed {
+		return appViewerForbidden, nil, nil
+	}
+	if !s.authzService.CheckAccess(ctx, ident, artRes, Action(permissions.ActionAppInvoke)).Allowed {
+		return appViewerForbidden, nil, nil
+	}
+
+	targetAgent, err := s.store.GetAgent(ctx, ownerAgentID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return appViewerForbidden, nil, nil
+		}
+		return appViewerForbidden, nil, err
+	}
+	if targetAgent.ProjectID != projectID {
+		return appViewerForbidden, nil, nil
+	}
+	allowed, _, _ := s.authorizeAgentMessage(ctx, ident, targetAgent, false)
+	if !allowed {
+		return appViewerForbidden, nil, nil
+	}
+	return appViewerEligible, targetAgent, nil
 }
 
 func (h *artifactAppHost) RevalidateDeferredViewer(ctx context.Context, projectID, ownerAgentID string, snap artifacts.AppAuthoritySnapshot) (bool, error) {
@@ -300,87 +395,11 @@ func revalidateDeferredAppViewer(ctx context.Context, s *Server, projectID, owne
 		}
 		return true, nil
 	}
-	if snap.PrincipalKind != artifacts.PrincipalKindUser || snap.PrincipalID == "" || snap.ProjectID != projectID {
-		return false, nil
-	}
-	now := time.Now().UTC()
-	if snap.ExpiresAt != nil && !snap.ExpiresAt.After(now) {
-		return false, nil
-	}
-
-	user, err := s.store.GetUser(ctx, snap.PrincipalID)
+	status, _, err := evaluateAppViewerEligibility(ctx, s, projectID, ownerAgentID, snap)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return false, nil
-		}
 		return false, err
 	}
-	if user.Status != store.UserStatusActive || !user.IsHumanKind() {
-		return false, nil
-	}
-
-	baseUser := NewAuthenticatedUser(user.ID, user.Email, user.DisplayName, user.Role, "app-deferred")
-	var ident Identity = baseUser
-
-	// Explicitly validate snap.CredentialKind and reconstruct scoped UAT
-	// identities rather than widening them to an unscoped AuthenticatedUser.
-	// Fail closed on unknown credential kinds or missing grant IDs.
-	switch snap.CredentialKind {
-	case "session", "dev":
-		// Unscoped local human session or dev identity.
-	case string(CredentialKindUAT):
-		if snap.RevocableGrantID == "" {
-			return false, nil
-		}
-		tok, err := s.store.GetUserAccessToken(ctx, snap.RevocableGrantID)
-		if err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				return false, nil
-			}
-			return false, err
-		}
-		if tok == nil || tok.UserID != user.ID || tok.Revoked || (tok.ExpiresAt != nil && !tok.ExpiresAt.After(now)) {
-			return false, nil
-		}
-		if err := tok.ValidateBoundary(); err != nil {
-			return false, nil
-		}
-		if !slices.Contains(snap.ScopeCeiling, "artifact:read") ||
-			!slices.Contains(snap.ScopeCeiling, "artifact_app:invoke") ||
-			!slices.Contains(snap.ScopeCeiling, "agent:message") {
-			return false, nil
-		}
-		boundary := TokenBoundary{Kind: BoundaryKind(tok.BoundaryKind), ProjectID: tok.ProjectID}
-		if boundary.Kind == BoundaryKindProject && boundary.ProjectID != projectID {
-			return false, nil
-		}
-		ceiling := s.effectiveUATCeiling(tok)
-		ident = NewScopedUserIdentityWithBoundary(baseUser, boundary, tok.Scopes, tok.ID, ceiling)
-	default:
-		return false, nil
-	}
-
-	// Re-check artifact.read and artifact.app.invoke under current project policy.
-	artRes := Resource{Type: permissions.ResourceArtifact, ParentType: permissions.ResourceProject, ParentID: projectID}
-	if !s.authzService.CheckAccess(ctx, ident, artRes, Action(permissions.ActionRead)).Allowed {
-		return false, nil
-	}
-	if !s.authzService.CheckAccess(ctx, ident, artRes, Action(permissions.ActionAppInvoke)).Allowed {
-		return false, nil
-	}
-
-	targetAgent, err := s.store.GetAgent(ctx, ownerAgentID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return false, nil
-		}
-		return false, err
-	}
-	if targetAgent.ProjectID != projectID {
-		return false, nil
-	}
-	allowed, _, _ := s.authorizeAgentMessage(ctx, ident, targetAgent, false)
-	return allowed, nil
+	return status == appViewerEligible, nil
 }
 
 func (h *artifactAppHost) NotifyAppRequestAdmitted(targetAgentID string) {

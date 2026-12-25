@@ -48,6 +48,11 @@ var (
 	// ErrAppForbidden is returned by AppHost.CheckViewerCanInvoke when the
 	// caller is not permitted to message the owning agent.
 	ErrAppForbidden = errors.New("viewer may not invoke owning agent")
+	// ErrAppViewerIneligible is returned by AppHost.CheckViewerCanInvoke or
+	// AppHost.SnapshotViewerAuthority when the viewer identity or credential
+	// kind is ineligible for interactive app actions (403 viewer_ineligible),
+	// distinct from authority_revoked and missing project/agent permissions.
+	ErrAppViewerIneligible = errors.New("viewer identity is not eligible for interactive app actions")
 )
 
 const (
@@ -460,6 +465,10 @@ func (s *Service) handleAppLoad(w http.ResponseWriter, r *http.Request, id, kind
 	}
 	checkRes, err := s.appHost.CheckViewerCanInvoke(ctx, a.ScopeRef, a.OwnerRef, false)
 	if err != nil {
+		if errors.Is(err, ErrAppViewerIneligible) {
+			writeError(w, http.StatusForbidden, "viewer_ineligible", "viewer identity is not eligible for interactive app actions")
+			return
+		}
 		if errors.Is(err, ErrAppForbidden) {
 			writeError(w, http.StatusForbidden, "forbidden", "not authorized to invoke owning agent")
 			return
@@ -811,6 +820,10 @@ func (s *Service) handleAppCreateRequest(w http.ResponseWriter, r *http.Request,
 	_, checkErr := s.appHost.CheckViewerCanInvoke(ctx, a.ScopeRef, appVer.OwnerAgentID, true)
 	ownerUnavailable := errors.Is(checkErr, ErrAppAgentTemporarilyUnavailable)
 	if checkErr != nil && !ownerUnavailable {
+		if errors.Is(checkErr, ErrAppViewerIneligible) {
+			writeError(w, http.StatusForbidden, "viewer_ineligible", "viewer identity is not eligible for interactive app actions")
+			return
+		}
 		if errors.Is(checkErr, ErrAppForbidden) {
 			writeError(w, http.StatusForbidden, "forbidden", "not authorized to invoke owning agent")
 			return
@@ -837,6 +850,10 @@ func (s *Service) handleAppCreateRequest(w http.ResponseWriter, r *http.Request,
 	// admitted request; refuse first admission with 503 without waking.
 	if ownerUnavailable {
 		if _, err := s.appHost.CheckViewerCanInvoke(ctx, a.ScopeRef, appVer.OwnerAgentID, false); err != nil {
+			if errors.Is(err, ErrAppViewerIneligible) {
+				writeError(w, http.StatusForbidden, "viewer_ineligible", "viewer identity is not eligible for interactive app actions")
+				return
+			}
 			writeError(w, http.StatusForbidden, "forbidden", "not authorized to invoke owning agent")
 			return
 		}
@@ -878,6 +895,14 @@ func (s *Service) handleAppCreateRequest(w http.ResponseWriter, r *http.Request,
 
 	authSnap, err := s.appHost.SnapshotViewerAuthority(ctx, a.ScopeRef)
 	if err != nil {
+		if errors.Is(err, ErrAppViewerIneligible) {
+			writeError(w, http.StatusForbidden, "viewer_ineligible", "viewer identity is not eligible for interactive app actions")
+			return
+		}
+		if errors.Is(err, ErrAppForbidden) {
+			writeError(w, http.StatusForbidden, "forbidden", "not authorized to invoke owning agent")
+			return
+		}
 		slog.ErrorContext(ctx, "artifacts: snapshot viewer authority failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal", "could not snapshot viewer authority")
 		return
@@ -952,6 +977,10 @@ func (s *Service) authorizeAppViewerRead(w http.ResponseWriter, r *http.Request,
 		return backend{}, nil, false
 	}
 	if _, err := s.appHost.CheckViewerCanInvoke(ctx, a.ScopeRef, a.OwnerRef, false); err != nil {
+		if errors.Is(err, ErrAppViewerIneligible) {
+			writeError(w, http.StatusForbidden, "viewer_ineligible", "viewer identity is not eligible for interactive app actions")
+			return backend{}, nil, false
+		}
 		if errors.Is(err, ErrAppForbidden) {
 			writeError(w, http.StatusForbidden, "forbidden", "not authorized to invoke owning agent")
 			return backend{}, nil, false
