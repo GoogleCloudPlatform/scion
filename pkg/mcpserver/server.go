@@ -45,10 +45,16 @@ const (
 
 // Options configures a Scion MCP server.
 type Options struct {
-	Host                   string
-	Port                   int
-	Path                   string
-	PublicURL              string
+	Host      string
+	Port      int
+	Path      string
+	PublicURL string
+	// WebBaseURL is the user-facing Scion Web UI origin (e.g.
+	// "https://hub.example.com" or "http://localhost:8080") used to build
+	// browser links such as artifact web URLs. It is distinct from PublicURL,
+	// which identifies the MCP server's own public endpoint for OAuth audience
+	// verification and RFC 9728 protected-resource metadata.
+	WebBaseURL             string
 	AllowedOrigins         []string
 	Version                string
 	Backend                HubBackend

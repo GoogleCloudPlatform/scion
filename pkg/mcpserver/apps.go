@@ -409,7 +409,7 @@ func (s *Server) handleOpenApp(ctx context.Context, req *mcp.CallToolRequest, in
 	if seq == 0 {
 		seq = summary.CurrentSeq
 	}
-	webURL := s.buildArtifactWebURL(summary, seq)
+	webURL := s.buildArtifactWebURL(summary, seq, auth.Principal.HubPublicURL)
 	uiSupported := clientSupportsMCPApps(req)
 	fallbackMode := "web_link"
 	var text string
@@ -693,13 +693,20 @@ func clientSupportsMCPApps(req *mcp.CallToolRequest) bool {
 	return ok
 }
 
-func (s *Server) buildArtifactWebURL(summary *ArtifactSummary, seq int) string {
-	base := strings.TrimSpace(s.opts.PublicURL)
+func (s *Server) buildArtifactWebURL(summary *ArtifactSummary, seq int, hubPublicURL string) string {
+	base := strings.TrimSpace(s.opts.WebBaseURL)
+	if base == "" {
+		base = strings.TrimSpace(hubPublicURL)
+	}
 	if base == "" {
 		return ""
 	}
 	u, err := url.Parse(base)
-	if err != nil || u.Host == "" || (!strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https")) {
+	if err != nil || u.Opaque != "" || u.User != nil || u.Host == "" || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
 		return ""
 	}
 	var path string
@@ -714,7 +721,7 @@ func (s *Server) buildArtifactWebURL(summary *ArtifactSummary, seq int) string {
 	if seq > 0 {
 		path += fmt.Sprintf("/v/%d", seq)
 	}
-	return u.Scheme + "://" + u.Host + path
+	return scheme + "://" + u.Host + path
 }
 
 func countJSONArray(raw json.RawMessage) int {

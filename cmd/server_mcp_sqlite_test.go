@@ -18,6 +18,7 @@ package cmd
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -25,19 +26,23 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
 	"github.com/GoogleCloudPlatform/scion/pkg/mcpserver"
+	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 	"github.com/knadh/koanf/v2"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -589,4 +594,315 @@ func TestStartMCPServer_FrontDoorRefusalMetricsWiring(t *testing.T) {
 			assert.Equal(t, int64(1), gotCount, "%s mode: expected %s counter to increment once", mode, mcpserver.MetricFrontDoorRefusals)
 		})
 	}
+}
+
+type staticAuthHeaderTransport struct {
+	base  http.RoundTripper
+	token string
+}
+
+func (t *staticAuthHeaderTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	clone.Header.Set("Authorization", "Bearer "+t.token)
+	return t.base.RoundTrip(clone)
+}
+
+// TestStartMCPServer_SplitOriginWebURL verifies that production
+// startEmbeddedMCPServer and startStandaloneMCPServer build open_app artifact
+// links from the Hub's configured Web UI origin (HubEndpoints().Public /
+// /api/v1/auth/me hubPublicUrl) rather than server.mcp.public_url, and omit
+// web_url safely when no Web origin is configured.
+func TestStartMCPServer_SplitOriginWebURL(t *testing.T) {
+	setupHubWithArtifact := func(t *testing.T, webOrigin string) (*hub.Server, string, string, string) {
+		t.Helper()
+		ctx := context.Background()
+		st := newTestStore(t)
+		hubPort := freeMCPTestPort(t)
+		hubCfg := hub.ServerConfig{
+			Host:  "127.0.0.1",
+			Port:  hubPort,
+			HubID: "mcp-split-origin-test-hub",
+		}
+		if webOrigin != "" {
+			hubCfg.HubEndpoints = &hub.HubEndpoints{
+				Operator: webOrigin,
+				Public:   webOrigin,
+			}
+		}
+		hubSrv, err := hub.New(hubCfg, st)
+		require.NoError(t, err)
+		ep := hub.NewChannelEventPublisher()
+		t.Cleanup(ep.Close)
+		t.Cleanup(func() { _ = hubSrv.Shutdown(context.Background()) })
+		hubSrv.SetEventPublisher(ep)
+
+		ops := hub.NewOperationalSettings(st, koanf.New("."), koanf.New("."))
+		_, err = ops.Refresh(ctx)
+		require.NoError(t, err)
+		hubSrv.SetOperationalSettings(ops)
+
+		_, err = st.UpsertHubSetting(ctx, "experiments", json.RawMessage(`{"overrides":{"hub.mcp_server":true,"hub.artifacts":true,"hub.artifacts_apps":true}}`), "test", -1, "seeded")
+		require.NoError(t, err)
+		_, err = ops.Refresh(ctx)
+		require.NoError(t, err)
+
+		artDB, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "art.db")+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
+		require.NoError(t, err)
+		artDB.SetMaxOpenConns(1)
+		t.Cleanup(func() { _ = artDB.Close() })
+		artStore := artifacts.NewStore(artDB, "sqlite")
+		require.NoError(t, artStore.Init(ctx))
+		hubSrv.SetArtifactStore(artStore)
+
+		blobs, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, Bucket: "hub", LocalPath: t.TempDir()})
+		require.NoError(t, err)
+		hubSrv.SetStorage(blobs)
+
+		projectID := uuid.NewString()
+		userID := uuid.NewString()
+		artID := uuid.NewString()
+		verID := uuid.NewString()
+
+		require.NoError(t, st.CreateProject(ctx, &store.Project{
+			ID:   projectID,
+			Name: "Split Origin Project",
+			Slug: "split-origin-" + projectID[:8],
+		}))
+		require.NoError(t, st.CreateUser(ctx, &store.User{
+			ID:          userID,
+			Email:       "split-" + userID[:8] + "@example.com",
+			DisplayName: "Split Tester",
+			Role:        store.UserRoleAdmin,
+			Status:      "active",
+		}))
+
+		now := time.Now().UTC()
+		require.NoError(t, artStore.CreatePending(ctx, &artifacts.Artifact{
+			ID:        artID,
+			ScopeKind: artifacts.ScopeKindProject,
+			ScopeRef:  projectID,
+			Title:     "Split Origin Dashboard",
+			OwnerKind: artifacts.PrincipalKindUser,
+			OwnerRef:  userID,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}, &artifacts.Version{
+			ID:            verID,
+			ArtifactID:    artID,
+			Seq:           1,
+			Kind:          artifacts.VersionKindPublish,
+			EntryPath:     "index.html",
+			CreatedByKind: artifacts.PrincipalKindUser,
+			CreatedByRef:  userID,
+			CreatedAt:     now,
+			State:         artifacts.VersionStatePending,
+		}, []artifacts.File{{
+			VersionID: verID,
+			Path:      "index.html",
+			Size:      12,
+			SHA256:    strings.Repeat("a", 64),
+			MediaType: "text/html",
+			Origin:    artifacts.FileOriginUpload,
+		}}, nil))
+		claim, err := artStore.ClaimFinalize(ctx, artID, 1, now.Add(-time.Hour))
+		require.NoError(t, err)
+		_, err = artStore.FinalizeVersion(ctx, artID, 1, claim, nil, 0)
+		require.NoError(t, err)
+
+		userJWT, _, err := hubSrv.GetUserTokenService().MintAccessToken(hub.UserTokenSubject{
+			UserID:      userID,
+			Email:       "split-" + userID[:8] + "@example.com",
+			DisplayName: "Split Tester",
+			Role:        store.UserRoleAdmin,
+			ClientType:  hub.ClientTypeCLI,
+		})
+		require.NoError(t, err)
+		return hubSrv, userJWT, projectID, artID
+	}
+
+	callOpenApp := func(t *testing.T, endpoint, token, artID string) (string, map[string]any) {
+		t.Helper()
+		ctx := context.Background()
+		caps := &mcp.ClientCapabilities{}
+		caps.AddExtension(mcpserver.MCPAppsExtensionID, map[string]any{
+			"mimeTypes": []string{mcpserver.MCPAppMIMEType},
+		})
+		cl := mcp.NewClient(&mcp.Implementation{Name: "cmd-split-origin-test", Version: "1.0.0"}, &mcp.ClientOptions{Capabilities: caps})
+		sess, err := cl.Connect(ctx, &mcp.StreamableClientTransport{
+			Endpoint: endpoint,
+			HTTPClient: &http.Client{
+				Transport: &staticAuthHeaderTransport{base: http.DefaultTransport, token: token},
+			},
+		}, nil)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = sess.Close() })
+
+		res, err := sess.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "open_app",
+			Arguments: map[string]any{"artifact_id": artID},
+		})
+		require.NoError(t, err)
+		if res.IsError {
+			var errText string
+			if len(res.Content) > 0 {
+				if tc, ok := res.Content[0].(*mcp.TextContent); ok {
+					errText = tc.Text
+				}
+			}
+			t.Fatalf("open_app returned IsError: %s", errText)
+		}
+
+		text := res.Content[0].(*mcp.TextContent).Text
+		rawSC, err := json.Marshal(res.StructuredContent)
+		require.NoError(t, err)
+		var scMap map[string]any
+		require.NoError(t, json.Unmarshal(rawSC, &scMap))
+		return text, scMap
+	}
+
+	waitHealth := func(t *testing.T, healthURL string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			resp, err := http.Get(healthURL)
+			if err == nil {
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					return
+				}
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("MCP server did not become healthy at %s", healthURL)
+	}
+
+	t.Run("embedded_split_origin_uses_hub_web_origin", func(t *testing.T) {
+		hubSrv, userJWT, projectID, artID := setupHubWithArtifact(t, "https://web.example.com")
+		port := freeMCPTestPort(t)
+		cfg := config.DefaultGlobalConfig()
+		cfg.MCP.Enabled = true
+		cfg.MCP.Host = "127.0.0.1"
+		cfg.MCP.Port = port
+		cfg.MCP.Path = "/mcp"
+		cfg.MCP.PublicURL = "https://mcp.example.com:9820/mcp"
+
+		srvCtx, cancel := context.WithCancel(context.Background())
+		var wg sync.WaitGroup
+		errCh := make(chan error, 1)
+		shutdownSeq := newServerShutdownSequence(cancel, nil)
+		require.NoError(t, startEmbeddedMCPServer(srvCtx, shutdownSeq, nil, nil, &cfg, hubSrv, &wg, errCh))
+		t.Cleanup(func() {
+			cancel()
+			wg.Wait()
+		})
+
+		baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+		waitHealth(t, baseURL+"/healthz")
+
+		wantURL := "https://web.example.com/projects/" + projectID + "/artifacts/" + artID + "/v/1"
+		text, sc := callOpenApp(t, baseURL+"/mcp", userJWT, artID)
+		assert.Contains(t, text, wantURL)
+		assert.NotContains(t, text, "mcp.example.com")
+		assert.NotContains(t, text, "9820")
+		assert.Equal(t, wantURL, sc["web_url"])
+	})
+
+	t.Run("embedded_no_web_origin_omits_link", func(t *testing.T) {
+		hubSrv, userJWT, _, artID := setupHubWithArtifact(t, "")
+		port := freeMCPTestPort(t)
+		cfg := config.DefaultGlobalConfig()
+		cfg.MCP.Enabled = true
+		cfg.MCP.Host = "127.0.0.1"
+		cfg.MCP.Port = port
+		cfg.MCP.Path = "/mcp"
+		cfg.MCP.PublicURL = "https://mcp.example.com:9820/mcp"
+
+		srvCtx, cancel := context.WithCancel(context.Background())
+		var wg sync.WaitGroup
+		errCh := make(chan error, 1)
+		shutdownSeq := newServerShutdownSequence(cancel, nil)
+		require.NoError(t, startEmbeddedMCPServer(srvCtx, shutdownSeq, nil, nil, &cfg, hubSrv, &wg, errCh))
+		t.Cleanup(func() {
+			cancel()
+			wg.Wait()
+		})
+
+		baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+		waitHealth(t, baseURL+"/healthz")
+
+		text, sc := callOpenApp(t, baseURL+"/mcp", userJWT, artID)
+		assert.Contains(t, strings.ToLower(text), "no scion web link is available")
+		assert.NotContains(t, text, "mcp.example.com")
+		assert.NotContains(t, text, "9820")
+		assert.NotContains(t, text, "/projects/")
+		_, hasWebURL := sc["web_url"]
+		assert.False(t, hasWebURL, "structuredContent must omit web_url when Hub has no Web origin")
+	})
+
+	t.Run("standalone_split_origin_uses_auth_me_hub_public_url", func(t *testing.T) {
+		projectID := uuid.NewString()
+		artID := uuid.NewString()
+		fakeHub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/healthz":
+				_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+			case "/api/v1/experiments":
+				name := r.URL.Query().Get("name")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"experiments": map[string]bool{name: true},
+				})
+			case "/api/v1/auth/me":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"id":           "user-standalone",
+					"email":        "standalone@example.com",
+					"hubPublicUrl": "https://web.example.com",
+				})
+			case "/api/v1/artifacts/" + artID:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"artifact": map[string]any{
+						"id":         artID,
+						"title":      "Split Origin Dashboard",
+						"scopeKind":  "project",
+						"scopeRef":   projectID,
+						"currentSeq": 1,
+					},
+				})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(fakeHub.Close)
+
+		port := freeMCPTestPort(t)
+		cfg := config.DefaultGlobalConfig()
+		cfg.MCP.Enabled = true
+		cfg.MCP.Host = "127.0.0.1"
+		cfg.MCP.Port = port
+		cfg.MCP.Path = "/mcp"
+		cfg.MCP.HubEndpoint = fakeHub.URL
+		cfg.MCP.PublicURL = "https://mcp.example.com:9820/mcp"
+
+		srvCtx, cancel := context.WithCancel(context.Background())
+		var wg sync.WaitGroup
+		errCh := make(chan error, 1)
+		shutdownSeq := newServerShutdownSequence(cancel, nil)
+		shutdownPlan := serverShutdownPlan{q: shutdownSeq, budget: serverShutdownBudgetFor(&cfg)}
+		require.NoError(t, startStandaloneMCPServer(srvCtx, shutdownSeq, shutdownPlan.httpDrainContext, &cfg, nil, &wg, errCh))
+		t.Cleanup(func() {
+			cancel()
+			wg.Wait()
+		})
+
+		baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+		waitHealth(t, baseURL+"/readyz")
+
+		wantURL := "https://web.example.com/projects/" + projectID + "/artifacts/" + artID + "/v/1"
+		text, sc := callOpenApp(t, baseURL+"/mcp", "scion_pat_standalone", artID)
+		assert.Contains(t, text, wantURL)
+		assert.NotContains(t, text, "mcp.example.com")
+		assert.NotContains(t, text, "9820")
+		assert.NotContains(t, text, fakeHub.URL)
+		assert.Equal(t, wantURL, sc["web_url"])
+	})
 }

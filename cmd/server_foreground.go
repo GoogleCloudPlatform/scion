@@ -2480,6 +2480,7 @@ func launchMCPServer(
 	backend mcpserver.HubBackend,
 	healthProbe func(context.Context) error,
 	hubEndpoint string,
+	webBaseURL string,
 	wg *sync.WaitGroup,
 	errCh chan<- error,
 ) error {
@@ -2503,6 +2504,7 @@ func launchMCPServer(
 		Port:                   mcpPort,
 		Path:                   mcpPath,
 		PublicURL:              mcpPublicURL,
+		WebBaseURL:             webBaseURL,
 		AllowedOrigins:         cfg.MCP.AllowedOrigins,
 		MaxStreamsPerPrincipal: cfg.MCP.MaxStreamsPerPrincipal,
 		StreamWait:             cfg.MCP.StreamWait,
@@ -2575,7 +2577,11 @@ func startEmbeddedMCPServer(
 		},
 		DisableTransportAuth: true,
 	})
-	return launchMCPServer(ctx, shutdownSeq, httpDrainCtx, mcpStop, cfg, backend, nil, "", wg, errCh)
+	var webBaseURL string
+	if hubSrv != nil {
+		webBaseURL = hubSrv.HubEndpoints().Public
+	}
+	return launchMCPServer(ctx, shutdownSeq, httpDrainCtx, mcpStop, cfg, backend, nil, "", webBaseURL, wg, errCh)
 }
 
 // startStandaloneMCPServer builds and starts the standalone MCP HTTP listener
@@ -2611,7 +2617,7 @@ func startStandaloneMCPServer(
 		TransportAuthSource:  startupCfg.transportAuthSrc,
 		TransportAuthMode:    startupCfg.transportAuthMode,
 	}
-	return launchMCPServer(ctx, shutdownSeq, httpDrainCtx, nil, cfg, mcpserver.NewBackend(backendOpts), mcpserver.NewHubHealthProbe(backendOpts), startupCfg.hubEndpoint, wg, errCh)
+	return launchMCPServer(ctx, shutdownSeq, httpDrainCtx, nil, cfg, mcpserver.NewBackend(backendOpts), mcpserver.NewHubHealthProbe(backendOpts), startupCfg.hubEndpoint, "", wg, errCh)
 }
 
 // isNonLoopbackHTTPURL reports whether rawURL uses plaintext http:// to a
