@@ -286,6 +286,10 @@ func layer1LiveProbes(t *testing.T) map[string]layer1LiveProbe {
 		// ptone/scion#6000: a saved list was stored but not applied.
 		"server.auth.authorized_domains": {section: "access", doc: `{"authorized_domains":["probe.example.com"]}`,
 			observe: func(s *Server, _ *OperationalSettings) any { return s.AuthorizedDomains() }},
+		"server.auth.allow_self_service_merge": {section: "access", doc: `{"allow_self_service_merge":false}`,
+			observe: func(_ *Server, ops *OperationalSettings) any {
+				return readLiveAllowSelfServiceMergeBestEffort(context.Background(), ops.store)
+			}},
 
 		// lifecycle
 		"server.hub.auto_suspend_stalled": {section: "lifecycle", doc: `{"auto_suspend_stalled":true}`,
