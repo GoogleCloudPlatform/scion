@@ -34,6 +34,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
@@ -1745,4 +1746,358 @@ func TestArtifactApp_DevUserLoadAdmissionAndDispatch(t *testing.T) {
 	got, gerr := artStore.GetAppRequest(ctx, artID, created.ID)
 	require.NoError(t, gerr)
 	assert.Equal(t, artifacts.AppRequestStateSent, got.State)
+}
+
+func TestBuildViewerAuthoritySnapshot_OAuthScopeAndHostTrust(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+
+	const (
+		trustedClientID   = "trusted-static-app-host"
+		untrustedStaticID = "unrestricted-static-host"
+		dcrClientID       = "scion_dcr_unverified"
+		canonicalMCPURL   = "https://mcp.example.com/mcp"
+	)
+	srv.config.MCPPublicURL = canonicalMCPURL
+	srv.config.MCPPath = "/mcp"
+	srv.config.MCPOAuthStaticClients = []config.MCPOAuthStaticClientConfig{
+		{
+			ClientID:      trustedClientID,
+			ClientName:    "Trusted Static Host",
+			RedirectURIs:  []string{"http://127.0.0.1/callback"},
+			AllowedScopes: []string{"mcp:artifact:read", "mcp:artifact:invoke"},
+		},
+		{
+			ClientID:     untrustedStaticID,
+			ClientName:   "Unrestricted Static Host",
+			RedirectURIs: []string{"http://127.0.0.1/callback"},
+		},
+	}
+	var active []experiments.Experiment
+	for _, e := range experiments.Default().All() {
+		if e.Name == experiments.MCPServer || e.Name == experiments.MCPOAuth || e.Name == experiments.ArtifactsApps {
+			e.Default = true
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, nil)
+	require.NoError(t, err)
+	srv.experiments = reg
+
+	projectID := uuid.NewString()
+	require.NoError(t, s.CreateProject(ctx, &store.Project{ID: projectID, Name: "OAuth Trust Proj", Slug: "oauth-trust-" + projectID[:8]}))
+
+	userID := uuid.NewString()
+	require.NoError(t, s.CreateUser(ctx, &store.User{
+		ID:          userID,
+		Email:       "viewer-" + userID[:8] + "@example.com",
+		DisplayName: "Viewer",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+		Kind:        store.UserKindHuman,
+	}))
+	agentID := uuid.NewString()
+	require.NoError(t, s.CreateAgent(ctx, &store.Agent{
+		ID:          agentID,
+		Slug:        "owner-agent",
+		Name:        "Owner Agent",
+		ProjectID:   projectID,
+		OwnerID:     userID,
+		CreatedBy:   userID,
+		Phase:       "running",
+		MessageMode: store.MessageModeProject,
+	}))
+	role, err := s.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		Name:        "oauth-trust-role-" + projectID[:8],
+		ScopeType:   store.RoleScopeProject,
+		Permissions: []string{"project.read", "artifact.read", "artifact.app.invoke", "agent.read", "agent.message"},
+	})
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: role.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      userID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projectID,
+		CreatedBy:        userID,
+	})
+	require.NoError(t, err)
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	seedOAuthToken := func(clientID, clientKind string, scopes []string) (grantID, tokenID string, ident *ScopedUserIdentity) {
+		t.Helper()
+		grantID = uuid.NewString()
+		tokenID = uuid.NewString()
+		ceiling := permissions.FrozenPermissionCeiling{
+			Version:       permissions.CeilingVersionV1,
+			PermissionIDs: []string{"artifact.read", "artifact.app.invoke"},
+		}
+		if len(scopes) == 1 && scopes[0] == "mcp:artifact:read" {
+			ceiling.PermissionIDs = []string{"artifact.read"}
+		}
+		reqRow := &store.MCPOAuthAuthRequest{
+			ID:            uuid.NewString(),
+			ClientID:      clientID,
+			ClientName:    clientID,
+			ClientKind:    clientKind,
+			RedirectURI:   "http://127.0.0.1/callback",
+			CodeChallenge: strings.Repeat("a", 43),
+			Resource:      canonicalMCPURL,
+			Scopes:        scopes,
+			ExpiresAt:     now.Add(10 * time.Minute),
+			CreatedAt:     now,
+		}
+		require.NoError(t, s.CreateMCPOAuthAuthRequest(ctx, reqRow))
+		grant := &store.MCPOAuthGrant{
+			ID:                      grantID,
+			UserID:                  userID,
+			ClientID:                clientID,
+			ClientName:              clientID,
+			ClientKind:              clientKind,
+			Resource:                canonicalMCPURL,
+			BoundaryKind:            string(BoundaryKindProject),
+			ProjectID:               projectID,
+			Scopes:                  scopes,
+			CeilingVersion:          int(ceiling.Version),
+			CeilingPermissionIDs:    ceiling.PermissionIDs,
+			CeilingPermissionIDsSet: true,
+			CreatedAt:               now,
+			UpdatedAt:               now,
+		}
+		codeRow := &store.MCPOAuthAuthCode{
+			ID:            uuid.NewString(),
+			CodeHash:      uuid.NewString(),
+			GrantID:       grantID,
+			UserID:        userID,
+			ClientID:      clientID,
+			RedirectURI:   "http://127.0.0.1/callback",
+			CodeChallenge: strings.Repeat("a", 43),
+			Resource:      canonicalMCPURL,
+			Scopes:        scopes,
+			ExpiresAt:     now.Add(time.Minute),
+			CreatedAt:     now,
+		}
+		ok, err := s.ApproveMCPOAuthConsent(ctx, reqRow.ID, now, grant, codeRow)
+		require.NoError(t, err)
+		require.True(t, ok)
+
+		tokRow := &store.MCPOAuthAccessToken{
+			ID:                      tokenID,
+			GrantID:                 grantID,
+			UserID:                  userID,
+			ClientID:                clientID,
+			KeyHash:                 uuid.NewString(),
+			Prefix:                  "scion_oat_test",
+			Resource:                canonicalMCPURL,
+			BoundaryKind:            string(BoundaryKindProject),
+			ProjectID:               projectID,
+			Scopes:                  scopes,
+			CeilingVersion:          int(ceiling.Version),
+			CeilingPermissionIDs:    ceiling.PermissionIDs,
+			CeilingPermissionIDsSet: true,
+			ExpiresAt:               now.Add(time.Hour),
+			CreatedAt:               now,
+		}
+		minted, err := s.ConsumeMCPOAuthAuthCodeAndMintAccessToken(ctx, codeRow.ID, now, tokRow)
+		require.NoError(t, err)
+		require.True(t, minted)
+
+		base := NewAuthenticatedUser(userID, "viewer@example.com", "Viewer", store.UserRoleMember, "oauth")
+		ident = principal.NewOAuthScopedUserIdentity(
+			base,
+			TokenBoundary{Kind: BoundaryKindProject, ProjectID: projectID},
+			scopes,
+			tokenID,
+			ceiling,
+			canonicalMCPURL,
+			nil,
+		)
+		return grantID, tokenID, ident
+	}
+
+	// 1. Scope check in buildViewerAuthoritySnapshot: preview-only or unpaired invoke rejected.
+	_, _, readOnlyIdent := seedOAuthToken(trustedClientID, store.MCPOAuthClientKindStatic, []string{"mcp:artifact:read"})
+	_, err = buildViewerAuthoritySnapshot(ctx, srv, readOnlyIdent, projectID)
+	assert.ErrorIs(t, err, artifacts.ErrAppViewerIneligible)
+
+	_, _, invokeOnlyIdent := seedOAuthToken(trustedClientID, store.MCPOAuthClientKindStatic, []string{"mcp:artifact:invoke"})
+	_, err = buildViewerAuthoritySnapshot(ctx, srv, invokeOnlyIdent, projectID)
+	assert.ErrorIs(t, err, artifacts.ErrAppViewerIneligible)
+
+	// 2. Host-trust gate: unrestricted static client and DCR client rejected at snapshot AND deferred revalidation.
+	untrustedGrantID, untrustedTokID, untrustedIdent := seedOAuthToken(untrustedStaticID, store.MCPOAuthClientKindStatic, []string{"mcp:artifact:read", "mcp:artifact:invoke"})
+	_, err = buildViewerAuthoritySnapshot(ctx, srv, untrustedIdent, projectID)
+	assert.ErrorIs(t, err, artifacts.ErrAppViewerIneligible)
+
+	exp := now.Add(time.Hour)
+	untrustedSnap := artifacts.AppAuthoritySnapshot{
+		PrincipalKind:      artifacts.PrincipalKindUser,
+		PrincipalID:        userID,
+		CredentialKind:     string(CredentialKindOAuth),
+		RevocableGrantID:   untrustedGrantID,
+		OAuthAccessTokenID: untrustedTokID,
+		OAuthClientID:      untrustedStaticID,
+		Audience:           canonicalMCPURL,
+		ExpiresAt:          &exp,
+		ScopeCeiling:       []string{"mcp:artifact:read", "mcp:artifact:invoke"},
+		ProjectID:          projectID,
+	}
+	allowed, tempErr := revalidateDeferredAppViewer(ctx, srv, projectID, agentID, untrustedSnap)
+	require.NoError(t, tempErr)
+	assert.False(t, allowed, "unrestricted static client must be denied at deferred revalidation")
+
+	dcrGrantID, dcrTokID, dcrIdent := seedOAuthToken(dcrClientID, store.MCPOAuthClientKindDCR, []string{"mcp:artifact:read", "mcp:artifact:invoke"})
+	_, err = buildViewerAuthoritySnapshot(ctx, srv, dcrIdent, projectID)
+	assert.ErrorIs(t, err, artifacts.ErrAppViewerIneligible)
+
+	dcrSnap := untrustedSnap
+	dcrSnap.RevocableGrantID = dcrGrantID
+	dcrSnap.OAuthAccessTokenID = dcrTokID
+	dcrSnap.OAuthClientID = dcrClientID
+	allowed, tempErr = revalidateDeferredAppViewer(ctx, srv, projectID, agentID, dcrSnap)
+	require.NoError(t, tempErr)
+	assert.False(t, allowed, "DCR client must be denied at deferred revalidation")
+
+	// 3. Explicitly trusted static client succeeds at snapshot + deferred revalidation,
+	//    and revoking its trust denies deferred revalidation.
+	_, _, trustedIdent := seedOAuthToken(trustedClientID, store.MCPOAuthClientKindStatic, []string{"mcp:artifact:read", "mcp:artifact:invoke"})
+	trustedSnap, err := buildViewerAuthoritySnapshot(ctx, srv, trustedIdent, projectID)
+	require.NoError(t, err)
+	allowed, tempErr = revalidateDeferredAppViewer(ctx, srv, projectID, agentID, trustedSnap)
+	require.NoError(t, tempErr)
+	assert.True(t, allowed, "operator-trusted static client should pass deferred revalidation")
+
+	srv.config.MCPOAuthStaticClients[0].AllowedScopes = nil
+	allowed, tempErr = revalidateDeferredAppViewer(ctx, srv, projectID, agentID, trustedSnap)
+	require.NoError(t, tempErr)
+	assert.False(t, allowed, "revoking static client host trust must fail closed on deferred revalidation")
+}
+
+func TestAuthorizeAppOwnerContact_OAuthMessageModeNoneAndBounds(t *testing.T) {
+	ctx := context.Background()
+	srv, s := testServer(t)
+
+	projectID := uuid.NewString()
+	otherProjectID := uuid.NewString()
+	require.NoError(t, s.CreateProject(ctx, &store.Project{ID: projectID, Name: "Owner Contact Proj", Slug: "owner-contact-" + projectID[:8]}))
+	require.NoError(t, s.CreateProject(ctx, &store.Project{ID: otherProjectID, Name: "Other Proj", Slug: "other-contact-" + otherProjectID[:8]}))
+
+	ownerID := uuid.NewString()
+	viewerOnlyID := uuid.NewString()
+	require.NoError(t, s.CreateUser(ctx, &store.User{
+		ID:          ownerID,
+		Email:       "owner-" + ownerID[:8] + "@example.com",
+		DisplayName: "Project Owner",
+		Role:        store.UserRoleAdmin,
+		Status:      store.UserStatusActive,
+		Kind:        store.UserKindHuman,
+	}))
+	require.NoError(t, s.CreateUser(ctx, &store.User{
+		ID:          viewerOnlyID,
+		Email:       "viewer-" + viewerOnlyID[:8] + "@example.com",
+		DisplayName: "Viewer Only",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+		Kind:        store.UserKindHuman,
+	}))
+
+	ownerRole, err := s.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		Name:        "app-owner-contact-owner-" + projectID[:8],
+		ScopeType:   store.RoleScopeProject,
+		Permissions: []string{"project.read", "artifact.read", "artifact.app.invoke", "agent.read", "agent.message"},
+	})
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: ownerRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      ownerID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projectID,
+		CreatedBy:        ownerID,
+	})
+	require.NoError(t, err)
+
+	noMsgRole, err := s.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		Name:        "app-owner-contact-nomsg-" + projectID[:8],
+		ScopeType:   store.RoleScopeProject,
+		Permissions: []string{"project.read", "artifact.read", "artifact.app.invoke"},
+	})
+	require.NoError(t, err)
+	_, err = s.CreateRoleBinding(ctx, &store.RoleBinding{
+		RoleDefinitionID: noMsgRole.ID,
+		PrincipalType:    store.RoleBindingPrincipalUser,
+		PrincipalID:      viewerOnlyID,
+		ScopeType:        store.RoleScopeProject,
+		ScopeID:          projectID,
+		CreatedBy:        ownerID,
+	})
+	require.NoError(t, err)
+
+	pairCeiling := permissions.FrozenPermissionCeiling{
+		Version:       permissions.CeilingVersionV1,
+		PermissionIDs: []string{"artifact.read", "artifact.app.invoke"},
+	}
+	ownerOAuth := principal.NewOAuthScopedUserIdentity(
+		NewAuthenticatedUser(ownerID, "owner@example.com", "Project Owner", store.UserRoleAdmin, "oauth"),
+		TokenBoundary{Kind: BoundaryKindProject, ProjectID: projectID},
+		[]string{"mcp:artifact:read", "mcp:artifact:invoke"},
+		uuid.NewString(),
+		pairCeiling,
+		"https://mcp.example.com/mcp",
+		nil,
+	)
+	noMsgOAuth := principal.NewOAuthScopedUserIdentity(
+		NewAuthenticatedUser(viewerOnlyID, "viewer@example.com", "Viewer Only", store.UserRoleMember, "oauth"),
+		TokenBoundary{Kind: BoundaryKindProject, ProjectID: projectID},
+		[]string{"mcp:artifact:read", "mcp:artifact:invoke"},
+		uuid.NewString(),
+		pairCeiling,
+		"https://mcp.example.com/mcp",
+		nil,
+	)
+	wrongProjOAuth := principal.NewOAuthScopedUserIdentity(
+		NewAuthenticatedUser(ownerID, "owner@example.com", "Project Owner", store.UserRoleAdmin, "oauth"),
+		TokenBoundary{Kind: BoundaryKindProject, ProjectID: otherProjectID},
+		[]string{"mcp:artifact:read", "mcp:artifact:invoke"},
+		uuid.NewString(),
+		pairCeiling,
+		"https://mcp.example.com/mcp",
+		nil,
+	)
+
+	targetNone := &store.Agent{
+		ID:          uuid.NewString(),
+		ProjectID:   projectID,
+		OwnerID:     ownerID,
+		CreatedBy:   ownerID,
+		Ancestry:    []string{ownerID},
+		MessageMode: store.MessageModeNone,
+	}
+	targetProject := &store.Agent{
+		ID:          uuid.NewString(),
+		ProjectID:   projectID,
+		OwnerID:     ownerID,
+		CreatedBy:   ownerID,
+		Ancestry:    []string{ownerID},
+		MessageMode: store.MessageModeProject,
+	}
+
+	authzSvc := srv.authorizeSvc()
+
+	// Pin OAuth message_mode=none guard: denied even when viewer is agent owner/ancestor/admin.
+	allowed, reason := authzSvc.AuthorizeAppOwnerContact(ctx, ownerOAuth, targetNone)
+	assert.False(t, allowed, "OAuth credential must never pierce message_mode=none")
+	assert.Contains(t, reason, "message_mode is none")
+
+	// Allowed for message_mode=project when viewer holds paired scopes + live human agent.message.
+	allowed, reason = authzSvc.AuthorizeAppOwnerContact(ctx, ownerOAuth, targetProject)
+	assert.True(t, allowed, "expected allowed for eligible OAuth viewer on message_mode=project, got denial: %s", reason)
+
+	// Denied when underlying human lacks agent.message in the project.
+	allowed, _ = authzSvc.AuthorizeAppOwnerContact(ctx, noMsgOAuth, targetProject)
+	assert.False(t, allowed, "OAuth viewer whose human lacks agent.message must be denied")
+
+	// Denied when token project boundary excludes target agent's project.
+	allowed, _ = authzSvc.AuthorizeAppOwnerContact(ctx, wrongProjOAuth, targetProject)
+	assert.False(t, allowed, "OAuth token bound to another project must be denied")
 }

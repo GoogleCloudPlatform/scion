@@ -88,6 +88,28 @@ type ResolvedClient struct {
 	rawScope        string
 }
 
+// TrustedForArtifactInvoke reports whether the client is explicitly trusted by
+// Hub operator configuration to request and use mcp:artifact:invoke. Fail-closed:
+// only preregistered static clients whose operator-configured AllowedScopes
+// explicitly include both mcp:artifact:read and mcp:artifact:invoke are trusted;
+// DCR, CIMD, and unrestricted static clients remain preview-only.
+func (c *ResolvedClient) TrustedForArtifactInvoke() bool {
+	if c == nil || c.ClientKind != store.MCPOAuthClientKindStatic || len(c.AllowedScopes) == 0 {
+		return false
+	}
+	hasRead := false
+	hasInvoke := false
+	for _, sc := range c.AllowedScopes {
+		if sc == ScopeArtifactRead {
+			hasRead = true
+		}
+		if sc == ScopeArtifactInvoke {
+			hasInvoke = true
+		}
+	}
+	return hasRead && hasInvoke
+}
+
 func (c *ResolvedClient) clone() *ResolvedClient {
 	if c == nil {
 		return nil

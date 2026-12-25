@@ -278,6 +278,9 @@ func buildViewerAuthoritySnapshot(ctx context.Context, s *Server, identity Ident
 			if tok == nil || tok.UserID != id.ID() || tok.GrantID == "" || tok.ClientID == "" || tok.Resource == "" || tok.Resource != id.OAuthResource() {
 				return artifacts.AppAuthoritySnapshot{}, artifacts.ErrAppViewerIneligible
 			}
+			if !s.mcpOAuthArea().IsClientTrustedForArtifactInvoke(tok.ClientID) {
+				return artifacts.AppAuthoritySnapshot{}, artifacts.ErrAppViewerIneligible
+			}
 			exp := tok.ExpiresAt.UTC()
 			snap.CredentialKind = string(CredentialKindOAuth)
 			snap.RevocableGrantID = tok.GrantID

@@ -41,15 +41,22 @@ import (
 func TestMCPApps_Integration_OAuthInteractiveScopeEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	const (
-		publicURL   = "https://mcp.example.com/mcp"
-		clientID    = "mcp-apps-oauth-interact-client"
-		redirectURI = "http://127.0.0.1:41239/callback"
+		publicURL         = "https://mcp.example.com/mcp"
+		clientID          = "mcp-apps-oauth-interact-client"
+		untrustedClientID = "mcp-apps-oauth-untrusted-static"
+		redirectURI       = "http://127.0.0.1:41239/callback"
 	)
 
 	hubSrv, mcpSrv, st, ops := newOAuthIntegrationStack(t, publicURL, []config.MCPOAuthStaticClientConfig{
 		{
-			ClientID:     clientID,
-			ClientName:   "MCP Apps Interactive OAuth Host",
+			ClientID:      clientID,
+			ClientName:    "MCP Apps Interactive OAuth Host",
+			RedirectURIs:  []string{"http://127.0.0.1/callback"},
+			AllowedScopes: []string{"mcp:artifact:read", "mcp:artifact:invoke"},
+		},
+		{
+			ClientID:     untrustedClientID,
+			ClientName:   "Unrestricted Static Client (Preview Only)",
 			RedirectURIs: []string{"http://127.0.0.1/callback"},
 		},
 	})
@@ -277,6 +284,49 @@ func TestMCPApps_Integration_OAuthInteractiveScopeEndToEnd(t *testing.T) {
 	}
 	if u, _ := url.Parse(unpairedRec.Header().Get("Location")); u.Query().Get("error") != "invalid_scope" {
 		t.Fatalf("unpaired invoke authorize redirect = %q, want error=invalid_scope", unpairedRec.Header().Get("Location"))
+	}
+
+	// 1b. Unverified clients (unrestricted static client without explicit host trust, and DCR client)
+	//     cannot obtain mcp:artifact:invoke and remain preview-only.
+	untrustedQ := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {untrustedClientID},
+		"redirect_uri":          {redirectURI},
+		"code_challenge":        {"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"},
+		"code_challenge_method": {"S256"},
+		"resource":              {publicURL},
+		"scope":                 {"mcp:artifact:read mcp:artifact:invoke"},
+		"state":                 {"s-untrusted"},
+	}
+	untrustedReq := httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+untrustedQ.Encode(), nil)
+	untrustedReq.Header.Set("Authorization", "Bearer "+adaJWT)
+	untrustedRec := httptest.NewRecorder()
+	hubSrv.Handler().ServeHTTP(untrustedRec, untrustedReq)
+	if untrustedRec.Code != http.StatusFound {
+		t.Fatalf("untrusted static client authorize: status=%d, want 302", untrustedRec.Code)
+	}
+	if u, _ := url.Parse(untrustedRec.Header().Get("Location")); u.Query().Get("error") != "invalid_scope" {
+		t.Fatalf("untrusted static client authorize redirect = %q, want error=invalid_scope", untrustedRec.Header().Get("Location"))
+	}
+
+	// DCR registering with read+invoke narrows to preview-only mcp:artifact:read.
+	dcrBody := `{"client_name":"Unverified DCR Host","redirect_uris":["http://127.0.0.1/callback"],"scope":"mcp:artifact:read mcp:artifact:invoke"}`
+	dcrReq := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(dcrBody))
+	dcrReq.Header.Set("Content-Type", "application/json")
+	dcrRec := httptest.NewRecorder()
+	mcpSrv.Handler().ServeHTTP(dcrRec, dcrReq)
+	if dcrRec.Code != http.StatusCreated {
+		t.Fatalf("DCR register status=%d, want 201: %s", dcrRec.Code, dcrRec.Body.String())
+	}
+	var dcrResp struct {
+		ClientID string `json:"client_id"`
+		Scope    string `json:"scope"`
+	}
+	if err := json.Unmarshal(dcrRec.Body.Bytes(), &dcrResp); err != nil {
+		t.Fatalf("decode DCR response: %v", err)
+	}
+	if dcrResp.Scope != "mcp:artifact:read" {
+		t.Fatalf("DCR registered scope = %q, want preview-only %q", dcrResp.Scope, "mcp:artifact:read")
 	}
 
 	// 2. Preview-only mcp:artifact:read: open_app works; app_load/app_action/app_recent_checks/app_wait get 403 insufficient_scope.

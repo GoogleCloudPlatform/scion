@@ -27,6 +27,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -106,6 +107,10 @@ func (s *Service) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	scopes, err := ValidateAndNormalizeScopesWithPolicy(q.Get("scope"), q.Has("scope"), client.AllowedScopes, client.ScopeRestricted, s.artifactsAppsEnabled())
 	if err != nil {
 		redirectOAuthError(w, r, redirectURI, "invalid_scope", err.Error(), state)
+		return
+	}
+	if slices.Contains(scopes, ScopeArtifactInvoke) && !client.TrustedForArtifactInvoke() {
+		redirectOAuthError(w, r, redirectURI, "invalid_scope", "client is not trusted for scope \"mcp:artifact:invoke\"", state)
 		return
 	}
 
@@ -338,6 +343,10 @@ func (s *Service) handleConsentPost(w http.ResponseWriter, r *http.Request, requ
 	}
 	if HasArtifactAppsScope(authReq.Scopes) && !s.artifactsAppsEnabled() {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "artifact app scopes are not enabled")
+		return
+	}
+	if slices.Contains(authReq.Scopes, ScopeArtifactInvoke) && !s.IsClientTrustedForArtifactInvoke(authReq.ClientID) {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "client is not trusted for scope \"mcp:artifact:invoke\"")
 		return
 	}
 

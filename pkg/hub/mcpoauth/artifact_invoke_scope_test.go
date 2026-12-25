@@ -165,7 +165,8 @@ func TestArtifactInvokeScope_DCRAndCIMDPairing(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &unpairedResp))
 	assert.Equal(t, "mcp:messaging", unpairedResp.Scope)
 
-	// DCR with paired read + invoke -> 201 preserving both.
+	// DCR with paired read + invoke -> 201 narrowed to preview-only [mcp:artifact:read]
+	// because DCR clients are unverified and never receive mcp:artifact:invoke.
 	pairedPayload, _ := json.Marshal(map[string]any{
 		"client_name":   "Paired App Client",
 		"redirect_uris": []string{"http://127.0.0.1/callback"},
@@ -175,7 +176,26 @@ func TestArtifactInvokeScope_DCRAndCIMDPairing(t *testing.T) {
 	require.Equal(t, http.StatusCreated, rec.Code)
 	var pairedResp oauthex.ClientRegistrationResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &pairedResp))
-	assert.Equal(t, "mcp:artifact:read mcp:artifact:invoke", pairedResp.Scope)
+	assert.Equal(t, "mcp:artifact:read", pairedResp.Scope)
+
+	// Authorize with DCR client requesting mcp:artifact:read mcp:artifact:invoke -> redirect invalid_scope.
+	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+	dcrAuthQ := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {pairedResp.ClientID},
+		"redirect_uri":          {"http://127.0.0.1:44444/callback"},
+		"code_challenge":        {pkceS256(verifier)},
+		"code_challenge_method": {"S256"},
+		"resource":              {"https://mcp.example.com/mcp"},
+		"scope":                 {"mcp:artifact:read mcp:artifact:invoke"},
+		"state":                 {"s-dcr-invoke"},
+	}
+	dcrAuthRec := httptest.NewRecorder()
+	svc.HandleAuthorize(dcrAuthRec, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+dcrAuthQ.Encode(), nil))
+	require.Equal(t, http.StatusFound, dcrAuthRec.Code)
+	dcrRedir, err := url.Parse(dcrAuthRec.Header().Get("Location"))
+	require.NoError(t, err)
+	assert.Equal(t, "invalid_scope", dcrRedir.Query().Get("error"))
 
 	// CIMD with invoke alone -> empty intersection, restricted=true.
 	cimdURL := "https://invoke-only.example.com/oauth/client.json"
@@ -192,6 +212,23 @@ func TestArtifactInvokeScope_DCRAndCIMDPairing(t *testing.T) {
 	require.True(t, ok)
 	assert.True(t, resolved.ScopeRestricted)
 	assert.Empty(t, resolved.AllowedScopes)
+	assert.False(t, resolved.TrustedForArtifactInvoke())
+
+	// CIMD with paired read + invoke -> narrowed to preview-only [mcp:artifact:read], not trusted for invoke.
+	cimdPairedURL := "https://paired.example.com/oauth/client.json"
+	cimdPairedDoc := `{"client_id":"` + cimdPairedURL + `","client_name":"CIMD Paired","redirect_uris":["https://paired.example.com/cb"],"token_endpoint_auth_method":"none","scope":"mcp:artifact:read mcp:artifact:invoke"}`
+	rt2 := mcpoauth.NewRuntime(mcpoauth.WithCIMDTransport(roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(bytes.NewBufferString(cimdPairedDoc)),
+		}, nil
+	})))
+	cimdPairedSvc := mcpoauth.NewWithRuntime(deps, rt2)
+	resolvedPaired, ok := cimdPairedSvc.ResolveClient(context.Background(), cimdPairedURL)
+	require.True(t, ok)
+	assert.Equal(t, []string{mcpoauth.ScopeArtifactRead}, resolvedPaired.AllowedScopes)
+	assert.False(t, resolvedPaired.TrustedForArtifactInvoke())
 }
 
 func TestArtifactInvokeScope_AppsDisabledExchangeRefreshAndExistingTokens(t *testing.T) {
@@ -220,11 +257,19 @@ func TestArtifactInvokeScope_AppsDisabledExchangeRefreshAndExistingTokens(t *tes
 		mcpPublicURL: "https://mcp.example.com/mcp",
 		mcpPath:      "/mcp",
 		webPublicURL: "https://hub.example.com",
-		staticClients: []config.MCPOAuthStaticClientConfig{{
-			ClientID:     "app-client",
-			ClientName:   "App Client",
-			RedirectURIs: []string{"http://127.0.0.1/callback"},
-		}},
+		staticClients: []config.MCPOAuthStaticClientConfig{
+			{
+				ClientID:      "app-client",
+				ClientName:    "App Client",
+				RedirectURIs:  []string{"http://127.0.0.1/callback"},
+				AllowedScopes: []string{mcpoauth.ScopeMessaging, mcpoauth.ScopeArtifactRead, mcpoauth.ScopeArtifactInvoke},
+			},
+			{
+				ClientID:     "unrestricted-static-client",
+				ClientName:   "Unrestricted Static Client",
+				RedirectURIs: []string{"http://127.0.0.1/callback"},
+			},
+		},
 		activeSession: true,
 		caller:        principal.NewAuthenticatedUser(userID, "alice@example.com", "Alice", store.UserRoleMember, "session"),
 		canAccessProj: true,
@@ -261,6 +306,24 @@ func TestArtifactInvokeScope_AppsDisabledExchangeRefreshAndExistingTokens(t *tes
 		require.NoError(t, err)
 		return u.Query().Get("code"), verifier
 	}
+
+	// 0. Unrestricted static client (no explicit AllowedScopes host trust) cannot obtain mcp:artifact:invoke.
+	untrustedQ := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {"unrestricted-static-client"},
+		"redirect_uri":          {"http://127.0.0.1:44444/callback"},
+		"code_challenge":        {pkceS256("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")},
+		"code_challenge_method": {"S256"},
+		"resource":              {"https://mcp.example.com/mcp"},
+		"scope":                 {"mcp:artifact:read mcp:artifact:invoke"},
+		"state":                 {"s-untrusted"},
+	}
+	untrustedRec := httptest.NewRecorder()
+	svc.HandleAuthorize(untrustedRec, httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+untrustedQ.Encode(), nil))
+	require.Equal(t, http.StatusFound, untrustedRec.Code)
+	untrustedRedir, err := url.Parse(untrustedRec.Header().Get("Location"))
+	require.NoError(t, err)
+	assert.Equal(t, "invalid_scope", untrustedRedir.Query().Get("error"))
 
 	// 1. Disabling hub.artifacts_apps between consent and code exchange refuses exchange with invalid_scope.
 	code1, verifier1 := runAuthorizeAndConsent("mcp:artifact:read mcp:artifact:invoke")
@@ -460,6 +523,11 @@ func TestValidateAccessTokenForDeferred(t *testing.T) {
 
 	// Narrowing static client allowed scopes drops invoke -> ErrInvalidToken.
 	deps.staticClients[0].AllowedScopes = []string{mcpoauth.ScopeArtifactRead}
+	_, err = svc.ValidateAccessTokenForDeferred(ctx, baseCheck)
+	assert.ErrorIs(t, err, mcpoauth.ErrInvalidToken)
+
+	// Clearing static client allowed scopes to unrestricted (nil) revokes explicit host trust -> ErrInvalidToken.
+	deps.staticClients[0].AllowedScopes = nil
 	_, err = svc.ValidateAccessTokenForDeferred(ctx, baseCheck)
 	assert.ErrorIs(t, err, mcpoauth.ErrInvalidToken)
 	deps.staticClients[0].AllowedScopes = []string{mcpoauth.ScopeArtifactRead, mcpoauth.ScopeArtifactInvoke}

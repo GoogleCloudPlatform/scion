@@ -150,9 +150,11 @@ func IntersectCeiling(a, b permissions.FrozenPermissionCeiling) permissions.Froz
 // DCR or CIMD client registration metadata (RFC 7591 §2). An empty string
 // returns (nil, false), meaning no client-level scope ceiling was registered.
 // When non-empty, only recognized and currently advertised Scion scope names
-// are kept in canonical order (dropping unpaired mcp:artifact:invoke without
-// mcp:artifact:read) and foreign/unadvertised tokens are ignored, with
-// restricted=true so callers never treat an empty intersection as unrestricted.
+// permitted for dynamic/metadata clients are kept in canonical order
+// (mcp:artifact:invoke requires explicit operator static-client trust and is
+// never granted to DCR/CIMD registrations), and foreign/unadvertised tokens
+// are ignored, with restricted=true so callers never treat an empty
+// intersection as unrestricted.
 func FilterRegisteredScopes(raw string, artifactsAppsEnabled bool) (scopes []string, restricted bool) {
 	fields := strings.Fields(raw)
 	if len(fields) == 0 {
@@ -160,12 +162,12 @@ func FilterRegisteredScopes(raw string, artifactsAppsEnabled bool) (scopes []str
 	}
 	seen := make(map[string]bool, len(fields))
 	for _, s := range fields {
+		if s == ScopeArtifactInvoke {
+			continue
+		}
 		if isAdvertisedScope(s, artifactsAppsEnabled) {
 			seen[s] = true
 		}
-	}
-	if seen[ScopeArtifactInvoke] && !seen[ScopeArtifactRead] {
-		delete(seen, ScopeArtifactInvoke)
 	}
 	supported := SupportedScopesFor(artifactsAppsEnabled)
 	out := make([]string, 0, len(seen))
