@@ -397,6 +397,7 @@ interface MCPStaticClientDraft {
 const MCP_OAUTH_SCOPES: ReadonlyArray<{ value: string; label: string }> = [
   { value: 'mcp:messaging:read', label: 'mcp:messaging:read (read-only)' },
   { value: 'mcp:messaging', label: 'mcp:messaging (read & send)' },
+  { value: 'mcp:artifact:read', label: 'mcp:artifact:read (artifact read & app previews)' },
 ];
 
 interface V1GitHubAppConfig {

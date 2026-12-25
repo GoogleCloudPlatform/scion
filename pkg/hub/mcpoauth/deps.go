@@ -185,6 +185,13 @@ func (s *Service) enabled() bool {
 	return s.deps.ExperimentEnabled(experiments.MCPServer) && s.deps.ExperimentEnabled(experiments.MCPOAuth)
 }
 
+func (s *Service) artifactsAppsEnabled() bool {
+	if s.deps == nil {
+		return false
+	}
+	return s.deps.ExperimentEnabled(experiments.ArtifactsApps)
+}
+
 // CanonicalEndpoints describes the validated canonical URLs derived from
 // server.mcp.public_url and server.hub.public_url.
 type CanonicalEndpoints struct {

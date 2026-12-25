@@ -153,7 +153,7 @@ func (s *Server) writeHubFrontDoorError(ctx context.Context, w http.ResponseWrit
 				return
 			}
 			if strings.HasPrefix(cred.Bearer, oauthAccessTokenPrefix) {
-				w.Header().Set("WWW-Authenticate", s.buildWWWAuthenticate(ctx, cred, "insufficient_scope", oauthScopeMessaging))
+				w.Header().Set("WWW-Authenticate", s.buildWWWAuthenticate(ctx, cred, "insufficient_scope", ""))
 			}
 			writeJSONError(w, http.StatusForbidden, "forbidden", apiErr.Message)
 			return

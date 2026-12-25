@@ -27,6 +27,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -103,7 +104,7 @@ func (s *Service) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	scopes, err := ValidateAndNormalizeScopes(q.Get("scope"), client.AllowedScopes)
+	scopes, err := ValidateAndNormalizeScopesWithPolicy(q.Get("scope"), q.Has("scope"), client.AllowedScopes, client.ScopeRestricted, s.artifactsAppsEnabled())
 	if err != nil {
 		redirectOAuthError(w, r, redirectURI, "invalid_scope", err.Error(), state)
 		return
@@ -329,6 +330,13 @@ func (s *Service) handleConsentPost(w http.ResponseWriter, r *http.Request, requ
 		}
 	}
 
+	// Recheck feature eligibility before issuing a pending grant so disabling
+	// hub.artifacts_apps after GET /oauth/authorize cannot mint artifact read.
+	if slices.Contains(authReq.Scopes, ScopeArtifactRead) && !s.artifactsAppsEnabled() {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "scope \"mcp:artifact:read\" is not enabled")
+		return
+	}
+
 	ceiling, ok := CeilingForScopes(authReq.Scopes)
 	if !ok {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "failed to compute permission ceiling for requested scopes")
@@ -387,6 +395,7 @@ func (s *Service) handleConsentPost(w http.ResponseWriter, r *http.Request, requ
 		"client_id":     authReq.ClientID,
 		"boundary_kind": boundaryKind,
 		"project_id":    projectID,
+		"scopes":        append([]string(nil), authReq.Scopes...),
 	})
 
 	w.Header().Set("Cache-Control", "no-store")

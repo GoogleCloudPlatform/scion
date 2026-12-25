@@ -3095,6 +3095,7 @@ var (
 		{Name: "client_id", Type: field.TypeString, Unique: true},
 		{Name: "client_name", Type: field.TypeString, Default: ""},
 		{Name: "redirect_uris", Type: field.TypeString},
+		{Name: "allowed_scopes", Type: field.TypeString, Default: ""},
 		{Name: "registration_ip_hash", Type: field.TypeString, Default: ""},
 		{Name: "last_used_at", Type: field.TypeTime, Nullable: true},
 		{Name: "created_at", Type: field.TypeTime},
@@ -3109,7 +3110,7 @@ var (
 			{
 				Name:    "mcpoauthclient_expires_at",
 				Unique:  false,
-				Columns: []*schema.Column{McpOauthClientsColumns[7]},
+				Columns: []*schema.Column{McpOauthClientsColumns[8]},
 			},
 		},
 	}

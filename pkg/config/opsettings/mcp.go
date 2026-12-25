@@ -27,6 +27,7 @@ import (
 var mcpOAuthSupportedScopes = map[string]bool{
 	"mcp:messaging:read": true,
 	"mcp:messaging":      true,
+	"mcp:artifact:read":  true,
 }
 
 func isMCPLoopbackHost(host string) bool {
@@ -187,7 +188,7 @@ func (s MCPSettings) Validate() []config.ValidationError {
 				if !mcpOAuthSupportedScopes[scope] {
 					errs = append(errs, config.ValidationError{
 						Path:    fmt.Sprintf("oauth.static_clients[%d].allowed_scopes[%d]", i, j),
-						Message: fmt.Sprintf("unsupported scope %q (allowed: mcp:messaging:read, mcp:messaging)", scope),
+						Message: fmt.Sprintf("unsupported scope %q (allowed: mcp:messaging:read, mcp:messaging, mcp:artifact:read)", scope),
 					})
 				}
 			}

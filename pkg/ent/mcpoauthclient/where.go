@@ -70,6 +70,11 @@ func RedirectUris(v string) predicate.MCPOAuthClient {
 	return predicate.MCPOAuthClient(sql.FieldEQ(FieldRedirectUris, v))
 }
 
+// AllowedScopes applies equality check predicate on the "allowed_scopes" field. It's identical to AllowedScopesEQ.
+func AllowedScopes(v string) predicate.MCPOAuthClient {
+	return predicate.MCPOAuthClient(sql.FieldEQ(FieldAllowedScopes, v))
+}
+
 // RegistrationIPHash applies equality check predicate on the "registration_ip_hash" field. It's identical to RegistrationIPHashEQ.
 func RegistrationIPHash(v string) predicate.MCPOAuthClient {
 	return predicate.MCPOAuthClient(sql.FieldEQ(FieldRegistrationIPHash, v))
@@ -283,6 +288,71 @@ func RedirectUrisEqualFold(v string) predicate.MCPOAuthClient {
 // RedirectUrisContainsFold applies the ContainsFold predicate on the "redirect_uris" field.
 func RedirectUrisContainsFold(v string) predicate.MCPOAuthClient {
 	return predicate.MCPOAuthClient(sql.FieldContainsFold(FieldRedirectUris, v))
+}
+
+// AllowedScopesEQ applies the EQ predicate on the "allowed_scopes" field.
+func AllowedScopesEQ(v string) predicate.MCPOAuthClient {
+	return predicate.MCPOAuthClient(sql.FieldEQ(FieldAllowedScopes, v))
+}
+
+// AllowedScopesNEQ applies the NEQ predicate on the "allowed_scopes" field.
+func AllowedScopesNEQ(v string) predicate.MCPOAuthClient {
+	return predicate.MCPOAuthClient(sql.FieldNEQ(FieldAllowedScopes, v))
+}
+
+// AllowedScopesIn applies the In predicate on the "allowed_scopes" field.
+func AllowedScopesIn(vs ...string) predicate.MCPOAuthClient {
+	return predicate.MCPOAuthClient(sql.FieldIn(FieldAllowedScopes, vs...))
+}
+
+// AllowedScopesNotIn applies the NotIn predicate on the "allowed_scopes" field.
+func AllowedScopesNotIn(vs ...string) predicate.MCPOAuthClient {
+	return predicate.MCPOAuthClient(sql.FieldNotIn(FieldAllowedScopes, vs...))
+}
+
+// AllowedScopesGT applies the GT predicate on the "allowed_scopes" field.
+func AllowedScopesGT(v string) predicate.MCPOAuthClient {
+	return predicate.MCPOAuthClient(sql.FieldGT(FieldAllowedScopes, v))
+}
+
+// AllowedScopesGTE applies the GTE predicate on the "allowed_scopes" field.
+func AllowedScopesGTE(v string) predicate.MCPOAuthClient {
+	return predicate.MCPOAuthClient(sql.FieldGTE(FieldAllowedScopes, v))
+}
+
+// AllowedScopesLT applies the LT predicate on the "allowed_scopes" field.
+func AllowedScopesLT(v string) predicate.MCPOAuthClient {
+	return predicate.MCPOAuthClient(sql.FieldLT(FieldAllowedScopes, v))
+}
+
+// AllowedScopesLTE applies the LTE predicate on the "allowed_scopes" field.
+func AllowedScopesLTE(v string) predicate.MCPOAuthClient {
+	return predicate.MCPOAuthClient(sql.FieldLTE(FieldAllowedScopes, v))
+}
+
+// AllowedScopesContains applies the Contains predicate on the "allowed_scopes" field.
+func AllowedScopesContains(v string) predicate.MCPOAuthClient {
+	return predicate.MCPOAuthClient(sql.FieldContains(FieldAllowedScopes, v))
+}
+
+// AllowedScopesHasPrefix applies the HasPrefix predicate on the "allowed_scopes" field.
+func AllowedScopesHasPrefix(v string) predicate.MCPOAuthClient {
+	return predicate.MCPOAuthClient(sql.FieldHasPrefix(FieldAllowedScopes, v))
+}
+
+// AllowedScopesHasSuffix applies the HasSuffix predicate on the "allowed_scopes" field.
+func AllowedScopesHasSuffix(v string) predicate.MCPOAuthClient {
+	return predicate.MCPOAuthClient(sql.FieldHasSuffix(FieldAllowedScopes, v))
+}
+
+// AllowedScopesEqualFold applies the EqualFold predicate on the "allowed_scopes" field.
+func AllowedScopesEqualFold(v string) predicate.MCPOAuthClient {
+	return predicate.MCPOAuthClient(sql.FieldEqualFold(FieldAllowedScopes, v))
+}
+
+// AllowedScopesContainsFold applies the ContainsFold predicate on the "allowed_scopes" field.
+func AllowedScopesContainsFold(v string) predicate.MCPOAuthClient {
+	return predicate.MCPOAuthClient(sql.FieldContainsFold(FieldAllowedScopes, v))
 }
 
 // RegistrationIPHashEQ applies the EQ predicate on the "registration_ip_hash" field.

@@ -56,6 +56,12 @@ type fakeDeps struct {
 	canAccessProj bool
 	now           time.Time
 	auditEvents   []string
+	auditRecords  []auditRecord
+}
+
+type auditRecord struct {
+	EventType string
+	Details   map[string]any
 }
 
 func (f *fakeDeps) Store() store.Store                                 { return f.st }
@@ -72,8 +78,9 @@ func (f *fakeDeps) IsReservedIdentity(email string) bool { return f.reservedEmai
 func (f *fakeDeps) CanAccessProject(context.Context, principal.UserIdentity, string) (bool, error) {
 	return f.canAccessProj, nil
 }
-func (f *fakeDeps) EmitAuditEvent(_ context.Context, eventType string, _ string, _ map[string]any) {
+func (f *fakeDeps) EmitAuditEvent(_ context.Context, eventType string, _ string, details map[string]any) {
 	f.auditEvents = append(f.auditEvents, eventType)
+	f.auditRecords = append(f.auditRecords, auditRecord{EventType: eventType, Details: details})
 }
 func (f *fakeDeps) ClientIP(*http.Request) string { return "" }
 func (f *fakeDeps) Now() time.Time                { return f.now }

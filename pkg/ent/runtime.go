@@ -3075,12 +3075,16 @@ func init() {
 	mcpoauthclientDescRedirectUris := mcpoauthclientFields[3].Descriptor()
 	// mcpoauthclient.RedirectUrisValidator is a validator for the "redirect_uris" field. It is called by the builders before save.
 	mcpoauthclient.RedirectUrisValidator = mcpoauthclientDescRedirectUris.Validators[0].(func(string) error)
+	// mcpoauthclientDescAllowedScopes is the schema descriptor for allowed_scopes field.
+	mcpoauthclientDescAllowedScopes := mcpoauthclientFields[4].Descriptor()
+	// mcpoauthclient.DefaultAllowedScopes holds the default value on creation for the allowed_scopes field.
+	mcpoauthclient.DefaultAllowedScopes = mcpoauthclientDescAllowedScopes.Default.(string)
 	// mcpoauthclientDescRegistrationIPHash is the schema descriptor for registration_ip_hash field.
-	mcpoauthclientDescRegistrationIPHash := mcpoauthclientFields[4].Descriptor()
+	mcpoauthclientDescRegistrationIPHash := mcpoauthclientFields[5].Descriptor()
 	// mcpoauthclient.DefaultRegistrationIPHash holds the default value on creation for the registration_ip_hash field.
 	mcpoauthclient.DefaultRegistrationIPHash = mcpoauthclientDescRegistrationIPHash.Default.(string)
 	// mcpoauthclientDescCreatedAt is the schema descriptor for created_at field.
-	mcpoauthclientDescCreatedAt := mcpoauthclientFields[6].Descriptor()
+	mcpoauthclientDescCreatedAt := mcpoauthclientFields[7].Descriptor()
 	// mcpoauthclient.DefaultCreatedAt holds the default value on creation for the created_at field.
 	mcpoauthclient.DefaultCreatedAt = mcpoauthclientDescCreatedAt.Default.(func() time.Time)
 	// mcpoauthclientDescID is the schema descriptor for id field.

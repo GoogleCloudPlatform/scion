@@ -63,6 +63,8 @@ export function scopeSummary(scope: string): string {
       return 'Read your projects, list agents, and read conversations and messages';
     case 'mcp:messaging':
       return 'Read your projects, list agents, read conversations and messages, and send messages to agents and conversations';
+    case 'mcp:artifact:read':
+      return 'Read artifacts you can access and open interactive app previews';
     default:
       return scope;
   }

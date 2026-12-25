@@ -90098,6 +90098,7 @@ type MCPOAuthClientMutation struct {
 	client_id            *string
 	client_name          *string
 	redirect_uris        *string
+	allowed_scopes       *string
 	registration_ip_hash *string
 	last_used_at         *time.Time
 	created_at           *time.Time
@@ -90320,6 +90321,42 @@ func (m *MCPOAuthClientMutation) ResetRedirectUris() {
 	m.redirect_uris = nil
 }
 
+// SetAllowedScopes sets the "allowed_scopes" field.
+func (m *MCPOAuthClientMutation) SetAllowedScopes(s string) {
+	m.allowed_scopes = &s
+}
+
+// AllowedScopes returns the value of the "allowed_scopes" field in the mutation.
+func (m *MCPOAuthClientMutation) AllowedScopes() (r string, exists bool) {
+	v := m.allowed_scopes
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAllowedScopes returns the old "allowed_scopes" field's value of the MCPOAuthClient entity.
+// If the MCPOAuthClient object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *MCPOAuthClientMutation) OldAllowedScopes(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAllowedScopes is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAllowedScopes requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAllowedScopes: %w", err)
+	}
+	return oldValue.AllowedScopes, nil
+}
+
+// ResetAllowedScopes resets all changes to the "allowed_scopes" field.
+func (m *MCPOAuthClientMutation) ResetAllowedScopes() {
+	m.allowed_scopes = nil
+}
+
 // SetRegistrationIPHash sets the "registration_ip_hash" field.
 func (m *MCPOAuthClientMutation) SetRegistrationIPHash(s string) {
 	m.registration_ip_hash = &s
@@ -90524,7 +90561,7 @@ func (m *MCPOAuthClientMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *MCPOAuthClientMutation) Fields() []string {
-	fields := make([]string, 0, 7)
+	fields := make([]string, 0, 8)
 	if m.client_id != nil {
 		fields = append(fields, mcpoauthclient.FieldClientID)
 	}
@@ -90533,6 +90570,9 @@ func (m *MCPOAuthClientMutation) Fields() []string {
 	}
 	if m.redirect_uris != nil {
 		fields = append(fields, mcpoauthclient.FieldRedirectUris)
+	}
+	if m.allowed_scopes != nil {
+		fields = append(fields, mcpoauthclient.FieldAllowedScopes)
 	}
 	if m.registration_ip_hash != nil {
 		fields = append(fields, mcpoauthclient.FieldRegistrationIPHash)
@@ -90560,6 +90600,8 @@ func (m *MCPOAuthClientMutation) Field(name string) (ent.Value, bool) {
 		return m.ClientName()
 	case mcpoauthclient.FieldRedirectUris:
 		return m.RedirectUris()
+	case mcpoauthclient.FieldAllowedScopes:
+		return m.AllowedScopes()
 	case mcpoauthclient.FieldRegistrationIPHash:
 		return m.RegistrationIPHash()
 	case mcpoauthclient.FieldLastUsedAt:
@@ -90583,6 +90625,8 @@ func (m *MCPOAuthClientMutation) OldField(ctx context.Context, name string) (ent
 		return m.OldClientName(ctx)
 	case mcpoauthclient.FieldRedirectUris:
 		return m.OldRedirectUris(ctx)
+	case mcpoauthclient.FieldAllowedScopes:
+		return m.OldAllowedScopes(ctx)
 	case mcpoauthclient.FieldRegistrationIPHash:
 		return m.OldRegistrationIPHash(ctx)
 	case mcpoauthclient.FieldLastUsedAt:
@@ -90620,6 +90664,13 @@ func (m *MCPOAuthClientMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetRedirectUris(v)
+		return nil
+	case mcpoauthclient.FieldAllowedScopes:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAllowedScopes(v)
 		return nil
 	case mcpoauthclient.FieldRegistrationIPHash:
 		v, ok := value.(string)
@@ -90721,6 +90772,9 @@ func (m *MCPOAuthClientMutation) ResetField(name string) error {
 		return nil
 	case mcpoauthclient.FieldRedirectUris:
 		m.ResetRedirectUris()
+		return nil
+	case mcpoauthclient.FieldAllowedScopes:
+		m.ResetAllowedScopes()
 		return nil
 	case mcpoauthclient.FieldRegistrationIPHash:
 		m.ResetRegistrationIPHash()

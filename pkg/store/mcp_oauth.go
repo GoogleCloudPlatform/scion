@@ -45,6 +45,7 @@ type MCPOAuthClient struct {
 	ClientID           string
 	ClientName         string
 	RedirectURIs       []string
+	AllowedScopes      []string
 	RegistrationIPHash string
 	LastUsedAt         *time.Time
 	CreatedAt          time.Time
@@ -91,6 +92,20 @@ type MCPOAuthGrant struct {
 // ValidateBoundary enforces the boundary_kind / project_id invariant.
 func (g *MCPOAuthGrant) ValidateBoundary() error {
 	return validateMCPOAuthBoundary(g.BoundaryKind, g.ProjectID)
+}
+
+// NormalizedCeiling returns the grant's frozen permission ceiling.
+func (g *MCPOAuthGrant) NormalizedCeiling() permissions.FrozenPermissionCeiling {
+	if g.CeilingVersion == int(permissions.CeilingVersionV1) && g.CeilingPermissionIDsSet {
+		ids := make([]string, len(g.CeilingPermissionIDs))
+		copy(ids, g.CeilingPermissionIDs)
+		return permissions.FrozenPermissionCeiling{
+			Version:       permissions.CeilingVersionV1,
+			PermissionIDs: ids,
+		}
+	}
+	// Fail closed for unspecified or unset ceilings on OAuth grants.
+	return permissions.FrozenPermissionCeiling{}
 }
 
 // MCPOAuthAuthCode is a single-use, short-lived OAuth 2.1 authorization code.

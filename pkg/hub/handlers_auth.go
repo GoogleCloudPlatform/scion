@@ -83,6 +83,10 @@ type UserResponse struct {
 	// 2.1 access token, populated only by handleAuthMe for CredentialKindOAuth.
 	OAuthResource string `json:"oauth_resource,omitempty"`
 
+	// OAuthScopes lists the granted OAuth 2.1 scope names on an MCP OAuth
+	// access token, populated only by handleAuthMe for CredentialKindOAuth.
+	OAuthScopes []string `json:"oauth_scopes,omitempty"`
+
 	// LoginIdentity describes the specific linked identity that authenticated
 	// the current session, populated by handleAuthMe when present.
 	LoginIdentity *LoginIdentityResponse `json:"loginIdentity,omitempty"`
@@ -923,8 +927,10 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var oauthResource string
+	var oauthScopes []string
 	if token != nil && token.CredentialKind() == CredentialKindOAuth {
 		oauthResource = token.OAuthResource()
+		oauthScopes = append([]string(nil), token.ScopedScopes()...)
 	}
 
 	var loginIdent *LoginIdentityResponse
@@ -960,6 +966,7 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		CredentialScope: credScope,
 		HubPublicURL:    hubPublicURL,
 		OAuthResource:   oauthResource,
+		OAuthScopes:     oauthScopes,
 		LoginIdentity:   loginIdent,
 	})
 }

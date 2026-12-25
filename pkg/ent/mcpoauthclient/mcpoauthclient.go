@@ -20,6 +20,8 @@ const (
 	FieldClientName = "client_name"
 	// FieldRedirectUris holds the string denoting the redirect_uris field in the database.
 	FieldRedirectUris = "redirect_uris"
+	// FieldAllowedScopes holds the string denoting the allowed_scopes field in the database.
+	FieldAllowedScopes = "allowed_scopes"
 	// FieldRegistrationIPHash holds the string denoting the registration_ip_hash field in the database.
 	FieldRegistrationIPHash = "registration_ip_hash"
 	// FieldLastUsedAt holds the string denoting the last_used_at field in the database.
@@ -38,6 +40,7 @@ var Columns = []string{
 	FieldClientID,
 	FieldClientName,
 	FieldRedirectUris,
+	FieldAllowedScopes,
 	FieldRegistrationIPHash,
 	FieldLastUsedAt,
 	FieldCreatedAt,
@@ -61,6 +64,8 @@ var (
 	DefaultClientName string
 	// RedirectUrisValidator is a validator for the "redirect_uris" field. It is called by the builders before save.
 	RedirectUrisValidator func(string) error
+	// DefaultAllowedScopes holds the default value on creation for the "allowed_scopes" field.
+	DefaultAllowedScopes string
 	// DefaultRegistrationIPHash holds the default value on creation for the "registration_ip_hash" field.
 	DefaultRegistrationIPHash string
 	// DefaultCreatedAt holds the default value on creation for the "created_at" field.
@@ -90,6 +95,11 @@ func ByClientName(opts ...sql.OrderTermOption) OrderOption {
 // ByRedirectUris orders the results by the redirect_uris field.
 func ByRedirectUris(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldRedirectUris, opts...).ToFunc()
+}
+
+// ByAllowedScopes orders the results by the allowed_scopes field.
+func ByAllowedScopes(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldAllowedScopes, opts...).ToFunc()
 }
 
 // ByRegistrationIPHash orders the results by the registration_ip_hash field.

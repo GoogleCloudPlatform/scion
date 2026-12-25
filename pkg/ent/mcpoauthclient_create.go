@@ -50,6 +50,20 @@ func (_c *MCPOAuthClientCreate) SetRedirectUris(v string) *MCPOAuthClientCreate 
 	return _c
 }
 
+// SetAllowedScopes sets the "allowed_scopes" field.
+func (_c *MCPOAuthClientCreate) SetAllowedScopes(v string) *MCPOAuthClientCreate {
+	_c.mutation.SetAllowedScopes(v)
+	return _c
+}
+
+// SetNillableAllowedScopes sets the "allowed_scopes" field if the given value is not nil.
+func (_c *MCPOAuthClientCreate) SetNillableAllowedScopes(v *string) *MCPOAuthClientCreate {
+	if v != nil {
+		_c.SetAllowedScopes(*v)
+	}
+	return _c
+}
+
 // SetRegistrationIPHash sets the "registration_ip_hash" field.
 func (_c *MCPOAuthClientCreate) SetRegistrationIPHash(v string) *MCPOAuthClientCreate {
 	_c.mutation.SetRegistrationIPHash(v)
@@ -159,6 +173,10 @@ func (_c *MCPOAuthClientCreate) defaults() {
 		v := mcpoauthclient.DefaultClientName
 		_c.mutation.SetClientName(v)
 	}
+	if _, ok := _c.mutation.AllowedScopes(); !ok {
+		v := mcpoauthclient.DefaultAllowedScopes
+		_c.mutation.SetAllowedScopes(v)
+	}
 	if _, ok := _c.mutation.RegistrationIPHash(); !ok {
 		v := mcpoauthclient.DefaultRegistrationIPHash
 		_c.mutation.SetRegistrationIPHash(v)
@@ -193,6 +211,9 @@ func (_c *MCPOAuthClientCreate) check() error {
 		if err := mcpoauthclient.RedirectUrisValidator(v); err != nil {
 			return &ValidationError{Name: "redirect_uris", err: fmt.Errorf(`ent: validator failed for field "MCPOAuthClient.redirect_uris": %w`, err)}
 		}
+	}
+	if _, ok := _c.mutation.AllowedScopes(); !ok {
+		return &ValidationError{Name: "allowed_scopes", err: errors.New(`ent: missing required field "MCPOAuthClient.allowed_scopes"`)}
 	}
 	if _, ok := _c.mutation.RegistrationIPHash(); !ok {
 		return &ValidationError{Name: "registration_ip_hash", err: errors.New(`ent: missing required field "MCPOAuthClient.registration_ip_hash"`)}
@@ -247,6 +268,10 @@ func (_c *MCPOAuthClientCreate) createSpec() (*MCPOAuthClient, *sqlgraph.CreateS
 	if value, ok := _c.mutation.RedirectUris(); ok {
 		_spec.SetField(mcpoauthclient.FieldRedirectUris, field.TypeString, value)
 		_node.RedirectUris = value
+	}
+	if value, ok := _c.mutation.AllowedScopes(); ok {
+		_spec.SetField(mcpoauthclient.FieldAllowedScopes, field.TypeString, value)
+		_node.AllowedScopes = value
 	}
 	if value, ok := _c.mutation.RegistrationIPHash(); ok {
 		_spec.SetField(mcpoauthclient.FieldRegistrationIPHash, field.TypeString, value)
@@ -349,6 +374,18 @@ func (u *MCPOAuthClientUpsert) SetRedirectUris(v string) *MCPOAuthClientUpsert {
 // UpdateRedirectUris sets the "redirect_uris" field to the value that was provided on create.
 func (u *MCPOAuthClientUpsert) UpdateRedirectUris() *MCPOAuthClientUpsert {
 	u.SetExcluded(mcpoauthclient.FieldRedirectUris)
+	return u
+}
+
+// SetAllowedScopes sets the "allowed_scopes" field.
+func (u *MCPOAuthClientUpsert) SetAllowedScopes(v string) *MCPOAuthClientUpsert {
+	u.Set(mcpoauthclient.FieldAllowedScopes, v)
+	return u
+}
+
+// UpdateAllowedScopes sets the "allowed_scopes" field to the value that was provided on create.
+func (u *MCPOAuthClientUpsert) UpdateAllowedScopes() *MCPOAuthClientUpsert {
+	u.SetExcluded(mcpoauthclient.FieldAllowedScopes)
 	return u
 }
 
@@ -490,6 +527,20 @@ func (u *MCPOAuthClientUpsertOne) SetRedirectUris(v string) *MCPOAuthClientUpser
 func (u *MCPOAuthClientUpsertOne) UpdateRedirectUris() *MCPOAuthClientUpsertOne {
 	return u.Update(func(s *MCPOAuthClientUpsert) {
 		s.UpdateRedirectUris()
+	})
+}
+
+// SetAllowedScopes sets the "allowed_scopes" field.
+func (u *MCPOAuthClientUpsertOne) SetAllowedScopes(v string) *MCPOAuthClientUpsertOne {
+	return u.Update(func(s *MCPOAuthClientUpsert) {
+		s.SetAllowedScopes(v)
+	})
+}
+
+// UpdateAllowedScopes sets the "allowed_scopes" field to the value that was provided on create.
+func (u *MCPOAuthClientUpsertOne) UpdateAllowedScopes() *MCPOAuthClientUpsertOne {
+	return u.Update(func(s *MCPOAuthClientUpsert) {
+		s.UpdateAllowedScopes()
 	})
 }
 
@@ -806,6 +857,20 @@ func (u *MCPOAuthClientUpsertBulk) SetRedirectUris(v string) *MCPOAuthClientUpse
 func (u *MCPOAuthClientUpsertBulk) UpdateRedirectUris() *MCPOAuthClientUpsertBulk {
 	return u.Update(func(s *MCPOAuthClientUpsert) {
 		s.UpdateRedirectUris()
+	})
+}
+
+// SetAllowedScopes sets the "allowed_scopes" field.
+func (u *MCPOAuthClientUpsertBulk) SetAllowedScopes(v string) *MCPOAuthClientUpsertBulk {
+	return u.Update(func(s *MCPOAuthClientUpsert) {
+		s.SetAllowedScopes(v)
+	})
+}
+
+// UpdateAllowedScopes sets the "allowed_scopes" field to the value that was provided on create.
+func (u *MCPOAuthClientUpsertBulk) UpdateAllowedScopes() *MCPOAuthClientUpsertBulk {
+	return u.Update(func(s *MCPOAuthClientUpsert) {
+		s.UpdateAllowedScopes()
 	})
 }
 
