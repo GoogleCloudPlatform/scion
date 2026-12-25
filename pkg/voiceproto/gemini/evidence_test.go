@@ -431,6 +431,33 @@ func TestGeminiPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 			}
 		})
 
+		// Gemini carries no transcript evidence, so punctuation can neither
+		// recognize nor authorize a send: every paired request and question
+		// stays at zero dispatches.
+		t.Run("Punctuation_Pairs_NoDispatch_"+label, func(t *testing.T) {
+			for _, text := range []string{
+				"Could you tell Build in Atlas the test passed",
+				"Could you tell Build in Atlas the test passed?",
+				"Tell Build in Atlas the test passed",
+				"Tell Build in Atlas the test passed?",
+				"Did you tell Build in Atlas the test passed?",
+				"What did Build in Atlas say?",
+				"Any pending replies?",
+			} {
+				sess, _, disp, ev, _ := runCase(t, autoTurns, providertest.EvidenceScript{
+					Text: text,
+					Mode: providertest.EvidenceBeforeTool,
+				})
+				if ev == nil || !ev.Unavailable || ev.Final || ev.Text != "" {
+					t.Fatalf("%q: evidence = %+v, want Unavailable with no text", text, ev)
+				}
+				if got := disp.DispatchCalls("req_ab"); got != 0 || len(disp.SentDMs()) != 0 {
+					t.Fatalf("%q dispatched (calls=%d dms=%d), want 0", text, got, len(disp.SentDMs()))
+				}
+				assertNoRecipientLeaked(t, sess.OutboundMessages())
+			}
+		})
+
 		t.Run("CaseB_Unsupported_"+label, func(t *testing.T) {
 			sess, _, disp, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
 				Text: "what a nice day",

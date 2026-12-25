@@ -1861,7 +1861,7 @@ func TestDecide_Corpus(t *testing.T) {
 			wantReason: ReasonNoIntent,
 		},
 		{
-			name: "terminal_question_body_without_question_mark_not_send_intent",
+			name: "terminal_question_imperative_verified_request_drafts",
 			in: Input{
 				Evidence:  finalEvidence("Tell Build ship it?"),
 				Call:      ProposedCall{TargetHint: "build", Body: "ship it"},
@@ -1869,8 +1869,8 @@ func TestDecide_Corpus(t *testing.T) {
 				Directory: dir,
 				Origin:    OriginSpeech,
 			},
-			wantKind:   VerdictQuiet,
-			wantReason: ReasonNoIntent,
+			wantKind:   VerdictDraft,
+			wantReason: ReasonVerbatimMatch,
 		},
 
 		// --- Negated, modal, and interrogative send-intent frames ---
