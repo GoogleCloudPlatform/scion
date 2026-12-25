@@ -760,18 +760,18 @@ func TestAgentPendingConfig_ResponsesRedactPendingSecretsForNonAttachViewer(t *t
 	})
 }
 
-// TestAgentPendingConfig_ReincarnateDoesNotApplyPendingYet pins the interim
-// behaviour until reincarnation applies pending edits (ptone/scion#3978): a
-// reincarnation neither applies nor clears the pending config, and a pending
-// container key is applied at the next start after it, over the value the
-// reincarnation set. ptone/scion#3978 changes this deliberately.
+// TestAgentPendingConfig_ReincarnateApplyPendingFalse verifies that passing
+// applyPending: false on reincarnate leaves the pending config in place so a
+// pending container key is applied at the next start after it (over the value
+// the reincarnation set), while default reincarnate applies pending edits
+// (ptone/scion#3978).
 func TestAgentPendingConfig_ReincarnateDoesNotApplyPendingYet(t *testing.T) {
 	srv, s, disp, agent := heldEditsFixture(t, state.PhaseRunning)
 	patchPending(t, srv, agent.ID, map[string]interface{}{
 		"config": map[string]interface{}{"model": "held-model", "system_prompt": "held prompt"},
 	})
 
-	rec := reincarnateAsDev(t, srv, agent.ID, ReincarnateAgentRequest{Model: "reincarnated-model"})
+	rec := reincarnateAsDev(t, srv, agent.ID, ReincarnateAgentRequest{Model: "reincarnated-model", ApplyPending: boolPtr(false)})
 	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
 	waitForReincarnationSettled(t, s, agent.ID)
 

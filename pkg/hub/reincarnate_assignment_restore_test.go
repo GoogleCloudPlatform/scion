@@ -439,9 +439,13 @@ func TestReincarnateSoftDeleteDuringReincarnationRestoresPriorOnRestore(t *testi
 // soft-deleted agent so a later restore brings it back (ptone/scion#3978).
 func TestReincarnateAssignmentRestore_SAClearRollback(t *testing.T) {
 	t.Run("live agent reactivates replaced assignment", func(t *testing.T) {
-		f := newClaimedAssignmentFixture(t, false)
+		spc := newSPCFixture(t)
+		previous := spc.record(t, nil)
 		ctx := context.Background()
-		a := mustGetAgent(t, f.s, f.agent.ID)
+		a := mustGetAgent(t, spc.s, spc.agent.ID)
+		claimedAt := time.Now().Truncate(time.Microsecond)
+		a.ReincarnationState = store.ReincarnationStatePending
+		a.ReincarnationUpdatedAt = &claimedAt
 		rec := &store.AgentReincarnation{
 			AgentID:               a.ID,
 			FromGeneration:        a.Generation,
@@ -449,35 +453,39 @@ func TestReincarnateAssignmentRestore_SAClearRollback(t *testing.T) {
 			State:                 store.AgentReincarnationStatePending,
 			PreviousAppliedConfig: a.AppliedConfig,
 		}
-		require.NoError(t, reincarnateClaimTxWithSA(ctx, f.srv, a, rec, nil, reincarnateSAUpdate{Clear: true}, AuditActor{}))
-		assert.Empty(t, activeAssignments(t, f.s, a.ID), "claim deactivated the active assignment")
-		assert.Equal(t, 1, countDeactivatedAssignments(t, f.s, a.ID, f.previous.ID,
+		require.NoError(t, reincarnateClaimTxWithSA(ctx, spc.srv, a, rec, nil, reincarnateSAUpdate{Clear: true}, AuditActor{}))
+		assert.Empty(t, activeAssignments(t, spc.s, a.ID), "claim deactivated the active assignment")
+		assert.Equal(t, 1, countDeactivatedAssignments(t, spc.s, a.ID, previous.ID,
 			store.EdgeDeactivationReincarnateReplaced, rec.ID))
 
 		// Advance to provisioning and fail; restore must reactivate the prior row.
-		_, ok, err := f.srv.tryAdvanceReincarnation(ctx, rec.ID, store.AgentReincarnationStatePending, store.AgentReincarnationStateStopping, reincarnationStepMaxAttempts, nil)
+		_, ok, err := spc.srv.tryAdvanceReincarnation(ctx, rec.ID, store.AgentReincarnationStatePending, store.AgentReincarnationStateStopping, reincarnationStepMaxAttempts, nil)
 		require.NoError(t, err)
 		require.True(t, ok)
-		_, ok, err = f.srv.tryAdvanceReincarnation(ctx, rec.ID, store.AgentReincarnationStateStopping, store.AgentReincarnationStateProvisioning, reincarnationStepMaxAttempts, nil)
+		_, ok, err = spc.srv.tryAdvanceReincarnation(ctx, rec.ID, store.AgentReincarnationStateStopping, store.AgentReincarnationStateProvisioning, reincarnationStepMaxAttempts, nil)
 		require.NoError(t, err)
 		require.True(t, ok)
 
-		f.srv.failReincarnation(ctx, a.ID, rec.ID, store.AgentReincarnationStateProvisioning, "reprovision failed", rec.PreviousAppliedConfig)
-		rows := activeAssignments(t, f.s, a.ID)
+		spc.srv.failReincarnation(ctx, a.ID, rec.ID, store.AgentReincarnationStateProvisioning, "reprovision failed", rec.PreviousAppliedConfig)
+		rows := activeAssignments(t, spc.s, a.ID)
 		require.Len(t, rows, 1, "prior assignment must be reactivated")
-		assert.Equal(t, f.previous.ID, rows[0].ID)
-		sum := auditSummary(t, f.s, mutationTypeAgentReincarnateAssignmentRestore, a.ID)
+		assert.Equal(t, previous.ID, rows[0].ID)
+		sum := auditSummary(t, spc.s, mutationTypeAgentReincarnateAssignmentRestore, a.ID)
 		assert.Equal(t, rec.ID, sum["reincarnation_id"])
 		assert.EqualValues(t, 0, sum["deactivated"])
 		assert.EqualValues(t, 1, sum["reactivated"])
 	})
 
 	t.Run("soft-deleted agent re-marks replaced assignment for restore", func(t *testing.T) {
-		f := newClaimedAssignmentFixture(t, false)
-		f.srv.SetDispatcher(&engineStubDispatcher{})
-		f.srv.config.SoftDeleteRetention = time.Hour
+		spc := newSPCFixture(t)
+		previous := spc.record(t, nil)
+		spc.srv.SetDispatcher(&engineStubDispatcher{})
+		spc.srv.config.SoftDeleteRetention = time.Hour
 		ctx := context.Background()
-		a := mustGetAgent(t, f.s, f.agent.ID)
+		a := mustGetAgent(t, spc.s, spc.agent.ID)
+		claimedAt := time.Now().Truncate(time.Microsecond)
+		a.ReincarnationState = store.ReincarnationStatePending
+		a.ReincarnationUpdatedAt = &claimedAt
 		rec := &store.AgentReincarnation{
 			AgentID:               a.ID,
 			FromGeneration:        a.Generation,
@@ -485,28 +493,28 @@ func TestReincarnateAssignmentRestore_SAClearRollback(t *testing.T) {
 			State:                 store.AgentReincarnationStatePending,
 			PreviousAppliedConfig: a.AppliedConfig,
 		}
-		require.NoError(t, reincarnateClaimTxWithSA(ctx, f.srv, a, rec, nil, reincarnateSAUpdate{Clear: true}, AuditActor{}))
-		assert.Empty(t, activeAssignments(t, f.s, a.ID))
+		require.NoError(t, reincarnateClaimTxWithSA(ctx, spc.srv, a, rec, nil, reincarnateSAUpdate{Clear: true}, AuditActor{}))
+		assert.Empty(t, activeAssignments(t, spc.s, a.ID))
 
-		softDeleteForTest(t, f.srv, a.ID)
-		deleted := mustGetAgent(t, f.s, a.ID)
+		softDeleteForTest(t, spc.srv, a.ID)
+		deleted := mustGetAgent(t, spc.s, a.ID)
 		require.False(t, deleted.DeletedAt.IsZero())
 		require.NotEmpty(t, deleted.SoftDeleteOpID)
 
 		// Fail the reincarnation while soft-deleted.
-		f.srv.writeFailedAgent(ctx, a.ID, rec.ID, store.EdgeDeactivationReincarnatePendingSwept, "swept", rec.PreviousAppliedConfig, time.Now())
-		assert.Empty(t, activeAssignments(t, f.s, a.ID), "nothing becomes active while deleted")
-		assert.Equal(t, 1, countDeactivatedAssignments(t, f.s, a.ID, f.previous.ID,
+		spc.srv.writeFailedAgent(ctx, a.ID, rec.ID, store.EdgeDeactivationReincarnatePendingSwept, "swept", rec.PreviousAppliedConfig, time.Now())
+		assert.Empty(t, activeAssignments(t, spc.s, a.ID), "nothing becomes active while deleted")
+		assert.Equal(t, 1, countDeactivatedAssignments(t, spc.s, a.ID, previous.ID,
 			store.EdgeDeactivationAgentSoftDelete, deleted.SoftDeleteOpID), "replaced row re-marked for soft-delete restore")
-		sum := auditSummary(t, f.s, mutationTypeAgentReincarnateAssignmentRestore, a.ID)
+		sum := auditSummary(t, spc.s, mutationTypeAgentReincarnateAssignmentRestore, a.ID)
 		assert.EqualValues(t, 1, sum["remarked"])
 		assert.EqualValues(t, 0, sum["reactivated"])
 
 		// Restoring the agent returns the original assignment.
-		res := restoreForTest(t, f.srv, a.ID)
+		res := restoreForTest(t, spc.srv, a.ID)
 		require.Equal(t, http.StatusOK, res.Code, res.Body.String())
-		rows := activeAssignments(t, f.s, a.ID)
+		rows := activeAssignments(t, spc.s, a.ID)
 		require.Len(t, rows, 1)
-		assert.Equal(t, f.previous.ID, rows[0].ID)
+		assert.Equal(t, previous.ID, rows[0].ID)
 	})
 }

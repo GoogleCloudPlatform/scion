@@ -597,8 +597,10 @@ func TestReincarnatePending_ShellAgentS7AndSameRoleRepair(t *testing.T) {
 		srv, s, project, broker := setupReincarnateTestServer(t, disp)
 		setHeldEditsExperiment(t, srv, true)
 
-		owner := &store.User{ID: api.NewUUID(), Email: "shell-owner@example.com", DisplayName: "Owner", Role: store.UserRoleMember, Status: "active"}
-		require.NoError(t, s.CreateUser(context.Background(), owner))
+		ownerID := api.NewUUID()
+		createTestUserWithProjectRole(t, s, ownerID, "shell-owner@example.com", project.ID, store.ProjectRoleMember)
+		owner, err := s.GetUser(context.Background(), ownerID)
+		require.NoError(t, err)
 		adminID := api.NewUUID()
 		createTestUserWithProjectRole(t, s, adminID, "shell-admin@example.com", project.ID, store.ProjectRoleAdmin)
 		otherAdmin, err := s.GetUser(context.Background(), adminID)
