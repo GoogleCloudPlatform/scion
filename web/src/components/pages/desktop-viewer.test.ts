@@ -157,7 +157,7 @@ describe('scion-page-desktop-viewer', () => {
     vi.stubGlobal('WebSocket', wsCtor);
 
     let resolveFetch: ((res: Response) => void) | null = null;
-    vi.spyOn(globalThis, 'fetch').mockImplementation(
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
       () =>
         new Promise<Response>((resolve) => {
           resolveFetch = resolve;
@@ -169,12 +169,15 @@ describe('scion-page-desktop-viewer', () => {
       el.projectId = 'proj-1';
       el.desktopId = 'desk-unmount';
       document.body.appendChild(el);
-      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(resolveFetch).not.toBeNull();
 
       // Unmount while the initial GET /api/v1/desktops/{id} request is still pending.
       el.remove();
 
-      resolveFetch?.(
+      resolveFetch!(
         new Response(
           JSON.stringify({
             id: 'desk-unmount',
@@ -194,8 +197,11 @@ describe('scion-page-desktop-viewer', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         )
       );
-      await Promise.resolve();
-      await Promise.resolve();
+
+      // Flush the full apiFetch -> res.json() -> loadDesktop -> bootWhenEnabled chain.
+      for (let i = 0; i < 10; i++) {
+        await vi.advanceTimersByTimeAsync(0);
+      }
       await el.updateComplete;
 
       expect(wsCtor).not.toHaveBeenCalled();
@@ -214,7 +220,7 @@ describe('scion-page-desktop-viewer', () => {
     vi.stubGlobal('WebSocket', wsCtor);
 
     let resolveFetch: ((res: Response) => void) | null = null;
-    vi.spyOn(globalThis, 'fetch').mockImplementation(
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
       () =>
         new Promise<Response>((resolve) => {
           resolveFetch = resolve;
@@ -226,12 +232,15 @@ describe('scion-page-desktop-viewer', () => {
       el.projectId = 'proj-1';
       el.desktopId = 'desk-flag-off';
       document.body.appendChild(el);
-      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(resolveFetch).not.toBeNull();
 
       // Disable hub.desktops while the initial desktop fetch is in flight.
       setFeatureFlag(DESKTOPS_FLAG, false);
 
-      resolveFetch?.(
+      resolveFetch!(
         new Response(
           JSON.stringify({
             id: 'desk-flag-off',
@@ -251,8 +260,11 @@ describe('scion-page-desktop-viewer', () => {
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         )
       );
-      await Promise.resolve();
-      await Promise.resolve();
+
+      // Flush the full apiFetch -> res.json() -> loadDesktop -> bootWhenEnabled chain.
+      for (let i = 0; i < 10; i++) {
+        await vi.advanceTimersByTimeAsync(0);
+      }
       await el.updateComplete;
 
       expect(wsCtor).not.toHaveBeenCalled();
