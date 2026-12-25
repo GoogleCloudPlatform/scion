@@ -7082,3 +7082,49 @@ type PersonalDelegateStore interface {
 	// enforce the Phase 1 reply-only invariant on delegate DMs.
 	ConversationHasDelegateMessage(ctx context.Context, conversationID, delegateID string) (bool, error)
 }
+
+// PresenceStore manages Scion-wide user presence leases and materialized
+// coarse states (ptone/scion#12774). Exposed via (*CompositeStore).Presence()
+// rather than embedded in store.Store.
+type PresenceStore interface {
+	// UpsertPresenceLease atomically upserts (userID, clientID), enforces the
+	// per-user maxLeases cap (evicting oldest updated_at on overflow), and
+	// recomputes effective state across non-expired leases.
+	UpsertPresenceLease(ctx context.Context, userID, clientID string, state PresenceState, sessionGen int64, now, expiresAt time.Time, maxLeases int) (PresenceTransition, error)
+
+	// DeletePresenceLease deletes a single (userID, clientID) lease and
+	// recomputes effective state from remaining non-expired leases.
+	DeletePresenceLease(ctx context.Context, userID, clientID string, now time.Time) (PresenceTransition, error)
+
+	// ClearUserPresence deletes all leases for userID and transitions
+	// user_presence_states to offline. When resetHysteresis is true, also
+	// clears reserved debounced_online and pending_offline_at columns.
+	ClearUserPresence(ctx context.Context, userID string, now time.Time, resetHysteresis bool) (PresenceTransition, error)
+
+	// DeleteUserPresenceData hard-deletes all user_presence_leases and
+	// user_presence_states rows for userID (used in account deletion and
+	// user-merge cascades).
+	DeleteUserPresenceData(ctx context.Context, userID string) error
+
+	// SweepExpiredPresenceLeases deletes up to batchSize leases with
+	// expires_at <= now under a transaction-scoped Postgres advisory lock
+	// (no-op on SQLite) and recomputes effective state for affected users.
+	SweepExpiredPresenceLeases(ctx context.Context, now time.Time, batchSize int) ([]PresenceTransition, error)
+
+	// GetUserPresenceState returns the current effective state for userID from
+	// non-expired leases (active > away > offline).
+	GetUserPresenceState(ctx context.Context, userID string, now time.Time) (PresenceState, error)
+
+	// GetProjectPresenceStates returns active/away states for active members
+	// of projectID who have active user status and compatible visibility
+	// (shared_projects for agents; shared_projects or users_only for humans).
+	// Offline, hidden, and non-active users are omitted.
+	GetProjectPresenceStates(ctx context.Context, projectID string, now time.Time, callerIsAgent bool) (map[string]PresenceState, error)
+
+	// ListUserActiveProjectIDs returns the project IDs in which userID holds
+	// an active membership (RoleDefinition.ConfersProjectMembership).
+	ListUserActiveProjectIDs(ctx context.Context, userID string) ([]string, error)
+
+	// ListUserPresenceLeases returns all stored leases for userID.
+	ListUserPresenceLeases(ctx context.Context, userID string) ([]*UserPresenceLease, error)
+}

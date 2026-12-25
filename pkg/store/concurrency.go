@@ -444,6 +444,11 @@ const (
 	// ensuring at most one replica per tick purges old confirmed rows.
 	LockTrajectoryRetention AdvisoryLockKey = 0x5C100053
 
+	// LockUserPresenceSweep guards the periodic Scion-wide user presence
+	// lease-expiry sweep (ptone/scion#12774) via transaction-scoped
+	// pg_try_advisory_xact_lock so at most one Hub replica sweeps per tick.
+	LockUserPresenceSweep AdvisoryLockKey = 0x5C100054
+
 	// LockJiraHealthCheck guards the periodic Jira Cloud health sweep (Phase A4)
 	// and serializes site-change / disconnect operational-settings writes
 	// against the sweep (ptone/scion#10054, §3.3).
@@ -544,6 +549,13 @@ const (
 	// MigrateLocalToGCP across Hub replicas so external Secret Manager writes
 	// and DB row updates/deletes for the same secret cannot interleave.
 	LockSecretMutation AdvisoryLockKey = 0x5C10100F
+
+	// LockUserPresenceUser is the CLASS ID for per-user presence lease/state
+	// mutation serialization (ptone/scion#12774): a transaction-scoped
+	// pg_advisory_xact_lock(classid, objid) with objid StableProjectHash(userID),
+	// taken by PresenceStore write operations so the 16-lease cap and effective
+	// state recomputation are atomic under concurrent requests on PostgreSQL.
+	LockUserPresenceUser AdvisoryLockKey = 0x5C101010
 )
 
 // AdvisoryLocker is implemented by backends that can take a cluster-wide

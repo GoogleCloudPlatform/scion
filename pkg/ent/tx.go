@@ -324,6 +324,10 @@ type Tx struct {
 	UserExecContainer *UserExecContainerClient
 	// UserMerge is the client for interacting with the UserMerge builders.
 	UserMerge *UserMergeClient
+	// UserPresenceLease is the client for interacting with the UserPresenceLease builders.
+	UserPresenceLease *UserPresenceLeaseClient
+	// UserPresenceState is the client for interacting with the UserPresenceState builders.
+	UserPresenceState *UserPresenceStateClient
 	// UserTerminalWorkspace is the client for interacting with the UserTerminalWorkspace builders.
 	UserTerminalWorkspace *UserTerminalWorkspaceClient
 	// VoiceContinuation is the client for interacting with the VoiceContinuation builders.
@@ -635,6 +639,8 @@ func (tx *Tx) init() {
 	tx.UserDeletionAgent = NewUserDeletionAgentClient(tx.config)
 	tx.UserExecContainer = NewUserExecContainerClient(tx.config)
 	tx.UserMerge = NewUserMergeClient(tx.config)
+	tx.UserPresenceLease = NewUserPresenceLeaseClient(tx.config)
+	tx.UserPresenceState = NewUserPresenceStateClient(tx.config)
 	tx.UserTerminalWorkspace = NewUserTerminalWorkspaceClient(tx.config)
 	tx.VoiceContinuation = NewVoiceContinuationClient(tx.config)
 	tx.VoiceDevicePermission = NewVoiceDevicePermissionClient(tx.config)
