@@ -128,11 +128,12 @@ return ok
 		"FederatedUserIdentity": "federated",
 		"VisitorIdentity":       "federated",
 		// Test fakes.
-		"bindableFederatedAdmin":  "federated",
-		"bypassAgentsDevIdentity": "not attested",
-		"devTypedUserIdentity":    "not attested",
-		"federatedTestIdentity":   "not attested",
-		"wrappedScoped":           "not attested",
+		"bindableFederatedAdmin":   "federated",
+		"bypassAgentsDevIdentity":  "not attested",
+		"devTypedUserIdentity":     "not attested",
+		"federatedTestIdentity":    "not attested",
+		"unclassifiedUserIdentity": "not attested",
+		"wrappedScoped":            "not attested",
 	},
 }
 
