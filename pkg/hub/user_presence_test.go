@@ -75,6 +75,9 @@ func doPresenceRequest(
 
 func TestUserPresence_EndToEndAndSecurityInvariants(t *testing.T) {
 	srv, st := testServer(t)
+	pub := NewChannelEventPublisher()
+	defer pub.Close()
+	srv.SetEventPublisher(pub)
 	ctx := context.Background()
 
 	// Seed users: admin, userA (member of proj1), userB (member of proj1), userC (non-member).
