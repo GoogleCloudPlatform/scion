@@ -51,6 +51,7 @@ var expectedPolicyPrivateStateCallSites = map[string][]string{
 	"pkg/config/shared_dirs.go":                     {"project-configs"},
 	"pkg/config/workspace_records.go":               {"broker-workspaces"},
 	"pkg/harness/auth.go":                           {"project-configs", "agents"},
+	"pkg/hub/admin_settings.go":                     {"."},
 	"pkg/hub/admin_settings_db_unpersisted.go":      {"."},
 	"pkg/hub/handlers_integrations.go":              {"."},
 	"pkg/hub/handlers_projects_core.go":             {".", "projects", "project-configs"},
