@@ -37,7 +37,10 @@ import (
 // newUserHubClient is hubsync.NewUserHubClient with a refusal that names
 // where the endpoint came from.
 func newUserHubClient(endpoint string, opts ...hubclient.Option) (hubclient.Client, error) {
-	c, err := hubsync.NewUserHubClient(endpoint, opts...)
+	allOpts := make([]hubclient.Option, 0, len(opts)+1)
+	allOpts = append(allOpts, hubclient.WithResponseObserver(observeHubResponseHeaders))
+	allOpts = append(allOpts, opts...)
+	c, err := hubsync.NewUserHubClient(endpoint, allOpts...)
 	if err != nil {
 		return nil, hubTransportRefusal(endpoint, err)
 	}

@@ -155,3 +155,12 @@ func (s *Server) cliReleasesHandlers() *clireleases.Handlers {
 	d := cliReleasesDeps{s}
 	return clireleases.NewHandlers(clireleases.NewService(d), d)
 }
+
+func cliReleaseVersionHeadersMiddleware(s *Server) func(http.Handler) http.Handler {
+	svc := clireleases.NewService(cliReleasesDeps{s})
+	return clireleases.VersionHeadersMiddleware(
+		func(r *http.Request) bool { return GetIdentityFromContext(r.Context()) != nil },
+		version.Short,
+		svc.IsHostingEnabled,
+	)
+}

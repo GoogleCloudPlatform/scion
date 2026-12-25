@@ -28,11 +28,25 @@ import (
 	"time"
 )
 
+// Version and CLI hosting HTTP headers exchanged between CLI and Hub.
+const (
+	HeaderCLIVersion = "X-Scion-CLI-Version"
+	HeaderHubVersion = "X-Scion-Hub-Version"
+	HeaderCLIHosting = "X-Scion-CLI-Hosting"
+)
+
 // Transport provides HTTP transport with standard behaviors.
 type Transport struct {
 	BaseURL    string
 	HTTPClient *http.Client
 	UserAgent  string
+
+	// CLIVersion, when non-empty, is sent as X-Scion-CLI-Version on requests.
+	CLIVersion string
+
+	// ResponseObserver, when non-nil, is invoked with each received HTTP
+	// response (e.g., to inspect version skew headers).
+	ResponseObserver func(*http.Response)
 
 	// Optional retry configuration
 	MaxRetries int
@@ -78,6 +92,20 @@ func WithRetry(maxRetries int, wait time.Duration) TransportOption {
 func WithUserAgent(ua string) TransportOption {
 	return func(t *Transport) {
 		t.UserAgent = ua
+	}
+}
+
+// WithCLIVersion sets the X-Scion-CLI-Version header sent on Hub requests.
+func WithCLIVersion(v string) TransportOption {
+	return func(t *Transport) {
+		t.CLIVersion = strings.TrimSpace(v)
+	}
+}
+
+// WithResponseObserver registers a callback invoked with each HTTP response.
+func WithResponseObserver(fn func(*http.Response)) TransportOption {
+	return func(t *Transport) {
+		t.ResponseObserver = fn
 	}
 }
 
@@ -208,6 +236,9 @@ func (t *Transport) Do(ctx context.Context, req *http.Request) (*http.Response, 
 		break
 	}
 
+	if t.ResponseObserver != nil && resp != nil {
+		t.ResponseObserver(resp)
+	}
 	return resp, nil
 }
 
@@ -410,6 +441,9 @@ func (t *Transport) prepare(req *http.Request) error {
 	if t.UserAgent != "" {
 		req.Header.Set("User-Agent", t.UserAgent)
 	}
+	if t.CLIVersion != "" && req.Header.Get(HeaderCLIVersion) == "" {
+		req.Header.Set(HeaderCLIVersion, t.CLIVersion)
+	}
 	if t.Auth != nil {
 		if err := t.Auth.ApplyAuth(req); err != nil {
 			// The HTTP client will not receive req, so it cannot close the body.
@@ -460,6 +494,9 @@ func (t *Transport) DoNoRetry(ctx context.Context, req *http.Request) (*http.Res
 		}
 		return nil, fmt.Errorf("request failed: %w", redactURLError(err))
 	}
+	if t.ResponseObserver != nil && resp != nil {
+		t.ResponseObserver(resp)
+	}
 	return resp, nil
 }
 
@@ -490,11 +527,12 @@ func (t *Transport) AuthenticatedHTTPClient() *http.Client {
 	baseCheck := base.CheckRedirect
 	client := *base
 	client.Transport = &authRoundTripper{
-		base:  base.Transport,
-		other: withoutHubOnlyLayers(base.Transport),
-		auth:  t.Auth,
-		ua:    t.UserAgent,
-		hub:   hub,
+		base:       base.Transport,
+		other:      withoutHubOnlyLayers(base.Transport),
+		auth:       t.Auth,
+		ua:         t.UserAgent,
+		cliVersion: t.CLIVersion,
+		hub:        hub,
 	}
 	client.CheckRedirect = hubRedirectPolicy(hub, baseCheck)
 	return &client
@@ -591,10 +629,11 @@ func sameOrigin(u *url.URL, want origin) bool {
 // any other origin go through other (base without its hub-only layers),
 // without authentication. A nil base or other means http.DefaultTransport.
 type authRoundTripper struct {
-	base  http.RoundTripper
-	other http.RoundTripper
-	auth  Authenticator
-	ua    string
+	base       http.RoundTripper
+	other      http.RoundTripper
+	auth       Authenticator
+	ua         string
+	cliVersion string
 	// hub is the only origin that receives auth. It is the zero origin,
 	// which matches no request, when the BaseURL has no usable origin.
 	hub origin
@@ -617,6 +656,9 @@ func (rt *authRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 	}
 	base := rt.base
 	if sameOrigin(clone.URL, rt.hub) {
+		if rt.cliVersion != "" && clone.Header.Get(HeaderCLIVersion) == "" {
+			clone.Header.Set(HeaderCLIVersion, rt.cliVersion)
+		}
 		if rt.auth != nil {
 			if err := rt.auth.ApplyAuth(clone); err != nil {
 				// The base transport will not receive this request to close its body.

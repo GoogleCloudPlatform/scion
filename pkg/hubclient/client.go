@@ -30,6 +30,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/transportauth"
 	_ "github.com/GoogleCloudPlatform/scion/pkg/transportauth/cmdsource"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
+	"github.com/GoogleCloudPlatform/scion/pkg/version"
 )
 
 // Client is the interface for the Hub API client.
@@ -278,7 +279,7 @@ type client struct {
 // New creates a new Hub API client.
 func New(baseURL string, opts ...Option) (Client, error) {
 	c := &client{
-		transport: apiclient.NewTransport(baseURL),
+		transport: apiclient.NewTransport(baseURL, apiclient.WithCLIVersion(version.Short())),
 	}
 
 	for _, opt := range opts {
@@ -739,6 +740,14 @@ func WithAuthenticator(auth apiclient.Authenticator) Option {
 func WithHTTPClient(hc *http.Client) Option {
 	return func(c *client) {
 		c.transport.HTTPClient = hc
+	}
+}
+
+// WithResponseObserver registers a callback invoked with each HTTP response
+// received from the Hub (e.g., to inspect version skew headers).
+func WithResponseObserver(fn func(*http.Response)) Option {
+	return func(c *client) {
+		c.transport.ResponseObserver = fn
 	}
 }
 

@@ -10389,6 +10389,10 @@ func (s *Server) applyMiddleware(h http.Handler) http.Handler {
 		}
 	}
 
+	// Attach X-Scion-Hub-Version (and X-Scion-CLI-Hosting when active) on
+	// authenticated /api/* responses (after auth so identity is available).
+	h = cliReleaseVersionHeadersMiddleware(s)(h)
+
 	// Record user last-seen activity (after auth, so identity is available).
 	if s.userActivity != nil {
 		h = userActivityMiddleware(s.userActivity)(h)

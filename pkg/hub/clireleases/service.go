@@ -160,6 +160,19 @@ func (s *Service) requireStorage() (storage.Storage, error) {
 	return s.deps.Storage(), nil
 }
 
+// IsHostingEnabled reports whether both the hub.cli_releases experiment and
+// system.cli_releases_config.enabled are currently enabled.
+func (s *Service) IsHostingEnabled(ctx context.Context) bool {
+	if s == nil || s.deps == nil || !s.deps.ExperimentEnabled(experiments.HubCLIReleases) {
+		return false
+	}
+	if s.deps.Store() == nil {
+		return false
+	}
+	cfg, _, err := s.GetConfig(ctx)
+	return err == nil && cfg.Enabled
+}
+
 // GetConfig reads system.cli_releases_config and its CAS revision.
 // When absent, it returns DefaultConfig() with revision 0.
 func (s *Service) GetConfig(ctx context.Context) (Config, int64, error) {
