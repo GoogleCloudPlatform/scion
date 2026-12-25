@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest';
 import { getPreferredTimeZone, setPreferredTimeZone } from '../../utils/time.js';
-import { DECISIONS_FLAG, EXEC_CONTAINERS_FLAG, setFeatureFlag } from '../../utils/feature-flags.js';
+import {
+  DECISIONS_FLAG,
+  EXEC_CONTAINERS_FLAG,
+  USER_PRESENCE_FLAG,
+  setFeatureFlag,
+} from '../../utils/feature-flags.js';
 import {
   preselectRecommendedChoices,
   setPreselectRecommendedChoices,
@@ -1349,5 +1354,78 @@ describe('scion-page-profile-settings — execution container (ptone/scion#8819)
       element.shadowRoot.querySelector('[data-testid="exec-container-state"]')?.textContent?.trim()
     ).toBe('Stopped');
     expect(element.shadowRoot.querySelector('[data-testid="exec-container-picker"]')).toBeNull();
+  });
+});
+
+describe('scion-page-profile-settings — Presence visibility card (ptone/scion#12774)', () => {
+  beforeAll(async () => {
+    await import('./profile-settings.js');
+  });
+
+  afterEach(() => {
+    setFeatureFlag(USER_PRESENCE_FLAG, false);
+    vi.restoreAllMocks();
+    document.body.innerHTML = '';
+  });
+
+  it('hides the Presence card when hub.user_presence is off', async () => {
+    setFeatureFlag(USER_PRESENCE_FLAG, false);
+    const element = await createComponent(createFetchHandler({}));
+    expect(element.shadowRoot.querySelector('[data-testid="presence-settings-card"]')).toBeNull();
+  });
+
+  it('defaults to shared_projects and saves visibility changes via PATCH /api/v1/users/{id}', async () => {
+    setFeatureFlag(USER_PRESENCE_FLAG, true);
+    let patchedBody: Record<string, unknown> | null = null;
+    const element = await createComponent(
+      createFetchHandler({}, undefined, {}, (body) => {
+        patchedBody = body;
+        return { status: 200, body: { id: 'u1' } };
+      })
+    );
+
+    const card = element.shadowRoot.querySelector('[data-testid="presence-settings-card"]');
+    expect(card).not.toBeNull();
+    const group = card.querySelector('.presence-visibility-group') as AnyEl;
+    expect(group).not.toBeNull();
+    expect(group.value).toBe('shared_projects');
+
+    group.value = 'hidden';
+    group.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await new Promise((r) => setTimeout(r, 30));
+    await element.updateComplete;
+
+    expect(patchedBody).toEqual({ preferences: { presence: { visibility: 'hidden' } } });
+    expect(group.value).toBe('hidden');
+  });
+
+  it('hydrates users_only from /auth/me and reverts on PATCH error', async () => {
+    setFeatureFlag(USER_PRESENCE_FLAG, true);
+    const element = await createComponent(
+      createFetchHandler(
+        {},
+        undefined,
+        {
+          body: {
+            id: 'u1',
+            email: 'u1@example.com',
+            displayName: 'User One',
+            preferences: { presence: { visibility: 'users_only' } },
+          },
+        },
+        () => ({ status: 500, body: { error: { message: 'server error' } } })
+      )
+    );
+
+    const group = element.shadowRoot.querySelector('.presence-visibility-group') as AnyEl;
+    expect(group.value).toBe('users_only');
+
+    group.value = 'hidden';
+    group.dispatchEvent(new CustomEvent('sl-change', { bubbles: true, composed: true }));
+    await new Promise((r) => setTimeout(r, 30));
+    await element.updateComplete;
+
+    expect(group.value).toBe('users_only');
+    expect(element.shadowRoot.textContent).toContain('server error');
   });
 });
