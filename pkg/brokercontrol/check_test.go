@@ -489,3 +489,36 @@ func TestVolumeAllowed_UnresolvableIsRefused(t *testing.T) {
 		t.Fatal("a link leading outside the global directory was allowed")
 	}
 }
+
+func TestUpdateDirIsProtectedHostState(t *testing.T) {
+	var entry *namedEntry
+	for i := range namedEntries {
+		if namedEntries[i].rel == "update" {
+			entry = &namedEntries[i]
+		}
+	}
+	if entry == nil || entry.kind != Dir || entry.class != ClassHostState {
+		t.Fatalf("named entry for %q = %+v, want a Dir entry of class %q", "update", entry, ClassHostState)
+	}
+	if _, ok := floorOnlyNames["update"]; ok {
+		t.Fatalf("%q is also listed as floor-only", "update")
+	}
+	f := newFixture(t)
+	updateDir := filepath.Join(f.global, "update")
+	backupFile := filepath.Join(updateDir, "backup", "scion-v1.0.0")
+	write(t, backupFile)
+
+	_, err := Check(updateDir, VolumeAllowed)
+	wantRefused(t, err, RuleEqual)
+	var re *RefusalError
+	if !errors.As(err, &re) || re.Class != ClassHostState {
+		t.Fatalf("Check(updateDir) class = %v, want %q", re, ClassHostState)
+	}
+
+	_, err = Check(backupFile, VolumeAllowed)
+	wantRefused(t, err, RuleInside)
+	re = nil
+	if !errors.As(err, &re) || re.Class != ClassHostState {
+		t.Fatalf("Check(backupFile) class = %v, want %q", re, ClassHostState)
+	}
+}
