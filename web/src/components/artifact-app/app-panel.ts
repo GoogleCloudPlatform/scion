@@ -34,6 +34,8 @@ import {
 } from '../../client/artifacts-app.js';
 import { formatRelative } from '../../utils/time.js';
 import type { AppDiagnosticCode } from './app-controller.js';
+import { matchZeroInputStatusAction } from './kit/index.js';
+import './web-status-check-adapter.js';
 
 @customElement('scion-app-panel')
 export class ScionAppPanel extends LitElement {
@@ -757,6 +759,19 @@ export class ScionAppPanel extends LitElement {
         >
           ${this.activeRequest ? this.renderRequestCard(this.activeRequest, false) : nothing}
         </div>
+        ${matchZeroInputStatusAction(this.actions)
+          ? html`
+              <scion-web-status-check-adapter
+                .artifactId=${this.artifactId}
+                .viewedSeq=${this.viewedSeq}
+                .isCurrentVersion=${this.isCurrentVersion}
+                .ownerDisplayName=${this.ownerDisplayName}
+                .ownerAvailability=${this.ownerAvailability}
+                .actions=${this.actions}
+                .appEnabled=${this.appEnabled}
+              ></scion-web-status-check-adapter>
+            `
+          : nothing}
         ${this.historyOpen
           ? html`
               <div

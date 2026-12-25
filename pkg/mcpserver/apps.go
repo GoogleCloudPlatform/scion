@@ -16,6 +16,7 @@ package mcpserver
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -24,6 +25,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -46,27 +48,35 @@ const (
 	// out of model-visible tool Content text and StructuredContent.
 	mcpAppMetaKey = "scion/app"
 
-	// appSurfaceWeb matches Phase 1 /api/v1/artifacts/{id}/app/load surface validation.
-	appSurfaceWeb = "web"
-
 	maxMountIDLength = 128
 
 	appRecentChecksLimit = 5
 )
 
-// appShellHTML is the static, immutable MCP Apps UI shell stub served at
+//go:embed appkit/scion-status-check-card.js
+var embeddedStatusCheckCardKitJS string
+
+//go:embed appkit/mcp-shell-adapter.js
+var embeddedMCPShellAdapterJS string
+
+// appShellHTML is the static, immutable MCP Apps UI shell served at
 // ui://scion/app-shell. It performs the MCP Apps bridge handshake and renders
-// an authenticated Scion web-link fallback; it does not implement an in-shell
-// action list, confirmation dialog, or iframe-initiated app_load/app_action/
-// app_wait calls. It contains zero viewer identity, bearer tokens, signed
-// bindings, artifact IDs, or version data, so hosts may preload and cache it
-// across distinct viewers without cross-viewer leakage.
+// an authenticated Scion web-link fallback; when open_app delivers the private
+// server-verified _meta["scion/app"].interactiveEligible=true hint and the
+// loaded manifest matches the reviewed zero-input checkOwner contract, it
+// mounts the shared <scion-status-check-card> kit element. It contains zero
+// viewer identity, bearer tokens, signed bindings, artifact IDs, or version
+// data, so hosts may preload and cache it across distinct viewers without
+// cross-viewer leakage.
 //
 // It never weakens frame-ancestors 'self', never embeds /api/v1/artifacts/view/,
 // and never splices untrusted app HTML into this privileged shell. Full HTML
 // viewing and collaborative review always hand off to the authenticated Scion
 // web URL.
-const appShellHTML = `<!doctype html>
+var appShellHTML = buildAppShellHTML()
+
+func buildAppShellHTML() string {
+	return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -84,6 +94,7 @@ body{margin:0;padding:12px;line-height:1.4;font-size:14px}
 .primary-link:focus-visible{outline:2px solid currentColor;outline-offset:2px;border-radius:2px}
 p{margin:6px 0 0}
 .muted{opacity:0.75;font-size:0.88rem}
+#interactive-mount{margin-top:10px}
 </style>
 </head>
 <body>
@@ -94,149 +105,17 @@ p{margin:6px 0 0}
       <a id="web-fallback-link" class="primary-link" rel="noopener noreferrer" target="_blank" hidden>Open in Scion Web</a>
     </div>
     <p id="app-status" class="muted">Waiting for preview details via MCP Apps bridge (io.modelcontextprotocol/ui).</p>
-    <p class="muted">This preview card does not render interactive controls in the host; interactive controls are only in Scion Web.</p>
+    <p id="preview-only-note" class="muted">This preview card does not render interactive controls in the host; interactive controls are only in Scion Web.</p>
+    <div id="interactive-mount" hidden></div>
   </section>
 </main>
 <script>
-(function(){
-  "use strict";
-  // Stateless shell state kept strictly in memory (never localStorage/URLs).
-  var state = { artifactId: null, seq: 0, mountId: null };
-  var nextId = 1;
-  var inflight = new Map();
-  var initId = null;
-  var initialized = false;
-  var lastWidth = 0;
-  var lastHeight = 0;
-  var resizeObserver = null;
-
-  function applyHostTheme(hostContext) {
-    if (!hostContext || (hostContext.theme !== "light" && hostContext.theme !== "dark")) return;
-    if (document.documentElement) {
-      if (document.documentElement.style) document.documentElement.style.colorScheme = hostContext.theme;
-      if (document.documentElement.dataset) document.documentElement.dataset.theme = hostContext.theme;
-    }
-  }
-
-  function measureSize() {
-    var target = document.body || document.getElementById("scion-app-shell") || document.documentElement;
-    if (!target) return null;
-    var rect = typeof target.getBoundingClientRect === "function" ? target.getBoundingClientRect() : null;
-    var rectW = rect && typeof rect.width === "number" && isFinite(rect.width) ? rect.width : 0;
-    var rectH = rect && typeof rect.height === "number" && isFinite(rect.height) ? rect.height : 0;
-    var scrollW = typeof target.scrollWidth === "number" && isFinite(target.scrollWidth) ? target.scrollWidth : 0;
-    var scrollH = typeof target.scrollHeight === "number" && isFinite(target.scrollHeight) ? target.scrollHeight : 0;
-    var width = Math.ceil(Math.max(rectW, scrollW));
-    var height = Math.ceil(Math.max(rectH, scrollH));
-    if (width <= 0 || height <= 0) return null;
-    return { width: width, height: height };
-  }
-
-  function notifySizeChanged() {
-    if (!initialized) return;
-    var size = measureSize();
-    if (!size) return;
-    if (size.width === lastWidth && size.height === lastHeight) return;
-    lastWidth = size.width;
-    lastHeight = size.height;
-    window.parent.postMessage({
-      jsonrpc: "2.0",
-      method: "ui/notifications/size-changed",
-      params: { width: size.width, height: size.height }
-    }, "*");
-  }
-
-  function observeSizeChanges() {
-    var target = document.body || document.getElementById("scion-app-shell") || document.documentElement;
-    var RO = typeof ResizeObserver === "function" ? ResizeObserver : (window && typeof window.ResizeObserver === "function" ? window.ResizeObserver : null);
-    if (RO && target) {
-      try {
-        resizeObserver = new RO(function() {
-          notifySizeChanged();
-        });
-        resizeObserver.observe(target);
-      } catch (_) {
-        resizeObserver = null;
-      }
-    }
-    window.addEventListener("resize", notifySizeChanged);
-    if (document.fonts) {
-      if (document.fonts.ready && typeof document.fonts.ready.then === "function") {
-        document.fonts.ready.then(notifySizeChanged, function() {});
-      }
-      if (typeof document.fonts.addEventListener === "function") {
-        document.fonts.addEventListener("loadingdone", notifySizeChanged);
-      }
-    }
-  }
-
-  function rpc(method, params) {
-    var id = nextId++;
-    return new Promise(function(resolve, reject) {
-      inflight.set(id, { resolve: resolve, reject: reject });
-      window.parent.postMessage({ jsonrpc: "2.0", id: id, method: method, params: params || {} }, "*");
-    });
-  }
-
-  window.addEventListener("message", function(ev) {
-    if (ev.source !== window.parent || !ev.data || ev.data.jsonrpc !== "2.0") return;
-    var msg = ev.data;
-    if (msg.id != null && inflight.has(msg.id)) {
-      var h = inflight.get(msg.id);
-      inflight.delete(msg.id);
-      if (msg.error) {
-        h.reject(msg.error);
-        return;
-      }
-      if (msg.id === initId && !initialized && "result" in msg) {
-        initialized = true;
-        if (msg.result && msg.result.hostContext) applyHostTheme(msg.result.hostContext);
-        window.parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} }, "*");
-        notifySizeChanged();
-      }
-      h.resolve(msg.result);
-      return;
-    }
-    if (msg.method === "ui/notifications/tool-result" && msg.params && msg.params.structuredContent) {
-      var sc = msg.params.structuredContent;
-      if (sc.title) document.getElementById("app-title").textContent = String(sc.title);
-      var link = document.getElementById("web-fallback-link");
-      var url = sc.web_url ? String(sc.web_url) : "";
-      if (/^https?:\/\//i.test(url)) {
-        link.href = url;
-        link.hidden = false;
-      } else {
-        link.removeAttribute("href");
-        link.hidden = true;
-      }
-      if (sc.artifact_id) {
-        state.artifactId = String(sc.artifact_id);
-        state.seq = Number(sc.seq || 0);
-        state.mountId = "mcp-" + Math.random().toString(36).slice(2) + "-" + Date.now();
-        var prefix = state.seq > 0 ? "Preview link card for version " + state.seq + ". " : "Preview link card. ";
-        document.getElementById("app-status").textContent = link.hidden
-          ? prefix + "Scion Web link is unavailable because the Hub public URL is not configured."
-          : prefix + "Open in Scion Web to use this app.";
-      }
-      notifySizeChanged();
-    }
-  });
-
-  observeSizeChanges();
-
-  initId = nextId;
-  rpc("ui/initialize", {
-    appInfo: { name: "scion-app-shell", version: "1.0.0" },
-    appCapabilities: {},
-    protocolVersion: "2026-01-26"
-  }).catch(function() {
-    document.getElementById("app-status").textContent = "Host bridge unavailable. Interactive controls are only in Scion Web.";
-  });
-})();
+` + embeddedStatusCheckCardKitJS + "\n" + embeddedMCPShellAdapterJS + `
 </script>
 </body>
 </html>
 `
+}
 
 // OpenAppInput is the input schema for the open_app tool.
 type OpenAppInput struct {
@@ -343,6 +222,18 @@ func appOnlyToolMeta() mcp.Meta {
 			"visibility": []string{"app"},
 		},
 	}
+}
+
+// interactiveHostVerified reports whether an explicit server-side host trust
+// verifier is configured and attests the current MCP request.
+func (s *Server) interactiveHostVerified(ctx context.Context, req *mcp.CallToolRequest) bool {
+	return s.opts.VerifyInteractiveHost != nil && s.opts.VerifyInteractiveHost(ctx, req)
+}
+
+// interactiveHostDenied reports whether an explicit server-side host trust
+// verifier is configured and rejected the current MCP request.
+func (s *Server) interactiveHostDenied(ctx context.Context, req *mcp.CallToolRequest) bool {
+	return s.opts.VerifyInteractiveHost != nil && !s.opts.VerifyInteractiveHost(ctx, req)
 }
 
 // artifactsAppsEnabled reports whether hub.artifacts_apps is enabled for this
@@ -536,10 +427,18 @@ func (s *Server) handleOpenApp(ctx context.Context, req *mcp.CallToolRequest, in
 		HostUISupported: uiSupported,
 		FallbackMode:    fallbackMode,
 	}
-	s.auditToolCall(req, auth, "open_app", "", "ok", http.StatusOK, time.Since(start))
-	return &mcp.CallToolResult{
+	res := &mcp.CallToolResult{
 		Content: []mcp.Content{&mcp.TextContent{Text: text}},
-	}, out, nil
+	}
+	if uiSupported && s.interactiveHostVerified(ctx, req) {
+		res.Meta = mcp.Meta{
+			mcpAppMetaKey: map[string]any{
+				"interactiveEligible": true,
+			},
+		}
+	}
+	s.auditToolCall(req, auth, "open_app", "", "ok", http.StatusOK, time.Since(start))
+	return res, out, nil
 }
 
 func (s *Server) handleAppLoad(ctx context.Context, req *mcp.CallToolRequest, in AppLoadToolInput) (*mcp.CallToolResult, AppLoadToolSummary, error) {
@@ -551,6 +450,10 @@ func (s *Server) handleAppLoad(ctx context.Context, req *mcp.CallToolRequest, in
 	if !s.artifactsAppsEnabled(ctx, auth.Credential) {
 		s.auditToolCall(req, auth, "app_load", "", "experiment_disabled", http.StatusNotFound, time.Since(start))
 		return toolErrorResult("interactive artifact apps are not enabled"), AppLoadToolSummary{}, nil
+	}
+	if s.interactiveHostDenied(ctx, req) {
+		s.auditToolCall(req, auth, "app_load", "", "host_unverified", http.StatusForbidden, time.Since(start))
+		return toolErrorResult("interactive app host trust is not verified"), AppLoadToolSummary{}, nil
 	}
 
 	in.ArtifactID = strings.TrimSpace(in.ArtifactID)
@@ -572,7 +475,7 @@ func (s *Server) handleAppLoad(ctx context.Context, req *mcp.CallToolRequest, in
 	loaded, err := s.backend.AppLoad(ctx, auth.Credential, in.ArtifactID, AppLoadRequest{
 		Seq:     in.Seq,
 		MountID: in.MountID,
-		Surface: appSurfaceWeb,
+		Surface: artifacts.AppSurfaceMCP,
 	})
 	if err != nil {
 		status := hubStatusCode(err)
@@ -608,6 +511,10 @@ func (s *Server) handleAppAction(ctx context.Context, req *mcp.CallToolRequest, 
 	if !s.artifactsAppsEnabled(ctx, auth.Credential) {
 		s.auditToolCall(req, auth, "app_action", "", "experiment_disabled", http.StatusNotFound, time.Since(start))
 		return toolErrorResult("interactive artifact apps are not enabled"), AppActionToolSummary{}, nil
+	}
+	if s.interactiveHostDenied(ctx, req) {
+		s.auditToolCall(req, auth, "app_action", "", "host_unverified", http.StatusForbidden, time.Since(start))
+		return toolErrorResult("interactive app host trust is not verified"), AppActionToolSummary{}, nil
 	}
 
 	in.ArtifactID = strings.TrimSpace(in.ArtifactID)
@@ -682,6 +589,10 @@ func (s *Server) handleAppRecentChecks(ctx context.Context, req *mcp.CallToolReq
 		s.auditToolCall(req, auth, "app_recent_checks", "", "experiment_disabled", http.StatusNotFound, time.Since(start))
 		return toolErrorResult("interactive artifact apps are not enabled"), AppRecentChecksToolSummary{}, nil
 	}
+	if s.interactiveHostDenied(ctx, req) {
+		s.auditToolCall(req, auth, "app_recent_checks", "", "host_unverified", http.StatusForbidden, time.Since(start))
+		return toolErrorResult("interactive app host trust is not verified"), AppRecentChecksToolSummary{}, nil
+	}
 
 	in.ArtifactID = strings.TrimSpace(in.ArtifactID)
 	if err := validatePathSegment("artifact_id", in.ArtifactID); err != nil {
@@ -724,6 +635,10 @@ func (s *Server) handleAppWait(ctx context.Context, req *mcp.CallToolRequest, in
 	if !s.artifactsAppsEnabled(ctx, auth.Credential) {
 		s.auditToolCall(req, auth, "app_wait", "", "experiment_disabled", http.StatusNotFound, time.Since(start))
 		return toolErrorResult("interactive artifact apps are not enabled"), AppWaitToolSummary{}, nil
+	}
+	if s.interactiveHostDenied(ctx, req) {
+		s.auditToolCall(req, auth, "app_wait", "", "host_unverified", http.StatusForbidden, time.Since(start))
+		return toolErrorResult("interactive app host trust is not verified"), AppWaitToolSummary{}, nil
 	}
 
 	in.ArtifactID = strings.TrimSpace(in.ArtifactID)
