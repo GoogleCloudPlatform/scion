@@ -398,9 +398,27 @@ func (s *Server) handleReincarnateAgent(w http.ResponseWriter, r *http.Request, 
 		}
 		targetHC = hc
 	}
-	// Resolve target broker first so passthrough authz and sandbox
-	// translation for explicit req.GCPIdentity or held pending gcp_identity
-	// target the destination broker on a move (ptone/scion#3978).
+	patch, ok := s.resolveReincarnatePatch(w, r, agent, project, req, targetHC)
+	if !ok {
+		return
+	}
+	storedRole, _ := agentRoleAndScopes(agent)
+	targetRole := storedRole
+	if patch != nil && patch.Role != "" {
+		targetRole = patch.Role
+	}
+	// Run authority check before resolving targetBroker so an unauthorized
+	// caller is refused with 403 before broker lookup (preventing broker
+	// enumeration via 404/409 responses).
+	auth, ok := s.reincarnateAuthorityFor(w, r, agent, targetRole, targetRole != storedRole)
+	if !ok {
+		return
+	}
+
+	// A target broker other than the agent's current one is a move. The
+	// target is resolved without writing anything (no provider link), ahead
+	// of passthrough identity resolution so passthrough authz and sandbox
+	// translation target the destination broker (ptone/scion#3978).
 	var moveTarget *store.RuntimeBroker
 	targetBrokerID := ""
 	if req.ForceMove && req.TargetBroker == "" {
@@ -438,10 +456,6 @@ func (s *Server) handleReincarnateAgent(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 
-	patch, ok := s.resolveReincarnatePatch(w, r, agent, project, req, targetHC)
-	if !ok {
-		return
-	}
 	if req.GCPIdentity != nil {
 		gcp, origin, ok := resolveReincarnateGCPIdentity(s, w, r, agent, project, moveTarget, req.GCPIdentity)
 		if !ok {
@@ -458,15 +472,12 @@ func (s *Server) handleReincarnateAgent(w http.ResponseWriter, r *http.Request, 
 	if !ok {
 		return
 	}
-
-	targetRole, _ := agentRoleAndScopes(agent)
-	storedRole := targetRole
-	if patch != nil && patch.Role != "" {
+	if patch != nil && patch.Role != "" && patch.Role != targetRole {
 		targetRole = patch.Role
-	}
-	auth, ok := s.reincarnateAuthorityFor(w, r, agent, targetRole, targetRole != storedRole)
-	if !ok {
-		return
+		auth, ok = s.reincarnateAuthorityFor(w, r, agent, targetRole, targetRole != storedRole)
+		if !ok {
+			return
+		}
 	}
 	if !s.resolveRepairAssignment(w, r, agent, auth, targetRole != storedRole, patch) {
 		return
