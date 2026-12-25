@@ -250,6 +250,7 @@ var testAdminSettingsKeyPolicy = map[string]testAdminPolicy{
 	"server.hub.admin_emails":                          testAdminPolicyDeny,
 	"server.auth.user_access_mode":                     testAdminPolicyDeny,
 	"server.auth.default_user_role":                    testAdminPolicyDeny,
+	"server.auth.allow_self_service_merge":             testAdminPolicyDeny,
 	"server.auth.authorized_domains":                   testAdminPolicyDeny,
 	"server.hub.auto_suspend_stalled":                  testAdminPolicyDeny,
 	"server.hub.stalled_threshold":                     testAdminPolicyDeny,
