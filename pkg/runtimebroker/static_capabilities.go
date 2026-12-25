@@ -231,10 +231,30 @@ func StaticCapabilityNames(rt scionrt.Runtime) []string {
 	}
 	add(c.CaptureHold, "captureHold")
 	add(c.StartEnvGather, "startEnvGather")
+	if c.SupportedWorkloads != nil || c.EnabledWorkloads != nil {
+		names = append(names, WorkloadsDeclaredCapabilityName)
+	}
 	for _, w := range c.SupportedWorkloads {
 		names = append(names, SupportedWorkloadCapabilityPrefix+w)
 	}
 	for _, w := range c.EnabledWorkloads {
+		names = append(names, EnabledWorkloadCapabilityPrefix+w)
+	}
+	return names
+}
+
+// WorkloadCapabilityNames encodes SupportedWorkloads and EnabledWorkloads into
+// registration capability names, emitting WorkloadsDeclaredCapabilityName when
+// either slice is non-nil so an explicit empty set survives registration.
+func WorkloadCapabilityNames(supported, enabled []string) []string {
+	var names []string
+	if supported != nil || enabled != nil {
+		names = append(names, WorkloadsDeclaredCapabilityName)
+	}
+	for _, w := range supported {
+		names = append(names, SupportedWorkloadCapabilityPrefix+w)
+	}
+	for _, w := range enabled {
 		names = append(names, EnabledWorkloadCapabilityPrefix+w)
 	}
 	return names
@@ -274,6 +294,11 @@ const SCMSkillProviderCapabilityPrefix = "scmSkillProvider:"
 func SCMSkillProviders() []string {
 	return []string{string(scm.GitLab), string(scm.AzureDevOps), string(scm.Bitbucket)}
 }
+
+// WorkloadsDeclaredCapabilityName signals that the registering broker
+// explicitly declared its workload sets (distinguishing an explicit empty set
+// from a legacy broker that omitted workload declarations).
+const WorkloadsDeclaredCapabilityName = "workloads_declared"
 
 // SupportedWorkloadCapabilityPrefix starts the registration capability name of
 // each workload in SupportedWorkloads ("supported_workload:desktops").

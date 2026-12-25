@@ -1819,11 +1819,11 @@ type BrokerCapabilities struct {
 	// SupportedWorkloads lists the workload classes this broker target
 	// technically supports ("agents", "desktops"). Unspecified (nil) defaults
 	// to ["agents"] for legacy brokers.
-	SupportedWorkloads []string `json:"supportedWorkloads,omitempty"`
+	SupportedWorkloads []string `json:"supportedWorkloads"`
 	// EnabledWorkloads lists the workload classes locally opted in on this
 	// broker ("agents", "desktops"). Unspecified (nil) defaults to ["agents"]
 	// for legacy brokers; an explicit empty slice enables no workloads.
-	EnabledWorkloads []string `json:"enabledWorkloads,omitempty"`
+	EnabledWorkloads []string `json:"enabledWorkloads"`
 }
 
 // Broker workload class names.

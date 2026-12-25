@@ -456,6 +456,12 @@ type BrokerJoinResponse struct {
 // JoinTokenPrefix is the prefix for join tokens.
 const JoinTokenPrefix = "scion_join_"
 
+// CapabilitiesFromStrings converts a broker-reported registration capability
+// name list into a structured store.BrokerCapabilities snapshot.
+func CapabilitiesFromStrings(names []string) *store.BrokerCapabilities {
+	return capabilitiesFromStrings(names)
+}
+
 // capabilitiesFromStrings converts the broker-reported capability name list
 // (CreateBrokerRegistrationRequest.Capabilities / BrokerJoinRequest.Capabilities,
 // e.g. []string{"sync", "attach", "reprovision"}) into the structured
@@ -507,6 +513,13 @@ func capabilitiesFromStrings(names []string) *store.BrokerCapabilities {
 			continue
 		}
 		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "workloads_declared":
+			if caps.SupportedWorkloads == nil {
+				caps.SupportedWorkloads = []string{}
+			}
+			if caps.EnabledWorkloads == nil {
+				caps.EnabledWorkloads = []string{}
+			}
 		case "webpty", "web_pty":
 			caps.WebPTY = true
 		case "sync":

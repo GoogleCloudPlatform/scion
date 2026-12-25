@@ -1,0 +1,227 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//go:build !no_sqlite
+
+package entadapter_test
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
+)
+
+func TestDesktopStore_ControlCASConcurrencyCommitSyncDeleteParticipants(t *testing.T) {
+	client := enttest.NewClient(t)
+	st := entadapter.NewCompositeStore(client)
+	ctx := context.Background()
+
+	proj := &store.Project{
+		ID:   uuid.NewString(),
+		Name: "desktop-store-proj",
+		Slug: "desktop-store-proj",
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+
+	// 1. Persisted RuntimeBroker with explicit empty EnabledWorkloads preserves
+	// empty slice across SQLite persistence (neither agents nor desktops eligible).
+	broker := &store.RuntimeBroker{
+		ID:     uuid.NewString(),
+		Name:   "empty-workloads-broker",
+		Slug:   "empty-workloads-broker",
+		Status: store.BrokerStatusOnline,
+		Capabilities: &store.BrokerCapabilities{
+			SupportedWorkloads: []string{store.BrokerWorkloadAgents, store.BrokerWorkloadDesktops},
+			EnabledWorkloads:   []string{},
+		},
+	}
+	require.NoError(t, st.CreateRuntimeBroker(ctx, broker))
+	gotBroker, err := st.GetRuntimeBroker(ctx, broker.ID)
+	require.NoError(t, err)
+	require.NotNil(t, gotBroker.Capabilities)
+	require.NotNil(t, gotBroker.Capabilities.EnabledWorkloads)
+	assert.Empty(t, gotBroker.Capabilities.EnabledWorkloads)
+	assert.False(t, gotBroker.Capabilities.WorkloadEligible(store.BrokerWorkloadAgents))
+	assert.False(t, gotBroker.Capabilities.WorkloadEligible(store.BrokerWorkloadDesktops))
+
+	// 2. Create desktops and verify ListDesktopsByProject excludes deleted rows.
+	d1 := &store.Desktop{
+		ID:                uuid.NewString(),
+		ProjectID:         proj.ID,
+		Name:              "desk-1",
+		Status:            store.DesktopStatusRunning,
+		BrokerID:          broker.ID,
+		TargetID:          "linux:" + broker.ID,
+		AllocationID:      uuid.NewString(),
+		SessionGeneration: 1,
+		ControlGeneration: 1,
+		ControlPaused:     true,
+		CreatedByID:       "owner-1",
+	}
+	d2 := &store.Desktop{
+		ID:                uuid.NewString(),
+		ProjectID:         proj.ID,
+		Name:              "desk-2",
+		Status:            store.DesktopStatusRunning,
+		BrokerID:          broker.ID,
+		TargetID:          "linux:" + broker.ID,
+		AllocationID:      uuid.NewString(),
+		SessionGeneration: 1,
+		ControlGeneration: 1,
+		ControlPaused:     true,
+		CreatedByID:       "owner-1",
+	}
+	require.NoError(t, st.CreateDesktop(ctx, d1))
+	require.NoError(t, st.CreateDesktop(ctx, d2))
+
+	listed, err := st.ListDesktopsByProject(ctx, proj.ID)
+	require.NoError(t, err)
+	require.Len(t, listed, 2)
+
+	// 3. Stale-generation AdvanceDesktopControl returns ErrVersionConflict.
+	_, err = st.AdvanceDesktopControl(ctx, d1.ID, 99, store.DesktopControlUpdate{
+		PendingOperatorID: "op-stale",
+		ControlPaused:     true,
+		Status:            store.DesktopStatusPaused,
+	})
+	assert.ErrorIs(t, err, store.ErrVersionConflict)
+
+	// 4. Concurrent AdvanceDesktopControl against gen=1 admits strictly ONE winner.
+	var wg sync.WaitGroup
+	var wins, conflicts int
+	var mu sync.Mutex
+	var winnerOp string
+	for _, op := range []string{"op-a", "op-b", "op-c", "op-d"} {
+		wg.Add(1)
+		go func(opID string) {
+			defer wg.Done()
+			res, advErr := st.AdvanceDesktopControl(ctx, d1.ID, 1, store.DesktopControlUpdate{
+				PendingOperatorID:   opID,
+				PendingOperatorKind: store.DesktopPrincipalHuman,
+				ControlPaused:       true,
+				Status:              store.DesktopStatusPaused,
+			})
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case advErr == nil:
+				wins++
+				winnerOp = res.PendingOperatorID
+			case errors.Is(advErr, store.ErrVersionConflict):
+				conflicts++
+			}
+		}(op)
+	}
+	wg.Wait()
+	assert.Equal(t, 1, wins, "concurrent AdvanceDesktopControl must admit strictly one winner")
+	assert.Equal(t, 3, conflicts)
+	require.NotEmpty(t, winnerOp)
+
+	// 5. CommitDesktopControl rejects mismatched pending operator with ErrVersionConflict.
+	_, err = st.CommitDesktopControl(ctx, d1.ID, 2, "wrong-pending-op", store.DesktopControlUpdate{
+		ActiveOperatorID:   "wrong-pending-op",
+		ActiveOperatorKind: store.DesktopPrincipalHuman,
+		ControlPaused:      false,
+		Status:             store.DesktopStatusRunning,
+	})
+	assert.ErrorIs(t, err, store.ErrVersionConflict)
+
+	// Matching pending operator commits cleanly.
+	committed, err := st.CommitDesktopControl(ctx, d1.ID, 2, winnerOp, store.DesktopControlUpdate{
+		ActiveOperatorID:   winnerOp,
+		ActiveOperatorKind: store.DesktopPrincipalHuman,
+		ControlPaused:      false,
+		Status:             store.DesktopStatusRunning,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), committed.ControlGeneration)
+	assert.Equal(t, winnerOp, committed.ActiveOperatorID)
+	assert.Empty(t, committed.PendingOperatorID)
+	assert.False(t, committed.ControlPaused)
+
+	// 6. SyncDesktopControlGeneration rejects target <= expected, accepts target > expected.
+	_, err = st.SyncDesktopControlGeneration(ctx, d1.ID, 2, 2, store.DesktopControlUpdate{ControlPaused: true, Status: store.DesktopStatusPaused})
+	assert.Error(t, err, "target == expected must be rejected")
+	_, err = st.SyncDesktopControlGeneration(ctx, d1.ID, 2, 1, store.DesktopControlUpdate{ControlPaused: true, Status: store.DesktopStatusPaused})
+	assert.Error(t, err, "target < expected must be rejected")
+
+	synced, err := st.SyncDesktopControlGeneration(ctx, d1.ID, 2, 5, store.DesktopControlUpdate{
+		ControlPaused: true,
+		Status:        store.DesktopStatusPaused,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(5), synced.ControlGeneration)
+	assert.True(t, synced.ControlPaused)
+	assert.Empty(t, synced.ActiveOperatorID)
+
+	// 7. Participant upsert idempotency & role update.
+	require.NoError(t, st.UpsertDesktopParticipant(ctx, &store.DesktopParticipant{
+		DesktopID:     d1.ID,
+		PrincipalID:   "user-1",
+		PrincipalKind: store.DesktopPrincipalHuman,
+		Role:          store.DesktopRoleViewer,
+		GrantSource:   "link:a",
+	}))
+	require.NoError(t, st.UpsertDesktopParticipant(ctx, &store.DesktopParticipant{
+		DesktopID:     d1.ID,
+		PrincipalID:   "user-1",
+		PrincipalKind: store.DesktopPrincipalHuman,
+		Role:          store.DesktopRoleOperator,
+		GrantSource:   "link:a",
+	}))
+	parts, err := st.ListDesktopParticipants(ctx, d1.ID)
+	require.NoError(t, err)
+	require.Len(t, parts, 1, "duplicate participant upsert must update in place idempotently")
+	assert.Equal(t, store.DesktopRoleOperator, parts[0].Role)
+
+	// 8. Delete lifecycle: MarkDesktopDeleting -> MarkDesktopCapacityReleased
+	// (newlyReleased true then false), deleted row excluded from List, and
+	// Advance/Commit on deleted row return ErrNotFound.
+	deleting, err := st.MarkDesktopDeleting(ctx, d2.ID, time.Now().UTC())
+	require.NoError(t, err)
+	assert.Equal(t, store.DesktopStatusDeleting, deleting.Status)
+	assert.NotNil(t, deleting.DeletedAt)
+	assert.False(t, deleting.CapacityReleased)
+
+	rel1, newly1, err := st.MarkDesktopCapacityReleased(ctx, d2.ID)
+	require.NoError(t, err)
+	assert.True(t, newly1)
+	assert.True(t, rel1.CapacityReleased)
+	assert.Equal(t, store.DesktopStatusDeleted, rel1.Status)
+
+	rel2, newly2, err := st.MarkDesktopCapacityReleased(ctx, d2.ID)
+	require.NoError(t, err)
+	assert.False(t, newly2, "second MarkDesktopCapacityReleased must report newlyReleased=false")
+	assert.True(t, rel2.CapacityReleased)
+
+	listedAfterDelete, err := st.ListDesktopsByProject(ctx, proj.ID)
+	require.NoError(t, err)
+	require.Len(t, listedAfterDelete, 1)
+	assert.Equal(t, d1.ID, listedAfterDelete[0].ID)
+
+	_, err = st.AdvanceDesktopControl(ctx, d2.ID, 1, store.DesktopControlUpdate{ControlPaused: true, Status: store.DesktopStatusPaused})
+	assert.ErrorIs(t, err, store.ErrNotFound, "AdvanceDesktopControl on deleted desktop must return ErrNotFound")
+	_, err = st.CommitDesktopControl(ctx, d2.ID, 1, "", store.DesktopControlUpdate{ControlPaused: false, Status: store.DesktopStatusRunning})
+	assert.ErrorIs(t, err, store.ErrNotFound, "CommitDesktopControl on deleted desktop must return ErrNotFound")
+}

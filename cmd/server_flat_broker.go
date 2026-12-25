@@ -198,7 +198,16 @@ func storeBrokerCapabilities(c *hubclient.BrokerCapabilities) *store.BrokerCapab
 		StartEnvGather:               c.StartEnvGather,
 		WITargetsV1:                  c.WITargetsV1,
 		NodeImageRegistry:            c.NodeImageRegistry,
-		SupportedWorkloads:           append([]string(nil), c.SupportedWorkloads...),
-		EnabledWorkloads:             append([]string(nil), c.EnabledWorkloads...),
+		SupportedWorkloads:           cloneStringSlicePreserveEmpty(c.SupportedWorkloads),
+		EnabledWorkloads:             cloneStringSlicePreserveEmpty(c.EnabledWorkloads),
 	}
+}
+
+func cloneStringSlicePreserveEmpty(in []string) []string {
+	if in == nil {
+		return nil
+	}
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
 }
