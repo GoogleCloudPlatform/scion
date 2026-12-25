@@ -499,6 +499,7 @@ type stubAppHost struct {
 	enabled           bool
 	keys              AppBindingKeys
 	viewerErr         error
+	snapshotErr       error
 	stoppedOwner      bool
 	ownerAvailability string
 	policyErr         error
@@ -519,6 +520,9 @@ func (h *stubAppHost) EvaluateAppInputPolicy(context.Context, string, string, st
 	return h.policyErr
 }
 func (h *stubAppHost) SnapshotViewerAuthority(_ context.Context, projectID string) (AppAuthoritySnapshot, error) {
+	if h.snapshotErr != nil {
+		return AppAuthoritySnapshot{}, h.snapshotErr
+	}
 	return AppAuthoritySnapshot{
 		PrincipalKind:  PrincipalKindUser,
 		PrincipalID:    "user-ada",
@@ -1793,5 +1797,150 @@ func TestAppCreatePreflight_MissingScopesFailsWithoutBurningVersion(t *testing.T
 				t.Fatalf("finalize error missing canonical scope names: %s", finRec2.Body.String())
 			}
 		})
+	}
+}
+
+func TestAppHTTP_ViewerIneligibleReturns403DistinctFromRevoked(t *testing.T) {
+	ctx := context.Background()
+	db, _ := testBackends()[0].open(t)
+	st := NewStore(db, testBackends()[0].driver)
+	if err := st.Init(ctx); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	artID := uuid.NewString()
+	verID := uuid.NewString()
+	v := &Version{
+		ID:            verID,
+		ArtifactID:    artID,
+		Seq:           1,
+		Kind:          VersionKindPublish,
+		EntryPath:     "index.html",
+		CreatedByKind: PrincipalKindAgent,
+		CreatedByRef:  "agent-1",
+		CreatedAt:     now,
+		State:         VersionStatePending,
+	}
+	if err := st.CreatePending(ctx, &Artifact{
+		ID:        artID,
+		ScopeKind: ScopeKindProject,
+		ScopeRef:  "proj-1",
+		OwnerKind: PrincipalKindAgent,
+		OwnerRef:  "agent-1",
+		Title:     "Ineligible App",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}, v, []File{{
+		VersionID: verID,
+		Path:      "index.html",
+		Size:      10,
+		SHA256:    strings.Repeat("a", 64),
+		MediaType: "text/html",
+		Origin:    FileOriginUpload,
+	}}, nil); err != nil {
+		t.Fatalf("CreatePending: %v", err)
+	}
+	claim, err := st.ClaimFinalize(ctx, artID, 1, now.Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("ClaimFinalize: %v", err)
+	}
+	if _, _, err := st.FinalizeVersionWithApp(ctx, artID, 1, claim, nil, 0, &AppVersionDecl{
+		ProjectID:      "proj-1",
+		OwnerAgentID:   "agent-1",
+		ManifestDigest: "digest-inelig",
+		ContractJSON:   `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"ping","label":"Ping","mode":"typed","input":{},"output":{"ok":{"kind":"boolean","type":"boolean"}}}]}`,
+	}); err != nil {
+		t.Fatalf("FinalizeVersionWithApp: %v", err)
+	}
+
+	appPurpose := keyring.NewPurpose("artifact_app_binding_signing_key", func(s []byte) []byte {
+		sum := sha256.Sum256(append([]byte("app:"), s...))
+		return sum[:]
+	})
+	keys := AppBindingKeys{
+		Ring:    keyring.Legacy("super-secret-ring-material-32bytes").Signing(),
+		Purpose: appPurpose,
+	}
+	local, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, Bucket: "b", LocalPath: t.TempDir()})
+	if err != nil {
+		t.Fatalf("storage.NewLocal: %v", err)
+	}
+
+	host := &appTestHost{
+		kind: PrincipalKindUser,
+		ref:  "fixture-a",
+		perms: map[string]bool{
+			PermissionRead:      true,
+			PermissionAppInvoke: true,
+		},
+	}
+	svc := NewService(host)
+	svc.SetStore(st)
+	svc.SetBlobStorage(local, "hub-1")
+	ah := &stubAppHost{
+		enabled:   true,
+		keys:      keys,
+		viewerErr: ErrAppViewerIneligible,
+	}
+	svc.SetAppHost(ah)
+	h := svc.Handler()
+
+	// 1. POST /app/load returns 403 viewer_ineligible (no binding issued).
+	loadRec := httptest.NewRecorder()
+	loadReq := httptest.NewRequest(http.MethodPost, RouteByID+artID+"/app/load", bytes.NewBufferString(`{"seq":1,"mountId":"m1","surface":"web"}`))
+	h.ServeHTTP(loadRec, loadReq)
+	if loadRec.Code != http.StatusForbidden || errCode(t, loadRec) != "viewer_ineligible" {
+		t.Fatalf("load status=%d code=%q body=%s, want 403 viewer_ineligible", loadRec.Code, errCode(t, loadRec), loadRec.Body.String())
+	}
+	if strings.Contains(loadRec.Body.String(), "authority_revoked") {
+		t.Fatalf("load must not mislabel ineligible viewer as authority_revoked: %s", loadRec.Body.String())
+	}
+
+	// 2. POST /app/requests returns 403 viewer_ineligible even with a validly signed binding (never 202).
+	binding, _, err := SignAppBinding(keys, AppBindingClaims{
+		ViewerID:       "fixture-a",
+		ProjectID:      "proj-1",
+		OwnerAgentID:   "agent-1",
+		ArtifactID:     artID,
+		VersionID:      verID,
+		Seq:            1,
+		ManifestDigest: "digest-inelig",
+		MountID:        "m1",
+		Surface:        AppSurfaceWeb,
+	})
+	if err != nil {
+		t.Fatalf("SignAppBinding: %v", err)
+	}
+	body, _ := json.Marshal(map[string]any{
+		"binding":     binding,
+		"mountId":     "m1",
+		"operationId": uuid.NewString(),
+		"action":      "ping",
+		"input":       map[string]any{},
+	})
+	actRec := httptest.NewRecorder()
+	actReq := httptest.NewRequest(http.MethodPost, RouteByID+artID+"/app/requests", bytes.NewReader(body))
+	h.ServeHTTP(actRec, actReq)
+	if actRec.Code != http.StatusForbidden || errCode(t, actRec) != "viewer_ineligible" {
+		t.Fatalf("action status=%d code=%q body=%s, want 403 viewer_ineligible", actRec.Code, errCode(t, actRec), actRec.Body.String())
+	}
+
+	// 3. GET /app/requests returns 403 viewer_ineligible.
+	listRec := httptest.NewRecorder()
+	listReq := httptest.NewRequest(http.MethodGet, RouteByID+artID+"/app/requests?version=1", nil)
+	h.ServeHTTP(listRec, listReq)
+	if listRec.Code != http.StatusForbidden || errCode(t, listRec) != "viewer_ineligible" {
+		t.Fatalf("list status=%d code=%q body=%s, want 403 viewer_ineligible", listRec.Code, errCode(t, listRec), listRec.Body.String())
+	}
+
+	// 4. SnapshotViewerAuthority returning ErrAppViewerIneligible also maps to 403 viewer_ineligible (never 500 or 202).
+	ah.viewerErr = nil
+	ah.snapshotErr = ErrAppViewerIneligible
+	actRec2 := httptest.NewRecorder()
+	actReq2 := httptest.NewRequest(http.MethodPost, RouteByID+artID+"/app/requests", bytes.NewReader(body))
+	h.ServeHTTP(actRec2, actReq2)
+	if actRec2.Code != http.StatusForbidden || errCode(t, actRec2) != "viewer_ineligible" {
+		t.Fatalf("snapshot ineligible status=%d code=%q body=%s, want 403 viewer_ineligible", actRec2.Code, errCode(t, actRec2), actRec2.Body.String())
 	}
 }

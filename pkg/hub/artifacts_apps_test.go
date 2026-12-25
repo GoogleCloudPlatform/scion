@@ -17,10 +17,13 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -29,13 +32,16 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/agentcontrol"
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/artifactapps"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/hubstorefakes"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/internal/principal"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/permissions"
 	"github.com/GoogleCloudPlatform/scion/pkg/messagepolicy"
 	"github.com/GoogleCloudPlatform/scion/pkg/ruleengine"
+	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -997,4 +1003,456 @@ func TestArtifactApp_IdleSuspendedAutoWakeAndUserSuspended503(t *testing.T) {
 	appHost.NotifyAppRequestAdmitted(idleSuspOff.ID)
 	srv.autoWakeWork.wg.Wait()
 	assert.Equal(t, 0, startedCount(idleSuspOff.ID), "idle-suspended owner must not wake when lifecycle.idle_suspend is off")
+}
+
+type recordingAppExecTransport struct {
+	mu        sync.Mutex
+	placement artifactapps.TargetPlacement
+	starts    []artifactapps.AppExecDispatch
+}
+
+func (t *recordingAppExecTransport) ResolveExecTarget(_ context.Context, projectID, agentID string) (artifactapps.TargetPlacement, error) {
+	p := t.placement
+	if p.ProjectID == "" {
+		p.ProjectID = projectID
+	}
+	if p.AgentID == "" {
+		p.AgentID = agentID
+	}
+	return p, nil
+}
+
+func (t *recordingAppExecTransport) StartExec(_ context.Context, req artifactapps.AppExecDispatch) (artifactapps.AppExecOutcome, error) {
+	t.mu.Lock()
+	t.starts = append(t.starts, req)
+	t.mu.Unlock()
+	return artifactapps.AppExecOutcome{Kind: artifactapps.AppExecStarted}, nil
+}
+
+func (t *recordingAppExecTransport) PollExecStatus(_ context.Context, _, _, _ string) (artifactapps.AppExecStatusResult, error) {
+	return artifactapps.AppExecStatusResult{Running: true}, nil
+}
+
+func (t *recordingAppExecTransport) startCount() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.starts)
+}
+
+func TestArtifactApp_ViewerEligibilityParityAndWithdrawal(t *testing.T) {
+	ctx := context.Background()
+	unknownKindID := uuid.NewString()
+	srv, st, hook, fault := testServerWithStoreFault(t, func(inner store.Store, f *storeFaultSwitch) *hubstorefakes.HookStore {
+		return &hubstorefakes.HookStore{
+			Store: inner,
+			Fault: f,
+			OnGetUser: func(ctx context.Context, id string) (*store.User, error) {
+				u, err := inner.GetUser(ctx, id)
+				if err != nil || id != unknownKindID {
+					return u, err
+				}
+				clone := *u
+				clone.Kind = "synthetic_unknown"
+				return &clone, nil
+			},
+		}
+	})
+	fault.Arm()
+	_ = hook
+	enableArtifactsAppsForTest(t, srv)
+
+	dbPath := filepath.Join(t.TempDir(), "artifacts-eligibility-parity.db")
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
+	require.NoError(t, err)
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = db.Close() })
+
+	artStore := artifacts.NewStore(db, "sqlite")
+	require.NoError(t, artStore.Init(ctx))
+	srv.SetArtifactStore(artStore)
+
+	blobs, err := storage.NewLocal(storage.Config{Provider: storage.ProviderLocal, Bucket: "hub", LocalPath: t.TempDir()})
+	require.NoError(t, err)
+	srv.SetStorage(blobs)
+
+	handler := srv.artifactsHandler()
+	require.NotNil(t, srv.ArtifactAppDispatcher())
+
+	projectID := uuid.NewString()
+	agentID := uuid.NewString()
+	require.NoError(t, st.CreateProject(ctx, &store.Project{
+		ID:   projectID,
+		Name: "app-elig-proj",
+		Slug: "app-elig-proj-" + projectID[:8],
+	}))
+	require.NoError(t, st.CreateAgent(ctx, &store.Agent{
+		ID:          agentID,
+		Slug:        "demo-owner",
+		Name:        "demo-owner",
+		ProjectID:   projectID,
+		Phase:       "running",
+		RunID:       "run-elig-1",
+		MessageMode: store.MessageModeProject,
+	}))
+
+	placement := artifactapps.TargetPlacement{
+		ProjectID:  projectID,
+		AgentID:    agentID,
+		BrokerID:   "broker-elig-1",
+		RunID:      "run-elig-1",
+		Running:    true,
+		Compatible: true,
+	}
+	refTransport := &reaperTestAppTransport{
+		placement:  placement,
+		dispatched: make(chan artifactapps.AppReferenceDelivery, 4),
+	}
+	execTransport := &recordingAppExecTransport{placement: placement}
+	srv.SetArtifactAppTransport(refTransport)
+	srv.ArtifactAppDispatcher().SetExecTransport(execTransport)
+
+	appRole, err := st.CreateRoleDefinition(ctx, &store.RoleDefinition{
+		Name:        "app-elig-viewer-" + projectID[:8],
+		ScopeType:   store.RoleScopeProject,
+		Permissions: []string{"artifact.read", "artifact.app.invoke", "agent.read", "agent.message"},
+	})
+	require.NoError(t, err)
+
+	grantViewer := func(userID string) *store.RoleBinding {
+		rb, berr := st.CreateRoleBinding(ctx, &store.RoleBinding{
+			RoleDefinitionID: appRole.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      userID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          projectID,
+			CreatedBy:        userID,
+		})
+		require.NoError(t, berr)
+		return rb
+	}
+
+	humanID := uuid.NewString()
+	require.NoError(t, st.CreateUser(ctx, &store.User{
+		ID:          humanID,
+		Email:       "human-" + humanID[:8] + "@example.com",
+		DisplayName: "Human Viewer",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+		Kind:        store.UserKindHuman,
+	}))
+	humanBinding := grantViewer(humanID)
+
+	fixtureExp := time.Now().UTC().Add(time.Hour)
+	fixtureID := uuid.NewString()
+	require.NoError(t, st.CreateTestFixtureUser(ctx, &store.User{
+		ID:          fixtureID,
+		Email:       "fixture-" + fixtureID[:8] + "@" + store.TestFixtureEmailDomain,
+		DisplayName: "Fixture Viewer",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+		Kind:        store.UserKindTestFixture,
+		ExpiresAt:   &fixtureExp,
+		IssuedBy:    &humanID,
+	}))
+	grantViewer(fixtureID)
+
+	require.NoError(t, st.CreateUser(ctx, &store.User{
+		ID:          unknownKindID,
+		Email:       "unknown-" + unknownKindID[:8] + "@example.com",
+		DisplayName: "Unknown Kind Viewer",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+		Kind:        store.UserKindHuman,
+	}))
+	grantViewer(unknownKindID)
+
+	inactiveHumanID := uuid.NewString()
+	require.NoError(t, st.CreateUser(ctx, &store.User{
+		ID:          inactiveHumanID,
+		Email:       "inactive-" + inactiveHumanID[:8] + "@example.com",
+		DisplayName: "Inactive Human",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusSuspended,
+		Kind:        store.UserKindHuman,
+	}))
+	grantViewer(inactiveHumanID)
+
+	// Publish v1 interactive app with a zero-input action and a registered exec handler.
+	now := time.Now().UTC()
+	artID := uuid.NewString()
+	verID := uuid.NewString()
+	require.NoError(t, artStore.CreatePending(ctx, &artifacts.Artifact{
+		ID:        artID,
+		ScopeKind: artifacts.ScopeKindProject,
+		ScopeRef:  projectID,
+		OwnerKind: artifacts.PrincipalKindAgent,
+		OwnerRef:  agentID,
+		Title:     "Eligibility Demo App",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}, &artifacts.Version{
+		ID:            verID,
+		ArtifactID:    artID,
+		Seq:           1,
+		Kind:          artifacts.VersionKindPublish,
+		EntryPath:     "index.html",
+		CreatedByKind: artifacts.PrincipalKindAgent,
+		CreatedByRef:  agentID,
+		CreatedAt:     now,
+		State:         artifacts.VersionStatePending,
+	}, []artifacts.File{{
+		VersionID: verID,
+		Path:      "index.html",
+		Size:      10,
+		SHA256:    strings.Repeat("b", 64),
+		MediaType: "text/html",
+		Origin:    artifacts.FileOriginUpload,
+	}}, nil))
+	claim, err := artStore.ClaimFinalize(ctx, artID, 1, now.Add(-time.Hour))
+	require.NoError(t, err)
+	_, _, err = artStore.FinalizeVersionWithApp(ctx, artID, 1, claim, nil, 0, &artifacts.AppVersionDecl{
+		ProjectID:      projectID,
+		OwnerAgentID:   agentID,
+		ManifestDigest: "digest-elig",
+		ContractJSON:   `{"schemaVersion":1,"entry":"index.html","actions":[{"name":"ping","label":"Ping","mode":"typed","input":{},"output":{"ok":{"kind":"boolean","type":"boolean"}}}]}`,
+	})
+	require.NoError(t, err)
+	argv := []string{"/bin/true"}
+	_, err = artStore.UpsertAppHandler(ctx, artifacts.UpsertAppHandlerInput{
+		ArtifactID:   artID,
+		Action:       "ping",
+		OwnerAgentID: agentID,
+		ProjectID:    projectID,
+		Argv:         argv,
+		ArgvDigest:   agentcontrol.ExecArgvDigest(argv),
+		Workdir:      artifacts.DefaultAppHandlerWorkdir,
+		TimeoutS:     artifacts.DefaultAppHandlerTimeoutS,
+		Now:          now,
+	})
+	require.NoError(t, err)
+
+	doJSON := func(ident Identity, method, path string, body any) *httptest.ResponseRecorder {
+		raw, merr := json.Marshal(body)
+		require.NoError(t, merr)
+		req := httptest.NewRequest(method, path, bytes.NewReader(raw))
+		req = req.WithContext(contextWithIdentity(req.Context(), ident))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	parseErrCode := func(rec *httptest.ResponseRecorder) string {
+		var env struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env), "body=%s", rec.Body.String())
+		return env.Error.Code
+	}
+
+	appHost := newArtifactAppHost(srv)
+
+	// 1. Ineligible identities (test_fixture, unknown kind, inactive human, OAuth credential):
+	//    refused at load AND admission with 403 viewer_ineligible (never 202, never authority_revoked).
+	future := time.Now().UTC().Add(time.Hour)
+	validScopes := []string{"artifact:read", "artifact_app:invoke", "agent:message"}
+	validCeiling := permissions.FrozenPermissionCeiling{
+		Version:       permissions.CeilingVersionV1,
+		PermissionIDs: []string{"artifact.read", "artifact.app.invoke", "agent.message"},
+	}
+	oauthIdent := principal.NewOAuthScopedUserIdentity(
+		NewAuthenticatedUser(humanID, "human@example.com", "Human Viewer", store.UserRoleMember, "oauth"),
+		TokenBoundary{Kind: BoundaryKindProject, ProjectID: projectID},
+		validScopes,
+		uuid.NewString(),
+		validCeiling,
+		"https://hub.example.test/mcp",
+		nil,
+	)
+
+	ineligibleCases := []struct {
+		name  string
+		ident Identity
+	}{
+		{
+			name:  "test_fixture",
+			ident: NewAuthenticatedUser(fixtureID, "fixture@example.com", "Fixture Viewer", store.UserRoleMember, "session"),
+		},
+		{
+			name:  "unknown_kind",
+			ident: NewAuthenticatedUser(unknownKindID, "unknown@example.com", "Unknown Kind Viewer", store.UserRoleMember, "session"),
+		},
+		{
+			name:  "oauth_credential",
+			ident: oauthIdent,
+		},
+	}
+
+	// Inactive human cannot read the artifact (404 non-disclosure on HTTP),
+	// and CheckViewerCanInvoke directly reports ErrAppViewerIneligible.
+	t.Run("ineligible_inactive_human", func(t *testing.T) {
+		inactiveIdent := NewAuthenticatedUser(inactiveHumanID, "inactive@example.com", "Inactive Human", store.UserRoleMember, "session")
+		_, cerr := appHost.CheckViewerCanInvoke(contextWithIdentity(ctx, inactiveIdent), projectID, agentID, false)
+		assert.ErrorIs(t, cerr, artifacts.ErrAppViewerIneligible)
+		loadRec := doJSON(inactiveIdent, http.MethodPost, "/api/v1/artifacts/"+artID+"/app/load", map[string]any{
+			"seq":     1,
+			"mountId": "mount-inactive",
+			"surface": artifacts.AppSurfaceWeb,
+		})
+		assert.Equal(t, http.StatusNotFound, loadRec.Code, "inactive user must not discover artifact existence")
+	})
+
+	for _, tc := range ineligibleCases {
+		t.Run("ineligible_"+tc.name, func(t *testing.T) {
+			loadRec := doJSON(tc.ident, http.MethodPost, "/api/v1/artifacts/"+artID+"/app/load", map[string]any{
+				"seq":     1,
+				"mountId": "mount-" + tc.name,
+				"surface": artifacts.AppSurfaceWeb,
+			})
+			assert.Equal(t, http.StatusForbidden, loadRec.Code, "load must refuse ineligible identity, body=%s", loadRec.Body.String())
+			assert.Equal(t, "viewer_ineligible", parseErrCode(loadRec), "load must return distinct viewer_ineligible code")
+			assert.NotContains(t, loadRec.Body.String(), "authority_revoked")
+
+			// Even if the caller presents a validly signed binding, admission must refuse
+			// with 403 viewer_ineligible and never accept with 202.
+			preSigned, _, serr := artifacts.SignAppBinding(appHost.AppBindingKeys(), artifacts.AppBindingClaims{
+				ViewerID:       tc.ident.ID(),
+				ProjectID:      projectID,
+				OwnerAgentID:   agentID,
+				ArtifactID:     artID,
+				VersionID:      verID,
+				Seq:            1,
+				ManifestDigest: "digest-elig",
+				MountID:        "mount-" + tc.name,
+				Surface:        artifacts.AppSurfaceWeb,
+			})
+			require.NoError(t, serr)
+
+			actRec := doJSON(tc.ident, http.MethodPost, "/api/v1/artifacts/"+artID+"/app/requests", map[string]any{
+				"binding":     preSigned,
+				"mountId":     "mount-" + tc.name,
+				"operationId": uuid.NewString(),
+				"action":      "ping",
+				"input":       map[string]any{},
+			})
+			assert.Equal(t, http.StatusForbidden, actRec.Code, "admission must refuse ineligible identity (never 202), body=%s", actRec.Body.String())
+			assert.Equal(t, "viewer_ineligible", parseErrCode(actRec), "admission must return distinct viewer_ineligible code")
+			assert.NotContains(t, actRec.Body.String(), "authority_revoked")
+		})
+	}
+	assert.Equal(t, 0, execTransport.startCount(), "ineligible identities must trigger zero Exec starts")
+
+	// 2. Positive control: ordinary authorized human (session and scoped UAT)
+	//    runs load -> admission (202) -> dispatch -> Exec start end to end.
+	uatID := uuid.NewString()
+	require.NoError(t, st.CreateUserAccessToken(ctx, &store.UserAccessToken{
+		ID:                   uatID,
+		UserID:               humanID,
+		Name:                 "valid-elig-uat",
+		Prefix:               "scion_uat_elig",
+		KeyHash:              "hash-elig-" + uatID,
+		BoundaryKind:         string(BoundaryKindProject),
+		ProjectID:            projectID,
+		Scopes:               validScopes,
+		CeilingVersion:       permissions.CeilingVersionV1,
+		CeilingPermissionIDs: validCeiling.PermissionIDs,
+		ExpiresAt:            &future,
+	}))
+	humanSession := NewAuthenticatedUser(humanID, "human@example.com", "Human Viewer", store.UserRoleMember, "session")
+	humanUAT := NewScopedUserIdentityWithBoundary(
+		humanSession,
+		TokenBoundary{Kind: BoundaryKindProject, ProjectID: projectID},
+		validScopes,
+		uatID,
+		validCeiling,
+	)
+
+	for i, tc := range []struct {
+		name  string
+		ident Identity
+	}{
+		{name: "human_session", ident: humanSession},
+		{name: "human_uat", ident: humanUAT},
+	} {
+		t.Run("positive_"+tc.name, func(t *testing.T) {
+			mountID := "mount-ok-" + tc.name
+			loadRec := doJSON(tc.ident, http.MethodPost, "/api/v1/artifacts/"+artID+"/app/load", map[string]any{
+				"seq":     1,
+				"mountId": mountID,
+				"surface": artifacts.AppSurfaceWeb,
+			})
+			require.Equal(t, http.StatusOK, loadRec.Code, "body=%s", loadRec.Body.String())
+			var loaded struct {
+				Enabled bool   `json:"enabled"`
+				Binding string `json:"binding"`
+			}
+			require.NoError(t, json.Unmarshal(loadRec.Body.Bytes(), &loaded))
+			require.True(t, loaded.Enabled)
+			require.NotEmpty(t, loaded.Binding)
+
+			actRec := doJSON(tc.ident, http.MethodPost, "/api/v1/artifacts/"+artID+"/app/requests", map[string]any{
+				"binding":     loaded.Binding,
+				"mountId":     mountID,
+				"operationId": uuid.NewString(),
+				"action":      "ping",
+				"input":       map[string]any{},
+			})
+			require.Equal(t, http.StatusAccepted, actRec.Code, "body=%s", actRec.Body.String())
+			var created struct {
+				ID    string `json:"id"`
+				State string `json:"state"`
+			}
+			require.NoError(t, json.Unmarshal(actRec.Body.Bytes(), &created))
+			require.Equal(t, artifacts.AppRequestStateQueued, created.State)
+
+			require.NoError(t, srv.ArtifactAppDispatcher().DispatchTargetOnce(ctx, agentID))
+			assert.Equal(t, i+1, execTransport.startCount(), "authorized human action should dispatch to Exec")
+
+			got, gerr := artStore.GetAppRequest(ctx, artID, created.ID)
+			require.NoError(t, gerr)
+			assert.Equal(t, artifacts.AppRequestStateSent, got.State)
+		})
+	}
+
+	// 3. Withdrawal negative control: genuine grant withdrawal after admission (202)
+	//    still cancels with authority_revoked and zero Exec starts.
+	t.Run("withdrawal_after_admission_cancels_authority_revoked", func(t *testing.T) {
+		startsBefore := execTransport.startCount()
+		mountID := "mount-withdraw"
+		loadRec := doJSON(humanSession, http.MethodPost, "/api/v1/artifacts/"+artID+"/app/load", map[string]any{
+			"seq":     1,
+			"mountId": mountID,
+			"surface": artifacts.AppSurfaceWeb,
+		})
+		require.Equal(t, http.StatusOK, loadRec.Code, "body=%s", loadRec.Body.String())
+		var loaded struct {
+			Binding string `json:"binding"`
+		}
+		require.NoError(t, json.Unmarshal(loadRec.Body.Bytes(), &loaded))
+
+		actRec := doJSON(humanSession, http.MethodPost, "/api/v1/artifacts/"+artID+"/app/requests", map[string]any{
+			"binding":     loaded.Binding,
+			"mountId":     mountID,
+			"operationId": uuid.NewString(),
+			"action":      "ping",
+			"input":       map[string]any{},
+		})
+		require.Equal(t, http.StatusAccepted, actRec.Code, "body=%s", actRec.Body.String())
+		var created struct {
+			ID string `json:"id"`
+		}
+		require.NoError(t, json.Unmarshal(actRec.Body.Bytes(), &created))
+
+		// Withdraw the viewer's project role binding after admission, before dispatch.
+		require.NoError(t, st.DeleteRoleBinding(ctx, humanBinding.ID))
+
+		require.NoError(t, srv.ArtifactAppDispatcher().DispatchTargetOnce(ctx, agentID))
+		assert.Equal(t, startsBefore, execTransport.startCount(), "withdrawn grant must cause zero Exec starts")
+
+		got, gerr := artStore.GetAppRequest(ctx, artID, created.ID)
+		require.NoError(t, gerr)
+		assert.Equal(t, artifacts.AppRequestStateCanceled, got.State)
+		assert.Equal(t, artifacts.AppErrorAuthorityRevoked, got.ErrorCode)
+	})
 }

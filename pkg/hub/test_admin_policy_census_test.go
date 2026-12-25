@@ -414,7 +414,7 @@ var viewAsMemberIdentityRebuildPolicy = map[string]viewAsMemberGate{
 	"conduit_relay_ops.go:relayUserIdentity":                                      vamNotARequestGate("conduit relay credential identity (no web session)"),
 	"decisions_bell.go:expandDecisionBellTopic":                                   vamNotARequestGate("background worker; durable state must use real authority"),
 	"decisions_profile.go:waitingOnYouTotal":                                      vamNotARequestGate("background worker; durable state must use real authority"),
-	"deps_artifactapps.go:revalidateDeferredAppViewer":                            vamNotARequestGate("background deferred app request dispatcher re-validating stored viewer authority via clamped AuthzService (no web session)"),
+	"deps_artifactapps.go:evaluateAppViewerEligibility":                           vamNotARequestGate("shared interactive app viewer eligibility predicate re-validating stored/request viewer authority via clamped AuthzService (not an admin gate)"),
 	"deps_delegate.go:AuthorizeOwnerStandingForAgent":                             vamNotARequestGate("agent-to-delegate reply standing check evaluates non-caller owner user via AuthorizeUserToAgent (no web session)"),
 	"deps_voice.go:CheckAgentCanMessageUser":                                      vamNotARequestGate("agent-authenticated proactive eligibility/outbound check evaluates non-caller recipient user via AuthzService.CheckAccess (no web session)"),
 	"deps_voice.go:VerifyPendingDecision":                                         vamNotARequestGate("agent-authenticated proactive decision verification evaluates non-caller recipient user via AuthzService.CheckAccess (no web session)"),

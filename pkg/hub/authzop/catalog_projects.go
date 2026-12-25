@@ -2713,7 +2713,7 @@ var projectOperations = []OperationSpec{
 		Effects:          []SecurityEffect{EffectReadOne},
 		DelegationKind:   DelegationNone,
 		AuthorityEval:    AuthorityEvalNone,
-		DenialCodes:      []DenialCode{DenialResourceNotFound, DenialForbidden, "experiment_disabled"},
+		DenialCodes:      []DenialCode{DenialResourceNotFound, DenialForbidden, "experiment_disabled", "viewer_ineligible"},
 		TestRefs: []TestRef{
 			{Package: "pkg/artifacts", Function: "TestAppHTTP_DisabledAndUnauthenticated"},
 		},
@@ -2739,7 +2739,7 @@ var projectOperations = []OperationSpec{
 			AfterFields:   []string{"request_id", "action", "state", "revision"},
 			Atomic:        true,
 		},
-		DenialCodes: []DenialCode{DenialResourceNotFound, DenialForbidden, "experiment_disabled", "binding_expired", "invalid_binding", "policy_denied", "quota_exceeded", "stale_version", "agent_temporarily_unavailable"},
+		DenialCodes: []DenialCode{DenialResourceNotFound, DenialForbidden, "experiment_disabled", "viewer_ineligible", "binding_expired", "invalid_binding", "policy_denied", "quota_exceeded", "stale_version", "agent_temporarily_unavailable"},
 		TestRefs: []TestRef{
 			{Package: "pkg/artifacts", Function: "TestAppStore_LifecycleQuotasClaimsAndPurge"},
 		},
@@ -2761,7 +2761,7 @@ var projectOperations = []OperationSpec{
 		Effects:          []SecurityEffect{EffectReadOne},
 		DelegationKind:   DelegationNone,
 		AuthorityEval:    AuthorityEvalNone,
-		DenialCodes:      []DenialCode{DenialResourceNotFound, DenialForbidden, "experiment_disabled", "record_expired"},
+		DenialCodes:      []DenialCode{DenialResourceNotFound, DenialForbidden, "experiment_disabled", "viewer_ineligible", "record_expired"},
 		TestRefs: []TestRef{
 			{Package: "pkg/artifacts", Function: "TestAppStore_LifecycleQuotasClaimsAndPurge"},
 		},
