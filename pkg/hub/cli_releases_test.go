@@ -187,8 +187,8 @@ func TestCLIReleases_AuthzMatrix(t *testing.T) {
 	// Prepare credentials for authz matrix:
 	// 1. Admin UAT (hub-bounded)
 	adminUAT := mintHubBrokerUAT(t, srv, admin.ID, "hub_config:read", "hub_config:update")
-	// 2. Member UAT (hub-bounded)
-	memberUAT := mintHubBrokerUAT(t, srv, member.ID, "project:read")
+	// 2. Member UAT (hub-bounded, self-scoped inbox:read)
+	memberUAT := mintHubBrokerUAT(t, srv, member.ID, "inbox:read")
 	// 3. Agent JWT
 	agentToken := srv.generateRecordedAgentToken(t, "cli-rel-agent-1", "proj-1", []AgentTokenScope{ScopeAgentStatusUpdate}, nil)
 	// 4. Test-admin user (test_hub_admin holding hub-admin role)
