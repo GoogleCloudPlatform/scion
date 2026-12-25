@@ -271,7 +271,7 @@ func TestInitWebServer_DevAuth_NonLoopback_Rejected(t *testing.T) {
 			if base.URL == "" {
 				base = resolvedWebBaseURL{URL: "http://localhost:8080", Source: "default"}
 			}
-			_, err := initWebServer(context.Background(), cfg, nil, tt.devAuth, base, false, "", nil, nil)
+			_, err := initWebServer(context.Background(), cfg, nil, tt.devAuth, base, false, "", nil, nil, "")
 
 			if tt.wantErr {
 				require.Error(t, err)

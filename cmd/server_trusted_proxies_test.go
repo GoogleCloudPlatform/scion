@@ -188,7 +188,7 @@ func TestInitProxyAuth_HeaderProviderRejected(t *testing.T) {
 	})
 
 	t.Run("web", func(t *testing.T) {
-		_, err := initWebServer(context.Background(), cfg, nil, "", resolvedWebBaseURL{URL: "http://localhost:8080", Source: "default"}, false, "", nil, nil)
+		_, err := initWebServer(context.Background(), cfg, nil, "", resolvedWebBaseURL{URL: "http://localhost:8080", Source: "default"}, false, "", nil, nil, "")
 		require.Error(t, err)
 		assert.EqualError(t, err, wantErr)
 	})
