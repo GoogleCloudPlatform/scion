@@ -399,4 +399,74 @@ describe('scion-reincarnate-dialog', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('renders dry-run plan with pendingApplied, pendingSkipped with reasons, role/SA changes, and warnings', async () => {
+    const el = await mount({
+      hidePrepare: true,
+      plan: {
+        role: { old: 'baseline', new: 'readonly' },
+        serviceAccount: { old: 'block', new: 'sa@proj.iam.gserviceaccount.com' },
+        pendingApplied: ['agentRole', 'config.system_prompt'],
+        pendingSkipped: [
+          {
+            key: 'gcp_identity',
+            reason: 'self-reincarnation cannot apply held role or GCP identity edits',
+          },
+        ],
+        warnings: ['Held gcp_identity was skipped.'],
+      },
+    });
+
+    expect(el.shadowRoot!.querySelector('sl-radio-group')).toBeNull();
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="reincarnate-confirm-message"]')?.textContent
+    ).toContain(REINCARNATE_CONFIRM_MESSAGE);
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="reincarnate-plan-role"]')?.textContent
+    ).toContain('baseline → readonly');
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="reincarnate-plan-service-account"]')?.textContent
+    ).toContain('block → sa@proj.iam.gserviceaccount.com');
+
+    const applied = el.shadowRoot!.querySelector('[data-testid="reincarnate-plan-applied"]')!;
+    expect(applied.textContent).toContain('Agent role');
+    expect(applied.textContent).toContain('agentRole');
+    expect(applied.textContent).toContain('System prompt');
+    expect(applied.textContent).toContain('config.system_prompt');
+
+    const skipped = el.shadowRoot!.querySelector('[data-testid="reincarnate-plan-skipped"]')!;
+    expect(skipped.textContent).toContain('GCP Identity');
+    expect(skipped.textContent).toContain('gcp_identity');
+    expect(skipped.textContent).toContain(
+      'self-reincarnation cannot apply held role or GCP identity edits'
+    );
+
+    const warnings = el.shadowRoot!.querySelector('[data-testid="reincarnate-plan-warnings"]')!;
+    expect(warnings.textContent).toContain('Held gcp_identity was skipped.');
+
+    const onChoice = vi.fn();
+    el.addEventListener('reincarnate-choice', (e) =>
+      onChoice((e as CustomEvent<ReincarnateChoiceDetail>).detail)
+    );
+    el.shadowRoot!.querySelector<HTMLElement>('[data-testid="reincarnate-confirm"]')!.click();
+    expect(onChoice).toHaveBeenCalledWith({ mode: 'now' });
+  });
+
+  it('disables confirm while planLoading is true and renders planError when dry-run fails', async () => {
+    const el = await mount({ planLoading: true });
+    expect(el.shadowRoot!.querySelector('[data-testid="reincarnate-plan-loading"]')).not.toBeNull();
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="reincarnate-confirm"]')!.hasAttribute('disabled')
+    ).toBe(true);
+
+    el.planLoading = false;
+    el.planError = 'Hub unavailable';
+    await el.updateComplete;
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="reincarnate-plan-error"]')?.textContent
+    ).toContain('Hub unavailable');
+    expect(
+      el.shadowRoot!.querySelector('[data-testid="reincarnate-confirm"]')!.hasAttribute('disabled')
+    ).toBe(false);
+  });
 });

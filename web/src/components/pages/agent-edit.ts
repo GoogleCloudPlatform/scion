@@ -50,10 +50,7 @@ import { GCPServiceAccountsLoader } from '../../client/gcp-sa-accounts-loader.js
 import { getPublicSettings } from '../../client/server-feature-flags.js';
 import { agentStatusBadge } from '../../shared/agent-state-display.js';
 import { neverSuspendBadge, neverSuspendBadgeStyles } from '../../shared/never-suspend.js';
-import {
-  heldReincarnateKeys,
-  REINCARNATE_CONFIRM_MESSAGE,
-} from '../../shared/agent-reincarnate.js';
+import { heldReincarnateKeys } from '../../shared/agent-reincarnate.js';
 import { GcpIdentityState } from '../../shared/gcp-identity-state.js';
 import { assignStatusTarget } from '../../shared/gcp-sa-assign-status.js';
 import { isTargetKubernetesOnly } from '../../shared/runtime-kind.js';
@@ -70,6 +67,8 @@ import type {
   AgentEditability,
   AgentInlineConfig,
   AgentUpdateDisposition,
+  ReincarnateAgentResponse,
+  ReincarnationPlan,
   RuntimeBroker,
 } from '../../shared/types.js';
 import type {
@@ -80,9 +79,9 @@ import type {
   AgentConfigTopLevel,
   ScionAgentConfigForm,
 } from '../shared/agent-config-form.js';
-import { showConfirm } from '../shared/confirm-dialog.js';
 import '../shared/agent-config-form.js';
 import '../shared/detail-header.js';
+import '../shared/reincarnate-dialog.js';
 import '../shared/secret-list.js';
 import '../shared/status-badge.js';
 import './not-found.js';
@@ -196,7 +195,7 @@ export function agentEditTopValues(agent: Agent, hubAutoExpose = false): AgentCo
     timezoneSource: agent.timezoneSource,
     suspendPolicy: agent.suspendPolicy,
     messageMode: agent.messageMode,
-    agentRole: applied?.agentRole,
+    agentRole: effective?.agentRole,
     env: effective?.env,
     // The hub returns the env only to a caller with attach access.
     envVisible: can(agent._capabilities, 'attach'),
@@ -303,6 +302,11 @@ export class ScionPageAgentEdit extends LitElement {
   @state() private warnings: string[] = [];
   @state() private suspensionInFlight = false;
   @state() private grouping: AgentConfigGrouping = loadEditGrouping();
+  @state() private reincarnateDialogOpen = false;
+  @state() private reincarnatePlan: ReincarnationPlan | null = null;
+  @state() private reincarnatePlanLoading = false;
+  @state() private reincarnatePlanError = '';
+  private reincarnatePlanReqId = 0;
 
   /** The by-tier view and the summary strip are behind web.agent_edit. */
   private get tierView(): boolean {
@@ -451,7 +455,7 @@ export class ScionPageAgentEdit extends LitElement {
       this.conflict = false;
       // A stored identity is shown, never a pick the user has made.
       if (!this.gcp.gcpIdentityUserSet) {
-        const id = agent.appliedConfig?.gcpIdentity;
+        const id = (agent.effectiveNextRun ?? agent.appliedConfig)?.gcpIdentity;
         this.gcp.applyStored(id?.metadataMode, id?.serviceAccountId);
       }
       dispatchPageTitle(this, 'Edit', agent.name || this.agentId);
@@ -587,19 +591,59 @@ export class ScionPageAgentEdit extends LitElement {
   }
 
   /**
-   * Reincarnates the agent, which applies the held edits only a
-   * reincarnation applies. The confirm names them.
+   * Saves any touched edits, previews the reincarnation plan via dry run,
+   * and opens the confirmation dialog showing pendingApplied, pendingSkipped,
+   * warnings, and identity/role changes.
    */
   private async handleReincarnate(): Promise<void> {
     if (this.busy) return;
-    const held = heldReincarnateKeys(this.agent);
-    const confirmed = await showConfirm(
-      `${REINCARNATE_CONFIRM_MESSAGE} It applies the held edits: ${held
-        .map((k) => k.replace(/^config\./, ''))
-        .join(', ')}.`,
-      { title: 'Reincarnate agent', confirmText: 'Reincarnate' }
-    );
-    if (!confirmed) return;
+    this.busy = true;
+    this.error = null;
+    this.saveMessage = null;
+    try {
+      if (this.touched.length > 0) {
+        if (!(await this.save())) return;
+        await this.load();
+      }
+      const reqId = ++this.reincarnatePlanReqId;
+      this.reincarnatePlan = null;
+      this.reincarnatePlanError = '';
+      this.reincarnatePlanLoading = true;
+      this.reincarnateDialogOpen = true;
+      const res = await apiFetch(`/api/v1/agents/${encodeURIComponent(this.agentId)}/reincarnate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun: true }),
+      });
+      if (reqId !== this.reincarnatePlanReqId || !this.reincarnateDialogOpen) return;
+      if (!res.ok) {
+        this.reincarnatePlanError = await lifecycleActionErrorMessage(
+          res,
+          'Failed to preview reincarnation plan'
+        );
+        return;
+      }
+      try {
+        const body = (await res.json()) as ReincarnateAgentResponse;
+        this.reincarnatePlan = body.plan ?? null;
+      } catch {
+        this.reincarnatePlan = null;
+      }
+    } catch (err) {
+      if (this.reincarnateDialogOpen) {
+        this.reincarnatePlanError =
+          err instanceof Error ? err.message : 'Failed to preview reincarnation plan';
+      } else {
+        this.error = err instanceof Error ? err.message : 'Failed to reincarnate agent';
+      }
+    } finally {
+      this.reincarnatePlanLoading = false;
+      this.busy = false;
+    }
+  }
+
+  private async handleReincarnateConfirm(): Promise<void> {
+    if (this.busy) return;
     this.busy = true;
     this.error = null;
     this.saveMessage = null;
@@ -609,16 +653,23 @@ export class ScionPageAgentEdit extends LitElement {
         headers: { 'Content-Type': 'application/json' },
         body: '{}',
       });
+      this.reincarnateDialogOpen = false;
       if (!res.ok) {
         this.error = await lifecycleActionErrorMessage(res, 'Failed to reincarnate agent');
         return;
       }
       navigateTo(`/agents/${encodeURIComponent(this.agentId)}`);
     } catch (err) {
+      this.reincarnateDialogOpen = false;
       this.error = err instanceof Error ? err.message : 'Failed to reincarnate agent';
     } finally {
       this.busy = false;
     }
+  }
+
+  private touchedReincarnateKeys(): string[] {
+    const fields = this.agent?.editability?.fields ?? {};
+    return this.touched.filter((k) => fields[k]?.disposition === 'reincarnate');
   }
 
   private setGrouping(grouping: AgentConfigGrouping): void {
@@ -631,11 +682,16 @@ export class ScionPageAgentEdit extends LitElement {
     const action = editStartAction(this.agent?.phase);
     const nothingTouched = this.touched.length === 0;
     // Reincarnating needs the lifecycle permission, as on the agent page.
-    const held = can(this.agent?._capabilities, 'lifecycle') ? heldReincarnateKeys(this.agent) : [];
+    const canReincarnate = can(this.agent?._capabilities, 'lifecycle');
+    const held = canReincarnate ? heldReincarnateKeys(this.agent) : [];
+    const touchedReincarnate = canReincarnate ? this.touchedReincarnateKeys() : [];
+    const showReincarnate = held.length > 0 || touchedReincarnate.length > 0;
+    const saveAndReincarnate = showReincarnate && !nothingTouched;
+    const reincarnatePrimary = !action && saveAndReincarnate;
     return html`
       <div class="actions">
         <sl-button
-          variant=${action ? 'default' : 'primary'}
+          variant=${action || reincarnatePrimary ? 'default' : 'primary'}
           ?loading=${this.busy}
           ?disabled=${this.busy || nothingTouched}
           data-testid="save"
@@ -654,15 +710,16 @@ export class ScionPageAgentEdit extends LitElement {
               ${action === 'resume' ? 'Save & Resume' : 'Save & Start'}
             </sl-button>`
           : nothing}
-        ${held.length > 0
+        ${showReincarnate
           ? html`<sl-button
-              variant="default"
+              variant=${reincarnatePrimary ? 'primary' : 'default'}
+              ?loading=${this.busy}
               ?disabled=${this.busy}
-              data-testid="reincarnate"
+              data-testid=${saveAndReincarnate ? 'save-reincarnate' : 'reincarnate'}
               @click=${() => void this.handleReincarnate()}
             >
               <sl-icon slot="prefix" name="arrow-repeat"></sl-icon>
-              Reincarnate…
+              ${saveAndReincarnate ? 'Save & Reincarnate' : 'Reincarnate…'}
             </sl-button>`
           : nothing}
         <a href="/agents/${encodeURIComponent(this.agentId)}" class="cancel-link" data-testid="back"
@@ -807,6 +864,23 @@ export class ScionPageAgentEdit extends LitElement {
             </sl-tab-group>
           `
         : this.renderConfigForm(agent)}
+      <scion-reincarnate-dialog
+        agentName=${agent.name || ''}
+        ?open=${this.reincarnateDialogOpen}
+        ?hidePrepare=${true}
+        ?busy=${this.busy}
+        .plan=${this.reincarnatePlan}
+        ?planLoading=${this.reincarnatePlanLoading}
+        planError=${this.reincarnatePlanError}
+        @reincarnate-choice=${() => void this.handleReincarnateConfirm()}
+        @reincarnate-cancel=${() => {
+          if (!this.busy) {
+            this.reincarnatePlanReqId++;
+            this.reincarnatePlanLoading = false;
+            this.reincarnateDialogOpen = false;
+          }
+        }}
+      ></scion-reincarnate-dialog>
     `;
   }
 

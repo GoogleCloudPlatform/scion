@@ -41,6 +41,8 @@ import type {
   Notification,
   Subscription,
   AgentMetricsSummary,
+  ReincarnateAgentResponse,
+  ReincarnationPlan,
   RuntimeBroker,
 } from '../../shared/types.js';
 import type { AgentLifecycleAction } from '../../shared/types.js';
@@ -170,7 +172,7 @@ import {
   trajectoryCaptureEnabled,
   usageLedgerEnabled,
 } from '../../utils/feature-flags.js';
-import { buildHeldEditRows } from '../../shared/agent-pending-config.js';
+import { buildHeldEditRows, hasHeldEdits } from '../../shared/agent-pending-config.js';
 import { mcpAuthHref } from '../../client/mcp-auth.js';
 import {
   formatTrajectoryCaptureNotice,
@@ -383,6 +385,20 @@ export class ScionPageAgentDetail extends LitElement {
   /** Whether the Reincarnate choice dialog is open. */
   @state()
   private reincarnateDialogOpen = false;
+
+  /** Dry-run reincarnation plan shown when held edits exist. */
+  @state()
+  private reincarnatePlan: ReincarnationPlan | null = null;
+
+  /** True while fetching the dry-run reincarnation plan. */
+  @state()
+  private reincarnatePlanLoading = false;
+
+  /** Error text when the dry-run reincarnation plan could not be loaded. */
+  @state()
+  private reincarnatePlanError = '';
+
+  private reincarnatePlanReqId = 0;
 
   /** Inline confirmation shown after "Ask the agent to prepare" succeeds. */
   @state()
@@ -3955,7 +3971,7 @@ export class ScionPageAgentDetail extends LitElement {
                   @click=${() => this.openReincarnateDialog()}
                 >
                   <sl-icon slot="prefix" name="arrow-repeat"></sl-icon>
-                  Reincarnate
+                  Reincarnate…
                 </sl-button>
               `
             : nothing}
@@ -4084,10 +4100,15 @@ export class ScionPageAgentDetail extends LitElement {
         .prepareAvailable=${prepare.available}
         prepareUnavailableReason=${prepare.reason}
         ?busy=${this.reincarnating}
+        .plan=${this.reincarnatePlan}
+        ?planLoading=${this.reincarnatePlanLoading}
+        planError=${this.reincarnatePlanError}
         @reincarnate-choice=${(e: CustomEvent<ReincarnateChoiceDetail>) =>
           void this.handleReincarnateChoice(e.detail)}
         @reincarnate-cancel=${() => {
           if (!this.reincarnating) {
+            this.reincarnatePlanReqId++;
+            this.reincarnatePlanLoading = false;
             this.reincarnateDialogOpen = false;
           }
         }}
@@ -4099,7 +4120,51 @@ export class ScionPageAgentDetail extends LitElement {
     if (!this.agent || this.reincarnateBusy || this.reincarnateDialogOpen) return;
     this.reincarnateError = null;
     this.reincarnatePrepareSent = false;
+    this.reincarnatePlan = null;
+    this.reincarnatePlanError = '';
+    this.reincarnatePlanLoading = false;
     this.reincarnateDialogOpen = true;
+    if (hasHeldEdits(this.agent)) {
+      void this.fetchReincarnatePlan();
+    }
+  }
+
+  private async fetchReincarnatePlan(): Promise<void> {
+    const reqId = ++this.reincarnatePlanReqId;
+    this.reincarnatePlanLoading = true;
+    this.reincarnatePlanError = '';
+    try {
+      const response = await apiFetch(
+        `/api/v1/agents/${encodeURIComponent(this.agentId)}/reincarnate`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dryRun: true }),
+        }
+      );
+      if (reqId !== this.reincarnatePlanReqId || !this.reincarnateDialogOpen) return;
+      if (!response.ok) {
+        this.reincarnatePlanError = await lifecycleActionErrorMessage(
+          response,
+          'Failed to preview reincarnation plan'
+        );
+        return;
+      }
+      try {
+        const body = (await response.json()) as ReincarnateAgentResponse;
+        this.reincarnatePlan = body.plan ?? null;
+      } catch {
+        this.reincarnatePlan = null;
+      }
+    } catch (err) {
+      if (reqId !== this.reincarnatePlanReqId || !this.reincarnateDialogOpen) return;
+      this.reincarnatePlanError =
+        err instanceof Error ? err.message : 'Failed to preview reincarnation plan';
+    } finally {
+      if (reqId === this.reincarnatePlanReqId) {
+        this.reincarnatePlanLoading = false;
+      }
+    }
   }
 
   /**

@@ -400,17 +400,16 @@ describe('agent edit: GCP identity on a Kubernetes target (Block offered)', () =
   });
 
   it.each(['stopped', 'suspended', 'running'])(
-    '%s: the identity needs a reincarnation, so the picker is disabled and nothing is sent',
+    '%s: the identity needs a reincarnation, is editable, and sends gcp_identity on save',
     async (phase) => {
       stubFetch({ agent: makeAgent({ phase, gcpIdentity: { metadataMode: 'block' } }) });
       const el = await mount();
       expect(gcpField(el).dataset.disposition).toBe('reincarnate');
-      expect(modeSelect(el).hasAttribute('disabled')).toBe(true);
+      expect(modeSelect(el).hasAttribute('disabled')).toBe(false);
       expect(gcpField(el).textContent).toContain('Needs reincarnation');
-      formOf(el)!.gcpIdentity!.pickMode('passthrough');
-      await rename(el);
+      await choose(el, modeSelect(el), 'passthrough');
       await clickTestId(el, 'save');
-      expect(patchBodies[0]).not.toHaveProperty('gcp_identity');
+      expect(patchBodies[0]!.gcp_identity).toEqual({ metadata_mode: 'passthrough' });
     }
   );
 });

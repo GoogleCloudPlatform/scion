@@ -1270,7 +1270,7 @@ export interface AgentFieldEditState {
 export interface AgentPendingConfig {
   config?: Record<string, unknown>;
   agentRole?: string;
-  gcp_identity?: unknown;
+  gcp_identity?: GCPIdentityConfig;
   savedBy?: string;
   savedByName?: string;
   savedAt?: string;
@@ -1303,6 +1303,76 @@ export interface AgentUpdateDisposition {
   held: string[];
   /** Keys stored now that take effect only at the next reincarnation. */
   heldForReincarnate: string[];
+}
+
+/** Old-to-new scalar field change reported on a reincarnation plan. */
+export interface ReincarnateFieldChange {
+  old?: string;
+  new?: string;
+  reason?: string;
+}
+
+/** Old-to-new map key diff (names only) reported on a reincarnation plan. */
+export interface ReincarnateKeyDiff {
+  added?: string[];
+  removed?: string[];
+  changed?: string[];
+}
+
+/** One held edit that a reincarnation skipped, with the hub's reason. */
+export interface PendingSkippedEdit {
+  key: string;
+  reason: string;
+}
+
+/** Request body for POST /api/v1/agents/{id}/reincarnate. */
+export interface ReincarnateAgentRequest {
+  handoff?: string;
+  dryRun?: boolean;
+  targetBroker?: string;
+  forceMove?: boolean;
+  serviceAccount?: string;
+  gcpIdentity?: GCPIdentityConfig;
+  applyPending?: boolean;
+  role?: string;
+  image?: string;
+  model?: string;
+  thinkingLevel?: number;
+  harnessAuth?: string;
+  harnessConfig?: string;
+}
+
+/** Old-to-new diff returned by dry-run and live reincarnate requests. */
+export interface ReincarnationPlan {
+  template?: ReincarnateFieldChange;
+  image?: ReincarnateFieldChange;
+  harnessConfig?: ReincarnateFieldChange;
+  model?: ReincarnateFieldChange;
+  envKeys?: ReincarnateKeyDiff;
+  branch?: string;
+  warnings?: string[];
+  patched?: string[];
+  role?: ReincarnateFieldChange;
+  serviceAccount?: ReincarnateFieldChange;
+  thinkingLevel?: ReincarnateFieldChange;
+  harnessAuth?: ReincarnateFieldChange;
+  homeReset?: boolean;
+  harness?: ReincarnateFieldChange;
+  harnessName?: string;
+  pendingApplied?: string[];
+  pendingSkipped?: PendingSkippedEdit[];
+}
+
+/** Response body for POST /api/v1/agents/{id}/reincarnate (200 dry run, 202 live). */
+export interface ReincarnateAgentResponse {
+  agentId: string;
+  reincarnationId?: string;
+  generation: number;
+  state: string;
+  plan?: ReincarnationPlan;
+  sourceBrokerId?: string;
+  targetBrokerId?: string;
+  transferMode?: string;
 }
 
 /** A model alias (pkg/config KnownModelAliases). */

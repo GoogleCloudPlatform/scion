@@ -85,7 +85,7 @@ function truncateText(text: string): string {
   return `${singleLine.slice(0, MAX_TEXT_PREVIEW - 1)}…`;
 }
 
-function fieldLabel(wireKey: string): string {
+export function fieldLabel(wireKey: string): string {
   if (Object.hasOwn(FIELD_LABELS, wireKey)) return FIELD_LABELS[wireKey];
   return wireKey.replace(/^config\./, '').replace(/_/g, ' ');
 }
@@ -179,7 +179,7 @@ function formatValue(wireKey: string, value: unknown, isPending: boolean): strin
     case 'config.system_prompt':
     case 'config.agent_instructions':
     case 'config.task':
-      return typeof value === 'string' ? truncateText(value) : fallbackString(value);
+      return fallbackString(value);
     case 'gcp_identity':
       return formatGcpIdentity(value);
     default:

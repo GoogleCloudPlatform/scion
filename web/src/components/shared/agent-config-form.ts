@@ -46,8 +46,8 @@
  * edit). A summary strip counts the fields by disposition.
  *
  * Which dispositions can be saved today is decided in one place,
- * SAVEABLE_DISPOSITIONS: held edits are saveable, while reincarnate-only edits
- * are shown with their badge but disabled until reincarnation applies them.
+ * SAVEABLE_DISPOSITIONS: held and reincarnate-only edits are saveable and
+ * held by the hub until a start or reincarnation applies them.
  */
 
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
@@ -235,16 +235,17 @@ export function validateAgentSkillURIClient(
 export type AgentConfigGrouping = 'function' | 'tier';
 
 /**
- * Dispositions an edit can be saved with today. Held edits (a running agent's
+ * Dispositions an edit can be saved with. Held edits (a running agent's
  * container-creation fields) are stored by the hub for the next start
- * (ptone/scion#3976, ptone/scion#3977). Reincarnate-only edits (prompts,
- * role, GCP identity after creation) stay rendered with their badge, disabled,
- * and never emitted until a reincarnation applies them (ptone/scion#3978).
+ * (ptone/scion#3976, ptone/scion#3977); reincarnate-only edits (prompts,
+ * role, GCP identity after creation) are stored by the hub and applied at
+ * the next reincarnation (ptone/scion#3978, ptone/scion#3979).
  */
 export const SAVEABLE_DISPOSITIONS: ReadonlySet<AgentEditDisposition> = new Set([
   'now',
   'immediate',
   'held',
+  'reincarnate',
 ]);
 
 /** How a field is edited and emitted. */
@@ -634,6 +635,7 @@ export const AGENT_CONFIG_FIELDS: ReadonlyArray<AgentConfigFieldDef> = [
     label: 'Agent role',
     tier: 'T3',
     help: 'Authorization role for hub API access.',
+    replaceOnlyInEdit: true,
   },
   {
     key: 'messageMode',
