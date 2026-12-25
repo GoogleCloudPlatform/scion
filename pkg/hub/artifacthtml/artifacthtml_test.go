@@ -669,10 +669,7 @@ func TestServeChangesMaxConnectionAgeJitterAndPerPrincipalCap(t *testing.T) {
 		}
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {
-			coord.mu.Lock()
-			n := coord.principalStreams["user:cap-test"]
-			coord.mu.Unlock()
-			if n == MaxStreamsPerPrincipal {
+			if coord.sseHub.ActiveStreams("user:cap-test") == MaxStreamsPerPrincipal {
 				break
 			}
 			time.Sleep(5 * time.Millisecond)
