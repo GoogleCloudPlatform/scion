@@ -330,13 +330,21 @@ func (h *HubSource) validateManifestURL(base *url.URL, raw, expectedPath string)
 	fullExpectedPath := basePath + expectedPath
 
 	if u.IsAbs() || u.Scheme != "" || u.Host != "" {
+		if err := config.ValidateCLIUpdateRemoteURL(raw, true); err != nil {
+			return "", fmt.Errorf("URL %s failed remote URL validation: %w", RedactURL(raw), err)
+		}
 		if !sameHubOrigin(base, u) {
 			return "", fmt.Errorf("URL %s is off-origin (expected %s://%s)", RedactURL(raw), base.Scheme, base.Host)
 		}
 		if u.Path != fullExpectedPath {
 			return "", fmt.Errorf("URL path %q does not match expected %q", StripControlChars(u.Path), fullExpectedPath)
 		}
-		return u.String(), nil
+		resolved := *base
+		resolved.Path = fullExpectedPath
+		resolved.RawPath = ""
+		resolved.RawQuery = ""
+		resolved.Fragment = ""
+		return resolved.String(), nil
 	}
 
 	// Relative path: must begin with "/" and match exact expected path.

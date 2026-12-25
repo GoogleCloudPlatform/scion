@@ -188,6 +188,55 @@ func TestHubSource_RejectsInvalidManifestURLs(t *testing.T) {
 			assert.Contains(t, err.Error(), "source: hub")
 		})
 	}
+
+	t.Run("unicode case-folding hostname rejected", func(t *testing.T) {
+		for _, hostCase := range []struct {
+			name string
+			url  string
+		}{
+			{
+				name: "latin small letter long s (U+017F)",
+				url:  "https://hub.\u017fk.example.com/api/v1/cli-releases/v0.12.0/assets/linux/amd64",
+			},
+			{
+				name: "kelvin sign (U+212A)",
+				url:  "https://hub.s\u212a.example.com/api/v1/cli-releases/v0.12.0/assets/linux/amd64",
+			},
+		} {
+			t.Run(hostCase.name, func(t *testing.T) {
+				payload, err := json.Marshal(map[string]any{
+					"schema_version": 1,
+					"hub_version":    "v0.12.0",
+					"version":        "v0.12.0",
+					"channel":        "stable",
+					"origin":         "github_mirror",
+					"checksums_url":  "/api/v1/cli-releases/v0.12.0/SHA256SUMS",
+					"assets": map[string]any{
+						"linux/amd64": map[string]any{
+							"filename": "scion-linux-amd64.tar.gz",
+							"size":     100,
+							"sha256":   strings.Repeat("b", 64),
+							"url":      hostCase.url,
+						},
+					},
+				})
+				require.NoError(t, err)
+
+				client := &http.Client{
+					Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+						rec := httptest.NewRecorder()
+						rec.Header().Set("Content-Type", "application/json")
+						_, _ = rec.Write(payload)
+						return rec.Result(), nil
+					}),
+				}
+				src := &HubSource{BaseURL: "https://hub.sk.example.com", HTTPClient: client}
+				_, err = src.Resolve(context.Background(), ResolveRequest{GOOS: "linux", GOARCH: "amd64"})
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "source: hub")
+			})
+		}
+	})
 }
 
 func TestHubSource_NoSilentFallbackAndErrorReporting(t *testing.T) {
