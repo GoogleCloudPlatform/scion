@@ -183,9 +183,7 @@ export default async function globalSetup(): Promise<void> {
       `/api/v1/projects/${ready.eligibleProjectId}/members/assignable-roles`
     );
     if (!rolesRes.ok()) {
-      throw new Error(
-        `assignable-roles failed: ${rolesRes.status()} ${await rolesRes.text()}`
-      );
+      throw new Error(`assignable-roles failed: ${rolesRes.status()} ${await rolesRes.text()}`);
     }
     const rolesBody = (await rolesRes.json()) as {
       items: Array<{ id: string; name: string }>;
@@ -194,16 +192,13 @@ export default async function globalSetup(): Promise<void> {
     if (!memberRole) {
       throw new Error('project-member role not found in assignable-roles');
     }
-    const addRes = await adminCtx.post(
-      `/api/v1/projects/${ready.eligibleProjectId}/members`,
-      {
-        data: {
-          principalType: 'user',
-          principalId: bobUserId,
-          roleDefinitionId: memberRole.id,
-        },
-      }
-    );
+    const addRes = await adminCtx.post(`/api/v1/projects/${ready.eligibleProjectId}/members`, {
+      data: {
+        principalType: 'user',
+        principalId: bobUserId,
+        roleDefinitionId: memberRole.id,
+      },
+    });
     if (!addRes.ok()) {
       throw new Error(
         `add Bob to eligible project failed: ${addRes.status()} ${await addRes.text()}`
