@@ -79,11 +79,13 @@ type IPResolver interface {
 
 // ResolvedClient holds the validated registration metadata for an OAuth client.
 type ResolvedClient struct {
-	ClientID      string
-	ClientName    string
-	ClientKind    string
-	RedirectURIs  []string
-	AllowedScopes []string
+	ClientID        string
+	ClientName      string
+	ClientKind      string
+	RedirectURIs    []string
+	AllowedScopes   []string
+	ScopeRestricted bool
+	rawScope        string
 }
 
 func (c *ResolvedClient) clone() *ResolvedClient {
@@ -91,11 +93,13 @@ func (c *ResolvedClient) clone() *ResolvedClient {
 		return nil
 	}
 	return &ResolvedClient{
-		ClientID:      c.ClientID,
-		ClientName:    c.ClientName,
-		ClientKind:    c.ClientKind,
-		RedirectURIs:  append([]string(nil), c.RedirectURIs...),
-		AllowedScopes: append([]string(nil), c.AllowedScopes...),
+		ClientID:        c.ClientID,
+		ClientName:      c.ClientName,
+		ClientKind:      c.ClientKind,
+		RedirectURIs:    append([]string(nil), c.RedirectURIs...),
+		AllowedScopes:   append([]string(nil), c.AllowedScopes...),
+		ScopeRestricted: c.ScopeRestricted,
+		rawScope:        c.rawScope,
 	}
 }
 
@@ -116,11 +120,12 @@ func (s *Service) ResolveClient(ctx context.Context, clientID string) (*Resolved
 				name = sc.ClientID
 			}
 			return &ResolvedClient{
-				ClientID:      sc.ClientID,
-				ClientName:    name,
-				ClientKind:    store.MCPOAuthClientKindStatic,
-				RedirectURIs:  append([]string(nil), sc.RedirectURIs...),
-				AllowedScopes: append([]string(nil), sc.AllowedScopes...),
+				ClientID:        sc.ClientID,
+				ClientName:      name,
+				ClientKind:      store.MCPOAuthClientKindStatic,
+				RedirectURIs:    append([]string(nil), sc.RedirectURIs...),
+				AllowedScopes:   append([]string(nil), sc.AllowedScopes...),
+				ScopeRestricted: len(sc.AllowedScopes) > 0,
 			}, true
 		}
 	}
@@ -166,11 +171,12 @@ func (s *Service) resolveDCRClient(ctx context.Context, clientID string) (*Resol
 		name = c.ClientID
 	}
 	return &ResolvedClient{
-		ClientID:      c.ClientID,
-		ClientName:    name,
-		ClientKind:    store.MCPOAuthClientKindDCR,
-		RedirectURIs:  append([]string(nil), c.RedirectURIs...),
-		AllowedScopes: append([]string(nil), c.AllowedScopes...),
+		ClientID:        c.ClientID,
+		ClientName:      name,
+		ClientKind:      store.MCPOAuthClientKindDCR,
+		RedirectURIs:    append([]string(nil), c.RedirectURIs...),
+		AllowedScopes:   append([]string(nil), c.AllowedScopes...),
+		ScopeRestricted: len(c.AllowedScopes) > 0,
 	}, true
 }
 
@@ -227,7 +233,9 @@ func (s *Service) resolveCIMDClient(ctx context.Context, clientID string) (*Reso
 	now := s.now()
 	if s.rt != nil && s.rt.cimdCache != nil {
 		if cached, ok := s.rt.cimdCache.get(clientID, now); ok {
-			return cached.clone(), true
+			out := cached.clone()
+			out.AllowedScopes, out.ScopeRestricted = FilterRegisteredScopes(out.rawScope, s.artifactsAppsEnabled())
+			return out, true
 		}
 	}
 
@@ -283,18 +291,17 @@ func (s *Service) resolveCIMDClient(ctx context.Context, clientID string) (*Reso
 		}
 	}
 
-	registeredScopes, err := ValidateRegisteredScopes(doc.Scope, s.artifactsAppsEnabled())
-	if err != nil {
-		return nil, false
-	}
+	registeredScopes, scopeRestricted := FilterRegisteredScopes(doc.Scope, s.artifactsAppsEnabled())
 
 	name := sanitizeCIMDClientName(doc.ClientName, doc.ClientID)
 	resolved := &ResolvedClient{
-		ClientID:      doc.ClientID,
-		ClientName:    name,
-		ClientKind:    store.MCPOAuthClientKindCIMD,
-		RedirectURIs:  append([]string(nil), doc.RedirectURIs...),
-		AllowedScopes: registeredScopes,
+		ClientID:        doc.ClientID,
+		ClientName:      name,
+		ClientKind:      store.MCPOAuthClientKindCIMD,
+		RedirectURIs:    append([]string(nil), doc.RedirectURIs...),
+		AllowedScopes:   registeredScopes,
+		ScopeRestricted: scopeRestricted,
+		rawScope:        doc.Scope,
 	}
 
 	ttl := parseCIMDCacheTTL(resp.Header.Get("Cache-Control"))

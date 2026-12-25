@@ -92,21 +92,22 @@ func isAdvertisedScope(scope string, artifactsAppsEnabled bool) bool {
 	}
 }
 
-// ValidateRegisteredScopes parses an optional space-delimited scope string from
-// DCR or CIMD client registration metadata. An empty string returns (nil, nil)
-// meaning no client-level scope ceiling was registered. When non-empty, every
-// scope must be currently supported and is returned in canonical order.
-func ValidateRegisteredScopes(raw string, artifactsAppsEnabled bool) ([]string, error) {
+// FilterRegisteredScopes parses an optional space-delimited scope string from
+// DCR or CIMD client registration metadata (RFC 7591 §2). An empty string
+// returns (nil, false), meaning no client-level scope ceiling was registered.
+// When non-empty, only recognized and currently advertised Scion scope names
+// are kept in canonical order and foreign/unadvertised tokens are ignored, with
+// restricted=true so callers never treat an empty intersection as unrestricted.
+func FilterRegisteredScopes(raw string, artifactsAppsEnabled bool) (scopes []string, restricted bool) {
 	fields := strings.Fields(raw)
 	if len(fields) == 0 {
-		return nil, nil
+		return nil, false
 	}
 	seen := make(map[string]bool, len(fields))
 	for _, s := range fields {
-		if !isAdvertisedScope(s, artifactsAppsEnabled) {
-			return nil, fmt.Errorf("unsupported scope %q", s)
+		if isAdvertisedScope(s, artifactsAppsEnabled) {
+			seen[s] = true
 		}
-		seen[s] = true
 	}
 	supported := SupportedScopesFor(artifactsAppsEnabled)
 	out := make([]string, 0, len(seen))
@@ -115,7 +116,7 @@ func ValidateRegisteredScopes(raw string, artifactsAppsEnabled bool) ([]string, 
 			out = append(out, canonical)
 		}
 	}
-	return out, nil
+	return out, true
 }
 
 // ValidateAndNormalizeScopes parses a space-delimited OAuth scope string with
@@ -127,18 +128,31 @@ func ValidateAndNormalizeScopes(raw string, allowedScopes []string) ([]string, e
 // ValidateAndNormalizeScopesFor parses a space-delimited OAuth scope string and
 // verifies every requested scope is currently supported and permitted by
 // allowedScopes (if non-empty).
+func ValidateAndNormalizeScopesFor(raw string, allowedScopes []string, artifactsAppsEnabled bool) ([]string, error) {
+	return ValidateAndNormalizeScopesWithPolicy(raw, raw != "", allowedScopes, len(allowedScopes) > 0, artifactsAppsEnabled)
+}
+
+// ValidateAndNormalizeScopesWithPolicy parses a space-delimited OAuth scope
+// string and enforces client scope ceilings and feature-flag gating.
 //
-// When raw is empty (omitted scope on fresh authorization):
-//   - If allowedScopes forbids mcp:messaging, an explicit allowed scope request
-//     is required (returns an error rather than inferring broader access).
+// When explicit is true (the client supplied a scope query parameter) and raw
+// contains no scope tokens (e.g., blank or whitespace-only), an error is
+// returned rather than falling back to the omitted-scope default.
+//
+// When explicit is false and raw is empty (omitted scope on fresh
+// authorization):
+//   - If client policy restricts scopes and forbids mcp:messaging (including an
+//     empty intersection from scopeRestricted=true with len(allowedScopes)==0),
+//     an explicit allowed scope request is required (returns an error rather
+//     than inferring broader access).
 //   - Otherwise, starts with mcp:messaging and adds mcp:artifact:read when
 //     artifactsAppsEnabled is true and client policy permits it.
 //
-// When raw is non-empty (explicit scope request), only the explicitly requested
-// scopes are validated and returned; mcp:artifact:read is never appended.
-func ValidateAndNormalizeScopesFor(raw string, allowedScopes []string, artifactsAppsEnabled bool) ([]string, error) {
+// When raw contains explicit scopes, only the explicitly requested scopes are
+// validated and returned; mcp:artifact:read is never appended.
+func ValidateAndNormalizeScopesWithPolicy(raw string, explicit bool, allowedScopes []string, scopeRestricted bool, artifactsAppsEnabled bool) ([]string, error) {
 	var allowedSet map[string]bool
-	if len(allowedScopes) > 0 {
+	if scopeRestricted || len(allowedScopes) > 0 {
 		allowedSet = make(map[string]bool, len(allowedScopes))
 		for _, s := range allowedScopes {
 			allowedSet[s] = true
@@ -147,6 +161,9 @@ func ValidateAndNormalizeScopesFor(raw string, allowedScopes []string, artifacts
 
 	fields := strings.Fields(raw)
 	if len(fields) == 0 {
+		if explicit {
+			return nil, fmt.Errorf("scope parameter must not be empty")
+		}
 		if allowedSet != nil && !allowedSet[ScopeMessaging] {
 			return nil, fmt.Errorf("scope %q is not allowed for this client", ScopeMessaging)
 		}

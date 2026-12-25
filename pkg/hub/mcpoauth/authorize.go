@@ -104,7 +104,7 @@ func (s *Service) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	scopes, err := ValidateAndNormalizeScopesFor(q.Get("scope"), client.AllowedScopes, s.artifactsAppsEnabled())
+	scopes, err := ValidateAndNormalizeScopesWithPolicy(q.Get("scope"), q.Has("scope"), client.AllowedScopes, client.ScopeRestricted, s.artifactsAppsEnabled())
 	if err != nil {
 		redirectOAuthError(w, r, redirectURI, "invalid_scope", err.Error(), state)
 		return
@@ -395,6 +395,7 @@ func (s *Service) handleConsentPost(w http.ResponseWriter, r *http.Request, requ
 		"client_id":     authReq.ClientID,
 		"boundary_kind": boundaryKind,
 		"project_id":    projectID,
+		"scopes":        append([]string(nil), authReq.Scopes...),
 	})
 
 	w.Header().Set("Cache-Control", "no-store")

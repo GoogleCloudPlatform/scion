@@ -351,6 +351,7 @@ func (s *Service) handleAuthorizationCodeGrant(w http.ResponseWriter, r *http.Re
 		"grant_id":  grant.ID,
 		"token_id":  tokenRow.ID,
 		"client_id": grant.ClientID,
+		"scopes":    append([]string(nil), tokenRow.Scopes...),
 	})
 
 	writeJSONResponse(w, http.StatusOK, TokenResponse{
@@ -587,6 +588,7 @@ func (s *Service) handleRefreshTokenGrant(w http.ResponseWriter, r *http.Request
 		"grant_id":  grant.ID,
 		"token_id":  newAccessRow.ID,
 		"client_id": grant.ClientID,
+		"scopes":    append([]string(nil), effectiveScopes...),
 	})
 
 	writeJSONResponse(w, http.StatusOK, TokenResponse{

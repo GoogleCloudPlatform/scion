@@ -122,9 +122,9 @@ func (s *Service) HandleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	registeredScopes, err := ValidateRegisteredScopes(req.Scope, s.artifactsAppsEnabled())
-	if err != nil {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_client_metadata", err.Error())
+	registeredScopes, scopeRestricted := FilterRegisteredScopes(req.Scope, s.artifactsAppsEnabled())
+	if scopeRestricted && len(registeredScopes) == 0 {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_client_metadata", "scope contains no supported Scion OAuth scopes")
 		return
 	}
 
