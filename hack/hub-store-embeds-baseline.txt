@@ -286,7 +286,6 @@ pkg/hub/placement_guard_test.go | 1
 pkg/hub/platform_skills_seed_test.go | 1
 pkg/hub/plugin_prune_test.go | 1
 pkg/hub/project_broker_default_sa_test.go | 2
-pkg/hub/project_clone_default_broker_test.go | 1
 pkg/hub/project_config_identity_create_test.go | 1
 pkg/hub/project_governance_refusal_bodies_test.go | 4
 pkg/hub/project_members_group_references_test.go | 3

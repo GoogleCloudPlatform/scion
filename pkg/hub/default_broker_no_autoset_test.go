@@ -219,6 +219,10 @@ func TestHubDefault_TakesEffectOnNewProjectWithMultipleProviders(t *testing.T) {
 		assert.Equal(t, b2.ID, agentResp.Agent.RuntimeBrokerID)
 		assert.Equal(t, api.BrokerSelectionTierHubDefault, agentResp.BrokerSelectionTier)
 		assert.Empty(t, agentResp.Warnings)
+
+		if workspacePath, err := localProjectPath(project.Slug); err == nil {
+			t.Cleanup(func() { _ = os.RemoveAll(workspacePath) })
+		}
 	})
 
 	t.Run("linked via POST providers", func(t *testing.T) {
