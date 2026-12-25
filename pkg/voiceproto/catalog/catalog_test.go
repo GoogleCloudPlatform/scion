@@ -345,6 +345,8 @@ func TestClassifySourceMismatch_SendShapedInbox(t *testing.T) {
 		"Tell me what needs my attention",
 		"Send me my inbox summary",
 		"Ask me what's in my inbox",
+		"Tell us what needs attention",
+		"Send us the summary",
 		"Check my inbox",
 		"",
 	} {

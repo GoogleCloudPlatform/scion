@@ -105,8 +105,8 @@ var (
 	)
 
 	// Send-shaped utterances: an optional polite lead-in, a messaging verb and
-	// a following object. isSendShaped excludes "tell me", "send me" and "ask
-	// me", which address the assistant rather than an agent.
+	// a following object. isSendShaped excludes "tell me/us", "send me/us" and
+	// "ask me/us", which address the assistant rather than an agent.
 	sendShapedRe = regexp.MustCompile(
 		`^(?:(?:please|hey|ok|okay|can you|could you|would you|will you) )*` +
 			`(?:send|tell|ask|message|text|notify|ping|let) (\S.*)$`,
@@ -223,5 +223,10 @@ func isSendShaped(normUtterance string) bool {
 		return false
 	}
 	rest := m[1]
-	return rest != "me" && !strings.HasPrefix(rest, "me ")
+	for _, pron := range []string{"me", "us"} {
+		if rest == pron || strings.HasPrefix(rest, pron+" ") {
+			return false
+		}
+	}
+	return true
 }
