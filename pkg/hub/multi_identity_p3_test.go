@@ -149,7 +149,9 @@ func TestMultiIdentityP3_AdminMergeEndToEnd_AndLiveAllowSelfServiceMerge(t *test
 	assert.Contains(t, recDisabled.Body.String(), multiidentity.ErrCodeSelfServiceMergeDisabled)
 
 	// 2. Subscribe to membership-changed events for src before admin merge commits (PR3-SEC-1).
-	ep := srv.getEventPublisher()
+	ep := NewChannelEventPublisher()
+	defer ep.Close()
+	srv.SetEventPublisher(ep)
 	membershipCh, unsub := subscribeMembershipChanged(ep, src.ID)
 	defer unsub()
 
