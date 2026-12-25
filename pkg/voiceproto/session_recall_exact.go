@@ -276,6 +276,8 @@ func (s *Session) bindSpokenPresentedToFocusLocked(sources []focusedSourceRef) {
 		entries = append(entries, spokenEntry{MessageID: rec.MessageID, SenderAgentID: rec.SenderAgentID, Sender: rec.Sender, Restored: rec.IsBacklog})
 	}
 	if len(entries) == 0 {
+		// No reply sources (for example a sent-message focus): keep the list
+		// the user last heard rather than clobbering it.
 		return
 	}
 	s.spokenPresented = spokenPresentation{Epoch: s.epoch, Entries: entries}

@@ -387,7 +387,7 @@ func TestParsePendingReplyArgs(t *testing.T) {
 		{"action": "play_it", "body": "hi"},
 		{"action": "play_ordinal"},
 		{"action": "play_ordinal", "ordinal": float64(0)},
-		{"action": "play_ordinal", "ordinal": float64(9)},
+		{"action": "play_ordinal", "ordinal": float64(13)},
 		{"action": "play_sender", "sender": `x"; drop`},
 		{"action": "play_it", "full": "yes"},
 	}

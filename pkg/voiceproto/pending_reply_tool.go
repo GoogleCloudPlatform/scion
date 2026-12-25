@@ -58,7 +58,7 @@ func PendingReplyToolSchema() map[string]any {
 			"ordinal": map[string]any{
 				"type":        "integer",
 				"minimum":     -1,
-				"maximum":     maxSpokenPresentedReplies,
+				"maximum":     maxSpokenOrdinal,
 				"description": "For play_ordinal only: 1-based position in the last list; -1 means the last one.",
 			},
 			"sender": map[string]any{
@@ -95,8 +95,8 @@ func ParsePendingReplyArgs(args map[string]any) (SpokenPlayIntent, error) {
 	case "play_ordinal":
 		in.Kind = SpokenPlayOrdinal
 		n, ok := numberArg(args["ordinal"])
-		if !ok || n == 0 || n < -1 || n > maxSpokenPresentedReplies {
-			return SpokenPlayIntent{}, errors.New("play_pending_reply: ordinal must be -1 or 1-5")
+		if !ok || n == 0 || n < -1 || n > maxSpokenOrdinal {
+			return SpokenPlayIntent{}, errors.New("play_pending_reply: ordinal must be -1 or 1-12")
 		}
 		in.Ordinal = n
 	case "play_sender":

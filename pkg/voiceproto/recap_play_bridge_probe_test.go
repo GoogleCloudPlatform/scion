@@ -17,6 +17,7 @@ package voiceproto
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -334,4 +335,151 @@ func TestProbe_Check4_UnavailableClarifiesWithoutSubstitution(t *testing.T) {
 			}
 		}
 	}
+}
+
+func (e *probeEnv) bind(cites ...recall.Fact) {
+	e.t.Helper()
+	e.s.mu.Lock()
+	e.s.recordFocusedSourcesLocked("", cites)
+	e.s.mu.Unlock()
+}
+
+func probeFact(kind recall.FactKind, id, agent, speaker string) recall.Fact {
+	return recall.Fact{Kind: kind, MessageID: id, AgentID: agent, Speaker: speaker, Verified: true}
+}
+
+func (e *probeEnv) presentedIDs() string {
+	e.s.mu.Lock()
+	defer e.s.mu.Unlock()
+	var ids []string
+	for _, en := range e.s.spokenPresented.Entries {
+		ids = append(ids, en.MessageID)
+	}
+	return strings.Join(ids, ",")
+}
+
+// Sent-message sources never enter the spoken-selection list, and a focus with
+// no reply sources leaves the previous list untouched.
+func TestProbe_BindIgnoresNonReplySources(t *testing.T) {
+	for _, mode := range probeModes {
+		t.Run(mode, func(t *testing.T) {
+			e := newProbeEnv(t)
+			e.withRecap() // bound: A1,A2,B1
+			e.bind(probeFact(recall.FactSent, "S1", "agent_ann", "Ann"))
+			if got := e.presentedIDs(); got != "A1,A2,B1" {
+				t.Fatalf("sent-only focus replaced the list: %s", got)
+			}
+			e.bind(probeFact(recall.FactReply, "A1", "agent_ann", "Ann"),
+				probeFact(recall.FactSent, "S1", "agent_ann", "Ann"),
+				probeFact(recall.FactReply, "B1", "agent_bob", "Bob"))
+			if got := e.presentedIDs(); got != "A1,B1" {
+				t.Fatalf("mixed focus bound %s, want replies only A1,B1", got)
+			}
+			_, played := e.turn(mode, "play the second one", probeIntent(SpokenPlayOrdinal, 2))
+			if played != "B1" {
+				t.Fatalf("played %q, want B1", played)
+			}
+			e.noSends()
+		})
+	}
+}
+
+// A source already unavailable when the list is bound keeps its position:
+// the next item stays addressable by its heard ordinal and the unavailable one
+// is never replaced by a neighbour.
+func TestProbe_BindKeepsUnavailablePosition(t *testing.T) {
+	for _, mode := range probeModes {
+		t.Run(mode, func(t *testing.T) {
+			e := newProbeEnv(t)
+			e.withRecap()
+			if err := e.s.HandleCardAction(context.Background(), CardActionMessage{V: ProtocolVersion, Type: TypeCardAction, Epoch: e.epoch, MessageID: "A2", Action: CardActionDismissed}); err != nil {
+				t.Fatal(err)
+			}
+			e.s.DrainOutboundOrdered()
+			e.bind(probeFact(recall.FactReply, "A1", "agent_ann", "Ann"),
+				probeFact(recall.FactReply, "A2", "agent_ann", "Ann"),
+				probeFact(recall.FactReply, "B1", "agent_bob", "Bob"))
+			if got := e.presentedIDs(); got != "A1,A2,B1" {
+				t.Fatalf("bound %s, want A1,A2,B1 (position kept)", got)
+			}
+			cap, played := e.turn(mode, "play the second one", probeIntent(SpokenPlayOrdinal, 2))
+			if played != "" || strings.TrimSpace(cap) == "" {
+				t.Fatalf("dismissed second played %q caption %q; want clarification only", played, cap)
+			}
+			_, played = e.turn(mode, "play the third one", probeIntent(SpokenPlayOrdinal, 3))
+			if played != "B1" {
+				t.Fatalf("third played %q, want B1", played)
+			}
+			e.noSends()
+		})
+	}
+}
+
+// With duplicate senders beyond the fifth position, every phrase the
+// clarification offers must be recognized and resolve to that exact entry.
+func TestProbe_LongListSenderClarificationPhrasesResolve(t *testing.T) {
+	e := newProbeEnv(t)
+	var cites []recall.Fact
+	var rs []IncomingReply
+	for i := 0; i < 12; i++ {
+		id := fmt.Sprintf("L%d", i+1)
+		agent, name := "agent_ann", "Ann"
+		if i < 4 || i == 5 || i == 6 {
+			agent, name = "agent_bob", "Bob"
+		}
+		rs = append(rs, probeIncoming(id, name, agent, "Reply "+id+".", 12-i))
+		cites = append(cites, probeFact(recall.FactReply, id, agent, name))
+	}
+	// Deliver while away so the cards stay pending without a recap.
+	ctx := context.Background()
+	if err := e.s.HandleActivityUpdate(ctx, ActivityUpdateMessage{V: ProtocolVersion, Type: TypeActivityUpdate, Epoch: e.epoch, Presence: PresenceAway}); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rs {
+		if err := e.s.DeliverDelayedReply(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.s.DrainOutboundOrdered()
+	e.bind(cites...)
+	if got := len(e.s.presentedEntriesLockedCopy()); got != 12 {
+		t.Fatalf("bound %d entries, want 12", got)
+	}
+	// Bob owns positions 1-4, 6 and 7.
+	cap, played := e.turn("transcript", "play Bob's one", nil)
+	if played != "" {
+		t.Fatalf("ambiguous sender played %q", played)
+	}
+	for _, phrase := range regexp.MustCompile(`'(play the [a-z0-9 ]+ one)'`).FindAllStringSubmatch(cap, -1) {
+		in, ok := MatchSpokenPlayIntent(phrase[1])
+		if !ok || in.Kind != SpokenPlayOrdinal {
+			t.Fatalf("clarification offers unrecognized phrase %q (caption %q)", phrase[1], cap)
+		}
+		if _, err := ParsePendingReplyArgs(map[string]any{"action": "play_ordinal", "ordinal": float64(in.Ordinal)}); err != nil {
+			t.Fatalf("tool rejects ordinal %d from %q: %v", in.Ordinal, phrase[1], err)
+		}
+	}
+	if !strings.Contains(cap, "seventh") || !strings.Contains(cap, "sixth") {
+		t.Fatalf("caption %q should name positions beyond five", cap)
+	}
+	for _, tc := range []struct {
+		said string
+		want string
+	}{{"play the sixth one", "L6"}, {"play the seventh one", "L7"}} {
+		in, ok := MatchSpokenPlayIntent(tc.said)
+		if !ok {
+			t.Fatalf("%q not recognized", tc.said)
+		}
+		_, played := e.turn("toolcall", tc.said, &in)
+		if played != tc.want {
+			t.Fatalf("%q played %q, want %s", tc.said, played, tc.want)
+		}
+	}
+	e.noSends()
+}
+
+func (s *Session) presentedEntriesLockedCopy() []spokenEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]spokenEntry(nil), s.presentedEntriesLocked()...)
 }
