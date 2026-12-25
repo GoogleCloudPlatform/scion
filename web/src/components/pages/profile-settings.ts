@@ -26,7 +26,7 @@ import { customElement, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
 
 import { apiFetch, apiFetchAllPages, extractApiError } from '../../client/api.js';
-import type { Agent } from '../../shared/types.js';
+import type { Agent, PresenceVisibility } from '../../shared/types.js';
 import { can } from '../../shared/types.js';
 import {
   canShowPushNotification,
@@ -52,6 +52,7 @@ import {
   execContainersEnabled,
   FEATURE_FLAGS_CHANGED_EVENT,
   profileDisplayNameEnabled,
+  userPresenceEnabled,
 } from '../../utils/feature-flags.js';
 import { publishCurrentUserUpdated } from '../../client/current-user.js';
 import { peekKnownUsers, rememberUsers } from '../../client/user-directory.js';
@@ -171,6 +172,15 @@ export class ScionPageProfileSettings extends LitElement {
 
   @state()
   private _displayNameSaved = false;
+
+  @state()
+  private _presenceVisibility: PresenceVisibility = 'shared_projects';
+
+  @state()
+  private _presenceSaving = false;
+
+  @state()
+  private _presenceError: string | null = null;
 
   @state()
   private _displayTimezone = '';
@@ -478,6 +488,19 @@ export class ScionPageProfileSettings extends LitElement {
       color: var(--scion-text, #1e293b);
       font-weight: 600;
     }
+
+    .presence-visibility-group {
+      margin-top: 0.75rem;
+    }
+
+    .presence-visibility-group sl-radio {
+      display: block;
+      margin-bottom: 0.5rem;
+    }
+
+    .presence-visibility-group sl-radio:last-child {
+      margin-bottom: 0;
+    }
   `;
 
   private readonly _onPushPreferenceChanged = (): void => this._initNotificationState();
@@ -560,7 +583,11 @@ export class ScionPageProfileSettings extends LitElement {
         email?: string;
         displayName?: string;
         scimManaged?: boolean;
-        preferences?: { timezone?: string; preselectRecommendedChoices?: boolean };
+        preferences?: {
+          timezone?: string;
+          preselectRecommendedChoices?: boolean;
+          presence?: { visibility?: PresenceVisibility };
+        };
       };
       this._userId = data.id ?? '';
       this._userEmail = data.email ?? '';
@@ -570,6 +597,11 @@ export class ScionPageProfileSettings extends LitElement {
       this._scimManaged = data.scimManaged === true;
       this._displayTimezone = data.preferences?.timezone ?? '';
       this._preselectRecommended = data.preferences?.preselectRecommendedChoices === true;
+      const vis = data.preferences?.presence?.visibility;
+      this._presenceVisibility =
+        vis === 'shared_projects' || vis === 'users_only' || vis === 'hidden'
+          ? vis
+          : 'shared_projects';
     } catch {
       // Non-critical — the card still renders; saving just has nothing to
       // PATCH against until a reload succeeds.
@@ -796,6 +828,45 @@ export class ScionPageProfileSettings extends LitElement {
       setPreselectRecommendedChoices(enabled);
     } catch {
       revert('Failed to update the setting');
+    }
+  }
+
+  private async _handlePresenceVisibilityChange(e: Event): Promise<void> {
+    const target = e.target as HTMLElement & { value?: string };
+    const nextVal = target.value;
+    if (nextVal !== 'shared_projects' && nextVal !== 'users_only' && nextVal !== 'hidden') {
+      return;
+    }
+    const prevVal = this._presenceVisibility;
+    if (nextVal === prevVal) {
+      return;
+    }
+    this._presenceError = null;
+    const revert = (message: string): void => {
+      this._presenceVisibility = prevVal;
+      target.value = prevVal;
+      this._presenceError = message;
+    };
+    if (!this._userId) {
+      revert('Failed to update presence visibility');
+      return;
+    }
+    this._presenceVisibility = nextVal;
+    this._presenceSaving = true;
+    try {
+      const res = await apiFetch(`/api/v1/users/${encodeURIComponent(this._userId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ preferences: { presence: { visibility: nextVal } } }),
+      });
+      if (!res.ok) {
+        revert(await extractApiError(res, 'Failed to update presence visibility'));
+        return;
+      }
+    } catch {
+      revert('Failed to update presence visibility');
+    } finally {
+      this._presenceSaving = false;
     }
   }
 
@@ -1496,6 +1567,44 @@ export class ScionPageProfileSettings extends LitElement {
       </div>
 
       ${this._renderExecContainerCard()}
+      ${userPresenceEnabled()
+        ? html`
+            <div class="settings-card" data-testid="presence-settings-card">
+              <h2 class="section-title">
+                <sl-icon name="person-circle"></sl-icon>
+                Presence
+              </h2>
+              <p class="setting-description">
+                Controls whether your coarse Active/Away status is shared across Scion. Never shares
+                pages visited, activity history, or microphone access.
+              </p>
+
+              <sl-radio-group
+                class="presence-visibility-group"
+                label="Presence visibility"
+                .value=${this._presenceVisibility}
+                value=${this._presenceVisibility}
+                ?disabled=${this._presenceSaving}
+                @sl-change=${(e: Event): Promise<void> => this._handlePresenceVisibilityChange(e)}
+              >
+                <sl-radio value="shared_projects">
+                  Shared projects (people and agents)
+                </sl-radio>
+                <sl-radio value="users_only">People in shared projects only</sl-radio>
+                <sl-radio value="hidden">Hidden (off)</sl-radio>
+              </sl-radio-group>
+
+              ${this._presenceError
+                ? html`
+                    <div class="permission-status status-denied">
+                      <sl-icon name="exclamation-triangle"></sl-icon>
+                      ${this._presenceError}
+                    </div>
+                  `
+                : nothing}
+            </div>
+          `
+        : nothing}
       ${decisionsEnabled()
         ? html`
             <div class="settings-card">
