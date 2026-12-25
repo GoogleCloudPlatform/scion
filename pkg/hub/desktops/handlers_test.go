@@ -44,13 +44,23 @@ import (
 type callerCtxKey struct{}
 
 type testDeps struct {
+	mu                 sync.RWMutex
 	st                 store.Store
 	globalEnabled      bool
 	adapter            BrokerAdapter
 	authzProjectAccess func(w http.ResponseWriter, r *http.Request, project *store.Project, mutate bool) bool
 }
 
-func (d *testDeps) Store() store.Store                    { return d.st }
+func (d *testDeps) Store() store.Store {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.st
+}
+func (d *testDeps) setStore(st store.Store) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.st = st
+}
 func (d *testDeps) Now() time.Time                        { return time.Now().UTC() }
 func (d *testDeps) GlobalDesktopsExperimentEnabled() bool { return d.globalEnabled }
 func (d *testDeps) CallerIdentity(ctx context.Context) (Caller, bool) {
@@ -70,7 +80,16 @@ func (d *testDeps) CheckOrigin(r *http.Request) bool {
 	}
 	return strings.Contains(origin, r.Host)
 }
-func (d *testDeps) BrokerAdapter() BrokerAdapter { return d.adapter }
+func (d *testDeps) BrokerAdapter() BrokerAdapter {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.adapter
+}
+func (d *testDeps) setAdapter(a BrokerAdapter) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.adapter = a
+}
 
 type testEnv struct {
 	st      store.Store
@@ -908,9 +927,9 @@ func TestComponent_CreateDesktop_OwnerUpsertFailureCompensatesWithoutLeak(t *tes
 	_, mgr := env.seedBroker(t, proj.ID, "linux-broker", []string{"desktops"}, []string{"desktops"}, 1)
 
 	// Inject UpsertDesktopParticipant failure during CreateDesktop.
-	origStore := env.deps.st
-	env.deps.st = &failParticipantUpsertStore{Store: origStore}
-	defer func() { env.deps.st = origStore }()
+	origStore := env.deps.Store()
+	env.deps.setStore(&failParticipantUpsertStore{Store: origStore})
+	defer func() { env.deps.setStore(origStore) }()
 
 	resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "owner-1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "OrphanTest"})
 	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
@@ -1100,7 +1119,7 @@ func TestComponent_PostCommitActivationFailure_NoOptimisticActiveBadgeAndCleanCo
 	broker, _ := env.seedBroker(t, proj.ID, "linux-broker", []string{"desktops"}, []string{"desktops"}, 2)
 
 	fault := &faultBrokerAdapter{BrokerAdapter: env.adapter}
-	env.deps.adapter = fault
+	env.deps.setAdapter(fault)
 
 	resp := env.doJSON(t, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", "o1", store.DesktopPrincipalHuman, CreateDesktopRequest{Name: "ActFail"})
 	require.Equal(t, http.StatusCreated, resp.StatusCode)
@@ -1221,11 +1240,11 @@ func TestComponent_AmbiguousCommit_IdempotentOutcomeAndDifferentWinnerConflict(t
 	// 1. Ambiguous commit where this exact reservation (o1 at G=2) actually
 	// committed in DB before returning an error -> caller receives 200 and host
 	// ends activated at G=2 with o1!
-	ambStore := &ambiguousCommitStore{Store: env.deps.st}
+	origStore := env.deps.Store()
+	ambStore := &ambiguousCommitStore{Store: origStore}
 	ambStore.injectOnce.Store(true)
-	origStore := env.deps.st
-	env.deps.st = ambStore
-	defer func() { env.deps.st = origStore }()
+	env.deps.setStore(ambStore)
+	defer func() { env.deps.setStore(origStore) }()
 
 	takeResp := env.doJSON(t, http.MethodPost, "/api/v1/desktops/"+d.ID+"/control/take", "o1", store.DesktopPrincipalHuman, ControlRequest{ConnectionID: mO1.ConnectionID})
 	require.Equal(t, http.StatusOK, takeResp.StatusCode, "ambiguous commit that actually committed for caller must return 200")
@@ -1892,7 +1911,7 @@ func TestComponent_TargetConnectionUnavailable_TakePassAndMidHandoffDisconnect(t
 	//    and activateCommittedControl MUST supersede DB & host to paused G+1
 	//    and return 409 target_connection_unavailable (never active with viewer_count=0)!
 	fault := &faultBrokerAdapter{BrokerAdapter: env.adapter}
-	env.deps.adapter = fault
+	env.deps.setAdapter(fault)
 	wsO2c, _, mO2c := dialCorrelatedStream(t, env.srv.URL, d.ID, "o2", store.DesktopPrincipalHuman)
 	var postCommitOnce sync.Once
 	fault.onActivateEnter = func() {
