@@ -58,7 +58,8 @@ import './not-found.js';
 import { keyboardEventToKeysym } from '../desktop/keysym.js';
 import {
   DesktopRfbClient,
-  type DecodedRfbFrame,
+  copyRfbRectToRgba,
+  type ParsedRfbFrame,
   type RfbConnectionState,
 } from '../desktop/rfb-client.js';
 import {
@@ -95,6 +96,9 @@ export class ScionPageDesktopViewer extends LitElement {
   @query('canvas[data-testid="desktop-canvas"]')
   private canvasEl?: HTMLCanvasElement;
 
+  @query('[data-testid="desktop-frame-count-value"]')
+  private frameCountValueEl?: HTMLElement;
+
   @state() private enabled = false;
   @state() private projectName = '';
   @state() private desktop: DesktopSummary | null = null;
@@ -109,8 +113,8 @@ export class ScionPageDesktopViewer extends LitElement {
   @state() private canvasWidth = 1024;
   @state() private canvasHeight = 768;
 
-  @state() private paintedFrameCount = 0;
-  @state() private lastPaintedMarker: ObservationMarker | null = null;
+  private paintedFrameCount = 0;
+  private lastPaintedMarker: ObservationMarker | null = null;
   @state() private ackedMarker: ObservationMarker | null = null;
   @state() private isDrivingConnection = false;
   @state() private awaitingObservationAck = false;
@@ -120,11 +124,29 @@ export class ScionPageDesktopViewer extends LitElement {
   private rfbClient: DesktopRfbClient | null = null;
   private beforeCanvasPaintHook: BeforeCanvasPaintHook | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
-  private pendingUnmarkedPaintTimer: ReturnType<typeof setTimeout> | null = null;
-  private pendingUnmarkedFrame: DecodedRfbFrame | null = null;
-  private bufferedUnmarkedFrames: DecodedRfbFrame[] = [];
+  private unmarkedRafId: number | null = null;
+  private unmarkedFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingUnmarkedFrames: ParsedRfbFrame[] = [];
+  private pendingUnmarkedEpoch = 0;
+  private bufferedUnmarkedFrames: ParsedRfbFrame[] = [];
   private pendingCorrelatedPaintEpoch = 0;
+  private cachedFullImageData: ImageData | null = null;
   private bootGeneration = 0;
+
+  /** Tracks currently held physical keys (`event.code` -> sent RFB keysym). */
+  private readonly pressedKeys = new Map<string, number>();
+  /** Control generation on which `pressedKeys` were pressed. */
+  private pressedKeysGeneration: number | null = null;
+
+  private readonly boundOnWindowBlur = (): void => {
+    this.releaseAllPressedKeys(true);
+  };
+
+  private readonly boundOnVisibilityChange = (): void => {
+    if (document.hidden) {
+      this.releaseAllPressedKeys(true);
+    }
+  };
 
   private readonly boundOnFlagsChanged = (): void => {
     const next = isFeatureEnabled(DESKTOPS_FLAG);
@@ -416,6 +438,8 @@ export class ScionPageDesktopViewer extends LitElement {
   override connectedCallback(): void {
     super.connectedCallback();
     window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFlagsChanged);
+    window.addEventListener('blur', this.boundOnWindowBlur);
+    document.addEventListener('visibilitychange', this.boundOnVisibilityChange);
     this.resolveRouteIds();
     this.enabled = isFeatureEnabled(DESKTOPS_FLAG);
     if (this.enabled) {
@@ -426,6 +450,8 @@ export class ScionPageDesktopViewer extends LitElement {
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFlagsChanged);
+    window.removeEventListener('blur', this.boundOnWindowBlur);
+    document.removeEventListener('visibilitychange', this.boundOnVisibilityChange);
     this.teardownStream();
   }
 
@@ -476,16 +502,29 @@ export class ScionPageDesktopViewer extends LitElement {
     }
   }
 
+  private cancelScheduledUnmarkedPaint(): void {
+    if (this.unmarkedRafId !== null) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this.unmarkedRafId);
+      }
+      this.unmarkedRafId = null;
+    }
+    if (this.unmarkedFallbackTimer !== null) {
+      clearTimeout(this.unmarkedFallbackTimer);
+      this.unmarkedFallbackTimer = null;
+    }
+  }
+
   private teardownStream(): void {
     this.bootGeneration += 1;
     this.stopPolling();
-    if (this.pendingUnmarkedPaintTimer !== null) {
-      clearTimeout(this.pendingUnmarkedPaintTimer);
-      this.pendingUnmarkedPaintTimer = null;
-    }
-    this.pendingUnmarkedFrame = null;
+    this.cancelScheduledUnmarkedPaint();
+    this.pendingUnmarkedFrames = [];
+    this.pendingUnmarkedEpoch = 0;
     this.bufferedUnmarkedFrames = [];
     this.pendingCorrelatedPaintEpoch = 0;
+    this.cachedFullImageData = null;
+    this.releaseAllPressedKeys(false);
     this.isDrivingConnection = false;
     this.rfbClient?.disconnect();
     this.rfbClient = null;
@@ -520,7 +559,18 @@ export class ScionPageDesktopViewer extends LitElement {
       if (!this.isConnected || !this.enabled || gen !== this.bootGeneration) {
         return;
       }
+      const prevCanSend = this.canSendInput();
       this.desktop = data;
+      if (
+        this.pressedKeysGeneration !== null &&
+        data.control_generation !== this.pressedKeysGeneration
+      ) {
+        // Generation advanced: clear locally tracked keys without sending stale cross-gen releases.
+        this.releaseAllPressedKeys(false);
+      } else if (prevCanSend && !this.canSendInput()) {
+        // Lost readiness on the same generation: release held keys if still active on that generation.
+        this.releaseAllPressedKeys(true);
+      }
       if (data.frame_ready && !data.gray_screen_detected) {
         this.hadHealthyFrame = true;
       }
@@ -551,14 +601,14 @@ export class ScionPageDesktopViewer extends LitElement {
     this.lastPaintedMarker = null;
     this.awaitingObservationAck = false;
     this.connectionId = null;
+    this.releaseAllPressedKeys(false);
 
-    if (this.pendingUnmarkedPaintTimer !== null) {
-      clearTimeout(this.pendingUnmarkedPaintTimer);
-      this.pendingUnmarkedPaintTimer = null;
-    }
-    this.pendingUnmarkedFrame = null;
+    this.cancelScheduledUnmarkedPaint();
+    this.pendingUnmarkedFrames = [];
+    this.pendingUnmarkedEpoch = 0;
     this.bufferedUnmarkedFrames = [];
     this.pendingCorrelatedPaintEpoch = 0;
+    this.cachedFullImageData = null;
 
     const origin =
       window.location.origin && window.location.origin !== 'null'
@@ -573,6 +623,7 @@ export class ScionPageDesktopViewer extends LitElement {
         this.streamState = nextState;
         this.streamDetail = detail ?? null;
         if (nextState === 'disconnected' || nextState === 'error') {
+          this.releaseAllPressedKeys(false);
           this.ackedMarker = null;
           this.awaitingObservationAck = false;
           void this.loadDesktop(false);
@@ -586,38 +637,22 @@ export class ScionPageDesktopViewer extends LitElement {
         this.connectionId = connId;
       },
       onFrameDecoded: (frame, frameEpoch): void => {
-        // Schedule paint for unmarked frames only if a correlated observation
-        // marker does not immediately follow. Preserve any prior unmarked
-        // frame in the post-paint buffer while a correlated refresh is pending
-        // canvas paint so incremental updates are applied in order after the
-        // correlated full refresh paints.
-        if (this.pendingUnmarkedPaintTimer !== null) {
-          clearTimeout(this.pendingUnmarkedPaintTimer);
-          this.pendingUnmarkedPaintTimer = null;
-          if (this.pendingCorrelatedPaintEpoch !== 0 && this.pendingUnmarkedFrame) {
-            this.bufferUnmarkedFrame(this.pendingUnmarkedFrame);
-          }
+        // Coalesce unmarked frames into a single requestAnimationFrame paint
+        // pass rather than decoding/painting synchronously on every incoming
+        // WebSocket frame. While a correlated refresh is awaiting paint,
+        // coalesce unmarked updates into the post-paint buffer.
+        if (this.pendingCorrelatedPaintEpoch !== 0) {
+          this.coalesceFrameInto(this.bufferedUnmarkedFrames, frame);
+          return;
         }
-        this.pendingUnmarkedFrame = frame;
-        this.pendingUnmarkedPaintTimer = setTimeout(() => {
-          this.pendingUnmarkedPaintTimer = null;
-          const pending = this.pendingUnmarkedFrame;
-          this.pendingUnmarkedFrame = null;
-          if (!pending || !this.rfbClient?.isFrameEpochCurrent(frameEpoch)) return;
-          if (this.pendingCorrelatedPaintEpoch !== 0) {
-            this.bufferUnmarkedFrame(pending);
-            return;
-          }
-          if (this.beforeCanvasPaintHook) return;
-          this.paintFrameToCanvas(pending);
-        }, 0);
+        this.coalesceFrameInto(this.pendingUnmarkedFrames, frame);
+        this.pendingUnmarkedEpoch = frameEpoch;
+        this.scheduleUnmarkedRafPaint();
       },
       onCorrelatedRefresh: (frame, marker, epoch): void => {
-        if (this.pendingUnmarkedPaintTimer !== null) {
-          clearTimeout(this.pendingUnmarkedPaintTimer);
-          this.pendingUnmarkedPaintTimer = null;
-        }
-        this.pendingUnmarkedFrame = null;
+        this.cancelScheduledUnmarkedPaint();
+        this.pendingUnmarkedFrames = [];
+        this.pendingUnmarkedEpoch = 0;
         this.bufferedUnmarkedFrames = [];
         this.pendingCorrelatedPaintEpoch = epoch;
         void this.paintAndAcknowledge(frame, marker, epoch);
@@ -626,24 +661,73 @@ export class ScionPageDesktopViewer extends LitElement {
     this.rfbClient.connect(streamUrl);
   }
 
-  private bufferUnmarkedFrame(frame: DecodedRfbFrame): void {
-    const isFullFrame =
+  private isFullFrame(frame: ParsedRfbFrame): boolean {
+    return (
       frame.rects.length === 1 &&
       frame.rects[0].x === 0 &&
       frame.rects[0].y === 0 &&
       frame.rects[0].width === frame.width &&
-      frame.rects[0].height === frame.height;
-    if (isFullFrame) {
-      this.bufferedUnmarkedFrames = [frame];
-      return;
-    }
-    if (this.bufferedUnmarkedFrames.length >= 64) {
-      this.bufferedUnmarkedFrames.shift();
-    }
-    this.bufferedUnmarkedFrames.push(frame);
+      frame.rects[0].height === frame.height
+    );
   }
 
-  private paintFrameToCanvas(frame: DecodedRfbFrame): void {
+  private coalesceFrameInto(queue: ParsedRfbFrame[], frame: ParsedRfbFrame): void {
+    if (this.isFullFrame(frame)) {
+      queue.length = 0;
+      queue.push(frame);
+      return;
+    }
+    if (queue.length >= 64) {
+      queue.shift();
+    }
+    queue.push(frame);
+  }
+
+  private scheduleUnmarkedRafPaint(): void {
+    if (this.unmarkedRafId !== null || this.unmarkedFallbackTimer !== null) {
+      return;
+    }
+    const flush = (): void => {
+      this.unmarkedRafId = null;
+      this.unmarkedFallbackTimer = null;
+      const frames = this.pendingUnmarkedFrames;
+      const epoch = this.pendingUnmarkedEpoch;
+      this.pendingUnmarkedFrames = [];
+      this.pendingUnmarkedEpoch = 0;
+      if (frames.length === 0 || !this.rfbClient?.isFrameEpochCurrent(epoch)) {
+        return;
+      }
+      if (this.pendingCorrelatedPaintEpoch !== 0) {
+        for (const f of frames) {
+          this.coalesceFrameInto(this.bufferedUnmarkedFrames, f);
+        }
+        return;
+      }
+      if (this.beforeCanvasPaintHook) {
+        return;
+      }
+      for (const f of frames) {
+        this.paintFrameToCanvas(f);
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      this.unmarkedRafId = requestAnimationFrame(flush);
+    } else {
+      this.unmarkedFallbackTimer = setTimeout(flush, 0);
+    }
+  }
+
+  override updated(): void {
+    this.syncFrameCounterDom();
+  }
+
+  private syncFrameCounterDom(): void {
+    const el = this.frameCountValueEl;
+    if (!el) return;
+    el.textContent = String(this.paintedFrameCount);
+  }
+
+  private paintFrameToCanvas(frame: ParsedRfbFrame): void {
     const canvas = this.canvasEl;
     if (!canvas) return;
     if (canvas.width !== frame.width || canvas.height !== frame.height) {
@@ -651,16 +735,30 @@ export class ScionPageDesktopViewer extends LitElement {
       canvas.height = frame.height;
       this.canvasWidth = frame.width;
       this.canvasHeight = frame.height;
+      this.cachedFullImageData = null;
     }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     for (const rect of frame.rects) {
       if (rect.width === 0 || rect.height === 0) continue;
-      const imageData = ctx.createImageData(rect.width, rect.height);
-      imageData.data.set(rect.rgba);
-      ctx.putImageData(imageData, rect.x, rect.y);
+      if (rect.width === canvas.width && rect.height === canvas.height) {
+        if (
+          !this.cachedFullImageData ||
+          this.cachedFullImageData.width !== rect.width ||
+          this.cachedFullImageData.height !== rect.height
+        ) {
+          this.cachedFullImageData = ctx.createImageData(rect.width, rect.height);
+        }
+        copyRfbRectToRgba(rect.rawPixels, this.cachedFullImageData.data);
+        ctx.putImageData(this.cachedFullImageData, rect.x, rect.y);
+      } else {
+        const imageData = ctx.createImageData(rect.width, rect.height);
+        copyRfbRectToRgba(rect.rawPixels, imageData.data);
+        ctx.putImageData(imageData, rect.x, rect.y);
+      }
     }
     this.paintedFrameCount += 1;
+    this.syncFrameCounterDom();
   }
 
   /**
@@ -669,7 +767,7 @@ export class ScionPageDesktopViewer extends LitElement {
    * correlated acknowledgment to `POST /api/v1/desktops/{id}/control/ack-observation`.
    */
   private async paintAndAcknowledge(
-    frame: DecodedRfbFrame,
+    frame: ParsedRfbFrame,
     marker: ObservationMarker,
     epoch: number
   ): Promise<void> {
@@ -689,6 +787,8 @@ export class ScionPageDesktopViewer extends LitElement {
       }
 
       this.paintFrameToCanvas(frame);
+      this.lastPaintedMarker = marker;
+      this.canvasEl?.setAttribute('data-last-painted-seq', String(marker.observation_seq));
       const buffered = this.bufferedUnmarkedFrames;
       this.bufferedUnmarkedFrames = [];
       if (this.pendingCorrelatedPaintEpoch === epoch) {
@@ -699,7 +799,6 @@ export class ScionPageDesktopViewer extends LitElement {
           this.paintFrameToCanvas(extra);
         }
       }
-      this.lastPaintedMarker = marker;
       this.hadHealthyFrame = true;
 
       if (!this.rfbClient?.isRenderEpochCurrent(epoch)) {
@@ -844,6 +943,7 @@ export class ScionPageDesktopViewer extends LitElement {
 
   private async handlePauseControl(): Promise<void> {
     if (!this.desktop || this.actionBusy) return;
+    this.releaseAllPressedKeys(true);
     this.actionBusy = true;
     this.actionError = null;
     this.ackedMarker = null;
@@ -867,6 +967,7 @@ export class ScionPageDesktopViewer extends LitElement {
         return;
       }
       this.desktop = (await res.json()) as DesktopSummary;
+      this.releaseAllPressedKeys(false);
     } catch (err) {
       this.actionError = err instanceof Error ? err.message : 'Failed to pause control';
     } finally {
@@ -907,21 +1008,81 @@ export class ScionPageDesktopViewer extends LitElement {
     }
   }
 
+  private getKeyTrackingId(e: Pick<KeyboardEvent, 'code' | 'key'>): string {
+    return e.code || e.key;
+  }
+
+  /**
+   * Returns true only while the connection is still open on the same active
+   * control generation where the key was originally pressed. Deliberately does
+   * not drop `keyup` if `awaitingObservationAck` toggled momentarily, while
+   * never permitting stale releases across a new `control_generation`.
+   */
+  private canSendKeyReleaseOnSameGeneration(pressedGen: number | null): boolean {
+    if (pressedGen === null) return false;
+    if (this.streamState !== 'connected') return false;
+    if (!this.desktop || this.desktop.control_state !== 'active' || this.desktop.control_paused) {
+      return false;
+    }
+    if (this.desktop.control_generation !== pressedGen) return false;
+    if (!this.isCurrentUserActiveOperator()) return false;
+    if (!this.isDrivingConnection) return false;
+    return true;
+  }
+
+  private releaseAllPressedKeys(sendReleases: boolean): void {
+    if (this.pressedKeys.size === 0) return;
+    const heldKeysyms = Array.from(this.pressedKeys.values());
+    const pressedGen = this.pressedKeysGeneration;
+    this.pressedKeys.clear();
+    this.pressedKeysGeneration = null;
+    if (sendReleases && this.canSendKeyReleaseOnSameGeneration(pressedGen)) {
+      for (const keysym of heldKeysyms) {
+        this.rfbClient?.sendKeyEvent(false, keysym);
+      }
+    }
+  }
+
   private handleCanvasKeyDown(e: KeyboardEvent): void {
     const keysym = keyboardEventToKeysym(e);
     if (keysym === null) return;
     e.preventDefault();
+    if (e.repeat) {
+      return;
+    }
     if (!this.canSendInput()) {
       this.blockedInputCount += 1;
       return;
     }
-    this.rfbClient?.sendKeyEvent(true, keysym);
+    const gen = this.desktop?.control_generation ?? null;
+    if (this.pressedKeysGeneration !== null && this.pressedKeysGeneration !== gen) {
+      this.pressedKeys.clear();
+      this.pressedKeysGeneration = null;
+    }
+    const trackId = this.getKeyTrackingId(e);
+    if (this.rfbClient?.sendKeyEvent(true, keysym)) {
+      this.pressedKeys.set(trackId, keysym);
+      this.pressedKeysGeneration = gen;
+    }
   }
 
   private handleCanvasKeyUp(e: KeyboardEvent): void {
-    const keysym = keyboardEventToKeysym(e);
+    const trackId = this.getKeyTrackingId(e);
+    const trackedKeysym = this.pressedKeys.get(trackId);
+    const keysym = trackedKeysym ?? keyboardEventToKeysym(e);
     if (keysym === null) return;
     e.preventDefault();
+    if (trackedKeysym !== undefined) {
+      const pressedGen = this.pressedKeysGeneration;
+      this.pressedKeys.delete(trackId);
+      if (this.pressedKeys.size === 0) {
+        this.pressedKeysGeneration = null;
+      }
+      if (this.canSendKeyReleaseOnSameGeneration(pressedGen)) {
+        this.rfbClient?.sendKeyEvent(false, keysym);
+      }
+      return;
+    }
     if (!this.canSendInput()) {
       return;
     }
@@ -1176,7 +1337,8 @@ export class ScionPageDesktopViewer extends LitElement {
                 : 'Input blocked (observer / paused / unready)'}
             </span>
             <span data-testid="desktop-frame-counter">
-              Frames painted: ${this.paintedFrameCount} · Gen ${this.desktop.control_generation}
+              Frames painted: <span data-testid="desktop-frame-count-value"></span> · Gen
+              ${this.desktop.control_generation}
             </span>
           </div>
 
@@ -1193,6 +1355,7 @@ export class ScionPageDesktopViewer extends LitElement {
               tabindex="0"
               @keydown=${(e: KeyboardEvent): void => this.handleCanvasKeyDown(e)}
               @keyup=${(e: KeyboardEvent): void => this.handleCanvasKeyUp(e)}
+              @blur=${(): void => this.releaseAllPressedKeys(true)}
               @mousedown=${(e: MouseEvent): void => this.handleCanvasPointer(e)}
               @mouseup=${(e: MouseEvent): void => this.handleCanvasPointer(e, 0)}
               @mousemove=${(e: MouseEvent): void => {

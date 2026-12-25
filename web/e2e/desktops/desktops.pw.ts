@@ -111,12 +111,14 @@ async function addParticipantApi(
 async function pushFrame(
   desktopId: string,
   kind: 'live' | 'gray' | 'stalled',
-  marker = 0x42
+  marker = 0x42,
+  width = 320,
+  height = 200
 ): Promise<void> {
   const res = await fetch(`${state.controlUrl}/_test/frame`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ desktop_id: desktopId, kind, marker, width: 320, height: 200 }),
+    body: JSON.stringify({ desktop_id: desktopId, kind, marker, width, height }),
   });
   expect(res.ok).toBe(true);
 }
@@ -901,6 +903,227 @@ test.describe('[COMPONENT] Project Desktops Web Viewer & Two-Context Harness', (
       const after = await readControlState(desktop.id);
       expect(after.allocation_count).toBe(before.allocation_count - 1);
       expect(after.release_count).toBe(before.release_count + 1);
+    } finally {
+      await ctxA.close();
+      await ctxB.close();
+    }
+  });
+
+  test('[COMPONENT] Two-viewer 1280x720 continuous full-frame load with 30 ms typing, balanced keys, Shift release fidelity, and delayed-render recovery', async ({
+    browser,
+  }) => {
+    const { ctxA, pageA, ctxB, pageB } = await openParticipantContexts(browser);
+    try {
+      const desktop = await createDesktopApi(ctxA, 'D5 1280x720 Load & Recovery');
+      await addParticipantApi(ctxA, desktop.id, state.bobUserId, 'viewer');
+
+      // Install non-intrusive WebSocket key-event timestamp tracer on driver page.
+      await pageA.addInitScript(() => {
+        const w = window as unknown as {
+          __d5WsKeys: Array<{ ts: number; down: boolean; keysym: number }>;
+        };
+        w.__d5WsKeys = [];
+        const sendDesc = Object.getOwnPropertyDescriptor(WebSocket.prototype, 'send');
+        const origSend = sendDesc?.value as
+          | ((this: WebSocket, data: string | ArrayBufferLike | Blob | ArrayBufferView) => void)
+          | undefined;
+        if (!origSend) return;
+        WebSocket.prototype.send = function (
+          this: WebSocket,
+          data: string | ArrayBufferLike | Blob | ArrayBufferView
+        ): void {
+          if (data instanceof Uint8Array && data.length === 8 && data[0] === 4) {
+            const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+            w.__d5WsKeys.push({
+              ts: performance.now(),
+              down: data[1] === 1,
+              keysym: view.getUint32(4, false),
+            });
+          }
+          origSend.call(this, data);
+        };
+      });
+
+      await pageA.goto(`/projects/${state.eligibleProjectId}/desktops/${desktop.id}`, {
+        waitUntil: 'domcontentloaded',
+      });
+      await pageB.goto(`/projects/${state.eligibleProjectId}/desktops/${desktop.id}`, {
+        waitUntil: 'domcontentloaded',
+      });
+      await expect.poll(() => readViewerConnectionId(pageA)).not.toBe('');
+      await expect.poll(() => readViewerConnectionId(pageB)).not.toBe('');
+
+      // Upgrade both viewers to 1280x720 full-frame geometry.
+      await pushFrame(desktop.id, 'live', 0x42, 1280, 720);
+      await expect(pageA.getByTestId('desktop-canvas')).toHaveAttribute('width', '1280');
+      await expect(pageB.getByTestId('desktop-canvas')).toHaveAttribute('width', '1280');
+
+      // Start continuous 10 Hz 1280x720 full-frame load across both viewers.
+      let pumpRunning = true;
+      let pumpSleepTimer: ReturnType<typeof setTimeout> | null = null;
+      let pumpSleepResolve: (() => void) | null = null;
+      const stopPump = (): void => {
+        pumpRunning = false;
+        if (pumpSleepTimer !== null) {
+          clearTimeout(pumpSleepTimer);
+          pumpSleepTimer = null;
+        }
+        if (pumpSleepResolve) {
+          const r = pumpSleepResolve;
+          pumpSleepResolve = null;
+          r();
+        }
+      };
+      const pumpPromise = (async () => {
+        let marker = 1;
+        while (pumpRunning) {
+          const t0 = Date.now();
+          try {
+            await pushFrame(desktop.id, 'live', marker, 1280, 720);
+            marker = (marker % 250) + 1;
+          } catch {
+            break;
+          }
+          const sleepMs = Math.max(0, 100 - (Date.now() - t0));
+          if (sleepMs > 0 && pumpRunning) {
+            await new Promise<void>((resolve) => {
+              pumpSleepResolve = resolve;
+              pumpSleepTimer = setTimeout(() => {
+                pumpSleepTimer = null;
+                pumpSleepResolve = null;
+                resolve();
+              }, sleepMs);
+            });
+          }
+        }
+      })();
+
+      try {
+        // 1. Delayed-render recovery UNDER continuous 1280x720 load.
+        await pageA.evaluate(() => {
+          const w = window as unknown as Record<string, unknown>;
+          w.__d5GateArrived = false;
+          w.__d5ReleaseGate = null;
+          const outer = document.querySelector('scion-page-project-desktops');
+          const viewer = outer?.shadowRoot?.querySelector('scion-page-desktop-viewer') as
+            | (HTMLElement & {
+                setBeforeCanvasPaintHook?: (fn: (() => Promise<void>) | null) => void;
+              })
+            | null;
+          viewer?.setBeforeCanvasPaintHook?.(() => {
+            w.__d5GateArrived = true;
+            return new Promise<void>((resolve) => {
+              w.__d5ReleaseGate = resolve;
+            });
+          });
+        });
+
+        await pageA.getByTestId('desktop-take-control-btn').click();
+        await expect
+          .poll(() =>
+            pageA.evaluate(() =>
+              Boolean((window as unknown as Record<string, unknown>).__d5GateArrived)
+            )
+          )
+          .toBe(true);
+
+        // Input remains blocked while render barrier is held under continuous 1280x720 frames.
+        await pageA.waitForTimeout(250);
+        await expect(pageA.getByTestId('desktop-canvas')).toHaveAttribute(
+          'data-input-state',
+          'blocked'
+        );
+
+        // Release barrier -> canvas paints correlated frame, acks, and enables input.
+        await pageA.evaluate(() => {
+          const w = window as unknown as Record<string, unknown>;
+          const outer = document.querySelector('scion-page-project-desktops');
+          const viewer = outer?.shadowRoot?.querySelector('scion-page-desktop-viewer') as
+            | (HTMLElement & {
+                setBeforeCanvasPaintHook?: (fn: (() => Promise<void>) | null) => void;
+              })
+            | null;
+          viewer?.setBeforeCanvasPaintHook?.(null);
+          (w.__d5ReleaseGate as (() => void) | null)?.();
+        });
+        await expect(pageA.getByTestId('desktop-canvas')).toHaveAttribute(
+          'data-input-state',
+          'enabled'
+        );
+
+        // 2. Type 24-character string at 30 ms delay under active two-viewer 1280x720 load.
+        const typedText = ' ALICE-ORCHID-FOCUS-lv3c';
+        await pageA.evaluate(() => {
+          (window as unknown as { __d5WsKeys: unknown[] }).__d5WsKeys = [];
+        });
+        await pageA.getByTestId('desktop-canvas').focus();
+        await pageA.keyboard.type(typedText, { delay: 30 });
+
+        // 3. Also verify Shift+a -> release Shift -> release a releases original 'A' (0x41) cleanly.
+        await pageA.keyboard.down('Shift');
+        await pageA.keyboard.down('KeyA');
+        await pageA.keyboard.up('Shift');
+        await pageA.keyboard.up('KeyA');
+      } finally {
+        stopPump();
+        await pumpPromise;
+      }
+
+      // Verify bounded keydown->keyup hold latency (well below Sway's 600 ms repeat cliff).
+      const wsKeys = await pageA.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __d5WsKeys: Array<{ ts: number; down: boolean; keysym: number }>;
+            }
+          ).__d5WsKeys
+      );
+      const openDowns = new Map<number, number>();
+      const holdDurations: number[] = [];
+      for (const ev of wsKeys) {
+        if (ev.down) {
+          if (!openDowns.has(ev.keysym)) openDowns.set(ev.keysym, ev.ts);
+        } else {
+          const downTs = openDowns.get(ev.keysym);
+          if (downTs !== undefined) {
+            holdDurations.push(ev.ts - downTs);
+            openDowns.delete(ev.keysym);
+          }
+        }
+      }
+      expect(openDowns.size).toBe(0);
+      expect(holdDurations.length).toBeGreaterThanOrEqual(25);
+      expect(Math.max(...holdDurations)).toBeLessThan(500);
+
+      // Verify authoritative server-side injected events: exact text, balanced down/up, zero stuck keys.
+      const st = await readControlState(desktop.id);
+      const keyEvents = (st.injected ?? []).filter((ev) => ev.kind === 'key');
+      const downs = keyEvents.filter((ev) => ev.key_down);
+      const ups = keyEvents.filter((ev) => !ev.key_down);
+      expect(downs.length).toBe(ups.length);
+
+      const held = new Set<number>();
+      const chars: string[] = [];
+      for (const ev of keyEvents) {
+        if (ev.keysym === undefined) continue;
+        if (ev.key_down) {
+          held.add(ev.keysym);
+          if (ev.keysym >= 0x20 && ev.keysym <= 0x7e) {
+            chars.push(String.fromCharCode(ev.keysym));
+          }
+        } else {
+          held.delete(ev.keysym);
+        }
+      }
+      expect(held.size).toBe(0);
+      expect(chars.join('')).toBe(' ALICE-ORCHID-FOCUS-lv3cA');
+
+      // Observer B also painted live 1280x720 frames throughout.
+      await expect(pageB.getByTestId('desktop-frame-counter')).toContainText(
+        /Frames painted: [1-9]/
+      );
+
+      await ctxA.request.delete(`/api/v1/desktops/${desktop.id}`);
     } finally {
       await ctxA.close();
       await ctxB.close();

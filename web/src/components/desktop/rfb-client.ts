@@ -55,10 +55,26 @@ export interface RfbRect {
   rgba: Uint8ClampedArray;
 }
 
+export interface RawRfbRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** Zero-copy view into the RFB WebSocket ArrayBuffer (RGBX/RGBA bytes). */
+  rawPixels: Uint8Array;
+}
+
 export interface DecodedRfbFrame {
   width: number;
   height: number;
   rects: RfbRect[];
+  receivedAt: number;
+}
+
+export interface ParsedRfbFrame {
+  width: number;
+  height: number;
+  rects: RawRfbRect[];
   receivedAt: number;
 }
 
@@ -72,19 +88,21 @@ export interface RfbClientCallbacks {
   onStateChange?: (state: RfbConnectionState, detail?: string) => void;
   onServerInit?: (init: RfbServerInit) => void;
   /**
-   * Called when a binary RFB `FramebufferUpdate` is decoded. If a paired
-   * `scion.observation_marker` text frame follows, `onCorrelatedRefresh` is
-   * called with the exact frame, marker, and monotonic `renderEpoch`.
+   * Called when a binary RFB `FramebufferUpdate` header is parsed (without
+   * eagerly copying/decoding pixel bytes so coalesced frames avoid main-thread
+   * work). If a paired `scion.observation_marker` text frame follows,
+   * `onCorrelatedRefresh` is called with the exact frame, marker, and
+   * monotonic `renderEpoch`.
    */
-  onFrameDecoded?: (frame: DecodedRfbFrame, renderEpoch: number) => void;
+  onFrameDecoded?: (frame: ParsedRfbFrame, renderEpoch: number) => void;
   /**
    * Called when a `scion.observation_marker` JSON text frame arrives paired
-   * with the preceding decoded binary refresh. The viewer MUST decode/paint
-   * `frame` onto `<canvas>` before acknowledging `marker`, and MUST skip
+   * with the preceding binary refresh. The viewer MUST decode/paint `frame`
+   * onto `<canvas>` before acknowledging `marker`, and MUST skip
    * acknowledgment if `client.isRenderEpochCurrent(renderEpoch)` is false.
    */
   onCorrelatedRefresh?: (
-    frame: DecodedRfbFrame,
+    frame: ParsedRfbFrame,
     marker: ObservationMarker,
     renderEpoch: number
   ) => void;
@@ -100,6 +118,26 @@ type HandshakeStage =
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0x01020304]).buffer)[0] === 0x04;
+
+/**
+ * Copies Raw 32-bpp RGBX/RGBA pixel bytes into a destination RGBA buffer and
+ * forces alpha to 255. Uses a native bulk copy plus a 32-bit alpha pass on
+ * aligned little-endian buffers to minimize main-thread work.
+ */
+export function copyRfbRectToRgba(rawPixels: Uint8Array, dest: Uint8ClampedArray): void {
+  dest.set(rawPixels);
+  if (IS_LITTLE_ENDIAN && (dest.byteOffset & 3) === 0 && (dest.byteLength & 3) === 0) {
+    const u32 = new Uint32Array(dest.buffer, dest.byteOffset, dest.byteLength >>> 2);
+    for (let i = 0; i < u32.length; i++) {
+      u32[i] |= 0xff000000;
+    }
+    return;
+  }
+  for (let p = 3; p < dest.length; p += 4) {
+    dest[p] = 255;
+  }
+}
 
 /** Encodes an RFB 3.8 KeyEvent (8 bytes). */
 export function encodeRfbKeyEvent(down: boolean, keysym: number): Uint8Array {
@@ -141,18 +179,21 @@ export function encodeRfbFramebufferUpdateRequest(
   return buf;
 }
 
-/** Decodes a Raw 32-bpp RGBX/RGBA RFB FramebufferUpdate binary message. */
-export function decodeRfbFramebufferUpdate(
+/**
+ * Parses a Raw 32-bpp RFB FramebufferUpdate header and returns zero-copy views
+ * into the pixel payload without allocating or decoding pixel bytes.
+ */
+export function parseRfbFramebufferUpdate(
   bytes: Uint8Array,
   fbWidth: number,
   fbHeight: number
-): DecodedRfbFrame | null {
+): ParsedRfbFrame | null {
   if (bytes.length < 4 || bytes[0] !== RFB_MSG_FRAMEBUFFER_UPDATE) {
     return null;
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const numRects = view.getUint16(2, false);
-  const rects: RfbRect[] = [];
+  const rects: RawRfbRect[] = [];
   let offset = 4;
   let maxW = fbWidth;
   let maxH = fbHeight;
@@ -175,15 +216,9 @@ export function decodeRfbFramebufferUpdate(
     if (offset + pixelBytes > bytes.length) {
       return null;
     }
-    const rgba = new Uint8ClampedArray(pixelBytes);
-    for (let p = 0; p < pixelBytes; p += 4) {
-      rgba[p] = bytes[offset + p];
-      rgba[p + 1] = bytes[offset + p + 1];
-      rgba[p + 2] = bytes[offset + p + 2];
-      rgba[p + 3] = 255;
-    }
+    const rawPixels = bytes.subarray(offset, offset + pixelBytes);
     offset += pixelBytes;
-    rects.push({ x, y, width: w, height: h, rgba });
+    rects.push({ x, y, width: w, height: h, rawPixels });
     if (x + w > maxW) maxW = x + w;
     if (y + h > maxH) maxH = y + h;
   }
@@ -193,6 +228,35 @@ export function decodeRfbFramebufferUpdate(
     height: maxH,
     rects,
     receivedAt: Date.now(),
+  };
+}
+
+/** Decodes a Raw 32-bpp RGBX/RGBA RFB FramebufferUpdate binary message. */
+export function decodeRfbFramebufferUpdate(
+  bytes: Uint8Array,
+  fbWidth: number,
+  fbHeight: number
+): DecodedRfbFrame | null {
+  const parsed = parseRfbFramebufferUpdate(bytes, fbWidth, fbHeight);
+  if (!parsed) {
+    return null;
+  }
+  const rects: RfbRect[] = parsed.rects.map((rect) => {
+    const rgba = new Uint8ClampedArray(rect.rawPixels.length);
+    copyRfbRectToRgba(rect.rawPixels, rgba);
+    return {
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
+      rgba,
+    };
+  });
+  return {
+    width: parsed.width,
+    height: parsed.height,
+    rects,
+    receivedAt: parsed.receivedAt,
   };
 }
 
@@ -245,7 +309,7 @@ export class DesktopRfbClient {
   private renderEpoch = 0;
   private frameEpoch = 0;
   private lastObservationSeq = 0;
-  private lastDecodedFrame: DecodedRfbFrame | null = null;
+  private lastDecodedFrame: ParsedRfbFrame | null = null;
   private lastDecodedEpoch = 0;
   private readonly callbacks: RfbClientCallbacks;
   private readonly wsFactory: WebSocketFactory;
@@ -483,14 +547,14 @@ export class DesktopRfbClient {
         if (bytes[0] === RFB_MSG_FRAMEBUFFER_UPDATE) {
           const prevWidth = this.fbWidth;
           const prevHeight = this.fbHeight;
-          const decoded = decodeRfbFramebufferUpdate(bytes, this.fbWidth, this.fbHeight);
-          if (!decoded) return;
+          const parsed = parseRfbFramebufferUpdate(bytes, this.fbWidth, this.fbHeight);
+          if (!parsed) return;
           const geometryChanged =
             prevWidth > 0 &&
             prevHeight > 0 &&
-            (decoded.width !== prevWidth || decoded.height !== prevHeight);
-          this.fbWidth = decoded.width;
-          this.fbHeight = decoded.height;
+            (parsed.width !== prevWidth || parsed.height !== prevHeight);
+          this.fbWidth = parsed.width;
+          this.fbHeight = parsed.height;
           this.frameEpoch += 1;
           const frameEpoch = this.frameEpoch;
           if (geometryChanged) {
@@ -498,9 +562,9 @@ export class DesktopRfbClient {
             // for the prior dimensions (fail-closed).
             this.renderEpoch += 1;
           }
-          this.lastDecodedFrame = decoded;
+          this.lastDecodedFrame = parsed;
           this.lastDecodedEpoch = frameEpoch;
-          this.callbacks.onFrameDecoded?.(decoded, frameEpoch);
+          this.callbacks.onFrameDecoded?.(parsed, frameEpoch);
         }
       }
     }

@@ -685,4 +685,667 @@ describe('scion-page-desktop-viewer', () => {
       vi.stubGlobal('WebSocket', OrigWS);
     }
   });
+
+  it('tracks physical keys by code for Shift+a release order, suppresses event.repeat, and preserves keyup during awaitingObservationAck', async () => {
+    setFeatureFlag(DESKTOPS_FLAG, true);
+    const OrigWS = globalThis.WebSocket;
+    const enc = new TextEncoder();
+
+    const makeRawFrame = (w: number, h: number, markerR: number): Uint8Array => {
+      const buf = new Uint8Array(16 + w * h * 4);
+      const view = new DataView(buf.buffer);
+      buf[0] = 0;
+      view.setUint16(2, 1, false);
+      view.setUint16(4, 0, false);
+      view.setUint16(6, 0, false);
+      view.setUint16(8, w, false);
+      view.setUint16(10, h, false);
+      view.setInt32(12, 0, false);
+      for (let i = 16; i < buf.length; i += 4) {
+        buf[i] = markerR;
+        buf[i + 1] = 0xee;
+        buf[i + 2] = 0x11;
+        buf[i + 3] = 0x00;
+      }
+      return buf;
+    };
+
+    const sentKeyEvents: Array<{ down: boolean; keysym: number }> = [];
+    let activeWs: KeyTestWS | null = null;
+    class KeyTestWS {
+      static readonly OPEN = 1;
+      readyState = 1;
+      binaryType = 'arraybuffer';
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      private step = 0;
+      constructor() {
+        // eslint-disable-next-line @typescript-eslint/no-this-alias
+        activeWs = this;
+        queueMicrotask(() => {
+          this.onopen?.();
+          this.emitBinary(enc.encode('RFB 003.008\n'));
+        });
+      }
+      emitBinary(bytes: Uint8Array): void {
+        const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        this.onmessage?.(new MessageEvent('message', { data: ab }));
+      }
+      emitText(text: string): void {
+        this.onmessage?.(new MessageEvent('message', { data: text }));
+      }
+      close(): void {
+        this.readyState = 3;
+      }
+      send(data: Uint8Array): void {
+        if (data instanceof Uint8Array && data.length === 8 && data[0] === 4) {
+          const v = new DataView(data.buffer, data.byteOffset, data.byteLength);
+          sentKeyEvents.push({ down: data[1] === 1, keysym: v.getUint32(4, false) });
+          return;
+        }
+        this.step += 1;
+        if (this.step === 1) {
+          this.emitBinary(new Uint8Array([1, 1]));
+        } else if (this.step === 2) {
+          this.emitBinary(new Uint8Array([0, 0, 0, 0]));
+        } else if (this.step === 3) {
+          const init = new Uint8Array(24);
+          const v = new DataView(init.buffer);
+          v.setUint16(0, 16, false);
+          v.setUint16(2, 12, false);
+          this.emitBinary(init);
+        }
+      }
+    }
+    vi.stubGlobal('WebSocket', KeyTestWS);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/control/ack-observation')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ acknowledged: true, is_driving_connection: true }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      if (url.includes('/api/v1/desktops/desk-keys')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 'desk-keys',
+              project_id: 'proj-1',
+              name: 'Key State Desktop',
+              status: 'active',
+              control_state: 'active',
+              active_operator_id: 'user-a',
+              session_generation: 1,
+              control_generation: 5,
+              control_paused: false,
+              frame_ready: true,
+              gray_screen_detected: false,
+              viewer_count: 1,
+              stream_path: '/api/v1/desktops/desk-keys/stream',
+              participants: [{ principal_id: 'user-a', principal_kind: 'human', role: 'owner' }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ id: 'proj-1', name: 'Demo' }), { status: 200 })
+      );
+    });
+
+    try {
+      const el = document.createElement('scion-page-desktop-viewer') as ScionPageDesktopViewer;
+      el.projectId = 'proj-1';
+      el.desktopId = 'desk-keys';
+      el.pageData = {
+        path: '/projects/proj-1/desktops/desk-keys',
+        title: 'Desktop',
+        user: { id: 'user-a', email: 'a@example.com', name: 'User A' },
+      };
+      document.body.appendChild(el);
+
+      await vi.waitFor(() => expect(activeWs).not.toBeNull());
+      activeWs!.emitBinary(makeRawFrame(16, 12, 0x42));
+      activeWs!.emitText(
+        JSON.stringify({
+          type: 'scion.observation_marker',
+          allocation_id: 'alloc-1',
+          connection_id: 'v-1',
+          observation_seq: 1,
+          session_generation: 1,
+          control_generation: 5,
+          width: 16,
+          height: 12,
+          correlation_token: 'tok-1',
+        })
+      );
+
+      const canvas = el.shadowRoot?.querySelector(
+        '[data-testid="desktop-canvas"]'
+      ) as HTMLCanvasElement;
+      await vi.waitFor(() => {
+        expect(canvas?.getAttribute('data-input-state')).toBe('enabled');
+      });
+
+      // 1. Shift + A -> release Shift -> release a (key='a', code='KeyA'):
+      // MUST release original keysym 0x41 ('A'), not 0x61 ('a').
+      canvas.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Shift', code: 'ShiftLeft', cancelable: true })
+      );
+      canvas.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'A', code: 'KeyA', cancelable: true })
+      );
+      canvas.dispatchEvent(
+        new KeyboardEvent('keyup', { key: 'Shift', code: 'ShiftLeft', cancelable: true })
+      );
+      canvas.dispatchEvent(
+        new KeyboardEvent('keyup', { key: 'a', code: 'KeyA', cancelable: true })
+      );
+
+      expect(sentKeyEvents).toEqual([
+        { down: true, keysym: 0xffe1 },
+        { down: true, keysym: 0x41 },
+        { down: false, keysym: 0xffe1 },
+        { down: false, keysym: 0x41 },
+      ]);
+
+      // 2. event.repeat === true is suppressed while deliberate hold keydown->keyup succeeds.
+      sentKeyEvents.length = 0;
+      canvas.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'x', code: 'KeyX', repeat: false, cancelable: true })
+      );
+      canvas.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'x', code: 'KeyX', repeat: true, cancelable: true })
+      );
+      canvas.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'x', code: 'KeyX', repeat: true, cancelable: true })
+      );
+      canvas.dispatchEvent(
+        new KeyboardEvent('keyup', { key: 'x', code: 'KeyX', cancelable: true })
+      );
+      expect(sentKeyEvents).toEqual([
+        { down: true, keysym: 0x78 },
+        { down: false, keysym: 0x78 },
+      ]);
+
+      // 3. keyup while awaitingObservationAck momentarily toggles true on the SAME generation
+      // MUST still send keyup for an already-pressed key.
+      sentKeyEvents.length = 0;
+      let releaseHook: (() => void) | null = null;
+      el.setBeforeCanvasPaintHook(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseHook = resolve;
+          })
+      );
+      canvas.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', cancelable: true })
+      );
+      activeWs!.emitBinary(makeRawFrame(16, 12, 0x43));
+      activeWs!.emitText(
+        JSON.stringify({
+          type: 'scion.observation_marker',
+          allocation_id: 'alloc-1',
+          connection_id: 'v-1',
+          observation_seq: 2,
+          session_generation: 1,
+          control_generation: 5,
+          width: 16,
+          height: 12,
+          correlation_token: 'tok-2',
+        })
+      );
+      await vi.waitFor(() => expect(releaseHook).not.toBeNull());
+      canvas.dispatchEvent(
+        new KeyboardEvent('keyup', { key: 'k', code: 'KeyK', cancelable: true })
+      );
+      expect(sentKeyEvents).toEqual([
+        { down: true, keysym: 0x6b },
+        { down: false, keysym: 0x6b },
+      ]);
+      el.setBeforeCanvasPaintHook(null);
+      releaseHook!();
+    } finally {
+      vi.stubGlobal('WebSocket', OrigWS);
+    }
+  });
+
+  it('releases held keys on blur, document.hidden, and lost readiness, and never sends stale releases across a new control_generation', async () => {
+    setFeatureFlag(DESKTOPS_FLAG, true);
+    const OrigWS = globalThis.WebSocket;
+    const enc = new TextEncoder();
+
+    const makeRawFrame = (w: number, h: number, markerR: number): Uint8Array => {
+      const buf = new Uint8Array(16 + w * h * 4);
+      const view = new DataView(buf.buffer);
+      buf[0] = 0;
+      view.setUint16(2, 1, false);
+      view.setUint16(4, 0, false);
+      view.setUint16(6, 0, false);
+      view.setUint16(8, w, false);
+      view.setUint16(10, h, false);
+      view.setInt32(12, 0, false);
+      for (let i = 16; i < buf.length; i += 4) {
+        buf[i] = markerR;
+        buf[i + 1] = 0xee;
+        buf[i + 2] = 0x11;
+        buf[i + 3] = 0x00;
+      }
+      return buf;
+    };
+
+    const sentKeyEvents: Array<{ down: boolean; keysym: number }> = [];
+    let activeWs: ReleaseTestWS | null = null;
+    class ReleaseTestWS {
+      static readonly OPEN = 1;
+      readyState = 1;
+      binaryType = 'arraybuffer';
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      private step = 0;
+      constructor() {
+        // eslint-disable-next-line @typescript-eslint/no-this-alias
+        activeWs = this;
+        queueMicrotask(() => {
+          this.onopen?.();
+          this.emitBinary(enc.encode('RFB 003.008\n'));
+        });
+      }
+      emitBinary(bytes: Uint8Array): void {
+        const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        this.onmessage?.(new MessageEvent('message', { data: ab }));
+      }
+      emitText(text: string): void {
+        this.onmessage?.(new MessageEvent('message', { data: text }));
+      }
+      close(): void {
+        this.readyState = 3;
+      }
+      send(data: Uint8Array): void {
+        if (data instanceof Uint8Array && data.length === 8 && data[0] === 4) {
+          const v = new DataView(data.buffer, data.byteOffset, data.byteLength);
+          sentKeyEvents.push({ down: data[1] === 1, keysym: v.getUint32(4, false) });
+          return;
+        }
+        this.step += 1;
+        if (this.step === 1) {
+          this.emitBinary(new Uint8Array([1, 1]));
+        } else if (this.step === 2) {
+          this.emitBinary(new Uint8Array([0, 0, 0, 0]));
+        } else if (this.step === 3) {
+          const init = new Uint8Array(24);
+          const v = new DataView(init.buffer);
+          v.setUint16(0, 16, false);
+          v.setUint16(2, 12, false);
+          this.emitBinary(init);
+        }
+      }
+    }
+    vi.stubGlobal('WebSocket', ReleaseTestWS);
+
+    let controlGen = 7;
+    let frameReady = true;
+    let controlPaused = false;
+    let controlState: 'active' | 'paused' = 'active';
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/control/ack-observation')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ acknowledged: true, is_driving_connection: true }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      if (url.includes('/api/v1/desktops/desk-release')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 'desk-release',
+              project_id: 'proj-1',
+              name: 'Release Desktop',
+              status: controlState,
+              control_state: controlState,
+              active_operator_id: controlState === 'active' ? 'user-a' : undefined,
+              session_generation: 1,
+              control_generation: controlGen,
+              control_paused: controlPaused,
+              frame_ready: frameReady,
+              gray_screen_detected: false,
+              viewer_count: 1,
+              stream_path: '/api/v1/desktops/desk-release/stream',
+              participants: [{ principal_id: 'user-a', principal_kind: 'human', role: 'owner' }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ id: 'proj-1', name: 'Demo' }), { status: 200 })
+      );
+    });
+
+    const origHiddenDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden');
+    let hiddenValue = false;
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => hiddenValue,
+    });
+
+    try {
+      const el = document.createElement('scion-page-desktop-viewer') as ScionPageDesktopViewer;
+      el.projectId = 'proj-1';
+      el.desktopId = 'desk-release';
+      el.pageData = {
+        path: '/projects/proj-1/desktops/desk-release',
+        title: 'Desktop',
+        user: { id: 'user-a', email: 'a@example.com', name: 'User A' },
+      };
+      document.body.appendChild(el);
+
+      await vi.waitFor(() => expect(activeWs).not.toBeNull());
+      activeWs!.emitBinary(makeRawFrame(16, 12, 0x42));
+      activeWs!.emitText(
+        JSON.stringify({
+          type: 'scion.observation_marker',
+          allocation_id: 'alloc-1',
+          connection_id: 'v-1',
+          observation_seq: 1,
+          session_generation: 1,
+          control_generation: 7,
+          width: 16,
+          height: 12,
+          correlation_token: 'tok-7',
+        })
+      );
+
+      const canvas = el.shadowRoot?.querySelector(
+        '[data-testid="desktop-canvas"]'
+      ) as HTMLCanvasElement;
+      await vi.waitFor(() => expect(canvas?.getAttribute('data-input-state')).toBe('enabled'));
+
+      // 1. Canvas blur releases held keys.
+      canvas.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Shift', code: 'ShiftLeft', cancelable: true })
+      );
+      canvas.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'B', code: 'KeyB', cancelable: true })
+      );
+      canvas.dispatchEvent(new FocusEvent('blur'));
+      expect(sentKeyEvents).toEqual([
+        { down: true, keysym: 0xffe1 },
+        { down: true, keysym: 0x42 },
+        { down: false, keysym: 0xffe1 },
+        { down: false, keysym: 0x42 },
+      ]);
+
+      // 2. document.hidden visibilitychange releases held keys.
+      sentKeyEvents.length = 0;
+      canvas.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'm', code: 'KeyM', cancelable: true })
+      );
+      hiddenValue = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      hiddenValue = false;
+      expect(sentKeyEvents).toEqual([
+        { down: true, keysym: 0x6d },
+        { down: false, keysym: 0x6d },
+      ]);
+
+      // 3. Lost readiness on same generation (frame_ready -> false) releases held keys.
+      sentKeyEvents.length = 0;
+      canvas.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', cancelable: true })
+      );
+      frameReady = false;
+      await el.refreshStatus();
+      expect(sentKeyEvents).toEqual([
+        { down: true, keysym: 0x70 },
+        { down: false, keysym: 0x70 },
+      ]);
+
+      // Recover readiness on Gen 7.
+      frameReady = true;
+      await el.refreshStatus();
+      await vi.waitFor(() => expect(canvas?.getAttribute('data-input-state')).toBe('enabled'));
+
+      // 4. Generation advance (7 -> 8) clears local pressedKeys WITHOUT sending stale cross-gen keyup!
+      sentKeyEvents.length = 0;
+      canvas.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'q', code: 'KeyQ', cancelable: true })
+      );
+      expect(sentKeyEvents).toEqual([{ down: true, keysym: 0x71 }]);
+      controlGen = 8;
+      controlPaused = true;
+      controlState = 'paused';
+      await el.refreshStatus();
+      // Subsequent blur or keyup must NOT send a stale release across Gen 8.
+      canvas.dispatchEvent(new FocusEvent('blur'));
+      canvas.dispatchEvent(
+        new KeyboardEvent('keyup', { key: 'q', code: 'KeyQ', cancelable: true })
+      );
+      expect(sentKeyEvents).toEqual([{ down: true, keysym: 0x71 }]);
+    } finally {
+      if (origHiddenDesc) {
+        Object.defineProperty(document, 'hidden', origHiddenDesc);
+      } else {
+        delete (document as unknown as { hidden?: boolean }).hidden;
+      }
+      vi.stubGlobal('WebSocket', OrigWS);
+    }
+  });
+
+  it('coalesces unmarked full frames into a single rAF paint pass without per-frame Lit re-renders and never acks skipped paints', async () => {
+    setFeatureFlag(DESKTOPS_FLAG, true);
+    const OrigWS = globalThis.WebSocket;
+    const OrigRAF = globalThis.requestAnimationFrame;
+    const OrigCancelRAF = globalThis.cancelAnimationFrame;
+    const enc = new TextEncoder();
+
+    const makeRawFrame = (w: number, h: number, markerR: number): Uint8Array => {
+      const buf = new Uint8Array(16 + w * h * 4);
+      const view = new DataView(buf.buffer);
+      buf[0] = 0;
+      view.setUint16(2, 1, false);
+      view.setUint16(4, 0, false);
+      view.setUint16(6, 0, false);
+      view.setUint16(8, w, false);
+      view.setUint16(10, h, false);
+      view.setInt32(12, 0, false);
+      for (let i = 16; i < buf.length; i += 4) {
+        buf[i] = markerR;
+        buf[i + 1] = 0xee;
+        buf[i + 2] = 0x11;
+        buf[i + 3] = 0x00;
+      }
+      return buf;
+    };
+
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback): number => {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number): void => {
+      rafQueue.delete(id);
+    });
+
+    let activeWs: CoalesceWS | null = null;
+    class CoalesceWS {
+      static readonly OPEN = 1;
+      readyState = 1;
+      binaryType = 'arraybuffer';
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      private step = 0;
+      constructor() {
+        // eslint-disable-next-line @typescript-eslint/no-this-alias
+        activeWs = this;
+        queueMicrotask(() => {
+          this.onopen?.();
+          this.emitBinary(enc.encode('RFB 003.008\n'));
+        });
+      }
+      emitBinary(bytes: Uint8Array): void {
+        const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+        this.onmessage?.(new MessageEvent('message', { data: ab }));
+      }
+      emitText(text: string): void {
+        this.onmessage?.(new MessageEvent('message', { data: text }));
+      }
+      close(): void {
+        this.readyState = 3;
+      }
+      send(): void {
+        this.step += 1;
+        if (this.step === 1) {
+          this.emitBinary(new Uint8Array([1, 1]));
+        } else if (this.step === 2) {
+          this.emitBinary(new Uint8Array([0, 0, 0, 0]));
+        } else if (this.step === 3) {
+          const init = new Uint8Array(24);
+          const v = new DataView(init.buffer);
+          v.setUint16(0, 16, false);
+          v.setUint16(2, 12, false);
+          this.emitBinary(init);
+        }
+      }
+    }
+    vi.stubGlobal('WebSocket', CoalesceWS);
+
+    const ackSeqs: number[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('/control/ack-observation')) {
+        const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as {
+          observation_seq: number;
+        };
+        ackSeqs.push(body.observation_seq);
+        return Promise.resolve(
+          new Response(JSON.stringify({ acknowledged: true, is_driving_connection: true }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+      }
+      if (url.includes('/api/v1/desktops/desk-coalesce')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: 'desk-coalesce',
+              project_id: 'proj-1',
+              name: 'Coalesce Desktop',
+              status: 'active',
+              control_state: 'active',
+              active_operator_id: 'user-a',
+              session_generation: 1,
+              control_generation: 3,
+              control_paused: false,
+              frame_ready: true,
+              gray_screen_detected: false,
+              viewer_count: 1,
+              stream_path: '/api/v1/desktops/desk-coalesce/stream',
+              participants: [{ principal_id: 'user-a', principal_kind: 'human', role: 'owner' }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ id: 'proj-1', name: 'Demo' }), { status: 200 })
+      );
+    });
+
+    try {
+      const el = document.createElement('scion-page-desktop-viewer') as ScionPageDesktopViewer;
+      el.projectId = 'proj-1';
+      el.desktopId = 'desk-coalesce';
+      el.pageData = {
+        path: '/projects/proj-1/desktops/desk-coalesce',
+        title: 'Desktop',
+        user: { id: 'user-a', email: 'a@example.com', name: 'User A' },
+      };
+      document.body.appendChild(el);
+
+      await vi.waitFor(() => expect(activeWs).not.toBeNull());
+      await el.updateComplete;
+
+      const canvas = el.shadowRoot?.querySelector(
+        '[data-testid="desktop-canvas"]'
+      ) as HTMLCanvasElement;
+      const paintedMarkerBytes: number[] = [];
+      vi.spyOn(canvas, 'getContext').mockReturnValue({
+        createImageData: (w: number, h: number) => ({
+          width: w,
+          height: h,
+          data: new Uint8ClampedArray(w * h * 4),
+        }),
+        putImageData: (img: ImageData) => {
+          paintedMarkerBytes.push(img.data[0]);
+        },
+      } as unknown as CanvasRenderingContext2D);
+
+      const renderSpy = vi.spyOn(el, 'render');
+
+      // Send 5 back-to-back unmarked full frames before rAF fires -> must coalesce to 1 paint!
+      activeWs!.emitBinary(makeRawFrame(16, 12, 0x11));
+      activeWs!.emitBinary(makeRawFrame(16, 12, 0x22));
+      activeWs!.emitBinary(makeRawFrame(16, 12, 0x33));
+      activeWs!.emitBinary(makeRawFrame(16, 12, 0x44));
+      activeWs!.emitBinary(makeRawFrame(16, 12, 0x55));
+
+      expect(rafQueue.size).toBe(1);
+      expect(paintedMarkerBytes).toEqual([]);
+
+      // Flush the single rAF -> only latest frame (0x55) paints, zero Lit re-renders, zero acks!
+      const cbs = Array.from(rafQueue.values());
+      rafQueue.clear();
+      for (const cb of cbs) cb(16);
+
+      expect(paintedMarkerBytes).toEqual([0x55]);
+      expect(renderSpy).not.toHaveBeenCalled();
+      expect(ackSeqs).toEqual([]);
+      expect(
+        el.shadowRoot?.querySelector('[data-testid="desktop-frame-counter"]')?.textContent
+      ).toContain('Frames painted: 1');
+
+      // Now send a correlated refresh -> paints the exact correlated frame (0x77) before acking!
+      activeWs!.emitBinary(makeRawFrame(16, 12, 0x77));
+      activeWs!.emitText(
+        JSON.stringify({
+          type: 'scion.observation_marker',
+          allocation_id: 'alloc-1',
+          connection_id: 'v-1',
+          observation_seq: 1,
+          session_generation: 1,
+          control_generation: 3,
+          width: 16,
+          height: 12,
+          correlation_token: 'tok-3',
+        })
+      );
+      await vi.waitFor(() => {
+        expect(ackSeqs).toEqual([1]);
+      });
+      expect(paintedMarkerBytes).toEqual([0x55, 0x77]);
+      expect(canvas.getAttribute('data-last-painted-seq')).toBe('1');
+    } finally {
+      vi.stubGlobal('WebSocket', OrigWS);
+      vi.stubGlobal('requestAnimationFrame', OrigRAF);
+      vi.stubGlobal('cancelAnimationFrame', OrigCancelRAF);
+    }
+  });
 });

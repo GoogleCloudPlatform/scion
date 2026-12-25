@@ -21,10 +21,12 @@ import {
   RFB_MSG_FRAMEBUFFER_UPDATE,
   RFB_SECURITY_NONE,
   RFB_VERSION_38,
+  copyRfbRectToRgba,
   decodeRfbFramebufferUpdate,
   encodeRfbKeyEvent,
   encodeRfbPointerEvent,
   parseObservationMarker,
+  parseRfbFramebufferUpdate,
 } from './rfb-client.js';
 import { KEYSYM_SHIFT_L, keyboardEventToKeysym } from './keysym.js';
 
@@ -115,7 +117,21 @@ describe('DesktopRfbClient & codecs', () => {
   });
 
   it('decodes raw 32-bpp FramebufferUpdate with opaque alpha', () => {
-    const frame = decodeRfbFramebufferUpdate(makeRawUpdate(4, 2, 0x77), 4, 2);
+    const raw = makeRawUpdate(4, 2, 0x77);
+    const parsed = parseRfbFramebufferUpdate(raw, 4, 2);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.rects[0].rawPixels.buffer).toBe(raw.buffer);
+    expect(parsed?.rects[0].rawPixels[0]).toBe(0x77);
+    expect(parsed?.rects[0].rawPixels[3]).toBe(0x00);
+
+    const rgba = new Uint8ClampedArray(4 * 2 * 4);
+    copyRfbRectToRgba(parsed!.rects[0].rawPixels, rgba);
+    expect(rgba[0]).toBe(0x77);
+    expect(rgba[1]).toBe(0x55);
+    expect(rgba[2]).toBe(0xaa);
+    expect(rgba[3]).toBe(255);
+
+    const frame = decodeRfbFramebufferUpdate(raw, 4, 2);
     expect(frame).not.toBeNull();
     expect(frame?.width).toBe(4);
     expect(frame?.height).toBe(2);
