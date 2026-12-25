@@ -140,7 +140,7 @@ func TestCLIReleases_NotPublicOrBypassRoutes(t *testing.T) {
 }
 
 func userIdentForTest(u *store.User) *AuthenticatedUser {
-	return NewAuthenticatedUser(u.ID, u.Email, u.DisplayName, u.Role, ClientTypeWeb)
+	return NewAuthenticatedUser(u.ID, u.Email, u.DisplayName, u.Role, string(ClientTypeWeb))
 }
 
 func doCLIReleaseRequestAsUser(t *testing.T, srv *Server, user *store.User, method, path string, body []byte) *httptest.ResponseRecorder {
