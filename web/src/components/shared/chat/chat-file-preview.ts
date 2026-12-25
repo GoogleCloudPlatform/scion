@@ -1400,9 +1400,15 @@ export class ScionChatFilePreview extends LitElement {
       this.appController.closePanel();
     } else {
       this.appController.openPanel();
-      void this.updateComplete.then(() => {
-        const panel = this.shadowRoot?.querySelector('scion-app-panel') as HTMLElement | null;
-        if (panel && typeof panel.scrollIntoView === 'function') {
+      void this.updateComplete.then(async () => {
+        const panel = this.shadowRoot?.querySelector('scion-app-panel') as
+          | (HTMLElement & { updateComplete?: Promise<unknown> })
+          | null;
+        if (!panel) return;
+        if (panel.updateComplete) {
+          await panel.updateComplete;
+        }
+        if (panel.isConnected && typeof panel.scrollIntoView === 'function') {
           panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         }
       });

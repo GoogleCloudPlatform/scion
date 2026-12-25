@@ -455,4 +455,116 @@ describe('scion-artifact-standalone-view', () => {
     expect(el.shadowRoot!.querySelector('scion-app-panel')).toBeNull();
     expect(el.shadowRoot!.querySelector('scion-app-confirm-dialog')).toBeNull();
   });
+
+  it('waits for scion-app-panel updateComplete before calling scrollIntoView on open', async () => {
+    setFeatureFlag(ARTIFACTS_APPS_FLAG, true);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes('/a-scroll/app/load')) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                seq: 1,
+                ownerDisplayName: 'Game Agent',
+                ownerAvailability: 'available',
+                digest: 'sha256-scroll',
+                actions: [
+                  {
+                    name: 'move',
+                    label: 'Move',
+                    mode: 'typed',
+                    input: {},
+                    output: { ok: { kind: 'boolean' } },
+                  },
+                ],
+                enabled: true,
+                binding: 'binding-scroll',
+                expiresAt: new Date(Date.now() + 300_000).toISOString(),
+                stateScope: 'shared',
+                state: { board: '---------' },
+                stateRevision: 1,
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            )
+          );
+        }
+        return Promise.resolve(new Response('{}', { status: 200 }));
+      })
+    );
+
+    const el = mount({
+      kind: 'html',
+      title: 'Stateful Game',
+      path: 'index.html',
+      url: 'https://view.example.test/api/v1/artifacts/view/cap-scroll/index.html',
+      owner: 'Game Agent',
+      app: {
+        artifactId: 'a-scroll',
+        seq: 1,
+        isCurrentVersion: true,
+        viewerId: 'u-1',
+        allowedFiles: ['index.html'],
+      },
+    });
+    await el.updateComplete;
+
+    const iframe = el.shadowRoot!.querySelector('.untrusted iframe') as HTMLIFrameElement;
+    Object.defineProperty(iframe, 'contentWindow', {
+      value: { postMessage: vi.fn() },
+      configurable: true,
+    });
+    iframe.dispatchEvent(new Event('load'));
+
+    await vi.waitFor(() => {
+      const toggle = el.shadowRoot!.querySelector('.app-mode-toggle');
+      expect(toggle).not.toBeNull();
+      expect(toggle!.getAttribute('aria-expanded')).toBe('false');
+    });
+    expect(el.shadowRoot!.querySelector('scion-app-panel')).toBeNull();
+
+    // Defer scion-app-panel's updateComplete to verify scrollIntoView waits for it.
+    let resolvePanelUpdate!: () => void;
+    const deferredUpdate = new Promise<boolean>((resolve) => {
+      resolvePanelUpdate = () => resolve(true);
+    });
+    const PanelCtor = customElements.get('scion-app-panel');
+    expect(PanelCtor).toBeDefined();
+    const origUpdateDesc = Object.getOwnPropertyDescriptor(
+      Object.getPrototypeOf(PanelCtor!.prototype),
+      'updateComplete'
+    );
+    const scrollSpy = vi.fn();
+    Object.defineProperty(PanelCtor!.prototype, 'updateComplete', {
+      configurable: true,
+      get: () => deferredUpdate,
+    });
+    const origScrollIntoView = PanelCtor!.prototype.scrollIntoView;
+    PanelCtor!.prototype.scrollIntoView = scrollSpy;
+
+    try {
+      const toggleBtn = el.shadowRoot!.querySelector('.app-mode-toggle') as HTMLButtonElement;
+      toggleBtn.click();
+      await el.updateComplete;
+      // Flush microtasks after parent updateComplete; scrollIntoView must still wait for child.
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(el.shadowRoot!.querySelector('scion-app-panel')).not.toBeNull();
+      expect(scrollSpy).not.toHaveBeenCalled();
+
+      resolvePanelUpdate();
+      await vi.waitFor(() => {
+        expect(scrollSpy).toHaveBeenCalledWith({ behavior: 'smooth', block: 'nearest' });
+      });
+    } finally {
+      if (origUpdateDesc) {
+        Object.defineProperty(PanelCtor!.prototype, 'updateComplete', origUpdateDesc);
+      } else {
+        delete (PanelCtor!.prototype as unknown as Record<string, unknown>).updateComplete;
+      }
+      PanelCtor!.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
 });
