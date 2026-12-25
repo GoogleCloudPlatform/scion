@@ -123,6 +123,9 @@ type ProviderPlan struct {
 	// RequestHelpCall is a local help signal for Hub-owned prepared help.
 	// Mutually exclusive with every other tool call.
 	RequestHelpCall *RequestHelpCall
+	// PendingReplyCall is a local spoken-playback signal for pending replies.
+	// Mutually exclusive with every other call.
+	PendingReplyCall *PendingReplyCall
 	// Evidence holds optional independent user-input transcription collected by
 	// the provider adapter for this turn (strictly separate from ToolCall args).
 	// Lives only in memory and is zeroed when the turn completes.
@@ -148,8 +151,11 @@ func (p ProviderPlan) Validate() error {
 	if p.RequestHelpCall != nil {
 		count++
 	}
+	if p.PendingReplyCall != nil {
+		count++
+	}
 	if count > 1 {
-		return fmt.Errorf("%w: tool call, read_context call, propose_memory call, list_memory call, and request_help call are mutually exclusive", ErrInvalidProviderResponse)
+		return fmt.Errorf("%w: tool call, read_context call, propose_memory call, list_memory call, request_help call, and play_pending_reply call are mutually exclusive", ErrInvalidProviderResponse)
 	}
 	return nil
 }

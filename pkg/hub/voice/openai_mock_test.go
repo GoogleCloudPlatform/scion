@@ -45,6 +45,9 @@ type mockOpenAIRoute struct {
 	lateFinalDelay time.Duration
 	// lateFinalWrongItem delivers the late final under an unrelated item id.
 	lateFinalWrongItem bool
+	// toolName/toolArgs, when set, replace the default send_agent_message call.
+	toolName string
+	toolArgs map[string]any
 }
 
 // mockOpenAIServer is a local offline fake OpenAI Realtime GA WebSocket server
@@ -63,6 +66,7 @@ type mockOpenAIServer struct {
 	receiptCalls        int
 	synthesisCalls      int
 	synthesisToolsSeen  []int
+	planToolsJSON       []string // declared planning tools, one entry per planning connection
 	voicesSeen          []string
 	openConns           atomic.Int32
 	closedConns         atomic.Int32
@@ -127,6 +131,9 @@ func newMockOpenAIServer(t *testing.T) *mockOpenAIServer {
 		m.mu.Lock()
 		if isSynthConn {
 			m.synthesisToolsSeen = append(m.synthesisToolsSeen, len(upd.Session.Tools))
+		} else {
+			tb, _ := json.Marshal(upd.Session.Tools)
+			m.planToolsJSON = append(m.planToolsJSON, string(tb))
 		}
 		if upd.Session.Audio.Output.Voice != "" {
 			m.voicesSeen = append(m.voicesSeen, upd.Session.Audio.Output.Voice)
@@ -363,11 +370,16 @@ func newMockOpenAIServer(t *testing.T) *mockOpenAIServer {
 				}
 
 				callID := fmt.Sprintf("call_oa_%d", m.nextCallID.Add(1))
-				argsBytes, _ := json.Marshal(map[string]any{
+				callName := "send_agent_message"
+				callArgs := map[string]any{
 					"target_hint":  route.targetHint,
 					"project_hint": route.projectHint,
 					"body":         route.body,
-				})
+				}
+				if route.toolName != "" {
+					callName, callArgs = route.toolName, route.toolArgs
+				}
+				argsBytes, _ := json.Marshal(callArgs)
 				_ = conn.WriteJSON(map[string]any{
 					"type":        "response.output_item.added",
 					"response_id": respID,
@@ -375,7 +387,7 @@ func newMockOpenAIServer(t *testing.T) *mockOpenAIServer {
 						"id":      "item_" + callID,
 						"type":    "function_call",
 						"call_id": callID,
-						"name":    "send_agent_message",
+						"name":    callName,
 					},
 				})
 				_ = conn.WriteJSON(map[string]any{
@@ -390,7 +402,7 @@ func newMockOpenAIServer(t *testing.T) *mockOpenAIServer {
 					"response_id": respID,
 					"item_id":     "item_" + callID,
 					"call_id":     callID,
-					"name":        "send_agent_message",
+					"name":        callName,
 					"arguments":   string(argsBytes),
 				})
 				_ = conn.WriteJSON(map[string]any{
@@ -400,7 +412,7 @@ func newMockOpenAIServer(t *testing.T) *mockOpenAIServer {
 						"id":        "item_" + callID,
 						"type":      "function_call",
 						"call_id":   callID,
-						"name":      "send_agent_message",
+						"name":      callName,
 						"arguments": string(argsBytes),
 					},
 				})
@@ -414,7 +426,7 @@ func newMockOpenAIServer(t *testing.T) *mockOpenAIServer {
 								"id":        "item_" + callID,
 								"type":      "function_call",
 								"call_id":   callID,
-								"name":      "send_agent_message",
+								"name":      callName,
 								"arguments": string(argsBytes),
 							},
 						},

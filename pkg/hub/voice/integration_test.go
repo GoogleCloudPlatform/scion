@@ -60,6 +60,7 @@ type mockGeminiServer struct {
 	planCalls          int
 	synthesisCalls     int
 	synthesisToolsSeen []int
+	planToolsJSON      []string // declared planning tools, one entry per planning connection
 	openConns          atomic.Int32
 	closedConns        atomic.Int32
 	promptCapture      *providertest.PromptCapture
@@ -72,6 +73,9 @@ type mockRoute struct {
 	inputTranscript string
 	evidenceMode    providertest.EvidenceMode
 	evidenceDelay   time.Duration
+	// toolName/toolArgs, when set, replace the default send_agent_message call.
+	toolName string
+	toolArgs map[string]any
 }
 
 func newMockGeminiServer(t *testing.T) *mockGeminiServer {
@@ -111,7 +115,13 @@ func newMockGeminiServer(t *testing.T) *mockGeminiServer {
 			m.mu.Lock()
 			m.synthesisToolsSeen = append(m.synthesisToolsSeen, len(setup.Setup.Tools))
 			m.mu.Unlock()
-		} else if setup.Setup.SystemInstruction != nil {
+		} else {
+			tb, _ := json.Marshal(setup.Setup.Tools)
+			m.mu.Lock()
+			m.planToolsJSON = append(m.planToolsJSON, string(tb))
+			m.mu.Unlock()
+		}
+		if !isSynthConn && setup.Setup.SystemInstruction != nil {
 			for _, p := range setup.Setup.SystemInstruction.Parts {
 				if p.Text != "" {
 					m.promptCapture.RecordSystemInstruction(p.Text)
@@ -235,17 +245,22 @@ func newMockGeminiServer(t *testing.T) *mockGeminiServer {
 							},
 						})
 					}
+					callName := "send_agent_message"
+					callArgs := map[string]any{
+						"target_hint":  route.targetHint,
+						"project_hint": route.projectHint,
+						"body":         route.body,
+					}
+					if route.toolName != "" {
+						callName, callArgs = route.toolName, route.toolArgs
+					}
 					_ = conn.WriteJSON(map[string]any{
 						"toolCall": map[string]any{
 							"functionCalls": []map[string]any{
 								{
 									"id":   "fc_" + route.targetHint,
-									"name": "send_agent_message",
-									"args": map[string]any{
-										"target_hint":  route.targetHint,
-										"project_hint": route.projectHint,
-										"body":         route.body,
-									},
+									"name": callName,
+									"args": callArgs,
 								},
 							},
 						},

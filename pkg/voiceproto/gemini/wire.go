@@ -333,6 +333,13 @@ func buildSetupEnvelope(cfg Config) setupEnvelope {
 			Parameters:  geminiSchema(catalog.RequestHelpToolSchema()),
 		})
 	}
+	if cfg.SpokenPlayTool {
+		decls = append(decls, wireFunctionDeclaration{
+			Name:        voiceproto.PendingReplyToolName,
+			Description: voiceproto.PendingReplyToolDescription,
+			Parameters:  geminiSchema(voiceproto.PendingReplyToolSchema()),
+		})
+	}
 
 	return setupEnvelope{
 		Setup: setupPayload{

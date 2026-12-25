@@ -53,6 +53,7 @@ const (
 	TimelineSourceMismatch     TimelineEventKind = "source_mismatch"
 	TimelineReadFailed         TimelineEventKind = "read_failed"
 	TimelineHelpAnswered       TimelineEventKind = "help_answered"
+	TimelineSpokenPlay         TimelineEventKind = "spoken_play"
 )
 
 // TimelineEvent is a single structured log entry in a session's timeline.
@@ -523,6 +524,10 @@ type Session struct {
 	catalog       catalog.Snapshot
 	helpCatalogV1 bool
 	catalogDiag   CatalogDiagnostics
+
+	// Spoken playback of pending replies (ptone/scion#12738).
+	spokenPlayAllowed bool
+	spokenPresented   spokenPresentation
 
 	// Stage 3 hands-free proactive triage focus isolation (ptone/scion#12549):
 	// primaryFocus holds the user's original conversation focus (e.g. Design /
@@ -1591,6 +1596,15 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 			return s.handleHelpIntentLocked(turnCtx, provider, in, turnEpoch, turnID, negative)
 		}
 	}
+	// Trusted-transcript fast path for voice selection and playback of pending
+	// replies: zero planning turns, zero reads, zero sends. Quoted phrases and
+	// audio-only turns never match.
+	if s.spokenPlayAllowed && in.Transcript != "" {
+		if intent, ok := MatchSpokenPlayIntent(in.Transcript); ok {
+			clear(pcm)
+			return s.handleSpokenPlayLocked(turnCtx, provider, in, turnEpoch, turnID, intent)
+		}
+	}
 	s.mu.Unlock()
 
 	// Committed turn: run provider planning with s.mu released.
@@ -1701,6 +1715,10 @@ func (s *Session) RunCommittedTurn(ctx context.Context, t *CommittedTurn, gate E
 		if handled, triageErr := s.tryHandleProactiveTriageLocked(turnCtx, in, turnEpoch, turnID, plan, sealedEv, evKey, gate); handled {
 			return triageErr
 		}
+	}
+
+	if plan.PendingReplyCall != nil {
+		return s.handlePendingReplyCallLocked(turnCtx, provider, in, turnEpoch, turnID, plan.PendingReplyCall, sealedEv)
 	}
 
 	if plan.RequestHelpCall != nil {

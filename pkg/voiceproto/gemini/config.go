@@ -233,6 +233,10 @@ type Config struct {
 	// subprotocol; otherwise the tool is never declared.
 	RecallEnabled bool
 
+	// SpokenPlayTool declares the local, send-free play_pending_reply tool.
+	// Set only when the Hub enables spoken playback of pending replies.
+	SpokenPlayTool bool
+
 	// ReadKinds restricts which read_context kinds are declared. Empty with
 	// RecallEnabled means the four legacy kinds. Inbox appears only when listed.
 	ReadKinds []recall.Kind

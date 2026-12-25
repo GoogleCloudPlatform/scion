@@ -716,6 +716,49 @@ func (a *Adapter) PlanUtterance(ctx context.Context, req voiceproto.UtteranceReq
 				},
 			}, nil
 		}
+		if fc.name == voiceproto.PendingReplyToolName && a.cfg.SpokenPlayTool {
+			callID := strings.TrimSpace(fc.callID)
+			if callID == "" {
+				a.resetConnLocked()
+				return voiceproto.ProviderPlan{}, fmt.Errorf("%w: play_pending_reply missing call_id", voiceproto.ErrInvalidProviderResponse)
+			}
+			rawArgs := fc.finalArgs
+			if !fc.hasFinal {
+				rawArgs = fc.argsBuf.String()
+			}
+			var args map[string]any
+			if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+				a.resetConnLocked()
+				return voiceproto.ProviderPlan{}, fmt.Errorf("%w: malformed play_pending_reply arguments json", voiceproto.ErrInvalidProviderResponse)
+			}
+			intent, perr := voiceproto.ParsePendingReplyArgs(args)
+			if perr != nil {
+				a.resetConnLocked()
+				return voiceproto.ProviderPlan{}, fmt.Errorf("%w: %v", voiceproto.ErrInvalidProviderResponse, perr)
+			}
+			a.cacheMu.Lock()
+			a.metrics.ToolCallsReceived++
+			a.cacheMu.Unlock()
+			// Seal the provider's input transcription so the session can
+			// corroborate the call against what the user actually said.
+			if a.cfg.EvidenceWaitTimeout > 0 && !evBucket.HasFinal() && !evBucket.IsUnavailable() {
+				if err := a.drainInputEvidenceLocked(ctx, evKey, evBucket, time.Now()); err != nil {
+					return voiceproto.ProviderPlan{}, err
+				}
+			}
+			sealedEv := evBucket.Seal(time.Now())
+			// Hub owns the spoken answer and playback; no function_call_output
+			// is sent on this upstream WebSocket.
+			a.resetConnLocked()
+			return voiceproto.ProviderPlan{
+				PendingReplyCall: &voiceproto.PendingReplyCall{
+					ProviderToolCallID: callID,
+					RequestID:          req.RequestID,
+					Intent:             intent,
+				},
+				Evidence: sealedEv.ToInputEvidence(),
+			}, nil
+		}
 		if fc.name == proposeMemoryToolName && allowPropose {
 			callID := strings.TrimSpace(fc.callID)
 			if callID == "" {
