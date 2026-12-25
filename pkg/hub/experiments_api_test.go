@@ -260,6 +260,23 @@ func TestHandleExperiments_FullChain(t *testing.T) {
 		}
 	})
 
+	t.Run("name=hub.artifacts_apps returns only that single flag", func(t *testing.T) {
+		rec := doRequest(t, srv, http.MethodGet, "/api/v1/experiments?name="+experiments.ArtifactsApps, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var body experimentsResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(body.Experiments) != 1 {
+			t.Fatalf("expected exactly 1 experiment in response, got %v", body.Experiments)
+		}
+		if v, ok := body.Experiments[experiments.ArtifactsApps]; !ok || v {
+			t.Errorf("expected %s=false (present=true), got %v (present=%v)", experiments.ArtifactsApps, v, ok)
+		}
+	})
+
 	t.Run("unknown or unlisted name is refused with 400", func(t *testing.T) {
 		for _, bad := range []string{"hub.conduit", "hub.nonexistent", "web.fixture_default_on"} {
 			rec := doRequest(t, srv, http.MethodGet, "/api/v1/experiments?name="+bad, nil)

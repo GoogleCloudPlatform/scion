@@ -19,18 +19,22 @@ package mcpserver_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"database/sql"
 	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/artifacts"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/entc"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub"
@@ -39,6 +43,8 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/entadapter"
+	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
 	"github.com/google/uuid"
 	"github.com/knadh/koanf/v2"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -677,4 +683,367 @@ func TestMCPApps_Integration_EndToEndTwoViewersAndStatelessReplicas(t *testing.T
 	if len(toolsAfterDisable.Tools) != 5 {
 		t.Fatalf("ListTools after disabling hub.artifacts_apps = %d, want 5", len(toolsAfterDisable.Tools))
 	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func connectIntegrationMCPClientWithHeader(t *testing.T, ctx context.Context, endpoint, headerName, headerVal string, withUICap bool) *mcp.ClientSession {
+	t.Helper()
+	var clientOpts *mcp.ClientOptions
+	if withUICap {
+		caps := &mcp.ClientCapabilities{}
+		caps.AddExtension(mcpserver.MCPAppsExtensionID, map[string]any{
+			"mimeTypes": []string{mcpserver.MCPAppMIMEType},
+		})
+		clientOpts = &mcp.ClientOptions{Capabilities: caps}
+	}
+	cl := mcp.NewClient(&mcp.Implementation{Name: "mcp-apps-standalone-client", Version: "1.0.0"}, clientOpts)
+	hc := &http.Client{
+		Transport: &headerRoundTripper{
+			base:    http.DefaultTransport,
+			headers: map[string]string{headerName: headerVal},
+		},
+	}
+	sess, err := cl.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:   endpoint,
+		HTTPClient: hc,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Connect(%s): %v", endpoint, err)
+	}
+	t.Cleanup(func() { _ = sess.Close() })
+	return sess
+}
+
+func sortedToolNames(t *testing.T, ctx context.Context, sess *mcp.ClientSession) []string {
+	t.Helper()
+	res, err := sess.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	names := make([]string, 0, len(res.Tools))
+	for _, tool := range res.Tools {
+		names = append(names, tool.Name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+func sortedResourceURIs(t *testing.T, ctx context.Context, sess *mcp.ClientSession) []string {
+	t.Helper()
+	res, err := sess.ListResources(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListResources: %v", err)
+	}
+	uris := make([]string, 0, len(res.Resources))
+	for _, r := range res.Resources {
+		uris = append(uris, r.URI)
+	}
+	slices.Sort(uris)
+	return uris
+}
+
+func TestMCPApps_Standalone_ExperimentAllowlistAndVisibility(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	const (
+		issuerURL = "https://idp-mcp-apps-standalone.example.com"
+		audience  = "https://hub-mcp-apps-standalone.example.com"
+		kid       = "mcp-apps-standalone-kid-1"
+	)
+
+	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("rsa.GenerateKey: %v", err)
+	}
+	jwk := jose.JSONWebKey{Key: &privKey.PublicKey, KeyID: kid, Algorithm: string(jose.RS256), Use: "sig"}
+	jwksBytes, err := json.Marshal(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{jwk}})
+	if err != nil {
+		t.Fatalf("marshal jwks: %v", err)
+	}
+	jwksTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(jwksBytes)
+	}))
+	defer jwksTS.Close()
+
+	dbPath := filepath.Join(t.TempDir(), "hub-standalone-apps.db")
+	entClient, err := entc.OpenSQLite(dbPath, entc.PoolConfig{MaxOpenConns: 1})
+	if err != nil {
+		t.Fatalf("entc.OpenSQLite: %v", err)
+	}
+	if err := entc.AutoMigrate(ctx, entClient); err != nil {
+		t.Fatalf("entc.AutoMigrate: %v", err)
+	}
+	st := entadapter.NewCompositeStore(entClient)
+	t.Cleanup(func() { _ = st.Close() })
+
+	hubSrv, err := hub.New(hub.ServerConfig{
+		Host:  "127.0.0.1",
+		Port:  0,
+		HubID: "mcp-apps-standalone-hub",
+		Federation: config.FederationConfig{
+			Enabled: true,
+			TrustedIssuers: []config.TrustedIssuerConfig{
+				{
+					IssuerURL:          issuerURL,
+					IssuerType:         "user",
+					JWKSURL:            jwksTS.URL,
+					ExpectedAudience:   audience,
+					AllowVisitorGrants: true,
+				},
+			},
+		},
+	}, st)
+	if err != nil {
+		t.Fatalf("hub.New: %v", err)
+	}
+	t.Cleanup(func() { _ = hubSrv.Shutdown(context.Background()) })
+
+	ops := hub.NewOperationalSettings(st, koanf.New("."), koanf.New("."))
+	if _, err := ops.Refresh(ctx); err != nil {
+		t.Fatalf("ops.Refresh: %v", err)
+	}
+	hubSrv.SetOperationalSettings(ops)
+
+	// Provision a regular authenticated user.
+	userID := uuid.NewString()
+	userEmail := "standalone-" + userID[:8] + "@example.com"
+	if err := st.CreateUser(ctx, &store.User{
+		ID:          userID,
+		Email:       userEmail,
+		DisplayName: "Standalone User",
+		Role:        store.UserRoleMember,
+		Status:      store.UserStatusActive,
+	}); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	userJWT, _, err := hubSrv.GetUserTokenService().MintAccessToken(hub.UserTokenSubject{
+		UserID:      userID,
+		Email:       userEmail,
+		DisplayName: "Standalone User",
+		Role:        store.UserRoleMember,
+		ClientType:  hub.ClientTypeCLI,
+	})
+	if err != nil {
+		t.Fatalf("MintAccessToken: %v", err)
+	}
+
+	// Provision a linked federated visitor.
+	iss := issuerURL
+	visitorEmail := "visitor-apps@corp.example.com"
+	fedUser := &store.User{
+		DisplayName:    "Apps Visitor",
+		Kind:           store.UserKindFederated,
+		Status:         store.UserStatusActive,
+		HomeIssuer:     &iss,
+		FederatedEmail: &visitorEmail,
+	}
+	if err := st.CreateFederatedUser(ctx, fedUser); err != nil {
+		t.Fatalf("CreateFederatedUser: %v", err)
+	}
+	if _, err := st.LinkFederatedIdentity(ctx, fedUser.ID, issuerURL, "sub-apps-visitor", visitorEmail); err != nil {
+		t.Fatalf("LinkFederatedIdentity: %v", err)
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: privKey}, (&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", kid))
+	if err != nil {
+		t.Fatalf("jose.NewSigner: %v", err)
+	}
+	now := time.Now()
+	visitorJWT, err := jwt.Signed(signer).Claims(map[string]any{
+		"iss":            issuerURL,
+		"sub":            "sub-apps-visitor",
+		"aud":            audience,
+		"iat":            now.Unix(),
+		"exp":            now.Add(time.Hour).Unix(),
+		"email":          visitorEmail,
+		"email_verified": true,
+		"name":           "Apps Visitor",
+	}).Serialize()
+	if err != nil {
+		t.Fatalf("sign visitor JWT: %v", err)
+	}
+
+	setHubExperiments(t, ctx, st, ops, map[string]bool{
+		experiments.FederationProjectVisitors: true,
+		experiments.MCPServer:                 true,
+		experiments.ArtifactsApps:             true,
+	})
+
+	standaloneEP, _, stopStandalone := startMCPServerForModeWithOpts(t, ctx, modeStandalone, hubSrv, nil, nil)
+	defer stopStandalone()
+
+	embeddedEP, _, stopEmbedded := startMCPServerForModeWithOpts(t, ctx, modeEmbedded, hubSrv, nil, nil)
+	defer stopEmbedded()
+
+	t.Run("both_enabled_exposes_open_app_and_shell_resource", func(t *testing.T) {
+		sess := connectIntegrationMCPClient(t, ctx, standaloneEP, userJWT, true)
+
+		tools := sortedToolNames(t, ctx, sess)
+		if !slices.Contains(tools, "open_app") {
+			t.Fatalf("standalone ListTools missing open_app when hub.artifacts_apps is enabled; got %v", tools)
+		}
+		if len(tools) != 9 {
+			t.Fatalf("standalone ListTools count = %d (%v), want 9", len(tools), tools)
+		}
+
+		resources := sortedResourceURIs(t, ctx, sess)
+		if !slices.Contains(resources, mcpserver.MCPAppShellResourceURI) {
+			t.Fatalf("standalone ListResources missing %s; got %v", mcpserver.MCPAppShellResourceURI, resources)
+		}
+
+		shellRes, err := sess.ReadResource(ctx, &mcp.ReadResourceParams{URI: mcpserver.MCPAppShellResourceURI})
+		if err != nil {
+			t.Fatalf("ReadResource(%s): %v", mcpserver.MCPAppShellResourceURI, err)
+		}
+		if len(shellRes.Contents) != 1 || shellRes.Contents[0].MIMEType != mcpserver.MCPAppMIMEType {
+			t.Fatalf("unexpected shell resource contents: %+v", shellRes.Contents)
+		}
+	})
+
+	t.Run("artifacts_apps_off_hides_app_tools_and_shell", func(t *testing.T) {
+		setHubExperiments(t, ctx, st, ops, map[string]bool{
+			experiments.FederationProjectVisitors: true,
+			experiments.MCPServer:                 true,
+			experiments.ArtifactsApps:             false,
+		})
+		t.Cleanup(func() {
+			setHubExperiments(t, ctx, st, ops, map[string]bool{
+				experiments.FederationProjectVisitors: true,
+				experiments.MCPServer:                 true,
+				experiments.ArtifactsApps:             true,
+			})
+			time.Sleep(15 * time.Millisecond)
+		})
+		// Wait past the 5ms standalone ExperimentCacheTTL.
+		time.Sleep(15 * time.Millisecond)
+
+		sess := connectIntegrationMCPClient(t, ctx, standaloneEP, userJWT, true)
+
+		tools := sortedToolNames(t, ctx, sess)
+		if slices.Contains(tools, "open_app") {
+			t.Fatalf("standalone ListTools exposed open_app when hub.artifacts_apps is off; got %v", tools)
+		}
+		if len(tools) != 5 {
+			t.Fatalf("standalone ListTools count = %d (%v), want 5", len(tools), tools)
+		}
+
+		resources := sortedResourceURIs(t, ctx, sess)
+		if slices.Contains(resources, mcpserver.MCPAppShellResourceURI) {
+			t.Fatalf("standalone ListResources exposed %s when hub.artifacts_apps is off; got %v", mcpserver.MCPAppShellResourceURI, resources)
+		}
+
+		if _, err := sess.ReadResource(ctx, &mcp.ReadResourceParams{URI: mcpserver.MCPAppShellResourceURI}); err == nil {
+			t.Fatalf("ReadResource(%s) succeeded while hub.artifacts_apps is off, want error", mcpserver.MCPAppShellResourceURI)
+		}
+		if _, err := sess.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "open_app",
+			Arguments: map[string]any{"artifact_id": uuid.NewString()},
+		}); err == nil {
+			t.Fatal("CallTool(open_app) succeeded while hub.artifacts_apps is off, want error")
+		}
+	})
+
+	t.Run("lookup_error_fails_closed", func(t *testing.T) {
+		errEP, _, stopErr := startMCPServerForModeWithOpts(t, ctx, modeStandalone, hubSrv, func(base http.RoundTripper) http.RoundTripper {
+			return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path == "/api/v1/experiments" && r.URL.Query().Get("name") == experiments.ArtifactsApps {
+					return &http.Response{
+						StatusCode: http.StatusInternalServerError,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       http.NoBody,
+						Request:    r,
+					}, nil
+				}
+				return base.RoundTrip(r)
+			})
+		}, nil)
+		defer stopErr()
+
+		sess := connectIntegrationMCPClient(t, ctx, errEP, userJWT, true)
+
+		tools := sortedToolNames(t, ctx, sess)
+		if slices.Contains(tools, "open_app") {
+			t.Fatalf("standalone ListTools exposed open_app when lookup errored; got %v", tools)
+		}
+		if len(tools) != 5 {
+			t.Fatalf("standalone ListTools count = %d (%v), want 5", len(tools), tools)
+		}
+
+		resources := sortedResourceURIs(t, ctx, sess)
+		if slices.Contains(resources, mcpserver.MCPAppShellResourceURI) {
+			t.Fatalf("standalone ListResources exposed %s when lookup errored; got %v", mcpserver.MCPAppShellResourceURI, resources)
+		}
+		if _, err := sess.ReadResource(ctx, &mcp.ReadResourceParams{URI: mcpserver.MCPAppShellResourceURI}); err == nil {
+			t.Fatalf("ReadResource(%s) succeeded when lookup errored, want error", mcpserver.MCPAppShellResourceURI)
+		}
+		if _, err := sess.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "open_app",
+			Arguments: map[string]any{"artifact_id": uuid.NewString()},
+		}); err == nil {
+			t.Fatal("CallTool(open_app) succeeded when lookup errored, want error")
+		}
+	})
+
+	t.Run("unknown_experiment_name_denied_with_400", func(t *testing.T) {
+		callers := []struct {
+			name   string
+			header string
+			value  string
+		}{
+			{"user", "Authorization", "Bearer " + userJWT},
+			{"visitor", mcpserver.HeaderFederationToken, visitorJWT},
+		}
+		for _, c := range callers {
+			for _, badName := range []string{"hub.unknown_experiment", "hub.conduit"} {
+				req := httptest.NewRequest(http.MethodGet, "/api/v1/experiments?name="+badName, nil)
+				req.Header.Set(c.header, c.value)
+				rec := httptest.NewRecorder()
+				hubSrv.Handler().ServeHTTP(rec, req)
+				if rec.Code != http.StatusBadRequest {
+					t.Errorf("%s ?name=%s: status = %d, want 400 (body=%s)", c.name, badName, rec.Code, rec.Body.String())
+				}
+			}
+		}
+
+		// Bare GET /api/v1/experiments remains 403 for visitors.
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/experiments", nil)
+		req.Header.Set(mcpserver.HeaderFederationToken, visitorJWT)
+		rec := httptest.NewRecorder()
+		hubSrv.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("visitor bare GET /api/v1/experiments status = %d, want 403 (body=%s)", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("visitor_visibility_unchanged_between_embedded_and_standalone", func(t *testing.T) {
+		for _, appsOn := range []bool{true, false} {
+			setHubExperiments(t, ctx, st, ops, map[string]bool{
+				experiments.FederationProjectVisitors: true,
+				experiments.MCPServer:                 true,
+				experiments.ArtifactsApps:             appsOn,
+			})
+			time.Sleep(15 * time.Millisecond)
+
+			embSess := connectIntegrationMCPClientWithHeader(t, ctx, embeddedEP, mcpserver.HeaderFederationToken, visitorJWT, true)
+			stdSess := connectIntegrationMCPClientWithHeader(t, ctx, standaloneEP, mcpserver.HeaderFederationToken, visitorJWT, true)
+
+			embTools := sortedToolNames(t, ctx, embSess)
+			stdTools := sortedToolNames(t, ctx, stdSess)
+			if !slices.Equal(embTools, stdTools) {
+				t.Fatalf("appsOn=%v: visitor tools mismatch: embedded=%v standalone=%v", appsOn, embTools, stdTools)
+			}
+
+			embResources := sortedResourceURIs(t, ctx, embSess)
+			stdResources := sortedResourceURIs(t, ctx, stdSess)
+			if !slices.Equal(embResources, stdResources) {
+				t.Fatalf("appsOn=%v: visitor resources mismatch: embedded=%v standalone=%v", appsOn, embResources, stdResources)
+			}
+		}
+	})
 }
