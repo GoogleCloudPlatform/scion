@@ -161,6 +161,8 @@ func (d scimDeps) AfterUserDeleted(ctx context.Context, userID string) {
 func (d scimDeps) PublishConduitAuthzChanged(userID string) {
 	if userID != "" {
 		d.s.publishConduitAuthzChanged(conduitAuthzMatch{UserID: userID})
+		_ = d.s.PresenceService().ClearUser(context.Background(), userID)
+		d.s.publishUserSessionRevoked(context.Background(), userID)
 		return
 	}
 	d.s.publishConduitAuthzChanged(conduitAuthzMatch{})

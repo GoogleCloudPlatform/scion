@@ -285,6 +285,8 @@ func (s *Server) revokeUserSessions(w http.ResponseWriter, r *http.Request, id s
 		s.InvalidateProxyUserCache(userEmail)
 	}
 	clearOwnerVoiceContinuity(ctx, s, id)
+	_ = s.PresenceService().ClearUser(ctx, id)
+	s.publishUserSessionRevoked(ctx, id)
 	s.publishConduitAuthzChanged(conduitAuthzMatch{UserID: id})
 	slog.Info("Admin revoked all sessions for user",
 		"user_id", id,
@@ -374,6 +376,13 @@ func stripPreferencesForViewer(ctx context.Context, u *store.User, cap *Capabili
 	// capabilityAllows already treats a nil cap as "no actions allowed", so
 	// this is a redundant, zero-risk guard, not a behavior change.
 	if cap != nil && capabilityAllows(cap, ActionUpdate) {
+		// Presence consent is strictly self-only (SEC-1, POL-4): strip
+		// preferences.presence for non-self callers even with user.update.
+		if u.Preferences.Presence != nil {
+			cloned := *u.Preferences
+			cloned.Presence = nil
+			u.Preferences = &cloned
+		}
 		return
 	}
 	u.Preferences = nil
@@ -558,6 +567,23 @@ type userPreferencesPatch struct {
 	VoicePresetsSet             bool
 	VoicePresetsClear           bool
 	VoicePresets                map[string]*string
+	PresenceVisibility          *store.PresenceVisibility
+}
+
+func decodePresencePref(rv json.RawMessage) (store.PresenceVisibility, error) {
+	dec := json.NewDecoder(strings.NewReader(string(rv)))
+	dec.DisallowUnknownFields()
+	var raw struct {
+		Visibility string `json:"visibility"`
+	}
+	if err := dec.Decode(&raw); err != nil {
+		return "", fmt.Errorf("invalid preferences.presence: %w", err)
+	}
+	vis := store.PresenceVisibility(raw.Visibility)
+	if !store.ValidPresenceVisibility(vis) {
+		return "", fmt.Errorf("invalid preferences.presence.visibility %q: must be shared_projects, users_only, or hidden", raw.Visibility)
+	}
+	return vis, nil
 }
 
 func decodeVoicePresetsPref(rv json.RawMessage) (map[string]*string, bool, error) {
@@ -871,6 +897,14 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 					patch.VoicePresetsClear = clear
 					patch.VoicePresets = presets
 					hasFields = true
+				case "presence":
+					vis, err := decodePresencePref(rv)
+					if err != nil {
+						BadRequest(w, err.Error())
+						return
+					}
+					patch.PresenceVisibility = &vis
+					hasFields = true
 				default:
 					// Unknown preferences keys are silently ignored (200, no
 					// change). This keeps older hubs and newer clients
@@ -899,6 +933,15 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 		}
 		if prefsPatch.VoicePresetsSet && user.Status != store.UserStatusActive {
 			writeError(w, http.StatusForbidden, ErrCodeForbidden, "Voice preferences require an active user account", nil)
+			return
+		}
+	}
+
+	// Presence visibility consent is strictly self-only (no admin override,
+	// SEC-1, POL-4).
+	if prefsPatch != nil && prefsPatch.PresenceVisibility != nil {
+		if !isSelf {
+			writeError(w, http.StatusForbidden, ErrCodeForbidden, "Presence preferences can only be updated by the owning user", nil)
 			return
 		}
 	}
@@ -1085,9 +1128,11 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 	// the display name to a different value.
 	suspended := false
 	displayNameChanged := false
+	presenceOptedOut := false
 	err = s.store.WithTx(ctx, func(tx store.Store) error {
 		suspended = false
 		displayNameChanged = false
+		presenceOptedOut = false
 		// Re-read user inside the transaction for consistency.
 		txUser, err := tx.GetUser(ctx, id)
 		if err != nil {
@@ -1183,6 +1228,28 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 					txUser.Preferences.VoicePresets = nil
 				} else {
 					txUser.Preferences.VoicePresets = merged
+				}
+			}
+			if prefsPatch.PresenceVisibility != nil {
+				prevVis := store.EffectivePresenceVisibility(txUser.Preferences)
+				newVis := *prefsPatch.PresenceVisibility
+				txUser.Preferences.Presence = &store.PresencePreference{
+					Visibility: newVis,
+				}
+				if newVis == store.PresenceVisibilityHidden {
+					presenceOptedOut = true
+				}
+				record := &store.MutationAuditRecord{
+					MutationType:  "presence.preference.updated",
+					TargetType:    "user",
+					TargetID:      txUser.ID,
+					BeforeSummary: fmt.Sprintf(`{"previous_visibility":%q}`, prevVis),
+					AfterSummary:  fmt.Sprintf(`{"new_visibility":%q}`, newVis),
+					Timestamp:     time.Now(),
+				}
+				auditActor.ApplyActor(record)
+				if err := tx.CreateMutationAudit(ctx, record); err != nil {
+					return fmt.Errorf("audit presence preference change: %w", err)
 				}
 			}
 		}
@@ -1300,6 +1367,11 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, id string) {
 	}
 	if suspended {
 		clearOwnerVoiceContinuity(ctx, s, user.ID)
+		_ = s.PresenceService().ClearUser(ctx, user.ID)
+		s.publishUserSessionRevoked(ctx, user.ID)
+	}
+	if presenceOptedOut {
+		_ = s.PresenceService().DisableUser(ctx, user.ID)
 	}
 	if needsPromote || needsSuspend || suspended || displayNameChanged || !strings.EqualFold(beforeEmail, user.Email) {
 		s.InvalidateProxyUserCache(beforeEmail, user.Email)

@@ -1175,6 +1175,7 @@ func runServerStart(cmd *cobra.Command, args []string) error {
 
 		hubSrv.StartNotificationDispatcher()
 		hubSrv.InitPresenceManager()
+		hubSrv.StartPresenceSweep(ctx)
 	}
 
 	// 14a. Test admin tier broker check: once the co-located broker (step
@@ -5511,6 +5512,7 @@ func initWebServer(ctx context.Context, cfg *config.GlobalConfig, hubSrv *hub.Se
 		webSrv.SetAuthzService(hubSrv.GetAuthzService())
 		webSrv.SetTestIdentityWebSessions(hubSrv)
 		webSrv.SetViewAsMemberHub(hubSrv)
+		webSrv.SetPresenceLogoutHub(hubSrv)
 		webSrv.SetMultiIdentityHub(hubSrv)
 		webSrv.MountHubAPI(hubSrv.Handler(), hubSrv.CleanupBackgroundResources)
 

@@ -84,6 +84,7 @@ area        mcpclientauth
 area        mcpoauth
 area        multiidentity
 area        oidckeys
+area        presence internal/authz
 area        pricing
 area        projectremote
 area        projecttransfer

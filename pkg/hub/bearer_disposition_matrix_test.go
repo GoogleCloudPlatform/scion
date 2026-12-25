@@ -760,6 +760,18 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route answers 404 experiment_disabled while the hub.voice_mode experiment is off, as in this fixture; TestDelegate_EndToEndAndSecurityInvariants enables it and drives authz",
 		Pin:    "TestDelegate_EndToEndAndSecurityInvariants",
 	},
+	{OperationID: "presence.update", Method: "POST", Pattern: "/api/v1/presence"}: {
+		Reason: "the route answers 404 experiment_disabled while the hub.user_presence experiment is off, as in this fixture; TestUserPresence_EndToEndAndSecurityInvariants enables it and drives authz",
+		Pin:    "TestUserPresence_EndToEndAndSecurityInvariants",
+	},
+	{OperationID: "presence.offline", Method: "POST", Pattern: "/api/v1/presence/offline"}: {
+		Reason: "the route answers 404 experiment_disabled while the hub.user_presence experiment is off, as in this fixture; TestUserPresence_EndToEndAndSecurityInvariants enables it and drives authz",
+		Pin:    "TestUserPresence_EndToEndAndSecurityInvariants",
+	},
+	{OperationID: "project.presence.read", Method: "GET", Pattern: "/api/v1/projects/{id}/presence"}: {
+		Reason: "the route answers 404 experiment_disabled while the hub.user_presence experiment is off, as in this fixture; TestUserPresence_EndToEndAndSecurityInvariants enables it and drives authz",
+		Pin:    "TestUserPresence_EndToEndAndSecurityInvariants",
+	},
 	{OperationID: "delegate.message.send", Method: "POST", Pattern: "/api/v1/delegate/messages"}: {
 		Reason: "the route answers 404 experiment_disabled while the hub.voice_mode experiment is off, as in this fixture; TestDelegate_EndToEndAndSecurityInvariants enables it and drives authz",
 		Pin:    "TestDelegate_EndToEndAndSecurityInvariants",
