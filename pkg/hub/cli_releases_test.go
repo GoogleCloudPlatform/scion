@@ -208,7 +208,6 @@ func TestCLIReleases_AuthzMatrix(t *testing.T) {
 		ProjectID: proj.ID,
 		OwnerID:   admin.ID,
 		Phase:     "running",
-		Status:    "running",
 	}
 	require.NoError(t, s.CreateAgent(ctx, ag))
 	agentToken := srv.generateRecordedAgentToken(t, ag.ID, proj.ID, []AgentTokenScope{ScopeAgentStatusUpdate}, nil)
