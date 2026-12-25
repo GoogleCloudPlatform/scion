@@ -128,12 +128,22 @@ func smmAgent(t *testing.T, s store.Store, name, projectID, mode string, ancestr
 // smmDoRequest performs a set_message_mode action request with the given identity set in context.
 func smmDoRequest(t *testing.T, srv *Server, agentID string, req SetMessageModeRequest, identity Identity) *httptest.ResponseRecorder {
 	t.Helper()
+	return smmDoRequestWithQuery(t, srv, agentID, "", req, identity)
+}
+
+// smmDoRequestWithQuery performs a set_message_mode action request with an optional raw query string.
+func smmDoRequestWithQuery(t *testing.T, srv *Server, agentID, rawQuery string, req SetMessageModeRequest, identity Identity) *httptest.ResponseRecorder {
+	t.Helper()
 	body, err := json.Marshal(req)
 	if err != nil {
 		t.Fatalf("failed to marshal request: %v", err)
 	}
 
-	httpReq := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agentID+"/set_message_mode", bytes.NewReader(body))
+	target := "/api/v1/agents/" + agentID + "/set_message_mode"
+	if rawQuery != "" {
+		target += "?" + rawQuery
+	}
+	httpReq := httptest.NewRequest(http.MethodPost, target, bytes.NewReader(body))
 	httpReq.Header.Set("Content-Type", "application/json")
 
 	// Set identity in context
@@ -924,4 +934,366 @@ func TestSetMessageMode_FullRoleAgentPeerDenied(t *testing.T) {
 	if okGrandchild.Code != http.StatusOK {
 		t.Fatalf("expected 200 for ancestor agent changing grandchild mode, got %d: %s", okGrandchild.Code, okGrandchild.Body.String())
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Test: Agent caller cannot unseal none-mode (quarantined) descendants (D7)
+// ---------------------------------------------------------------------------
+
+func TestSetMessageMode_AgentCannotUnsealNoneMode(t *testing.T) {
+	srv, s, owner, _, _, projectID := smmSetup(t)
+	ctx := context.Background()
+
+	caller := smmAgent(t, s, "smm-unseal-caller", projectID, store.MessageModeProject,
+		[]string{owner.ID})
+	callerIdent := msgAuthzAgentIdentity(caller.ID, projectID, caller.Ancestry, ScopesForRole(AgentRoleFull)...)
+
+	child := smmAgent(t, s, "smm-unseal-child", projectID, store.MessageModeNone,
+		[]string{owner.ID, caller.ID})
+	grandchild := smmAgent(t, s, "smm-unseal-grandchild", projectID, store.MessageModeNone,
+		[]string{owner.ID, caller.ID, child.ID})
+
+	// Direct unseal to any non-none mode must be denied with 403.
+	for _, targetMode := range []string{
+		store.MessageModeOwner,
+		store.MessageModeDirect,
+		store.MessageModeTree,
+		store.MessageModeProject,
+		store.MessageModeHub,
+	} {
+		t.Run("child_none_to_"+targetMode, func(t *testing.T) {
+			rr := smmDoRequest(t, srv, child.ID, SetMessageModeRequest{Mode: targetMode}, callerIdent)
+			if rr.Code != http.StatusForbidden {
+				t.Fatalf("expected 403 when agent unseals none->%s, got %d: %s", targetMode, rr.Code, rr.Body.String())
+			}
+			if !strings.Contains(strings.ToLower(rr.Body.String()), "unseal") {
+				t.Fatalf("expected error message to mention unseal, got: %s", rr.Body.String())
+			}
+			got, err := s.GetAgent(ctx, child.ID)
+			require_NoError(t, err)
+			if got.MessageMode != store.MessageModeNone {
+				t.Fatalf("quarantined child must remain in none mode, got %q", got.MessageMode)
+			}
+		})
+	}
+
+	// Transitive descendant (grandchild) unseal is also denied.
+	t.Run("grandchild_none_to_project", func(t *testing.T) {
+		rr := smmDoRequest(t, srv, grandchild.ID, SetMessageModeRequest{Mode: store.MessageModeProject}, callerIdent)
+		if rr.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 when agent unseals grandchild, got %d: %s", rr.Code, rr.Body.String())
+		}
+		got, err := s.GetAgent(ctx, grandchild.ID)
+		require_NoError(t, err)
+		if got.MessageMode != store.MessageModeNone {
+			t.Fatalf("quarantined grandchild must remain in none mode, got %q", got.MessageMode)
+		}
+	})
+
+	// Dry-run against a quarantined root with a non-none mode is also denied.
+	t.Run("dry_run_quarantined_root_denied", func(t *testing.T) {
+		rr := smmDoRequestWithQuery(t, srv, child.ID, "dryRun=true", SetMessageModeRequest{
+			Mode:    store.MessageModeTree,
+			Cascade: true,
+		}, callerIdent)
+		if rr.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for dry-run unseal of none-mode agent, got %d: %s", rr.Code, rr.Body.String())
+		}
+	})
+
+	// Setting none -> none remains a harmless no-op.
+	t.Run("none_to_none_noop_allowed", func(t *testing.T) {
+		rr := smmDoRequest(t, srv, child.ID, SetMessageModeRequest{Mode: store.MessageModeNone}, callerIdent)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200 for none->none no-op, got %d: %s", rr.Code, rr.Body.String())
+		}
+		var resp SetMessageModeResponse
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if resp.Mode != store.MessageModeNone || resp.Previous != store.MessageModeNone {
+			t.Fatalf("expected none->none, got %q->%q", resp.Previous, resp.Mode)
+		}
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Test: Agent caller can still quarantine (seal) descendants to none
+// ---------------------------------------------------------------------------
+
+func TestSetMessageMode_AgentCanQuarantineToNone(t *testing.T) {
+	srv, s, owner, _, _, projectID := smmSetup(t)
+	ctx := context.Background()
+
+	caller := smmAgent(t, s, "smm-seal-caller", projectID, store.MessageModeProject,
+		[]string{owner.ID})
+	callerIdent := msgAuthzAgentIdentity(caller.ID, projectID, caller.Ancestry, ScopesForRole(AgentRoleFull)...)
+
+	child := smmAgent(t, s, "smm-seal-child", projectID, store.MessageModeProject,
+		[]string{owner.ID, caller.ID})
+	grandchild := smmAgent(t, s, "smm-seal-grandchild", projectID, store.MessageModeTree,
+		[]string{owner.ID, caller.ID, child.ID})
+
+	// Direct quarantine: project -> none.
+	rr := smmDoRequest(t, srv, child.ID, SetMessageModeRequest{Mode: store.MessageModeNone}, callerIdent)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 when agent quarantines child to none, got %d: %s", rr.Code, rr.Body.String())
+	}
+	gotChild, err := s.GetAgent(ctx, child.ID)
+	require_NoError(t, err)
+	if gotChild.MessageMode != store.MessageModeNone {
+		t.Fatalf("expected child mode=none, got %q", gotChild.MessageMode)
+	}
+
+	// Cascade quarantine from an already-none child seals non-none descendants too.
+	rr = smmDoRequest(t, srv, child.ID, SetMessageModeRequest{
+		Mode:    store.MessageModeNone,
+		Cascade: true,
+	}, callerIdent)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 for cascade quarantine to none, got %d: %s", rr.Code, rr.Body.String())
+	}
+	gotGrandchild, err := s.GetAgent(ctx, grandchild.ID)
+	require_NoError(t, err)
+	if gotGrandchild.MessageMode != store.MessageModeNone {
+		t.Fatalf("expected grandchild mode=none after cascade seal, got %q", gotGrandchild.MessageMode)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Test: Agent cascade skips none-mode descendants in both dry-run and live
+// ---------------------------------------------------------------------------
+
+func TestSetMessageMode_AgentCascadeSkipsNoneModeDescendants(t *testing.T) {
+	srv, s, owner, _, _, projectID := smmSetup(t)
+	ctx := context.Background()
+
+	// Tree: caller -> root (project) -> {active (project), quarantined (none) -> grandchild (project)}
+	caller := smmAgent(t, s, "smm-casc-caller", projectID, store.MessageModeProject,
+		[]string{owner.ID})
+	callerIdent := msgAuthzAgentIdentity(caller.ID, projectID, caller.Ancestry, ScopesForRole(AgentRoleFull)...)
+
+	root := smmAgent(t, s, "smm-casc-root", projectID, store.MessageModeProject,
+		[]string{owner.ID, caller.ID})
+	active := smmAgent(t, s, "smm-casc-active", projectID, store.MessageModeProject,
+		[]string{owner.ID, caller.ID, root.ID})
+	quarantined := smmAgent(t, s, "smm-casc-quarantined", projectID, store.MessageModeNone,
+		[]string{owner.ID, caller.ID, root.ID})
+	grandchild := smmAgent(t, s, "smm-casc-grandchild", projectID, store.MessageModeProject,
+		[]string{owner.ID, caller.ID, root.ID, quarantined.ID})
+
+	type wireDetail struct {
+		AgentID     string `json:"agent_id"`
+		AgentName   string `json:"agent_name"`
+		CurrentMode string `json:"current_mode"`
+		NewMode     string `json:"new_mode"`
+		Skipped     bool   `json:"skipped"`
+		SkipReason  string `json:"skip_reason"`
+	}
+	type wireResponse struct {
+		AgentID  string `json:"agent_id"`
+		Mode     string `json:"mode"`
+		Previous string `json:"previous_mode"`
+		Cascade  *struct {
+			Count           int          `json:"count"`
+			AgentIDs        []string     `json:"agent_ids"`
+			SkippedCount    int          `json:"skipped_count"`
+			SkippedAgentIDs []string     `json:"skipped_agent_ids"`
+			Details         []wireDetail `json:"details"`
+		} `json:"cascade"`
+	}
+
+	assertQuarantinedSkipped := func(t *testing.T, resp wireResponse, wantCount int) {
+		t.Helper()
+		if resp.Cascade == nil {
+			t.Fatal("expected cascade result, got nil")
+		}
+		if resp.Cascade.Count != wantCount {
+			t.Fatalf("cascade count = %d, want %d (agent_ids=%v)", resp.Cascade.Count, wantCount, resp.Cascade.AgentIDs)
+		}
+		for _, id := range resp.Cascade.AgentIDs {
+			if id == quarantined.ID {
+				t.Fatalf("quarantined agent %s must not be in updated agent_ids", quarantined.ID)
+			}
+		}
+		if resp.Cascade.SkippedCount != 1 {
+			t.Fatalf("skipped_count = %d, want 1", resp.Cascade.SkippedCount)
+		}
+		if len(resp.Cascade.SkippedAgentIDs) != 1 || resp.Cascade.SkippedAgentIDs[0] != quarantined.ID {
+			t.Fatalf("skipped_agent_ids = %v, want [%s]", resp.Cascade.SkippedAgentIDs, quarantined.ID)
+		}
+		var found bool
+		for _, d := range resp.Cascade.Details {
+			if d.AgentID == quarantined.ID {
+				found = true
+				if d.CurrentMode != store.MessageModeNone || d.NewMode != store.MessageModeNone {
+					t.Fatalf("quarantined detail mode = %s->%s, want none->none", d.CurrentMode, d.NewMode)
+				}
+				if !d.Skipped {
+					t.Fatalf("expected quarantined detail skipped=true")
+				}
+				if d.SkipReason == "" {
+					t.Fatalf("expected non-empty skip_reason for quarantined descendant")
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("expected quarantined agent %s in cascade details", quarantined.ID)
+		}
+	}
+
+	// 1. Dry-run preview must report the quarantined descendant as skipped and leave store untouched.
+	t.Run("dry_run", func(t *testing.T) {
+		rr := smmDoRequestWithQuery(t, srv, root.ID, "dryRun=true", SetMessageModeRequest{
+			Mode:    store.MessageModeTree,
+			Cascade: true,
+		}, callerIdent)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200 for dry-run cascade, got %d: %s", rr.Code, rr.Body.String())
+		}
+		var resp wireResponse
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		// Dry-run counts root + active + grandchild = 3; quarantined is skipped.
+		assertQuarantinedSkipped(t, resp, 3)
+
+		// Store must be completely unmodified by dry-run.
+		for _, check := range []struct {
+			id   string
+			want string
+		}{
+			{root.ID, store.MessageModeProject},
+			{active.ID, store.MessageModeProject},
+			{quarantined.ID, store.MessageModeNone},
+			{grandchild.ID, store.MessageModeProject},
+		} {
+			got, err := s.GetAgent(ctx, check.id)
+			require_NoError(t, err)
+			if got.MessageMode != check.want {
+				t.Fatalf("dry-run modified agent %s: got %q, want %q", check.id, got.MessageMode, check.want)
+			}
+		}
+	})
+
+	// 2. Live cascade updates root, active, and grandchild, but leaves quarantined in none mode.
+	t.Run("live", func(t *testing.T) {
+		rr := smmDoRequest(t, srv, root.ID, SetMessageModeRequest{
+			Mode:    store.MessageModeTree,
+			Cascade: true,
+		}, callerIdent)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200 for live cascade, got %d: %s", rr.Code, rr.Body.String())
+		}
+		var resp wireResponse
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		// Live cascade counts descendants only: active + grandchild = 2; quarantined is skipped.
+		assertQuarantinedSkipped(t, resp, 2)
+
+		for _, check := range []struct {
+			id   string
+			want string
+		}{
+			{root.ID, store.MessageModeTree},
+			{active.ID, store.MessageModeTree},
+			{quarantined.ID, store.MessageModeNone},
+			{grandchild.ID, store.MessageModeTree},
+		} {
+			got, err := s.GetAgent(ctx, check.id)
+			require_NoError(t, err)
+			if got.MessageMode != check.want {
+				t.Fatalf("after live cascade, agent %s mode = %q, want %q", check.id, got.MessageMode, check.want)
+			}
+		}
+
+		// Verify no cascade mutation audit was emitted for the skipped quarantined agent.
+		time.Sleep(50 * time.Millisecond)
+		audits, _, err := s.ListMutationAudits(ctx, store.MutationAuditFilter{
+			MutationType: "agent_set_message_mode_cascade",
+			TargetID:     quarantined.ID,
+			Limit:        10,
+		})
+		require_NoError(t, err)
+		if len(audits) != 0 {
+			t.Fatalf("expected 0 cascade mutation audits for skipped quarantined agent, got %d", len(audits))
+		}
+	})
+}
+
+// ---------------------------------------------------------------------------
+// Test: Human owners (super-admin, project owner, lineage owner) can unseal
+// ---------------------------------------------------------------------------
+
+func TestSetMessageMode_HumanOwnersCanUnsealNoneMode(t *testing.T) {
+	srv, s, owner, _, admin, projectID := smmSetup(t)
+	ctx := context.Background()
+
+	// 1. Super-admin can unseal a none-mode agent.
+	t.Run("super_admin", func(t *testing.T) {
+		agent := smmAgent(t, s, "smm-unseal-sa", projectID, store.MessageModeNone, []string{owner.ID})
+		adminIdent := NewAuthenticatedUser(admin.ID, admin.Email, admin.DisplayName, store.UserRoleAdmin, "api")
+		rr := smmDoRequest(t, srv, agent.ID, SetMessageModeRequest{Mode: store.MessageModeProject}, adminIdent)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200 for super-admin unseal, got %d: %s", rr.Code, rr.Body.String())
+		}
+		got, err := s.GetAgent(ctx, agent.ID)
+		require_NoError(t, err)
+		if got.MessageMode != store.MessageModeProject {
+			t.Fatalf("expected mode=project, got %q", got.MessageMode)
+		}
+	})
+
+	// 2. Project owner can unseal directly and via cascade.
+	t.Run("project_owner_direct_and_cascade", func(t *testing.T) {
+		root := smmAgent(t, s, "smm-unseal-po-root", projectID, store.MessageModeNone, []string{owner.ID})
+		child := smmAgent(t, s, "smm-unseal-po-child", projectID, store.MessageModeNone, []string{owner.ID, root.ID})
+		ownerIdent := msgAuthzUserIdentity(owner.ID)
+
+		rr := smmDoRequest(t, srv, root.ID, SetMessageModeRequest{
+			Mode:    store.MessageModeProject,
+			Cascade: true,
+		}, ownerIdent)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200 for project owner unseal cascade, got %d: %s", rr.Code, rr.Body.String())
+		}
+		for _, id := range []string{root.ID, child.ID} {
+			got, err := s.GetAgent(ctx, id)
+			require_NoError(t, err)
+			if got.MessageMode != store.MessageModeProject {
+				t.Fatalf("agent %s: expected mode=project after project owner unseal, got %q", id, got.MessageMode)
+			}
+		}
+	})
+
+	// 3. Human lineage owner can unseal a none-mode agent in their lineage.
+	t.Run("lineage_owner", func(t *testing.T) {
+		lineageUser := &store.User{
+			ID:          tid("smm-unseal-lineage"),
+			Email:       "smm-unseal-lineage@test.com",
+			DisplayName: "SMM Unseal Lineage",
+			Role:        store.UserRoleMember,
+			Status:      "active",
+			Created:     time.Now(),
+		}
+		require_NoError(t, s.CreateUser(ctx, lineageUser))
+		ensureHubMembership(ctx, s, lineageUser.ID)
+		msgAuthzAddProjectMember(t, s, lineageUser.ID, projectID, "smm-project", store.GroupMemberRoleMember)
+
+		agent := smmAgent(t, s, "smm-unseal-lo-agent", projectID, store.MessageModeNone, []string{lineageUser.ID})
+		agent.OwnerID = lineageUser.ID
+		require_NoError(t, s.UpdateAgent(ctx, agent))
+
+		lineageIdent := msgAuthzUserIdentity(lineageUser.ID)
+		rr := smmDoRequest(t, srv, agent.ID, SetMessageModeRequest{Mode: store.MessageModeDirect}, lineageIdent)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("expected 200 for lineage owner unseal, got %d: %s", rr.Code, rr.Body.String())
+		}
+		got, err := s.GetAgent(ctx, agent.ID)
+		require_NoError(t, err)
+		if got.MessageMode != store.MessageModeDirect {
+			t.Fatalf("expected mode=direct, got %q", got.MessageMode)
+		}
+	})
 }
