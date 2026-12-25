@@ -979,6 +979,25 @@ func (s *Session) BeginTransportConnect() {
 func (s *Session) Disconnect() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.disconnectLocked()
+}
+
+// DisconnectIfEpoch runs Disconnect only while the session is still at epoch.
+// A superseded connection's teardown uses it so a successor that already
+// completed session.hello (and so advanced the epoch) is not torn down by the
+// predecessor's late cleanup. The epoch check and the disconnect are atomic.
+// It reports whether the disconnect ran.
+func (s *Session) DisconnectIfEpoch(epoch uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.epoch != epoch {
+		return false
+	}
+	s.disconnectLocked()
+	return true
+}
+
+func (s *Session) disconnectLocked() {
 	s.pendingCues = nil
 	s.cancelInFlightTurnLocked()
 	s.cancelInFlightSynthLocked()

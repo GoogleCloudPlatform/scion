@@ -1156,6 +1156,11 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 	var monitorWG sync.WaitGroup
 	var workerWG sync.WaitGroup
 	cleanClose := false
+	// connEpoch is the epoch this connection's session.hello produced (0 until
+	// then). Teardown disconnects the session only while that epoch is still
+	// current, so a successor that attached and completed its hello between
+	// this connection's Detach and Disconnect is not torn down.
+	var connEpoch uint64
 	defer func() {
 		unregisterOutbound()
 		cancelConn()
@@ -1178,7 +1183,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 			rec.Session.Disconnect()
 			h.registry.Evict(rec.SessionID)
 		} else if stillOwner && !cleanClose {
-			rec.Session.Disconnect()
+			rec.Session.DisconnectIfEpoch(connEpoch)
 		}
 		unregisterReplyDiag()
 		_ = conn.Close()
@@ -1205,6 +1210,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		closeWithReason(rec.Session.Epoch(), DiagStageWSHelloValidate, voiceproto.ErrCodeInvalidMessage, "failed to process session.hello", websocket.CloseProtocolError, CloseReasonProtocolError)
 		return
 	}
+	connEpoch = ready.Epoch
 	// Record this connection as the session's latest before session.ready is
 	// written: once the client sees ready it may immediately reconnect, and
 	// that successor must observe this connection as its prior_conn_ref.
