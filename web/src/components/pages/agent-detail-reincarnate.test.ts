@@ -103,6 +103,8 @@ import {
   REINCARNATE_PREPARE_MESSAGE,
   buildReincarnatePrepareMessage,
 } from '../../shared/agent-reincarnate.js';
+import { hubEditability } from '../../shared/__fixtures__/agent-editability.js';
+import { AGENT_EDIT_HELD_FLAG, setFeatureFlag } from '../../utils/feature-flags.js';
 import type { ScionReincarnateDialog } from '../shared/reincarnate-dialog.js';
 type ScionPageAgentDetail = import('./agent-detail.js').ScionPageAgentDetail;
 type Agent = import('../../shared/types.js').Agent;
@@ -135,14 +137,16 @@ function jsonResponse(status: number, body: unknown): Response {
   return res as unknown as Response;
 }
 
-let reincarnateResponder: () => Promise<Response>;
+let reincarnateResponder: (init?: RequestInit) => Promise<Response>;
 let messageResponder: () => Promise<Response>;
+let agentGetResponder: (() => Promise<Response>) | null = null;
 
 async function mount(agent: Agent): Promise<ScionPageAgentDetail> {
   apiFetch.mockReset();
-  apiFetch.mockImplementation((url: string) => {
-    if (url.endsWith('/reincarnate')) return reincarnateResponder();
+  apiFetch.mockImplementation((url: string, init?: RequestInit) => {
+    if (url.endsWith('/reincarnate')) return reincarnateResponder(init);
     if (url.endsWith('/message')) return messageResponder();
+    if (url === `/api/v1/agents/${AGENT_ID}` && agentGetResponder) return agentGetResponder();
     return Promise.resolve(jsonResponse(404, {}));
   });
 
@@ -213,11 +217,13 @@ describe('agent detail Reincarnate action (ptone/scion#3707, ptone/scion#9845)',
     fakeStateManager.reset();
     reincarnateResponder = (): Promise<Response> => Promise.resolve(jsonResponse(202, {}));
     messageResponder = (): Promise<Response> => Promise.resolve(jsonResponse(200, {}));
+    agentGetResponder = null;
     vi.spyOn(console, 'error').mockImplementation(() => {});
   });
 
   afterEach(() => {
     document.body.innerHTML = '';
+    delete window.__SCION_FEATURES__;
     vi.restoreAllMocks();
   });
 
@@ -482,5 +488,137 @@ describe('agent detail Reincarnate action (ptone/scion#3707, ptone/scion#9845)',
     expect(messageCalls()).toHaveLength(0);
     const [, init] = reincarnateCalls()[0] as [string, RequestInit];
     expect(init.body).toBe('{}');
+  });
+
+  it.each(['stopped', 'suspended'] as const)(
+    '%s: Held-edits card offers Reincarnate… next to Start/Resume, previews dry-run plan with pendingApplied/pendingSkipped, and refreshes on confirm',
+    async (phase) => {
+      setFeatureFlag(AGENT_EDIT_HELD_FLAG, true);
+      const beforeAgent = makeAgent({
+        phase,
+        appliedConfig: {
+          agentRole: 'baseline',
+          gcpIdentity: { metadataMode: 'block' },
+          inlineConfig: { max_turns: 20 },
+        },
+        editability: hubEditability(phase),
+        pendingConfig: {
+          config: { max_turns: 40 },
+          agentRole: 'readonly',
+          gcp_identity: { metadataMode: 'passthrough' },
+          savedByName: 'Alice',
+        },
+      });
+      const afterAgent = makeAgent({
+        phase: 'running',
+        appliedConfig: {
+          agentRole: 'readonly',
+          gcpIdentity: { metadataMode: 'passthrough' },
+          inlineConfig: { max_turns: 40 },
+        },
+        editability: hubEditability('running'),
+        pendingConfig: null,
+      });
+
+      reincarnateResponder = (init?: RequestInit): Promise<Response> => {
+        const body = (typeof init?.body === 'string' ? JSON.parse(init.body) : {}) as {
+          dryRun?: boolean;
+        };
+        if (body.dryRun) {
+          return Promise.resolve(
+            jsonResponse(200, {
+              agentId: AGENT_ID,
+              generation: 2,
+              state: 'planned',
+              plan: {
+                role: { old: 'baseline', new: 'readonly' },
+                serviceAccount: { old: 'block', new: 'passthrough' },
+                pendingApplied: ['agentRole', 'config.max_turns'],
+                pendingSkipped: [
+                  { key: 'gcp_identity', reason: 'requester lacks passthrough permission' },
+                ],
+              },
+            })
+          );
+        }
+        return Promise.resolve(jsonResponse(202, {}));
+      };
+      agentGetResponder = () => Promise.resolve(jsonResponse(200, afterAgent));
+
+      const el = await mount(beforeAgent);
+      const heldCard = el.shadowRoot!.querySelector('[data-testid="held-edits-card"]')!;
+      expect(heldCard).not.toBeNull();
+      expect(
+        heldCard.querySelector('[data-testid="held-edits-phase-action"]')?.textContent
+      ).toContain(phase === 'stopped' ? 'Start' : 'Resume');
+      const heldReincarnateBtn = heldCard.querySelector<HTMLElement>(
+        '[data-testid="held-edits-reincarnate"]'
+      )!;
+      expect(heldReincarnateBtn.textContent).toContain('Reincarnate…');
+
+      heldReincarnateBtn.click();
+      await el.updateComplete;
+
+      await vi.waitFor(() => expect(reincarnateCalls()).toHaveLength(1));
+      expect(JSON.parse((reincarnateCalls()[0][1] as RequestInit).body as string)).toEqual({
+        dryRun: true,
+      });
+
+      const dialog = reincarnateDialog(el);
+      await vi.waitFor(() => {
+        expect(dialog.planLoading).toBe(false);
+        expect(dialog.plan).not.toBeNull();
+      });
+      await dialog.updateComplete;
+
+      expect(
+        dialog.shadowRoot!.querySelector('[data-testid="reincarnate-plan-applied"]')?.textContent
+      ).toContain('agentRole');
+      expect(
+        dialog.shadowRoot!.querySelector('[data-testid="reincarnate-plan-skipped"]')?.textContent
+      ).toContain('requester lacks passthrough permission');
+
+      dialog.shadowRoot!.querySelector<HTMLElement>('[data-testid="reincarnate-confirm"]')!.click();
+      await el.updateComplete;
+
+      await vi.waitFor(() => expect(reincarnateCalls()).toHaveLength(2));
+      expect((reincarnateCalls()[1][1] as RequestInit).body).toBe('{}');
+
+      await vi.waitFor(() => {
+        expect(el.shadowRoot!.querySelector('[data-testid="held-edits-card"]')).toBeNull();
+      });
+    }
+  );
+
+  it('surfaces planError in the dialog when dry-run returns unparseable JSON', async () => {
+    setFeatureFlag(AGENT_EDIT_HELD_FLAG, true);
+    const agent = makeAgent({
+      phase: 'stopped',
+      editability: hubEditability('stopped'),
+      pendingConfig: { agentRole: 'readonly', savedByName: 'Alice' },
+    });
+    reincarnateResponder = (): Promise<Response> =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.reject(new SyntaxError('Unexpected token < in JSON')),
+      } as unknown as Response);
+
+    const el = await mount(agent);
+    const heldReincarnateBtn = el.shadowRoot!.querySelector<HTMLElement>(
+      '[data-testid="held-edits-reincarnate"]'
+    )!;
+    heldReincarnateBtn.click();
+    await el.updateComplete;
+
+    const dialog = reincarnateDialog(el);
+    await vi.waitFor(() => {
+      expect(dialog.planLoading).toBe(false);
+      expect(dialog.planError).toContain('Unexpected token < in JSON');
+    });
+    await dialog.updateComplete;
+    expect(
+      dialog.shadowRoot!.querySelector('[data-testid="reincarnate-plan-error"]')?.textContent
+    ).toContain('Unexpected token < in JSON');
   });
 });

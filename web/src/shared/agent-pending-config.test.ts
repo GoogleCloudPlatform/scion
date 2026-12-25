@@ -157,4 +157,31 @@ describe('agent-pending-config helpers', () => {
       needsReincarnation: true,
     });
   });
+
+  it('formats empty prompt strings as — instead of a blank cell', () => {
+    const agent = makeAgent({
+      appliedConfig: {
+        inlineConfig: {
+          system_prompt: '',
+          agent_instructions: '   ',
+          task: '',
+        },
+      },
+      pendingConfig: {
+        config: {
+          system_prompt: '',
+          agent_instructions: '   ',
+          task: '',
+        },
+      },
+    });
+    const rows = buildHeldEditRows(agent);
+    const byKey = Object.fromEntries(rows.map((r) => [r.wireKey, r]));
+    expect(byKey['config.system_prompt'].currentValue).toBe('—');
+    expect(byKey['config.system_prompt'].pendingValue).toBe('—');
+    expect(byKey['config.agent_instructions'].currentValue).toBe('—');
+    expect(byKey['config.agent_instructions'].pendingValue).toBe('—');
+    expect(byKey['config.task'].currentValue).toBe('—');
+    expect(byKey['config.task'].pendingValue).toBe('—');
+  });
 });

@@ -28,8 +28,9 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-import type { Agent } from '../../shared/types.js';
+import type { Agent, ReincarnationPlan } from '../../shared/types.js';
 import type { ScionAgentConfigForm } from '../shared/agent-config-form.js';
+import type { ScionReincarnateDialog } from '../shared/reincarnate-dialog.js';
 import type { ScionPageAgentEdit } from './agent-edit.js';
 import {
   AGENT_EDIT_GROUPING_KEY,
@@ -60,15 +61,6 @@ const toasts: string[] = [];
 vi.mock('../../utils/toast.js', () => ({
   showToast: (message: string) => {
     toasts.push(message);
-  },
-}));
-
-const confirms: string[] = [];
-let confirmAnswer = true;
-vi.mock('../shared/confirm-dialog.js', () => ({
-  showConfirm: (message: string) => {
-    confirms.push(message);
-    return Promise.resolve(confirmAnswer);
   },
 }));
 
@@ -105,6 +97,10 @@ let agentResponses: Agent[] = [];
 let patchStatus = 200;
 /** The disposition the stub hub answers a PATCH with; null applies every config key. */
 let nextDisposition: Record<string, string[]> | null = null;
+/** The plan returned by POST .../reincarnate with { dryRun: true }. */
+let nextDryRunPlan: ReincarnationPlan = {};
+/** When set, dry-run response.json() rejects with this error. */
+let dryRunJsonError: Error | null = null;
 let navigated: string[] = [];
 
 function stubFetch(): void {
@@ -141,9 +137,24 @@ function stubFetch(): void {
         } as Response);
       }
       if (method === 'POST') {
+        if (url.endsWith('/reincarnate') && call.body?.dryRun === true) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: () =>
+              dryRunJsonError
+                ? Promise.reject(dryRunJsonError)
+                : Promise.resolve({
+                    agentId: 'a-1',
+                    generation: 2,
+                    state: 'planned',
+                    plan: nextDryRunPlan,
+                  }),
+          } as Response);
+        }
         return Promise.resolve({
           ok: true,
-          status: 200,
+          status: 202,
           json: () => Promise.resolve({}),
         } as Response);
       }
@@ -173,12 +184,12 @@ beforeEach(() => {
   window.history.pushState({}, '', '/agents/a-1/edit');
   window.__SCION_FEATURES__ = { 'web.agent_edit': true };
   toasts.length = 0;
-  confirms.length = 0;
-  confirmAnswer = true;
   localStorage.removeItem(AGENT_EDIT_GROUPING_KEY);
   navigated = [];
   patchStatus = 200;
   nextDisposition = null;
+  nextDryRunPlan = {};
+  dryRunJsonError = null;
   document.addEventListener('nav-click', onNav);
   stubFetch();
 });
@@ -510,11 +521,17 @@ describe('agent edit page in every phase', () => {
   });
 });
 
-describe('agent edit page Reincarnate… for held edits', () => {
+describe('agent edit page Reincarnate… and Save & Reincarnate for held edits', () => {
   function heldAgent(phase: string): Agent {
     return makeAgent(phase, 3, {
       pendingConfig: { config: { system_prompt: 'be brief', max_turns: 9 }, savedBy: 'u' },
     });
+  }
+
+  function reincarnateDialog(el: ScionPageAgentEdit): ScionReincarnateDialog {
+    const dialog = el.shadowRoot!.querySelector<ScionReincarnateDialog>('scion-reincarnate-dialog');
+    expect(dialog).not.toBeNull();
+    return dialog!;
   }
 
   it.each(['stopped', 'suspended', 'running'])(
@@ -522,25 +539,178 @@ describe('agent edit page Reincarnate… for held edits', () => {
     async (phase) => {
       const el = await mount(heldAgent(phase));
       expect(button(el, 'reincarnate')!.textContent).toContain('Reincarnate…');
+      if (phase === 'stopped') {
+        expect(button(el, 'save-start')!.textContent).toContain('Save & Start');
+      } else if (phase === 'suspended') {
+        expect(button(el, 'save-start')!.textContent).toContain('Save & Resume');
+      }
     }
   );
 
-  it('the confirm names the held keys only a reincarnation applies, then reincarnates', async () => {
+  it('fetches dry-run plan, shows pendingApplied and pendingSkipped with reasons, then reincarnates on confirm', async () => {
+    nextDryRunPlan = {
+      pendingApplied: ['config.system_prompt'],
+      pendingSkipped: [
+        {
+          key: 'agentRole',
+          reason: 'self-reincarnation cannot apply held role or GCP identity edits',
+        },
+      ],
+      warnings: ['Held agentRole was skipped.'],
+    };
     const el = await mount(heldAgent('stopped'));
     await click(el, 'reincarnate');
-    expect(confirms).toHaveLength(1);
-    expect(confirms[0]).toContain(REINCARNATE_CONFIRM_MESSAGE);
-    expect(confirms[0]).toContain('system_prompt');
-    expect(confirms[0]).not.toContain('max_turns');
-    expect(posts().map((c) => c.url)).toEqual(['/api/v1/agents/a-1/reincarnate']);
+
+    const dialog = reincarnateDialog(el);
+    await dialog.updateComplete;
+    expect(dialog.open).toBe(true);
+    expect(dialog.shadowRoot!.textContent).toContain(REINCARNATE_CONFIRM_MESSAGE);
+    expect(
+      dialog.shadowRoot!.querySelector('[data-testid="reincarnate-plan-applied"]')?.textContent
+    ).toContain('config.system_prompt');
+    expect(
+      dialog.shadowRoot!.querySelector('[data-testid="reincarnate-plan-skipped"]')?.textContent
+    ).toContain('self-reincarnation cannot apply held role or GCP identity edits');
+    expect(
+      dialog.shadowRoot!.querySelector('[data-testid="reincarnate-plan-warnings"]')?.textContent
+    ).toContain('Held agentRole was skipped.');
+
+    expect(posts()).toEqual([
+      { method: 'POST', url: '/api/v1/agents/a-1/reincarnate', body: { dryRun: true } },
+    ]);
+
+    dialog.shadowRoot!.querySelector<HTMLElement>('[data-testid="reincarnate-confirm"]')!.click();
+    await flush(el);
+
+    expect(posts()).toEqual([
+      { method: 'POST', url: '/api/v1/agents/a-1/reincarnate', body: { dryRun: true } },
+      { method: 'POST', url: '/api/v1/agents/a-1/reincarnate', body: {} },
+    ]);
     expect(navigated).toEqual(['/agents/a-1']);
   });
 
-  it('a declined confirm sends nothing', async () => {
-    confirmAnswer = false;
+  it('a declined confirm sends only the dry run and does not reincarnate', async () => {
+    nextDryRunPlan = { pendingApplied: ['config.system_prompt'] };
     const el = await mount(heldAgent('stopped'));
     await click(el, 'reincarnate');
+    const dialog = reincarnateDialog(el);
+    await dialog.updateComplete;
+    expect(dialog.open).toBe(true);
+
+    dialog.shadowRoot!.querySelector<HTMLElement>('[data-testid="reincarnate-cancel"]')!.click();
+    await flush(el);
+    expect(dialog.open).toBe(false);
+    expect(posts()).toEqual([
+      { method: 'POST', url: '/api/v1/agents/a-1/reincarnate', body: { dryRun: true } },
+    ]);
+    expect(navigated).toEqual([]);
+  });
+
+  it('running: editing agentRole and gcp_identity offers Save & Reincarnate, PATCHes, dry-runs, confirms, and executes', async () => {
+    nextDisposition = {
+      applied: [],
+      held: [],
+      heldForReincarnate: ['agentRole', 'gcp_identity'],
+    };
+    nextDryRunPlan = {
+      role: { old: 'baseline', new: 'readonly' },
+      serviceAccount: { old: 'block', new: 'passthrough' },
+      pendingApplied: ['agentRole', 'gcp_identity'],
+    };
+    const afterSave = makeAgent('running', 4, {
+      pendingConfig: {
+        agentRole: 'readonly',
+        gcp_identity: { metadataMode: 'passthrough' },
+      },
+    });
+    const el = await mount(makeAgent('running', 3), afterSave);
+
+    const roleSel = formOf(el)!.shadowRoot!.querySelector(
+      '.field[data-key="agentRole"] sl-select'
+    ) as HTMLElement & { value: string };
+    roleSel.value = 'readonly';
+    roleSel.dispatchEvent(new Event('sl-change'));
+    formOf(el)!.gcpIdentity!.pickMode('passthrough');
+    const gcpSel = formOf(el)!.shadowRoot!.querySelector(
+      '.field[data-key="gcp_identity"] sl-select'
+    ) as HTMLElement & { value: string };
+    gcpSel.value = 'passthrough';
+    gcpSel.dispatchEvent(new Event('sl-change'));
+    await flush(el);
+
+    const saveReincarnateBtn = button(el, 'save-reincarnate');
+    expect(saveReincarnateBtn).not.toBeNull();
+    expect(saveReincarnateBtn!.textContent).toContain('Save & Reincarnate');
+
+    await click(el, 'save-reincarnate');
+    expect(patches()).toEqual([
+      {
+        method: 'PATCH',
+        url: '/api/v1/agents/a-1',
+        body: {
+          stateVersion: 3,
+          agentRole: 'readonly',
+          gcp_identity: { metadata_mode: 'passthrough' },
+        },
+      },
+    ]);
+    expect(posts()).toEqual([
+      { method: 'POST', url: '/api/v1/agents/a-1/reincarnate', body: { dryRun: true } },
+    ]);
+
+    const dialog = reincarnateDialog(el);
+    await dialog.updateComplete;
+    expect(dialog.open).toBe(true);
+    expect(
+      dialog.shadowRoot!.querySelector('[data-testid="reincarnate-plan-role"]')?.textContent
+    ).toContain('baseline → readonly');
+    expect(
+      dialog.shadowRoot!.querySelector('[data-testid="reincarnate-plan-service-account"]')
+        ?.textContent
+    ).toContain('block → passthrough');
+    expect(
+      dialog.shadowRoot!.querySelector('[data-testid="reincarnate-plan-applied"]')?.textContent
+    ).toContain('agentRole');
+
+    dialog.shadowRoot!.querySelector<HTMLElement>('[data-testid="reincarnate-confirm"]')!.click();
+    await flush(el);
+
+    expect(posts()).toEqual([
+      { method: 'POST', url: '/api/v1/agents/a-1/reincarnate', body: { dryRun: true } },
+      { method: 'POST', url: '/api/v1/agents/a-1/reincarnate', body: {} },
+    ]);
+    expect(navigated).toEqual(['/agents/a-1']);
+  });
+
+  it('Save & Reincarnate stops on 409 conflict without calling reincarnate', async () => {
+    patchStatus = 409;
+    const el = await mount(makeAgent('running', 3));
+    const roleSel = formOf(el)!.shadowRoot!.querySelector(
+      '.field[data-key="agentRole"] sl-select'
+    ) as HTMLElement & { value: string };
+    roleSel.value = 'readonly';
+    roleSel.dispatchEvent(new Event('sl-change'));
+    await flush(el);
+
+    await click(el, 'save-reincarnate');
+    expect(button(el, 'conflict')).not.toBeNull();
     expect(posts()).toEqual([]);
+    expect(reincarnateDialog(el).open).toBe(false);
+  });
+
+  it('surfaces planError in the dialog when dry-run returns unparseable JSON', async () => {
+    dryRunJsonError = new SyntaxError('Unexpected token < in JSON');
+    const el = await mount(heldAgent('stopped'));
+    await click(el, 'reincarnate');
+
+    const dialog = reincarnateDialog(el);
+    await dialog.updateComplete;
+    expect(dialog.open).toBe(true);
+    expect(dialog.plan).toBeNull();
+    expect(dialog.planError).toContain('Unexpected token < in JSON');
+    expect(
+      dialog.shadowRoot!.querySelector('[data-testid="reincarnate-plan-error"]')?.textContent
+    ).toContain('Unexpected token < in JSON');
   });
 
   it('is not offered to a caller without the lifecycle permission', async () => {

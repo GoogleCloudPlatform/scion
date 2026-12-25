@@ -22,12 +22,14 @@
  * and self-reincarnation).
  */
 
-import { LitElement, html, css, nothing } from 'lit';
+import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
   REINCARNATE_CONFIRM_MESSAGE,
   REINCARNATE_CUSTOM_INSTRUCTIONS_MAX_LENGTH,
 } from '../../shared/agent-reincarnate.js';
+import { fieldLabel } from '../../shared/agent-pending-config.js';
+import type { ReincarnationPlan } from '../../shared/types.js';
 import { DialogKeyboardController, keyboardSafeDialogStyles } from './dialog-keyboard.js';
 import { autoResizeTextareaStyles } from './styles.js';
 
@@ -56,6 +58,21 @@ export class ScionReincarnateDialog extends LitElement {
 
   /** True while the chosen action is being submitted. */
   @property({ type: Boolean }) busy = false;
+
+  /** Optional dry-run reincarnation plan to preview before confirming. */
+  @property({ attribute: false }) plan: ReincarnationPlan | null = null;
+
+  /** True while the dry-run plan is being fetched. */
+  @property({ type: Boolean }) planLoading = false;
+
+  /** Non-empty when fetching the dry-run plan failed. */
+  @property({ type: String }) planError = '';
+
+  /**
+   * When true, omit the "Ask the agent to prepare" choice and show only
+   * the immediate reincarnation confirmation and plan summary.
+   */
+  @property({ type: Boolean }) hidePrepare = false;
 
   @state() private selectedMode: ReincarnateChoiceMode = 'now';
   @state() private customInstructions = '';
@@ -134,6 +151,80 @@ export class ScionReincarnateDialog extends LitElement {
         margin-top: 0.875rem;
       }
 
+      .confirm-message {
+        margin: 0;
+        color: var(--scion-text);
+        line-height: 1.5;
+      }
+
+      .plan-loading {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        margin-top: 0.875rem;
+        font-size: var(--sl-font-size-small);
+        color: var(--scion-text-secondary);
+      }
+
+      .plan-error {
+        margin-top: 0.875rem;
+      }
+
+      .plan-summary {
+        margin-top: 0.875rem;
+        padding: 0.75rem 0.875rem;
+        border: 1px solid var(--scion-border);
+        border-radius: var(--scion-radius);
+        background: var(--scion-bg-subtle);
+        display: flex;
+        flex-direction: column;
+        gap: 0.625rem;
+        font-size: var(--sl-font-size-small);
+      }
+
+      .plan-section-title {
+        font-weight: 600;
+        color: var(--scion-text);
+        margin-bottom: 0.25rem;
+      }
+
+      .plan-changes {
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+      }
+
+      .plan-change-row {
+        color: var(--scion-text);
+      }
+
+      .plan-change-label {
+        font-weight: 600;
+      }
+
+      .plan-list {
+        margin: 0;
+        padding-left: 1.125rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.2rem;
+        color: var(--scion-text);
+      }
+
+      .plan-key-code {
+        font-family: var(--scion-font-mono);
+        font-size: 0.85em;
+        color: var(--scion-text-secondary);
+      }
+
+      .plan-skip-reason {
+        color: var(--scion-text-secondary);
+      }
+
+      .plan-warnings {
+        margin-top: 0.25rem;
+      }
+
       .dialog-footer {
         display: flex;
         justify-content: flex-end;
@@ -147,7 +238,7 @@ export class ScionReincarnateDialog extends LitElement {
       this.selectedMode = 'now';
       this.customInstructions = '';
     }
-    if (!this.prepareAvailable && this.selectedMode === 'prepare') {
+    if ((!this.prepareAvailable || this.hidePrepare) && this.selectedMode === 'prepare') {
       this.selectedMode = 'now';
     }
   }
@@ -206,10 +297,11 @@ export class ScionReincarnateDialog extends LitElement {
   }
 
   private handleConfirm = (): void => {
-    if (this.busy) return;
-    if (this.selectedMode === 'prepare' && !this.prepareAvailable) return;
-    const detail: ReincarnateChoiceDetail = { mode: this.selectedMode };
-    if (this.selectedMode === 'prepare' && this.customInstructions.trim()) {
+    if (this.busy || this.planLoading) return;
+    const mode: ReincarnateChoiceMode = this.hidePrepare ? 'now' : this.selectedMode;
+    if (mode === 'prepare' && !this.prepareAvailable) return;
+    const detail: ReincarnateChoiceDetail = { mode };
+    if (mode === 'prepare' && this.customInstructions.trim()) {
       detail.customInstructions = this.customInstructions;
     }
     this.dispatchEvent(
@@ -221,11 +313,121 @@ export class ScionReincarnateDialog extends LitElement {
     );
   };
 
+  private renderPlanSummary(): TemplateResult | typeof nothing {
+    if (this.planLoading) {
+      return html`
+        <div class="plan-loading" data-testid="reincarnate-plan-loading">
+          <sl-spinner></sl-spinner>
+          <span>Checking reincarnation plan…</span>
+        </div>
+      `;
+    }
+    if (this.planError) {
+      return html`
+        <sl-alert variant="warning" open class="plan-error" data-testid="reincarnate-plan-error">
+          <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+          Could not preview reincarnation plan: ${this.planError}
+        </sl-alert>
+      `;
+    }
+    const plan = this.plan;
+    if (!plan) return nothing;
+
+    const hasRole = Boolean(plan.role && (plan.role.old || plan.role.new));
+    const hasSA = Boolean(
+      plan.serviceAccount && (plan.serviceAccount.old || plan.serviceAccount.new)
+    );
+    const applied = plan.pendingApplied ?? [];
+    const skipped = plan.pendingSkipped ?? [];
+    const warnings = plan.warnings ?? [];
+    if (
+      !hasRole &&
+      !hasSA &&
+      applied.length === 0 &&
+      skipped.length === 0 &&
+      warnings.length === 0
+    ) {
+      return nothing;
+    }
+
+    return html`
+      <div class="plan-summary" data-testid="reincarnate-plan">
+        ${hasRole || hasSA
+          ? html`
+              <div class="plan-changes">
+                ${hasRole
+                  ? html`<div class="plan-change-row" data-testid="reincarnate-plan-role">
+                      <span class="plan-change-label">Agent role:</span>
+                      ${plan.role!.old || '—'} → ${plan.role!.new || '—'}
+                    </div>`
+                  : nothing}
+                ${hasSA
+                  ? html`<div
+                      class="plan-change-row"
+                      data-testid="reincarnate-plan-service-account"
+                    >
+                      <span class="plan-change-label">GCP Identity:</span>
+                      ${plan.serviceAccount!.old || '—'} → ${plan.serviceAccount!.new || '—'}
+                    </div>`
+                  : nothing}
+              </div>
+            `
+          : nothing}
+        ${applied.length > 0
+          ? html`
+              <div data-testid="reincarnate-plan-applied">
+                <div class="plan-section-title">Held edits to apply</div>
+                <ul class="plan-list">
+                  ${applied.map(
+                    (key) =>
+                      html`<li data-key=${key}>
+                        ${fieldLabel(key)} <span class="plan-key-code">(${key})</span>
+                      </li>`
+                  )}
+                </ul>
+              </div>
+            `
+          : nothing}
+        ${skipped.length > 0
+          ? html`
+              <div data-testid="reincarnate-plan-skipped">
+                <div class="plan-section-title">Skipped held edits</div>
+                <ul class="plan-list">
+                  ${skipped.map(
+                    (item) =>
+                      html`<li data-key=${item.key}>
+                        ${fieldLabel(item.key)} <span class="plan-key-code">(${item.key})</span>:
+                        <span class="plan-skip-reason">${item.reason}</span>
+                      </li>`
+                  )}
+                </ul>
+              </div>
+            `
+          : nothing}
+        ${warnings.length > 0
+          ? html`
+              <sl-alert
+                variant="warning"
+                open
+                class="plan-warnings"
+                data-testid="reincarnate-plan-warnings"
+              >
+                <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+                ${warnings.map((w) => html`<div>${w}</div>`)}
+              </sl-alert>
+            `
+          : nothing}
+      </div>
+    `;
+  }
+
   override render() {
     const label = this.agentName ? `Reincarnate ${this.agentName}` : 'Reincarnate agent';
     const prepareDisabled = !this.prepareAvailable || this.busy;
     const confirmDisabled =
-      this.busy || (this.selectedMode === 'prepare' && !this.prepareAvailable);
+      this.busy ||
+      this.planLoading ||
+      (!this.hidePrepare && this.selectedMode === 'prepare' && !this.prepareAvailable);
 
     return html`
       <sl-dialog
@@ -234,67 +436,74 @@ export class ScionReincarnateDialog extends LitElement {
         @sl-request-close=${this.handleRequestClose}
         @sl-hide=${this.handleHide}
       >
-        <sl-radio-group
-          label="Reincarnation method"
-          name="reincarnate-mode"
-          .value=${this.selectedMode}
-          @sl-change=${this.handleRadioChange}
-        >
-          <div class="options">
-            <div
-              class="option-card ${this.selectedMode === 'now' ? 'selected' : ''}"
-              @click=${() => this.selectMode('now')}
-            >
-              <sl-radio value="now" data-testid="reincarnate-now" ?disabled=${this.busy}>
-                <div class="option-title">Reincarnate now</div>
-                <div class="option-desc">${REINCARNATE_CONFIRM_MESSAGE}</div>
-              </sl-radio>
-            </div>
-
-            <div
-              class="option-card ${this.selectedMode === 'prepare'
-                ? 'selected'
-                : ''} ${prepareDisabled ? 'disabled' : ''}"
-              @click=${() => this.selectMode('prepare')}
-            >
-              <sl-radio
-                value="prepare"
-                data-testid="reincarnate-prepare"
-                ?disabled=${prepareDisabled}
+        ${this.hidePrepare
+          ? html`<p class="confirm-message" data-testid="reincarnate-confirm-message">
+              ${REINCARNATE_CONFIRM_MESSAGE}
+            </p>`
+          : html`
+              <sl-radio-group
+                label="Reincarnation method"
+                name="reincarnate-mode"
+                .value=${this.selectedMode}
+                @sl-change=${this.handleRadioChange}
               >
-                <div class="option-title">Ask the agent to prepare</div>
-                <div class="option-desc">
-                  Send the agent a message asking it to commit its work, write a handoff, and
-                  reincarnate itself.
-                </div>
-                ${!this.prepareAvailable && this.prepareUnavailableReason
-                  ? html`<div class="option-reason" data-testid="reincarnate-prepare-reason">
-                      ${this.prepareUnavailableReason}
-                    </div>`
-                  : nothing}
-              </sl-radio>
-            </div>
-          </div>
-        </sl-radio-group>
+                <div class="options">
+                  <div
+                    class="option-card ${this.selectedMode === 'now' ? 'selected' : ''}"
+                    @click=${() => this.selectMode('now')}
+                  >
+                    <sl-radio value="now" data-testid="reincarnate-now" ?disabled=${this.busy}>
+                      <div class="option-title">Reincarnate now</div>
+                      <div class="option-desc">${REINCARNATE_CONFIRM_MESSAGE}</div>
+                    </sl-radio>
+                  </div>
 
-        ${this.selectedMode === 'prepare' && this.prepareAvailable
-          ? html`
-              <div class="custom-instructions">
-                <sl-textarea
-                  data-testid="reincarnate-custom-instructions"
-                  label="Custom instructions (optional)"
-                  help-text="Appended to the preparation message sent to the agent."
-                  placeholder="e.g. Finish the current test run first, note open blockers in the handoff, or switch focus in the next generation."
-                  rows="3"
-                  resize="auto"
-                  maxlength=${REINCARNATE_CUSTOM_INSTRUCTIONS_MAX_LENGTH}
-                  .value=${this.customInstructions}
-                  ?disabled=${this.busy}
-                  @sl-input=${this.handleCustomInstructionsInput}
-                ></sl-textarea>
-              </div>
-            `
-          : nothing}
+                  <div
+                    class="option-card ${this.selectedMode === 'prepare'
+                      ? 'selected'
+                      : ''} ${prepareDisabled ? 'disabled' : ''}"
+                    @click=${() => this.selectMode('prepare')}
+                  >
+                    <sl-radio
+                      value="prepare"
+                      data-testid="reincarnate-prepare"
+                      ?disabled=${prepareDisabled}
+                    >
+                      <div class="option-title">Ask the agent to prepare</div>
+                      <div class="option-desc">
+                        Send the agent a message asking it to commit its work, write a handoff, and
+                        reincarnate itself.
+                      </div>
+                      ${!this.prepareAvailable && this.prepareUnavailableReason
+                        ? html`<div class="option-reason" data-testid="reincarnate-prepare-reason">
+                            ${this.prepareUnavailableReason}
+                          </div>`
+                        : nothing}
+                    </sl-radio>
+                  </div>
+                </div>
+              </sl-radio-group>
+
+              ${this.selectedMode === 'prepare' && this.prepareAvailable
+                ? html`
+                    <div class="custom-instructions">
+                      <sl-textarea
+                        data-testid="reincarnate-custom-instructions"
+                        label="Custom instructions (optional)"
+                        help-text="Appended to the preparation message sent to the agent."
+                        placeholder="e.g. Finish the current test run first, note open blockers in the handoff, or switch focus in the next generation."
+                        rows="3"
+                        resize="auto"
+                        maxlength=${REINCARNATE_CUSTOM_INSTRUCTIONS_MAX_LENGTH}
+                        .value=${this.customInstructions}
+                        ?disabled=${this.busy}
+                        @sl-input=${this.handleCustomInstructionsInput}
+                      ></sl-textarea>
+                    </div>
+                  `
+                : nothing}
+            `}
+        ${this.renderPlanSummary()}
 
         <div slot="footer" class="dialog-footer">
           <sl-button

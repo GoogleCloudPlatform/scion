@@ -244,13 +244,18 @@ describe('every field shows a mutability indicator in every phase', () => {
   });
 });
 
-describe('reincarnate-only edits stay disabled while held edits are saveable', () => {
-  it('held, immediate and now can be saved; reincarnate cannot', () => {
-    expect([...mod.SAVEABLE_DISPOSITIONS].sort()).toEqual(['held', 'immediate', 'now']);
+describe('reincarnate and held edits are saveable; locked fields stay disabled', () => {
+  it('held, immediate, now, and reincarnate can be saved', () => {
+    expect([...mod.SAVEABLE_DISPOSITIONS].sort()).toEqual([
+      'held',
+      'immediate',
+      'now',
+      'reincarnate',
+    ]);
   });
 
   it.each(['stopped', 'suspended', 'error'])(
-    '%s: prompts and identity render their tier badge, disabled, and are never sent',
+    '%s: prompts and identity render their tier badge, are editable, and emit on save',
     async (phase) => {
       const el = await mount(phase);
       for (const key of ['config.system_prompt', 'config.agent_instructions', 'agentRole']) {
@@ -259,23 +264,43 @@ describe('reincarnate-only edits stay disabled while held edits are saveable', (
         expect(f.querySelector('[data-testid="reincarnate-badge"]')!.textContent).toContain(
           'Needs reincarnation'
         );
-        expect(f.querySelector('[data-testid="not-saveable"]')).not.toBeNull();
-        expect(f.querySelector('sl-textarea, sl-select')!.hasAttribute('disabled')).toBe(true);
+        expect(f.querySelector('[data-testid="not-saveable"]')).toBeNull();
+        expect(f.querySelector('sl-textarea, sl-select')!.hasAttribute('disabled')).toBe(false);
       }
       expect(
         field(el, 'agentRole').querySelector('[data-testid="reincarnate-badge"]')!.textContent
       ).toContain('changes identity');
       const gcp = field(el, 'gcp_identity');
       expect(gcp.dataset.disposition).toBe('reincarnate');
-      expect(gcp.querySelector('sl-select')!.hasAttribute('disabled')).toBe(true);
+      expect(gcp.querySelector('sl-select')!.hasAttribute('disabled')).toBe(false);
 
-      // Even a forced input event is not emitted.
       await typeInto(el, 'config.system_prompt', 'be brief');
+      const roleSel = field(el, 'agentRole').querySelector('sl-select') as HTMLElement & {
+        value: string;
+      };
+      roleSel.value = 'readonly';
+      roleSel.dispatchEvent(new Event('sl-change'));
+      await el.updateComplete;
       el.gcpIdentity!.pickMode('passthrough');
-      expect(el.collectConfigPatch()).toEqual({});
-      expect(el.collectTopLevel()).toEqual({});
+      expect(el.collectConfigPatch()).toEqual({ system_prompt: 'be brief' });
+      expect(el.collectTopLevel()).toEqual({
+        agentRole: 'readonly',
+        gcp_identity: { metadata_mode: 'passthrough' },
+      });
     }
   );
+
+  it('created: agentRole stays locked, disabled, and is never emitted', async () => {
+    const el = await mount('created');
+    const roleField = field(el, 'agentRole');
+    expect(roleField.dataset.disposition).toBe('locked');
+    expect(roleField.querySelector('sl-select')!.hasAttribute('disabled')).toBe(true);
+    const roleSel = roleField.querySelector('sl-select') as HTMLElement & { value: string };
+    roleSel.value = 'readonly';
+    roleSel.dispatchEvent(new Event('sl-change'));
+    await el.updateComplete;
+    expect(el.collectTopLevel()).toEqual({});
+  });
 
   it('a held disposition renders its badge, is editable, and emits on save', async () => {
     const el = await mount(
@@ -666,12 +691,12 @@ const EDIT_CLEAR_SWEEP: Record<
   autoExpose: 'undo',
   explicitTimezone: 'clear-empty',
   suspendPolicy: 'editor',
-  agentRole: 'not-saveable',
+  agentRole: 'replace-only',
   messageMode: 'not-saveable',
   'config.auth_selectedType': 'clear-null',
-  gcp_identity: 'not-saveable',
-  'config.system_prompt': 'not-saveable',
-  'config.agent_instructions': 'not-saveable',
+  gcp_identity: 'editor',
+  'config.system_prompt': 'clear-null',
+  'config.agent_instructions': 'clear-null',
   'config.max_turns': 'clear-null',
   'config.max_model_calls': 'clear-null',
   'config.max_duration': 'clear-null',
@@ -694,6 +719,8 @@ describe('edit-mode Clear matches what the hub does with an empty value (field t
     max_duration: '1h',
     telemetry: { enabled: true },
     thinking_level: 40,
+    system_prompt: 'existing prompt',
+    agent_instructions: 'existing instructions',
     resources: { requests: { cpu: '1' } },
   };
   const mountStored = () =>
@@ -750,7 +777,14 @@ describe('edit-mode Clear matches what the hub does with an empty value (field t
           case 'replace-only': {
             expect(el.fieldSaveable(def)).toBe(true);
             expect(clearBtn()).toBeNull();
-            await typeInto(el, key, '');
+            if (def.control === 'top-choice') {
+              const sel = f().querySelector('sl-select') as HTMLElement & { value: string };
+              sel.value = '';
+              sel.dispatchEvent(new Event('sl-change'));
+              await el.updateComplete;
+            } else {
+              await typeInto(el, key, '');
+            }
             expect(el.touchedKeys).not.toContain(key);
             expect(el.collectConfigPatch()).toEqual({});
             expect(el.collectTopLevel()).toEqual({});
