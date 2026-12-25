@@ -60,6 +60,7 @@ func TestMCPApps_HostTrustGateAndFlagOffPreviewContinuity(t *testing.T) {
 	artID := uuid.NewString()
 	var appsEnabled atomic.Bool
 	var hostTrusted atomic.Bool
+	var viewerEligible atomic.Bool
 	var hubAppCalls atomic.Int32
 
 	fakeHub := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -77,6 +78,14 @@ func TestMCPApps_HostTrustGateAndFlagOffPreviewContinuity(t *testing.T) {
 					"currentSeq": 1,
 				},
 			})
+		case "/api/v1/artifacts/" + artID + "/app/requests":
+			hubAppCalls.Add(1)
+			if !viewerEligible.Load() {
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "forbidden", "message": "not eligible"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"requests": []any{}})
 		default:
 			if strings.Contains(r.URL.Path, "/app/") {
 				hubAppCalls.Add(1)
@@ -164,9 +173,27 @@ func TestMCPApps_HostTrustGateAndFlagOffPreviewContinuity(t *testing.T) {
 		t.Fatalf("untrusted host reached Hub /app/* %d times, want 0", hubAppCalls.Load())
 	}
 
-	// 3. Flag ON + verified host + UI capability: open_app emits private interactiveEligible=true.
+	// 3. Flag ON + verified host + UI capability, but ineligible viewer:
+	// open_app stays preview-only and withholds interactiveEligible.
 	hostTrusted.Store(true)
+	viewerEligible.Store(false)
 	sessTrusted := connectMCPAppClient(t, ctx, ts.URL+"/mcp", "scion_pat_ada", true)
+	openIneligible, err := sessTrusted.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_app",
+		Arguments: map[string]any{"artifact_id": artID},
+	})
+	if err != nil || openIneligible.IsError {
+		t.Fatalf("open_app(ineligible viewer): err=%v res=%+v", err, openIneligible)
+	}
+	if openIneligible.Meta != nil {
+		if raw, ok := openIneligible.Meta[mcpAppMetaKey]; ok {
+			t.Fatalf("ineligible viewer open_app must not emit _meta[%q], got %+v", mcpAppMetaKey, raw)
+		}
+	}
+
+	// 4. Flag ON + verified host + eligible viewer + UI capability:
+	// open_app emits private interactiveEligible=true.
+	viewerEligible.Store(true)
 	openTrusted, err := sessTrusted.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "open_app",
 		Arguments: map[string]any{"artifact_id": artID},
@@ -190,7 +217,7 @@ func TestMCPApps_HostTrustGateAndFlagOffPreviewContinuity(t *testing.T) {
 		t.Fatalf("interactiveEligible leaked into StructuredContent: %s", string(scBytes))
 	}
 
-	// 4. Verified host WITHOUT UI capability: stays preview-only (no interactiveEligible).
+	// 5. Verified host WITHOUT UI capability: stays preview-only (no interactiveEligible).
 	sessNoUI := connectMCPAppClient(t, ctx, ts.URL+"/mcp", "scion_pat_ada", false)
 	openNoUI, err := sessNoUI.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "open_app",
@@ -203,6 +230,53 @@ func TestMCPApps_HostTrustGateAndFlagOffPreviewContinuity(t *testing.T) {
 		if raw, ok := openNoUI.Meta[mcpAppMetaKey]; ok {
 			t.Fatalf("no-ui open_app must not emit _meta[%q], got %+v", mcpAppMetaKey, raw)
 		}
+	}
+
+	// 6. Default nil VerifyInteractiveHost fails closed: open_app stays preview-only
+	// and all 4 direct interactive helper tools are refused with 0 Hub /app/* calls.
+	hubAppCalls.Store(0)
+	srvNilVerifier, err := New(Options{
+		PublicURL:  "https://hub.example.com/mcp",
+		WebBaseURL: "https://hub.example.com",
+		Backend:    backend,
+	})
+	if err != nil {
+		t.Fatalf("New(nil verifier): %v", err)
+	}
+	tsNil := httptest.NewServer(srvNilVerifier.Handler())
+	t.Cleanup(tsNil.Close)
+	sessNil := connectMCPAppClient(t, ctx, tsNil.URL+"/mcp", "scion_pat_ada", true)
+	openNil, err := sessNil.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "open_app",
+		Arguments: map[string]any{"artifact_id": artID},
+	})
+	if err != nil || openNil.IsError {
+		t.Fatalf("open_app(nil verifier): err=%v res=%+v", err, openNil)
+	}
+	if openNil.Meta != nil {
+		if raw, ok := openNil.Meta[mcpAppMetaKey]; ok {
+			t.Fatalf("nil verifier open_app must not emit _meta[%q], got %+v", mcpAppMetaKey, raw)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"app_load", map[string]any{"artifact_id": artID, "seq": 1, "mount_id": uuid.NewString()}},
+		{"app_action", map[string]any{"artifact_id": artID, "binding": "ab1.x.y", "mount_id": uuid.NewString(), "operation_id": uuid.NewString(), "action": "checkOwner", "input": map[string]any{}}},
+		{"app_recent_checks", map[string]any{"artifact_id": artID, "seq": 1}},
+		{"app_wait", map[string]any{"artifact_id": artID, "request_id": uuid.NewString(), "after": 0}},
+	} {
+		res, err := sessNil.CallTool(ctx, &mcp.CallToolParams{Name: tc.name, Arguments: tc.args})
+		if err != nil {
+			t.Fatalf("%s(nil verifier) transport err: %v", tc.name, err)
+		}
+		if !res.IsError {
+			t.Fatalf("%s(nil verifier) succeeded, want IsError=true", tc.name)
+		}
+	}
+	if hubAppCalls.Load() != 0 {
+		t.Fatalf("nil verifier reached Hub /app/* %d times, want 0", hubAppCalls.Load())
 	}
 }
 
@@ -375,6 +449,14 @@ function flush() { return new Promise((r) => setImmediate(r)); }
 (async () => {
   // Handshake
   assert.strictEqual(posted[0].method, "ui/initialize");
+  // Non-plain-object JSON-RPC envelopes (arrays, null, primitives) must be ignored.
+  dispatchMsg(null);
+  dispatchMsg("not-an-object");
+  dispatchMsg(42);
+  dispatchMsg([{ jsonrpc: "2.0", id: posted[0].id, result: { protocolVersion: "2026-01-26" } }]);
+  await flush();
+  assert.strictEqual(posted.length, 1, "malformed envelopes must be ignored");
+
   dispatchMsg({ jsonrpc: "2.0", id: posted[0].id, result: { protocolVersion: "2026-01-26" } });
   await flush();
 

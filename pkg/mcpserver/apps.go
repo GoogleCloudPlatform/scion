@@ -230,10 +230,10 @@ func (s *Server) interactiveHostVerified(ctx context.Context, req *mcp.CallToolR
 	return s.opts.VerifyInteractiveHost != nil && s.opts.VerifyInteractiveHost(ctx, req)
 }
 
-// interactiveHostDenied reports whether an explicit server-side host trust
-// verifier is configured and rejected the current MCP request.
+// interactiveHostDenied reports whether the current MCP request lacks
+// server-verified interactive host trust. Unset verifiers fail closed.
 func (s *Server) interactiveHostDenied(ctx context.Context, req *mcp.CallToolRequest) bool {
-	return s.opts.VerifyInteractiveHost != nil && !s.opts.VerifyInteractiveHost(ctx, req)
+	return !s.interactiveHostVerified(ctx, req)
 }
 
 // artifactsAppsEnabled reports whether hub.artifacts_apps is enabled for this
@@ -430,11 +430,13 @@ func (s *Server) handleOpenApp(ctx context.Context, req *mcp.CallToolRequest, in
 	res := &mcp.CallToolResult{
 		Content: []mcp.Content{&mcp.TextContent{Text: text}},
 	}
-	if uiSupported && s.interactiveHostVerified(ctx, req) {
-		res.Meta = mcp.Meta{
-			mcpAppMetaKey: map[string]any{
-				"interactiveEligible": true,
-			},
+	if uiSupported && s.interactiveHostVerified(ctx, req) && seq > 0 {
+		if _, eligErr := s.backend.AppListRequests(ctx, auth.Credential, summary.ID, seq, 1); eligErr == nil {
+			res.Meta = mcp.Meta{
+				mcpAppMetaKey: map[string]any{
+					"interactiveEligible": true,
+				},
+			}
 		}
 	}
 	s.auditToolCall(req, auth, "open_app", "", "ok", http.StatusOK, time.Since(start))

@@ -304,6 +304,7 @@ func TestMCPApps_Integration_RecoveryRecentChecksAndOAuthDenial(t *testing.T) {
 		o.PublicURL = publicURL
 		o.WebBaseURL = "https://web.example.com"
 		o.Logger = logger
+		o.VerifyInteractiveHost = func(_ context.Context, _ *mcp.CallToolRequest) bool { return true }
 	})
 	t.Cleanup(cleanupMCP)
 

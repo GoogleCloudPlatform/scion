@@ -56,6 +56,9 @@ func newAppUnitTestServer(t *testing.T, appsEnabled *atomic.Bool, fakeHub http.H
 		WebBaseURL: "https://hub.example.com",
 		Backend:    backend,
 		Logger:     logger,
+		VerifyInteractiveHost: func(_ context.Context, _ *mcp.CallToolRequest) bool {
+			return true
+		},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

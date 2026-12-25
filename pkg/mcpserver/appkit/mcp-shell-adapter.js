@@ -76,18 +76,21 @@
     };
   }
 
+  function isPlainObject(v) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+    var proto = Object.getPrototypeOf(v);
+    return proto === null || Object.getPrototypeOf(proto) === null;
+  }
+
   function generateUUID() {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
       return crypto.randomUUID().toLowerCase();
     }
-    var bytes = new Uint8Array(16);
-    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-      crypto.getRandomValues(bytes);
-    } else {
-      for (var i = 0; i < 16; i++) {
-        bytes[i] = Math.floor(Math.random() * 256);
-      }
+    if (typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function') {
+      return '';
     }
+    var bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     var hex = '';
@@ -388,6 +391,13 @@
     if (state.submitting || !canRunNow()) return;
     var gen = generation;
     var opId = generateUUID();
+    if (!opId) {
+      state.phase = 'failed';
+      state.statusMessage = 'Cannot submit check without a secure random UUID generator.';
+      state.liveAnnouncement = state.statusMessage;
+      renderCard();
+      return;
+    }
     var actionName = state.matchedAction.name;
     var submittedSeq = state.seq;
 
@@ -826,7 +836,7 @@
     state.interactiveEligible = eligible;
     notifySizeChanged();
 
-    if (!eligible || !state.artifactId || state.seq <= 0 || !kit) {
+    if (!eligible || !state.artifactId || state.seq <= 0 || !state.mountId || !kit) {
       return;
     }
 
@@ -894,7 +904,7 @@
   }
 
   window.addEventListener('message', function (ev) {
-    if (ev.source !== window.parent || !ev.data || ev.data.jsonrpc !== '2.0') return;
+    if (ev.source !== window.parent || !isPlainObject(ev.data) || ev.data.jsonrpc !== '2.0') return;
     var msg = ev.data;
     if (msg.id != null && inflight.has(msg.id)) {
       var h = inflight.get(msg.id);

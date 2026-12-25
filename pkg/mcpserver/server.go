@@ -90,11 +90,10 @@ type Options struct {
 	FrontDoorLogInterval time.Duration
 	// VerifyInteractiveHost, when non-nil, is called on the server side to
 	// establish whether the current MCP caller comes from an explicitly
-	// trusted, server-verified interactive host integration. When nil (the
-	// default until a verifiable host mechanism is established), open_app
-	// withholds the private interactiveEligible hint and stays preview-only.
-	// When non-nil and returning false, open_app stays preview-only and
-	// app_load/app_action/app_recent_checks/app_wait refuse execution.
+	// trusted, server-verified interactive host integration. When nil or
+	// returning false (fail closed), open_app withholds the private
+	// interactiveEligible hint and stays preview-only, and direct calls to
+	// app_load, app_action, app_recent_checks, and app_wait are refused.
 	VerifyInteractiveHost func(ctx context.Context, req *mcp.CallToolRequest) bool
 }
 
