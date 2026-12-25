@@ -2071,3 +2071,483 @@ func TestBrokerDesktopManager_AllocationReleaseCount(t *testing.T) {
 	assert.Equal(t, 0, used)
 	assert.Equal(t, 1, totalRel)
 }
+
+func TestComponent_D5_HostPacing_20Hz_720p_Flood_TrailingFlush_And_BalancedInput(t *testing.T) {
+	const (
+		allocID     = "alloc-d5-flood"
+		width       = uint16(1280)
+		height      = uint16(720)
+		totalFrames = 20
+		framePeriod = 50 * time.Millisecond // 20 Hz
+	)
+
+	initial := MakeLiveTestFrame(width, height, 1, 0x01)
+	initial.Sequence = 1
+	src := NewSyntheticCaptureSource(initial)
+	mux := NewSessionMultiplexer(allocID, "D5 20Hz Flood", 1, 1, src)
+	require.Equal(t, DefaultViewerMinFrameInterval, mux.ViewerMinFrameInterval())
+	mux.Start(context.Background())
+	src.WaitStarted()
+	t.Cleanup(func() { _ = mux.Close() })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = mux.ServeViewerWS(w, r, ViewerIdentity{
+			ViewerID:      r.URL.Query().Get("vid"),
+			PrincipalID:   r.URL.Query().Get("principal"),
+			PrincipalKind: "human",
+			Role:          r.URL.Query().Get("role"),
+		})
+	}))
+	t.Cleanup(srv.Close)
+	wsBase := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	wsDriver, _, mDriver := dialCorrelatedRFBViewer(t, wsBase+"?vid=v-driver&principal=op-1&role=owner")
+	wsObserver, _, _ := dialCorrelatedRFBViewer(t, wsBase+"?vid=v-observer&principal=obs-1&role=viewer")
+
+	// Activate v-driver and ack renewal so SubmitInput is ready.
+	require.NoError(t, mux.ActivateOperator(allocID, 1, "op-1", "human", "v-driver"))
+	_, mAct := readFrameAndMarker(t, wsDriver)
+	require.NoError(t, mux.Gate().AckViewerObservationCorrelated(
+		mAct.AllocationID, mAct.ConnectionID, "op-1", mAct.CorrelationToken,
+		mAct.ObservationSeq, mAct.SessionGeneration, mAct.ControlGeneration, mAct.Width, mAct.Height,
+	))
+	// Drain observer's renewal frame+marker from ActivateOperator -> ScheduleRenewal.
+	_, _ = readFrameAndMarker(t, wsObserver)
+	_ = mDriver
+
+	type viewerStats struct {
+		mu         sync.Mutex
+		frames     int
+		lastMarker byte
+		done       chan struct{}
+	}
+	startReader := func(ws *websocket.Conn) *viewerStats {
+		st := &viewerStats{done: make(chan struct{})}
+		go func() {
+			defer close(st.done)
+			for {
+				mt, payload, err := ws.ReadMessage()
+				if err != nil {
+					return
+				}
+				if mt == websocket.BinaryMessage && len(payload) > 16 && payload[0] == RFBMsgFramebufferUpdate {
+					st.mu.Lock()
+					st.frames++
+					st.lastMarker = payload[16]
+					st.mu.Unlock()
+				}
+			}
+		}()
+		return st
+	}
+
+	driverStats := startReader(wsDriver)
+	observerStats := startReader(wsObserver)
+
+	// Pre-build 20 distinct 1280x720 frames so allocation does not skew 20 Hz timing.
+	frames := make([]*Framebuffer, totalFrames)
+	for i := 0; i < totalFrames; i++ {
+		fb := MakeLiveTestFrame(width, height, 1, byte(0x40+i))
+		fb.Sequence = uint64(i + 2)
+		frames[i] = fb
+	}
+
+	// Run 20 Hz upstream flood concurrently with 20 KeyDown/KeyUp pairs.
+	var (
+		inputWG    sync.WaitGroup
+		maxInputNs atomic.Int64
+		inputFails atomic.Int64
+	)
+	inputWG.Add(1)
+	go func() {
+		defer inputWG.Done()
+		for i := 0; i < 20; i++ {
+			ks := uint32('a' + (i % 26))
+			for _, down := range []bool{true, false} {
+				start := time.Now()
+				ok, _ := mux.Gate().SubmitInput("v-driver", InputEvent{
+					Kind:              InputKindKey,
+					Keysym:            ks,
+					KeyDown:           down,
+					ControlGeneration: 1,
+				})
+				elapsed := time.Since(start).Nanoseconds()
+				for {
+					prev := maxInputNs.Load()
+					if elapsed <= prev || maxInputNs.CompareAndSwap(prev, elapsed) {
+						break
+					}
+				}
+				if !ok {
+					inputFails.Add(1)
+				}
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+	}()
+
+	burstStart := time.Now()
+	for i := 0; i < totalFrames; i++ {
+		src.PushFrame(frames[i])
+		if i+1 < totalFrames {
+			time.Sleep(framePeriod)
+		}
+	}
+	burstElapsed := time.Since(burstStart)
+	inputWG.Wait()
+
+	// Wait for trailing-edge flush to deliver the exact final frame after idle.
+	finalMarker := byte(0x40 + totalFrames - 1)
+	require.Eventually(t, func() bool {
+		driverStats.mu.Lock()
+		dm := driverStats.lastMarker
+		driverStats.mu.Unlock()
+		observerStats.mu.Lock()
+		om := observerStats.lastMarker
+		observerStats.mu.Unlock()
+		return dm == finalMarker && om == finalMarker
+	}, 2*time.Second, 15*time.Millisecond, "both viewers must converge to exact final frame via trailing-edge flush")
+
+	// Close sockets cleanly and join readers before inspecting final counts.
+	_ = wsDriver.Close()
+	_ = wsObserver.Close()
+	<-driverStats.done
+	<-observerStats.done
+
+	// Upper bound: 1 immediate first unmarked frame + floor(burstElapsed/125ms) + 1 trailing flush (+1 scheduling slack).
+	maxExpectedWrites := int(burstElapsed/DefaultViewerMinFrameInterval) + 3
+	driverStats.mu.Lock()
+	driverCount := driverStats.frames
+	driverFinal := driverStats.lastMarker
+	driverStats.mu.Unlock()
+
+	observerStats.mu.Lock()
+	observerCount := observerStats.frames
+	observerFinal := observerStats.lastMarker
+	observerStats.mu.Unlock()
+
+	assert.LessOrEqual(t, driverCount, maxExpectedWrites, "driver unmarked writes must be bounded to <= 8 Hz (+ trailing flush), got %d for %v burst", driverCount, burstElapsed)
+	assert.LessOrEqual(t, observerCount, maxExpectedWrites, "observer unmarked writes must be bounded to <= 8 Hz (+ trailing flush), got %d for %v burst", observerCount, burstElapsed)
+	assert.Less(t, driverCount, totalFrames, "driver must coalesce 20 Hz flood")
+	assert.Less(t, observerCount, totalFrames, "observer must coalesce 20 Hz flood")
+	assert.Equal(t, finalMarker, driverFinal, "driver must receive exact final frame")
+	assert.Equal(t, finalMarker, observerFinal, "observer must receive exact final frame")
+
+	// Verify 100% balanced KeyDown/KeyUp delivery with low latency.
+	assert.Zero(t, inputFails.Load(), "zero KeyDown/KeyUp events may be dropped during 20 Hz flood")
+	assert.Less(t, time.Duration(maxInputNs.Load()), 50*time.Millisecond, "SubmitInput must remain low-latency under 20 Hz flood")
+	injected := src.InjectedEvents()
+	require.Len(t, injected, 40, "all 20 KeyDown + 20 KeyUp events must be injected")
+	for i := 0; i < len(injected); i += 2 {
+		assert.True(t, injected[i].KeyDown, "event %d must be KeyDown", i)
+		assert.False(t, injected[i+1].KeyDown, "event %d must be KeyUp", i+1)
+		assert.Equal(t, injected[i].Keysym, injected[i+1].Keysym, "KeyDown/KeyUp pair %d must match keysym", i/2)
+	}
+}
+
+func TestComponent_D5_HostPacing_ImmediateCorrelatedRenewalBypass(t *testing.T) {
+	const (
+		allocID = "alloc-d5-renewal-bypass"
+		width   = uint16(128)
+		height  = uint16(96)
+	)
+	initial := MakeLiveTestFrame(width, height, 1, 0x10)
+	initial.Sequence = 1
+	src := NewSyntheticCaptureSource(initial)
+	mux := NewSessionMultiplexer(allocID, "D5 Renewal Bypass", 1, 1, src)
+	// Use a generous 400ms pacing interval so immediate renewal (<100ms) is
+	// unambiguously distinct from waiting out the pacing timer even on loaded CI.
+	mux.SetViewerMinFrameInterval(400 * time.Millisecond)
+	mux.Start(context.Background())
+	src.WaitStarted()
+	t.Cleanup(func() { _ = mux.Close() })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = mux.ServeViewerWS(w, r, ViewerIdentity{
+			ViewerID:      "v-handoff",
+			PrincipalID:   "op-1",
+			PrincipalKind: "human",
+			Role:          "owner",
+		})
+	}))
+	t.Cleanup(srv.Close)
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	ws, _, _ := dialCorrelatedRFBViewer(t, wsURL)
+
+	// Push one unmarked frame and read it so lastUnmarkedWriteAt is freshly set
+	// and the viewer is now at the start of a 400ms pacing window.
+	firstUnmarked := MakeLiveTestFrame(width, height, 1, 0x20)
+	firstUnmarked.Sequence = 2
+	src.PushFrame(firstUnmarked)
+	_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+	mt, upd, err := ws.ReadMessage()
+	require.NoError(t, err)
+	require.Equal(t, websocket.BinaryMessage, mt)
+	require.Equal(t, byte(0x20), upd[16])
+	_ = ws.SetReadDeadline(time.Time{})
+
+	// Start a continuous 20 Hz unmarked flood in the background while inside
+	// the 400ms pacing window.
+	stopFlood := make(chan struct{})
+	floodDone := make(chan struct{})
+	go func() {
+		defer close(floodDone)
+		seq := uint64(3)
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopFlood:
+				return
+			case <-ticker.C:
+				fb := MakeLiveTestFrame(width, height, 1, byte(0x30+(seq%64)))
+				fb.Sequence = seq
+				seq++
+				src.PushFrame(fb)
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		select {
+		case <-stopFlood:
+		default:
+			close(stopFlood)
+		}
+		<-floodDone
+	})
+
+	// Trigger handoff to control_generation=2 while inside the pacing window.
+	time.Sleep(25 * time.Millisecond)
+	handoffStart := time.Now()
+	_, err = mux.Gate().PauseAndAcknowledge(allocID, 2)
+	require.NoError(t, err)
+	require.NoError(t, mux.ActivateOperator(allocID, 2, "op-1", "human", "v-handoff"))
+
+	// Read frames until we see the correlated ObservationMarker for gen 2; it
+	// MUST arrive immediately without waiting for the 400ms pacing window.
+	var (
+		gotMarker     ObservationMarker
+		sawBinaryPrev bool
+	)
+	_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for {
+		mt, data, readErr := ws.ReadMessage()
+		require.NoError(t, readErr)
+		if mt == websocket.BinaryMessage && len(data) > 16 && data[0] == RFBMsgFramebufferUpdate {
+			sawBinaryPrev = true
+			continue
+		}
+		if mt == websocket.TextMessage {
+			var m ObservationMarker
+			require.NoError(t, json.Unmarshal(data, &m))
+			if m.ControlGeneration == 2 {
+				gotMarker = m
+				break
+			}
+		}
+	}
+	renewalLatency := time.Since(handoffStart)
+	_ = ws.SetReadDeadline(time.Time{})
+
+	close(stopFlood)
+	<-floodDone
+
+	assert.True(t, sawBinaryPrev, "renewal ObservationMarker must be paired with a full RFB binary frame")
+	assert.Equal(t, int64(2), gotMarker.ControlGeneration)
+	assert.NotEmpty(t, gotMarker.CorrelationToken)
+	assert.Less(t, renewalLatency, 200*time.Millisecond, "correlated renewal must bypass 400ms pacing window (took %v)", renewalLatency)
+
+	// Confirm the delivered marker is accepted by the gate.
+	require.NoError(t, mux.Gate().AckViewerObservationCorrelated(
+		gotMarker.AllocationID, gotMarker.ConnectionID, "op-1", gotMarker.CorrelationToken,
+		gotMarker.ObservationSeq, gotMarker.SessionGeneration, gotMarker.ControlGeneration, gotMarker.Width, gotMarker.Height,
+	))
+}
+
+func TestComponent_D5_HostPacing_SlowViewerIsolation(t *testing.T) {
+	const (
+		allocID     = "alloc-d5-slow-viewer"
+		width       = uint16(128)
+		height      = uint16(96)
+		totalFrames = 12
+	)
+	initial := MakeLiveTestFrame(width, height, 1, 0x05)
+	initial.Sequence = 1
+	src := NewSyntheticCaptureSource(initial)
+	mux := NewSessionMultiplexer(allocID, "D5 Slow Viewer Isolation", 1, 1, src)
+	mux.Start(context.Background())
+	src.WaitStarted()
+	t.Cleanup(func() { _ = mux.Close() })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = mux.ServeViewerWS(w, r, ViewerIdentity{
+			ViewerID:      r.URL.Query().Get("vid"),
+			PrincipalID:   r.URL.Query().Get("principal"),
+			PrincipalKind: "human",
+			Role:          r.URL.Query().Get("role"),
+		})
+	}))
+	t.Cleanup(srv.Close)
+	wsBase := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	wsFast, _, _ := dialCorrelatedRFBViewer(t, wsBase+"?vid=v-fast&principal=op-1&role=owner")
+	wsSlow, _, _ := dialCorrelatedRFBViewer(t, wsBase+"?vid=v-slow&principal=obs-1&role=viewer")
+
+	require.NoError(t, mux.ActivateOperator(allocID, 1, "op-1", "human", "v-fast"))
+	_, mAct := readFrameAndMarker(t, wsFast)
+	require.NoError(t, mux.Gate().AckViewerObservationCorrelated(
+		mAct.AllocationID, mAct.ConnectionID, "op-1", mAct.CorrelationToken,
+		mAct.ObservationSeq, mAct.SessionGeneration, mAct.ControlGeneration, mAct.Width, mAct.Height,
+	))
+	_, _ = readFrameAndMarker(t, wsSlow)
+
+	// Block ONLY v-slow's writer goroutine on its first unmarked write.
+	slowBlocked := make(chan struct{})
+	releaseSlow := make(chan struct{})
+	var slowBlockOnce sync.Once
+	mux.SetBeforeWriteHook(func(viewerID string) {
+		if viewerID == "v-slow" {
+			slowBlockOnce.Do(func() {
+				close(slowBlocked)
+				<-releaseSlow
+			})
+		}
+	})
+
+	type readerState struct {
+		mu         sync.Mutex
+		frames     int
+		lastMarker byte
+		done       chan struct{}
+	}
+	readLoop := func(ws *websocket.Conn) *readerState {
+		rs := &readerState{done: make(chan struct{})}
+		go func() {
+			defer close(rs.done)
+			for {
+				mt, payload, err := ws.ReadMessage()
+				if err != nil {
+					return
+				}
+				if mt == websocket.BinaryMessage && len(payload) > 16 && payload[0] == RFBMsgFramebufferUpdate {
+					rs.mu.Lock()
+					rs.frames++
+					rs.lastMarker = payload[16]
+					rs.mu.Unlock()
+				}
+			}
+		}()
+		return rs
+	}
+	fastState := readLoop(wsFast)
+	slowState := readLoop(wsSlow)
+
+	// Push 12 frames at 50ms (20 Hz) while v-slow is blocked for the first 8 frames,
+	// and submit KeyDown/KeyUp pairs from v-fast throughout.
+	var maxPushDur time.Duration
+	for i := 0; i < totalFrames; i++ {
+		fb := MakeLiveTestFrame(width, height, 1, byte(0x60+i))
+		fb.Sequence = uint64(i + 2)
+		start := time.Now()
+		src.PushFrame(fb)
+		if d := time.Since(start); d > maxPushDur {
+			maxPushDur = d
+		}
+		if i == 0 {
+			select {
+			case <-slowBlocked:
+			case <-time.After(2 * time.Second):
+				t.Fatal("v-slow never entered blocked write hook")
+			}
+		}
+
+		// Submit balanced key pair from fast driver while slow spectator is blocked.
+		ks := uint32('a' + i)
+		okDown, reasonDown := mux.Gate().SubmitInput("v-fast", InputEvent{
+			Kind: InputKindKey, Keysym: ks, KeyDown: true, ControlGeneration: 1,
+		})
+		okUp, reasonUp := mux.Gate().SubmitInput("v-fast", InputEvent{
+			Kind: InputKindKey, Keysym: ks, KeyDown: false, ControlGeneration: 1,
+		})
+		require.True(t, okDown, "driver KeyDown must not be blocked by slow spectator: %s", reasonDown)
+		require.True(t, okUp, "driver KeyUp must not be blocked by slow spectator: %s", reasonUp)
+
+		if i == 7 {
+			// Verify fast viewer is progressing while slow viewer is still blocked.
+			fastState.mu.Lock()
+			fc := fastState.frames
+			fastState.mu.Unlock()
+			assert.GreaterOrEqual(t, fc, 2, "fast viewer must continue receiving paced frames while slow spectator is blocked")
+			close(releaseSlow)
+		}
+		if i+1 < totalFrames {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+
+	assert.Less(t, maxPushDur, 50*time.Millisecond, "upstream PushFrame must never block on slow viewer")
+
+	finalMarker := byte(0x60 + totalFrames - 1)
+	require.Eventually(t, func() bool {
+		fastState.mu.Lock()
+		fm := fastState.lastMarker
+		fastState.mu.Unlock()
+		slowState.mu.Lock()
+		sm := slowState.lastMarker
+		slowState.mu.Unlock()
+		return fm == finalMarker && sm == finalMarker
+	}, 2*time.Second, 15*time.Millisecond, "both fast and recovered slow viewer must converge to exact final frame")
+
+	_ = wsFast.Close()
+	_ = wsSlow.Close()
+	<-fastState.done
+	<-slowState.done
+
+	slowState.mu.Lock()
+	slowCount := slowState.frames
+	slowState.mu.Unlock()
+	assert.Less(t, slowCount, totalFrames, "slow viewer must coalesce rather than drain a backlog in a burst (got %d/%d)", slowCount, totalFrames)
+	assert.Len(t, src.InjectedEvents(), totalFrames*2, "all driver KeyDown/KeyUp events must be delivered")
+}
+
+func TestComponent_D5_HostPacing_MidWindowTeardownCleanUnderRace(t *testing.T) {
+	for iter := 0; iter < 5; iter++ {
+		initial := MakeLiveTestFrame(64, 48, 1, 0x01)
+		initial.Sequence = 1
+		src := NewSyntheticCaptureSource(initial)
+		mux := NewSessionMultiplexer("alloc-d5-teardown", "Teardown", 1, 1, src)
+		mux.SetViewerMinFrameInterval(500 * time.Millisecond)
+		mux.Start(context.Background())
+		src.WaitStarted()
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = mux.ServeViewerWS(w, r, ViewerIdentity{
+				ViewerID:      "v-teardown",
+				PrincipalID:   "op-1",
+				PrincipalKind: "human",
+				Role:          "owner",
+			})
+		}))
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+		ws, _, _ := dialCorrelatedRFBViewer(t, wsURL)
+
+		// First unmarked frame writes immediately; second arms the 500ms trailing timer.
+		f1 := MakeLiveTestFrame(64, 48, 1, 0x11)
+		f1.Sequence = 2
+		src.PushFrame(f1)
+		_ = ws.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, _, err := ws.ReadMessage()
+		require.NoError(t, err)
+
+		f2 := MakeLiveTestFrame(64, 48, 1, 0x22)
+		f2.Sequence = 3
+		src.PushFrame(f2)
+		time.Sleep(10 * time.Millisecond)
+
+		// Tear down while pacing timer is armed.
+		require.NoError(t, mux.Close())
+		_ = ws.Close()
+		srv.Close()
+	}
+}

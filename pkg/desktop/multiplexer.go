@@ -33,10 +33,18 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// Default viewer connection limits.
+// Default viewer connection limits and frame pacing.
 const (
 	DefaultMaxViewers  = 16
 	DefaultWSReadLimit = 64 * 1024 // 64 KiB
+
+	// DefaultViewerMinFrameInterval is the provisional per-viewer minimum
+	// interval (8 Hz ceiling) for ordinary (unmarked, non-renewal) full-frame
+	// Raw fanout writes so continuous 10-20+ Hz 720p full-frame updates cannot
+	// saturate browser Network Service / Mojo IPC and delay KeyUp delivery.
+	// Initial connect, geometry-change, and correlated renewal full frames
+	// bypass this interval.
+	DefaultViewerMinFrameInterval = 125 * time.Millisecond
 )
 
 // defaultCheckOrigin enforces same-origin host matching when an Origin header
@@ -88,6 +96,9 @@ type outboundFrame struct {
 	height     uint16
 	frameSeq   uint64
 	healthy    bool
+	// immediate marks initial-connect, geometry-change, and correlated
+	// observation renewal full frames that must bypass ordinary frame pacing.
+	immediate bool
 }
 
 // viewerConn represents one connected downstream WebSocket RFB viewer.
@@ -96,10 +107,15 @@ type viewerConn struct {
 	identity         ViewerIdentity
 	conn             *websocket.Conn
 	markerNegotiated bool
-	sendCh           chan outboundFrame
-	closeOnce        sync.Once
-	closedCh         chan struct{}
-	sendBlocked      atomic.Bool
+
+	sendMu    sync.Mutex
+	hasQueued bool
+	queued    outboundFrame
+	notifyCh  chan struct{}
+
+	closeOnce   sync.Once
+	closedCh    chan struct{}
+	sendBlocked atomic.Bool
 }
 
 func (v *viewerConn) enqueue(frame outboundFrame) {
@@ -108,22 +124,50 @@ func (v *viewerConn) enqueue(frame outboundFrame) {
 		return
 	default:
 	}
-	// Coalesce to the single latest frame: drop any unread older frame before
-	// inserting frame so memory is O(1) per viewer and viewers see fresh state.
-	select {
-	case v.sendCh <- frame:
-		return
-	default:
-		select {
-		case <-v.sendCh:
-			v.sendBlocked.Store(true)
-		default:
+
+	// Coalesce to the single latest frame so memory is O(1) per viewer and
+	// viewers converge to fresh state without ever letting an older or
+	// ordinary frame clobber an immediate correlated renewal frame.
+	v.sendMu.Lock()
+	if v.hasQueued {
+		v.sendBlocked.Store(true)
+		existing := v.queued
+		if existing.immediate && (!frame.immediate ||
+			frame.obsSeq < existing.obsSeq ||
+			frame.controlGen < existing.controlGen ||
+			frame.sessionGen < existing.sessionGen) {
+			v.sendMu.Unlock()
+			return
 		}
-		select {
-		case v.sendCh <- frame:
-		default:
+		if existing.immediate && frame.immediate &&
+			frame.obsSeq == existing.obsSeq &&
+			frame.controlGen == existing.controlGen &&
+			frame.sessionGen == existing.sessionGen &&
+			frame.frameSeq < existing.frameSeq {
+			v.sendMu.Unlock()
+			return
 		}
 	}
+	v.queued = frame
+	v.hasQueued = true
+	v.sendMu.Unlock()
+
+	select {
+	case v.notifyCh <- struct{}{}:
+	default:
+	}
+}
+
+func (v *viewerConn) dequeue() (outboundFrame, bool) {
+	v.sendMu.Lock()
+	defer v.sendMu.Unlock()
+	if !v.hasQueued {
+		return outboundFrame{}, false
+	}
+	f := v.queued
+	v.queued = outboundFrame{}
+	v.hasQueued = false
+	return f, true
 }
 
 func (v *viewerConn) close() {
@@ -140,21 +184,22 @@ func (v *viewerConn) close() {
 // connection order (driver-first or observer-first), while routing all
 // client-to-server input through the authoritative InputGate.
 type SessionMultiplexer struct {
-	mu              sync.RWMutex
-	allocationID    string
-	desktopName     string
-	source          CaptureSource
-	gate            *InputGate
-	viewers         map[string]*viewerConn
-	revocationEpoch uint64
-	maxViewers      int
-	wsReadLimit     int64
-	latestFrame     *Framebuffer
-	closed          bool
-	cancelSource    context.CancelFunc
-	viewerSeq       atomic.Int64
-	upgrader        websocket.Upgrader
-	beforeWriteHook func(viewerID string)
+	mu                     sync.RWMutex
+	allocationID           string
+	desktopName            string
+	source                 CaptureSource
+	gate                   *InputGate
+	viewers                map[string]*viewerConn
+	revocationEpoch        uint64
+	maxViewers             int
+	wsReadLimit            int64
+	latestFrame            *Framebuffer
+	closed                 bool
+	cancelSource           context.CancelFunc
+	viewerSeq              atomic.Int64
+	viewerMinFrameInterval atomic.Int64
+	upgrader               websocket.Upgrader
+	beforeWriteHook        func(viewerID string)
 }
 
 // NewSessionMultiplexer creates a single-capture multiplexer backed by source
@@ -178,6 +223,7 @@ func NewSessionMultiplexer(allocationID, desktopName string, sessionGen, control
 			CheckOrigin:  defaultCheckOrigin,
 		},
 	}
+	m.viewerMinFrameInterval.Store(int64(DefaultViewerMinFrameInterval))
 	type livenessCallbackSetter interface {
 		SetLivenessCallbacks(onLiveness, onStalled func())
 	}
@@ -255,6 +301,7 @@ func (m *SessionMultiplexer) ScheduleRenewal() {
 			height:     cur.Height,
 			frameSeq:   cur.Sequence,
 			healthy:    true,
+			immediate:  true,
 		})
 	}
 }
@@ -314,6 +361,23 @@ func (m *SessionMultiplexer) SetMaxViewers(n int) {
 	if n > 0 {
 		m.maxViewers = n
 	}
+}
+
+// SetViewerMinFrameInterval configures the per-viewer minimum interval between
+// ordinary (unmarked, non-renewal) full-frame Raw writes. Values <= 0 disable
+// pacing. Initial connect, geometry-change, and correlated renewal full frames
+// always bypass this interval.
+func (m *SessionMultiplexer) SetViewerMinFrameInterval(d time.Duration) {
+	if d < 0 {
+		d = 0
+	}
+	m.viewerMinFrameInterval.Store(int64(d))
+}
+
+// ViewerMinFrameInterval returns the configured per-viewer minimum interval
+// for ordinary (unmarked, non-renewal) full-frame Raw writes.
+func (m *SessionMultiplexer) ViewerMinFrameInterval() time.Duration {
+	return time.Duration(m.viewerMinFrameInterval.Load())
 }
 
 // Start launches the single upstream capture loop in a background goroutine.
@@ -421,7 +485,7 @@ func (m *SessionMultiplexer) onUpstreamFrame(fb *Framebuffer) {
 	}
 	isHealthy := fb.CaptureHealthy && !fb.CaptureStalled && !fb.OutputPowerOff
 	for _, v := range viewers {
-		_, obsSeq, sessGen, ctrlGen := m.gate.ViewerNeedsRenewal(v.id)
+		needs, obsSeq, sessGen, ctrlGen := m.gate.ViewerNeedsRenewal(v.id)
 		v.enqueue(outboundFrame{
 			payload:    encoded,
 			sessionGen: sessGen,
@@ -431,6 +495,7 @@ func (m *SessionMultiplexer) onUpstreamFrame(fb *Framebuffer) {
 			height:     fb.Height,
 			frameSeq:   fb.Sequence,
 			healthy:    isHealthy,
+			immediate:  needs,
 		})
 	}
 }
@@ -494,7 +559,7 @@ func (m *SessionMultiplexer) ServeViewerWSAuthorized(w http.ResponseWriter, r *h
 		identity:         ident,
 		conn:             ws,
 		markerNegotiated: markerNegotiated,
-		sendCh:           make(chan outboundFrame, 1),
+		notifyCh:         make(chan struct{}, 1),
 		closedCh:         make(chan struct{}),
 	}
 
@@ -576,6 +641,7 @@ func (m *SessionMultiplexer) ServeViewerWSAuthorized(w http.ResponseWriter, r *h
 				height:     latest.Height,
 				frameSeq:   latest.Sequence,
 				healthy:    latest.CaptureHealthy && !latest.CaptureStalled,
+				immediate:  true,
 			})
 		}
 	}
@@ -597,35 +663,160 @@ func (m *SessionMultiplexer) ServeViewerWSAuthorized(w http.ResponseWriter, r *h
 	}()
 
 	// Writer goroutine: delivery is recorded strictly AFTER WriteMessage succeeds.
+	// Ordinary (unmarked, non-renewal) full frames are paced per viewer with a
+	// 1-slot trailing-edge flush timer so continuous 10-20+ Hz upstream updates
+	// never saturate a viewer while idle transitions always converge to the
+	// latest screen state. Correlated renewal, initial-connect, and
+	// geometry-change full frames bypass pacing immediately.
 	go func() {
+		var (
+			hasPending          bool
+			pending             outboundFrame
+			lastUnmarkedWriteAt time.Time
+			paceTimer           *time.Timer
+			paceTimerCh         <-chan time.Time
+		)
+		stopPaceTimer := func() {
+			if paceTimer != nil {
+				if !paceTimer.Stop() {
+					select {
+					case <-paceTimer.C:
+					default:
+					}
+				}
+				paceTimerCh = nil
+			}
+		}
+		defer stopPaceTimer()
+
+		armPaceTimer := func(d time.Duration) {
+			if d <= 0 {
+				d = time.Nanosecond
+			}
+			if paceTimer == nil {
+				paceTimer = time.NewTimer(d)
+			} else {
+				if !paceTimer.Stop() {
+					select {
+					case <-paceTimer.C:
+					default:
+					}
+				}
+				paceTimer.Reset(d)
+			}
+			paceTimerCh = paceTimer.C
+		}
+
+		writeFrame := func(item outboundFrame) bool {
+			m.mu.RLock()
+			hook := m.beforeWriteHook
+			m.mu.RUnlock()
+			if hook != nil {
+				hook(viewerID)
+			}
+			_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			if err := ws.WriteMessage(websocket.BinaryMessage, item.payload); err != nil {
+				vc.close()
+				return false
+			}
+			if item.healthy && item.obsSeq > 0 {
+				marker, ok := m.gate.CompleteFrameWrite(viewerID, item.obsSeq, item.sessionGen, item.controlGen, item.width, item.height, item.frameSeq)
+				if ok && vc.markerNegotiated {
+					if markerBytes, err := json.Marshal(marker); err == nil {
+						_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
+						if err := ws.WriteMessage(websocket.TextMessage, markerBytes); err != nil {
+							vc.close()
+							return false
+						}
+					}
+				}
+			}
+			return true
+		}
+
 		for {
 			select {
 			case <-vc.closedCh:
 				return
-			case item := <-vc.sendCh:
-				m.mu.RLock()
-				hook := m.beforeWriteHook
-				m.mu.RUnlock()
-				if hook != nil {
-					hook(viewerID)
+			default:
+			}
+
+			select {
+			case <-vc.closedCh:
+				return
+			case <-vc.notifyCh:
+				item, ok := vc.dequeue()
+				if !ok {
+					continue
 				}
-				_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				if err := ws.WriteMessage(websocket.BinaryMessage, item.payload); err != nil {
-					vc.close()
-					return
+				if item.immediate {
+					if !writeFrame(item) {
+						return
+					}
+					if hasPending && pending.frameSeq <= item.frameSeq {
+						hasPending = false
+						pending = outboundFrame{}
+						stopPaceTimer()
+					}
+					continue
 				}
-				if item.healthy && item.obsSeq > 0 {
-					marker, ok := m.gate.CompleteFrameWrite(viewerID, item.obsSeq, item.sessionGen, item.controlGen, item.width, item.height, item.frameSeq)
-					if ok && vc.markerNegotiated {
-						if markerBytes, err := json.Marshal(marker); err == nil {
-							_ = ws.SetWriteDeadline(time.Now().Add(10 * time.Second))
-							if err := ws.WriteMessage(websocket.TextMessage, markerBytes); err != nil {
-								vc.close()
-								return
-							}
+
+				minInterval := m.ViewerMinFrameInterval()
+				if minInterval <= 0 || lastUnmarkedWriteAt.IsZero() {
+					hasPending = false
+					pending = outboundFrame{}
+					stopPaceTimer()
+					if !writeFrame(item) {
+						return
+					}
+					lastUnmarkedWriteAt = time.Now()
+					continue
+				}
+
+				elapsed := time.Since(lastUnmarkedWriteAt)
+				if elapsed >= minInterval {
+					hasPending = false
+					pending = outboundFrame{}
+					stopPaceTimer()
+					if !writeFrame(item) {
+						return
+					}
+					lastUnmarkedWriteAt = time.Now()
+					continue
+				}
+
+				pending = item
+				if !hasPending {
+					hasPending = true
+					armPaceTimer(minInterval - elapsed)
+				}
+
+			case <-paceTimerCh:
+				paceTimerCh = nil
+				if !hasPending {
+					continue
+				}
+				if newer, ok := vc.dequeue(); ok {
+					if newer.immediate {
+						if !writeFrame(newer) {
+							return
 						}
+						if pending.frameSeq <= newer.frameSeq {
+							hasPending = false
+							pending = outboundFrame{}
+							continue
+						}
+					} else {
+						pending = newer
 					}
 				}
+				item := pending
+				hasPending = false
+				pending = outboundFrame{}
+				if !writeFrame(item) {
+					return
+				}
+				lastUnmarkedWriteAt = time.Now()
 			}
 		}
 	}()
@@ -660,6 +851,7 @@ func (m *SessionMultiplexer) ServeViewerWSAuthorized(w http.ResponseWriter, r *h
 							height:     cur.Height,
 							frameSeq:   cur.Sequence,
 							healthy:    cur.CaptureHealthy && !cur.CaptureStalled,
+							immediate:  needs,
 						})
 					}
 				}
