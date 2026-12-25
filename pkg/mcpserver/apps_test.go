@@ -1285,3 +1285,324 @@ process.stdout.write(JSON.stringify({
 		})
 	}
 }
+
+func TestMCPApps_ShellSizeChangedAndLayoutFallback(t *testing.T) {
+	// Static assertions so sizing, narrow-host fallback, keyboard reachability,
+	// and #12829 preview-only copy are always checked even without Node.js.
+	for _, want := range []string{
+		`"ui/notifications/size-changed"`,
+		`ResizeObserver`,
+		`addEventListener("resize"`,
+		`document.fonts`,
+		`overflow-wrap:anywhere`,
+		`:focus-visible`,
+	} {
+		if !strings.Contains(appShellHTML, want) {
+			t.Fatalf("appShellHTML missing %q", want)
+		}
+	}
+
+	// Verify primary Web link is placed in the top header region alongside the
+	// title (before status and preview-only copy) so hosts retaining a short
+	// 150px fallback viewport keep it in the first visible region and reachable
+	// on the first keyboard Tab pass.
+	titleIdx := strings.Index(appShellHTML, `id="app-title"`)
+	linkIdx := strings.Index(appShellHTML, `id="web-fallback-link"`)
+	statusIdx := strings.Index(appShellHTML, `id="app-status"`)
+	if titleIdx < 0 || linkIdx < 0 || statusIdx < 0 {
+		t.Fatalf("appShellHTML missing expected elements (title=%d link=%d status=%d)", titleIdx, linkIdx, statusIdx)
+	}
+	if titleIdx >= linkIdx || linkIdx >= statusIdx {
+		t.Fatalf("expected #web-fallback-link between #app-title and #app-status for top-region visibility, got title=%d link=%d status=%d", titleIdx, linkIdx, statusIdx)
+	}
+	// Ensure the link has no negative tabindex that would break keyboard Tab reachability.
+	if strings.Contains(appShellHTML, `tabindex="-1"`) {
+		t.Fatal("appShellHTML must not remove #web-fallback-link from keyboard tab order")
+	}
+	// Ensure scrolling is not suppressed on narrow/short fallback hosts.
+	if strings.Contains(appShellHTML, `overflow:hidden`) || strings.Contains(appShellHTML, `overflow-y:hidden`) {
+		t.Fatal("appShellHTML must preserve vertical scrolling for narrow/short fallback hosts")
+	}
+	// Ensure #12829 preview-only wording remains intact.
+	if !strings.Contains(appShellHTML, "This preview card does not render interactive controls in the host; interactive controls are only in Scion Web.") {
+		t.Fatal("appShellHTML missing #12829 preview-only copy")
+	}
+
+	startTag := "<script>"
+	endTag := "</script>"
+	startIdx := strings.Index(appShellHTML, startTag)
+	endIdx := strings.Index(appShellHTML, endTag)
+	if startIdx < 0 || endIdx <= startIdx {
+		t.Fatal("appShellHTML missing inline <script> block")
+	}
+	shellScript := appShellHTML[startIdx+len(startTag) : endIdx]
+
+	t.Run("node_size_changed_notifications", func(t *testing.T) {
+		nodePath, err := exec.LookPath("node")
+		if err != nil {
+			t.Skip("node not available in PATH")
+		}
+
+		harness := `
+const vm = require("vm");
+const assert = require("assert");
+const fs = require("fs");
+
+const shellScript = fs.readFileSync(0, "utf8");
+
+function runSandbox(opts = {}) {
+  const posted = [];
+  const winListeners = {};
+  const fontListeners = {};
+  let resolveFontsReady;
+  const fontsReady = new Promise((r) => { resolveFontsReady = r; });
+
+  const bodyBox = { width: opts.width ?? 600, height: opts.height ?? 112.3 };
+  const bodyEl = {
+    get scrollWidth() { return Math.floor(bodyBox.width); },
+    get scrollHeight() { return Math.floor(bodyBox.height); },
+    getBoundingClientRect() { return { width: bodyBox.width, height: bodyBox.height }; }
+  };
+
+  const elements = {
+    "scion-app-shell": bodyEl,
+    "app-title": { textContent: "" },
+    "app-status": { textContent: "" },
+    "web-fallback-link": {
+      href: "",
+      hidden: true,
+      removeAttribute(attr) { if (attr === "href") this.href = ""; }
+    }
+  };
+  const docEl = { style: {}, dataset: {} };
+  const parentObj = {
+    postMessage(msg, targetOrigin) {
+      posted.push({ msg, targetOrigin });
+    }
+  };
+  const winObj = {
+    parent: parentObj,
+    addEventListener(type, fn) {
+      winListeners[type] = winListeners[type] || [];
+      winListeners[type].push(fn);
+    }
+  };
+
+  const observed = [];
+  const roCallbacks = [];
+  class FakeResizeObserver {
+    constructor(cb) { roCallbacks.push(cb); }
+    observe(target) { observed.push(target); }
+    disconnect() {}
+  }
+
+  const docObj = {
+    documentElement: docEl,
+    body: bodyEl,
+    getElementById(id) { return elements[id] || null; }
+  };
+  if (opts.withFonts !== false) {
+    docObj.fonts = {
+      ready: fontsReady,
+      addEventListener(type, fn) {
+        fontListeners[type] = fontListeners[type] || [];
+        fontListeners[type].push(fn);
+      }
+    };
+  }
+
+  const sandbox = {
+    window: winObj,
+    document: docObj,
+    Map, Promise, Number, String, Math, Date
+  };
+  if (opts.withResizeObserver !== false) {
+    sandbox.ResizeObserver = FakeResizeObserver;
+    winObj.ResizeObserver = FakeResizeObserver;
+  }
+
+  vm.runInNewContext(shellScript, sandbox);
+
+  function dispatchMessage(source, data) {
+    for (const fn of (winListeners.message || [])) fn({ source, data });
+  }
+  function dispatchResize() {
+    for (const fn of (winListeners.resize || [])) fn();
+  }
+  function triggerResizeObserver() {
+    for (const cb of roCallbacks) cb([]);
+  }
+  function triggerFontsLoadingDone() {
+    for (const fn of (fontListeners.loadingdone || [])) fn();
+  }
+  function sizeNotifications() {
+    return posted
+      .map((p) => JSON.parse(JSON.stringify(p.msg)))
+      .filter((m) => m.method === "ui/notifications/size-changed");
+  }
+
+  return {
+    posted,
+    bodyBox,
+    elements,
+    parentObj,
+    observed,
+    dispatchMessage,
+    dispatchResize,
+    triggerResizeObserver,
+    triggerFontsLoadingDone,
+    resolveFontsReady,
+    sizeNotifications
+  };
+}
+
+(async () => {
+  // 1. Initial size-changed sent only after ui/initialize completes, with integer ceiled dimensions and no id.
+  {
+    const s = runSandbox({ width: 600, height: 112.3 });
+    assert.strictEqual(s.sizeNotifications().length, 0, "must not send size-changed before bridge is initialized");
+
+    // Pre-init resize events must not emit size-changed.
+    s.triggerResizeObserver();
+    s.dispatchResize();
+    assert.strictEqual(s.sizeNotifications().length, 0, "pre-init resize must not send size-changed");
+
+    // Complete ui/initialize handshake.
+    s.dispatchMessage(s.parentObj, {
+      jsonrpc: "2.0",
+      id: 1,
+      result: { protocolVersion: "2026-01-26", hostContext: { theme: "light" } }
+    });
+    assert.strictEqual(s.posted[1].msg.method, "ui/notifications/initialized");
+    const initSizes = s.sizeNotifications();
+    assert.strictEqual(initSizes.length, 1, "expected initial size-changed right after initialized");
+    assert.deepStrictEqual(initSizes[0], {
+      jsonrpc: "2.0",
+      method: "ui/notifications/size-changed",
+      params: { width: 600, height: 113 }
+    });
+    assert.strictEqual("id" in initSizes[0], false, "size-changed notification must not include id");
+
+    // 2. Duplicate consecutive identical dimensions must be suppressed.
+    s.triggerResizeObserver();
+    s.dispatchResize();
+    assert.strictEqual(s.sizeNotifications().length, 1, "duplicate identical dimensions must be suppressed");
+
+    // 3. Tool-result rendering that changes content height emits updated size-changed.
+    s.bodyBox.height = 144.8;
+    s.dispatchMessage(s.parentObj, {
+      jsonrpc: "2.0",
+      method: "ui/notifications/tool-result",
+      params: {
+        structuredContent: {
+          artifact_id: "art-1",
+          title: "Very Long Artifact Title That Wraps Across Multiple Lines On Narrow Hosts",
+          seq: 3,
+          web_url: "https://hub.example.com/projects/p1/artifacts/art-1/v/3"
+        }
+      }
+    });
+    assert.strictEqual(s.elements["web-fallback-link"].hidden, false);
+    assert.strictEqual(s.sizeNotifications().length, 2, "expected size-changed after tool-result changed height");
+    assert.deepStrictEqual(s.sizeNotifications()[1].params, { width: 600, height: 145 });
+
+    // Repeating tool-result with identical resulting size is suppressed.
+    s.dispatchMessage(s.parentObj, {
+      jsonrpc: "2.0",
+      method: "ui/notifications/tool-result",
+      params: {
+        structuredContent: {
+          artifact_id: "art-1",
+          title: "Very Long Artifact Title That Wraps Across Multiple Lines On Narrow Hosts",
+          seq: 3,
+          web_url: "https://hub.example.com/projects/p1/artifacts/art-1/v/3"
+        }
+      }
+    });
+    assert.strictEqual(s.sizeNotifications().length, 2, "unchanged size on repeated tool-result must be suppressed");
+
+    // 4. Viewport width narrowing (e.g. 820x860 host) triggers ResizeObserver remeasurement.
+    assert.ok(s.observed.length >= 1, "expected ResizeObserver to observe content root");
+    s.bodyBox.width = 360;
+    s.bodyBox.height = 188;
+    s.triggerResizeObserver();
+    assert.strictEqual(s.sizeNotifications().length, 3, "expected size-changed on ResizeObserver callback");
+    assert.deepStrictEqual(s.sizeNotifications()[2].params, { width: 360, height: 188 });
+
+    // 5. Font loading completion remeasures and emits when dimensions change.
+    s.bodyBox.height = 194;
+    s.resolveFontsReady();
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(s.sizeNotifications().length, 4, "expected size-changed after document.fonts.ready");
+    assert.deepStrictEqual(s.sizeNotifications()[3].params, { width: 360, height: 194 });
+
+    s.bodyBox.height = 198;
+    s.triggerFontsLoadingDone();
+    assert.strictEqual(s.sizeNotifications().length, 5, "expected size-changed on document.fonts loadingdone");
+    assert.deepStrictEqual(s.sizeNotifications()[4].params, { width: 360, height: 198 });
+
+    // 6. Shrinking back to a previously emitted size is NOT a consecutive duplicate and must emit.
+    s.bodyBox.width = 600;
+    s.bodyBox.height = 112.3;
+    s.triggerResizeObserver();
+    assert.strictEqual(s.sizeNotifications().length, 6, "returning to an earlier size after a change must emit");
+    assert.deepStrictEqual(s.sizeNotifications()[5].params, { width: 600, height: 113 });
+  }
+
+  // 7. Safe fallback when ResizeObserver and document.fonts are unavailable: window resize still remeasures.
+  {
+    const s = runSandbox({ width: 500, height: 110, withResizeObserver: false, withFonts: false });
+    s.dispatchMessage(s.parentObj, {
+      jsonrpc: "2.0",
+      id: 1,
+      result: { protocolVersion: "2026-01-26" }
+    });
+    assert.strictEqual(s.sizeNotifications().length, 1);
+    assert.deepStrictEqual(s.sizeNotifications()[0].params, { width: 500, height: 110 });
+
+    s.bodyBox.width = 320;
+    s.bodyBox.height = 160;
+    s.dispatchResize();
+    assert.strictEqual(s.sizeNotifications().length, 2, "window resize fallback must emit size-changed");
+    assert.deepStrictEqual(s.sizeNotifications()[1].params, { width: 320, height: 160 });
+
+    // Duplicate on fallback is also suppressed.
+    s.dispatchResize();
+    assert.strictEqual(s.sizeNotifications().length, 2, "duplicate on window resize fallback must be suppressed");
+  }
+
+  // 8. Non-positive dimensions (0x0) must never be emitted.
+  {
+    const s = runSandbox({ width: 0, height: 0 });
+    s.dispatchMessage(s.parentObj, {
+      jsonrpc: "2.0",
+      id: 1,
+      result: { protocolVersion: "2026-01-26" }
+    });
+    assert.strictEqual(s.sizeNotifications().length, 0, "zero dimensions must not emit size-changed");
+  }
+
+  // 9. Error response to ui/initialize must not emit size-changed.
+  {
+    const s = runSandbox({ width: 500, height: 110 });
+    s.dispatchMessage(s.parentObj, {
+      jsonrpc: "2.0",
+      id: 1,
+      error: { code: -32601, message: "method not found" }
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(s.sizeNotifications().length, 0, "failed ui/initialize must not emit size-changed");
+  }
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+`
+		cmd := exec.Command(nodePath, "-e", harness)
+		cmd.Stdin = strings.NewReader(shellScript)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("node size-changed test failed: %v\noutput:\n%s", err, string(out))
+		}
+	})
+}
