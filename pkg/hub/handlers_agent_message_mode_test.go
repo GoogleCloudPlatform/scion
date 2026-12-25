@@ -1309,7 +1309,7 @@ func TestSetMessageMode_IsAgentUnsealFailClosed(t *testing.T) {
 		ident    Identity
 	}{
 		{"user", NewAuthenticatedUser("u1", "u1@test.com", "U1", store.UserRoleMember, "api")},
-		{"dev", NewDevUser()},
+		{"dev", NewDevUser(DevUserConfig{})},
 		{"federated_user", NewFederatedUserIdentity("https://issuer.example.com", "sub-1", "u2@test.com", "U2", store.UserRoleMember, nil)},
 	}
 	for _, tc := range humanCases {
