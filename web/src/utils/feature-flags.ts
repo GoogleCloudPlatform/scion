@@ -903,6 +903,20 @@ export function triggersEnabled(): boolean {
 export const USER_DELETE_FORCE_CASCADE_FLAG = 'hub.user_delete_force_cascade';
 
 /**
+ * Scion-wide user presence (hub.user_presence, ptone/scion#12774): gates the
+ * Profile Settings presence visibility card and app-wide presence reporting.
+ * Presentation only: the hub enforces `hub.user_presence` on
+ * `/api/v1/presence*` and `/api/v1/projects/{projectId}/presence` (404 while
+ * off). Default OFF.
+ */
+export const USER_PRESENCE_FLAG = 'hub.user_presence';
+
+/** Whether Scion-wide user presence UI surfaces are enabled in this session. */
+export function userPresenceEnabled(): boolean {
+  return isFeatureEnabled(USER_PRESENCE_FLAG);
+}
+
+/**
  * View as member session toggle (hub.view_as_member, ptone/scion#8648):
  * shows the "View as member" switch in the profile sidebar for hub admins.
  * Presentation only: the hub enforces the experiment on enter; exit and the
