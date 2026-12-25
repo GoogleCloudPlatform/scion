@@ -6862,8 +6862,9 @@ type PersonalDelegateStore interface {
 	GetDelegatePendingReplyByMessageID(ctx context.Context, delegateID, messageID string) (*DelegatePendingReply, error)
 
 	// MarkDelegateReplyPresented transitions a pending reply to presented and
-	// records presented_at. Idempotent if already presented; returns
-	// ErrNotFound if absent or already acknowledged/revoked.
+	// records presented_at. Idempotent if already presented. A reply that is
+	// already acknowledged is a no-op success: it never moves backwards.
+	// Returns ErrNotFound if absent or revoked (never completed).
 	MarkDelegateReplyPresented(ctx context.Context, replyID string, at time.Time) error
 
 	// AckDelegateReply transitions a pending or presented reply to acknowledged

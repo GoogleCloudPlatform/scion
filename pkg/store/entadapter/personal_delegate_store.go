@@ -557,21 +557,44 @@ func (s *PersonalDelegateStore) MarkDelegateReplyPresented(ctx context.Context, 
 	if err != nil {
 		return mapError(err)
 	}
-	if e.State == delegatependingreply.StatePresented {
+	switch e.State {
+	case delegatependingreply.StatePresented, delegatependingreply.StateAcknowledged:
+		// Already presented, or already settled: a late or duplicate
+		// presented write is a no-op and never moves the row backwards.
 		return nil
-	}
-	if e.State != delegatependingreply.StatePending {
+	case delegatependingreply.StatePending:
+	default:
+		// Revoked: the reply expired unheard and never completed.
 		return store.ErrNotFound
 	}
 	if at.IsZero() {
 		at = time.Now().UTC()
 	}
 	at = at.UTC().Truncate(time.Microsecond)
-	_, err = s.client.DelegatePendingReply.UpdateOneID(uid).
+	// The state predicate makes the transition atomic: an ack that lands
+	// between the read above and this write is not overwritten.
+	n, err := s.client.DelegatePendingReply.Update().
+		Where(
+			delegatependingreply.IDEQ(uid),
+			delegatependingreply.StateEQ(delegatependingreply.StatePending),
+		).
 		SetState(delegatependingreply.StatePresented).
 		SetPresentedAt(at).
 		Save(ctx)
-	return mapError(err)
+	if err != nil {
+		return mapError(err)
+	}
+	if n == 0 {
+		// Lost a race: re-read and classify the row's current state.
+		cur, err := s.client.DelegatePendingReply.Get(ctx, uid)
+		if err != nil {
+			return mapError(err)
+		}
+		if cur.State == delegatependingreply.StateRevoked {
+			return store.ErrNotFound
+		}
+	}
+	return nil
 }
 
 // AckDelegateReply transitions a pending or presented reply to acknowledged
