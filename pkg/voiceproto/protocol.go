@@ -1509,6 +1509,9 @@ type ToolResultMessage struct {
 	Project     string               `json:"project,omitempty"`
 	Candidates  []RecipientCandidate `json:"candidates,omitempty"`
 	Reason      string               `json:"reason,omitempty"`
+	// TurnRef is the opaque diagnostics reference of the turn that produced
+	// this receipt. Hub-set only for diag_v1 clients; it never grants access.
+	TurnRef string `json:"turn_ref,omitempty"`
 }
 
 func (m ToolResultMessage) MessageType() MessageType { return TypeToolResult }
@@ -1595,6 +1598,13 @@ type ReplyCardMessage struct {
 	PriorAttempt    bool  `json:"prior_attempt,omitempty"`
 	Revision        int64 `json:"revision,omitempty"`
 	CreatedRevision int64 `json:"created_revision,omitempty"`
+	// ReplyRef, LinkedTurnRef and PlayRef are opaque diagnostics references,
+	// Hub-set only for diag_v1 clients and never granting access. ReplyRef is the
+	// stable source reference of the reply; LinkedTurnRef is the originating turn
+	// (omitted for an unsolicited reply); PlayRef is the active play attempt.
+	ReplyRef      string `json:"reply_ref,omitempty"`
+	LinkedTurnRef string `json:"linked_turn_ref,omitempty"`
+	PlayRef       string `json:"play_ref,omitempty"`
 }
 
 func (m ReplyCardMessage) MessageType() MessageType { return TypeReplyCard }
@@ -1785,6 +1795,9 @@ type CaptionUpdateMessage struct {
 	OutcomeKind DirectOutcomeKind `json:"outcome_kind,omitempty"`
 	Rendition   RenditionKind     `json:"rendition,omitempty"`
 	AttemptID   string            `json:"attempt_id,omitempty"`
+	// TurnRef is the opaque diagnostics reference of the turn this caption
+	// belongs to. Hub-set only for diag_v1 clients; it never grants access.
+	TurnRef string `json:"turn_ref,omitempty"`
 }
 
 func (m CaptionUpdateMessage) MessageType() MessageType { return TypeCaptionUpdate }
@@ -1869,6 +1882,9 @@ type SessionErrorMessage struct {
 	// AttemptID echoes the CardActionMessage.AttemptID that triggered this
 	// error. Emitted only on sessions that negotiated play_retry_v1.
 	AttemptID string `json:"attempt_id,omitempty"`
+	// TurnRef is the opaque diagnostics reference of the admitted turn the
+	// error belongs to. Hub-set only for diag_v1 clients; it never grants access.
+	TurnRef string `json:"turn_ref,omitempty"`
 }
 
 func (m SessionErrorMessage) MessageType() MessageType { return TypeSessionError }

@@ -226,6 +226,10 @@ const (
 	DiagStageWSRecoverableError     DiagStage = "ws.recoverable_error"
 	DiagStageWSClosed               DiagStage = "ws.closed"
 	DiagStageCaptureAdmitted        DiagStage = "capture.admitted"
+	DiagStageTurnProviderPlan       DiagStage = "turn.provider_plan"
+	DiagStageTurnGrounding          DiagStage = "turn.grounding_verdict"
+	DiagStageTurnDispatch           DiagStage = "turn.dispatch_outcome"
+	DiagStageTurnComplete           DiagStage = "turn.complete"
 	DiagStageReplyWakeReceived      DiagStage = "reply.wake_received"
 	DiagStageReplyCatchupLoaded     DiagStage = "reply.catchup_loaded"
 	DiagStageReplyResolved          DiagStage = "reply.resolved"
@@ -267,6 +271,10 @@ func SanitizeDiagStage(s DiagStage) DiagStage {
 		DiagStageWSRecoverableError,
 		DiagStageWSClosed,
 		DiagStageCaptureAdmitted,
+		DiagStageTurnProviderPlan,
+		DiagStageTurnGrounding,
+		DiagStageTurnDispatch,
+		DiagStageTurnComplete,
 		DiagStageReplyWakeReceived,
 		DiagStageReplyCatchupLoaded,
 		DiagStageReplyResolved,
@@ -980,11 +988,81 @@ func (d *connDiagTracker) baseAttrs(component string, stage DiagStage, outcome D
 // LogTurnAdmitted emits a structured content-free event when InputStartMessage
 // is admitted with a newly allocated 128-bit turn_ref.
 func (d *connDiagTracker) LogTurnAdmitted(turnRef string) {
+	d.LogTurnAdmittedLinked(turnRef, "")
+}
+
+// LogTurnAdmittedLinked is LogTurnAdmitted for a turn that answers an open
+// clarification: linkedTurnRef is the turn_ref of the request that started it.
+func (d *connDiagTracker) LogTurnAdmittedLinked(turnRef, linkedTurnRef string) {
 	d.emitMu.Lock()
 	defer d.emitMu.Unlock()
 	attrs := d.baseAttrs("voice.handler", DiagStageCaptureAdmitted, DiagOutcomeOK)
 	attrs = append(attrs, "turn_ref", turnRef)
+	if linkedTurnRef != "" {
+		attrs = append(attrs, "linked_turn_ref", linkedTurnRef)
+	}
 	d.logger.Info("voice.turn.admitted", attrs...)
+}
+
+// ActivePlayRef returns the in-flight play attempt reference for messageID, or "".
+func (d *connDiagTracker) ActivePlayRef(messageID string) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.activePlayRef[messageID]
+}
+
+// LogTurnDiag emits one strictly content-free per-turn diagnostic event. Every
+// attribute value is a member of a closed enum; turnRef is the opaque reference
+// joining it to the turn's capture, response, caption and error events.
+func (d *connDiagTracker) LogTurnDiag(turnRef string, ev voiceproto.TurnDiagEvent) {
+	stage := DiagStageTurnComplete
+	switch ev.Stage {
+	case voiceproto.TurnDiagStageProviderPlan:
+		stage = DiagStageTurnProviderPlan
+	case voiceproto.TurnDiagStageGrounding:
+		stage = DiagStageTurnGrounding
+	case voiceproto.TurnDiagStageDispatch:
+		stage = DiagStageTurnDispatch
+	}
+	d.emitMu.Lock()
+	defer d.emitMu.Unlock()
+	attrs := d.baseAttrs("voice.session", stage, DiagOutcomeOK)
+	if turnRef != "" {
+		attrs = append(attrs, "turn_ref", turnRef)
+	}
+	attrs = append(attrs,
+		"provider", string(voiceproto.SanitizeTurnDiagProvider(string(ev.Provider))),
+		"input_category", string(sanitizeTurnInputCategory(ev.InputCategory)),
+		"proposed_op", string(sanitizeTurnOp(ev.ProposedOp)),
+	)
+	if g := ev.Grounding; g != nil {
+		attrs = append(attrs,
+			"ground_intent", string(sanitizeGroundCheck(g.Intent)),
+			"ground_recipient", string(sanitizeGroundCheck(g.Recipient)),
+			"ground_body", string(sanitizeGroundCheck(g.Body)),
+			"ground_evidence", string(sanitizeGroundCheck(g.Evidence)),
+			"ground_denial", string(sanitizeGroundDenial(g.Denial)),
+		)
+	}
+	switch ev.Stage {
+	case voiceproto.TurnDiagStageDispatch:
+		attrs = append(attrs, "dispatch_outcome", string(sanitizeDispatchOutcome(ev.DispatchOutcome)))
+		if ev.Receipt != "" {
+			attrs = append(attrs, "receipt_class", string(sanitizeReceiptClass(ev.Receipt)))
+		}
+	case voiceproto.TurnDiagStageComplete:
+		attrs = append(attrs,
+			"executed_op", string(sanitizeTurnOp(ev.ExecutedOp)),
+			"turn_status", string(sanitizeTurnStatus(ev.Status)),
+		)
+		if ev.DispatchOutcome != "" {
+			attrs = append(attrs, "dispatch_outcome", string(sanitizeDispatchOutcome(ev.DispatchOutcome)))
+		}
+		if ev.Receipt != "" {
+			attrs = append(attrs, "receipt_class", string(sanitizeReceiptClass(ev.Receipt)))
+		}
+	}
+	d.logger.Info("voice.turn.diag", attrs...)
 }
 
 // LogCatchupLoaded emits a structured content-free event after initial pending

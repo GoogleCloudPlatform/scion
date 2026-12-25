@@ -400,6 +400,7 @@ func (h *Handler) buildSessionWithContinuity(
 		disp := newDelegateDispatcher(h.deps, getSnap, sessionID).withContinuity(h.newContinuityHooks(contState))
 		sessCfg.Directory = dir
 		sessCfg.CatalogFacts = &catFacts
+		sessCfg.DiagProvider = "gemini"
 		sess := voiceproto.NewSession(prov, disp, sessCfg)
 		if hasMemDeps {
 			disp.withMemory(memDeps, sess.MemoryNegotiated, h.cfg.Clock)
@@ -491,6 +492,7 @@ func (h *Handler) buildSessionWithContinuity(
 		disp := newDelegateDispatcher(h.deps, getSnap, sessionID).withContinuity(h.newContinuityHooks(contState))
 		sessCfg.Directory = dir
 		sessCfg.CatalogFacts = &catFacts
+		sessCfg.DiagProvider = "openai"
 		sess := voiceproto.NewSession(prov, disp, sessCfg)
 		if hasMemDeps {
 			disp.withMemory(memDeps, sess.MemoryNegotiated, h.cfg.Clock)
@@ -789,6 +791,20 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 					if typed.SupportRef == "" {
 						typed.SupportRef = diag.ConnRef()
 					}
+					typed.TurnRef = rec.TurnRefForRequest(typed.RequestID)
+					m = typed
+				case voiceproto.ToolResultMessage:
+					typed.TurnRef = rec.TurnRefForRequest(typed.RequestID)
+					m = typed
+				case voiceproto.CaptionUpdateMessage:
+					typed.TurnRef = rec.TurnRefForRequest(typed.RequestID)
+					m = typed
+				case voiceproto.ReplyCardMessage:
+					typed.ReplyRef = rec.EnsureReplyRef(typed.MessageID)
+					if linked := rec.LinkedTurnRefForReply(typed.MessageID); linked != "unknown" {
+						typed.LinkedTurnRef = linked
+					}
+					typed.PlayRef = diag.ActivePlayRef(typed.MessageID)
 					m = typed
 				}
 			} else {
@@ -1153,11 +1169,22 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 		diag.LogSessionReplyEvent(ev, replyRef, linkedTurnRef)
 	})
 
+	unregisterTurnDiag := rec.Session.SetOnTurnDiag(func(ev voiceproto.TurnDiagEvent) {
+		turnRef := rec.TurnRefForRequest(ev.RequestID)
+		diag.LogTurnDiag(turnRef, ev)
+		if ev.Stage == voiceproto.TurnDiagStageDispatch && turnRef != "" &&
+			ev.DispatchOutcome == voiceproto.TurnDispatchClarify &&
+			(ev.ExecutedOp == voiceproto.TurnOpClarify || ev.Receipt == voiceproto.ReceiptClassAmbiguous) {
+			rec.SetClarifyOrigin(turnRef)
+		}
+	})
+
 	var monitorWG sync.WaitGroup
 	var workerWG sync.WaitGroup
 	cleanClose := false
 	defer func() {
 		unregisterOutbound()
+		unregisterTurnDiag()
 		cancelConn()
 		replyWakeUnsub()
 		continuityHintUnsub()
@@ -1777,7 +1804,7 @@ func (h *Handler) serveConn(reqCtx context.Context, conn *websocket.Conn, snap A
 				if proactiveSched != nil {
 					proactiveSched.FlushAcks(connCtx)
 				}
-				diag.LogTurnAdmitted(turnRef)
+				diag.LogTurnAdmittedLinked(turnRef, rec.TakeClarifyOrigin())
 
 			case voiceproto.InputEndMessage:
 				if m.Disposition == voiceproto.InputDispositionCommit {

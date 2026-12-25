@@ -29,6 +29,9 @@ const (
 	InvariantReasonFalseOutcomeClaim      = voiceproto.InvariantReasonFalseOutcomeClaim
 	InvariantReasonNonCanonicalText       = voiceproto.InvariantReasonNonCanonicalText
 	InvariantReasonUnsupportedOutcome     = voiceproto.InvariantReasonUnsupportedOutcome
+	InvariantReasonDeniedNonCanonical     = voiceproto.InvariantReasonDeniedNonCanonical
+	InvariantReasonUnknownNonCanonical    = voiceproto.InvariantReasonUnknownNonCanonical
+	InvariantReasonAmbiguousNonCanonical  = voiceproto.InvariantReasonAmbiguousNonCanonical
 )
 
 // IsAllowedDirectClarification delegates to the shared provider-neutral

@@ -174,6 +174,9 @@ func sanitizeInvariantReason(r voiceproto.InvariantReason) string {
 		voiceproto.InvariantReasonLabelSeparatorMismatch,
 		voiceproto.InvariantReasonFalseOutcomeClaim,
 		voiceproto.InvariantReasonNonCanonicalText,
+		voiceproto.InvariantReasonDeniedNonCanonical,
+		voiceproto.InvariantReasonUnknownNonCanonical,
+		voiceproto.InvariantReasonAmbiguousNonCanonical,
 		voiceproto.InvariantReasonUnsupportedOutcome:
 		return string(r)
 	}
