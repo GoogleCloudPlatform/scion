@@ -604,9 +604,11 @@ func TestComponent_RealHubServer_ScopedTokensRejectedOnDesktopRoutes(t *testing.
 	require.NoError(t, json.NewDecoder(createResp.Body).Decode(&created))
 	_ = createResp.Body.Close()
 
-	// Mint two scoped UATs for Alice via the real /api/v1/auth/tokens endpoint:
+	// Mint three scoped UATs for Alice via the real /api/v1/auth/tokens endpoint:
 	// (1) UAT bounded to a different project with read-only agent:read scope,
-	// (2) UAT bounded to the desktop's project with read-only agent:read scope.
+	// (2) UAT bounded to the desktop's project with read-only agent:read scope,
+	// (3) UAT bounded to the desktop's project with project:read and project:update
+	//     scopes (which AuthorizeProjectAccess would otherwise admit).
 	mintUAT := func(name, projectID string, scopes []string) string {
 		t.Helper()
 		r := doReqWithToken(aliceJWT, http.MethodPost, "/api/v1/auth/tokens", map[string]any{
@@ -626,6 +628,7 @@ func TestComponent_RealHubServer_ScopedTokensRejectedOnDesktopRoutes(t *testing.
 
 	crossProjectUAT := mintUAT("cross-proj-uat", otherProj.ID, []string{"agent:read"})
 	sameProjectReadOnlyUAT := mintUAT("same-proj-readonly-uat", proj.ID, []string{"agent:read"})
+	sameProjectReadUpdateUAT := mintUAT("same-proj-read-update-uat", proj.ID, []string{"project:read", "project:update"})
 
 	for _, tc := range []struct {
 		name  string
@@ -633,6 +636,7 @@ func TestComponent_RealHubServer_ScopedTokensRejectedOnDesktopRoutes(t *testing.
 	}{
 		{name: "cross-project read-only UAT", token: crossProjectUAT},
 		{name: "same-project read-only UAT", token: sameProjectReadOnlyUAT},
+		{name: "same-project read-and-update UAT", token: sameProjectReadUpdateUAT},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := doReqWithToken(tc.token, http.MethodGet, "/api/v1/desktops/"+created.ID+"/stream", nil)
