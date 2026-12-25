@@ -69,7 +69,7 @@ func doPresenceRequest(
 	}
 	req = req.WithContext(ctx)
 	rec := httptest.NewRecorder()
-	srv.Handler().ServeHTTP(rec, req)
+	srv.mux.ServeHTTP(rec, req)
 	return rec
 }
 
