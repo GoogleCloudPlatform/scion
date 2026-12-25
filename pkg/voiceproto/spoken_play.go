@@ -23,7 +23,11 @@ import (
 // maxSpokenPresentedReplies bounds the list offered for voice selection.
 const maxSpokenPresentedReplies = 5
 
-var spokenOrdinalWords = []string{"first", "second", "third", "fourth", "fifth"}
+// maxSpokenOrdinal bounds the position a user can name. A list bound from a
+// recap can hold up to the recap size, longer than an explicit list.
+const maxSpokenOrdinal = maxCatchupRecapItems
+
+var spokenOrdinalWords = []string{"first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth"}
 
 // spokenEntry binds one presented reply to a stable source: the message ID and
 // the sender agent whose access is rechecked before playing.
