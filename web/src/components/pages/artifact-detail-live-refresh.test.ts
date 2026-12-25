@@ -29,6 +29,7 @@ import {
   ARTIFACTS_LIVE_REFRESH_FLAG,
   setFeatureFlag,
 } from '../../utils/feature-flags.js';
+import { ACCOUNT_TEARDOWN_EVENT } from '../../utils/auth.js';
 import type { ScionPageArtifactDetail } from './artifact-detail.js';
 
 const ID = 'art-live-1';
@@ -746,5 +747,67 @@ describe('artifact-detail live refresh (ptone/scion#12794)', () => {
       'Auto-confirm reset after update to v2.'
     );
     expect(window.sessionStorage.getItem(v1Key)).toBeNull();
+  });
+
+  it('closes live stream, cancels timers, resets live state, and purges sessionStorage on account teardown', async () => {
+    vi.useFakeTimers();
+    const hub = stubTextHub({ initialSeq: 1 });
+    const el = await mountPage(`/projects/proj-1/artifacts/${ID}`);
+    const toggle = el.shadowRoot!.querySelector(
+      '[data-testid="artifact-live-toggle"]'
+    ) as HTMLButtonElement;
+    toggle.click();
+    await el.updateComplete;
+
+    // Seed another artifact's live preference and an unrelated key to verify prefix-scoped purge.
+    window.sessionStorage.setItem(`scion:artifact:live:v1:${ID_OTHER}`, '1');
+    window.sessionStorage.setItem('unrelated:key', 'keep');
+
+    const internal = el as unknown as {
+      editing: boolean;
+      liveEnabled: boolean;
+      pendingLiveReloadSeq: number;
+      pendingAppVersionTransition: { prevSeq: number; nextSeq: number; resetReason: string } | null;
+      standaloneAppState: ArtifactAppStateSnapshot | null;
+    };
+
+    // Queue a deferred reload so liveSettleTimer is armed, and trigger a reconnect timer.
+    internal.editing = true;
+    internal.pendingAppVersionTransition = { prevSeq: 1, nextSeq: 2, resetReason: 'reset' };
+    internal.standaloneAppState = makeBaseAppSnapshot();
+    await el.updateComplete;
+
+    hub.setLatestSeq(2);
+    FakeEventSource.instances[0].emit('version', { currentSeq: 2 });
+    internal.editing = false;
+    await el.updateComplete;
+
+    // Also schedule a reconnect timer via stream error before teardown.
+    FakeEventSource.instances[0].triggerError();
+    const fetchesBefore = hub.getArtifactFetches();
+    const instancesBefore = FakeEventSource.instances.length;
+
+    // Dispatch account teardown event.
+    window.dispatchEvent(new CustomEvent(ACCOUNT_TEARDOWN_EVENT));
+    await el.updateComplete;
+
+    expect(FakeEventSource.instances[0].closed).toBe(true);
+    expect(internal.liveEnabled).toBe(false);
+    expect(internal.pendingLiveReloadSeq).toBe(0);
+    expect(internal.pendingAppVersionTransition).toBeNull();
+    expect(internal.standaloneAppState).toBeNull();
+    expect(
+      el
+        .shadowRoot!.querySelector('[data-testid="artifact-live-toggle"]')
+        ?.getAttribute('aria-pressed')
+    ).toBe('false');
+    expect(window.sessionStorage.getItem(`scion:artifact:live:v1:${ID}`)).toBeNull();
+    expect(window.sessionStorage.getItem(`scion:artifact:live:v1:${ID_OTHER}`)).toBeNull();
+    expect(window.sessionStorage.getItem('unrelated:key')).toBe('keep');
+
+    // Advancing timers must not fire any canceled settle reload or reconnect stream.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(hub.getArtifactFetches()).toBe(fetchesBefore);
+    expect(FakeEventSource.instances).toHaveLength(instancesBefore);
   });
 });

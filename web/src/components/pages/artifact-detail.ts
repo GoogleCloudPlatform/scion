@@ -260,6 +260,19 @@ function writeLiveRefreshPref(artifactId: string, enabled: boolean): void {
   }
 }
 
+function clearAllLiveRefreshStorage(): void {
+  try {
+    const storage = window.sessionStorage;
+    for (const key of Object.keys(storage)) {
+      if (key.startsWith(LIVE_STORAGE_KEY_PREFIX)) {
+        storage.removeItem(key);
+      }
+    }
+  } catch {
+    // sessionStorage unavailable; ignore.
+  }
+}
+
 function isTerminalAppRequest(state: string): boolean {
   return state === 'completed' || state === 'failed' || state === 'expired' || state === 'canceled';
 }
@@ -3752,6 +3765,15 @@ export class ScionPageArtifactDetail extends LitElement {
 
   private onAccountTeardown = (): void => {
     clearAllAutoConfirmStorage();
+    clearAllLiveRefreshStorage();
+    this.closeLiveSubscription();
+    this.cancelLiveSettleTimer();
+    this.liveEnabled = false;
+    this.liveRevoked = false;
+    this.liveReconnectAttempt = 0;
+    this.pendingLiveReloadSeq = 0;
+    this.pendingAppVersionTransition = null;
+    this.standaloneAppState = null;
     this.draftLoadGen++;
     this.disposeDraftController();
     this.teardownArtifactApp('identity_change');
