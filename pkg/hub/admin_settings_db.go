@@ -1372,6 +1372,9 @@ func (s *Server) handlePutServerConfigDB(w http.ResponseWriter, r *http.Request,
 	if rejectInvalidThinkingLevel(w, req.DefaultThinkingLevel) {
 		return
 	}
+	if !validateAndNormalizeDefaultRuntimeBroker(r.Context(), w, s, req.DefaultRuntimeBroker) {
+		return
+	}
 	if rejectNullFederation(w, rawBody) {
 		return
 	}

@@ -1941,6 +1941,7 @@ func BuildLayer1SnapshotFromFile(gc *config.GlobalConfig) Layer1Snapshot {
 
 	// Agent defaults — read from settings.yaml top-level keys
 	snap.DefaultHarnessConfig = gc.DefaultHarnessConfig
+	snap.DefaultRuntimeBroker = gc.DefaultRuntimeBroker
 	snap.DefaultTimezone = gc.DefaultTimezone
 	snap.DefaultGCPIdentityMode = gc.DefaultGCPIdentityMode
 	snap.DefaultGCPIdentityServiceAccountID = gc.DefaultGCPIdentityServiceAccountID

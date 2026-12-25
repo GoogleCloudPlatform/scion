@@ -1629,6 +1629,12 @@ type GlobalConfig struct {
 	// in file/SQLite mode.
 	DefaultHarnessConfig string `json:"-" yaml:"-" koanf:"-"`
 
+	// DefaultRuntimeBroker is the hub-level default runtime broker ID/name/slug.
+	// Populated from the top-level default_runtime_broker key in settings.yaml
+	// in file/SQLite mode, so a file-mode admin save or broker-deletion clear
+	// reaches hubAgentDefaults() without a restart.
+	DefaultRuntimeBroker string `json:"-" yaml:"-" koanf:"-"`
+
 	// DefaultTimezone is the hub-level IANA timezone fallback for agent
 	// containers with no pinned timezone and no TZ environment variable.
 	// Populated from the top-level default_timezone key in settings.yaml in
@@ -3247,6 +3253,7 @@ type globalConfigEnvOverlay struct {
 		AdminManagedOnly *bool `koanf:"admin_managed_only"`
 	} `koanf:"broker_policy"`
 	DefaultHarnessConfig               *string `koanf:"default_harness_config"`
+	DefaultRuntimeBroker               *string `koanf:"default_runtime_broker"`
 	DefaultTimezone                    *string `koanf:"default_timezone"`
 	DefaultGCPIdentityMode             *string `koanf:"default_gcp_identity_mode"`
 	DefaultGCPIdentityServiceAccountID *string `koanf:"default_gcp_identity_service_account_id"`
@@ -3305,6 +3312,7 @@ func applyEnvToOutsideKoanfFields(gc *GlobalConfig) error {
 	}
 	for dst, src := range map[*string]*string{
 		&gc.DefaultHarnessConfig:               ov.DefaultHarnessConfig,
+		&gc.DefaultRuntimeBroker:               ov.DefaultRuntimeBroker,
 		&gc.DefaultTimezone:                    ov.DefaultTimezone,
 		&gc.DefaultGCPIdentityMode:             ov.DefaultGCPIdentityMode,
 		&gc.DefaultGCPIdentityServiceAccountID: ov.DefaultGCPIdentityServiceAccountID,
@@ -4064,6 +4072,7 @@ var topLevelSettingsSectionKeys = []string{
 	"agent_secrets",
 	"broker_policy",
 	"default_harness_config",
+	"default_runtime_broker",
 	"default_timezone",
 	"default_gcp_identity_mode",
 	"default_gcp_identity_service_account_id",
@@ -4140,6 +4149,13 @@ func applyTopLevelSettingsSections(gc *GlobalConfig, raw map[string]interface{})
 	if dhc, ok := raw["default_harness_config"]; ok && dhc != nil {
 		if s, ok := dhc.(string); ok {
 			gc.DefaultHarnessConfig = s
+		}
+	}
+
+	// Top-level default_runtime_broker — read from raw YAML.
+	if drb, ok := raw["default_runtime_broker"]; ok && drb != nil {
+		if s, ok := drb.(string); ok {
+			gc.DefaultRuntimeBroker = s
 		}
 	}
 

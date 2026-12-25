@@ -469,6 +469,7 @@ var globalConfigOutsideKoanf = map[string]string{
 	"default_gcp_identity_mode":               "DefaultGCPIdentityMode",
 	"default_gcp_identity_service_account_id": "DefaultGCPIdentityServiceAccountID",
 	"default_harness_config":                  "DefaultHarnessConfig",
+	"default_runtime_broker":                  "DefaultRuntimeBroker",
 	"default_timezone":                        "DefaultTimezone",
 	"project_defaults.default_scratchpad":     "DefaultScratchpad",
 	"quotas.enforce_broker_quotas":            "EnforceBrokerQuotas",

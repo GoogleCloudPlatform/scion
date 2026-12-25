@@ -16,6 +16,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -47,6 +48,8 @@ type doctorHubInventory struct {
 	projects          []hubclient.Project
 	projectsTruncated bool
 	projectsErr       error
+	serverConfig      *hubclient.ServerConfig
+	serverConfigErr   error
 }
 
 func fetchDoctorHubInventory(client hubclient.Client) *doctorHubInventory {
@@ -60,13 +63,15 @@ func fetchDoctorHubInventory(client hubclient.Client) *doctorHubInventory {
 	inv.brokers, inv.brokersTruncated, inv.brokersErr = listAllDoctorBrokers(ctx, client)
 	inv.agents, inv.agentsTruncated, inv.agentsErr = listAllDoctorAgents(ctx, client)
 	inv.projects, inv.projectsTruncated, inv.projectsErr = listAllDoctorProjects(ctx, client)
+	inv.serverConfig, inv.serverConfigErr = client.AdminSettings().GetServerConfig(ctx)
 	return inv
 }
 
 // checkDoctorBrokerReferences is a read-only Hub Health check that detects
-// agents (runtime_broker_id) and projects (default_runtime_broker_id) whose
-// runtime broker reference points at a broker that is no longer registered,
-// reporting each with a suggested remediation hint.
+// agents (runtime_broker_id), projects (default_runtime_broker_id), and hub
+// settings (agent_defaults.default_runtime_broker) whose runtime broker
+// reference points at a broker that is no longer registered, reporting each
+// with a suggested remediation hint.
 func checkDoctorBrokerReferences(hubEP string, hubConnected bool, client hubclient.Client) scionruntime.CheckResult {
 	var inv *doctorHubInventory
 	if hubEP != "" && hubConnected && client != nil {
@@ -78,6 +83,9 @@ func checkDoctorBrokerReferences(hubEP string, hubConnected bool, client hubclie
 			inv.agents, inv.agentsTruncated, inv.agentsErr = listAllDoctorAgents(ctx, client)
 			if inv.agentsErr == nil {
 				inv.projects, inv.projectsTruncated, inv.projectsErr = listAllDoctorProjects(ctx, client)
+				if inv.projectsErr == nil {
+					inv.serverConfig, inv.serverConfigErr = client.AdminSettings().GetServerConfig(ctx)
+				}
 			}
 		}
 	}
@@ -206,7 +214,26 @@ func checkDoctorBrokerReferencesWithInventory(hubEP string, hubConnected bool, c
 	}
 	sort.Strings(projectFindings)
 
-	findings := make([]string, 0, len(projectFindings)+len(agentFindings))
+	var hubDefaultFinding string
+	if inv.serverConfig != nil && inv.serverConfigErr == nil {
+		if raw, ok := inv.serverConfig.Lookup("default_runtime_broker"); ok {
+			var hubDefault string
+			if err := json.Unmarshal(raw, &hubDefault); err == nil {
+				hubDefault = strings.TrimSpace(hubDefault)
+				if hubDefault != "" && !doctorBrokerMatchesRef(brokers, hubDefault) {
+					hubDefaultFinding = fmt.Sprintf(
+						"hub setting agent_defaults.default_runtime_broker=%s: broker is no longer registered — update with 'scion hub settings set default_runtime_broker <broker>' or clear with 'scion hub settings unset default_runtime_broker'",
+						hubDefault,
+					)
+				}
+			}
+		}
+	}
+
+	findings := make([]string, 0, len(projectFindings)+len(agentFindings)+1)
+	if hubDefaultFinding != "" {
+		findings = append(findings, hubDefaultFinding)
+	}
 	findings = append(findings, projectFindings...)
 	findings = append(findings, agentFindings...)
 
@@ -232,6 +259,16 @@ func checkDoctorBrokerReferencesWithInventory(hubEP string, hubConnected bool, c
 		}
 	}
 
+	if hubDefaultFinding != "" {
+		return scionruntime.CheckResult{
+			Name:   doctorBrokerRefsCheckName,
+			Status: "warn",
+			Message: fmt.Sprintf("%d orphaned broker reference(s) (%d agent(s), %d project(s), 1 hub setting)%s:\n    %s",
+				len(findings), len(agentFindings), len(projectFindings), truncatedNote, strings.Join(findings, "\n    ")),
+			Remediation: "Clear or update the hub default broker with 'scion hub settings unset default_runtime_broker' (or 'scion hub settings set default_runtime_broker <broker>'), update affected projects with 'scion runtime-broker provide --broker <broker> --project <project> --make-default', and remove or recreate orphaned agents with 'scion delete --force <agent>'",
+		}
+	}
+
 	return scionruntime.CheckResult{
 		Name:   doctorBrokerRefsCheckName,
 		Status: "warn",
@@ -239,6 +276,17 @@ func checkDoctorBrokerReferencesWithInventory(hubEP string, hubConnected bool, c
 			len(findings), len(agentFindings), len(projectFindings), truncatedNote, strings.Join(findings, "\n    ")),
 		Remediation: "Update affected projects with 'scion runtime-broker provide --broker <broker> --project <project> --make-default' and remove or recreate orphaned agents with 'scion delete --force <agent>'",
 	}
+}
+
+func doctorBrokerMatchesRef(brokers []hubclient.RuntimeBroker, ref string) bool {
+	for _, b := range brokers {
+		if b.ID == ref ||
+			(b.Name != "" && strings.EqualFold(b.Name, ref)) ||
+			(b.Slug != "" && strings.EqualFold(b.Slug, ref)) {
+			return true
+		}
+	}
+	return false
 }
 
 func listAllDoctorBrokers(ctx context.Context, client hubclient.Client) ([]hubclient.RuntimeBroker, bool, error) {

@@ -247,3 +247,93 @@ func TestDoctorBrokerReferences_ForbiddenSkipsGracefully(t *testing.T) {
 		})
 	}
 }
+
+func TestDoctorBrokerReferences_HubDefaultRuntimeBroker(t *testing.T) {
+	t.Run("flags_dangling_hub_default_runtime_broker", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			require.Equal(t, http.MethodGet, r.Method)
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/v1/runtime-brokers":
+				_, _ = io.WriteString(w, `{"brokers":[{"id":"b-live","name":"Live Broker","slug":"live-broker","status":"online"}]}`)
+			case "/api/v1/agents":
+				_, _ = io.WriteString(w, `{"agents":[]}`)
+			case "/api/v1/projects":
+				_, _ = io.WriteString(w, `{"projects":[]}`)
+			case "/api/v1/admin/server-config":
+				_, _ = io.WriteString(w, `{"default_runtime_broker":"b-deleted-99"}`)
+			default:
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(srv.Close)
+
+		res := checkDoctorBrokerReferences(srv.URL, true, newDoctorTestClient(t, srv.URL))
+		assert.Equal(t, "warn", res.Status)
+		assert.Contains(t, res.Message, "1 orphaned broker reference(s) (0 agent(s), 0 project(s), 1 hub setting)")
+		assert.Contains(t, res.Message, "agent_defaults.default_runtime_broker=b-deleted-99")
+		assert.Contains(t, res.Message, "scion hub settings unset default_runtime_broker")
+		assert.Contains(t, res.Remediation, "scion hub settings unset default_runtime_broker")
+	})
+
+	for _, tc := range []struct {
+		name   string
+		config string
+	}{
+		{name: "valid_by_id", config: `{"default_runtime_broker":"b-live"}`},
+		{name: "valid_by_name_case_insensitive", config: `{"default_runtime_broker":"LIVE BROKER"}`},
+		{name: "valid_by_slug_case_insensitive", config: `{"default_runtime_broker":"LIVE-BROKER"}`},
+		{name: "empty", config: `{"default_runtime_broker":""}`},
+	} {
+		t.Run("passes_when_"+tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.Equal(t, http.MethodGet, r.Method)
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/v1/runtime-brokers":
+					_, _ = io.WriteString(w, `{"brokers":[{"id":"b-live","name":"Live Broker","slug":"live-broker","status":"online"}]}`)
+				case "/api/v1/agents":
+					_, _ = io.WriteString(w, `{"agents":[]}`)
+				case "/api/v1/projects":
+					_, _ = io.WriteString(w, `{"projects":[]}`)
+				case "/api/v1/admin/server-config":
+					_, _ = io.WriteString(w, tc.config)
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			t.Cleanup(srv.Close)
+
+			res := checkDoctorBrokerReferences(srv.URL, true, newDoctorTestClient(t, srv.URL))
+			assert.Equal(t, "pass", res.Status)
+			assert.Contains(t, res.Message, "No orphaned broker references")
+		})
+	}
+
+	t.Run("server_config_forbidden_does_not_block_check", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			require.Equal(t, http.MethodGet, r.Method)
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/v1/runtime-brokers":
+				_, _ = io.WriteString(w, `{"brokers":[{"id":"b-live","name":"Live Broker","slug":"live-broker","status":"online"}]}`)
+			case "/api/v1/agents":
+				_, _ = io.WriteString(w, `{"agents":[]}`)
+			case "/api/v1/projects":
+				_, _ = io.WriteString(w, `{"projects":[]}`)
+			case "/api/v1/admin/server-config":
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"error":{"code":"forbidden","message":"forbidden"}}`)
+			default:
+				t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		t.Cleanup(srv.Close)
+
+		res := checkDoctorBrokerReferences(srv.URL, true, newDoctorTestClient(t, srv.URL))
+		assert.Equal(t, "pass", res.Status)
+	})
+}
