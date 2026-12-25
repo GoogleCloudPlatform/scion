@@ -184,13 +184,34 @@ func TestCLIReleases_AuthzMatrix(t *testing.T) {
 	upRec := doCLIReleaseRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/admin/maintenance/cli-releases/v0.12.0/assets/linux/amd64", tgz)
 	require.Equal(t, http.StatusOK, upRec.Code, upRec.Body.String())
 
+	// Enable test-admin tier so test_hub_admin JWT authenticates and reaches
+	// TestAdminPolicyDeny on hub.maintenance.execute (returning 403).
+	srv.setTestAdminTier(t, func(string) bool { return true }, time.Now)
+
 	// Prepare credentials for authz matrix:
 	// 1. Admin UAT (hub-bounded)
 	adminUAT := mintHubBrokerUAT(t, srv, admin.ID, "hub_config:read", "hub_config:update")
 	// 2. Member UAT (hub-bounded, self-scoped inbox:read)
 	memberUAT := mintHubBrokerUAT(t, srv, member.ID, "inbox:read")
-	// 3. Agent JWT
-	agentToken := srv.generateRecordedAgentToken(t, "cli-rel-agent-1", "proj-1", []AgentTokenScope{ScopeAgentStatusUpdate}, nil)
+	// 3. Real persisted Agent + recorded Agent JWT so it authenticates and hits 403 authz denial.
+	proj := &store.Project{
+		ID:      api.NewUUID(),
+		Name:    "cli-rel-test-proj",
+		Slug:    "cli-rel-test-proj",
+		OwnerID: admin.ID,
+	}
+	require.NoError(t, s.CreateProject(ctx, proj))
+	ag := &store.Agent{
+		ID:        api.NewUUID(),
+		Slug:      "cli-rel-agent-1",
+		Name:      "cli-rel-agent-1",
+		ProjectID: proj.ID,
+		OwnerID:   admin.ID,
+		Phase:     "running",
+		Status:    "running",
+	}
+	require.NoError(t, s.CreateAgent(ctx, ag))
+	agentToken := srv.generateRecordedAgentToken(t, ag.ID, proj.ID, []AgentTokenScope{ScopeAgentStatusUpdate}, nil)
 	// 4. Test-admin user (test_hub_admin holding real hub-admin role binding)
 	hubAdminRD, err := s.GetRoleDefinitionByName(ctx, store.SystemRoleHubAdmin, store.RoleScopeSystem)
 	require.NoError(t, err)
