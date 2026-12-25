@@ -104,6 +104,38 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route answers 404 while the hub.workspace_migration experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables hub.workspace_migration and drives POST with project.update authorization",
 		Pin:    "TestProjectWorkspaceMigration_BatchReincarnate",
 	},
+	{OperationID: "hub.clireleases.read", Method: "GET", Pattern: "/api/v1/cli-releases/manifest"}: {
+		Reason: "the route answers 404 while the hub.cli_releases experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables hub.cli_releases and drives GET with unauthenticated, user session, UAT, agent, broker, delegated-agent, and Broker-OBO credentials",
+		Pin:    "TestCLIReleases_AuthzMatrix",
+	},
+	{OperationID: "hub.clireleases.read", Method: "GET", Pattern: "/api/v1/cli-releases/{tag}/SHA256SUMS"}: {
+		Reason: "the route answers 404 while the hub.cli_releases experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables hub.cli_releases and drives GET with unauthenticated, user session, UAT, agent, broker, delegated-agent, and Broker-OBO credentials",
+		Pin:    "TestCLIReleases_AuthzMatrix",
+	},
+	{OperationID: "hub.clireleases.read", Method: "GET", Pattern: "/api/v1/cli-releases/{tag}/assets/{os}/{arch}"}: {
+		Reason: "the route answers 404 while the hub.cli_releases experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables hub.cli_releases and drives GET with unauthenticated, user session, UAT, agent, broker, delegated-agent, and Broker-OBO credentials",
+		Pin:    "TestCLIReleases_AuthzMatrix",
+	},
+	{OperationID: "hub.clireleases.manage", Method: "GET", Pattern: "/api/v1/admin/maintenance/cli-releases"}: {
+		Reason: "the route answers 404 while the hub.cli_releases experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.cli_releases and drives GET with admin session, non-admin session, UAT, agent, Broker-OBO, and test-admin",
+		Pin:    "TestCLIReleases_AuthzMatrix",
+	},
+	{OperationID: "hub.clireleases.manage", Method: "PUT", Pattern: "/api/v1/admin/maintenance/cli-releases/config"}: {
+		Reason: "the route answers 404 while the hub.cli_releases experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.cli_releases and drives PUT with admin session, non-admin session, UAT, agent, Broker-OBO, and test-admin",
+		Pin:    "TestCLIReleases_AuthzMatrix",
+	},
+	{OperationID: "hub.clireleases.manage", Method: "POST", Pattern: "/api/v1/admin/maintenance/cli-releases/mirror"}: {
+		Reason: "the route answers 404 while the hub.cli_releases experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.cli_releases and drives POST with admin session, non-admin session, UAT, agent, Broker-OBO, and test-admin",
+		Pin:    "TestCLIReleases_AuthzMatrix",
+	},
+	{OperationID: "hub.clireleases.manage", Method: "POST", Pattern: "/api/v1/admin/maintenance/cli-releases/{tag}/assets/{os}/{arch}"}: {
+		Reason: "the route answers 404 while the hub.cli_releases experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.cli_releases and drives POST with admin session, non-admin session, UAT, agent, Broker-OBO, and test-admin",
+		Pin:    "TestCLIReleases_AuthzMatrix",
+	},
+	{OperationID: "hub.clireleases.manage", Method: "DELETE", Pattern: "/api/v1/admin/maintenance/cli-releases/{tag}"}: {
+		Reason: "the route answers 404 while the hub.cli_releases experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.cli_releases and drives DELETE with admin session, non-admin session, UAT, agent, Broker-OBO, and test-admin",
+		Pin:    "TestCLIReleases_AuthzMatrix",
+	},
 	{OperationID: "agent.mcpauth.read", Method: "GET", Pattern: "/api/v1/agents/{id}/mcp-auth/servers"}: {
 		Reason: "the route answers 404 while the hub.mcp_client_auth experiment is off, as in this fixture, so the session-only check is not reached here. The dedicated test enables hub.mcp_client_auth and verifies browser-session-only admission, bearer/agent refusal, and owner isolation",
 		Pin:    "TestMCPAuth_ListServers_DiscoveryAndAuthz",

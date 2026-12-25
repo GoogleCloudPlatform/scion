@@ -259,6 +259,9 @@ type AuditLogger interface {
 	// LogMaintenanceAutoUpdateEvent logs a daily auto-update setting change or
 	// scheduled run lifecycle event to the hub.audit stream.
 	LogMaintenanceAutoUpdateEvent(ctx context.Context, event *MaintenanceAutoUpdateEvent) error
+	// LogCLIReleaseEvent logs a Hub CLI release hosting audit event
+	// (config_changed, mirror_*, asset_uploaded, release_deleted).
+	LogCLIReleaseEvent(ctx context.Context, event *CLIReleaseEvent) error
 }
 
 // ---------------------------------------------------------------------------
@@ -726,6 +729,94 @@ func (l *LogAuditLogger) LogMaintenanceAutoUpdateEvent(ctx context.Context, even
 	}
 
 	l.logger().LogAttrs(ctx, level, "maintenance auto-update audit event", attrs...)
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Hub CLI release hosting audit events
+// ---------------------------------------------------------------------------
+
+// CLIReleaseEventKind defines the kind of CLI release hosting audit event.
+type CLIReleaseEventKind string
+
+const (
+	CLIReleaseKindConfigChanged   CLIReleaseEventKind = "config_changed"
+	CLIReleaseKindMirrorStarted   CLIReleaseEventKind = "mirror_started"
+	CLIReleaseKindMirrorCompleted CLIReleaseEventKind = "mirror_completed"
+	CLIReleaseKindMirrorFailed    CLIReleaseEventKind = "mirror_failed"
+	CLIReleaseKindAssetUploaded   CLIReleaseEventKind = "asset_uploaded"
+	CLIReleaseKindReleaseDeleted  CLIReleaseEventKind = "release_deleted"
+)
+
+// CLIReleaseEvent represents an auditable Hub CLI release hosting event.
+type CLIReleaseEvent struct {
+	Kind      CLIReleaseEventKind `json:"kind"`
+	Actor     string              `json:"actor"`
+	ActorID   string              `json:"actorId,omitempty"`
+	Tag       string              `json:"tag,omitempty"`
+	OS        string              `json:"os,omitempty"`
+	Arch      string              `json:"arch,omitempty"`
+	SHA256    string              `json:"sha256,omitempty"`
+	Size      int64               `json:"size,omitempty"`
+	Origin    string              `json:"origin,omitempty"`
+	Force     bool                `json:"force,omitempty"`
+	Error     string              `json:"error,omitempty"`
+	Timestamp time.Time           `json:"timestamp"`
+}
+
+// LogCLIReleaseEvent logs a Hub CLI release hosting event to the hub.audit slog stream.
+func (l *LogAuditLogger) LogCLIReleaseEvent(ctx context.Context, event *CLIReleaseEvent) error {
+	if l == nil || event == nil {
+		return nil
+	}
+	ts := event.Timestamp
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+
+	level := slog.LevelInfo
+	if event.Kind == CLIReleaseKindMirrorFailed {
+		level = slog.LevelWarn
+	}
+
+	attrs := []slog.Attr{
+		slog.String("event_type", "cli_release"),
+		slog.String("kind", string(event.Kind)),
+		slog.String("actor", event.Actor),
+		slog.String("timestamp", ts.UTC().Format(time.RFC3339)),
+	}
+	if event.ActorID != "" {
+		attrs = append(attrs, slog.String("actor_id", event.ActorID))
+	}
+	if event.Tag != "" {
+		attrs = append(attrs, slog.String("tag", event.Tag))
+	}
+	if event.OS != "" {
+		attrs = append(attrs, slog.String("os", event.OS))
+	}
+	if event.Arch != "" {
+		attrs = append(attrs, slog.String("arch", event.Arch))
+	}
+	if event.SHA256 != "" {
+		attrs = append(attrs, slog.String("sha256", event.SHA256))
+	}
+	if event.Size > 0 {
+		attrs = append(attrs, slog.Int64("size", event.Size))
+	}
+	if event.Origin != "" {
+		attrs = append(attrs, slog.String("origin", event.Origin))
+	}
+	if event.Force {
+		attrs = append(attrs, slog.Bool("force", true))
+	}
+	if event.Error != "" {
+		attrs = append(attrs, slog.String("error", event.Error))
+	}
+	if credAttr, ok := credentialLogAttr(ctx); ok {
+		attrs = append(attrs, credAttr)
+	}
+
+	l.logger().LogAttrs(ctx, level, "cli release audit event", attrs...)
 	return nil
 }
 

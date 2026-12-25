@@ -74,6 +74,12 @@ type mockAuditLogger struct {
 	maintenanceOverrideEvents   []*rebuildpreflight.MaintenanceOverrideEvent
 	maintenanceOverrideErr      error
 	maintenanceAutoUpdateEvents []*MaintenanceAutoUpdateEvent
+	cliReleaseEvents            []*CLIReleaseEvent
+}
+
+func (m *mockAuditLogger) LogCLIReleaseEvent(_ context.Context, event *CLIReleaseEvent) error {
+	m.cliReleaseEvents = append(m.cliReleaseEvents, event)
+	return nil
 }
 
 func (m *mockAuditLogger) LogMaintenanceAutoUpdateEvent(_ context.Context, event *MaintenanceAutoUpdateEvent) error {

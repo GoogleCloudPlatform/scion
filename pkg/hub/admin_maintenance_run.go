@@ -402,6 +402,9 @@ func (s *Server) launchMaintenanceRunWithBuf(run *store.MaintenanceOperationRun,
 		if re, ok := executor.(maintenance.RestartingExecutor); ok {
 			execErr = re.RunWithBeforeRestart(runCtx, buf, params,
 				func(ctx context.Context, p maintenance.PendingRestart) error {
+					if key == "update-binary" && p.To != "" {
+						s.cliReleasesService().MirrorAfterHubUpdate(ctx, p.To)
+					}
 					if err := s.markRunRestartingWithResult(ctx, run, buf, p, reportedRunResult(executor)); err != nil {
 						return err
 					}

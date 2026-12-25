@@ -189,3 +189,7 @@ func (l *recordingAuditLogger) LogMaintenanceOverrideEvent(context.Context, *reb
 func (l *recordingAuditLogger) LogMaintenanceAutoUpdateEvent(context.Context, *MaintenanceAutoUpdateEvent) error {
 	return nil
 }
+
+func (l *recordingAuditLogger) LogCLIReleaseEvent(context.Context, *CLIReleaseEvent) error {
+	return nil
+}

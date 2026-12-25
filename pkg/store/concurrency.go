@@ -427,6 +427,11 @@ const (
 	// (ptone/scion#12281), ensuring at most one replica purges batches per tick.
 	LockAgentCredentialPurge AdvisoryLockKey = 0x5C100044
 
+	// LockCLIReleaseMirror guards the periodic CLI release mirror singleton
+	// ("cli-release-mirror", ptone/scion#12743) so only one replica per tick
+	// mirrors the running Hub release's CLI archives into shared storage.
+	LockCLIReleaseMirror AdvisoryLockKey = 0x5C100045
+
 	// LockLowVolumeRetention guards the hourly retention sweeper for
 	// low-volume event/history tables (command_runs, command_requests,
 	// artifact_event, broker_dispatch; ptone/scion#12279).

@@ -195,6 +195,7 @@ export function buildFixture() {
           'hub.attachment_artifacts': false,
           'hub.chat_retention': false,
           'hub.chat_triggers': false,
+          'hub.cli_releases': false,
           'hub.code_span_mentions': false,
           'hub.command_requests': false,
           'hub.conversation_lifecycle': false,

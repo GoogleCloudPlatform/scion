@@ -74,6 +74,7 @@ area        artifacthtml
 area        artifactmentions
 area        avatars
 area        authz/accessconstraint
+area        clireleases maintenance
 area        convertadopt
 area        delegate
 area        gcp internal/authz

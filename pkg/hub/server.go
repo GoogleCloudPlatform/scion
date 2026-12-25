@@ -8909,6 +8909,17 @@ func (s *Server) registerSchedulerHandlers() {
 		store.LockReleaseAutoUpdate,
 		s.releaseAutoUpdateHandler(),
 	)
+
+	// Periodic reconciliation for Hub-hosted CLI releases (ptone/scion#12743).
+	// No-op while hub.cli_releases experiment or hosting/auto_mirror is off.
+	s.scheduler.RegisterRecurringSingleton(
+		"cli-release-mirror",
+		15,
+		store.LockCLIReleaseMirror,
+		func(ctx context.Context) {
+			s.cliReleasesService().ReconcileStartupMirror(ctx)
+		},
+	)
 }
 
 // StartBackgroundServices initializes and starts the scheduler and notification
@@ -9883,6 +9894,17 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/admin/maintenance/update-status", s.guarded("/api/v1/admin/maintenance/update-status", s.handleUpdateStatus))
 	s.mux.HandleFunc("/api/v1/admin/maintenance/auto-update", s.guarded("/api/v1/admin/maintenance/auto-update", s.handleAdminMaintenanceAutoUpdate))
 	s.mux.HandleFunc("/api/v1/admin/maintenance/releases", s.guarded("/api/v1/admin/maintenance/releases", s.handleMaintenanceReleases))
+
+	// Hub-hosted CLI releases (gated by hub.cli_releases; ptone/scion#12743).
+	cliRelHandlers := s.cliReleasesHandlers()
+	s.mux.HandleFunc("GET /api/v1/cli-releases/manifest", s.guarded("GET /api/v1/cli-releases/manifest", s.requireExperiment(experiments.HubCLIReleases, cliRelHandlers.HandleManifest)))
+	s.mux.HandleFunc("GET /api/v1/cli-releases/{tag}/SHA256SUMS", s.guarded("GET /api/v1/cli-releases/{tag}/SHA256SUMS", s.requireExperiment(experiments.HubCLIReleases, cliRelHandlers.HandleChecksums)))
+	s.mux.HandleFunc("GET /api/v1/cli-releases/{tag}/assets/{os}/{arch}", s.guarded("GET /api/v1/cli-releases/{tag}/assets/{os}/{arch}", s.requireExperiment(experiments.HubCLIReleases, cliRelHandlers.HandleAssetDownload)))
+	s.mux.HandleFunc("GET /api/v1/admin/maintenance/cli-releases", s.guarded("GET /api/v1/admin/maintenance/cli-releases", s.requireExperiment(experiments.HubCLIReleases, cliRelHandlers.HandleAdminGet)))
+	s.mux.HandleFunc("PUT /api/v1/admin/maintenance/cli-releases/config", s.guarded("PUT /api/v1/admin/maintenance/cli-releases/config", s.requireExperiment(experiments.HubCLIReleases, cliRelHandlers.HandleAdminPutConfig)))
+	s.mux.HandleFunc("POST /api/v1/admin/maintenance/cli-releases/mirror", s.guarded("POST /api/v1/admin/maintenance/cli-releases/mirror", s.requireExperiment(experiments.HubCLIReleases, cliRelHandlers.HandleAdminMirror)))
+	s.mux.HandleFunc("POST /api/v1/admin/maintenance/cli-releases/{tag}/assets/{os}/{arch}", s.guarded("POST /api/v1/admin/maintenance/cli-releases/{tag}/assets/{os}/{arch}", s.requireExperiment(experiments.HubCLIReleases, cliRelHandlers.HandleAdminUploadAsset)))
+	s.mux.HandleFunc("DELETE /api/v1/admin/maintenance/cli-releases/{tag}", s.guarded("DELETE /api/v1/admin/maintenance/cli-releases/{tag}", s.requireExperiment(experiments.HubCLIReleases, cliRelHandlers.HandleAdminDeleteRelease)))
 	s.mux.HandleFunc("/api/v1/admin/scheduler", s.guarded("/api/v1/admin/scheduler", s.handleAdminScheduler))
 	s.mux.HandleFunc("/api/v1/admin/allow-list", s.guarded("/api/v1/admin/allow-list", s.handleAdminAllowList))
 	s.mux.HandleFunc("/api/v1/admin/allow-list/", s.guarded("/api/v1/admin/allow-list/", s.handleAdminAllowListByEmail))

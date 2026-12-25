@@ -433,6 +433,8 @@
 - [hub.conduitgrantkeys.rotate](#hubconduitgrantkeysrotate) — Rotate the conduit grant signing key (kids and timestamps only in the response)
 - [hub.conduitgrantkeys.revoke](#hubconduitgrantkeysrevoke) — Revoke a conduit grant key at once (the kid only in the response)
 - [hub.maintenance.execute](#hubmaintenanceexecute) — Execute maintenance operations including migrations and restarts
+- [hub.clireleases.read](#hubclireleasesread) — Read Hub-hosted CLI release manifest, SHA256SUMS, and platform archive downloads (gated by hub.cli_releases; requires authenticated UserIdentity, rejecting agent, broker, delegated-agent, and Broker-OBO credentials)
+- [hub.clireleases.manage](#hubclireleasesmanage) — Inspect, configure, mirror, upload, and delete Hub-hosted CLI releases (gated by hub.cli_releases; session-only hub.maintenance.execute)
 - [hub.adminmode.read](#hubadminmoderead) — Read admin/maintenance mode state
 - [hub.adminmode.update](#hubadminmodeupdate) — Toggle admin/maintenance mode
 - [hub.allowlist.read](#huballowlistread) — Read the platform email allow list and its domains. A token needs hub_allow_list:read on the hub boundary; it does not admit the allow-list writes
@@ -16748,6 +16750,78 @@
 ### Tests
 
 - `pkg/hub/authzop:TestCatalogValidation`
+
+---
+
+## hub.clireleases.read
+
+**Domain:** hub
+
+**Description:** Read Hub-hosted CLI release manifest, SHA256SUMS, and platform archive downloads (gated by hub.cli_releases; requires authenticated UserIdentity, rejecting agent, broker, delegated-agent, and Broker-OBO credentials)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/cli-releases/manifest` |
+| http_route | GET | `/api/v1/cli-releases/{tag}/SHA256SUMS` |
+| http_route | GET | `/api/v1/cli-releases/{tag}/assets/{os}/{arch}` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`, `scoped_uat`
+
+**Bearer:** `admit_self` (self filter `none`; pinned by `TestCLIReleases_AuthzMatrix`)
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `read-one`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestCLIReleases_AuthzMatrix`
+
+### Exemptions
+
+- **authentication_only:** Serves non-secret Hub-hosted CLI release manifests, checksums, and binary archives to authenticated human/CLI users (scope: Hub-hosted CLI release artifacts only) — waives: `base_permission`
+
+---
+
+## hub.clireleases.manage
+
+**Domain:** hub
+
+**Description:** Inspect, configure, mirror, upload, and delete Hub-hosted CLI releases (gated by hub.cli_releases; session-only hub.maintenance.execute)
+
+### Entry Points
+
+| Kind | Method | Pattern |
+|------|--------|---------|
+| http_route | GET | `/api/v1/admin/maintenance/cli-releases` |
+| http_route | PUT | `/api/v1/admin/maintenance/cli-releases/config` |
+| http_route | POST | `/api/v1/admin/maintenance/cli-releases/mirror` |
+| http_route | POST | `/api/v1/admin/maintenance/cli-releases/{tag}/assets/{os}/{arch}` |
+| http_route | DELETE | `/api/v1/admin/maintenance/cli-releases/{tag}` |
+
+**Principals:** `user`
+
+**Credentials:** `session_jwt`
+
+**Bearer:** `session_only` (reason `HOST_OPERATIONS`)
+
+**Base Permission:** `hub.maintenance.execute`
+
+**Resource Resolver:** hub-scoped
+
+**Effects:** `update-resource`
+
+**Denial Codes:** `forbidden`
+
+### Tests
+
+- `pkg/hub:TestCLIReleases_AuthzMatrix`
 
 ---
 

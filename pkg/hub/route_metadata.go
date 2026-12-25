@@ -1182,6 +1182,49 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Classification: RouteHubAdmin,
 		Permission:     "hub.maintenance.execute", Resource: "hub", Action: "execute",
 	},
+	// Hub-hosted CLI releases (gated by hub.cli_releases; ptone/scion#12743).
+	"GET /api/v1/cli-releases/manifest": {
+		Pattern: "GET /api/v1/cli-releases/manifest", RouteID: "cliReleases.manifest",
+		Classification: RouteAuthenticated,
+	},
+	"GET /api/v1/cli-releases/{tag}/SHA256SUMS": {
+		Pattern: "GET /api/v1/cli-releases/{tag}/SHA256SUMS", RouteID: "cliReleases.checksums",
+		Classification: RouteAuthenticated,
+	},
+	"GET /api/v1/cli-releases/{tag}/assets/{os}/{arch}": {
+		Pattern: "GET /api/v1/cli-releases/{tag}/assets/{os}/{arch}", RouteID: "cliReleases.assetDownload",
+		Classification: RouteAuthenticated,
+	},
+	"GET /api/v1/admin/maintenance/cli-releases": {
+		Pattern: "GET /api/v1/admin/maintenance/cli-releases", RouteID: "admin.maintenance.cliReleases.get",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.maintenance.execute", Resource: "hub", Action: "execute",
+		SessionOnly: authzop.ReasonHostOperations,
+	},
+	"PUT /api/v1/admin/maintenance/cli-releases/config": {
+		Pattern: "PUT /api/v1/admin/maintenance/cli-releases/config", RouteID: "admin.maintenance.cliReleases.config",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.maintenance.execute", Resource: "hub", Action: "execute",
+		SessionOnly: authzop.ReasonHostOperations,
+	},
+	"POST /api/v1/admin/maintenance/cli-releases/mirror": {
+		Pattern: "POST /api/v1/admin/maintenance/cli-releases/mirror", RouteID: "admin.maintenance.cliReleases.mirror",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.maintenance.execute", Resource: "hub", Action: "execute",
+		SessionOnly: authzop.ReasonHostOperations,
+	},
+	"POST /api/v1/admin/maintenance/cli-releases/{tag}/assets/{os}/{arch}": {
+		Pattern: "POST /api/v1/admin/maintenance/cli-releases/{tag}/assets/{os}/{arch}", RouteID: "admin.maintenance.cliReleases.uploadAsset",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.maintenance.execute", Resource: "hub", Action: "execute",
+		SessionOnly: authzop.ReasonHostOperations,
+	},
+	"DELETE /api/v1/admin/maintenance/cli-releases/{tag}": {
+		Pattern: "DELETE /api/v1/admin/maintenance/cli-releases/{tag}", RouteID: "admin.maintenance.cliReleases.delete",
+		Classification: RouteHubAdmin,
+		Permission:     "hub.maintenance.execute", Resource: "hub", Action: "execute",
+		SessionOnly: authzop.ReasonHostOperations,
+	},
 	"/api/v1/admin/scheduler": {
 		Pattern: "/api/v1/admin/scheduler", RouteID: "admin.scheduler",
 		Classification: RouteHubAdmin,
