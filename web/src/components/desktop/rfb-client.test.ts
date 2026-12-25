@@ -267,4 +267,101 @@ describe('DesktopRfbClient & codecs', () => {
     ws.emitBinary(makeRawUpdate(32, 24, 0x88));
     expect(client.isRenderEpochCurrent(epoch2)).toBe(false);
   });
+
+  it('rejects duplicate and stale observation_seq markers on the same connection without advancing renderEpoch', () => {
+    let fakeWs: FakeWebSocket | null = null;
+    const onCorrelatedRefresh = vi.fn();
+
+    const client = new DesktopRfbClient({ onCorrelatedRefresh }, () => {
+      fakeWs = new FakeWebSocket();
+      return fakeWs as unknown as WebSocket;
+    });
+
+    client.connect('ws://127.0.0.1:8080/api/v1/desktops/d1/stream?scion_obs_marker=1');
+    const ws = fakeWs!;
+    ws.emitOpen();
+    ws.emitBinary(new TextEncoder().encode(RFB_VERSION_38));
+    ws.emitBinary(new Uint8Array([1, RFB_SECURITY_NONE]));
+    ws.emitBinary(new Uint8Array([0, 0, 0, 0]));
+    ws.emitBinary(makeServerInit(16, 12, 'Linux QA'));
+
+    // Initial correlated refresh establishes observation_seq = 3 on connection v-1.
+    ws.emitBinary(makeRawUpdate(16, 12, 0x41));
+    ws.emitText(
+      JSON.stringify({
+        type: 'scion.observation_marker',
+        allocation_id: 'alloc-1',
+        connection_id: 'v-1',
+        observation_seq: 3,
+        session_generation: 1,
+        control_generation: 5,
+        width: 16,
+        height: 12,
+        correlation_token: 'tok-3',
+      })
+    );
+    expect(onCorrelatedRefresh).toHaveBeenCalledTimes(1);
+    const epoch3 = onCorrelatedRefresh.mock.calls[0][2] as number;
+    expect(client.getRenderEpoch()).toBe(epoch3);
+    expect(client.isRenderEpochCurrent(epoch3)).toBe(true);
+
+    // Duplicate observation_seq (== 3) paired with a fresh decoded binary frame must be rejected.
+    ws.emitBinary(makeRawUpdate(16, 12, 0x42));
+    ws.emitText(
+      JSON.stringify({
+        type: 'scion.observation_marker',
+        allocation_id: 'alloc-1',
+        connection_id: 'v-1',
+        observation_seq: 3,
+        session_generation: 1,
+        control_generation: 5,
+        width: 16,
+        height: 12,
+        correlation_token: 'tok-3-dup',
+      })
+    );
+    expect(onCorrelatedRefresh).toHaveBeenCalledTimes(1);
+    expect(client.getRenderEpoch()).toBe(epoch3);
+    expect(client.isRenderEpochCurrent(epoch3)).toBe(true);
+
+    // Stale observation_seq (< 3) paired with a fresh decoded binary frame must be rejected.
+    ws.emitBinary(makeRawUpdate(16, 12, 0x43));
+    ws.emitText(
+      JSON.stringify({
+        type: 'scion.observation_marker',
+        allocation_id: 'alloc-1',
+        connection_id: 'v-1',
+        observation_seq: 2,
+        session_generation: 1,
+        control_generation: 4,
+        width: 16,
+        height: 12,
+        correlation_token: 'tok-2-stale',
+      })
+    );
+    expect(onCorrelatedRefresh).toHaveBeenCalledTimes(1);
+    expect(client.getRenderEpoch()).toBe(epoch3);
+    expect(client.isRenderEpochCurrent(epoch3)).toBe(true);
+
+    // A strictly newer observation_seq (> 3) is accepted and advances renderEpoch.
+    ws.emitBinary(makeRawUpdate(16, 12, 0x44));
+    ws.emitText(
+      JSON.stringify({
+        type: 'scion.observation_marker',
+        allocation_id: 'alloc-1',
+        connection_id: 'v-1',
+        observation_seq: 4,
+        session_generation: 1,
+        control_generation: 6,
+        width: 16,
+        height: 12,
+        correlation_token: 'tok-4',
+      })
+    );
+    expect(onCorrelatedRefresh).toHaveBeenCalledTimes(2);
+    const epoch4 = onCorrelatedRefresh.mock.calls[1][2] as number;
+    expect(epoch4).toBeGreaterThan(epoch3);
+    expect(client.isRenderEpochCurrent(epoch3)).toBe(false);
+    expect(client.isRenderEpochCurrent(epoch4)).toBe(true);
+  });
 });
