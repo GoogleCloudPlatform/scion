@@ -267,7 +267,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 	// Cross-source mismatch guard (Inbox vs. Voice replies) before any read.
 	pendingLive := s.pendingCountLocked()
 	action, mismatchText := catalog.ClassifySourceMismatchWithPending(utteranceText, call.Args.Facts, catalogSnap, pendingLive)
-	if !hasCatalog && action != catalog.SourceMismatchRoutePendingReplies && (action != catalog.SourceMismatchClarifyAmbiguous || pendingLive == 0) {
+	if !hasCatalog && action != catalog.SourceMismatchRoutePendingReplies && action != catalog.SourceMismatchRejectInboxForSend && (action != catalog.SourceMismatchClarifyAmbiguous || pendingLive == 0) {
 		// Without a session catalog only the pending-reply guards apply.
 		action = catalog.SourceMismatchNone
 	}
@@ -301,7 +301,7 @@ func (s *Session) runRecallTurnLocked(ctx context.Context, in *CommittedTurn, tu
 		call = &rewritten
 		isInbox = true
 		kindsOK = true
-	case catalog.SourceMismatchInboxUnavailable, catalog.SourceMismatchRejectInboxForReplies:
+	case catalog.SourceMismatchInboxUnavailable, catalog.SourceMismatchRejectInboxForReplies, catalog.SourceMismatchRejectInboxForSend:
 		s.catalogDiag.SourceMismatchRejections++
 		s.recordTimelineLocked(TimelineSourceMismatch, s.generation, "", "", string(action))
 		s.emitRecallTerminalLocked(in.UtteranceID, reqID, AnswerSourceUnavailableHere, mismatchText, nil, s.clock().UTC())

@@ -842,7 +842,7 @@ func TestDecide_Corpus(t *testing.T) {
 			wantReason: ReasonRecipientMismatch,
 		},
 		{
-			name: "project_hint_not_in_transcript_not_grounded",
+			name: "unique_exact_target_unspoken_matching_project_hint_drafts",
 			in: Input{
 				Evidence:  finalEvidence("Tell Build the test passed"),
 				Call:      ProposedCall{TargetHint: "build", ProjectHint: "atlas", Body: "the test passed"},
@@ -850,8 +850,8 @@ func TestDecide_Corpus(t *testing.T) {
 				Directory: dir,
 				Origin:    OriginSpeech,
 			},
-			wantKind:   VerdictAskRecipient,
-			wantReason: ReasonRecipientNotGrounded,
+			wantKind:   VerdictDraft,
+			wantReason: ReasonVerbatimMatch,
 		},
 		{
 			name: "partial_token_not_whole_contiguous_token",
@@ -2731,4 +2731,51 @@ func TestDecide_ConcurrentRaceClean(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestDecide_UnspokenProjectHint(t *testing.T) {
+	decide := func(text, hint, body string, resolved ResolvedTarget, dir []DirectoryEntry) Verdict {
+		return Decide(Input{
+			Evidence:  finalEvidence(text),
+			Call:      ProposedCall{TargetHint: "build", ProjectHint: hint, Body: body},
+			Resolved:  resolved,
+			Directory: dir,
+			Origin:    OriginSpeech,
+		})
+	}
+
+	// Unique exact target + matching unspoken hint: no recipient question; the
+	// body verdicts are unchanged.
+	if v := decide("Ask Build to name a color", "atlas", "name a color", resolvedBuildAtlas(MatchExact), testDirectory()); v.Kind != VerdictDraft || v.Reason != ReasonVerbatimMatch {
+		t.Errorf("unique matching hint: got %v/%v, want draft/verbatim_match", v.Kind, v.Reason)
+	}
+	if v := decide("Ask Build to tell me a color", "atlas", "tell me a color", resolvedBuildAtlas(MatchExact), testDirectory()); v.Kind != VerdictDraft {
+		t.Errorf("unique matching hint (wording): got %v/%v, want draft", v.Kind, v.Reason)
+	}
+
+	// Paired controls.
+	if v := decide("Ask Build to name a color", "red", "name a color", resolvedBuildAtlas(MatchExact), testDirectory()); v.Kind != VerdictAskRecipient {
+		t.Errorf("wrong hint: got %v/%v, want ask_recipient", v.Kind, v.Reason)
+	}
+	if v := decide("Ask Build to name a color", "atlas", "name a color", resolvedBuildAtlas(MatchToken), testDirectory()); v.Kind != VerdictAskRecipient {
+		t.Errorf("non-exact match with unspoken hint: got %v/%v, want ask_recipient", v.Kind, v.Reason)
+	}
+	collide := append(testDirectory(), DirectoryEntry{
+		AgentID: "agent-build-beacon", ProjectID: "proj-beacon", ProjectName: "Beacon",
+		DisplayName: "Build", Slug: "build", Allowed: true,
+	})
+	if v := decide("Ask Build to name a color", "atlas", "name a color", resolvedBuildAtlas(MatchExact), collide); v.Kind != VerdictAskRecipient {
+		t.Errorf("same-name collision: got %v/%v, want ask_recipient", v.Kind, v.Reason)
+	}
+	if v := decide("Ask Build to tell me a color", "atlas", "What color?", resolvedBuildAtlas(MatchExact), testDirectory()); v.Kind != VerdictAskBody || v.Reason != ReasonMaterialMismatch {
+		t.Errorf("body mismatch: got %v/%v, want ask_body/material_mismatch", v.Kind, v.Reason)
+	}
+
+	// No cross-turn auto-send: the prior turn's speech cannot ground this turn.
+	if v := decide("Ask Deploy to name a color", "atlas", "name a color", resolvedBuildAtlas(MatchExact), testDirectory()); v.Kind == VerdictSend || v.Kind == VerdictDraft {
+		t.Errorf("recipient not in this turn's speech: got %v/%v", v.Kind, v.Reason)
+	}
+	if v := decide("", "atlas", "name a color", resolvedBuildAtlas(MatchExact), testDirectory()); v.Kind == VerdictSend || v.Kind == VerdictDraft {
+		t.Errorf("empty evidence: got %v/%v", v.Kind, v.Reason)
+	}
 }

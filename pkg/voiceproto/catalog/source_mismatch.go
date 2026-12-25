@@ -51,11 +51,20 @@ const (
 	// or replies while Live pending replies exist; discard the Inbox read and
 	// answer from the Live pending replies instead.
 	SourceMismatchRoutePendingReplies SourceMismatchAction = "route_pending_replies"
+	// SourceMismatchRejectInboxForSend means the model proposed KindInbox while
+	// the trusted transcript is shaped like a request to message an agent;
+	// reject the read and emit unavailable_here. Nothing is sent: the user must
+	// repeat the request so it goes through send grounding on its own turn.
+	SourceMismatchRejectInboxForSend SourceMismatchAction = "reject_inbox_for_send"
 )
 
 // CanonicalInboxUnavailableText is the task-specific unavailable_here caption
 // for consolidated Scion Inbox reads.
 const CanonicalInboxUnavailableText = "I can’t access your Scion Inbox here."
+
+// CanonicalInboxSendShapedText is the caption when a send-shaped utterance was
+// proposed as an Inbox read; nothing was read or sent.
+const CanonicalInboxSendShapedText = "I didn’t send that or read your Inbox. Say the message again to send it."
 
 // CanonicalInboxAmbiguousText is the clarification caption when a trusted
 // utterance could refer to either Scion Inbox or unplayed Voice replies.
@@ -93,6 +102,14 @@ var (
 			`catch me up(?: on (?:my |the )?pending (?:messages|replies))?` +
 			`|(?:summarize|recap|summarise) (?:my |the )?pending (?:messages|replies)` +
 			`)(?: please)?$`,
+	)
+
+	// Send-shaped utterances: an optional polite lead-in, a messaging verb and
+	// a following object. isSendShaped excludes "tell me", "send me" and "ask
+	// me", which address the assistant rather than an agent.
+	sendShapedRe = regexp.MustCompile(
+		`^(?:(?:please|hey|ok|okay|can you|could you|would you|will you) )*` +
+			`(?:send|tell|ask|message|text|notify|ping|let) (\S.*)$`,
 	)
 
 	// Genuinely ambiguous asks that could mean Scion Inbox or unplayed Voice replies.
@@ -152,6 +169,12 @@ func ClassifySourceMismatchWithPending(transcript string, reqs []recall.FactRequ
 		return SourceMismatchRejectInboxForReplies, "I can’t check unplayed Voice replies through your Scion Inbox."
 	}
 
+	// Send-shaped text must never silently become an Inbox read. An explicit
+	// Inbox ask ("tell me what needs my attention") is not send-shaped.
+	if hasInbox && !asksInbox && !asksVoiceReplies && isSendShaped(unquoted) {
+		return SourceMismatchRejectInboxForSend, CanonicalInboxSendShapedText
+	}
+
 	// Live pending replies exist and the user asked to catch up on them without
 	// naming the Inbox: the Inbox is the wrong source.
 	if hasInbox && pendingLive > 0 && !asksInbox && !asksVoiceReplies {
@@ -192,4 +215,13 @@ func hintInUtterance(normUtterance, hint string) bool {
 	}
 	return strings.Contains(" "+normUtterance+" ", " "+h+" ") ||
 		strings.Contains(normUtterance, h+"'s")
+}
+
+func isSendShaped(normUtterance string) bool {
+	m := sendShapedRe.FindStringSubmatch(normUtterance)
+	if m == nil {
+		return false
+	}
+	rest := m[1]
+	return rest != "me" && !strings.HasPrefix(rest, "me ")
 }
