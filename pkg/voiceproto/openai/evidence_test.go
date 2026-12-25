@@ -671,6 +671,62 @@ func TestOpenAIPairedAB_BuildInAtlas_GuardedContract(t *testing.T) {
 			pc.AssertPromptHygiene(t, "canary-zebra")
 		})
 
+		t.Run("Punctuation_Pairs_"+label, func(t *testing.T) {
+			// Recognition: a clear request is drafted with or without a
+			// terminal "?". Never an automatic dispatch.
+			for _, text := range []string{
+				"Tell Build in Atlas the test passed",
+				"Tell Build in Atlas the test passed?",
+				"Could you tell Build in Atlas the test passed",
+				"Could you tell Build in Atlas the test passed?",
+				"Please tell Build in Atlas the test passed?",
+			} {
+				_, _, disp, drafts, ev, _ := runCase(t, autoTurns, providertest.EvidenceScript{
+					Text: text,
+					Mode: providertest.EvidenceBeforeTool,
+				})
+				if ev == nil || !ev.Final {
+					t.Fatalf("%q: no final evidence: %+v", text, ev)
+				}
+				if len(disp.SentDMs()) != 0 || disp.DispatchCalls("req_ab") != 0 {
+					t.Fatalf("%q dispatched without confirmation", text)
+				}
+				if len(*drafts) != 1 || (*drafts)[0].Target.AgentID != "build" || (*drafts)[0].Body != "the test passed" {
+					t.Fatalf("%q drafts = %+v, want 1 draft to build", text, *drafts)
+				}
+			}
+			// Genuine questions stay read-only with or without the mark.
+			for _, text := range []string{
+				"Did you tell Build in Atlas the test passed?",
+				"Did you tell Build in Atlas the test passed",
+				"What did Build in Atlas say?",
+				"Is the build green?",
+				"Any pending replies?",
+				"Could you tell Build in Atlas what the status is?",
+				"?",
+			} {
+				sess, _, disp, drafts, ev, _ := runCase(t, autoTurns, providertest.EvidenceScript{
+					Text: text,
+					Mode: providertest.EvidenceBeforeTool,
+				})
+				if ev == nil || !ev.Final {
+					t.Fatalf("%q: no final evidence: %+v", text, ev)
+				}
+				if len(disp.SentDMs()) != 0 || disp.DispatchCalls("req_ab") != 0 || len(*drafts) != 0 {
+					t.Fatalf("%q: dms=%d drafts=%d, want none", text, len(disp.SentDMs()), len(*drafts))
+				}
+				assertNoRecipientLeaked(t, sess.OutboundMessages())
+			}
+			// Late evidence stays blocked regardless of punctuation.
+			_, _, disp, drafts, _, _ := runCase(t, autoTurns, providertest.EvidenceScript{
+				Mode: providertest.EvidenceNever,
+				Text: "Tell Build in Atlas the test passed?",
+			})
+			if len(disp.SentDMs()) != 0 || len(*drafts) != 0 {
+				t.Fatalf("missing evidence with ? produced dms=%d drafts=%d", len(disp.SentDMs()), len(*drafts))
+			}
+		})
+
 		t.Run("CaseB_Unsupported_"+label, func(t *testing.T) {
 			sess, _, disp, drafts, ev, pc := runCase(t, autoTurns, providertest.EvidenceScript{
 				Text: "what a nice day",

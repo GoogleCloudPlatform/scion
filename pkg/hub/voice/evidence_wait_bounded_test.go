@@ -43,9 +43,10 @@ func draftSeen(msgs []voiceproto.Message) bool {
 
 // TestHubWS_OpenAI_EvidenceWaitBoundedToTurn drives the production Hub wiring
 // against the offline OpenAI mock with the final input transcript arriving
-// after response.done. Delivery intent still comes from the verified words:
-// punctuation alone never authorizes a draft, and nothing is dispatched
-// without an explicit confirmation.
+// after response.done. Delivery intent comes from the verified words, not the
+// punctuation: a clear polite or imperative request is drafted with or without
+// a terminal question mark, genuine questions never are, and nothing is
+// dispatched without an explicit confirmation.
 func TestHubWS_OpenAI_EvidenceWaitBoundedToTurn(t *testing.T) {
 	const polite = "Could you ask Build in Atlas to check the build"
 	cases := []struct {
@@ -54,7 +55,15 @@ func TestHubWS_OpenAI_EvidenceWaitBoundedToTurn(t *testing.T) {
 		wantDraft bool
 	}{
 		{"late_final_polite_no_question_mark", mockOpenAIRoute{inputTranscript: polite, lateFinalDelay: 60 * time.Millisecond}, true},
-		{"late_final_polite_with_question_mark", mockOpenAIRoute{inputTranscript: polite + "?", lateFinalDelay: 60 * time.Millisecond}, false},
+		{"late_final_polite_with_question_mark", mockOpenAIRoute{inputTranscript: polite + "?", lateFinalDelay: 60 * time.Millisecond}, true},
+		{"late_final_imperative_no_question_mark", mockOpenAIRoute{inputTranscript: "Tell Build in Atlas to check the build", lateFinalDelay: 60 * time.Millisecond}, true},
+		{"late_final_imperative_with_question_mark", mockOpenAIRoute{inputTranscript: "Tell Build in Atlas to check the build?", lateFinalDelay: 60 * time.Millisecond}, true},
+		{"late_final_question_mark_only", mockOpenAIRoute{inputTranscript: "?", lateFinalDelay: 60 * time.Millisecond}, false},
+		{"late_final_read_question", mockOpenAIRoute{inputTranscript: "What did Build in Atlas say?", lateFinalDelay: 60 * time.Millisecond}, false},
+		{"late_final_pending_question", mockOpenAIRoute{inputTranscript: "Any pending replies?", lateFinalDelay: 60 * time.Millisecond}, false},
+		{"wrong_item_final_with_question_mark", mockOpenAIRoute{inputTranscript: polite + "?", lateFinalDelay: 60 * time.Millisecond, lateFinalWrongItem: true}, false},
+		{"missing_evidence_with_question_mark", mockOpenAIRoute{inputTranscript: polite + "?", evidenceMode: providertest.EvidenceNever}, false},
+		{"final_after_bounded_wait_with_question_mark", mockOpenAIRoute{inputTranscript: polite + "?", lateFinalDelay: openai.DefaultEvidenceWaitTimeout + 500*time.Millisecond}, false},
 		{"late_final_status_question", mockOpenAIRoute{inputTranscript: "Did Build in Atlas check the build?", lateFinalDelay: 60 * time.Millisecond}, false},
 		{"late_final_status_question_no_question_mark", mockOpenAIRoute{inputTranscript: "Did Build in Atlas check the build", lateFinalDelay: 60 * time.Millisecond}, false},
 		{"late_final_pending_summary_misrouted", mockOpenAIRoute{inputTranscript: "Summarize my pending replies", lateFinalDelay: 60 * time.Millisecond}, false},

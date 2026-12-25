@@ -67,6 +67,50 @@ func decideNonSpeech(in Input, okReason Reason) Verdict {
 	}
 }
 
+// interrogativeBodyWords open a clause that reads as a question rather than a
+// message to deliver; a terminal "?" never turns such a body into a draft.
+var interrogativeBodyWords = map[string]bool{
+	"who": true, "what": true, "when": true, "where": true, "why": true,
+	"how": true, "which": true, "is": true, "are": true, "was": true,
+	"were": true, "do": true, "does": true, "did": true, "can": true,
+	"could": true, "will": true, "would": true, "should": true,
+	"has": true, "have": true, "had": true,
+}
+
+// decideTerminalQuestion handles evidence that ends in "?". The question mark
+// is evidence of neither intent nor its absence: the utterance is re-decided
+// with the mark removed through the same closed grammar, polite-prefix
+// accounting, recipient grounding and verbatim body checks as an unpunctuated
+// request, and only an outcome of Draft is accepted. Every other outcome (and
+// any interrogative body) collapses to the no-intent verdict a question has
+// always produced, so a "?" can never add a prompt, a draft or a send.
+func decideTerminalQuestion(in Input) Verdict {
+	noIntent := quietOrNotice(in.DeliberateCommit, ReasonNoIntent)
+
+	text := strings.TrimRight(in.Evidence.Text, " \t\r\n")
+	text = strings.TrimRight(strings.TrimSuffix(text, "?"), " \t\r\n")
+	if strings.Contains(text, "?") {
+		return noIntent
+	}
+
+	ev := *in.Evidence
+	ev.Text = text
+	stripped := in
+	stripped.Evidence = &ev
+	v := decideSpeech(stripped)
+	if v.Kind != VerdictDraft {
+		return noIntent
+	}
+	if v.DraftBodyStart < 0 || v.DraftBodyEnd > len(text) || v.DraftBodyStart >= v.DraftBodyEnd {
+		return noIntent
+	}
+	body := tokenize(text[v.DraftBodyStart:v.DraftBodyEnd])
+	if len(body) > 0 && interrogativeBodyWords[body[0]] {
+		return noIntent
+	}
+	return v
+}
+
 func decideSpeech(in Input) Verdict {
 	// Step 0: Evidence availability and sealing invariants (fail closed).
 	if in.Evidence == nil {
@@ -100,9 +144,10 @@ func decideSpeech(in Input) Verdict {
 		return quietOrNotice(in.DeliberateCommit, ReasonNoIntent)
 	}
 
-	// Terminal "?" utterances are questions, not send commands.
+	// Terminal "?" utterances are questions unless they are a complete,
+	// verified send request that speech-to-text punctuated with a rising tone.
 	if strings.HasSuffix(raw, "?") {
-		return quietOrNotice(in.DeliberateCommit, ReasonNoIntent)
+		return decideTerminalQuestion(in)
 	}
 
 	// Step 1: Withdrawal and send-intent detection (takes precedence over any
