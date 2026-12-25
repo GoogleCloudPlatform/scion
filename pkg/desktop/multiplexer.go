@@ -259,11 +259,29 @@ func (m *SessionMultiplexer) ScheduleRenewal() {
 	}
 }
 
+// CheckLiveViewer verifies that connectionID is an active viewer connection on
+// this multiplexer's allocation belonging to principalID.
+func (m *SessionMultiplexer) CheckLiveViewer(allocationID, connectionID, principalID string) error {
+	m.mu.RLock()
+	closed := m.closed
+	m.mu.RUnlock()
+	if closed {
+		return fmt.Errorf("%w: desktop session closed", ErrTargetConnectionUnavailable)
+	}
+	return m.gate.CheckLiveViewer(allocationID, connectionID, principalID)
+}
+
 // ActivateOperator activates principalID on the host gate for allocationID,
-// expectedGen, and optional explicit drivingConnID, and immediately schedules
-// full-frame renewal for connected viewers so idle desktops progress without
-// upstream pixel change.
+// expectedGen, and an active drivingConnID belonging to principalID, and
+// immediately schedules full-frame renewal for connected viewers so idle
+// desktops progress without upstream pixel change.
 func (m *SessionMultiplexer) ActivateOperator(allocationID string, expectedGen int64, principalID, principalKind, drivingConnID string) error {
+	m.mu.RLock()
+	closed := m.closed
+	m.mu.RUnlock()
+	if closed {
+		return fmt.Errorf("%w: desktop session closed", ErrTargetConnectionUnavailable)
+	}
 	if err := m.gate.ActivateOperator(allocationID, expectedGen, principalID, principalKind, drivingConnID); err != nil {
 		return err
 	}

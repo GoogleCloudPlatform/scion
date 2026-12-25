@@ -30,6 +30,11 @@ import (
 // instance.
 var ErrInstanceMismatch = errors.New("desktop instance allocation_id mismatch")
 
+// ErrTargetConnectionUnavailable is returned when control pre-check or host
+// activation targets a connection_id that is absent, disconnected, or belongs
+// to a different principal on this desktop allocation.
+var ErrTargetConnectionUnavailable = errors.New("target viewer connection is unavailable")
+
 // Observation marker negotiation constants for correlated WebSocket RFB streams.
 const (
 	ObservationMarkerMessageType = "scion.observation_marker"
@@ -814,13 +819,34 @@ func (g *InputGate) pauseLocked(newControlGen int64) ControlAck {
 	}
 }
 
+// CheckLiveViewer verifies that connectionID is an active, currently connected
+// viewer session on allocationID belonging to principalID.
+func (g *InputGate) CheckLiveViewer(allocationID, connectionID, principalID string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err := g.checkInstanceLocked(allocationID); err != nil {
+		return err
+	}
+	if connectionID == "" || principalID == "" {
+		return fmt.Errorf("%w: connection_id and principal_id are required", ErrTargetConnectionUnavailable)
+	}
+	v, ok := g.viewers[connectionID]
+	if !ok {
+		return fmt.Errorf("%w: connection %q is not connected", ErrTargetConnectionUnavailable, connectionID)
+	}
+	if v.PrincipalID != principalID {
+		return fmt.Errorf("%w: connection %q belongs to principal %q, not %q", ErrTargetConnectionUnavailable, connectionID, v.PrincipalID, principalID)
+	}
+	return nil
+}
+
 // ActivateOperator enables principalID as the sole active operator for
-// expectedControlGen on allocationID, optionally binding an explicit
-// drivingConnID so only that designated tab/connection may inject input.
-// Rejects instance mismatches, generation mismatches, re-activation of a
-// generation for a different principal/driving connection, and activation while
-// not paused. Idempotent retries of the exact same decision succeed without
-// mutating state.
+// expectedControlGen on allocationID, binding an explicit live drivingConnID
+// belonging to principalID so only that designated tab/connection may inject
+// input. Rejects instance mismatches, generation mismatches, unavailable or
+// mismatched target connections, re-activation of a generation for a different
+// principal/driving connection, and activation while not paused. Idempotent
+// retries of the exact same decision succeed without mutating state.
 func (g *InputGate) ActivateOperator(allocationID string, expectedControlGen int64, principalID, principalKind, drivingConnID string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -836,8 +862,12 @@ func (g *InputGate) ActivateOperator(allocationID string, expectedControlGen int
 	if drivingConnID == "" {
 		return fmt.Errorf("driving_conn_id is required to activate operator")
 	}
-	if v, ok := g.viewers[drivingConnID]; ok && v.PrincipalID != principalID {
-		return fmt.Errorf("driving connection %q belongs to principal %q, not %q", drivingConnID, v.PrincipalID, principalID)
+	v, ok := g.viewers[drivingConnID]
+	if !ok {
+		return fmt.Errorf("%w: driving connection %q is not connected", ErrTargetConnectionUnavailable, drivingConnID)
+	}
+	if v.PrincipalID != principalID {
+		return fmt.Errorf("%w: driving connection %q belongs to principal %q, not %q", ErrTargetConnectionUnavailable, drivingConnID, v.PrincipalID, principalID)
 	}
 	if g.activatedGen == expectedControlGen {
 		if !g.controlPaused &&

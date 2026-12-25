@@ -374,8 +374,6 @@ func TestSimulation_SingleCaptureFanOut_BothConnectionOrdersAndReconnect(t *test
 			mux.Start(context.Background())
 			t.Cleanup(func() { _ = mux.Close() })
 
-			require.NoError(t, mux.Gate().ActivateOperator(allocID, 1, "driver", "human", "driver-conn"))
-
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				role := r.URL.Query().Get("role")
 				principal := r.URL.Query().Get("principal")
@@ -406,6 +404,11 @@ func TestSimulation_SingleCaptureFanOut_BothConnectionOrdersAndReconnect(t *test
 			// Both viewers saw the initial non-gray marker pixel (0x11 at offset 16).
 			assert.Equal(t, byte(0x11), driverFrame[16])
 			assert.Equal(t, byte(0x11), observerFrame[16])
+
+			// Activate driver now that its viewer connection is live, and consume renewed markers.
+			require.NoError(t, mux.ActivateOperator(allocID, 1, "driver", "human", driverMarker.ConnectionID))
+			_, driverMarker = readFrameAndMarker(t, driverWS)
+			_, observerMarker = readFrameAndMarker(t, observerWS)
 
 			// Push a new frame marker (0x77); both viewers must receive the updated binary frame
 			// while preserving their existing correlation tokens for obsSeq=1 (no ack starvation).
@@ -887,8 +890,8 @@ func TestSimulation_DuplicatePauseOnActivatedGenerationNeverUndoesActivation(t *
 	assert.True(t, ack2.Applied)
 	assert.True(t, ack2.Paused)
 
-	require.NoError(t, gate.ActivateOperator("alloc-dup", 2, "op-winner", "human", "v-win"))
 	gate.RegisterViewer("v-win", "op-winner", "human", "operator")
+	require.NoError(t, gate.ActivateOperator("alloc-dup", 2, "op-winner", "human", "v-win"))
 	deliverAndAckForUnitTest(t, gate, "alloc-dup", "v-win", "op-winner", live)
 
 	// Duplicate pause for already-activated generation 2 and lower generation 1
@@ -967,6 +970,9 @@ func TestSimulation_SameGenerationPrincipalReActivationRejected(t *testing.T) {
 
 	_, err := gate.PauseAndAcknowledge("alloc-samegen", 2)
 	require.NoError(t, err)
+
+	gate.RegisterViewer("c1", "op-1", "human", "operator")
+	gate.RegisterViewer("c2", "op-2", "human", "operator")
 
 	// First activation at G=2 for op-1 succeeds.
 	require.NoError(t, gate.ActivateOperator("alloc-samegen", 2, "op-1", "human", "c1"))
@@ -1983,4 +1989,85 @@ func TestComponent_ExclusiveViewerID_EvictionGuardedTeardownAndRevokedInputBlock
 	_ = wsNew.WriteMessage(websocket.BinaryMessage, EncodeRFBKeyEvent(true, 'X'))
 	time.Sleep(30 * time.Millisecond)
 	assert.Empty(t, src.InjectedEvents(), "revoked principal's disconnected connection must not inject input")
+}
+
+func TestSimulation_ActivateOperator_RejectsUnavailableOrMismatchedConnection(t *testing.T) {
+	live := MakeLiveTestFrame(32, 24, 1, 0x55)
+	src := NewSyntheticCaptureSource(live)
+	gate := NewInputGate(1, 1, src)
+	gate.SetInstanceID("alloc-live-check")
+	gate.UpdateFrame(live)
+
+	// 1. Nonexistent connection_id must fail with ErrTargetConnectionUnavailable and keep gate paused.
+	err := gate.CheckLiveViewer("alloc-live-check", "missing-conn", "op-1")
+	assert.ErrorIs(t, err, ErrTargetConnectionUnavailable)
+	err = gate.ActivateOperator("alloc-live-check", 1, "op-1", "human", "missing-conn")
+	assert.ErrorIs(t, err, ErrTargetConnectionUnavailable)
+	assert.True(t, gate.Status().ControlPaused)
+	assert.Empty(t, gate.Status().ActiveOperatorID)
+
+	// 2. Connection belonging to a different principal must fail with ErrTargetConnectionUnavailable.
+	gate.RegisterViewer("conn-op2", "op-2", "human", "operator")
+	err = gate.CheckLiveViewer("alloc-live-check", "conn-op2", "op-1")
+	assert.ErrorIs(t, err, ErrTargetConnectionUnavailable)
+	err = gate.ActivateOperator("alloc-live-check", 1, "op-1", "human", "conn-op2")
+	assert.ErrorIs(t, err, ErrTargetConnectionUnavailable)
+	assert.True(t, gate.Status().ControlPaused)
+	assert.Empty(t, gate.Status().ActiveOperatorID)
+
+	// 3. Disconnected connection must fail with ErrTargetConnectionUnavailable.
+	gate.RegisterViewer("conn-op1", "op-1", "human", "operator")
+	require.NoError(t, gate.CheckLiveViewer("alloc-live-check", "conn-op1", "op-1"))
+	gate.UnregisterViewer("conn-op1")
+	err = gate.ActivateOperator("alloc-live-check", 1, "op-1", "human", "conn-op1")
+	assert.ErrorIs(t, err, ErrTargetConnectionUnavailable)
+	assert.True(t, gate.Status().ControlPaused)
+	assert.Empty(t, gate.Status().ActiveOperatorID)
+}
+
+func TestBrokerDesktopManager_AllocationReleaseCount(t *testing.T) {
+	mgr := NewBrokerDesktopManager(BrokerDesktopConfig{
+		BrokerID:           "broker-rel",
+		TargetID:           "linux:broker-rel",
+		SupportedWorkloads: []string{"desktops"},
+		EnabledWorkloads:   []string{"desktops"},
+		MaxDesktops:        2,
+	})
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	alloc, err := mgr.ReserveAndCreate(context.Background(), "desk-rel-1", "ReleaseTest", 1, 1)
+	require.NoError(t, err)
+	assert.Equal(t, 0, mgr.AllocationReleaseCount(alloc.AllocationID))
+
+	var wg sync.WaitGroup
+	releasedCh := make(chan bool, 5)
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rel, delErr := mgr.DeleteAllocation(alloc.AllocationID)
+			assert.NoError(t, delErr)
+			releasedCh <- rel
+		}()
+	}
+	wg.Wait()
+	close(releasedCh)
+
+	trueCount := 0
+	for rel := range releasedCh {
+		if rel {
+			trueCount++
+		}
+	}
+	assert.Equal(t, 1, trueCount, "concurrent DeleteAllocation must return released=true strictly once")
+	assert.Equal(t, 1, mgr.AllocationReleaseCount(alloc.AllocationID), "per-allocation release count must transition 0 -> 1 strictly once")
+
+	// Sequential repeat must also return false and preserve count == 1.
+	relRepeat, err := mgr.DeleteAllocation(alloc.AllocationID)
+	require.NoError(t, err)
+	assert.False(t, relRepeat)
+	assert.Equal(t, 1, mgr.AllocationReleaseCount(alloc.AllocationID))
+	used, _, totalRel := mgr.CapacitySnapshot()
+	assert.Equal(t, 0, used)
+	assert.Equal(t, 1, totalRel)
 }

@@ -224,4 +224,61 @@ func TestDesktopStore_ControlCASConcurrencyCommitSyncDeleteParticipants(t *testi
 	assert.ErrorIs(t, err, store.ErrNotFound, "AdvanceDesktopControl on deleted desktop must return ErrNotFound")
 	_, err = st.CommitDesktopControl(ctx, d2.ID, 1, "", store.DesktopControlUpdate{ControlPaused: false, Status: store.DesktopStatusRunning})
 	assert.ErrorIs(t, err, store.ErrNotFound, "CommitDesktopControl on deleted desktop must return ErrNotFound")
+
+	// 9. CAS preconditions: RequireUnoccupied rejects pending or active rows;
+	// RequireActiveOperatorID rejects paused or different active driver.
+	curD1, err := st.GetDesktop(ctx, d1.ID)
+	require.NoError(t, err)
+	require.True(t, curD1.ControlPaused)
+
+	// Reserve paused/unoccupied d1 with RequireUnoccupied -> succeeds.
+	reservedD1, err := st.AdvanceDesktopControl(ctx, d1.ID, curD1.ControlGeneration, store.DesktopControlUpdate{
+		PendingOperatorID: "op-new",
+		ControlPaused:     true,
+		Status:            store.DesktopStatusPaused,
+		RequireUnoccupied: true,
+	})
+	require.NoError(t, err)
+
+	// Second RequireUnoccupied while pending MUST fail with ErrVersionConflict.
+	_, err = st.AdvanceDesktopControl(ctx, d1.ID, reservedD1.ControlGeneration, store.DesktopControlUpdate{
+		PendingOperatorID: "op-rival",
+		ControlPaused:     true,
+		Status:            store.DesktopStatusPaused,
+		RequireUnoccupied: true,
+	})
+	assert.ErrorIs(t, err, store.ErrVersionConflict, "RequireUnoccupied must reject pending desktop")
+
+	// Commit op-new as active, then verify RequireUnoccupied and wrong RequireActiveOperatorID both fail.
+	activeD1, err := st.CommitDesktopControl(ctx, d1.ID, reservedD1.ControlGeneration, "op-new", store.DesktopControlUpdate{
+		ActiveOperatorID:   "op-new",
+		ActiveOperatorKind: store.DesktopPrincipalHuman,
+		ControlPaused:      false,
+		Status:             store.DesktopStatusRunning,
+	})
+	require.NoError(t, err)
+
+	_, err = st.AdvanceDesktopControl(ctx, d1.ID, activeD1.ControlGeneration, store.DesktopControlUpdate{
+		PendingOperatorID: "other-op",
+		ControlPaused:     true,
+		Status:            store.DesktopStatusPaused,
+		RequireUnoccupied: true,
+	})
+	assert.ErrorIs(t, err, store.ErrVersionConflict, "RequireUnoccupied must reject occupied desktop")
+
+	_, err = st.AdvanceDesktopControl(ctx, d1.ID, activeD1.ControlGeneration, store.DesktopControlUpdate{
+		PendingOperatorID:       "other-op",
+		ControlPaused:           true,
+		Status:                  store.DesktopStatusPaused,
+		RequireActiveOperatorID: "not-the-active-driver",
+	})
+	assert.ErrorIs(t, err, store.ErrVersionConflict, "RequireActiveOperatorID must reject non-active driver")
+
+	pausedAgain, err := st.AdvanceDesktopControl(ctx, d1.ID, activeD1.ControlGeneration, store.DesktopControlUpdate{
+		ControlPaused:           true,
+		Status:                  store.DesktopStatusPaused,
+		RequireActiveOperatorID: "op-new",
+	})
+	require.NoError(t, err)
+	assert.True(t, pausedAgain.ControlPaused)
 }

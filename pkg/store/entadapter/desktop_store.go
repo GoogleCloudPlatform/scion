@@ -181,6 +181,8 @@ func (s *DesktopStore) CommitDesktopControl(ctx context.Context, id string, expe
 			desktop.DeletedAtIsNil(),
 			desktop.ControlGenerationEQ(expectedGen),
 			desktop.PendingOperatorIDEQ(expectedPending),
+			desktop.ControlPausedEQ(true),
+			desktop.ActiveOperatorIDEQ(""),
 		).
 		SetActiveOperatorID(update.ActiveOperatorID).
 		SetActiveOperatorKind(update.ActiveOperatorKind).
@@ -278,7 +280,22 @@ func (s *DesktopStore) AdvanceDesktopControl(ctx context.Context, id string, exp
 			desktop.IDEQ(id),
 			desktop.DeletedAtIsNil(),
 			desktop.ControlGenerationEQ(expectedGen),
-		).
+		)
+	if update.RequireUnoccupied {
+		q = q.Where(
+			desktop.ControlPausedEQ(true),
+			desktop.ActiveOperatorIDEQ(""),
+			desktop.PendingOperatorIDEQ(""),
+		)
+	}
+	if update.RequireActiveOperatorID != "" {
+		q = q.Where(
+			desktop.ControlPausedEQ(false),
+			desktop.ActiveOperatorIDEQ(update.RequireActiveOperatorID),
+			desktop.PendingOperatorIDEQ(""),
+		)
+	}
+	q = q.
 		SetControlGeneration(expectedGen + 1).
 		SetActiveOperatorID(update.ActiveOperatorID).
 		SetActiveOperatorKind(update.ActiveOperatorKind).

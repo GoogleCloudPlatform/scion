@@ -103,6 +103,15 @@ type DesktopControlUpdate struct {
 	PendingOperatorKind string
 	ControlPaused       bool
 	Status              string
+
+	// Optional CAS preconditions enforced atomically in AdvanceDesktopControl:
+	//   - RequireUnoccupied requires control_paused==true, active_operator_id=="",
+	//     and pending_operator_id=="" (used by /control/take).
+	//   - RequireActiveOperatorID (when non-empty) requires control_paused==false,
+	//     active_operator_id==RequireActiveOperatorID, and pending_operator_id==""
+	//     (used by /control/pass and non-owner driver /control/pause).
+	RequireUnoccupied       bool
+	RequireActiveOperatorID string
 }
 
 // DesktopStore defines persistence operations for Project Desktops and their

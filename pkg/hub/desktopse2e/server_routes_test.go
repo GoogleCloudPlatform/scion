@@ -256,8 +256,10 @@ func TestComponent_RealHubServer_DesktopLifecycleStreamHandoffConfirmDelete(t *t
 	require.Equal(t, http.StatusOK, ackR.StatusCode)
 	_ = ackR.Body.Close()
 
+	// Only the current active AGENT driver may call confirm-target; a human
+	// driver must receive 403 Forbidden.
 	confirmResp := doReq(http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/confirm-target", desktops.ConfirmTargetRequest{TargetID: "editor-main"})
-	assert.Equal(t, http.StatusOK, confirmResp.StatusCode)
+	assert.Equal(t, http.StatusForbidden, confirmResp.StatusCode)
 	_ = confirmResp.Body.Close()
 
 	// 5. Delete desktop via real Hub route -> closes stream & succeeds idempotently.
@@ -986,4 +988,279 @@ func TestComponent_RealHubServer_AdminSelfEnrollForbiddenAndServerDerivedGrantSo
 	require.NoError(t, json.NewDecoder(r.Body).Decode(&ownerGranted))
 	_ = r.Body.Close()
 	assert.Equal(t, "owner_grant", ownerGranted.GrantSource)
+}
+
+func TestComponent_RealHubServer_ControlAuthAfterDisconnect_AndUnavailableTarget(t *testing.T) {
+	client := enttest.NewClient(t)
+	st := entadapter.NewCompositeStore(client)
+	ctx := context.Background()
+
+	expPayload, err := json.Marshal(map[string]any{
+		"overrides": map[string]bool{
+			experiments.Desktops: true,
+		},
+	})
+	require.NoError(t, err)
+	_, err = st.UpsertHubSetting(ctx, "experiments", expPayload, "test", 0, "managed")
+	require.NoError(t, err)
+
+	proj := &store.Project{
+		ID:     uuid.NewString(),
+		Name:   "real-hub-member-resume",
+		Slug:   "real-hub-member-resume",
+		Labels: map[string]string{desktops.ProjectExperimentOptInLabel: "true"},
+	}
+	require.NoError(t, st.CreateProject(ctx, proj))
+
+	broker := &store.RuntimeBroker{
+		ID:     uuid.NewString(),
+		Name:   "flat-linux-member-resume",
+		Slug:   "flat-linux-member-resume",
+		Status: store.BrokerStatusOnline,
+		Capabilities: &store.BrokerCapabilities{
+			SupportedWorkloads: []string{"agents", "desktops"},
+			EnabledWorkloads:   []string{"agents", "desktops"},
+		},
+	}
+	require.NoError(t, st.CreateRuntimeBroker(ctx, broker))
+	require.NoError(t, st.AddProjectProvider(ctx, &store.ProjectProvider{
+		ProjectID:  proj.ID,
+		BrokerID:   broker.ID,
+		BrokerName: broker.Name,
+		Status:     store.BrokerStatusOnline,
+	}))
+
+	mgr := desktop.NewBrokerDesktopManager(desktop.BrokerDesktopConfig{
+		BrokerID:           broker.ID,
+		TargetID:           "linux:" + broker.ID,
+		SupportedWorkloads: []string{"agents", "desktops"},
+		EnabledWorkloads:   []string{"agents", "desktops"},
+		MaxDesktops:        2,
+		SourceFactory: func(ctx context.Context, desktopID, allocationID string) (desktop.CaptureSource, error) {
+			return desktop.NewSyntheticCaptureSource(desktop.MakeLiveTestFrame(32, 24, 1, 0x62)), nil
+		},
+	})
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	adapter := desktops.NewLocalBrokerAdapter()
+	adapter.RegisterBroker(broker.ID, mgr)
+
+	cfg := hub.DefaultServerConfig()
+	cfg.DevAuthToken = "scion_dev_0123456789abcdef0123456789abcdef"
+	cfg.Debug = true
+	cfg.DesktopBrokerAdapter = adapter
+	srv, err := hub.New(cfg, st)
+	require.NoError(t, err)
+	ops := hub.NewOperationalSettings(st, koanf.New("."), koanf.New("."))
+	_, err = ops.Refresh(ctx)
+	require.NoError(t, err)
+	srv.SetOperationalSettings(ops)
+	t.Cleanup(func() { _ = srv.Shutdown(context.Background()) })
+
+	httpSrv := httptest.NewServer(srv.Handler())
+	t.Cleanup(httpSrv.Close)
+
+	// Seed two ordinary project-members (Bob = operator, Carol = viewer):
+	// project-member has project:read, NOT project:update.
+	memberRD, err := st.GetRoleDefinitionByName(ctx, "project-member", store.RoleScopeProject)
+	require.NoError(t, err)
+
+	mintMember := func(email, name string) (*store.User, string, string) {
+		u := &store.User{
+			ID:          uuid.NewString(),
+			Email:       email,
+			DisplayName: name,
+			Role:        store.UserRoleMember,
+			Status:      store.UserStatusActive,
+		}
+		require.NoError(t, st.CreateUser(ctx, u))
+		rbID := uuid.NewString()
+		_, rbErr := st.CreateRoleBinding(ctx, &store.RoleBinding{
+			ID:               rbID,
+			RoleDefinitionID: memberRD.ID,
+			PrincipalType:    store.RoleBindingPrincipalUser,
+			PrincipalID:      u.ID,
+			ScopeType:        store.RoleScopeProject,
+			ScopeID:          proj.ID,
+		})
+		require.NoError(t, rbErr)
+		tok, _, tokErr := srv.GetUserTokenService().MintAccessToken(hub.UserTokenSubject{
+			UserID:      u.ID,
+			Email:       u.Email,
+			DisplayName: u.DisplayName,
+			Role:        u.Role,
+			ClientType:  hub.ClientTypeWeb,
+		})
+		require.NoError(t, tokErr)
+		return u, tok, rbID
+	}
+
+	bob, bobToken, bobBindingID := mintMember("bob-member@example.com", "Bob Member")
+	carol, carolToken, _ := mintMember("carol-viewer@example.com", "Carol Viewer")
+
+	doReqWithToken := func(token, method, path string, body any) *http.Response {
+		t.Helper()
+		var buf bytes.Buffer
+		if body != nil {
+			require.NoError(t, json.NewEncoder(&buf).Encode(body))
+		}
+		req, reqErr := http.NewRequest(method, httpSrv.URL+path, &buf)
+		require.NoError(t, reqErr)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, doErr := http.DefaultClient.Do(req)
+		require.NoError(t, doErr)
+		return resp
+	}
+
+	dialCorrelated := func(token, desktopID string) (*websocket.Conn, desktop.ObservationMarker) {
+		t.Helper()
+		wsURL := "ws" + strings.TrimPrefix(httpSrv.URL, "http") + "/api/v1/desktops/" + desktopID + "/stream?" + desktop.ObservationMarkerQueryParam + "=1"
+		hdr := http.Header{"Authorization": []string{"Bearer " + token}}
+		ws, _, dialErr := websocket.DefaultDialer.Dial(wsURL, hdr)
+		require.NoError(t, dialErr)
+		t.Cleanup(func() { _ = ws.Close() })
+		_, _, err := ws.ReadMessage() // RFB version
+		require.NoError(t, err)
+		require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, []byte("RFB 003.008\n")))
+		_, _, err = ws.ReadMessage() // security types
+		require.NoError(t, err)
+		require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, []byte{1}))
+		_, _, err = ws.ReadMessage() // security result
+		require.NoError(t, err)
+		require.NoError(t, ws.WriteMessage(websocket.BinaryMessage, []byte{1}))
+		_, _, err = ws.ReadMessage() // ServerInit
+		require.NoError(t, err)
+		_, _, err = ws.ReadMessage() // initial FramebufferUpdate
+		require.NoError(t, err)
+		mt, markerBytes, err := ws.ReadMessage() // initial ObservationMarker
+		require.NoError(t, err)
+		require.Equal(t, websocket.TextMessage, mt)
+		var m desktop.ObservationMarker
+		require.NoError(t, json.Unmarshal(markerBytes, &m))
+		return ws, m
+	}
+
+	// Owner creates desktop and enrolls Bob (operator, owner_grant) and Carol (viewer, owner_grant).
+	createResp := doReqWithToken(cfg.DevAuthToken, http.MethodPost, "/api/v1/projects/"+proj.ID+"/desktops", desktops.CreateDesktopRequest{
+		Name: "Member Resume Desk",
+	})
+	require.Equal(t, http.StatusCreated, createResp.StatusCode)
+	var created desktops.DesktopResponse
+	require.NoError(t, json.NewDecoder(createResp.Body).Decode(&created))
+	_ = createResp.Body.Close()
+
+	for _, p := range []desktops.AddParticipantRequest{
+		{PrincipalID: bob.ID, PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleOperator},
+		{PrincipalID: carol.ID, PrincipalKind: store.DesktopPrincipalHuman, Role: store.DesktopRoleViewer},
+	} {
+		r := doReqWithToken(cfg.DevAuthToken, http.MethodPost, "/api/v1/desktops/"+created.ID+"/participants", p)
+		require.Equal(t, http.StatusOK, r.StatusCode)
+		_ = r.Body.Close()
+	}
+
+	// 1. Take with nonexistent connection_id returns 409 target_connection_unavailable
+	//    and leaves GET at control_state=paused, active_operator_id="".
+	r := doReqWithToken(bobToken, http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/take", desktops.ControlRequest{
+		ConnectionID: "missing-tab-id",
+	})
+	assert.Equal(t, http.StatusConflict, r.StatusCode)
+	var eb struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.NewDecoder(r.Body).Decode(&eb))
+	_ = r.Body.Close()
+	assert.Equal(t, "target_connection_unavailable", eb.Error.Code)
+
+	getR := doReqWithToken(bobToken, http.MethodGet, "/api/v1/desktops/"+created.ID, nil)
+	var state desktops.DesktopResponse
+	require.NoError(t, json.NewDecoder(getR.Body).Decode(&state))
+	_ = getR.Body.Close()
+	assert.Equal(t, desktops.ControlStatePaused, state.ControlState)
+	assert.Empty(t, state.ActiveOperatorID)
+
+	// 2. Ordinary project-member Bob (without project:update) connects and resumes
+	//    paused desktop via POST /control/take -> 200 OK!
+	bobTab1, mBob1 := dialCorrelated(bobToken, created.ID)
+	bobTab2, mBob2 := dialCorrelated(bobToken, created.ID)
+	_ = bobTab2
+	carolWS, mCarol := dialCorrelated(carolToken, created.ID)
+	_ = carolWS
+
+	r = doReqWithToken(bobToken, http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/take", desktops.ControlRequest{
+		ConnectionID: mBob1.ConnectionID,
+	})
+	require.Equal(t, http.StatusOK, r.StatusCode, "ordinary project-member operator must resume paused desktop without project:update")
+	_ = r.Body.Close()
+
+	// 3. Sibling tab of Bob attempting Take while active -> 409 control_occupied.
+	r = doReqWithToken(bobToken, http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/take", desktops.ControlRequest{
+		ConnectionID: mBob2.ConnectionID,
+	})
+	assert.Equal(t, http.StatusConflict, r.StatusCode)
+	require.NoError(t, json.NewDecoder(r.Body).Decode(&eb))
+	_ = r.Body.Close()
+	assert.Equal(t, "control_occupied", eb.Error.Code)
+
+	// 4. Viewer Carol ack-observation succeeds (200) without granting control.
+	_, _, err = carolWS.ReadMessage() // renewed frame after Bob's take
+	require.NoError(t, err)
+	_, mCarolNewBytes, err := carolWS.ReadMessage()
+	require.NoError(t, err)
+	var mCarolNew desktop.ObservationMarker
+	require.NoError(t, json.Unmarshal(mCarolNewBytes, &mCarolNew))
+	_ = mCarol
+	ackR := doReqWithToken(carolToken, http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/ack-observation", desktops.AckObservationRequest{
+		ConnectionID:      mCarolNew.ConnectionID,
+		CorrelationToken:  mCarolNew.CorrelationToken,
+		ObservationSeq:    mCarolNew.ObservationSeq,
+		SessionGeneration: mCarolNew.SessionGeneration,
+		ControlGeneration: mCarolNew.ControlGeneration,
+		Width:             mCarolNew.Width,
+		Height:            mCarolNew.Height,
+	})
+	require.Equal(t, http.StatusOK, ackR.StatusCode)
+	_ = ackR.Body.Close()
+
+	// 5. Bob disconnects driving tab -> control pauses -> Bob reconnects and resumes again (200).
+	require.NoError(t, bobTab1.Close())
+	require.Eventually(t, func() bool {
+		gr := doReqWithToken(bobToken, http.MethodGet, "/api/v1/desktops/"+created.ID, nil)
+		defer func() { _ = gr.Body.Close() }()
+		var s desktops.DesktopResponse
+		if json.NewDecoder(gr.Body).Decode(&s) != nil {
+			return false
+		}
+		return s.ControlState == desktops.ControlStatePaused && s.ActiveOperatorID == ""
+	}, 2*time.Second, 20*time.Millisecond)
+
+	// Take with disconnected bobTab1 connection_id -> 409 target_connection_unavailable.
+	r = doReqWithToken(bobToken, http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/take", desktops.ControlRequest{
+		ConnectionID: mBob1.ConnectionID,
+	})
+	assert.Equal(t, http.StatusConflict, r.StatusCode)
+	require.NoError(t, json.NewDecoder(r.Body).Decode(&eb))
+	_ = r.Body.Close()
+	assert.Equal(t, "target_connection_unavailable", eb.Error.Code)
+
+	// Take with bobTab2 succeeds (200).
+	r = doReqWithToken(bobToken, http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/take", desktops.ControlRequest{
+		ConnectionID: mBob2.ConnectionID,
+	})
+	require.Equal(t, http.StatusOK, r.StatusCode)
+	_ = r.Body.Close()
+
+	// 6. Owner pauses (200), then remove Bob's project membership -> Bob is rejected (403).
+	r = doReqWithToken(cfg.DevAuthToken, http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/pause", nil)
+	require.Equal(t, http.StatusOK, r.StatusCode)
+	_ = r.Body.Close()
+
+	require.NoError(t, st.DeleteRoleBinding(ctx, bobBindingID))
+	r = doReqWithToken(bobToken, http.MethodPost, "/api/v1/desktops/"+created.ID+"/control/take", desktops.ControlRequest{
+		ConnectionID: mBob2.ConnectionID,
+	})
+	assert.Equal(t, http.StatusForbidden, r.StatusCode, "removed project member must be rejected with 403")
+	_ = r.Body.Close()
 }

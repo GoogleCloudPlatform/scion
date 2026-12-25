@@ -170,8 +170,22 @@ func (a *LocalBrokerAdapter) PauseAndAckControl(ctx context.Context, brokerID, d
 	return alloc.Mux.Gate().PauseAndAcknowledge(allocationID, newControlGen)
 }
 
+// CheckLiveViewer verifies that connectionID is an active viewer connection on
+// allocationID belonging to principalID before control activation.
+func (a *LocalBrokerAdapter) CheckLiveViewer(ctx context.Context, brokerID, desktopID, allocationID, connectionID, principalID string) error {
+	mgr, err := a.lookup(brokerID)
+	if err != nil {
+		return err
+	}
+	alloc, ok := mgr.GetByDesktopID(desktopID)
+	if !ok || alloc.Mux == nil {
+		return fmt.Errorf("desktop %q not found on broker %q", desktopID, brokerID)
+	}
+	return alloc.Mux.CheckLiveViewer(allocationID, connectionID, principalID)
+}
+
 // ActivateControl enables principalID on the host input gate for allocationID,
-// controlGen, and optional explicit drivingConnID, and schedules full-frame
+// controlGen, and explicit live drivingConnID, and schedules full-frame
 // renewal for connected viewers.
 func (a *LocalBrokerAdapter) ActivateControl(ctx context.Context, brokerID, desktopID, allocationID string, controlGen int64, principalID, principalKind, drivingConnID string) error {
 	mgr, err := a.lookup(brokerID)

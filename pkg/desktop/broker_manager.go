@@ -73,14 +73,15 @@ type pendingAllocation struct {
 //   - Releases capacity strictly once (idempotently) on delete and closes all
 //     live viewer streams.
 type BrokerDesktopManager struct {
-	mu           sync.Mutex
-	cfg          BrokerDesktopConfig
-	allocations  map[string]*BrokerAllocation  // keyed by allocationID
-	byDesktopID  map[string]*BrokerAllocation  // keyed by desktopID
-	pending      map[string]*pendingAllocation // in-flight creates keyed by desktopID
-	usedSlots    int
-	releaseCount int // total capacity slots released (for audit/verification)
-	closed       bool
+	mu                 sync.Mutex
+	cfg                BrokerDesktopConfig
+	allocations        map[string]*BrokerAllocation  // keyed by allocationID
+	byDesktopID        map[string]*BrokerAllocation  // keyed by desktopID
+	pending            map[string]*pendingAllocation // in-flight creates keyed by desktopID
+	allocationReleases map[string]int                // per-allocation release count (strictly 0 -> 1)
+	usedSlots          int
+	releaseCount       int // total capacity slots released (for audit/verification)
+	closed             bool
 }
 
 // NewBrokerDesktopManager creates a flat Runtime Broker desktop manager.
@@ -97,10 +98,11 @@ func NewBrokerDesktopManager(cfg BrokerDesktopConfig) *BrokerDesktopManager {
 		cfg.MaxDesktops = 4
 	}
 	return &BrokerDesktopManager{
-		cfg:         cfg,
-		allocations: make(map[string]*BrokerAllocation),
-		byDesktopID: make(map[string]*BrokerAllocation),
-		pending:     make(map[string]*pendingAllocation),
+		cfg:                cfg,
+		allocations:        make(map[string]*BrokerAllocation),
+		byDesktopID:        make(map[string]*BrokerAllocation),
+		pending:            make(map[string]*pendingAllocation),
+		allocationReleases: make(map[string]int),
 	}
 }
 
@@ -237,6 +239,7 @@ func (m *BrokerDesktopManager) DeleteAllocation(allocationID string) (released b
 		m.usedSlots--
 	}
 	m.releaseCount++
+	m.allocationReleases[allocationID]++
 	m.mu.Unlock()
 
 	if alloc.Mux != nil {
@@ -258,6 +261,7 @@ func (m *BrokerDesktopManager) Close() error {
 				m.usedSlots--
 			}
 			m.releaseCount++
+			m.allocationReleases[id]++
 			toClose = append(toClose, alloc)
 		}
 		delete(m.allocations, id)
@@ -296,4 +300,12 @@ func (m *BrokerDesktopManager) CapacitySnapshot() (used, max, releases int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.usedSlots, m.cfg.MaxDesktops, m.releaseCount
+}
+
+// AllocationReleaseCount returns the number of times broker capacity has been
+// released for allocationID (0 before release, strictly 1 after).
+func (m *BrokerDesktopManager) AllocationReleaseCount(allocationID string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.allocationReleases[allocationID]
 }

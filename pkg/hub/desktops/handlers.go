@@ -32,12 +32,45 @@ import (
 
 const maxDesktopJSONBytes = 64 * 1024 // 64 KiB
 
+type desktopDeleteLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
 // Handlers serves all Project Desktops HTTP and WebSocket endpoints.
 type Handlers struct {
 	deps Deps
 
 	hookMu           sync.RWMutex
 	beforeCommitHook func()
+
+	deleteMu    sync.Mutex
+	deleteLocks map[string]*desktopDeleteLock
+}
+
+func (h *Handlers) lockDesktopDelete(desktopID string) func() {
+	h.deleteMu.Lock()
+	if h.deleteLocks == nil {
+		h.deleteLocks = make(map[string]*desktopDeleteLock)
+	}
+	dl, ok := h.deleteLocks[desktopID]
+	if !ok {
+		dl = &desktopDeleteLock{}
+		h.deleteLocks[desktopID] = dl
+	}
+	dl.refs++
+	h.deleteMu.Unlock()
+
+	dl.mu.Lock()
+	return func() {
+		dl.mu.Unlock()
+		h.deleteMu.Lock()
+		dl.refs--
+		if dl.refs == 0 {
+			delete(h.deleteLocks, desktopID)
+		}
+		h.deleteMu.Unlock()
+	}
 }
 
 // NewHandlers constructs a Desktops Handlers instance and wires host-initiated
@@ -360,25 +393,25 @@ func (h *Handlers) HandleDesktopByID(w http.ResponseWriter, r *http.Request) {
 		if len(parts) == 3 && r.Method == http.MethodPost {
 			switch parts[2] {
 			case "take":
-				if !h.deps.AuthorizeProjectAccess(w, r, project, true) {
+				if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
 					return
 				}
-				h.handleControlTake(w, r, d, caller)
+				h.handleControlTake(w, r, project, d, caller)
 				return
 			case "pass":
-				if !h.deps.AuthorizeProjectAccess(w, r, project, true) {
+				if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
 					return
 				}
-				h.handleControlPass(w, r, d, caller)
+				h.handleControlPass(w, r, project, d, caller)
 				return
 			case "pause":
-				if !h.deps.AuthorizeProjectAccess(w, r, project, true) {
+				if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
 					return
 				}
 				h.handleControlPause(w, r, d, caller)
 				return
 			case "confirm-target":
-				if !h.deps.AuthorizeProjectAccess(w, r, project, true) {
+				if !h.deps.AuthorizeProjectAccess(w, r, project, false) {
 					return
 				}
 				h.handleControlConfirmTarget(w, r, d, caller)
@@ -583,6 +616,9 @@ func checkBrokerDesktopEligibility(b *store.RuntimeBroker) (errCode, errMsg stri
 // broker teardown succeeds. Repeat DELETEs safely retry teardown while
 // capacity_released==false and are idempotent once released.
 func (h *Handlers) deleteDesktop(w http.ResponseWriter, r *http.Request, d *store.Desktop) {
+	unlock := h.lockDesktopDelete(d.ID)
+	defer unlock()
+
 	deleting, err := h.deps.Store().MarkDesktopDeleting(r.Context(), d.ID, h.deps.Now())
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -733,7 +769,13 @@ func (h *Handlers) removeParticipant(w http.ResponseWriter, r *http.Request, d *
 	})
 }
 
-func (h *Handlers) handleControlTake(w http.ResponseWriter, r *http.Request, d *store.Desktop, caller Caller) {
+type controlTransitionOpts struct {
+	project                 *store.Project
+	requireUnoccupied       bool
+	requireActiveOperatorID string
+}
+
+func (h *Handlers) handleControlTake(w http.ResponseWriter, r *http.Request, project *store.Project, d *store.Desktop, caller Caller) {
 	var req ControlRequest
 	if err := decodeBoundedJSON(w, r, &req, true); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid_json", "invalid request body")
@@ -754,27 +796,39 @@ func (h *Handlers) handleControlTake(w http.ResponseWriter, r *http.Request, d *
 		writeErr(w, http.StatusBadRequest, "invalid_input", "connection_id is required to take control")
 		return
 	}
+	if !d.ControlPaused || d.ActiveOperatorID != "" || d.PendingOperatorID != "" {
+		writeErr(w, http.StatusConflict, "control_occupied", "desktop control is currently occupied or transferring")
+		return
+	}
+	if adapter := h.deps.BrokerAdapter(); adapter != nil {
+		if err := adapter.CheckLiveViewer(r.Context(), d.BrokerID, d.ID, d.AllocationID, connID, part.PrincipalID); errors.Is(err, desktop.ErrTargetConnectionUnavailable) {
+			writeErr(w, http.StatusConflict, "target_connection_unavailable", "target viewer connection is not connected on this desktop")
+			return
+		}
+	}
 
 	expectedGen := d.ControlGeneration
 	if req.ExpectedGeneration != nil {
 		expectedGen = *req.ExpectedGeneration
 	}
-	h.executeControlTransition(w, r, d, expectedGen, part.PrincipalID, part.PrincipalKind, connID, false)
+	h.executeControlTransition(w, r, d, expectedGen, part.PrincipalID, part.PrincipalKind, connID, false, controlTransitionOpts{
+		project:           project,
+		requireUnoccupied: true,
+	})
 }
 
-func (h *Handlers) handleControlPass(w http.ResponseWriter, r *http.Request, d *store.Desktop, caller Caller) {
+func (h *Handlers) handleControlPass(w http.ResponseWriter, r *http.Request, project *store.Project, d *store.Desktop, caller Caller) {
 	var req ControlRequest
 	if err := decodeBoundedJSON(w, r, &req, false); err != nil || strings.TrimSpace(req.TargetPrincipalID) == "" {
 		writeErr(w, http.StatusBadRequest, "invalid_input", "target_principal_id is required")
 		return
 	}
-	callerPart, err := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, caller.PrincipalID)
-	if err != nil {
+	if _, err := h.deps.Store().GetDesktopParticipant(r.Context(), d.ID, caller.PrincipalID); err != nil {
 		writeErr(w, http.StatusForbidden, "not_a_participant", "caller is not a participant on this desktop")
 		return
 	}
-	if callerPart.Role != store.DesktopRoleOwner && d.ActiveOperatorID != caller.PrincipalID {
-		writeErr(w, http.StatusForbidden, "not_authorized_to_pass", "only the active operator or desktop owner may pass control")
+	if d.ControlPaused || d.ActiveOperatorID != caller.PrincipalID || d.PendingOperatorID != "" {
+		writeErr(w, http.StatusForbidden, "not_authorized_to_pass", "only the current active operator may pass control")
 		return
 	}
 
@@ -792,12 +846,21 @@ func (h *Handlers) handleControlPass(w http.ResponseWriter, r *http.Request, d *
 		writeErr(w, http.StatusBadRequest, "invalid_input", "connection_id is required to pass control")
 		return
 	}
+	if adapter := h.deps.BrokerAdapter(); adapter != nil {
+		if err := adapter.CheckLiveViewer(r.Context(), d.BrokerID, d.ID, d.AllocationID, connID, targetPart.PrincipalID); errors.Is(err, desktop.ErrTargetConnectionUnavailable) {
+			writeErr(w, http.StatusConflict, "target_connection_unavailable", "target viewer connection is not connected on this desktop")
+			return
+		}
+	}
 
 	expectedGen := d.ControlGeneration
 	if req.ExpectedGeneration != nil {
 		expectedGen = *req.ExpectedGeneration
 	}
-	h.executeControlTransition(w, r, d, expectedGen, targetPart.PrincipalID, targetPart.PrincipalKind, connID, false)
+	h.executeControlTransition(w, r, d, expectedGen, targetPart.PrincipalID, targetPart.PrincipalKind, connID, false, controlTransitionOpts{
+		project:                 project,
+		requireActiveOperatorID: caller.PrincipalID,
+	})
 }
 
 func (h *Handlers) handleControlPause(w http.ResponseWriter, r *http.Request, d *store.Desktop, caller Caller) {
@@ -812,7 +875,8 @@ func (h *Handlers) handleControlPause(w http.ResponseWriter, r *http.Request, d 
 		writeErr(w, http.StatusForbidden, "not_a_participant", "caller is not a participant on this desktop")
 		return
 	}
-	if callerPart.Role != store.DesktopRoleOwner && d.ActiveOperatorID != caller.PrincipalID {
+	isActiveDriver := !d.ControlPaused && d.ActiveOperatorID == caller.PrincipalID && d.PendingOperatorID == ""
+	if callerPart.Role != store.DesktopRoleOwner && !isActiveDriver {
 		writeErr(w, http.StatusForbidden, "not_authorized_to_pause", "only the active operator or desktop owner may pause control")
 		return
 	}
@@ -821,7 +885,11 @@ func (h *Handlers) handleControlPause(w http.ResponseWriter, r *http.Request, d 
 	if req.ExpectedGeneration != nil {
 		expectedGen = *req.ExpectedGeneration
 	}
-	h.executeControlTransition(w, r, d, expectedGen, "", "", "", true)
+	opts := controlTransitionOpts{}
+	if callerPart.Role != store.DesktopRoleOwner {
+		opts.requireActiveOperatorID = caller.PrincipalID
+	}
+	h.executeControlTransition(w, r, d, expectedGen, "", "", "", true, opts)
 }
 
 func (h *Handlers) handleControlConfirmTarget(w http.ResponseWriter, r *http.Request, d *store.Desktop, caller Caller) {
@@ -837,6 +905,10 @@ func (h *Handlers) handleControlConfirmTarget(w http.ResponseWriter, r *http.Req
 	}
 	if !store.DesktopRoleCanOperate(part.Role) {
 		writeErr(w, http.StatusForbidden, "viewer_cannot_operate", "viewers cannot confirm input targets")
+		return
+	}
+	if caller.PrincipalKind != store.DesktopPrincipalAgent || d.ControlPaused || d.ActiveOperatorID != caller.PrincipalID || d.PendingOperatorID != "" {
+		writeErr(w, http.StatusForbidden, "active_agent_driver_required", "only the current active agent driver may confirm target")
 		return
 	}
 	adapter := h.deps.BrokerAdapter()
@@ -923,17 +995,23 @@ func (h *Handlers) handleControlAckObservation(w http.ResponseWriter, r *http.Re
 //     is strictly behind G without incrementing).
 //  6. Host activation at committed G (invalidating observation readiness and
 //     scheduling full-frame renewal).
-func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Request, d *store.Desktop, expectedGen int64, targetID, targetKind, drivingConnID string, pauseOnly bool) {
+func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Request, d *store.Desktop, expectedGen int64, targetID, targetKind, drivingConnID string, pauseOnly bool, opts controlTransitionOpts) {
 	updated, err := h.deps.Store().AdvanceDesktopControl(r.Context(), d.ID, expectedGen, store.DesktopControlUpdate{
-		ActiveOperatorID:    "",
-		ActiveOperatorKind:  "",
-		PendingOperatorID:   targetID,
-		PendingOperatorKind: targetKind,
-		ControlPaused:       true,
-		Status:              store.DesktopStatusPaused,
+		ActiveOperatorID:        "",
+		ActiveOperatorKind:      "",
+		PendingOperatorID:       targetID,
+		PendingOperatorKind:     targetKind,
+		ControlPaused:           true,
+		Status:                  store.DesktopStatusPaused,
+		RequireUnoccupied:       opts.requireUnoccupied,
+		RequireActiveOperatorID: opts.requireActiveOperatorID,
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrVersionConflict) {
+			if opts.requireUnoccupied {
+				writeErr(w, http.StatusConflict, "control_occupied", "desktop control is currently occupied or transferring")
+				return
+			}
 			writeErr(w, http.StatusConflict, "control_generation_conflict", "control generation changed concurrently")
 			return
 		}
@@ -982,11 +1060,29 @@ func (h *Handlers) executeControlTransition(w http.ResponseWriter, r *http.Reque
 		hook()
 	}
 
-	// Recheck target participant eligibility immediately before commit.
+	// Recheck project access, target participant eligibility, and target viewer
+	// liveness immediately before commit.
+	if opts.project != nil {
+		latestProj, projErr := h.deps.Store().GetProject(r.Context(), opts.project.ID)
+		if projErr != nil {
+			h.supersedeAbandonedPending(r.Context(), updated, adapter)
+			writeErr(w, http.StatusNotFound, "not_found", "desktop project not found")
+			return
+		}
+		if !h.deps.AuthorizeProjectAccess(w, r, latestProj, false) {
+			h.supersedeAbandonedPending(r.Context(), updated, adapter)
+			return
+		}
+	}
 	targetPart, partErr := h.deps.Store().GetDesktopParticipant(r.Context(), updated.ID, targetID)
 	if partErr != nil || !store.DesktopRoleCanOperate(targetPart.Role) {
 		h.supersedeAbandonedPending(r.Context(), updated, adapter)
 		writeErr(w, http.StatusForbidden, "target_ineligible", "target participant is no longer eligible to operate")
+		return
+	}
+	if liveErr := adapter.CheckLiveViewer(r.Context(), updated.BrokerID, updated.ID, updated.AllocationID, drivingConnID, targetID); errors.Is(liveErr, desktop.ErrTargetConnectionUnavailable) {
+		h.supersedeAbandonedPending(r.Context(), updated, adapter)
+		writeErr(w, http.StatusConflict, "target_connection_unavailable", "target viewer connection disconnected before control activation")
 		return
 	}
 
@@ -1038,7 +1134,7 @@ func (h *Handlers) supersedeAbandonedPending(ctx context.Context, updated *store
 // G+1 so the DB never remains stuck durable-active while the host is paused.
 func (h *Handlers) activateCommittedControl(w http.ResponseWriter, r *http.Request, committed *store.Desktop, adapter BrokerAdapter, targetID, targetKind, drivingConnID string, ack *desktop.ControlAck) {
 	err := adapter.ActivateControl(r.Context(), committed.BrokerID, committed.ID, committed.AllocationID, committed.ControlGeneration, targetID, targetKind, drivingConnID)
-	if err != nil {
+	if err != nil && !errors.Is(err, desktop.ErrTargetConnectionUnavailable) {
 		// Non-speculative idempotent retry at the same committed generation.
 		err = adapter.ActivateControl(r.Context(), committed.BrokerID, committed.ID, committed.AllocationID, committed.ControlGeneration, targetID, targetKind, drivingConnID)
 	}
@@ -1055,6 +1151,10 @@ func (h *Handlers) activateCommittedControl(w http.ResponseWriter, r *http.Reque
 		})
 		if supErr == nil {
 			_, _ = adapter.PauseAndAckControl(r.Context(), superseded.BrokerID, superseded.ID, superseded.AllocationID, superseded.ControlGeneration)
+		}
+		if errors.Is(err, desktop.ErrTargetConnectionUnavailable) {
+			writeErr(w, http.StatusConflict, "target_connection_unavailable", "target viewer connection disconnected before control activation")
+			return
 		}
 		writeErr(w, http.StatusServiceUnavailable, "host_activate_failed", "host failed to activate committed operator; control paused for reconciliation")
 		return
