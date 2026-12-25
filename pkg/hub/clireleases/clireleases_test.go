@@ -29,6 +29,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -1051,5 +1052,92 @@ func TestRedactURLAndErrorString(t *testing.T) {
 	}
 	if !strings.Contains(got, "https://example.com/dl") {
 		t.Errorf("RedactErrorString stripped safe URL host/path: %q", got)
+	}
+}
+
+func TestCheckReleaseDownloadRedirect_RejectsUserinfoNonASCIIAndPercentHost(t *testing.T) {
+	// Plain allowed redirect succeeds.
+	okReq := &http.Request{
+		URL:    &url.URL{Scheme: "https", Host: "objects.githubusercontent.com", Path: "/asset"},
+		Header: http.Header{"Authorization": []string{"Bearer secret"}},
+	}
+	if err := checkReleaseDownloadRedirect(okReq, []*http.Request{{}}); err != nil {
+		t.Fatalf("allowed redirect rejected: %v", err)
+	}
+	if okReq.Header.Get("Authorization") != "" {
+		t.Fatalf("Authorization header was not stripped on redirect")
+	}
+
+	cases := []struct {
+		name string
+		u    *url.URL
+	}{
+		{
+			name: "userinfo",
+			u:    &url.URL{Scheme: "https", User: url.UserPassword("user", "pass"), Host: "objects.githubusercontent.com", Path: "/asset"},
+		},
+		{
+			name: "non_ascii_host",
+			u:    &url.URL{Scheme: "https", Host: "objects.githubuserc\u00f6ntent.com", Path: "/asset"},
+		},
+		{
+			name: "non_ascii_subdomain_on_allowed_suffix",
+			u:    &url.URL{Scheme: "https", Host: "\u00fc.githubusercontent.com", Path: "/asset"},
+		},
+		{
+			name: "percent_encoded_host",
+			u:    &url.URL{Scheme: "https", Host: "objects%2egithubusercontent.com", Path: "/asset"},
+		},
+		{
+			name: "percent_in_subdomain_on_allowed_suffix",
+			u:    &url.URL{Scheme: "https", Host: "a%2fb.githubusercontent.com", Path: "/asset"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := &http.Request{URL: tc.u, Header: http.Header{}}
+			if err := checkReleaseDownloadRedirect(req, []*http.Request{{}}); err == nil {
+				t.Errorf("checkReleaseDownloadRedirect(%s) = nil, want error", tc.u.String())
+			}
+		})
+	}
+}
+
+func TestMirrorRelease_RejectsInvalidGitHubRepoBeforeDownload(t *testing.T) {
+	badRepos := []string{
+		"../evil",
+		"owner/repo?x=1",
+		"owner/..",
+		"-bad/repo",
+		"owner/repo/extra",
+	}
+	for _, repo := range badRepos {
+		t.Run(repo, func(t *testing.T) {
+			svc, _, deps, _ := newLocalTestEnv(t)
+			deps.repo = repo
+			deps.relSrc = &fakeReleaseSource{
+				releases: map[string]*maintenance.Release{
+					"v0.12.0": {
+						Tag: "v0.12.0",
+						Assets: []maintenance.ReleaseAsset{
+							{Name: "SHA256SUMS", URL: "https://github.com/" + repo + "/releases/download/v0.12.0/SHA256SUMS"},
+						},
+					},
+				},
+			}
+			downloads := 0
+			deps.dlClient = &http.Client{
+				Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+					downloads++
+					return nil, fmt.Errorf("download should not be called")
+				}),
+			}
+			if _, err := svc.MirrorRelease(context.Background(), "v0.12.0", "admin@example.com", "u-1"); err == nil {
+				t.Fatalf("MirrorRelease(repo=%q) = nil, want error", repo)
+			}
+			if downloads != 0 {
+				t.Fatalf("MirrorRelease(repo=%q) issued %d asset download(s); want 0", repo, downloads)
+			}
+		})
 	}
 }

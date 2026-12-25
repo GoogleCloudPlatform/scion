@@ -393,3 +393,73 @@ func TestCLIReleases_EndToEnd_HeadersAuditAndLogRedaction(t *testing.T) {
 	assert.NoError(t, nilLogger.LogCLIReleaseEvent(context.Background(), &CLIReleaseEvent{}))
 	assert.NoError(t, l.LogCLIReleaseEvent(context.Background(), nil))
 }
+
+// unclassifiedUserIdentity implements UserIdentity without matching any known
+// concrete principal type, so credentialContextForIdentity returns an empty Kind.
+type unclassifiedUserIdentity struct {
+	*AuthenticatedUser
+}
+
+func TestCLIReleases_ClientCredentialAllowlist(t *testing.T) {
+	srv, _, admin, member, _ := cliReleasesTestServer(t, true)
+
+	// Seed an enabled pinned release so allowed callers get 200.
+	rec := doRequestAsUser(t, srv, admin, http.MethodPut, "/api/v1/admin/maintenance/cli-releases/config", map[string]any{
+		"enabled":    true,
+		"mode":       "pinned",
+		"pinned_tag": "v0.12.0",
+	})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	tgz := makeCLITestTarGz(t, []byte("scion-binary-v0.12.0"))
+	upRec := doCLIReleaseRequestAsUser(t, srv, admin, http.MethodPost, "/api/v1/admin/maintenance/cli-releases/v0.12.0/assets/linux/amd64", tgz)
+	require.Equal(t, http.StatusOK, upRec.Code, upRec.Body.String())
+
+	callManifest := func(fn func(context.Context) context.Context) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/cli-releases/manifest", nil)
+		req = req.WithContext(fn(req.Context()))
+		w := httptest.NewRecorder()
+		srv.mux.ServeHTTP(w, req)
+		return w
+	}
+
+	// Unclassified / empty CredentialKind -> 403
+	unclassified := &unclassifiedUserIdentity{AuthenticatedUser: userIdentForTest(member)}
+	require.Empty(t, credentialContextForIdentity(unclassified).Kind, "precondition: custom UserIdentity must classify to empty CredentialKind")
+	w := callManifest(func(c context.Context) context.Context {
+		return contextWithIdentity(c, unclassified)
+	})
+	assert.Equal(t, http.StatusForbidden, w.Code, "empty/unclassified CredentialKind must be denied with 403")
+
+	// Non-allowed CredentialContext kinds paired with a UserIdentity -> 403
+	deniedKinds := []CredentialKind{
+		CredentialKindFederation,
+		CredentialKindHubDelivery,
+		CredentialKindSCIM,
+		CredentialKindOAuth,
+		CredentialKindBroker,
+		CredentialKindAgentJWT,
+		CredentialKindDelegatedAgent,
+	}
+	for _, kind := range deniedKinds {
+		w := callManifest(func(c context.Context) context.Context {
+			c = contextWithIdentity(c, userIdentForTest(member))
+			return contextWithCredentialContext(c, CredentialContext{Kind: kind})
+		})
+		assert.Equal(t, http.StatusForbidden, w.Code, "CredentialKind %q must be denied with 403", kind)
+	}
+
+	// Allowlisted user credential kinds -> 200
+	allowedKinds := []CredentialKind{
+		CredentialKindInteractive,
+		CredentialKindDev,
+		CredentialKindUAT,
+	}
+	for _, kind := range allowedKinds {
+		w := callManifest(func(c context.Context) context.Context {
+			c = contextWithIdentity(c, userIdentForTest(member))
+			return contextWithCredentialContext(c, CredentialContext{Kind: kind})
+		})
+		assert.Equal(t, http.StatusOK, w.Code, "CredentialKind %q should be admitted with 200", kind)
+	}
+}

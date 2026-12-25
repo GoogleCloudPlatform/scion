@@ -27,6 +27,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -44,6 +45,12 @@ const (
 	defaultGitHubRepo      = "GoogleCloudPlatform/scion"
 	defaultDownloadTimeout = 5 * time.Minute
 )
+
+var validGitHubRepoRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$`)
+
+func isValidGitHubRepo(repo string) bool {
+	return validGitHubRepoRE.MatchString(repo) && !strings.Contains(repo, "..")
+}
 
 // HubSettingStore is the minimal subset of store.Store needed by Service.
 type HubSettingStore interface {
@@ -682,6 +689,9 @@ func (s *Service) mirrorReleaseInner(
 	}
 
 	repo := s.githubRepo()
+	if !isValidGitHubRepo(repo) {
+		return nil, fmt.Errorf("invalid GitHub repo %q (want owner/name)", repo)
+	}
 	sumsAsset, ok := rel.Asset(maintenance.ChecksumsAssetName)
 	if !ok {
 		return nil, fmt.Errorf("release %s is missing %s", tag, maintenance.ChecksumsAssetName)
@@ -1113,11 +1123,31 @@ func isAllowedGitHubDownloadHost(host string) bool {
 	return host == "githubusercontent.com" || strings.HasSuffix(host, ".githubusercontent.com")
 }
 
+func isASCIIHostnameWithoutPercent(host string) bool {
+	if host == "" {
+		return false
+	}
+	for i := 0; i < len(host); i++ {
+		b := host[i]
+		if b >= 0x80 || b == '%' {
+			return false
+		}
+	}
+	return true
+}
+
 func checkReleaseDownloadRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) > maintenance.MaxReleaseRedirects {
 		return fmt.Errorf("too many redirects (more than %d)", maintenance.MaxReleaseRedirects)
 	}
-	if req.URL.Scheme != "https" || !isAllowedGitHubDownloadHost(req.URL.Hostname()) {
+	if req.URL.User != nil {
+		return fmt.Errorf("refusing redirect to %s (userinfo is not allowed)", RedactURL(req.URL.String()))
+	}
+	host := req.URL.Hostname()
+	if !isASCIIHostnameWithoutPercent(host) {
+		return fmt.Errorf("refusing redirect to %s (non-ASCII or percent-encoded host is not allowed)", RedactURL(req.URL.String()))
+	}
+	if req.URL.Scheme != "https" || !isAllowedGitHubDownloadHost(host) {
 		return fmt.Errorf("refusing redirect to %s (only https://*.githubusercontent.com is allowed)", RedactURL(req.URL.String()))
 	}
 	// Strip sensitive headers on redirect.

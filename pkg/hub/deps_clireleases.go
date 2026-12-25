@@ -96,10 +96,19 @@ func (d cliReleasesDeps) Now() time.Time {
 	return time.Now().UTC()
 }
 
+func isAllowedCLIReleaseCredentialKind(k CredentialKind) bool {
+	switch k {
+	case CredentialKindInteractive, CredentialKindDev, CredentialKindUAT:
+		return true
+	default:
+		return false
+	}
+}
+
 // RequireUserIdentity enforces that client-facing /api/v1/cli-releases/*
 // endpoints are accessed exclusively by authenticated human/CLI UserIdentity
-// callers, returning 401 when unauthenticated and 403 for AgentIdentity,
-// BrokerIdentity, delegated agents, and Broker-OBO.
+// callers with an allowlisted user credential kind, returning 401 when
+// unauthenticated and 403 for all other identities or credential kinds.
 func (d cliReleasesDeps) RequireUserIdentity(w http.ResponseWriter, r *http.Request) (clireleases.Caller, bool) {
 	ctx := r.Context()
 	identity := GetIdentityFromContext(ctx)
@@ -120,8 +129,11 @@ func (d cliReleasesDeps) RequireUserIdentity(w http.ResponseWriter, r *http.Requ
 		Forbidden(w)
 		return clireleases.Caller{}, false
 	}
-	switch credentialContextForIdentity(identity).Kind {
-	case CredentialKindBroker, CredentialKindAgentJWT, CredentialKindDelegatedAgent, CredentialKindSCIM, CredentialKindOAuth:
+	if !isAllowedCLIReleaseCredentialKind(credentialContextForIdentity(identity).Kind) {
+		Forbidden(w)
+		return clireleases.Caller{}, false
+	}
+	if reqCred := GetCredentialContextFromContext(ctx); reqCred.Kind != "" && !isAllowedCLIReleaseCredentialKind(reqCred.Kind) {
 		Forbidden(w)
 		return clireleases.Caller{}, false
 	}
