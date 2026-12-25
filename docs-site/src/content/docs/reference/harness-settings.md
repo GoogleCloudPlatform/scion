@@ -350,6 +350,14 @@ for the full chain.
 
 On Kubernetes, a harness can mount a separate read-only OCI bundle in `volumes` with `type: image`. Its `pull_policy` defaults to the container's resolved policy. See the [operator example with `PATH`](/scion/hosted/ha/kubernetes/#image-volumes).
 
+### CLI discovery in pre-start hooks
+
+A CLI that works in the agent's shell can still fail a version check in a [pre-start hook](/scion/hosted/user/pre-start-hooks/#hook-environment). `sciontool` withholds harness-config environment variables from hooks using `SCION_HOOK_WITHHELD_ENV`. Don't rely on a `PATH` or executable override supplied by the harness-config to locate a mounted CLI during provisioning.
+
+For example, the Antigravity provisioner runs `agy --version`. If your bundle contains `bin/agy` and you mount it at `/opt/scion-harness`, install a wrapper at `/usr/local/bin/agy` in the agent image. Have it run `/opt/scion-harness/bin/agy` even when the override is absent. Report a missing executable rather than silently running a different release. The mount path is your choice, not a Scion default.
+
+[Verify the bundle](/scion/hosted/ha/kubernetes/#verify-a-harness-bundle) with a real agent launch as well as a shell check.
+
 ### Thinking Level Map (`thinking`)
 
 Scion carries the thinking level as a harness-agnostic integer from 0 to 100 (`--thinking-level` on

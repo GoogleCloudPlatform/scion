@@ -972,7 +972,9 @@ Use `type: image` to mount your own OCI bundle in the `agent` container without 
 - **Cluster and nodes:** [Kubernetes image volumes](https://kubernetes.io/docs/concepts/storage/volumes/#image) are beta and enabled by default in 1.35, and stable in 1.36. The node's container runtime must also support image volumes.
 - **Admission:** [GKE Autopilot](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/autopilot-security) allows `image` volumes starting at `1.37.2-gke.1042000`. This minimum does not apply to GKE Standard. The documented [Restricted volume allowlist](https://kubernetes.io/docs/concepts/security/pod-security-standards/#restricted) omits `image`. Check the policies enforced in the target namespace.
 
-Have a Hub admin enable [the server experiment](/scion/reference/experiments/#server-experiments-with-notes) with `scion hub experiments enable broker.k8s_oci_image_volumes`. Standalone (non-Hub) Kubernetes launches without Hub dispatch state fail closed and are currently refused while this experiment gate is active (`image volumes require the broker.k8s_oci_image_volumes experiment on the Hub`). Hosted servers accept image volumes only from [operator-controlled sources](/scion/reference/orchestrator-settings/#volumes-in-agent-config-on-a-hosted-server); member-written agent configs, project harness configs and template-bundled harness configs are refused even when the experiment is enabled. For example, set `PATH` explicitly in global `settings.yaml` and substitute your published images:
+Have a Hub admin enable [the server experiment](/scion/reference/experiments/#server-experiments-with-notes) with `scion hub experiments enable broker.k8s_oci_image_volumes`. The Runtime Broker refuses starts and restarts that request an image volume unless the Hub enables it for that dispatch. On hosted servers, only [operator-controlled sources](/scion/reference/orchestrator-settings/#volumes-in-agent-config-on-a-hosted-server) can declare image volumes, even with the experiment enabled.
+
+This example in global `settings.yaml` puts the mounted CLI directly on the workload's `PATH`. Substitute your own images. If your agent image provides a wrapper, keep the wrapper first on `PATH` instead and have it run the mounted executable by absolute path.
 
 ```yaml
 harness_configs:
@@ -995,11 +997,14 @@ harness_configs:
 - **Registry:** `source` follows the agent image's digest and tag rules and the operator's [`image_registry`](/scion/reference/settings-precedence/#image-registry-order) rewrite for short names. For a short name without a registry hostname (no `.` or `:` in the first segment, such as `my-org/cli-bundle:v2.1`), `image_registry` rewrites using only the basename (`cli-bundle:v2.1`), matching `container.Image`; use a fully qualified reference to preserve intermediate path segments. Scion preserves pinned digests and checks both resolved references against [`agent_policy.allowed_image_prefixes`](/scion/reference/orchestrator-settings/#agent-policy-agent_policy) when set. For reproducibility, pin the bundle with `@sha256:` and 64 lowercase hex digits. Verify signatures separately.
 - **Private bundles:** Kubernetes uses the Pod's `imagePullSecrets` for both the container and the bundle, including secrets inherited from its ServiceAccount. Scion adds no per-volume credential setting.
 
-**Verify on an authorized test cluster with the target policies:**
+#### Verify a harness bundle
 
-1. Start an agent and confirm Pod admission, a successful pull of the pinned digest and a read-only mount at the expected path.
-2. As the non-root agent, read a bundled file and confirm a write fails. A readable mount may be `noexec`; test the actual binary (here, `/opt/scion-harness/bin/claude --version`) and confirm `command -v claude` selects it.
-3. Change only the bundle digest, recreate the Pod and confirm the new version with the same agent image.
+Test each harness on each agent image you plan to use. A Pod can be ready even if the harness fails during provisioning.
+
+1. Start an agent through the Hub with the intended authentication method. Check the admitted Pod's image volume reference and read-only mount. Confirm the [pre-start version check](/scion/reference/harness-settings/#cli-discovery-in-pre-start-hooks) succeeds if the harness runs one.
+2. As the non-root agent, read a bundled file and confirm a write fails. A readable mount may be `noexec`. For the example above, compare `command -v claude`, `claude --version` and `/opt/scion-harness/bin/claude --version`. If you use a wrapper, the first command should locate the wrapper and both version commands should agree.
+3. Run a small task through Scion and check its result. For native executables, check the agent image's architecture and shared libraries. For package-based CLIs such as Codex or Gemini CLI, check the interpreter, dependencies and launcher links from the workspace. Keep caches and session files outside the mount.
+4. Keep the first agent running. Change only the bundle digest and start a second agent. Check that the agent image digest is unchanged and each agent reports its expected CLI version. To test rollback, restore the original bundle digest and start a third agent.
 
 **Troubleshooting:** Check the launch code and reason. For kubelet failures, also inspect the Pod's Events.
 
