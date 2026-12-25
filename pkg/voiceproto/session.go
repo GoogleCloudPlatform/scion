@@ -314,6 +314,8 @@ type activePlaybackState struct {
 	CaptionSpanID string
 	CaptionCorr   captionCorrelation
 	RecapID       string
+	// StartedAt is when this playback began, used to bound the idle grace.
+	StartedAt time.Time
 }
 
 type stopPlaybackOptions struct {
@@ -2154,10 +2156,16 @@ func (s *Session) DeliverDelayedReply(ctx context.Context, reply IncomingReply) 
 	// explicit selection / catch-up on return), emit ZERO audio. If connected and
 	// reconciled while away, emit the card silently so the client can display it
 	// without generating audio.
-	if !s.connected || !s.reconciled || !s.userPresent {
+	// A reply arriving after the idle deadline is never presented on the
+	// expiring session; it stays pending for the next authorized session.
+	idleExpired := s.idleExpiredLocked(s.clock())
+	if !s.connected || !s.reconciled || !s.userPresent || idleExpired {
 		holdReason := "await_selection"
 		if !s.userPresent {
 			holdReason = "away"
+		}
+		if idleExpired {
+			holdReason = "session_expiring"
 		}
 		s.emitReplyDiagLocked(ReplyDiagEvent{
 			Stage:      "reply.queued_or_held",
@@ -2167,7 +2175,7 @@ func (s *Session) DeliverDelayedReply(ctx context.Context, reply IncomingReply) 
 		})
 		rec.AwaitExplicitSelection = true
 		s.returnedWithPending = true
-		if s.connected && s.reconciled && !s.userPresent {
+		if s.connected && s.reconciled && !s.userPresent && !idleExpired {
 			s.emitReplyCardLocked(rec)
 			s.emitReplyDiagLocked(ReplyDiagEvent{
 				Stage:      "reply.card_enqueued",
@@ -2563,6 +2571,27 @@ func (s *Session) CheckIdleTimeout() bool {
 	return s.CheckIdleTimeoutOutcome().TimedOut
 }
 
+// idleExpiredLocked reports whether the idle deadline has passed on a
+// connected session.
+func (s *Session) idleExpiredLocked(now time.Time) bool {
+	return s.connected && now.Sub(s.lastActivity) >= s.idleTimeout
+}
+
+// idleGraceAppliesLocked reports whether the idle timeout is deferred for
+// reply playback that began before the idle deadline. The deferral is bounded
+// by IdlePlaybackGraceMs from playback start and only delays the idle close;
+// authorization and session expiry are enforced elsewhere and are unaffected.
+func (s *Session) idleGraceAppliesLocked(now time.Time) bool {
+	pb := s.activePlayback
+	if pb == nil || pb.Kind != PlaybackKindReply || pb.StartedAt.IsZero() {
+		return false
+	}
+	if !pb.StartedAt.Before(s.lastActivity.Add(s.idleTimeout)) {
+		return false
+	}
+	return now.Sub(pb.StartedAt) < time.Duration(IdlePlaybackGraceMs)*time.Millisecond
+}
+
 // CheckIdleTimeoutOutcome evaluates the bounded idle/session timeout and reports
 // whether an in-flight committed turn was interrupted before cancellation.
 func (s *Session) CheckIdleTimeoutOutcome() IdleTimeoutOutcome {
@@ -2572,7 +2601,11 @@ func (s *Session) CheckIdleTimeoutOutcome() IdleTimeoutOutcome {
 	if !s.connected {
 		return IdleTimeoutOutcome{}
 	}
-	if s.clock().Sub(s.lastActivity) < s.idleTimeout {
+	now := s.clock()
+	if now.Sub(s.lastActivity) < s.idleTimeout {
+		return IdleTimeoutOutcome{}
+	}
+	if s.idleGraceAppliesLocked(now) {
 		return IdleTimeoutOutcome{}
 	}
 
@@ -3680,6 +3713,7 @@ func (s *Session) beginPlaybackWithFramesWithAttemptLocked(kind PlaybackKind, me
 		s.recordVisibleAnswerLocked(corr.UtteranceID, captionMsg.SpanID, pb.PlaybackID, text, visibleAnswerKindForPlayback(kind, corr))
 	}
 
+	pb.StartedAt = s.clock()
 	s.activePlayback = pb
 	s.pumpPlaybackFramesLocked()
 	return nil

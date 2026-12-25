@@ -58,6 +58,10 @@ const (
 	MinIdleTimeoutMs = 1000
 	// MaxIdleTimeoutMs is the longest valid idle timeout (10m).
 	MaxIdleTimeoutMs = 600000
+	// IdlePlaybackGraceMs bounds how long reply playback that started before
+	// the idle deadline may outlast it. It never extends authorization or
+	// session expiry, which are enforced independently of the idle timeout.
+	IdlePlaybackGraceMs = 5000
 
 	// MaxCursorIDs bounds the number of IDs in PlaybackCursor slices.
 	MaxCursorIDs = 256
