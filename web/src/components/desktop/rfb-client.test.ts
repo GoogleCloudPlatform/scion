@@ -1,0 +1,195 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+import { describe, it, expect, vi } from 'vitest';
+import {
+  DesktopRfbClient,
+  RFB_ENCODING_RAW,
+  RFB_MSG_FRAMEBUFFER_UPDATE,
+  RFB_SECURITY_NONE,
+  RFB_VERSION_38,
+  decodeRfbFramebufferUpdate,
+  encodeRfbKeyEvent,
+  encodeRfbPointerEvent,
+  parseObservationMarker,
+} from './rfb-client.js';
+import { KEYSYM_SHIFT_L, keyboardEventToKeysym } from './keysym.js';
+
+class FakeWebSocket {
+  static readonly OPEN = 1;
+  readyState = FakeWebSocket.OPEN;
+  binaryType: BinaryType = 'arraybuffer';
+  sent: Array<Uint8Array | string> = [];
+  onopen: ((ev: Event) => void) | null = null;
+  onmessage: ((ev: MessageEvent) => void) | null = null;
+  onerror: ((ev: Event) => void) | null = null;
+  onclose: ((ev: CloseEvent) => void) | null = null;
+  closed = false;
+
+  send(data: Uint8Array | string): void {
+    this.sent.push(data);
+  }
+
+  close(): void {
+    this.closed = true;
+    this.readyState = 3;
+  }
+
+  emitOpen(): void {
+    this.onopen?.(new Event('open'));
+  }
+
+  emitBinary(bytes: Uint8Array): void {
+    const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    this.onmessage?.(new MessageEvent('message', { data: ab }));
+  }
+
+  emitText(text: string): void {
+    this.onmessage?.(new MessageEvent('message', { data: text }));
+  }
+}
+
+function makeRawUpdate(w: number, h: number, markerR: number): Uint8Array {
+  const buf = new Uint8Array(16 + w * h * 4);
+  const view = new DataView(buf.buffer);
+  buf[0] = RFB_MSG_FRAMEBUFFER_UPDATE;
+  view.setUint16(2, 1, false);
+  view.setUint16(4, 0, false);
+  view.setUint16(6, 0, false);
+  view.setUint16(8, w, false);
+  view.setUint16(10, h, false);
+  view.setInt32(12, RFB_ENCODING_RAW, false);
+  for (let i = 16; i < buf.length; i += 4) {
+    buf[i] = markerR;
+    buf[i + 1] = 0x55;
+    buf[i + 2] = 0xaa;
+    buf[i + 3] = 0x00;
+  }
+  return buf;
+}
+
+function makeServerInit(w: number, h: number, name: string): Uint8Array {
+  const nameBytes = new TextEncoder().encode(name);
+  const buf = new Uint8Array(24 + nameBytes.length);
+  const view = new DataView(buf.buffer);
+  view.setUint16(0, w, false);
+  view.setUint16(2, h, false);
+  view.setUint32(20, nameBytes.length, false);
+  buf.set(nameBytes, 24);
+  return buf;
+}
+
+describe('DesktopRfbClient & codecs', () => {
+  it('encodes RFB key and pointer events matching RFC 6143', () => {
+    const key = encodeRfbKeyEvent(true, KEYSYM_SHIFT_L);
+    expect(key.length).toBe(8);
+    expect(key[0]).toBe(4);
+    expect(key[1]).toBe(1);
+    expect(new DataView(key.buffer).getUint32(4, false)).toBe(KEYSYM_SHIFT_L);
+
+    const ptr = encodeRfbPointerEvent(1, 120, 240);
+    expect(ptr.length).toBe(6);
+    expect(ptr[0]).toBe(5);
+    expect(ptr[1]).toBe(1);
+    expect(new DataView(ptr.buffer).getUint16(2, false)).toBe(120);
+    expect(new DataView(ptr.buffer).getUint16(4, false)).toBe(240);
+  });
+
+  it('maps keyboard events to X11 keysyms', () => {
+    expect(keyboardEventToKeysym({ key: 'Shift', code: 'ShiftLeft' })).toBe(KEYSYM_SHIFT_L);
+    expect(keyboardEventToKeysym({ key: 'a', code: 'KeyA' })).toBe(0x61);
+    expect(keyboardEventToKeysym({ key: 'Enter', code: 'Enter' })).toBe(0xff0d);
+  });
+
+  it('decodes raw 32-bpp FramebufferUpdate with opaque alpha', () => {
+    const frame = decodeRfbFramebufferUpdate(makeRawUpdate(4, 2, 0x77), 4, 2);
+    expect(frame).not.toBeNull();
+    expect(frame?.width).toBe(4);
+    expect(frame?.height).toBe(2);
+    expect(frame?.rects[0].rgba[0]).toBe(0x77);
+    expect(frame?.rects[0].rgba[3]).toBe(255);
+  });
+
+  it('completes RFB 3.8 handshake, correlates observation marker, and invalidates stale epochs', () => {
+    let fakeWs: FakeWebSocket | null = null;
+    const onServerInit = vi.fn();
+    const onCorrelatedRefresh = vi.fn();
+    const onConnectionId = vi.fn();
+
+    const client = new DesktopRfbClient(
+      { onServerInit, onCorrelatedRefresh, onConnectionId },
+      () => {
+        fakeWs = new FakeWebSocket();
+        return fakeWs as unknown as WebSocket;
+      }
+    );
+
+    client.connect('ws://127.0.0.1:8080/api/v1/desktops/d1/stream?scion_obs_marker=1');
+    expect(fakeWs).not.toBeNull();
+    const ws = fakeWs!;
+    ws.emitOpen();
+
+    // 1. Server sends RFB 3.8 version -> client echoes version.
+    ws.emitBinary(new TextEncoder().encode(RFB_VERSION_38));
+    expect(new TextDecoder().decode(ws.sent[0] as Uint8Array)).toBe(RFB_VERSION_38);
+
+    // 2. Server offers SecurityType None -> client selects None.
+    ws.emitBinary(new Uint8Array([1, RFB_SECURITY_NONE]));
+    expect(ws.sent[1]).toEqual(new Uint8Array([RFB_SECURITY_NONE]));
+
+    // 3. Server sends SecurityResult OK -> client sends ClientInit(shared=1).
+    ws.emitBinary(new Uint8Array([0, 0, 0, 0]));
+    expect(ws.sent[2]).toEqual(new Uint8Array([1]));
+
+    // 4. Server sends ServerInit.
+    ws.emitBinary(makeServerInit(16, 12, 'Linux QA'));
+    expect(onServerInit).toHaveBeenCalledWith({ width: 16, height: 12, name: 'Linux QA' });
+    expect(client.getState()).toBe('connected');
+
+    // 5. Server sends binary FramebufferUpdate + paired scion.observation_marker text frame.
+    ws.emitBinary(makeRawUpdate(16, 12, 0x42));
+    const markerJson = JSON.stringify({
+      type: 'scion.observation_marker',
+      allocation_id: 'alloc-1',
+      connection_id: 'v-1',
+      observation_seq: 1,
+      session_generation: 1,
+      control_generation: 2,
+      width: 16,
+      height: 12,
+      correlation_token: 'tok-abc',
+    });
+    ws.emitText(markerJson);
+
+    expect(onConnectionId).toHaveBeenCalledWith('v-1');
+    expect(onCorrelatedRefresh).toHaveBeenCalledTimes(1);
+    const epoch1 = onCorrelatedRefresh.mock.calls[0][2] as number;
+    expect(client.isRenderEpochCurrent(epoch1)).toBe(true);
+
+    // 6. A geometry-mismatched marker is rejected fail-closed.
+    ws.emitText(
+      JSON.stringify({
+        ...parseObservationMarker(markerJson)!,
+        width: 999,
+      })
+    );
+    expect(onCorrelatedRefresh).toHaveBeenCalledTimes(1);
+
+    // 7. A superseding refresh invalidates epoch1 so delayed ack cannot fire.
+    ws.emitBinary(makeRawUpdate(16, 12, 0x99));
+    expect(client.isRenderEpochCurrent(epoch1)).toBe(false);
+  });
+});

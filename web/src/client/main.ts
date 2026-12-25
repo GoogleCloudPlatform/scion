@@ -873,6 +873,12 @@ const ROUTES: RouteConfig[] = [
     load: () => import('../components/pages/project-decisions.js'),
   },
   {
+    // Project Desktops list & viewer (experiment hub.desktops; renders 404 when off).
+    pattern: /^\/projects\/[^/]+\/desktops(?:\/[^/]+)?$/,
+    tag: 'scion-page-project-desktops',
+    load: () => import('../components/pages/project-desktops.js'),
+  },
+  {
     pattern: /^\/projects\/[^/]+\/metrics$/,
     tag: 'scion-page-project-metrics',
     load: () => import('../components/pages/metrics-dashboard.js'),
