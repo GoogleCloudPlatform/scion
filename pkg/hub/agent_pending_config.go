@@ -1787,9 +1787,10 @@ func prepareReincarnatePendingFold(
 	// 2. Held T3 keys (agentRole, gcp_identity): re-authorized against the
 	// reincarnation requester; self-reincarnation never applies held T3 keys.
 	ensureMergedPatch := func() *reincarnatePatch {
-		if mergedPatch == nil {
+		switch mergedPatch {
+		case nil:
 			mergedPatch = &reincarnatePatch{}
-		} else if mergedPatch == patch {
+		case patch:
 			cp := *patch
 			mergedPatch = &cp
 		}
