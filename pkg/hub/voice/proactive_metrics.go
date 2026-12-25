@@ -193,6 +193,9 @@ func (m *ProactiveMetrics) RecordHoldTime(d time.Duration) {
 	if ms > m.holdTimeMaxMs {
 		m.holdTimeMaxMs = ms
 	}
+	if m.holdTimeBuckets == nil {
+		m.holdTimeBuckets = make(map[ProactiveHoldBucket]int64)
+	}
 	m.holdTimeBuckets[bucket]++
 	m.mu.Unlock()
 }
@@ -204,6 +207,9 @@ func (m *ProactiveMetrics) RecordInterruption(reason ProactiveInterruptReason) {
 	}
 	clean := sanitizeProactiveInterruptReason(reason)
 	m.mu.Lock()
+	if m.interruptions == nil {
+		m.interruptions = make(map[ProactiveInterruptReason]int64)
+	}
 	m.interruptions[clean]++
 	m.mu.Unlock()
 }
@@ -231,6 +237,9 @@ func (m *ProactiveMetrics) RecordRefusal(reason ProactiveRefusalReason) {
 	}
 	clean := sanitizeProactiveRefusalReason(reason)
 	m.mu.Lock()
+	if m.claimRefusals == nil {
+		m.claimRefusals = make(map[ProactiveRefusalReason]int64)
+	}
 	m.claimRefusals[clean]++
 	m.mu.Unlock()
 }

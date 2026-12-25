@@ -359,3 +359,90 @@ func TestProactiveDigest_BoundedTTLAndNonHijackingUnrelatedTurn(t *testing.T) {
 		t.Fatalf("expected 0 sends on approval refusal, got %d", len(disp.SentDMs()))
 	}
 }
+
+type hookDigestTriager struct {
+	digestTestTriager
+	onRead  func()
+	onDefer func()
+}
+
+func (h *hookDigestTriager) CheckAndReadUpdate(ctx context.Context, ref ProactiveUpdateRef) (ProactiveSourceDetail, error) {
+	if h.onRead != nil {
+		h.onRead()
+	}
+	return h.digestTestTriager.CheckAndReadUpdate(ctx, ref)
+}
+
+func (h *hookDigestTriager) DeferUpdate(ctx context.Context, updateID string, rev int64, mode string) error {
+	if h.onDefer != nil {
+		h.onDefer()
+	}
+	return h.digestTestTriager.DeferUpdate(ctx, updateID, rev, mode)
+}
+
+func TestProactiveDigest_ConcurrentNewerOfferPreservedAcrossUnlockedIO(t *testing.T) {
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+
+	t.Run("accept highlights preserves newer concurrent offer", func(t *testing.T) {
+		sim := NewSimProvider()
+		disp := NewSimDispatcher(testTriageDirectory())
+		sess, _ := newProactiveTriageTestSession(t, sim, disp)
+		sess.clock = func() time.Time { return now }
+
+		triager := &hookDigestTriager{
+			digestTestTriager: digestTestTriager{
+				details: map[string]ProactiveSourceDetail{
+					"u-1": {Allowed: true, Sender: "Build", Project: "Atlas", Category: "blocker", Summary: "Old blocker."},
+				},
+			},
+			onRead: func() {
+				sess.RecordActiveDigestOffer(ProactiveDigestOfferRef{
+					DigestID:  "digest-newer-read",
+					Items:     []ProactiveUpdateRef{{UpdateID: "u-new", Revision: 1, Sender: "QA"}},
+					OfferedAt: now,
+				})
+			},
+		}
+		sess.SetProactiveTriager(triager)
+		sess.RecordActiveDigestOffer(ProactiveDigestOfferRef{
+			DigestID:  "digest-old-read",
+			Items:     []ProactiveUpdateRef{{UpdateID: "u-1", Revision: 1, Sender: "Build"}},
+			OfferedAt: now,
+		})
+
+		_ = runTranscriptTurn(t, sess, "yes-concurrent", "Yes")
+		got, ok := sess.ActiveDigestOffer()
+		if !ok || got.DigestID != "digest-newer-read" {
+			t.Fatalf("expected newer concurrent digest offer preserved, got %+v (ok=%v)", got, ok)
+		}
+	})
+
+	t.Run("defer preserves newer concurrent offer", func(t *testing.T) {
+		sim := NewSimProvider()
+		disp := NewSimDispatcher(testTriageDirectory())
+		sess, _ := newProactiveTriageTestSession(t, sim, disp)
+		sess.clock = func() time.Time { return now }
+
+		triager := &hookDigestTriager{
+			onDefer: func() {
+				sess.RecordActiveDigestOffer(ProactiveDigestOfferRef{
+					DigestID:  "digest-newer-defer",
+					Items:     []ProactiveUpdateRef{{UpdateID: "u-new", Revision: 1, Sender: "QA"}},
+					OfferedAt: now,
+				})
+			},
+		}
+		sess.SetProactiveTriager(triager)
+		sess.RecordActiveDigestOffer(ProactiveDigestOfferRef{
+			DigestID:  "digest-old-defer",
+			Items:     []ProactiveUpdateRef{{UpdateID: "u-1", Revision: 1, Sender: "Build"}},
+			OfferedAt: now,
+		})
+
+		_ = runTranscriptTurn(t, sess, "later-concurrent", "Later")
+		got, ok := sess.ActiveDigestOffer()
+		if !ok || got.DigestID != "digest-newer-defer" {
+			t.Fatalf("expected newer concurrent digest offer preserved, got %+v (ok=%v)", got, ok)
+		}
+	})
+}

@@ -699,7 +699,9 @@ func (s *Session) tryHandleProactiveDigestLocked(
 			s.mu.Unlock()
 			return true, nil
 		}
-		s.activeDigestOffer = nil
+		if s.activeDigestOffer != nil && s.activeDigestOffer.DigestID == offer.DigestID {
+			s.activeDigestOffer = nil
+		}
 		for _, v := range verifiedItems {
 			s.recordPresentedUpdateLocked(v)
 		}
@@ -729,7 +731,9 @@ func (s *Session) tryHandleProactiveDigestLocked(
 			s.mu.Unlock()
 			return true, nil
 		}
-		s.activeDigestOffer = nil
+		if s.activeDigestOffer != nil && s.activeDigestOffer.DigestID == offer.DigestID {
+			s.activeDigestOffer = nil
+		}
 		s.activeUpdateRef = nil
 		if deferredCount > 0 && onDefer != nil {
 			onDefer()

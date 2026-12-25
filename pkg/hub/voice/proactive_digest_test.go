@@ -428,6 +428,27 @@ func TestProactiveMetrics_CountersAndZeroPII(t *testing.T) {
 	}
 }
 
+func TestProactiveMetrics_ZeroValueSafe(t *testing.T) {
+	var m ProactiveMetrics
+	m.RecordHoldTime(2 * time.Second)
+	m.RecordInterruption(ProactiveInterruptBargeIn)
+	m.RecordRefusal(ProactiveRefusalRateLimited)
+	m.RecordManualPlay()
+	m.RecordDigestOffer()
+	m.RecordDigestHighlightsRead()
+	m.RecordDigestDefer()
+
+	snap := m.Snapshot()
+	require.Equal(t, int64(1), snap.HoldTimeCount)
+	require.Equal(t, int64(1), snap.HoldTimeBuckets[ProactiveHold1500msTo5s])
+	require.Equal(t, int64(1), snap.Interruptions[ProactiveInterruptBargeIn])
+	require.Equal(t, int64(1), snap.ClaimRefusals[ProactiveRefusalRateLimited])
+	require.Equal(t, int64(1), snap.ManualPlays)
+	require.Equal(t, int64(1), snap.DigestOffers)
+	require.Equal(t, int64(1), snap.DigestHighlightsRead)
+	require.Equal(t, int64(1), snap.DigestDefers)
+}
+
 func TestProactiveHTTPHandler_ManualPlayRecordsMetric(t *testing.T) {
 	ctx := context.Background()
 	h := newParityHarness(t, "gemini", false, "")
