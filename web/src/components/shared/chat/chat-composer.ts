@@ -1729,13 +1729,19 @@ export class ScionChatComposer extends LitElement {
   }
 
   /**
-   * Default agent reference to omit from `@`-mention suggestions in group
-   * conversations, where the default recipient already receives the message.
-   * Direct conversations and threads with no default return empty.
+   * Effective recipient agent reference to omit from `@`-mention suggestions in
+   * group conversations, where that agent already receives the message (either
+   * the reply-target agent when replying to an agent message, or the thread's
+   * default recipient otherwise). Direct conversations and threads with no
+   * effective recipient return empty.
    */
   private excludedMentionAgent(): string {
     if (this.conversationMode !== 'thread' || this.isDirectMessage()) {
       return '';
+    }
+    const replyTarget = this.resolveReplyTargetAgent();
+    if (replyTarget) {
+      return replyTarget.id;
     }
     return this.defaultAgent;
   }
