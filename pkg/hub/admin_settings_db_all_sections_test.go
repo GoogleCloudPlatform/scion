@@ -276,6 +276,7 @@ const scimRoundTripExemption = "not writable through server-config: written only
 var layer1RoundTripNoCompanion = map[string]bool{
 	"default_gcp_identity_service_account_id": true, // must name a stored, verified service account
 	"default_gcp_identity_mode":               true, // checked together with a stored service account
+	"default_runtime_broker":                  true, // must name a stored runtime broker
 	"server.hub.hub_name":                     true, // a sent value equal to the effective name is an echo
 }
 

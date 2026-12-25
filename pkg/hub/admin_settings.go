@@ -671,6 +671,9 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 	if rejectInvalidThinkingLevel(w, req.DefaultThinkingLevel) {
 		return
 	}
+	if !validateAndNormalizeDefaultRuntimeBroker(r.Context(), w, s, req.DefaultRuntimeBroker) {
+		return
+	}
 	if req.DefaultMaxDuration != nil {
 		if err := api.ValidateDurationLimit("default_max_duration", *req.DefaultMaxDuration); err != nil {
 			writeSettingsFieldError(w, "default_max_duration", err.Error())
@@ -901,11 +904,15 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 	runtimeMergeWarnings := applySettingsUpdatesFromBody(raw, &req, rawBody)
 	carryOverBrokerInstances(raw, storedInstances, instancesPresent, instances)
 	carryOverSystemOneSecretNames(raw, storedSecretNames)
-	// default_thinking_level is cleared by an explicit null, which the typed
-	// decode leaves as a nil pointer (indistinguishable from an omitted key).
+	// default_thinking_level and default_runtime_broker are cleared by an
+	// explicit null, which the typed decode leaves as a nil pointer
+	// (indistinguishable from an omitted key).
 	if top, err := parseFieldPresence(rawBody); err == nil {
 		if v, sent := top.sentFold("default_thinking_level"); sent && isJSONNull(v) {
 			delete(raw, "default_thinking_level")
+		}
+		if v, sent := top.sentFold("default_runtime_broker"); sent && isJSONNull(v) {
+			delete(raw, "default_runtime_broker")
 		}
 	}
 
@@ -1402,6 +1409,265 @@ func user(u UserIdentity) string {
 // and file-mode server-config PUT handlers.
 func rejectInvalidThinkingLevel(w http.ResponseWriter, level *int) bool {
 	return rejectInvalidDefaultThinkingLevel(w, "default_thinking_level", level)
+}
+
+// validateAndNormalizeDefaultRuntimeBroker validates a non-empty
+// agent_defaults.default_runtime_broker value against registered brokers and
+// normalizes it in place to the matched broker's canonical ID. Clearing
+// (nil, "", or whitespace-only) is always permitted without a broker lookup.
+// Flat brokers with a gated runtime target type (e.g. cloudrun while
+// hub.flat_cloudrun_target is off) are refused with their runtime-target
+// refusal (412/422). Shared by the DB-backed and file-mode PUT handlers.
+func validateAndNormalizeDefaultRuntimeBroker(ctx context.Context, w http.ResponseWriter, s *Server, val *string) bool {
+	if val == nil {
+		return true
+	}
+	trimmed := strings.TrimSpace(*val)
+	if trimmed == "" {
+		*val = ""
+		return true
+	}
+	if s == nil || s.store == nil {
+		slog.Error("PUT server-config: cannot validate default_runtime_broker without store", "broker", trimmed)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to validate default_runtime_broker", nil)
+		return false
+	}
+	broker, err := s.findBrokerByIDOrSlug(ctx, trimmed)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeSettingsFieldError(w, "default_runtime_broker", fmt.Sprintf("runtime broker %q not found", trimmed))
+			return false
+		}
+		slog.Error("PUT server-config: failed to look up default_runtime_broker", "broker", trimmed, "error", err)
+		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "Failed to validate default_runtime_broker", nil)
+		return false
+	}
+	if broker.IsFlat() && broker.RuntimeTarget != nil {
+		if refusal := s.flatTargetTypeRefusal(broker.RuntimeTarget.Type); refusal != nil {
+			writeRuntimeTargetRefusal(w, refusal)
+			return false
+		}
+	}
+	*val = broker.ID
+	return true
+}
+
+// defaultRuntimeBrokerEnvLocked reports whether agent_defaults.default_runtime_broker
+// is pinned by an environment variable (SCION_SERVER_* or SCION_SEED_*).
+func defaultRuntimeBrokerEnvLocked(ops *OperationalSettings) bool {
+	if ops != nil {
+		for _, k := range ops.EnvOverriddenKeys() {
+			if k == "default_runtime_broker" {
+				return true
+			}
+		}
+	}
+	if strings.TrimSpace(config.LoadSeedEnvKoanf().String("default_runtime_broker")) != "" {
+		return true
+	}
+	if strings.TrimSpace(config.LoadEnvKoanf().String("default_runtime_broker")) != "" {
+		return true
+	}
+	for _, e := range config.ServerEnvEntries() {
+		if e.Path != "default_runtime_broker" {
+			continue
+		}
+		if strings.TrimSpace(os.Getenv(e.Canonical)) != "" {
+			return true
+		}
+		for _, alias := range e.Aliases {
+			if strings.TrimSpace(os.Getenv(alias)) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// clearDeletedBrokerFromHubDefault checks whether the deleted broker is
+// currently referenced by agent_defaults.default_runtime_broker. In writable
+// DB or file mode it clears the setting, refreshes the in-memory operational
+// settings snapshot, and records an info log + audit event. When the setting
+// is env-locked or clearing fails, it logs a warning without failing broker
+// deletion.
+func clearDeletedBrokerFromHubDefault(
+	ctx context.Context,
+	s *Server,
+	broker *store.RuntimeBroker,
+	actorID, clientIP string,
+	credentialDetails map[string]string,
+) {
+	if s == nil || broker == nil {
+		return
+	}
+	hubDefault := strings.TrimSpace(s.hubAgentDefaults().DefaultRuntimeBroker)
+	if hubDefault == "" {
+		return
+	}
+	matches := hubDefault == broker.ID ||
+		(broker.Name != "" && strings.EqualFold(hubDefault, broker.Name)) ||
+		(broker.Slug != "" && strings.EqualFold(hubDefault, broker.Slug))
+	if !matches {
+		return
+	}
+
+	ops := s.GetOperationalSettings()
+	if defaultRuntimeBrokerEnvLocked(ops) {
+		slog.Warn("Deleted runtime broker is still referenced by env-locked agent_defaults.default_runtime_broker",
+			"broker_id", broker.ID,
+			"broker_name", broker.Name,
+			"default_runtime_broker", hubDefault,
+		)
+		return
+	}
+
+	if ops != nil {
+		updatedBy := actorID
+		if u := GetUserIdentityFromContext(ctx); u != nil && u.Email() != "" {
+			updatedBy = u.Email()
+		}
+		row, err := ops.store.GetHubSetting(ctx, "agent_defaults")
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			slog.Warn("Failed to read agent_defaults while clearing deleted default_runtime_broker",
+				"broker_id", broker.ID,
+				"broker_name", broker.Name,
+				"error", err,
+			)
+			return
+		}
+		if row != nil && row.Origin != "" && row.Origin != "managed" && row.Origin != "seeded" {
+			slog.Warn("Deleted runtime broker is still referenced by non-writable agent_defaults.default_runtime_broker",
+				"broker_id", broker.ID,
+				"broker_name", broker.Name,
+				"origin", row.Origin,
+				"default_runtime_broker", hubDefault,
+			)
+			return
+		}
+
+		docMap := make(map[string]json.RawMessage)
+		if row != nil && len(row.Value) > 0 {
+			if err := json.Unmarshal(row.Value, &docMap); err != nil {
+				slog.Warn("Failed to decode agent_defaults while clearing deleted default_runtime_broker",
+					"broker_id", broker.ID,
+					"broker_name", broker.Name,
+					"error", err,
+				)
+				return
+			}
+		} else if ops.bootstrapKoanf != nil {
+			if baseDoc, err := opsettings.ExtractSectionFromKoanf(ops.bootstrapKoanf, "agent_defaults"); err == nil && len(baseDoc) > 0 {
+				_ = json.Unmarshal(baseDoc, &docMap)
+			}
+		}
+		delete(docMap, "default_runtime_broker")
+		newDoc, err := json.Marshal(docMap)
+		if err != nil {
+			slog.Warn("Failed to encode agent_defaults while clearing deleted default_runtime_broker",
+				"broker_id", broker.ID,
+				"broker_name", broker.Name,
+				"error", err,
+			)
+			return
+		}
+		var expectedRev int64
+		if row != nil {
+			expectedRev = row.Revision
+		}
+		if _, err := ops.Update(ctx, "agent_defaults", newDoc, updatedBy, expectedRev, "managed"); err != nil {
+			slog.Warn("Failed to clear agent_defaults.default_runtime_broker after deleting runtime broker",
+				"broker_id", broker.ID,
+				"broker_name", broker.Name,
+				"error", err,
+			)
+			return
+		}
+		ApplySnapshot(s, ops.Snapshot())
+	} else {
+		settingsDir := s.config.ConfigPath
+		if settingsDir == "" {
+			var err error
+			settingsDir, err = config.GetGlobalDir()
+			if err != nil {
+				slog.Warn("Failed to resolve settings directory while clearing deleted default_runtime_broker",
+					"broker_id", broker.ID,
+					"broker_name", broker.Name,
+					"error", err,
+				)
+				return
+			}
+		}
+		settingsPath := filepath.Join(settingsDir, "settings.yaml")
+		settingsLock, err := config.LockSettingsDir(settingsDir)
+		if err != nil {
+			slog.Warn("Failed to lock settings directory while clearing deleted default_runtime_broker",
+				"broker_id", broker.ID,
+				"broker_name", broker.Name,
+				"error", err,
+			)
+			return
+		}
+		data, err := os.ReadFile(settingsPath)
+		if err != nil {
+			settingsLock.Unlock()
+			slog.Warn("Failed to read settings.yaml while clearing deleted default_runtime_broker",
+				"broker_id", broker.ID,
+				"broker_name", broker.Name,
+				"error", err,
+			)
+			return
+		}
+		var raw map[string]interface{}
+		if err := yamlv3.Unmarshal(data, &raw); err != nil {
+			settingsLock.Unlock()
+			slog.Warn("Failed to parse settings.yaml while clearing deleted default_runtime_broker",
+				"broker_id", broker.ID,
+				"broker_name", broker.Name,
+				"error", err,
+			)
+			return
+		}
+		if raw == nil {
+			raw = make(map[string]interface{})
+		}
+		delete(raw, "default_runtime_broker")
+		newData, err := yamlv3.Marshal(raw)
+		if err != nil {
+			settingsLock.Unlock()
+			slog.Warn("Failed to marshal settings.yaml while clearing deleted default_runtime_broker",
+				"broker_id", broker.ID,
+				"broker_name", broker.Name,
+				"error", err,
+			)
+			return
+		}
+		if err := config.WriteSettingsFileLocked(settingsLock, settingsPath, newData); err != nil {
+			settingsLock.Unlock()
+			slog.Warn("Failed to write settings.yaml while clearing deleted default_runtime_broker",
+				"broker_id", broker.ID,
+				"broker_name", broker.Name,
+				"error", err,
+			)
+			return
+		}
+		settingsLock.Unlock()
+		s.reloadSettings()
+	}
+
+	slog.Info("Cleared agent_defaults.default_runtime_broker because its runtime broker was deleted",
+		"broker_id", broker.ID,
+		"broker_name", broker.Name,
+		"previous_value", hubDefault,
+		"actor_id", actorID,
+	)
+	LogBrokerSettingsEvent(ctx, s.auditLogger, broker.ID, broker.Name, actorID, clientIP,
+		mergeBrokerAuditDetails(credentialDetails,
+			"setting", "agent_defaults.default_runtime_broker",
+			"action", "cleared",
+			"previous_value", sanitizeForLog(hubDefault, 256),
+			"reason", "runtime_broker_deleted",
+		),
+	)
 }
 
 // rejectInvalidDefaultThinkingLevel is the default thinking level check

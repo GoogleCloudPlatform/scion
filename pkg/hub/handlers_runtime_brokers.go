@@ -914,6 +914,10 @@ func (s *Server) deleteRuntimeBroker(w http.ResponseWriter, r *http.Request, id 
 		s.controlChannel.Disconnect(id)
 	}
 
+	// Clear agent_defaults.default_runtime_broker when it points to the
+	// deleted broker (or warn if env-locked / non-writable).
+	clearDeletedBrokerFromHubDefault(ctx, s, broker, actorID, clientIP, credentialDetails)
+
 	// Log the deregistration event
 	LogDeregisterEvent(ctx, s.auditLogger, id, brokerName, actorID, clientIP)
 
