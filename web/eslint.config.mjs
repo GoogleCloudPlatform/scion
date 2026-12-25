@@ -206,6 +206,7 @@ export default defineConfig([
       'e2e/chat-decisions/*.ts',
       'e2e/chat-reactions/*.ts',
       'e2e/decision-retention/*.ts',
+      'e2e/desktops/*.ts',
       'e2e/chat-file-preview/*.ts',
       'e2e/chat-mobile/*.ts',
       'e2e/chat-palette/*.ts',
