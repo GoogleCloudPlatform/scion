@@ -3367,6 +3367,11 @@ func (s *Server) handleProjectRoutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if subPath == "presence" {
+		s.handleProjectPresence(w, r, projectID)
+		return
+	}
+
 	// Otherwise handle as project resource
 	s.handleProjectByIDInternal(w, r, projectID, subPath)
 }
