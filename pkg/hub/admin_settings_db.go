@@ -3318,6 +3318,9 @@ func extractKoanfKeysFromRequest(req *ServerConfigUpdateRequest) []string {
 			if len(auth.AuthorizedDomains) > 0 {
 				keys = append(keys, "server.auth.authorized_domains")
 			}
+			if auth.AllowSelfServiceMerge != nil {
+				keys = append(keys, "server.auth.allow_self_service_merge")
+			}
 			if auth.Mode != "" {
 				keys = append(keys, "server.auth.mode")
 			}
