@@ -113,6 +113,8 @@ var routePermissionClassifications = map[string]string{
 	"/api/v1/users/me/terminal-workspace":                   "authenticated:user-terminal-workspace",
 	"/api/v1/users/me/exec-container":                       "authenticated:user-exec-container",
 	"/api/v1/delegate":                                      "authenticated:personal-delegate",
+	"/api/v1/presence":                                      "authenticated:user-presence",
+	"/api/v1/presence/offline":                              "authenticated:user-presence",
 	"/api/v1/delegate/messages":                             "authenticated:personal-delegate",
 	"/api/v1/delegate/replies":                              "authenticated:personal-delegate",
 	"/api/v1/delegate/replies/bulk-dismiss":                 "authenticated:personal-delegate",
