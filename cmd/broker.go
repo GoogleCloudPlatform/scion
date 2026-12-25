@@ -247,23 +247,25 @@ Examples:
 // brokerProvideCmd adds this broker as a provider for a project
 var brokerProvideCmd = &cobra.Command{
 	Use:   "provide",
-	Short: "Add a broker as a provider for a project",
-	Long: `Add a broker as a provider for a project.
+	Short: "Add a Runtime Broker as a provider for a project",
+	Long: `Add a Runtime Broker as a provider for a project.
 
-When a broker is a provider for a project, it can execute agents
-for that project. The Hub will dispatch agent operations to the
-broker when agents are created in the project.
+When a Runtime Broker is a provider for a project, it can execute agents
+for that project. The Hub will dispatch agent operations to the Runtime
+Broker when agents are created in the project.
 
 If --project is not specified, uses the current local project.
-If --broker is not specified, uses the local broker registration.
+If --broker is not specified, uses the local Runtime Broker registration.
 
-Providing a broker requires update permission on the project and the
-broker owner's consent: the caller must be the broker's owner or a
+Providing a Runtime Broker requires update permission on the project and
+the broker owner's consent: the caller must be the broker's owner or a
 super-admin. Once provided, members of the project can run agents on it.
 
-Use --make-default to set the broker as the default for the project. If the
-project already has a different default broker, you will be prompted to confirm
-the change.
+Linking a Runtime Broker as a provider does not automatically set it as
+the project's default. Pass --make-default (or star the broker in the
+web UI) to set an explicit project default; otherwise the hub default
+Runtime Broker or automatic selection applies. If the project already has
+a different default broker, --make-default prompts to confirm the change.
 
 Examples:
   # Add local broker as provider for current project
@@ -451,7 +453,7 @@ func init() {
 	brokerProvideCmd.Flags().StringVar(&brokerProjectID, "project", "", "Project name or ID to add as provider for")
 
 	brokerProvideCmd.Flags().StringVar(&brokerBrokerID, "broker", "", "Broker name or ID to use (for remote broker operations)")
-	brokerProvideCmd.Flags().BoolVar(&brokerMakeDefault, "make-default", false, "Set this broker as the default for the project")
+	brokerProvideCmd.Flags().BoolVar(&brokerMakeDefault, "make-default", false, "Explicitly set this Runtime Broker as the project's default (linking a broker does not set a project default automatically; otherwise the hub default or automatic selection applies)")
 	brokerProvideCmd.Flags().StringVar(&brokerHubFlag, "hub", "", "Hub connection name (from 'scion runtime-broker hubs')")
 	brokerProvideCmd.Flags().StringVar(&brokerProvidePath, "path", "", "Project path to register for this broker, resolved on this host (default with --project: none sent; an existing provider path is kept unless it is the global directory, otherwise the broker uses its hub-managed project directory). With --broker naming another host's broker, give the absolute path to the project root (the directory containing .scion) on that host; it is sent as given")
 
